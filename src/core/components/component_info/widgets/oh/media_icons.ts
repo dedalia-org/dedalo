@@ -22,6 +22,7 @@
 
 import { getModelByTipo, getNode } from '../../../../ontology/resolver.ts';
 import { currentApplicationLang } from '../../../../resolve/request_lang.ts';
+import { linkedRecordShown } from '../grid.ts';
 import {
 	type InfoWidgetDescriptor,
 	readWidgetComponentData,
@@ -71,15 +72,28 @@ async function resolveTc(
 	return measured ?? undefined;
 }
 
+/** The tc cell of a recording; unset for one beyond a publication's frontier. */
+async function shownTc(
+	context: WidgetContext,
+	avTipo: string | undefined,
+	mediaSection: string,
+	mediaId: number | string,
+): Promise<unknown> {
+	const shown = await linkedRecordShown(context, mediaSection, mediaId);
+	return shown ? resolveTc(avTipo, mediaSection, mediaId) : undefined;
+}
+
 async function computeMediaIcons(ipo: unknown[], context: WidgetContext): Promise<WidgetItem[]> {
 	const data: WidgetItem[] = [];
 	const { getUserTools, getSuperuserUserTools } = await import('../../../../tools/registry.ts');
 	const { termByTipo } = await import('../../../../ontology/labels.ts');
 	const { getTranslatableByTipo } = await import('../../../../ontology/resolver.ts');
-	const userTools =
-		context.userId === undefined || context.userId === null
-			? await getSuperuserUserTools()
-			: await getUserTools(context.userId, context.isAdmin === true);
+	const toolsOfReader = () =>
+		context.principal === undefined
+			? getSuperuserUserTools()
+			: getUserTools(context.principal.userId, context.principal.isGlobalAdmin);
+	// a stored snapshot names no reader, so it carries nobody's tools (RDA-131)
+	const userTools = context.snapshot === true ? [] : await toolsOfReader();
 
 	for (const [key, entry] of ipo.entries()) {
 		const block = entry as {
@@ -124,7 +138,7 @@ async function computeMediaIcons(ipo: unknown[], context: WidgetContext): Promis
 							break;
 						case 'tc': {
 							// unknown duration: the value stays UNSET (client renders '')
-							const tc = await resolveTc(avTipo, mediaSection, mediaId);
+							const tc = await shownTc(context, avTipo, mediaSection, mediaId);
 							if (tc !== undefined) cell.value = tc;
 							break;
 						}

@@ -2,17 +2,21 @@
  * Wave S3-8 (B10_diff_sitebuilder) regression tests: SEC7-062, SEC7-191..205
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { STAGE_DIR_NAME } from '../../publication/host_agent/src/provision/init/constants.ts';
+import { rerunAfterRefusal } from '../../publication/host_agent/src/provision/init/rerun_args.ts';
 import { refuseDirectives } from '../../publication/host_agent/src/rules/directives.ts';
+import { claudeTurnArgv } from '../../publication/site_builder/src/drivers/claude_argv.ts';
+import { opencodeTurnArgv } from '../../publication/site_builder/src/drivers/opencode_argv.ts';
+import { sessionEvent } from '../../publication/site_builder/src/drivers/types.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { activityTable } from '../../src/core/diffusion_bridge/diffusion_delete.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { replayTargetLedgers } from '../../src/diffusion/runner.ts';
+import { getTargetPool } from '../../src/diffusion/targets/mariadb/db.ts';
 import { ensureDiffusionScratchTables } from '../helpers/diffusion_scratch_tables.ts';
 
-const ROOT = join(import.meta.dir, '../..');
-const read = (rel: string) => readFileSync(join(ROOT, rel), 'utf8');
+/** Milliseconds, as the pool states its options. */
+const POOL_CONNECT_CEILING = 10_000;
 const SCRATCH_SECTION = 'zzsecw8_sec';
 const SCRATCH_ELEMENT = 'zzsecw8_el';
 
@@ -64,16 +68,15 @@ describe('SEC7-062: replayTargetLedgers isolates removal and publication ledgers
 	});
 });
 
-describe('SEC7-191..205: diffusion and site_builder source contract checks', () => {
-	test('SEC7-191..195: MariaDB pool timeout, deletion timestamp guards, lang_sweep abort, cancel-all, element check', () => {
-		expect(read('src/diffusion/targets/mariadb/db.ts')).toContain('connectionTimeout: 5');
-		expect(read('src/diffusion/targets/mediastore/media_copy_apply.ts')).toContain(
-			'!Number.isFinite(sinceMs) || sinceMs > decidedAt',
-		);
-		expect(read('src/diffusion/targets/mariadb/lang_sweep.ts')).toContain('withClientTimeout');
-		expect(read('src/diffusion/jobs/queue.ts')).toContain('for (const row of matched)');
-		expect(read('src/diffusion/api/actions.ts')).toContain('getModelByTipo(elementTipo)');
-		expect(read('src/diffusion/runner.ts')).toContain('table === null');
+describe('SEC7-191..205: diffusion and site_builder', () => {
+	test('SEC7-191: a target pool gives a stalled connection up after seconds, not the default half minute', () => {
+		// SEC7-192 (a withdrawal renewed while its verdict is read) is held by outcome in
+		// media_copy_apply_native, SEC7-062's refusal of a tableless section in
+		// diffusion_int4_row_ids_native and diffusion_runner_native; SEC7-193..195 in
+		// diffusion_lang_sweep_native, diffusion_server_control, diffusion_excluded_elements_native.
+		const { options } = getTargetPool('zzsecw8_pool');
+		expect(Number(options.connectionTimeout)).toBeGreaterThan(0);
+		expect(Number(options.connectionTimeout)).toBeLessThanOrEqual(POOL_CONNECT_CEILING);
 	});
 
 	test('SEC7-196: nginx if (-f ...) rejects arbitrary variables and accepts Rule B captures', () => {
@@ -107,32 +110,51 @@ describe('SEC7-191..205: diffusion and site_builder source contract checks', () 
 			'}',
 		].join('\n');
 		expect(refuseDirectives('nginx', ruleB, mediaRoot)).toBeNull();
+		// SEC7-196 / RDA-493: a capture that may hold `..` names any file of the machine.
+		const dots = ruleB.replace('(?<dd_s>[a-z0-9]+)', '(?<dd_s>[a-z0-9./]+)');
+		expect(dots).not.toBe(ruleB);
+		expect(refuseDirectives('nginx', dots, mediaRoot)).not.toBeNull();
 	});
 
-	test('SEC7-196..205: directives, host_map, site_builder confinement/shared_tree/agents_md/resumeToken', () => {
-		expect(read('publication/host_agent/src/rules/directives.ts')).toContain(
-			'namedGroup(second.text',
+	// The rest of SEC7-197..205 is held by outcome where it lives: publication/host_agent/tests
+	// (provision_layout, provision_siblings, init_run), publication/site_builder/tests (sites,
+	// agent_confinement).
+	test("SEC7-197: a CLI's session id goes back into an argv only as one plain word", () => {
+		const claude = (resumeToken: string) =>
+			claudeTurnArgv({ bin: '/zz', prompt: 'p', mcpConfigPath: '/zz.json', resumeToken });
+		const opencode = (resumeToken: string) =>
+			opencodeTurnArgv({ bin: '/zz', prompt: 'p', resumeToken });
+		for (const token of [
+			'--dangerously-skip-permissions',
+			'-c',
+			'a b',
+			'a\nb',
+			'a;b',
+			`a${'b'.repeat(128)}`,
+		]) {
+			expect(() => claude(token), token).toThrow('invalid resumeToken');
+			expect(() => opencode(token), token).toThrow('invalid resumeToken');
+			expect(sessionEvent(token), token).toEqual([]);
+		}
+		expect(claude('ses_1:a.b-c')).toContain('--resume=ses_1:a.b-c');
+		expect(opencode('ses_1:a.b-c')).toContain('--session=ses_1:a.b-c');
+		expect(sessionEvent('ses_1')).toEqual([{ type: 'session', resumeToken: 'ses_1' }]);
+	});
+
+	test('SEC7-199: a re-run command holding a control character is never shown', () => {
+		const shown = (word: string) =>
+			rerunAfterRefusal(
+				`/zz/${STAGE_DIR_NAME}`,
+				() => ({ text: `cd /zz && sh install.sh zzrrun ${word} -- --yes\n` }),
+				['zzrrun', '--yes'],
+			).join('\n');
+		expect(shown("'plain word'")).toContain(
+			"then re-run: cd /zz && sh install.sh zzrrun 'plain word'",
 		);
-		expect(read('publication/host_agent/src/provision/layout.ts')).toContain('HOST_MAP_UNIT');
-		expect(read('publication/host_agent/src/provision/siblings.ts')).toContain('audit-rotate unit');
-		expect(read('publication/host_agent/src/provision/init/run.ts')).toContain('usageErr(');
-		expect(read('publication/host_agent/src/provision/init/rerun_args.ts')).toContain(
-			'\\u007f-\\u009f',
-		);
-		expect(read('publication/site_builder/src/drivers/claude_argv.ts')).toContain('--resume=');
-		expect(read('publication/site_builder/src/drivers/opencode_argv.ts')).toContain('--session=');
-		expect(read('publication/site_builder/src/drivers/claude_code.ts')).toContain(
-			'/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/',
-		);
-		expect(read('publication/site_builder/src/drivers/opencode.ts')).toContain(
-			'/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/',
-		);
-		expect(read('publication/site_builder/src/util/shared_tree.ts')).toContain(
-			'PRIVATE_CHAIN_OWNED_FROM',
-		);
-		expect(read('publication/site_builder/src/drivers/confinement.ts')).toContain('rootsToWalk');
-		expect(read('publication/site_builder/src/context/agents_md.ts')).toContain(
-			"redirect: 'manual'",
-		);
+		for (const control of ['\u001b[2J', '\u007f', '\u0085', '\u009b2J']) {
+			const said = shown(`'${control}'`);
+			expect(said).toContain('is not one line without control characters');
+			expect(said).not.toContain(control);
+		}
 	});
 });

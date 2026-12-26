@@ -25,6 +25,9 @@
  */
 
 import { event_manager } from '../../../core/common/js/event_manager.js';
+import { register_unsaved_instance, reset_unsaved_data } from '../../../core/common/js/events.js';
+import { get_instance } from '../../../core/common/js/instances.js';
+import { login } from '../../../core/login/js/login.js';
 import { menu } from '../../../core/menu/js/menu.js';
 import { change_lang, data_lang_options } from '../../../core/menu/js/view_default_edit_menu.js';
 
@@ -158,6 +161,128 @@ describe('menu language selectors (re-review item 2)', function () {
 		});
 		assert.strictEqual(stored, true);
 		assert.strictEqual(reloads, 1);
+	});
+
+	// PENDING EDITS (RDA-1449, RDA-1483): both doors ask while the session can still
+	// store them. The edit is a registration no sweep can save, so the prompt is reached.
+	describe('with an edit that could not be saved', () => {
+		const with_pending_edit = async (answer, run) => {
+			const original_confirm = window.confirm;
+			let asked = 0;
+			window.confirm = () => {
+				asked++;
+				return answer;
+			};
+			register_unsaved_instance({ id: 'zz_pending_edit' });
+			try {
+				await run();
+			} finally {
+				window.confirm = original_confirm;
+				reset_unsaved_data();
+			}
+			return asked;
+		};
+
+		// prompted: whether the browser's own prompt opens in the reload (and is cancelled)
+		const pick_language = async (answer, prompted = false) => {
+			const calls = [];
+			const select = document.createElement('select');
+			for (const value of [page_globals.dedalo_data_lang, 'lg-other']) {
+				select.add(new Option(value, value));
+			}
+			select.value = 'lg-other';
+			let stored;
+			const asked = await with_pending_edit(answer, async () => {
+				stored = await change_lang({
+					lang_type: 'dedalo_data_lang',
+					lang_value: 'lg-other',
+					self: {
+						change_lang: async () => {
+							calls.push('api');
+							return { ok: true, data: true };
+						},
+					},
+					select,
+					reload: () => {
+						calls.push('reload');
+						const unload = new Event('beforeunload', { cancelable: true });
+						Object.defineProperty(unload, 'returnValue', { value: prompted ? 'true' : '' });
+						window.dispatchEvent(unload);
+					},
+				});
+			});
+			return { asked, stored, calls, selected: select.value };
+		};
+
+		it('the language: Cancel stores nothing and resets the selector', async () => {
+			assert.deepEqual(await pick_language(false), {
+				asked: 1,
+				stored: false,
+				calls: [],
+				selected: page_globals.dedalo_data_lang,
+			});
+		});
+
+		it('the language: OK stores and reloads; a reload that is cancelled gives the page back', async () => {
+			const main = document.getElementById('main') || document.createElement('div');
+			const own_main = !main.isConnected;
+			if (own_main) {
+				main.id = 'main';
+				document.body.appendChild(main);
+			}
+			try {
+				for (const prompted of [false, true]) {
+					const { asked, stored, calls } = await pick_language(true, prompted);
+					assert.deepEqual(
+						{ asked, stored, calls },
+						{ asked: 1, stored: true, calls: ['api', 'reload'] },
+					);
+					await new Promise((resolve) => setTimeout(resolve, 1200));
+					// a slow reload keeps the page closed: an edit made now would be lost
+					assert.strictEqual(main.classList.contains('loading'), !prompted);
+				}
+			} finally {
+				main.classList.remove('loading');
+				if (own_main) {
+					main.remove();
+				}
+			}
+		});
+
+		it('Quit: Cancel keeps the session; OK ends it', async () => {
+			const original_quit = login.quit;
+			let quits = 0;
+			login.quit = async () => {
+				quits++;
+			};
+			const instance = await get_instance({
+				model: 'menu',
+				lang: page_globals.dedalo_application_lang,
+				id_variant: 'quit_pending_edit',
+			});
+			Object.assign(instance, {
+				data: { username: 'zz', tree_datalist: [] },
+				context: {},
+				status: 'built',
+			});
+			try {
+				const button = (await instance.render()).querySelector('#quit');
+				for (const [answer, expected] of [
+					[false, 0],
+					[true, 1],
+				]) {
+					const asked = await with_pending_edit(answer, async () => {
+						button.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+						await new Promise((resolve) => setTimeout(resolve, 50));
+					});
+					assert.strictEqual(asked, 1, 'asked before the session ends');
+					assert.strictEqual(quits, expected);
+				}
+			} finally {
+				login.quit = original_quit;
+				await instance.destroy(true, true, true);
+			}
+		});
 	});
 });
 

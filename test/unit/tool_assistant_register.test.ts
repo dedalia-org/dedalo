@@ -46,7 +46,7 @@ describe('tool_assistant register.json (WC-013 secret-free contract)', () => {
 
 		// contract facts the modules rely on
 		expect(register.string.dd1326?.[0]?.value).toBe('tool_assistant');
-		expect(register.string.dd1327?.[0]?.value).toBe('2.0.0');
+		expect(register.string.dd1327?.[0]?.value).toBe('2.0.1');
 	});
 
 	test('the deleted in-browser modules are gone; the new ones exist', async () => {
@@ -84,7 +84,7 @@ describe('tool_assistant register.json (WC-013 secret-free contract)', () => {
 		expect(menu).toContain('new ai_assistant(');
 		// the menu hands the panel's lifecycle scope (P2-24): without it the chat's document
 		// listener would outlive the menu render that opened it
-		expect(menu).toContain('assistant_instance.build_chat_ui(pass)');
+		expect(menu).toMatch(/\.build_chat_ui\(pass\)/);
 		expect(menu).toMatch(/const pass\s*= render_scope_of\(self, event_manager\)/);
 	});
 });

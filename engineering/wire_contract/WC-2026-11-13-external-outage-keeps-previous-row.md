@@ -83,3 +83,18 @@ it was skipped). Writers whose previous publication is not a per-record file (Ma
 have no door: their rows and run-built files were already right. Gate:
 diffusion_consolidated_withdrawn_native (hold both → artifacts kept holding both; hold only a
 never-published record → withdrawn — RED before: no door).
+
+## Addendum 2026-12-24 — a host name that does not resolve is an OUTAGE (RDA-932)
+
+The door classed every refusal of the address guard as `external.blocked_host`, also the two that
+judge no address: the lookup failed, or it returned none. That kind is `misconfigured`, so while
+the resolver was down a publication wrote the row with the value EMPTY, and an editor read "ask an
+administrator" for a passing fault.
+
+**After.** Those two are `external.transport` (state `unavailable`, `retryable: true`): retried,
+counted by the breaker, and in a publication the row is SKIPPED as above. A refused ADDRESS and a
+host outside the allowlist stay `external.blocked_host`. Consequence: a host name typed wrong in
+the ontology and allowlisted also reads as unavailable, and its records are held back and named in
+the run's report until the name is corrected. Gates: external_transport_deadline_native (the real
+guard over a failing, an empty and a private lookup), diffusion_external_chain_native (C49 on a
+name that cannot resolve).

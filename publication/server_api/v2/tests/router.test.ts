@@ -1,6 +1,6 @@
-import { describe, test, expect } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
+import { MethodNotAllowedError, NotFoundError, ValidationError } from '../src/errors';
 import { dispatch, findRoute } from '../src/router';
-import { NotFoundError, MethodNotAllowedError, ValidationError } from '../src/errors';
 
 describe('findRoute', () => {
   test('matches static routes', () => {
@@ -62,7 +62,8 @@ describe('findRoute', () => {
   });
 
   test('throws 405 for POST on a GET route', () => {
-    expect(() => findRoute('POST', '/databases')).toThrow(MethodNotAllowedError);
+    expect(() => findRoute('POST', '/databases')).toThrow('Allowed: GET, HEAD');
+    expect(() => findRoute('HEAD', '/batch')).toThrow('Allowed: POST');
   });
 
   // RCX-268: decodeURIComponent throws URIError on a malformed escape; un-caught it reached

@@ -1,5 +1,5 @@
 // @license magnet:?xt=urn:btih:0b31508aeb0634b347b8270c7bee4d411b5d4109&dn=agpl-3.0.txt AGPL-3.0
-/*global it, describe, assert, get_label, page_globals */
+/*global it, describe, afterEach, assert, get_label, page_globals */
 /*eslint no-undef: "error"*/
 
 /**
@@ -19,7 +19,11 @@
  * set_widget_label_style paints) is built here.
  */
 
+import { build_form } from '../../../core/area_maintenance/js/render_area_maintenance.js';
 import { update_data_version } from '../../../core/area_maintenance/widgets/update_data_version/js/update_data_version.js';
+import { ApiError } from '../../../core/common/js/api_error.js';
+import { data_manager } from '../../../core/common/js/data_manager.js';
+import { widget_common } from '../../../core/widgets/widget_common/js/widget_common.js';
 
 // DOM container
 const container = document.getElementById('content');
@@ -283,9 +287,13 @@ describe('UPDATE_DATA_VERSION WIDGET', function () {
 		});
 
 		it('not root: the warning prints the catalog entry', async () => {
-			await with_globals({ is_root: false }, async () => {
+			// who is refused is the server's answer (value.capabilities), not a page flag
+			await with_globals({ is_root: true, maintenance_mode: true }, async () => {
 				await with_label('update_data_root_only', 'Solo root puede hacer esto', async () => {
-					const { card, content_data } = await render_in_card(pending_value());
+					const { card, content_data } = await render_in_card({
+						...pending_value(),
+						capabilities: { update_data_version: false },
+					});
 					const warning = content_data.querySelector('.body_response .warning');
 					assert.ok(warning, 'the warning renders');
 					assert.strictEqual(warning.textContent, 'Solo root puede hacer esto');
@@ -303,7 +311,7 @@ describe('UPDATE_DATA_VERSION WIDGET', function () {
 				return false; // refused: nothing is sent
 			};
 			try {
-				await with_globals({ is_root: true, maintenance_mode: true }, async () => {
+				await with_globals({ maintenance_mode: true }, async () => {
 					await with_label(
 						'update_data_empty_selection_continue',
 						'Selección vacía. ¿Seguir?',
@@ -345,5 +353,290 @@ describe('UPDATE_DATA_VERSION WIDGET', function () {
 		assert.strictEqual(content_data.querySelector('.error_text'), null, 'no error text');
 
 		card.remove();
+	});
+});
+
+/**
+ * EVERY MAINTENANCE PANEL: what the server refused is said in the panel.
+ * Two shared doors: widget_common's render/load (a value that was never read:
+ * RDA-1119, RDA-1181, RDA-1269) and render_run_failure (a job that was refused:
+ * RDA-953). Backend-free: get_value and data_manager.request are replaced.
+ */
+describe('MAINTENANCE PANELS: a refused read or run is said in the panel', () => {
+	const native = {
+		request: data_manager.request,
+		get_local: data_manager.get_local_db_data,
+		request_stream: data_manager.request_stream,
+	};
+	const refusal = (message) =>
+		new ApiError({ code: 'update.refused', message: message, status: 409 });
+	const settle = () => new Promise((resolve) => setTimeout(resolve, 60));
+	let self = null;
+	let card = null;
+
+	afterEach(async () => {
+		data_manager.request = native.request;
+		data_manager.request_stream = native.request_stream;
+		data_manager.get_local_db_data = native.get_local;
+		if (self?.status !== 'destroyed') await self?.destroy(true, true, true);
+		card?.remove();
+		self = null;
+	});
+
+	/** Mount one widget as the area does: init, build, render with no value yet. */
+	const mount = async (id, value, extra = {}) => {
+		data_manager.get_local_db_data = async () => null;
+		const module = await import(`../../../core/area_maintenance/widgets/${id}/js/${id}.js`);
+		self = new module[id]();
+		await self.init({
+			id: `test_read_${id}`,
+			section_tipo: 'dd88',
+			section_id: null,
+			lang: page_globals.dedalo_application_lang,
+			mode: 'list',
+			model: 'widget',
+			name: id,
+			value: value,
+			caller: { init_form: build_form, caller: null },
+		});
+		self.name = id;
+		Object.assign(self, extra);
+		await self.build(false);
+		card = document.createElement('div');
+		const body = document.createElement('div');
+		card.appendChild(body);
+		container.appendChild(card);
+		body.appendChild(await self.render());
+		return card;
+	};
+
+	/** A get_value that refuses `times` reads, then serves `value`. */
+	const refuses = (times, value) => {
+		const reads = { count: 0 };
+		return {
+			reads,
+			get_value: async function () {
+				reads.count++;
+				this.read_error = reads.count <= times ? refusal('zz read refused') : null;
+				return this.read_error ? null : value;
+			},
+		};
+	};
+
+	for (const id of ['media_control', 'update_data_version', 'register_tools']) {
+		it(`${id}: before its value is read the panel draws no control and no state`, async () => {
+			await mount(id, null, { get_value: refuses(1).get_value });
+			assert.strictEqual(card.querySelectorAll('button, input, form').length, 0);
+			assert.strictEqual(card.querySelector('.content_data').textContent, '');
+		});
+
+		it(`${id}: a refused read shows its error and Retry, and nothing to submit`, async () => {
+			await mount(id, null, { get_value: refuses(1).get_value });
+			assert.strictEqual(
+				await widget_common.prototype.load.call(self),
+				false,
+				'a refused read is not "loaded"',
+			);
+			assert.include(card.textContent, 'zz read refused');
+			assert.strictEqual(card.querySelectorAll('form, input').length, 0);
+			assert.strictEqual(card.querySelectorAll('button').length, 1, 'only Retry');
+			assert.strictEqual(card.querySelector('.spinner'), null);
+		});
+	}
+
+	it('Retry reads again and draws the content the server then gives', async () => {
+		const { reads, get_value } = refuses(1, no_rung_value({ current_version_in_db: [7, 0, 0] }));
+		await mount('update_data_version', null, { get_value });
+		await widget_common.prototype.load.call(self);
+		card.querySelector('.widget_read_failure button').click();
+		await settle();
+		assert.strictEqual(reads.count, 2);
+		assert.strictEqual(card.querySelector('.widget_read_failure'), null);
+		assert.include(card.textContent, '7.0.0');
+	});
+
+	it('a refused read is read again on the next open; a served one is not', async () => {
+		const { reads, get_value } = refuses(1, no_rung_value());
+		await mount('update_data_version', null, { get_value });
+		assert.strictEqual(await widget_common.prototype.load.call(self), false);
+		assert.strictEqual(await widget_common.prototype.load.call(self), true);
+		assert.strictEqual(await widget_common.prototype.load.call(self), true);
+		assert.strictEqual(reads.count, 2);
+	});
+
+	it('register_tools: a refused re-read after a submit keeps the table and its ACTIVE state', async () => {
+		const row = (name) => ({ name, version: '1', installed_version: '1', active: false });
+		const value = { datalist: [row('zz_tool_a'), row('zz_tool_b')], errors: [] };
+		const { get_value } = refuses(1, value);
+		await mount('register_tools', value, { get_value });
+		const boxes = () =>
+			[...card.querySelectorAll('.datalist_container input')].map((n) => n.checked);
+		const before = boxes();
+		assert.isAbove(before.length, 0, 'control: the table is drawn');
+		let sent = null;
+		data_manager.request = async ({ body }) => {
+			sent = structuredClone(body.options.tools_active);
+			return { ok: true, data: [], request_id: 'zz' };
+		};
+		const native_confirm = window.confirm;
+		window.confirm = () => true;
+		const submit = async () => {
+			card
+				.querySelector('form')
+				.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+			await settle();
+		};
+		try {
+			await submit();
+			const first = sent;
+			assert.include(card.textContent, 'zz read refused');
+			assert.deepEqual(boxes(), before);
+			await submit();
+			assert.deepEqual(sent, first, 'a second submit sends the same map, never an empty one');
+			assert.deepEqual(Object.keys(sent), ['zz_tool_a', 'zz_tool_b']);
+		} finally {
+			window.confirm = native_confirm;
+		}
+	});
+
+	it('check_config: each finding is printed, and the card is red (RDA-936)', async () => {
+		const ok_value = {
+			db_status: { ok: true, info: '' },
+			config_status: { sources: [], errors: [] },
+		};
+		const finding = 'zz the web server accepts 1 MB, the engine 100 MB';
+		await mount('check_config', { ...ok_value, findings: [finding] });
+		assert.include(card.textContent, finding);
+		await settle(); // the header is painted in the next frame
+		assert.ok(card.classList.contains('danger'), 'the header is red');
+		await self.destroy(true, true, true);
+		card.remove();
+
+		// the lazy read: the lines ride beside the value (area_maintenance.get_value)
+		await mount('check_config', ok_value, { read_findings: [finding] });
+		assert.include(card.textContent, finding);
+		await self.destroy(true, true, true);
+		card.remove();
+
+		await mount('check_config', ok_value);
+		assert.notInclude(card.textContent, 'Findings');
+	});
+
+	it('check_config: a language published against the policy is shown with its rows', async () => {
+		await mount('check_config', {
+			db_status: { ok: true, info: '' },
+			diffusion_langs: {
+				applicable: true,
+				policy: ['lg-spa'],
+				published: ['lg-spa', 'lg-zzz'],
+				phantom: ['lg-zzz'],
+				phantom_rows: 12,
+				complete: true,
+				unmarked_tables: 0,
+			},
+		});
+		assert.include(card.textContent, 'lg-zzz (12 rows)');
+	});
+
+	/** The one request of a run is refused; no process stream may be opened. */
+	const refuse_requests = (message) => {
+		const actions = [];
+		data_manager.request = async ({ body }) => {
+			actions.push(body.source?.action || body.action);
+			return { ok: false, error: refusal(message) };
+		};
+		data_manager.request_stream = async () => {
+			throw new Error('a refused run has no stream');
+		};
+		return actions;
+	};
+
+	it('make_backup: the refusal of a backup is printed, the server sentence included', async () => {
+		await mount('make_backup', {
+			dedalo_db_management: true,
+			backup_path: '/zz',
+			file_name: 'zz',
+			mysql_db: null,
+			capabilities: { make_psql_backup: true },
+		});
+		const actions = refuse_requests('zz pg_dump cannot write its folder');
+		const native_confirm = window.confirm;
+		window.confirm = () => true;
+		try {
+			card.querySelector('.button_submit').click();
+			await settle();
+		} finally {
+			window.confirm = native_confirm;
+		}
+		assert.include(actions, 'make_psql_backup');
+		assert.include(
+			card.querySelector('.body_response').textContent,
+			'zz pg_dump cannot write its folder',
+		);
+	});
+
+	it('update_data_version: a refused update is printed and opens no stream', async () => {
+		let on_submit = null;
+		const before = page_globals.maintenance_mode;
+		page_globals.maintenance_mode = true;
+		try {
+			await mount(
+				'update_data_version',
+				{
+					...no_rung_value(),
+					update_version: [7, 0, 1],
+					updates: {},
+					capabilities: { update_data_version: true },
+				},
+				{ caller: { init_form: (options) => (on_submit = options.on_submit) } },
+			);
+			refuse_requests('zz no backup is recent enough');
+			const native_confirm = window.confirm;
+			window.confirm = () => true;
+			on_submit();
+			window.confirm = native_confirm;
+			await settle();
+		} finally {
+			page_globals.maintenance_mode = before;
+		}
+		assert.include(
+			card.querySelector('.body_response').textContent,
+			'zz no backup is recent enough',
+		);
+		assert.strictEqual(card.querySelector('.process_status_wrap'), null, 'no stream node');
+	});
+
+	it('make_backup: the file-list poll ends with the widget (RDA-1123)', async () => {
+		const native_set = window.setInterval;
+		const native_clear = window.clearInterval;
+		const live = new Set();
+		window.setInterval = (fn, ms) => {
+			const id = native_set(fn, ms);
+			live.add(id);
+			return id;
+		};
+		window.clearInterval = (id) => {
+			live.delete(id);
+			native_clear(id);
+		};
+		try {
+			await mount(
+				'make_backup',
+				{ dedalo_db_management: true, mysql_db: [{ db_name: 'zz_web' }], capabilities: {} },
+				{ get_backup_files: async () => ({ ok: true, data: [] }) },
+			);
+			const toggles = card.querySelectorAll('.backup_toggle_button');
+			assert.strictEqual(toggles.length, 2, 'control: both engines have a list');
+			for (const toggle of toggles) toggle.click();
+			assert.strictEqual(live.size, 2, 'control: both lists poll');
+			toggles[0].click();
+			assert.strictEqual(live.size, 1, 'a collapsed list stops');
+			await self.destroy(true, true, true);
+			assert.strictEqual(live.size, 0, 'no poll outlives the widget');
+		} finally {
+			for (const id of live) native_clear(id);
+			window.setInterval = native_set;
+			window.clearInterval = native_clear;
+		}
 	});
 });

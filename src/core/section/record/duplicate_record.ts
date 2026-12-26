@@ -11,7 +11,8 @@
  *   fresh stamps instead — and covered-observer mirror slots dropped too
  *   (derived state: an inverse mirror is empty by construction on a fresh
  *   record, a copy-law slot is recomputed from the copied data after the
- *   insert — see copyColumnKeys and isCoveredObserverTipo);
+ *   insert — see copyColumnKeys and isCoveredObserverTipo); a component whose
+ *   stored value is not a list of items is left out too, and logged;
  * - audit stamps: created dd200/dd199 AND modified dd197/dd201 all point at the
  *   duplicating user "now" (the per-component re-save loop stamps modification
  *   data on top of the creation stamps);
@@ -136,6 +137,8 @@ import { insertMatrixRecordWithCounter, type MatrixWriteValues } from '../../db/
 import { withTransaction } from '../../db/postgres.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { logError } from '../../errors/log.ts';
+import { emit } from '../../log/emit.ts';
+import { type AvRecordHold, holdRecordAvComponents } from '../../media/av_component_claim.ts';
 import { type ComponentMediaCopy, duplicateSectionMediaFiles } from '../../media/file_ops.ts';
 import { resolveMediaPathOptions } from '../../media/ontology_path.ts';
 import type { MediaPathOptions } from '../../media/path.ts';
@@ -175,6 +178,7 @@ import {
 	MODIFIED_BY_USER,
 	MODIFIED_DATE,
 } from './create_record.ts';
+import { getSectionDefaultsSpec, resolveDefaultFilterData } from './record_defaults.ts';
 
 /** Audit tipos never copied from the source (they get fresh stamps). */
 const AUDIT_TIPOS: ReadonlySet<string> = new Set([
@@ -324,6 +328,30 @@ function dropCopiedComponents(
 	followRelationDrop(copied, relation);
 }
 
+/**
+ * A clone whose PROJECT FILTER was withheld (step 1e: its author may not write
+ * component_filter) is born with the projects a new record of that author gets
+ * (record_defaults.ts resolveDefaultFilterData; RDA-041). Left empty, the clone
+ * was outside every non-admin's scope: its own author could not open or delete
+ * it. The engine's birth default, never the source's projects and never a value
+ * the author chose, so it needs no level on the component, as in a create.
+ */
+async function seedWithheldProjectFilter(
+	sectionTipo: string,
+	userId: number,
+	withheld: ReadonlySet<string>,
+	values: Partial<Record<MatrixJsonbColumn, unknown>>,
+): Promise<void> {
+	const { filterTipo, filterColumn } = await getSectionDefaultsSpec(sectionTipo);
+	if (filterTipo === null || !withheld.has(filterTipo)) return;
+	const projects = await resolveDefaultFilterData(userId, filterTipo);
+	const put = (column: MatrixJsonbColumn, value: unknown): void => {
+		values[column] = { ...(values[column] as Record<string, unknown> | null), [filterTipo]: value };
+	};
+	put(filterColumn, projects);
+	put('meta', [{ count: projects.length }]);
+}
+
 /** Delete `tipos` from every jsonb column object of `values`. */
 function dropKeysFromColumns(
 	tipos: ReadonlySet<string>,
@@ -433,6 +461,60 @@ export interface DuplicateMediaOptions {
 	mediaRoot?: string | null;
 	/** Out-parameter: every media component's verdict is appended here. */
 	verdicts?: MediaCopyVerdict[];
+	/**
+	 * INTERNAL, like `remintChain`: the media holds of the duplication under way, by record
+	 * (every source of the re-mint tree, every clone). The outermost call owns and releases them.
+	 */
+	holds?: MediaHolds;
+}
+
+/** The records whose media one duplication holds, keyed by {@link recordKey}. */
+type MediaHolds = Map<string, AvRecordHold>;
+
+/**
+ * HOLD one record's media components for the duplication, or refuse it with
+ * `media.build_running` (409, "wait until it finishes and try again" — the answer the delete
+ * door gives) — asked for every source before anything is inserted, and for the clone inside
+ * its birth transaction, so a busy file means no clone rather than a clone without its files
+ * (owner decision 2026-12-23). Nobody can address the clone before its birth commits, so only a
+ * leftover lock refuses it, and that takes the row back. Held until the duplicate ends: no upload or build can start on
+ * them between this answer and the copy. A record this duplication already holds is not asked
+ * twice.
+ */
+async function holdMedia(
+	holds: MediaHolds,
+	sectionTipo: string,
+	sectionId: number,
+	mediaColumn: unknown,
+): Promise<void> {
+	const key = recordKey(sectionTipo, sectionId);
+	if (holds.has(key)) return;
+	holds.set(key, await holdRecordAvComponents(sectionTipo, sectionId, mediaColumn));
+}
+
+/**
+ * The holds of the duplication under way, or new ones, which the calling function then owns:
+ * `using` releases them whatever way it ends.
+ */
+function mediaHoldsOf(options: DuplicateMediaOptions): { holds: MediaHolds } & Disposable {
+	const holds: MediaHolds = options.holds ?? new Map();
+	const owned = options.holds === undefined;
+	return {
+		holds,
+		[Symbol.dispose]: () => {
+			if (owned) for (const hold of holds.values()) hold.release();
+		},
+	};
+}
+
+/** {@link holdMedia} for a record about to be copied: the read the copy makes comes after it. */
+async function holdSourceMedia(
+	holds: MediaHolds,
+	sectionTipo: string,
+	sectionId: number,
+): Promise<void> {
+	const { source } = await readDuplicableSource(sectionTipo, sectionId);
+	await holdMedia(holds, sectionTipo, sectionId, source.columns.media);
 }
 
 /**
@@ -456,6 +538,9 @@ export async function duplicateSectionRecord(
 	remintChain: ReadonlySet<string> = new Set(),
 	mediaOptions: DuplicateMediaOptions = {},
 ): Promise<number> {
+	// 0. The source's media, held before the row the copy starts from is read (mediaHoldsOf).
+	using held = mediaHoldsOf(mediaOptions);
+	await holdSourceMedia(held.holds, sectionTipo, sourceSectionId);
 	const { table, source, values, copied, claimed, clearedStems } = await prepareDuplicate(
 		sectionTipo,
 		sourceSectionId,
@@ -468,15 +553,10 @@ export async function duplicateSectionRecord(
 	//     every copied column, and BEFORE the insert so no row can ever be
 	//     stored sharing a frame target — not even for the width of a
 	//     transaction we do not hold (see remintDataframeTargets).
-	await remintDataframeTargets(
-		values,
-		sectionTipo,
-		sourceSectionId,
-		userId,
-		now,
-		remintChain,
-		mediaOptions,
-	);
+	await remintDataframeTargets(values, sectionTipo, sourceSectionId, userId, now, remintChain, {
+		...mediaOptions,
+		holds: held.holds,
+	});
 
 	// 4. Insert the new record (counter-allocated id), its columns first put
 	//    through the chokepoint's BIRTH step (record_write.ts prepareBirthColumns
@@ -520,6 +600,7 @@ export async function duplicateSectionRecord(
 			relationKeyWrites(values.relation),
 			'birth',
 		);
+		await holdMedia(held.holds, sectionTipo, id, values.media);
 		return id;
 	});
 
@@ -538,6 +619,7 @@ export async function duplicateSectionRecord(
 		claimed,
 		mediaRoot: mediaOptions.mediaRoot,
 		clearedStems,
+		holds: held.holds,
 	});
 	mediaOptions.verdicts?.push(...verdicts);
 
@@ -641,7 +723,20 @@ async function prepareDuplicate(
 	//    covered-observer mirror slots dropped too — see copyComponentColumns;
 	//    media items copied WITHOUT their index — see the header). 1b: the FRAMES
 	//    of every covered mirror left out go with it (followRelationDrop).
-	const { values, copied, claimed, coveredMains } = await copyComponentColumns(source);
+	const { values, copied, claimed, coveredMains, unreadable } = await copyComponentColumns(source);
+	if (unreadable.length > 0) {
+		emit({
+			severity: 'info',
+			subsystem: 'duplicate_record',
+			event: 'components_not_carried',
+			fields: {
+				section_tipo: sectionTipo,
+				section_id: sourceSectionId,
+				tipos: unreadable.join(','),
+				why: 'their stored value is not a list of items',
+			},
+		});
+	}
 	if (coveredMains.length > 0) {
 		await dropCoveredObserverUnits(values as MatrixWriteValues, coveredMains);
 		followRelationDrop(copied, (values.relation ?? {}) as Record<string, unknown>);
@@ -706,6 +801,8 @@ async function prepareDuplicate(
 		values as Record<string, unknown>,
 		'duplicate',
 	);
+	// 3a''. A project filter 1e withheld is seeded as at any birth.
+	await seedWithheldProjectFilter(sectionTipo, userId, withheld, values);
 
 	return { table, source, values, copied, claimed, clearedStems };
 }
@@ -785,11 +882,19 @@ interface ComponentCopy {
 	claimed: Map<string, number>;
 	/** The covered mirror mains step 1 left out (their frames go too — step 1b). */
 	coveredMains: string[];
+	/** Components whose stored value is no item list, left out ({@link copyColumnKeys}). */
+	unreadable: string[];
 }
 
 /** Step 1: copy every copyable column of the source (see {@link copyColumnKeys}). */
 async function copyComponentColumns(source: DuplicateSource): Promise<ComponentCopy> {
-	const copy: ComponentCopy = { values: {}, copied: [], claimed: new Map(), coveredMains: [] };
+	const copy: ComponentCopy = {
+		values: {},
+		copied: [],
+		claimed: new Map(),
+		coveredMains: [],
+		unreadable: [],
+	};
 	const { isCoveredObserverTipo } = await import('./observers.ts');
 	for (const column of MATRIX_JSONB_COLUMNS) {
 		if (SKIP_COPY_COLUMNS.has(column)) continue;
@@ -828,9 +933,11 @@ async function copyColumnKeys(
 			continue;
 		}
 		const stored = await copiedKeyValue(column, tipo, items, copy.claimed);
-		// SEC7-105: drop non-array legacy/corrupt JSONB values instead of copying
-		// them outside unwritableCopiedTipos, touchedKeys, and Time Machine audit.
+		// SEC7-105: a value that is no item list (PHP-era, archive-restored or
+		// corrupt) is not copied: the author's write grant, the touched keys and the
+		// Time Machine row are all judged per item. Left out AND named (RDA-196).
 		if (!Array.isArray(stored)) {
+			if (stored !== null) copy.unreadable.push(tipo);
 			continue;
 		}
 		columnCopy[tipo] = stored;
@@ -1140,7 +1247,7 @@ function recordKey(sectionTipo: string, sectionId: number): string {
  * curator asked for something the current state of their own record cannot
  * give, and every branch below is repairable BY THEM — re-point the pairing,
  * delete the stale frame, break the cycle. The first cut of this fix reused
- * `engine.uncovered_scope` (503, operator disclosure), which told the client
+ * `engine.uncovered_scope` (503), which told the client
  * "the server is unavailable, retry" about a refusal no retry can change and
  * hid the slot name the repair needs behind the disclosure ladder.
  */
@@ -1362,7 +1469,8 @@ async function assertFrameTargetDuplicable(
 /**
  * Every target of one record (and, recursively, every target of theirs) passes
  * {@link assertFrameTargetDuplicable} and {@link prepareDuplicate} — the checks
- * and the judgement its own duplication will meet — before the first mint. The
+ * and the judgement its own duplication will meet — before the first mint, and its
+ * media is held from here on ({@link holdMedia}: a busy file refuses the whole tree). The
  * chain grows per level, so the cycle guard stops the walk where it stops the
  * mint. Reads only.
  */
@@ -1374,11 +1482,13 @@ async function preflightFrameTargets(
 	actor: Principal,
 	userId: number,
 	now: Date,
+	holds: MediaHolds,
 ): Promise<void> {
 	for (const target of targets.values()) {
 		await assertFrameTargetDuplicable(target, sectionTipo, sourceSectionId, chain, actor);
 	}
 	for (const target of targets.values()) {
+		await holdSourceMedia(holds, target.sectionTipo, target.sectionId);
 		const { values } = await prepareDuplicate(target.sectionTipo, target.sectionId, userId, now);
 		const nested = distinctFrameTargets(values, target.sectionTipo, target.sectionId);
 		if (nested.size === 0) continue;
@@ -1391,6 +1501,7 @@ async function preflightFrameTargets(
 			actor,
 			userId,
 			now,
+			holds,
 		);
 	}
 }
@@ -1437,7 +1548,7 @@ async function remintDataframeTargets(
 	userId: number,
 	now: Date,
 	remintChain: ReadonlySet<string>,
-	mediaOptions: DuplicateMediaOptions,
+	mediaOptions: DuplicateMediaOptions & { holds: MediaHolds },
 ): Promise<void> {
 	const frames = collectDataframeEntries(values);
 	if (frames.length === 0) return;
@@ -1465,7 +1576,16 @@ async function remintDataframeTargets(
 	// included, owner ruling 2026-12-13), and its own targets the same, down
 	// the tree. Before this, nested targets were pre-flighted only when the
 	// recursion reached them, after this level's earlier mints (stray copies).
-	await preflightFrameTargets(distinct, sectionTipo, sourceSectionId, chain, actor, userId, now);
+	await preflightFrameTargets(
+		distinct,
+		sectionTipo,
+		sourceSectionId,
+		chain,
+		actor,
+		userId,
+		now,
+		mediaOptions.holds,
+	);
 	const minted = new Map<string, number>();
 	for (const [key, target] of distinct) {
 		minted.set(
@@ -1505,6 +1625,8 @@ interface RecordMediaCopy {
 	mediaRoot: string | null | undefined;
 	/** The image_id siblings step 1c cleared on the clone (stem_rules.ts stripImageIdSiblings). */
 	clearedStems: readonly ClearedStem[];
+	/** The holds on the source's and the clone's media (step 0, step 4). */
+	holds: MediaHolds;
 }
 
 /**
@@ -1573,7 +1695,11 @@ async function duplicateRecordMedia(input: RecordMediaCopy): Promise<MediaCopyVe
 		input.newSectionId,
 		carriedMediaColumns(input.sourceColumns, components),
 		// undefined = the configured root, resolved by the walk's own chokepoint
-		{ mediaRoot: input.mediaRoot ?? undefined },
+		{
+			mediaRoot: input.mediaRoot ?? undefined,
+			sourceHold: input.holds.get(recordKey(input.sectionTipo, input.sourceSectionId)),
+			targetHold: input.holds.get(recordKey(input.sectionTipo, input.newSectionId)),
+		},
 	);
 	const copies = new Map<string, ComponentMediaCopy>(perComponent.map((copy) => [copy.tipo, copy]));
 	for (const component of components) {

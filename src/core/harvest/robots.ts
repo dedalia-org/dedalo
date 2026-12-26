@@ -32,13 +32,18 @@
  * Referer, which could turn the file into a 406 read as "allow all" and cached
  * for every job), public addresses only, the socket pinned, and redirects
  * followed across authorities as §2.3.1.2 asks — every hop still vetted by the
- * SSRF guard; the verdict applies to the ORIGIN that was asked. It is detached
- * from the asking job's stop signal — the fetch is shared by every job that asks
- * at once, so one stopped job must not turn the site's answer into "unavailable"
- * for the others — while each asking job's own WAIT for it still ends when that
- * job is stopped. It is bounded by its own timeout and byte ceiling: §2.5 asks a
+ * SSRF guard; the verdict applies to the ORIGIN that was asked. It is SHARED by
+ * every caller that asks at once: one stopped caller ends its own WAIT and leaves
+ * the fetch to the others, and the fetch is aborted — and forgotten, it says
+ * nothing about the site — only when the LAST of them has left. It is bounded
+ * three ways: per hop (`ROBOTS_TIMEOUT_MS`), for the whole redirect chain
+ * (`ROBOTS_CHAIN_TIMEOUT_MS`; the site did not deliver its file in time, so that IS
+ * an "unavailable" verdict, remembered like any other), and in bytes: §2.5 asks a
  * parser to read at least 500 KiB, so the first `ROBOTS_MAX_BYTES` are read, the
- * partial last line dropped, and the rest ignored. It is not paced and not
+ * partial last line dropped, and the rest ignored. At most `ROBOTS_MAX_INFLIGHT`
+ * loads run at once before a PERSON's is refused `rate.limited` — our own limit,
+ * never reported as the site's failure; a background job's load always starts (its
+ * number is bounded by the job lanes; owner ruling 2026-12-18). It is not paced and not
  * robots-checked (it IS the check). An address the SSRF guard refuses is reported
  * AS that refusal, never softened into "unavailable".
  *
@@ -95,7 +100,8 @@
  * make of its character, so nothing a UTF-8 reading would match is lost.
  */
 
-import { currentJobSignal, runWithJobSignal } from '../media/job_scope.ts';
+import { DedaloError } from '../errors/index.ts';
+import { currentJobSignal, inBackgroundJob, runWithJobSignal } from '../media/job_scope.ts';
 import { isAddressRefusal } from '../security/ssrf_guard.ts';
 import { untilJobStopped } from './abort.ts';
 import { type FollowDeps, followVetted, siteKey } from './follow.ts';
@@ -113,6 +119,8 @@ export { ROBOTS_PRODUCT_TOKEN } from './identity.ts';
 /** RFC 9309 §2.5: a parser must read at least 500 KiB. Beyond this is ignored. */
 export const ROBOTS_MAX_BYTES = 512 * 1024;
 const ROBOTS_TIMEOUT_MS = 10_000;
+/** The whole redirect chain's deadline, all its hops together (SEC7-117). */
+const ROBOTS_CHAIN_TIMEOUT_MS = 20_000;
 /** A read answer is kept for an hour (RFC 9309 §2.4 allows up to 24 h). */
 export const ROBOTS_TTL_MS = 60 * 60 * 1000;
 /** An unreadable one is re-asked sooner: the site may be back in minutes. */
@@ -668,7 +676,7 @@ interface CachedPolicy {
  */
 const robotsPolicies = new Map<string, CachedPolicy>();
 
-/** Maximum distinct origins allowed to fetch robots.txt concurrently (SEC7-017). */
+/** Concurrent robots.txt loads past which a person's is refused; a background job's is not (SEC7-017). */
 const ROBOTS_MAX_INFLIGHT = 64;
 
 interface InFlightRobots {
@@ -693,7 +701,7 @@ function inFlightRobotsCount(): number {
 	return inFlightRobots.size;
 }
 
-export const __test = { ROBOTS_MAX_INFLIGHT, inFlightRobotsCount };
+export const __test = { ROBOTS_CHAIN_TIMEOUT_MS, ROBOTS_MAX_INFLIGHT, inFlightRobotsCount };
 
 /** Origins with a remembered verdict — observability for the gates. */
 export function cachedRobotsOrigins(): number {
@@ -709,18 +717,21 @@ function robotsHeaders(): Headers {
  * Fetch and interpret one origin's robots.txt. Every failure is `unavailable`,
  * except a redirect the URL rules refused (`redirect_refused`), too many redirects
  * (`allow_all`), and an SSRF-guard address refusal, which is rethrown as itself.
+ *
+ * Two things end it early, and they mean different things: `abandoned` (nobody is
+ * waiting any more) and the chain deadline (the site is too slow). Only the first is
+ * visible to `cachedLoad`, which forgets an abandoned load and remembers a slow site.
  */
-const ROBOTS_CHAIN_TIMEOUT_MS = 20_000;
-
 async function loadPolicy(
 	origin: string,
-	controller: AbortController,
+	abandoned: AbortSignal,
 	deps?: FollowDeps,
 ): Promise<RobotsPolicy> {
 	// SEC7-117: bound the whole redirect chain (not only each individual hop).
-	const chainTimer = setTimeout(() => controller.abort(), ROBOTS_CHAIN_TIMEOUT_MS);
+	const tooSlow = new AbortController();
+	const chainTimer = setTimeout(() => tooSlow.abort(), ROBOTS_CHAIN_TIMEOUT_MS);
 	try {
-		const result = await runWithJobSignal(controller.signal, () =>
+		const result = await runWithJobSignal(AbortSignal.any([abandoned, tooSlow.signal]), () =>
 			followVetted(
 				{ url: new URL('/robots.txt', origin), method: 'GET' },
 				{
@@ -755,12 +766,7 @@ function policyFromFailure(error: unknown): RobotsPolicy {
 	return { kind: 'unavailable' };
 }
 
-/**
- * The cache entry for `origin`: the live one, or a fresh load. The load's OWN
- * outcome settles the entry (never an asking caller's, who may leave early): an
- * unavailable verdict is kept only for the failure TTL, and a refused origin is
- * not remembered — the refusal is the answer, every time.
- */
+/** The load or verdict `origin` already has, if any. */
 function lookupActiveLoad(
 	origin: string,
 	now: number,
@@ -779,6 +785,22 @@ function lookupActiveLoad(
 	return null;
 }
 
+/** Our own load table is full: said as OUR limit, never as the site's failure. */
+function assertLoadSlot(origin: string): void {
+	if (inFlightRobots.size < ROBOTS_MAX_INFLIGHT || inBackgroundJob()) return;
+	throw new DedaloError('rate.limited', {
+		message: `harvest: too many robots.txt reads in flight (${ROBOTS_MAX_INFLIGHT}); ${origin} not asked`,
+		coordinates: { reason: 'robots_load_limit' },
+	});
+}
+
+/**
+ * The cache entry for `origin`: the live one, or a fresh load. The load's OWN
+ * outcome settles the entry (never an asking caller's, who may leave early): an
+ * unavailable verdict is kept only for the failure TTL, a refused origin is not
+ * remembered — the refusal is the answer, every time — and neither is a load
+ * aborted because its last caller left.
+ */
 function cachedLoad(
 	origin: string,
 	now: number,
@@ -786,20 +808,11 @@ function cachedLoad(
 ): { entry: CachedPolicy; inflight: InFlightRobots | null } {
 	const active = lookupActiveLoad(origin, now);
 	if (active !== null) return active;
-	if (inFlightRobots.size >= ROBOTS_MAX_INFLIGHT) {
-		return {
-			entry: {
-				expiresAt: now + ROBOTS_FAILURE_TTL_MS,
-				policy: Promise.resolve({ kind: 'unavailable' }),
-				weight: 0,
-			},
-			inflight: null,
-		};
-	}
+	assertLoadSlot(origin);
 	robotsPolicies.delete(origin);
 	evictOldestWhile(() => robotsPolicies.size >= ROBOTS_MAX_ORIGINS);
 	const controller = new AbortController();
-	const policy = loadPolicy(origin, controller, deps);
+	const policy = loadPolicy(origin, controller.signal, deps);
 	const inflight: InFlightRobots = { controller, waiters: 0, promise: policy };
 	inFlightRobots.set(origin, inflight);
 	const entry: CachedPolicy = { expiresAt: now + ROBOTS_TTL_MS, policy, weight: 0 };
@@ -855,7 +868,11 @@ export function cachedRobotsWeight(): number {
  * underlying fetch is aborted so cancelled callers never leave detached redirect
  * chains running (SEC7-017).
  */
-export function robotsPolicyFor(url: URL, now: number, deps?: FollowDeps): Promise<RobotsPolicy> {
+export async function robotsPolicyFor(
+	url: URL,
+	now: number,
+	deps?: FollowDeps,
+): Promise<RobotsPolicy> {
 	const origin = siteKey(url);
 	const { entry, inflight } = cachedLoad(origin, now, deps);
 	if (inflight === null) return entry.policy;

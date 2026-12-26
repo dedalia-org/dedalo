@@ -18,10 +18,14 @@
  */
 
 import { z } from 'zod';
+import { dateModeOf } from '../../../core/components/component_date/date_value.ts';
+import { getComponentModel } from '../../../core/components/registry.ts';
+import { isJsonObject } from '../../../core/concepts/guards.ts';
 import { compareLocators, type Locator } from '../../../core/concepts/locator.ts';
 import { SCALAR_BOUNDS } from '../../../core/concepts/scalar_bounds.ts';
 import { readMatrixRecord } from '../../../core/db/matrix.ts';
 import { DedaloError } from '../../../core/errors/dedalo_error.ts';
+import { getEffectivePropertiesByTipo } from '../../../core/ontology/alias.ts';
 import {
 	elementLang,
 	getColumnNameByModel,
@@ -36,11 +40,19 @@ import {
 } from '../../../core/relations/picker_constraint.ts';
 import { deletePortalLocator } from '../../../core/relations/save.ts';
 import { currentDataLang } from '../../../core/resolve/request_lang.ts';
+import { normalizeDateQ } from '../../../core/search/builders/builder_date.ts';
 import { assertValidTipo } from '../../../core/search/identifier_gate.ts';
-import { getPermissions, type Principal } from '../../../core/security/permissions.ts';
+import { changedItemsRefusal } from '../../../core/section/record/item_content_law.ts';
+import type { Principal } from '../../../core/security/permissions.ts';
 import { chargeSaves } from '../save_weight.ts';
 import { defineTool, type ToolSpec, toolLang } from '../tool_spec.ts';
 import { resolveFieldReference } from './discovery.ts';
+import {
+	assertOwnsValue,
+	assertRemoveNamesItem,
+	computedField,
+	isChildrenField,
+} from './records_write.ts';
 import { searchRecords } from './search.ts';
 
 /** Simplified types whose values are LOCATOR lists (relation column). */
@@ -141,7 +153,7 @@ interface LinkTarget {
 }
 
 /**
- * A set_field link value as the locator the save door takes: the ADDRESS only.
+ * A link value or target as the locator the doors take: the ADDRESS only.
  * `type` and `from_component_tipo` are the door's (relations/save.ts
  * stampRelationLinkFields derives the type from the component's own
  * config_relation) — a builder that names a type keeps it, and a 'dd151' written
@@ -200,19 +212,90 @@ const isLinkField = (slice: FieldSlice): boolean =>
 
 /** One entry of a save's changed_data. */
 interface FieldChange {
-	action: 'insert' | 'update' | 'set_data';
+	action: 'insert' | 'set_data' | 'remove';
 	id: number | string | null;
 	value: unknown;
 }
 
-/** A literal value as an item: an object is the item itself, a scalar its `value`. */
-function literalItem(value: unknown): Record<string, unknown> {
+/**
+ * A literal value as an item: an object is the item itself, a scalar the value of
+ * the model's own shape — so what a call stores is what an exact search of the same
+ * scalar finds (RDA-030: a date saved as `{value:'1933'}` was found by nothing, and
+ * every find_or_create of it made one more record). A list is no item: it was stored
+ * under its own indexes, `{"0": …}` (RDA-1774). Whether an object names a field its
+ * model reads is the save door's law (item_content_law.ts).
+ */
+async function literalItem(slice: FieldSlice, value: unknown): Promise<Record<string, unknown>> {
+	assertWritableLiteral(slice, value);
+	if (slice.model === 'component_json') return jsonItem(value);
+	if (Array.isArray(value)) {
+		throw new DedaloError('request.invalid', {
+			publicMessage: `Field '${slice.fieldTipo}' (${slice.model}) takes one value per call, not a list.`,
+		});
+	}
+	if (typeof value === 'object') return { ...(value as object) };
+	return scalarItem(slice, value);
+}
+
+/** There is a value, and the field stores one of its own. */
+function assertWritableLiteral(slice: FieldSlice, value: unknown): void {
 	if (value === null || value === undefined) {
 		throw new DedaloError('request.invalid', {
 			publicMessage: 'set_field needs a value (use remove to clear).',
 		});
 	}
-	return typeof value === 'object' ? { ...(value as object) } : { value };
+	if (getComponentModel(slice.model)?.derived === true) {
+		throw computedField(slice.fieldTipo, slice.model);
+	}
+}
+
+/** The keys of a stored JSON item, as dedalo_read_record shows it. */
+const JSON_ITEM_KEYS: ReadonlySet<string> = new Set(['id', 'lang', 'value']);
+
+/**
+ * A JSON field's document as its item (RDA-1774): any JSON is the document itself, stored
+ * under `value`; what already is such an item (`value`, with at most `id` and `lang`
+ * beside it) is taken as it is. The bare document was stored AS the item: the field read
+ * empty and its earlier document was gone.
+ */
+function jsonItem(value: unknown): Record<string, unknown> {
+	if (!isJsonObject(value) || !Object.hasOwn(value, 'value')) return { value };
+	return Object.keys(value).every((key) => JSON_ITEM_KEYS.has(key)) ? { ...value } : { value };
+}
+
+/** A scalar in the shape its model stores. */
+async function scalarItem(slice: FieldSlice, value: unknown): Promise<Record<string, unknown>> {
+	switch (slice.model) {
+		case 'component_date':
+			return { start: await scalarDate(slice.fieldTipo, value) };
+		case 'component_iri':
+			return { iri: value };
+		case 'component_number':
+			return { value: scalarNumber(value) };
+		default:
+			return { value };
+	}
+}
+
+/** A numeric text as its number; anything else goes on to the save door's own refusal. */
+function scalarNumber(value: unknown): unknown {
+	const text = typeof value === 'string' ? value.trim() : '';
+	return /^-?\d+(?:\.\d+)?$/.test(text) ? Number(text) : value;
+}
+
+/** The dd_date a date text spells, read by the search's own grammar (a duration has none). */
+async function scalarDate(fieldTipo: string, value: unknown): Promise<Record<string, number>> {
+	const mode = dateModeOf(await getEffectivePropertiesByTipo(fieldTipo));
+	const parsed = mode === 'period' ? null : normalizeDateQ(String(value));
+	if (parsed === null || parsed.op !== '') {
+		throw new DedaloError('request.invalid', {
+			publicMessage: `Field '${fieldTipo}' takes a date such as 1936, 1936-05 or 1936-05-03 (a duration: {period:{year,month,day}}).`,
+		});
+	}
+	const { op: _comparison, ...fields } = parsed;
+	return Object.fromEntries(
+		Object.entries(fields).filter((entry): entry is [string, number] => entry[1] !== null),
+	);
 }
 
 /**
@@ -229,15 +312,111 @@ async function linkValue(
 	const locator = conformLocatorValue(value);
 	// SEC7-121: verify the target section is allowed by the link component's declared targets
 	// BEFORE checking record existence/scope (prevents 1-bit off-target existence oracle).
-	const targets = await resolveCallerTargets(slice.fieldTipo, sectionTipo);
-	if (targets.length > 0 && !(await isTargetAllowed(targets, locator.section_tipo))) {
-		throw new DedaloError('relation.insert_refused', {
-			message: `Target section '${locator.section_tipo}' is not allowed for '${slice.fieldTipo}'`,
-			coordinates: { reason: 'off_target', component_tipo: slice.fieldTipo },
-		});
-	}
+	await assertTargetAllowed(slice, sectionTipo, locator.section_tipo);
 	await assertTargetReachable(principal, locator.section_tipo, locator.section_id);
 	return locator;
+}
+
+/** The field takes links, and the target section is one it declares. */
+async function assertTargetAllowed(
+	slice: FieldSlice,
+	sectionTipo: string,
+	targetSection: string,
+): Promise<void> {
+	await assertTakesLinks(slice.fieldTipo);
+	const targets = await resolveCallerTargets(slice.fieldTipo, sectionTipo);
+	if (targets.length === 0 || (await isTargetAllowed(targets, targetSection))) return;
+	throw new DedaloError('relation.insert_refused', {
+		message: `Target section '${targetSection}' is not allowed for '${slice.fieldTipo}'`,
+		details: { constraint: 'off_target', section_tipo: targetSection },
+		coordinates: { reason: 'off_target', component_tipo: slice.fieldTipo },
+	});
+}
+
+/**
+ * A write's value judged as the write itself will (RDA-833), nothing written: a plan is
+ * confirmed only when each link it makes is to an allowed, reachable record and each scalar
+ * is one its field takes. `isPending` marks an id only apply will know (the record an
+ * earlier op creates): its section is judged now, the record itself then. A field that
+ * stores no link refuses it now, as it would then.
+ */
+export async function assertFieldValue(
+	principal: Principal,
+	sectionTipo: string,
+	fieldTipo: string,
+	value: unknown,
+	isPending: (id: unknown) => boolean,
+): Promise<void> {
+	const slice = await fieldSlice(fieldTipo, undefined);
+	const { section_tipo: target, section_id: id } = Object(value) as Record<string, unknown>;
+	if (isLinkField(slice) && isPending(id)) {
+		await assertTargetAllowed(slice, sectionTipo, String(target));
+		return;
+	}
+	const change = await appendChange(principal, sectionTipo, slice, value);
+	assertNotRefused(slice, changedItemsRefusal(slice.model, [change]));
+}
+
+/** Throw the save door's refusal of an item, named by its field. */
+function assertNotRefused(slice: FieldSlice, refusal: string | null): void {
+	if (refusal === null) return;
+	throw new DedaloError('request.invalid', {
+		publicMessage: `Field '${slice.fieldTipo}' (${slice.model}): ${refusal}`,
+	});
+}
+
+/** The item operation a dedalo_save_component call asks for (its args, as given). */
+interface SavedChange {
+	action: string;
+	item_id?: number | null;
+	value?: unknown;
+}
+
+/**
+ * A dedalo_save_component change judged as its save will judge it (RDA-1697), nothing
+ * written. This tool sends the raw item, so the rules are the save door's: a remove names
+ * its item (a child: its record), an insert and an update carry an item of the shape the
+ * field stores, and a link's section is one the field declares.
+ */
+export async function assertSavedChange(
+	sectionTipo: string,
+	fieldTipo: string,
+	{ action, item_id: itemId, value }: SavedChange,
+): Promise<void> {
+	await assertRemoveNamesItem(action, itemId, sectionTipo, fieldTipo);
+	await assertOwnsValue(action, fieldTipo);
+	if (!(await carriesValue(action, fieldTipo))) return;
+	const slice = await fieldSlice(fieldTipo, undefined);
+	assertNotRefused(slice, await savedItemRefusal(slice, action, value));
+	if (action === 'remove' || !isLinkField(slice)) return;
+	const { section_tipo: target } = value as Record<string, unknown>;
+	await assertTargetAllowed(slice, sectionTipo, String(target));
+}
+
+/** Whether the save reads the call's `value`: a child, alone, is removed by the record it names. */
+async function carriesValue(action: string, fieldTipo: string): Promise<boolean> {
+	if (action === 'remove') return isChildrenField(fieldTipo);
+	return action !== 'clear';
+}
+
+/** Why the save door would not take this raw item for the slice's field, or null. */
+async function savedItemRefusal(
+	slice: FieldSlice,
+	action: string,
+	value: unknown,
+): Promise<string | null> {
+	if (action === 'update' && (await isChildrenField(slice.fieldTipo))) {
+		return "a children field takes 'insert' and 'remove' only";
+	}
+	const refusal = changedItemsRefusal(slice.model, [{ action, value }]);
+	if (refusal !== null || !isLinkField(slice)) return refusal;
+	return namesRecord(value) ? null : 'a link names its record by section_tipo and section_id';
+}
+
+/** Whether a stored-shape link says which record it points at. */
+function namesRecord(link: unknown): boolean {
+	const { section_tipo: section, section_id: id } = Object(link) as Record<string, unknown>;
+	return typeof section === 'string' && (id ?? null) !== null;
 }
 
 /** The change that ADDS `value` to the slice. */
@@ -249,14 +428,16 @@ async function appendChange(
 ): Promise<FieldChange> {
 	const added = isLinkField(slice)
 		? await linkValue(principal, sectionTipo, slice, value)
-		: literalItem(value);
+		: await literalItem(slice, value);
 	return { action: 'insert', id: null, value: added };
 }
 
 /**
- * The change that REPLACES what the slice holds with `value`: the whole locator
- * list of a link field; ONLY the requested language's item of a literal
- * (translations survive), an insert when that language holds none.
+ * The change that REPLACES what the slice holds with `value`: the whole locator list of a
+ * link field; every item of the REQUESTED language of a literal (translations survive),
+ * as one `set_data` and so one Time Machine row (RDA-486: an `update` overwrote the first
+ * value and left the others stored). The slice's first item keeps its id, which pairs it
+ * with its translations.
  */
 async function replaceChange(
 	principal: Principal,
@@ -271,26 +452,18 @@ async function replaceChange(
 			value: [await linkValue(principal, record.sectionTipo, slice, value)],
 		};
 	}
-	const item = literalItem(value);
+	const item = await literalItem(slice, value);
 	const existing = await sliceItem(record, slice);
-	return existing?.id === undefined
-		? { action: 'insert', id: null, value: item }
-		: {
-				action: 'update',
-				id: existing.id,
-				value: { ...item, id: existing.id, lang: slice.lang },
-			};
+	if (existing?.id !== undefined) item.id = existing.id;
+	return { action: 'set_data', id: null, value: [item] };
 }
 
 /**
- * The item a replace overwrites. It lives in the SLICE the save writes: a field
- * whose value is lang-sliced (translatable, or a transliterable — every
- * component_iri, any with_lang_versions component; resolver.ts
- * savesInRequestLang) matches ONLY an item of the requested lang. A
- * transliterable's lg-nolan base is never the item to replace in its lg-ell
- * version: the update would carry the base's id into the lg-ell slice, find no
- * such id there and append — a second version instead of a replaced one. A plain
- * non-translatable has one slice (lg-nolan): any stored item is it.
+ * The first item of the SLICE a replace overwrites: a field whose value is
+ * lang-sliced (translatable, or a transliterable — every component_iri, any
+ * with_lang_versions component; resolver.ts savesInRequestLang) matches ONLY an item
+ * of the requested lang, never a transliterable's lg-nolan base when its lg-ell
+ * version is written. A plain non-translatable has one slice (lg-nolan).
  */
 async function sliceItem(
 	record: { sectionTipo: string; sectionId: number },
@@ -332,33 +505,42 @@ async function saveField(
  * literal components take a scalar value (an {id?, lang?, value} item is
  * built), link components take a locator {section_tipo, section_id}.
  * `mode:'append'` (default) adds; `mode:'replace'` overwrites — for literals
- * only the requested language's item, for link fields the whole locator list.
+ * every value of the requested language, for link fields the whole locator list.
  */
-export async function setField(
+export async function setField(principal: Principal, input: FieldWrite): Promise<WrittenField> {
+	return writeField(principal, input, async () => undefined);
+}
+
+interface FieldWrite {
+	section_tipo: string;
+	section_id: number;
+	field: string;
+	value?: unknown;
+	lang?: string;
+	mode?: 'append' | 'replace';
+}
+
+interface WrittenField {
+	section_tipo: string;
+	section_id: number;
+	tipo: string;
+	data: unknown;
+}
+
+/** The write of both field tools: `judgeField` is the tool's own question about the field, asked once the caller may write it. */
+async function writeField(
 	principal: Principal,
-	input: {
-		section_tipo: string;
-		section_id: number;
-		field: string;
-		value?: unknown;
-		lang?: string;
-		mode?: 'append' | 'replace';
-	},
-): Promise<{ section_tipo: string; section_id: number; tipo: string; data: unknown }> {
+	input: FieldWrite,
+	judgeField: (fieldTipo: string) => Promise<void>,
+): Promise<WrittenField> {
 	const sectionTipo = assertValidTipo(input.section_tipo, 'mcp.set_field.section_tipo');
-	// SEC7-125: verify section read grant before resolving field labels.
-	if ((await getPermissions(principal, sectionTipo, sectionTipo)) < 1) {
-		throw new DedaloError('perm.denied', {
-			message: `Section is out of the user scope (${sectionTipo})`,
-			coordinates: { section_tipo: sectionTipo },
-		});
-	}
-	const fieldTipo = await resolveFieldReference(sectionTipo, input.field);
+	const fieldTipo = await resolveFieldReference(principal, sectionTipo, input.field);
 	const { sectionId } = await authorizeWrite(
 		principal,
 		{ section_tipo: sectionTipo, component_tipo: fieldTipo, section_id: input.section_id },
 		'mcp.set_field',
 	);
+	await judgeField(fieldTipo);
 	const slice = await fieldSlice(fieldTipo, input.lang);
 	const record = { sectionTipo, sectionId };
 	const change =
@@ -380,66 +562,150 @@ export async function portalLink(
 		target: { section_tipo: string; section_id: number };
 	},
 ): Promise<{ linked: boolean; tipo: string; data: unknown }> {
-	const result = await setField(principal, {
-		section_tipo: input.section_tipo,
-		section_id: input.section_id,
-		field: input.field,
-		value: input.target,
-		mode: 'append',
-	});
+	const { target, ...address } = input;
+	const result = await writeField(principal, { ...address, value: target }, assertTakesLinks);
 	return { linked: true, tipo: result.tipo, data: result.data };
 }
 
-/** Remove one locator from a link field (the human delete_locator action). */
+/** The link an unlink names: a record's address, and which link when several point at it. */
+interface UnlinkTarget {
+	section_tipo: string;
+	section_id: number;
+	item_id?: number;
+}
+
+/**
+ * Remove ONE link of a link field (the human delete_locator action). A field can hold
+ * several links to one record (two tags of one indexation, two frames): then the call names
+ * the one it means by `item_id`, or is refused with the links it could mean (RDA-847).
+ * `remaining`: how many links to that record are still there.
+ */
 export async function portalUnlink(
 	principal: Principal,
 	input: {
 		section_tipo: string;
 		section_id: number;
 		field: string;
-		target: { section_tipo: string; section_id: number };
+		target: UnlinkTarget;
 	},
-): Promise<{ unlinked: boolean; tipo: string }> {
+): Promise<{ unlinked: boolean; tipo: string; remaining: number }> {
 	const sectionTipo = assertValidTipo(input.section_tipo, 'mcp.unlink.section_tipo');
-	const fieldTipo = await resolveFieldReference(sectionTipo, input.field);
+	const fieldTipo = await resolveFieldReference(principal, sectionTipo, input.field);
 	const { sectionId } = await authorizeWrite(
 		principal,
 		{ section_tipo: sectionTipo, component_tipo: fieldTipo, section_id: input.section_id },
 		'mcp.portal_unlink',
 	);
+	const target = { ...conformLocatorValue(input.target), item_id: input.target.item_id };
+	const slice = await fieldSlice(fieldTipo, undefined);
+	const record = { sectionTipo, sectionId };
+	if (await isChildrenField(fieldTipo)) {
+		await unlinkChild(principal, record, slice, target);
+		return { unlinked: true, tipo: fieldTipo, remaining: 0 };
+	}
+
+	assertStoresLinks(slice);
 
 	// compareLocators is STRICT on any property present on one side only (the
 	// stored locator carries its allocated item id) — so resolve the exact
 	// stored locator for the target and send THAT, like the human client does
 	// with the rendered value.
-	const targetSection = assertValidTipo(
-		input.target.section_tipo,
-		'mcp.unlink.target.section_tipo',
-	);
-	const targetId = Math.floor(input.target.section_id);
-	const model = (await getModelByTipo(fieldTipo)) ?? '';
-	// Match on the target locator via the canonical locator law (loose-numeric
-	// section_id: a stored '05' matches 5), restricted to the two identity
-	// properties — never an inline === (S2-04/DEC-21 ratchet).
-	const target = { section_tipo: targetSection, section_id: targetId };
-	const stored = (await currentItems(sectionTipo, sectionId, fieldTipo, model)).find((item) =>
-		compareLocators(item as Locator, target as Locator, ['section_tipo', 'section_id']),
-	);
-	if (stored === undefined) {
-		throw new DedaloError('resource.not_found', {
-			publicMessage: `No locator to (${targetSection}/${targetId}) on ${fieldTipo}.`,
-		});
-	}
-
+	const links = (await currentItems(sectionTipo, sectionId, fieldTipo, slice.model)).filter(
+		// The canonical locator law (loose-numeric section_id: a stored '05' matches 5),
+		// restricted to the two identity properties — never an inline === (S2-04/DEC-21).
+		(item) => compareLocators(item as Locator, target as Locator, ['section_tipo', 'section_id']),
+	) as Record<string, unknown>[];
 	const outcome = await deletePortalLocator(
 		principal,
 		{ tipo: fieldTipo, section_tipo: sectionTipo, section_id: sectionId },
-		{ locator: stored as Record<string, unknown> },
+		{ locator: namedLink(links, target, fieldTipo) },
 	);
-	// A refusal (missing address, level < 2) now THROWS out of deletePortalLocator
-	// as a typed DedaloError — the MCP envelope converts it, so the former
-	// `errors[]` re-wrap is gone with the legacy shape.
-	return { unlinked: outcome.removed > 0, tipo: fieldTipo };
+	// A refusal (missing address, level < 2) THROWS out of deletePortalLocator
+	// as a typed DedaloError — the MCP envelope converts it.
+	return {
+		unlinked: outcome.removed > 0,
+		tipo: fieldTipo,
+		remaining: links.length - outcome.removed,
+	};
+}
+
+/**
+ * A field that stores links of its own. An index or an external field computes them: a
+ * link written there was read by nothing and counted as a pointer by its target
+ * (RDA-1715). A literal has none at all (RDA-1696).
+ */
+function assertStoresLinks({ fieldTipo, model }: Pick<FieldSlice, 'fieldTipo' | 'model'>): void {
+	if (getComponentModel(model)?.derived === true) throw computedField(fieldTipo, model);
+	if (getColumnNameByModel(model) === LINK_COLUMN) return;
+	throw new DedaloError('request.invalid', {
+		publicMessage: `Field '${fieldTipo}' (${model}) is no link field.`,
+	});
+}
+
+/**
+ * Whether links are made and removed through this field: one that stores them, or a
+ * children field, whose save writes each child's own parent link. Asked by the tools and,
+ * before anyone confirms it, for a plan.
+ */
+export async function assertTakesLinks(fieldTipo: string): Promise<void> {
+	if (await isChildrenField(fieldTipo)) return;
+	assertStoresLinks({ fieldTipo, model: (await getModelByTipo(fieldTipo)) ?? '' });
+}
+
+/** What tells apart two links to one record. */
+const LINK_IDENTITY = ['type', 'tag_id', 'id_key', 'lang'] as const;
+
+/** The one stored link a target names; several it could mean are a refusal that lists them. */
+function namedLink(
+	links: readonly Record<string, unknown>[],
+	target: UnlinkTarget,
+	fieldTipo: string,
+): Record<string, unknown> {
+	const named = links.filter(
+		(link) => target.item_id === undefined || Number(link.id) === target.item_id,
+	);
+	const [link, another] = named;
+	if (link === undefined) throw noSuchLink(target, fieldTipo);
+	if (another === undefined) return link;
+	throw new DedaloError('request.invalid', {
+		publicMessage: `${named.length} links of ${fieldTipo} point at (${target.section_tipo}/${target.section_id}): name one by target.item_id.`,
+		extend: {
+			candidates: named.slice(0, 10).map((entry) => ({
+				item_id: entry.id ?? null,
+				...Object.fromEntries(
+					LINK_IDENTITY.filter((key) => entry[key] !== undefined).map((key) => [key, entry[key]]),
+				),
+			})),
+		},
+	});
+}
+
+function noSuchLink(target: UnlinkTarget, fieldTipo: string): DedaloError {
+	return new DedaloError('resource.not_found', {
+		publicMessage: `No locator to (${target.section_tipo}/${target.section_id}) on ${fieldTipo}.`,
+	});
+}
+
+/**
+ * Unlink a CHILD (RDA-846): a children field stores nothing — its links are each child's own
+ * parent link — so the child is found through the field's reader and removed by the save that
+ * writes them (relations/children_write.ts: every child authorized, its own history row).
+ */
+async function unlinkChild(
+	principal: Principal,
+	record: { sectionTipo: string; sectionId: number },
+	slice: FieldSlice,
+	target: UnlinkTarget,
+): Promise<void> {
+	// lazy:boundary the MCP tools load without the engine's relation family
+	const { childAddresses } = await import('../../../core/relations/children.ts');
+	const children = await childAddresses(record.sectionId, record.sectionTipo, slice.fieldTipo);
+	const child = children.find((entry) =>
+		compareLocators(entry as Locator, { ...target }, ['section_tipo', 'section_id']),
+	);
+	if (child === undefined) throw noSuchLink(target, slice.fieldTipo);
+	const value = { section_tipo: target.section_tipo, section_id: target.section_id };
+	await saveField(principal, record, slice, [{ action: 'remove', id: null, value }]);
 }
 
 /**
@@ -534,16 +800,10 @@ async function planFills(
 ): Promise<FieldFill[]> {
 	const tipos = new Map<string, string>(); // a reference is resolved and authorized once
 	const fills = new Map<string, FieldFill>();
-	if ((await getPermissions(principal, sectionTipo, sectionTipo)) < 1) {
-		throw new DedaloError('perm.denied', {
-			message: `Section is out of the user scope (${sectionTipo})`,
-			coordinates: { section_tipo: sectionTipo },
-		});
-	}
 	for (const rule of rules) {
 		let fieldTipo = tipos.get(rule.field);
 		if (fieldTipo === undefined) {
-			fieldTipo = await resolveFieldReference(sectionTipo, rule.field);
+			fieldTipo = await resolveFieldReference(principal, sectionTipo, rule.field);
 			await authorizeSectionWrite(
 				principal,
 				{ section_tipo: sectionTipo, tipo: fieldTipo },
@@ -579,8 +839,8 @@ async function appendFill(
 }
 
 /**
- * The ONE record whose `match` fields equal the given values (exact search,
- * principal-scoped), null when none; several THROW `mcp.ambiguous_match` with the
+ * The ONE record whose `match` fields equal the given values (exact search — a date at
+ * its own precision, `1936` is no day of 1936; principal-scoped), null when none; several THROW `mcp.ambiguous_match` with the
  * candidates (the model refines or picks one explicitly).
  */
 async function findExactMatch(
@@ -593,7 +853,7 @@ async function findExactMatch(
 		filter: {
 			and: match.map((rule) => ({
 				field: rule.field,
-				op: 'eq' as const,
+				op: 'identical' as const,
 				value: rule.value,
 				lang: rule.lang,
 			})),
@@ -643,7 +903,9 @@ export async function duplicateRecord(
 // Specs
 // ---------------------------------------------------------------------------
 
-const targetShape = z.object({
+// STRICT, as every nested shape of a tool (RDA-1652): over stdio the SDK parses first, and a
+// plain object drops a misspelt key there before parseToolInput can refuse it.
+const targetShape = z.strictObject({
 	section_tipo: z.string().describe('Target record section tipo.'),
 	section_id: z.number().describe('Target record id.'),
 });
@@ -655,8 +917,8 @@ export const FIELDS_WRITE_SPECS: ToolSpec[] = [
 		description:
 			'Set one field of a record by tipo or human label. Literal fields take ' +
 			'a scalar value; link fields take a locator {section_tipo, section_id}. ' +
-			'mode "append" (default) adds; "replace" overwrites (literals: only the ' +
-			'given language; link fields: the whole locator list).',
+			'mode "append" (default) adds; "replace" overwrites (literals: every value ' +
+			'of the given language, and only of that one; link fields: the whole locator list).',
 		tier: 'agent',
 		write: true,
 		activity: { what: 'SAVE' },
@@ -675,7 +937,10 @@ export const FIELDS_WRITE_SPECS: ToolSpec[] = [
 			field: z.string().describe('Field tipo (e.g. "rsc85") or human label (e.g. "Name").'),
 			value: z
 				.unknown()
-				.describe('Scalar for literal fields; {section_tipo, section_id} for link fields.'),
+				.describe(
+					'Scalar for literal fields; {section_tipo, section_id} for link fields; ' +
+						'the whole document for a JSON field.',
+				),
 			lang: toolLang()
 				.optional()
 				.describe("Language for translatable literals (default: the session's data language)."),
@@ -711,8 +976,10 @@ export const FIELDS_WRITE_SPECS: ToolSpec[] = [
 		name: 'dedalo_portal_unlink',
 		title: 'Unlink a record',
 		description:
-			'Remove one locator from a link field of a record (the linked record ' +
-			'itself is untouched).',
+			'Remove one link from a link field of a record (the linked record ' +
+			'itself is untouched). When several links of the field point at the ' +
+			'target, name one by target.item_id; the refusal lists them. `remaining` ' +
+			'counts the links to the target still there.',
 		tier: 'agent',
 		write: true,
 		activity: {
@@ -722,14 +989,21 @@ export const FIELDS_WRITE_SPECS: ToolSpec[] = [
 		annotations: {
 			readOnlyHint: false,
 			destructiveHint: true,
-			idempotentHint: true,
+			// a retry can meet another link to the same record
+			idempotentHint: false,
 			openWorldHint: false,
 		},
 		inputShape: {
 			section_tipo: z.string().describe('Host record section tipo.'),
 			section_id: z.number().describe('Host record id.'),
 			field: z.string().describe('The link field (tipo or label).'),
-			target: targetShape,
+			target: targetShape.extend({
+				item_id: z
+					.number()
+					.int()
+					.optional()
+					.describe('The id of the one link meant, when several point at the target.'),
+			}),
 		},
 		handler: portalUnlink,
 	}),
@@ -737,7 +1011,8 @@ export const FIELDS_WRITE_SPECS: ToolSpec[] = [
 		name: 'dedalo_find_or_create',
 		title: 'Find or create a record',
 		description:
-			'Dedup primitive: exact-match the `match` fields; one hit returns it ' +
+			'Dedup primitive: exact-match the `match` fields (a date matches the year, month ' +
+			'or day it names); one hit returns it ' +
 			'(set is NOT applied), none creates the record and fills match+set, ' +
 			'several fail with ambiguous_match + candidates. Use this for extracted ' +
 			'entities (people, places) so they are never duplicated.',
@@ -758,7 +1033,7 @@ export const FIELDS_WRITE_SPECS: ToolSpec[] = [
 			section_tipo: z.string().describe('The section to find/create in, e.g. People.'),
 			match: z
 				.array(
-					z.object({
+					z.strictObject({
 						field: z.string().describe('Field tipo or label.'),
 						value: z.string().describe('Exact value to match.'),
 						lang: toolLang().optional(),
@@ -770,7 +1045,7 @@ export const FIELDS_WRITE_SPECS: ToolSpec[] = [
 				.describe('Identity fields (e.g. Name + Surname).'),
 			set: z
 				.array(
-					z.object({
+					z.strictObject({
 						field: z.string(),
 						value: z.unknown(),
 						lang: toolLang().optional(),
@@ -801,3 +1076,6 @@ export const FIELDS_WRITE_SPECS: ToolSpec[] = [
 		handler: duplicateRecord,
 	}),
 ];
+
+/** Test seam. */
+export const __test = { assertStoresLinks };

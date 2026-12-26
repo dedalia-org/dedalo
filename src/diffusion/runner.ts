@@ -75,6 +75,7 @@ import {
 import { DedaloError, isDedaloError, logError, toErrorBody } from '../core/errors/index.ts';
 import { reportDegraded } from '../core/errors/swallow.ts';
 import { emit } from '../core/log/emit.ts';
+import { startCacheRelay } from '../core/section_record/cache_relay.ts';
 import { resolveLivePrincipal } from '../core/security/live_principal.ts';
 import { getPermissions, resolvePrincipal } from '../core/security/permissions.ts';
 import {
@@ -214,6 +215,10 @@ async function runStubJob(job: DiffusionJobRow, lease: JobLease): Promise<void> 
 /** The job's totals.msg while a fenced unit waits for a busy publication target. */
 export const TARGET_BUSY_MSG = 'Waiting for the publication target (busy)…';
 
+/** The job's totals.msg when a resumed run finds its element changed (mustStartOver). */
+const PLAN_CHANGED_MSG =
+	'The element changed since the interrupted attempt: publishing again from the first record…';
+
 /** The resolver's keyset batch when DEDALO_DIFFUSION_BATCH_RECORDS is unset (resolver default). */
 const DEFAULT_BATCH_RECORDS = 500;
 
@@ -245,6 +250,50 @@ interface RunCheckpoint {
 	batch_seq: number;
 	writer?: unknown;
 	errors?: string[];
+	/** The plan the committed batches were written under (plan/fingerprint.ts). */
+	plan: string;
+}
+
+/**
+ * Must a stored checkpoint be dropped and the run start over? One without `v: 2` cannot say what
+ * was published. One whose batches were written under another plan — the element was corrected
+ * before the requeue, or the checkpoint is too old to name its plan — would leave the records
+ * before the cursor in the old shape and end "OK" (RDA-793).
+ */
+async function mustStartOver(
+	lease: JobLease,
+	stored: Partial<RunCheckpoint>,
+	plan: string,
+): Promise<boolean> {
+	if (stored.v !== 2) return Object.keys(stored).length > 0;
+	if (!stored.batch_seq || stored.plan === plan) return false;
+	emit({
+		severity: 'warn',
+		subsystem: 'diffusion.runner',
+		event: 'resume_starts_over',
+		fields: { job: lease.job_id, msg: PLAN_CHANGED_MSG },
+	});
+	await updateJobProgress(lease, { counter: 0, msg: PLAN_CHANGED_MSG });
+	return true;
+}
+
+/** Pay the pending unpublishes a first invocation finds; what is still owed is reported. */
+async function payPendingUnpublishes(trackError: (message: string) => void): Promise<void> {
+	// lazy:cold only a run's first invocation pays the pending rows
+	const { retryPendingUnpublishOpportunistically } = await import('./jobs/pending_retry.ts');
+	const retryReport = await retryPendingUnpublishOpportunistically();
+	for (const msg of retryReport.log) {
+		emit({
+			severity: 'info',
+			subsystem: 'diffusion.runner',
+			event: 'pending_retry',
+			fields: { msg },
+		});
+	}
+	// A debt still owed after the retry is a PARTIAL publication in the only
+	// sense the operator cares about: records the archive deleted are still
+	// live on the public site. It belongs in the job row, not just on stderr.
+	for (const line of retryReport.errors) trackError(line);
 }
 
 /** `lines` then `extra`, deduplicated, capped at MAX_PERSISTED_ERRORS. */
@@ -652,16 +701,16 @@ async function finalizeClosedRun(
 	});
 }
 
-/** Mark publishing records absent from `present` (or all when `present` is null) as vanished. */
+/** Mark publishing records absent from `present` as vanished. */
 function collectVanishedRecords(
 	publishing: ReturnType<typeof publishedRecordsOf>,
-	present: Set<string> | null,
+	present: Set<string>,
 	vanished: Set<string>,
 	unpublishIds: (number | string)[],
 ): void {
 	for (const record of publishing) {
 		const key = String(record.sectionId);
-		if (present?.has(key)) continue;
+		if (present.has(key)) continue;
 		vanished.add(key);
 		unpublishIds.push(record.sectionId);
 	}
@@ -669,17 +718,12 @@ function collectVanishedRecords(
 
 /**
  * Revalidate publishing records against the archive under the target fence:
- * records deleted while waiting (or whose table lookup returned null, SEC7-062)
+ * records deleted while waiting (or whose section names no table, SEC7-062)
  * are moved to unpublishIds and filtered from rows and rdf documents.
  */
 async function revalidateBatchRecords(
 	batch: ResolvedBatch,
-	getMatrixTableFromTipo: (sectionTipo: string) => Promise<string | null>,
-	existingSectionIds: (
-		table: string,
-		sectionTipo: string,
-		ids: (number | string)[],
-	) => Promise<Set<string>>,
+	stillPresent: (sectionTipo: string, ids: (number | string)[]) => Promise<Set<string>>,
 ): Promise<{
 	rows: ResolvedBatch['rows'];
 	documents: NonNullable<ResolvedBatch['graphs']>;
@@ -693,16 +737,10 @@ async function revalidateBatchRecords(
 	const publishing = publishedRecordsOf(batch);
 	const vanished = new Set<string>();
 	if (publishing.length > 0) {
-		const table = await getMatrixTableFromTipo(batch.section.sectionTipo);
-		// SEC7-062: fail closed when matrix table lookup returns null (treat as vanished, never publish).
-		const present =
-			table === null
-				? null
-				: await existingSectionIds(
-						table,
-						batch.section.sectionTipo,
-						publishing.map((record) => record.sectionId),
-					);
+		const present = await stillPresent(
+			batch.section.sectionTipo,
+			publishing.map((record) => record.sectionId),
+		);
 		collectVanishedRecords(publishing, present, vanished, unpublishIds);
 		if (vanished.size > 0) rows = rows.filter((row) => !vanished.has(String(row.sectionId)));
 	}
@@ -732,14 +770,16 @@ async function runPublicationJob(
 	const { getDiffusionWriter } = await import('./writers/registry.ts');
 	const { resolvePublication } = await import('./resolve/resolver.ts');
 	const { replayFrontier } = await import('./resolve/frontier_ledger.ts');
-	const { existingSectionIds } = await import('./resolve/selection.ts');
+	// lazy:cold the archive's own answer, read with the batch once the run holds its lease
+	const { archivedSectionIds } = await import('./resolve/selection.ts');
 	const { planDegradationReportLines } = await import('./plan/compile.ts');
-	const { retryPendingUnpublishOpportunistically } = await import('./jobs/pending_retry.ts');
-	const { getMatrixTableFromTipo } = await import('../core/ontology/resolver.ts');
+	// lazy:cold read with the plan, once the run holds its lease
+	const { planFingerprint } = await import('./plan/fingerprint.ts');
 
 	// RUNNER_POOL_MIN (3) connections: the run-start drain's advisory lock, the fenced unit, the heartbeat beside it.
 	assertRunnerPool();
 	const plan = await getCompiledPlan(job.spec.diffusion_element_tipo);
+	const planPrint = await planFingerprint(plan);
 	const writer = getDiffusionWriter(plan.format);
 	const targetKey = publicationTargetLockKey(plan);
 	// DDL outside every unit: its memo must never record a CREATE a rolled-back
@@ -776,7 +816,7 @@ async function runPublicationJob(
 		processed = 0;
 		linkedProcessed = 0;
 	};
-	if (stored.v !== 2 && Object.keys(stored).length > 0) await resetRun();
+	if (await mustStartOver(lease, stored, planPrint)) await resetRun();
 
 	// COMPILE-TIME degradations (audit B3): fields whose ddo chain was narrowed
 	// so the element could publish at all. They are seeded into the run's error
@@ -795,14 +835,7 @@ async function runPublicationJob(
 	// :174): a RESUME (committed batches in the ledger) is the continuation of a
 	// run that already paid this debt, not a new occasion to pay it.
 	const isFirstInvocation = batchSeq === 0;
-	if (isFirstInvocation) {
-		const retryReport = await retryPendingUnpublishOpportunistically();
-		for (const line of retryReport.log) console.error(`[diffusion runner] ${line}`);
-		// A debt still owed after the retry is a PARTIAL publication in the only
-		// sense the operator cares about: records the archive deleted are still
-		// live on the public site. It belongs in the job row, not just on stderr.
-		for (const line of retryReport.errors) trackError(line);
-	}
+	if (isFirstInvocation) await payPendingUnpublishes(trackError);
 
 	// Resume: the frontier the committed batches left, replayed from the run
 	// ledger; the writer from its own checkpoint.
@@ -919,7 +952,7 @@ async function runPublicationJob(
 				// ── TARGET PHASE ── revalidate under the lock: a record deleted from
 				// the archive while this batch waited is unpublished, never written.
 				const { rows, documents, unpublishIds, publishing, vanished, unpublishSet } =
-					await revalidateBatchRecords(batch, getMatrixTableFromTipo, existingSectionIds);
+					await revalidateBatchRecords(batch, archivedSectionIds);
 				if (documents.length > 0 && session.writeGraphs === undefined) {
 					throw new DedaloError('internal.invariant', {
 						message: `diffusion runner: plan '${plan.planId}' resolved rdf graphs but its writer has no writeGraphs`,
@@ -1044,6 +1077,7 @@ async function runPublicationJob(
 						batch_seq: nextSeq,
 						writer: writerCheckpoint,
 						errors: mergeErrorLines(errors, batchErrorLines),
+						plan: planPrint,
 					};
 					await checkpointJob(lease, checkpoint as unknown as Record<string, unknown>);
 					return { processed: nextProcessed, linked: nextLinked };
@@ -1067,13 +1101,7 @@ async function runPublicationJob(
 				const replay = await replayTargetLedgers(
 					survivors,
 					(work) => withFencedBatch(lease, targetKey, work, { onBusy: reportTargetBusy }),
-					async (sectionTipo, sectionIds) => {
-						const table = await getMatrixTableFromTipo(sectionTipo);
-						// SEC7-062: fail closed when table lookup returns null (do not claim records are present).
-						return table === null
-							? new Set<string>()
-							: existingSectionIds(table, sectionTipo, sectionIds);
-					},
+					archivedSectionIds,
 				);
 				if (!replay.replayed) trackError(replay.error);
 				throw error;
@@ -1258,6 +1286,9 @@ if (import.meta.main) {
 	// reach every copy host's agent now, not at the server's next reconcile
 	// (PUBLICATION_HOST_SPEC §5.2 M2). Drained, bounded, before exit.
 	const relay = startRunnerMediaCopyRelay();
+	// A label or an ontology node edited while this run lasts is read fresh (RDA-1445);
+	// closeDatabasePool ends it.
+	await startCacheRelay('background');
 	await runJob(jobId, epoch);
 	await relay.stop();
 	await closeDatabasePool();

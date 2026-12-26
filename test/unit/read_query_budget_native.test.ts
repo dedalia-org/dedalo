@@ -9,7 +9,7 @@
  * full-row reads PER CHILD (the parent-link id_key, then the order value), so
  * the 440-wide node below cost ~881 statements to answer; it now costs ONE
  * batched read per section_tipo group, resolved in process by the shared
- * pairing rule (`ts_object/node_repository.ts` `pickOrderValueForParent`).
+ * pairing rule (`concepts/parent_order.ts` `pickOrderValueForParent`).
  *
  * ONE CEILING PER SHAPE. A single "reads are cheap" number generalises to
  * nothing: a list page, a wide node's children and a whole subtree pay

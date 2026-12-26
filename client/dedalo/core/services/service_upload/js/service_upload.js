@@ -73,7 +73,7 @@
 * - `sys_get_temp_dir`    {string}  — server system temp directory.
 * - `upload_tmp_dir`      {string}  — PHP upload_tmp_dir ini value.
 * - `upload_tmp_perms`    {number}  — octal permissions of upload_tmp_dir.
-* - `session_cache_expire`{number}  — PHP session.cache_expire in minutes.
+* - `upload_abandoned_hours` {number} — hours without a change after which an unfinished upload is removed.
 * - `upload_service_chunk_files` {number|boolean} — chunk size in MB, or false = disabled.
 * - `pdf_ocr_engine`      {boolean} — whether the server's ocrmypdf binary is present and executable.
 * - `pdf_ocr_langs`       {Array<string>} — application langs (`lg-*`) whose Tesseract model is
@@ -259,7 +259,7 @@ service_upload.prototype.build = async function(autoload=false) {
 			self.sys_get_temp_dir			= system_info.sys_get_temp_dir
 			self.upload_tmp_dir				= system_info.upload_tmp_dir
 			self.upload_tmp_perms			= system_info.upload_tmp_perms
-			self.session_cache_expire		= system_info.session_cache_expire
+			self.upload_abandoned_hours		= system_info.upload_abandoned_hours
 			self.upload_service_chunk_files	= system_info.upload_service_chunk_files
 			self.pdf_ocr_engine				= system_info.pdf_ocr_engine
 			self.pdf_ocr_langs				= Array.isArray(system_info.pdf_ocr_langs)
@@ -299,11 +299,21 @@ service_upload.prototype.build = async function(autoload=false) {
 * caller's `files_data`, adopted once and held forever; replacing it leaves every
 * importer reading a detached array and sending zero files.
 *
+* @param {Array<string>} [keep] - Staged names (`tmp_name`) whose rows STAY: the
+*   files a stopped import did not reach. Omitted or empty = every row goes.
 * @returns {boolean} true when a queue existed and was cleared.
 */
-service_upload.prototype.reset_queue = function() {
+service_upload.prototype.reset_queue = function(keep) {
 
 	const self = this
+
+	if (self.queue && Array.isArray(keep) && keep.length>0) {
+		// a copy: `remove` splices the entries in place. The staged bytes are not
+		// touched — the server consumed those it imported.
+		const reached = self.queue.entries.filter(el => !keep.includes(el.tmp_name))
+		reached.forEach(el => { self.queue.remove(el.id) })
+		return true
+	}
 
 	if (self.queue) {
 		self.queue.clear()
@@ -390,7 +400,7 @@ service_upload.prototype.destroy = async function(delete_self=true, delete_depen
 *   "sys_get_temp_dir":         <string>,
 *   "upload_tmp_dir":           <string>,
 *   "upload_tmp_perms":         <number>,
-*   "session_cache_expire":     <number>,  // minutes
+*   "upload_abandoned_hours":   <number>,
 *   "upload_service_chunk_files": <number|false>,
 *   "pdf_ocr_engine":           <boolean>,
 *   "pdf_ocr_langs":            <string[]>  // e.g. ["lg-spa","lg-eng"]

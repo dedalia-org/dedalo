@@ -175,7 +175,7 @@ describe('tool_identify::cluster — a background submit refuses a bad lang BEFO
 		const loaded = { module: tool, dir: '/x', rootIndex: 0 };
 		for (const lang of ['lg-SPA', 'lg-zzzq']) {
 			const before = getBackgroundJobStats().total;
-			const laneBefore = mediaJobs.jobsForUser(-1).length;
+			const laneBefore = (await mediaJobs.jobsForUserAsync(-1)).length;
 			let thrown: unknown;
 			try {
 				scheduleBackground(loaded, 'cluster', spec, { section_tipo: 'test3', lang }, ADMIN, -1);
@@ -185,7 +185,7 @@ describe('tool_identify::cluster — a background submit refuses a bad lang BEFO
 			expect(thrown, lang).toBeInstanceOf(DedaloError);
 			expect((thrown as DedaloError).code, lang).toBe('request.invalid_options');
 			expect(getBackgroundJobStats().total, lang).toBe(before);
-			expect(mediaJobs.jobsForUser(-1).length, lang).toBe(laneBefore);
+			expect((await mediaJobs.jobsForUserAsync(-1)).length, lang).toBe(laneBefore);
 		}
 	});
 });

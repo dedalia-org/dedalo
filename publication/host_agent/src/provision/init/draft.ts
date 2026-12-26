@@ -59,7 +59,7 @@ import { unitOptionId, workUnitLabel } from './pair';
 import { groupHolders } from './parse/accounts';
 import { isNetworkFs, mountOf } from './parse/mounts';
 import { sandboxHides } from './parse/systemd';
-import type { DeclaredFacts, FpmInstall, HostFacts, ItemArea, ItemOption, Vhost, WorkUnit } from './types';
+import type { DeclaredFacts, FpmInstall, HostFacts, ItemArea, ItemOption, OtherSite, Vhost, WorkUnit } from './types';
 import { judgeSiteLogs } from './web_logs';
 
 export { isNetworkFs, mountOf, sandboxHides, unitOptionId };
@@ -236,6 +236,16 @@ function mediaWithConsent(media: HostDeclaration['media'], existing: HostDeclara
   const kept = existing?.media.selinux_label === true && existing.media.mode === 'shared' && existing.media.root === media.root;
   if (media.selinux_label === true || answers.get('selinux.media_access') === 'act' || kept) return { ...media, selinux_label: true };
   return media;
+}
+
+/**
+ * The work system's media folders (`media.url_dir`, `media.image_folder`): the draft's, else the
+ * existing declaration's — a draft that says nothing never undoes what an operator declared (the
+ * host map is bound to it, and apply would stop).
+ */
+function mediaWithFolders(media: HostDeclaration['media'], existing: HostDeclaration | null): HostDeclaration['media'] {
+  const { url_dir = existing?.media.url_dir, image_folder = existing?.media.image_folder } = media;
+  return { ...media, ...(url_dir === undefined ? {} : { url_dir }), ...(image_folder === undefined ? {} : { image_folder }) };
 }
 
 /**
@@ -436,11 +446,22 @@ export const SHARED_SITE_DIRS: readonly string[] = Object.freeze([
 
 const inside = (path: string, dir: string): boolean => path === dir || path.startsWith(`${dir}/`);
 
-/** Is `home` a directory init may take as a site's own without asking? (The rule above.) */
-export function dedicatedSiteDir(home: string, domain: string, others: readonly Pick<Vhost, 'serverName' | 'documentRoot'>[]): boolean {
+const withoutSlash = (path: string): string => path.replace(/\/+$/, '') || '/';
+
+/**
+ * The other sites served from `home` or below it (HostFacts.web.otherSites). A vhost serving the
+ * SAME directory as this site's own is this site under another name, never another one.
+ */
+export function otherSitesIn<T extends Pick<OtherSite, 'documentRoot'>>(home: string, ownRoot: string | null, others: readonly T[]): T[] {
+  const own = ownRoot === null ? null : withoutSlash(ownRoot);
+  return others.filter(row => withoutSlash(row.documentRoot) !== own && inside(withoutSlash(row.documentRoot), withoutSlash(home)));
+}
+
+/** Is `home`, the directory that holds `ownRoot`, one init may take as a site's own without asking? (The rule above.) */
+function dedicatedSiteDir(home: string, ownRoot: string, others: readonly OtherSite[]): boolean {
   if (!SITE_TREES.some(tree => home !== tree && inside(home, tree))) return false;
   if (FORBIDDEN_HOMES.includes(home) || SHARED_SITE_DIRS.includes(home)) return false;
-  return !others.some(row => row.serverName !== domain && row.documentRoot !== null && inside(row.documentRoot.replace(/\/+$/, ''), home));
+  return otherSitesIn(home, ownRoot, others).length === 0;
 }
 
 /**
@@ -449,18 +470,18 @@ export function dedicatedSiteDir(home: string, domain: string, others: readonly 
  * nothing to read (no vhost, no DocumentRoot), when that directory is the default anyway, or when
  * it is not positively the site's own directory (dedicatedSiteDir: a DocumentRoot of
  * `/var/www/html` or `/usr/share/nginx/html` says nothing of a home) — the default
- * `/home/<domain>` then stands. `others`: every vhost of the host (another site under the same
+ * `/home/<domain>` then stands. `others`: the host's other sites (one under the same
  * directory makes it shared).
  */
 export function homeOfVhost(
   domain: string,
   vhost: Pick<Vhost, 'documentRoot'> | null,
-  others: readonly Pick<Vhost, 'serverName' | 'documentRoot'>[] = [],
+  others: readonly OtherSite[] = [],
 ): string | null {
   const root = vhost?.documentRoot ?? null;
   if (root === null || !ABSOLUTE_PATH_PATTERN.test(root) || root.split('/').includes('..')) return null;
-  const home = dirname(root.replace(/\/+$/, '') || '/');
-  if (home === join('/home', domain) || !dedicatedSiteDir(home, domain, others)) return null;
+  const home = dirname(withoutSlash(root));
+  if (home === join('/home', domain) || !dedicatedSiteDir(home, root, others)) return null;
   return home;
 }
 
@@ -492,21 +513,9 @@ export function homeCannotBeRoot(
   if (own !== null && own.type === 'symlink') reasons.push(`${home} is a symlink${own.target === undefined ? '' : ` (to ${own.target})`}`);
   else if (own !== null && own.type !== 'dir') reasons.push(`${home} exists and is not a directory`);
   if (declared !== null && declared !== undefined) {
-    // SEC7-174: read declared.ancestorProblems.get(home) (where observeDeclared records
-    // ancestor trust verdicts) instead of declared.paths (which only holds declared writes).
-    const problems = declared.ancestorProblems.get(home) ?? [];
-    for (const p of problems) {
-      reasons.push(`${p.dir} (an ancestor of ${home}): ${p.text}`);
-    }
-    for (let at = dirname(home); ; at = dirname(at)) {
-      const row = declared.paths.get(at);
-      if (row !== undefined) {
-        if (row.type === 'symlink') reasons.push(`${at} (an ancestor of ${home}) is a symlink`);
-        else if (row.uid !== 0) reasons.push(`${at} (an ancestor of ${home}) is not root-owned (uid ${row.uid})`);
-        else if ((row.mode & 0o022) !== 0) reasons.push(`${at} (an ancestor of ${home}) is group- or other-writable (${modeText(row.mode)})`);
-      }
-      if (at === '/') break;
-    }
+    // SEC7-174: where observeDeclared puts its verdicts. `declared.paths` holds only what is written,
+    // never a parent of the home.
+    for (const p of declared.ancestorProblems.get(home) ?? []) reasons.push(`${p.dir} (an ancestor of ${home}): ${p.text}`);
   }
   const mount = mountOf(home, facts.mounts);
   if (mount !== null && isNetworkFs(mount.fsType)) {
@@ -625,7 +634,7 @@ function chooseVhost(domain: string, facts: HostFacts, answer: string | undefine
   const exactAll = facts.web.vhosts.filter(vhost => vhost.serverName === domain && vhost.matchedBy === 'servername');
   const redirects = exactAll.filter(vhost => vhost.redirectOnly);
   const exact = exactAll.filter(vhost => !vhost.redirectOnly);
-  const loose = facts.web.vhosts.filter(vhost => vhost.serverName === domain && vhost.matchedBy !== 'servername');
+  const loose = facts.web.vhosts.filter(vhost => vhost.matchedBy !== 'servername');
   const title = `the vhost that serves ${domain}`;
   const redirectFacts = redirects.map(vhost => `${describeVhost(vhost)} only redirects every request: it never receives the APIs include`);
   const blocking = (facts_: string[]): VhostChoice => ({
@@ -860,7 +869,7 @@ export function completeDraft(draft: DraftDeclaration, facts: HostFacts, options
     if (site.home === undefined && installed !== null) {
       if (existing?.site?.domain === site.domain && existing.site.home !== undefined) site = { ...site, home: existing.site.home };
     } else if (site.home === undefined) {
-      const read = homeOfVhost(site.domain, vhost, facts.web.vhosts);
+      const read = homeOfVhost(site.domain, vhost, facts.web.otherSites);
       if (read !== null) {
         site = { ...site, home: read };
         homeFromVhost = true;
@@ -1161,7 +1170,7 @@ export function completeDraft(draft: DraftDeclaration, facts: HostFacts, options
         }),
     ...(servesV1 && v1User !== undefined ? { v1: { user: v1User } } : {}),
     state_root: stateRoot,
-    media: mediaWithBackend(mediaWithConsent(draft.media, existing, answers), server, facts),
+    media: mediaWithBackend(mediaWithConsent(mediaWithFolders(draft.media, existing), existing, answers), server, facts),
     ...(phpBin === undefined ? {} : { php_bin: phpBin }),
     bun_bin: bunBin,
     v2: { ...v2, user: v2User, group: v2Group },

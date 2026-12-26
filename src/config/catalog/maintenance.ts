@@ -96,7 +96,7 @@ export const MAINTENANCE_KEYS = {
 		typeLabel: 'array',
 		doc: `This parameter defines the code servers this install offers releases from. Each entry is a JSON object with \`name\`, \`url\` and \`code\`; add entries to the array to offer mirror servers too.
 
-The installer (\`${installerCommand()}\`, or \`bun run dedalo:install\`) WRITES the official Dédalo code server entry below, unless the install is declared air-gapped (\`--no-update-servers\`, or answering no to its update-server question), which writes \`[]\`. Unset or \`[]\` means no masters: the panel offers no code updates. When the installer writes \`.env\` over an existing one in the same private directory (an unfinished install, or a fresh install into a reused private directory) and is not air-gapped, it leaves a NON-EMPTY list already in the file untouched (mirrors you added survive); a \`[]\`, or a value that is not a valid JSON list, is replaced by the official entry. The list is read at boot, and so is the browser's \`connect-src\` that lets the update panel reach a master: restart the server after changing it.
+The installer (\`${installerCommand()}\`, or \`bun run dedalo:install\`) WRITES the official Dédalo code server entry below, unless the install is declared air-gapped (\`--no-update-servers\`, or answering no to its update-server question), which writes \`[]\`. Unset or \`[]\` means no masters: the panel offers no code updates. When the installer writes \`.env\` over an existing one in the same private directory (an unfinished install, or a fresh install into a reused private directory) and is not air-gapped, it leaves a NON-EMPTY list already in the file untouched (mirrors you added survive); a \`[]\`, or a value that is not a valid JSON list, is replaced by the official entry. The list is read at boot: restart the server after changing it. The Dédalo server itself asks the code servers, never the browser, so it is this host that needs outbound access to them.
 
 \`url\` must be \`https://\`: an \`http://\` entry is ignored at startup (one log line), because the access \`code\` and the release archives would cross the network in clear. Plain http is accepted only for a master on this same machine (\`localhost\`, \`127.0.0.1\`, \`::1\`).
 
@@ -106,7 +106,7 @@ The installer (\`${installerCommand()}\`, or \`bun run dedalo:install\`) WRITES 
 
 To act as such a server, an installation sets \`IS_A_CODE_SERVER=true\` and \`DEDALO_CODE_FILES_DIR\`; the beta server also sets \`DEDALO_CODE_SERVER_PRERELEASE_CHANNEL=true\` and \`DEDALO_CODE_SERVER_DEV_CHANNEL=true\`, while \`master7\` leaves both channel switches off (the default).
 
-**Moving from \`v7.master.dedalo.dev\`.** That address is retired, with no alias. Edit \`CODE_SERVERS\` (and \`ONTOLOGY_SERVERS\`) in \`../private/.env\` to the \`master7\` (or \`beta7\`) URL and **restart**. A list still naming the old host logs one line at every boot.
+**Moving from \`v7.master.dedalo.dev\`.** That address is retired, with no alias. Edit \`CODE_SERVERS\` (and \`ONTOLOGY_SERVERS\`) in \`../private/.env\` to the \`master7\` (or \`beta7\`) URL and **restart**. The same applies to \`master.dedalo.dev\`, the v6 server: it offers nothing to a v7 installation. A list still naming either host logs one line at every boot.
 
 \`\`\`bash
 CODE_SERVERS=[{"name":"Official Dédalo code server","url":"https://master7.dedalo.dev/dedalo/core/api/v1/json/","code":"x3a0B4Y020Eg9w"}]
@@ -247,7 +247,9 @@ IS_AN_ONTOLOGY_SERVER=false
 		defaultDoc: '`<private dir>/db/dd_ontology_recovery.sql.gz`',
 		heading: 'Ontology recovery file path',
 		typeLabel: 'string',
-		doc: `This parameter defines where the ontology recovery file is written and read. Before an ontology update, Dédalo dumps the whitelisted slice of the ontology into this gzipped SQL file, so a failed update can be examined and the previous definitions restored.
+		doc: `This parameter defines where the ontology recovery file is written and read. The file is a gzipped SQL copy of the core ontology definitions, from which a damaged ontology can be repaired offline.
+
+**No update writes it.** The superuser builds it in Maintenance, *Build database version*, with the recovery file button. Build it while the ontology is healthy, and again before every update: a repair can only put back what the last build holds. The three files before the last one are kept beside it, and a build in which a part of the ontology lost more than half of its definitions is refused. The steps are in [Recovery mode](../recovery_mode.md).
 
 Unset, the file lives at \`db/dd_ontology_recovery.sql.gz\` inside the private directory — OUTSIDE the code tree, because a code update replaces the whole install directory and the recovery dump is exactly the file you need AFTER an update went wrong. A recovery file still sitting at the legacy in-tree location (\`install/db/dd_ontology_recovery.sql.gz\`) keeps being read while no file exists at the new location, with a warning; the next build always writes to this path.
 
@@ -347,7 +349,7 @@ Each entry is a JSON object with \`name\`, \`url\` and \`code\`.
 **On an ontology server (\`IS_AN_ONTOLOGY_SERVER=true\`) this list is also the ONLY source of the access codes it accepts**: the \`code\` of every entry, whether or not the server pulls from it, plus the built-in \`localhost\` code of the *Local files* source. There is no separate server-code key (\`ONTOLOGY_SERVER_CODE\` is retired). An entry then has one of two roles:
 
 - **Code-only** (no \`tlds\`, or an empty one): it supplies an accepted code and nothing else. Nothing is pulled from it, the update panel does not offer it, and it is never refused. Set its \`url\` to the client's address (it must still be a valid \`https://\` one) and its \`code\` to the code that client presents.
-- **Provider** (with \`tlds\`): the server pulls exactly those TLDs from it (see *one source per TLD* below), and its code is accepted too. The server's own authored TLDs that no provider lists are never touched. With no provider at all, the server updates from its own export (*Local files*), as before.
+- **Provider** (with \`tlds\`): the automatic update takes exactly those TLDs from it (see *Several masters* below), and its code is accepted too. It never touches the server's own authored TLDs that no provider lists. The *Update ontology* panel opens with those same TLDs ticked; the others can still be ticked by hand, and are then replaced. With no provider at all, the server updates from its own export (*Local files*), as before.
 
 A boot line names the code-only entries of an ontology server.
 
@@ -365,7 +367,7 @@ ONTOLOGY_SERVERS=[{"name":"Official Dédalo Ontology server","url":"https://mast
 
 **Beta ontology (opt-in).** \`beta7.dedalo.dev\` is a second official ontology server where ontology changes are tested before they reach \`master7\`. It has no channel setting: it is just another provider in this list, and an installation that does not list it never sees it. The installer never writes it; it has its own access code, and the decision to list it is the operator's. To take some TLDs from it, list it with those TLDs and remove them from the \`master7\` entry (every TLD in exactly one entry, \`matrix_dd\` included), as in the commented example above. An installation serves the ontology to others with \`IS_AN_ONTOLOGY_SERVER=true\`; both official servers do, and each lists in its own \`ONTOLOGY_SERVERS\` the codes it accepts.
 
-**Moving from \`v7.master.dedalo.dev\`.** That address is retired, with no alias: edit this list (and \`CODE_SERVERS\`) in \`../private/.env\` to the new URL and **restart**. A list still naming the old host logs one line at every boot.
+**Moving from \`v7.master.dedalo.dev\`.** That address is retired, with no alias: edit this list (and \`CODE_SERVERS\`) in \`../private/.env\` to the new URL and **restart**. The same applies to \`master.dedalo.dev\`, the v6 server. A list still naming either host logs one line at every boot.
 
 It gets the tld from the [ACTIVE_ONTOLOGY_TLDS](#defining-active-ontology-tlds) definition.
 
@@ -379,8 +381,9 @@ update downloads only from the address of the master picked in the panel. List e
 it: any ontology it offers. The automatic update that rides a code update takes the shared TLDs
 from the **first** entry, unless entries declare \`tlds\` — the shared TLDs this installation
 takes from that master (include \`matrix_dd\`, the shared value lists, in exactly one). Then only
-the declaring masters feed the automatic update, each for its list, and a TLD that no declaring
-master lists, or that two list, is refused. Entries without \`tlds\` stay available in the panel.
+the declaring masters feed the automatic update, each for its list. A TLD that two of them list is
+refused. An active TLD that none lists is **not updated**, and the run goes on: the server log and
+\`bun run update status\` name it (\`not updated: …\`). Entries without \`tlds\` stay available in the panel.
 
 \`\`\`bash
 ONTOLOGY_SERVERS=[{"name":"Dédalo","url":"https://master7.dedalo.dev/dedalo/core/api/v1/json/","code":"x3a0B4Y020Eg9w","tlds":["dd","rsc","ontology","ontologytype","hierarchy","lg","oh","matrix_dd"]},{"name":"Museum master","url":"https://ontology.museum.example/dedalo/core/api/v1/json/","code":"…","tlds":["mus"]}]
@@ -440,7 +443,7 @@ DEDALO_GEOIP_DIR="/srv/dedalo/geoip"
 		default: true,
 		heading: 'Auto-download and refresh the IP to Country database',
 		typeLabel: 'bool',
-		doc: `When enabled, the server downloads the IP to Country database on first use and refreshes it monthly. Disable it to use only a database file placed manually in \`DEDALO_GEOIP_DIR\` (e.g. air-gapped installs).
+		doc: `When enabled, the server downloads the IP to Country database when it starts without one, and replaces it when the copy is more than 30 days old. It checks at start-up and then once a day, so a download that failed is tried again the next day. Disable it to use only a database file you place there yourself (e.g. air-gapped installs). It must be named exactly \`dbip-country-lite.mmdb\`; when it replaces an earlier copy, delete \`dbip-country-lite.mmdb.sha256\` beside it.
 
 \`\`\`bash
 DEDALO_GEOIP_AUTO_UPDATE=true
@@ -453,6 +456,8 @@ DEDALO_GEOIP_AUTO_UPDATE=true
 		heading: 'IP to Country database download URL override',
 		typeLabel: 'string',
 		doc: `Overrides the default monthly DB-IP download URL. Use it to point at a mirror or a pinned month. The default is \`https://download.db-ip.com/free/dbip-country-lite-YYYY-MM.mmdb.gz\` (the current month, with a fallback to the previous month), computed automatically.
+
+The address must serve the **MMDB** edition of a **country** or **city** database, compressed as a plain \`.gz\` file. Any other file (a CSV edition, a zip or tar archive, an ASN database) is refused, and the database already in use stays.
 
 \`\`\`bash
 DEDALO_GEOIP_DB_URL="https://mirror.example.org/dbip-country-lite-2026-07.mmdb.gz"

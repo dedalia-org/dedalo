@@ -52,11 +52,12 @@
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { getServerState } from '../resolve/server_state.ts';
 import { type Principal, SUPERUSER_ID } from '../security/permissions.ts';
-import { requestOutstanding } from './image_update_channel.ts';
+import { IMAGE_UPDATE_OUTSTANDING, requestOutstanding } from './image_update_channel.ts';
 import { requireFreshBackup } from './preconditions.ts';
 import {
 	type BootedTree,
 	type RunDoorBlock,
+	readableInFlightRun,
 	runDoorBlock,
 	thisTree,
 	updateRunsRoot,
@@ -131,7 +132,8 @@ export const DOOR_CLASSES: Readonly<Record<string, DoorDeclaration>> = Object.fr
 	},
 	'build_database_version.restore_dd_ontology_recovery_from_file': {
 		...D,
-		reason: 'replaces dd_ontology wholesale from a recovery file',
+		reason:
+			'recreates the shared table dd_ontology_recovery from a file (dd_ontology is not touched)',
 	},
 	// --- update_run: the door starts an update run ---
 	'update_code.update_code': { class: 'update_run' },
@@ -197,7 +199,8 @@ export const DOOR_CLASSES: Readonly<Record<string, DoorDeclaration>> = Object.fr
 	},
 	'check_config.set_maintenance_mode': {
 		class: 'superuser_state',
-		reason: 'the switch the destructive class requires; root-only (D5)',
+		reason:
+			'the switch the destructive class requires; root-only (D5); not turned off under a run or a destructive operation (refuseLiftedUnderWork)',
 	},
 	'check_config.set_notification': {
 		class: 'superuser_state',
@@ -341,12 +344,8 @@ function productionDeps(): DoorDeps {
  * claimed, valid or not — the channel's own reading (`requestOutstanding`).
  */
 function refuseWhileImageRequestOutstanding(outstanding: () => boolean): void {
-	if (outstanding()) {
-		throw refused(
-			'image_update_outstanding',
-			'An image update is requested or running on the host — cancel the pending request from the Update panel, or let the host finish it, first',
-		);
-	}
+	if (outstanding())
+		throw refused(IMAGE_UPDATE_OUTSTANDING.rule, IMAGE_UPDATE_OUTSTANDING.sentence);
 }
 
 /**
@@ -523,6 +522,21 @@ export function passesDoorSuperuserRule(what: string, principal: Principal): boo
 }
 
 /**
+ * The `capabilities` of one widget's panel: each of its SUPERUSER doors → whether
+ * `principal` passes that rule. A door that is not listed has no superuser rule. For a door
+ * with a dry run the answer is about the REAL run (the rehearsal is any maintenance admin's).
+ * A projection of the table above, never the enforcement.
+ */
+export function doorCapabilities(widgetId: string, principal: Principal): Record<string, boolean> {
+	const prefix = `${widgetId}.`;
+	return Object.fromEntries(
+		Object.keys(DOOR_CLASSES)
+			.filter((door) => door.startsWith(prefix) && doorIsSuperusers(door))
+			.map((door) => [door.slice(prefix.length), passesDoorSuperuserRule(door, principal)]),
+	);
+}
+
+/**
  * A HANDLER's own superuser rule — defence in depth behind enterDoor, and the
  * ONE form a maintenance handler may write it in (RCY-399). It refuses with the
  * door's own code, and it throws `internal.invariant` when the door is not
@@ -557,9 +571,58 @@ export async function enterDoor(
 			message: `maintenance door ${what} declares no precondition class (src/core/update/door_class.ts)`,
 		});
 	}
-	if (superuserOnly(what, declared)) return requireSuperuser(principal, what);
+	if (superuserOnly(what, declared)) {
+		const release = requireSuperuser(principal, what);
+		return liftsMaintenance(what, options) ? holdForLift(deps) : release;
+	}
 	if (declared !== 'destructive_shared') return async () => {};
 	return enterDestructiveDoor(what, principal, options, deps);
+}
+
+/** The door that turns maintenance mode on and off. */
+const MAINTENANCE_SWITCH = 'check_config.set_maintenance_mode';
+
+const liftsMaintenance = (what: string, options: Record<string, unknown>): boolean =>
+	what === MAINTENANCE_SWITCH && options.value === false;
+
+/**
+ * Maintenance mode cannot be LIFTED under the work that requires it (RDA-379): an update run
+ * in flight — between its processes too, so its journal answers —, a destructive
+ * operation holding the update lock, or an image update the host was asked for (RDA-1197:
+ * it writes no journal and holds no lock, and the host dumps the database minutes before it
+ * swaps the container; asked under the lock, which the request is written under). Editors would save into a database being rewritten, and
+ * a restore from the run's backup would then lose what they saved. A finished run's open
+ * order does not hold the switch: the operator may re-open the installation. Turning it ON
+ * is never refused.
+ *
+ * Answers the lock's RELEASE, for the door to call once the switch is written (RDA-1543): given
+ * back earlier, a queued destructive job could take it, find maintenance still on, and then
+ * rewrite the database of an open installation.
+ */
+async function holdForLift(deps: DoorDeps = productionDeps()): Promise<() => Promise<void>> {
+	await refuseLiftUnderRun(deps);
+	const lock = await deps.acquire();
+	if (lock === null) {
+		throw refused(
+			'run_locked',
+			'An update or another operation that rewrites the database is running and needs maintenance mode: let it end first',
+		);
+	}
+	await underLockOrRelease(lock, async () => {
+		await refuseLiftUnderRun(deps);
+		refuseWhileImageRequestOutstanding(deps.imageRequestOutstanding);
+	});
+	return () => lock.release();
+}
+
+/** The lift refused while a run is in flight; asked before the lock (a fast refusal) and under it. */
+async function refuseLiftUnderRun(deps: DoorDeps): Promise<void> {
+	const run = await readableInFlightRun(deps.runsRoot);
+	if (run === null) return;
+	throw refused(
+		'run_in_flight',
+		`Update run ${run.journal.run_id} is in flight and needs maintenance mode: let it end (or end it with bun run update abort) first`,
+	);
 }
 
 /** Who submitted a destructive job, and the request it submitted (its `waive_backup`). */

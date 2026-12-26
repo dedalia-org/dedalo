@@ -25,3 +25,4 @@ export const broadcast_calls = [];
 export const broadcast_record_save = (type) => {
 	broadcast_calls.push(type);
 };
+export const report_record_write = async (_instance, send) => send();

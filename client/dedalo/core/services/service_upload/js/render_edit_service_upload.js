@@ -37,7 +37,7 @@
 *   self.sys_get_temp_dir         — {string} PHP sys_get_temp_dir() path.
 *   self.upload_tmp_dir           — {string} configured user upload temp directory.
 *   self.upload_tmp_perms         — {string} octal permission string of upload_tmp_dir.
-*   self.session_cache_expire     — {number} session expiry in minutes.
+*   self.upload_abandoned_hours   — {number} hours without a change after which an unfinished upload is removed.
 *   self.max_concurrent           — {number} maximum simultaneous XHR connections.
 *   self.process_options          — {Object} set here; mutated by OCR controls.
 *     .ocr      {boolean} whether OCR should be applied after upload (PDF only).
@@ -207,6 +207,9 @@ export const get_content_data = function(self) {
 		input_file.addEventListener('change',function() {
 
 			const file = this.files[0] || null
+			// Reset the input: choosing the same file again (after a refused or failed
+			// upload) fires no `change` event while the input still holds it.
+			input_file.value = ''
 			if (!file) {
 				return false
 			}
@@ -516,21 +519,15 @@ export const render_info = function(self) {
 			parent			: info
 		})
 
-	// session_cache_expire
-		// self.session_cache_expire is in minutes.  Display in Days when the value
-		// exceeds 24 * 60 = 1440 minutes, otherwise in Hours.  The raw minute count
-		// is always shown in brackets for precise reference.
-		const session_cache_expire = (self.session_cache_expire / 60) > 24
-			? (self.session_cache_expire / (60 * 24)).toLocaleString() + ' Days'
-			: (self.session_cache_expire / 60).toLocaleString() + ' Hours'
+	// upload_abandoned_hours: the server removes an unfinished upload after this time without a change
 		ui.create_dom_element({
 			element_type	: 'label',
-			inner_html		: 'Session cache expire',
+			inner_html		: 'Unfinished upload removed after',
 			parent			: info
 		})
 		ui.create_dom_element({
 			element_type	: 'div',
-			text_content	: session_cache_expire + ' [' + self.session_cache_expire.toLocaleString() + ' minutes]',
+			text_content	: self.upload_abandoned_hours + ' Hours',
 			parent 			: info
 		})
 

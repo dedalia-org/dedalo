@@ -24,7 +24,7 @@
  *   catch-up is a maintenance-lane job the server submits every night at 03:00
  *   DEDALO_TIMEZONE and once after boot (area_maintenance/user_stats_scheduler.ts,
  *   RCZ-143): it saves each user's days up to yesterday on THIS widget's clock
- *   (user_stats.ts statsToday ≡ activityWindow's dbTimestamp day), so the tail is
+ *   (activity_clock.ts activityToday, the clock that stamps matrix_activity), so the tail is
  *   today and at most the days since the last pass.
  *
  *   NO SAVED HISTORY — nothing to bound the read with, so the raw log is
@@ -44,6 +44,7 @@
  * no date keys) — the defaults always apply, both engines.
  */
 
+import { activityToday } from '../../../../area_maintenance/activity_clock.ts';
 import type {
 	CanonicalTotals,
 	RawActivityItem,
@@ -82,12 +83,11 @@ export interface ActivityWindow {
 }
 
 /**
- * Calendar window in DEDALO_TIMEZONE wall-clock, NOT process-local Date
- * getters (S1-03 class): activity/TM rows are stamped wall-clock via
- * dbTimestamp, and PHP's "today" is date() under date_default_timezone_set.
- * A process on TZ=UTC (UTC-hosted prod is common) read "today" one day behind
- * between local midnight and the zone offset — the today-supplement silently
- * dropped the current day's activity nightly.
+ * Calendar window around `todayStr`, the day of the clock that stamps
+ * matrix_activity (activity_clock.ts activityToday: the DATABASE session's
+ * zone), never DEDALO_TIMEZONE's nor this process's (S1-03 class, RDA-1789):
+ * where those are a day behind it, the tail read [last saved day + 1,
+ * tomorrow) drops the current day's activity until they catch up.
  * Neighbor dates derive from a UTC-noon anchor of the wall date (DST-safe).
  */
 export function activityWindow(todayStr: string): ActivityWindow {
@@ -195,8 +195,7 @@ async function computeUserActivity(ipo: unknown[], context: WidgetContext): Prom
 		mergeRawIntoCanonical,
 	} = await import('../../../../area_maintenance/user_stats.ts');
 	const userId = Number(context.sectionId);
-	const { dbTimestamp } = await import('../../../../db/db_timestamp.ts');
-	const window = activityWindow(dbTimestamp().slice(0, 10));
+	const window = activityWindow(await activityToday());
 	const lang = context.lang;
 	const deps: ActivityDeps = {
 		savedStatsDayBounds,

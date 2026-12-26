@@ -25,8 +25,8 @@
  */
 
 import { describe, expect, test } from 'bun:test';
+import { bodyHash, hasDrifted, parseStamp, STAMP_TOKEN, stamp } from '../src/provision/hash';
 import { INSTANCE_PATTERN } from '../src/provision/layout';
-import { STAMP_TOKEN, bodyHash, hasDrifted, parseStamp, stamp } from '../src/provision/hash';
 
 /** A representative artifact body: several lines, a trailing newline, a non-ASCII character. */
 const BODY = ['[Service]', 'User=dedalo-site-myentity', '# My Institution — drafts', ''].join('\n');

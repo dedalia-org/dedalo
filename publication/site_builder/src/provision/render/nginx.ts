@@ -56,11 +56,12 @@
  * museum's.
  */
 
-import { DESCRIPTION_PATTERN, DOMAIN_PATTERN, EMAIL_PATTERN, REALM_PATTERN, SURFACES } from '../layout';
+import { type CertificatePair, productionCertificate } from '../certificates';
 import type { InstanceLayout, SiteLayout, Surface } from '../layout';
-import type { Artifact, Renderer } from './types';
-import { artifact } from './types';
+import { DESCRIPTION_PATTERN, DOMAIN_PATTERN, EMAIL_PATTERN, REALM_PATTERN, servedSurfaces } from '../layout';
 import { CSP_HEADER_NAME, contentSecurityPolicy } from './csp';
+import type { Artifact, Renderer } from './types';
+import { artifact, HAND_EDIT_LINES } from './types';
 
 /* ────────────────────────────────────────────────────────────────────────────────────
  * The grammars this renderer refuses on its own account
@@ -78,18 +79,6 @@ import { CSP_HEADER_NAME, contentSecurityPolicy } from './csp';
  * allowlist, which is what makes the quoting below belt-and-braces rather than the defence.
  */
 const NGINX_PATH_PATTERN = /^\/[A-Za-z0-9._+@~-]+(\/[A-Za-z0-9._+@~-]+)*$/;
-
-/**
- * Where an ACME client keeps the certificate it obtained for a name.
- *
- * The one literal path in this file, and it is not ours to derive: it is certbot's own
- * convention (`/etc/letsencrypt/live/<name>/{fullchain,privkey}.pem`), the same way
- * `/home/www` in layout.ts is a host convention older than this project. What IS derived is
- * the name it is keyed by — the site's domain — so a renamed site moves its certificate
- * paths with it. Stated here once rather than twice inside the renderer for the same reason
- * everything else in this subsystem has one owner.
- */
-const ACME_LIVE_DIR = '/etc/letsencrypt/live';
 
 /**
  * THE ACME CONTACT, WRITTEN WHERE THE OPERATOR WILL LOOK FOR IT.
@@ -233,8 +222,7 @@ const SERVE_STATIC = [
 /**
  * The generated header. It names the DECLARATION rather than describing the file, because
  * the only useful thing to tell an operator holding a generated vhost is where the truth
- * lives — and that the stamp on the line above turns an edit here into a refusal rather
- * than a silent overwrite.
+ * lives — and that an edit here is reverted by the next run, by name.
  */
 function header(layout: InstanceLayout, site: SiteLayout, surface: Surface): string[] {
   const lines = [
@@ -243,9 +231,8 @@ function header(layout: InstanceLayout, site: SiteLayout, surface: Surface): str
     `# instance '${layout.instance}', site '${site.slug}', ${surface} surface.`,
     `# Rendered from ${commentValue('the manifest path', layout.manifestPath)}`,
     `# by publication/site_builder/src/provision/render/nginx.ts. Every value below is`,
-    `# derived from that declaration: change the declaration and re-run the provisioner.`,
-    `# An edit here disagrees with the stamp above and is refused as a hand edit, not`,
-    `# silently overwritten — which also means it is never applied.`,
+    `# derived from that declaration.`,
+    ...HAND_EDIT_LINES.map(line => `# ${line}`),
   ];
   if (layout.description) {
     lines.push(`#`, `# ${commentValue('description', layout.description)}`);
@@ -358,7 +345,12 @@ function quotedRealm(layout: InstanceLayout): string {
  * TLS follows the declaration exactly, and the three modes are three different FILES:
  *
  *   - `letsencrypt` — a port-80 server that serves the http-01 challenge and redirects
- *     everything else, plus a 443 server reading certbot's `live/<domain>/` pair.
+ *     everything else, plus a 443 server reading certbot's `live/<domain>/` pair. UNTIL that
+ *     pair exists on the host (`awaitingCertificate`, a fact the plan observed) only the
+ *     port-80 server is rendered: a 443 server naming a certificate nobody has obtained yet
+ *     fails `nginx -t` for the whole host, and the challenge that obtains it could never be
+ *     answered (RDA-111). Everything but the challenge answers 503 meanwhile, never a redirect
+ *     to a port that does not listen.
  *   - `files` — the same two servers, with the declared certificate and key, and no ACME
  *     location (nothing renews here).
  *   - `none` — ONE port-80 server that actually serves the site. The museum said TLS
@@ -379,7 +371,7 @@ function quotedRealm(layout: InstanceLayout): string {
  * correctly everywhere; an operator whose host is new enough can enable HTTP/2 once, at the
  * `http {}` level, where it applies to every vhost and is not overwritten by this renderer.
  */
-function prodVhost(layout: InstanceLayout, site: SiteLayout): string[] {
+function prodVhost(layout: InstanceLayout, site: SiteLayout, awaitingCertificate: boolean): string[] {
   const tls = layout.serving.prod.tls;
   const domain = hostValue(`site '${site.slug}' domain`, site.domain);
   const docRoot = pathValue(
@@ -401,13 +393,10 @@ function prodVhost(layout: InstanceLayout, site: SiteLayout): string[] {
     }
     case 'letsencrypt':
     case 'files': {
-      const [certificate, key] =
-        tls.mode === 'letsencrypt'
-          ? [`${ACME_LIVE_DIR}/${site.domain}/fullchain.pem`, `${ACME_LIVE_DIR}/${site.domain}/privkey.pem`]
-          : [tls.certificate as string, tls.key as string];
+      const { certificate, key } = productionCertificate(layout, site) as CertificatePair;
 
       lines.push(
-        `# TLS terminates here (serving.prod.tls.mode: ${tls.mode}). Port 80 redirects.`,
+        ...tlsNotice(tls.mode, awaitingCertificate),
         ...acmeContact(tls),
         ``,
         'server {',
@@ -429,6 +418,11 @@ function prodVhost(layout: InstanceLayout, site: SiteLayout): string[] {
           '    }',
           ``,
         );
+      }
+
+      if (awaitingCertificate) {
+        lines.push('    location / {', '        return 503;', '    }', '}');
+        break;
       }
 
       lines.push(
@@ -465,6 +459,17 @@ function prodVhost(layout: InstanceLayout, site: SiteLayout): string[] {
 
   lines.push(...aliasServers(layout, site, domain));
   return lines;
+}
+
+/** The comment a production vhost opens with: what its TLS is, or what it still waits for. */
+function tlsNotice(mode: string, awaitingCertificate: boolean): string[] {
+  if (!awaitingCertificate) return [`# TLS terminates here (serving.prod.tls.mode: ${mode}). Port 80 redirects.`];
+  return [
+    `# WAITING FOR THE CERTIFICATE (serving.prod.tls.mode: letsencrypt). It is not on this`,
+    `# host yet, and a 443 server naming it would fail the configuration test of every`,
+    `# site here. This server answers the ACME challenge only; the next apply after the`,
+    `# certificate exists renders the HTTPS one.`,
+  ];
 }
 
 /**
@@ -570,7 +575,7 @@ export const nginxRenderer: Renderer = {
     return layout.webServer === 'nginx';
   },
 
-  render(layout): Artifact[] {
+  render(layout, _manifest, facts): Artifact[] {
     // An alias whose target is not a declared site would silently render nothing — a
     // hostname the museum believes it published and no server_name anywhere. The schema
     // catches it; `derive()` does not, and an adopted manifest never met the schema. So the
@@ -579,16 +584,14 @@ export const nginxRenderer: Renderer = {
     assertEveryAliasHasASite(layout);
 
     return layout.sites.flatMap(site =>
-      SURFACES.filter(
-        // A disabled draft surface has no vhost at all — an unauthenticated preprod file
-        // that merely goes unused is one `include` away from publishing a museum's drafts.
-        surface => surface !== 'preprod' || layout.serving.preprod.enabled,
-      ).map(surface =>
+      // A disabled draft surface has no vhost at all — an unauthenticated preprod file
+      // that merely goes unused is one `include` away from publishing a museum's drafts.
+      servedSurfaces(layout).map(surface =>
         artifact(layout, {
           kind: 'nginx_vhost',
           path: site.vhostPaths[surface],
           mode: 'hostConfig',
-          body: `${(surface === 'preprod' ? preprodVhost(layout, site) : prodVhost(layout, site)).join('\n')}\n`,
+          body: `${(surface === 'preprod' ? preprodVhost(layout, site) : prodVhost(layout, site, facts?.awaitedCertificates?.has(site.slug) ?? false)).join('\n')}\n`,
         }),
       ),
     );

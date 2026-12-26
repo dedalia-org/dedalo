@@ -1,5 +1,5 @@
 // @license magnet:?xt=urn:btih:0b31508aeb0634b347b8270c7bee4d411b5d4109&dn=agpl-3.0.txt AGPL-3.0
-/* global */
+/*global get_label */
 /*eslint no-undef: "error"*/
 
 
@@ -27,6 +27,7 @@
 */
 
 // imports
+	import {a11y} from '../../common/js/a11y.js'
 	import {ui} from '../../common/js/ui.js'
 	import {render_value} from '../../common/js/utils/render_escape.js'
 	import {load_script} from '../../common/js/utils/index.js'
@@ -163,7 +164,7 @@ export const render_popup_text = function(ar_text_obj) {
 * 2. A text `<input>` showing the current hex colour — a 'change' event updates both the
 *    swatch and the layer style and calls self.update_draw_data() to stage the change for saving.
 * 3. A hidden `<div>` (color_wheel_contaniner) — contains the iro.ColorPicker instance.
-*    Visibility is toggled by mouseup on the swatch.
+*    Visibility is toggled by activating the swatch (click, Enter, Space).
 *
 * The iro.js ColorPicker emits 'color:change' events.  The `color_selected` callback
 * updates the layer style via `layer.setStyle({color})`, syncs the swatch and text input,
@@ -218,7 +219,7 @@ export const render_color_picker = function(self, layer, layer_id) {
 	// one shared promise so a click during the load cannot build a second wheel
 	let picker_promise = null
 	let picker_loading = false
-	button_color_picker.addEventListener('mouseup', async (e) =>{
+	const button_color_picker_handler = async (e) =>{
 		e.stopPropagation()
 		if (picker_loading) {
 			return
@@ -281,7 +282,8 @@ export const render_color_picker = function(self, layer, layer_id) {
 			popup.options.autoPanPaddingTopLeft = [5, 80]
 			popup.update()
 		}
-	})
+	}
+	a11y.make_activable(button_color_picker, {label : get_label.color || 'Color', on_activate : button_color_picker_handler})
 	// color:change event callback
 	// color:change callbacks receive the current color and a changes object
 	const color_selected = (color) =>{

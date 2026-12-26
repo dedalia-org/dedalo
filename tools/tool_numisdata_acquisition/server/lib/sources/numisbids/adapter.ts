@@ -8,6 +8,7 @@ import {
 	parseNumisbidsLotDetail,
 	parseNumisbidsLots,
 	parseNumisbidsSingleLotAuction,
+	parseNumisbidsTotalPages,
 } from './parser.ts';
 
 const NUMISBIDS_HOST_PATTERN = /(^|\.)numisbids\.com$/i;
@@ -39,6 +40,9 @@ export const numisbidsAdapter: SourceAdapter = {
 	parseAuctionIdentifier(rawUrl) {
 		return numisbidsLotIdentifier(rawUrl) ?? parseNumisbidsSaleId(rawUrl);
 	},
+
+	saleOfUrl: parseNumisbidsSaleId,
+	otherPages: (page) => parseNumisbidsTotalPages(page.html) - 1,
 
 	acquire() {
 		throw new DedaloError('tool.unsupported_target', {

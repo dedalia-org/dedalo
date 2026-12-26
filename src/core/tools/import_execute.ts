@@ -66,7 +66,11 @@
 import { getImportAppendPolicy, isDerivedModel } from '../components/registry.ts';
 import { BULK_PROCESS_TIPOS } from '../concepts/section.ts';
 import { INT4_MAX } from '../concepts/section_id.ts';
-import { assertExplicitIdHeadroom, type LargeRaiseConfirmation } from '../db/explicit_id_guard.ts';
+import {
+	assertExplicitIdHeadroom,
+	ExplicitIdRun,
+	type LargeRaiseConfirmation,
+} from '../db/explicit_id_guard.ts';
 import { readExistingSectionIds } from '../db/matrix.ts';
 import { acquireValueClaimLock, withTransaction } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
@@ -89,7 +93,13 @@ import {
 	type FrameOf,
 } from '../security/write_door.ts';
 import { withLiveBulkRun } from './bulk_run_registry.ts';
-import { type ConformFailure, conformImportData, groupItemsByLang } from './import_data.ts';
+import {
+	type ConformFailure,
+	type ConformResult,
+	conformImportData,
+	groupItemsByLang,
+	replaceLangGroups,
+} from './import_data.ts';
 import { coveredSlotImportRefusal, isFieldWriteRefusal } from './import_field_refusal.ts';
 import {
 	IRI_LABEL_MODEL,
@@ -103,8 +113,10 @@ import {
 	resolveIriLabels,
 } from './import_iri_label.ts';
 import { lockLinkNames, resolveLinkFields } from './import_link.ts';
+import { assertRecordLocks } from './import_lock_bound.ts';
 import { assertSectionMembers } from './import_section_members.ts';
 import { largeRaiseConfirmed } from './large_raise_confirm.ts';
+import { omittedLines, sampledIssues } from './run_report.ts';
 
 export interface MappedField {
 	component_tipo: string;
@@ -121,6 +133,11 @@ export interface MappedField {
 	 * nothing storable): reported as IGNORED, never written. Absent = none.
 	 */
 	refusal?: string;
+	/**
+	 * The mapper stored less than the source says (a MARC span kept as its first
+	 * year): one `warnings` line once the field is written. Absent = none.
+	 */
+	warning?: string;
 }
 
 /**
@@ -153,6 +170,8 @@ export interface RecordAddress {
 	 * the principal (large_raise_confirm.ts) — a door's own value is overwritten.
 	 */
 	largeRaiseConfirmed?: LargeRaiseConfirmation;
+	/** The ids this run skipped (RDA-1727): SET BY importMappedRecords ONLY, one for the run. */
+	explicitIds?: ExplicitIdRun;
 	/**
 	 * Asked INSIDE the record's transaction when a record ALREADY LIVES at the
 	 * address (this write did not bear it), before any field is written — and
@@ -268,6 +287,12 @@ export interface ImportReport {
 	created: number;
 	updated: number;
 	failed: ConformFailure[];
+	/**
+	 * What a COMMITTED record stores differently from, or besides, what the source
+	 * said (a number its field shortens, a label found on several records). Written,
+	 * so never in `failed`; the door reports it (RDA-033).
+	 */
+	warnings: ConformFailure[];
 	/** The section_ids of records CREATED by this run (for cleanup / reporting). */
 	createdIds: number[];
 	/**
@@ -286,6 +311,60 @@ export interface ImportReport {
 	 * file an event that never happened in the operator's Processes list.
 	 */
 	bulkProcessId: number | null;
+	/**
+	 * Records the job was stopped before (a tray Cancel, the lane's deadline):
+	 * nothing of them was written. 0 = the run reached every record.
+	 */
+	notReached: number;
+}
+
+/** The issue lists of a mapped import's ANSWER ({@link mappedReportLists}). */
+export interface MappedReportLists {
+	failed: ConformFailure[];
+	failed_total: number;
+	warnings: ConformFailure[];
+	warnings_total: number;
+	/** What the lists leave out, one `errors` line per list; none when they list everything. */
+	omitted: string[];
+}
+
+/** Is this line about a record of which nothing was written (a rollback, the row verdict)? */
+function isWholeRecordLine(line: ConformFailure): boolean {
+	return line.component_tipo === '' || line.error !== undefined;
+}
+
+/**
+ * The report's `failed` / `warnings` as a door ANSWERS them (RDA-713): samples of the
+ * run_report.ts size, the exact counts beside them. One refused field per record of a
+ * 200 000-record file was 300 MB of lines in the job's file and in every browser that
+ * watched it. The {@link ImportReport} itself keeps every line: a door decides on it.
+ */
+export function mappedReportLists(
+	report: Pick<ImportReport, 'failed' | 'warnings'>,
+): MappedReportLists {
+	const failed = sampledIssues(report.failed, isWholeRecordLine);
+	const warnings = sampledIssues(report.warnings);
+	const moreFailed = report.failed.length - failed.length;
+	const moreWarnings = report.warnings.length - warnings.length;
+	return {
+		failed,
+		failed_total: report.failed.length,
+		warnings,
+		warnings_total: report.warnings.length,
+		omitted: [
+			...omittedLines(moreFailed, failed.length, 'refused fields'),
+			...omittedLines(moreWarnings, warnings.length, 'values stored differently'),
+		],
+	};
+}
+
+/** What a stopped run says in its report's `errors`; nothing when it was not stopped. */
+export function stoppedImportLines(notReached: number, what = 'records'): string[] {
+	return notReached > 0
+		? [
+				`The import was stopped: ${notReached} ${what} were not imported. What was imported before stays.`,
+			]
+		: [];
 }
 
 /**
@@ -397,6 +476,8 @@ interface RecordTarget {
 /** One record's issues, kept OUTSIDE its transaction (a rolled-back record still reports them). */
 interface RecordIssues {
 	failed: ConformFailure[];
+	/** What was written with a caveat — reported only when the record commits. */
+	warnings: ConformFailure[];
 	/** Set when the existing record refused the write (`livingRecordRefusal`, `matchedTarget`). */
 	refusal: RecordRefusal | null;
 	/**
@@ -494,15 +575,17 @@ function refusedRecord(
 	});
 }
 
-/** Every address stamped with the run's judged confirmation (a door's own value never counts). */
+/**
+ * Every address stamped with the run's judged confirmation and its one id account (a door's
+ * own values never count).
+ */
 function withRaiseConfirmation(
 	records: readonly MappedRecord[],
 	confirmed: LargeRaiseConfirmation,
 ): readonly MappedRecord[] {
+	const stamp = { largeRaiseConfirmed: confirmed, explicitIds: new ExplicitIdRun() };
 	return records.map((record) =>
-		record.address === undefined
-			? record
-			: { ...record, address: { ...record.address, largeRaiseConfirmed: confirmed } },
+		record.address === undefined ? record : { ...record, address: { ...record.address, ...stamp } },
 	);
 }
 
@@ -532,17 +615,7 @@ async function addressedTarget(
 	const sectionId = address.sectionId;
 	const table = await matrixTableOf(sectionTipo);
 	const existed = (await readExistingSectionIds(table, sectionTipo, [sectionId])).has(sectionId);
-	if (
-		!existed &&
-		(await createAtAddress(
-			table,
-			sectionTipo,
-			sectionId,
-			principal,
-			bulkProcessId,
-			address.largeRaiseConfirmed,
-		))
-	) {
+	if (!existed && (await createAtAddress(table, sectionTipo, address, principal, bulkProcessId))) {
 		return { sectionId, matchedId: null };
 	}
 	const refusal = await livingRecordRefusal(address, { table, sectionTipo, sectionId }, principal);
@@ -615,22 +688,23 @@ async function recordDoorRefusal(
 	}
 }
 
-/** Create the record AT `sectionId`; true when THIS transaction bore it (false: someone else's). */
+/** Create the record AT the address; true when THIS transaction bore it (false: someone else's). */
 async function createAtAddress(
 	table: string,
 	sectionTipo: string,
-	sectionId: number,
+	address: RecordAddress,
 	principal: Principal,
 	bulkProcessId: number,
-	largeRaiseConfirmed: LargeRaiseConfirmation | undefined,
 ): Promise<boolean> {
+	const { sectionId, explicitIds } = address;
 	await authorizeCreate(principal, sectionTipo);
 	// RCX-079: the address is USER INPUT (a call-number) — it may not raise the
 	// section's counter past the headroom (explicit_id_guard.ts, W5's door)
 	// unless a global admin confirmed the raise (large_raise_confirm.ts).
 	await assertExplicitIdHeadroom(table, sectionTipo, sectionId, {
 		door: 'import_execute.address',
-		confirmedLargeRaise: largeRaiseConfirmed,
+		confirmedLargeRaise: address.largeRaiseConfirmed,
+		...(explicitIds === undefined ? {} : { run: explicitIds }),
 	});
 	// conflictTolerant: the id may have been taken since the existence read; the
 	// insert is then a no-op and writes no birth marker (the CSV door's posture).
@@ -732,6 +806,7 @@ async function writeMappedRecord(
 		bulkProcessId,
 		dataLang,
 		failed,
+		warnings: issues.warnings,
 		locks,
 	};
 	const linkFields = await recordLinkFields(record, scope);
@@ -757,6 +832,7 @@ interface FieldWriteScope {
 	dataLang: string;
 	/** The record's report lines (kept outside its transaction). */
 	failed: ConformFailure[];
+	warnings: ConformFailure[];
 	/** The record's iri label locks, taken before its first write. */
 	locks: LabelLocks;
 }
@@ -870,6 +946,7 @@ async function conformFieldValues(
 			refused = true;
 			continue;
 		}
+		reportWarnings(field, conform, scope);
 		labelled.push(...labelledItemsOf(conform.result, conform.derivedFrames));
 		mergeLangGroups(groups, conform.result, componentLang);
 	}
@@ -877,8 +954,58 @@ async function conformFieldValues(
 		reportDroppedSiblings(field, groups, scope);
 		return null;
 	}
-	if (groups.size === 0) groups.set(componentLang, []);
-	return { groups, labelled };
+	const saved = await savedLangGroups({ field, model, componentLang }, groups, scope);
+	if (saved === null) return null;
+	reportMapperWarning(field, scope);
+	return { groups: saved, labelled };
+}
+
+/** The mapper's own warning of a field that is written (MappedField.warning). */
+function reportMapperWarning(field: MappedField, scope: FieldWriteScope): void {
+	if (field.warning === undefined) return;
+	scope.warnings.push({
+		section_id: scope.sectionId,
+		data: field.values,
+		component_tipo: field.component_tipo,
+		msg: field.warning,
+	});
+}
+
+/** One value's warnings as report lines, and one line for those it does not list. */
+function reportWarnings(field: MappedField, conform: ConformResult, scope: FieldWriteScope): void {
+	const { warnings, warningsOmitted = 0 } = conform;
+	scope.warnings.push(...warnings);
+	for (const msg of omittedLines(warningsOmitted, warnings.length, 'warnings of this value')) {
+		scope.warnings.push({
+			section_id: scope.sectionId,
+			data: null,
+			component_tipo: field.component_tipo,
+			msg,
+		});
+	}
+}
+
+/**
+ * The language groups the field saves, or null when it is REFUSED (its line pushed).
+ * Judged over the field's values TOGETHER: each may bring one language (RDA-604).
+ */
+async function savedLangGroups(
+	target: { field: MappedField; model: string; componentLang: string },
+	groups: Map<string, unknown[]>,
+	scope: FieldWriteScope,
+): Promise<Map<string, unknown[]> | null> {
+	const { field, model, componentLang } = target;
+	// no value at all is one empty save: the clear
+	if (groups.size === 0) return new Map([[componentLang, []]]);
+	const lanes = await replaceLangGroups(groups, { tipo: field.component_tipo, model });
+	if ('groups' in lanes) return lanes.groups;
+	scope.failed.push({
+		section_id: scope.sectionId,
+		data: field.values,
+		component_tipo: field.component_tipo,
+		msg: lanes.failure,
+	});
+	return null;
 }
 
 /** Add one conformed value's items to the field's per-lang groups. */
@@ -950,7 +1077,9 @@ export async function lockCodeClaim(
 	// target are one key, so two runs naming the same identifier through either
 	// spelling queue on ONE lock.
 	const dataTipo = await resolveDataTipo(claim.componentTipo);
-	for (const code of [...new Set(claim.codes)].sort()) {
+	const codes = [...new Set(claim.codes)].sort();
+	assertRecordLocks(codes.length, 'identifiers');
+	for (const code of codes) {
 		await acquireValueClaimLock(claim.sectionTipo, dataTipo, code);
 	}
 }
@@ -1113,6 +1242,7 @@ interface FieldLabelScope {
 	matchedId: number | null;
 	bulkProcessId: number;
 	field: MappedField;
+	warnings: ConformFailure[];
 	/** The record's iri label locks, taken before its first write (`lockRecordLabels`). */
 	locks: LabelLocks;
 }
@@ -1158,6 +1288,14 @@ async function prepareFieldLabels(
 		locks: scope.locks,
 	});
 	if (!resolution.ok) return { ...unchanged, refusal: resolution.refusal };
+	for (const msg of resolution.warnings) {
+		scope.warnings.push({
+			section_id: scope.sectionId,
+			data: null,
+			component_tipo: componentTipo,
+			msg,
+		});
+	}
 	const table = await getMatrixTableFromTipo(scope.sectionTipo);
 	if (table === null) {
 		throw new DedaloError('request.invalid_tipo', {
@@ -1391,6 +1529,8 @@ interface RunScope {
 interface WrittenRecord {
 	result: RecordResult;
 	failed: ConformFailure[];
+	/** Present on a committed record only. */
+	warnings?: readonly ConformFailure[];
 }
 
 /**
@@ -1435,7 +1575,12 @@ async function writeInOwnTransaction(
 ): Promise<WrittenRecord> {
 	// The record's issues, kept OUTSIDE its transaction: a rolled-back record
 	// still reports them next to the rollback line.
-	const issues: RecordIssues = { failed: [], refusal: null, nothingWrittenInto: null };
+	const issues: RecordIssues = {
+		failed: [],
+		warnings: [],
+		refusal: null,
+		nothingWrittenInto: null,
+	};
 	const { sectionTipo, principal, bulkProcessId, dataLang } = run;
 	try {
 		const outcome = await withTransaction(() =>
@@ -1444,6 +1589,7 @@ async function writeInOwnTransaction(
 		return {
 			result: { index, sectionId: outcome.sectionId, created: outcome.wasCreated },
 			failed: outcome.failed,
+			warnings: issues.warnings,
 		};
 	} catch (error) {
 		// swallow:probe rollback sentinel carries its payload in issues; any other error is reported on failed
@@ -1499,6 +1645,14 @@ export async function importMappedRecords(
 		addressDoor?: string;
 		/** The request's large-raise confirmation, UNJUDGED: honoured for a global admin only. */
 		confirmLargeRaise?: unknown;
+		/** The job's stop signal, asked between records (each record is one transaction). */
+		signal?: AbortSignal | undefined;
+		/**
+		 * What else the door writes under the run's id once its records committed (Zotero's
+		 * attachments): done while the run is still LIVE, so no revert is accepted before it
+		 * ends (bulk_run_registry.ts, "wrap EVERYTHING the run writes").
+		 */
+		whileLive?: (report: ImportReport) => Promise<void>;
 	} = {},
 ): Promise<ImportReport> {
 	const userId = principal.userId;
@@ -1507,20 +1661,24 @@ export async function importMappedRecords(
 		largeRaiseConfirmed(principal, options.confirmLargeRaise),
 	);
 
+	// STOPPED BEFORE ITS FIRST WRITE (RDA-760): no record, so no run to file either.
+	const stoppedBefore = options.signal?.aborted === true;
 	// NOTHING TO WRITE, NOTHING TO ATTRIBUTE (P0-7 review). Every caller can reach
 	// here with an empty mapped set — a MARC21 batch whose every staged file
 	// failed to parse, a Zotero/RDF export with no subjects, a map that matched no
 	// column — and each of them already reports its own parse errors. Minting a
 	// dd800 for that files an event that never happened in the operator's
 	// Processes list, and it is the one dd800 no revert can ever be about.
-	if (records.length === 0) {
+	if (records.length === 0 || stoppedBefore) {
 		return {
 			created: 0,
 			updated: 0,
 			failed: [],
+			warnings: [],
 			createdIds: [],
 			records: [],
 			bulkProcessId: null,
+			notReached: records.length,
 		};
 	}
 
@@ -1548,20 +1706,41 @@ export async function importMappedRecords(
 
 	// The run is held in the active-run registry while it writes: a revert of it
 	// is refused until it ends (decision D5).
-	const written = new Map<number, WrittenRecord>();
-	await withLiveBulkRun(bulkProcessId, async () => {
+	return withLiveBulkRun(bulkProcessId, async () => {
+		const written = new Map<number, WrittenRecord>();
 		for (const index of writeOrder(records)) {
+			if (options.signal?.aborted === true) break;
 			written.set(index, await writeInOwnTransaction(records[index] as MappedRecord, index, run));
 		}
+		const report = importReportOf(records.length, written, bulkProcessId);
+		await options.whileLive?.(report);
+		return report;
 	});
-	// THE REPORT IS IN INPUT ORDER, whatever order the records were written in.
-	const inInputOrder = records.map((_, index) => written.get(index) as WrittenRecord);
+}
+
+/** THE REPORT, IN INPUT ORDER, whatever order the records were written in. */
+function importReportOf(
+	recordsTotal: number,
+	written: ReadonlyMap<number, WrittenRecord>,
+	bulkProcessId: number,
+): ImportReport {
+	const inInputOrder = Array.from(
+		{ length: recordsTotal },
+		(_, index): WrittenRecord =>
+			written.get(index) ?? { result: { index, sectionId: null, created: false }, failed: [] },
+	);
 	const results = inInputOrder.map((record) => record.result);
-	const failed = inInputOrder.flatMap((record) => record.failed);
 	const createdIds = results
 		.filter((result) => result.created)
 		.map((result) => result.sectionId as number);
-	const updated = results.filter((result) => result.sectionId !== null && !result.created).length;
-	const created = createdIds.length;
-	return { created, updated, failed, createdIds, records: results, bulkProcessId };
+	return {
+		created: createdIds.length,
+		updated: results.filter((result) => result.sectionId !== null && !result.created).length,
+		failed: inInputOrder.flatMap((record) => record.failed),
+		warnings: inInputOrder.flatMap((record) => record.warnings ?? []),
+		createdIds,
+		records: results,
+		bulkProcessId,
+		notReached: recordsTotal - written.size,
+	};
 }

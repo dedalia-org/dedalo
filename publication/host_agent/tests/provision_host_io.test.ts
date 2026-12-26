@@ -17,7 +17,9 @@ import {
   chmodSync,
   copyFileSync,
   existsSync,
+  linkSync,
   lstatSync,
+  lutimesSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -28,28 +30,32 @@ import {
   statSync,
   symlinkSync,
   unlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import type { ProvisionExec } from '../src/exec';
 import { provisionExec, SELINUX_IMPORT_TEMP_NAME } from '../src/exec';
 import { bootPreflight } from '../src/instance/roots';
-import { AUDIT_ROTATOR_FILES } from '../src/provision/audit_rotator';
-import { RULES_APPLIER_FILES } from '../src/provision/rules_applier';
-import { auditRotateUnitName, auditRotateUnitPath, auditRotateUnitRenderer } from '../src/provision/render/audit_rotate';
 import type { ApplyReport, ProvisionIo } from '../src/provision/apply';
 import { apply, hostIo, observeHost } from '../src/provision/apply';
+import { AUDIT_ROTATOR_FILES } from '../src/provision/audit_rotator';
 import { parseStamp } from '../src/provision/hash';
 import type { AgentLayout } from '../src/provision/layout';
-import { INSTANCE_MARKER, WEB_CONFIGTEST_CANDIDATES, derive } from '../src/provision/layout';
+import { derive, INSTANCE_MARKER, WEB_CONFIGTEST_CANDIDATES } from '../src/provision/layout';
 import type { Action, PinExpectation, RuntimeInstallAction } from '../src/provision/plan';
-import { RENDERERS, plan as planWith } from '../src/provision/plan';
+import { plan as planWith, RENDERERS } from '../src/provision/plan';
+import { auditRotateUnitName, auditRotateUnitPath, auditRotateUnitRenderer } from '../src/provision/render/audit_rotate';
 import type { Renderer } from '../src/provision/render/types';
-import { recordPath } from '../src/provision/retire';
 import { PENDING_FACTS } from '../src/provision/render/types';
+import { recordPath } from '../src/provision/retire';
+import { RULES_APPLIER_FILES } from '../src/provision/rules_applier';
+import type { V2CurrentMoveAction, V2ReleaseMoveAction } from '../src/provision/v2_move';
+import { moveTemp, v2MovePaths } from '../src/provision/v2_move';
+import { moveCurrent, moveRelease } from '../src/provision/v2_move_io';
+import { scratchPath } from './fixtures/instance';
 import { unixDeclaration } from './fixtures/provision_declaration';
 import { FakeHost } from './support/provision_fake_host';
-import { scratchPath } from './fixtures/instance';
 
 const uid = process.getuid?.() ?? 0;
 const gid = process.getgid?.() ?? 0;
@@ -696,6 +702,44 @@ describe('hostIo + observeHost on a real tree', () => {
     ).not.toThrow();
   });
 
+  // RDA-454: the temp name is random, so only a sweep clears what a killed run left (logrotate reads it as a stanza).
+  test('a write clears the temps an interrupted write of the SAME file left, and nothing else', () => {
+    const io = hostIo(stubExec, { trustRoot: SCRATCH });
+    const dir = join(SCRATCH, 'stale');
+    mkdirSync(dir, { mode: 0o755 });
+    const target = join(dir, 'dedalo_test_web');
+    const stale = [io.writeTemp(target, 'half', 0o644), dirname(io.writeTempNamedAs(target, 'x.conf', 'half', 0o644))];
+    const others = [join(dir, 'dedalo_test_web2.1.0123456789ab.dedalo-provision.tmp'), join(dir, 'dedalo_test_web.old.dedalo-provision.tmp')];
+    for (const other of others) writeFileSync(other, '');
+    writeFileSync(join(dir, 'dedalo_test_web.99.0123456789ab.dedalo-provision.tmp'), 'half');
+    io.rename(io.writeTemp(target, 'whole', 0o644), target);
+    expect(stale.some(existsSync)).toBe(false);
+    expect(readdirSync(dir).sort()).toEqual([target, ...others].map(path => path.slice(dir.length + 1)).sort());
+    rmSync(dir, { recursive: true });
+  });
+
+  // SEC7-053 / RDA-930: one entry the sweep cannot remove skips every later action, on every apply.
+  test('whatever an agent plants in contrib/ is removed: a full directory, names as long as the filesystem takes, an entry it took back', () => {
+    const dir = join(SCRATCH, 'contrib_planted');
+    mkdirSync(dir, { mode: 0o755 });
+    const planted = ['.flood', 'd'.repeat(240), 'f'.repeat(255), 'link', 'stray', 'x'.repeat(181)];
+    for (const name of planted.slice(0, 2)) {
+      mkdirSync(join(dir, name, 'inner'), { recursive: true });
+      writeFileSync(join(dir, name, 'inner/file'), 'x');
+    }
+    symlinkSync(SCRATCH, join(dir, 'link'));
+    for (const name of [planted[2], 'stray', planted[5]]) writeFileSync(join(dir, name as string), 'x');
+    // What a killed removal left under the old fixed name does not stop this one.
+    mkdirSync(join(dir, 'stray.dedalo-provision.tmp/inner'), { recursive: true });
+    const removals = [...planted, 'taken_back', 'stray.dedalo-provision.tmp'].map((name): Action => ({ op: 'remove', path: join(dir, name), why: 'planted' }));
+    const report = apply([...removals, { op: 'chmod', path: dir, mode: 0o700 } as Action], io());
+    expect(report.failure).toBeNull();
+    expect(readdirSync(dir)).toEqual([]);
+    expect(statSync(dir).mode & 0o777).toBe(0o700); // the action after them was reached
+    expect(existsSync(join(SCRATCH, INSTANCE_MARKER))).toBe(true); // a planted link is removed, not followed
+    rmSync(dir, { recursive: true });
+  });
+
   test('observeHost never reads the credential', () => {
     expect(observe().contents.has(layout.serviceTokenPath)).toBe(false);
   });
@@ -1170,5 +1214,117 @@ describe('the semanage import file, written by hostIo, is the one provisionExec 
     expect(run().failure?.detail).toContain('semanage import');
     expect(seen).toHaveLength(1);
     expect(readdirSync(dir)).toEqual([]);
+  });
+});
+
+/* Owner decision 2026-12-23, item 15: the real doors of the move (provision_apply.test.ts holds its order). */
+describe('API v2 leaves the state root, on a real tree', () => {
+  const ID = '7.0.1_bbbbbbb';
+  const ENV = Buffer.from([0x44, 0x42, 0x3d, 0xff, 0x00, 0xfe, 0x0a]);
+  const at = new Date('2026-11-02T03:04:05Z');
+  const paths = () => v2MovePaths(layout);
+  const release = () => join(paths().oldRoot, 'releases', ID);
+
+  /** The host as v7.0.0-beta.10 left it, beside the converged one. */
+  function seedOld(): void {
+    const { oldRoot, newRoot, newEnv } = paths();
+    for (const path of [oldRoot, newRoot, newEnv]) rmSync(path, { recursive: true, force: true });
+    mkdirSync(join(release(), 'src/deep'), { recursive: true });
+    mkdirSync(join(oldRoot, 'shared'));
+    writeFileSync(join(release(), 'src/index.ts'), 'entry');
+    writeFileSync(join(release(), 'src/deep/tool'), 'x', { mode: 0o755 });
+    symlinkSync('index.ts', join(release(), 'src/alias.ts'));
+    writeFileSync(join(release(), '.bundle_sha256'), 'sha');
+    chmodTree(oldRoot);
+    chmodSync(join(oldRoot, 'shared'), 0o711);
+    writeFileSync(join(oldRoot, 'shared/v2.env'), ENV);
+    chmodSync(join(oldRoot, 'shared/v2.env'), 0o640);
+    symlinkSync(`releases/${ID}`, join(oldRoot, 'current'));
+    utimesSync(release(), at, at);
+    units.set(layout.v2.unit, { enabled: true, active: true });
+  }
+  const action = (over: Partial<V2ReleaseMoveAction> = {}): V2ReleaseMoveAction => ({
+    op: 'v2-release-move', id: ID, from: release(), path: join(paths().newReleases, ID), temp: moveTemp(paths(), ID), uid, gid, ...over,
+  });
+  const ctx = { rootUid: uid, safeParent: () => {}, fsyncDir: () => {}, returnDir: () => process.cwd() };
+
+  test('one apply: the same bytes, modes, links and release time in the new place; the old tree is gone; nothing left to do', () => {
+    apply(plan(layout, observe()), io());
+    seedOld();
+    const switched = Math.round(lstatSync(join(paths().oldRoot, 'current')).mtimeMs);
+    const cwd = process.cwd();
+    const report = apply(plan(layout, observe()), { ...io(), sleepSync: () => {} });
+    expect(report.failure).toBeNull();
+    expect(process.cwd()).toBe(cwd);
+    const { oldRoot, newRoot, newReleases, newCurrent, newEnv } = paths();
+    expect(readFileSync(newEnv).equals(ENV)).toBe(true);
+    expect(statSync(newEnv).mode & 0o7777).toBe(0o600);
+    expect(readlinkSync(newCurrent)).toBe(`../releases/${ID}`);
+    expect(Math.round(lstatSync(newCurrent).mtimeMs)).toBe(switched); // the switch it carries, not the moment of the copy
+    expect(readFileSync(join(newCurrent, 'src/alias.ts'), 'utf8')).toBe('entry');
+    expect(readlinkSync(join(newReleases, ID, 'src/alias.ts'))).toBe('index.ts');
+    expect(statSync(join(newReleases, ID, 'src/deep/tool')).mode & 0o7777).toBe(0o755);
+    expect(statSync(join(newReleases, ID)).mtime).toEqual(at);
+    expect(existsSync(oldRoot)).toBe(false);
+    expect(readdirSync(newRoot).filter(name => name.startsWith('.'))).toEqual([]);
+    expect(plan(layout, observe())).toEqual([]);
+  });
+
+  test('a switch the old agent made after the link was carried replaces it; a link newer than the old one stays', () => {
+    apply(plan(layout, observe()), io());
+    seedOld();
+    const { oldRoot, newReleases, newCurrent } = paths();
+    const OTHER = '7.0.2_ccccccc';
+    for (const path of [join(oldRoot, 'releases', OTHER), join(newReleases, OTHER)]) mkdirSync(path, { recursive: true });
+    rmSync(newCurrent, { force: true });
+    mkdirSync(dirname(newCurrent), { recursive: true });
+    symlinkSync(`../releases/${OTHER}`, newCurrent);
+    const planned = () => plan(layout, observe()).filter(entry => entry.op === 'v2-current-move');
+    expect(planned()).toEqual([]);
+    lutimesSync(newCurrent, at, at);
+    const [move] = planned();
+    expect(move).toMatchObject({ id: ID, replaces: true });
+    moveCurrent(move as V2CurrentMoveAction, ctx);
+    expect(readlinkSync(newCurrent)).toBe(`../releases/${ID}`);
+    expect(planned()).toEqual([]);
+  });
+
+  test('root copies nothing that is not the agent’s: another account’s file, a second name of a file, a link in place of a directory', () => {
+    const refused = (seed: () => void, over: Partial<V2ReleaseMoveAction> = {}, rootUid = uid) => {
+      seedOld();
+      mkdirSync(paths().newReleases, { recursive: true });
+      seed();
+      let message = '';
+      try {
+        moveRelease(action(over), { ...ctx, rootUid });
+      } catch (error) {
+        message = String(error);
+      }
+      expect(existsSync(action().path)).toBe(false);
+      expect(existsSync(action().temp)).toBe(false);
+      return message;
+    };
+    const outside = join(SCRATCH, 'outside');
+    mkdirSync(outside, { recursive: true });
+    writeFileSync(join(outside, 'secret'), 'another account');
+    expect(refused(() => {}, { uid: uid + 1 }, uid + 2)).toContain('neither the agent nor root');
+    expect(refused(() => linkSync(join(outside, 'secret'), join(release(), 'src/hard')))).toContain('not a regular file with one name');
+    expect(
+      refused(() => {
+        rmSync(release(), { recursive: true });
+        symlinkSync(outside, release());
+      }),
+    ).not.toBe('');
+    rmSync(outside, { recursive: true });
+  });
+
+  test('a v2.env another account could have written (its directory is open to a group) is not carried; the old one stays', () => {
+    seedOld();
+    chmodSync(join(paths().oldRoot, 'shared'), 0o775);
+    const report = apply(plan(layout, observe()), io());
+    expect(report.failure?.detail).toContain('not root\'s alone');
+    expect(existsSync(paths().newEnv)).toBe(false);
+    expect(readFileSync(join(paths().oldRoot, 'shared/v2.env')).equals(ENV)).toBe(true);
+    rmSync(paths().oldRoot, { recursive: true, force: true });
   });
 });

@@ -19,14 +19,19 @@
  *   L3 a row held past the per-record lock-wait bound is that record's `locked`
  *      (nothing written) — the sweep's wait is bounded, never the holder's whim.
  *
+ *   A1/A2 a selected `component_alias` regenerates what its TARGET stores, once (RDA-309);
+ *   B1 the report lists 100 lines of a kind and counts them all (RDA-361).
+ *
  * SITUATION: runtime-created `test3` playground records (generic `test` TLD),
  * `test52` (translatable component_input_text). Records, TM rows, activity rows
  * and the dd800 runs are swept. assertTestDatabase first.
  */
 
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { deleteTldNodes, upsertDdOntologyNode } from '../../src/core/db/dd_ontology.ts';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { perRecordLockWaitMs } from '../../src/core/media/tools/files_info_persist.ts';
+import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
 import * as searchStatement from '../../src/core/search/search_statement.ts';
@@ -96,10 +101,11 @@ interface SweepResult {
 	regenerated: number;
 	vanished: number;
 	locked: number;
+	refused: number;
 	errors: string[];
 }
 
-async function runSweep(id: number, tipo: string = TEXT): Promise<SweepResult> {
+async function runSweep(id: number, ...tipos: string[]): Promise<SweepResult> {
 	const loaded = await getLoadedTool('tool_update_cache');
 	const handler = mustGet(loaded?.module.apiActions.update_cache, 'update_cache').handler;
 	const response = await handler({
@@ -108,7 +114,7 @@ async function runSweep(id: number, tipo: string = TEXT): Promise<SweepResult> {
 		background: false,
 		options: {
 			section_tipo: SECTION,
-			components_selection: [{ tipo }],
+			components_selection: (tipos.length === 0 ? [TEXT] : tipos).map((tipo) => ({ tipo })),
 			sqo: {
 				section_tipo: [SECTION],
 				filter_by_locators: [{ section_tipo: SECTION, section_id: String(id) }],
@@ -351,5 +357,76 @@ describe('RCX-144: the sweep selects ADDRESSES, not records', () => {
 			expect(Number(row.section_id)).toBe(id);
 			expect(Object.keys(row).filter((key) => RECORD_COLUMNS.includes(key))).toEqual([]);
 		}
+	}, 90_000);
+});
+
+describe('RDA-309: a selected component_alias regenerates what its TARGET stores', () => {
+	const ALIAS_TLD = 'zzucalias';
+	const JSON_ALIAS = `${ALIAS_TLD}1`;
+	const IMAGE_ALIAS = `${ALIAS_TLD}2`;
+	const IMAGE = 'test99'; // component_image
+
+	beforeAll(async () => {
+		await deleteTldNodes(ALIAS_TLD);
+		for (const [tipo, target] of [
+			[JSON_ALIAS, JSON_TIPO],
+			[IMAGE_ALIAS, IMAGE],
+		] as const) {
+			await upsertDdOntologyNode({
+				tipo,
+				parent: 'test34',
+				model: 'component_alias',
+				tld: ALIAS_TLD,
+				term: { 'lg-spa': `scratch update_cache alias of ${target}` },
+				is_model: false,
+				is_translatable: false,
+				is_main: false,
+				properties: { alias_of: target },
+			});
+		}
+		await clearOntologyDerivedCaches();
+	}, 60_000);
+
+	afterAll(async () => {
+		await deleteTldNodes(ALIAS_TLD);
+		await clearOntologyDerivedCaches();
+	});
+
+	test('A1 the re-save reads and writes the target key; ticked beside its target it runs once', async () => {
+		const id = await newRecord();
+		await seedKey(id, 'misc', JSON_TIPO, [{ id: 1, lang: 'lg-nolan', value: '{"a":1}' }]);
+		const result = await runSweep(id, JSON_ALIAS);
+		expect(result.errors).toEqual([]);
+		expect(result.regenerated).toBe(1);
+		const items = (await storedKey(id, 'misc', JSON_TIPO)) as { value?: unknown }[];
+		expect(items[0]?.value).toEqual({ a: 1 });
+		expect(await storedKey(id, 'misc', JSON_ALIAS)).toBeNull();
+		expect((await runSweep(id, JSON_ALIAS, JSON_TIPO)).regenerated).toBe(1);
+	}, 90_000);
+
+	test('A2 the media repair reads the target items', async () => {
+		const id = await newRecord();
+		await seedKey(id, 'media', IMAGE, [{ id: 1, lang: 'lg-nolan', files_info: [] }]);
+		const result = await runSweep(id, IMAGE_ALIAS);
+		expect(result.regenerated).toBe(1);
+		expect(await storedKey(id, 'media', IMAGE_ALIAS)).toBeNull();
+	}, 90_000);
+});
+
+describe('RDA-361: the run report is bounded, its counts are exact', () => {
+	test('B1 more than 100 refused targets: 100 lines, the omission said, the total whole', async () => {
+		const id = await newRecord();
+		// components test3 does not store: the write door refuses each one on the row
+		const foreign = (await sql.unsafe(
+			`SELECT tipo FROM dd_ontology WHERE model = 'component_input_text' AND tld = 'dd'
+			  AND COALESCE(properties->>'alias_of', '') = '' ORDER BY tipo LIMIT 130`,
+			[],
+		)) as { tipo: string }[];
+		const result = await runSweep(id, ...foreign.map(({ tipo }) => tipo));
+		expect(result.refused).toBeGreaterThan(100); // FLOOR: over the cap
+		expect(result.errors).toHaveLength(101);
+		expect(result.errors.at(-1)).toBe(
+			`${result.refused - 100} more targets refused by the write door omitted — only 100 are listed`,
+		);
 	}, 90_000);
 });

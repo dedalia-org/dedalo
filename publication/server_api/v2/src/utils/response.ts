@@ -34,6 +34,21 @@ import { insideRequestBudget } from '../security/request-budget';
  */
 export function json(data: unknown, status = 200, headers: Record<string, string> = {}): Response {
   const serialized = JSON.stringify(data);
+  assertServable(serialized, status);
+  return jsonResponse(serialized, status, headers);
+}
+
+/**
+ * The /batch envelope: no size check of its own. Each of its results was accepted against the same
+ * limit as it completed (chargeEnvelopeBytes, RDA-422); a check here would answer one 413 for the
+ * envelope and lose the results that fitted.
+ */
+export function batchEnvelope(data: unknown): Response {
+  return jsonResponse(JSON.stringify(data), 200, {});
+}
+
+/** A served 2xx body past the result limit is the size stop, whatever was charged as it was read. */
+function assertServable(serialized: string, status: number): void {
   if (
     status >= 200 &&
     status < 300 &&
@@ -44,6 +59,9 @@ export function json(data: unknown, status = 200, headers: Record<string, string
       `This response exceeds the maximum allowed size (${MAX_RESULT_BYTES_PER_REQUEST} UTF-8 bytes). Select fewer columns (fields) or reduce the page size (limit).`,
     );
   }
+}
+
+function jsonResponse(serialized: string, status: number, headers: Record<string, string>): Response {
   return new Response(serialized, {
     status,
     headers: { 'Content-Type': 'application/json', ...headers },

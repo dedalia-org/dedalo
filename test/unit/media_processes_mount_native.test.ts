@@ -23,8 +23,11 @@
  */
 
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
-import { existsSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import * as fs from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { __test as preflight } from '../../src/core/boot/phases/preflight.ts';
+import { checkMediaHardLinks, hardLinksSentence } from '../../src/core/media/hard_links.ts';
 import {
 	configuredProcessesDir,
 	type JobTarget,
@@ -45,7 +48,7 @@ import {
 	readMountTable,
 } from '../../src/core/media/processes_mount.ts';
 import { mustGet } from '../helpers/assert.ts';
-import { markProcessesDir } from '../helpers/media_scratch_root.ts';
+import { markMediaRoot, markProcessesDir } from '../helpers/media_scratch_root.ts';
 import { refusalOfSync } from '../helpers/refusal.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
 
@@ -392,5 +395,82 @@ describe('the SMOKE boot reads the same verdict on the LIVE dir, read only (R2, 
 
 	test('the dir the updater hands over is the configured one, resolved without being created', () => {
 		expect(configuredProcessesDir()).toBe(PROCESSES);
+	});
+});
+
+describe('the media folders have hard links, or the boot says so (hard_links.ts)', () => {
+	/** Every link under `inside` is refused as a file system without hard links refuses it. */
+	const withoutLinksIn = (inside: string) => {
+		const real = fs.linkSync;
+		return spyOn(fs, 'linkSync').mockImplementation((from, to) => {
+			if (String(to).startsWith(inside))
+				throw Object.assign(new Error('EPERM: injected'), { code: 'EPERM' });
+			return real(from, to);
+		});
+	};
+	/** What the boot check printed as errors. */
+	const bootLines = async (): Promise<string[]> => {
+		const errors = spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			await preflight.reportMediaHardLinksAtBoot();
+			return errors.mock.calls.map((call) => call.join(' '));
+		} finally {
+			errors.mockRestore();
+		}
+	};
+
+	test('the boot names the LOCKS folder, the reason and the remedy, and goes on', async () => {
+		mkdirSync(LOCKS, { recursive: true });
+		const before = readdirSync(LOCKS);
+		const link = withoutLinksIn(LOCKS);
+		let lines: string[];
+		try {
+			lines = await bootLines();
+		} finally {
+			link.mockRestore();
+		}
+		const line = lines.filter((entry) => entry.includes('folder_without_hard_links'));
+		expect(line).toHaveLength(1);
+		expect(line[0]).toContain(LOCKS);
+		expect(line[0]).toContain('no hard links');
+		expect(line[0]).toContain('ext4');
+		expect(readdirSync(LOCKS)).toEqual(before);
+		// and with links, that folder is not mentioned
+		expect((await bootLines()).some((entry) => entry.includes(LOCKS))).toBe(false);
+	});
+
+	test('before the first lock the processes folder is asked, and nothing is created', () => {
+		rmSync(LOCKS, { recursive: true, force: true });
+		const [locks] = checkMediaHardLinks(LOCKS, null);
+		expect(locks).toMatchObject({ role: 'locks', dir: PROCESSES, state: 'ok' });
+		expect(existsSync(LOCKS)).toBe(false);
+	});
+
+	test('a media root that is not mounted is told apart, and nothing is written on it', () => {
+		const root = join(ROOT, 'media_root');
+		mkdirSync(root);
+		markMediaRoot(root);
+		const before = readdirSync(root);
+		const link = spyOn(fs, 'openSync');
+		let bare: ReturnType<typeof checkMediaHardLinks>[number];
+		try {
+			bare = mustGet(checkMediaHardLinks(LOCKS, root)[1], 'the media root row');
+			const opened = link.mock.calls.map(([path]) => String(path));
+			expect(opened.length).toBeGreaterThan(0); // the locks folder WAS asked
+			expect(opened.some((path) => path.startsWith(root))).toBe(false);
+		} finally {
+			link.mockRestore();
+		}
+		expect(bare.state).toBe('not_mounted');
+		expect(hardLinksSentence(bare)).not.toContain('no hard links');
+		expect(readdirSync(root)).toEqual(before);
+		// the same root with a type folder is an installed tree: judged
+		mkdirSync(join(root, 'image'));
+		const refused = withoutLinksIn(root);
+		try {
+			expect(checkMediaHardLinks(LOCKS, root)[1]?.state).toBe('no_hard_links');
+		} finally {
+			refused.mockRestore();
+		}
 	});
 });

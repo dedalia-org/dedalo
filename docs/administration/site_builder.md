@@ -21,13 +21,16 @@ There are two pieces:
   from the read-only publication API, so a generated site can never reach your work-system
   data.
 - **The site builder tool inside Dédalo** — a workspace where a logged-in user picks or
-  creates a site, chats with the agent, watches a live preview, and (if permitted)
-  publishes. It talks to the daemon on the user's behalf over an authenticated channel; the
-  browser never contacts the daemon directly.
+  creates a site, chats with the agent, opens the draft at its preview address, and
+  publishes. Only a **developer** or a **global administrator** can use it. It talks to the
+  daemon on the user's behalf over an authenticated channel; the browser never contacts the
+  daemon directly.
 
 A user builds a site, previews it on a pre-production address, and — once it looks right — a
 developer or administrator publishes it to the public address. Publishing copies the exact
-bytes that were previewed, so what goes live is always what was approved.
+bytes that were previewed, so what goes live is always what was approved: when somebody else
+rebuilt the site after the preview was opened, the publish is refused and the new draft is
+loaded for review.
 
 ## One museum is one instance
 
@@ -69,7 +72,8 @@ body-hash stamp naming its instance, so a hand edit is reported as drift on the 
 Two consequences worth stating plainly, because both used to be manual steps:
 
 - **You never write a virtual host.** A site's public address is `sites[].domain`; an extra
-  hostname for the same site is an entry in `serving.aliases`. Both are declared fields.
+  hostname for the same site is an entry in `serving.aliases`, which redirects plain `http`
+  requests only. Both are declared fields.
 - **You never write the daemon's environment file.** It is rendered, and an edit to it is
   lost on the next run.
 
@@ -84,11 +88,18 @@ sudo cp -R "$SRC"/publication/site_builder /opt/dedalo/provision/site_builder
 sudo bun install --cwd /opt/dedalo/provision/site_builder --frozen-lockfile --production --ignore-scripts
 ```
 
+After an engine update, replace that copy and run `provision apply` for each instance. The daemon runs
+the engine's own code and goes on running the old code until it is restarted: `check` reports it, and
+`apply` restarts the daemon. The restart ends the agent sessions that are open, so run it when nobody is
+building.
+
 Every command then names that copy:
 
 ```bash
 sudo bun run --cwd /opt/dedalo/provision/site_builder provision <verb> --instance <instance> [options]
 ```
+
+If `sudo` answers `bun: command not found`, name the pinned runtime by its full path in every command of this page and of the cookbook: `/opt/dedalo/bun/<pin>/bun` in place of `bun`. `sudo` looks only in its own path, and the installer never puts `bun` there.
 
 | Verb | What it does |
 |---|---|
@@ -157,6 +168,7 @@ three. Nothing about it is special to being the fourth: the same six steps add t
 
   "publication_api": {
     "url": "http://127.0.0.1:3104/publication/server_api/v2",
+    "public_url": "https://data.museum-d.example/publication/server_api/v2",
     "key_path": "/etc/dedalo_sites/instances/museum-d/secrets/PUBLICATION_API_KEY"
   },
 
@@ -210,12 +222,25 @@ What is worth knowing about the fields:
   nobody created starts nothing, and the failure surfaces at `systemctl start` rather than
   here. Give the *pinned* binary's absolute path, never a bare `bun`: the shell's search
   path is shared between instances and a stray `bun upgrade` must not be able to change a
-  museum's production runtime.
+  museum's production runtime. The sites are built with this same `bun`.
 - **`web.group`** is the web server's runtime group (`www-data` on Debian, `nginx` or
   `apache` elsewhere). It is required for the same reason: it is what makes the preview
   password file readable by the web server and no one else.
+- **`publication_api.url` and `publication_api.public_url`** are two addresses of the same
+  Publication API. `url` is the one the daemon calls, usually on this host. `public_url` is the
+  one written into the sites' pages, and every visitor's browser reads the data from it. When
+  production is served over https, `public_url` must be https, and it can never be an address
+  that only this server or its network reaches. If you leave it out, `url` is used for both, but
+  only when it passes that same rule; otherwise `check`, `apply` and `remove` refuse and name
+  the missing field.
+- **`publication_api.key_path`** is for the daemon alone. The key never goes into a page: whoever
+  opened the page could read it. So an API that asks for a key needs a proxy at `public_url` that
+  adds the `X-API-Key` header itself; without one, the sites get no data.
 - **`sites[]`** may be empty. A museum can be provisioned before it has its first site.
 - **Every path is absolute**, and paths that would nest inside each other are refused.
+- **The checkout, the pinned `bun`, `roots.workspaces`, `paths.state_base` and `paths.config_base`
+  stay outside `/home`, `/root` and `/run/user`**: the services hide those trees, so `check`
+  refuses them there. A webspace may be under `/home`, where the default ones are.
 - **Anything left out is derived.** The roots, the webspace base, the preview host prefix,
   the vhost directory, the *enabled*-vhost directory and the unit directory all have
   defaults; state one only to override it. On a host whose web server reads its vhost
@@ -224,6 +249,10 @@ What is worth knowing about the fields:
   directory: the provisioner then writes the file and plans no enabling link, because on
   that host writing the file is what enables it. Declared limits are rendered into the daemon's environment and an omitted one means
   "the daemon's own default", never a frozen copy of today's value.
+- **`limits.*_timeout_ms`** are between 1000 and 2147483647 milliseconds, about 24 days, which is the
+  longest a timer holds. There is no "no limit" value.
+- **`resources`** caps the daemon itself, not everything the museum runs. Each agent turn and each build
+  is a unit of its own, with up to 2 GB of memory and two cores. Allow for them when you size the host.
 
 ### 2. Put the credentials where the declaration says
 
@@ -245,6 +274,27 @@ Those files reach the daemon through systemd's `LoadCredential=`, read by system
 and exposed to that one process. They are never written into the daemon's environment file,
 so they are not in a core dump of a build child, not in `systemctl show`, and not in
 anything an agent turn can read.
+
+A reviewer's password (`password_file`) may be at most 72 bytes long: the web server checks no
+more than that. `apply` refuses a longer one and names the file. The file holds the password
+alone, on one line. One line break at its end is not part of the password. A second one, an
+empty line, a tab or a byte-order mark is refused: nobody can type it, so the reviewer could
+never log in. An empty password file is refused: that login would ask for nothing.
+
+To **replace a credential**, write the new value into the same file and run `provision apply`: it
+restarts the daemon, or writes the preview password file again. `check` reports the pending step.
+A reviewer you removed, or whose password you replaced, loses the old access with that run, also while
+the password file of another reviewer is missing.
+
+A **reviewer whose password file is missing** keeps the login they already had: `apply` leaves their
+line of the preview password file as it is, and goes on naming the missing file. A new reviewer cannot
+log in until their file is there. To take a login away, remove the reviewer from the declaration;
+deleting their password file does not do it.
+
+If you declare an existing password file of your own (`serving.preprod.auth.htpasswd`) **and**
+reviewers, the declaration decides who is in it: `apply` removes from it every login you did not
+declare. Until `apply` has written the file once, it leaves it alone while no declared reviewer has a
+password file or a login in it.
 
 **The one credential you do not create is `SERVICE_TOKEN`** — the bearer the engine
 authenticates with. `apply` mints 32 random bytes into
@@ -273,7 +323,7 @@ museum-d: 34 action(s) pending: 11 dir, 5 exec, 14 file, 1 group, 2 symlink, 1 u
   file    create /etc/dedalo_sites/instances/museum-d/secrets/SERVICE_TOKEN root:root 0600 [32 random bytes, base64url, never printed]
   file    create /etc/nginx/sites-available/dedalo-site-museum-d-coleccion.conf root:root 0644
   symlink /etc/nginx/sites-enabled/dedalo-site-museum-d-coleccion.conf -> ../sites-available/… — site 'coleccion's prod vhost is written but not enabled
-  exec    nginx -t — a vhost changed, and one bad file takes down every site on this host
+  exec    nginx -t — vhosts are about to be loaded, and one bad file takes down every site on this host
   …
 ```
 
@@ -292,6 +342,15 @@ actually reads** (`sites-enabled/`, unless this host says the two are one), and 
 reloads the web server without a passing configuration test first. Run it twice: the second
 run prints `museum-d: converged — nothing to do.` and touches nothing.
 
+**A run that stops half way is finished by running it again**, wherever it stopped. The
+provisioner records which files each program (systemd, the agent sockets, the daemon, the web
+server) has loaded, in `/etc/dedalo_sites/instances/<instance>/loaded.json`. "Converged" means
+that what runs is what is written: if a run wrote the files and stopped before the restart or
+the reload, or the configuration test failed, `check` still reports the missing step and the
+next `apply` does it. The daemon's own code and its Bun binary are part of the record, so an engine update
+is reported in the same way. Do not edit that file. If it is lost, the next `apply` reloads the units,
+restarts the agent sockets and the daemon, and reloads the web server once.
+
 There is no `a2ensite` step and no `ln -s` to type. A vhost sitting in `sites-available/`
 with nothing in `sites-enabled/` is a museum whose domain answers the default host, and the
 provisioner treats that as drift like any other: `check` reports the missing link, `apply`
@@ -304,12 +363,14 @@ The provisioner renders the lines the engine needs into
 your move — it is the step that crosses the isolation boundary, and the daemon must not be
 able to read, let alone write, the engine's private directory.
 
-From the **engine's** checkout:
+Run the script **as the engine's service user, never as root**: that user can rewrite the
+engine checkout, and root would run what it wrote. Root only reads the credential and pipes it in.
+Use the service user, the `bun_bin` and the `checkout_dir` of your declaration:
 
 ```bash
-bun run scripts/site_builder_pair.ts \
-  /etc/dedalo_sites/instances/museum-d/engine.env.fragment \
-  --token-file /etc/dedalo_sites/instances/museum-d/secrets/SERVICE_TOKEN
+sudo cat /etc/dedalo_sites/instances/museum-d/secrets/SERVICE_TOKEN \
+  | sudo -u dedalo-museum-d /srv/dedalo/museum-d/.bun/bin/bun run --cwd /srv/dedalo/museum-d/master_dedalo \
+    scripts/site_builder_pair.ts /etc/dedalo_sites/instances/museum-d/engine.env.fragment --token-stdin
 ```
 
 The script appends `DEDALO_SITE_BUILDER_INSTANCE`, `DEDALO_SITE_BUILDER_SOCKET` and
@@ -317,7 +378,7 @@ The script appends `DEDALO_SITE_BUILDER_INSTANCE`, `DEDALO_SITE_BUILDER_SOCKET` 
 against the configuration catalog first (the file is append-only and takes documented keys
 only), skips a key already present with the same value, **refuses** a key already present
 with a different value rather than silently re-pointing the install, refuses to write the
-token placeholder, and never prints a secret. Add `--dry-run` to see what it would append.
+token placeholder, refuses to run as root, and never prints a secret. Add `--dry-run` to see what it would append.
 
 All three keys are in the [settings reference](configuration/config.md#sitebuilder). With none
 of them set the feature stays completely hidden.
@@ -328,7 +389,9 @@ of them set the feature stays completely hidden.
 2. **Register the tool** with the *Register tools* maintenance widget, so `tool_sitebuilder`
    becomes an active tool.
 3. **Grant the tool** to the users who should build sites, through their profile — the same
-   way you grant any tool. Administrators have it automatically.
+   way you grant any tool, administrators included (only the root user has every tool). The grant is not enough: the
+   user must also be a **developer** or a **global administrator**, or every action is refused
+   ([Who can build and who can publish](site_builder_cookbook.md#recipe-2-decide-who-can-build-and-who-can-publish)).
 
 The launcher then appears in **Area maintenance**, under the **Publication** subsystem, as
 the **Site builder** panel. Because Area maintenance is gated to administrators and
@@ -353,12 +416,45 @@ root to point anywhere.
 - **`sites[].domain`** is the canonical hostname of that site. It must be unique across the
   whole declaration, and the provisioner renders a production vhost and a pre-production
   vhost for it.
+- **Every hostname has one owner.** A site also takes its preview name (`pre.<domain>`), so a
+  domain or an alias spelled like another site's preview name is refused.
 - **`serving.aliases`** maps an *extra* hostname onto a declared slug. It is a map rather
   than a list precisely so an alias with no target cannot exist: the slug must be one you
-  declared, and the alias must not already be some site's canonical domain.
+  declared, and the alias must not already be some site's canonical domain. An alias answers
+  **on port 80 only**: it redirects `http://` requests to the site, and nothing answers
+  `https://` for that name, because the declaration states a certificate for the canonical name
+  alone.
 - **`sites[].webspace`** overrides where that site's directory lives, for a museum whose
   site is already served from somewhere the host's convention does not cover. Leave it out
   and it is `<webspace base>/<domain>`.
+
+### Changing a site's domain
+
+The webspace of a site is `<webspace base>/<domain>`, so a new `sites[].domain` (or a new
+`sites[].webspace`) also means a new directory. The provisioner does not move published
+releases. If the old webspace holds releases and the new one holds none, `check` and `apply`
+refuse and write nothing, because applying would leave the site with nothing to serve.
+
+1. Point the new name's DNS record at this host.
+2. Rename the whole webspace directory to its new path, in the webspace base (a directory
+   only root can write). Both release stores and the served links go with it: the links are
+   relative. The site does not answer from this moment until step 4 ends.
+3. Change `sites[].domain` in `instance.json`. Add the old name to `serving.aliases` to redirect
+   its `http://` links. **An alias does not answer `https://`**, so on a site served over TLS every
+   existing `https://` link to the old name stops working. To keep them, whoever administers the
+   web server adds a server of their own on port 443 for the old name, with a certificate for that
+   name, that redirects to the new one. Give that file a name the provisioner does not use.
+4. Run `provision apply`. Under `letsencrypt` the new name needs its own certificate: see
+   [below](#obtaining-the-certificate-under-letsencrypt).
+
+If the webspace moved and the name did not change, the certificate is still valid but its renewal
+still writes the challenge to the old directory. Run the `certbot certonly` command
+[below](#obtaining-the-certificate-under-letsencrypt) once more with the new directory after `-w`.
+
+If you set `sites[].webspace` to the old path instead, no directory moves and step 2 is not
+needed.
+
+### Retiring a site, or its drafts
 
 **Removing a site from `sites[]` un-declares it and nothing else.** Its two vhosts stay on
 this host, the links that enable them stay, and its webspace still holds every release — so
@@ -380,6 +476,12 @@ paths:
    and `apply` would go on reporting it;
 4. move the site's webspace aside (`mv <webspace> <webspace>.retired-<date>`). Do not delete it.
 
+Turning the drafts off (`serving.preprod.enabled: false`) leaves the pre-production vhost of
+every declared site in the same state: still enabled, still answering. `check` and `apply` name
+those vhosts too, and steps 1 to 3 retire them. If you change a reviewer's password meanwhile,
+`apply` still updates the password file those vhosts read. Leave the webspace where it is: the public site
+is served from it.
+
 On a `conf.d` host, where the vhost directory and the enabled directory are the same, the file
 is the enabled configuration: move it out first, then test and reload. After these steps
 `check` reports no undeclared vhost and an idle `apply` exits `0`.
@@ -399,21 +501,47 @@ render a vhost that makes the challenge answerable *before anything is published
 port-80 server serves `/.well-known/acme-challenge/` out of the webspace itself, not out of
 the served link, because that link does not exist until the first publish.
 
-So, once the DNS record exists and `provision apply` has run:
+The first `provision apply` finds no certificate, so it renders only that port-80 server. It
+answers the challenge; any other request gets a `503` with nginx, and the site over plain HTTP
+with Apache. The run says which certificate it is waiting for and exits `3`, and so does `check`.
+Once the DNS record exists, obtain the certificate and apply again. The second run renders the
+HTTPS server, and port 80 redirects to it:
 
 ```bash
 sudo certbot certonly --webroot \
   -w /home/www/www.museum-d.example \
   -d www.museum-d.example \
-  --email ops@museum-d.example
-sudo nginx -t && sudo systemctl reload nginx
+  --email ops@museum-d.example \
+  --deploy-hook 'systemctl reload nginx'
+sudo bun run --cwd /opt/dedalo/provision/site_builder provision apply --instance museum-d
 ```
+
+With Apache the hook is `systemctl reload apache2` (`httpd` on the RHEL family), and Apache needs its
+TLS module: `sudo a2enmod ssl && sudo systemctl restart apache2` on Debian and Ubuntu, the `mod_ssl`
+package on the RHEL family. Without the hook the web server goes on serving the old certificate after a
+renewal.
+
+With `tls.mode: files` nothing renews the certificate for you. After you replace its two files,
+`check` reports that the web server still serves the old pair, and `provision apply` reloads it.
+
+**An Apache site set up with certbot's Apache installer** (`--installer apache`) has a second virtual host,
+`<the generated vhost>-le-ssl.conf`. certbot copied it from the generated one on the day it ran, and Apache
+reads it first, so the public HTTPS address keeps that day's directory, access rules and security headers
+whatever you apply later. `check` and `apply` name it. Retire it in this order:
+
+1. run `provision apply`, which writes the HTTPS virtual host that replaces it;
+2. remove its link from the enabled directory (`sites-enabled/`);
+3. test and reload Apache (`apachectl -t && systemctl reload apache2`, or `httpd` on RHEL);
+4. move the `-le-ssl.conf` file out of the vhost directory;
+5. run the `certbot certonly` command above, so that renewal no longer edits Apache's configuration.
+
+Under `files`, the certificate and the key must be on the host before you apply. If one is
+missing the run refuses, names it and writes nothing: a web server refuses its whole
+configuration over a certificate it cannot open.
 
 The `--email` is the `serving.prod.tls.account_email` you declared — the address that
 receives expiry warnings — and the generated vhost carries it in its header comment, so the
-file itself tells you which address this site was declared with. certbot writes its own
-companion configuration beside the generated vhost; that file is unstamped and this
-provisioner never touches it. Renewal is certbot's own timer, and it keeps working because
+file itself tells you which address this site was declared with. Renewal is certbot's own timer, and it keeps working because
 the challenge location is part of the rendered vhost rather than something a person added.
 
 The pre-production address is the same hostname with a prefix (`pre.` by default,
@@ -456,8 +584,8 @@ sudo bun run --cwd /opt/dedalo/provision/site_builder provision adopt --instance
   `/etc/systemd/system/dedalo-site-builder.service`.
 - `--declare` is one JSON fragment merged over everything inferred. It is needed because a
   pre-instance install records **nothing** about the engine it is paired with, the web
-  server's group, or how the public vhost terminates TLS: those lived in an operator's head
-  and in a hand-copied vhost. Rather than guess them — a guessed group is a password file
+  server's group, how the public vhost terminates TLS, or whether the drafts are behind a
+  password: those lived in an operator's head and in a hand-copied vhost. Rather than guess them — a guessed group is a password file
   the web server cannot read and a socket the engine cannot open — adoption refuses and
   names this flag. The fragment goes through the same validator a hand-written declaration
   does, so a typo in it is refused by name instead of ignored:
@@ -466,11 +594,26 @@ sudo bun run --cwd /opt/dedalo/provision/site_builder provision adopt --instance
 {
   "engine": { "private_dir": "/srv/dedalo/museum-a/private", "group": "dedalo-museum-a" },
   "web": { "group": "www-data" },
-  "serving": { "prod": { "tls": { "mode": "files",
-    "certificate": "/etc/ssl/certs/museum-a.pem",
-    "key": "/etc/ssl/private/museum-a.key" } } }
+  "publication_api": { "public_url": "https://data.museum-a.example/publication/server_api/v2" },
+  "serving": {
+    "preprod": { "auth": { "mode": "htpasswd", "users": [
+      { "name": "reviewer", "password_file": "/etc/dedalo_sites/instances/museum-a/secrets/preprod-reviewer" } ] } },
+    "prod": { "tls": { "mode": "files",
+      "certificate": "/etc/ssl/certs/museum-a.pem",
+      "key": "/etc/ssl/private/museum-a.key" } }
+  }
 }
 ```
+
+`publication_api.public_url` is the address the sites' pages read the data from. State it when the
+old install's `PUBLICATION_API_URL` is an address on this host, or plain http beside an https site:
+adoption refuses to write such an address into a page. The sites that already exist keep the
+address written in their own source; correct it there, then build and publish them again.
+
+**Read the old pre-production vhost before you write `serving.preprod.auth`.** Adoption does not
+read that vhost, so it cannot know, and it refuses until you say. `"mode": "none"` makes every
+unpublished draft readable by anyone who knows the address. The run prints the policy it is
+about to apply before it writes anything.
 
 The fragment does **not** need `engine.checkout_dir` or `engine.bun_bin`: adoption reads
 them off the installed unit's own `WorkingDirectory=` and `ExecStart=`, which is where this
@@ -485,7 +628,7 @@ same operation.
 | the service user and group, from the unit's `User=`/`Group=` | `identity.user` / `identity.group` | **No.** Every byte on this host is owned by that uid; renaming it would orphan all of them. |
 | `PREPROD_ROOT` / `PROD_ROOT` — one pair of roots shared by every site, `<root>/.releases/<slug>` served through `<root>/<slug>` | each site's own webspace, `<webspace_base>/<domain>/{.releases,pre,web}` | **Yes.** One `mv` per surface, keeping every release. A vhost carries one document root, so a per-site domain needs a per-site tree; the old shape cannot be declared. |
 | `<SITES_ROOT>/.audit/audit.jsonl` — the audit trail, inside a root the service user owns | `roots.audit`, outside the daemon's writable set | **Yes.** One `mv`. An agent turn could unlink the old one; that is what the new placement fixes. |
-| the agent's home directory (whatever `useradd --create-home` made) | `roots.home`, `0700` under the state root | **No, and not carried over.** It holds the vendor CLI's session cache, never a museum's material; the new one starts empty. |
+| the agent's home directory (whatever `useradd --create-home` made) | one empty HOME for the agent of each site, in the `agents` directory under the instance's state directory (`/var/lib/dedalo_sites/<instance>/agents`); no shared one is created | **No, and not carried over.** It holds the vendor CLI's session cache, never a museum's material. |
 | the plaintext `.env` | `.env.pre-instance`, `root:root 0600` | Renamed and **revoked** — kept as the record of how the daemon was configured, no longer readable by the service user. |
 
 Two consequences worth planning for:
@@ -495,9 +638,10 @@ Two consequences worth planning for:
   byte is copied and none is deleted; run the adoption when a few seconds of 404 is
   acceptable.
 - **A move that would cross a filesystem is refused, loudly, having moved nothing** — if
-  `PROD_ROOT` and the webspace base are on different volumes, copy the tree yourself with
-  `cp -a` (ownership, modes and symlinks preserved), remove the original, and run `adopt`
-  again. This command does not copy a museum's published bytes.
+  `PROD_ROOT` and the webspace base are on different volumes, copy the named tree yourself
+  (ownership, modes and symlinks preserved, links copied as links and never followed), remove
+  the original, and run `adopt` again: it goes on from there, one tree at a time. This command
+  does not copy a museum's published bytes.
 - **Only what the old daemon wrote is moved.** Each store must be a real directory, and the
   audit trail a regular file, owned by the service user from the unit's `User=`. A symbolic
   link anywhere on the way is refused too, in a directory root does not own alone (such as
@@ -516,6 +660,13 @@ What the run does, in order:
    declared on this host, before the first byte is written. A collision — a shared domain, a
    shared root, a shared identity — refuses by name, because provisioning it would write
    into the other museum's tree.
+   It also looks in the enabled-vhost directory for virtual hosts written by hand for the same
+   hostnames. Two of one name are no error to the web server, which answers with the one it reads
+   first, so an old one could go on pointing at a directory this run moves away. The run names each
+   file and refuses. Move them out of that directory, keep a copy, and **do not reload** the web
+   server: it serves what it has already read until the adoption reloads it. Under Apache a wildcard name
+   that takes one of these hostnames (`*.museum-d.example`) is found too. A virtual host included
+   from another place is not seen; check for one yourself.
 4. **Infers the declaration** and writes it to
    `/etc/dedalo_sites/instances/<instance>/instance.json`. The identity comes out of the
    unit's `User=`/`Group=` and the workspaces root out of the `.env`, both verbatim; see the
@@ -539,11 +690,20 @@ What the run does, in order:
    both surfaces: the served link resolves, its target holds bytes, and production serves the
    release the site claims to have published. A failure here is a failure of the whole run
    whatever else succeeded — a museum whose live site cannot be proved to still serve has
-   not been migrated.
+   not been migrated. This is read on disk, from the links and the files: open each site's
+   address once yourself, to see the web server answer with it.
 
-Adoption is resumable: every step is a no-op when it has already happened, and a second run
-re-reads the same facts and converges. It refuses only if the declaration on disk *differs*
-from what it infers.
+`apply` and `adopt` also watch the daemon for ten seconds after they start it. If it does not stay
+up, the run fails and names the `journalctl` command that says why. `adopt` checks the old `.env`
+before it changes anything: a `SERVICE_TOKEN` or an `OPENCODE_ENV` the daemon would refuse is
+named, and nothing is written.
+
+Adoption is resumable from any point: every step is a no-op when it has already happened, and a
+run that finds a release store already moved proves that store at its new place and makes only
+the link that is missing. It refuses only if the declaration on disk *differs* from what it
+infers. Do not remove the old served links before the adoption has ended. A missing production
+link is made again from the release `site.json` says is published, but nothing else records
+which release a draft address was showing: that one comes back empty until the next build.
 
 Afterwards, read `.env.pre-instance` and keep it until you are satisfied; then pair the
 engine from the rendered fragment exactly as in step 5 of *Adding a museum*, except that the
@@ -576,15 +736,20 @@ in `sites[]` so the removal takes it down with the rest.
 What it then does:
 
 - stops and disables the unit, and reloads systemd;
+- does the same for the agent sockets and units of a site you retired from `sites[]` earlier;
 - deletes only the generated artifacts whose stamp proves **this** instance wrote them. A
   file at one of those paths with no readable stamp, or one stamped for another museum, is
   left exactly where it is and reported by name;
 - runs the web server's configuration test before reloading it — the unit as this host
   names it (`apache2` on Debian, `httpd` on RHEL, `nginx`), observed the way `apply` observes
-  it — and only if a vhost was actually removed — and **a failed test stops the run**. It is not downgraded to "skipped"
+  it — also on a repeated run that finds the vhosts already gone, because the first run may have
+  stopped before its reload — and **a failed test stops the run**. It is not downgraded to "skipped"
   the way an already-stopped `systemctl stop` is: reloading a configuration that does not
   parse takes down every other museum on this host too, so the run halts and exits `4`
-  rather than carrying on to archive trees and lock an account;
+  rather than carrying on to archive trees and lock accounts. When the web server
+  is stopped, its configuration is still tested, it is neither reloaded nor started, and the removal
+  goes on; the server reads the changed files when you next start it. A web server that you started
+  by hand and not with `systemctl` counts as stopped here: reload it yourself after the removal;
 - **names every credential it is leaving behind.** `secrets/` sits inside the declaration's
   own directory, which this command does not remove, so this museum's `SERVICE_TOKEN` and
   every provider key are still on the host afterwards. That is the right default — they are
@@ -592,11 +757,16 @@ What it then does:
   the same token — but the run prints each one by path so you can revoke it at the provider
   and delete it deliberately;
 - **archives, never deletes.** Every tree holding the museum's bytes — each site's webspace
-  with both release stores, the workspaces root, the agent's home, the audit trail — is
+  with both release stores, the workspaces root, the audit trail — is
   renamed beside itself as `<path>.retired-<utc>`, with one timestamp for the whole run.
   Ownership and modes are preserved, so an undo is a `mv` by a human;
-- **locks the account and never frees the uid.** `usermod --lock`, and neither the user nor
-  the group is deleted: every archived byte is owned by a *number*, and returning that
+- **leaves the agents' homes in place, and says so.** `/var/lib/dedalo_sites/<instance>/agents`
+  holds the HOME of every site's agent, with the transcripts of its conversations. It is not
+  archived: move it aside yourself, or delete it, when the tenancy is over. (The one shared agent
+  home of an older installation, where it is still there, is archived with the rest);
+- **locks every account of the instance and never frees a uid.** `usermod --lock` on the service
+  user, on the agent account of every site and on the shared agent account of an older installation; no user or
+  group is deleted: every archived byte is owned by a *number*, and returning that
   number to the pool would give the next museum on this host the last one's files by
   accident. The instance name stays retired for the same reason.
 
@@ -636,7 +806,10 @@ treat the whole backup tree as secret material.
    **including hidden entries**. The `.dedalo_site_instance` markers and the `.releases`
    stores are dot-prefixed, and a root that comes back non-empty and unmarked is refused.
 3. `sudo bun run --cwd /opt/dedalo/provision/site_builder provision apply --instance <instance>` — this recreates the user and group,
-   re-asserts every ownership and mode, and rewrites every generated artifact. It creates a
+   re-asserts every ownership and mode, and rewrites every generated artifact. The restored
+   workspaces and releases still carry the user numbers of the old host: the run stops the
+   daemon, gives every entry to this host's accounts and starts it again. A restored file that
+   has a second name (a hard link) stops the run, which names it. It creates a
    served symlink only when one is missing and never re-points an existing one, which is why
    the bytes go back first.
 4. `sudo bun run --cwd /opt/dedalo/provision/site_builder provision check --instance <instance>` must exit `0`.
@@ -649,16 +822,19 @@ successful restore from every other angle.
 
 ## Who can do what
 
-- **Build sites** — any user granted the tool. Sites are shared: everyone with the tool
-  sees and can work on every site, and each turn the agent runs is committed to the site's
-  history for accountability.
-- **Publish to production** — developers and global administrators only. Publishing is a
-  deployment act, so it is deliberately narrower than building, and it always asks for a
-  confirmation naming the public address.
+Everything in the tool, reading included, needs **two** things: the tool granted in the user's
+profile, and the **developer** or **global administrator** flag on the user. Any other user who is
+granted the tool is refused at every step.
 
-Within one museum the boundary stops there: a turn for one of that museum's sites runs as
-the same unix user as a turn for another, so it can read that other workspace. The boundary
-this design defends is the one *between* museums, where trust genuinely stops.
+- **Sites are shared.** Everyone who may use the tool sees and can work on every site, and each
+  turn the agent runs is committed to the site's history for accountability.
+- **A conversation belongs to who started it.** Another developer cannot read it, continue it or
+  stop it. A global administrator can watch it and stop it.
+- **Publishing, going back to an earlier release and taking a site offline** always ask for a
+  confirmation that names the public address.
+
+Each site's agent runs as its own Linux user, so a turn for one site cannot read or write the
+workspace of another, of the same museum or not.
 
 ## Pre-production access
 
@@ -689,6 +865,17 @@ another door entirely.
 The site table is proved on every read rather than at boot, so a table that is absent,
 hand-edited or stamped for another museum refuses a *publish* — by name — instead of a
 start.
+
+**Limits that are not settings.** The output of one build is kept up to 16 MB, or up to the site's
+disk quota if that is smaller: a build that prints more ends as failed, says so, and its log keeps
+the last output. An agent that writes one single line longer than 8 MB is stopped, with its own
+message; its work so far is kept. The quota must be measurable: if
+a site holds a directory the daemon cannot read, its size is not known and the operation is refused.
+The daemon's log names the directory.
+
+**A site that cannot be read is still listed**, marked ⚠. If its `site.json` is damaged it cannot be
+edited or built, but its public pages go on and can still be moved to an earlier release or taken
+offline. The same mark is on a site that was deleted while its public pages stayed online.
 
 ## Behind a reverse proxy
 

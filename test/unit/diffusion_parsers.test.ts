@@ -21,6 +21,9 @@
 // generic test-TLD names.
 
 import { describe, expect, test } from 'bun:test';
+import { readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { __test } from '../../src/diffusion/parsers/parser_date.ts';
 import { cleanupFormatting, replace } from '../../src/diffusion/parsers/parser_helper.ts';
 import {
 	classifyParserFn,
@@ -28,6 +31,7 @@ import {
 	RUNTIME_PARSERS,
 } from '../../src/diffusion/parsers/registry.ts';
 import type { MetaValueIR, ParserContext, ValueMeta } from '../../src/diffusion/parsers/types.ts';
+import { periodWordsOf } from '../../src/diffusion/resolve/period_words.ts';
 import type { ResolvedLink, ValueIR } from '../../src/diffusion/resolve/record_ir.ts';
 
 // ---------------------------------------------------------------------------
@@ -504,8 +508,10 @@ describe('parser_date', () => {
 		expect(strip(out)).toEqual([{ kind: 'json', value: ['2024-03-15 00:00:00'], lang: null }]);
 	});
 
-	test("default 'period' emits one localized item per ctx lang", () => {
-		const ctx: ParserContext = { langs: ['lg-eng', 'lg-spa'], mainLang: 'lg-eng' };
+	test("default 'period' emits one localized item per ctx lang", async () => {
+		const langs = ['lg-eng', 'lg-spa'];
+		const periodWords = await periodWordsOf(langs);
+		const ctx: ParserContext = { langs, mainLang: 'lg-eng', periodWords };
 		const out = run(
 			'parser_date::default',
 			[ddate([{ period: { year: 5, month: 3, day: 10 } }])],
@@ -516,6 +522,38 @@ describe('parser_date', () => {
 			{ kind: 'json', value: ['5 years 3 months 10 days'], lang: 'lg-eng' },
 			{ kind: 'json', value: ['5 años 3 meses 10 días'], lang: 'lg-spa' },
 		]);
+	});
+
+	test('RDA-465: a period speaks the words of the language it is published under', async () => {
+		const catalogs = readdirSync(join(import.meta.dir, '../../src/core/labels/catalog'))
+			.map((name) => name.replace('.json', ''))
+			.sort();
+		const langs = [...catalogs, 'lg-vlca', 'lg-nob'];
+		const words = await periodWordsOf(langs);
+		const out = run(
+			'parser_date::default',
+			[ddate([{ period: { year: 5, month: 3 } }])],
+			{ date_mode: 'period' },
+			{ langs, mainLang: 'lg-eng', periodWords: words },
+		) as { lang: string; value: string[] }[];
+		const textOf = (lang: string) => out.find((item) => item.lang === lang)?.value[0];
+		expect(textOf('lg-eus')).toBe('5 urteak 3 hilabeteak');
+		expect(textOf('lg-fra')).toBe('5 années 3 mois');
+		expect(textOf('lg-ita')).toBe('5 anni 3 mesi');
+		expect(textOf('lg-vlca')).toBe(textOf('lg-cat')); // the declared equivalence
+		expect(textOf('lg-nob')).toBe('5 år 3 mnd'); // no catalog: the parser's own words
+		// RDA-961: a count of months, never the calendar word (3 月 is March)
+		expect(textOf('lg-kor')).toBe('5 년 3 개월');
+		expect(textOf('lg-chi')).toBe('5 年 3 个月');
+		expect(textOf('lg-jpn')).toBe('5 年 3 か月');
+		// every catalog language answers in its own words; none of them is English
+		expect(catalogs.filter((lang) => !words.has(lang))).toEqual([]);
+		const english = textOf('lg-eng');
+		expect(langs.filter((lang) => textOf(lang) === english)).toEqual(['lg-eng']);
+		// a language that gains a catalog leaves the parser's list: one source each
+		expect(
+			Object.keys(__test.UNCATALOGUED_PERIOD_WORDS).filter((lang) => catalogs.includes(lang)),
+		).toEqual([]);
 	});
 
 	test('empty input → empty output', () => {

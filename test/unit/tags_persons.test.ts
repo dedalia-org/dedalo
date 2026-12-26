@@ -10,8 +10,8 @@
  * Person button silently opened nothing. These tests pin:
  *
  *   - the WC-065 wire law: sections item ALWAYS present (`value`, not
- *     `entries`; empty array on zero hits), every section_id a STRING,
- *     component entries `value: string[]`, section context entry FIRST;
+ *     `entries`; empty array on zero hits), every section_id an INT in
+ *     the payload (WC-2026-08-10; the tag text keeps the quoted form), component entries `value: string[]`, section context entry FIRST;
  *   - the PHP tag semantics: initials (3+2+2), '-'→'_' label sanitize, the
  *     exact `[person-…-data:{'…'}:data]` bytes, per-config-key dedup, self
  *     entries overwrite stale ontology section_ids;

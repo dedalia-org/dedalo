@@ -76,8 +76,8 @@ It is optional, and a section that declares none simply shows no thumbnails.
 Refused at parse time (§3.1's posture, for a failure that is otherwise
 INVISIBLE — a wrong tipo produces no picture, forever, and looks exactly like an
 unphotographed collection): a tipo that does not exist, is not a media
-component, is a media type with no thumb tier (`component_svg`), or is held by
-none of the profile's sections.
+component, or is held by none of the profile's sections. Every media model builds
+a thumb (`component_svg` included), so any of them can be the preview.
 
 ### Criterion
 
@@ -105,7 +105,7 @@ real section's via `relations[0].tipo`). Loader: `identify/profile_source.ts`
 ```json
 { "id": "coin_types", "label": "Coin identification",
   "sectionTipos": ["numisdata4"], "typeSectionTipo": "numisdata3",
-  "previewComponent": "numisdata21",
+  "previewComponent": null,
   "exactSetIdentity": false,
   "thresholds": { "sameType": 0.85, "candidate": 0.5 },
   "criteria": [
@@ -114,7 +114,7 @@ real section's via `relations[0].tipo`). Loader: `identify/profile_source.ts`
                 {"section_tipo":"numisdata3","component_tipo":"numisdata40"} ],
       "role": "identifying", "mode": "same_locator", "weight": 3, "required": true },
     { "id": "weight_g", "label": "Weight (g)",
-      "path": [ {"section_tipo":"numisdata4","component_tipo":"numisdata22"} ],
+      "path": [ {"section_tipo":"numisdata4","component_tipo":"numisdata133"} ],
       "role": "descriptive", "mode": "numeric_tolerance", "tolerance": 0.15 }
   ] }
 ```
@@ -184,8 +184,10 @@ The request's principal (`requirePrincipal`) is passed to `findMatches` — the
 ACL gate of §6, not a parameter. The section read grant is checked **before** the
 profile is loaded, so the decline codes cannot become an oracle for which
 sections have a descriptor. Absent profile, malformed profile and unreadable
-record are DECLINES (`{result:false, errors:[code]}`), never a 500 — a malformed
-profile still travels loudly, carrying the parser's exact message.
+record are DECLINES (envelope v2, `{ok:false, request_id, error:{code, …}}`, at
+the status the error registry gives the code), never a 500 — a malformed
+profile still travels loudly, carrying the parser's exact message. The codes and
+statuses: `docs/api/classes/dd_identify_api.md`.
 
 **`thumb_url` is resolved server-side** (`identify/preview.ts`), for the seed and
 for every scored candidate, from the profile's `previewComponent`. Three rules,
@@ -246,11 +248,14 @@ are all Type X" rather than a list of section ids.
   whatever their distance, so an empty answer means the partition holds nothing —
   a decline that says so, never an `ok` with zero results. The two are opposite
   facts about the collection and a curator must not read one as the other.
-- Everything else declines cleanly too (HTTP 200, `{result:false,
-  errors:[code]}`): `rag_disabled`, `media_disabled`, `missing_image`,
-  `invalid_image`, `image_too_large`, `egress_forbidden`,
-  `provider_unavailable`, `embed_failed`, `forbidden` (a requested scope the
-  caller may not open). The egress refusal carries `buildMultimodalProvider`'s
+  **Only a global admin is told** (RDA-122): whether a section holds vectors is a
+  fact about records the caller may not see, so anyone else gets `ok` with zero
+  results in both cases, whether or not they named a section.
+- Everything else declines cleanly too (`ok:false`): `identify.missing_image`,
+  `.invalid_image`, `.image_too_large` (400), `.egress_forbidden` (403),
+  `.rag_disabled`, `.media_disabled`, `.provider_unavailable`, `.embed_failed`,
+  `.empty_index` (503), and `perm.denied` (403: a requested scope the caller may
+  not open). The egress refusal carries `buildMultimodalProvider`'s
   own operator message — it is a config answer, not a 500.
 - **Reading a label or a Type is a SECOND read**, so each is re-gated per
   (section, component) and each Type record passes the record-scope gate before
@@ -268,9 +273,14 @@ are all Type X" rather than a list of section ids.
 | `same_locator` | shares any linked record | complete |
 | `same_term` | same term or a descendant | **narrowed**: identical to `same_locator` today. The ancestor fragment exists (`builder_relation.ts` `buildRelationSearchAncestorFragment`) but is deliberately unwired from the live dispatch; descendant matching needs it wired plus a `WIRE_CONTRACT` entry. |
 | `normalized_text` | equal ignoring case, accents, whitespace | **narrowed**: accent- and whitespace-insensitive only. `f_unaccent` strips accents; no existing search leaf expresses anchored case-insensitive equality (`==` renders `=`; the only case-insensitive matcher is on contains/begins/ends shapes). Closing it is a builder change plus a `WIRE_CONTRACT` entry. In-TS comparison IS case-insensitive, so scoring is correct for whatever reaches the pool. |
-| `numeric_tolerance` | within `tolerance` | complete |
-| `date_overlap` | ranges overlap | **narrowed at the SQL layer**: the date builder compares `start.time` only and has no handle on `end.time`, so the *pool* leaf means "the candidate's start falls in the seed's window" — a candidate whose span brackets the seed but starts earlier is not fetched. In-TS comparison is real overlap. |
-| `image_similarity` | visual similarity | not an SQO leaf; routes to the vector store (§7) |
+| `numeric_tolerance` | within `tolerance` | complete. The difference is rounded to the decimals the operands were written with (`criteria.ts` `roundToOperands`): two weights exactly the tolerance apart agree. |
+| `date_overlap` | ranges overlap, or lie within `tolerance` years | complete for spans; each `date_mode` is searched in the container it stores (`criteria.ts` `yearWindowFilter`, RDA-1654): `range` by overlap, `period` by its duration in years, `date` and `time` by their start. `tolerance` (whole years) widens the window, and the verdict reads the SAME window (`criteria.ts` `yearWindow`): a gap within it agrees. With no tolerance the in-TS comparison is real overlap. A partial date spans what it states: 1850 is that whole year, May 1860 that month (`path_read.ts`). |
+| `image_similarity` | visual similarity | **not compared yet**: a profile that uses it is refused at load. The vector leg (§7) is an evidence source of clusters and proposals, not a criterion. |
+
+A mode must be able to compare what its component holds (links, text, numbers,
+dates): `validateProfilePaths` refuses the mismatch, `same_locator` — the default —
+on a text field included. Accepted, it scored nothing and said "not recorded". An
+`ignored` criterion is not judged.
 
 **These narrowings are recorded, not hidden.** Each is a deliberate scope
 boundary with a stated cost; none of them silently degrades a query into
@@ -294,8 +304,9 @@ Load-bearing rules:
   what identification is for. Reported in `blindCriteria`.
 - **`exactSetIdentity` is the die-study case.** Two coins struck from one die
   carry the same elements, so identity demands the same set with no extras
-  either way. Off by default: brittle whenever one cataloguer records more
-  detail than another.
+  either way. A number or a date has no set: it denies identity when its normal
+  comparison disagrees or when only one side records it. Off by default: brittle
+  whenever one cataloguer records more detail than another.
 - **A `required` criterion's WEIGHT is ignored — it gates, it does not score.**
   Required criteria build the pool, so every candidate that reaches the scorer
   already agrees on them; counting the weight would add the same constant to
@@ -404,7 +415,7 @@ Each has a mechanical gate, per the project's tripwire-or-delete law:
 | Off-host endpoints are external whatever the label claims | `rag_image_source.test.ts` |
 | Feature flags never delete an index; failures never prune | `rag_indexer_images.test.ts` |
 | A date stamp agrees with its own fields | `test3_canonical_fixture.test.ts` |
-| A wrong `previewComponent` (absent, non-media, thumbless, foreign section) throws at parse time | `identify_profile.test.ts` |
+| A wrong `previewComponent` (absent, non-media, foreign section) throws at parse time | `identify_profile.test.ts` |
 | No `previewComponent` yields no thumbs and no crash; a thumb that is not on disk yields nothing, never a URL | `identify_preview.test.ts` |
 | A malformed descriptor (including an unknown key) throws; an absent one answers null; a failed ontology read is not "no profile" | `identify_profile_source.test.ts` |
 | A virtual section inherits its real section's descriptor, and its own wins | `identify_profile_source.test.ts` |
@@ -510,8 +521,10 @@ value is a proven LOWER bound and `maxChainHopsExact` is false — the client sh
   neither appear in a cluster nor merge two of them. Consensus values are
   re-gated per (section, component) through `core/identify/component_access.ts`,
   the one copy of that gate (proposals use it too).
-- **What the members agree on** is computed with the matcher's own
-  `compareValues`, so "agree" means here what it means in a match breakdown.
+- **What the members agree on** is a value ALL of them hold
+  (`src/ai/identify/consensus.ts`), judged with the matcher's own tolerances and
+  identity, whatever the record order: A,B / A / B share nothing. Dates read as the
+  years all of them cover; values that agree only through the tolerance, as their spread.
   Absence stays absence: a criterion only some members record is `partial`, one
   nobody records is `unrecorded`, never a spurious consensus.
 
@@ -548,6 +561,12 @@ Both proposal sources — §8.1's neighbour vote and the vision model
                 confidence, votes, distribution, evidence,
                 provenance, target}] }
 ```
+
+`votes` counts the neighbour RECORDS that hold the proposed value,
+`provenance.voters` those that hold any value of the criterion. Numbers within the
+criterion's tolerance are one candidate, offered as the recorded number with the most
+weight within the tolerance of it (then the most of its own): `confidence` is the share of the whole group, `votes` the records holding
+exactly that number, and each `evidence[]` row quotes the number ITS record holds.
 
 - **The vision source never runs by default.** It calls a paid model and, under
   `allow_external`, sends the record's photograph off the host — that is not a

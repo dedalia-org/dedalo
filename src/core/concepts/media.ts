@@ -74,7 +74,10 @@ export interface MediaTypeSpec {
 	readonly masterQualities: readonly string[];
 	/** Normalized default extension the type converts to. */
 	readonly defaultExtension: string;
-	/** Upload allowlist. */
+	/**
+	 * The extensions an ORIGINAL of this type may carry (config). The upload offers those of
+	 * them the content check admits (section/media_features.ts).
+	 */
 	readonly allowedExtensions: readonly string[];
 	/**
 	 * The alternate TWIN extensions this type really builds — already FILTERED to

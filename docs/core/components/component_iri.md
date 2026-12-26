@@ -213,16 +213,13 @@ Server-side the filter is turned into SQL by `src/core/search/builders/builder_i
 | `!*` | empty (no IRI) |
 | `*` | not empty (has IRI) |
 | `==` | exactly equal |
-| `!=` | different from |
+| `!=` | different from: the record holds an address, and none is this one; with a wildcard, none of the addresses the wildcard finds (`!=*wikipedia.org*`) |
 | `=` | similar to / contains |
 | `-` | does not contain |
 | `!!` | duplicated (same IRI in another record) |
 | `text*` | begins with |
 | `*text` | ends with |
 | `'text'` | literal |
-
-!!! warning "Gap: `!!` duplicated self-join not yet covered"
-    Per `builder_iri.ts`'s own header, every operator above is implemented **except** `!!` (duplicated — same IRI in another record), which throws in the current TS build.
 
 ## Import / export model
 
@@ -244,36 +241,25 @@ Multilingual URIs (the language version capability) can be imported with the per
 }
 ```
 
-The import format is also intended to accept plain-text CSV strings:
+A CSV cell can also hold plain text:
 
 - A single URL: `https://dedalo.dev`
-- A label + URL using `fields_separator`: `dédalo, https://dedalo.dev`. The left side is treated as the **label**: a number is taken as the `label_id` (target section id of the title label dataframe); a string is matched in the dataframe value list and a new label record is created if missing.
+- A label + URL using `fields_separator`: `dédalo, https://dedalo.dev`. The label can also come after the address (`https://dedalo.dev, dédalo`). A number is taken as the `label_id`: the `section_id` of an existing label record. Any other text is looked up in the label list, and a new label record is created when it is missing.
 - Several values joined with `records_separator`: `dédalo, https://dedalo.dev | nomisma, https://nomisma.org`.
 
-!!! danger "Gap: plain-text/label shorthands not implemented; JSON array form works"
-    `component_iri` is **not** a `VALUE_PROPERTY_MODELS` member in the TS import
-    engine (`src/core/tools/import_data.ts`), so none of the plain-text
-    shorthands above (bare URL, `label, url`, pipe-joined multi-value,
-    `label_id`-driven dataframe creation) are handled — a non-JSON cell falls
-    through to the generic engine's raw-string branch instead of becoming an
-    `{iri: ...}` item. Only the canonical **JSON array of objects** form
-    (`[{"iri": "..."}]`) and the lang-keyed object form import correctly today.
+The parser is `conformIri` in `src/core/tools/import_conform.ts` (the descriptor's
+`importConform: 'iri'`). A cell it cannot read is refused and reported, and the record
+keeps its value.
 
-!!! warning "id and label_id on import"
-    The `id` property may be set explicitly on import because it pairs the
-    value with its label dataframe (not independently verified against the
-    current TS import path). `label_id` is intended as a temporary import-only
-    property that points the title-label dataframe at a target section id,
-    never stored on the value itself — but this mechanism is part of the same
-    not-yet-implemented plain-text import path noted above, so it has no effect
-    on the TS server today.
+!!! note "id and label_id on import"
+    The `id` property may be set explicitly on import, because it pairs the value
+    with its label dataframe. `label_id` is an import instruction, never stored on
+    the value: the import writes the label as the item's `dd560` frame, pointing to
+    that record of the label list.
 
 !!! note "Deprecated `title` on import"
-    The literal `title` property is still accepted but ignored on import.
-    Preserving the label relationship through `label_id` is part of the
-    plain-text import path that is not yet implemented (see the gap above); the
-    working JSON array form carries no label linkage of its own beyond the
-    shared item `id`.
+    The `title` property is still accepted as text and stored on the item. Use
+    `label_id`, or a label in the plain-text form, to link a label record.
 
 On export, flat display values are produced by the generic cell resolver `resolveCellValue()` (`src/core/resolve/relation_list.ts`) via `tools/tool_export/server/tool_export.ts`. The per-atom `cell_type: "iri"` contract (joining `iri` + resolved title with `fields_separator`, `records_separator` between values) has not been independently verified for full parity in the TS export path.
 

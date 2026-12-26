@@ -42,6 +42,7 @@
 import { config } from '../../config/config.ts';
 import { resolveIriTitles } from '../../core/components/component_iri/resolve_title.ts';
 import { getFlatValueFamily, isDerivedModel } from '../../core/components/registry.ts';
+import { locatorSchema } from '../../core/concepts/locator.ts';
 import { canonicalizeStoredSectionId, isSectionId } from '../../core/concepts/section_id.ts';
 import type { Sqo } from '../../core/concepts/sqo.ts';
 import { isDataframeEntry } from '../../core/concepts/subdatum.ts';
@@ -52,19 +53,25 @@ import {
 	isFlaggedPublishable,
 } from '../../core/diffusion_bridge/publication_flag.ts';
 import { DedaloError } from '../../core/errors/index.ts';
+import { emit } from '../../core/log/emit.ts';
 import { refuseLabelNode } from '../../core/ontology/label_node_guard.ts';
 import {
+	findRecordTable,
 	getAncestorSectionTipo,
 	getColumnNameByModel,
 	getMatrixTableFromTipo,
 	getModelByTipo,
 	getNode,
 	getPropertiesByTipo,
+	getSectionTableVerdict,
 	hasLangVersions,
 	tipoBelongsToSection,
 } from '../../core/ontology/resolver.ts';
 import { getSectionMapValue } from '../../core/ontology/section_map.ts';
-import { pointerIsExistenceOnly } from '../../core/relations/config_children.ts';
+import {
+	configChildrenArePerTarget,
+	existenceOnlyPointers,
+} from '../../core/relations/config_children.ts';
 import {
 	componentLocators,
 	computedChildrenLocators,
@@ -110,10 +117,12 @@ import {
 	PATH_NODE_CHARS,
 	type RecordTally,
 } from '../export/record_bound.ts';
+import { type FieldOutputCharge, fieldOutputCharges } from '../parsers/field_output_charge.ts';
 import {
 	MEDIUMTEXT_STORAGE_BYTES,
 	type MetaValueIR,
 	type ParserContext,
+	type ReadLink,
 	type ValueMeta,
 } from '../parsers/types.ts';
 import { isMariadbTargetFormat } from '../plan/formats.ts';
@@ -173,11 +182,18 @@ import {
 } from './frontier_ledger.ts';
 import { type InfoPublicationEnv, infoPublicationAtoms } from './info_value.ts';
 import { LocatorRunMemo } from './locator_memo.ts';
-import { buildRdfRecordGraph, type RdfGraphEnv, rdfReportSentence } from './rdf_graph.ts';
+import { MISCONFIGURED_FIELD_SUFFIX, MisconfiguredFieldError } from './misconfigured_field.ts';
+import { periodWordsOf } from './period_words.ts';
+import {
+	buildRdfRecordGraph,
+	type RdfGraphEnv,
+	type RdfPropertyError,
+	rdfReportSentence,
+} from './rdf_graph.ts';
 import type { RdfGraph, RdfRecordDocument } from './rdf_graph_ir.ts';
 import type { FieldIR, RecordIR, ResolvedLink } from './record_ir.ts';
 import type { RewriterEnv } from './rewriters.ts';
-import { buildRewriterFns } from './rewriters.ts';
+import { buildRewriterFns, phpArraySlice } from './rewriters.ts';
 import { refuseSecretValuePublication } from './secret_value_refusal.ts';
 import { readMatrixRecords, selectRecordBatches } from './selection.ts';
 import { mapParentToNorder, SiblingOrderMemo } from './sibling_order.ts';
@@ -433,10 +449,13 @@ export interface RunContext {
 	frontierTargetMemo: Map<string, boolean>;
 	/** section_tipo → section_map thesaurus 'model' element tipo (typology). */
 	typologyElementCache: Map<string, { tipo: string; model: string } | null>;
-	/** section_tipo → dd_ontology term translations (section-label hop fn). */
+	/** section_tipo → dd_ontology term translations (section-label hop fn). BOUNDED like
+	 * tableCache: the key is a stored locator's, which may name no section at all. */
 	sectionLabelCache: Map<string, Record<string, string> | null>;
 	/** text_area tipo → PAIRED component_geolocation tipo (get_geojson_data). */
 	geoPairCache: Map<string, string | null>;
+	/** `portal|section` pairs whose foreign iconography scenes this run already logged (RDA-812). */
+	foreignScenesSaid?: Set<string>;
 	/** svg tag locator → media-root-relative path (parse_tag_to_html, T0-10).
 	 * RUN-SCOPED: the path reads the ontology and an `additional_path` value. */
 	svgTagPathMemo: SvgTagPathMemo;
@@ -470,6 +489,9 @@ export interface RunContext {
 
 /** Bound above which the record cache is dropped whole (O(1) eviction). */
 const RECORD_CACHE_LIMIT = 8000;
+
+/** The bound of a run's memos: the caller's (a gate's), or the default. */
+const runMemoLimit = (ctx: { cacheLimit?: number }): number => ctx.cacheLimit ?? RECORD_CACHE_LIMIT;
 
 /**
  * The default bound of EVERY per-run memo of the export walk (the atom run's
@@ -596,8 +618,9 @@ const FIELD_FAILURE_SKIP_SUFFIX =
  * nothing is written and nothing removed for it (the previous publication
  * stays, ResolvedBatch.skipped), each failure line says so, and the next run
  * retries it. A DETERMINISTIC failure (an unported fn, a broken definition)
- * holds the record back on every run, loudly, until the definition is fixed —
- * an empty column is never the outcome of an error.
+ * holds the record back on every run, loudly, until the definition is fixed.
+ * ONE exception, never in `failedFields`: a MisconfiguredFieldError, whose field
+ * cannot have held a value (misconfigured_field.ts) — reported, not withheld.
  */
 function heldBackOnFieldFailures(
 	record: MatrixRecord,
@@ -687,16 +710,11 @@ async function _parentTipoOf(ctx: RunContext, sectionTipo: string): Promise<stri
 	return tipo;
 }
 
-/**
- * The record-loading slice of RunContext — the structural subset the P6
- * export atom run (resolveRecordAtoms below) shares with the publication run:
- * same caches, same batched reader, ONE loading machinery for both entry
- * points.
- */
+/** The record-loading slice of RunContext (a gate builds only this much of it). */
 interface RecordLoadContext {
 	tableCache: Map<string, string | null>;
 	recordCache: Map<string, MatrixRecord | null>;
-	/** The run's memo bound (the export run's cacheLimit; the publication run: RECORD_CACHE_LIMIT). */
+	/** The run's memo bound (absent: RECORD_CACHE_LIMIT). */
 	cacheLimit?: number;
 }
 
@@ -704,14 +722,28 @@ interface RecordLoadContext {
  * section_tipo → matrix table, memoized BOUNDED (RCZ-301): since RCY-063 the key is any
  * section_tipo string an editor writes in a text mark (a dangling address is legal), so the
  * key space grows with the archive's text, not with the ontology — an LRU like every other
- * record/data-keyed memo, a stored null (no such section) included.
+ * record/data-keyed memo, a stored null (no such section) included. The CLASSIFYING read
+ * (RDA-1535): these are the sections a record LINKS to, and one of them naming a table outside
+ * this version's set holds no record — it must not refuse the record that links to it. The
+ * section a run publishes is asked through the refusing door (processBatch).
  */
 async function matrixTableOf(ctx: RecordLoadContext, sectionTipo: string): Promise<string | null> {
 	const cached = getBoundedRunMemo(ctx.tableCache, sectionTipo);
 	if (cached !== undefined) return cached;
-	const table = await getMatrixTableFromTipo(sectionTipo);
-	setBoundedRunMemo(ctx.tableCache, sectionTipo, table, ctx.cacheLimit ?? RECORD_CACHE_LIMIT);
+	const table = await findRecordTable(sectionTipo);
+	setBoundedRunMemo(ctx.tableCache, sectionTipo, table, runMemoLimit(ctx));
 	return table;
+}
+
+/**
+ * The table a LINKED or POINTING section's records are read from; null = its ontology names a
+ * table this version does not hold (RDA-1535): the section holds no record here, so a link to
+ * it is a gone record's — never a refusal of the healthy record that carries the link. A
+ * section that declares no table keeps the PHP fallback ('matrix').
+ */
+async function linkedRecordTable(sectionTipo: string): Promise<string | null> {
+	const verdict = await getSectionTableVerdict(sectionTipo);
+	return verdict.kind === 'table' ? (verdict.table ?? 'matrix') : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -829,6 +861,29 @@ export async function resolveGate(
 		);
 		return { status: 'unpublish', failure: message };
 	}
+}
+
+/**
+ * The gate as BOTH record paths ask it (sql rows and rdf documents), a failure already in the
+ * errors: the SAME channel a field failure uses, so an operator reading the run report sees
+ * "this record was removed because the gate could not be resolved", never a silent disappearance.
+ */
+async function gateRecord(
+	ctx: RunContext,
+	record: MatrixRecord,
+): Promise<{ status: 'publish' | 'unpublish'; errors: FieldResolutionError[] }> {
+	const gate = await resolveGate(ctx, record);
+	const errors: FieldResolutionError[] = [];
+	if (gate.failure !== undefined) {
+		errors.push({
+			sectionTipo: record.section_tipo,
+			sectionId: record.section_id,
+			fieldId: PUBLICATION_GATE_ERROR_FIELD,
+			columnName: PUBLICATION_GATE_ERROR_FIELD,
+			message: `publication gate unresolved, failing closed (record REMOVED from the public site): ${gate.failure}`,
+		});
+	}
+	return { status: gate.status, errors };
 }
 
 // ---------------------------------------------------------------------------
@@ -1089,6 +1144,8 @@ function infoAtomOf(record: MatrixRecord, componentTipo: string): MetaValueIR {
  * dispatch be exercised without a run (and therefore without a database).
  */
 export interface ComponentFnEnv {
+	/** The published field's output ceiling (PreparedField.outputMaxBytes; absent = MEDIUMTEXT). */
+	outputMaxBytes?: number | undefined;
 	/** plan.langPolicy.langs — the diffusion langs a per-lang fn emits for. */
 	langs: readonly string[];
 	/** text_area tipo → its PAIRED component_geolocation tipo (run-cached). */
@@ -1182,8 +1239,9 @@ function targetSectionTableOf(plan: PublicationPlan, sectionTipo: string): strin
  * dispatch (exported so the wiring is gated against a compiled plan, not a
  * test-written stub: diffusion_compile_degrade_native).
  */
-export function componentFnEnvOf(ctx: RunContext): ComponentFnEnv {
+export function componentFnEnvOf(ctx: RunContext, outputMaxBytes?: number): ComponentFnEnv {
 	return {
+		outputMaxBytes,
 		langs: ctx.plan.langPolicy.langs,
 		pairedGeolocationTipo: (textAreaTipo) => pairedGeolocationTipoOf(ctx, textAreaTipo),
 		svgTagPathMemo: ctx.svgTagPathMemo,
@@ -1209,28 +1267,64 @@ export function componentFnEnvOf(ctx: RunContext): ComponentFnEnv {
  *   names its end-to-end leg ('<file> › <test title prefix>', checked to exist).
  * - `ungated`: reads another record WITHOUT the frontier; the reason says what
  *   of it can reach the public value and why that is accepted for now.
+ *
+ * `publication` is the other question, asked of every principal (RDA-117): may a
+ * record flagged NOT public lend this value? `checked` = the run's publication
+ * judgement is asked of each record it reads; `unchecked` is pinned like `ungated`.
  */
 export const FN_PRODUCER_FRONTIER: Readonly<
-	Record<string, { reach: 'own' | 'frontier' | 'ungated'; reason: string; gate?: string }>
+	Record<
+		string,
+		{
+			reach: 'own' | 'frontier' | 'ungated';
+			publication: 'own' | 'checked' | 'unchecked';
+			reason: string;
+			gate?: string;
+		}
+	>
 > = {
-	get_diffusion_data_info: { reach: 'own', reason: "the owner record's own address" },
-	map_target_section_tipo: { reach: 'own', reason: 'the compiled plan table map' },
-	map_section_id_to_subtitles_url: { reach: 'own', reason: "the owner's id + plan langs" },
-	get_geojson_data: { reach: 'own', reason: "the owner's PAIRED geolocation slice" },
-	get_geolocation_data: { reach: 'own', reason: "the owner's PAIRED geolocation slice" },
+	get_diffusion_data_info: {
+		reach: 'own',
+		publication: 'own',
+		reason: "the owner record's own address",
+	},
+	map_target_section_tipo: {
+		reach: 'own',
+		publication: 'own',
+		reason: 'the compiled plan table map',
+	},
+	map_section_id_to_subtitles_url: {
+		reach: 'own',
+		publication: 'own',
+		reason: "the owner's id + plan langs",
+	},
+	get_geojson_data: {
+		reach: 'own',
+		publication: 'own',
+		reason: "the owner's PAIRED geolocation slice",
+	},
+	get_geolocation_data: {
+		reach: 'own',
+		publication: 'own',
+		reason: "the owner's PAIRED geolocation slice",
+	},
 	map_locator_to_section_label: {
 		reach: 'own',
+		publication: 'own',
 		reason: "the target SECTION's ontology label — no record is read",
 	},
 	get_diffusion_iconography: {
 		reach: 'frontier',
+		publication: 'checked',
 		reason:
 			'scenes, their terms (an address-less term refused) and every record a term LABEL ' +
-			'crosses into pass frontierTargetAllowed (iconographyAtoms, runCellFrontier)',
+			'crosses into pass frontierTargetAllowed (iconographyAtoms, runCellFrontier); a scene or term ' +
+			'the run would not publish lends nothing (hopTargetPublishable)',
 		gate: 'diffusion_frontier_scope_native.test.ts › LAW 5 — the iconography hop fn: a scene the scoped caller cannot read projects NO value',
 	},
 	parse_tag_to_html: {
 		reach: 'frontier',
+		publication: 'checked',
 		reason:
 			"an svg tag's glyph MEDIA PATH reads the svg RECORD (its additional_path shapes the URL): " +
 			'the record is asked of frontierTargetAllowed first (env.targetAllowed = textLinkVerdictOf → core ' +
@@ -1239,6 +1333,7 @@ export const FN_PRODUCER_FRONTIER: Readonly<
 	},
 	get_diffusion_v5_references_html: {
 		reach: 'frontier',
+		publication: 'checked',
 		reason:
 			"re-inlines the owner's stored reference locators: a locator whose TARGET the run may not " +
 			'read is not inlined (its tag stays as stored, as one with no locator); then the ' +
@@ -1247,12 +1342,14 @@ export const FN_PRODUCER_FRONTIER: Readonly<
 	},
 	map_parent_to_norder: {
 		reach: 'ungated',
+		publication: 'unchecked',
 		reason:
 			"publishes the owner's own ORDINAL among its parent's children: no sibling value is " +
 			'published, but unreadable siblings are counted (the number can reveal they exist).',
 	},
 	component_info: {
 		reach: 'ungated',
+		publication: 'unchecked',
 		reason:
 			'the widget registry computes under the RUN principal (InfoPublicationEnv.principal); what ' +
 			'a widget aggregates is scoped by the widget, not by this frontier.',
@@ -1402,7 +1499,7 @@ async function v5ReferencesHtmlAtoms(
 	record: MatrixRecord,
 	step: Extract<ResolveStep, { kind: 'component' }>,
 	meta: ValueMeta,
-	env: Pick<ComponentFnEnv, 'svgTagPathMemo' | 'targetAllowed'>,
+	env: Pick<ComponentFnEnv, 'svgTagPathMemo' | 'targetAllowed' | 'outputMaxBytes'>,
 ): Promise<MetaValueIR[]> {
 	const stored = (readComponentItems(record, step.tipo, step.model) ?? []) as {
 		value?: unknown;
@@ -1432,13 +1529,20 @@ async function v5ReferencesHtmlAtoms(
 	const out: MetaValueIR[] = [];
 	// decodeHtmlEntities output: a plain-text sink completes the decode (RCY-248)
 	const htmlMeta = markupSafeMeta(meta);
+	const charges = fieldOutputCharges(
+		'get_diffusion_v5_references_html',
+		'a stored reference is written at every mark that names it',
+		env.outputMaxBytes,
+	);
 	for (const item of stored) {
 		const raw = item?.value;
 		// PHP !empty($diffusion_value): '' AND '0' are both "no data".
 		if (typeof raw !== 'string' || raw === '' || raw === '0') continue;
 
 		const value =
-			tagsReferenceTipo === null ? raw : inlineReferenceLocators(raw, locators, withheld);
+			tagsReferenceTipo === null
+				? raw
+				: inlineReferenceLocators(raw, locators, withheld, charges(item.lang));
 		out.push({
 			kind: 'scalar',
 			value: await parseTagValueToHtml(value, env.svgTagPathMemo, {}, env.targetAllowed),
@@ -1475,6 +1579,13 @@ async function reachableReferenceLocators(
 	return { kept, withheld };
 }
 
+/** Keys of a v6 locator (class.locator.php) the v7 schema does not model: migrated data still carries them. */
+const V6_LOCATOR_KEYS: ReadonlySet<string> = new Set([
+	'section_top_id',
+	'section_top_tipo',
+	'from_component_top_tipo',
+]);
+
 /**
  * The published payload of one stored tags_reference locator: NO `id` (v7
  * stores a per-item id; v6 never had one in the tag payload — keeping it would
@@ -1483,9 +1594,16 @@ async function reachableReferenceLocators(
  * embedded the string form and already-published pages read it as one — the
  * coercion parser_locator::get_v6_section_id makes). JSON with " swapped for '
  * (the oracle's str_replace: the tag syntax cannot carry double quotes).
+ * Only the LOCATOR LAW's keys (locatorSchema) are published, in stored order: the save door
+ * keeps whatever else a client sent, and that is not the public site's to receive (RDA-504).
  */
 function publishedReferenceData(locator: ReferenceTagLocator): string {
-	const { id: _storedItemId, ...publishedLocator } = locator;
+	const publishedLocator: ReferenceTagLocator = Object.fromEntries(
+		Object.entries(locator).filter(
+			([key]) =>
+				key !== 'id' && (Object.hasOwn(locatorSchema.shape, key) || V6_LOCATOR_KEYS.has(key)),
+		),
+	);
 	if (publishedLocator.section_id !== undefined && publishedLocator.section_id !== null) {
 		publishedLocator.section_id = String(publishedLocator.section_id);
 	}
@@ -1524,6 +1642,7 @@ export function inlineReferenceLocators(
 	raw: string,
 	locators: ReferenceTagLocator[],
 	withheld: ReadonlySet<number> = new Set(),
+	charge?: FieldOutputCharge,
 ): string {
 	const matches = scanMarks(raw, REFERENCE_SHAPE);
 	const rewrites = new Map<number, string>();
@@ -1539,6 +1658,7 @@ export function inlineReferenceLocators(
 					? ''
 					: null;
 		if (payload === null) continue;
+		charge?.(payload, Buffer.byteLength(payload, 'utf8')); // in tag + out tag
 		rewrites.set(index, `[reference-n-${tagId}-reference ${tagId}-data:${payload}:data]`);
 		if (matches[index + 1]?.mark.startsWith('[/reference') === true) {
 			rewrites.set(index + 1, `[/reference-n-${tagId}-reference ${tagId}-data:${payload}:data]`);
@@ -1576,21 +1696,21 @@ export function inlineReferenceLocators(
  * gate's outcome legs only (it needs nothing of the run but the label cache).
  */
 export async function sectionLabelAtoms(
-	ctx: Pick<RunContext, 'sectionLabelCache'>,
+	ctx: Pick<RunContext, 'sectionLabelCache'> & { cacheLimit?: number },
 	links: ResolvedLink[],
 	componentTipo: string,
 	ddoId: string | undefined,
 ): Promise<MetaValueIR[]> {
 	const atoms: MetaValueIR[] = [];
 	for (const link of links) {
-		let term = ctx.sectionLabelCache.get(link.sectionTipo);
+		let term = getBoundedRunMemo(ctx.sectionLabelCache, link.sectionTipo);
 		if (term === undefined) {
 			const rows = (await sql`
 				SELECT term, model FROM dd_ontology WHERE tipo = ${link.sectionTipo} LIMIT 1
 			`) as { term: Record<string, string> | null; model: string | null }[];
 			if (refuseLabelNode(link.sectionTipo, rows[0]?.model)) continue;
 			term = rows[0]?.term ?? null;
-			ctx.sectionLabelCache.set(link.sectionTipo, term);
+			setBoundedRunMemo(ctx.sectionLabelCache, link.sectionTipo, term, runMemoLimit(ctx));
 		}
 		if (term === null) continue;
 		for (const [lang, label] of Object.entries(term)) {
@@ -1599,7 +1719,8 @@ export async function sectionLabelAtoms(
 				kind: 'scalar',
 				value: label,
 				lang,
-				meta: { sourceId: ddoId, tipo: componentTipo },
+				// each label is the section node's own: one not translated falls back alone
+				meta: { sourceId: ddoId, tipo: componentTipo, leafRecord: link.sectionTipo },
 			});
 		}
 	}
@@ -1642,13 +1763,20 @@ async function pairedGeolocationTipoOf(
  * separators join term → scene → value. One scalar atom per lang that
  * produced a value; the atoms' tipo = the portal tipo so the auto merge
  * matches the column slot per lang (the PHP method's own contract note).
+ *
+ * A scene and a term are hop TARGETS like any other (RDA-117): one the run
+ * would not publish contributes nothing (hopTargetPublishable), unless the
+ * field declares the is_publishable override that skips the check.
  */
 async function iconographyAtoms(
 	ctx: RunContext,
 	record: MatrixRecord,
 	hop: Extract<ResolveStep, { kind: 'relation-hop' }>,
 	options: IconographyOptions,
+	reached: { isPublishable: boolean; publishableOverride: boolean },
 ): Promise<MetaValueIR[]> {
+	// An unpublishable owner projects no value of a linked record (resolveHop's rule).
+	if (!reached.isPublishable && !reached.publishableOverride) return [];
 	const rawScenes = (readComponentItems(record, hop.tipo, hop.model) ?? []) as StoredLocator[];
 	// PHP: !is_object($scene) || empty($scene->section_tipo) → skipped.
 	const scenes = rawScenes.filter(
@@ -1692,28 +1820,7 @@ async function iconographyAtoms(
 		for (const [key, value] of await loadRecords(ctx, sectionTipo, ids)) loaded.set(key, value);
 	}
 
-	// Term locators per scene (lang-independent; a missing scene record or an
-	// empty inner component keeps its slot — the join skips term-less scenes).
-	const sceneTerms: StoredLocator[][] = [];
-	for (const scene of scenes) {
-		if (!admitted.has(scene)) {
-			sceneTerms.push([]);
-			continue;
-		}
-		const sceneRecord =
-			loaded.get(RECORD_KEY(scene.section_tipo as string, scene.section_id as number | string)) ??
-			null;
-		if (sceneRecord === null) {
-			sceneTerms.push([]);
-			continue;
-		}
-		const terms = (readComponentItems(
-			sceneRecord,
-			options.innerTipo,
-			'component_autocomplete_hi',
-		) ?? []) as StoredLocator[];
-		sceneTerms.push(await readableIconographyTerms(ctx, terms));
-	}
+	const sceneTerms = await termsOfScenes(ctx, { scenes, admitted, loaded }, hop, options, reached);
 
 	// A term's LABEL may itself cross into other records (a section_map term
 	// naming a relation): the run's frontier rides into that read, so a record
@@ -1752,6 +1859,86 @@ async function iconographyAtoms(
 }
 
 /**
+ * The term locators each scene lends, in scene order (lang-independent; a missing scene record or
+ * an empty inner component keeps its slot — the join skips term-less scenes).
+ *
+ * The ddo_map is judged over the FIELD, not over one scene (RDA-812): a scene of a section the
+ * component is not of lends nothing, and is said. Only when no linked section holds it is the
+ * definition wrong.
+ */
+async function termsOfScenes(
+	ctx: RunContext,
+	linked: {
+		scenes: readonly StoredLocator[];
+		admitted: ReadonlySet<StoredLocator>;
+		loaded: ReadonlyMap<string, MatrixRecord | null>;
+	},
+	hop: Extract<ResolveStep, { kind: 'relation-hop' }>,
+	options: IconographyOptions,
+	reached: { publishableOverride: boolean },
+): Promise<StoredLocator[][]> {
+	const sceneTerms: StoredLocator[][] = [];
+	const foreign = new Set<string>();
+	let termsRead = 0;
+	for (const scene of linked.scenes) {
+		const sectionTipo = scene.section_tipo as string;
+		const record =
+			linked.loaded.get(RECORD_KEY(sectionTipo, scene.section_id as number | string)) ?? null;
+		const lends =
+			linked.admitted.has(scene) &&
+			record !== null &&
+			(await iconographyTargetPublishes(ctx, sectionTipo, record, reached));
+		const terms = lends ? await iconographyTermsOf(record, options) : [];
+		if (terms === null) foreign.add(sectionTipo);
+		termsRead += terms?.length ?? 0;
+		sceneTerms.push(await readableIconographyTerms(ctx, terms ?? [], reached));
+	}
+	if (foreign.size > 0) {
+		const sections = new Set(linked.scenes.map((scene) => scene.section_tipo as string));
+		if (termsRead === 0 && !(await someSectionHolds(options, sections))) {
+			throw iconographyMisconfigured(hop, options, [...foreign].join(', '));
+		}
+		reportForeignScenes(ctx, hop, options, foreign);
+	}
+	return sceneTerms;
+}
+
+/** Is the inner component one of any linked section? */
+async function someSectionHolds(
+	options: IconographyOptions,
+	sections: ReadonlySet<string>,
+): Promise<boolean> {
+	if (options.inner === 'unreadable') return false;
+	for (const sectionTipo of sections) {
+		if (await tipoBelongsToSection(options.innerTipo, sectionTipo)) return true;
+	}
+	return false;
+}
+
+/** One log line per portal and foreign section, once a run. */
+function reportForeignScenes(
+	ctx: RunContext,
+	hop: Extract<ResolveStep, { kind: 'relation-hop' }>,
+	options: IconographyOptions,
+	foreign: ReadonlySet<string>,
+): void {
+	ctx.foreignScenesSaid ??= new Set();
+	for (const sectionTipo of foreign) {
+		const key = `${hop.tipo}|${sectionTipo}`;
+		if (ctx.foreignScenesSaid.has(key)) continue;
+		ctx.foreignScenesSaid.add(key);
+		emit({
+			severity: 'warn',
+			subsystem: 'diffusion',
+			event: 'iconography_scene_foreign',
+			fields: {
+				msg: `get_diffusion_iconography on '${hop.tipo}': the linked section '${sectionTipo}' has no component '${options.innerTipo}' — its records add nothing to the value`,
+			},
+		});
+	}
+}
+
+/**
  * The scene's term locators the run may read. PHP: !is_object($term) →
  * skipped. A term the principal may not read is dropped — and so is one with
  * no record ADDRESS (a non-string section_tipo, a section_id that is neither
@@ -1761,6 +1948,7 @@ async function iconographyAtoms(
 async function readableIconographyTerms(
 	ctx: RunContext,
 	terms: readonly StoredLocator[],
+	reached: { publishableOverride: boolean },
 ): Promise<StoredLocator[]> {
 	const readable: StoredLocator[] = [];
 	for (const term of terms) {
@@ -1768,9 +1956,89 @@ async function readableIconographyTerms(
 		const sectionId = term.section_id;
 		if (typeof term.section_tipo !== 'string' || term.section_tipo === '') continue;
 		if (typeof sectionId !== 'number' && typeof sectionId !== 'string') continue;
-		if (await frontierTargetAllowed(ctx, term.section_tipo, sectionId)) readable.push(term);
+		if (!(await frontierTargetAllowed(ctx, term.section_tipo, sectionId))) continue;
+		const loaded = await loadRecords(ctx, term.section_tipo, [sectionId]);
+		const target = loaded.get(RECORD_KEY(term.section_tipo, sectionId)) ?? null;
+		if (await iconographyTargetPublishes(ctx, term.section_tipo, target, reached)) {
+			readable.push(term);
+		}
 	}
 	return readable;
+}
+
+/** Whether an iconography target (scene or term) may lend its content: the hop rule, or the field's override. */
+async function iconographyTargetPublishes(
+	ctx: RunContext,
+	sectionTipo: string,
+	target: MatrixRecord | null,
+	reached: { publishableOverride: boolean },
+): Promise<boolean> {
+	return reached.publishableOverride || (await hopTargetPublishable(ctx, sectionTipo, target));
+}
+
+/** Why an iconography ddo_map gives no component to read, as the field's error says it. */
+const ICONOGRAPHY_CAUSE: Readonly<
+	Record<IconographyOptions['inner'], (innerTipo: string) => string>
+> = {
+	chain: (innerTipo) => `the component below it, '${innerTipo}', is not one of the linked section`,
+	default: (innerTipo) =>
+		`no component is named below it, and the inherited '${innerTipo}' is not one of the linked section`,
+	unreadable: () => 'its ddo_map has other steps than one component below it',
+};
+
+/**
+ * The scene's stored term locators under the component the ddo_map names below the portal;
+ * null when it names none it can read, or one that is not of the scene's section.
+ */
+async function iconographyTermsOf(
+	scene: MatrixRecord,
+	{ inner, innerTipo }: IconographyOptions,
+): Promise<StoredLocator[] | null> {
+	if (inner === 'unreadable') return null;
+	const terms = (readComponentItems(scene, innerTipo, 'component_autocomplete_hi') ??
+		[]) as StoredLocator[];
+	if (terms.length > 0) return terms;
+	return (await tipoBelongsToSection(innerTipo, scene.section_tipo)) ? [] : null;
+}
+
+/**
+ * The LOUD refusal of a ddo_map no linked section can answer (RDA-118). Such a ddo can never
+ * resolve anything: publishing its empty answer overwrote the public value with NULL and the run
+ * reported success. The throw is a FIELD error in the run result on every run; the record still
+ * publishes with the field empty (MisconfiguredFieldError) — the field never held a value, and one
+ * wrong ddo must not withhold the rest of the record.
+ */
+function iconographyMisconfigured(
+	hop: Extract<ResolveStep, { kind: 'relation-hop' }>,
+	{ inner, innerTipo }: IconographyOptions,
+	sectionTipo: string,
+): MisconfiguredFieldError {
+	const message =
+		`get_diffusion_iconography on '${hop.tipo}': ${ICONOGRAPHY_CAUSE[inner](innerTipo)}, so nothing ` +
+		`can be read from the linked section '${sectionTipo}'. The field's ddo_map must have ` +
+		'exactly one component below the portal: the component of that section that holds the terms, ' +
+		`written as { "tipo": "…", "parent": "${hop.tipo}" }`;
+	return new MisconfiguredFieldError('diffusion.plan_compile_failed', {
+		message,
+		publicMessage: message,
+		coordinates: { tipo: hop.tipo, inner_tipo: innerTipo, section_tipo: sectionTipo },
+	});
+}
+
+/**
+ * Would this run publish the record a relation hop reaches? The table node's
+ * is_publishable override decides a whole section, else the record's own flag;
+ * a target with no row has no flag to refuse it. ONE judgement for every hop,
+ * the fn hop included (RDA-117: the iconography fn returned before it).
+ */
+async function hopTargetPublishable(
+	ctx: RunContext,
+	sectionTipo: string,
+	target: MatrixRecord | null,
+): Promise<boolean> {
+	const override = ctx.sectionPublishableOverride.get(sectionTipo);
+	if (override !== null && override !== undefined) return override;
+	return target === null || (await isRecordPublishable(ctx, target));
 }
 
 // ---------------------------------------------------------------------------
@@ -1945,9 +2213,8 @@ async function prepareFields(
 			const hopFns = hopFnWarnings.get(field.id) ?? [];
 			const hopEmitsSectionLabels = hopFns.includes('map_locator_to_section_label');
 			// get_diffusion_iconography (component_portal :477-529): the compiler
-			// keeps the fn as a warning; recover the fn ddo's OPTIONS
-			// (inner_relation + separators) from the ontology node's ddo_map —
-			// absent options fall back to the PHP defaults.
+			// keeps the fn as a warning; recover what the fn reads (the inner
+			// component below the portal, the separators) from the node's ddo_map.
 			let iconography: IconographyOptions | null = null;
 			if (hopFns.includes('get_diffusion_iconography')) {
 				const node = tree === null ? null : await tree.index.nodeOf(field.id);
@@ -1955,15 +2222,17 @@ async function prepareFields(
 				const ddoMap = Array.isArray(process?.ddo_map)
 					? (process.ddo_map as Record<string, unknown>[])
 					: [];
-				const fnDdo = ddoMap.find((entry) => entry?.fn === 'get_diffusion_iconography');
-				iconography = iconographyOptionsOf(fnDdo);
+				iconography = iconographyOptionsOf(ddoMap);
 			}
 			const PORTED_HOP_FNS = new Set(['map_locator_to_section_label', 'get_diffusion_iconography']);
 			prepared.set(preparedFieldKey(section.sectionTipo, field.id), {
 				field,
 				steps: mergeColumnsStep !== undefined ? [] : steps,
 				childrenByParent: chainTreeOf(field.sourceChain),
-				mergeColumns: leafMergeColumns(field.sourceChain),
+				// the iconography fn composes the whole value AT the portal, so that is its column
+				mergeColumns: leafMergeColumns(
+					iconography === null ? field.sourceChain : field.sourceChain.slice(0, 1),
+				),
 				isTimestampField: timestampIndex !== -1,
 				mergeColumnsOptions: mergeColumnsStep !== undefined ? mergeColumnsStep.options : null,
 				needsAncestors,
@@ -2110,8 +2379,8 @@ async function relationListLocators(
 	const relationTables = new Set(await getRelationTables());
 	const locators: StoredLocator[] = [];
 	for (const hit of hits) {
-		const table = (await getMatrixTableFromTipo(hit.section_tipo)) ?? 'matrix';
-		if (!relationTables.has(table)) continue;
+		const table = await linkedRecordTable(hit.section_tipo);
+		if (table === null || !relationTables.has(table)) continue;
 		locators.push({
 			section_tipo: hit.section_tipo,
 			section_id: String(hit.section_id),
@@ -2148,7 +2417,7 @@ async function relationListLocators(
 async function relationIndexLocators(
 	ctx: RunContext,
 	record: MatrixRecord,
-	hop: Extract<ResolveStep, { kind: 'relation-hop' }>,
+	hop: { tipo: string },
 ): Promise<StoredLocator[]> {
 	// The inverse-question config is ontology-derived and query-heavy when the
 	// component declares a request_config — resolve once per (hop, section).
@@ -2196,7 +2465,7 @@ async function relationIndexLocators(
 async function relationChildrenLocators(
 	ctx: RunContext,
 	record: MatrixRecord,
-	hop: Extract<ResolveStep, { kind: 'relation-hop' }>,
+	hop: { tipo: string },
 ): Promise<StoredLocator[]> {
 	// Per-record cache is load-bearing: with a section_map thesaurus order
 	// getChildren sibling-orders in process — one target-record read PER CHILD.
@@ -2224,6 +2493,18 @@ function hopLocatorSource(model: string): 'stored' | 'relation_children' | 'rela
 	return model.startsWith('component_') && getColumnNameByModel(model) === 'relation'
 		? locatorSourceOf(model)
 		: 'stored';
+}
+
+/** The locators a component holds on one record, from its model's source (hopLocatorSource). */
+async function componentLocatorsOf(
+	ctx: RunContext,
+	record: MatrixRecord,
+	component: { tipo: string; model: string },
+): Promise<readonly unknown[]> {
+	const source = hopLocatorSource(component.model);
+	if (source === 'relation_index') return relationIndexLocators(ctx, record, component);
+	if (source === 'relation_children') return relationChildrenLocators(ctx, record, component);
+	return readComponentItems(record, component.tipo, component.model) ?? [];
 }
 
 /**
@@ -2360,7 +2641,13 @@ async function walkChainLevel(
 			// Custom ddo fn dispatch (component_common :3274-3326). ONE door, and
 			// it either resolves or throws — see resolveComponentFnAtoms.
 			if (step.fn !== undefined) {
-				atoms.push(...(await resolveComponentFnAtoms(componentFnEnvOf(ctx), record, step)));
+				atoms.push(
+					...(await resolveComponentFnAtoms(
+						componentFnEnvOf(ctx, prepared.outputMaxBytes),
+						record,
+						step,
+					)),
+				);
 				continue;
 			}
 			// Terminal atoms carry NO section identity — the first-ddo relation
@@ -2508,6 +2795,44 @@ function emptyValuePlaceholder(
 	};
 }
 
+/**
+ * Values read below the first hop keep the record they were read from: the innermost hop stamps it,
+ * the outer ones leave it. The first hop needs none — its record is the atom's section identity.
+ */
+function withLeafRecord(atoms: MetaValueIR[], record: string, isFirstHop: boolean): MetaValueIR[] {
+	if (isFirstHop) return atoms;
+	return atoms.map((atom) =>
+		atom.meta?.leafRecord === undefined
+			? { ...atom, meta: { ...atom.meta, leafRecord: record } }
+			: atom,
+	);
+}
+
+/**
+ * The link a hop follows. A ddo_map may name one relation twice: each ddo reads the whole list again,
+ * so the ddo is the relation, not its component alone.
+ */
+function readLinkOf(
+	prepared: PreparedField,
+	hop: Extract<ResolveStep, { kind: 'relation-hop' }>,
+	position: number,
+	record: string,
+): ReadLink {
+	return {
+		relation: `${prepared.field.sourceChain.indexOf(hop)}#${hop.tipo}`,
+		position,
+		record,
+	};
+}
+
+/** The values one link of a relation gives, stamped with that link (ValueMeta.readPath). */
+function readThrough(atoms: MetaValueIR[], link: ReadLink): MetaValueIR[] {
+	return atoms.map((atom) => ({
+		...atom,
+		meta: { ...atom.meta, readPath: [link, ...(atom.meta?.readPath ?? [])] },
+	}));
+}
+
 /** One relation hop on one record (PHP process_relation_component). */
 async function resolveHop(
 	ctx: RunContext,
@@ -2523,7 +2848,10 @@ async function resolveHop(
 	// is the value; no child recursion, no frontier queueing: an fn_terminal
 	// ddo yields a composed value, not locators the old engine could follow).
 	if (prepared.iconography !== null && prepared.field.sourceChain[0] === hop) {
-		return iconographyAtoms(ctx, record, hop, prepared.iconography);
+		return iconographyAtoms(ctx, record, hop, prepared.iconography, {
+			isPublishable,
+			publishableOverride: prepared.field.policy.publishableOverride === true,
+		});
 	}
 
 	// Locator source dispatch: the diffusion node defines the chain, but WHERE
@@ -2538,16 +2866,11 @@ async function resolveHop(
 	// (relations/locator_source.ts locatorSourceOf, keyed on the descriptor's
 	// resolveData contract); this resolver only memoizes the computed ones per run.
 	let rawLocators: StoredLocator[];
-	const source = hop.model === 'relation_list' ? null : hopLocatorSource(hop.model);
 	if (hop.model === 'relation_list') {
 		rawLocators = await relationListLocators(ctx, record, hop);
-	} else if (source === 'relation_index') {
-		rawLocators = await relationIndexLocators(ctx, record, hop);
-	} else if (source === 'relation_children') {
-		rawLocators = await relationChildrenLocators(ctx, record, hop);
 	} else {
-		const items = readComponentItems(record, hop.tipo, hop.model) as StoredLocator[] | null;
-		rawLocators = (items ?? []).filter(
+		const items = (await componentLocatorsOf(ctx, record, hop)) as readonly StoredLocator[];
+		rawLocators = items.filter(
 			(locator): locator is StoredLocator =>
 				locator !== null &&
 				typeof locator === 'object' &&
@@ -2588,8 +2911,7 @@ async function resolveHop(
 	// ddo data_slice — array_slice over the hop's LOCATORS before any resolve.
 	if (hop.dataSlice !== undefined) {
 		const { offset, length } = hop.dataSlice;
-		rawLocators =
-			length === undefined ? rawLocators.slice(offset) : rawLocators.slice(offset, offset + length);
+		rawLocators = phpArraySlice(rawLocators, offset, length);
 	}
 
 	const children = prepared.childrenByParent.get(hop.tipo) ?? [];
@@ -2636,6 +2958,7 @@ async function resolveHop(
 		const sectionTipo = locator.section_tipo as string;
 		const sectionId = locator.section_id as number | string;
 		const key = RECORD_KEY(sectionTipo, sectionId);
+		const readLink = readLinkOf(prepared, hop, groupStarts.length - 1, key);
 
 		// DIFF-C (RCY-242): a target the run's principal may not read is DROPPED
 		// before any read — no child value, no fallback locator (a later parser
@@ -2648,13 +2971,7 @@ async function resolveHop(
 		const target = loaded.get(key) ?? null;
 
 		// Linked-record publishability: section override wins, else live gate.
-		let currentPublishable = true;
-		const sectionOverride = ctx.sectionPublishableOverride.get(sectionTipo);
-		if (sectionOverride !== null && sectionOverride !== undefined) {
-			currentPublishable = sectionOverride;
-		} else if (target !== null) {
-			currentPublishable = await isRecordPublishable(ctx, target);
-		}
+		const currentPublishable = await hopTargetPublishable(ctx, sectionTipo, target);
 
 		// A. QUEUE for top-level publication (chain_processor :271-280): level
 		// budget, section must have a SectionPlan, unpublishable records queue
@@ -2744,7 +3061,9 @@ async function resolveHop(
 			if (childAtoms.length === 0 && hop.emptyValue !== undefined) {
 				// ddo empty_value (T2-DIF-2): this parent locator's children resolved
 				// nothing — ONE placeholder keeps the per-item alignment.
-				atoms.push(emptyValuePlaceholder(prepared, hop, sectionTipo, sectionId));
+				atoms.push(
+					...readThrough([emptyValuePlaceholder(prepared, hop, sectionTipo, sectionId)], readLink),
+				);
 				continue;
 			}
 			if (isFirstDdo && childAtoms.length > 0) {
@@ -2756,7 +3075,7 @@ async function resolveHop(
 						: atom,
 				);
 			}
-			atoms.push(...childAtoms);
+			atoms.push(...readThrough(withLeafRecord(childAtoms, key, isFirstDdo), readLink));
 			continue;
 		}
 
@@ -2765,7 +3084,9 @@ async function resolveHop(
 		// empty_value, emits its placeholder in their place (T2-DIF-2).
 		if (whitelist.size > 0 && !whitelist.has(sectionTipo)) {
 			if (hop.emptyValue !== undefined) {
-				atoms.push(emptyValuePlaceholder(prepared, hop, sectionTipo, sectionId));
+				atoms.push(
+					...readThrough([emptyValuePlaceholder(prepared, hop, sectionTipo, sectionId)], readLink),
+				);
 			}
 			continue;
 		}
@@ -2814,12 +3135,7 @@ async function resolveHop(
 			kind: 'chain',
 			links: links.length > 0 ? links : [link],
 			lang: null,
-			meta: {
-				sourceId: hop.ddoId,
-				tipo: hop.tipo,
-				sectionId,
-				sectionTipo,
-			},
+			meta: { sourceId: hop.ddoId, tipo: hop.tipo, sectionId, sectionTipo, readPath: [readLink] },
 		});
 	}
 
@@ -2854,7 +3170,7 @@ async function resolveHop(
  * the line carries the registered sentence (P2-23).
  */
 function fieldFailure(
-	record: { section_tipo: string; section_id: number | string },
+	record: Pick<MatrixRecord, 'section_tipo' | 'section_id'>,
 	field: { id: string; columnName: string },
 	error: unknown,
 ): FieldResolutionError {
@@ -2890,6 +3206,8 @@ function mergeColumnsValues(
 	options: Record<string, unknown>,
 	langs: readonly string[],
 	mainLang: string | null,
+	/** SectionPlan.replacedFields: a source an alias replaced is read from the field that did. */
+	replaced: Readonly<Record<string, string>> = {},
 ): ColumnLangValues {
 	const rawColumns = options.columns;
 	const columns: string[] = Array.isArray(rawColumns)
@@ -2906,7 +3224,7 @@ function mergeColumnsValues(
 		// COLUMN ORDER is the declared one, not the resolution order the map happens
 		// to carry: search_data's twelve sources concatenate in a fixed sequence.
 		for (const fieldId of columns) {
-			const langValues = fieldLangValues.get(fieldId);
+			const langValues = fieldLangValues.get(replaced[fieldId] ?? fieldId);
 			if (langValues === undefined) continue;
 			const first = (): string | null | undefined => {
 				for (const [, value] of langValues) return value;
@@ -2952,21 +3270,7 @@ async function processRecord(
 	record: MatrixRecord,
 	level: number,
 ): Promise<ProcessedRecord> {
-	const errors: FieldResolutionError[] = [];
-	const gate = await resolveGate(ctx, record);
-	const status = gate.status;
-	if (gate.failure !== undefined) {
-		// Into the SAME channel a field failure uses, so an operator reading the
-		// run report sees "this row was removed because the gate could not be
-		// resolved", never a silent disappearance.
-		errors.push({
-			sectionTipo: record.section_tipo,
-			sectionId: record.section_id,
-			fieldId: PUBLICATION_GATE_ERROR_FIELD,
-			columnName: PUBLICATION_GATE_ERROR_FIELD,
-			message: `publication gate unresolved, failing closed (record REMOVED from the public site): ${gate.failure}`,
-		});
-	}
+	const { status, errors } = await gateRecord(ctx, record);
 	const recordIr: RecordIR = {
 		sectionTipo: record.section_tipo,
 		sectionId: record.section_id,
@@ -3024,6 +3328,7 @@ async function processRecord(
 				transform: prepared.steps,
 				outputFormat: field.outputFormat,
 				extraFns: ctx.rewriterFns,
+				singleValued: columnStorageBytes(field) === null,
 			};
 			if (prepared.mergeColumns.length > 0) spec.mergeColumns = prepared.mergeColumns;
 			langValues = fieldValuesToColumn(atoms, spec, {
@@ -3033,7 +3338,8 @@ async function processRecord(
 		} catch (error) {
 			const failure = fieldFailure(record, field, error);
 			errors.push(failure);
-			failedFields.push(failure);
+			if (error instanceof MisconfiguredFieldError) failure.message += MISCONFIGURED_FIELD_SUFFIX;
+			else failedFields.push(failure);
 			recordIr.fields.set(field.id, { planFieldId: field.id, values: [] });
 		}
 
@@ -3049,6 +3355,7 @@ async function processRecord(
 			prepared.mergeColumnsOptions ?? {},
 			ctx.plan.langPolicy.langs,
 			ctx.parserCtx.mainLang,
+			sectionPlan.replacedFields,
 		);
 		recordIr.fields.set(field.id, {
 			planFieldId: field.id,
@@ -3114,11 +3421,12 @@ async function frontierTargetAllowed(
 ): Promise<boolean> {
 	const runPrincipal = ctx.options.principal;
 	if (runPrincipal === undefined) return true;
-	// a global admin: no grant leg — their own dd478 list only (RCY-163). THE
+	// Only an UNRESTRICTED global admin has nothing to ask. One bound by their own
+	// dd478 list (RCY-163) takes the shared path: the locator carve-outs, then the
+	// list, then the ledger line (RDA-376, as frontierRecordAllowed itself). THE
 	// frontier gate: the one enqueue site (hop atoms) asks it, so processBatch's
 	// viaFrontier re-check below is a non-admin second layer only
-	const admin = await globalAdminAllowList(runPrincipal);
-	if (admin !== null) return admin.admits(sectionTipo, Number(sectionId));
+	if ((await globalAdminAllowList(runPrincipal))?.unrestricted === true) return true;
 	const key = RECORD_KEY(sectionTipo, sectionId);
 	const known = getBoundedRunMemo(ctx.frontierTargetMemo, key);
 	if (known !== undefined) return known;
@@ -3147,24 +3455,25 @@ export function textLinkVerdictOf(
 }
 
 /**
- * Is the record a published text links to published? The run's own rule, in its
- * order: a run that skips the state check publishes every record, so every link
+ * Is the record a published text links to published? A record that does not
+ * exist, or an id that is no record address, is not — whatever the options say:
+ * no page can exist for it. For a record that exists, the run's own rule in its
+ * order: a run that skips the state check publishes every record, so its link
  * stays; the table node's is_publishable override decides a whole section; else
- * the record's own publication flag (isRecordPublishable). A record that does not
- * exist, or an id that is no record address, is not published (fail closed).
+ * the record's own publication flag (isRecordPublishable).
  */
 async function linkedRecordPublished(
 	ctx: RunContext,
 	sectionTipo: string,
 	sectionId: number | string,
 ): Promise<boolean> {
+	const loaded = await loadRecords(ctx, sectionTipo, [sectionId]);
+	const record = loaded.get(RECORD_KEY(sectionTipo, sectionId)) ?? null;
+	if (record === null) return false;
 	if (ctx.options.skipPublicationStateCheck === true) return true;
-	const override = ctx.sectionPublishableOverride.get(sectionTipo);
-	if (override !== null && override !== undefined) return override;
-	const record =
-		(await loadRecords(ctx, sectionTipo, [sectionId])).get(RECORD_KEY(sectionTipo, sectionId)) ??
-		null;
-	return record !== null && (await isRecordPublishable(ctx, record));
+	return (
+		ctx.sectionPublishableOverride.get(sectionTipo) ?? (await isRecordPublishable(ctx, record))
+	);
 }
 
 /**
@@ -3186,6 +3495,17 @@ function runCellFrontier(ctx: RunContext): CellFrontier {
 	};
 }
 
+/** The frontier's SECTION key: a matrix section the run principal holds a read grant on. */
+async function frontierSectionReadable(
+	ctx: RunContext,
+	scope: FrontierScope,
+	sectionTipo: string,
+): Promise<boolean> {
+	const table = await matrixTableOf(ctx, sectionTipo);
+	if (table === null) return false;
+	return frontierComponentAllowed(scope, { sectionTipo, componentTipo: sectionTipo, table });
+}
+
 /** The two frontier keys for one target; a refusal leaves its ledger line. */
 async function frontierTargetVerdict(
 	ctx: RunContext,
@@ -3194,10 +3514,9 @@ async function frontierTargetVerdict(
 	sectionId: number | string,
 ): Promise<boolean> {
 	const scope: FrontierScope = { principal, surface: 'diffusion', door: 'diffusion.frontier' };
-	const table = await matrixTableOf(ctx, sectionTipo);
+	// a global admin is unscoped by grants: only their list judges them (the record key)
 	const sectionReadable =
-		table !== null &&
-		(await frontierComponentAllowed(scope, { sectionTipo, componentTipo: sectionTipo, table }));
+		principal.isGlobalAdmin || (await frontierSectionReadable(ctx, scope, sectionTipo));
 	if (sectionReadable && (await frontierRecordAllowed(scope, sectionTipo, sectionId))) return true;
 	noteFrontierRefusal(scope, {
 		surface: 'diffusion',
@@ -3232,6 +3551,7 @@ export function rdfGraphEnvOf(ctx: RunContext): RdfGraphEnv {
 		loadRecord: async (sectionTipo, sectionId) =>
 			(await loadRecords(ctx, sectionTipo, [sectionId])).get(RECORD_KEY(sectionTipo, sectionId)) ??
 			null,
+		componentLocators: (record, tipo, model) => componentLocatorsOf(ctx, record, { tipo, model }),
 		isPublishable: async (record) => {
 			const override = ctx.sectionPublishableOverride.get(record.section_tipo);
 			if (override !== null && override !== undefined) return override;
@@ -3259,11 +3579,13 @@ const RDF_CUT_SUFFIX = ' — the document is published WITHOUT it (a bound of th
  *   IRI) PUBLISHES the bounded graph, each cut a loud report line. A cut is
  *   deterministic: holding it back would keep the record unpublished on every
  *   run, for data volume the operator cannot "fix".
+ * - a property its DEFINITION cannot resolve (MisconfiguredFieldError) publishes the
+ *   document without it, reported, as the row path does.
  * Gate: diffusion_rdf_link_depth (cut → published, failure → held back).
  */
 export function rdfRecordOutcome(
 	record: MatrixRecord,
-	built: { graph: RdfGraph; errors: readonly { fieldId: string; message: string; cut?: true }[] },
+	built: { graph: RdfGraph; errors: readonly RdfPropertyError[] },
 	outage: SkippedRecord | null,
 	columnOf: (fieldId: string) => string,
 ): { graph: RdfGraph | null; errors: FieldResolutionError[]; skipped?: SkippedRecord } {
@@ -3278,11 +3600,13 @@ export function rdfRecordOutcome(
 		message: failure.message + suffix,
 	});
 	const failed = built.errors
-		.filter((report) => report.cut !== true)
+		.filter((report) => report.cut === undefined)
 		.map((report) => lineOf(report));
 	const cuts = built.errors
-		.filter((report) => report.cut === true)
-		.map((report) => lineOf(report, RDF_CUT_SUFFIX));
+		.filter((report) => report.cut !== undefined)
+		.map((report) =>
+			lineOf(report, report.cut === 'definition' ? MISCONFIGURED_FIELD_SUFFIX : RDF_CUT_SUFFIX),
+		);
 	const skipped = heldBack(outage, heldBackOnFieldFailures(record, failed));
 	const errors = [...failed, ...cuts];
 	return skipped === null ? { graph: built.graph, errors } : { graph: null, errors, skipped };
@@ -3299,24 +3623,14 @@ async function processRdfRecord(
 	errors: FieldResolutionError[];
 	skipped?: SkippedRecord;
 }> {
-	const errors: FieldResolutionError[] = [];
-	const gate = await resolveGate(ctx, record);
-	if (gate.failure !== undefined) {
-		errors.push({
-			sectionTipo: record.section_tipo,
-			sectionId: record.section_id,
-			fieldId: PUBLICATION_GATE_ERROR_FIELD,
-			columnName: PUBLICATION_GATE_ERROR_FIELD,
-			message: `publication gate unresolved, failing closed (record REMOVED from the public site): ${gate.failure}`,
-		});
-	}
+	const { status, errors } = await gateRecord(ctx, record);
 	const recordIr: RecordIR = {
 		sectionTipo: record.section_tipo,
 		sectionId: record.section_id,
-		status: gate.status,
+		status,
 		fields: new Map<string, FieldIR>(),
 	};
-	if (gate.status === 'unpublish') return { record: recordIr, graph: null, errors };
+	if (status === 'unpublish') return { record: recordIr, graph: null, errors };
 	const columnOf = (fieldId: string): string =>
 		sectionPlan.fields.find((field) => field.id === fieldId)?.columnName ?? fieldId;
 	try {
@@ -3362,7 +3676,8 @@ async function processBatch(
 	cursor: number,
 	viaFrontier = false,
 ): Promise<ResolvedBatch> {
-	const table = await matrixTableOf(ctx, sectionPlan.sectionTipo);
+	// The REFUSING door: the section being published itself, never a linked one.
+	const table = await getMatrixTableFromTipo(sectionPlan.sectionTipo);
 	if (table === null) {
 		throw new Error(`diffusion resolver: no matrix table for section '${sectionPlan.sectionTipo}'`);
 	}
@@ -3435,6 +3750,18 @@ async function processBatch(
 	};
 }
 
+/** A linked section this version cannot read owes no row: named in the log, never a dead run (RDA-1535). */
+function reportUnreadableFrontier(sectionTipo: string): void {
+	emit({
+		severity: 'warn',
+		subsystem: 'diffusion',
+		event: 'frontier_section_unreadable',
+		fields: {
+			msg: `linked section '${sectionTipo}' names a record table this version does not hold — its linked records are not published; correct the section's matrix_table in the ontology`,
+		},
+	});
+}
+
 /**
  * Drain ONE frontier key: its ids not yet used, in batches. Extracted so a
  * resumed run can finish the remainder of the key a dead run was draining
@@ -3449,6 +3776,10 @@ async function* drainKey(
 ): AsyncGenerator<ResolvedBatch> {
 	const sectionPlan = ctx.sectionPlans.get(sectionTipo);
 	if (sectionPlan === undefined) return;
+	if ((await linkedRecordTable(sectionTipo)) === null) {
+		reportUnreadableFrontier(sectionTipo);
+		return;
+	}
 	const pendingIds = [...queued].filter(
 		(sectionId) => !ctx.usedRecords.has(RECORD_KEY(sectionTipo, sectionId)),
 	);
@@ -3504,7 +3835,11 @@ export async function* resolvePublication(
 		plan,
 		stopRequested: throttledStopProbe(options.shouldStop),
 		options: { ...options },
-		parserCtx: { langs: plan.langPolicy.langs, mainLang: plan.langPolicy.mainLang },
+		parserCtx: {
+			langs: plan.langPolicy.langs,
+			mainLang: plan.langPolicy.mainLang,
+			periodWords: await periodWordsOf(plan.langPolicy.langs),
+		},
 		maxLevels: options.maxLevels ?? plan.recursion.maxLevels,
 		batchSize: options.batchSize ?? 500,
 		rewriterFns: buildRewriterFns(rewriterEnv),
@@ -3589,7 +3924,7 @@ export async function* resolvePublication(
 // tool_export needs pre-projection atoms (owner record + leaf step + locator
 // index provenance), NOT the lang-laddered publication values. This is the
 // sanctioned atom-level entry point of the SAME engine (DIFFUSION_PLAN D8/P6):
-// it rides matrixTableOf/readMatrixRecords and the RunContext-shaped caches
+// it rides linkedRecordTable/readMatrixRecords and the RunContext-shaped caches
 // above, so no third resolution walker exists. It deliberately DIFFERS from
 // walkChainLevel in the ways the export contract requires (all PHP
 // get_export_value semantics, byte-gated by the A/B suite):
@@ -3600,7 +3935,8 @@ export async function* resolvePublication(
 //   the index vector; holes/invalid entries consume a position — the legacy
 //   walker indexed the raw array, and grid_value '|n' suffixes depend on it);
 // - a missing matrix-table mapping falls back to the 'matrix' table (the
-//   legacy `?? 'matrix'` read), instead of resolving to "no record".
+//   legacy `?? 'matrix'` read), instead of resolving to "no record"; a mapping
+//   this version does not hold IS "no record" (linkedRecordTable).
 
 /**
  * A chain step that reads data. Export chains are compiled by
@@ -3619,7 +3955,6 @@ export interface ExportAtomRun {
 	 * target sets grow N^depth nodes, and each is refused before it is walked.
 	 */
 	recordTally?: RecordTally;
-	tableCache: Map<string, string | null>;
 	recordCache: Map<string, MatrixRecord | null>;
 	/**
 	 * THE EXPORT FRONTIER (SEC-01's larger half, named 2026-08-28).
@@ -3643,6 +3978,9 @@ export interface ExportAtomRun {
 	 * per crossed record per run: the probe is a real principal-scoped search
 	 * (record_scope.ts), and an export fans out over the same targets endlessly. */
 	frontierRecordCache: Map<string, boolean>;
+	/** Same key → is a computed inverse's pointer there EXISTENCE ONLY
+	 * ({@link exportExistenceOnly}): asked once per record and run, a bag at a time. */
+	existenceCache: Map<string, boolean>;
 	/**
 	 * Every RUNTIME (section, component) pair whose COMPONENT key the frontier
 	 * ALLOWED on this run, keyed `${section_tipo}\u0000${component_tipo}` —
@@ -3672,8 +4010,7 @@ export interface ExportAtomRun {
 	/** Bound of this run's growing memos (record + frontier caches here, the
 	 * projection's caches in export/atoms.ts). Defaults to
 	 * {@link EXPORT_RUN_CACHE_LIMIT}; a gate injects a small one to prove the
-	 * bound holds and the output does not move. `tableCache` is capped by it too
-	 * (RCZ-301: its keys come from text marks, not only the ontology). */
+	 * bound holds and the output does not move. */
 	cacheLimit: number;
 }
 
@@ -3734,9 +4071,9 @@ export function createExportAtomRun(options: { cacheLimit?: number } = {}): Expo
 	// biome-ignore lint/complexity/useMathMinMax: NaN-absorbing clamp: Math.max(NaN, x) is NaN, this ternary yields the floor. (the NaN case above)
 	const cacheLimit = requested >= 1 ? requested : 1;
 	return {
-		tableCache: new Map(),
 		recordCache: new Map(),
 		frontierRecordCache: new Map(),
+		existenceCache: new Map(),
 		frontierGrants: new Map(),
 		frontierChildCache: new Map(),
 		cacheLimit,
@@ -3827,16 +4164,7 @@ async function exportCrossingRefusal(
 	const key = RECORD_KEY(sectionTipo, sectionId);
 	let allowed = getBoundedRunMemo(run.frontierRecordCache, key);
 	if (allowed === undefined) {
-		allowed = await frontierRecordAllowed(scope, sectionTipo, sectionId);
-		if (!allowed) {
-			// A locator whose TARGET DOES NOT EXIST leaks nothing, and a dangling
-			// locator is ordinary in heritage data (the target was deleted after
-			// the reference was stored). Refusing one would kill the whole export
-			// over a row that has no value to disclose — a guard that refuses
-			// lawful traffic. The unscoped read is the run's own cached loader, so
-			// this costs nothing the walk was not about to spend anyway.
-			allowed = (await loadExportRecord(run, sectionTipo, sectionId)) === null;
-		}
+		allowed = await exportRecordKeyAdmits(run, scope, sectionTipo, sectionId);
 		setBoundedRunMemo(run.frontierRecordCache, key, allowed, run.cacheLimit);
 	}
 	if (allowed) return null;
@@ -3847,6 +4175,26 @@ async function exportCrossingRefusal(
 		return null;
 	}
 	return 'record';
+}
+
+/** The frontier's RECORD key for one crossing: a record the caller may read, or one that is not there. */
+async function exportRecordKeyAdmits(
+	run: ExportAtomRun,
+	scope: FrontierScope,
+	sectionTipo: string,
+	sectionId: number | string,
+): Promise<boolean> {
+	// Asked first: the record key is a search over the section, and a section whose table this
+	// version does not hold refuses every search (RDA-1535). It holds no record to disclose.
+	if ((await linkedRecordTable(sectionTipo)) === null) return true;
+	if (await frontierRecordAllowed(scope, sectionTipo, sectionId)) return true;
+	// A locator whose TARGET DOES NOT EXIST leaks nothing, and a dangling
+	// locator is ordinary in heritage data (the target was deleted after
+	// the reference was stored). Refusing one would kill the whole export
+	// over a row that has no value to disclose — a guard that refuses
+	// lawful traffic. The unscoped read is the run's own cached loader, so
+	// this costs nothing the walk was not about to spend anyway.
+	return (await loadExportRecord(run, sectionTipo, sectionId)) === null;
 }
 
 /**
@@ -4046,7 +4394,8 @@ async function implicitChildAnswer(
 /**
  * Load ONE record through the export run's caches — the legacy reader twin:
  * unknown section tipos fall back to the 'matrix' table (PHP/legacy
- * `getMatrixTableFromTipo(...) ?? 'matrix'`), non-integer ids resolve to null.
+ * `getMatrixTableFromTipo(...) ?? 'matrix'`), non-integer ids and a section whose
+ * declared table this version does not hold (linkedRecordTable) resolve to null.
  */
 export async function loadExportRecord(
 	run: ExportAtomRun,
@@ -4060,7 +4409,8 @@ export async function loadExportRecord(
 		setBoundedRunMemo(run.recordCache, RECORD_KEY(sectionTipo, sectionId), null, run.cacheLimit);
 		return null;
 	}
-	const table = (await matrixTableOf(run, sectionTipo)) ?? 'matrix';
+	const table = await linkedRecordTable(sectionTipo);
+	if (table === null) return null;
 	return loadExportRecordFromTable(run, table, sectionTipo, numeric);
 }
 
@@ -4105,7 +4455,8 @@ export async function prefetchExportRecords(
 			(id): id is number => isSectionId(id) && !run.recordCache.has(RECORD_KEY(sectionTipo, id)),
 		);
 	if (wanted.length === 0) return;
-	const table = (await matrixTableOf(run, sectionTipo)) ?? 'matrix';
+	const table = await linkedRecordTable(sectionTipo);
+	if (table === null) return; // the lazy loader answers null for it too
 	// Evict BEFORE seeding so a whole freshly-read chunk is never dropped — and
 	// evict when the chunk would not FIT, so the map stays <= cacheLimit for
 	// any chunk no larger than the bound (a larger chunk is kept whole: it is
@@ -4205,6 +4556,9 @@ export async function resolveRecordAtoms(
 	field: FieldPlan,
 	sectionTipo: string,
 	sectionId: number | string,
+	/** What an existence-only pointer of the leaf gives: its address, or — a walk
+	 * that reads files, not text — nothing, uncrossed (D8, RDA-364). */
+	existenceOnly: 'address' | 'skip' = 'address',
 ): Promise<ExportLeafAtom[]> {
 	const chain = field.sourceChain.filter(
 		(step): step is ExportChainStep => step.kind !== 'system' && step.kind !== 'degraded',
@@ -4291,11 +4645,30 @@ export async function resolveRecordAtoms(
 			const owner = await loadExportRecord(run, ownerTipo, ownerId);
 			const bag = await exportStepLocators(owner, ownerTipo, ownerId, step);
 			const locators: NonNullable<ExportLeafAtom['locators']> = [];
-			for (let index = 0; index < bag.length; index++) {
-				const locator = bag[index];
+			const pointers: {
+				locator: StoredLocator;
+				index: number;
+				sectionTipo: string;
+				sectionId: number | string;
+			}[] = [];
+			for (const [index, locator] of bag.entries()) {
 				if (typeof locator?.section_tipo !== 'string' || locator.section_id === undefined) {
 					continue;
 				}
+				// charged before its scope is asked (RDA-365)
+				await chargeWalkNode(run.recordTally);
+				pointers.push({
+					locator,
+					index,
+					sectionTipo: locator.section_tipo,
+					sectionId: locator.section_id,
+				});
+			}
+			const existence = await exportExistenceOnly(run, step.tipo, pointers);
+			for (const [position, pointer] of pointers.entries()) {
+				const { locator, index, sectionTipo: targetTipo, sectionId: targetId } = pointer;
+				const isExistenceOnly = existence[position] === true;
+				if (isExistenceOnly && existenceOnly === 'skip') continue;
 				// A relation LEAF is a frontier crossing too: the projection resolves
 				// each of these targets into a label (atoms.ts → cellOpts.loadRecord),
 				// so the target record's data reaches the deliverable exactly as a
@@ -4307,18 +4680,13 @@ export async function resolveRecordAtoms(
 				// An EXISTENCE-ONLY relation_index pointer (D8) is crossed for its
 				// address alone — the projection emits it as name + id and reads
 				// nothing there (atoms.ts emitExistenceAtom).
-				const existence = await pointerIsExistenceOnly(
-					step.tipo,
-					locator.section_tipo,
-					locator.section_id,
-				);
-				await assertExportCrossing(run, locator.section_tipo, locator.section_id, undefined, {
+				await assertExportCrossing(run, targetTipo, targetId, undefined, {
 					reads: [],
-					...(existence ? { existenceOf: step.tipo } : {}),
+					...(isExistenceOnly ? { existenceOf: step.tipo } : {}),
 				});
 				locators.push({
-					sectionTipo: locator.section_tipo,
-					sectionId: locator.section_id as number | string,
+					sectionTipo: targetTipo,
+					sectionId: targetId,
 					index,
 					// The dataframe pairing key travels with the locator (PHP :871-79:
 					// id_key = $locator->id, main = $locator->main_component_tipo ?? tipo).
@@ -4333,6 +4701,42 @@ export async function resolveRecordAtoms(
 
 	await walk(0, sectionTipo, sectionId, null, -1);
 	return out;
+}
+
+/**
+ * Which of a relation bag's pointers are EXISTENCE ONLY for the run's requester
+ * (config_children.ts — the edit form's predicate), aligned with `pointers`. The
+ * record scope is asked for the bag at once, never per pointer, and each verdict is
+ * kept for the run (RDA-365: a node with 10,000 children cost 20,000 statements). A
+ * record the scope admits is one the frontier's record key admits too: remembered, so
+ * its crossing asks nothing more.
+ */
+export async function exportExistenceOnly(
+	run: ExportAtomRun,
+	relationTipo: string,
+	pointers: readonly { sectionTipo: string; sectionId: number | string }[],
+): Promise<boolean[]> {
+	if (pointers.length === 0 || !(await configChildrenArePerTarget(relationTipo))) {
+		return pointers.map(() => false);
+	}
+	const verdicts = new Map<string, boolean>();
+	const asked = new Map<string, { section_tipo: string; section_id: number | string }>();
+	for (const { sectionTipo, sectionId } of pointers) {
+		const key = RECORD_KEY(sectionTipo, sectionId);
+		const known = getBoundedRunMemo(run.existenceCache, key);
+		if (known !== undefined) verdicts.set(key, known);
+		else asked.set(key, { section_tipo: sectionTipo, section_id: sectionId });
+	}
+	const only = await existenceOnlyPointers([...asked.values()]);
+	for (const [key, pointer] of asked) {
+		const isExistenceOnly = only.has(pointer);
+		verdicts.set(key, isExistenceOnly);
+		setBoundedRunMemo(run.existenceCache, key, isExistenceOnly, run.cacheLimit);
+		if (!isExistenceOnly) setBoundedRunMemo(run.frontierRecordCache, key, true, run.cacheLimit);
+	}
+	return pointers.map(
+		({ sectionTipo, sectionId }) => verdicts.get(RECORD_KEY(sectionTipo, sectionId)) === true,
+	);
 }
 
 /** One owner on the export walk's CURRENT path, linked to the one before it. */
@@ -4354,3 +4758,6 @@ function materializeHopPath(leaf: HopLink): Pick<ExportLeafAtom, 'hopOwners' | '
 	}
 	return { hopOwners: hopOwners.reverse(), indexVector: indexVector.reverse() };
 }
+
+/** For the publication-gate test only: the two record paths, each driven whole. */
+export const __test = { processRecord, processRdfRecord };

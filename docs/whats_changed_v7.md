@@ -77,10 +77,11 @@ rather than silently ignoring it and falling back to a default.
 | `DEDALO_PREFIX_TIPOS` | **`ACTIVE_ONTOLOGY_TLDS`** |
 
 The language keys keep their v6 names: `DEDALO_APPLICATION_LANG`, `DEDALO_DATA_LANG`,
-`DEDALO_DATA_LANG_SYNC`, `DEDALO_DATA_NOLAN` and `DEDALO_PROJECTS_DEFAULT_LANGS`. Early v7
+`DEDALO_DATA_LANG_SYNC` and `DEDALO_PROJECTS_DEFAULT_LANGS`. Early v7
 installations spelled them without the `DEDALO_` prefix (`APPLICATION_LANG`, `DATA_LANG`,
-`DATA_LANG_SYNC`, `DATA_NOLAN`, `PROJECTS_DEFAULT_LANGS`); those spellings are retired the
-same way — rename each such line to its `DEDALO_` name.
+`DATA_LANG_SYNC`, `PROJECTS_DEFAULT_LANGS`); those spellings are retired the
+same way — rename each such line to its `DEDALO_` name. `DEDALO_DATA_NOLAN` is no longer a
+setting: data without language is always stored under `lg-nolan`.
 
 `DEDALO_PREFIX_TIPOS` never described what it held. The value is the set of
 ontology **top-level domains** active in this installation (`dd`, `rsc`, `oh`, …)
@@ -141,6 +142,11 @@ DEDALO_APPLICATION_LANGS={"lg-eng":"English","lg-spa":"Castellano"}
 
 Simple lists also accept a comma list (`dd,rsc,oh`), which is easier to read. Maps
 and lists-of-objects (`ONTOLOGY_SERVERS`, `MENU_SKIP_TIPOS`) must be JSON.
+
+`CODE_SERVERS` and `ONTOLOGY_SERVERS` keep their names, but the official server is
+another one: v6 installations update from `master.dedalo.dev`, v7 ones from
+`master7.dedalo.dev`. The config migration converts an entry that names the v6 server
+and carries any other server unchanged.
 
 `API_WEB_USER_CODE_MULTIPLE` (the publication server API v1 databases and codes
 behind the maintenance panel's "Open Swagger UI" buttons) keeps its name and is

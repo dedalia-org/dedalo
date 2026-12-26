@@ -11,12 +11,14 @@
 
 import { describe, expect, test } from 'bun:test';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
+import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { acquireDedupLock } from '../../tools/tool_numisdata_acquisition/server/lib/acquisition/lock.ts';
 import { aureoAdapter } from '../../tools/tool_numisdata_acquisition/server/lib/sources/aureo/adapter.ts';
 import { biddrAdapter } from '../../tools/tool_numisdata_acquisition/server/lib/sources/biddr/adapter.ts';
 import { jesusvicoAdapter } from '../../tools/tool_numisdata_acquisition/server/lib/sources/jesusvico/adapter.ts';
 import { numisbidsAdapter } from '../../tools/tool_numisdata_acquisition/server/lib/sources/numisbids/adapter.ts';
 import { sixbidAdapter } from '../../tools/tool_numisdata_acquisition/server/lib/sources/sixbid/adapter.ts';
+import { parseSixbidLots } from '../../tools/tool_numisdata_acquisition/server/lib/sources/sixbid/parser.ts';
 import type {
 	LotKeyFields,
 	SourceAdapter,
@@ -221,5 +223,18 @@ describe('acquireDedupLock - never finer than the == equality (DB, no writes)', 
 	test('an unrelated name is not blocked (the probe is not vacuous)', async () => {
 		const scope = `zz_numisdata_acq_test:${process.pid}:`;
 		expect(await probeBlocked(scope, 'Jesus Vico', 'Nomos')).toBe(false);
+	});
+});
+
+describe('sixbid lots answer - shape', () => {
+	test('an answer that is neither a lot page nor one lot is refused by name, not a TypeError', () => {
+		for (const raw of ['{}', '[]', '{"items":null}', '{"lotId":"12"}', '<html>']) {
+			expect(() => parseSixbidLots(raw), raw).toThrow(DedaloError);
+		}
+	});
+
+	test('CONTROL: a lot page is its lots, an empty one an empty list', () => {
+		expect(parseSixbidLots('{"total_items":1,"items":[{"lotId":12}]}')).toHaveLength(1);
+		expect(parseSixbidLots('{"total_items":0,"items":[]}')).toHaveLength(0);
 	});
 });

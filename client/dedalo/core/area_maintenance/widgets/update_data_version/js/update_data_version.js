@@ -38,7 +38,7 @@
 *     body_response panel.
 *
 * Access guards enforced by both layers:
-*   - Client: is_root check + maintenance_mode check before showing the submit form.
+*   - Client: capability check (value.capabilities) + maintenance_mode check before showing the submit form.
 *   - Server: DEDALO_SUPERUSER check + DEDALO_MAINTENANCE_MODE check inside
 *     update_data_version::update_data_version (PHP).
 *

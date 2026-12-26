@@ -14,8 +14,9 @@
  * (it exercises inode creation in the same directory) but leaves no residue.
  */
 
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, linkSync, mkdtempSync, openSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { isNoHardLinkError } from '../files/durable.ts';
 
 /**
  * Remove a probe artefact. THE ONE removal in this module, and the reason
@@ -73,5 +74,68 @@ export function dirIsWritable(dir: string, options: { deep?: boolean } = {}): bo
 		return false;
 	} finally {
 		if (probeDir !== null) removeProbe(probeDir, { recursive: true });
+	}
+}
+
+/**
+ * What {@link probeHardLinks} found in a directory. `missing` and `not_writable`: the
+ * question could not be asked there; `failed`: the file or its link met another error (a full
+ * or sick disk).
+ */
+export type HardLinkVerdict =
+	| { readonly state: 'ok' }
+	| {
+			readonly state: 'no_hard_links' | 'missing' | 'not_writable' | 'failed';
+			readonly code: string;
+	  };
+
+/** The errno of a refused step; an error without one answers `unknown`. */
+function codeOf(error: unknown): string {
+	return String((error as NodeJS.ErrnoException | null)?.code ?? 'unknown');
+}
+
+/** What a refused creation of the probe's own file means; any other errno (a full disk) is `failed`. */
+const CREATE_REFUSED: ReadonlyMap<string, 'missing' | 'not_writable'> = new Map([
+	['ENOENT', 'missing'],
+	['ENOTDIR', 'missing'],
+	['EACCES', 'not_writable'],
+	['EPERM', 'not_writable'],
+	['EROFS', 'not_writable'],
+]);
+
+/** Why the probe's own file could not be created. */
+function unwritableVerdict(error: unknown): HardLinkVerdict {
+	const code = codeOf(error);
+	return { state: CREATE_REFUSED.get(code) ?? 'failed', code };
+}
+
+/**
+ * Does the file system of `dir` give HARD LINKS? Asked with one real link between two files
+ * of the probe's own, both removed whatever happened. The names are random, so two servers
+ * that start together on one shared directory never meet. A link of a file just created by
+ * this process has no owner or count to be refused for: a refusal is the file system's.
+ * Never throws. `link` is the gates' seam.
+ */
+export function probeHardLinks(
+	dir: string,
+	link: (from: string, to: string) => void = linkSync,
+): HardLinkVerdict {
+	const source = join(dir, `.dedalo_link_test_${crypto.randomUUID()}`);
+	const target = `${source}.link`;
+	try {
+		closeSync(openSync(source, 'wx', 0o600));
+	} catch (error) {
+		// swallow:probe the errno IS the verdict, which the caller reports
+		return unwritableVerdict(error);
+	}
+	try {
+		link(source, target);
+		return { state: 'ok' };
+	} catch (error) {
+		// swallow:probe the errno IS the verdict, which the caller reports
+		return { state: isNoHardLinkError(error) ? 'no_hard_links' : 'failed', code: codeOf(error) };
+	} finally {
+		removeProbe(target);
+		removeProbe(source);
 	}
 }

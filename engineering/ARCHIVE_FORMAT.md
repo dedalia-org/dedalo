@@ -39,7 +39,8 @@ an owner-only destination). Gate: `raw_roundtrip_native` RCZ-231.
 | key | meaning |
 |---|---|
 | `format` / `format_version` | `dedalo-archive` / `1`. A reader refuses any other. |
-| `created_at`, `engine_version` | ISO instant; the `DEDALO_VERSION` that wrote it. |
+| `created_at`, `engine_version` | ISO instant; the **data version** of the engine that wrote it (`DEDALO_DATA_VERSION`, `src/core/update/version.ts`): three numbers, such as `7.0.0`. It is not the release: every prerelease, developer build and code-only patch over the same data version writes the same value. |
+| `engine_release` | OPTIONAL. The release that wrote it, such as `7.0.0-beta.10` (`DEDALO_ENGINE_VERSION`, `src/core/update/build_stamp.ts`). For the reader only: no check depends on it. An archive without it reads the same, a value that is not a release name is read as absent, and a reader older than the key ignores it, so `format_version` stays `1`. |
 | `ontology.file`, `.sha256` | the ontology file and the digest of its bytes. |
 | `ontology.digest` | sha256 over the **canonical JSON** (keys sorted at every depth, no whitespace) of the `subtree` rows sorted by `tipo` — the identity of the structure, independent of serializer. |
 | `ontology.subtree_count`, `.referenced_count` | row counts. |
@@ -89,16 +90,30 @@ of a stored column. It keeps `1.10` a numeric (a parse/stringify hop makes it `1
 canonical key order and spacing, and re-binds byte-identical through `$n::text::jsonb`. A reader
 without this codebase parses each string once. The gate plants a `1.10` and asserts it survives.
 
+A line ends at `\n` and nowhere else: U+2028 and U+2029 stand raw inside a value, so a reader that
+also ends lines there (node:readline does) cuts the record in two (RDA-867).
+
 Lines are sorted by `section_id`. Nothing is conformed, unwrapped, renumbered or re-shaped: the
 `id` of every item, every `files_info` manifest, every locator travels as stored.
 
 ## media/
 
 For each archived record with a `media` column, every file the record OWNS as the engine's own path
-grammar resolves it — every quality × managed extension of each media component plus the AV
-posterframe — copied to `media/<root-relative path>`. `files_info` is NOT consulted (it is a cache;
+grammar resolves it (`file_ops.ts recordMediaPaths`, the list a record deletion walks) — every
+quality × managed extension of each media component, the posterframe, and the SVG envelope of an
+image, which holds the drawing layers a curator made over it — copied to
+`media/<root-relative path>`. `files_info` is NOT consulted (it is a cache;
 an archive built from a stale cache would have holes). Each file's sha256 and size are in the
-manifest.
+manifest. One file may have several owners — records migrated with one image_id file name
+(WC-2026-11-12) address the same files: it is copied once and `media.files[]` holds one entry per
+owner, all with that `path` and `sha256`, so `file_count` counts entries. A restore treats the path
+as one file (RDA-900; whether both records may be restored is the stem rule's, 8 below).
+
+The envelope travels byte for byte, with the URL of the raster it embeds: where the destination
+serves its media under another path, or the archive was written before 2026-12-23 (without
+envelopes), a **Regenerate** of the component (`tool_update_cache`, `tool_media_versions`)
+corrects the URL or builds a plain envelope. An engine older than that date refuses an
+archive that carries an envelope, as it refuses any path its own grammar does not derive.
 
 ## Not archived (stated in the manifest)
 
@@ -118,7 +133,9 @@ Everything checkable is checked BEFORE a write, and a refusal names what it foun
 2. **Ontology**: a subtree node absent here is inserted; present and equal (canonical JSON) is
    left alone; present and DIFFERENT is refused unless `--on-ontology-conflict overwrite`.
 3. **Records**: a `(section_tipo, section_id)` the destination already holds is refused unless
-   `--on-existing-record overwrite` (its columns are replaced; the row keeps its history).
+   `--on-existing-record overwrite` (its columns are replaced; the row keeps its history, and the replaced
+   row is recorded in it first, whole — `archive_structural_sections_native` O1; an
+   item-id counter in `meta` that the archive holds lower keeps the live value).
 4. **Locators** (DATA-11): every address stored by an archived record must resolve — to an archived
    record, or to a record the destination holds NOW. Neither → refused, unless
    `--allow-external`, in which case the dangling addresses are written AS STORED and reported.
@@ -184,7 +201,7 @@ restore (they are found unchanged, or named as a conflict). A tld with no source
 restores as before (gate: `archive_restore_projection_native`). Then the rows are written (in the
 transactions described below — `insertMatrixRecordIfAbsent`, which raises the section counter, then the eleven columns bound
 verbatim through `updateMatrixRecord{rawTextPassthrough}`), one whole-record Time Machine row per
-record is stamped (`tipo = section_tipo`, `lg-nolan`, the delete door's shape — the restore is
+record is stamped (an overwritten record gets two: the row it replaced, then the restored one) (`tipo = section_tipo`, `lg-nolan`, the delete door's shape — the restore is
 visible in history without pretending to be a per-component save), and the media files are copied
 through the media-root chokepoint (so the test-media guard and the traversal gate apply) — each to a
 temp sibling (the media tree's temp rule, `media/atomic.ts writeAtomically`), fsynced and renamed
@@ -209,7 +226,9 @@ section's final image). Each transaction also advances the **resume marker** —
 of kind `archive_restore`, keyed by the sha256 of `manifest.json`, recording how many lines of which
 section are committed. A restore that stops inside the rows (a row refusal, a crash) keeps the
 committed transactions and the marker, and says so; restoring the SAME archive again resumes after
-them (its committed rows are not "existing records") and re-plans everything else. The marker also
+them (its committed rows are not "existing records") and re-plans everything else. The marker counts
+lines, so the committed ids are asked for again: a record deleted since the stop is written again, never
+skipped (RDA-1744). A stop in the media copy says that the marker stays. The marker also
 carries the `skipped_references` tally of the committed rows (RCZ-260): the stopped run logs those
 drops beside its stop message, and the run that resumes reports them in its own outcome (it never
 re-reads those rows).
@@ -223,14 +242,16 @@ the FIRST run's plan found existing: the marker records them (`existing`, id ran
 resume REFUSES — whatever `onExistingRecord` says — a pending id it finds existing that is not among
 them (a record created at that id while the restore was stopped or running: an explicit-id door, the
 window before the raise). The refusal names it; move its content and delete it, then resume. A run that stopped
-before committing any row leaves no marker. The marker is deleted once the media copy completes. A
+before committing any row leaves no marker, unless it stopped on such a record: then the marker stays,
+so the next run judges against the FIRST plan too and refuses again (RDA-945). The marker is deleted once the media copy completes. A
 marker whose writing process is still alive refuses a second run of that archive (`archive.refused`).
-Gate: `archive_structural_sections_native` C1–C3.
+Gate: `archive_structural_sections_native` C1–C6.
 
 Every restored row DECLARES the engine's post-write obligations through `afterRecordWrite` (the
 same hook the create and duplicate doors end in): the save event that drops data-derived caches,
 the security reaction (a restored users/profiles row is judged like a save), and the RAG index
-event — so a restored record reaches the vector store like any other — and WHAT it changed, for
+event — so a restored record reaches the vector store like any other (the command registers the
+write-side hooks before its first row, `scripts/lib/cli_write_hooks.ts`) — and WHAT it changed, for
 the observer cascade: a new row is a birth of the archived columns, an overwritten one a replace
 of each key's live value by the archived one, so the records that observe a restored record (a
 mirror, an info widget, a copy law outside the archive) are recomputed as after the Time

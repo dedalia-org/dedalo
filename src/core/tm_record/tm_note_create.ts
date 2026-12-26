@@ -123,7 +123,6 @@ export async function createTmNote(
 	const matrixId = parseTmRowId(rawMatrixId);
 	if (matrixId === null) {
 		throw new DedaloError('request.invalid_data', {
-			publicMessage: 'options.matrix_id must be a Time Machine row id',
 			message: `${CREATE_TM_NOTE_DOOR}: matrix_id ${JSON.stringify(rawMatrixId ?? null)} is not a row id`,
 		});
 	}

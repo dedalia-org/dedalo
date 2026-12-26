@@ -430,6 +430,7 @@ const DATE_OPERATORS: [string, string][] = [
 const NUMBER_OPERATORS: [string, string][] = [
 	['*', 'no_empty'],
 	['!*', 'empty'],
+	['!=', 'different_from'],
 	['...', 'between'],
 	['>=', 'greater_than_or_equal'],
 	['<=', 'less_than_or_equal'],
@@ -658,6 +659,8 @@ describe('component exclusion — the default list, its replacement, the hard sk
 			'test68', // component_inverse
 			'test157', // component_security_access
 			'test152', // component_password
+			'test177', // component_svg (RDA-1255)
+			'test69', // component_filter_records (RDA-1255)
 		]) {
 			expect(tipos).not.toContain(excluded);
 		}
@@ -678,6 +681,8 @@ describe('component exclusion — the default list, its replacement, the hard sk
 		expect(tipos).toContain('dd1596');
 		const generic = tiposOf(await elementsOf('test3', []));
 		expect(generic).toContain('test99'); // component_image
+		expect(generic).toContain('test177'); // component_svg
+		expect(generic).toContain('test69'); // component_filter_records
 		expect(generic).not.toContain('test152'); // component_password
 	});
 });

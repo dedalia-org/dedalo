@@ -9,18 +9,20 @@
  * sentinel confirm (the run confirms only on VERIFIED). A boot without a run
  * (a fresh install, a transport not yet on runs) keeps the boot runner.
  *
- * An unreadable journal claims nothing — the boot runner runs as before — and
- * is said loudly: it also blocks any new run until a human looks.
+ * An unreadable journal claims nothing itself and is said loudly: it blocks any new run
+ * until a human looks. A READABLE run in flight beside it still claims the boot and is
+ * resumed (SEC7-219); without one the boot runner runs as before.
  */
 
 import type { BootSchemaVerdict } from '../../../../install/db/migrate.ts';
 import { sql } from '../../db/postgres.ts';
+import { isDedaloError } from '../../errors/dedalo_error.ts';
 import { reportDegraded } from '../../errors/swallow.ts';
 import { emit } from '../../log/emit.ts';
 import { setMaintenanceMode } from '../../security/maintenance_mode.ts';
 import { type BootConfirmOutcome, confirmBootedCodeUpdate } from '../boot_confirm.ts';
 import type { DataVersionState } from '../boot_state.ts';
-import { type DriveOutcome, resumeUpdateRun } from './executor.ts';
+import { type DriveOutcome, endsOnPreviousTree, isCutShort, resumeUpdateRun } from './executor.ts';
 import {
 	type BootedTree,
 	blockingRun,
@@ -44,6 +46,12 @@ export interface BootRun {
 	journal: RunJournal;
 	/** The run's code phase started: its schema phase owns this boot's migrations. */
 	ownsBoot: boolean;
+	/**
+	 * RDA-255: the run swapped the code and THIS tree is not its target — the previous
+	 * tree is back. Resuming it only ENDS its journal (executor.ts endOnPreviousTree),
+	 * so it is resumed even over a database this tree may not migrate.
+	 */
+	endsHere?: boolean;
 	/**
 	 * RCD-11: the run ENDED `NEEDS_DB_RESTORE` and no human closed it (`bun run
 	 * update abort <note>`). Terminal — nothing resumes it — but it still claims
@@ -71,6 +79,13 @@ export async function readBootRun(
 	root: string = updateRunsRoot(),
 	booted: BootedTree = thisTree(),
 ): Promise<BootRun | null> {
+	const inFlightOf = (journal: RunJournal): BootRun => ({
+		journal,
+		ownsBoot: journal.phases.some((phase) => phase.step.kind === 'code'),
+		endsHere: endsOnPreviousTree(journal, booted),
+		restorePending: false,
+		rollbackOrdered: false,
+	});
 	const blocking = await blockingRun(root);
 	if (blocking === null) return terminalClaim(root, booted);
 	if (!blocking.ok) {
@@ -82,21 +97,12 @@ export async function readBootRun(
 		});
 		// SEC7-219: an unreadable sibling journal must never mask a readable active in-flight run.
 		const inFlight = await readableInFlightRun(root);
-		if (inFlight !== null) {
-			const ownsBoot = inFlight.journal.phases.some((phase) => phase.step.kind === 'code');
-			return {
-				journal: inFlight.journal,
-				ownsBoot,
-				restorePending: false,
-				rollbackOrdered: false,
-			};
-		}
+		if (inFlight !== null) return inFlightOf(inFlight.journal);
 		// RCD-11 review: an unreadable journal must not HIDE a readable unclosed
 		// NEEDS_DB_RESTORE run (blockingRun reports the unreadable one first).
 		return terminalClaim(root, booted);
 	}
-	const ownsBoot = blocking.journal.phases.some((phase) => phase.step.kind === 'code');
-	return { journal: blocking.journal, ownsBoot, restorePending: false, rollbackOrdered: false };
+	return inFlightOf(blocking.journal);
 }
 
 /** A TERMINAL run that still claims the boot: the unclosed restore, else the ordered rollback. */
@@ -180,8 +186,13 @@ export function bootRunDecision(
 ): BootRunDecision {
 	// RCX-152: a tree its own run ordered out moves nothing and confirms nothing —
 	// it waits, red, for the supervisor (or a human's `update abort`).
-	if (smokeBoot || bootRun?.rollbackOrdered === true || dataVersionBlocksBoot(dataVersion)) {
-		return { ...STAND_STILL };
+	if (smokeBoot || bootRun?.rollbackOrdered === true) return { ...STAND_STILL };
+	// RDA-255: over a database AHEAD of this tree (a rung of the target committed, the
+	// previous tree is back) nothing is migrated or confirmed, but the run still ends here:
+	// its journal gets its verdict, and the restore report that names the backup.
+	if (dataVersionBlocksBoot(dataVersion)) {
+		const ends = dataVersion?.state === 'ahead' && bootRun?.endsHere === true;
+		return { ...STAND_STILL, resumeRun: ends };
 	}
 	// SEC7-057: an unclosed NEEDS_DB_RESTORE run blocks schema/online migrations
 	// and never confirms `needs_restore`; `confirmSentinel` stays true so the
@@ -314,9 +325,15 @@ const MIGRATIONS_CUT =
 	'[boot] the database stopped answering during the boot migrations: no verdict is recorded and no update sentinel is touched — holding (only /health answers) and classifying it again';
 
 function ownedBootLine(bootRun: BootRun): string {
-	return bootRun.rollbackOrdered
-		? `[boot] update run ${bootRun.journal.run_id} ordered this tree out (ROLLED_BACK_CODE): no migration runs, nothing is confirmed`
-		: `[boot] update run ${bootRun.journal.run_id} owns this boot: migrations are its schema phase (resumed after listen)`;
+	const run = `[boot] update run ${bootRun.journal.run_id}`;
+	if (bootRun.rollbackOrdered)
+		return `${run} ordered this tree out (ROLLED_BACK_CODE): no migration runs, nothing is confirmed`;
+	// RDA-289: nothing resumes a terminal run — the schema waits for the human's close
+	if (bootRun.restorePending)
+		return `${run} ended NEEDS_DB_RESTORE: no migration runs until it is closed (bun run update abort <note>) and the server is restarted`;
+	if (bootRun.endsHere === true)
+		return `${run} swapped the code to ${bootRun.journal.to.release}, which is not the tree running: the run ends here after listen, and no migration runs`;
+	return `${run} owns this boot: migrations are its schema phase (resumed after listen)`;
 }
 
 /**
@@ -609,9 +626,21 @@ export function confirmBootWhenReachable(
 
 /** RCD-11: the boot never confirms a needs_restore sentinel — a human closes the restore first. */
 function reportRestorePending(journal: RunJournal): void {
-	console.error(
-		`[update run] ${journal.run_id} ended NEEDS_DB_RESTORE and no human has closed it: this boot does NOT confirm a needs_restore sentinel (no Publication API push, no restore-point pruning; a pending sentinel — a code restore — is still confirmed). Restore the database backup with the previous code, or repair forward, then close the run with: bun run update abort <note>`,
-	);
+	emit({
+		severity: 'error',
+		subsystem: 'update_run',
+		event: 'needs_db_restore_not_closed',
+		fields: {
+			run: journal.run_id,
+			state: 'NEEDS_DB_RESTORE',
+			withheld: 'this boot runs NO migration and provisions no search store',
+			sentinel:
+				'a needs_restore sentinel is NOT confirmed (no Publication API push, no restore-point pruning); a pending one (a code restore) still is',
+			do: 'restore the database backup with the previous code, or repair forward',
+			after_that:
+				'close the run (bun run update abort <note>) and RESTART the server: that start applies the withheld migrations',
+		},
+	});
 }
 
 /** RCX-152: this tree was ordered out by its own run — said at every boot of it. */
@@ -642,21 +671,42 @@ export async function resumeBootRun(
 	/** Test seams (scratch runs root, sentinel, online lane); production passes none. */
 	seams: ProductionSeams = {},
 ): Promise<'resumed' | 'failed'> {
-	try {
-		const outcome = await resumeUpdateRun(
-			productionRunEffects(null, afterConfirmed, stopping, seams),
-			RESUME_LOCK_RETRY_MS,
+	const settled = await resumeOutcome(afterConfirmed, stopping, seams);
+	if ('thrown' in settled) return answerOfFailedResume(settled.thrown);
+	const { outcome } = settled;
+	if (outcome !== null) {
+		console.log(
+			`[update run] ${outcome.journal.run_id}: ${outcome.journal.state} (${outcome.state})`,
 		);
-		if (outcome !== null) {
-			console.log(
-				`[update run] ${outcome.journal.run_id}: ${outcome.journal.state} (${outcome.state})`,
-			);
-		}
-		return confirmDidNotLand(outcome) ? 'failed' : 'resumed';
-	} catch (error) {
-		console.error('[update run] resume failed — the journal keeps the run in flight:', error);
-		return 'resumed';
 	}
+	return confirmDidNotLand(outcome) ? 'failed' : 'resumed';
+}
+
+/** One resume attempt: how the drive ended, or what it threw. */
+async function resumeOutcome(
+	afterConfirmed: (() => void) | null,
+	stopping: (() => boolean) | undefined,
+	seams: ProductionSeams,
+): Promise<{ outcome: DriveOutcome | null } | { thrown: unknown }> {
+	try {
+		const effects = productionRunEffects(null, afterConfirmed, stopping, seams);
+		return { outcome: await resumeUpdateRun(effects, RESUME_LOCK_RETRY_MS) };
+	} catch (error) {
+		return { thrown: error };
+	}
+}
+
+/** A resume that threw: logged, and 'failed' (tried again) unless it is a refusal. */
+function answerOfFailedResume(thrown: unknown): 'resumed' | 'failed' {
+	emit({
+		severity: 'error',
+		subsystem: 'update_run',
+		event: 'resume_failed',
+		fields: { effect: 'the journal keeps the run in flight' },
+		error: thrown,
+	});
+	// a refusal is an answer: nothing in this process changes it
+	return isDedaloError(thrown) && thrown.code === 'update.refused' ? 'resumed' : 'failed';
 }
 
 /**
@@ -666,9 +716,15 @@ export async function resumeBootRun(
  * stays ON, the online lane never starts and the sentinel stays pending for the
  * watchdog — so it is a FAILED settle: the post-listen loop
  * (settleBootConfirmationWhenReachable) resumes the run again on its backoff until
- * it reaches CONFIRMED or the process stops, exactly like the direct confirm.
+ * it reaches CONFIRMED or the process stops, exactly like the direct confirm. The same
+ * holds for a journal WRITE that failed anywhere in the drive (RDA-254: ENOSPC / EIO at
+ * VERIFIED or CONFIRMED): it throws out of the resume, which answers 'failed' too.
  */
 function confirmDidNotLand(outcome: DriveOutcome | null): boolean {
+	// a lock lost mid-resume (a PostgreSQL restart): nothing restarts this process, so the
+	// same loop resumes the run again instead of waiting for a boot that is not coming (RDA-075);
+	// a post-verify that could not read the database is the same outage (RDA-1762)
+	if (outcome !== null && isCutShort(outcome)) return true;
 	// a confirm that is not this tree's to make (another tree's sentinel) cannot change in
 	// this process: settled, never retried every minute for the life of the process
 	return (

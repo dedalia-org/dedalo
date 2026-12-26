@@ -19,8 +19,12 @@
  *      The ones that do are READS (an inverse-search filter, a computed diffusion
  *      value), each named with its reason and count.
  *
+ *   E  the ORDER of a link's checks (SEC7-121, RDA-1558): a scoped writer naming a
+ *      record of a section the field does not declare gets one answer, whether that
+ *      record is within reach or not.
+ *
  * Mutants (red here): `type: 'dd151'` back in conformLocatorValue → A + C; back in
- * a tool's server module → C.
+ * a tool's server module → C; the two checks of linkValue swapped → E.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -38,10 +42,12 @@ import { sql } from '../../src/core/db/postgres.ts';
 import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
 import { findInverseReferences } from '../../src/core/search/search_related.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
+import { principalCanAccessRecord } from '../../src/core/security/record_scope.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { executeRdfImport } from '../../tools/tool_import_rdf/server/rdf_import_execute.ts';
 import type { RdfImportPlan } from '../../tools/tool_import_rdf/server/rdf_import_plan.ts';
 import { sweepActivityRows, sweepBulkRuns } from '../helpers/activity_rows.ts';
+import { profileIdentities } from '../helpers/profile_identities.ts';
 import { stripComments } from '../helpers/strip_comments.ts';
 import { cleanScratchRecord, createScratchRecord } from '../helpers/test_data.ts';
 
@@ -148,6 +154,82 @@ async function freshHost(): Promise<void> {
 }
 
 const address = { section_tipo: HOST, section_id: HOST_ID };
+
+describe('SEC7-121 — an off-target link is refused before its record is looked at (RDA-1558)', () => {
+	const PROJECT = 946783;
+	/** test2: a section the portal does not declare; one record in the writer's project, one out. */
+	const OFF_SECTION = 'test2';
+	const [OFF_REACHABLE, OFF_HIDDEN] = [946784, 946785];
+	const identity = profileIdentities('zzmcplt', {
+		writer: {
+			userId: 946786,
+			project: PROJECT,
+			grants: [
+				[HOST, HOST, 2],
+				[HOST, PLAIN_PORTAL, 2],
+				[OFF_SECTION, OFF_SECTION, 2],
+			],
+		},
+	});
+	let writer: Principal;
+	const inProject = (filter: string) => ({
+		relation: {
+			[filter]: [
+				{
+					id: 1,
+					type: 'dd675',
+					section_id: PROJECT,
+					section_tipo: 'dd153',
+					from_component_tipo: filter,
+				},
+			],
+		},
+	});
+	const sweepOff = async () => {
+		for (const id of [OFF_REACHABLE, OFF_HIDDEN]) await cleanScratchRecord(OFF_SECTION, id);
+	};
+
+	beforeAll(async () => {
+		({ writer } = await identity.install());
+		await sweepOff();
+		await createScratchRecord(OFF_SECTION, OFF_REACHABLE, inProject('test41'));
+		await createScratchRecord(OFF_SECTION, OFF_HIDDEN);
+		for (const id of [HOST_ID, TARGET_ID]) {
+			await cleanScratchRecord(HOST, id);
+			await createScratchRecord(HOST, id, inProject('test101'));
+		}
+	});
+	afterAll(async () => {
+		await sweepOff();
+		await identity.sweep();
+		await cleanScratchRecord(HOST, TARGET_ID);
+		await createScratchRecord(HOST, TARGET_ID, {});
+	});
+
+	const at = (section_id: number) => ({ section_tipo: OFF_SECTION, section_id });
+	const field = PLAIN_PORTAL;
+	for (const [name, write] of [
+		['portal_link', (to: typeof target) => portalLink(writer, { ...address, field, target: to })],
+		['set_field', (to: typeof target) => setField(writer, { ...address, field, value: to })],
+	] as const) {
+		test(`E: ${name}: a record in reach and one out of it get the same refusal; an allowed one is linked`, async () => {
+			expect(writer).toMatchObject({ isGlobalAdmin: false });
+			expect(await principalCanAccessRecord(OFF_SECTION, OFF_REACHABLE, writer)).toBe(true);
+			expect(await principalCanAccessRecord(OFF_SECTION, OFF_HIDDEN, writer)).toBe(false);
+			for (const id of [OFF_REACHABLE, OFF_HIDDEN]) {
+				await expect(write(at(id)), String(id)).rejects.toMatchObject({
+					code: 'relation.insert_refused',
+					coordinates: { reason: 'off_target', component_tipo: field },
+				});
+			}
+			const before = (await stored(field)).length;
+			await write(target);
+			expect(await stored(field)).toHaveLength(before + 1);
+			await portalUnlink(writer, { ...address, field, target });
+			expect(await stored(field)).toEqual([]);
+		});
+	}
+});
 
 describe('RCZ-056 — the stored type is the component’s', () => {
 	for (const [name, write] of [

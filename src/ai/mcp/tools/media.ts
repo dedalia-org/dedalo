@@ -24,21 +24,25 @@ import { isAbsolute, resolve, sep } from 'node:path';
 import { z } from 'zod';
 import { config } from '../../../config/config.ts';
 import { readEnv } from '../../../config/env.ts';
+import { isMediaModel } from '../../../core/concepts/media.ts';
 import { readMatrixRecord } from '../../../core/db/matrix.ts';
 import { DedaloError } from '../../../core/errors/dedalo_error.ts';
 import { stagingDir } from '../../../core/media/ingest/add_file.ts';
 import { ingestAndPersist } from '../../../core/media/ingest/ingest_and_persist.ts';
 import { receiveUpload } from '../../../core/media/ingest/upload.ts';
-import { resolveMediaToolContext } from '../../../core/media/tool_support.ts';
+import {
+	assertMediaComponentOfSection,
+	resolveMediaToolContext,
+} from '../../../core/media/tool_support.ts';
 import {
 	getColumnNameByModel,
 	getMatrixTableFromTipo,
 	getModelByTipo,
 } from '../../../core/ontology/resolver.ts';
 import { assertValidTipo } from '../../../core/search/identifier_gate.ts';
-import { getPermissions, type Principal } from '../../../core/security/permissions.ts';
+import type { Principal } from '../../../core/security/permissions.ts';
 import { currentRequestContext } from '../../../core/security/request_context.ts';
-import { defineTool, type ToolSpec, toolLang } from '../tool_spec.ts';
+import { defineTool, exactRecordId, type ToolSpec, toolLang } from '../tool_spec.ts';
 import { resolveFieldReference } from './discovery.ts';
 
 const DEFAULT_MAX_BYTES = 10 * 1024 * 1024;
@@ -133,6 +137,7 @@ export async function loadMediaSource(
 		if (file.size > maxBytes) {
 			throw new DedaloError('mcp.media_too_large', {
 				publicMessage: `File is ${file.size} bytes (max ${maxBytes}).`,
+				details: { max_bytes: maxBytes },
 			});
 		}
 		return {
@@ -145,6 +150,7 @@ export async function loadMediaSource(
 	if (source.data.length > (maxBytes * 4) / 3 + 4) {
 		throw new DedaloError('mcp.media_too_large', {
 			publicMessage: `Encoded payload exceeds the ${maxBytes}-byte cap.`,
+			details: { max_bytes: maxBytes },
 		});
 	}
 	let bytes: Uint8Array;
@@ -163,6 +169,7 @@ export async function loadMediaSource(
 	if (bytes.byteLength > maxBytes) {
 		throw new DedaloError('mcp.media_too_large', {
 			publicMessage: `File is ${bytes.byteLength} bytes (max ${maxBytes}).`,
+			details: { max_bytes: maxBytes },
 		});
 	}
 	if (source.filename.trim() === '') {
@@ -229,14 +236,7 @@ export async function uploadMedia(
 	job_id?: unknown;
 }> {
 	const sectionTipo = assertValidTipo(input.section_tipo, 'mcp.media.section_tipo');
-	// SEC7-125: verify section read grant before resolving field labels.
-	if ((await getPermissions(principal, sectionTipo, sectionTipo)) < 1) {
-		throw new DedaloError('perm.denied', {
-			message: `mcp.dedalo_upload_media: no read grant on section ${sectionTipo}`,
-			coordinates: { section_tipo: sectionTipo },
-		});
-	}
-	const fieldTipo = await resolveFieldReference(sectionTipo, input.field);
+	const fieldTipo = await resolveFieldReference(principal, sectionTipo, input.field);
 	// THE WRITE DOOR (closure Step 3): the section floor, the dd128-aware pair,
 	// the record scope — the raw section-less getPermissions this door used to
 	// read never saw the own-record rule. The id is an INTEGER, never floored.
@@ -278,6 +278,21 @@ export async function uploadMedia(
 	} finally {
 		discardStaging(stagingDir(principal.userId, keyDir));
 	}
+}
+
+/**
+ * May a file be uploaded to this field at all? What resolveMediaToolContext asks of the
+ * FIELD, for a plan, before anyone confirms it (RDA-1679); the record is not read.
+ */
+export async function assertUploadableField(sectionTipo: string, fieldTipo: string): Promise<void> {
+	const model = (await getModelByTipo(fieldTipo)) ?? '';
+	if (!isMediaModel(model)) {
+		throw new DedaloError('request.invalid_model', {
+			message: `upload: '${fieldTipo}' (${model}) is not a media component`,
+			coordinates: { component_tipo: fieldTipo, model },
+		});
+	}
+	await assertMediaComponentOfSection(fieldTipo, sectionTipo);
 }
 
 /**
@@ -419,16 +434,8 @@ export async function getMediaInfo(
 	items: MediaInfoEntry[];
 }> {
 	const sectionTipo = assertValidTipo(input.section_tipo, 'mcp.media.section_tipo');
-	const sectionId = Math.floor(input.section_id);
-	// SEC7-125: verify section read grant before resolving field labels. A missing grant is
-	// `perm.denied`, as the read door below and the human read answer it.
-	if ((await getPermissions(principal, sectionTipo, sectionTipo)) < 1) {
-		throw new DedaloError('perm.denied', {
-			message: `mcp.dedalo_get_media_info: no read grant on section ${sectionTipo}`,
-			coordinates: { section_tipo: sectionTipo },
-		});
-	}
-	const fieldTipo = await resolveFieldReference(sectionTipo, input.field);
+	const sectionId = exactRecordId(input.section_id);
+	const fieldTipo = await resolveFieldReference(principal, sectionTipo, input.field);
 	const { authorizeComponentRead } = await import('../../../core/security/read_door.ts');
 	await authorizeComponentRead(
 		{ principal, door: 'mcp.dedalo_get_media_info' },
@@ -455,13 +462,13 @@ export async function getMediaInfo(
 // ---------------------------------------------------------------------------
 
 const sourceShape = z.union([
-	z.object({
+	z.strictObject({
 		kind: z.literal('path'),
 		path: z
 			.string()
 			.describe('Absolute file path INSIDE DEDALO_MCP_MEDIA_IMPORT_DIR (else rejected).'),
 	}),
-	z.object({
+	z.strictObject({
 		kind: z.literal('base64'),
 		data: z.string().describe('Base64-encoded file bytes (size-capped).'),
 		filename: z.string().describe('Original file name incl. extension, e.g. "photo.jpg".'),

@@ -10,11 +10,11 @@ import { join } from 'node:path';
 import packageJson from '../package.json';
 import { config, setV2OnlyForTests } from '../src/config';
 import { probeMedia } from '../src/media/probe';
-import { apiLayout, promote } from '../src/releases/store';
-import { AGENT_VERSION, STATUS_APIS, buildStatus, stateRootFreeBytes, type AgentStatus } from '../src/routes/status';
+import { apiLayout, BUNDLE_SHA_FILE, promote } from '../src/releases/store';
 import { routeRequest } from '../src/router';
-import { instanceFingerprint } from '../src/security/pairing';
+import { AGENT_VERSION, type AgentStatus, buildStatus, releaseFreeBytes, STATUS_APIS, stateRootFreeBytes } from '../src/routes/status';
 import { setRulesDepsForTests } from '../src/rules/apply';
+import { instanceFingerprint } from '../src/security/pairing';
 import { resetInstance, roots, scratchPath } from './fixtures/instance';
 
 const BASE = '/publication/host_agent';
@@ -31,7 +31,9 @@ async function getStatus(): Promise<AgentStatus> {
 }
 
 async function plantRelease(api: 'v1' | 'v2', releaseId: string): Promise<void> {
-  await mkdir(join(apiLayout(api).releases, releaseId), { recursive: true });
+  const dir = join(apiLayout(api).releases, releaseId);
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, BUNDLE_SHA_FILE), 'a'.repeat(64));
 }
 
 describe('GET /v1/status', () => {
@@ -144,6 +146,7 @@ describe('GET /v1/status', () => {
         lockIo: undefined as never,
         locksDir: '/nonexistent',
         lockUid: 0,
+        rootUid: 0,
         nginxMapDir: mapDir,
         uid: 0,
         lstat: () => null,
@@ -181,6 +184,14 @@ describe('status helpers', () => {
     }
     const gauge = { state_root_free_bytes: 0 };
     expect({ ...built, disk: gauge }).toEqual({ ...served, disk: gauge });
+  });
+
+  test('releaseFreeBytes: the filesystem of the v2 releases counts where v2 is served, the smaller one wins', async () => {
+    await mkdir(config.V2_ROOT, { recursive: true });
+    const measure = async (root: string) => (root === config.V2_ROOT ? 10 : 500);
+    expect(await releaseFreeBytes(true, measure)).toBe(10);
+    expect(await releaseFreeBytes(false, measure)).toBe(500);
+    expect(await releaseFreeBytes(true, async root => (root === config.V2_ROOT ? 500 : 10))).toBe(10);
   });
 
   test('stateRootFreeBytes measures a real root and refuses a missing one', async () => {

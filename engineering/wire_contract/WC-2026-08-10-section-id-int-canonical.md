@@ -264,7 +264,7 @@ record_fields.ts) answers true for: the section BINDS a service (`api_config`)
 AND owns a component_external (its own subtree or its real section's). It is
 the ONE externality predicate; `isExternalSectionTipo` is DELETED from
 `src/external/config.ts` and the facade, so no door can decide on the binding
-alone. Doors moved: `classifyWireSectionId` (concepts/section_id.ts),
+alone. Doors moved: `classifyWireSectionId` (concepts/wire_section_id.ts),
 `listExternalSectionTipos` (update/transform/section_id_restore.ts — the TM
 restore / bulk revert normalization and `scripts/migrate_section_id_locators.ts`),
 the export prefetch (same answer there: its caller already proved ownership).

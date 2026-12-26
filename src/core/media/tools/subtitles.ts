@@ -29,7 +29,7 @@
  * tc_in_secs/tc_out_secs (build_fragment).
  */
 
-import { stripTagsExcept } from '../../resolve/html_text.ts';
+import { htmlTags, stripTagsExcept } from '../../resolve/html_text.ts';
 import { deleteMarks, secondsToTc, tcToSeconds } from '../../resolve/tr_marks.ts';
 
 // ---------------------------------------------------------------------------
@@ -47,16 +47,34 @@ interface SubtitleContext {
 // text cleaning (PHP clean_text_for_subtitles + TR::deleteMarks(deleteTC=false))
 // ---------------------------------------------------------------------------
 
+/** Every tag that ends a line of the transcript: `</p><p>` is the stored form of Enter. */
+const LINE_BREAK_TAG = /<\/?(?:p|br|div|li|ul|ol|blockquote|h[1-6]|table|tr|td|th)\b/iy;
+
 /**
- * PHP subtitles::clean_text_for_subtitles — strip html except <br><strong><em>,
- * normalize strong/em to b/i, unify nbsp to space, delete every non-TC mark.
+ * Turn every run of line breaks — paragraph tags, any `<br>` form, raw newlines — into ONE
+ * space. A removed tag joined the words around it, and an empty line inside a cue ends the
+ * cue in WebVTT, so the words after it were not shown (RDA-1685). Linear.
+ */
+function lineBreaksToSpaces(text: string): string {
+	let out = '';
+	let from = 0;
+	for (const match of htmlTags(text, LINE_BREAK_TAG)) {
+		out += `${text.slice(from, match.index)}\n`;
+		from = match.index + match.tag.length;
+	}
+	return (out + text.slice(from)).replace(/[\r\n]+/g, ' ');
+}
+
+/**
+ * PHP subtitles::clean_text_for_subtitles — line breaks to spaces (divergence: PHP joined
+ * the words), strip html except <strong><em>, normalize strong/em to b/i, unify nbsp to
+ * space, delete every non-TC mark.
  * (PHP calls html_entity_decode without using the result — preserved as no-op.)
  */
 export function cleanTextForSubtitles(text: string): string {
-	// strip_tags($string, '<br><strong><em>') — remove all other tags (linear:
-	// the regex form is O(n²) on a run of unclosed `<`, CodeQL #7958).
-	let out = stripTagsExcept(text, ['br', 'strong', 'em']);
-	out = out.replaceAll('<br />', ' ');
+	// strip_tags — remove all other tags (linear: the regex form is O(n²) on a run
+	// of unclosed `<`, CodeQL #7958).
+	let out = stripTagsExcept(lineBreaksToSpaces(text), ['strong', 'em']);
 	out = out.replaceAll('<strong>', '<b>').replaceAll('</strong>', '</b>');
 	out = out.replaceAll('<em>', '<i>').replaceAll('</em>', '</i>');
 	// unify spaces: '&nbsp;' + the UTF-8 non-break space (PHP "\xc2\xa0" and
@@ -272,9 +290,12 @@ export function fragmentSplit(
  */
 export function getArLines(text: string, ctx: SubtitleContext): SubtitleLine[] {
 	// preg_split(..., PREG_SPLIT_NO_EMPTY | PREG_SPLIT_DELIM_CAPTURE)
+	// Trimmed: the space a paragraph boundary leaves beside a time mark is not speech, and a
+	// fragment made only of it would be an empty cue.
 	const fragments = text
 		.split(TC_SPLIT_PATTERN)
-		.filter((value) => value !== undefined && value !== '');
+		.map((value) => value?.trim() ?? '')
+		.filter((value) => value !== '');
 
 	const lines: SubtitleLine[] = [];
 	for (let index = 0; index < fragments.length; index++) {
@@ -375,14 +396,15 @@ export function buildSubtitlesText(options: BuildSubtitlesOptions): BuildSubtitl
 		text = text.replaceAll('\\n\\n', '\\n');
 		text = text.replaceAll('  ', ' ');
 		text = text.trim();
-		text = text.replace(/^(<\/?br>)|(<\/?br>)$/gi, '');
 
 		let textFinal = text;
 
 		// 2 LINES: break into two display lines when longer than half maxCharLine.
 		if (textLength(text) > maxCharLine / 2) {
 			const subText = truncateText(text, maxCharLine / 2, ' ', '');
-			const subText2 = text.replaceAll(subText, '');
+			// The REST, by position: removing the first half by its text took every later
+			// repeat of it with it, and spoken words left the subtitles (RDA-755).
+			const subText2 = text.slice(subText.length);
 			textFinal = `${subText.trim()}\n${subText2.trim()}`;
 		}
 

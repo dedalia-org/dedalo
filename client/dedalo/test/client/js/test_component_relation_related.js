@@ -1,5 +1,5 @@
 // @license magnet:?xt=urn:btih:0b31508aeb0634b347b8270c7bee4d411b5d4109&dn=agpl-3.0.txt AGPL-3.0
-/*global it, describe, assert, page_globals, DD_TIPOS */
+/*global it, describe, before, after, assert, page_globals, DD_TIPOS */
 /*eslint no-undef: "error"*/
 'use strict';
 
@@ -7,7 +7,8 @@ import {get_instance} from '../../../core/common/js/instances.js'
 import {event_manager} from '../../../core/common/js/event_manager.js'
 import {is_empty} from '../../../core/component_common/js/component_common.js'
 import {ui} from '../../../core/common/js/ui.js'
-import {response_data} from '../../../core/common/js/api_error.js'
+import {assert_saved, stored_entries} from './save_outcome.js'
+import {owned_target} from './owned_target.js'
 import {render_references, render_list_after} from '../../../core/component_portal/js/render_edit_component_portal.js'
 
 
@@ -358,6 +359,16 @@ describe(`COMPONENT_RELATION_RELATED DATA OPERATIONS`, async function() {
 
 	describe(`CHANGE DATA (change_value)`, function() {
 
+		// the record the insert points at. Never the host itself: the server
+		// ignores a link of a record to itself (save.ts, autoreference)
+		const target = owned_target(
+			{model:related_model, tipo:related_tipo, section_tipo:related_section, lang:related_lang, owned_target:related_section},
+			related_section_id
+		)
+		let target_id
+		before(async function() { target_id = await target.setup() })
+		after(async function() { await target.teardown() })
+
 		it(`${related_model} change_value with set_data clears entries`, async function() {
 			const instance = await get_related_instance('edit', 'default', related_section_id)
 			await instance.render()
@@ -372,20 +383,16 @@ describe(`COMPONENT_RELATION_RELATED DATA OPERATIONS`, async function() {
 				refresh		: false
 			})
 
-			assert.notEqual(api_response, null)
-			const entries = instance.data?.entries
-			assert.ok(
-				entries === null || entries === undefined || (Array.isArray(entries) && entries.length === 0),
-				`entries must be null/undefined/empty after set_data(null). Got: ${JSON.stringify(entries)}`
-			)
+			assert_saved(api_response, 'set_data(null)')
+			assert.deepEqual(await stored_entries(instance), [], 'the stored record holds no locator')
 			await instance.destroy(true, true, true)
 		})
 
-		it(`${related_model} change_value with insert returns api_response`, async function() {
+		it(`${related_model} change_value with insert stores the locator`, async function() {
 			const instance = await get_related_instance('edit', 'default', related_section_id)
 			await instance.render()
 
-			const locator = make_locator(1)
+			const locator = make_locator(target_id)
 			const insert_data = [Object.freeze({
 				action	: 'insert',
 				id		: null,
@@ -396,8 +403,11 @@ describe(`COMPONENT_RELATION_RELATED DATA OPERATIONS`, async function() {
 				refresh		: false
 			})
 
-			assert.notEqual(api_response, null)
-			assert.ok(response_data(api_response))
+			assert_saved(api_response, 'insert')
+			assert.isTrue(
+				(await stored_entries(instance)).some(el => String(el.section_id)===locator.section_id && el.section_tipo===locator.section_tipo),
+				'the stored record holds the inserted locator'
+			)
 			await instance.destroy(true, true, true)
 		})
 	})//end CHANGE DATA

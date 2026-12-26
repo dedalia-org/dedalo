@@ -10,7 +10,7 @@ import { expect, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { readAudit } from '../src/audit';
-import { ENV_FILE_VAR, config } from '../src/config';
+import { config, ENV_FILE_VAR } from '../src/config';
 import { BASE_PATH } from '../src/router';
 import { freshScratch, resetInstance, roots } from './fixtures/instance';
 

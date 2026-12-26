@@ -71,6 +71,10 @@ const DATE = 'zzvsh4'; // component_date → date
 const IRI = 'zzvsh5'; // component_iri, translatable → iri
 const JSON_TIPO = 'zzvsh6'; // component_json → misc
 const PORTAL = 'zzvsh7'; // component_portal → relation
+const GEO = 'zzvsh8'; // component_geolocation → geo
+const INDEX = 'zzvsh9'; // component_relation_index → relation, computed
+const INFO = 'zzvsh10'; // component_info → misc, computed
+const INVERSE = 'zzvsh11'; // component_inverse → computed
 const RECORD_ID = 900830;
 /** Never created: a refused save must not materialize it. */
 const ABSENT_ID = 900831;
@@ -109,6 +113,20 @@ const SITUATION = situation({
 		},
 		{ tipo: JSON_TIPO, parent: SECTION_TIPO, model: 'component_json', term: { 'lg-eng': 'JSON' } },
 		{ tipo: PORTAL, parent: SECTION_TIPO, model: 'component_portal', term: { 'lg-eng': 'Portal' } },
+		{ tipo: GEO, parent: SECTION_TIPO, model: 'component_geolocation', term: { 'lg-eng': 'Map' } },
+		{
+			tipo: INDEX,
+			parent: SECTION_TIPO,
+			model: 'component_relation_index',
+			term: { 'lg-eng': 'Index' },
+		},
+		{ tipo: INFO, parent: SECTION_TIPO, model: 'component_info', term: { 'lg-eng': 'Info' } },
+		{
+			tipo: INVERSE,
+			parent: SECTION_TIPO,
+			model: 'component_inverse',
+			term: { 'lg-eng': 'Inverse' },
+		},
 	],
 	records: [{ section_tipo: SECTION_TIPO, section_id: ANCHOR_ID }],
 });
@@ -124,12 +142,14 @@ const SEED = {
 	date: { [DATE]: [{ id: 1, start: { year: 1999, month: 1, day: 1 } }] },
 	iri: { [IRI]: [{ id: 1, lang: 'lg-eng', iri: 'https://example.org/a', title: 'A' }] },
 	misc: { [JSON_TIPO]: [{ id: 1, value: { a: 1 } }] },
+	geo: { [GEO]: [{ id: 1, lat: 41.3, lon: 2.1, zoom: 12 }] },
 	meta: {
 		[TEXT]: [{ count: 1 }],
 		[NUMBER]: [{ count: 1 }],
 		[DATE]: [{ count: 1 }],
 		[IRI]: [{ count: 1 }],
 		[JSON_TIPO]: [{ count: 1 }],
+		[GEO]: [{ count: 1 }],
 	},
 };
 
@@ -309,6 +329,92 @@ describe('the save door refuses a value shape its model does not store', () => {
 		}
 	});
 
+	test('B1. an item that says something in NO field its model reads is refused, not stored empty (RDA-899)', async () => {
+		const fieldless: Record<string, Change[]> = {
+			[NUMBER]: [
+				{ action: 'set_data', value: [{ number: 5 }] },
+				{ action: 'update', id: 1, value: { number: 5 } },
+				{ action: 'insert', value: { number: 5 } },
+			],
+			[DATE]: [
+				{ action: 'set_data', value: [{ value: '1990' }] },
+				{ action: 'update', id: 1, value: { value: '1990' } },
+				{ action: 'insert', value: { year: 1990 } },
+			],
+			// RDA-1774: both hold ONE item, so an insert replaced the stored value too.
+			[JSON_TIPO]: [
+				{ action: 'set_data', value: [{ config: { a: 2 } }] },
+				{ action: 'update', id: 1, value: { config: { a: 2 } } },
+				{ action: 'insert', value: { 0: 'Madrid' } },
+			],
+			[GEO]: [
+				{ action: 'set_data', value: [{ latitude: 41, longitude: 2 }] },
+				{ action: 'update', id: 1, value: { value: '41,2' } },
+				{ action: 'insert', value: { latitude: 41, longitude: 2 } },
+			],
+		};
+		for (const [tipo, changes] of Object.entries(fieldless)) {
+			for (const change of changes) {
+				await reseed();
+				const before = JSON.stringify(await readMatrixRecord(TABLE, SECTION_TIPO, RECORD_ID));
+				const error = await refusalOf(save(tipo, [change]));
+				expect(error.code, JSON.stringify(change)).toBe('request.invalid_data');
+				expect(JSON.stringify(await readMatrixRecord(TABLE, SECTION_TIPO, RECORD_ID))).toBe(before);
+			}
+		}
+		// The client empties a slot with an item that holds nothing but its identity: served.
+		await save(DATE, [{ action: 'update', id: 1, value: { id: 1 } }]);
+		await save(NUMBER, [{ action: 'update', id: 1, value: { id: 1, value: null } }]);
+		await save(JSON_TIPO, [{ action: 'update', id: 1, value: { id: 1, value: null } }]);
+		// A map emptied of its point still says where it looks.
+		const emptied = { id: 1, lat: null, lon: null, zoom: 5 };
+		expect((await save(GEO, [{ action: 'update', id: 1, value: emptied }])).ok).toBe(true);
+	});
+
+	test('B1b. a computed component takes no item; what lies there can still go (RDA-1715)', async () => {
+		const link = { section_tipo: SECTION_TIPO, section_id: ANCHOR_ID, type: 'dd96' };
+		for (const [tipo, value] of [
+			[INDEX, link],
+			[INFO, { value: 'x' }],
+			[INVERSE, link],
+		] as const) {
+			await reseed();
+			const before = JSON.stringify(await readMatrixRecord(TABLE, SECTION_TIPO, RECORD_ID));
+			for (const change of [
+				{ action: 'insert', value },
+				{ action: 'update', id: 1, value },
+				{ action: 'set_data', value: [value] },
+				{ action: 'add_new_element', value: SECTION_TIPO },
+			]) {
+				const error = await refusalOf(save(tipo, [change], RECORD_ID, 'lg-nolan'));
+				expect([tipo, change.action, error.code]).toEqual([
+					tipo,
+					change.action,
+					'request.invalid_data',
+				]);
+				expect(error.publicMessage).toContain('computed from other data');
+			}
+			expect(JSON.stringify(await readMatrixRecord(TABLE, SECTION_TIPO, RECORD_ID))).toBe(before);
+		}
+		// A link an older version stored under the index goes with a remove, a clear or an empty set_data.
+		for (const change of [
+			{ action: 'remove', id: 1, value: null },
+			{ action: 'clear', value: null },
+			{ action: 'set_data', value: [] },
+		]) {
+			await cleanScratchRecord(SECTION_TIPO, RECORD_ID, TABLE);
+			await createScratchRecord(
+				SECTION_TIPO,
+				RECORD_ID,
+				{ relation: { [INDEX]: [{ id: 1, from_component_tipo: INDEX, ...link }] } },
+				{ table: TABLE },
+			);
+			expect((await save(INDEX, [change], RECORD_ID, 'lg-nolan')).ok).toBe(true);
+			const left = await readMatrixRecord(TABLE, SECTION_TIPO, RECORD_ID);
+			expect(JSON.stringify(left?.columns.relation ?? {})).not.toContain('dd96');
+		}
+	});
+
 	test('B2. a refused save to an ABSENT record creates no row', async () => {
 		await cleanScratchRecord(SECTION_TIPO, ABSENT_ID, TABLE);
 		for (const [tipo, changes] of Object.entries(MALFORMED)) {
@@ -392,6 +498,21 @@ describe('the save door refuses a value shape its model does not store', () => {
 		expect((stored.start as { time?: number }).time).toBe(ddDateToSeconds({ year: 2020 }));
 		expect((stored.end as { time?: number }).time).toBe(ddDateToSeconds({ year: 2020 }));
 		expect(stored.time).toBe(ddDateToSeconds({ hour: 3 }));
+		// RDA-1545: the item's own date is judged and stamped by ANY of its fields, and a
+		// `time` that comes from no date field is not stored
+		const rooted = async (item: Record<string, unknown>) => {
+			await save(DATE, [{ action: 'update', id: 1, value: { id: 1, ...item } }]);
+			const columns = (await readMatrixRecord(TABLE, SECTION_TIPO, RECORD_ID))?.columns;
+			return (columns?.date as Record<string, { time?: number }[]>)[DATE]?.[0]?.time;
+		};
+		expect(await rooted({ start: null, year: 1800, time: 9e14 })).toBe(
+			ddDateToSeconds({ year: 1800 }),
+		);
+		expect(await rooted({ start: { year: 1900 }, time: 9e14 })).toBeUndefined();
+		const fractional = save(DATE, [
+			{ action: 'update', id: 1, value: { id: 1, start: null, year: 0.5 } },
+		]);
+		expect((await refusalOf(fractional)).code).toBe('request.invalid_data');
 	});
 
 	test('D. the measured defect: a bare second-language save no longer destroys the first', async () => {

@@ -20,6 +20,7 @@ export type {
 	RowLineWithMedia,
 } from '../export/index.ts';
 export {
+	assertExportColumns,
 	assertExportDeclarationReadable,
 	EXPORT_ROW_MEDIA,
 	exportGridUnified,

@@ -54,6 +54,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { mediaFallbackBootLine } from '../../src/core/media/engine_fallback.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 const read = (rel: string): string => readFileSync(join(REPO_ROOT, rel), 'utf8');
@@ -506,7 +507,7 @@ describe('no raw exception text reaches the caller', () => {
 				'MEDIA_DEV_ROUTE_ENABLED, which has had a [security] line for a year',
 		).toMatch(/DEDALO_DEBUG_API_ERRORS/);
 		const block = server.slice(server.indexOf("readEnv('DEDALO_DEBUG_API_ERRORS')"));
-		expect(block.slice(0, 900)).toContain('[security]');
+		expect(block.slice(0, 300)).toMatch(/severity: 'warn',\s+subsystem: 'security'/);
 		// It must warn when ON, not merely mention the key.
 		expect(block.slice(0, 300)).toMatch(/===\s*'true'/);
 	});
@@ -515,8 +516,12 @@ describe('no raw exception text reaches the caller', () => {
 		// Anti-vacuity of the precedent: if MEDIA_DEV_ROUTE_ENABLED ever stops
 		// warning, the argument "as loud as its neighbour" is empty and this rule
 		// should be re-argued rather than left resting on a habit nobody keeps.
-		const server = read('src/server.ts');
-		expect(server).toMatch(/\[security\] MEDIA_DEV_ROUTE_ENABLED=true/);
+		expect(
+			mediaFallbackBootLine(
+				{ access: { mode: false, source: 'state' }, flag: 'true' } as never,
+				false,
+			)?.severity,
+		).toBe('warn');
 	});
 
 	test('anti-vacuity: every slice found its target', () => {

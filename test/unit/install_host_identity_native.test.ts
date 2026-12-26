@@ -81,7 +81,7 @@ import {
 	symlinkSync,
 	writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { tmpdir, userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { HostCommand, HostPlanCtx } from '../../src/core/install/host/contract.ts';
 import { hostFs } from '../../src/core/install/host/fs.ts';
@@ -220,7 +220,7 @@ function scratchHost(variant: HostVariant, spec: PlantSpec = {}): ScratchHost {
 	const base = join(scratchBase, `h${counter}`);
 	const root = join(base, 'root');
 	const source = join(base, 'source');
-	plant(root, hostFiles(variant, CERT));
+	plant(root, hostFiles(variant, CERT, spec.identity));
 	plant(source, sourceFiles());
 	plant(root, spec.files ?? new Map());
 	for (const [path, owned] of spec.owned ?? []) plantOwned(root, path, owned);
@@ -1028,6 +1028,26 @@ describe('(f) the install folder: created, adopted, used as it is — or refused
 		expect(bytesOf(host, `${www}/index.html`)).toBe('site\n');
 	});
 
+	for (const mode of [0o700, 0o750, 0o775]) {
+		test(`RDA-238: an empty root folder is adopted whatever its mode (${mode.toString(8)}): the installer sets it`, async () => {
+			const folder = { ...ROOT_0755, mode };
+			const host = scratchHost(UBUNTU, {
+				owned: [
+					['/srv/apps/a', ROOT_0755],
+					['/srv/apps/a/dedalo', folder],
+				],
+				identity: defaultAt(CUSTOM_DIR.install_dir),
+				responses: engineFails(defaultAt(CUSTOM_DIR.install_dir)),
+			});
+			const { plan, planFile } = productionPlan(UBUNTU, CUSTOM_DIR);
+			const fresh = await runHost(host, freshRequest(planFile));
+			expect(fresh.outcome.failedStep).toBe('host_engine');
+			expect(statOf(host, '/srv/apps/a/dedalo')?.mode).toBe(0o750);
+			await runHost(host, laterRequest('abort', plan, DB));
+			expect(statOf(host, '/srv/apps/a/dedalo')).toEqual(folder);
+		});
+	}
+
 	const refusals: readonly {
 		name: string;
 		spec: () => PlantSpec;
@@ -1090,6 +1110,44 @@ describe('(f) the install folder: created, adopted, used as it is — or refused
 			spec: () => ({ owned: [['/srv/apps', { ...ROOT_0755, mode: 0o777 }]] }),
 			extra: CUSTOM_DIR,
 			sentence: `/srv/apps (a parent of the install folder) is writable by an account other than root or ded_${INSTANCE} — it could replace the install folder; fix its owner or mode first`,
+		},
+		{
+			name: "RDA-240: a backup dir's parent others may write names the BACKUP folder",
+			spec: () => ({ owned: [['/srv/bk', { ...ROOT_0755, mode: 0o777 }]] }),
+			extra: { backup_dir: '/srv/bk/dedalo' },
+			sentence: `/srv/bk (a parent of the backup folder) is writable by an account other than root or ded_${INSTANCE} — it could replace the backup folder; fix its owner or mode first`,
+		},
+		{
+			name: 'RDA-240: a symlinked backup path names the backup folder and its own path',
+			spec: () => ({ owned: [['/srv/real', ROOT_0755]], links: [['/srv/link', 'real']] }),
+			extra: { backup_dir: '/srv/link/dedalo' },
+			sentence:
+				'backup folder path /srv/link/dedalo passes through the symbolic link /srv/link — give the real path',
+		},
+		{
+			name: 'RDA-355: an account in docker AND in a group whose name holds a space',
+			spec: () => ({
+				identity: {
+					...HOSTING,
+					extraGroups: [
+						{ name: 'domain users', gid: 20513 },
+						{ name: 'docker', gid: 1999 },
+					],
+				},
+				owned: hostingOwned(),
+			}),
+			extra: HOSTING_ANSWERS,
+			sentence: `account ${HOSTING.user} is a member of docker (gid 1999) — the service would hold that group's rights`,
+		},
+		{
+			name: 'RDA-355: an existing account whose groups cannot be read',
+			spec: () => ({
+				identity: HOSTING,
+				owned: hostingOwned(),
+				responses: [{ match: `/usr/bin/id -G ${HOSTING.user}`, exit: 1 }],
+			}),
+			extra: HOSTING_ANSWERS,
+			sentence: `the groups of account ${HOSTING.user} could not be read (id -G ${HOSTING.user})`,
 		},
 		{
 			name: 'a symlinked path',
@@ -1162,6 +1220,81 @@ describe('(f) the install folder: created, adopted, used as it is — or refused
 function defaultAt(dir: string): ScratchIdentity {
 	return { ...DEFAULT_IDENTITY, dir };
 }
+
+// ── a directory service's account (LDAP/sssd) ────────────────────────────────
+
+describe('RDA-1605: an account kept in a directory service (getent knows it, /etc/passwd does not)', () => {
+	test('its files are read and written under its NAME: the local files first, then the name service', () => {
+		const root = join(scratchBase, 'directory_fs');
+		mkdirSync(join(root, 'etc'), { recursive: true });
+		// A local account that is not this process: a CI image gives its account group 0.
+		writeFileSync(join(root, 'etc/passwd'), 'local:x:7:7:local:/:/bin/sh\n');
+		writeFileSync(join(root, 'etc/group'), 'local:x:7:\n');
+		// Ids this process may give a file (a scratch directory's group is not always its own on macOS).
+		const { uid, gid } = userInfo();
+		const lines = {
+			passwd: `site:x:${uid}:${gid}::/home/site:/bin/bash\n`,
+			group: `sitegroup:x:${gid}:\n`,
+		};
+		const known: Record<string, string> = {
+			[`passwd ${uid}`]: lines.passwd,
+			'passwd site': lines.passwd,
+			[`group ${gid}`]: lines.group,
+			'group sitegroup': lines.group,
+		};
+		const fs = hostFs(root, undefined, (database, key) => known[`${database} ${key}`] ?? '');
+		expect(fs.mkdir('/home/site/dedalo', 0o750, 'site', 'sitegroup')).toBe(true);
+		fs.write('/home/site/dedalo/x', 'x', 0o600, 'site', 'sitegroup');
+		expect(fs.stat('/home/site/dedalo/x')).toMatchObject({
+			owner: 'site',
+			group: 'sitegroup',
+			mode: 0o600,
+		});
+		// A name nobody knows is refused BEFORE anything is made.
+		expect(() => fs.mkdir('/home/site/other', 0o750, 'nobody_here', 'sitegroup')).toThrow(
+			'nobody_here is not in /etc/passwd, and the name service does not know it',
+		);
+		expect(fs.exists('/home/site/other')).toBe(false);
+	});
+
+	const own = { owner: HOSTING.user, group: HOSTING.group };
+	const home: [string, Owned][] = [['/home/drill.example.org', { ...own, mode: 0o755 }]];
+
+	test('with a group of the instance’s own the install completes: the folder is made BY the account', async () => {
+		const identity: ScratchIdentity = {
+			...HOSTING,
+			directory: true,
+			group: `ded_${INSTANCE}`,
+			gid: 1700,
+			groupExisting: false,
+		};
+		const host = scratchHost(UBUNTU, { identity, owned: home });
+		const { planFile } = productionPlan(UBUNTU, {
+			...HOSTING_ANSWERS,
+			service_group: identity.group,
+		});
+		const run = await runHost(host, freshRequest(planFile));
+		expect(run.outcome.message).toBeNull();
+		expect(run.outcome.result).toBe('complete');
+		expect(statOf(host, identity.dir)).toMatchObject({ owner: identity.user });
+		expect(loggedCommands(host.root)).toContain(
+			`${asService(identity)} /usr/bin/install -d -m 0750 ${identity.dir}`,
+		);
+	});
+
+	test('with its directory group (the default) it is refused at the preflight, before any change', async () => {
+		const identity: ScratchIdentity = { ...HOSTING, directory: true };
+		const host = scratchHost(UBUNTU, { identity, owned: home });
+		const { planFile } = productionPlan(UBUNTU, HOSTING_ANSWERS);
+		const run = await runHost(host, freshRequest(planFile));
+		expect(run.outcome.result).toBe('refused');
+		expect(run.outcome.message).toContain(
+			`group ${HOSTING.group} is not in /etc/group (a directory service's group)`,
+		);
+		expect(run.outcome.message).toContain(`--service-group ded_${INSTANCE}`);
+		expect(loggedCommands(host.root).filter(changesHost)).toEqual([]);
+	});
+});
 
 // ── (g) the account rules, pure ──────────────────────────────────────────────
 
@@ -1700,10 +1833,16 @@ describe('C4: the install folder must be reachable WITH THE SERVICE GROUP ALONE 
 		expect(verdictOf(parent)).toContain(searchProblem);
 	});
 
-	test('a non-local (LDAP) owner reads as its number: the user-owned parent is matched by uid', () => {
-		const parent = fact('/home/site', { owner: '1600', group: '1600', mode: 0o700 });
-		const problems = verdictOf(parent);
-		expect(problems).not.toContain(searchProblem);
-		expect(problems.join('\n')).not.toContain('writable by an account other than root');
+	test('an owner nobody names reads as its number: EVERY folder rule matches it by uid (RDA-1605)', () => {
+		const owned = { owner: '1600', group: '1600', mode: 0o700 };
+		const base = siteAccount(fact('/home/site', owned), []);
+		const created = identityVerdict(base);
+		expect(created.problems).toEqual([]);
+		// Below the account's own folder the account creates — root never does.
+		expect(created.folder).toEqual({ kind: 'create', by: 'user', ancestors: [] });
+		const folder = { ...fact('/home/site/dedalo', owned), entries: ['README.site'] };
+		const used = identityVerdict({ ...base, account: { ...base.account, folder } });
+		expect(used.problems).toEqual([]);
+		expect(used.folder).toEqual({ kind: 'owned', empty: false });
 	});
 });

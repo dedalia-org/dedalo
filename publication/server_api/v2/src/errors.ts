@@ -144,6 +144,19 @@ export class ResponseTooLargeError extends ApiError {
   }
 }
 
+/** The request's own body is past MAX_BODY_SIZE (utils/request-body.ts): send fewer or shorter queries. */
+export class RequestTooLargeError extends ApiError {
+  constructor(maxBytes: number) {
+    super(
+      413,
+      `${PROBLEM_TYPE_BASE}request-too-large`,
+      'Request Too Large',
+      `The request body is larger than ${maxBytes} bytes; split it into several requests`,
+    );
+    this.name = 'RequestTooLargeError';
+  }
+}
+
 /**
  * A text read (search, text fragments) named no column and the table has none to default to
  * (TODO-110): no single-column FULLTEXT index, nor (fragments) a transcription column. 422,

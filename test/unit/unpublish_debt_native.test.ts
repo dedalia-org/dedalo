@@ -231,6 +231,8 @@ describe.if(DB_READY)('unpublish debt — removed from the public tier, or REPOR
 		await closeAllTargetPools();
 		await dropZzdOntology();
 		expect(await countZzdOntology()).toBe(0);
+		await sql.unsafe(`DROP TABLE IF EXISTS "${SCRATCH_ACTIVITY_TABLE}"`);
+		await sql.unsafe(`DROP SEQUENCE IF EXISTS "${SCRATCH_ACTIVITY_TABLE}_section_id_seq"`);
 		if (PRELOAD_ACTIVITY_TABLE === undefined) delete process.env.DIFFUSION_ACTIVITY_TABLE;
 		else process.env.DIFFUSION_ACTIVITY_TABLE = PRELOAD_ACTIVITY_TABLE;
 	}, 120_000);

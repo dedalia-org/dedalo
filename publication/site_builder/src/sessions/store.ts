@@ -16,6 +16,8 @@
 
 import { existsSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
+import { config } from '../config';
+import { siteExists } from '../sites/workspace';
 import { confinedPath } from '../util/paths';
 import {
   appendFilePrivate,
@@ -25,9 +27,7 @@ import {
   relativeUnderRoot,
   writeFilePrivateAtomic,
 } from '../util/shared_tree';
-import { config } from '../config';
-import { siteExists } from '../sites/workspace';
-import type { SessionEventBody, StoredEvent, SessionMeta } from './events';
+import type { SessionEventBody, SessionMeta, StoredEvent } from './events';
 
 const nextSeqBySession = new Map<string, number>();
 
@@ -143,6 +143,15 @@ export async function appendEvent(
     JSON.stringify(event) + '\n',
   );
   return event;
+}
+
+/**
+ * An event the log refused, for the viewers alone: numbered after the last one, and never stored.
+ * A log that cannot even be read gives no number; the event still ends whoever waits for it.
+ */
+export async function unrecordedEvent(slug: string, sessionId: string, body: SessionEventBody): Promise<StoredEvent> {
+  const seq = await nextSeq(slug, sessionId).catch(() => -1);
+  return { seq, ts: new Date().toISOString(), body };
 }
 
 /** Replays events with seq strictly greater than `afterSeq`. */

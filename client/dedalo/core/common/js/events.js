@@ -32,7 +32,8 @@
 *
 * Exports: events_init, set_before_unload, register_unsaved_instance,
 *          deregister_unsaved_instance, register_uncommitted_input,
-*          deregister_uncommitted_input, reset_unsaved_data,
+*          deregister_uncommitted_input, set_field_refused,
+*          has_refused_field, drop_replaced_fields, reset_unsaved_data,
 *          get_unsaved_instances, uncommitted_nodes_snapshot, orphaned_unsaved,
 *          claim_orphaned_unsaved_writers (a once-only capability),
 *          when_in_dom, when_in_viewport, dd_request_idle_callback,
@@ -83,23 +84,34 @@ if (typeof window!=='undefined' && typeof window.unsaved_data==='undefined') {
 
 // unsaved_asserted. The coarse instance-less "something is dirty" assertion,
 // kept for callers that guard raw keystrokes without a component registration
-// (view_default_edit_filter_records, view_default_edit_security_access) via
+// (view_default_edit_security_access, tool_indexation) via
 // set_before_unload(true). Cleared by set_before_unload(false) — called on
 // every component save completion — and by reset_unsaved_data().
 	let unsaved_asserted = false
 
-// uncommitted_nodes. Edit-mode form fields the user is TYPING INTO RIGHT NOW,
-// before the field committed its value to its component instance. Components
-// only learn about an edit when their own commit event fires: component_text_area
-// debounces on keystrokes (500ms) and therefore registers itself, but
-// component_input_text (and every other view built on the native 'change' event:
-// input_text line/colorpicker, select, date parts, …) commits ONLY on blur.
-// Reloading or closing the tab does NOT blur the focused input in Chrome, so the
-// component never registered, window.unsaved_data stayed false, and the typed
-// text was dropped with no prompt — the exact data loss this registry exists to
-// prevent. Keyed by the DOM node (identity), armed by the document-level 'input'
-// listener in events_init and retired on 'change'/'focusout' (by then the
-// component either registered itself as dirty or the value was back at db_data).
+// uncommitted_nodes. THE UNSAVED-FIELD RULE: an edit-mode form field is in this set
+// exactly while it shows a text that no component instance holds — it is the only copy.
+// A field ENTERS
+//  - when it is typed into (the document-level 'input' listener in events_init);
+//  - when its component refuses its value (set_field_refused(node, true)).
+// It LEAVES
+//  - when it commits ('change'): the component registers itself as dirty, or refuses the
+//    value and puts the field back;
+//  - when it is left ('focusout') and nothing in it was refused;
+//  - when its component accepts it, or CODE writes another text over the refused one
+//    (set_field_refused(node, false)). (!) Such a write fires no event: every place that
+//    changes a field by code outside that field's own 'change' must say it, through
+//    ui.component.error(false, field) or deregister_uncommitted_input(field);
+//  - when a new render takes it out of the document (drop_replaced_fields);
+//  - when the user discards (reset_unsaved_data).
+// A refusal is a fact of ONE FIELD, told by the component that refused it and kept on the
+// field (aria-invalid). It is never read off the 'error' class of the wrapper: the wrapper
+// is shared by every field of the component, and a failed save marks it too.
+// WHY FIELDS AT ALL. Components learn of an edit only when their own commit event fires:
+// component_text_area debounces keystrokes and registers itself, but every view built on
+// the native 'change' event (input_text, select, date parts, …) commits ONLY on blur, and
+// reloading or closing the tab does NOT blur the focused input in Chrome: the typed text
+// was dropped with no prompt.
 	const uncommitted_nodes = new Set()
 
 // orphaned_unsaved_set. Component instances that still hold an unsaved change
@@ -190,6 +202,115 @@ export const deregister_uncommitted_input = function(node) {
 
 	return update_unsaved_data()
 }//end deregister_uncommitted_input
+
+
+
+/**
+* IS_GUARDED_EDIT_FIELD
+* Whether what is typed into this node is data of a record.
+* @param {HTMLElement} node
+* @returns {boolean}
+*/
+const is_guarded_edit_field = function(node) {
+
+	if (!is_open_editor(node)) {
+		return false
+	}
+	// A SEARCH BOX only filters what is on screen: the row filter of component_filter_records
+	// and the tree filter of component_security_access sit inside their edit wrapper.
+	if (node.type==='search') {
+		return false
+	}
+	// The relation lookup box (service_autocomplete) is rendered straight
+	// into the edit-mode portal wrapper: its query is never record data.
+	if (node.closest('.wrapper_service_autocomplete')!==null) {
+		return false
+	}
+	// The 3D viewer's own panel (viewer.add_GUI) sets how the model is SHOWN:
+	// nothing typed there is stored.
+	if (node.closest('.gui-wrapper')!==null) {
+		return false
+	}
+	// only fields inside a component rendered in EDIT mode: search forms,
+	// list filters and tool inspectors are not unsaved record data.
+	// (!) The NEAREST component wrapper decides, not the nearest EDIT one:
+	// an autocomplete/search field nested inside an edit-mode portal sits
+	// in its own search-mode wrapper and is NOT record data — matching
+	// '.wrapper_component.edit' directly would skip past it and arm the
+	// guard on every keystroke of a lookup box.
+	const wrapper = node.closest('.wrapper_component')
+
+	return wrapper!==null && wrapper.classList.contains('edit')
+}//end is_guarded_edit_field
+
+/** A form field or an editable element, and never a disabled or read-only one. */
+const is_open_editor = function(node) {
+
+	if (!node || node.nodeType!==1 || typeof node.closest!=='function') {
+		return false
+	}
+	const is_editor = ['INPUT', 'TEXTAREA', 'SELECT'].includes(node.tagName) || node.isContentEditable===true
+
+	return is_editor && node.disabled!==true && node.readOnly!==true
+}//end is_open_editor
+
+
+
+/**
+* SET_FIELD_REFUSED
+* The two halves of a refusal (see uncommitted_nodes above). true: the component did not take
+* what the field shows (an address without http://, a text that is no number); the field keeps
+* it, and leaving the field does not release it. false: the field shows nothing refused any
+* more — its value was accepted, or code replaced it. Views reach it through ui.component.error.
+* @param {HTMLElement} node - the form field
+* @param {boolean} refused
+* @returns {void}
+*/
+export const set_field_refused = function(node, refused) {
+
+	if (!refused) {
+		node.removeAttribute('aria-invalid')
+		deregister_uncommitted_input(node)
+		return
+	}
+	node.setAttribute('aria-invalid', 'true')
+	if (is_guarded_edit_field(node)) {
+		register_uncommitted_input(node)
+	}
+}//end set_field_refused
+
+/** Whether the component refused what this field shows. */
+const is_refused_field = (node) => node.getAttribute?.('aria-invalid')==='true'
+
+/**
+* HAS_REFUSED_FIELD
+* Whether a field of THIS component is refused: the red mark of its wrapper stays while one is.
+* A component drawn inside it (a dataframe, a portal's row) answers for its own fields.
+* @param {HTMLElement} node - the component wrapper, or a group of its fields
+* @returns {boolean}
+*/
+export const has_refused_field = function(node) {
+
+	const owner = node.closest?.('.wrapper_component')
+
+	return [...(node.querySelectorAll?.('[aria-invalid="true"]') || [])]
+		.some(field => field.closest('.wrapper_component')===owner)
+}//end has_refused_field
+
+
+
+/**
+* DROP_REPLACED_FIELDS
+* A render replaced DOM nodes (common.render): the fields that went with them show nothing any
+* more, and the page stops being unsaved for them now, not at the next edit.
+* @returns {void}
+*/
+export const drop_replaced_fields = function() {
+
+	if (uncommitted_nodes.size>0) {
+		update_unsaved_data()
+	}
+}//end drop_replaced_fields
 
 
 
@@ -445,47 +566,25 @@ export const events_init = function() {
 	// edit-mode field of every component — including the ones whose views only
 	// commit on the native 'change' event (blur). Reload/close does not blur, so
 	// without this the typed-but-not-blurred value was lost silently.
-		const is_guarded_edit_field = (node) => {
-
-			if (!node || node.nodeType!==1 || typeof node.closest!=='function') {
-				return false
-			}
-			// only real editors, and never a disabled/read-only one
-			const tag = node.tagName
-			const is_editor = tag==='INPUT' || tag==='TEXTAREA' || tag==='SELECT' ||
-							  node.isContentEditable===true
-			if (!is_editor || node.disabled===true || node.readOnly===true) {
-				return false
-			}
-			// only fields inside a component rendered in EDIT mode: search forms,
-			// list filters and tool inspectors are not unsaved record data.
-			// (!) The NEAREST component wrapper decides, not the nearest EDIT one:
-			// an autocomplete/search field nested inside an edit-mode portal sits
-			// in its own search-mode wrapper and is NOT record data — matching
-			// '.wrapper_component.edit' directly would skip past it and arm the
-			// guard on every keystroke of a lookup box.
-			// The relation lookup box (service_autocomplete) is rendered straight
-			// into the edit-mode portal wrapper: its query is never record data.
-			if (node.closest('.wrapper_service_autocomplete')!==null) {
-				return false
-			}
-			const wrapper = node.closest('.wrapper_component')
-			return wrapper!==null && wrapper.classList.contains('edit')
-		}
 		const input_handler = (e) => {
 			if (is_guarded_edit_field(e.target)) {
 				register_uncommitted_input(e.target)
 			}
 		}
 		const commit_handler = (e) => {
-			// 'change' → the view's own handler (running after this capture-phase
-			// listener) hands the verdict to the component registry;
-			// 'focusout'  → covers type-then-revert, where 'change' never fires.
+			// 'change' → the view's own handler, running after this capture-phase listener,
+			// hands the verdict to the component registry, or puts the field back (refused)
 			deregister_uncommitted_input(e.target)
+		}
+		const focusout_handler = (e) => {
+			// covers type-then-revert, where 'change' never fires
+			if (!is_refused_field(e.target)) {
+				deregister_uncommitted_input(e.target)
+			}
 		}
 		document.addEventListener('input', input_handler, {capture: true})
 		document.addEventListener('change', commit_handler, {capture: true})
-		document.addEventListener('focusout', commit_handler, {capture: true})
+		document.addEventListener('focusout', focusout_handler, {capture: true})
 
 	// save
 		const save_handler = (result) => {
@@ -514,7 +613,7 @@ export const events_init = function() {
 * their own edit state (they register/deregister themselves via
 * register_unsaved_instance / deregister_unsaved_instance); the remaining
 * callers are keystroke guards with no component registration
-* (view_default_edit_filter_records, view_default_edit_security_access) with
+* (view_default_edit_security_access, tool_indexation) with
 * true, and component_common.save() with false once a save completed. The flag
 * stays on window.unsaved_data so other parts of the application (e.g.
 * events_init's visibilitychange handler) can read it without importing this

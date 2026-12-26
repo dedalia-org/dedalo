@@ -15,12 +15,18 @@
  * the engine's rule files: nginx (RCX-087) and Apache (RCX-245, E4) both include a
  * ROOT-OWNED COPY, and a mode change reaches the gate only when root refreshes that copy.
  * So the widget reports BOTH copies (`rules.<server>.served_copy`), and the success
- * message names the refresh while a copy is behind — never "applies immediately". Only a
- * site with no installer copy reads the engine's files directly (the nginx reload / the
- * per-request .htaccess). Definition of the subsystem: engineering/MEDIA_PROTECTION.md.
+ * message names the refresh while a copy is behind — never "applies immediately". A host
+ * with no installer record (the single-unit set) includes root's copy too, but the engine
+ * cannot see it, so the message always names the refresh (RDA-876). Only an old hand-written
+ * site reads the engine's files directly. Definition of the subsystem: engineering/MEDIA_PROTECTION.md.
  */
 
+import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { readEnv } from '../../../config/env.ts';
 import { unitsRefreshClause, unitsRefreshCommand } from '../../../config/units_refresh_command.ts';
+import { MANUAL_STAMP, parseWritableRootsManifest } from '../../install/writable_roots.ts';
 // TYPE-only: the module itself stays a dynamic import (the widget is loaded on a
 // request path and protection.ts pulls the rule generators in with it).
 import type { MediaAccessMode } from '../../media/protection.ts';
@@ -38,6 +44,8 @@ export type ServedCopyView =
 			readonly instance: string;
 			readonly stale: boolean;
 			readonly paths: readonly string[];
+			/** Installed from the by-hand page: no install record, so the refresh verb refuses it (RDA-1047). */
+			readonly byHand?: boolean;
 	  };
 
 /** The copies each web server serves on an installer instance. */
@@ -68,21 +76,53 @@ export function apacheCopyView(served: ServedApacheRulesState): ServedCopyView {
 	};
 }
 
+/** True when the writable-roots manifest at `path` was written from the by-hand page. */
+async function manifestStampedByHand(
+	path: string | undefined = readEnv('DEDALO_WRITABLE_ROOTS_MANIFEST'),
+): Promise<boolean> {
+	if (path === undefined || path.trim() === '') return false;
+	return (await manifestStampAt(path)) === MANUAL_STAMP;
+}
+
+/** The stamp the manifest at `path` carries; null when it cannot be read or parsed. */
+async function manifestStampAt(path: string): Promise<string | null> {
+	try {
+		const manifest = parseWritableRootsManifest(await readFile(path, 'utf8'));
+		return typeof manifest === 'string' ? null : manifest.stamp;
+	} catch {
+		// swallow:probe an unreadable manifest names no instance either: no copy is judged, nothing is offered
+		return null;
+	}
+}
+
 /** Both copies, judged now (a mode change reads them AFTER it wrote the engine's rules). */
 async function readServedCopies(): Promise<ServedCopies> {
 	const { manifestInstance, servedApacheRulesState, servedRulesState } = await import(
 		'../../media/served_rule_copies.ts'
 	);
 	const instance = manifestInstance();
+	const byHand = await manifestStampedByHand();
 	return {
-		nginx: nginxCopyView(servedRulesState(instance)),
-		apache: apacheCopyView(servedApacheRulesState(instance)),
+		nginx: withOrigin(nginxCopyView(servedRulesState(instance)), byHand),
+		apache: withOrigin(apacheCopyView(servedApacheRulesState(instance)), byHand),
 	};
 }
 
+function withOrigin(view: ServedCopyView, byHand: boolean): ServedCopyView {
+	return view.kind === 'none' ? view : { ...view, byHand };
+}
+
+/**
+ * A hand install's refresh, in words: the verb reads an install record it does not have and
+ * refuses it, and its paths are the operator's own — so the manual's command is named, not built.
+ */
+const BY_HAND_REFRESH =
+	"run dedalo-media-rules.sh as the manual prints it ('Production' > 'Changing the media access mode') — this instance was installed by hand, the installer's refresh command does not work on it";
+
 /**
  * The served copy for the widget: `none` (no installer copy), or its verdict and —
- * when stale — the ONE root command that copies the rules again (RCX-087, RCZ-029).
+ * when stale — what root runs to copy the rules again (RCX-087, RCZ-029): the ONE
+ * command, or on a hand install the manual's, named.
  */
 export function servedCopyPayload(view: ServedCopyView): Record<string, unknown> {
 	if (view.kind === 'none') return { kind: 'none' };
@@ -90,7 +130,36 @@ export function servedCopyPayload(view: ServedCopyView): Record<string, unknown>
 		kind: 'checked',
 		up_to_date: !view.stale,
 		paths: [...view.paths],
-		...(view.stale ? { refresh_command: unitsRefreshCommand(view.instance) } : {}),
+		...(view.stale
+			? { refresh_command: view.byHand ? BY_HAND_REFRESH : unitsRefreshCommand(view.instance) }
+			: {}),
+	};
+}
+
+/**
+ * A marker folder's files, bounded (RDA-1233): `pub/` holds one per published record.
+ * null = missing or unlistable, never 0; `capped` = that many or more.
+ */
+type MarkerCount = { count: number | null; capped: boolean };
+
+/** The marker store as the panel shows it: where it is and how many markers each folder holds. */
+function markersPayload(
+	basePath: string | null,
+	countFiles: (dir: string) => { count: number; capped: boolean } | string,
+): Record<string, unknown> {
+	const count = (folder: string): MarkerCount => {
+		const counted = basePath === null ? 'no store' : countFiles(join(basePath, folder));
+		return typeof counted === 'string' ? { count: null, capped: false } : counted;
+	};
+	const pub = count('pub');
+	const auth = count('auth');
+	return {
+		base_path: basePath,
+		base_exists: basePath !== null && existsSync(basePath),
+		pub_count: pub.count,
+		pub_count_capped: pub.capped,
+		auth_count: auth.count,
+		auth_count_capped: auth.capped,
 	};
 }
 
@@ -101,8 +170,8 @@ export function servedCopyPayload(view: ServedCopyView): Record<string, unknown>
  * store are gated in the media-protection suite.
  *
  * THE ONE DECISION THIS EXEMPTION HIDES, named rather than denied:
- * `countDirFiles` returns NULL — not 0 — when the path exists and is not a
- * directory, and null-vs-0 is a USER-VISIBLE difference in the panel ("unknown"
+ * `markersPayload` counts NULL — not 0 — when the folder is missing or cannot be
+ * listed, and null-vs-0 is a USER-VISIBLE difference in the panel ("unknown"
  * versus "no markers"). This is not "no decisions"; it is one decision judged
  * not worth executing the whole projection for.
  */
@@ -110,29 +179,13 @@ async function mediaControlGetValue(
 	_options: Record<string, unknown>,
 	principal: Principal,
 ): Promise<WidgetResponse> {
-	const { existsSync, readdirSync, statSync } = await import('node:fs');
-	const { join } = await import('node:path');
 	const protection = await import('../../media/protection.ts');
 
 	const mediaPath = protection.mediaRoot();
 
-	// PHP count_dir_files: null when the dir is missing, else the entry count.
-	const countDirFiles = (dir: string): number | null => {
-		try {
-			if (!statSync(dir).isDirectory()) return null;
-			return readdirSync(dir).length;
-		} catch {
-			return null;
-		}
-	};
-
-	const basePath = protection.markerStoreBase();
-	const markers = {
-		base_path: basePath,
-		base_exists: basePath !== null && existsSync(basePath),
-		pub_count: basePath !== null ? countDirFiles(join(basePath, 'pub')) : null,
-		auth_count: basePath !== null ? countDirFiles(join(basePath, 'auth')) : null,
-	};
+	const markers = markersPayload(protection.markerStoreBase(), (dir) =>
+		protection.countRegularFilesBounded(dir, protection.MARKER_COUNT_CAP),
+	);
 
 	// The generated rule files. `up_to_date` is a REAL answer now (a config-hash compare),
 	// where the shell always reported null.
@@ -155,6 +208,7 @@ async function mediaControlGetValue(
 		media_index_enabled: boolean | null;
 		media_path: string | null;
 		pub_markers: number | null;
+		pub_markers_capped: boolean;
 		databases: string[];
 		msg: string | null;
 	};
@@ -165,6 +219,7 @@ async function mediaControlGetValue(
 			media_index_enabled: status.enabled,
 			media_path: status.base,
 			pub_markers: status.pub_markers,
+			pub_markers_capped: status.pub_markers_capped,
 			databases: status.databases,
 			msg: status.enabled ? null : 'MEDIA_PATH is not configured (media index off)',
 		};
@@ -174,6 +229,7 @@ async function mediaControlGetValue(
 			media_index_enabled: null,
 			media_path: null,
 			pub_markers: null,
+			pub_markers_capped: false,
 			databases: [],
 			msg: 'Native media index is not registered (boot registration failed — see server log)',
 		};
@@ -285,13 +341,18 @@ function servedCopyNotes(served: ServedCopies): string[] {
 	] as const) {
 		if (view.kind !== 'checked' || !view.stale) continue;
 		notes.push(
-			`${server}: STILL SERVING THE PREVIOUS MODE — it serves root's copy of the rules, which is now behind. Refresh it as root: ${unitsRefreshClause(view.instance)}`,
+			`${server}: STILL SERVING THE PREVIOUS MODE — it serves root's copy of the rules, which is now behind. Refresh it as root: ${view.byHand ? BY_HAND_REFRESH : unitsRefreshClause(view.instance)}`,
 		);
 	}
 	return notes;
 }
 
-/** A site with NO installer copy: the web server reads the engine's own rule files. */
+/**
+ * A native host the engine has NO copy record of (the single-unit set): its shipped sites include
+ * root's copy, so the refresh comes first — a reload alone reads the PREVIOUS rules again and
+ * succeeds, with the media still open after 'off' (RDA-876). Only a site written to read the
+ * engine's own files is served by a reload (nginx) or by the next request (.htaccess).
+ */
 function directRuleNotes(status: {
 	nginx: { exists: boolean };
 	nginx_map: { exists: boolean; up_to_date: boolean | null };
@@ -299,7 +360,8 @@ function directRuleNotes(status: {
 	const notes: string[] = [];
 	if (status.nginx.exists) {
 		notes.push(
-			'nginx: RELOAD REQUIRED (nginx -t && nginx -s reload). Apache: a site that reads the media .htaccess directly (AllowOverride) applies it on the next request.',
+			"THE WEB SERVER MAY STILL SERVE THE PREVIOUS MODE. A site that includes root's copy of the media rules (the shipped nginx and Apache sites do) needs that copy rendered again, as root, with dedalo-media-rules.sh --require-source --reload; a reload alone applies nothing. The full command: manual, 'Production' > 'Changing the media access mode'.",
+			"Only a site that reads the engine's own files in the media directory applies the change without it: nginx at its next reload (nginx -t && nginx -s reload), Apache with AllowOverride on the next request.",
 		);
 	}
 	// The map is not cosmetic staleness: the server block references variables only a
@@ -307,7 +369,7 @@ function directRuleNotes(status: {
 	// operator who reloads without re-including it loses the gate, not a header.
 	if (status.nginx_map.exists && status.nginx_map.up_to_date === false) {
 		notes.push(
-			'nginx: the http{} map file was REGENERATED — re-include it before reloading, or nginx will refuse to start (unknown $dedalo_svg_csp).',
+			"nginx: the http{} map file was REGENERATED — it must be refreshed with the rules (root's copy renders both), or nginx will refuse to start (unknown $dedalo_svg_csp).",
 		);
 	}
 	return notes;
@@ -478,3 +540,6 @@ export const widget: WidgetModule = {
 	},
 	getValue: mediaControlGetValue,
 };
+
+/** For the gate only. */
+export const __test = { manifestStampedByHand };

@@ -25,7 +25,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
-import { mkdirSync, rmSync } from 'node:fs';
+import { mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { INT4_MAX } from '../../src/core/concepts/section_id.ts';
@@ -376,6 +376,21 @@ describe('RCX-230 / RCX-079: an enumerated filename id is a bounded record numbe
 			expect(report.bulk_process_id).toBeNull();
 		}
 		expect(await currentCounterFloor(TABLE, SECTION)).toBe(before);
+	});
+
+	test('names chained by the gap are bounded over the batch (RDA-1727)', async () => {
+		const start = await currentCounterFloor(TABLE, SECTION);
+		const ids = [1, 2].map((step) => start + step * EXPLICIT_ID_MAX_GAP);
+		created.push(...ids);
+		const report = await enumerateFiles(
+			ids.map((id) => `${id}-chain.jpg`),
+			root,
+		);
+		expect(report.errors.filter((line) => line.includes('would raise the record counter'))).toEqual(
+			[expect.stringContaining(`${ids[1]}`)],
+		);
+		expect(await readMatrixRecord(TABLE, SECTION, ids[1] as number)).toBeNull();
+		expect(await currentCounterFloor(TABLE, SECTION)).toBe(ids[0] as number);
 	});
 
 	test('control: an id inside the headroom still reaches the ingest', async () => {
@@ -958,6 +973,59 @@ describe('RCX-146: an import_files batch is ONE dd800 run — minted once, on ev
 				// own, attributed): D2 deletes them — nothing kept, nothing skipped
 				expect(outcome.skipped).toEqual([]);
 				for (const id of born) expect(await readMatrixRecord(TABLE, SECTION, id)).toBeNull();
+			} finally {
+				sweepMedia(keyDir, [host, ...born]);
+			}
+		},
+		SLOW,
+	);
+
+	test(
+		'crop_50 of a BMP: both tif faces are imported, each under its own format (RDA-1707)',
+		async () => {
+			const host = await mint([{ value: `${RUN}_bmphost.jpg`, lang: 'lg-nolan' }]);
+			const keyDir = `${RUN}_cropbmp`;
+			const name = `${RUN}coin.bmp`;
+			const discs = ['circle 130,130 130,20', 'circle 390,130 390,20'];
+			await stageJpeg(keyDir, name, [
+				...['-size', '520x260', 'xc:white', '-fill', 'black'],
+				...discs.flatMap((disc) => ['-draw', disc]),
+			]);
+			const counter = await currentCounterFloor(TABLE, SECTION);
+			const born: number[] = [];
+			try {
+				const importFiles = await action('import_files');
+				const res = await importFiles.handler(
+					ctx({
+						section_tipo: SECTION,
+						section_id: host,
+						tipo: PORTAL,
+						key_dir: keyDir,
+						tool_config: {
+							import_mode: 'default',
+							file_processor: [
+								{ function_name: 'crop_50', custom_arguments: { a: PORTAL, b: PORTAL } },
+							],
+							ddo_map: [{ role: 'target_component', tipo: MEDIA, section_tipo: SECTION }],
+						},
+						files_data: [{ name, tmp_name: name, extension: 'bmp', file_processor: 'crop_50' }],
+					}),
+				);
+				const report = res.data as ImportReport;
+				if (report.bulk_process_id !== null) runs.push(report.bulk_process_id);
+				const after = await currentCounterFloor(TABLE, SECTION);
+				born.push(...Array.from({ length: after - counter }, (_, index) => counter + 1 + index));
+				created.push(...born);
+				expect(report.errors, JSON.stringify(report.errors)).toEqual([]);
+				expect(born).toHaveLength(2);
+				const root = mustGet(config.media.rootPath, 'the suite media root');
+				for (const id of born) {
+					const stored = [
+						...new Bun.Glob(`**/original/**/${MEDIA}_${SECTION}_${id}.tif`).scanSync({ cwd: root }),
+					];
+					expect(stored, `${id}`).toHaveLength(1);
+				}
+				expect(readdirSync(stagingDir(-1, keyDir)).filter((f) => !f.startsWith('.'))).toEqual([]);
 			} finally {
 				sweepMedia(keyDir, [host, ...born]);
 			}

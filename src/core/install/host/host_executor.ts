@@ -33,9 +33,13 @@
 import { appendFileSync, existsSync, readdirSync, rmdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Subprocess } from 'bun';
-import { bootstrapMention, routeInstallerCommand } from '../../../config/units_refresh_command.ts';
+import {
+	bootstrapMention,
+	routeInstallerCommand,
+	STAGED_RELEASE_NOTE,
+} from '../../../config/units_refresh_command.ts';
 import { isDedaloError } from '../../errors/dedalo_error.ts';
-import { emit as logEvent } from '../../log/emit.ts';
+import { removeFileDurably } from '../../files/durable.ts';
 import { DEDALO_DATA_VERSION, formatVersion } from '../../update/version.ts';
 import {
 	type HostStepId,
@@ -43,6 +47,7 @@ import {
 	normalizeInstallAnswers,
 	type StepId,
 } from '../install_plan.ts';
+import { runFailureSentence } from '../refuse.ts';
 import type { ReviewMeasure } from '../review_measure.ts';
 import type { RunIo, RunOutcomeView } from '../run_events.ts';
 import {
@@ -228,6 +233,7 @@ function hostHint(ctx: HostRunContext): string[] {
 		`  Progress saved: ${join(ctx.runDir, STATE_FILE)} (plan: ${PLAN_FILE}, log: ${LOG_FILE})`,
 		`  Fix the cause, then resume:  ${hostCommand(plan.answers, `${recordFlags(plan.answers)} --resume`)}`,
 		undoHint(ctx, plan.answers),
+		...(STAGED_RELEASE_NOTE === null ? [] : [`  ${STAGED_RELEASE_NOTE}`]),
 	];
 }
 
@@ -733,8 +739,10 @@ async function abortRun(ctx: HostRunContext): Promise<void> {
 		return;
 	}
 	(ctx.state as InstallState).outcome = 'aborted';
-	rmSync(join(ctx.runDir, PLAN_FILE), { force: true });
-	rmSync(join(ctx.runDir, STATE_FILE), { force: true });
+	// The state first, durably (executor.ts abortRun, RDA-685): a cut between the two
+	// must not leave a state without its plan, which no later command accepts.
+	removeFileDurably(join(ctx.runDir, STATE_FILE));
+	removeFileDurably(join(ctx.runDir, PLAN_FILE));
 	// A completed --abort leaves no record: its transcript goes with it.
 	ctx.transcript.close();
 	rmSync(join(ctx.runDir, LOG_FILE), { force: true });
@@ -847,19 +855,9 @@ function removeEmptyDir(dir: string): void {
 	}
 }
 
-/**
- * The operator's sentence for a run that threw (P2-23): a refusal's own vetted
- * sentence (hostRefuse / refuseInstall set it), else the registry sentence and
- * the code — the thrown value itself is LOGGED (the structured log, already in this
- * process through step_loop; the run's sink, redactConsole, redacts it to stderr).
- */
+/** The operator's sentence for a run that threw (refuse.ts runFailureSentence: the ONE rule). */
 function failureMessage(error: unknown): string {
-	if (isDedaloError(error) && error.publicMessage !== undefined) return error.publicMessage;
-	logEvent({ severity: 'error', subsystem: 'install', event: 'host_run.failed', error });
-	const cause = isDedaloError(error)
-		? `${error.spec.message} (${error.code})`
-		: 'an unexpected error';
-	return `${cause} — the full error is on stderr`;
+	return runFailureSentence(error, 'host_run.failed', 'an unexpected error');
 }
 
 function failedOutcome(ctx: HostRunContext, error: unknown): HostExecutorOutcome {

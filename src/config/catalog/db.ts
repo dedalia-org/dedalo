@@ -53,6 +53,7 @@ DB_PASSWORD="my_password"
 	},
 	DB_POOL_ACQUIRE_TIMEOUT_MS: {
 		type: 'number',
+		timerUnit: 'ms',
 		scope: 'operator',
 		default: 30000,
 		heading: 'Database connection acquire timeout',
@@ -67,8 +68,8 @@ answer: the request fails with the error
 slower: it only bounds how long it is willing to be stuck. Every way of taking a
 connection counts against the pool — a query, a transaction, a connection reserved for
 one caller — so nothing can exhaust the pool behind this bound's back. The maintenance
-pool (\`DB_MAINTENANCE_POOL_MAX\`) has its own connections and applies the same bound to
-them.
+pool (\`DB_MAINTENANCE_POOL_MAX\`) and the semantic-search index have their own connections
+and apply the same bound to them.
 
 \`\`\`bash
 DB_POOL_ACQUIRE_TIMEOUT_MS=30000
@@ -87,11 +88,16 @@ The limit is **per process**, and a Dédalo installation runs more than one: the
 itself, plus one process per concurrent publication runner
 (\`DEDALO_DIFFUSION_MAX_RUNNERS\`), plus background workers. Each process may also hold
 its maintenance connections and a few of its own — up to
-\`DB_POOL_MAX + 2 × DB_MAINTENANCE_POOL_MAX + 4\` in all (see \`DB_MAINTENANCE_POOL_MAX\`).
+\`DB_POOL_MAX + 2 × DB_MAINTENANCE_POOL_MAX + 5\` in all (see \`DB_MAINTENANCE_POOL_MAX\`).
 All of them together must stay below the PostgreSQL server's own \`max_connections\`
 (typically 100). With the defaults — a server and two runners — the installation uses
-at most 54 connections, which leaves ample room. Raise this only when the database server
+at most 57 connections, which leaves ample room. Raise this only when the database server
 has the connections to spare.
+
+That sum does **not** count semantic search. With \`DEDALO_RAG_ENABLED=true\`, every process
+that reads or writes the semantic index may open up to 4 more connections of its own, by
+default on the same PostgreSQL server, and the index drain (\`rag_drain.ts\`) is
+one more process to count while it runs.
 
 A publication runner needs at least **3**: at its start it drains the pending-unpublish
 queue, holding one connection for the drain's lock and another for each record's removal
@@ -128,13 +134,20 @@ request could later be handed. The pool is opened only when maintenance work fir
 runs, and its idle connections close after 30 seconds.
 
 Count these connections in the installation's budget TWICE: every process may hold up
-to \`DB_POOL_MAX + 2 × DB_MAINTENANCE_POOL_MAX + 4\` connections (18 with the defaults).
+to \`DB_POOL_MAX + 2 × DB_MAINTENANCE_POOL_MAX + 5\` connections (19 with the defaults).
 The index-rebuild lane (REINDEX/VACUUM) is a second set of these connections that keeps
 its own idle ones for 30 seconds; a stop or an update verdict opens up to 2
 short-lived connections of its own; a database update that runs after start-up holds 1
-connection of its own while it runs; and every process keeps 1 connection open for its
-whole life so other processes can tell it is alive. All processes together (the server,
-each diffusion runner) must stay below the PostgreSQL server's \`max_connections\`.
+connection of its own while it runs; and every process keeps 2 connections open for its
+whole life: one so other processes can tell it is alive, one to hear which of its cached
+answers another process has changed. That second one needs a direct connection, or a pooler
+in session mode: a pooler in transaction mode (PgBouncer) delivers nothing to it, and
+\`/health\` then lists \`cache_notices_undelivered\`. A pooler also has to be told to accept
+the time limits Dédalo sends, and then does not apply them: see \`DB_STATEMENT_TIMEOUT_MS\`.
+All processes together (the server,
+each diffusion runner, and the semantic index drain while it runs) must stay below the
+PostgreSQL server's \`max_connections\`. With semantic search on, add up to 4 connections for
+each process that uses its index (see \`DB_POOL_MAX\`).
 
 \`\`\`bash
 DB_MAINTENANCE_POOL_MAX=2
@@ -200,12 +213,24 @@ The default \`disable\` preserves the behaviour every installation had before Bu
 A typical install talks to PostgreSQL over a unix socket or localhost, where TLS buys
 nothing. Set \`require\` (or a verifying mode) when the database lives on another host.
 
+The value governs every connection to the main database: the engine's own, and those of the
+\`psql\`, \`pg_dump\` and \`pg_restore\` programs it starts for backups and maintenance. It also
+governs the semantic-search index, unless \`DEDALO_RAG_DB_SSLMODE\` gives that database a mode
+of its own.
+
+**With \`verify-ca\` or \`verify-full\`** those programs check the server's certificate
+themselves, and they do not read the authorities the engine knows: put the authority's
+certificate in \`~/.postgresql/root.crt\` of the account that runs Dédalo, or name the file in
+\`../private/.env\` with \`PGSSLROOTCERT=<file>\`. Without it every one of them fails, the
+nightly backup included ([The nightly backup](../backup.md#the-nightly-backup)).
+
 \`\`\`bash
 DB_SSLMODE=disable
 \`\`\``,
 	},
 	DB_STATEMENT_TIMEOUT_MS: {
 		type: 'number',
+		timerUnit: 'ms',
 		scope: 'operator',
 		default: 60000,
 		heading: 'Database statement timeout',
@@ -219,7 +244,8 @@ user. The ceiling is also the only bound on a search that cannot stop early: som
 columns are deliberately left unindexed, and a term that matches nothing there reads
 the whole table — on a large activity log that is minutes, and a user closing the
 browser does NOT cancel it. A statement stopped by this ceiling answers with the error
-\`db.statement_timeout\` (HTTP 503), never a generic server error.
+\`db.statement_timeout\` (HTTP 503), never a generic server error. The statements of the
+semantic-search index run under the same ceiling.
 
 Long-running MAINTENANCE does not run under this ceiling, so it does not have to be
 sized around it: the maintenance-area actions (reindex, vacuum, search-store rebuilds,
@@ -237,6 +263,27 @@ exports on very large sections are part of daily work, measure them first (see
 as well, in the background lane too: an export whose selection takes longer to compute
 is refused with \`db.statement_timeout\` before its first line. Set \`0\` to restore the
 unbounded behaviour of earlier versions.
+
+**Behind a connection pooler the limit is not applied.** Dédalo sends this limit to
+PostgreSQL when it opens a connection (the startup parameter \`statement_timeout\`), and
+maintenance connections also send \`lock_timeout\`. PgBouncer refuses such a connection
+(\`unsupported startup parameter: statement_timeout\`), and the server waits for its
+database, until \`pgbouncer.ini\` lists them. The programs Dédalo runs (\`psql\`: ontology
+updates, imports, restores) also send connection \`options\`, refused in the same way:
+
+\`\`\`ini
+ignore_startup_parameters = statement_timeout,lock_timeout,options
+\`\`\`
+
+"Ignore" is meant literally: PgBouncer drops the values. Dédalo then works, but a runaway
+statement is **no longer stopped** after this time, and maintenance may wait longer for a
+lock. At start-up the server compares the limit in force with this one and logs
+\`statement_ceiling_not_applied\` when they differ. Setting the limit on the database role
+instead is not equivalent: maintenance would be stopped by it too, because the pooler also
+drops the "no limit" its connections ask for. To have the limit, connect to PostgreSQL
+directly (Dédalo keeps its own pool of connections, \`DB_POOL_MAX\`). The semantic-search
+index sends the same limit on its own connections, so a pooler in front of that database
+needs the same line.
 
 \`\`\`bash
 DB_STATEMENT_TIMEOUT_MS=60000
@@ -324,8 +371,10 @@ TM_COUNT_CACHE_TTL_MS=30000
 		default: 200,
 		heading: 'Related-list updates done during a save',
 		typeLabel: 'int',
-		doc: `How many related lists one save brings up to date before it answers. Default \`200\`,
-minimum \`1\`.
+		doc: `How much follow-up work on other records one save does before it answers: bringing a
+related list up to date, recomputing an information field, re-sorting a list, emptying a
+dependent field. Default \`200\` records, minimum \`1\`. Work a save's follow-up work causes in
+turn counts too.
 
 Some lists are built from other records (for example the list of records that point at a
 thesaurus term, or the records grouped as equivalents). Saving one record can change many
@@ -333,8 +382,9 @@ such lists at once — a term used by thousands of records, a large group of equ
 and each update locks and rewrites one record and writes its history. Up to this many
 updates run inside the save. Past it, the rest are recorded as pending tasks in the same
 moment and a background job (in the maintenance lane, listed with the other running
-processes) carries them out after the save has answered; a server that stops first carries
-them out when it starts again. Until the job reaches a record, its list shows the value from
+processes) carries them out after the save has answered. If the process that saved stops
+first, they are carried out when the server starts again, or within about a minute by a server
+that is still running (the case of a save made through the stand-alone MCP server). Until the job reaches a record, its list shows the value from
 before the save.
 
 Raise it when users must see every list up to date the moment a save returns and saves may
@@ -360,7 +410,9 @@ OBSERVER_INLINE_TARGETS_MAX=200
 		typeLabel: 'int',
 		doc: `This parameter defines the time limit for query calls: if a statement takes longer than this value (in milliseconds), Dédalo logs a warning line naming it. The default is \`5000\` (5 seconds); set \`0\` to disable slow-query logging, the behaviour of earlier versions.
 
-Every statement is measured, whichever connection it runs on: the ordinary pooled ones, the ones inside a transaction (that is, the whole write path — saving a record, importing, publishing) and the ones on a connection reserved for a single caller (maintenance, background locks). The warning line names the lane it came from, so an unexpectedly slow save is as visible as an unexpectedly slow search. It is a log line only: the statement itself is never interrupted (that is the request statement ceiling, \`DB_STATEMENT_TIMEOUT_MS\`).
+Every statement sent to the main PostgreSQL database is measured, whichever connection it runs on: the ordinary pooled ones, the ones inside a transaction (that is, the whole write path — saving a record, importing, publishing) and the ones on a connection reserved for a single caller (maintenance, background locks). The warning line names the lane it came from, so an unexpectedly slow save is as visible as an unexpectedly slow search. It is a log line only: the statement itself is never interrupted (that is the request statement ceiling, \`DB_STATEMENT_TIMEOUT_MS\`).
+
+The statements sent to the publication database (MariaDB) are not measured.
 
 \`\`\`bash
 DEDALO_SLOW_QUERY_MS=5000

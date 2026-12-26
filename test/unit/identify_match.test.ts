@@ -11,11 +11,14 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { RequestBudget, runWithRequestBudget } from '../../src/core/api/request_budget.ts';
+import { ddDateToSeconds } from '../../src/core/concepts/dd_date_time.ts';
 import type { ComponentGrant } from '../../src/core/identify/component_access.ts';
+import { yearWindow } from '../../src/core/identify/criteria.ts';
 import {
+	__test,
 	type AccessFilter,
 	type CandidateRecord,
-	compareValues,
 	findMatches,
 	IdentifyAccessError,
 } from '../../src/core/identify/match.ts';
@@ -28,6 +31,8 @@ import type {
 } from '../../src/core/identify/types.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
+
+const { compareValues } = __test;
 
 /**
  * The scoring cases are about scoring, so they run as an unscoped admin — the
@@ -106,11 +111,123 @@ describe('compareValues', () => {
 		).toBe(false);
 	});
 
+	test('a difference of EXACTLY the tolerance agrees, whatever the doubles say (RDA-809)', () => {
+		const c = criterion({ mode: 'numeric_tolerance', tolerance: 0.15 });
+		// Every pair k/100 and k/100 + 0.15, as a cataloguer writes them.
+		const pairs = Array.from({ length: 500 }, (_, k) => [k / 100, (k + 15) / 100] as const);
+		const agreed = pairs.filter(([a, b]) => compareValues(c, numbers(a), numbers(b)).agreed);
+		expect(agreed).toHaveLength(500);
+		expect(compareValues(c, numbers(1.13), numbers(1.28)).detail).toBe(
+			'differs by 0.15 (within 0.15)',
+		);
+		expect(compareValues(c, numbers(1.13), numbers(1.2801)).agreed).toBe(false);
+	});
+
 	test('dates agree when ranges overlap, including touching endpoints', () => {
 		const c = criterion({ mode: 'date_overlap' });
 		expect(compareValues(c, dates([100, 200]), dates([150, 300])).agreed).toBe(true);
 		expect(compareValues(c, dates([100, 200]), dates([200, 300])).agreed).toBe(true);
 		expect(compareValues(c, dates([100, 199]), dates([200, 300])).agreed).toBe(false);
+	});
+
+	test('a dated gap inside the tolerance agrees, one outside it does not (RDA-444)', () => {
+		// Built from calendar years, as a stored date is.
+		const year = (value: number): [number, number] => {
+			const seconds = ddDateToSeconds({ year: value });
+			return [seconds, seconds];
+		};
+		const within = criterion({ mode: 'date_overlap', tolerance: 25 });
+		expect(compareValues(within, dates(year(200)), dates(year(210))).agreed).toBe(true);
+		expect(compareValues(within, dates(year(210)), dates(year(200))).agreed).toBe(true);
+		expect(compareValues(within, dates(year(-10)), dates(year(10))).agreed).toBe(true);
+		expect(compareValues(within, dates(year(200)), dates(year(225))).agreed).toBe(true);
+		expect(compareValues(within, dates(year(200)), dates(year(226))).agreed).toBe(false);
+		const exact = criterion({ mode: 'date_overlap' });
+		expect(compareValues(exact, dates(year(200)), dates(year(201))).agreed).toBe(false);
+		// The pool query and the verdict read ONE window: the edges it admits are the edges scored.
+		const [from, through] = yearWindow({ from: year(200)[0], to: year(200)[1] }, within);
+		expect([from, through]).toEqual([175, 225]);
+	});
+
+	/** A repeatable stream of integers below `below` (no ambient randomness). */
+	const stream = (seed: number) => {
+		let state = seed;
+		return (below: number): number => {
+			state = (state * 1_103_515_245 + 12_345) % 2_147_483_648;
+			return Math.floor(state / 65_536) % below; // the low bits barely vary
+		};
+	};
+
+	test('many values answer exactly as every pair compared one by one (RDA-935)', () => {
+		const next = stream(7);
+		const list = <T>(make: () => T): T[] => Array.from({ length: 1 + next(5) }, make);
+		const YEAR = ddDateToSeconds({ year: 1 });
+		const seen = { number: new Set<unknown>(), date: new Set<unknown>() };
+		for (let round = 0; round < 400; round++) {
+			const tolerance = next(4) / 10;
+			const byNumber = criterion({ mode: 'numeric_tolerance', tolerance });
+			const [a, b] = [list(() => next(400) / 100), list(() => next(400) / 100)];
+			const pairwise = a.some((x) =>
+				b.some((y) => compareValues(byNumber, numbers(x), numbers(y)).agreed),
+			);
+			expect(compareValues(byNumber, numbers(...a), numbers(...b)).agreed).toBe(pairwise);
+			seen.number.add(pairwise);
+
+			const byDate = criterion({ mode: 'date_overlap', tolerance: next(3) });
+			const range = (): [number, number] => {
+				const from = next(60) * YEAR + next(1000);
+				// now and then a long one, reaching past ranges that start after it
+				return [from, from + (next(4) === 0 ? 30 : next(3)) * YEAR];
+			};
+			const [c, d] = [list(range), list(range)];
+			const some = c.some((x) => d.some((y) => compareValues(byDate, dates(x), dates(y)).agreed));
+			expect(compareValues(byDate, dates(...c), dates(...d)).agreed).toBe(some);
+			seen.date.add(some);
+		}
+		// both verdicts were met, or the comparison above proves nothing
+		expect([seen.number.size, seen.date.size]).toEqual([2, 2]);
+	});
+
+	test('the detail names the CLOSEST pair, whatever the stored order (RDA-935)', () => {
+		const c = criterion({ mode: 'numeric_tolerance', tolerance: 1 });
+		expect(compareValues(c, numbers(5, 9), numbers(5.8, 9.1)).detail).toBe(
+			'differs by 0.1 (within 1)',
+		);
+		expect(compareValues(c, numbers(9, 5), numbers(5.8, 5)).detail).toBe('identical');
+	});
+
+	test('thousands of values cost their number, not every pair (RDA-935)', () => {
+		// Nothing agrees, so nothing ends early. Every pair of 6000 x 6000 took 10 s or more.
+		const many = Array.from({ length: 6000 }, (_, index) => index);
+		const c = criterion({ mode: 'numeric_tolerance', tolerance: 0.1 });
+		const d = criterion({ mode: 'date_overlap' });
+		const startedAt = performance.now();
+		const left = numbers(...many);
+		const right = numbers(...many.map((value) => value + 0.5));
+		expect(compareValues(c, left, right).agreed).toBe(false);
+		const spans = (shift: number) =>
+			dates(...many.map((value): [number, number] => [value * 10 + shift, value * 10 + shift + 1]));
+		expect(compareValues(d, spans(0), spans(5)).agreed).toBe(false);
+		expect(performance.now() - startedAt).toBeLessThan(1000);
+	});
+
+	test('the values compared are charged to the request (RDA-935)', async () => {
+		const values = numbers(...Array.from({ length: 4000 }, (_, index) => index));
+		const run = () =>
+			findMatches({
+				principal: ADMIN,
+				componentGrant: grantAll,
+				profile: profileWith([criterion({ mode: 'numeric_tolerance', tolerance: 0 })]),
+				seed: { sectionTipo: 'test3', sectionId: 1 },
+				findPool: async () => [2, 3].map((sectionId) => ({ sectionTipo: 'test3', sectionId })),
+				readValues: async () => values,
+			});
+		const budget = new RequestBudget(100_000);
+		expect((await runWithRequestBudget(budget, run)).results).toHaveLength(2);
+		expect(budget.spent).toBeGreaterThan(500);
+		await expect(runWithRequestBudget(new RequestBudget(500), run)).rejects.toMatchObject({
+			code: 'request.budget_exceeded',
+		});
 	});
 
 	test('mismatched kinds disagree rather than throwing', () => {
@@ -303,6 +420,47 @@ describe('findMatches', () => {
 		expect(report.results.map((r) => r.sectionId)).toEqual([2]);
 		expect(report.results[0]?.score).toBe(1);
 		expect(report.results[0]?.verdict).toBe('same_type');
+	});
+
+	test('exact-set identity: a measurement that disagrees denies the same type, as a missing one does (RDA-1653)', async () => {
+		const measured = async (mode: string, tolerance: number, values: CriterionValue[]) => {
+			const [seed, agrees, disagrees] = values as [CriterionValue, CriterionValue, CriterionValue];
+			const report = await findMatches({
+				principal: ADMIN,
+				componentGrant: grantAll,
+				profile: profileWith(
+					[
+						{ ...deity, weight: 6 },
+						{ ...symbol, mode, tolerance },
+					],
+					{
+						exactSetIdentity: true,
+						thresholds: { sameType: 0.85, candidate: 0.5 },
+					},
+				),
+				seed: { sectionTipo: 'test3', sectionId: 1 },
+				findPool: async () => [2, 3, 4].map((sectionId) => ({ sectionTipo: 'test3', sectionId })),
+				readValues: readerFor({
+					'1|deity': locators(10),
+					'2|deity': locators(10),
+					'3|deity': locators(10),
+					'4|deity': locators(10), // records no measurement
+					'1|symbol': seed,
+					'2|symbol': agrees,
+					'3|symbol': disagrees,
+				}),
+			});
+			const third = report.results.find((result) => result.sectionId === 3);
+			expect(third?.score).toBeCloseTo(6 / 7); // above sameType: only identity says no
+			return Object.fromEntries(report.results.map((r) => [r.sectionId, r.verdict]));
+		};
+		const verdicts = { 2: 'same_type', 3: 'candidate', 4: 'candidate' } as const;
+		expect(
+			await measured('date_overlap', 0, [dates([100, 200]), dates([150, 300]), dates([900, 950])]),
+		).toEqual(verdicts);
+		expect(
+			await measured('numeric_tolerance', 0.2, [numbers(9.1), numbers(9.2), numbers(12)]),
+		).toEqual(verdicts);
 	});
 
 	test('descriptive criteria are reported but never scored', async () => {
@@ -570,9 +728,11 @@ describe('findMatches — access control', () => {
 		).rejects.toThrow(IdentifyAccessError);
 	});
 
-	test('the cap flag reports the CAP, never how much the ACL hid', async () => {
-		// moreAvailable must not become an existence oracle: it answers "the cap
-		// stopped us", which is true of the pool the search returned.
+	test('the cap flag counts READABLE records only, never what the ACL hid', async () => {
+		// moreAvailable must not become an existence oracle: this pool was cut by the cap,
+		// but every record past the seed is hidden, so the caller is told of no more. That
+		// is true only because the production pool query leaves out the sections the caller
+		// may not read (identify_scope_native, SEC7-129), so they cannot fill the window.
 		const report = await findMatches({
 			principal: CURATOR,
 			componentGrant: grantAll,

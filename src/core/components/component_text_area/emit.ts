@@ -19,11 +19,12 @@ import type { StoredSectionId } from '../../concepts/locator.ts';
 import type { TagLocatorAccess } from '../../media/tag_locator.ts';
 import { appServedMediaSrc } from '../../media/web_base_src.ts';
 import type { DataItem } from '../../resolve/component_data.ts';
-import { readComponentItems } from '../../resolve/component_data.ts';
+import { readStoredComponentItems } from '../../resolve/component_data.ts';
 import { stripTags } from '../../resolve/html_text.ts';
 import type { RelatedSectionsResult } from '../../resolve/related_sections.ts';
 import { deleteMarks } from '../../resolve/tr_marks.ts';
 import { truncateHtml } from '../../resolve/truncate_html.ts';
+import { closeAtDataState, sanitizeRichText } from '../../security/html_sanitize.ts';
 import type { Principal } from '../../security/permissions.ts';
 import type { ComponentEmitHook, EmitHookContext } from '../emit_hooks.ts';
 import { getOriginalLang, resolveRecordTextLang } from './original_lang.ts';
@@ -42,7 +43,7 @@ const TEXT_AREA_LIST_MAX_CHARS = 130;
  * Max raw chars any served-preview text processor sees — list, edit fallback
  * AND the indexation grid's untagged fragment (DOS-01).
  */
-export const LIST_SOURCE_CAP = 16 * 1024;
+const LIST_SOURCE_CAP = 16 * 1024;
 
 /**
  * The per-read svg-tag path memo, on the emission's scratch (one per read —
@@ -89,13 +90,42 @@ function svgTagMemoOf(context: EmitHookContext): SvgTagPathMemo {
 	return memo;
 }
 
+/** An inline raster image: its base64 is no text, and can fill the cap alone. */
+const INLINE_RASTER = /data:image\/[a-z]{2,8};base64,[A-Za-z0-9+/=]+/gi;
+/** A shorter one stays as it is. */
+const LARGE_RASTER = 256;
+
+/** What stands for it in a capped preview: one transparent pixel. */
+const BLANK_RASTER =
+	'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+
+/**
+ * The prefix of a stored rich text its previews are made from: at most
+ * LIST_SOURCE_CAP characters, and never ending inside a tag the cut split. `cut` =
+ * text was left out, so the preview must say so. The cap counts TEXT AND TAGS: an
+ * inline image's bytes go first, or one pasted picture hid every word after it
+ * (RDA-664).
+ */
+export function cappedSource(value: string): { html: string; cut: boolean } {
+	if (value.length <= LIST_SOURCE_CAP) return { html: value, cut: false };
+	const light = value.replace(INLINE_RASTER, (raster) =>
+		raster.length < LARGE_RASTER ? raster : BLANK_RASTER,
+	);
+	if (light.length <= LIST_SOURCE_CAP) return { html: light, cut: false };
+	return { html: closeAtDataState(light.slice(0, LIST_SOURCE_CAP)), cut: true };
+}
+
 /**
  * THE SERVED TEXT PREVIEW (T2-D03-b) — the ONE way a stored rich text becomes a
  * truncated fragment for the engine's own client, in this order:
  *   1. REBASE its media src onto webBase (web_base_src.ts appServedMediaSrc —
  *      the stored form is same-origin relative, WC-042);
  *   2. RENDER its Dédalo tags to `<img>` (svg glyph URLs rooted on webBase too);
- *   3. HTML-TRUNCATE to `maxChars` (so a tag is never split).
+ *   3. HTML-TRUNCATE to `maxChars` (so a tag is never split);
+ *   4. SANITIZE the fragment (RDA-045): the client joins it with its neighbours
+ *      and assigns the string to innerHTML, so it must END IN THE DATA STATE
+ *      whatever was stored — an open attribute would swallow the separator and
+ *      turn the next entry's attribute text into live markup (SEC7-040).
  * Every caller that truncates served rich text goes through here: a caller of
  * truncateHtml on a raw stored value skips step 1 and serves a relative src
  * the app origin cannot resolve on a split-origin install. (The list
@@ -105,13 +135,15 @@ export async function servedTextPreview(
 	value: string,
 	maxChars: number,
 	glyphs: ServedGlyphs,
+	/** The caller capped `value` itself ({@link cappedSource}) and left text out. */
+	alreadyCut = false,
 ): Promise<string> {
 	// DOS-01 (2026-07-28 audit): bound the input BEFORE the tag processors —
 	// addTagImgOnTheFly's mark/HTML regexes, like truncateHtml, are super-linear
 	// on adversarial CKEditor markup (a 200 KB value froze the loop ~19 s). A
 	// preview is a few hundred chars, so capping a large prefix loses no preview
 	// content. The svg pre-scan runs on the capped slice too.
-	const capped = value.length > LIST_SOURCE_CAP ? value.slice(0, LIST_SOURCE_CAP) : value;
+	const { html: capped, cut } = cappedSource(value);
 	// THE AUDIENCE: the engine's OWN client, so svg glyph URLs root on
 	// config.media.webBase (split-origin installs — WC-042; see SvgTagAudience).
 	// The path itself is the locator's full media path (T0-10,
@@ -122,7 +154,7 @@ export async function servedTextPreview(
 		{ audience: 'served', reader: glyphs.reader },
 		glyphs.memo,
 	);
-	return truncateHtml(maxChars, rendered);
+	return sanitizeRichText(truncateHtml(maxChars, rendered, '...', cut || alreadyCut));
 }
 
 /** The LIST rendering of one stored string (the 130-char served preview). */
@@ -142,9 +174,9 @@ const TEXT_AREA_EDIT_FALLBACK_MAX_CHARS = 700;
  * PHP measured the "is it longer?" test in BYTES, so a multibyte text well
  * under the limit lost its last word — not reproduced.
  */
-function truncatePlainText(text: string, maxChars: number): string {
+function truncatePlainText(text: string, maxChars: number, sourceCut: boolean): string {
 	const chars = [...text];
-	if (chars.length <= maxChars) return text;
+	if (chars.length <= maxChars) return sourceCut && text !== '' ? `${text}...` : text;
 	const head = chars.slice(0, maxChars);
 	const lastSpace = head.lastIndexOf(' ');
 	const cut = (lastSpace === -1 ? head : head.slice(0, lastSpace)).join('');
@@ -167,10 +199,11 @@ export function shapeEditFallback(entries: unknown[]): unknown[] {
 		// of unterminated openers); the cap stays as defence in depth for the
 		// other passes. The placeholder is 700 chars, so the same 16 KB prefix
 		// the list preview sees is plenty.
-		const capped = text.length > LIST_SOURCE_CAP ? text.slice(0, LIST_SOURCE_CAP) : text;
+		const { html: capped, cut } = cappedSource(text);
 		const value = truncatePlainText(
 			stripTags(deleteMarks(capped)),
 			TEXT_AREA_EDIT_FALLBACK_MAX_CHARS,
+			cut,
 		);
 		return { ...(entry as object), value };
 	});
@@ -400,7 +433,7 @@ export const textAreaEmitHook: ComponentEmitHook = {
 			context.row.section_tipo,
 			context.row.section_id,
 			context.record,
-			readComponentItems(context.record, context.ddo.tipo, context.model),
+			await readStoredComponentItems(context.record, context.ddo.tipo, context.model),
 			context.model,
 		);
 	},

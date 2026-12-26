@@ -30,7 +30,25 @@ const INITIALIZE = {
 };
 
 /** Spawn the entry, send `initialize`, read until it is answered, then close stdin. */
-async function session(ragEnabled: string): Promise<{ lines: string[]; stderr: string }> {
+async function session(
+	ragEnabled: string,
+): Promise<{ lines: string[]; stderr: string; ended: number | null }> {
+	const child = await initialized(ragEnabled);
+	// The client goes away: the server ends by itself (a leftover process per client otherwise).
+	child.stdin.end();
+	const ended = await Promise.race([child.exited, Bun.sleep(10_000).then(() => null)]);
+	child.kill();
+	await child.exited;
+	const { out } = child;
+	return {
+		lines: out.split('\n').filter((line) => line !== ''),
+		stderr: await child.errors,
+		ended,
+	};
+}
+
+/** The spawned server, once it answered `initialize`. */
+async function initialized(ragEnabled: string) {
 	// The preload already repointed this environment at the suite database.
 	const child = Bun.spawn([process.execPath, 'run', 'src/ai/mcp/server.ts'], {
 		cwd: REPO,
@@ -42,7 +60,7 @@ async function session(ragEnabled: string): Promise<{ lines: string[]; stderr: s
 		stdout: 'pipe',
 		stderr: 'pipe',
 	});
-	const stderr = new Response(child.stderr).text();
+	const errors = new Response(child.stderr).text();
 	child.stdin.write(`${JSON.stringify(INITIALIZE)}\n`);
 	child.stdin.flush();
 	let out = '';
@@ -51,15 +69,14 @@ async function session(ragEnabled: string): Promise<{ lines: string[]; stderr: s
 		out += decoder.decode(chunk, { stream: true });
 		if (out.includes('"serverInfo"') && out.endsWith('\n')) break;
 	}
-	child.kill();
-	await child.exited;
-	return { lines: out.split('\n').filter((line) => line !== ''), stderr: await stderr };
+	return Object.assign(child, { out, errors });
 }
 
 describe('RCZ-161 — stdout carries JSON-RPC only', () => {
 	for (const ragEnabled of ['true', 'false']) {
 		test(`DEDALO_RAG_ENABLED=${ragEnabled}: every stdout line is a message; the boot line is on stderr`, async () => {
-			const { lines, stderr } = await session(ragEnabled);
+			const { lines, stderr, ended } = await session(ragEnabled);
+			expect(ended).toBe(0);
 			expect(lines.length).toBeGreaterThan(0);
 			for (const line of lines) expect(JSON.parse(line).jsonrpc).toBe('2.0');
 			expect(JSON.parse(lines[0] as string).result.serverInfo).toBeDefined();

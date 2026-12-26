@@ -58,6 +58,8 @@ const value = (sourceId: string, text: string): MetaValueIR => ({
 	meta: { sourceId, sectionId: '1', sectionTipo: 'test3' },
 });
 
+const textFormat = RUNTIME_PARSERS.get('parser_text::text_format') as typeof mapCustom;
+
 /** b = ONE value, c = `n` values: the broadcast shape. */
 const broadcast = (surname: string, n: number): MetaValueIR[] => [
 	value('b', surname),
@@ -87,6 +89,29 @@ describe('mapCustom charges its output as it builds it', () => {
 		const refusal = await refusalOf(Promise.resolve().then(() => run(18)));
 		expect(refusal.code).toBe('diffusion.value_rejected');
 		expect(refusal.publicMessage).toContain('would pass 18 bytes');
+	});
+
+	test('the ceiling is one LANGUAGE’s cell: languages that each fit publish, one that does not is refused (RDF-29)', async () => {
+		const inLang = (lang: string, text: string): MetaValueIR => ({
+			kind: 'scalar',
+			value: text,
+			lang,
+			meta: { sourceId: 'b', sectionId: '1', sectionTipo: 'test3' },
+		});
+		const custom = (atoms: MetaValueIR[]) =>
+			mapCustom(
+				atoms,
+				{ map: [{ title: '${b}' }] },
+				{ langs: [], mainLang: null, fieldOutputMaxBytes: 12 },
+			);
+		const fitting = Array.from({ length: 20 }, (_, i) => inLang(`lg-x${i}`, '0123456789'));
+		expect(custom(fitting).map((atom) => [atom.lang, atom.kind])).toEqual(
+			fitting.map(({ lang }) => [lang, 'json']),
+		);
+		const refusal = await refusalOf(
+			Promise.resolve().then(() => custom([...fitting, inLang('lg-long', '0123456789abc')])),
+		);
+		expect(refusal.code).toBe('diffusion.value_rejected');
 	});
 
 	test('the amplification is stopped early: of 2 000 copies of a 100 KB surname, each part is charged AS IT IS BUILT and only those up to the ceiling are built', async () => {
@@ -169,6 +194,98 @@ describe('mapCustom charges its output as it builds it', () => {
 			),
 		);
 		expect(refusal.code).toBe('diffusion.value_rejected');
+	});
+});
+
+/** RDA-403: the same broadcast through `${}` patterns — the sibling the first fix did not cover. */
+describe('text_format charges its rows as it builds them', () => {
+	const PATTERN = '${b}, ${c}';
+	const run = (maxBytes: number | undefined, grouped: boolean, n = 3, surname = 'S') =>
+		textFormat(
+			broadcast(surname, n),
+			{ pattern: PATTERN, group_by_section_id: grouped, fields_separator: '; ' },
+			{
+				langs: [],
+				mainLang: null,
+				...(maxBytes === undefined ? {} : { fieldOutputMaxBytes: maxBytes }),
+			},
+		);
+	const texts = (out: MetaValueIR[]) =>
+		out.flatMap((atom) => (atom as { value: unknown }).value as string | string[]);
+
+	test('at the ceiling the rows are unchanged, one byte under it the field is refused — both modes', async () => {
+		// "S, n0" ×3 = 15 bytes; grouped, the 19 bytes of the text it publishes (RDA-1680)
+		expect(texts(run(15, false))).toEqual(['S, n0', 'S, n1', 'S, n2']);
+		expect(texts(run(19, true))).toEqual(['S, n0; S, n1; S, n2']);
+		for (const [ceiling, grouped] of [
+			[14, false],
+			[18, true],
+		] as [number, boolean][]) {
+			const refusal = await refusalOf(Promise.resolve().then(() => run(ceiling, grouped)));
+			expect(refusal.code).toBe('diffusion.value_rejected');
+			expect(refusal.publicMessage).toContain('parser_text::text_format');
+			expect(refusal.publicMessage).toContain(`would pass ${ceiling} bytes`);
+		}
+	});
+
+	test('RDA-1680: the charge is the byte length of the grouped text — separators between rows and between records', async () => {
+		const atom = (id: string, section: number, text: string): MetaValueIR => ({
+			kind: 'scalar',
+			value: text,
+			lang: null,
+			meta: { sourceId: id, sectionId: section, sectionTipo: 'test3' },
+		});
+		const atoms = [1, 2, 3, 4].flatMap((section) => [
+			atom('b', section, 'S'),
+			atom('c', section, 'x'),
+			atom('c', section, 'é'),
+		]);
+		const grouped = (maxBytes: number) =>
+			textFormat(
+				atoms,
+				{ pattern: PATTERN, group_by_section_id: true, records_separator: ' ·—·—· ' },
+				{ langs: [], mainLang: null, fieldOutputMaxBytes: maxBytes },
+			);
+		const [text] = texts(grouped(1000));
+		expect(text).toBe(Array(4).fill('S, x, S, é').join(' ·—·—· '));
+		const bytes = Buffer.byteLength(text as string, 'utf8');
+		expect(texts(grouped(bytes))).toEqual([text as string]);
+		const refusal = await refusalOf(Promise.resolve().then(() => grouped(bytes - 1)));
+		expect(refusal.code).toBe('diffusion.value_rejected');
+	});
+
+	test('RDA-613: the ceiling is one LANGUAGE’s cell — many languages that each fit publish, one that does not is refused', async () => {
+		const inLang = (lang: string, text: string): MetaValueIR => ({
+			kind: 'scalar',
+			value: text,
+			lang,
+			meta: { sourceId: 'b', sectionId: '1', sectionTipo: 'test3' },
+		});
+		const format = (atoms: MetaValueIR[], grouped: boolean) =>
+			textFormat(
+				atoms,
+				{ pattern: '${b}', group_by_section_id: grouped },
+				{ langs: [], mainLang: null, fieldOutputMaxBytes: 12 },
+			);
+		const fitting = Array.from({ length: 20 }, (_, i) => inLang(`lg-x${i}`, '0123456789'));
+		for (const grouped of [false, true]) {
+			expect(texts(format(fitting, grouped))).toEqual(fitting.map(() => '0123456789'));
+			const refusal = await refusalOf(
+				Promise.resolve().then(() =>
+					format([...fitting, inLang('lg-long', '0123456789abc')], grouped),
+				),
+			);
+			expect(refusal.code).toBe('diffusion.value_rejected');
+		}
+	});
+
+	test('one long value beside 2 000 stops at the default ceiling, never building the 200 MB', async () => {
+		for (const grouped of [false, true]) {
+			const refusal = await refusalOf(
+				Promise.resolve().then(() => run(undefined, grouped, 2_000, 's'.repeat(100_000))),
+			);
+			expect(refusal.publicMessage).toContain(`would pass ${MEDIUMTEXT_STORAGE_BYTES} bytes`);
+		}
 	});
 });
 

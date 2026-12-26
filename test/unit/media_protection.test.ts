@@ -14,7 +14,7 @@
  * media_protection_tripwire.test.ts.
  */
 
-import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import { afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import {
 	chmodSync,
 	existsSync,
@@ -28,7 +28,7 @@ import {
 	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import * as protection from '../../src/core/media/protection.ts';
 import {
 	addonRefusal,
@@ -37,7 +37,6 @@ import {
 	dropAuthMarker,
 	filterPublicQualities,
 	getAddonLines,
-	getConfigHash,
 	getDefaultPublicQualities,
 	getPublicQualities,
 	getRulesStatus,
@@ -54,7 +53,9 @@ import {
 	resolveMediaAccessMode,
 	retireLegacyAuthStore,
 	ruleFilePaths,
+	ruleTextHash,
 	syncAuthMarkers,
+	validateHtaccessAddons,
 	writeRuleFiles,
 } from '../../src/core/media/protection.ts';
 import {
@@ -362,11 +363,70 @@ describe('the config-hash idempotency guard', () => {
 	});
 
 	test('the hash changes with the mode and with the quality list', () => {
-		const a = getConfigHash('private', [], []);
-		const b = getConfigHash('publication', [], []);
-		const c = getConfigHash('publication', ['image/thumb'], []);
-		expect(a).not.toBe(b);
-		expect(b).not.toBe(c);
+		const a = ruleTextHash(buildHtaccess('private'));
+		const b = ruleTextHash(buildHtaccess('publication', ['pdf/web']));
+		const c = ruleTextHash(buildHtaccess('publication', ['image/thumb']));
+		expect(new Set([a, b, c]).size).toBe(3);
+	});
+
+	/**
+	 * RDA-242: root's copies are judged current by the hash ALONE, so a setting that changes
+	 * a rule text must change its hash. Config is read at import: one child per setting.
+	 */
+	describe('a renamed folder or master tier changes the hash of every rule text it is written into', () => {
+		const PROBE = [
+			"const p = await import('./src/core/media/protection.ts');",
+			"const h = await import('./src/core/media/publication_host_rules.ts');",
+			"const host = { root: '/srv/media', qualities: ['image/1.5MB'] };",
+			'const texts = {',
+			"apache_private: p.buildHtaccess('private'),",
+			"apache_publication: p.buildHtaccess('publication', ['image/1.5MB']),",
+			"nginx_private: p.buildNginxConf('private'),",
+			"nginx_publication: p.buildNginxConf('publication', ['image/1.5MB']),",
+			'map: p.buildNginxMap(),',
+			'host_apache: h.buildPublicationHostApacheConf(host),',
+			'host_nginx: h.buildPublicationHostNginxConf(host),',
+			'};',
+			'console.log(JSON.stringify(texts));',
+		].join('\n');
+		const render = (key: string, value: string): Record<string, string> => {
+			const child = Bun.spawnSync(['bun', '-e', PROBE], {
+				cwd: join(import.meta.dir, '../..'),
+				env: { ...process.env, [key]: value } as Record<string, string>,
+				stdout: 'pipe',
+				stderr: 'pipe',
+			});
+			expect(child.exitCode, child.stderr.toString()).toBe(0);
+			return JSON.parse(child.stdout.toString().trim().split('\n').pop() ?? '{}');
+		};
+		const hashOf = (text: string) => /# config-hash: ([0-9a-f]{64})/.exec(text)?.[1] ?? '';
+		const rules = (text: string) => text.replace(/# config-hash: [0-9a-f]{64}/, '');
+		let shipped: Record<string, string> = {};
+		beforeAll(() => {
+			shipped = render('DEDALO_AV_FOLDER', '/av');
+		});
+
+		// setting, value, rule texts it is expected to reach
+		test.each([
+			['DEDALO_AV_FOLDER', '/video', 6],
+			['DEDALO_IMAGE_FOLDER', '/photos', 7],
+			['DEDALO_IMAGE_QUALITY_ORIGINAL', 'master', 4],
+			['DEDALO_IMAGE_QUALITY_RETOUCHED', 'worked', 4],
+			['DEDALO_MEDIA_DIR', 'files', 6],
+		])(
+			'%s=%s',
+			(key, value, reaches) => {
+				const changed = render(key, value);
+				const moved = Object.keys(shipped).filter(
+					(name) => rules(changed[name] ?? '') !== rules(shipped[name] ?? ''),
+				);
+				expect(moved.length).toBeGreaterThanOrEqual(reaches);
+				for (const name of moved) {
+					expect(hashOf(changed[name] ?? ''), name).not.toBe(hashOf(shipped[name] ?? ''));
+				}
+			},
+			30_000,
+		);
 	});
 
 	test('writeRuleFiles rewrites only when the config actually changed', () => {
@@ -691,9 +751,15 @@ describe('the login hook (issueSessionMediaKey)', () => {
 		// The value is a literal FILENAME, so the hex grammar is the traversal guard.
 		setServerState({ media_access_mode: 'private' });
 		const survivor = issueSessionMediaKey();
+		// A file where the value WOULD land: an absent one proves nothing (RDA-1777).
+		const victim = resolve(mediaRoot, '.publication', 'auth', '../../victim.txt');
+		writeFileSync(victim, 'victim');
 		expect(() => {
+			dropAuthMarker('../../victim.txt');
 			dropAuthMarker('../../../etc/passwd');
 		}).not.toThrow();
+		expect(existsSync(victim)).toBe(true);
+		rmSync(victim);
 		if (survivor === null) return;
 		expect(existsSync(join(mediaRoot, '.publication', 'auth', survivor))).toBe(true);
 	});
@@ -948,4 +1014,27 @@ describe("markerStoreFacts — this work system's own marker store, as the publi
 		});
 		expect(existsSync(join(scratch, 'never_marked'))).toBe(false);
 	});
+});
+
+describe('RDA-395 an addon set cannot put a condition on the default deny', () => {
+	const COND = 'RewriteCond %{REMOTE_ADDR} ^10\\.0\\.';
+
+	test('a set ending in a RewriteCond is refused whole, and says which rule it would reach', () => {
+		const verdict = validateHtaccessAddons([COND]);
+		expect(verdict.lines).toEqual([]);
+		expect(verdict.refused).toContain('no RewriteRule after it');
+		expect(validateHtaccessAddons([COND, 'RewriteRule ^ - [L]']).refused).toBeNull();
+	});
+
+	test.each(['private', 'publication'] as const)(
+		'%s: even past the grammar, the deny has no condition of its own',
+		(mode) => {
+			const lines = buildHtaccess(mode, ['image/1.5MB'], [COND]).split('\n');
+			const directives = lines.filter((line) => /^Rewrite(Rule|Cond)\b/.test(line));
+			expect(directives.at(-1)).toBe('RewriteRule ^ - [R=404,L]');
+			expect(directives).toContain(COND);
+			// Apache hands a condition to the next RewriteRule: that one must not be the deny.
+			expect(directives.at(-2)).toBe('RewriteRule ^ -');
+		},
+	);
 });

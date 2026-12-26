@@ -54,3 +54,40 @@
   calls an engine but the owned-hierarchy force rebuild.
 - **Gates:** `bulk_revert_undo_native` (D2 leaves one Activity DELETE row),
   `delete_children_locked_native` (forced interleave).
+
+## Addendum 2026-12-23 (RDA-032) — a multi-delete takes the whole selection, or refuses
+
+- **Shape before:** the selection's `limit` went through the client page clamp, so `limit: null` ("all
+  records found") deleted the first `CLIENT_MAX_LIMIT` matches and answered success. A
+  `filter_by_locators` past `CLIENT_MAX_LOCATOR_PINS` was cut, and matches of another section dropped,
+  without a word.
+- **Shape after:** a null, 0 or `'all'` limit is every match; a positive integer is that many
+  records, never fewer. An ABSENT limit is refused: a destructive call says "all" explicitly (ruling
+  2026-12-23; the client's list delete sends `limit: null`, its single-record deletes `limit: 1`). A pin list over the cap, a query naming another section, or any other limit is
+  refused `search.invalid_sqo` before anything is deleted. The administrator rule, the per-record door
+  and its transactions are unchanged.
+- **Gate:** `delete_multi_native` → "a multi-delete selects every match, or refuses".
+
+## Addendum 2026-12-23 (RDA-580) — an SQO that pins one record is that record
+
+- **Shape before:** `source.section_id` null + an SQO was always a multi-delete, so a non-administrator got
+  `perm.denied` for the row trash icon of a list and for deleting their own search preset, export preset or
+  print layout. The client sends those through an instance that holds no id: one `filter_by_locators` pin.
+- **Shape after:** for a caller who is not a global administrator, an SQO that says nothing but one pin of
+  the gated section (`section_tipo`, `limit` and a zero `offset` may ride along) is judged and deleted like
+  `source.section_id`: level 2, record scope, `perm.out_of_scope` outside it. Any other SQO (a filter, several
+  pins, another section) stays `perm.denied`. An administrator's SQO is unchanged.
+- **Reason:** the same user could already delete that record from the inspector, by its id. PHP refused only
+  more than one record.
+- **Gate:** `delete_multi_native` → "an sqo that pins one record is that record".
+- **Gate reconciliation:** no parity gate replays the refusal; no fixture change.
+
+## Addendum 2026-12-24 (RDA-1426) — a registry record is never emptied
+
+- **Shape before:** `delete_mode: 'delete_data'` (the default) on a `hierarchy1` / `ontology35` record
+  emptied it, for any writer of the section: the TLD stayed installed with no name, typology or state.
+- **Shape after:** refused, nothing written: `request.invalid_options` ("delete_data is not allowed on
+  ontology registry sections; use delete_record") for a global administrator, `perm.denied` for anyone
+  else. `delete_record` (the TLD uninstall) is unchanged. SEC7-016 / SEC7-023.
+- **Gate:** `sec7_wave2_tm_ontology_acl_native`.
+- **Gate reconciliation:** no parity gate replays a delete on these sections; no fixture change.

@@ -36,9 +36,9 @@
  * every action fails closed with `site_builder.unconfigured` if somehow reached anyway.
  */
 
+import { randomUUID } from 'node:crypto';
 import { config } from '../../../src/config/config.ts';
-import { isErrorInDomain, ok as okEnvelope } from '../../../src/core/errors/index.ts';
-import { reportDegraded } from '../../../src/core/errors/swallow.ts';
+import { DedaloError, isErrorInDomain, ok as okEnvelope } from '../../../src/core/errors/index.ts';
 import type { Principal } from '../../../src/core/security/permissions.ts';
 import { resolveSiteBuilderTransport } from '../../../src/core/site_builder/pairing';
 import {
@@ -54,12 +54,15 @@ import {
 	isConfigured,
 	PAIRING_FIELD,
 } from './daemon_client.ts';
+import { stopTurnsOfAccount } from './revoked_turns.ts';
 import {
 	assertSessionOwner,
+	forgetSession,
 	forgetSiteSessions,
 	ownedSessionIds,
 	recordSessionOwner,
 } from './session_owner.ts';
+import { sessionStreamSlots } from './session_stream_slots.ts';
 import { relaySessionFrames, siteBuilderFailure, siteBuilderRefusal } from './wire.ts';
 // The tool's retention rule for its session ownership table (registered on load).
 import './retention.ts';
@@ -95,8 +98,10 @@ const SLUG_PATTERN = /^[a-z][a-z0-9-]{1,39}$/;
  * PRESENCE is still checked — that is not a grammar, and "you did not say which domain"
  * deserves its own code (`site_builder.domain_required`) rather than a relayed 400. `SLUG_PATTERN` stays for
  * a different reason: the slug becomes a PATH SEGMENT in the request URL, so this side must
- * constrain it whatever the daemon thinks. Gate:
- * test/unit/site_builder_single_source_tripwire.test.ts (fact `layout_constants`).
+ * constrain it whatever the daemon thinks. Gates:
+ * test/unit/site_builder_single_source_tripwire.test.ts (fact `layout_constants`: no exported
+ * name of the owner's is declared here) and tool_sitebuilder.test.ts (odd shapes reach the
+ * daemon — which also catches a grammar under a new name, as SEC7-080 once brought back).
  */
 
 const MESSAGE_MAX = 32 * 1024;
@@ -163,18 +168,12 @@ function requireId(options: Record<string, unknown>, key: string): string {
 	return id;
 }
 
-const HOSTNAME_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
-
 function requireDomain(options: Record<string, unknown>): string {
 	const domain = String(options.domain ?? '')
 		.trim()
 		.toLowerCase();
-	// SEC7-080: validate domain against strict hostname grammar before forwarding.
-	if (
-		domain.length === 0 ||
-		domain.length > 253 ||
-		!domain.split('.').every((label) => HOSTNAME_LABEL_RE.test(label))
-	) {
+	// PRESENCE ONLY, no shape: see the header. It travels as a JSON value and enters no URL.
+	if (domain.length === 0) {
 		throw siteBuilderRefusal('site_builder.domain_required');
 	}
 	return domain;
@@ -309,17 +308,15 @@ async function createSite(context: ToolActionContext): Promise<ToolResponse> {
  * strictly true, so an absent or falsy value never accidentally tears down the published
  * copy.
  *
- * Split gate, drawn where the daemon draws it (`deleteSite(slug, purgeProd)` in the
- * daemon's sites/workspace.ts):
+ * BOTH halves require the publisher grant; the daemon splits what they delete
+ * (`deleteSite(slug, purgeProd)` in its sites/workspace.ts):
  *  - the plain delete removes the WORKSPACE and the preprod copy — builder-owned state
- *    that create_site/build (ungated beyond the tool grant) produced. Production bytes are
- *    untouched, and the prod `.releases` history survives, so re-creating the slug restores
- *    releases/rollback. Ordinary tool work: tool grant only.
+ *    that create_site/build produced. Production bytes are untouched, and the prod
+ *    `.releases` history survives, so re-creating the slug restores releases/rollback.
  *  - `purge_prod` is the ONLY path here that touches the daemon's PROD_ROOT: it deletes the
  *    live copy AND its release history — irreversible, and the destructive half of publish.
- *    It therefore takes publish's exact double gate (publisher + explicit confirm): a user
- *    who cannot take a site live must not be able to take it down, and an unconfirmed call
- *    must not either. Both checks run BEFORE the proxy call, because the daemon executes
+ *    It therefore takes publish's exact double gate (publisher + explicit confirm): an
+ *    unconfirmed call must not take a site down. Both checks run BEFORE the proxy call, because the daemon executes
  *    whatever the engine sends.
  */
 async function deleteSite(context: ToolActionContext): Promise<ToolResponse> {
@@ -366,28 +363,41 @@ async function sessionStart(context: ToolActionContext): Promise<ToolResponse> {
 		}
 		const body: Record<string, unknown> = { prompt };
 		if (context.options.driver) body.driver = context.options.driver;
-		const started = await daemonJson('POST', `/v1/sites/${slug}/sessions`, actorFor(context), body);
-		// RECORD THE OWNER. The daemon's SessionMeta has no owner field and its audit tail
-		// cannot answer "who owns this id", so the engine keeps the fact it alone knows
-		// (session_owner.ts). It is written immediately after the id exists and before the
-		// caller can send a second request naming it.
-		const sessionId = (started as { session_id?: unknown }).session_id;
-		if (typeof sessionId === 'string' && sessionId.length > 0) {
-			try {
-				await recordSessionOwner(sessionId, slug, context.principal.userId);
-			} catch (error) {
-				// The agent is ALREADY RUNNING — reporting a failure to start would be a lie,
-				// and rolling it back is not ours to do. So: report degraded, and the session stays
-				// reachable only to a global admin (assertSessionOwner fails closed on an
-				// unknown owner), which is the safe end of the trade.
-				reportDegraded('tool_sitebuilder', 'record_session_owner_failed', error);
-			}
-		} else {
-			// A daemon answer with no session_id means we cannot own what it started.
-			console.error('[tool_sitebuilder] daemon session_start returned no session_id');
-		}
-		return ok(context, started);
+		return ok(context, await startOwnedSession(context, slug, body));
 	});
+}
+
+/**
+ * OWNED BEFORE IT EXISTS (RDA-442). The daemon's SessionMeta has no owner field and its audit
+ * tail cannot answer "who owns this id", so the engine keeps the fact it alone knows
+ * (session_owner.ts) — and it makes the id itself, so the row is there before the agent is.
+ * Recorded after the answer, a start that took longer than this call waits left an agent
+ * running that its own user could neither watch nor stop.
+ */
+async function startOwnedSession(
+	context: ToolActionContext,
+	slug: string,
+	body: Record<string, unknown>,
+): Promise<unknown> {
+	const sessionId = randomUUID();
+	const own = (id: string) => recordSessionOwner(id, slug, context.principal.userId);
+	await own(sessionId);
+	try {
+		const started = (await daemonJson('POST', `/v1/sites/${slug}/sessions`, actorFor(context), {
+			...body,
+			session_id: sessionId,
+		})) as { session_id?: unknown };
+		// A daemon older than this engine names the session itself.
+		if (typeof started.session_id === 'string' && started.session_id !== sessionId) {
+			await own(started.session_id);
+		}
+		return started;
+	} catch (error) {
+		// Refused: the id names nothing. No answer: it may be running, and stays its user's.
+		const mayRun = error instanceof DedaloError && error.code === 'site_builder.outcome_unknown';
+		if (!mayRun) await forgetSession(sessionId);
+		throw error;
+	}
 }
 
 /**
@@ -429,11 +439,13 @@ async function sessionStop(context: ToolActionContext): Promise<ToolResponse> {
  * GET /v1/sites/:slug/sessions — the past sessions for a site (history list, not events).
  *
  * GATED (P2-8(b)): publisher grant, and the daemon's site-wide list is FILTERED to the
- * caller's own sessions. The daemon has no notion of ownership, so it answers with every
+ * caller's own sessions. `other_running` says that a session NOT listed is at work on the site —
+ * that the site is busy, and nothing about whose or which it is. The daemon has no notion of ownership, so it answers with every
  * session on the site; handing that through would list other users' sessions (and their
  * ids, which are what session_stream and session_stop address) to anyone who can name the
  * slug. A GLOBAL ADMIN sees the unfiltered list — the same named operator bypass as
- * assertSessionOwner, for the same reason.
+ * assertSessionOwner, for the same reason — with their own marked (`own`): the conversation a
+ * page goes on with is the reader's.
  *
  * Consequence stated plainly: sessions started BEFORE this ledger existed have no owner
  * row, so they no longer appear for an ordinary publisher. They are unreachable to them
@@ -445,7 +457,6 @@ async function sessionHistory(context: ToolActionContext): Promise<ToolResponse>
 	return proxy(async () => {
 		const slug = requireSlug(context.options);
 		const answer = await daemonJson('GET', `/v1/sites/${slug}/sessions`, actorFor(context));
-		if (context.principal.isGlobalAdmin) return ok(context, answer);
 		const entries = (answer as { data?: unknown }).data;
 		if (!Array.isArray(entries)) {
 			// An unrecognized shape cannot be filtered, and passing it through unfiltered is
@@ -457,13 +468,21 @@ async function sessionHistory(context: ToolActionContext): Promise<ToolResponse>
 			);
 		}
 		const mine = await ownedSessionIds(slug, context.principal.userId);
+		const marked: (Record<string, unknown> & { own: boolean })[] = entries.map((entry) => ({
+			...entry,
+			own: mine.has(String(entry?.session_id ?? '')),
+		}));
+		const listed = context.principal.isGlobalAdmin ? marked : marked.filter((entry) => entry.own);
 		return ok(context, {
 			...(answer as Record<string, unknown>),
-			data: entries.filter((entry) =>
-				mine.has(String((entry as { session_id?: unknown }).session_id ?? '')),
-			),
+			data: listed,
+			other_running: marked.some((entry) => isRunning(entry) && !listed.includes(entry)),
 		});
 	});
+}
+
+function isRunning(entry: Record<string, unknown>): boolean {
+	return entry.state === 'running';
 }
 
 /** POST /v1/sites/:slug/build — kick off a build; returns a build_id the client polls. */
@@ -493,7 +512,7 @@ async function getBuild(context: ToolActionContext): Promise<ToolResponse> {
 	});
 }
 
-/** GET /v1/sites/:slug/preview — the preprod URL the client loads into its preview iframe. */
+/** GET /v1/sites/:slug/preview — the draft's URL, opened in its own tab, and the release it serves. */
 async function preview(context: ToolActionContext): Promise<ToolResponse> {
 	// GATED (P2-8(b)) — a read that hands out the preprod URL, which is UNPUBLISHED content:
 	// the whole point of preprod is that it is not public yet. Publisher grant.
@@ -507,7 +526,9 @@ async function preview(context: ToolActionContext): Promise<ToolResponse> {
 /**
  * POST /v1/sites/:slug/publish — push the built site to production. Double-gated: the
  * publisher check (developer/admin) AND an explicit confirm flag, so neither an
- * under-privileged user nor an accidental unconfirmed call can take a site live.
+ * under-privileged user nor an accidental unconfirmed call can take a site live. `release` is
+ * the one the publisher previewed: the daemon publishes that release or refuses. It answers a
+ * `publish_id` at once; the copy goes on and `get_publish` says how it ended, as with a build.
  */
 async function publish(context: ToolActionContext): Promise<ToolResponse> {
 	return proxy(async () => {
@@ -517,11 +538,58 @@ async function publish(context: ToolActionContext): Promise<ToolResponse> {
 		if (context.options.confirm !== true) {
 			throw siteBuilderRefusal('site_builder.confirmation_required', { confirm: 'publish' });
 		}
-		const body: Record<string, unknown> = { confirm: true };
+		const body: Record<string, unknown> = {
+			confirm: true,
+			release: requireId(context.options, 'release'),
+		};
 		if (typeof context.options.note === 'string') body.note = context.options.note;
 		return ok(
 			context,
 			await daemonJson('POST', `/v1/sites/${slug}/publish`, actorFor(context), body),
+		);
+	});
+}
+
+/** GET /v1/sites/:slug/publishes/:id — how one publish ended (running/success/failed). */
+async function getPublish(context: ToolActionContext): Promise<ToolResponse> {
+	return proxy(async () => {
+		assertPublisher(context.principal);
+		const slug = requireSlug(context.options);
+		const id = requireId(context.options, 'publish_id');
+		return ok(
+			context,
+			await daemonJson('GET', `/v1/sites/${slug}/publishes/${id}`, actorFor(context)),
+		);
+	});
+}
+
+/**
+ * GET /v1/sites/:slug/releases — what production serves and the releases it can go back to.
+ * It answers for a site whose workspace is gone or unreadable: its pages may still be public.
+ */
+async function releases(context: ToolActionContext): Promise<ToolResponse> {
+	return proxy(async () => {
+		assertPublisher(context.principal);
+		const slug = requireSlug(context.options);
+		return ok(context, await daemonJson('GET', `/v1/sites/${slug}/releases`, actorFor(context)));
+	});
+}
+
+/**
+ * POST /v1/sites/:slug/rollback — production goes back to a release it still keeps. The same
+ * double gate as publish: it changes what the public sees.
+ */
+async function rollback(context: ToolActionContext): Promise<ToolResponse> {
+	return proxy(async () => {
+		assertPublisher(context.principal);
+		const slug = requireSlug(context.options);
+		if (context.options.confirm !== true) {
+			throw siteBuilderRefusal('site_builder.confirmation_required', { confirm: 'rollback' });
+		}
+		const body = { release: requireId(context.options, 'release') };
+		return ok(
+			context,
+			await daemonJson('POST', `/v1/sites/${slug}/rollback`, actorFor(context), body),
 		);
 	});
 }
@@ -565,17 +633,25 @@ async function sessionStream(context: ToolActionContext): Promise<ToolResponse> 
 	const rawAfter = context.options.after;
 	const after = typeof rawAfter === 'number' && Number.isFinite(rawAfter) ? rawAfter : -1;
 
+	// COUNTED before the daemon is asked (RDA-1702): the slot comes back on every way the stream
+	// ends, an upstream that never opened included.
+	const release = sessionStreamSlots.admit(context.principal.userId);
 	const upstreamAbort = new AbortController();
 	const upstream = await daemonStream(
 		`/v1/sessions/${id}/events?after=${after}`,
 		actorFor(context),
 		upstreamAbort.signal,
-	);
+	).catch((error: unknown) => {
+		release();
+		throw error;
+	});
 
 	// THE STREAM DOOR (WIRE-MAP): every error record becomes the converter's body for its
 	// reason's code; every other record passes byte-for-byte (wire.ts relaySessionFrames).
-	const relayed = relaySessionFrames(upstream.body as ReadableStream<Uint8Array>, () =>
-		upstreamAbort.abort(),
+	const relayed = relaySessionFrames(
+		upstream.body as ReadableStream<Uint8Array>,
+		() => upstreamAbort.abort(),
+		release,
 	);
 
 	// stream/streamContentType/streamHeaders are EXTENSION KEYS the dd_tools_api
@@ -597,7 +673,7 @@ export const tool: ToolServerModule = {
 	// ontology target, and the one target-free declarative kind ('developer') would
 	// STRIP global admins (see assertPublisher's header), which a gate change must not
 	// do as a side effect. So the census entries below stay; what changed with P2-8(b)
-	// is that they are no longer a list of holes: every one of the fourteen now names a
+	// is that they are no longer a list of holes: every one of them now names a
 	// gate the handler really runs, and the four session doors name the ownership check
 	// as well. Census: test/unit/tool_permission_census_tripwire.test.ts; behaviour:
 	// test/unit/tool_sitebuilder_authz_native.test.ts.
@@ -680,6 +756,24 @@ export const tool: ToolServerModule = {
 				'assertPublisher() — developer OR global admin, refusing with site_builder.not_permitted — plus an explicit confirm flag, both BEFORE the daemon call (the daemon executes whatever the engine sends).',
 			handler: publish,
 		},
+		get_publish: {
+			permission: null,
+			gatedInHandler:
+				'assertPublisher() — developer OR global admin, refusing with site_builder.not_permitted before the daemon call (the daemon executes whatever the engine sends). A read of how one publish ended, and the public address it went to.',
+			handler: getPublish,
+		},
+		releases: {
+			permission: null,
+			gatedInHandler:
+				'assertPublisher() — developer OR global admin, refusing with site_builder.not_permitted before the daemon call (the daemon executes whatever the engine sends). A read of the releases production keeps and the one it serves.',
+			handler: releases,
+		},
+		rollback: {
+			permission: null,
+			gatedInHandler:
+				'assertPublisher() — developer OR global admin, refusing with site_builder.not_permitted — plus an explicit confirm flag, both BEFORE the daemon call (the daemon executes whatever the engine sends). It changes what the public sees, like publish.',
+			handler: rollback,
+		},
 		get_audit: {
 			permission: null,
 			gatedInHandler:
@@ -693,4 +787,6 @@ export const tool: ToolServerModule = {
 	// topology the provisioner now makes primary: a socket-paired install, whose rendered
 	// engine fragment sets DEDALO_SITE_BUILDER_SOCKET and no URL at all.
 	isAvailable: () => resolveSiteBuilderTransport(config.siteBuilder) !== null,
+	// The daemon outlives the account's sessions: a revocation stops its running turns.
+	onAccountRevoked: stopTurnsOfAccount,
 };

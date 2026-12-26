@@ -150,6 +150,32 @@ describe('semantic flag', () => {
 });
 
 describe('identify flag', () => {
+	test('the manual says the tool is withdrawn exactly while the engine withdraws it (RDA-1163)', async () => {
+		const withdrawn = !toolOfferedByCapabilities('tool_identify', await aiCapabilities());
+		const said = (page: string, row: RegExp) =>
+			/withdrawn/i.test(
+				readFileSync(join(import.meta.dir, '../../docs', page), 'utf8').match(row)?.[0] ?? '',
+			);
+		// the part of each page a reader of THAT page cannot miss
+		expect({
+			manual: said('using/tools/using_identify.md', /^[\s\S]*?\n## /),
+			reference: said('development/tools/reference/tool_identify.md', /^[\s\S]*?\n## /),
+			userIndex: said('using/tools/index.md', /^.*\(using_identify\.md\).*$/m),
+			catalogue: said('development/tools/reference/index.md', /^\| `tool_identify` .*$/m),
+			palette: said('core/ui/command_palette.md', /^.*`tool_identify`.*$/m),
+			byImage: said('api/classes/dd_identify_api.md', /- the caller must hold `tool_identify`.*/),
+			vision: said('api/classes/dd_identify_api.md', /The \*\*vision source is opt-in.*/),
+		}).toEqual({
+			manual: withdrawn,
+			reference: withdrawn,
+			userIndex: withdrawn,
+			catalogue: withdrawn,
+			palette: withdrawn,
+			byImage: withdrawn,
+			vision: withdrawn,
+		});
+	});
+
 	test('always false, even when every other AI prerequisite is satisfied', async () => {
 		stubEnv({
 			DEDALO_AGENT_HTTP_ENABLED: 'true',

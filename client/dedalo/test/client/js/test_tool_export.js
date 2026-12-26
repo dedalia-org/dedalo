@@ -1,5 +1,5 @@
 // @license magnet:?xt=urn:btih:0b31508aeb0634b347b8270c7bee4d411b5d4109&dn=agpl-3.0.txt AGPL-3.0
-/*global it, describe, assert, before, after */
+/*global it, describe, assert, before, after, page_globals */
 /*eslint no-undef: "error"*/
 'use strict';
 
@@ -39,7 +39,9 @@ import {get_instance} from '../../../core/common/js/instances.js'
 import {request_failed, response_data, ApiError} from '../../../core/common/js/api_error.js'
 import {create_job_follower_group} from '../../../core/common/js/job_follow.js'
 import {ui} from '../../../core/common/js/ui.js'
-import {apply_export_preset, build_export_config, edit_user_export_preset} from '../../../tools/tool_export/js/export_user_presets.js'
+import {render_download_modal} from '../../../tools/tool_export/js/render_tool_export.js'
+import {apply_export_preset, build_export_config, edit_user_export_preset, load_export_preset, set_applied_preset} from '../../../tools/tool_export/js/export_user_presets.js'
+import {render_column_apply_preset} from '../../../core/section/js/view_export_user_presets.js'
 import {
 	get_drop_index,
 	on_dragstart,
@@ -1154,6 +1156,47 @@ describe('TOOL_EXPORT SERVER-BUILT EXPORT', function() {
 		assert.equal(accepted.pfile, 'lane_q_drop.json', 'Stop still armed')
 	})
 
+	it('one unreadable job list at the end of an export paints no failure: it is asked again (RDA-268)', async function() {
+		const followers	= fake_follower_group()
+		let ended		= false
+		let refusals	= 0
+		await tool.destroy(true, true, true)
+		tool = await open_tool((instance) => {
+			instance.job_followers		= followers
+			instance.list_export_jobs	= async () => {
+				if (!ended) {
+					return jobs_response([])
+				}
+				if (refusals++===0) {
+					return transient_failure()
+				}
+				return jobs_response([{
+					job_id		: 'fake_ended_late',
+					status		: 'ended',
+					section_tipo: SECTION,
+					created_at	: new Date().toISOString(),
+					total		: EXPORT_RECORDS,
+					records		: EXPORT_RECORDS,
+					rows		: EXPORT_RECORDS,
+					files		: [],
+					error		: null
+				}])
+			}
+			instance.get_export_preview	= async () => transient_failure()
+			instance.start_export_job	= async () => accepted_lane('fake_late_lane')
+		})
+		click_export(tool)
+		const accepted = tool.export_state
+		await wait_for(() => followers.size()===1, 'the accepted export followed')
+		ended = true
+		followers.done('fake_late_lane', {is_running: false, data: {ok: true, data: {job_id: 'fake_ended_late'}}, errors: []})
+		await wait_for(() => refusals===1, 'the job list asked once')
+		await new Promise(resolve => setTimeout(resolve, 100))
+		assert.notEqual(accepted.status, 'failed', 'a list that could not be read is not a failed export')
+		await wait_for(() => accepted.status==='ended', 'the list asked again', 8000)
+		assert.equal(tool.export_ui.download_buttons.get('csv').disabled, false, 'the downloads are offered')
+	})
+
 	it('a new Export while a file is being built releases its download button', async function() {
 		const followers	= fake_follower_group()
 		let jobs		= [{
@@ -1708,6 +1751,282 @@ describe('TOOL_EXPORT REFERENCES CHECKBOX (calculated relations, per data format
 		assert.ok(saved, 'the related column is in the saved config')
 		assert.equal(saved.value_with_references, true, 'the flag rides the saved ddo')
 	})
+
+	// the tool with its server gate answering what the case needs
+	const with_probe = async function(answer, callback) {
+		const own	= Object.prototype.hasOwnProperty.call(tool, 'tool_request')
+		const saved	= tool.tool_request
+		tool.components_with_references = null
+		tool.tool_request = answer
+		try {
+			await callback()
+		} finally {
+			tool.components_with_references = null
+			if (own) { tool.tool_request = saved } else { Reflect.deleteProperty(tool, 'tool_request') }
+		}
+	}
+	const probe_answer = (value) => ({ok: true, request_id: 'test', data: {[RELATED]: value}})
+
+	it('a saved flag keeps its checkbox when the gate cannot be asked, and the failure is not remembered (RDA-334)', async function() {
+		select_format('value')
+		let calls = 0
+		await with_probe(async () => { calls++; throw new Error('network') }, async function() {
+			tool.user_selection_list.replaceChildren()
+			tool.user_selection_list.appendChild(await tool.build_export_component(related_ddo(true)))
+			assert_state('value', true)
+			assert.equal(references_nodes().check.checked, true, 'the flag that will be exported is shown')
+			const plain = await tool.build_export_component(related_ddo(false))
+			assert.equal(plain.querySelector('.export_component_references'), null, 'no flag, no answer: nothing offered')
+			assert.equal(calls, 2, 'a failed question is asked again')
+		})
+	})
+
+	it('a saved flag the server no longer admits is shown, marked, and can be cleared (RDA-334)', async function() {
+		select_format('dedalo_raw')
+		await with_probe(async () => probe_answer(false), async function() {
+			const ddo = related_ddo(true)
+			tool.user_selection_list.replaceChildren()
+			tool.user_selection_list.appendChild(await tool.build_export_component(ddo))
+			const {label, check, note} = references_nodes()
+			assert.equal(label.classList.contains('not_applicable'), true, 'marked')
+			assert.equal(note.classList.contains('hide'), false, 'the note is visible')
+			assert.equal(check.disabled, false, 'clearable whatever the format')
+			check.checked = false
+			check.dispatchEvent(new Event('change'))
+			assert.equal(ddo.value_with_references, false, 'the flag is cleared')
+			assert.equal(tool.user_selection_list.querySelector('.export_component_references'), null, 'the control goes with it')
+		})
+		select_format('value')
+	})
+
+	it('columns are placed in the given order, however late the server answers for one (RDA-291)', async function() {
+		select_format('value')
+		const slow = async () => {
+			await new Promise(resolve => setTimeout(resolve, 150))
+			return probe_answer(true)
+		}
+		const columns = [
+			related_ddo(false),
+			column_ddo('test52', 'component_input_text', false),
+			column_ddo('test17', 'component_input_text', false)
+		]
+		await with_probe(slow, async function() {
+			tool.user_selection_list.replaceChildren()
+			await tool.add_export_components(columns)
+		})
+		assert.deepEqual(tool.ar_ddo_to_export.map(el => el.tipo), columns.map(el => el.tipo), 'the saved order')
+		await tool.add_export_components([columns[1]])
+		assert.equal(tool.ar_ddo_to_export.length, 3, 'a column already in the list is not added twice')
+	})
+
+	it('Save changes stays while a preset is applied, save after save (RDA-388)', async function() {
+		const button	= tool.button_save_preset
+		const request	= data_manager.request
+		const saves		= []
+		set_applied_preset(tool, null)
+		assert.equal(button.classList.contains('hide'), true, 'no preset applied: no button')
+		data_manager.request = async (options) => {
+			saves.push(options.body)
+			return {ok: true, request_id: 'test', data: true}
+		}
+		try {
+			set_applied_preset(tool, 999999999)
+			for (let i = 1; i <= 2; i++) {
+				assert.equal(button.classList.contains('hide'), false, 'shown before save ' + i)
+				button.click()
+				assert.equal(button.disabled, true, 'one save at a time')
+				await new Promise(resolve => setTimeout(resolve, 50))
+				assert.equal(button.disabled, false, 'usable again after save ' + i)
+			}
+			assert.equal(saves.length, 2, 'both saves were sent')
+			assert.equal(saves[1].source.section_id, 999999999, 'into the applied preset')
+		} finally {
+			data_manager.request = request
+			set_applied_preset(tool, null)
+		}
+	})
+
+	it('a preset applied while other columns are still being built keeps only its own (RDA-699)', async function() {
+		select_format('value')
+		const slow = async () => {
+			await new Promise(resolve => setTimeout(resolve, 150))
+			return probe_answer(true)
+		}
+		await with_probe(slow, async function() {
+			tool.user_selection_list.replaceChildren()
+			const restore = tool.add_export_components([related_ddo(false), column_ddo('test17', 'component_input_text', false)])
+			const applied = await apply_export_preset({
+				self		: tool,
+				config		: {data_format: 'value', ar_ddo_to_export: [column_ddo('test52', 'component_input_text', false)]},
+				section_id	: null
+			})
+			await restore
+			assert.isTrue(applied)
+			assert.deepEqual(tool.ar_ddo_to_export.map(el => el.tipo), ['test52'], 'the preset alone')
+			assert.equal(tool.user_selection_list.children.length, 1, 'and in the list')
+
+			// of two presets the LAST one stays, and only it is reported as applied
+			const first = apply_export_preset({self: tool, config: {ar_ddo_to_export: [related_ddo(false)]}, section_id: 71})
+			const second = apply_export_preset({self: tool, config: {ar_ddo_to_export: [column_ddo('test17', 'component_input_text', false)]}, section_id: 72})
+			assert.deepEqual(await Promise.all([first, second]), [false, true])
+			assert.deepEqual(tool.ar_ddo_to_export.map(el => el.tipo), ['test17'])
+			assert.equal(tool.user_preset_section_id, 72)
+		})
+		set_applied_preset(tool, null)
+	})
+
+	it("a column added with '+' while its check is pending: once, and never into a later selection (RDA-1628)", async function() {
+		select_format('value')
+		const slow = async () => {
+			await new Promise(resolve => setTimeout(resolve, 150))
+			return probe_answer(true)
+		}
+		const row = document.createElement('li')
+		row.ddo = related_ddo(false)
+		const path = row.ddo.path
+		await with_probe(slow, async function() {
+			tool.user_selection_list.replaceChildren()
+			assert.isTrue(tool.add_export_component_from_row(row, path))
+			tool.add_export_component_from_row(row, path) // before the first check answers
+			await new Promise(resolve => setTimeout(resolve, 400))
+			assert.deepEqual(tool.ar_ddo_to_export.map(el => el.tipo), [row.ddo.tipo], 'one column for two taps')
+		})
+		await with_probe(slow, async function() {
+			tool.user_selection_list.replaceChildren()
+			tool.add_export_component_from_row(row, path)
+			await apply_export_preset({
+				self		: tool,
+				config		: {ar_ddo_to_export: [column_ddo('test52', 'component_input_text', false)]},
+				section_id	: null
+			})
+			await new Promise(resolve => setTimeout(resolve, 400))
+			assert.deepEqual(tool.ar_ddo_to_export.map(el => el.tipo), ['test52'], 'the preset alone')
+			assert.equal(tool.user_selection_list.children.length, 1, 'and in the list')
+		})
+		set_applied_preset(tool, null)
+	})
+
+	// the presets section answered by the case; every other request is served for real
+	const with_preset_read = async function(answer, callback) {
+		const request = data_manager.request
+		data_manager.request = async function(options) {
+			return options.body?.source?.section_tipo==='dd1781'
+				? answer(options.body)
+				: request.apply(data_manager, arguments)
+		}
+		try {
+			await callback()
+		} finally {
+			data_manager.request = request
+			set_applied_preset(tool, null)
+		}
+	}
+	const preset_answer = (entries) => ({ok: true, request_id: 'test', data: {
+		context	: [{tipo: 'dd625', section_tipo: 'dd1781', model: 'component_json', type: 'component', mode: 'edit', lang: 'lg-nolan', permissions: 2, properties: {}}],
+		data	: entries===null ? [] : [{tipo: 'dd625', section_tipo: 'dd1781', section_id: 78, mode: 'edit', lang: 'lg-nolan', entries: entries}]
+	}})
+
+	it('a preset is read from the server each time it is applied (RDA-764)', async function() {
+		let stored = ['test52']
+		const read = () => preset_answer([{id: 1, value: {ar_ddo_to_export: stored.map(tipo => column_ddo(tipo, 'component_input_text', false))}}])
+		await with_preset_read(read, async function() {
+			const before_save = await load_export_preset({section_id: 78})
+			assert.deepEqual(before_save.ar_ddo_to_export.map(el => el.tipo), ['test52'])
+			before_save.ar_ddo_to_export[0].value_with_parents = true // an unsaved tick
+			stored = ['test52', 'test17'] // 'Save changes'
+			const after_save = await load_export_preset({section_id: 78})
+			assert.deepEqual(after_save.ar_ddo_to_export.map(el => el.tipo), ['test52', 'test17'], 'what was saved')
+			assert.equal(after_save.ar_ddo_to_export[0].value_with_parents, false, 'an unsaved tick is not in the preset')
+		})
+	})
+
+	it('a preset that cannot be read, or stores nothing, leaves the tool usable and the columns alone (RDA-741)', async function() {
+		tool.user_selection_list.replaceChildren()
+		await tool.add_export_components([column_ddo('test52', 'component_input_text', false)])
+		const failures = [
+			() => ({ok: false, request_id: 'test', error: new ApiError({code: 'client.network', message: 'zz down', transport: true, retryable: true})}),
+			() => preset_answer([]),
+			() => preset_answer(null)
+		]
+		for (const answer of failures) {
+			await with_preset_read(answer, async function() {
+				const button = render_column_apply_preset({caller: {caller: tool}, section_id: 79})
+				button.click()
+				assert.equal(tool.node.classList.contains('loading'), true, 'busy while it reads')
+				await new Promise(resolve => setTimeout(resolve, 300))
+				assert.equal(tool.node.classList.contains('loading'), false, 'usable again')
+				assert.deepEqual(tool.ar_ddo_to_export.map(el => el.tipo), ['test52'], 'the columns stay')
+				assert.notEqual(tool.user_preset_section_id, 79, 'not the applied preset')
+			})
+		}
+	})
+
+	it('the media dialog offers the ladder served with the export, asking no other section (RDA-352)', async function() {
+		const get_element_context	= data_manager.get_element_context
+		const saved_state			= tool.export_state
+		const saved_models			= tool.media_components_in_data
+		let asked					= 0
+		let modal					= null
+		data_manager.get_element_context = async () => { asked++; return {ok: false, error: new ApiError({code: 'perm.denied'})} }
+		try {
+			tool.media_components_in_data	= ['component_image']
+			tool.export_state				= {preview: {media_quality_ladders: {component_image: ['original', page_globals.dedalo_image_quality_default, 'zz_other']}}}
+			modal = render_download_modal(tool)
+			const select = document.querySelector('.quality_selector.for_component_image')
+			assert.deepEqual([...select.options].map(el => el.value), ['original', page_globals.dedalo_image_quality_default, 'zz_other'])
+			assert.equal(select.value, page_globals.dedalo_image_quality_default, 'the default is selected')
+			assert.equal(asked, 0, 'no context request to a section the user may not read')
+		} finally {
+			data_manager.get_element_context = get_element_context
+			tool.export_state				= saved_state
+			tool.media_components_in_data	= saved_models
+			modal?.close?.()
+		}
+	})
+
+	it('opening with nothing remembered applies the preset marked Default; a remembered selection wins (RDA-351)', async function() {
+		const get_local_db_data	= data_manager.get_local_db_data
+		const request			= data_manager.request
+		let remembered			= null
+		const asked				= []
+		data_manager.get_local_db_data = async () => remembered
+		data_manager.request = async function(options) {
+			if (options.body?.action==='read' && options.body.source?.section_tipo==='dd1781') {
+				asked.push(options.body)
+				return {ok: true, request_id: 'test', data: {context: [], data: [{
+					tipo			: 'dd625',
+					section_tipo	: 'dd1781',
+					section_id		: 77,
+					entries			: [{id: 1, value: {
+						data_format			: 'grid_value',
+						ar_ddo_to_export	: [column_ddo('test52', 'component_input_text', false)]
+					}}]
+				}]}}
+			}
+			return request.apply(data_manager, arguments)
+		}
+		const reopen = async function() {
+			tool.ar_ddo_to_export = []
+			set_applied_preset(tool, null)
+			await tool.edit({render_level: 'content'})
+			await new Promise(resolve => setTimeout(resolve, 300))
+		}
+		try {
+			await reopen()
+			assert.equal(asked.length, 1, 'the default preset is asked for')
+			assert.deepEqual(tool.ar_ddo_to_export.map(el => el.tipo), ['test52'], 'its columns')
+			assert.equal(tool.data_format, 'grid_value', 'its format')
+			assert.equal(String(tool.user_preset_section_id), '77', 'it is the applied preset')
+
+			remembered = {value: {[SECTION]: [column_ddo('test17', 'component_input_text', false)]}}
+			await reopen()
+			assert.equal(asked.length, 1, 'nothing asked: the last selection wins')
+			assert.deepEqual(tool.ar_ddo_to_export.map(el => el.tipo), ['test17'])
+		} finally {
+			data_manager.get_local_db_data	= get_local_db_data
+			data_manager.request			= request
+		}
+	})
 })
 
 
@@ -1758,6 +2077,7 @@ describe('TOOL_EXPORT DROP MODEL (one zone, one marker)', function() {
 			compose_id				: (ddo) => ddo.tipo,
 			sync_ar_ddo_to_export() { this.synced = order() },
 			update_local_db_data() { this.saved = true },
+			add_export_components	: tool_export.prototype.add_export_components,
 			build_export_component	: async (ddo) => make_row(ddo.id)
 		}
 	}
@@ -1873,6 +2193,7 @@ describe('TOOL_EXPORT PHONE GESTURES (tap to add, buttons to reorder)', function
 			on_drop					: on_drop,
 			sync_ar_ddo_to_export() { this.synced = order() },
 			update_local_db_data() { this.saved = true },
+			add_export_components	: tool_export.prototype.add_export_components,
 			build_export_component	: async (ddo) => make_row(ddo.id),
 			add_export_component_from_row	: add_export_component_from_row,
 			move_export_component			: move_export_component,

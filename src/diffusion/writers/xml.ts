@@ -40,16 +40,16 @@
  * - NO wall-clock: consolidated artifacts are `diffusion_xml_merged.xml` /
  *   `diffusion_xml.zip` (old engine stamped `_<date>` tags — dropped like
  *   the markdown writer's zip; who/when live in the dd1758 activity log).
- * - removeRecords unlinks the canonical file only — the TS delete-side
- *   grammar (diffusion_delete.ts has no xml legacy-variant branch; PHP
- *   delete_record_file additionally globbed pre-v7 timestamped names).
- *   Publish/delete stay in lockstep with diffusion_delete.ts, the single
- *   source of truth on this side.
+ * - removeRecords unlinks the record's canonical file and the ones v6 wrote for
+ *   it (`<st>_<id>_<user>_<date>.xml`, in the directory ABOVE the service one):
+ *   the one listing every withdrawing door shares, core/diffusion_bridge/
+ *   published_files.ts recordFilesToWithdraw.
  */
 
 import { existsSync, statSync } from 'node:fs';
 import { isRegexWhitespace } from '../../config/linear_text.ts';
 import { XML_MERGED_NAME, XML_ZIP_NAME } from '../../core/diffusion_bridge/published_files.ts';
+import { ownAlpha2FromCode } from '../../core/resolve/lang_names.ts';
 import type { PublicationPlan, SectionPlan } from '../plan/types.ts';
 import type { ProjectedRow } from '../project/lang_ladder.ts';
 import {
@@ -132,11 +132,11 @@ export function renderXmlRecord(section: SectionPlan, rows: ProjectedRow[]): str
 			);
 			continue;
 		}
-		// translatable → one alpha2 child per lang (PHP :1211-1222)
+		// translatable → one child per lang (PHP :1211-1222), named by langElementName
 		lines.push(`  <${fieldName}>`);
 		for (const row of valuedRows) {
 			const value = row.columns[columnName] as string;
-			const langName = sanitizeXmlNodeName(row.lang === null ? 'nolan' : langToAlpha2(row.lang));
+			const langName = sanitizeXmlNodeName(row.lang === null ? 'nolan' : langElementName(row.lang));
 			lines.push(
 				value === ''
 					? `    <${langName}/>`
@@ -151,32 +151,14 @@ export function renderXmlRecord(section: SectionPlan, rows: ProjectedRow[]): str
 }
 
 /**
- * Dédalo lang code → alpha2 node names (PHP lang::get_alpha2_from_code). Unknown codes fall back to the
- * first two letters of the ISO-639-3 tail (deterministic, never throws).
+ * The element name of a per-language child: the ISO 639-1 code from the engine's one map
+ * (lang_names.ts), else the FULL Dédalo code. A code is never shortened by cutting it — `lg-arg`
+ * became `ar` (Arabic), `lg-est` a second `es` (RDA-465) — and a two-letter name belongs to ONE
+ * language: a variety sharing it (lg-vlca with lg-cat) keeps its full code, so no two languages of a
+ * document ever answer to the same element.
  */
-const LANG_ALPHA2: Record<string, string> = {
-	'lg-eng': 'en',
-	'lg-spa': 'es',
-	'lg-cat': 'ca',
-	'lg-fra': 'fr',
-	'lg-deu': 'de',
-	'lg-por': 'pt',
-	'lg-ita': 'it',
-	'lg-nob': 'no',
-	'lg-swe': 'sv',
-	'lg-nld': 'nl',
-	'lg-eus': 'eu',
-	'lg-glg': 'gl',
-	'lg-arb': 'ar',
-	'lg-zho': 'zh',
-	'lg-jpn': 'ja',
-	'lg-rus': 'ru',
-	'lg-ell': 'el',
-	'lg-lat': 'la',
-};
-
-export function langToAlpha2(lang: string): string {
-	return LANG_ALPHA2[lang] ?? lang.replace(/^lg-/, '').slice(0, 2);
+function langElementName(lang: string): string {
+	return ownAlpha2FromCode(lang) ?? lang;
 }
 
 /** Can `char` start an element name (`[A-Za-z_]`)? */
@@ -563,3 +545,6 @@ export const xmlWriter: DiffusionWriter = {
 		return new XmlWriterSession(plan, context);
 	},
 };
+
+/** Reached by the gates only (engineering/CONVENTIONS.md §3). */
+export const __test = { langElementName };

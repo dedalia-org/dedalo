@@ -12,7 +12,7 @@
  * walk obeys, stated over an ontology this file builds and can therefore
  * assert exactly.
  *
- * WHAT IT PINS (src/core/api/handlers/menu.ts, PHP menu::get_tree_datalist +
+ * WHAT IT PINS (src/core/api/handlers/menu.ts + ontology/area_walk.ts, PHP menu::get_tree_datalist +
  * area::get_areas):
  *   1. ROOT ORDER — roots appear in MENU_ROOT_MODEL_ORDER, not ontology order.
  *   2. SIBLING ORDER — children walk depth-first pre-order by `order_number`.
@@ -48,16 +48,13 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { config } from '../../src/config/config.ts';
-import {
-	collectAreaRows,
-	getAllAreas,
-	getMenuTreeDatalist,
-} from '../../src/core/api/handlers/menu.ts';
+import { getAllAreas, getMenuTreeDatalist } from '../../src/core/api/handlers/menu.ts';
 import {
 	areaBehaviorOf,
 	isAreaModel,
 	MENU_ROOT_MODEL_ORDER,
 } from '../../src/core/concepts/area.ts';
+import { collectAreaRows } from '../../src/core/ontology/area_walk.ts';
 import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
 import { getSecurityAccessDatalist } from '../../src/core/resolve/security_access_datalist.ts';
 import { getServerState, setServerState } from '../../src/core/resolve/server_state.ts';

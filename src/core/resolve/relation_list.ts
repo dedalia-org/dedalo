@@ -45,11 +45,12 @@ import { getFlatValueFamily } from '../components/registry.ts';
 import { mediaTypeOf } from '../concepts/media.ts';
 import { canonicalizeStoredSectionId, isSectionId } from '../concepts/section_id.ts';
 import { dataframeEntryMatches } from '../concepts/subdatum.ts';
-import { type MatrixRecord, readMatrixRecordBatch } from '../db/matrix.ts';
+import type { MatrixRecord } from '../db/matrix.ts';
 import { sql } from '../db/postgres.ts';
-import { memoizedReadMatrixRecord } from '../db/record_memo.ts';
+import { memoizedReadMatrixRecord, runWithRecordMemo } from '../db/record_memo.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { servedGeoEntry } from '../geo/entry_siblings.ts';
+import { getEffectivePropertiesByTipo, resolveDataTipo } from '../ontology/alias.ts';
 import { createOntologyCache } from '../ontology/cache_factory.ts';
 import {
 	currentOntologyGeneration,
@@ -57,12 +58,7 @@ import {
 	registerOntologyCacheClearer,
 } from '../ontology/cache_invalidation.ts';
 import { termByTipo } from '../ontology/labels.ts';
-import {
-	getColumnNameByModel,
-	getMatrixTableFromTipo,
-	getModelByTipo,
-	getNode,
-} from '../ontology/resolver.ts';
+import { findRecordTable, getModelByTipo } from '../ontology/resolver.ts';
 import { getSectionMap } from '../ontology/section_map.ts';
 import {
 	configChildrenArePerLocator,
@@ -72,16 +68,23 @@ import {
 	isImplicitConfigChild,
 	pointerIsExistenceOnly,
 } from '../relations/config_children.ts';
-import { resolveLocatorLabels } from '../relations/datalist.ts';
+import { resolveLocatorLabels, withheldTargetLabel } from '../relations/datalist.ts';
 import { componentLocators, locatorSourceOf } from '../relations/locator_source.ts';
 import { filterAuthorizedRelated } from '../relations/request_config/implicit.ts';
 import { findInverseReferences } from '../search/search_related.ts';
+import { hydrateRecords } from '../section/record_hydration.ts';
 import { cleanRelatedColumnTipos, sectionRelationListTipos } from '../section/related_list.ts';
 import type { Principal } from '../security/permissions.ts';
 import { getSectionPermissions } from '../security/permissions.ts';
-import { principalCanAccessRecord } from '../security/record_scope.ts';
+import { storedTargetInScope } from '../security/record_scope.ts';
 import { currentPrincipal } from '../security/request_context.ts';
-import { type EmissionContext, resolveComponentValue, shownItems } from './component_data.ts';
+import {
+	type EmissionContext,
+	readStoredComponentItems,
+	resolveComponentValue,
+	shownItems,
+} from './component_data.ts';
+import { pushWeighed } from './emission_budget.ts';
 import { currentDataLang } from './request_lang.ts';
 
 /** PHP export_value records_separator (join_atoms depth-0 default). */
@@ -205,10 +208,10 @@ export interface CellValueResolveOptions {
 	 * dataframe frame targets, iri label frames — and reads an IMPLICIT config's
 	 * child components there. Armed, every such crossing is asked HERE before
 	 * a single byte of the target is read; absent (the interactive callers —
-	 * relation_list panel, Referencias, related labels), no RECORD crossing is
-	 * asked (their own doors scope their output), but the IMPLICIT children
-	 * still answer to the edit form's STEP 5 filter for the ALS principal
-	 * (readableChildren — the same predicate the frontier key binds).
+	 * relation_list panel, Referencias, related labels), the crossing is judged
+	 * for the ALS principal by {@link canCrossInteractiveTarget}, and the IMPLICIT
+	 * children answer to the edit form's STEP 5 filter (readableChildren — the
+	 * same predicate the frontier key binds).
 	 *
 	 * A seam of FUNCTIONS, not a scope object: the caller owns the law (the
 	 * export binds the frontier's THROW, diffusion/export/atoms.ts), and this
@@ -394,6 +397,8 @@ export interface MediaReadAddress {
 	/** A matrix record address (positive integer) — never an external remote id. */
 	readonly sectionId: number;
 	readonly componentTipo: string;
+	/** Present when some item has no default-quality file: the cell does not name it. */
+	readonly partlyShown?: true;
 }
 
 /**
@@ -421,8 +426,19 @@ function reportMediaRead(
 	opts: CellValueResolveOptions | undefined,
 	items: unknown,
 	address: MediaReadAddress,
+	defaultQuality: string | undefined,
 ): void {
-	if (opts?.onMediaRead !== undefined && mediaItemsHoldAFile(items)) opts.onMediaRead(address);
+	if (opts?.onMediaRead === undefined || !mediaItemsHoldAFile(items)) return;
+	const partly = (items as unknown[]).some(
+		(item) => mediaItemsHoldAFile([item]) && !holdsQuality(item, defaultQuality),
+	);
+	opts.onMediaRead(partly ? { ...address, partlyShown: true } : address);
+}
+
+/** Does one stored media item name a file of `quality`? */
+function holdsQuality(item: unknown, quality: string | undefined): boolean {
+	const info = (item as { files_info?: { quality?: string; file_path?: string }[] }).files_info;
+	return (info ?? []).some((file) => file?.quality === quality && (file?.file_path ?? '') !== '');
 }
 
 /** Append `address` to `list` unless an equal address is already there. */
@@ -578,22 +594,28 @@ export async function resolveRelationTargetValues(
 }
 
 /**
- * SEC7-089: interactive callers without an explicit export frontier still
- * enforce target section read grant and record scope for content reads.
- * Existence-only pointers (T0-9 D6) emit section name + section_id only.
+ * THE INTERACTIVE CROSSING (SEC7-089; RDA-134, WC-2026-12-23-relation-cell-targets):
+ * may the ALS principal's cell read this stored target? Asked by every crossing of
+ * this module when no frontier is armed — a relation's targets, a frame's, an iri
+ * label frame's. Two keys:
+ *  - the SECTION: the children of an explicit (curator-configured) map are served at
+ *    the subdatum floor, as the edit form serves them (owner decision D3), so they
+ *    ask no grant on the target section; implicit children need one;
+ *  - the RECORD: the reader's projects and record list, whatever the map
+ *    (record_scope.ts storedTargetInScope — a remote record of an external service
+ *    and the root user are not records the scope can judge).
+ * No principal = an internal resolution = no question.
  */
 async function canCrossInteractiveTarget(
 	targetSection: string,
 	targetId: number | string,
-	existenceOnly: boolean,
+	children: readonly ConfigChild[],
 ): Promise<boolean> {
-	if (existenceOnly) return true;
 	const principal = currentPrincipal();
 	if (principal === undefined) return true;
-	const numericId = Number(targetId);
-	if ((await getSectionPermissions(principal, targetSection)) < 1) return false;
-	if (!Number.isInteger(numericId)) return false;
-	return principalCanAccessRecord(targetSection, numericId, principal, 'read');
+	const servedAtFloor = children.some((child) => !child.implicit);
+	if (!servedAtFloor && (await getSectionPermissions(principal, targetSection)) < 1) return false;
+	return storedTargetInScope(principal, targetSection, targetId);
 }
 
 /** Per-target media capture sink forwarding to the caller's own `onMediaRead`. */
@@ -664,15 +686,38 @@ async function resolveOneTargetChild(
 async function canCrossRelationTarget(
 	targetSection: string,
 	targetId: number | string,
-	targetChildren: readonly { tipo: string; isDataframe?: boolean }[],
+	targetChildren: readonly (ConfigChild & { isDataframe?: boolean })[],
 	existenceOnly: boolean,
-	opts: CellValueResolveOptions,
+	opts: CellValueResolveOptions | undefined,
 ): Promise<boolean> {
 	if (opts?.frontier !== undefined) {
 		const reads = targetChildren.filter((child) => !child.isDataframe).map((child) => child.tipo);
 		return opts.frontier.crossRecord(targetSection, targetId, reads);
 	}
-	return canCrossInteractiveTarget(targetSection, targetId, existenceOnly);
+	// an existence-only pointer (T0-9 D6) names its section and id, nothing more
+	return existenceOnly || canCrossInteractiveTarget(targetSection, targetId, targetChildren);
+}
+
+/**
+ * The entry of a target canCrossRelationTarget refused, or null for none. An
+ * INTERACTIVE reader sees the `restricted` marker of the edit form and of every
+ * list label (C6, RDA-303) — without the target's address; a section they hold
+ * no grant on (implicit children) stays silent, as resolveLocatorLabels answers.
+ * An export drops the target: its frontier already accounts for what it withheld.
+ */
+async function withheldTargetValue(
+	index: number,
+	targetSection: string,
+	targetId: number | string,
+	children: readonly ConfigChild[],
+	opts: CellValueResolveOptions | undefined,
+): Promise<RelationTargetValue | null> {
+	const principal = currentPrincipal();
+	if (opts?.frontier !== undefined || principal === undefined) return null;
+	const servedAtFloor = children.some((child) => !child.implicit);
+	if (!servedAtFloor && (await getSectionPermissions(principal, targetSection)) < 1) return null;
+	const label = await withheldTargetLabel(targetSection, targetId);
+	return label === null ? null : { index, sectionTipo: null, sectionId: null, parts: [label] };
 }
 
 /** resolveRelationTargetValues inside its cycle guard (`opts` carries the trail). */
@@ -687,7 +732,7 @@ async function expandRelationTargets(
 ): Promise<RelationTargetValue[]> {
 	const model = await getModelByTipo(componentTipo);
 	if (model === null) return [];
-	const table = await getMatrixTableFromTipo(sectionTipo);
+	const table = await findRecordTable(sectionTipo);
 	if (table === null) return [];
 	// The loader seam consults AFTER the null-table early-return (parity
 	// keystone: a cached loader must never resolve what the default can't).
@@ -705,7 +750,11 @@ async function expandRelationTargets(
 		ceilingReadLimit(ceiling),
 	);
 	if (locators.length === 0) return [];
-	const window = relationTargetWindow(locators.length, ceiling, model);
+	const window = targetWindow(
+		locators.length,
+		ceiling,
+		locatorSourceOf(model) === 'relation_index',
+	);
 
 	// A per-locator component (config-less relation_index) has no static
 	// children: they are derived per target section below. ANY relation_index
@@ -747,7 +796,17 @@ async function expandRelationTargets(
 				existenceOnly,
 				opts,
 			);
-			if (!canCross) continue;
+			if (!canCross) {
+				const withheld = await withheldTargetValue(
+					index,
+					targetSection,
+					targetId as number | string,
+					targetChildren,
+					opts,
+				);
+				if (withheld !== null) targets.push(withheld);
+				continue;
+			}
 			// Media capture per TARGET (onMediaRead): the addresses read below this
 			// target land on target.media AND reach the caller's own sink.
 			const { targetMedia, childOpts } = createTargetMediaCapture(opts);
@@ -787,7 +846,7 @@ async function expandRelationTargets(
 			});
 		}
 	} else {
-		const properties = (await getNode(componentTipo))?.properties ?? null;
+		const properties = (await getEffectivePropertiesByTipo(componentTipo)) ?? null;
 		for (let index = 0; index < window.shown; index++) {
 			const locator = locators[index] as { section_tipo?: unknown; section_id?: unknown };
 			// THE FRONTIER (T0-1): the label is read from the TARGET record. Its
@@ -850,8 +909,8 @@ function ceilingReadLimit(ceiling: number | false): number | undefined {
 	return ceiling === false ? undefined : ceiling + 1;
 }
 
-/** How many of a relation cell's targets resolve, and the count its closing part names. */
-interface RelationTargetWindow {
+/** How many of a cell's targets resolve, and the count its closing part names. */
+interface TargetWindow {
 	shown: number;
 	/** The total to name in the closing part; null = nothing was cut. */
 	total: number | null;
@@ -859,34 +918,36 @@ interface RelationTargetWindow {
 }
 
 /**
- * The cell's window over `count` locators under `ceiling` (RCZ-018), charged
- * BEFORE any target is read: RELATED_CELL_UNITS per target it will resolve. A
- * computed relation_index slice was read with `ceiling + 1`, so its count past
- * the ceiling is a lower bound; a stored slice is the whole bag.
+ * The cell's window over `count` targets under `ceiling` (RCZ-018), charged BEFORE
+ * any target is read: RELATED_CELL_UNITS per target it will resolve. Every fan-out
+ * of the module into other records goes through it: a relation's locators, the frames
+ * of one main item, the label frames of an iri's items (RDA-223). `countIsLowerBound`:
+ * a computed relation_index slice was read with `ceiling + 1`; a stored one is whole.
  */
-function relationTargetWindow(
+function targetWindow(
 	count: number,
 	ceiling: number | false,
-	model: string,
-): RelationTargetWindow {
+	countIsLowerBound = false,
+): TargetWindow {
 	const shown = ceiling === false ? count : Math.min(count, ceiling);
 	chargeRequestBudget(shown * RELATED_CELL_UNITS, 'relation_list.targets');
 	if (shown === count) return { shown, total: null, totalIsLowerBound: false };
-	return {
-		shown,
-		total: count,
-		totalIsLowerBound: locatorSourceOf(model) === 'relation_index',
-	};
+	return { shown, total: count, totalIsLowerBound: countIsLowerBound };
 }
 
 /** A clamped cell closes with `… (N)` / `… (N+)` — a shortened list says so. */
-function appendClosingTarget(targets: RelationTargetValue[], window: RelationTargetWindow): void {
+function closingPart(window: TargetWindow): string {
+	return `\u2026 (${window.total}${window.totalIsLowerBound ? '+' : ''})`;
+}
+
+/** The closing part of a clamped relation cell, as its last target. */
+function appendClosingTarget(targets: RelationTargetValue[], window: TargetWindow): void {
 	if (window.total === null) return;
 	targets.push({
 		index: window.shown,
 		sectionTipo: null,
 		sectionId: null,
-		parts: [`\u2026 (${window.total}${window.totalIsLowerBound ? '+' : ''})`],
+		parts: [closingPart(window)],
 	});
 }
 
@@ -912,8 +973,9 @@ export async function resolveDataframeFlatValue(
 	if (pairId === undefined || pairId === null) return null;
 	const slot = ((record.columns.relation as Record<string, unknown[]> | null)?.[frameTipo] ??
 		[]) as Record<string, unknown>[];
+	const mainDataTipo = await resolveDataTipo(mainComponentTipo);
 	const paired = slot.filter((entry) =>
-		dataframeEntryMatches(entry as never, mainComponentTipo, pairId, frameTipo),
+		dataframeEntryMatches(entry as never, mainDataTipo, pairId, frameTipo),
 	);
 	if (paired.length === 0) return null;
 	// THE FRONTIER: the frames are the OWNER's data — crossed on the owner, per
@@ -941,7 +1003,8 @@ export async function resolveDataframeFlatValue(
 
 	const frameSeparator = await componentFieldsSeparator(frameTipo);
 	const frameParts: string[] = [];
-	for (const frame of paired) {
+	const window = targetWindow(paired.length, targetCeilingOf(opts));
+	for (const frame of paired.slice(0, window.shown)) {
 		const frameTarget = frame as { section_tipo?: unknown; section_id?: unknown };
 		if (typeof frameTarget.section_tipo !== 'string' || frameTarget.section_id === undefined) {
 			continue;
@@ -953,31 +1016,14 @@ export async function resolveDataframeFlatValue(
 			frameTarget.section_tipo,
 			opts,
 		);
-		if (opts?.frontier !== undefined) {
-			if (
-				!(await opts.frontier.crossRecord(
-					frameTarget.section_tipo,
-					frameTarget.section_id as number | string,
-					readableFrameChildren.map((child) => child.tipo),
-				))
-			) {
-				continue;
-			}
-		} else {
-			// SEC7-089: interactive callers must enforce target section grant and
-			// record scope before expanding dataframe target records.
-			const principal = currentPrincipal();
-			if (principal !== undefined) {
-				const numericId = Number(frameTarget.section_id);
-				if (
-					(await getSectionPermissions(principal, frameTarget.section_tipo)) < 1 ||
-					!Number.isInteger(numericId) ||
-					!(await principalCanAccessRecord(frameTarget.section_tipo, numericId, principal, 'read'))
-				) {
-					continue;
-				}
-			}
-		}
+		const crosses = await canCrossRelationTarget(
+			frameTarget.section_tipo,
+			frameTarget.section_id as number | string,
+			readableFrameChildren,
+			false,
+			opts,
+		);
+		if (!crosses) continue;
 		const fields: string[] = [];
 		for (const child of readableFrameChildren) {
 			const value = await resolveCellValue(
@@ -993,6 +1039,7 @@ export async function resolveDataframeFlatValue(
 		}
 		if (fields.length > 0) frameParts.push(fields.join(frameSeparator));
 	}
+	if (window.total !== null) frameParts.push(closingPart(window));
 	return frameParts.length > 0 ? frameParts.join(frameSeparator) : null;
 }
 
@@ -1057,24 +1104,16 @@ async function resolveIriFrameTitle(
 	unresolved: string[],
 	opts: CellValueResolveOptions | undefined,
 ): Promise<string | null> {
-	if (opts?.frontier !== undefined) {
-		if (!(await opts.frontier.crossRecord(frame.sectionTipo, frame.sectionId, null))) {
-			return null;
-		}
-	} else {
-		// SEC7-089: interactive IRI label frames require section grant + record scope.
-		const principal = currentPrincipal();
-		if (principal !== undefined) {
-			const numericId = Number(frame.sectionId);
-			if (
-				(await getSectionPermissions(principal, frame.sectionTipo)) < 1 ||
-				!Number.isInteger(numericId) ||
-				!(await principalCanAccessRecord(frame.sectionTipo, numericId, principal, 'read'))
-			) {
-				return null;
-			}
-		}
-	}
+	const crosses =
+		opts?.frontier === undefined
+			? await canCrossInteractiveTarget(
+					frame.sectionTipo,
+					frame.sectionId,
+					// the frame node's own ddo_map declares them (resolve_title.ts frameLabelTipos)
+					frame.labelTipos.map((tipo) => ({ tipo, implicit: false })),
+				)
+			: await opts.frontier.crossRecord(frame.sectionTipo, frame.sectionId, null);
+	if (!crosses) return null;
 	const labels = await resolveIriFrameLabels(frame, lang, unresolved, opts);
 	return labels.length > 0 ? labels.join(', ') : null;
 }
@@ -1219,7 +1258,7 @@ export async function resolveCellItems(
 		return resolveInfoCellItems(sectionTipo, address, componentTipo, lang, opts);
 	}
 
-	const table = await getMatrixTableFromTipo(sectionTipo);
+	const table = await findRecordTable(sectionTipo);
 	if (table === null) return null;
 	// The loader seam consults AFTER the null-table early-return (parity
 	// keystone: a cached loader must never resolve what the default can't).
@@ -1257,7 +1296,7 @@ export async function resolveCellItems(
 		// Referencias cell and every tool_export cell (2026-08 oh1 beta §5.6).
 		// There is now exactly ONE formatter, in the component's own home;
 		// date_flat_value_single_source_tripwire.test.ts keeps it that way.
-		const dateMode = dateModeOf((await getNode(componentTipo))?.properties);
+		const dateMode = dateModeOf(await getEffectivePropertiesByTipo(componentTipo));
 		const periodLabels = dateMode === 'period' ? await resolvePeriodLabels() : undefined;
 		const { value } = await resolveComponentValue(record, componentTipo, model, lang);
 		const parts = ((value ?? []) as unknown[]).map((item) =>
@@ -1298,15 +1337,14 @@ export async function resolveCellItems(
 		// config.media.exportBase (DEDALO_MEDIA_EXPORT_BASE) — the EXPORT base,
 		// distinct from webBase: unset means the cell is reported unresolved, never
 		// guessed. Already trailing-slash-normalized by the config builder.
-		const column = getColumnNameByModel(model) ?? 'media';
-		const items = ((
-			record.columns[column as keyof typeof record.columns] as Record<string, unknown[]> | null
-		)?.[componentTipo] ?? []) as { files_info?: { quality?: string; file_path?: string }[] }[];
-		// The ADDRESS is reported before the URL is formatted (onMediaRead): a
-		// capture must not depend on the export base being configured.
-		reportMediaRead(opts, items, { sectionTipo, sectionId: address, componentTipo });
-		const mediaBase = config.media.exportBase;
+		const items = ((await readStoredComponentItems(record, componentTipo, model)) ?? []) as {
+			files_info?: { quality?: string; file_path?: string }[];
+		}[];
+		// Reported before the URL is formatted: a capture must not need the export base.
 		const defaultQuality = mediaTypeOf(model)?.defaultQuality;
+		const read = { sectionTipo, sectionId: address, componentTipo };
+		reportMediaRead(opts, items, read, defaultQuality);
+		const mediaBase = config.media.exportBase;
 		if (mediaBase === undefined || mediaBase === '' || defaultQuality === undefined) {
 			if (!unresolved.includes(model)) unresolved.push(model);
 			return null;
@@ -1388,8 +1426,7 @@ async function resolveInfoCellItems(
 		sectionId,
 		mode: 'list',
 		lang,
-		userId: principal?.userId,
-		isAdmin: principal?.isGlobalAdmin,
+		principal,
 	});
 	if (outputs === null) return null;
 	const parts = outputs.flatMap((output) => output.values.map(infoOutputValueString));
@@ -1426,26 +1463,30 @@ async function resolveIriCellItems(
 	// the label, and "no frame ⇒ no title") lives in ONE place,
 	// components/component_iri/resolve_title.ts. Only the order and this
 	// path's own record seam are local.
-	const titles = await resolveIriTitles(record, componentTipo, (frame) =>
-		resolveIriFrameTitle(frame, lang, unresolved, opts),
+	// Each item may read one label record: windowed and charged like a relation's
+	// targets (RDA-223).
+	const stored = ((await readStoredComponentItems(record, componentTipo, 'component_iri')) ??
+		[]) as StoredIriItem[];
+	const window = targetWindow(stored.length, targetCeilingOf(opts));
+	const shown = stored.slice(0, window.shown);
+	const titles = await resolveIriTitles(
+		record,
+		componentTipo,
+		(frame) => resolveIriFrameTitle(frame, lang, unresolved, opts),
+		new Set(shown.map((item) => String(item?.id))),
 	);
 	const glue = await iriFieldsGlue(componentTipo, opts);
 	const parts: string[] = [];
-	for (const item of storedIriItems(record, componentTipo)) {
+	for (const item of shown) {
 		const part = joinIriItemFields(item, titles.get(String(item?.id)), glue);
 		if (part !== null) parts.push(part);
 	}
+	if (window.total !== null) parts.push(closingPart(window));
 	return parts.length > 0 ? parts : null;
 }
 
 /** One stored component_iri item (raw: either key may be missing). */
 type StoredIriItem = { iri?: unknown; id?: number | string };
-
-/** The stored iri items of `componentTipo` on the record ([] when none). */
-function storedIriItems(record: MatrixRecord, componentTipo: string): StoredIriItem[] {
-	return ((record.columns.iri as Record<string, unknown[]> | null)?.[componentTipo] ??
-		[]) as StoredIriItem[];
-}
 
 /** The glue: caller ddo → properties → ', ' (PHP component_iri :354-358). */
 async function iriFieldsGlue(
@@ -1512,7 +1553,7 @@ export async function componentSeparators(
 	const cached = componentSeparatorsCache.get(cacheKey);
 	if (cached !== undefined) return cached;
 	const generation = currentOntologyGeneration();
-	const properties = ((await getNode(componentTipo))?.properties ?? null) as {
+	const properties = ((await getEffectivePropertiesByTipo(componentTipo)) ?? null) as {
 		source?: { request_config?: unknown };
 		fields_separator?: unknown;
 		records_separator?: unknown;
@@ -1628,8 +1669,9 @@ export async function buildRelationList(
 	// related search's own SQL (security/record_scope.ts rowScopeFor): the window
 	// is cut from the SCOPED owner sequence, so a page is full while more of the
 	// caller's records exist, and it is the same set the paginator count counts.
-	// Global admins are unscoped inside the predicate; no principal (internal /
-	// test callers) = no scope.
+	// A global admin is unscoped inside the predicate unless their own user record
+	// holds a Records filter list (dd478, RCY-163); no principal (internal / test
+	// callers) = no scope.
 	const scope =
 		options.principal === undefined
 			? undefined
@@ -1660,8 +1702,10 @@ export async function buildRelationList(
 		relationListCellCount(hits, columnsBySection) * RELATED_CELL_UNITS,
 		'relation_list.cells',
 	);
-	const loadRecord = await prefetchedRecordLoader(hits);
-	return relationListGrid(hits, columnsBySection, lang, loadRecord);
+	// one record memo per grid: what it keeps is weighed as it is read (RDA-042)
+	return runWithRecordMemo(async () =>
+		relationListGrid(hits, columnsBySection, lang, await prefetchedRecordLoader(hits)),
+	);
 }
 
 /** Per referencing section, in first-sight order: its authorized grid columns. */
@@ -1696,7 +1740,7 @@ type RecordLoader = (
 ) => Promise<MatrixRecord | null>;
 
 /** The hit ids per section, in first-sight order (one batch read each). */
-function hitIdsBySection(
+export function hitIdsBySection(
 	hits: readonly { section_tipo: string; section_id: number }[],
 ): Map<string, number[]> {
 	const idsBySection = new Map<string, number[]>();
@@ -1721,8 +1765,8 @@ async function prefetchedRecordLoader(
 ): Promise<RecordLoader> {
 	const recordCache = new Map<string, MatrixRecord | null>();
 	for (const [sectionTipo, ids] of hitIdsBySection(hits)) {
-		const table = (await getMatrixTableFromTipo(sectionTipo)) ?? 'matrix';
-		const records = await readMatrixRecordBatch(table, sectionTipo, ids);
+		const table = (await findRecordTable(sectionTipo)) ?? 'matrix';
+		const records = await hydrateRecords(table, sectionTipo, ids);
 		for (const id of ids) recordCache.set(`${sectionTipo}/${id}`, records.get(id) ?? null);
 	}
 	return async (tableName, sectionTipo, sectionId) => {
@@ -1799,7 +1843,7 @@ async function relationListGrid(
 				{ loadRecord, targetCeiling: INTERACTIVE_TARGET_CEILING },
 			);
 			if (value !== null) cell.value = value;
-			data.push(cell);
+			pushWeighed(data, cell);
 		}
 	}
 	return { context, data, unresolved };

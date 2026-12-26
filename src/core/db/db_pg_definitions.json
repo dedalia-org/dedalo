@@ -431,6 +431,36 @@
 			"info": "Used to search string literals as full components data"
 		},
 		{
+			"tables": [
+				"matrix",
+				"matrix_activities",
+				"matrix_dataframe",
+				"matrix_dd",
+				"matrix_hierarchy",
+				"matrix_hierarchy_main",
+				"matrix_indexations",
+				"matrix_langs",
+				"matrix_layout",
+				"matrix_layout_dd",
+				"matrix_list",
+				"matrix_nexus",
+				"matrix_nexus_main",
+				"matrix_notes",
+				"matrix_ontology",
+				"matrix_ontology_main",
+				"matrix_profiles",
+				"matrix_projects",
+				"matrix_test",
+				"matrix_tools",
+				"matrix_users"
+			],
+			"add": "CREATE INDEX IF NOT EXISTS {$table}_name_fold_idx ON {$table} USING gin ((string_to_array(regexp_replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(translate(lower(normalize(jsonb_path_query_array(string, '$.*[*].value ? (@.type() == \"string\" || @.type() == \"number\" || @.type() == \"boolean\").string() ? (@ like_regex \"^[^\\\"\\\\\\\\]{1,255}$\")')::text, NFD) COLLATE \"pg_c_utf8\"), 'µſςϐϑϕϖϰϱϵͅᲀᲁᲂᲃᲄᲅᲆᲇᲈ', 'μsσβθφπκρειвдосттъѣꙋ'), 'ß', 'ss'), 'ŉ', 'ʼn'), 'ẚ', 'aʾ'), 'ﬀ', 'ff'), 'ﬁ', 'fi'), 'ﬂ', 'fl'), 'ﬃ', 'ffi'), 'ﬄ', 'ffl'), 'ﬅ', 'st'), 'ﬆ', 'st'), 'և', 'եւ'), 'ﬓ', 'մն'), 'ﬔ', 'մե'), 'ﬕ', 'մի'), 'ﬖ', 'վն'), 'ﬗ', 'մխ'), '^\\[\"|\"\\]$', '', 'g'), '\", \"')));",
+			"drop": "DROP INDEX IF EXISTS {$table}_name_fold_idx",
+			"sample": "SELECT section_id FROM matrix WHERE string_to_array(regexp_replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(translate(lower(normalize(jsonb_path_query_array(string, '$.*[*].value ? (@.type() == \"string\" || @.type() == \"number\" || @.type() == \"boolean\").string() ? (@ like_regex \"^[^\\\"\\\\\\\\]{1,255}$\")')::text, NFD) COLLATE \"pg_c_utf8\"), 'µſςϐϑϕϖϰϱϵͅᲀᲁᲂᲃᲄᲅᲆᲇᲈ', 'μsσβθφπκρειвдосттъѣꙋ'), 'ß', 'ss'), 'ŉ', 'ʼn'), 'ẚ', 'aʾ'), 'ﬀ', 'ff'), 'ﬁ', 'fi'), 'ﬂ', 'fl'), 'ﬃ', 'ffi'), 'ﬄ', 'ffl'), 'ﬅ', 'st'), 'ﬆ', 'st'), 'և', 'եւ'), 'ﬓ', 'մն'), 'ﬔ', 'մե'), 'ﬕ', 'մի'), 'ﬖ', 'վն'), 'ﬗ', 'մխ'), '^\\[\"|\"\\]$', '', 'g'), '\", \"') @> ARRAY['mi-001'] LIMIT 10",
+			"name": "all_matrix_name_fold_idx",
+			"info": "The media-name check: is a file name (component_image properties.image_id) already the value of another record, under the equality of a case- and normalization-insensitive volume? One key per stored value of up to 255 characters, case-folded (src/core/concepts/file_name_fold.ts); a value holding a quote or a backslash is left out (no file name holds one). Asked by src/core/db/matrix.ts foldedHolderSql, which rechecks the component and the value on the row. Same tables as the string search store (no log table). Shipped by the ONLINE migration 0023, which replaces the index of 0022 (<table>_string_fold_idx: NFC + lower case; owner decision 2026-12-23, RDA-175, RDA-640)."
+		},
+		{
 			"tables": ["matrix_string_search"],
 			"add": "CREATE INDEX IF NOT EXISTS {$table}_gin_idx ON {$table} USING gin (component_tipo, string gin_trgm_ops);",
 			"drop": "DROP INDEX IF EXISTS {$table}_gin_idx",

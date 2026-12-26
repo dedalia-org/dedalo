@@ -144,7 +144,7 @@ export type BulkRevertSkipReason =
 	| 'out_of_scope'
 	/** legacy key: no pre-run row, and the record was not born in the run */
 	| 'no_pre_batch_state'
-	/** the model resolves to no matrix column, or the section to no table */
+	/** the model resolves to no matrix column, or stores no value (derived), or the section to no table */
 	| 'no_column'
 	/** legacy key: a lang-sliced value nothing can name a language for */
 	| 'no_lang'
@@ -155,6 +155,9 @@ export type BulkRevertSkipReason =
 	 *  pair (time machine off, another run, a direct write): the earliest
 	 *  BEFORE is no longer what undoing this run alone returns to */
 	| 'interleaved_write'
+	/** a media key whose files the run replaced: the previous ones are in `deleted/`, and
+	 *  record and files stay together as the run left them (bulk_revert_media.ts) */
+	| 'media_replaced'
 	/** a record the run created was kept (see bulk_revert_records.ts) */
 	| 'created_record_kept'
 	/** a record the run's cascade deleted could not be undeleted (its
@@ -522,6 +525,16 @@ async function unitInScope(
 	);
 }
 
+/** The units per record address, in the order given. */
+function groupUnitsByRecord(units: readonly RevertUnit[]): Map<string, RevertUnit[]> {
+	const byRecord = new Map<string, RevertUnit[]>();
+	for (const unit of units) {
+		const address = recordAddress(unit.sectionTipo, unit.sectionId);
+		byRecord.set(address, [...(byRecord.get(address) ?? []), unit]);
+	}
+	return byRecord;
+}
+
 async function executeRevert(ctx: ToolActionContext, run: RevertRun): Promise<ToolResponse> {
 	const { userId, principal } = ctx;
 	const requestId = toolRequestId(ctx);
@@ -533,14 +546,11 @@ async function executeRevert(ctx: ToolActionContext, run: RevertRun): Promise<To
 	const activity = { logActivity, host: hostFromClientIp(ctx.clientIp), userId };
 	// The revert's units per record (newest first, the order it applies them):
 	// what a cascade record is judged against (bulk_revert_records.ts producedStateOf).
-	const unitsByRecord = new Map<string, RevertUnit[]>();
-	for (const unit of run.plan.units) {
-		const address = recordAddress(unit.sectionTipo, unit.sectionId);
-		unitsByRecord.set(address, [...(unitsByRecord.get(address) ?? []), unit]);
-	}
+	const unitsByRecord = groupUnitsByRecord(run.plan.units);
 	const recordContext = {
 		principal,
 		userId,
+		clientIp: ctx.clientIp,
 		newBulkId: run.newBulkId,
 		keyAddresses: run.plan.keyAddresses,
 		unitsByRecord,
@@ -576,6 +586,7 @@ async function executeRevert(ctx: ToolActionContext, run: RevertRun): Promise<To
 	const unitContext = {
 		principal,
 		userId,
+		clientIp: ctx.clientIp,
 		newBulkId: run.newBulkId,
 		runCreatedDate: run.createdDate,
 		bulkId: run.bulkProcessId,
@@ -1047,8 +1058,10 @@ async function afterUnitCommit(
 	report.tally.exactDone += result.unchanged;
 	for (const written of result.written) {
 		const { key } = written;
-		if (written.inexact === null) report.tally.exactDone += 1;
-		else report.markInexact(locateKey(key), written.inexact);
+		const mediaErrors = (await written.mediaFiles?.()) ?? [];
+		const inexact = written.inexact ?? (mediaErrors.length > 0 ? 'media_not_restored' : null);
+		if (inexact === null) report.tally.exactDone += 1;
+		else report.markInexact(locateKey(key), inexact);
 		await activity.logActivity({
 			what: 'RECOVER COMPONENT',
 			tipo: key.sectionTipo, // WHERE = the SECTION tipo (PHP), not the component

@@ -25,8 +25,8 @@
  * probe (spec §8, P2–P4); this is what makes a renderer change that breaks them red offline.
  */
 
-import { mountVisible, mountWritable, parseProperties } from './systemd_reach';
 import { unitDirectives, unitValues } from './lead1b_contract';
+import { mountVisible, mountWritable, parseProperties } from './systemd_reach';
 
 export interface Principal {
   readonly name: string;

@@ -193,7 +193,6 @@ diffusion_server_control.prototype.build = async function(autoload=false) {
 diffusion_server_control.prototype.widget_request = async function(action, options={}, timeout=60*1000) {
 
 	const api_response = await data_manager.request({
-		use_worker	: true,
 		body		: {
 			dd_api			: 'dd_area_maintenance_api',
 			action			: 'widget_request',
@@ -226,7 +225,7 @@ diffusion_server_control.prototype.widget_request = async function(action, optio
 * widget API cannot carry a stream at all. dd_area_maintenance_api builds its
 * result as {status, body} from a WidgetResponse, which has no stream slot, so
 * the server's streaming branch can never fire for a widget action — and
-* widget_request's transport (data_manager.request with use_worker:true) never
+* widget_request's transport (data_manager.request) never
 * touches response.body in any case. So the live feed goes direct, which is the
 * documented "shared/infra logic" exception to the widget-API policy. Every
 * MUTATING action stays on widget_request.
@@ -251,15 +250,14 @@ diffusion_server_control.prototype.follow_queue = function() {
 
 /**
 * CANCEL_PROCESS
-* Cancels a single active diffusion job (queued or running) by its client
-* process_id. The server marks the durable queue row cancelled (admin scope);
+* Cancels ONE active diffusion job (queued or running) by its durable job_id. The server marks the durable queue row cancelled (admin scope);
 * a running runner honors the flag between batches, a queued job finalizes at
 * once. Global-admin gated server-side.
-* @param {string} process_id - The client process id shown in this.value.jobs[n].process_id.
+* @param {string} job_id - The durable job id shown in this.value.jobs[n].job_id.
 * @returns {Promise<Object>} api_response { result: boolean, msg: string, errors: Array }
 */
-diffusion_server_control.prototype.cancel_process = async function(process_id) {
-	return this.widget_request('cancel_process', { process_id : process_id })
+diffusion_server_control.prototype.cancel_process = async function(job_id) {
+	return this.widget_request('cancel_process', { job_id : job_id })
 }//end cancel_process
 
 

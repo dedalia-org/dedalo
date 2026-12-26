@@ -45,6 +45,48 @@ describe('conformTmFilter — number columns (id/section_id/bulk_process_id)', (
 		expect(one('dd1573', null, '!*').sql).toBe('id IS NULL');
 		expect(one('dd1371', null, '*').sql).toBe('bulk_process_id IS NOT NULL');
 	});
+	test('every operator the panel offers on a number is applied; another is refused', () => {
+		const range = { sql: '(section_id >= $1 AND section_id <= $2)', params: [5, 9] };
+		expect(one('dd1212', ['5...9'], '')).toEqual(range);
+		expect(one('dd1212', ['5...9'], '...')).toEqual(range);
+		expect(one('dd1212', ['5...'], '')).toEqual({ sql: '(section_id >= $1)', params: [5] });
+		expect(one('dd1212', ['...'], '')).toEqual({ sql: null, params: [] }); // an empty range
+		const list = { sql: '(section_id = $1 OR section_id = $2)', params: [5, 9] };
+		expect(one('dd1212', ['5,9'], '')).toEqual(list);
+		expect(one('dd1212', ['5,9'], ',')).toEqual(list);
+		// '-' was read as '=': the one record it asked to leave out
+		expect(refusalOfSync(() => one('dd1212', ['5'], '-')).code).toBe('search.invalid_sqo');
+	});
+	test('RDA-660: a second operator inside the number text is refused, never read as a list', () => {
+		for (const q of ['!=5,9', '>100,200', '>=5,9', '5,>9', '1...5,9']) {
+			expect(refusalOfSync(() => one('dd1212', [q], '')).code, q).toBe('search.invalid_sqo');
+		}
+		expect(one('dd1212', ['!=5'], '').sql).toContain('section_id');
+		// text beside a number is one value of the list that matches no row
+		expect(one('dd1212', ['5,abc'], '').params).toEqual([5]);
+	});
+
+	test("'*' and '!*' typed in the value box ask what they ask in the operator box", () => {
+		for (const tipo of ['dd1212', 'dd559', 'dd577', 'dd1574']) {
+			for (const operator of ['*', '!*']) {
+				expect(one(tipo, [operator], '')).toEqual(one(tipo, null, operator));
+			}
+		}
+	});
+	test('RDA-1668: a value beside `!*` (or `*` outside a text) is refused; on a text the star anchors', () => {
+		for (const [tipo, q, operator] of [
+			['dd1212', '5', '!*'],
+			['dd1212', '5', '*'],
+			['dd559', '2026', '!*'],
+			['dd577', 'test3', '!*'],
+			['dd1574', 'x', '!*'],
+			['dd578', { section_tipo: 'dd128', section_id: 1 }, '!*'],
+		] as const) {
+			expect(refusalOfSync(() => one(tipo, [q], operator)).code, tipo).toBe('search.invalid_sqo');
+		}
+		expect(one('dd577', ['3'], '*')).toEqual(one('dd577', ['*3'], ''));
+		expect(one('dd1574', ['x'], '*')).toEqual(one('dd1574', ['*x'], ''));
+	});
 	test('non-numeric input never matches (1=0)', () => {
 		expect(one('dd1212', ['abc'], '=').sql).toBe('1=0');
 	});
@@ -63,6 +105,16 @@ describe('conformTmFilter — date column (timestamp, WC-036 span semantics)', (
 			params: ['2026-07-17'],
 		});
 	});
+	test('RDA-1608: a typed clock is a period of its own, up to the last minute of a month', () => {
+		const at = (clock: Record<string, number>, operator: string) =>
+			one('dd559', [{ start: { year: 2026, month: 2, day: 28, ...clock } }], operator);
+		expect(at({ hour: 23, minute: 59 }, '=')).toEqual({
+			sql: '("timestamp" >= $1::timestamp AND "timestamp" < $2::timestamp)',
+			params: ['2026-02-28 23:59:00', '2026-03-01 00:00:00'],
+		});
+		expect(at({ hour: 14 }, '<=').params).toEqual(['2026-02-28 15:00:00']);
+		expect(at({ hour: 14, minute: 5, second: 7 }, '>').params).toEqual(['2026-02-28 14:05:08']);
+	});
 });
 
 describe('conformTmFilter — string columns (tipo/section_tipo)', () => {
@@ -79,6 +131,15 @@ describe('conformTmFilter — string columns (tipo/section_tipo)', () => {
 			sql: 'section_tipo = $1',
 			params: ['test6099'],
 		});
+	});
+	test('\'=\' is equality on a code column and "similar to" on Value; a duplicate search is refused', () => {
+		expect(one('dd577', ['test3'], '=')).toEqual({ sql: 'tipo = $1', params: ['test3'] });
+		expect(one('dd1574', ['x'], '=')).toEqual(one('dd1574', ['x'], ''));
+		for (const tipo of ['dd577', 'dd1574']) {
+			expect(refusalOfSync(() => one(tipo, null, '!!')).code).toBe('search.invalid_sqo');
+		}
+		const who = [{ section_tipo: 'dd128', section_id: 1 }];
+		expect(refusalOfSync(() => one('dd578', who, '-')).code).toBe('search.invalid_sqo');
 	});
 	test('wildcard → ILIKE, existence', () => {
 		expect(one('dd1772', ['*test*'], '')).toEqual({
@@ -124,6 +185,82 @@ describe('conformTmFilter — structure', () => {
 		);
 		expect(sql).toBe('(section_id = $1 AND section_tipo = $2)');
 		expect(params).toEqual([2, 'test6099']);
+	});
+
+	test("the panel's 'only_operator' sentinel is no value: it reads as null, on every column kind", () => {
+		for (const tipo of ['dd1212', 'dd559', 'dd1772', 'dd1574', 'dd578']) {
+			for (const operator of ['*', '!*']) {
+				expect(one(tipo, 'only_operator', operator)).toEqual(one(tipo, null, operator));
+			}
+			expect(one(tipo, 'only_operator', '=').sql).toBeNull(); // nothing asked
+		}
+	});
+	test('a value the column cannot compare is refused, never dropped (leaf law)', () => {
+		expect(refusalOfSync(() => one('dd559', ['spring'], '>=')).code).toBe('search.invalid_sqo');
+		expect(
+			refusalOfSync(() => conformTmFilter({ q: 'x', path: [] } as never, { params: [] })).code,
+		).toBe('search.invalid_sqo');
+	});
+	test('several values: any of them, or — negated — none; blank ones hold nothing', () => {
+		expect(one('dd1212', ['2', '5'], '')).toEqual({
+			sql: '(section_id = $1 OR section_id = $2)',
+			params: [2, 5],
+		});
+		expect(one('dd1212', [{ value: '2' }, { value: '5' }], '!=')).toEqual({
+			sql: '(section_id != $1 AND section_id != $2)',
+			params: [2, 5],
+		});
+		expect(one('dd577', ['test3', 'test52'], '=')).toEqual({
+			sql: '(tipo = $1 OR tipo = $2)',
+			params: ['test3', 'test52'],
+		});
+		const actors = [2, 3].map((section_id) => ({ section_tipo: 'dd128', section_id }));
+		expect(one('dd578', actors, '=')).toEqual({
+			sql: '(user_id = $1 OR user_id = $2)',
+			params: ['2', '3'],
+		});
+		expect(one('dd578', actors, '!=')).toEqual({
+			sql: '(user_id != $1 AND user_id != $2)',
+			params: ['2', '3'],
+		});
+		const text = secretFreeSnapshotText();
+		expect(one('dd1574', ['alpha', 'beta', '-gamma'], '')).toEqual({
+			sql: `((${text} ILIKE $1 OR ${text} ILIKE $2) AND ${text} NOT ILIKE $3)`,
+			params: ['%alpha%', '%beta%', '%gamma%'],
+		});
+		expect(one('dd559', ['2026', '2024'], '=').params).toHaveLength(4);
+		expect(one('dd559', ['2026', '2024'], '=').sql).toContain(' OR ');
+		expect(one('dd1212', [null, '5'], '')).toEqual(one('dd1212', ['5'], ''));
+		expect(one('dd1212', [{ value: '' }, '5'], '')).toEqual(one('dd1212', ['5'], ''));
+		const tooMany = Array.from({ length: 257 }, () => '5');
+		expect(refusalOfSync(() => one('dd1212', tooMany, '')).code).toBe('search.invalid_sqo');
+	});
+
+	test('two different operators are refused; the same one twice is that one; text keeps its sign', () => {
+		const actor = [{ section_tipo: 'dd128', section_id: 2 }];
+		for (const [tipo, q, operator] of [
+			['dd1212', '>=5', '>'],
+			['dd1212', '5...9', '!='],
+			['dd1212', '5,9', '>'],
+			['dd1212', '*', '='],
+			['dd559', '>=2026', '>'],
+			['dd559', '=2026', '*'],
+			['dd578', '!*', '*'],
+		] as const) {
+			const refusal = refusalOfSync(() => one(tipo, [q], operator));
+			expect({ tipo, q, operator, code: refusal.code }).toEqual({
+				tipo,
+				q,
+				operator,
+				code: 'search.invalid_sqo',
+			});
+		}
+		expect(one('dd1212', ['>=5'], '>=')).toEqual(one('dd1212', ['5'], '>='));
+		expect(one('dd559', ['>=2026'], '>=')).toEqual(one('dd559', ['2026'], '>='));
+		expect(one('dd1212', ['-5'], '>')).toEqual({ sql: 'section_id > $1', params: [-5] });
+		expect(one('dd578', actor, '=').params).toEqual(['2']);
+		expect(one('dd577', ['=test3'], '=').params).toEqual(['=test3']);
+		expect(one('dd1574', ['=x'], '=').params).toEqual(['%=x%']);
 	});
 
 	test('no component clause → null (buildTmWhere falls back to all rows)', () => {

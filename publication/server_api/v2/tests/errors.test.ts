@@ -1,15 +1,15 @@
-import { describe, test, expect } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import {
   ApiError,
-  ValidationError,
-  UnauthorizedError,
-  NotFoundError,
   MethodNotAllowedError,
+  NotFoundError,
+  PROBLEM_TYPE_BASE,
   RateLimitError,
+  RelationResolutionError,
   ServiceError,
   TimeoutError,
-  RelationResolutionError,
-  PROBLEM_TYPE_BASE,
+  UnauthorizedError,
+  ValidationError,
 } from '../src/errors';
 import { problem } from '../src/utils/response';
 

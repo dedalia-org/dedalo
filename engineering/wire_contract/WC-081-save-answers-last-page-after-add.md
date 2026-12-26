@@ -61,3 +61,13 @@ carries no `created_section_id`). Temporal door: the WC-081 stamp is pinned in
 response can gain the key, and neither is paginated (the select family returns
 through the datalist branch with no pagination object, so the last-page
 recompute is a no-op there). No fixture shape moves.
+
+## Addendum 2026-12-24 (RDA-1480) — an unlink or a move keeps the page
+
+- **Shape before:** the echo of every other relation save (`remove`, `sort_data`, `update`…) read page one: only
+  `data.pagination.limit` was honoured. Unlinking or dragging a row on page 3 showed page 1.
+- **Shape after:** the echo reads the page the client sends in `data.pagination.offset`. When the save emptied that
+  page, it answers the last page that is left. `add_new_element` and `insert` still answer the last page.
+- **Client:** the three unlink buttons no longer move the offset themselves (they went back a page for the first row of
+  any page, not only for its only row).
+- **Gate:** `test/unit/save_add_new_element_page_native.test.ts`.

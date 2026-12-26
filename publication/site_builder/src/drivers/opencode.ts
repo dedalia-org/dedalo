@@ -56,7 +56,7 @@
  *
  * STILL REFUSED UNDER `systemd_scope` (LEAD-1b_SPEC §0.3, phase B open) — DERIVED: until
  * opencode's configuration directory is a root-owned per-run mount point (`TURN_CONFIG_SUBDIRS`)
- * and its provider-SDK cache has a decided home (`OPENCODE_CONFINED_CACHE`), no confined opencode
+ * and its provider-SDK cache has a decided home (`confinable.ts` OPENCODE_CONFINED_CACHE), no confined opencode
  * turn runs. Gate: tests/opencode_refusal.test.ts.
  */
 
@@ -65,12 +65,13 @@ import { createHash, randomBytes } from 'node:crypto';
 import { lstatSync, realpathSync, statSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative } from 'node:path';
-import { config, parseEnvPairs } from '../config';
+import { config } from '../config';
 import { ConfinementRefusedError } from '../errors';
 import { mkdirPrivate, readFilePrivate, relativeUnderRoot, removeFilePrivate, restateDaemonStateDir, writeFileAgentReadable, writeFilePrivate } from '../util/shared_tree';
 import { runBinary } from '../util/spawn';
-import { TURN_CONFIG_SUBDIRS, turnHomeEnvironment, unconfinedTurnChildEnvironment, unconfinedTurnDirs } from './agent_identity';
+import { turnHomeEnvironment, unconfinedTurnChildEnvironment, unconfinedTurnDirs } from './agent_identity';
 import { readBrief } from './brief';
+import { OPENCODE_PHASE_B, type OpencodePhaseB, opencodeConfinementGaps } from './confinable';
 import {
   listedYargsFlags,
   OPENCODE_ACCOUNT_TABLES,
@@ -89,8 +90,11 @@ import {
   opencodeTurnEnvironment,
   requiredOpencodeFlags,
 } from './opencode_argv';
+import { parseEnvPairs } from './opencode_env';
 import { spawnAgentProcess, type TurnPlan } from './process';
-import type { AgentDriver, AgentEvent, DriverInfo, SessionStartOptions, AgentProcess } from './types';
+import { agentRunPath } from './run_path';
+import type { AgentDriver, AgentProcess, DriverEvent, DriverInfo, SessionStartOptions } from './types';
+import { sessionEvent } from './types';
 
 export { DENIED_PERMISSIONS } from './opencode_argv';
 
@@ -114,36 +118,15 @@ export const OPENCODE_UNPROVED_HOLD_MS = 60_000;
 type ConfinementMode = typeof config.AGENT_CONFINEMENT;
 
 /**
- * WHERE A CONFINED opencode KEEPS ITS PROVIDER-SDK CACHE — UNDECIDED. opencode installs a
- * provider's SDK package from npm on first use and keeps it under its data/cache directories; under
- * a unit those are the identity's writable `state/`, i.e. CODE the next turn of the site loads. Until
- * where that cache lives (and who may write it) is decided, no confined opencode turn runs.
- */
-export const OPENCODE_CONFINED_CACHE: 'undecided' | 'decided' = 'undecided';
-
-/** What lifting the `systemd_scope` refusal needs (phase B) — the derived conditions, a seam for the gate. */
-export interface OpencodePhaseB {
-  /** The root-owned mount points `.config` may hold (`agent_identity.ts` TURN_CONFIG_SUBDIRS). */
-  readonly configSubdirs: readonly string[];
-  readonly cache: 'undecided' | 'decided';
-}
-
-const PHASE_B: OpencodePhaseB = { configSubdirs: TURN_CONFIG_SUBDIRS, cache: OPENCODE_CONFINED_CACHE };
-
-/**
  * THE REFUSAL (see the header): under `systemd_scope` no opencode turn runs until phase B's
  * conditions hold — DERIVED, not a flag: opencode's configuration directory is a root-owned per-run
  * mount point (`TURN_CONFIG_SUBDIRS` names `opencode`) AND where its provider-SDK cache lives is
  * decided. Either alone lifts nothing. `none` is the operator's declared-unconfined mode, where the
  * PLANT probe decides.
  */
-export function assertOpencodeConfinable(mode: ConfinementMode = config.AGENT_CONFINEMENT, phaseB: OpencodePhaseB = PHASE_B): void {
+export function assertOpencodeConfinable(mode: ConfinementMode = config.AGENT_CONFINEMENT, phaseB: OpencodePhaseB = OPENCODE_PHASE_B): void {
   if (mode !== 'systemd_scope') return;
-  const missing: string[] = [];
-  if (!phaseB.configSubdirs.includes('opencode')) {
-    missing.push("a root-owned per-run mount for opencode's own configuration directories (~/.config/opencode, ~/.opencode)");
-  }
-  if (phaseB.cache === 'undecided') missing.push("a decided home for opencode's provider-SDK cache (code the next turn would load)");
+  const missing = opencodeConfinementGaps(phaseB);
   if (missing.length === 0) return;
   throw new ConfinementRefusedError(
     'agent_cli_unsupported',
@@ -252,7 +235,7 @@ export async function probeOpencodePlantClosure(bin: string, options: OpencodePr
   if (!bin) return { version: null, problems: ['OPENCODE_BIN is not configured.'], definitive: true, transient: false };
   if (!isAbsolute(bin)) return { version: null, problems: [`OPENCODE_BIN ('${bin}') is not an absolute path.`], definitive: true, transient: false };
   const run = options.run ?? runProbe;
-  const path = process.env.PATH ?? '/usr/bin:/bin';
+  const path = agentRunPath();
   const versionRun = await ask(run, [bin, '--version'], '/', { PATH: path });
   if (!versionRun.ok) return { version: null, problems: [`OPENCODE_BIN ('${bin}'): ${versionRun.why}.`], definitive: false, transient: versionRun.transient };
   const match = `${versionRun.stdout}\n${versionRun.stderr}`.match(/(\d+)\.(\d+)\.(\d+)/);
@@ -626,7 +609,7 @@ export function opencodeTurnSetup(opts: SessionStartOptions, seams: OpencodeSeam
         operatorEnv: seams.operatorEnv ?? operatorOpencodeEnv(),
         configJson: JSON.stringify(opencodeDaemonConfig(opts.mcp, written === null ? [] : [written])),
       }),
-      parseLine: parseJsonLine,
+      parseLine: parseOpencodeLine,
       // Through the no-follow door (a planted `.builder` link is refused, never followed).
       ...(written === null ? {} : { cleanup: () => removeFilePrivate(config.SITES_ROOT, briefRelative) }),
     };
@@ -638,34 +621,46 @@ function startTurn(opts: SessionStartOptions): AgentProcess {
 }
 
 /**
- * Maps one line of OpenCode's `--format json` output to zero or more AgentEvents. The
- * stream is coarser and more version-variable than Claude Code's, so this reads each field
- * defensively and surfaces only text, tool and the terminal session (→ resumeToken) frames;
- * file changes are left to the git backstop.
+ * Maps one line of OpenCode's `--format json` output to zero or more events. Every frame is
+ * `{type, timestamp, sessionID, …}` (read from the CLI's own emitter, 2.6.4): the content is under
+ * `part`, and the session is on each of them — there is no frame of its own for it, so the resume
+ * token is taken from any. The driver used to look for a top-level `text`, `tool` and a `session`
+ * frame that no opencode prints: every turn ended "done" with nothing said (RDA-497). Other frame
+ * types say nothing a museum reads; file changes are left to the git backstop.
  */
-function parseJsonLine(line: string): AgentEvent[] {
-  const trimmed = line.trim();
-  if (!trimmed) return [];
-  let msg: Record<string, unknown>;
-  try {
-    msg = JSON.parse(trimmed) as Record<string, unknown>;
-  } catch {
-    return [];
-  }
-  const events: AgentEvent[] = [];
-  if (typeof msg.text === 'string') events.push({ type: 'text', text: msg.text });
-  if (typeof msg.tool === 'string') {
-    events.push({ type: 'tool', name: msg.tool, summary: String(msg.tool) });
-  }
-  if (
-    msg.type === 'session' &&
-    typeof msg.id === 'string' &&
-    // SEC7-197: accept only strict non-dash session identifiers as resumeToken.
-    /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(msg.id)
-  ) {
-    events.push({ type: 'result', ok: true, resumeToken: msg.id, durationMs: 0 });
-  }
+export function parseOpencodeLine(line: string): DriverEvent[] {
+  const msg = jsonObject(line);
+  const events = sessionEvent(msg.sessionID);
+  const part = asObject(msg.part);
+  if (msg.type === 'text' && typeof part.text === 'string') events.push({ type: 'text', text: part.text });
+  if (msg.type === 'tool_use' && typeof part.tool === 'string') events.push(toolEvent(part.tool, asObject(part.state)));
+  if (msg.type === 'error') events.push({ type: 'failed', output: errorText(msg.error) });
   return events;
+}
+
+const asObject = (value: unknown): Record<string, unknown> =>
+  typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
+
+/** One line's object; anything else says nothing. */
+function jsonObject(line: string): Record<string, unknown> {
+  try {
+    return asObject(JSON.parse(line));
+  } catch {
+    return {};
+  }
+}
+
+/** A tool the agent used; `state.title` is the CLI's own short name for what it did with it. */
+function toolEvent(name: string, state: Record<string, unknown>): DriverEvent {
+  const what = typeof state.title === 'string' && state.title !== '' ? state.title : state.error;
+  return { type: 'tool', name, summary: typeof what === 'string' && what !== '' ? `${name}: ${what.slice(0, 120)}` : name };
+}
+
+/** The message of an `error` frame: `{type, message}`, or `{name, data: {message}}` before 2.x. */
+function errorText(value: unknown): string {
+  const error = asObject(value);
+  const text = error.message ?? asObject(error.data).message ?? error.type ?? error.name ?? value;
+  return typeof text === 'string' ? text : 'error';
 }
 
 export const opencodeDriver: AgentDriver = {

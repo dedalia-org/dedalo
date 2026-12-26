@@ -7,10 +7,11 @@
 // imports
 	import {ui} from '../../../../common/js/ui.js'
 	import {dd_request_idle_callback} from '../../../../common/js/events.js'
-	import {client_failure, request_failed, normalize_transport_error, response_data} from '../../../../common/js/api_error.js'
-	import {handle_api_error} from '../../../../common/js/error_dispatch.js'
+	import {client_failure, request_failed, normalize_transport_error, response_data, response_extension} from '../../../../common/js/api_error.js'
+	import {render_run_failure} from '../../../js/move_transform.js'
 	import {error_text} from '../../../../common/js/render_api_error.js'
 	// the ONE progress model, shared with the live layer (see progress_model.js)
+	import {refresh_keeping_response} from '../../../js/render_area_maintenance.js'
 	import {format_int, progress_view, row_signature} from './progress_model.js'
 	import {build_rollup_block} from './rollup_panel.js'
 	import {create_live_controller} from './live_diffusion_server_control.js'
@@ -585,7 +586,7 @@ const build_progress_cell = function(job, tr) {
 *     started_at, finished_at, errors }
 *
 * Buttons (admin only):
-*   - Cancel  when state ∈ { queued, running }  → self.cancel_process(process_id)
+*   - Cancel  when state ∈ { queued, running }  → self.cancel_process(job_id)
 *   - Requeue when state ∈ { failed, interrupted, cancelled } → self.requeue_job(job_id)
 *   - Purge terminal jobs (block-level, hours input) → self.purge_jobs(hours)
 *
@@ -744,7 +745,7 @@ const build_jobs_block = function(self, value, parent) {
 					}
 					button_cancel.classList.add('button_spinner')
 					try {
-						await run_action(self, parent, jobs_block, () => self.cancel_process(job.process_id))
+						await run_action(self, parent, jobs_block, () => self.cancel_process(job.job_id))
 					} finally {
 						button_cancel.classList.remove('button_spinner')
 					}
@@ -988,6 +989,27 @@ const build_config_block = function(value, parent) {
 
 
 /**
+* ACTION_SUMMARY
+* The text of an action's answer: the server's own sentence (`msg`), then the coded
+* outcome as JSON.
+* @param {Object} api_response
+* @returns {string}
+*/
+const action_summary = function(api_response) {
+
+	const summary = {
+		ok		: request_failed(api_response)===false,
+		data	: response_data(api_response) ?? null,
+		error	: request_failed(api_response) ? error_text(api_response.error) : null
+	}
+	const msg = response_extension(api_response, 'msg')
+
+	return [msg, JSON.stringify(summary, null, 2)].filter(Boolean).join('\n')
+}//end action_summary
+
+
+
+/**
 * RUN_ACTION
 * Shared orchestrator for all mutating API calls (cancel, requeue, purge,
 * set_scheduler, retry). Callers MUST show a confirmation dialog BEFORE calling
@@ -999,17 +1021,17 @@ const build_config_block = function(value, parent) {
 *   3. Awaits the `api_call` thunk; any thrown exception is caught and normalised into
 *      a failed api_response so the rest of the flow always completes cleanly.
 *   4. Removes the spinner and releases the lock.
-*   5. Writes a JSON summary of the response to the `.body_response` <pre> element.
+*   5. Writes the server's sentence and a JSON summary to the `.body_response` <pre>.
 *   6. On success (payload `true` or a non-null object), calls reload_widget to
-*      re-fetch the server state and re-render. On failure, routes the ApiError
-*      through handle_api_error().
+*      re-fetch the server state and re-render; the answer stays (RDA-1264). On failure, body_response shows
+*      the label and the server's sentence (render_run_failure).
 *
 * The `ok` check accepts `typeof data === 'object' && data !== null` in addition to
 * `data === true` because some API actions (e.g. retry_pending_deletions) return a
 * payload object instead of a boolean on success.
 *
-* (!) Failures NEVER reach alert(): they go through handle_api_error(), the ONE
-* client error model (policy decides toast / inline / relogin).
+* (!) Failures NEVER reach alert(): the page runs the policy (relogin), and the
+* panel shows the failure itself: this area shows no toast.
 *
 * @param {Object}      self         - the diffusion_server_control widget instance
 * @param {HTMLElement} content_data - top-level widget content node (lock target + body_response host)
@@ -1035,23 +1057,21 @@ const run_action = async function(self, content_data, anchor, api_call) {
 
 	// SEC-XSS: textContent prevents any HTML parsing of server strings
 	if (body_response) {
-		const summary = {
-			ok		: request_failed(api_response)===false,
-			data	: response_data(api_response) ?? null,
-			error	: request_failed(api_response) ? error_text(api_response.error) : null
-		}
-		body_response.textContent = JSON.stringify(summary, null, 2)
+		body_response.textContent = action_summary(api_response)
 	}
 
 	const action_data = response_data(api_response)
+	// a held drain is an ok answer that did nothing: say so in the warning colour
+	body_response?.classList.toggle('state_warning', action_data?.busy===true)
 	const ok = request_failed(api_response)===false
 		&& (action_data===true || (typeof action_data === 'object' && action_data!==null))
 	if (ok) {
-		await reload_widget(self, content_data)
+		await reload_widget(self, content_data, {keep_response : true})
 	} else {
 		console.error('diffusion_server_control run_action failed:', api_response)
-		// ONE error model: policy + renderer decide the surface (never alert() with server text)
-		await handle_api_error(api_response.error, {wrapper: anchor || content_data})
+		if (request_failed(api_response)) {
+			body_response?.replaceChildren(render_run_failure(api_response.error))
+		}
 	}
 }//end run_action
 
@@ -1077,15 +1097,21 @@ const run_action = async function(self, content_data, anchor, api_call) {
 *
 * @param {Object}      self         - the diffusion_server_control widget instance
 * @param {HTMLElement} content_data - the widget content node (locked during fetch)
+* @param {Object} [options]
+* @param {boolean} [options.keep_response=false] - carry the last action's answer over
 * @returns {Promise<void>}
 */
-const reload_widget = async function(self, content_data) {
+const reload_widget = async function(self, content_data, {keep_response=false}={}) {
 
 	content_data.classList.add('lock')
 	try {
 		self.value = await self.get_value()
 	} catch (error) {
 		console.error(error)
+	}
+	if (keep_response) {
+		refresh_keeping_response(self)
+		return
 	}
 	dd_request_idle_callback(
 		() => {

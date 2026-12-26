@@ -208,6 +208,24 @@ export async function runSearch<Row>(
 }
 
 /**
+ * The JSON bytes of what `statement` answers, computed by the server: nothing of the rows
+ * is transferred. For a door that hands out the rows as stored, which charges them on the
+ * request budget before it loads them (RDA-652). Under the same bound as the search.
+ */
+export async function searchResultBytes(statement: SearchStatement): Promise<number> {
+	const { sql: text, params } = SearchStatement.open(statement, ACCESS);
+	const weighed = createSearchStatement(
+		`SELECT COALESCE(sum(octet_length(to_jsonb(page)::text)), 0)::text AS bytes
+		 FROM (${text.trim().replace(/;$/, '')}) AS page`,
+		[...params],
+		statement.carriesReferencedBy,
+		false,
+	);
+	const [row] = await runSearch<{ bytes: string }>(weighed);
+	return Number(row?.bytes ?? 0);
+}
+
+/**
  * Embed `statement` in an outer one: `wrap(inner, next)` receives the inner
  * text WITHOUT its terminating `;` and the first free placeholder number
  * (`$next` binds `extraParams[0]`, …). The result is a SearchStatement with the

@@ -22,13 +22,14 @@
  * therefore the only place the pinning is the last thing standing.
  */
 
-import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
-import { existsSync } from 'node:fs';
-import { mkdir, rm, writeFile, readFile } from 'node:fs/promises';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { existsSync, writeFileSync } from 'node:fs';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { RESULT_TAIL_CHARS, runConfined } from '../src/drivers/confinement';
+import { MAX_AGENT_LINE_BYTES } from '../src/drivers/process';
+import { changedFiles, commitAll, initRepo } from '../src/sites/git';
 import { resetInstance, roots, workspacePath } from './fixtures/instance';
-import { runConfined } from '../src/drivers/confinement';
-import { commitAll, initRepo, changedFiles } from '../src/sites/git';
 
 beforeEach(resetInstance);
 afterEach(resetInstance);
@@ -86,6 +87,18 @@ describe('git never escapes the workspace', () => {
     expect(await enclosing.head()).toBe(before);
   });
 
+  test('a lock left by a git that was killed does not stop the site’s history', async () => {
+    const slug = 'locked';
+    const dir = workspacePath(slug);
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, 'index.html'), '<h1>site</h1>', 'utf8');
+    await initRepo(slug);
+    for (const lock of ['index.lock', 'HEAD.lock', 'refs/heads/main.lock']) await writeFile(join(dir, '.git', lock), '');
+    await writeFile(join(dir, 'after.txt'), 'x');
+    expect(await commitAll(slug, 'after the kill')).toBe(true);
+    expect((await changedFiles(slug)).files).toEqual([]);
+  });
+
   test('changedFiles reports its own workspace while an enclosing repository exists', async () => {
     // The POSITIVE case only. Note what it does NOT hold: this workspace has its own `.git`,
     // so git's upward discovery stops there whether or not the environment is pinned — the
@@ -97,9 +110,57 @@ describe('git never escapes the workspace', () => {
     await initRepo(slug);
     await writeFile(join(workspacePath(slug), 'b.html'), 'b', 'utf8');
 
-    const changed = await changedFiles(slug);
+    const changed = (await changedFiles(slug)).files;
     expect(changed).toContain('b.html');
+    // A file already committed and MODIFIED (status ' M', a leading space) keeps its whole name,
+    // and nothing that is not a file is listed.
+    await writeFile(join(workspacePath(slug), 'a.html'), 'changed', 'utf8');
+    expect((await changedFiles(slug)).files.sort()).toEqual(['a.html', 'b.html']);
     expect(changed.join('\n')).not.toContain('PRECIOUS.txt');
+  });
+
+  test('changedFiles names a file as it is: spaces, accents, a quote, a deletion, and a rename by its new name', async () => {
+    const slug = 'names';
+    await mkdir(workspacePath(slug), { recursive: true });
+    for (const name of ['gone.html', 'before.html', 'kept.html']) {
+      await writeFile(join(workspacePath(slug), name), `${name} `.repeat(40), 'utf8');
+    }
+    await initRepo(slug);
+    await rm(join(workspacePath(slug), 'gone.html'));
+    await rename(join(workspacePath(slug), 'before.html'), join(workspacePath(slug), 'after.html'));
+    // A rename is one record only once it is staged; unstaged it is a deletion and a new file.
+    const cwd = workspacePath(slug);
+    await runConfined({ door: 'git', argv: ['git', 'add', '-A'], cwd, env: { PATH: process.env.PATH ?? '' }, timeoutMs: 30_000 });
+    await writeFile(join(workspacePath(slug), 'colección de "mapas".html'), 'x', 'utf8');
+
+    expect((await changedFiles(slug)).files.map(name => name.normalize('NFC')).sort()).toEqual(
+      ['after.html', 'colección de "mapas".html', 'gone.html'].sort(),
+    );
+  });
+
+  test('changedFiles keeps a bounded listing of whole names, and says there were more (RDA-614)', async () => {
+    const slug = 'flooded';
+    const dir = join(workspacePath(slug), 'src');
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, 'kept.html'), 'x', 'utf8'); // a tracked directory lists file by file
+    await initRepo(slug);
+    const nameOf = (i: number) => `src/${String(i).padStart(6, '0')}${'n'.repeat(200)}`;
+    const count = Math.ceil((1.5 * RESULT_TAIL_CHARS) / nameOf(0).length);
+    for (let i = 0; i < count; i++) writeFileSync(join(workspacePath(slug), nameOf(i)), '');
+
+    const { files, truncated } = await changedFiles(slug);
+
+    expect(truncated).toBe(true);
+    expect(files.length).toBeGreaterThan(1000);
+    // as JSON it fits the engine's record limit, the one an agent line has (6 bytes a character at most)
+    expect(6 * RESULT_TAIL_CHARS).toBeLessThan(MAX_AGENT_LINE_BYTES);
+    expect(files.join('').length).toBeLessThanOrEqual(RESULT_TAIL_CHARS);
+    const all = new Set(Array.from({ length: count }, (_, i) => nameOf(i)));
+    expect(files.filter(file => !all.has(file))).toEqual([]); // the last name is not cut
+    await writeFile(join(dir, 'one.html'), 'x', 'utf8');
+    expect(await commitAll(slug, 'the flood')).toBe(true);
+    await writeFile(join(dir, 'one.html'), 'changed', 'utf8');
+    expect(await changedFiles(slug)).toEqual({ files: ['src/one.html'], truncated: false });
   });
 
   /**
@@ -128,7 +189,7 @@ describe('git never escapes the workspace', () => {
     await writeFile(join(workspacePath(slug), 'index.html'), '<h1>hi</h1>', 'utf8');
     expect(existsSync(join(workspacePath(slug), '.git'))).toBe(false);
 
-    const changed = await changedFiles(slug);
+    const changed = (await changedFiles(slug)).files;
 
     expect(changed).toEqual([]);
     expect(changed.join('\n')).not.toContain('ENCLOSING_SECRET');
@@ -157,6 +218,6 @@ describe('git never escapes the workspace', () => {
     await commitAll(slug, 'a turn').catch(() => undefined);
 
     expect(await enclosing.head()).toBe(before);
-    expect(await changedFiles(slug)).toEqual([]);
+    expect((await changedFiles(slug)).files).toEqual([]);
   });
 });

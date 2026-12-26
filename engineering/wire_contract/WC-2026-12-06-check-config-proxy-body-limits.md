@@ -23,8 +23,9 @@ the 413; a lowered one says the web server admits more than the engine needs —
 the record is not in the exact form. Unset: no line. `data` (the payload) is unchanged; the eager
 (folded-card) value is unchanged.
 
-No new key in the envelope, no new error code: the lines ride the card's existing `errors` list,
-which the vendored client already renders.
+No new key in the envelope, no new error code: the lines ride the envelope's existing `errors` list,
+beside `data`. The area's `get_value` keeps that list on the widget (`read_findings`) and the
+check_config card prints each line and turns red (RDA-936; before it, no client read the list).
 
 ## Gates
 
@@ -82,3 +83,12 @@ Gates (`test/unit/refresh_units_verb_native.test.ts`, 30):
 
 Mutants red: unreadable read as defaults; unparsable read as defaults; no timeout; reload always
 nginx; JSON cap ignored; site line dropped.
+
+## Addendum 2026-12-24 — the lines are in the payload too: `data.findings` (RDA-936)
+
+`check_config`'s payload has one more key, `findings: string[]`: the same lines as the envelope's `errors`, `[]`
+when there are none. It is in `get_value` and in the eager (folded-card) value, which carries no envelope of its
+own, so the folded card turns red and lists them without being opened. `errors` and `msg` are unchanged.
+This replaces the sentence "`data` (the payload) is unchanged; the eager (folded-card) value is unchanged".
+
+Gate: `proxy_body_limits_check_native` (d); mutant (empty `findings`) red.

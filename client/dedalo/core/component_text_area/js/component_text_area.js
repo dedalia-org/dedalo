@@ -46,16 +46,16 @@
 
 // imports
 	import {event_manager} from '../../common/js/event_manager.js'
-	import {dd_request_idle_callback} from '../../common/js/events.js'
+	import {dd_request_idle_callback, register_unsaved_instance, deregister_unsaved_instance} from '../../common/js/events.js'
 	import {data_manager} from '../../common/js/data_manager.js'
 	import {request_once, is_earlier_creation} from '../../common/js/unknown_outcome.js'
-	import {dd_console} from '../../common/js/utils/index.js'
+	import {dd_console, report_record_write} from '../../common/js/utils/index.js'
 	import {common} from '../../common/js/common.js'
 	import {tr} from '../../common/js/tr.js'
 	import {safe_tag_label} from './tag_label.js'
 	import {ui} from '../../common/js/ui.js'
 	import {render_value} from '../../common/js/utils/render_escape.js'
-	import {component_common, switch_component_lang} from '../../component_common/js/component_common.js'
+	import {component_common, has_pending_edit, switch_component_lang} from '../../component_common/js/component_common.js'
 	import {service_ckeditor} from '../../services/service_ckeditor/js/service_ckeditor.js'
 	import {
 			render_edit_component_text_area,
@@ -693,8 +693,9 @@ component_text_area.prototype.next_editor_turn = function(i) {
 /**
 * COMMIT_TYPING
 * Every live editor hands over what it has not yet (service_ckeditor commit_typing).
-* Called by component_common settle: the text typed in the last half second is part
-* of what is being written.
+* Called by every door that decides whether there is something to write (component_common
+* settle and check_unsaved_data, ui.component.deactivate): the text typed in the last
+* half second is part of it.
 *
 * @returns {Promise<void>}
 */
@@ -704,6 +705,34 @@ component_text_area.prototype.commit_typing = async function() {
 		await editor?.commit_typing?.()
 	}
 }//end commit_typing
+
+
+
+/**
+* TYPING_STARTED
+* The editor changed and has not handed the text over yet: unsaved from this moment
+* (commit_typing decides later whether the text really differs from the stored one).
+* @returns {void}
+*/
+component_text_area.prototype.typing_started = function() {
+
+	register_unsaved_instance(this)
+}//end typing_started
+
+
+
+/**
+* TYPING_ENDED
+* The editor ended with text it never handed over (its render was replaced): nothing is
+* left to save, unless an earlier edit is still pending.
+* @returns {void}
+*/
+component_text_area.prototype.typing_ended = function() {
+
+	if (!has_pending_edit(this)) {
+		deregister_unsaved_instance(this)
+	}
+}//end typing_ended
 
 
 
@@ -1002,6 +1031,9 @@ component_text_area.prototype.update_changed_data = function (options) {
 * 'editor_tag_<type>_change_<id_base>' so that tool panels (indexation, notes, geo)
 * can react independently to the specific tag type that changed.
 *
+* The highest geo tag number taken out of the text is remembered (removed_geo_tag_id):
+* a new geo tag never takes it again (get_last_tag_id).
+*
 * @param {Array} options - Array of change objects from the CKEditor change:data event,
 *   each with at least { type: string } identifying the changed annotation type
 * @returns {void}
@@ -1020,6 +1052,9 @@ component_text_area.prototype.change_data_handler = function(options) {
 	const changes_len	= ar_changes.length
 	for (let i = changes_len - 1; i >= 0; i--) {
 		const change = ar_changes[i]
+		if (change.type==='geo' && change.action==='remove') {
+			self.removed_geo_tag_id = Math.max(self.removed_geo_tag_id || 0, parseInt(change.tag_id) || 0)
+		}
 		const event_name = 'editor_tag_'+ change.type + '_change_' + self.id_base
 		event_manager.publish(event_name, change)
 	}
@@ -1325,9 +1360,13 @@ component_text_area.prototype.tag_data_object_to_string = function(data) {
 * numeric id found, or 0 when no tags of that type exist yet.
 * Used before creating a new tag to determine the next sequential id.
 *
+* (!) A geo tag removed in this session keeps its number: an undo brings the tag back, and
+* the map (component_geolocation.layer_data_change) gives its shapes back by that number.
+* A new tag under it would get the removed tag's shapes, and save them (RDA-1406).
+*
 * @param {string} tag_type - CSS class / annotation type name, e.g. 'index', 'geo', 'reference'
 * @param {Object} text_editor - service_ckeditor instance to inspect
-* @returns {number} Highest existing tag_id for the given type, or 0
+* @returns {number} Highest tag_id in use for the given type, or 0
 */
 component_text_area.prototype.get_last_tag_id = function(tag_type, text_editor) {
 
@@ -1337,8 +1376,9 @@ component_text_area.prototype.get_last_tag_id = function(tag_type, text_editor) 
 		tag_type : tag_type
 	})
 
-
-	return last_tag_id
+	return (tag_type==='geo')
+		? Math.max(parseInt(last_tag_id) || 0, self.removed_geo_tag_id || 0)
+		: last_tag_id
 }//end get_last_tag_id
 
 
@@ -1442,7 +1482,8 @@ component_text_area.prototype.delete_tag = function(tag_id, type, key=0) {
 
 	return new Promise(function(resolve){
 
-		data_manager.request({
+		// the server rewrites the text: a page that opened this window shows it (RDA-1456)
+		report_record_write(self, () => data_manager.request({
 			body : {
 				action	: 'delete_tag',
 				dd_api	: 'dd_component_text_area_api', // component_text_area
@@ -1457,7 +1498,7 @@ component_text_area.prototype.delete_tag = function(tag_id, type, key=0) {
 					type	: type // string current selected tag type (passed as param)
 				}
 			}
-		})
+		}))
 		.then(async function(api_response){
 
 			if (!request_failed(api_response)) {

@@ -67,17 +67,19 @@
  *     minted row but cannot give the id back.
  */
 
-import { afterAll, beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { config } from '../../src/config/config.ts';
+import * as ddOntology from '../../src/core/db/dd_ontology.ts';
 import { validateDdOntologyIdentifierConstraints } from '../../src/core/db/dd_ontology.ts';
 import { MATRIX_COPY_COLUMNS } from '../../src/core/db/matrix_write.ts';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { type DedaloError, isDedaloError } from '../../src/core/errors/dedalo_error.ts';
 import type { DbConnDescriptor } from '../../src/core/install/pg_exec.ts';
+import * as pgExec from '../../src/core/install/pg_exec.ts';
 import type { OntologyDependency } from '../../src/core/ontology/ontology_dependencies.ts';
 import { inspectOntology } from '../../src/core/ontology/ontology_state.ts';
 import { updateOntology } from '../../src/core/ontology/ontology_update.ts';
@@ -109,13 +111,13 @@ const IMPORT_IDS = [942500, 942501];
 
 const tempRoots: string[] = [];
 
-function makeDirs(): { ioBaseDir: string; changesDir: string } {
+function makeDirs(ioName = 'io'): { ioBaseDir: string; changesDir: string } {
 	const root = mkdtempSync(join(tmpdir(), 'zzd_upd_shell_'));
 	tempRoots.push(root);
-	// confinedPath rejects any resolved path carrying whitespace — a temp root
-	// with a space would make every case read as a staging refusal.
+	// a temp root holding a byte psql's \copy path rule refuses would make every
+	// case read as an IO-directory refusal (copy_program.ts)
 	expect(/[\s'"\\]/.test(root)).toBe(false);
-	const ioBaseDir = join(root, 'io');
+	const ioBaseDir = join(root, ioName);
 	mkdirSync(ioBaseDir, { recursive: true });
 	return { ioBaseDir, changesDir: join(root, 'changes') };
 }
@@ -208,13 +210,14 @@ interface Fixture {
 	stop: () => void;
 }
 
-function serveFiles(files: Record<string, Buffer>): Fixture {
+function serveFiles(files: Record<string, Buffer>, onServe?: (name: string) => void): Fixture {
 	const server = Bun.serve({
 		port: 0,
 		fetch(request) {
 			const name = new URL(request.url).pathname.split('/').pop() as string;
 			const body = files[name];
 			if (body === undefined) return new Response('nope', { status: 404 });
+			onServe?.(name);
 			return new Response(gzipSync(body));
 		},
 	});
@@ -716,6 +719,35 @@ describe('Phase B recovery snapshot', () => {
 // ---------------------------------------------------------------------------
 
 describe('Phase C auto-restore', () => {
+	test('RDA-734: the import takes every directory the export takes; a refused one is named before any write', async () => {
+		const run = async (ioName: string) => {
+			const { ioBaseDir, changesDir } = makeDirs(ioName);
+			const fixture = serveFiles({ 'zzd.copy.gz': validPayload('zzd0') });
+			const out = await updateOntology(optionsFor(fixture.origin, [TLD]), -1, {
+				catalog: remoteCatalog(fixture.origin),
+				...sourceFor(fixture.origin, [TLD]),
+				ioBaseDir,
+				changesDir,
+				activeTlds: SCRATCH_ACTIVE_TLDS,
+			});
+			fixture.stop();
+			return out;
+		};
+		await assertScratchOnly(async () => {
+			const refused = await run('cost$HOME');
+			expect(refused.ok).toBe(false);
+			expect(JSON.stringify(refused.errors)).toContain('ONTOLOGY_DATA_IO_DIR');
+			expect(refused.errors[0]).toContain('"$"');
+			expect(await scratchRows()).toEqual([]);
+			expect(await scratchOntologyTipos()).toEqual([]);
+			const taken = await run('col·lecció @host +1 ~x (y)');
+			expect(taken.errors).toEqual([]);
+			expect(taken.ok).toBe(true);
+			expect((await scratchRows()).length).toBe(IMPORT_IDS.length);
+		});
+		await sweepScratch(false);
+	}, 30_000);
+
 	test('an import failure restores the already-imported TLD and refuses to claim more', async () => {
 		const { ioBaseDir, changesDir } = makeDirs();
 		await seedScratchRow();
@@ -816,6 +848,103 @@ describe('Phase C auto-restore of an empty-before TLD (U-17)', () => {
 // ---------------------------------------------------------------------------
 // 5. The success tail — the artifact's CONTENT, and a non-colliding counter
 // ---------------------------------------------------------------------------
+
+describe('the tail and the stop of an update', () => {
+	const runOf = (origin: string, dirs: ReturnType<typeof makeDirs>, signal?: AbortSignal) =>
+		updateOntology(optionsFor(origin, [TLD]), -1, {
+			catalog: remoteCatalog(origin),
+			...sourceFor(origin, [TLD]),
+			...dirs,
+			activeTlds: SCRATCH_ACTIVE_TLDS,
+			...(signal === undefined ? {} : { signal }),
+		});
+
+	test('RDA-398: a job stopped while the packages were staged imports nothing', async () => {
+		const dirs = makeDirs();
+		// the stop lands while the package is on its way: the door is already past its start
+		const job = new AbortController();
+		const served: string[] = [];
+		const fixture = serveFiles({ 'zzd.copy.gz': validPayload('zzd0') }, (name) => {
+			served.push(name);
+			job.abort();
+		});
+		await assertScratchOnly(async () => {
+			expect(job.signal.aborted).toBe(false);
+			const out = await runOf(fixture.origin, dirs, job.signal);
+			fixture.stop();
+			expect(served).toEqual(['zzd.copy.gz']);
+			expect(out.ok).toBe(false);
+			expect(out.msg).toContain('stopped before the import');
+			expect(await scratchRows()).toEqual([]);
+			// the single-flight latch is free: the same update runs
+			const again = serveFiles({ 'zzd.copy.gz': validPayload('zzd0') });
+			expect((await runOf(again.origin, dirs)).ok).toBe(true);
+			again.stop();
+		});
+		await sweepScratch(true);
+	}, 120_000);
+
+	test('RDA-1547: a final step that throws after the import landed rolls nothing back', async () => {
+		// a previous slice, so a rollback would have something to put back
+		const first = serveFiles({ 'zzd.copy.gz': validPayload('zzd0', [942510]) });
+		const fixture = serveFiles({ 'zzd.copy.gz': validPayload('zzd0') });
+		const real = ddOntology.readDdOntologyRow;
+		const landedWhenAsked: number[][] = [];
+		try {
+			await assertScratchOnly(async () => {
+				expect((await runOf(first.origin, makeDirs())).ok).toBe(true);
+				expect((await scratchRows()).map((row) => row.section_id)).toEqual([942510]);
+				// the root_info read-back: the LAST step, after every write of the update
+				const spy = spyOn(ddOntology, 'readDdOntologyRow').mockImplementation(async (tipo) => {
+					const ids = (await scratchRows()).map((row) => row.section_id);
+					if (tipo !== 'dd1' || !ids.includes(IMPORT_IDS[0] as number)) return real(tipo);
+					landedWhenAsked.push(ids);
+					throw new Error('zz the last read failed');
+				});
+				const out = await runOf(fixture.origin, makeDirs()).finally(() => spy.mockRestore());
+				// FLOOR: the step that threw is the one after the import
+				expect(landedWhenAsked).toEqual([IMPORT_IDS]);
+				expect(out.ok).toBe(false);
+				expect(out.msg).toBe(
+					'Error. The ontology update landed, but a final step failed (see the server log)',
+				);
+				expect(JSON.stringify(out)).not.toContain('zz the last read failed');
+				// the rows and the dd_ontology derived from them still agree
+				expect((await scratchRows()).map((row) => row.section_id)).toEqual(IMPORT_IDS);
+				expect(await scratchOntologyTipos()).toEqual(['zzd0', 'zzd942500', 'zzd942501']);
+			});
+		} finally {
+			first.stop();
+			fixture.stop();
+			await sweepScratch(true);
+		}
+	}, 120_000);
+
+	test('RDA-327: a REINDEX that fails reaches the report as a coded issue, psql’s own text only the log', async () => {
+		const real = pgExec.runPsqlScript;
+		const spy = spyOn(pgExec, 'runPsqlScript').mockImplementation(async (conn, script, ...rest) =>
+			script.startsWith('REINDEX')
+				? { exitCode: 3, stdout: '', stderr: 'FATAL: zz-host.example role zz_owner' }
+				: real(conn, script, ...rest),
+		);
+		const fixture = serveFiles({ 'zzd.copy.gz': validPayload('zzd0') });
+		try {
+			await assertScratchOnly(async () => {
+				const out = await runOf(fixture.origin, makeDirs());
+				expect(out.ok).toBe(true);
+				expect(out.errors.length).toBeGreaterThan(0);
+				expect(JSON.stringify(out)).not.toContain('zz-host');
+				for (const issue of out.errors)
+					expect(issue).toMatchObject({ code: 'maintenance.action_failed' });
+				expect(JSON.stringify(out.errors[0])).toContain('REINDEX');
+			});
+		} finally {
+			spy.mockRestore();
+			fixture.stop();
+			await sweepScratch(true);
+		}
+	}, 120_000);
+});
 
 describe('success tail', () => {
 	test('the schema-changes artifact carries exactly this import, and the counter is consolidated', async () => {

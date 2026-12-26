@@ -112,9 +112,28 @@ describe('an open-ended section_id between keeps the bound that was typed (T1-35
 		expect(await matchingIds('1...9')).toEqual([3, 5, 7]);
 	});
 
-	test("'!=1...9' still classifies between, bounded by the digits of '!=1'", async () => {
-		expect(classifySectionId('!=1...9', null).op).toBe('between');
-		expect(await matchingIds('!=1...9')).toEqual([3, 5, 7]);
+	test("a whole range typed beside the operator box's own '...' is that range", async () => {
+		// '...' + '1...9' was read as "up to 1"
+		expect(await matchingIds('1...9', '...')).toEqual([3, 5, 7]);
+		expect(await matchingIds('5...', '...')).toEqual([5, 7, 12]);
+	});
+
+	test('RDA-636: a second operator inside the number text is refused, never read as something else', async () => {
+		const search = (q: string) =>
+			buildSearchSql({
+				section_tipo: ['test3'],
+				limit: 1,
+				filter: {
+					$and: [{ q, path: [{ section_tipo: 'test3', component_tipo: 'test102' }] }],
+				},
+			} as never);
+		// `!=3,5` read as "3 or 5", `!=1...9` as 1 to 9: the opposite of what was typed
+		for (const q of ['!=3,5', '>=3,5', '!=1...9', '>1...9', '5...>9', '3,>5', '1,5...9']) {
+			await expect(search(q), q).rejects.toMatchObject({ code: 'search.invalid_sqo' });
+		}
+		for (const q of ['!=5', '>=5', '3,5', '1...9', '5...', '...5']) {
+			expect((await search(q)).sql, q).toContain('section_id');
+		}
 	});
 
 	test('the full pipeline keeps the predicate and executes (test3 / test102)', async () => {

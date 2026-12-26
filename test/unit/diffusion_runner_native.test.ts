@@ -68,6 +68,10 @@
  *               too; a resumed attempt (sweeper requeue → reclaim) is checked
  *               again.
  *
+ *   SEC7-051  — the owner is judged AT EXECUTION (RDA-922): an admin demoted, deactivated
+ *               or without the section's grant since the enqueue → 'failed' +
+ *               perm.denied, nothing published; a live admin's bypass job completes.
+ *
  * WRITES: job rows in the per-run scratch jobs table, dd1758 rows in the
  * scratch activity table (both preload seams), files under a MARKED scratch
  * media root, the sql run's tables on the suite MariaDB — all swept in afterAll;
@@ -117,7 +121,9 @@ import {
 	resumeScheduler,
 	schedulerTick,
 } from '../../src/diffusion/jobs/scheduler.ts';
-import { bumpOntologyRevision } from '../../src/diffusion/plan/cache.ts';
+import { bumpOntologyRevision, getCompiledPlan } from '../../src/diffusion/plan/cache.ts';
+import { planFingerprint } from '../../src/diffusion/plan/fingerprint.ts';
+import * as selection from '../../src/diffusion/resolve/selection.ts';
 import { replayTargetLedgers, runJob } from '../../src/diffusion/runner.ts';
 import * as targetDb from '../../src/diffusion/targets/mariadb/db.ts';
 import { closeAllTargetPools, getTargetPool } from '../../src/diffusion/targets/mariadb/db.ts';
@@ -125,6 +131,13 @@ import { executeSqlDeleteTargets } from '../../src/diffusion/targets/mariadb/del
 import * as mediaIndex from '../../src/diffusion/targets/mediastore/media_index.ts';
 import * as writerFiles from '../../src/diffusion/writers/files.ts';
 import * as writerRegistry from '../../src/diffusion/writers/registry.ts';
+import {
+	ACL_ADMIN_PROFILE_ID,
+	ACL_ADMIN_USER_ID,
+	clearAclIdentityCaches,
+	installAclIdentityFixture,
+	removeAclIdentityFixture,
+} from '../helpers/acl_identity_fixture.ts';
 import { ensureDiffusionScratchTables } from '../helpers/diffusion_scratch_tables.ts';
 import { scratchMediaRoot } from '../helpers/media_scratch_root.ts';
 import { databasesOf, requireSuiteMariadb } from '../helpers/suite_mariadb.ts';
@@ -217,10 +230,11 @@ async function enqueueAndClaim(
 	elementTipo: string,
 	options: Record<string, unknown> = {},
 	type: string = ZZDIF_FILE_FORMAT,
+	ownerUserId: number = OWNER,
 ): Promise<DiffusionJobRow> {
 	const { job, attached } = await enqueueDiffusionJob({
-		ownerUserId: OWNER,
-		clientProcessId: `process_diffusion_${OWNER}_${elementTipo}_${ZZDIF_SECTION}`,
+		ownerUserId,
+		clientProcessId: `process_diffusion_${ownerUserId}_${elementTipo}_${ZZDIF_SECTION}`,
 		spec: {
 			diffusion_element_tipo: elementTipo,
 			section_tipo: ZZDIF_SECTION,
@@ -440,6 +454,29 @@ describe('runJob — the sql element publishes into its OWN table on the suite M
 		expect(await publishedActivityIds()).toEqual([...PUBLISHABLE_IDS, ...PUBLISHABLE_IDS].sort());
 	}, 120_000);
 
+	test('SEC7-062: records the archive no longer answers for under the lock are not published, and are not recorded as published', async () => {
+		sqlTablesCreated.add(SQL_PRIMARY_TABLE);
+		await getTargetPool(SQL_DATABASE).unsafe(`DROP TABLE IF EXISTS \`${SQL_PRIMARY_TABLE}\``, []);
+		await sweepZzdifLedger();
+		// what archivedSectionIds answers for a section that names no table (its own gate:
+		// diffusion_int4_row_ids_native)
+		const none = spyOn(selection, 'archivedSectionIds').mockImplementation(async () => new Set());
+		try {
+			expect((await runSql()).state).toBe('completed');
+			expect(none).toHaveBeenCalled();
+		} finally {
+			none.mockRestore();
+		}
+		const refused = { ledger: await publishedActivityIds(), table: await tableIds() };
+		// the control: the same run with the archive's own answer publishes them
+		expect((await runSql()).state).toBe('completed');
+		const published = { ledger: await publishedActivityIds(), table: await tableIds() };
+		expect([refused, published]).toEqual([
+			{ ledger: [], table: [] },
+			{ ledger: PUBLISHABLE_IDS, table: PUBLISHABLE_IDS },
+		]);
+	}, 120_000);
+
 	/**
 	 * One sql run, batches of ONE record, to its end with every marker write refused;
 	 * answers the `errors` of the job row. 'cancelled' and 'failed' end AFTER a committed batch.
@@ -527,6 +564,7 @@ describe('runJob — the sql element publishes into its OWN table on the suite M
 					cursor: 0,
 					run_started_at: 1,
 					batch_seq: 1,
+					plan: await planFingerprint(await getCompiledPlan(ZZDIF_ELEMENT)),
 					errors: REPORTED.slice(0, 1),
 					writer: { tables: [], errors: REPORTED.slice(1) },
 				},
@@ -949,7 +987,7 @@ describe('runJob — the sql element publishes into its OWN table on the suite M
 				])) as unknown[]
 			).length > 0;
 		await sweepZzdifLedger();
-		// The race: the unit has found the record present (existingSectionIds) and is
+		// The race: the unit has found the record present (archivedSectionIds) and is
 		// writing it; a user deletes the record and the delete door's transaction
 		// commits its intent row on its OWN connection — before the unit's tail.
 		let intent: number | null = null;
@@ -1526,5 +1564,90 @@ describe('DIFF-Q6: a job queued before its element was excluded is refused at ex
 			runJob(second.job_id, second.attempt),
 		);
 		await expectRefusedUntouched(second, EXCLUDED_CODE);
+	}, 120_000);
+});
+
+describe('SEC7-051: the runner judges the job’s owner again when the job runs (RDA-922)', () => {
+	/** The admin owner's one flag (a dd64 target: 1 = yes, 2 = no), as an editor would leave it. */
+	async function setOwnerFlag(component: 'dd131' | 'dd244', target: 1 | 2): Promise<void> {
+		await sql.unsafe(
+			`UPDATE matrix_users
+			 SET relation = jsonb_set(relation, ARRAY[$1::text, '0', 'section_id'], to_jsonb($2::int))
+			 WHERE section_tipo = 'dd128' AND section_id = $3`,
+			[component, target, ACL_ADMIN_USER_ID],
+		);
+		clearAclIdentityCaches();
+	}
+	/** The owner profile's level on the primary section. */
+	async function setSectionGrant(value: 0 | 1): Promise<void> {
+		const grant = [{ id: 90, tipo: ZZDIF_SECTION, section_tipo: ZZDIF_SECTION, value }];
+		await sql.unsafe(
+			`UPDATE matrix_profiles SET misc = jsonb_set(misc, '{dd774}', (
+			   SELECT coalesce(jsonb_agg(entry), '[]'::jsonb) FROM jsonb_array_elements(misc->'dd774') entry
+			   WHERE entry->>'section_tipo' <> $1) || $2::text::jsonb)
+			 WHERE section_tipo = 'dd234' AND section_id = $3`,
+			[ZZDIF_SECTION, JSON.stringify(grant), ACL_ADMIN_PROFILE_ID],
+		);
+		clearAclIdentityCaches();
+	}
+	const BYPASS = { skip_publication_state_check: true };
+	/** Queue the admin's job, change the owner, run it. */
+	async function runAfter(
+		change: () => Promise<void>,
+		options: Record<string, unknown>,
+	): Promise<DiffusionJobRow | null> {
+		rmSync(outputDir(), { recursive: true, force: true });
+		const job = await enqueueAndClaim(
+			ZZDIF_FILE_ELEMENT,
+			options,
+			ZZDIF_FILE_FORMAT,
+			ACL_ADMIN_USER_ID,
+		);
+		await change();
+		await runJob(job.job_id, job.attempt);
+		return getJobById(job.job_id);
+	}
+
+	beforeAll(async () => {
+		await installAclIdentityFixture();
+		await setSectionGrant(1);
+	});
+	afterAll(removeAclIdentityFixture);
+
+	test('CONTROL: a live global admin’s bypass job publishes the withheld record too', async () => {
+		const finished = await runAfter(async () => {}, BYPASS);
+		expect(finished?.state).toBe('completed');
+		expect(publishedIds()).toEqual([...PUBLISHABLE_IDS, ZZDIF_UNPUBLISHABLE_ID].sort());
+	}, 120_000);
+
+	// ONE thing changes per leg, so each refusal is its own check's
+	const LEGS: [string, Record<string, unknown>, (allowed: boolean) => Promise<void>][] = [
+		['demoted, with the bypass,', BYPASS, (allowed) => setOwnerFlag('dd244', allowed ? 1 : 2)],
+		['without the section’s grant', {}, (allowed) => setSectionGrant(allowed ? 1 : 0)],
+		['deactivated', {}, (allowed) => setOwnerFlag('dd131', allowed ? 1 : 2)],
+	];
+	test.each(LEGS)(
+		'an owner %s since the enqueue → failed perm.denied, nothing published',
+		async (_name, options, setAllowed) => {
+			try {
+				const finished = await runAfter(() => setAllowed(false), options);
+				expect(finished?.state).toBe('failed');
+				expect((finished?.result?.error as { code: string }).code).toBe('perm.denied');
+				expect(publishedIds()).toEqual([]);
+			} finally {
+				await setAllowed(true);
+			}
+		},
+		120_000,
+	);
+
+	test('a demoted owner’s ORDINARY job still runs, and publishes only what is publishable', async () => {
+		try {
+			const finished = await runAfter(() => setOwnerFlag('dd244', 2), {});
+			expect(finished?.state).toBe('completed');
+			expect(publishedIds()).not.toContain(ZZDIF_UNPUBLISHABLE_ID);
+		} finally {
+			await setOwnerFlag('dd244', 1);
+		}
 	}, 120_000);
 });

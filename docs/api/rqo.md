@@ -118,7 +118,7 @@ The `Rqo` shape (`src/core/concepts/rqo.ts`) carries: `id`, `api_engine`, `dd_ap
 **Documented as mandatory:** `dd_api`, `action`, `source` — **documented as optional:** everything else. If only a `source` is sent, the server derives the SQO and layout from the user preset or the ontology `request_config` (see *RQO and request_config* below).
 
 !!! note "What is actually enforced"
-	`rqoSchema` (`src/core/concepts/rqo.ts`) enforces its declared shape via `safeParse()` at the HTTP boundary (`src/server.ts`) — a body that fails validation is rejected outright with HTTP 400, `errors` carrying the zod issue list. Only `action` is a required (non-optional) field in the schema; everything else, including `dd_api`, is `.optional()`, with `dd_api` defaulting to `dd_core_api` inside `dispatchRqo()` when absent. `read` separately requires a non-empty `source.section_tipo`. The schema is `.passthrough()`, so an unrecognized top-level key is kept, not rejected.
+	`rqoSchema` (`src/core/concepts/rqo.ts`) enforces its declared shape via `safeParse()` at the HTTP boundary (`src/server.ts`) — a body that fails validation is rejected outright with HTTP 400 and `error.code` `request.invalid_rqo`; `error.details.issue_paths` names the failing fields, joined with commas (at most 200 characters). Only `action` is a required (non-optional) field in the schema; everything else, including `dd_api`, is `.optional()`, with `dd_api` defaulting to `dd_core_api` inside `dispatchRqo()` when absent. `read` separately requires a non-empty `source.section_tipo`. The schema is `.passthrough()`, so an unrecognized top-level key is kept, not rejected.
 
 ### id : `string` *Optional*
 
@@ -141,6 +141,7 @@ The API class that will handle the call. Only classes that are top-level KEYS of
 | `dd_diffusion_api` | Publishing and diffusion-process control | `diffuse`, `get_process_status`, `list_processes`, `cancel_process`, `get_diffusion_info`, `get_engine_advisory`, `retry_pending_deletions`, `validate`, `rebuild_media_index` |
 | `dd_area_maintenance_api` | Admin maintenance widgets | `widget_request`, `get_widget_value`, `lock_components_actions`, `parse_simple_schema_changes_files` |
 | `dd_component_portal_api` | Portal-specific endpoints | `delete_locator` |
+| `dd_component_input_text_api` | The duplicate warning of a `unique` text | `check_hidden_duplicate` |
 | `dd_component_text_area_api` | Transcription tag resolution/deletion (WC-077) | `get_tags_info`, `delete_tag` |
 | `dd_component_av_api`, `dd_component_3d_api` | Media posterframe / stream endpoints | posterframe generation (+ media streams for AV) |
 | `dd_component_info` | Info-widget data | `get_widget_data` |
@@ -232,7 +233,7 @@ Security: the HTTP API is the only untrusted SQO source. `sanitize_client_sqo()`
 
 What to display and how — the layout of section lists and portal columns.
 
-- **ddo_map** : `array` — chains of ddo objects (`{tipo, section_tipo, parent, mode, ...}`) linked by `parent` to form resolution paths. The server resolves each chain into context and data. A **portal's columns are sibling ddos** carrying `parent: <portal_tipo>` (+ `column_id`); a portal regenerates its *own* request_config server-side, so a nested `request_config`/`sqo` on a portal ddo is **not** honored — see the chain resolution in [dd_object.md](dd_object.md#how-a-ddo_map-resolves-the-chain). A per-ddo **`limit`** sets that component's *output pagination slice* (a portal loads all references then slices; `limit: 0` = all rows, the read equivalent of "show all").
+- **ddo_map** : `array` — chains of ddo objects (`{tipo, section_tipo, parent, mode, ...}`) linked by `parent` to form resolution paths. The server resolves each chain into context and data. A **portal's columns are sibling ddos** carrying `parent: <portal_tipo>` (+ `column_id`); a portal regenerates its *own* request_config server-side, so a nested `request_config`/`sqo` on a portal ddo is **not** honored — see the chain resolution in [dd_object.md](dd_object.md#how-a-ddo_map-resolves-the-chain). A per-ddo **`limit`** sets that component's *output pagination slice* (a portal loads all references then slices). A value outside 1 to `DEDALO_SEARCH_CLIENT_MAX_LIMIT` (default 1000), `0` included, becomes that ceiling: when `pagination.total` is greater, ask for the rest with `offset`.
 - **get_ddo_map** : `object` *Optional* — compute the ddo_map dynamically from the ontology instead of listing it: `{model: 'section_map', columns: [...]}`. Lets different sections share common search/columns (mint, type, etc.).
 - **fields_separator** / **records_separator** : `string` — used when values are flattened to strings (e.g. `" | "`, `"<br>"`).
 - **sqo_config** : `object` — display-specific SQO tuning (`operator`, `limit`, `offset`, `full_count`).
@@ -432,12 +433,14 @@ Deep-copies record `2` and returns the new `section_id`. Two gates apply: sectio
 	"source" : { "typo":"source", "action":"delete", "model":"section", "tipo":"oh1",
 		"section_tipo":"oh1", "section_id":null, "mode":"list", "lang":"lg-eng",
 		"delete_mode":"delete_record" },
-	"options": { "delete_diffusion_records":true, "delete_with_children":false },
+	"options": { "delete_with_children":false },
 	"sqo"    : { "section_tipo":["oh1"], "filter_by_locators":[{"section_tipo":"oh1","section_id":127}], "limit":1 }
 }
 ```
 
-Target rows come from `sqo` (preferred, multi-record) or `source->section_id`. Note the placement: `delete_mode` (`delete_data` keeps the row skeleton / `delete_record` removes the whole row) lives on **`source`**, while `delete_diffusion_records` and `delete_with_children` live on **`options`**. Section model only, write (≥ 2).
+Target rows come from `sqo` (preferred, multi-record) or `source->section_id`. Note the placement: `delete_mode` (`delete_data` keeps the row skeleton / `delete_record` removes the whole row) lives on **`source`**, while `delete_with_children` lives on **`options`**; a `delete_mode` sent in `options` is refused (`request.invalid_options`). `delete_record` always withdraws the record's published copy too; `delete_data` leaves the published copy as it is until the record is published again. Section model only, write (≥ 2).
+
+An `sqo` delete always states its `limit`: a number is that many records, and `null`, `0` or `"all"` is every record found (the [client limit ceiling](sqo.md#limit) does not apply). A request without `limit` is refused with `search.invalid_sqo` and nothing is deleted.
 
 ### Element context without data (lazy load)
 
@@ -482,7 +485,7 @@ Returns only the structure context (no data) for one element — used to lazily 
 }
 ```
 
-Advancing `offset` requests the second page. The server persists the resolved SQO into the session after every list/edit read (`setSessionSqo()`) and exposes the previous value back as `sqo_session` on the section context — but the client is still responsible for resending its filter/window on each call; there is no automatic server-side replay if it omits one (see [request_config.md → Session override](../core/request_config.md#session-override)).
+Advancing `offset` requests the second page. The server persists the resolved SQO into the session after every list/edit read (`setSessionSqo()`) and exposes the previous value back as `sqo_session` on the section context. A follow-up read that omits a navigation key (`filter`, `order`, `limit`, `offset`…) gets the stored one, so send every key you mean, or `source.session_save: false` for none of the stored ones (see [request_config.md → Session override](../core/request_config.md#session-override)).
 
 ### Multi-clause search-panel filter
 
@@ -566,7 +569,7 @@ Resolves authoritative section_map term labels for up to 1000 locators in one ca
 
 ## Response shapes by action
 
-The envelope is always `{ok, request_id, data | error, notices?, csrf_token}`; only the **shape of `data`** varies. Quick reference (full detail in the action table above):
+The envelope is always `{ok, request_id, data | error, notices?, csrf_token?}` (`csrf_token` rides a success and an `auth.csrf_failed` refusal only); only the **shape of `data`** varies. Quick reference (full detail in the action table above):
 
 | Action | `data` on success |
 |--------|---------------------|
@@ -630,7 +633,7 @@ The reverse path also exists: when a client sends `rqo->show` (e.g. time machine
 | 4 | Login + no-login allowlist | `dispatchRqo()` gate 2: `NO_LOGIN_ACTIONS` (`src/core/api/dispatch.ts`), keyed on the `dd_api:action` pair | Session required except the no-login actions |
 | 5 | CSRF token | `dispatchRqo()` gate 3: `CSRF_EXEMPT_ACTIONS` (`src/core/api/dispatch.ts`) — `verifyCsrf()` constant-time compare; on failure it throws `auth.csrf_failed` (HTTP 403, `{ ok: false, request_id, error, action, csrf_token }`): the session's current token rides as the `csrf_token` extension key so the client's one-shot retry can succeed | Cross-site request forgery |
 | 6 | Maintenance permission | not a separate dispatch-level gate — each `dd_area_maintenance_api` handler (`widget_request`, `get_widget_value`, `lock_components_actions`, `parse_simple_schema_changes_files`) resolves the principal and checks permission itself, inside the handler | `dd_area_maintenance_api` requires maintenance-area perm ≥ 2 |
-| 7 | Permission checks | per handler in `ACTION_REGISTRY` (`getPermissions()`, `src/core/security/permissions.ts`); handlers return a `denied()` `ApiResult` directly | Section/element access levels |
+| 7 | Permission checks | per handler in `ACTION_REGISTRY` (`getPermissions()`, `src/core/security/permissions.ts`); a handler refuses by throwing `perm.denied` | Section/element access levels |
 
 `NO_LOGIN_ACTIONS` and `CSRF_EXEMPT_ACTIONS` are keyed on the exact `${dd_api}:${action}` pair (so a same-named action on a different class does not inherit an exemption), and neither set contains the other:
 
@@ -655,7 +658,7 @@ The per-action result of both sets is generated into the [action index](dedalo_a
 
 ## Troubleshooting
 
-- **`Invalid RQO`** (HTTP 400) — the body failed `rqoSchema.safeParse()`; the response `errors` array carries the zod issue list — check the exact field/path it names.
+- **`Invalid RQO`** (HTTP 400) — the body failed `rqoSchema.safeParse()`; `error.code` is `request.invalid_rqo` and `error.details.issue_paths` names the fields that failed: check those.
 - **`Undefined or unauthorized method (action)`** — the `(dd_api, action)` pair is not registered in `ACTION_REGISTRY` (`src/core/api/dispatch.ts`) — check for a typo, or that the action is actually in the registry (see the `dd_api`/`action` tables above).
 - **`Empty source 'section_tipo'`** — `read` requires it; verify `create_source()` received a fully initialized instance.
 - **Empty result with no error** — likely a dropped/failed ddo resolution (invalid tipo, inactive TLD, no permissions) inside `processSingleDdo()` (`src/core/relations/request_config/explicit.ts`). There is no warnings field to inspect — step through the builder/read path directly.

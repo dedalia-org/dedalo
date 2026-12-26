@@ -24,11 +24,13 @@
  */
 
 import { randomBytes } from 'node:crypto';
-import { closeSync, constants, fsyncSync, openSync, readFileSync, renameSync, rmSync, writeSync } from 'node:fs';
+import { closeSync, constants, fsyncSync, openSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { type AuditOutcome, audit } from '../audit';
 import { type ApiError, ConflictError, HostActionFailedError, type ReasonCode, RefusedError } from '../errors';
 import { exec, HOST_MAP_STARTS } from '../exec';
+import { writeAllSync } from '../write_all';
+import { type RulesDeps, rulesDeps } from './apply';
 import { contributionOf, isMapRefusal, type MapContribution, parseNginxMap, stampedHash } from './directives';
 import {
   HOST_MAP_CONTRIB_DIR,
@@ -40,7 +42,6 @@ import {
   MAX_CONTRIBUTION_BYTES,
   parseHostMapResult,
 } from './host_map';
-import { type RulesDeps, rulesDeps } from './apply';
 
 export interface RulesMapRequest {
   text: string;
@@ -145,8 +146,7 @@ function writeContribution(deps: RulesDeps, contribution: MapContribution): Refu
   const fd = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o640);
   try {
     try {
-      let offset = 0;
-      while (offset < body.length) offset += writeSync(fd, body, offset, body.length - offset);
+      writeAllSync(fd, body);
       fsyncSync(fd);
     } finally {
       closeSync(fd);
@@ -171,9 +171,20 @@ const ROOT_REASONS: Readonly<Record<HostMapRefusalReason, ReasonCode>> = Object.
   map_contribution_foreign: 'map_contribution_foreign',
   map_refused: 'map_refused',
   map_envelope_rebind: 'map_envelope_rebind',
+  map_envelope_undeclared: 'map_envelope_undeclared',
   map_contribution_newer: 'map_contribution_newer',
   // An instance root does not know (identities.json lacks it): this instance's apply fixes it.
   undeclared: 'map_renderer_missing',
+});
+
+/** The two refusals of an ENVELOPE (host_map.ts WHO OWNS), each with what the operator does; what was served goes on. */
+const ENVELOPE_CONFLICTS: Readonly<Partial<Record<HostMapRefusalReason, (instance: string) => string>>> = Object.freeze({
+  map_envelope_undeclared: instance =>
+    `the map names media folders the declaration of instance '${instance}' does not: name the work system's own in its media.url_dir and ` +
+    "media.image_folder (absent: 'media' and 'image') and run 'provision apply' for it; its previous map entry is kept",
+  map_envelope_rebind: instance =>
+    `the map's envelope differs from the one instance '${instance}' is bound to on this host, which stays in the host map; ` +
+    "this instance's 'provision apply' names the media key the two differ in",
 });
 
 type MapResultKind = 'applied' | 'unchanged' | 'stale';
@@ -193,23 +204,28 @@ function newerConflict(newer: HostMapRefusal | undefined): Refusal {
   );
 }
 
+/** RDA-411: nginx died at the reload and root undid the map — no reload is pending, and re-applying would kill it again. */
+function rolledBack(back: NonNullable<HostMapResult['rolled_back']>): Refusal {
+  const state = back.restored === 'previous' ? 'the previous host map was put back' : 'the host map was removed';
+  return hostFailed(
+    'reload_failed',
+    `nginx went down when it reloaded the host map; ${state} and nginx ${back.active ? 'was restarted: it runs again, without the new map' : 'is STILL DOWN: an operator must start it'}`,
+    { restored: back.restored, active: back.active },
+  );
+}
+
 /** Step 4: the answer, or the refusal, root's result gives THIS instance. */
 function fromResult(instance: string, result: HostMapResult, req: RulesMapRequest): Refusal | { kind: MapResultKind; answer: RulesMapAnswer } {
   const mine = result.refused.find(entry => entry.instance === instance);
   if (result.outcome === 'map_contribution_newer') return newerConflict(result.refused.find(entry => entry.reason === 'map_contribution_newer'));
   if (mine?.reason === 'map_contribution_newer') return newerConflict(mine);
-  if (mine !== undefined && mine.reason !== 'map_envelope_rebind') {
+  if (mine !== undefined) {
+    const envelope = ENVELOPE_CONFLICTS[mine.reason];
+    if (envelope !== undefined) return conflict(mine.reason as ReasonCode, envelope(instance));
     const reason = ROOT_REASONS[mine.reason] ?? 'map_refused';
     return reason === 'map_refused'
       ? refused(reason, "root's renderer refused this instance's contribution")
       : conflict(reason, `root's renderer refused this instance's contribution (${mine.reason}); run 'provision apply' for this instance`);
-  }
-  if (mine?.reason === 'map_envelope_rebind') {
-    return conflict(
-      'map_envelope_rebind',
-      `the map's envelope differs from the one instance '${instance}' is bound to on this host; the bound envelope stays in ` +
-        "the host map until this instance's 'provision apply' clears the binding",
-    );
   }
   switch (result.outcome) {
     case 'host_busy':
@@ -220,6 +236,7 @@ function fromResult(instance: string, result: HostMapResult, req: RulesMapReques
     case 'configtest_failed':
       return refused('configtest_failed', 'nginx configtest refused the host map; the previous host map was restored and nothing was reloaded');
     case 'reload_failed':
+      if (result.rolled_back !== undefined) return rolledBack(result.rolled_back);
       return hostFailed('reload_failed', 'the host map passed configtest and is in place, but reloading nginx failed; re-apply to complete', {
         reload_pending: true,
       });

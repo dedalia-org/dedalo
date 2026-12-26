@@ -144,7 +144,7 @@ export async function assertActionPermission(
 						tipo: options.tipo,
 						section_id: options.section_id,
 					},
-					{ level: minLevel, door: 'tool_request.tipo' },
+					{ level: minLevel, door: 'tool_request.tipo', undelete: spec.undelete === true },
 				),
 			);
 		}

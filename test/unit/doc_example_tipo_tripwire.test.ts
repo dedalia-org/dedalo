@@ -12,7 +12,8 @@
  * and the docs-authoring law that forbids it had no mechanical gate: an earlier
  * review fixed three instances and the rest stayed.
  *
- * THE LAW (`scripts/lib/doc_tipo_census.ts`): in every published page, EVERY
+ * THE LAW (`scripts/lib/doc_tipo_census.ts`): in every published page and every spec
+ * of `engineering/` (RDA-957: the same descriptor stayed wrong there), EVERY
  * object of a fenced block, at every depth, is judged by its own keys against
  * `install/import/ontology/<release>/*.copy.gz` read offline — `unknown` (a
  * vendored-TLD tipo that is no node), `wrong_model` (a `model` beside the
@@ -39,13 +40,23 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
 	docTipoCensus,
 	type FencedObject,
 	fencedObjects,
 	judgeObject,
+	selfShown,
 } from '../../scripts/lib/doc_tipo_census.ts';
 import {
 	loadVendoredOntology,
@@ -91,6 +102,30 @@ describe('doc example tipos resolve against the vendored ontology (RCY-340)', ()
 		expect(vendored.size).toBeGreaterThan(100);
 		expect(census.pages).toBeGreaterThan(300);
 		expect(census.objects).toBeGreaterThan(2_000);
+	});
+
+	test('the engineering specs are in the corpus: a planted spec defect is a finding (RDA-957)', () => {
+		const root = mkdtempSync(join(tmpdir(), 'doc_tipo_'));
+		try {
+			for (const dir of ['install', 'docs', 'mkdocs.yml']) {
+				if (existsSync(join(REPO, dir))) symlinkSync(join(REPO, dir), join(root, dir));
+			}
+			mkdirSync(join(root, 'engineering'));
+			const spec = '# spec\n\n```json\n{ "tipo": "dd1x", "model": "x" }\n```\n';
+			const node = [...nodes.values()].find((one) => one.model === 'component_input_text');
+			writeFileSync(
+				join(root, 'engineering', 'ANY_SPEC.md'),
+				spec.replace('dd1x', String(node?.tipo)).replace('"x"', '"component_date"'),
+			);
+			const found = docTipoCensus(root).findings.filter((one) =>
+				one.file.startsWith('engineering/'),
+			);
+			expect(found.map((one) => [one.file, one.line, one.problem])).toEqual([
+				['engineering/ANY_SPEC.md', 4, 'wrong_model'],
+			]);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
 	});
 
 	test('no finding outside the bank, and no banked entry that no longer fires', () => {
@@ -291,6 +326,20 @@ describe('doc example tipos resolve against the vendored ontology (RCY-340)', ()
 		expect(
 			block(config({ section_tipo: [{ value: [stranger.tipo], source: 'hierarchy_types' }] })),
 		).toEqual([]);
+		// the node being defined is never a column of its own request config, in the
+		// definition or in the example that follows it (RDA-1489)
+		const portal = { tipo: field.tipo, model: field.model, parent: field.parent };
+		const page = (...blocks: unknown[]) =>
+			selfShown(
+				fencedObjects(
+					blocks.map((one) => `\`\`\`json\n${JSON.stringify(one)}\n\`\`\``).join('\ntext\n'),
+				),
+			).length;
+		const shows = config(literal(owner));
+		expect(page({ ...portal, properties: { source: shows } })).toBe(1);
+		expect(page({ ...portal, properties: {} }, { source: shows })).toBe(1);
+		expect(page({ ...portal, properties: {} }, { a: 1 }, { source: shows })).toBe(0);
+		expect(page({ ...portal, tipo: owner, properties: {} }, { source: shows })).toBe(0);
 		// the line a finding names is the object's own
 		expect(
 			fencedObjects('intro\n```json\n[\n  { "a": 1 },\n  { "b": { } }\n]\n```').map((o) => o.line),

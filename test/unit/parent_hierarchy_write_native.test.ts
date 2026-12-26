@@ -427,7 +427,7 @@ test('a SECOND, different parent appends rather than replacing', async () => {
 // the initial sibling order
 // ---------------------------------------------------------------------------
 
-test('the initial order is the parent’s DESCRIPTOR-children count + 1, keyed to the new locator id', async () => {
+test('the initial order is one past EVERY sibling (RDA-167), keyed to the new locator id', async () => {
 	await seedNode({ section_id: 916050 });
 	// two existing descriptor children…
 	await seedNode({
@@ -442,8 +442,13 @@ test('the initial order is the parent’s DESCRIPTOR-children count + 1, keyed t
 		descriptor: true,
 		order: [{ id: 1, value: 2 }],
 	});
-	// …and one NON-descriptor child, which must not be counted.
-	await seedNode({ section_id: 916054, parents: [parentLink(916050, 1)] });
+	// …and one NON-descriptor child holding the highest slot: PHP counted the
+	// descriptors alone and gave the new child a slot already taken.
+	await seedNode({
+		section_id: 916054,
+		parents: [parentLink(916050, 1)],
+		order: [{ id: 1, value: 4 }],
+	});
 	await seedNode({ section_id: 916053 });
 
 	const result = await add(SECTION, 916053, {
@@ -453,7 +458,7 @@ test('the initial order is the parent’s DESCRIPTOR-children count + 1, keyed t
 	expect(result).toBe(true);
 
 	const locator = (await parentLocators(916053))[0] as Record<string, unknown>;
-	expect(await orderItems(916053)).toEqual([{ id: Number(locator.id), value: 3 }]);
+	expect(await orderItems(916053)).toEqual([{ id: Number(locator.id), value: 5 }]);
 });
 
 test('addParent still links when the section declares NO order component (test38): locator yes, order no', async () => {

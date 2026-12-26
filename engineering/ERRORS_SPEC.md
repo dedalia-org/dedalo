@@ -84,7 +84,9 @@ replaces `instanceof TypeError` at the section_id catch sites.
    serialized. `internal.*` never echoes the wrapped exception.
 4. `DEDALO_DEBUG_API_ERRORS=true` (existing key, no new one) adds
    `error.debug = {exception, stack, coordinates, cause_chain}`. The literal
-   `debug` exists in exactly one file: `src/core/errors/convert.ts`.
+   `debug` exists in exactly one file: `src/core/errors/convert.ts`. Only an ANSWER
+   carries it (envelope, stream frame), never a body used as data (`toErrorBody`:
+   tool results, job files, reports), which would outlive the switch.
 
 `toDedaloError` is where classification happens: a `DedaloError` passes
 through; a TDZ-shaped `ReferenceError` (raw or anywhere in the `cause`
@@ -116,7 +118,7 @@ Every JSON API body is one of:
 
 ```json
 { "ok": true,  "request_id": "…", "data": …, "notices": [ {"code","label_key","retryable","details"?} ]?, "csrf_token"?: "…" }
-{ "ok": false, "request_id": "…", "error": { "code", "category", "message", "label_key", "retryable", "details"?, "debug"? }, "csrf_token"?: "…" }
+{ "ok": false, "request_id": "…", "error": { "code", "category", "message", "label_key", "retryable", "details"?, "debug"? }, "csrf_token"?: "…" }   // csrf_token: auth.csrf_failed only
 ```
 
 - `request_id` is top-level on success and failure — the one join key to the
@@ -178,8 +180,9 @@ the keys the client already reads by name (PHP parity). Rules:
   (`ENVELOPE_FORBIDDEN_KEYS = ['result']`, a `superRefine` on both schemas):
   it was the compat mirror of `data` (§3.1) and a body carrying it is a
   converter regression, refused at parse time by every schema-parsing gate;
-- `csrf_token` is appended by the dispatch chokepoint to EVERY response of a
-  session (success and failure) — a handler never sets it (login excepted:
+- `csrf_token` is appended by the dispatch chokepoint to every SUCCESS of a
+  session and to its `auth.csrf_failed` refusal, never to another failure
+  (SEC7-006) — a handler never sets it (login excepted:
   no session yet on the context, and the chokepoint never overwrites it) — and
   beside it ALWAYS `session_user_id`, the user that token belongs to: the client
   adopts a token, and makes its CSRF resend, only for its own page user
@@ -189,7 +192,11 @@ the keys the client already reads by name (PHP parity). Rules:
   the in-memory idempotency ledger (one per process life) a client replay
   must name back, so a restarted server refuses it instead of executing it
   again (WC-2026-12-06-client-unknown-outcome-replay); `idempotent_replay`
-  marks the ledger's own replayed answer;
+  marks the ledger's own replayed answer; `idempotency_spent: true` marks the
+  FAILURE of a keyed request whose handler threw: its key can never run again, so
+  the client's automatic resend stops there and shows this error, whatever its
+  `retryable` says (that flag is for the user's own next attempt, a new key;
+  WC-2026-08-28-idempotency-key, addendum 2026-12-23);
 - an extension key on a FAILURE is exceptional and named: `start`'s
   `environment` (the labels the refused client needs to render its no-access
   page — WC-2026-08-12-authorization-denial-token) and the CSRF gate's
@@ -246,7 +253,7 @@ route. Consequences:
   `toErrorEnvelope(error, {requestId})` (registry status; `ok:false ⇒ status ∉
   2xx`; `Retry-After` threaded as `ApiResult.retryAfterMs`), then
   `logError(error, {subsystem: '<class>::<action>', requestId})`; `csrf_token`
-  is appended after (session present). Gate codes: `request.unknown_action`
+  is appended after (session present; to a success and to `auth.csrf_failed` only). Gate codes: `request.unknown_action`
   (Gate 1), `auth.not_logged` (401), `auth.maintenance` (401,
   the client relogin policy keys on both), `auth.csrf_failed` (403, extension
   `action` + the fresh `csrf_token` + its `session_user_id`).
@@ -532,14 +539,14 @@ tripwired or deleted"). Rows in `engineering/TRIPWIRES.md` + `scripts/verify.ts`
 |---|---|
 | `test/unit/error_registry_native.test.ts` | the REGISTRY is coherent: grammar, every code has a `master.json` label, label `{params}` ≡ `details_keys`, status↔category (named exemptions), `external.<kind>` totality + retryable/label agreement with the component state map, every former MCP HINT key mapped and hinted, LEGACY_TOKEN_MAP targets exist |
 | `test/unit/error_envelope_native.test.ts`, `error_converter_native.test.ts` | the envelope shapes and the converter's disclosure ladder (publicMessage only for `public`, details filtered to `details_keys`, `debug` only under the flag, poison latch inside `toDedaloError`); a failure body is exactly `{ok, request_id, error}`, `result` refused on both shapes (`ENVELOPE_FORBIDDEN_KEYS`), a `msg`/`errors` extension on success parses, `extend:{result}` cannot smuggle it in |
-| `test/unit/dispatch_error_native.test.ts` | the chokepoint: registry status, `ok:false ⇒ non-2xx`, Retry-After, csrf_token on both outcomes, a NON-envelope handler body refused as `internal.unexpected`, server.ts's three doors |
+| `test/unit/dispatch_error_native.test.ts` | the chokepoint: registry status, `ok:false ⇒ non-2xx`, Retry-After, csrf_token on a success and on `auth.csrf_failed` only, a NON-envelope handler body refused as `internal.unexpected`, server.ts's three doors |
 | `test/unit/error_taxonomy_tripwire.test.ts` | the TREE only speaks through the registry: (A) zero builder calls / `result:false` literals ANYWHERE (src/core/errors/ included) and no `result:` key written by convert.ts / stray `debug` keys / builtin `instanceof` outside convert.ts+process_health.ts / no raw exception text flowing into data (A5/A6: the AST dataflow census `scripts/lib/raw_text_flow.ts`, zero, §4.2); (B) shrink-only ratchets on hand-built `ok:false` failure literals and prose `errors:[…]`; (C) every code referenced or `reason`ed (a `reason` only on a code referenced nowhere, C1c), every client code string resolves; (D) runtime: every registered `(class,action)` converts a throw; (E) anti-vacuity |
 | `test/unit/error_throw_ratchet.test.ts` | untyped `throw new Error(` per file may only shrink (`engineering/error_throw_baseline.json`); ZERO_TIER dirs are at 0 (`ZERO_TIER_ENFORCED = true`, P3 exit) |
 | `test/unit/client_error_contract_tripwire.test.ts` | the client half: one transport (`api_transport.fetch_api`, no status allowlist), no fourth fetch wrapper, the compat-read census at ZERO (no baseline — `scripts/lib/client_compat_census.ts` + `NON_ENVELOPE_READS` exemptions, each live and reasoned), and the server compat block ABSENT (no `ERROR_ENVELOPE_COMPAT`, no `result:` written by convert.ts, `result` in `ENVELOPE_FORBIDDEN_KEYS`) — P4 landed 2026-08-16; rules 6/7 (§4.1, 2026-12-20): door answers judged only through the judges, `api_error.js` the one outcome producer — shrink-only, no growth path (`engineering/client_outcome_baseline.json`) |
 | `test/parity/error_envelope_transform.test.ts` | the fixture-side transform: total over the 8 frozen `result:false` bodies, and it REFUSES a TS-shaped body (`ok` present) — fixture-side only |
 | `test/unit/authorization_denial_native.test.ts`, `session_not_logged_contract.test.ts`, `csrf_handshake.test.ts`, `security_fail_closed.test.ts`, `no_install_surface_tripwire.test.ts` | the named refusals (`perm.denied` + environment extension on `start`, `auth.not_logged`, `auth.csrf_failed` + fresh token; no session-less action outside the frozen pre-auth list, the removed install actions `request.unknown_action`) — and response.ts's export set (`streamResult` only) |
 | `test/unit/labels_tripwire.test.ts` | every `label_key` ships in `master.json` (the code and its label land in one commit) |
-| `test/unit/tool_reason_keys_tripwire.test.ts` | the TOOL refusal map (§9.1): per tool, every `reason_key` literal is declared, every declared key has a `reason_<key>` label in every language the tool is translated into (and `lg-eng`), no dead `reason_*` label, the declaration is valid (the loader's own check: an object, key grammar, a vetted fallback sentence per key), a tool that declares keys names none of the converter's body builders (`toErrorBody` / `toErrorEnvelope` / `toStructuredErr` / `toFailureRecord` / `toStreamFrame` — call, import, alias, namespace member, destructure, computed access; the list is pinned complete against `errors/convert.ts`; `toolErrorBody` is the embedder), a `reason_*` label's `${param}` is a detail an opted-in code declares and never `%s`; on a scratch fixture tool through the loader's own door, an undeclared key / a code that does not carry the key / a sentence other than the declared one is `internal.invariant` (handlers, `admit` hooks, routes, and a failure envelope a handler RETURNS), a valid refusal gets the declared sentence with every other field intact, an echoed offending key is sanitised and bounded (no log forging), `toolErrorBody` LOGS the refusal it replaces, a malformed declaration (shape, key, empty / over-long sentence, control / line-separator / bidi / zero-width character) refuses the tool at load; and on the REAL registry, every served handler, `admit` hook and route of every loaded tool is the guard around the raw function the tool exports (`unguarded`). `error_taxonomy_tripwire` A7 keeps `reason_key` writes inside `tools/<tool>/server/`. The opt-in set is pinned in `error_registry_native` (`REASON_KEY_CODES`); the client half (`details.reason_key` → the tool label → `message`, the `tool` stamp on a request and on a frame, an unfillable placeholder) is `test_render_api_error` / `test_api_error` in the browser suite and `client_error_contract_tripwire` rule 5 / 5b |
+| `test/unit/tool_reason_keys_tripwire.test.ts` | the TOOL refusal map (§9.1): per tool, every `reason_key` literal is declared, every declared key has a `reason_<key>` label in every language the tool is translated into (and `lg-eng`), no dead `reason_*` label, the declaration is valid (the loader's own check: an object, key grammar, a vetted fallback sentence per key), no tool names the converter's body builders (`toErrorBody` / `toErrorEnvelope` / `toStructuredErr` / `toFailureRecord` / `toStreamFrame` — call, import, alias, namespace member, destructure, computed access; the list is pinned complete against `errors/convert.ts`; `toolErrorBody` is the embedder), a `reason_*` label's `${param}` is a detail an opted-in code declares and never `%s`; on a scratch fixture tool through the loader's own door, an undeclared key / a code that does not carry the key / a sentence other than the declared one is `internal.invariant` (handlers, `admit` hooks, routes, and a failure envelope a handler RETURNS), a valid refusal gets the declared sentence with every other field intact, an echoed offending key is sanitised and bounded (no log forging), `toolErrorBody` LOGS the refusal it replaces, a malformed declaration (shape, key, empty / over-long sentence, control / line-separator / bidi / zero-width character) refuses the tool at load; and on the REAL registry, every served handler, `admit` hook and route of every loaded tool is the guard around the raw function the tool exports (`unguarded`). `error_taxonomy_tripwire` A7 keeps `reason_key` writes inside `tools/<tool>/server/`. The opt-in set is pinned in `error_registry_native` (`REASON_KEY_CODES`); the client half (`details.reason_key` → the tool label → `message`, the `tool` stamp on a request and on a frame, an unfillable placeholder) is `test_render_api_error` / `test_api_error` in the browser suite and `client_error_contract_tripwire` rule 5 / 5b |
 | `test/unit/tools_dispatch.test.ts`, `dd_mcp_api.test.ts`, `agent_stream_protocol.test.ts`, `diffusion_queue_stream_tripwire.test.ts`, `external_search_action_native.test.ts` | the non-envelope surfaces (§5) — tool responses ARE the envelope, MCP structured errors, SSE frames, external degradation as notices |
 
 Nothing is left for a later phase: `ZERO_TIER_ENFORCED` flipped at P3 exit
@@ -601,7 +608,8 @@ does move them).
 2. Add the label to `src/core/labels/master.json` (sorted) — same commit.
 3. If it replaces an old wire token, add the token to `LEGACY_TOKEN_MAP`.
 4. `throw new DedaloError('<code>', {…})` at the site — `coordinates` for
-   log-only identifiers, `publicMessage` only for a public-disclosure code,
+   log-only identifiers, `publicMessage` only for a public-disclosure code (gate C5 of
+   `error_taxonomy_tripwire`: anything else never reaches the user),
    `extend` only for a NAMED extension key.
 5. If the browser needs a non-default action, add the code (or its
    `<domain>.*`) to `CORE_POLICY` in `client/dedalo/core/common/js/error_policy.js`.
@@ -648,9 +656,10 @@ throw carries none). No new code, no envelope change.
      sentence;
    - a refusal the tool EMBEDS in a payload (a batch's per-item `{ uri, error: <wire body> }`)
      never reaches a wrapper, so it is built with `toolErrorBody(tool, action, error)` —
-     the same check, then the converter, and a refusal it replaces is LOGGED (nothing
-     downstream catches an embedded one). A tool that declares `reasonKeys` names none of
-     the converter's body builders (gated: `toErrorBody`, `toErrorEnvelope`,
+     the same check, then `reportIssue`: the error is LOGGED (nothing downstream catches an
+     embedded one) and the body carries that line's `request_id`. A tool without
+     `reasonKeys` may call `reportIssue` itself. No tool names
+     the converter's body builders (gated, two files excepted with reasons: `toErrorBody`, `toErrorEnvelope`,
      `toStructuredErr`, `toFailureRecord`, `toStreamFrame`; the list is pinned complete
      against `errors/convert.ts`);
    - NOT covered, and stated: the `Response` a route returns is not parsed (a route refuses
@@ -711,11 +720,11 @@ throw carries none). No new code, no envelope change.
    `REASON_KEY_CODES` is a deliberate registry edit (list `reason_key` in its
    `details_keys`, keep it public) and a wire-contract entry.
 6. Pitfall — `tool.source_unavailable` is retryable (`retryable: true`, the only one of the
-   five). The browser transport resends a retryable error, `tool_request` is `mutating`
-   unless the action declares `readOnly` (`api/dispatch.ts`), and a mutating handler that
-   throws leaves its idempotency reservation `ambiguous`: the resend is answered
-   `idempotency.outcome_unknown`, the answer the user is left with, and your key and
-   sentence are never shown. Refuse an unreachable source with it from a `readOnly` action
-   called with the literal `retries: 1` (see the "A read-only action is never replayed"
-   admonition in `docs/development/tools/server_contract.md`), or pass `retries: 1` on that
-   `tool_request(`; an action that cannot be read-only picks a code that is not retryable.
+   five), and the flag does not make every action safe to resend. From a MUTATING action
+   (`tool_request` is one unless the action declares `readOnly`, `api/dispatch.ts`) the
+   failure carries `idempotency_spent: true` (§3): the browser transport does not resend it
+   and the user reads your reason. From a `readOnly` action there is no key and no such
+   stop, so the transport would run the action again, up to five times: call it with the
+   literal `retries: 1` (the "A read-only action is never replayed" admonition in
+   `docs/development/tools/server_contract.md`). A caller of the API that ignores
+   `idempotency_spent` and resends the same key is answered `idempotency.outcome_unknown`.

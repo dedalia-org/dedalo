@@ -65,7 +65,9 @@
  */
 
 import { INT4_MAX, isConvertibleSectionIdString } from '../concepts/section_id.ts';
+import { isCapabilityGuardedTable, isMatrixTable } from '../db/matrix.ts';
 import { lockMatrixRowsForKeyShare, type MatrixRowRef } from '../db/matrix_write.ts';
+import { firstAddressWithTimeMachineHistory } from '../db/time_machine.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { getMatrixTableFromTipo } from '../ontology/resolver.ts';
 
@@ -138,15 +140,28 @@ export function addedLocatorTargets(before: unknown, after: unknown): TargetAddr
 	return locatorTargetsOf(after).filter((target) => !kept.has(addressKey(target)));
 }
 
-/** The lockable rows of a target set: those whose section has a matrix table. */
+/**
+ * The lockable rows of a target set: those a record delete can race. A section
+ * without a table, the Time Machine log (dd15) and the capability-guarded store
+ * (dd1604) have no record door that deletes them: nothing to lock — the lock
+ * refused such a table as an engine invariant (500) before the relation law
+ * judged the target (RDA-654).
+ */
 async function lockableRows(targets: readonly TargetAddress[]): Promise<MatrixRowRef[]> {
 	const rows: MatrixRowRef[] = [];
 	for (const target of targets) {
 		// No table ⇒ deleteSectionRecord throws section.no_matrix_table: no race to close.
 		const table = await getMatrixTableFromTipo(target.sectionTipo);
-		if (table !== null) rows.push({ table, ...target });
+		if (table !== null && isMatrixTable(table) && !isCapabilityGuardedTable(table)) {
+			rows.push({ table, ...target });
+		}
 	}
 	return rows;
+}
+
+/** Is the record there? Held (`FOR KEY SHARE`) to COMMIT when it is. MUST run in a transaction. */
+export async function holdLiveRecord(target: TargetAddress): Promise<boolean> {
+	return (await lockMatrixRowsForKeyShare(await lockableRows([target]))).length > 0;
 }
 
 /**
@@ -195,12 +210,10 @@ export async function assertAddedLocatorTargetsLive(
 	if (added.length === 0) return;
 	const rows = await lockableRows(added);
 	const present = new Set((await lockMatrixRowsForKeyShare(rows)).map((row) => addressKey(row)));
-	const { addressHasTimeMachineHistory } = await import('../db/time_machine.ts');
-	for (const row of rows) {
-		if (present.has(addressKey(row))) continue;
-		if (!(await addressHasTimeMachineHistory(row.sectionTipo, row.sectionId))) continue;
-		refuseDeletedTarget(owner, componentTipo, door, row);
-	}
+	const deleted = await firstAddressWithTimeMachineHistory(
+		rows.filter((row) => !present.has(addressKey(row))),
+	);
+	if (deleted !== null) refuseDeletedTarget(owner, componentTipo, door, deleted);
 }
 
 /** The typed refusal of a link to a deleted record: THROWS (nothing is written). */
@@ -216,7 +229,11 @@ function refuseDeletedTarget(
 	throw new DedaloError('relation.target_deleted', {
 		message: `${door}: ${owner.sectionTipo}/${owner.sectionId} ${componentTipo} → ${sentence}`,
 		publicMessage: sentence,
-		details: { section_tipo: target.sectionTipo },
+		details: {
+			section_tipo: target.sectionTipo,
+			section_id: target.sectionId,
+			component_tipo: componentTipo,
+		},
 		coordinates: {
 			section_tipo: owner.sectionTipo,
 			section_id: owner.sectionId,

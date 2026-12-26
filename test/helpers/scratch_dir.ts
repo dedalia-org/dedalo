@@ -26,6 +26,7 @@
  * the engine's config, and the scripts, can import it.
  */
 
+import { spawnSync } from 'node:child_process';
 import {
 	existsSync,
 	lstatSync,
@@ -39,6 +40,33 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
+
+/** The run's own temp directory, and the one the run was started with (test/preload/run_tmp.ts). */
+export const RUN_TMP_VAR = 'DEDALO_TEST_RUN_TMP';
+export const RUN_TMP_OS_VAR = 'DEDALO_TEST_RUN_TMP_OS';
+
+/** Does TMPDIR name a run's own directory? Not once a caller has pointed TMPDIR elsewhere. */
+export function insideRunTmp(): boolean {
+	const dir = process.env[RUN_TMP_VAR];
+	return dir !== undefined && dir === process.env.TMPDIR && existsSync(dir);
+}
+
+/**
+ * The temp directory the machine's processes SHARE — `tmpdir()`, except inside a test run,
+ * whose TMPDIR is its own. For what one run must find of another: a lock, a dead run's dirs.
+ */
+export function osTmpDir(): string {
+	return insideRunTmp() ? (process.env[RUN_TMP_OS_VAR] ?? tmpdir()) : tmpdir();
+}
+
+/** The longest OS temp dir a socket path below a run's directory still fits under. */
+const LONG_TMPDIR = 40;
+
+/** Where a run's directory goes: the OS temp dir, or `/tmp` when that one's name is long. */
+export function shortTmpParent(): string {
+	const os = osTmpDir();
+	return os.length > LONG_TMPDIR && existsSync('/tmp') ? '/tmp' : os;
+}
 
 /** Every scratch dir name starts with this — what {@link removeScratchDir} checks. */
 export const SCRATCH_PREFIX = 'dedalo_';
@@ -110,7 +138,7 @@ export function removeScratchDir(dir: string | undefined): void {
 	if (dir === undefined || dir === '') return;
 	const target = resolve(dir);
 	const parents = new Set<string>();
-	for (const base of [tmpdir(), '/tmp']) {
+	for (const base of [tmpdir(), osTmpDir(), '/tmp']) {
 		parents.add(resolve(base));
 		try {
 			parents.add(realpathSync(base));
@@ -124,6 +152,21 @@ export function removeScratchDir(dir: string | undefined): void {
 		);
 	}
 	rmSync(target, { recursive: true, force: true });
+}
+
+/** Make every directory under `dir` removable again (a gate's chmod 000 fixture). */
+function openTree(dir: string): void {
+	spawnSync('chmod', ['-R', 'u+rwX', dir], { stdio: 'ignore' });
+}
+
+/** Remove a run's temp directory, a folder some gate left unreadable included. */
+export function removeRunTmp(dir: string): void {
+	try {
+		rmSync(dir, { recursive: true, force: true });
+	} catch {
+		openTree(dir);
+		rmSync(dir, { recursive: true, force: true });
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -172,8 +215,13 @@ function isOwnDirectory(path: string): boolean {
  */
 export function runScratchDir(prefix: string, parent: string = tmpdir()): string {
 	const dir = mkdtempSync(join(parent, prefix));
-	writeFileSync(join(dir, RUN_SCRATCH_MARKER), JSON.stringify({ pid: process.pid }));
+	markRunScratch(dir);
 	return dir;
+}
+
+/** Name THIS process as the owner of `dir`: the next run removes it once we are gone. */
+export function markRunScratch(dir: string): void {
+	writeFileSync(join(dir, RUN_SCRATCH_MARKER), JSON.stringify({ pid: process.pid }));
 }
 
 /** The owner pid a dir's marker names, or null (no marker, unreadable, not a pid). */
@@ -188,15 +236,25 @@ export function runScratchOwner(dir: string): number | null {
 	}
 }
 
+/** Is `dir` nobody's: its owner is gone, or it has had no owner for `unownedMs`? */
+function isAbandoned(dir: string, alive: (pid: number) => boolean, unownedMs: number): boolean {
+	const owner = runScratchOwner(dir);
+	if (owner !== null) return owner !== process.pid && !alive(owner);
+	return Date.now() - lstatSync(dir).mtimeMs > unownedMs;
+}
+
 /**
  * Remove every `<parent>/<prefix>*` dir whose marker names a pid that is no longer
  * alive (see the section header). Returns what it removed. Never throws: a dir that
  * vanishes or resists removal mid-sweep is someone else's race, not this run's error.
+ * A dir with NO marker is left alone, unless the caller says after how long (`unownedMs`)
+ * one of its prefix is nobody's.
  */
 export function sweepDeadRunScratch(
 	prefix: string,
 	parent: string = tmpdir(),
 	alive: (pid: number) => boolean = pidIsAlive,
+	unownedMs = Number.POSITIVE_INFINITY,
 ): string[] {
 	const removed: string[] = [];
 	let names: string[];
@@ -211,9 +269,9 @@ export function sweepDeadRunScratch(
 		// only a real directory of this user's (a planted symlink or another user's dir
 		// in a shared /tmp is never followed, whatever marker it shows)
 		if (!isOwnDirectory(dir)) continue;
-		const owner = runScratchOwner(dir);
-		if (owner === null || owner === process.pid || alive(owner)) continue;
 		try {
+			if (!isAbandoned(dir, alive, unownedMs)) continue;
+			openTree(dir);
 			rmSync(dir, { recursive: true, force: true });
 			removed.push(dir);
 		} catch {

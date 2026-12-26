@@ -17,6 +17,7 @@ import {
 	expectedAcl,
 	identityMismatch,
 } from '../../src/core/area_maintenance/restore_sidecar_identity.ts';
+import { CREATE_DATABASE_ENCODING_CLAUSE } from '../../src/core/install/database_encoding.ts';
 
 const entry = (
 	grantee: string,
@@ -93,13 +94,14 @@ describe('the sidecar read-back verdict (identityMismatch)', () => {
 
 	test('the statements: UTF8 + the target locale; PUBLIC revoked, each entry granted', () => {
 		expect(createSidecarStatement('db_restoring_1', '"dedalo"', TARGET)).toBe(
-			`CREATE DATABASE "db_restoring_1" TEMPLATE template0 OWNER "dedalo" ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C'`,
+			`CREATE DATABASE "db_restoring_1" OWNER "dedalo" TEMPLATE template0 ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C'`,
 		);
 		expect(
 			createSidecarStatement('s', 'o', { ...TARGET, provider: 'i', providerLocale: 'und-x-icu' }),
 		).toContain("LOCALE_PROVIDER icu ICU_LOCALE 'und-x-icu'");
 		expect(createSidecarStatement('s', 'o', null)).toBe(
-			`CREATE DATABASE "s" TEMPLATE template0 OWNER o ENCODING 'UTF8'`,
+			// no target: a NEW database, with the installer's locale, never the cluster's (RDA-1733)
+			`CREATE DATABASE "s" OWNER o ${CREATE_DATABASE_ENCODING_CLAUSE}`,
 		);
 		expect(aclStatements('s', expected).split('\n')).toEqual([
 			'REVOKE ALL ON DATABASE "s" FROM PUBLIC;',

@@ -45,12 +45,14 @@ import {
   V1_PHP_FLOOR,
 } from '../layout';
 import { INIT_BASE } from '../lock';
+import { v2EnvPath } from '../plan';
 import { rotatedWebLog, rotatedWebLogName, WEB_LOG_SUFFIX } from '../render/logrotate';
 import {
   canonicalPath,
   escapeSpec,
   HOME_TRAVERSE_TYPE,
   HTTPD_READABLE_TYPES,
+  HTTPD_UNREADABLE_TYPES,
   isHomeLayout,
   moduleNeeded,
 } from '../selinux';
@@ -70,10 +72,12 @@ import {
   describeVhost,
   fpmCandidates,
   homeCannotBeRoot,
+  installedHome,
   isNetworkFs,
   layoutDecisionFor,
   modeText,
   mountOf,
+  otherSitesIn,
   sandboxHides,
   selinuxRegisters,
   versionAtLeast,
@@ -86,6 +90,7 @@ import { BY_HAND, BY_HAND_LABEL, BY_HAND_ONLY_STOP, leaveIt, restartByHandLine, 
 import { MARIADB_ELSEWHERE, MARIADB_ITEM, mariadbMissing, socketWhere } from './mariadb_prerequisite';
 import type { MediaAccess } from './media_access';
 import { aclCommands, aclUnprintable } from './media_access';
+import { shownOperatorLines } from './operator_lines';
 import { pairItem, pairPlan, WORK_PAIR_SOURCE, workRuleFiles, workUnitLabel } from './pair';
 import { groupHolders } from './parse/accounts';
 import { unsupportedReason } from './parse/os';
@@ -1143,19 +1148,21 @@ function declarationItems(env: Env): ComparedItem[] {
     if (env.vhost?.documentRoot && !env.vhost.documentRoot.startsWith(`${home}/`) && env.vhost.documentRoot !== home) {
       homeFacts.push(`the vhost's DocumentRoot ${env.vhost.documentRoot} lies outside ${home}`);
     }
-    const sharers = facts.web.vhosts.filter(
-      row => row.serverName !== site.domain && row.documentRoot !== null && (row.documentRoot === home || row.documentRoot.startsWith(`${home}/`)),
-    );
+    // Judged before the home is taken: once this site is installed there, a run never moves it, so
+    // another site in it is said, never a refusal of every later run. The system layout puts nothing in it.
+    const sharers = env.homeLayout ? otherSitesIn(home, env.vhost?.documentRoot ?? null, facts.web.otherSites) : [];
+    const sharing = sharers.map(row => `${row.serverName} (${row.file}) also serves from under ${home}`);
+    const taken = completion.existing?.site?.domain === site.domain && installedHome(completion.existing) === home;
     const grammar = completion.layoutError?.startsWith('site.home') ? completion.layoutError : null;
-    if (sharers.length > 0 || grammar !== null) {
+    if ((sharing.length > 0 && !taken) || grammar !== null) {
       out.push(
         blocked('declaration.home', 'declaration', 'the site home', [
           ...homeFacts,
-          ...sharers.map(row => `${row.serverName} (${row.realpath}) also serves from under ${home}: a home shared with other vhosts cannot become this instance's`),
+          ...sharing.map(fact => `${fact}: a home shared with other vhosts cannot become this instance's`),
           ...(grammar === null ? [] : [grammar]),
         ]),
       );
-    } else out.push(right('declaration.home', 'declaration', 'the site home', homeFacts));
+    } else out.push(right('declaration.home', 'declaration', 'the site home', [...homeFacts, ...sharing]));
   }
 
   // declaration.v1_user
@@ -1231,11 +1238,18 @@ function declarationItems(env: Env): ComparedItem[] {
 
   // declaration.shared_code
   if (decl !== null && declared !== null) {
-    const sharing = declared.siblings.filter(row => row.layout.agentDir === decl.agent_dir || row.layout.bunBin === decl.bun_bin);
-    if (sharing.length > 0) {
+    // A question only when this run changes what is shared (RDA-437): on a converged host it was asked at
+    // every run, so `--yes` always ended refused, and `act` restarted every instance for nothing.
+    const sharing = siblingsOnChangedCode(env, decl.agent_dir, decl.bun_bin, declared);
+    if (sharing.length === 0) {
+      const shared = declared.siblings.filter(row => row.layout.agentDir === decl.agent_dir || row.layout.bunBin === decl.bun_bin);
+      if (shared.length > 0) {
+        out.push(right('declaration.shared_code', 'declaration', 'code shared with other instances', shared.map(row => `${row.source} uses the same code or Bun: this run changes neither`)));
+      }
+    } else {
       out.push(
         item('declaration.shared_code', 'declaration', 'decision', 'code shared with other instances', {
-          facts: sharing.map(row => `${row.source} uses the same ${row.layout.agentDir === decl.agent_dir ? `agent_dir ${decl.agent_dir}` : `bun_bin ${decl.bun_bin}`}: its agent ${row.layout.agentUnitName} runs the code this run installs`),
+          facts: sharing.map(row => `${row.source} uses the same ${row.layout.agentDir === decl.agent_dir ? `agent_dir ${decl.agent_dir}` : `bun_bin ${decl.bun_bin}`}: its agent ${row.layout.agentUnitName} runs ${row.layout.agentDir !== decl.agent_dir && env.ctx.bunUnconfirmed === true ? 'its own copy of it, not updated yet (an earlier run stopped before that)' : 'the code this run installs'}`),
             options: [
               act(
                 'Update them too',
@@ -1450,6 +1464,13 @@ function accountItems(env: Env): ComparedItem[] {
 
   const accountItem = (id: string, name: string, expected: string, create: InitAction, command: string, after: readonly string[]): ComparedItem => {
     const row = users.find(user => user.name === name);
+    // `useradd --user-group` refuses a group name in use, on every run (RDA-840).
+    if (row === undefined && create.kind === 'user_add_own' && groupNamed(name) !== undefined) {
+      return blocked(id, 'account', `the account ${name}`, [`${name} does not exist, but a group ${name} does (gid ${groupNamed(name)?.gid}): useradd cannot make the account's own group, and init never adopts or removes a group it did not create`], [
+        `groupdel ${name}   # if nothing uses that group: init then creates both`,
+        `${command.replace('--user-group', `-g ${name}`)}   # or, if the group is meant for this account`,
+      ]);
+    }
     if (row === undefined) {
       return item(id, 'account', 'change', `create the account ${name}`, { commands: [command], action: create, after: [...after] });
     }
@@ -1889,9 +1910,9 @@ function selinuxItems(env: Env): ComparedItem[] {
 }
 
 /**
- * selinux.v2_policy (spec §9.8): the v2 tree keeps the path's default type (`user_home_t` in a home,
- * `var_t` under /srv), which systemd may not read — no v2 unit could start. provision apply writes and
- * installs the provisioner's policy module (selinux_module.ts) and labels the tree with its type;
+ * selinux.v2_policy (spec §9.8): the v2 tree has a type of its own, which systemd reads and httpd may
+ * not. provision apply writes and installs the provisioner's policy module (selinux_module.ts) and
+ * labels the tree with its type;
  * this item states it (no action of its own: provision.apply does it), right once the module of
  * this provisioner is installed and current, blocked by a module of that name that is not ours.
  */
@@ -1907,10 +1928,9 @@ function v2PolicyItem(env: Env, layout: AgentLayout): ComparedItem {
     return right('selinux.v2_policy', 'selinux', title, [`the policy module ${SELINUX_MODULE_NAME} is installed and current: ${v2} is ${V2_TREE_TYPE}, which systemd reads and httpd may not`]);
   }
   const path = selinuxModulePath(layout);
-  const fallback = isHomeLayout(layout) ? "the home's own type (user_home_t)" : "the path's default type (var_t under /srv)";
   return item('selinux.v2_policy', 'selinux', 'change', title, {
     facts: [
-      `${v2} would keep ${fallback}, which systemd may not read: no v2 unit could start`,
+      `${v2} holds the code of the API v2 service: it gets a type of its own, which systemd reads and httpd may not`,
       `provision apply writes ${path} (CIL, stamped; one module for every instance on this host) and installs it: it defines the one file type ${V2_TREE_TYPE}, which systemd (init_t) may read and httpd may not; the v2 service and the agent run unconfined_service_t`,
       ...(installed.kind === 'ours' ? ['an older version of the module is installed: provision apply replaces it in place'] : []),
       'it changes nothing for any other site: the type is only ever given to the v2 trees of this host\'s instances',
@@ -1934,6 +1954,7 @@ function mediaAccessItem(env: Env, root: string, mount: ReturnType<typeof mountO
     return item('selinux.media_access', 'selinux', 'decision', title, {
       facts: [
         `${root} is on ${mount.mountPoint} (${mount.fsType}) without seclabel: httpd_t reads it only through the mount's context= or a boolean`,
+        ...(contextType === null ? [] : [`it is mounted context=…${contextType}: init does not know whether the web server can read that type`]),
         `the alternative, turning on ${boolean}, lets httpd read every ${mount.fsType} mount on this server`,
       ],
       commands: [
@@ -1969,9 +1990,13 @@ function mediaAccessItem(env: Env, root: string, mount: ReturnType<typeof mountO
       `${root} is ${label ?? 'unlabelled'}; the declaration consents (media.selinux_label): provision apply registers M(/.*)? httpd_sys_content_t and relabels it`,
     ]);
   }
+  // A type init does not know may be another service's (Samba, an application that writes there): relabelling is never the recommended answer.
+  const unknown = label !== null && !HTTPD_UNREADABLE_TYPES.includes(label);
   return item('selinux.media_access', 'selinux', 'decision', title, {
     facts: [
-      `${root} is ${label === null ? 'not labelled' : `labelled ${label}`}: the web server cannot read it. It is your media directory, so init asks before it relabels it`,
+      unknown
+        ? `${root} is labelled ${label}: init does not know whether the web server can read that type. It is your media directory, and another service may need this label. Before you change it, look at what the policy says: sesearch -A -s httpd_t -t ${label} -c file -p read (package setools-console)`
+        : `${root} is ${label === null ? 'not labelled' : `labelled ${label}`}: the web server cannot read it. It is your media directory, so init asks before it relabels it`,
     ],
     commands: [`semanage fcontext -a -f a -t httpd_sys_content_t '${specOf(env, root)}(/.*)?'`, `restorecon -R -v ${root}`],
     options: [
@@ -1981,7 +2006,7 @@ function mediaAccessItem(env: Env, root: string, mount: ReturnType<typeof mountO
       ),
       BY_HAND,
     ],
-    defaultOption: 'act',
+    defaultOption: unknown ? 'manual' : 'act',
     hostWide: true,
     operatorFile: true,
   });
@@ -2268,6 +2293,8 @@ function applyItems(env: Env, earlier: readonly ComparedItem[]): ComparedItem[] 
     row => row.op === 'write' && (row.path === layout.agentUnitPath || row.path === layout.v2UnitPath) && !actions.some(other => other.op === 'restart' && other.unit === unitOf(row.path)),
   );
   if (unitWrites.length > 0) why.push('the unit files change');
+  if (declared?.agentTreeUnconfirmed === true) why.push(`an earlier run replaced the code at ${layout.agentDir} and stopped before the services ran it: its previous copy goes once they do`);
+  if (env.ctx.bunUnconfirmed === true) why.push(`an earlier run replaced the Bun at ${layout.bunBin} and stopped before the restart`);
   out.push(restartItem(env, why, layout, declared));
   return out;
 }
@@ -2283,26 +2310,36 @@ function restartItem(env: Env, why: readonly string[], layout: AgentLayout, decl
   const siblings = siblingsToApply(env, layout, declared);
   if (why.length === 0 && siblings.length === 0) return right('provision.restart', 'provision', 'restarts', ['nothing to restart']);
   const units = [layout.agentUnitName, ...(declared?.v2Unit.active === true ? [layout.v2.unit] : [])];
+  const settles = declared?.agentTreeUnconfirmed === true ? { settles: layout.agentDir } : {};
   if (siblings.length === 0) {
     return item('provision.restart', 'provision', 'change', `restart ${units.join(', ')}`, {
       facts: [...why],
       commands: units.map(unit => `systemctl restart ${unit}.service`),
-      action: { kind: 'unit_restart', units },
+      action: { kind: 'unit_restart', units, ...settles },
       after: ['provision.apply', 'code.install', 'bun.install'],
     });
   }
   return item('provision.restart', 'provision', 'change', `restart ${units.join(', ')}; provision apply ${siblings.join(', ')}`, {
     facts: [...why, `instances sharing the code: ${siblings.join(', ')} — init runs each one's provision apply (its own declaration) first, which rebuilds its copy of the code and restarts it`],
     commands: units.map(unit => `systemctl restart ${unit}.service`),
-    action: { kind: 'unit_restart', units, applyFirst: siblings },
+    action: { kind: 'unit_restart', units, applyFirst: siblings, ...settles },
     after: ['provision.apply', 'code.install', 'bun.install'],
   });
 }
 
 /** The siblings sharing agent_dir or bun_bin whose apply init runs: only on declaration.shared_code=act. */
 function siblingsToApply(env: Env, layout: AgentLayout, declared: DeclaredFacts | null): string[] {
-  if (env.answers.get('declaration.shared_code') !== 'act') return [];
-  return (declared?.siblings ?? []).filter(row => row.layout.agentDir === layout.agentDir || row.layout.bunBin === layout.bunBin).map(row => row.layout.instance);
+  if (declared === null || env.answers.get('declaration.shared_code') !== 'act') return [];
+  return siblingsOnChangedCode(env, layout.agentDir, layout.bunBin, declared).map(row => row.layout.instance);
+}
+
+/** The siblings whose agent_dir or bun_bin this run changes, or an earlier run changed and never confirmed (the code: RDA-508; the Bun: RDA-1664). */
+function siblingsOnChangedCode(env: Env, agentDir: string, bunBin: string, declared: DeclaredFacts): DeclaredFacts['siblings'] {
+  const { source, pin } = env.ctx;
+  const code = declared.agentTreeUnconfirmed || (source !== null && declared.agentTreeDigest !== source.agentDigest);
+  const wanted = pin ?? source?.pin ?? null;
+  const bun = env.ctx.bunUnconfirmed === true || (wanted !== null && declared.bunVersion !== wanted);
+  return declared.siblings.filter(({ layout }) => (code && layout.agentDir === agentDir) || (bun && layout.bunBin === bunBin));
 }
 
 /**
@@ -2700,7 +2737,7 @@ function apiConfigItems(env: Env): ComparedItem[] {
   const v2Row = {
     id: 'api_config.v2_env',
     secret: 'v2_env' as 'v2_env' | 'v1_config',
-    path: join(layout.state.apis.v2.shared, 'v2.env'),
+    path: v2EnvPath(layout),
     meta: declared?.apiConfig.v2 ?? null,
     uid: 0 as number | null,
     gid: 0,
@@ -2797,6 +2834,8 @@ function installerMapFact(map: InstallerMap): string {
  */
 export interface ForeignMapFacts extends MapDef {
   readonly fileSha?: string;
+  /** Who else could swap the file (observe siteFile): reported, never edited. */
+  readonly fileTrust?: readonly string[];
   readonly standalone?: boolean;
   readonly parseProblem?: string | null;
   /** `<file>:<line>` of an include that names the map's file without a wildcard: the file stays, only its blocks go. */
@@ -2842,6 +2881,7 @@ function nginxHandMapItem(id: string, file: string, rows: readonly ForeignMapFac
   const title = `the hand-placed media map in ${file}`;
   const why = `${file} defines ${variables}: nginx would load this map and the host map together and use only the later one, so the two become one; and removing it before the host map is loaded leaves the media includes without their variables — so the switch is one transaction`;
   if (problem !== null) return blocked(id, 'web', title, [why, `it does not parse as the generated map: ${problem}`]);
+  if (first.fileTrust !== undefined && first.fileTrust.length > 0) return blocked(id, 'web', title, [why, ...first.fileTrust, 'this file is reported, never edited'], [`remove the three map blocks from ${file} by hand, then re-run`]);
   if (first.fileSha === undefined) return blocked(id, 'web', title, [why, 'discovery did not hash the file, so init cannot prove it unchanged when it acts'], [`remove the three map blocks from ${file} by hand, then re-run`]);
   if (hostMap.length > 0) return blocked(id, 'web', title, [why, `the host map is already there (${hostMap.join(', ')}): init seeds it from a hand map only onto a host that has none — over it, the seed alone would replace what every instance contributes, and a rollback would remove a file that was not its own`], [`remove the three map blocks from ${file} by hand (the host map already defines them), reload nginx, then re-run`]);
   return item(id, 'web', 'decision', `move the media map from ${file} into the host map`, {
@@ -2880,7 +2920,7 @@ function webItems(env: Env): ComparedItem[] {
     else if (facts.web.flavor !== 'el') {
       out.push(
         item('web.modules', 'web', 'change', `enable ${missing.join(', ')}`, {
-          facts: ['enabled inside the vhost transaction (configtest, then reload; disabled again on failure)'],
+          facts: ['a step of its own, before the site file is edited: the configuration is tested, then reloaded; if that test or reload fails the modules are disabled again. If a later step fails they stay enabled, and the end of the run prints the command that disables them'],
           commands: [`a2enmod -q ${missing.join(' ')}`],
           action: { kind: 'apache_modules', mods: missing },
           after: ['provision.apply'],
@@ -2909,7 +2949,8 @@ function webItems(env: Env): ComparedItem[] {
   const manualIds: string[] = [];
   const mergedManual = new Map<string, readonly { readonly line: number; readonly text: string }[]>();
   for (const { lead, rows } of groups) {
-    const manualLines = rows.flatMap(row => row.manualLines).sort((x, y) => x.line - y.line);
+    // As shown: a hand-written line may hold a credential under any name (RDA-1551, ./operator_lines).
+    const manualLines = shownOperatorLines(rows.flatMap(row => row.manualLines).sort((x, y) => x.line - y.line), server);
     if (manualLines.length === 0) continue;
     if (lead.fileTrust.length === 0 && rows.some(row => !row.ourReference)) {
       mergedManual.set(lead.realpath, manualLines);

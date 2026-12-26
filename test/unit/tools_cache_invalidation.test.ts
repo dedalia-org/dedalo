@@ -35,8 +35,8 @@
  *     NEGATIVE half is asserted directly: a scratch (non-tool) create/duplicate
  *     must leave the tool caches intact, so "fix it by always invalidating"
  *     fails here.
- *  3. TOTALITY (source). `invalidateAllToolCaches` must call every reset the four
- *     cache-owning modules export. Adding a fifth cache to the subsystem and
+ *  3. TOTALITY (source). Every reset a tools module declares must be registered with
+ *     cache.ts at module load, and `invalidateAllToolCaches` must run all of them. Adding a fifth cache to the subsystem and
  *     forgetting to clear it here is the silent-staleness bug; this fails the day
  *     the reset is added, not the day a user notices a stale menu.
  */
@@ -54,7 +54,7 @@ import {
 	fireSaveEvent,
 	registerSectionDataListener,
 } from '../../src/core/section_record/save_event.ts';
-import { invalidateAllToolCaches } from '../../src/core/tools/cache.ts';
+import { invalidateAllToolCaches, registerToolCacheReset } from '../../src/core/tools/cache.ts';
 import { loadToolModules } from '../../src/core/tools/loader.ts';
 import {
 	DD64_SECTION_TIPO,
@@ -64,6 +64,7 @@ import {
 	TOOLS_REGISTER_SECTION_TIPO,
 } from '../../src/core/tools/ontology_map.ts';
 import { getRoots } from '../../src/core/tools/paths.ts';
+import { importTools } from '../../src/core/tools/register.ts';
 import { cleanScratchRecord } from '../helpers/test_data.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
@@ -270,13 +271,12 @@ describe('invalidateAllToolCaches is total', () => {
 	 * and the config maps) have no externally observable identity, so this is
 	 * asserted at the source level rather than not at all.
 	 */
-	test('every cache-owning module reset is called from the one entry point', () => {
-		const body = src('src/core/tools/cache.ts');
+	test('every cache-owning module registers its reset with the one entry point', () => {
 		// DERIVED FROM THE TREE (P2-20 / GATE-37). This was a hardcoded four-module
 		// map while the header above promises the gate "fails the day the reset is
 		// added". It could not: a fifth cache with a fifth reset was invisible, and
 		// since the registry TTL was deleted at the cutover a missed hop is
-		// UNBOUNDED staleness, not a slow refresh. Now every `reset*` exported from
+		// UNBOUNDED staleness, not a slow refresh. Now every `reset*` declared in
 		// src/core/tools/ is the census, so the promise is true.
 		//
 		// NOT every `reset*` is a CACHE reset — the derivation surfaced one that is
@@ -291,7 +291,7 @@ describe('invalidateAllToolCaches is total', () => {
 		const owners: Record<string, string> = {};
 		for (const rel of new Glob('*.ts').scanSync({ cwd: join(REPO_ROOT, 'src/core/tools') })) {
 			const module = `src/core/tools/${rel}`;
-			for (const match of src(module).matchAll(/export function (reset[A-Z]\w*)\(/g)) {
+			for (const match of src(module).matchAll(/^(?:export )?function (reset[A-Z]\w*)\(/gm)) {
 				const name = match[1] as string;
 				if (NOT_A_CACHE_RESET[name] !== undefined) continue;
 				owners[module] = name;
@@ -302,7 +302,7 @@ describe('invalidateAllToolCaches is total', () => {
 			expect(reason.length).toBeGreaterThan(80);
 			const stillThere = [...new Glob('*.ts').scanSync({ cwd: join(REPO_ROOT, 'src/core/tools') })]
 				.map((rel) => src(`src/core/tools/${rel}`))
-				.some((body) => body.includes(`export function ${name}(`));
+				.some((body) => body.includes(`function ${name}(`));
 			expect(stillThere, `${name} is gone — DELETE its NOT_A_CACHE_RESET entry`).toBe(true);
 		}
 		// Anti-vacuity: the four known owners must still be found by the derivation.
@@ -316,14 +316,18 @@ describe('invalidateAllToolCaches is total', () => {
 			expect(Object.keys(owners), `${known} must be discovered by the derivation`).toContain(known);
 		}
 		for (const [module, reset] of Object.entries(owners)) {
-			// The reset exists where we think it does…
-			expect({ module, exported: src(module).includes(`export function ${reset}(`) }).toEqual({
-				module,
-				exported: true,
-			});
-			// …and the single entry point calls it.
-			expect({ reset, called: body.includes(`${reset}()`) }).toEqual({ reset, called: true });
+			// A module-level statement (column 0): it runs when the module loads, always.
+			const registered = src(module).includes(`\nregisterToolCacheReset(${reset});\n`);
+			expect({ reset, registered }).toEqual({ reset, registered: true });
 		}
+		// …and the single entry point runs every registered reset.
+		let runs = 0;
+		const probe = () => {
+			runs++;
+		};
+		registerToolCacheReset(probe);
+		invalidateAllToolCaches();
+		expect(runs).toBe(1);
 	});
 
 	/**
@@ -332,9 +336,14 @@ describe('invalidateAllToolCaches is total', () => {
 	 * invalidate for itself. Stated in register.ts; asserted here, because losing
 	 * that one line would leave every user's menu stale after a real import.
 	 */
-	test('a real (non-dry-run) importTools invalidates for itself', () => {
-		const register = src('src/core/tools/register.ts');
-		expect(register).toContain("import { invalidateAllToolCaches } from './cache.ts'");
-		expect(register).toContain('if (!dryRun) invalidateAllToolCaches();');
+	test('a real (non-dry-run) importTools invalidates for itself; a dry run does not', async () => {
+		for (const dryRun of [true, false]) {
+			let runs = 0;
+			registerToolCacheReset(() => {
+				runs++;
+			});
+			await importTools({ dryRun, writeRecord: async () => {} });
+			expect(runs > 0).toBe(!dryRun);
+		}
 	});
 });

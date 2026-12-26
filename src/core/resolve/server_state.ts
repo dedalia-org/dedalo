@@ -10,20 +10,20 @@
 import {
 	accessSync,
 	chmodSync,
-	closeSync,
+	chownSync,
 	constants,
 	existsSync,
 	mkdirSync,
-	openSync,
 	readFileSync,
 	statSync,
-	unlinkSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { privateDir, readEnv } from '../../config/env.ts';
 import { type LegacyDirDecision, legacyDirStateFilePath } from '../../config/legacy_dir_default.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
-import { writeFileDurably } from '../files/durable.ts';
+import { JsonFileError, withJsonFileLock } from '../files/atomic_json.ts';
+import { type FileOwner, writeFileDurably } from '../files/durable.ts';
+import { emit } from '../log/emit.ts';
 
 export interface ServerState {
 	maintenance_mode: boolean;
@@ -151,10 +151,17 @@ export function statePathOf(): string {
  * security/session_gate.ts — and the writers that set it (an update run, a
  * restore) are exactly the ones a crash interrupts; answering the defaults
  * would re-open the installation to every session mid-window, silently. Root
- * still enters, and saving the maintenance widget rewrites the file clean.
+ * still enters. Media goes to `private`, the strictest mode, for the same reason
+ * (RDA-319): the lost override may have been the one that closed it, and "no override"
+ * would make the next boot or login write the weaker .env rules. Saving the maintenance widget rewrites a torn file clean (a file
+ * the process may not read is never replaced: refuseMergeOverUnreadFile).
  * Gate: test/unit/server_state_torn_native.test.ts.
  */
-const UNREADABLE_STATE: ServerState = { ...DEFAULT_STATE, maintenance_mode: true };
+const UNREADABLE_STATE: ServerState = {
+	...DEFAULT_STATE,
+	maintenance_mode: true,
+	media_access_mode: 'private',
+};
 
 /** Said once per distinct damage (the read is per request), never per call. */
 let lastUnreadableReport: string | null = null;
@@ -163,9 +170,19 @@ function unreadableState(path: string, why: string): ServerState {
 	const report = `${path}\n${why}`;
 	if (report !== lastUnreadableReport) {
 		lastUnreadableReport = report;
-		console.error(
-			`[server_state] ${path} exists but is not a readable state file (${why}) — FAILING CLOSED: maintenance mode is ON for every non-root session until root saves the maintenance settings again (which rewrites the file) or the file is repaired/removed`,
-		);
+		emit({
+			severity: 'error',
+			subsystem: 'server_state',
+			event: 'state_file_unreadable',
+			fields: {
+				path,
+				why,
+				effect:
+					"FAILING CLOSED: maintenance mode is ON for every non-root session and media access is 'private' until the file is repaired",
+				repair:
+					'if its settings are lost, root saves the maintenance settings again (which rewrites a damaged file), then sets the media access mode and the area lists again',
+			},
+		});
 	}
 	return { ...UNREADABLE_STATE };
 }
@@ -249,82 +266,112 @@ export function getServerState(): ServerState {
 const STATE_FILE_MODE = 0o600;
 const STATE_DIR_MODE = 0o700;
 
-/** Ensure state dir permissions and perform one-shot stale-lock reclamation (PERF-13). */
-function prepareStateLock(path: string, lockPath: string): void {
+/** Create the state directory, private to the service. */
+function prepareStateDir(path: string): void {
 	mkdirSync(dirname(path), { recursive: true, mode: STATE_DIR_MODE });
 	try {
 		chmodSync(dirname(path), STATE_DIR_MODE);
 	} catch {
 		// swallow:cleanup best-effort chmod when directory is read-only or foreign-owned
 	}
-	// One-shot stale-lock reclamation BEFORE the loop (avoids statSync inside loop per PERF-13).
-	try {
-		if (Date.now() - statSync(lockPath).mtimeMs > 30_000) unlinkSync(lockPath);
-	} catch {
-		// swallow:cleanup stale lock absent or released concurrently
-	}
 }
 
-/** Acquire exclusive lockfile fd, retrying on EEXIST until deadline. */
-function acquireStateLockFd(lockPath: string): number {
-	const deadline = Date.now() + 5_000;
-	let fd: number | null = null;
-	while (fd === null) {
-		try {
-			fd = openSync(lockPath, 'wx', 0o600);
-		} catch (error) {
-			// swallow:probe EEXIST waits and retries lock acquisition until deadline
-			const code = (error as NodeJS.ErrnoException).code;
-			if (code !== 'EEXIST') throw error;
-			if (Date.now() >= deadline) {
-				throw new DedaloError('internal.invariant', {
-					message: `Timed out acquiring state lock '${lockPath}'`,
-					coordinates: { module: 'core/resolve/server_state.ts', path: lockPath },
-				});
-			}
-			Bun.sleepSync(10);
-		}
-	}
-	return fd;
+/**
+ * Whose the state file is when ROOT writes it (a restore run from a root shell): the
+ * replaced file's owner, or its directory's when there is none or root already took it.
+ * The file is 0600, so left to root the service could not read it: it would fail closed,
+ * without the stored media access mode (RDA-188). Undefined: the process writes its own.
+ */
+function stateFileOwner(
+	path: string,
+	uid: number | undefined = process.getuid?.(),
+): FileOwner | undefined {
+	if (uid !== 0) return undefined;
+	const previous = statSync(path, { throwIfNoEntry: false });
+	const { uid: owner, gid } =
+		previous !== undefined && previous.uid !== 0 ? previous : statSync(dirname(path));
+	return { uid: owner, gid };
 }
 
-/** Close lock fd and best-effort unlink lockfile. */
-function releaseStateLock(fd: number, lockPath: string): void {
-	try {
-		closeSync(fd);
-	} finally {
-		try {
-			unlinkSync(lockPath);
-		} catch {
-			// swallow:cleanup state lock file already removed by owner
-		}
-	}
+/** The lock file outlives its holder: left to root, the service could not open it again. */
+function giveLockToService(path: string): void {
+	const owner = stateFileOwner(path);
+	if (owner !== undefined) chownSync(`${path}.lock`, owner.uid, owner.gid);
 }
 
-/** Simple exclusive cross-process lockfile helper for ts_state.json RMW. */
+/** What a caller is told when the lock was not taken: held by a live writer, or not openable. */
+function stateLockRefusal(error: JsonFileError): DedaloError {
+	const coordinates = { module: 'core/resolve/server_state.ts', path: error.path };
+	if (error.reason !== 'locked') {
+		return new DedaloError('internal.invariant', {
+			message: error.message,
+			coordinates,
+			cause: error,
+		});
+	}
+	return new DedaloError('resource.conflict', {
+		message: error.message,
+		publicMessage: 'Another process is saving the server settings: nothing was saved, try again',
+		coordinates,
+		cause: error,
+	});
+}
+
+/**
+ * Exclusive cross-process lock for the read-modify-write of ts_state.json: the kernel's
+ * own (files/atomic_json.ts flock on `<path>.lock`), which falls with its holder. A lock
+ * FILE created and deleted by hand outlived a killed process and blocked every save, and
+ * the event loop with it (RDA-1553). The wait for a live holder is bounded there.
+ */
 function withStateLock<T>(path: string, run: () => T): T {
-	const lockPath = `${path}.lock`;
-	prepareStateLock(path, lockPath);
-	const fd = acquireStateLockFd(lockPath);
+	prepareStateDir(path);
 	try {
-		return run();
-	} finally {
-		releaseStateLock(fd, lockPath);
+		return withJsonFileLock(path, () => {
+			giveLockToService(path);
+			return run();
+		});
+	} catch (error) {
+		throw error instanceof JsonFileError ? stateLockRefusal(error) : error;
 	}
+}
+
+/** Both writers' one replace: atomic, durable, 0600, and the service's own. */
+function writeStateFile(path: string, state: object): void {
+	writeFileDurably(path, `${JSON.stringify(state, null, '\t')}\n`, {
+		mode: STATE_FILE_MODE,
+		owner: stateFileOwner(path),
+	});
+	chmodSync(path, STATE_FILE_MODE);
+}
+
+/**
+ * A file this process may not READ is not a damaged one: its settings are intact, and a
+ * save merges over what it read, so it would replace them all with the defaults. Refused,
+ * saying what to repair. A torn file has nothing to keep: saving rewrites it clean.
+ */
+function refuseMergeOverUnreadFile(path: string): void {
+	const text = readStateText(path);
+	if (!(text instanceof Error)) return;
+	const message = `the server state file '${path}' cannot be read by the engine (${text.message}): nothing was saved, so its settings are kept. Give it back to the account the engine runs as`;
+	throw new DedaloError('internal.invariant', {
+		message,
+		coordinates: { module: 'core/resolve/server_state.ts', path },
+		cause: text,
+	});
 }
 
 /**
  * ATOMIC AND DURABLE (core/files/durable.ts writeFileDurably: sibling temp →
  * fsync → rename → directory fsync): a reader, or a boot after a crash, sees the
  * previous state or the new one — never a truncated file. Mode is ALWAYS 0o600
- * and RMW is serialized across processes via lockfile (SEC7-227).
+ * and RMW is serialized across processes by the kernel lock (withStateLock).
  */
 export function setServerState(patch: Partial<ServerState>): ServerState {
 	const path = statePath();
 	return withStateLock(path, () => {
+		refuseMergeOverUnreadFile(path);
 		const next = { ...getServerState(), ...patch };
-		writeFileDurably(path, `${JSON.stringify(next, null, '\t')}\n`, { mode: STATE_FILE_MODE });
-		chmodSync(path, STATE_FILE_MODE);
+		writeStateFile(path, next);
 		return next;
 	});
 }
@@ -362,10 +409,7 @@ export function recordLegacyDirDecision(key: string, decision: LegacyDirDecision
 			}
 			const previous = (state.legacy_dir_fallback ?? {}) as Record<string, LegacyDirDecision>;
 			state.legacy_dir_fallback = { ...previous, [key]: decision };
-			writeFileDurably(path, `${JSON.stringify(state, null, '\t')}\n`, {
-				mode: STATE_FILE_MODE,
-			});
-			chmodSync(path, STATE_FILE_MODE);
+			writeStateFile(path, state);
 		});
 	} catch (error) {
 		console.warn(
@@ -373,3 +417,6 @@ export function recordLegacyDirDecision(key: string, decision: LegacyDirDecision
 		);
 	}
 }
+
+/** Reached by the gates only. */
+export const __test = { stateFileOwner };

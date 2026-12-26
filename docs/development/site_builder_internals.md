@@ -117,11 +117,15 @@ A site is a directory under `SITES_ROOT/<slug>/`:
 SITES_ROOT/<slug>/
 ├── site.json      # daemon-owned manifest (zod-validated, atomic tmp+rename writes)
 ├── AGENTS.md, CLAUDE.md → AGENTS.md   # the agent's brief
-├── .builder/      # gitignored daemon state: sessions/*.jsonl+meta, builds/*.log+json, mcp.json
+├── .builder/      # daemon state, never committed: sessions/*.jsonl+meta, builds/*.log+json, mcp.json
 ├── .git/          # first commit = the scaffolded template; one commit per agent turn
 ├── package.json, index.html, src/…    # agent-owned site source
-└── dist/          # build output (gitignored)
+└── dist/          # build output, never committed
 ```
+
+The daemon keeps `.builder/`, `node_modules/` and `dist/` out of every commit and out of a turn's list of
+changed files, whatever the site's own `.gitignore` says; one an older version committed leaves the index
+with the next commit.
 
 - **Manifest** (`src/sites/manifest.ts`): `SiteManifest` is validated on every read (a
   corrupt manifest fails loudly) and written atomically. `owner_user_id` is informational —
@@ -134,7 +138,8 @@ SITES_ROOT/<slug>/
   is dropping a directory with a `template.json` — no code change.
 - **Git** (`src/sites/git.ts`): every turn is committed with a constructed environment (no
   ambient git config, a fixed service identity). `changedFiles()` derives a turn's edits from
-  `git status --porcelain` — the driver-agnostic file-change backstop.
+  `git status --porcelain` — the driver-agnostic file-change backstop. The list is bounded: a
+  turn that changed more files than it holds is reported with `truncated: true`.
 - **AGENTS.md** (`src/context/agents_md.ts`): generated per site with the brief, the API URL,
   the MCP tool list, a best-effort schema summary fetched from the API, and the rules (static
   output only, no secrets, don't touch `site.json`/`.builder/`).
@@ -144,15 +149,20 @@ SITES_ROOT/<slug>/
 `src/sessions/manager.ts` is the orchestrator. A **session** is a chain of **turns**; each
 turn is one agent CLI invocation, linked to the next by the driver's native resume token.
 
-- **Concurrency**: at most one active turn per site (an in-memory lock plus a
-  `.builder/session.lock` pid file), and at most `MAX_CONCURRENT_SESSIONS` turns across all
+- **Concurrency**: at most one active turn per site (the in-memory reservation of
+  `src/workspace_activity.ts`, shared with builds, git operations, publishes and deletes; there
+  is no lock file, and a restart of the daemon clears it), and at most `MAX_CONCURRENT_SESSIONS` turns across all
   sites (a global counting semaphore). A second start on a busy site is a 409; over the cap
   is a 429; a workspace over `SITE_DISK_QUOTA_MB` is refused.
 - **Deleting a site holds it too**: a delete is refused with a 409 that names what is running
   (`session_running`, `build_running`, …) while a turn, a build or a repository operation
   holds the site, and removes nothing. While a delete runs, every other request on the site
   is refused `site_deleting`. A turn or build that was admitted while a delete finished
-  answers 404 and re-creates nothing.
+  answers 404 and re-creates nothing. The served draft goes first and `site.json` last, so a
+  delete that fails halfway can be asked again. What the site's own identity made with a mode
+  that shuts its group out (`node_modules`) is opened by that identity, through a confined run.
+- **`site.json` is read as agent-writable** (`src/sites/manifest.ts`): one that names another
+  slug, or is over 96 KB, is refused. The site then leaves the list; it can still be deleted.
 - **The turn runner** (`runTurn`): spawns the driver **before** the first `await` (so
   `stopSession` can never race in and find no process), persists a `turn_start` marker,
   consumes the driver's normalized events, derives the file-change list from git, commits the
@@ -358,7 +368,9 @@ to this interface, so adding an agent is a file under `drivers/` plus one regist
   cannot make the daemon spawn a probe per request (constants in `src/drivers/opencode.ts`). The live leg is `deploy/probes/opencode_plant_probe.ts`. Under
   `systemd_scope` the driver stays refused, DERIVED from what phase B needs: a root-owned
   per-run mount for opencode's configuration directory and a decided home for its provider-SDK
-  cache.
+  cache. The same answer (`src/drivers/confinable.ts`, `confinedDriverProblem`) refuses a
+  declaration whose `agent.driver` cannot run confined: a provisioned host always renders
+  `systemd_scope`.
 - `src/drivers/registry.ts` maps `DriverId → AgentDriver`, exposes `detectDrivers()` (backs
   `/health` and `/capabilities`), and a test-only `__setTestDriver` seam.
 
@@ -366,16 +378,25 @@ to this interface, so adding an agent is a file under `drivers/` plus one regist
 
 - **Build** (`src/build/builder.ts`): `startBuild` writes a `running` record and returns a
   `build_id` (the route answers 202); the work runs detached. `executeBuild` runs the
-  manifest's install then build commands (no-shell argv via `src/util/spawn.ts`, output to a
-  log), verifies the output directory exists, and promotes it. It never throws out — every
-  path funnels to one terminal record so the per-slug lock always clears. A build is refused
-  while a session runs (they would race on the tree).
+  manifest's install then build commands (no-shell argv through `runConfined`, `src/drivers/confinement.ts`, output to a
+  log), verifies the output directory exists, and promotes it. Every path funnels
+  to one terminal record, and the per-slug lock always clears. A build is refused while a
+  session runs (they would race on the tree).
+  Its log has one writer (`src/build/build_log.ts`) whose appends are awaited: a log that
+  refuses the output (a full disk, a `.builder` the build moved) ends the build as failed, and
+  so does one that outgrows 16 MB (`SITE_DISK_QUOTA_MB` where that is less), keeping its last
+  output. The commands run with the instance's own `bun` first in `PATH`
+  (`src/drivers/run_path.ts`). What a run prints is never held whole: while
+  the log is behind, the daemon stops reading and the run waits. Once the build ended, the
+  status route answers the last 64 KB of the log (while it runs, none). A record that says `running` with no build behind it (the daemon was
+  stopped) is answered `failed`.
 - **Promote** (`src/build/promote.ts`): copies the built output into
   `<webspace>/.releases/pre/<release>/`, then flips the served symlink `<webspace>/pre` by
   writing a temp link and `rename`-ing it over the target — atomic on the same filesystem, so
   the web server never sees a half-updated site. The symlink target is relative (the tree
   stays relocatable). A symlink in the build output is REFUSED rather than copied into a
-  served tree. Old releases beyond `RELEASES_RETAINED` are pruned, never the current one.
+  served tree. Old releases beyond `RELEASES_RETAINED` are pruned, never the current one. A copy
+  that a stopped daemon left half done is removed at the next boot (`sweepUnfinishedPromotes`).
   The webspace is READ, never derived: the provisioner publishes every site's placement into
   `<config dir>/sites.json` (a generated, stamped artifact) and the daemon looks the site up
   there by slug (`src/sites/site_table.ts`). A site with no row, or whose webspace is missing
@@ -388,9 +409,16 @@ to this interface, so adding an agent is a file under `drivers/` plus one regist
 - **Publish** (`src/build/publish.ts`): copies the **current preprod release** (the exact
   bytes previewed) into the same site's `web` release store and flips the `web` symlink — it
   does not rebuild. Two stores, never one shared: sharing them would let preprod's pruning
-  delete the bytes production is serving.
+  delete the bytes production is serving. The caller names the release it previewed; when
+  preprod serves another one by then, the publish is refused `preview_changed`. The refusals are
+  synchronous; the copy is not: the route answers 202 with a `publish_id`, and its record
+  (`src/build/job_records.ts`, the same store as a build's) is read at
+  `GET /v1/sites/:slug/publishes/:id`. Publish and rollback hold the site's reservation
+  (`site_publishing`), so a delete, a build or a turn cannot run beside them.
   Production is an independent copy, so a workspace delete never takes down a live site.
-  `rollbackSite` re-activates any retained prod release.
+  `rollbackSite` re-activates any retained prod release (`release_gone` when it is not kept).
+  Releases, rollback and a purge resolve the site from the provisioner's table, so they work with
+  its workspace deleted or its `site.json` unreadable.
 
 ### Serving
 
@@ -418,7 +446,12 @@ host to provision:
 | `fleet.ts` | What is declared under the config directory, and a named refusal for a bad declaration. |
 | `render/*` | One pure renderer per artifact — `unit`, `env`, `sites`, `nginx`, `apache`, `engine_fragment` — behind `renderAll()`. Each output carries a body-hash stamp naming its instance (`hash.ts`). |
 | `plan.ts` | **Pure**: `(layout, manifest, hostState) => Action[]`. Ordering, drift detection and idempotency are properties of that array, so a gate asserts on the plan instead of on a live host. |
-| `apply.ts` | **Dumb**: executes an already-decided plan. Writes only on drift, reloads systemd only when a unit changed, never reloads a web server after a failed config test. `check()` is the same report with no io at all. |
+| `loaded.ts` | The load receipt (`loaded.json`): which bytes systemd, the sockets, the daemon and the web server last loaded. `plan.ts` owes a program its load step while the receipt differs from the declaration. |
+| `daemon_code.ts` | A digest of the code and the Bun binary the daemon runs, held in the load receipt, so an engine update restarts it. |
+| `restored_trees.ts` | Finds the workspaces and release stores that still belong to another host's user numbers, and states the walks that re-own them. |
+| `certificates.ts` | The certificate pair a production vhost names, and which of them are still to be obtained. |
+| `site_moves.ts` | Refuses a changed webspace while the published releases are still in the old one. |
+| `apply.ts` | **Dumb**: executes an already-decided plan. Writes only on drift, never reloads a web server after a failed config test. `check()` is the same report with no io at all. |
 | `verify.ts` | The serving proof: for every slug and surface, does the served link resolve, does its target hold bytes, and is it still the release the site claims to publish. |
 | `adopt.ts` | Infers a declaration from a live pre-instance install, moves its credentials into root-owned files, retires the old ones — then calls the ordinary `plan()`/`apply()`. |
 | `remove.ts` | Decommissioning, also as a pure plan. Archives (renames) rather than deletes, unlinks only artifacts whose stamp proves this instance wrote them, and never frees a uid. |
@@ -438,6 +471,17 @@ source that carries a literal secret. `apply` can mint a random token and can ha
 password file, but the one place a credential value exists in the adoption path is
 `PreInstance.credentials`, kept in its own field so that "does this record carry a secret" is
 answerable by reading a type, and leaving it exactly once — into a `0600` file.
+
+**A written file is not a running program.** "Converged" is a claim about what runs, so a step that
+makes a program load a file is owed by the load receipt, never by "this plan wrote the file": the
+run that wrote it may have stopped before the step. The receipt loses a program BEFORE its files
+change and gets it back only after its load step. A new program that holds files in memory needs a
+row in the program list of `loaded.ts`. `tests/provision_adopt.test.ts` stops a whole adoption, and an
+edited declaration, at every single change, behind nginx and Apache, and compares what runs with
+what is on disk.
+
+**Nothing printed is a command over a tree an agent writes.** The reader of a report is root, and
+a name planted in a workspace or a webspace redirects what root pastes. Say what to do in words.
 
 **Every io the CLI wires reaches its directory pinned.** `hostIo()` walks each mutating
 door's parent from `/` (`pinned_path.ts`): a link at an intermediate component, in a directory
@@ -471,10 +515,11 @@ refusal has a code of its own and no `site_builder.*` throw carries prose to the
 - Each machine `reason` the daemon sends (the reason lists in the daemon's `src/errors.ts`)
   maps through the reason map in `server/wire.ts`, which is typed exhaustive over that union
   and gated equal to the runtime list:
-    - the six busy reasons (`session_running`, `build_running`, `site_initializing`,
-      `site_recovering`, `git_running`, `site_deleting`) → `busy` (503, retryable);
+    - the busy reasons (`session_running`, `build_running`, `site_initializing`,
+      `site_recovering`, `git_running`, `site_deleting`, `site_publishing`) → `busy` (503, retryable);
     - `slug_exists`, `workspace_exists`, `domain_taken`, `webspace_unavailable`, `no_build`,
-      `not_running` → the code of the same name (409);
+      `preview_changed`, `release_gone`, `not_running` → the code of the same name (409), and
+      `public_api_url_missing` → `public_address_missing` (409);
     - `max_sites` → `site_limit`, `disk_quota` → `disk_quota` (429), and
       `max_concurrent_sessions` → `capacity` (429, retryable);
     - `confinement_unavailable` and `confinement.*` → `confinement_unavailable`, or `busy`
@@ -485,6 +530,9 @@ refusal has a code of its own and no `site_builder.*` throw carries prose to the
   `confirmation_required`, and the two permission refusals `not_permitted` and
   `not_session_owner` (403, not `perm.*`, which would replace the tool panel with the
   no-access page).
+- `outcome_unknown` (503, not retryable): a request that CHANGES something was sent and got no
+  answer. The daemon never reads the engine's timeout and may have carried it out. A read, or a
+  daemon that was never reached, is `unreachable`.
 - `rejected` remains only as the fallback for a daemon 4xx that carries no reason. A reason
   the engine does not know (a daemon newer than the engine) also falls back by status, with
   one log line naming the reason.
@@ -498,15 +546,15 @@ The daemon's `detail` prose is log-only in every case — on BOTH doors:
   event is `{type:'error', reason, retriable}` (`src/drivers/turn_errors.ts`): the refusal's
   own reason, or the supervisor's fault for the step that failed (`turn_timeout`,
   `turn_interrupted`, `turn_setup_failed`, `turn_unit_lost`, `turn_agent_killed`,
-  `turn_agent_exited`, `turn_failed`). A terminal fault is ONE error: a deadline or a
+  `turn_agent_exited`, `turn_output_too_long`, `turn_failed`). A terminal fault is ONE error: a deadline or a
   requested stop is the turn's error (`turn_timeout`, `turn_interrupted` — before the agent
   started or while it ran), never also the exit it caused. An agent that exited non-zero adds its stderr tail as
   `agent_output` — the agent's own words, labelled and bounded, never the error's text. The
   daemon's replay failure is the frame `event: error` `{reason:'replay_failed'}`. The engine's
   relay (`server/wire.ts` `relaySessionFrames`) turns each error record into the converter's
   body for the code its reason maps to (`turn_agent_exited` → `agent_failed`,
-  `turn_setup_failed`, `turn_timeout`, `turn_interrupted` and `replay_failed` → codes of the
-  same name, the rest of the faults → `failed`), passes every other record byte-for-byte, and
+  `turn_setup_failed`, `turn_timeout`, `turn_interrupted`, `turn_output_too_long` and
+  `replay_failed` → codes of the same name, the rest of the faults → `failed`), passes every other record byte-for-byte, and
   never flushes a record raw. A record with no reason or an unknown one is `failed`.
 
 ### The transport, and the pairing it proves
@@ -540,8 +588,9 @@ The pairing lines are not typed by hand. The daemon's provisioner renders them a
 `<config dir>/engine.env.fragment`, and `bun run scripts/site_builder_pair.ts <fragment>`
 appends them to this install's private environment file: documented keys only, idempotent, a
 refusal (not a duplicate line) when a key is already present with a different value, and a
-refusal to append the token placeholder — pass the daemon's root-owned credential file with
-`--token-file` instead. It never prints a token.
+refusal to append the token placeholder — root reads the daemon's credential file and pipes it in
+with `--token-stdin`. The script runs as the engine's service user and refuses to run as root. It
+never prints a token.
 
 ### apiActions and permissions
 
@@ -568,7 +617,9 @@ dispatcher's precondition, never the gate):
 | `session_history` | session lifecycle | publisher; the list is filtered to the sessions the caller owns (a global admin sees all) |
 | `session_stream` | `GET /sessions/:id/events` (SSE) | publisher **+ session owner** |
 | `build` / `get_build` / `preview` | build + preview | publisher |
-| `publish` | publish | publisher + the explicit confirm flag |
+| `publish` | publish; `release` is required: the one the preview answered | publisher + the explicit confirm flag |
+| `get_publish` / `releases` | how a publish ended; what production keeps and serves | publisher |
+| `rollback` | production back to a kept release | publisher + the explicit confirm flag |
 | `get_audit` | audit | publisher |
 
 `isAvailable` returns false when no transport to the daemon resolves
@@ -578,8 +629,11 @@ so the tool disappears from `user_tools` and every surface when the feature is n
 ### SSE pass-through
 
 The chat stream reuses the existing tool-dispatch stream seam rather than a new API handler.
-`session_stream` returns a `ReadableStream` that forwards the daemon's SSE bytes verbatim;
-its `cancel()` aborts the upstream fetch (browser closed → daemon leg torn down). The one
+`session_stream` returns a `ReadableStream` that relays the daemon's SSE records
+(`relaySessionFrames`): an error record becomes the converter's body, a data record that is not
+JSON is dropped, and every other record passes byte for byte;
+its `cancel()` aborts the upstream fetch (browser closed → daemon leg torn down). A user holds at
+most four of these streams (`server/session_stream_slots.ts`, `site_builder.too_many_streams`). The one
 core edit for this feature is in `src/core/api/handlers/dd_tools_api.ts`: the `tool_request`
 stream branch now merges an optional `body.streamHeaders` from the tool response (so the tool
 can set `X-Accel-Buffering: no`), keeping the tool's `streamContentType`. That merge is
@@ -595,7 +649,9 @@ controller is the single place that calls the server — through the tool's `too
 except the chat stream, which is an SSE `fetch` in `builder_stream.js` (a fork of the
 assistant's stream client: spec-compliant SSE record parsing, JSON-vs-SSE content-type
 branch, `turn_end` terminal handling). The controller holds no durable state — sites and
-sessions live on the daemon; on boot it calls `get_status` then `list_sites`.
+sessions live on the daemon; on boot it calls `get_status` then `list_sites`. The third pane holds
+the draft (a link to its own tab: a draft refuses to be framed) and production (its address, the
+release it serves and the way back to an earlier one).
 
 ### The maintenance widget and launcher
 
@@ -627,7 +683,11 @@ the daemon *reads*, not as something anyone writes:
 - Identity and transport: `DEDALO_SITE_INSTANCE`, `LISTEN_KIND`, `LISTEN_SOCKET`,
   `DEPLOYMENT_MODE`, `BASE_PATH`, and `PORT`/`HOST` for the standalone development case.
 - Roots: `SITES_ROOT`, `AUDIT_DIR`, `WEBSPACE_BASE`, `SITE_TABLE_FILE`.
-- Data source: `PUBLICATION_API_URL`, `PUBLICATION_API_KEY_FILE`.
+- Data source: `PUBLICATION_API_URL` (the address the daemon calls), `PUBLICATION_API_KEY_FILE`,
+  and `PUBLICATION_API_PUBLIC_URL` (the address a visitor's browser calls, written into every
+  site). The last may be empty only when `PUBLICATION_API_URL` is itself public, and `https`
+  while `PROD_URL_SCHEME` is `https` (its default). Otherwise creating a site answers 409
+  `public_api_url_missing`: a daemon you run by hand on a loopback API needs the key in its `.env`.
 - URL facts: `PREPROD_HOST_PREFIX`, `PROD_URL_SCHEME` — a site's address is otherwise built
   from its own domain.
 - Agent: `AGENT_DRIVER` and the driver bins `CLAUDE_CODE_BIN` / `OPENCODE_BIN` / `PI_BIN`
@@ -671,7 +731,8 @@ the daemon *reads*, not as something anyone writes:
   version probe, a `startTurn` that calls `spawnAgentProcess` with your argv and a per-line
   parser mapping stdout to `AgentEvent`s), register it in `src/drivers/registry.ts`, add its
   `*_BIN` and any provider keys to `config.ts`, and thread its env allowlist in the manager's
-  `buildStartOptions`. The git backstop covers file changes if the CLI's stream does not.
+  `buildStartOptions`. If it cannot run confined yet, say why in `src/drivers/confinable.ts`: the
+  provisioner then refuses it. The git backstop covers file changes if the CLI's stream does not.
 - **Add a starter template.** Drop a directory under `templates/<name>/` with a
   `template.json` (`label`, `description`) and your project files; use `__PUBLICATION_API_URL__`
   where the data base URL is needed. It appears in `/capabilities` automatically.
@@ -683,7 +744,8 @@ the daemon *reads*, not as something anyone writes:
 ## Security model
 
 The engine authorizes; the daemon executes under a dedicated unix user with systemd
-hardening (`ProtectSystem=strict`, `ReadWritePaths` limited to the three roots,
+hardening (`ProtectSystem=strict`; writable: the workspaces and audit roots, the runtime
+directory, each site's webspace and the egress socket directory, nothing else;
 `ProtectProc=invisible`, `RestrictSUIDSGID`, `LockPersonality`). Agent and build children get
 a constructed environment (never the daemon's secrets); the toolchain is Bun-only, which does
 not run npm lifecycle scripts except `trustedDependencies` — the cheapest real mitigation

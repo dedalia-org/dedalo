@@ -45,9 +45,10 @@ a public hub.
   `transcriber_quality` (seeded from `register.json` via the tools registry —
   re-import the registry after editing it, or the picker keeps serving the old
   list).
-- **Escape hatch**: `DEDALO_AI_MODEL_ALLOW_HUB=true` lets the browser fall back to
-  a public hub. Off by default, and wrong for any collection holding personal
-  data.
+- **The browser reads the local store, always.** There is no hub fallback: the page's CSP
+  blocks the hub, and a request to it would tell a third party when a record is worked on.
+  A model is added by downloading it into the store. (`DEDALO_AI_MODEL_ALLOW_HUB`, which
+  promised one and broke the transcription, is retired: OQ-4, 2026-12-24.)
 - The runtime itself is served through the client-lib registry, NOT a CDN: the
   transformers.js bundle is a digest-pinned vendored tree (`vendor/transformers`,
   since 2026-09-04 — the npm package shipped 567 MB of Node-side native code the
@@ -62,9 +63,6 @@ transcriber: a `transcriber_config` entry in the tool config carrying `uri` and
 `key`.
 
 ```
-GET  <uri>/models        → { "models": [ { "name": "large-v3", "label": "…",
-                                          "languages": "99", "notes": "…" } ] }
-
 POST <uri>/jobs          multipart: audio (the 16 kHz mono WAV), language (ISO 639-1),
                                     model, entity_name, user_id
                          → { "id": "job-42" }
@@ -79,6 +77,13 @@ GET  <uri>/jobs/<id>     → { "state": "queued" | "running" | "done" | "error",
 
 Notes that are not optional:
 
+- **`model` is the name the user picked in the tool, sent unchanged.** The engine never asks the
+  box what it offers. The picker lists the tool's `transcriber_quality`, whose shipped entries
+  are browser models (`onnx-community/whisper-large-v3-ONNX`…). So the administrator adds the
+  box's own names there, each with `"tier": "server"` (without it the entry is taken for a
+  browser model and offered for download to the model store). The picker lists the entries
+  whose `tier` is the engine's `type` (RDA-1423): a server engine without any offers none, and
+  the panel says so.
 - **Segments carry `end` and, when the engine diarizes, `speaker`.** Both are
   what the paragraph grouper breaks on; an engine that returns only `start` will
   produce a readable transcript with worse paragraphs.
@@ -86,8 +91,19 @@ Notes that are not optional:
   waiting, `done` → save, anything else → terminal. The write-back, the
   overwrite guard and the time-machine-audited save are shared with the other
   engines rather than reimplemented.
-- The **audio is deleted** by the completion poll when the job ends, whichever
-  way it ends.
+- **A poll that got no answer is not the end of a job**, for this engine and for
+  `babel_transcriber`: a timeout, a dropped connection or a 5xx keeps the completion poll
+  waiting. It ends on a refused address and, for both engines, on **404 or 410**: the job no
+  longer exists. So the box answers `200` with `queued` from the moment it accepted the job,
+  and keeps a finished job until it has been collected.
+- The poll has no count of its own: it waits as long as the job's lane allows
+  (`DEDALO_JOB_DEADLINE_TRANSCRIPTION_S`), so a long interview is not given up half way.
+- A host name is tried at each of its vetted addresses in turn, so a recogniser that listens
+  on IPv4 only answers under `localhost`.
+- The **audio is deleted** from the engine's disk as soon as the submit settles, whether the
+  box accepted it, refused it or failed: the bytes travelled in the POST.
+- `language` is the code the speech models use, and is **empty** when they do not know the
+  recording's language (or it has none): detect it then, never assume one.
 - **The sidecar's job id never reaches the browser.** `automatic_transcription`
   hands the client a server-issued POLL HANDLE (`tools/tool_transcription/server/poll_handle.ts`)
   sealing the job id, the engine, the submitting user and the media record it was
@@ -228,7 +244,7 @@ the whole tag UI). The server feed, restored 2026-07-29 (WC-065/WC-066):
   `source.action:'related_search'` read (read_facade.ts), same producer.
 
 Wire shapes and the deliberate divergences from PHP are ledgered in
-`engineering/wire_contract/` WC-065 (all-string section_ids, sections item always
+`engineering/wire_contract/` WC-065 (integer `section_id`s, sections item always
 present, `value: string[]` cells) and WC-066 (note-button gating).
 
 ## Speaker detection (diarization)

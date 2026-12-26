@@ -31,6 +31,7 @@ import {
 	mkdirSync,
 	readdirSync,
 	readFileSync,
+	renameSync,
 	rmSync,
 	statSync,
 	writeFileSync,
@@ -66,6 +67,15 @@ function callDefault(options: { record?: boolean } = {}): string {
 	const { legacyRel, privateRel } = rels();
 	const ask = options.record === true ? recordLegacyAwareDefaultDir : legacyAwareDefaultDir;
 	return ask(KEY, legacyRel, privateRel);
+}
+
+/** The names beside the state file, its kernel lock (RDA-1553) left out: a temp sibling shows here. */
+function stateFiles(): string[] {
+	return readdirSync(dirname(statePath))
+		.filter(
+			(name) => name.startsWith(basename(statePath)) && name !== `${basename(statePath)}.lock`,
+		)
+		.sort();
 }
 
 function stickyRecorded(): unknown {
@@ -147,6 +157,33 @@ describe('legacyAwareDefaultDir stickiness (FINDING 1)', () => {
 		expect(stickyRecorded()).toBe('legacy');
 	});
 
+	test('RDA-1208: the start-up line says what the legacy dir holds NOW, and what ends its use', () => {
+		const { legacyRel, privateRel } = rels();
+		const lines: string[] = [];
+		const original = console.warn;
+		const warned = (): string => {
+			lines.length = 0;
+			console.warn = (line: string) => void lines.push(line);
+			try {
+				expect(legacyAwareDefaultDir(KEY, legacyRel, privateRel, { warn: true })).toBe(legacyDir);
+			} finally {
+				console.warn = original;
+			}
+			expect(lines.length).toBe(1);
+			return lines[0] as string;
+		};
+		mkdirSync(legacyDir, { recursive: true });
+		writeFileSync(join(legacyDir, 'image.jpg'), 'x');
+		expect(callDefault({ record: true })).toBe(legacyDir);
+		expect(warned()).toContain('holds data');
+		// the operator moves the directory and nothing else: the recorded choice stands
+		renameSync(legacyDir, modernDir);
+		const after = warned();
+		expect(after).not.toContain('holds data');
+		expect(after).toContain('missing or empty');
+		expect(after).toContain(`set ${KEY} to the place its files are now`);
+	});
+
 	test('a call WITHOUT record is a pure question: it derives but never writes the state file', () => {
 		mkdirSync(legacyDir, { recursive: true });
 		writeFileSync(join(legacyDir, 'image.jpg'), 'x');
@@ -190,10 +227,7 @@ describe('legacyAwareDefaultDir stickiness (FINDING 1)', () => {
 				chmodSync(statePath, 0o600);
 			}
 			expect(readFileSync(statePath, 'utf8')).toBe('{"maintenance_mode": true}\n');
-			const named = readdirSync(dirname(statePath)).filter((name) =>
-				name.startsWith(basename(statePath)),
-			);
-			expect(named).toEqual([basename(statePath)]); // no temp sibling was ever left
+			expect(stateFiles()).toEqual([basename(statePath)]); // no temp sibling was ever left
 		},
 	);
 
@@ -205,10 +239,7 @@ describe('legacyAwareDefaultDir stickiness (FINDING 1)', () => {
 		expect(statSync(statePath).ino).not.toBe(statSync(held).ino);
 		expect(readFileSync(held, 'utf8')).toBe('{}\n'); // an in-place write would have changed it
 		// Exactly the two names on the state file's prefix: no `.tmp-` sibling left.
-		const named = readdirSync(dirname(statePath))
-			.filter((name) => name.startsWith(basename(statePath)))
-			.sort();
-		expect(named).toEqual([basename(statePath), basename(held)].sort());
+		expect(stateFiles()).toEqual([basename(statePath), basename(held)].sort());
 		expect(stickyRecorded()).toBe('modern');
 	});
 

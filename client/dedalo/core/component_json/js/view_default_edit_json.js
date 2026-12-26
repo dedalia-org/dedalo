@@ -6,9 +6,9 @@
 
 // imports
 	import {ui} from '../../common/js/ui.js'
-	import {dd_request_idle_callback, lazy_in_viewport, fade_in_on_reveal} from '../../common/js/events.js'
-	import {handle_json_change} from './component_json.js'
-	import {run_escape_ladder} from '../../component_common/js/component_common.js'
+	import {dd_request_idle_callback, lazy_in_viewport, fade_in_on_reveal, deregister_unsaved_instance, register_unsaved_instance} from '../../common/js/events.js'
+	import {handle_json_change, stored_json_value} from './component_json.js'
+	import {has_pending_edit, run_escape_ladder} from '../../component_common/js/component_common.js'
 
 
 
@@ -149,8 +149,7 @@ const get_content_data = function(self) {
 			console.warn('More than one value in component_json is not allowed at now. Ignored next values. N values: ', value_length);
 		}
 		for (let i = 0; i < value_length; i++) {
-			// Gets value from inputs_value (note that inputs_value is an array of objects with the property 'value')
-			const current_value = inputs_value[i]?.value || null
+			const current_value = stored_json_value(self, i)
 			const content_value_node = (self.permissions===1)
 				? get_content_value_read(i, current_value, self)
 				: get_content_value(i, current_value, self)
@@ -297,6 +296,12 @@ const get_content_value = (key, current_value, self) => {
 			element_type	: 'div',
 			class_name		: 'content_value'
 		})
+		// a rebuild drops an edit that waited for its Save, and this editor shows the stored
+		// value: the unsaved mark of that edit goes with it
+		if (Object.keys(self.held_changes).length===0 && !has_pending_edit(self)) {
+			deregister_unsaved_instance(self)
+			self.node?.classList.remove('modified')
+		}
 		// start invisible for a smooth fade-in once the editor is ready (shared contract)
 		const reveal = fade_in_on_reveal(content_value)
 
@@ -361,6 +366,10 @@ const get_content_value = (key, current_value, self) => {
 					try { self.editors[key].destroy(); } catch (e) {}
 					self.editors[key] = null;
 				}
+				// the text that did not parse went with the previous editor
+				if (self.held_changes[key] === null) {
+					delete self.held_changes[key];
+				}
 
 				// Create editor with error handling
 				let editor;
@@ -388,9 +397,8 @@ const get_content_value = (key, current_value, self) => {
 							],
 							onChange	: (updatedContent, previousContent, { contentErrors, patchResult }) => {
 								// debounced: parsing + cloning a large value on every keystroke lags typing
-								clearTimeout(self.change_timers[key])
-								// typed while active and deactivated (click-out) before the debounce
-								// fired: deactivate found no change to save, so save it here, as it would have
+								// typed while active and handed over after the deactivation: deactivate
+								// found no change to save, so save it here, as it would have
 								const was_active = self.active===true
 								const apply_change = (content) => {
 									const changed = handle_json_change(self, content, key)
@@ -402,12 +410,18 @@ const get_content_value = (key, current_value, self) => {
 									}
 								}
 								// an emptied editor is a parse error, but it means "no value" (null)
-								if (updatedContent.text !== undefined && updatedContent.text.trim() === '') {
-									self.change_timers[key] = setTimeout(() => apply_change({ json : null }), CHANGE_DEBOUNCE_MS)
-								}
-								else if (typeof contentErrors === 'undefined') {
-									self.change_timers[key] = setTimeout(() => apply_change(updatedContent), CHANGE_DEBOUNCE_MS)
-								}
+								const emptied	= updatedContent.text !== undefined && updatedContent.text.trim() === ''
+								const valid		= typeof contentErrors === 'undefined'
+								// unsaved from the first key, and while the text does not parse:
+								// only the editor holds it. set_changed_data settles the entry
+								register_unsaved_instance(self)
+								self.hold_change(
+									key,
+									emptied || valid
+										? () => apply_change(emptied ? { json : null } : updatedContent)
+										: null,
+									CHANGE_DEBOUNCE_MS
+								)
 							}
 						}
 					});
@@ -482,7 +496,7 @@ const get_content_value = (key, current_value, self) => {
 */
 const get_content_value_read = (key, current_value, self) => {
 
-	const parsed_value = current_value
+	const parsed_value = current_value !== null
 		? JSON.stringify(current_value, null, 2)
 		: ''
 
@@ -517,21 +531,18 @@ const get_content_value_read = (key, current_value, self) => {
 *                         `ui.add_tools(self, fragment)` which appends tool
 *                         trigger buttons from `self.tools[]`.
 *   download button     — always present (permissions > 1 is enforced by the caller).
-*                         Calls `download_object_as_json` with `self.data.entries[0]`
+*                         Calls `download_object_as_json` with the stored value, without its entry wrapper,
 *                         and `self.id` as the filename stem.
 *   sample data button  — only if `self.context.properties.sample_data` is defined.
 *                         Loads the sample JSON directly into the live editor at
 *                         index 0 via `self.editors[0].set(sample_data)`.
-*                         Prompts for confirmation if the entry already has a value.
+*                         Prompts for confirmation if the editor is not empty.
 *   full-screen button  — if `show_interface.button_fullscreen === true`.
 *                         Calls `ui.enter_fullscreen(self.node)`.
 *
 * Layout: buttons are appended to a `buttons_fold` div inside `buttons_container`
 * to support sticky positioning on large components (where the editor may be taller
 * than the viewport).
-*
-* (!) The sample data button uses `console.log('self:', self)` — this is a
-* development-time debug trace left in production code (see flags).
 *
 * @param {Object} self - component_json instance
 * @returns {HTMLElement} The `buttons_container` node ready to be appended to the wrapper
@@ -558,7 +569,7 @@ const get_buttons = (self) => {
 		})
 		button_download.addEventListener('click', function(e) {
 			e.stopPropagation()
-			const export_obj  = self.data.entries[0]
+			const export_obj  = stored_json_value(self)
 			const export_name = self.id
 			download_object_as_json(export_obj, export_name)
 		})
@@ -573,16 +584,7 @@ const get_buttons = (self) => {
 			})
 			button_sample_data.addEventListener('click', function(e) {
 				e.stopPropagation()
-				// const export_obj  = self.data.value[0]
-				if (self.data.entries && self.data.entries[0] && self.data.entries[0].length) {
-					if(!confirm("Current value is not empty. \nOverwrite actual value?")) {
-						return
-					}
-				}
-				const key = 0
-				const sample_data = self.context.properties.sample_data
-				self.editors[key].set(sample_data);
-				console.log('self:', self);
+				load_sample_data(self.editors[0], self.context.properties.sample_data)
 			})
 		}
 
@@ -621,6 +623,33 @@ const get_buttons = (self) => {
 
 
 /**
+* LOAD_SAMPLE_DATA
+* Puts the sample in the editor, asking first when that would replace something. Asked of
+* what the editor SHOWS: a text that was typed and not saved is lost too.
+* @param {Object|undefined} editor - undefined while the editor is not loaded yet
+* @param {*} sample_data - any JSON value
+* @returns {boolean} True when the sample was loaded
+*/
+export const load_sample_data = (editor, sample_data) => {
+
+	if (!editor) {
+		return false
+	}
+
+	const {json, text}	= editor.get()
+	const is_empty		= json === undefined && !text?.trim()
+	if (!is_empty && !confirm("Current value is not empty. \nOverwrite actual value?")) {
+		return false
+	}
+	// (!) set() takes a CONTENT ({json} or {text}), never the bare value
+	editor.set({ json : sample_data })
+
+	return true
+}//end load_sample_data
+
+
+
+/**
 * DOWNLOAD_OBJECT_AS_JSON
 * Programmatically trigger a browser file download of the given object
 * serialised as pretty-printed JSON (2-space indentation).
@@ -634,7 +663,6 @@ const get_buttons = (self) => {
 * in practice, but the approach relies on the click dispatching synchronously.
 *
 * @param {Object} export_obj - The data to serialise and download
-*   (typically `self.data.entries[0]` — the raw entry object, not just its `.value`)
 * @param {string} export_name - Base name for the downloaded file (without extension);
 *   the `.json` extension is appended automatically
 * @returns {void}

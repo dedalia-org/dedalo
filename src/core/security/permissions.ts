@@ -33,7 +33,7 @@ import {
 	TM_NOTES_SECTION_TIPO,
 	TM_NOTES_TEXT,
 } from '../concepts/section.ts';
-import { classifyWireSectionId } from '../concepts/section_id.ts';
+import { classifyWireSectionId } from '../concepts/wire_section_id.ts';
 import { readMatrixRecord } from '../db/matrix.ts';
 import { isInTransaction, sql } from '../db/postgres.ts';
 import { readTimeMachineRow } from '../db/time_machine.ts';
@@ -43,6 +43,7 @@ import { resolveDataTipo } from '../ontology/alias.ts';
 import { createDataCache } from '../ontology/cache_factory.ts';
 import { THESAURUS_SECTION } from '../ontology/ontology_tipos.ts';
 import {
+	findRecordTable,
 	getMatrixTableFromTipo,
 	getModelByTipo,
 	getNode,
@@ -862,7 +863,9 @@ export async function isSectionInfoElement(sectionTipo: string, tipo: string): P
 /** A SECTION stored in a {@link PUBLIC_LIST_TABLES} table (its list values are public). */
 async function isPublicListSection(parentTipo: string): Promise<boolean> {
 	if ((await getModelByTipo(parentTipo)) !== 'section') return false;
-	const matrixTable = await getMatrixTableFromTipo(parentTipo);
+	// A question about the NAME of the table: a section whose declared table this
+	// version does not hold is no public list, never a refused permission check (RDA-346).
+	const matrixTable = await findRecordTable(parentTipo);
 	return matrixTable !== null && PUBLIC_LIST_TABLES.has(matrixTable);
 }
 

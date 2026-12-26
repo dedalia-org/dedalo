@@ -1,14 +1,11 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync, lstatSync, readlinkSync } from 'node:fs';
-import { mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { config } from '../src/config';
 import {
-  BUNDLE_SHA_FILE,
-  RELEASE_ID,
-  releaseKind,
-  ReleaseStoreError,
   apiLayout,
+  BUNDLE_SHA_FILE,
   bundleLimits,
   commitStaging,
   createStaging,
@@ -17,8 +14,12 @@ import {
   previousRelease,
   promote,
   pruneReleases,
+  RELEASE_ID,
+  ReleaseStoreError,
   releaseExists,
+  releaseKind,
   reservedBundlePaths,
+  stampNewest,
 } from '../src/releases/store';
 import { extractBundle } from '../src/releases/ustar';
 import { resetInstance } from './fixtures/instance';
@@ -36,6 +37,7 @@ async function install(id: string): Promise<void> {
   const staged = await createStaging('v2');
   await extractBundle(streamOf(bundle([{ path: 'id.txt', data: id }])), staged, bundleLimits(), reservedBundlePaths('v2'));
   await commitStaging('v2', staged, id);
+  await writeFile(join(apiLayout('v2').releases, id, BUNDLE_SHA_FILE), 'a'.repeat(64)); // proved: the install wrote its record
 }
 
 async function reason(p: Promise<unknown>): Promise<string> {
@@ -119,6 +121,21 @@ describe('promote', () => {
     expect(previousRelease('v2')).toBe(B);
   });
 
+  // RDA-837: the engine sends no bundle for the release status names as previous, and the next operation sweeps this one.
+  test('a newer release directory without its record (an install cut short) is never the previous one', async () => {
+    await install(A);
+    await install(B);
+    await promote('v2', B);
+    await install(C);
+    const record = join(apiLayout('v2').releases, C, BUNDLE_SHA_FILE);
+    for (const text of [null, '']) {
+      await rm(record, { force: true });
+      if (text !== null) await writeFile(record, text);
+      expect(listReleases('v2')[0]).toBe(C);
+      expect(previousRelease('v2')).toBe(A);
+    }
+  });
+
   test('refusals: bad id, unknown release, releases/<id> not a real directory', async () => {
     expect(await reason(promote('v2', '../../etc'))).toBe('bad_release_id');
     expect(await reason(promote('v2', A))).toBe('unknown_release');
@@ -139,6 +156,25 @@ describe('promote', () => {
     expect(() => currentRelease('v2')).toThrow(ReleaseStoreError);
     expect(await reason(promote('v2', A))).toBe('corrupt_current');
     expect(lstatSync(current).isDirectory()).toBe(true);
+  });
+
+  test('a swap that cannot be made durable is taken back: current stays where it was, no temp link left', async () => {
+    const { links, current } = apiLayout('v2');
+    for (const id of [A, B]) await install(id);
+    const refused = async (id: string): Promise<void> => {
+      await chmod(links, 0o300); // entries can be renamed, the directory cannot be opened to be synced
+      try {
+        await expect(promote('v2', id)).rejects.toThrow(/EACCES/);
+      } finally {
+        await chmod(links, 0o750);
+      }
+    };
+    await refused(A);
+    expect(existsSync(current)).toBe(false);
+    await promote('v2', A);
+    await refused(B);
+    expect(currentRelease('v2')).toBe(A);
+    expect(await readdir(links)).toEqual(['current']);
   });
 
   test('concurrency: two promotes serialize into one from→to chain, no temp links left', async () => {
@@ -250,7 +286,8 @@ describe('pruneReleases', () => {
   test('keeps the newest `keep`, never current or previous', async () => {
     for (const id of [A, B, C, D]) await install(id);
     await promote('v2', D);
-    await promote('v2', A); // rollback-like: current = A, previous = D
+    await promote('v2', A);
+    await stampNewest('v2', A); // rollback-like, proved: current = A, previous = D
     expect(previousRelease('v2')).toBe(D);
     const removed = await pruneReleases('v2', 2);
     expect(removed.sort()).toEqual([B, C].sort());

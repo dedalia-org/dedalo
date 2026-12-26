@@ -41,6 +41,7 @@ import { readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { Glob } from 'bun';
 import { stripComments } from '../helpers/strip_comments.ts';
+import { spelledReads, tableStatements } from '../helpers/table_statements.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 const CENSUS_ROOTS = ['src', 'tools'] as const;
@@ -54,7 +55,7 @@ const CENSUS_ROOTS = ['src', 'tools'] as const;
  * `UPDATE`/`DELETE` — was invisible to every case in this file, including the
  * anti-vacuity one.
  */
-const TM_SELECT = /(?:FROM|JOIN|UPDATE|DELETE\s+FROM)\s+matrix_time_machine/gi;
+const TM_SELECT = tableStatements(String.raw`\b(?:FROM|JOIN|UPDATE)`, 'matrix_time_machine');
 
 /**
  * The ways a statement declares itself narrowed to one generation. withTmHistory
@@ -84,9 +85,10 @@ const EXEMPT_TM_READERS: Readonly<
 		reason: 'The same counter floor, hand-written as psql text for a post-COPY seed.',
 	},
 	'src/core/db/record_generation.ts': {
-		reads: 1,
+		reads: 2,
+		narrowSites: 6,
 		reason:
-			'The epoch MINT itself: it reads the address’s existing rows to place the boundary. It is what the other readers are narrowed BY.',
+			'The epoch MINT itself: it reads the address’s existing rows to place the boundary. It is what the other readers are narrowed BY. The second read (recordItemCounterHighWater, RDA-160) IS narrowed to the generation.',
 	},
 	'src/core/db/time_machine.ts': {
 		reads: 10,
@@ -184,8 +186,9 @@ const NARROWED_READERS: Readonly<Record<string, { reads: number; narrowSites: nu
 	// withTmEpoch-narrowed), the barrier inner, the late-lookup inner, and the
 	// plain page. The 8th read / 6th narrowing (T2 O16-02): the deleted-records
 	// list's per-record latest-id subquery (deletedListPredicate), history-narrowed
-	// over its own alias `w`.
-	'src/core/resolve/read_tm.ts': { reads: 8, narrowSites: 6 },
+	// over its own alias `w`. The 9th read / 7th narrowing (RDA-603): one record's
+	// newest whole-record row (newestWholeRecordRowId), the same rule for one address.
+	'src/core/resolve/read_tm.ts': { reads: 9, narrowSites: 7 },
 	// The undo-log rewrite (2026-09-27): the orchestrator's one read is the run
 	// loader (every role, epoch-narrowed); the legacy inference's three are the
 	// per-language pre-run row, its wipe-sibling subquery and the record's
@@ -208,6 +211,14 @@ describe('time-machine epoch tripwire', () => {
 		]) {
 			expect(files.has(door)).toBe(true);
 		}
+	});
+
+	test('RDA-1544: a reader is seen however it spells the name — quoted, with a schema, ONLY', () => {
+		for (const source of spelledReads('matrix_time_machine')) {
+			const reader = measure('x.ts', source);
+			expect([reader.reads, reader.narrowSites], source).toEqual([1, 0]);
+		}
+		expect(measure('x.ts', 'q(`DELETE FROM "matrix_time_machine"`)').reads).toBe(1);
 	});
 
 	test('the classifier is honest: prose is not a narrowing (nor a statement)', () => {

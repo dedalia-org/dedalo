@@ -34,11 +34,11 @@ import { resetInstance, workspacePath } from './fixtures/instance';
 import {
   caught,
   contractExport,
+  type Door,
   describeError,
   hasConfinementCode,
   shortScratch,
   sweepScratch,
-  type Door,
 } from './support/lead1b_contract';
 import {
   BUS_TIMEOUT,
@@ -46,11 +46,11 @@ import {
   GATE_IDS,
   type GatePolicy,
   lead1bPolicy,
-  TRAVERSABLE_STAT,
   parseShow,
   plantShow,
   type ShowFixtures,
   socketPathFor,
+  TRAVERSABLE_STAT,
   waitUntil,
 } from './support/lead1b_host';
 
@@ -1142,7 +1142,34 @@ describe('G11 — boot: reconcile (from PID 1) → sweep → listen', () => {
       namesReconciler: /\breconcileAgentUnits\b/.test(code),
       namesRefusal: /\bstopOpeningRuns\b/.test(code),
       sweepsDirectly: /\bsweepOnBoot\s*\(/.test(code),
-    }).toEqual({ boots: 1, stops: 1, namesReconciler: false, namesRefusal: false, sweepsDirectly: false });
+      handsPromoteSweep: /^\s*sweepUnfinishedPromotes,$/m.test(code),
+    }).toEqual({ boots: 1, stops: 1, namesReconciler: false, namesRefusal: false, sweepsDirectly: false, handsPromoteSweep: true });
+  });
+
+  test('what a stopped publish left is swept even when the session sweep fails, and neither stops the boot', async () => {
+    const { daemonBootSteps } = await import('../src/boot');
+    const ran: string[] = [];
+    const steps = daemonBootSteps({
+      policy: () => {
+        throw new Error('no policy in this gate');
+      },
+      preflight: () => {},
+      listen: () => {},
+      listenTarget: () => {
+        throw new Error('not asked');
+      },
+      sweepOnBoot: async () => {
+        ran.push('sessions');
+        throw new Error('zz');
+      },
+      sweepUnfinishedPromotes: async () => {
+        ran.push('promotes');
+        throw new Error('zz');
+      },
+      report: message => ran.push(message.split(':')[0] as string),
+    });
+    await steps.sweepOnBoot();
+    expect(ran).toEqual(['sessions', '[boot] session sweep failed', 'promotes', '[boot] the sweep of unfinished publishes failed']);
   });
 
   test('a live s2-build left by a dead daemon quarantines site 2 (only) until PID 1 reports it dead', async () => {

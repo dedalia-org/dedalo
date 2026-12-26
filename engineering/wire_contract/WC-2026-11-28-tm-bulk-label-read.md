@@ -43,3 +43,8 @@ No frozen fixture carries `get_value` on a read source; no fixture edit. Gates:
 keep the lock; the new request answers the label and keeps it; `search` and an absent action
 release it) and `client/dedalo/test/client/js/test_tool_time_machine.js` (`get_bulk_process_label`
 request shape + extractor).
+
+## Addendum 2026-12-24 — no read releases a lock
+
+The lock half of this entry is superseded by WC-2026-12-24-reads-release-no-lock: a `search` read releases nothing
+either. The label request is unchanged.

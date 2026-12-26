@@ -75,6 +75,22 @@ sudo install -m 0755 "$SRC"/deploy/dedalo-code-rollback.sh "$SRC"/deploy/dedalo-
   /opt/dedalo/bin/
 ```
 
+The script that copies the media rules for the web server is refreshed in the same way, at the path [The web server site](reverse_proxy.md#a-site-written-by-hand) gives it. It accepts only the rules of its own release, and the web server reads the copy, never the files the engine writes: without this step a correction of the media rules never reaches the web server. Start the new release first (the engine writes its rules when it starts), then:
+
+```shell
+sudo install -m 0755 "$SRC"/deploy/dedalo-media-rules.sh /usr/local/sbin/
+sudo /usr/local/sbin/dedalo-media-rules.sh --source /srv/dedalo/media --dest /etc/nginx/dedalo/dedalo --media-dir media \
+  --require-source --reload /usr/sbin/nginx nginx
+# Apache: the instance's own backend reads the copy, so it is the one tested and reloaded:
+#   --dest /etc/apache2/dedalo/dedalo --apache … --reload /usr/sbin/apache2 dedalo-web@dedalo.service \
+#   --config /etc/apache2/dedalo/dedalo/backend.conf
+#   (RHEL family: /etc/httpd in place of /etc/apache2, /usr/sbin/httpd in place of /usr/sbin/apache2)
+```
+
+If this host also has a root-owned copy of `deploy/dedalo-tls-rotate.sh`, copy that one again too.
+
+If this host runs the [site builder](../administration/site_builder.md), refresh its root-owned copy too and run `provision apply` for each instance ([The commands](../administration/site_builder.md#the-commands)): its daemon runs the old code until that run restarts it.
+
 **3. The unit declares supervision.** The unit in `/etc/systemd/system/` is a copy, and no update changes it. A unit installed before 2026-10-08 lacks a line the engine now requires: the code update panel replaces the code only when the process manager declares that it will restart the server.
 
 ```shell
@@ -128,8 +144,11 @@ to do.
 | `DATA_LANG_SYNC` | `DEDALO_DATA_LANG_SYNC` |
 | `APPLICATION_LANG` | `DEDALO_APPLICATION_LANG` |
 | `DATA_LANG` | `DEDALO_DATA_LANG` |
-| `DATA_NOLAN` | `DEDALO_DATA_NOLAN` |
 | `PROJECTS_DEFAULT_LANGS` | `DEDALO_PROJECTS_DEFAULT_LANGS` |
+
+A key retired **without** a replacement (`DEDALO_DATA_NOLAN` or `DEDALO_FILE_BIN_PATH`, for
+example) never stops the start: the server ignores the line and names it in the log at each
+start (`retired_key_ignored`), with what it does instead.
 
 Two cases still **refuse the boot**, naming every key at once: a retired key set in
 the *process* environment (a systemd unit's `Environment=`, a container's
@@ -213,10 +232,12 @@ users only. Two entries of **Maintenance → Reconcile status** bring the old da
 
 | Entry | What a dry run reports | What *Apply* does |
 | --- | --- | --- |
-| `rich_text_images` | every rich-text image whose file is not named after the record that embeds it, and every referenced file missing from `image/web` | copies the file to a record-named file (one per record that embeds it; the original stays) and points the text at it — a normal save, with a Time Machine entry, so the text is also cleaned as any save cleans it. A text that cannot be saved safely (a non-translatable field holding a language version, or a value with no language) is listed as *held* and left as it is. Root only |
-| `web_image_exposure` | files in `image/web` that a visitor can open although the published record their name points at does not use them — typically an old upload whose name happened to end like a record key | renames each one so it is no longer public (`photo_rsc170_45.jpg` → `photo_rsc170_45.legacy.jpg`) and repoints any text that uses it; if some text still uses the old name and cannot be repointed, both names are kept and the file is listed as failed. Root only |
+| `rich_text_images` | every rich-text image whose file is not named after the record that embeds it, and every referenced file missing from `image/web` | copies the file to a record-named file (one per record that embeds it; the original stays) and points the text at it — a normal save, with a Time Machine entry, so the text is also cleaned as any save cleans it. A text that cannot be saved safely (a non-translatable field holding a language version, a value with no language, or a field its section no longer has) is listed as *held* and left as it is; a text whose save is refused is listed as *failed*, and the run goes on with the rest. Root only |
+| `web_image_exposure` | files in `image/web` that a visitor can open although the published record their name points at does not use them — typically an old upload whose name happened to end like a record key | renames each one so it is no longer public (`photo_rsc170_45.jpg` → `photo_rsc170_45.legacy.jpg`) and repoints every text that shows it; if some text still uses the old name and cannot be repointed (for example a link to the file), both names are kept and the file is listed as failed. Root only |
 
-1. Take a backup.
+1. Take a backup, and choose a moment when nobody is editing texts. A text saved while the run
+   works is kept, but one that is open in a browser still has the old image paths and puts them
+   back when it is saved.
 2. Run `rich_text_images` without *Apply* and read the list; missing files are only reported.
    Then apply it.
 3. Do the same with `web_image_exposure`. It also runs by itself, as a dry run, every time
@@ -225,7 +246,7 @@ users only. Two entries of **Maintenance → Reconcile status** bring the old da
 4. A repeated dry run of each must report 0.
 
 From the command line: `bun scripts/reconcile.ts run rich_text_images` (add `--apply` to
-apply). On nginx, reload it once after this update so the new public folder takes effect.
+apply). The new public folder takes effect once the web server reads the new media rules, from its own copy of them. On an instance made by the installer, run the [`--refresh-units` command](multi_instance.md#re-rendering-the-units); on a host set up by hand, copy the rules again as in [A host set up by hand](#a-host-set-up-by-hand), step 2. A reload alone reads the old copy again.
 
 ## One-time data update — presets with no owner
 
@@ -253,6 +274,9 @@ bun scripts/share_ownerless_presets.ts --user <your global admin dd128 user id> 
 - **A preset with no owner that says "not public" is marked public too.** Before this release
   that flag hid nothing. The dry-run lists those presets apart (`dd640 holds no:
   overridden`), so you can see them first.
+- **A private print template is never shared.** The Print tool used to name a template's author
+  only inside the template, with its owner (`dd654`) empty. Such a template is not listed: its
+  author shares it with the **Public** control of the Print tool.
 - **The editing presets (`dd655`) are never touched.** Each one is a user's working copy of a
   search, and it stays private to that user.
 - **It is idempotent.** A preset that gained an owner or became public since the dry-run is

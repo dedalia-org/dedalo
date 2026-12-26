@@ -29,7 +29,7 @@
  *      `v<version>` (a published release IS a tag — policy 2026-09-29), cuts
  *      the archive with the builder's exact mechanics
  *      (`git archive --format=zip --prefix=dedalo_code/`) into the master's
- *      real DEDALO_CODE_FILES_DIR layout (<repo>/code/7/7.0/) beside its
+ *      real DEDALO_CODE_FILES_DIR layout (<that dir>/7/7.0/) beside its
  *      sha256 sidecar. The manifest (dd_utils_api:get_code_update_info) and
  *      the serving route then advertise it LIVE — no master restart needed
  *      for publication, because the files-dir contents are checked per
@@ -104,7 +104,6 @@ const COMPOSE_OVERRIDE = 'docker-compose.update-probe.yml';
 const NGINX_HEALTH = 'http://127.0.0.1/health';
 const MASTER_PORT = '4000';
 const PROBE_DIR = join(projectRoot, '..', 'update_probe');
-const CODE_FILES_DIR = join(projectRoot, 'code');
 
 interface Envelope {
 	ok?: boolean;
@@ -517,6 +516,8 @@ async function main(): Promise<void> {
 	// genuinely unusable, name it and stop rather than silently shadow it.
 	const wantedFilesDir = join(projectRoot, 'code');
 	const configuredFilesDir = readString('DEDALO_CODE_FILES_DIR');
+	// The ONE publish directory: what the master serves.
+	const publishFilesDir = configuredFilesDir || wantedFilesDir;
 	if (configuredFilesDir === undefined || configuredFilesDir === '') {
 		appendEnvLine('DEDALO_CODE_FILES_DIR', wantedFilesDir, 'was unset');
 		needsRestart = true;
@@ -535,7 +536,7 @@ async function main(): Promise<void> {
 	}
 	if (needsRestart) {
 		console.log(
-			`[probe] GATE: the dev server freezes config at import — restart it to load DEDALO_HOST / CODE_FILES_DIR / CODE_SERVER_GIT_DIR:
+			`[probe] GATE: the dev server freezes config at import — restart it to load DEDALO_HOST / DEDALO_CODE_FILES_DIR / DEDALO_CODE_SERVER_GIT_DIR:
     Ctrl-C the 'bun run dev' session, start it again, then RERUN this command.
     (or rerun with --restart-master to have the probe stop + relaunch it detached)`,
 		);
@@ -657,7 +658,7 @@ async function main(): Promise<void> {
 			'release tag',
 		);
 	}
-	const targetDir = join(CODE_FILES_DIR, '7', '7.0');
+	const targetDir = join(publishFilesDir, '7', '7.0');
 	mkdirSync(targetDir, { recursive: true });
 	const zipPath = join(targetDir, RELEASE_FILE);
 	await run(

@@ -7,10 +7,56 @@
 // imports
 	import SvgCanvas from '../../../lib/svgedit/dist/svgcanvas.js'
 	import '../../../lib/iro/dist/iro.min.js';
+	import {a11y} from '../../common/js/a11y.js'
 	import {ui} from '../../common/js/ui.js'
 	import {event_manager} from '../../common/js/event_manager.js'
 	import {create_scope} from '../../common/js/lifecycle.js'
 	import {clone} from '../../common/js/utils/index.js'
+	import {deregister_unsaved_instance, register_unsaved_instance} from '../../common/js/events.js'
+	import {has_pending_edit} from '../../component_common/js/component_common.js'
+
+
+
+/**
+* IS_TEXT_FIELD
+* The user types or selects text there: the editor takes neither its keys nor its copy.
+* @param {EventTarget|null} target
+* @returns {boolean}
+*/
+const is_text_field = (target) => {
+
+	const tag_name = target?.nodeName
+
+	return tag_name==='INPUT' || tag_name==='TEXTAREA' || target?.isContentEditable===true
+}//end is_text_field
+
+
+
+/**
+* CANVAS_LAYER_NAME
+* The SvgCanvas name of a layer descriptor: its own name, never its position (ids are not
+* positions after a deletion). load_data names the raster 'layer_0' whatever its descriptor says.
+* @param {Object} layer - layer descriptor
+* @returns {string}
+*/
+const canvas_layer_name = (layer) => layer.layer_id===0 ? 'layer_0' : layer.name
+
+
+
+/**
+* STORED_LAYER_OPACITY
+* How the layer is drawn according to its data. A hidden raster is dimmed, not removed.
+* @param {Object} layer - layer descriptor
+* @returns {number}
+*/
+const stored_layer_opacity = (layer) => {
+
+	if (layer.visible!==false) {
+		return 1
+	}
+
+	return layer.layer_id===0 ? 0.5 : 0
+}//end stored_layer_opacity
 
 
 
@@ -60,6 +106,16 @@ export const vector_editor = function() {
 	this.component				= null
 	// true while undo/redo is applying a command (skip history compaction)
 	this._history_applying		= false
+	// true while the colour picker is being set by the editor, not by the user
+	this._picker_syncing		= false
+	// What the canvas held when it was opened or last saved, and when the save in
+	// flight was sent (canvas_mark). null: not hydrated / nothing in flight.
+	this._saved_mark			= null
+	this._sent_mark				= null
+	// counts the changes the canvas history does not record (layer names, colours, visibility)
+	this._layer_edits			= 0
+	// the newest command of the canvas history when it last changed (show_drawn_layer)
+	this._last_command			= undefined
 	this.shortcuts = [
 		// Shortcuts not associated with buttons
 		{ key: ['meta+z/ctrl+z', true], fn: () => { this.undo() } },
@@ -114,9 +170,8 @@ export const vector_editor = function() {
 *      stroke, text and dimension settings derived from the image size.
 *   4. Binds SvgCanvas events: 'selected' → selected_changed, 'extensions_added' →
 *      keyboard_shortcuts, 'zoomed' → zoom_changed, 'exported' → export_handler.
-*   5. Attaches document-level 'paste' and 'copy' listeners.
-*      (!) The 'copy' handler references an undefined `project` variable — it is
-*      currently dead/broken code left from a Paper.js migration.
+*   5. Attaches document-level 'paste' and 'copy' listeners. A copy takes the drawing
+*      only when the user is working on the canvas (can_copy_canvas).
 *   6. Calls load_data(self) to hydrate the stage from existing layer data stored in
 *      component_image's lib_data.
 *   7. Calls update_canvas() to scale the stage to fit the container, then
@@ -137,7 +192,7 @@ vector_editor.prototype.init_canvas = async function(self) {
 		if (this.scope) {
 			this.scope.dispose()
 		}
-		this.scope					= create_scope({ label : 'vector_editor' })
+		this.scope					= create_scope({ label : 'vector_editor', event_manager })
 
 	// init with the DOM image_container (work_area)
 	// get his size
@@ -221,7 +276,6 @@ vector_editor.prototype.init_canvas = async function(self) {
 		this.stage.bind('zoomed', this.zoom_changed.bind(this))
 		this.stage.call('extensions_added')
 		this.stage.bind('exported', this.export_handler.bind(this));
-		// this.stage.bind('changed', this.changed.bind(this));
 
 	// paste event. Paste svg clipboard to active layer
 		this.scope.listen(document, 'paste', fn_paste)
@@ -243,26 +297,7 @@ vector_editor.prototype.init_canvas = async function(self) {
 		}
 
 	// copy event
-		this.scope.listen(document, 'copy', fn_copy)
-		function fn_copy(event) {
-			// copy the current canvas svg to the clipboard.
-			// Use the SvgCanvas API (stage.getSvgString) — the previous code referenced
-			// an undefined `project` (paper.js leftover) and threw a ReferenceError on
-			// every copy after already calling preventDefault (breaking native copy too).
-			const project_svg = (stage && typeof stage.getSvgString==='function')
-				? stage.getSvgString()
-				: null
-			if (!project_svg) {
-				// nothing to copy from the editor; let the native copy proceed
-				return
-			}
-			event.preventDefault();
-			if (event.clipboardData) {
-				event.clipboardData.setData('text/plain', project_svg);
-			} else if (window.clipboardData) {
-				window.clipboardData.setData('Text', project_svg);
-			}
-		};
+		this.scope.listen(document, 'copy', this.copy_handler.bind(this))
 
 	// document-level listeners are owned by this.scope and disposed in destroy().
 
@@ -280,9 +315,10 @@ vector_editor.prototype.init_canvas = async function(self) {
 	// layer_0 through the history-recording stage wrapper, and undoing that
 	// rename would turn the raster layer into 'Layer 1' and break save_data.
 		this.stage.undoMgr.resetUndoStack()
-	// drop the transient opacity changes the library records before inserting a
-	// new shape, so one draw is one undo
-		this.stage.bind('changed', this.compact_history.bind(this))
+	// what was loaded is what is stored: from here on a difference is an unsaved drawing
+		this._saved_mark = this.canvas_mark()
+		this.stage.bind('changed', this.changed_handler.bind(this))
+		this.watch_saves(self)
 
 	// update canvas to fit it into the space
 		this.update_canvas();
@@ -301,6 +337,200 @@ vector_editor.prototype.init_canvas = async function(self) {
 
 	return true
 }//end init_canvas
+
+
+
+/**
+* CAN_COPY_CANVAS
+* A copy anywhere in the page reaches the editor: it is the canvas' only when its tools are
+* open and a shape is selected on it, and no text is.
+* @param {EventTarget|null} target - of the copy event
+* @returns {boolean}
+*/
+vector_editor.prototype.can_copy_canvas = function(target) {
+
+	const tools = this.component?.vector_editor_tools
+	if (is_text_field(target) || !tools || tools.classList.contains('hide')) {
+		return false
+	}
+	if (String(window.getSelection() ?? '')!=='') {
+		return false
+	}
+
+	return this.stage.getSelectedElements().filter(Boolean).length > 0
+}//end can_copy_canvas
+
+
+
+/**
+* COPY_HANDLER
+* Puts the drawing's SVG source on the clipboard; any other copy is left to the browser.
+* @param {ClipboardEvent} event
+* @returns {void}
+*/
+vector_editor.prototype.copy_handler = function(event) {
+
+	if (!event.clipboardData || !this.can_copy_canvas(event.target)) {
+		return
+	}
+	event.clipboardData.setData('text/plain', this.stage.getSvgString())
+	event.preventDefault()
+}//end copy_handler
+
+
+
+/**
+* CHANGED_HANDLER
+* The SvgCanvas 'changed' event. (!) The library keeps ONE handler per event: whatever must
+* run on a change is called here.
+* @returns {void}
+*/
+vector_editor.prototype.changed_handler = function() {
+
+	// drop the transient opacity changes the library records before inserting a
+	// new shape, so one draw is one undo
+	this.compact_history()
+	this.show_drawn_layer()
+	this.update_unsaved_mark()
+}//end changed_handler
+
+
+
+/**
+* SHOW_DRAWN_LAYER
+* A draw mark puts its layer on screen even when it is stored hidden (activate_layer), and
+* looking at it changes nothing. Drawing on it does: a layer that was drawn on is stored
+* visible, or the new shape would be saved hidden. An undo or redo draws nothing.
+* @returns {void}
+*/
+vector_editor.prototype.show_drawn_layer = function() {
+
+	const undoMgr	= this.stage.undoMgr
+	const steps		= undoMgr.undoStack.length
+	const drawn		= undoMgr.undoStackPointer===steps && this._last_command!==undoMgr.undoStack[steps - 1]
+	this._last_command = undoMgr.undoStack[steps - 1]
+
+	const layer	= this.active_layer
+	if (!drawn || layer?.visible!==false || layer.layer_id===0) {
+		return
+	}
+	if (this.stage.getCurrentDrawing().getLayerOpacity(canvas_layer_name(layer)) > 0) {
+		layer.visible = true
+		this._layer_edits++
+		this.refresh_layer_selector(this.component)
+	}
+}//end show_drawn_layer
+
+
+
+/**
+* CANVAS_MARK
+* Where the drawing is: the last command of the canvas history and the count of the layer
+* changes the history does not record. Two equal marks are the same drawing.
+* @returns {Object} {head, layer_edits}
+*/
+vector_editor.prototype.canvas_mark = function() {
+
+	const undoMgr	= this.stage?.undoMgr
+	const head		= undoMgr?.undoStack?.[undoMgr.undoStackPointer - 1] ?? null
+
+	return {head, layer_edits : this._layer_edits}
+}//end canvas_mark
+
+
+
+/**
+* LAYER_EDITED
+* The user changed a layer property the canvas history does not record.
+* @returns {void}
+*/
+vector_editor.prototype.layer_edited = function() {
+
+	this._layer_edits++
+	this.update_unsaved_mark()
+}//end layer_edited
+
+
+
+/**
+* UPDATE_UNSAVED_MARK
+* A drawing is saved only by the editor's own save button, so until then the component is
+* registered as unsaved: leaving the record asks first. Like a password draft, it is
+* registered WITHOUT changed_data — nothing may save it but that button.
+* @returns {void}
+*/
+vector_editor.prototype.update_unsaved_mark = function() {
+
+	const self = this.component
+	if (!self || !this._saved_mark) {
+		return
+	}
+	const mark	= this.canvas_mark()
+	const dirty	= mark.head!==this._saved_mark.head || mark.layer_edits!==this._saved_mark.layer_edits
+	if (dirty) {
+		self.unsaved_draft = true
+		register_unsaved_instance(self)
+		self.node?.classList.add('modified')
+	}else{
+		this.release_unsaved_mark()
+	}
+}//end update_unsaved_mark
+
+
+
+/**
+* RELEASE_UNSAVED_MARK
+* No unsaved drawing is left (saved, undone, or the editor is gone). An edit of the component
+* that is still to be sent keeps its own registration.
+* @returns {void}
+*/
+vector_editor.prototype.release_unsaved_mark = function() {
+
+	const self = this.component
+	if (self?.unsaved_draft!==true) {
+		return
+	}
+	self.unsaved_draft = false
+	if (!has_pending_edit(self)) {
+		deregister_unsaved_instance(self)
+		self.node?.classList.remove('modified')
+	}
+}//end release_unsaved_mark
+
+
+
+/**
+* WATCH_SAVES
+* The answer of every save of the component, also of one the unsaved-data sweep sent again.
+* @param {Object} self - component instance
+* @returns {void}
+*/
+vector_editor.prototype.watch_saves = function(self) {
+
+	this.scope.subscribe('save_'+self.id_base, (options) => {
+		if (options?.instance===self) {
+			this.settle_saved(options.api_response)
+		}
+	})
+}//end watch_saves
+
+
+
+/**
+* SETTLE_SAVED
+* The answer of a save: what was SENT is now what is stored. A shape drawn while the save
+* was in flight is still unsaved.
+* @param {Object|null} api_response
+* @returns {void}
+*/
+vector_editor.prototype.settle_saved = function(api_response) {
+
+	if (this._sent_mark && api_response?.ok===true) {
+		this._saved_mark	= this._sent_mark
+		this._sent_mark		= null
+	}
+	this.update_unsaved_mark()
+}//end settle_saved
 
 
 
@@ -490,10 +720,8 @@ vector_editor.prototype.keyboard_shortcuts = function() {
 	const keydown_handler = (e) => {
 
 		// never steal keys from a field the user is typing in
-		const target		= e.target
-		const tag_name		= target?.nodeName
-		const is_editable	= tag_name==='INPUT' || tag_name==='TEXTAREA' || target?.isContentEditable===true
-		if (is_editable) return
+		if (is_text_field(e.target)) return
+		const tag_name = e.target?.nodeName
 
 		// normalize key
 		const key = `${e.altKey ? 'alt+' : ''}${e.shiftKey ? 'shift+' : ''}${e.metaKey ? 'meta+' : ''}${e.ctrlKey ? 'ctrl+' : ''}${e.key.toLowerCase()}`
@@ -886,6 +1114,8 @@ vector_editor.prototype.render_tools_buttons = function(self) {
 	// Tool buttons. Show
 		const buttons_container	= self.vector_editor_tools
 		buttons_container.classList.remove('hide')
+		// capture: every tool stops the bubbling of its click
+		buttons_container.addEventListener('click', a11y.release_pointer_focus, true)
 
 	// vector editor tools
 		const buttons = []
@@ -905,7 +1135,7 @@ vector_editor.prototype.render_tools_buttons = function(self) {
 					class_name		: 'button open_layer_selector',
 					parent			: buttons_container
 				})
-				layer_selector_button.addEventListener('mouseup', (e) =>{
+				const layer_selector_button_handler = (e) =>{
 					e.stopPropagation()
 
 					// clean
@@ -919,7 +1149,8 @@ vector_editor.prototype.render_tools_buttons = function(self) {
 					}
 
 					activate_status(layer_selector_button)
-				})
+				}
+				a11y.make_activable(layer_selector_button, {label : get_label.layer_selector || 'Layer selector', on_activate : layer_selector_button_handler})
 				buttons.push(layer_selector_button)
 
 				const active_layer_handler = (active_layer) => {
@@ -936,12 +1167,13 @@ vector_editor.prototype.render_tools_buttons = function(self) {
 					class_name 		: 'button pointer',
 					parent 			: buttons_container
 				})
-				pointer.addEventListener('mouseup', (e) =>{
+				const pointer_handler = (e) =>{
 					e.stopPropagation()
 
 					this.pointer()
 					activate_status(pointer)
-				})
+				}
+				a11y.make_activable(pointer, {label : get_label.vector_select || 'Select', on_activate : pointer_handler})
 				buttons.push(pointer)
 
 			// rectangle
@@ -950,12 +1182,13 @@ vector_editor.prototype.render_tools_buttons = function(self) {
 					class_name 		: 'button rectangle',
 					parent 			: buttons_container
 				})
-				rectangle.addEventListener('mouseup', (e) =>{
+				const rectangle_handler = (e) =>{
 					e.stopPropagation()
 
 					this.create_rectangle()
 					activate_status(rectangle)
-				})
+				}
+				a11y.make_activable(rectangle, {label : get_label.vector_rectangle || 'Rectangle', on_activate : rectangle_handler})
 				buttons.push(rectangle)
 
 			// circle
@@ -964,12 +1197,13 @@ vector_editor.prototype.render_tools_buttons = function(self) {
 					class_name 		: 'button circle',
 					parent 			: buttons_container
 				})
-				circle.addEventListener('mouseup', (e) =>{
+				const circle_handler = (e) =>{
 					e.stopPropagation()
 
 					this.create_circle()
 					activate_status(circle)
-				})
+				}
+				a11y.make_activable(circle, {label : get_label.vector_circle || 'Circle', on_activate : circle_handler})
 				buttons.push(circle)
 
 			// vector
@@ -978,12 +1212,13 @@ vector_editor.prototype.render_tools_buttons = function(self) {
 					class_name 		: 'button vector',
 					parent 			: buttons_container
 				})
-				vector.addEventListener('mouseup', (e) =>{
+				const vector_handler = (e) =>{
 					e.stopPropagation()
 
 					this.create_vector()
 					activate_status(vector)
-				})
+				}
+				a11y.make_activable(vector, {label : get_label.vector_draw || 'Draw', on_activate : vector_handler})
 				buttons.push(vector)
 
 			// zoom
@@ -992,12 +1227,13 @@ vector_editor.prototype.render_tools_buttons = function(self) {
 					class_name 		: 'button tool zoom',
 					parent 			: buttons_container
 				})
-				zoom.addEventListener('mouseup', (e) =>{
+				const zoom_handler = (e) =>{
 					e.stopPropagation()
 
 					this.activate_zoom()
 					activate_status(zoom)
-				})
+				}
+				a11y.make_activable(zoom, {label : get_label.zoom || 'Zoom', on_activate : zoom_handler})
 				zoom.addEventListener('dblclick', (e) =>{
 					e.stopPropagation()
 
@@ -1019,7 +1255,7 @@ vector_editor.prototype.render_tools_buttons = function(self) {
 				// 	class_name		: 'button tool move',
 				// 	parent			: buttons_container
 				// })
-				// move.addEventListener('mouseup', async () =>{
+				// a11y.make_activable(move, {on_activate : async () =>{
 				// 	// stage.mergeAllLayers();
 				// 	const svg_data = stage.getSvgContent()  //getSvgString
 				// 	console.log("svg_data:",svg_data);
@@ -1036,7 +1272,7 @@ vector_editor.prototype.render_tools_buttons = function(self) {
 
 				// 	// this.move.activate()
 				// 	// activate_status(move)
-				// })
+				// }})
 				// move.addEventListener('dblclick', () =>{
 
 				// 	const svg_data = stage.getSvgContent()  //getSvgString
@@ -1054,7 +1290,7 @@ vector_editor.prototype.render_tools_buttons = function(self) {
 					title			: get_label.save || 'Save',
 					parent			: buttons_container
 				})
-				save.addEventListener('mouseup', async (e) =>{
+				const save_handler = async (e) =>{
 					e.stopPropagation()
 
 					// clone the actual image source (it could be different of the default quality)
@@ -1075,7 +1311,8 @@ vector_editor.prototype.render_tools_buttons = function(self) {
 						event_manager.publish('image_quality_change_'+self.id, original_source)
 					}
 					activate_status(save)
-				})
+				}
+				a11y.make_activable(save, {on_activate : save_handler})
 				buttons.push(save)
 
 			// color_picker
@@ -1118,36 +1355,20 @@ vector_editor.prototype.render_tools_buttons = function(self) {
 						},
 					]
 				})
-				this.button_color_picker.addEventListener('mouseup', (e) =>{
+				const button_color_picker_handler = (e) =>{
 					e.stopPropagation()
 
 					color_wheel_contaniner.classList.toggle('hide')
 
 					// apply only when show
 					if (!color_wheel_contaniner.classList.contains('hide')) {
-						this.color_picker.color.hexString	= this.active_fill_color
-						this.color_picker.color.alpha		= this.active_opacity
+						this.sync_color_picker()
 					}
-				})
-				// color:change event callback
-				// color:change callbacks receive the current color and a changes object
-				const color_selected = (color, changes) =>{
-					if(this.selected_element !== null){
-						stage.setColor('fill', color.hexString)
-						stage.setOpacity(color.alpha)
-						// stage.setPaint('fill', color.hex8String)
-					}
-					this.button_color_picker.style.backgroundColor	= color.hexString
-					this.button_color_picker.style.opacity			= color.alpha
-					// (!) The layer is NOT serialised here: the user must click the
-					// save button, which runs vector_editor.prototype.save_data.
-					// A commented-out `self.update_draw_data()` sat here until
-					// 2026-09-04 (P2-25 / DEAD-02); that method read a bare paper.js
-					// `project` global and threw, and it is now deleted.
 				}
-
+				a11y.make_activable(this.button_color_picker, {label : get_label.color || 'Color', on_activate : button_color_picker_handler})
 				// listen to a color picker's color:change event
-				this.color_picker.on('color:change', color_selected);
+				// color:change callbacks receive the current color and a changes object
+				this.color_picker.on('color:change', this.color_selected.bind(this));
 
 		// change the buttons status: active, inactive
 			const activate_status = (button) =>{
@@ -1251,10 +1472,51 @@ vector_editor.prototype.set_color_picker = function() {
 			// set the icon of color picker with the selected path color
 				this.button_color_picker.style.backgroundColor = this.active_fill_color
 			// set the color picker with the selected path color
-				this.color_picker.color.hexString	= this.active_fill_color
-				this.color_picker.color.alpha		= this.active_opacity
+				this.sync_color_picker()
 		}
 }//end set_color_picker
+
+
+
+/**
+* SYNC_COLOR_PICKER
+* Shows the active colour and opacity in the picker. iro emits 'color:change' for these writes
+* too (and the hex write alone resets the alpha to 1): they must not reach the drawing, where
+* each one would be a step of the undo history.
+* @returns {void}
+*/
+vector_editor.prototype.sync_color_picker = function() {
+
+	this._picker_syncing = true
+	try {
+		this.color_picker.color.hexString	= this.active_fill_color
+		this.color_picker.color.alpha		= this.active_opacity
+	} finally {
+		this._picker_syncing = false
+	}
+}//end sync_color_picker
+
+
+
+/**
+* COLOR_SELECTED
+* The picker's 'color:change': a colour the USER picks goes to the selected shape. The swatch
+* button follows every change.
+* (!) Nothing is serialised here: the user must click the save button (save_data).
+* @param {Object} color - iro.Color
+* @returns {void}
+*/
+vector_editor.prototype.color_selected = function(color) {
+
+	if (this.selected_element!==null && this._picker_syncing===false) {
+		this.stage.setColor('fill', color.hexString)
+		this.stage.setOpacity(color.alpha)
+		// the library reports a new colour ('changed'), but not a new opacity
+		this.update_unsaved_mark()
+	}
+	this.button_color_picker.style.backgroundColor	= color.hexString
+	this.button_color_picker.style.opacity			= color.alpha
+}//end color_selected
 
 
 
@@ -1344,6 +1606,7 @@ vector_editor.prototype.load_data = function(self) {
 
 			this.active_layer = current_layer
 		}
+		this.settle_loaded_layers(self)
 
 	}else{
 		//empty data, create new image layer node
@@ -1396,6 +1659,67 @@ vector_editor.prototype.load_data = function(self) {
 
 	return true
 }//end load_data
+
+
+
+/**
+* SETTLE_LOADED_LAYERS
+* Draws every loaded layer as its data says (a hidden one stays hidden) and leaves the editor
+* on a visible drawing target.
+* @param {Object} self - The owning component_image instance (ar_layers).
+* @returns {void}
+*/
+vector_editor.prototype.settle_loaded_layers = function(self) {
+
+	const drawing = this.stage.getCurrentDrawing()
+	for (const layer of self.ar_layers) {
+		drawing.setLayerOpacity(canvas_layer_name(layer), stored_layer_opacity(layer))
+	}
+	if (this.active_layer?.visible===false) {
+		this.active_layer = this.get_visible_layer(self, this.active_layer)
+		drawing.setCurrentLayer(canvas_layer_name(this.active_layer))
+	}
+}//end settle_loaded_layers
+
+
+
+/**
+* GET_VISIBLE_LAYER
+* The drawing target when `layer` cannot be it: the topmost visible layer, or the raster.
+* @param {Object} self - The owning component_image instance (ar_layers).
+* @param {Object} layer - the layer that is leaving
+* @returns {Object|undefined} layer descriptor
+*/
+vector_editor.prototype.get_visible_layer = function(self, layer) {
+
+	return [...self.ar_layers].reverse()
+		.find(item => item.layer_id!==layer.layer_id && item.visible!==false)
+		|| self.ar_layers[0]
+}//end get_visible_layer
+
+
+
+/**
+* GET_STORED_SVG
+* The SVG source to save. (!) activate_layer hides the other layers only to SHOW one: what the
+* data says is visible is written visible, whatever the screen shows, and the screen is kept.
+* @param {Object} self - The owning component_image instance (ar_layers).
+* @returns {string}
+*/
+vector_editor.prototype.get_stored_svg = function(self) {
+
+	const drawing	= this.stage.getCurrentDrawing()
+	const shown		= self.ar_layers.map(layer => {
+		const name = canvas_layer_name(layer)
+		return {name, opacity : drawing.getLayerOpacity(name), stored : stored_layer_opacity(layer)}
+	})
+	shown.forEach(({name, stored}) => { drawing.setLayerOpacity(name, stored) })
+	try {
+		return this.stage.getSvgString()
+	} finally {
+		shown.forEach(({name, opacity}) => { drawing.setLayerOpacity(name, opacity) })
+	}
+}//end get_stored_svg
 
 
 
@@ -1552,7 +1876,7 @@ vector_editor.prototype.save_data = async function(self) {
 		? clone(self.data.entries[0])
 		: {}
 	entries.lib_data		= self.ar_layers
-	entries.svg_file_data	= stage.getSvgString()
+	entries.svg_file_data	= this.get_stored_svg(self)
 
 	// set the changed_data for update the component data and send it to the server for change when save
 		const changed_data = {
@@ -1564,10 +1888,14 @@ vector_editor.prototype.save_data = async function(self) {
 	// set the change_data to the instance
 		self.data.changed_data = changed_data
 
-	return self.change_value({
+	this._sent_mark = this.canvas_mark()
+	const api_response = await self.change_value({
 		changed_data	: [changed_data],
 		refresh			: false
 	})
+	this.settle_saved(api_response)
+
+	return api_response
 }//end save_data
 
 
@@ -1644,6 +1972,8 @@ vector_editor.prototype.reset_raster = function(layer) {
 		image_node.src = image_definition.src
 
 		image_definition.image_node = img_elem
+		// the canvas history records the deletion above, not this insertion
+		this.layer_edited()
 
 		if (previous_layer_name && previous_layer_name!==layer_name) {
 			drawing.setCurrentLayer(previous_layer_name)
@@ -1826,6 +2156,7 @@ vector_editor.prototype.undo = function() {
 		this._history_applying = false
 	}
 	this.after_history_change()
+	this.update_unsaved_mark()
 
 	return true
 }//end undo
@@ -1851,6 +2182,7 @@ vector_editor.prototype.redo = function() {
 		this._history_applying = false
 	}
 	this.after_history_change()
+	this.update_unsaved_mark()
 
 	return true
 }//end redo
@@ -2010,6 +2342,9 @@ vector_editor.prototype.refresh_layer_selector = function(self) {
 * Makes a specific layer the current drawing target and hides all other
 * vector layers by setting their opacity to 0.
 *
+* (!) A way of LOOKING at the drawing: the descriptors keep their `visible`, and what is
+* saved follows them (get_stored_svg), never this state.
+*
 * Iterates the layer stack in reverse (top to bottom), skipping layer index 0
 * (the raster base) which is always visible. Sets opacity 1.0 for the layer
 * matching layer_id and 0 for all others.
@@ -2054,6 +2389,39 @@ vector_editor.prototype.activate_layer = function(layer_id, self) {
 		}
 	}
 }//end activate_layer
+
+
+
+/**
+* TOGGLE_LAYER
+* The eye of a layer row: hides the layer when the canvas shows it, shows it otherwise (the
+* canvas also hides the layers a draw mark of the text put aside, see activate_layer).
+* A shown layer becomes the drawing target; a hidden one cannot stay it.
+* @param {Object} self - The owning component_image instance (ar_layers, id).
+* @param {Object} layer - layer descriptor
+* @returns {void}
+*/
+vector_editor.prototype.toggle_layer = function(self, layer) {
+
+	const stage		= this.stage
+	const drawing	= stage.getCurrentDrawing()
+	const name		= canvas_layer_name(layer)
+	const is_shown	= layer.layer_id===0
+		? layer.visible!==false
+		: drawing.getLayerOpacity(name) > 0
+
+	layer.visible = !is_shown
+	drawing.setLayerOpacity(name, stored_layer_opacity(layer))
+	this.layer_edited()
+
+	const target = layer.visible ? layer : this.get_visible_layer(self, layer)
+	if (target && (layer.visible || this.active_layer?.layer_id===layer.layer_id)) {
+		// the DESCRIPTOR, not the SvgCanvas name
+		this.active_layer = target
+		stage.setCurrentLayer(canvas_layer_name(target))
+		event_manager.publish('active_layer_'+self.id, target)
+	}
+}//end toggle_layer
 
 
 
@@ -2149,7 +2517,7 @@ vector_editor.prototype.render_layer_selector = function(self) {
 * Each row contains the following interactive sub-elements:
 *   - layer_icon (eye button): toggles the layer's visibility by setting its
 *     opacity via drawing.setLayerOpacity(). The raster layer (layer_id 0)
-*     uses 0.5 transparency when hidden rather than 0.
+*     uses 0.5 transparency when hidden rather than 0. See toggle_layer.
 *   - layer_id label: read-only numeric display of the layer's id.
 *   - user_layer_name: editable text div; double-click enables contentEditable,
 *     blur or Enter commits the new name back to layer.user_layer_name.
@@ -2188,7 +2556,6 @@ vector_editor.prototype.render_layer_row = function(self, layer) {
 
 	const editor			= this // captured for use inside non-arrow event handlers below
 	const stage				= this.stage
-	const drawing			= stage.getCurrentDrawing()
 	// const currentLayerName	= drawing.getCurrentLayerName()
 	// const canvas_layers		= stage.getCurrentDrawing().getNumLayers()
 
@@ -2249,44 +2616,15 @@ vector_editor.prototype.render_layer_row = function(self, layer) {
 		// layer_icon
 			const layer_icon = ui.create_dom_element({
 				element_type	: 'span',
-				class_name		: 'button eye layer_icon active',
+				class_name		: 'button eye layer_icon' + (layer.visible===false ? '' : ' active'),
 				parent			: layer_li,
 				text_node		: layer.layer_icon
 			})
 			layer_icon.addEventListener('click', (e) =>{
 				e.stopPropagation()
 
-				const viewed_layer	= drawing.getLayerName(layer.layer_id)
-				// get the transparency
-				const transparency	= layer.layer_id === 0 ? 0.5 : 0
-
-				// change the visibility state of the svgcanvas layer and icon
-				if(layer.visible === true){
-					layer.visible = false
-					drawing.setLayerOpacity(viewed_layer, transparency)
-					layer_icon.classList.remove('active')
-
-					// a hidden layer cannot stay the drawing target: hand control
-					// to the topmost visible layer (or the raster)
-					if(this.active_layer?.layer_id === layer.layer_id){
-						const fallback = [...self.ar_layers].reverse()
-							.find(item => item.layer_id!==layer.layer_id && item.visible!==false)
-							|| self.ar_layers[0]
-						if (fallback) {
-							this.active_layer = fallback
-							stage.setCurrentLayer(fallback.name)
-							event_manager.publish('active_layer_'+self.id, fallback)
-						}
-					}
-				}else{
-					layer.visible = true
-					drawing.setLayerOpacity(viewed_layer, 1.0)
-					layer_icon.classList.add('active')
-					// store the DESCRIPTOR, not the SvgCanvas name
-					this.active_layer = layer
-					stage.setCurrentLayer(layer.name)
-					event_manager.publish('active_layer_'+self.id, layer)
-				}
+				this.toggle_layer(self, layer)
+				layer_icon.classList.toggle('active', layer.visible)
 			}) //end click event
 
 		// layer_id
@@ -2314,10 +2652,10 @@ vector_editor.prototype.render_layer_row = function(self, layer) {
 			// when the user blur the text box save the name into the layer structure
 			user_layer_name.addEventListener('blur', () =>{
 				user_layer_name.contentEditable = false
-				// get the name of the layer, if the layer is the raster we change the selector name
-				const name = layer.layer_id === 0 ? 'raster': 'layer_'+layer.layer_id
-				const viewed_layer		= drawing.getLayerName(layer.layer_id)
-				layer.user_layer_name	= user_layer_name.innerText
+				if (layer.user_layer_name!==user_layer_name.innerText) {
+					layer.user_layer_name = user_layer_name.innerText
+					this.layer_edited()
+				}
 			})
 			// if the user press return key = 13, we blur the text box
 			user_layer_name.addEventListener('keydown', (e) =>{
@@ -2423,6 +2761,7 @@ vector_editor.prototype.render_layer_row = function(self, layer) {
 
 				layer_color.style.backgroundColor = this.active_fill_color
 				layer.layer_color = this.active_fill_color
+				this.layer_edited()
 			})
 
 
@@ -2434,7 +2773,8 @@ vector_editor.prototype.render_layer_row = function(self, layer) {
 /**
 * DESTROY
 * Release the document-level listeners (copy/paste/keydown) attached during
-* init_canvas/keyboard_shortcuts so they do not accumulate across record navigation.
+* init_canvas/keyboard_shortcuts so they do not accumulate across record navigation, and the
+* component's unsaved-drawing registration.
 * @return bool true
 */
 vector_editor.prototype.destroy = function() {
@@ -2445,6 +2785,10 @@ vector_editor.prototype.destroy = function() {
 	}
 
 	this.extensionsAdded = false
+
+	// the drawing goes with the editor: nothing is left to ask about
+	this.release_unsaved_mark()
+	this.component = null
 
 	return true
 }//end destroy

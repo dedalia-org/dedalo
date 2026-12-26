@@ -49,6 +49,11 @@ export type EdgeCacheClass = 'no-store' | 'revalidate' | 'handler';
 /** Which URLs a door answers: a set of exact paths, or every path under a prefix. */
 type EdgeMatch = { readonly exact: ReadonlySet<string> } | { readonly prefix: string };
 
+/** A door that returns no record data, and why that is so. */
+interface NoReadDoor {
+	readonly none: string;
+}
+
 export interface EdgeRoute {
 	readonly id: EdgeRouteId;
 	/** HTTP methods, or `'*'` for every method. */
@@ -66,8 +71,12 @@ export interface EdgeRoute {
 	readonly yieldsTo: readonly EdgeRouteId[];
 	/** One sentence: what the door serves (the gate's failure messages name it). */
 	readonly what: string;
-	/** Read-door classification entry (`core/security/read_door.ts`), for HTTP record-data doors. */
-	readonly readDoor?: EdgeReadDoor;
+	/**
+	 * Does this door return record data? Its classification entry (`core/security/read_door.ts`),
+	 * or the reason it needs none. MANDATORY: a door whose author forgot it would ship with
+	 * component values readable outside the caller's grant and no gate red (RDA-1757, RCX-133).
+	 */
+	readonly readDoor: EdgeReadDoor | NoReadDoor;
 }
 
 const EDGE_ROUTE_IDS = [
@@ -159,6 +168,7 @@ const EDGE_TABLE = [
 		declines: false,
 		yieldsTo: [],
 		what: 'liveness + DB reachability probe for the proxy / supervisor',
+		readDoor: { none: 'liveness and boot facts, no record' },
 	},
 	{
 		id: 'counters',
@@ -169,6 +179,7 @@ const EDGE_TABLE = [
 		declines: false,
 		yieldsTo: [],
 		what: 'operational counters, global-admin only',
+		readDoor: { none: 'process counters, global-admin only, no record' },
 	},
 	{
 		id: 'dev_media',
@@ -180,6 +191,9 @@ const EDGE_TABLE = [
 		declines: true,
 		yieldsTo: [],
 		what: 'the development media fallback, session-gated',
+		readDoor: {
+			none: 'media BYTES by path, never a component value: the development fallback (session-gated, dev listener only; MEDIA-04 states it applies no record access control)',
+		},
 	},
 	{
 		id: 'tool_assets',
@@ -190,6 +204,7 @@ const EDGE_TABLE = [
 		declines: true,
 		yieldsTo: [],
 		what: "a tool package's static assets",
+		readDoor: { none: 'static files of a tool package' },
 	},
 	{
 		id: 'raw_view',
@@ -211,6 +226,7 @@ const EDGE_TABLE = [
 		declines: false,
 		yieldsTo: [],
 		what: 'the environment diagnostic view (developer)',
+		readDoor: { none: 'the server environment, developer only, no record' },
 	},
 	{
 		id: 'map_tile',
@@ -232,6 +248,7 @@ const EDGE_TABLE = [
 		declines: false,
 		yieldsTo: [],
 		what: 'the UI label catalog (versioned, immutable per version)',
+		readDoor: { none: 'the UI label catalog, no record' },
 	},
 	{
 		id: 'text_area_tag',
@@ -256,6 +273,9 @@ const EDGE_TABLE = [
 		declines: false,
 		yieldsTo: [],
 		what: 'hierarchy export downloads (admin session)',
+		readDoor: {
+			none: 'whole-thesaurus dumps already on disk, for a GLOBAL ADMIN re-judged on every request: a role every component grant admits, so there is no narrower grant to consult',
+		},
 	},
 	{
 		id: 'seed_build',
@@ -266,6 +286,7 @@ const EDGE_TABLE = [
 		declines: false,
 		yieldsTo: [],
 		what: 'install-seed build downloads (maintenance session)',
+		readDoor: { none: 'install seeds compiled from the repository, never from records' },
 	},
 	{
 		id: 'ontology_io',
@@ -276,6 +297,7 @@ const EDGE_TABLE = [
 		declines: false,
 		yieldsTo: [],
 		what: 'ontology files an ontology master serves',
+		readDoor: { none: 'ontology definitions a master publishes, no record of the installation' },
 	},
 	{
 		id: 'code_release',
@@ -286,6 +308,7 @@ const EDGE_TABLE = [
 		declines: false,
 		yieldsTo: [],
 		what: 'release archives a code master serves',
+		readDoor: { none: 'release archives, no record' },
 	},
 	{
 		id: 'client_lib',
@@ -296,6 +319,7 @@ const EDGE_TABLE = [
 		declines: true,
 		yieldsTo: [],
 		what: 'third-party browser libraries, through an allowlist',
+		readDoor: { none: 'third-party library files through an allowlist' },
 	},
 	{
 		id: 'ai_model',
@@ -306,6 +330,7 @@ const EDGE_TABLE = [
 		declines: true,
 		yieldsTo: [],
 		what: 'the local AI model store (session-gated)',
+		readDoor: { none: 'model weights, no record' },
 	},
 	{
 		id: 'entry_redirect',
@@ -316,6 +341,7 @@ const EDGE_TABLE = [
 		declines: false,
 		yieldsTo: [],
 		what: 'the mount points, redirected to the application page',
+		readDoor: { none: 'a redirect, no body' },
 	},
 	{
 		id: 'staged_upload',
@@ -326,6 +352,9 @@ const EDGE_TABLE = [
 		declines: false,
 		yieldsTo: [],
 		what: "a session's staged-upload previews, before the record is saved",
+		readDoor: {
+			none: "the caller's OWN staged files, addressed by the session's user, before any record holds them",
+		},
 	},
 	{
 		id: 'tool_http',
@@ -354,6 +383,9 @@ const EDGE_TABLE = [
 			'staged_upload',
 		],
 		what: "a tool's declared HTTP routes (e.g. an export tool's artifact downloads)",
+		readDoor: {
+			none: 'each tool route declares its own readPosture, and the tool loader refuses one without it',
+		},
 	},
 	{
 		id: 'client_asset',
@@ -382,6 +414,7 @@ const EDGE_TABLE = [
 			'tool_http',
 		],
 		what: 'the copied client tree (development; production serves it from the web server)',
+		readDoor: { none: 'the static client tree' },
 	},
 	{
 		id: 'api_preflight',
@@ -393,6 +426,7 @@ const EDGE_TABLE = [
 		declines: true,
 		yieldsTo: [],
 		what: 'the CORS preflight of the API',
+		readDoor: { none: 'CORS headers, no body' },
 	},
 	{
 		id: 'api_upload',
@@ -404,6 +438,9 @@ const EDGE_TABLE = [
 		declines: true,
 		yieldsTo: [],
 		what: 'media upload chunks (the multipart branch of the API)',
+		readDoor: {
+			none: "a write: the staged file is the caller's own; the answer names it, no record",
+		},
 	},
 	{
 		id: 'api',
@@ -414,6 +451,9 @@ const EDGE_TABLE = [
 		declines: false,
 		yieldsTo: ['api_upload'],
 		what: 'the JSON API (RQO → dispatch)',
+		readDoor: {
+			none: 'every action behind it is classified in the dispatch registry (READ_DOOR_POSTURE)',
+		},
 	},
 ] as const satisfies readonly EdgeRoute[];
 
@@ -484,7 +524,28 @@ function edgePrecedenceProblems(routes: readonly EdgeRoute[]): string[] {
 
 /** Every HTTP read-door declaration carried by the edge route table. */
 function edgeReadDoors(routes: readonly EdgeRoute[] = EDGE_ROUTES): readonly EdgeReadDoor[] {
-	return routes.flatMap((route) => (route.readDoor === undefined ? [] : [route.readDoor]));
+	return routes.flatMap((route) => ('none' in route.readDoor ? [] : [route.readDoor]));
 }
 
-export const __test = { EDGE_ROUTE_IDS, MAP_TILE_PATH, edgePrecedenceProblems, edgeReadDoors };
+/**
+ * The doors that state NO read-door decision, or give no reason of substance, or [] — the
+ * gate's judge. The type already requires the field; this holds for a table built past it.
+ */
+function unclassifiedReadDoors(
+	routes: readonly (Omit<EdgeRoute, 'readDoor'> & Partial<Pick<EdgeRoute, 'readDoor'>>)[],
+): string[] {
+	return routes
+		.filter(({ readDoor }) => {
+			if (readDoor === undefined) return true;
+			return 'none' in readDoor && readDoor.none.trim().length < 10;
+		})
+		.map((route) => route.id);
+}
+
+export const __test = {
+	EDGE_ROUTE_IDS,
+	MAP_TILE_PATH,
+	edgePrecedenceProblems,
+	edgeReadDoors,
+	unclassifiedReadDoors,
+};

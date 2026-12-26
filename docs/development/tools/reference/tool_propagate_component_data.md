@@ -20,15 +20,15 @@ Use it when: the same component value must be set, appended, or removed across a
 
 **Server** (`tools/tool_propagate_component_data/server/{index,propagate}.ts`) — a single action, `propagate_component_data`, runs the whole batch:
 
-1. Validates the required options and the `action` value (`replace` | `delete` | `add`).
+1. Validates the required options and the `action` value (`replace` | `delete` | `add`). A `total` that is missing, negative or not a whole number is refused (`request.invalid_options`): without it the check of step 6 could not be made.
 2. **Permission gate — the write door:** `apiActions` declares `permission: null` here because the target is a `(section_tipo, component_tipo)` **pair with no single record**, and the request carries the component side of that pair under `component_tipo`, not `tipo` — the field name the declarative `tipo` gate kind reads. The handler therefore asks the shared write door itself: `authorizeSectionTarget` up front (read on the section — the section floor, level 1 — then write, level 2, on the pair), so a caller with no access to the section is refused before any record is searched, even when it holds a grant on the component; then, for every matched row, `authorizeRecordAccess` (write, level 2, section floor 1, the dd128-aware pair, the write scope), whose grant addresses that row's save. A refused row is reported in `errors` (`out of the user scope` / `no write permission …` / `invalid record address (…)`) and never written; the batch goes on.
 3. **Section membership:** a level is not membership — a global administrator holds level 3 on every component — so the handler also refuses, before the search and the bulk-process record, a `component_tipo` the declared `section_tipo` does not store (`assertSectionStoresTipo`, `src/core/section/record/stored_members.ts`): written, it would land in every matched record as a hidden key that no form, list or publication reads. The save door asks the same of each matched row's own section, so a row the SQO reaches in a section that does not store the component is reported in `errors` (`'<tipo>' is not a component of section '<section>' — nothing was written`) and never written.
-4. Resolves the component model; refuses a **derived** model outright (`isDerivedModel` — e.g. `component_relation_children`: it stores nothing, so the stored region would be leftover bytes and the write would re-parent every real child missing from them), before the search and the bulk-process record; refuses `add` for mono-value components (the `COMPONENTS_WITH_RELATIONS`/monovalue set defined in `propagate.ts`).
+4. Drops the item `id` of every item of `propagate_data_value` (`propagatedItems`, `propagate.ts`): the client composes the value on the open record and sends that record's ids, and an item id is an address inside one record. Matching is then by value (or by locator for relations), an unchanged item keeps the id the target record holds it under, also when it moves in the list — with any dataframe frame paired to it — and, in a translatable text, a changed item keeps the id it shares with its translations and a new one takes the id that the other languages hold at its position (the save door's own rule for a `set_data`, `src/core/concepts/item_value.ts` `pairWithTranslations`: an item and its translations share one id, and the frames paired to it), or an id of its own when there is none. Resolves the component model; refuses a **derived** model outright (`isDerivedModel` — e.g. `component_relation_children`: it stores nothing, so the stored region would be leftover bytes and the write would re-parent every real child missing from them), before the search and the bulk-process record; refuses `add` for mono-value components (the `COMPONENTS_WITH_RELATIONS`/monovalue set defined in `propagate.ts`).
 5. **Runs the SQO** with the full result set (via `buildSearchSql`, no limit).
 6. **Security total check:** if the server's row count is *greater* than the client-supplied `total`, it aborts — the SQO may have drifted between client and server, so a larger-than-expected match set is refused rather than silently over-writing more records than the user saw.
 7. Creates a **bulk process** record (section `dd800`, label component `dd796`) and its label in ONE transaction, **fail-closed**: if the mint fails the run is refused before a record is touched (an unattributable run is one no revert can name). The returned `bulk_process_id` is the audit handle for the whole run, and the run is held in the in-process live-run registry while it writes, so a revert of it is refused until it ends.
 8. Iterates the result rows. Each record is ONE transaction: `readMatrixKeyForUpdate` locks the row and reads the stored key; `applyPropagation` (`propagate.ts`, pure and unit-tested) computes the final value per action (replace overwrites; delete unsets matching items — locator-keyed for relation components, then re-indexes; add appends absent items) over the **save path's language region** (`regionOf` with `isLangSlicedModel` — a translatable relation is not lang-sliced, so its region is the whole key); and only when the data changed, `saveComponentData` `set_data` joins the transaction under the run's bulk id. The engine save records the run's undo pair (a hidden BEFORE image + the visible after-row, one language per row — [tm_record](../../../core/system/tm_record.md#the-bulk-undo-log)), stamps the modified metadata and fires the observers post-commit. A record deleted since the search is skipped, never recreated.
-9. Returns `data: {summary, errors, action, section_label, total, counter, records, stopped, bulk_process_id}`; per-row failures are collected in `errors` (and downgrade the summary to "done with warnings") without aborting the batch.
+9. Returns `data: {summary, errors, errors_total, action, section_label, total, counter, records, stopped, bulk_process_id}`; per-row failures are collected in `errors` — at most 100 lines, then one that counts the rest; `errors_total` is the whole count — (and downgrade the summary to "done with warnings") without aborting the batch.
 
 The action is also listed in `backgroundRunnable`; the client always invokes it with `background_running: true`. `scheduleBackground` (`src/core/tools/background.ts`) runs the handler as a fire-and-forget promise and returns `{ ok:true, data:true }` immediately, with the job handles as extension keys (`job_id`, `background_job_id`, `pid`, `pfile`) — see [Server contract](../server_contract.md). The handler runs **inside the process-job registry** (`src/core/media/jobs.ts`, the same one the AV transcodes and the backup widget use), which mints the pfile, so both job wires find the run:
 
@@ -55,20 +55,20 @@ Key options read by `propagate_component_data`:
 | `section_tipo` | string (req.) | Target section. Used for the write gate and component resolution. |
 | `component_tipo` | string (req.) | The component to write. Model resolved via the ontology resolver. |
 | `action` | string (req.) | `replace` \| `delete` \| `add`. Any other value is refused. |
-| `lang` | string (req.) | Language the data is read/written in. |
-| `propagate_data_value` | mixed | The value to propagate. For replace: the full new value. For add/delete: the item(s) to append/remove (cast to array; delete on relations matches by `section_tipo`+`section_id` locator). Optional for delete-nothing/replace-with-empty. |
+| `lang` | string (opt.) | Language the data is read/written in. Defaults to `lg-nolan`. |
+| `propagate_data_value` | mixed | The value to propagate. For replace: the full new value. For add/delete: the item(s) to append/remove (cast to array; delete on relations matches by `section_tipo`+`section_id` locator). Item ids are ignored. Its length is charged to the request's work budget at admission (`request.budget_exceeded`). Optional for delete-nothing/replace-with-empty. |
 | `sqo` | object (req.) | The selection to act on. Server forces the full result set (no limit/offset). |
 | `total` | int (req.) | Record count the client saw. Server aborts if its match count **exceeds** this (anti-drift security check). |
 | `bulk_process_label` | string (opt.) | Human-readable name stored on the bulk process record (`dd800`/`dd796`); defaults to `"Propagate <action> to <component_label>"`. |
 | `background_running` | bool | Set `true` by the client to run the action detached (`scheduleBackground`). |
 
-Response: envelope v2 `{ ok: true, request_id, data: { summary, errors, action, section_label, total, counter, records, stopped, bulk_process_id } }` (step 9) — `counter` is the number of rows actually processed, `records` the number the search matched, and `errors` holds any per-row warnings. Run in the background (as the client always does), the immediate answer is the job handle; the job's terminal frame carries the handler's whole envelope as its `data`, so this object is `response_data(frame.data)`. A refusal is `{ ok: false, request_id, error }` with the registry status; there is no `result` key.
+Response: envelope v2 `{ ok: true, request_id, data: { summary, errors, errors_total, action, section_label, total, counter, records, stopped, bulk_process_id } }` (step 9) — `counter` is the number of rows actually processed, `records` the number the search matched, and `errors` holds any per-row warnings. Run in the background (as the client always does), the immediate answer is the job handle; the job's terminal frame carries the handler's whole envelope as its `data`, so this object is `response_data(frame.data)`. A refusal is `{ ok: false, request_id, error }` with the registry status; there is no `result` key.
 
 ## How it is registered & surfaced
 
 `tools/tool_propagate_component_data/register.json` is a **column-keyed dump** (`string`/`relation`/`misc`/… keyed by component tipo — a seeded matrix-row snapshot, not a hand-authored file); `importTools()` passes it through as-is (see [register.json reference](../register_json.md)). The essentials it carries:
 
-- `dd1326` name = `tool_propagate_component_data`; `dd1327` version (`2.0.4`); `dd1328` minimum Dédalo version (`6.2.5`); `dd1644` developer (`Dédalo team`); `dd799` label / `dd612` description (multi-language).
+- `dd1326` name = `tool_propagate_component_data`; `dd1327` version and `dd1328` minimum Dédalo version (the current values are in the file); `dd1644` developer (`Dédalo team`); `dd799` label / `dd612` description (multi-language).
 - `dd1330` affected_models — a long list of **component models** (resolved against the models section dd1342). The tool therefore attaches to the components it can edit, not to whole sections.
 - `dd1331` show_in_inspector = `true` and `dd1332` show_in_component = `true` (the relation targets resolve to dd64 section_id `1` = yes), so the button can render both in the inspector panel and inline on the component. `dd1333` require_translatable = `false` (dd64 section_id `2` = no); `dd1354` active = `true`.
 - `dd1633` default_config carries `components_monovalue` (flagged `"client": true`) — the list of mono-value component models the client uses to hide the **Add** button and the server uses to refuse the `add` action.
@@ -93,9 +93,9 @@ const rqo = {
     source : source,
     options : {
         background_running   : true,                 // run detached (scheduleBackground)
-        section_tipo         : 'rsc167',             // Coins section
+        section_tipo         : 'oh1',                // Oral History section
         section_id           : self.main_element.section_id,
-        component_tipo       : 'rsc167-conservation',// the component being propagated
+        component_tipo       : 'oh16',               // Title, the component being propagated
         action               : 'replace',            // replace | add | delete
         lang                 : 'lg-eng',
         propagate_data_value : self.component_to_propagate.data.entries, // the composed value
@@ -105,7 +105,7 @@ const rqo = {
     }
 }
 
-const api_response = await data_manager.request({ use_worker:true, body:rqo, retries:1, timeout:3600*1000 })
+const api_response = await data_manager.request({ body:rqo, retries:1, timeout:3600*1000 })
 // api_response → { pid, pfile, ... }; progress is then streamed via dd_utils_api::get_process_status
 ```
 
@@ -116,10 +116,11 @@ A successful (non-background) response object:
     "ok": true,
     "request_id": "…",
     "data": {
-        "summary": "OK. replace data of '…' in section 'Coins' successfully. 800 of 800 record(s) processed.",
+        "summary": "OK. replace data of '…' in section 'Oral History' successfully. 800 of 800 record(s) processed.",
         "errors": [],
+        "errors_total": 0,
         "action": "replace",
-        "section_label": "Coins",
+        "section_label": "Oral History",
         "total": 800,
         "counter": 800,
         "records": 800,
@@ -135,7 +136,7 @@ To undo the whole run, find the matching bulk process in the Time Machine and re
 
 - [tool_export](tool_export.md) — the read-side bulk operation over a section selection; see [Exporting data](../../../using/exporting_data.md). `tool_propagate_component_data` is the write-side bulk counterpart over the same SQO model.
 - `tool_update_cache` — another background, SQO-driven bulk operation over a component's records (cache regeneration; `update_cache` is in `backgroundRunnable` too), sharing the same background-execution shape.
-- [tool_time_machine](tool_time_machine.md) — where a bulk run is reverted as a unit (every write in the batch shares one `bulk_process_id`); source `core/services/service_time_machine/`, `core/tm_record/`.
+- [tool_time_machine](tool_time_machine.md) — where a bulk run is reverted as a unit (every write in the batch shares one `bulk_process_id`); source `client/dedalo/core/section/js/view_tm_list_section.js`, `src/core/tm_record/`.
 - Search subsystem (SQO): the selection contract this tool consumes — `src/core/search/` (`dedalo-search` skill).
 - [Creating new tools](../creating_tools.md) · [Server contract](../server_contract.md) — the tool model, `apiActions`, gates, background execution and lifecycle this page builds on.
 - Source: `tools/tool_propagate_component_data/server/{index,propagate}.ts`, `tools/tool_propagate_component_data/js/{tool_propagate_component_data,render_tool_propagate_component_data}.js`, `tools/tool_propagate_component_data/register.json`.

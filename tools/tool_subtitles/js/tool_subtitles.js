@@ -35,7 +35,7 @@
 *   - `media_component` — a component_av (or similar) rendered in player mode so
 *     the editor can preview the AV while editing subtitle segments.
 *
-*   - `subtitles_component` — a component JSON whose `data.value[0]` stores the
+*   - `subtitles_component` — a component JSON whose `data.entries[0].value` stores the
 *     structured subtitle model, keyed by language code.  The model is a flat array
 *     of segment objects, each typed as either `'tc'` (time-code boundary) or
 *     `'text'` (subtitle text for the preceding TC window).
@@ -95,7 +95,7 @@ export const tool_subtitles = function () {
 	this.media_component			= null 	// component av that will be transcribed (it could be the caller)
 
 	// subtitles_component — the component JSON that persists the subtitle model;
-	// its data.value[0] is a lang-keyed object containing the ar_value arrays
+	// its data.entries[0].value is a lang-keyed object containing the ar_value arrays
 	this.subtitles_component		= null 	// component JSON where we are working into the tool
 
 	// ar_value — working in-memory subtitle model for the current language;
@@ -280,7 +280,7 @@ tool_subtitles.prototype.get_component = async function(lang) {
 * GET_SUBTITLES_DATA
 * Loads and sets the working subtitle model (`self.ar_value`) for a given language.
 *
-* Reads the structured subtitle value from `subtitles_component.data.value[0]`,
+* Reads the structured subtitle value from `subtitles_component.data.entries[0].value`,
 * which is a lang-keyed object such as:
 *
 *   {
@@ -309,9 +309,9 @@ tool_subtitles.prototype.get_subtitles_data = async function(lang) {
 	const self = this
 
 	// fix the data of the component as ar_value. A record with no subtitles yet
-	// has no value[0]: that is the empty model, not an error (it crashed the
+	// has no entries: that is the empty model, not an error (it crashed the
 	// tool on every fresh record)
-	const original_ar_value = self.subtitles_component?.data?.value?.[0] || {}
+	const original_ar_value = self.subtitles_component?.data?.entries?.[0]?.value || {}
 	// const values_map = new Map(original_ar_value)
 
 	const ar_value_lang	= original_ar_value[lang] || null
@@ -331,7 +331,7 @@ tool_subtitles.prototype.get_subtitles_data = async function(lang) {
 /**
 * PROCES_AR_DATA
 * Generates an initial subtitle model by parsing the raw time-coded text
-* held in `self.caller.data.value` (the transcription text_area's current value).
+* held in `self.caller.data.entries` (the transcription text_area's current items).
 *
 * The transcription text uses `<tc>` markers produced by service_ckeditor during
 * AV-linked transcription (inserted via the F2 / configurable key shortcut).
@@ -357,7 +357,7 @@ tool_subtitles.prototype.get_subtitles_data = async function(lang) {
 */
 const proces_ar_data = function(self) {
 
-	const ar_raw_data = self.caller.data.value
+	const ar_raw_data = self.caller?.data?.entries
 
 
 	// TC
@@ -457,14 +457,13 @@ tool_subtitles.prototype.get_user_tools = async function(ar_requested_tools){
 *     subtitles_component but then does nothing with it.  The actual serialisation,
 *     diff, and API call have not been implemented yet.
 *
-* (!) `self` inside this non-async function is the module-level `self`, not the
-*     tool instance.  The correct reference should be `this` (or `const self = this`).
-*     This is a pre-existing bug; do not fix it here.
-*
 * @returns {undefined}
 */
 tool_subtitles.prototype.save_value = function() {
-	const original_ar_value = self.subtitles_component.data.value
+
+	const self = this
+
+	const original_ar_value = self.subtitles_component?.data?.entries?.[0]?.value
 
 
 

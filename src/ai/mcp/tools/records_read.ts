@@ -15,7 +15,12 @@ import { z } from 'zod';
 import type { Rqo } from '../../../core/concepts/rqo.ts';
 import type { SqoFilterNode } from '../../../core/concepts/sqo.ts';
 import type { ApiNotice } from '../../../core/errors/schema.ts';
-import { getModelByTipo } from '../../../core/ontology/resolver.ts';
+import {
+	getContainingSectionTipo,
+	getModelByTipo,
+	getSectionRealTipo,
+	listSectionNodes,
+} from '../../../core/ontology/resolver.ts';
 import { currentDataLang } from '../../../core/resolve/request_lang.ts';
 import { assertValidTipo } from '../../../core/search/identifier_gate.ts';
 import { runSearch } from '../../../core/search/search_statement.ts';
@@ -23,7 +28,14 @@ import { buildSearchSql } from '../../../core/search/sql_assembler.ts';
 import { readSection } from '../../../core/section/read.ts';
 import { getPermissions, type Principal } from '../../../core/security/permissions.ts';
 import { authorizeComponentRead } from '../../../core/security/read_door.ts';
-import { defineTool, type ToolSpec, toolLang, toolSearchLang } from '../tool_spec.ts';
+import {
+	defineTool,
+	exactRecordId,
+	type ToolSpec,
+	toolLang,
+	toolSearchLang,
+} from '../tool_spec.ts';
+import { fieldQuery } from './search.ts';
 
 /** The default page size an MCP search returns when the caller omits `limit`. */
 const DEFAULT_SEARCH_LIMIT = 20;
@@ -96,7 +108,7 @@ export async function searchSectionRecords(
 		filter = {
 			$and: [
 				{
-					q: input.filter.query,
+					...(await fieldQuery(componentTipo, input.filter.query)),
 					path: [{ section_tipo: sectionTipo, component_tipo: componentTipo }],
 					// An omitted lang is the REQUEST data lang (T2 B10) — never a literal.
 					lang: input.filter.lang ?? currentDataLang(),
@@ -157,7 +169,7 @@ export async function readSectionRecord(
 	input: { section_tipo: string; section_id: number; lang?: string; mode?: string },
 ): Promise<{ context: unknown[]; data: unknown[]; notices?: ApiNotice[] }> {
 	const sectionTipo = assertValidTipo(input.section_tipo, 'mcp.read.section_tipo');
-	const sectionId = Math.floor(input.section_id);
+	const sectionId = exactRecordId(input.section_id);
 	await authorizeComponentRead(
 		{ principal, door: 'mcp.dedalo_read_record' },
 		{ sectionTipo, componentTipo: sectionTipo },
@@ -215,10 +227,34 @@ export async function describeOntologyNode(
 	const model = await getModelByTipo(tipo);
 	// SEC7-124: gate ontology introspection on read grants (never leak unauthorized or internal nodes).
 	if (model === null) return { tipo, model: null };
-	if ((await getPermissions(principal, tipo, tipo)) < 1) {
-		return { tipo, model: null };
+	return { tipo, model: (await readableSomewhere(principal, tipo)) ? model : null };
+}
+
+/**
+ * May the principal read this node anywhere? A section or an area holds its own grant
+ * (tipo, tipo); any other node is granted INSIDE a section, and a virtual section grants
+ * the nodes of the real one it stands on (RDA-147: asked as (component, component), no
+ * profile answered, and every field was unknown to everybody but the superuser).
+ */
+async function readableSomewhere(principal: Principal, tipo: string): Promise<boolean> {
+	if ((await getPermissions(principal, tipo, tipo)) >= 1) return true;
+	const owner = await getContainingSectionTipo(tipo);
+	if (owner === null || owner === tipo) return false;
+	if ((await getPermissions(principal, owner, tipo)) >= 1) return true;
+	return readableInVirtualOf(principal, owner, tipo);
+}
+
+/** Does a virtual section standing on `owner` grant the principal its node `tipo`? */
+async function readableInVirtualOf(
+	principal: Principal,
+	owner: string,
+	tipo: string,
+): Promise<boolean> {
+	for (const { tipo: section } of await listSectionNodes()) {
+		if ((await getPermissions(principal, section, tipo)) < 1) continue;
+		if ((await getSectionRealTipo(section)) === owner) return true;
 	}
-	return { tipo, model };
+	return false;
 }
 
 function clampLimit(requested: number | undefined): number {
@@ -258,7 +294,7 @@ export const RECORDS_READ_SPECS: ToolSpec[] = [
 			limit: z.number().optional().describe('Page size (default 20, max 100).'),
 			offset: z.number().optional().describe('Records to skip for pagination (default 0).'),
 			filter: z
-				.object({
+				.strictObject({
 					component_tipo: z
 						.string()
 						.describe('The component tipo to match on, e.g. "oh23" (a text component).'),

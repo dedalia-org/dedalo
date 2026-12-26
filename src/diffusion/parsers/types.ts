@@ -25,6 +25,19 @@ export interface ParserContext {
 	 * it as it builds (mapCustom); absent = MEDIUMTEXT_STORAGE_BYTES.
 	 */
 	fieldOutputMaxBytes?: number;
+	/**
+	 * Publication lang → its words for the units of a period (resolve/period_words.ts, from the
+	 * label catalogs; handed in because a parser reads nothing itself). A lang without an entry
+	 * has no catalog of its own.
+	 */
+	periodWords?: ReadonlyMap<string, PeriodWords>;
+}
+
+/** The unit words of a period, in one language. */
+export interface PeriodWords {
+	years: string;
+	months: string;
+	days: string;
 }
 
 /**
@@ -33,6 +46,16 @@ export interface ParserContext {
  * (a non-MariaDB format, a non-text column type). ONE source: columnStorageBytes reads it too.
  */
 export const MEDIUMTEXT_STORAGE_BYTES = 16_777_215;
+
+/**
+ * One link followed on the way to a value: the relation (the ddo that reads it), the link's position
+ * in its list (the same record linked twice is two links) and the record it points to.
+ */
+export interface ReadLink {
+	relation: string;
+	position: number;
+	record: string;
+}
 
 /** A runtime parser: pure transform over typed value atoms. Empty array = "no data" (the oracle's null). */
 export type RuntimeParserFn = (
@@ -57,6 +80,18 @@ export interface ValueMeta {
 	/** Originating record section_tipo. */
 	sectionTipo?: string | null;
 	/**
+	 * The record this value was READ from, when it lies below the field's first hop ("tipo_id").
+	 * `sectionId`/`sectionTipo` are the FIRST-hop record there, the one the cell's rows group by, so
+	 * two authors of one linked publication share them. A language fallback needs this one
+	 * (parsers/lang_views.ts, rule 1).
+	 */
+	leafRecord?: string;
+	/**
+	 * Every link followed from the field's own record to the one this value was read from, outermost
+	 * first. The steps that fill a template per row pair values by it (parsers/record_rows.ts).
+	 */
+	readPath?: readonly ReadLink[];
+	/**
 	 * SOURCE-GROUP ORDINAL. v6's resolve_value loops the field's own locator
 	 * list and json_encodes EACH source's result separately, imploding the
 	 * encoded arrays with ' | ' (class.diffusion_sql.php :5241-5299) — so one
@@ -75,6 +110,11 @@ export interface ValueMeta {
 	 */
 	phpNumberType?: 'integer' | 'double';
 	/**
+	 * component_date only: this date's position in its component's stored list, from 0. The resolver
+	 * emits one atom per stored date; parser_date's `keys` counts the dates left in this order (RDA-880).
+	 */
+	entryIndex?: number;
+	/**
 	 * RCX-041: the value is published HTML whose markup-significant entities
 	 * (`&amp; &lt; &gt; &quot; &#039;`) were KEPT encoded (default_value.ts
 	 * decodeHtmlEntities — component_text_area). An HTML sink publishes it as is;
@@ -83,6 +123,12 @@ export interface ValueMeta {
 	 * did, so 'Tom &amp; Jerry' publishes as 'Tom & Jerry'.
 	 */
 	markupSafe?: true;
+	/**
+	 * RDF-51: get_first picked this value, the only one of its language, out of SEVERAL sources. It
+	 * keeps its own source for a step that composes; a cell that ends here shows it alone
+	 * (parsers/lang_views.ts, asCellValues).
+	 */
+	picked?: true;
 }
 
 /** A ValueIR atom possibly carrying parser provenance. */
@@ -105,11 +151,19 @@ export interface ParserItem {
 	 * shape is a pinned edge — WC-2026-08-10-section-id-int-canonical. */
 	section_id: string | number | null;
 	section_tipo: string | null;
+	/** See ValueMeta.leafRecord — the record the value was read from, below the first hop. */
+	leafRecord?: string;
+	/** See ValueMeta.readPath — the links followed to the record the value was read from. */
+	readPath?: readonly ReadLink[];
 	/** Source-group ordinal — see ValueMeta.chainGroup. Carried through the
 	 * bridge so the collapse step can rebuild v6's per-source arrays. */
 	chainGroup?: number;
+	/** See ValueMeta.entryIndex — the stored date's position. */
+	entryIndex?: number;
 	/** See ValueMeta.markupSafe — carried through the bridge for plain-text parser sinks. */
 	markupSafe?: true;
+	/** See ValueMeta.picked — one of the values get_first picked, out of several sources. */
+	picked?: true;
 }
 
 /** An oracle-shaped parser body; null = "no data" (wrapped to [] by the bridge). */

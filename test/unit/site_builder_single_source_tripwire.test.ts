@@ -209,7 +209,10 @@ function scratchDoc(instance = 'census') {
 			bun_bin: join(SCRATCH, 'bun', 'bin', 'bun'),
 		},
 		web: { server: 'nginx', group: 'www-data' },
-		publication_api: { url: 'http://127.0.0.1:3100/publication/server_api/v2' },
+		publication_api: {
+			url: 'http://127.0.0.1:3100/publication/server_api/v2',
+			public_url: 'https://data.example.org/publication/server_api/v2',
+		},
 		agent: { driver: 'claude_code', bins: { claude_code: '/usr/local/bin/claude' } },
 		serving: {
 			preprod: { enabled: true, auth: { mode: 'none' } },

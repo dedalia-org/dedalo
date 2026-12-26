@@ -39,9 +39,9 @@ This separation is deliberate:
   the record's identity (the flat locator), so moving the media root or
   re-bucketing folders never requires a data rewrite.
 
-Media is stored **language-neutral** (`lg-nolan`) by default. The only
-exception is `component_pdf`, which *may* be translatable; when a media model is
-translatable the language is appended to the filename (see
+Media is stored **language-neutral** (`lg-nolan`) by default. Any media
+component the ontology marks translatable, usually a `component_pdf`, holds one
+file per language, and the language is appended to the filename (see
 [Flat locator → filename](#flat-locator-on-disk-filename)).
 
 ---
@@ -127,7 +127,7 @@ identity**. The base name is the component's *flat-locator identifier*:
 language is appended:
 
 ```text
-{component_tipo}_{section_tipo}_{section_id}_{lang}      // e.g. dd650_oh1_7_lg_eng
+{component_tipo}_{section_tipo}_{section_id}_{lang}      // e.g. dd650_oh1_7_lg-eng
 ```
 
 The full on-disk path is then assembled by `buildMediaLocation()` and its
@@ -143,10 +143,10 @@ path passes through before it is used.
 
 | segment | source | default / example |
 | --- | --- | --- |
-| `folder` | `get_folder()` (per media model) | `/image`, `/av`, `/pdf`, `/3d`, `/svg` |
+| `folder` | the media model's type folder | `/image`, `/av`, `/pdf`, `/3d`, `/svg` |
 | `initial_media_path` | section property `initial_media_path[{component_tipo}]` | empty unless configured |
 | `quality` | the version being addressed | `thumb`, `1.5MB`, `original`, … |
-| `additional_path` | `get_additional_path()` | folder bucketing — see below |
+| `additional_path` | section property, else `additionalPath()` | folder bucketing — see below |
 | `{id}` | the flat locator | `rsc29_rsc170_1` |
 | `{extension}` | per-quality extension | `jpg`, `tif`, `psd`, … |
 
@@ -165,7 +165,7 @@ additional_path = '/' + max_items_folder * floor(section_id / max_items_folder)
 So `section_id = 1` → `/0`, `section_id = 1500` → `/1000`, etc. This is why the
 sample paths read `/media/image/1.5MB/0/rsc29_rsc170_1.jpg`.
 
-The named folder is trimmed and given a leading slash. Saving the other
+The named folder is trimmed and given a leading slash; empty parts are dropped (`a//b` is `a/b`). Saving the other
 component refuses a value that cannot be a folder: a `.` or `..` segment, a
 control character, or one of `" < > \ & # ? %` (error
 `media.invalid_identifier`). This holds for every media component that declares
@@ -319,7 +319,7 @@ For a translatable `component_pdf` (`dd650`) on `oh1` / `section_id 7`, data
 language English, the `original` quality file is:
 
 ```text
-DEDALO_MEDIA_PATH/pdf/original/0/dd650_oh1_7_lg_eng.pdf
+DEDALO_MEDIA_PATH/pdf/original/0/dd650_oh1_7_lg-eng.pdf
 ```
 
 ---

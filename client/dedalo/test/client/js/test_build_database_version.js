@@ -135,6 +135,27 @@ const settle = async () => {
 describe('BUILD_DATABASE_VERSION WIDGET', function () {
 	this.timeout(10000);
 
+	it('RDA-251: a user the server would refuse gets the readouts and a note, no control and no preflight', async () => {
+		const requests = patch_request([]);
+		try {
+			const value = panel_value();
+			value.capabilities = {
+				build_install_version: false,
+				build_recovery_version_file: false,
+				restore_dd_ontology_recovery_from_file: false,
+			};
+			const content_data = await render(build_self(value));
+			await settle();
+			assert.isNull(content_data.querySelector('.button_build'));
+			assert.isNull(content_data.querySelector('.button_process'));
+			assert.equal(content_data.querySelectorAll('.root_only').length, 3);
+			assert.include(content_data.textContent, 'install/db/seed');
+			assert.equal(requests.sent.length, 0);
+		} finally {
+			requests.restore();
+		}
+	});
+
 	describe('pure helpers', () => {
 		it('seed_state_badge: current / stale / anything else', () => {
 			assert.equal(seed_state_badge('current').cls, 'pill_ok');
@@ -236,6 +257,113 @@ describe('BUILD_DATABASE_VERSION WIDGET', function () {
 				third.remove();
 			} finally {
 				patch.restore();
+			}
+		});
+
+		it('a build whose following is lost keeps its handle and can be followed again (RDA-1067)', async () => {
+			const originals = {
+				request_stream: data_manager.request_stream,
+				set: data_manager.set_local_db_data,
+				del: data_manager.delete_local_db_data,
+				confirm: window.confirm,
+			};
+			const deleted = [];
+			let opened = 0;
+			window.confirm = () => true;
+			data_manager.set_local_db_data = async () => true;
+			data_manager.delete_local_db_data = async (id) => deleted.push(id);
+			// a cut: the stream closes while its last frame still says running
+			data_manager.request_stream = async () => {
+				opened++;
+				return new ReadableStream({
+					start(controller) {
+						controller.enqueue(
+							new TextEncoder().encode(
+								'data: {"is_running":true,"data":{"steps":["zz step one"]}}\n\n',
+							),
+						);
+						controller.close();
+					},
+				});
+			};
+			const patched = patch_request([
+				ok(report(true)),
+				{ ok: true, data: true, pid: 4242, pfile: 'zz_seed.json' },
+				...Array.from({ length: 4 }, () => ok(report(true))),
+			]);
+			const content_data = await render(build_self(panel_value()));
+			try {
+				await settle();
+				content_data.querySelector('button.button_build').click();
+				const follow_button = async () => {
+					for (let i = 0; i < 100; i++) {
+						const node = content_data.querySelector('.seed_response .button_follow');
+						if (node) return node;
+						await new Promise((resolve) => setTimeout(resolve, 20));
+					}
+					return null;
+				};
+				const button = await follow_button();
+				assert.isNotNull(button, 'the panel offers to follow the build again');
+				const text = content_data.querySelector('.seed_response').textContent;
+				assert.include(text, get_label.process_may_be_running);
+				assert.notInclude(
+					text,
+					get_label.seed_build_unfinished || 'The build ended without a result.',
+				);
+				assert.notInclude(deleted, 'process_build_install_version', 'the handle stays');
+
+				button.click();
+				assert.isNotNull(await follow_button());
+				assert.strictEqual(opened, 2, 'the button opens the stream of the same build again');
+			} finally {
+				window.confirm = originals.confirm;
+				data_manager.request_stream = originals.request_stream;
+				data_manager.set_local_db_data = originals.set;
+				data_manager.delete_local_db_data = originals.del;
+				patched.restore();
+				content_data.remove();
+			}
+		});
+
+		it('RDA-1399: a refused shrink asks a second question naming the loss; accepted, the waiver is sent', async () => {
+			const refusal = {
+				ok: false,
+				error: {
+					code: 'maintenance.recovery_shrink',
+					label_key: 'error_maintenance_recovery_shrink',
+					message: 'not rebuilt: ZZ_LOST_MARKER',
+					details: { lost: 'ZZ_LOST_MARKER' },
+				},
+			};
+			const original_confirm = window.confirm;
+			window.confirm = () => true;
+			const patch = patch_request([ok(report(true)), refusal, refusal, ok(true)]);
+			const content_data = await render(build_self(panel_value()));
+			const button = content_data.querySelector(
+				'.build_recovery_version_container .button_process',
+			);
+			const answer = async (role) => {
+				button.click();
+				await settle();
+				const dialog = document.querySelector('.dd_confirm');
+				assert.isNotNull(dialog, 'the second question');
+				assert.include(dialog.textContent, 'ZZ_LOST_MARKER');
+				dialog.querySelector(`button[data-role="${role}"]`).click();
+				await settle();
+			};
+			try {
+				await settle();
+				await answer('cancel');
+				assert.equal(patch.sent.length, 2, 'not accepted: nothing more is sent');
+				assert.notProperty(patch.sent[1].options, 'accept_shrink');
+				await answer('accept');
+				assert.equal(patch.sent.length, 4);
+				assert.strictEqual(patch.sent[3].options.accept_shrink, true);
+			} finally {
+				window.confirm = original_confirm;
+				patch.restore();
+				content_data.remove();
 			}
 		});
 

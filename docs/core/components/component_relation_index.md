@@ -9,10 +9,7 @@
     "is_related"            : true,
     "is_media"              : false,
     "modes"                 : ["edit","list","tm","search"],
-    "default_tools"         : [
-        "tool_propagate_component_data",
-        "tool_time_machine"
-    ],
+    "default_tools"         : [],
     "render_views" : [
         {
             "view" : "default | line",
@@ -27,7 +24,7 @@
             "mode" : "list"
         }
     ],
-    "data"        : "array of locators (computed inverse references, saved for easy search)",
+    "data"        : "array of locators (computed inverse references, never stored)",
     "sample_data" : [
         {
             "type"                    : "dd96",
@@ -48,19 +45,19 @@
 ```
 
 !!! note "Typology"
-    `component_relation_index` is a **related** component: it stores its value as an array of [locator](../locator.md) objects, not as literal data. Unlike a normal related component, its data is **inverse and computed** — it resolves the records that point **at** the current record through an *indexation* relation, rather than the outgoing links the record itself authored. Its client model is an **alias of [component_portal](component_portal.md)** (`export const component_relation_index = component_portal`), so it reuses the whole portal render/view layer; the difference lives entirely in the server-side resolver.
+    `component_relation_index` is a **related** component: its value is an array of [locator](../locator.md) objects, not literal data. Unlike a normal related component, its data is **inverse and computed**, and nothing of it is stored (`derived: true` in its descriptor) — it resolves the records that point **at** the current record through an *indexation* relation, rather than the outgoing links the record itself authored. Its client model is an **alias of [component_portal](component_portal.md)** (`export const component_relation_index = component_portal`), so it reuses the whole portal render/view layer; the difference lives entirely in the server-side resolver.
 
 !!! info "TS server implementation"
-    The descriptor `src/core/components/component_relation_index/descriptor.ts` registers `resolveData: 'relation_index'` (`src/core/relations/models/relation_index.ts`). In `list`/`tm` cells it resolves one page of dd96 inverse locators via `findInverseReferenceLocators` / `countInverseReferences` (`src/core/search/search_related.ts`) and, on the first page of a request, attaches each pointing section's `related_list` children: a relation child that declares its own `request_config` expands its own show in `related_list` mode (the relation_list's mode governs it; no `section_list` swap happens), while a config-less (v5) relation child or a literal stays a one-level `list` cell — a pinned per-request state-bleed quirk (`relationIndexSolvedSections`) that reproduces a shared-instance re-parenting behaviour. Other modes fall through to the shared portal engine. Search is implemented as its own dedicated computed-inverse builder — see below and the *dedalo-relations-ts* skill.
+    The descriptor `src/core/components/component_relation_index/descriptor.ts` registers `resolveData: 'relation_index'` (`src/core/relations/models/relation_index.ts`). In `list`/`tm` cells it resolves one page of inverse locators via `findInverseReferenceLocators` / `countInverseReferences` (`src/core/search/search_related.ts`) and attaches, on every row, the `related_list` children of the records that row lists: a relation child that declares its own `request_config` expands its own show in `related_list` mode (the relation_list's mode governs it; no `section_list` swap happens), while a config-less (v5) relation child or a literal stays a one-level `list` cell. Other modes fall through to the shared portal engine. Search is implemented as its own dedicated computed-inverse builder — see below and the *dedalo-relations-ts* skill.
 
 !!! info "About `default_tools`"
-    The list above is what the sample model carries in `context.tools` (verified in `samples/context.json`): `tool_propagate_component_data` and `tool_time_machine`. The component is non-translatable, so the language tooling that translatable components receive does not apply. The toolbar is assembled from the model + ontology; it is not hardcoded in the descriptor.
+    The component stores nothing, so `tool_time_machine` is not offered on it and `tool_propagate_component_data` refuses it. It is non-translatable, so the language tooling does not apply either.
 
 ## Definition
 
 `component_relation_index` displays **indexation backlinks**: the list of other records, in other sections, that index (cite) the current record through a relation of type `DEDALO_RELATION_TYPE_INDEX_TIPO` (`dd96`). It answers the question *"who indexes me?"* — typically *"which catalogue records have tagged this thesaurus term?"*.
 
-**Why it exists.** Indexation in Dédalo is authored on the **citing** side: a [component_text_area](component_text_area.md) transcription, or a relation component, writes a `dd96` locator pointing at a thesaurus term (or any indexed record). The indexed record itself stores nothing about who cited it. `component_relation_index` reconstructs that inverse direction dynamically, resolving *"find every record that index-links to ME"*, so the backlink panel is always correct and never drifts from the authoritative outgoing indexation. Because recomputing the whole relation graph on every search is expensive, the resolved values are also **saved to the matrix data column** to enable "Easy Search" (the `*` / `!*` operators) without re-walking the graph.
+**Why it exists.** Indexation in Dédalo is authored on the **citing** side: a [component_text_area](component_text_area.md) transcription, or a relation component, writes a `dd96` locator pointing at a thesaurus term (or any indexed record). The indexed record itself stores nothing about who cited it. `component_relation_index` reconstructs that inverse direction dynamically, resolving *"find every record that index-links to ME"*, so the backlink panel is always correct and never drifts from the authoritative outgoing indexation. Nothing is saved: the `*` / `!*` search asks the same question of the relation index table (`matrix_relation_index`), which the engine updates with every relation it writes.
 
 **When to use it.**
 
@@ -71,11 +68,11 @@
 **When not to use it.**
 
 - To author an **outgoing** link from this record to another -> use [component_portal](component_portal.md) (generic link `dd151`), [component_select](component_select.md) / [component_check_box](component_check_box.md) (closed list) or [component_relation_related](component_relation_related.md) (`dd89`).
-- To show generic backlinks of **any** relation type (not just indexation `dd96`) as a read-only info field -> use [component_inverse](component_inverse.md), which is an *info* component and never stores anything.
+- To show generic backlinks of **any** relation type (not just indexation `dd96`) as a read-only info field -> use [component_inverse](component_inverse.md), which is an *info* component.
 - To navigate the thesaurus parent/child tree -> use [component_relation_parent](component_relation_parent.md) / [component_relation_children](component_relation_children.md).
 
 !!! note "relation_index vs. inverse"
-    Both resolve "who points at me?". [component_inverse](component_inverse.md) is a literal **info** component: read-only, computed live, never persisted, any relation type. `component_relation_index` is a **related** component: it is scoped to the indexation relation type (`dd96`), it can be grouped and paginated per citing section, and its resolved value is **saved to the database** so it is searchable. Use `component_relation_index` for thesaurus indexation panels; use `component_inverse` for a lightweight generic backlink count/list.
+    Both resolve "who points at me?". [component_inverse](component_inverse.md) is a literal **info** component: read-only, computed live, any relation type. `component_relation_index` is a **related** component: it is scoped to the indexation relation type (`dd96`), it can be grouped and paginated per citing section, and it is searchable (`*` / `!*`). Neither of them stores its value. Use `component_relation_index` for thesaurus indexation panels; use `component_inverse` for a lightweight generic backlink count/list.
 
 ## Data model
 
@@ -83,9 +80,9 @@
 
 **Value:** `array` of `strings`, or `null` — resolved from each citing record/section, not stored as literal text.
 
-**Storage shape.** A component never touches the database; it reads and writes through its section, which stores component data in its matrix `data` column. Because the value of `component_relation_index` is **external/computed**, a stored array is never trusted as the source of truth: resolution builds a *filter locator* `{type: dd96, section_tipo, section_id}` for the current record, resolves every inverse reference via `findInverseReferenceLocators()` (`src/core/search/search_related.ts`), and maps each raw inverse row into a locator. The resolved value is still persisted to the matrix column so the easy-search operators can run without recomputation.
+**Storage.** None. The component is derived: a read builds a *filter locator* `{type: dd96, section_tipo, section_id}` for the current record, resolves every inverse reference via `findInverseReferenceLocators()` (`src/core/search/search_related.ts`), and maps each raw inverse row into a locator. Bytes an older version left under its `tipo` are not its value, and a save of an item to it is refused (`request.invalid_data`): make the link on the record that points.
 
-The persisted / transmitted shape is an array of locator objects. The relation `type` is the indexation type `dd96`; `section_tipo` / `section_id` point at the **citing** record; `from_component_top_tipo` names the component on the citing side that authored the indexation:
+The transmitted shape is an array of locator objects. The relation `type` is the indexation type `dd96`; `section_tipo` / `section_id` point at the **citing** record; `from_component_top_tipo` names the component on the citing side that authored the indexation:
 
 ```json
 [
@@ -156,7 +153,7 @@ All properties are optional and live in the ontology node `properties` JSON. Ver
 ### source.mode
 
 - **Values:** `"external"` (the indexation backlink use), or the generic relation source modes (`autocomplete`, etc.). Default behaviour when absent: the component computes inverse references over **all** citing sections.
-- **Effect:** declares that the component's data is resolved from *other* sections rather than owned locally. The sample model ships `{"source": {"mode": "external"}}`. In `external` mode the value is computed by resolving inverse `dd96` locators; the locally stored array is a search-acceleration cache, not the authority.
+- **Effect:** declares that the component's data is resolved from *other* sections rather than owned locally. The sample model ships `{"source": {"mode": "external"}}`. The value is computed by resolving inverse `dd96` locators; no local array is kept.
 
 ### source.request_config
 
@@ -169,7 +166,7 @@ All properties are optional and live in the ontology node `properties` JSON. Ver
 - **Effect:** style stamped on the component wrapper, exactly as for any component (e.g. `{"grid-column": "span 5"}` in the sample model). Not specific to this component.
 
 !!! note "Relation-type configuration"
-    Like every related component, `component_relation_index` resolves its relation type on instantiation from `properties.config_relation.relation_type` (and `relation_type_rel`). It is rarely set in the ontology for this component because the model default `DEDALO_RELATION_TYPE_INDEX_TIPO` (`dd96`) is the whole point — overriding it would change which relations are treated as "indexation". Verify any non-default value in the ontology.
+    Like every related component, `component_relation_index` resolves its relation type on instantiation from `properties.config_relation.relation_type`. It is rarely set in the ontology for this component because the model default `DEDALO_RELATION_TYPE_INDEX_TIPO` (`dd96`) is the whole point — overriding it would change which relations are treated as "indexation". Verify any non-default value in the ontology.
 
 !!! note "Standard context blocks"
     The generic ontology context blocks (`request_config`, `view`, `permissions`, `tools`) are carried into the datum `context` like for any component. They are not component-specific options. Any other custom key seen in production should be verified in the ontology.
@@ -192,36 +189,36 @@ Because the client model is an alias of [component_portal](component_portal.md),
 Modes:
 
 - **edit** — renders the live, paginated indexation backlink list. At offset 0 the server assembles the per-citing-section context; further pages reuse it. The data is computed, so "editing" is effectively read-back of the resolved relations.
-- **list / tm** — read-only listing; `tm` (Time Machine) reuses the list render. Note the resolved value **is** persisted, so Time Machine can show prior indexation snapshots, unlike the never-stored [component_inverse](component_inverse.md).
+- **list / tm** — read-only listing; `tm` (Time Machine) reuses the list render. The value is never stored, so Time Machine holds no earlier version of it: to see a past indexation, open the history of the citing record.
 - **search** — exposes the easy-search operators (see *Import / export model* and *Notes*); no per-record filter input beyond the operator dropdown.
 
 DOM follows the standard portal structure: `wrapper_component component_relation_index <tipo> <mode>` -> `label`, `buttons_container`, `content_data` -> one or more `content_value`.
 
 ## Import / export model
 
-**Import.** `component_relation_index` data is **computed**, not authored, so there is normally nothing to import here. To populate indexation backlinks, import the indexation on the **citing** side (the [component_text_area](component_text_area.md) tag, [component_portal](component_portal.md) or relation component that writes the `dd96` locator), not on this component. The persisted value is a search-acceleration cache that is rebuilt from the relation graph. See [importing data](../../using/importing_data.md#related-data).
+**Import.** `component_relation_index` data is **computed**, not authored, so there is nothing to import here: a CSV import refuses a column mapped to it. To populate indexation backlinks, import the indexation on the **citing** side (the [component_text_area](component_text_area.md) tag, [component_portal](component_portal.md) or relation component that writes the `dd96` locator), not on this component. See [importing data](../../using/importing_data.md#related-data).
 
-**Export.** Export runs through the shared relation export path (the export atoms path, `src/diffusion/export/atoms.ts`) and follows the atoms contract — one atom per backlink locator. Because this component has **no `request_config` of its own**, its export columns are computed per locator instead of being read from a configured `ddo_map`: the `ddo_map` is taken from the *pointed* (citing) section's `relation_list` request config, prefixed with a synthetic `component_section_id` ddo so the target `section_id` becomes the leading export column, and the remaining columns are then resolved from that section. Its locators are the computed backlinks (`src/core/relations/locator_source.ts`), never a stored slice, and the per-locator columns come from `src/core/relations/config_children.ts` — the same seam the relation_list and references panels read, so those panels show the same values. **Every** pointing record is exported, whoever asks: for a pointing record whose section the requester may not read (with or without a configured `request_config`), only its address travels — the cell reads `<section name> <section_id>` and its columns stay blank, as in the edit form; the export does not refuse the column for it (`WC-2026-11-09-export-frontier-fanout`, addendum 2026-11-11). See [exporting data](../../using/exporting_data.md).
+**Export.** Export runs through the shared relation export path (the export atoms path, `src/diffusion/export/atoms.ts`) and follows the atoms contract — one atom per backlink locator. Because this component has **no `request_config` of its own**, its export columns are computed per locator instead of being read from a configured `ddo_map`: the `ddo_map` is taken from the *pointed* (citing) section's `relation_list` request config, prefixed with a synthetic `component_section_id` ddo so the target `section_id` becomes the leading export column, and the remaining columns are then resolved from that section. Its locators are the computed backlinks (`src/core/relations/locator_source.ts`), never a stored slice, and the per-locator columns come from `src/core/relations/config_children.ts` — the same seam the relation_list and references panels read, so those panels show the same values. **Every** pointing record is exported, whoever asks: for a pointing record the requester may not read, its section or that one record (with or without a configured `request_config`), only its address travels — the cell reads `<section name> <section_id>` and its columns stay blank, as in the edit form; the export does not refuse the column for it (`WC-2026-11-09-export-frontier-fanout`, addendum 2026-11-11). See [exporting data](../../using/exporting_data.md).
 
 **Search.** Only two operators are supported:
 
 | Operator | Meaning | SQL produced |
 | --- | --- | --- |
-| `*` | Not empty — record **is** indexed by someone | `<alias>.section_id IN (<referenced ids>)` |
-| `!*` | Empty — record is **not** indexed by anyone (orphan) | `<alias>.section_id NOT IN (<referenced ids>)` |
+| `*` | Not empty — record **is** indexed by someone | `EXISTS (SELECT 1 FROM matrix_relation_index ri WHERE …)` |
+| `!*` | Empty — record is **not** indexed by anyone (orphan) | `NOT EXISTS (SELECT 1 FROM matrix_relation_index ri WHERE …)` |
 
-The referenced ids are the `section_id`s of every record in this section that some other record indexes; they are resolved once per query. Edge cases: if no references exist at all, `*` resolves to `1=0` (matches nothing) and `!*` to `1=1` (matches everything).
+The subquery is asked for each row: `ri.type` is the component's relation type, and `ri.target_section_tipo` / `ri.target_section_id` are the row's own section and id. When the node's `request_config` names target sections, `ri.section_tipo` must be one of them. With no references at all, `*` matches nothing and `!*` everything.
 
 !!! note "Search implementation"
-    `src/core/search/builders/builder_relation_index.ts` implements the computed-inverse search: only `*` (indexed) and `!*` (orphan) resolve to a clause; any other operator is dropped, matching the table above. The referenced-id list comes from `findInverseReferenceLocators()` (`src/core/search/search_related.ts`) and is interpolated as literal integers; an empty reference set resolves `*` to `1=0` (matches nothing) and `!*` to `1=1` (matches everything). There is no Time Machine twin for this search — the matrix time-machine table has no `relation` column to scan, so a Time Machine search against this model throws loudly rather than searching the wrong data.
+    `src/core/search/builders/builder_relation_index.ts` implements the computed-inverse search: only `*` (indexed) and `!*` (orphan) resolve to a clause; any other operator, or a value to compare, is refused (`search.invalid_sqo`), matching the table above. It reads no stored array and builds no list of ids. There is no Time Machine twin for this search: one against this model is refused (`engine.uncovered_scope`).
 
 ## Notes
 
-- **Computed, then persisted.** Reads never trust a stored array as the source of truth — they resolve inverse `dd96` locators live via `findInverseReferenceLocators()` (`src/core/search/search_related.ts`). The resolved value is also saved to the matrix column specifically to power the `*` / `!*` easy-search operators.
+- **Computed, never stored.** Reads resolve inverse `dd96` locators live via `findInverseReferenceLocators()` (`src/core/search/search_related.ts`), and the `*` / `!*` search asks `matrix_relation_index` directly.
 - **Dynamic context assembly.** A relation-index field can be cited by many heterogeneous sections, so it cannot carry a hand-authored `request_config` for every combination. Instead, the citing sections are counted grouped by `section_tipo`, one sample record is fetched per section, and their contexts/sub-contexts are built and merged, each ddo re-parented to this component's `tipo` so the client can resolve subdata. This runs only on the first page (`offset === 0`).
-- **Pagination is mandatory.** Totals are counted (overall and grouped by `section_tipo`) and the read paginates, because a popular term can have thousands of citing records.
-- **Relation type.** Fixed to `DEDALO_RELATION_TYPE_INDEX_TIPO` (`dd96`) via the descriptor's `defaultRelationType`. Duplicate detection on add uses the key (`section_tipo`, `section_id`, `type`, `from_component_tipo`, `component_tipo`, `tag_id`).
+- **Pagination is mandatory.** The read paginates, because a popular term can have thousands of citing records. A page and its total count the same thing, the **pointers**: a record that cites the term twelve times (twelve tags of one transcription) is twelve entries, and the total is 12. Pointers from sections the viewer may not read are counted too.
+- **Relation type.** `properties.config_relation.relation_type` when the node declares one, else `DEDALO_RELATION_TYPE_INDEX_TIPO` (`dd96`, the descriptor's `defaultRelationType`); the sections come from the targets of its `request_config`, else all. The field, its `*` / `!*` search, the thesaurus tree badge and the grid that badge opens all ask this same question.
 - **Observers / observables.** None ship for this component; as a derived view it re-resolves whenever the host record reloads.
-- **Default tools.** The sample model exposes `tool_propagate_component_data` and `tool_time_machine`. Tools are read-only context, assembled from model + ontology.
+- **Tools.** Neither `tool_time_machine` (not offered) nor `tool_propagate_component_data` (refused) works on this component: there is no stored value to restore or copy.
 - **Permissions.** Resolved by the permissions engine (`getPermissions()`, `src/core/security/permissions.ts`; 0 none / 1 read / 2 read+write / 3 admin). Data is emitted only for `permissions > 0`. The SET of pointing records is never filtered by permissions ("nobody points at it" must stay a safe check before deleting): a pointing record whose section the viewer may not read is listed with its section's name and its id only, its columns blank — for every index field, with or without its own `request_config`, in the edit form, the list, the panels and the export (`WC-2026-11-11-relation-index-related-list-context`). The same holds for a single pointing RECORD the viewer may not open (outside their projects or record access) in a section they can read: it is listed with its section's name and its id only, its locator marked `existence_only: true`, and none of its columns are read — in the edit form, `get_data`, the panels and the export alike (`WC-2026-12-13-index-record-withholding`). Translatable columns of the pointing records are read in the request's data language.
-- **Related components:** [component_inverse](component_inverse.md) (generic, never-stored backlinks), [component_portal](component_portal.md) (the outgoing link and the client model this aliases), [component_select](component_select.md), [component_check_box](component_check_box.md), [component_text_area](component_text_area.md) (authors `dd96` indexation tags), [component_dataframe](component_dataframe.md).
+- **Related components:** [component_inverse](component_inverse.md) (generic backlinks), [component_portal](component_portal.md) (the outgoing link and the client model this aliases), [component_select](component_select.md), [component_check_box](component_check_box.md), [component_text_area](component_text_area.md) (authors `dd96` indexation tags), [component_dataframe](component_dataframe.md).

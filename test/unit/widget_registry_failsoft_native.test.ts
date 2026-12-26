@@ -52,10 +52,13 @@ function captureConsoleError(): { calls: unknown[][] } {
 	return { calls };
 }
 
+/** The catalog reader; no stub widget has a superuser door, so its identity changes nothing here. */
+const ROOT = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
+
 describe('getMaintenanceWidgets fail-soft (D1)', () => {
 	test('a REJECTING eagerValue degrades to value null and the rest of the dashboard still renders', async () => {
 		const captured = captureConsoleError();
-		const widgets = await getMaintenanceWidgets([
+		const widgets = await getMaintenanceWidgets(ROOT, [
 			stubModule('zzseq_before', async () => ({ ok: 'before' })),
 			stubModule('zzseq_boom', async () => {
 				throw new Error('eager value exploded');
@@ -85,7 +88,7 @@ describe('getMaintenanceWidgets fail-soft (D1)', () => {
 
 	test('a SYNCHRONOUSLY throwing eagerValue degrades the same way', async () => {
 		captureConsoleError();
-		const widgets = await getMaintenanceWidgets([
+		const widgets = await getMaintenanceWidgets(ROOT, [
 			stubModule('zzseq_sync_boom', (() => {
 				throw new Error('threw before returning a promise');
 			}) as () => Promise<Record<string, unknown> | null>),
@@ -98,7 +101,7 @@ describe('getMaintenanceWidgets fail-soft (D1)', () => {
 
 	test('a module with NO eagerValue, and one resolving null, are indistinguishable from success', async () => {
 		captureConsoleError();
-		const widgets = await getMaintenanceWidgets([
+		const widgets = await getMaintenanceWidgets(ROOT, [
 			stubModule('zzseq_no_eager'),
 			stubModule('zzseq_null_eager', async () => null),
 		]);
@@ -112,7 +115,7 @@ describe('getMaintenanceWidgets fail-soft (D1)', () => {
 
 	test('the seam REPLACES the served catalog (the gate never fires a real eagerValue)', async () => {
 		captureConsoleError();
-		const widgets = await getMaintenanceWidgets([stubModule('zzseq_only')]);
+		const widgets = await getMaintenanceWidgets(ROOT, [stubModule('zzseq_only')]);
 		// If the loop still walked WIDGET_MODULES, this would be ~31 entries and
 		// would have fired checkSequences' setval against the suite DB.
 		expect(widgets.length).toBe(1);
@@ -127,7 +130,7 @@ describe('getMaintenanceWidgets fail-soft (D1)', () => {
 
 	test('spec.background and spec.class ride through per module, not per catalog', async () => {
 		captureConsoleError();
-		const widgets = await getMaintenanceWidgets([
+		const widgets = await getMaintenanceWidgets(ROOT, [
 			{
 				spec: {
 					id: 'zzseq_bg',

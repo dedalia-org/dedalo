@@ -7,7 +7,7 @@
 // imports
 	import {ui} from '../../../../common/js/ui.js'
 	import {request_failed, response_data, response_extension} from '../../../../common/js/api_error.js'
-	import {handle_api_error} from '../../../../common/js/error_dispatch.js'
+	import {render_run_failure} from '../../../js/move_transform.js'
 
 
 
@@ -272,7 +272,7 @@ const get_content_data = function(self) {
 		try {
 			const api_response = await self.save(deny_list.slice(), areas_allow)
 			if (request_failed(api_response)) {
-				await handle_api_error(api_response.error, {wrapper: body_response})
+				body_response.appendChild( render_run_failure(api_response.error) )
 			} else {
 				// server text is TEXT, never an HTML sink
 				ui.create_dom_element({

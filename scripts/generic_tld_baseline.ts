@@ -113,8 +113,8 @@ export function loadBaseline(path: string = join(REPO_ROOT, BASELINE_PATH)): Tld
 }
 
 /**
- * The baseline, or null when ABSENT (the first run). A corrupt file THROWS (P3-17): read as
- * absent, the write path's growth guard would stand down and launder the growth.
+ * The baseline, or null when ABSENT (the write path refuses it as all-new). A corrupt file
+ * THROWS (P3-17).
  */
 export function existingBaseline(
 	path: string = join(REPO_ROOT, BASELINE_PATH),
@@ -231,6 +231,20 @@ export function checkVerdict(results: readonly FileTldRefs[], baseline: TldBasel
 
 // ── CLI ──────────────────────────────────────────────────────────────────────
 
+/** Why the writer may not record `results`, or null. No previous artifact: every binding is new (RDA-1579). */
+export function writeRefusal(
+	existing: TldBaseline | null,
+	results: readonly FileTldRefs[],
+	allowRegression: boolean,
+): string | null {
+	if (allowRegression) return null;
+	if (existing === null)
+		return `generic_tld_baseline: REFUSING to write — ${BASELINE_PATH} is absent, so every binding would be new. Restore it from git.`;
+	const drift = computeDrift(results, existing);
+	if (drift.regressions.length === 0) return null;
+	return `generic_tld_baseline: REFUSING to write — the census GREW (new corpus bindings). A ratchet cannot absorb growth by regeneration.\n${formatDrift({ ...drift, stale: [], summary: [], vacuity: [] })}\nEither move the test onto the generic test TLD (src/core/test_data/situations), or re-run with --allow-regression and say WHY in the commit message.`;
+}
+
 if (import.meta.main) {
 	const args = new Set(process.argv.slice(2));
 	const results = census();
@@ -259,15 +273,10 @@ if (import.meta.main) {
 	}
 
 	// default: (re)write
-	const existing = existingBaseline();
-	if (existing !== null && !args.has('--allow-regression')) {
-		const drift = computeDrift(results, existing);
-		if (drift.regressions.length > 0) {
-			console.error(
-				`generic_tld_baseline: REFUSING to write — the census GREW (new corpus bindings). A ratchet cannot absorb growth by regeneration.\n${formatDrift({ ...drift, stale: [], summary: [], vacuity: [] })}\nEither move the test onto the generic test TLD (src/core/test_data/situations), or re-run with --allow-regression and say WHY in the commit message.`,
-			);
-			process.exit(1);
-		}
+	const refusal = writeRefusal(existingBaseline(), results, args.has('--allow-regression'));
+	if (refusal !== null) {
+		console.error(refusal);
+		process.exit(1);
 	}
 	const baseline = buildBaseline(results);
 	writeFileSync(join(REPO_ROOT, BASELINE_PATH), `${JSON.stringify(baseline, null, '\t')}\n`);

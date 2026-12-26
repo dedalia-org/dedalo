@@ -92,6 +92,14 @@ export function dedicatedEngineGroup(account: string): string | null {
  *  (WEB_UNIT/V2_UNIT, src/config.ts), pinned equal by tests/provision_layout.test.ts: a unit
  *  derive() accepts is always one the agent's config resolves. */
 export const UNIT_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9@._-]{0,63}$/;
+/**
+ * A unit name THIS PACKAGE composes, without `.service` (a timer keeps its `.timer`). Longer than a
+ * declared one: a prefix and a suffix go around the instance, and an instance name of 22 characters
+ * already passes 64 in the audit timer's (75 for the longest instance). systemd itself takes 255.
+ * exec.ts runs systemctl on these, and uninstall_plan.ts takes away the same ones: one pattern, so what
+ * apply enables is what uninstall stops.
+ */
+export const PLANNED_UNIT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9@._-]{0,127}$/;
 /** Absolute, conservative character set: every path lands unquoted in a unit or sudoers line. */
 export const ABSOLUTE_PATH_PATTERN = /^\/[A-Za-z0-9._/-]*$/;
 /** The IPv4 half of the listen-host grammar: a canonical, non-zero dotted quad (no DNS name, no
@@ -315,6 +323,11 @@ export function pickConfigtestBinary(server: WebServer, isRealFile?: (path: stri
  */
 export const APACHE_DUMP_CANDIDATES: readonly string[] = Object.freeze(['/usr/sbin/apache2ctl', '/usr/sbin/httpd']);
 
+/** The dump binary this host has, or null. Never web.configtestBin: on EL that is `apachectl`, which the exec door refuses for a dump. */
+export function pickApacheDumpBinary(isRealFile: (path: string) => boolean): string | null {
+  return APACHE_DUMP_CANDIDATES.find(path => isRealFile(path)) ?? null;
+}
+
 /** A PHP-FPM master: Debian `php-fpm<v>`, EL AppStream `php-fpm`, Remi SCL `php<NN>` (spec S5). */
 export const FPM_BIN_PATTERN = /^(\/usr\/sbin\/php-fpm(\d+\.\d+)?|\/opt\/remi\/php\d{2}\/root\/usr\/sbin\/php-fpm)$/;
 /** A PHP CLI, after realpath: Debian `php<v>`, EL `php`, Remi `php<NN>`'s (spec S5). */
@@ -427,9 +440,10 @@ export const V1_PHP_FLOOR = '8.1';
 /** The lowest nginx the rendered include and map parse on — provisional, measured by the drills. */
 export const NGINX_FLOOR = '1.14';
 /**
- * The oldest systemd the rendered units run on (spec S10): SocketBindAllow=/SocketBindDeny= (the v2
- * units bind no IP port — they listen on unix sockets, RCZ-049 — and a TLS agent only its own) are 249; LoadCredential= and ProtectProc=
- * 247. ONE profile — every supported OS ships more (Debian 12 and EL 9: 252, Ubuntu 24.04: 255,
+ * The oldest systemd the rendered units run on (spec S10): SocketBindAllow=/SocketBindDeny= are
+ * 249 (a second fence: v2 listens on a unix socket whatever systemd does with them, and a systemd
+ * built without its BPF framework ignores them — render/unit_v2.ts); LoadCredential= and
+ * ProtectProc= 247. ONE profile — every supported OS ships more (Debian 12 and EL 9: 252, Ubuntu 24.04: 255,
  * Debian 13 and EL 10: 257, Ubuntu 26.04: 259); below it `host.systemd` blocks init and plan
  * refuses.
  */
@@ -441,6 +455,14 @@ export const DOMAIN_PATTERN = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?
 export const FPM_VERSION_PATTERN = /^\d+\.\d+$/;
 /** A URL path the web include serves an API under (spec S6). No `..`, no trailing '/' (checked apart). */
 export const API_PATH_PATTERN = /^\/[A-Za-z0-9._/-]+$/;
+/**
+ * `media.url_dir` / `media.image_folder`: ONE folder name, exactly what the map's envelope grammar
+ * takes as a segment (rules/directives.ts envelopeProblem; tests/provision_schema.test.ts holds the two).
+ */
+export const MEDIA_SEGMENT_PATTERN = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,64}$/;
+/** The work system's defaults (DEDALO_MEDIA_DIR, the image component's folder): what an absent key means. */
+export const DEFAULT_MEDIA_URL_DIR = 'media';
+export const DEFAULT_MEDIA_IMAGE_FOLDER = 'image';
 export const DEFAULT_API_PATHS = Object.freeze({
   v1: '/dedalo/publication/server_api/v1',
   v2: '/dedalo/publication/server_api/v2',
@@ -659,6 +681,14 @@ export interface HostDeclaration {
   readonly media: {
     readonly mode: MediaMode;
     readonly root?: string;
+    /**
+     * The two folder names of the work system's media URLs, `/dedalo/<url_dir>/<image_folder>/…`:
+     * its DEDALO_MEDIA_DIR and its image folder. Absent = `media` and `image`. ROOT's word on which
+     * image envelope this instance may put in the host-wide nginx map (SEC7-202): `provision apply`
+     * writes it into identities.json, and stops when the map is already bound to another one.
+     */
+    readonly url_dir?: string;
+    readonly image_folder?: string;
     readonly selinux_label?: true;
     /**
      * `shared` media on ONE machine whose work system runs on Apache: the work instance's own
@@ -771,7 +801,6 @@ export const MODES = Object.freeze({
   staging: row('agent', 'root', 0o700),
   // Traverse only: the agent stats and links its files, the v1 pool user reads the one it owns.
   v1Shared: row('root', 'root', 0o711),
-  v2Shared: row('root', 'root', 0o711),
   rules: row(STATE_TREE_OWNERSHIP.rules, 'root', 0o755),
   rulesStaging: row(STATE_TREE_OWNERSHIP.rulesStaging, 'root', 0o700),
   rulesApplier: row('root', 'root', 0o755),
@@ -785,7 +814,10 @@ export const MODES = Object.freeze({
    */
   rulesBackend: row('root', 'backendGroup', 0o2750),
   // ── provision init, step 1 (spec §2.2, §5, §7, §13.2) ──
-  /** v2/shared/v2.env: the v2 service reads it through systemd EnvironmentFile=. */
+  /**
+   * `<config_base>/<instance>/v2.env`: systemd reads it as root (EnvironmentFile=). Root's file in root's
+   * directory, never under the site's home (owner decision 2026-12-23, item 15).
+   */
   v2Env: row('root', 'root', 0o600),
   /** v1/shared/server_config_api.php: owned by the v1 pool's user (decision A), never group-readable. */
   v1Config: row('v1', 'root', 0o400),
@@ -826,6 +858,8 @@ export const MODES = Object.freeze({
    * and run by the agent and v2 accounts, written by nobody else.
    */
   agentRuntime: row('root', 'root', 0o755),
+  /** `<host_base>/api_v2`: every instance's v2 tree below it (apiV2Root); each instance's own root is `apiRoot`. */
+  apiV2Base: row('root', 'root', 0o755),
   /**
    * Each v2 unit's RuntimeDirectory= (layout.ts V2_RUNTIME_BASE; owner ruling 2026-12-17, Q5/RCZ-049):
    * systemd creates it at the start from the unit's User=/Group= and RuntimeDirectoryMode= (render/
@@ -854,6 +888,10 @@ export interface DirSpec {
 export interface ApiDirs {
   readonly root: string;
   readonly releases: string;
+  /**
+   * The directory that holds this API's configuration: v1 its own `shared/`; v2 the instance's
+   * directory under config_base (root's, outside the site's home), where its `v2.env` is.
+   */
   readonly shared: string;
   readonly staging: string;
   /** Agent-owned directory holding `current` and `scratch` symlinks (keeps `apiRoot` root-owned). */
@@ -965,6 +1003,8 @@ export interface HostPaths {
   readonly rulesApplierBase: string;
   /** `<host_base>/runtime`: the parent of every instance's agent runtime copy (agent_runtime.ts). */
   readonly agentRuntimeBase: string;
+  /** `<base>/api_v2`: every instance's API v2 tree below it (apiV2Root). */
+  readonly apiV2Base: string;
   readonly nginxConfD: string;
   readonly nginxMapInclude: string;
 }
@@ -991,9 +1031,8 @@ export interface AgentLayout {
     readonly v2User: string;
     readonly v2Group: string;
     /**
-     * The agent unit's SupplementaryGroups= (render/unit_agent.ts renders exactly this): the agent
-     * reads v2/shared (root:v2Group 0750) — exec.ts's scratch boot checks v2.env. v1/shared needs
-     * no group (root:root 0711: the agent only stats and links there).
+     * The agent unit's SupplementaryGroups= (render/unit_agent.ts renders exactly this): the socket
+     * group alone. Neither shared/ needs one (root:root 0711: the agent only stats and links there).
      */
     readonly agentSupplementaryGroups: readonly string[];
   };
@@ -1056,6 +1095,9 @@ export interface AgentLayout {
     readonly mode: MediaMode;
     readonly root: string | null;
     readonly selinuxLabel: boolean;
+    /** The declaration's `media.url_dir` (absent: the backend's folder, else `media`) and `media.image_folder`. */
+    readonly urlDir: string;
+    readonly imageFolder: string;
     /** The work instance's backend that serves the media (BACKEND_HTTPD_CANDIDATES' doc); null = the web server. */
     readonly backend: MediaBackendLayout | null;
   };
@@ -1227,6 +1269,16 @@ function deriveMediaBackend(decl: MediaBackendDeclaration, mode: MediaMode, serv
   });
 }
 
+/** `media.url_dir` and `media.image_folder` with their defaults; a backend serves one folder, so the two must agree. */
+function deriveMediaFolders(decl: HostDeclaration['media'], backend: MediaBackendLayout | null): { urlDir: string; imageFolder: string } {
+  const served = backend === null ? DEFAULT_MEDIA_URL_DIR : basename(backend.path);
+  const urlDir = matches(MEDIA_SEGMENT_PATTERN, 'media.url_dir', decl.url_dir ?? served);
+  if (backend !== null && urlDir !== served) {
+    throw new LayoutError('media.url_dir', `'${urlDir}' is not the folder media.backend serves (${backend.path})`);
+  }
+  return { urlDir, imageFolder: matches(MEDIA_SEGMENT_PATTERN, 'media.image_folder', decl.image_folder ?? DEFAULT_MEDIA_IMAGE_FOLDER) };
+}
+
 function unitName(field: string, value: unknown): string {
   const unit = matches(UNIT_NAME_PATTERN, field, value);
   if (unit.endsWith('.service')) {
@@ -1280,13 +1332,28 @@ function healthUrl(value: unknown): string {
   return url.href;
 }
 
-function apiDirs(publicationApi: string, api: ProvisionApi): ApiDirs {
-  const root = join(publicationApi, api);
+/** v2's environment, in the instance's directory under config_base. */
+export const V2_ENV_FILE_NAME = 'v2.env';
+/** The directory of every instance's API v2 tree, below the host-wide state directory. */
+export const API_V2_DIR = 'api_v2';
+
+/**
+ * ONE INSTANCE'S API v2 TREE: `<host_base>/api_v2/<instance>` (releases/, staging/, links/), in EVERY
+ * layout (owner decision 2026-12-23, item 15). Under state_root it sat in the site's home in the home
+ * layout, so whoever is given that home back could rename the tree away and put other code where the
+ * always-restarted v2 service starts. Every directory above it is root's. The agent (its config
+ * derives this same path: src/config.ts V2_ROOT) owns only the leaves it installs releases into.
+ */
+export function apiV2Root(hostBase: string, instance: string): string {
+  return join(hostBase, API_V2_DIR, instance);
+}
+
+function apiDirs(root: string, shared: string): ApiDirs {
   const links = join(root, 'links');
   return Object.freeze({
     root,
     releases: join(root, 'releases'),
-    shared: join(root, 'shared'),
+    shared,
     staging: join(root, 'staging'),
     links,
     current: join(links, 'current'),
@@ -1361,7 +1428,12 @@ function versionAtLeast(version: string, floor: string): boolean {
   return major > floorMajor || (major === floorMajor && minor >= floorMinor);
 }
 
-/** The S5 table, one row per flavour. `poolDir` replaces the flavour's directory (the scratch override). */
+/**
+ * The S5 table, one row per flavour. Two PHP versions that can run side by side never share a socket
+ * path: the pool of one would find the other's still listening there and its FPM would not start, so a
+ * version change could never be applied (RDA-622). EL has one FPM, whatever its version. `poolDir`
+ * replaces the flavour's directory (the scratch override).
+ */
 export function fpmLayout(
   instance: string,
   flavor: FpmFlavor,
@@ -1374,7 +1446,7 @@ export function fpmLayout(
   const socket = `dedalo-${instance}-v1.sock`;
   const dir = poolDir ?? FPM_POOL_DIRS[flavor].replace('<v>', version).replace('<NN>', nn);
   const rows: Record<FpmFlavor, Omit<FpmLayout, 'flavor' | 'version' | 'pool' | 'poolFile' | 'webUser'>> = {
-    debian: { unit: `php${version}-fpm`, bin: `/usr/sbin/php-fpm${version}`, cli: `/usr/bin/php${version}`, listen: `/run/php/${socket}` },
+    debian: { unit: `php${version}-fpm`, bin: `/usr/sbin/php-fpm${version}`, cli: `/usr/bin/php${version}`, listen: `/run/php/dedalo-${instance}-v1-php${version}.sock` },
     el: { unit: 'php-fpm', bin: '/usr/sbin/php-fpm', cli: '/usr/bin/php', listen: `/run/php-fpm/${socket}` },
     remi: {
       unit: `php${nn}-php-fpm`,
@@ -1462,6 +1534,8 @@ export const DECLARATION_KEY_ORDER: KeyOrder = Object.freeze({
   media: Object.freeze({
     mode: null,
     root: null,
+    url_dir: null,
+    image_folder: null,
     selinux_label: null,
     backend: Object.freeze({ unit: null, user: null, group: null, port: null, config: null, httpd: null, path: null }),
   }),
@@ -1748,6 +1822,7 @@ export function derive(decl: HostDeclaration, host: DeriveHost = {}): AgentLayou
     auditRotatorBase: join(hostBase, AUDIT_ROTATOR_DIR),
     rulesApplierBase: join(hostBase, RULES_APPLIER_DIR),
     agentRuntimeBase: join(hostBase, AGENT_RUNTIME_DIR),
+    apiV2Base: join(hostBase, API_V2_DIR),
     nginxConfD,
     nginxMapInclude: join(nginxConfD, NGINX_MAP_INCLUDE_NAME),
   });
@@ -1800,6 +1875,7 @@ export function derive(decl: HostDeclaration, host: DeriveHost = {}): AgentLayou
     throw new LayoutError('media.selinux_label', `only for media.mode 'shared' (${mediaMode === 'copy' ? 'copy mode is always labelled' : 'there is no media root'})`);
   }
   const mediaBackend = decl.media.backend === undefined ? null : deriveMediaBackend(decl.media.backend, mediaMode, server, mediaRoot);
+  const mediaFolders = deriveMediaFolders(decl.media, mediaBackend);
 
   const v2Unit = unitName('v2.unit', decl.v2.unit);
   const socketGroup = ownSocketGroup(instance, v2Group, engineGroup);
@@ -1890,8 +1966,9 @@ export function derive(decl: HostDeclaration, host: DeriveHost = {}): AgentLayou
       : null;
 
   const publicationApi = join(stateRoot, PUBLICATION_API_DIR);
-  const v1Dirs = v1User === null ? null : apiDirs(publicationApi, 'v1');
-  const apis = Object.freeze({ v2: apiDirs(publicationApi, 'v2') });
+  const v1Root = join(publicationApi, 'v1');
+  const v1Dirs = v1User === null ? null : apiDirs(v1Root, join(v1Root, 'shared'));
+  const apis = Object.freeze({ v2: apiDirs(apiV2Root(hostBase, instance), instanceDir) });
   const rules = join(stateRoot, RULES_DIR);
   const rulesStaging = join(stateRoot, RULES_STAGING_DIR);
   const audit = join(stateRoot, AUDIT_DIR);
@@ -1908,13 +1985,13 @@ export function derive(decl: HostDeclaration, host: DeriveHost = {}): AgentLayou
     { path: audit, modeKey: 'audit' },
   ];
   if (tls !== null) directories.push({ path: tls.dir, modeKey: 'tlsDir' });
-  for (const [dirs, sharedKey] of [[v1Dirs, 'v1Shared'], [apis.v2, 'v2Shared']] as const) {
+  if (v1Dirs !== null) directories.push({ path: v1Dirs.shared, modeKey: 'v1Shared' });
+  for (const dirs of [v1Dirs, apis.v2]) {
     if (dirs === null) continue;
     directories.push(
       { path: dirs.root, modeKey: 'apiRoot' },
       { path: dirs.releases, modeKey: 'releases' },
       { path: dirs.staging, modeKey: 'staging' },
-      { path: dirs.shared, modeKey: sharedKey },
       { path: dirs.links, modeKey: 'apiLinks' },
     );
   }
@@ -2012,7 +2089,7 @@ export function derive(decl: HostDeclaration, host: DeriveHost = {}): AgentLayou
             logrotatePath: join(logrotateDir, `dedalo_${instance}_v1`),
           }),
     servedApis: Object.freeze(v1User === null ? (['v2'] as const) : (['v1', 'v2'] as const)),
-    media: Object.freeze({ mode: mediaMode, root: mediaRoot, selinuxLabel: selinuxLabel === true, backend: mediaBackend }),
+    media: Object.freeze({ mode: mediaMode, root: mediaRoot, selinuxLabel: selinuxLabel === true, ...mediaFolders, backend: mediaBackend }),
     agentWeb: Object.freeze(
       mediaBackend === null
         ? { unit: webUnit, configtestBin, configtestConfig: null }

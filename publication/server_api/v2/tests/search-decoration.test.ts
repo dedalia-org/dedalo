@@ -14,7 +14,7 @@
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { handler } from '../src/app';
-import { dbNames } from '../src/config';
+import { avSchema, dbNames } from '../src/config';
 import { MAX_SCAN_LENGTH } from '../src/constants';
 import { __setTestDbExecute } from '../src/db/pool';
 import type { DbRow } from '../src/db/types';
@@ -51,6 +51,21 @@ const TABLES: Record<
 		rows: () => [{ section_id: 1, places: '["Madrid","España"]' }],
 		fulltext: ['places'],
 	},
+	long_texts: {
+		columns: ['section_id', 'transcription'],
+		rows: () => LONG_ROWS.map((transcription, i) => ({ section_id: i + 1, transcription })),
+		fulltext: ['transcription'],
+	},
+	[avSchema.table]: {
+		columns: ['section_id', avSchema.interviewMediaColumn],
+		rows: () => [{ section_id: 1, [avSchema.interviewMediaColumn]: JSON.stringify(tapes) }],
+		fulltext: [],
+	},
+	[avSchema.mediaTable]: {
+		columns: ['section_id', avSchema.transcriptionColumn],
+		rows: () => [],
+		fulltext: [],
+	},
 	book: {
 		columns: ['section_id', 'text'],
 		rows: () => [{ section_id: 1, text: bookText }],
@@ -59,6 +74,13 @@ const TABLES: Record<
 };
 
 let bookText = '';
+const FOUR_TAPES = ['1', '2', '3', '4'];
+/** The interview's tapes; one past the fourth has an empty transcription. */
+let tapes = FOUR_TAPES;
+/** RDA-420/459: texts of 900,000 characters; the word sits at the end of the last one. */
+const LONG = 'palabra corta '.repeat(65_000).slice(0, 900_000);
+const LONG_ROWS = [LONG, LONG, LONG, `${LONG.slice(0, 1000)} exilio`];
+const tapeOf = (params: unknown[]) => LONG_ROWS[Number(params[0]) - 1] ?? '';
 
 async function seam(_db: string, sql: string, params: unknown[]): Promise<DbRow[]> {
 	const table = TABLES[String(params[0])];
@@ -72,6 +94,8 @@ async function seam(_db: string, sql: string, params: unknown[]): Promise<DbRow[
 	const rows = TABLES[from]?.rows() ?? [];
 	if (sql.includes('COUNT(*)')) return [{ total: rows.length }];
 	if (sql.includes('MATCH(')) return rows.map((row) => ({ ...row, relevance: 1 }));
+	if (from === 'long_texts') return [{ transcription: tapeOf(params) }];
+	if (from === avSchema.mediaTable) return [{ [avSchema.transcriptionColumn]: tapeOf(params) }];
 	return rows.slice(0, 1);
 }
 
@@ -108,7 +132,7 @@ describe('RCY-280: a preview over a JSON-valued FULLTEXT cell', () => {
 });
 
 describe('RCY-274: the previews a search adds are charged to the result budget', () => {
-	const q = 'guerra e a o s n r i l d';
+	const q = 'guerra los la años sierra fue larga dura todos vecinos';
 
 	test('a page whose rows fit but whose previews do not is a 413', async () => {
 		// The 50 rows read weigh ~170 KB; their previews (10 words x 3 excerpts each) weigh more.
@@ -171,5 +195,94 @@ describe('RCY-281: text-fragment pages are found in ONE pass over the scanned pr
 		// Old: one whole-text walk per fragment — 100 scans of 30 MB.
 		expect(scans).toHaveLength(1);
 		expect(scans[0] as number).toBeLessThanOrEqual(MAX_SCAN_LENGTH + 32);
+	});
+});
+
+// RDA-420/459: one scan budget per HTTP request, at every door, and a cut that is SAID.
+describe('fragments: text nobody searched is reported, never an empty answer alone', () => {
+	type Notice = { code: string; section_ids: number[]; message: string };
+	type Answer = { data: Array<{ fragments?: unknown[] }>; notices?: Notice[] };
+	let ip = 0;
+	const send = (path: string, init: RequestInit = {}) =>
+		handler(
+			new Request(`http://localhost${path}`, {
+				...init,
+				headers: { ...init.headers, 'x-forwarded-for': `198.18.58.${++ip}` },
+			}),
+		);
+	const answer = async (path: string) => (await (await send(path)).json()) as Answer;
+
+	test('/search: the hit past the budget has no fragments, and the notice names it', async () => {
+		const { data, notices } = await answer(
+			`/${DB}/tables/long_texts/search?q=exilio&fields=section_id`,
+		);
+		expect(data).toHaveLength(4);
+		expect(notices?.map(({ code, section_ids }) => ({ code, section_ids }))).toEqual([
+			{ code: 'fragments.scan_truncated', section_ids: [3, 4] },
+		]);
+	});
+
+	test('/av-fragments: the tapes the budget did not reach are named (REST and MCP)', async () => {
+		const rest = await answer(
+			`/${DB}/tables/${avSchema.table}/records/1/av-fragments?terms=exilio`,
+		);
+		expect(rest.data).toEqual([]);
+		expect(rest.notices?.[0]?.section_ids).toEqual([3, 4]);
+		const tool = await withRequestBudget(() =>
+			handleToolCall('get_av_fragment', { db: DB, section_id: 1, terms: 'exilio' }),
+		);
+		expect((JSON.parse(tool.content[0]?.text as string) as Answer).notices).toEqual(
+			rest.notices as Notice[],
+		);
+	});
+
+	test('/av-fragments: the tapes past the 50th are named, unless the answer was already full (REST and MCP, RDA-803)', async () => {
+		const many = Array.from({ length: 60 }, (_, i) => String(101 + i));
+		const path = `/${DB}/tables/${avSchema.table}/records/1/av-fragments?terms=exilio`;
+		try {
+			tapes = many;
+			const rest = await answer(path);
+			expect(rest.data).toEqual([]);
+			expect(rest.notices?.map(({ code, section_ids }) => ({ code, section_ids }))).toEqual([
+				{ code: 'fragments.scan_truncated', section_ids: many.slice(50).map(Number) },
+			]);
+			const tool = await withRequestBudget(() =>
+				handleToolCall('get_av_fragment', { db: DB, section_id: 1, terms: 'exilio' }),
+			);
+			expect((JSON.parse(tool.content[0]?.text as string) as Answer).notices).toEqual(
+				rest.notices as Notice[],
+			);
+			tapes = ['4', ...many]; // the one passage asked for is on the first tape
+			const full = await answer(path);
+			expect([full.data.length, full.notices]).toEqual([1, undefined]);
+		} finally {
+			tapes = FOUR_TAPES;
+		}
+	});
+
+	test('/fragments: a request fits ten terms over one text; no notice when every text was read', async () => {
+		const { notices } = await answer(
+			`/${DB}/tables/long_texts/records/1/fragments?terms=a1+b1+c1+d1+e1+f1+g1+h1+i1+j1`,
+		);
+		expect(notices).toBeUndefined();
+		const filled = await answer(`/${DB}/tables/long_texts/search?q=palabra&limit=1`);
+		// Every text had its three hits before the budget mattered to it, bar the one never read.
+		expect(filled.notices?.[0]?.section_ids).toEqual([4]);
+	});
+
+	test('/batch: its sub-queries share the budget of the one request', async () => {
+		const queries = [1, 2, 3, 4].map((id) => ({
+			id: String(id),
+			path: `/${DB}/tables/long_texts/records/${id}/fragments`,
+			params: { terms: 'exilio' },
+		}));
+		const res = await send('/batch', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ queries }),
+		});
+		const { results } = (await res.json()) as { results: Array<{ status: number; data: Answer }> };
+		expect(results.map((result) => result.status)).toEqual([200, 200, 200, 200]);
+		expect(results.filter((result) => result.data.notices !== undefined)).toHaveLength(2);
 	});
 });

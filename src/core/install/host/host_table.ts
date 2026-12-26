@@ -58,8 +58,8 @@ const PRODUCTION_ROWS: {
  */
 export type HostBaseCtx = Omit<HostPlanCtx, 'facts' | 'row' | 'paths'> & { bunPin: string };
 
-/** The digest of every production step's commands for `facts` (host_preflight freezes it). */
-function digestFor(base: HostBaseCtx, facts: HostFacts): Record<string, string> {
+/** The digest of every production step's commands for `facts` (host_preflight freezes it; record_facts.ts re-freezes). */
+export function commandDigests(base: HostBaseCtx, facts: HostFacts): Record<string, string> {
 	const row = osRowById(facts.os as NonNullable<HostFacts['os']>);
 	const { bunPin, ...plan } = base;
 	const ctx: HostPlanCtx = { ...plan, facts, row, paths: pathsFor(base.answers, bunPin, facts) };
@@ -80,7 +80,7 @@ export function hostTable(base: () => HostBaseCtx): {
 	readonly [K in HostStepId]: HostStepDefinition;
 } {
 	return {
-		host_preflight: preflightStep((facts) => digestFor(base(), facts)),
+		host_preflight: preflightStep((facts) => commandDigests(base(), facts)),
 		...PRODUCTION_ROWS,
 		...STACK_HOST_STEPS,
 	};

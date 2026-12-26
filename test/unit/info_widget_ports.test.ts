@@ -21,9 +21,11 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { get_archive_states } from '../../src/core/components/component_info/widgets/dmm/get_archive_states.ts';
 import { sum_dates } from '../../src/core/components/component_info/widgets/mdcat/sum_dates.ts';
+import { widgetComputeData } from '../../src/core/components/component_info/widgets/registry.ts';
 import type { WidgetContext } from '../../src/core/components/component_info/widgets/widget_common.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
+import { runWithRequestContext } from '../../src/core/security/request_context.ts';
 
 const created: { table: string; sectionTipo: string; sectionId: number }[] = [];
 
@@ -251,6 +253,22 @@ describe('get_archive_states port (PHP class contract shapes)', () => {
 		const empty = await get_archive_states.computeData(STATES_IPO, contextFor(fixtures.emptyHost));
 		expect(empty).toEqual([]);
 	});
+});
+
+test('both widgets give a reader without any grant the whole set (E-1; the rest: info_widget_native)', async () => {
+	const nobody = { userId: 999_999_943, isGlobalAdmin: false, isDeveloper: false };
+	for (const [widget, ipo] of [
+		[get_archive_states, STATES_IPO],
+		[sum_dates, SUM_DATES_IPO],
+	] as const) {
+		const compute = widgetComputeData(widget);
+		const whole = await compute(ipo, contextFor(fixtures.host));
+		expect(whole.length).toBeGreaterThan(0);
+		const narrowed = await runWithRequestContext({ principal: nobody } as never, () =>
+			compute(ipo, { ...contextFor(fixtures.host), principal: nobody }),
+		);
+		expect(narrowed).toEqual(whole);
+	}
 });
 
 describe('sum_dates port (PHP class contract shapes)', () => {

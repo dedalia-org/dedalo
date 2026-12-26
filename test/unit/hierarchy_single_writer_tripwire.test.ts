@@ -23,6 +23,10 @@
  */
 
 import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { RAW_PRIMITIVES } from '../helpers/matrix_writer_closure.ts';
+import { moduleRuntimeExports } from '../helpers/module_exports.ts';
 import {
 	INSTALL_PLANT,
 	WRITE_PATH_CORPUS_FLOOR,
@@ -78,15 +82,28 @@ function provisionerUsers(sources: ReadonlyMap<string, string>): string[] {
  *
  * The invariant that produced the dangling-root-term incident was held by a matcher
  * one refactor weaker than its sibling in the same file.
+ *
+ * The verbs are DERIVED (RDA-1522): every raw matrix primitive (matrix_writer_closure
+ * RAW_PRIMITIVES), every exported `persist*` chokepoint of record_write.ts, the save door
+ * and the dd_ontology upsert — plus a raw UPDATE / INSERT on the registry table.
  */
+const WRITE_VERBS: readonly string[] = [
+	...RAW_PRIMITIVES,
+	...moduleRuntimeExports(
+		readFileSync(join(import.meta.dir, '../../src/core/section_record/record_write.ts'), 'utf8'),
+	).filter((name) => name.startsWith('persist')),
+	'saveComponentData',
+	'upsertDdOntologyNode',
+];
+const WRITE_CALL = new RegExp(`\\b(?:${WRITE_VERBS.join('|')})\\s*\\(`);
+const REGISTRY_SQL = /\b(?:UPDATE|INSERT\s+INTO)\s+"?matrix_hierarchy_main\b/;
+
 function writesRootTerm(body: string): boolean {
 	return (
 		/\b(HIERARCHY_GENERAL_TERM|HIERARCHY_GENERAL_TERM_MODEL)\b|'hierarchy45'|'hierarchy59'/.test(
 			body,
 		) &&
-		/\b(saveComponentData|updateMatrixKeyData|insertMatrixRecord\w*|upsertDdOntologyNode)\s*\(/.test(
-			body,
-		)
+		(WRITE_CALL.test(body) || REGISTRY_SQL.test(body))
 	);
 }
 
@@ -119,6 +136,23 @@ describe('hierarchy consistency has one writer', () => {
 		});
 		expect(provisionerUsers(planted)).toEqual([INSTALL_PLANT]);
 		expect(rootTermWriters(planted)).toEqual([INSTALL_PLANT]);
+	});
+
+	test('every write door is a verb: one offender planted per derived name, and raw SQL (RDA-1522)', () => {
+		expect(WRITE_VERBS).toEqual(
+			expect.arrayContaining(['persistRecordKeys', 'persistRecordColumns', 'updateMatrixKeysData']),
+		);
+		for (const verb of WRITE_VERBS) {
+			const body = `const t = HIERARCHY_GENERAL_TERM;\nawait ${verb}(ref, [{ key: t }]);`;
+			expect(rootTermWriters(new Map([['src/planted.ts', body]])), verb).toEqual([
+				'src/planted.ts',
+			]);
+		}
+		expect(
+			writesRootTerm(
+				"const t = 'hierarchy45';\nawait sql.unsafe(`UPDATE matrix_hierarchy_main SET relation = $1`);",
+			),
+		).toBe(true);
 	});
 
 	test('anti-vacuity: the shorthand shape that used to walk through is caught', () => {

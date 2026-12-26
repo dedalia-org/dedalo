@@ -16,7 +16,7 @@ export function startDataCachePrewarm(): void {
 		try {
 			const startedAt = performance.now();
 			// lazy:cold boot-only pre-warm loads menu area walk once
-			const { collectAreaRows } = await import('../../api/handlers/menu.ts');
+			const { collectAreaRows } = await import('../../ontology/area_walk.ts');
 			// lazy:cold boot-only pre-warm loads active TLDs once
 			const { getActiveTlds } = await import('../../db/dd_ontology.ts');
 			await Promise.all([collectAreaRows(), getActiveTlds()]);
@@ -32,17 +32,34 @@ export function startDataCachePrewarm(): void {
 	})();
 }
 
+/** How often a running server looks at its country database again. */
+const GEOIP_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
+
+async function ensureCountryDb(): Promise<void> {
+	// lazy:cold GeoIP DB initialization: at boot, then once a day
+	const { ensureGeoipDb } = await import('../../geoip/ensure.ts');
+	await ensureGeoipDb();
+}
+
 /**
  * GeoIP country database (section Activity dd542 IP→country resolution).
  * Fire-and-forget and non-fatal: server-side download of DB-IP Country Lite
  * must never block boot.
+ *
+ * Run at boot and then DAILY: the server stays up for months, so a boot-only check never
+ * refreshed the monthly database, and a first download that failed was not tried again
+ * until the next restart (RDA-1170). The policy (enabled / auto-update / 30 days) is
+ * ensureGeoipDb's; this only calls it. The timer never holds the process open.
  */
-export function startGeoipInit(): void {
-	void (async () => {
-		// lazy:cold boot-only GeoIP DB initialization runs once
-		const { ensureGeoipDb } = await import('../../geoip/ensure.ts');
-		await ensureGeoipDb();
-	})().catch((error) => {
-		reportDegraded('geoip', 'boot_init', error);
-	});
+export function startGeoipInit(
+	ensure: () => Promise<void> = ensureCountryDb,
+	everyMs: number = GEOIP_CHECK_INTERVAL_MS,
+): ReturnType<typeof setInterval> {
+	const check = (): void => {
+		void ensure().catch((error) => reportDegraded('geoip', 'country_db_check', error));
+	};
+	check();
+	const timer = setInterval(check, everyMs);
+	timer.unref?.();
+	return timer;
 }

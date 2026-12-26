@@ -406,6 +406,31 @@ describe('TOOL_TRANSCRIPTION CLIENT TEST', function() {
 			}
 		})
 
+		it('settings: the model picker lists the models of the chosen engine, and only those (RDA-1423)', async function() {
+			const { instance } = make('lg-spa', [])
+			render_panel(instance).remove() // the instance's stand-ins
+			instance.context = {config: {
+				transcriber_engine	: {value: [{name: 'zz_here', type: 'browser', label: 'here'}, {name: 'zz_box', type: 'server', label: 'box'}]},
+				transcriber_quality	: {default: 'zz_b', value: [
+					{name: 'zz/a', label: 'zz_a', tier: 'browser'},
+					{name: 'zz/b', label: 'zz_b'},
+					{name: 'zz_box_model', label: 'zz_box_model', tier: 'server'}
+				]}
+			}}
+			const panel		= render_automatic_transcription({self: instance})
+			const engine	= panel.querySelector('.engine_label select')
+			const model		= panel.querySelector('.quality_label select')
+			const choose	= (name) => {
+				engine.value = name
+				engine.dispatchEvent(new Event('change'))
+				return [...model.options].map(option => option.value)
+			}
+			assert.deepEqual(choose('zz_here'), ['zz/a', 'zz/b'], 'a browser engine: the browser models, one without tier included')
+			assert.equal(model.value, 'zz/b', 'the configured default')
+			assert.deepEqual(choose('zz_box'), ['zz_box_model'], 'a server engine: its own')
+			assert.equal(model.value, 'zz_box_model', 'and one of them is chosen')
+		})
+
 		// RCZ-230, from the press to the report: the submit's job id is what is asked about
 		it('click: a server run whose save job failed reports "not saved", and asked about ITS job', async function() {
 			const { instance } = make('lg-spa', [])
@@ -927,7 +952,7 @@ describe('TOOL_TRANSCRIPTION CLIENT TEST', function() {
 			instance.get_tool_label		= () => null
 			instance.media_component	= {tipo: 'test99', section_id: 1, section_tipo: 'test3'}
 			instance.transcription_component = {tipo: 'test98', section_id: 1, section_tipo: 'test3', lang: 'lg-spa', data: {entries: []}}
-			instance.get_model_sources	= async () => ({ok: true, data: {allow_hub: true}})
+			instance.get_model_sources	= async () => ({ok: true, data: {model_host: '/dedalo/ai_models/', store_ready: true}})
 			instance.json_langs			= [{dd_lang: 'lg-spa', tld2: 'es'}]
 			const nodes = {status_panel: create_status_panel({self: instance})}
 			const run = instance.automatic_transcription({transcriber_quality: 'zz_model', nodes, source_lang: 'lg-spa'})

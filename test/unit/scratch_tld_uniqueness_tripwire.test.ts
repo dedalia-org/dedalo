@@ -69,9 +69,8 @@ const SHARED_TLD_BASELINE: readonly { tld: string; carriers: readonly string[]; 
 		{
 			tld: 'zz',
 			reason:
-				'the bare reserved TLD: ontology/hierarchy/diffusion gates mint zz1-style scratch tipos directly, and generic_tld_tripwire spells it as its own scan grammar — 14 files, the widest split pending',
+				'the bare reserved TLD: ontology/hierarchy/diffusion gates mint zz1-style scratch tipos directly, and generic_tld_tripwire spells it as its own scan grammar — 13 files, the widest split pending',
 			carriers: [
-				'test/unit/diffusion_rdfxml_writers.test.ts',
 				'test/unit/diffusion_retry_queue_native.test.ts',
 				'test/unit/generic_tld_tripwire.test.ts',
 				'test/unit/hierarchy_generate_native.test.ts',

@@ -26,7 +26,7 @@ level or an administrator/developer role — the page notes when that is the cas
 
 Bring data into Dédalo from outside files and other installations.
 
-- **[Auction import](using_numisdata_acquisition.md)** — paste a public coin-auction URL (jesusvico.com, biddr.com, aureo.com, numisbids.com, sixbid.com), review every lot found, then import it into a Numismatic Object section.
+- **[Auction import](using_numisdata_acquisition.md)** — paste a public coin-auction URL (jesusvico.com, biddr.com, aureo.com, numisbids.com), review every lot found, then import it into a Numismatic Object section.
 - **[CSV import](using_import_dedalo_csv.md)** — import a CSV (notably a `tool_export` **Dédalo Raw** export, edited in a spreadsheet) back into a section, cell by cell, with languages preserved.
 - **[File import](using_import_files.md)** — ingest a batch of uploaded media files into a media section, reading metadata and matching or creating records.
 - **[Journal article import](using_bibliography_acquisition.md)** — paste a journal's OAI-PMH/OJS URL, review every article found, then import it into the Publications section.
@@ -78,7 +78,7 @@ Turn audio/video and documents into searchable, indexed text.
 
 Batch edits, history and maintenance across many records at once.
 
-- **[Identify](using_identify.md)** — find the records most likely to be the same type as the one you have open, with the reason for every candidate.
+- **[Identify](using_identify.md)** *(withdrawn until it is redesigned: not offered to anyone)* — find the records most likely to be the same type as the one you have open, with the reason for every candidate.
 - **[Propagate component data](using_propagate_component_data.md)** — replace, add or delete a component's data across every record that matches a search.
 - **[Time machine](using_time_machine.md)** — browse the full change history of a record or component and revert to any past state.
 - **[Update cache](using_update_cache.md)** — regenerate or clean component caches in bulk *(administrator)*.

@@ -34,7 +34,8 @@
 *
 * Consumed context properties (self.context.properties):
 *   mandatory     {boolean} — adds/removes a CSS 'mandatory' class on the input as the user types
-*   unique        {boolean} — triggers a live duplicate check via self.find_equal()
+*   unique        {boolean|Object} — triggers a live duplicate check via self.find_equal()
+*                   and self.find_hidden_equal()
 *   validation    {Object}  — client-side input shaping; see component_input_text.validate()
 *   translatable  {boolean} — when true, remove_handler shows a cross-language deletion warning
 *
@@ -207,6 +208,7 @@ export const change_handler = function(e, key, self, options={}) {
 		if (self.context.properties.unique) {
 			// invalidate cache for the old value so re-check is fresh
 			self.find_equal_cache.delete(e.target.value)
+			self.find_hidden_equal_cache.delete(e.target.value)
 			check_duplicates(self, e.target.value)
 		}
 
@@ -409,8 +411,14 @@ const _do_remove = function(input, id, key, self, current_value) {
 * the user closes the new window the on_blur callback re-runs check_duplicates so
 * the warning is cleared if the record was renamed.
 *
-* When no duplicate is found (equal_value is falsy), any existing warning is
-* removed by reset_warning().
+* When no record the user can open holds the value, self.find_hidden_equal() asks the
+* server for the others. The warning then says only that such a record exists: no id,
+* no link, nothing to click.
+*
+* When neither finds one, any existing warning is removed by reset_warning().
+*
+* Only the LAST check started on the instance writes: the answers of an earlier one,
+* or those that arrive after the component was destroyed, are dropped.
 *
 * Cache: find_equal() maintains an instance-level Map cache (self.find_equal_cache).
 *   change_handler pre-invalidates the entry for the new value before calling here,
@@ -433,16 +441,20 @@ export const check_duplicates = async function(self, value) {
 		return
 	}
 
+	// this check is the last one started, and its component is still on the page
+	const check_id = ++self.check_duplicates_id
+	const is_current = () => self.check_duplicates_id===check_id && Boolean(self.node)
+
 	// reset warning
 	const reset_warning = () => {
-		if (self.node.warning_wrap) {
+		if (self.node?.warning_wrap) {
 			self.node.warning_wrap.remove()
 			self.node.warning_wrap = null
 		}
 	}
 
 	// empty case
-		if (!value || value.length<1) {
+		if (!value || !value.trim()) {
 			reset_warning()
 			return
 		}
@@ -454,6 +466,9 @@ export const check_duplicates = async function(self, value) {
 		}
 
 	const equal_value = await self.find_equal(value)
+	if (!is_current()) {
+		return
+	}
 	if (equal_value) {
 		ui.component.add_component_warning(
 			self.node,
@@ -482,9 +497,25 @@ export const check_duplicates = async function(self, value) {
 				})
 			}
 		)
-	}else{
-		reset_warning()
+		return
 	}
+
+	// a record the user cannot open: the warning says that it exists, nothing else
+	const used_in_hidden_record = await self.find_hidden_equal(value)
+	if (!is_current()) {
+		return
+	}
+	if (used_in_hidden_record) {
+		ui.component.add_component_warning(
+			self.node,
+			`${get_label.duplicated_in_hidden_record || 'Already used in a record you cannot open'}: '${value}'`,
+			'alert',
+			true // clean buttons
+		)
+		return
+	}
+
+	reset_warning()
 }//end check_duplicates
 
 

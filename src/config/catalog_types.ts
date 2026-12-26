@@ -104,6 +104,14 @@ export interface CatalogEntry {
 	/** Numeric floor/ceiling the reader applies (so the census can print it). */
 	readonly clamp?: { readonly min?: number; readonly max?: number };
 	/**
+	 * This number is a WAIT handed to a timer, in this unit. Past 2147483647 ms a JS timer
+	 * fires at once (and PostgreSQL refuses the statement ceiling), so a "very long" timeout
+	 * would be none at all: such a value REFUSES THE BOOT, naming the key and its limit
+	 * (owner ruling T-4, 2026-12-24). Declare it on every timeout key; a duration that is
+	 * only compared with the clock is not one. Gate: config_number_reader_native.
+	 */
+	readonly timerUnit?: 'ms' | 's';
+	/**
 	 * The CLOSED set a string key may take (compared trimmed, case-insensitively; the
 	 * reader answers the lower-cased member). Any other value REFUSES THE BOOT — config is
 	 * built at import, so readString throws there, once, naming the key and the set —

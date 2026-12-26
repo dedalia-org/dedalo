@@ -48,6 +48,7 @@ describe('parseInitArgs', () => {
       dryRun: false,
       questions: false,
       pairName: 'test',
+      pairNameGiven: false,
       noPair: false,
       abort: false,
     });

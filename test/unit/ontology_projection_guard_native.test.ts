@@ -25,13 +25,9 @@
  * a grammar / constraint `ontology.invalid_node` from the write (forced — no parse reaches one
  * today) is fatal to setRecordsInDdOntology; G2d a `children_recursive` list sqo is REFUSED on
  * both routes, nothing written. With the axis pinned to `[section_tipo]` (G2c) every matched
- * row is a record of that section, so the ids are read under it — except that the search
- * layer's `children_recursive` merges descendant ids of ANY section into ONE section_id
- * IN-list the axis then scopes (`src/core/search/sql_assembler.ts` childrenRecursiveFilter):
- * it would hand this door a same-id record the caller never chose and lose the real
- * descendant. G2d's CONTROL pins that re-attribution in the assembler — when the assembler
- * returns descendants under their own sections, the control goes red and the refusal can be
- * replaced by per-section projection.
+ * row is a record of that section, so the ids are read under it. A `children_recursive`
+ * search answers the descendants of the axis section only (RDA-590), so this door would lose
+ * the ones in other sections without a word. G2d's CONTROL pins what the assembler answers.
  *
  * G2g (2026-12-07, staged machine-name config D1/D3): a record whose machine-name configuration
  * is incomplete is HELD — `OntologyNodeConfigHeld` (same code, its own class, so the tolerating
@@ -390,7 +386,7 @@ describe('G2d: list mode refuses a children_recursive sqo', () => {
 		children_recursive: true,
 	});
 
-	test('control: the assembler re-attributes the descendant id to the axis section', async () => {
+	test('control: the assembler leaves the descendant of another section out', async () => {
 		await situation();
 
 		const built = await buildSearchSql(recursiveSqo(OWN_SECTION) as never, {
@@ -402,8 +398,8 @@ describe('G2d: list mode refuses a children_recursive sqo', () => {
 			section_id: number;
 		}[];
 		const matched = rows.map((row) => `${row.section_tipo}/${Number(row.section_id)}`).sort();
-		// zzgua0/8 was never chosen; zzgub0/8 (the real descendant) is lost.
-		expect(matched).toEqual([`${OWN_SECTION}/1`, `${OWN_SECTION}/8`]);
+		// zzgua0/8 was never chosen and is not matched; zzgub0/8 (the descendant) is out of the axis.
+		expect(matched).toEqual([`${OWN_SECTION}/1`]);
 	});
 
 	for (const axis of [OWN_SECTION, 'ontology35'] as const) {

@@ -17,7 +17,9 @@
  *  A. CENSUS: TOTAL, DERIVED. The door set is `listRegisteredActions()` (the
  *     dispatch registry) + `TOOL_REGISTRY` (the MCP registry) + the enumerated
  *     extra doors outside both (`READ_DOOR_EXTRA_DOORS`, each naming a file
- *     that must exist). Every key is classified in `READ_DOOR_POSTURE`; no
+ *     that must exist). The engine's own HTTP routes reach that list only by
+ *     declaring themselves, so every EDGE_ROUTES entry must carry a decision:
+ *     its read door, or the reason it is none (RDA-1757). Every key is classified in `READ_DOOR_POSTURE`; no
  *     stale key survives. Floors: ≥ 90 actions, ≥ 10 read tools, ≥ 110 keys.
  *
  *  B. THE `component` POSTURE NAMES ITS GATE, and the gate PROBES IT. Each
@@ -65,7 +67,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { TOOL_REGISTRY } from '../../src/ai/mcp/registry.ts';
 import { listRegisteredActions } from '../../src/core/api/dispatch.ts';
-import { EDGE_ROUTES, __test as routesTest } from '../../src/core/edge/routes.ts';
+import { EDGE_ROUTES, type EdgeRoute, __test as routesTest } from '../../src/core/edge/routes.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { internalPathReadScope, readPathValues } from '../../src/core/identify/path_read.ts';
 import * as realResolver from '../../src/core/ontology/resolver.ts';
@@ -198,6 +200,18 @@ describe('A — the census is TOTAL and DERIVED', () => {
 		expect(postureHttpKeys).toEqual(routeKeys);
 	});
 
+	// RDA-1757: the equality above sees only the routes that declared themselves. This is the
+	// half that makes the census total: every route says either WHICH read door it is or why
+	// it is none.
+	test('every engine HTTP route carries a read-door decision; one without it is named', () => {
+		expect(routesTest.unclassifiedReadDoors(EDGE_ROUTES)).toEqual([]);
+		const { readDoor: _omitted, ...undeclared } = EDGE_ROUTES[0] as EdgeRoute;
+		expect(routesTest.unclassifiedReadDoors([undeclared])).toEqual([undeclared.id]);
+		expect(
+			routesTest.unclassifiedReadDoors([{ ...undeclared, readDoor: { none: 'n/a' } }]),
+		).toEqual([undeclared.id]);
+	});
+
 	test('every reason is of substance', () => {
 		for (const [key, entry] of READ_DOOR_POSTURE) {
 			expect(entry.reason.length, key).toBeGreaterThan(6);
@@ -291,9 +305,8 @@ describe('D — the six doors of the finding hold their posture', () => {
 		// throws `internal.invariant` BEFORE its swallowing try, so a scope lost
 		// through a cast reads as a contract violation, never as "absent". The
 		// throw is the FIRST thing the reader does.
-		// An UNRESOLVABLE seed tipo: the walk can only end in null (with or
-		// without a database), so the only observable difference between the
-		// three calls below is the guard itself.
+		// An UNRESOLVABLE seed tipo: the walk can only end in null, so the
+		// only observable difference between the three calls below is the guard itself.
 		const seed = { sectionTipo: 'zznope999', sectionId: 1 };
 		const path = [{ section_tipo: 'zznope999', component_tipo: 'zznope998' }];
 		const refusal = await readPathValues(seed, path, {} as never).then(
@@ -308,9 +321,13 @@ describe('D — the six doors of the finding hold their posture', () => {
 		);
 		expect((bound as DedaloError).code).toBe('internal.invariant');
 		// POSITIVE CONTROL: a DECLARED internal scope passes the same guard —
-		// the walk proceeds and ends in null (unresolvable seed) instead of a
-		// throw, so the refusals above are the guard, not the walk.
-		expect(await readPathValues(seed, path, { scope: internalPathReadScope('gate') })).toBeNull();
+		// the walk proceeds and ends in null (unresolvable seed) — or, with no database, in
+		// that failure, which is said and never read as "absent" (RDA-617) — so the
+		// refusals above are the guard, not the walk.
+		const admitted = await readPathValues(seed, path, {
+			scope: internalPathReadScope('gate'),
+		}).catch((error: unknown) => error);
+		expect((admitted as DedaloError | null)?.code).not.toBe('internal.invariant');
 	});
 });
 

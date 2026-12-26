@@ -38,12 +38,18 @@
  */
 
 import {
+	chargeRequestBudget,
+	memoizedForOwner,
+	REQUEST_CONFIG_BUILD_UNITS,
+} from '../api/request_budget.ts';
+import {
 	exclusiveFloorVerdict,
 	frontierComponentAllowed,
 	type SqlFrontierScope,
 } from '../security/frontier_scope.ts';
 import type { Principal } from '../security/permissions.ts';
 import { searchSurfaceGrants } from '../security/permissions.ts';
+import { searchHopFloor } from '../security/read_floor.ts';
 
 /**
  * The pairs a hop's subdatum floor admits, built only when asked (most steps
@@ -51,6 +57,8 @@ import { searchSurfaceGrants } from '../security/permissions.ts';
  * principals.
  */
 export interface HopFloor {
+	/** The chain it stands for: this hop, its sources, and every hop before it. */
+	readonly key: string;
 	has(pair: string): Promise<boolean>;
 }
 
@@ -97,6 +105,11 @@ function hopFloorAdmits(hopFloor: HopFloor | undefined, pair: string): Promise<b
  * `previous` is the floor of the hop before (undefined on the first hop): a
  * hop component that was itself floored there raises its own children, as
  * the read path's inheritance does (node_permissions.ts levelOf, recursive).
+ *
+ * Built ONCE per search scope for a chain (RDA-034): every leaf through one hop
+ * makes its own floor object, and each rebuilt the hop component's request_config
+ * at every source — leaves × sections full builds. The memo hangs on the SCOPE, so
+ * it is one principal's, one search's; its key is the whole chain.
  */
 export function hopFloorOf(
 	scope: SqlFrontierScope,
@@ -108,9 +121,18 @@ export function hopFloorOf(
 	const principal = scope.principal;
 	if (principal === undefined) return undefined;
 	let pairs: Promise<ReadonlySet<string>> | undefined;
+	const key = [
+		previous?.key ?? '',
+		hopComponent,
+		String(isFirstHop),
+		...[...new Set(sources)].sort(),
+	].join('\u0000');
 	return {
+		key,
 		has(pair: string): Promise<boolean> {
-			pairs ??= buildHopFloor(scope, principal, hopComponent, sources, isFirstHop, previous);
+			pairs ??= memoizedForOwner(scope, `search.hop_floor\u0000${key}`, () =>
+				buildHopFloor(scope, principal, hopComponent, sources, isFirstHop, previous),
+			);
 			return pairs.then((set) => set.has(pair));
 		},
 	};
@@ -131,7 +153,9 @@ async function buildHopFloor(
 		}
 	}
 	if (raising.length === 0) return new Set();
-	const { searchHopFloor } = await import('../security/read_floor.ts');
+	// one full request_config build per source, the price its twin (hop_scope.ts
+	// requestTargetSections) pays — charged before it runs
+	chargeRequestBudget(raising.length * REQUEST_CONFIG_BUILD_UNITS, 'search.hop_floor');
 	return searchHopFloor(principal, hopComponent, raising);
 }
 

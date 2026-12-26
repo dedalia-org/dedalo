@@ -120,7 +120,9 @@ principle:
    (`scripts/seed_diffusion_type_rewrite.ts`). Retired keys are REPORTED,
    never aliased: `process_dato` in either shape (the shipped string fn, or an
    object with `parser`) compiles to a `retired_parser_spelling` degradation
-   naming the field and the replacement (`process`). dd60
+   naming the field and the replacement (`process`). The third degradation
+   reason is `unreachable_ddo`: a ddo whose `parent` chain never reaches the
+   record (it always resolves to nothing). dd60
    (`diffusion_section_stats`, a v6 renderer with no v7 format) is the one
    shipped element that stays untyped and fails loudly. Gates:
    `diffusion_seed_compiles_native` (every shipped element of every domain
@@ -165,7 +167,9 @@ principle:
    all while the job purge cited this table as "the durable audit trail".
    **PENDING rows are never pruned at any window**: an unpublish still owed to a
    public target is outstanding debt, not history, and dropping it would leave a
-   withdrawn record live with nothing left to say it should not be.
+   withdrawn record live with nothing left to say it should not be. The NEWEST
+   `published` row is never pruned either: it is the proof that this installation
+   has published when `DEDALO_DIFFUSION_DOMAIN` is lost (RDA-1195).
 7. **REWRITE_SPEC §2b code style and §4 request-isolation rules apply.** All
    mutable run state lives in a per-run context; the only process-global is the
    immutable plan cache.
@@ -178,7 +182,9 @@ Study these in the reference trees, then re-express their *semantics*:
   `diffusion_utils::get_virtual_diffusion_tree()`
   (`v7 .../diffusion/class.diffusion_utils.php:194`): dd1190 subtree flattened,
   aliases resolved in place (alias wins tipo/label, inherits properties,
-  suppresses consumed real branch). Already part-ported in
+  suppresses consumed real branch). A node publishes its FIRST related section,
+  for every reader (`publishedSectionOf`; the delete map applies the same rule:
+  WC-2026-12-23-diffusion-withdrawal-doors). Already part-ported in
   `src/core/diffusion_bridge/diffusion_map.ts`.
 - **Element→database→table→field naming** — db/table/column names come from
   ontology node **labels** (alias-aware); field model → SQL column type
@@ -189,7 +195,8 @@ Study these in the reference trees, then re-express their *semantics*:
   class.dd_diffusion_api.php:996`), documented "direct (first-level only) child
   tipos" (`.../core/ontology_engine/class.ontology_node.php:1225`); an alias
   prepends its TARGET's direct children so alias-own children come last and
-  override (`:1017-1018`). A `table` node may CONTAIN another `table` node
+  override (`:1017-1018`): an own child REPLACES the inherited one of the same
+  name. Any other repeated name is a compile error (`columnNameErrors`). A `table` node may CONTAIN another `table` node
   (mdcat `documentales` → `documentales_portal`, 9 such pairs), so the
   *recursive* child list — which PHP builds "to populate the fields list for
   the UI" (`class.diffusion_utils.php:320`) and which
@@ -441,10 +448,11 @@ to the computed sources. Ledger:
 ### 4.2 Runtime (control plane / data plane)
 
 - **Control plane = main server.** All actions (`diffuse, get_process_status,
-  list_processes, cancel_process, follow_queue, validate, get_diffusion_info,
-  get_diffusion_status, retry_pending_deletions, rebuild_media_index,
-  check_database, backup_database`) register in `src/core/api/dispatch.ts`
-  under `dd_diffusion_api` (precedent: rebuild_media_index already there) —
+  list_processes, cancel_process, get_diffusion_info, get_engine_advisory,
+  follow_queue, count_pending_deletions, retry_pending_deletions,
+  sweep_published_langs, validate, rebuild_media_index`) are the keys of
+  `diffusionApiActions` (`src/core/api/handlers/dd_diffusion_api.ts`, the list of
+  record), registered in `src/core/api/dispatch.ts` under `dd_diffusion_api` —
   normal session auth, CSRF-equiv, allowlists.
 - **`follow_queue` (WC-067, 2026-07-29)** is the odd one out and intentionally
   so: every other action is owner-scoped, this one is GLOBAL-ADMIN only, because
@@ -461,7 +469,9 @@ to the computed sources. Ledger:
   uniqueness: one active run per element+section — a second `diffuse` ATTACHES
   only when it is the same owner's identical run, anything else is the typed
   409 `diffusion.target_busy`, and the follow stream reads the job through an
-  owner-scoped getter: DIFF-3, `WC-2026-09-30-diffusion-attach-scope`) and spawns
+  owner-scoped getter: DIFF-3, `WC-2026-09-30-diffusion-attach-scope`; active jobs
+  are capped per user and in total, atomically with the insert: RDA-466,
+  `WC-2026-12-23-diffusion-active-job-cap`) and spawns
   `<this process' bun> run src/diffusion/runner.ts --job <uuid> --epoch <n>` — same
   codebase, own process, own memory ceiling, killable. The interpreter is
   `process.execPath`, never a bare `bun` off `$PATH`: a deployment pins an
@@ -945,7 +955,16 @@ gates. The standing rule: no third resolution walker may ever be written.
    including an empty section_tipo — is dropped for every principal, and a term LABEL that crosses into another record carries the
    run's frontier — `runCellFrontier`) and the iri dd560 label-frame targets —
    a refused target contributes no value, no fallback locator, no queueing
-   (RCY-242). The value producers that still read another record WITHOUT the
+   (RCY-242). The PUBLICATION state is the other half, for every principal
+   (RDA-117): `hopTargetPublishable` is the one judgement every hop asks of its
+   target, the iconography fn's scenes and terms included. The
+   iconography fn reads the scene's terms from the ONE ddo below its portal
+   (`iconographyOptionsOf`); a ddo_map with any other step, or whose step is
+   a component of NONE of the sections the record links, can never resolve: the
+   field FAILS, the record publishes with it empty, and the run says so (RDA-118).
+   With several linked sections, one that lacks the component lends nothing and is
+   logged once a run, `iconography_scene_foreign` (RDA-812).
+   The value producers that still read another record WITHOUT the
    frontier are NAMED next to the code with their reason
    (`resolver.ts FN_PRODUCER_FRONTIER`, `ungated`: the norder ordinal,
    component_info; since 2026-12-13 parse_tag_to_html / v5 references are

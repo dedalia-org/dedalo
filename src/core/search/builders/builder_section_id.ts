@@ -11,10 +11,11 @@
  */
 
 import { trimLeadingZerosBeforeDigit } from '../../../config/linear_text.ts';
+import { isJsonObject } from '../../concepts/guards.ts';
 import { INT4_MAX } from '../../concepts/section_id.ts';
 import { isEmptyOpenRange, splitOpenRange } from './open_range.ts';
 import type { BuilderContext, BuilderResult, Classified, Fragment } from './types.ts';
-import { compound, extractNormalizedQ, fragment } from './types.ts';
+import { compound, extractNormalizedQ, fragment, unboxedQ } from './types.ts';
 
 const INT4_MAX_TEXT = String(INT4_MAX);
 
@@ -75,13 +76,12 @@ function digitsOnly(value: string): string {
 	return value.replace(/[^0-9]/g, '');
 }
 
-/** q → string (PHP unwraps locator-shaped q: {value} then {section_id}). */
+/** q → string: a scalar, a `{value}` box, or a locator's own section_id (it read "[object Object]"). */
 function sectionIdQ(rawQ: unknown): string | null {
-	let q = extractNormalizedQ(rawQ);
-	if (q === null && rawQ !== null && typeof rawQ === 'object' && 'section_id' in (rawQ as object)) {
-		q = String((rawQ as { section_id: unknown }).section_id);
-	}
-	return q;
+	const value = unboxedQ(rawQ);
+	return extractNormalizedQ(
+		isJsonObject(value) && 'section_id' in value ? value.section_id : value,
+	);
 }
 
 /** The one parsed operator of a section_id leaf. */

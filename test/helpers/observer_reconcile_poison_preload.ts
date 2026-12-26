@@ -6,15 +6,15 @@
  * The CLI calls reconcileObserverMirrors with the default io, and
  * defaultReconcileIO is the one exported object both share — patching its two
  * members here reaches the CLI's sweep without a code seam in production.
- * The poisoned id rides the CLI's own argv as `--poison <id>` (the CLI ignores
- * flags it does not know); absent → nothing is patched (the exit-0 control).
+ * The poisoned id rides the CLI's own argv as `--poison <id>` taken out of it
+ * here (the CLI refuses a flag it does not know); absent → nothing is patched (the exit-0 control).
  * Only ever loaded by a child a test spawns with the suite pin inherited.
  */
 
 import { defaultReconcileIO } from '../../src/core/section/record/observer_reconcile.ts';
 
 const index = process.argv.indexOf('--poison');
-const poison = index === -1 ? null : Number(process.argv[index + 1]);
+const poison = index === -1 ? null : Number(process.argv.splice(index, 2)[1]);
 
 if (poison !== null) {
 	const io = defaultReconcileIO as {

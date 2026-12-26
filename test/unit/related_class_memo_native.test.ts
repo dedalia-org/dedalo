@@ -24,6 +24,8 @@
  *  F. CROSS-SECTION REACH (RCZ-021): N rows each linking one-way into a ring of
  *     C in another section ask the raw IO O(N + C) times (the reach memo splices
  *     an expanded node's reach), and every row's total equals its own walk.
+ *  H. HELD MEMORY (RDA-016): the members both memos hold stay O(N + C) for N one-way
+ *     rows (alone, in linked pairs, through a gateway) over a ring of C.
  *  G. a cross-section class that IS strongly connected is remembered under
  *     every member (the root's strongly connected component, not "same section").
  *
@@ -37,14 +39,17 @@
  *  - root class = every walked member (no strong-component test) → E red.
  *  - root class = the root alone → G red.
  *  - spliceKnownReach never splices → F red.
+ *  - every class kept (earnsItsKeep always true) → H red.
  */
 
 import { expect, test } from 'bun:test';
+import { RequestBudget, runWithRequestBudget } from '../../src/core/api/request_budget.ts';
 import {
 	closurePage,
 	getReferencesRecursive,
 	newRelatedReachMemo,
 	RELATED_MULTIDIRECTIONAL,
+	RELATED_REACH_NODES_PER_UNIT,
 	RELATED_REFERENCES_PAGE,
 	type RelatedClassMemo,
 	type RelatedGraphIO,
@@ -309,6 +314,92 @@ test('F. N rows linking one-way into a CROSS-SECTION class of C: O(N + C) IO, ev
 	// A ring node as a later row is DERIVED from the memo, exact too.
 	const ringRow = await closurePage(COMPONENT, at('zzclsb', 7), LANG, io, classes, reach);
 	expect(ringRow.total).toBe(C - 2); // the ring minus itself minus its own stored next
+});
+
+test('H. what the memos HOLD is O(N + C): no private copy of the class per one-way row (RDA-016)', async () => {
+	const C = 2_000;
+	const N = 300;
+	const ring: [RelatedReference, RelatedReference][] = [];
+	for (let i = 0; i < C; i++) ring.push([at('zzclsb', i), at('zzclsb', (i + 1) % C)]);
+	// one-way rows alone; rows linked in pairs (each pair shares a class of C + 2);
+	// one-way rows through ONE gateway node (its class is C + 1, its own alone)
+	const shapes: Record<string, [RelatedReference, RelatedReference][]> = {
+		alone: Array.from({ length: N }, (_, i) => [at('zzclsa', i + 1), at('zzclsb', 0)]),
+		pairs: Array.from({ length: N }, (_, i) => [
+			[at('zzclsa', i + 1), at('zzclsb', 0)] as [RelatedReference, RelatedReference],
+			[at('zzclsa', i + 1), at('zzclsa', ((i ^ 1) % N) + 1)] as [
+				RelatedReference,
+				RelatedReference,
+			],
+		]).flat(),
+		gateway: [
+			[at('zzclsc', 1), at('zzclsb', 0)],
+			...Array.from(
+				{ length: N },
+				(_, i) => [at('zzclsa', i + 1), at('zzclsc', 1)] as [RelatedReference, RelatedReference],
+			),
+		],
+	};
+	for (const [shape, rows] of Object.entries(shapes)) {
+		const { io, calls } = crossSectionGraph([...ring, ...rows]);
+		const classes: RelatedClassMemo = new Map();
+		const reach = newRelatedReachMemo();
+		// twice over the page: a repeated row (a second column) must not start keeping
+		for (let pass = 0; pass < 2; pass++) {
+			for (let row = 1; row <= N; row++) {
+				const { total } = await closurePage(COMPONENT, at('zzclsa', row), LANG, io, classes, reach);
+				if (row !== 1 && row !== N) continue;
+				const alone = await getReferencesRecursive(
+					COMPONENT,
+					at('zzclsa', row),
+					RELATED_MULTIDIRECTIONAL,
+					false,
+					LANG,
+					new Set(),
+					crossSectionGraph([...ring, ...rows]).io,
+				);
+				expect({ shape, row, total }).toEqual({ shape, row, total: alone.length });
+			}
+		}
+		const held = new Set([...classes.values()]);
+		for (const graph of reach.graphs.values()) {
+			for (const cls of graph.classes.values()) held.add(cls);
+			if (graph.latest !== undefined) held.add(graph.latest.cls);
+		}
+		const members = [...held].reduce((sum, cls) => sum + cls.members.length, 0);
+		expect(members, `${shape}: members held`).toBeLessThanOrEqual(4 * (N + C));
+		// and the graph is still read once: the derivations ask nothing
+		expect(calls(), `${shape}: IO`).toBeLessThanOrEqual(2 * (C + 1 + N) + 4 * N);
+	}
+}, 30_000);
+
+test('I. a class derived again is charged by its EDGES, not its nodes (RDA-647)', async () => {
+	// Rows zzclsa/1..N point one way into a COMPLETE class of C: each row's class is
+	// derived again, and walks its C² edges
+	const C = 120;
+	const N = 6;
+	const edges: [RelatedReference, RelatedReference][] = [];
+	for (let a = 0; a < C; a++) {
+		for (let b = 0; b < C; b++) if (a !== b) edges.push([at('zzclsb', a), at('zzclsb', b)]);
+	}
+	for (let row = 1; row <= N; row++) edges.push([at('zzclsa', row), at('zzclsb', 0)]);
+	const { io } = crossSectionGraph(edges);
+	const classes: RelatedClassMemo = new Map();
+	const reach = newRelatedReachMemo();
+	const budget = new RequestBudget(10_000_000);
+	await runWithRequestBudget(budget, async () => {
+		for (let row = 1; row <= N; row++) {
+			await closurePage(COMPONENT, at('zzclsa', row), LANG, io, classes, reach);
+		}
+		const before = budget.spent;
+		// a row the graph holds already: no query, the derivation alone
+		for (let row = 1; row <= N; row++) {
+			await closurePage(COMPONENT, at('zzclsa', row), LANG, io, new Map(), reach);
+		}
+		expect(budget.spent - before).toBeGreaterThanOrEqual(
+			(N * (C * (C - 1))) / RELATED_REACH_NODES_PER_UNIT,
+		);
+	});
 });
 
 test('G. a cross-section class that IS strongly connected is remembered for every member (RCZ-021)', async () => {

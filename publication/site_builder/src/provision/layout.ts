@@ -55,8 +55,9 @@
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { AGENT_IDENTITY_STEM, agentStateArchiveDir, IDENTITY_INSTANCE_SOURCE } from '../drivers/agent_identity';
 import { isWithin } from '../util/paths';
-import { SLUG_PATTERN } from '../util/slug';
 import { SHARED_DIR_MODE } from '../util/shared_tree';
+import { SLUG_PATTERN } from '../util/slug';
+import { publicApiUrl } from './public_api_url';
 
 /* ────────────────────────────────────────────────────────────────────────────────────
  * The one constant, and everything spelled from it
@@ -371,6 +372,8 @@ export const DRIVER_BIN_ENV: Readonly<Record<AgentDriverId, string>> = Object.fr
 export const SECRET_LOOKING_KEY = /(TOKEN|SECRET|PASSWORD|PASSPHRASE|CREDENTIAL|_KEY)$/;
 
 export const SERVICE_TOKEN_KEY = 'SERVICE_TOKEN';
+/** The shortest bearer the daemon starts with (`src/config.ts`); adoption holds a migrated one to it. */
+export const SERVICE_TOKEN_MIN = 32;
 
 /**
  * The Publication API key: a VALUE the daemon needs and must never read out of the rendered
@@ -431,6 +434,9 @@ export const LISTEN_SOCKET_KEY = 'LISTEN_SOCKET';
 export const SITE_TABLE_FILE_NAME = 'sites.json';
 export const SITE_TABLE_FILE_KEY = 'SITE_TABLE_FILE';
 
+/** The load receipt's filename (`loaded.ts`). Not an artifact: no renderer produces it. */
+export const LOAD_RECEIPT_FILE_NAME = 'loaded.json';
+
 export const LIMIT_ENV: Readonly<Record<string, string>> = Object.freeze({
   max_sites: 'MAX_SITES',
   max_concurrent_sessions: 'MAX_CONCURRENT_SESSIONS',
@@ -457,6 +463,13 @@ export const DOOR_TIMEOUT_DEFAULTS_MS = Object.freeze({
   build_timeout_ms: 5 * 60 * 1000,
   git_timeout_ms: 30_000,
 });
+
+/**
+ * THE LONGEST A TIMER HOLDS (RDA-861), about 24 days: past 2^31-1 ms `setTimeout` fires at once, so a
+ * limit meant as "none" ended every turn as timed out. Not a policy; refused where it is declared.
+ */
+export const DOOR_TIMEOUT_MAX_MS = 2_147_483_647;
+export const DOOR_TIMEOUT_MAX_MESSAGE = `must be at most ${DOOR_TIMEOUT_MAX_MS} ms (about 24 days), the longest a timer holds`;
 
 /**
  * THE PER-RUN CAPS every agent unit carries (MemoryMax=, CPUQuota=, TasksMax=). Stated once
@@ -553,6 +566,16 @@ export const DEFAULT_PATHS = Object.freeze({
   tmpfilesDir: '/etc/tmpfiles.d',
 });
 
+/**
+ * Is `path` in a tree systemd's `ProtectHome=` hides? `ProtectHome=yes` makes these trees
+ * inaccessible, and NOTHING nested in one can be given back: systemd drops every `ReadWritePaths=`
+ * or `BindPaths=` entry below an inaccessible path (systemd.exec(5), InaccessiblePaths=). Only
+ * `ProtectHome=tmpfs` admits a `BindPaths=` inside (RDA-933).
+ */
+export function underHomeTree(path: string): boolean {
+  return /^\/(home|root|run\/user)(\/|$)/.test(path);
+}
+
 /** The vhost directory follows the web server, so it is a function and not a constant. */
 export function defaultVhostDir(webServer: WebServer): string {
   return webServer === 'apache' ? '/etc/apache2/sites-available' : '/etc/nginx/sites-available';
@@ -607,6 +630,18 @@ export type Surface = 'preprod' | 'prod';
 
 /** Both surfaces, in the order every generator should walk them. */
 export const SURFACES: readonly Surface[] = Object.freeze<Surface[]>(['preprod', 'prod']);
+
+/**
+ * THE SURFACES THIS DECLARATION HAS A VHOST FOR (RDA-101, RDA-102) — the one answer for the
+ * renderers that write a vhost, the plan that enables it, and the census that decides which
+ * generated vhosts on the host are still declared. `serving.preprod.enabled: false` turns the
+ * draft surface off, and it must go off in all three: while only the renderers asked, the plan
+ * linked a vhost nobody wrote (a dangling include, `nginx -t` red for every site on the host),
+ * and the census called the vhost of a surface just turned off "ours" while it was being served.
+ */
+export function servedSurfaces(layout: Pick<InstanceLayout, 'serving'>): readonly Surface[] {
+  return SURFACES.filter(surface => surface !== 'preprod' || layout.serving.preprod.enabled);
+}
 
 /**
  * Surface → the directory name inside a webspace. The public paths are short because they
@@ -909,6 +944,8 @@ export interface InstanceManifest {
    */
   readonly publication_api: {
     readonly url: string;
+    /** What a visitor's browser calls; absent = `url`, where that could be published (`public_api_url.ts`). */
+    readonly public_url?: string;
     readonly key_path?: string;
   };
 
@@ -1075,6 +1112,12 @@ export interface InstanceLayout {
    * key of `envVars`. Three consumers, one string.
    */
   readonly siteTablePath: string;
+  /**
+   * THE LOAD RECEIPT (`<configDir>/loaded.json`): what systemd, the agent sockets, the daemon
+   * and the web server were last told to load. Root's, written by `plan()`'s own actions and
+   * read by nothing else — see `loaded.ts`.
+   */
+  readonly loadReceiptPath: string;
   /** The path of one credential file. Throws on a key outside SECRET_KEY_PATTERN. */
   secretPath(key: string): string;
   /** Declared credential KEY → the file the provisioner must find its value in. */
@@ -1091,6 +1134,8 @@ export interface InstanceLayout {
   readonly engineFragment: string;
   /** The unit's NAME, instantiated: `${USER_PREFIX}builder@<instance>.service`. */
   readonly unitName: string;
+  /** The systemd directory every unit of this instance is installed in. */
+  readonly unitDir: string;
   readonly unitPath: string;
   /**
    * THE NAME EVERY AGENT UNIT OF THIS MUSEUM BEGINS WITH.
@@ -1327,6 +1372,18 @@ function assertMatches(pattern: RegExp, label: string, value: string): string {
   return value;
 }
 
+/** How the public vhost is reached: 'none' states that this host terminates no TLS. */
+export function prodUrlScheme(tlsMode: string | undefined): 'http' | 'https' {
+  return tlsMode === 'none' ? 'http' : 'https';
+}
+
+/** The address the sites' pages carry — the declared one, or the refusal (`public_api_url.ts`). */
+function publicApiUrlOf(manifest: InstanceManifest): string {
+  const answer = publicApiUrl(manifest.publication_api, prodUrlScheme(manifest.serving?.prod?.tls?.mode));
+  if ('problem' in answer) throw new Error(`layout: ${answer.problem}`);
+  return assertMatches(API_URL_PATTERN, 'publication_api.public_url', answer.url);
+}
+
 /**
  * DERIVE EVERY NAME, PATH, OWNER AND MODE FROM THE DECLARATION.
  *
@@ -1524,6 +1581,7 @@ export function derive(manifest: InstanceManifest): InstanceLayout {
   );
 
   assertNoCollisions(sites);
+  assertHostnamesAreSingle(sites, manifest.serving?.aliases);
   assertRootsAreNotServed(roots, sites, webspaceBase);
 
   // THE AGENT STATE ROOT AND THE ARCHIVE, siblings of the roots under the root-owned state
@@ -1595,6 +1653,8 @@ export function derive(manifest: InstanceManifest): InstanceLayout {
     }
   }
 
+  assertSeenByUnits({ ...daemon, workspaces: roots.workspaces, agentStateRoot, configDir });
+
   // An adopted layout may pin the htpasswd where it already lives; otherwise it is one
   // file per instance, beside the declaration. Per INSTANCE and never per host: one
   // shared password file is every museum's unpublished work behind one credential.
@@ -1656,6 +1716,7 @@ export function derive(manifest: InstanceManifest): InstanceLayout {
     secretsDir,
     manifestPath: join(configDir, 'instance.json'),
     siteTablePath: join(configDir, SITE_TABLE_FILE_NAME),
+    loadReceiptPath: join(configDir, LOAD_RECEIPT_FILE_NAME),
     secretPath(key: string): string {
       return join(secretsDir, assertMatches(SECRET_KEY_PATTERN, 'secret key', key));
     },
@@ -1683,6 +1744,7 @@ export function derive(manifest: InstanceManifest): InstanceLayout {
     // template plus a drop-in that has to be kept in step with it. The vhosts go the other
     // way, per SITE, because a vhost carries one server_name and one document root.
     unitName: daemonUnitName(instance),
+    unitDir,
     unitPath: join(unitDir, daemonUnitName(instance)),
     agentUnitPrefix,
     // 49- so a museum's rule is read before a distro's 50-default.rules, and one file per
@@ -1793,12 +1855,13 @@ function buildEnvVars(
     AGENT_SOCKET_DIR: derived.agentSocketDir,
     AGENT_STATE_ROOT: derived.agentStateRoot,
     PREPROD_HOST_PREFIX: derived.hostPrefix,
-    PROD_URL_SCHEME: manifest.serving?.prod?.tls?.mode === 'none' ? 'http' : 'https',
+    PROD_URL_SCHEME: prodUrlScheme(manifest.serving?.prod?.tls?.mode),
     PUBLICATION_API_URL: assertMatches(
       API_URL_PATTERN,
       'publication_api.url',
       manifest.publication_api?.url as string,
     ),
+    PUBLICATION_API_PUBLIC_URL: publicApiUrlOf(manifest),
     AGENT_DRIVER: manifest.agent.driver,
   };
 
@@ -1922,6 +1985,49 @@ function assertNoCollisions(sites: readonly SiteLayout[]): void {
       }
       seen.set(key, site.slug);
     }
+  }
+}
+
+/** One server_name an instance's vhosts claim, and what claims it. */
+export interface HostnameClaim {
+  readonly label: string;
+  readonly host: string;
+}
+
+/**
+ * EVERY server_name AN INSTANCE CLAIMS: each site's domain, its DERIVED draft hostname
+ * (`<host_prefix>.<domain>` — the one nobody wrote down), and the aliases. The draft name is claimed
+ * whether or not the draft surface is on: a name that collides the day a museum turns it on collides
+ * now, while the declaration is still being edited. The one census: `derive()` holds one instance to
+ * it, `fleet.ts` the instances of a host to each other.
+ */
+export function hostnameClaims(
+  sites: readonly Pick<SiteLayout, 'slug' | 'domain' | 'preprodDomain'>[],
+  aliases: Readonly<Record<string, string>> = {},
+): HostnameClaim[] {
+  return [
+    ...sites.flatMap(site => [
+      { label: `site '${site.slug}'s production hostname`, host: site.domain },
+      { label: `site '${site.slug}'s preprod hostname`, host: site.preprodDomain },
+    ]),
+    ...Object.keys(aliases).map(alias => ({ label: `serving.aliases['${alias}']`, host: alias })),
+  ];
+}
+
+/** One hostname answers with one thing. Two vhosts claiming it is no error to either web server. */
+function assertHostnamesAreSingle(sites: readonly SiteLayout[], aliases?: Readonly<Record<string, string>>): void {
+  const owner = new Map<string, string>();
+  for (const { label, host } of hostnameClaims(sites, aliases)) {
+    const first = owner.get(host);
+    if (first !== undefined) {
+      throw new Error(
+        `layout: '${host}' is both ${first} and ${label}. The web server answers a name claimed twice with ` +
+          `whichever file it read first, so one of the two would show the other's pages — a draft in public, ` +
+          `or a public site behind the draft's password. Change one of them, or serving.preprod.host_prefix. ` +
+          `Nothing was derived.`,
+      );
+    }
+    owner.set(host, label);
   }
 }
 
@@ -2082,13 +2188,46 @@ function assertWritableSetIsSane(
   }
 }
 
+/**
+ * WHAT A UNIT READS IN PLACE MUST NOT BE IN A HOME TREE. The daemon's unit and every agent unit hide
+ * those trees (`underHomeTree`). The daemon's unit gives a webspace or the audit back with a bind;
+ * nothing gives these back: the code and Bun are also every agent unit's ExecStart, the config
+ * directory holds the site table the daemon reads, and an agent unit's `ProtectHome=yes` drops the
+ * bind of its door's HOME (agent state root) and of a workspace alike. An agent unit binds no
+ * workspace — PID 1 resolves a bind's source as root and the workspaces root is the daemon's to
+ * write, so a bind there would mount whatever the daemon put in its place (SITE_BUILDER_INSTANCES.md,
+ * accepted residual 7).
+ */
+function assertSeenByUnits(paths: {
+  readonly checkoutDir: string;
+  readonly bun: string;
+  readonly workspaces: string;
+  readonly agentStateRoot: string;
+  readonly configDir: string;
+}): void {
+  for (const [label, path] of [
+    ['engine.checkout_dir', paths.checkoutDir],
+    ['engine.bun_bin', paths.bun],
+    ['the workspaces root', paths.workspaces],
+    ['the agent state root (under paths.state_base)', paths.agentStateRoot],
+    ['the instance config directory (under paths.config_base)', paths.configDir],
+  ] as const) {
+    if (!underHomeTree(path)) continue;
+    throw new Error(
+      `layout: ${label} ('${path}') is under /home, /root or /run/user, which the systemd units hide ` +
+        `(ProtectHome=): the daemon or its agent runs could not see it. Place it outside them, for example ` +
+        `under /srv, /opt or /var/lib. Nothing was derived.`,
+    );
+  }
+}
+
 /* ────────────────────────────────────────────────────────────────────────────────────
  * readWritePaths()
  * ──────────────────────────────────────────────────────────────────────────────────── */
 
 /**
- * THE EXACT SET the generated unit's ReadWritePaths= must name, under
- * ProtectSystem=strict.
+ * THE EXACT SET the generated unit must make writable under ProtectSystem=strict: one
+ * ReadWritePaths= per entry, or a BindPaths= for one in a home tree (render/unit.ts).
  *
  * This function exists because the artifact it replaces named two literal roots that did
  * not follow the installer's root overrides. Under ProtectSystem=strict everything not

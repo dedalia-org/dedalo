@@ -22,6 +22,13 @@
  *     finish far under the quadratic scan (~4·10^8 comparisons) — bounded,
  *     generous.
  *
+ *  7. a lang-sliced append with the lookup PRODUCTION binds (mergeAppendForSave +
+ *     siblingIdsByPosition): N new values onto N stored ones, other-language or
+ *     same-language, cost N (RDA-864: one scan of the stored items per value).
+ *  8. text_paragraphs: ParagraphPresence answers exactly `text.includes`, and N
+ *     paragraphs cost N onto nothing, onto a long stored text, and as fragments
+ *     of several paragraphs that all begin alike (RDA-863).
+ *
  * Mutants (each red, then reverted): the merge calling the law per element → 1
  * red; the number key without the numeric branch → 2 red; LiteralIndex
  * ignoring an inexact item (no fallback) → 2b red; the index keeping the LAST
@@ -34,17 +41,24 @@ import {
 	type AppendMergeInput,
 	type LiteralEqualityFamily,
 	literalDuplicateIds,
+	literalEqualityFamilyOf,
 	literalKey,
 	mergeAppend,
 	type RelationAppendValidator,
 	resolveAppendedIdMap,
 } from '../../src/core/section/record/append_merge.ts';
+import { ParagraphPresence } from '../../src/core/section/record/paragraph_presence.ts';
+import {
+	type AppendSaveContext,
+	mergeAppendForSave,
+} from '../../src/core/section/record/save_append.ts';
+import { __test } from '../../src/core/section/record/save_component.ts';
 import {
 	type DuplicateIds,
 	SharedIdAgreement,
 	StoredLiteralIndex,
 } from '../../src/core/section/record/stored_literal_index.ts';
-import { assertLinear } from '../helpers/linear_timing.ts';
+import { assertLinear, assertLinearAsync } from '../helpers/linear_timing.ts';
 
 const TIPO = 'test52';
 
@@ -299,6 +313,124 @@ test('6. N entries against N stored items cost N, distinct or all alike', () => 
 			},
 			500,
 			20_000,
+		);
+	}
+}, 60_000);
+
+/** The append merge as a save runs it: the production sibling-id lookup bound. */
+function mergeAsSaved(stored: unknown[], incoming: unknown[]) {
+	return mergeAppendForSave(
+		{
+			request: { componentTipo: TIPO, appendImport: true },
+			model: 'component_input_text',
+			column: 'string',
+			lang: 'lg-eng',
+			langSliced: true,
+			resolveSiblingId: __test.siblingIdsByPosition,
+		} as unknown as AppendSaveContext,
+		stored,
+		incoming,
+		{
+			getImportAppendPolicy: () => 'items',
+			mergeAppend,
+			literalEqualityFamilyOf,
+			validateRelationAppendVerdicts: async () => [],
+		},
+	);
+}
+
+test('7. a translation appended with the production sibling lookup costs N', async () => {
+	const values = (n: number, lang: string, prefix = 'v') =>
+		Array.from({ length: n }, (_, i) => ({ id: i + 1, lang, value: `${prefix}${i}` }));
+	const translated = await mergeAsSaved(values(3, 'lg-spa'), [{ value: 'a' }, { value: 'b' }]);
+	expect(translated.items.slice(3)).toEqual([
+		{ id: 1, lang: 'lg-eng', value: 'a' },
+		{ id: 2, lang: 'lg-eng', value: 'b' },
+	]);
+	for (const lang of ['lg-spa', 'lg-eng']) {
+		await assertLinearAsync(
+			`append onto ${lang} items`,
+			async (n) => {
+				const result = await mergeAsSaved(values(n, lang), values(n, 'lg-eng', 'new'));
+				if (result.items.length !== 2 * n) throw new Error('values lost');
+			},
+			500,
+			40_000,
+		);
+	}
+}, 60_000);
+
+test('8. paragraph presence IS text.includes, piece boundaries included', () => {
+	const PIECES = [
+		'<p>a</p>',
+		'<p>b</p>',
+		'<p class="x">a</p>',
+		'loose',
+		'<P>a</P>',
+		'<p></p>',
+		'</p>',
+	];
+	let seed = 11;
+	const next = (below: number): number => {
+		seed = (seed * 1103515245 + 12345) % 2147483648;
+		return Math.floor((seed / 2147483648) * below);
+	};
+	const pieces = (count: number) =>
+		Array.from({ length: count }, () => PIECES[next(PIECES.length)] as string).join('');
+	const seen = { held: 0, absent: 0 };
+	for (let round = 0; round < 500; round++) {
+		const fragments = Array.from({ length: 6 }, () => `<p>${pieces(next(3))}</p>`);
+		let text = pieces(next(12));
+		const presence = new ParagraphPresence(fragments);
+		presence.extend(text);
+		for (const fragment of fragments) {
+			const held = text.includes(fragment);
+			expect([text, fragment, presence.holds(fragment)]).toEqual([text, fragment, held]);
+			seen[held ? 'held' : 'absent']++;
+			if (held) continue;
+			presence.extend(fragment);
+			text += fragment;
+		}
+	}
+	expect(Math.min(seen.held, seen.absent)).toBeGreaterThan(200); // FLOOR: both answers met
+});
+
+test('8b. N paragraphs appended to a text field cost N', async () => {
+	const paragraphs = (n: number, prefix: string) =>
+		Array.from({ length: n }, (_, i) => `<p>${prefix}${i}</p>`);
+	const shapes: Record<string, (n: number) => { stored: unknown[]; incoming: string[] }> = {
+		'onto nothing': (n) => ({ stored: [], incoming: paragraphs(n, 'v') }),
+		'onto a long stored text': (n) => ({
+			stored: [{ id: 1, lang: 'lg-spa', value: paragraphs(n, 's').join('') }],
+			incoming: paragraphs(n, 'v'),
+		}),
+		'beside many other-language items': (n) => ({
+			stored: Array.from({ length: n }, (_, i) => ({ id: i + 1, lang: 'lg-eng', value: 'x' })),
+			incoming: paragraphs(n, 'v'),
+		}),
+		'fragments that begin alike': (n) => ({
+			stored: [],
+			incoming: paragraphs(n, 'v').map((last) => `<p>same</p><p>same</p>${last}`),
+		}),
+	};
+	for (const [name, shapeOf] of Object.entries(shapes)) {
+		await assertLinearAsync(
+			`paragraphs ${name}`,
+			async (n) => {
+				const { stored, incoming } = shapeOf(n);
+				const result = await mergeAppend(
+					input({
+						policy: 'text_paragraphs',
+						langSliced: true,
+						stored,
+						incoming: incoming.map((value) => ({ value })),
+					}),
+				);
+				const text = String((result.items.at(-1) as AppendItem).value);
+				if (!text.endsWith(incoming.join(''))) throw new Error('paragraphs lost');
+			},
+			500,
+			40_000,
 		);
 	}
 }, 60_000);

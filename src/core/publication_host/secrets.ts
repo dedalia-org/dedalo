@@ -450,7 +450,7 @@ export function secretsRootPresent(): boolean {
 	return privateDirPresent(secretsRoot());
 }
 
-function writeSecretFile(path: string, body: string): void {
+function writeSecretFile(path: string, body: string, beforeReplace: () => void = () => {}): void {
 	const temp = `${path}.tmp-${process.pid}`;
 	rmSync(temp, { force: true });
 	const fd = openSync(temp, 'wx', FILE_MODE);
@@ -462,6 +462,7 @@ function writeSecretFile(path: string, body: string): void {
 	}
 	try {
 		chmodSync(temp, FILE_MODE);
+		beforeReplace();
 		renameSync(temp, path);
 	} finally {
 		rmSync(temp, { force: true });
@@ -474,14 +475,23 @@ function writeSecretFile(path: string, body: string): void {
  * pairing is REMOVED. An empty string is not "no bundle": it is refused as `bad_bundle`.
  * Everything is validated BEFORE anything is written, so a bad token or a mixed-up bundle
  * leaves the previous secrets untouched.
+ *
+ * NOT all-or-nothing past that: the token lands first, then the bundle. `onFirstWrite` is called
+ * just before the first file changes, so a caller whose write failed knows whether the previous
+ * secrets are still whole (never called) or not (pair_flow.ts commit).
  */
-export function writeHostSecrets(name: string, token: string, bundlePem: string | null): void {
+export function writeHostSecrets(
+	name: string,
+	token: string,
+	bundlePem: string | null,
+	onFirstWrite: () => void = () => {},
+): void {
 	const dir = hostSecretDir(name);
 	assertToken(token, 'the token');
 	if (bundlePem !== null) splitEngineBundle(bundlePem, 'the engine bundle');
 	ensurePrivateDir(secretsRoot());
 	ensurePrivateDir(dir);
-	writeSecretFile(join(dir, TOKEN_FILE), `${token}\n`);
+	writeSecretFile(join(dir, TOKEN_FILE), `${token}\n`, onFirstWrite);
 	if (bundlePem === null) rmSync(join(dir, BUNDLE_FILE), { force: true });
 	else writeSecretFile(join(dir, BUNDLE_FILE), bundlePem);
 	fsyncDirectory(dir);

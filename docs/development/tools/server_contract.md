@@ -14,6 +14,7 @@ interface ToolServerModule {
   name: string;                                // must equal the directory name, ^tool_[a-z0-9_]+$
   apiActions: Record<string, ToolActionSpec>;   // the remote surface
   backgroundRunnable?: readonly string[];       // second allowlist for async execution
+  backgroundLanes?: Readonly<Record<string, JobLane>>; // REQUIRED for every name in backgroundRunnable: the job lane it runs on
   reasonKeys?: Readonly<Record<string, string>>; // closed map: refusal reason key → its English fallback sentence — NOT an action
   configFrom?: string;                          // another tool whose config this tool uses (client context); ^tool_[a-z0-9_]+$, not itself
   operatorAddressActions?: Readonly<Record<string, string>>; // action → why its mapped import may write AT a record id the file names
@@ -22,10 +23,11 @@ interface ToolServerModule {
   onRemove?: () => Promise<void>;               // lifecycle hook — NEVER inside apiActions
   httpRoutes?: readonly ToolHttpRoute[];        // GET routes outside dd_tools_api (file downloads)
   onBoot?: () => ToolBootHandle | undefined;    // boot timer; the handle is stopped on shutdown
+  onAccountRevoked?: (userId: number) => Promise<number>; // stop the account's work in the tool's own service
 }
 ```
 
-- The loader validates this contract at scan time (`loader.ts::validateToolModule`): `tool.name` must equal the directory name and match the tool-name pattern; `apiActions` must be an object; none of the reserved lifecycle keys (`isAvailable`/`onRegister`/`onRemove`/`onBoot`/`httpRoutes`) may appear inside it; every action's `handler` must be a function; `onBoot` must be a function and every `httpRoutes` entry must pass the route rules below. A tool that fails validation logs a warning and is simply absent from the registry — it never aborts the whole scan.
+- The loader validates this contract at scan time (`loader.ts::validateToolModule`): `tool.name` must equal the directory name and match the tool-name pattern; `apiActions` must be an object; none of the reserved lifecycle keys (`isAvailable`/`onRegister`/`onRemove`/`onBoot`/`onAccountRevoked`/`httpRoutes`) may appear inside it; every action's `handler` must be a function; `onBoot` and `onAccountRevoked` must be functions and every `httpRoutes` entry must pass the route rules below. A tool that fails validation logs a warning and is simply absent from the registry — it never aborts the whole scan.
 - `configFrom` names another tool whose configuration (dd996) this tool uses: the client context (`buildToolElementContext`) is built from that tool's `client:true` keys, so one config serves both tools. Its server handlers read the same tool by name (`tool_lang_multi` → `tool_lang`). The loader refuses a value that is not a tool name or names the tool itself.
 - `operatorAddressActions` declares the actions whose mapped import may **address a record by an operator-chosen `section_id`** (`MappedRecord.address` of `importMappedRecords`, `src/core/tools/import_execute.ts`), each with the reason it may. An imported identifier is otherwise a code looked up in a component, never a record number; the executor refuses the run of any action that hands it an address without declaring itself here. Every key must be one of the tool's `apiActions` and every reason a non-empty sentence, or the tool is refused at load. One tool declares it today — [tool_import_zotero](reference/tool_import_zotero.md), for its call number — and `test/unit/marc_identity_native.test.ts` pins that set: declaring it for another tool needs its own ruling.
 - `reasonKeys` declares the closed set of reasons the tool may put on a refusal (`details.reason_key`), each with the English fallback sentence it rides with: `{ bad_bbox: 'The bounding box is not numeric.' }`. Each key matches `^[a-z][a-z0-9_]{0,47}$` and each sentence is a non-empty string of at most 200 characters with no control, line-separator or invisible formatting character (a bidi override, a zero-width space), or the tool is refused at load. The loader serves the tool through `admitToolModule`, which wraps every action handler, `admit` hook and route: a key outside the map, a code that does not carry the key, or a sentence other than the declared one becomes `internal.invariant`, whether the refusal is thrown or is a failure envelope the handler returns. A refusal throws the key **without** a `publicMessage`; the wrapper puts the declared sentence on it, so nothing a request or an upstream produced can reach the field the browser prints as it arrives. The wrapper keeps the function you wrote reachable (`unguarded(fn)` in `src/core/tools/reason_keys.ts`) for gates that read a served handler. A refusal you embed in an answer instead of throwing it is built with `toolErrorBody(tool, action, error)` (which also logs a refusal it replaces), and a tool that declares `reasonKeys` names none of the converter's body builders (`toErrorBody`, `toErrorEnvelope`, `toStructuredErr`, `toFailureRecord`, `toStreamFrame`). The translated sentence for each key is the tool's `register.json` label `reason_<key>` — see [A tool's refusal reason](../../core/system/errors.md#a-tools-refusal-reason). One code is retryable, `tool.source_unavailable`: refuse with it from a [read-only action](#read-only-actions-readonly-true), because the transport resends a retryable error from a mutating one and the resend is answered `idempotency.outcome_unknown`, hiding your reason.
@@ -42,12 +44,15 @@ interface ToolActionSpec {
   sectionTipos?: (options) => unknown[];   // REQUIRED for 'section_list'
   targets?: (options) => WriteTarget[];    // REQUIRED for 'targets'
   readOnly?: true;     // the action writes nothing — see "Read-only actions"
+  undelete?: true;     // only on 'tipo': the target record may be a deleted one, judged in the handler
+  admit?: (context: { principal, userId, options, background }) => void; // refuse before any work, by throwing; synchronous
+  gatedInHandler?: string; // REQUIRED with permission: null — names the check the handler makes instead
   handler: (context: ToolActionContext) => Promise<ToolResponse>;
 }
 interface WriteTarget { section_tipo: unknown; tipo?: unknown; section_id?: unknown }
 ```
 
-`handler` receives `{ principal, userId, options, background, publishProgress?, clientSignal?, clientIp? }` and returns a `ToolResponse`, which **replaces the API envelope wholesale**. So a `ToolResponse` **is** the API envelope: build it with `ok(data, …)`, and add the extra top-level fields the client reads by name (a streaming body, a job id, a per-item report) as `extend`.
+`handler` receives `{ principal, userId, options, background, publishProgress?, signal?, clientSignal?, clientIp?, requestId?, backgroundJobId? }` and returns a `ToolResponse`, which **replaces the API envelope wholesale**. So a `ToolResponse` **is** the API envelope: build it with `ok(data, …)`, and add the extra top-level fields the client reads by name (a streaming body, a job id, a per-item report) as `extend`.
 
 **To fail, throw — never build a failure body.** A thrown `DedaloError` carries a registered code from the closed set, and the tools dispatcher converts it into the standard error envelope with the status that code's category implies. There is no `failed()` helper and no `'Error. Request failed.'` prefix any more.
 
@@ -62,11 +67,14 @@ handler: async ({ options, principal }) => {
 
 Note where the per-item failures went: **inside `data`**. A run that processed 117 records and could not process 3 is a SUCCESS with a report — `ok: false` is reserved for "this run did not happen". The same rule as elsewhere in the engine: `ok` describes the request, not the quality of every row it touched. See [the API reference](../../api/dedalo_api_v1.md#response-envelope) for the envelope's full field list.
 
-Three of those fields are optional and carry a caveat:
+These fields are optional and carry a caveat:
 
 | field | when it is present |
 | --- | --- |
 | `publishProgress` | Background execution only — a foreground call has no job record to publish into. |
+| `signal` | Background execution only: it fires when a person presses *Stop*. Check `signal?.aborted` between two units of work and return a partial summary. Nothing else stops a job. |
+| `backgroundJobId` | Background execution only: the id of the job. |
+| `requestId` | The id of the API request, for `ok(data, { requestId })`. |
 | `clientSignal` | Foreground execution only. It fires when the person closes the window or loses the connection. Wrap a wait that only **reads** (a preview of a remote page) in `whileCallerWaits(context, …)`, so that nobody's request stays queued. Never use it around a write: an action that has begun to write finishes. |
 | `clientIp` | The proxy-validated client address, for an action that appends an [activity row](../../core/system/logger.md). Under background execution it is the value captured at **submit** time: the job outlives the request that started it, so there is no live socket to ask. |
 
@@ -89,7 +97,7 @@ The client sends this (built by the JS helper `this.tool_request()`):
 
 1. `options` must be an object (or absent);
 2. the tool name must match `^tool_[a-z0-9_]+$` — rejected before any lookup;
-3. + 4. the tool must be **ACTIVE** in dd1324 **and** authorized for the calling user (`getUserTools` in `registry.ts`: admins get every active tool; others the profile-granted dd1067 set + `always_active` dd1601 tools);
+3. + 4. the tool must be **ACTIVE** in dd1324 **and** authorized for the calling user (`getUserTools` in `registry.ts`: only the superuser holds every active tool; every other user, global administrators included, holds the profile-granted dd1067 set + the `always_active` dd1601 tools);
 5. the tool must have a **loaded server module** (`getLoadedTool`);
 6. the method must be a key of the module's `apiActions` (`resolveAction`, the allowlist lookup);
 7. the action's declarative permission gate must pass (`assertActionPermission`) — **before** any background fork;
@@ -114,17 +122,20 @@ The client sends this (built by the JS helper `this.tool_request()`):
 **Declare the gate on the target the action WRITES.** When the effect target is not a top-level option — the scope rides in `options.sqo` (`tool_update_cache::update_cache` re-saves the selected components on every matched row), in a nested client map (`tool_import_files` writes into every `tool_config.ddo_map` destination), or the handler pins a section by constant (`tool_hierarchy` writes `hierarchy1/<section_id>` whatever `section_tipo` arrives) — use `targets` and derive the write targets **off the same keys the handler reads**. A `section`/`tipo` gate on a sibling field authorizes something the action never touches and leaves what it does touch ungated. A target the handler can only resolve at run time — an ontology-derived portal section, or a RECORD it binds while running (a filename prefix, a matcher hit, a role write's destination) — is authorized inside the handler at the point it is bound, before the first write into it, through the save door's own record-scope rule (`assertRecordWriteTarget`); a record created in the same run is admitted as a create is. `test/unit/action_scope_binding_tripwire.test.ts` binds every such handler to its extractor; `permission: null` remains the named exemption for an action no declarative kind can express, and it must say in `gatedInHandler` what the handler does instead.
 
 !!! warning "Never list lifecycle hooks"
-    `isAvailable`, `onRegister`, `onRemove`, `onBoot` and `httpRoutes` are called by the framework, not remotely. `loader.ts` throws (refusing to load the tool) if any of them appears as a key of `apiActions`.
+    `isAvailable`, `onRegister`, `onRemove`, `onBoot`, `onAccountRevoked` and `httpRoutes` are called by the framework, not remotely. `loader.ts` throws (refusing to load the tool) if any of them appears as a key of `apiActions`.
 
 ## Background execution
 
 Long-running actions can run detached: the client passes `options.background_running = true`. Bun's server is a **persistent process**, so `scheduleBackground` (`src/core/tools/background.ts`) runs the handler as a fire-and-forget promise plus an in-process job record — it returns an `ok` envelope with the job id as an extension key immediately and runs the handler afterwards, capturing the outcome on the job record (`getBackgroundJob(id)`).
 
-The method must ALSO be listed in the module's `backgroundRunnable`:
+The method must ALSO be listed in the module's `backgroundRunnable`, and every listed method needs its job lane in `backgroundLanes`. Without a lane every background call is refused (`tool.background_lane_undeclared`):
 
 ```ts
 backgroundRunnable: ['my_long_method'],
+backgroundLanes: { my_long_method: 'maintenance' },
 ```
+
+A lane is a queue with its own number of simultaneous jobs: `media`, `transcription`, `rag`, `maintenance`, `export` or `export_file`. Choose the one whose work yours is like, so that it waits behind its own kind. On `maintenance` each user, except the superuser, may hold a limited number of queued and running jobs (`DEDALO_JOB_LANE_MAINTENANCE_PER_USER`, see [Configuration](../../administration/configuration/config.md)); one more is refused (`tool.too_many_maintenance_jobs`), nothing queued.
 
 The declarative permission gate already ran (step 7 above) **before** the background fork, so unauthorized callers are refused observably, not silently queued. The background executor does not re-run the per-action gate; keep imperative asserts inside long-running write handlers as defense in depth (see `tool_propagate_component_data`'s handler, which re-derives its own gate because the target is SQO-wide, not a single record).
 
@@ -150,7 +161,7 @@ The claim is your attestation. The framework checks the doors it can name — no
 
 What the declaration changes:
 
-- **No idempotency ledger.** The browser transport stamps every request it may resend with an idempotency key, and the server executes a stamped request once and replays its answer. For a mutating action that is the protection against a duplicate record. For an action that cannot have written anything it only does harm: a handler that throws (an upstream `external.http_status`) leaves an *ambiguous* reservation, the transport retries the retryable error under the same key, and the retry is answered `idempotency.outcome_unknown` — hiding the real error. A read-only action is never ledgered, so every attempt re-executes and answers its own outcome. The server decides this from the **loaded module's** declaration, never from the client, and any doubt (unknown tool or action, a background request, a caller the tool is not granted to) keeps the request ledgered.
+- **No idempotency ledger.** The browser transport stamps every request it may resend with an idempotency key, and the server executes a stamped request once and replays its answer. For a mutating action that is the protection against a duplicate record. For an action that cannot have written anything it only does harm: a handler that throws (an upstream `external.http_status`) spends the key. The answer says so with `idempotency_spent: true`, the transport stops there, and a resend under the same key is answered `idempotency.outcome_unknown` instead of being run. A read-only action is never ledgered, so every attempt re-executes and answers its own outcome. The server decides this from the **loaded module's** declaration, never from the client, and any doubt (unknown tool or action, a background request, a caller the tool is not granted to) keeps the request ledgered.
 - **A read-only request scope.** The handler runs inside `runReadOnly` (`src/core/security/read_only_scope.ts`). Every door that writes a record, an item-id counter, a history row, an activity row or a job (`matrix_write.ts`, `time_machine.ts`, the job manager's `submit`) refuses there with `internal.invariant` — a wrong declaration fails loudly instead of skipping the ledger for a writer. One refusal is quiet: the activity log's writer (`logActivity`) never throws, by design (an audit write must not fail the user's action), so inside the scope the row is dropped and the refusal is a line in the server log. A read-only action that logs activity is therefore not failed at runtime; the static check below is what names it.
 
 What the loader enforces (`validateToolModule`; a violation keeps the tool out of the registry, like any contract breach): only the literal `true` is accepted; the action may not be in `backgroundRunnable` (a job is a write, and a request that asks for background execution is never classified read-only); and a level-gated action must declare `minLevel: 1` explicitly — exactly 1: `0`, a negative number or `NaN` would pass the level comparison for every caller and leave the action with no level gate at all.
@@ -214,6 +225,8 @@ A `robots.txt` larger than 512 KiB is read up to that size and the rest is ignor
 
 The door sends one request at a time per **origin** — scheme, host and port, so `example.org` and `www.example.org` are paced separately, while `example.org.` (with the trailing dot) is the same server as `example.org` and shares its pace and its `robots.txt`. The pace belongs to the installation, not to your job: every user and every job share it, because the remote site sees one Dédalo. A request holds the origin's turn until its whole body has arrived, and the next one starts at least 3 seconds after it ended. A site's `Crawl-delay` lengthens that interval, up to 60 seconds. A `429` or `503` answer with `Retry-After` makes the next request to that origin wait that long, also capped at 60 seconds. Each redirect hop is a request of its own and takes its own turn.
 
+**A person waits at most 30 seconds for a turn; a background job has no limit.** Everything your action does outside a background job is a person's request. The queue and the pause count together, for each hop. When the turn is known to come later than that, the call is refused at once with `rate.limited` and nothing is sent. One person holds at most 5 places in a site's queue; their other requests wait in a line of their own, and those 30 seconds count from there. A person is also refused at once when 128 people are already queued for the site, or when 512 sites are being paced. So a site with a long `Crawl-delay`, or one that answered `Retry-After: 60`, refuses a person's next request. Run in the background any work that makes several requests to one site; keep the foreground for a single page a user is waiting for, and tell that user to try again on `rate.limited`.
+
 `onWait(ms, origin)` is called before each wait. While your request is queued behind another one to the same origin, `ms` is the least that wait can last; once the pause is known, `ms` is the pause. Stopping the background job ends any of these waits at once. An `onWait` that throws is logged and ignored: the wait goes on, and the origin's queue is never held up by it.
 
 ### Limits
@@ -258,27 +271,28 @@ Recognising a bot-challenge page served with status 200 (the `cf-mitigated` head
 | `harvest.robots_unavailable` | `robots.txt` could not be read (retryable) | the site |
 | `harvest.too_large` | the body passed `maxBytes` | the site and the limit |
 | `harvest.unexpected_type` | `expectContentType` did not match | the site and the media type it sent |
+| `rate.limited` | a person's request (never a background job's) would wait more than 30 seconds for the site's turn, or a queue is full (retryable) | a fixed sentence; when the turn is known, also how long to wait |
 | `security.ssrf_blocked` | an address is not public (private, loopback, DNS failure…) | a fixed sentence only; the address stays in the server log |
 | `security.outbound_failed` | a timeout, a stalled body, a network failure, or the job was stopped (retryable) | a fixed sentence only |
 | `internal.invariant` | your call is wrong: a header you may not set, a bad limit, a body without `POST`, an allowlist entry that is not a host | a fixed sentence only |
 
 The site named on the wire is the origin you asked for, never a path, a query or credentials, never a resolved address. The exception is every `robots.txt` verdict — `harvest.robots_disallowed`, `harvest.robots_unavailable` and `harvest.refused` with reason `robots_too_complex` or `robots_redirect_refused`: after a redirect they name the site whose `robots.txt` decided, which has already answered from a public address. A URL that does not parse has no site, so `harvest.refused` with reason `unparseable` names the fixed text `(not a web address)`, never what was typed. The addresses the guard refused, and the host a refused redirect pointed at, go to the server log only.
 
-When a tool reports failures per item (one line per lot or per image), put the error system's wire body in the result, never `error.message`. The message is a log field: it can name the address the guard refused.
+When a tool reports failures per item (one line per lot or per image), put a report issue in the result, never `error.message`. The message is a log field: it can name the address the guard refused. `reportIssue` logs the thrown value and answers the wire body plus the `request_id` of that log line; nothing else logs an error you catch.
 
 ```ts
-import { toDedaloError, toErrorBody } from '../../../src/core/errors/index.ts';
+import { reportIssue } from '../../../src/core/errors/report_issue.ts';
 
 try {
   const page = await harvestFetch({ url, hosts: 'public' });
   results.push({ url, status: page.status });
 } catch (error) {
-  // { code, category, message, label_key, retryable, details? } — the same text the user would see
-  results.push({ url, error: toErrorBody(toDedaloError(error)) });
+  // { code, category, message, label_key, retryable, details?, request_id } — the text the user would see
+  results.push({ url, error: reportIssue(error, { subsystem: 'tool_example', coordinates: { url } }) });
 }
 ```
 
-A tool that declares [`reasonKeys`](#the-module) builds that body with `toolErrorBody(tool, 'action', error)` instead, so a `reason_key` in it passes the same check as a thrown one.
+A tool that declares [`reasonKeys`](#the-module) builds that body with `toolErrorBody(tool, 'action', error)` instead: the same report issue, and a `reason_key` in it passes the same check as a thrown one. The converter's own body builders (`toErrorBody` and its siblings) log nothing, so no tool names them (`tool_reason_keys_tripwire`).
 
 ## Configuration (`src/core/tools/config.ts`)
 
@@ -330,6 +344,7 @@ Precedence, per entry: the *Tools configuration* record (dd996) first, then the 
 | `onRegister` | `() => Promise<void>` | after the registry record is reconciled during `importTools()`. Sanctioned place for setup (e.g. seeding a dd996 config record). A throw is logged, never fails the import. |
 | `onRemove` | `() => Promise<void>` | best-effort, before the registry record of a removed tool is deleted. |
 | `onBoot` | `() => ToolBootHandle \| undefined` | once per serving boot (not in a smoke boot), after the tool registry loads (`loader.ts::startToolBootHooks`). For timers the tool owns — tool_export's TTL sweeper. Must not block: arm and return. The returned `{stop()}` runs on shutdown. A throw is logged (`[tools] <name>.onBoot failed`), never fatal. |
+| `onAccountRevoked` | `(userId: number) => Promise<number>` | after an account lost its access (deactivated, deleted, password changed), in every process that writes records. For work the tool runs in a service of its own, outside the engine: tool_sitebuilder stops the account's running agent turns. Return how many pieces of work were stopped. Do not stop background jobs here: the engine stops those itself. A throw is reported, and the activity row of the revocation says `failed`. |
 
 ## HTTP routes (`httpRoutes`)
 
@@ -354,9 +369,9 @@ httpRoutes: [
 
 `importTools({dryRun})` scans the roots, parses each `register.json`, detects its format, and validates it:
 
-- top-level `components` key → legacy v6 dump — **not supported this wave** (none of the 34 in-repo tools use it, so this has not blocked any real port);
+- top-level `components` key → legacy v6 dump — **not supported this wave** (no in-repo tool uses it);
 - top-level `name` key → the flat **authoring** format (`authoringRegisterSchema`, a Zod mirror of `src/core/tools/register.schema.json`) — converted to the column-keyed shape;
-- column-keyed (`data`/`string`/`relation`/…) → pass-through, validated as-is. **All 34 in-repo `register.json` files are this form** — they are seeded matrix-row dumps, not hand-authored files.
+- column-keyed (`data`/`string`/`relation`/…) → pass-through, validated as-is. Most in-repo `register.json` files are this form (matrix-row dumps); the newer ones (`tool_identify`, `tool_rag`…) use the flat authoring format.
 
 **Write gating.** `importTools()` without options is a **dry run**: for every tool it reports whether the registry already reflects the declared identity (empty diff = no-op), writing nothing. A caller writes by passing `dryRun: false` — the installer, the *Register tools* widget, and the code update's ancillary phase (which passes `keepStoredActive: true`, so each tool keeps the Active value an administrator stored).
 

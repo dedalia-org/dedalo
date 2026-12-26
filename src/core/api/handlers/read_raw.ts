@@ -48,6 +48,7 @@ import {
 	getMatrixTableFromTipo,
 	getModelByTipo,
 } from '../../ontology/resolver.ts';
+import { pushWeighed } from '../../resolve/emission_budget.ts';
 import { runSearch } from '../../search/search_statement.ts';
 import { buildSearchSql } from '../../search/sql_assembler.ts';
 import type { Principal } from '../../security/permissions.ts';
@@ -56,6 +57,7 @@ import {
 	doorComponentAllowed,
 	projectAuthorizedColumns,
 	type ReadDoorScope,
+	readableStoredSlice,
 } from '../../security/read_door.ts';
 import { redactStoredSlice } from '../../security/secret_value.ts';
 
@@ -108,7 +110,7 @@ export async function readRaw(input: ReadRawInput, principal?: Principal): Promi
 			componentTipo: input.tipo,
 		});
 		for (const row of rows) {
-			rawData.push(await componentValueOf(scope, input, row, columnName));
+			pushWeighed(rawData, await componentValueOf(scope, input, row, columnName));
 		}
 		return { result: rawData, table };
 	}
@@ -116,7 +118,7 @@ export async function readRaw(input: ReadRawInput, principal?: Principal): Promi
 	if (type === 'section') {
 		// fetch_all: the matched rows' jsonb columns (PHP db_result->fetch_all()).
 		for (const row of rows) {
-			rawData.push(await sectionRowOf(scope, row));
+			pushWeighed(rawData, await sectionRowOf(scope, row));
 		}
 		return { result: rawData, table };
 	}
@@ -193,7 +195,13 @@ async function componentValueOf(
 		| null
 		| undefined;
 	// D3 (RCX-134): keyed on the tipo's ONTOLOGY model, not input.model.
-	return await redactStoredSlice(input.tipo, column?.[input.tipo] ?? null);
+	const stored = await readableStoredSlice(
+		scope,
+		{ sectionTipo: row.section_tipo, sectionId: row.section_id },
+		input.tipo,
+		column?.[input.tipo] ?? null,
+	);
+	return await redactStoredSlice(input.tipo, stored);
 }
 
 /** One matched row, whole: every key of every column is a component read of the row's OWN section. */
@@ -249,9 +257,15 @@ async function harvestTargetLocators(
 			sectionId: row.section_id,
 		});
 		if (!allowed) continue;
-		for (const locator of componentEntries) {
+		const readable = (await readableStoredSlice(
+			scope,
+			{ sectionTipo: row.section_tipo, sectionId: row.section_id },
+			componentTipo,
+			componentEntries,
+		)) as unknown[];
+		for (const locator of readable) {
 			if ((locator as { section_tipo?: string } | null)?.section_tipo === targetTipo) {
-				out.push(locator);
+				pushWeighed(out, locator);
 			}
 		}
 	}

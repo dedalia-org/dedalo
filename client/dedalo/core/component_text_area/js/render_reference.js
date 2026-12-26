@@ -5,10 +5,13 @@
 
 
 // imports
+	import {a11y} from '../../common/js/a11y.js'
 	import {ui} from '../../common/js/ui.js'
 	import {render_value} from '../../common/js/utils/render_escape.js'
 	import {get_instance, find_instances} from '../../common/js/instances.js'
 	import {clone, same_section_id} from '../../common/js/utils/index.js'
+	import {get_display_value, get_reuse_values} from './tag_reuse_values.js'
+	import {set_tag_locator} from './tag_actions.js'
 
 
 
@@ -40,41 +43,6 @@
 *
 * @module render_reference
 */
-
-
-
-/**
-* GET_DISPLAY_VALUE
-* Resolve the display string of a datum child item (the referenced record's
-* label component as emitted by the tags_reference portal expansion).
-*
-* Wire contract (v7): `entries` holds the requested-lang slice of raw items
-* `{id, lang, value}`; `fallback_value` holds the raw items of the FIRST
-* non-empty other lang and exists ONLY when the requested-lang slice is empty
-* (server cadence: lang equivalences → main data lang → lg-nolan → project
-* langs — src/core/resolve/component_data.ts resolveComponentValue). It is
-* therefore NEVER in the current lang: filtering it by `self.lang` (the old
-* v6-era consumption) can never match, and the v6 flat-string shape that
-* `.join(' | ')` assumed is gone — each entry is an object now.
-*
-* @param {Object} item - datum.data child item ({entries, fallback_value, ...})
-* @returns {string} resolved display string ('' when nothing resolves)
-*/
-const get_display_value = (item) => {
-
-	if (!item) {
-		return ''
-	}
-	// entries (current lang) wins; else the server-resolved fallback slice
-	const source = (item.entries && item.entries.length > 0)
-		? item.entries
-		: (item.fallback_value || [])
-
-	return source
-		.map(el => (el && typeof el === 'object') ? el.value : el)
-		.filter(value => value !== null && value !== undefined && value !== '')
-		.join(' | ')
-}//end get_display_value
 
 
 
@@ -264,31 +232,8 @@ export const render_reference = async function(options) {
 			? ar_tags_values.filter(el => el.tag_id === view_tag.tag_id && el.tag_type === 'reference')
 			: []
 
-		// Build the list of reusable locators: iterate datum.data entries to enrich
-		// each locator with a human-readable display_value resolved from the server
-		// data (entries / fallback_value — see get_display_value).
-		// Iterating in reverse so most-recently added entries appear first.
-		const existing_values = []
-		for (let i = all_tag_data.length - 1; i >= 0; i--) {
-			const current_locator = all_tag_data[i]
-
-			// Check whether a datum.data entry exists for this locator's pointed-at
-			// section (from_component_tipo + section_tipo + section_id). Only locators
-			// whose referenced record is present in datum get a display_value.
-			const found = component_tags_reference.datum.data.find(el =>
-				el.from_component_tipo === current_locator.from_component_tipo &&
-				el.section_tipo === current_locator.section_tipo &&
-				same_section_id(el.section_id, current_locator.section_id)
-			)
-
-			if(found){
-				const used_locator = clone(current_locator)
-				// resolved display string (entries in current lang, else the
-				// server fallback slice) — see get_display_value wire notes
-				used_locator.display_value = get_display_value(found)
-				existing_values.push(used_locator)
-			}
-		}
+		// the locators the user can reuse, each with its display_value
+		const existing_values = get_reuse_values(component_tags_reference, all_tag_data)
 
 	// get the reference portal
 	// used as temporal portal to search into thesaurus and get the locator to be assigned to the tag
@@ -428,7 +373,7 @@ export const render_reference = async function(options) {
 				existing_value_node.activated = false
 				existing_value_node.key = i
 				ar_existing_value_node.push(existing_value_node)
-				existing_value_node.addEventListener("mouseup", async function(e) {
+				const existing_value_node_handler = async function(e) {
 					e.stopPropagation()
 					// remove all selected node classes
 					for (let i = ar_existing_value_node.length - 1; i >= 0; i--) {
@@ -466,7 +411,8 @@ export const render_reference = async function(options) {
 						action	: 'set_data',
 						value	: temp_value
 					})])
-				})
+				}
+				a11y.make_activable(existing_value_node, {on_activate : existing_value_node_handler})
 			}
 
 	// footer
@@ -538,7 +484,7 @@ export const render_reference = async function(options) {
 				text_content	: get_label.apply || 'Apply',
 				parent			: footer
 			})
-			button_apply.addEventListener('mouseup', async function(e) {
+			const button_apply_handler = async function(e) {
 				e.stopPropagation()
 
 				// reuse check. The temporal portal shows the reused term, but the user can still
@@ -581,48 +527,11 @@ export const render_reference = async function(options) {
 					// see the ontology node properties
 					delete new_locator.type
 
-					// Persist the locator into the tags_reference portal. `link_records`
-					// is the v7 relation verb (it stamps from_component_tipo and saves
-					// through the normal portal change_value path); the v6 `add_value`
-					// this code shipped with never existed in the v7 client, so Apply
-					// crashed here and the reference never reached the text.
-					// THE OUTCOME IS READ. `link_record`'s bare boolean cannot tell the
-					// one benign non-landing — `duplicate`, the locator is ALREADY linked,
-					// and the span must still be stamped — from a real refusal
-					// (data_limit, api_error, refused_by_server), which must NOT stamp
-					// anything: a reference attribute over an unsaved relation points the
-					// prose at a link the database does not hold. So the door is called by
-					// its outcome-returning name and the refusal reason decides.
-					// (!) No toast here: a refusal that came from the server travelled
-					// through change_value -> data_manager.request, which published its
-					// ApiError, and error_dispatch's deduped_toast rendered it ONCE. A
-					// direct render_error_toast would double-notice the same failure.
-					// ONE LOCATOR BY TAG. The previous tag locators are replaced, not kept:
-					// keeping them piled up every pick of the tag in the tags_reference
-					// portal, and a value deleted in this modal (temporal) never left it.
-					// - new locator already linked to the tag: only the others are unlinked
-					//   (link_records would refuse it as `duplicate` before its removes run).
-					// - else: `replace_entries` removes them in the SAME save as the insert.
-					const same_locator = (el) => el.section_tipo===new_locator.section_tipo
-						&& same_section_id(el.section_id, new_locator.section_id)
-					const already_in_tag = locator.some(same_locator)
-					if (already_in_tag) {
-						const stale_entries = locator.filter(el => !same_locator(el))
-						if (stale_entries.length > 0) {
-							const unlinked = await component_tags_reference.unlink_record(stale_entries)
-							if (unlinked!==true) {
-								return
-							}
-						}
-					}else{
-						const link_outcome	= await component_tags_reference.link_records([new_locator], {
-							replace_entries : locator
-						});
-						const already_linked	= link_outcome.refused.some(el => el.reason==='duplicate')
-						if (link_outcome.linked.length!==1 && already_linked===false) {
-							console.error('(!) [render_reference] reference NOT stamped: link refused', link_outcome.refused);
-							return
-						}
+					// Persist the locator into the tags_reference portal, in place of the ones
+					// the tag had. THE OUTCOME IS READ: a refusal must NOT stamp anything, or the
+					// prose points at a link the database does not hold.
+					if (await set_tag_locator(component_tags_reference, locator, new_locator)!==true) {
+						return
 					}
 
 					// get the data from the new locator
@@ -685,7 +594,8 @@ export const render_reference = async function(options) {
 
 				// remove the modal
 					modal.remove()
-			})
+			}
+			a11y.make_activable(button_apply, {on_activate : button_apply_handler})
 
 	// save editor changes to prevent conflicts with modal components changes
 		// text_editor.save()

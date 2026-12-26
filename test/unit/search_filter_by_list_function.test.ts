@@ -298,12 +298,23 @@ describe("filter_by_list format:'function' (DEPRECATED reader, WC-012)", () => {
 		).rejects.toThrow(/unknown use_function/);
 	});
 
-	test('malformed flat key contributes nothing (no crash, unfiltered)', async () => {
-		if (!dbReady) return;
-		const unfiltered = await runCount({ $and: [] });
-		const total = await runCount({
-			$and: [{ $or: [functionClause('relations_flat_fct_st_si', "bad'); DROP--")] }],
-		});
-		expect(total).toBe(unfiltered);
+	test('a malformed flat key is refused, never dropped (it listed the whole section)', async () => {
+		expect(dbReady).toBe(true);
+		for (const key of [
+			"bad'); DROP--", // not the key alphabet
+			'', // no key
+			`${FILTER_COMPONENT}_${CATALOGUE_SECTION}`, // one part missing
+			`${FILTER_COMPONENT}_${CATALOGUE_SECTION}_1_2`, // one part too many
+			`${FILTER_COMPONENT}_${CATALOGUE_SECTION}_x`, // the record id is no number
+			`_${CATALOGUE_SECTION}_1`, // an empty part
+		]) {
+			await expect(
+				runCount({ $and: [{ $or: [functionClause('relations_flat_fct_st_si', key)] }] }),
+				key,
+			).rejects.toMatchObject({
+				code: 'search.invalid_sqo',
+				publicMessage: expect.stringContaining('cannot be read'),
+			});
+		}
 	});
 });

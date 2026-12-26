@@ -19,7 +19,7 @@
  * never adopted. Mutants: adoption of a `writer` identity under a witness → red; the
  * floor's identity check removed → red.
  */
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import * as nodeFs from 'node:fs';
 import {
 	existsSync,
@@ -119,6 +119,42 @@ describe('RCZ-163: the marker store the floor trusts is the one it published fro
 		expect(identity?.origin).toBe('writer');
 		expect(await floor()).toBeNull();
 		expect(witness()).toBe(identity?.id ?? 'missing');
+	});
+
+	test('RDA-571: a media volume with no hard links: publishes land, the store is stamped once, no temp stays', async () => {
+		for (const code of ['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS']) {
+			rmSync(store, { recursive: true, force: true });
+			const link = spyOn(nodeFs.promises, 'link').mockImplementation(async () => {
+				throw Object.assign(new Error(code), { code });
+			});
+			try {
+				await Promise.all([
+					applyTableState(DB, TABLE, TIPO, [1], []),
+					applyTableState(DB, TABLE, TIPO, [2], []),
+				]);
+				const first = await readMarkerStoreIdentity(store);
+				expect(first?.origin, code).toBe('writer');
+				await applyTableState(DB, TABLE, TIPO, [3], [1]);
+				expect(await readMarkerStoreIdentity(store), code).toEqual(first);
+				expect(link, code).toHaveBeenCalled();
+			} finally {
+				link.mockRestore();
+			}
+			expect(readdirSync(join(store, 'pub')).sort(), code).toEqual([`${TIPO}_2`, `${TIPO}_3`]);
+			const kept = readdirSync(store);
+			expect(kept.length).toBeGreaterThan(1);
+			expect(kept.filter((name) => name.includes('.tmp-'))).toEqual([]);
+		}
+		// any other refusal is still a failure
+		rmSync(store, { recursive: true, force: true });
+		const link = spyOn(nodeFs.promises, 'link').mockImplementation(async () => {
+			throw Object.assign(new Error('EIO'), { code: 'EIO' });
+		});
+		try {
+			await expect(applyTableState(DB, TABLE, TIPO, [1], [])).rejects.toThrow('EIO');
+		} finally {
+			link.mockRestore();
+		}
 	});
 
 	test('an outage + one publish: the re-created store is REFUSED by the floor and by planCopy', async () => {

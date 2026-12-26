@@ -45,9 +45,9 @@ through a process function, and returns a flat array of
 Widgets never appear on their own in a section. They are always **hosted** by a
 [`component_info`](../components/component_info.md) field that lists them in its
 ontology `properties.widgets` and aggregates every widget's output into its own
-value. The live compute is a **fallback**: the section read serves the
-component's **stored** misc value when the client save cycle already
-persisted one, and only computes live when the row is empty. The one other
+value. Every read computes it **live**: a misc value stored in the record by an
+older version is ignored and counted (`component_info_stored_value_ignored`),
+never served. The one other
 server entry point is the
 [`dd_component_info` `get_widget_data`](#async-widgets-the-dd_component_info-api)
 API action, the delivery path for **async** widgets.
@@ -114,7 +114,8 @@ export type InfoWidgetDescriptor =
 | `sectionTipo` / `sectionId` | the host record the widget reads from |
 | `mode` | `edit` / `list` / `search` / `tm` |
 | `lang` | the request-scoped data language (`currentDataLang()`, not a static constant) |
-| `userId` / `isAdmin` | the request principal, for user-scoped tool availability (`media_icons`); absent → the superuser tool set |
+| `principal` | who the value is computed for; decides only which tools `media_icons` offers (absent → the superuser tool set), never what a value holds: a widget [shows its whole set to every reader](../components/component_info.md#what-a-reader-sees) |
+| `publishedAs` | set by a publication only: the user who runs it, whose record access bounds what becomes public |
 
 Every widget reads its inputs through `readWidgetComponentData(sectionTipo,
 sectionId, componentTipo)` — the full stored item array, **no** lang
@@ -291,11 +292,11 @@ the pre-aggregated user-stats pipeline (`src/core/area_maintenance/user_stats.ts
     pipeline exists to avoid.
 
 !!! note "Where the saved days come from"
-    Every night at 03:00 in the installation's time zone (`DEDALO_TIMEZONE`, the
-    clock every activity row is recorded in), and once shortly after the server
+    Every night at 03:00 in the installation's time zone (`DEDALO_TIMEZONE`), and once shortly after the server
     starts, Dédalo runs a background job on the maintenance lane that saves each
-    user's activity days up to yesterday on that same clock — a day is saved only
-    once it is over there, whatever the host's own clock says — for every user with activity since
+    user's activity days up to yesterday on the **database's** clock, the one that
+    dates every activity row — a day is saved only once it is over there, whatever
+    `DEDALO_TIMEZONE` or the host's own clock says — for every user with activity since
     their last saved day, starting from that day (`user_stats_scheduler.ts`,
     `runUserStatsCatchUp`). So on a running installation the live tail is today plus
     any day since the last pass, and a user with no saved history is one who has not
@@ -356,8 +357,8 @@ ontology-supplied string would be a code-injection vector.
 
 ### Emit / API integration
 
-- `src/core/components/component_info/emit.ts` — the emit hook (stored-wins /
-  live-fallback, WC-026 normalize, edit datalist attach, principal threading).
+- `src/core/components/component_info/emit.ts` — the emit hook (always the
+  live compute, WC-026 normalize, edit datalist attach, principal threading).
 - `src/core/api/handlers/dd_component_info.ts` — the `get_widget_data` action.
 - `src/core/section/record/observers.ts` `recomputeInfoObserver` — observer
   recompute on saves (see [Server-side observers](../system/observers.md)).

@@ -26,6 +26,7 @@ import {
 	mkdirSync,
 	openSync,
 	readdirSync,
+	renameSync,
 	rmSync,
 	utimesSync,
 	writeFileSync,
@@ -77,6 +78,7 @@ const SECOND_TRANSCRIPT = 'zzfrg8';
 const VIRTUAL = 'zzfrg9';
 const MAIN_LANG = config.lang.dataLangDefault;
 const OTHER_LANG = MAIN_LANG === 'lg-fra' ? 'lg-deu' : 'lg-fra';
+const CLEARED_LANG = 'lg-zzc';
 
 /**
  * The record's transcription: four index tags, each between its own time codes.
@@ -154,6 +156,8 @@ const S = situation({
 					[LANG_TRANSCRIPT]: [
 						{ id: 1, lang: OTHER_LANG, value: entry(30, '00:00:07.000', '00:00:08.000') },
 						{ id: 2, lang: MAIN_LANG, value: entry(30, '00:00:05.000', '00:00:06.000') },
+						// a cleared translation: the item stays, with no text
+						{ id: 3, lang: CLEARED_LANG, value: '<p></p>' },
 					],
 					[SECOND_TRANSCRIPT]: [
 						{
@@ -284,6 +288,11 @@ describe('RCZ-123 B: the span is the record’s index tag', () => {
 			tcInSeconds: 5,
 			tcOutSeconds: 6,
 		});
+		// nor does a CLEARED translation hide the tag (RDA-180)
+		expect(await resolveIndexTagSpan(target(LANG_AV, '30', CLEARED_LANG))).toEqual({
+			tcInSeconds: 5,
+			tcOutSeconds: 6,
+		});
 	});
 
 	test('a transcription the caller cannot read answers exactly as one without the tag', async () => {
@@ -368,6 +377,75 @@ describe('RCZ-123 B: the span is the record’s index tag', () => {
 		}
 	});
 
+	// RDA-280: every refusal reached the client as 500 media.action_failed, although the
+	// contract and the API page name its code and its sentence says what to repair.
+	test('the ACTION answers a refusal with its own code and sentence; a failure stays media.action_failed', async () => {
+		plantSource();
+		const ask = async (tag_id: string, options: Record<string, unknown> = {}) =>
+			mustGet(componentAvApiActions.download_fragment, 'action')(
+				{
+					action: 'download_fragment',
+					source: { tipo: AV, section_tipo: SECTION, section_id: RECORD, tag_id, lang: 'lg-eng' },
+					options,
+				} as never,
+				{
+					requestId: 'rda280',
+					clientIp: '127.0.0.1',
+					principal: await permissions.resolvePrincipal(-1),
+				} as unknown as ApiRequestContext,
+			).then(
+				() => null,
+				(error: { code?: string; publicMessage?: string }) => error,
+			);
+		const core = fragmentModule.buildAvFragment;
+		const scratch = spyOn(fragmentModule, 'buildAvFragment').mockImplementation((req) =>
+			core({ ...req, pathOpts }),
+		);
+		try {
+			expect((await ask('99'))?.code).toBe('media.invalid_timecode');
+			expect((await ask('20'))?.publicMessage).toContain('no time to cut');
+			expect((await ask('x_1'))?.code).toBe('media.invalid_identifier');
+			const master = mustGet(av.masterQualities[0], 'av master tier');
+			expect((await ask('17', { quality: master }))?.code).toBe('media.invalid_quality');
+			scratch.mockImplementation(async () => {
+				throw new Error('/srv/media/av/404/x.mp4: engine died');
+			});
+			const failure = await ask('17');
+			expect(failure?.code).toBe('media.action_failed');
+			expect(failure?.publicMessage).toBeUndefined();
+		} finally {
+			scratch.mockRestore();
+		}
+	});
+
+	test.if(HAVE_FFMPEG)(
+		'a watermark on an audio-only recording is refused before any cut (RDA-266)',
+		async () => {
+			resetMediaRoot(ROOT);
+			mkdirSync(dirname(sourcePath()), { recursive: true });
+			await runBinary(
+				[
+					config.media.binaries.ffmpeg,
+					...['-y', '-f', 'lavfi', '-i', 'sine=duration=3', '-c:a', 'aac', sourcePath()],
+				],
+				{ nice: false },
+			);
+			const still = fragmentModule.watermarkFilePath(ROOT);
+			mkdirSync(dirname(still), { recursive: true });
+			writeFileSync(still, 'png');
+			const cut = spyOn(ffmpeg, 'buildFragmentArgv');
+			try {
+				await expect(buildAvFragment(request('17', { watermark: true }))).rejects.toMatchObject({
+					code: 'media.unsupported_operation',
+				});
+				expect(cut).not.toHaveBeenCalled();
+			} finally {
+				cut.mockRestore();
+			}
+			expect((await buildAvFragment(request('17'))).url).toContain('/fragments/');
+		},
+	);
+
 	test('a tag the record does not hold is refused before any spawn', async () => {
 		plantSource();
 		const run = spyOn(ffmpeg, 'buildFragmentArgv');
@@ -424,6 +502,35 @@ describe('RCZ-123 B: the span is the record’s index tag', () => {
 			for (const duration of durations) expect(duration).toBeLessThan(3);
 		},
 	);
+
+	for (const ending of ['removed', 'replaced'] as const) {
+		test.if(HAVE_FFMPEG)(
+			`a recording ${ending} during the cut publishes no clip of it (RDA-730; needs ffmpeg)`,
+			async () => {
+				await synthesizeSource();
+				const real = ffmpeg.buildFragmentArgv;
+				// the argv is built right before the spawn: the door that ends the recording runs here
+				const spy = spyOn(ffmpeg, 'buildFragmentArgv').mockImplementation((...args) => {
+					const kept = `${sourcePath()}.kept.mp4`;
+					renameSync(sourcePath(), kept);
+					if (ending === 'replaced') writeFileSync(sourcePath(), 'another recording');
+					return real(kept, args[1], args[2], args[3]);
+				});
+				try {
+					await expect(buildAvFragment(request('17'))).rejects.toMatchObject({
+						code: 'media.file_not_found',
+					});
+				} finally {
+					spy.mockRestore();
+				}
+				const kept = `${basename(sourcePath())}.kept.mp4`;
+				const listing = readdirSync(dirname(sourcePath()), { recursive: true });
+				expect(listing.filter((name) => name !== basename(sourcePath())).sort()).toEqual(
+					[kept, 'fragments'].sort(), // the folder was made, and holds no clip
+				);
+			},
+		);
+	}
 
 	for (const watermark of [false, true]) {
 		test.if(HAVE_FFMPEG)(

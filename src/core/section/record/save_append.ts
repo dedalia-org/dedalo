@@ -12,6 +12,7 @@ import type { ImportAppendPolicy } from '../../components/types.ts';
 import type { DataframePairing } from '../../concepts/subdatum.ts';
 import type { MatrixJsonbColumn } from '../../db/matrix.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
+import type { PickerConstraintReader } from '../../relations/picker_constraint.ts';
 import type {
 	AppendMergeResult,
 	literalEqualityFamilyOf,
@@ -32,12 +33,15 @@ export interface AppendPorts {
 	validateRelationAppendVerdicts: RelationAppendValidator;
 }
 
-/** Resolves a shared sibling item id for a lang-sliced position (`getIdFromKey`). */
+/**
+ * The shared sibling item id of every lang-sliced position (`siblingIdsByPosition`).
+ * It reads `items` ONCE and answers each position from that index: a caller with
+ * many positions over the same items keeps the returned function.
+ */
 export type SiblingIdLookup = (
-	items: unknown[],
-	position: number,
+	items: readonly unknown[],
 	skipLangs: readonly string[],
-) => number | null;
+) => (position: number) => number | null;
 
 /** What the append merge needs from the save it runs inside. */
 export interface AppendSaveContext {
@@ -50,6 +54,8 @@ export interface AppendSaveContext {
 	translatable: boolean;
 	dataframePairing: DataframePairing | null;
 	resolveSiblingId: SiblingIdLookup;
+	/** The save's one constraint reader (RelationInsertContext.constraints). */
+	constraints: PickerConstraintReader;
 }
 
 /** Whether this save is an append-import save (either form of the flag). */
@@ -128,9 +134,7 @@ export function mergeAppendForSave(
 		lang: context.lang,
 		langSliced: context.langSliced,
 		preallocatedIds: typeof options === 'object' ? options.preallocatedIds : undefined,
-		siblingIdAt: context.langSliced
-			? (position) => context.resolveSiblingId(stored, position, [context.lang])
-			: undefined,
+		siblingIdAt: context.langSliced ? context.resolveSiblingId(stored, [context.lang]) : undefined,
 		validateRelation: ports.validateRelationAppendVerdicts,
 		componentTipo: context.request.componentTipo,
 	});

@@ -7,14 +7,14 @@
  * rather than JSON (sessions/sse.ts).
  */
 
-import { json } from '../util/response';
-import { requireActor } from '../security/auth';
-import { NotFoundError, ValidationError } from '../errors';
 import { audit } from '../audit';
-import { siteExists } from '../sites/workspace';
-import { listSessions, readMeta } from '../sessions/store';
-import { startSession, sendMessage, stopSession, slugForSession } from '../sessions/manager';
+import { NotFoundError, ValidationError } from '../errors';
+import { requireActor } from '../security/auth';
+import { sendMessage, slugForSession, startSession, stopSession, withLiveState } from '../sessions/manager';
 import { sessionEventStream } from '../sessions/sse';
+import { listSessions, readMeta } from '../sessions/store';
+import { siteExists } from '../sites/workspace';
+import { json } from '../util/response';
 
 export async function handleStartSession(req: Request, params: Record<string, string>): Promise<Response> {
   const slug = params.slug;
@@ -24,7 +24,7 @@ export async function handleStartSession(req: Request, params: Record<string, st
   const prompt = String(body.prompt ?? '');
   const driver = normalizeDriver(body.driver);
 
-  const result = await startSession(slug, prompt, driver);
+  const result = await startSession(slug, prompt, driver, undefined, requestedSessionId(body.session_id));
   await audit({ actor, action: 'session_start', site: slug, detail: { session_id: result.session_id } });
   return json(result, 201);
 }
@@ -32,7 +32,7 @@ export async function handleStartSession(req: Request, params: Record<string, st
 export async function handleListSessions(_req: Request, params: Record<string, string>): Promise<Response> {
   const slug = params.slug;
   if (!siteExists(slug)) throw new NotFoundError(`No site named '${slug}'`);
-  return json({ data: await listSessions(slug) });
+  return json({ data: (await listSessions(slug)).map(withLiveState) });
 }
 
 export async function handleSessionEvents(_req: Request, params: Record<string, string>, url: URL): Promise<Response> {
@@ -79,6 +79,18 @@ async function readJson(req: Request): Promise<unknown> {
     throw new ValidationError('Request body must be valid JSON');
   }
 }
+
+/**
+ * The id the ENGINE chose, when it sends one: it records who owns the session before it asks for
+ * it, so an answer that never arrives does not leave a running agent nobody owns (RDA-442).
+ */
+function requestedSessionId(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || !UUID.test(value)) throw new ValidationError('session_id must be a lowercase UUID');
+  return value;
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 function normalizeDriver(value: unknown): 'claude_code' | 'opencode' | 'pi' | undefined {
   if (value === 'claude_code' || value === 'opencode' || value === 'pi') return value;

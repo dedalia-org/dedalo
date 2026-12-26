@@ -26,6 +26,7 @@ import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { $ } from 'bun';
 import {
+	bunSkippedNames,
 	bunTestFailedNames,
 	bunTestFailures,
 	bunTestSummary,
@@ -34,7 +35,7 @@ import {
 	judgeBunTestRun,
 	judgeBunTestRunWithFrozen,
 } from '../../scripts/lib/bun_test_verdict.ts';
-import { daemonStageEnv, runDaemonStage } from '../../scripts/lib/daemon_stage.ts';
+import { daemonPackages, daemonStageEnv, runDaemonStage } from '../../scripts/lib/daemon_stage.ts';
 import { withoutAgentEnv } from '../helpers/bun_agent_env.ts';
 import { removeScratchDir, scratchDir } from '../helpers/scratch_dir.ts';
 import { SUITE_RUN_ROOT_VAR } from '../helpers/suite_run_root.ts';
@@ -89,10 +90,10 @@ describe('verify.ts daemon stages — judged on the runner, not on a log line', 
 		expect(text.match(/(\d+) fail/)?.[1]).not.toBe('0');
 
 		expect(exitCode).toBe(0);
-		expect(bunTestSummary(text)).toEqual({ pass: 2, fail: 0, errors: 0 });
+		expect(bunTestSummary(text)).toEqual({ pass: 2, fail: 0, errors: 0, skip: 0 });
 		expect(judgeBunTestRun(exitCode, text)).toEqual({
 			ok: true,
-			summary: { pass: 2, fail: 0, errors: 0 },
+			summary: { pass: 2, fail: 0, errors: 0, skip: 0 },
 			detail: '2 pass / 0 fail',
 		});
 	}, 60_000);
@@ -102,7 +103,7 @@ describe('verify.ts daemon stages — judged on the runner, not on a log line', 
 		expect(exitCode).not.toBe(0);
 		const verdict = judgeBunTestRun(exitCode, text);
 		expect(verdict.ok).toBe(false);
-		expect(verdict.summary).toEqual({ pass: 1, fail: 1, errors: 0 });
+		expect(verdict.summary).toEqual({ pass: 1, fail: 1, errors: 0, skip: 0 });
 		expect(verdict.detail).toBe('1 pass / 1 fail');
 		// The summary is a witness of its own: a failing tally under a (forged) exit 0 is red.
 		expect(judgeBunTestRun(0, text).ok).toBe(false);
@@ -123,18 +124,49 @@ describe('verify.ts daemon stages — judged on the runner, not on a log line', 
 		).toBeNull();
 	}, 60_000);
 
-	test('wiring: both daemon stages hand their run to the judge; no unanchored tally regex remains', () => {
-		const src = readFileSync(join(import.meta.dir, '../../scripts/verify.ts'), 'utf8');
-		for (const stage of ['site_builder', 'host_agent']) {
-			// The stage spawns through the lib (measured below), WITH the run's scratch root.
-			const start = src.indexOf(
-				`runDaemonStage('publication/${stage}', daemonStageEnv(daemonRoot()))`,
-			);
-			expect(start, `${stage}: stage call not found`).toBeGreaterThan(0);
-			const body = src.slice(start, src.indexOf('results.push', start) + 120);
-			expect(body, stage).toContain('judgeBunTestRun(r.exitCode, text)');
-			expect(body, stage).toContain('ok: verdict.ok');
+	test('leg 4: cases that did not run are counted and named, and a run of nothing but skips is red (RDA-1276)', async () => {
+		const skips =
+			"import { expect, test } from 'bun:test';\ntest.skip('needs docker', () => {});\n";
+		const all = await runScratchSuite('verdict_all_skipped', skips);
+		expect(all.exitCode).toBe(0);
+		for (const judged of [
+			judgeBunTestRun(all.exitCode, all.text),
+			judgeBunTestRunWithFrozen(all.exitCode, all.text, undefined),
+		]) {
+			expect(judged.ok).toBe(false);
+			expect(judged.detail).toBe('0 pass / 0 fail / 1 SKIPPED — no case ran');
 		}
+		const some = await runScratchSuite(
+			'verdict_some_skipped',
+			`${skips}test('runs', () => { expect(1).toBe(1); });\n`,
+		);
+		for (const judged of [
+			judgeBunTestRun(some.exitCode, some.text),
+			judgeBunTestRunWithFrozen(some.exitCode, some.text, undefined),
+		]) {
+			expect(judged.ok).toBe(true);
+			expect(judged.detail).toBe('1 pass / 0 fail / 1 SKIPPED');
+		}
+		expect(bunSkippedNames(some.text)).toEqual(['needs docker']);
+	}, 60_000);
+
+	test('wiring: every daemon stage hands their run to the judge; no unanchored tally regex remains', () => {
+		const src = readFileSync(join(import.meta.dir, '../../scripts/verify.ts'), 'utf8');
+		// The stages are the DERIVED set, publication/server_api/v2 included (RDA-1116), each
+		// spawned through the lib (measured below), WITH the run's scratch root.
+		expect(daemonPackages()).toEqual([
+			'publication/host_agent',
+			'publication/server_api/v2',
+			'publication/site_builder',
+		]);
+		const start = src.indexOf('for (const pkg of daemonPackages()');
+		expect(start, 'the derived daemon stages are not in verify.ts').toBeGreaterThan(0);
+		const body = src.slice(start, src.indexOf('\n	}\n', start));
+		expect(body).toContain('runDaemonStage(pkg, daemonStageEnv(daemonRoot()))');
+		expect(body).toContain('judgeBunTestRun(r.exitCode, r.text)');
+		expect(body).toContain('ok: verdict.ok');
+		// … and the neighbour stage is told of them, or it calls their files uncovered
+		expect(src).toContain('neighbourTests(changed, daemonPackages())');
 		// No daemon stage spawns on its own any more (one would carry no run root).
 		expect(src).not.toMatch(/\$`bash -c "cd publication\//);
 		// In CODE (comment lines dropped), a `(\d+) pass|fail` regex literal must be

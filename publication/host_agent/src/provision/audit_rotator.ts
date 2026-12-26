@@ -53,6 +53,7 @@ export const AUDIT_ROTATOR_FILES: readonly string[] = Object.freeze([
 	'src/provision/layout.ts',
 	'src/provision/lock.ts',
 	'src/provision/root_program.ts',
+	'src/write_all.ts',
 ]);
 
 /** The entry the unit runs, below the copy's directory. */

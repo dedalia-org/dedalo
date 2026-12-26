@@ -201,6 +201,69 @@ describe('MARC21 map application (pure)', () => {
 			transformMarcValue('c1987.', entry({ partial_left_content: 4, date_format: 'year' })),
 		).toEqual({ kind: 'structured', json: '[{"start":{"year":1987}}]' });
 		expect(transformMarcValue('s.d.', entry({ date_format: 'year' })).kind).toBe('refused');
+		// RDA-033/061: a year known only in part, or a span, was stored as another year (19, 199, 1990)
+		for (const text of ['19--', '199-', '19uu', '18..', '199?', '1990-2000', '19871988', '1987?']) {
+			expect(transformMarcValue(text, entry({ date_format: 'year' }))).toEqual({
+				kind: 'refused',
+				reason: `no exact year in '${text}'`,
+			});
+		}
+		const cut = entry({ partial_left_content: 4, date_format: 'year' });
+		const partial = ['c19--', '[199-?]', '18..', '[19--?]'];
+		// RDA-605: the usual cataloguing forms of an inferred digit, and a spaced placeholder
+		partial.push('199[8]', '199[8?]', '19[98]', '18[90?]', '19 --', '19 uu', '197 ?');
+		for (const text of partial) {
+			expect([text, transformMarcValue(text, cut).kind]).toEqual([text, 'refused']);
+		}
+		// RDA-1390: the rule keeps the first year; a text that says more than that year is told
+		const more = ['1990-2000', '1990-', '1987?', '1987 [i.e. 1978]', '[between 1906 and 1912]'];
+		more.push('ca. 1987', '1987, c1985', '1987 printing', '1990 -', '1990.- 1995');
+		for (const text of more) {
+			const out = transformMarcValue(text, cut);
+			expect([text, out.kind]).toEqual([text, 'structured']);
+			expect((out as { warning?: string }).warning, text).toStartWith(
+				`the date '${text}' was stored as the year 19`,
+			);
+		}
+		for (const text of [
+			'1987',
+			'c1987.',
+			'[1987]',
+			'©1987.',
+			'D.L. 1987',
+			'[c1987]',
+			'cop. 1987,',
+			'+1987',
+			'1987.-',
+			'[1987]. -',
+		]) {
+			expect(transformMarcValue(text, cut), text).toEqual({
+				kind: 'structured',
+				json: '[{"start":{"year":1987}}]',
+			});
+		}
+		// RDA-1768: no digits is no 0, and a number that cannot be held is not another number
+		for (const text of ['s.d.', '[sin paginar]', '90071992547409931', '1234567890123456789012']) {
+			expect(transformMarcValue(text, entry({ partial_left_content: 4 }))).toEqual({
+				kind: 'refused',
+				reason: `no exact number in '${text}'`,
+			});
+		}
+		expect(transformMarcValue('0 p.', entry({ partial_left_content: 4 }))).toEqual({
+			kind: 'literal',
+			text: '0',
+		});
+		// a year of the first millennium is whole when nothing follows its digits
+		for (const text of ['c987', '[987]', '987 ,']) {
+			expect(transformMarcValue(text, cut)).toEqual({
+				kind: 'structured',
+				json: '[{"start":{"year":987}}]',
+			});
+		}
+		expect(transformMarcValue('1987.', entry({ date_format: 'year' }))).toEqual({
+			kind: 'structured',
+			json: '[{"start":{"year":1987}}]',
+		});
 		const languages = { spa: [{ section_tipo: 'lg1', section_id: '1' }], und: [] };
 		expect(transformMarcValue('spa', entry({ dd_data_map: languages }))).toEqual({
 			kind: 'structured',

@@ -3,14 +3,22 @@
  * Acyclic DAG leaf: imports only `./import_files_plan.ts`, `./filename_grammar.ts`, and core leaves.
  */
 
-import { copyFileSync, existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { constants, existsSync, rmSync } from 'node:fs';
+import { copyFile } from 'node:fs/promises';
+import { basename, join, parse } from 'node:path';
 import type { DdDate } from '../../../src/core/concepts/dd_date_time.ts';
 import { withTransaction } from '../../../src/core/db/postgres.ts';
 import { DedaloError } from '../../../src/core/errors/dedalo_error.ts';
 import { sanitizeSegment, stagingDir } from '../../../src/core/media/ingest/add_file.ts';
-import { resolveStagedName } from '../../../src/core/media/ingest/staged_files.ts';
-import { getFileProcessor } from '../../../src/core/tools/import_files_match.ts';
+import {
+	deleteStagedFile,
+	resolveStagedName,
+} from '../../../src/core/media/ingest/staged_files.ts';
+import {
+	type FileProcessor,
+	type FileProcessorOutput,
+	getFileProcessor,
+} from '../../../src/core/tools/import_files_match.ts';
 import { parseFilename } from './filename_grammar.ts';
 import {
 	decodeImportFileName,
@@ -491,6 +499,54 @@ async function processMatchedImportFile(
 	recordMatchedOutcome(state, fileName, plan.length);
 }
 
+/** The names tried for one target's copy before the file is reported as failed. */
+const COPY_NAME_TRIES = 1000;
+
+/**
+ * One target's copy of the staged file, under a staged name NOTHING holds: `proposal`, else
+ * `<stem>-<n>.<ext>`. `<stem>_<id>.<ext>` is a name the operator may have uploaded in the
+ * same batch, and the copy was written over it (RDA-700). ASYNCHRONOUS: a master can be
+ * gigabytes, and a synchronous copy stops every other request (RDA-1616).
+ */
+async function copyStagedForTarget(
+	dir: string,
+	tmpName: string,
+	proposal: string,
+): Promise<string> {
+	const source = join(dir, sanitizeSegment(tmpName));
+	const { name, ext } = parse(sanitizeSegment(proposal));
+	for (let n = 0; n < COPY_NAME_TRIES; n++) {
+		const candidate = n === 0 ? `${name}${ext}` : `${name}-${n}${ext}`;
+		try {
+			await copyFile(source, join(dir, candidate), constants.COPYFILE_EXCL);
+			return candidate;
+		} catch (error) {
+			// swallow:probe a taken name is skipped; any other failure is the file's own
+			if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+		}
+	}
+	throw new DedaloError('resource.conflict', {
+		message: `no free staged name for ${proposal}`,
+		coordinates: { tool: 'tool_import_files' },
+	});
+}
+
+/** Ingest one target's own copy; a refused ingest returns the bytes to staging, so the copy goes. */
+async function ingestTargetCopy(
+	dir: string,
+	tmpName: string,
+	proposal: string,
+	ingest: (stagedName: string) => Promise<void>,
+): Promise<void> {
+	const copy = await copyStagedForTarget(dir, tmpName, proposal);
+	try {
+		await ingest(copy);
+	} catch (error) {
+		rmSync(join(dir, copy), { force: true });
+		throw error;
+	}
+}
+
 async function executeMatchedPlan(
 	cfg: ImportRunConfig,
 	ops: ImportFileOps,
@@ -510,24 +566,17 @@ async function executeMatchedPlan(
 	fileDate: DdDate | null | undefined,
 ): Promise<void> {
 	for (const step of plan) {
-		if (!step.isLast) {
-			copyFileSync(join(dir, sanitizeSegment(tmpName)), join(dir, sanitizeSegment(step.tmpName)));
-		}
-		await ops.ingest(
-			targetSectionTipo,
-			step.targetSectionId,
-			keyDir,
-			step.tmpName,
-			extension,
-			fileName,
-		);
+		const ingest = (stagedName: string): Promise<void> =>
+			ops.ingest(targetSectionTipo, step.targetSectionId, keyDir, stagedName, extension, fileName);
+		if (step.isLast) await ingest(tmpName);
+		else await ingestTargetCopy(dir, tmpName, step.tmpName, ingest);
 		await ops.setRoles({
 			targetSectionTipo,
 			targetSectionId: step.targetSectionId,
 			sectionId: cfg.callerSectionId,
 			currentFileName: step.fileName,
 			mediaFilePath: stagedOriginalPath,
-			mediaDate: step.isLast ? null : fileDate,
+			mediaDate: fileDate,
 			bulkProcessId: ops.ensureRunId,
 		});
 	}
@@ -546,8 +595,7 @@ async function prepareProcessorUnits(
 	cfg: ImportRunConfig,
 	state: ImportRunState,
 	ops: ImportFileOps,
-	outputs: ReadonlyArray<{ fileName: string; tmpName: string; portalComponentTipo?: string }>,
-	extension: string,
+	outputs: readonly FileProcessorOutput[],
 	keyDir: string,
 	host: ImportFileHost,
 	fileName: string,
@@ -557,6 +605,9 @@ async function prepareProcessorUnits(
 	const dates = new Map<string, DdDate | null>();
 	const units: ImportFileUnit[] = [];
 	for (const output of outputs) {
+		// The OUTPUT's own format, not the upload's (a split bmp gives two tif faces), and
+		// refused here when the ingest would refuse it: no record is written yet (RDA-1707).
+		const extension = ops.outputExtension(output.tmpName);
 		const unit =
 			output.portalComponentTipo !== undefined
 				? await preparePortalUnit(
@@ -589,6 +640,49 @@ async function prepareProcessorUnits(
 	return units;
 }
 
+/** What a processor staged; a refused split staged nothing to import. */
+function stagedOutputs(
+	outcome: Awaited<ReturnType<FileProcessor>>,
+): readonly FileProcessorOutput[] {
+	return outcome.ok ? (outcome.outputs ?? []) : [];
+}
+
+/** The files one processor staged, or null when it made none (the reason is reported). */
+async function runFileProcessor(
+	cfg: ImportRunConfig,
+	state: ImportRunState,
+	ops: ImportFileOps,
+	processor: FileProcessor,
+	source: {
+		processorName: string;
+		fileName: string;
+		sourcePath: string;
+		keyDir: string;
+		sectionId: number | null;
+	},
+): Promise<readonly FileProcessorOutput[] | null> {
+	const outcome = await processor({
+		file_name: source.fileName,
+		file_path: source.sourcePath,
+		user_id: ops.userId,
+		key_dir: source.keyDir,
+		section_tipo: cfg.sectionTipo,
+		section_id: source.sectionId,
+		tool_config: cfg.toolConfig,
+		file_processor_properties: cfg.toolConfig.file_processor ?? [],
+		custom_target_quality: cfg.customTargetQuality ?? null,
+		components_temp_data: cfg.componentsTempData,
+	});
+	const outputs = stagedOutputs(outcome);
+	if (outputs.length === 0) {
+		state.errors.push(
+			`${source.fileName}: ${outcome.message || `file_processor '${source.processorName}' produced no output`}`,
+		);
+		return null;
+	}
+	return outputs;
+}
+
 async function processProcessorImportFile(
 	cfg: ImportRunConfig,
 	state: ImportRunState,
@@ -596,7 +690,6 @@ async function processProcessorImportFile(
 	file: ImportFileEntry,
 	fileName: string,
 	tmpName: string,
-	extension: string,
 	keyDir: string,
 ): Promise<void> {
 	const processorName = String(file.file_processor);
@@ -610,71 +703,92 @@ async function processProcessorImportFile(
 	const host = await planImportHost(cfg, state, ops, fileName, file.section_id);
 	if (host === null) return;
 	const sourcePath = join(stagingDir(ops.userId, keyDir), sanitizeSegment(tmpName));
-	const outcome = await processor({
-		file_name: fileName,
-		file_path: sourcePath,
-		user_id: ops.userId,
-		key_dir: keyDir,
-		section_tipo: cfg.sectionTipo,
-		section_id: host.kind === 'existing' ? host.id : null,
-		tool_config: cfg.toolConfig,
-		file_processor_properties: cfg.toolConfig.file_processor ?? [],
-		custom_target_quality: cfg.customTargetQuality ?? null,
-		components_temp_data: cfg.componentsTempData,
-	});
-	await runProcessorOutcome(
-		cfg,
-		state,
-		ops,
-		outcome,
+	const outputs = await runFileProcessor(cfg, state, ops, processor, {
 		processorName,
-		file,
 		fileName,
-		extension,
-		keyDir,
-		host,
 		sourcePath,
-	);
+		keyDir,
+		sectionId: host.kind === 'existing' ? host.id : null,
+	});
+	if (outputs === null) return;
+	try {
+		await importProcessorOutputs(
+			cfg,
+			state,
+			ops,
+			outputs,
+			processorName,
+			file,
+			fileName,
+			keyDir,
+			host,
+			sourcePath,
+		);
+	} finally {
+		// An ingested output has left the staging folder. One left behind came back as a
+		// ready row, and the next Import made a record of it (RDA-1642).
+		const source = basename(sourcePath);
+		removeStagedProcessorOutputs(
+			ops.userId,
+			keyDir,
+			outputs.filter((output) => sanitizeSegment(output.tmpName) !== source),
+		);
+	}
 }
 
-async function runProcessorOutcome(
+/**
+ * Remove the files a processor STAGED that no ingest took: after a refused or failed split
+ * here, and after the standalone `file_processor` action, which cannot ingest them. Anything
+ * we cannot remove is left for the staging sweeper; the refusal is the point.
+ */
+export function removeStagedProcessorOutputs(
+	userId: number,
+	keyDir: string,
+	outputs: readonly FileProcessorOutput[],
+): void {
+	if (keyDir === '') return;
+	try {
+		const dir = stagingDir(userId, keyDir);
+		for (const output of outputs) {
+			rmSync(join(dir, sanitizeSegment(output.tmpName)), { force: true });
+		}
+	} catch {
+		// swallow:cleanup unreachable staged processor outputs are left for the sweeper
+	}
+}
+
+async function importProcessorOutputs(
 	cfg: ImportRunConfig,
 	state: ImportRunState,
 	ops: ImportFileOps,
-	outcome: {
-		ok: boolean;
-		message?: string;
-		outputs?: ReadonlyArray<{ fileName: string; tmpName: string; portalComponentTipo?: string }>;
-	},
+	outputs: readonly FileProcessorOutput[],
 	processorName: string,
 	file: ImportFileEntry,
 	fileName: string,
-	extension: string,
 	keyDir: string,
 	host: ImportFileHost,
 	sourcePath: string,
 ): Promise<void> {
-	if (!outcome.ok || outcome.outputs === undefined || outcome.outputs.length === 0) {
-		state.errors.push(
-			`${fileName}: ${outcome.message || `file_processor '${processorName}' produced no output`}`,
-		);
-		return;
-	}
 	const units = await prepareProcessorUnits(
 		cfg,
 		state,
 		ops,
-		outcome.outputs,
-		extension,
+		outputs,
 		keyDir,
 		host,
 		fileName,
 		sourcePath,
 		file.component_option,
 	);
-	await executeProcessorUnits(state, ops, host, units, fileName, processorName);
+	const written = await executeProcessorUnits(state, ops, host, units, fileName, processorName);
+	// The outputs took the photo's place: left staged, it came back as a ready row and a
+	// second Import made its records again (RDA-728). Any output missing keeps it.
+	if (written === outputs.length) {
+		deleteStagedFile(ops.userId, keyDir, basename(sourcePath));
+	}
 }
 
+/** Write and ingest one upload's outputs; how many of `units` were imported. */
 async function executeProcessorUnits(
 	state: ImportRunState,
 	ops: ImportFileOps,
@@ -682,21 +796,22 @@ async function executeProcessorUnits(
 	units: readonly ImportFileUnit[],
 	fileName: string,
 	processorName: string,
-): Promise<void> {
-	let producedAny = false;
+): Promise<number> {
+	let produced = 0;
 	const failed =
 		units.length > 0
 			? await runImportFile(state, ops, host, units, () => {
 					state.imported += 1;
-					producedAny = true;
+					produced += 1;
 				})
 			: 0;
-	if (producedAny) state.filesProcessed += 1;
+	if (produced > 0) state.filesProcessed += 1;
 	else if (failed === 0) {
 		state.errors.push(
 			`${fileName}: file_processor '${processorName}' produced no importable output`,
 		);
 	}
+	return produced;
 }
 
 async function processSingleImportFile(
@@ -715,7 +830,7 @@ async function processSingleImportFile(
 	const parsed = parseFilename(fileName);
 	const extension = resolveImportExtension(file.extension, parsed.extension ?? undefined, fileName);
 	if (file.file_processor) {
-		await processProcessorImportFile(cfg, state, ops, file, fileName, tmpName, extension, keyDir);
+		await processProcessorImportFile(cfg, state, ops, file, fileName, tmpName, keyDir);
 		return;
 	}
 	if (isMatchMode(cfg)) {
@@ -776,6 +891,9 @@ export async function runImportBatch(
 		await nextFileTurn();
 		if (ops.signal?.aborted) {
 			state.errors.push(`Import cancelled after ${state.counter} of ${state.totalFiles} files`);
+			state.filesNotReached = cfg.filesData
+				.slice(state.counter)
+				.map((left) => String(left.tmp_name ?? left.name ?? ''));
 			break;
 		}
 		const fileStartedAt = Date.now();

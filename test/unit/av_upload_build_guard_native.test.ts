@@ -229,10 +229,10 @@ async function awaitJob(jobId: string): Promise<void> {
 	}
 }
 
-const liveJobsOf = (identity: MediaIdentity): number =>
-	mediaJobs
-		.jobsForRecord(identity.sectionTipo, identity.sectionId)
-		.filter((job) => job.status === 'queued' || job.status === 'running').length;
+const liveJobsOf = async (identity: MediaIdentity): Promise<number> =>
+	(await mediaJobs.jobsForRecordAsync(identity.sectionTipo, identity.sectionId)).filter(
+		(job) => job.status === 'queued' || job.status === 'running',
+	).length;
 
 /** Every file under `dir` whose name matches `needle` (the suite root's cleanup). */
 function filesNamed(dir: string, needle: RegExp): string[] {
@@ -258,7 +258,7 @@ afterAll(async () => {
 	// Every job this file started (transcodes into the SUITE root included) ends
 	// BEFORE the sweep, or it writes behind it.
 	for (const id of [...scratchIds, ...deletedIds]) {
-		for (const job of mediaJobs.jobsForRecord(SECTION, id)) await awaitJob(job.id);
+		for (const job of await mediaJobs.jobsForRecordAsync(SECTION, id)) await awaitJob(job.id);
 	}
 	const failures: string[] = [];
 	for (const id of scratchIds) {
@@ -458,7 +458,7 @@ describe('A1-01 job manager: claims + the exclusive submit', () => {
 		mustGet(manager.claimTarget(wide), 'claim after release').release();
 	});
 
-	test('an exclusive submit over a live tier is refused and registers nothing', () => {
+	test('an exclusive submit over a live tier is refused and registers nothing', async () => {
 		const manager = new MediaJobManager({ budgets: { media: 2, maintenance: 4 } });
 		const identity: MediaIdentity = {
 			componentTipo: AV_COMPONENT,
@@ -467,7 +467,7 @@ describe('A1-01 job manager: claims + the exclusive submit', () => {
 			lang: null,
 		};
 		liveBuild(manager, ingestTarget(identity));
-		const before = manager.jobsForRecord(SECTION, 2).length;
+		const before = (await manager.jobsForRecordAsync(SECTION, 2)).length;
 		const refused = refusalOfSync(() =>
 			manager.submit('av_transcode', async () => null, {
 				lane: 'media',
@@ -477,7 +477,7 @@ describe('A1-01 job manager: claims + the exclusive submit', () => {
 		);
 		expect(refused.code).toBe('media.build_running');
 		expect(toErrorEnvelope(refused, { requestId: 'a101' }).status).toBe(409);
-		expect(manager.jobsForRecord(SECTION, 2).length).toBe(before);
+		expect((await manager.jobsForRecordAsync(SECTION, 2)).length).toBe(before);
 	});
 
 	test('a submit ADOPTS its claim: the tier never frees in between, and frees when the job ends', async () => {
@@ -518,13 +518,15 @@ describe('A1-01 the av upload door (processUploadedFile)', () => {
 				const release = liveBuild(mediaJobs, ingestTarget(identity, tier));
 				const tmpName = `refused_${tier}.mp4`;
 				await writeVideo(stagedPath(tmpName, ROOT));
-				const jobsBefore = mediaJobs.jobsForRecord(SECTION, identity.sectionId).length;
+				const jobsBefore = (await mediaJobs.jobsForRecordAsync(SECTION, identity.sectionId)).length;
 
 				const refused = await refusalOf(ingest(identity, tmpName));
 				expect(refused.code).toBe('media.build_running');
 				expect(existsSync(stagedPath(tmpName, ROOT))).toBe(false);
 				expect(readFileSync(originalPath(identity)).equals(originalBytes)).toBe(true);
-				expect(mediaJobs.jobsForRecord(SECTION, identity.sectionId).length).toBe(jobsBefore);
+				expect((await mediaJobs.jobsForRecordAsync(SECTION, identity.sectionId)).length).toBe(
+					jobsBefore,
+				);
 				release();
 			},
 			60_000,
@@ -539,7 +541,7 @@ describe('A1-01 the av upload door (processUploadedFile)', () => {
 			const result = await ingest(identity, 'free.mp4');
 			expect(existsSync(stagedPath('free.mp4', ROOT))).toBe(false);
 			const jobId = mustGet(result.startTranscode, 'startTranscode')();
-			expect(liveJobsOf(identity)).toBe(1);
+			expect(await liveJobsOf(identity)).toBe(1);
 			await awaitJob(jobId);
 			expect(mediaJobs.status(jobId)?.status).toBe('done');
 			expect(componentFree(identity)).toBe(true);
@@ -611,10 +613,10 @@ describe('A1-01 the av upload door (processUploadedFile)', () => {
 				const lost = wireReason(new DedaloError('media.build_running', { message: 'lost' }));
 				expect(result.derivativeErrors.some((error) => error.endsWith(lost))).toBe(true);
 				expect(errors.mock.calls.some((call) => String(call[0]).includes('was lost'))).toBe(true);
-				const before = liveJobsOf(identity);
+				const before = await liveJobsOf(identity);
 				const refused = refusalOfSync(() => mustGet(result.startTranscode, 'startTranscode')());
 				expect(refused.code).toBe('media.build_running');
-				expect(liveJobsOf(identity)).toBe(before);
+				expect(await liveJobsOf(identity)).toBe(before);
 				result.releaseBuildClaim();
 			} finally {
 				errors.mockRestore();
@@ -647,7 +649,7 @@ describe('A1-01 the av upload door (processUploadedFile)', () => {
 			const winner = (passed[0] as PromiseFulfilledResult<Awaited<ReturnType<typeof ingest>>>)
 				.value;
 			const jobId = mustGet(winner.startTranscode, 'startTranscode')();
-			expect(liveJobsOf(identity)).toBe(1);
+			expect(await liveJobsOf(identity)).toBe(1);
 			await awaitJob(jobId);
 		},
 		120_000,
@@ -659,10 +661,12 @@ describe('A1-01 the av upload door (processUploadedFile)', () => {
 			const identity = await recordWithOriginal();
 			for (const tier of [av.defaultQuality, 'audio']) {
 				const release = liveBuild(mediaJobs, ingestTarget(identity, tier));
-				const before = mediaJobs.jobsForRecord(SECTION, identity.sectionId).length;
+				const before = (await mediaJobs.jobsForRecordAsync(SECTION, identity.sectionId)).length;
 				const refused = refusalOfSync(() => submitAvTranscode(av, identity, pathOpts, 'mp4'));
 				expect(refused.code).toBe('media.build_running');
-				expect(mediaJobs.jobsForRecord(SECTION, identity.sectionId).length).toBe(before);
+				expect((await mediaJobs.jobsForRecordAsync(SECTION, identity.sectionId)).length).toBe(
+					before,
+				);
 				release();
 				await Bun.sleep(20);
 			}
@@ -674,7 +678,7 @@ describe('A1-01 the av upload door (processUploadedFile)', () => {
 		'a per-quality build racing a claim between its pre-flight and its submit is refused',
 		async () => {
 			const identity = await recordWithOriginal();
-			const before = mediaJobs.jobsForRecord(SECTION, identity.sectionId).length;
+			const before = (await mediaJobs.jobsForRecordAsync(SECTION, identity.sectionId)).length;
 			// The pre-flight's synchronous half runs NOW (no live job → passes), then
 			// the build awaits the probe; the claim lands in that window.
 			const build = submitAvVersionBuild(av, identity, pathOpts, '240');
@@ -682,7 +686,9 @@ describe('A1-01 the av upload door (processUploadedFile)', () => {
 			try {
 				const refused = await refusalOf(build);
 				expect(refused.code).toBe('media.build_running');
-				expect(mediaJobs.jobsForRecord(SECTION, identity.sectionId).length).toBe(before);
+				expect((await mediaJobs.jobsForRecordAsync(SECTION, identity.sectionId)).length).toBe(
+					before,
+				);
 			} finally {
 				claim.release();
 			}
@@ -765,10 +771,12 @@ describe('A1-01 review MED-2: one build per COMPONENT (v6 build lock parity)', (
 				{ bulkProcessId: null },
 			);
 			try {
-				const before = mediaJobs.jobsForRecord(SECTION, identity.sectionId).length;
+				const before = (await mediaJobs.jobsForRecordAsync(SECTION, identity.sectionId)).length;
 				const refused = await refusalOf(submitAvVersionBuild(av, identity, pathOpts, '1080'));
 				expect(refused.code).toBe('media.build_running');
-				expect(mediaJobs.jobsForRecord(SECTION, identity.sectionId).length).toBe(before);
+				expect((await mediaJobs.jobsForRecordAsync(SECTION, identity.sectionId)).length).toBe(
+					before,
+				);
 			} finally {
 				held.transcode.release();
 			}
@@ -797,10 +805,12 @@ describe('A1-01 review MED-2: one build per COMPONENT (v6 build lock parity)', (
 			let jobId: string | null = null;
 			try {
 				jobId = await queuedBuild(identity, '1080');
-				const before = mediaJobs.jobsForRecord(SECTION, identity.sectionId).length;
+				const before = (await mediaJobs.jobsForRecordAsync(SECTION, identity.sectionId)).length;
 				const refused = await refusalOf(submitAvVersionBuild(av, identity, pathOpts, '720'));
 				expect(refused.code).toBe('media.build_running');
-				expect(mediaJobs.jobsForRecord(SECTION, identity.sectionId).length).toBe(before);
+				expect((await mediaJobs.jobsForRecordAsync(SECTION, identity.sectionId)).length).toBe(
+					before,
+				);
 			} finally {
 				freeLane();
 				if (jobId !== null) await awaitJob(jobId);
@@ -916,7 +926,7 @@ describe('A1-01 the ingest door (ingest_and_persist.ts)', () => {
 			);
 			const jobId = mustGet(started.transcode.start(), 'deferred transcode job');
 			started.transcode.release(); // after start: a no-op, the JOB holds the slot
-			expect(liveJobsOf(identity)).toBe(1);
+			expect(await liveJobsOf(identity)).toBe(1);
 			await awaitJob(jobId);
 			expect(busy()).toBe(false);
 		},
@@ -1136,7 +1146,8 @@ describe('A1-01 the tool_import_files door', () => {
 			const passed = await callImport(sectionId, second);
 			expect(passed.errors).toEqual([]);
 			expect(passed.imported).toBe(1);
-			for (const job of mediaJobs.jobsForRecord(SECTION, sectionId)) await awaitJob(job.id);
+			for (const job of await mediaJobs.jobsForRecordAsync(SECTION, sectionId))
+				await awaitJob(job.id);
 			expect(componentFree(identity)).toBe(true);
 		},
 		120_000,

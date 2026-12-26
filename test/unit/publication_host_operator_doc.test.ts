@@ -58,6 +58,7 @@ import {
 import type { HostDeclaration } from '../../publication/host_agent/src/provision/layout';
 import {
 	BUN_KERNEL_FLOOR,
+	DECLARATION_KEY_ORDER,
 	derive,
 	FORBIDDEN_V1_USERS,
 	fpmLayout,
@@ -66,6 +67,7 @@ import {
 	LISTEN_HOST_PATTERN,
 	layoutPaths,
 	listenHostProblem,
+	MODES,
 	NGINX_MAP_INCLUDE_PATH,
 	PUBHOST_GROUP,
 	SYSTEM_LAYOUT,
@@ -75,12 +77,13 @@ import {
 	webLogBase,
 } from '../../publication/host_agent/src/provision/layout';
 import { INIT_BASE, LOCK_WAIT_MS } from '../../publication/host_agent/src/provision/lock';
-import { AGENT_TREE_WALK_CAP } from '../../publication/host_agent/src/provision/plan';
+import { AGENT_TREE_WALK_CAP, v2EnvPath } from '../../publication/host_agent/src/provision/plan';
 import { fpmPoolBody } from '../../publication/host_agent/src/provision/render/fpm_pool';
 import {
 	apacheWebInclude,
 	PHP_HANDLER_PATTERN,
 } from '../../publication/host_agent/src/provision/render/web_include';
+import { parseDeclaration } from '../../publication/host_agent/src/provision/schema';
 import { selinuxRules } from '../../publication/host_agent/src/provision/selinux';
 import {
 	selinuxModulePath,
@@ -139,6 +142,9 @@ function fenceAfter(marker: string, lang: string): string {
 	const close = page.indexOf('\n```', open + 4 + lang.length);
 	return page.slice(open + 4 + lang.length, close + 1);
 }
+
+/** DECLARATION_KEY_ORDER's shape: a key, and the keys inside it. */
+type KeyOrder = { readonly [key: string]: KeyOrder | null };
 
 /** Markdown table rows (first cell, every cell) of a section. */
 function rows(text: string): string[][] {
@@ -230,7 +236,7 @@ describe('publication host operator page', () => {
 
 	test('the shared API configuration step exists, with its refusal in troubleshooting', () => {
 		expect(page).toMatch(/### \d+\. Create the API configuration files/);
-		expect(page).toContain('publication_api/v2/shared/v2.env');
+		expect(page).toContain(v2EnvPath(derive(stepTwoDeclaration())));
 		expect(page).toMatch(/\| an API install is refused: `shared_config_missing` \|/);
 	});
 
@@ -290,6 +296,110 @@ describe('publication host operator page', () => {
 		const readme = readFileSync(join(repoRoot, 'publication/host_agent/README.md'), 'utf8');
 		expect(readme).toContain('`AGENT_TREE_WALK_CAP`');
 		expect(readme).not.toMatch(/\d{4,} entries/);
+	});
+});
+
+/** RDA-413/457/473/474: the owner, mode, link and v2 field an administrator copies are the code's, not a retired layout's. */
+describe('the ownership the pages give is layout.ts MODES', () => {
+	const declared = derive(stepTwoDeclaration());
+	const names = {
+		root: 'root',
+		agent: declared.identity.agentUser,
+		v1: declared.v1?.user ?? '',
+		v2: declared.identity.v2User,
+	};
+	/** `<owner>:root <mode>` of a row whose group is root (all the ones a page prints). */
+	const printed = (key: keyof typeof MODES, separator = ' ', digits = 4): string => {
+		const row = MODES[key];
+		expect(row.group, key).toBe('root');
+		return `${names[row.owner]}:root${separator}${row.mode.toString(8).padStart(digits, '0')}`;
+	};
+
+	test('every managed directory of the ownership table has its MODES row', () => {
+		const table = rows(
+			section('| Path | Owner and mode |', '\n\n', publicationHostPage('concepts')),
+		);
+		const managed = new Map(declared.directories.map((dir) => [dir.path, dir.modeKey]));
+		const judged = new Map<string, string>();
+		for (const [path = '', owner = ''] of table) {
+			const code = /`([^`]+)`/.exec(path)?.[1]?.replace(/^…\/dedalo\//, `${declared.state.root}/`);
+			const key = managed.get(code?.replace(/\/$/, '') ?? '');
+			if (key === undefined) continue;
+			judged.set(key, owner);
+			expect(owner, code).toContain(`\`${printed(key)}\``);
+		}
+		// Not vacuous: v1's shared/, where an administrator writes, and API v2's own tree are among them
+		// (v2.env, a file, is the next test's).
+		expect([...judged.keys()]).toContain('v1Shared');
+		expect([...judged.keys()]).toContain('apiRoot');
+	});
+
+	test('step 5 creates and checks both configuration files with their MODES row', () => {
+		const step = section('### 5. Create the API configuration files', '\n### 6.');
+		const files = [
+			{ path: v2EnvPath(declared), key: 'v2Env' as const },
+			{ path: `${declared.v1?.dirs.shared}/server_config_api.php`, key: 'v1Config' as const },
+		];
+		for (const { path, key } of files) {
+			const [owner, mode] = printed(key).split(' ');
+			const [user, group] = (owner ?? '').split(':');
+			const command = [...step.matchAll(/^install [\s\S]*?[^\\]$/gm)]
+				.map((match) => match[0].replace(/\\\n\s*/g, ''))
+				.find((line) => line.endsWith(` ${path}`));
+			expect(command, path).toStartWith(`install -o ${user} -g ${group} -m ${mode} `);
+			expect(step).toContain(`# ${printed(key, ' ', 3)} …/${path.split('/').pop()}`);
+		}
+	});
+
+	test('the agent has no group the pages do not say, and v2.env is given to none', () => {
+		expect(declared.identity.agentSupplementaryGroups).not.toContain(declared.identity.v2Group);
+		expect(page).not.toMatch(/as a supplementary group/);
+		expect(page).not.toMatch(/readable by the v2\s+group|group reads `v2\.env`/);
+	});
+
+	test('the release tree and the pages name the link the servers read', () => {
+		const tree = section(
+			'<state root>/publication_api/v1/\n',
+			'```',
+			publicationHostPage('operations'),
+		);
+		for (const api of ['v1', 'v2'] as const) {
+			const dirs = api === 'v1' ? declared.v1?.dirs : declared.state.apis.v2;
+			const link = dirs?.current.slice(dirs.root.length + 1);
+			// Each API's own root heads its part of the tree, with the instance as the page writes it.
+			const root = (api === 'v1' ? '<state root>/publication_api/v1' : dirs?.root)?.replace(
+				declared.instance,
+				'<instance>',
+			);
+			const part = tree.slice(tree.indexOf(`${root}/\n`)).split('\n\n')[0];
+			expect(part).toStartWith(`${root}/\n`);
+			expect(part).toContain(`${link} → ../releases/`);
+		}
+		expect(page).not.toMatch(/\bv[12]\/current\b/);
+	});
+
+	test('the v2 row of the field table is a v2 block derive() accepts, and gives no port', () => {
+		const row = publicationHostPage('manual')
+			.split('\n')
+			.find((line) => line.startsWith('| `v2` |'));
+		const url = /`(https?:\/\/[^`]+)`/.exec(row ?? '')?.[1];
+		const base = stepTwoDeclaration();
+		expect(url).toBe(base.v2.health_url);
+		derive({ ...base, v2: { ...base.v2, health_url: url as string } });
+		expect(() =>
+			derive({ ...base, v2: { ...base.v2, health_url: 'http://127.0.0.1:3100/health' } }),
+		).toThrow();
+		expect(page).not.toMatch(/v2 port\b(?! label an earlier)|<port>\/health/);
+		// nor a port band for its scratch copies: a socket per slot (RDA-470)
+		expect(page).not.toMatch(/four (?:local )?ports/);
+	});
+
+	test('the scheduled certificate check is the one the kept installer takes (RDA-525)', () => {
+		const operations = publicationHostPage('operations');
+		expect(operations).toContain(
+			`sh ${INIT_BASE}/${declared.instance}/${KEPT_DIR_NAME}/${KEPT_INSTALL_NAME} ${declared.instance} check --exit-code`,
+		);
+		expect(page).not.toMatch(/provision check --exit-code/);
 	});
 });
 
@@ -678,6 +788,41 @@ describe('the manual path follows decision A (the v1 pool) and the host map (Q1)
 		expect(new Set(listed)).toEqual(new Set(APACHE_MODULES.map((m) => `${m}_module`)));
 		expect(listed.length).toBe(APACHE_MODULES.length);
 		expect(step9).toContain(NGINX_MAP_INCLUDE_PATH);
+	});
+
+	test('the declaration table names every key a declaration may hold (RDA-992)', () => {
+		const table = rows(section('### 2. Declare the instance', '### 3.'));
+		/** `<key>` and the keys inside it, each to be named in the row(s) of the top-level key. */
+		const inside = (order: KeyOrder): string[] =>
+			Object.entries(order).flatMap(([key, below]) => [
+				key,
+				...(below === null ? [] : inside(below)),
+			]);
+		const unnamed = Object.entries(DECLARATION_KEY_ORDER as KeyOrder)
+			// paths: test-only overrides, which its row tells the reader to leave out.
+			.filter(([key]) => key !== 'paths')
+			.flatMap(([key, below]) => {
+				const text = table
+					.filter(([field]) => field === `\`${key}\`` || field?.startsWith(`\`${key}.`))
+					.map((row) => row.join(' '))
+					.join(' ');
+				if (text === '') return [key];
+				return (below === null ? [] : inside(below))
+					.filter((name) => !new RegExp(`\\b${name}\\b`).test(text))
+					.map((name) => `${key}.${name}`);
+			});
+		expect(unnamed).toEqual([]);
+	});
+
+	test('the media block for an installer-made work system on Apache is accepted, and proxies to its backend (RDA-992)', () => {
+		const block = fenceAfter('On Apache, when the **installer** installed the work system', 'json');
+		const { media } = JSON.parse(`{${block.trim().replace(/,$/, '')}}`) as Pick<
+			HostDeclaration,
+			'media'
+		>;
+		const { layout } = parseDeclaration({ ...stepTwoDeclaration(), media }, 'the manual');
+		expect(layout.media.backend?.unit).toBe('dedalo-web@museum');
+		expect(apacheWebInclude(layout)).toContain(`127.0.0.1:${media.backend?.port}`);
 	});
 
 	test('the v2-only declaration (the recommended shape) derives with no v1, and its include is EXACTLY the v2 proxy', () => {

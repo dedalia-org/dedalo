@@ -122,9 +122,18 @@ async function probesAfterSettling(): Promise<number> {
 }
 
 /**
+ * The engine's bound on a scan probe, and the shorter one test B runs it under. The client gives
+ * a probe up 2 s after the engine's bound, connect included: on a loaded machine that margin, not
+ * the server, decided B. With 1 s the server has the whole client ceiling to answer in; B asserts
+ * the real bound on the statement as sent, K2 that the ceiling lies above it.
+ */
+const SCAN_BOUND = `max_statement_time=${TARGET_PROBE_SECONDS} `;
+const SHORT_SCAN_BOUND = 'max_statement_time=1 ';
+
+/**
  * The real target pool, with a probe body matching `body` swapped for a long tagged SLEEP —
- * whatever the engine wrapped around the body (a server bound, or nothing) is kept, so what
- * bounds the sleep is exactly what bounds a real probe. Other statements pass through.
+ * the server bound the engine wrapped around the body (or none) is kept, a scan's shortened, so
+ * what bounds the sleep is what bounds a real probe. Other statements pass through.
  */
 function slowPool(sent: string[], body: RegExp, sleepSeconds: number): TargetPoolOf {
 	return ((database: string) => {
@@ -132,10 +141,9 @@ function slowPool(sent: string[], body: RegExp, sleepSeconds: number): TargetPoo
 		const unsafe = (statement: string, params: unknown[]) => {
 			sent.push(statement);
 			if (!body.test(statement)) return real.unsafe(statement, params);
-			const slowed = statement.replace(
-				body,
-				`SELECT /* ${PROBE_TAG} */ SLEEP(${sleepSeconds}) AS section_id`,
-			);
+			const slowed = statement
+				.replace(body, `SELECT /* ${PROBE_TAG} */ SLEEP(${sleepSeconds}) AS section_id`)
+				.replace(SCAN_BOUND, SHORT_SCAN_BOUND);
 			return real.unsafe(slowed, slowed.includes('?') ? params : []);
 		};
 		return { unsafe } as unknown as SQL;
@@ -214,6 +222,7 @@ describe('P2-14 — public-tier probes are bounded on the server and serialized'
 		});
 		// The floor: both tables were probed (a scan that probed nothing passes vacuously).
 		expect(sent.length).toBe(2);
+		expect(sent[0]).toContain(SCAN_BOUND);
 		// Nothing of the slow probe is left running on the server once the scan has answered.
 		expect(await probesAfterSettling()).toBe(0);
 		expect(scan.unreachable).toEqual([

@@ -25,18 +25,14 @@
  */
 
 import { trimEndChars } from '../../../src/config/linear_text.ts';
-import {
-	type ApiErrorBody,
-	DedaloError,
-	isDedaloError,
-	ok,
-	toDedaloError,
-	toErrorBody,
-} from '../../../src/core/errors/index.ts';
+import { DedaloError, isDedaloError, ok, toDedaloError } from '../../../src/core/errors/index.ts';
+import type { ReportIssue } from '../../../src/core/errors/report_issue.ts';
 import { type HarvestRequest, harvestFetch } from '../../../src/core/harvest/harvest.ts';
 import { siteOf } from '../../../src/core/harvest/refusals.ts';
 import { currentJobSignal, runWithJobSignal } from '../../../src/core/media/job_scope.ts';
 import { getModelByTipo, getPropertiesByTipo } from '../../../src/core/ontology/resolver.ts';
+import { isChoosableDataLang } from '../../../src/core/resolve/request_lang.ts';
+import { assertInstalledDataLang } from '../../../src/core/section/record/save_component.ts';
 import { getPermissions, type Principal } from '../../../src/core/security/permissions.ts';
 import { authorizeRecordAccess } from '../../../src/core/security/write_door.ts';
 import {
@@ -46,7 +42,7 @@ import {
 	toolRequestId,
 } from '../../../src/core/tools/module.ts';
 import { applyRdfMap, parseRdfXml, type RdfMapEntry } from '../../../src/core/tools/rdf_xml.ts';
-import { findTermRecord, type RdfCallerLocator } from './rdf_import_execute.ts';
+import { findTermRecord, iriIssue, type RdfCallerLocator } from './rdf_import_execute.ts';
 import {
 	engineRdfOntologyReader,
 	engineRdfPlanLangs,
@@ -74,7 +70,7 @@ function rdfSectionTipos(options: Record<string, unknown>): unknown[] {
 /** One IRI's outcome: its (mapped) subjects, or the wire body of why it failed. */
 export type RdfOutcome =
 	| { kind: 'loaded'; entry: { uri: string; subjects: unknown[] } }
-	| { kind: 'failed'; failure: { uri: string; error: ApiErrorBody } };
+	| { kind: 'failed'; failure: { uri: string; error: ReportIssue } };
 
 /**
  * Defense in depth behind the declarative gate — same level, so a direct call can
@@ -287,7 +283,7 @@ export async function loadRdf(
 		const mapped = map.length > 0 ? applyRdfMap(subjects, map) : subjects;
 		return { kind: 'loaded', entry: { uri, subjects: mapped } };
 	} catch (error) {
-		return { kind: 'failed', failure: { uri, error: toErrorBody(toDedaloError(error)) } };
+		return { kind: 'failed', failure: { uri, error: iriIssue(error, uri) } };
 	}
 }
 
@@ -365,7 +361,7 @@ function reported(uri: string, error: unknown): DedaloError {
 /** What one call reports: each loaded IRI's subjects, each failed IRI's wire body. */
 export interface RdfBatch {
 	rdf: { uri: string; subjects: unknown[] }[];
-	errors: { uri: string; error: ApiErrorBody }[];
+	errors: { uri: string; error: ReportIssue }[];
 }
 
 /**
@@ -389,6 +385,8 @@ export async function loadRdfBatch(
 /** What one import call is: the IRIs, the mapping, the record, the importer. */
 export interface RdfImportCall {
 	uris: readonly string[];
+	/** The language untagged texts are written in (checked by the action); null: the request's. */
+	untaggedLang?: string | null;
 	/** A node of model `external_ontology` (checked by the action). */
 	ontologyTipo: string;
 	caller: RdfCallerLocator;
@@ -404,11 +402,12 @@ export async function importRdfBatch(
 	call: RdfImportCall,
 	deadlineMs: number = RDF_IRI_DEADLINE_MS,
 ): Promise<RdfImportResult> {
+	const { untaggedLang = null, ...target } = call;
 	const ontology = await loadRdfImportOntology(call.ontologyTipo, engineRdfOntologyReader());
 	return runRdfImport({
-		...call,
+		...target,
 		ontology,
-		langs: await engineRdfPlanLangs(),
+		langs: await engineRdfPlanLangs(untaggedLang),
 		deadlineMs,
 		readDocument: (iri, ms) => fetchRdfDocument(iri, ms),
 		lookup: findTermRecord,
@@ -426,6 +425,22 @@ function rdfCaller(options: Record<string, unknown>): RdfCallerLocator {
 		});
 	}
 	return { section_tipo: sectionTipo, section_id: sectionId };
+}
+
+/**
+ * The language untagged texts are written in: `options.data_lang`, the one the form
+ * shows, or null when the caller names none (the request's data language). Refused
+ * unless it is one a person may choose to work in — `change_lang`'s own rule.
+ */
+function untaggedLang(options: Record<string, unknown>): string | null {
+	const named = options.data_lang ?? null;
+	if (named === null) return null;
+	const lang = assertInstalledDataLang(String(named), 'data_lang');
+	if (isChoosableDataLang(lang)) return lang;
+	throw new DedaloError('request.invalid_options', {
+		publicMessage: `data_lang '${lang}' is not a language to work in`,
+		coordinates: { tool: 'tool_import_rdf', lang },
+	});
 }
 
 /**
@@ -459,6 +474,7 @@ async function mainElementOntology(options: Record<string, unknown>): Promise<st
 async function getRdfData(ctx: ToolActionContext): Promise<ToolResponse> {
 	const values = rdfValues(ctx.options);
 	const caller = rdfCaller(ctx.options);
+	const lang = untaggedLang(ctx.options);
 	await assertLocatorWrite(ctx, caller.section_tipo);
 	// SEC7-152: enforce record-scope write authorization on caller.section_id BEFORE any outbound IRI fetch or lock.
 	await authorizeRecordAccess(
@@ -473,6 +489,7 @@ async function getRdfData(ctx: ToolActionContext): Promise<ToolResponse> {
 	const result = await importRdfBatch({
 		uris: values,
 		ontologyTipo,
+		untaggedLang: lang,
 		caller,
 		principal: ctx.principal,
 	});

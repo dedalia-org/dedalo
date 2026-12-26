@@ -186,7 +186,7 @@ async function getCodeUpdateInfo(options: Record<string, unknown>): Promise<Widg
 /** Why the release list could not be read: the transport's reason, or an answer without one. */
 async function releaseListFailure(serverName: string, error: unknown): Promise<string> {
 	// lazy:cold a release list that could not be read
-	const { masterFailureReason } = await import('../../ontology/ontology_manifest.ts');
+	const { masterFailureReason } = await import('../../ontology/master_failure.ts');
 	return isDedaloError(error) && error.code !== 'internal.invariant'
 		? masterFailureReason(serverName, error, 'code')
 		: `the code server '${serverName}' answered no release list`;
@@ -300,13 +300,13 @@ async function restoreCodeOwned(
 	const { mediaJobs } = await import('../../media/jobs.ts');
 	const record = mediaJobs.submit(
 		'restore_code',
-		async ({ onData }) =>
+		async ({ onData, signal }) =>
 			// core/update/** REFUSES BY THROWING (update.refused / update.failed);
 			// phase frames stream through the job's data channel as it advances.
 			// A destructive door's job holds the UPDATE_RUN lock for its life
 			// (core/update/door_class.ts) — the restart ends it with the session.
 			holdUpdateRunLock('update_code.restore_code', { principal, options }, () =>
-				restoreCode(options, principal, { onPhase: (frame) => onData(frame) }),
+				restoreCode(options, principal, { onPhase: (frame) => onData(frame), signal }),
 			),
 		// Same lane — and the same reserved OPERATOR slot — as the update it rolls back
 		// (PERF-11, RCZ-142).

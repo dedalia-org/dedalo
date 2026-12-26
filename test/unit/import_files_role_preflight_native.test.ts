@@ -89,11 +89,12 @@ import {
 	existsSync,
 	mkdirSync,
 	readdirSync,
+	readFileSync,
 	rmSync,
 	statSync,
 	writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { requestStructureLimits } from '../../src/core/api/request_budget.ts';
 import { currentCounterFloor } from '../../src/core/db/explicit_id_guard.ts';
 import * as matrixModule from '../../src/core/db/matrix.ts';
@@ -107,6 +108,7 @@ import { createSectionRecord } from '../../src/core/section/record/create_record
 import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
 import * as saveModule from '../../src/core/section/record/save_component.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
+import * as temporalStore from '../../src/core/section/record/temporal_store.ts';
 import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
 import * as recordScope from '../../src/core/security/record_scope.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
@@ -197,6 +199,13 @@ async function filenameOf(sectionId: number): Promise<unknown[]> {
 	return data[FILENAME] ?? [];
 }
 
+/** The years of the record's stored date items. */
+async function yearsOf(sectionId: number): Promise<unknown[]> {
+	const record = await readMatrixRecord('matrix_test', SECTION, sectionId);
+	const data = (record?.columns.date ?? {}) as Record<string, { start?: { year?: number } }[]>;
+	return (data[DATE_ROLE.tipo] ?? []).map((item) => item.start?.year);
+}
+
 /** The record's stored number items (empty: never written). */
 async function numberOf(sectionId: number): Promise<unknown[]> {
 	const record = await readMatrixRecord('matrix_test', SECTION, sectionId);
@@ -208,10 +217,16 @@ interface ImportData {
 	errors: string[];
 	imported: number;
 	bulk_process_id: number | null;
+	summary: string;
+	stopped: boolean;
+	files_not_reached: string[];
 }
 
 /** Run import_files as root with `options`; notes any dd800 for the sweep. */
-async function runImport(options: Record<string, unknown>): Promise<ImportData> {
+async function runImport(
+	options: Record<string, unknown>,
+	job: { signal?: AbortSignal; publishProgress?: (frame: object) => void } = {},
+): Promise<ImportData> {
 	const loaded = await getLoadedTool('tool_import_files');
 	const importFiles = mustGet(loaded?.module.apiActions.import_files, 'import_files');
 	const response = await importFiles.handler({
@@ -219,6 +234,7 @@ async function runImport(options: Record<string, unknown>): Promise<ImportData> 
 		userId: USER_ID,
 		background: false,
 		options,
+		...job,
 	} as unknown as ToolActionContext);
 	const data = response.data as ImportData;
 	if (data.bulk_process_id !== null) runIds.push(data.bulk_process_id);
@@ -424,7 +440,7 @@ describe.if(DB_READY)('RCY-177 — import_files authorizes every write of a file
 		const reads: boolean[] = [];
 		const reader = spyOn(fileDate, 'getMediaFileDate').mockImplementation(async () => {
 			reads.push(isInTransaction());
-			return null;
+			return { year: 1987, month: 6, day: 5 };
 		});
 		let result: ImportData;
 		try {
@@ -440,6 +456,33 @@ describe.if(DB_READY)('RCY-177 — import_files authorizes every write of a file
 		expect(result.imported).toBe(1);
 		expect(await mediaOf(first)).not.toBeNull();
 		expect(await mediaOf(second)).not.toBeNull();
+	}, 120_000);
+
+	test('P6b the capture date is stored on EVERY matched record: the last one, and the only one (RDA-317)', async () => {
+		const reader = spyOn(fileDate, 'getMediaFileDate').mockImplementation(async () => ({
+			year: 1987,
+			month: 6,
+			day: 5,
+		}));
+		try {
+			for (const matches of [1, 2]) {
+				const fileName = `${TOKEN}-p6b${matches}.jpg`;
+				const targets: number[] = [];
+				for (let n = 0; n < matches; n++) targets.push(await scratchRecord(fileName));
+				stage(fileName);
+				// launched from ANOTHER section: a role in the caller's own one writes the caller
+				const result = await runImport({
+					...matchRequest(fileName, fileName, { extra: [DATE_ROLE] }),
+					section_tipo: THIRD_SECTION,
+				});
+				expect(result.errors.filter((line) => !line.includes('derivative'))).toEqual([]);
+				for (const id of targets) {
+					expect(await yearsOf(id), `${matches} match(es), record ${id}`).toEqual([1987]);
+				}
+			}
+		} finally {
+			reader.mockRestore();
+		}
 	}, 120_000);
 
 	test('P7 two matched targets, the staged upload GONE: the file is refused with its own sentence before any copy (RCZ-152)', async () => {
@@ -701,7 +744,7 @@ describe.if(DB_READY)('RCY-177 — import_files authorizes every write of a file
 
 	test('R8 control: the processor path with a stored value links the output and writes both roles', async () => {
 		const host = await scratchRecord();
-		stage(`${TOKEN}-r8.jpg`);
+		const source = stage(`${TOKEN}-r8.jpg`);
 		const handed = processorHosts.length;
 		const result = await runImport(processorRequest(host, `${TOKEN}-r8.jpg`, [{ value: 7 }]));
 		// an EXISTING host: the processor is handed its id
@@ -715,6 +758,55 @@ describe.if(DB_READY)('RCY-177 — import_files authorizes every write of a file
 		expect(names.map((item) => item.value)).toEqual([`${TOKEN}-r8.jpg`]);
 		const numbers = (await numberOf(host)) as { value?: unknown }[];
 		expect(numbers.map((item) => item.value)).toEqual([7]);
+		// RDA-728: the outputs took the source's place — it is no pending file any more
+		expect(existsSync(source)).toBe(false);
+	}, 120_000);
+
+	test('R19 a stopped run says so, names the files it left and keeps the Values form (RDA-768)', async () => {
+		const names = ['a', 'b', 'c'].map((n) => `${TOKEN}-r19${n}.jpg`);
+		for (const name of names) stage(name);
+		const job = new AbortController();
+		const cleared = spyOn(temporalStore, 'clearTemporalScratch');
+		try {
+			const before = await test3Ceiling();
+			const result = await runImport(createdHostRequest(names, [{ value: 7 }]), {
+				signal: job.signal,
+				publishProgress: () => job.abort(), // published once the first file settled
+			});
+			await survivorsSince(before);
+			expect(result).toMatchObject({
+				imported: 1,
+				stopped: true,
+				files_not_reached: [names[1], names[2]],
+			});
+			expect(result.summary).toStartWith('Stopped. Imported 1 of 3');
+			expect(cleared).not.toHaveBeenCalled();
+		} finally {
+			cleared.mockRestore();
+		}
+	}, 120_000);
+
+	test('R20 a matched file with two targets never writes its copy over another upload (RDA-700)', async () => {
+		const fileName = `${TOKEN}-r20.jpg`;
+		const [first, second] = [await scratchRecord(fileName), await scratchRecord(fileName)];
+		const caller = await scratchRecord();
+		const staged = stage(fileName);
+		const [low, high] = [Math.min(first, second), Math.max(first, second)];
+		// the operator's own upload, under the name either copy would take
+		const others = [low, high].map((id) => stage(`${TOKEN}-r20_${id}.jpg`));
+		for (const other of others) writeFileSync(other, 'another upload');
+		const result = await runImport(matchRequest(fileName, fileName, { callerId: caller }));
+		expect(result.imported).toBe(1);
+		expect(await mediaOf(first)).not.toBeNull();
+		expect(await mediaOf(second)).not.toBeNull();
+		expect(others.map((other) => readFileSync(other, 'utf8'))).toEqual([
+			'another upload',
+			'another upload',
+		]);
+		expect(existsSync(staged)).toBe(false);
+		// no generated copy stays staged either
+		const left = readdirSync(stagingDir(USER_ID, KEY_DIR)).filter((n) => n.includes('-r20'));
+		expect(left.sort()).toEqual(others.map((other) => basename(other)).sort());
 	}, 120_000);
 
 	test('R9 a birth the file transaction rolled back is forgotten: the handed-back id is probed for scope when a later file names it', async () => {
@@ -1015,20 +1107,23 @@ describe.if(DB_READY)('RCY-177 — import_files authorizes every write of a file
 	const PAIR_GONE = 'zz_rcz117_pair_gone';
 	/** The same split staging NEITHER output (every ingest fails after the commit). */
 	const PAIR_NONE = 'zz_rcz117_pair_none';
+	/** The same split, whose outputs are of a format the image component does not take. */
+	const PAIR_TXT = 'zz_rda1707_pair_txt';
 	/** A split whose outputs name NO portal (the host's own media), the first never staged. */
 	const PAIR_HOST_GONE = 'zz_rcz117_pair_host_gone';
-	for (const [name, staged, portal] of [
-		[PAIR, [true, true], true],
-		[PAIR_GONE, [false, true], true],
-		[PAIR_NONE, [false, false], true],
-		[PAIR_HOST_GONE, [false, true], false],
+	for (const [name, staged, portal, ext] of [
+		[PAIR, [true, true], true, 'jpg'],
+		[PAIR_GONE, [false, true], true, 'jpg'],
+		[PAIR_NONE, [false, false], true, 'jpg'],
+		[PAIR_TXT, [true, true], true, 'txt'],
+		[PAIR_HOST_GONE, [false, true], false, 'jpg'],
 	] as const) {
 		registerFileProcessor(name, async (input) => {
 			processorHosts.push(input.section_id);
 			const source = String(input.file_path);
 			const stem = String(input.file_name).replace(/\.jpg$/, '');
-			const outputs = ['_obverse.jpg', '_reverse.jpg'].map((suffix, index) => {
-				const tmpName = `${stem}${suffix}`;
+			const outputs = ['_obverse', '_reverse'].map((suffix, index) => {
+				const tmpName = `${stem}${suffix}.${ext}`;
 				if (staged[index]) copyFileSync(source, join(stagingDir(USER_ID, KEY_DIR), tmpName));
 				return portal
 					? { tmpName, fileName: tmpName, portalComponentTipo: PORTAL }
@@ -1037,6 +1132,10 @@ describe.if(DB_READY)('RCY-177 — import_files authorizes every write of a file
 			return { ok: true, message: '', outputs };
 		});
 	}
+
+	/** The staged files whose name starts with `stem`. */
+	const stagedOf = (stem: string): string[] =>
+		readdirSync(stagingDir(USER_ID, KEY_DIR)).filter((entry) => entry.startsWith(`${stem}`));
 
 	test('R14 a processor that splits the upload, on a host the import creates: the SECOND output refused by value rolls back the host and BOTH children (one transaction per upload)', async () => {
 		const name = `${TOKEN}-r14.jpg`;
@@ -1060,6 +1159,21 @@ describe.if(DB_READY)('RCY-177 — import_files authorizes every write of a file
 		expect(result.errors[0]?.startsWith(`${name}: `)).toBe(true);
 		expect(survivors).toEqual([]);
 		expect(existsSync(staged)).toBe(true);
+		// RDA-1642: the split's files are gone (a retry splits again), the photo stays
+		expect(stagedOf(`${TOKEN}-r14`)).toEqual([name]);
+	}, 60_000);
+
+	test('R14b a split whose outputs the image component does not take is refused before any record is written', async () => {
+		const name = `${TOKEN}-r14b.jpg`;
+		stage(name);
+		const before = await test3Ceiling();
+		const result = await runImport(
+			createdHostRequest([name], [{ value: 7 }], { processor: PAIR_TXT }),
+		);
+		expect(result.errors).toHaveLength(1);
+		expect(result.imported).toBe(0);
+		expect(await survivorsSince(before)).toEqual([]);
+		expect(stagedOf(`${TOKEN}-r14b`)).toEqual([name]);
 	}, 60_000);
 
 	test('R15 control: the same split upload with no refusal creates ONE host holding both children', async () => {

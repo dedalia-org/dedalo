@@ -107,7 +107,7 @@ view_default_edit_ts_object.render = async function(self, options) {
 	// content_data
 	// Note: is_open is NOT reset here. The flag is the single source of truth
 	// owned by ts_object.set_open(); render only projects it (see below).
-		const content_data = get_content_data(self)
+		const content_data = get_content_data(self, render_level)
 		if (render_level==='content') {
 			return content_data
 		}
@@ -164,9 +164,10 @@ view_default_edit_ts_object.render = async function(self, options) {
 *   up self.indexations_container at event-time, not at construction-time.
 *
 * @param {Object} self - ts_object instance.
+* @param {string} render_level - 'full' | 'content'
 * @returns {HTMLElement} content_data div containing the full content row.
 */
-const get_content_data = function(self) {
+const get_content_data = function(self, render_level) {
 
 	const fragment = new DocumentFragment()
 
@@ -185,11 +186,13 @@ const get_content_data = function(self) {
 		elements_container.appendChild(ts_line_node)
 
 	// data container. Elements data container (component editions place)
-		const data_container = ui.create_dom_element({
-			element_type	: 'div',
-			class_name		: 'data_container',
-			parent			: fragment
-		})
+		// A content render keeps it: an open editor may hold text not stored (RDA-918)
+		const data_container = kept_container(self, 'data_container', render_level)
+			|| ui.create_dom_element({
+				element_type	: 'div',
+				class_name		: 'data_container'
+			})
+		fragment.appendChild(data_container)
 		// set pointer
 		self.data_container = data_container
 
@@ -204,11 +207,14 @@ const get_content_data = function(self) {
 
 	// nd_container. No descriptors container
 		if ( self.is_descriptor===true ) {
-			const nd_container = ui.create_dom_element({
-				element_type	: 'div',
-				class_name		: 'nd_container hide',
-				parent			: fragment
-			})
+			// A content render keeps the panel: like children_container it holds
+			// child NODES, which only render_children draws (RDA-1218)
+			const nd_container = kept_container(self, 'nd_container', render_level)
+				|| ui.create_dom_element({
+					element_type	: 'div',
+					class_name		: 'nd_container hide'
+				})
+			fragment.appendChild(nd_container)
 			// Set pointer
 			self.nd_container = nd_container
 		}
@@ -223,6 +229,20 @@ const get_content_data = function(self) {
 
 	return content_data
 }//end get_content_data
+
+
+
+/**
+* KEPT_CONTAINER
+* @param {Object} self - ts_object instance.
+* @param {string} name - the instance's pointer to the container
+* @param {string} render_level - 'full' | 'content'
+* @returns {HTMLElement|null} the container on screen, on a content render
+*/
+const kept_container = function(self, name, render_level) {
+
+	return render_level==='content' ? (self[name] || null) : null
+}//end kept_container
 
 
 
@@ -819,18 +839,12 @@ const render_ts_pagination = function(options) {
 			const next_pagination = next_children_page(pagination)
 
 			// children_data - render_children_data from API
-			self.get_children_data({
+			return self.get_children_data({
 				pagination	: next_pagination,
 				children	: null,
 				cache		: false
 			})
 			.then(function(children_data){
-				if (!children_data) {
-					// error case
-					console.warn("[ts_object.render_children] Error, children_data is null");
-					button_show_more.classList.remove('loading_spinner')
-					return false
-				}
 
 				// Fix children_data: the page joins the held list IN STORED ORDER, and
 				// a child held out of its place (a search hit past the cut) moves to
@@ -839,13 +853,18 @@ const render_ts_pagination = function(options) {
 				self.children_data = merge_children_page(self.children_data, children_data)
 
 				// render children: the live window takes the merged level
-				self.render_children({
+				return self.render_children({
 					clean_children_container	: false,
 					children_data				: self.children_data
 				})
-				.then(function(){
-					button_show_more.remove()
-				})
+			})
+			.then(function(){
+				button_show_more.remove()
+			})
+			.catch(function(error){
+				// the transport told the failure: the button is live again (RDA-1120)
+				console.error('[render_ts_pagination] next page failed:', self.ts_id, error)
+				button_show_more.classList.remove('loading_spinner')
 			})
 		}
 		a11y.make_activable(button_show_more, {
@@ -1079,7 +1098,7 @@ export const render_link_children = function (self) {
 		if (self.mode!=='search') {
 			dd_request_idle_callback(
 				() => {
-					data_manager.get_local_db_data(local_db_id, 'status')
+					data_manager.peek_local_db_data(local_db_id, 'status')
 					.then((status) => {
 						if (!status?.value) {
 							return

@@ -55,6 +55,11 @@ import {
 } from '../../src/core/db/record_generation.ts';
 import { stripComments } from '../helpers/strip_comments.ts';
 import {
+	interpolatedStatements,
+	spelledReads,
+	tableStatements,
+} from '../helpers/table_statements.ts';
+import {
 	REPO_ROOT,
 	WRITE_PATH_CORPUS_FLOOR,
 	writePathSourceFiles,
@@ -65,13 +70,20 @@ import {
  * the `FROM` of a `DELETE FROM` (a write — sweeps are not history readers).
  * An `UPDATE … FROM matrix_time_machine` would still count as a read.
  */
-const TM_READ = /(?<!DELETE\s+)\b(?:FROM|JOIN)\s+matrix_time_machine\b/gi;
+const READ_CLAUSE = String.raw`(?<!DELETE\s+)\b(?:FROM|JOIN)`;
+const TM_READ = tableStatements(READ_CLAUSE, 'matrix_time_machine');
+
+/** Any statement on the table: its quoted name there is an identifier, never a value. */
+const TM_STATEMENT = tableStatements(
+	String.raw`\b(?:FROM|JOIN|UPDATE|INTO)`,
+	'matrix_time_machine',
+);
 
 /** The table's name as a VALUE (a constant, a table-list entry, an argument) — RCZ-280. */
 const TM_VALUE = /(['"`])matrix_time_machine\1/g;
 
 /** A read through an INTERPOLATED table identifier (`FROM "${t}"`, `JOIN ${t}`), sweeps excluded. */
-const INTERPOLATED_READ = /(?<!DELETE\s+)\b(?:FROM|JOIN)\s+"?\$\{[^}]+\}"?/gi;
+const INTERPOLATED_READ = interpolatedStatements(READ_CLAUSE);
 
 /** The two ways a statement declares itself visibility-narrowed. */
 const TM_VISIBLE = /\bwithTmHistory\(|\btmVisiblePredicate\(/g;
@@ -98,7 +110,7 @@ function measure(file: string, source: string): TmReader {
 		file,
 		reads: (body.match(TM_READ) ?? []).length,
 		visible: (body.match(TM_VISIBLE) ?? []).length,
-		tmValues: (body.match(TM_VALUE) ?? []).length,
+		tmValues: (body.replace(TM_STATEMENT, 'FROM it').match(TM_VALUE) ?? []).length,
 		interpolatedReads: (body.match(INTERPOLATED_READ) ?? []).length,
 	};
 }
@@ -125,19 +137,34 @@ const isTmReachable = (reader: TmReader): boolean =>
  */
 const INTERPOLATED_READERS: Readonly<Record<string, { interpolated: number; reason: string }>> = {
 	'src/core/db/matrix.ts': {
-		interpolated: 7,
+		interpolated: 8,
 		reason:
 			'the record-table read home: it holds the name only in SECTION_LOG_TABLES (the closed set the table brand admits for dd15, P2-11); every interpolated read takes a MatrixTableName (assertMatrixTable — the record allowlist, which EXCLUDES the time machine), so none can reach it.',
 	},
 	'src/core/update/transform/locators.ts': {
-		interpolated: 8,
-		reason:
-			'v6→v7 UPDATE_PROCESS address move / rebase over a table list that INCLUDES the time machine (re-key of the moved section’s TM tail, the embedded-locator rebase): it rewrites every row — a hidden BEFORE carries the same addresses — and serves no history.',
-	},
-	'src/core/update/transform/tipos.ts': {
 		interpolated: 7,
 		reason:
-			'move_tld rename (renameColumn / rewriteEmbeddedTipo) over every table, the time machine included: every row rewritten so the undo log keeps naming the tipo its history pairs with; serves no history.',
+			'v6→v7 UPDATE_PROCESS address move over a table list that INCLUDES the time machine (re-key of the moved section’s TM tail; the embedded addresses are reference_walk.ts’s): it rewrites every row — a hidden BEFORE carries the same addresses — and serves no history.',
+	},
+	'src/core/update/transform/reference_walk.ts': {
+		interpolated: 1,
+		reason:
+			'THE reference walk of the three address movers, over the record tables and the time machine: it rewrites every row that names a moved address — a hidden BEFORE carries the same ones, and the undo log would point at the old address without it; serves no history.',
+	},
+	'src/core/update/transform/collisions.ts': {
+		interpolated: 4,
+		reason:
+			'move_tld’s preflight over the record tables and the time machine: which addresses would hold two values after the rename. A hidden or dead-generation row collides like a visible one (the rename rewrites it too), so it asks every row; it serves an address and a count, never a payload.',
+	},
+	'src/core/update/transform/media_carry.ts': {
+		interpolated: 3,
+		reason:
+			'the media half of an address move: its three interpolated reads are over the RECORD tables (assertMatrixTable, which excludes the time machine); the name is in the table list of its write-back walk, which is reference_walk.ts’s.',
+	},
+	'src/core/update/transform/tipos.ts': {
+		interpolated: 5,
+		reason:
+			'move_tld rename (renameColumn; the embedded tipos are reference_walk.ts’s) over every table, the time machine included: every row rewritten so the undo log keeps naming the tipo its history pairs with; serves no history.',
 	},
 	'src/core/update/transform/lang.ts': {
 		interpolated: 5,
@@ -149,10 +176,10 @@ const INTERPOLATED_READERS: Readonly<Record<string, { interpolated: number; reas
 		reason:
 			'move_to_portal: its interpolated reads are over the SOURCE record table (max id, the rows to portalize); the time machine is named only as a report label of its UPDATE pass — no read serves history.',
 	},
-	'src/core/search/conform.ts': {
-		interpolated: 2,
+	'src/core/search/builders/types.ts': {
+		interpolated: 1,
 		reason:
-			'the search engine’s relation-path JOINs over relation-index step tables; the literal is TIME_MACHINE_TABLES, the set of tables WITHOUT an ancestor index — a TM-table search is the dd15 history list, measured by OUTCOME in tm_history_visibility_native.',
+			'the shared `!!` duplicate aggregate over the leaf’s own table; the literal is TIME_MACHINE_TABLES, the set the date builder and the store check route the logs by — a dd15 list filters through tm_filter.ts, which refuses `!!`, so the aggregate never reads the time machine.',
 	},
 	'src/core/search/builders/builder_relation_children.ts': {
 		interpolated: 1,
@@ -192,9 +219,9 @@ const EXEMPT_READERS: Readonly<Record<string, { reads: number; reason: string }>
 			'The COUNTER FLOOR and the EPOCH MINT (tm_epoch_tripwire): the floor witnesses every section_id the table has ever named so the allocator cannot re-mint one — a birth marker names a record the run created, which is exactly such an id; the mint places the generation boundary over ALL of an address’s rows. Neither serves history.',
 	},
 	'src/core/db/record_generation.ts': {
-		reads: 1,
+		reads: 2,
 		reason:
-			'The epoch mint itself (it places the boundary over every row of the address), in the module that DEFINES the visibility predicates. Not a history reader.',
+			'The epoch mint itself (it places the boundary over every row of the address), in the module that DEFINES the visibility predicates. Not a history reader. The second (recordItemCounterHighWater, RDA-160) is an aggregate of item counters over every whole-record row, undo-log rows included: a counter the record reached is a floor whoever wrote it. It serves no row.',
 	},
 	'src/core/install/hierarchy_import.ts': {
 		reads: 1,
@@ -246,7 +273,8 @@ const EXEMPT_CEILING = 8;
 const NARROWED_READERS: Readonly<Record<string, { reads: number; visible: number }>> = {
 	// +1 read / +1 visible (T2 O16-02): the deleted-records list's per-record
 	// latest-id subquery (deletedListPredicate) — the latest VISIBLE whole row.
-	'src/core/resolve/read_tm.ts': { reads: 8, visible: 4 },
+	// +1 / +1 (RDA-603): newestWholeRecordRowId, the same row for one address.
+	'src/core/resolve/read_tm.ts': { reads: 9, visible: 5 },
 	// readTimeMachineRow, readTimeMachineHistory, readOtherLangItemIds, the
 	// two-lane as-of reader (newestRowAt: readFrameStateRowAt / readLaneRowAt),
 	// the TM preview bound + lifecycle probes (nextVisibleRow) and the per-lane as-of reader
@@ -313,6 +341,17 @@ describe('TM history visibility tripwire', () => {
 			"const p='/*'; await sql`SELECT data FROM matrix_time_machine`; const q='*/';",
 		);
 		expect([blockPair.reads, blockPair.visible]).toEqual([1, 0]);
+	});
+
+	test('RDA-1544: a reader is seen however it spells the name — quoted, with a schema, ONLY', () => {
+		for (const source of spelledReads('matrix_time_machine')) {
+			const reader = measure('x.ts', source);
+			expect([reader.reads, reader.visible], source).toEqual([1, 0]);
+			// the quoted identifier is not also counted as the name held as a value
+			expect(reader.tmValues, source).toBe(0);
+		}
+		expect(measure('x.ts', 'q(`DELETE FROM "matrix_time_machine"`)').reads).toBe(0);
+		expect(measure('x.ts', 'q(`SELECT 1 FROM matrix_time_machine_epoch`)').reads).toBe(0);
 	});
 
 	test('every TM reader is visibility-narrowed, or exempt with a reason', () => {
@@ -435,6 +474,26 @@ describe('TM history visibility tripwire', () => {
 			bindings: ['REGISTERED_NAMES'],
 			reason:
 				'the retention store census: a NAME list its importers match against registered definitions (prune + reconcile plans), never a table they select from',
+		},
+		'src/core/search/builders/types.ts': {
+			bindings: ['TIME_MACHINE_TABLES'],
+			reason:
+				'the append-only logs as a SET its importers (conform, the date builder, the store check) test a table against; none selects from it',
+		},
+		'src/core/update/transform/locators.ts': {
+			bindings: ['__test'],
+			reason:
+				'LOCATOR_CARRIERS, for its gate: a mover’s carrier plan: a map of STEP FUNCTIONS (address_carriers.ts) whose bodies name the table; an importer gets no table name to select from, and its one importer is the completeness gate',
+		},
+		'src/core/update/transform/portalize.ts': {
+			bindings: ['__test'],
+			reason:
+				'PORTAL_CARRIERS, for its gate: a mover’s carrier plan: a map of STEP FUNCTIONS (address_carriers.ts) whose bodies name the table; an importer gets no table name to select from, and its one importer is the completeness gate',
+		},
+		'src/core/update/transform/tipos.ts': {
+			bindings: ['__test'],
+			reason:
+				'TIPO_CARRIERS, for its gate: a mover’s carrier plan: a map of STEP FUNCTIONS (address_carriers.ts) whose bodies name the table; an importer gets no table name to select from, and its one importer is the completeness gate',
 		},
 	};
 

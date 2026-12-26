@@ -42,7 +42,12 @@ import {
 	resolvePrincipal,
 } from '../../src/core/security/permissions.ts';
 import { isRecordInScope } from '../../src/core/security/record_scope.ts';
-import { type ImportReport, importMappedRecords } from '../../src/core/tools/import_execute.ts';
+import { isBulkRunLive } from '../../src/core/tools/bulk_run_registry.ts';
+import {
+	type ImportReport,
+	importMappedRecords,
+	mappedReportLists,
+} from '../../src/core/tools/import_execute.ts';
 import {
 	type AddressedItem,
 	addressOutcome,
@@ -211,6 +216,32 @@ describe.if(DB_READY)('RCY-176 — a found record with no field written is not "
 		expect(await storedColumns(sectionId)).toContain('zzmrv written');
 	});
 
+	test('V6 (RDA-033/061) what was written differently is in `warnings`; a refused field leaves none', async () => {
+		const sectionId = await recordOfA();
+		const cell = 'https://label.test/x, https://a.test/real';
+		const report = noted(
+			await importMappedRecords(
+				[{ sectionId, fields: [{ component_tipo: 'test140', values: [cell] }] }],
+				SECTION,
+				root,
+			),
+		);
+		expect(report.updated).toBe(1);
+		expect(report.failed).toEqual([]);
+		expect(report.warnings.map((line) => [line.component_tipo, line.msg])).toEqual([
+			['test140', expect.stringContaining('only https://a.test/real was stored')],
+		]);
+		const refused = noted(
+			await importMappedRecords(
+				[{ sectionId, fields: [{ component_tipo: 'test140', values: [`${cell}, more`] }] }],
+				SECTION,
+				root,
+			),
+		);
+		expect(refused.warnings).toEqual([]);
+		expect(refused.failed.length).toBeGreaterThan(0);
+	});
+
 	test("V4 the Zotero door: an addressed record with every field refused is in no updated_at_id (Zotero's own addressOutcome)", async () => {
 		const sectionId = await recordOfA();
 		const report = noted(
@@ -256,5 +287,92 @@ describe.if(DB_READY)('RCY-176 — a found record with no field written is not "
 		expect(report.updated).toBe(0);
 		expect(report.records[0]?.created).toBe(true);
 		expect(report.failed.map((line) => line.msg)).not.toContain(rowLine(report.createdIds[0] ?? 0));
+	});
+});
+
+describe.if(DB_READY)(
+	'RDA-293 / RDA-316: a mapped run stops between records, and is live to its end',
+	() => {
+		afterAll(async () => {
+			for (const id of scratchIds)
+				await deleteSectionRecord(SECTION, id, -1).catch(() => undefined);
+			await sweepBulkRuns(runIds);
+		});
+
+		const textRecord = (value: string) => ({
+			sectionId: null,
+			fields: [{ component_tipo: TEXT, values: [value] }],
+		});
+
+		test('S1 no record is written after the stop; the report counts the ones left', async () => {
+			let asked = 0;
+			const signal = {
+				get aborted() {
+					return asked++ > 1; // asked before the run and before record 1: the stop lands while it is written
+				},
+			} as AbortSignal;
+			const report = noted(
+				await importMappedRecords(
+					[textRecord('one'), textRecord('two'), textRecord('three')],
+					SECTION,
+					await resolvePrincipal(-1),
+					{ signal },
+				),
+			);
+			expect(report.created).toBe(1);
+			expect(report.notReached).toBe(2);
+			expect(report.records.map((record) => record.created)).toEqual([true, false, false]);
+		});
+
+		test('S3 a run stopped before its first record files no run record (RDA-760)', async () => {
+			const report = await importMappedRecords(
+				[textRecord('one'), textRecord('two')],
+				SECTION,
+				await resolvePrincipal(-1),
+				{ signal: AbortSignal.abort() },
+			);
+			expect(report).toMatchObject({ created: 0, notReached: 2, bulkProcessId: null });
+		});
+
+		test('S2 what the door writes after the records is inside the live run', async () => {
+			const liveThen: boolean[] = [];
+			const report = noted(
+				await importMappedRecords([textRecord('live')], SECTION, await resolvePrincipal(-1), {
+					whileLive: async ({ bulkProcessId }) => {
+						liveThen.push(isBulkRunLive(bulkProcessId as number));
+					},
+				}),
+			);
+			expect(liveThen).toEqual([true]);
+			expect(isBulkRunLive(report.bulkProcessId as number)).toBe(false);
+		});
+	},
+);
+
+describe('RDA-713: a mapped import answers a sample of its lines, and counts them all', () => {
+	const cellLine = (sectionId: number) => ({
+		section_id: sectionId,
+		component_tipo: DENIED,
+		data: ['x'.repeat(5_000)],
+		msg: 'IGNORED: not writable by the importer',
+	});
+
+	test('one refused field per record: 100 lines, the exact totals, every lost record first', () => {
+		const lost = { section_id: 9, component_tipo: '', data: null, msg: rowLine(9) };
+		const failed = [...Array.from({ length: 50_000 }, (_, i) => cellLine(i + 10)), lost];
+		const lists = mappedReportLists({ failed, warnings: failed.slice(0, 150) });
+		expect([lists.failed.length, lists.failed_total]).toEqual([100, 50_001]);
+		expect([lists.warnings.length, lists.warnings_total]).toEqual([100, 150]);
+		expect(lists.failed.at(-1)).toEqual(lost);
+		expect(lists.omitted).toEqual([
+			'49901 more refused fields omitted — only 100 are listed',
+			'50 more values stored differently omitted — only 100 are listed',
+		]);
+		expect(JSON.stringify(lists).length).toBeLessThan(200_000);
+	});
+
+	test('a short report is answered whole', () => {
+		const lists = mappedReportLists({ failed: [cellLine(1)], warnings: [] });
+		expect([lists.failed.length, lists.failed_total, lists.omitted]).toEqual([1, 1, []]);
 	});
 });

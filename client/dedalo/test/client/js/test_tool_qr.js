@@ -22,7 +22,7 @@
  * is the tool_config a button would carry, with test52 (input_text) as label.
  */
 
-import {tool_qr} from '../../../tools/tool_qr/js/tool_qr.js'
+import {sheet_total, tool_qr} from '../../../tools/tool_qr/js/tool_qr.js'
 import {section_tipo} from './elements.js'
 
 
@@ -56,6 +56,13 @@ describe('TOOL_QR CLIENT TEST', function() {
 		assert.equal(typeof tool_qr.prototype.init, 'function', 'expected init defined')
 		assert.equal(typeof tool_qr.prototype.build, 'function', 'expected build defined')
 		assert.equal(typeof tool_qr.prototype.load_section, 'function', 'expected load_section defined')
+	})
+
+	it('a refused count over a full page is an unknown total, never a complete sheet (RDA-318)', async function() {
+		assert.deepEqual(sheet_total(1000, null, 1000), {total: null, truncated: true})
+		assert.deepEqual(sheet_total(12, null, 1000), {total: 12, truncated: false})
+		assert.deepEqual(sheet_total(1000, 1500, 1000), {total: 1500, truncated: true})
+		assert.deepEqual(sheet_total(12, 12, 1000), {total: 12, truncated: false})
 	})
 
 	describe('record list contract (test3, real server)', function() {

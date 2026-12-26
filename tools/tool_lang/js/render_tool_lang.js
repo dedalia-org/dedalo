@@ -57,7 +57,7 @@
 	import {when_in_viewport} from '../../../core/common/js/events.js'
 	import {ui} from '../../../core/common/js/ui.js'
 	import {clone, get_json_langs} from '../../../core/common/js/utils/index.js'
-	import {switch_component_lang} from '../../../core/component_common/js/component_common.js'
+	import {component_common, switch_component_lang} from '../../../core/component_common/js/component_common.js'
 	import Split from '../../../lib/split/dist/split.es.js'
 	import {append_engine_selector, selected_browser_options} from './translator_engine_select.js'
 
@@ -165,7 +165,7 @@ render_tool_lang.prototype.edit = async function(options) {
 *   instance so that automatic_translation_browser() can display incremental output.
 * - Marks self.main_element as read-only (show_interface.read_only = true) to
 *   prevent accidental edits to the source while translating.
-* - Marks self.target_component as read-only when its language equals source_lang,
+* - Marks self.target_component as read-only when its language is the one the source shows,
 *   preventing dual CKEditor instantiation on the same underlying component.
 *
 * Early return: when self.main_element is missing (e.g. the tool was opened
@@ -228,7 +228,9 @@ const get_content_data_edit = async function(self) {
 					})
 					if (!switched) {
 						source_select_lang.value = self.main_element.lang
+						return
 					}
+					await update_target_lock(self)
 				})
 				top_left.appendChild(source_select_lang)
 
@@ -321,7 +323,7 @@ const get_content_data_edit = async function(self) {
 		// because change_component_lang() updates component.lang before re-render.
 			if (self.target_component) {
 				// show_interface
-				self.target_component.show_interface.read_only = (self.target_component.lang===self.source_lang)
+				self.target_component.show_interface.read_only = (self.target_component.lang===self.main_element.lang)
 				// only the time machine (honoured by component_text_area; other models render no tools)
 				self.target_component.show_interface.tools = ['tool_time_machine']
 				const target_component_node = await self.target_component.render()
@@ -370,7 +372,7 @@ const get_content_data_edit = async function(self) {
 
 		// copy_to_target button
 		// manual shortcut: copies the entire source value array to the target component
-		// and saves each item individually (one save call per array entry), then refreshes
+		// in ONE save call that carries every entry, then refreshes
 		// the target component UI. Requires user confirmation when the target already has data.
 			const copy_to_target = ui.create_dom_element({
 				element_type	: 'button',
@@ -378,8 +380,14 @@ const get_content_data_edit = async function(self) {
 				inner_html		: self.get_tool_label('copy_to_target') || 'Copy to target',
 				parent			: buttons_container
 			})
+			self.button_copy_to_target = copy_to_target
 			copy_to_target.addEventListener('click', async function(e){
 				e.stopPropagation()
+
+				// a translation is being written into the same language
+					if (self.translation_running) {
+						return
+					}
 
 				// (!) v7 data lives in `data.entries` ([{id, lang, value}]); the
 				// legacy `data.value` is undefined, which made this button a no-op
@@ -610,7 +618,7 @@ const render_propagate_marks_block = function(self) {
 			e.stopPropagation()
 
 			// user confirmation to overwrite content
-				if (self.target_component.data.value && self.target_component.data.value.length>0) {
+				if (self.target_component.data.entries && self.target_component.data.entries.length>0) {
 					if (!confirm( get_label.sure || 'Sure?' )) {
 						return false
 					}
@@ -618,7 +626,7 @@ const render_propagate_marks_block = function(self) {
 
 			// source value
 				const source_component	= self.main_element
-				const source_value		= source_component.data.value
+				const source_value		= source_component.data.entries
 
 			// (!) WORKING HERE. Note that this functionality it's not finished in v5
 		})
@@ -683,11 +691,35 @@ const build_automatic_translation = (self, translator_engine, source_select_lang
 			parent			: automatic_translation_container
 		})
 
+		// ONE run at a time. The buttons sit outside the panels: left active, a second click
+		// started a second run, and the first answer unlocked the panels while the second was
+		// still to overwrite the correction typed meanwhile (RDA-1488)
+		const set_panels_busy = (busy) => {
+			self.translation_running = busy
+			components_container.classList.toggle('loading', busy)
+			components_container.inert = busy
+			for (const button of [button_automatic_translation, self.button_copy_to_target]) {
+				if (button) {
+					button.disabled = busy
+				}
+			}
+		}
+
 		const click_handler = (e) => {
 			e.stopPropagation()
 
-			// mark the two-panel container as busy; CSS dims/disables interaction
-			components_container.classList.add('loading')
+			if (self.translation_running) {
+				return
+			}
+
+			// a panel still loading another language: its data is not that language's yet
+			if (self.main_element.lang_switch || self.target_component?.lang_switch) {
+				return
+			}
+
+			// the two panels take no input until the run ends: the result is saved into the
+			// language the target shows. `inert` stops the keyboard too, CSS only the pointer
+			set_panels_busy(true)
 
 			// read live values from the selects rather than from self.* to capture any
 			// mid-session changes the user made before clicking the button
@@ -711,23 +743,23 @@ const build_automatic_translation = (self, translator_engine, source_select_lang
 					// whether the run saved clean, saved with marks to check, or was
 					// cancelled — painting a 'completed' banner here would erase the
 					// saved-with-warnings account (A1-02, as in v6)
-					components_container.classList.remove('loading')
+					set_panels_busy(false)
 					status_container.classList.remove('loading_status')
 				})
 				.catch((error)=>{
-					components_container.classList.remove('loading')
+					set_panels_busy(false)
 					console.error('automatic_translation_browser error:', error)
 				})
 			}else{
-				// server engine: dispatch to the PHP API (e.g. babel, Google Translate);
+				// server engine: dispatch to the server API (e.g. babel);
 				// the status message is injected into automatic_translation_container by
 				// automatic_translation_server() → ui.show_message()
 				self.automatic_translation_server(translator_name, source_lang, target_lang, automatic_translation_container)
 				.then(()=>{
-					components_container.classList.remove('loading')
+					set_panels_busy(false)
 				})
 				.catch((error)=>{
-					components_container.classList.remove('loading')
+					set_panels_busy(false)
 					console.error('automatic_translation_server error:', error)
 				})
 			}
@@ -756,14 +788,14 @@ const build_automatic_translation = (self, translator_engine, source_select_lang
 * Read-only logic:
 * - The source component (id_variant === 'tool_lang') is always read-only regardless
 *   of the language chosen; the translator must not alter the source text.
-* - The target component is read-only only when the chosen language equals source_lang,
+* - The target component is read-only only when the chosen language is the one the source shows,
 *   preventing two editable CKEditor instances on the same underlying component.
 *
 * auto_init_editor is set to true before refresh() so that rich-text editors (CKEditor)
 * initialize automatically when the component re-renders in the new language.
 *
 * @param {Object} options
-* @param {Object} options.self      - tool_lang instance (provides source_lang for comparison)
+* @param {Object} options.self      - tool_lang instance (provides main_element, whose language is compared)
 * @param {Object} options.component - component instance to update; may be source or target
 * @param {string} options.lang      - new language code to switch to (e.g. 'lg-spa')
 * @returns {Promise<boolean>} true when the component shows `lang`
@@ -784,7 +816,7 @@ export const change_component_lang = async (options) => {
 	// source is always read-only; target is read-only only when its language would match
 	// the source language (to avoid dual-editor conflicts)
 		const configure = (value) => {
-			component.show_interface.read_only = is_main || (value===self.source_lang)
+			component.show_interface.read_only = is_main || (value===self.main_element.lang)
 		}
 
 	// set auto_init_editor for convenience
@@ -793,6 +825,43 @@ export const change_component_lang = async (options) => {
 
 	return switch_component_lang(component, lang, {configure})
 }//end change_component_lang
+
+
+
+/**
+* UPDATE_TARGET_LOCK
+* The source panel shows another language: lock the target when it is now the same one, open
+* it when it no longer is. What was typed in the target is saved before it is re-rendered; an
+* edit that cannot be saved keeps the target as it is, editable, on screen.
+* @param {Object} self - tool_lang instance (main_element, target_component)
+* @returns {Promise<boolean>} true when the target's lock is the right one
+*/
+export const update_target_lock = async function(self) {
+
+	const target = self.target_component
+	if (!target) {
+		return true
+	}
+	// a language the target is still loading sets its own lock against the new source
+	await target.lang_switch
+
+	const read_only = target.lang===self.main_element.lang
+	if (target.show_interface.read_only===read_only) {
+		return true
+	}
+	if (await component_common.prototype.settle.call(target)!==true) {
+		return false
+	}
+	target.show_interface.read_only = read_only
+	target.auto_init_editor = true
+	await target.refresh({
+		build_autoload	: false,
+		render_level	: 'content'
+	})
+
+
+	return true
+}//end update_target_lock
 
 
 

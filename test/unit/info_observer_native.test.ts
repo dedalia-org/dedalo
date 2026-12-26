@@ -32,13 +32,34 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { config } from '../../src/config/config.ts';
 import { dispatchRqo } from '../../src/core/api/dispatch.ts';
+import { deleteTldNodes, upsertDdOntologyNode } from '../../src/core/db/dd_ontology.ts';
 import { sql } from '../../src/core/db/postgres.ts';
-import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
+import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
+import { getMatrixTableFromTipo, getNode } from '../../src/core/ontology/resolver.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
+import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
+import { runDeferredStep } from '../../src/core/section/record/observers.ts';
+import { getSectionDefaultsSpec } from '../../src/core/section/record/record_defaults.ts';
+import { clearUserFilterRecordsCache } from '../../src/core/security/filter_records.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
-import { createSession, getSession } from '../../src/core/security/session_store.ts';
+import {
+	createSession,
+	getSession,
+	setSessionLangs,
+} from '../../src/core/security/session_store.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import {
+	ACL_ADMIN_PROFILE_ID,
+	ACL_ADMIN_USER_ID,
+	ACL_NON_ADMIN_PROFILE_ID,
+	ACL_NON_ADMIN_USER_ID,
+	ACL_PROJECT_ID,
+	clearAclIdentityCaches,
+	installAclIdentityFixture,
+	removeAclIdentityFixture,
+} from '../helpers/acl_identity_fixture.ts';
 import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
 
 registerSessionCleanup();
@@ -67,6 +88,54 @@ const PERSON_STATE_CHECK = seed('rsc', 156);
 const STATE_TARGET = seed('dd', 174);
 const RELATION_TYPE = seed('dd', 151);
 
+/* --- chain C: the coins-by-period widget on a same-record observer (scratch) --- */
+const PERIOD = 'test1026';
+const HOARD = 'test6101'; // virtual: its components are declared on HOARD_REAL
+const HOARD_REAL = 'testplace1';
+const HOARD_COINS = 'testplace1023';
+const COINS_BY_PERIOD_INFO = 'testplace1065'; // the widget declaration it borrows
+const COIN_PERIOD = 'test6669';
+const HIERARCHY_REGISTRY = seed('hierarchy', 1);
+const TERM_COMPONENT = seed('hierarchy', 25);
+const SCRATCH_TLD = 'zzinfoobs';
+
+/** A text field of the hoard and the coins-by-period info that observes it (filter: false). */
+async function buildCoinsObserver(): Promise<{ note: string; info: string }> {
+	await deleteTldNodes(SCRATCH_TLD);
+	const [note, info] = [`${SCRATCH_TLD}1`, `${SCRATCH_TLD}2`];
+	const widgets = ((await getNode(COINS_BY_PERIOD_INFO))?.properties as { widgets?: unknown })
+		.widgets;
+	await upsertDdOntologyNode({
+		tipo: note,
+		model: 'component_input_text',
+		parent: HOARD_REAL,
+		tld: SCRATCH_TLD,
+		is_translatable: false,
+		term: { 'lg-eng': 'note' },
+	});
+	await upsertDdOntologyNode({
+		tipo: info,
+		model: 'component_info',
+		parent: HOARD_REAL,
+		tld: SCRATCH_TLD,
+		is_translatable: false,
+		term: { 'lg-eng': 'coins by period' },
+		properties: { widgets, observe: [{ component_tipo: note, server: { filter: false } }] },
+	});
+	await clearOntologyDerivedCaches();
+	return { note, info };
+}
+
+/** What the widget's `period` value tells: its rows' labels and counts. */
+function periodRows(entries: unknown): { label: unknown; count: unknown }[] {
+	const [item] = (entries ?? []) as { value?: object }[];
+	return (Object.values(item?.value ?? {}) as { label: unknown; count: unknown }[]).map(
+		({ label, count }) => ({ label, count }),
+	);
+}
+
+/** Records a gate deleted through the engine: their history is swept, no row is owed. */
+const gone = new Set<number>();
 const created: { table: string; sectionTipo: string; sectionId: number }[] = [];
 
 async function matrixTableOf(sectionTipo: string): Promise<string> {
@@ -189,7 +258,8 @@ afterAll(async () => {
 			`DELETE FROM ${row.table} WHERE section_tipo = $1 AND section_id = $2 RETURNING id`,
 			[row.sectionTipo, row.sectionId],
 		)) as unknown[];
-		if (deleted.length === 0) leaked.push(`${row.sectionTipo}/${row.sectionId} (${row.table})`);
+		if (deleted.length === 0 && !gone.has(row.sectionId))
+			leaked.push(`${row.sectionTipo}/${row.sectionId} (${row.table})`);
 		await sql.unsafe(
 			'DELETE FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2',
 			[row.sectionTipo, row.sectionId],
@@ -293,4 +363,233 @@ describe('component_info observer recompute (twin of the retired differential)',
 
 		expect(await storedMisc(PERSONS, chain.person, PERSON_STATE_INFO)).toBeNull();
 	}, 30_000);
+
+	test('deleting a record leaves its deletion as its LAST history row, whatever its information fields observe (RDA-682)', async () => {
+		const person = await scratch(PERSONS);
+		await dispatchRqo(
+			saveRqo('component_check_box', PERSON_STATE_CHECK, PERSONS, person, {
+				type: RELATION_TYPE,
+				section_id: '1',
+				section_tipo: STATE_TARGET,
+				from_component_tipo: PERSON_STATE_CHECK,
+			}) as never,
+			tsContext as never,
+		);
+		const floor = await tmRows(PERSONS, person, PERSON_STATE_INFO);
+		expect(floor.length, 'FLOOR: the save recomputed the state').toBe(1);
+		expect((await deleteSectionRecord(PERSONS, person, -1)).removed).toBe(true);
+		const [last] = (await sql.unsafe(
+			`SELECT tipo FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2
+			 ORDER BY id DESC LIMIT 1`,
+			[PERSONS, person],
+		)) as { tipo: string }[];
+		expect(last?.tipo).toBe(PERSONS);
+		// a deferred step that meets the deleted record writes nothing either
+		const step = {
+			kind: 'info' as const,
+			observerTipo: PERSON_STATE_INFO,
+			sectionTipo: PERSONS,
+			sectionId: person,
+			depth: 1,
+			chain: [],
+		};
+		await runDeferredStep(step, -1, new Date(), {
+			depth: 0,
+			maxDepth: 8,
+			visited: new Set(),
+			recomputed: new Set(),
+			chain: [],
+		});
+		expect(await tmRows(PERSONS, person, PERSON_STATE_INFO)).toEqual(floor);
+		gone.add(person);
+	}, 30_000);
+
+	test('a saver without a grant on the observer gets no value of it; one with the grant does (RDA-024)', async () => {
+		await installAclIdentityFixture();
+		try {
+			const person = await scratch(PERSONS);
+			const level = async (value: number) => {
+				await sql.unsafe(
+					`UPDATE matrix_profiles SET misc = jsonb_set(misc, '{dd774}', $1::text::jsonb)
+					 WHERE section_tipo = 'dd234' AND section_id = $2`,
+					[
+						JSON.stringify([
+							{ id: 1, tipo: PERSONS, section_tipo: PERSONS, value: 2 },
+							{ id: 2, tipo: PERSON_STATE_CHECK, section_tipo: PERSONS, value: 2 },
+							{ id: 3, tipo: PERSON_STATE_INFO, section_tipo: PERSONS, value },
+						]),
+						ACL_NON_ADMIN_PROFILE_ID,
+					],
+				);
+				clearAclIdentityCaches();
+			};
+			const { filterTipo } = await getSectionDefaultsSpec(PERSONS);
+			if (filterTipo !== null) {
+				await setColumn(PERSONS, person, 'relation', filterTipo, [
+					{
+						id: 1,
+						type: 'dd675',
+						section_tipo: 'dd153',
+						section_id: ACL_PROJECT_ID,
+						from_component_tipo: filterTipo,
+					},
+				]);
+			}
+			const session = getSession(createSession(ACL_NON_ADMIN_USER_ID, 'editor', false));
+			const saveAsEditor = async () => {
+				await setColumn(PERSONS, person, 'relation', PERSON_STATE_CHECK, []);
+				const outcome = await dispatchRqo(
+					saveRqo('component_check_box', PERSON_STATE_CHECK, PERSONS, person, {
+						type: RELATION_TYPE,
+						section_id: '1',
+						section_tipo: STATE_TARGET,
+						from_component_tipo: PERSON_STATE_CHECK,
+					}) as never,
+					{
+						requestId: 'info_observer_native_rda024',
+						clientIp: '127.0.0.1',
+						session,
+						csrfCandidate: session?.csrfToken ?? null,
+						principal: await resolvePrincipal(ACL_NON_ADMIN_USER_ID),
+					} as never,
+				);
+				expect(outcome.status, JSON.stringify(outcome.body)).toBe(200);
+				return (
+					(outcome.body as { data?: { data?: Record<string, unknown>[] } }).data?.data ?? []
+				).filter((item) => item.tipo === PERSON_STATE_INFO);
+			};
+			await level(1);
+			const [granted] = await saveAsEditor(); // CONTROL
+			expect((granted?.entries as unknown[]).length).toBeGreaterThan(0);
+			await level(0);
+			expect(await saveAsEditor()).toEqual([]);
+		} finally {
+			await removeAclIdentityFixture();
+		}
+	}, 30_000);
+
+	/**
+	 * WHO AND WHICH LANGUAGE a same-record recompute is made for. The hoard's coins-by-
+	 * period widget differs by the data language alone: a saver whose own dd478 list hides
+	 * a term is still shown it (owner ruling E-1, WC-2026-12-24-info-widgets-show-everything).
+	 * The answer is the SAVER's reading (RDA-024); the Time Machine row is nobody's — the same bytes whoever saved, in
+	 * the default language (RDA-131, SEC7-106).
+	 */
+	test('the answer is computed for the saver, the shared history for nobody (RDA-024, RDA-131)', async () => {
+		const { note, info } = await buildCoinsObserver();
+		await installAclIdentityFixture();
+		try {
+			const base = config.lang.dataLangDefault;
+			const [langA, langB] = ['lg-spa', 'lg-eng', 'lg-cat'].filter((lang) => lang !== base);
+			const term = async (name: string) => {
+				const id = await scratch(PERIOD);
+				await setColumn(
+					PERIOD,
+					id,
+					'string',
+					TERM_COMPONENT,
+					[base, langA, langB].map((lang, index) => ({
+						id: index + 1,
+						lang,
+						value: `${name} ${lang}`,
+					})),
+				);
+				return id;
+			};
+			const listed = await term('listed');
+			const hidden = await term('hidden');
+			const registry = await scratch(HIERARCHY_REGISTRY);
+			await setColumn(HIERARCHY_REGISTRY, registry, 'string', 'hierarchy53', [
+				{ id: 1, lang: 'lg-nolan', value: PERIOD },
+			]);
+			await setColumn(
+				HIERARCHY_REGISTRY,
+				registry,
+				'relation',
+				'hierarchy45',
+				[listed, hidden].map((id, index) => locatorOf(PERIOD, id, 'hierarchy45', index + 1)),
+			);
+			const coins: number[] = [];
+			for (const termId of [listed, hidden]) {
+				const coin = await scratch(COINS);
+				await setColumn(COINS, coin, 'relation', COIN_PERIOD, [
+					locatorOf(PERIOD, termId, COIN_PERIOD),
+				]);
+				coins.push(coin);
+			}
+			const hoard = await scratch(HOARD);
+			await setColumn(
+				HOARD,
+				hoard,
+				'relation',
+				HOARD_COINS,
+				coins.map((coin, index) => locatorOf(COINS, coin, HOARD_COINS, index + 1)),
+			);
+			await sql.unsafe(
+				`UPDATE matrix_users SET misc = COALESCE(misc, '{}'::jsonb) || $2::text::jsonb
+				 WHERE section_tipo = 'dd128' AND section_id = $1`,
+				[ACL_ADMIN_USER_ID, JSON.stringify({ dd478: [{ id: 1, tipo: PERIOD, value: [listed] }] })],
+			);
+			const grants = [
+				[HOARD, HOARD],
+				[HOARD, note],
+				[HOARD, info],
+				[COINS, COINS],
+				[PERIOD, PERIOD],
+			].map(([section_tipo, tipo], index) => ({ id: index + 1, tipo, section_tipo, value: 2 }));
+			await sql.unsafe(
+				`UPDATE matrix_profiles SET misc = jsonb_set(misc, '{dd774}', $1::text::jsonb)
+				 WHERE section_tipo = 'dd234' AND section_id = $2`,
+				[JSON.stringify(grants), ACL_ADMIN_PROFILE_ID],
+			);
+			clearUserFilterRecordsCache();
+			clearAclIdentityCaches();
+
+			/** Save the hoard's note as `userId` reading `dataLang`; the answer's period rows. */
+			const answered = async (userId: number, dataLang: string, text: string) => {
+				const token = createSession(userId, `saver ${userId}`, userId === -1);
+				setSessionLangs(token, { applicationLang: dataLang, dataLang });
+				const session = getSession(token);
+				const rqo = saveRqo('component_input_text', note, HOARD, hoard, { value: text });
+				const outcome = await dispatchRqo(
+					rqo as never,
+					{ ...tsContext, session, csrfCandidate: session?.csrfToken ?? null } as never,
+				);
+				expect(outcome.status, JSON.stringify(outcome.body)).toBe(200);
+				const items = (outcome.body as { data: { data: Record<string, unknown>[] } }).data.data;
+				return periodRows(items.find((item) => item.tipo === info)?.entries);
+			};
+			const asAdmin = async (dataLang: string, text: string) => {
+				const root = tsContext.principal;
+				tsContext.principal = await resolvePrincipal(ACL_ADMIN_USER_ID);
+				try {
+					return await answered(ACL_ADMIN_USER_ID, dataLang, text);
+				} finally {
+					tsContext.principal = root;
+				}
+			};
+			// the restricted admin: their language, and every term (E-1)
+			expect(await asAdmin(langA as string, 'first')).toEqual([
+				{ label: `listed ${langA}`, count: 1 },
+				{ label: `hidden ${langA}`, count: 1 },
+			]);
+			// root, in another language
+			expect(await answered(-1, langB as string, 'second')).toEqual([
+				{ label: `listed ${langB}`, count: 1 },
+				{ label: `hidden ${langB}`, count: 1 },
+			]);
+			// the two history rows: the same bytes, the default language, every term
+			const history = await tmRows(HOARD, hoard, info);
+			expect(history).toHaveLength(2);
+			expect(JSON.stringify(history[1])).toBe(JSON.stringify(history[0]));
+			expect(periodRows(history[0]?.data)).toEqual([
+				{ label: `listed ${base}`, count: 1 },
+				{ label: `hidden ${base}`, count: 1 },
+			]);
+		} finally {
+			await removeAclIdentityFixture();
+			clearUserFilterRecordsCache();
+			await deleteTldNodes(SCRATCH_TLD);
+		}
+	}, 60_000);
 });

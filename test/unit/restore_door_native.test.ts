@@ -118,9 +118,11 @@ import {
 } from '../../src/core/area_maintenance/restore_door.ts';
 import {
 	type DatabaseIdentity,
+	freshSidecarFoldingProblem,
 	readDatabaseIdentity,
 } from '../../src/core/area_maintenance/restore_sidecar_identity.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
+import { ACCENTED_CASE_FOLDS_SQL } from '../../src/core/install/database_encoding.ts';
 import { provisionMediaTreeOrRefuse } from '../../src/core/install/media_tree.ts';
 import {
 	connArgs,
@@ -486,12 +488,16 @@ describe.if(READY)('restore door — the artifact, the writers, the failure, the
 			// BLOCKS of a single transaction. A genuine mid-restore failure, not a
 			// simulated exit code.
 			const wrapper = join(scratch, 'pg_restore_midfail.sh');
+			const tlsSeen = join(scratch, 'pg_restore_sslmode');
+			// An ambient PGSSLMODE that is not the engine's: the child must get DB_SSLMODE (RDA-872).
+			const ambientTls = process.env.PGSSLMODE;
+			process.env.PGSSLMODE = config.db.sslMode === 'allow' ? 'prefer' : 'allow';
 			writeFileSync(
 				wrapper,
 				[
 					'#!/bin/sh',
 					'case " $* " in',
-					`  *" --dbname "*) set -- "$@"; args=""; for a in "$@"; do if [ "$a" = '${CLEAN}' ]; then a='${TRUNCATED}'; fi; args="$args \\"$a\\""; done; eval exec '${pgRestoreBin}' $args ;;`,
+					`  *" --dbname "*) printf %s "$PGSSLMODE" > '${tlsSeen}'; set -- "$@"; args=""; for a in "$@"; do if [ "$a" = '${CLEAN}' ]; then a='${TRUNCATED}'; fi; args="$args \\"$a\\""; done; eval exec '${pgRestoreBin}' $args ;;`,
 					`  *) exec '${pgRestoreBin}' "$@" ;;`,
 					'esac',
 				].join('\n'),
@@ -510,7 +516,11 @@ describe.if(READY)('restore door — the artifact, the writers, the failure, the
 					journalDir: JOURNAL_DIR,
 					stamp,
 				}),
-			);
+			).finally(() => {
+				if (ambientTls === undefined) delete process.env.PGSSLMODE;
+				else process.env.PGSSLMODE = ambientTls;
+			});
+			expect(readFileSync(tlsSeen, 'utf8')).toBe(config.db.sslMode);
 			expect(error.code).toBe('recovery.restore_failed');
 			expect(error.message).toContain('sidecar dropped');
 			expect(error.message).toContain('end of file');
@@ -730,11 +740,7 @@ describe.if(READY)('restore door — the artifact, the writers, the failure, the
 				);
 				expect((record as { apply: boolean }).apply).toBe(step.apply);
 			}
-			expect(reconcile.held).toEqual(
-				reconcile.steps
-					.filter((s) => !s.apply && s.report !== null && s.report.drift > 0)
-					.map((s) => s.name),
-			);
+			expect(reconcile.held).toEqual(reconcile.steps.filter(leftOwed).map((s) => s.name));
 			const journal = JSON.parse(readFileSync(join(JOURNAL_DIR, `${stamp}.json`), 'utf8'));
 			expect(journal.reconcile.steps.map((s: { name: string }) => s.name)).toEqual(
 				POST_RESTORE_PLAN.map((s) => s.name),
@@ -784,7 +790,7 @@ describe.if(READY)('restore door — the artifact, the writers, the failure, the
 	);
 
 	test(
-		'12. no target yet: the restored database gets the installer isolation (PUBLIC cannot connect) and UTF8',
+		'12. no target yet: the restored database gets the installer isolation (PUBLIC cannot connect), UTF8 and folding letters',
 		async () => {
 			for (const name of await databasesLike(TARGET)) {
 				await runPsql(admin, ['-c', `DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`]);
@@ -800,6 +806,12 @@ describe.if(READY)('restore door — the artifact, the writers, the failure, the
 			expect(report.previous).toBeNull();
 			const fresh = await readDatabaseIdentity(identityCtx, TARGET);
 			expect(fresh?.encoding).toBe('UTF8');
+			// …and the letters of a new database, whatever the cluster's own locale (RDA-1733)
+			expect({ provider: fresh?.provider, locale: fresh?.providerLocale }).toEqual({
+				provider: 'b',
+				locale: 'C.UTF-8',
+			});
+			expect(await scalar(TARGET, ACCENTED_CASE_FOLDS_SQL)).toBe('t');
 			expect(fresh?.acl.filter((entry) => !entry.is_owner)).toEqual([]);
 			expect(
 				await scalar('postgres', `SELECT has_database_privilege('public', '${TARGET}', 'CONNECT')`),
@@ -810,6 +822,19 @@ describe.if(READY)('restore door — the artifact, the writers, the failure, the
 					`SELECT has_database_privilege('public', '${TARGET}', 'TEMPORARY')`,
 				),
 			).toBe('f');
+			// The read-back sees a plain-C sidecar, which only the statement above prevents.
+			const plainC = restoreDatabaseNames(TARGET, nextStamp()).sidecar;
+			const made = await runPsql(admin, [
+				'-c',
+				`CREATE DATABASE "${plainC}" TEMPLATE template0 ENCODING 'UTF8' LOCALE_PROVIDER libc LC_COLLATE 'C' LC_CTYPE 'C'`,
+			]);
+			expect(made.stderr).toBe('');
+			try {
+				expect(await freshSidecarFoldingProblem(identityCtx, plainC)).toContain('capital');
+				expect(await freshSidecarFoldingProblem(identityCtx, TARGET)).toBeNull();
+			} finally {
+				await runPsql(admin, ['-c', `DROP DATABASE IF EXISTS "${plainC}" WITH (FORCE)`]);
+			}
 		},
 		RESTORE_TIMEOUT_MS,
 	);
@@ -1063,11 +1088,7 @@ describe.if(READY)('restore door — the artifact, the writers, the failure, the
 			for (const step of report.steps.slice(1)) {
 				expect((step.report === null) !== (step.error === null)).toBe(true);
 			}
-			expect(report.held).toEqual(
-				report.steps
-					.filter((s) => !s.apply && s.report !== null && s.report.drift > 0)
-					.map((s) => s.name),
-			);
+			expect(report.held).toEqual(report.steps.filter(leftOwed).map((s) => s.name));
 			expect(report.failed).toEqual(
 				report.steps.filter((s) => s.error !== null).map((s) => s.name),
 			);
@@ -1075,6 +1096,12 @@ describe.if(READY)('restore door — the artifact, the writers, the failure, the
 		RESTORE_TIMEOUT_MS,
 	);
 });
+
+/** What the plan leaves to the operator: drift found by a dry step, or something not judged. */
+function leftOwed({ apply, report }: PostRestoreReport['steps'][number]): boolean {
+	if (report === null) return false;
+	return (!apply && report.drift > 0) || Object.keys(report.unjudged).length > 0;
+}
 
 describe('the post-restore plan is total over the registry', () => {
 	test('9. every REGISTERED_NAMES entry has exactly one plan step with a reason; apply = {counters_media, media_index, media_copy}', () => {

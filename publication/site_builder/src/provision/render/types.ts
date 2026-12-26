@@ -48,9 +48,9 @@
  */
 
 import { isAbsolute } from 'node:path';
+import { stamp } from '../hash';
 import type { InstanceLayout, InstanceManifest, ModeGroup, ModeOwner } from '../layout';
 import { MODES } from '../layout';
-import { stamp } from '../hash';
 
 /* ────────────────────────────────────────────────────────────────────────────────────
  * Kinds
@@ -316,4 +316,20 @@ export interface RenderFacts {
    * resume token minted by the previous uid is dropped rather than replayed.
    */
   readonly identityEpoch?: number;
+  /**
+   * The sites whose `letsencrypt` certificate the host was seen NOT to have yet (RDA-111): their
+   * production vhost answers the ACME challenge and nothing else. Absent = not observed, and the
+   * full vhost is rendered — what `provision render` prints for a declaration alone.
+   */
+  readonly awaitedCertificates?: ReadonlySet<string>;
 }
+
+/**
+ * WHAT HAPPENS TO A HAND EDIT, as every generated virtual host says it: plan.ts plans a rewrite of an edited
+ * artifact (`hand_edited`), so a header that promised a refusal cost an operator the emergency rule they
+ * trusted to it (RDA-1500).
+ */
+export const HAND_EDIT_LINES: readonly string[] = [
+  'An edit here does not last: `provision check` reports it, and the next `provision apply`',
+  'reverts it. Change the declaration and run the provisioner again instead.',
+];

@@ -111,6 +111,7 @@ export function emptyTarget(): TargetDatabaseState {
 		installStamp: null,
 		canStamp: true,
 		encoding: 'UTF8',
+		foldsAccentedCase: true,
 	};
 }
 

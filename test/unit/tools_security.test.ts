@@ -139,7 +139,7 @@ describe('assertActionPermission', () => {
 		}
 	});
 
-	test('section_list: denies when a plain user lacks the grant on ONE of the targets', async () => {
+	test('section_list: denies a user with no grant at all (a mixed batch: action_scope_binding_native)', async () => {
 		const result = await assertActionPermission(
 			batchSpec,
 			{ files: [{ section_tipo: 'test3' }] },

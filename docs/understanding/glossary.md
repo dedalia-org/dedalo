@@ -143,8 +143,8 @@ See: [Introduction](../core/index.md#definitions-of-dedalos-nomenclature). Relat
 ### lg-nolan
 *SQL equivalent: a non-translatable / locale-neutral column value.*
 
-The reserved "no language" language code (`DEDALO_DATA_NOLAN`, value `lg-nolan`) used to store data that is **not** translatable — codes, technical literals, `root`, internal values — so the value lives outside any real language slot (`lg-eng`, `lg-spa`…).
-There is no named config constant for it — `'lg-nolan'` is used directly as a literal (e.g. `src/core/section/read.ts`, `src/core/section/record/*.ts`). Related: [translatable / lg-nolan / transliterate](#translatable-lg-nolan-transliterate), [value](#value).
+The reserved "no language" language code (`lg-nolan`, a constant) used to store data that is **not** translatable — codes, technical literals, `root`, internal values — so the value lives outside any real language slot (`lg-eng`, `lg-spa`…).
+It is not a setting: the code declares it once (`NO_LANG` in `src/config/data_langs.ts`, `DATA_NOLAN` in `src/core/ontology/ontology_tipos.ts`), and some modules still write the literal. Related: [translatable / lg-nolan / transliterate](#translatable-lg-nolan-transliterate), [value](#value).
 
 ### locator
 *SQL equivalent: a foreign-key relation (a pointer between rows).*
@@ -221,9 +221,9 @@ The **Raspa Data Quality Score**, Dédalo's cumulative 0–10 metric for evaluat
 See: [The Raspa Data Quality Score](raspa_score.md). Related: [ontology](#ontology), [diffusion](#diffusion), [translatable / lg-nolan / transliterate](#translatable-lg-nolan-transliterate).
 
 ### relation (bidirectional / unidirectional)
-*SQL equivalent: a foreign key — one-way or mutually maintained.*
+*SQL equivalent: a foreign key, readable from one side or from both.*
 
-A connection between records, materialized as one or more [locators](#locator) whose `type` carries the flavor. A **unidirectional** relation points only one way (the source stores the locator); a **bidirectional** relation is mirrored on both records so each knows the other; a **multidirectional** relation links several. The related-relation tipos: `dd620` unidirectional, `dd467` bidirectional, `dd621` multidirectional (also `dd89` related, [dd151](#dd151) link, `dd47`/`dd48` parent/children). All relation locators are stored in the `relation` typed column, keyed by component tipo.
+A connection between records, materialized as one or more [locators](#locator) whose `type` carries the flavor. A **unidirectional** relation points only one way (the source stores the locator); a **bidirectional** relation is also stored once, and the target record shows it because the inverse is computed on read; a **multidirectional** relation follows the links in both directions, step after step, and links several. The related-relation tipos: `dd620` unidirectional, `dd467` bidirectional, `dd621` multidirectional (also `dd89` related, [dd151](#dd151) link, `dd47`/`dd48` parent/children). All relation locators are stored in the `relation` typed column, keyed by component tipo.
 See: [Locator](../core/locator.md), [data model — relations](../core/data_model/relations.md). Related: [locator](#locator), [dd151](#dd151), [relations array](#relations-array), [from_component_tipo](#from_component_tipo).
 
 ### relations array
@@ -339,7 +339,7 @@ See: [Introduction](../core/index.md#definitions-of-dedalos-nomenclature), [comp
 ### value item
 *SQL equivalent: one stored cell value plus its identity/language envelope.*
 
-The consolidated v7 envelope every component stores inside a typed [matrix](#matrix-table) column: an **array** of `{id, lang?, value}` item objects (even mono-value fields store a one-element array). `id` is a stable, server-minted per-item identity (never recycled — the pairing key for [dataframes](#dataframe) and Time Machine); `lang` is `lg-xxx` or [`lg-nolan`](#lg-nolan); `value` is the payload (a scalar, or a structural object such as an IRI `{title, uri}` or a date datum). **Relation** components carry no `value` — their item *is* a [locator](#locator). Empty values are deliberately preserved to hold a multivalue position and keep dataframe attachments alive.
+The consolidated v7 envelope every component stores inside a typed [matrix](#matrix-table) column: an **array** of `{id, lang?, value}` item objects (even mono-value fields store a one-element array). `id` is a stable, server-minted per-item identity (never recycled — the pairing key for [dataframes](#dataframe) and Time Machine); `lang` is `lg-xxx` or [`lg-nolan`](#lg-nolan); `value` is the payload (a scalar, or a structural object). Some items carry their payload directly, without `value`: an [IRI](../core/data_model/iri.md) item is `{id, lang, iri, title?}`, a date item holds `start`, `end`, `period` or `hour`. **Relation** components carry no `value` — their item *is* a [locator](#locator). Empty values are deliberately preserved to hold a multivalue position and keep dataframe attachments alive.
 See: [Value item](../core/data_model/value_item.md), [data model](../core/data_model/index.md). Related: [value](#value), [data](#data), [locator](#locator), [dd_date](#dd_date), [dataframe](#dataframe), [lg-nolan](#lg-nolan).
 
 ### view

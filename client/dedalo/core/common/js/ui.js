@@ -6,12 +6,13 @@
 
 // imports
 	import {
+		clone,
 		strip_tags,
 		prevent_open_new_window,
 		same_section_id,
 		safe_url
 	} from '../../common/js/utils/index.js'
-	import {when_in_dom,dd_request_idle_callback,set_tool_event} from '../../common/js/events.js'
+	import {when_in_dom,dd_request_idle_callback,has_refused_field,set_field_refused,set_tool_event} from '../../common/js/events.js'
 	import {event_manager} from '../../common/js/event_manager.js'
 	import {instance_scope, render_scope_of} from '../../common/js/lifecycle.js'
 	import {data_manager} from '../../common/js/data_manager.js'
@@ -128,6 +129,41 @@ const card_label_text = new Map()
 * that finds another here was superseded.
 */
 const container_loads = new WeakMap()
+
+/**
+* SQO_COLUMN_ORDERS
+* The columns an sqo order names, as the header arrows read them. An entry without a
+* path (the semantic search's {mode:'locator_position'} rank order, WC-047) names no
+* column: it lights no arrow.
+* A relation column is ordered by its TARGET's component: its path ends in another
+* tipo than its own, so the whole path names it (path_key).
+* @param {Array|null} [order] - rqo.sqo.order
+* @returns {Array<{tipo:string, path_key:string, direction:string}>}
+*/
+const sqo_column_orders = (order) => (order || [])
+	.filter(el => Array.isArray(el.path) && el.path.length>0)
+	.map(el => ({
+		tipo		: el.path.at(-1).component_tipo,
+		path_key	: order_path_key(el.path),
+		direction	: el.direction
+	}))
+const order_path_key = (path) => (path || []).map(el => el.component_tipo).join('.')
+
+/**
+* ORDER_OF_COLUMN
+* The active order of one column, or undefined. An order with a path is the column's when
+* that path is its own, or names the column alone; its LAST step proves nothing: the
+* *parent* column of a thesaurus list is ordered by [parent, term], and *term* is a column
+* of the same list.
+* @param {Array} orders - sqo_column_orders, or the portal's [view_order]
+* @param {string} tipo - the column's own
+* @param {string} path_key - the column's own ('' for a column without path)
+* @returns {Object|undefined}
+*/
+const order_of_column = (orders, tipo, path_key) => orders
+	.find(el => path_key && el.path_key
+		? el.path_key===path_key || el.path_key===tipo
+		: el.tipo===tipo)
 
 export const ui = {
 
@@ -1143,8 +1179,9 @@ export const ui = {
 		*
 		* Side effects (in order):
 		*  1. No-op if component.active !== true.
-		*  2. Blurs the currently focused DOM element to flush any pending input events
-		*     (e.g., the 500 ms debounce in component_text_area).
+		*  2. Blurs the currently focused DOM element to flush any pending input events,
+		*     and has the component hand over the text its editor still debounces
+		*     (commit_typing).
 		*  3. Removes the 'active' CSS class from component.node.
 		*  4. Saves changed_data via component.change_value if applicable (see above).
 		*  5. Sets component.active = false.
@@ -1172,6 +1209,14 @@ export const ui = {
 					const owner = input_active.closest('.wrapper_component')
 					if (!owner || component.node?.contains(input_active)) {
 						input_active.blur()
+					}
+				}
+
+			// text the editor has not handed over yet (component_text_area and component_json debounce it)
+				if (typeof component.commit_typing==='function') {
+					await component.commit_typing()
+					if (component.active!==true) {
+						return false // deactivated meanwhile by another caller
 					}
 				}
 
@@ -1281,6 +1326,13 @@ export const ui = {
 		* Applies or removes the 'error' CSS class on a component wrapper to reflect
 		* validation state, and moves focus to the problematic input when error=true.
 		*
+		* THE DOOR of a refused value. It also tells the unsaved guard, field by field
+		* (events.js set_field_refused): error=true — the field holds a text the component did
+		* not take; error=false — the value was accepted, or code wrote another one over it. A
+		* target that is not a field (the input group of a date) stands for every field inside.
+		* The wrapper keeps its mark while another of its fields is refused, or while the mark
+		* is that of a failed save.
+		*
 		* UIUX-05 tolerance: the second argument may be either the component wrapper itself
 		* OR a child field element (input/textarea/select). When a field is passed the method
 		* climbs the DOM to locate the enclosing wrapper before applying the class, and uses
@@ -1305,9 +1357,18 @@ export const ui = {
 				? (input_wrap.closest('.wrapper_component, .input_component, .component') || input_wrap)
 				: input_wrap
 
+			const fields = is_field
+				? [input_wrap]
+				: [...wrapper.querySelectorAll('input, textarea, select')]
+			for (const field of fields) {
+				set_field_refused(field, error)
+			}
+
 			if (error) {
 
 				wrapper.classList.add('error')
+				// a refused value now, whatever an earlier save left
+				wrapper.classList.remove('save_failed')
 
 				const input_node = is_field
 					? input_wrap
@@ -1316,7 +1377,7 @@ export const ui = {
 					input_node.focus();
 				}
 
-			}else{
+			}else if (!wrapper.classList.contains('save_failed') && !has_refused_field(wrapper)) {
 				wrapper.classList.remove('error')
 			}
 
@@ -2783,7 +2844,7 @@ export const ui = {
 	*   - default_state === 'closed': absence means "never toggled" (stay closed).
 	*     A value=false record means "user explicitly opened it".
 	*
-	* On initial render, get_local_db_data is called to read the saved state and
+	* On initial render, peek_local_db_data is called to read the saved state and
 	* apply it immediately. The toggler element then receives a click listener
 	* (fn_toggle_collapse) that flips the state and persists the change.
 	*
@@ -2812,13 +2873,12 @@ export const ui = {
 			const collapsed_table = 'status'
 
 		// content data state
-			data_manager.get_local_db_data(collapsed_id, collapsed_table, true)
+			data_manager.peek_local_db_data(collapsed_id, collapsed_table)
 			.then(function(ui_status){
 
 				// (!) Note that ui_status only exists when element is collapsed
-				const is_collapsed = typeof ui_status==='undefined' || ui_status.value===false
-					? false
-					: true
+				// (`false` = no local database: nothing was ever stored)
+				const is_collapsed = !!ui_status && ui_status.value!==false
 
 				if (is_collapsed) {
 
@@ -3901,10 +3961,9 @@ export const ui = {
 	*   - mouseenter: if no column in header_wrapper.sort_nodes is active and another
 	*     sort is already applied, the default_direction flips from DESC to ASC (so the
 	*     first click on a new column sorts ascending when another is already descending);
-	*     a portal with no active view order goes back to DESC. The portal's active state
-	*     is read LIVE from self.view_order (live_direction), never from a value this
-	*     closure kept: another column's click, clear and save change it without
-	*     rebuilding the header.
+	*     a portal with no active view order goes back to DESC. The active order is read
+	*     LIVE (live_direction), never from a value this closure kept: another column's
+	*     click, a cancelled sort, clear and save change it without rebuilding the header.
 	*   - click: toggles the direction (ASC↔DESC) and calls exec_order(direction).
 	*     FEJS-01: a 'loading' guard class prevents double-clicks during the async
 	*     portal re-read. Errors are caught and surfaced via ui.notification.create.
@@ -3915,8 +3974,8 @@ export const ui = {
 	*     every arrow from self.view_order (set_column_order_state), so a refused or
 	*     failed change never leaves an arrow the list does not show.
 	*   - Section: builds an SQO order array and calls self.navigate() with a callback
-	*     that updates request_config_object.sqo.order and rqo.sqo.order in sync,
-	*     then resets all sort_nodes styles and applies the new direction class.
+	*     that updates request_config_object.sqo.order and rqo.sqo.order in sync. The
+	*     click handler then re-syncs every arrow from the order the section kept.
 	*
 	* @param {Object} self - The section or component_portal instance.
 	* @param {Object} column - The column descriptor; must expose path (section case),
@@ -3934,47 +3993,25 @@ export const ui = {
 			const title_asc			= (get_label.sort || 'Sort') + ' ' + (get_label.ascending || 'ascending')
 			const title_desc		= (get_label.sort || 'Sort') + ' ' + (get_label.descending || 'descending')
 			let default_direction	= 'DESC'
-			let current_direction	= undefined
 
-		// current_direction. default is undefined
-			if (is_portal) {
-				// portal case. The TEMPORARY view order (read again at click time:
-				// clear / save change it without rebuilding the header)
-				if (self.view_order && self.view_order.tipo===column.tipo) {
-					current_direction = self.view_order.direction
-				}
-			}else{
-				// section case. current order current_direction check from sqo
-				const sqo_order = self.rqo?.sqo?.order || null
-				if (sqo_order) {
-
-					const sqo_order_length = sqo_order.length
-					for (let i = 0; i < sqo_order_length; i++) {
-
-						const item = sqo_order[i]
-
-						// path-less order entries (e.g. the semantic-search
-						// {mode:'locator_position'} rank order, WC-047) carry no
-						// column — skip them, they light no header indicator
-						if (!Array.isArray(item.path) || item.path.length===0) {
-							continue;
-						}
-
-						const last_path	= item.path[item.path.length-1]
-						if (last_path.component_tipo===column.tipo) {
-							current_direction = item.direction
-							break;
-						}
-					}
-				}
-			}
+		// active_orders. The order the rows were read in, NOW: the portal's TEMPORARY
+		// view order (a click, clear and save change it without rebuilding the header),
+		// or the section's sqo order. Never a value captured in this closure
+			const active_orders = () => is_portal
+				? [self.view_order].filter(Boolean)
+				: sqo_column_orders(self.rqo?.sqo?.order)
+			// live_direction. This column's active direction now, or undefined
+			const path_key = order_path_key(path)
+			const live_direction = () => order_of_column(active_orders(), column.tipo, path_key)?.direction
+			const current_direction = live_direction()
 
 		// exec_order function
 			const exec_order = (direction) => {
 
-				// FEJS-01: the portal returns its re-read promise so the click handler
-				// can await it (loading state + error surfacing). null for the
-				// section case (navigate handles its own lifecycle).
+				// FEJS-01: both cases return the re-read promise, so the click handler
+				// awaits it (loading state, error surfacing) and only then says which
+				// order is active: a section's navigate answers false, with nothing
+				// changed, when the user cancels or the read is refused (RDA-1408).
 				if (is_portal) {
 
 					// portal case. TEMPORARY view order: the server orders the full
@@ -4009,34 +4046,17 @@ export const ui = {
 
 					// update rqo (removed way. navigate from page directly wit a user_navigation event bellow)
 					// note that navigate only refresh current instance content_data, not the whole page
-						self.navigate({
+						const navigate_options = {
 							callback : async () => { // callback
 								self.request_config_object.sqo.order	= order
 								self.rqo.sqo.order						= order
+								// sqo after the change, for the history entry (as update_pagination)
+								navigate_options.sqo = clone(self.rqo.sqo)
 							},
 							navigation_history : true // bool navigation_history save
-						})
+						}
+						return self.navigate(navigate_options)
 				}
-
-				// update current_direction
-					current_direction = direction
-
-				// reset all other sort nodes styles
-					const sort_nodes		= header_wrapper.sort_nodes
-					const sort_nodes_length	= sort_nodes.length
-					for (let i = 0; i < sort_nodes_length; i++) {
-						sort_nodes[i].classList.remove('asc','desc')
-					}
-
-				// set current class
-					sort_node.classList.add( direction.toLowerCase() )
-
-				// update title
-					sort_node.title = direction==='DESC'
-						? title_asc
-						: title_desc
-
-				return null
 			}
 
 		// title
@@ -4050,23 +4070,12 @@ export const ui = {
 				class_name		: 'order',
 				title			: title
 			})
-			// column tipo (set_column_order_state matches the arrow by it)
+			// column tipo and path (set_column_order_state matches the arrow by them)
 			sort_node.column_tipo = column.tipo
+			sort_node.path_key = path_key
 			// set current style
 			if (current_direction) {
 				sort_node.classList.add( current_direction.toLowerCase() )
-			}
-			// live_direction. This column's active direction NOW. Portal: always read
-			// from self.view_order — another column's click, clear and save change it
-			// without rebuilding this header, so a value captured in this closure goes
-			// stale. Section: the closure (exec_order updates it on every click here)
-			const live_direction = () => {
-				if (is_portal) {
-					return self.view_order && self.view_order.tipo===column.tipo
-						? self.view_order.direction
-						: undefined
-				}
-				return current_direction
 			}
 			// mouseenter
 			sort_node.addEventListener('mouseenter', function(){
@@ -4107,22 +4116,18 @@ export const ui = {
 					return
 				}
 
-				// the live direction (portal: clear / save / another column may have changed it)
-				current_direction = live_direction()
-
-				const direction = current_direction
-					? current_direction==='ASC' ? 'DESC' : 'ASC' // reverse current value
+				const live = live_direction()
+				const direction = live
+					? live==='ASC' ? 'DESC' : 'ASC' // reverse current value
 					: default_direction // defaults
 
 				sort_node.classList.add('loading')
 				try {
 					await exec_order(direction)
-					// portal: this header shows the order the rows were read in, whatever
-					// the outcome (a header outside the portal's own render — the mosaic
-					// alt table — is not re-synced by it)
-					if (is_portal) {
-						ui.set_column_order_state(header_wrapper, self.view_order || null)
-					}
+					// this header shows the order the rows were read in, whatever the
+					// outcome (a header outside the portal's own render — the mosaic alt
+					// table — and a list whose sort was cancelled are not re-rendered)
+					ui.set_column_order_state(header_wrapper, active_orders())
 				} catch (err) {
 					console.error('Error sorting by column', err)
 					if (typeof ui.notification?.create === 'function') {
@@ -4145,12 +4150,14 @@ export const ui = {
 	/**
 	* SET_COLUMN_ORDER_STATE
 	* Re-syncs every sort arrow of a list header (`header_wrapper.sort_nodes`, built
-	* by add_column_order_set) with one active order: the arrow of `active.tipo`
+	* by add_column_order_set) with the active order: the arrow of `active.tipo`
 	* gets the direction class, every other arrow none. Used by the portal's edit
-	* render on every render (full and content), so the arrows always show the
-	* order the rows were read in — a header click, a clear or a save alike.
+	* render on every render (full and content) and after every header click, so the
+	* arrows always show the order the rows were read in — a click, a cancelled
+	* click, a clear or a save alike.
 	* @param {HTMLElement|null} header_wrapper - The list header (may be null: no-op)
-	* @param {Object|null} active - {tipo, direction:'ASC'|'DESC'} or null (none)
+	* @param {Object|Array|null} active - {tipo, direction:'ASC'|'DESC'}, a list of them
+	*   (a section's stored order may name several columns), or null (none)
 	* @returns {void}
 	*/
 	set_column_order_state(header_wrapper, active) {
@@ -4163,13 +4170,14 @@ export const ui = {
 		const title_asc		= `${get_label.sort || 'Sort'} ${get_label.ascending || 'ascending'}`
 		const title_desc	= `${get_label.sort || 'Sort'} ${get_label.descending || 'descending'}`
 
+		const orders = [active].flat().filter(Boolean)
 		for (const sort_node of sort_nodes) {
 			sort_node.classList.remove('asc','desc')
-			const is_active = Boolean(active) && sort_node.column_tipo===active.tipo
-			if (is_active) {
-				sort_node.classList.add( active.direction==='DESC' ? 'desc' : 'asc' )
+			const direction = order_of_column(orders, sort_node.column_tipo, sort_node.path_key)?.direction
+			if (direction) {
+				sort_node.classList.add( direction==='DESC' ? 'desc' : 'asc' )
 			}
-			sort_node.title = is_active && active.direction==='DESC'
+			sort_node.title = direction==='DESC'
 				? title_asc
 				: title_desc
 		}

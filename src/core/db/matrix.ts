@@ -22,11 +22,14 @@
  * section_tipo/section_id are always bound parameters.
  */
 
+import { fileNameFoldSql } from '../concepts/file_name_fold.ts';
 import { MATCH_TRIM_PATTERN } from '../concepts/match_text.ts';
 import { int4RowIds } from '../concepts/section_id.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { encodeForJsonb } from './json_codec.ts';
+import { guardUnloadedColumns } from './partial_record.ts';
 import { sql } from './postgres.ts';
+import { readWeighedRows } from './weighed_rows.ts';
 
 /** JSONB data columns of a v7 matrix table (mirrors search trait.utils allowlist). */
 export const MATRIX_JSONB_COLUMNS = [
@@ -437,12 +440,21 @@ function basenameCandidateRows(
  * address probe reads EVERY holder page by page instead of a silent cap.
  *
  * `foldCase` (RCZ-039): match `value` under a CASE- and NORMALIZATION-INSENSITIVE
- * filesystem's equality (`lower(normalize(…, NFC))`) — a media file stem: on APFS,
- * an SMB NAS or a Docker Desktop bind mount `MI-001` and `mi-001` are one file. No
- * GIN index answers it; it reads the section's rows (section_tipo-indexed), which a
- * curator-rate stem claim affords.
+ * filesystem's equality ({@link stemFoldSql}) — a media file stem: on APFS, an SMB NAS
+ * or a Docker Desktop bind mount `MI-001` and `mi-001` are one file. Answered by the
+ * folded-value index ({@link foldedHolderSql}, RDA-175): the bulk doors (CSV import,
+ * archive restore) claim once per record they write.
  */
 export async function readOtherSectionIdsHoldingValue(
+	...asked: Parameters<typeof holdingValueStatement>
+): Promise<number[]> {
+	const { text, params } = holdingValueStatement(...asked);
+	const rows = (await sql.unsafe(text, params)) as { section_id: number }[];
+	return rows.map((row) => Number(row.section_id));
+}
+
+/** The statement of {@link readOtherSectionIdsHoldingValue}. */
+function holdingValueStatement(
 	tableName: string,
 	sectionTipo: string,
 	column: MatrixJsonbColumn,
@@ -452,7 +464,7 @@ export async function readOtherSectionIdsHoldingValue(
 	limit = 5,
 	afterSectionId: number | null = null,
 	foldCase = false,
-): Promise<number[]> {
+): { text: string; params: (string | number | null)[] } {
 	assertMatrixTable(tableName);
 	if (!(MATRIX_JSONB_COLUMNS as readonly string[]).includes(column)) {
 		throw new DedaloError('internal.invariant', {
@@ -466,15 +478,9 @@ export async function readOtherSectionIdsHoldingValue(
 	// never the bind's untyped 22P05.
 	const probe = encodeForJsonb({ [componentTipo]: [{ value }] });
 	// $2 is the containment probe, or (folded) the bare value; $5 the component tipo.
-	const matches = foldCase
-		? `EXISTS (SELECT 1
-		             FROM jsonb_array_elements(
-		                    CASE WHEN jsonb_typeof(m."${column}"->$5) = 'array'
-		                         THEN m."${column}"->$5 ELSE '[]'::jsonb END) AS item
-		            WHERE lower(normalize(item->>'value', NFC)) = lower(normalize($2::text, NFC)))`
-		: `m."${column}" @> $2::text::jsonb`;
-	const rows = (await sql.unsafe(
-		`SELECT m.section_id
+	const matches = foldCase ? foldedHolderSql(column, value) : `m."${column}" @> $2::text::jsonb`;
+	return {
+		text: `SELECT m.section_id
 		   FROM "${tableName}" AS m
 		  WHERE m.section_tipo = $1
 		    AND ${matches}
@@ -482,12 +488,46 @@ export async function readOtherSectionIdsHoldingValue(
 		    AND ($4::integer IS NULL OR m.section_id > $4::integer)
 		  ORDER BY m.section_id
 		  LIMIT ${Math.max(1, Math.trunc(limit))}`,
-		foldCase
+		params: foldCase
 			? [sectionTipo, value, exceptSectionId, afterSectionId, componentTipo]
 			: [sectionTipo, probe, exceptSectionId, afterSectionId],
-	)) as { section_id: number }[];
-	return rows.map((row) => Number(row.section_id));
+	};
 }
+
+/**
+ * The rows whose component $5 holds $2 folded: the exact test on the row, reached — for
+ * every name the index is certain to hold — through `<table>_name_fold_idx`.
+ *
+ * The index keys each stored value of the `string` column, folded, that is at most 255
+ * characters and holds no quote and no backslash. A name of up to {@link INDEXED_NAME_CHARS}
+ * characters therefore finds every value equal to it: a character's other spellings are
+ * at most four characters long (a letter and three marks). Any other name, or column, reads the section's rows.
+ */
+function foldedHolderSql(column: MatrixJsonbColumn, value: string): string {
+	const exact = `EXISTS (SELECT 1
+		             FROM jsonb_array_elements(
+		                    CASE WHEN jsonb_typeof(m."${column}"->$5) = 'array'
+		                         THEN m."${column}"->$5 ELSE '[]'::jsonb END) AS item
+		            WHERE ${fileNameFoldSql("item->>'value'")} = ${fileNameFoldSql('$2::text')})`;
+	const indexed =
+		column === 'string' && [...value].length <= INDEXED_NAME_CHARS && !/["\\\p{Cc}]/u.test(value);
+	return indexed
+		? `${FOLDED_VALUES_SQL} @> ARRAY[${fileNameFoldSql('$2::text')}] AND ${exact}`
+		: exact;
+}
+
+const INDEXED_NAME_CHARS = 63;
+
+/**
+ * The indexed expression of `all_matrix_string_fold_idx` (db_pg_definitions.json, migration
+ * 0023): the folded short values of a record's `string` column. Its text is the index's:
+ * one character apart, and the planner reads the section's rows instead.
+ */
+const FOLDED_VALUES_SQL = `string_to_array(regexp_replace(${fileNameFoldSql(
+	`jsonb_path_query_array(m."string", '$.*[*].value ? (@.type() == "string" || @.type() == "number" || @.type() == "boolean").string() ? (@ like_regex "^[^\\"\\\\\\\\]{1,255}$")')::text`,
+)}, '^\\["|"\\]$', '', 'g'), '", "')`;
+
+export const __test = { holdingValueStatement, FOLDED_VALUES_SQL };
 
 export async function readMatrixRecord(
 	tableName: string,
@@ -581,6 +621,70 @@ export async function readMatrixRecordBatch(
 		});
 	}
 	return byId;
+}
+
+/**
+ * {@link readMatrixRecordBatch} under a BYTE bound (RDA-042, weighed_rows.ts): the
+ * records when the whole batch weighs at most `maxBytes`, none of them otherwise —
+ * and the weight either way. WITHOUT the `::text` twins: a read serves the parsed
+ * columns, and the twin (byte-faithful writeback: the archive's) doubles the memory.
+ */
+export async function readMatrixRecordBatchWithin(
+	tableName: string,
+	sectionTipo: string,
+	sectionIds: readonly number[],
+	maxBytes: number,
+	/** Load (and weigh) these columns alone; reading another throws (partial_record.ts). */
+	jsonb: readonly MatrixJsonbColumn[] = MATRIX_JSONB_COLUMNS,
+): Promise<{ records: Map<number, MatrixRecord>; bytes: number }> {
+	assertMatrixTable(tableName);
+	const ids = int4RowIds(sectionIds);
+	if (ids.length === 0) return { records: new Map(), bytes: 0 };
+	const plain = ['id', 'section_id', 'section_tipo'] as const;
+	for (const column of jsonb) assertJsonbColumn(column);
+	const projection = [...plain, ...jsonb].map((column) => `"${column}"`).join(', ');
+	const { rows, bytes } = await readWeighedRows(
+		{
+			sql: `SELECT ${projection} FROM "${tableName}"
+			      WHERE section_tipo = $1
+			        AND section_id = ANY(string_to_array($2, ',')::int[])`,
+			params: [sectionTipo, ids.join(',')],
+		},
+		{ plain, jsonb },
+		maxBytes,
+	);
+	const records = new Map(
+		rows.map((row) => [row.section_id as number, textlessRecordOf(row, jsonb)]),
+	);
+	return { records, bytes };
+}
+
+/** Identifier gate: a projected column is one of the closed set. */
+function assertJsonbColumn(column: string): void {
+	if ((MATRIX_JSONB_COLUMNS as readonly string[]).includes(column)) return;
+	throw new DedaloError('internal.invariant', {
+		message: `Refusing unknown matrix column '${column}' (identifier allowlist, spec §7.6)`,
+	});
+}
+
+/** A fetched row as a MatrixRecord that carries no `::text` twin. */
+function textlessRecordOf(
+	row: Record<string, unknown>,
+	loaded: readonly MatrixJsonbColumn[],
+): MatrixRecord {
+	const columns: MatrixRecord['columns'] = {};
+	for (const column of loaded) columns[column] = row[column];
+	guardUnloadedColumns(
+		columns,
+		MATRIX_JSONB_COLUMNS.filter((column) => !loaded.includes(column)),
+	);
+	return {
+		id: row.id as number,
+		section_id: row.section_id as number,
+		section_tipo: row.section_tipo as string,
+		columns,
+		rawText: {},
+	};
 }
 
 /**

@@ -8,7 +8,7 @@
  * revalidation or a bridge verdict read failed every record beside it. Each site now binds
  * concepts/section_id.ts int4RowIds — the id names no row: absent.
  *
- * Legs: readMatrixRecords (the batch read), existingSectionIds (DIFF-2 revalidation under the
+ * Legs: readMatrixRecords (the batch read), archivedSectionIds (DIFF-2 revalidation under the
  * fence), recordPublicationVerdicts (the bridge's verdict read: 'absent', it owes its unpublish).
  * Each drives a past-int4 id beside a real record, and alone.
  *
@@ -18,7 +18,7 @@
 import { beforeAll, expect, test } from 'bun:test';
 import { sql } from '../../src/core/db/postgres.ts';
 import { recordPublicationVerdicts } from '../../src/core/diffusion_bridge/record_verdict.ts';
-import { existingSectionIds, readMatrixRecords } from '../../src/diffusion/resolve/selection.ts';
+import { archivedSectionIds, readMatrixRecords } from '../../src/diffusion/resolve/selection.ts';
 
 const SECTION = 'test3';
 const TABLE = 'matrix_test';
@@ -45,11 +45,15 @@ test('readMatrixRecords answers for a batch holding a past-int4 id', async () =>
 	);
 });
 
-test('existingSectionIds: a past-int4 id is never existing, the real one is', async () => {
-	expect([
-		...(await existingSectionIds(TABLE, SECTION, [realId, PAST_INT4, String(PAST_INT4)])),
-	]).toEqual([String(realId)]);
-	expect((await existingSectionIds(TABLE, SECTION, [PAST_INT4])).size).toBe(0);
+test('archivedSectionIds: a past-int4 id is never existing, the real one is', async () => {
+	expect([...(await archivedSectionIds(SECTION, [realId, PAST_INT4, String(PAST_INT4)]))]).toEqual([
+		String(realId),
+	]);
+	expect((await archivedSectionIds(SECTION, [PAST_INT4])).size).toBe(0);
+});
+
+test('SEC7-062: a section that names no table holds no record (never "all present")', async () => {
+	expect((await archivedSectionIds('zznotbl1', [realId])).size).toBe(0);
 });
 
 test("recordPublicationVerdicts: a past-int4 id is 'absent', the real one is judged", async () => {

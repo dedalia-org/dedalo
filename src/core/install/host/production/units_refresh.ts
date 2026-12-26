@@ -48,9 +48,14 @@
  *     (the root-run scripts, bin/.release last) only once the site is in place;
  *   - on SELinux hosts, the host-wide dedalo_engine module: one no release shipped
  *     refused before any write; an earlier release's upgraded to this release's
- *     under the web lock once every other refusal passed, before the backend names
- *     a type it adds (selinux.ts refreshModule, RCZ-038 — every web server, not
- *     only Apache's backend conversion);
+ *     under the web lock once the media rules and an existing backend account passed
+ *     their judgement too (RDA-298), before the backend names a type it adds
+ *     (selinux.ts refreshModule, RCZ-038 — every web server, not only Apache's
+ *     backend conversion). The upgrade is SAID when it happens: a later step that
+ *     fails (a configuration test) puts its own files back, never the module;
+ *   - every reload is OWED before the files it covers change and settled only once it
+ *     happened (registry.ts reload_owed, RDA-342): a refresh that stopped between the
+ *     two is finished by the next one, whatever the bytes on disk say;
  *   - `systemctl daemon-reload`; the instance is NOT restarted (the operator
  *     chooses the moment: the new unit applies at the next restart).
  *
@@ -69,13 +74,14 @@ import type { LockNotes } from '../../run_files_core.ts';
 import type { HostPlanCtx, WriteCommand } from '../contract.ts';
 import type { HostFs } from '../fs.ts';
 import { hostRefuse } from '../refuse.ts';
+import { owedReloads, oweReload, setOwedReloads } from '../registry.ts';
 import { UNIT_TEMPLATES } from '../systemd/render.ts';
 import { backendPortContext, leaveInstanceGroup, refreshBackend } from './backend_refresh.ts';
 import {
 	applySiteRefresh,
 	type LiveCaps,
 	liveCapsContext,
-	persistBodyCaps,
+	persistRefreshedRecord,
 	planSiteRefresh,
 	type SiteRefresh,
 } from './body_caps_refresh.ts';
@@ -100,6 +106,7 @@ import {
 	templateWrites,
 } from './units.ts';
 import { ruleCopyFiles, withHostWebLockNow } from './web.ts';
+import { hasBackend } from './web_backend.ts';
 
 /** What the refresh reads of the host: the record (readHostRecord — the scratch seam applies) and systemctl. */
 export interface UnitsRefreshDeps {
@@ -229,6 +236,8 @@ interface WebRefresh {
 	readonly mapInclude: string | null;
 	readonly backend: string | null;
 	readonly group: string | null;
+	/** The host's web server was reloaded by the site door. */
+	readonly reloaded: boolean;
 }
 
 /**
@@ -251,18 +260,52 @@ function siteUnderWebLock(
 		// the copies' bytes BEFORE the hook renders them: the backend reads them (a
 		// move reloads it) and its door puts them back on any failure (review E4 #3/#4)
 		const copies = ruleCopyFiles(ctx).map((path) => deps.fs.readText(path));
-		// every refusal above has passed: the host-wide module now, before the backend
-		// names a type it adds (the Apache port label)
-		loadModule();
-		hooks.beforeSite?.(ctx);
-		const backend = refreshBackend(ctx, deps, decision, copies);
-		const mapInclude = applySiteRefresh(site, ctx, deps);
-		return { ctx, site, mapInclude, backend, group: leaveInstanceGroup(ctx, deps) };
+		const backend = refreshRulesAndBackend(ctx, deps, hooks, {
+			copies,
+			decision,
+			loadModule: () => sayLoaded(loadModule(), deps),
+		});
+		const door = applySiteRefresh(site, ctx, deps);
+		return { ctx, site, ...door, backend, group: leaveInstanceGroup(ctx, deps) };
 	});
 }
 
+/** The host-wide module's upgrade, said when it happened (a later refusal does not undo it — RDA-298). */
+function sayLoaded(loaded: boolean, deps: UnitsRefreshDeps): void {
+	if (!loaded) return;
+	(deps.lockNotes ?? QUIET).note(
+		"the host-wide SELinux module dedalo_engine is now this release's (every instance on this host)",
+	);
+}
+
+/**
+ * The hook's rule copies, then the backend that reads them (Apache). Its reload is owed
+ * from before the copies until it is done; a failure puts the files back, and with them
+ * what was owed before this run.
+ */
+function refreshRulesAndBackend(
+	ctx: HostPlanCtx,
+	deps: UnitsRefreshDeps,
+	hooks: UnitsRefreshHooks,
+	work: {
+		copies: readonly (string | null)[];
+		decision: TemplateUpgradeDecision;
+		loadModule: () => void;
+	},
+): string | null {
+	const owed = owedReloads(deps.fs, ctx.paths);
+	try {
+		if (hasBackend(ctx)) oweReload(deps.fs, ctx.paths, 'backend');
+		hooks.beforeSite?.(ctx);
+		return refreshBackend(ctx, deps, work.decision, work.copies, owed, work.loadModule);
+	} catch (error) {
+		setOwedReloads(deps.fs, ctx.paths, owed);
+		throw error;
+	}
+}
+
 /** The report's words for the site door (empty: nothing of the web server touched). */
-function siteNote(site: SiteRefresh | null, mapInclude: string | null, ctx: HostPlanCtx): string {
+function siteNote({ site, mapInclude, reloaded }: WebRefresh, ctx: HostPlanCtx): string {
 	const why = site?.capsMoved ? 'the body caps in private/.env moved' : "this release's render";
 	const written = [
 		...(mapInclude === null
@@ -270,9 +313,8 @@ function siteNote(site: SiteRefresh | null, mapInclude: string | null, ctx: Host
 			: [`${mapInclude} written (no instance's media map was included)`]),
 		...(site === null ? [] : [`${site.path} re-rendered (${why})`]),
 	];
-	return written.length === 0
-		? ''
-		: `; ${written.join(', ')} and ${webFlavor(ctx).service} reloaded`;
+	if (written.length === 0) return reloaded ? `; ${webFlavor(ctx).service} reloaded` : '';
+	return `; ${written.join(', ')} and ${webFlavor(ctx).service} reloaded`;
 }
 
 /** Re-render the instance's units (see the header). Refuses before writing anything. */
@@ -296,28 +338,25 @@ export function refreshInstanceUnits(
 	// (review A #18, release_provenance.ts TEMPLATE_LOCK_DIR). Taken BEFORE the web lock,
 	// never after it: no path nests them the other way round.
 	const notes = deps.lockNotes ?? QUIET;
-	const { decision, site, mapInclude, backend, group, applied } = withTemplateLock(
-		deps.fs,
-		notes,
-		() => {
-			const decision = decideTemplates(ctx, deps);
-			// the host-wide SELinux module, on EVERY web server (RCZ-038): judged here (a module
-			// it may not replace refuses before any write), loaded inside the web lock
-			const loadModule = refreshModule(ctx, deps.fs, deps.runRoot);
-			const web = siteUnderWebLock(live, deps, hooks, decision, loadModule);
-			hooks.afterSite?.(web.ctx);
-			return {
-				...web,
-				decision,
-				applied: { ctx: web.ctx, report: applyTemplates(web.ctx, deps, decision) },
-			};
-		},
-	);
+	const { decision, web, applied } = withTemplateLock(deps.fs, notes, () => {
+		const decision = decideTemplates(ctx, deps);
+		// the host-wide SELinux module, on EVERY web server (RCZ-038): judged here (a module
+		// it may not replace refuses before any write), loaded inside the web lock
+		const loadModule = refreshModule(ctx, deps.fs, deps.runRoot);
+		const web = siteUnderWebLock(live, deps, hooks, decision, loadModule);
+		hooks.afterSite?.(web.ctx);
+		return {
+			web,
+			decision,
+			applied: { ctx: web.ctx, report: applyTemplates(web.ctx, deps, decision) },
+		};
+	});
 	const { written, upgraded, kept, deferred, blockers } = applied.report;
+	const { site, mapInclude, backend, group } = web;
 	const dropins = rewriteInstanceFiles(applied.ctx, deps);
 	deps.systemctl(['daemon-reload']);
 	recordRunningPin(deps.fs, ctx.paths);
-	persistBodyCaps(instance, live, deps.fs);
+	persistRefreshedRecord(instance, live, deps.fs);
 	const deferredNote = deferred.length === 0 ? '' : `; ${deferredTemplateSentence(decision, ctx)}`;
 	return {
 		instance,
@@ -331,7 +370,7 @@ export function refreshInstanceUnits(
 		mapInclude,
 		backend,
 		group,
-		next: `the rendered units apply at the next start: systemctl restart dedalo-ts@${instance}.service (${UNIT_TEMPLATES.length} templates: ${written.length} written, ${upgraded.length} upgraded, ${kept.length} current, ${deferred.length} kept or held back; ${dropins.length} instance files re-rendered)${siteNote(site, mapInclude, ctx)}${[
+		next: `the rendered units apply at the next start: systemctl restart dedalo-ts@${instance}.service (${UNIT_TEMPLATES.length} templates: ${written.length} written, ${upgraded.length} upgraded, ${kept.length} current, ${deferred.length} kept or held back; ${dropins.length} instance files re-rendered)${siteNote(web, ctx)}${[
 			backend,
 			group,
 		]

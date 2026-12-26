@@ -32,80 +32,54 @@
  * per-site reach model are LEAD-1b's own gates (`lead1b_*.test.ts`).
  */
 
-import { withDaemonLog } from './support/daemon_log';
-import { describe, test, expect, afterEach, beforeEach } from 'bun:test';
+import { afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import {
   chmodSync,
-  existsSync,
+  existsSync,linkSync, 
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
-  readdirSync,
   renameSync,
   rmSync,
-  statSync,
-  writeFileSync,
+  statSync,symlinkSync, 
+  writeFileSync
 } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
-import { symlinkSync } from 'node:fs';
+import { connect, createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import { linkSync } from 'node:fs';
-import { connect, createServer, type Socket } from 'node:net';
-import { provisionSite, resetInstance, roots, workspacePath } from './fixtures/instance';
+import { getBuild, getBuildLog, latestBuild, startBuild } from '../src/build/builder';
 import { config } from '../src/config';
-import { CONFINED_ARGV, runBinary } from '../src/util/spawn';
+import { agentIdentityName } from '../src/drivers/agent_identity';
+import { ALLOWED_TOOLS, DENIED_TOOLS, writeMcpConfig } from '../src/drivers/claude_code';
 import {
-  appendFilePrivate,
-  applySharedModes,
-  mkdirPrivate,
-  mkdirShared,
-  PlantedSymlinkError,
-  DAEMON_STATE_DIR_MODE,
-  PRIVATE_DIR_MODE,
-  PRIVATE_FILE_MODE,
-  SHARED_DIR_MODE,
-  SHARED_FILE_MODE,
-  PlantedHardLinkError,
-  ForeignOwnerError,
-  readFilePrivate,
-  readFileShared,
-  removeFilePrivate,
-  writeFileAgentReadable,
-  writeFilePrivate,
-  writeFileShared,
-  writeFileSharedAtomic,
-} from '../src/util/shared_tree';
-import {
-  confineTurn,
-  runConfined,
-  confinementProblems,
   assertConfinementAvailable,
   SHIM_PATH as CONFINEMENT_SHIM_PATH,
-  UNIT_MASKED_PREFIXES,
+  type ConfinedChild,
+  type ConfinementPolicy,
+  confinementProblems,
+  confineTurn,
   hostFacts,
+  policyFromConfig,
   RUNTIME_PREFIX,
   readHostNetns,
   resolveAgentIdentity,
-  policyFromConfig,
-  type ConfinedChild,
-  type ConfinementPolicy,
+  runConfined,
+  UNIT_MASKED_PREFIXES,
 } from '../src/drivers/confinement';
-import { FIXED_ENV_KEYS } from '../src/drivers/unit_frames';
 import { MCP_PORT, PROXY_PORT } from '../src/drivers/network_profile';
-import * as sessionManager from '../src/sessions/manager';
-import { type Destination, describeDestination, reach } from './support/systemd_reach';
-import { spawnAgentProcess } from '../src/drivers/process';
-import { ALLOWED_TOOLS, DENIED_TOOLS, writeMcpConfig } from '../src/drivers/claude_code';
 import { DENIED_PERMISSIONS } from '../src/drivers/opencode';
 import { opencodeDaemonConfig } from '../src/drivers/opencode_argv';
 import { piDriver } from '../src/drivers/pi';
-import { changedFiles, commitAll, excludeDaemonState } from '../src/sites/git';
-import { createSite } from '../src/sites/workspace';
+import { spawnAgentProcess } from '../src/drivers/process';
 import { __setTestDriver } from '../src/drivers/registry';
-import { busyReason, end, tryBegin, type ReservationKind } from '../src/workspace_activity';
+import type { AgentDriver, AgentEvent } from '../src/drivers/types';
+import { FIXED_ENV_KEYS } from '../src/drivers/unit_frames';
+import { ConfinementRefusedError, ConfinementUnavailableError } from '../src/errors';
+import * as sessionManager from '../src/sessions/manager';
 import {
   appendEvent,
   listSessions,
@@ -113,11 +87,35 @@ import {
   replayEvents,
   writeMeta,
 } from '../src/sessions/store';
-import { getBuild, getBuildLog, latestBuild, startBuild } from '../src/build/builder';
+import { changedFiles, commitAll, excludeDaemonState } from '../src/sites/git';
 import { readManifest, writeManifest } from '../src/sites/manifest';
-import { ConfinementRefusedError, ConfinementUnavailableError } from '../src/errors';
-import type { AgentDriver, AgentEvent } from '../src/drivers/types';
-import { GATE_IDS, type GatePolicy, lead1bPolicy, socketPathFor, waitUntil } from './support/lead1b_host';
+import { createSite } from '../src/sites/workspace';
+import {
+  appendFilePrivate,
+  applySharedModes,
+  DAEMON_STATE_DIR_MODE,
+  ForeignOwnerError,
+  mkdirPrivate,
+  mkdirShared,
+  PlantedHardLinkError,
+  PlantedSymlinkError,
+  PRIVATE_DIR_MODE,
+  PRIVATE_FILE_MODE,
+  readFilePrivate,
+  readFileShared,
+  removeFilePrivate,
+  SHARED_DIR_MODE,
+  SHARED_FILE_MODE,
+  writeFileAgentReadable,
+  writeFilePrivate,
+  writeFilePrivateAtomic,
+  writeFileShared,
+  writeFileSharedAtomic,
+} from '../src/util/shared_tree';
+import { CONFINED_ARGV, runBinary } from '../src/util/spawn';
+import { busyReason, end, type ReservationKind, tryBegin } from '../src/workspace_activity';
+import { provisionSite, resetInstance, roots, workspacePath } from './fixtures/instance';
+import { withDaemonLog } from './support/daemon_log';
 import {
   gateInstance,
   gateManifestDoc,
@@ -125,8 +123,17 @@ import {
   sweepScratch,
   unitProperties,
 } from './support/lead1b_contract';
+import { GATE_IDS, type GatePolicy, lead1bPolicy, socketPathFor, waitUntil } from './support/lead1b_host';
+import { type Destination, describeDestination, reach } from './support/systemd_reach';
 
 const scratch: string[] = [];
+
+/**
+ * The roots, MARKED, before anything here makes a workspace in them: a root that holds an entry and
+ * no marker is one `resetInstance` refuses to wipe, so this file passed only after another had
+ * marked them.
+ */
+beforeAll(resetInstance);
 
 /** The site every single-site row runs; its identity is ordinal 1. */
 const SLUG = 'site-a';
@@ -493,6 +500,64 @@ describe("the unit's ExecStart is the shim, and a shim the unit cannot trust is 
     // Absent: nothing to execute.
     expect(await withExec({ shim: join(dir, 'missing.ts'), maskedPrefixes: [] })).toContain('does not exist');
   });
+
+  /** SEC7-205: the unit executes the DECLARED path, so whoever can replace the link chooses the binary. */
+  test('a runtime reached through a link is judged where the LINK stands too, not only where it leads', async () => {
+    const host = await standIn();
+    const links = mkdtempSync(join(realpathSync(tmpdir()), 'dsb-links-'));
+    scratch.push(links);
+    const runtime = join(links, 'bun');
+    symlinkSync(process.execPath, runtime);
+    const problems = async (linkDirMode: number) =>
+      (await confinementProblems(
+        withPolicy(host, {
+          unitExec: { ...host.policy.unitExec, runtime },
+          host: {
+            ...host.policy.host,
+            stat: (path: string) => (path === links ? { uid: 0, gid: 0, mode: 0o40000 | linkDirMode } : host.policy.host.stat(path)),
+          },
+        }),
+        'git',
+      )).join(' ');
+    expect(await problems(0o755)).toBe('');
+    const refused = await problems(0o777);
+    expect(refused).toContain(`lies under '${links}'`);
+    expect(refused).toContain('can write');
+  });
+
+  test('every link of a chain is judged: the middle one, and a linked directory on the way', async () => {
+    const host = await standIn();
+    const base = mkdtempSync(join(realpathSync(tmpdir()), 'dsb-chain-'));
+    scratch.push(base);
+    const dir = (name: string) => {
+      mkdirSync(join(base, name));
+      return join(base, name);
+    };
+    const [first, middle, middleDir, releases] = [dir('first'), dir('middle'), dir('middledir'), dir('releases')];
+    // first/bun -> middle/bun -> middledir/current/bun, where current -> releases.
+    symlinkSync(process.execPath, join(releases, 'bun'));
+    symlinkSync('../releases', join(middleDir, 'current'));
+    symlinkSync(join(middleDir, 'current', 'bun'), join(middle, 'bun'));
+    symlinkSync('../middle/bun', join(first, 'bun'));
+    const problems = async (open: string | null, foreignLink: string | null = null) =>
+      (await confinementProblems(
+        withPolicy(host, {
+          unitExec: { ...host.policy.unitExec, runtime: join(first, 'bun') },
+          host: {
+            ...host.policy.host,
+            stat: (path: string) => (path === open ? { uid: 0, gid: 0, mode: 0o40777 } : host.policy.host.stat(path)),
+            linkUid: (path: string) => (path === foreignLink ? agentUid : 0),
+          },
+        }),
+        'git',
+      )).join(' ');
+    const agentUid = (await host.policy.host.resolveAgent(agentIdentityName(host.policy.instance, 1)))!.uid;
+    expect(await problems(null)).toBe('');
+    for (const open of [first, middle, middleDir, releases]) {
+      expect({ open, refused: (await problems(open)).includes(`lies under '${open}'`) }).toEqual({ open, refused: true });
+    }
+    expect(await problems(null, join(middle, 'bun'))).toContain(`the link '${join(middle, 'bun')}'`);
+  });
 });
 
 describe('no secret outlives the turn', () => {
@@ -610,10 +675,9 @@ describe('no secret outlives the turn', () => {
     expect(events.some(event => event.type === 'result')).toBe(false);
   });
 
-  test("the claude_code driver deletes its MCP config, whatever the turn did", async () => {
-    // The file carries the museum's Publication API key into a directory an agent writes to.
-    // Written 0640, deleted when the turn ends — including the turn that FAILED, which is the
-    // path a cleanup written after the read loop would never reach.
+  test("the supervisor runs the plan's cleanup after a turn that FAILED", async () => {
+    // The path a cleanup written after the read loop would never reach. What the claude_code
+    // driver's own cleanup removes (its MCP config) is claude_turn_plant.test.ts's.
     mkdirSync(roots.sitesRoot, { recursive: true });
     const workspace = mkdtempSync(join(roots.sitesRoot, 'dedalo-confinement-ws-'));
     scratch.push(workspace);
@@ -810,6 +874,119 @@ describe('a build step and a git command run as the SITE’s identity, not as th
     expect(host.gateEvents.some(event => event.endsWith('proxy.sock'))).toBe(true);
     expect(egressEntries(host)).toEqual([]);
   });
+
+  /**
+   * WHAT A RUN PRINTS STAYS THE RUN'S. The daemon kept every byte twice (its queue, its result)
+   * and read as fast as the socket delivered, so one site's `yes` filled the memory all sites
+   * share. The run here prints 32 MB while the sink takes nothing.
+   */
+  test('a run that prints faster than its sink takes is HELD, and loses nothing', async () => {
+    const host = await standIn();
+    const chunks = 512;
+    host.standIn.script = () => ({ kind: 'flood', chunks });
+    let open: () => void = () => {};
+    const gate = new Promise<void>(resolve => {
+      open = resolve;
+    });
+    let received = 0;
+    let order = '';
+    const running = held(SLUG, () =>
+      runConfined(
+        {
+          door: 'build',
+          slug: SLUG,
+          argv: ['yes'],
+          cwd: workspacePath(SLUG),
+          env: {},
+          timeoutMs: 60_000,
+          onStdout: async chunk => {
+            await gate;
+            received += chunk.length;
+            for (const letter of chunk) if (letter !== order.at(-1)) order += letter;
+          },
+        },
+        host.policy,
+      ),
+    );
+    await waitUntil(() => host.standIn.flooded > 0, 10_000, 'the run to print');
+    await Bun.sleep(400);
+    const whileHeld = host.standIn.flooded;
+    open();
+    const result = await running;
+    expect({ heldBack: whileHeld < chunks / 4, received, exitCode: result.exitCode, failure: result.failure }).toEqual({
+      heldBack: true,
+      received: chunks * 64 * 1024,
+      exitCode: 0,
+      failure: undefined,
+    });
+    expect(order).toBe(Array.from({ length: chunks }, (_, i) => String.fromCharCode(97 + (i % 26))).join(''));
+    // The result is a window on the output, not a copy of it.
+    expect(result.stdout.length).toBeLessThan(received / 8);
+  }, 60_000);
+
+  test('a sink that refuses ENDS the run and rejects it — in both modes', async () => {
+    const host = await standIn();
+    host.standIn.script = () => ({ kind: 'flood', chunks: 512 });
+    const refusal = async () => Promise.reject(new Error('the sink refused'));
+    const refusing = (policy: ConfinementPolicy, argv: string[], cwd: string, onStdout: (chunk: string) => Promise<void>) =>
+      runConfined({ door: 'build', slug: SLUG, argv, cwd, env: { PATH: '/usr/bin:/bin' }, timeoutMs: 30_000, onStdout }, policy);
+    await expect(held(SLUG, () => refusing(host.policy, ['yes'], workspacePath(SLUG), refusal))).rejects.toThrow('the sink refused');
+    expect(host.standIn.allLive()).toEqual([]);
+
+    // Unconfined: the daemon's own child is GONE when the run rejects (its site is let go next),
+    // refused before the child ran (the announcement) and while it prints (its first output).
+    const children = spyOn(Bun, 'spawn');
+    const alive = (pid: number) => {
+      try {
+        return process.kill(pid, 0);
+      } catch {
+        return false;
+      }
+    };
+    const live = () => children.mock.results.map(({ value }) => alive((value as { pid: number }).pid));
+    let printed = '';
+    const refusesOutput = async (chunk: string) => {
+      if (chunk.startsWith('[confinement]')) return;
+      printed += chunk;
+      await refusal();
+    };
+    try {
+      for (const sink of [refusal, refusesOutput]) {
+        await expect(refusing(withPolicy(host, { mode: 'none' }), ['yes'], '/tmp', sink)).rejects.toThrow('the sink refused');
+        expect(live()).toEqual(sink === refusal ? [false] : [false, false]);
+      }
+    } finally {
+      children.mockRestore();
+    }
+    expect(printed).toStartWith('y\n');
+  }, 60_000);
+
+  test('a TURN whose events are not taken is held too, and an interrupt still ends it', async () => {
+    const host = await standIn();
+    const scratchDir = mkdtempSync(join(tmpdir(), 'sb-turn-flood-'));
+    scratch.push(scratchDir);
+    const done = join(scratchDir, 'printed');
+    // 16 MB in 1 KB lines, then a mark: written only once everything printed was read.
+    const script = `line=$(printf '%01023d' 0); i=0; while [ $i -lt 64 ]; do yes "$line" | head -n 256; i=$((i+1)); done; : > ${done}`;
+    const turn = () =>
+      spawnAgentProcess(
+        turnStart({ workspace: scratchDir }),
+        async () => ({ argv: ['/bin/sh', '-c', script], parseLine: line => [{ type: 'text', text: line }] }),
+        withPolicy(host, { mode: 'none' }),
+      );
+    const proc = turn();
+    await Bun.sleep(1_500);
+    expect(existsSync(done)).toBe(false);
+    // Taken, it runs to its end, and every line arrives.
+    let lines = 0;
+    for await (const event of proc.events) if (event.type === 'text' && event.text.startsWith('0000')) lines += 1;
+    expect({ lines, printed: existsSync(done) }).toEqual({ lines: 64 * 256, printed: true });
+
+    // A consumer that LEFT (a persist refused) must not keep the interrupt from settling.
+    const abandoned = turn();
+    await Bun.sleep(300);
+    await abandoned.interrupt();
+  }, 60_000);
 
   test('a git command is served NO gate: it reaches nothing at all', async () => {
     const host = await standIn();
@@ -1431,6 +1608,19 @@ describe('a workspace is created so the OTHER uid can actually work in it', () =
             readFilePrivate(dir, join('ws', '.builder', 'sessions', 's.meta.json'), foreignAt(level)),
           ).rejects.toBeInstanceOf(ForeignOwnerError);
         }
+        // THE WRITE DOORS ASK THE SAME (SEC7-203), all four, and write nothing: a build that re-made
+        // `.builder` as its own would otherwise be handed the session metadata and mcp.json.
+        const written = join('ws', '.builder', 'state.json');
+        const doors = { writeFilePrivate, writeFilePrivateAtomic, appendFilePrivate, writeFileAgentReadable };
+        for (const [name, write] of Object.entries(doors)) {
+          const refusal = await write(dir, written, 'the key', foreignAt('/ws/.builder')).then(() => null, (error: unknown) => error);
+          expect({ name, foreign: refusal instanceof ForeignOwnerError }).toEqual({ name, foreign: true });
+          expect(readdirSync(join(dir, 'ws', '.builder'))).toEqual(['sessions']);
+          // Control: the daemon's own directory is written.
+          await write(dir, written, 'the key');
+          expect(readFileSync(join(dir, written), 'utf8')).toBe('the key');
+          rmSync(join(dir, written));
+        }
         // The workspace itself (depth 0, under a root no run can write) is shared by construction.
         expect(await readFilePrivate(dir, join('ws', '.builder', 'sessions', 's.meta.json'), foreignAt('/ws'))).toBe('{"driver":"opencode"}');
         // …and the SHARED door never asks.
@@ -1733,27 +1923,28 @@ describe('THE EGRESS — a rendered unit reaches nothing on the host, the LAN or
     }
   });
 
-  test('a workspace under /home re-exposes THAT directory inside ProtectHome=, and nothing beside it', async () => {
-    // systemd.exec(5): ReadWritePaths= nested inside InaccessiblePaths= (which ProtectHome=yes
-    // is) is re-exposed. An install whose workspaces live under /home/<svc> therefore gives
-    // each unit ITS workspace — and the engine socket beside it, another site's workspace and
-    // another user's home stay masked.
+  test('ProtectHome=yes gives nothing back; a workspaces root it would hide is refused, and every rendered workspace is visible', async () => {
+    const at = (props: string[], path: string) => reach(props, { kind: 'unix', path }, { netnsHonoured: true });
+    // systemd.exec(5): nothing nests inside an inaccessible path, which ProtectHome=yes makes of /home (RDA-933).
+    for (const lift of ['ReadWritePaths=/home/x', 'BindPaths=/home/x', 'BindReadOnlyPaths=/home/x']) {
+      expect({ lift, seen: at(['ProtectHome=yes', lift], '/home/x/s') }).toEqual({ lift, seen: false });
+      expect({ lift, seen: at(['InaccessiblePaths=/home', lift], '/home/x/s') }).toEqual({ lift, seen: false });
+      // A tmpfs mask takes a bind, and nothing else (there is nothing under it to re-expose).
+      expect({ lift, seen: at(['ProtectHome=tmpfs', lift], '/home/x/s') }).toEqual({ lift, seen: lift.startsWith('Bind') });
+    }
+    expect(at(['ProtectHome=tmpfs', 'BindPaths=/home/x'], '/home/other/s')).toBe(false);
+    expect(at(['PrivateTmp=yes', 'ReadWritePaths=/tmp/x'], '/tmp/x/s')).toBe(false);
+
     const doc = gateManifestDoc('museo', ['collection', 'archive']);
-    const gate = gateInstance('museo', ['collection', 'archive'], { ...doc, roots: { workspaces: '/home/dedalo/sites' } });
+    for (const workspaces of ['/home/dedalo/sites', '/root/sites', '/run/user/990/sites']) {
+      expect(() => gateInstance('museo', ['collection', 'archive'], { ...doc, roots: { workspaces } })).toThrow(/the workspaces root .*ProtectHome=/);
+    }
+    const gate = gateInstance('museo', ['collection', 'archive']);
     const files = await renderAgentUnits(gate, 255);
-    const props = templateProps(files, gate.layout.agentUnitPrefix, 1, 'git');
-    const at = (path: string) => reach(props, { kind: 'unix', path }, { netnsHonoured: true });
-    // Positive control: the lift is modelled, so a "blocked" below is not the model's blindness.
-    expect(at('/home/dedalo/sites/collection/x.sock')).toBe(true);
-    expect({
-      sibling: at('/home/dedalo/.dedalo.sock'),
-      otherSite: at('/home/dedalo/sites/archive/x.sock'),
-      otherUser: at('/home/other/x.sock'),
-      root: at('/root/x.sock'),
-    }).toEqual({ sibling: false, otherSite: false, otherUser: false, root: false });
-    // A tmpfs mask is NOT lifted by a nested path (there is nothing under it to re-expose).
-    expect(reach(['ProtectHome=tmpfs', 'ReadWritePaths=/home/dedalo/agent'], { kind: 'unix', path: '/home/dedalo/agent/x' }, { netnsHonoured: true })).toBe(false);
-    expect(reach(['PrivateTmp=yes', 'ReadWritePaths=/tmp/x'], { kind: 'unix', path: '/tmp/x/s' }, { netnsHonoured: true })).toBe(false);
+    for (const door of ['turn', 'build', 'git']) {
+      const props = templateProps(files, gate.layout.agentUnitPrefix, 1, door);
+      expect({ door, seen: at(props, join(gate.layout.roots.workspaces, 'collection', 'x.sock')) }).toEqual({ door, seen: true });
+    }
   });
 });
 
@@ -2343,7 +2534,7 @@ describe('the real call sites: git runs through the git door, a build through th
     await changedFiles('door-git', host.policy);
     await excludeDaemonState('door-git', host.policy);
     await commitAll('door-git', 'door check', host.policy);
-    // status; rm --cached; (commitAll:) rm --cached, add -A, diff --cached — at least five.
+    // status; rm --cached; (commitAll:) add -A, rm --cached, diff --cached — at least five.
     expect(host.standIn.specs.length).toBeGreaterThanOrEqual(5);
     assertGitDoor(host, host.standIn.specs);
     // …and no git command was served a gate: git reaches nothing at all.
@@ -2481,8 +2672,8 @@ describe('the real call sites: git runs through the git door, a build through th
     const gits = host.standIn.specs.filter(({ door }) => door !== 'turn');
     assertGitDoor(host, gits);
     const ran = gits.map(({ spec }) => (spec.argv as string[]).join(' '));
-    for (const command of ['git status --porcelain', 'git add -A', 'git diff --cached --quiet']) {
-      expect({ command, ran: ran.includes(command) }).toEqual({ command, ran: true });
+    for (const command of ['git status --porcelain -z', 'git add -A', 'git rm -r -f --cached', 'git diff --cached --quiet']) {
+      expect({ command, ran: ran.some(line => line === command || line.startsWith(`${command} `)) }).toEqual({ command, ran: true });
     }
   });
 

@@ -65,3 +65,20 @@
   every key the module resolves must exist in the master catalog, with
   `strict_different_from` as the one pinned parity exemption (PHP never had it
   either). Red without the restore, green with it.
+
+## Addendum 2026-12-24 — `delete_diffusion_records` removed
+
+- The delete dialogs no longer offer to keep the published copy (every `delete_record`
+  unpublishes; a `delete_data` leaves the published copy as it is), so no
+  code reads the label. Removed from the master, every catalog and, as a `removals` row, the map.
+
+## Addendum 2026-12-24 — seven labels reworded
+
+- `component_alternative`: its double negative ("Do not use unless the term is not normalized")
+  was easy to read as its opposite. The key and its `%s` are the same; the served words changed
+  in the master and 17 catalogs.
+- `indexations_info`, `language`, `yes`, `all_records_found`, `tool_lang`,
+  `error_invalid_date_format`: mistakes in the Spanish catalog the oracle session was captured
+  with (untranslated text, accents, word order, a wrong word).
+- The map's `rewordings` names each with its reason: the gate asserts it is served with other
+  words than the oracle's.

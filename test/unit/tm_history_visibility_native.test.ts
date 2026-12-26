@@ -277,6 +277,66 @@ describe('the dd15 readers list only visible rows', () => {
 		expect(read.count).toBe(1);
 	});
 
+	/** A filter on dd15 columns: `[column, q]` pairs, AND-ed beside `more`. */
+	const columns = (pairs: [string, string][], ...more: object[]) => ({
+		filter: {
+			$and: [
+				...more,
+				...pairs.map(([component_tipo, q]) => ({
+					q,
+					path: [{ component_tipo, section_tipo: 'dd15' }],
+				})),
+			],
+		},
+	});
+	const deleted = { q: SECTION, column_name: 'tipo' };
+
+	test('RDA-661: a history read of one record is narrowed by its filter, rows and count', async () => {
+		const pinned = { filter_by_locators: [{ section_tipo: SECTION, section_id: born }] };
+		const newestFirst = [...visibleIds].reverse();
+		for (const [filter, ids] of [
+			[columns([]), newestFirst],
+			[columns([['dd1574', 'two']]), newestFirst.slice(0, 1)],
+			[columns([['dd1574', 'one']]), newestFirst.slice(1)],
+			[columns([['dd577', TEXT]]), newestFirst],
+			[columns([['dd577', PORTAL]]), []],
+			// the range shape keeps its planner barrier
+			[columns([['dd1371', `${BULK}...${BULK}`]]), newestFirst],
+			[columns([['dd1371', `>${BULK}`]]), []],
+		] as const) {
+			const read = await listed({ ...pinned, ...filter });
+			expect({ filter, read }).toEqual({ filter, read: { ids: [...ids], count: ids.length } });
+		}
+	});
+
+	test('RDA-661: so is the deleted-records list', async () => {
+		const snapshots = (await listed(columns([], deleted))).ids;
+		expect(snapshots.length).toBe(1); // floor
+		const cases: [number, number[]][] = [
+			[cascaded, snapshots],
+			[born, []],
+		];
+		for (const [id, ids] of cases) {
+			const read = await listed(columns([['dd1212', String(id)]], deleted));
+			expect(read).toEqual({ ids, count: ids.length });
+		}
+	});
+
+	test('RDA-673: a column condition the read does not apply is refused, never the whole history', async () => {
+		const pinned = { filter_by_locators: [{ section_tipo: SECTION, section_id: born }] };
+		for (const sqo of [
+			{ filter: { $and: [{ q: '5', column_name: 'section_id' }] } },
+			{ filter: { $and: [deleted, { q: '5', column_name: 'section_id' }] } },
+			{ filter: { $or: [deleted] } },
+			{ filter: { $and: [{ $and: [deleted] }] } },
+			{ ...pinned, filter: { $and: [deleted] } },
+		]) {
+			const refused = { code: 'search.invalid_sqo' };
+			await expect(listed(sqo), JSON.stringify(sqo)).rejects.toMatchObject(refused);
+			await expect(countTimeMachineData({ sqo } as never)).rejects.toMatchObject(refused);
+		}
+	});
+
 	test('dd1371 (Process) EQUALITY lists the run’s visible rows once each', async () => {
 		const read = await listed(dd1371(String(BULK)));
 		expect(read.ids).toEqual([...visibleIds].reverse());

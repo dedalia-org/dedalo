@@ -39,14 +39,19 @@ import {
 	type PeriodLabels,
 } from '../components/component_date/date_value.ts';
 import {
-	LIST_SOURCE_CAP,
+	cappedSource,
 	type ServedGlyphs,
 	servedTextPreview,
 } from '../components/component_text_area/emit.ts';
 import { createSvgTagPathMemo } from '../components/component_text_area/tag_html.ts';
 import { readerTagLocatorAccess } from '../components/component_text_area/tag_locator_access.ts';
-import { getComponentModel, getRenderClass } from '../components/registry.ts';
-import type { RenderClass } from '../components/types.ts';
+import {
+	getComponentModel,
+	getFlatValueFamily,
+	getRenderClass,
+	storesRelationLocators,
+} from '../components/registry.ts';
+import type { ComponentModel, RenderClass } from '../components/types.ts';
 import { mediaTypeOf } from '../concepts/media.ts';
 import {
 	canonicalizeStoredSectionId,
@@ -57,24 +62,32 @@ import { type ClientPage, offsetPastPage } from '../concepts/sqo.ts';
 import { getActiveTlds } from '../db/dd_ontology.ts';
 import { MATRIX_JSONB_COLUMNS, type MatrixRecord } from '../db/matrix.ts';
 import { sql } from '../db/postgres.ts';
-import { memoizedReadMatrixRecord } from '../db/record_memo.ts';
+import { memoizedReadMatrixRecord, runWithRecordMemo } from '../db/record_memo.ts';
+import { readWeighedRows } from '../db/weighed_rows.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { logError } from '../errors/log.ts';
 import { getLabels } from '../labels/catalog.ts';
+import { emit } from '../log/emit.ts';
+import { envelopeLang, viewLanguageFirst } from '../media/component_emit.ts';
+import { externalSourceIri, externalSourceTipo } from '../media/external_source.ts';
 import { additionalPath as mediaBucketPath, mediaSegmentExtension } from '../media/path.ts';
 import { versionedMediaUrlAsync } from '../media/url_version.ts';
 import { appServedMediaSrc } from '../media/web_base_src.ts';
+import { getEffectivePropertiesByTipo, resolveDataTipo } from '../ontology/alias.ts';
 import { termByTipo } from '../ontology/labels.ts';
 import {
+	findRecordTable,
 	getColumnNameByModel,
-	getMatrixTableFromTipo,
 	getModelByTipo,
 	getNode,
 	getTranslatableByTipo,
 } from '../ontology/resolver.ts';
 import { getTldFromTipo } from '../ontology/tld.ts';
+import { type IndexQuestion, relationIndexQuestion } from '../relations/locator_source.ts';
 import { buildRequestConfigForElement } from '../relations/request_config/build.ts';
 // PHP htmlspecialchars_decode default (ENT_QUOTES) — single pass (CodeQL #7936).
+import { isEmptyComponentData } from '../resolve/data_item_emptiness.ts';
+import { chargeHydration, hydrationBytesLeft, pushWeighed } from '../resolve/emission_budget.ts';
 import { decodeHtmlSpecialChars } from '../resolve/html_text.ts';
 import {
 	optimizeTcIn,
@@ -84,6 +97,7 @@ import {
 	type TcText,
 	tcToSeconds,
 } from '../resolve/optimize_tc.ts';
+import { INTERACTIVE_TARGET_CEILING, resolveCellItems } from '../resolve/relation_list.ts';
 import { currentApplicationLang, currentDataLang } from '../resolve/request_lang.ts';
 import {
 	createMarkIndex,
@@ -102,15 +116,18 @@ import {
 	type RelatedLocatorFilter,
 } from '../search/search_related.ts';
 import { sanitizeRichText } from '../security/html_sanitize.ts';
-import type { Principal } from '../security/permissions.ts';
-import { ddoIsAuthorized } from '../security/permissions.ts';
+import { ddoIsAuthorized, type Principal } from '../security/permissions.ts';
 import { currentPrincipal } from '../security/request_context.ts';
-import { redactStoredSlice } from '../security/secret_value.ts';
+import { assertEmissionScoped } from '../security/scope_ledger.ts';
+import { isSecretComponent, redactStoredSlice } from '../security/secret_value.ts';
 import { getIndexationListConfig } from './list_definitions/indexation_list.ts';
 import { RECORD_CACHE_LIMIT } from './record_loader.ts';
 
-/** PHP DEDALO_RELATION_TYPE_INDEX_TIPO — the indexation relation type. */
-const RELATION_TYPE_INDEX = 'dd96';
+/**
+ * The question of a grid whose source names no index component: every indexation
+ * (dd96) locator, from any section.
+ */
+const INDEXATION_QUESTION: IndexQuestion = { relationType: 'dd96', targetSections: 'all' };
 
 // ---------------------------------------------------------------------------
 // dd_grid_cell_object — the wire shape (PHP class.dd_grid_cell_object.php).
@@ -264,7 +281,7 @@ async function readRecordOnce(
 ): Promise<MatrixRecord | null> {
 	const key = `${sectionTipo}_${sectionId}`;
 	if (ctx.records.has(key)) return ctx.records.get(key) ?? null;
-	const table = await getMatrixTableFromTipo(sectionTipo);
+	const table = await findRecordTable(sectionTipo);
 	const record =
 		table === null ? null : await memoizedReadMatrixRecord(table, sectionTipo, Number(sectionId));
 	rememberGridRecord(ctx.records, key, record);
@@ -304,14 +321,26 @@ export async function fetchExactPairRows(
 		section_id: pair.section_id,
 	}));
 	// Bun.sql array-param trap: bind the pairs as JSON text (repo idiom).
-	return (await sql.unsafe(
-		`SELECT id, section_id, section_tipo, ${projection}
+	const statement = {
+		sql: `SELECT id, section_id, section_tipo, ${projection}
 		 FROM "${table}"
 		 WHERE (section_tipo, section_id) IN (
 		   SELECT pair.section_tipo, pair.section_id
 		   FROM jsonb_to_recordset($1::text::jsonb) AS pair(section_tipo text, section_id bigint))`,
-		[JSON.stringify(bound)],
-	)) as Record<string, unknown>[];
+		params: [JSON.stringify(bound)],
+	};
+	// The page's tops are weighed on the request budget before they load (RDA-042)
+	const left = hydrationBytesLeft();
+	if (left === undefined) {
+		return (await sql.unsafe(statement.sql, statement.params)) as Record<string, unknown>[];
+	}
+	const { rows, bytes } = await readWeighedRows(
+		statement,
+		{ plain: ['id', 'section_id', 'section_tipo'], jsonb: MATRIX_JSONB_COLUMNS },
+		left,
+	);
+	chargeHydration(bytes); // refuses when the set was too heavy to load
+	return rows;
 }
 
 type GridTarget = { section_tipo: string; section_id: string };
@@ -340,7 +369,7 @@ async function groupTargetsByTable(
 	for (const target of targets) {
 		const key = `${target.section_tipo}_${target.section_id}`;
 		if (records.has(key)) continue;
-		const table = await getMatrixTableFromTipo(target.section_tipo);
+		const table = await findRecordTable(target.section_tipo);
 		if (table === null) {
 			rememberGridRecord(records, key, null, limit);
 			continue;
@@ -425,7 +454,8 @@ async function componentItems(
 		string,
 		DataItem[]
 	> | null;
-	const items = bag?.[tipo];
+	// a component_alias column reads its TARGET's slot (WC-020)
+	const items = bag?.[await resolveDataTipo(tipo)];
 	return Array.isArray(items) ? items : [];
 }
 
@@ -446,10 +476,19 @@ export async function langData(
 	return await langDataFor(ctx.dataLang, items, tipo);
 }
 
+/** "This slice carries no value", by the model's own rule; a model with none counts items. */
+async function sliceEmptiness(tipo: string): Promise<(slice: DataItem[]) => boolean> {
+	const model = (await getModelByTipo(tipo)) ?? '';
+	if (getComponentModel(model)?.dataItemEmptiness === undefined)
+		return (slice) => slice.length === 0;
+	return (slice) => isEmptyComponentData(model, slice);
+}
+
 /**
  * langData's slice choice for one data lang — shared with the AV fragment door
  * (media/tools/fragment_tag.ts, RCZ-123), so a clip is cut from the very text the
- * grid row shows.
+ * grid row shows. A cleared translation ('' or `<p></p>`) is not a value: it shows
+ * the fallback, as the edit form and the lists do (C40; RDA-180).
  */
 export async function langDataFor(
 	dataLang: string,
@@ -460,7 +499,8 @@ export async function langDataFor(
 	const translatable = await getTranslatableByTipo(tipo);
 	const effectiveLang = translatable ? dataLang : 'lg-nolan';
 	const data = sliceByLang(items, effectiveLang);
-	if (data.length > 0) return { data, fallback: [] };
+	const isEmpty = await sliceEmptiness(tipo);
+	if (!isEmpty(data)) return { data, fallback: [] };
 	// v6 get_component_data_fallback: main lang → nolan → all langs. The main
 	// lang is DEDALO_DATA_LANG_DEFAULT (v6 `$main_lang = DEDALO_DATA_LANG_DEFAULT`,
 	// the first candidate of the engine's one read chain) — never the menu's
@@ -472,9 +512,9 @@ export async function langDataFor(
 		if (tried.has(candidate)) continue;
 		tried.add(candidate);
 		const fallbackSlice = sliceByLang(items, candidate);
-		if (fallbackSlice.length > 0) return { data: [], fallback: fallbackSlice };
+		if (!isEmpty(fallbackSlice)) return { data: [], fallback: fallbackSlice };
 	}
-	return { data: [], fallback: [] };
+	return { data, fallback: [] };
 }
 
 // ---------------------------------------------------------------------------
@@ -496,6 +536,63 @@ interface AtomsResult {
 }
 
 /**
+ * The flat families whose value is not a stored item's `value` key: the cell shows the
+ * strings every other flat reader shows (resolve/relation_list.ts resolveCellItems) —
+ * an iri with its label, one JSON text per item, a widget's live outputs, a caller's id,
+ * a remote value.
+ */
+const SHARED_FLAT_FAMILIES: ReadonlySet<ComponentModel['flatValue']> = new Set([
+	'iri',
+	'json',
+	'info',
+	'inverse',
+	'external',
+]);
+
+/** A shared flat family's atoms (one text atom per item), through the grid's own record reads. */
+async function sharedFlatAtoms(
+	ctx: GridContext,
+	ddo: GridDdo,
+	sectionTipo: string,
+	sectionId: string | number,
+	ownSeparator: string | undefined,
+): Promise<AtomsResult> {
+	const separator = ddo.records_separator ?? ownSeparator ?? ' | ';
+	const value = await resolveCellItems(
+		sectionTipo,
+		sectionId,
+		ddo.tipo,
+		ctx.dataLang,
+		[],
+		separator,
+		{
+			loadRecord: (_table, tipo, id) => readRecordOnce(ctx, tipo, id),
+			targetCeiling: INTERACTIVE_TARGET_CEILING,
+			...(ddo.fields_separator !== undefined && { iriFieldsSeparator: ddo.fields_separator }),
+		},
+	);
+	return {
+		value: value ?? [],
+		fallbackValue: [],
+		cellType: value === null ? null : 'text',
+		segFields: value === null ? null : separator,
+		segRecords: value === null ? null : separator,
+	};
+}
+
+/**
+ * A column of a model with no flat form is refused, never served blank (a secret model
+ * has none by design: its items arrive redacted).
+ */
+async function assertFlatForm(ddo: GridDdo): Promise<void> {
+	if (getFlatValueFamily(ddo.model) !== undefined || (await isSecretComponent(ddo.tipo))) return;
+	throw new DedaloError('engine.uncovered_scope', {
+		message: `indexation_grid: '${ddo.model}' (${ddo.tipo}) declares no flat value for a grid cell`,
+		coordinates: { tipo: ddo.tipo },
+	});
+}
+
+/**
  * The atoms of one scalar component (PHP <model>::get_export_value). Per
  * family: string models one atom per non-empty item ('' items kept as PHP
  * keeps them), date formats items, media ALWAYS emits one URL atom ('' when
@@ -508,8 +605,7 @@ async function resolveAtoms(
 	sectionId: string | number,
 ): Promise<AtomsResult> {
 	const model = ddo.model;
-	const node = await getNode(ddo.tipo);
-	const properties = (node?.properties ?? {}) as {
+	const properties = ((await getEffectivePropertiesByTipo(ddo.tipo)) ?? {}) as {
 		records_separator?: string;
 		fields_separator?: string;
 		date_mode?: string;
@@ -535,13 +631,27 @@ async function resolveAtoms(
 	if (mediaColumn === 'media') {
 		const record = await readRecordOnce(ctx, sectionTipo, sectionId);
 		const bag = (record?.columns.media ?? null) as Record<string, unknown> | null;
-		const stored = bag?.[ddo.tipo];
+		// slot, file name and path are the TARGET's behind a component_alias (WC-020)
+		const dataTipo = await resolveDataTipo(ddo.tipo);
+		const stored = bag?.[dataTipo];
 		const url =
 			stored === undefined || stored === null
 				? ''
-				: await mediaCellUrl(ctx, ddo, model, sectionTipo, sectionId);
+				: await mediaCellUrl(
+						ctx,
+						{ ...ddo, tipo: dataTipo },
+						model,
+						sectionTipo,
+						sectionId,
+						stored,
+					);
 		return { value: [url], fallbackValue: [], cellType: 'img', segFields: null, segRecords: null };
 	}
+
+	if (SHARED_FLAT_FAMILIES.has(getFlatValueFamily(model))) {
+		return sharedFlatAtoms(ctx, ddo, sectionTipo, sectionId, properties.records_separator);
+	}
+	await assertFlatForm(ddo);
 
 	const rawItems = await componentItems(ctx, sectionTipo, sectionId, ddo.tipo, model);
 	const redactedItems = await redactStoredSlice(ddo.tipo, rawItems);
@@ -573,7 +683,7 @@ async function resolveAtoms(
 		};
 	}
 
-	// string family default (input_text/text_area/number/email/iri…):
+	// the string family (input_text/text_area/number/email) and a redacted secret:
 	// lang slice + fallback chain; one atom per item, raw value.
 	const { data, fallback } = await langData(ctx, items, ddo.tipo);
 	const toValues = (slice: DataItem[]): unknown[] =>
@@ -594,44 +704,22 @@ async function resolveAtoms(
 	};
 }
 
-/**
- * PHP media_common::get_external_source — properties.external_source names an
- * IRI component whose stored item on THIS record (non-empty dataframe AND iri)
- * overrides the media URL entirely (get_url returns it verbatim). Null in
- * every other case.
- */
+/** The media's external URL (media/external_source.ts): returned verbatim, it wins over the local one. */
 async function externalSourceUrl(
 	ctx: GridContext,
 	mediaTipo: string,
 	sectionTipo: string,
 	sectionId: string | number,
 ): Promise<string | null> {
-	const properties = ((await getNode(mediaTipo))?.properties ?? {}) as {
-		external_source?: unknown;
-	};
-	const iriTipo =
-		typeof properties.external_source === 'string' ? properties.external_source : null;
-	if (iriTipo === null) return null;
-	// SEC7-091: gate reading properties.external_source on column grant (same as sibling column reads).
 	const principal = currentPrincipal();
-	if (principal !== undefined) {
-		if (!(await ddoIsAuthorized(principal, sectionTipo, iriTipo))) return null;
-	}
+	const mayRead =
+		principal === undefined
+			? null
+			: (tipo: string) => ddoIsAuthorized(principal, sectionTipo, tipo);
+	const iriTipo = await externalSourceTipo(mediaTipo, mayRead);
+	if (iriTipo === null) return null;
 	const iriModel = (await getModelByTipo(iriTipo)) ?? 'component_iri';
-	const first = (await componentItems(ctx, sectionTipo, sectionId, iriTipo, iriModel))[0] as
-		| { dataframe?: unknown; iri?: unknown }
-		| undefined;
-	const dataframe = first?.dataframe;
-	const dataframeNonEmpty =
-		dataframe !== undefined &&
-		dataframe !== null &&
-		dataframe !== false &&
-		dataframe !== '' &&
-		!(Array.isArray(dataframe) && dataframe.length === 0);
-	if (dataframeNonEmpty && typeof first?.iri === 'string' && first.iri !== '') {
-		return first.iri;
-	}
-	return null;
+	return externalSourceIri(await componentItems(ctx, sectionTipo, sectionId, iriTipo, iriModel));
 }
 
 /**
@@ -683,6 +771,24 @@ function maxItemsFolderOf(raw: unknown): number | null {
 }
 
 /**
+ * The file name of a record's stored media, without its extension: the STORED item's
+ * language, as every writer names the file and every other read asks for it (RDA-1395).
+ * The session's language named a file that was never written.
+ */
+async function storedFileId(
+	tipo: string,
+	sectionTipo: string,
+	sectionId: string | number,
+	stored: unknown,
+	dataLang: string,
+): Promise<string> {
+	const items = viewLanguageFirst(Array.isArray(stored) ? stored : null, dataLang);
+	const lang = await envelopeLang(tipo, items);
+	const id = `${tipo}_${sectionTipo}_${sectionId}`;
+	return lang === null ? id : `${id}_${lang}`;
+}
+
+/**
  * The media grid-cell URL (PHP <media>::get_export_value with the grid's
  * fixed posture: mode 'indexation_list' ≠ 'edit' → thumb/posterframe quality;
  * caller ≠ 'tool_export' → relative URL; test_file=false → no disk stat):
@@ -693,8 +799,8 @@ function maxItemsFolderOf(raw: unknown): number | null {
  *   DEDALO_MEDIA_URL + folder + '/posterframe' + additional_path + '/' + id +
  *   '.' + DEDALO_AV_POSTERFRAME_EXTENSION (no initial_media_path — PHP omits it).
  * - external_source wins over everything (get_url :2950).
- * - id (get_id :649): `{tipo}_{section_tipo}_{section_id}` (+ '_{data_lang}'
- *   when translatable); component_image (:158) first tries the external-source
+ * - id (get_id :649): `{tipo}_{section_tipo}_{section_id}` (+ '_{lang}' of the
+ *   stored item, the data language's first, when translatable); component_image (:158) first tries the external-source
  *   filename stem, then the properties.image_id sibling value.
  * - additional_path (:753): {@link gridMediaBucket} — the writer's folder rule;
  *   a refused folder → '' (no URL), like a refused image_id stem.
@@ -705,6 +811,7 @@ async function mediaCellUrl(
 	model: string,
 	sectionTipo: string,
 	sectionId: string | number,
+	stored: unknown,
 ): Promise<string> {
 	const spec = mediaTypeOf(model);
 	if (spec === null) {
@@ -750,10 +857,7 @@ async function mediaCellUrl(
 			return '';
 		}
 	}
-	if (id === null) {
-		id = `${ddo.tipo}_${sectionTipo}_${sectionId}`;
-		if (await getTranslatableByTipo(ddo.tipo)) id += `_${ctx.dataLang}`;
-	}
+	id ??= await storedFileId(ddo.tipo, sectionTipo, sectionId, stored, ctx.dataLang);
 
 	// The folder: the WRITER's own rule (RCD-17 sibling) — a refused folder is
 	// this CELL's fault, the same degrade as a refused stem above.
@@ -817,7 +921,7 @@ async function elementToolContext(
 	let context: Record<string, unknown> = {};
 	try {
 		const model = (await getModelByTipo(elementTipo)) ?? '';
-		const properties = ((await getNode(elementTipo))?.properties ?? {}) as {
+		const properties = ((await getEffectivePropertiesByTipo(elementTipo)) ?? {}) as {
 			tool_config?: Record<string, unknown>;
 		};
 		const toolConfigBag = properties.tool_config ?? {};
@@ -919,19 +1023,42 @@ async function atomsCell(
  * shrinks that window (same line), so the open's first success decides.
  * Exported for its outcome gate (server_codeql_hardening_native: the fragment
  * text is decoded ONCE — `&amp;lt;` stays `&lt;`, CodeQL #7936).
+ *
+ * ONE question on a text: O(text). A grid asks once per row and goes through
+ * {@link quotedFragment}, which cannot be called without the prepared text.
  */
-export function fragmentFromTag(
-	tagId: string,
-	rawText: string,
-	prepared?: GridText,
-): {
+export function fragmentFromTag(tagId: string, rawText: string): TaggedFragment | null {
+	if (tagId === '' || rawText === '') return null;
+	return buildFragment(tagId, rawText, undefined);
+}
+
+/** {@link fragmentFromTag} on a text prepared for many rows: a lookup, never a scan (RCZ-022). */
+function quotedFragment(tagId: string, prepared: GridText): TaggedFragment | null {
+	if (tagId === '') return null;
+	// N rows quoting one tag strip + decode its span ONCE (RDA-028)
+	const held = prepared.fragments.get(tagId);
+	if (held !== undefined) return held;
+	const built = buildFragment(tagId, prepared.index.text, prepared);
+	prepared.fragments.set(tagId, built);
+	return built;
+}
+
+/** A tagged quote: its text and the marks around it. */
+interface TaggedFragment {
 	text: string;
 	tag_in_pos: number | null;
 	tag_out_pos: number | null;
 	tag_in: string | null;
 	tag_out: string | null;
-} | null {
-	if (tagId === '' || rawText === '') return null;
+	/** The text as served (rebased + sanitized), built on first use ({@link quoteHtml}). */
+	html?: string;
+}
+
+function buildFragment(
+	tagId: string,
+	rawText: string,
+	prepared: GridText | undefined,
+): TaggedFragment | null {
 	const found = taggedSpanOf(tagId, rawText, prepared);
 	if (found === null) return null;
 	let text = rawText.slice(found.open.end, found.close.start);
@@ -995,7 +1122,7 @@ function firstTaggedSpan(
  * first position of every mark text, and the OptimizeTC text built on them.
  * A row is then a lookup plus binary searches.
  */
-export interface GridText {
+interface GridText {
 	readonly index: MarkIndex;
 	readonly opens: ReadonlyMap<string, readonly MarkMatch[]>;
 	readonly closes: ReadonlyMap<string, readonly MarkMatch[]>;
@@ -1004,6 +1131,8 @@ export interface GridText {
 	readonly firstAt: ReadonlyMap<string, number>;
 	/** The OptimizeTC text, built on first use (only the av layout asks). */
 	tc(): TcText;
+	/** Each quoted tag id's fragment, built once ({@link quotedFragment}); null = no such span. */
+	readonly fragments: Map<string, TaggedFragment | null>;
 }
 
 /** The ids the catalog groups by: the generic shape's `[0-9]{1,6}` — any other id takes the scan. */
@@ -1035,6 +1164,7 @@ export function prepareGridText(text: string): GridText {
 			tc ??= prepareTcText(text, firstAt);
 			return tc;
 		},
+		fragments: new Map(),
 	};
 }
 
@@ -1105,9 +1235,9 @@ function quoteTextOf(
 	return gridTextOf(texts, `${componentKey}/${slice[0]?.lang ?? ''}`, text);
 }
 
-/** What OptimizeTC reads for a quote: the prepared TC text, else the raw text. */
-function quoteTcText(prepared: GridText | undefined, text: string): TcText | string {
-	return prepared === undefined ? text : prepared.tc();
+/** What OptimizeTC reads for a quote: the prepared TC text ('' when there is no text at all). */
+function quoteTcText(prepared: GridText | undefined): TcText | string {
+	return prepared === undefined ? '' : prepared.tc();
 }
 
 /** A grid build's prepared quote texts, keyed record + component + lang. */
@@ -1141,7 +1271,7 @@ const UNTAGGED_FRAGMENT_MAX_CHARS = 220;
  * same-origin relative (WC-042), so its media `src` must be rebased onto
  * webBase like every other served rich text — on a split-origin install the
  * app origin serves no media.
- *  - tagged (`fragmentFromTag` found the index tag): the slice, rebased;
+ *  - tagged (`quotedFragment` found the index tag): the slice, rebased;
  *  - untagged: THE served-text preview (component_text_area/emit.ts
  *    servedTextPreview — rebase → tags → HTML truncate) of the text with its
  *    marks deleted FIRST, so the 220 chars count readable text and a cut can
@@ -1163,12 +1293,30 @@ export async function servedFragmentText(
 	// scan is linear since RCD-02b; the cap stays as defence in depth (the
 	// served preview's other passes) — a 220-char preview needs far less than
 	// the same prefix every served preview sees.
-	const capped = rawText.length > LIST_SOURCE_CAP ? rawText.slice(0, LIST_SOURCE_CAP) : rawText;
-	const known = previews?.get(capped);
+	const { html, cut } = cappedSource(rawText);
+	const key = `${cut}|${html}`;
+	const known = previews?.get(key);
 	if (known !== undefined) return known;
-	const preview = servedTextPreview(deleteMarks(capped), UNTAGGED_FRAGMENT_MAX_CHARS, glyphs);
-	previews?.set(capped, preview);
+	const preview = servedTextPreview(deleteMarks(html), UNTAGGED_FRAGMENT_MAX_CHARS, glyphs, cut);
+	previews?.set(key, preview);
 	return preview;
+}
+
+/**
+ * The quote cell's HTML: the served fragment through the ONE sanitizer. A tagged
+ * fragment's is built once per (text, tag) and shared by every row quoting it
+ * (RDA-028): a span may be the whole transcription, and the pass is O(span).
+ */
+async function quoteHtml(
+	tagged: TaggedFragment | null,
+	rawText: string,
+	glyphs: ServedGlyphs,
+	previews: Map<string, Promise<string>>,
+): Promise<string> {
+	if (tagged?.html !== undefined) return tagged.html;
+	const html = sanitizeRichText(await servedFragmentText(tagged, rawText, glyphs, previews));
+	if (tagged !== null) tagged.html = html;
+	return html;
 }
 
 /**
@@ -1202,11 +1350,18 @@ function deleteMarks(text: string): string {
 
 /**
  * The related component_av of a text_area (PHP get_related_component_av_tipo):
- * the ontology node's `relations` entries hold a related component_av tipo.
+ * the ontology node's `relations` entries hold a related component_av tipo —
+ * an alias's own, else its target's (WC-020).
  */
 async function relatedAvTipo(textAreaTipo: string): Promise<string | null> {
-	const node = await getNode(textAreaTipo);
-	const relations = (node?.relations ?? []) as { tipo?: string }[];
+	const own = await declaredAvTipo(textAreaTipo);
+	if (own !== null) return own;
+	const dataTipo = await resolveDataTipo(textAreaTipo);
+	return dataTipo === textAreaTipo ? null : declaredAvTipo(dataTipo);
+}
+
+async function declaredAvTipo(tipo: string): Promise<string | null> {
+	const relations = ((await getNode(tipo))?.relations ?? []) as { tipo?: string }[];
 	for (const relation of relations) {
 		if (typeof relation?.tipo !== 'string') continue;
 		if ((await getModelByTipo(relation.tipo)) === 'component_av') return relation.tipo;
@@ -1234,8 +1389,7 @@ async function textAreaIndexationCell(
 		ctx.quoteRefused = true;
 		return cell({ type: 'column', label: ddo.label, value: [] });
 	}
-	const node = await getNode(ddo.tipo);
-	const properties = (node?.properties ?? {}) as {
+	const properties = ((await getEffectivePropertiesByTipo(ddo.tipo)) ?? {}) as {
 		fields_separator?: string;
 		records_separator?: string;
 	};
@@ -1262,7 +1416,7 @@ async function textAreaIndexationCell(
 			slice,
 			fullRawText,
 		);
-		const tagged = tagId !== '' ? fragmentFromTag(tagId, fullRawText, prepared) : null;
+		const tagged = prepared === undefined ? null : quotedFragment(tagId, prepared);
 		if (tagged === null && indexLocator.tag_id === undefined) tagId = '';
 		const fragmentInfo = tagged ?? {
 			text: '',
@@ -1271,7 +1425,7 @@ async function textAreaIndexationCell(
 			tag_in: null,
 			tag_out: null,
 		};
-		const textFragment = await servedFragmentText(
+		const textFragment = await quoteHtml(
 			tagged,
 			fullRawText,
 			ctx.servedGlyphs,
@@ -1284,7 +1438,7 @@ async function textAreaIndexationCell(
 			class_list: 'record_link',
 			value: [{ section_id: locSectionId, section_tipo: locSectionTipo }],
 		});
-		// The fragment is a slice of the RICH text (fragmentFromTag decodes the
+		// The fragment is a slice of the RICH text (quotedFragment decodes the
 		// stored entities back to markup, as PHP component_text_area.php:474-476
 		// did before injecting it raw): it is MARKUP, so it is stamped 'html' for
 		// the client escaper AND run through the ONE sanitizer here — the decode
@@ -1294,7 +1448,7 @@ async function textAreaIndexationCell(
 			type: 'column',
 			cell_type: 'text',
 			class_list: 'text_fragment',
-			value: [sanitizeRichText(textFragment)],
+			value: [textFragment],
 			render_class: 'html',
 		});
 
@@ -1312,7 +1466,7 @@ async function textAreaIndexationCell(
 				// '') yields a null cell, never a computed time code.
 				const tagIn = fragmentInfo.tag_in;
 				const tagOut = fragmentInfo.tag_out;
-				const tcText = quoteTcText(prepared, fullRawText);
+				const tcText = quoteTcText(prepared);
 				const tcIn = tagIn !== null && tagIn !== '' ? optimizeTcIn(tcText, tagIn, null, 0) : null;
 				const tcOut =
 					tagOut !== null && tagOut !== '' ? optimizeTcOut(tcText, tagOut, null, 100) : null;
@@ -1520,8 +1674,8 @@ async function defaultDdoMap(ctx: GridContext, ddo: GridDdo): Promise<GridDdo[]>
 	if (cached !== undefined) return cached;
 	let map: GridDdo[] = [];
 	try {
-		const node = await getNode(ddo.tipo);
-		const configs = await buildRequestConfigForElement(node?.properties ?? null, {
+		const properties = await getEffectivePropertiesByTipo(ddo.tipo);
+		const configs = await buildRequestConfigForElement(properties ?? null, {
 			ownerTipo: ddo.tipo,
 			callerSectionTipo: ddo.section_tipo,
 			mode: 'indexation_list',
@@ -1559,8 +1713,7 @@ async function relationCell(
 	injectedDdoMap: GridDdo[] | null,
 	subColumnsDivision: boolean,
 ): Promise<GridCell> {
-	const node = await getNode(ddo.tipo);
-	const properties = (node?.properties ?? {}) as {
+	const properties = ((await getEffectivePropertiesByTipo(ddo.tipo)) ?? {}) as {
 		fields_separator?: string;
 		records_separator?: string;
 	};
@@ -1620,7 +1773,7 @@ async function relationCell(
 				indexLocator,
 				childColumnObj,
 				subDdoMap.length > 0 ? [childDdo, ...subDdoMap] : null,
-				getColumnNameByModel(childDdo.model) === 'relation',
+				storesRelationLocators(childDdo.model),
 			);
 			subRowCount = childCell.row_count ?? 0;
 			const childColumns = Array.isArray(childCell.ar_columns_obj)
@@ -1758,7 +1911,7 @@ async function resolveDdoCell(
 	if (ddo.model === 'component_text_area' && ddo.mode === 'indexation_list') {
 		return textAreaIndexationCell(ctx, ddo, sectionTipo, sectionId, indexLocator, columnObj);
 	}
-	if (getColumnNameByModel(ddo.model) === 'relation') {
+	if (storesRelationLocators(ddo.model)) {
 		return relationCell(
 			ctx,
 			ddo,
@@ -1849,9 +2002,7 @@ function indexationColumnGate(
 		const key = `${sectionTipo}|${tipo}`;
 		let decision = memo.get(key);
 		if (decision === undefined) {
-			decision = import('../security/permissions.ts').then(({ ddoIsAuthorized }) =>
-				ddoIsAuthorized(principal, sectionTipo, tipo),
-			);
+			decision = ddoIsAuthorized(principal, sectionTipo, tipo);
 			memo.set(key, decision);
 		}
 		return decision;
@@ -1968,14 +2119,34 @@ export interface IndexationGridSqo {
 }
 
 /**
- * The grid's sink question — the indexation locators it asks for and the
+ * WHAT the grid lists: the inverse question of the index component it opens for
+ * (`source.tipo`), resolved by the door the badge counted with (RDA-589: the TCH
+ * icon counts dd151 pointers, and its grid asked for dd96 and opened empty).
+ */
+async function gridQuestion(args: GridArgs): Promise<IndexQuestion> {
+	if ((await getModelByTipo(args.tipo)) !== 'component_relation_index') return INDEXATION_QUESTION;
+	return relationIndexQuestion(args.tipo, args.sectionTipo);
+}
+
+/** The asked sections the component itself lists ('all' on either side narrows nothing). */
+function askedTargetSections(
+	asked: string[],
+	targets: IndexQuestion['targetSections'],
+): string[] | 'all' {
+	if (asked.includes('all')) return targets;
+	return targets === 'all' ? asked : asked.filter((section) => targets.includes(section));
+}
+
+/**
+ * The grid's sink question — the inverse locators it asks for and the
  * owning sections it narrows to — or null when the sqo names nothing to show.
  * ONE derivation, shared by the page read and the past-the-window probe, so
  * the probe can never ask a different question than the page it judges.
  */
-function indexationSinkQuery(
-	sqo: IndexationGridSqo,
-): { filterLocators: RelatedLocatorFilter[]; sectionTipos: string[] | 'all' } | null {
+async function indexationSinkQuery(
+	args: GridArgs,
+): Promise<{ filterLocators: RelatedLocatorFilter[]; sectionTipos: string[] | 'all' } | null> {
+	const { sqo } = args;
 	// target sections (string | string[]; empty → nothing to show)
 	const rawTarget = sqo.section_tipo;
 	const targetSection =
@@ -1985,19 +2156,19 @@ function indexationSinkQuery(
 				? (rawTarget as string[])
 				: [String(rawTarget)];
 	if (targetSection === null || targetSection.length === 0) return null;
+	const question = await gridQuestion(args);
+	const sectionTipos = askedTargetSections(targetSection, question.targetSections);
+	if (sectionTipos.length === 0) return null;
 	// inverse locators (PHP get_ar_locators → search_related + parse_data)
 	const filterLocators = (sqo.filter_by_locators ?? [])
 		.filter((locator) => typeof locator?.section_tipo === 'string')
 		.map((locator) => ({
-			type: RELATION_TYPE_INDEX,
+			type: question.relationType,
 			section_tipo: String(locator.section_tipo),
 			section_id: locator.section_id as string | number,
 		}));
 	if (filterLocators.length === 0) return null;
-	return {
-		filterLocators,
-		sectionTipos: targetSection.includes('all') ? 'all' : targetSection,
-	};
+	return { filterLocators, sectionTipos };
 }
 
 /**
@@ -2021,11 +2192,11 @@ function indexationSinkQuery(
  * OFFSET read per window for a non-admin whose tail is hidden.
  */
 export async function indexationRowsPast(
-	sqo: IndexationGridSqo,
+	args: GridArgs,
 	page: ClientPage,
 	principal: Principal,
 ): Promise<boolean> {
-	const query = indexationSinkQuery(sqo);
+	const query = await indexationSinkQuery(args);
 	const past = offsetPastPage(page);
 	if (query === null || past === null) return false;
 	const tail = await findInverseReferenceLocatorsPast(
@@ -2205,7 +2376,7 @@ const rowRecordKey = (locator: Pick<IndexLocator, 'section_tipo' | 'section_id'>
 /**
  * The indexing records (row owners) of `groups` inside the caller's record
  * scope — ONE batched probe per (section, chunk), the list's own predicate
- * (scopeInverseReferenceHits; global admins unscoped). Every section with an
+ * (scopeInverseReferenceHits; a global admin is held to their own dd478 list). Every section with an
  * out-of-scope row records ONE refusal (log line + the request's
  * perm.out_of_scope notice). Only rows the quote key already admitted reach
  * here, so a refusal is never logged twice for one row.
@@ -2339,13 +2510,41 @@ function indexLocatorOf(hit: IndexationHit): IndexLocator {
 	return locator;
 }
 
-export async function buildIndexationGrid(
-	args: {
-		sectionTipo: string;
-		sectionId: string | number;
-		tipo: string;
-		sqo: IndexationGridSqo;
-	},
+/** A section the grid cannot show in full: its indexation_list is missing or names no row. */
+function reportUnconfigured(
+	severity: 'warn' | 'error',
+	event: string,
+	sectionTipo: string,
+	what: string,
+): void {
+	emit({
+		severity,
+		subsystem: 'indexation_grid',
+		event,
+		fields: { section_tipo: sectionTipo, effect: `${what}: configure its indexation_list` },
+	});
+}
+
+/** The grid of one page, its nested records read (and weighed) once per build. */
+export function buildIndexationGrid(
+	args: GridArgs,
+	principal: Principal,
+	report?: { withheldRows: number },
+): Promise<GridCell[]> {
+	return runWithRecordMemo(() => buildGridRows(args, principal, report));
+}
+
+type GridArgs = {
+	/** The source term's record. */
+	sectionTipo: string;
+	sectionId: string | number;
+	/** The component the grid opens for: which pointers it lists ({@link gridQuestion}). */
+	tipo: string;
+	sqo: IndexationGridSqo;
+};
+
+async function buildGridRows(
+	args: GridArgs,
 	principal: Principal,
 	/**
 	 * Filled with the rows the quote key withheld (the handler names the count
@@ -2355,7 +2554,7 @@ export async function buildIndexationGrid(
 ): Promise<GridCell[]> {
 	const grid: GridCell[] = [];
 
-	const query = indexationSinkQuery(args.sqo);
+	const query = await indexationSinkQuery(args);
 	if (query === null) return grid;
 
 	const limit = args.sqo.limit ?? 500;
@@ -2404,6 +2603,7 @@ export async function buildIndexationGrid(
 	const prefetchTargets: { section_tipo: string; section_id: string }[] = [];
 	for (const [topTipo, byId] of scopedGroups) {
 		for (const topId of byId.keys()) {
+			assertEmissionScoped('indexation_grid.group', topTipo, Number(topId));
 			prefetchTargets.push({ section_tipo: topTipo, section_id: topId });
 		}
 	}
@@ -2415,9 +2615,7 @@ export async function buildIndexationGrid(
 		const sectionColor = (sectionNode?.properties as { color?: string } | null)?.color;
 		const listConfig = await getIndexationListConfig(topTipo);
 		if (listConfig === null) {
-			console.error(
-				`[indexation_grid] ignored section without indexation_list config (misconfigured ontology): ${topTipo}`,
-			);
+			reportUnconfigured('error', 'indexation_list_missing', topTipo, 'section ignored');
 			continue;
 		}
 		const sectionGrid = cell({
@@ -2452,7 +2650,8 @@ export async function buildIndexationGrid(
 				// A refused quote in a HEAD cell rendered empty; the head is no row.
 				ctx.quoteRefused = false;
 				const headRowCount = head.rowCounts.length > 0 ? Math.max(...head.rowCounts) : 0;
-				groupValues.push(
+				pushWeighed(
+					groupValues,
 					cell({
 						type: 'row',
 						row_count: headRowCount,
@@ -2478,7 +2677,10 @@ export async function buildIndexationGrid(
 					rowsKept++;
 					const rowCount = row.rowCounts.length > 0 ? Math.max(...row.rowCounts) : 0;
 					rowsMaxCount.push(rowCount);
-					groupValues.push(
+					// weighed as it enters the grid: a page of wide quotes is refused while it
+					// is built, at the ceiling of every other response (RDA-028 / RDA-044)
+					pushWeighed(
+						groupValues,
 						cell({
 							type: 'row',
 							row_count: rowCount,
@@ -2494,9 +2696,7 @@ export async function buildIndexationGrid(
 					continue;
 				}
 			} else {
-				console.warn(
-					`[indexation_grid] undefined row ddo_map for section ${topTipo} — configure the ontology indexation_list`,
-				);
+				reportUnconfigured('warn', 'row_ddo_map_missing', topTipo, 'no rows shown');
 			}
 			sectionValues.push(...groupValues);
 			sectionRowCounts.push(rowsMaxCount.reduce((a, b) => a + b, 0));
@@ -2517,3 +2717,6 @@ export async function buildIndexationGrid(
 	if (report !== undefined) report.withheldRows = withheldRows;
 	return grid;
 }
+
+/** For indexation_grid_text_prepared_native: what a cell quotes. */
+export const __test = { quotedFragment };

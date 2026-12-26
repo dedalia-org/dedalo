@@ -65,14 +65,19 @@ const BOUNDED_ANOTHER_WAY: Readonly<Record<string, { binds: number; reason: stri
 		reason:
 			'digit TEXT, compared as text against INT4_MAX (digitsFitInt4): int4Comparison answers a bound past it exactly, buildSequence drops it (RCD-38).',
 	},
+	'src/core/search/related_locator_clauses.ts': {
+		binds: 2,
+		reason:
+			'carriedClause takes only the locators isAddressed let through (fitsInt4Id); locatorIndexClause asks fitsInt4Id on the line of the cast and answers FALSE past it.',
+	},
 	'src/core/search/search_related.ts': {
 		binds: 2,
 		reason: 'the owner pairs are rows of matrix_relation_index: ids read from int4 columns.',
 	},
 	'src/core/search/sql_assembler.ts': {
-		binds: 2,
+		binds: 3,
 		reason:
-			'the locator order list keeps an id only where fitsInt4Id says so (the loop above it); the other cast is the cached full_count, a count.',
+			'the locator order list keeps an id only where fitsInt4Id says so (the loop above it); the expanded record set (composeRecordSetWhere) keeps an id by the same rule; the third cast is the cached full_count, a count.',
 	},
 	'src/core/test_data/test_corpus/ensure.ts': {
 		binds: 5,
@@ -80,9 +85,19 @@ const BOUNDED_ANOTHER_WAY: Readonly<Record<string, { binds: number; reason: stri
 	},
 	// --- one row lock / counter door, checked in the function that binds ---
 	'src/core/db/matrix_write.ts': {
-		binds: 6,
+		binds: 8,
 		reason:
-			'the two row locks take groupRowsForLocking, which leaves out an id past int4; the item-id raise asks assertItemIdFitsCounter; the counter raise asks assertExplicitIdBelowCeiling.',
+			'the two row locks take groupRowsForLocking, which leaves out an id past int4; the item-id raise asks assertItemIdFitsCounter; the counter raise asks assertExplicitIdBelowCeiling; the other two are how many item ids one save allocates (a list length), its sum judged as bigint against INT4_MAX in the same statement.',
+	},
+	'src/core/db/time_machine.ts': {
+		binds: 1,
+		reason:
+			'firstAddressWithTimeMachineHistory: the address list keeps an id only where fitsInt4Id says so (its first line).',
+	},
+	'src/ai/rag/vector_store.ts': {
+		binds: 2,
+		reason:
+			'listDependentRecords: the page cursor is a row of rag_embeddings (an int4 column) and the target the address of a record just written.',
 	},
 	// --- not a row id ------------------------------------------------------
 	'scripts/repair_tm_timestamps.ts': {
@@ -98,7 +113,7 @@ const BOUNDED_ANOTHER_WAY: Readonly<Record<string, { binds: number; reason: stri
 		reason: 'the LIMIT of the walk: the node budget, a constant of the caller.',
 	},
 	'src/diffusion/jobs/queue.ts': {
-		binds: 17,
+		binds: 18,
 		reason:
 			'the attempt epoch, the running cap, a pid and a retention window; owner_user_id is the authenticated principal’s user id, never request text.',
 	},

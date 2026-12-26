@@ -207,7 +207,7 @@ beforeAll(() => {
 afterAll(async () => {
 	const failures: string[] = [];
 	for (const id of scratchIds) {
-		for (const job of mediaJobs.jobsForRecord(SECTION, id)) {
+		for (const job of await mediaJobs.jobsForRecordAsync(SECTION, id)) {
 			for (
 				let i = 0;
 				i < 120 && ['queued', 'running'].includes(String(mediaJobs.status(job.id)?.status));

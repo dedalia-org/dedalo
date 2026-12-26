@@ -97,7 +97,7 @@ import {
 } from '../../../src/core/db/postgres.ts';
 import { wireMessage } from '../../../src/core/errors/convert.ts';
 import { DedaloError, isDedaloError, spec } from '../../../src/core/errors/dedalo_error.ts';
-import { reportIssue } from '../../../src/core/errors/report_issue.ts';
+import { type ReportIssue, reportIssue } from '../../../src/core/errors/report_issue.ts';
 import { resolveDataTipo } from '../../../src/core/ontology/alias.ts';
 import {
 	getColumnNameByModel,
@@ -133,6 +133,8 @@ import {
 	itemAsText,
 } from '../../../src/core/tools/import_code_lookup.ts';
 import { createBulkProcessRecord } from '../../../src/core/tools/import_execute.ts';
+import { IMPORT_MAX_RECORD_LOCKS } from '../../../src/core/tools/import_lock_bound.ts';
+import { withEquivalents } from './rdf_import_equivalents.ts';
 import { pruneWritable } from './rdf_import_membership.ts';
 import {
 	isWebIri,
@@ -149,7 +151,7 @@ import {
 	type RdfSkipOp,
 	type RecordRef,
 } from './rdf_import_plan.ts';
-import { dependsOn } from './rdf_import_prune.ts';
+import { CALLER_KEY, dependsOn, inboundLinks } from './rdf_import_prune.ts';
 
 // ---------------------------------------------------------------------------
 // The request and the report
@@ -204,10 +206,12 @@ export interface RdfIriReport {
 	written: RdfWrittenEntry[];
 	created: RdfCreatedEntry[];
 	skipped: RdfSkippedEntry[];
-	/** The rollback's cause as the error system's sentence (its thrown value is logged; the action converts `failure`). */
+	/** The rollback's cause as the error system's sentence (its thrown value is logged). */
 	error: string | null;
-	/** The rollback's cause itself, present only on a rolled-back IRI (the action types it for the wire). */
+	/** The rollback's cause itself, present only on a rolled-back IRI. */
 	failure?: unknown;
+	/** …and as the wire carries it: the registered body and the request id of its log line. */
+	issue?: ReportIssue;
 }
 
 export interface RdfImportReport {
@@ -290,6 +294,10 @@ interface IriRun {
 	readonly pending: Map<string, PendingIntermediate>;
 	/** Key → the refusal code of its op (rolled back to its savepoint): what names it is skipped. */
 	failed: Map<string, string>;
+	/** The terms whose turn passed without a record (reported where it was decided). */
+	readonly unbound: Set<string>;
+	/** Each record → the records that link it ({@link inboundLinks}). */
+	readonly inbound: ReadonlyMap<string, readonly string[]>;
 	report: RdfIriReport;
 	/**
 	 * The rows this IRI's transaction has read, by {@link rowKey} (RCY-052): finding
@@ -574,9 +582,11 @@ async function storedItems(
 	componentTipo: string,
 	model: string,
 ): Promise<unknown[]> {
+	// stored and staged data are keyed by the alias's TARGET (RDA-085)
+	const dataTipo = await resolveDataTipo(componentTipo);
 	const row = await cachedRow(run, record);
-	const stored = row === null ? [] : (readComponentItems(row, componentTipo, model) ?? []);
-	const staged = run.staged.get(fieldKey(record, componentTipo))?.items ?? [];
+	const stored = row === null ? [] : (readComponentItems(row, dataTipo, model) ?? []);
+	const staged = run.staged.get(fieldKey(record, dataTipo))?.items ?? [];
 	return staged.length === 0 ? stored : [...stored, ...staged];
 }
 
@@ -686,7 +696,7 @@ async function lockedStoredItems(
 		record.section_tipo,
 		record.section_id,
 		column as MatrixJsonbColumn,
-		componentTipo,
+		await resolveDataTipo(componentTipo),
 	);
 	if (locked === null) return [];
 	// AFTER the lock: the committed version, never a row cached before it
@@ -1243,12 +1253,38 @@ async function identifierRefusal(op: RdfFindOrCreateOp): Promise<string | null> 
 }
 
 async function findOrCreate(run: IriRun, op: RdfFindOrCreateOp): Promise<void> {
+	await bindTerm(run, op);
+	if (!run.refs.has(keyName(op.key))) run.unbound.add(op.key);
+}
+
+async function bindTerm(run: IriRun, op: RdfFindOrCreateOp): Promise<void> {
 	if (run.refs.has(keyName(op.key))) return; // one resource reached twice in one graph: bound once
-	const unusable = await identifierRefusal(op);
+	const unusable = ledToByNone(run, op.key) ? NOT_LINKED : await identifierRefusal(op);
 	if (unusable !== null) return skip(run, op.match_component_tipo, unusable);
 	const match = await termMatch(run, op);
 	if (match.kind === 'none') return createTerm(run, op);
 	return bindMatch(run, op, match);
+}
+
+/** Why a term the import would link to nothing is left alone (RDA-743). */
+const NOT_LINKED = 'not imported — no record of this import links to it';
+
+/**
+ * Do only records this import does not write link the term — not bound (refused,
+ * a conflict, led to by none itself), or matched by an equivalent, whose own
+ * fields are withheld? Created, it would be a record nothing points to. A record
+ * whose turn has not come yet counts as one that will link it.
+ */
+function ledToByNone(run: IriRun, key: string): boolean {
+	const sources = run.inbound.get(key) ?? [];
+	return sources.length > 0 && sources.every((source) => writesNoLink(run, source));
+}
+
+function writesNoLink(run: IriRun, source: string): boolean {
+	if (source === CALLER_KEY) return false;
+	const record = run.refs.get(keyName(source));
+	if (record !== undefined) return record.byEquivalent === true;
+	return run.failed.has(source) || run.unbound.has(source);
 }
 
 /**
@@ -1319,9 +1355,9 @@ export const RDF_MAX_TERM_IDENTIFIERS = 128;
  * How many claims ONE IRI may take in all (its terms, deduped). Past it the IRI
  * is REFUSED before any claim — `tool.rdf_graph_too_large`, bound `term_claims`
  * — fail closed, never a prefix of the claims (an unclaimed term is the RCD-22
- * race again). 1024: 32 fetched terms of 16 identifiers each is 512.
+ * race again). The bound of every mapped import (1024): 32 fetched terms of 16 identifiers each is 512.
  */
-export const RDF_MAX_IRI_CLAIMS = 1024;
+export const RDF_MAX_IRI_CLAIMS = IMPORT_MAX_RECORD_LOCKS;
 
 const TOO_MANY_IDENTIFIERS =
 	`more than ${RDF_MAX_TERM_IDENTIFIERS} identifiers (its own, its equivalents and their ` +
@@ -1592,15 +1628,33 @@ async function resolveOrPendIntermediate(
 	journalSet(run, run.pending, keyName(op.key), { op, deferred: [] });
 }
 
+/**
+ * An intermediate under a PENDING one: nothing can hold it yet, so it waits — unless the
+ * importer may not write the link to it or create it. Asked now, on the section of the record
+ * above (not born yet): refused only at {@link realize}, the resource it leads to would
+ * already be created, linked by nothing (RDA-1503).
+ */
+async function pendUnderPending(
+	run: IriRun,
+	above: RdfIntermediateOp,
+	op: RdfIntermediateOp,
+): Promise<void> {
+	const unborn = { section_tipo: above.intermediate_section_tipo, section_id: 0, born: true };
+	const refused = await intermediateRefusal(run, unborn, op);
+	if (refused !== null) return skip(run, op.component_tipo, refused);
+	journalSet(run, run.pending, keyName(op.key), { op, deferred: [] });
+}
+
 async function applyIntermediate(run: IriRun, op: RdfIntermediateOp): Promise<void> {
 	if (isKnownKey(run, op.key)) return;
-	if (run.pending.has(refName(op.target))) {
-		journalSet(run, run.pending, keyName(op.key), { op, deferred: [] });
-		return;
+	const above = run.pending.get(refName(op.target));
+	if (above !== undefined) await pendUnderPending(run, above.op, op);
+	else {
+		const from = writableTarget(run, op.target, op.component_tipo);
+		if (from !== null) await resolveOrPendIntermediate(run, from, op);
 	}
-	const from = writableTarget(run, op.target, op.component_tipo);
-	if (from === null) return;
-	await resolveOrPendIntermediate(run, from, op);
+	// its turn is over: refused, it will link nothing (ledToByNone, RDA-1503)
+	if (!isKnownKey(run, op.key)) run.unbound.add(op.key);
 }
 
 /**
@@ -1680,12 +1734,12 @@ async function realize(run: IriRun, pending: PendingIntermediate): Promise<void>
 }
 
 /**
- * Create `op`'s record and link it from its target. A create REFUSED here — an
- * intermediate under a pending one is first asked now, when the completing op
- * realizes the chain — is THROWN as `tool.rdf_identifier_unwritable`, never
+ * Create `op`'s record and link it from its target. A create REFUSED here (asked
+ * once already, when the op's turn came: {@link pendUnderPending}) is THROWN as `tool.rdf_identifier_unwritable`, never
  * reported as a skip: the ancestors this realize already created (and linked
  * from the caller) could no longer reach their resource, so every run would add
- * another. The completing op's savepoint takes them all back.
+ * another. The completing op's savepoint takes them all back. So does a link that
+ * is skipped, not refused ({@link writeIdentity}).
  */
 async function createIntermediate(run: IriRun, op: RdfIntermediateOp): Promise<void> {
 	const from = run.refs.get(refName(op.target));
@@ -1693,9 +1747,11 @@ async function createIntermediate(run: IriRun, op: RdfIntermediateOp): Promise<v
 	const refused = await intermediateRefusal(run, from, op);
 	if (refused !== null) throw unidentifiable(refused);
 	const record = await bornRecord(run, op.intermediate_section_tipo, op.key, op.match_value);
-	await writeItems(run, from, op.component_tipo, 'lg-nolan', [
-		locatorTo(record, op.component_tipo),
-	]);
+	// a link SKIPPED (the field took its single choice meanwhile) would leave the record
+	// unreachable, and every run would add another: refused as its identifier is
+	await writeIdentity(run, () =>
+		writeItems(run, from, op.component_tipo, 'lg-nolan', [locatorTo(record, op.component_tipo)]),
+	);
 }
 
 /** The intermediates no op completed: never created, reported with what waited for them. */
@@ -1920,7 +1976,8 @@ async function applyIsolated(run: IriRun, op: RdfImportOp): Promise<void> {
  * ({@link applyIsolated}): a refused op is a skip, the rest commits. The target
  * check runs first, outside the transaction (rdf_import_prune.ts): a link the
  * ontology maps off target is skipped before anything is found or created. A
- * FAULT rolls the whole IRI back and is reported.
+ * FAULT, of that check too, rolls the whole IRI back and is reported: thrown out
+ * of the run, it would lose the report of the IRIs already committed (RDA-1699).
  */
 async function runIri(
 	plan: RdfImportPlan,
@@ -1934,15 +1991,16 @@ async function runIri(
 	// claim or write, as a failed IRI.
 	const refusal = planBoundsRefusal(plan.ops);
 	if (refusal !== null) return failedReport(report, refusal);
-	const onTarget = await pruneWritable(plan.ops, caller.section_tipo, principal);
-	report.skipped.push(...onTarget.skipped);
-	const run = newIriRun(caller, principal, bulk, report);
 	const mintedBefore = bulk.id;
 	try {
+		const onTarget = await pruneWritable(plan.ops, caller.section_tipo, principal);
+		report.skipped.push(...onTarget.skipped);
+		const ops = withEquivalents(onTarget.ops);
+		const run = newIriRun(caller, principal, bulk, report, ops);
 		await withTransaction(async () => {
-			await claimCaller(caller, onTarget.ops);
-			await claimTermIdentifiers(onTarget.ops);
-			for (const op of onTarget.ops) {
+			await claimCaller(caller, ops);
+			await claimTermIdentifiers(ops);
+			for (const op of ops) {
 				await applyIsolated(run, op);
 				// no savepoint encloses a top-level op once it is done: its undo steps are dead
 				run.undo.length = 0;
@@ -1965,6 +2023,7 @@ function newIriRun(
 	principal: Principal,
 	bulk: LazyBulk,
 	report: RdfIriReport,
+	ops: readonly RdfImportOp[],
 ): IriRun {
 	const callerRecord: BoundRecord = { ...caller, born: false };
 	return {
@@ -1973,6 +2032,8 @@ function newIriRun(
 		refs: new Map([[refName({ kind: 'caller' }), callerRecord]]),
 		pending: new Map(),
 		failed: new Map(),
+		unbound: new Set(),
+		inbound: inboundLinks(ops),
 		report,
 		rows: new Map(),
 		born: new Map(),
@@ -1982,16 +2043,26 @@ function newIriRun(
 }
 
 /**
+ * What a caught failure of one IRI is reported as: the thrown value goes to the server log (with
+ * the request id), the line carries the registered body and that id (RDA-1257). The report names
+ * the IRI beside it, so the log line alone names it here (by its site: a logged address is cut).
+ */
+export function iriIssue(error: unknown, iri: string): ReportIssue {
+	return reportIssue(error, { subsystem: 'tool_import_rdf', coordinates: { iri } });
+}
+
+/**
  * The report of an IRI of which nothing happened, and why. The thrown value goes
- * to the SERVER LOG here (with the request id) and rides on as `failure`, which
- * the action types for the wire; `error` is the error system's sentence for it,
- * never its text (P2-23).
+ * to the SERVER LOG here, once, and rides on as `failure`; `issue` is what the wire
+ * carries (the registered body and that line's request id) and `error` its sentence,
+ * never the exception's text (P2-23).
  */
 function failedReport(report: RdfIriReport, error: unknown): RdfIriReport {
 	report.written = [];
 	report.created = [];
 	report.skipped = [];
-	report.error = reportIssue(error, { subsystem: 'tool_import_rdf', subject: report.iri }).message;
+	report.issue = iriIssue(error, report.iri);
+	report.error = report.issue.message;
 	report.failure = error;
 	return report;
 }

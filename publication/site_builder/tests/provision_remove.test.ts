@@ -35,8 +35,8 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
-  readFileSync,
   readdirSync,
+  readFileSync,
   readlinkSync,
   renameSync,
   rmSync,
@@ -44,27 +44,26 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, dirname, join, relative } from 'node:path';
 import { tmpdir } from 'node:os';
-
-import { parseManifest } from '../src/provision/schema';
-import { derive, type InstanceLayout, type InstanceManifest } from '../src/provision/layout';
-import { renderAll, type Artifact } from '../src/provision/render';
-import { stamp } from '../src/provision/hash';
-import type { PathFacts, ExecResult } from '../src/provision/apply';
-import type { EntryType } from '../src/provision/plan';
+import { basename, dirname, join, relative } from 'node:path';
 import type { AdoptIo } from '../src/provision/adopt';
+import type { ExecResult, PathFacts } from '../src/provision/apply';
+import { stamp } from '../src/provision/hash';
+import { derive, type InstanceLayout, type InstanceManifest } from '../src/provision/layout';
+import type { EntryType } from '../src/provision/plan';
 import {
   applyRemoval,
   assertRemovalIsCoherent,
   describeRemoval,
   observeForRemoval,
   publishedSites,
-  removalPlan,
-  retiredName,
   type RemovalIo,
   type RemovalStep,
+  removalPlan,
+  retiredName,
 } from '../src/provision/remove';
+import { type Artifact, renderAll } from '../src/provision/render';
+import { parseManifest } from '../src/provision/schema';
 
 const AT = new Date('2026-08-30T11:45:00.000Z');
 const EXAMPLE_PATH = join(import.meta.dir, '..', 'deploy', 'examples', 'instance.example.json');
@@ -271,6 +270,29 @@ function makeIo(prefix: string, failing?: (argv: readonly string[]) => ExecResul
       unlinkSync(on(path));
     },
   };
+}
+
+/** The command that makes a running nginx read its configuration again. */
+const RELOAD = 'systemctl try-reload-or-restart nginx';
+
+/**
+ * A web server's unit as systemd answers for it: `reload` refuses a stopped unit, the `try-` verbs
+ * leave one alone and succeed, and every other restarting verb would start it. `reads` counts how
+ * often a running server read its configuration.
+ */
+function webServer(unit: string, active: boolean) {
+  const state = { active, reads: 0 };
+  const answer = (argv: readonly string[]): ExecResult | null => {
+    const [program, verb = '', name] = argv;
+    if (program !== 'systemctl' || name !== unit) return null;
+    if (verb === 'reload' && !state.active) {
+      return { code: 1, stdout: '', stderr: `${unit}.service is not active, cannot reload.` };
+    }
+    if (!verb.startsWith('try-')) state.active = true;
+    if (state.active) state.reads += 1;
+    return { code: 0, stdout: '', stderr: '' };
+  };
+  return { state, answer };
 }
 
 function planFor(host: Host, at: Date = AT): RemovalStep[] {
@@ -508,12 +530,21 @@ describe('the identity survives the tenancy', () => {
         host.layout,
       ),
     ).toThrow(/no configuration\s+test/);
+    // The same refusal for every other verb that makes a server read its files again.
+    for (const verb of ['try-reload-or-restart', 'reload-or-restart', 'restart', 'try-restart', 'force-reload', 'condrestart']) {
+      expect(() =>
+        assertRemovalIsCoherent(
+          [{ kind: 'exec', what: verb, argv: ['systemctl', verb, 'nginx'], onFailure: 'stop' }],
+          host.layout,
+        ),
+      ).toThrow(/no configuration\s+test/);
+    }
   });
 
   test('the real plan puts the configtest immediately before the reload', () => {
     const host = makeHost();
     const commands = planFor(host).flatMap(step => (step.kind === 'exec' ? [step.argv.join(' ')] : []));
-    const reload = commands.indexOf('systemctl reload nginx');
+    const reload = commands.indexOf(RELOAD);
     expect(reload).toBeGreaterThan(0);
     expect(commands[reload - 1]).toBe('nginx -t');
   });
@@ -580,17 +611,67 @@ describe('a removal that fails', () => {
     expect(report.ok).toBe(false);
 
     // AND THE RELOAD NEVER RAN. That is the property, not the status word.
-    expect(io.execLog.map(argv => argv.join(' '))).not.toContain('systemctl reload nginx');
+    expect(io.execLog.map(argv => argv.join(' ')).filter(line => /nginx/.test(line))).toEqual(['nginx -t']);
     // Nor did anything after it: no tree archived, no account locked.
     expect(report.archived).toEqual([]);
     expect(io.execLog.map(argv => argv[0])).not.toContain('usermod');
+  });
+
+  test('RDA-386/425: the run after a failed configtest or reload still tests and reloads the web server', () => {
+    for (const refused of ['nginx -t', RELOAD]) {
+      const host = makeHost();
+      const failing = makeIo(host.prefix, argv => (argv.join(' ') === refused ? { code: 1, stdout: '', stderr: '' } : null));
+      const observed = (io: RecordingIo) => ({ ...observeForRemoval(host.layout, host.artifacts, io), webServerUnit: 'nginx' });
+      expect(applyRemoval(removalPlan(host.layout, host.artifacts, observed(failing), AT), failing).ok).toBe(false);
+
+      // Every vhost is already unlinked, and the web server still serves them from memory.
+      const io = makeIo(host.prefix);
+      expect(applyRemoval(removalPlan(host.layout, host.artifacts, observed(io), AT), io).ok).toBe(true);
+      const ran = io.execLog.map(argv => argv.join(' ')).filter(line => /nginx/.test(line));
+      expect(ran).toEqual(['nginx -t', RELOAD]);
+    }
+  });
+
+  test('RDF-32: with the web server stopped the removal ends — vhosts gone, trees archived, the server still stopped', () => {
+    for (const active of [false, true]) {
+      const host = makeHost();
+      const nginx = webServer('nginx', active);
+      const io = makeIo(host.prefix, nginx.answer);
+      const observed = { ...observeForRemoval(host.layout, host.artifacts, io), webServerUnit: 'nginx' };
+      const report = applyRemoval(removalPlan(host.layout, host.artifacts, observed, AT), io);
+
+      expect([active, report.ok, report.failure]).toEqual([active, true, null]);
+      expect(nginx.state).toEqual({ active, reads: active ? 1 : 0 });
+      for (const site of host.layout.sites) {
+        expect([existsSync(site.vhostPaths.prod), existsSync(site.webspace)]).toEqual([false, false]);
+        expect(existsSync(retiredName(site.webspace, AT))).toBe(true);
+      }
+    }
+  });
+
+  test('RDF-32: a stopped web server whose configuration does not parse still stops the run', () => {
+    const host = makeHost();
+    const nginx = webServer('nginx', false);
+    const io = makeIo(host.prefix, argv =>
+      argv.join(' ') === 'nginx -t' ? { code: 1, stdout: '', stderr: 'bad config' } : nginx.answer(argv),
+    );
+    const report = applyRemoval(removalPlan(host.layout, host.artifacts, observeForRemoval(host.layout, host.artifacts, io), AT), io);
+    expect([report.ok, report.archived, nginx.state.active]).toEqual([false, [], false]);
+  });
+
+  test('RDA-092: a removal that stops takes back the load receipt first, so a later apply starts everything again', () => {
+    const host = makeHost();
+    write(host.layout.loadReceiptPath, '{}');
+    const io = makeIo(host.prefix, argv => (argv.join(' ') === 'nginx -t' ? { code: 1, stdout: '', stderr: '' } : null));
+    applyRemoval(removalPlan(host.layout, host.artifacts, observeForRemoval(host.layout, host.artifacts, io), AT), io);
+    expect(io.unlinked[0]).toBe(host.layout.loadReceiptPath);
   });
 
   test('a systemd verb that answers non-zero is still SKIPPED — the tolerance is per step', () => {
     // The other half of the same distinction: `systemctl stop` on a unit that is already
     // stopped, or was never installed, is the normal answer on a resumed decommission.
     const host = makeHost();
-    // The unit verbs only: a failing `systemctl reload nginx` is a different question (the
+    // The unit verbs only: a failing reload of nginx is a different question (the
     // vhosts are gone and the web server did not re-read them), and it is fatal.
     const io = makeIo(host.prefix, argv =>
       argv[0] === 'systemctl' && argv[2] !== 'nginx' ? { code: 5, stdout: '', stderr: '' } : null,

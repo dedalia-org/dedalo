@@ -33,7 +33,7 @@ import { chargeRecordOutput, openRecordTally, type RecordTally } from './record_
 
 /** PHP export_value join_atoms defaults (depth 0, or a parent without separators). */
 const DEFAULT_RECORDS_SEPARATOR = ' | ';
-const DEFAULT_FIELDS_SEPARATOR = ', ';
+export const DEFAULT_FIELDS_SEPARATOR = ', ';
 
 /** PHP empty() on an export atom value / joined string: '' and '0'. */
 function phpEmpty(value: string): boolean {
@@ -211,6 +211,31 @@ export function joinExportAtoms(atoms: readonly GridAtom[]): string {
 	if (atoms.length === 0) return '';
 	// no mirror is built (mirrorDepth -1): nothing to tally
 	return fold(atoms, [], 0, null, false, -1, null).text;
+}
+
+/** The column types a reader takes apart item by item (cells.ts, flat_table.js, preview.ts). */
+const ITEM_CELL_TYPES: ReadonlySet<string> = new Set(['img', 'av', 'iri']);
+
+/**
+ * The text of one cell of a column of `cellType`. A media or link cell is taken apart
+ * again on ' | ' by every reader, so its items join with that one glue at every level,
+ * whatever the depth of the path or the separators declared on it (RDA-697); any other
+ * cell is {@link joinExportAtoms}.
+ */
+export function joinColumnAtoms(atoms: readonly GridAtom[], cellType: string): string {
+	return joinExportAtoms(ITEM_CELL_TYPES.has(cellType) ? atoms.map(itemGlued) : atoms);
+}
+
+/** `atom` with the records glue at every level of its path. */
+function itemGlued(atom: GridAtom): GridAtom {
+	return {
+		...atom,
+		segments: atom.segments.map((segment) => ({
+			...segment,
+			fields_separator: DEFAULT_RECORDS_SEPARATOR,
+			records_separator: DEFAULT_RECORDS_SEPARATOR,
+		})),
+	};
 }
 
 /**

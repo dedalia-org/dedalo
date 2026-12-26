@@ -28,14 +28,23 @@
  */
 
 import { allComponentModels } from '../components/registry.ts';
-import { isReferencedByLeaf, isReferencesLeaf } from '../concepts/sqo.ts';
+import { isEmptySearchInput, searchLeafQ, searchValues } from '../concepts/search_terms.ts';
+import { filterOperatorOf, isReferencedByLeaf, isReferencesLeaf } from '../concepts/sqo.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { tiposOfModelsSubquerySql } from '../ontology/model_tipos_sql.ts';
 import {
+	dateComparison,
 	type NormalizedDate,
 	normalizeDateQ,
 	timeMachineDatePredicates,
 } from '../search/builders/builder_date.ts';
+import { splitOpenRange } from '../search/builders/open_range.ts';
+import {
+	assertOperatorTakesValue,
+	assertUnaddressedLeafEmpty,
+	assertValueCount,
+	oneOperator,
+} from '../search/leaf_law.ts';
 import { TM_COLUMN_MATRIX_ID } from '../tm_record/tm_record.ts';
 
 /** How a dd15 column-component compares (its physical column + value kind). */
@@ -102,46 +111,96 @@ function firstQ(q: unknown): unknown {
 
 /** A LIKE pattern that matches q as a substring; q's own %/_ act as wildcards (PHP parity). */
 function containsPattern(q: string): string {
-	return `%${q}%`;
+	return `%${likeText(q)}%`;
+}
+
+/** A backslash is LIKE's escape character: doubled, it is the backslash that was typed (RDA-1672). */
+function likeText(q: string): string {
+	return q.replaceAll('\\', '\\\\');
+}
+
+/** A typed text as the snapshot's JSON spells it (a stored `\` is `\\` there, a `"` is `\"`). */
+function jsonText(q: string): string {
+	return JSON.stringify(q).slice(1, -1);
+}
+
+/** The number comparisons, longest first: '' and '==' are equality. */
+const NUMBER_COMPARISON = /^(>=|<=|!=|==|>|<|=)?/;
+
+/** One typed number, truncated to the column's integer; null when it is none. */
+function typedInteger(text: string): number | null {
+	const value = Number(text.trim());
+	return text.trim() !== '' && Number.isFinite(value) ? Math.trunc(value) : null;
 }
 
 function emitNumber(col: string, rawQ: unknown, operator: string, sink: ParamSink): string | null {
 	if (operator === '!*') return `${col} IS NULL`;
 	if (operator === '*') return `${col} IS NOT NULL`;
-	let text = String(firstQ(rawQ) ?? '').trim();
-	if (text === '') return operator === '' ? null : `${col} IS NOT NULL`;
-	// An operator may arrive glued to the value (e.g. '>=5').
-	let cmp = operator;
-	const inline = /^(>=|<=|!=|>|<|=)/.exec(text);
-	if (cmp === '' && inline !== null) {
-		cmp = inline[1] as string;
-		text = text.slice(cmp.length).trim();
-	}
-	const n = Number(text);
-	if (!Number.isFinite(n)) return '1=0'; // non-numeric input can never match (PHP parity)
-	const sqlOp =
-		cmp === '>='
-			? '>='
-			: cmp === '<='
-				? '<='
-				: cmp === '>'
-					? '>'
-					: cmp === '<'
-						? '<'
-						: cmp === '!='
-							? '!='
-							: '=';
+	const typed = String(firstQ(rawQ) ?? '').trim();
+	const effective = operator + typed;
+	if (effective.includes('...')) return emitNumberRange(col, effective, sink);
+	if (effective.includes(',')) return emitNumberList(col, effective, sink);
+	const comparison = NUMBER_COMPARISON.exec(effective)?.[1] ?? '';
+	// an operator these columns do not have ('-', '!!') was read as '='
+	if (operator !== '' && comparison === '') refuseOperator(operator);
+	const value = typedInteger(effective.slice(comparison.length));
+	if (value === null) return '1=0'; // non-numeric input can never match (PHP parity)
+	const sqlOp = comparison === '' || comparison === '==' ? '=' : comparison;
 	markRange(sink, sqlOp);
-	return `${col} ${sqlOp} ${bind(sink, Math.trunc(n))}`;
+	return `${col} ${sqlOp} ${bind(sink, value)}`;
+}
+
+/** `a...b`, either side open (the operator the panel offers); no side at all asks nothing. */
+function emitNumberRange(col: string, effective: string, sink: ParamSink): string | null {
+	const { low, high } = splitOpenRange(effective, (side) => side.trim());
+	const parts: string[] = [];
+	for (const [bound, sqlOp] of [
+		[low, '>='],
+		[high, '<='],
+	] as const) {
+		if (bound === null) continue;
+		const value = typedInteger(bound);
+		if (value === null) return '1=0';
+		markRange(sink, sqlOp);
+		parts.push(`${col} ${sqlOp} ${bind(sink, value)}`);
+	}
+	return parts.length === 0 ? null : `(${parts.join(' AND ')})`;
+}
+
+/** `a,b,c`: any of them. */
+function emitNumberList(col: string, typed: string, sink: ParamSink): string {
+	const values = typed.split(',').map(typedInteger);
+	const known = values.filter((value) => value !== null);
+	if (known.length === 0) return '1=0';
+	return `(${known.map((value) => `${col} = ${bind(sink, value)}`).join(' OR ')})`;
+}
+
+/** An operator the column's kind does not have: refused, never read as another one. */
+function refuseOperator(operator: string): never {
+	throw new DedaloError('search.invalid_sqo', {
+		message: `time machine search: operator '${operator.slice(0, 20)}' is not one this column has`,
+		publicMessage: `The operator '${operator.slice(0, 20)}' cannot be used on this Time Machine column`,
+	});
+}
+
+/**
+ * Free text that is no date drops its clause (RCZ-100, the picker's text); with an
+ * explicit operator it claims a date comparison: refused (search/leaf_law.ts).
+ */
+function notADate(rawQ: unknown, operator: string): null {
+	if (operator === '' || typeof firstQ(rawQ) === 'object') return null;
+	throw new DedaloError('search.invalid_sqo', {
+		message: `time machine search: ${JSON.stringify(rawQ)?.slice(0, 80)} is no date for operator '${operator}'`,
+		publicMessage: 'The date search cannot be applied: its value is not a date',
+	});
 }
 
 function emitDate(col: string, rawQ: unknown, operator: string, sink: ParamSink): string | null {
 	if (operator === '!*') return `${col} IS NULL`;
 	if (operator === '*') return `${col} IS NOT NULL`;
 	const date: NormalizedDate | null = normalizeDateQ(rawQ);
-	if (date === null) return null;
-	const effectiveOperator = date.op !== '' ? date.op : operator;
-	const predicates = timeMachineDatePredicates(date, effectiveOperator);
+	if (date === null) return notADate(rawQ, operator);
+	const predicates = timeMachineDatePredicates(date, dateComparison(date, operator));
 	// A yearless q (e.g. `{start:{hour:14}}` typed into the dd559 "When" field)
 	// has no expression on a timestamptz column — timeMachineDatePredicates
 	// returns null and the clause is DROPPED, the same contract builder_date.ts
@@ -151,33 +210,37 @@ function emitDate(col: string, rawQ: unknown, operator: string, sink: ParamSink)
 	const parts = predicates.map((predicate) => {
 		// Every date match is a range — even "on this day" is `>= d AND < d+1`.
 		markRange(sink, predicate.cmp);
-		return `${col} ${predicate.cmp} ${bind(sink, predicate.bound)}::date`;
+		return `${col} ${predicate.cmp} ${bind(sink, predicate.bound)}::${predicate.cast}`;
 	});
 	return parts.length > 1 ? `(${parts.join(' AND ')})` : (parts[0] as string);
 }
 
+/**
+ * `!*` / `*` of a code column: empty, or holding a code. Null for any other question; beside
+ * a value the star anchors it (`*x`, "ends with"), as in every text field.
+ */
+function codePresence(col: string, operator: string, text: string): string | null {
+	if (operator === '!*') return `(${col} IS NULL OR ${col} = '')`;
+	if (operator !== '*' || !isOnlyStars(text)) return null;
+	return `(${col} IS NOT NULL AND ${col} != '')`;
+}
+
 /** Scalar varchar columns (tipo, section_tipo): exact by default, ILIKE for wildcards. */
 function emitString(col: string, rawQ: unknown, operator: string, sink: ParamSink): string | null {
-	if (operator === '!*') return `(${col} IS NULL OR ${col} = '')`;
-	if (operator === '*') return `(${col} IS NOT NULL AND ${col} != '')`;
 	const text = String(firstQ(rawQ) ?? '');
+	const presence = codePresence(col, operator, text);
+	if (presence !== null) return presence;
 	const effective = operator !== '' ? operator + text : text;
 	if (effective === '') return null;
-	if (effective.startsWith('==')) return `${col} = ${bind(sink, effective.slice(2))}`;
+	if (effective.startsWith('!!')) refuseOperator('!!');
+	// '=' ("similar to") on a code is equality too: it was compared with its own sign
+	const equal = operator === '=' ? 1 : (/^==?/.exec(effective)?.[0].length ?? 0);
+	if (equal > 0) return `${col} = ${bind(sink, effective.slice(equal))}`;
 	// '!=' / '-' → not-contains (PHP resolve_different / not_contain _tm).
-	if (effective.startsWith('!=') || effective.startsWith('-')) {
-		const q = (effective.startsWith('!=') ? effective.slice(2) : effective.slice(1)).replaceAll(
-			'*',
-			'',
-		);
-		return `${col} NOT ILIKE ${bind(sink, containsPattern(q))}`;
-	}
-	const hasLead = effective.startsWith('*');
-	const hasTrail = effective.endsWith('*');
-	if (hasLead || hasTrail) {
-		const q = effective.replaceAll('*', '');
-		const pattern = hasLead && hasTrail ? `%${q}%` : hasLead ? `%${q}` : `${q}%`;
-		return `${col} ILIKE ${bind(sink, pattern)}`;
+	const negated = negatedQ(effective);
+	if (negated !== null) return `${col} NOT ILIKE ${bind(sink, containsPattern(negated))}`;
+	if (effective.startsWith('*') || effective.endsWith('*')) {
+		return `${col} ILIKE ${bind(sink, wildcardPattern(effective))}`;
 	}
 	if (effective.length >= 2 && effective.startsWith("'") && effective.endsWith("'")) {
 		return `${col} = ${bind(sink, effective.slice(1, -1))}`;
@@ -244,14 +307,22 @@ export function secretFreeSnapshotValue(table: string): string {
 
 /** The `data` jsonb column (Value): compared as its SECRET-FREE text projection. */
 function emitJson(col: string, rawQ: unknown, operator: string, sink: ParamSink): string | null {
-	const presence = presencePredicate(col, operator);
-	if (presence !== null) return presence;
 	const q = String(firstQ(rawQ) ?? '');
+	const presence = isOnlyStars(q) ? presencePredicate(col, operator) : null;
+	if (presence !== null) return presence;
 	const effective = operator !== '' ? operator + q : q;
 	if (effective === '') return null;
-	const { negated, pattern } = jsonLikePattern(effective);
+	const { negated, pattern } =
+		operator === '='
+			? { negated: false, pattern: wildcardPattern(jsonText(q)) }
+			: jsonLikePattern(effective);
 	// `col` is the fixed TM_FILTER_COLUMNS entry for dd1574 — always `data`.
 	return `${secretFreeSnapshotText()} ${negated ? 'NOT ILIKE' : 'ILIKE'} ${bind(sink, pattern)}`;
+}
+
+/** Nothing, or the `*` operator itself typed as the value. */
+function isOnlyStars(text: string): boolean {
+	return /^!?\**$/.test(text);
 }
 
 /** `!*` / `*`: the column's emptiness (no comparison of its bytes), else null. */
@@ -261,9 +332,16 @@ function presencePredicate(col: string, operator: string): string | null {
 	return null;
 }
 
-/** The Value q as an ILIKE pattern: `==` exact, `!=`/`-` negated contains, `*` anchors, else contains. */
-function jsonLikePattern(effective: string): { negated: boolean; pattern: string } {
-	if (effective.startsWith('==')) return { negated: false, pattern: effective.slice(2) };
+/**
+ * The Value q as an ILIKE pattern: `==` exact (the WHOLE snapshot, given as its JSON text),
+ * `!=`/`-` negated contains, `*` anchors, else (and `=`, "similar to") contains.
+ */
+function jsonLikePattern(typed: string): { negated: boolean; pattern: string } {
+	if (typed.startsWith('!!')) refuseOperator('!!');
+	if (typed.startsWith('==')) return { negated: false, pattern: likeText(typed.slice(2)) };
+	const effective = jsonText(typed);
+	if (effective.startsWith('='))
+		return { negated: false, pattern: wildcardPattern(effective.slice(1)) };
 	const negatedInner = negatedQ(effective);
 	if (negatedInner !== null) return { negated: true, pattern: containsPattern(negatedInner) };
 	return { negated: false, pattern: wildcardPattern(effective) };
@@ -280,7 +358,7 @@ function negatedQ(effective: string): string | null {
 function wildcardPattern(effective: string): string {
 	const hasLead = effective.startsWith('*');
 	const hasTrail = effective.endsWith('*');
-	const inner = effective.replaceAll('*', '');
+	const inner = likeText(effective.replaceAll('*', ''));
 	if (hasLead && hasTrail) return `%${inner}%`;
 	if (hasLead) return `%${inner}`;
 	if (hasTrail) return `${inner}%`;
@@ -302,15 +380,28 @@ function emitRelation(
 			? (value as { section_id: unknown }).section_id
 			: value;
 	if (id === undefined || id === null || String(id) === '') return null;
+	if (!['', '=', '==', '!=', '!=='].includes(operator)) refuseOperator(operator);
 	const sqlOp = operator === '!=' || operator === '!==' ? '!=' : '=';
 	return `${col} ${sqlOp} ${bind(sink, String(id))}`;
+}
+
+/** The leaf's operator: `*` / `!*` ask the same thing typed in the value box. */
+function tmOperator(qOperator: unknown, q: unknown): string {
+	if (typeof qOperator === 'string' && qOperator.trim() !== '') return qOperator.trim();
+	const typed = firstQ(q);
+	const text = typeof typed === 'string' ? typed.trim() : '';
+	if (!/^!?\*+$/.test(text)) return '';
+	return text.startsWith('!') ? '!*' : '*';
 }
 
 /** Conform ONE leaf (a component path clause) to TM column SQL, or null to drop it. */
 function emitLeaf(leaf: Record<string, unknown>, sink: ParamSink): string | null {
 	const path = Array.isArray(leaf.path) ? (leaf.path as { component_tipo?: string }[]) : [];
 	const componentTipo = path[path.length - 1]?.component_tipo;
-	if (componentTipo === undefined) return null;
+	if (componentTipo === undefined) {
+		assertUnaddressedLeafEmpty(leaf);
+		return null;
+	}
 	// OWN key only (RCZ-095): an inherited key ('toString', 'constructor') is
 	// not a column, and read off the plain object it was a function that
 	// matched no `kind` below — the leaf emitted `undefined` into the WHERE.
@@ -323,18 +414,76 @@ function emitLeaf(leaf: Record<string, unknown>, sink: ParamSink): string | null
 			coordinates: { tipo: componentTipo },
 		});
 	}
-	const operator = typeof leaf.q_operator === 'string' ? leaf.q_operator : '';
+	const values = searchValues(leaf.q);
+	assertValueCount(values);
+	return anyValue(values.map((value) => emitValue(target, value, leaf.q_operator, sink)));
+}
+
+/** One value's clause, and whether it excludes (`!*`, `!=x`, `-x`). */
+interface TmClause {
+	sql: string | null;
+	negated: boolean;
+}
+
+/** The clauses of a leaf's values: any of the positive ones, none of the negated ones. */
+function anyValue(clauses: readonly TmClause[]): string | null {
+	const held = clauses.filter((clause) => clause.sql !== null);
+	const positive = held.filter((clause) => !clause.negated).map((clause) => clause.sql);
+	const parts = held.filter((clause) => clause.negated).map((clause) => clause.sql);
+	if (positive.length > 0) {
+		parts.unshift(positive.length === 1 ? (positive[0] as string) : `(${positive.join(' OR ')})`);
+	}
+	if (parts.length === 0) return null;
+	return parts.length === 1 ? (parts[0] as string) : `(${parts.join(' AND ')})`;
+}
+
+/** Does the clause exclude? A `-` only on text: on a number it is a sign. */
+function excludes(kind: TmColumn['kind'], q: unknown, operator: string): boolean {
+	const asked = `${operator}${typeof firstQ(q) === 'object' ? '' : (firstQ(q) ?? '')}`.trim();
+	return asked.startsWith('!') || (TEXT_KINDS.has(kind) && asked.startsWith('-'));
+}
+
+/** Text columns: beside a q_operator, every sign typed in the value is its text. */
+const TEXT_KINDS: ReadonlySet<TmColumn['kind']> = new Set(['string', 'json']);
+
+/** Conform ONE value of a leaf on its column. */
+function emitValue(
+	target: TmColumn,
+	value: unknown,
+	qOperator: unknown,
+	sink: ParamSink,
+): TmClause {
+	// the panel's 'only_operator' is no value; an empty input contributes nothing (C41)
+	const given = searchLeafQ(value);
+	const read = { q: given, qOperator: tmOperator(qOperator, given) };
+	const { kind } = target;
+	const { q, qOperator: operator } = TEXT_KINDS.has(kind)
+		? read
+		: oneOperator(read, { list: kind === 'number', date: kind === 'date' });
+	assertOperatorTakesValue(q, operator, TEXT_KINDS.has(kind));
+	const negated = excludes(kind, q, operator ?? '');
+	if (isEmptySearchInput(q, operator)) return { sql: null, negated };
+	return { sql: emitColumn(target, q, operator ?? '', sink), negated };
+}
+
+/** The column kind's own emitter. */
+function emitColumn(
+	target: TmColumn,
+	q: unknown,
+	operator: string,
+	sink: ParamSink,
+): string | null {
 	switch (target.kind) {
 		case 'number':
-			return emitNumber(target.column, leaf.q, operator, sink);
+			return emitNumber(target.column, q, operator, sink);
 		case 'date':
-			return emitDate(target.column, leaf.q, operator, sink);
+			return emitDate(target.column, q, operator, sink);
 		case 'string':
-			return emitString(target.column, leaf.q, operator, sink);
+			return emitString(target.column, q, operator, sink);
 		case 'json':
-			return emitJson(target.column, leaf.q, operator, sink);
+			return emitJson(target.column, q, operator, sink);
 		case 'relation':
-			return emitRelation(target.column, leaf.q, operator, sink);
+			return emitRelation(target.column, q, operator, sink);
 		default:
 			return unknownColumnKind(target.kind);
 	}
@@ -391,13 +540,39 @@ function refuseRelationalLeaf(filter: object): void {
 /**
  * Throw when ANY node of a TM read's sqo.filter is a `referenced_by` leaf — or
  * its inverse twin, a `references` leaf (the name kept for its callers).
- * buildTmWhere calls it FIRST, because its locator and tipo-column surfaces never
- * reach conformTmFilter — a leaf there would vanish just the same.
+ * buildTmWhere calls it FIRST, on every surface.
  */
 export function assertNoTmReferencedBy(filter: unknown): void {
 	if (filter === null || typeof filter !== 'object') return;
 	refuseRelationalLeaf(filter);
 	for (const child of filterChildren(filter)) assertNoTmReferencedBy(child);
+}
+
+/**
+ * Refuse every `column_name` condition but `recordList`, the one the WHERE reads
+ * (concepts/sqo.ts tmRecordListClause): any other was dropped, and the read answered the
+ * whole history (RDA-673). One that asks nothing stays inert.
+ */
+export function assertTmColumnClauses(node: unknown, recordList: unknown): void {
+	if (node === null || typeof node !== 'object') return;
+	for (const child of filterChildren(node)) assertTmColumnClauses(child, recordList);
+	if (!('column_name' in node) || node === recordList) return;
+	const { q, q_operator, column_name } = node as Record<string, unknown>;
+	if (isEmptySearchInput(q, q_operator as string | null)) return;
+	throw new DedaloError('search.invalid_sqo', {
+		message: `time machine search: column_name '${String(column_name).slice(0, 40)}' is honoured only as the filter's one top '$and' condition on 'tipo', with no filter_by_locators`,
+		publicMessage:
+			'This Time Machine condition cannot be applied: search the column by its component (path)',
+	});
+}
+
+/** Does the filter compare the recorded value (dd1574)? */
+export function comparesTmValue(node: unknown): boolean {
+	if (node === null || typeof node !== 'object') return false;
+	const { path } = node as { path?: unknown };
+	const last = Array.isArray(path) ? path.at(-1) : undefined;
+	if (TM_FILTER_COLUMNS[String(last?.component_tipo)]?.kind === 'json') return true;
+	return filterChildren(node).some(comparesTmValue);
 }
 
 /** A filter object's child nodes, in walk order: an array's items, else each boolean operator's items. */
@@ -422,18 +597,17 @@ function joinTmGroup(opKey: string, parts: readonly string[]): string | null {
 
 /**
  * Conform a dd15 sqo.filter tree into a matrix_time_machine WHERE fragment.
- * Returns null when the filter carries no component clause this conformer models
- * (e.g. only the `tipo` COLUMN filter, handled by buildTmWhere's record-snapshot
- * path, or `filter_by_locators`). Column-name/format:'column' leaves are skipped
- * here (they are not component-path searches).
+ * Returns null when the filter carries no component clause (e.g. only the record-list
+ * clause, which buildTmWhere applies). A `column_name` leaf is skipped here:
+ * {@link assertTmColumnClauses} has refused every one the WHERE does not read.
  */
 export function conformTmFilter(filter: unknown, sink: ParamSink): string | null {
 	if (filter === null || typeof filter !== 'object') return null;
 	refuseRelationalLeaf(filter);
 	const node = filter as Record<string, unknown>;
 
-	const opKey = Object.keys(node).find((key) => BOOLEAN_OPERATORS.has(key));
-	if (opKey !== undefined) {
+	const opKey = filterOperatorOf(node);
+	if (opKey !== null) {
 		const rawItems = Array.isArray(node[opKey]) ? (node[opKey] as unknown[]) : [];
 		const parts = rawItems
 			.map((item) => conformTmFilter(item, sink))
@@ -441,10 +615,6 @@ export function conformTmFilter(filter: unknown, sink: ParamSink): string | null
 		return joinTmGroup(opKey, parts);
 	}
 
-	// A leaf: a component-path clause conforms; a column_name/format clause is
-	// not a component search and is left to buildTmWhere's other surfaces.
-	if ('path' in node && !('column_name' in node)) {
-		return emitLeaf(node, sink);
-	}
-	return null;
+	if ('column_name' in node) return null;
+	return emitLeaf(node, sink);
 }

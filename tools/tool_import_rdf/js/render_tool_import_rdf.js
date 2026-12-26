@@ -29,10 +29,9 @@
 
 // imports
 	import {ui} from '../../../core/common/js/ui.js'
-	import {data_manager} from '../../../core/common/js/data_manager.js'
 	import {is_in_flight_creation} from '../../../core/common/js/unknown_outcome.js'
 	import {request_failed, response_data} from '../../../core/common/js/api_error.js'
-	import {render_error_inline, error_text} from '../../../core/common/js/render_api_error.js'
+	import {render_error_inline, report_issue_text} from '../../../core/common/js/render_api_error.js'
 	import {when_in_dom} from '../../../core/common/js/events.js'
 	import {get_caller_by_model} from '../../../core/common/js/utils/index.js'
 
@@ -103,7 +102,7 @@ render_tool_import_rdf.prototype.edit = async function(options={render_level:'fu
 * The OK button click handler:
 *   - Collects all checked radio values (IRI strings).
 *   - Shows a spinner and adds 'loading' CSS class while the request is in flight.
-*   - Calls self.get_rdf_data(ontology_tipo, ar_values) (defined on tool_import_rdf).
+*   - Calls self.get_rdf_data(ontology_tipo, ar_values, data_lang) (defined on tool_import_rdf).
 *   - On success, renders the import report (render_rdf_payload) into
 *     view_rdf_data_wrapper and calls section.refresh() to show the written data.
 *
@@ -131,53 +130,8 @@ const get_content_data_edit = async function(self) {
 		const iri_node = render_component_dato(self)
 		components_container.appendChild(iri_node)
 
-	// application lang selector
-		// default_lang_of_file_to_import
-		// The label falls back to a hardcoded English string when get_label has not
-		// yet populated the key — this can happen if the label map loads lazily.
-		ui.create_dom_element({
-			element_type	: 'div',
-			class_name		: 'default_lang',
-			inner_html		: self.get_tool_label('default_lang_of_file_to_import') || 'Default language of the file to import. Data without specified language will be imported in:',
-			parent			: components_container
-		})
-		// page_globals.dedalo_projects_default_langs — Array of lang codes for the
-		// current installation; used to populate the <select> options.
-		const lang_datalist						= page_globals.dedalo_projects_default_langs
-		const dedalo_aplication_langs_selector	= ui.build_select_lang({
-			name		: 'dedalo_aplication_langs_selector',
-			langs		: lang_datalist,
-			selected	: page_globals.dedalo_application_lang,
-			class_name	: 'dedalo_aplication_langs_selector',
-			// Persist the selected language server-side so subsequent imports use it
-			// as the default for language-untagged RDF literals.
-			action		: async function() { // change event action
-				// The ANSWER IS READ: data_manager.request RESOLVES a refusal (the
-				// envelope carries `error`, it never rejects on one), so a bare await
-				// left the selector showing a default language the server never stored
-				// and the next import would tag literals with the OLD one.
-				// (!) No toast here: the transport already published the ApiError and
-				// error_dispatch's deduped_toast rendered it once. What this branch owes
-				// is to put the selector back to the language still in force.
-				const api_response = await data_manager.request({
-					body : {
-						action	: 'change_lang',
-						dd_api	: 'dd_utils_api',
-						options	: {
-							dedalo_data_lang		: dedalo_aplication_langs_selector.value,
-							dedalo_application_lang	: dedalo_aplication_langs_selector.value
-						}
-					}
-				})
-				if (request_failed(api_response)) {
-					dedalo_aplication_langs_selector.value = page_globals.dedalo_application_lang
-					return false
-				}
-
-				return true
-			}
-		})
-		components_container.appendChild(dedalo_aplication_langs_selector)
+	// default language of the texts that arrive without a language tag
+		const lang_selector = render_default_lang(self, components_container)
 
 	// buttons container
 		const buttons_container = ui.create_dom_element({
@@ -269,7 +223,7 @@ const get_content_data_edit = async function(self) {
 							section.refresh()
 						}
 				}//end show_answer
-				self.get_rdf_data(ontology_tipo, ar_values, show_answer).then(show_answer)
+				self.get_rdf_data(ontology_tipo, ar_values, lang_selector.value, show_answer).then(show_answer)
 		})//end btn_validate.addEventListener('click')
 		// Auto-focus the OK button once it enters the DOM so keyboard users can
 		// trigger the import without a mouse click. The 150 ms delay gives the
@@ -299,6 +253,43 @@ const get_content_data_edit = async function(self) {
 
 
 /**
+* RENDER_DEFAULT_LANG
+* The label and the selector of the language the untagged texts are written in.
+* It shows the language that WILL be used — the DATA language in force, never the
+* interface's — out of the installation's data languages, and what it shows is
+* sent with the import (`data_lang`). It is a setting of the import, not of the
+* session: choosing here never changes the user's own languages (RDA-916).
+*
+* @param {Object} self - The tool_import_rdf instance
+* @param {HTMLElement} parent - receives the label and the selector
+* @returns {HTMLElement} the <select>
+*/
+export const render_default_lang = function(self, parent) {
+
+	const label = self.get_tool_label('default_lang_of_file_to_import')
+		|| 'Default language of the file to import. Data without specified language will be imported in:'
+	ui.create_dom_element({
+		element_type	: 'div',
+		class_name		: 'default_lang',
+		text_content	: label,
+		parent			: parent
+	})
+	const lang_selector = ui.build_select_lang({
+		name		: 'default_lang_selector',
+		langs		: page_globals.dedalo_data_langs,
+		selected	: page_globals.dedalo_data_lang,
+		class_name	: 'default_lang_selector',
+		aria_label	: label
+	})
+	parent.appendChild(lang_selector)
+
+
+	return lang_selector
+}//end render_default_lang
+
+
+
+/**
 * RENDER_RDF_PAYLOAD
 * Render a successful get_rdf_data payload into `wrapper` (replacing its content).
 *
@@ -314,8 +305,9 @@ const get_content_data_edit = async function(self) {
 *     line too, marked `refused` — never an IRI failure: the rest of that IRI
 *     was written,
 *   - the parsed RDF subjects, collapsed (the pre-import dump, for checking).
-* Each failed URI gets one line: `error_text` (the user's-language label filled
-* from `details`, else the public `message`), never log text.
+* Each failed URI gets one line: `report_issue_text` (the user's-language label filled
+* from `details`, else the public `message`, and the request id that finds the cause
+* in the server log), never log text.
 *
 * Every value here is remote or record data: it is written as TEXT, never markup.
 * The per-URI failures are rendered even when NO URI loaded (the form sends one
@@ -358,7 +350,7 @@ export const render_rdf_payload = function(wrapper, rdf_payload) {
 
 	if (ar_uri_errors.length>0) {
 		const lines = ar_uri_errors.map(function(item) {
-			const message = (item && item.error) ? error_text(item.error) : ''
+			const message = (item && item.error) ? report_issue_text(item.error) : ''
 			return ((item && item.uri) || '') + ': ' + message
 		})
 		ui.create_dom_element({

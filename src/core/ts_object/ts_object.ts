@@ -70,6 +70,7 @@ import {
 	getChildrenRecursive,
 	getComponentOrderTipo,
 } from '../relations/children.ts';
+import { withheldTargetLabel } from '../relations/datalist.ts';
 import {
 	getReferences,
 	getRelationTypeRel,
@@ -84,7 +85,7 @@ import { currentSectionDataGeneration, memoizeDataReadAt } from '../section_reco
 import { escapeHtml } from '../security/html_escape.ts';
 import type { Principal } from '../security/permissions.ts';
 import { getPermissions, getSectionPermissions } from '../security/permissions.ts';
-import { principalCanAccessRecord, rowScopeFor, scopeRecords } from '../security/record_scope.ts';
+import { rowScopeFor, scopeRecords, storedTargetInScope } from '../security/record_scope.ts';
 import { currentPrincipal } from '../security/request_context.ts';
 import { assertEmissionScoped } from '../security/scope_ledger.ts';
 import { redactStoredSlice } from '../security/secret_value.ts';
@@ -426,6 +427,8 @@ export async function getCountDataGroupBy(
 			if (resolvedChildCache.size >= 1000) resolvedChildCache.clear();
 			memoizeDataReadAt(resolvedChildCache, cacheKey, records, generation);
 		}
+		// the subtree is the work, cached or not (E2 budget)
+		chargeRequestBudget(Math.ceil(records.length / CHILD_FLAGS_PER_UNIT), 'ts_object.index_count');
 		for (const record of records) {
 			targets.push({ section_tipo: record.section_tipo, section_id: Number(record.section_id) });
 		}
@@ -475,20 +478,27 @@ async function canReadPortalLocator(
 	) {
 		return true;
 	}
-	const sid = Number(loc.section_id);
 	if ((await getSectionPermissions(principal, loc.section_tipo)) < 1) return false;
-	if (!Number.isInteger(sid)) return false;
-	return principalCanAccessRecord(loc.section_tipo, sid, principal, 'read');
+	// a remote record of an external service has no scope of ours: its id stays verbatim
+	return storedTargetInScope(principal, loc.section_tipo, loc.section_id);
 }
 
-/** Resolve portal/autocomplete_hi locators, skipping targets the caller may not read. */
+/**
+ * Resolve portal/autocomplete_hi locators to their terms. A target the caller may
+ * not read shows the `restricted` marker (owner ruling C6, RDA-304): a node whose
+ * TERM is such a portal was served with a blank name, like an unnamed record.
+ */
 async function resolveAuthorizedPortalValues(items: Record<string, unknown>[]): Promise<unknown[]> {
 	const principal = currentPrincipal();
 	const values: unknown[] = [];
 	for (const locator of items) {
 		const loc = locator as NodeLocator;
-		if (!(await canReadPortalLocator(principal, loc))) continue;
-		values.push(await getTermByLocator(loc, currentDataLang(), true));
+		if (await canReadPortalLocator(principal, loc)) {
+			values.push(await getTermByLocator(loc, currentDataLang(), true));
+			continue;
+		}
+		const withheld = await withheldTargetLabel(String(loc.section_tipo), loc.section_id);
+		if (withheld !== null) values.push(withheld);
 	}
 	return values;
 }
@@ -735,6 +745,7 @@ async function visibleChildAddresses(
  * Whether a node's children include a DESCRIPTOR (flag 1) and an ND (flag 2) —
  * the link_children affordance. ONE pass over the flags, in chunks, stopping as
  * soon as both kinds are seen (PHP read every child's flag twice, once per kind),
+ * each chunk scoped to the caller just before its flags are read (RDA-158),
  * and CHARGED to the request's E2 work budget before it reads (a tree search
  * builds up to 5000 nodes, each probing its own children: the budget bounds what
  * one request can make that cost). An empty child set answers false for both
@@ -746,15 +757,15 @@ async function childKinds(
 	admittedSections: ReadonlySet<string> | undefined,
 ): Promise<{ descriptor: boolean; nd: boolean }> {
 	const kinds = { descriptor: false, nd: false };
-	const visibleChildren = await visibleChildAddresses(children, admittedSections);
-	if (visibleChildren.length === 0) return kinds;
-	chargeRequestBudget(
-		Math.ceil(visibleChildren.length / CHILD_FLAGS_PER_UNIT),
-		'ts_object.link_children',
-	);
-	for (let start = 0; start < visibleChildren.length; start += CHILD_FLAG_CHUNK) {
-		const chunk = visibleChildren.slice(start, start + CHILD_FLAG_CHUNK);
-		const flags = await batchDescriptorFlags(chunk);
+	if (children.length === 0) return kinds;
+	// the CANDIDATES are the work: a child the caller may not see was probed all the same
+	chargeRequestBudget(Math.ceil(children.length / CHILD_FLAGS_PER_UNIT), 'ts_object.link_children');
+	for (let start = 0; start < children.length; start += CHILD_FLAG_CHUNK) {
+		const chunk = await visibleChildAddresses(
+			children.slice(start, start + CHILD_FLAG_CHUNK),
+			admittedSections,
+		);
+		const flags = await batchDescriptorFlags([...chunk]);
 		for (const locator of chunk) {
 			const flag = flags.get(`${locator.section_tipo}_${locator.section_id}`);
 			if (flag === 1) kinds.descriptor = true;
@@ -1245,21 +1256,8 @@ async function resolveModelValue(
 	const principal = currentPrincipal();
 	const values: string[] = [];
 	for (const locator of locators) {
-		// SEC7-093: enforce target section grant and record scope for 'M' badge reads.
-		if (
-			principal !== undefined &&
-			typeof locator?.section_tipo === 'string' &&
-			locator.section_id !== undefined
-		) {
-			const sid = Number(locator.section_id);
-			if (
-				(await getSectionPermissions(principal, locator.section_tipo)) < 1 ||
-				!Number.isInteger(sid) ||
-				!(await principalCanAccessRecord(locator.section_tipo, sid, principal, 'read'))
-			) {
-				continue;
-			}
-		}
+		// SEC7-093: the 'M' badge is a decoration — a withheld one is left out, not marked.
+		if (!(await canReadPortalLocator(principal, locator as NodeLocator))) continue;
 		const tipos = await targetTiposShown(locator, showMap.tipos);
 		const value = await getDdoValueByLocator(locator, tipos, showMap.fieldsSeparator, lang);
 		if (value !== '') values.push(value);
@@ -1276,8 +1274,8 @@ async function resolveModelValue(
  */
 async function targetTiposShown(locator: TermLocator, tipos: string[]): Promise<string[]> {
 	const sectionTipo = locator.section_tipo;
-	const sectionId = Number(locator.section_id);
-	if (typeof sectionTipo !== 'string' || sectionTipo === '' || !Number.isInteger(sectionId)) {
+	const sectionId = canonicalizeStoredSectionId(locator.section_id);
+	if (typeof sectionTipo !== 'string' || sectionTipo === '' || !isSectionId(sectionId)) {
 		return tipos;
 	}
 	const table = await getMatrixTableFromTipo(sectionTipo);

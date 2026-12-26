@@ -61,6 +61,7 @@
 		load_data_debug,
 		get_columns_map,
 		push_browser_history,
+		replace_browser_history,
 		build_autoload,
 		destroy_row_windows,
 		destroy_unwindowed_dependencies,
@@ -79,6 +80,7 @@
 	import {
 		component_common,
 		check_unsaved_data,
+		drop_unsaved_edit,
 		orphan_unsaved_instance
 	} from '../../component_common/js/component_common.js'
 	import {is_time_machine_view} from '../../component_common/js/events_subscription.js'
@@ -95,6 +97,7 @@
 	import {render_solved_section} from './render_solved_section.js'
 	import {render_common_section} from './render_common_section.js'
 	import {request_failed, response_data} from '../../common/js/api_error.js'
+	import {has_ended} from '../../common/js/lifecycle.js'
 	import {handle_api_error, handle_api_notice} from '../../common/js/error_dispatch.js'
 
 
@@ -185,7 +188,7 @@ const sync_url_record = function(self) {
 		}
 		// absence on the wire, without the delete operator
 		const { id: _stale_id, ...vars_without_id } = url_vars
-		history.replaceState(history.state, '', `?${object_to_url_vars(vars_without_id)}`)
+		replace_browser_history(history.state, `?${object_to_url_vars(vars_without_id)}`)
 		return
 	}
 
@@ -193,8 +196,150 @@ const sync_url_record = function(self) {
 		return
 	}
 	url_vars.id = section_id
-	history.replaceState(history.state, '', `?${object_to_url_vars(url_vars)}`)
+	replace_browser_history(history.state, `?${object_to_url_vars(url_vars)}`)
 }//end sync_url_record
+
+
+
+/**
+* SYNC_HISTORY_ENTRY
+* Make the current history entry describe what the page's own section shows: its sqo (filter,
+* order, position) and the record in it. An entry pushed by the menu, or stamped on the page
+* load, names no sqo, and one replayed with an older search would open the wrong list (RDA-1266).
+* Not while an entry is about to be pushed: the current one is still the view being left.
+* @param {Object} self - section instance
+* @returns {void}
+*/
+const sync_history_entry = function(self) {
+
+	if (self.caller?.model!=='page' || self.caller.navigation_in_progress || self.pushes_entry) {
+		return
+	}
+	const options	= history.state?.user_navigation_options
+	const shown		= options?.source
+	if (shown?.tipo!==self.tipo || shown.mode!==self.mode) {
+		return
+	}
+	// its request_config would win over the sqo
+	const {request_config: _request_config, ...source} = shown
+	if (self.mode==='edit') {
+		// the pin, or the position plus the identity to check it with (see place_record)
+		const pinned = is_pinned_record_view(self)
+		source.section_id			= pinned ? self.section_id : null
+		source.section_id_selected	= pinned ? null : self.section_id
+	}
+	replace_browser_history({
+		user_navigation_options : {...options, source, sqo: clone(self.rqo.sqo)}
+	}, location.href)
+}//end sync_history_entry
+
+
+
+/**
+* READ_SECTIONS_DATA
+* The section's own data item (its record list) of an answer.
+* @param {Object} self - section instance
+* @param {Object} datum
+* @returns {Object|undefined}
+*/
+const read_sections_data = (self, datum) =>
+	datum.data?.find(el => el.tipo===self.tipo && el.typo==='sections')
+
+
+
+/**
+* PLACE_RECORD
+* A list opens a record by its POSITION in the found set, and the set may have changed since
+* the list was drawn: the read then answers another record (RDA-1317). The server finds the
+* clicked one again as it does for a deep link (`start`): its position now, or the record alone
+* when it is in no set.
+* @param {Object} self - section instance
+* @param {string|number} section_id - the record that was asked for
+* @returns {Promise<void>} with self.rqo.sqo placed on it
+*/
+const place_record = async function(self, section_id) {
+
+	const answer = await data_manager.request({
+		body : {
+			action			: 'start',
+			prevent_lock	: true,
+			options			: {
+				menu		: false,
+				search_obj	: {
+					tipo			: self.tipo,
+					id				: section_id,
+					mode			: 'edit',
+					session_save	: self.session_save
+				}
+			}
+		}
+	})
+	const entry		= response_data(answer)?.context?.find(el => el.tipo===self.tipo)
+	const placed	= entry?.section_id_selected!==undefined
+		? entry.request_config?.find(el => el.type==='main')?.sqo
+		: null
+	if (placed) {
+		Object.assign(self.rqo.sqo, clone(placed))
+		return
+	}
+	// alone: the pin is its only selector, without the filter (see navigate_to_new_section)
+	delete self.rqo.sqo.filter
+	delete self.rqo.sqo.children_recursive
+	Object.assign(self.rqo.sqo, {
+		filter_by_locators	: [{section_tipo: self.section_tipo, section_id}],
+		limit				: 1,
+		offset				: 0
+	})
+}//end place_record
+
+
+
+/**
+* PLACE_PAGE
+* The page read is past the end of the found set (its last record was deleted, or the stored
+* position is of a longer set): the last page there is (RDA-1318).
+* @param {Object} self - section instance
+* @returns {Promise<void>} with self.rqo.sqo.offset on that page
+*/
+const place_page = async function(self) {
+
+	const {limit, offset}	= self.rqo.sqo
+	self.invalidate_total()
+	const total				= await self.get_total() // null: the count was refused
+	const last				= total>0 && limit>0
+		? Math.floor((total - 1) / limit) * limit
+		: 0
+	self.rqo.sqo.offset = last<offset ? last : 0
+}//end place_page
+
+
+
+/**
+* CORRECT_POSITION
+* Judge the page an answer brought, and move self.rqo.sqo when it is not the one asked for.
+* @param {Object} self - section instance
+* @param {Object} datum
+* @returns {Promise<boolean>} true when the page must be read again
+*/
+const correct_position = async function(self, datum) {
+
+	const asked = self.asked_section_id
+	self.asked_section_id = null // of the first read only: paging moves on from it
+	if (is_pinned_record_view(self)) {
+		return false
+	}
+	const entries = read_sections_data(self, datum)?.entries || []
+	if (asked!==null && asked!==undefined && String(entries[0]?.section_id)!==String(asked)) {
+		await place_record(self, asked)
+		return true
+	}
+	if (entries.length===0 && self.rqo.sqo.offset>0) {
+		await place_page(self)
+		return true
+	}
+
+	return false
+}//end correct_position
 
 
 
@@ -224,6 +369,8 @@ export const section = function() {
 	this.section_tipo			= null
 	this.section_id				= null
 	this.section_id_selected	= null
+	this.asked_section_id		= null // {string|number|null} the record the first read must answer (correct_position)
+	this.pushes_entry			= false // {boolean} a navigation of this section is about to push a history entry
 	this.mode					= null
 	this.lang					= null
 	this.column_id				= null
@@ -369,6 +516,8 @@ export const section = function() {
 * @param {string} [options.session_key] - Override the default local-DB key (defaults to
 *   tipo via build_sqo_id)
 * @param {string|null} [options.view=null] - View variant, e.g. 'default', 'graph'
+* @param {string|number|null} [options.asked_section_id=null] - the record a page view by
+*   position was opened for; the first read must answer it (correct_position)
 * @returns {Promise<boolean>} true when initialised; false on duplicate-init guard
 */
 section.prototype.init = async function(options) {
@@ -395,6 +544,7 @@ section.prototype.init = async function(options) {
 		self.section_tipo			= options.section_tipo
 		self.section_id				= options.section_id
 		self.section_id_selected	= options.section_id_selected
+		self.asked_section_id		= options.asked_section_id ?? null
 
 		// mode. Check for valid mode. If is not valid, use default 'list'
 		self.mode					= validate_mode(options.mode)
@@ -702,10 +852,10 @@ section.prototype.init = async function(options) {
 							// The key schema is: 'open_search_panel_<tipo>_<mode>'
 							const status_id		= `open_search_panel_${self.tipo}_${self.mode}`
 							const status_table	= 'status'
-							data_manager.get_local_db_data(status_id, status_table, true)
+							data_manager.peek_local_db_data(status_id, status_table)
 							.then(async function(ui_status){
 								// (!) Note that ui_status only exists when element is open
-								const is_open = !(typeof ui_status==='undefined' || ui_status.value===false)
+								const is_open = !!ui_status && ui_status.value!==false
 								if (is_open===true && self.search_container && self.search_container.children.length===0) {
 									// add_to_container(self.search_container, self.filter)
 									await ui.load_item_with_spinner({
@@ -967,7 +1117,7 @@ section.prototype.build = async function(autoload=false) {
 				if (self.session_save && !is_pinned_record_view(self)) {
 					// Get pagination value from local database
 					const pagination_mode = self.mode==='edit' ? self.mode : 'list';
-					const saved_pagination = await data_manager.get_local_db_data(
+					const saved_pagination = await data_manager.peek_local_db_data(
 						`${self.tipo}_${pagination_mode}`,
 						'pagination'
 					);
@@ -995,7 +1145,10 @@ section.prototype.build = async function(autoload=false) {
 			// build_autoload
 			// Use unified way to load context and data with
 			// errors and not login situation managing
-				const api_response = await build_autoload(self)
+				let api_response = await build_autoload(self)
+				if (api_response && await correct_position(self, response_data(api_response))) {
+					api_response = await build_autoload(self)
+				}
 
 				// server: wrong response
 				if (!api_response) {
@@ -1011,6 +1164,11 @@ section.prototype.build = async function(autoload=false) {
 			// destroy dependencies (never the rows a record window holds: its next
 			// content render retires them, adopting or flushing first)
 				await destroy_unwindowed_dependencies(self)
+
+				// destroyed during that teardown: nothing left to fill (as build_autoload)
+				if (has_ended(self)) {
+					return false
+				}
 
 			// set the result to the datum
 				self.datum = datum
@@ -1055,7 +1213,7 @@ section.prototype.build = async function(autoload=false) {
 				self.mode = self.context.mode;
 
 			// set Data
-				self.data		= self.datum?.data?.find(el => el.tipo===self.tipo && el.typo==='sections') || {}
+				self.data		= read_sections_data(self, datum) || {}
 				self.section_id = null; // Initialize to null
 				if (self.mode !== 'list' && self.data && Array.isArray(self.data.entries)) {
 					const found = self.data.entries.find(el => el.section_tipo === self.section_tipo);
@@ -1124,6 +1282,9 @@ section.prototype.build = async function(autoload=false) {
 						}
 					}
 				}
+
+			// history entry. The sqo is final now
+				sync_history_entry(self)
 
 			// view
 				if (self.context.view) {
@@ -1564,6 +1725,68 @@ export const row_edit_safety = Object.freeze({
 
 
 /**
+* BEFORE_TEARDOWN
+* common.refresh asks before it destroys what this section renders. An edit form holds edits
+* no row lock knows of (view_default_edit_section renders without a window): they are saved
+* here, and the user is asked about what cannot be saved (RDA-913).
+* @returns {Promise<boolean>} false: the user keeps the form, nothing may be destroyed
+*/
+section.prototype.before_teardown = async function() {
+
+	if (this.mode!=='edit') {
+		return true
+	}
+
+	// the text an editor has not handed over yet (it waits half a second)
+	await page_globals.component_active?.commit_typing?.()
+
+	const dirty = get_unsaved_instances()
+	if (!(await check_unsaved_data())) {
+		return false
+	}
+	// what the user gave up leaves the loaded data too: the form can be rebuilt from it
+	// without a read, and would show the discarded text as the stored one
+	for (const component of dirty) {
+		if (component.data?.changed_data?.length > 0 && component.db_data) {
+			component.data.entries = clone(component.db_data.entries)
+			// after a first save self.data is no longer the item of the shared datum
+			if (!component.standalone && component.datum && component.db_data.tipo) {
+				await component.update_datum({
+					data	: [{...component.db_data, entries : component.data.entries}],
+					context	: []
+				})
+			}
+		}
+	}
+
+	return true
+}//end before_teardown
+
+
+
+/**
+* SWITCH_VIEW
+* The one door between the form of a record and its graph: same record, same loaded data, so
+* nothing is read. The write under way ends first; see before_teardown for the rest.
+* @param {string} view - 'default' | 'graph'
+* @returns {Promise<boolean>} false: refused, the view did not change
+*/
+section.prototype.switch_view = async function(view) {
+
+	if (page_globals.component_active) {
+		await row_edit_safety.settle(page_globals.component_active)
+	}
+
+	return this.refresh({
+		build_autoload	: false,
+		render_level	: 'full',
+		view			: view
+	})
+}//end switch_view
+
+
+
+/**
 * INSTANCE_OF_WRAPPER
 * Resolve a component wrapper node to the live instance that rendered it. The
 * DOM keeps no node → instance pointer, so the instance cache is searched for
@@ -1940,18 +2163,15 @@ section.prototype.duplicate_section = async function (section_id, options={}) {
 * confirmation dialog before calling this method (typically via
 * `render_delete_record_dialog`).
 *
-* `delete_diffusion_records` defaults to true so that any published/diffused
-* copies of the deleted record are also cleaned up via the diffusion pipeline.
-* Pass `false` to skip diffusion cleanup (e.g. during bulk test data removal).
+* A 'delete_record' always withdraws the published copy of the record too; a 'delete_data'
+* leaves it as it is. The server offers no choice.
 *
 * The SQO is cloned before being sent so that the caller's copy is not mutated
 * by the API layer.
 *
 * @param {Object} options - Delete parameters
 * @param {Object} options.sqo - Search Query Object defining which records to delete
-* @param {string} [options.delete_mode] - Server-side delete mode ('logical', 'physical', …)
-* @param {boolean} [options.delete_diffusion_records=true] - Whether to cascade the
-*   delete into the diffusion (publication) layer
+* @param {string} [options.delete_mode] - 'delete_record' | 'delete_data'
 * @returns {Promise<boolean>} true when the server confirms deletion; false on failure
 */
 section.prototype.delete_section = async function (options) {
@@ -1962,7 +2182,6 @@ section.prototype.delete_section = async function (options) {
 		const sqo						= clone(options.sqo)
 		const delete_mode				= options.delete_mode
 		// const caller_dataframe			= options.caller_dataframe || null
-		const delete_diffusion_records	= options.delete_diffusion_records ?? true
 
 	// source
 		const source			= create_source(self, 'delete')
@@ -1974,10 +2193,7 @@ section.prototype.delete_section = async function (options) {
 		const rqo = {
 			action	: 'delete',
 			source	: source,
-			sqo		: sqo,
-			options : {
-				delete_diffusion_records : delete_diffusion_records
-			}
+			sqo		: sqo
 		}
 		const api_response = await data_manager.request({
 			body	: rqo,
@@ -2012,6 +2228,17 @@ section.prototype.delete_section = async function (options) {
 
 		const deleted = response_data(api_response)
 		if (deleted && deleted.length>0) {
+
+			// what was still being written in those records goes with them: the refresh that
+			// follows saves the edits it finds (before_teardown), and would write one back into
+			// the record just emptied
+				await page_globals.component_active?.commit_typing?.()
+				const is_deleted = new Set(deleted.map(String))
+				for (const component of get_unsaved_instances()) {
+					if (component.section_tipo===self.section_tipo && is_deleted.has(String(component.section_id))) {
+						drop_unsaved_edit(component)
+					}
+				}
 
 			// section_deleted. Global, page-wide fact for views that DERIVE state
 			// from other records' relations and cannot know which record pointed
@@ -2107,8 +2334,8 @@ export const holds_component_locks = function(instance) {
 *   the history entry; the actual SQO used for the refresh comes from `self.rqo.sqo`).
 *   Read after the callback, so a callback may set it (update_pagination)
 * @param {Object} [options.read_state] - snapshot_read_state taken by a caller
-*   that changed the sqo BEFORE calling navigate (search update_caller);
-*   otherwise navigate takes it before the callback. Restored when the refresh
+*   that changed the sqo BEFORE calling navigate; otherwise navigate takes it
+*   before the callback. Restored when the refresh
 *   is refused but the last good render is kept (an embedded section).
 * @returns {Promise<boolean>} false if the user refused the row lock, cancelled
 *   the unsaved-data dialog, or the refresh was refused with the old rows kept
@@ -2122,11 +2349,14 @@ section.prototype.navigate = async function(options) {
 		const release_rows = await lock_rows(self)
 		if (!release_rows) {
 			// user refused to discard a pending row edit. Nothing changed
+			self.paginator?.end_turn?.() // no render comes to unlock the strip
 			return false
 		}
+		self.pushes_entry = options.navigation_history===true
 		try {
 			return await navigate_locked(self, options)
 		} finally {
+			self.pushes_entry = false
 			release_rows()
 		}
 }//end navigate
@@ -2176,6 +2406,7 @@ const navigate_locked = async function(self, options) {
 		})
 		if (!result) {
 			// user selects 'cancel' in dialog confirm. Stop navigation
+			self.paginator?.end_turn?.() // no render comes to unlock the strip
 			return false
 		}
 
@@ -2186,7 +2417,7 @@ const navigate_locked = async function(self, options) {
 
 	// read_state. What the refresh is about to replace, taken BEFORE the callback
 	// changes it (update_pagination). A caller that changed the sqo BEFORE
-	// navigate (search update_caller) hands its own pre-change snapshot.
+	// navigate hands its own pre-change snapshot.
 		const read_state = options.read_state || snapshot_read_state(self)
 
 	// callback execute
@@ -2280,7 +2511,6 @@ const navigate_locked = async function(self, options) {
 		dd_request_idle_callback(
 			() => {
 				data_manager.request({
-					use_worker	: true,
 					body		: {
 						dd_api			: 'dd_utils_api',
 						action			: 'update_lock_components_state',
@@ -2316,21 +2546,8 @@ const navigate_locked = async function(self, options) {
 * intercepts. This decouples the section from the page routing logic and allows
 * the transition to be intercepted or decorated by other listeners.
 *
-* Three navigation strategies exist, controlled by the local `filter_mode` constant:
-*
-*   'legacy' (current default):
-*     Sets `sqo.filter_by_locators = null` so that `build_rqo_show` regenerates
-*     it from `self.section_id`, which will be updated on the next build.
-*     Offset is reset to 0 because only the new record is expected.
-*
-*   'preserve_filter':
-*     Keeps existing filter clauses active and appends a new $or clause targeting
-*     the new record by section_id via the component_section_id path. Offset is
-*     set to `self.total` to land on the last page.  (Implemented but not active.)
-*
-*   'reset_filter':
-*     Clears the filter entirely, fetches the real unfiltered total, and sets
-*     offset to `total - 1` to land on the last record.  (Implemented but not active.)
+* The new record is pinned: `sqo.filter_by_locators = null` lets `build_rqo_show` write
+* the pin from `source.section_id`, and the list's own filter is left out.
 *
 * Pagination state for both list and edit modes is persisted to the local DB before
 * the navigation event so that the receiving section build picks up the correct
@@ -2363,113 +2580,39 @@ section.prototype.navigate_to_new_section = async function(section_id) {
 		    console.error('Cannot navigate: Search Query Object (sqo) is missing.');
 		    return false;
 		}
-		// Clone current sqo to preserve filters.
-		const sqo = clone(self.rqo.sqo)
+		// The current sqo without what selects the found set: a record view has ONE selector,
+		// the pin below. Beside it the filter excluded the blank record, and the form opened
+		// empty (RDA-917). Left out, not set to null: the list the user goes back to
+		// (goto_list) takes both from its stored sqo.
+		const {filter, children_recursive, ...sqo} = clone(self.rqo.sqo)
 
 		// limit
 		// New record creation navigates to edit mode. So, set always limit to 1
 		sqo.limit = 1
 
-		// filter_by_locators.
-		// (!) Its important to pass an empty array [] to prevent auto-generated value in common.build_rqo_show
-		sqo.filter_by_locators = []
+		// filter_by_locators
+		// Forces the auto-generated value in common.build_rqo_show based on current section_id
+		sqo.filter_by_locators = null;
 
-		// filter_mode. Allowed modes : reset_filter | preserve_filter | legacy
-		const filter_mode = 'legacy'
-		if (filter_mode==='preserve_filter') {
-
-			// Add existing filter items if they exist as $or / $and
-			const current_filter_items = sqo.filter?.$and
-				? sqo.filter.$and.length
-				: sqo.filter?.$or
-					? sqo.filter.$or.length
-					: 0;
-			if (current_filter_items>0) {
-
-				// new_filter. Create a new filter
-				const new_filter = {
-					'$or' : []
-				}
-
-				// Handle case where filter already has $or at root
-				if (sqo.filter.$or) {
-					new_filter.$or.push(...sqo.filter.$or);
-				} else {
-					// Add non-$or filters
-					for (let [key, value] of Object.entries(sqo.filter)) {
-						const new_object = {
-							[key] : value
-						};
-						new_filter.$or.push(new_object);
-					}
-				}
-
-				// Add new created section_id to the filter to allow see this new record.
-				// Note that component tipo (rsc175) is not relevant to search component_section_id.
-				new_filter.$or.push({
-				    q           : section_id,
-				    q_operator  : null,
-				    path		: [{
-						section_tipo	: self.tipo,
-						component_tipo	: 'rsc175',
-						model			: 'component_section_id',
-						name			: 'Id'
-					}],
-					q_split		: false,
-					type		: 'jsonb'
-				});
-
-				// Replace old filter by the new one
-				sqo.filter = new_filter
-			}
-
-			// offset.
-			// Set offset to current total to force navigate to the last record (the new created one)
-			sqo.offset = self.total || 0;
-
-		}else if(filter_mode==='reset_filter'){
-
-			// reset current filter and show all records, included the new one.
-
-			sqo.filter = null
-
-			// reset total and force to re-calculate it
-			self.invalidate_total()
-			const total = await self.get_total(sqo);
-
-			// offset
-			// Set the new offset based on the real unfiltered records count.
-			sqo.offset = Math.max(0, (total || 1) - 1);
-
-		}else{
-
-			// legacy. using filter_by_locators to select only the new record.
-
-			// filter_by_locators
-			// Forces the auto-generated value in common.build_rqo_show based on current section_id
-			sqo.filter_by_locators = null;
-
-			// offset.
-			// Set offset to zero because only one record is expected
-			sqo.offset = 0;
-		}
+		// offset.
+		// Set offset to zero because only one record is expected
+		sqo.offset = 0;
 
 		// save pagination
 		// Updates local DB pagination values to preserve consistency
 		if (self.session_save===true) {
-			// list pagination
-			await data_manager.set_local_db_data(
-				{
-					id		: `${self.tipo}_list`,
-					value	: {
-						limit : (self.mode==='list' && self.rqo.sqo?.limit)
-							? self.rqo.sqo.limit
-							: 10,
-						offset : 0
-					}
-				},
-				'pagination'
-			);
+			// list pagination: its first page, at the page size the user has. From the edit
+			// view that is the stored one; none stored → the server's own applies (RDA-1268)
+			const list_id	= `${self.tipo}_list`
+			const limit		= self.mode==='list'
+				? self.rqo.sqo.limit
+				: (await data_manager.peek_local_db_data(list_id, 'pagination'))?.value?.limit
+			if (limit) {
+				await data_manager.set_local_db_data(
+					{id: list_id, value: {limit, offset: 0}},
+					'pagination'
+				);
+			}
 			// edit pagination
 			await data_manager.set_local_db_data(
 				{
@@ -2720,7 +2863,6 @@ section.prototype.get_total = async function(sqo) {
 
 					const api_count_response = await data_manager.request({
 						body			: rqo_count,
-						use_worker		: true,
 						retries			: 5, // try
 						timeout			: 10 * 1000, // 10 secs waiting response (could be long in activity)
 						// cache_handler	: cache_handler
@@ -2796,7 +2938,7 @@ section.prototype.invalidate_total = function() {
 	self._total_promise	= null
 	self._total_key		= null
 	self._total_ticket	= null
-	self.paginator?.invalidate_total()
+	self.paginator?.invalidate_total?.()
 }//end invalidate_total
 
 
@@ -2850,7 +2992,7 @@ section.prototype.goto_list = async function() {
 	// set pagination from saved local_db_data if exists
 	// Updates the rqo.sqo pagination properties with local DB values
 		if (self.session_save===true) {
-			const saved_pagination = await data_manager.get_local_db_data(
+			const saved_pagination = await data_manager.peek_local_db_data(
 				`${self.tipo}_list`,
 				'pagination'
 			);

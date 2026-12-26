@@ -48,10 +48,11 @@
  * case drive the real tool against matrix_test).
  */
 
-import { afterAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { config } from '../../src/config/config.ts';
+import { currentCounterFloor } from '../../src/core/db/explicit_id_guard.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import type { ReportIssue } from '../../src/core/errors/report_issue.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
@@ -683,12 +684,19 @@ describe('phpTrim: one law, two implementations, no drift', () => {
 
 // --- the write half: one file, the same section_id twice ---------------------
 const USER = 987674;
-const DUP_ID = 900742;
+/** Just above the counter, whatever this database holds: a large raise needs a confirmation. */
+let DUP_ID = 0;
 /** The id a REFUSED file names — it must never come into existence. */
-const REFUSED_ID = 900745;
+let REFUSED_ID = 0;
 const CSV = 'csv_conformance_gate.csv';
 const dir = resolve(config.media.rootPath ?? '', 'import/files', String(USER));
 const bulkProcessIds: number[] = [];
+
+beforeAll(async () => {
+	const floor = await currentCounterFloor('matrix_test', SECTION);
+	DUP_ID = floor + 5;
+	REFUSED_ID = floor + 8;
+});
 
 afterAll(async () => {
 	rmSync(dir, { recursive: true, force: true });

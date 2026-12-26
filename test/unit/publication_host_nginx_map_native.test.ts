@@ -77,7 +77,7 @@ describe('root renderer ≡ engine map', () => {
 					json: { ...contribution },
 				},
 			],
-			identities: { alpha: 1001 },
+			identities: { alpha: { uid: 1001, envelope: contribution.envelope } },
 			bindings: {},
 			previous: null,
 		});

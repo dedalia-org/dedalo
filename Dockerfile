@@ -101,12 +101,14 @@ RUN apt-get update \
 #
 # A SINGLE-FILE COPY, ahead of the code: the policy is system configuration, so it
 # belongs with the toolchain layers and must not force them to rebuild when any
-# other source file changes. The tmp copy is removed in the same RUN.
+# other source file changes. The tmp copy is removed in the same RUN. Its mode is
+# STATED (0644): COPY keeps the checkout's, and a policy the engine's user cannot
+# read would leave ImageMagick without it.
 COPY src/core/media/engine/imagemagick-policy/policy.xml /tmp/dedalo-magick-policy.xml
 RUN set -eu; \
     for d in /etc/ImageMagick-6 /etc/ImageMagick-7; do \
       install -d "$d"; \
-      cp /tmp/dedalo-magick-policy.xml "$d/policy.xml"; \
+      install -m 0644 /tmp/dedalo-magick-policy.xml "$d/policy.xml"; \
     done; \
     rm -f /tmp/dedalo-magick-policy.xml
 
@@ -206,6 +208,20 @@ COPY tools ./tools
 COPY vendor ./vendor
 COPY .bun-sha256 .bun-sha256-darwin .bun-version .dockerignore .gitattributes .gitignore .gitleaks.toml AGENTS.md Dockerfile License.md README.md SECURITY.md biome.jsonc bun.lock bunfig.toml cliff.toml docker-compose.simple.yml docker-compose.yml install.sh knip.jsonc mkdocs.yml package.json tsconfig.json ./
 # <<< BUILD-CONTEXT ALLOWLIST <<<
+
+# READABLE BY `bun`, WHATEVER THE CHECKOUT'S MODES. COPY keeps the mode of every
+# file: a checkout cloned under `umask 077` is 0600 throughout, and the engine
+# (USER bun, the files root's) died with EACCES on its first script. Only what bun
+# could not read, enter or run is changed, so an ordinary checkout adds an EMPTY
+# layer here; `X` gives execution to directories and to files that already have it.
+# The local builder (deploy/dedalo-image-lib.sh) hands over readable files, so
+# only a build of the working tree itself ever pays for a second copy of them.
+# Not `COPY --chmod`: an octal mode is one for every file (the executable bits are
+# lost), and the symbolic form needs a newer Docker than the one we ask for.
+# Gate: test/unit/product_image_tripwire.test.ts E.
+RUN find . -path ./node_modules -prune -o \
+      \( -type d ! -perm -0005 -o -type f ! -perm -0004 -o -type f -perm -0100 ! -perm -0001 \) \
+      -exec chmod a+rX {} +
 
 # --- Release provenance (src/core/update/install_stamp.ts) ------------------
 # A release image is built by .github/workflows/image-release.yml from a

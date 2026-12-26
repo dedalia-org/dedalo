@@ -10,11 +10,12 @@
 // or a locator here, so no corpus and no DB round-trip were added.
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import { resolveMagick } from '../../src/core/media/engine/imagemagick.ts';
+import { isAdmissibleExtension } from '../../src/core/media/engine/mime.ts';
 import { runBinary } from '../../src/core/media/engine/spawn.ts';
 import { stagingDir } from '../../src/core/media/ingest/add_file.ts';
 import { processUploadedFile } from '../../src/core/media/ingest/process_uploaded_file.ts';
@@ -24,7 +25,13 @@ import {
 	parseUploadRequest,
 	receiveUpload,
 } from '../../src/core/media/ingest/upload.ts';
-import type { MediaIdentity, MediaPathOptions } from '../../src/core/media/path.ts';
+import {
+	buildMediaLocation,
+	type MediaIdentity,
+	type MediaPathOptions,
+} from '../../src/core/media/path.ts';
+import { resolveMasterSource } from '../../src/core/media/processing.ts';
+import { buildMediaFeatures } from '../../src/core/section/media_features.ts';
 import { magickTestEnv } from '../helpers/magick_test_env.ts';
 import { resetMediaRoot } from '../helpers/media_scratch_root.ts';
 import { refusalOf } from '../helpers/refusal.ts';
@@ -87,6 +94,48 @@ describe('upload receiver — single-shot', () => {
 			).rejects.toThrow();
 		},
 	);
+
+	// Owner ruling 2026-12-24 (RDA-1401): `raw` finds old originals; it is never offered.
+	test('raw is configured and found as a master, not offered, and refused by name', async () => {
+		expect(image.allowedExtensions).toContain('raw');
+		const stored: MediaIdentity = {
+			componentTipo: 'test99',
+			sectionTipo: 'test3',
+			sectionId: 987654,
+			lang: null,
+		};
+		const target = buildMediaLocation(
+			image,
+			stored,
+			image.originalQuality,
+			'raw',
+			pathOpts,
+		).absolutePath;
+		mkdirSync(dirname(target), { recursive: true });
+		writeFileSync(target, new Uint8Array([1, 0, 2, 3]));
+		expect(resolveMasterSource(image, stored, pathOpts)).toBe(target);
+
+		const offered = buildMediaFeatures('component_image', 'test99', 'test3')?.allowed_extensions;
+		expect(offered).toEqual(image.allowedExtensions.filter((extension) => extension !== 'raw'));
+
+		const refusal = await refusalOf(
+			receiveUpload(parsed({ fileName: 'negative.raw' }, new Uint8Array([1, 0, 2, 3])), USER, ROOT),
+		);
+		expect(refusal.code).toBe('media.upload_rejected');
+		expect(refusal.publicMessage).toContain("does not accept '.raw' files");
+		expect(refusal.publicMessage).toMatch(/It accepts: .*\btiff\b/);
+		expect(refusal.publicMessage?.split('It accepts:')[1]).not.toContain('raw');
+	});
+
+	test('every extension a media field offers is one the content check can admit', () => {
+		for (const model of ['image', 'av', 'pdf', 'svg', '3d']) {
+			const offered = buildMediaFeatures(`component_${model}`, 'test99', 'test3');
+			expect(offered?.allowed_extensions.length, model).toBeGreaterThan(0);
+			for (const extension of offered?.allowed_extensions ?? []) {
+				expect(isAdmissibleExtension(extension), `${model} .${extension}`).toBe(true);
+			}
+		}
+	});
 
 	test('rejects unknown bytes declared as an image (fail closed)', async () => {
 		const junk = new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7]);
@@ -309,16 +358,16 @@ describe('staged files — listing, deletion, confinement (WC-078)', () => {
 		writeFileSync(join(stagingDir(USER, KEY, ROOT), '0-pending.jpg.blob'), 'x');
 		writeFileSync(join(stagingDir(USER, KEY, ROOT), 'pending.jpg.assembling'), 'x');
 
-		const { __test: stagedFilesTest } = await import('../../src/core/media/ingest/staged_files.ts');
-		const listed = stagedFilesTest.listStagedFiles(USER, KEY, ROOT);
+		const { listStagedFilesAsync } = await import('../../src/core/media/ingest/staged_files.ts');
+		const listed = await listStagedFilesAsync(USER, KEY, ROOT);
 		expect(listed.map((f) => f.name)).toEqual(['listed.jpg']);
 		expect(listed[0]?.url).toBe('/dedalo/upload_tmp/staged_kd/listed.jpg');
 		expect(listed[0]?.size).toBeGreaterThan(0);
 	});
 
 	test('a staging dir that does not exist lists as empty, not as an error', async () => {
-		const { __test: stagedFilesTest } = await import('../../src/core/media/ingest/staged_files.ts');
-		expect(stagedFilesTest.listStagedFiles(USER, 'never_created', ROOT)).toEqual([]);
+		const { listStagedFilesAsync } = await import('../../src/core/media/ingest/staged_files.ts');
+		expect(await listStagedFilesAsync(USER, 'never_created', ROOT)).toEqual([]);
 	});
 
 	test.if(HAVE_MAGICK)('deleting removes the file; a second delete is a no-op', async () => {
@@ -454,7 +503,7 @@ describe('staging GC — abandoned transfers are collected, live ones are not', 
 	const KEY = 'kd_gc';
 
 	test('an abandoned transfer is removed; a fresh one and completed files are not', async () => {
-		const { sweepStagedOrphans, STAGING_ORPHAN_TTL_MS } = await import(
+		const { __test: stagingGcTest, STAGING_ORPHAN_TTL_MS } = await import(
 			'../../src/core/media/ingest/staging_gc.ts'
 		);
 		const bytes = new Uint8Array([0xff, 0xd8, 0xff, 0x41, 0x42, 0xff, 0xd9]);
@@ -481,22 +530,61 @@ describe('staging GC — abandoned transfers are collected, live ones are not', 
 		expect(existsSync(upDir(abandoned.uploadId))).toBe(true);
 
 		// Nothing is old enough yet: a sweep NOW must remove nothing at all.
-		expect(sweepStagedOrphans(USER, KEY, ROOT)).toBe(0);
+		expect(await stagingGcTest.sweepStagedOrphans(USER, KEY, ROOT)).toBe(0);
 
 		// Wind the clock past the retention window. Both in-flight transfers are
 		// then abandoned by the rule — which is the honest answer: a transfer
 		// untouched for 24 h cannot be live (the client fails a stalled part in
 		// under a minute).
 		const later = Date.now() + STAGING_ORPHAN_TTL_MS + 1000;
-		expect(sweepStagedOrphans(USER, KEY, ROOT, later)).toBe(2);
+		expect(await stagingGcTest.sweepStagedOrphans(USER, KEY, ROOT, later)).toBe(2);
 		expect(existsSync(upDir(abandoned.uploadId))).toBe(false);
 		expect(existsSync(upDir(live.uploadId))).toBe(false);
 		// The completed file survives every sweep — it is the user's data.
 		expect(existsSync(join(dir, done.tmpName as string))).toBe(true);
 	});
 
+	test('a completed upload collects the abandoned transfers beside it, and no staged file', async () => {
+		const { STAGING_ORPHAN_TTL_MS } = await import('../../src/core/media/ingest/staging_gc.ts');
+		const { mkdirSync, utimesSync, writeFileSync } = await import('node:fs');
+		const keyDir = 'kd_gc_request';
+		const dir = stagingDir(USER, keyDir, ROOT);
+		const place = (name: string, ageMs: number): string => {
+			const path = join(dir, name);
+			mkdirSync(join(path, '..'), { recursive: true });
+			writeFileSync(path, 'x');
+			const at = new Date(Date.now() - ageMs);
+			utimesSync(path, at, at);
+			utimesSync(join(path, '..'), at, at);
+			return path;
+		};
+		const old = STAGING_ORPHAN_TTL_MS + 60_000;
+		const waiting = place('waiting.jpg', old); // a curator's file, before its import
+		const legacy = place('0-old.jpg.blob', old);
+		const abandoned = place('.up_dead/0.part', old);
+		// part 0 is old, part 1 arrived now: a slow transfer that is alive
+		const slow = place('.up_slow/0.part', old);
+		const newest = place('.up_slow/1.part', 0);
+		const longAgo = new Date(Date.now() - old);
+		utimesSync(join(newest, '..'), longAgo, longAgo);
+
+		const bytes = new Uint8Array([0xff, 0xd8, 0xff, 0x41, 0x42, 0xff, 0xd9]);
+		const input = { keyDir, fileName: 'now.jpg', chunked: true, totalChunks: 1 };
+		const sent = await receiveUpload(parsed(input, bytes), USER, ROOT);
+		await joinChunkedUpload({
+			userId: USER,
+			keyDir,
+			tmpName: 'now.jpg',
+			totalChunks: 1,
+			uploadId: sent.uploadId as string,
+			mediaRoot: ROOT,
+		});
+		const left = [waiting, legacy, abandoned, slow, newest].map((path) => existsSync(path));
+		expect(left).toEqual([true, false, false, true, true]);
+	});
+
 	test('legacy flat artifacts (<i>-<name>.blob / <name>.assembling) are collected too', async () => {
-		const { sweepStagedOrphans, STAGING_ORPHAN_TTL_MS } = await import(
+		const { __test: stagingGcTest, STAGING_ORPHAN_TTL_MS } = await import(
 			'../../src/core/media/ingest/staging_gc.ts'
 		);
 		const { writeFileSync, mkdirSync } = await import('node:fs');
@@ -506,7 +594,7 @@ describe('staging GC — abandoned transfers are collected, live ones are not', 
 		writeFileSync(join(dir, 'old.jpg.assembling'), 'x');
 		writeFileSync(join(dir, 'real.jpg'), 'x');
 		const later = Date.now() + STAGING_ORPHAN_TTL_MS + 1000;
-		expect(sweepStagedOrphans(USER, 'kd_gc_legacy', ROOT, later)).toBe(2);
+		expect(await stagingGcTest.sweepStagedOrphans(USER, 'kd_gc_legacy', ROOT, later)).toBe(2);
 		expect(existsSync(join(dir, 'real.jpg'))).toBe(true);
 	});
 
@@ -647,8 +735,8 @@ describe('join rejection quarantines the transfer instead of deleting it', () =>
 		expect(readFileSync(join(upDir, 'rejected.master.jpg'))).toEqual(Buffer.from(pdf));
 		// Nothing was staged as an importable file, though: a refused upload must not
 		// become a row anything can ingest.
-		const { __test: stagedFilesTest } = await import('../../src/core/media/ingest/staged_files.ts');
-		expect(stagedFilesTest.listStagedFiles(USER, KEY, ROOT)).toEqual([]);
+		const { listStagedFilesAsync } = await import('../../src/core/media/ingest/staged_files.ts');
+		expect(await listStagedFilesAsync(USER, KEY, ROOT)).toEqual([]);
 
 		// The read side: a quarantined transfer is discoverable with its reason.
 		const quarantined = listQuarantinedUploads(USER, KEY, ROOT);

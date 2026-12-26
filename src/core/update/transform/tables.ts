@@ -6,7 +6,7 @@
  * PHP legacy `datos` (WC-025 functional port).
  */
 
-import { BULK_WRITABLE_MATRIX_TABLES } from '../../db/matrix.ts';
+import { assertMatrixTable, BULK_WRITABLE_MATRIX_TABLES } from '../../db/matrix.ts';
 import { carryCounterHighWaterMark, MATRIX_COPY_COLUMNS } from '../../db/matrix_write.ts';
 import { sql, withTransaction } from '../../db/postgres.ts';
 import {
@@ -72,14 +72,17 @@ async function moveSectionTable(item: TableMoveItem, recorder: TransformRecorder
 	const count = await sectionRowCount(source, sectionTipo);
 	if (count === 0) return;
 	const move = { kind: 'table', sectionTipo, fromTable: source, toTable: target } as const;
-	const carried = recorder.dryRun
-		? await carryPendingTaskAddresses(move, false)
-		: await moveRowsWithTasks(move);
-	recordTableMove(recorder, move, count, carried);
+	if (recorder.dryRun) {
+		recordTableMove(recorder, move, count, await carryPendingTaskAddresses(move, false));
+		return;
+	}
+	const { moved, carried } = await moveRowsWithTasks(move);
+	recordTableMove(recorder, move, moved, carried);
 }
 
 /** The rows of a section in one table. */
 async function sectionRowCount(table: string, sectionTipo: string): Promise<number> {
+	assertMatrixTable(table);
 	const rows = (await sql.unsafe(
 		`SELECT count(*)::int AS count FROM "${table}" WHERE section_tipo = $1`,
 		[sectionTipo],
@@ -90,7 +93,13 @@ async function sectionRowCount(table: string, sectionTipo: string): Promise<numb
 /**
  * ONE transaction: copy the section's rows to the target table, delete them
  * from the source, and carry the Pending tasks that address them to the new
- * table (pending_task_store carryPendingTaskAddresses). Returns the tasks carried.
+ * table (pending_task_store carryPendingTaskAddresses). Returns the rows moved and
+ * the tasks carried.
+ *
+ * The source table is LOCKED against every writer first (RDA-152): the copy and the
+ * delete take a snapshot each, and a record created or saved between the two was
+ * deleted without having been copied. A writer in flight is waited for and its row
+ * moves with the rest; a later one waits for this transaction.
  *
  * ON THE SERVING ENGINE (RCZ-128, the RCY-235 class): a table move relocates each
  * row VERBATIM — its address (section_tipo/section_id) and its content are
@@ -111,9 +120,11 @@ async function moveRowsWithTasks(move: {
 	sectionTipo: string;
 	fromTable: string;
 	toTable: string;
-}): Promise<number> {
+}): Promise<{ moved: number; carried: number }> {
 	const columns = MATRIX_COPY_COLUMNS.map((column: string) => `"${column}"`).join(',');
 	return withTransaction(async () => {
+		await sql.unsafe(`LOCK TABLE "${move.fromTable}" IN SHARE ROW EXCLUSIVE MODE`);
+		const moved = await sectionRowCount(move.fromTable, move.sectionTipo);
 		await sql.unsafe(
 			`INSERT INTO "${move.toTable}" (${columns}) SELECT ${columns} FROM "${move.fromTable}" WHERE section_tipo = $1`,
 			[move.sectionTipo],
@@ -128,7 +139,7 @@ async function moveRowsWithTasks(move: {
 		);
 		await fireSaveEvent(move.sectionTipo);
 		// the Pending tasks that address these records now name the new table
-		return carryPendingTaskAddresses(move, true);
+		return { moved, carried: await carryPendingTaskAddresses(move, true) };
 	});
 }
 

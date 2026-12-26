@@ -18,27 +18,29 @@
  * holders on a fake clock. Shared by the init gates (P4 act, P1 run integration).
  */
 import { createHash } from 'node:crypto';
-import { accessAsArgv, adminProvisionStatements, listedScratchInstances, SELINUX_IMPORT_TEMP_NAME, v2SocketGroupProblem, v2SocketMemberProblem } from '../../src/exec';
 import { basename, dirname, join } from 'node:path';
-import type { AccessRequest, AdminProvisionRequest, ExecResult, GrantsRequest, InitExec, PairInvocation, ProvisionExec, PublicProbeRequest, RestoreconTarget, SemanageKind, FapolicydExec } from '../../src/provision/exec_contract';
-import { SELINUX_BOOLEANS } from '../../src/provision/exec_contract';
+import type { ExecProbe, SyncSpawner } from '../../src/exec';
+import { accessAsArgv, adminProvisionStatements, initExec, listedScratchInstances, provisionExec, SELINUX_IMPORT_TEMP_NAME, uninstallExec, v2SocketGroupProblem, v2SocketMemberProblem } from '../../src/exec';
+import type { AccountGroups } from '../../src/provision/access';
+import type { ProvisionIo, V2MoveDoors } from '../../src/provision/apply';
+import { returnDirOf, TEMP_SUFFIX } from '../../src/provision/apply';
+import type { AccessRequest, AdminProvisionRequest, ExecResult, FapolicydExec, GrantsRequest, InitExec, PairInvocation, ProvisionExec, PublicProbeRequest, RestoreconTarget, SemanageKind, UninstallExec } from '../../src/provision/exec_contract';
+import { MARIADB_CLIENT_CANDIDATES, SELINUX_BOOLEANS } from '../../src/provision/exec_contract';
+import { STAGE_DIR_NAME } from '../../src/provision/init/constants';
+import { INIT_HANDOVER_NAME, INIT_RULE_KEPT_NAME } from '../../src/provision/init/handover';
+import { INIT_TEMP_SUFFIX, procPathAllowed, READ_CAP_BYTES, readLinesBackwardOver } from '../../src/provision/init/host_io';
+import type { BackwardRead, FoundFile, InitIo, MountRow, OperatorFile, SelinuxMode } from '../../src/provision/init/types';
+import type { AgentLayout, HostDeclaration } from '../../src/provision/layout';
+import { canonicalDeclaration } from '../../src/provision/layout';
+import type { DirFacts, LockFileSpec, LockIo, LockMode } from '../../src/provision/lock';
+import type { HostState, PathFacts, PinExpectation, UnitFacts } from '../../src/provision/plan';
+import { AGENT_TREE_WALK_CAP } from '../../src/provision/plan';
 import type { SelinuxEquivalences } from '../../src/provision/selinux';
 import { NO_EQUIVALENCES } from '../../src/provision/selinux';
 import type { SelinuxModuleObserved } from '../../src/provision/selinux_module';
 import { SELINUX_MODULE_NAME, V2_TREE_TYPE } from '../../src/provision/selinux_module';
-import type { ProvisionIo } from '../../src/provision/apply';
-import { returnDirOf, TEMP_SUFFIX } from '../../src/provision/apply';
-import type { AgentLayout, HostDeclaration } from '../../src/provision/layout';
-import { canonicalDeclaration } from '../../src/provision/layout';
-import type { AccountGroups } from '../../src/provision/access';
-import type { DirFacts, LockFileSpec, LockIo, LockMode } from '../../src/provision/lock';
-import type { HostState, PathFacts, PinExpectation, UnitFacts } from '../../src/provision/plan';
-import { AGENT_TREE_WALK_CAP } from '../../src/provision/plan';
-import { INIT_TEMP_SUFFIX, procPathAllowed, READ_CAP_BYTES, readLinesBackwardOver } from '../../src/provision/init/host_io';
-import type { BackwardRead } from '../../src/provision/init/types';
-import type { InitIo, MountRow, OperatorFile, SelinuxMode } from '../../src/provision/init/types';
-import { STAGE_DIR_NAME } from '../../src/provision/init/constants';
-import { INIT_HANDOVER_NAME, INIT_RULE_KEPT_NAME } from '../../src/provision/init/handover';
+import type { V2MovePaths, V2MoveReader } from '../../src/provision/v2_move';
+import { observeV2Move, v2MovePaths } from '../../src/provision/v2_move';
 
 interface Entry {
   type: 'dir' | 'file' | 'symlink';
@@ -49,6 +51,8 @@ interface Entry {
   /** Device and inode, when a gate sets them (observeHost reports both; the pinned door's expectation carries them). */
   dev?: number;
   ino?: number;
+  /** The API v2 move's clock (V2MoveReader.mtime); absent = 0. */
+  mtime?: number;
   /** A symlink's resolved path (observeHost's realpath); absent = dangling. */
   target?: string;
   /** A symlink's stored (relative) target text. */
@@ -98,6 +102,8 @@ function aliasSideSpec(body: string, { local, dist }: SelinuxEquivalences): stri
   return null;
 }
 
+const NOTHING_RUNS: SyncSpawner = { run: () => ({ code: 0, stdout: '', stderr: '' }) };
+
 export class FakeHost implements ProvisionIo {
   readonly entries = new Map<string, Entry>();
   readonly calls: string[] = [];
@@ -133,6 +139,7 @@ export class FakeHost implements ProvisionIo {
   /** v2 scratch template instances systemd lists (`list-units --all`), by full unit name. */
   readonly scratchListed = new Set<string>();
   protected readonly v2Unit: string;
+  private readonly movePaths: V2MovePaths;
   /** Files carrying the append-only attribute (chown/chmod on them fail, like the kernel). */
   readonly appendOnlyPaths = new Set<string>();
   /** A call name (as pushed to `calls`) that answers exit 1. */
@@ -175,6 +182,7 @@ export class FakeHost implements ProvisionIo {
   constructor(layout: AgentLayout) {
     this.agentDir = layout.agentDir;
     this.v2Unit = layout.v2.unit;
+    this.movePaths = v2MovePaths(layout);
     for (const path of [
       dirname(layout.configBase),
       dirname(layout.state.root),
@@ -216,7 +224,7 @@ export class FakeHost implements ProvisionIo {
       if (!this.groups.has(web)) this.groups.set(web, id);
       this.accountGroups.set(web, { primary: id, all: [id, FAKE_SOCKET_GID] });
     }
-    this.exec = this.watchedForCwd(this.buildExec());
+    this.exec = this.watchedForCwd(this.refusingWhatTheDoorRefuses(this.buildExec(), this.realDoors()));
     this.lockIo = new FakeLockIo(path => {
       const entry = this.entries.get(path);
       return entry === undefined ? null : { type: entry.type, uid: entry.uid, mode: entry.mode };
@@ -245,6 +253,45 @@ export class FakeHost implements ProvisionIo {
     if (this.cwd === null) return '/';
     if (this.cwdGone()) throw new Error('ENOENT: process.cwd failed with error no such file or directory, the current working directory was likely removed without changing the working directory, uv_cwd');
     return this.cwd;
+  }
+
+  /** This host as the real doors' validators look at it. The MariaDB client is not there: a door that would write an option file stops before it. */
+  protected readonly doorProbe: ExecProbe = {
+    lstat: path => {
+      const entry = (MARIADB_CLIENT_CANDIDATES as readonly string[]).includes(path) ? undefined : this.entries.get(path);
+      return entry === undefined ? null : { type: entry.type, uid: entry.uid, mode: entry.mode };
+    },
+    realpath: path => {
+      const entry = this.entries.get(path);
+      return entry === undefined ? null : entry.type === 'symlink' ? (entry.target ?? null) : path;
+    },
+  };
+
+  /** The real closed sets (src/exec.ts), spawning nothing. */
+  protected realDoors(): object {
+    return provisionExec(NOTHING_RUNS, this.doorProbe);
+  }
+
+  /**
+   * THE FAKE REFUSES WHAT THE REAL DOOR REFUSES. Every call goes through the real command's own
+   * argument checks first, so a caller that passes a value the door throws on (`apachectl` to
+   * apacheIncludes, a unit name outside the grammar) fails here as it does on a host. A fake that took
+   * anything kept `provision uninstall` green while it failed on every RHEL host with Apache.
+   * A command without arguments has nothing to refuse.
+   */
+  protected refusingWhatTheDoorRefuses<T extends object>(fake: T, real: object): T {
+    const judged = Object.entries(fake).map(([name, command]) => {
+      const door: unknown = Reflect.get(real, name);
+      if (typeof door !== 'function') throw new Error(`fake host: '${name}' is no command of src/exec.ts`);
+      return [
+        name,
+        (...args: unknown[]) => {
+          if (args.length > 0) door(...args);
+          return command(...args);
+        },
+      ];
+    });
+    return Object.fromEntries(judged) as T;
   }
 
   /** Every exec door call, recorded when made from a removed working directory. */
@@ -293,6 +340,24 @@ export class FakeHost implements ProvisionIo {
     return broken ? { code: 1, stdout: '', stderr: `${name}: syntax error (a breaker is in the tree)` } : result;
   }
 
+  /** The sockets each Debian PHP-FPM master listens on, by unit, since its last reload. */
+  private readonly fpmSockets = new Map<string, readonly string[]>();
+
+  /**
+   * Can this unit's FPM (Debian: one master per version) bind what its pools say? As the real one at a
+   * reload: a unix socket another running master answers on makes it refuse to start (RDA-622).
+   */
+  protected fpmBinds(unitName: string): boolean {
+    const version = /^php(\d+\.\d+)-fpm$/.exec(unitName)?.[1];
+    if (version === undefined) return true;
+    const pools = [...this.entries].filter(([path]) => path.startsWith(`/etc/php/${version}/fpm/pool.d/`) && path.endsWith('.conf'));
+    const wanted = pools.flatMap(([, entry]) => [...entry.body.matchAll(/^listen = (\/\S+)$/gm)].map(match => match[1] as string));
+    const held = [...this.fpmSockets].flatMap(([unit, sockets]) => (unit !== unitName && this.unit(unit).active ? sockets : []));
+    if (wanted.some(socket => held.includes(socket))) return false;
+    this.fpmSockets.set(unitName, wanted);
+    return true;
+  }
+
   protected buildExec(): ProvisionExec {
     return {
       userId: name => this.users.get(name) ?? null,
@@ -314,7 +379,11 @@ export class FakeHost implements ProvisionIo {
         return result;
       },
       restartUnit: unitName => this.command(`restart ${unitName}`),
-      reloadUnit: unitName => this.command(`reload ${unitName}`),
+      reloadUnit: unitName => {
+        const result = this.command(`reload ${unitName}`);
+        if (result.code === 0 && !this.fpmBinds(unitName)) this.units.set(unitName, { ...this.unit(unitName), active: false });
+        return result;
+      },
       webConfigtest: (_bin, server) => this.configtest(`configtest ${server}`),
       visudoCheck: file => this.command(`visudo ${file}`),
       visudoCheckPolicy: () => this.command('visudo -c'),
@@ -511,7 +580,7 @@ export class FakeHost implements ProvisionIo {
   /** The number of io calls that change bytes or metadata. */
   get mutations(): number {
     return this.calls.filter(call =>
-      /^(mkdir|writeTemp|chown|chmod|rename|appendOnly|writeBytesAtomic|writeTempNamed|removeInitTemp|removeTree|removeOperatorFile|renameDir|appendSync|symlink) /.test(call),
+      /^(mkdir|writeTemp|chown|chmod|rename|appendOnly|writeBytesAtomic|writeTempNamed|removeInitTemp|removeTree|removeOperatorFile|renameDir|appendSync|symlink|v2MoveEnv|v2MoveRelease|v2MoveCurrent) /.test(call),
     ).length;
   }
 
@@ -601,6 +670,60 @@ export class FakeHost implements ProvisionIo {
     for (const key of [...this.entries.keys()]) if (key.startsWith(`${path}/`)) this.entries.delete(key);
   }
 
+  /* ── the API v2 move (v2_move.ts): the real observation over this tree, and copies in it ── */
+
+  private readonly moveReader: V2MoveReader = {
+    lstat: path => this.entries.get(path)?.type ?? null,
+    readlink: path => this.entries.get(path)?.link ?? null,
+    list: dir => (this.entries.get(dir)?.type === 'dir' ? [...this.entries.keys()].filter(path => path !== dir && dirname(path) === dir).map(path => basename(path)) : null),
+    bytes: path => {
+      const entry = this.entries.get(path);
+      return entry?.type === 'file' ? (entry.bytes ?? new TextEncoder().encode(entry.body)) : null;
+    },
+    mtime: path => (this.entries.has(path) ? (this.entries.get(path)?.mtime ?? 0) : null),
+  };
+
+  /** The owner a real read of that tree admits (v2_move_io.ts): the agent's or root's, nothing else's. */
+  private copyFrom(from: string, to: string, uid: number, gid: number): void {
+    for (const [path, entry] of [...this.entries]) {
+      if (path !== from && !path.startsWith(`${from}/`)) continue;
+      if (entry.uid !== uid && entry.uid !== 0) throw new Error(`apply: refusing '${path}': it is owned by uid ${entry.uid}, neither the agent nor root`);
+      const made = `${to}${path.slice(from.length)}`;
+      this.entries.set(made, { ...entry, uid, gid });
+      this.inheritLabel(made);
+    }
+  }
+
+  readonly v2Move: V2MoveDoors = {
+    moveEnv: action => {
+      this.calls.push(`v2MoveEnv ${action.path}`);
+      const entry = this.entries.get(action.from);
+      if (entry?.type !== 'file' || !this.parentIsDir(action.path) || this.entries.has(action.path)) throw new Error(`apply: refusing '${action.path}'`);
+      this.entries.set(action.path, { ...entry, uid: action.uid, gid: action.gid, mode: action.mode });
+      this.inheritLabel(action.path);
+    },
+    moveRelease: action => {
+      this.calls.push(`v2MoveRelease ${action.path}`);
+      if (!this.parentIsDir(action.path) || this.entries.has(action.path)) throw new Error(`apply: refusing '${action.path}'`);
+      this.copyFrom(action.from, action.path, action.uid, action.gid);
+    },
+    moveCurrent: action => {
+      this.calls.push(`v2MoveCurrent ${action.path}`);
+      if (!this.parentIsDir(action.path) || this.entries.has(action.path) !== action.replaces) throw new Error(`apply: refusing '${action.path}'`);
+      const link = `../releases/${action.id}`;
+      this.entries.set(action.path, { type: 'symlink', uid: action.uid, gid: action.gid, mode: 0o777, body: '', link, target: join(dirname(action.path), link), mtime: action.switchedAt });
+      this.inheritLabel(action.path);
+    },
+    observe: paths => observeV2Move(paths, this.moveReader),
+  };
+
+  readRecord(path: string): string | null {
+    const entry = this.entries.get(path);
+    if (entry === undefined) return null;
+    if (entry.type !== 'file' || entry.uid !== 0) throw new Error(`apply: refusing '${path}': it is not a regular file of root's`);
+    return entry.body;
+  }
+
   appendOnly(path: string): void {
     this.calls.push(`appendOnly ${path}`);
     if (this.entries.get(path)?.type !== 'file') throw new Error(`ENOENT: no file at ${path}`);
@@ -685,7 +808,7 @@ export class FakeHost implements ProvisionIo {
 
   /** state() as observeHost reports it for `layout` — with the fapolicyd observation on a fapolicyd layout. */
   stateFor(layout: AgentLayout): HostState {
-    const base = this.state();
+    const base = { ...this.state(), v2Move: observeV2Move(v2MovePaths(layout), this.moveReader) };
     if (layout.fapolicyd === null) return base;
     const bunDir = dirname(layout.bunBin);
     const bunDirEntries =
@@ -743,6 +866,7 @@ export class FakeHost implements ProvisionIo {
       accountGroups: new Map(this.accountGroups),
       agentTree: { paths: tree, incomplete },
       scratchInstances: listedScratchInstances(this.exec.scratchInstances(this.v2Unit).stdout, this.v2Unit),
+      v2Move: observeV2Move(this.movePaths, this.moveReader),
     };
   }
 
@@ -1044,6 +1168,11 @@ export class FakeInitHost extends FakeHost implements InitIo {
     return version === undefined ? { code: 1, stdout: '', stderr: 'no bun' } : { code: 0, stdout: `${version}\n`, stderr: '' };
   }
 
+  protected override realDoors(): object {
+    // accessAs asks the real door's judgement itself, after it recorded the attempt.
+    return { ...super.realDoors(), ...initExec(NOTHING_RUNS, this.doorProbe), accessAs: () => {} };
+  }
+
   protected override buildExec(): ProvisionExec & InitExec {
     const base = super.buildExec();
     const scripted = (name: string): ExecResult => {
@@ -1072,7 +1201,7 @@ export class FakeInitHost extends FakeHost implements InitIo {
       },
       reloadUnit: unitName => {
         const result = this.command(`reload ${unitName}`);
-        if (result.code === 0 && this.reloadKills.has(unitName)) this.units.set(unitName, { ...this.unit(unitName), active: false });
+        if (result.code === 0 && (this.reloadKills.has(unitName) || !this.fpmBinds(unitName))) this.units.set(unitName, { ...this.unit(unitName), active: false });
         return result;
       },
       unameMachine: () => this.command('uname -m', `${this.arch}\n`),
@@ -1117,6 +1246,8 @@ export class FakeInitHost extends FakeHost implements InitIo {
       userAddOwnGroup: (name, shell) => {
         const result = created('user', name);
         if (result.code !== 0) return result;
+        // as useradd --user-group: the account's own group must be free
+        if (this.groups.has(name)) return { code: 9, stdout: '', stderr: `useradd: group ${name} exists - if you want to add this user to that group, use -g.` };
         const id = this.nextId++;
         this.users.set(name, id);
         this.groups.set(name, id);
@@ -1143,8 +1274,15 @@ export class FakeInitHost extends FakeHost implements InitIo {
       disableApacheModules: mods => {
         debianOnly('a2dismod');
         const result = this.command(`a2dismod ${mods.join(' ')}`);
-        if (result.code === 0) for (const mod of mods) this.apacheMods.delete(mod);
-        return result;
+        if (result.code !== 0) return result;
+        // Debian's script: one by one, each refused while an enabled module still needs it.
+        const needed = (mod: string) => mod === 'proxy' && [...this.apacheMods].some(other => other.startsWith('proxy_'));
+        const refused = mods.filter(mod => {
+          if (needed(mod)) return true;
+          this.apacheMods.delete(mod);
+          return false;
+        });
+        return refused.length === 0 ? result : { code: 1, stdout: '', stderr: `ERROR: The following modules depend on ${refused[0]} and need to be disabled first` };
       },
       unzipBun: (zip, asset, dest) => this.command(`unzip ${zip} ${asset} ${dest}`),
       bunVersion: bin => this.bunVersionRun(bin),
@@ -1261,6 +1399,29 @@ export class FakeInitHost extends FakeHost implements InitIo {
       },
     };
   }
+
+  /** `provision uninstall`'s doors: systemd's and shadow-utils' effects, userdel taking the account's own group with it. */
+  readonly uninstallExec: UninstallExec = this.refusingWhatTheDoorRefuses<UninstallExec>({
+    stopAndDisable: unitName => {
+      const result = this.command(`stop+disable ${unitName}`);
+      if (result.code === 0) this.units.set(unitName, { ...this.unit(unitName), active: false, enabled: false });
+      return result;
+    },
+    userRemove: name => {
+      const result = this.command(`userdel ${name}`);
+      if (result.code !== 0) return result;
+      this.users.delete(name);
+      this.accountGroups.delete(name);
+      this.groups.delete(name);
+      return result;
+    },
+    groupRemove: name => {
+      const result = this.command(`groupdel ${name}`);
+      if (result.code !== 0) return result;
+      // As groupdel: a group that is not there (userdel took it) is an error.
+      return this.groups.delete(name) ? result : { code: 6, stdout: '', stderr: `groupdel: group '${name}' does not exist` };
+    },
+  }, uninstallExec(NOTHING_RUNS));
 
   /** What the permission bits give an accessAs identity on its directory (POSIX: the first class that matches decides). */
   private bitsAllow(request: AccessRequest): boolean {
@@ -1459,6 +1620,11 @@ export class FakeInitHost extends FakeHost implements InitIo {
     if (entry?.type !== 'file') throw new Error(`init io: refusing '${path}': not a regular file`);
     const bytes = entry.bytes ?? new TextEncoder().encode(entry.body);
     return { bytes: new Uint8Array(bytes), uid: entry.uid, gid: entry.gid, mode: entry.mode, sha: sha256(bytes) };
+  }
+
+  /** As the real door: the same file, its ancestry unjudged. */
+  readFoundFile(path: string): FoundFile {
+    return { ...this.readOperatorFile(path), links: 1 };
   }
 
   /**

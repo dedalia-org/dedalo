@@ -135,7 +135,7 @@ Execute a human-confirmed change plan (the plan the confirm card commits into).
 
 ### Returns
 
-`{ ok: true, request_id, data: { ok: true, data: <apply report> } }` — the report (`applied`, `skipped`, `created`, `failed?`) wrapped as the MCP structured envelope. The plan is hash-rechecked and every gate re-validated before any write; a plan refused as a whole is the failure envelope with its code (`request.invalid` 400 for a missing `plan`/`plan_hash` or a malformed plan, `mcp.write_disabled` 403, `mcp.plan_hash_mismatch` 409, `perm.denied` / `perm.section_not_writable` / `perm.out_of_scope` 403); a plan that ran and stopped on an op is a `data.data.failed` entry, not a failure envelope.
+`{ ok: true, request_id, data: { ok: true, data: <apply report> } }` — the report (`applied`, `skipped`, `created`, `found`, `failed?`; `created` and `found` map an op id to the `section_id` of the record it created, or found already there) wrapped as the MCP structured envelope. The plan is hash-rechecked and every gate re-validated before any write; a plan refused as a whole is the failure envelope with its code (`request.invalid` 400 for a missing `plan`/`plan_hash` or a malformed plan, `mcp.write_disabled` 403, `mcp.plan_hash_mismatch` 409, `perm.denied` / `perm.section_not_writable` / `perm.out_of_scope` 403); a plan that ran and stopped on an op is a `data.data.failed` entry, not a failure envelope.
 
 ### Example Request
 

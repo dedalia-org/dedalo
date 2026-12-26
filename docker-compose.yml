@@ -2,31 +2,20 @@
 #
 # Operator guide: docs/install/docker.md
 #
-#   1. write .dedalo.env in this directory BY HAND (install.sh writes it only for
-#      the simple stack): the POSTGRES_PASSWORD / POSTGRES_DB / POSTGRES_USER lines
-#      and the image source — DEDALO_COMPOSE_FILE=docker-compose.yml, DEDALO_IMAGE,
-#      DEDALO_VERSION, DEDALO_IMAGE_MODE, DEDALO_IMAGE_VERIFY (docs/install/docker.md
-#      steps 2 and 5). Do NOT create a `.env` at the repo root — the engine's own
-#      configuration loader would pick it up too. EVERY compose command below names
-#      the file: without it the image falls back to localhost/dedalo:local, which
-#      does not exist.
-#   2. get the image — pull a published one:
-#        docker compose --env-file .dedalo.env pull dedalo
-#      or build it here from a clean snapshot of this checkout's last commit
-#      (the installer's and the updater's builder):
-#        ./deploy/dedalo-image-build.sh "$PWD" localhost/dedalo:<DEDALO_VERSION>
-#   3. docker compose --env-file .dedalo.env up -d postgres
-#   4. docker compose --env-file .dedalo.env run --rm \
-#        -e DEDALO_INSTALL_ROOT_PASSWORD='…' \
-#        -e DEDALO_INSTALL_DB_PASSWORD="$POSTGRES_PASSWORD" dedalo \
-#        bun run scripts/install.ts --route docker --execute \
-#          --db-name "$POSTGRES_DB" --db-user "$POSTGRES_USER" --db-host postgres \
-#          --entity myentity --langs lg-eng,lg-spa
-#      (the three POSTGRES_* values exported in this shell too, for the arguments;
-#      passwords in the environment, never on the command line — `ps` shows argv)
-#   5. docker compose --env-file .dedalo.env up -d
+#   Install it with the installer, as your own user (docker group, never sudo):
+#       sh install.sh          (and choose the Docker route)
+#   It asks the questions, writes .dedalo.env, creates or copies the certificate
+#   nginx mounts, installs the database through a one-shot engine container and
+#   starts this stack. Without a screen: sh install.sh --answers <file>
+#   (docs/install/installer_reference.md). There is no by-hand recipe: `up -d` alone
+#   starts an engine that is not installed and an nginx with no certificate.
 #
-# Optional subsystems are behind profiles:
+#   EVERY compose command after that names the env file; without it the image falls
+#   back to localhost/dedalo:local, which does not exist. Do NOT create a `.env` at
+#   the repo root: the engine's own configuration loader would pick it up too.
+#
+# Optional subsystems are behind profiles. Each needs its password in .dedalo.env and
+# the engine's own keys in /private/.env FIRST (docs/install/docker.md, The stack):
 #   docker compose --env-file .dedalo.env --profile diffusion up -d   # MariaDB publication target
 #   docker compose --env-file .dedalo.env --profile rag up -d         # pgvector store
 # (`certbot`, profile letsencrypt, is switched on by the installer's compose.override.yaml.)
@@ -40,6 +29,18 @@
 
 name: dedalo
 
+# LOG ROTATION, EVERY SERVICE (P2-33 / OPS-12, RDA-724 749). Docker's default
+# json-file driver has NO SIZE LIMIT and writes under /var/lib/docker, the volume the
+# database lives on: a request log that fills the disk stops the catalogue. The engine
+# logs its requests (DEDALO_ACCESS_LOG=true) and nginx logs EVERY request, client files
+# and media included, so each service takes this cap. 3 x 10 MB per container is bounded
+# whatever happens; an operator wanting more raises max-file, never removes the cap.
+x-container-log: &container_log
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   # --- PostgreSQL: the system of record --------------------------------------
   # POSTGRES_DB/USER/PASSWORD create an EMPTY database owned by the role — which
@@ -49,10 +50,15 @@ services:
   postgres:
     image: postgres:18.7@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
     restart: unless-stopped
+    logging: *container_log
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-dedalo_main}
       POSTGRES_USER: ${POSTGRES_USER:-dedalo_user}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      # The locale every new Dédalo database gets, on every install route
+      # (src/core/install/database_encoding.ts): PostgreSQL's own C.UTF-8. Read once,
+      # when an EMPTY volume is initialised; an existing database keeps the one it has.
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale-provider=builtin --locale=C.UTF-8"
     volumes:
       # /var/lib/postgresql, NOT /var/lib/postgresql/data. From 18 the official
       # image stores data in a major-version subdirectory (PGDATA is
@@ -101,21 +107,7 @@ services:
     # SERVER_SHUTDOWN_GRACE_MS must raise this too; the rule is the catalog's,
     # and this line is the shipped stack keeping it.
     stop_grace_period: 30s
-    # LOG ROTATION (P2-33 / OPS-12). Both stacks set DEDALO_ACCESS_LOG=true, and
-    # Docker's default json-file driver has NO SIZE LIMIT: an access-logged
-    # install fills the host disk with container logs and takes the database
-    # down with it — on the same volume, since json-file writes under
-    # /var/lib/docker. A heritage install that stops serving because its own
-    # request log ate the disk is the avoidable kind of outage.
-    #
-    # 3 x 10 MB keeps roughly the last week of a small institution's traffic and
-    # is bounded whatever happens. An operator wanting more should raise
-    # max-file, not remove the cap.
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
+    logging: *container_log
     depends_on:
       postgres:
         condition: service_healthy
@@ -140,7 +132,8 @@ services:
       # engine's default caps + headroom — src/core/install/host/web/body_limits.ts).
       # The engine's Check config card compares them with its live caps: raise
       # SERVER_MAX_JSON_BODY_AUTH_BYTES or SERVER_MAX_BODY_BYTES in /private/.env and it
-      # names the nginx limit to set; set it, then this record in .dedalo.env.
+      # names the nginx limits: set them here, in .dedalo.env, then run
+      # ./deploy/dedalo-image-update.sh --site (docs/install/docker.md, Configuration).
       DEDALO_PROXY_BODY_LIMITS: ${DEDALO_PROXY_BODY_LIMITS:-api=9437184,upload=301989888}
       # THE ENGINE PUBLISHES ITS OWN CLIENT. At every start it mirrors the client
       # tree of THIS image into the `client` volume and switches it atomically
@@ -233,6 +226,7 @@ services:
   nginx:
     image: nginx:1.31.10-alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae
     restart: unless-stopped
+    logging: *container_log
     depends_on:
       - dedalo
     # READS MEDIA THROUGH THE ENGINE'S GROUP. The engine runs as `bun` (uid/gid
@@ -291,6 +285,7 @@ services:
     image: certbot/certbot:v5.10.0@sha256:c5698da859429ccee0fcc299a8000368198222d1f9e789ab6e388b491e8ce06d
     profiles: ["letsencrypt"]
     restart: unless-stopped
+    logging: *container_log
     volumes:
       - letsencrypt:/etc/letsencrypt
       - certbot_www:/var/www/certbot
@@ -299,30 +294,55 @@ services:
 
   # --- Optional: MariaDB diffusion (publication) target ----------------------
   # The engine NEVER creates the target database — a missing one is a loud
-  # configuration error. MARIADB_DATABASE creates it here.
+  # configuration error. MARIADB_DATABASE creates it here. DEDALO_DIFFUSION_DB_PASSWORD
+  # goes into .dedalo.env before the first start (no `:?` here: compose would then
+  # refuse every stack that does not use this profile).
   mariadb:
     image: mariadb:11.8.10@sha256:f9c8e1499321d4fef75cd16828bfa6e64a108710ab50c27a27e27812f22afc24
     profiles: ["diffusion"]
     restart: unless-stopped
+    logging: *container_log
     environment:
       MARIADB_DATABASE: ${DEDALO_DIFFUSION_DB_NAME:-web_dedalo}
       MARIADB_USER: ${DEDALO_DIFFUSION_DB_USER:-dedalo_pub}
       MARIADB_PASSWORD: ${DEDALO_DIFFUSION_DB_PASSWORD:-}
       MARIADB_RANDOM_ROOT_PASSWORD: "yes"
+    # Without a password the image creates NO account and starts: said here instead,
+    # with the key's name. Only while the volume is empty: later the value is unread.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >-
+        if [ -z "$$MARIADB_PASSWORD" ] && [ ! -d /var/lib/mysql/mysql ]; then
+        echo "mariadb: DEDALO_DIFFUSION_DB_PASSWORD is not set. Add it to .dedalo.env, and the same value to /private/.env (docs/install/docker.md, The stack)" >&2; exit 1; fi;
+        exec docker-entrypoint.sh mariadbd
     volumes:
       - mariadata:/var/lib/mysql
 
   # --- Optional: pgvector store for RAG --------------------------------------
-  # NOTE: creating the database is NOT enough. No code creates the RAG schema —
-  # apply the DDL from docs/core/ai/rag_cookbook.md by hand, once.
+  # An EMPTY database is enough: the engine applies install/db/rag_embeddings.sql at
+  # its first index write (docs/administration/ai/rag_cookbook.md). The name is the
+  # engine's default; DEDALO_RAG_DB_PASSWORD_CONN goes into .dedalo.env before the
+  # first start (no `:?`, as above).
   pgvector:
     image: pgvector/pgvector:0.8.7-pg18@sha256:38681dc6eaf55308e2a4c6de392d131652dcfac70e1263e35cd9b5ea3fe39782
     profiles: ["rag"]
     restart: unless-stopped
+    logging: *container_log
     environment:
-      POSTGRES_DB: ${DEDALO_RAG_DB_NAME:-dedalo_rag}
+      POSTGRES_DB: ${DEDALO_RAG_DB_NAME:-dedalo7_rag}
       POSTGRES_USER: ${DEDALO_RAG_DB_USERNAME_CONN:-dedalo_rag}
       POSTGRES_PASSWORD: ${DEDALO_RAG_DB_PASSWORD_CONN:-}
+      # As the `postgres` service: the one locale of a new Dédalo database.
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale-provider=builtin --locale=C.UTF-8"
+    # As `mariadb` above: a missing password is refused with the key's own name.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >-
+        if [ -z "$$POSTGRES_PASSWORD" ] && [ ! -s "$$PGDATA/PG_VERSION" ]; then
+        echo "pgvector: DEDALO_RAG_DB_PASSWORD_CONN is not set. Add it to .dedalo.env, and the same value to /private/.env (docs/install/docker.md, The stack)" >&2; exit 1; fi;
+        exec docker-entrypoint.sh postgres
     volumes:
       # Same 18+ layout rule as the `postgres` service above — pgvector tracks
       # the official image, so the old .../data mount point refuses to start.
@@ -360,6 +380,7 @@ services:
     # service); the build override builds it once, for both.
     image: ${DEDALO_IMAGE:-localhost/dedalo}:${DEDALO_VERSION:-local}
     restart: unless-stopped
+    logging: *container_log
     depends_on:
       postgres:
         condition: service_healthy
@@ -413,6 +434,21 @@ services:
         # the stores that RECORDED a status, so a step that never ran at all is
         # invisible and a partial run reports success (see dedalo-backup-step.sh).
         export DEDALO_BACKUP_EXPECTED_STORES="matrix_db media private"
+        # EVERY RUN LEAVES A VERDICT, even when the scripts cannot start (RDA-1487).
+        # Only dedalo-backup-step.sh writes one, and these three are files of the
+        # host's checkout with the host's owner and mode: cloned under umask 027 or
+        # 077 this user cannot run them, no store was ever copied, and the probe
+        # below stayed green. Said at the start, not a day later.
+        no_verdict() {
+          echo "dedalo-backup: $$1" >&2
+          test -e /backups/BACKUP_FAILED ||
+            echo "$$(date '+%Y-%m-%d %H:%M:%S%z') dedalo-backup: $$1" > /backups/BACKUP_FAILED
+        }
+        for name in backup-step db-backup tree-backup; do
+          script="dedalo-$$name.sh"
+          { test -r "$$D/$$script" && test -x "$$D/$$script"; } ||
+            no_verdict "this container cannot run deploy/$$script, so NOTHING is backed up. In the checkout on the host: chmod a+rx deploy/$$script, then run this service again (up -d --force-recreate backup)"
+        done
         sleep 3600 & wait $${!}
         while :; do
           rm -rf "$$DEDALO_BACKUP_STATUS_DIR"
@@ -431,6 +467,8 @@ services:
             "$$D/dedalo-tree-backup.sh" --label private --source /private/ \
             --dest /backups/private --keep "$$DEDALO_BACKUP_KEEP" \
             --exclude /export_artifacts
+          test "$$?" -eq 0 ||
+            no_verdict "the run ended without a verdict: its last step could not start"
           sleep 86400 & wait $${!}
         done
     healthcheck:

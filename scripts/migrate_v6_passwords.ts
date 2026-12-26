@@ -155,15 +155,16 @@ async function main(): Promise<void> {
 
 	if (plan.failed > 0) {
 		console.log(
-			`\x1b[31m!! NOT RECOVERABLE\x1b[0m (${plan.failed}) — the key material does not decrypt these:`,
+			`\x1b[31m!! NOT RECOVERABLE\x1b[0m (${plan.failed}) — the key material recovers no password for these:`,
 		);
 		console.log(`   ${names(plan.failed_accounts)}`);
 		console.log(
 			'   Either DEDALO_INFORMATION / DEDALO_INFO_KEY are wrong (check the v6 config that',
 		);
 		console.log(
-			'   was in use when these passwords were LAST SET), or the values are not v6 blobs.',
+			'   was in use when these passwords were LAST SET), or the values are not v6 blobs,',
 		);
+		console.log('   or the v6 password is empty.');
 		console.log('   These users will have to have their password reset by an admin.\n');
 	}
 

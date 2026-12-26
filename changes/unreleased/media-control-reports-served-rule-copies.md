@@ -20,3 +20,7 @@ turned protection on, unpublished media stayed publicly readable in the meantime
 - A media mode that was hand-edited in the state file and is not valid is now shown
   exactly as stored, next to the mode that is actually in force (`publication`, the
   safe default).
+- The marker counts say when they are not complete: *N or more* when the count stopped at
+  its limit, *no readable* when the folder could not be read. Before, an unreadable folder showed 0.
+
+On an instance installed by hand, the panel names the manual's own command to refresh the copy, because the installer's refresh command does not work there.

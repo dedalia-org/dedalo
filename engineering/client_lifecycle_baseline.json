@@ -1,17 +1,17 @@
 {
 	"generated_by": "bun run scripts/client_lifecycle_baseline.ts",
-	"rule": "SHRINK-ONLY, by identity. `unowned` (file → `<kind> <detail>` → count) and `probe_reds` (key → {kinds, racy, open, match}) may only fall: growth needs --allow-regression --reason \"<why>\", recorded in `growth_log` with the delta it RAISED; the artifact may never exceed `birth` (its digest pinned in scripts/client_lifecycle_baseline.ts) + the growth_log deltas. `zero_tolerance` (file → `<rule> <detail>`: legacy anonymous global handlers, discarded setInterval/Worker results, unbound observers) may only fall and has NO growth path. An unparseable artifact is refused, an absent one is compared against nothing. `totals` is context. Measured by scripts/lib/client_lifecycle_census.ts; gate: test/unit/client_lifecycle_census_tripwire.test.ts.",
-	"scanned_files": 718,
+	"rule": "SHRINK-ONLY, by identity. `unowned` (file → `<kind> <detail>` → count) and `probe_reds` (key → {kinds, racy, open, match}) may only fall: growth needs --allow-regression --reason \"<why>\", recorded in `growth_log` with the delta it RAISED; a fall is recorded there too; the artifact equals `birth` (its digest pinned in scripts/client_lifecycle_baseline.ts) + the growth_log deltas. `zero_tolerance` (file → `<rule> <detail>`: legacy anonymous global handlers, discarded setInterval/Worker results, unbound observers) may only fall and has NO growth path. An unparseable artifact is refused, an absent one is compared against nothing. `totals` is context. Measured by scripts/lib/client_lifecycle_census.ts; gate: test/unit/client_lifecycle_census_tripwire.test.ts.",
+	"scanned_files": 732,
 	"totals": {
 		"global_listener": {
 			"scoped": 0,
-			"paired": 51,
+			"paired": 50,
 			"page_lifetime": 12,
 			"unowned": 0
 		},
 		"interval": {
 			"scoped": 0,
-			"paired": 8,
+			"paired": 6,
 			"page_lifetime": 1,
 			"unowned": 0
 		},
@@ -114,12 +114,6 @@
 			"racy": [],
 			"open": "open",
 			"match": "get_instance returned nothing"
-		},
-		"tool:tool_sitebuilder": {
-			"kinds": ["late_error"],
-			"racy": [],
-			"open": null,
-			"match": null
 		},
 		"tool:tool_subtitles": {
 			"kinds": [],
@@ -346,5 +340,19 @@
 			}
 		}
 	},
-	"growth_log": []
+	"growth_log": [
+		{
+			"growth": [],
+			"raised": {
+				"unowned": {},
+				"probe_reds": {}
+			},
+			"lowered": {
+				"unowned": {},
+				"probe_reds": {
+					"tool:tool_sitebuilder": null
+				}
+			}
+		}
+	]
 }

@@ -28,6 +28,7 @@ export {
 	type VisionProposeReport,
 } from '../identify/vision.ts';
 export { collapseToRecords, tagScore } from '../rag/fusion.ts';
+export { gatedWindow } from '../rag/gated_window.ts';
 export { storedThumbUrl } from '../rag/image_source.ts';
 export { buildMultimodalProvider } from '../rag/multimodal_config.ts';
 export type { MultimodalEmbeddingProvider } from '../rag/multimodal_embedding_provider.ts';

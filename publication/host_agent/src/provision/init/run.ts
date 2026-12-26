@@ -59,6 +59,7 @@ import { initExec, provisionExec } from '../../exec';
 import { observeHost as observeProvisionHost } from '../apply';
 import type { ProvisionDeps } from '../cli';
 import {
+  accountNames,
   declarationTrustProblems,
   EXIT,
   guarded,
@@ -84,12 +85,12 @@ import {
 } from '../lock';
 import type { HostState } from '../plan';
 import { judgeAncestors, trustProblem } from '../plan';
-import { FINGERPRINT_PENDING } from '../render/engine_fragment';
+import { FINGERPRINT_PENDING, renderFacts } from '../render/engine_fragment';
 import { DeclarationError, parseDeclaration } from '../schema';
 import { canonicalPath, escapeSpec, REMOVABLE_SELINUX_TYPES } from '../selinux';
 import type { Sibling } from '../siblings';
-import type { ActContext, ActPorts, ActReport, OperatorAction, PortResult } from './act';
-import { cleanupAfterSuccess, executeItems, mariadbUnitOn, removeInstallerFapolicydRules, resumeOpen, sharedPin } from './act';
+import type { ActContext, ActPorts, ActReport, OperatorAction, PortResult, ResumeReport } from './act';
+import { cleanupAfterSuccess, executeItems, keepOperatorFile, mariadbUnitOn, removeInstallerFapolicydRules, resumeOpen, sharedPin } from './act';
 import { ANSWER_KEPT_ITEM, ANSWER_STATED_ITEM, isKeptAnswer, keptAnswerDetail, keptAnswers, statedAnswerRecords, statedAnswers, withKeptAnswer } from './answers_kept';
 import type { PendingAnswers, PendingCollector, PendingIo, PendingRead } from './answers_pending';
 import { allConfirmed, confirmedAskedCounts, confirmedAt, confirmedNow, forgetPending, keptDecision, keptLine, keptPrompter, newCollector, pendingIdentity, pendingOf, pendingPath, pendingRunTimes, readPending, runsPhrase, writePending } from './answers_pending';
@@ -112,6 +113,8 @@ import {
   installScriptWhole,
   KEPT_DIR_NAME,
   KEPT_INSTALL_NAME,
+  KEPT_UNINSTALL_VERB,
+  keptVerbCommand,
   MARIADB_SOCKET_CANDIDATES,
   MARIADB_TCP_PORT,
   RERUN_ARGS_NAME,
@@ -131,11 +134,11 @@ import { initHostIo, readStageFileAt } from './host_io';
 import { restartByHandLine } from './item_text';
 import type { Journal } from './journal';
 import { JOURNAL_NAME, openJournal } from './journal';
-import { decodeJournal, JournalFormatError, unfinished as unfinishedOf } from './journal_format';
+import { bunUnconfirmed, decodeJournal, JournalFormatError, unfinished as unfinishedOf } from './journal_format';
 import type { SocketState } from './mariadb_prerequisite';
 import { asIfMariadbInstalled, MARIADB_ITEM, THIS_MACHINE_HOSTS } from './mariadb_prerequisite';
 import type { DeclaredPorts, ObserveFs } from './observe';
-import { hostObserveFs, observeDeclared, observeHostWide } from './observe';
+import { hostObserveFs, observeDeclared, observeHostWide, v2EnvNow } from './observe';
 import {
   PACKAGE_REMOVE,
   pairItem,
@@ -325,10 +328,14 @@ interface Sinks {
   /** One line through the output law: sanitized, then the guard (throws SecretOutputRefused). */
   readonly out: (line: string) => void;
   readonly err: (line: string) => void;
+  /** A line `provision apply` already judged with ITS declaration's accounts: sanitized, not guarded again with this run's names (RDA-798). */
+  readonly judged: Pick<Sinks, 'out' | 'err'>;
 }
 
 interface Inputs {
   readonly args: InitArgs;
+  /** The guard's names, grown with each layout a run completes (compute): an account's name is no credential. */
+  readonly names: Set<string>;
   readonly draft: DraftDeclaration;
   /** The `--draft` as it was parsed; null on a re-run without one (`draft` is then the declaration). */
   readonly given: DraftDeclaration | null;
@@ -392,7 +399,7 @@ function readJson(world: InitWorld, path: string, what: 'draft' | 'declaration')
   }
 }
 
-function readInputs(world: InitWorld, args: InitArgs, initDir: string, journal: Journal | null, lockState: LockState): Inputs {
+function readInputs(world: InitWorld, args: InitArgs, names: Set<string>, initDir: string, journal: Journal | null, lockState: LockState): Inputs {
   // The source: re-digested here and required equal to what the operator confirmed (spec §1.2).
   let source: StagedSource | null = null;
   if (args.source !== null) {
@@ -440,7 +447,8 @@ function readInputs(world: InitWorld, args: InitArgs, initDir: string, journal: 
   }
   const history = journal?.records() ?? decodeJournal(world.io.readRootFile(join(initDir, JOURNAL_NAME)) ?? '').records;
   return {
-    args,
+    args: pairedArgs(args, history),
+    names,
     // A re-run without --draft: the declaration is the draft, with the draft-only blocks an
     // earlier --draft run left in the journal (draft_kept.ts: the work system, the database names).
     draft: draft ?? withKept(existing as DraftDeclaration, lastKept(history)),
@@ -468,6 +476,40 @@ function rememberDraft(journal: Journal | null, inputs: Inputs): void {
   if (sameKept(kept, lastKept(inputs.history))) return;
   journal.append(DRAFT_KEPT_ITEM, 'done', keptDetail(kept));
 }
+
+/** What the journal knows of this host's pairing with the work system: the last run that made it or found it made. */
+interface RecordedPairing {
+  readonly at: string;
+  /** Null: a journal without it. */
+  readonly name: string | null;
+  /** The pairing fingerprint then (instance and service token); null: recorded by a version that kept none. */
+  readonly sha: string | null;
+}
+
+function recordedPairing(history: readonly JournalRecord[]): RecordedPairing | null {
+  const rows = history.filter(entry => entry.item === 'pair.engine');
+  const at = rows.map(entry => entry.phase === 'done' || entry.phase === 'noop').lastIndexOf(true);
+  const record = rows[at];
+  if (record === undefined) return null;
+  const word = (value: unknown) => (typeof value === 'string' ? value : null);
+  return { at: record.at, name: word(record.detail.name) ?? word(rows[at - 1]?.detail.name), sha: word(record.detail.sha) };
+}
+
+/** A host already paired keeps the name it was paired under, unless `--pair-name` says another. */
+function pairedArgs(args: InitArgs, history: readonly JournalRecord[]): InitArgs {
+  const name = args.pairNameGiven ? null : (recordedPairing(history)?.name ?? null);
+  return name === null ? args : { ...args, pairName: name };
+}
+
+/** Why the recorded pairing is not this run's any more (RDA-854), or null: another name asked for, or another token. */
+function pairingMoved(record: RecordedPairing, name: string, fingerprint: string | null): string | null {
+  if (record.name !== null && record.name !== name) return `a run of ${record.at} paired this agent as '${record.name}', not as '${name}'`;
+  if (fingerprint !== null && (record.sha === null || record.sha === fingerprint)) return null;
+  return `the service token is not the one the run of ${record.at} paired with: the work system must be given the new one, and refuses to replace what it holds under '${name}' until you say so (--decide pair.engine=replace, or the question asked then)`;
+}
+
+/** The pairing fingerprint of the token on this server now; null: there is none yet. */
+const fingerprintNow = (world: InitWorld, layout: AgentLayout) => renderFacts(layout, path => world.io.readRootFile(path)).fingerprint;
 
 /* ── discovery and comparison ────────────────────────────────────────────────────── */
 
@@ -507,8 +549,13 @@ function adjustPairing(items: ComparedItem[], facts: HostFacts, completion: Draf
   const replace = inputs.args.decide.get('pair.engine') === 'replace';
   // `history` was read before this run appended anything: every record in it is an earlier run's.
   // `noop`: the work system already held this very agent under this name (paired by hand).
-  const record = inputs.history.filter(entry => entry.item === 'pair.engine' && (entry.phase === 'done' || entry.phase === 'noop')).at(-1);
-  if (record !== undefined && !replace && current.list === 'change') {
+  const record = recordedPairing(inputs.history);
+  if (record !== null && !replace && current.list === 'change') {
+    const moved = pairingMoved(record, inputs.args.pairName, fingerprintNow(world, layout));
+    if (moved !== null) {
+      items[index] = Object.freeze({ ...current, facts: [...current.facts, moved] }) as ComparedItem;
+      return items;
+    }
     items[index] = Object.freeze({
       ...current,
       list: 'right',
@@ -696,6 +743,7 @@ function compute(world: InitWorld, inputs: Inputs, facts: HostFacts, answers: Re
     if (same) break;
   }
   if (completion.layout === null) declared = null;
+  else for (const name of accountNames(completion.layout)) inputs.names.add(name);
   const ctx = {
     source: inputs.source,
     kept: inputs.kept,
@@ -703,6 +751,7 @@ function compute(world: InitWorld, inputs: Inputs, facts: HostFacts, answers: Re
     bunArchive: inputs.args.bunArchive,
     args: inputs.args,
     journalOpen: inputs.journalOpen,
+    bunUnconfirmed: bunUnconfirmed(inputs.history),
     lock: inputs.lockState,
     keptInstall: keptInstallOf(world, inputs.initDir),
     account: { refused: lastAccountRefusal(inputs.history), held: heldAccounts(world, completion.layout, declared, facts.mariadb.socket), configuredHere: configuredHere(world, completion.layout, declared) },
@@ -952,8 +1001,8 @@ function reusedPlan(world: InitWorld, runnable: readonly Item[], computed: Compu
 }
 
 /** Where the other API's configuration file is (layout.ts), or null when this instance has none. */
-function siblingPath(layout: AgentLayout, from: 'v2' | 'v1'): string | null {
-  if (from === 'v2') return join(layout.state.apis.v2.shared, 'v2.env');
+function siblingPath(world: InitWorld, layout: AgentLayout, from: 'v2' | 'v1'): string | null {
+  if (from === 'v2') return v2EnvNow(world.fs, layout);
   return layout.v1 === null ? null : join(layout.v1.dirs.shared, 'server_config_api.php');
 }
 
@@ -970,7 +1019,7 @@ function apiConfigText(world: InitWorld, layout: AgentLayout, from: 'v2' | 'v1')
 
 /** apiConfigText with what refused the read (null: this instance has no such file path). */
 function apiConfigRead(world: InitWorld, layout: AgentLayout, from: 'v2' | 'v1'): ({ readonly path: string } & ({ readonly text: string } | { readonly absent: true } | { readonly why: string })) | null {
-  const path = siblingPath(layout, from);
+  const path = siblingPath(world, layout, from);
   if (path === null) return null;
   return { path, ...world.io.readRootFileOrWhy(path, sharedPin({ layout, exec: world.exec, root: world.root }, path)) };
 }
@@ -1211,7 +1260,8 @@ function pairNow(a: ActWorld): PortResult {
   if (outcome.kind === 'paired') sinks.out(`pair: the work system already holds this agent as '${planned.invocation.name}': it is paired, nothing was changed`);
   else for (const line of outcome.lines) sinks.out(`pair: ${line}`);
   a.alreadyRegistered = outcome.kind === 'decision' && outcome.id === 'replace' ? { name: planned.invocation.name, options: outcome.options } : null;
-  return pairPortResult(outcome);
+  // The name and the token's fingerprint: what a later run compares its own with (pairingMoved).
+  return { ...pairPortResult(outcome), detail: { name: planned.invocation.name, sha: fingerprintNow(world, layout) } };
 }
 
 /**
@@ -1306,8 +1356,9 @@ function actContext(a: ActWorld): ActContext {
     runApply: instance =>
       runProvision(instance === layout.instance ? ['apply', instance, '--declaration', layout.declarationPath] : ['apply', instance], {
         deps: world.provisionDeps,
-        out: line => sinks.out(`  apply: ${line}`),
-        err: line => sinks.err(`  apply: ${line}`),
+        out: line => sinks.judged.out(`  apply: ${line}`),
+        err: line => sinks.judged.err(`  apply: ${line}`),
+        withheldExit: EXIT.OK,
         ...(instance === layout.instance ? { lockHeld: a.lock } : {}),
       }),
     declarationProblems: body => declarationProblems(a, body),
@@ -1355,7 +1406,7 @@ async function askReplace(a: ActWorld, items: readonly Item[], report: ActReport
   a.replacePairing = true;
   const again = executeItems(items.slice(at), ctx);
   const kept = report.outcomes.filter(outcome => !items.slice(at).some(item => item.id === outcome.item));
-  return { ok: again.ok, exit: again.exit, outcomes: [...kept, ...again.outcomes], undoIfAbandoned: [...report.undoIfAbandoned, ...again.undoIfAbandoned] };
+  return { ok: again.ok, exit: again.exit, outcomes: [...kept, ...again.outcomes], undoIfAbandoned: [...again.undoIfAbandoned, ...report.undoIfAbandoned] };
 }
 
 const B4_ITEMS = new Set(['verify.agent', 'pair.engine', 'pair.package', 'init.keep_ref']);
@@ -1382,7 +1433,7 @@ async function act(a: ActWorld, items: readonly Item[]): Promise<ActReport> {
     ok: after.ok,
     exit: after.exit,
     outcomes: [...before.outcomes, ...after.outcomes],
-    undoIfAbandoned: [...before.undoIfAbandoned, ...after.undoIfAbandoned],
+    undoIfAbandoned: [...after.undoIfAbandoned, ...before.undoIfAbandoned],
   };
 }
 
@@ -1509,12 +1560,23 @@ function askDecisions(world: InitWorld, inputs: Inputs, computed: Computed, answ
  * operator's own command quoted back when it carries `--source` or `--kit` (install.sh wrote it into
  * the stage as INVOCATION_NAME, C8 S2 F2 — a line to copy, not a description), else the instruction
  * to run install.sh once with one of them, which also keeps the copy.
+ *
+ * `sourceOwed` (RDA-536): this run was given a source and not all of it is in place yet (sourceTaken).
+ * The kept copy takes no source: running it would leave, or put back, the old version and
+ * say nothing about it. Such a run is repeated with its own source, whether or not a kept copy exists.
  */
-export function rerunCommand(instance: string, keptInstall: string | null, invocation: string | null = null): string {
-  if (keptInstall !== null) return `sh ${keptInstall} ${instance}`;
+export function rerunCommand(instance: string, keptInstall: string | null, invocation: string | null = null, sourceOwed = false): string {
+  if (keptInstall !== null && !sourceOwed) return `sh ${keptInstall} ${instance}`;
   const line = invocation === null ? null : invocationLine(invocation);
   if (line !== null && carriesSource(line)) return line;
-  return firstRunInstruction(instance);
+  if (keptInstall === null) return firstRunInstruction(instance);
+  return `sh install.sh ${instance} --source <dir> (or --kit <file>), the one you gave this run: without it the version in place stays`;
+}
+
+/** What a source brings (its Bun, its agent code, the copies root keeps) is all in place at the end of this run. */
+function sourceTaken(items: readonly ComparedItem[], report: ActReport): boolean {
+  const finished = new Set(report.outcomes.filter(({ status }) => status === 'done' || status === 'noop').map(({ item }) => item));
+  return report.ok && ['bun.install', 'code.install', 'init.keep_ref'].every(id => finished.has(id) || items.some(item => item.id === id && item.list === 'right'));
 }
 
 /** A quoted first command that can run without the kept copy: it names its source (`--source`/`--kit`). */
@@ -1739,8 +1801,7 @@ function pairingState(world: InitWorld, layout: AgentLayout, items: readonly Ite
   if (items.some(item => item.id === 'pair.engine' && item.list === 'right')) {
     // Right from an earlier run's journal record (adjustPairing): a record, never a proof. The
     // screen names that run and says so.
-    const record = history.filter(entry => entry.item === 'pair.engine' && (entry.phase === 'done' || entry.phase === 'noop')).at(-1);
-    return { recordedAt: record?.at ?? 'an earlier run' };
+    return { recordedAt: recordedPairing(history)?.at ?? 'an earlier run' };
   }
   if (!items.some(item => item.id === 'pair.package')) return 'not_paired';
   const trail = auditContact(world, layout, '');
@@ -2015,10 +2076,29 @@ function refusedRerunLines(argv: readonly string[], deps: InitDeps): readonly st
   }
 }
 
+/** What `--resume` says of a file that is neither as it was shown nor as init writes it: both ways to close it. */
+const changedFileLines = (row: ResumeReport['decisions'][number]): string[] => [
+  `provision init: '${row.target}' matches neither the shown nor the written bytes: it was changed after the run that stopped. Compare it with ${row.backup}, then either`,
+  'provision init:   put it right by hand, run this again on a terminal and answer yes: init tests it with the web server and keeps it as it is; or',
+  `provision init:   put the backup back (cat ${row.backup} > ${row.target}), run this again, and make your later change after it`,
+];
+
+/** The one question of `--resume` (RDA-853): is the file right as it stands? Refused on no, without a terminal, or when the web server refuses it. */
+async function settleChangedFile(world: InitWorld, sinks: Sinks, ctx: ActContext, row: ResumeReport['decisions'][number]): Promise<void> {
+  const right =
+    world.prompter.interactive &&
+    (await world.prompter.confirm(`${row.target} was changed after the run that stopped (what it held before is in ${row.backup}). Is it right as it stands? init tests it with the web server and keeps it`));
+  if (!right) throw refuse('refused.unfinished', ...changedFileLines(row));
+  const problem = keepOperatorFile(ctx, row.item, row.target);
+  if (problem !== null) throw refuse('refused.unfinished', ...problem.split('\n').map(line => `provision init: ${line}`), ...changedFileLines(row));
+  sinks.out(`resume: [kept] ${row.item}: ${row.target} stays as it is (the web server accepted it)`);
+}
+
 export async function runInit(argv: readonly string[], deps: InitDeps = initHostDeps()): Promise<number> {
-  const guardedOut = guarded(deps.out);
-  const guardedErr = guarded(deps.err);
-  const sinks: Sinks = { out: line => guardedOut(sanitizeLine(line)), err: line => guardedErr(sanitizeLine(line)) };
+  const names = new Set<string>();
+  const guardedOut = guarded(deps.out, names);
+  const guardedErr = guarded(deps.err, names);
+  const sinks: Sinks = { out: line => guardedOut(sanitizeLine(line)), err: line => guardedErr(sanitizeLine(line)), judged: { out: line => deps.out(sanitizeLine(line)), err: line => deps.err(sanitizeLine(line)) } };
   // SEC7-199: route early EXIT.USAGE lines through sanitized + secret-guarded sinks.
   const usageErr = (line: string): void => {
     try {
@@ -2034,6 +2114,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     for (const line of refusedRerunLines(argv, deps)) usageErr(line);
     return EXIT.USAGE;
   }
+  names.add(args.instance); // and with it every default account (`<instance>_agent`…)
   for (const id of args.decide.keys()) {
     if (!isKnownItemId(id)) {
       usageErr(`provision init: --decide ${id}: no such item`);
@@ -2104,7 +2185,10 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     // nothing after them is relative to it. Leave it for `/` now, once.
     world.io.leaveWorkingDirectory();
     const initDir = join(world.initBase, args.instance);
-    rerunOfRun = () => rerunCommand(args.instance, keptInstallOf(world, initDir), world.io.readRootFile(join(initDir, STAGE_DIR_NAME, INVOCATION_NAME)));
+    // Until everything of it is in place, a run given a source is repeated WITH it (rerunCommand's sourceOwed).
+    let sourceOwed = args.source !== null;
+    const rerun = () => rerunCommand(args.instance, keptInstallOf(world, initDir), world.io.readRootFile(join(initDir, STAGE_DIR_NAME, INVOCATION_NAME)), sourceOwed);
+    rerunOfRun = rerun;
     // `--abort` for an instance init never ran here: nothing to forget — and no lock file, no
     // directory is created to say so (review3 #6).
     if (args.abort && world.fs.lstat(initDir) === null) return abortRun(world, sinks, initDir);
@@ -2144,11 +2228,11 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     if (!dry) sweepLeftovers(world, sinks);
 
     // 3. Inputs.
-    const inputs = readInputs(world, args, initDir, journal, lockState);
+    let inputs = readInputs(world, args, names, initDir, journal, lockState);
     if (inputs.journalOpen.length > 0 && !args.resume) {
-      const names = [...new Set(inputs.journalOpen.map(record => record.item))].join(', ');
-      if (dry) sinks.out(`provision init: an earlier run did not finish (${names}); a real run needs --resume`);
-      else throw refuse('refused.unfinished', `provision init: an earlier run did not finish: ${names} — re-run with --resume`);
+      const open = [...new Set(inputs.journalOpen.map(record => record.item))].join(', ');
+      if (dry) sinks.out(`provision init: an earlier run did not finish (${open}); a real run needs --resume`);
+      else throw refuse('refused.unfinished', `provision init: an earlier run did not finish: ${open} — re-run with --resume`);
     }
 
     // 4. Discovery and comparison. A statement about the host an earlier run was given
@@ -2160,7 +2244,8 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     if (args.resume && journal !== null && journal.openUnfinished.length > 0) {
       const layout = computed.completion.layout;
       if (layout === null) throw refuse('refused.unfinished', 'provision init: --resume needs a declaration whose layout derives; fix the draft first');
-      const resumed = resumeOpen(journal.openUnfinished, actContext({ world, sinks, layout, facts: computed.facts, completion: computed.completion, inputs, journal, lock: lock as LockHandle, secrets: {}, answers, verified: null }));
+      const ctx = actContext({ world, sinks, layout, facts: computed.facts, completion: computed.completion, inputs, journal, lock: lock as LockHandle, secrets: {}, answers, verified: null });
+      const resumed = resumeOpen(journal.openUnfinished, ctx);
       for (const row of resumed.settled) sinks.out(`resume: [${row.phase}] ${row.item}: ${row.detail}`);
       // An idempotent action is not settled by resume but by the run below, which re-observes it and
       // acts again with its own begin: its old begin is closed now, or it would stay open forever.
@@ -2170,9 +2255,8 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
         }
         sinks.out(`resume: ${item} is re-run below`);
       }
-      if (resumed.decisions.length > 0) {
-        throw refuse('refused.unfinished', ...resumed.decisions.map(row => `provision init: ${row.item}: '${row.target}' matches neither the shown nor the written bytes — compare it with ${row.backup} and fix it by hand, then re-run`));
-      }
+      for (const row of resumed.decisions) await settleChangedFile(world, sinks, ctx, row);
+      inputs = { ...inputs, history: journal.records() }; // what the resume just closed counts below
       computed = compute(world, inputs, observe(), answers);
     }
     const problems = unknownAnswers(computed.items, answers);
@@ -2237,7 +2321,6 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     // pre-P2 rule, heldBackByManual). A non-blocking one is listed at the end of the run.
     const needsAction = needsActionOf(resolution, unasked);
     const blockingAction = needsAction.filter(item => item.blocking && !item.optional);
-    const rerun = () => rerunCommand(args.instance, keptInstallOf(world, initDir), world.io.readRootFile(join(initDir, STAGE_DIR_NAME, INVOCATION_NAME)));
     if (blockingOpen.length > 0 || blockingAction.length > 0) {
       // What the next run REALLY asks (C10 S1 F2, S4 F2; C11 S3#3): the census on the host once the
       // prerequisite is done — the decisions, the confirmation, the values — never a kept answer.
@@ -2262,7 +2345,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     if (!interactive) {
       for (const item of runnable.filter(row => row.action?.kind === 'pair_package')) {
         secretOpen.push(Object.freeze({ ...item, list: 'decision', title: `${item.title}: needs a terminal (the passphrase is shown once)`,
-          commands: computed.completion.layout === null ? [...item.commands] : twoMachineInstructions(computed.completion.layout, args.pairName, null, siteOrigin(computed.completion.layout, computed.completion.vhost)),
+          commands: computed.completion.layout === null ? [...item.commands] : twoMachineInstructions(computed.completion.layout, inputs.args.pairName, null, siteOrigin(computed.completion.layout, computed.completion.vhost)),
         }) as Item);
       }
     }
@@ -2290,6 +2373,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
       }
     }
 
+    sourceOwed = sourceOwed && !sourceTaken(computed.items, report);
     // 8. Still to do; cleanup.
     const still = [
       ...resolution.manual
@@ -2310,7 +2394,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
       sinks.out('still to do:');
       for (const line of still) sinks.out(`  ${line}`);
     }
-    printUndo(sinks, report.undoIfAbandoned);
+    printUndo(sinks, report.ok ? [] : report.undoIfAbandoned, report.ok ? [] : uninstallCommands(world, layout, initDir));
     // The non-blocking needs_action decisions (a blocking one refused above): last, with their facts
     // and commands, and how to run init again once they are done (the kept copy is looked for NOW:
     // this run's keep_ref may just have written it).
@@ -2322,7 +2406,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     let unread: string | null = null;
     const stillNeeded = needsActionAfter(needsAction, report.outcomes.some(outcome => outcome.status === 'done'), () => {
       try {
-        return compute(world, readInputs(world, args, initDir, journal, lockState), observe(), answers).items;
+        return compute(world, readInputs(world, args, names, initDir, journal, lockState), observe(), answers).items;
       } catch (error) {
         unread = (error instanceof Error ? error.message : String(error)).split('\n', 1)[0] ?? '';
         return needsAction;
@@ -2374,7 +2458,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
       await offerKitRemoval(world, args, sinks, journal);
       sinks.out(`provision init: instance '${args.instance}' ${runnable.length === 0 ? 'is right; nothing was changed' : 'converged'}`);
       // 9. The last screen: the end is proved from outside.
-      printFinalScreen(world, sinks, computed, args, report, secrets, rerun(), inputs.history);
+      printFinalScreen(world, sinks, computed, inputs.args, report, secrets, rerun(), inputs.history);
     }, () => { settledAtEnd = true; });
     return EXIT.OK;
   } catch (error) {
@@ -2635,13 +2719,30 @@ function needsActionAfter(needsAction: readonly Item[], changed: boolean, rejudg
 }
 
 /**
+ * The first lines of that list once this run installed the agent and its declaration (owner ruling
+ * 2026-12-24): `provision uninstall`, which takes away what the lines below it do not — services, files,
+ * PHP pool, virtual host lines, accounts. Root's own install.sh runs it; before init kept one, `--keep`
+ * makes it from the installed tree, after the same walk. None while either is missing: nothing was provisioned.
+ */
+function uninstallCommands(world: InitWorld, layout: AgentLayout | null, initDir: string): string[] {
+  const isFile = (path: string): boolean => world.fs.lstat(path)?.type === 'file';
+  if (layout === null || !isFile(layout.declarationPath)) return [];
+  const uninstall = keptVerbCommand(world.initBase, layout.instance, KEPT_UNINSTALL_VERB);
+  if (isFile(join(initDir, KEPT_DIR_NAME, KEPT_INSTALL_NAME))) return [uninstall];
+  const installed = `${layout.agentDir}/deploy/install.sh`;
+  return isFile(installed) ? [`sh ${installed} ${layout.instance} --keep`, uninstall] : [];
+}
+
+/**
  * What a failed run left changed, and how to take it back — ONLY for an operator who abandons the
  * install (C8 S4 F3). Never "still to do": a re-run keeps these changes and goes on from them.
  */
-function printUndo(sinks: Sinks, undo: readonly string[]): void {
+function printUndo(sinks: Sinks, own: readonly string[], uninstall: readonly string[]): void {
+  const undo = [...uninstall, ...own];
   if (undo.length === 0) return;
   sinks.out('to undo what this run changed — ONLY if you abandon the install (a re-run keeps these changes and goes on; do not run them to finish):');
   for (const line of undo) sinks.out(`  $ ${line}`);
+  if (uninstall.length > 0) sinks.out('  uninstall lists what it removes and asks first: the services, the files, the virtual host lines and the accounts. A userdel or groupdel below it then finds nothing to remove');
 }
 
 /**

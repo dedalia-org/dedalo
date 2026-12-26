@@ -51,7 +51,7 @@
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readMigrationLedger } from '../../install/db/migration_ledger.ts';
@@ -73,7 +73,14 @@ import { DOOR_CLASSES, doorClassOf, enterDoor } from '../../src/core/update/door
 import { releaseVersionOfTag } from '../../src/core/update/release_identity.ts';
 import { ANCILLARY_RECONCILERS } from '../../src/core/update/run/ancillary.ts';
 import { type RunEffects, startUpdateRun } from '../../src/core/update/run/executor.ts';
-import { createRunJournal, type RunJournal } from '../../src/core/update/run/journal.ts';
+import {
+	createRunJournal,
+	type RunJournal,
+	readableInFlightRun,
+	runDoorBlock,
+	transition,
+	writeRunJournal,
+} from '../../src/core/update/run/journal.ts';
 import { planRun } from '../../src/core/update/run/plan.ts';
 import { failureExit } from '../../src/core/update/run/rollback.ts';
 import { happyPath, isTerminal, TERMINAL_STATES } from '../../src/core/update/run/states.ts';
@@ -327,6 +334,8 @@ async function maintenanceAfter(
 				maintenance = on;
 			},
 		},
+		stopRequested: () => false,
+		imageRequestOutstanding: () => false,
 		preflight: async () => (scenario === 'REFUSED' ? 'planted refusal' : null),
 		backup: async () => {
 			if (scenario === 'FAILED_PRE_SWAP') throw new Error('planted backup failure');
@@ -1029,6 +1038,30 @@ describe('the docs equal the code', () => {
 	test('C7 image tags (host library)', () => expect(checkImageTags(CORPUS)).toEqual([]), 30_000);
 	test('C7 release tags (release_tag.ts)', () => expect(checkReleaseTags(CORPUS)).toEqual([]));
 	test('C8 ancillary reconcilers', () => expect(checkAncillary(CORPUS)).toEqual([]));
+	test('C12 an unreadable journal beside a readable run in flight (journal.ts)', async () => {
+		const root = mkdtempSync(join(tmpdir(), 'dedalo_docs_claims_torn_'));
+		try {
+			const at = { release: '7.0.0', data: '7.0.0', model: '7.0.0' };
+			const planned = createRunJournal({ from: at, to: at, plan: [] });
+			await writeRunJournal(root, transition(planned, 'PREFLIGHT_OK'));
+			writeFileSync(join(root, '20991030T000000Z_torn.json'), '{"format":1,"run_');
+			// what the engine does…
+			expect(await readableInFlightRun(root)).not.toBeNull();
+			expect((await runDoorBlock(root))?.reason).toBe('journal_unreadable');
+			// …is what the page says
+			const claim = readFileSync(
+				join(REPO_ROOT, 'docs', 'administration', 'updates', 'index.md'),
+				'utf8',
+			)
+				.split('\n')
+				.find((line) => /^- An unreadable journal\b/.test(line));
+			expect(claim).toMatch(/blocks every new run/);
+			expect(claim).toMatch(/readable\W+ run in flight beside it still is/);
+			expect(claim).not.toMatch(/resumes nothing/);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
 	test('C9 verify predicates', () => expect(checkVerify(CORPUS)).toEqual([]));
 	test('C10 ontology precondition (loader + planner)', () =>
 		expect(checkPrecondition(CORPUS)).toEqual([]));

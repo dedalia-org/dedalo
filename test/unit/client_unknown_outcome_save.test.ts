@@ -31,9 +31,10 @@
  * DB-less → hermetic tier.
  */
 import { describe, expect, test } from 'bun:test';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import type { ToolActionSpec, ToolServerModule } from '../../src/core/tools/module.ts';
+import { serveToolClient } from '../helpers/served_tool_client.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 const read = (rel: string): string => readFileSync(join(REPO_ROOT, rel), 'utf8');
@@ -117,6 +118,13 @@ function creationSends(
 		});
 	}
 	return out;
+}
+
+/** The next CALL of request_once from `from` (awaited, or handed on by an arrow), or -1. */
+function nextRequestOnce(source: string, from: number): number {
+	const call = /(?:\bawait |=> )(?=request_once\()/g;
+	call.lastIndex = from;
+	return call.exec(source) === null ? -1 : call.lastIndex;
 }
 
 function browserJsFiles(): string[] {
@@ -556,7 +564,7 @@ describe('a creation answer rendered as state re-reads when it is the earlier re
 			const source = readFileSync(file, 'utf8');
 			let from = 0;
 			for (;;) {
-				const at = source.indexOf('await request_once(', from);
+				const at = nextRequestOnce(source, from);
 				if (at < 0) break;
 				from = at + 1;
 				// the door's own function: up to the next top-level //end marker
@@ -612,11 +620,11 @@ describe('no door writes into an earlier creation', () => {
 			const source = readFileSync(file, 'utf8');
 			let from = 0;
 			for (;;) {
-				const at = source.indexOf('await request_once(', from);
+				const at = nextRequestOnce(source, from);
 				if (at < 0) break;
 				from = at + 1;
 				doors++;
-				const key = source.slice(at).match(/^await request_once\(\s*'([a-z0-9_.]+)\|/)?.[1] ?? '?';
+				const key = source.slice(at).match(/^request_once\(\s*'([a-z0-9_.]+)\|/)?.[1] ?? '?';
 				const end = source.indexOf('//end ', at);
 				const door = source.slice(at, end < 0 ? undefined : end);
 				if (
@@ -685,7 +693,92 @@ describe('a door showing its creation in place refreshes when the settle finds i
 			// the door's options object follows its key: a FUNCTION, never null
 			const options = source.slice(at, at + 800);
 			expect(source.lastIndexOf('request_once(', at)).toBeGreaterThan(at - 200);
-			expect(options).toMatch(/\bon_settled\s*:\s*\(\)\s*=>/);
+			expect(options).toMatch(/\bon_settled\s*:\s*\(\w*\)\s*=>/);
 		});
 	}
+});
+
+describe('a term move whose answer was lost', () => {
+	type Term = { ts_id: string; section_tipo: string; section_id: number };
+	const TS = 'core/ts_object/js';
+	const term = (section_id: number): Term => ({
+		ts_id: `test52_${section_id}`,
+		section_tipo: 'test52',
+		section_id,
+	});
+	const ids = (level: { children_data: { ar_children_data: Term[] } }) =>
+		level.children_data.ar_children_data.map((el) => el.section_id);
+
+	test('a term held past the loaded page is not drawn under the parent it left (RDF-53)', async () => {
+		const globals = globalThis as unknown as Record<string, unknown>;
+		const before = ['get_label', 'SHOW_DEBUG'].map((key) => [key, globals[key]] as const);
+		Object.assign(globals, { get_label: {}, SHOW_DEBUG: false });
+		const told: string[] = [];
+		const served = serveToolClient(
+			[],
+			{
+				common: function common() {},
+				event_manager: { publish: (_: string, { type }: { type: string }) => told.push(type) },
+				outcome_unknown: () => true,
+				bound_sqo_limit: (limit: number) => limit,
+			},
+			[`${TS}/ts_object.js`, `${TS}/sibling_order.js`, 'core/common/js/api_error.js'],
+		);
+		try {
+			const { ts_object } = await served.load(`${TS}/ts_object.js`);
+			const { ApiError } = await served.load('core/common/js/api_error.js');
+			// what the server holds, by parent; each level loaded one page of 2
+			const stored: Record<number, Term[]> = {
+				1: [term(11), term(12), term(13), term(99)],
+				2: [term(21), term(22), term(23)],
+			};
+			const level = (section_id: number, waiting: Term[]) =>
+				Object.assign(Object.create(ts_object.prototype), {
+					...term(section_id),
+					status: 'rendered',
+					children_container: {},
+					children_data: {
+						ar_children_data: [...(stored[section_id] ?? []).slice(0, 2), ...waiting],
+						pagination: { total: stored[section_id]?.length, limit: 2, offset: 0 },
+						out_of_place: waiting.map((el) => `${el.section_tipo}_${el.section_id}`),
+					},
+					get_children_data: async ({ pagination }: { pagination: { limit: number } }) => ({
+						ar_children_data: (stored[section_id] ?? []).slice(0, pagination.limit),
+						pagination: { ...pagination, total: stored[section_id]?.length },
+					}),
+					async update_children_state(
+						this: { children_data: unknown },
+						options: { children_data: unknown },
+					) {
+						this.children_data = options.children_data;
+						return true;
+					},
+				});
+			const old_parent = level(1, [term(99)]);
+			const target = level(2, []);
+			expect(ids(old_parent), 'held after the loaded page').toEqual([11, 12, 99]);
+			target.update_parent_data = async () => {
+				stored[2]?.push(...(stored[1]?.splice(3) ?? []));
+				return { ok: false, error: new ApiError({ code: 'client.timeout' }) };
+			};
+			await target.swap_parent({
+				moving_instance: term(99),
+				old_parent_instance: old_parent,
+			});
+			expect(told).toEqual(['warning']);
+			expect(ids(old_parent)).toEqual([11, 12]);
+			expect(ids(target)).toEqual([21, 22]);
+			expect(old_parent.children_data.out_of_place).toEqual([]);
+			// an add still keeps what waits past the loaded page (RDA-1220)
+			const searched = level(2, [term(99)]);
+			await searched.reload_children_after_add();
+			expect(ids(searched)).toEqual([21, 22, 99]);
+		} finally {
+			rmSync(served.root, { recursive: true, force: true });
+			for (const [key, value] of before) {
+				if (value === undefined) Reflect.deleteProperty(globals, key);
+				else globals[key] = value;
+			}
+		}
+	});
 });

@@ -32,7 +32,8 @@
  * src/rules/host_map.ts (IDENTITIES_FILE).
  */
 import { createHash } from 'node:crypto';
-import { MAP_GRAMMAR } from '../rules/directives';
+import { envelopeProblem, MAP_GRAMMAR } from '../rules/directives';
+import type { HostMapIdentities, HostMapIdentity } from '../rules/host_map';
 
 export { MAP_GRAMMAR };
 
@@ -56,6 +57,7 @@ export const MAP_RENDERER_FILES: readonly string[] = Object.freeze([
   'src/rules/host_map.ts',
   'src/rules/host_map_main.ts',
   'src/rules/txn.ts',
+  'src/write_all.ts',
 ]);
 
 /**
@@ -78,6 +80,17 @@ export const MAP_RENDERER_HISTORY: readonly { readonly revision: number; readonl
   { revision: 12, digest: 'e06018055fcbdc9bc7bb23ced5359c8bfff1dc9113c3ce48394a1fa9d7826eee' }, // SEC7 S3 merge: hostLocks/v2Shared root-only, contrib cap, directives ifProblem strict '$' parsing, v2.unit collision & cross-instance envelope checks
   { revision: 13, digest: 'f85dc52a278ef33172fdf9ac880dc353f915ac6f58446c1b5f4e2d6969359c46' }, // host_map.ts: two instances may share one envelope (G3-R1-publication#4-2); txn.ts dirMode optional (#1-1); exec/roots/directives comments
   { revision: 14, digest: '8c79d4ec8df0e8273d99c91f9ff45f99dea344df1c38b67d8ac4d99fc2747405' }, // exec.ts: the agent waits ROOT_UNIT_START_WAIT_MS on root's oneshots
+  { revision: 15, digest: '067188e63df515c34550664d3f12d14ffd3b0fb50b7803a313eeda7e0d9e643e' }, // RDA-411/455/472: txn.ts serves and restores only root's own file, says what a rollback restored; host_map.ts clears a binding; RDA-416/493: directives.ts marker paths and comment groups; RDA-572: write_all.ts
+  { revision: 16, digest: 'a31ae72d76f93785819bceead3a7d12902dba645296448f5cf6cd3082675ba76' }, // layout.ts, exec.ts, exec_contract.ts: API v2 leaves the state root (owner decision 2026-12-23, item 15); no rule of the map changes
+  { revision: 17, digest: 'c1f80fea1637882dd5442452ec1280e47e9dc7d0125bb3e89b41af3efeb372e5' }, // owner decision 17 (SEC7-202): host_map.ts identities.json declares each instance's envelope; layout.ts media.url_dir, media.image_folder; directives.ts envelopeFolders
+  { revision: 18, digest: 'db8c33add00501c7946d38a997d8a5afaf663587211543f016fc16823b475cc3' }, // RDA-622: layout.ts, the PHP version in the Debian v1 pool's socket name
+  { revision: 19, digest: '18f49070b3a913f78c81bff6c5b1c6f0b66fd556e2667e281d8587698eccba11' }, // RDA-838: errors.ts current_changed; RDA-785: flock.ts, lock.ts comments; no rule of the map changes
+  { revision: 20, digest: '5284f5fbb3a70d51a2af5914cb71f198594154f1fb9236c92ffaa63baf043112' }, // RDA-1592: exec.ts rulesApplierExec, the setpriv fact is a seam; no rule of the map changes
+  { revision: 21, digest: 'a546b5de3e23138132dfd4979e33f35fa98d90f6462264de9e65f2bdbd887c9b' }, // RDA-1769: roots.ts, a boot refuses a root-owned entry the agent owns; no rule of the map changes
+  { revision: 22, digest: 'a90f0d8e403436d0c1929f2f463bc7ce42c73e0b04f8b31185f0e77c7ffa7c9e' }, // RDA-1790: directives.ts, no `${NAME}` in an Apache directive line; no rule of the map changes
+  { revision: 23, digest: '4279a65ff435232952133ce9b10daa54c3881f38d0b64de99c4fd350e3706d2e' }, // I-undo-late: exec.ts, exec_contract.ts, the commands of `provision uninstall`; no rule of the map changes
+  { revision: 24, digest: '9c698dc2af6a0425220540098a494159c01e406e1b1db290f34b138542e92eed' }, // RDF-61: exec.ts, the unit names of a long instance; no rule of the map changes
+  { revision: 25, digest: '2df0b56cdbec061b58d3756889f57a95203c06fcce58e320415b84e25455f9e5' }, // VM tests F6, F9: layout.ts, exec.ts, one pattern for composed unit names, one Apache dump binary; no rule of the map changes
 ]);
 /** This tree's revision: the last of MAP_RENDERER_HISTORY. */
 export const MAP_RENDERER_REVISION: number = (MAP_RENDERER_HISTORY.at(-1) as { revision: number }).revision;
@@ -167,14 +180,21 @@ export function rendererInstallDecision(
   return own.digest === installed.digest ? { install: false, why: 'same' } : { install: false, why: 'mismatch' };
 }
 
-/** `identities.json`: `{<instance>: <agent uid>}` of every nginx conf_d declaration, sorted, canonical. */
-export function renderIdentities(identities: Readonly<Record<string, number>>): string {
-  const sorted: Record<string, number> = {};
+/** One entry of identities.json: `{uid, envelope}`, or the uid alone where no envelope is declared. */
+function identityValue(instance: string, { uid, envelope }: HostMapIdentity): number | HostMapIdentity {
+  if (!Number.isSafeInteger(uid) || uid < 0) throw new Error(`renderer: uid of '${instance}' is not a uid`);
+  if (envelope === null) return uid;
+  const problem = envelopeProblem(envelope);
+  if (problem !== null) throw new Error(`renderer: envelope of '${instance}': ${problem}`);
+  return { uid, envelope };
+}
+
+/** `identities.json` of every nginx conf_d declaration, sorted, canonical (host_map.ts parseIdentities reads it). */
+export function renderIdentities(identities: HostMapIdentities): string {
+  const sorted: Record<string, number | HostMapIdentity> = {};
   for (const instance of Object.keys(identities).sort()) {
-    const uid = identities[instance] as number;
     if (!INSTANCE.test(instance)) throw new Error(`renderer: '${instance}' is not an instance name`);
-    if (!Number.isSafeInteger(uid) || uid < 0) throw new Error(`renderer: uid of '${instance}' is not a uid`);
-    sorted[instance] = uid;
+    sorted[instance] = identityValue(instance, identities[instance] as HostMapIdentity);
   }
   return `${JSON.stringify(sorted, null, 2)}\n`;
 }

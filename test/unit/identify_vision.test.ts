@@ -978,6 +978,66 @@ describe('src/ai/identify — vision.ts is inside the no-write gate', () => {
  * request 'external_ok' unconditionally, so a forbidden section's labels — and
  * its records' photographs — left under allow_external.
  */
+describe('proposeFromVision — the meter runs only for a call that is made (RDA-670)', () => {
+	const metered = async (overrides: Partial<VisionProposeInput>, llm = fakeLlm('[]')) => {
+		let charged = 0;
+		const { report } = await run('[]', {
+			resolveModel: async () => modelChoice(LOCAL_MODEL, llm.provider),
+			beforeModelCall: async () => {
+				expect(llm.requests).toHaveLength(0); // before the provider, never after
+				charged++;
+			},
+			...overrides,
+		});
+		return { charged, reason: report.declined?.reason as string | undefined };
+	};
+
+	test('one charge for a model that is asked — and it stands when the model fails', async () => {
+		expect((await metered({})).charged).toBe(1);
+		const failing = fakeLlm(() => {
+			throw new Error('connection reset');
+		});
+		expect(await metered({}, failing)).toEqual({ charged: 1, reason: 'model_error' });
+	});
+
+	test('no charge for any decline that asks nobody', async () => {
+		const external = async () => modelChoice(EXTERNAL_MODEL, fakeLlm('[]').provider);
+		const declines: Record<string, Partial<VisionProposeInput>> = {
+			no_vision_model: { resolveModel: async () => ({ ok: false, message: 'none' }) },
+			model_not_vision_capable: {
+				resolveModel: async () =>
+					modelChoice({ ...LOCAL_MODEL, vision: false }, fakeLlm('[]').provider),
+			},
+			egress_forbidden: { resolveModel: external },
+			no_open_criteria: { componentGrant: async () => 0 },
+			no_photograph: { extractImage: async () => null },
+			unsupported_image_format: { extractImage: async () => extractedImage(PDF_BASE64) },
+			no_vocabulary: { resolveVocabulary: async () => [] },
+		};
+		for (const [reason, overrides] of Object.entries(declines)) {
+			expect(await metered(overrides)).toEqual({ charged: 0, reason });
+		}
+		const restricted = await metered({
+			resolveModel: external,
+			egressPolicy: 'allow_external',
+			recordEgress: restricting('test3'),
+		});
+		expect(restricted).toEqual({ charged: 0, reason: 'egress_forbidden' });
+	});
+
+	test('a refused charge propagates: the model is not asked and it is not a model failure', async () => {
+		const llm = fakeLlm('[]');
+		const refused = run('[]', {
+			resolveModel: async () => modelChoice(LOCAL_MODEL, llm.provider),
+			beforeModelCall: async () => {
+				throw new Error('budget refused');
+			},
+		});
+		await expect(refused).rejects.toThrow('budget refused');
+		expect(llm.requests).toHaveLength(0);
+	});
+});
+
 describe('proposeFromVision — record egress (RCY-083)', () => {
 	const external = (overrides: Partial<VisionProposeInput>) => {
 		const llm = fakeLlm(JSON.stringify([{ criterion_id: 'deity', value_id: 'term1_10' }]));

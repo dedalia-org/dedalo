@@ -282,6 +282,43 @@ describe.if(DB_READY)('the cap at the three doors', () => {
 		}
 	});
 
+	test('diffuse of a user at the ACTIVE JOB cap (RDA-466): refused with the limit, nothing queued, the slot is back', async () => {
+		await sql.unsafe(
+			`INSERT INTO "${DIFFUSION_JOBS_TABLE}" (client_process_id, owner_user_id, spec)
+			 SELECT 'full_${ELEMENT}', $1, jsonb_build_object('diffusion_element_tipo', '${ELEMENT}', 'section_tipo', 'zzfull' || n)
+			   FROM generate_series(1, 10) AS n`,
+			[reader.userId],
+		);
+		try {
+			const refusal = await refusalOf(
+				diffuseAction(
+					{
+						action: 'diffuse',
+						dd_api: 'dd_diffusion_api',
+						source: { section_tipo: ACL_GRANTED_SECTION },
+						sqo: { section_tipo: [ACL_GRANTED_SECTION], limit: 1 },
+						options: {
+							type: 'sql',
+							diffusion_element_tipo: ELEMENT,
+							total: 1,
+							process_id: label(),
+							stub_run: true,
+						},
+					} as never,
+					reader,
+				),
+			);
+			expect(refusal.code).toBe('diffusion.too_many_user_jobs');
+			expect(refusal.details).toEqual({ limit: 10 });
+			expect(await getJobByClientProcessId(label(), null)).toBeNull();
+			expect(openFollowStreams(reader.userId)).toBe(0);
+		} finally {
+			await sql.unsafe(`DELETE FROM "${DIFFUSION_JOBS_TABLE}" WHERE client_process_id = $1`, [
+				`full_${ELEMENT}`,
+			]);
+		}
+	});
+
 	test('get_process_status past the cap is refused; under it the stream holds a slot until it ends', async () => {
 		const status = { action: 'get_process_status', process_id: label(), update_rate: 250 } as never;
 		const refusal = await withCapHeld(reader.userId, () =>

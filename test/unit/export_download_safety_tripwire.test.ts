@@ -413,8 +413,8 @@ describe('markup: a complete document that runs nothing', () => {
 
 /** The origin buildExportBytes makes media URLs absolute with (its default). */
 const EXPORT_ORIGIN = 'https://dedalo.fixture.example.test';
-/** A safe-scheme IRI / relative media URL that close their attribute if unescaped. */
-const BREAKOUT_IRI = 'https://iri.example.test/a" onmouseover="alert(1)" x="<script>';
+/** A safe-scheme IRI / relative media URL that close their attribute if unescaped (no space in the IRI: a link's address ends there, RDA-1468). */
+const BREAKOUT_IRI = 'https://iri.example.test/a"onmouseover="alert(1)"x="<script>';
 const BREAKOUT_MEDIA = `/dedalo/media/a.jpg' onerror='alert(2)' "><script>alert(3)</script>`;
 
 function attributeHazardExport(): ExportProtocolLine[] {

@@ -37,6 +37,7 @@ import {
 } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { config } from '../../src/config/config.ts';
 import {
 	formatProxyBodyLimits,
 	PROXY_LIMITS_KEY,
@@ -91,6 +92,7 @@ import {
 } from '../../src/core/install/install_plan.ts';
 import { installerIdentity } from '../../src/core/install/installer_identity.ts';
 import { STATE_FILE } from '../../src/core/install/run_files_core.ts';
+import { buildNginxMap } from '../../src/core/media/protection.ts';
 import { BUILD_INFO_PATH, parseReleaseVersion } from '../../src/core/update/release_identity.ts';
 import type { HostVariant } from '../helpers/install_host_scratch.ts';
 import {
@@ -152,6 +154,41 @@ async function installedScene(variant: HostVariant = SCENE_VARIANT): Promise<Sce
 		warn: (line: string) => void said.push(`warn: ${line}`),
 	};
 	return { host, stage, calls: [], said, notes };
+}
+
+/**
+ * The live instance's documented way out and back: `--abort`, then `--resume` — both by
+ * the installer of the release the refresh ran from (its stage). Answers the resume.
+ */
+async function abortThenResume(
+	scene: Scene,
+	variant: HostVariant,
+	between: () => void = () => {},
+): Promise<Awaited<ReturnType<typeof runHost>>> {
+	const plan = productionPlan(variant).plan;
+	const host = { root: scene.host.root, source: scene.stage };
+	const abort = await runHost(host, laterRequest('abort', plan));
+	expect(abort.outcome.result, String(abort.outcome.message)).toBe('aborted');
+	between();
+	// The scratch world once the resume starts the services again (its `until`s are sticky).
+	const responses = join(scene.host.root, SCRATCH_DIR, 'responses.json');
+	const answers = [
+		{
+			match: '/usr/bin/curl -s -o /dev/null -w %{http_code} --max-time 10 --unix-socket',
+			stdout: '200',
+		},
+		{ match: `/usr/bin/systemctl is-active dedalo-ts-watchdog@${INSTANCE}.timer` },
+		{
+			match: `/usr/bin/getent passwd dw_${INSTANCE}`,
+			after: '/usr/sbin/useradd',
+			stdout: `dw_${INSTANCE}:x:998:998::/nonexistent:/usr/sbin/nologin\n`,
+		},
+	];
+	writeFileSync(
+		responses,
+		JSON.stringify([...answers, ...JSON.parse(readFileSync(responses, 'utf8'))]),
+	);
+	return runHost(host, laterRequest('resume', plan));
 }
 
 function stamp(tree: string, content: string): void {
@@ -893,6 +930,46 @@ describe('owner ruling 2026-12-06 #1: a raised body cap has ONE path — --refre
 		await raisedAndJudged(SCENE_VARIANT, 'json');
 	});
 
+	test('RDA-086: after a refresh that moved a cap, a live --abort and its --resume put the site back with the raised limits', async () => {
+		for (const variant of [SCENE_VARIANT, APACHE_VARIANT]) {
+			const scene = await installedScene(variant);
+			const { ctx, live } = raise(scene);
+			refreshUnitsVerb(INSTANCE, depsOf(scene));
+			const resumed = await abortThenResume(scene, variant);
+			expect(resumed.outcome.message).toBeNull();
+			expect(resumed.outcome.result).toBe('complete');
+			expect(readFileSync(join(scene.host.root, sitePath(ctx)), 'utf8')).toBe(
+				siteText(live, certificatePaths(live)),
+			);
+		}
+	});
+
+	test('RDA-086: only the steps after the engine are re-frozen; an installer whose own files changed is still refused', async () => {
+		const scene = await installedScene();
+		const digests = () =>
+			readRecordFile(scene).preflight.host.commands_digest as Record<string, string>;
+		const shown = digests();
+		raise(scene);
+		refreshUnitsVerb(INSTANCE, depsOf(scene));
+		const moved = Object.keys(shown).filter((step) => shown[step] !== digests()[step]);
+		expect(moved).toContain('host_web_site');
+		expect(moved).toContain('host_units');
+		expect(moved).not.toContain('host_runtime');
+		expect(Object.keys(digests())).toEqual(Object.keys(shown));
+		const template = join(scene.stage, 'deploy/systemd/dedalo-ts@.service');
+		const resumed = await abortThenResume(scene, SCENE_VARIANT, () =>
+			writeFileSync(template, `${readFileSync(template, 'utf8')}# edited\n`),
+		);
+		expect(resumed.outcome.message).toContain(
+			'the commands of host_units are not the ones this install showed',
+		);
+	});
+
+	function readRecordFile(scene: Scene) {
+		const file = join(scene.host.root, `/var/lib/dedalo-install/${INSTANCE}`, STATE_FILE);
+		return JSON.parse(readFileSync(file, 'utf8'));
+	}
+
 	test('a configuration test that HANGS is killed at the bound (124): the previous site restored, the verb refuses', async () => {
 		const scene = await installedScene();
 		const { ctx } = raise(scene);
@@ -924,7 +1001,7 @@ describe('owner ruling 2026-12-06 #1: a raised body cap has ONE path — --refre
 			},
 		});
 		expect(() => refreshUnitsVerb(INSTANCE, deps)).toThrow(
-			`the install record of '${INSTANCE}' vanished during the refresh — the units and the site carry the new body caps, the record does not; run --refresh-units again`,
+			`the install record of '${INSTANCE}' vanished during the refresh — the units and the site are re-rendered, the record does not say so; run --refresh-units again`,
 		);
 	});
 
@@ -1183,22 +1260,33 @@ describe('review C7a: the site door re-renders an earlier render, claims an unow
 		expect(order(scene)).not.toContain('reload nginx');
 	});
 
-	/** A generated map's SVG envelope line serving `prefix` (web/nginx.ts mapEnvelopePrefix). */
-	const mapText = (prefix: string) =>
-		`# config-hash: scratch\nmap $uri $dedalo_svg_disposition {\n\t"~^/dedalo/${prefix}/(?:[^/]+/)*svg/" inline;\n}\n`;
+	/** The map the ENGINE generates, serving `prefix` (never a hand-written line: RDA-596). */
+	const mapText = (prefix: string) => {
+		const generated = buildNginxMap();
+		const own = `^/dedalo/${config.mediaDir}/${config.media.image.folder.replace(/^\/+|\/+$/g, '')}/`;
+		expect(generated).toContain(own);
+		return generated.replaceAll(own, `^/dedalo/${prefix}/`);
+	};
+	/** The same map as the releases up to 7.0.0-beta.10 wrote it: case-sensitive keys. */
+	const beta10MapText = (prefix: string) => mapText(prefix).replaceAll('"~*', '"~');
 
 	/** A sibling whose root map copy serves /dedalo/media/image/; the staged render serves `ours`. */
-	function siblingPrefixScene(scene: Scene, ours: string): RefreshUnitsVerbDeps {
+	function siblingPrefixScene(
+		scene: Scene,
+		ours: string,
+		sibling = mapText('media/image'),
+		staged = mapText(ours),
+	): RefreshUnitsVerbDeps {
 		plantStaleSibling(scene.host, 'other');
 		const theirs = join(scene.host.root, nginxRuleCopies('other').map);
 		mkdirSync(dirname(theirs), { recursive: true });
-		writeFileSync(theirs, mapText('media/image'));
+		writeFileSync(theirs, sibling);
 		const staging = `/etc/nginx/dedalo/.stage-${INSTANCE}`;
 		return depsOf(scene, {
 			runRoot: (argv) => {
 				scene.calls.push(['<root>', ...argv]);
 				if (argv.includes(staging))
-					writeFileSync(join(scene.host.root, staging, 'media_protection_map.conf'), mapText(ours));
+					writeFileSync(join(scene.host.root, staging, 'media_protection_map.conf'), staged);
 				return { exitCode: 0, output: '' };
 			},
 		});
@@ -1227,6 +1315,35 @@ describe('review C7a: the site door re-renders an earlier render, claims an unow
 		expect(media).toHaveLength(2);
 		expect(media[1]).toContain('--reload');
 		expect(order(scene)).toContain('daemon-reload');
+	});
+
+	test('RDA-596: a sibling copy of an earlier release is judged by its prefix: the same passes, another is refused', async () => {
+		const same = await installedScene();
+		refreshUnitsVerb(
+			INSTANCE,
+			siblingPrefixScene(same, 'media/image', beta10MapText('media/image')),
+		);
+		expect(order(same)).toContain('daemon-reload');
+		const another = await installedScene();
+		expect(() =>
+			refreshUnitsVerb(
+				INSTANCE,
+				siblingPrefixScene(another, 'media/image', beta10MapText('m2/image')),
+			),
+		).toThrow("serves the SVG prefix /dedalo/media/image/, instance other's /dedalo/m2/image/");
+	});
+
+	test('RDA-596: a map whose prefix cannot be read is refused by name, never passed', async () => {
+		for (const [sibling, staged, named] of [
+			['# no rule here\n', mapText('media/image'), "instance other's media map"],
+			[mapText('media/image'), '# no rule here\n', "this instance's engine generates"],
+		] as const) {
+			const scene = await installedScene();
+			const deps = siblingPrefixScene(scene, '', sibling, staged);
+			const before = snapshot(scene.host);
+			expect(() => refreshUnitsVerb(INSTANCE, deps)).toThrow(named);
+			expect(snapshot(scene.host)).toEqual(before);
+		}
 	});
 
 	test('RCY-209: a LIVE holder of the host-wide web lock refuses the refresh before any write; a dead one is reclaimed', async () => {
@@ -1285,6 +1402,8 @@ describe('owner ruling E4 (RCY-060): --refresh-units converts a pre-E4 Apache in
 		const state = JSON.parse(readFileSync(stateFile, 'utf8'));
 		// a pre-E4 record names no backend port (JSON.stringify drops the undefined key)
 		state.preflight.host.facts.web.backendPort = undefined;
+		// …and its web step was frozen for another site: one that proxies to no backend
+		state.preflight.host.commands_digest.host_web_site = 'f'.repeat(64);
 		state.created.host.web_group_member = member;
 		// …nor anything of the backend this install's E4 run made (a pre-E4 record never did)
 		state.created.host.web_backend_user = undefined;
@@ -1389,6 +1508,151 @@ describe('owner ruling E4 (RCY-060): --refresh-units converts a pre-E4 Apache in
 		expect(
 			lines(scene).filter((line) => line.includes(UNIT) && !line.includes('is-active')),
 		).toEqual([]);
+	});
+
+	test('RDA-086: converted, then a live --abort and its --resume: the instance is served by its own backend again', async () => {
+		const scene = await preE4Scene(false);
+		refreshUnitsVerb(INSTANCE, convertingDeps(scene));
+		const resumed = await abortThenResume(scene, APACHE_VARIANT);
+		expect(resumed.outcome.message).toBeNull();
+		expect(resumed.outcome.result).toBe('complete');
+		expect(existsSync(join(scene.host.root, `${RULES}/backend.conf`))).toBe(true);
+	});
+
+	/** A converged E4 instance: every file its render, the backend running, the log empty. */
+	async function convergedScene(variant: HostVariant = APACHE_VARIANT): Promise<Scene> {
+		const scene = await installedScene(variant);
+		refreshUnitsVerb(INSTANCE, depsOf(scene));
+		scene.calls.length = 0;
+		return scene;
+	}
+
+	/** The reloads and restarts of a run (systemctl), in order. */
+	const moves = (scene: Scene) =>
+		lines(scene).filter((line) => /^(reload|restart|daemon-reload)\b/.test(line));
+
+	/** The registry's owed reloads. */
+	function owedOf(scene: Scene): unknown {
+		const ctx = recordedPlanContext(INSTANCE, { ...depsOf(scene), source: scene.stage });
+		return ownEntry(depsOf(scene).fs, ctx.paths)?.reload_owed;
+	}
+
+	/** depsOf whose systemctl dies (as a killed run) at the first `<verb> <unit>`; the rest is logged. */
+	function dyingAt(scene: Scene, what: string, over: Partial<RefreshUnitsVerbDeps> = {}) {
+		return depsOf(scene, {
+			systemctl: (argv) => {
+				scene.calls.push([...argv]);
+				if (argv.join(' ') === what) throw new Error('killed');
+			},
+			...over,
+		});
+	}
+
+	test('RDA-275: a lost proxy secret is written again and the HOST Apache reloads after the backend — its site only includes it', async () => {
+		const scene = await convergedScene();
+		rmSync(join(scene.host.root, `${RULES}/frontend_secret.conf`));
+		const report = refreshUnitsVerb(INSTANCE, depsOf(scene));
+		expect(report.site).toBeNull();
+		const order = moves(scene);
+		expect(order.indexOf(`reload ${UNIT}`)).toBeGreaterThan(-1);
+		expect(order.indexOf('reload apache2')).toBeGreaterThan(order.indexOf(`reload ${UNIT}`));
+		const tested = lines(scene).findIndex((line) => /^<root> \S+ configtest$/.test(line));
+		expect(tested).toBeGreaterThan(-1);
+		expect(lines(scene).indexOf('reload apache2')).toBeGreaterThan(tested);
+		expect(report.next).toContain('; apache2 reloaded');
+		expect(owedOf(scene)).toBeUndefined();
+		// control: converged again, the next run touches neither
+		scene.calls.length = 0;
+		refreshUnitsVerb(INSTANCE, depsOf(scene));
+		expect(moves(scene)).toEqual(['daemon-reload']);
+	});
+
+	test('RDA-342: a refresh that stops between its writes and a reload is finished by the next one, though every byte is in place', async () => {
+		const gate = await convergedScene();
+		const ctx = recordedPlanContext(INSTANCE, { ...depsOf(gate), source: gate.stage });
+		const copy = ruleCopyFiles(ctx)[0] as string;
+		const newRules = (scene: Scene): RefreshUnitsVerbDeps['runRoot'] => {
+			const base = depsOf(scene).runRoot;
+			return (argv) => {
+				if (isMediaRules(argv)) writeFileSync(join(scene.host.root, copy), '# the gate, on\n');
+				return base(argv);
+			};
+		};
+		// the media gate's copy moved; the run is KILLED at the backend's reload — no undo ran:
+		// the registry holds what the run had recorded, the files what it had written
+		const registry = join(gate.host.root, ctx.paths.registry);
+		let killed = { registry: '', copy: '' };
+		const dying = dyingAt(gate, `reload ${UNIT}`, { runRoot: newRules(gate) });
+		expect(() =>
+			refreshUnitsVerb(INSTANCE, {
+				...dying,
+				systemctl: (argv) => {
+					if (argv.join(' ') === `reload ${UNIT}`)
+						killed = {
+							registry: readFileSync(registry, 'utf8'),
+							copy: readFileSync(join(gate.host.root, copy), 'utf8'),
+						};
+					dying.systemctl(argv);
+				},
+			}),
+		).toThrow('killed');
+		writeFileSync(registry, killed.registry);
+		writeFileSync(join(gate.host.root, copy), killed.copy);
+		gate.calls.length = 0;
+		refreshUnitsVerb(INSTANCE, depsOf(gate, { runRoot: newRules(gate) }));
+		expect(moves(gate)).toContain(`reload ${UNIT}`);
+		expect(owedOf(gate)).toBeUndefined();
+
+		// the drop-in moved and the run was killed before the restart: daemon-reload + restart
+		const unit = await convergedScene();
+		const unitRegistry = join(unit.host.root, ctx.paths.registry);
+		const dropin = join(unit.host.root, `/etc/systemd/system/${UNIT}.d/10-dedalo-install.conf`);
+		const rendered = readFileSync(dropin, 'utf8');
+		writeFileSync(dropin, "# an earlier release's\n");
+		let recorded = '';
+		const stopped = dyingAt(unit, `restart ${UNIT}`);
+		expect(() =>
+			refreshUnitsVerb(INSTANCE, {
+				...stopped,
+				systemctl: (argv) => {
+					if (argv[0] === 'restart') recorded = readFileSync(unitRegistry, 'utf8');
+					stopped.systemctl(argv);
+				},
+			}),
+		).toThrow('killed');
+		writeFileSync(unitRegistry, recorded);
+		writeFileSync(dropin, rendered);
+		unit.calls.length = 0;
+		refreshUnitsVerb(INSTANCE, depsOf(unit));
+		expect(moves(unit).slice(0, 2)).toEqual(['daemon-reload', `restart ${UNIT}`]);
+
+		// the host's site written, its reload FAILED: the next run tests and reloads it
+		const site = await convergedScene();
+		const path = join(site.host.root, sitePath(ctx));
+		const [stampLine, ...body] = readFileSync(path, 'utf8').split('\n');
+		writeFileSync(path, [stampLine, "# an earlier release's render", ...body].join('\n'));
+		expect(() => refreshUnitsVerb(INSTANCE, dyingAt(site, 'reload apache2'))).toThrow('killed');
+		site.calls.length = 0;
+		const finished = refreshUnitsVerb(INSTANCE, depsOf(site));
+		expect(finished.site).toBeNull();
+		expect(moves(site)).toContain('reload apache2');
+		expect(owedOf(site)).toBeUndefined();
+	});
+
+	test('RDA-342: an owed host reload whose configuration test fails says the server was NOT reloaded, and stays owed', async () => {
+		const scene = await convergedScene();
+		rmSync(join(scene.host.root, `${RULES}/frontend_secret.conf`));
+		const base = depsOf(scene).runRoot;
+		expect(() =>
+			refreshUnitsVerb(
+				INSTANCE,
+				depsOf(scene, {
+					runRoot: (argv) =>
+						argv[1] === 'configtest' ? { exitCode: 1, output: 'AH00526' } : base(argv),
+				}),
+			),
+		).toThrow(/was not reloaded and still runs the configuration it loaded before/);
+		expect(owedOf(scene)).toEqual(['web']);
 	});
 
 	/** The install record's `created` (the --abort's account of what the refreshes made). */
@@ -1607,7 +1871,7 @@ describe('owner ruling E4 (RCY-060): --refresh-units converts a pre-E4 Apache in
 		expect(readFileSync(template, 'utf8')).not.toBe(older);
 	});
 
-	test('review E4 #12: a RUNNING backend whose refresh fails is put back AND restarted on its restored configuration', async () => {
+	test('review E4 #12: a RUNNING backend whose reload fails is put back AND restarted on its restored configuration; RDA-770: one the refresh never reached is not', async () => {
 		const scene = await preE4Scene(true);
 		refreshUnitsVerb(INSTANCE, convertingDeps(scene));
 		const conf = join(scene.host.root, BACKEND_FILES[0] as string);
@@ -1617,17 +1881,47 @@ describe('owner ruling E4 (RCY-060): --refresh-units converts a pre-E4 Apache in
 		const running = depsOf(scene);
 		const deps = {
 			...running,
-			runRoot: (argv: readonly string[]) => backendTestFails(scene, argv) ?? running.runRoot(argv),
+			systemctl: (argv: readonly string[]) => {
+				running.systemctl(argv);
+				if (argv[0] === 'reload' && argv[1] === UNIT)
+					hostRefuse('install.step_failed', `systemctl ${argv.join(' ')} exited 1`);
+			},
 		};
-		expect(() => refreshUnitsVerb(INSTANCE, deps)).toThrow(/configuration test FAILED/);
+		expect(() => refreshUnitsVerb(INSTANCE, deps)).toThrow(/systemctl reload .* exited 1/);
 		expect(readFileSync(conf, 'utf8')).toBe(edited);
 		const order = lines(scene);
-		const test = order.indexOf(`<root> /usr/sbin/apache2 -t -f ${RULES}/backend.conf`);
+		const reload = order.indexOf(`reload ${UNIT}`);
 		const restart = order.indexOf(`<root> /usr/bin/systemctl restart ${UNIT}`);
-		expect(test).toBeGreaterThan(-1);
-		expect(restart).toBeGreaterThan(test);
-		expect(order[restart - 1]).toBe('<root> /usr/bin/systemctl daemon-reload');
+		expect(reload).toBeGreaterThan(-1);
+		expect(restart).toBeGreaterThan(reload);
+		expect(order.slice(restart - 2, restart)).toEqual([
+			'<root> /usr/bin/systemctl daemon-reload',
+			`<root> /usr/bin/systemctl reset-failed ${UNIT}`,
+		]);
 		expect(order).not.toContain(`<root> /usr/bin/systemctl disable --now ${UNIT}`);
+
+		// RDA-770: refused before the unit was signalled (its account, its configuration test):
+		// the files are put back and the backend, still serving them, keeps its requests.
+		for (const [refuse, sentence] of [
+			[(argv: readonly string[]) => backendTestFails(scene, argv), /configuration test FAILED/],
+			[
+				(argv: readonly string[]) =>
+					argv[0]?.endsWith('/id') ? { exitCode: 0, output: 'other_group\n' } : null,
+				/ONLY group/,
+			],
+		] as const) {
+			scene.calls.length = 0;
+			expect(() =>
+				refreshUnitsVerb(INSTANCE, {
+					...running,
+					runRoot: (argv: readonly string[]) => refuse(argv) ?? running.runRoot(argv),
+				}),
+			).toThrow(sentence);
+			expect(readFileSync(conf, 'utf8')).toBe(edited);
+			const touched = lines(scene).filter((line) => line.endsWith(UNIT));
+			expect(touched.filter((line) => /\b(restart|reload|stop|disable)\b/.test(line))).toEqual([]);
+			expect(touched.some((line) => line.includes('is-active'))).toBe(true);
+		}
 	});
 });
 
@@ -1766,6 +2060,40 @@ describe('RCZ-038: --refresh-units and the SELinux module, on every web server',
 		} finally {
 			holder.kill();
 			await holder.exited;
+		}
+	});
+
+	// RDA-298: the judgements that come after the lock — the media prefix, the rule copy, an
+	// existing backend account — are refusals too: none may follow a host-wide module upgrade
+	test('EL: a refused media rule copy, or a refused backend account, loads no module; a load is said', async () => {
+		for (const [variant, refuses, sentence] of [
+			[EL_NGINX, isMediaRules, /FAILED/],
+			[
+				{ ...EL_NGINX, web: 'apache' } as HostVariant,
+				(argv: readonly string[]) => argv[0]?.endsWith('/id') === true,
+				/has? ?.*ONLY group/,
+			],
+		] as const) {
+			const scene = await installedScene(variant);
+			const path = join(scene.host.root, MODULE);
+			writeFileSync(path, earlierRender());
+			const base = loadedDeps(scene).runRoot;
+			const refusing = (on: boolean) => ({
+				...loadedDeps(scene),
+				lockNotes: scene.notes,
+				runRoot: (argv: readonly string[]) => {
+					if (!refuses(argv)) return base(argv);
+					base(argv);
+					if (on) return { exitCode: isMediaRules(argv) ? 1 : 0, output: 'other_group\n' };
+					return { exitCode: 0, output: `ded_${INSTANCE}\n` };
+				},
+			});
+			expect(() => refreshUnitsVerb(INSTANCE, refusing(true))).toThrow(sentence);
+			expect(lines(scene).filter((line) => line.includes('semodule -X 400 -i'))).toEqual([]);
+			expect(scene.said).toEqual([]);
+			refreshUnitsVerb(INSTANCE, refusing(false));
+			expect(lines(scene).some((line) => line.includes('semodule -X 400 -i'))).toBe(true);
+			expect(scene.said.join('\n')).toContain('SELinux module dedalo_engine is now');
 		}
 	});
 

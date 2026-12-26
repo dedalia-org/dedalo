@@ -22,7 +22,7 @@ thin `async` runner functions — no classes, no instances.
 | module | file | binary it wraps | concern |
 | --- | --- | --- | --- |
 | **ffmpeg** | `src/core/media/engine/ffmpeg.ts` | `ffmpeg`, `ffprobe`, `qt-faststart` | audio / video transcoding, quality versions, poster frames, fragments/clips, faststart header conform, stream/format probing |
-| **ffmpeg_profiles** | `src/core/media/engine/ffmpeg_profiles.ts` | — (pure data) | the 37 A/V encode profiles (quality × standard × aspect), as one typed table |
+| **ffmpeg_profiles** | `src/core/media/engine/ffmpeg_profiles.ts` | — (pure data) | the 44 A/V encode profiles (quality × standard × aspect), as one typed table |
 | **imagemagick** | `src/core/media/engine/imagemagick.ts` | `magick` / `convert`, `identify` | raster conversion / resize, thumbnails, rotate, crop, colour-space handling, image probing |
 | **pdf** | `src/core/media/engine/pdf.ts` | `pdftotext`, `pdftohtml`, `pdfinfo`, `ocrmypdf` | text/HTML extraction, page count, OCR |
 | **spawn** | `src/core/media/engine/spawn.ts` | — (execution discipline) | the one place any media binary is actually invoked |
@@ -131,9 +131,14 @@ The setting name is composed from `quality` + media standard + aspect ratio by
 
 - **Media standard** — `standardFromFps()` reads the video stream's
   `avg_frame_rate` (via `ffprobe`); `>= 29 fps ⇒ ntsc`, otherwise `pal`.
-- **Aspect ratio** — resolved by the caller (`process_uploaded_file.ts`'s
-  `pickAspect()`) from the stream's pixel dimensions. It is a binary split: `16x9`
-  or `4x3`.
+- **Aspect ratio** — resolved by `probeAvSource()` (`av_versions.ts`) from the display
+  aspect ratio the stream declares, or from its pixel dimensions when it declares
+  none, turned by the file's rotation flag (a phone held upright). Five shapes:
+  `16x9`, `4x3`, `1x1`, `3x4` and `9x16`. In the upright and square ones the
+  quality number is the short side: an upright `404` is 404×720.
+
+Every quality of the ladder has a profile for every combination of standard and
+aspect ratio.
 
 So `404` + `pal` + `16x9` → setting name `404_pal_16x9` → the
 `404_pal_16x9` entry in `PROFILE_LIST`.
@@ -183,20 +188,31 @@ identity, so it is safe to hold at module level.
   ICC profile (`Generic_CMYK_Profile.icc`) and the output profile
   (`sRGB_Profile.icc`) from `src/core/media/engine/icc/`, then strips the
   source profile (`-strip`).
-- Outputs are opaque: they get a white background and are flattened
-  (`-background '#ffffff' -flatten -auto-orient -quiet`). Every conversion goes
-  through this path — there is no transparency-preserving branch.
+- The **target** decides the background (`backgroundForTarget()`): a format that
+  cannot store transparency (`jpg`, `jpeg`, `bmp`, `pnm`) is flattened onto
+  white, and every other one (`png`, `avif`, `webp`, `tif`…) keeps the
+  transparency of the source.
 - Resize uses the pixel-area budget (`pixelAreaBudget()`,
   `src/core/concepts/media.ts`) as an ImageMagick area geometry (`@<area>>`,
   **shrink-only** — a small source is never upscaled), rather than a
   target-width/height pair.
 
-!!! warning "Multi-layer TIFF/PSD conversion is not covered"
-    `buildConvertArgv()` covers the resize and colour-space path the derivative
-    ladder uses. It has **no meta/alpha channel detection** for `tif` / `tiff` /
-    `psd`, and no layer-selection flag. Those branches are deliberately left to a
-    caller that detects them and passes extra flags — and no such caller exists.
-    Treat multi-layer TIFF/PSD conversion as uncovered.
+#### Layered and masked masters (TIFF, PSD)
+
+`recipeFromProbe()` (`src/core/media/processing.ts`) reads the source before
+every conversion and thumbnail:
+
+- **Which image.** A source that declares an image of its own (the merged
+  composite of a PSD or TIFF, page 1, frame 1) gives that first image. One whose
+  first image is only a patch of the canvas gives the whole stack, flattened; the
+  server log names it.
+- **A saved selection or mask.** Photoshop stores it as an extra channel with no
+  declared meaning (a *meta channel*). When the first image has exactly one and
+  no real transparency, the channel is used as the transparency
+  (`shouldApplyMetaAlpha()`). If the result is a blank picture, the version is
+  built again without it and the log says so.
+- **Several meta channels.** The engine cannot know which one is the mask: none
+  is used, the version shows everything the master shows, and the log says so.
 
 ### Thumbnails
 
@@ -240,10 +256,12 @@ at all.
     make every thumbnail queue behind a transcode.
 
     A conversion that arrives when the lanes are busy waits and then runs
-    normally. One that waits longer than its pool's queue ceiling
-    (`DEDALO_MEDIA_CONVERT_QUEUE_SECONDS` / `DEDALO_MEDIA_AV_QUEUE_SECONDS`) is
-    answered "too many requests, try again": nothing is lost, and the original
-    file is never modified by a conversion.
+    normally. Two are answered "too many requests, try again": one that waits
+    longer than its pool's queue ceiling (`DEDALO_MEDIA_CONVERT_QUEUE_SECONDS` /
+    `DEDALO_MEDIA_AV_QUEUE_SECONDS`), and one that finds the queue already full —
+    8 waiters per lane, never fewer than 16 — which is refused at once. Raise the
+    concurrency, not the wait, when the log says `queue full`. Nothing is lost,
+    and the original file is never modified by a conversion.
 
 !!! warning "Every binary runs as an argv array — never a shell string"
     All media binaries are invoked through `runBinary()` (`spawn.ts`), which
@@ -263,7 +281,7 @@ src/core/media/
 ├── engine/
 │   ├── spawn.ts             # the one Bun.spawn discipline (argv, nice, timeout)
 │   ├── ffmpeg.ts            # A/V wrapper (ffmpeg / ffprobe / qt-faststart)
-│   ├── ffmpeg_profiles.ts   # the 37 encode profiles as one typed table
+│   ├── ffmpeg_profiles.ts   # the 44 encode profiles as one typed table
 │   ├── imagemagick.ts       # image wrapper (magick / convert / identify)
 │   ├── pdf.ts               # PDF wrapper (pdftotext / pdftohtml / pdfinfo / ocrmypdf)
 │   ├── mime.ts              # magic-byte MIME sniffer (upload path, not media_engine proper)
@@ -331,8 +349,8 @@ Grouped by concern. Names are verified against the source.
 | --- | --- |
 | `transcodeTwoPass(settingName, source, tempTarget, passLog, opts?)` | Run the two-pass `libx264` encode for a profile (`buildTranscodePass1Argv` + `buildTranscodePass2Argv`); optional `-progress` streaming via `onStdout`. |
 | `extractAudio(source, target, kind)` | Extract `audio` (default codec, 44100 Hz) or `audio_tr` (16 kHz mono WAV for transcription). |
-| `conformHeader(source)` | Remux (stream-copy) + `qt-faststart` so the moov atom is at the front; preserves the pre-conform file as `<stem>_untouched.<ext>`. |
-| `createPosterframe(source, timecode, target, size)` | Extract one JPG frame at a timecode; `false` for audio-only sources. |
+| `conformHeader(source)` | Remux (stream-copy of every picture, sound and subtitle track) + `qt-faststart` so the moov atom is at the front; preserves the pre-conform file as `<stem>_untouched.<ext>`. |
+| `createPosterframe(source, timecode, target)` | Extract one JPG frame at a timecode, at the size and turn the player shows; `false` for audio-only sources. |
 | `buildFragmentArgv(source, target, startTc, durationSeconds)` | Argv to cut a clip between in/out timecodes (stream-copy). |
 
 ### `ffmpeg.ts` — probing
@@ -353,7 +371,7 @@ Grouped by concern. Names are verified against the source.
 
 | function | purpose |
 | --- | --- |
-| `convertImage(source, target, options)` | The main converter: resize (pixel-area budget, shrink-only) / CMYK→sRGB / opaque flatten. |
+| `convertImage(source, target, options)` | The main converter: resize (pixel-area budget, shrink-only) / CMYK→sRGB / first image or flattened stack / white background only for a target without transparency / one meta channel as transparency. |
 | `buildThumb(source, target)` | Build the canonical bounded JPG thumbnail (`-thumbnail`, auto-orient, unsharp, q90). |
 | `rotateImage(source, target, degrees, mode?, background?)` | Rotate by degrees, `default` or `expanded` canvas. |
 | `cropImage(source, target, box)` | Crop to `{x, y, width, height}` geometry. |
@@ -370,7 +388,7 @@ Grouped by concern. Names are verified against the source.
 
 | function | purpose |
 | --- | --- |
-| `extractText(source, outFile, options)` | Run `pdftotext`/`pdftohtml`, then read and UTF-8-clean the result. |
+| `extractText(source, options)` | Run `pdftotext`/`pdftohtml`, read its standard output (no file is written) and UTF-8-clean it. Past `DEDALO_PDF_TEXT_MAX_BYTES` it throws `media.too_large` and returns nothing. |
 | `getPageCount(source)` | `pdfinfo` page count, or `null`. |
 | `cleanUtf8(text)` | Strip invalid and control bytes from the extracted text. |
 
@@ -386,7 +404,7 @@ source and target paths (`path.ts`) and calls the engine. The call map:
 | av (`ingest/process_uploaded_file.ts`, `tools/posterframe.ts`, `tools/versions.ts`) | `ffmpeg.transcodeTwoPass`, `extractAudio`, `conformHeader`, `createPosterframe`, `probeStreams`, `probeFormat` + `imagemagick.buildThumb` | quality versions, header conform, poster frame → thumbnail, probing. The posterframe is MINTED automatically when a thumb is needed and none exists (clamped to `min(10s, duration/2)`), so a fresh av record is never pictureless. |
 | pdf (`processing.ts` `regeneratePdf`/`buildPdfCovers`, `tools/pdf_extract.ts`) | `ghostscript.rasterizePdfPage` (the page raster — ImageMagick may not read a PDF: it can only do so by forking Ghostscript as an unbounded delegate, which the shipped policy denies), then `imagemagick.convertImage`/`buildThumb` on that PNG + `pdf.extractText`/`getPageCount` | web copy, jpg cover, thumbnail; text/HTML extraction, page count |
 | 3d (`processing.ts` `regenerate3d`; `tools/posterframe.ts` `moveUploadedToMediaDir` / `buildThumbFromPosterframe`) | none in `regenerate3d` (naive copy only); `imagemagick.buildThumb` when the uploaded posterframe canvas snapshot is bound, and again when the media-versions panel rebuilds the `thumb` tier from the stored posterframe | web-quality copy; thumbnail of the client-rendered preview image. The model file itself NEVER reaches the image engine — `identify` has no decode delegate for a mesh, so a `thumb` build with no posterframe refuses instead of trying |
-| svg (`processing.ts` `regenerateSvg`/`buildThumbVersion`) | `svg.rasterizeSvg` (librsvg) then `imagemagick.buildThumb` | web-quality copy + raster thumbnail. The vector is rendered by **librsvg, not ImageMagick** — the hardened policy disables the `MVG` coder ImageMagick's own SVG renderer emits, so `magick x.svg` is refused (`engine/svg.ts`). The render is an intermediate; the indexed thumb still comes out of the shared recipe. |
+| svg (`processing.ts` `regenerateSvg`/`buildThumbVersion`) | `svg.rasterizeSvg` (librsvg) then `imagemagick.buildThumb` | web-quality copy + raster thumbnail. The vector is rendered by **librsvg, not ImageMagick** — the hardened policy disables the `MVG` coder ImageMagick's own SVG renderer emits, so `magick x.svg` is refused (`engine/svg.ts`). The render is an intermediate, drawn to fit 1024 × 1024 px, and an SVG above 32 MB is not drawn; the indexed thumb still comes out of the shared recipe. |
 
 Other call sites:
 
@@ -408,8 +426,8 @@ files (e.g. `…/404/0/rsc35_rsc167_1.mp4`) whose **filenames** are later parsed
 never call each other, but the file-naming grammar is a shared contract:
 the protection gate keys off the last two underscore tokens of the basename,
 and the qualities the engine emits map to the public-quality folders the gate
-allows. Media protection itself is **not ported** in the TS server — see
-[Media protection](../../administration/configuration/media_protection.md) for the honest gap.
+allows. How the gate works: [Media protection](media_protection.md); how to set it up:
+[Media protection (administration)](../../administration/configuration/media_protection.md).
 
 ## Examples
 
@@ -437,7 +455,6 @@ const ok = await createPosterframe(
   '/dedalo/media/av/404/0/oh25_oh1_3.mp4',
   '10.000',                                          // timecode, 3-decimal formatted
   '/dedalo/media/av/posterframe/0/oh25_oh1_3.jpg',
-  { width: 1280, height: 720 },                       // sized to the source video
 );
 // ok === false for audio-only sources (no video stream)
 ```
@@ -490,4 +507,4 @@ const format  = await probeFormat(source);   // {format:{duration,…}} | null
 - [Components index](../components/index.md) · [Base classes](../components/base_classes.md)
   — where the media components and their shared media core sit.
 - [Media protection](../../administration/configuration/media_protection.md) — web-server access
-  control that keys off the filenames the engine produces (not yet ported).
+  control that keys off the filenames the engine produces.

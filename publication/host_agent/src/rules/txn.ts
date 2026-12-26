@@ -28,6 +28,11 @@
  * file (or remove a new one), configtest, restart, confirm active — `rollback` reports each step.
  * The marker is cleared only when the server is confirmed up again on the restored file.
  *
+ * ONLY A FILE THIS TRANSACTION'S OWNER WROTE IS SERVED OR PUT BACK (RDA-455). `trusts` judges what an
+ * earlier run left at `live` and `.prev` (the opened file's owner and bytes). A file it does not trust —
+ * the agent's own, from before root wrote the include — counts as ABSENT: never `unchanged`, never copied
+ * to `.prev`, never restored. A failed step then removes the file, and the web server keeps what it has loaded.
+ *
  * IDEMPOTENT: live bytes identical to the request AND no marker → `unchanged`, no write, no
  * configtest, no reload.
  *
@@ -36,8 +41,8 @@
  * node: builtins and a type-only import.
  */
 
-import { existsSync } from 'node:fs';
-import { chmod, mkdir, open, readFile, rename, rm } from 'node:fs/promises';
+import { existsSync, constants as FS } from 'node:fs';
+import { chmod, mkdir, open, rename, rm } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { ExecResult } from '../provision/exec_contract';
 
@@ -81,6 +86,8 @@ export interface TxnOptions {
   readonly dirMode?: number;
   /** One line written into the reload-pending marker (the hash). */
   readonly marker: string;
+  /** May the file an earlier run left, of this owner and bytes, be served or put back? Absent: every regular file. */
+  readonly trusts?: (uid: number, bytes: Buffer) => boolean;
 }
 
 export type TxnOutcome =
@@ -140,12 +147,22 @@ export async function syncDir(dir: string): Promise<void> {
   }
 }
 
-async function readOptional(path: string): Promise<Buffer | null> {
+/** What an earlier run left at `path`: its bytes, or null (absent, no regular file, or not trusted — see the header). */
+async function readLeft(path: string, trusts: TxnOptions['trusts']): Promise<Buffer | null> {
+  let handle: Awaited<ReturnType<typeof open>>;
   try {
-    return await readFile(path);
+    handle = await open(path, FS.O_RDONLY | FS.O_NOFOLLOW | FS.O_NONBLOCK);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    if (['ENOENT', 'ELOOP', 'EMLINK'].includes((error as NodeJS.ErrnoException).code ?? '')) return null;
     throw error;
+  }
+  try {
+    const st = await handle.stat();
+    if (!st.isFile()) return null;
+    const bytes = await handle.readFile();
+    return trusts === undefined || trusts(st.uid, bytes) ? bytes : null;
+  } finally {
+    await handle.close();
   }
 }
 
@@ -178,9 +195,9 @@ async function activeAfterReload(exec: TxnExec): Promise<boolean | null> {
 }
 
 /** Put the last loaded file back (atomically), or remove the file when there was none. */
-async function restore(paths: TxnPaths, hadPrevious: boolean, mode: number): Promise<'previous' | 'removed'> {
-  if (hadPrevious) {
-    await writeDurable(paths.restore, await readFile(paths.prev), mode);
+async function restore(paths: TxnPaths, previous: Buffer | null, mode: number): Promise<'previous' | 'removed'> {
+  if (previous !== null) {
+    await writeDurable(paths.restore, previous, mode);
     await rename(paths.restore, paths.live);
     await syncDir(dirname(paths.live));
     return 'previous';
@@ -190,8 +207,8 @@ async function restore(paths: TxnPaths, hadPrevious: boolean, mode: number): Pro
 }
 
 /** The server died at the reload: put the loaded file back, configtest, restart, confirm (see the header). */
-async function rollBack(paths: TxnPaths, hadPrevious: boolean, exec: TxnExec, restart: () => Promise<ExecResult>, mode: number): Promise<TxnRollback> {
-  const restored = await restore(paths, hadPrevious, mode);
+async function rollBack(paths: TxnPaths, previous: Buffer | null, exec: TxnExec, restart: () => Promise<ExecResult>, mode: number): Promise<TxnRollback> {
+  const restored = await restore(paths, previous, mode);
   const configtest = await step(() => exec.webConfigtest());
   if (configtest.code !== 0) return { restored, configtest, restart: null, active: false };
   const restarted = await step(restart);
@@ -204,19 +221,17 @@ async function rollBack(paths: TxnPaths, hadPrevious: boolean, exec: TxnExec, re
 export async function runTxn(paths: TxnPaths, bytes: Uint8Array, exec: TxnExec, options: TxnOptions): Promise<TxnOutcome> {
   if (options.dirMode !== undefined) await mkdir(paths.dir, { recursive: true, mode: options.dirMode });
   const requested = Buffer.from(bytes);
-  const live = await readOptional(paths.live);
+  const live = await readLeft(paths.live, options.trusts);
   const pending = existsSync(paths.pending);
   const unchanged = live !== null && live.equals(requested);
   if (unchanged && !pending) return { result: 'unchanged' };
 
   // `.prev` is the last LOADED file: rotate it only when the live file is the loaded one.
-  const hadPrevious = pending ? existsSync(paths.prev) : live !== null;
+  const previous = pending ? await readLeft(paths.prev, options.trusts) : live;
   if (!unchanged) {
     await writeDurable(paths.next, requested, options.fileMode);
-    if (!pending) {
-      if (live !== null) await writeDurable(paths.prev, live, options.fileMode);
-      else await rm(paths.prev, { force: true });
-    }
+    if (previous === null) await rm(paths.prev, { force: true });
+    else if (!pending) await writeDurable(paths.prev, previous, options.fileMode);
   }
   // The marker goes down BEFORE the swap: a crash after it leaves "not loaded", never a lie.
   await writeDurable(paths.pending, Buffer.from(`${options.marker}\n`, 'utf8'), options.fileMode);
@@ -225,7 +240,7 @@ export async function runTxn(paths: TxnPaths, bytes: Uint8Array, exec: TxnExec, 
 
   const configtest = await step(() => exec.webConfigtest());
   if (configtest.code !== 0) {
-    const restored = await restore(paths, hadPrevious, options.fileMode);
+    const restored = await restore(paths, previous, options.fileMode);
     await rm(paths.pending, { force: true });
     const after = await step(() => exec.webConfigtest());
     return { result: 'configtest_failed', restored, configtest, after };
@@ -235,12 +250,12 @@ export async function runTxn(paths: TxnPaths, bytes: Uint8Array, exec: TxnExec, 
   const active = reload.code === 0 ? await activeAfterReload(exec) : null;
   if (active === false && exec.webRestart !== undefined) {
     const restart = exec.webRestart.bind(exec);
-    return { result: 'reload_failed', configtest, reload, active, rollback: await rollBack(paths, hadPrevious, exec, restart, options.fileMode) };
+    return { result: 'reload_failed', configtest, reload, active, rollback: await rollBack(paths, previous, exec, restart, options.fileMode) };
   }
   if (reload.code !== 0 || active === false) return { result: 'reload_failed', configtest, reload, active };
 
   await rm(paths.pending, { force: true });
-  return { result: 'applied', replaced: hadPrevious };
+  return { result: 'applied', replaced: previous !== null };
 }
 
 function escapeRegex(text: string): string {

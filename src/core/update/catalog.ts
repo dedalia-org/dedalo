@@ -163,6 +163,19 @@ export function dataVersionOf(
 	return best;
 }
 
+/**
+ * RDA-1735 — does the nightly named `next` work on OLDER data than a tagged build of the same
+ * release? Then an installation on one of its prereleases, whose data step has run, cannot
+ * take it: the code manifest does not offer it, and planRun refuses it.
+ */
+export function nightlyLagsItsPrereleases(
+	catalog: Readonly<Record<string, UpdateDescriptor>>,
+	next: readonly number[],
+): boolean {
+	const [nightly, tagged] = [false, true].map((isTagged) => dataVersionOf(catalog, next, isTagged));
+	return compareVersionArrays(nightly as number[], tagged as number[]) < 0;
+}
+
 /** Whether an entry's triple may set the data version of a build at `next` (see dataVersionOf). */
 function isDataVersionCandidate(
 	triple: number[],

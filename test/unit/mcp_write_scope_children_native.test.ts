@@ -23,11 +23,27 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { applyChangePlan, validateChangePlan } from '../../src/ai/agent/change_plan.ts';
 import { getToolSpec, type RegistryGates, runTool } from '../../src/ai/mcp/registry.ts';
+import {
+	describeSection,
+	resolveFieldReference,
+	SIMPLIFIED_TYPE_MAP,
+} from '../../src/ai/mcp/tools/discovery.ts';
+import {
+	__test,
+	findOrCreate,
+	portalLink,
+	portalUnlink,
+} from '../../src/ai/mcp/tools/fields_write.ts';
+import { buildGatedSqo } from '../../src/ai/mcp/tools/search.ts';
+import { getComponentModel } from '../../src/core/components/registry.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { isDedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { getMatrixTableFromTipo, getSectionRealTipo } from '../../src/core/ontology/resolver.ts';
 import { getChildrenTipo, getParentTipo } from '../../src/core/relations/children.ts';
+import { buildImplicitSectionEditConfig } from '../../src/core/relations/request_config/implicit.ts';
+import { getThesaurusTermTipos } from '../../src/core/section/list_definitions/section_list_thesaurus.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import {
@@ -35,13 +51,21 @@ import {
 	resolvePrincipal,
 	SUPERUSER_ID,
 } from '../../src/core/security/permissions.ts';
+import { runWithRequestContext } from '../../src/core/security/request_context.ts';
 import {
 	assertSectionInWriteScope,
 	runWithWritableSections,
 } from '../../src/core/security/write_section_scope.ts';
+import {
+	dropSituation,
+	ensureSituation,
+	situation,
+} from '../../src/core/test_data/situations/situation.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { mustGet } from '../helpers/assert.ts';
 import { cleanScratchRecord } from '../helpers/test_data.ts';
+
+const { assertStoresLinks } = __test;
 
 const SECTION_A = 'test1020';
 const SECTION_B = 'test1023';
@@ -267,6 +291,51 @@ describe('RCD-30: the write allowlist bounds every child a children save touches
 	});
 });
 
+describe('RDA-846: a child linked through the MCP doors is unlinked through them', () => {
+	test('portal_link, then portal_unlink, on a children field; a stranger is not_found', async () => {
+		const [host, child, stranger] = [
+			await newRecord(SECTION_A),
+			await newRecord(SECTION_A),
+			await newRecord(SECTION_A),
+		];
+		const at = (section_id: number) => ({
+			section_tipo: SECTION_A,
+			section_id: host,
+			field: childrenTipo,
+			target: { section_tipo: SECTION_A, section_id },
+		});
+		await portalLink(principal, at(child));
+		expect(await linksTo(SECTION_A, child, host)).toBe(1);
+		await expect(portalUnlink(principal, at(stranger))).rejects.toMatchObject({
+			code: 'resource.not_found',
+		});
+		expect(await portalUnlink(principal, at(child))).toEqual({
+			unlinked: true,
+			tipo: childrenTipo,
+			remaining: 0,
+		});
+		expect(await linksTo(SECTION_A, child, host)).toBe(0);
+	});
+
+	test('every other computed link field says so instead of "no locator"', () => {
+		const link = Object.keys(SIMPLIFIED_TYPE_MAP).filter(
+			(model) =>
+				SIMPLIFIED_TYPE_MAP[model] === 'link' &&
+				model !== 'component_relation_children' &&
+				getComponentModel(model)?.alias === undefined, // a legacy name never reaches a tool
+		);
+		const refused = link.filter((model) => {
+			try {
+				assertStoresLinks({ fieldTipo: 'test1', model });
+				return false;
+			} catch (error) {
+				return isDedaloError(error) && error.code === 'request.invalid';
+			}
+		});
+		expect(refused.sort()).toEqual(['component_external', 'component_relation_index']);
+	});
+});
+
 describe('the write-section scope (pure)', () => {
 	test('outside a scope nothing is narrowed', () => {
 		expect(() => assertSectionInWriteScope('test3', 'probe')).not.toThrow();
@@ -301,5 +370,144 @@ describe('the write-section scope (pure)', () => {
 			}
 		});
 		expect(allowed).toBe(false);
+	});
+});
+
+describe('RDA-462: a virtual section’s labels mean the same field to every tool', () => {
+	test('each label describe_section lists resolves in search, count and order', async () => {
+		const { fields } = await describeSection(principal, { section: SECTION_A });
+		const unique = fields.filter(
+			(field) =>
+				field.label !== null && fields.filter((other) => other.label === field.label).length === 1,
+		);
+		expect(unique.length).toBeGreaterThan(3);
+		for (const field of unique) {
+			const named = (reference: string) => ({
+				section_tipo: SECTION_A,
+				filter: { field: reference, op: 'not_empty' as const },
+				order: [{ field: reference }],
+			});
+			const label = field.label as string;
+			const byLabel = await buildGatedSqo(principal, named(label), 'test');
+			const byTipo = await buildGatedSqo(principal, named(field.tipo), 'test');
+			expect([label, byLabel.sqo]).toEqual([label, byTipo.sqo]);
+		}
+	});
+
+	test('a validated plan names tipos in match and set, and applies', async () => {
+		const termTipo = mustGet((await getThesaurusTermTipos(SECTION_A))[0], 'term tipo of A');
+		const { fields } = await describeSection(principal, { section: SECTION_A });
+		const label = mustGet(
+			fields.find((field) => field.tipo === termTipo)?.label ?? null,
+			'label of the term',
+		);
+		const value = `rda462 ${process.pid}`;
+		const plan = await validateChangePlan(
+			principal,
+			{
+				plan_version: 1,
+				summary: 'by label',
+				ops: [
+					{
+						op_id: 'op1',
+						tool: 'dedalo_find_or_create',
+						args: { section_tipo: SECTION_A, match: [{ field: label, value }] },
+						summary: 'find or create',
+					},
+				],
+			},
+			{ allowWrite: true },
+		);
+		expect(plan.ops[0]?.args.match).toEqual([{ field: termTipo, value }]);
+		const report = await applyChangePlan(principal, plan, plan.plan_hash, { allowWrite: true });
+		expect(report.failed).toBeUndefined();
+		created.push({ section_tipo: SECTION_A, section_id: report.created.op1 as number });
+		// The tool itself, by the same label: it finds the record, and creates none.
+		const found = await findOrCreate(principal, {
+			section_tipo: SECTION_A,
+			match: [{ field: label, value }],
+		});
+		expect(found).toMatchObject({ section_id: report.created.op1 as number, created: false });
+	});
+});
+
+/**
+ * A virtual section with a component of its OWN. `zzmvf`: REAL holds NAME and a group with
+ * HIDDEN; VIRTUAL stands on REAL, excludes the group and declares OWN.
+ */
+describe('a virtual section with a component of its own keeps the fields of its form', () => {
+	const TLD = 'zzmvf';
+	const [REAL, NAME, GROUP, HIDDEN, VIRTUAL, OWN, EXCLUDE] = [1, 2, 3, 4, 5, 6, 7].map(
+		(n) => `${TLD}${n}`,
+	) as [string, string, string, string, string, string, string];
+	const node = (
+		tipo: string,
+		parent: string,
+		model: string,
+		label: string,
+		targets?: string[],
+	) => ({
+		tipo,
+		parent,
+		model,
+		term: { 'lg-eng': `Zzmvf ${label}` },
+		...(targets === undefined ? {} : { relations: targets.map((target) => ({ tipo: target })) }),
+	});
+	const SITUATION = situation({
+		name: 'virtual section fields',
+		tld: TLD,
+		nodes: [
+			node(REAL, 'test1', 'section', 'real'),
+			node(NAME, REAL, 'component_input_text', 'name'),
+			node(GROUP, REAL, 'section_group', 'group'),
+			node(HIDDEN, GROUP, 'component_input_text', 'hidden'),
+			node(VIRTUAL, 'test1', 'section', 'virtual', [REAL]),
+			node(OWN, VIRTUAL, 'component_input_text', 'own'),
+			node(EXCLUDE, VIRTUAL, 'exclude_elements', 'exclude', [GROUP]),
+		],
+		records: [],
+	});
+
+	beforeAll(async () => {
+		await ensureSituation(SITUATION);
+	});
+	afterAll(async () => {
+		expect(await dropSituation(SITUATION)).toBe(0);
+	});
+
+	test('describe_section lists exactly what the edit form shows', async () => {
+		const form = await runWithRequestContext(
+			{ principal, requestId: TLD, session: null, clientIp: '127.0.0.1' },
+			() =>
+				buildImplicitSectionEditConfig({
+					ownerTipo: VIRTUAL,
+					ownerSectionTipo: VIRTUAL,
+					mode: 'edit',
+					ownerIsSection: true,
+					lang: 'lg-eng',
+				}),
+		);
+		const shown = (form[0]?.show?.ddo_map ?? [])
+			.filter((ddo) => String(ddo.model).startsWith('component_'))
+			.map((ddo) => ddo.tipo);
+		expect(shown).toEqual([NAME]);
+		const { fields } = await describeSection(principal, { section: VIRTUAL });
+		expect(fields.map((field) => field.tipo)).toEqual(shown);
+	});
+
+	test('search and the write tools resolve the same labels, and no other', async () => {
+		const named = (field: string) => ({
+			section_tipo: VIRTUAL,
+			filter: { field, op: 'not_empty' as const },
+		});
+		const byLabel = await buildGatedSqo(principal, named('Zzmvf name'), 'test');
+		expect(byLabel.sqo).toEqual((await buildGatedSqo(principal, named(NAME), 'test')).sqo);
+		expect(await resolveFieldReference(principal, VIRTUAL, 'Zzmvf name')).toBe(NAME);
+		for (const absent of ['Zzmvf hidden', 'Zzmvf own']) {
+			await expect(buildGatedSqo(principal, named(absent), 'test')).rejects.toThrow();
+			await expect(resolveFieldReference(principal, VIRTUAL, absent)).rejects.toMatchObject({
+				code: 'resource.not_found',
+			});
+		}
 	});
 });

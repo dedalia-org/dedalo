@@ -10,7 +10,7 @@
  *    else the user's own name — layout.ts serviceGroupOf) and its members,
  *    the accounts whose PRIMARY group it is (a local `getent passwd` scan), the
  *    same-named group of a new user (a leftover the installer never reuses by
- *    default), and the user's other groups (`id -G` / `id -Gn`: systemd's User=
+ *    default), and the user's other groups (`id -G`, each named by getent: systemd's User=
  *    calls initgroups, so the RUNNING service holds every one of them — the
  *    install-time steps do not: `runuser -g <service group>` sets that one
  *    group only, see identity_rules.ts searchable);
@@ -77,10 +77,15 @@ export interface AccountFacts {
 	/** The service group's resolved name and entry (null: absent — the installer creates it). */
 	groupName: string;
 	group: GroupEntry | null;
+	/**
+	 * Is the service group in this host's /etc/group? False: a directory service's
+	 * (LDAP/sssd), which no local command can add a member to (RDA-1605).
+	 */
+	groupLocal: boolean;
 	/** The group named like the user, when the user is absent (a leftover). */
 	sameNamedGroup: GroupEntry | null;
-	/** Every group the existing user is in (primary included), by `id`. */
-	memberOf: { name: string; gid: number }[];
+	/** Every group the existing user is in (primary included), by `id` ([]: no such user yet; null: they could not be read). */
+	memberOf: { name: string; gid: number }[] | null;
 	/** Other accounts whose PRIMARY group is the service group (local scan). */
 	primaryUsers: string[];
 	loginDefs: LoginDefs;
@@ -171,18 +176,10 @@ export function parseLoginDefs(text: string): LoginDefs {
 	};
 }
 
-/** `id -G` + `id -Gn` → (name, gid) pairs (empty when they disagree in length). */
-export function parseIdGroups(gids: string, names: string): { name: string; gid: number }[] {
-	const ids = gids
-		.trim()
-		.split(/\s+/)
-		.filter((item) => /^\d+$/.test(item));
-	const words = names
-		.trim()
-		.split(/\s+/)
-		.filter((item) => item !== '');
-	if (ids.length !== words.length) return [];
-	return ids.map((gid, index) => ({ name: words[index] as string, gid: Number(gid) }));
+/** `id -G` → the gids (null: nothing was read, or a word that is no gid). */
+export function parseIdGroups(gids: string): number[] | null {
+	const words = gids.trim().split(/\s+/);
+	return words.every((word) => /^\d+$/.test(word)) ? words.map(Number) : null;
 }
 
 /** A path as a fact (absent: every flag false). */
@@ -252,18 +249,27 @@ export async function primaryGroupName(
 	return (await userFacts(runner, row, user))?.primaryGroup ?? null;
 }
 
-/** The existing user's groups (by `id`; none for an absent user). */
+/**
+ * The existing user's groups (none for an absent user; null: `id` answered
+ * nothing usable). The gids are `id -G`'s; each NAME is the group database's
+ * own answer for that gid — never a split of `id -Gn`, whose words are not
+ * groups when a directory's group name holds a space (`domain users`, RDA-355).
+ * A gid that names no group keeps its number: the gid rules still judge it.
+ */
 async function memberships(
 	runner: CommandRunner,
 	row: OsRow,
 	user: PasswdEntry | null,
-): Promise<{ name: string; gid: number }[]> {
+): Promise<AccountFacts['memberOf']> {
 	if (user === null) return [];
-	const id = binaryOf(row, 'id');
-	return parseIdGroups(
-		await lookup(runner, [id, '-G', user.name]),
-		await lookup(runner, [id, '-Gn', user.name]),
-	);
+	const gids = parseIdGroups(await lookup(runner, [binaryOf(row, 'id'), '-G', user.name]));
+	if (gids === null) return null;
+	const groups: { name: string; gid: number }[] = [];
+	for (const gid of gids) {
+		const entry = await getent(runner, row, 'group', String(gid), parseGroup);
+		groups.push({ name: entry?.name ?? String(gid), gid });
+	}
+	return groups;
 }
 
 /** The local accounts whose primary group is `group` (the user itself excluded). */
@@ -289,6 +295,12 @@ export function folderFacts(fs: HostFs, dir: string): Pick<AccountFacts, 'folder
 		folder: { ...folder, entries: folder.isDirectory ? fs.list(dir) : [] },
 		ancestors: ancestorsOf(dir).map((path) => pathFact(path, fs.stat(path))),
 	};
+}
+
+/** Is `name` in this host's /etc/group (a file that cannot be read says nothing: yes)? */
+function localGroup(fs: HostFs, name: string): boolean {
+	const text = fs.readText('/etc/group');
+	return text === null || text.split('\n').some((line) => line.startsWith(`${name}:`));
 }
 
 /** The group the service runs as, and the user's same-named leftover (see the header). */
@@ -321,6 +333,7 @@ export async function gatherAccountFacts(
 	return {
 		user,
 		...groups,
+		groupLocal: groups.group === null || localGroup(fs, groups.groupName),
 		memberOf: await memberships(runner, row, user),
 		primaryUsers: await primaryUsersOf(runner, row, groups.group, answers.service_user),
 		loginDefs: parseLoginDefs(fs.readText('/etc/login.defs') ?? ''),
@@ -335,6 +348,7 @@ export function pendingAccountFacts(): AccountFacts {
 		user: null,
 		groupName: '',
 		group: null,
+		groupLocal: true,
 		sameNamedGroup: null,
 		memberOf: [],
 		primaryUsers: [],

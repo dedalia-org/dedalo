@@ -199,7 +199,27 @@ describe('RCY-097 rest: the withdrawals outside a planned window are windowed to
 });
 
 describe('RCZ-164: what a round LEAVES pending is bounded too', () => {
-	test('files the agent cannot delete: the record stops at two windows, the puts still run, a second round does not grow it', async () => {
+	test('RDA-535: more than a window of undeletable files never keeps a newly withdrawn file on the host', async () => {
+		const world = newWorld();
+		let weight = 0;
+		let id = 1;
+		for (; weight <= MEDIA_COPY_PENDING_WINDOW_BYTES * 1.5; id++) {
+			const path = longPath(id);
+			world.agentFiles.set(path, 'x');
+			world.undeletable.add(path);
+			weight += pendingWeight(path);
+		}
+		const { deps } = realRuntimeDeps(world);
+		const first = await applyCopyWith(deps, 'pub1', planFrom(world));
+		expect(first.error).toBe('delete_failed'); // the debt stands before the withdrawal
+		const withdrawn = longPath(id);
+		world.agentFiles.set(withdrawn, 'x');
+		await applyCopyWith(deps, 'pub1', planFrom(world));
+		expect(world.agentFiles.has(withdrawn)).toBe(false);
+		expect(world.agentFiles.size).toBe(world.undeletable.size);
+	}, 120_000);
+
+	test('files the agent cannot delete: the record stops at the host’s own bound, the puts still run, a second round does not grow it', async () => {
 		const world = newWorld();
 		let weight = 0;
 		for (let id = 1; weight <= RUNTIME_MAX_BYTES * 1.25; id++) {
@@ -212,7 +232,7 @@ describe('RCZ-164: what a round LEAVES pending is bounded too', () => {
 		world.local.set(fresh, { bytes: 'jpeg', mtimeMs: 1 });
 		world.published.add('test3_7');
 		const { deps, largest } = realRuntimeDeps(world);
-		const bound = 2 * MEDIA_COPY_PENDING_WINDOW_BYTES + 64 * 1024;
+		const bound = PENDING_DELETIONS_MAX_WEIGHT + 64 * 1024;
 
 		const first = await applyCopyWith(deps, 'pub1', planFrom(world));
 		// the round settles DELETE_FAILED — never too_large, never a round stopped at a window

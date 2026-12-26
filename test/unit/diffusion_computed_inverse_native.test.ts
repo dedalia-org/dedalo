@@ -33,12 +33,16 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import type { MatrixRecord } from '../../src/core/db/matrix.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { getChildren } from '../../src/core/relations/children.ts';
 import { findInverseReferenceLocators } from '../../src/core/search/search_related.ts';
-import type { PublicationPlan } from '../../src/diffusion/plan/types.ts';
+import type { PublicationPlan, SectionPlan } from '../../src/diffusion/plan/types.ts';
+import { buildRdfRecordGraph, type RdfGraphEnv } from '../../src/diffusion/resolve/rdf_graph.ts';
+import type { ResolvedLink } from '../../src/diffusion/resolve/record_ir.ts';
 import type { ResolvedBatch, ResolveOptions } from '../../src/diffusion/resolve/resolver.ts';
-import { resolvePublication } from '../../src/diffusion/resolve/resolver.ts';
+import { rdfGraphEnvOf, resolvePublication } from '../../src/diffusion/resolve/resolver.ts';
+import { __test, phpArraySlice } from '../../src/diffusion/resolve/rewriters.ts';
 
 // ---------------------------------------------------------------------------
 // Scratch surface — own subrange so a parallel/crashed sibling suite
@@ -455,4 +459,153 @@ describe('queueing is unchanged (locator source only)', () => {
 		expect(atomPairs.length).toBe(4);
 		expect(batches.length).toBe(1); // no frontier despite budget + SectionPlan
 	});
+});
+
+/** RDA-569: an `rdf` link over a computed model inlined nothing, with no report line. */
+describe('an rdf link takes its locators from the model’s own source', () => {
+	const BASE = 'https://example.test/record/';
+	const recordOf = (sectionId: number): MatrixRecord =>
+		({
+			section_tipo: SECTION_TIPO,
+			section_id: sectionId,
+			columns: { relation: {} },
+			rawText: {},
+		}) as unknown as MatrixRecord;
+	const subjects = (graph: { resources(): string[] }) =>
+		graph
+			.resources()
+			.filter((uri) => uri.startsWith(BASE))
+			.sort();
+	/** The production env (its componentLocators is the subject); the record reads are the world. */
+	const envOf = (section: SectionPlan): RdfGraphEnv => ({
+		...rdfGraphEnvOf({
+			plan: { elementTipo: 'test_element', sections: [section], langPolicy: { langs: ['lg-eng'] } },
+			maxLevels: 5,
+			rdfBaseMemo: new Map([['test_base|self', BASE]]),
+			relationChildrenCache: new Map(),
+			relationIndexCache: new Map(),
+			relationIndexConfigCache: new Map(),
+		} as never),
+		loadRecord: async (_tipo, id) => recordOf(Number(id)),
+		isPublishable: async () => true,
+		linkAllowed: async () => true,
+		maxLinkDepth: 1,
+	});
+	const linkSection = (componentTipo: string, componentModel: string): SectionPlan =>
+		({
+			sectionTipo: SECTION_TIPO,
+			tableName: 'records',
+			fields: [],
+			rdfClass: {
+				classTipo: 'test_class',
+				typeUri: 'http://example.test/ns#Record',
+				subject: { baseTitle: 'self', baseComponentTipo: 'test_base' },
+				properties: [
+					{
+						kind: 'link',
+						nodeTipo: 'test_link',
+						componentTipo,
+						componentModel,
+						classTipo: 'test_class',
+					},
+				],
+			},
+		}) as unknown as SectionPlan;
+
+	for (const [tipo, model, linked] of [
+		['test201', 'component_relation_children', [CHILD_A, CHILD_B]],
+		['test25', 'component_relation_index', [POINTER_A, POINTER_B]],
+	] as [string, string, number[]][]) {
+		test(`${model}: the linked records are inlined`, async () => {
+			const section = linkSection(tipo, model);
+			const { graph, errors } = await buildRdfRecordGraph(
+				envOf(section),
+				section as Parameters<typeof buildRdfRecordGraph>[1],
+				recordOf(HOST_ID),
+			);
+			expect(errors).toEqual([]);
+			expect(subjects(graph)).toEqual([HOST_ID, ...linked].map((id) => `${BASE}${id}`));
+			// CONTROL: a record nothing points at publishes alone
+			const alone = await buildRdfRecordGraph(
+				envOf(section),
+				section as Parameters<typeof buildRdfRecordGraph>[1],
+				recordOf(LONER_ID),
+			);
+			expect(subjects(alone.graph)).toEqual([`${BASE}${LONER_ID}`]);
+		});
+	}
+});
+
+/** RDA-434: `data_slice` declares PHP array_slice; a negative member selected nothing. */
+describe('a ddo data_slice is PHP array_slice', () => {
+	const childrenWith = async (offset: number, length?: number): Promise<number[]> => {
+		const plan = structuredClone(CHILDREN_PLAN);
+		const hop = plan.sections[0]?.fields[1]?.sourceChain[0] as { dataSlice?: unknown };
+		hop.dataSlice = { offset, ...(length === undefined ? {} : { length }) };
+		const [batch] = await runResolution(plan, HOST_ID, 0);
+		return chainAtomPairs(batch as ResolvedBatch, 'field_b').map(([, id]) => id);
+	};
+	test('the last linked record, a dropped tail, an offset past the list', async () => {
+		const all = await childrenWith(0);
+		expect(all).toHaveLength(2);
+		expect(await childrenWith(-1, 1)).toEqual(all.slice(1));
+		expect(await childrenWith(-2, 2)).toEqual(all);
+		expect(await childrenWith(0, -1)).toEqual(all.slice(0, 1));
+		expect(await childrenWith(-1)).toEqual(all.slice(1));
+		expect(await childrenWith(9, 1)).toEqual([]);
+	});
+	test('the rule itself, over the pairs PHP defines', () => {
+		const list = ['a', 'b', 'c', 'd'];
+		expect(phpArraySlice(list, -3, 2)).toEqual(['b', 'c']);
+		expect(phpArraySlice(list, 1, -1)).toEqual(['b', 'c']);
+		expect(phpArraySlice(list, -9, 2)).toEqual(['a', 'b']);
+		expect(phpArraySlice(list, 3, -2)).toEqual([]);
+	});
+	test('parents_splice counts a negative offset from the end too (array_splice)', () => {
+		const chain = ['self', 'a', 'b', 'c', 'd'].map(
+			(id) => ({ sectionId: id }) as unknown as ResolvedLink,
+		);
+		const left = (args: number[]) =>
+			__test
+				.applyChainFilters(chain, { parents_splice: args })
+				.map((link) => String(link.sectionId));
+		expect(left([-3, -1])).toEqual(['self', 'a', 'd']);
+		expect(left([-1])).toEqual(['self', 'a', 'b', 'c']);
+		expect(left([0, 1])).toEqual(['self', 'b', 'c', 'd']);
+	});
+});
+
+/** RDA-465, the run's wiring: the catalogs' words reach the parser through a real resolution. */
+test('a published period carries its language’s own unit words, not English', async () => {
+	const DATE_TIPO = 'test145';
+	await sql.unsafe(
+		'UPDATE matrix_test SET date = $3::text::jsonb WHERE section_tipo = $1 AND section_id = $2',
+		[
+			SECTION_TIPO,
+			LONER_ID,
+			JSON.stringify({ [DATE_TIPO]: [{ id: 1, lang: 'lg-nolan', period: { year: 5, month: 3 } }] }),
+		],
+	);
+	const plan = structuredClone(CHILDREN_PLAN);
+	plan.langPolicy = { langs: ['lg-eng', 'lg-eus', 'lg-vlca'], mainLang: 'lg-eng' };
+	const section = plan.sections[0] as SectionPlan;
+	const field = section.fields[0] as SectionPlan['fields'][number];
+	section.fields = [
+		{
+			...field,
+			columnName: 'duration',
+			sourceChain: [
+				{ kind: 'component', tipo: DATE_TIPO, model: 'component_date', sectionTipo: SECTION_TIPO },
+			],
+			transform: [{ fn: 'parser_date::default', options: { date_mode: 'period' } }],
+		},
+	];
+	const batches = await runResolution(plan, LONER_ID, 0);
+	expect(batches.flatMap((batch) => batch.errors)).toEqual([]);
+	const cells = new Map(
+		batches.flatMap((batch) => batch.rows).map((row) => [row.lang, row.columns.duration]),
+	);
+	expect(cells.get('lg-eng')).toBe('5 years 3 months');
+	expect(cells.get('lg-eus')).toBe('5 urteak 3 hilabeteak');
+	expect(cells.get('lg-vlca')).toBe('5 anys 3 mesos');
 });

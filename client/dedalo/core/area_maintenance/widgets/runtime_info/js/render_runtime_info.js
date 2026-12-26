@@ -7,7 +7,7 @@
 // imports
 	import {ui} from '../../../../common/js/ui.js'
 	import {request_failed, response_data, response_extension} from '../../../../common/js/api_error.js'
-	import {handle_api_error} from '../../../../common/js/error_dispatch.js'
+	import {render_run_failure} from '../../../js/move_transform.js'
 
 
 
@@ -229,7 +229,7 @@ const add_action_button = function(o) {
 
 			if (!ok) {
 				if (request_failed(api_response)) {
-					await handle_api_error(api_response.error, {wrapper: o.body_response})
+					o.body_response.appendChild( render_run_failure(api_response.error) )
 				} else {
 					// server text is TEXT, never an HTML sink
 					ui.create_dom_element({
@@ -304,7 +304,11 @@ const render_maintenance_section = function(self, container, info_pre) {
 	// refresh helper: re-fetch the runtime facts and repaint the info <pre> so
 	// memory / uptime reflect the post-action state.
 		const refresh = async () => {
-			self.value = await self.get_value()
+			const fresh = await self.get_value()
+			if (!fresh) {
+				return // a failed read is no fact: the last ones stay on screen
+			}
+			self.value = fresh
 			if (info_pre) {
 				// server text as TEXT, never an HTML sink
 				info_pre.textContent = JSON.stringify((self.value||{}).info || {}, null, 2)

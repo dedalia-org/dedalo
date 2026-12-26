@@ -16,15 +16,17 @@
  *
  * DDL presence changes only through the database_info maintenance widget
  * (recreate_db_assets / rebuild actions), which calls clearSearchStoreCache()
- * so a fresh enablement is picked up without a server restart. The cache is
+ * so a fresh enablement is picked up without a server restart, in the other
+ * processes too (db/cache_channel.ts: they drop everything). The cache is
  * factory-constructed (cache discipline); its data-event listener is a no-op
  * because record writes never change DDL.
  */
 
 import { SEARCH_STORE_BACKFILLS } from '../db/db_assets.ts';
-import { sql } from '../db/postgres.ts';
+import { announceCacheChange, sql } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { createDataCache } from '../ontology/cache_factory.ts';
+import { TIME_MACHINE_TABLES } from './builders/types.ts';
 
 const triggerPresenceCache = createDataCache<string, boolean>(() => {
 	// DDL presence is independent of record writes — eviction happens only via
@@ -158,7 +160,21 @@ export async function requireRelationIndex(tables: readonly string[]): Promise<v
 	});
 }
 
-/** Called by the database_info maintenance widget after asset rebuilds. */
+/**
+ * How a filter leaf READS `table`: two tables of one class take the same SQL, two
+ * of different classes do not (RDA-159). A log is a class of its own (its date and
+ * actor columns); any other table is classed by the search stores it feeds.
+ */
+export async function leafReadClassOf(table: string): Promise<string> {
+	if (TIME_MACHINE_TABLES.has(table)) return table;
+	return `records|${await searchStoreCovers(table)}|${await relationIndexCovers([table])}`;
+}
+
+/**
+ * Called after asset rebuilds (the database_info maintenance widget, the boot, the
+ * ancillary phase). A process that ends with process.exit awaits settleCacheNotices after it.
+ */
 export function clearSearchStoreCache(): void {
 	triggerPresenceCache.clear();
+	announceCacheChange('everything');
 }

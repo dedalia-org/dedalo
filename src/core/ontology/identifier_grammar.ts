@@ -55,7 +55,11 @@ import {
 	scanDdOntologyIdentifierRows,
 	validateDdOntologyIdentifierConstraints,
 } from '../db/dd_ontology.ts';
-import type { ReconcileDefinition, ReconcileReport } from '../reconcile/registry.ts';
+import {
+	type ReconcileDefinition,
+	type ReconcileReport,
+	unjudgedUnits,
+} from '../reconcile/registry.ts';
 import { applyActorOrSystem } from './apply_actor.ts';
 import {
 	inspectOntology,
@@ -257,12 +261,18 @@ export const ONTOLOGY_IDENTIFIERS_RECONCILE: ReconcileDefinition = {
 		'Find dd_ontology rows whose tipo / parent / model_tipo / tld / properties.alias_of break the identifier grammar (the six CHECKs are NOT VALID while any exist); apply re-derives each from its tld source where one exists, deletes the unaddressable rest (returned whole in the report), then VALIDATEs every clean constraint.',
 	scopeLabel: null,
 	schedule: 'boot',
+	applyInServer: { reason: 'it deletes dd_ontology rows, which every ontology cache holds' },
 	sources: ['src/core/ontology/identifier_grammar.ts', 'src/core/db/dd_ontology.ts'],
 	async run({ apply, actorUserId }): Promise<ReconcileReport> {
 		const plan = await planRepair(await scanDdOntologyIdentifierRows());
 		const constraints = await ddOntologyConstraintStates();
 		if (!apply) {
-			return { drift: plan.length, applied: 0, detail: { rows: plan, constraints } };
+			return {
+				drift: plan.length,
+				applied: 0,
+				unjudged: {},
+				detail: { rows: plan, constraints },
+			};
 		}
 		const { applied, rebuilt, deleted, keptHeld, step } = await applyRepair(
 			plan,
@@ -271,6 +281,10 @@ export const ONTOLOGY_IDENTIFIERS_RECONCILE: ReconcileDefinition = {
 		return {
 			drift: plan.length,
 			applied,
+			unjudged: unjudgedUnits({
+				kept_held: keptHeld,
+				validation_error: 'validation' in step ? null : step.validationError,
+			}),
 			detail: {
 				rows: plan,
 				constraints_before: constraints,

@@ -148,7 +148,7 @@ async function upsertRows(
 
 /** The remedy's second half: schema evolution is additive-only, the live column never follows. */
 const THEN_ALTER =
-	'then ALTER the live column (published columns are never retyped) or drop the table and re-publish.';
+	'then ALTER the live column (published columns are never retyped), or shorten the value.';
 
 /**
  * What the operator must do about a refused value. Only errno 1406 is about LENGTH:

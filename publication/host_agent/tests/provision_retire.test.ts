@@ -9,13 +9,14 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { dirname } from 'node:path';
+import { apply } from '../src/provision/apply';
+import { EXIT } from '../src/provision/cli';
 import { RETIRED_SUFFIX } from '../src/provision/exec_contract';
 import { stamp } from '../src/provision/hash';
-import { apply } from '../src/provision/apply';
 import type { AgentLayout, HostDeclaration } from '../src/provision/layout';
 import { derive } from '../src/provision/layout';
 import type { Action, HostState, SelinuxObserved } from '../src/provision/plan';
-import { PlanRefused, describe as describeAction, plan, selinuxPaths } from '../src/provision/plan';
+import { describe as describeAction, PlanRefused, plan, selinuxPaths } from '../src/provision/plan';
 import {
   EMPTY_RECORD,
   encodeRecord,
@@ -26,6 +27,7 @@ import {
 } from '../src/provision/retire';
 import { restoreconTargets } from '../src/provision/selinux';
 import { v2OnlySiteDeclaration } from './fixtures/provision_declaration';
+import { applyByCli } from './support/apply_by_cli';
 import { FakeInitHost } from './support/provision_fake_host';
 
 /** The v1+v2 site of the same instance (provision_v2_only.test.ts's contrast). */
@@ -227,7 +229,12 @@ describe('v1+v2 → v2-only: check shows, apply removes, the second plan is empt
       'fpm-reload /usr/sbin/php-fpm8.2',
     ]);
     expect(ops).not.toContain('remove-tree');
+    // Both masters run: the new one starts only on a socket the old one does not hold.
     expect(apply(actions, host).failure).toBeNull();
+    for (const each of [v1, l]) expect(host.units.get(each.site?.v1?.fpm.unit as string)?.active).toBe(true);
+    // The old pool answers until the web server names the new one (RDA-622).
+    expect(ops.indexOf('web-reload')).toBeGreaterThan(ops.indexOf('fpm-reload'));
+    expect(ops.indexOf('web-reload')).toBeLessThan(ops.lastIndexOf('fpm-configtest'));
     expect(host.entries.has(v1.site?.v1?.fpm.poolFile as string)).toBe(false);
     expect(host.entries.has(l.site?.v1?.fpm.poolFile as string)).toBe(true);
     expect(plan(l, host.state())).toEqual([]);
@@ -377,5 +384,24 @@ describe('SELinux: the v1 rows leave with v1 (the registration lifecycle)', () =
     expect(apply(actions, host).failure).toBeNull();
     expect(host.fcontext.some(rule => v1Specs.includes(rule.spec))).toBe(false);
     expect(host.entries.has(v1.v1?.dirs.root as string)).toBe(false);
+  });
+});
+
+// RDA-841: the record was written only by an apply that succeeded whole.
+describe('v1 dropped after an apply that stopped', () => {
+  test.each(['daemon-reload', 'start dedalo-publication-host-test'])('stopped at %s: everything that run had made is retired', step => {
+    const decl = v1Site();
+    const v1 = derive(decl);
+    const host = new Host(v1, { os: 'debian', selinux: 'absent' });
+    seedFpm(host, v1);
+    host.seedDir('/var/lib');
+    host.failOn = step;
+    expect(applyByCli(decl, host, () => host.state())).toBe(EXIT.FAILED);
+    host.failOn = null;
+    const made = [v1.site?.v1?.fpm.poolFile, v1.v1?.dirs.root, dirname(v1.site?.v1?.var.root ?? '')] as string[];
+    expect(made.filter(path => host.entries.has(path))).toEqual(made);
+    expect(applyByCli(v2OnlySiteDeclaration(), host, () => host.state())).toBe(EXIT.OK);
+    expect(made.filter(path => host.entries.has(path))).toEqual([]);
+    expect(host.body(recordPath(v2()))).not.toContain('v1');
   });
 });

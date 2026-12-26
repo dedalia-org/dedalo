@@ -6,16 +6,17 @@
 
 // imports
 	import {ui} from '../../../core/common/js/ui.js'
-	import {time_unit_auto, append_text_lines} from '../../../core/common/js/utils/index.js'
+	import {time_unit_auto, append_text_lines, broadcast_record_save} from '../../../core/common/js/utils/index.js'
 	import {data_manager} from '../../../core/common/js/data_manager.js'
 	import {is_in_flight_creation} from '../../../core/common/js/unknown_outcome.js'
 	import {event_manager} from '../../../core/common/js/event_manager.js'
-	import {request_failed, response_data} from '../../../core/common/js/api_error.js'
+	import {following_lost, request_failed, response_data} from '../../../core/common/js/api_error.js'
 	import {handle_api_error} from '../../../core/common/js/error_dispatch.js'
-	import {error_text} from '../../../core/common/js/render_api_error.js'
-	import {render_stream} from '../../../core/common/js/render_common.js'
+	import {report_issue_text} from '../../../core/common/js/render_api_error.js'
+	import {render_stream, render_stream_not_opened, store_process_handle} from '../../../core/common/js/render_common.js'
 	import {dd_request_idle_callback} from '../../../core/common/js/events.js'
-	import {filename_field_letter} from './filename_field_letter.js'
+	import {is_empty} from '../../../core/component_common/js/component_common.js'
+	import {assign_global_field, assign_suffix_field, start_added_row} from './queue_row_choice.js'
 
 
 
@@ -282,7 +283,7 @@ const get_content_data_edit = async function(self) {
 		const button_process_import_click_handler = async (e) => {
 			e.stopPropagation()
 
-			if(self.files_data.length < 1){
+			if(self.files_data.length < 1 || self.import_unsettled===true){
 				return
 			}
 
@@ -559,7 +560,7 @@ const render_options_container = function (self, content_data) {
 * @param {Object}        options.self       - tool_import_files instance
 * @returns {void}
 */
-const update_process_status = (options) => {
+export const update_process_status = (options) => {
 
 	const pid			= options.pid
 	const pfile			= options.pfile
@@ -572,6 +573,7 @@ const update_process_status = (options) => {
 	lock_items.forEach(el =>{
 		el.classList.add('loading')
 	})
+	self.import_unsettled = false
 
 	// blur button
 	document.activeElement.blur()
@@ -580,6 +582,9 @@ const update_process_status = (options) => {
 	while (container.firstChild) {
 		container.removeChild(container.firstChild);
 	}
+
+	// before the stream: a job whose stream never opens is running all the same
+	store_process_handle(local_db_id, pid, pfile)
 
 	// get_process_status from API and returns a SEE stream
 	data_manager.request_stream({
@@ -599,6 +604,10 @@ const update_process_status = (options) => {
 		// terminal frame can be read more than once (a re-poll, a reconnect), which
 		// would otherwise append a second copy of the summary and the error list.
 		let final_report_rendered = false
+		// The files a stopped run did not reach (report `files_not_reached`): their rows stay.
+		let files_not_reached = []
+		// The last frame read: it says whether the job ended or only its following did.
+		let last_frame = null
 
 		// render base nodes and set functions to manage
 		// the stream reader events
@@ -624,12 +633,19 @@ const update_process_status = (options) => {
 		// on_read event (called on every chunk from stream reader)
 		// sse_response shape: { is_running: bool, data: { msg, counter, total, total_ms, current_time, errors }, total_time }
 		const on_read = (sse_response) => {
+			last_frame = sse_response
 
 			// fire update_info_node on every reader read chunk
 			render_response.update_info_node(sse_response, (info_node) => {
 
 				// is_running defaults to true when absent (stream still open)
 				const is_running = sse_response?.is_running ?? true
+
+				// a stream refused for the caller's session is not the end of the job:
+				// it carries no report, and render_stream says the job may be running
+				if (is_running===false && following_lost(sse_response)) {
+					return
+				}
 
 				// THE FINAL REPORT, at the end of the stream.
 				//
@@ -652,6 +668,7 @@ const update_process_status = (options) => {
 
 					final_report_rendered = true
 					const report = response_data(sse_response.data) || sse_response.data || {}
+					files_not_reached = report.files_not_reached || []
 
 					// run summary — a text node, never an HTML sink
 					if (typeof report.summary==='string' && report.summary.length>0) {
@@ -677,15 +694,15 @@ const update_process_status = (options) => {
 					if (report_errors.length>0) {
 						// TEXT nodes + real <br> elements: a stream frame is server text
 						// (paths, tool output) and must never be parsed as HTML.
-						// A bare string prints as-is; a coded entry resolves through the
-						// ONE renderer (label in the user's language, then message, then code).
+						// report_issue_text: a string as is; a report issue as the file it is
+						// about, the label in the user's language and the request id.
 						append_text_lines(
 							ui.create_dom_element({
 								element_type	: 'div',
 								class_name		: 'container error',
 								parent			: container
 							}),
-							report_errors.map(entry => typeof entry==='string' ? entry : error_text(entry))
+							report_errors.map(report_issue_text)
 						)
 					}
 				}
@@ -745,16 +762,27 @@ const update_process_status = (options) => {
 		// on_done event (called once at finish or cancel the stream read)
 		const on_done = () => {
 			// is triggered at the reader's closing
-			render_response.done()
+			const lost = following_lost(last_frame)
+			render_response.done({lost})
+			// the list that opened this window shows the new records
+			broadcast_record_save('saved', self.caller)
 			// unlock lock_items
 			lock_items.forEach(el =>{
 				el.classList.remove('loading')
 			})
 
+			// The import may still be running: nothing says which files it reached, so
+			// every row stays, with the per-file options the user chose, and IMPORT stays
+			// locked: one more click would import the same files twice (RDA-745).
+			if (lost) {
+				keep_import_locked({self, container, lock_items})
+				return
+			}
+
 			// service_upload. Clean files list.
 			// (!) `reset_queue`, not a reassignment of files_data: the queue owns
 			// that exact array reference, so it must be EMPTIED, never replaced.
-			self.service_upload.reset_queue();
+			self.service_upload.reset_queue(files_not_reached);
 
 			// de-activate button_process_import
 			// Puts the button back into 'loading' (disabled) state until the user
@@ -765,7 +793,7 @@ const update_process_status = (options) => {
 			const button_process_import = self.node
 				? self.node.querySelector('.button_process_import')
 				: null
-			if (button_process_import) {
+			if (button_process_import && files_not_reached.length===0) {
 				button_process_import.classList.add('loading')
 			}
 		}
@@ -783,86 +811,44 @@ const update_process_status = (options) => {
 		}, 25)
 	})
 	.catch((error) => {
-		// request_stream REJECTS on a network failure or a non-2xx response (it
-		// used to leave the promise pending forever, which is why this handler did
-		// not exist). Behaviour is unchanged — the stream simply does not start —
-		// but the failure is reported rather than surfacing as an unhandled
-		// rejection.
+		// request_stream REJECTS on a network failure or a non-2xx response.
 		console.error('[tool_import_files] could not open the status stream:', error)
+		render_stream_not_opened({error, container, lock_items})
+		keep_import_locked({self, container, lock_items})
 	})
 }//end update_process_status
 
 
 
 /**
-* SET_IMPORT_MODE
-* Applies or resets the "suffix indicates field" naming convention on all
-* currently queued files.
+* KEEP_IMPORT_LOCKED
+* The import's end was never seen: it may still be writing the files of the queue.
+* The form is given back, the import button is not. Opening the tool again follows the
+* run (check_process_data) and settles it.
 *
-* When apply === true, the function parses each file's name against the pattern:
-*   `<prefix>-<base>-<map_key>.<ext>`
-* e.g. "123-interview-A.jpg" → map_key = "A"
+* The BLOCK that holds the button is locked, not the button: the queue unlocks the button
+* itself when a file is added.
 *
-* The map_key is matched (case-insensitively) against ddo_map entries whose
-* role === 'component_option' and map_name === map_key.  If found, the
-* corresponding <select.option_component_select> in the queue's `.file-row` is
-* updated to that entry's tipo.
-*
-* When apply === false, each file's selector is reset to the configured default
-* component_option (or the first available option if none is marked default).
-*
-* This function is called:
-*  - On every 'drop_zone_addedfile' event (to auto-assign new files).
-*  - When the "suffix indicates field" checkbox changes state.
-*
-* @param {Object} self - tool_import_files instance; provides files_data and tool_config
-* @param {boolean} apply - true to parse-and-assign; false to reset to default
-* @returns {boolean} always true
+* @param {Object} options
+* @param {Object} options.self - tool_import_files instance
+* @param {HTMLElement} options.container - node where the progress is rendered
+* @param {Array<HTMLElement>} options.lock_items - nodes locked during the run
+* @returns {void}
 */
-const set_import_mode = function (self, apply) {
+const keep_import_locked = ({self, container, lock_items}) => {
 
-	const files_data		= self.files_data || []
-	const files_data_length	= files_data.length
-	for (let i = 0; i < files_data_length; i++) {
+	self.import_unsettled = true
+	lock_items
+		.filter(el => el.classList.contains('buttons_bottom_container'))
+		.forEach(el => { el.classList.add('loading') })
 
-		const current_value = files_data[i]
-
-		// current element selector options node
-		const option_component_select = current_value.previewElement.querySelector('.option_component_select')
-
-		if(apply===true){
-
-			// the server's '-<letter>' grammar (filename_field_letter, RCX-170):
-			// a name without it selects no field and keeps the row's choice
-			const letter = filename_field_letter(current_value.name)
-			if (letter!=='') {
-
-				const map_name_upper = letter.toUpperCase();
-				const target_portal = self.tool_config.ddo_map.find(el => el.role==='component_option' && el.map_name?.toUpperCase()===map_name_upper)
-				if (target_portal && option_component_select) {
-					option_component_select.value = target_portal.tipo
-				}
-			}
-		}else{
-
-			if (option_component_select) {
-				const default_target_portal	= self.tool_config.ddo_map.find(el => el.role === 'component_option' && el.default === true)
-				if(default_target_portal){
-					option_component_select.value = default_target_portal.tipo
-				}else{
-					// note that option_component_select.options may not exists
-					// Fallback: select the first available option when no default is configured.
-					if (option_component_select.options[0]) {
-						option_component_select.options[0].selected = true
-					}
-				}
-			}
-		}
-	}
-
-
-	return true
-}//end set_import_mode
+	ui.create_dom_element({
+		element_type	: 'div',
+		class_name		: 'import_follow_lost error',
+		text_content	: self.get_tool_label('import_follow_lost') || 'The connection to the import was lost and it may still be running. Open the tool again to see its state before importing.',
+		parent			: container
+	})
+}//end keep_import_locked
 
 
 
@@ -884,7 +870,7 @@ const set_import_mode = function (self, apply) {
 *
 * @param {Object} self - tool_import_files instance
 * @param {HTMLElement} options_container - parent container (stored as
-*   options_container.processor after this call; not used inside this function)
+*   options_container.processor after this call); receives .select_processor
 * @param {Array<{function_name: string}>} file_processor_options - list of
 *   processor descriptors from tool_config.file_processor
 * @param {HTMLElement} [content_data] - THIS tool's content_data node; the search
@@ -915,6 +901,8 @@ export const render_file_processor_selector = function (self, options_container,
 		class_name		: 'component select',
 		parent			: processor_selector_container
 	})
+	// set pointer
+	options_container.select_processor = select_process
 	// change event handler
 	// Propagates the global processor choice to every per-file selector in the queue.
 	// (!) SCOPED TO THIS TOOL'S content_data, never `document`. The per-row selects
@@ -955,6 +943,11 @@ export const render_file_processor_selector = function (self, options_container,
 			parent			: select_process
 		})
 		option_procesor_node.value = option.function_name
+		// the configured default, as the rows show it: start_added_row copies this
+		// selector's value to each new row
+		if (option.default) {
+			option_procesor_node.selected = true
+		}
 	}//end for (let i = 0; i < file_processor_options.length; i++)
 
 
@@ -981,7 +974,7 @@ export const render_file_processor_selector = function (self, options_container,
 *   previewElement.querySelector('.option_component_select').value
 *
 * Side effect: stores the <select> node as options_container.select_options so
-* other widgets (e.g. set_import_mode) can read or reset it.
+* start_added_row and assign_global_field can read it.
 *
 * @param {Object} self - tool_import_files instance
 * @param {HTMLElement} options_container - receives .select_options pointer
@@ -1337,9 +1330,61 @@ export const render_matching_options = function (self, options_container, conten
 		parent			: name_match_container
 	})
 
+	// what a value of the Values form does to the records found
+	watch_match_values_notice(self, options_container, ui.create_dom_element({
+		element_type	: 'div',
+		class_name		: 'match_values_notice hide',
+		text_content	: self.get_tool_label('match_values_replace') || 'A value typed in the Values form replaces that field in every record found by its file name.',
+		parent			: matching_options_container
+	}))
 
 	return matching_options_container
 }//end render_matching_options
+
+
+
+/**
+* HOLDS_VALUE
+* Whether a component of the Values form holds a value the import would write. The shared
+* is_empty judges a text or number component by its first entry and takes 0 for blank;
+* the import writes every entry.
+* @param {Object} instance - component of the Values form
+* @returns {boolean}
+*/
+const holds_value = function (instance) {
+
+	const entries = instance.data?.entries || []
+
+	return !is_empty(instance)
+		|| entries.some(el => ![undefined, null, ''].includes(el?.value))
+}//end holds_value
+
+
+
+/**
+* WATCH_MATCH_VALUES_NOTICE
+* Shows the notice while it is true: a matching option is on (the import writes into
+* records that already exist) and the Values form holds a value, which replaces the
+* field in each of them. The other naming options switch the matching ones off without
+* a 'change' of their own, so the event is heard on the options container.
+* @param {Object} self - tool_import_files instance
+* @param {HTMLElement} options_container - holds the checkbox pointers
+* @param {HTMLElement} notice - the notice node
+* @returns {void}
+*/
+const watch_match_values_notice = function (self, options_container, notice) {
+
+	const update = () => {
+		const matching = options_container.name_with_id_match_check_box.checked
+			|| options_container.free_name_match_check_box.checked
+		const with_value = (self.service_tmp_section?.ar_instances || []).some(holds_value)
+		notice.classList.toggle('hide', !(matching && with_value))
+	}
+	options_container.addEventListener('change', update)
+	self.events_tokens.push(
+		event_manager.subscribe('save', update)
+	)
+}//end watch_match_values_notice
 
 
 
@@ -1350,8 +1395,8 @@ export const render_matching_options = function (self, options_container, conten
 * assigned a section identity:
 *
 *  1. "Suffix indicates field" (control_field_check_box)
-*     When checked, set_import_mode(self, true) is called on each newly added file
-*     and on checkbox change.  The file name suffix (e.g. "-A") is parsed to
+*     When checked, assign_suffix_field runs on each newly added file and, when the
+*     box changes, on every queued one.  The file name suffix (e.g. "-A") is parsed to
 *     auto-assign the per-file target component.
 *     Hidden in 'section_resource' mode (file goes to a resource, no routing).
 *
@@ -1380,7 +1425,7 @@ export const render_matching_options = function (self, options_container, conten
 *   .same_name_check_box             — exposed to import-click handler
 *
 * Subscribes to the 'drop_zone_addedfile' event (token stored in self.events_tokens)
-* to re-run set_import_mode on each newly added file.
+* to give each newly added row its starting choices (start_added_row).
 *
 * @param {Object} self - tool_import_files instance
 * @param {HTMLElement} options_container - receives checkbox pointers
@@ -1441,7 +1486,7 @@ export const render_configuration_options = function (self, options_container, c
 		// set pointer
 		options_container.control_field_check_box = control_field_check_box
 		// change event
-		// Deactivates matching modes and calls set_import_mode with the current checked state.
+		// Deactivates matching modes and re-assigns every queued row.
 		const control_field_check_box_change_handler = () => {
 			// match deactivate
 				options_container.name_with_id_match_check_box.checked	= false
@@ -1454,14 +1499,23 @@ export const render_configuration_options = function (self, options_container, c
 				}
 			content_data.template_container.classList.remove('match','match_freename')
 
-			set_import_mode(self, control_field_check_box.checked)
+			// the operator's explicit switch is the only thing that re-assigns the whole
+			// queue: on = by suffix, off = back to the global Target field
+			for (const entry of self.files_data || []) {
+				if (control_field_check_box.checked) {
+					assign_suffix_field(self, entry)
+				}else{
+					assign_global_field(options_container, entry)
+				}
+			}
 		}
 		control_field_check_box.addEventListener('change', control_field_check_box_change_handler)
-		// when the images was added (drop) set the import mode
-		// (check the name and assign the field)
-		// Re-applies the suffix-to-field mapping whenever a new file is added to the queue.
-		const drop_zone_addedfile_handler = () => {
-			set_import_mode(self, control_field_check_box.checked)
+		// a file was queued: its row, and only its row, takes the current choices.
+		// The topic is page-wide, so a file of another importer's queue is not ours.
+		const drop_zone_addedfile_handler = (data) => {
+			if (data?.file && self.files_data.includes(data.file)) {
+				start_added_row(self, options_container, data.file)
+			}
 		}
 		self.events_tokens.push(
 			event_manager.subscribe('drop_zone_addedfile', drop_zone_addedfile_handler)

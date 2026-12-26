@@ -172,7 +172,7 @@
       {
         "id": 1,
         "lang": "lg-nolan",
-        "value": "1.1.2"
+        "value": "1.1.3"
       }
     ],
     "dd1328": [
@@ -505,6 +505,56 @@
             "lang": "lg-por",
             "name": "matching_id",
             "value": "ID correspondente"
+          },
+          {
+            "lang": "lg-eng",
+            "name": "match_values_replace",
+            "value": "A value typed in the Values form replaces that field in every record found by its file name."
+          },
+          {
+            "lang": "lg-spa",
+            "name": "match_values_replace",
+            "value": "Un valor escrito en el formulario Valores sustituye ese campo en todos los registros encontrados por el nombre de archivo."
+          },
+          {
+            "lang": "lg-cat",
+            "name": "match_values_replace",
+            "value": "Un valor escrit al formulari Valors substitueix aquest camp a tots els registres trobats pel nom de fitxer."
+          },
+          {
+            "lang": "lg-eus",
+            "name": "match_values_replace",
+            "value": "Balioak inprimakian idatzitako balio batek eremu hori ordezten du fitxategi-izenaren bidez aurkitutako erregistro guztietan."
+          },
+          {
+            "lang": "lg-fra",
+            "name": "match_values_replace",
+            "value": "Une valeur saisie dans le formulaire Valeurs remplace ce champ dans toutes les fiches trouvées par le nom de fichier."
+          },
+          {
+            "lang": "lg-ita",
+            "name": "match_values_replace",
+            "value": "Un valore scritto nel modulo Valori sostituisce quel campo in tutti i record trovati tramite il nome del file."
+          },
+          {
+            "lang": "lg-ell",
+            "name": "match_values_replace",
+            "value": "Μια τιμή στη φόρμα Τιμές αντικαθιστά αυτό το πεδίο σε όλες τις εγγραφές που βρέθηκαν από το όνομα αρχείου."
+          },
+          {
+            "lang": "lg-deu",
+            "name": "match_values_replace",
+            "value": "Ein Wert im Formular „Werte“ ersetzt dieses Feld in allen Datensätzen, die über den Dateinamen gefunden wurden."
+          },
+          {
+            "lang": "lg-nep",
+            "name": "match_values_replace",
+            "value": "मानहरू फारममा लेखिएको मानले फाइल नामबाट फेला परेका सबै अभिलेखमा त्यो क्षेत्र प्रतिस्थापन गर्छ।"
+          },
+          {
+            "lang": "lg-por",
+            "name": "match_values_replace",
+            "value": "Um valor escrito no formulário Valores substitui esse campo em todos os registos encontrados pelo nome do ficheiro."
           },
           {
             "lang": "lg-eng",
@@ -895,6 +945,56 @@
             "lang": "lg-nep",
             "name": "same_name_same_record",
             "value": "उही नाम उही रेकर्ड। नयाँ ID सिर्जना गर्नुहोस्"
+          },
+          {
+            "lang": "lg-eng",
+            "name": "import_follow_lost",
+            "value": "The connection to the import was lost and it may still be running. Open the tool again to see its state before importing."
+          },
+          {
+            "lang": "lg-spa",
+            "name": "import_follow_lost",
+            "value": "Se ha perdido la conexión con la importación, que puede seguir en curso. Vuelva a abrir la herramienta para ver su estado antes de importar."
+          },
+          {
+            "lang": "lg-cat",
+            "name": "import_follow_lost",
+            "value": "S'ha perdut la connexió amb la importació, que pot continuar en curs. Torneu a obrir l'eina per veure'n l'estat abans d'importar."
+          },
+          {
+            "lang": "lg-eus",
+            "name": "import_follow_lost",
+            "value": "Inportazioarekiko konexioa galdu da, eta baliteke oraindik martxan egotea. Ireki berriro tresna egoera ikusteko, inportatu aurretik."
+          },
+          {
+            "lang": "lg-fra",
+            "name": "import_follow_lost",
+            "value": "La connexion avec l'importation a été perdue ; elle est peut-être encore en cours. Rouvrez l'outil pour voir son état avant d'importer."
+          },
+          {
+            "lang": "lg-por",
+            "name": "import_follow_lost",
+            "value": "Perdeu-se a ligação à importação, que pode ainda estar em curso. Abra de novo a ferramenta para ver o seu estado antes de importar."
+          },
+          {
+            "lang": "lg-deu",
+            "name": "import_follow_lost",
+            "value": "Die Verbindung zum Import wurde unterbrochen; er läuft möglicherweise noch. Öffnen Sie das Werkzeug erneut, um seinen Stand zu sehen, bevor Sie importieren."
+          },
+          {
+            "lang": "lg-ita",
+            "name": "import_follow_lost",
+            "value": "La connessione con l'importazione è andata persa e potrebbe essere ancora in corso. Riaprire lo strumento per vederne lo stato prima di importare."
+          },
+          {
+            "lang": "lg-ell",
+            "name": "import_follow_lost",
+            "value": "Η σύνδεση με την εισαγωγή χάθηκε και ίσως εκτελείται ακόμη. Ανοίξτε ξανά το εργαλείο για να δείτε την κατάστασή της πριν από νέα εισαγωγή."
+          },
+          {
+            "lang": "lg-nep",
+            "name": "import_follow_lost",
+            "value": "आयातसँगको जडान टुट्यो र यो अझै चलिरहेको हुन सक्छ। आयात गर्नु अघि यसको अवस्था हेर्न उपकरण फेरि खोल्नुहोस्।"
           }
         ]
       }

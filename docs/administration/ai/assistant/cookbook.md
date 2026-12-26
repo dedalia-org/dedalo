@@ -43,7 +43,7 @@ Before starting, open the model picker and choose the model badged **local / pri
 
 ### Recipe: read an image
 
-With a vision-capable model selected, use the **attach** button (or attach the current record's image) and ask:
+With a vision-capable model selected, use the **attach** button to pick an image file and ask:
 
 > **"Transcribe the legend visible on this coin."**
 > **"Describe the iconography on the reverse."**
@@ -167,7 +167,7 @@ The **`final`** frame carries everything you need to render the turn and continu
 ```
 
 !!! important "Multi-turn is stateless — you hold the history"
-    The server keeps **no** conversation state. To continue a conversation, resend `final.history` verbatim as the next request's `options.history`, and append your new question. The history is **text-only** (`{role, text}`) — prior tool traffic is never replayed (a client could otherwise fabricate tool results). The model re-runs tools when it needs data.
+    The server keeps **no** conversation state. To continue a conversation, resend `final.history` verbatim as the next request's `options.history`, and append your new question. The server returns it already trimmed to what it accepts back (the oldest turns are the ones forgotten), so do not keep a longer copy of your own. The history is **text-only** (`{role, text}`) — prior tool traffic is never replayed (a client could otherwise fabricate tool results). The model re-runs tools when it needs data.
 
 #### Validation refuses *before* the stream opens
 
@@ -191,7 +191,7 @@ async function askAssistant({ question, model, history = [], context, csrf, sign
   // content-negotiate: a JSON body means the server refused before streaming
   if (!(res.headers.get('Content-Type') || '').includes('text/event-stream')) {
     const env = await res.json();
-    return onError({ code: 'denied', message: env.msg });
+    return onError(env.error); // {code, message, label_key, …}
   }
 
   const reader = res.body.getReader();
@@ -236,7 +236,8 @@ Send `mode:"write"` (only when `write_allowed` is true). Instead of answering, a
     "summary": "Create person Anna Pujol and link as informant",
     "ops": [
       { "op_id": "p1", "tool": "dedalo_find_or_create",
-        "args": { "section_tipo": "rsc197", "match": { "…": "…" }, "set": { "…": "…" } },
+        "args": { "section_tipo": "rsc197",
+                  "match": [ { "field": "rsc85", "value": "Anna" }, { "field": "rsc86", "value": "Pujol" } ] },
         "summary": "Find or create person Anna Pujol" },
       { "op_id": "l1", "tool": "dedalo_portal_link",
         "args": { "section_tipo": "oh1", "section_id": 1, "field": "oh24",
@@ -267,13 +268,19 @@ The server recomputes the hash (so what runs is byte-for-byte what was confirmed
     "data": {
       "applied": [ { "op_id": "p1", "result": "…" }, { "op_id": "l1", "result": "…" } ],
       "skipped": [],
-      "created": { "p1": 4213 }
+      "created": { "p1": 4213 },
+      "found": {}
     }
   }
 }
 ```
 
-`created` maps a create-op's `op_id` to the new record's `section_id`. On a partial failure `data.data.failed` carries `{op_id, error:{ok:false, error:{code,message,hint?}}}`; a plan refused as a whole (hash mismatch, write opt-in off, a permission wall) is a failure envelope `{"ok":false,"error":{"code":"mcp.plan_hash_mismatch",…}}` with the code's HTTP status (re-propose, never edit a confirmed plan in place). Ops execute stop-on-first-error; `find_or_create` match keys make retries idempotent.
+`created` maps the `op_id` of a create-op to the `section_id` of the record it created; `found` does the same for a `dedalo_find_or_create` whose record was already there (nothing was created). A later op's `ref` works with both. On a partial failure `data.data.failed` carries `{op_id, error:{ok:false, error:{code,message,hint?}}}`; a plan refused as a whole (hash mismatch, write opt-in off, a permission wall) is a failure envelope `{"ok":false,"error":{"code":"mcp.plan_hash_mismatch",…}}` with the code's HTTP status (re-propose, never edit a confirmed plan in place). Ops execute in order and stop at the first error. What ran before it stays: nothing is undone.
+
+!!! warning "Never send a partly applied plan again whole"
+    The hash proves that the plan is the confirmed one, not that it has not run: the same plan and hash sent twice run twice. A repeated `dedalo_find_or_create` finds the record of the first time, but a repeated `dedalo_create_record` or `dedalo_duplicate_record` makes another record. After a partial failure, ask the assistant for a new plan with only what is missing (`failed` and `skipped`), and give it the ids in `created` and `found`.
+
+    For a request whose answer was lost on the way, send an `idempotency_key` from the start (a UUID, beside `action` in the body) and resend with the **same** key within 15 minutes: the server then answers with the first result instead of applying the plan again.
 
 ### Non-streaming variant
 

@@ -32,7 +32,6 @@ import { type ApiResult, streamResult } from '../../core/api/response.ts';
 import type { Rqo } from '../../core/concepts/rqo.ts';
 import { sanitizeClientSqo } from '../../core/concepts/sqo.ts';
 import { DedaloError, type ErrorCode, ok } from '../../core/errors/index.ts';
-import { getModelByTipo } from '../../core/ontology/resolver.ts';
 import type { Principal } from '../../core/security/permissions.ts';
 import { getPermissions } from '../../core/security/permissions.ts';
 import { currentRequestContext } from '../../core/security/request_context.ts';
@@ -65,6 +64,7 @@ import {
 } from '../jobs/sse.ts';
 import {
 	auditPublishedLangs,
+	auditPublishedLangsOnce,
 	type LangCoherenceReport,
 	OPERATOR_AUDIT_BUDGET,
 	sweepPhantomLangs,
@@ -102,7 +102,7 @@ export { formatElapsed } from '../jobs/sse.ts';
  * src/diffusion/api/, so this door is what keeps that widget off the internals.
  */
 export {
-	auditPublishedLangs,
+	auditPublishedLangsOnce,
 	type LangCoherenceReport,
 	OPERATOR_AUDIT_BUDGET,
 	WIDGET_AUDIT_BUDGET,
@@ -134,7 +134,16 @@ function requestId(): string {
 	return currentRequestContext()?.requestId ?? '';
 }
 
-/** Client label grammar: 'process_diffusion_{user}_{element}_{section}' and kin. */
+/**
+ * The label of a run: the one name its owner, the stream and the panels know it by. BUILT HERE
+ * from the caller's own identity (RDA-467) — a caller who could choose it chose another user's,
+ * and a cancel by label then stopped both runs.
+ */
+function processLabelOf(principal: Principal, elementTipo: string, sectionTipo: string): string {
+	return `process_diffusion_${principal.userId}_${elementTipo}_${sectionTipo}`;
+}
+
+/** What the reconnect and cancel doors read as a label: 'process_diffusion_{user}_{element}_{section}'. */
 const CLIENT_PROCESS_ID_PATTERN = /^[A-Za-z0-9_-]{1,200}$/;
 
 /** Admins observe every run; everyone else only their own (null = unscoped). */
@@ -656,7 +665,10 @@ export async function diffuseAction(rqo: Rqo, principal: Principal): Promise<Api
 	// R3 (owner ruling 2026-11-22): an element the installation EXCLUDED
 	// (tool_diffusion EXCLUDE_DIFFUSION_ELEMENTS) is refused HERE, at the server
 	// door, before anything is queued (excluded_elements.ts).
-	const { assertPublishableElement } = await import('./excluded_elements.ts');
+	// lazy:cold only a publish request asks which elements are excluded
+	const { assertElementPublishesSection, assertPublishableElement } = await import(
+		'./excluded_elements.ts'
+	);
 	await assertPublishableElement(elementTipo);
 
 	assertElementRoutedToNative(elementTipo);
@@ -667,11 +679,13 @@ export async function diffuseAction(rqo: Rqo, principal: Principal): Promise<Api
 		(rqo.sqo ?? { section_tipo: [sectionTipo] }) as Record<string, unknown>,
 	);
 
-	const requestedProcessId = options.process_id;
-	const clientProcessId =
-		typeof requestedProcessId === 'string' && CLIENT_PROCESS_ID_PATTERN.test(requestedProcessId)
-			? requestedProcessId
-			: `process_diffusion_${principal.userId}_${elementTipo}_${sectionTipo}`;
+	const clientProcessId = processLabelOf(principal, elementTipo, sectionTipo);
+	if (options.process_id !== undefined && options.process_id !== clientProcessId) {
+		throw new DedaloError('diffusion.invalid_process_id', {
+			message: `diffuse: options.process_id must be '${clientProcessId}' (or be left out)`,
+			coordinates: { process_id: String(options.process_id) },
+		});
+	}
 
 	const estimatedTotal = Number(options.total ?? 0) || 0;
 	// DIFF-B / RCX-057: the job spec is server-authoritative for the publication
@@ -679,13 +693,9 @@ export async function diffuseAction(rqo: Rqo, principal: Principal): Promise<Api
 	// (levels clamped, skip_publication_state_check global-admin only, stub_run
 	// test-process only); every other client key is dropped.
 	const runnerOptions = runnerOptionsFor(options, principal);
-	// SEC7-195: verify diffusion_element_tipo exists in ontology before queueing.
+	// SEC7-195 / RDA-466: only a diffusion element that publishes this section is queued.
 	// Skip only for test-process stub_run jobs (runnerOptionsFor refuses stub_run outside tests).
-	if (!runnerOptions.stub_run) {
-		if ((await getModelByTipo(elementTipo)) === null) {
-			refuse('request.invalid_options', `Unknown diffusion element '${elementTipo}'`);
-		}
-	}
+	if (!runnerOptions.stub_run) await assertElementPublishesSection(elementTipo, sectionTipo);
 
 	// RCZ-187: the follow stream's per-user slot is taken BEFORE the job is queued — a caller
 	// past the cap is refused with nothing enqueued (never a job running with no stream).
@@ -972,7 +982,7 @@ export async function sweepPublishedLangsAction(
 		return {
 			status: 200,
 			body: ok(
-				{ mode, ...(await auditPublishedLangs(OPERATOR_AUDIT_BUDGET)) },
+				{ mode, ...(await auditPublishedLangsOnce(OPERATOR_AUDIT_BUDGET)) },
 				{ requestId: requestId() },
 			),
 		};

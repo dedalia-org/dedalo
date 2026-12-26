@@ -28,3 +28,16 @@ still reached Postgres: 22021 `invalid byte sequence for encoding "UTF8": 0x00`,
   never echoed (the driver's message stays the log-only `cause`).
 - Gate: `jsonb_probe_unstorable_native` — an authenticated list read of test3 with `q: "a\u0000b"`
   answers `request.invalid_data` / 400; red with the mapping removed.
+
+## Addendum 2026-12-23 — the RAG query (RDA-219)
+
+"Every statement" above means the matrix pool and its transactions. The vector database has its own pool,
+which types nothing: a `dd_rag_api` query with a NUL still answered `internal.unexpected` 500. The one door
+of every RAG query (`src/ai/bounds.ts` `assertRagQueryBound`) and the `section_tipo` scope now refuse it: `request.invalid`, 400,
+before anything is embedded or charged. Gate: `embedding_failclosed_native` (RCY-086 block).
+
+## Addendum 2026-12-23 (RDA-628) — the reserved connection
+
+The mapping covered the pooled and the transaction lanes. A statement on a reserved connection (an export's
+selection cursor) still answered 500 for a NUL in `q`; it answers the same `request.invalid_data` 400.
+Gate: `test/unit/jsonb_probe_unstorable_native.test.ts`.

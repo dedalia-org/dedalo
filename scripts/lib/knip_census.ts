@@ -15,7 +15,8 @@
  * A symbol a gate needs from a production module goes under the `__test` export (one
  * object of LOCAL references, `export const __test = { … }`, see
  * engineering/CONVENTIONS.md §3). That one name is not counted here.
- * knip_unused_export_census holds that a test imports it and reads each of its members.
+ * knip_unused_export_census holds that a test imports it and reads each of its members, and
+ * that the module itself uses each one.
  *
  * Measured corpus: src/ and tools/<tool>/server/. scripts/ and install/ are knip ENTRIES,
  * whose exports knip does not judge.

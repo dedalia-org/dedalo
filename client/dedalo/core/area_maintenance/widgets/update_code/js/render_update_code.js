@@ -10,12 +10,14 @@
 	import {data_manager} from '../../../../common/js/data_manager.js'
 	import {dd_request_idle_callback} from '../../../../common/js/events.js'
 	import {drain_body, normalize_stream_error, request_failed, response_data, response_extension} from '../../../../common/js/api_error.js'
-	import {handle_api_error} from '../../../../common/js/error_dispatch.js'
+	import {render_run_failure} from '../../../js/move_transform.js'
 	import {login} from '../../../../login/js/login.js'
 	import {render_servers_list} from '../../update_ontology/js/render_update_ontology.js'
 	import {render_maintenance_prereq} from '../../../js/maintenance_mode.js'
+	import {may_run, root_only_note} from '../../../js/door_capability.js'
 	import {error_text} from '../../../../common/js/render_api_error.js'
 	import {
+		channel_label,
 		render_consumer_status,
 		refresh_readiness,
 		panel_blocked,
@@ -23,6 +25,7 @@
 		build_waive_backup_row,
 		image_update_command,
 		image_command_tag,
+		image_outcome_owes,
 		data_version_fact,
 		data_version_text
 	} from './render_update_status.js'
@@ -121,8 +124,8 @@ const LOCAL_DB_ID_RESTORE = 'process_restore_code'
 */
 const job_in_progress = async function() {
 
-	const running_update	= await data_manager.get_local_db_data(LOCAL_DB_ID, 'status')
-	const running_restore	= await data_manager.get_local_db_data(LOCAL_DB_ID_RESTORE, 'status')
+	const running_update	= await data_manager.peek_local_db_data(LOCAL_DB_ID, 'status')
+	const running_restore	= await data_manager.peek_local_db_data(LOCAL_DB_ID_RESTORE, 'status')
 
 	return !!(running_update && running_update.value) || !!(running_restore && running_restore.value)
 }//end job_in_progress
@@ -299,11 +302,12 @@ const get_content_data_edit = async function(self) {
 				// the restore points are ACTIONABLE here: each bootable one gets a
 				// Restore button that opens the confirm modal. The development entity
 				// refuses to overwrite its own tree (same posture as the update button
-				// below), so it gets no restore affordance either.
+				// below), so it gets no restore affordance either; nor does a user the
+				// server says may not run the action (value.capabilities).
 				render_consumer_status(
 					holder,
 					consumer,
-					is_development
+					(is_development || !may_run(self.value, 'restore_code'))
 						? null
 						// The SERVER's own engine facts (release identity + install
 						// digest) travel with the point: the modal's downgrade decision
@@ -311,10 +315,10 @@ const get_content_data_edit = async function(self) {
 						: (point) => render_restore_modal(self, point, body_response, consumer.engine || {}),
 					// DELETE, on the same terms as Restore: a development checkout
 					// gets neither, because neither may touch its tree.
-					is_development ? null : (point) => delete_restore_point(self, point, body_response),
+					(is_development || !may_run(self.value, 'delete_restore_point')) ? null : (point) => delete_restore_point(self, point, body_response),
 					// the image block's Cancel (container installations only; the
 					// block is not rendered at all elsewhere)
-					is_development ? null : { on_cancel : () => cancel_image_request(self, body_response) }
+					(is_development || !may_run(self.value, 'cancel_image_update_request')) ? null : { on_cancel : () => cancel_image_request(self, body_response) }
 				)
 				details_slot.replaceChildren(...holder.querySelectorAll('.update_details'))
 			} else {
@@ -370,7 +374,7 @@ const get_content_data_edit = async function(self) {
 	// one job can run at a time (server side they share one run lock), but a
 	// restore resumed as an update would be judged against the wrong version.
 		const check_process_data = (local_db_id, operation) => {
-			data_manager.get_local_db_data(
+			data_manager.peek_local_db_data(
 				local_db_id,
 				'status'
 			)
@@ -414,6 +418,14 @@ const get_content_data_edit = async function(self) {
 				text_content	: get_label.update_code_dev_refused || 'To avoid accidental overwrites, the development installation does not allow updating the code.',
 				parent			: consumer_body
 			})
+		}
+
+	// reading the offer and installing it are the superuser's (server capability): any other
+	// administrator keeps the readout above and is told who may update
+		if (root_only_note(self.value, 'get_code_update_info', consumer_body, get_label.update_code_check_updates || 'Check available updates')) {
+			content_data.appendChild(details_slot)
+			content_data.appendChild(body_response)
+			return content_data
 		}
 
 	// channel choice — WHAT to ask the code server for: published releases,
@@ -624,8 +636,8 @@ const get_content_data_edit = async function(self) {
 						e.target.classList.remove('lock')
 						spinner.remove()
 						if (request_failed(server_code_api_response)) {
-							// ONE error model: policy + renderer decide the surface
-							await handle_api_error(server_code_api_response.error, {wrapper: body_response})
+							// the page ran the policy (relogin); the panel shows the server's sentence
+							body_response.appendChild( render_run_failure(server_code_api_response.error) )
 						} else {
 							// error message node add (server text as TEXT, never an HTML sink)
 							ui.create_dom_element({
@@ -1069,9 +1081,9 @@ export const track_process = function(pid, pfile, body_response, expected_versio
 		}
 
 		// the stream died pre-swap: INDETERMINATE — the server-side job is not
-		// tied to the SSE connection and may still swap and restart later.
-		// render_stream's teardown already deleted the resume key, so RESTORE it:
-		// reopening the panel re-attaches to the (possibly still running) job.
+		// tied to the SSE connection and may still swap and restart later. The
+		// resume key is written again WITH the digest, which the shared tracker does
+		// not store: reopening the panel re-attaches to the (possibly running) job.
 		const finish_interrupted = () => {
 			end_tracking()
 			track.paint(state)
@@ -1111,21 +1123,7 @@ export const track_process = function(pid, pfile, body_response, expected_versio
 			}
 			const tick = async () => {
 				// what /health said (read_health_body), whole: the step reads it itself
-				let observed = null
-				try {
-					const health_response = await fetch('/health')
-					// A 503 still carries the body (read_health_body: a failed boot
-					// migration, a database ahead of the code, or one this code cannot
-					// update, is a verdict).
-					if (health_response.ok || health_response.status===503) {
-						observed = read_health_body(
-							health_response.ok ? 200 : 503,
-							await health_response.json()
-						)
-					}
-				} catch (_error) {
-					// server still restarting: keep polling until the deadline
-				}
+				const observed = await fetch_health()
 				// THE decision, in its order (health_tick_verdict, RCX-040): a
 				// non-terminal run is decided first and never gets a verdict. The
 				// step threads the poller state into the next tick (RCY-300).
@@ -1138,6 +1136,9 @@ export const track_process = function(pid, pfile, body_response, expected_versio
 					if (since!==null) {
 						show_phase(since)
 					}
+				}
+				if (observed?.waiting) {
+					show_phase(get_label.update_code_waiting_database || 'The server answers and waits for its database. It goes on by itself when the database answers. Do not start another update or restore.')
 				}
 				// a verdict ends the live line: it said what was still to come
 				if (phase_note!==null && !['poll', 'stalled', 'schema_failed', 'rollback_ordered'].includes(verdict.action)) {
@@ -1232,8 +1233,9 @@ export const track_process = function(pid, pfile, body_response, expected_versio
 			setTimeout(tick, 2000)
 		}
 
-	// on_done: the stream closed (final frame OR connection death)
-		const on_done = () => {
+	// on_done: the stream closed (final frame OR connection death). `lost`: the
+	// following ended without the job's end (common.js update_process_status)
+		const on_done = (_last_frame, {lost}) => {
 			observer.disconnect()
 			if (state.mode==='done') {
 				finish_success(state.version)
@@ -1253,7 +1255,10 @@ export const track_process = function(pid, pfile, body_response, expected_versio
 			// whose swap/restart/done tail lands inside one poll beat delivers
 			// a mid-flight track PLUS a done envelope naming the installed
 			// version — that is SUCCESS, never failure.
-			if (stream_final) {
+			// (!) A stream refused for the session (auth.*) also closes with
+			// is_running:false: it says nothing about the job, so it is an
+			// interrupted following (RDA-1016)
+			if (stream_final && !lost) {
 				const ending = resolve_final_frame(state, final_frame)
 				if (ending && ending.outcome==='updated') {
 					// The terminal envelope is emitted BEFORE the restart, while
@@ -1714,9 +1719,7 @@ export const render_info_modal = function( self, versions_info, body_response, a
 					// checkbox is one click, the consequence is not.
 					const accepted = await ui.confirm({
 						header			: get_label.update || 'Update',
-						note			: (get_label.update_code_confirm_note || 'install version %s from %s')
-							.replace('%s', String(file_active.version ?? ''))
-							.replace('%s', String(info.host ?? ''))
+						note			: confirm_update_note(file_active, info.host)
 							+ (waive_backup
 								? ' ' + (get_label.update_code_waive_backup_confirm || 'without a recent database backup')
 								: ''),
@@ -1764,9 +1767,9 @@ export const render_info_modal = function( self, versions_info, body_response, a
 								response.appendChild(document.createTextNode(String(err)))
 							})
 						} else {
-							response.textContent = request_failed(api_response)
-								? error_text(api_response.error)
-								: (response_extension(api_response, 'msg') || 'Unknown error on API update_code')
+							response.appendChild(request_failed(api_response)
+								? render_run_failure(api_response.error)
+								: document.createTextNode(response_extension(api_response, 'msg') || 'Unknown error on API update_code'))
 						}
 						button_update.classList.remove('hide')
 						return
@@ -2108,6 +2111,29 @@ const IMAGE_FOLLOW_DEADLINE_MS = 2 * 60 * 60 * 1000
 
 
 /**
+* FETCH_HEALTH
+* One GET /health, read (read_health_body): the ONE door of the two pollers of this
+* panel. A 503 carries the body too (a failed boot migration, a database this code
+* cannot update, a server that waits). Null: nothing readable answered.
+* @returns {Promise<Object|null>}
+*/
+const fetch_health = async function() {
+	try {
+		const response = await fetch('/health')
+		if (!response.ok && response.status!==503) {
+			drain_body(response) // polled: an unread answer stays open per tick
+			return null
+		}
+		return read_health_body(response.ok ? 200 : 503, await response.json())
+	} catch (_error) {
+		// swallow:probe the server is restarting: the caller polls until its deadline
+		return null
+	}
+}//end fetch_health
+
+
+
+/**
 * FOLLOW_IMAGE_REQUEST
 * Follows a recorded request to its outcome, on the panel surface.
 *
@@ -2141,8 +2167,10 @@ const follow_image_request = function(self, request, body_response) {
 		if (typeof self.refresh_consumer==='function') {
 			await self.refresh_consumer()
 		}
-		note.className = outcome.status==='green' ? 'dd_note state_ok image_follow_note' : 'dd_note state_danger image_follow_note'
-		note.textContent = `${get_label['update_code_image_outcome_' + outcome.status] || outcome.status}: ${outcome.from || '—'} → ${outcome.to || '—'} (${outcome.detail})`
+		const owes	= image_outcome_owes(outcome)
+		const state	= outcome.status!=='green' ? 'state_danger' : owes ? 'state_warning' : 'state_ok'
+		note.className = `dd_note ${state} image_follow_note`
+		note.textContent = `${get_label['update_code_image_outcome_' + outcome.status] || outcome.status}: ${outcome.from || '—'} → ${outcome.to || '—'} (${outcome.detail})${owes ? ' ' + owes : ''}`
 		if (outcome.status==='green') {
 			// the browser still holds the OLD modules (same as the in-place update)
 			const reload_button = ui.create_dom_element({
@@ -2167,19 +2195,6 @@ const follow_image_request = function(self, request, body_response) {
 		}
 	}
 
-	const read_health = async () => {
-		try {
-			const health_response = await fetch('/health')
-			if (!health_response.ok) {
-				drain_body(health_response) // polled: an unread answer stays open per tick
-				return null
-			}
-			return (await health_response.json())?.version ?? null
-		} catch (_error) {
-			return null
-		}
-	}
-
 	let engine_gone = false
 	const tick = async () => {
 		if (Date.now() >= deadline) {
@@ -2187,10 +2202,11 @@ const follow_image_request = function(self, request, body_response) {
 			return
 		}
 		if (engine_gone) {
-			const version = await read_health()
-			if (version!==null) {
-				// an engine is back — the new one, or the old one after a rollback;
-				// the recorded outcome says which
+			const health = await fetch_health()
+			if (health?.answers && !health.waiting) {
+				// an engine is back — the new one, or the old one after a rollback, and
+				// healthy or not: a rollback that failed leaves it red. The recorded
+				// outcome says which. (A waiting one refuses every panel read.)
 				engine_gone = false
 				note.textContent = get_label.update_code_image_engine_back || 'The engine is back; reading the recorded outcome…'
 			}
@@ -2230,6 +2246,28 @@ const follow_image_request = function(self, request, body_response) {
 
 
 /**
+* CONFIRM_UPDATE_NOTE
+* The line that names what is about to be installed: the release as its row in the list
+* names it (item_release: a prerelease by its own identity, never the bare version), and
+* the channel word for anything that is not a published release.
+* @param {Object} item - the chosen manifest item
+* @param {string} host - the code server
+* @returns {string}
+*/
+export const confirm_update_note = function(item, host) {
+
+	const channel	= item.channel==='prerelease' || item.channel==='dev' ? ` (${channel_label(item.channel)})` : ''
+	const release	= (item_release(item) || String(item.version ?? '')) + channel
+
+	// functions, not strings: a '$' in remote data is not a replacement pattern
+	return (get_label.update_code_confirm_note || 'install version %s from %s')
+		.replace('%s', () => release)
+		.replace('%s', () => String(host ?? ''))
+}//end confirm_update_note
+
+
+
+/**
 * DELETE_RESTORE_POINT
 * Removes one restore point, after a confirmation that NAMES it.
 *
@@ -2248,7 +2286,7 @@ const follow_image_request = function(self, request, body_response) {
 * @param {HTMLElement} body_response - where the outcome is rendered
 * @returns {Promise<void>}
 */
-const delete_restore_point = async function(self, point, body_response) {
+export const delete_restore_point = async function(self, point, body_response) {
 
 	const accepted = await ui.confirm({
 		header			: get_label.update_code_delete_point || 'Delete restore point',
@@ -2271,10 +2309,10 @@ const delete_restore_point = async function(self, point, body_response) {
 	try {
 		const api_response = await self.delete_restore_point({ name : point.name })
 		if (request_failed(api_response)) {
-			// ONE error model: policy + renderer decide the surface. A PARTIAL
+			// in the panel: this area shows no toast (RDA-1368). A PARTIAL
 			// delete arrives here — the server refuses rather than claiming a
 			// removal it could not verify — and its sentence names what survived.
-			await handle_api_error(api_response.error, {wrapper: body_response})
+			body_response.appendChild( render_run_failure(api_response.error) )
 			return
 		}
 		ui.create_dom_element({
@@ -2621,9 +2659,9 @@ export const render_restore_modal = function( self, point, body_response, engine
 						response.appendChild(document.createTextNode(String(err)))
 					})
 				} else {
-					response.textContent = request_failed(api_response)
-						? error_text(api_response.error)
-						: (response_extension(api_response, 'msg') || 'Unknown error on API restore_code')
+					response.appendChild(request_failed(api_response)
+						? render_run_failure(api_response.error)
+						: document.createTextNode(response_extension(api_response, 'msg') || 'Unknown error on API restore_code'))
 				}
 				response.classList.add('error')
 				button_restore.disabled = false

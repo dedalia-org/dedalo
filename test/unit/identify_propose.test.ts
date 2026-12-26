@@ -187,8 +187,8 @@ describe('proposeElements — the weighted vote', () => {
 		// A dead heat is a 50% claim and says so, with both options visible.
 		expect(split.proposals[0]?.confidence).toBe(0.5);
 		expect(categorical(split.proposals[0]).distribution).toEqual([
-			{ value: 'term1/10', share: 0.5 },
-			{ value: 'term1/99', share: 0.5 },
+			{ value: 'term1/10', share: 0.5, locator: { section_tipo: 'term1', section_id: 10 } },
+			{ value: 'term1/99', share: 0.5, locator: { section_tipo: 'term1', section_id: 99 } },
 		]);
 
 		const unanimous = await proposeElements({
@@ -201,6 +201,32 @@ describe('proposeElements — the weighted vote', () => {
 			componentGrant: grantAll,
 		});
 		expect(unanimous.proposals[0]?.confidence).toBe(1);
+	});
+
+	test('votes counts the records that hold the WINNER, voters those that hold anything (RDA-829)', async () => {
+		const report = await proposeElements({
+			principal: ADMIN,
+			profile: profileWith([criterion()]),
+			seed: SEED,
+			findNeighbours: neighboursOf([2, 3, 4, 5, 6].map((id) => neighbour(id, 1))),
+			readValues: readerFor({
+				'2|deity': locators(10),
+				'3|deity': locators(10, 99),
+				'4|deity': locators(99),
+				'5|deity': locators(10),
+				'6|deity': null,
+			}),
+			filterAccessible: allowAll,
+			componentGrant: grantAll,
+		});
+		const proposal = categorical(report.proposals[0]);
+		expect(proposal.display).toBe('term1/10');
+		expect([proposal.votes, proposal.voters]).toEqual([3, 4]);
+		// …and each competing link travels as a link, so a panel can name it (RDA-830).
+		expect(proposal.distribution.map((entry) => entry.locator)).toEqual([
+			{ section_tipo: 'term1', section_id: 10 },
+			{ section_tipo: 'term1', section_id: 99 },
+		]);
 	});
 
 	test('the winning value comes back structured, ready for the confirm flow to save', async () => {
@@ -259,6 +285,56 @@ describe('proposeElements — the weighted vote', () => {
 		// 9.1 and 9.4 are the same measurement at a 1 g tolerance; 20 is not.
 		expect(report.proposals[0]?.confidence).toBeCloseTo(2 / 3, 4);
 		expect(report.proposals[0]?.display).toBe('9.1');
+		// each number is held by one record, whatever the other is close to
+		expect(report.proposals[0]).toMatchObject({ votes: 1, voters: 3 });
+	});
+
+	/** One weight per neighbour (2, 3, …), all as similar, at a 1 g tolerance. */
+	const weighed = async (...values: number[]) => {
+		const ids = values.map((_, index) => index + 2);
+		const report = await proposeElements({
+			principal: ADMIN,
+			profile: profileWith([criterion({ mode: 'numeric_tolerance', tolerance: 1 })]),
+			seed: SEED,
+			findNeighbours: neighboursOf(ids.map((id) => neighbour(id, 1))),
+			readValues: readerFor(
+				Object.fromEntries(values.map((value, i) => [`${ids[i]}|deity`, numbers(value)])),
+			),
+			filterAccessible: allowAll,
+			componentGrant: grantAll,
+		});
+		const proposal = report.proposals[0];
+		return proposal?.kind === 'categorical' ? proposal : undefined;
+	};
+
+	test('RDA-1704: the number offered is a recorded one, the best supported, and votes counts who holds it', async () => {
+		const proposal = await weighed(9.6, 10.4, 10.4, 10.4);
+		expect(proposal).toMatchObject({
+			display: '10.4',
+			value: { kind: 'number', values: [10.4] },
+			votes: 3,
+			voters: 4,
+			confidence: 1,
+			distribution: [{ value: '10.4', share: 1 }],
+		});
+		// the record that holds another number is cited with ITS number
+		expect(proposal?.evidence.map((e) => [e.sectionId, e.value])).toEqual([
+			[2, '9.6'],
+			[3, '10.4'],
+			[4, '10.4'],
+			[5, '10.4'],
+		]);
+	});
+
+	test('RDA-1704: numbers within the tolerance are one candidate wherever they fall', async () => {
+		// Rounded buckets split 9.4 | 9.6; the matcher's difference rule does not.
+		const near = await weighed(9.4, 9.6, 20);
+		expect(near?.confidence).toBeCloseTo(2 / 3, 4);
+		expect(near?.distribution).toHaveLength(2);
+		// A chain is not one value: 9 and 11 are both near 10, which leads.
+		const chain = await weighed(9, 10, 11, 12);
+		expect(chain?.display).toBe('10');
+		expect(chain?.distribution.map((entry) => entry.value)).toEqual(['10', '12']);
 	});
 
 	test('a date criterion proposes a RANGE, with the ordinal span an acceptance could save', async () => {

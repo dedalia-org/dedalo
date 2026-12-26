@@ -113,6 +113,8 @@ export interface VirtualTreeNode {
 	 * a shared column name.
 	 */
 	directChildrenTipos: string[];
+	/** Inherited direct child → the alias's own child that replaced it (absent: none did). */
+	replacedChildren?: Readonly<Record<string, string>>;
 	/**
 	 * Related 'section' tipos of the node, with the PHP fallback: when the
 	 * (alias) node declares none, the REAL node's section relations are used
@@ -365,6 +367,34 @@ export const DIFFUSION_ELEMENT_MODELS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * The real node's direct children an alias inherits: those none of its own children is named
+ * like. The others are answered with the own child that replaced them.
+ */
+async function inheritedChildren(
+	index: Pick<OntologyIndex, 'childTipos' | 'nodeOf'>,
+	/** null = not an alias, or one that resolves to nothing: it inherits nothing. */
+	realTipo: string | null,
+	ownTipos: readonly string[],
+): Promise<{ inherited: string[]; replacedChildren?: Record<string, string> }> {
+	if (realTipo === null) return { inherited: [] };
+	const nameOf = async (tipo: string) => nameOrLabelOf(await index.nodeOf(tipo));
+	const ownByName = new Map<string | null, string>();
+	for (const tipo of ownTipos) ownByName.set(await nameOf(tipo), tipo);
+	const inherited: string[] = [];
+	const replaced: Record<string, string> = {};
+	for (const tipo of await index.childTipos(realTipo)) {
+		const name = await nameOf(tipo);
+		const own = name === null ? undefined : ownByName.get(name);
+		if (own === undefined) inherited.push(tipo);
+		// one child of both (the same tipo) replaces nothing
+		else if (own !== tipo) replaced[tipo] = own;
+	}
+	return Object.keys(replaced).length > 0
+		? { inherited, replacedChildren: replaced }
+		: { inherited };
+}
+
+/**
  * Build the flat virtual diffusion tree for a diffusion domain.
  *
  * `domainName` defaults to the DEPLOYMENT's configured domain
@@ -452,11 +482,8 @@ export async function buildVirtualDiffusionTree(
 					if (realTipo !== null) set.add(realTipo);
 				}
 			}
+			// Under the element's own tipo only: an alias's set is not its real element's (RDA-618).
 			consumedByAliasByElement.set(tipo, set);
-			if (model.includes('_alias')) {
-				const realTipo = await index.resolveAlias(tipo);
-				if (realTipo !== null) consumedByAliasByElement.set(realTipo, set);
-			}
 		}
 		for (const child of index.inTreeChildren.get(tipo) ?? []) {
 			await collectElementConsumed(child, depth + 1);
@@ -531,15 +558,14 @@ export async function buildVirtualDiffusionTree(
 
 		// Direct children in the ORACLE's column order (dd_diffusion_api :1017-
 		// 1018): the alias target's children FIRST, the alias's own children
-		// LAST so they override a repeated name. Deduped (PHP array_unique).
+		// LAST, and REPLACE the inherited child of the same name (RDA-570). Deduped.
 		const ownDirect = await index.childTipos(currentTipo);
-		const directChildrenTipos = [
-			...new Set(
-				resolved.isAlias && resolved.realTipo !== null
-					? [...(await index.childTipos(resolved.realTipo)), ...ownDirect]
-					: ownDirect,
-			),
-		];
+		const { inherited, ...replacement } = await inheritedChildren(
+			index,
+			resolved.isAlias ? resolved.realTipo : null,
+			ownDirect,
+		);
+		const directChildrenTipos = [...new Set([...inherited, ...ownDirect])];
 
 		nodes.push({
 			tipo: resolved.tipo,
@@ -551,6 +577,7 @@ export async function buildVirtualDiffusionTree(
 			parents: path,
 			childrenTipos: mergedChildren,
 			directChildrenTipos,
+			...replacement,
 			relatedSections,
 		});
 
@@ -602,18 +629,26 @@ export function findElementNodes(tree: VirtualDiffusionTree): VirtualTreeNode[] 
 }
 
 /**
+ * THE section a node publishes: its FIRST related one, for every reader — the enumeration and
+ * the per-section lookup below, the delete map (core diffusion_graph.ts sectionHitsOf), the
+ * inspector's panels. The lookup used to accept any position (PHP did), so a section could
+ * publish through a node whose rows the delete map gave to another section (RDA-553).
+ */
+export function publishedSectionOf(node: Pick<VirtualTreeNode, 'relatedSections'>): string | null {
+	return node.relatedSections[0] ?? null;
+}
+
+/**
  * PHP get_diffusion_sections_from_diffusion_element (:1080): every section
- * targeted by nodes under the element. Faithful asymmetry: enumeration takes
- * only the FIRST related section per node (get_related_section_tipo), while
- * per-section node lookup below matches against ALL of them.
+ * published by nodes under the element.
  */
 export function getSectionsForElement(tree: VirtualDiffusionTree, elementTipo: string): string[] {
 	const sections: string[] = [];
 	for (const node of tree.nodes) {
 		const underElement = node.parents.some((item) => elementPathMatches(item, elementTipo));
 		if (!underElement) continue;
-		const first = node.relatedSections[0];
-		if (first !== undefined && !sections.includes(first)) sections.push(first);
+		const section = publishedSectionOf(node);
+		if (section !== null && !sections.includes(section)) sections.push(section);
 	}
 	return sections;
 }
@@ -632,7 +667,7 @@ export function getSectionNodeForElement(
 ): VirtualTreeNode | null {
 	let aliasMatch: VirtualTreeNode | null = null;
 	for (const node of tree.nodes) {
-		if (!node.relatedSections.includes(sectionTipo)) continue;
+		if (publishedSectionOf(node) !== sectionTipo) continue;
 		for (const pathItem of node.parents) {
 			if (!DIFFUSION_ELEMENT_MODELS.has(pathItem.model)) continue;
 			// first element found in the path decides this node's element
@@ -672,8 +707,8 @@ export function getTargetSectionTableNames(
 ): Record<string, string> {
 	const winners = new Map<string, VirtualTreeNode>();
 	for (const node of tree.nodes) {
-		const sectionTipo = node.relatedSections[0];
-		if (sectionTipo === undefined || node.label === null) continue;
+		const sectionTipo = publishedSectionOf(node);
+		if (sectionTipo === null || node.label === null) continue;
 		if (!isOwnedByElement(node, elementTipo)) continue;
 		const current = winners.get(sectionTipo);
 		if (current === undefined || (isAliasModel(node) && !isAliasModel(current))) {

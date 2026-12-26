@@ -17,6 +17,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { config } from '../../src/config/config.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import { resolveMagick } from '../../src/core/media/engine/imagemagick.ts';
+import { probeImageSource } from '../../src/core/media/engine/probe.ts';
 import { runBinary } from '../../src/core/media/engine/spawn.ts';
 import { stagingDir } from '../../src/core/media/ingest/add_file.ts';
 import type { MediaIdentity, MediaPathOptions } from '../../src/core/media/path.ts';
@@ -152,6 +153,30 @@ describe('component_av posterframe (the tool_posterframe primary path)', () => {
 				),
 			).toBe(true);
 		},
+	);
+
+	test.if(HAVE_BOTH)(
+		'the posterframe of a turned or anamorphic video has the shape the picture is SHOWN in (RDA-371)',
+		async () => {
+			const stored = `${ROOT}/av/original/stored.mp4`;
+			const master = `${ROOT}/av/original/test94_test3_8.mp4`;
+			const cases = [
+				{ flags: ['-display_rotation', '90'], encode: ['-c', 'copy'], shown: [240, 320] },
+				{ flags: [], encode: ['-aspect', '16:9'], shown: [426, 240] },
+			];
+			for (const { flags, encode, shown } of cases) {
+				resetMediaRoot(ROOT);
+				await makeAv('stored', true);
+				await runBinary(
+					[config.media.binaries.ffmpeg, '-y', ...flags, '-i', stored, ...encode, master],
+					{ nice: false },
+				);
+				expect(await createAvPosterframe(avCtx(), '0')).toBe(true);
+				const frame = await probeImageSource(posterframeAbsolutePath(av, avIdentity, pathOpts));
+				expect([frame.canvasWidth, frame.canvasHeight]).toEqual(shown);
+			}
+		},
+		60_000,
 	);
 
 	test.if(HAVE_FFMPEG)('audio-only source yields no posterframe (result:false)', async () => {
@@ -446,6 +471,17 @@ describe('component_av get_media_streams (player render path)', () => {
 		expect(probe!.streams.some((s) => (s as { codec_type?: string }).codec_type === 'video')).toBe(
 			true,
 		);
+		// RDA-1081: the closed list of WC-2026-12-11; an mp4 stream always declares a
+		// language, and no container tag is part of the answer
+		const documented = [
+			...['codec_type', 'codec_name', 'width', 'height', 'avg_frame_rate', 'r_frame_rate'],
+			...['display_aspect_ratio', 'duration', 'channels', 'sample_rate', 'disposition'],
+			'side_data_list',
+		];
+		const extra = probe!.streams.flatMap((stream) =>
+			Object.keys(stream as object).filter((key) => !documented.includes(key)),
+		);
+		expect(extra).toEqual([]);
 	});
 
 	test('returns null when no file exists at the quality (client degrades to [])', async () => {

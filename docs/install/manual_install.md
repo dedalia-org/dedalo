@@ -44,7 +44,7 @@ Only the install folder, the service user and group, and the backup directory ar
 - `/opt/dedalo/bun/<pin>/bun`: the SELinux module labels exactly this path;
 - `/run/dedalo-<i>/`: the server unit's `RuntimeDirectory=dedalo-%i` creates it at every start.
 
-The media root, `MEDIA_PATH`, is `/srv/dedalo/<i>/dedalo/media` on this page. When the media lives on a volume of its own, mount that volume there.
+The media root, `MEDIA_PATH`, is `/srv/dedalo/<i>/dedalo/media` on this page. When the media lives on a volume of its own, mount that volume there. Its file system must have hard links (ext4, XFS, Btrfs, ZFS or NFS; exFAT, FAT and some network shares do not have them).
 
 The account rules are the installer's: [The install folder and the service account](production.md#the-install-folder-and-the-service-account). In short, use a regular account that is not root and is in no privileged group. Use one account, one group and one folder per instance. A group of its own is recommended, because the account that serves the instance joins it: the web server's user on nginx, the instance's own backend account `dw_<i>` on Apache.
 
@@ -392,7 +392,7 @@ PSQL="sudo runuser -u postgres -- $PGBIN/psql -X -q -A -t -v ON_ERROR_STOP=1 -h 
 $PSQL -d postgres -c "SELECT 1 / count(*) FROM pg_roles WHERE rolname = '$U'" >/dev/null 2>&1 || \
   printf 'CREATE ROLE "%s" LOGIN;\n' "$U" | $PSQL -d postgres
 $PSQL -d postgres -c "SELECT 1 / count(*) FROM pg_database WHERE datname = 'dedalo_$I'" >/dev/null 2>&1 || \
-  printf "CREATE DATABASE \"dedalo_%s\" OWNER \"%s\" ENCODING 'UTF8' TEMPLATE template0;\n" "$I" "$U" | $PSQL -d postgres
+  printf "CREATE DATABASE \"dedalo_%s\" OWNER \"%s\" ENCODING 'UTF8' LOCALE_PROVIDER builtin LOCALE 'C.UTF-8' TEMPLATE template0;\n" "$I" "$U" | $PSQL -d postgres
 printf 'REVOKE CONNECT, TEMPORARY ON DATABASE "dedalo_%s" FROM PUBLIC;\nGRANT CONNECT, TEMPORARY ON DATABASE "dedalo_%s" TO "%s";\n' "$I" "$I" "$U" | $PSQL -d postgres
 ```
 
@@ -420,7 +420,7 @@ The engine steps fill the database and write the configuration: the seed, the on
 $RU /usr/bin/env HOME="$DIR" "/opt/dedalo/bun/$PIN/bun" run --cwd "$DIR/dedalo" "$DIR/dedalo/scripts/install.ts" \
   --route production --instance "$I" --engine-only \
   --db-user "$U" --pg-bin-path "$PGBIN" --media-access-mode publication \
-  --backup-dir "$BACKUP_DIR" \
+  --backup-dir "$BACKUP_DIR" --server-name "$NAME" \
   --entity prado --entity-label 'Museo del Prado' --locale es-ES --timezone Europe/Madrid
 ```
 
@@ -428,6 +428,13 @@ $RU /usr/bin/env HOME="$DIR" "/opt/dedalo/bun/$PIN/bun" run --cwd "$DIR/dedalo" 
 - `--db-user "$U"` is required whenever the service user is not `ded_<i>`: the database user is the service user, and the default would be `ded_<i>`.
 - `--pg-bin-path "$PGBIN"` is written as `DEDALO_PG_BIN_PATH`, so the backups dump with the PostgreSQL 18 client.
 - `--backup-dir "$BACKUP_DIR"` is written as `DEDALO_BACKUP_DIR=$BACKUP_DIR/db`, the directory the backup units write. The server's own backups and its directory check then use that directory too, and the instance has one backup location.
+- `--server-name "$NAME"` is written as `DEDALO_HOST=$NAME` with `DEDALO_PROTOCOL=https://`: the address by which the server names itself to others. Without them it calls itself `http://localhost`. A code or ontology server then gives the others download links that lead to `localhost`, and they refuse the update (`Release URL is not on a configured code server`); nor can the server identify itself to the map providers. When HTTPS is on another port, add `--https-port <port>`: the address then carries it (`DEDALO_HOST=$NAME:<port>`). If you write `.env` yourself (from the [migration](migrating_from_v6.md), or for an instance installed without this flag), add the two lines by hand and restart the server:
+
+    ```dotenv
+    DEDALO_HOST=dedalo.example.org
+    DEDALO_PROTOCOL=https://
+    ```
+
 - `--media-access-mode publication` is the Production default, spelled out so the choice is visible. The installer writes it as `DEDALO_MEDIA_ACCESS_MODE`, with or without the flag, as the installer's own route does, so the first boot does not report an unconfigured mode. Choose `private` or `false` here if that is your choice: [Production › The media access mode](production.md#before-you-start).
 - Add any other answer as a flag or with `--answers <file>`, as on the installer's headless form: `--langs`, `--app-lang`, `--data-lang`, `--ontologies`, `--hierarchies`, `--media-access-mode`, `--diffusion --mysql-*`, `--mailer --smtp-*`. Every flag is in the [installer reference](installer_reference.md#command-line-flags). `--plan` prints the plan and changes nothing.
 
@@ -448,7 +455,7 @@ If it fails, fix the cause and run the same command with `--resume`. A database 
 
 Installer: [Production › `host_units`](production.md#host_units-the-systemd-units).
 
-**The templates.** The units are shared by every instance on the host, and `%i` is the instance. Their only placeholder is the PostgreSQL unit. A template that already exists (another instance's) must be byte-equal to yours. If it differs, stop and look: when its sha256 is listed under that unit in `$SRC/deploy/systemd/shipped_digests.json`, it is an earlier release's copy and you may replace it with yours (the installer does the same — every instance on the host runs the new unit at its next restart); otherwise it is someone else's and the installer refuses to overwrite it, and so should you.
+**The templates.** The units are shared by every instance on the host, and `%i` is the instance. Their only placeholder is the PostgreSQL unit. A template that already exists (another instance's) must be byte-equal to yours. If it differs, stop and look: when its sha256 is listed under that unit in `$SRC/deploy/systemd/shipped_digests.json`, it is an earlier release's copy. Replace it with yours **only when every other instance on the host already has this release's drop-ins and manifest** (the installer applies the same rule). The template goes with them: an instance whose drop-ins are older would run with a read-only file system from its next restart, and its uploads, sessions and updates would fail. Until then keep the earlier template and bring those instances over first: [Several instances share the templates](multi_instance.md#re-rendering-the-units). If the digest is not listed, it is someone else's: the installer refuses to overwrite it, and so should you.
 
 ```shell
 for unit in dedalo-ts@.service dedalo-ts-restart@.service dedalo-ts-rollback@.service dedalo-ts-watchdog@.service dedalo-ts-watchdog@.timer dedalo-backup@.service dedalo-backup@.timer dedalo-backup-alert@.service dedalo-backup-site-builder@.service dedalo-backup-site-builder-alert@.service dedalo-tls-renew@.service dedalo-tls-renew@.timer dedalo-web@.service; do
@@ -490,7 +497,7 @@ Environment="DEDALO_PROXY_BODY_LIMITS=api=9437184,upload=301989888"
 EOF
 ```
 
-The same roots go into a small JSON file beside the drop-in, the **writable-roots manifest** the drop-in's last line names: at every boot the engine checks each path it is configured to write (`MEDIA_PATH`, `DEDALO_BACKUP_DIR`, the private directory, the export artifacts…) against this list and refuses to start, naming the path, when one lies outside it — a path moved in `.env` to a place the unit does not allow would otherwise fail at its first write. systemd ignores the file (it reads only `.conf` there). The `refresh` line names the installer's re-render command, the `--refresh-units` verb ([Re-rendering the units](multi_instance.md#re-rendering-the-units)). The engine does not read the command from this file; it derives it from `instance`. The `planned` map holds the three places the install fixes (the same values as in `.env`): when one of them is moved in `.env`, the refusal says to set it back, because the web server and the backup units still use the planned place. `code_backup_root` is the directory the rollback and watchdog units are pinned to (`--backup-root`): a code update refuses to put its restore point anywhere else. On a hand install, edit the drop-in and this file together, then `sudo systemctl daemon-reload`.
+The same roots go into a small JSON file beside the drop-in, the **writable-roots manifest** the drop-in's last line names: at every boot the engine checks each path it is configured to write (`MEDIA_PATH`, `DEDALO_BACKUP_DIR`, the private directory, the export artifacts…) against this list and refuses to start, naming the path, when one lies outside it — a path moved in `.env` to a place the unit does not allow would otherwise fail at its first write. systemd ignores the file (it reads only `.conf` there). The `refresh` line names the installer's re-render command, the `--refresh-units` verb. **That command is not for a hand install**: it renders from the record the installer keeps, which you do not have, and refuses. After an update that changed these files, write them again from this page of the new release, then `sudo systemctl daemon-reload` and restart the instance; the update's `host_units` check names the files that differ. Leave the line as it is: the engine does not read the command from this file. The `planned` map holds the three places the install fixes (the same values as in `.env`): when one of them is moved in `.env`, the refusal says to set it back, because the web server and the backup units still use the planned place. `code_backup_root` is the directory the rollback and watchdog units are pinned to (`--backup-root`): a code update refuses to put its restore point anywhere else. On a hand install, edit the drop-in and this file together, then `sudo systemctl daemon-reload`.
 
 ```shell
 render <<'EOF' | sudo tee "/etc/systemd/system/dedalo-ts@$I.service.d/dedalo-writable-roots.json" >/dev/null
@@ -518,7 +525,7 @@ render <<'EOF' | sudo tee "/etc/systemd/system/dedalo-ts@$I.service.d/dedalo-wri
 EOF
 ```
 
-Its `refresh` line is the command that re-renders the units; `install.sh` is a copy you downloaded, never the one inside the instance folder.
+Its `refresh` line is the installer's command and does not work on a hand install (see above): the units are updated from this page.
 
 The backup set: three stores — the database, the media and the private directory — each from the root-owned bin directory, all run as the service user, with the `.env` as their environment:
 
@@ -536,7 +543,7 @@ Environment="DEDALO_BACKUP_EXPECTED_STORES=matrix_db media private"
 ExecStart=
 ExecStart=-/opt/dedalo/instances/@@INSTANCE@@/bin/dedalo-backup-step.sh run matrix_db /opt/dedalo/instances/@@INSTANCE@@/bin/dedalo-db-backup.sh --label timer --dir-key DEDALO_BACKUP_DIR --dir @@BACKUP_DIR@@/db --keep 14 --keep-monthly 12 --db-key DB_NAME --host-key DB_HOST --port-key DB_PORT --user-key DB_USER --password-key DB_PASSWORD --socket-key DB_SOCKET --pg-dump @@PG_BIN@@/pg_dump --pg-restore @@PG_BIN@@/pg_restore
 ExecStart=-/opt/dedalo/instances/@@INSTANCE@@/bin/dedalo-backup-step.sh run media /opt/dedalo/instances/@@INSTANCE@@/bin/dedalo-tree-backup.sh --label media --source-key MEDIA_PATH --dest @@BACKUP_DIR@@/media --keep 14
-ExecStart=/opt/dedalo/instances/@@INSTANCE@@/bin/dedalo-backup-step.sh run --last private /opt/dedalo/instances/@@INSTANCE@@/bin/dedalo-tree-backup.sh --label private --source @@DIR@@/private/ --dest @@BACKUP_DIR@@/private --keep 14 --exclude backups --exclude /export_artifacts
+ExecStart=/opt/dedalo/instances/@@INSTANCE@@/bin/dedalo-backup-step.sh run --last private /opt/dedalo/instances/@@INSTANCE@@/bin/dedalo-tree-backup.sh --label private --source @@DIR@@/private/ --dest @@BACKUP_DIR@@/private --keep 14 --exclude /backups/db --exclude /backups/rag --exclude /export_artifacts
 EOF
 ```
 
@@ -646,18 +653,19 @@ sudo rm -rf /var/lib/dedalo-install/release-by-hand
 
 Installer: [Production › `host_first_boot`](production.md#host_first_boot-the-first-start).
 
-Start the server, then wait until `/health` answers `200` on the socket **and** every database migration is recorded. The first boot runs the boot migrations, and on a large ontology that can take minutes. The installer waits up to 45 minutes.
+Start the server, then wait until `/health` answers `200` on the socket **and** every database migration is recorded. The first boot runs the boot migrations, and on a large ontology that can take minutes. The installer waits up to 45 minutes, and stops at once when systemd gives the unit up.
 
 ```shell
 sudo systemctl start "dedalo-ts@$I.service"
 until [ "$($RU /usr/bin/curl -s -o /dev/null -w '%{http_code}' --max-time 10 --unix-socket "$SOCK" http://localhost/health)" = 200 ]; do
+  systemctl is-failed --quiet "dedalo-ts@$I.service" && { echo "the server failed: sudo journalctl -u dedalo-ts@$I"; break; }
   sleep 3
 done
 $RU /usr/bin/env HOME="$DIR" "/opt/dedalo/bun/$PIN/bun" run --cwd "$DIR/dedalo" "$DIR/dedalo/scripts/ops/boot_status.ts" --json
 # {"applied":<n>,"pending":[]} — run it again until pending is empty
 ```
 
-If the loop never ends, check whether the server refused to boot. `systemctl show -p Result --value "dedalo-ts@$I"` printing `exit-code`, with `ExecMainStatus` `78`, means it is not installed for the unit's environment. Read the `[boot] REFUSED` line in `sudo journalctl -u "dedalo-ts@$I"`. A `503` whose body says `"data_version":{"state":"unreachable"}` is a database still on a Dédalo v6 data version: the v6 → v7 migration never ran on it ([Migrating from v6 › after you migrate](migrating_from_v6.md#symptom-cause-fix-after-you-migrate-v7-host-phase-d-onward)). A `503` whose body says `"boot_schema":"waiting"`, with `[boot] the installed data version could not be read` in the journal, is a server that does not reach its database: it starts serving by itself once it does. If you correct `.env` for it, restart the unit: the server reads its configuration only when it starts.
+If the loop says that the server failed, or never ends, check whether the server refused to boot. `systemctl show -p Result --value "dedalo-ts@$I"` printing `exit-code`, with `ExecMainStatus` `78`, means it is not installed for the unit's environment. Read the `[boot] REFUSED` line in `sudo journalctl -u "dedalo-ts@$I"`. A `503` whose body says `"data_version":{"state":"unreachable"}` is a database still on a Dédalo v6 data version: the v6 → v7 migration never ran on it ([Migrating from v6 › after you migrate](migrating_from_v6.md#symptom-cause-fix-after-you-migrate-v7-host-phase-d-onward)). A `503` whose body says `"boot_schema":"waiting"`, with `[boot] the installed data version could not be read` in the journal, is a server that does not reach its database: it starts serving by itself once it does. If you correct `.env` for it, restart the unit: the server reads its configuration only when it starts. After several failed starts systemd refuses new ones for up to five minutes; `sudo systemctl reset-failed "dedalo-ts@$I"` clears them, then start it again.
 
 On the RHEL family with SELinux, the engine must run in its own domain:
 
@@ -665,7 +673,7 @@ On the RHEL family with SELinux, the engine must run in its own domain:
 /usr/bin/ps -o label= -p "$(systemctl show -p MainPID --value "dedalo-ts@$I")"   # …:dedalo_engine_t:…
 ```
 
-**Verify:** `systemctl status "dedalo-ts@$I" --no-pager` shows `active (running)`; `sudo ls -l "$SOCK"` is `srw-rw-rw-`, owned by the service user and group. The server opens the socket itself; what guards it is its directory: `ls -ld /run/dedalo-$I` is `drwxr-x---`, service user and service group, so only the service group (the web server's user among it) reaches the socket.
+**Verify:** `systemctl status "dedalo-ts@$I" --no-pager` shows `active (running)`; `sudo ls -l "$SOCK"` is `srw-rw----`, owned by the service user and group. The server opens the socket and sets that mode itself: only the service user and group can connect. Never widen it. Its directory guards it too: `ls -ld /run/dedalo-$I` is `drwxr-x---`, service user and service group, so only the service group (the web server's user among it) reaches the socket.
 
 ## `host_watchdog` — arm the watchdog {#manual-host_watchdog}
 
@@ -747,7 +755,8 @@ render <<'EOF' | sudo tee "$SITE" >/dev/null   # SITE: the Apache line of your s
 	RewriteCond %{HTTP_HOST} !^@@SERVER_NAME_RE@@(:80)?$ [NC]
 	RewriteRule ^ - [R=421,L]
 	RewriteCond %{REQUEST_URI} !^/\.well-known/acme-challenge/
-	RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [R=301,L]
+	RewriteCond %{HTTP_HOST} ^([^:]+)
+	RewriteRule ^ https://%1%{REQUEST_URI} [R=301,L]
 </VirtualHost>
 EOF
 sudo a2ensite "dedalo-$I"                             # Debian and Ubuntu only
@@ -781,6 +790,7 @@ Add `--staging` to try the challenge against the staging authority first. Its ce
 
 ```shell
 TLS=/opt/dedalo/instances/$I/tls
+CACERT="--cacert $TLS/dedalo-local-ca.pem"      # only with a local CA: this host's curl does not trust it by itself
 sudo install -d -o root -g root -m 0755 "/opt/dedalo/instances/$I/tls"
 test -s "$TLS/fullchain.pem" -a -s "$TLS/dedalo-local-ca.pem" || \
   sudo /opt/dedalo/instances/$I/bin/dedalo-tls-rotate.sh --mode local-ca --host "$NAME" \
@@ -1062,6 +1072,8 @@ SocketBindAllow=tcp:@@BACKEND_PORT@@
 EOF
 ```
 
+The two `SocketBind` lines let the backend open its own port and no other. Only a systemd built with `+BPF_FRAMEWORK` enforces them (`systemctl --version` shows it). The one of RHEL 9 and the one of Ubuntu 24.04 are not, and ignore both lines: there, the backend's configuration alone says which port it opens.
+
 Start the backend. The unit tests its configuration itself before every start (the drop-in's `ExecStartPre`), as `dw_<i>` and after systemd has made its runtime directory `/run/dedalo-web-<i>`. Do not run `apache2 -t -f` / `httpd -t -f` on `backend.conf` as root before the first start: the configuration names that runtime directory, which exists only while the unit runs, so the test fails on the missing directory, whatever the configuration says. A failed test fails the start; `journalctl -u "dedalo-web@$I.service"` shows why.
 
 ```shell
@@ -1135,14 +1147,16 @@ server {
 		proxy_pass http://dedalo_@@INSTANCE@@;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 	location ~ ^/(api/v1/|dedalo/core/api/) {
 		proxy_pass http://dedalo_@@INSTANCE@@;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
-		limit_req zone=dedalo_@@INSTANCE@@_api burst=40 nodelay;
 		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 		proxy_set_header X-Forwarded-Proto $scheme;
+		limit_req zone=dedalo_@@INSTANCE@@_api burst=40 nodelay;
 		proxy_read_timeout 300s;
 		proxy_send_timeout 300s;
 		proxy_buffering off;
@@ -1152,12 +1166,12 @@ server {
 		proxy_pass http://dedalo_@@INSTANCE@@;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 		internal;
 		client_max_body_size 288m;
 		rewrite ^/__dedalo_upload(/.*)$ $1 break;
 		limit_req zone=dedalo_@@INSTANCE@@_upload burst=100 nodelay;
-		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-		proxy_set_header X-Forwarded-Proto $scheme;
 		proxy_read_timeout 300s;
 		proxy_send_timeout 300s;
 		proxy_buffering off;
@@ -1167,56 +1181,78 @@ server {
 		proxy_pass http://dedalo_@@INSTANCE@@;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 	location /dedalo/tools/ {
 		proxy_pass http://dedalo_@@INSTANCE@@;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 	location /dedalo/core/tools_common/ {
 		proxy_pass http://dedalo_@@INSTANCE@@;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 	location /dedalo/install/import/ontology/ {
 		proxy_pass http://dedalo_@@INSTANCE@@;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 	location /dedalo/install/code/ {
 		proxy_pass http://dedalo_@@INSTANCE@@;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 	location /dedalo/install/import/hierarchy/ {
 		proxy_pass http://dedalo_@@INSTANCE@@;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 	location /dedalo/install/seed_build/ {
 		proxy_pass http://dedalo_@@INSTANCE@@;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 	location /dedalo/ai_models/ {
 		proxy_pass http://dedalo_@@INSTANCE@@;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 	location /dedalo/upload_tmp/ {
 		proxy_pass http://dedalo_@@INSTANCE@@;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 	location = /dedalo/core/component_text_area/tag/ {
 		proxy_pass http://dedalo_@@INSTANCE@@;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 	location ^~ /dedalo/export/artifact/ {
 		proxy_pass http://dedalo_@@INSTANCE@@;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 		proxy_buffering off;
 	}
 	location = /dedalo { return 302 /dedalo/core/page/; }
@@ -1227,6 +1263,8 @@ server {
 		proxy_pass http://dedalo_@@INSTANCE@@;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 	location /dedalo/ {
 		alias /srv/dedalo/@@INSTANCE@@/client/dedalo/;
@@ -1276,7 +1314,8 @@ render <<'EOF' | sudo tee "$SITE" >/dev/null   # SITE: the Apache line of your s
 	RewriteCond %{HTTP_HOST} !^@@SERVER_NAME_RE@@(:80)?$ [NC]
 	RewriteRule ^ - [R=421,L]
 	RewriteCond %{REQUEST_URI} !^/\.well-known/acme-challenge/
-	RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [R=301,L]
+	RewriteCond %{HTTP_HOST} ^([^:]+)
+	RewriteRule ^ https://%1%{REQUEST_URI} [R=301,L]
 </VirtualHost>
 
 <VirtualHost *:443>
@@ -1324,8 +1363,8 @@ sudo a2ensite "dedalo-$I"                             # Debian and Ubuntu only, 
 
 Two variations of these files:
 
-- **Your institution's certificate.** Put its two paths on the `ssl_certificate`/`ssl_certificate_key` lines (or `SSLCertificateFile`/`SSLCertificateKeyFile` on Apache), and delete the challenge lines from the plain-HTTP server: the `location ^~ /.well-known/acme-challenge/ { … }` block on nginx; the `Alias /.well-known/…` line, its `<Directory …>` block and the `RewriteCond` line on Apache.
-- **Ports other than 80 and 443.** Change the `listen` and `<VirtualHost>` ports, and add the HTTPS port to the redirect (`https://$host:8443$request_uri`). Apache also needs a `Listen` line in its global configuration.
+- **Your institution's certificate.** Put its two paths on the `ssl_certificate`/`ssl_certificate_key` lines (or `SSLCertificateFile`/`SSLCertificateKeyFile` on Apache), and delete the challenge lines from the plain-HTTP server: the `location ^~ /.well-known/acme-challenge/ { … }` block on nginx; the `Alias /.well-known/…` line, its `<Directory …>` block and the one line `RewriteCond %{REQUEST_URI} !^/\.well-known/acme-challenge/` on Apache (the other two `RewriteCond` lines stay).
+- **Ports other than 80 and 443.** Change the `listen` and `<VirtualHost>` ports, and add the HTTPS port to the redirect: `https://$host:8443$request_uri` on nginx, `https://%1:8443%{REQUEST_URI}` on Apache. Apache also needs a `Listen` line in its global configuration, and the chosen ports in the two name guards: `(:80)?` becomes `(:8080)?` and `(:443)?` becomes `(:8443)?`. A browser sends such a port with the name, so a guard left as printed answers every page with `421`. The plain-HTTP site of [`host_web_http`](#manual-host_web_http) takes the same changes, and the checks below name the port too: `https://$NAME:8443/…` and `--resolve "$NAME:8443:127.0.0.1"`.
 
 **The catch-all site (nginx).** A web server answers a name no site declares with its default site, which on a host with only Dédalo sites would be an instance. On nginx, one host-wide site, written once, takes that place for ports 80 and 443 and serves nothing ([The catch-all site](reverse_proxy.md#the-catch-all-site)). Skip it when this instance uses other ports, or when the file already exists (another instance wrote it). Apache needs no such file: each of its virtual hosts above refuses any `Host` but its own with `421`.
 
@@ -1355,7 +1394,7 @@ The file is the default site **by order**, never with `default_server`: `conf.d`
 
 Test and reload, as in [`host_web_http`](#manual-host_web_http). If the test fails, put the previous file back before you reload: never leave the web server with a configuration it would refuse.
 
-**Verify:** `sudo nginx -t` (or `sudo apachectl configtest`); `curl --fail "https://$NAME/health"`; `curl -sk -o /dev/null -w '%{http_code}\n' --resolve other.invalid:443:127.0.0.1 https://other.invalid/` does not print `200` (nginx refuses the handshake and prints `000`; Apache answers `421`).
+**Verify:** `sudo nginx -t` (or `sudo apachectl configtest`); `curl --fail $CACERT "https://$NAME/health"` (`$CACERT` is set in [`host_tls`](#manual-host_tls) for a local CA only, and empty otherwise); `curl -sk -o /dev/null -w '%{http_code}\n' --resolve other.invalid:443:127.0.0.1 https://other.invalid/` does not print `200` (nginx refuses the handshake and prints `000`; Apache answers `421`).
 
 ## `host_public_probe` — the instance through its public address {#manual-host_public_probe}
 
@@ -1366,14 +1405,14 @@ Check what an outside browser gets: `/health` answers `200` over HTTPS with a ve
 ```shell
 $RU /usr/bin/install -D -m 0640 /dev/null "$MEDIA/image/thumb/dd_install_probe_dd0_0.jpg"
 for path in /health /dedalo/media/.publication/auth/ /dedalo/media/image/thumb/dd_install_probe_dd0_0.jpg; do
-  /usr/bin/curl -sS -o /dev/null -w "%{http_code} $path\n" --max-time 20 \
+  /usr/bin/curl -sS -o /dev/null -w "%{http_code} $path\n" --max-time 20 $CACERT \
     --resolve "$NAME:443:127.0.0.1" "https://$NAME$path"
 done
 # 200 /health · 404 /dedalo/media/.publication/auth/ · 404 /dedalo/media/image/thumb/dd_install_probe_dd0_0.jpg
 $RU /usr/bin/rm -f "$MEDIA/image/thumb/dd_install_probe_dd0_0.jpg"
 ```
 
-Give the reload a few seconds; the installer retries for up to 90 seconds. Add `--insecure` only for a staging certificate. When a check fails, see [Troubleshooting › The public probe fails](troubleshooting.md#the-public-probe-fails). Then check the same from another machine: `curl --fail "https://$NAME/health"`.
+Give the reload a few seconds; the installer retries for up to 90 seconds. With a local CA, `$CACERT` names its file, as set in [`host_tls`](#manual-host_tls); without it every line prints `000`. Add `--insecure` only for a staging certificate. When a check fails, see [Troubleshooting › The public probe fails](troubleshooting.md#the-public-probe-fails). Then check the same from another machine: `curl --fail "https://$NAME/health"`.
 
 ## `host_backup_verify` — the first backup, verified {#manual-host_backup_verify}
 
@@ -1483,6 +1522,6 @@ Hosts set up by hand before this page used a different unit set: `deploy/dedalo-
     done
     ```
 
-    The last two commands must print nothing. The second runs each unit's `Exec` programs through `test -x`: it also catches a unit rendered by an older copy of this loop, whose whole-word expression for the root bin directory leaves `@/opt/dedalo/bin@/bun`, which the `grep` does not match. The loop installs `deploy/dedalo-backup-alert@.service` as `/etc/systemd/system/dedalo-backup-alert@.service`: the **same name** as the installer's alert template, with a different body. A host running the single-unit set can therefore never also host instances of the installer or of this page: the installer refuses a host whose template differs, and this page's `host_units` stops on it. On the RHEL family, change `postgresql.service` to `postgresql-18.service` in the server unit's `After=` and `Wants=`. `SERVER_UNIX_SOCKET=/run/dedalo/dedalo_ts.sock` in `.env` must sit under the unit's `RuntimeDirectory`. Then `sudo systemctl daemon-reload` and `sudo systemctl enable --now dedalo-ts.service dedalo-ts-watchdog.timer dedalo-backup.timer`. The rollback and watchdog units read restore points from `INSTANCE_DIR/backups/code` (their `--backup-root`, which outranks `.env`), so a code update refuses any other backup folder: do not set `DEDALO_BACKUP_PATH` in `.env`. To keep restore points on other storage, mount it at that folder. The site is the [hand-written one](reverse_proxy.md#a-site-written-by-hand). On nginx the web server's user joins the service group, and nginx is then **restarted**; on Apache the host's account joins no group — the site's own backend, `deploy/apache-backend.conf` run as an account whose only group is the service group, reads the instance's files.
+    The last two commands must print nothing. The second runs each unit's `Exec` programs through `test -x`: it also catches a unit rendered by an older copy of this loop, whose whole-word expression for the root bin directory leaves `@/opt/dedalo/bin@/bun`, which the `grep` does not match. The loop installs `deploy/dedalo-backup-alert@.service` as `/etc/systemd/system/dedalo-backup-alert@.service`: the **same name** as the installer's alert template, with a different body. A host running the single-unit set can therefore never also host instances of the installer or of this page: the installer refuses a host whose template differs, and this page's `host_units` stops on it. On the RHEL family, change `postgresql.service` to `postgresql-18.service` in the server unit's `After=` and `Wants=`. `SERVER_UNIX_SOCKET=/run/dedalo/dedalo_ts.sock` in `.env` must sit under the unit's `RuntimeDirectory`. Then `sudo systemctl daemon-reload` and `sudo systemctl enable --now dedalo-ts.service dedalo-ts-watchdog.timer dedalo-backup.timer`. The rollback and watchdog units read restore points from `INSTANCE_DIR/backups/code` (their `--backup-root`, which outranks `.env`), so a code update refuses any other backup folder: do not set `DEDALO_BACKUP_PATH` in `.env`. That folder must be on the filesystem of the code (updates and rollbacks rename the tree): do not mount other storage there. To have restore points on other storage too, copy them there. The site is the [hand-written one](reverse_proxy.md#a-site-written-by-hand). On nginx the web server's user joins the service group, and nginx is then **restarted**; on Apache the host's account joins no group — the site's own backend, `deploy/apache-backend.conf` run as an account whose only group is the service group, reads the instance's files.
 
     Several installations on one host give each its own unit names (for example `dedalo-ts-my_domain.service`), and rename every reference between them: the `OnFailure=`, `Wants=`, `Requisite=`, `After=` and `Also=` lines, the `--service`, `--socket` and unit arguments of the watchdog and rollback lines, and `RuntimeDirectory=` with the socket under it.

@@ -7,7 +7,9 @@
  * the marks' own offsets in ONE pass over the source text.
  */
 import { describe, expect, test } from 'bun:test';
+import { fieldOutputCharges } from '../../src/diffusion/parsers/field_output_charge.ts';
 import { inlineReferenceLocators } from '../../src/diffusion/resolve/resolver.ts';
+import { refusalOf } from '../helpers/refusal.ts';
 
 const pair = (id: number, text: string) =>
 	`[reference-n-${id}-r${id}-data::data]${text}[/reference-n-${id}-r${id}-data::data]`;
@@ -55,7 +57,7 @@ describe('inlineReferenceLocators (RCY-249)', () => {
 		// locator 1's value contains locator 2's raw in-tag text
 		const trap = '[reference-n-2-r2-data::data]';
 		const out = inlineReferenceLocators(`${pair(1, 'a')} ${pair(2, 'b')}`, [
-			{ section_tipo: 'test3', section_id: 1, tag_id: 1, tag_type: 'reference', note: trap },
+			{ section_tipo: 'test3', section_id: 1, tag_id: 1, tag_type: 'reference', type: trap },
 			{ section_tipo: 'test3', section_id: 2, tag_id: 2, tag_type: 'reference' },
 		]);
 		// the trap text survives verbatim inside locator 1's payload (twice: in + out)
@@ -68,5 +70,64 @@ describe('inlineReferenceLocators (RCY-249)', () => {
 	test('a tag without a stored locator is left untouched', () => {
 		const raw = `x${pair(3, 'c')}y`;
 		expect(inlineReferenceLocators(raw, [])).toBe(raw);
+	});
+
+	test('RDA-504: only the locator law’s keys are published, whatever else was stored', () => {
+		const out = inlineReferenceLocators(pair(1, 'x'), [
+			{
+				section_tipo: 'test3',
+				section_id: 1,
+				tag_id: 1,
+				tag_type: 'reference',
+				section_top_id: '1',
+				private_note: 'not for the public site',
+			},
+		]);
+		expect(out).toContain(
+			"[{'section_tipo':'test3','section_id':'1','tag_id':1,'tag_type':'reference','section_top_id':'1'}]",
+		);
+		expect(out).not.toContain('private_note');
+	});
+
+	test('RDA-504: one long locator named by many marks is refused at the field ceiling', async () => {
+		const locators = [
+			{
+				section_tipo: 'test3',
+				section_id: 1,
+				tag_id: 1,
+				tag_type: 'reference',
+				type: 't'.repeat(100_000),
+			},
+		];
+		const raw = pair(1, 'x').repeat(2_000); // 400 MB inlined
+		const inline = (marks: string, maxBytes?: number) =>
+			inlineReferenceLocators(
+				marks,
+				locators,
+				new Set(),
+				fieldOutputCharges('fn', 'why', maxBytes)(null),
+			);
+		const refusal = await refusalOf(Promise.resolve().then(() => inline(raw)));
+		expect(refusal.code).toBe('diffusion.value_rejected');
+		// boundary: one pair carries the payload twice
+		const payload = (inline(pair(1, 'x')).split('-data:')[1] as string).split(
+			':data]',
+		)[0] as string;
+		expect(() => inline(pair(1, 'x'), 2 * payload.length)).not.toThrow();
+		expect(() => inline(pair(1, 'x'), 2 * payload.length - 1)).toThrow();
+	});
+
+	test('RDA-613: each language of the text is charged as its own cell', () => {
+		const locators = [{ section_tipo: 'test3', section_id: 1, tag_id: 1, tag_type: 'reference' }];
+		const raw = pair(1, 'x');
+		const inlined = inlineReferenceLocators(raw, locators);
+		const cellBytes =
+			2 * ((inlined.split('-data:')[1] as string).split(':data]')[0] as string).length;
+		const charges = fieldOutputCharges('fn', 'why', cellBytes);
+		const inline = (lang: string | null) =>
+			inlineReferenceLocators(raw, locators, new Set(), charges(lang));
+		expect(['lg-eng', 'lg-spa', null].map(inline)).toEqual([inlined, inlined, inlined]);
+		// a second text of the same language lands in the same cell
+		expect(() => inline('lg-nolan')).toThrow();
 	});
 });

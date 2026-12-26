@@ -184,6 +184,29 @@ describe('generate_virtual_section', () => {
 		expect(await scratchRecordExists()).toBe(true);
 		expect(await nodeRecordIds()).toEqual([1, 2]);
 	});
+
+	test('RDA-758: a teardown removes EVERY ontology35 row of the tld, not only the oldest', async () => {
+		const mains = async () =>
+			(
+				(await sql.unsafe(
+					`SELECT section_id FROM matrix_ontology_main
+					  WHERE section_tipo = 'ontology35' AND string->'hierarchy6'->0->>'value' = $1`,
+					[TLD],
+				)) as unknown[]
+			).length;
+		expect(await mains()).toBe(1);
+		await sql.unsafe(
+			`INSERT INTO matrix_ontology_main (section_id, section_tipo, string, relation)
+			 SELECT (SELECT max(section_id) + 1 FROM matrix_ontology_main WHERE section_tipo = 'ontology35'),
+			        section_tipo, string, relation
+			   FROM matrix_ontology_main
+			  WHERE section_tipo = 'ontology35' AND string->'hierarchy6'->0->>'value' = $1`,
+			[TLD],
+		);
+		expect(await mains()).toBe(2);
+		await deleteOntologyByTld(TLD, (st, sid) => deleteSectionRecord(st, sid, USER_ID));
+		expect(await mains()).toBe(0);
+	});
 });
 
 /**
@@ -295,6 +318,27 @@ describe('generate_virtual_section — the TLD is read the way the judge reads i
 		try {
 			await clearOntologyDerivedCaches();
 			expect(await getMainLang(`${TLD}1`)).toBe('lg-spa');
+			// RDA-712: a second row declaring the tld, PHYSICALLY first and with no language,
+			// never decides — the lowest id does.
+			const younger = SCRATCH_ID + 1;
+			await sql.unsafe(
+				`INSERT INTO "${TABLE}" (section_id, section_tipo, string)
+				 SELECT $3, section_tipo, string FROM "${TABLE}" WHERE section_tipo = $1 AND section_id = $2`,
+				[SECTION_TIPO, SCRATCH_ID, younger],
+			);
+			try {
+				await sql.unsafe(
+					`UPDATE "${TABLE}" SET relation = relation WHERE section_tipo = $1 AND section_id = $2`,
+					[SECTION_TIPO, SCRATCH_ID],
+				);
+				await clearOntologyDerivedCaches();
+				expect(await getMainLang(`${TLD}1`)).toBe('lg-spa');
+			} finally {
+				await sql.unsafe(`DELETE FROM "${TABLE}" WHERE section_tipo = $1 AND section_id = $2`, [
+					SECTION_TIPO,
+					younger,
+				]);
+			}
 		} finally {
 			await sql.unsafe(
 				`UPDATE "${TABLE}" SET relation = relation - 'hierarchy8' WHERE section_tipo = $1 AND section_id = $2`,

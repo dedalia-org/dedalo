@@ -132,14 +132,25 @@ export function resolveLegacyAwareDefaultDir(
 	if (options.preferPrivateWhenExists === true && existsSync(modern)) {
 		return { dir: modern, derived: null };
 	}
-	const { decision, derived } = recordedOrDerived(key, legacy, options.probe ?? probeLegacyDir);
+	const probe = options.probe ?? probeLegacyDir;
+	const { decision, derived } = recordedOrDerived(key, legacy, probe);
 	if (decision === 'modern') return { dir: modern, derived };
-	if (options.warn === true) {
-		console.warn(
-			`[config] ${key} is unset and the LEGACY in-tree default '${legacy}' holds data — keeping it so nothing moves, but a code update renames the whole tree away. Set ${key} (e.g. to '${modern}') and move the directory to end this warning.`,
-		);
-	}
+	if (options.warn === true) console.warn(legacyDirWarning(key, legacy, modern, probe(legacy)));
 	return { dir: legacy, derived };
+}
+
+/** The start-up line of a legacy default in use. The decision is recorded, so the directory
+ * may have been emptied since: the line says what is there NOW (RDA-1208). */
+function legacyDirWarning(
+	key: string,
+	legacy: string,
+	modern: string,
+	found: LegacyDirProbe,
+): string {
+	if (found === 'empty') {
+		return `[config] ${key} is unset and the LEGACY in-tree default '${legacy}' is still in use, but it is missing or empty. Moving the directory does not change where the engine looks: set ${key} to the place its files are now (e.g. '${modern}') and restart.`;
+	}
+	return `[config] ${key} is unset and the LEGACY in-tree default '${legacy}' holds data — keeping it so nothing moves, but a code update renames the whole tree away. Set ${key} (e.g. to '${modern}') and move the directory to end this warning.`;
 }
 
 /**

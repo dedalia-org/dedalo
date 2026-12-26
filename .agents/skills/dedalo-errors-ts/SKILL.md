@@ -124,10 +124,10 @@ tool's DECLARATION, not to the throw.
    EMBED in an answer (a batch's per-item error) is built with `toolErrorBody(tool, action,
    error)` — it is logged when it is refused — and the tool names none of the converter's body
    builders (`toErrorBody`, `toErrorEnvelope`, `toStructuredErr`, `toFailureRecord`,
-   `toStreamFrame`), imported or called. PITFALL: `tool.source_unavailable` is retryable, so
-   from a mutating action the transport resends it and the twin is answered
-   `idempotency.outcome_unknown`; use it from a `readOnly` action called with `retries: 1`,
-   or choose a non-retryable code.
+   `toStreamFrame`), imported or called. PITFALL: `tool.source_unavailable` is retryable.
+   From a mutating action the answer carries `idempotency_spent: true`, so the transport shows
+   it and does not resend; from a `readOnly` action (no key) call it with `retries: 1`, or the
+   transport runs the action again up to five times.
 3. Add `{lang, name: 'reason_bad_bbox', value}` to the tool's `register.json` labels — every
    language the tool carries, and `lg-eng`. `${site}` is the only parameter available on
    `tool.source_unavailable`; fixed limits go into the text.

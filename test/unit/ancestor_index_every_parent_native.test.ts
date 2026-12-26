@@ -1,6 +1,6 @@
 /**
  * GATE — THE ANCESTOR INDEX HOLDS EVERY ANCESTOR (RCX-043; resolve/dd_info.ts
- * getParentChainLocators → relations/save.ts deriveRelationSearch,
+ * parentChainsOf → relations/save.ts deriveRelationSearch,
  * WC-2026-11-30-ancestor-index-every-parent).
  *
  * `relation_search[tipo]` makes a broader-term search match the records filed
@@ -18,6 +18,9 @@
  *      ints; 'abc' addresses no record (no row, no ancestors) and is not indexed
  *      (W5 checkpoint review #1: the chain's section_id is `number`, narrowed).
  *
+ *   B. ONE BATCH — many targets are walked in the statements of the deepest one, and
+ *      the index keeps the order of the single walks (RDA-233).
+ *
  * Situation: the scratch `zzanc` TLD (a thesaurus-shaped section, its parent
  * component and section_map, an autocomplete_hi holder) with its term records;
  * dropped after.
@@ -25,7 +28,10 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { sql } from '../../src/core/db/postgres.ts';
+import { runWithQueryTap } from '../../src/core/db/query_tap.ts';
 import { getParentsRecursive } from '../../src/core/relations/parent.ts';
+import { deriveRelationSearch } from '../../src/core/relations/save.ts';
+import { parentChainsOf } from '../../src/core/resolve/dd_info.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import {
 	dropSituation,
@@ -182,5 +188,32 @@ describe('the ancestor index holds every ancestor (RCX-043)', () => {
 		const raw = await rawIndexIds();
 		expect(raw.length).toBe(2);
 		for (const id of raw) expect(typeof id).toBe('number');
+	}, 30_000);
+
+	test('B. the statements of one derivation do not grow with the targets, and each keeps its own walk (RDA-233)', async () => {
+		const targets = [10, 100, 120, 200, 11, 300, 9_999, 10];
+		const derive = (ids: number[]) =>
+			runWithQueryTap(`rda233 ${ids.length}`, () =>
+				deriveRelationSearch(
+					HI,
+					ids.map((id) => ({ ...parentOf(id)[0], type: 'dd151' })),
+					'save',
+				),
+			);
+		// each target's own walk, concatenated, first occurrence kept: the stored order
+		const alone: number[] = [];
+		for (const id of targets) {
+			const [chain] = await parentChainsOf([{ section_tipo: SECTION, section_id: id }]);
+			for (const parent of chain ?? []) {
+				if (!alone.includes(parent.section_id)) alone.push(parent.section_id);
+			}
+		}
+		const many = await derive(targets);
+		expect((many.result ?? []).map((item) => item.section_id)).toEqual(alone);
+		// 25 generations above 100, one statement each (+ the root's own)
+		const one = await derive([100]);
+		expect(one.report.count).toBeGreaterThan(20); // FLOOR
+		// never more: a target inside another's chain only shortens the walk
+		expect(many.report.count).toBeLessThanOrEqual(one.report.count);
 	}, 30_000);
 });

@@ -59,11 +59,19 @@
  * known limits, stated as they are:
  *   - conservative (over-flags, never blesses): a value escaped in ANOTHER
  *     module and passed in is a parameter → dynamic; a destructured or
- *     `for…of` binding has no `=` site → dynamic; every value that MAY reach
- *     the sink is folded in, whether or not that branch or callback actually
- *     ran before it;
+ *     `for…of` binding, declared or assigned (`const { x } = o`, `[x] = o`,
+ *     `for (const x of xs)`), is read from the AST (`opaqueSites`) and is
+ *     dynamic, whatever an outer binding of that name or the pattern's own
+ *     default holds (RDA-1674); `||=`, `&&=` and `??=` add a value as `+=`
+ *     does; every argument of a push counts, a spread one is dynamic; every
+ *     value that MAY reach the sink is folded in, whether or not that branch
+ *     or callback actually ran before it;
+ *   - a sink is read in every spelling of its literal name: the usual ones by
+ *     SINK_RE, the shorthand, quoted, computed-literal and `Object.assign` ones
+ *     from the AST (`respelledSinks`); a name computed at runtime is not;
  *   - the ONE structural blind spot: data flow through an OBJECT or an
- *     ARRAY SLOT (`o.out = raw`, `[out] = …`) is not tracked — the scan
+ *     ARRAY SLOT (`o.out = raw`, `list[0] = raw` on a list that was not
+ *     built empty) is not tracked — the scan
  *     resolves plain identifiers only. A wrapper HELPER that forwards a
  *     caller's string into a sink is counted at its own sink and at the call
  *     sites of the THREE enumerated ui.js forwarders (HELPER_OPTIONS); a NEW
@@ -79,6 +87,14 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { parse } from '@babel/parser';
+import {
+	type AstNode,
+	literalSpecifier,
+	nameOf,
+	patternNames,
+	walkAst,
+} from '../helpers/ast_walk.ts';
 import { firstPartyClientFiles } from '../helpers/browser_corpus.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
@@ -558,9 +574,73 @@ function paramScope(src: string, name: string, pos: number): FnScope | null {
 }
 
 /**
+ * A binding whose value is a PIECE of another value: destructured, or the element of a
+ * `for…of` / `for…in`. No expression stands for it, so it is unresolvable — dynamic.
+ */
+interface OpaqueSite {
+	readonly name: string;
+	/** where the binding has its value (the end of its pattern) */
+	readonly at: number;
+	/** a declaration's scope; null = an ASSIGNMENT to a binding declared elsewhere */
+	readonly scope: readonly [number, number] | null;
+}
+
+/** The expression an opaque binding stands for: no classifier branch resolves a bare call. */
+const OPAQUE_EXPR = 'opaque_binding()';
+
+const extent = (node: AstNode): [number, number] => [node.start as number, node.end as number];
+const FUNCTION_NODE = /^(Function|ArrowFunction|ObjectMethod|ClassMethod|ClassPrivateMethod)/;
+const BLOCK_NODE =
+	/^(BlockStatement|StaticBlock|SwitchStatement|For(In|Of)?Statement|Program|File)$/;
+
+/** Where a declaration made under `ancestors` is visible: its function (`var`) or its block. */
+function declarationScope(kind: unknown, ancestors: readonly AstNode[]): [number, number] {
+	const owner = kind === 'var' ? FUNCTION_NODE : BLOCK_NODE;
+	const scope = [...ancestors].reverse().find((node) => owner.test(node.type));
+	return scope === undefined ? [0, Number.POSITIVE_INFINITY] : extent(scope);
+}
+
+/** The opaque bindings one node makes. */
+function opaqueBindings(node: AstNode, ancestors: readonly AstNode[]): OpaqueSite[] {
+	const sites = (pattern: AstNode, scope: OpaqueSite['scope']): OpaqueSite[] =>
+		patternNames(pattern).map((name) => ({ name, at: pattern.end as number, scope }));
+	if (node.type === 'VariableDeclaration') {
+		const loop = ancestors[ancestors.length - 1];
+		const element = /^For(In|Of)Statement$/.test(loop?.type ?? '') && loop?.left === node;
+		const scope = declarationScope(node.kind, ancestors);
+		return (node.declarations as AstNode[])
+			.map((declarator) => declarator.id as AstNode)
+			.filter((id) => element || id.type !== 'Identifier')
+			.flatMap((id) => sites(id, scope));
+	}
+	if (/^For(In|Of)Statement$/.test(node.type)) return sites(node.left as AstNode, null);
+	const target = node.type === 'AssignmentExpression' ? (node.left as AstNode) : null;
+	return target !== null && target.type !== 'Identifier' ? sites(target, null) : [];
+}
+
+const opaqueCache = new Map<string, readonly OpaqueSite[]>();
+/** Every opaque binding of a source. A source that does not parse THROWS. */
+function opaqueSites(src: string): readonly OpaqueSite[] {
+	const known = opaqueCache.get(src);
+	if (known !== undefined) return known;
+	const { program } = parse(src, {
+		sourceType: 'module',
+		allowAwaitOutsideFunction: true,
+		allowReturnOutsideFunction: true,
+	});
+	const found: OpaqueSite[] = [];
+	walkAst(program, [], (node, ancestors) => {
+		found.push(...opaqueBindings(node, ancestors));
+	});
+	opaqueCache.set(src, found);
+	return found;
+}
+
+/**
  * What `name` holds at `before`: the NEAREST preceding VISIBLE declaration OR
  * plain reassignment (a later `x = raw` overrides an earlier escaped
- * declaration — both are candidates, the nearest wins), plus every `x += …`
+ * declaration — both are candidates, the nearest wins; a destructured or loop
+ * binding is one too, and unresolvable), plus every `x += …` / `x ||= …`
  * between that site and the sink (an accumulating append is part of the
  * value). A site inside a function that does not enclose the sink is not a
  * candidate, and a site before `after` (the parameter list that shadows an
@@ -573,7 +653,13 @@ function findDecl(
 	after = -1,
 ): { expr: string; pos: number; appended: Array<{ expr: string; pos: number }> } | null {
 	const esc = name.replace(/\$/g, '\\$');
-	const sites: Array<{ end: number; append: boolean; later: boolean; certain: boolean }> = [];
+	const sites: Array<{
+		end: number;
+		append: boolean;
+		later: boolean;
+		certain: boolean;
+		opaque?: true;
+	}> = [];
 	const collect = (re: RegExp, append: boolean, kind: 'decl' | 'assign'): void => {
 		for (const m of src.matchAll(re)) {
 			const at = m.index as number;
@@ -602,7 +688,23 @@ function findDecl(
 	};
 	collect(new RegExp(`(?:const|let|var)\\s+${esc}\\s*=\\s*`, 'g'), false, 'decl');
 	collect(new RegExp(`(^|[^\\w$.])${esc}\\s*=(?![=>])\\s*`, 'gm'), false, 'assign');
-	collect(new RegExp(`(^|[^\\w$.])${esc}\\s*\\+=\\s*`, 'gm'), true, 'assign');
+	collect(new RegExp(`(^|[^\\w$.])${esc}\\s*(?:\\+|\\|\\||&&|\\?\\?)=\\s*`, 'gm'), true, 'assign');
+	for (const site of opaqueSites(src)) {
+		if (site.name !== name || site.at < after) continue;
+		const own = visibleFrom(src, site.at, before);
+		const outside =
+			site.scope === null
+				? !own && rebindsInOtherScope(src, esc, site.at, before)
+				: before < site.scope[0] || before >= site.scope[1];
+		if (outside) continue;
+		sites.push({
+			end: site.at,
+			append: false,
+			later: site.at >= before || !own,
+			certain: site.scope !== null || blockVisibleFrom(src, site.at, before),
+			opaque: true,
+		});
+	}
 	sites.sort((a, b) => a.end - b.end);
 	let last = -1;
 	for (let i = 0; i < sites.length; i++) {
@@ -610,15 +712,15 @@ function findDecl(
 		if (!site.append && !site.later && site.certain) last = i;
 	}
 	if (last < 0) return null;
-	const base = sites[last] as { end: number };
+	const heldBy = (site: { end: number; opaque?: true }): string =>
+		site.opaque ? OPAQUE_EXPR : scanExpr(src, site.end, ';', true);
+	const base = sites[last] as (typeof sites)[number];
 	// every site after the nearest declaration flows into the sink: the `+=`
 	// appends before it, and ANY visible site textually AFTER it too — a loop
 	// back-edge (`for (…) { sink(x); x = raw }`) carries the later value round
 	// to the next iteration's sink, so a later reassignment is part of the value
-	const appended = sites
-		.slice(last + 1)
-		.map((x) => ({ expr: scanExpr(src, x.end, ';', true), pos: x.end }));
-	return { expr: scanExpr(src, base.end, ';', true), pos: base.end, appended };
+	const appended = sites.slice(last + 1).map((x) => ({ expr: heldBy(x), pos: x.end }));
+	return { expr: heldBy(base), pos: base.end, appended };
 }
 
 /** The argument list of a call, split at depth-0 commas (strings respected). */
@@ -785,21 +887,22 @@ function classifyAtom(atom: string, src: string, pos: number, depth: number): Cl
 			const esc = a.replace(/\$/g, '\\$');
 			if (
 				new RegExp(
-					`\\b${esc}\\s*(\\[[^\\]]*\\]\\s*=(?!=)|\\.(?:unshift|splice|fill|concat)\\s*\\()`,
+					`\\b${esc}\\s*(?:\\?(?=\\s*\\.)\\s*)?((?:\\.\\s*)?\\[[^\\]]*\\]\\s*(?:=(?!=)|\\(|\\?\\.)|\\.\\s*(?:unshift|splice|fill|concat)\\s*(?:\\(|\\??\\.)|\\.\\s*push\\s*\\??\\.)`,
 				).test(src)
 			)
 				return 'dynamic';
-			const pushes = [...src.matchAll(new RegExp(`\\b${esc}\\.push\\(`, 'g'))];
+			const pushes = [
+				...src.matchAll(new RegExp(`\\b${esc}\\s*(?:\\?\\s*)?\\.\\s*push\\s*\\(`, 'g')),
+			];
 			if (pushes.length === 0) return 'dynamic';
 			return combine(
-				pushes.map((pm) =>
-					classifyExpr(
-						scanExpr(src, (pm.index as number) + pm[0].length, ',', false),
-						src,
-						pm.index as number,
-						depth + 1,
-					),
-				),
+				pushes.flatMap((pm) => {
+					const at = pm.index as number;
+					// EVERY argument is pushed; a spread one is a list nobody read → dynamic
+					return splitArgs(scanExpr(src, at + pm[0].length, '', false)).map((arg) =>
+						arg.startsWith('...') ? 'dynamic' : classifyExpr(arg, src, at, depth + 1),
+					);
+				}),
 			);
 		}
 		return combine([classifyExpr(decl.expr, src, decl.pos, depth + 1), ...appended]);
@@ -1091,9 +1194,80 @@ function helperSinks(file: string, src: string): Sink[] {
 	return sinks;
 }
 
+const OPTION_SINKS = new Set(['inner_html', 'value_string']);
+const NODE_SINKS = new Set(['innerHTML', 'outerHTML']);
+/** Parser method → the index of its markup argument. */
+const METHOD_SINKS: ReadonlyMap<string, number> = new Map([
+	['insertAdjacentHTML', 1],
+	['setHTMLUnsafe', 0],
+	['createContextualFragment', 0],
+]);
+const ANY_SINK_NAME =
+	/inner_html|value_string|innerHTML|outerHTML|insertAdjacentHTML|setHTMLUnsafe|createContextualFragment/;
+
+/** `[node, kind]` of the markup an object property hands a sink, when SINK_RE cannot see it. */
+function propertySink(node: AstNode): [AstNode, Sink['kind']] | null {
+	const name = literalSpecifier(node.key) ?? (node.computed === true ? '' : nameOf(node.key));
+	if (NODE_SINKS.has(name)) return [node.value as AstNode, 'innerHTML'];
+	const plain = (node.key as AstNode).type === 'Identifier' && node.shorthand !== true;
+	if (!OPTION_SINKS.has(name) || plain) return null;
+	return [node.value as AstNode, name as Sink['kind']];
+}
+
+/** The same of an assignment: a quoted member, or an operator other than `=` / `+=`. */
+function assignmentSink(node: AstNode): [AstNode, Sink['kind']] | null {
+	const left = node.left as AstNode;
+	const quoted = literalSpecifier(left.property);
+	const name = quoted ?? nameOf(left.property);
+	const plain = quoted === null && /^\+?=$/.test(node.operator as string);
+	return NODE_SINKS.has(name) && !plain ? [node.right as AstNode, 'innerHTML'] : null;
+}
+
+/** The same of a call: the method named by a quoted member. */
+function callSink(node: AstNode): [AstNode, Sink['kind']] | null {
+	const name = literalSpecifier((node.callee as AstNode).property) ?? '';
+	const argument = (node.arguments as AstNode[])[METHOD_SINKS.get(name) ?? -1];
+	return argument === undefined ? null : [argument, 'insertAdjacentHTML'];
+}
+
+/**
+ * The primary sinks in the spellings SINK_RE does not read (RDA-1573): the shorthand
+ * `{ inner_html, … }`, a quoted or computed-literal key, `node['innerHTML'] =`, a logical
+ * assignment, `Object.assign(node, { innerHTML: x })`, `node['insertAdjacentHTML'](…)`.
+ * Read from the AST, so a parameter or a destructuring of the same name is not one.
+ */
+function respelledSinks(file: string, src: string): Sink[] {
+	if (!ANY_SINK_NAME.test(src)) return [];
+	const { program } = parse(src, {
+		sourceType: 'module',
+		allowAwaitOutsideFunction: true,
+		allowReturnOutsideFunction: true,
+	});
+	const sinks: Sink[] = [];
+	const add = (found: [AstNode, Sink['kind']] | null): void => {
+		if (found === null) return;
+		const [value, kind] = found;
+		const at = value.start as number;
+		const expr = src.slice(at, value.end as number);
+		const cls = classifyExpr(expr, src, at);
+		const concat = cls === 'dynamic' && concatenatesDynamic(expr, src, at);
+		sinks.push({ file, line: src.slice(0, at).split('\n').length, kind, expr, cls, concat });
+	};
+	walkAst(program, [], (node) => {
+		if (node.type === 'ObjectExpression') {
+			for (const property of node.properties as AstNode[]) {
+				if (property.type === 'ObjectProperty') add(propertySink(property));
+			}
+		}
+		if (node.type === 'AssignmentExpression') add(assignmentSink(node));
+		if (node.type === 'CallExpression') add(callSink(node));
+	});
+	return sinks;
+}
+
 function censusFile(file: string): Sink[] {
 	const src = read(file);
-	return [...censusSource(file, src), ...helperSinks(file, src)];
+	return [...censusSource(file, src), ...respelledSinks(file, src), ...helperSinks(file, src)];
 }
 
 // ---------------------------------------------------------------------------
@@ -1195,7 +1369,6 @@ const REMAINDER_RATCHET: Readonly<Record<string, number>> = {
 	'tools/tool_image_rotation/js/render_tool_image_rotation.js': 5,
 	'tools/tool_image_rotation/js/tool_image_rotation.js': 2,
 	'tools/tool_import_files/js/render_tool_import_files.js': 11,
-	'tools/tool_import_rdf/js/render_tool_import_rdf.js': 1,
 	'tools/tool_lang/js/render_tool_lang.js': 7,
 	'tools/tool_media_versions/js/render_tool_media_versions.js': 6,
 	'tools/tool_ontology/js/render_tool_ontology.js': 1,
@@ -1369,6 +1542,38 @@ describe('one escaper at the render boundary — the census', () => {
 			offenders,
 			'a value is spliced into markup: build the markup as nodes and pass the value as text_content',
 		).toEqual([]);
+	});
+
+	test('positive control: a sink is one in every spelling of its name (RDA-1573)', () => {
+		const spelled = (value: string): string[] => [
+			`const inner_html = ${value}\nui.create_dom_element({ element_type: 'span', inner_html, parent })`,
+			`const value_string = ${value}\nui.component.build_wrapper_list(self, { value_string })`,
+			`ui.create_dom_element({ 'inner_html': ${value} })`,
+			`ui.create_dom_element({ ['inner_html']: ${value} })`,
+			`node['innerHTML'] = ${value}`,
+			`node['outerHTML'] += ${value}`,
+			`node.innerHTML ??= ${value}`,
+			`Object.assign(node, { innerHTML: ${value} })`,
+			`node['insertAdjacentHTML']('beforeend', ${value})`,
+			`range['createContextualFragment'](${value})`,
+		];
+		const classes = (shape: string): Cls[] =>
+			respelledSinks('positive_control.js', shape).map((sink) => sink.cls);
+		for (const shape of spelled('item.label')) expect(classes(shape), shape).toEqual(['dynamic']);
+		const IMPORT = "import {render_value} from '../../common/js/utils/render_escape.js'\n";
+		for (const shape of spelled("render_value(item.label, 'text')")) {
+			expect(classes(IMPORT + shape), shape).toEqual(['escaped']);
+		}
+		// neither counted twice nor invented: SINK_RE's own spellings, a binding, a read
+		for (const shape of [
+			'ui.create_dom_element({ inner_html: item.label })',
+			'node.innerHTML = item.label',
+			"node.insertAdjacentHTML('beforeend', item.label)",
+			'const { inner_html, value_string } = options',
+			"const markup = node['innerHTML']",
+		]) {
+			expect(classes(shape), shape).toEqual([]);
+		}
 	});
 
 	test('positive control: the concatenation shapes CodeQL found are flagged, their fixes are not', () => {
@@ -1605,6 +1810,68 @@ describe('one escaper at the render boundary — the census', () => {
 			const [sink] = censusSource('positive_control.js', shape);
 			expect(sink?.cls, shape).toBe('escaped');
 		}
+	});
+
+	test('positive control: a binding or value the scan cannot resolve is dynamic, whatever it shadows (RDA-1674)', () => {
+		const IMPORT =
+			"import {render_value} from '../../common/js/utils/render_escape.js';\nconst safe = render_value(item.a, 'text');\n";
+		const sink = 'node.innerHTML = label;';
+		const classOf = (body: string): Cls | undefined =>
+			censusSource('positive_control.js', `${IMPORT}${body}`)[0]?.cls;
+		for (const outer of ["let label = '';", "let label = render_value(item.a, 'text');"]) {
+			for (const [inner, note] of [
+				[`label ||= item.label; ${sink}`, 'a logical-or assignment adds a value'],
+				[`label ??= item.label; ${sink}`, 'a nullish assignment'],
+				[`label &&= item.label; ${sink}`, 'a logical-and assignment'],
+				[`{ const {label} = item; ${sink} }`, 'a destructured name'],
+				[`{ const {label = ''} = item; ${sink} }`, 'its own static default blesses nothing'],
+				[`{ const {value: label} = item; ${sink} }`, 'renamed'],
+				[`{ const {a: {b: [, label]}} = item; ${sink} }`, 'nested'],
+				[`{ const {a, ...label} = item; ${sink} }`, 'a rest element'],
+				[`{ const [label] = items; ${sink} }`, 'an array pattern'],
+				[
+					`const f = () => { if (x) { var {label} = item; } ${sink} };`,
+					'a var pattern, other block',
+				],
+				[`[label] = items; ${sink}`, 'an assignment pattern'],
+				[`({label} = item); ${sink}`, 'an object assignment pattern'],
+				[`if (x) { ({label} = item); } ${sink}`, 'one in a branch'],
+				[`items.forEach((i) => { ({label} = i); }); ${sink}`, 'one in a callback'],
+				[`for (const label of items) { ${sink} }`, 'a for…of binding'],
+				[`for (const label of items) ${sink}`, 'without a block'],
+				[`for (const label in item) { ${sink} }`, 'a for…in binding'],
+				[`for (const {label} of items) { ${sink} }`, 'a destructured for…of binding'],
+				[`for (label of items) { ${sink} }`, 'a for…of over an existing binding'],
+				[`for (const label of items) { cells.map(() => { ${sink} }) }`, 'read in a callback'],
+			] as const)
+				expect(classOf(`${outer} ${inner}`), `${outer} — ${note}`).toBe('dynamic');
+			// the same names, bound elsewhere, change nothing for this sink
+			const unshadowed = outer.includes('render_value') ? 'escaped' : 'static';
+			for (const inner of [
+				`{ const {label} = item; use(label); } ${sink}`,
+				`for (const label of items) { use(label); } ${sink}`,
+				`const f = () => { const [label] = items; use(label); }; ${sink}`,
+				`{ const {label} = item; label.x = 1; } ${sink}`,
+			])
+				expect(classOf(`${outer} ${inner}`), `${outer} ${inner}`).toBe(unshadowed);
+			expect(classOf(`${outer} label ||= safe; ${sink}`)).toBe('escaped');
+		}
+		// EVERY argument of a push is in the list
+		const joined = "node.innerHTML = acc.join('');";
+		for (const push of [
+			'acc.push(safe, item.b);',
+			'acc.push(safe, ...items);',
+			"acc.push(...items, 'x');",
+			'acc.push(safe); acc?.push(item.b);',
+			'acc.push(safe); acc.push.apply(acc, items);',
+			"acc.push(safe); acc['push'](item.b);",
+			"acc.push(safe); acc?.['push'](item.b);",
+			"acc.push(safe); acc['push']?.(item.b);",
+			'acc.push(safe); acc.push?.(item.b);',
+			'acc.push(safe); acc?.unshift(item.b);',
+		])
+			expect(classOf(`const acc = []; ${push} ${joined}`), push).toBe('dynamic');
+		expect(classOf(`const acc = []; acc.push(safe, '<br>', safe); ${joined}`)).toBe('escaped');
 	});
 
 	test('positive control: the HTML-forwarding helper options are sinks of their own', () => {

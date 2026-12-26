@@ -13,6 +13,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { installedDataLangs } from '../../src/core/section/record/save_component.ts';
 import {
 	dropSituation,
 	ensureSituation,
@@ -1423,7 +1424,16 @@ describe('rdf_import_plan — rules', () => {
 				process: { date: { start, end, format: { 'xsd:gYear': 'year' } } },
 			});
 		expect(await planSmall([date('ex:s', 'ex:e')], '<ex:s>soon</ex:s>')).toEqual([
-			skipOf('zzrdf820', 'Date', 'zzrdf905', 'date_unparsed'),
+			skipOf('zzrdf820', 'ex:s', 'zzrdf905', 'date_unparsed'),
+		]);
+		// RDA-744: one end that cannot be read is said, beside the other one
+		expect(
+			await planSmall([date('ex:s', 'ex:e')], '<ex:s>c. 25 BC</ex:s><ex:e>1999</ex:e>'),
+		).toEqual([
+			skipOf('zzrdf820', 'ex:s', 'zzrdf905', 'date_unparsed'),
+			setOp(['zzrdf820', 'ex:s'], CALLER, ['zzrdf900', 'zzrdf905', 'component_date'], 'lg-nolan', [
+				{ end: { year: 1999 } },
+			]),
 		]);
 		expect(await planSmall([date('ex:s', 'ex:e')], '<ex:e>1999-02-03</ex:e>')).toEqual([
 			setOp(['zzrdf820', 'ex:e'], CALLER, ['zzrdf900', 'zzrdf905', 'component_date'], 'lg-nolan', [
@@ -1505,7 +1515,16 @@ describe('rdf_import_plan — rules', () => {
 		// typed with the ontology-only prefix's namespace: the format names the parser (year),
 		// so the lexical full date is NOT accepted
 		expect(await planSmall([p], `<ex:s rdf:datatype="${EX}myYear">2001-02-03</ex:s>`)).toEqual([
-			skipOf('zzrdf820', 'Date', 'zzrdf905', 'date_unparsed'),
+			skipOf('zzrdf820', 'ex:s', 'zzrdf905', 'date_unparsed'),
+		]);
+	});
+
+	test('a date that cannot be read whole is a skip, never its front (RDA-1630)', async () => {
+		const p = prop('zzrdf820', 'zzrdf801', 'Date', ['zzrdf905'], {
+			process: { date: { start: 'ex:s' } },
+		});
+		expect(await planSmall([p], '<ex:s>25-12-1999</ex:s>')).toEqual([
+			skipOf('zzrdf820', 'ex:s', 'zzrdf905', 'date_unparsed'),
 		]);
 	});
 
@@ -1525,6 +1544,18 @@ describe('rdf_import_plan — rules', () => {
 		expect(await planSmall([p], '<ex:long>10</ex:long>')).toEqual([
 			skipOf('zzrdf820', 'Geo', 'zzrdf901', 'geo_unparsed'),
 		]);
+		// an empty element is no coordinate, not 0; nor is a hexadecimal one (RDA-1240)
+		for (const [lat, long] of [
+			['', ''],
+			['10', ''],
+			[' ', '10'],
+			['0x1F', '10'],
+		]) {
+			expect(
+				await planSmall([p], `<ex:lat>${lat}</ex:lat><ex:long>${long}</ex:long>`),
+				`${lat}|${long}`,
+			).toEqual([skipOf('zzrdf820', 'Geo', 'zzrdf901', 'geo_unparsed')]);
+		}
 		expect(await planSmall([p], '<ex:lat>-90</ex:lat><ex:long>180</ex:long>')).toEqual([
 			setOp(
 				['zzrdf820', 'ex:lat'],
@@ -1981,6 +2012,35 @@ describe('rdf_import_plan — dataMapValue / parseRdfDate', () => {
 		expect(parseRdfDate('1999-12-32', 'YYYY-MM-DD')).toBeNull();
 		expect(parseRdfDate('1999-12-00', 'YYYY-MM-DD')).toBeNull();
 		expect(parseRdfDate('1999-1-3', 'YYYY-MM-DD')).toBeNull();
+		// read whole or not at all, never by its front (RDA-1630)
+		for (const format of [null, 'YYYY-MM-DD', 'from_timestamp']) {
+			for (const text of [
+				'25-12-1999',
+				'1999-12-3',
+				'1999-12-',
+				'1999-12-03x',
+				'1999-12T10:00',
+				'2010-05-17 noon',
+			]) {
+				expect(parseRdfDate(text, format), text).toBeNull();
+			}
+			const day = { year: 2010, month: 5, day: 17 };
+			for (const rest of [
+				' 00:00:00',
+				'T10:00',
+				'T10:00:00.5+0200',
+				'T10:00:00-05:00',
+				'+02:00',
+				'Z',
+			]) {
+				expect(parseRdfDate(`2010-05-17${rest}`, format), rest).toEqual(day);
+			}
+			expect(parseRdfDate('1999-12+01:00', format)).toEqual({ year: 1999, month: 12 });
+		}
+		expect(parseRdfDate('--05-12', null)).toEqual({ month: 5, day: 12 });
+		expect(parseRdfDate('--05-32', null)).toBeNull();
+		expect(parseRdfDate('--05-12', 'month')).toBeNull();
+		expect(parseRdfDate('---07-1', null)).toBeNull();
 		expect(parseRdfDate('---07', null)).toEqual({ day: 7 });
 		expect(parseRdfDate('--07', null)).toEqual({ month: 7 });
 		expect(parseRdfDate('1999-07', null)).toEqual({ year: 1999, month: 7 });
@@ -2190,9 +2250,12 @@ describe('rdf_import_plan — production reader on the suite database', () => {
 		});
 	});
 
-	test('the production languages: installed data langs with an ISO code, the current data lang', async () => {
+	test('the production languages: every installed data lang with its tag, the current data lang', async () => {
 		const langs = await engineRdfPlanLangs();
 		expect(langs.data.length).toBeGreaterThan(0);
+		expect(langs.data.map((lang) => lang.code)).toEqual(
+			installedDataLangs().filter((code) => code !== 'lg-nolan'),
+		);
 		for (const lang of langs.data) {
 			expect(lang.code).toMatch(/^lg-/);
 			expect(lang.alpha2).toMatch(/^[a-z]{2,3}$/);

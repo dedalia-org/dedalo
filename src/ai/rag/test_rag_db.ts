@@ -84,6 +84,7 @@
 import type { SQL } from 'bun';
 import { readEnv } from '../../config/env.ts';
 import { DedaloError } from '../../core/errors/index.ts';
+import type { VectorStatements } from './vector_pool.ts';
 
 /**
  * The table a vector database must carry before the suite may write into it.
@@ -142,7 +143,9 @@ function refuse(message: string, coordinates: Record<string, string> = {}): neve
  * — a misrouted restore — and refuses rather than returning null (header,
  * property 3).
  */
-export async function readTestRagDatabaseMarker(sql: SQL): Promise<TestRagDatabaseMarker | null> {
+export async function readTestRagDatabaseMarker(
+	sql: VectorStatements,
+): Promise<TestRagDatabaseMarker | null> {
 	// ONE query for the miss path: the table's existence AND the live database
 	// name. A missing table is the overwhelmingly common answer on an
 	// installation, and it must not cost two round trips.
@@ -173,7 +176,7 @@ export async function readTestRagDatabaseMarker(sql: SQL): Promise<TestRagDataba
 }
 
 /** Does the OPEN vector database carry the marker? (A refusal above still throws.) */
-export async function ragDatabaseIsMarked(sql: SQL): Promise<boolean> {
+export async function ragDatabaseIsMarked(sql: VectorStatements): Promise<boolean> {
 	return (await readTestRagDatabaseMarker(sql)) !== null;
 }
 
@@ -184,7 +187,7 @@ export async function ragDatabaseIsMarked(sql: SQL): Promise<boolean> {
  *
  * @param door the name a refusal must print (the function refusing, not its file)
  */
-export async function requireTestRagDatabase(sql: SQL, door: string): Promise<void> {
+export async function requireTestRagDatabase(sql: VectorStatements, door: string): Promise<void> {
 	const marker = await readTestRagDatabaseMarker(sql);
 	if (marker !== null) return;
 	const probe = (await sql.unsafe('SELECT current_database() AS live')) as { live: string }[];
@@ -200,7 +203,7 @@ export async function requireTestRagDatabase(sql: SQL, door: string): Promise<vo
  * this process runs under the test-vector-database seam; then the connected
  * database must carry the marker or the write is refused before it starts.
  */
-export async function assertTestRagDatabase(sql: SQL, door: string): Promise<void> {
+export async function assertTestRagDatabase(sql: VectorStatements, door: string): Promise<void> {
 	if (!testRagGuardArmed()) return;
 	await requireTestRagDatabase(sql, door);
 }

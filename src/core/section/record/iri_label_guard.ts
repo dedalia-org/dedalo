@@ -28,14 +28,13 @@
  * Pure: the answer depends only on the column and the incoming changes.
  */
 
+import { itemsOfChange } from './change_items.ts';
+
 /** The matrix column whose items this law binds (component_iri's descriptor `column`). */
 const IRI_COLUMN = 'iri';
 
 /** The forbidden item key: the label's record id belongs in the dd560 frame. */
 const STRAY_LABEL_KEY = 'label_id';
-
-/** The actions whose `value` is ONE item (the same split as value_shape.ts). */
-const ITEM_ACTIONS: ReadonlySet<string> = new Set(['insert', 'update']);
 
 /** The slice of a change this law reads. */
 interface LabelCheckedChange {
@@ -51,13 +50,6 @@ function carriesLabelId(item: unknown): boolean {
 		!Array.isArray(item) &&
 		Object.hasOwn(item, STRAY_LABEL_KEY)
 	);
-}
-
-/** The items a change carries: one for insert/update, the array for set_data, none otherwise. */
-function itemsOf(change: LabelCheckedChange): readonly unknown[] {
-	if (ITEM_ACTIONS.has(change.action)) return [change.value];
-	if (change.action === 'set_data' && Array.isArray(change.value)) return change.value;
-	return [];
 }
 
 /** A compact, bounded echo of the offending item for the refusal message. */
@@ -78,7 +70,7 @@ export function iriLabelIdRefusal(
 ): string | null {
 	if (column !== IRI_COLUMN) return null;
 	for (const [index, change] of changedData.entries()) {
-		for (const [position, item] of itemsOf(change).entries()) {
+		for (const [position, item] of itemsOfChange(change).entries()) {
 			if (!carriesLabelId(item)) continue;
 			return (
 				`changed_data[${index}] (${String(change.action)}) item ${position} ${describeItem(item)} ` +

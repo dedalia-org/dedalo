@@ -37,15 +37,17 @@ interface RunEndTask {
  * list); this helper is test infrastructure, outside src/'s module-state law.
  */
 const queue: RunEndTask[] = [];
+/** What must wait for all of those: the directory they clean up in. */
+const lastQueue: RunEndTask[] = [];
 let exitHooked = false;
 
 /**
  * Run `task` once when this run ends (see the header). `label` names it in a
- * warning if it throws.
+ * warning if it throws; `when` 'last' runs it after every other task.
  */
-export function atRunEnd(label: string, task: () => void): void {
+export function atRunEnd(label: string, task: () => void, when?: 'last'): void {
 	let done = false;
-	queue.push({
+	(when === 'last' ? lastQueue : queue).push({
 		label,
 		run: () => {
 			if (done) return;
@@ -61,7 +63,7 @@ export function atRunEnd(label: string, task: () => void): void {
 
 /** Run (and empty) the queue — the session preload's run-wide `afterAll`, or the `exit` event. */
 export function drainRunEnd(): void {
-	for (const task of queue.splice(0)) {
+	for (const task of [...queue.splice(0), ...lastQueue.splice(0)]) {
 		try {
 			task.run();
 		} catch (error) {

@@ -115,6 +115,7 @@ function harness(options: HarnessOptions = {}) {
 			counts.runtimeReads += 1;
 			return { runtime: {}, runtime_invalid: options.runtimeInvalid ?? null };
 		},
+		forgetHostRuntime: unused('forgetHostRuntime'),
 		buildApiLockstepPanel,
 		reconcilePublicationApis: async (opts) => {
 			reconciles.push(opts);
@@ -343,12 +344,14 @@ describe('get_value — one runtime read, runtime_invalid, api_lockstep (no roun
 				'utf8',
 			),
 		);
-		expect(source.match(/deps\.loadPanelRuntime\(\)/g)).toHaveLength(1);
+		expect(source.match(/deps\.loadPanelRuntime\(/g)).toHaveLength(1);
 		expect(source).toContain('runtime_invalid: panelRuntime.runtime_invalid');
 		expect(source).toMatch(
 			/api_lockstep: deps\.buildApiLockstepPanel\(hosts, panelRuntime\.runtime\)/,
 		);
-		expect(source).not.toMatch(/\bloadRuntime\(/);
+		// the one read is of the REGISTERED hosts, inside the panel read's own dep (RDA-489)
+		expect(source.match(/\bloadRuntime\(/g)).toHaveLength(1);
+		expect(source).toContain('loadPanelRuntime(() => loadRuntime(names))');
 		expect(source).not.toContain('verifyPublicationTree');
 		expect(source).not.toContain('defaultApiReconcileDeps');
 		// the only reconcile call is push_apis's apply round

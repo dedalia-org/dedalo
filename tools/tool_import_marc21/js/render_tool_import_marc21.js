@@ -8,8 +8,8 @@
 	import {ui} from '../../../core/common/js/ui.js'
 	import {is_in_flight_creation, request_once} from '../../../core/common/js/unknown_outcome.js'
 	import {create_source} from '../../../core/common/js/common.js'
-	import {request_failed} from '../../../core/common/js/api_error.js'
-	import {handle_api_error, outcome_unknown} from '../../../core/common/js/error_dispatch.js'
+	import {broadcast_record_save, report_record_write} from '../../../core/common/js/utils/index.js'
+	import {show_import_answer} from '../../../core/tools_common/js/import_report.js'
 
 
 
@@ -41,8 +41,8 @@
 *      - Builds an `rqo` (request-query object) and dispatches it through
 *        `request_once` to `dd_tools_api::tool_request`, which
 *        delegates to `tool_import_marc21::import_files()` on the server.
-*      - Displays a success/error message overlay and wires a full page reload
-*        to the next user click.
+*      - Shows the run's outcome and report (tools_common/js/import_report.js):
+*        an answer is `ok` even when files or records were refused.
 *
 * Timeout:  3 600 000 ms (1 hour). MARC 21 files can contain thousands of
 * bibliographic records; the server parse/insert loop is intentionally slow.
@@ -268,53 +268,24 @@ const get_content_data_edit = async function(self) {
 					if (is_in_flight_creation(response)) {
 						return
 					}
-					// the answer that had been lost replaces the failure shown for it
-					self.node.querySelector(':scope > .msg_container')?.remove()
-					// change the loading to content_data to show message
-					// Shift the loading indicator from the full wrapper to the inner content_data,
-					// freeing `self.node` to display the result message node appended below.
-					self.node.classList.remove('loading')
-					// answer lost: the form stays usable (the click asks again, see request_once)
-					// and the page is not offered for reload: it would forget the question
-					const settled = !request_failed(response) || !outcome_unknown(response.error)
-					self.node.content_data.classList.toggle('loading', settled)
-					// get message
-					// `get_tool_label` reads localised strings registered in the tool's register.json.
-					const failed	= request_failed(response)
-					const msg		= failed
-						? self.get_tool_label('upload_error') || 'Error: Files not imported!'
-						: self.get_tool_label('upload_done') || 'Files imported successfully'
-					// add the message to wrapper (outside content_data that has loading class)
-					// TEXT only: the node may end up next to server text (DS-1)
-					const msg_container = ui.create_dom_element({
-						element_type	: 'div',
-						class_name		: 'msg_container',
-						text_content	: msg,
-						parent			: self.node
-					})
-					// the ONE error surface: shows the real cause under the generic label
-					if (failed) {
-						handle_api_error(response.error, {wrapper: msg_container})
-					}
-					if (!settled) {
-						return
-					}
-					// when user click reload the tool
-					// (!) A full page reload is used intentionally: the tool has no
-					// incremental refresh path after a completed batch import.
-					self.node.addEventListener('click',function(){
-						window.location.reload();
-					})
+					show_import_answer(self, response)
 				}//end show_answer
 
 			// ONCE (RCZ-288): an import whose answer is lost is asked about, never run again
 				const what = [self.caller.section_tipo, ...safe_files_data.map(el => el.tmp_name || el.name)].join('|')
-				const response = await request_once('import_marc21.import_files|' + what, {
+				// (the list that opened this window shows the new records once the run ends)
+				const response = await report_record_write(self.caller, () => request_once('import_marc21.import_files|' + what, {
 					body		: rqo,
 					timeout		: 3600 * 1000, // 3600 secs waiting response
+					// shown HERE, above the report, not in a toast that is gone before it is read
+					notices		: 'caller',
 					run			: true,
-					on_settled	: show_answer
-				})
+					// the lost answer is known now: the records are there, the list reads again
+					on_settled	: (settled) => {
+						broadcast_record_save('saved', self.caller)
+						show_answer(settled)
+					}
+				}))
 				show_answer(response)
 
 				return response

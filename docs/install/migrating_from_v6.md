@@ -181,7 +181,7 @@ Migration started in background (pid 12345). Watch var/prepare_v7.log.
 
 The panel then tails the last 200 lines of that log every 5 seconds. The log lives at `var/prepare_v7.log` inside the package and is rotated to `var/prepare_v7.log.previous` on each launch.
 
-The panel is only a tail: closing it does not stop the run. From the shell, `ps -p 12345` says whether the process is still alive, and the log's terminal lines are what tell you how it ended — each phase writes `exited with code <n>` (the codes below), and a complete run ends with `=== PREPARE V7: DONE. …`. If the process is gone and no such line was written, the run was killed: re-run it (run steps 1 and 2 are idempotent).
+The panel is only a tail: closing it does not stop the run. From the shell, `ps -p 12345` says whether the process is still alive, and the log's terminal lines are what tell you how it ended — each phase writes `exited with code <n>` (the codes below), and a complete run ends with `=== PREPARE V7: DONE. …`. If the process is gone and no such line was written, the run was killed. Look for `PHASE 2 done` in the log. Without it, re-run the migration (run steps 1 and 2 are idempotent). With it, the database is already stamped 7.0.0 and a re-run is refused (code 3): run only the phases that did not finish, from the package folder, `php run/phase4_passwords.php --yes` and then `php run/phase3_diffusion.php --yes`.
 
 What the run does, in order:
 
@@ -221,10 +221,15 @@ Duration is a function of how many rows you have. There is no progress bar: the 
     A failing schema step aborts immediately and stamps nothing — the database is left half-migrated at the v6 version, and you re-run. But a failing *script* step that is not marked fatal is logged and the run **continues to the version stamp**. That includes the main data-reformat step. Rows that failed to convert are carried past the stamp. Search the log before you declare the migration clean:
 
     ```shell
-    grep -n "Error on run_scripts\|Request done with errors" var/prepare_v7.log
+    grep -n "Error on run_scripts\|Request done with errors\|\[phase2\]  *· " var/prepare_v7.log
     ```
 
-    Each hit names the failing step and the affected table and record id. Note them, re-run the migration (it is idempotent) and grep again; rows that still fail are data errors — treat them as [needs attention](#91-needs-attention-findings-v6-host-before-phase-a) findings and fix the record before Phase B.
+    The first two patterns show the failing step and how many errors it had (the step's method name is a few lines below the hit). The lines with a `·` are the errors themselves: component tipo, section tipo and section id, or, for a row that could not be written, its table and the value of its `id` column. The log holds only the first 100 of them, so a higher count means the list is not complete. Keep the list. Before Phase B, choose one of these two remedies for its rows. Running the migration again on this database is not one: it is stamped 7.0.0, so the run refuses it (code 3).
+
+    - **Redo it from the backup** — the right one when a whole step or many records failed, or when the list is not complete. Restore the backup the run took as its first step (in `var/backup/`, or the `--backup-dir` you gave; if an earlier attempt stopped half way, the one of that first attempt, because a later backup holds a half-migrated database) into an empty v6 database and point v6 at it. Correct the listed records there, as you would [needs attention](#91-needs-attention-findings-v6-host-before-phase-a) findings, then repeat Phase A from the [deep preflight](#32-deep-preflight).
+    - **Correct them by hand on v7** — for a few records. The transformed database can no longer be edited in v6. Go on to Phase B with the list, and enter the missing values in v7 once it serves ([Phase D](#6-phase-d-first-v7-boot)), reading them from a restored copy of that backup. Keep the backup until every record on the list is done.
+
+    A run that stopped **before** the stamp is the other case: re-running that one is safe.
 
 - If the review counted [fabricated map views](#the-fabricated-map-view), open a few of those records once v7 is serving (Phase D): a record that never had a location must show an empty map, opening at the configured default view, with no coordinate stored; a record with drawn features must still show its drawing, with the map now framed on it.
 - Passwords and diffusion run **after** the stamp and are deliberately non-fatal. A failure there does not mean the database migration failed; each can be re-run on its own afterwards. If the password phase reports no Argon2 support in the interpreter, fix the interpreter and re-run just that phase — you can also do the equivalent on the v7 side later (see [Phase D](#62-migrate-the-passwords)).
@@ -248,7 +253,7 @@ Duration is a function of how many rows you have. There is no progress bar: the 
 
 Maintenance mode stays **on**, and the v6 engine stays unreachable to users, until you have verified v7 in [§7](#7-verify). Any v6 write made after the dump below is lost — there is no re-sync.
 
-Dump the migrated database and restore it into the **empty** database created in production step 7:
+Dump the migrated database and restore it into the **empty** database you created with [Install by hand › `host_database`](manual_install.md#manual-host_database):
 
 ```shell
 # on the v6 host, after Phase A
@@ -272,7 +277,14 @@ Then copy the media tree. The per-type folder names do not change between v6 and
 A v6 install keeps its settings as ~200 `define()` statements in `<dedalo>/config/`. v7 reads one file, `../private/.env`. `dedalo:migrate-config` turns the first into the second. It does not guess: it reads your v6 config, tells you exactly what it will write, what it will drop and why, and what it cannot migrate — and it writes nothing until you say so.
 
 !!! note "Where every `bun` command on this page runs"
-    On the **v7 host**, from the install root (`/var/www/dedalo/master_dedalo` in the production guide), **as the service user**: `sudo -u dedalo bun run …`. Relative paths such as `../private/.env` are relative to that directory. Run as root and you get a root-owned `.env` the service cannot read.
+    On the **v7 host**, **as the service user**, with the pinned runtime by its full path: `bun` is not on the `PATH` of `sudo`. So a `bun run dedalo:…` or `bun scripts/….ts` of this page is typed as:
+
+    ```shell
+    sudo -u <service user> /opt/dedalo/bun/<pin>/bun run --cwd <install folder>/dedalo dedalo:migrate-config …
+    sudo -u <service user> /opt/dedalo/bun/<pin>/bun run --cwd <install folder>/dedalo scripts/media_repair_files_info.ts …
+    ```
+
+    `<install folder>/dedalo` is the release tree ([Install by hand › The layout](manual_install.md#the-layout)). Relative paths such as `../private/.env` are relative to that directory. Where this page puts a variable before `bun`, put `/usr/bin/env <VARIABLE>=<value>` before the runtime's path. Run as root and you get a root-owned `.env` the service cannot read.
 
 The spine is three commands. The rest of this section is what each one tells you.
 
@@ -328,6 +340,8 @@ v6 computed some settings instead of stating them — the host from the request,
 | `DEDALO_FILTER_SECTION_TIPO_DEFAULT` | as in v6, if you set it |
 | `AREAS_DENY` | your denied areas, as a JSON array of tipos — v6 did not express them as a setting |
 
+The two update-server lists are converted for you, because v6 and v7 update from different official servers: an entry of `CODE_SERVERS` or `ONTOLOGY_SERVERS` that names the v6 server (`master.dedalo.dev`) is written with the v7 address (`https://master7.dedalo.dev/dedalo/core/api/v1/json/`). Any other server is carried unchanged. A v7 installation updates only from a v7 server, so check your own mirrors, and remove one that still runs v6. The same applies to a `.env` that an earlier v7 beta migrated: while an entry names the v6 server, the engine logs one line at startup, and the *Update code* and *Update ontology* panels get nothing usable from it.
+
 `MEDIA_PATH` is the one that matters most: get it wrong and no media resolves, and writes made while it is wrong corrupt the media index.
 
 !!! warning "Media access: the v6 `DEDALO_PROTECT_MEDIA_FILES=false` is not carried as open media"
@@ -362,7 +376,7 @@ A good config boots, answers `/health`, and shows a configured install in **main
 - the write is atomic, and the file stays `0600`
 - a `TOOL_CONFIG` setting is written into the database instead (the Tools configuration record of its tool, one transaction, recorded in Time Machine). It needs the restored database from Phase B, and it refuses — writing nothing — if two Tools configuration records configure the same tool, or if the tool's record holds a configuration that is not an object (the record is named)
 
-It refuses to run if anything is still `UNKNOWN`, or if a **boot-critical** key (`ENTITY`, the `DB_*` set, and the language block) is unresolved — a configured install without those crash-loops, and it is better to find out now.
+It refuses to run if anything is still `UNKNOWN`, or if a **boot-critical** key (`ENTITY`, the `DB_*` set, and the language block) is unresolved: the v6 config gives it no fixed value and `../private/.env` does not define it either. A configured install without those crash-loops, and it is better to find out now. Set the key by hand in `../private/.env` and run the command again.
 
 If the result is wrong, nothing is destroyed: the previous file is at `.env.bak.<timestamp>`. Restore it and re-run the dry run.
 
@@ -418,9 +432,9 @@ bun run dedalo:migrate-passwords --config-dir=/path/to/dedalo_v6/config --execut
 
 It needs the v6 **`DEDALO_INFORMATION`** and **`DEDALO_INFO_KEY`** — the encryption key and IV. If your install keeps its defines in an included file, name it with `--config-file=/path/to/private/config.inc`, or pass them directly with `--information='…' --info-key='…'`.
 
-**From the application**, once it runs, a global administrator who can log in does the same in **Maintenance → Legacy passwords**. It needs an account that already works: on a database that comes straight from v6 the administrators' own passwords — `root` included — are v6 values too, so nobody can open the panel and the command above is the only way in. The panel is for what is left afterwards: accounts the first run could not decrypt (another key was in use when they were set), accounts restored later from a v6 copy, or an installation where the conversion was simply never finished. The panel shows how many accounts hold a password, how many are already converted and how many are still on a v6 value. Type the two v6 values (leave a field empty for the v6 default: the published information string, and this installation's entity name as the info key), press **Check** — a dry run that writes nothing and says how many accounts those values decrypt — and then **Convert passwords**. The report gives the accounts converted, the ones the values do not decrypt (listed by name, left untouched) and the ones skipped because their password changed meanwhile. It is the same conversion as the command above; the typed values are used for that request only and are not stored, logged or sent back, and no password ever reaches the browser. The `/health` notice goes as soon as the last account is converted.
+**From the application**, once it runs, `root` does the same in **Maintenance → Legacy passwords**. Only `root` may: the conversion tries decryption keys against every account, so another administrator who opens the panel sees the counts and a note, not the form. It needs an account that already works: on a database that comes straight from v6 the administrators' own passwords — `root` included — are v6 values too, so nobody can open the panel and the command above is the only way in. The panel is for what is left afterwards: accounts the first run could not decrypt (another key was in use when they were set), accounts restored later from a v6 copy, or an installation where the conversion was simply never finished. The panel shows how many accounts hold a password, how many are already converted and how many are still on a v6 value. Type the two v6 values (leave a field empty for the v6 default: the published information string, and this installation's entity name as the info key), press **Check** — a dry run that writes nothing and says how many accounts those values decrypt — and then **Convert passwords**. The report gives the accounts converted, the ones the values do not decrypt (listed by name, left untouched) and the ones skipped because their password changed meanwhile. It is the same conversion as the command above; the typed values are used for that request only and are not stored, logged or sent back, and no password ever reaches the browser. The `/health` notice goes as soon as the last account is converted.
 
-**Every run is recorded in the activity log.** A run that writes — `--execute` on the command line, **Convert passwords** in the panel — leaves an Activity entry: who ran it (the administrator logged into the panel; for the command line, `root` from host `cli`, with the operating-system account that typed the command), the section ids of the user records it converted, and the counts (examined, converted, skipped, not convertible, still remaining). The entry never holds a password, a hash or the two v6 values. A dry run (**Check**, or the command without `--execute`) converts nothing and is recorded too, marked as a dry run with no converted record: it tries the two values against every account, and that is worth a trace. The panel works through the accounts 25 at a time, so one **Check** or **Convert passwords** on a large installation leaves one entry per batch. As with every Activity entry, a failed write of the entry is reported in the server log and does not undo the conversion. See [the activity log](../core/system/logger.md).
+**Every run is recorded in the activity log.** A run that writes — `--execute` on the command line, **Convert passwords** in the panel — leaves an Activity entry: who ran it (`root`, from the panel; for the command line, `root` from host `cli`, with the operating-system account that typed the command), the section ids of the user records it converted, and the counts (examined, converted, skipped, not convertible, still remaining). The entry never holds a password, a hash or the two v6 values. A dry run (**Check**, or the command without `--execute`) converts nothing and is recorded too, marked as a dry run with no converted record: it tries the two values against every account, and that is worth a trace. At most five **Check** runs may start within a minute, however many accounts each one works through. The panel works through the accounts 25 at a time, so one **Check** or **Convert passwords** on a large installation leaves one entry per batch. As with every Activity entry, a failed write of the entry is reported in the server log and does not undo the conversion. See [the activity log](../core/system/logger.md).
 
 !!! warning "Use the config that was in use when the passwords were last set"
     Those two constants are marked *don't change it after install* for exactly this reason: change them and every stored password becomes undecryptable. If the dry run says **NOT RECOVERABLE** for everyone, the key material is wrong — it does **not** mean the passwords are lost. Find the right config before doing anything else. A wrong key is always reported, never silently applied.
@@ -470,7 +484,7 @@ Once this has run and [§7](#7-verify) passes, the v6 config copy on the v7 host
     old rows.
 
 !!! warning "The first boot can take minutes before it serves"
-    The search-store backfill is exactly the post-migration case: the stores are empty while the data is not. It is loudly logged. Until it finishes, relation searches refuse with a maintenance message rather than returning wrong results.
+    The search-store backfill is exactly the post-migration case: the stores are empty while the data is not. It runs before the server listens: until it ends no page opens and `/health` does not answer, and the boot log ends it with `[boot] search stores provisioned`. Wait for that line; do not restart the server.
 
 !!! note "A red health check after the first boot"
     A failed boot migration run turns `/health` red (503, `"boot_schema": "failed"`), and so does a database whose data version is ahead of the code or was never migrated from v6. The server keeps answering, and the boot log names the cause.
@@ -490,17 +504,17 @@ Widget by widget, the panels are described in [area_maintenance](../core/areas/a
 ## 7. Verify
 
 ```shell
-sudo curl --fail --unix-socket /run/dedalo/dedalo_ts.sock http://localhost/health
+sudo -u <service user> curl --fail --unix-socket <SERVER_UNIX_SOCKET of .env> http://localhost/health
 ```
 
-Expected: HTTP 200 with `db` reporting `ok`. If you run on a TCP port instead of a socket, `curl --fail http://localhost:<port>/health`. No socket file at all means the process is not running — `journalctl -u dedalo -n 100`. Put the engine under systemd and the reverse proxy **after** this verification passes — that is [Phase E](#8-phase-e-run-it-as-a-service). Then, in the browser, as a normal user:
+Expected: HTTP 200 with `db` reporting `ok`. If you run on a TCP port instead of a socket, `curl --fail http://localhost:<port>/health`. No socket file at all means the process is not running: read the output of the terminal where you started it. There is no unit yet, so the system journal has nothing about it. (After Phase E, it is `journalctl -u dedalo-ts@<i> -n 100`.) If that output says `ENOENT … listen`, the directory of the socket does not exist. Only the unit creates `/run/dedalo-<i>/`: until Phase E, set `SERVER_UNIX_SOCKET=/tmp/dedalo_ts.sock` in `../private/.env` and start the server again, and set the final path in [step 8.3](#83-the-unit). Put the engine under systemd and the reverse proxy **after** this verification passes — that is [Phase E](#8-phase-e-run-it-as-a-service). Then, in the browser, as a normal user:
 
 | Check | Expected |
 | --- | --- |
 | Log in with a pre-migration account | it works — if it does not, the password migration did not run |
 | Open a record with images | thumbnails render |
 | Run a text search | results |
-| Run a search on a related section | results — not a maintenance message; if you get one, the search-store backfill is still running |
+| Run a search on a related section | results — not a maintenance message; if you get one, the search-store backfill **failed** at boot, and waiting does not help: see [the symptom table](#symptom-cause-fix-after-you-migrate-v7-host-phase-d-onward) |
 | Open a thesaurus | the tree has terms |
 | Maintenance → update data version | the version in the database reads **7.0.0** |
 | Maintenance → `dataframe_control`, press *run check* | `OK. Integrity scan done. Orphans found: 0` |
@@ -551,10 +565,19 @@ sudo chown -R _dedalo_user:_dedalo_user /home/dedalo.dev   # home, repo, ../priv
 sudo chown -R _dedalo_user:_dedalo_user /srv/dedalo/media         # and MEDIA_PATH, wherever it is
 ```
 
-**Do not add `www-data` to this group.** On Apache the instance's own backend account `dw_<i>` reads the instance's files, and it is created in this group when you set up the backend ([Install by hand › the instance's own Apache backend](manual_install.md#manual-host_web_site)). Putting the host's `www-data` in the group lets that shared account, and every PHP site that runs as it, read the instance's media and client and connect to its engine socket directly, past the backend's checks. With a second instance it is also the cross-instance link race that the per-instance backend exists to close. If an earlier version of this guide had you add `www-data` to this group, take it out again:
+Who else joins this group depends on the web server.
+
+**On nginx**, the web server's user must be in it: through the group it reaches the socket, the client tree and the media. Without it every request is a `502`. The account is `www-data` on Debian and Ubuntu, `nginx` on the RHEL family:
 
 ```shell
-sudo gpasswd -d www-data _dedalo_user
+sudo usermod -aG _dedalo_user www-data      # nginx only
+sudo systemctl reload nginx
+```
+
+**On Apache, do not add `www-data` to this group.** The instance's own backend account `dw_<i>` reads the instance's files, and it is created in this group when you set up the backend ([Install by hand › the instance's own Apache backend](manual_install.md#manual-host_web_site)). Putting the host's `www-data` in the group lets that shared account, and every PHP site that runs as it, read the instance's media and client and connect to its engine socket directly, past the backend's checks. With a second instance it is also the cross-instance link race that the per-instance backend exists to close. If an earlier version of this guide had you add `www-data` to this group on an Apache host, take it out again:
+
+```shell
+sudo gpasswd -d www-data _dedalo_user    # Apache only: nginx needs it
 sudo systemctl restart apache2      # RESTART, not reload: running workers keep the groups they started with
 ```
 
@@ -562,11 +585,11 @@ Then check the two things that break silently:
 
 ```shell
 stat -c '%U:%G %a' /home/dedalo.dev/private/.env   # _dedalo_user:_dedalo_user 600
-ls -ld /home/dedalo.dev                            # 0751, or 0750 (the backend account is in the group)
-id -nG www-data                                    # must NOT list _dedalo_user
+ls -ld /home/dedalo.dev                            # 0751, or 0750 (the web account is in the group)
+id -nG www-data                                    # Apache: must NOT list _dedalo_user; nginx: MUST list it
 ```
 
-The home must stay traversable by the instance's web backend, or it can reach neither `client/` nor the media tree. `private/` stays `0700` and `.env` `0600` — the web server has no business in either.
+The home must stay traversable by the account that serves the instance (nginx's user, or the instance's Apache backend), or it can reach neither `client/` nor the media tree. `private/` stays `0700` and `.env` `0600` — the web server has no business in either.
 
 !!! danger "Leaving the primary group at `www-data` *works*, and quietly removes the boundary"
     The unit starts, the socket is reachable, everything serves. But `UMask=0007` makes the socket group-writable, so **every member of the web-server group can connect to the engine**, and every group-readable file under the install is readable by them. On a host with a second install, or any other web application, that is the whole isolation boundary gone. Use a per-install group even when there is only one install today.
@@ -619,13 +642,30 @@ and `DocumentRoot` lines point into the old tree and cannot be reused as they ar
 ### 8.5 Verify the service identity
 
 ```shell
-systemctl show dedalo-ts -p User -p Group -p WorkingDirectory
-ls -l /run/dedalo/dedalo_ts.sock          # srw-rw-rw- <service user> <service group>
-ls -ld /run/dedalo                        # drwxr-x--- <service user> <service group> — what guards the socket
-id -nG dw_<i>                             # exactly the service group
-sudo -u dw_<i> test -w /run/dedalo/dedalo_ts.sock && echo "backend can connect"
-sudo -u www-data test -w /run/dedalo/dedalo_ts.sock || echo "host Apache cannot (correct)"
+I=<i>                                     # the instance name
+SOCK=/run/dedalo-$I/dedalo_ts.sock        # SERVER_UNIX_SOCKET of .env
+systemctl show "dedalo-ts@$I" -p User -p Group -p WorkingDirectory
+sudo ls -l "$SOCK"                        # srw-rw---- <service user> <service group>
+ls -ld "/run/dedalo-$I"                   # drwxr-x--- <service user> <service group>
 ```
+
+If `ls` finds no socket, stop here: the engine is not running, and the checks below prove nothing.
+
+On Apache (the host's account is `apache` instead of `www-data` on the RHEL family):
+
+```shell
+id -nG "dw_$I"                            # exactly the service group
+sudo -u "dw_$I" test -w "$SOCK" && echo "backend can connect"
+sudo -u <service user> test -S "$SOCK" && { sudo -u www-data test -w "$SOCK" && echo "WRONG: the host Apache can connect" || echo "host Apache cannot (correct)"; }
+```
+
+On nginx (`nginx` instead of `www-data` on the RHEL family):
+
+```shell
+sudo -u www-data test -w "$SOCK" && echo "nginx can connect"
+```
+
+Nothing printed means that nginx's user is not in the group ([8.2](#82-give-the-adopted-user-its-own-group)), and every request is a `502`.
 
 On Apache the host's `www-data` must **not** reach the socket: only the instance's backend account `dw_<i>` does. A `502` on every request through the proxy, with a healthy engine on the socket, means the backend is down or cannot connect — see [every request is a 502](troubleshooting.md#every-request-is-a-502); never fix it by adding `www-data` to the group.
 
@@ -652,7 +692,7 @@ Most trouble is found by the deep preflight, **before** the migration. The rule 
 | Preflight refuses: not eligible, no data version found | the database is fresh or not a Dédalo database | you are pointed at the wrong database |
 | Preflight refuses: requires 6.9.1 or later | v6 data is too old | update the v6 install first; this can never be forced |
 | Preflight refuses: ontology nodes missing, run the ontology update first (code 10) | the v6 ontology predates the machine-name nodes | run the ontology update in the v6 Maintenance area, then the preflight again; this can never be forced |
-| Preflight refuses: already at or beyond 7.0.0 | already migrated | do not re-run; go to Phase B |
+| Preflight refuses: already at or beyond 7.0.0 | already migrated | do not re-run. Go to Phase B only if the log has [no unconverted rows](#34-after-the-run-what-to-check); if it has, see there first |
 | Preflight fails on the backup | the dump client is unusable or older than the server | install matching client tools; the backup is the real run's first step, so this is fatal by design |
 | Preflight fails with *needs attention* findings | model and stored shape disagree | [fix in v6 first](#91-needs-attention-findings-v6-host-before-phase-a) |
 | Panel offers no buttons | maintenance mode is off | turn it on |
@@ -662,9 +702,10 @@ Most trouble is found by the deep preflight, **before** the migration. The rule 
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| The server log says `[boot] DATABASE NOT MIGRATED`, `/health` answers 503 with `"data_version": {"state": "unreachable"}`, and the *Update data* panel says the database is a Dédalo v6 database | the v7 engine was started on a database still at a 6.x data version: Phase A never ran on it. No *Update data* of v7 starts from a v6 database | v7 ran no migration on it and the watchdog does not restart it, but the fix is not on v7's side: the v7 database is the copy restored in [Phase B](#4-phase-b-move-the-database-and-the-media), so running Phase A on v6 alone changes nothing here. Stop the v7 server; run [Phase A](#3-phase-a-transform-the-data-on-v6) on the v6 install; dump it again; drop and re-create the **empty** v7 database (production step 7); restore the new dump into it as in Phase B; then start v7 |
+| The server log says `[boot] DATABASE NOT MIGRATED`, `/health` answers 503 with `"data_version": {"state": "unreachable"}`, and the *Update data* panel says the database is a Dédalo v6 database | the v7 engine was started on a database still at a 6.x data version: Phase A never ran on it. No *Update data* of v7 starts from a v6 database | v7 ran no migration on it and the watchdog does not restart it, but the fix is not on v7's side: the v7 database is the copy restored in [Phase B](#4-phase-b-move-the-database-and-the-media), so running Phase A on v6 alone changes nothing here. Stop the v7 server; run [Phase A](#3-phase-a-transform-the-data-on-v6) on the v6 install; dump it again; drop and re-create the **empty** v7 database ([Install by hand › `host_database`](manual_install.md#manual-host_database)); restore the new dump into it as in Phase B; then start v7 |
+| A search on a related section answers a maintenance message | the backfill of the search stores failed at boot, and the server started without them | read the `[boot] search stores` lines of the server log for the reason. Then, in Maintenance → Database info, press **Recreate database assets** and after it **Backfill search stores** |
 | Nobody can log in, and the server log says `[boot] LEGACY PASSWORDS` | the passwords were not migrated | [migrate the passwords](#62-migrate-the-passwords) |
-| A component shows the wrong or no value | the row failed to reformat and was carried past the stamp | search the log, re-run the migration (it is idempotent), or fix the record |
+| A component shows the wrong or no value | the row failed to reformat and was carried past the stamp | search the log for the record. A re-run is refused after the stamp: enter the value again on v7, reading it from the pre-migration backup, or [redo Phase A from that backup](#34-after-the-run-what-to-check) |
 | Widget with a subsidiary form shows nothing / duplicated rows | dataframe frames left legacy or orphaned | [dataframe frames](#92-dataframe-frames-v7) |
 | A computed/mirrored value is empty or stale | the mirror was written by the migration, outside the save path | [stale mirrors](#93-stale-observer-mirrors-v7) |
 | Media widget empty although the files are on disk | media index drift, usually a wrong media root | [media drift](#94-media-drift-files-on-disk-nothing-rendered-v7) |
@@ -747,13 +788,21 @@ To rebuild *missing derivatives* as well, use [tool_update_cache](../using/tools
 
 Run **relation integrity report** in the Database info panel to see what points nowhere.
 
-Repairing it by restructuring — moving a section to another tipo, moving values into a portal, changing a component's language — is done with the five bulk transforms in the maintenance area's *migration* category ([area_maintenance](../core/areas/area_maintenance.md#the-widgets)), driven by JSON definition files under [`DEDALO_TRANSFORM_DEFINITIONS_DIR`](../administration/configuration/config.md#defining-the-transform-definitions-directory). That is a **planned project, not a migration-night task**: the panel buttons report only, execution is a separate explicit call, a section move is not idempotent, and none of it writes a time machine snapshot. Plan it after the migration is verified.
+Repairing it by restructuring — moving a section to another tipo, moving values into a portal, changing a component's language — is done with the five bulk transforms in the maintenance area's *migration* category ([area_maintenance](../core/areas/area_maintenance.md#the-widgets)), driven by JSON definition files under [`DEDALO_TRANSFORM_DEFINITIONS_DIR`](../administration/configuration/config.md#defining-the-transform-definitions-directory). That is a **planned project, not a migration-night task**: the form's own button is a preview that writes nothing, but after a clean preview the superuser gets an *Execute* button that **rewrites the stored data** (the server runs it only in maintenance mode, with a fresh database backup and with no update running), a section move is not idempotent, and none of it writes a time machine snapshot. Plan it after the migration is verified.
 
 ### 9.6 Hierarchy not activated (v7)
 
 Importing a hierarchy lands its terms but does not make them reachable: until it is activated, its ontology does not exist, the tree shows nothing and portals resolve an empty target. Activate it from the `add_hierarchy` panel — see [install new hierarchies](../administration/install_new_hierarchies.md). Re-activating an already-installed hierarchy is skipped, and never overwrites identity metadata you have edited.
 
-If activation refuses with *not registered (no valid typology)*, the registry record for that hierarchy is incomplete — fix it in the ontology, then activate.
+When activation is refused, the message says what is missing. Nothing was written: correct it, then activate again.
+
+| The message says | Correct |
+| --- | --- |
+| *its language lg1/… (hierarchy.json lang.section_id) is not a record of this installation* | create that language record in the Languages thesaurus. The hierarchy has no registry record yet, so there is none to repair |
+| *its typology hierarchy13/… (hierarchy.json typology_id) is not a record of this installation* | create that typology record. Here too the hierarchy has no registry record yet |
+| *the hierarchy has no valid TLD (hierarchy6)* | the TLD field of the hierarchy's own record |
+| *the hierarchy has no typology (hierarchy9)* | the typology field of the hierarchy's own record |
+| *the source section '…' (hierarchy109) is not a section* | the real section field of the hierarchy's own record: it must name a section, or be empty |
 
 ### 9.7 Counters and sequences (v7)
 

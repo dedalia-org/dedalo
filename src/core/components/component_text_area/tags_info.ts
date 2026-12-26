@@ -63,8 +63,8 @@ import { compareLocators } from '../../concepts/locator.ts';
 import type { MatrixRecord } from '../../db/matrix.ts';
 import { readMatrixRecord } from '../../db/matrix.ts';
 import type { ApiNotice } from '../../errors/schema.ts';
-import { getEffectivePropertiesByTipo } from '../../ontology/alias.ts';
-import { getMatrixTableFromTipo, getModelByTipo } from '../../ontology/resolver.ts';
+import { getEffectivePropertiesByTipo, resolveDataTipo } from '../../ontology/alias.ts';
+import { findRecordTable, getModelByTipo } from '../../ontology/resolver.ts';
 import { currentDataLang } from '../../resolve/request_lang.ts';
 import { scanMarks } from '../../resolve/tr_mark_scan.ts';
 import { NOTE_SHAPE } from '../../resolve/tr_marks.ts';
@@ -218,9 +218,9 @@ async function noteReadable(
 	return false;
 }
 
-/** Read one record, tolerating a section whose matrix table cannot be resolved. */
+/** Read one record; a section with no table in this version has none (RDA-1568: one tag never fails the rest). */
 async function readRecord(sectionTipo: string, sectionId: StoredSectionId) {
-	const table = await getMatrixTableFromTipo(sectionTipo);
+	const table = await findRecordTable(sectionTipo);
 	if (table === null) return null;
 	return readMatrixRecord(table, sectionTipo, Number(sectionId));
 }
@@ -591,7 +591,13 @@ export async function buildTagsInfo(
 					const rawValues =
 						hostRecord === null
 							? []
-							: (await readComponentItemsForLang(hostRecord, host.tipo, lang)).map((item) => {
+							: (
+									await readComponentItemsForLang(
+										hostRecord,
+										await resolveDataTipo(host.tipo),
+										lang,
+									)
+								).map((item) => {
 									if (item !== null && typeof item === 'object') {
 										const value = (item as { value?: unknown }).value;
 										return typeof value === 'string' ? value : '';

@@ -626,12 +626,12 @@ describe('CORE-3: a move and a reorder over shared siblings lock in ONE order', 
 // ---------------------------------------------------------------------------
 
 const ORDER_MUTATORS: [string, (x: number, p1: number) => Promise<unknown>, number | null][] = [
-	// setChildOrder writes X's order under P1: descriptor-children count + 1 = 2
-	// (X itself is already P1's one child).
+	// setChildOrder writes X's order under P1: X is P1's one child and not its own
+	// sibling, so it takes the first slot (children.ts nextChildOrder).
 	[
 		'setChildOrder',
 		(x, p1) => setChildOrder(ORDERED.section, x, linkTo(ORDERED, p1, 1), ROOT_USER_ID),
-		2,
+		1,
 	],
 	// removeChildOrder drops X's order under P1.
 	[

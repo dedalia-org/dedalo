@@ -90,8 +90,8 @@ flowchart TB
 ## Two rules that never bend
 
 1. **Opt-in everywhere.** Nothing is indexed or answerable until you switch RAG on
-   (`DEDALO_RAG_ENABLED`) *and* opt each section/component in via the ontology
-   `properties.rag`. See the [cookbook](rag_cookbook.md#enable-the-two-checklists).
+   (`DEDALO_RAG_ENABLED`) *and* opt each section in through the ontology: named embed
+   groups (`rag.embed`) in its section map for text, `properties.rag.context` for images. See the [cookbook](rag_cookbook.md#enable-the-two-checklists).
 2. **ACL on every hit.** Retrieval enforces the schema permission *and* the
    per-record projects filter before any result leaves the server — and the
    assistant/agent/MCP surfaces call straight into those same gated engines. The

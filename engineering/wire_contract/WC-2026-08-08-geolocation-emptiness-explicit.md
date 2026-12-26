@@ -596,3 +596,10 @@ holds. `test/parity/component_geolocation_features_differential.test.ts` takes
 the frozen PHP fossil's `geo_provider` off the PHP side BY NAME (asserted to be a
 string there) and compares everything else strictly; the reference samples
 (`component_geolocation/samples/context.json`, src + client) carry the new shape.
+
+## Addendum 2026-12-24 — layers with no feature are no geometry in `get_geojson_data` either (RDA-1394)
+
+`buildGeojsonLayers` asked whether a layer existed, not whether it held a feature: a record whose shapes were erased,
+or whose geo tag was inserted and never drawn, published an empty layer in place of its point. The three publication
+paths now share one predicate, `src/core/geo/drawn_features.ts`: no drawn feature → the point; no point either →
+nothing. Layers stored beside a drawn one still publish as stored. Gate: `diffusion_geo_precedence.test.ts`, "RDA-1394".

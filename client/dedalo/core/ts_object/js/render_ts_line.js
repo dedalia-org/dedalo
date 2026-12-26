@@ -54,7 +54,6 @@
 	import {get_instance, get_all_instances} from '../../common/js/instances.js'
 	import {get_caller_by_model} from '../../common/js/utils/util.js'
 	import {render_link_children} from './view_default_edit_ts_object.js'
-	import {bound_sqo_limit} from '../../common/js/sqo_limit.js'
 	import {a11y} from '../../common/js/a11y.js'
 	import {render_value} from '../../common/js/utils/render_escape.js'
 
@@ -264,44 +263,13 @@ export const render_ts_line = function(self) {
 							return false
 						}
 
-						// pagination. Built by value: never mutate the cached
-						// parent_instance.children_data.pagination object. The parent's
-						// OWN page size is re-sent from offset 0 (audit P2-31 / CLI-30:
-						// this sent `limit: 0` — "the whole branch" — exactly when the
-						// parent was known to be paginated); the bound is the server's
-						// client ceiling, never 0.
-						// A SEARCH-CUT level (`cut`, RCY-224) has no page size: its limit counts
-						// the positions the search covered — ask the door's own page instead.
-						const held_page = parent_instance.children_data?.pagination
-						const pagination = held_page
-							? (held_page.cut===true
-								? { offset: 0 }
-								: { limit: bound_sqo_limit(held_page.limit), offset: 0 })
-							: null
-
-						// children_data - render_children_data from API
-						// cache:false forces a fresh server call so the duplicated
-						// record appears immediately in the children list.
-						const children_data = await parent_instance.get_children_data({
-							pagination	: pagination,
-							children	: null,
-							cache		: false // Forces call API again
-						})
-						if (!children_data) {
-							// error case
-							console.warn("[ts_object.render_children] Error, children_data is null");
-							return false
-						}
-
-						// fix parent children_data: save_order looks the node up there
-						// (stale data = 'Self not found' when reordering the duplicate)
-						parent_instance.children_data = children_data
-
-						// refresh children container
-						parent_instance.render_children({
-							clean_children_container	: true,
-							children_data				: children_data
-						})
+						// the parent's children again, the duplicate among them (the same
+						// refresh as the '+' button). A root's caller is the area: it reads its
+						// roots again
+						const reload = typeof parent_instance.reload_children_after_add==='function'
+							? parent_instance.reload_children_after_add(new_section_id, section_tipo)
+							: parent_instance.refresh()
+						reload
 						.then(function(result){
 							// Open editor in new window
 							if (result) {

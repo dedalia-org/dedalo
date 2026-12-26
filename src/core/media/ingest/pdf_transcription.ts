@@ -1,4 +1,8 @@
 import { isObjectLike } from '../../concepts/guards.ts';
+import {
+	readLockedComponentItems,
+	readStoredComponentItems,
+} from '../../section_record/component_items.ts';
 /**
  * PDF TRANSCRIPTION — the text a PDF carries, written into the component_text_area
  * its component_pdf names in the ontology `relations` (T0-11; PHP
@@ -60,8 +64,6 @@ import { existsSync } from 'node:fs';
 import { config } from '../../../config/config.ts';
 import { NO_LANG } from '../../../config/data_langs.ts';
 import { type MediaTypeSpec, mediaTypeOf } from '../../concepts/media.ts';
-import { MATRIX_JSONB_COLUMNS, type MatrixJsonbColumn, readMatrixRecord } from '../../db/matrix.ts';
-import { readMatrixKeyForUpdate } from '../../db/matrix_write.ts';
 import { withTransaction } from '../../db/postgres.ts';
 import { DATA_NOLAN } from '../../ontology/ontology_tipos.ts';
 import {
@@ -71,7 +73,6 @@ import {
 	getModelByTipo,
 	relatedTipoByExactModel,
 } from '../../ontology/resolver.ts';
-import { readComponentItems } from '../../resolve/component_data.ts';
 import { stripTags } from '../../resolve/html_text.ts';
 import { currentDataLang } from '../../resolve/request_lang.ts';
 import { saveComponentData } from '../../section/record/save_component.ts';
@@ -264,7 +265,7 @@ async function transcribeInto(
 	// fill_empty: a cheap UNLOCKED look first, so a sweep over thousands of curated
 	// records does not run pdftotext on every one. The decision itself is re-taken
 	// under the lock (writeLocked).
-	if (await keptBeforeExtraction(input, targetTipo, model, saveLang)) {
+	if (await keptBeforeExtraction(input, targetTipo, saveLang)) {
 		return outcome('kept', targetTipo);
 	}
 	const grant = await transcriptionGrant(input, targetTipo);
@@ -307,11 +308,10 @@ export function defaultTierOrMasterPdf(
 async function keptBeforeExtraction(
 	input: PdfTranscriptionInput,
 	targetTipo: string,
-	model: string,
 	saveLang: string,
 ): Promise<boolean> {
 	if (input.mode !== 'fill_empty') return false;
-	return (await storedSliceLength(input.identity, targetTipo, model, saveLang)) > 0;
+	return (await storedSliceLength(input.identity, targetTipo, saveLang)) > 0;
 }
 
 /** The transcription HTML of the caller's source PDF, or the outcome that stops it. */
@@ -342,14 +342,14 @@ async function extractTranscription(
 async function storedSliceLength(
 	identity: MediaIdentity,
 	targetTipo: string,
-	model: string,
 	lang: string,
 ): Promise<number> {
-	const table = await getMatrixTableFromTipo(identity.sectionTipo);
-	if (table === null) return 0;
-	const record = await readMatrixRecord(table, identity.sectionTipo, identity.sectionId);
-	if (record === null) return 0;
-	return sliceVisibleLength(readComponentItems(record, targetTipo, model) ?? [], lang);
+	const items = await readStoredComponentItems({
+		sectionTipo: identity.sectionTipo,
+		sectionId: identity.sectionId,
+		componentTipo: targetTipo,
+	});
+	return sliceVisibleLength(items ?? [], lang);
 }
 
 /** The component_pdf's stored `lib_data.offset` (its own lang item, else the first), else 1. */
@@ -386,8 +386,6 @@ interface LockedWrite {
 	model: string;
 	saveLang: string;
 	html: string;
-	table: string;
-	column: MatrixJsonbColumn;
 }
 
 async function writeLocked(
@@ -399,13 +397,12 @@ async function writeLocked(
 	label: string,
 ): Promise<PdfTranscriptionOutcome> {
 	const table = await getMatrixTableFromTipo(grant.sectionTipo);
-	const column = MATRIX_JSONB_COLUMNS.find((name) => name === getColumnNameByModel(model));
-	if (table === null || column === undefined) {
+	if (table === null || getColumnNameByModel(model) === null) {
 		return outcome('failed', grant.componentTipo, [
 			`${label}: '${model}' has no matrix storage here — nothing was written`,
 		]);
 	}
-	const write: LockedWrite = { input, grant, model, saveLang, html, table, column };
+	const write: LockedWrite = { input, grant, model, saveLang, html };
 	try {
 		return decisionOutcome(await lockedTransaction(write), write, label);
 	} catch (error) {
@@ -435,21 +432,8 @@ async function lockedTransaction(write: LockedWrite): Promise<LockedDecision> {
 
 /** The slice's visible length read UNDER the row lock, or null when the record is gone. */
 async function lockedSliceLength(write: LockedWrite): Promise<number | null> {
-	const { grant, table, column } = write;
-	const locked = await readMatrixKeyForUpdate(
-		table,
-		grant.sectionTipo,
-		grant.sectionId,
-		column,
-		grant.componentTipo,
-	);
-	if (locked === null) return null;
-	const record = await readMatrixRecord(table, grant.sectionTipo, grant.sectionId);
-	if (record === null) return null;
-	return sliceVisibleLength(
-		readComponentItems(record, grant.componentTipo, write.model) ?? [],
-		write.saveLang,
-	);
+	const items = await readLockedComponentItems(write.grant);
+	return items === null ? null : sliceVisibleLength(items, write.saveLang);
 }
 
 /** Inside the transaction: lock, re-read, decide, save (tx + Time Machine). */

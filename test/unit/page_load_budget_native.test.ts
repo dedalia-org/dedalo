@@ -122,16 +122,16 @@ interface BootGraph {
 
 const stripUrl = (url: string): string => (url.split('?')[0] as string).split('#')[0] as string;
 
-/** Static `import`/`export … from` specifiers of a served module body. */
+const MODULE_PARSER = new Bun.Transpiler({ loader: 'js' });
+
+/**
+ * Static `import`/`export … from` specifiers of a served module body, by a real parser: the
+ * line regex this replaces missed every import whose clause spans lines (RDA-1604).
+ */
 function staticSpecifiers(source: string): string[] {
-	const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^[ \t]*\/\/.*$/gm, '');
-	const found: string[] = [];
-	for (const match of code.matchAll(
-		/^[ \t]*(?:import|export)\s+(?:[^'"\n]*?\sfrom\s*)?['"]([^'"\n]+)['"]/gm,
-	)) {
-		found.push(match[1] as string);
-	}
-	return found;
+	return MODULE_PARSER.scanImports(source)
+		.filter((found) => found.kind === 'import-statement')
+		.map((found) => found.path);
 }
 
 async function serve(path: string): Promise<Response> {
@@ -233,6 +233,35 @@ describe('page load budget — the boot shape', () => {
 	test('the head declares no more subresources than recorded', () => {
 		expect(graph.headAssets.length).toBeGreaterThan(2);
 		expect(graph.headAssets.length).toBeLessThanOrEqual(BOOT_HEAD_ASSETS);
+	});
+
+	test('the walk reads every spelling of a static import, and only those', () => {
+		const source = [
+			'import {',
+			'\tone,',
+			'\ttwo',
+			"} from './multi_line.js'",
+			"import * as ns from './namespace.js'",
+			'export {',
+			'\tthree',
+			"} from './re_export.js'",
+			"export * from './star.js'",
+			"import './side_effect.js'",
+			"// import {four} from './line_comment.js'",
+			"/*\nimport {five} from './block_comment.js'\n*/",
+			'const text = "import x from \'./in_a_string.js\'"',
+			"const lazy = () => import('./dynamic.js')",
+			'one(two, ns, text, lazy)',
+		].join('\n');
+		expect(staticSpecifiers(source).sort()).toEqual([
+			'./multi_line.js',
+			'./namespace.js',
+			'./re_export.js',
+			'./side_effect.js',
+			'./star.js',
+		]);
+		// An import nothing uses is still fetched by the browser.
+		expect(staticSpecifiers("import {unused} from './unused.js'")).toEqual(['./unused.js']);
 	});
 
 	test('positive control: a graph one module over the ceiling is over budget', () => {

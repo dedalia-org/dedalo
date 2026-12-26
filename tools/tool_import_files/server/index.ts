@@ -37,7 +37,6 @@
  * the portal link reuses the add_new_element relation hook (relations/save.ts).
  */
 
-import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import {
 	chargeRequestBudget,
@@ -48,19 +47,22 @@ import type { DdDate } from '../../../src/core/concepts/dd_date_time.ts';
 import type { MediaTypeSpec } from '../../../src/core/concepts/media.ts';
 import { INT4_MAX } from '../../../src/core/concepts/section_id.ts';
 import { CLIENT_MAX_LIMIT } from '../../../src/core/concepts/sqo.ts';
-import { assertExplicitIdHeadroom } from '../../../src/core/db/explicit_id_guard.ts';
+import { assertExplicitIdHeadroom, ExplicitIdRun } from '../../../src/core/db/explicit_id_guard.ts';
 import {
 	isMatrixTable,
 	type MatrixJsonbColumn,
 	readFirstItemBasenameCandidates,
 	readMatrixRecord,
 } from '../../../src/core/db/matrix.ts';
-import { readMatrixKeyForUpdate } from '../../../src/core/db/matrix_write.ts';
 import { isInTransaction, withTransaction } from '../../../src/core/db/postgres.ts';
 import { DedaloError, ok, toDedaloError, wireMessage } from '../../../src/core/errors/index.ts';
 import { reportDegraded } from '../../../src/core/errors/swallow.ts';
 import { getMediaFileDate, withDedaloTime } from '../../../src/core/media/file_date.ts';
-import { sanitizeSegment, stagingDir } from '../../../src/core/media/ingest/add_file.ts';
+import {
+	sanitizeSegment,
+	stagedFileExtension,
+	stagingDir,
+} from '../../../src/core/media/ingest/add_file.ts';
 import { ingestAndPersist } from '../../../src/core/media/ingest/ingest_and_persist.ts';
 import { requireMediaSpec } from '../../../src/core/media/ingest/process_uploaded_file.ts';
 import { resolveMediaToolContext } from '../../../src/core/media/tool_support.ts';
@@ -76,10 +78,13 @@ import {
 	type ToolAddNewElementAccess,
 	toolAddNewElementAccess,
 } from '../../../src/core/relations/save.ts';
-import { readComponentItems } from '../../../src/core/resolve/component_data.ts';
 import { currentDataLang } from '../../../src/core/resolve/request_lang.ts';
 import { createSectionRecord } from '../../../src/core/section/record/create_record.ts';
 import { saveComponentData } from '../../../src/core/section/record/save_component.ts';
+import {
+	readLockedComponentItems,
+	readStoredComponentItems,
+} from '../../../src/core/section_record/component_items.ts';
 import { getPermissions, type Principal } from '../../../src/core/security/permissions.ts';
 import {
 	assertRecordWriteTarget,
@@ -99,7 +104,6 @@ import { parseRecordIdCell } from '../../../src/core/tools/import_csv.ts';
 import { createBulkProcessRecord } from '../../../src/core/tools/import_execute.ts';
 import {
 	basenamesMatch,
-	type FileProcessorOutput,
 	fileBasename,
 	getFileProcessor,
 	registerFileProcessor,
@@ -132,7 +136,7 @@ import {
 	importRecordKey,
 	parseImportBaseOptions,
 } from './import_files_plan.ts';
-import { runImportBatch } from './import_files_runner.ts';
+import { removeStagedProcessorOutputs, runImportBatch } from './import_files_runner.ts';
 
 // Registered at module load — the tool loader imports this module once, so
 // this runs exactly once per process. Keeps the SEC-053 allowlist model
@@ -204,55 +208,13 @@ export interface DdoMapEntry {
  */
 export type { TempDataEntry } from '../../../src/core/tools/import_form_values.ts';
 
-/** Raw stored items of one component on one record (empty when none). */
+/** The stored items of one component of one record (empty when none; an alias by its target). */
 async function readStoredItems(
 	sectionTipo: string,
 	sectionId: number,
 	componentTipo: string,
 ): Promise<unknown[]> {
-	const table = await getMatrixTableFromTipo(sectionTipo);
-	if (table === null) return [];
-	const record = await readMatrixRecord(table, sectionTipo, sectionId);
-	if (record === null) return [];
-	const model = await getModelByTipo(componentTipo);
-	if (model === null) return [];
-	return readComponentItems(record, componentTipo, model) ?? [];
-}
-
-/**
- * THE FILL-WHEN-EMPTY DECISION IS TAKEN ON THE LOCKED ROW (RCD-40 twin). The
- * target_filename / target_date roles write only into an EMPTY component, and
- * the destination may be a pre-existing record a curator is editing: an
- * unlocked check let a human save committed between the check and the
- * `set_data` be overwritten. `readMatrixKeyForUpdate` holds the row to COMMIT
- * (and refuses outside a transaction, so the lock cannot be silently lost); the
- * items are then decoded through the read chokepoint on the same connection,
- * after the lock — the version the save that follows is judged against. A
- * vanished row reads as empty: the save that follows refuses it (saveRefused).
- */
-async function readLockedStoredItems(grant: {
-	sectionTipo: string;
-	sectionId: number;
-	componentTipo: string;
-}): Promise<unknown[]> {
-	const { sectionTipo, sectionId, componentTipo } = grant;
-	const table = await getMatrixTableFromTipo(sectionTipo);
-	const model = await getModelByTipo(componentTipo);
-	const column = model === null ? null : getColumnNameByModel(model);
-	if (table === null || model === null || column === null) {
-		throw new DedaloError('request.invalid_tipo', {
-			coordinates: { tipo: componentTipo, section_tipo: sectionTipo },
-		});
-	}
-	const locked = await readMatrixKeyForUpdate(
-		table,
-		sectionTipo,
-		sectionId,
-		column as MatrixJsonbColumn,
-		componentTipo,
-	);
-	const record = locked === null ? null : await readMatrixRecord(table, sectionTipo, sectionId);
-	return record === null ? [] : (readComponentItems(record, componentTipo, model) ?? []);
+	return (await readStoredComponentItems({ sectionTipo, sectionId, componentTipo })) ?? [];
 }
 
 /** Read the first stored value of a (filename) component on a record. */
@@ -533,30 +495,6 @@ async function getMediaSectionMatch(ctx: ToolActionContext): Promise<ToolRespons
 	// RCX-233: a READ — only records inside the reader's scope are reported.
 	const matches = await matchFreeName(fullName, filenameTipo, targetSectionTipo, ctx.principal);
 	return ok(matches, { requestId: toolRequestId(ctx) });
-}
-
-/**
- * Best-effort removal of the files a splitter processor just staged, used when
- * the standalone `file_processor` action refuses an output-producing processor
- * (see `fileProcessor`). The action cannot ingest `outputs` — the import_files
- * per-file loop is the only consumer — so without removal the refusal would
- * leave records-less files behind in the caller's staging dir. Anything we
- * cannot remove is left for the staging sweeper; the refusal is the point.
- */
-function removeStagedProcessorOutputs(
-	userId: number,
-	keyDir: string,
-	outputs: FileProcessorOutput[],
-): void {
-	if (keyDir === '') return;
-	try {
-		const dir = stagingDir(userId, keyDir);
-		for (const output of outputs) {
-			rmSync(join(dir, sanitizeSegment(output.tmpName)), { force: true });
-		}
-	} catch {
-		// swallow:cleanup unreachable staged processor outputs are left for the sweeper
-	}
 }
 
 /**
@@ -1116,7 +1054,8 @@ async function persistRoleWrite(
 
 /**
  * Save `value` into an EMPTY role component — the fill-when-empty decision taken
- * on the LOCKED row, in the save's transaction (RCD-40 twin): a curator save
+ * on the LOCKED row, in the save's transaction (RCD-40 twin; the lock and the
+ * alias hop are `readLockedComponentItems`'): a curator save
  * committed meanwhile is SEEN and wins. A refused save rolls back (saveRefused).
  */
 async function saveIntoEmpty(
@@ -1126,7 +1065,9 @@ async function saveIntoEmpty(
 ): Promise<void> {
 	const { grant } = write;
 	await withTransaction(async () => {
-		if ((await readLockedStoredItems(grant)).length > 0) return;
+		const stored = await readLockedComponentItems(grant);
+		// a vanished row reads as empty: the save that follows refuses it (saveRefused)
+		if (stored !== null && stored.length > 0) return;
 		const outcome = await saveComponentData({
 			componentTipo: grant.componentTipo,
 			sectionTipo: grant.sectionTipo,
@@ -1618,12 +1559,24 @@ function createImportOpsBase(
 	};
 }
 
+/** What one request says of the ids its file names choose: the confirmation, and ONE run's gap (RDA-1727). */
+function explicitIdRulesOf(ctx: ToolActionContext) {
+	return {
+		confirmedLargeRaise: largeRaiseConfirmed(
+			ctx.principal,
+			ctx.options[CONFIRM_LARGE_RAISE_OPTION],
+		),
+		run: new ExplicitIdRun(),
+	};
+}
+
 async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 	const { cfg, spec } = await prepareImportRunConfig(ctx);
 	const { sectionTipo, nameMode, memberMemo } = cfg;
 	const door = 'tool_import_files.import_files';
 	const state = createImportRunState(cfg.filesData.length);
 	const guards = createImportAccessGuards(ctx.principal, state, memberMemo, door);
+	const explicitIdRules = explicitIdRulesOf(ctx);
 	let firstWriteRun: FirstWriteRun | null = null;
 	const runId = async (): Promise<number | null> =>
 		firstWriteRun === null ? null : await firstWriteRun.ensure();
@@ -1655,17 +1608,15 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 	const ops: ImportFileOps = {
 		...createImportOpsBase(cfg, ctx, guards, runId, () => firstWriteRun?.current() ?? null),
 		ingest,
+		outputExtension: (tmpName) => stagedFileExtension(spec, tmpName, ''),
 		reportFileFailure,
-		assertHeadroom: async (sTipo, explicitId) => {
+		assertHeadroom: async (sTipo, explicitId, creates) => {
 			const table = await getMatrixTableFromTipo(sTipo);
 			if (table === null) return;
-			const confirmedLargeRaise = largeRaiseConfirmed(
-				ctx.principal,
-				ctx.options[CONFIRM_LARGE_RAISE_OPTION],
-			);
 			await assertExplicitIdHeadroom(table, sTipo, explicitId, {
 				door: 'tool_import_files.import_files',
-				confirmedLargeRaise,
+				confirmedLargeRaise: explicitIdRules.confirmedLargeRaise,
+				...(creates ? { run: explicitIdRules.run } : {}),
 			});
 		},
 		createHost: (_sTipo, id, opts, kind) =>
@@ -1705,7 +1656,8 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 			}
 		},
 	);
-	if (state.imported > 0) {
+	// A stopped run keeps the form: the files left are imported with it (WC import-stop-honoured).
+	if (state.imported > 0 && state.filesNotReached.length === 0) {
 		try {
 			const { clearTemporalScratch } = await import(
 				'../../../src/core/section/record/temporal_store.ts'
@@ -1724,16 +1676,20 @@ function buildImportResponse(
 	totalFiles: number,
 	state: ReturnType<typeof createImportRunState>,
 ): ToolResponse {
+	const stopped = state.filesNotReached.length > 0;
 	const summary = buildImportSummary(
 		nameMode,
 		state.filesProcessed,
 		totalFiles,
 		state.imported,
 		state.errors.length,
+		stopped,
 	);
 	return ok(
 		{
 			summary,
+			stopped,
+			files_not_reached: state.filesNotReached,
 			errors: state.errors,
 			imported: state.imported,
 			bulk_process_id: state.bulkProcessId,

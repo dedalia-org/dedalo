@@ -288,14 +288,17 @@ dedalo_env_get() {
 # dedalo_env_set FILE KEY VALUE — rewrite FILE ATOMICALLY (a temp file in the same
 # directory, then mv) with every line assigning KEY (by the rules above: indented,
 # `export`-prefixed or commented ones too) replaced by `KEY=VALUE` and every other
-# line byte-identical; KEY is appended when absent. umask 077: the file holds the
-# database password. Refuses a value carrying a line break.
+# line byte-identical; KEY is appended when absent. The file holds the database password:
+# it keeps its owner and mode (RDA-704 — a root run left it root's, 0600, and the stack's
+# owner could not run compose), except that no other account may read it. Refuses a value
+# carrying a line break.
 dedalo_env_set() {
 	local file="${1-}" key="${2-}" value="${3-}" tmp='' line='' found='false'
 	[[ "$key" =~ $DEDALO_ENV_KEY_RE ]] || return 2
 	case "$value" in *$'\n'* | *$'\r'*) return 2 ;; esac
 	[ -f "$file" ] || return 1
 	tmp="$(umask 077 && mktemp "$(dirname "$file")/.dedalo-env.XXXXXX")" || return 1
+	{ cp -p "$file" "$tmp" && chmod o-rwx "$tmp"; } || { rm -f "$tmp"; return 1; }
 	{
 		while IFS= read -r line || [ -n "$line" ]; do
 			if dedalo_env_assigns "$key" "$line"; then
@@ -656,7 +659,9 @@ dedalo_tag_part() {
 # passed through (BUILDKIT_PROGRESS from the caller). The image's OCI labels are
 # its own (dedalo_image_labels over the snapshot), never the base image's. A TAG
 # that names another release than the snapshot's identity is BUILT (the tag is
-# the operator's name for it) but SAID: the label tells the truth. Status: 0
+# the operator's name for it) but SAID: the label tells the truth. The snapshot is
+# extracted under umask 022, whatever the caller's: COPY keeps the modes, and the
+# engine runs as another user than the files' owner. Status: 0
 # built, 1 failed, 2 usage, 3 refused (no git, or a -dev tag — the sentence on stderr).
 dedalo_image_build() {
 	local checkout="${1-}" tag="${2-}" docker="${3:-docker}" dir='' status=0 line='' label='' named=''
@@ -673,9 +678,9 @@ dedalo_image_build() {
 		return 3
 	fi
 	dir="$checkout/$DEDALO_IMAGE_CONTEXT"
-	rm -rf "$dir" "$dir.tar" && mkdir -p "$dir" || return 1
+	rm -rf "$dir" "$dir.tar" && (umask 022 && mkdir -p "$dir") || return 1
 	if git -c "safe.directory=$checkout" -c core.fsmonitor=false -C "$checkout" \
-		archive --format=tar -o "$dir.tar" HEAD && tar -xf "$dir.tar" -C "$dir" && rm -f "$dir.tar" &&
+		archive --format=tar -o "$dir.tar" HEAD && (umask 022 && tar -xf "$dir.tar" -C "$dir") && rm -f "$dir.tar" &&
 		line="$(dedalo_image_labels "$checkout" "$dir")"; then
 		while IFS= read -r label; do labels+=(--label "$label"); done <<<"$line"
 		named="$(printf '%s\n' "$line" | sed -n 's/^org\.opencontainers\.image\.version=//p')"
@@ -743,12 +748,105 @@ dedalo_install_override_stale() {
 	' "$1"
 }
 
-# dedalo_install_override_repair_note — what to do about a stale override.
+# --- the installer's Let's Encrypt override, brought up to date (owner
+# ruling 2026-12-23) -------------------------------------------------------------
+# An image update rewrites the override the terminal installer wrote for Let's Encrypt
+# when an earlier release wrote it — ONLY when the file proves nobody edited it. The
+# stamp on its first line survives an edit below it, so the stamp alone proves nothing:
+# the file is the installer's when its first line is the stamp AND everything after it is,
+# byte for byte, a text some release's installer wrote (the sha256 list below). Any other
+# file is the operator's: left alone, and said.
+
+# The first line the docker route's installer writes (dropinStamp).
+DEDALO_INSTALL_OVERRIDE_STAMP_RE='^# dedalo-install docker [0-9a-f]{16}$'
+
+# sha256 of everything after the stamp, per text an EARLIER installer wrote. When the
+# text below changes, the hash it had moves here (gate: operator_image_pin_tripwire 7).
+#   933878b1… 7.0.0-beta.6 to beta.8: a whole certbot service, its image unpinned
+#   75d5a330… 7.0.0-beta.9 and beta.10: the profile switch, nginx with its own command
+#   18e09215… development builds of 2026-12-22: the same, copying the media rules
+DEDALO_INSTALL_OVERRIDE_FORMER='933878b1ccb1112863566f00ba5f615570d2c5aa2c3c0617cf827d03ea6bfb7b
+75d5a33040c928715a34e541d48d84fa39073e0aaebe12274dcf5f6cda9a3243
+18e09215be30187bac29398fe1040da44aff9ed30ef75f92816d9a532f16e431'
+
+# dedalo_install_override_text — what this release's installer writes after the stamp
+# (src/core/install/host/stack/files.ts renderOverride; the gate holds them equal).
+dedalo_install_override_text() {
+	cat <<-'EOF'
+		# WRITTEN BY THE INSTALLER (scripts/install.ts, docker route). deploy/dedalo-image-lib.sh
+		# adds this file to every compose call when it exists, so the image updater and your own
+		# commands drive the stack this install built. Re-run the installer rather than editing it.
+		services:
+		  nginx:
+		    volumes:
+		      - letsencrypt:/etc/letsencrypt:ro
+		      - certbot_www:/var/www/certbot:ro
+		  certbot:
+		    # Enabled here; image, volumes and renewal loop are docker-compose.yml's.
+		    profiles: !reset []
+	EOF
+}
+
+# dedalo_sha256 — the sha256 (hex) of stdin; status 1 when this host has no tool for it.
+dedalo_sha256() {
+	if command -v sha256sum >/dev/null 2>&1; then
+		sha256sum | cut -c1-64
+	elif command -v shasum >/dev/null 2>&1; then
+		shasum -a 256 | cut -c1-64
+	else
+		return 1
+	fi
+}
+
+# dedalo_install_override_state FILE — one word:
+#   none      no file, or no certbot service in it (not a Let's Encrypt stack)
+#   current   this release's text
+#   outdated  an earlier installer's text, never edited
+#   edited    anything else (also a link, or a host that cannot compute a sha256)
+dedalo_install_override_state() {
+	local file="${1-}" sum=''
+	grep -Eq '^  certbot:[[:space:]]*$' "$file" 2>/dev/null || { echo none; return 0; }
+	if [ -L "$file" ] || ! [[ "$(head -n 1 "$file")" =~ $DEDALO_INSTALL_OVERRIDE_STAMP_RE ]]; then
+		echo edited
+	elif tail -n +2 "$file" | cmp -s - <(dedalo_install_override_text); then
+		echo current
+	elif sum="$(tail -n +2 "$file" | dedalo_sha256)" && [ -n "$sum" ] &&
+		grep -qxF "$sum" <<<"$DEDALO_INSTALL_OVERRIDE_FORMER"; then
+		echo outdated
+	else
+		echo edited
+	fi
+}
+
+# dedalo_install_override_renewed FILE — FILE's own stamp over this release's text.
+dedalo_install_override_renewed() {
+	head -n 1 "$1" && dedalo_install_override_text
+}
+
+# dedalo_install_override_refresh — rewrite the override when it is `outdated`: one rename,
+# durable, the owner and mode kept. The caller says what happened. Status 0: rewritten;
+# 1: nothing to do (or an edited one, left alone); 2: it could not be written, untouched.
+dedalo_install_override_refresh() {
+	local file="$DEDALO_INSTALL_OVERRIDE" tmp=''
+	[ "$(dedalo_install_override_state "$file")" = 'outdated' ] || return 1
+	tmp="$(mktemp .dedalo-override.XXXXXX)" || return 2
+	if cp -p "$file" "$tmp" && dedalo_install_override_renewed "$file" >"$tmp" &&
+		{ sync "$tmp" 2>/dev/null || sync; } && mv -f "$tmp" "$file"; then
+		sync . 2>/dev/null || sync
+		return 0
+	fi
+	rm -f "$tmp"
+	return 2
+}
+
+# dedalo_install_override_repair_note — what to do about a stale override (one the image
+# update did not rewrite: it was edited).
 dedalo_install_override_repair_note() {
 	cat <<-EOF
 		$DEDALO_INSTALL_OVERRIDE predates the pinned certbot (T1-17): its certbot service spells
 		its own unpinned image and does not switch on the stack file's letsencrypt profile, so
-		compose would no longer start the certificate renewal. In $DEDALO_INSTALL_OVERRIDE,
+		compose would no longer start the certificate renewal. An image update rewrites this
+		file by itself only when nobody edited it; this one was edited. In $DEDALO_INSTALL_OVERRIDE,
 		replace every line from '  certbot:' down to (not including) the top-level 'volumes:'
 		line with these two lines, then run your compose 'up -d':
 		  certbot:
@@ -963,7 +1061,9 @@ dedalo_verify_release() {
 #    over too; without flock it is refused like an empty lock.
 #  - Release removes the lock only while it still names this run.
 
-# dedalo_lock_acquire DIR NAME — status 0 when this process holds the lock.
+# dedalo_lock_acquire DIR NAME — status 0 when this process holds the lock; 1 when another
+# run holds it; 2 when its run is DEAD but this account may not take it over (RDA-771: a
+# root run killed left a directory only root can write) — no wait ever ends that one.
 dedalo_lock_acquire() {
 	local dir="${1-}" name="${2-}" lock=''
 	lock="$dir/.$name.lock"
@@ -1003,6 +1103,14 @@ dedalo_lock_stale() {
 	! dedalo_pid_alive "$2"
 }
 
+# dedalo_lock_dead_note LOCK — what to say of a lock dedalo_lock_acquire answered 2 for.
+dedalo_lock_dead_note() {
+	local owner=''
+	read -r _ _ owner _ <<<"$(ls -ld "$1")"
+	printf 'the lock %s belongs to %s and its run is dead, but this account (%s) may not take it over — check that no image update is running, then delete that folder as %s' \
+		"$1" "$owner" "$(id -un)" "$owner"
+}
+
 # dedalo_lock_aged PATH — status 0 when PATH was last changed over a minute ago.
 dedalo_lock_aged() {
 	[ -n "$(find "$1" -maxdepth 0 -mmin +1 2>/dev/null)" ]
@@ -1016,6 +1124,7 @@ dedalo_lock_takeover() {
 	if ! mkdir "$lock/takeover" 2>/dev/null; then
 		# an abandoned mutex (its taker killed mid-takeover): only under the flock,
 		# where every other flock taker is shut out, and only once it is old
+		if [ -d "$lock" ] && ! [ -w "$lock" ]; then return 2; fi
 		[ "$DEDALO_LOCK_FLOCKED" = 1 ] && dedalo_lock_aged "$lock/takeover" || return 1
 	fi
 	if [ "$(cat "$lock/pid" 2>/dev/null || true)" != "$holder" ]; then

@@ -42,10 +42,10 @@
    Hidden TTY prompt (twice) or `--stdin`; never argv/env. Policy + Argon2id shared
    with the installer (`install/root_pw.ts hashRootPassword`); written under root's
    row lock on a live / sealed install; after COMMIT every root session ends with its
-   media marker and recovery codes drop (`revokeAccountAccess(-1)`); one activity row
+   media marker, recovery codes drop and root's jobs stop (`revokeAccountAccess(-1)`); one activity row
    — `SAVE`, WHERE `dd133`, `data: {action:'root_password.reset', section_tipo:'dd128',
-   section_id:-1, via:'cli', os_user, sessions_ended}` — never the password or hash.
-   `--end-sessions` only ends root's sessions (`LOG OUT` row on `dd229`,
+   section_id:-1, via:'cli', os_user, sessions_ended, jobs_stopped}` — never the password or hash.
+   `--end-sessions` ends root's sessions and jobs, and changes no password (`LOG OUT` row on `dd229`,
    `action:'root_sessions.end'`). A revocation that FAILS (`revokeAccountAccess`
    never throws; it now reports `failed: true`) is never read as "no session was
    open": the row carries `revocation_failed: true`, the door throws

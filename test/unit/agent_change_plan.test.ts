@@ -42,6 +42,7 @@ import type {
 	AgentTranscriptEntry,
 } from '../../src/ai/agent/llm_provider.ts';
 import { runAgent } from '../../src/ai/agent/loop.ts';
+import { registeredTools } from '../../src/ai/mcp/registry.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
@@ -319,6 +320,16 @@ describe('validate + hash + apply (live scratch writes)', () => {
 		const values = (rows[0]?.items ?? []).map((item) => item.value);
 		expect(values).toContain(unique);
 		expect(values).toContain(`${unique}-second`);
+
+		// RDA-1452: the same plan again FINDS the record; it is not reported as created,
+		// and the later op still lands on it.
+		const again = await applyChangePlan(SUPERUSER, validated, validated.plan_hash, {
+			allowWrite: true,
+		});
+		expect(again.failed).toBeUndefined();
+		expect(again.created).toEqual({});
+		expect(again.found).toEqual({ op1: createdId });
+		expect(again.applied.map((entry) => entry.op_id)).toEqual(['op1', 'op2']);
 	});
 
 	test('partial failure: first op applies, the bad op fails, the rest skip', async () => {
@@ -338,14 +349,15 @@ describe('validate + hash + apply (live scratch writes)', () => {
 				},
 				{
 					op_id: 'op2',
-					tool: 'dedalo_set_field',
+					tool: 'dedalo_portal_unlink',
 					args: {
 						section_tipo: SCRATCH_SECTION,
 						section_id: { ref: 'op1' },
-						field: TEXT_FIELD,
-						// no value → the tool refuses with invalid_request
+						field: 'test80',
+						// what the record will hold is known only at apply: it has no such link
+						target: { section_tipo: SCRATCH_SECTION, section_id: 1 },
 					},
-					summary: 'broken set',
+					summary: 'broken unlink',
 				},
 				{
 					op_id: 'op3',
@@ -408,6 +420,271 @@ describe('validate + hash + apply (live scratch writes)', () => {
 		);
 		// And the hash is over the resolved plan.
 		expect(validated.plan_hash).toBe(hashChangePlan(validated));
+	});
+
+	test('RDA-485: an op its own tool would refuse at apply is refused before anyone confirms', async () => {
+		const record = { section_tipo: SCRATCH_SECTION, section_id: { ref: 'op1' } };
+		const target = { section_tipo: SCRATCH_SECTION, section_id: 1 };
+		const field = TEXT_FIELD;
+		// One op per write tool: args its tool takes, and one change that breaks its schema.
+		const cases: Record<string, [Record<string, unknown>, Record<string, unknown>]> = {
+			dedalo_set_field: [{ ...record, field, value: 'x' }, { lang: 'es' }],
+			dedalo_portal_link: [
+				{
+					section_tipo: 'test3',
+					section_id: 1,
+					field: 'test80', // a portal: a text field refuses a link at apply
+					target: { section_tipo: 'test3', section_id: 1 },
+				},
+				{ target: 7 },
+			],
+			dedalo_portal_unlink: [
+				{ section_tipo: 'test3', section_id: 1, field: 'test80', target },
+				{ target: 7 },
+			],
+			dedalo_upload_media: [
+				// test65's image: a field that holds no media refuses the file at apply
+				{
+					...record,
+					field: 'test175',
+					source: { kind: 'base64', data: 'eA==', filename: 'x.jpg' },
+				},
+				{ source: 'x.jpg' },
+			],
+			dedalo_save_component: [{ ...record, tipo: field, action: 'clear' }, { action: 'replace' }],
+			dedalo_delete_record: [{ ...record }, { section_id: 'one' }],
+			dedalo_duplicate_record: [{ ...record }, { section_id: 'one' }],
+			dedalo_create_record: [{ section_tipo: SCRATCH_SECTION }, { undeclared: true }],
+			dedalo_find_or_create: [
+				{ section_tipo: SCRATCH_SECTION, match: [{ field, value: 'x' }] },
+				{ match: [{ field, value: 1881 }] },
+			],
+		};
+		const writeTools = registeredTools({ allowWrite: true }).filter((spec) => spec.write);
+		expect(Object.keys(cases).sort()).toEqual(writeTools.map((spec) => spec.name).sort());
+		const validate = (tool: string, args: Record<string, unknown>) =>
+			validateChangePlan(
+				SUPERUSER,
+				{
+					plan_version: 1,
+					summary: 'schema',
+					ops: [
+						{
+							op_id: 'op1',
+							tool: 'dedalo_create_record',
+							args: { section_tipo: SCRATCH_SECTION },
+							summary: 'create',
+						},
+						{ op_id: 'op2', tool, args, summary: tool },
+					],
+				},
+				{ allowWrite: true },
+			);
+		for (const [tool, [good, broken]] of Object.entries(cases)) {
+			const plan = await validate(tool, good);
+			expect(plan.ops[1]?.tool).toBe(tool);
+			await expect(validate(tool, { ...good, ...broken })).rejects.toMatchObject({
+				code: 'request.invalid',
+				extend: { op_id: 'op2' },
+			});
+		}
+		// A key the tool drops in silence is refused at any depth.
+		await expect(
+			validate('dedalo_find_or_create', {
+				section_tipo: SCRATCH_SECTION,
+				match: [{ field, value: 'x', mode: 'replace' }],
+			}),
+		).rejects.toMatchObject({ publicMessage: expect.stringContaining('args.match.0.mode') });
+	});
+
+	test('RDA-833: a value its own tool would refuse is refused before anyone confirms', async () => {
+		const portal = 'test80'; // test3's portal: its links go to test3 records
+		const children = 'test201'; // test3's children field
+		const create = (section_tipo: string) => ({
+			op_id: 'op1',
+			tool: 'dedalo_create_record',
+			args: { section_tipo },
+			summary: 'create',
+		});
+		const validate = (section: string, tool: string, args: Record<string, unknown>) =>
+			validateChangePlan(
+				SUPERUSER,
+				{
+					plan_version: 1,
+					summary: 'values',
+					ops: [create(section), { op_id: 'op2', tool, args, summary: tool }],
+				},
+				{ allowWrite: true },
+			);
+		const host = { section_tipo: 'test3', section_id: { ref: 'op1' } };
+		const off = { section_tipo: SCRATCH_SECTION, section_id: 1 };
+		const on = { section_tipo: 'test3', section_id: 1 };
+		const refused: [string, Record<string, unknown>, string][] = [
+			['dedalo_portal_link', { ...host, field: portal, target: off }, 'relation.insert_refused'],
+			['dedalo_set_field', { ...host, field: portal, value: off }, 'relation.insert_refused'],
+			['dedalo_set_field', { ...host, field: portal, value: 'a name' }, 'request.invalid'],
+			['dedalo_set_field', { ...host, field: TEXT_FIELD, value: null }, 'request.invalid'],
+			[
+				'dedalo_save_component',
+				{ ...host, tipo: portal, action: 'insert', value: off },
+				'relation.insert_refused',
+			],
+			// RDA-1697: an update is judged as an insert is, and a literal item by its shape
+			[
+				'dedalo_save_component',
+				{ ...host, tipo: portal, action: 'update', item_id: 1, value: off },
+				'relation.insert_refused',
+			],
+			[
+				'dedalo_save_component',
+				{ ...host, tipo: portal, action: 'insert', value: { section_tipo: 'test3' } },
+				'request.invalid',
+			],
+			...['insert', 'update'].map((action): [string, Record<string, unknown>, string] => [
+				'dedalo_save_component',
+				{ ...host, tipo: GATED_TEXT, action, item_id: 1, value: 'a name' },
+				'request.invalid',
+			]),
+			// RDA-1679: a file goes to a media field of the section
+			...[TEXT_FIELD, 'test175'].map((field): [string, Record<string, unknown>, string] => [
+				'dedalo_upload_media',
+				{ ...host, field, source: { kind: 'base64', data: 'eA==', filename: 'x.jpg' } },
+				field === TEXT_FIELD ? 'request.invalid_model' : 'request.invalid_tipo',
+			]),
+			// RDA-1696, RDA-1715: links are made and removed only where they are stored
+			...['test52', 'test18', 'test25'].flatMap((field) =>
+				['dedalo_portal_link', 'dedalo_portal_unlink'].map(
+					(tool): [string, Record<string, unknown>, string] => [
+						tool,
+						{ ...host, field, target: on },
+						'request.invalid',
+					],
+				),
+			),
+			['dedalo_set_field', { ...host, field: 'test25', value: on }, 'request.invalid'],
+			['dedalo_set_field', { ...host, field: 'test22', value: [1.28] }, 'request.invalid'],
+			// (test212: a component_info, computed too)
+			[
+				'dedalo_save_component',
+				{ ...host, tipo: 'test212', action: 'insert', value: { value: 'x' } },
+				'request.invalid',
+			],
+			// (a literal object is stored as given by the two field tools too)
+			['dedalo_set_field', { ...host, field: TEXT_FIELD, value: { number: 5 } }, 'request.invalid'],
+			[
+				'dedalo_find_or_create',
+				{
+					section_tipo: 'test3',
+					match: [{ field: TEXT_FIELD, value: 'x' }],
+					set: [{ field: TEXT_FIELD, value: { number: 5 } }],
+				},
+				'request.invalid',
+			],
+			[
+				'dedalo_save_component',
+				{
+					section_tipo: 'dd128',
+					section_id: 1,
+					tipo: 'dd478',
+					action: 'insert',
+					value: { tipo: 'test3', value: [] },
+				},
+				'request.invalid',
+			],
+			// the item laws of the save door: content no field reads, an id no caller may name
+			...[{ number: 5 }, { id: -1, value: 'a name' }].map(
+				(value): [string, Record<string, unknown>, string] => [
+					'dedalo_save_component',
+					{ ...host, tipo: GATED_TEXT, action: 'insert', value },
+					'request.invalid',
+				],
+			),
+			// an IRI item never carries its label (test140: test3's component_iri)
+			[
+				'dedalo_save_component',
+				{
+					...host,
+					tipo: 'test140',
+					action: 'insert',
+					value: { iri: 'https://x.test', label_id: 1 },
+				},
+				'request.invalid',
+			],
+			[
+				'dedalo_save_component',
+				{ ...host, tipo: GATED_TEXT, action: 'remove' },
+				'record.remove_without_id',
+			],
+			// a child is removed by the record its value names, never by an item id
+			...[undefined, { section_tipo: 'test3' }].map(
+				(value): [string, Record<string, unknown>, string] => [
+					'dedalo_save_component',
+					{ ...host, tipo: children, action: 'remove', item_id: 1, value },
+					'request.invalid',
+				],
+			),
+			[
+				'dedalo_find_or_create',
+				{
+					section_tipo: 'test3',
+					match: [{ field: TEXT_FIELD, value: 'x' }],
+					set: [{ field: portal, value: off }],
+				},
+				'relation.insert_refused',
+			],
+		];
+		const outcomes: unknown[] = [];
+		for (const [tool, args] of refused) {
+			const outcome = await validate('test3', tool, args).then(
+				() => 'validated',
+				(error: { code?: string }) => error.code,
+			);
+			outcomes.push([tool, args, outcome]);
+		}
+		expect(outcomes).toEqual(refused);
+		// what the save door takes still validates
+		const accepted: Record<string, unknown>[] = [
+			{ tipo: portal, action: 'insert', value: on },
+			{ tipo: portal, action: 'update', item_id: 1, value: on },
+			{
+				tipo: portal,
+				action: 'insert',
+				value: { section_tipo: 'test3', section_id: { ref: 'op1' } },
+			},
+			{ tipo: GATED_TEXT, action: 'insert', value: { value: 'a name' } },
+			{ tipo: GATED_TEXT, action: 'remove', item_id: 1 },
+			{ tipo: GATED_TEXT, action: 'clear' },
+			{ tipo: children, action: 'remove', value: on },
+			{ tipo: children, action: 'clear' },
+		];
+		for (const args of accepted) {
+			const plan = await validate('test3', 'dedalo_save_component', { ...host, ...args });
+			expect(plan.ops).toHaveLength(2);
+		}
+		// an earlier op's record: its section is judged, the record itself at apply
+		const created = (section: string) => ({
+			section_tipo: 'test3',
+			section_id: 1,
+			field: portal,
+			target: { section_tipo: section, section_id: { ref: 'op1' } },
+		});
+		await expect(
+			validate(SCRATCH_SECTION, 'dedalo_portal_link', created(SCRATCH_SECTION)),
+		).rejects.toMatchObject({ code: 'relation.insert_refused' });
+		expect((await validate('test3', 'dedalo_portal_link', created('test3'))).ops).toHaveLength(2);
+		// ... and a field that stores no link refuses it now, not after op1 made its record
+		for (const [tool, key, code] of [
+			['dedalo_portal_link', 'target', 'request.invalid'],
+			['dedalo_set_field', 'value', 'request.invalid'],
+		] as const) {
+			const link = { section_tipo: 'test3', section_id: { ref: 'op1' } };
+			await expect(
+				validate('test3', tool, { ...host, field: TEXT_FIELD, [key]: link }),
+			).rejects.toMatchObject({ code });
+		}
+		expect(
+			(await validate('test3', 'dedalo_portal_link', { ...host, field: portal, target: on })).ops,
+		).toHaveLength(2);
 	});
 
 	test('RCY-237: a {ref} addresses ONLY the record its create-op minted, in that section', async () => {

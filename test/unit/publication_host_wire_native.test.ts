@@ -40,6 +40,7 @@ import {
 	agentReason,
 	agentResponseError,
 	answerReason,
+	answerSentence,
 	DETAIL_REASONS,
 	ENGINE_REASON_SENTENCES,
 	engineFailure,
@@ -216,7 +217,13 @@ describe('the reason vocabularies — agent table ≡ agent closed lists; engine
 
 	test('the engine reasons are disjoint from the agent ones; DETAIL_REASONS is their union + unspecified', () => {
 		const engine = Object.keys(ENGINE_REASON_SENTENCES).sort();
-		expect(engine).toEqual(['body_cap', 'input_invalid', 'unreadable_body']);
+		expect(engine).toEqual([
+			'body_cap',
+			'input_invalid',
+			'reload_failed_rules_restored',
+			'reload_failed_web_server_down',
+			'unreadable_body',
+		]);
 		expect(engine.filter((reason) => Object.hasOwn(AGENT_REASON_SENTENCES, reason))).toEqual([]);
 		expect([...DETAIL_REASONS].sort()).toEqual(
 			[...Object.keys(AGENT_REASON_SENTENCES), ...engine, 'unspecified'].sort(),
@@ -409,6 +416,29 @@ describe('agent answer → code', () => {
 		expect(wire.code).toBe('publication_host.failed');
 		expect(wire.message).toBe(ERROR_REGISTRY['publication_host.failed'].message);
 		expect(wire.details).toEqual({ reason: 'reload_failed' });
+	});
+
+	test('a reload that root undid says which it is: the site is up on the old rules, or it is down (RDA-1442)', () => {
+		const undone = (fields: Record<string, unknown>) =>
+			agentResponseError(
+				'museum_a',
+				503,
+				JSON.stringify({ ...JSON.parse(problemText(503, 'reload_failed')), ...fields }),
+			);
+		const up = undone({ restored: 'previous', active: true });
+		const down = undone({ restored: 'removed', active: false });
+		expect(wireOf(up).details).toEqual({ reason: 'reload_failed_rules_restored' });
+		expect(wireOf(down).details).toEqual({ reason: 'reload_failed_web_server_down' });
+		expect(answerSentence(up)).toContain('is running again');
+		expect(answerSentence(down)).toContain('NOT running');
+		// Half an answer, or another failure, says no more than the agent did.
+		for (const fields of [
+			{ active: false },
+			{ restored: 'previous' },
+			{ restored: 'x', active: true },
+		]) {
+			expect(wireOf(undone(fields)).details).toEqual({ reason: 'reload_failed' });
+		}
 	});
 
 	test('an unknown reason is never echoed: no sentence, details.reason = "unspecified"', () => {
@@ -608,7 +638,9 @@ describe('source law: rejected / failed are minted only by wire.ts', () => {
 		capLogText: 'no_code',
 		parseAgentProblem: 'no_code',
 		agentReason: 'no_code', // returns a reason, never a code
+		isAgentFailure: 'no_code', // a predicate over an answer error: reads the code, mints none
 		isAgentRefusal: 'no_code', // a predicate over an answer error: reads the code, mints none
+		answerSentence: 'no_code', // an answer error's reason → the engine's sentence
 		answerReason: 'no_code', // an answer error's closed reason: reads the code, mints none
 		recordedReasonSentence: 'no_code', // `<code>:<reason>` record → the engine's sentence
 		agentResponseError: 'minter', // rejected/failed always WITH details.reason

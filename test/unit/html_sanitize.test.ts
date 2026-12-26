@@ -998,12 +998,28 @@ function referenceEndsInDataState(html: string): boolean {
 		.transform(`${html}<dedalo-eof-probe data-nonce="${nonce}">`);
 	return seen;
 }
-function referenceClose(html: string): { out: string; cut: number } {
+/** The probe the sanitizer asks today (a comment): inside svg/math it reads a few values the element probe does not. */
+function commentProbe(html: string): boolean {
+	const nonce = crypto.randomUUID();
+	let seen = false;
+	new HTMLRewriter()
+		.onDocument({
+			comments(comment) {
+				if (comment.text === nonce) seen = true;
+			},
+		})
+		.transform(`${html}<!--${nonce}-->`);
+	return seen;
+}
+function referenceClose(
+	html: string,
+	endsInData = referenceEndsInDataState,
+): { out: string; cut: number } {
 	let out = html;
 	let cut = html.length;
-	if (!referenceEndsInDataState(out)) {
+	if (!endsInData(out)) {
 		cut = out.lastIndexOf('<');
-		while (cut > 0 && !referenceEndsInDataState(out.slice(0, cut))) {
+		while (cut > 0 && !endsInData(out.slice(0, cut))) {
 			cut = out.lastIndexOf('<', cut - 1);
 		}
 		cut = Math.max(cut, 0);
@@ -1074,6 +1090,30 @@ describe('G1 — rule 5 costs a bounded number of passes, whatever the open tail
 			);
 		});
 	}
+
+	/** One splice per level: each of the fixed point's passes meets a new open tail of 40 `<`. */
+	const nestedTails = (levels: number): string => {
+		const splice = (depth: number): string =>
+			depth === 0 ? '' : `<${splice(depth - 1)}script></script>`;
+		const level = (depth: number): string => `<${splice(depth)}a x="${'<'.repeat(40)}`;
+		return Array.from({ length: levels }, (_, i) => level(levels - i)).join('');
+	};
+
+	test('RDA-583: a tail is found by reading the value, not by one pass per `<`', () => {
+		const filler = '<i>'.repeat(5_000);
+		const tails = Object.values(TAIL_SHAPES).map((build) => build(40));
+		for (const tail of tails) {
+			for (const value of [tail, filler + tail]) {
+				const counted = countPasses(() => sanitizeModule.closeAtDataState(value), 64);
+				// is it open, and does the cut verify
+				expect([tail, counted.passes]).toEqual([tail, 2]);
+			}
+		}
+		for (const tail of [...tails, nestedTails(4)]) {
+			// the whole sanitizer: at most 4 passes in each of the fixed point's 4
+			expect(countPasses(() => sanitizeRichText(tail), 200).passes).toBeLessThanOrEqual(16);
+		}
+	});
 });
 
 // ── G2: every output ends in the data state (independent spec tokenizer) ─────
@@ -1190,6 +1230,33 @@ describe('G3 — dataStateBoundaries: ascending from 0, and every prefix it name
 // ── G4: equivalence with the pre-change walk ────────────────────────────────
 
 describe('G4 — the bounded walk cuts where the old walk did, or drops only invisible markup', () => {
+	test('RDA-583: the scanned cut IS the old walk, whatever the length of the tail, and the tokenizer never vetoes it', () => {
+		const inputs = [
+			...namedCorpus(),
+			...REALISTIC_TAILS,
+			...RAW_TEXT_CASES,
+			...Object.values(TAIL_SHAPES).flatMap((build) => [build(3), build(17), build(40)]),
+			`<p>x</p></div><!DOCTYPE x><p title="${'<'.repeat(30)}`,
+			...fuzzInputs(FUZZ_SEED + 5, 10_000),
+			...fuzzInputs(FUZZ_SEED + 6, 10_000, SCAN_ALPHABET),
+		];
+		const offenders: unknown[] = [];
+		let cuts = 0;
+		for (const html of inputs) {
+			const reference = referenceClose(html, commentProbe);
+			const counted = countPasses(() => sanitizeModule.closeAtDataState(html), 64);
+			if (reference.cut !== html.length) cuts++;
+			if (counted.out !== reference.out || counted.passes > 2) {
+				offenders.push({ html, ...counted, reference: reference.out });
+			}
+		}
+		expect(cuts).toBeGreaterThan(5_000);
+		expect({ count: offenders.length, first: offenders.slice(0, 5) }).toEqual({
+			count: 0,
+			first: [],
+		});
+	}, 60_000);
+
 	test('identical for every tail of ≤ 16 `<`; otherwise a prefix (or the escape) whose dropped part has no text and no element', () => {
 		const close = door('closeAtDataState');
 		const inputs = [
@@ -1298,7 +1365,19 @@ describe('G5 — without a verified boundary the value is ESCAPED whole', () => 
 		expect(boundaries(html), 'precondition: no boundaries for an input the pass rewrote').toEqual(
 			[],
 		);
+		// the scan answers first (RDA-583); this is the fallback for a scan that finds no tail
+		expect(close(html)).toBe('\uD800<p>x</p>');
+		mock.module(SCAN_PATH, () => ({ ...REAL_SCAN, openTailStart: () => -1 }));
 		expect(close(html)).toBe(escapeHtml(html));
+	});
+
+	test('a scan that LIES about the tail costs the fallback, never an open value', () => {
+		const close = door('closeAtDataState');
+		const values = Object.values(TAIL_SHAPES).flatMap((build) => [build(3), build(40)]);
+		for (const lie of [(html: string) => html.length - 1, () => -1]) {
+			mock.module(SCAN_PATH, () => ({ ...REAL_SCAN, openTailStart: lie }));
+			for (const html of values) expect([html, close(html)]).toEqual([html, '<p>x</p>']);
+		}
 	});
 });
 

@@ -57,6 +57,17 @@ const NOLAN = 'lg-nolan'; // PHP DEDALO_DATA_NOLAN — the structural no-languag
  */
 const ALL_LANGS = config.menu.projectsDefaultLangs;
 
+/**
+ * The highest item id ever minted for a component of the record (0 = none): the
+ * allocator's own counter, `meta[<data tipo>][0].count` (db/matrix_write.ts
+ * allocateComponentItemIds). The next item gets this + 1.
+ */
+export function itemCounterOf(record: MatrixRecord, dataTipo: string): number {
+	const slot = (record.columns.meta as Record<string, unknown> | null)?.[dataTipo];
+	const count = Number((Array.isArray(slot) ? slot[0] : null)?.count ?? 0);
+	return Number.isInteger(count) && count > 0 ? count : 0;
+}
+
 /** Raw stored items of one component in one record (null when absent). */
 export function readComponentItems(
 	record: MatrixRecord,

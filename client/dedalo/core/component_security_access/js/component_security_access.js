@@ -275,12 +275,22 @@ component_security_access.prototype.build = async function(options) {
 		// index stored entries by composite key "tipo-section_tipo" for O(1) lookup
 		const value_map	= new Map(data.entries?.map(item => [`${item.tipo}-${item.section_tipo}`, item]) || []);
 
-		// produce filled_value: one entry per datalist node, using the stored row when
+		// produce filled_value: first one entry per datalist node, using the stored row when
 		// present or a synthetic zero-value stub when not
 		self.filled_value = datalist.map(item => {
 			const key = `${item.tipo}-${item.section_tipo}`;
 			return value_map.has(key) ? value_map.get(key) : { tipo: item.tipo, section_tipo: item.section_tipo, value: 0 };
 		});
+
+		// (!) A stored grant with NO datalist node (a denied area, an excluded component, a TLD
+		// not installed now) is not drawn, but it is still granted: the save replaces the whole
+		// stored array, so a grant left out here was deleted by any save (RDA-896).
+		const listed = new Set(datalist.map(item => `${item.tipo}-${item.section_tipo}`));
+		for (const [key, entry] of value_map) {
+			if (!listed.has(key)) {
+				self.filled_value.push(entry)
+			}
+		}
 
 	// stored value snapshot: has_unsaved_changes() diffs filled_value against it.
 	// Copied values, not entries: filled_value mutates the entry objects in place
@@ -710,9 +720,6 @@ component_security_access.prototype.save_changes = async function() {
 * is never sent to the client; the server returns a structured diff object ready
 * for rendering.
 *
-* The request is dispatched through a web worker (`use_worker: true`) to avoid
-* blocking the main thread during I/O-heavy file parsing on large change sets.
-*
 * @param {string} filename - Name of the schema-changes file to parse (relative to
 *   the path known by `dd_area_maintenance_api`).
 * @returns {Promise<boolean|Object>} Resolves to `api_response.result`:
@@ -723,7 +730,6 @@ component_security_access.prototype.get_changes_data = async function(filename) 
 
 	// data_manager
 	const api_response = await data_manager.request({
-		use_worker	: true,
 		body		: {
 			dd_api	: 'dd_area_maintenance_api',
 			action	: 'parse_simple_schema_changes_files',

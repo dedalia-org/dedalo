@@ -48,7 +48,6 @@ import {
 	readSync,
 } from 'node:fs';
 import { resolve } from 'node:path';
-import { createInterface } from 'node:readline';
 import { canonicalJson } from '../concepts/canonical_json.ts';
 import { isJsonObject } from '../concepts/guards.ts';
 import type { DdOntologyRow } from '../db/dd_ontology.ts';
@@ -56,6 +55,7 @@ import type { MatrixJsonbColumn } from '../db/matrix.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { deriveLegacyMachineName } from '../ontology/machine_name.ts';
 import { resolveInside } from '../security/path_confinement.ts';
+import { parseReleaseVersion } from '../update/release_identity.ts';
 
 /** The format identifier and the version this engine writes and reads. */
 export const ARCHIVE_FORMAT = 'dedalo-archive';
@@ -108,7 +108,10 @@ export interface ArchiveManifest {
 	format: typeof ARCHIVE_FORMAT;
 	format_version: number;
 	created_at: string;
+	/** The DATA version of the engine that wrote it. */
 	engine_version: string;
+	/** The release that wrote it (`7.0.0-beta.10`). OPTIONAL: archives before it carry none. */
+	engine_release?: string;
 	ontology: {
 		file: string;
 		/** sha256 of the file bytes. */
@@ -278,6 +281,7 @@ function parseManifestFile(archiveDir: string): ArchiveManifest {
 			format_version: decoded.format_version as number,
 			created_at: decoded.created_at as string,
 			engine_version: decoded.engine_version as string,
+			...statedRelease(decoded.engine_release),
 			ontology: decoded.ontology as ArchiveManifest['ontology'],
 			sections: decoded.sections as ArchiveSection[],
 			media: decoded.media as ArchiveManifest['media'],
@@ -288,6 +292,16 @@ function parseManifestFile(archiveDir: string): ArchiveManifest {
 		if (error instanceof DedaloError) throw error;
 		return invalidArchive(`${MANIFEST_FILE} is not readable JSON: ${(error as Error).message}`);
 	}
+}
+
+/**
+ * The release key as read: kept when it is a release name, else as if absent. It only
+ * says who wrote the archive; no reader decides anything on it, so it never refuses one.
+ */
+function statedRelease(value: unknown): { engine_release?: string } {
+	return typeof value === 'string' && parseReleaseVersion(value) !== null
+		? { engine_release: value }
+		: {};
 }
 
 /** Format + version: this engine reads exactly one. */
@@ -390,6 +404,31 @@ export function assertSectionsDescribed(
 }
 
 /**
+ * The lines of a UTF-8 file, split on `\n` ONLY and streamed. node:readline also
+ * ends a line at U+2028 and U+2029, which a record's text may hold: JSON.stringify
+ * and the jsonb text both leave them raw, so such a record was cut in two and its
+ * archive could be neither verified nor restored (RDA-867). A line is joined once,
+ * whatever the number of chunks it spans.
+ */
+async function* newlineSplitLines(path: string): AsyncGenerator<string> {
+	const input = createReadStream(path, { encoding: 'utf8' });
+	let open: string[] = [];
+	try {
+		for await (const chunk of input) {
+			const [head, ...rest] = (chunk as string).split('\n');
+			open.push(head as string);
+			for (const next of rest) {
+				yield open.join('');
+				open = [next];
+			}
+		}
+	} finally {
+		input.destroy();
+	}
+	yield open.join('');
+}
+
+/**
  * STREAM one section's NDJSON records file, a line at a time (RCY-308: a
  * catalogue-scale section is gigabytes — the restore never holds a file, nor
  * its parsed lines, whole). Every line parsed and shape-checked as it is read;
@@ -402,19 +441,14 @@ export async function* archiveRecordLines(
 	section: ArchiveSection,
 	skip = 0,
 ): AsyncGenerator<ArchiveRecordLine> {
-	const input = createReadStream(archiveFilePath(archiveDir, section.file), { encoding: 'utf8' });
-	const reader = createInterface({ input, crlfDelay: Number.POSITIVE_INFINITY });
 	let count = 0;
-	try {
-		for await (const raw of reader) {
-			if (raw === '') continue;
-			const line = parseRecordLine(raw, section.file);
-			count += 1;
-			if (count > skip) yield line;
-		}
-	} finally {
-		reader.close();
-		input.destroy();
+	let lineNumber = 0;
+	for await (const raw of newlineSplitLines(archiveFilePath(archiveDir, section.file))) {
+		lineNumber += 1;
+		if (raw === '') continue;
+		const line = parseRecordLine(raw, section.file, lineNumber);
+		count += 1;
+		if (count > skip) yield line;
 	}
 	assertRecordCount(section, count);
 }
@@ -428,28 +462,34 @@ function assertRecordCount(section: ArchiveSection, count: number): void {
 }
 
 /**
- * Parse one section's NDJSON records file WHOLE — for inspection and the gates
- * over small fixtures only; the restore streams ({@link archiveRecordLines}).
+ * One section's records file WHOLE — for inspection and the gates over small
+ * fixtures only. The restore's own reader ({@link archiveRecordLines}), collected.
  */
 export function readArchiveRecords(
 	archiveDir: string,
 	section: ArchiveSection,
-): ArchiveRecordLine[] {
-	const text = readFileSync(archiveFilePath(archiveDir, section.file), 'utf8');
-	const lines: ArchiveRecordLine[] = [];
-	for (const raw of text.split('\n')) {
-		if (raw !== '') lines.push(parseRecordLine(raw, section.file));
-	}
-	assertRecordCount(section, lines.length);
-	return lines;
+): Promise<ArchiveRecordLine[]> {
+	return Array.fromAsync(archiveRecordLines(archiveDir, section));
 }
 
-function parseRecordLine(raw: string, file: string): ArchiveRecordLine {
-	const line = JSON.parse(raw) as ArchiveRecordLine;
-	if (!Number.isInteger(line.section_id) || typeof line.columns !== 'object') {
-		invalidArchive(`malformed record line in ${file}`, { file });
+/** One records line, or `archive.invalid` naming the file and the line. */
+function parseRecordLine(raw: string, file: string, lineNumber: number): ArchiveRecordLine {
+	const line = parsedJson(raw) as ArchiveRecordLine | null | undefined;
+	if (!Number.isInteger(line?.section_id) || !isJsonObject(line?.columns)) {
+		invalidArchive(`malformed record line ${lineNumber} in ${file}`, { file, line: lineNumber });
 	}
-	return line;
+	return line as ArchiveRecordLine;
+}
+
+/** `raw` as JSON; undefined when it is not JSON. */
+function parsedJson(raw: string): unknown {
+	try {
+		const value: unknown = JSON.parse(raw);
+		return value;
+	} catch {
+		// swallow:probe a line that is not JSON: the caller refuses it with its number
+		return undefined;
+	}
 }
 
 /**

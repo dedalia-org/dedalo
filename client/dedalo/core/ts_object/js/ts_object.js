@@ -17,14 +17,14 @@
 	} from '../../common/js/instances.js'
 	import {object_to_url_vars, open_window, same_section_id} from '../../common/js/utils/index.js'
 	import {event_manager} from '../../common/js/event_manager.js'
-	import {dd_request_idle_callback, when_in_dom} from '../../common/js/events.js'
+	import {dd_request_idle_callback, get_unsaved_instances, when_in_dom} from '../../common/js/events.js'
 	import {data_manager} from '../../common/js/data_manager.js'
 	import {request_once} from '../../common/js/unknown_outcome.js'
 	import {render_edit_ts_object} from './render_edit_ts_object.js'
 	import {render_children, reveal_child, has_more_children, shift_children_page, sync_children_order, sync_children_window} from './view_default_edit_ts_object.js'
-	import {move_to_rank, out_of_place_keys, sibling_key} from './sibling_order.js'
-	import {ApiError, CLIENT_ERROR, request_failed, response_data} from '../../common/js/api_error.js'
-	import {handle_api_error} from '../../common/js/error_dispatch.js'
+	import {merge_children_page, move_to_rank, out_of_place_keys, sibling_key} from './sibling_order.js'
+	import {ApiError, CLIENT_ERROR, request_failed, request_skipped, response_data} from '../../common/js/api_error.js'
+	import {handle_api_error, outcome_unknown} from '../../common/js/error_dispatch.js'
 	import {error_text, render_build_failure} from '../../common/js/render_api_error.js'
 	import {request_complete, max_page_limit, bound_sqo_limit} from '../../common/js/sqo_limit.js'
 	import {escape_html} from '../../common/js/utils/render_escape.js'
@@ -380,7 +380,7 @@ ts_object.prototype.rekey = function() {
 	// migrate the persisted expand state to the new id
 	const new_state_id	= open_state_id(self)
 	self.open_state_id	= new_state_id
-	data_manager.get_local_db_data(old_state_id, 'status')
+	data_manager.peek_local_db_data(old_state_id, 'status')
 	.then((status) => {
 		if (status?.value) {
 			data_manager.delete_local_db_data(old_state_id, 'status')
@@ -583,7 +583,6 @@ ts_object.prototype.get_node_data = async function() {
 		}
 
 		const api_response = await data_manager.request({
-			use_worker	: false,
 			body		: rqo
 		})
 		// debug
@@ -738,7 +737,6 @@ ts_object.prototype.get_children_data = async function(options) {
 			}
 
 			const api_response = await data_manager.request({
-				use_worker	: false,
 				body		: rqo
 			})
 			// debug
@@ -795,8 +793,8 @@ ts_object.prototype.get_children_data = async function(options) {
 * updates derived state (has_descriptor_children, is_open). Used after a
 * successful swap_parent or drag-drop to keep the in-memory tree consistent
 * without a full server round-trip.
-* When the first child is added (length becomes 1), forces is_open=true and
-* calls sync_open_dom() so the tree opens to reveal the newly added node.
+* When the level gains its first DESCRIPTOR, forces is_open=true and calls
+* sync_open_dom() so the tree opens to reveal the newly added node.
 * @param {Object} children_data - A single child row from ar_children_data.
 *   Shape: {
 *     section_tipo: string,
@@ -833,9 +831,9 @@ ts_object.prototype.add_children_item = function ( children_data ) {
 	}
 	sync_children_window(this)
 
-	// Update the has_descriptor_children property
-	if (this.children_data.ar_children_data.length===1) {
-		this.data.has_descriptor_children = this.has_descriptor_children = true
+	// the level's first descriptor: the node gets its arrow, and opens to show it
+	const had_descriptors = this.has_descriptor_children===true
+	if (this.sync_has_descriptors() && !had_descriptors) {
 		this.is_open = true // Forces is_open to allow to see the added children in new renders
 		this.sync_open_dom()
 	}
@@ -850,7 +848,8 @@ ts_object.prototype.add_children_item = function ( children_data ) {
 * Removes a child data entry from self.children_data.ar_children_data by ts_id
 * match and re-synchronizes derived state. Used after delete_term or a
 * successful swap_parent to keep the in-memory tree accurate.
-* Side effects when the last child is removed:
+* Side effects when the level has no descriptor left, held or still to load
+* (sync_has_descriptors):
 *   - Sets has_descriptor_children and self.data.has_descriptor_children to false.
 *   - Collapses the node (is_open=false) and calls sync_open_dom().
 *   - Clears link_children_element.
@@ -882,14 +881,6 @@ ts_object.prototype.remove_children_item = function ( children_data ) {
 	// Remove the element directly
 	this.children_data.ar_children_data.splice(index, 1);
 
-	// Update the has_descriptor_children property
-	if (this.children_data.ar_children_data.length===0) {
-		this.data.has_descriptor_children = this.has_descriptor_children = false
-		this.is_open = false
-		this.sync_open_dom()
-		this.link_children_element = null
-	}
-
 	// Update pagination: one child less — in the total, and in the covered page
 	// (the next page starts one position earlier, or it would skip a term)
 	const removed_key	= sibling_key(children_data)
@@ -897,11 +888,58 @@ ts_object.prototype.remove_children_item = function ( children_data ) {
 	shift_children_page(this.children_data.pagination, -1, !out_of_place.includes(removed_key))
 	this.children_data.out_of_place = out_of_place.filter(key => key!==removed_key)
 
+	// after the page: the held rows gone is not the level empty (RDA-1121)
+	if (!this.sync_has_descriptors()) {
+		this.is_open = false
+		this.sync_open_dom()
+		this.link_children_element = null
+	}
+
 	// the window and the numbers of the remaining children follow the list
 	sync_children_window(this)
 
 	return true
 }//end remove_children_item
+
+
+
+/**
+* SYNC_HAS_DESCRIPTORS
+* THE one derivation of `has_descriptor_children` (the expand arrow, and the delete
+* dialog's guard) from the level this client holds: a descriptor held, or positions
+* not loaded yet. Never the list's length: non-descriptors stand in the same list and
+* sit behind the ND button (RDA-1270). Without a held level the server's flag stands.
+* @returns {boolean} the flag
+*/
+ts_object.prototype.sync_has_descriptors = function() {
+
+	const held = this.children_data?.ar_children_data
+	if (!held) {
+		return this.has_descriptor_children===true
+	}
+	// a root shows every child in its children_container (children_entries)
+	const has = held.some(el => this.is_root_node===true || el.is_descriptor!==false)
+		|| has_more_children(this.children_data.pagination)
+
+	return this.set_has_descriptors(has)
+}//end sync_has_descriptors
+
+
+
+/**
+* SET_HAS_DESCRIPTORS
+* @param {boolean} has
+* @returns {boolean} has
+*/
+ts_object.prototype.set_has_descriptors = function(has) {
+
+	this.has_descriptor_children = has
+	if (this.data) {
+		this.data.has_descriptor_children = has
+	}
+
+	return has
+}//end set_has_descriptors
 
 
 
@@ -939,7 +977,11 @@ ts_object.prototype.set_open = async function(is_open, options={}) {
 	// load and render children when opening an empty (or force reloaded) container
 		if (is_open===true) {
 
-			const must_load = force_reload===true || !self.children_container.hasChildNodes()
+			// (!) a container with rows is not a loaded level: a term dropped on a
+			// never-loaded node leaves its row there (RDA-1271)
+			const must_load = force_reload===true
+				|| !self.children_data?.ar_children_data
+				|| !self.children_container.hasChildNodes()
 			if (must_load) {
 
 				// add loading_spinner style
@@ -947,15 +989,14 @@ ts_object.prototype.set_open = async function(is_open, options={}) {
 					self.link_children_element.classList.add('loading_spinner')
 				}
 
-				if (force_reload===true) {
-					// Clean children data to force reload
-					self.children_data = null
-				}
-
+				// a failed read (already told by the transport) ends as no data: the
+				// node closes again, and the next open reads
 				const children_data = await self.get_children_data({
 					pagination	: self.pagination,
-					children	: null
+					children	: null,
+					cache		: force_reload!==true
 				})
+				.catch(() => null)
 
 				// remove loading_spinner style
 				if (self.link_children_element) {
@@ -1077,7 +1118,7 @@ ts_object.prototype.update_children_state = async function(options = {}) {
 	// 1. FETCH DATA (if requested)
 	let data = children_data
 	if (fetch_data) {
-		data = await self.get_children_data({ cache: false })
+		data = await self.get_children_data({ cache: false }).catch(() => null)
 		if (!data) {
 			console.warn('[update_children_state] Failed to fetch children data')
 			return false
@@ -1087,13 +1128,7 @@ ts_object.prototype.update_children_state = async function(options = {}) {
 	// 2. UPDATE INSTANCE STATE
 	if (data) {
 		self.children_data = data
-
-		// Sync has_descriptor_children with actual data
-		const has_children = data.ar_children_data?.length > 0
-		self.has_descriptor_children = has_children
-		if (self.data) {
-			self.data.has_descriptor_children = has_children
-		}
+		self.sync_has_descriptors()
 	}
 
 	// 3. RENDER CHILDREN (if requested and data exists)
@@ -1404,7 +1439,8 @@ ts_object.prototype.refresh_element = async function(hilite=true, callback) {
 * tree marker (render_ts_line mark_config_invalid) is drawn from the node data
 * only. The edit-window path needs nothing extra: open_record's on_blur already
 * calls refresh_element.
-* @param {string} value - The saved term text (plain text).
+* @param {string|null} value - The saved term text (plain text). Null: the browser cannot
+*   tell it (a term held by a linked record), so the re-read alone brings it.
 * @returns {Promise<boolean>} the refresh_element result (false when it failed).
 */
 ts_object.prototype.apply_term_save = async function(value) {
@@ -1412,7 +1448,7 @@ ts_object.prototype.apply_term_save = async function(value) {
 	const self = this
 
 	// change the value of the current DOM element (text, never HTML)
-		if (self.term_text) {
+		if (self.term_text && value!==null) {
 			self.term_text.textContent = value
 		}
 
@@ -1421,7 +1457,7 @@ ts_object.prototype.apply_term_save = async function(value) {
 			? self.data.ar_elements
 			: [];
 		const term = ar_elements.find(el => el && el.type === 'term');
-		if (term && 'value' in term) {
+		if (term && 'value' in term && value!==null) {
 			// keep the WIRE form: the server sends the term escaped with
 			// render_class 'html' (WC-2026-11-12-tree-term-escaped), so a
 			// later re-render from ar_elements must not parse raw text
@@ -1446,7 +1482,13 @@ ts_object.prototype.apply_term_save = async function(value) {
 * type 'term'): on 'save_<id_base>' of `current_component`, the joined saved
 * text goes through apply_term_save (label now + node re-read — the config
 * marker follows the saved record), then the editor's components are destroyed
-* on idle. The token joins self.events_tokens (released with the next swap).
+* on idle. The event also carries a save that was refused, failed or never sent:
+* then nothing was stored, and the label, the editor (its error, its typed text)
+* and the unsaved-data guard stay as they are (RDA-918). A field of the same editor
+* still holding an edit keeps the editor open too, and only its STORED text goes to
+* the label. A term held by a linked record has no text here (term_editor_text): the
+* node re-read brings it, and the editor closes once the portal has drawn its new value
+* (its own refresh follows the save; RDA-1484). The token joins self.events_tokens (released with the next swap).
 * @param {Object} current_component - The term component instance being edited.
 * @param {Array<Object>} components - Every component the swap built (mutated:
 *   emptied after the destroy).
@@ -1456,47 +1498,93 @@ ts_object.prototype.subscribe_term_save = function(current_component, components
 
 	const self = this
 
-	const save_handler = function() {
+	const save_handler = function(payload) {
 
-		const caller = current_component
-
-		const ar_values = []
-		switch (caller.model) {
-			case 'component_portal': {
-				const data = caller.datum.data.filter(el => el.tipo !== caller.tipo)
-				ar_values.push(...data.map(el => el.value))
-				break;
-			}
-			default: {
-				const components_length = components.length
-				for (let i = 0; i < components_length; i++) {
-					ar_values.push(...components[i].data.entries)
-				}
-				break;
-			}
+		const api_response = payload?.api_response
+		if (request_failed(api_response) || request_skipped(api_response)) {
+			return
 		}
 
-		const value = ar_values.map(el => el.value).join(' ')
 		// label now, then re-read the node (config marker)
-		self.apply_term_save(value)
+		self.apply_term_save(term_editor_text(components))
 
-		dd_request_idle_callback(
-			() => {
-				components.forEach((component) => {
-					component.destroy(true, true, true)
-				});
-				// clean up array of components
-				while(components.length > 0) {
-					components.pop();
-				}
-			}
-		)
+		if (current_component.model==='component_portal') {
+			// still to refresh itself: destroyed before, that refresh fails
+			const render_token = event_manager.subscribe('render_' + current_component.id, () => {
+				event_manager.unsubscribe(render_token)
+				close_term_editor(self, components)
+			})
+			self.events_tokens.push(render_token)
+			return
+		}
+		close_term_editor(self, components)
 	}
 	const token = event_manager.subscribe('save_' + current_component.id_base, save_handler)
 	self.events_tokens.push(token)
 
 	return token
 }//end subscribe_term_save
+
+
+
+/**
+* TERM_EDITOR_TEXT
+* The term as the fields of an inline editor store it. A field holding an edit not
+* stored gives its last stored value. Null when a field holds LINKS (a portal): its
+* datum holds the linked record's fields as they were before the save, so only the
+* server knows the new text (RDA-1484).
+* @param {Array<Object>} components
+* @returns {string|null}
+*/
+const term_editor_text = function(components) {
+
+	const unsaved = get_unsaved_instances()
+	const entries = components.flatMap(component => {
+		const stored = unsaved.includes(component) ? component.db_data : component.data
+		return stored?.entries || []
+	})
+	const holds_links = components.some(component => component.model==='component_portal')
+		|| entries.some(entry => entry?.section_tipo!==undefined)
+
+	return holds_links
+		? null
+		: entries.map(entry => entry?.value ?? '').join(' ')
+}//end term_editor_text
+
+
+
+/**
+* CLOSE_TERM_EDITOR
+* On idle, ends the inline editor's fields and removes their nodes. Not while one of
+* them holds an edit not stored yet.
+* @param {Object} self - ts_object whose data_container holds the editor
+* @param {Array<Object>} components - emptied
+* @returns {void}
+*/
+const close_term_editor = function(self, components) {
+
+	dd_request_idle_callback(
+		() => {
+			// another field of the same editor holds an edit not stored yet
+			const still_unsaved = get_unsaved_instances()
+			if (components.some(component => still_unsaved.includes(component))) {
+				return
+			}
+			// the node refresh keeps the data_container: its nodes go here (one whose
+			// build failed is not its component's own node)
+			Array.from(self.data_container?.children || [])
+				.filter(node => components.includes(node.instance))
+				.forEach(node => { node.remove() })
+			components.forEach((component) => {
+				component.destroy(true, true, true)
+			});
+			// clean up array of components
+			while(components.length > 0) {
+				components.pop();
+			}
+		}
+	)
+}//end close_term_editor
 
 
 
@@ -1617,7 +1705,7 @@ ts_object.prototype.add_child = async function() {
 			body		: rqo,
 			// the AUTOMATIC settle found the term a lost answer had created: the
 			// children re-read, so the tree shows the term the notice names
-			on_settled	: () => (self.status==='destroyed' ? null : self.reload_children_after_add())
+			on_settled	: (settled) => (self.status==='destroyed' ? null : self.reload_children_after_add(response_data(settled)))
 		})
 
 		// debug
@@ -1643,46 +1731,207 @@ ts_object.prototype.add_child = async function() {
 * the '+' button after its add, and the AUTOMATIC settle of a lost add_child
 * answer (unknown_outcome.js on_settled — the tree shows the term the notice
 * names).
-* Pagination is built by value (never mutate the cached
-* self.children_data.pagination): with a page held, restart at offset 0 with the
-* SAME page size so the list reveals the new child (audit P2-31 / CLI-30: this
-* sent `limit: 0` — the whole branch — exactly when the node was paginated). A
-* SEARCH-CUT level (`cut`, RCY-224) has no page size: its limit counts the
-* positions the search covered — ask the door's own page instead.
+* The positions already loaded are read again from 0 (loaded_children_page), so
+* pages opened with "Show more" stay. The server puts a new child LAST: on a level
+* longer than what is loaded it is not in that answer, so the node itself is read
+* and held after the positions not loaded yet (out_of_place, sibling_order.js) —
+* the list shows the child the operator just created (RDA-1220).
 * Then update_children_state syncs children_data AND has_descriptor_children,
 * re-renders the children and refreshes the term line so the expand arrow
 * appears on a former leaf node.
+* @param {number|string|null} [new_section_id=null] - the child just created
+*   (add_child, a duplicate): shown wherever it stands
+* @param {string} [new_section_tipo] - its section, when not this node's
+* @param {boolean} [keep_waiting=true] - keep the rows held past the loaded positions (a
+*   search hit, a child added before). false when the read must SETTLE what is stored: no
+*   answer said they are still here, so they wait behind "Show more" like the rest
 * @returns {Promise<boolean>} whether the children state was updated
 */
-ts_object.prototype.reload_children_after_add = async function() {
+ts_object.prototype.reload_children_after_add = async function(new_section_id=null, new_section_tipo=this.section_tipo, keep_waiting=true) {
 
 	const self = this
 
-	const held_page = self.children_data?.pagination
-	const pagination = held_page
-		? (held_page.cut===true
-			? { offset: 0 }
-			: { limit: bound_sqo_limit(held_page.limit), offset: 0 })
-		: null
+	const held = self.children_data
 
-	// cache:false forces a fresh server request so the new child appears
-	const children_data = await self.get_children_data({
-		pagination	: pagination,
+	// cache:false forces a fresh server request
+	const page = await self.get_children_data({
+		pagination	: loaded_children_page(held?.pagination),
 		children	: null,
 		cache		: false
 	})
-	if (!children_data) {
+	.catch(() => null) // told by the transport
+	if (!page?.ar_children_data) {
 		console.warn("[ts_object.reload_children_after_add] Error, children_data is null");
 		return false
 	}
 
-	return self.update_children_state({
+	// what was held past the loaded positions (a search hit) stays held
+	const waiting		= new Set((keep_waiting && held?.out_of_place) || [])
+	const children_data	= merge_children_page(
+		{
+			ar_children_data	: (held?.ar_children_data || []).filter(el => waiting.has(sibling_key(el))),
+			out_of_place		: [...waiting]
+		},
+		{
+			...page,
+			pagination : keep_page_size(page.pagination, held?.pagination)
+		}
+	)
+
+	const new_child	= {section_tipo : new_section_tipo, section_id : new_section_id}
+	const new_key	= sibling_key(new_child)
+	if (new_section_id) {
+		await hold_new_child(self, children_data, new_child)
+	}
+
+	const updated = await self.update_children_state({
 		children_data	: children_data,
 		render			: true,
 		refresh_content	: true,
 		show_children	: true
 	})
+	if (new_section_id) {
+		// a long level draws only the rows in reach: bring the new one there
+		await self.reveal_child(new_key)
+	}
+
+	return updated
 }//end reload_children_after_add
+
+
+
+/**
+* SHOW_STORED_LEVELS
+* A reorder or a move whose answer was lost may be stored: the levels it touched are
+* read again and drawn as the server holds them, and the user is told which of the two
+* happened: read again, or not readable either.
+* @param {Array<Object>} parents - the levels' ts_object; an area (a root's parent) has
+*   no level of its own and reads its roots again
+* @returns {Promise<boolean>} true when every level shows what is stored
+*/
+const show_stored_levels = async function(parents) {
+
+	const reads = []
+	for (const parent of new Set(parents)) {
+		// one after the other: a level re-render ends the rows it holds. A parent that was
+		// one of them (a term moved into its sibling) was drawn anew there, closed: it
+		// reads its own level when the user opens it
+		if (parent.status!=='destroyed') {
+			reads.push(await read_stored_level(parent))
+		}
+	}
+	const all_read = reads.every(read => read===true)
+
+	event_manager.publish('notification', {
+		msg			: all_read
+			? (get_label.tree_change_read_again || 'The server did not confirm the change. The tree was read again and shows what is stored now.')
+			: (get_label.tree_change_unknown || 'The change could not be confirmed (it may have been saved). Reload the tree before changing it again.'),
+		type		: 'warning',
+		remove_time	: 10000
+	})
+
+	return all_read
+}//end show_stored_levels
+
+
+
+/**
+* READ_STORED_LEVEL
+* One level of show_stored_levels: only what this read answers is drawn. A row held past the
+* loaded positions may be the very term that moved away.
+* @param {Object} parent
+* @returns {Promise<boolean>} false when it could not be read
+*/
+const read_stored_level = async function(parent) {
+
+	try {
+		return typeof parent.reload_children_after_add==='function'
+			? await parent.reload_children_after_add(null, parent.section_tipo, false)
+			: (await parent.refresh?.())===true
+	} catch (error) {
+		console.error('[ts_object.read_stored_level] the level could not be read:', error)
+		return false // told by the caller
+	}
+}//end read_stored_level
+
+
+
+/**
+* LOADED_CHILDREN_PAGE
+* The page that reads again every position a level has loaded, from 0, built by value
+* (the held pagination is live). A SEARCH-CUT level (`cut`, RCY-224) counts the
+* positions the search covered, not a page: the door's own page instead.
+* @param {Object|null} held_page
+* @returns {Object|null} null: nothing loaded, the door's first page
+*/
+const loaded_children_page = function(held_page) {
+
+	if (!held_page) {
+		return null
+	}
+	if (held_page.cut===true) {
+		return { offset: 0 }
+	}
+	const covered = (Number(held_page.offset) || 0) + (Number(held_page.limit) || 0)
+
+	return {
+		limit	: bound_sqo_limit( Math.max(covered, Number(held_page.limit) || 0) ),
+		offset	: 0
+	}
+}//end loaded_children_page
+
+
+
+/**
+* KEEP_PAGE_SIZE
+* The answer to loaded_children_page covers several pages in one: the same covered
+* positions, said in the level's own page size, so the next "Show more" asks one page.
+* @param {Object|null} page - the answer's pagination
+* @param {Object|null} held_page
+* @returns {Object|null}
+*/
+const keep_page_size = function(page, held_page) {
+
+	const size		= held_page?.cut===true ? 0 : Number(held_page?.limit) || 0
+	const covered	= (Number(page?.offset) || 0) + (Number(page?.limit) || 0)
+	if (!page || size < 1 || covered <= size) {
+		return page
+	}
+
+	return {...page, limit : size, offset : covered - size}
+}//end keep_page_size
+
+
+
+/**
+* HOLD_NEW_CHILD
+* Puts a just-created child into `children_data` when the page read does not hold it:
+* the node itself is read, and kept as the level's last one, out of place.
+* @param {Object} self - the parent ts_object
+* @param {Object} children_data - mutated
+* @param {Object} new_child - {section_tipo, section_id}
+* @returns {Promise<void>}
+*/
+const hold_new_child = async function(self, children_data, new_child) {
+
+	const key = sibling_key(new_child)
+
+	if (children_data.ar_children_data.some(el => sibling_key(el)===key)) {
+		return
+	}
+	const answer = await self.get_children_data({
+		children	: [new_child],
+		cache		: false
+	})
+	.catch(() => null) // the level is still shown, without it
+	const child = answer?.ar_children_data?.[0]
+	if (!child) {
+		return
+	}
+	child.order = children_data.pagination?.total ?? child.order
+	children_data.ar_children_data.push(child)
+	children_data.out_of_place.push(key)
+}//end hold_new_child
 
 
 
@@ -1692,7 +1941,8 @@ ts_object.prototype.reload_children_after_add = async function() {
 * delete_section method. The guard against deleting nodes that have children
 * is enforced server-side; this method does not pre-check.
 * After a successful delete:
-*   - Calls caller.remove_children_item() to update the parent's in-memory tree.
+*   - Calls caller.remove_children_item() to update the parent's in-memory tree
+*     (a ROOT's caller is the area, which keeps no children list: RDA-1219).
 *   - Removes the persisted expand state for this node from the local DB.
 *   - Destroys the instance (instance map, events, and DOM node).
 * @see section.delete_section
@@ -1708,8 +1958,10 @@ ts_object.prototype.delete_term = async function(options) {
 	const delete_section_result = await self.delete_term_record(options)
 
 	// refresh parent children data and reclaim the deleted node
-		if (delete_section_result && self.caller) {
-			self.caller?.remove_children_item(self.data)
+		if (delete_section_result) {
+			if (typeof self.caller?.remove_children_item==='function') {
+				self.caller.remove_children_item(self.data)
+			}
 
 			// remove the persisted expand state of the deleted node
 			data_manager.delete_local_db_data(self.open_state_id, 'status')
@@ -1747,9 +1999,6 @@ ts_object.prototype.delete_term_record = async function(options) {
 		const section_tipo		= options.section_tipo
 		// const caller_dataframe	= options.caller_dataframe || null
 
-	// delete_diffusion_records
-		const delete_diffusion_records = self.delete_diffusion_records ?? true
-
 	// create the instance of the section called by the row of the portal,
 	// section will be in list because it's not necessary get all data, only the instance context to be deleted it.
 		const instance_options = {
@@ -1779,10 +2028,9 @@ ts_object.prototype.delete_term_record = async function(options) {
 
 	// call to the section and delete it
 		const delete_section_result = await section.delete_section({
-			sqo							: sqo,
-			delete_mode					: 'delete_record',
-			// caller_dataframe			: caller_dataframe,
-			delete_diffusion_records	: delete_diffusion_records
+			sqo			: sqo,
+			delete_mode	: 'delete_record'
+			// caller_dataframe	: caller_dataframe
 		})
 
 	// destroy section after use it
@@ -1812,7 +2060,8 @@ ts_object.prototype.delete_term_record = async function(options) {
 * @param {Object} options.moving_instance - The ts_object being dragged.
 * @param {Object} options.old_parent_instance - The ts_object that was the
 *   previous parent of moving_instance.
-* @returns {Promise<boolean>} false on validation failure; true on success.
+* @returns {Promise<boolean>} false on validation failure, on a refusal and when the
+*   answer was lost (both levels are read again: show_stored_levels); true on success.
 */
 ts_object.prototype.swap_parent = async function (options) {
 
@@ -1887,6 +2136,12 @@ ts_object.prototype.swap_parent = async function (options) {
 	const api_response = await self.update_parent_data(update_parent_data_options)
 	if (!response_data(api_response)) {
 		console.error('Error on update_parent_data. Unable to continue.');
+		// A LOST ANSWER IS NOT A REFUSAL: the move may be stored, so neither the old
+		// place nor the new one can be shown without asking (RDA-1322)
+		if (request_failed(api_response) && outcome_unknown(api_response.error)) {
+			await show_stored_levels([old_parent_instance, target_instance])
+			return false
+		}
 		const msg = request_failed(api_response)
 			? error_text(api_response.error)
 			: 'Error on update parent data.'
@@ -1967,13 +2222,20 @@ ts_object.prototype.swap_parent = async function (options) {
 				})
 			}else{
 				// never-loaded target: a list of only the moved node would hide its
-				// siblings (and later opens skip the load: the container is not empty)
-				await target_instance.update_children_state({
+				// siblings
+				const updated = await target_instance.update_children_state({
 					fetch_data: true,
 					render: true,
 					refresh_content: true,
 					show_children: true
 				})
+				if (!updated) {
+					// moved, but its new siblings could not be read (told by the
+					// transport): a closed node with its arrow — opening it reads
+					target_instance.is_open = false
+					target_instance.set_has_descriptors(true)
+					await target_instance.update_children_state({render: false, show_children: false})
+				}
 			}
 
 			// Hilite moved term (re-rendered target: the moved node is a fresh instance)
@@ -2149,7 +2411,7 @@ ts_object.prototype.show_component_in_ts_object = async function(options) {
 		const tipos			= Array.isArray(tipo) ? tipo : tipo.split(',') // handle always as array
 
 	// delete the previous registered events
-		self.events_tokens.forEach(token => event_manager.unsubscribe(token))
+		self.events_tokens.forEach(token => { event_manager.unsubscribe(token) })
 		self.events_tokens = []
 
 	// data_contanier
@@ -2201,7 +2463,7 @@ ts_object.prototype.show_component_in_ts_object = async function(options) {
 	// actually in the container at swap time, not a stale entry snapshot.
 		const detach_outgoing = function() {
 			const outgoing = [...element_data_contanier.children]
-			outgoing.forEach(component_wrapper => component_wrapper.remove())
+			outgoing.forEach(component_wrapper => { component_wrapper.remove() })
 			return outgoing
 		}
 
@@ -2317,7 +2579,7 @@ ts_object.prototype.show_component_in_ts_object = async function(options) {
 		set_swapping(false)
 		const outgoing = detach_outgoing()
 		const incoming_fragment = new DocumentFragment()
-		component_nodes.forEach(component_node => incoming_fragment.appendChild(component_node))
+		component_nodes.forEach(component_node => { incoming_fragment.appendChild(component_node) })
 		element_data_contanier.appendChild(incoming_fragment)
 
 	// animate the honest height delta (outgoing layout → incoming layout)
@@ -2457,15 +2719,22 @@ ts_object.prototype.show_indexations = async function(options) {
 				}
 			}
 		})
-		await dd_grid.build(true)
-		// assign the dd_grid to be reused by same caller.
-		button_obj.dd_grid = dd_grid
-		dd_grid.render()
-		.then(function(node){
-			target_div.appendChild(node)
-			target_div.classList.remove('hide')
-			target_div.uid = uid
-		})
+		// one read and its node. The grid is kept for the next opening only once it
+		// holds an answer: a failed one was reused, empty, for ever (RDA-1273)
+		const read_grid = async () => {
+			const built = await dd_grid.build(true)
+			if (!built) {
+				return render_build_failure({
+					instance	: dd_grid,
+					on_retry	: read_grid
+				})
+			}
+			button_obj.dd_grid = dd_grid
+			return dd_grid.render()
+		}
+		target_div.appendChild( await read_grid() )
+		target_div.classList.remove('hide')
+		target_div.uid = uid
 }//end show_indexations
 
 
@@ -3187,7 +3456,8 @@ const scroll_to_node = (node_to_scroll) => {
 *   3. Moves it in-place (move_to_rank: the number is a rank among the DESCRIPTORS,
 *      the one the order control shows) to derive the new ordered locator list.
 *   4. Updates the live siblings' numbers immediately (sync_children_order;
-*      optimistic — undone when the server refuses).
+*      optimistic — undone when the server refuses; when its answer is LOST the level
+*      is read again, the order may be stored: show_stored_levels).
 *   5. Sends the full ordered locator array to the server.
 * (!) The @param annotation listed 'mixed new_value' which is a leftover from
 * an earlier signature; only value is accepted. Flagged; not changed.
@@ -3275,9 +3545,12 @@ ts_object.prototype.save_order = async function( value ) {
 			// a refused sibling list (resource.conflict) carries its own public
 			// sentence ("reload the tree"); the code's generic label would hide it
 			const api_error = api_response?.error
-			throw new Error(request_failed(api_response)
-				? ((api_error?.code==='resource.conflict' && api_error.message) || error_text(api_error))
-				: 'Error on save order response')
+			throw new Error(
+				request_failed(api_response)
+					? ((api_error?.code==='resource.conflict' && api_error.message) || error_text(api_error))
+					: 'Error on save order response',
+				{ cause: api_error }
+			)
 		}
 
 		// Success notification
@@ -3289,13 +3562,22 @@ ts_object.prototype.save_order = async function( value ) {
 
 	} catch (error) {
 		console.error('[ts_object.save_order] Persisting order failed:', error)
-		event_manager.publish('notification', {
-			msg			: `Failed to save new order: ${error.message}`,
-			type		: 'error',
-			remove_time	: 10000
-		})
+		// a lost answer: the order may be stored. Put back, the old list would be sent
+		// whole by the next reorder and undo it (RDA-1322)
+		const is_unknown = outcome_unknown(error.cause)
+		if (is_unknown && await show_stored_levels([parent_instance])) {
+			return false
+		}
+		if (!is_unknown) {
+			event_manager.publish('notification', {
+				msg			: `Failed to save new order: ${error.message}`,
+				type		: 'error',
+				remove_time	: 10000
+			})
+		}
 		// nothing was persisted (e.g. the server refused an out-of-date sibling
-		// list): put the local order back so the tree keeps showing the truth
+		// list), or nobody can tell: put the local order back so the tree keeps showing
+		// the last known order,
 		// by identity, not by the pre-await index: another reorder may have
 		// changed this shared array while the request was in flight
 		const follower		= previous_list[current_data_index + 1]
@@ -3318,8 +3600,8 @@ ts_object.prototype.save_order = async function( value ) {
 * TOGGLE_ND
 * Toggles the visibility of the nd_container (non-descriptor children panel).
 * If currently visible: hides it and returns.
-* If hidden and children are already in the DOM: shows it and returns.
-* If hidden and no children yet: fetches children data from the API,
+* If hidden and the level's non-descriptors are in it: shows it and returns.
+* If hidden and they are not (level never loaded, or the panel drawn anew): fetches children data from the API,
 * renders them into children_container, then shows nd_container.
 * (!) @return annotation in original said 'bool', but the function is async
 * and the actual contract is Promise<boolean>. Corrected here.
@@ -3351,11 +3633,11 @@ ts_object.prototype.toggle_nd = async function(button_obj) {
 		return true;
 	}
 
-	// If already is loaded (contains nodes), just show it.
-	// const children_container = self.get_my_parent_container(button_obj, 'children_container')
-	const children_container = self.children_container
-	const has_nodes = children_container.childNodes.length > 0
-	if (has_nodes) {
+	// If the panel already holds them, just show it. Its OWN state is asked: the
+	// children_container may hold the descriptors, or nothing, either way (RDA-1218)
+	const held		= self.children_data?.ar_children_data
+	const expected	= held && held.some(el => el.is_descriptor===false && self.is_root_node!==true)
+	if (held && (!expected || nd_container.hasChildNodes())) {
 		nd_container.classList.remove('hide')
 		return true;
 	}

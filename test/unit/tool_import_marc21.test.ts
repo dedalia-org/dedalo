@@ -39,6 +39,7 @@ import {
 	writeTemporalScratch,
 } from '../../src/core/section/record/temporal_store.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
+import { paragraphAsText } from '../../src/core/tools/import_code_lookup.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import type { ToolResponse } from '../../src/core/tools/module.ts';
 import {
@@ -118,7 +119,7 @@ describe('resolveStagedFile (the staged-name confinement)', () => {
 	test('a traversal name never escapes the staging dir', () => {
 		// AMENDED 2026-08-03 (WC-2026-08-03-chunked-upload-identity): the transform
 		// now prefixes a leading dot ('..' → '_..'), because a dot-leading staged
-		// file would be invisible to listStagedFiles and could collide with the
+		// file would be invisible to listStagedFilesAsync and could collide with the
 		// `.up_<id>` artifact dirs. A traversal payload is therefore neutralized by
 		// the transform itself and lands INSIDE the dir rather than being caught by
 		// the confinement check — which still runs, and is still what the guarantee
@@ -289,13 +290,17 @@ describe('import_files (scratch record in the test3 playground, cleaned up)', ()
 		updated: number;
 		failed: unknown[];
 	}
-	const runImportRaw = async (options: Record<string, unknown>): Promise<ToolResponse> => {
+	const runImportRaw = async (
+		options: Record<string, unknown>,
+		job: { signal?: AbortSignal } = {},
+	): Promise<ToolResponse> => {
 		const loaded = await getLoadedTool('tool_import_marc21');
 		return mustGet(loaded!.module.apiActions.import_files, 'import_files').handler({
 			principal: await resolvePrincipal(-1),
 			userId: SCRATCH_USER,
 			background: false,
 			options,
+			...job,
 		});
 	};
 	/** A batch that RUNS answers ok:true; the report is its data. */
@@ -430,16 +435,36 @@ describe('import_files (scratch record in the test3 playground, cleaned up)', ()
 		expect(await recordsWithCode(String(SCRATCH_ID))).toHaveLength(1);
 	});
 
-	test('a batch with no .mrc entry imports nothing (PHP filter_marc21_files)', async () => {
+	test('a batch with no .mrc entry imports nothing, and says so of each file', async () => {
 		const res = await runImport({
 			section_tipo: 'test3',
 			tool_config: toolConfig,
 			files_data: [{ name: 'notes.txt' }, { name: 'scan.pdf' }],
 			key_dir: KEY_DIR,
 		});
-		expect(res.errors).toEqual([]);
+		expect(res.errors).toEqual([
+			'notes.txt: not imported — only .mrc files are read',
+			'scan.pdf: not imported — only .mrc files are read',
+		]);
+		expect(res.summary).toContain('2 not read');
 		expect(res.created).toBe(0);
 		expect(res.updated).toBe(0);
+	});
+
+	test('RDA-760: a run stopped before its identifiers are looked up writes nothing, and counts every record', async () => {
+		const before = await recordsWithCode(String(SCRATCH_ID));
+		const res = (await runImportRaw(
+			{
+				section_tipo: 'test3',
+				tool_config: toolConfig,
+				files_data: [{ name: MRC, size: 1 }],
+				key_dir: KEY_DIR,
+			},
+			{ signal: AbortSignal.abort() },
+		)) as { data: ImportReport & { stopped: boolean } };
+		expect(res.data).toMatchObject({ stopped: true, created: 0, updated: 0 });
+		expect(res.data.errors[0]).toContain('1 records were not imported');
+		expect(await recordsWithCode(String(SCRATCH_ID))).toEqual(before);
 	});
 
 	test('a missing staged file is a per-file error, not a thrown batch', async () => {
@@ -633,6 +658,7 @@ describe('import_files: server config + ported value semantics (T1-6)', () => {
 		updated: number;
 		errors: string[];
 		failed: { component_tipo?: string; msg?: string }[];
+		warnings: { component_tipo?: string; msg?: string }[];
 	}
 	const handler = async () =>
 		mustGet(
@@ -801,6 +827,7 @@ describe('import_files: server config + ported value semantics (T1-6)', () => {
 		stage('g6.mrc', [
 			rec('g6', { tag: '260', subfields: [['c', 'c1987.']] }),
 			rec('g6n', { tag: '260', subfields: [['c', 's.d.']] }),
+			rec('g6s', { tag: '260', subfields: [['c', '1990-2000']] }),
 		]);
 		const report = await run(
 			configWith({
@@ -816,8 +843,13 @@ describe('import_files: server config + ported value semantics (T1-6)', () => {
 		expect(items).toHaveLength(1);
 		expect((items[0]?.start as { year?: number } | undefined)?.year).toBe(1987);
 		expect(await itemsOf('g6n', DATE)).toEqual([]);
+		// RDA-1390: the span keeps its first year, and the report quotes it
+		expect(await itemsOf('g6s', DATE)).toMatchObject([{ start: { year: 1990 } }]);
+		expect(report.warnings.map((line) => [line.component_tipo, line.msg])).toEqual([
+			[DATE, "the date '1990-2000' was stored as the year 1990 only"],
+		]);
 		expect(
-			report.failed.some((f) => f.component_tipo === DATE && /no year/.test(f.msg ?? '')),
+			report.failed.some((f) => f.component_tipo === DATE && /no exact year/.test(f.msg ?? '')),
 		).toBe(true);
 	});
 
@@ -879,7 +911,52 @@ describe('import_files: server config + ported value semantics (T1-6)', () => {
 		);
 		expect(report.failed).toEqual([]);
 		expect(await valuesOf('g9b', TITLE)).toEqual(['["Cartas"] : selección']);
-		expect(await valuesOf('g9b', NOTE)).toEqual(['<p>[Carta a "La Barraca"]</p>']);
+		expect(await valuesOf('g9b', NOTE)).toEqual(['<p>[Carta a &quot;La Barraca&quot;]</p>']);
+	});
+
+	test('G9c: a note is TEXT in a formatted-text field too — what is in angle brackets is kept and shown (RDA-942)', async () => {
+		const notes = [
+			'Imperfect: lacks <title page> & plates; bound with two pamphlets',
+			'Text at <http://ld.test/x> and Smith <smith@x.test> end',
+			'<p>AT&amp;T</p>',
+		];
+		stage('g9c.mrc', [
+			rec('g9c', ...notes.map((note) => ({ tag: '500', subfields: [['a', note]] }) as FieldSpec)),
+		]);
+		const report = await run(
+			configWith({
+				info: 'Notes',
+				field: ['500'],
+				field_multiple: true,
+				row_separator: '</p><p>',
+				tipo: NOTE,
+			}),
+			'g9c.mrc',
+		);
+		expect(report.failed).toEqual([]);
+		const [stored] = (await valuesOf('g9c', NOTE)) as [string];
+		// the mapping's separator is a paragraph; each paragraph reads back as its note
+		expect(
+			stored
+				.split('</p><p>')
+				.map((part) => paragraphAsText(`<p>${part.replace(/^<p>|<\/p>$/g, '')}</p>`)),
+		).toEqual(notes);
+	});
+
+	test('G9d: an identifier holding & in a formatted-text field finds its record again (RDA-942)', async () => {
+		stage('g9d.mrc', [rec('g9d&co')]);
+		const cfg = {
+			main,
+			map: [
+				{ ...idEntry, tipo: NOTE, ddo_map: [{ tipo: NOTE, section_tipo: SECTION }] },
+				{ info: 'Code', field: '907', subfield: 'a', tipo: CODE },
+			],
+		};
+		expect((await run(cfg, 'g9d.mrc')).created).toBe(1);
+		stage('g9d.mrc', [rec('g9d&co')]);
+		const again = await run(cfg, 'g9d.mrc');
+		expect([again.created, again.updated]).toEqual([0, 1]);
+		await theRecord('g9d&co');
 	});
 
 	test('G5b: a value the strip empties yields nothing — no clear of a twice-bound tipo, no dd_action', async () => {

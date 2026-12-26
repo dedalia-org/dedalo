@@ -47,6 +47,7 @@
 import { EXPLICIT_CONFIG_REQUIRED_MODELS } from '../../concepts/request_config.ts';
 import { sql } from '../../db/postgres.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
+import { resolveDataTipo } from '../../ontology/alias.ts';
 import { LABEL_NODE_MODEL } from '../../ontology/label_node_guard.ts';
 import {
 	getChildTipoModels,
@@ -183,7 +184,10 @@ export async function getMainRelatedSectionTipo(componentTipo: string): Promise<
 	// instead of a raw dd_ontology SELECT per list element — measured 8 times in
 	// ONE read (audit PERF-12). EXACT-model, never relatedTipoByModel: that one
 	// substring-matches, so 'section' would also answer 'section_list'.
-	return await relatedTipoByExactModel(componentTipo, 'section');
+	const own = await relatedTipoByExactModel(componentTipo, 'section');
+	if (own !== null) return own;
+	const dataTipo = await resolveDataTipo(componentTipo);
+	return dataTipo === componentTipo ? null : relatedTipoByExactModel(dataTipo, 'section');
 }
 
 /**
@@ -274,8 +278,16 @@ export async function implicitRelationWalk(
 	return { targetSectionTipo, links };
 }
 
-/** The ontology `relations` array of `sourceTipo` ([] when absent / not an array). */
+/** The relation nodes of `sourceTipo`; a component_alias that declares none reads its target's (WC-020). */
 async function ontologyRelationNodes(sourceTipo: string): Promise<{ tipo?: string }[]> {
+	const own = await declaredRelationNodes(sourceTipo);
+	if (own.length > 0) return own;
+	const dataTipo = await resolveDataTipo(sourceTipo);
+	return dataTipo === sourceTipo ? own : declaredRelationNodes(dataTipo);
+}
+
+/** The ontology `relations` array of `sourceTipo` ([] when absent / not an array). */
+async function declaredRelationNodes(sourceTipo: string): Promise<{ tipo?: string }[]> {
 	const rows = (await sql`
 		SELECT relations FROM dd_ontology WHERE tipo = ${sourceTipo}
 		  AND jsonb_typeof(relations) = 'array'

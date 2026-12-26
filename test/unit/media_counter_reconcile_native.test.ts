@@ -40,6 +40,7 @@ import {
 	reconcileCountersWithMedia,
 	scanMediaSectionIds,
 } from '../../src/core/media/counter_reconcile.ts';
+import { moveToDeleted } from '../../src/core/media/file_ops.ts';
 import { webImageRelDir } from '../../src/core/media/ingest/upload.ts';
 import * as pathModule from '../../src/core/media/path.ts';
 import {
@@ -173,7 +174,46 @@ describe('post-restore counter reconcile against the media tree', () => {
 	 * web folder) with a start-anchored grammar whose loose lang tail swallowed the
 	 * record key, so one crafted upload pinned a counter at INT4_MAX for good.
 	 */
-	test('RCX-097: staging, the web image folder, deleted/ and a key-suffixed name are not evidence', async () => {
+	test('RDA-358: a file the engine retired is evidence, by its owner tag and by nothing else', async () => {
+		const live = join(ROOT, 'image', 'original');
+		const owner = (sectionId: number) => ({ sectionTipo: TIPO, sectionId });
+		// Record 950: created and deleted after the backup. Only deleted/ remembers it.
+		putMediaFile(950, 'original', 'tif');
+		const retired = moveToDeleted(join(live, `${COMPONENT}_${TIPO}_950.tif`), {
+			mediaRoot: ROOT,
+			owner: owner(950),
+			ofRecordDeletion: true,
+		});
+		expect(retired).not.toBeNull();
+		// A file-level retirement of another record names it as well…
+		putMediaFile(940);
+		moveToDeleted(join(live, `${COMPONENT}_${TIPO}_940.jpg`), {
+			mediaRoot: ROOT,
+			owner: owner(940),
+		});
+		// …an ownerless backup, a name written by hand and a bulk run's folder do not.
+		putMediaFile(970);
+		moveToDeleted(join(live, `${COMPONENT}_${TIPO}_970.jpg`), { mediaRoot: ROOT, owner: null });
+		writeFileSync(join(live, 'deleted', `${COMPONENT}_${TIPO}_980.jpg`), 'x');
+		writeFileSync(join(live, 'deleted', `mine_r${TIPO}_985.jpg`), 'x');
+		mkdirSync(join(live, 'deleted', '7'));
+		writeFileSync(join(live, 'deleted', '7', `${COMPONENT}_${TIPO}_990.jpg`), 'x');
+
+		const { witnesses } = await scanMediaSectionIds(ROOT);
+		expect([...(witnesses.get(TIPO)?.ids ?? [])].sort()).toEqual([940, 950]);
+
+		// The restored database: the next record is not born under the dead one's number.
+		const outcome = await reconcileCountersWithMedia({ apply: true, mediaRoot: ROOT });
+		const raise = outcome.raises.find((entry) => entry.sectionTipo === TIPO);
+		expect(raise?.after).toBe(950);
+		expect(raise?.witness).toContain('/deleted/');
+		const next = await insertMatrixRecordWithCounter(TABLE, TIPO, {
+			string: { [COMPONENT]: [{ id: 1, lang: 'lg-nolan', value: 'y' }] },
+		});
+		expect(next).toBe(951);
+	});
+
+	test('RCX-097: staging, the web image folder, an untagged deleted/ name and a key-suffixed name are not evidence', async () => {
 		putMediaFile(4);
 		const crafted = `${COMPONENT}_${TIPO}_2147483647_lg-x_test26_8.jpg`;
 		// Each excluded tree names a HIGHER id than the one managed file, so any
@@ -528,13 +568,13 @@ describe('RCX-097 review: post-restore held covers every apply step that left dr
 	test('media_index with drift 3, applied 1 → held; drift 2, applied 2 → not held', async () => {
 		const spy = spyOn(MEDIA_INDEX_RECONCILE, 'run');
 		try {
-			spy.mockImplementation(async () => ({ drift: 3, applied: 1, detail: {} }));
+			spy.mockImplementation(async () => ({ drift: 3, applied: 1, unjudged: {}, detail: {} }));
 			const held = await runPostRestore({
 				plan: [{ name: 'media_index', apply: true, why: 'gate' }],
 			});
 			expect(held.failed).toEqual([]);
 			expect(held.held).toEqual(['media_index']);
-			spy.mockImplementation(async () => ({ drift: 2, applied: 2, detail: {} }));
+			spy.mockImplementation(async () => ({ drift: 2, applied: 2, unjudged: {}, detail: {} }));
 			const clean = await runPostRestore({
 				plan: [{ name: 'media_index', apply: true, why: 'gate' }],
 			});

@@ -96,6 +96,10 @@ const EXPECTED: Readonly<Record<string, string>> = {
 	domain_taken: 'site_builder.domain_taken',
 	webspace_unavailable: 'site_builder.webspace_unavailable',
 	no_build: 'site_builder.no_build',
+	preview_changed: 'site_builder.preview_changed',
+	site_publishing: 'site_builder.busy',
+	release_gone: 'site_builder.release_gone',
+	public_api_url_missing: 'site_builder.public_address_missing',
 	not_running: 'site_builder.not_running',
 	max_sites: 'site_builder.site_limit',
 	disk_quota: 'site_builder.disk_quota',
@@ -114,6 +118,7 @@ const EXPECTED: Readonly<Record<string, string>> = {
 	turn_interrupted: 'site_builder.turn_interrupted',
 	turn_setup_failed: 'site_builder.turn_setup_failed',
 	turn_agent_exited: 'site_builder.agent_failed',
+	turn_output_too_long: 'site_builder.turn_output_too_long',
 	turn_unit_lost: 'site_builder.failed',
 	turn_agent_killed: 'site_builder.failed',
 	turn_failed: 'site_builder.failed',
@@ -125,6 +130,7 @@ const NEW_CODE_RETRYABLE: Readonly<Record<string, boolean>> = {
 	'site_builder.turn_interrupted': true,
 	'site_builder.turn_setup_failed': false,
 	'site_builder.agent_failed': false,
+	'site_builder.turn_output_too_long': false,
 	'site_builder.replay_failed': false,
 };
 

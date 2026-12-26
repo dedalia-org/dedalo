@@ -45,7 +45,7 @@ import { runtimePathsInsideTree } from '../install/runtime_paths.ts';
 import { isLineTerminator, spacedRestStart } from '../install/text_scan.ts';
 import { getServerState } from '../resolve/server_state.ts';
 import { type Principal, SUPERUSER_ID } from '../security/permissions.ts';
-import { isLoopbackHost } from '../security/ssrf_guard.ts';
+import { isLoopbackHost, readBytesCapped } from '../security/ssrf_guard.ts';
 import { type CodeUpdateSentinel, codeUpdateSentinelPath } from './boot_confirm.ts';
 import {
 	DEDALO_BUILD,
@@ -57,6 +57,7 @@ import { UPDATE_CATALOG } from './catalog.ts';
 import { type DeploymentChannel, detectDeploymentChannel } from './channel.ts';
 import {
 	BUILD_INFO_TREE_PATH,
+	type CodeBuildConfig,
 	DEV_REF,
 	newestPublishableTag,
 	parseDeclaredReleaseTriple,
@@ -111,7 +112,11 @@ import {
 	installedDataVersionVerdict,
 	PANEL_WAIT_MS,
 } from './preconditions.ts';
-import type { ReleaseKind } from './release_identity.ts';
+import {
+	compareReleaseIdentities,
+	parseReleaseVersion,
+	type ReleaseKind,
+} from './release_identity.ts';
 import {
 	type DeleteBlockReason,
 	deletabilityOf,
@@ -188,12 +193,12 @@ function loggedIssueRef(error: unknown): string {
 	return `${issue.code}${request}; the cause is in the server log`;
 }
 
-/** Run a probe that must never take the panel down; any throw becomes `unknown`. */
-function probe(id: string, run: () => StatusCheck): StatusCheck {
+/** Run a probe that must never take the panel down; any throw becomes `unknown` (of `scope`, the ref it judged). */
+function probe(id: string, run: () => StatusCheck, scope?: string): StatusCheck {
 	try {
 		return run();
 	} catch (error) {
-		return check(id, 'unknown', probeFailedDetail(error));
+		return check(id, 'unknown', probeFailedDetail(error), scope);
 	}
 }
 
@@ -1045,27 +1050,24 @@ export interface CodeServerStatus {
  * order the Build button hits (code server → dirs → version → ref → path), so
  * the panel can never promise a build the planner would refuse.
  */
-function buildPlanCheck(source: CodeServerStatus['source']): StatusCheck {
-	return probe('build_plan', () => {
-		if (source.release_ref === null) return check('build_plan', 'unknown', 'no release tag');
-		// the tag's own version is the name; unreadable, there is nothing to plan
-		// (release_version_matches_ref says why) — never the running version
-		if (source.release_version === null) {
-			return check('build_plan', 'unknown', VERSION_TS_PATH, source.release_ref);
-		}
-		const tagRef = qualifiedReleaseTag(releaseTagVersion(source.release_ref) as string);
-		const plan = planCodeBuild(
-			{ version: source.release_version, ref: tagRef },
-			{
-				isCodeServer: config.update.isCodeServer,
-				codeServerGitDir: config.update.codeServerGitDir,
-				codeFilesDir: config.update.codeFilesDir,
-			},
-		);
-		return plan.ok
-			? check('build_plan', 'ok', plan.filePath, source.release_ref)
-			: check('build_plan', 'blocked', plan.error, source.release_ref);
-	});
+function buildPlanCheck(source: CodeServerStatus['source'], server: CodeBuildConfig): StatusCheck {
+	return probe(
+		'build_plan',
+		() => {
+			if (source.release_ref === null) return check('build_plan', 'unknown', 'no release tag');
+			// the tag's own version is the name; unreadable, there is nothing to plan
+			// (release_version_matches_ref says why) — never the running version
+			if (source.release_version === null) {
+				return check('build_plan', 'unknown', VERSION_TS_PATH, source.release_ref);
+			}
+			const tagRef = qualifiedReleaseTag(releaseTagVersion(source.release_ref) as string);
+			const plan = planCodeBuild({ version: source.release_version, ref: tagRef }, server);
+			return plan.ok
+				? check('build_plan', 'ok', plan.filePath, source.release_ref)
+				: check('build_plan', 'blocked', plan.error, source.release_ref);
+		},
+		source.release_ref ?? undefined,
+	);
 }
 
 /** A configured directory that must exist and be writable to publish. */
@@ -1090,23 +1092,27 @@ function directoryCheck(id: string, dir: string | null | undefined): StatusCheck
  * instead of where it lands. Gate for this repo: release_archive_tripwire.
  */
 function archiveShapeCheck(gitDir: string | null, ref: string, scope: string = ref): StatusCheck {
-	return probe('archive_installable', () => {
-		if (gitDir === null) return check('archive_installable', 'unknown', 'no git dir', scope);
-		// `set -o pipefail` is LOAD-BEARING: without it a failing `git archive`
-		// (missing ref, unreadable dir) still exits 0 because `tar` happily
-		// consumes the empty stream — and an empty listing has no symlink lines,
-		// so the check would answer a confident, false `ok`. Found 2026-08-24
-		// against a code-server dir that did not exist.
-		const listing = execFileSync(
-			'bash',
-			['-c', `set -o pipefail; git -C '${gitDir}' archive --format=tar '${ref}' | tar -tvf -`],
-			{ encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 60_000, maxBuffer: 64e6 },
-		);
-		const symlinks = archiveSymlinkNames(listing);
-		return symlinks.length === 0
-			? check('archive_installable', 'ok', undefined, scope)
-			: check('archive_installable', 'blocked', symlinks.join(', '), scope);
-	});
+	return probe(
+		'archive_installable',
+		() => {
+			if (gitDir === null) return check('archive_installable', 'unknown', 'no git dir', scope);
+			// `set -o pipefail` is LOAD-BEARING: without it a failing `git archive`
+			// (missing ref, unreadable dir) still exits 0 because `tar` happily
+			// consumes the empty stream — and an empty listing has no symlink lines,
+			// so the check would answer a confident, false `ok`. Found 2026-08-24
+			// against a code-server dir that did not exist.
+			const listing = execFileSync(
+				'bash',
+				['-c', `set -o pipefail; git -C '${gitDir}' archive --format=tar '${ref}' | tar -tvf -`],
+				{ encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 60_000, maxBuffer: 64e6 },
+			);
+			const symlinks = archiveSymlinkNames(listing);
+			return symlinks.length === 0
+				? check('archive_installable', 'ok', undefined, scope)
+				: check('archive_installable', 'blocked', symlinks.join(', '), scope);
+		},
+		scope,
+	);
 }
 
 /**
@@ -1494,18 +1500,18 @@ export function enginePosture(
  * list of things it asks are two separate, separately-readable jobs.
  */
 function codeServerChecks(
-	gitDir: string | null,
-	filesDir: string | null,
+	server: CodeBuildConfig,
 	source: CodeServerStatus['source'],
 	published: { releases: PublishedRelease[]; unreadable: string[] },
 	publicBaseUrl: string,
 ): StatusCheck[] {
+	const gitDir = server.codeServerGitDir ?? null;
 	return [
-		check('is_a_code_server', config.update.isCodeServer ? 'ok' : 'blocked'),
-		directoryCheck('git_dir', gitDir ?? undefined),
-		directoryCheck('files_dir', filesDir ?? undefined),
+		check('is_a_code_server', server.isCodeServer ? 'ok' : 'blocked'),
+		directoryCheck('git_dir', gitDir),
+		directoryCheck('files_dir', server.codeFilesDir),
 		releaseTagCheck(source),
-		buildPlanCheck(source),
+		buildPlanCheck(source, server),
 		masterRefCheck(source),
 		worktreeCleanCheck(source),
 		archiveShapeCheck(gitDir, releaseTagRefOf(source) ?? DEV_REF, source.release_ref ?? DEV_REF),
@@ -1558,7 +1564,8 @@ function probeRequest(target: PublishedRelease): { url: string; headers: Record<
  */
 async function bodySnippet(response: Response): Promise<string> {
 	try {
-		return (await response.text()).slice(0, 2048);
+		const { bytes } = await readBytesCapped(response, 2048, { overflow: 'truncate' });
+		return new TextDecoder().decode(bytes);
 	} catch {
 		return '';
 	}
@@ -1605,6 +1612,7 @@ async function bodySnippet(response: Response): Promise<string> {
 export async function advertisedUrlReachableCheck(
 	releases: PublishedRelease[],
 	fetchImpl: typeof fetch = fetch,
+	exposed: readonly PublishedRelease['channel'][] = ['master'],
 ): Promise<StatusCheck> {
 	const id = 'advertised_url_reachable';
 	// No `isCodeServer` guard here ON PURPOSE. The caller composes this check
@@ -1614,10 +1622,11 @@ export async function advertisedUrlReachableCheck(
 	// with IS_A_CODE_SERVER=true and would have gone `unknown` anywhere else.
 	// The function's only inputs are its arguments.
 
-	// Only an ADVERTISED release is worth probing: the dev channel is servable
-	// but never named in a manifest, so its reachability answers no question a
-	// consumer will ask.
-	const target = releases.find((release) => release.channel === 'master');
+	// Only an ADVERTISED release is worth probing: the newest archive of any
+	// channel this master exposes (`exposed`, exposedChannels). A channel its
+	// switch keeps off is servable but named in no manifest. Probing stable
+	// releases only left a beta-only master unprobed (RDA-718).
+	const target = releases.find((release) => exposed.includes(release.channel));
 	if (target === undefined) return check(id, 'unknown', 'nothing published yet');
 
 	const { url, headers } = probeRequest(target);
@@ -1650,6 +1659,17 @@ export async function advertisedUrlReachableCheck(
 		reachabilityDetail(response.status, await bodySnippet(response)),
 		url,
 	);
+}
+
+/** The channels this master's manifest names: releases always, the others by their switch. */
+export function exposedChannels(
+	status: Pick<CodeServerStatus, 'dev_channel' | 'prerelease_channel'>,
+): PublishedRelease['channel'][] {
+	return [
+		'master',
+		...(status.prerelease_channel ? (['prerelease'] as const) : []),
+		...(status.dev_channel ? (['dev'] as const) : []),
+	];
 }
 
 /** Turn one non-200 into the sentence that names the layer at fault. */
@@ -1685,14 +1705,17 @@ function hasErrorCode(error: unknown): boolean {
 	return typeof (error as Record<string, unknown>).code === 'string';
 }
 
-export function codeServerStatus(publicBaseUrl: string): CodeServerStatus {
-	const gitDir = config.update.codeServerGitDir ?? null;
-	const filesDir = config.update.codeFilesDir ?? undefined;
-	const source = readSource(gitDir);
+export function codeServerStatus(
+	publicBaseUrl: string,
+	/** The master's switch and directories (a gate builds its own). */
+	server: CodeBuildConfig = config.update,
+): CodeServerStatus {
+	const filesDir = server.codeFilesDir;
+	const source = readSource(server.codeServerGitDir ?? null);
 	const published = readReleases(filesDir, publicBaseUrl);
-	const checks = codeServerChecks(gitDir, filesDir ?? null, source, published, publicBaseUrl);
+	const checks = codeServerChecks(server, source, published, publicBaseUrl);
 	return {
-		is_a_code_server: config.update.isCodeServer,
+		is_a_code_server: server.isCodeServer,
 		checks,
 		ready: !checks.some((entry) => entry.state === 'blocked'),
 		source,
@@ -1732,22 +1755,45 @@ function advertisedRungs(
 		const key = from.join('.');
 		if (seen.has(key)) continue;
 		seen.add(key);
-		rows.push({
-			for_version: key,
-			files: buildCodeUpdateInfo({
-				clientVersion: from,
-				serverVersion: DEDALO_DATA_VERSION,
-				codeFilesDir: filesDir,
-				publicBaseUrl,
-				info: { date: '', entity_id: null, entity: null, host: null },
-			}).files,
-		});
+		rows.push({ for_version: key, files: filesOfferedTo(from, key, filesDir, publicBaseUrl) });
+	}
+	// The prerelease and nightly installations of the running engine's own triple are
+	// offered its stable release (version_walk.ts sameTripleRefusal): a bare triple asks
+	// as that release itself and is not, so they get their own rows (RDA-718).
+	const from = [...(parseReleaseVersion(DEDALO_ENGINE_VERSION)?.triple ?? DEDALO_DATA_VERSION)];
+	const triple = formatVersion(from);
+	for (const asker of [prereleaseAskerOf(triple), `${triple}-dev`]) {
+		rows.push({ for_version: asker, files: filesOfferedTo(from, asker, filesDir, publicBaseUrl) });
 	}
 	return {
 		for_version: formatVersion(DEDALO_DATA_VERSION),
 		files: rows.find((row) => row.for_version === formatVersion(DEDALO_DATA_VERSION))?.files ?? [],
 		rungs: rows,
 	};
+}
+
+/** The running prerelease of `triple`, else its first one: any of them is offered the same stable. */
+function prereleaseAskerOf(triple: string): string {
+	return parseReleaseVersion(DEDALO_ENGINE_VERSION)?.prerelease
+		? DEDALO_ENGINE_VERSION
+		: `${triple}-alpha.1`;
+}
+
+/** The files the real manifest names for one asker (its data triple and its identity). */
+function filesOfferedTo(
+	clientVersion: number[],
+	clientRelease: string,
+	codeFilesDir: string | undefined,
+	publicBaseUrl: string,
+): CodeReleaseItem[] {
+	return buildCodeUpdateInfo({
+		clientVersion,
+		clientRelease,
+		serverVersion: DEDALO_DATA_VERSION,
+		codeFilesDir,
+		publicBaseUrl,
+		info: { date: '', entity_id: null, entity: null, host: null },
+	}).files;
 }
 
 /** The version a ref's own version.ts declares, read from the object store. */
@@ -1768,25 +1814,37 @@ function releaseTagRefOf(source: CodeServerStatus['source']): string | null {
  * publishing it is useful.
  */
 function releaseVersionCheck(gitDir: string | null, tag: string | null): StatusCheck {
-	return probe('release_version_matches_ref', () => {
-		if (gitDir === null || tag === null) {
-			return check('release_version_matches_ref', 'unknown', undefined, tag ?? undefined);
-		}
-		const declared = declaredVersionAtRef(gitDir, `refs/tags/${tag}`);
-		const [state, detail] = tagVersionVerdict(tag, declared);
-		return check('release_version_matches_ref', state, detail, tag);
-	});
+	return probe(
+		'release_version_matches_ref',
+		() => {
+			if (gitDir === null || tag === null) {
+				return check('release_version_matches_ref', 'unknown', undefined, tag ?? undefined);
+			}
+			const declared = declaredVersionAtRef(gitDir, `refs/tags/${tag}`);
+			const [state, detail] = tagVersionVerdict(tag, declared);
+			return check('release_version_matches_ref', state, detail, tag);
+		},
+		tag ?? undefined,
+	);
 }
 
 /** The verdict on what a release tag's own version.ts declares. */
-function tagVersionVerdict(tag: string, declared: string | null): [StatusCheck['state'], string] {
+function tagVersionVerdict(
+	tag: string,
+	declared: string | null,
+	running: string = DEDALO_ENGINE_VERSION,
+): [StatusCheck['state'], string] {
 	// Nothing can be named, so nothing can be built.
 	if (declared === null) return ['blocked', VERSION_TS_PATH];
 	if (declared !== releaseTagVersion(tag)) {
 		return ['blocked', `${tag} declares ${declared} in ${VERSION_TS_PATH}`];
 	}
-	if (declared === formatVersion(DEDALO_DATA_VERSION)) {
-		return ['warn', `${declared} = the running engine — a same-version release is not installable`];
+	// Identity against identity: 7.0.0 IS newer than a running 7.0.0-beta.10 (RDA-718).
+	if (compareReleaseIdentities(declared, running) <= 0) {
+		return [
+			'warn',
+			`${declared} is not newer than the running engine (${running}) — an installation at this version cannot install it`,
+		];
 	}
 	return ['ok', declared];
 }
@@ -1807,4 +1865,9 @@ function advertisedOriginCheck(publicBaseUrl: string): StatusCheck {
 		: check('advertised_origin', 'ok', host);
 }
 
-export const __test = { readRestorePointListing, restorePointsForPanel };
+export const __test = {
+	readRestorePointListing,
+	restorePointsForPanel,
+	tagVersionVerdict,
+	advertisedRungs,
+};

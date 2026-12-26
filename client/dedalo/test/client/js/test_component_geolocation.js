@@ -8,6 +8,7 @@ import {data_manager} from '../../../core/common/js/data_manager.js'
 import {event_manager} from '../../../core/common/js/event_manager.js'
 import {is_empty, component_common} from '../../../core/component_common/js/component_common.js'
 import {ui} from '../../../core/common/js/ui.js'
+import {get_unsaved_instances} from '../../../core/common/js/events.js'
 
 // what change_value publishes for a pick: the caller's last entry was just added
 const PICK = [{ action : 'insert', id : null }]
@@ -2885,6 +2886,38 @@ describe(`COMPONENT_GEOLOCATION MAP DEFINITION IS PRESERVED`, function() {
 		assert.strictEqual(instance.db_data.entries[0].sources[0].attribution, 'Example Org', 'db_data expected untouched')
 
 		await teardown(instance)
+	});
+
+
+
+	it(`the refresh button discards what was drawn: nothing of it is left to save, on the map or in the record`, async function() {
+
+		for (const stored of [stored_entry(), null]) {
+			const { instance, node, map_container } = await build_unmapped_instance('map_def_refresh_drawn', stored, true)
+			await instance.get_map(map_container, 0)
+			instance.layers_loader({ load : 'full' })
+			const drawn = () => Object.values(instance.FeatureGroup).flatMap(group => group.getLayers()).length
+			const before = drawn()
+
+			instance.create_point({ lat : 40, lng : 3 })
+			assert.strictEqual(drawn(), before + 1, 'precondition: the point is drawn')
+			assert.isNotEmpty(instance.data.changed_data, 'precondition: and queued to be saved')
+
+			node.querySelector('.map_reload').click()
+			await tick()
+
+			assert.isEmpty(instance.data.changed_data ?? [], 'leaving the field expected to save nothing')
+			assert.notInclude(get_unsaved_instances(), instance, 'expected no unsaved mark left')
+			assert.strictEqual(drawn(), before, 'the map expected to show the stored shapes only')
+			assert.deepEqual(instance.current_value[0], stored ?? undefined, 'the stored value expected')
+
+			// the next drawing starts from the stored shapes
+			instance.create_point({ lat : 42, lng : 1 })
+			const features = instance.current_value[0].lib_data.flatMap(layer => layer.layer_data.features)
+			assert.strictEqual(features.length, before + 1, 'the discarded point expected gone for good')
+
+			await teardown(instance)
+		}
 	});
 
 

@@ -11,6 +11,7 @@ import { type AgentServer, bootSequence, claimListenTarget, drainServer, listenT
 import { config } from './config';
 import { bootPreflight } from './instance/roots';
 import { repairMediaAtBoot } from './media/repair';
+import { recoverPromotions } from './releases/install';
 import { routeRequest } from './router';
 import { problem } from './util/response';
 
@@ -52,6 +53,9 @@ console.log(`Dédalo publication host agent listening on ${where}`);
 // never holds the event loop and never rejects; puts converge on the same modes. Its
 // `[media.repair]` line closes the pass (gate: tests/index_process.test.ts).
 void repairMediaAtBoot(config);
+
+// A release swap the previous process was stopped in the middle of (releases/promotion.ts): confirmed or taken back.
+void recoverPromotions();
 
 let shuttingDown = false;
 

@@ -30,11 +30,13 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { saveComponentValue } from '../../src/ai/mcp/tools/records_write.ts';
 import { config } from '../../src/config/config.ts';
+import { RequestBudget, runWithRequestBudget } from '../../src/core/api/request_budget.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { runWithQueryTap } from '../../src/core/db/query_tap.ts';
 import { isDedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { getModelByTipo } from '../../src/core/ontology/resolver.ts';
 import { getChildren, getParentTipo } from '../../src/core/relations/children.ts';
@@ -280,6 +282,48 @@ describe('a children save writes through each child’s parent link', () => {
 		expect(await linksOf(dropped)).toEqual([]);
 		expect(await linksOf(joined)).toHaveLength(1);
 	});
+
+	test('the siblings are read ONCE however many children join, and take consecutive orders (RDA-194)', async () => {
+		const linkMany = async (count: number) => {
+			const parent = await newRecord();
+			const first = await newRecord();
+			await save(parent, [{ action: 'insert', id: null, value: childLocator(first) }]);
+			const joining: number[] = [];
+			for (let at = 0; at < count; at++) joining.push(await newRecord());
+			const { result, report } = await runWithQueryTap(`rda194 ${count}`, () =>
+				save(
+					parent,
+					joining.map((child) => ({ action: 'insert', id: null, value: childLocator(child) })),
+				),
+			);
+			expect(result.ok, result.message).toBe(true);
+			const orders = await Promise.all(joining.map(async (child) => (await orderOf(child))[0]));
+			expect(orders.map((item) => item?.value)).toEqual(joining.map((_, at) => at + 2));
+			// every read of the sibling set: the diff's, the order's, the answer's
+			return report.callers
+				.filter((caller) => caller.frames.includes('readOrderRowsChunked'))
+				.reduce((sum, caller) => sum + caller.count, 0);
+		};
+		const few = await linkMany(2);
+		expect(few).toBeGreaterThan(0); // FLOOR: the filter finds the reads
+		expect(await linkMany(7)).toBe(few);
+	}, 60_000);
+
+	test('unlinking is charged per child, whatever the request spelled (RDA-194)', async () => {
+		const parent = await newRecord();
+		const children = [await newRecord(), await newRecord(), await newRecord()];
+		await save(
+			parent,
+			children.map((child) => ({ action: 'insert', id: null, value: childLocator(child) })),
+		);
+		const empty = () => save(parent, [{ action: 'set_data', id: null, value: [] }]);
+		await expect(runWithRequestBudget(new RequestBudget(2), empty)).rejects.toMatchObject({
+			code: 'request.budget_exceeded',
+		});
+		expect(await childIds(parent)).toHaveLength(3); // rolled back
+		expect((await runWithRequestBudget(new RequestBudget(1000), empty)).ok).toBe(true);
+		expect(await childIds(parent)).toEqual([]);
+	}, 60_000);
 
 	test('remove BY LOCATOR unlinks that child only, and drops the order value paired to its link', async () => {
 		const parent = await newRecord();
@@ -583,6 +627,13 @@ describe('the derived facet: no door replays a children field’s own bytes', ()
 		};
 		if (typeof data.bulk_process_id === 'number') runs.push(data.bulk_process_id);
 		expect(data.derived_skipped).toEqual([CHILDREN_TIPO]);
+		// A run that skipped everything answers every key the reference page lists (RDA-1305).
+		const page = readFileSync(
+			join(import.meta.dir, '../../docs/development/tools/reference/tool_update_cache.md'),
+			'utf8',
+		);
+		const listed = /^Response `data`: `\{ ([^}]+) \}`/m.exec(page)?.[1]?.split(', ') ?? [];
+		expect(Object.keys(data).sort()).toEqual(listed.sort());
 		expect(data.regenerated).toBe(0);
 		expect(await childIds(parent)).toEqual([child]);
 		expect(await linksOf(stranger)).toEqual([]);

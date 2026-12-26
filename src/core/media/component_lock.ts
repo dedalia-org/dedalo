@@ -159,6 +159,7 @@ import {
 	chmodSync,
 	closeSync,
 	existsSync,
+	fchmodSync,
 	linkSync,
 	mkdirSync,
 	openSync,
@@ -173,8 +174,10 @@ import {
 import { hostname } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { DedaloError } from '../errors/dedalo_error.ts';
-import { writeAllSync } from '../files/durable.ts';
+import { isNoHardLinkError, writeAllSync } from '../files/durable.ts';
+import { emit } from '../log/emit.ts';
 import { writeAtomicallySync } from './atomic.ts';
+import { lockFolderWithoutLinks } from './hard_links.ts';
 
 /** Who holds a component lock — the lock file's whole (immutable) content. */
 export interface ComponentLockOwner {
@@ -508,7 +511,8 @@ function heartbeatStaleReason(
 /** Write `token`'s heartbeat (owner only; atomic — a reader never sees half a beat). */
 function writeBeat(path: string, token: string, beat: ComponentLockBeat): void {
 	writeAtomicallySync(heartbeatPath(path, token), (temp) => {
-		writeFileSync(temp, JSON.stringify(beat), { mode: 0o640 });
+		writeFileSync(temp, JSON.stringify(beat), { mode: PROCESSES_FILE_MODE });
+		chmodSync(temp, PROCESSES_FILE_MODE);
 	});
 }
 
@@ -516,12 +520,13 @@ function writeBeat(path: string, token: string, beat: ComponentLockBeat): void {
 function writeExclusive(path: string, body: string): boolean {
 	let fd: number;
 	try {
-		fd = openSync(path, 'wx', 0o640);
+		fd = openSync(path, 'wx', PROCESSES_FILE_MODE);
 	} catch (error) {
 		if (errnoOf(error) === 'EEXIST') return false;
 		throw error;
 	}
 	try {
+		fchmodSync(fd, PROCESSES_FILE_MODE);
 		writeAllSync(fd, Buffer.from(body, 'utf8')); // the whole body (RCZ-213)
 	} finally {
 		closeSync(fd);
@@ -533,6 +538,8 @@ function writeExclusive(path: string, body: string): boolean {
  * Publish a COMPLETE lock with `link()`: the heartbeat first (a reader never
  * sees a lock without one), then the identity written to a private name, then
  * linked to the lock path — EEXIST means another holder won. True when ours.
+ * It is the FIRST link of every hold, of a file this process just wrote: refused as
+ * unsupported, the folder's file system has no hard links, and the refusal says so.
  */
 function createLock(path: string, owner: ComponentLockOwner, holder: string): boolean {
 	writeBeat(path, owner.token, { beat: 0, holder });
@@ -543,8 +550,9 @@ function createLock(path: string, owner: ComponentLockOwner, holder: string): bo
 		return true;
 	} catch (error) {
 		unlinkQuiet(heartbeatPath(path, owner.token));
+		// swallow:probe EEXIST is the answer 'another holder has it'; every other errno is thrown
 		if (errnoOf(error) === 'EEXIST') return false;
-		throw error;
+		throw isNoHardLinkError(error) ? lockFolderWithoutLinks(dirname(path), error) : error;
 	} finally {
 		unlinkQuiet(staged);
 	}
@@ -758,23 +766,44 @@ function reclaimIfStale(
 	then: () => boolean,
 	judge: StaleJudge = (owner) => staleReason(owner, path, context),
 ): boolean {
-	try {
-		return (
+	const reclaimed = unlessUnreadable(
+		path,
+		key,
+		() =>
 			judge(readOwner(path)) !== null &&
 			underReclaimMutex(
 				path,
 				mark,
 				context,
 				() => vacateIfStale(path, key, context, judge) && then(),
-			)
-		);
+			),
+	);
+	return reclaimed === true;
+}
+
+/** `attempt`'s answer; null when the filesystem refused it — the caller takes the lock as BUSY. */
+function unlessUnreadable(path: string, key: string, attempt: () => boolean): boolean | null {
+	try {
+		return attempt();
 	} catch (error) {
 		if (error instanceof DedaloError) throw error;
-		console.error(
-			`[media lock] ${key}: the lock at ${path} cannot be read (${errorText(error)}) — treated as BUSY, never reclaimed`,
-		);
-		return false;
+		// swallow:probe a lock this process cannot judge is BUSY: the operator reads why
+		const what = `${key}: the lock at ${path} ${reclaimFault(error)} — treated as BUSY, never reclaimed`;
+		emit({
+			severity: 'error',
+			subsystem: 'media_lock',
+			event: 'reclaim_refused',
+			error: new Error(what, { cause: error }),
+		});
+		return null;
 	}
+}
+
+/** Why a lock could not be reclaimed: not allowed to take it over, or not readable. */
+function reclaimFault(error: unknown): string {
+	return errnoOf(error) === 'EPERM'
+		? `was read, but this user may not take it over (${errorText(error)}): it belongs to another user and is not writable by the shared group`
+		: `cannot be read (${errorText(error)})`;
 }
 
 /**
@@ -1002,8 +1031,26 @@ function linkIntoShare(lock: string, entry: string): RegisterOutcome {
  * than the creator's primary one. Nothing outside the group gets anything.
  * Applied with chmod after the mkdir: mkdir's mode is masked by the umask
  * (a 022 umask turned 0o2770 into 0o2750, the very defect).
+ *
+ * THE SETGID BIT IS A WISH, NEVER A CONDITION. The shipped systemd units set
+ * RestrictSUIDSGID=yes, whose filter answers EPERM to any mkdir or chmod whose mode names
+ * the bit, and exFAT refuses it to everybody. So the mkdir never names it (Linux ignores it
+ * there anyway: a directory made inside a setgid one takes the bit and the group from the
+ * kernel), and a refused chmod falls back to {@link PROCESSES_DIR_MODE_PLAIN}. Instances of
+ * several users then need the processes dir made by the operator (PRODUCTION §8.1).
  */
 export const PROCESSES_DIR_MODE = 0o2770;
+const PROCESSES_DIR_MODE_PLAIN = 0o770;
+
+/**
+ * THE MODE OF ITS FILES (lock, heartbeat; a registration and a tombstone are links to the
+ * lock, so they share it): owner + GROUP read and write. A dead holder's lock is taken over
+ * by hard-linking it, and Linux (fs.protected_hardlinks) lets a user link another user's
+ * file only when it may read AND write it: at 0640 a second user's instance could judge the
+ * lock dead and never reclaim it (RDA-394). chmod after the creation, as for the
+ * directories: the umask narrows an open mode.
+ */
+const PROCESSES_FILE_MODE = 0o660;
 
 /**
  * mkdir a processes-tree directory (recursive or one level) and give the dirs IT
@@ -1013,13 +1060,13 @@ export const PROCESSES_DIR_MODE = 0o2770;
  */
 export function makeProcessesTreeDir(dir: string, recursive: boolean): void {
 	const first = createDirTolerant(dir, recursive);
-	if (first !== null) chmodCreatedChain(dir, first);
+	if (first !== null) openCreatedChain(dir, first, recursive);
 }
 
 /** mkdir; the first directory it CREATED, or null when everything existed. */
 function createDirTolerant(dir: string, recursive: boolean): string | null {
 	try {
-		const created = mkdirSync(dir, { recursive, mode: PROCESSES_DIR_MODE });
+		const created = mkdirSync(dir, { recursive, mode: PROCESSES_DIR_MODE_PLAIN });
 		return recursive ? (created ?? null) : dir;
 	} catch (error) {
 		if (errnoOf(error) !== 'EEXIST') throw error;
@@ -1028,27 +1075,73 @@ function createDirTolerant(dir: string, recursive: boolean): string | null {
 }
 
 /**
- * chmod every directory from `dir` up to `first` (the first one created) — never
- * above it: an ancestor that existed keeps its operator's mode. A directory that
- * VANISHED in between is not an error: a share dir is rmdir'd by a whole holder
+ * Give {@link PROCESSES_DIR_MODE} to every directory from `dir` up to `first` (the first one
+ * created) — never above it: an ancestor that existed keeps its operator's mode. A directory
+ * that VANISHED in between is not an error: a share dir is rmdir'd by a whole holder
  * finding it vacant, and the share protocol makes it again on its next step.
  */
-function chmodCreatedChain(dir: string, first: string): void {
+function openCreatedChain(dir: string, first: string, tellRefusal: boolean): void {
 	const top = resolve(first);
 	for (let at = resolve(dir); ; at = dirname(at)) {
-		if (!chmodIfPresent(at)) return;
+		if (!openToGroup(at, tellRefusal)) return;
 		if (at === top || at === dirname(at)) return;
 	}
 }
 
-/** chmod to PROCESSES_DIR_MODE; false when the path is gone (ENOENT). */
-function chmodIfPresent(path: string): boolean {
+/**
+ * One directory this process just made: false when the path is gone (ENOENT). Left alone when
+ * it inherited the whole mode. Where setgid is refused (EPERM: the unit's filter, exFAT and FAT)
+ * the group still gets its access, and the refusal is logged for the tree's own folders
+ * (`tellRefusal`: made once in an installation's life, not one per lock). A folder the group
+ * cannot write is always logged, lock by lock: another user's instance is shut out there (a
+ * customised unit whose umask is not 0007). Thrown, it stopped the start of every systemd installation.
+ */
+function openToGroup(path: string, tellRefusal: boolean): boolean {
 	try {
+		if (hasMode(path, PROCESSES_DIR_MODE)) return true;
 		chmodSync(path, PROCESSES_DIR_MODE);
 		return true;
 	} catch (error) {
+		// swallow:probe ENOENT is the answer 'gone'; a refused mode is logged by its own rule
 		if (errnoOf(error) === 'ENOENT') return false;
-		throw error;
+		if (!isNoHardLinkError(error)) throw error;
+		return openWithoutSetgid(path, tellRefusal, error);
+	}
+}
+
+function hasMode(path: string, mode: number): boolean {
+	return (statSync(path).mode & mode) === mode;
+}
+
+/** The mode without the refused bit, and the refusal said when somebody can act on it. */
+function openWithoutSetgid(path: string, tellRefusal: boolean, refusal: unknown): boolean {
+	const groupMayWrite = giveGroupAccess(path);
+	if (groupMayWrite === null) return false;
+	if (tellRefusal || !groupMayWrite)
+		emit({
+			severity: 'warn',
+			subsystem: 'media_lock',
+			event: 'directory_mode_not_kept',
+			fields: { path, group_may_write: groupMayWrite },
+			error: refusal,
+		});
+	return true;
+}
+
+/**
+ * May the group write there now? null = the folder is gone. One that took setgid from its
+ * parent is left as it is: a chmod without the bit would drop it.
+ */
+function giveGroupAccess(path: string): boolean | null {
+	try {
+		if (!hasMode(path, PROCESSES_DIR_MODE_PLAIN) && !hasMode(path, 0o2000))
+			chmodSync(path, PROCESSES_DIR_MODE_PLAIN);
+		return hasMode(path, PROCESSES_DIR_MODE_PLAIN);
+	} catch (error) {
+		// swallow:probe gone, or a file system that keeps no mode at all: the caller logs it
+		if (errnoOf(error) === 'ENOENT') return null;
+		if (!isNoHardLinkError(error)) throw error;
+		return false;
 	}
 }
 

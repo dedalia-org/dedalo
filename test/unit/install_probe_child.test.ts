@@ -36,6 +36,7 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { PROBE_NAMES } from '../../src/core/install/install_probe.ts';
 import { probeChildEnv } from '../../src/core/install/install_probe_client.ts';
 import {
 	INSTALLER_IDENTITY_SEAM,
@@ -128,7 +129,7 @@ const HOSTING: ScratchIdentity = {
 function scratchIdentityHost(name: string, extra: readonly string[] = []): string {
 	const root = join(scratchRoot, name);
 	const variant = HOST_VARIANTS.find((item) => item.os === 'el10') as HostVariant;
-	for (const [path, content] of hostFiles(variant)) {
+	for (const [path, content] of hostFiles(variant, null, HOSTING)) {
 		const real = join(root, path);
 		if (path.endsWith('/')) mkdirSync(real, { recursive: true });
 		else {
@@ -445,7 +446,13 @@ describe('a probe writes no server state (campaign 3 C3-20)', () => {
 		return { ...env, DEDALO_PRIVATE_DIR: privateDir, DEDALO_INSTALL_PRIVATE_DIR: privateDir };
 	}
 
-	test('a System check through the real client leaves an empty parent EMPTY (no ../private, no ts_state.json, no session store)', () => {
+	/** What the catalog probe needs: a local source, so nothing is asked of a network. */
+	const catalogAnswers = () => ({
+		update_servers: 'none',
+		ontology_source: writeSource(join(scratchRoot, 'c320_source')),
+	});
+
+	test('EVERY probe through the real client leaves an empty parent EMPTY (no ../private, no ts_state.json, no session store)', () => {
 		const parent = mkdtempSync(join(scratchRoot, 'c320_'));
 		const privateDir = join(parent, 'private');
 		const driver = join(scratchRoot, 'c320_driver.ts');
@@ -454,8 +461,19 @@ describe('a probe writes no server state (campaign 3 C3-20)', () => {
 			[
 				`import { childProbes } from ${JSON.stringify(join(ROOT, 'src/core/install/install_probe_client.ts'))};`,
 				`const probes = childProbes({ execPath: process.execPath, cwd: ${JSON.stringify(ROOT)} });`,
-				"const outcome = await probes.system('docker');",
-				'console.log(JSON.stringify({ ok: outcome.ok, rows: (outcome.rows ?? []).length }));',
+				"const nowhere = { route: 'developer', entity: 'probe', db_database: 'zz_probe_absent', db_username: 'zz_probe_role', db_host: '127.0.0.1', db_port: '1', diffusion: true, mysql_host: '127.0.0.1', mysql_port: '1', mysql_username: 'zz_probe', mailer: true, smtp_host: '', media_path: 'media/here' };",
+				'const run = {',
+				"	system: () => probes.system('docker'),",
+				'	identity: () => probes.identity(nowhere),',
+				"	db: () => probes.database(nowhere, 'x'),",
+				'	media: () => probes.media(nowhere),',
+				"	diffusion: () => probes.diffusion(nowhere, 'x'),",
+				"	mailer: () => probes.mailer(nowhere, 'x'),",
+				`	catalog: () => probes.ontologyCatalog(${JSON.stringify(catalogAnswers())}, {}),`,
+				'};',
+				'const answers = {};',
+				'for (const [name, probe] of Object.entries(run)) answers[name] = await probe();',
+				'console.log(JSON.stringify(answers));',
 			].join('\n'),
 		);
 		const proc = Bun.spawnSync([process.execPath, 'run', driver], {
@@ -466,11 +484,30 @@ describe('a probe writes no server state (campaign 3 C3-20)', () => {
 		});
 		expect(proc.exitCode, proc.stderr.toString()).toBe(0);
 		const out = JSON.parse(proc.stdout.toString().trim().split('\n').at(-1) as string);
-		expect(out.rows).toBeGreaterThan(2); // anti-vacuity: the check ran
+		// Anti-vacuity: every probe there is ran, and the two whose answer is known answered.
+		expect(Object.keys(out).sort()).toEqual([...PROBE_NAMES].sort());
+		expect(out.system.rows.length).toBeGreaterThan(2);
+		expect(out.catalog.ok, JSON.stringify(out.catalog).slice(0, 300)).toBe(true);
 		expect(readdirSync(parent)).toEqual([]);
 	}, 60000);
 
-	test('the bare probe child, without the client, writes none either (config/ is a pure leaf since bedb3764e5)', () => {
+	test('control: the bare catalog probe, without the client, DOES create the session store', () => {
+		// The trap is real (RDA-1574): the catalog's module graph opens the store at import.
+		const parent = mkdtempSync(join(scratchRoot, 'c320_catalog_'));
+		const proc = Bun.spawnSync([process.execPath, 'run', CHILD], {
+			cwd: ROOT,
+			env: operatorEnv(join(parent, 'private')),
+			stdin: Buffer.from(
+				JSON.stringify({ probe: 'catalog', answers: catalogAnswers(), secrets: {}, prior_env: {} }),
+			),
+			stdout: 'pipe',
+			stderr: 'pipe',
+		});
+		expect(proc.exitCode, proc.stderr.toString()).toBe(0);
+		expect(readdirSync(join(parent, 'private'))).toContain('dedalo_ts_sessions.sqlite');
+	}, 60000);
+
+	test('the bare System check, without the client, writes none either (config/ is a pure leaf since bedb3764e5)', () => {
 		const parent = mkdtempSync(join(scratchRoot, 'c320_bare_'));
 		const proc = Bun.spawnSync([process.execPath, 'run', CHILD], {
 			cwd: ROOT,

@@ -50,6 +50,8 @@
  *                         transaction / deferred / commit-only / ceiling-lift
  *                         stores, withTransaction, the maintenance unit,
  *                         savepoints, statement budgets.
+ *   cache_channel.ts    — LISTEN/NOTIFY between the processes of one database: a
+ *                         write here clears the caches there (RDA-1445).
  *   locks.ts            — advisory locks, the process liveness lease,
  *                         dedicated sessions, closeDatabasePool.
  */
@@ -61,6 +63,14 @@ export {
 	readCancelTarget,
 	readTransactionStatus,
 } from './backend_cancel.ts';
+export type { CacheChannelState, CacheDelivery } from './cache_channel.ts';
+export {
+	announceCacheChange,
+	cacheChannelState,
+	settleCacheNotices,
+	startCacheChannel,
+	stopCacheChannel,
+} from './cache_channel.ts';
 export {
 	acquireNodeLock,
 	acquireValueClaimLock,
@@ -99,6 +109,7 @@ export {
 	registerCommitAction,
 	registerCommitActionOnce,
 	registerCommitMark,
+	registerCommitTail,
 	runDetachedFromTransaction,
 	runWithoutStatementTimeout,
 	savepointStatementOf,

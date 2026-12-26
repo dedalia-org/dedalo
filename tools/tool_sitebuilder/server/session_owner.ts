@@ -138,9 +138,8 @@ export async function ensureSessionOwnerTable(): Promise<void> {
  * able to TRANSFER ownership, or the ownership check would be defeated by
  * replaying a session_start with a chosen id.
  *
- * Throws on failure. The caller (sessionStart) decides what that means — the
- * daemon has already started the agent by then, so the failure is logged loudly
- * and the session is left admin-only rather than being reported as never started.
+ * Written BEFORE the daemon is asked (RDA-442), so it THROWS on failure and nothing
+ * is started: an agent nobody may stop is what a missing row would leave.
  */
 export async function recordSessionOwner(
 	sessionId: string,
@@ -238,6 +237,44 @@ export async function ownedSessionIds(slug: string, userId: number): Promise<Set
 	if (instance === null) return new Set();
 	const rows = await queryOwnedSessionRows(slug, userId, instance);
 	return new Set((rows ?? []).map((row) => row.session_id));
+}
+
+/**
+ * Every session the account owns on the paired daemon, by site — what a revocation stops
+ * (revoked_turns.ts). Unlike the reads above it THROWS on a failed query: "none" would report
+ * an access as ended while its agent works. No ledger table yet means no session was started.
+ */
+export async function ownedSessionsBySite(userId: number): Promise<Map<string, Set<string>>> {
+	const bySite = new Map<string, Set<string>>();
+	const instance = pairedInstance();
+	if (instance === null || !(await ledgerExists())) return bySite;
+	const rows = (await sql.unsafe(
+		`SELECT slug, session_id FROM "${SESSION_OWNER_TABLE}" WHERE user_id = $1 AND instance = $2`,
+		[userId, instance],
+	)) as { slug: string; session_id: string }[];
+	for (const row of rows) {
+		bySite.set(row.slug, (bySite.get(row.slug) ?? new Set()).add(row.session_id));
+	}
+	return bySite;
+}
+
+async function ledgerExists(): Promise<boolean> {
+	const rows = (await sql.unsafe('SELECT to_regclass($1) IS NOT NULL AS found', [
+		SESSION_OWNER_TABLE,
+	])) as { found: boolean }[];
+	return rows[0]?.found === true;
+}
+
+/**
+ * Drop the row of a session the daemon refused to start. Best effort: the id names nothing,
+ * and the retention rule sweeps what is left.
+ */
+export async function forgetSession(sessionId: string): Promise<void> {
+	try {
+		await sql.unsafe(`DELETE FROM "${SESSION_OWNER_TABLE}" WHERE session_id = $1`, [sessionId]);
+	} catch (error) {
+		reportDegraded('tool_sitebuilder', 'session_owner_delete_failed', error);
+	}
 }
 
 /**

@@ -264,5 +264,9 @@
 		&:empty {
 			display: none;
 		}
+		// an answer that did nothing (another drain holds the queue)
+		&.state_warning {
+			border-left: 3px solid @dd_warn_line;
+		}
 	}
 }

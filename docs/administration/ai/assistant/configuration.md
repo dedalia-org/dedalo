@@ -46,9 +46,16 @@ Every assistant setting lives in `../private/.env` and is read once at boot. All
 |---|---|---|
 | `DEDALO_AGENT_SYSTEM_PROMPT_APPEND` | *(unset)* | Deployment-specific text appended to the built-in system prompt (after the invariants; it can extend, never reorder them). Use it to add institution context — *"This is the archive of the Museum of X; prefer Catalan labels; the main collection is oral history."* Boot-stable, so it stays inside the cached prompt prefix. |
 
+### Load
+
+| Key | Default | Effect |
+|---|---|---|
+| `DEDALO_AGENT_MAX_TOOL_CALLS_PER_TURN` | `16` | How many of the tool calls one model turn asks for are run (1–32). The calls past it are not run: the model is told so and can ask again in its next turn. |
+| `DEDALO_AGENT_TOOL_CONCURRENCY` | `4` | How many of those calls run at the same time (1–8). Lower it to reduce the load one conversation puts on the database. |
+
 ### AI spend limits
 
-Every conversation turn is one **run** against the user's daily AI limits, checked before the model is called. Before **each** model call a run reserves that call's most possible cost — an upper bound of its input (the request's bytes, each image at a fixed ceiling) plus the model's per-turn output limit — and a call that would pass the limit is refused before it is made. After the call the reservation is replaced by every token the model reports: input, output, and the tokens it wrote to or read from its prompt cache. A model that reports no usage, or a call that fails, keeps the whole reservation charged. A user whose limit is used up gets `ai.budget_exhausted` (429) with the time it resets (midnight UTC) — as a normal error, never an opened stream. Nobody is exempt, administrators and root included. The searches the assistant makes inside a conversation belong to that run.
+Every conversation turn is one **run** against the user's daily AI limits, checked before the model is called. Before **each** model call a run reserves that call's most possible cost — an upper bound of its input (the request's bytes, each image at a fixed ceiling) plus the model's per-turn output limit — and a call that would pass the limit is refused before it is made. After the call the reservation is replaced by every token the model reports: input, output, and the tokens it wrote to or read from its prompt cache. A model that reports no usage, or a call that fails, keeps the whole reservation charged. A user whose limit is used up gets `ai.budget_exhausted` (429) with the time it resets (midnight UTC) — as a normal error, never an opened stream. Nobody is exempt, administrators and root included. Each semantic search the assistant makes inside a conversation also counts one *query embedding*; its other searches cost nothing more.
 
 The limits are **not** `.env` settings: they are data, edited in the *AI usage* group of each profile and of each user (Administration).
 
@@ -61,7 +68,7 @@ The limits are **not** `.env` settings: they are data, edited in the *AI usage* 
 
 Each limit is resolved **on its own**, at every request: the user's value when it is filled in, otherwise the value of the user's profile, otherwise **0**. A limit of 0 refuses every request of that kind — an explicit 0 on the user too, even when the profile allows more — and there is no "unlimited" value. A fresh installation starts with every limit empty, so every AI request is refused until an administrator sets limits on the profiles (or users) that may spend. A change takes effect at the next request. A filled-in value that is not a number, or is negative, counts as 0 — it never falls back to the profile.
 
-A user cannot raise their own limit. On their **own** user record the four user limits are read-only for anyone who is not a global administrator, whatever their profile grants on the *Users* section; the same grant still lets a user manager set **other** users' limits. A refusal with limit 0 means no limit is set (or 0 was set): waiting for the reset does not help, an administrator has to set one.
+A user cannot raise their own limit. On their **own** user record the four user limits are read-only for everyone, global administrators included, whatever their profile grants on the *Users* section; the same grant still lets a user manager set **other** users' limits. An administrator who needs another value for themselves asks another administrator (or `root`), or sets the limit on their profile. A refusal with limit 0 means no limit is set (or 0 was set): waiting for the reset does not help, an administrator has to set one.
 
 The day's usage of every user is the **AI usage** section under Administration (`dd660`): one record per user and UTC day, with the four counters. An administrator reads it and may correct it like any section.
 
@@ -97,12 +104,12 @@ Read the privacy lines together: external conversations *may* touch public recor
 
 ## Request limits (fixed in code)
 
-These bound each request to keep one chat turn from becoming a denial-of-service or a runaway cost. They are not env-tunable:
+These bound each request to keep one chat turn from becoming a denial-of-service or a runaway cost. They are not env-tunable (how many tool calls run is: see [Load](#load)):
 
 | Limit | Value | What it bounds |
 |---|---|---|
 | Question length | 32,768 chars | one user message |
-| History entries | 64 | prior turns the client resends |
+| History entries | 64 | prior turns the client resends (the returned `history` is trimmed below it, oldest first) |
 | History size | 256 KB | total resent history text |
 | Images per turn | 8 | attachments on one message |
 | Image size | ~5 MiB each | one attachment (uploaded first, sent by reference) |
@@ -110,6 +117,8 @@ These bound each request to keep one chat turn from becoming a denial-of-service
 | Inline images | 3,000,000 base64 chars per turn (~2.2 MB) | images sent inside the request by an integrator instead of uploaded |
 | Context summary | 2,000 chars | the current-record context blurb |
 | Loop iterations | 12 | model turns per question (a runaway-loop backstop) |
+| Tool result size | 65,536 chars | one tool result fed back to the model; a larger one is refused and the model is told to narrow the call |
+| Tool results per model turn | 262,144 chars | all the results one model turn feeds back, together |
 
 Accepted image types: JPEG, PNG, WebP, GIF.
 
@@ -120,3 +129,5 @@ Accepted image types: JPEG, PNG, WebP, GIF.
 **Precedence.** The real process environment wins over `../private/.env`. Administrators upgrading an existing installation can keep existing `DEDALO_*` lines; where a TS-native name differs, the legacy spelling is honoured as a fallback (the sample.env marks the aliased pairs).
 
 **Not to be confused:** the `DEDALO_MCP_*` keys (`DEDALO_MCP_USER_ID`, `DEDALO_MCP_ALLOW_WRITE`, `DEDALO_MCP_WRITE_SECTIONS`, `DEDALO_MCP_MEDIA_IMPORT_DIR`, `DEDALO_MCP_MEDIA_MAX_BYTES`) configure the **stand-alone MCP server** — a separate process (`bun run src/ai/mcp/server.ts`) that exposes the same tool registry to *external* MCP clients (Claude Desktop, Claude Code) over stdio, as one fixed service user. They have **nothing** to do with the in-app assistant, which always runs as the logged-in browser user via the `DEDALO_AGENT_*` keys above. Configuring one does not affect the other.
+
+**It is another process than the web server.** A record is read from the database at each call, so its values are current. What a process keeps in memory (the label of a linked record, a list of options, the ontology) is dropped when the other one changes it: the two tell each other through the database, in both directions, so no restart is needed. This does not work through a connection pooler in transaction mode (PgBouncer). The log then says `notices_undelivered` and the web server's `/health` lists `cache_notices_undelivered`: use a direct connection or a pooler in session mode, or restart the MCP server (reconnect the client) after an ontology change.

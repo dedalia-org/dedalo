@@ -40,9 +40,11 @@ import { readMatrixRecord } from '../../src/core/db/matrix.ts';
 import { getPoolStats, sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { DedaloError } from '../../src/core/errors/index.ts';
 import { writeAtomically } from '../../src/core/media/atomic.ts';
+import * as pdfEngine from '../../src/core/media/engine/pdf.ts';
 import { runBinary } from '../../src/core/media/engine/spawn.ts';
 import { fileFingerprint, stillSameFile } from '../../src/core/media/file_fingerprint.ts';
 import { stagingDir } from '../../src/core/media/ingest/add_file.ts';
+import { ingestAndPersist } from '../../src/core/media/ingest/ingest_and_persist.ts';
 import * as pdfTranscription from '../../src/core/media/ingest/pdf_transcription.ts';
 import {
 	buildTranscriptionHtml,
@@ -56,19 +58,22 @@ import {
 	ocrRefusal,
 	processUploadedFile,
 } from '../../src/core/media/ingest/process_uploaded_file.ts';
-import { mediaJobs } from '../../src/core/media/jobs.ts';
+import { type JobRecord, mediaJobs } from '../../src/core/media/jobs.ts';
 import {
 	buildMediaLocation,
 	type MediaIdentity,
 	type MediaPathOptions,
 } from '../../src/core/media/path.ts';
 import {
+	__test,
 	assertCurrentBeforeRename,
 	assertOcrCurrent,
 	OcrDiscarded,
 	submitPdfOcr,
 } from '../../src/core/media/pdf_ocr.ts';
 import { readStoredMediaItems } from '../../src/core/media/tool_support.ts';
+import * as pdfExtract from '../../src/core/media/tools/pdf_extract.ts';
+import * as ontologyResolver from '../../src/core/ontology/resolver.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { readComponentItems } from '../../src/core/resolve/component_data.ts';
 import { currentDataLang, runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
@@ -77,6 +82,7 @@ import * as saveModule from '../../src/core/section/record/save_component.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import { createBulkProcessRecord } from '../../src/core/tools/import_execute.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import type { ToolActionContext, ToolResponse } from '../../src/core/tools/module.ts';
 import { toolTimeMachineBulkRevert } from '../../tools/tool_time_machine/server/bulk_revert.ts';
@@ -89,6 +95,7 @@ import { sweepBulkRuns, sweepRecordActivityRows } from '../helpers/activity_rows
 import { mustGet } from '../helpers/assert.ts';
 import { scratchMediaRoot } from '../helpers/media_scratch_root.ts';
 import { refusalOf } from '../helpers/refusal.ts';
+import { withScratchAlias } from '../helpers/scratch_component_alias.ts';
 
 const SECTION = 'test3';
 const PDF = 'test85';
@@ -495,6 +502,31 @@ describe.if(HAVE_PDF_TOOLS)('gates 1/2/5: the upload transcribes', () => {
 		expect(rows.every((row) => row.user_id === String(USER_ID))).toBe(true);
 	}, 60_000);
 
+	test('RDA-602: inside a run the transcription joins it — the revert puts the previous text back', async () => {
+		const id = await newRecord();
+		await setText(id, 'CURATED BEFORE THE RUN');
+		const run = await createBulkProcessRecord(SECTION, USER_ID, { bulkLabel: 'RDA-602' });
+		runs.push(run);
+		await textPdf(stagedPath('run.pdf', ROOT), ['IMPORTED BY THE RUN']);
+		await ingestAndPersist(
+			{
+				spec,
+				identity: identityOf(id),
+				pathOpts: scratchPathOpts,
+				userId: USER_ID,
+				keyDir: KEY_DIR,
+				tmpName: 'run.pdf',
+				extension: 'pdf',
+			},
+			{ bulkProcessId: run },
+		);
+		expect(await sliceValue(id)).toContain('IMPORTED BY THE RUN');
+		const reverted = await toolTimeMachineBulkRevert(await context({ bulk_process_id: run }));
+		expect(reverted.ok).toBe(true);
+		runs.push((reverted.data as { bulk_process_id: number }).bulk_process_id);
+		expect(await sliceValue(id)).toBe('CURATED BEFORE THE RUN');
+	}, 60_000);
+
 	test('5 a corrupt PDF: the ingest stands, one message, test97 untouched', async () => {
 		const id = await newRecord();
 		await setText(id, 'UNTOUCHED CURATED TEXT');
@@ -539,6 +571,51 @@ describe.if(HAVE_OCR)('gate 3: OCR as a media job', () => {
 		expect(await sliceValue(id)).toContain('HERITAGE');
 		expect(sha256(master)).toBe(before);
 	}, 600_000);
+});
+
+describe.if(HAVE_PDF_TOOLS)('gate 3b: what a finished OCR job says', () => {
+	/** An "OCR" that copies the PDF and logs `lines` — the outcome, without ocrmypdf. */
+	async function ocrLogging(name: string, lines: string): Promise<JobRecord | null> {
+		const id = await newRecord();
+		await textPdf(stagedPath(`${name}.pdf`, ROOT), ['FIRST PAGE', 'SECOND PAGE']);
+		const result = await ingest(id, `${name}.pdf`, { ocr: true, ocrLang: 'lg-eng' });
+		const argv = spyOn(pdfEngine, 'buildOcrArgv').mockImplementation((source, target) => [
+			...['/bin/sh', '-c', 'cp "$1" "$2"; printf "%b" "$3" >&2', 'sh'],
+			...[source, target, lines],
+		]);
+		try {
+			const jobId = mustGet(result.startOcr, 'startOcr')();
+			await awaitJob(jobId);
+			expect(await sliceValue(id)).toContain('FIRST PAGE');
+			return mediaJobs.status(jobId);
+		} finally {
+			argv.mockRestore();
+		}
+	}
+
+	test('RDA-279: pages Tesseract gave up on END the job as an error naming them; the text stays', async () => {
+		const job = await ocrLogging(
+			'skipped',
+			'    1 Rasterize\\n    2 [tesseract] took too long to OCR - skipping\\n',
+		);
+		expect(job?.status).toBe('error');
+		expect((job?.errors ?? []).join(' ')).toMatch(/not of every page.*page 2,/);
+	}, 60_000);
+
+	test('RDA-277: a finished job names its file relative to the media root', async () => {
+		const job = await ocrLogging('relative', '    1 Rasterize\\n');
+		expect(job?.status, JSON.stringify(job?.errors)).toBe('done');
+		expect((job?.data as { ocr_file: string }).ocr_file).toMatch(/^\/pdf\//);
+		expect(JSON.stringify(job?.data)).not.toContain(ROOT);
+	}, 60_000);
+
+	test('the page lines are found across chunk borders and long logs', () => {
+		const reader = __test.skippedPageReader();
+		reader.read('   12 [tesseract] took too');
+		reader.read(' long to OCR - skipping\n    3 [tesse');
+		reader.read('ract] took too long to OCR - skipping\n[tesseract] took too long\n');
+		expect(reader.pages()).toEqual([3, 12]);
+	});
 });
 
 describe.if(HAVE_PDF_TOOLS)('gate 6: D1 overwrite + notice, D2 fill-if-empty + bulk revert', () => {
@@ -709,6 +786,36 @@ describe.if(HAVE_OCR)('gate 8 (review #1): a stale OCR job writes nothing', () =
 describe.if(HAVE_PDF_TOOLS)(
 	'gate 9 (review #6): a sweep never waits unbounded on a held record',
 	() => {
+		test('fill_empty into a component_alias: the curated text of its target is kept (RDA-085)', async () => {
+			await withScratchAlias(TEXT_AREA, async (alias) => {
+				const id = await newRecord();
+				await textPdf(stagedPath('aliased.pdf'), ['MACHINE TEXT OF THE PDF']);
+				expect((await uploadViaTool(id, 'aliased.pdf')).ok).toBe(true);
+				const items = await readStoredMediaItems(SECTION, id, PDF);
+				const target = spyOn(ontologyResolver, 'relatedTipoByExactModel').mockResolvedValue(alias);
+				const sweep = () =>
+					transcribeStoredPdf({
+						componentTipo: PDF,
+						sectionTipo: SECTION,
+						sectionId: id,
+						items,
+						pathOpts: { initialMediaPath: '', maxItemsFolder: 1000 },
+						userId: USER_ID,
+					});
+				try {
+					await setText(id, 'curated text');
+					expect((await sweep()).status).toBe('kept');
+					expect(await sliceValue(id)).toBe('curated text');
+					// control: emptied, the same call fills it, under the target's key
+					await setText(id, null);
+					expect((await sweep()).status).toBe('written');
+					expect(await sliceValue(id)).toContain('MACHINE TEXT');
+				} finally {
+					target.mockRestore();
+				}
+			});
+		}, 60_000);
+
 		test('fill_empty on a row another session holds → `locked`, nothing written', async () => {
 			const id = await newRecord();
 			await textPdf(stagedPath('held.pdf'), ['HELD RECORD TEXT']);
@@ -761,6 +868,71 @@ describe.if(HAVE_PDF_TOOLS)(
 			// The holder + the waiting sweep, both on the request pool.
 			expect(samples.every((sample) => sample.main >= 2)).toBe(true);
 			expect(outcome.messages.join(' ')).toContain('locked by another session');
+			expect(await sliceValue(id)).toBe('');
+		}, 120_000);
+
+		test('RDA-1304: update_cache NAMES the record whose transcription another session held', async () => {
+			const id = await newRecord();
+			await textPdf(stagedPath('held_sweep.pdf'), ['HELD SWEEP TEXT']);
+			expect((await uploadViaTool(id, 'held_sweep.pdf')).ok).toBe(true);
+			await setText(id, null);
+			// Another session takes the row AFTER the media write and before the text save:
+			// it locks while the text is being extracted, and holds it until the run ends.
+			const hold = Promise.withResolvers<void>();
+			const holders: Promise<void>[] = [];
+			const extract = pdfExtract.extractPdfFileText;
+			const spy = spyOn(pdfExtract, 'extractPdfFileText').mockImplementation(async (...args) => {
+				const locked = Promise.withResolvers<void>();
+				holders.push(
+					withTransaction(async () => {
+						await sql.unsafe(
+							`SELECT section_id FROM "${table}" WHERE section_tipo = $1 AND section_id = $2 FOR UPDATE`,
+							[SECTION, id],
+						);
+						locked.resolve();
+						await hold.promise;
+					}),
+				);
+				await locked.promise;
+				return await extract(...args);
+			});
+			const loaded = await getLoadedTool('tool_update_cache');
+			const sweep = mustGet(loaded?.module.apiActions.update_cache, 'update_cache').handler;
+			let swept: ToolResponse;
+			try {
+				swept = await sweep(
+					await context({
+						section_tipo: SECTION,
+						components_selection: [{ tipo: PDF }],
+						sqo: {
+							section_tipo: [SECTION],
+							filter_by_locators: [{ section_tipo: SECTION, section_id: String(id) }],
+						},
+					}),
+				);
+			} finally {
+				spy.mockRestore();
+				hold.resolve();
+				await Promise.all(holders);
+			}
+			const data = swept.data as {
+				bulk_process_id: number;
+				regenerated: number;
+				locked: number;
+				transcriptions_locked: number;
+				transcription_errors: number;
+				errors: string[];
+			};
+			runs.push(data.bulk_process_id);
+			expect(holders).toHaveLength(1);
+			// the media half landed; only the transcription was held, counted apart
+			expect(data.regenerated).toBe(1);
+			expect(data.locked).toBe(0);
+			expect(data.transcriptions_locked).toBe(1);
+			expect(data.transcription_errors).toBe(0);
+			expect(data.errors).toHaveLength(1);
+			expect(data.errors[0]).toStartWith(`${PDF}#${id}: `);
+			expect(data.errors[0]).toContain('locked by another session');
 			expect(await sliceValue(id)).toBe('');
 		}, 120_000);
 	},

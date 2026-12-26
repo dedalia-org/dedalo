@@ -24,7 +24,7 @@ import { chargeRequestBudget, memoizedForOwner } from '../api/request_budget.ts'
 import { getSearchBuilderFamily } from '../components/registry.ts';
 import { sectionIdAddressSqlValue } from '../concepts/section_id.ts';
 import {
-	FILTER_BOOLEAN_OPERATORS,
+	filterOperatorOf,
 	isReferencedByLeaf,
 	isReferencesLeaf,
 	type SqoFilterLeaf,
@@ -51,6 +51,7 @@ import { buildIriFragment, classifyIri } from './builders/builder_iri.ts';
 import { buildJsonFragment, classifyJson } from './builders/builder_json.ts';
 import { buildNumberFragment, classifyNumber } from './builders/builder_number.ts';
 import { conformReferences } from './builders/builder_references.ts';
+import { buildRelationSearchAncestorFragment } from './builders/builder_relation.ts';
 import { buildSectionIdFragment, classifySectionId } from './builders/builder_section_id.ts';
 import { buildStringFragment, classifyString } from './builders/builder_string.ts';
 import type { BuilderContext, BuilderOpts, BuilderResult, LeafPolarity } from './builders/types.ts';
@@ -60,7 +61,8 @@ import {
 	effectiveOf,
 	extractNormalizedQ,
 	fragment as fragmentResult,
-	splitSearchTerms,
+	splitLeafUnits,
+	TIME_MACHINE_TABLES,
 } from './builders/types.ts';
 import { type HopFloor, hopFloorOf, searchComponentReadable } from './component_key.ts';
 import { firstHopSources, hopScopeClause, renderGroups } from './hop_scope.ts';
@@ -72,6 +74,12 @@ import {
 	type SqlTipo,
 } from './identifier_gate.ts';
 import { fitsInt4Id } from './int4_id.ts';
+import {
+	assertLeafApplied,
+	assertUnaddressedLeafEmpty,
+	leafInputs,
+	sharedTextsOf,
+} from './leaf_law.ts';
 import { requireRelationIndex, searchStoreCovers } from './search_store.ts';
 
 /**
@@ -433,15 +441,6 @@ export async function buildJoinChain(
 	return { joins, lastAlias: previousAlias, lastTable, authorized, hops, admitted, floor };
 }
 
-/** THE operator set (concepts/sqo.ts) — the term budget classes nodes by the same one. */
-const BOOLEAN_OPERATORS: ReadonlySet<string> = new Set(FILTER_BOOLEAN_OPERATORS);
-
-/** Tables with no `relation_search` ancestor index (scalar TM relation data). */
-const TIME_MACHINE_TABLES: ReadonlySet<string> = new Set([
-	'matrix_time_machine',
-	'matrix_activity',
-]);
-
 /**
  * One relation-leaf locator resolved to matrix_relation_index columns:
  * ordered [column, cast, value] triples ready for tuple-IN emission.
@@ -520,8 +519,8 @@ function parseRelationLeafQ(rawQ: unknown): RelationLeafLocator[] {
 /**
  * DEPRECATED format:'function' reader (WC-012): resolve the allowlisted
  * variant name + flattened key into the same locator triples. Unknown names
- * throw (allowlist-only, never interpolated); a malformed key returns null
- * (contributes nothing — the legacy contract).
+ * throw (allowlist-only, never interpolated), and so does a malformed key: dropped,
+ * it listed the whole section as if it were filtered (owner decision 2026-12-23).
  */
 const LEGACY_FLAT_VARIANTS: Record<string, [string, 'text' | 'int'][]> = {
 	relations_flat_st_si: [
@@ -547,7 +546,7 @@ const LEGACY_FLAT_VARIANTS: Record<string, [string, 'text' | 'int'][]> = {
 function parseLegacyFunctionLeaf(leaf: {
 	use_function?: unknown;
 	q?: unknown;
-}): RelationLeafLocator | null {
+}): RelationLeafLocator {
 	// accept both the v6 client spelling and the data_-prefixed form
 	const name = String(leaf.use_function ?? '').replace(/^data_/, '');
 	const columns = Object.hasOwn(LEGACY_FLAT_VARIANTS, name)
@@ -567,21 +566,23 @@ function parseLegacyFunctionLeaf(leaf: {
 	} catch {
 		// not JSON-quoted — use as-is
 	}
-	if (flatKey === '' || !/^[A-Za-z0-9_-]+$/.test(flatKey)) {
-		return null;
-	}
 	const keyParts = flatKey.split('_'); // tipos never contain underscores
-	if (keyParts.length !== columns.length) {
-		return null; // wrong arity for the named variant
-	}
-	const entries: RelationLeafLocator = columns.map(([column, cast], index) => [
-		column,
-		cast,
-		keyParts[index] as string,
-	]);
-	return entries.every(([, cast, val]) => cast !== 'int' || /^-?[0-9]+$/.test(val))
-		? entries
-		: null;
+	const wellFormed =
+		keyParts.length === columns.length &&
+		columns.every(([, cast], index) => FLAT_KEY_PART[cast].test(keyParts[index] as string));
+	if (!wellFormed) refuseLegacyKey(name, flatKey);
+	return columns.map(([column, cast], index) => [column, cast, keyParts[index] as string]);
+}
+
+/** What each part of a flattened key may hold. */
+const FLAT_KEY_PART = { text: /^[A-Za-z0-9-]+$/, int: /^-?[0-9]+$/ } as const;
+
+function refuseLegacyKey(name: string, flatKey: string): never {
+	throw new DedaloError('search.invalid_sqo', {
+		message: `search conform: format 'function' key ${JSON.stringify(flatKey.slice(0, 120))} does not fit '${name}'`,
+		publicMessage:
+			'A saved search holds a link condition that cannot be read: remove it and add it again',
+	});
 }
 
 /** Where a leaf sits: its alias/table and, on a deep path, the hop chain. */
@@ -604,14 +605,13 @@ interface LeafPlacement {
 	keyFloor?: HopFloor | undefined;
 }
 
-/** The locators of a relation/function leaf; null = malformed legacy key (contributes nothing). */
+/** The locators of a relation/function leaf. */
 function relationLeafLocators(
 	leaf: SqoFilterLeaf,
 	leafFormat: 'relation' | 'function',
-): RelationLeafLocator[] | null {
+): RelationLeafLocator[] {
 	if (leafFormat === 'relation') return parseRelationLeafQ(leaf.q);
-	const legacy = parseLegacyFunctionLeaf(leaf as { use_function?: unknown; q?: unknown });
-	return legacy === null ? null : [legacy];
+	return [parseLegacyFunctionLeaf(leaf as { use_function?: unknown; q?: unknown })];
 }
 
 /**
@@ -626,7 +626,6 @@ async function conformRelationLeaf(
 	at: LeafPlacement,
 ): Promise<ConformedFilter> {
 	const locators = relationLeafLocators(leaf, leafFormat);
-	if (locators === null) return { kind: 'leaf', fragment: false };
 	await requireRelationIndex([at.leafTable]);
 	const tokenValues: Record<string, unknown> = {};
 	const conditions = await relationLeafConditions(
@@ -833,12 +832,22 @@ export interface RelationLeafSink {
 	readonly tokenValues: Record<string, unknown>;
 	readonly nextToken: () => string;
 	/**
-	 * The IN lists this sink already bound, by granted-component list (the
-	 * memoized verdict's array — one per section): a leaf's locators share ONE
-	 * list per section (RCZ-007). One sink is one fragment, one typing context —
-	 * the params.ts law lets its sentence reuse its own tokens.
+	 * The IN lists and the section names this sink already bound, by content: one
+	 * fragment names each once (RCZ-007), so equal conditions are equal TEXT and
+	 * can be written once (RDA-136 / RDA-200). One sink is one fragment, one typing
+	 * context — the params.ts law lets its sentence reuse its own tokens.
 	 */
-	inLists?: Map<readonly string[], string>;
+	bound?: Map<string, string>;
+}
+
+/** A condition this sink already holds under `key`, else the one `mint` binds. */
+function boundOnce(sink: RelationLeafSink, key: string, mint: () => string): string {
+	sink.bound ??= new Map();
+	const held = sink.bound.get(key);
+	if (held !== undefined) return held;
+	const minted = mint();
+	sink.bound.set(key, minted);
+	return minted;
 }
 
 /**
@@ -965,7 +974,8 @@ function grantedComponentCondition(
  * The per-section conditions → ONE locator condition. A single keyed section
  * needs no row binding (the row is already bound to it); several are told apart
  * on `r.section_tipo` — the owning row's own section — unless all agree on
- * "unrestricted".
+ * "unrestricted". Sections with the same condition share ONE branch (RDA-200):
+ * the condition may name hundreds of components, and it was written per section.
  */
 export function combineSectionConditions(
 	perSection: readonly [string, string | null][],
@@ -977,13 +987,29 @@ export function combineSectionConditions(
 	if (served.length === perSection.length && served.every(([, condition]) => condition === '')) {
 		return '';
 	}
-	const branches = served.map(([sectionTipo, condition]) => {
-		const name = sink.nextToken();
-		sink.tokenValues[name] = sectionTipo;
-		const bound = `r.section_tipo = ${name}::text`;
+	const sectionsByCondition = new Map<string, string[]>();
+	for (const [sectionTipo, condition] of served) {
+		const names = sectionsByCondition.get(condition) ?? [];
+		names.push(sectionToken(sectionTipo, sink));
+		sectionsByCondition.set(condition, names);
+	}
+	const branches = [...sectionsByCondition].map(([condition, names]) => {
+		const bound =
+			names.length === 1
+				? `r.section_tipo = ${names[0]}`
+				: `r.section_tipo IN (${names.join(', ')})`;
 		return condition === '' ? `(${bound})` : `(${bound} AND ${condition})`;
 	});
 	return `(${branches.join(' OR ')})`;
+}
+
+/** An owning section's bound name, once per sink. */
+function sectionToken(sectionTipo: string, sink: RelationLeafSink): string {
+	return boundOnce(sink, `section\u0000${sectionTipo}`, () => {
+		const name = sink.nextToken();
+		sink.tokenValues[name] = sectionTipo;
+		return `${name}::text`;
+	});
 }
 
 /** An EXPLICIT from_component_tipo: '' when readable, null (loudly) when hidden. */
@@ -1034,19 +1060,18 @@ async function grantedComponents(
  * `r.from_component_tipo IN (…)` over bound tokens — bound ONCE per (sink,
  * granted list): it was re-minted per LOCATOR, K tokens each, so a 2 000-locator
  * leaf of a profile granting K relation components minted 2 000 × K (RCZ-007).
+ * Each list bound charges its length (RDA-136, RDA-200).
  */
 function componentInList(components: readonly string[], sink: RelationLeafSink): string {
-	const held = sink.inLists?.get(components);
-	if (held !== undefined) return held;
-	const names = components.map((componentTipo) => {
-		const name = sink.nextToken();
-		sink.tokenValues[name] = componentTipo;
-		return `${name}::text`;
+	return boundOnce(sink, `components\u0000${components.join('\u0000')}`, () => {
+		chargeRequestBudget(components.length, 'search.relation_component_list');
+		const names = components.map((componentTipo) => {
+			const name = sink.nextToken();
+			sink.tokenValues[name] = componentTipo;
+			return `${name}::text`;
+		});
+		return `r.from_component_tipo IN (${names.join(', ')})`;
 	});
-	const condition = `r.from_component_tipo IN (${names.join(', ')})`;
-	if (sink.inLists === undefined) sink.inLists = new Map();
-	sink.inLists.set(components, condition);
-	return condition;
 }
 
 /**
@@ -1080,13 +1105,15 @@ function noAdmittedSections(scope: SqlFrontierScope): never {
 }
 
 /**
- * The relation leaf's per-locator conditions over `matrix_relation_index`, each
- * a bound tuple of the locator's fields — plus, when the key applies, the SEC-1
- * component key of its `from_component_tipo` (a refused locator is `(1=0)`: it
- * contributes nothing to the OR).
+ * The relation leaf's conditions over `matrix_relation_index`: each DISTINCT
+ * locator a bound tuple of its fields, and — when the key applies — the SEC-1
+ * component key of its `from_component_tipo` written ONCE per group of locators
+ * it holds for (RDA-136: the granted list was repeated in the text of every
+ * locator, per section and per table: a 100 KB request became a 45 MB
+ * statement). A refused locator is `(1=0)`: it contributes nothing to the OR.
  */
 async function relationLeafConditions(
-	locators: readonly RelationLeafLocator[],
+	givenLocators: readonly RelationLeafLocator[],
 	tokenValues: Record<string, unknown>,
 	scope: SqlFrontierScope | undefined,
 	keyedSections: readonly string[] | undefined,
@@ -1101,13 +1128,14 @@ async function relationLeafConditions(
 			return `_Qf${tokenIndex}_`;
 		},
 	};
+	const locators = distinctLocators(givenLocators);
 	// RCY-010: every locator is keyed over every keyed section — charged before
 	// the work (the per-section verdicts themselves are memoized per search).
 	chargeRequestBudget(
 		locators.length * Math.max(1, keyedSections?.length ?? 0),
 		'search.relation_leaf',
 	);
-	const conditions: string[] = [];
+	const tuplesByKey = new Map<string | null, string[]>();
 	for (const locator of locators) {
 		const componentKey = await locatorComponentKey(
 			locator,
@@ -1117,9 +1145,18 @@ async function relationLeafConditions(
 			sink,
 			hopFloor,
 		);
-		conditions.push(locatorCondition(locator, componentKey, sink));
+		const tuples = tuplesByKey.get(componentKey) ?? [];
+		if (componentKey !== null) tuples.push(locatorTuple(locator, sink));
+		tuplesByKey.set(componentKey, tuples);
 	}
-	return conditions;
+	return [...tuplesByKey].map(([componentKey, tuples]) => keyedTuples(componentKey, tuples));
+}
+
+/** The locators, each once (a repeat adds nothing to an OR). */
+function distinctLocators(locators: readonly RelationLeafLocator[]): RelationLeafLocator[] {
+	const distinct = new Map<string, RelationLeafLocator>();
+	for (const locator of locators) distinct.set(JSON.stringify([...locator].sort()), locator);
+	return [...distinct.values()];
 }
 
 /**
@@ -1148,21 +1185,26 @@ function locatorIdsFitInt4(locator: RelationLeafLocator): boolean {
 	);
 }
 
-/** One locator's bound tuple (+ its component key), or `(1=0)` when refused. */
-function locatorCondition(
-	locator: RelationLeafLocator,
-	componentKey: string | null,
-	sink: RelationLeafSink,
-): string {
-	if (componentKey === null) return '(1=0)';
+/** One locator's bound tuple, `r.<column> = <token>` per field. */
+function locatorTuple(locator: RelationLeafLocator, sink: RelationLeafSink): string {
 	const parts: string[] = [];
 	for (const [column, cast, value] of locator) {
 		const name = sink.nextToken();
 		parts.push(`r.${column} = ${name}::${cast}`);
 		sink.tokenValues[name] = value;
 	}
-	if (componentKey !== '') parts.push(componentKey);
-	return `(${parts.join(' AND ')})`;
+	return parts.join(' AND ');
+}
+
+/** The locators one component key holds for, OR-ed, AND that key — or `(1=0)` when refused. */
+function keyedTuples(componentKey: string | null, tuples: readonly string[]): string {
+	if (componentKey === null) return '(1=0)';
+	const [only] = tuples;
+	const anyOf =
+		tuples.length === 1 && only !== undefined
+			? only
+			: `(${tuples.map((tuple) => `(${tuple})`).join(' OR ')})`;
+	return componentKey === '' ? `(${anyOf})` : `(${anyOf} AND ${componentKey})`;
 }
 
 /**
@@ -1177,7 +1219,10 @@ async function conformLeaf(
 	scope?: SqlFrontierScope,
 ): Promise<ConformedFilter> {
 	const path = leaf.path ?? [];
-	if (path.length === 0) return { kind: 'leaf', fragment: false };
+	if (path.length === 0) {
+		assertUnaddressedLeafEmpty(leaf as Record<string, unknown>);
+		return { kind: 'leaf', fragment: false };
+	}
 	assertPathIdentifiers(path); // §7.6 first — every identifier the key and the builder see
 	const keyed = keyedScope(scope);
 	if (keyed === null) return conformLeafBody(leaf, alias, table, scope);
@@ -1252,7 +1297,10 @@ function rowKeyedLeaf(
  * family ignores it, and the effective-properties read is one more (cached)
  * ontology hop per leaf. undefined = the default mode.
  */
-async function leafDateMode(model: string, componentTipo: string): Promise<string | undefined> {
+export async function leafDateMode(
+	model: string,
+	componentTipo: string,
+): Promise<string | undefined> {
 	if (model !== 'component_date') return undefined;
 	const { getEffectivePropertiesByTipo } = await import('../ontology/alias.ts');
 	const properties = (await getEffectivePropertiesByTipo(componentTipo)) as {
@@ -1345,6 +1393,7 @@ async function conformLeafBody(
 
 	const componentTipo = lastStep.component_tipo;
 	if (componentTipo === undefined) {
+		assertUnaddressedLeafEmpty(leaf as Record<string, unknown>);
 		return { kind: 'leaf', fragment: false };
 	}
 
@@ -1370,7 +1419,7 @@ async function conformLeafBody(
 	//   (tipos never contain underscores; the flat key travels as bound
 	//   parameters). Kept so beta-era saved searches keep working; nothing in
 	//   this tree emits it anymore.
-	const leafFormat = (leaf as { format?: unknown }).format;
+	const leafFormat = leaf.format;
 	if (leafFormat === 'relation' || leafFormat === 'function') {
 		return conformRelationLeaf(leaf, leafFormat, {
 			leafAlias,
@@ -1383,25 +1432,14 @@ async function conformLeafBody(
 		});
 	}
 
-	// Ontology resolution. PHP ontology_utils::check_active_tld:271 allowlists
-	// the PSEUDO tipo 'section_id' for SQO paths (the record id addressed as a
-	// component — the rsc80 state-vocabulary fixed_filter is the live user);
-	// there is no ontology node behind it, so resolve its model directly.
-	const model =
-		componentTipo === 'section_id' ? 'component_section_id' : await getModelByTipo(componentTipo);
-	if (model === null) {
-		throw new DedaloError('request.invalid_tipo', {
-			message: `search conform: unknown component tipo '${componentTipo}'`,
-			coordinates: { tipo: componentTipo },
-		});
-	}
-	const column = getColumnNameByModel(model);
-	if (column === null) {
-		throw new DedaloError('request.invalid_model', {
-			message: `search conform: no matrix column for model '${model}'`,
-			coordinates: { tipo: componentTipo, model },
-		});
-	}
+	const { model, column } = await leafModelAndColumn(componentTipo);
+	// one leaf per value of its q list; more than one = alternatives (shallowValues, deepLeaf)
+	const asked: SqoFilterLeaf[] = leafInputs(leaf, model, column).map((input) => ({
+		...leaf,
+		q: input.q,
+		q_operator: input.qOperator,
+	}));
+	if (asked[0] === undefined) return { kind: 'leaf', fragment: false };
 	const translatable = await getTranslatableByTipo(componentTipo);
 	// No clause lang ⇒ search ALL langs — PHP component_common::get_search_query
 	// (class.component_common.php:3683-86) sets lang='all' unconditionally when
@@ -1434,6 +1472,7 @@ async function conformLeafBody(
 		searchStoreCovered:
 			column === 'string' && plan === null ? await searchStoreCovers(leafTable) : false,
 		recordScoped: scope?.principal !== undefined,
+		accentExact: leaf.unaccent === false,
 		// A SHALLOW leaf's own sub-selects read the ROW's table — one per UNION
 		// branch, bound by the assembler (RCX-278); a deep leaf reads its hop's.
 		...(plan === null ? { fromTable: BRANCH_TABLE_TOKEN } : {}),
@@ -1473,17 +1512,15 @@ async function conformLeafBody(
 		isRelation &&
 		!TIME_MACHINE_TABLES.has(leafTable) &&
 		(await getNode(componentTipo))?.model === 'component_autocomplete_hi';
-	const run: LeafRunner = async (q, qOperator, qSplit, opts, how = {}) => {
+	const build: LeafRunner = async (q, qOperator, qSplit, opts, how = {}) => {
 		const ancestor = how.ancestor ?? usesAncestorIndex;
 		const builderContext =
 			how.prefilter === true ? { ...context, searchStoreCovered: true } : context;
 		if (isRelation) {
 			if (ancestor) {
-				const { buildRelationSearchAncestorFragment } = await import(
-					'./builders/builder_relation.ts'
-				);
 				return buildRelationSearchAncestorFragment(q, qOperator, builderContext);
 			}
+			// lazy:cycle the relation registry reaches this module through its datalist search
 			const { getRelationSearchFragmentBuilder } = await import('../relations/registry.ts');
 			const buildFragment = await getRelationSearchFragmentBuilder(model);
 			return buildFragment(q, qOperator, builderContext);
@@ -1491,6 +1528,14 @@ async function conformLeafBody(
 		const family = builderFamily as NonNullable<typeof builderFamily>;
 		return FAMILY_BUILDERS[family](q, qOperator, qSplit, builderContext, opts);
 	};
+	// THE FILTER-LEAF LAW (leaf_law.ts): every family's "no clause" is judged here,
+	// shallow or deep — an empty input contributes nothing, anything else is refused.
+	const run: LeafRunner = async (q, qOperator, qSplit, opts, how) =>
+		assertLeafApplied(
+			await build(q, qOperator, qSplit, opts, how),
+			{ q, qOperator },
+			{ model, tipo: componentTipo },
+		);
 
 	// '!!' (duplicated), shallow AND deep alike: the aggregate reads the leaf's
 	// table restricted, per ROW section, by the caller's record predicate, so a
@@ -1499,22 +1544,23 @@ async function conformLeafBody(
 	// over every record of the table, a cross-project value oracle). The row
 	// sections are the mains (shallow) or the last hop's ADMITTED sections
 	// (deep) — never the client-declared path section (RCY-035 / RCX-281 class).
-	const posOpts = await duplicateAggregateOpts(scope, builderFamily, leaf, {
+	const posOpts = await duplicateAggregateOpts(scope, builderFamily, asked, {
 		sections: relationKeySections(scope, path, admitted),
 		aggTable: context.fromTable ?? leafTable,
 	});
+	const classify = await classifierFor(model, isRelation, builderFamily);
 	if (plan === null) {
-		return {
-			kind: 'leaf',
-			fragment: await run(leaf.q, leaf.q_operator ?? null, leaf.q_split === true, posOpts),
-		};
+		const built =
+			asked.length === 1
+				? await run(asked[0].q, asked[0].q_operator ?? null, leaf.q_split === true, posOpts)
+				: await shallowValues(asked, builderFamily, classify, run, posOpts);
+		return { kind: 'leaf', fragment: built };
 	}
 	// The reversed shape makes the leaf the DRIVING set, so the search-store
 	// prefilter the correlated shape must not carry is exactly what it wants.
 	const prefilter =
 		builderFamily === 'string' && column === 'string' && (await searchStoreCovers(leafTable));
-	const classify = await classifierFor(model, isRelation, builderFamily);
-	return deepLeaf(leaf, plan, componentTipo, builderFamily, classify, run, prefilter, posOpts);
+	return deepLeaf(asked, plan, componentTipo, builderFamily, classify, run, prefilter, posOpts);
 }
 
 /**
@@ -1574,11 +1620,14 @@ export const DUPLICATE_AGGREGATE_UNITS = 10_000;
 async function duplicateAggregateOpts(
 	scope: SqlFrontierScope | undefined,
 	builderFamily: string | undefined,
-	leaf: SqoFilterLeaf,
+	leaves: readonly SqoFilterLeaf[],
 	at: { sections: readonly string[] | undefined; aggTable: string },
 ): Promise<BuilderOpts | undefined> {
 	if (scope === undefined || at.sections === undefined) return undefined;
-	const aggregates = duplicateAggregateCount(builderFamily, leaf);
+	const aggregates = leaves.reduce(
+		(sum, leaf) => sum + duplicateAggregateCount(builderFamily, leaf),
+		0,
+	);
 	if (aggregates === 0) return undefined;
 	// one full-table aggregate PER '!!' unit the builder renders (a q_split leaf
 	// renders one per '!!' token)
@@ -1612,13 +1661,13 @@ async function rowSectionPredicates(
 	return groups;
 }
 
-/** The builder families whose '!!' reads a duplicate aggregate (string, json). */
-const DUPLICATE_FAMILIES: ReadonlySet<string> = new Set(['string', 'json']);
+/** The builder families whose '!!' reads a duplicate aggregate (string, iri, json). */
+const DUPLICATE_FAMILIES: ReadonlySet<string> = new Set(['string', 'iri', 'json']);
 
 /**
  * How many '!!' duplicate aggregates a leaf of a duplicate-aggregate family
  * renders, read with the BUILDERS' own unit view (deepUnits: a q_split string
- * leaf is one unit per token, its operator glued to each): a unit whose
+ * leaf is one unit per free word, or ONE when its operator reads the whole value): a unit whose
  * effective operator string starts with '!!' renders one aggregate. Not a
  * substring match — a literal '!!' inside a word renders none (RCY-034 review),
  * and `q_operator '!'` + token `'!x'` renders one. Asked FIRST: the record
@@ -1629,6 +1678,30 @@ function duplicateAggregateCount(builderFamily: string | undefined, leaf: SqoFil
 	if (builderFamily === undefined || !DUPLICATE_FAMILIES.has(builderFamily)) return 0;
 	const units = deepUnits(leaf, builderFamily as ReturnType<typeof getSearchBuilderFamily>);
 	return units.filter((unit) => effectiveOf(unit.q, unit.qOperator).startsWith('!!')).length;
+}
+
+/** The model of the component a leaf searches and the matrix column its data is in; throws on neither. */
+async function leafModelAndColumn(componentTipo: string) {
+	// Ontology resolution. PHP ontology_utils::check_active_tld:271 allowlists
+	// the PSEUDO tipo 'section_id' for SQO paths (the record id addressed as a
+	// component — the rsc80 state-vocabulary fixed_filter is the live user);
+	// there is no ontology node behind it, so resolve its model directly.
+	const model =
+		componentTipo === 'section_id' ? 'component_section_id' : await getModelByTipo(componentTipo);
+	if (model === null) {
+		throw new DedaloError('request.invalid_tipo', {
+			message: `search conform: unknown component tipo '${componentTipo}'`,
+			coordinates: { tipo: componentTipo },
+		});
+	}
+	const column = getColumnNameByModel(model);
+	if (column === null) {
+		throw new DedaloError('request.invalid_model', {
+			message: `search conform: no matrix column for model '${model}'`,
+			coordinates: { tipo: componentTipo, model },
+		});
+	}
+	return { model, column };
 }
 
 /** A leaf's builder runner (conformLeaf's `run`). */
@@ -1675,9 +1748,12 @@ async function classifierFor(
  * on its own; POSITIVE tokens stay in ONE clause (one related record must match
  * them all), each NEGATIVE token is its own NOT EXISTS ('-a b' = no related
  * record contains a AND none contains b), and neq tokens share ONE has-half.
+ *
+ * Several values (`leaves`): one related record must match ANY of them, in the same
+ * ONE positive clause; every negative stays its own NOT EXISTS, so it matches none.
  */
 async function deepLeaf(
-	leaf: SqoFilterLeaf,
+	leaves: readonly SqoFilterLeaf[],
 	plan: DeepChainPlan,
 	field: string,
 	builderFamily: ReturnType<typeof getSearchBuilderFamily>,
@@ -1693,28 +1769,59 @@ async function deepLeaf(
 		hasEmitted: false,
 	};
 	let allPositive = true;
-	for (const unit of deepUnits(leaf, builderFamily)) {
-		const polarity = classify(unit.q, unit.qOperator);
-		if (polarity.kind === 'pos') {
-			acc.positives.push(await run(unit.q, unit.qOperator, false, posOpts));
-			acc.positivesReverse.push(
-				prefilter ? await run(unit.q, unit.qOperator, false, posOpts, { prefilter }) : false,
-			);
-			continue;
+	for (const leaf of leaves) {
+		const words: BuilderResult[] = [];
+		const wordsReverse: BuilderResult[] = [];
+		for (const unit of deepUnits(leaf, builderFamily)) {
+			const polarity = classify(unit.q, unit.qOperator);
+			if (polarity.kind === 'pos') {
+				words.push(await run(unit.q, unit.qOperator, false, posOpts));
+				if (prefilter) {
+					wordsReverse.push(await run(unit.q, unit.qOperator, false, posOpts, { prefilter }));
+				}
+				continue;
+			}
+			allPositive = false;
+			await pushNegatedClauses(polarity, run, acc);
 		}
-		allPositive = false;
-		await pushNegatedClauses(polarity, run, acc);
+		acc.positives.push(joined('$and', words));
+		acc.positivesReverse.push(joined('$and', wordsReverse));
 	}
-	const positive = allOf(acc.positives);
+	const positive = joined('$or', acc.positives);
 	if (positive !== false) {
-		const reverse = prefilter ? allOf(acc.positivesReverse) : positive;
+		const reverse = prefilter ? joined('$or', acc.positivesReverse) : positive;
 		acc.clauses.unshift({ neg: false, result: positive, reverse });
 	}
 	return deepNode(plan, field, allPositive, acc.clauses);
 }
 
-/** What deepLeaf gathers across a leaf's units. */
+/**
+ * A SHALLOW leaf of several values: the record matches ANY of the positive ones and
+ * NONE of the negated ones (`-a`, `!=a`, `!*`) — deepLeaf's rule on the record itself.
+ */
+async function shallowValues(
+	leaves: readonly SqoFilterLeaf[],
+	builderFamily: ReturnType<typeof getSearchBuilderFamily>,
+	classify: LeafClassifier,
+	run: LeafRunner,
+	posOpts: BuilderOpts | undefined,
+): Promise<BuilderResult> {
+	const alternatives: BuilderResult[] = [];
+	const exclusions: BuilderResult[] = [];
+	for (const leaf of leaves) {
+		const words: BuilderResult[] = [];
+		for (const unit of deepUnits(leaf, builderFamily)) {
+			const positive = classify(unit.q, unit.qOperator).kind === 'pos';
+			(positive ? words : exclusions).push(await run(unit.q, unit.qOperator, false, posOpts));
+		}
+		alternatives.push(joined('$and', words));
+	}
+	return joined('$and', [joined('$or', alternatives), ...exclusions]);
+}
+
+/** What deepLeaf gathers across a leaf's values and units. */
 interface DeepAccumulator {
+	/** One per value. */
 	positives: BuilderResult[];
 	positivesReverse: BuilderResult[];
 	clauses: DeepClause[];
@@ -1722,17 +1829,17 @@ interface DeepAccumulator {
 	hasEmitted: boolean;
 }
 
-/** q_split tokens (string family) as classification units; otherwise the leaf's own q. */
+/** q_split units (string family, splitLeafUnits) as classification units; otherwise the leaf's own q. */
 function deepUnits(
 	leaf: SqoFilterLeaf,
 	builderFamily: ReturnType<typeof getSearchBuilderFamily>,
 ): { q: unknown; qOperator: string | null }[] {
 	const qOperator = leaf.q_operator ?? null;
-	const tokens =
+	const units =
 		builderFamily === 'string' && leaf.q_split === true
-			? splitSearchTerms(extractNormalizedQ(leaf.q) ?? '')
+			? splitLeafUnits(extractNormalizedQ(leaf.q) ?? '', qOperator)
 			: [];
-	return tokens.length > 1 ? tokens.map((q) => ({ q, qOperator })) : [{ q: leaf.q, qOperator }];
+	return units.length > 0 ? units.map((q) => ({ q, qOperator })) : [{ q: leaf.q, qOperator }];
 }
 
 /** A neg / neq unit: its NOT EXISTS twin, plus the has-half once per leaf for neq. */
@@ -1754,11 +1861,11 @@ async function pushNegatedClauses(
 	acc.clauses.push({ neg: true, result, reverse: result });
 }
 
-/** One clause from several positive results (all must hold on one related record). */
-function allOf(results: BuilderResult[]): BuilderResult {
+/** One clause from several results, those that render nothing left out (none left: false). */
+function joined(op: '$and' | '$or', results: BuilderResult[]): BuilderResult {
 	const kept = results.filter((result) => result !== false);
 	if (kept.length === 0) return false;
-	return kept.length === 1 ? (kept[0] as BuilderResult) : compound('$and', kept);
+	return kept.length === 1 ? (kept[0] as BuilderResult) : compound(op, kept);
 }
 
 /** The deep node, dropping clauses that contribute nothing (all dropped → an inert leaf). */
@@ -1783,8 +1890,20 @@ async function conformGroup(
 	depth: number,
 ): Promise<ConformedFilter> {
 	const items: ConformedFilter[] = [];
-	for (const item of Array.isArray(rawItems) ? rawItems : []) {
+	if (rawItems !== null && rawItems !== undefined && !Array.isArray(rawItems)) {
+		throw new DedaloError('search.invalid_sqo', {
+			message: `search conform: '${opKey}' must hold a list of conditions`,
+			publicMessage: `The filter operator '${opKey}' must hold a list of conditions`,
+		});
+	}
+	const group: unknown[] = rawItems ?? [];
+	const shared = opKey === '$or' ? await sharedTextsOf(group, getModelByTipo) : null;
+	for (const item of group) {
 		if (item === false || item === null || item === undefined) continue;
+		if (shared?.isOnNumber(item)) {
+			items.push(refusedRootLeaf()); // no number reads it: matches no record
+			continue;
+		}
 		items.push(await conformFilter(item as Record<string, unknown>, alias, table, scope, depth));
 	}
 	return { kind: 'group', op: opKey, items };
@@ -1804,10 +1923,9 @@ export async function conformFilter(
 	scope?: SqlFrontierScope,
 	depth = 0,
 ): Promise<ConformedFilter> {
-	// A node has exactly one boolean-operator key.
-	const keys = Object.keys(filter);
-	const opKey = keys.find((key) => BOOLEAN_OPERATORS.has(key));
-	if (opKey !== undefined) {
+	// A node applies exactly one boolean operator (anything beside it is refused).
+	const opKey = filterOperatorOf(filter as Record<string, unknown>);
+	if (opKey !== null) {
 		const rawItems = (filter as Record<string, unknown>)[opKey];
 		return conformGroup(opKey, rawItems, alias, table, scope, depth);
 	}

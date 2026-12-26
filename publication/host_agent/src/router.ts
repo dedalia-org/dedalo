@@ -18,9 +18,9 @@
 
 import { MethodNotAllowedError, NotFoundError } from './errors';
 import { handleHealth } from './routes/health';
+import { mediaDeleteRoute, mediaManifestRoute, mediaMarkersRoute, mediaMarkRoute, mediaPutRoute } from './routes/media';
 import { handleMediaProbe } from './routes/media_probe';
 import { releaseInstallRoute, releaseRollbackRoute } from './routes/releases';
-import { mediaDeleteRoute, mediaManifestRoute, mediaMarkersRoute, mediaMarkRoute, mediaPutRoute } from './routes/media';
 import { handleRulesApply } from './routes/rules_apply';
 import { handleRulesMap } from './routes/rules_map';
 import { handleStatus } from './routes/status';

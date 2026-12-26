@@ -71,6 +71,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { deleteDdOntologyNode, upsertDdOntologyNode } from '../../src/core/db/dd_ontology.ts';
 import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
 import { runDetachedFromTransaction, sql } from '../../src/core/db/postgres.ts';
 import {
@@ -91,7 +92,8 @@ import {
 	DIFFUSION_JOB_LEDGER_TABLE,
 	DIFFUSION_JOBS_TABLE,
 } from '../../src/diffusion/jobs/schema.ts';
-import { bumpOntologyRevision } from '../../src/diffusion/plan/cache.ts';
+import { bumpOntologyRevision, getCompiledPlan } from '../../src/diffusion/plan/cache.ts';
+import { planFingerprint } from '../../src/diffusion/plan/fingerprint.ts';
 import { runJob } from '../../src/diffusion/runner.ts';
 import { markdownWriter } from '../../src/diffusion/writers/markdown.ts';
 import {
@@ -115,6 +117,7 @@ import {
 	ZZDIF_LINKED_SECTION,
 	ZZDIF_PUBLISHABLE_ID,
 	ZZDIF_SECTION,
+	ZZDIF_SITUATION,
 } from '../helpers/zzdif_diffusion_domain.ts';
 
 /** The superuser: unscoped selection, and a real owner for the dd1758 actor. */
@@ -389,6 +392,7 @@ describe('DIFF-1 — a resumed run publishes exactly what an uninterrupted run d
 	async function crashAndResume(
 		obstacle: string,
 		committedFloor: number,
+		between: () => Promise<unknown> = async () => {},
 	): Promise<DiffusionJobRow> {
 		resetOutput();
 		await clearActivity();
@@ -404,6 +408,7 @@ describe('DIFF-1 — a resumed run publishes exactly what an uninterrupted run d
 		).toBeGreaterThanOrEqual(committedFloor);
 		expect(await ledgerRowsAfter(job.job_id, 0)).toBeGreaterThan(0);
 		removeObstacle(obstacle);
+		await between();
 		return run(await requeueAndClaim(job.job_id));
 	}
 
@@ -415,6 +420,106 @@ describe('DIFF-1 — a resumed run publishes exactly what an uninterrupted run d
 		expect(await publishedActivityIds()).toEqual(PUBLISHABLE_IDS);
 		expect(finished.result?.tables).toEqual(reference.tables);
 	}, 120_000);
+
+	test('RDA-793: the element is corrected before the requeue — EVERY record is published in the new shape', async () => {
+		const { tld } = ZZDIF_SITUATION;
+		const CORRECTED = `${tld}99`;
+		try {
+			const finished = await crashAndResume(`${ZZDIF_SECTION}_940003.md`, 2, () =>
+				upsertDdOntologyNode({
+					tipo: CORRECTED,
+					parent: `${tld}91`,
+					model: 'field_varchar',
+					tld,
+					term: { 'lg-spa': 'corrected_title' },
+					relations: [{ tipo: `${tld}2` }],
+					order_number: 9,
+				}),
+			);
+			expect(finished.state).toBe('completed');
+			for (const id of PUBLISHABLE_IDS) {
+				const file = readFileSync(join(outputDir(), `${ZZDIF_SECTION}_${id}.md`), 'utf8');
+				expect(file, `record ${id} kept the shape of the first attempt`).toContain(
+					'corrected_title',
+				);
+			}
+			// started over, not counted on: one selection, whole
+			expect(finished.totals.counter).toBe(PUBLISHABLE_IDS.length + 1);
+		} finally {
+			await deleteDdOntologyNode(CORRECTED);
+		}
+	}, 120_000);
+
+	test('RDA-1706: only an OPTION of a field is corrected before the requeue — every record gets the new value', async () => {
+		const { tld } = ZZDIF_SITUATION;
+		const NAMED = `${tld}99`;
+		/** The linked sections under `name`: a rewriter's option, and the plan holds its fn alone. */
+		const field = (name: string) =>
+			upsertDdOntologyNode({
+				tipo: NAMED,
+				parent: `${tld}91`,
+				model: 'field_text',
+				tld,
+				term: { 'lg-spa': 'linked_tables' },
+				relations: [{ tipo: `${tld}7` }],
+				properties: {
+					process: {
+						parser: [
+							{
+								fn: 'parser_locator::map_section_tipo_to_name',
+								options: { map: { [ZZDIF_LINKED_SECTION]: name } },
+							},
+						],
+						output_format: 'json',
+					},
+				},
+				order_number: 9,
+			});
+		const published = (id: number) =>
+			readFileSync(join(outputDir(), `${ZZDIF_SECTION}_${id}.md`), 'utf8');
+		try {
+			await field('zz_old_name');
+			bumpOntologyRevision();
+			let first = '';
+			const finished = await crashAndResume(`${ZZDIF_SECTION}_940003.md`, 2, async () => {
+				first = published(ZZDIF_PUBLISHABLE_ID);
+				await field('zz_new_name');
+			});
+			expect(finished.state).toBe('completed');
+			// 940001 was committed before the crash, under the old option
+			expect(first).toContain('zz_old_name');
+			expect(published(ZZDIF_PUBLISHABLE_ID)).toContain('zz_new_name');
+			expect(published(ZZDIF_PUBLISHABLE_ID)).not.toContain('zz_old_name');
+			expect(finished.totals.counter).toBe(PUBLISHABLE_IDS.length + 1);
+		} finally {
+			await deleteDdOntologyNode(NAMED);
+			bumpOntologyRevision();
+		}
+	}, 120_000);
+
+	test('RDA-1706: the fingerprint sees what the run reads from a field and from its source component', async () => {
+		const { tld, nodes } = ZZDIF_SITUATION;
+		const fingerprint = async () => {
+			bumpOntologyRevision();
+			return planFingerprint(await getCompiledPlan(ZZDIF_HOP_FILE_ELEMENT));
+		};
+		const before = await fingerprint();
+		expect(await fingerprint()).toBe(before);
+		for (const [tipo, extra] of [
+			// the field: an iconography map (resolver.ts prepareFields)
+			[`${tld}93`, { process: { ddo_map: [{ tipo: `${tld}7`, inner_tipo: `${tld}21` }] } }],
+			// the source component: the portal its reference marks are read from
+			[`${tld}2`, { tags_reference: { tipo: `${tld}7` } }],
+		] as const) {
+			const node = nodes.find((candidate) => candidate.tipo === tipo);
+			if (node === undefined) throw new Error(`${tipo} is not in the situation`);
+			await upsertDdOntologyNode({ ...node, tld, properties: { ...node.properties, ...extra } });
+			const after = await fingerprint();
+			await upsertDdOntologyNode({ ...node, tld });
+			expect(after, `${tipo} changed`).not.toBe(before);
+			expect(await fingerprint(), `${tipo} put back`).toBe(before);
+		}
+	}, 60_000);
 
 	test('crash 2 — the run dies inside the FRONTIER DRAIN; the resumed tree is byte-identical', async () => {
 		// Every primary batch committed before the drain began.

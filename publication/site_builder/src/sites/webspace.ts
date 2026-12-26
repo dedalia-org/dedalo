@@ -47,11 +47,11 @@ import { existsSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { config } from '../config';
 import { declaredInstance } from '../instance/roots';
-import { INSTANCE_MARKER, SURFACES, preprodDomainFor, type Surface, type SurfacePaths } from '../provision/layout';
-import { WebspaceError, readSiteTable, type SiteTable, type SiteTableEntry } from './site_table';
+import { INSTANCE_MARKER, preprodDomainFor, SURFACES, type Surface, type SurfacePaths } from '../provision/layout';
 import type { SiteManifest } from './manifest';
+import { readSiteTable, type SiteTable, type SiteTableEntry, WebspaceError } from './site_table';
 
-export type { Surface, SurfacePaths, SiteTable, SiteTableEntry };
+export type { SiteTable, SiteTableEntry, Surface, SurfacePaths };
 export { SURFACES, WebspaceError };
 
 /**
@@ -194,7 +194,7 @@ function assertWritable(slug: string, webspace: string): void {
  * caller holding a `SurfacePaths` from here knows the directory behind it exists, is this
  * instance's, and can be written to.
  */
-export function siteSurface(manifest: SiteManifest, surface: Surface): SurfacePaths {
+export function siteSurface(manifest: Pick<SiteManifest, 'slug' | 'domain'>, surface: Surface): SurfacePaths {
   return proveSite(manifest.slug, manifest.domain).surfaces[surface];
 }
 
@@ -234,7 +234,7 @@ export function declaredSurface(manifest: SiteManifest, surface: Surface): Surfa
  * is fixed the scheme becomes a rendered fact like the other one — it must never become a
  * guess made here, because a link that does not open is worse than no link.
  */
-export function siteUrl(manifest: SiteManifest, surface: Surface): string {
+export function siteUrl(manifest: Pick<SiteManifest, 'domain'>, surface: Surface): string {
   if (surface === 'prod') {
     return `${config.PROD_URL_SCHEME}://${manifest.domain}/`;
   }

@@ -43,3 +43,13 @@ The installed version (`coordinates.extversion`) and the upgrade advice (the thr
   the contract is held by `test/unit/rag_hnsw_index_use_native.test.ts` alone.
 - **Fixture interaction (DEC-14b):** no `test/parity/fixtures/oracle_harvest/` interaction records a
   dense RAG search, so no fixture changes and no re-harvest question arises.
+
+## Addendum 2026-12-24 — a vector database that is not UTF8 (RDA-1745)
+
+**Before.** On a `SQL_ASCII` or Latin-1 vector database the schema was applied, and texts were indexed wrong
+or not at all, with no refusal.
+
+**After.** The schema step refuses a database whose encoding is not UTF8 with the same code, before any DDL:
+index and delete markers are parked under it. The server log carries the encoding found and the
+`CREATE DATABASE` clause. The wire message and the label name both causes: `The vector database needs pgvector
+0.8 or newer and UTF8 encoding`. Gate: `rag_partition_registry_native` RDA-1745.

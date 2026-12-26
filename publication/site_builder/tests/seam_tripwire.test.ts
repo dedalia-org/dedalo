@@ -10,11 +10,11 @@
  * The codebase's law (CLAUDE.md, DEC-12): invariants are tripwired or deleted.
  */
 
-import { describe, test, expect } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { INSTANCE } from './fixtures/instance';
 import { INSTANCE_MARKER, markerContent } from '../src/provision/layout';
+import { INSTANCE } from './fixtures/instance';
 
 const TESTS_DIR = import.meta.dir;
 const FIXTURE = 'fixtures/instance.ts';

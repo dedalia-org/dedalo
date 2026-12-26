@@ -17,12 +17,63 @@
  */
 
 import { describe, expect, test } from 'bun:test';
+import {
+	parseDcDate,
+	parseDcSourceCitation,
+} from '../../tools/tool_bibliography_acquisition/server/lib/extraction/parser-utils.ts';
 import * as ojs from '../../tools/tool_bibliography_acquisition/server/lib/sources/ojs_oai/parser.ts';
+import { findCatalogueCode } from '../../tools/tool_numisdata_acquisition/server/lib/extraction/parser-utils.ts';
 import * as aureo from '../../tools/tool_numisdata_acquisition/server/lib/sources/aureo/parser.ts';
 import * as biddrAuction from '../../tools/tool_numisdata_acquisition/server/lib/sources/biddr/auction-parser.ts';
 import * as biddrLot from '../../tools/tool_numisdata_acquisition/server/lib/sources/biddr/lot-parser.ts';
 import * as jesusvico from '../../tools/tool_numisdata_acquisition/server/lib/sources/jesusvico/parser.ts';
 import * as numisbids from '../../tools/tool_numisdata_acquisition/server/lib/sources/numisbids/parser.ts';
+
+describe('RDA-765/766: what a dc:source and a dc:date say, and nothing else', () => {
+	// [source, volume, issue, pages, unread]
+	const CITATIONS: [string, string | null, string | null, string | null, string | null][] = [
+		['J; Vol. 43 Núm. 2 (2011); 177-192', '43', '2', '177-192', null],
+		['J; Vol. 12 No. 3 (2020): Special; 1-20', '12', '3', '1-20', null],
+		['J; Volume 12 (2010); 3-4', '12', null, '3-4', null],
+		['J; Número 12 (2011); 1-2', null, '12', '1-2', null],
+		['J; Vol. 43 (2011); 25–40', '43', null, '25–40', null],
+		['J; Vol. 5, n.º 1 (2019); pp. 7 - 9', '5', '1', '7 - 9', null],
+		['J; Tomo IV; Fasc. 2; 1-2', 'IV', '2', '1-2', null],
+		['J; Vol. 43(2) (2011); e12', '43', '2', 'e12', null],
+		['J; Vol. 12-13; No 4', '12-13', '4', null, null],
+		// no label: the whole text, never a fragment of a word
+		['J; 2011: Monográfico; 1-2', '2011: Monográfico', null, '1-2', null],
+		['J; VII; 1-2', 'VII', null, '1-2', null],
+		['J; 43', '43', null, null, null],
+		['J; 177-192', null, null, '177-192', null],
+		['J', null, null, null, null],
+		['J; Vol. 3 (2001); passim', '3', null, null, 'passim'],
+	];
+	test.each(CITATIONS)('%s', (source, seriesNumber, issueNumber, pages, unread) => {
+		expect(parseDcSourceCitation(source)).toEqual({
+			seriesName: 'J',
+			seriesNumber,
+			issueNumber,
+			pages,
+			unread,
+		});
+	});
+
+	test('a date keeps the parts the source gives; an impossible part ends it', () => {
+		const dates = {
+			'2011': { year: 2011 },
+			'2011-05': { year: 2011, month: 5 },
+			'2011-05-09': { year: 2011, month: 5, day: 9 },
+			'2011-05-09T10:00:00Z': { year: 2011, month: 5, day: 9 },
+			'2011-00-00': { year: 2011 },
+			'2011-13-45': { year: 2011 },
+			'2011-06-31': { year: 2011, month: 6 },
+			'2011-2012': { year: 2011 },
+			undated: null,
+		};
+		for (const [text, date] of Object.entries(dates)) expect(parseDcDate(text), text).toEqual(date);
+	});
+});
 
 /** [year, month 1-12, day] of an ISO date, in the LOCAL zone the parser built it in. */
 function localDay(iso: string | null): [number, number, number] | null {
@@ -154,7 +205,8 @@ describe('numisbids', () => {
 		expect(
 			numisbids.parseNumisbidsSingleLotAuction(numisbidsClosed, `${sale}/lot/12`),
 		).toMatchObject({
-			auctionIdentifier: 'lot-9000-12',
+			// the SALE's id, as the listing page gives it: every lot of a sale shares one Auction
+			auctionIdentifier: '9000',
 			title: 'Sale 90',
 			lotCount: 1,
 		});
@@ -215,7 +267,7 @@ describe('jesusvico', () => {
 				'https://www.jesusvico.com/en/lot/I60/215-carlos',
 			),
 		).toMatchObject({
-			auctionIdentifier: 'lot-60-215',
+			auctionIdentifier: '60',
 			title: 'Subasta 60 - Monedas',
 			lotCount: 1,
 		});
@@ -264,7 +316,9 @@ describe('biddr', () => {
 		expect(auction).toMatchObject({
 			auctionHouse: 'Leu Numismatik',
 			title: 'Auction 77',
-			auctionNumber: '77',
+			// RDA-607: the digits of a title are no auction number; the sale's id is the key
+			auctionIdentifier: '77',
+			auctionNumber: null,
 			description: 'Desc',
 			status: 'upcoming',
 			lotCount: 1234,
@@ -315,7 +369,7 @@ describe('biddr', () => {
 			lotIdentifier: '5',
 			lotNumber: '5',
 			title: 'Augustus denarius',
-			description: 'Augustus, 27 BC-AD 14.Denarius & rare.cell',
+			description: 'Augustus, 27 BC-AD 14.\nDenarius & rare.\n\ncell',
 			descriptionHtml:
 				'<p>Augustus, 27 BC-AD 14.<br>Denarius &amp; <i>rare</i>.</p><table><tbody><tr><td>cell</td></tr></tbody></table>',
 			estimateLow: 1000,
@@ -326,6 +380,69 @@ describe('biddr', () => {
 			images: [{ sourceUrl: 'https://www.biddr.com/f/1.jpg', order: 0, width: 900, height: 450 }],
 		});
 	});
+});
+
+describe('a lot text keeps its line breaks and blocks apart (RDA-1671)', () => {
+	const text = 'Denarius. RIC 207<br>18 mm<div>Rome</div>MBC';
+	const readers: Record<string, () => string | null | undefined> = {
+		'biddr detail': () =>
+			biddrLot.parseLotDetail(
+				`<div class="lot-details"><div class="lot-description">${text}</div></div>`,
+				'https://www.biddr.com/auctions/leu/browse?a=77&l=5',
+			)?.description,
+		'biddr card': () =>
+			biddrLot.parseLotListing(
+				`<div class="catalog-grid"><div id="lot7"><div class="catalog-lot"><div class="lot-description"><a href="/l">${text}</a></div></div></div></div>`,
+				'https://www.biddr.com/auctions/leu/browse?a=77',
+			)[0]?.description,
+		aureo: () =>
+			aureo.parseAureoLots(
+				`<div class="card lot-item"><div class="row my-0 small"><div class="col-4">Lot 9</div></div><div class="item-text">${text}</div></div>`,
+				'https://www.aureo.com/en/subasta/0042',
+			)[0]?.description,
+		jesusvico: () =>
+			jesusvico.parseJesusvicoLotDetail(
+				`<div class="long-description">${text}</div>`,
+				'https://www.jesusvico.com/en/lot/I60/215',
+			)?.description,
+		'jesusvico card': () =>
+			jesusvico.parseJesusvicoLots(
+				`<div class="lot-card"><a class="stretched-link" href="/en/lot/I60/215"></a><div class="card-lot-title">Lot 215</div><div class="card-title">${text}</div></div>`,
+				'https://www.jesusvico.com/en/auction/I60',
+			)[0]?.description,
+		'numisbids card': () => numisbidsCard()?.description,
+		'numisbids detail': () => numisbidsDetailLot()?.description,
+	};
+	const numisbidsCard = () =>
+		numisbids.parseNumisbidsLots(
+			`<div class="browse"><button class="watchlot" data-lotid="777"></button><div class="browsetext"><div class="summary"><a>${text}</a></div></div></div>`,
+			'https://www.numisbids.com/sale/9000',
+		)[0];
+	const numisbidsDetailLot = () =>
+		numisbids.parseNumisbidsLotDetail(
+			`<div class="viewlot"><button class="watchlot" data-lotid="777"></button></div><div class="description">${text}</div>`,
+			'https://www.numisbids.com/sale/9000/lot/12',
+		);
+	test('a numisbids title is one line', () => {
+		for (const lot of [numisbidsCard(), numisbidsDetailLot()]) {
+			expect(lot?.title).toBe('Denarius. RIC 207 18 mm Rome MBC');
+		}
+	});
+	for (const [source, read] of Object.entries(readers)) {
+		test(`${source}: the cited number ends at the break`, () => {
+			const description = read() ?? '';
+			expect(description.split(/\s+/)).toEqual([
+				'Denarius.',
+				'RIC',
+				'207',
+				'18',
+				'mm',
+				'Rome',
+				'MBC',
+			]);
+			expect(findCatalogueCode(description, 'RIC')?.code).toBe('207');
+		});
+	}
 });
 
 describe('ojs_oai', () => {

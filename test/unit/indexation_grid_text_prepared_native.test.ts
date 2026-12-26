@@ -9,7 +9,8 @@
  * prepareGridText / gridTextOf, optimize_tc.ts prepareTcText), charged by its
  * length, and a row is lookups + binary searches.
  *
- * Legs (pure — no DB):
+ * Legs (pure — no DB). They measure the helpers; that one GRID prepares its text
+ * once is measured through the real door in indexation_grid_av_native (RDA-1663):
  *  1. EQUIVALENCE: over generated transcriptions (duplicate ids, opens with no
  *     close, closes on another line, TC marks inside and around fragments,
  *     astral characters, a mark text repeated) every tag's fragment through the
@@ -36,6 +37,7 @@ import { expect, test } from 'bun:test';
 import { RequestBudget, runWithRequestBudget } from '../../src/core/api/request_budget.ts';
 import { optimizeTcIn, optimizeTcOut } from '../../src/core/resolve/optimize_tc.ts';
 import {
+	__test,
 	fragmentFromTag,
 	GRID_QUOTE_ROW_UNITS,
 	GRID_TEXT_CHARS_PER_UNIT,
@@ -45,6 +47,8 @@ import {
 	prepareGridText,
 } from '../../src/core/section/indexation_grid.ts';
 import { referenceOptimizeTcIn, referenceOptimizeTcOut } from '../helpers/optimize_tc_reference.ts';
+
+const { quotedFragment } = __test;
 
 /** A deterministic generator (mulberry32) — the corpus is the same on every run. */
 function random(seed: number): () => number {
@@ -90,7 +94,7 @@ test('1. the prepared catalog and TC text answer exactly what the per-row scans 
 		for (let id = 1; id <= 12; id++) {
 			const tagId = String(id);
 			const scanned = fragmentFromTag(tagId, text);
-			expect(fragmentFromTag(tagId, text, prepared)).toEqual(scanned);
+			expect(quotedFragment(tagId, prepared)).toEqual(scanned);
 			if (scanned === null) continue;
 			fragments++;
 			for (const tag of [scanned.tag_in, scanned.tag_out]) {
@@ -139,13 +143,26 @@ test('2. 1000 rows over one text prepare it once: its length is charged once, a 
 	);
 });
 
+test('2b. 1000 rows quoting one tag build its fragment once (RDA-028)', () => {
+	const span = `<p>${'lorem ipsum '.repeat(1 << 16)}</p>`;
+	const text = `[index-n-1-a-data::data]${span}[/index-n-1-a-data::data]`;
+	const prepared = prepareGridText(text);
+	const fragments = new Set<unknown>();
+	for (let row = 0; row < 1000; row++) fragments.add(quotedFragment('1', prepared));
+	expect(fragments.size).toBe(1);
+	expect(quotedFragment('1', prepared)?.text).toBe(span);
+	// an id with no span is remembered as absent, never confused with another tag
+	expect(quotedFragment('2', prepared)).toBeNull();
+	expect(quotedFragment('2', prepared)).toBeNull();
+});
+
 test('3. 1000 rows over one prepared 1 MiB astral text stay far under the per-row rebuild', () => {
 	const unit = transcription(11, 2_000, 400);
 	const text = unit.repeat(Math.ceil((1 << 20) / unit.length));
 	const prepared = prepareGridText(text);
 	const started = performance.now();
 	for (let row = 0; row < 1000; row++) {
-		const found = fragmentFromTag(String(1 + (row % 400)), text, prepared);
+		const found = quotedFragment(String(1 + (row % 400)), prepared);
 		if (found?.tag_in) optimizeTcIn(prepared.tc(), found.tag_in, null, 0);
 		if (found?.tag_out) optimizeTcOut(prepared.tc(), found.tag_out, null, 100);
 	}

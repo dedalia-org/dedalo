@@ -4,17 +4,17 @@ import { dirname, join } from 'node:path';
 import {
   AUDIT_DIR,
   AUDIT_FILE_NAME,
+  auditAncestryProblem,
+  bootPreflight,
   INSTANCE_MARKER,
-  PUBLICATION_API_DIR,
+  markerContent,
   PreflightRefused,
+  PUBLICATION_API_DIR,
+  probeAppendOnly,
   RULES_DIR,
   RULES_STAGING_DIR,
   STATE_SUBDIRS,
   STATE_TREE_OWNERSHIP,
-  auditAncestryProblem,
-  bootPreflight,
-  markerContent,
-  probeAppendOnly,
 } from '../src/instance/roots';
 import { freshScratch } from './fixtures/instance';
 
@@ -61,7 +61,7 @@ describe('bootPreflight', () => {
     expect(Bun.file(join(root, AUDIT_DIR, AUDIT_FILE_NAME)).size).toBe(0);
   });
 
-  test('a media backend\'s RULES_DIR: a real directory of the agent\'s, group-readable, never group-writable; a symlink or a missing one is refused', async () => {
+  test('a media backend\'s RULES_DIR: a real directory, group-readable, never group-writable; a symlink or a missing one is refused', async () => {
     const root = await validRoot('pf_rules_dir');
     const rules = join(dirname(root), 'publication');
     mkdirSync(rules, { mode: 0o2750 });
@@ -133,7 +133,8 @@ describe('the audit trail is append-only by the filesystem (enforce mode)', () =
   test('enforce is the default outside NODE_ENV=test, and an audit directory the agent owns is refused', async () => {
     const root = await validRoot('pf_audit_dir');
     // The scratch audit/ is owned by the running (non-root) uid: exactly an agent-owned directory.
-    expect(refusal(() => bootPreflight({ ...cfg(root), NODE_ENV: 'production' }))).toContain('not root');
+    const ownerOf = (path: string) => (path.endsWith(`/${AUDIT_DIR}`) || path.endsWith(`/${RULES_STAGING_DIR}`) ? (UID as number) : 0);
+    expect(refusal(() => bootPreflight({ ...cfg(root), NODE_ENV: 'production' }, { ownerOf }))).toContain('not root');
   });
 
   test("the 'suite' audit protection is refused outside NODE_ENV=test", async () => {
@@ -204,8 +205,10 @@ describe('the audit trail is append-only by the filesystem (enforce mode)', () =
     expect(UID).not.toBeNull();
     const root = await enforcedRoot('pf_audit_closed_agent');
     chmodSync(join(root, AUDIT_DIR), 0o700);
+    const rootUid = (UID as number) + 1;
+    const ownerOf = (path: string) => (path.endsWith(`/${AUDIT_DIR}`) || path.endsWith(`/${RULES_STAGING_DIR}`) ? (UID as number) : rootUid); // the rest is root's
     const wait = { ms: 5_000, sleep: () => { throw new Error('waited on a directory root does not own'); } };
-    expect(refusal(() => bootPreflight(cfg(root), enforcedAs(wait, (UID as number) + 1)))).toContain('not root');
+    expect(refusal(() => bootPreflight(cfg(root), { ...enforcedAs(wait, rootUid), ownerOf }))).toContain('not root');
   });
 
   test.if(UID !== 0)('a trail this account cannot reach (EACCES) is said as EACCES, never "does not exist"', async () => {
@@ -332,6 +335,30 @@ describe('the ownership rule (STATE_TREE_OWNERSHIP), shared with the provisioner
     // STATE_ROOT, publication_api, and rules passed as root-owned; the first refusal is rules_staging/.
     expect(message).toContain(`STATE_ROOT/${RULES_STAGING_DIR}`);
     expect(message).toContain('wrong user');
+  });
+
+  test("RDA-1769: enforce — every 'root' entry, RULES_DIR included, is refused when the agent owns it, and passes when root does", async () => {
+    const root = await validRoot('pf_agent_owned');
+    const rulesDir = join(dirname(root), 'publication');
+    mkdirSync(rulesDir);
+    chmodSync(rulesDir, 0o2750);
+    const rootEntries = [root, join(root, PUBLICATION_API_DIR), join(root, RULES_DIR), rulesDir];
+    const boot = (agentOwned: string) =>
+      refusal(() =>
+        bootPreflight(
+          { ...cfg(root), RULES_DIR: rulesDir },
+          {
+            auditProtection: 'enforce',
+            // every other 'root' entry is root's (uid 0); the staging leaf stays the agent's
+            ownerOf: path => (path !== agentOwned && rootEntries.includes(path) ? 0 : (UID as number)),
+          },
+        ),
+      );
+    for (const entry of rootEntries) {
+      expect(boot(entry)).toContain(`('${entry}') is owned by uid ${UID}; it must be owned by root, never by the agent`);
+    }
+    // the control: all four root's, so the boot gets past them to the audit check
+    expect(boot('none')).toContain('assertAuditTrail');
   });
 
   test('publication_api takes no write probe (root-owned on a provisioned host)', async () => {

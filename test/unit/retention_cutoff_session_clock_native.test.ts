@@ -58,6 +58,8 @@ await sql.unsafe('INSERT INTO matrix_activity (section_tipo, "timestamp", misc) 
 await ensureDiffusionActivityTable();
 const rowId = await logDiffusionActivity({ sectionTipo: 'zzretentionclock', sectionId: 1, elementTipo: null, action: DIFFUSION_ACTION.published });
 await sql.unsafe('UPDATE "' + LEDGER + '" SET "timestamp" = ' + wall + ' WHERE id = $2', [${JSON.stringify(T0)}, rowId]);
+// The newest 'published' row is never pruned (RDA-1195): a later one leaves the row above prunable.
+await logDiffusionActivity({ sectionTipo: 'zzretentionclock', sectionId: 2, elementTipo: null, action: DIFFUSION_ACTION.published });
 const activity = async (cutoff) => (await pruneMatrixEventRowsByAge('matrix_activity', cutoff, { apply: false })).candidates;
 const ledger = async (cutoff) => (await pruneSettledLedgerRows({ windowDays: 1, apply: false, now: new Date(Date.parse(cutoff) + DAY) })).candidates;
 const result = {

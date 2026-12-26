@@ -6,9 +6,10 @@
 
 // imports
 	import {format_label} from '../../common/js/common.js'
-	import {deregister_unsaved_instance, register_unsaved_instance} from '../../common/js/events.js'
+	import {deregister_uncommitted_input, deregister_unsaved_instance, register_unsaved_instance} from '../../common/js/events.js'
 	import {error_text} from '../../common/js/render_api_error.js'
 	import {ui} from '../../common/js/ui.js'
+	import {has_pending_edit} from '../../component_common/js/component_common.js'
 	import {save_password} from './component_password.js'
 	import {check_password} from './password_policy.js'
 
@@ -335,6 +336,9 @@ const get_content_value = function(i, self) {
 		const reset = () => {
 			input.value			= ''
 			confirm_input.value	= ''
+			// emptied by code: nothing typed is left in them (events.js, the unsaved-field rule)
+			deregister_uncommitted_input(input)
+			deregister_uncommitted_input(confirm_input)
 			input.type			= 'password'
 			confirm_input.type	= 'password'
 			toggle.setAttribute('aria-pressed', 'false')
@@ -389,6 +393,13 @@ const get_content_value = function(i, self) {
 				set_status('error', error_text(result.error))
 				input.focus()
 			}
+		}
+
+	// a refresh keeps the instance and draws these empty inputs over a draft: its unsaved mark
+	// goes HERE, not at the teardown (a refresh whose read fails leaves the draft on the page)
+		if (!has_pending_edit(self)) {
+			deregister_unsaved_instance(self)
+			self.node?.classList.remove('modified')
 		}
 
 	// events

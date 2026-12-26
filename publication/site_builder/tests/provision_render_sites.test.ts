@@ -24,17 +24,17 @@
  * daemon pointed at somebody else's tree BY ITS OWN CONFIGURATION.
  */
 
-import { describe, test, expect } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import { join } from 'node:path';
 import {
-  RELEASE_STORE_DIR,
-  SURFACES,
-  SURFACE_DIR,
   type InstanceLayout,
+  RELEASE_STORE_DIR,
   type SiteLayout,
+  SURFACE_DIR,
+  SURFACES,
   type Surface,
 } from '../src/provision/layout';
-import { sitesRenderer, renderSiteTableBody } from '../src/provision/render/sites';
+import { renderSiteTableBody, sitesRenderer } from '../src/provision/render/sites';
 
 const WEBSPACE = '/srv/webspaces/museum.test';
 

@@ -44,7 +44,7 @@
 	// The ONE error model: a terminal frame's failure is read through
 	// normalize_stream_error and SHOWN through error_text. The dispatch (relogin,
 	// toast) is job_follow's — routing it twice would double every notice.
-	import {normalize_stream_error, request_failed, response_data} from '../../common/js/api_error.js'
+	import {following_lost, normalize_stream_error, request_failed, response_data} from '../../common/js/api_error.js'
 	import {error_text} from '../../common/js/render_api_error.js'
 
 
@@ -56,13 +56,17 @@ const TICK_MS = 1000
 const DONE_LINGER_MS = 8000
 
 /**
-* Ticks between server re-reads WHILE a publication is live (10 s at TICK_MS).
+* Ticks between server re-reads WHILE a publication is live, or a row lost its stream
+* (10 s at TICK_MS).
 * Publications are the one row kind with no push stream here, so they need a
 * poll — but only while one is running, and slowly: `listActiveJobsForOwner` is
 * a narrow reader precisely so this is cheap, and diffusion counters move once
 * per batch, not once per second.
 */
-const DIFFUSION_REFRESH_TICKS = 10
+const REFRESH_TICKS = 10
+
+/** The longest wait between re-reads for a row that lost its stream, while the server does not answer. */
+const LOST_REFRESH_MAX_TICKS = 160
 
 
 
@@ -135,6 +139,10 @@ export const render_job_tray = function() {
 	// rows: job_id → {node, row, cancel_follow, update}
 	const rows = new Map()
 
+	// dismissed: the finished jobs that left the tray (closed by the user, or faded). The
+	// server states an outcome for RECENT_TERMINAL_MS, so every refresh would bring them back.
+	const dismissed = new Set()
+
 	/**
 	* paint: container visibility + the running count.
 	* Rows that have FINISHED still occupy the list (a failure must be readable),
@@ -166,7 +174,66 @@ export const render_job_tray = function() {
 		}
 		entry.node.remove()
 		rows.delete(job_id)
+		if (!is_live_status(entry.row.status)) {
+			dismissed.add(job_id)
+		}
 		paint()
+	}
+
+	/**
+	* follow_entry: follow only what can still change, and only over ITS OWN stream. A
+	* diffusion row is not followed here: its progress belongs to the pinned
+	* diffusion wire, and the next get_activity refresh carries it.
+	*/
+	const follow_entry = function(entry) {
+
+		const {row, update, label_node} = entry
+		if (!is_live_status(row.status) || row.stream!=='job_events') {
+			return
+		}
+		entry.cancel_follow = follow_job(row.job_id, {
+			on_frame : function(frame) {
+				if (frame && typeof frame.progress==='number') {
+					update('running', frame.progress)
+				}
+			},
+			on_done : function(frame) {
+				if (following_lost(frame)) {
+					// The stream closed without a terminal frame, or was refused for the session
+					// (auth.*): the FOLLOWING ended, which says nothing about the job. No outcome
+					// is painted here; the next refresh asks the server, and follows the job
+					// again if it still runs.
+					entry.cancel_follow	= null
+					entry.lost			= true
+					update(row.status, null)
+					return
+				}
+				// ONE reading of "did this job fail": the terminal frame's typed error —
+				// the same normaliser job_follow dispatched on, so the row and the notice
+				// cannot disagree.
+				entry.cancel_follow	= null
+				const api_error		= normalize_stream_error(frame)
+				if (api_error) {
+					update('error', null)
+					// setAttribute, not innerHTML: the sentence is server text.
+					label_node.setAttribute('title', error_text(api_error))
+					// A failure PERSISTS until dismissed — fading it away is how a
+					// failed transcode becomes something nobody ever learns about.
+					return
+				}
+				// A stopped job, one past its deadline and one a shutdown interrupted carry no
+				// typed error either: the frame's `status` says how the job ended.
+				if (typeof frame.status==='string' && !is_live_status(frame.status)) {
+					row.errors = frame.errors
+					update(frame.status, frame.status==='done' ? 100 : null)
+					entry.retire()
+					return
+				}
+				// A frame without it: the server is asked instead of guessing.
+				entry.lost = true
+				refresh()
+			}
+		})
 	}
 
 	/**
@@ -178,6 +245,9 @@ export const render_job_tray = function() {
 	const add_job = function(row) {
 
 		if (!row || !row.job_id || rows.has(row.job_id)) {
+			return
+		}
+		if (dismissed.has(row.job_id) && !is_live_status(row.status)) {
 			return
 		}
 
@@ -252,6 +322,9 @@ export const render_job_tray = function() {
 			// user-scoped cancel door exists — see can_stop).
 			const stoppable = can_stop(row)
 			const dismissable = !is_live_status(row.status)
+			if (dismissable) {
+				action_node.disabled = false // an accepted Stop left it off; it is Close now
+			}
 			action_node.classList.toggle('hidden', !stoppable && !dismissable)
 			action_node.textContent = stoppable ? '\u00d7' : '\u2715'
 			action_node.setAttribute(
@@ -281,7 +354,9 @@ export const render_job_tray = function() {
 				return
 			}
 			action_node.disabled = true
-			await stop_job(row)
+			if (!(await stop_job(row))) {
+				action_node.disabled = false // refused: the job still runs, let it be asked again
+			}
 			// The outcome is not assumed here: the follow stream (or the next
 			// refresh) reports what the server actually did with the request.
 		})
@@ -290,48 +365,20 @@ export const render_job_tray = function() {
 
 		/** Linger a finished row briefly, then drop it — failures persist. */
 		const retire = function() {
-			if (row.status==='error' || row.status==='interrupted') {
+			const unasked_stop = row.status==='cancelled' && row.errors?.length>0 // e.g. past its deadline
+			if (row.status==='error' || row.status==='interrupted' || unasked_stop) {
 				return // a failure stays until the operator dismisses it
 			}
 			setTimeout(() => remove_row(row.job_id), DONE_LINGER_MS)
 		}
 
-		const entry = {node, row, update, retire, cancel_follow: null}
+		const entry = {node, label_node, row, update, retire, cancel_follow: null, lost: false}
 		rows.set(row.job_id, entry)
 
-		// Follow only what can still change, and only over ITS OWN stream. A
-		// diffusion row is not followed here: its progress belongs to the pinned
-		// diffusion wire, and the next get_activity refresh carries it.
-		if ((row.status==='running' || row.status==='queued') && row.stream==='job_events') {
-			entry.cancel_follow = follow_job(row.job_id, {
-				on_frame : function(frame) {
-					if (frame && typeof frame.progress==='number') {
-						update('running', frame.progress)
-					}
-				},
-				on_done : function(frame) {
-					if (!frame) {
-						// The stream closed without a terminal frame: the server went
-						// away while the job ran. Not a success and not "still working".
-						update('interrupted', null)
-						return
-					}
-					// ONE reading of "did this job fail": the terminal frame's error
-					// (envelope v2) or its COMPAT `errors[]` — the same normaliser
-					// job_follow dispatched on, so the row and the notice cannot disagree.
-					const api_error = normalize_stream_error(frame)
-					if (api_error) {
-						update('error', null)
-						// setAttribute, not innerHTML: the sentence is server text.
-						label_node.setAttribute('title', error_text(api_error))
-						// A failure PERSISTS until dismissed — fading it away is how a
-						// failed transcode becomes something nobody ever learns about.
-						return
-					}
-					update('done', 100)
-					retire()
-				}
-			})
+		if (is_live_status(row.status)) {
+			follow_entry(entry)
+		}else{
+			retire()
 		}
 
 		paint()
@@ -356,6 +403,8 @@ export const render_job_tray = function() {
 	*/
 	const refresh = async function() {
 		const jobs = await read_activity()
+		// a server that does not answer is asked for the lost rows less and less often
+		lost_wait = jobs===null ? Math.min(lost_wait * 2, LOST_REFRESH_MAX_TICKS) : REFRESH_TICKS
 		if (jobs===null) {
 			return // the read failed; what is on screen is still the best truth we have
 		}
@@ -365,6 +414,12 @@ export const render_job_tray = function() {
 		const seen = new Map(jobs.map(job => [job.job_id, job]))
 		for (const [job_id, entry] of [...rows.entries()]) {
 			const fresh = seen.get(job_id)
+			if (fresh===undefined && entry.lost) {
+				// its stream ended and the server does not know the job: it went away with it
+				entry.lost = false
+				entry.update('interrupted', null)
+				continue
+			}
 			if (fresh===undefined) {
 				// Past the recency window. A row this old has already reported its
 				// outcome; retire it without inventing a new one.
@@ -378,13 +433,24 @@ export const render_job_tray = function() {
 			// others, which is what makes the publication bar move at all: before
 			// this, refresh only ever ADDED rows, so a publication's progress was
 			// frozen at whatever it read on first sight until it vanished.
-			if (entry.cancel_follow) {
+			// A finished row already shows its outcome (and, if it failed, the typed sentence).
+			const settled = !is_live_status(fresh.status) && fresh.status===entry.row.status
+			if (entry.cancel_follow || settled) {
 				continue
 			}
-			entry.row.errors = fresh.errors
+			entry.lost			= false
+			entry.row.errors	= fresh.errors
 			entry.update(fresh.status, fresh.progress)
-			if (!is_live_status(fresh.status)) {
+			if (is_live_status(fresh.status)) {
+				follow_entry(entry) // a lost row: its stream again
+			}else{
 				entry.retire()
+			}
+		}
+		// past the recency window: the server will not state it again
+		for (const job_id of dismissed) {
+			if (!seen.has(job_id)) {
+				dismissed.delete(job_id)
 			}
 		}
 	}
@@ -394,11 +460,13 @@ export const render_job_tray = function() {
 	// that silence is exactly what "looks wedged" means.
 	//
 	// The same tick re-reads the server while a PUBLICATION is live, since those
-	// rows have no push stream to wake them. Only while one is live: an idle tray
-	// must not poll the server once a second forever.
+	// rows have no push stream to wake them, and while a row lost its stream. Only
+	// then: an idle tray must not poll the server once a second forever.
 	let ticks = 0
+	let lost_wait = REFRESH_TICKS
 	setInterval(() => {
-		let diffusion_live = false
+		let diffusion_live	= false
+		let lost			= false
 		for (const entry of rows.values()) {
 			if (entry.row.status==='running' || entry.row.status==='queued') {
 				entry.node.querySelector('.job_tray_elapsed').textContent = format_elapsed(entry.row.started_at)
@@ -406,9 +474,10 @@ export const render_job_tray = function() {
 					diffusion_live = true
 				}
 			}
+			lost = lost || entry.lost
 		}
 		ticks++
-		if (diffusion_live && (ticks % DIFFUSION_REFRESH_TICKS)===0) {
+		if ((diffusion_live && (ticks % REFRESH_TICKS)===0) || (lost && (ticks % lost_wait)===0)) {
 			refresh()
 		}
 	}, TICK_MS)
@@ -500,13 +569,13 @@ const is_live_status = function(status) {
 * @param {Object} row - the activity row
 * @returns {Promise<boolean>} true when the server accepted the stop request
 */
-const stop_job = async function(row) {
+export const stop_job = async function(row) {
 
 	const api_response = await data_manager.request({
 		body : {
 			dd_api	: 'dd_utils_api',
 			action	: 'stop_process',
-			options	: { id : row.job_id }
+			options	: { pfile : row.job_id }
 		}
 	})
 	if (request_failed(api_response)) {

@@ -1407,6 +1407,7 @@ describe.if(DB_READY)('the insert door — a temporal clone names its ORIGIN rec
 				action,
 				lang: 'lg-nolan',
 				propagate_data_value: [value],
+				total: 1,
 				sqo: {
 					section_tipo: [HOST],
 					filter_by_locators: [{ section_tipo: HOST, section_id: hostId }],

@@ -1,3 +1,4 @@
+import { type HtmlSelection, loadHtml } from '../../../../../src/core/harvest/html_selection.ts';
 import {
 	findAtRunStarts,
 	findWholeWord,
@@ -40,6 +41,26 @@ export function cleanMultilineText(input: string | null | undefined): string | n
 		.replace(/\n{3,}/g, '\n\n')
 		.trim();
 	return cleaned.length > 0 ? cleaned : null;
+}
+
+/** An opening or closing tag that ends the text before it: a line break, or a block's boundary. */
+const TEXT_BOUNDARY =
+	/<(\/?(?:br|p|div|table|tr|t[dh]|ul|ol|li|dl|d[td]|h[1-6]|blockquote|hr)\b)/gi;
+
+/**
+ * The text of a selection with its line breaks and blocks kept apart by a newline.
+ *
+ * A plain `.text()` concatenates text nodes with nothing between them, so
+ * `Lot 3001<br><a>Bid on this lot...</a>` (confirmed live on numisbids, no whitespace around the
+ * `<br>`) collapses into "Lot 3001Bid on this lot...", and `RIC 207<br>18 mm` is cited as
+ * RIC 20718 (RDA-1671). Every source reads a lot's running text through this.
+ */
+export function textWithLineBreaks(selection: HtmlSelection): string {
+	const parts: string[] = [];
+	selection.each((index) => {
+		parts.push((selection.eq(index).html() ?? '').replace(TEXT_BOUNDARY, '\n<$1'));
+	});
+	return loadHtml(parts.join('\n')).root().text();
 }
 
 export interface ParsedPrice {
@@ -239,25 +260,94 @@ function parseEuropeanAmount(raw: string): number | null {
 	return Number.isFinite(value) ? value : null;
 }
 
-/** Extracts "Weight: 7.68g." style fields from free-text lot descriptions. */
-/** Normalises a comma decimal ("7,68") to a period one ("7.68") - same fix jesusvico's own local
- * extractJesusvicoWeight/Diameter already apply, needed here too since biddr/sixbid/numisbids share
- * this extractor: parseLeadingNumber (index.ts) stops at the first non-period character, so an
- * un-normalised "7,68 g" silently became 7, not 7.68 (review item D1). */
-function normalizeDecimalComma(value: string): string {
-	return value.replace(',', '.');
+/** Two or more separator-divided digit groups that can only be thousands: "1,234", "3.110.350". */
+function isThousandsGrouping(groups: readonly string[]): boolean {
+	const [first = '', ...rest] = groups;
+	return /^[1-9]\d{0,2}$/.test(first) && rest.every((group) => /^\d{3}$/.test(group));
 }
 
+/** An amount that uses ONE of the separators, as a period decimal; null when it can be read two ways. */
+function amountOfOneSeparator(raw: string, separator: string): string | null {
+	const groups = raw.split(separator);
+	const thousands = isThousandsGrouping(groups);
+	if (groups.length > 2) return thousands ? groups.join('') : null;
+	// "1,234 g" is 1.234 g to one house and 1234 g to another. A lone period is a decimal mark in
+	// every source's weights ("3.456 g").
+	if (separator === ',' && thousands) return null;
+	return `${groups[0] || '0'}.${groups[1]}`;
+}
+
+/** An amount that uses both separators: the last one is the decimal mark, the other groups. */
+function amountOfTwoSeparators(raw: string): string | null {
+	const decimalAt = Math.max(raw.lastIndexOf('.'), raw.lastIndexOf(','));
+	const groups = raw.slice(0, decimalAt).split(raw[decimalAt] === '.' ? ',' : '.');
+	return isThousandsGrouping(groups) ? `${groups.join('')}.${raw.slice(decimalAt + 1)}` : null;
+}
+
+/**
+ * A printed amount as a plain period decimal ("7,68" → "7.68", "3,110.35" and "3.110,35" →
+ * "3110.35", ".98" → "0.98"), or null when it is no amount or can be read two ways (RDA-1422:
+ * only the first comma was replaced, and "3,110.35" was stored as 3.11).
+ */
+function plainAmount(raw: string): string | null {
+	if (!/^[\d.,]*\d$/.test(raw)) return null;
+	const separators = ['.', ','].filter((mark) => raw.includes(mark));
+	if (separators.length === 0) return raw;
+	return separators.length === 2
+		? amountOfTwoSeparators(raw)
+		: amountOfOneSeparator(raw, separators[0] as string);
+}
+
+/** `<amount><unit>` as a whole text. The amount is one character class: linear. */
+const MEASURE = /^([\d.,]+)\s*([a-z]+)\.?$/i;
+
+/** What one unit of a printed measure is worth in the unit its field stores. */
+const GRAMS_BY_UNIT: Readonly<Record<string, number>> = {
+	g: 1,
+	gr: 1,
+	gram: 1,
+	grams: 1,
+	gramme: 1,
+	grammes: 1,
+	kg: 1000,
+};
+const MILLIMETRES_BY_UNIT: Readonly<Record<string, number>> = { mm: 1 };
+
+/** A lot's printed measure as the number its field stores, or null when it cannot be read for certain. */
+function readMeasure(text: unknown, units: Readonly<Record<string, number>>): number | null {
+	const match = typeof text === 'string' ? MEASURE.exec(text.trim()) : null;
+	const factor = units[match?.[2]?.toLowerCase() ?? ''];
+	const amount = plainAmount(match?.[1] ?? '');
+	if (factor === undefined || amount === null) return null;
+	// rounded far below a balance's precision: 1.1 kg is 1100 g, not 1100.0000000000002
+	return Number((Number(amount) * factor).toFixed(6));
+}
+
+/** "6.75g", "3,110.35 g", "1.25 kg" → grams (the Weight field's unit). */
+export const readGrams = (text: unknown): number | null => readMeasure(text, GRAMS_BY_UNIT);
+
+/** "29.6mm" → millimetres (the Diameter field's unit). */
+export const readMillimetres = (text: unknown): number | null =>
+	readMeasure(text, MILLIMETRES_BY_UNIT);
+
+/**
+ * A printed measure in the preview's own form, `<period decimal><unit>`. One that cannot be read
+ * for certain keeps the house's text: the reviewer sees it, and commit leaves its field empty and
+ * says so.
+ */
+export function printedMeasure(amount: string, unit: string): string {
+	return `${plainAmount(amount) ?? amount}${unit}`;
+}
+
+/** Extracts "Weight: 7.68g." style fields from free-text lot descriptions. */
 export function extractWeight(text: string | null | undefined): string | null {
-	if (!text) return null;
-	const value = text.match(/weight[:\s]*([\d.,]+\s*(?:g|gr|grams?|grammes?|kg))\b/i)?.[1];
-	return value !== undefined ? normalizeDecimalComma(value.trim()) : null;
+	const match = text?.match(/weight[:\s]*([\d.,]+)(\s*(?:g|gr|grams?|grammes?|kg))\b/i);
+	return match ? printedMeasure(match[1] as string, match[2] as string) : null;
 }
 
 export function extractDiameter(text: string | null | undefined): string | null {
-	if (!text) return null;
-	const value = text.match(/diameter[:\s]*([\d.,]+\s*mm)\b/i)?.[1];
-	return value !== undefined ? normalizeDecimalComma(value.trim()) : null;
+	const match = text?.match(/diameter[:\s]*([\d.,]+)(\s*mm)\b/i);
+	return match ? printedMeasure(match[1] as string, match[2] as string) : null;
 }
 
 const KNOWN_MATERIALS = [
@@ -430,6 +520,32 @@ export function extractRulerAndDate(title: string | null | undefined): {
 	return { ruler: null, datePeriod: null };
 }
 
+/** What tells a date from a place in a heading's parenthesis. */
+const HEADING_DATE = /\d\d|\bsiglos?\b/i;
+
+/** The first sentence; a "." inside its parenthesis does not end it ("Augusto (27 a.C.-14 d.C.)."). */
+function headingSentence(text: string): string {
+	const first = text.split('.')[0] ?? '';
+	const close = first.includes('(') && !first.includes(')') ? text.indexOf(')') : -1;
+	const closesSentence = close !== -1 && (text[close + 1] ?? '.') === '.';
+	return (closesSentence ? text.slice(0, close + 1) : first).trim();
+}
+
+/**
+ * jesusvico.com and aureo.com open a description with "<Ruler/issuer> (<date range>)." - a date in
+ * parentheses, on a listing card as on a lot's own page (RDA-1460). Only the first sentence is read,
+ * and only a parenthesis that holds a number or a century is a date ("Hispania (Carthago Nova)" is a
+ * place). The comma form of the other houses is the fallback.
+ */
+export function extractHeadingRulerAndDate(text: string | null | undefined): {
+	ruler: string | null;
+	datePeriod: string | null;
+} {
+	const heading = splitParenthesizedHeading(headingSentence(text ?? ''));
+	if (heading === null || !HEADING_DATE.test(heading.datePeriod)) return extractRulerAndDate(text);
+	return { ruler: heading.ruler.trim(), datePeriod: heading.datePeriod.trim() };
+}
+
 /**
  * Parses Biddr's timetable phrasing, e.g. "Tuesday, 18 August 2026, from 1:00 PM CEST" or
  * "Tuesday, 11 August 2026, from 2:00 PM CEST". Returns an ISO-ish string when the date portion
@@ -520,7 +636,7 @@ function isGramUnitAt(text: string, index: number): boolean {
  * reading can succeed when a decimal follows the integer - without it the unit would have to
  * start at the "." or ",".
  */
-export function findGramWeight(text: string): { start: number; amount: string } | null {
+function findGramWeight(text: string): { start: number; amount: string } | null {
 	return findAtRunStarts(text, isDigitAt, (start) => {
 		const amountEnd = decimalNumberEnd(text, start);
 		if (!isGramUnitAt(text, skipWhile(text, amountEnd, isWhitespaceAt))) return null;
@@ -528,28 +644,85 @@ export function findGramWeight(text: string): { start: number; amount: string } 
 	});
 }
 
-/** The amount of the first bare `(\d+(?:[.,]\d+)?)\s*mm` (i) of `text` - "36.7 mm." (RCX-142). */
-export function findMillimetreSize(text: string): string | null {
+/**
+ * Where the number ending in the digit run at `start` begins as PRINTED: findGramWeight and
+ * findMillimetreSize take the last two digit groups, so "3.110,35 g" was read as 110.35 (RDA-1422).
+ * A separator is part of the number only with a digit before it ("AR.26,92 g" is 26,92).
+ */
+function printedAmountStart(text: string, start: number): number {
+	let from = start;
+	while (isDigitAt(text, from - 1) || (from > 1 && isGroupSeparatorBefore(text, from))) from -= 1;
+	return from;
+}
+
+/** A "." or "," at `index - 1` with a digit before it. */
+function isGroupSeparatorBefore(text: string, index: number): boolean {
+	return (text[index - 1] === '.' || text[index - 1] === ',') && isDigitAt(text, index - 2);
+}
+
+/** The first bare weight of `text` as printed ("26.92", "3.110,35") and where it starts. */
+export function findPrintedGrams(text: string): { start: number; amount: string } | null {
+	const found = findGramWeight(text);
+	if (found === null) return null;
+	const start = printedAmountStart(text, found.start);
+	return { start, amount: text.slice(start, found.start + found.amount.length) };
+}
+
+/** The first bare diameter of `text` as printed ("36.7"). */
+export function findPrintedMillimetres(text: string): string | null {
+	const found = findMillimetreSize(text);
+	if (found === null) return null;
+	return text.slice(printedAmountStart(text, found.start), found.start + found.amount.length);
+}
+
+/** The first bare `(\d+(?:[.,]\d+)?)\s*mm` (i) of `text` - "36.7 mm." (RCX-142). */
+function findMillimetreSize(text: string): { start: number; amount: string } | null {
 	return findAtRunStarts(text, isDigitAt, (start) => {
 		const amountEnd = decimalNumberEnd(text, start);
 		const unitStart = skipWhile(text, amountEnd, isWhitespaceAt);
-		return startsWithIgnoreCase(text, unitStart, 'mm') ? text.slice(start, amountEnd) : null;
+		if (!startsWithIgnoreCase(text, unitStart, 'mm')) return null;
+		return { start, amount: text.slice(start, amountEnd) };
 	});
 }
 
 /** A metal code (AE, AR, AV, AU, BI, Æ) as a whole word - fixed-length, linear. */
-const METAL_CODE = /\b(?:AE|AR|AV|AU|BI|Æ)\b/i;
+const METAL_CODE = /\b(?:AE|AR|AV|AU|BI|Æ)\b/gi;
+
+/** What may stand between a metal code and its weight: "AR. 26,92 g", "AE - 3 g". */
+function isMetrologySeparatorAt(text: string, index: number): boolean {
+	return isWhitespaceAt(text, index) || '.,;:-–('.includes(text[index] ?? 'x');
+}
+
+/** The last index before `index` that holds no whitespace, or -1. */
+function lastPrintedBefore(text: string, index: number): number {
+	let at = index - 1;
+	while (at >= 0 && isWhitespaceAt(text, at)) at -= 1;
+	return at;
+}
+
+/** It opens a sentence, and a "." or the end follows it, or a number: a size printed first ("AE 26 mm"). */
+function opensMetrology(text: string, start: number, end: number): boolean {
+	const before = lastPrintedBefore(text, start);
+	if (before !== -1 && !'.;'.includes(text[before] as string)) return false;
+	if (end === text.length || text[end] === '.') return true;
+	return isDigitAt(text, skipWhile(text, end, isMetrologySeparatorAt));
+}
 
 /**
- * Where a jesusvico description's metrology tail starts: the leftmost of a metal code or a bare
- * weight - the retired `\b(?:AE|…)\b|\d+(?:[.,]\d+)?\s*g\.?(?=…)` (i), whose match index is the
- * smaller of its two alternatives' (RCX-142). Null when there is neither.
+ * Where a jesusvico description's metrology tail starts: its first bare weight, or the metal code
+ * before it: directly ("AR. 26,92 g"), or opening a sentence ("AR. MBC", "AE 26 mm. 12 g"). A code inside
+ * a legend or a design ("VICTORIA AV G", "encima AE") is text of the reverse (RDA-1459: any of them
+ * cut it short). Null when there is neither.
  */
 export function findMetrologyStart(text: string): number | null {
-	const metalCode = METAL_CODE.exec(text)?.index;
-	const weight = findGramWeight(text)?.start;
-	if (metalCode === undefined) return weight ?? null;
-	return weight === undefined ? metalCode : Math.min(metalCode, weight);
+	const weight = findPrintedGrams(text)?.start ?? null;
+	for (const code of text.matchAll(METAL_CODE)) {
+		if (weight !== null && code.index > weight) break;
+		const end = code.index + code[0].length;
+		if (skipWhile(text, end, isMetrologySeparatorAt) === weight) return code.index;
+		if (opensMetrology(text, code.index, end)) return code.index;
+	}
+	return weight;
 }
 
 /**
@@ -559,9 +732,7 @@ export function findMetrologyStart(text: string): number | null {
  * whitespace before that "(" begins. Later "(" only lengthen the ruler, so when the first one's
  * ruler holds a line terminator (`.` cannot match it) every later one fails as well. Untrimmed.
  */
-export function splitParenthesizedHeading(
-	segment: string,
-): { ruler: string; datePeriod: string } | null {
+function splitParenthesizedHeading(segment: string): { ruler: string; datePeriod: string } | null {
 	const close = segment.length - 1;
 	const open = headingOpenParenthesis(segment, close);
 	if (open === -1) return null;
@@ -590,27 +761,58 @@ function isCitationSeparatorAt(text: string, index: number): boolean {
 	return text[index] === '-' || isWhitespaceAt(text, index);
 }
 
-/** `\d+(?:[./]\d+)?` from `start`, or null when no digit is there. */
-function citationNumberAt(text: string, start: number): string | null {
+/** A letter or a digit of any script: what continues a catalogue number. */
+const CODE_CHARACTER = /[\p{L}\p{N}]/u;
+function isCodeCharacterAt(text: string, index: number): boolean {
+	const character = text[index];
+	return character !== undefined && CODE_CHARACTER.test(character);
+}
+
+/** A mark that joins two parts of one code ("44/5", "207-210", "207.5.1"); a "." only before a digit. */
+function isCodeJointAt(text: string, index: number): boolean {
+	if (text[index] === '.') return isDigitAt(text, index + 1);
+	return '/-–'.includes(text[index] ?? 'x') && isCodeCharacterAt(text, index + 1);
+}
+
+/** The codes this tool can look up: a number, an optional sub-part, an optional letter ("44/5a"). */
+const READABLE_CODE = /^\d+(?:[./]\d+)?[a-z]?$/i;
+
+/** The code a description cites, as printed; `code` is null when its form is not one the tool reads. */
+export interface CitedCode {
+	printed: string;
+	code: string | null;
+}
+
+/** The whole code printed at `start` (a digit), or null when no digit is there. */
+function citedCodeAt(text: string, start: number): CitedCode | null {
 	if (!isDigitAt(text, start)) return null;
-	const integerEnd = skipWhile(text, start, isDigitAt);
-	const hasPart =
-		(text[integerEnd] === '.' || text[integerEnd] === '/') && isDigitAt(text, integerEnd + 1);
-	return text.slice(start, hasPart ? skipWhile(text, integerEnd + 1, isDigitAt) : integerEnd);
+	const end = skipWhile(
+		text,
+		start,
+		(whole, index) => isCodeCharacterAt(whole, index) || isCodeJointAt(whole, index),
+	);
+	// "207(b)": the part in brackets belongs to the code, so 207 alone is another one
+	const bracketed = /^\([\p{L}\p{N}]{1,8}\)/u.exec(text.slice(end, end + 10))?.[0] ?? '';
+	const printed = text.slice(start, end) + bracketed;
+	return { printed, code: READABLE_CODE.test(printed) ? printed : null };
 }
 
 /**
- * The number cited after catalogue `name` in `text` - the first `\b<name>[\s-]+(\d+(?:[./]\d+)?)`,
- * "ACIP-1759" → "1759" - as a scan, not a runtime-built RegExp the ReDoS checker cannot see
- * (RCX-142). `name` is matched literally, case-sensitively, as the escaped pattern was.
+ * The code cited after catalogue `name` in `text` - the first `\b<name>[\s-]+<digit…>`,
+ * "ACIP-1759" → "1759", "RIC 207b" → "207b" - as a scan, not a runtime-built RegExp the ReDoS
+ * checker cannot see (RCX-142). `name` is matched literally, case-sensitively. The WHOLE code is
+ * taken: cut to its digits, "207b" named another Type (RDA-1421).
  */
-export function findCatalogueCode(text: string, name: string): string | null {
+export function findCatalogueCode(text: string, name: string): CitedCode | null {
 	for (const index of occurrencesOf(text, name)) {
 		if (!isWordBoundaryAt(text, index)) continue;
 		const separatorEnd = skipWhile(text, index + name.length, isCitationSeparatorAt);
 		if (separatorEnd === index + name.length) continue;
-		const code = citationNumberAt(text, separatorEnd);
-		if (code !== null) return code;
+		const cited = citedCodeAt(text, separatorEnd);
+		if (cited !== null) return cited;
 	}
 	return null;
 }
+
+/** The scanners only the differential gate reads beside this module. */
+export const __test = { findGramWeight, findMillimetreSize, splitParenthesizedHeading };

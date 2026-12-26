@@ -173,3 +173,7 @@ Gate: `test/unit/change_lang.test.ts` "CHAIN-c" (stored `lg-zzzq` → menu lang;
 lang served; clamp + cookie → cookie lang; pure seed leg; column unchanged). Mutation-proved: raw
 column, `isApplicationLang` always true, clamp always null, cookie rung skipped → red. No parity
 fixture covers it; no fixture change.
+
+**Later (2026-12-24):** `DEDALO_DATA_NOLAN` itself is retired. No code read it, and the no-language
+code `lg-nolan` is a constant. A line that still sets it, or its early spelling `DATA_NOLAN`, does
+nothing: see WC-2026-12-24-retired-config-wire-fields.

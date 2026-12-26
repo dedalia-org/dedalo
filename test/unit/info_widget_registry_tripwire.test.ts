@@ -35,6 +35,10 @@
  *     the oh28-on-oh1 report, fixed 2026-08-01. `self.datalist` entries ARE
  *     `.value`-wrapped ({value:{section_tipo,section_id}, label}); those keys
  *     are therefore excluded here.
+ *  7. THE READER IS NAMED (RDA-124) — no widget module reads the ambient request
+ *     principal: it is absent in the diffusion runner and is the saver in an
+ *     observer. The caller names the reader (WidgetContext.principal); the outcome
+ *     is info_widget_native "a term outside the reader’s record scope".
  */
 
 import { describe, expect, test } from 'bun:test';
@@ -60,6 +64,17 @@ describe('info widget registry tripwire', () => {
 		expect(widgets.length).toBeGreaterThanOrEqual(11); // PHP census 2026-07-10
 		const names = widgets.map((widget) => widget.name);
 		expect(new Set(names).size).toBe(names.length);
+	});
+
+	test('no widget reads the ambient request principal (RDA-124)', () => {
+		const files = walk('src/core/components/component_info/widgets');
+		expect(files.length).toBeGreaterThan(10);
+		const readers = files.filter((file) =>
+			/\b(?:currentPrincipal|currentRequestContext)\b/.test(
+				readFileSync(join(REPO_ROOT, file), 'utf8'),
+			),
+		);
+		expect(readers).toEqual([]);
 	});
 
 	test('every descriptor path resolves to the client widget module (client-tree binding)', () => {

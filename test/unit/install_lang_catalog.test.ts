@@ -6,7 +6,7 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { readdirSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
 	deriveLangConfig,
@@ -14,6 +14,7 @@ import {
 	INSTALL_LANG_CATALOG,
 	INSTALL_LANG_CODES,
 } from '../../src/core/install/lang_catalog.ts';
+import { getAlpha2FromCode, ownAlpha2FromCode } from '../../src/core/resolve/lang_names.ts';
 
 const LABEL_CATALOG_DIR = join(import.meta.dir, '../../src/core/labels/catalog');
 
@@ -26,6 +27,46 @@ describe('install lang catalog', () => {
 		expect(shipped.length).toBeGreaterThan(0);
 		expect([...INSTALL_LANG_CODES].sort()).toEqual(shipped);
 		for (const code of INSTALL_LANG_CODES) expect(INSTALL_LANG_CATALOG[code]).toBeTruthy();
+	});
+
+	test('every language offered, in the manual, or known to the client has its ISO 639-1 code (RDA-921)', () => {
+		// a language with none is dropped by the RDF import and held back by the RDF publication
+		const manual = readFileSync(join(import.meta.dir, '../../src/config/catalog/langs.ts'), 'utf8');
+		const inManual = [...manual.matchAll(/^>\| (lg-[a-z]+) \|/gm)].map(
+			(match) => match[1] as string,
+		);
+		expect(inManual).toContain('lg-ces');
+		const unmapped = [...INSTALL_LANG_CODES, ...inManual].filter(
+			(code) => getAlpha2FromCode(code) === null,
+		);
+		expect(unmapped).toEqual([]);
+		const client = JSON.parse(
+			readFileSync(join(import.meta.dir, '../../client/dedalo/core/common/js/lang.json'), 'utf8'),
+		) as { dd_lang: string; tld2?: string }[];
+		const twoLetter = client.filter(({ tld2 }) => tld2?.length === 2);
+		expect(twoLetter.length).toBeGreaterThan(100);
+		const differ = twoLetter.filter(({ dd_lang, tld2 }) => getAlpha2FromCode(dd_lang) !== tld2);
+		// Bokmål travels as Norwegian, as PHP mapped it
+		expect(differ.map(({ dd_lang }) => dd_lang)).toEqual(['lg-nob']);
+		// the whole ISO 639-1 set but 'nb' (Bokmål, above) and the withdrawn 'sh' / 'bh'
+		const iso = (
+			'aa ab ae af ak am an ar as av ay az ba be bg bi bm bn bo br bs ca ce ch co cr cs cu cv cy da de dv dz ' +
+			'ee el en eo es et eu fa ff fi fj fo fr fy ga gd gl gn gu gv ha he hi ho hr ht hu hy hz ia id ie ig ii ' +
+			'ik io is it iu ja jv ka kg ki kj kk kl km kn ko kr ks ku kv kw ky la lb lg li ln lo lt lu lv mg mh mi ' +
+			'mk ml mn mr ms mt my na nd ne ng nl nn no nr nv ny oc oj om or os pa pi pl ps pt qu rm rn ro ru rw sa ' +
+			'sc sd se sg si sk sl sm sn so sq sr ss st su sv sw ta te tg th ti tk tl tn to tr ts tt tw ty ug uk ur ' +
+			'uz ve vi vo wa wo xh yi yo za zh zu'
+		).split(' ');
+		const letters = [...'abcdefghijklmnopqrstuvwxyz'];
+		const mapped = new Set(
+			letters.flatMap((a) =>
+				letters.flatMap((b) => letters.map((c) => getAlpha2FromCode(`lg-${a}${b}${c}`))),
+			),
+		);
+		expect(iso.length).toBe(182);
+		expect(iso.filter((code) => !mapped.has(code))).toEqual([]);
+		// two names for one language: one of them owns the code (an element name of the xml writer)
+		expect([ownAlpha2FromCode('lg-zho'), ownAlpha2FromCode('lg-chi')]).toEqual(['zh', null]);
 	});
 
 	test('absent langs → the default languages (lg-eng, lg-spa), no errors', () => {

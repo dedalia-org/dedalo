@@ -51,11 +51,20 @@ import { skipWhile } from '../install/text_scan.ts';
  * Review round 2 #7 widened the extensions with the other key/keystore containers (`keystore`,
  * `jceks`, `ppk` — PuTTY, `kdbx` — a password database). A `.der` file is judged by its BYTES
  * (derSecretProblem): it is as often a public certificate as a binary key.
+ *
+ * A COPY of any of them is the same secret (RDA-447 / RDA-471). A NAME may be followed by anything
+ * that starts with a non-alphanumeric character (`credentials~`, `SERVICE_TOKEN.bak`). An EXTENSION
+ * may be followed by a separator (`store.jks~`, `site.pfx-old`) or by a copy extension
+ * (`site.pfx.old`, `.site.p12.swp`, `site.key.2`); a document or source file about one
+ * (`README.KEY.md`, `parser.key.js`) ships. A keystore is binary, so for it the name is the only
+ * thing the policy can read; the text of a PEM key is judged by its bytes under any name.
  */
 // SEC7-188: case-insensitive matching; strip editor swap/lock/AppleDouble prefixes before stem checks.
 const SECRET_NAME_SEGMENT =
-	/^(?:\.env(?:\.[^/]*)?|id_(?:rsa|dsa|ecdsa|ed25519)[^/]*|service_token(?:[._-][^/]*)?|credentials(?:[._-][^/]*)?)$/i;
-const SECRET_KEY_FILE_SEGMENT = /\.(?:pem|key|p12|pfx|jks|keystore|jceks|ppk|kdbx)$/i;
+	/^(?:\.env(?:\.[^/]*)?|id_(?:rsa|dsa|ecdsa|ed25519)[^/]*|service_token(?:[^a-z0-9/][^/]*)?|credentials(?:[^a-z0-9/][^/]*)?)$/i;
+/** Tested on ONE path segment (no `/`): whatever follows the separator needs no reading. */
+const SECRET_KEY_FILE_SEGMENT =
+	/\.(?:pem|key|p12|pfx|jks|keystore|jceks|ppk|kdbx)(?:$|[^a-z0-9./]|\.(?:old|bak|backup|orig|sav|save|sw[a-z]|te?mp|copy|prev|disabled|rej|\d))/i;
 
 function stripEditorPrefix(segment: string): string {
 	if (segment.startsWith('.#') || segment.startsWith('._')) return segment.slice(2);
@@ -230,9 +239,15 @@ const CREDENTIAL_FILE_STEMS: readonly string[] = [
 	'secring.gpg',
 ];
 
-function isCredentialFileName(segment: string): boolean {
-	const name = segment.toLowerCase();
-	return CREDENTIAL_FILE_STEMS.some((stem) => name.startsWith(stem));
+/**
+ * Judged on the normalized name AND on the raw one less a leading dot: an editor names its swap
+ * file `.<name>.swp` (`.secring.gpg.swp`), and `_netrc`'s (`._netrc.swp`) starts like an
+ * AppleDouble file, so stripping that prefix would eat its `_`.
+ */
+function isCredentialFileName(path: string): boolean {
+	const raw = path.slice(path.lastIndexOf('/') + 1).toLowerCase();
+	const names = [normalizedSecretSegment(path), raw.replace(/^\./, '')];
+	return CREDENTIAL_FILE_STEMS.some((stem) => names.some((name) => name.startsWith(stem)));
 }
 
 /** Named like a secret: the kit's credential names, any env file but the example, any copy of the v1 config. */
@@ -244,7 +259,7 @@ export function isShippedSecretName(path: string): boolean {
 		isSecretPath(path) ||
 		isEnvFileName(segment) ||
 		segment.startsWith(LIVE_CONFIG_STEM) ||
-		isCredentialFileName(segment)
+		isCredentialFileName(path)
 	);
 }
 

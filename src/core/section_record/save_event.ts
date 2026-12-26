@@ -15,11 +15,8 @@
  *       CONSTRUCTION via the section-data listener below (createDataCache) —
  *       PHP request_config_presets::clean_cache. No explicit case needed.
  *
- * The invalidation targets are imported DYNAMICALLY: this module is called
- * from the write chokepoint (record_write.ts) which low-level writers import,
- * so static imports here could create cycles with the tools/ontology modules
- * that will themselves adopt the chokepoint. Dynamic import is the established
- * in-repo pattern for exactly this (see save_component.ts).
+ * tools/cache.ts is a leaf (its owners register their resets), so it is imported
+ * statically; so is the ontology hub, a leaf over the db primitives.
  *
  * RAG SEAM (header re-dated 2026-07-07, S2-45 — the old "TS RAG subsystem is
  * unported / events are dropped" claim was false): PHP save() / delete()
@@ -41,20 +38,30 @@
  * transaction (RCY-236): every invalidation is idempotent and runs after the
  * transaction settles, so a bulk transaction holds one closure per section,
  * not one per row.
+ *
+ * OTHER PROCESSES (RDA-1445): the same event is announced on the cache channel
+ * (db/cache_channel.ts) when it runs here, and a foreign one is replayed by
+ * replaySectionData below — the same invalidations, never announced again.
  */
 
 import {
+	announceCacheChange,
 	deferPostTransaction,
 	getTransactionMemo,
 	isInTransaction,
+	settleCacheNotices,
 	withSavepointIfInTransaction,
 } from '../db/postgres.ts';
+import { reportDegraded } from '../errors/swallow.ts';
 import {
 	boundedMemoSet,
+	clearOntologyDerivedCaches,
 	currentOntologyGeneration,
 	mayMemoizeAt,
+	replayOntologyClear,
 } from '../ontology/cache_invalidation.ts';
 import { forgetCacheOrigin, recordCacheOrigin } from '../ontology/cache_origins.ts';
+import { invalidateAllToolCaches } from '../tools/cache.ts';
 import {
 	PROFILE_SECTION_TIPO,
 	TOOLS_CONFIG_SECTION_TIPO,
@@ -63,6 +70,13 @@ import {
 
 /** The Ontology section (PHP DEDALO_ONTOLOGY_SECTION_TIPO, dd_tipos.php:128). */
 const ONTOLOGY_SECTION_TIPO = 'ontology35';
+
+/** The sections the tools caches read. */
+const TOOL_CACHE_SECTIONS: ReadonlySet<string> = new Set([
+	TOOLS_REGISTER_SECTION_TIPO,
+	TOOLS_CONFIG_SECTION_TIPO,
+	PROFILE_SECTION_TIPO,
+]);
 
 /** A RAG lifecycle event for one record (PHP rag_queue enqueue_index/enqueue_delete). */
 export interface RagRecordEvent {
@@ -106,15 +120,22 @@ export async function fireRagRecordEvent(event: RagRecordEvent): Promise<void> {
 
 type SectionDataListener = (sectionTipo: string) => void;
 
-const sectionDataListeners = new Set<SectionDataListener>();
+/** Each listener with the whole clear of its cache, if it gave one ({@link clearSectionDataCaches}). */
+const sectionDataListeners = new Map<SectionDataListener, (() => void) | null>();
 
 /**
  * Register a data-derived cache's eviction listener (see module header).
- * Idempotent (Set-backed); call once at module load.
+ * Idempotent (Set-backed); call once at module load. `reset` drops the WHOLE cache
+ * (createDataCache passes it): after missed notices of other processes nobody knows
+ * which sections to evict. A cache the ontology hub also clears needs none.
+ * Gate: test/unit/cache_channel_native.test.ts.
  */
-export function registerSectionDataListener(listener: SectionDataListener): void {
+export function registerSectionDataListener(
+	listener: SectionDataListener,
+	reset?: () => void,
+): void {
 	recordCacheOrigin('section_data', listener);
-	sectionDataListeners.add(listener);
+	sectionDataListeners.set(listener, reset ?? null);
 }
 
 /** Remove a listener — for a gate that registers one for its own run only. */
@@ -210,6 +231,9 @@ export function currentDerivedGenerations(): DerivedGenerations {
  */
 const sectionLastNotified = new Map<string, number>();
 
+/** The key of a notification of EVERY section ({@link clearSectionDataCaches}). Not a tipo. */
+const EVERY_SECTION = '*';
+
 /**
  * May a two-channel answer whose record-data dependencies are EXACTLY
  * `sectionTipos` be memoized now? No inside a transaction, nor when an ontology
@@ -222,7 +246,7 @@ export function mayMemoizeSectionsAt(
 	sectionTipos: Iterable<string>,
 ): boolean {
 	if (isInTransaction() || !mayMemoizeAt(generations.ontology)) return false;
-	for (const sectionTipo of sectionTipos) {
+	for (const sectionTipo of [EVERY_SECTION, ...sectionTipos]) {
 		if ((sectionLastNotified.get(sectionTipo) ?? 0) > generations.data) return false;
 	}
 	return true;
@@ -251,13 +275,43 @@ export function mayMemoizeDerivedAt(generations: DerivedGenerations): boolean {
 function notifySectionDataListeners(sectionTipo: string): void {
 	sectionDataGeneration++;
 	sectionLastNotified.set(sectionTipo, sectionDataGeneration);
-	for (const listener of sectionDataListeners) {
+	for (const listener of sectionDataListeners.keys()) {
 		try {
 			listener(sectionTipo);
 		} catch (error) {
 			console.error(`save_event: section-data listener failed for ${sectionTipo}:`, error);
 		}
 	}
+}
+
+/** Drop every record-derived cache: notices of other processes may have been missed (cache_relay.ts). */
+export function clearSectionDataCaches(): void {
+	sectionDataGeneration++;
+	sectionLastNotified.set(EVERY_SECTION, sectionDataGeneration);
+	for (const reset of sectionDataListeners.values()) {
+		try {
+			reset?.();
+		} catch (error) {
+			reportDegraded('save_event', 'section_data_reset_failed', error);
+		}
+	}
+	invalidateAllToolCaches();
+}
+
+/** A local write's section-data fan-out, here and to the other processes. */
+function publishSectionData(sectionTipo: string): void {
+	notifySectionDataListeners(sectionTipo);
+	announceCacheChange({ sectionTipo });
+}
+
+/**
+ * The invalidations of a write ANOTHER process committed (cache_relay.ts): what
+ * queueSaveEvent runs for a local one, inline and not announced again.
+ */
+export function replaySectionData(sectionTipo: string): void {
+	notifySectionDataListeners(sectionTipo);
+	if (TOOL_CACHE_SECTIONS.has(sectionTipo)) invalidateAllToolCaches();
+	if (sectionTipo === ONTOLOGY_SECTION_TIPO) replayOntologyClear();
 }
 
 /** Transaction-memo key of the sections whose save event this transaction already queued. */
@@ -302,36 +356,31 @@ export async function fireSaveEvent(sectionTipo: string): Promise<void> {
 async function queueSaveEvent(sectionTipo: string): Promise<void> {
 	// Data-derived caches (S1-11): per-section-tipo fan-out, deferred when
 	// inside a transaction (see module header).
-	if (!deferPostTransaction(() => notifySectionDataListeners(sectionTipo))) {
-		notifySectionDataListeners(sectionTipo);
+	if (!deferPostTransaction(() => publishSectionData(sectionTipo))) {
+		publishSectionData(sectionTipo);
 	}
-	switch (sectionTipo) {
-		case TOOLS_REGISTER_SECTION_TIPO:
-		case TOOLS_CONFIG_SECTION_TIPO:
-		case PROFILE_SECTION_TIPO: {
-			// DEFERRED like the two other branches (P1-8 / DATA-28, 2026-09-03). This
-			// call used to be bare, so an edit-form save on dd1324/dd996/dd234 —
-			// reached INSIDE the save transaction via persistRecordKeys — dropped the
-			// registry/config/paths/loader caches BEFORE its own COMMIT, and a
-			// concurrent request repopulated them from pre-commit state; with no TTL
-			// since the cutover that is a tool stuck in (or vanished from) every menu
-			// until restart. The import is awaited HERE (deferPostTransaction takes a
-			// synchronous action); outside a transaction the clear runs inline.
-			const { invalidateAllToolCaches } = await import('../tools/cache.ts');
-			if (!deferPostTransaction(invalidateAllToolCaches)) invalidateAllToolCaches();
-			break;
-		}
-		case ONTOLOGY_SECTION_TIPO: {
-			// clearOntologyDerivedCaches self-defers under an ambient transaction
-			// (cache_invalidation.ts) — the same lane as the tools branch above.
-			const { clearOntologyDerivedCaches } = await import('../ontology/cache_invalidation.ts');
-			await clearOntologyDerivedCaches();
-			break;
-		}
-		default:
-			// No dependent TS cache in this switch — the Activity log has none;
-			// dd1244 (request-config presets) IS invalidated, but by the
-			// section-data listener fan-out above (createDataCache), not here.
-			break;
+	await invalidateSectionSpecials(sectionTipo);
+	await settleCacheNotices();
+}
+
+/** The caches named by section rather than registered: the tools' and the ontology's. */
+async function invalidateSectionSpecials(sectionTipo: string): Promise<void> {
+	if (TOOL_CACHE_SECTIONS.has(sectionTipo)) {
+		// DEFERRED like the two other branches (P1-8 / DATA-28, 2026-09-03). This
+		// call used to be bare, so an edit-form save on dd1324/dd996/dd234 —
+		// reached INSIDE the save transaction via persistRecordKeys — dropped the
+		// registry/config/paths/loader caches BEFORE its own COMMIT, and a
+		// concurrent request repopulated them from pre-commit state; with no TTL
+		// since the cutover that is a tool stuck in (or vanished from) every menu
+		// until restart. Outside a transaction the clear runs inline.
+		if (!deferPostTransaction(invalidateAllToolCaches)) invalidateAllToolCaches();
 	}
+	if (sectionTipo === ONTOLOGY_SECTION_TIPO) {
+		// clearOntologyDerivedCaches self-defers under an ambient transaction
+		// (cache_invalidation.ts) — the same lane as the tools branch above.
+		await clearOntologyDerivedCaches();
+	}
+	// Every other section: no cache of its own here — the Activity log has none;
+	// dd1244 (request-config presets) IS invalidated, by the section-data listener
+	// fan-out (createDataCache).
 }

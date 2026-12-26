@@ -230,7 +230,13 @@ export interface FrontierStep {
  * joins byte-identically to the pre-ACL shape.
  */
 export interface SqlFrontierScope extends FrontierScope {
-	recordPredicate(step: { sectionTipo: string; table: string; alias: string }): Promise<string>;
+	recordPredicate(step: {
+		sectionTipo: string;
+		table: string;
+		alias: string;
+		/** The component read through a hop; absent = no single field (an aggregate). */
+		component?: string | undefined;
+	}): Promise<string>;
 	/**
 	 * THE ROOT STEP'S SECTIONS (closure Step 3, SEC-1): the sections a MAIN row
 	 * may land in — the SQO's `section_tipo` list, which the main WHERE binds
@@ -559,9 +565,9 @@ export async function frontierRecordAllowed(
  * frontier must still never Number() the id into one (diffusion's processBatch
  * drops a non-address before any matrix read — resolver.ts).
  */
-async function frontierRecordReference(
+export async function frontierRecordReference(
 	sectionTipo: string,
-	sectionId: number | string,
+	sectionId: unknown,
 ): Promise<SectionId | 'external' | null> {
 	const address = canonicalizeStoredSectionId(sectionId);
 	if (isSectionId(address)) return address;

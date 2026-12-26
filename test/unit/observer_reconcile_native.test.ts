@@ -53,12 +53,15 @@
 // is a different hazard.
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { runReconcileCli, type UnsweptMirror } from '../../scripts/lib/observer_reconcile_cli.ts';
 import { config } from '../../src/config/config.ts';
 import { getCounters } from '../../src/core/api/counter_store.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
+import type {
+	ReconcileOptions,
+	ReconcileSummary,
+} from '../../src/core/section/record/observer_reconcile.ts';
 import { recomputeExternalRelation } from '../../src/core/section/record/observers.ts';
 import {
 	dropSituation,
@@ -77,6 +80,8 @@ import { isSuiteDatabaseName } from '../../src/core/test_data/test_database_mark
 const TERM_SECTION = 'zzobs1';
 /** A SECOND host, so INDEXER is a genuinely multi-host observer (--section). */
 const TERM_SECTION_B = 'zzobs2';
+/** A VIRTUAL section of TERM_SECTION that no forward spec names (a catalogue's own terms). */
+const TERM_VIRTUAL = 'zzobs6';
 /** The referencing section (the `rsc205` role). */
 const REF_SECTION = 'zzobs3';
 /** component_autocomplete_hi, dd96 — the observed (the `rsc387` role). */
@@ -103,6 +108,12 @@ const SITUATION = situation({
 	nodes: [
 		{ tipo: TERM_SECTION, model: 'section', parent: 'dd14' },
 		{ tipo: TERM_SECTION_B, model: 'section', parent: 'dd14' },
+		{
+			tipo: TERM_VIRTUAL,
+			model: 'section',
+			parent: 'dd14',
+			relations: [{ tipo: TERM_SECTION }],
+		},
 		{ tipo: REF_SECTION, model: 'section', parent: 'dd14' },
 		{
 			// The OBSERVED side: an indexer whose relation type is dd96 and which
@@ -157,6 +168,7 @@ const SITUATION = situation({
 	records: [
 		{ section_tipo: TERM_SECTION, section_id: SEED_TERM.section_id },
 		{ section_tipo: TERM_SECTION_B, section_id: SEED_TERM.section_id },
+		{ section_tipo: TERM_VIRTUAL, section_id: SEED_TERM.section_id },
 	],
 });
 
@@ -233,6 +245,23 @@ afterAll(async () => {
 	expect(await dropSituation(SITUATION)).toBe(0);
 });
 
+/** A sweep that found nothing. */
+const EMPTY_SUMMARY: ReconcileSummary = {
+	tuples: 1,
+	candidates: 10,
+	drifted: 3,
+	repaired: 0,
+	shrinksSkipped: 0,
+	sublawRefused: 0,
+	bigResultRefused: 0,
+	droppedRecords: 3,
+	droppedLocators: 1673,
+	degradedSeedRecords: 0,
+	reindexed: 0,
+	notHostSlots: 0,
+	recomputeFailed: 0,
+	failedRecords: [],
+};
 describe('observer mirror reconcile law (recomputeExternalRelation)', () => {
 	test('dry-run detects the bypass drift WITHOUT writing', async () => {
 		const diff = await recomputeExternalRelation(
@@ -368,22 +397,8 @@ describe('observer mirror reconcile law (recomputeExternalRelation)', () => {
 		const { exceedsShrinkBudget } = await import(
 			'../../src/core/section/record/observer_reconcile.ts'
 		);
-		const base = {
-			tuples: 1,
-			candidates: 10,
-			drifted: 3,
-			repaired: 0,
-			shrinksSkipped: 0,
-			sublawRefused: 0,
-			bigResultRefused: 0,
-			droppedRecords: 3,
-			droppedLocators: 1673,
-			degradedSeedRecords: 0,
-			reindexed: 0,
-			notHostSlots: 0,
-			recomputeFailed: 0,
-			failedRecords: [],
-		};
+		const base = EMPTY_SUMMARY;
+
 		expect(exceedsShrinkBudget(base, { maxDroppedLocators: 2000, maxDroppedRecords: 40 })).toEqual(
 			[],
 		);
@@ -487,6 +502,40 @@ describe('observer mirror reconcile law (recomputeExternalRelation)', () => {
 		expect(await mirrorBag()).toEqual([]);
 	}, 30000);
 
+	test('RDA-1640: a virtual section whose LAST reference is gone is still visited, and its stale mirror cleared', async () => {
+		const { reconcileObserverMirrors } = await import(
+			'../../src/core/section/record/observer_reconcile.ts'
+		);
+		const bag = async () =>
+			(
+				(await sql.unsafe(
+					`SELECT relation->($3::text) AS bag FROM ${SCRATCH_TABLE}
+					  WHERE section_tipo = $1 AND section_id = $2`,
+					[TERM_VIRTUAL, SEED_TERM.section_id, MIRROR],
+				)) as { bag: unknown[] | null }[]
+			)[0]?.bag;
+		// the referencer went by a path that runs no cascade: only the mirror remembers it
+		await sql.unsafe(
+			`UPDATE ${SCRATCH_TABLE} SET relation = $3::text::jsonb WHERE section_tipo = $1 AND section_id = $2`,
+			[
+				TERM_VIRTUAL,
+				SEED_TERM.section_id,
+				JSON.stringify({ [MIRROR]: [mirrorEntry(1, REFERENCER_ID)] }),
+			],
+		);
+		const indexed = (await sql.unsafe(
+			'SELECT count(*)::int AS n FROM matrix_relation_index WHERE target_section_tipo = $1',
+			[TERM_VIRTUAL],
+		)) as { n: number }[];
+		expect(indexed[0]?.n, 'FLOOR: nothing references the section').toBe(0);
+		const sweep = (apply: boolean) =>
+			reconcileObserverMirrors({ onlyObserver: MIRROR, onlySection: TERM_VIRTUAL, apply });
+		expect((await sweep(false)).drifted).toBe(1);
+		await sweep(true);
+		expect(await bag()).toEqual([]);
+		expect((await sweep(false)).drifted).toBe(0);
+	}, 30000);
+
 	test('the committed shrink budget parses and the predicate ADJUDICATES with it', async () => {
 		// The budget is a committed artefact the CLI reads at runtime; a typo or
 		// a missing key would surface as a crash during an ops sweep, which is
@@ -567,22 +616,158 @@ describe('observer mirror reconcile law (recomputeExternalRelation)', () => {
 		).toHaveLength(1);
 	});
 
-	test('SOURCE-SHAPE GUARD (executes nothing): the CLI consults the budget file', () => {
-		// HONEST LABEL (2026-08-08). This is a TEXT SCAN of scripts/
-		// observer_reconcile.ts, not a behaviour gate. It proves only that the
-		// three tokens appear in the file; it proves NOTHING about whether the
-		// CLI actually reads the budget, adjudicates it, or exits non-zero.
-		// It cannot be executed here because the script is a top-level CLI (it
-		// runs the whole sweep and calls process.exit on import). Replacing it
-		// with a real gate needs a production seam — extracting the argv parse +
-		// budget adjudication into an importable `runReconcileCli(argv)` — which
-		// is a production change, out of scope for this repair. Scheduled as
-		// such; until then, this guard is a typo tripwire and nothing more.
-		const root = join(import.meta.dir, '..', '..');
-		const cli = readFileSync(join(root, 'scripts/observer_reconcile.ts'), 'utf-8');
-		expect(cli).toContain('observer_shrink_budget.json');
-		expect(cli).toContain('exceedsShrinkBudget');
-		expect(cli).toContain('process.exit(1)');
+	const DRIFTED = {
+		observerTipo: MIRROR,
+		hostSection: 'test1',
+		sectionId: 7,
+		before: 1,
+		after: 2,
+		dropped: 0,
+		added: 1,
+	};
+
+	/** The CLI over an injected sweep: what it ran, in order, and its exit code. */
+	async function runCli(
+		argv: string[],
+		census: Partial<ReconcileSummary> = {},
+		unswept: UnsweptMirror[] = [],
+	) {
+		const ran: ReconcileOptions[] = [];
+		const said: string[] = [];
+		const out: string[] = [];
+		const real = { error: console.error, log: console.log };
+		console.error = (line: string) => said.push(line);
+		console.log = (line: string) => said.push(line) + out.push(line);
+		try {
+			const exit = await runReconcileCli(argv, {
+				async sweep(options) {
+					ran.push(options);
+					for (const mirror of unswept) options.onUnswept?.(mirror);
+					options.log?.('a human line of the sweep');
+					options.onRecord?.(DRIFTED);
+					return { ...EMPTY_SUMMARY, ...census };
+				},
+				budget: () => ({ maxDroppedLocators: 10, maxDroppedRecords: 5 }),
+			});
+			return { exit, ran, said: said.join('\n'), stdout: out };
+		} finally {
+			Object.assign(console, real);
+		}
+	}
+
+	test('CLI --apply --budget: a BUSTED budget writes nothing; within it, the dry run is judged first (RDA-198)', async () => {
+		const busted = await runCli(['--apply', '--budget'], {
+			droppedLocators: 11,
+			droppedRecords: 1,
+		});
+		expect(busted.exit).toBe(1);
+		expect(busted.ran.map((options) => options.apply)).toEqual([false]);
+		expect(busted.said).toContain('Nothing was written');
+		const within = await runCli(['--apply', '--budget', '--section', 'test1'], {
+			droppedLocators: 10,
+			droppedRecords: 1,
+		});
+		expect(within.exit).toBe(0);
+		expect(within.ran.map(({ apply, onlySection }) => [apply, onlySection])).toEqual([
+			[false, 'test1'],
+			[true, 'test1'],
+		]);
+		// a record the census could not compute was not judged either
+		const unjudged = await runCli(['--apply', '--budget'], { recomputeFailed: 1 });
+		expect(unjudged.exit).toBe(1);
+		expect(unjudged.ran).toHaveLength(1);
+		// the plain modes are one sweep
+		expect((await runCli(['--apply'])).ran.map((options) => options.apply)).toEqual([true]);
+		expect((await runCli([])).ran.map((options) => options.apply)).toEqual([false]);
+	});
+
+	test('CLI --json: every stdout line is JSON in every mode, and a two-pass run says which pass (RDA-986)', async () => {
+		for (const argv of [['--json'], ['--json', '--apply'], ['--json', '--apply', '--budget']]) {
+			const { stdout, exit } = await runCli(argv, { droppedLocators: 0 });
+			expect(exit).toBe(0);
+			const passes = stdout.map((line) => JSON.parse(line).pass);
+			expect({ argv, passes }).toEqual({
+				argv,
+				passes: argv.includes('--budget') ? ['census', 'apply'] : [undefined],
+			});
+		}
+		const held = await runCli(['--json', '--apply', '--budget'], {
+			droppedLocators: 0,
+			recomputeFailed: 1,
+		});
+		expect(held.said).toContain('Nothing was written: 1 record(s) could not be judged');
+		expect(held.said).not.toContain('pass --apply'); // it was passed
+	});
+
+	test('CLI: every count of the summary reaches the closing line (RDA-1657)', async () => {
+		const zero = Object.fromEntries(
+			Object.entries(EMPTY_SUMMARY).map(([field, value]) => [field, Array.isArray(value) ? [] : 0]),
+		);
+		// a list and the drop volume are said beside their count
+		const beside: Record<string, object> = {
+			droppedLocators: { droppedRecords: 1 },
+			failedRecords: { recomputeFailed: 1 },
+		};
+		for (const [field, value] of Object.entries(EMPTY_SUMMARY)) {
+			const moved = Array.isArray(value) ? [DRIFTED] : 4321;
+			const base = { ...zero, ...beside[field] };
+			for (const argv of [[], ['--apply']]) {
+				if (argv.length === 0 && ['repaired', 'shrinksSkipped'].includes(field)) continue;
+				const [quiet, loud] = [
+					await runCli(argv, base),
+					await runCli(argv, { ...base, [field]: moved }),
+				];
+				expect(loud.said === quiet.said, `${field} moved and the closing line did not`).toBe(false);
+			}
+		}
+		expect((await runCli([], { ...zero, reindexed: 2 })).said).toContain('would be rewritten');
+		expect((await runCli(['--apply'], { ...zero, reindexed: 2 })).said).toContain('was rewritten');
+	});
+
+	test('CLI: a mirror nobody judged is not exit 0, and is named on both channels (RDA-1656)', async () => {
+		const refused: UnsweptMirror = {
+			observerTipo: MIRROR,
+			hostSection: 'test1',
+			reason: 'both_sublaws',
+		};
+		for (const argv of [[], ['--apply'], ['--json'], ['--budget'], ['--apply', '--budget']]) {
+			const run = await runCli(argv, { sublawRefused: 1, droppedLocators: 0 }, [refused]);
+			expect({ argv, exit: run.exit }).toEqual({ argv, exit: 1 });
+			expect(run.said).toContain(`${MIRROR} @ test1 (both_sublaws)`);
+		}
+		// an unresolved host moves no summary counter: the callback alone reports it
+		expect((await runCli([], {}, [{ ...refused, reason: 'host_unresolved' }])).exit).toBe(1);
+		const json = await runCli(['--json'], { sublawRefused: 1 }, [refused]);
+		expect(json.said.split('\n')).toContain(JSON.stringify({ ...refused, refusal: 'not_swept' }));
+		// control: everything judged
+		expect((await runCli([], { droppedLocators: 0 })).exit).toBe(0);
+	});
+
+	test('CLI arguments are a closed list: a scope that would be dropped exits 2 and sweeps nothing (RDA-209)', async () => {
+		for (const argv of [
+			['--apply', '--sections', 'test1'],
+			['--apply', '--section'],
+			['--apply', '--section', ''],
+			['--section', '--apply'],
+			['--apply', '--id'],
+			['--apply', '--id', 'x7'],
+			['--apply', '--id', '0'],
+			['--apply', '--section=test1'],
+			['--apply', '--section', 'test1', '--section', 'test2'],
+			['--apply', 'test1'],
+		]) {
+			const refused = await runCli(argv);
+			expect({ argv, exit: refused.exit, ran: refused.ran.length }).toEqual({
+				argv,
+				exit: 2,
+				ran: 0,
+			});
+			expect(refused.said).toContain('Usage:');
+		}
+		const scoped = await runCli(['--observer', 'test2', '--section', 'test1', '--id', '7']);
+		expect(scoped.ran).toMatchObject([
+			{ apply: false, onlyObserver: 'test2', onlySection: 'test1', onlyId: 7 },
+		]);
 	});
 
 	test('duplicate STRIPS the covered-observer mirror slot from the copy (empty by construction)', async () => {

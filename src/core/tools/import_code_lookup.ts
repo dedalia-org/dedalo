@@ -72,6 +72,7 @@
  * an unrelated module below fails to parse.
  */
 
+import { isLiteralQ } from '../concepts/search_terms.ts';
 import type { MatrixJsonbColumn } from '../db/matrix.ts';
 import { DedaloError } from '../errors/index.ts';
 import { decodeHtmlSpecialChars } from '../resolve/html_text.ts';
@@ -141,6 +142,31 @@ export function textAsParagraph(text: string): string {
 	return `<p>${escaped}</p>`;
 }
 
+/** Plain text of several lines as markup: escaped ({@link textAsParagraph}), one paragraph per line. */
+export function textAsParagraphs(text: string): string {
+	return textAsParagraph(text).replaceAll(/\r\n|\r|\n/g, '</p><p>');
+}
+
+/** How a component stores a text: an iri, markup (render 'html' — component_text_area), or the text itself. */
+async function textFormOf(componentTipo: string): Promise<'iri' | 'html' | 'text'> {
+	// lazy:cold only a text to store or to search needs the ontology (module header)
+	const { getModelByTipo } = await import('../ontology/resolver.ts');
+	// lazy:cold only a text to store or to search needs the registry (module header)
+	const { getComponentModel } = await import('../components/registry.ts');
+	const model = await getModelByTipo(componentTipo);
+	if (model === 'component_iri') return 'iri';
+	return model !== null && getComponentModel(model)?.render === 'html' ? 'html' : 'text';
+}
+
+/**
+ * Plain text as `componentTipo` stores it: markup in an HTML component, else the text itself.
+ * What an importer that does not know the model of its target writes: raw, the save's sanitizer
+ * cut '<title page>' out with all that followed, and line breaks did not show (RDF-21).
+ */
+export async function textAsStored(componentTipo: string, text: string): Promise<string> {
+	return (await textFormOf(componentTipo)) === 'html' ? textAsParagraphs(text) : text;
+}
+
 /**
  * The text of a stored HTML identifier: ONE wrapping paragraph removed and the
  * escaping {@link textAsParagraph} applies undone (plus the apostrophe forms an
@@ -192,14 +218,13 @@ interface CodeQuery {
  * below still decides, on the stored value's text.
  */
 async function codeQueryFor(componentTipo: string, wanted: string): Promise<CodeQuery> {
-	const { getModelByTipo } = await import('../ontology/resolver.ts');
-	const { getComponentModel } = await import('../components/registry.ts');
-	const model = await getModelByTipo(componentTipo);
-	if (model === 'component_iri') return { operator: '==', q: wanted, html: false };
-	if (model !== null && getComponentModel(model)?.render === 'html') {
-		return { operator: '==', q: textAsParagraph(wanted), html: true };
-	}
-	return { operator: '=', q: wanted, html: false };
+	const form = await textFormOf(componentTipo);
+	if (form === 'iri') return { operator: '==', q: wanted, html: false };
+	if (form === 'html') return { operator: '==', q: textAsParagraph(wanted), html: true };
+	// '=' drops ONE pair of quotes around its term: a code of its own quotes gets another, and
+	// so does one with a star at an edge, which unquoted is the wildcard (RDA-1590)
+	const quoted = isLiteralQ(wanted) || wanted.startsWith('*') || wanted.endsWith('*');
+	return { operator: '=', q: quoted ? `'${wanted}'` : wanted, html: false };
 }
 
 /**
@@ -674,20 +699,23 @@ async function holderOfCodes(
  * the first just wrote. So does an identifier held by two records
  * (`resource.conflict`, from the lookup). `label` names the door's identifier
  * in the sentence ("identifier", "Zotero key").
+ *
+ * A stop (`signal`) ends the lookups between two records: the answer then holds only the
+ * records resolved so far, never one whose holder was not asked (it would be CREATED).
  */
 export async function resolveMappedCodes(
 	mapped: readonly CodedRecord[],
 	sectionTipo: string,
 	idTarget: ImportCodeTarget | undefined,
 	principal: Principal,
-	label = 'identifier',
+	signal?: AbortSignal,
 ): Promise<MappedRecord[]> {
 	const target = idTarget && { sectionTipo, componentTipo: idTarget.componentTipo };
 	const search: CandidateSearch =
 		target === undefined
 			? noSearch
 			: (filter, subject) => candidateIds(target, filter, { principal, options: {}, subject });
-	return resolveBatch(mapped, { target, label, search, unscoped: false });
+	return resolveBatch(mapped, { target, label: 'identifier', search, signal, unscoped: false });
 }
 
 /**
@@ -713,6 +741,7 @@ export async function resolveMappedCodesInWholeSection(
 	idTarget: ImportCodeTarget | undefined,
 	unscopedReason: string,
 	label = 'identifier',
+	signal?: AbortSignal,
 ): Promise<MappedRecord[]> {
 	if (unscopedReason.trim() === '') {
 		throw new DedaloError('internal.invariant', {
@@ -722,7 +751,7 @@ export async function resolveMappedCodesInWholeSection(
 	}
 	const target = idTarget && { sectionTipo, componentTipo: idTarget.componentTipo };
 	const search = target === undefined ? noSearch : wholeSectionSearch(target);
-	const records = await resolveBatch(mapped, { target, label, search, unscoped: true });
+	const records = await resolveBatch(mapped, { target, label, search, signal, unscoped: true });
 	return records.map((record) =>
 		record.sectionId === null ? record : { ...record, unscopedMatch: true as const },
 	);
@@ -738,6 +767,8 @@ interface BatchLookup {
 	search: CandidateSearch;
 	/** The search sees the whole section (`resolveMappedCodesInWholeSection`). */
 	unscoped: boolean;
+	/** The job's stop, asked between two records. */
+	signal: AbortSignal | undefined;
 }
 
 /** The batch law of {@link resolveMappedCodes}, over whichever search narrows. */
@@ -748,6 +779,7 @@ async function resolveBatch(
 	const records: MappedRecord[] = [];
 	const seen = new Set<string>();
 	for (const record of mapped) {
+		if (lookup.signal?.aborted === true) break;
 		const sectionId =
 			lookup.target === undefined
 				? null

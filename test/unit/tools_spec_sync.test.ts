@@ -121,6 +121,31 @@ describe('TOOLS_SPEC.md — the server module contract', () => {
 	});
 });
 
+describe('docs/development/tools/server_contract.md — the contract page a tool author writes from', () => {
+	const CONTRACT = read('docs/development/tools/server_contract.md');
+	const MODULE = stripComments(read('src/core/tools/module.ts'));
+	/** The member names declared at the first indent level of one interface of module.ts. */
+	const members = (name: string): string[] => {
+		const body = MODULE.split(`interface ${name}`)[1]?.split('\n}')[0] ?? '';
+		return [...body.matchAll(/^\t(\w+)\??:/gm)].map((match) => match[1] as string);
+	};
+
+	/** `backgroundLanes` was missing: an action written from the page was always refused (RDA-1229). */
+	test('every member of the server module, the action and the handler context is on the page', () => {
+		for (const [name, floor] of [
+			['ToolServerModule', 11],
+			['GatedToolActionSpec', 6],
+			['ExemptToolActionSpec', 6],
+			['ToolActionContext', 9],
+		] as const) {
+			const names = members(name);
+			expect(names.length, name).toBeGreaterThanOrEqual(floor);
+			const missing = names.filter((member) => !new RegExp(`\\b${member}\\b`).test(CONTRACT));
+			expect(missing, `${name}: members the page does not name`).toEqual([]);
+		}
+	});
+});
+
 describe('TOOLS_SPEC.md — every repo path it names resolves', () => {
 	/**
 	 * The audit found a named widget file that does not exist and a §Files test that

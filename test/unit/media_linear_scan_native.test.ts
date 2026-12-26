@@ -49,6 +49,7 @@ import {
 	imgSrcs,
 	parseLegacyWebImageSrc,
 	rewriteImgSrcs,
+	__test as webImageScan,
 } from '../../src/core/media/rich_text_image_reconcile.ts';
 import {
 	defaultRasterUrl,
@@ -508,6 +509,15 @@ describe('RCX-102 rich_text_image_reconcile: the <img src> scans are linear', ()
 			);
 		});
 	}
+
+	test('mentionsUrlOf (the same boot scan, any url) on markers, spaces and escapes', () => {
+		const name = 'x_test3_45.jpg';
+		const scan = (html: string) => webImageScan.mentionsUrlOf(html, 'image/web', name);
+		for (const unit of ['/image/web/', `/image/web/${name.slice(0, -1)}`, '/image/web/%20 &amp;']) {
+			assertLinear(unit, (n) => unit.repeat(Math.ceil(n / unit.length)), scan, 64, 1 << 22);
+		}
+		expect(scan(`${'/image/web/'.repeat(9)}${name}`)).toBe(true);
+	});
 
 	test('dropQueryAndFragment on a ? run before a line break', () => {
 		assertLinear('? × n + \\n', (n) => `${'?'.repeat(n)}\nx`, dropQueryAndFragment, 256, 1 << 22);

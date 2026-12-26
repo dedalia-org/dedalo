@@ -32,6 +32,8 @@ export const NAME_GRAMMARS = Object.freeze({
 	lowerIdent: /^[a-z][a-z0-9_]*$/,
 	/** Lowercase ASCII alphanumeric token (e.g. file extension, release nonce). */
 	lowerAlnum: /^[a-z0-9]+$/,
+	/** MARC 21 field tag: three ASCII letters or digits (ISO 2709; library systems add 'CAT', 'LKR'…). */
+	marcFieldTag: /^[0-9A-Za-z]{3}$/,
 });
 
 /** Name of a registered grammar in `NAME_GRAMMARS`. */

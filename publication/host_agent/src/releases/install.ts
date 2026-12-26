@@ -40,22 +40,25 @@
  *   → prune → audit (release.install, outcome ok).
  *
  * A failure before the swap leaves the old release serving. v2 reads only its process environment: its
- * unit has EnvironmentFile=shared/v2.env, so does the scratch template unit exec().v2ScratchBoot
+ * unit has EnvironmentFile=<config_base>/<instance>/v2.env, so does the scratch template unit exec().v2ScratchBoot
  * starts (as the v2 user, never the agent), and the bundle may not carry an env file. Every child process goes
  * through exec.ts.
  */
 
 import { existsSync, lstatSync } from 'node:fs';
-import { readdir, readFile, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import { readdir, rm, symlink, unlink } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import { type AuditOutcome, audit } from '../audit';
 import { config, hostServedApis } from '../config';
 import { ApiError, ConflictError, HostActionFailedError, ReleaseRefusedError, ValidationError } from '../errors';
 import { exec, SCRATCH_SLOTS, v2ScratchUnit } from '../exec';
-import { v2ScratchSocket } from '../provision/layout';
 import { DATABASE_NAME } from '../provision/exec_contract';
+import { v2ScratchSocket } from '../provision/layout';
+import { bodyWithin } from '../util/body';
+import { syncDir, writeDurable } from './durable';
 import { requireFapolicydAdmits } from './fapolicyd';
 import { socketOwnershipProblem } from './listeners';
+import { clearPromotion, leftPromotion, type Promotion, underPromotion } from './promotion';
 import {
   apiLayout,
   BUNDLE_SHA_FILE,
@@ -68,18 +71,22 @@ import {
   promote,
   pruneReleases,
   RELEASE_ID,
-  releaseKind,
   ReleaseStoreError,
+  recordedSha,
   releaseExists,
+  releaseKind,
   reservedBundlePaths,
+  restoreCurrent,
+  SHA256_HEX,
+  stampNewest,
   V1_CONFIG_DIR,
   V1_SHARED_CONFIG,
   V1_SHARED_HEADERS,
-  V2_SHARED_ENV,
 } from './store';
+import { INSTALL_TIMING_MS, type InstallTiming } from './timing';
 import { type ApiName, BundleRefused, extractBundle } from './ustar';
 
-export { BUNDLE_SHA_FILE, V1_CONFIG_DIR, V1_SHARED_CONFIG, V1_SHARED_HEADERS, V2_SHARED_ENV } from './store';
+export { BUNDLE_SHA_FILE, V1_CONFIG_DIR, V1_SHARED_CONFIG, V1_SHARED_HEADERS } from './store';
 
 export interface InstallRequest {
   api: ApiName;
@@ -105,29 +112,11 @@ export interface InstallResult {
   health: 'ok';
 }
 
-const SHA256_HEX = /^[0-9a-f]{64}$/;
 const PHP_LINT_CONCURRENCY = 8;
 /** Refusals that happen AFTER a swap: the host did not carry the release. */
 const HOST_FAILURE_REASONS: ReadonlySet<string> = new Set(['health_failed', 'rollback_unhealthy']);
 
-export interface InstallTiming {
-  /** Bound for the scratch-booted v2 to answer 200. */
-  scratchHealthMs: number;
-  /** Bound for the restarted unit to answer 200 on V2_HEALTH_URL. */
-  restartHealthMs: number;
-  pollIntervalMs: number;
-  /** One probe's own timeout. */
-  probeTimeoutMs: number;
-}
-
-const DEFAULT_TIMING: InstallTiming = {
-  scratchHealthMs: 60_000,
-  restartHealthMs: 60_000,
-  pollIntervalMs: 500,
-  probeTimeoutMs: 5_000,
-};
-
-let timing: InstallTiming = DEFAULT_TIMING;
+let timing: InstallTiming = INSTALL_TIMING_MS;
 let v2SocketOverride: string | null = null;
 
 /**
@@ -218,7 +207,7 @@ async function installLocked(req: InstallRequest): Promise<InstallResult> {
   let fresh = false;
   if (releaseExists(api, releaseId)) {
     await discard(req.body);
-    await verifyRecordedSha(api, releaseId, req.sha256);
+    verifyRecordedSha(api, releaseId, req.sha256);
     if (currentRelease(api) === releaseId) {
       if (api === 'v2') await requireLiveHealthy(releaseId);
       await audit({
@@ -237,17 +226,45 @@ async function installLocked(req: InstallRequest): Promise<InstallResult> {
     fresh = true;
   }
 
-  const swap = await promote(api, releaseId);
-  if (api === 'v2') await restartOrRestore(swap.from, swap.to, fresh, req.actor);
+  const promoted = underPromotion<InstallResult>(api, { verb: 'install', from: currentRelease(api), to: releaseId, fresh, actor: req.actor }, async () => {
+    const swap = await (fresh ? recordAndPromote(api, releaseId, req.sha256) : promote(api, releaseId));
+    await proveSwapped(api, swap.from, swap.to, fresh, req.actor);
 
-  const pruned = await pruneQuietly(api);
-  await audit({
-    actor: req.actor,
-    action: 'release.install',
-    outcome: 'ok',
-    detail: { api, from: swap.from, to: swap.to, kind: releaseKind(swap.to), reused: !fresh, sha256: req.sha256, pruned, swept, ...scratchLeftDetail(scratchLeft) },
+    const pruned = await pruneQuietly(api);
+    await audit({
+      actor: req.actor,
+      action: 'release.install',
+      outcome: 'ok',
+      detail: { api, from: swap.from, to: swap.to, kind: releaseKind(swap.to), reused: !fresh, sha256: req.sha256, pruned, swept, ...scratchLeftDetail(scratchLeft) },
+    });
+    return { api, from: swap.from, to: swap.to, reused: !fresh, health: 'ok' };
   });
-  return { api, from: swap.from, to: swap.to, reused: !fresh, health: 'ok' };
+  try {
+    return await promoted;
+  } catch (error) {
+    if (fresh) await dropUnserved(api, releaseId); // the promotion record itself could not be written
+    throw error;
+  }
+}
+
+/**
+ * A fresh release gets its record only UNDER the promotion record (RDA-1784): a recorded release that is not
+ * current is what a rollback returns to, so an install that fails or dies before the swap must leave none. Before
+ * the promotion record the release is unrecorded (swept); after it, the next boot removes it (confirmPromotion).
+ */
+async function recordAndPromote(api: ApiName, releaseId: string, sha256: string): Promise<{ from: string | null; to: string }> {
+  try {
+    await writeDurable(join(apiLayout(api).releases, releaseId, BUNDLE_SHA_FILE), `${sha256}\n`, 0o444);
+    return await promote(api, releaseId);
+  } catch (error) {
+    await dropUnserved(api, releaseId);
+    throw error;
+  }
+}
+
+/** Removes a release this install extracted, unless `current` names it. */
+async function dropUnserved(api: ApiName, releaseId: string): Promise<void> {
+  if (currentRelease(api) !== releaseId) await rm(join(apiLayout(api).releases, releaseId), { recursive: true, force: true });
 }
 
 /**
@@ -283,17 +300,13 @@ function sharedPreflight(api: ApiName): void {
     }
     return;
   }
-  const envFile = join(layout.shared, V2_SHARED_ENV);
+  const envFile = config.V2_ENV_FILE;
   if (!existsSync(envFile)) {
     throw new ReleaseRefusedError(
       'shared_config_missing',
       `v2 has no ${envFile}. Create it (the Publication API v2 environment its unit's EnvironmentFile= reads) and install again.`,
     );
   }
-}
-
-function hasRecord(api: ApiName, releaseId: string): boolean {
-  return existsSync(join(apiLayout(api).releases, releaseId, BUNDLE_SHA_FILE));
 }
 
 /** What the sweep before an install or rollback did: unrecorded release dirs removed, scratch units it may not stop. */
@@ -311,7 +324,7 @@ interface InterruptedSweep {
 async function sweepInterrupted(api: ApiName): Promise<InterruptedSweep> {
   const current = currentRelease(api);
   const swept: string[] = [];
-  const unrecorded = listReleases(api).filter(id => id !== current && !hasRecord(api, id));
+  const unrecorded = listReleases(api).filter(id => id !== current && recordedSha(api, id) === null);
   // RCX-267, RCY-373: stop every scratch of this API first, ALWAYS — under the per-API lock none is
   // legitimately live. An agent killed mid scratch-health left one running from an unrecorded dir;
   // a failed scratch stop left one running whose dir is already gone (nothing unrecorded to key on).
@@ -345,12 +358,9 @@ function scratchLeftDetail(scratchLeft: readonly string[]): { scratch_left?: rea
   return scratchLeft.length > 0 ? { scratch_left: scratchLeft } : {};
 }
 
-async function verifyRecordedSha(api: ApiName, releaseId: string, declared: string): Promise<void> {
-  const releaseDir = join(apiLayout(api).releases, releaseId);
-  let recorded: string;
-  try {
-    recorded = (await readFile(join(releaseDir, BUNDLE_SHA_FILE), 'utf8')).trim();
-  } catch {
+function verifyRecordedSha(api: ApiName, releaseId: string, declared: string): void {
+  const recorded = recordedSha(api, releaseId);
+  if (recorded === null) {
     throw new ReleaseRefusedError(
       'release_unverified',
       `release ${releaseId} is current but carries no ${BUNDLE_SHA_FILE} record, so its bundle cannot be proved. Install under a new release id.`,
@@ -379,7 +389,7 @@ async function stageRelease(req: InstallRequest): Promise<void> {
   try {
     let received: { entries: number; bytes: number; sha256: string };
     try {
-      received = await extractBundle(body, staged, bundleLimits(), reserved);
+      received = await extractBundle(bodyWithin(body, { totalMs: timing.bodyMs, idleMs: timing.bodyIdleMs }), staged, bundleLimits(), reserved);
     } catch (error) {
       if (error instanceof BundleRefused) {
         throw new ReleaseRefusedError('bundle_refused', `the bundle was refused (${error.reason}): ${error.message}`, {
@@ -412,7 +422,6 @@ async function stageRelease(req: InstallRequest): Promise<void> {
     // the agent's sandbox (measured, RHEL 10.2 two-machine drill, 2026-10-09: "Could not open input file").
     if (api === 'v1') await lintAll(releaseDir, await phpFiles(releaseDir));
     if (api === 'v2') await scratchHealth(releaseDir, releaseId);
-    await writeFile(join(releaseDir, BUNDLE_SHA_FILE), `${req.sha256}\n`, { mode: 0o444 });
   } catch (error) {
     await rm(releaseDir, { recursive: true, force: true });
     throw error;
@@ -516,7 +525,7 @@ async function scratchHealth(releaseDir: string, releaseId: string): Promise<voi
 /**
  * A release ALREADY on the host, proved in a scratch slot before the swap, as a fresh one is (G3-R3-publication#4-1).
  * One that exits at boot would crash-loop the live unit into its start limit (unit_v2.ts StartLimitBurst=), and
- * systemd then refuses the restart that puts the previous release back: v2 stays down. Refused here, nothing moves.
+ * systemd then refuses the restart that puts the previous release back until the limit's interval has passed. Refused here, nothing moves.
  */
 async function scratchProof(api: ApiName, releaseId: string): Promise<void> {
   if (api === 'v2') await scratchHealth(join(apiLayout('v2').releases, releaseId), releaseId);
@@ -553,11 +562,11 @@ async function foreignAnswer(unit: string): Promise<string | null> {
 }
 
 /** The live unit healthy and answering itself: null, or a one-line diagnosis. */
-async function liveHealthProblem(): Promise<string | null> {
+async function liveHealthProblem(boundMs: number = timing.restartHealthMs): Promise<string | null> {
   const socket = liveSocket();
-  const health = await waitHealthy(socket, timing.restartHealthMs);
+  const health = await waitHealthy(socket, boundMs);
   const where = `${healthRequestUrl()} over ${socket}`;
-  if (!health.ok) return `${where} answered ${health.last} for ${timing.restartHealthMs} ms`;
+  if (!health.ok) return `${where} answered ${health.last} for ${boundMs} ms`;
   const impostor = await foreignAnswer(config.V2_UNIT);
   return impostor === null ? null : `${where} answered 200, but ${impostor}`;
 }
@@ -674,11 +683,41 @@ async function waitHealthy(socket: string, boundMs: number): Promise<{ ok: true 
   return { ok: false, last: limited === 0 ? last : `${last}; then its own rate limit, HTTP ${RATE_LIMITED}, ${limited} times`, databases };
 }
 
-/** systemctl restart + health; null = healthy, else a one-line diagnosis. */
-async function restartAndProbe(): Promise<string | null> {
-  const restart = await exec().v2Restart();
+/** systemctl's words for a start refused by the unit's own start limit (LC_ALL=C): "start of the service was attempted too often". */
+const START_LIMIT_HIT = /attempted too often/;
+
+/**
+ * systemctl restart + health; null = healthy, else a one-line diagnosis. A restart the unit's start limit
+ * refused is asked again: a crash loop may have spent the starts just before (an agent that boots on a swap
+ * nobody confirmed, RDA-802), and the limit ends by itself within V2_START_LIMIT_INTERVAL_SEC, which is
+ * below `restartHealthMs`. The wait comes out of the health bound, so the whole is no longer than before.
+ */
+async function restartProblem(): Promise<string | null> {
+  const started = Date.now();
+  let refusedMs = 0;
+  let restart = await exec().v2Restart();
+  while (restart.code !== 0 && START_LIMIT_HIT.test(restart.stderr) && refusedMs < timing.restartHealthMs) {
+    await Bun.sleep(timing.pollIntervalMs);
+    refusedMs = Date.now() - started;
+    restart = await exec().v2Restart();
+  }
   if (restart.code !== 0) return `systemctl restart exited ${restart.code}: ${firstLine(restart.stderr)}`;
-  return liveHealthProblem();
+  return liveHealthProblem(Math.max(timing.pollIntervalMs, timing.restartHealthMs - refusedMs));
+}
+
+/** restartProblem; a door that threw proved nothing either, so it is a diagnosis too, never a way out of the restore. */
+function restartAndProbe(): Promise<string | null> {
+  return restartProblem().catch((error: unknown) => `the restart could not be judged: ${messageOf(error)}`);
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** After a swap: v2 is restarted on it and proved live (or taken back, which throws); only then is it the newest. */
+async function proveSwapped(api: ApiName, from: string | null, to: string, fresh: boolean, actor: string): Promise<void> {
+  if (api === 'v2') await restartOrRestore(from, to, fresh, actor);
+  await stampNewest(api, to);
 }
 
 /**
@@ -697,9 +736,10 @@ async function restartOrRestore(from: string | null, to: string, removeOnFailure
     // v2 unit — THEN unlink `current`, so the refused release does not keep serving (Restart=always)
     // from a removed tree (RCY-373's law). A stop that fails is said, never hidden: `current` is still
     // removed (it must not name a refused release) and the operator is told the unit may still run it.
-    const stop = await exec().v2Stop();
+    const stop = await exec().v2Stop().catch((error: unknown) => ({ code: -1, stderr: messageOf(error) }));
     const stopped = stop.code === 0;
     await unlink(layout.current);
+    await syncDir(layout.links);
     if (removeOnFailure) await rm(join(layout.releases, to), { recursive: true, force: true });
     const stopFailure = `systemctl stop exited ${stop.code}: ${firstLine(stop.stderr)}`;
     const note = stopped
@@ -715,14 +755,14 @@ async function restartOrRestore(from: string | null, to: string, removeOnFailure
       { rolled_back_to: null },
     );
   }
-  await promote('v2', from);
+  const notDurable = await restoreCurrent('v2', from);
   const restored = await restartAndProbe();
   if (removeOnFailure) await rm(join(layout.releases, to), { recursive: true, force: true });
   await audit({
     actor,
     action: 'release.auto_rollback',
     outcome: restored === null ? 'ok' : 'failed',
-    detail: { api: 'v2', from: to, to: from, failure, restored_health: restored },
+    detail: { api: 'v2', from: to, to: from, failure, restored_health: restored, ...(notDurable === null ? {} : { not_durable: notDurable }) },
   });
   if (restored !== null) {
     throw new ReleaseRefusedError(
@@ -740,7 +780,8 @@ async function restartOrRestore(from: string | null, to: string, removeOnFailure
 
 // ── rollback ─────────────────────────────────────────────────────────────────
 
-export async function rollbackRelease(api: ApiName, actor: string): Promise<{ from: string; to: string }> {
+/** `expected`: the release the caller saw serving; null = not named. A rollback is a toggle: one retried after it succeeded must not undo itself. */
+export async function rollbackRelease(api: ApiName, actor: string, expected: string | null = null): Promise<{ from: string; to: string }> {
   assertApi(api);
   const release = claim(api, 'rollback');
   try {
@@ -750,23 +791,22 @@ export async function rollbackRelease(api: ApiName, actor: string): Promise<{ fr
     if (from === null) {
       throw new ReleaseRefusedError('no_current_release', `${api} has no current release; there is nothing to roll back from`);
     }
+    if (expected !== null && expected !== from) {
+      throw new ReleaseRefusedError('current_changed', `${api} now serves ${from}, not ${expected}: the rollback asked for was already done, or another release was installed meanwhile; nothing was changed`);
+    }
     const to = previousRelease(api);
     if (to === null) {
       throw new ReleaseRefusedError('no_previous_release', `${api} retains no release other than ${from}; there is nothing to roll back to`);
     }
-    if (!hasRecord(api, to)) {
-      throw new ReleaseRefusedError(
-        'release_unverified',
-        `${api} release ${to} carries no ${BUNDLE_SHA_FILE} record, so it never passed the install checks; it is not a rollback target`,
-      );
-    }
     // fapolicyd: that this Bun may open the target is proved BEFORE the swap.
     requireFapolicydAdmits(api, to, join(apiLayout(api).releases, to), `the rollback of ${api} to ${to}`);
     await scratchProof(api, to);
-    await promote(api, to);
-    if (api === 'v2') await restartOrRestore(from, to, false, actor);
-    await audit({ actor, action: 'release.rollback', outcome: 'ok', detail: { api, from, to, ...scratchLeftDetail(scratchLeft) } });
-    return { from, to };
+    return await underPromotion(api, { verb: 'rollback', from, to, fresh: false, actor }, async () => {
+      await promote(api, to);
+      await proveSwapped(api, from, to, false, actor);
+      await audit({ actor, action: 'release.rollback', outcome: 'ok', detail: { api, from, to, ...scratchLeftDetail(scratchLeft) } });
+      return { from, to };
+    });
   } catch (raw) {
     const error = fromStore(raw);
     await auditFailure('release.rollback', actor, { api }, error);
@@ -774,6 +814,51 @@ export async function rollbackRelease(api: ApiName, actor: string): Promise<{ fr
   } finally {
     release();
   }
+}
+
+// ── a swap the previous process never confirmed ──────────────────────────────
+
+/**
+ * At boot: finishes what an agent that died between a swap and its verdict left (promotion.ts). Each API is
+ * claimed at once, so an install or a rollback that arrives meanwhile is refused `busy`. Never rejects.
+ */
+export async function recoverPromotions(): Promise<void> {
+  await Promise.all(hostServedApis().map(recoverPromotion));
+}
+
+async function recoverPromotion(api: ApiName): Promise<void> {
+  const release = claim(api, 'install');
+  try {
+    const left = await leftPromotion(api);
+    if (left === null) return;
+    console.log(`[release.recover] ${api}: the agent stopped before the ${left.verb} of ${left.to} was confirmed; confirming it now`);
+    await confirmPromotion(api, left);
+    await clearPromotion(api);
+  } catch (error) {
+    // A refusal is the verdict (audited, the previous release is back): it is done. Anything else keeps the record for the next boot.
+    if (error instanceof ReleaseRefusedError) await clearPromotion(api).catch(() => {});
+    console.error(`[release.recover] ${api}: ${error instanceof Error ? error.message : String(error)}`);
+  } finally {
+    release();
+  }
+}
+
+async function confirmPromotion(api: ApiName, { verb, from, to, fresh, actor }: Promotion): Promise<void> {
+  const current = currentRelease(api);
+  if (current === to) {
+    await proveSwapped(api, from, to, fresh, actor);
+    await audit({ actor, action: verb === 'install' ? 'release.install' : 'release.rollback', outcome: 'ok', detail: { api, from, to, recovered: true } });
+    return;
+  }
+  // `current` is on `from`: the swap never happened, or it was already taken back and the unit may still run
+  // `to`. Which one cannot be told from here; a restart onto `from` is right for both. A release this very
+  // operation extracted goes either way, as restartOrRestore removes it: kept, it would be the one a rollback
+  // returns to although it never served, or was refused (RDA-851).
+  if (current !== from) return;
+  const served = api === 'v2' && current !== null;
+  const restored = served ? await restartAndProbe() : null;
+  if (fresh) await rm(join(apiLayout(api).releases, to), { recursive: true, force: true });
+  if (served) await audit({ actor, action: 'release.auto_rollback', outcome: restored === null ? 'ok' : 'failed', detail: { api, from: to, to: from, recovered: true, failure: 'the agent stopped before the release was confirmed', restored_health: restored } });
 }
 
 // ── helpers ──────────────────────────────────────────────────────────────────

@@ -36,7 +36,7 @@ import {
 } from '../../src/core/security/permissions.ts';
 import { sessionPrincipalFromCookie } from '../../src/core/security/session_gate.ts';
 import { createSession, SESSION_COOKIE } from '../../src/core/security/session_store.ts';
-import { resetRegistryCache } from '../../src/core/tools/registry.ts';
+import { invalidateAllToolCaches } from '../../src/core/tools/cache.ts';
 import { handleRequest } from '../../src/server.ts';
 import { exportRecordScope } from '../../tools/tool_export/server/access.ts';
 import {
@@ -72,6 +72,7 @@ import {
 	exportActivityRowsSince,
 	sweepSeenActivityRows,
 } from '../helpers/activity_rows.ts';
+import { measureEdgeSuccess } from '../helpers/edge_shape.ts';
 import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
 
 registerSessionCleanup();
@@ -175,7 +176,7 @@ async function setReaderToolGrant(granted: boolean): Promise<void> {
 	await sql`UPDATE matrix_profiles
 		SET relation = jsonb_set(COALESCE(relation, '{}'::jsonb), '{dd1067}', ${JSON.stringify(grants)}::text::jsonb)
 		WHERE section_tipo = 'dd234' AND section_id = ${ACL_NON_ADMIN_PROFILE_ID}`;
-	resetRegistryCache();
+	invalidateAllToolCaches();
 }
 
 /** The profile's dd774 grant rows (restored after the revocation leg). */
@@ -224,6 +225,7 @@ describe('the owner is served the exact bytes', () => {
 		expect(response.headers.get('cache-control')).toBe('no-store');
 		expect(response.headers.get('x-content-type-options')).toBe('nosniff');
 		expect(response.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox");
+		measureEdgeSuccess('tool_http', response);
 	});
 	test('the link the job API EMITS is the link this route serves (no prefix drift)', async () => {
 		// The URL a client actually receives is the one the job API emits (list/build

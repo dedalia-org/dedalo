@@ -19,19 +19,15 @@
  * superseded the P0-7 census).
  *
  * A LEAF: it imports only the code grammar. `src/config/` may not import
- * `src/core/`, so `lg-nolan` is spelled here rather than imported from
- * `core/ontology/ontology_tipos.ts` — which imports config, so the import would
- * be a cycle. That leaves two spellings of the same token (three, counting the
- * local `NOLAN` in `core/resolve/component_data.ts`); the way to ONE is for
- * core's `DATA_NOLAN` to re-export this constant, exactly as
- * `core/concepts/ontology.ts` re-exports `LANG_PATTERN` from `./lang_code.ts`.
- * That edit belongs to the file that owns `DATA_NOLAN`, not here.
+ * `src/core/`, so `lg-nolan` is spelled here and core's `DATA_NOLAN`
+ * (`core/ontology/ontology_tipos.ts`) re-exports it, as `core/concepts/ontology.ts`
+ * re-exports `LANG_PATTERN` from `./lang_code.ts`.
  */
 
 import { isDiffusionLangCode } from './lang_code.ts';
 
 /**
- * The structural no-language token (PHP DEDALO_DATA_NOLAN): every
+ * The structural no-language token (v6 DEDALO_DATA_NOLAN, a setting no longer): every
  * non-translatable write's lang, and never a real language. Always declared —
  * it is the one code whose meaning does not depend on configuration.
  */

@@ -20,7 +20,7 @@ import {
 } from '../../concepts/media.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { tempSibling, writeAtomically } from '../atomic.ts';
-import { createPosterframe, isMotionVideo, probeFormat, probeStreams } from '../engine/ffmpeg.ts';
+import { createPosterframe, hasVideoStream, probeFormat, probeStreams } from '../engine/ffmpeg.ts';
 import { verifyFileContent } from '../engine/verify_content.ts';
 import { moveToDeleted, renameOldFiles, restoreBackedUp } from '../file_ops.ts';
 import { type FileInfoEntry, scanFilesInfo } from '../files_info.ts';
@@ -58,17 +58,14 @@ export interface PosterframeResult {
 	filesInfo: FileInfoEntry[];
 }
 
-/** An AV source a frame can be taken from: its file and its video size. */
+/** An AV source a frame can be taken from: a file with motion video. */
 export interface PosterframeSource {
 	path: string;
-	width: number;
-	height: number;
 }
 
 /**
  * THE PRECHECK of a posterframe (RCY-342): the AV file a frame is taken from — the
- * original quality, else the default quality (PHP fallback) — and its motion-video
- * size. Throws `media.file_not_found` when the AV has no file; null when it has no
+ * original quality, else the default quality (PHP fallback). Throws `media.file_not_found` when the AV has no file; null when it has no
  * motion video (audio-only). Pure of writes, so a caller that must create something
  * FIRST (tool_posterframe's portal record) asks it before, never after.
  */
@@ -83,11 +80,7 @@ export async function resolvePosterframeSource(
 			publicMessage: 'AV source file not found',
 		});
 	}
-	// Frame size = the source video dimensions (PHP derived it internally).
-	const probe = await probeStreams(path);
-	const video = probe?.streams?.find(isMotionVideo);
-	if (video?.width == null || video?.height == null) return null;
-	return { path, width: Number(video.width), height: Number(video.height) };
+	return (await hasVideoStream(path)) ? { path } : null;
 }
 
 /** The AV's default-quality file (any allowed extension), or null. */
@@ -129,10 +122,7 @@ export async function createIdentifyingImageCore(
 	).absolutePath;
 	ensureMediaDir(dirname(target), { mode: 0o775 });
 
-	const created = await createPosterframe(source.path, timecode, target, {
-		width: source.width,
-		height: source.height,
-	});
+	const created = await createPosterframe(source.path, timecode, target);
 	if (!created) return { created: false, posterframePath: null, filesInfo: [] };
 
 	// Regenerate the image derivatives from the freshly written original.
@@ -221,7 +211,7 @@ async function writeThumbFrom(ctx: MediaContext, source: string): Promise<string
 /**
  * Create the AV component's own posterframe (PHP component_av::create_posterframe).
  * Resolves the AV source (original quality, else default quality — PHP fallback),
- * extracts a frame at `timecode` sized to the source video, writes it to the
+ * extracts a frame at `timecode` as the player shows it, writes it to the
  * posterframe folder, then regenerates the AV thumb FROM the posterframe (PHP
  * calls create_thumb() afterward so the two stay in sync).
  *
@@ -252,10 +242,7 @@ export async function createAvPosterframe(av: MediaContext, timecode: string): P
 	}
 	if (source === null) return false;
 
-	// Frame size = the source video dimensions; no video stream ⇒ nothing to do.
-	const probe = await probeStreams(source);
-	const video = probe?.streams?.find(isMotionVideo);
-	if (video?.width == null || video?.height == null) return false;
+	if (!(await hasVideoStream(source))) return false; // audio-only ⇒ nothing to do
 
 	const target = posterframeAbsolutePath(av.spec, av.identity, av.pathOpts);
 
@@ -274,10 +261,7 @@ export async function createAvPosterframe(av: MediaContext, timecode: string): P
 	await writeAtomically(
 		target,
 		async (temp) => {
-			created = await createPosterframe(source as string, timecode, temp, {
-				width: Number(video.width),
-				height: Number(video.height),
-			});
+			created = await createPosterframe(source as string, timecode, temp);
 			if (!created) {
 				// Nothing to rename into place; the temp is swept by writeAtomically.
 				throw new PosterframeNotCreated();
@@ -639,6 +623,8 @@ function resolveAvQualityFile(av: MediaContext, quality: string): string | null 
  * Ffmpeg::get_media_streams). Defaults to the component's default quality when
  * none is given (PHP get_default_quality fallback). Returns null when there is no
  * file at that quality — the client degrades gracefully (streams → []).
+ * The probe's `tags` stay here (RDA-1081): the engine reads a track's language to choose what
+ * a version carries, and the wire answers no container tag (WC-2026-12-11).
  */
 export async function getAvMediaStreams(
 	av: MediaContext,
@@ -649,5 +635,7 @@ export async function getAvMediaStreams(
 	const targetQuality = quality != null && quality !== '' ? quality : av.spec.defaultQuality;
 	const file = resolveAvQualityFile(av, targetQuality);
 	if (file === null) return null;
-	return probeStreams(file);
+	const probe = await probeStreams(file);
+	if (probe === null) return null;
+	return { ...probe, streams: (probe.streams ?? []).map(({ tags: _tags, ...stream }) => stream) };
 }

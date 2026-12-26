@@ -18,24 +18,25 @@
  * before composing SQL — see schema.service for why that ordering is the security story.
  */
 
-import { validateColumnName } from '../db/query-builder';
-import { dbExecute } from '../db/pool';
 import { avSchema } from '../config';
-import { parseJsonStrings } from '../utils/parse-json';
+import { COLUMNS, MAX_REQUEST_SCAN_CHARS, MAX_RESOLVE_ROWS, MAX_SCAN_LENGTH } from '../constants';
+import { decodeRows } from '../db/column-formats';
+import { dbExecute } from '../db/pool';
+import { pageOrder, validateColumnName } from '../db/query-builder';
 import { AvNotConfiguredError, FulltextNotConfiguredError, NotFoundError, ValidationError } from '../errors';
-import { COLUMNS, MAX_REQUEST_SCAN_CHARS, MAX_RESOLVE_ROWS } from '../constants';
-import { extractFragments, extractPreviewFragments, pagesAtPositions, splitTerms } from '../utils/fragments';
-import type { FragmentScanBudget, RawFragment } from '../utils/fragments';
-import { chargeAddedBytes } from '../security/request-budget';
+import { chargeAddedBytes, scanBudgetSpent } from '../security/request-budget';
+import type { RawFragment } from '../utils/fragments';
+import { extractFragments, extractPreviewFragments, fragmentsByWord, pagesAtPositions, splitTerms } from '../utils/fragments';
+import { buildOrder } from '../utils/query-params';
 import { buildTimeline, fragmentWindow, mediaWindowUrl, posterframeUrl, subtitlesWindowUrl } from '../utils/timecode';
-import { resolveRelations, resolveInverseRelations, normalizeResolveRelations, normalizeResolveInverseRelations } from './resolve.service';
-import type { ResolveNotice } from './resolve.service';
+import type { ResolveNotice, ScanTruncatedNotice } from './resolve.service';
+import { normalizeResolveInverseRelations, normalizeResolveRelations, resolveInverseRelations, resolveRelations } from './resolve.service';
 import { assertRecordAddressable, assertTableExists, fulltextColumns, quotedColumns, tableExists, tableHasColumn, withTableProjection } from './schema.service';
 
 /** The key the fulltext score is answered under (it stands in for a published column of that name). */
 const RELEVANCE = 'relevance';
-import type { TextFragment, AvFragment, MediaInfo } from '../db/types';
-import type { DbRow } from '../db/types';
+
+import type { AvFragment, DbRow, MediaInfo, TextFragment } from '../db/types';
 import { clampLimit, clampOffset, fulltextQueryComplexityError } from '../validators';
 
 export interface FulltextOptions {
@@ -165,11 +166,13 @@ export async function fulltextSearch(
     // 1060 → 500; W7 review 2 #11).
     const result = await withTableProjection(db, table, (tableColumns, temporal) => {
       const columns = tableColumns.filter(name => name !== RELEVANCE);
+      // Many hits share one score: the record key makes the page order total (pageOrder).
+      const tieBreak = buildOrder(pageOrder([], tableColumns), table);
       const sql = `
       SELECT ${quotedColumns(columns, undefined, temporal)}, MATCH(${escapedCol}) AGAINST(? IN BOOLEAN MODE) AS \`${RELEVANCE}\`
       FROM \`${table}\`
       WHERE MATCH(${escapedCol}) AGAINST(? IN BOOLEAN MODE)${langClause}
-      ORDER BY \`${RELEVANCE}\` DESC
+      ORDER BY \`${RELEVANCE}\` DESC${tieBreak === '' ? '' : `, ${tieBreak}`}
       LIMIT ? OFFSET ?
     `;
       return dbExecute<DbRow[]>(db, sql, [q, q, ...langParams, limit, offset], {
@@ -180,19 +183,18 @@ export async function fulltextSearch(
     // Each hit is decorated with the passages that produced it. The excerpt window (320
     // chars, up to 3 per term) is fixed here rather than exposed: these are result
     // previews, not the fragment endpoints, which do take caller-supplied bounds.
-    // Note the boolean-mode operators in `q` are matched literally by the JS scan, so a
-    // term written `+guerra` simply finds nothing to highlight — the row is still returned.
+    // The words are those `q` searches for, its boolean operators read (previewTerms).
     // The PREVIEW splitter skips a word over MAX_TERM_LENGTH rather than refusing it: q was
     // validated and answered; decoration must never turn that answer into a 400 (RCX-266).
-    // The preview is cut from the RAW stored text, before parseJsonStrings (RCY-280): a
+    // The preview is cut from the RAW stored text, before decodeRows (RCY-280): a
     // FULLTEXT column holding a JSON array decodes to an array, and cutting that threw. Each
     // row's previews are charged as they are built (RCY-274): decoration is response weight
     // the read never counted.
     const read = result as Record<string, unknown>[];
-    // SEC7-183: enforce a cumulative per-request scanned-character budget across rows.
-    const scanBudget: FragmentScanBudget = { remainingChars: MAX_REQUEST_SCAN_CHARS };
-    const previews = read.map(row => chargedPreview(row[column], q, scanBudget));
-    rows = parseJsonStrings(read).map((row, i) => ({ ...row, fragments: previews[i] }));
+    const cut: unknown[] = [];
+    const previews = read.map(row => chargedPreview(row[column], q, () => cut.push(row[COLUMNS.SECTION_ID])));
+    raiseScanTruncated(notices, cut);
+    rows = (await decodeRows(db, table, read)).map((row, i) => ({ ...row, fragments: previews[i] }));
 
     const relMap = normalizeResolveRelations(options.resolve_relations);
     const invMap = normalizeResolveInverseRelations(options.resolve_inverse_relations);
@@ -200,7 +202,7 @@ export async function fulltextSearch(
       rows = await resolveRelations(db, rows, relMap, notices, lang);
     }
     if (invMap) {
-      rows = await resolveInverseRelations(db, rows, invMap, lang);
+      rows = await resolveInverseRelations(db, rows, invMap, lang, notices);
     }
   }
 
@@ -222,10 +224,23 @@ export async function fulltextSearch(
 }
 
 /** A row's result preview, charged to the request's result budget (RCY-274); [] for a non-text cell. */
-function chargedPreview(text: unknown, q: string, budget?: FragmentScanBudget): RawFragment[] {
-  const fragments = typeof text === 'string' ? extractPreviewFragments(text, q, 320, 3, budget) : [];
+function chargedPreview(text: unknown, q: string, onTruncated: () => void): RawFragment[] {
+  const fragments = typeof text === 'string' ? extractPreviewFragments(text, q, 320, 3, onTruncated) : [];
   chargeAddedBytes({ fragments });
   return fragments;
+}
+
+/** One notice per answer for the records whose text was not searched to its end; none, no notice. */
+function raiseScanTruncated(notices: ResolveNotice[], records: readonly unknown[]): void {
+  if (records.length === 0) return;
+  const section_ids = [...new Set(records.map(Number).filter(Number.isFinite))];
+  const notice: ScanTruncatedNotice = {
+    code: 'fragments.scan_truncated',
+    section_ids,
+    message: `The text of these records was not searched to its end, so a passage may be missing: at most ${MAX_SCAN_LENGTH} characters of one text, ${MAX_REQUEST_SCAN_CHARS} of one request and ${MAX_RESOLVE_ROWS} tapes of one interview are searched`,
+  };
+  chargeAddedBytes(notice);
+  notices.push(notice);
 }
 
 export interface FragmentOptions {
@@ -304,6 +319,7 @@ export async function textFragments(
   table: string,
   id: number,
   options: FragmentOptions,
+  notices: ResolveNotice[] = [],
 ): Promise<TextFragment[]> {
   const { terms, lang, max_characters, max_occurrences } = options;
 
@@ -313,7 +329,7 @@ export async function textFragments(
   const row = await fetchRecordText(db, table, id, [column], lang);
   const text = (row[column] as string) || '';
 
-  const raw = extractFragments(text, terms, max_characters, max_occurrences);
+  const raw = extractFragments(text, terms, max_characters, max_occurrences, () => raiseScanTruncated(notices, [id]));
   // One page pass over the scanned prefix for every fragment (RCY-281).
   const pages = pagesAtPositions(text, raw.map(fragment => fragment.position));
   const fragments = raw.map((fragment, i) => ({ text: fragment.text, page: pages[i], position: fragment.position }));
@@ -340,44 +356,45 @@ export async function avFragments(
   table: string,
   id: number,
   options: FragmentOptions,
+  notices: ResolveNotice[] = [],
 ): Promise<AvFragment[]> {
   const { terms, lang, max_characters, max_occurrences } = options;
 
   await assertTableExists(db, table);
   // max_occurrences caps each term across ALL tapes, not per tape: an interview's tape count
   // must not multiply the response (validators.ts bounds it by those caps).
-  const words = splitTerms(terms);
-  const remaining = new Map(words.map(word => [word, max_occurrences]));
-  const scanBudget: FragmentScanBudget = { remainingChars: MAX_REQUEST_SCAN_CHARS };
+  let quotas = splitTerms(terms).map(word => ({ word, max: max_occurrences }));
+  // Concatenated, never spread into a push: a relation of any length may name the tapes.
+  let cut: number[] = [];
   const allFragments: AvFragment[] = [];
 
-  // SEC7-176: iterate tapes incrementally so scanBudget and remaining term counts
+  // SEC7-176: iterate tapes incrementally so the scan budget and remaining term counts
   // update after each tape BEFORE fetching the next tape from MariaDB.
-  for await (const source of iterateAvSources(db, table, id, lang)) {
-    if (words.every(word => (remaining.get(word) ?? 0) <= 0)) break;
-    if (scanBudget.remainingChars <= 0) break;
-    const raw = words.flatMap(word => {
-      const left = remaining.get(word) ?? 0;
-      if (left <= 0 || scanBudget.remainingChars <= 0) return [];
-      const found = extractFragments(source.transcription, word, max_characters, left, scanBudget);
-      remaining.set(word, left - found.length);
-      return found;
-    });
-    if (raw.length === 0) continue;
-    const timeline = buildTimeline(source.transcription);
-    const fragments = raw.map(fragment => {
-      const { tcIn, tcOut } = fragmentWindow(timeline, fragment.start, fragment.end);
-      return {
-        transcription: fragment.text,
-        media: buildMediaInfo(source, tcIn, tcOut),
-        speakers: [],
-      };
-    });
+  for await (const source of iterateAvSources(db, table, id, lang, unread => { cut = cut.concat(unread); })) {
+    if (scanBudgetSpent()) {
+      cut = cut.concat(source.id, source.pending); // read by nobody: said, not passed over (RDA-459)
+      break;
+    }
+    const byWord = fragmentsByWord(source.transcription, quotas, max_characters, () => cut.push(source.id));
+    quotas = quotas.map(({ word, max }, i) => ({ word, max: max - byWord[i].length }));
+    const fragments = avClips(source, byWord.flat());
     // The excerpts are response weight the read did not count (RCY-274), charged per tape.
     chargeAddedBytes(fragments);
     allFragments.push(...fragments);
+    if (quotas.every(({ max }) => max <= 0)) break; // answered in full: the tapes left hide nothing
   }
+  raiseScanTruncated(notices, cut);
   return allFragments;
+}
+
+/** A tape's passages as playable clips. */
+function avClips(source: AvSource, raw: readonly RawFragment[]): AvFragment[] {
+  if (raw.length === 0) return [];
+  const timeline = buildTimeline(source.transcription);
+  return raw.map(fragment => {
+    const { tcIn, tcOut } = fragmentWindow(timeline, fragment.start, fragment.end);
+    return { transcription: fragment.text, media: buildMediaInfo(source, tcIn, tcOut), speakers: [] };
+  });
 }
 
 /** One AV record as a playable source: its transcription and the stored media values. */
@@ -427,7 +444,8 @@ export async function fetchAvSource(
 
 /**
  * The section_ids of a published relation cell — diffusion writes a JSON array of id strings
- * (`["1","2"]`), an older publication numbers — in relation order, at most MAX_RESOLVE_ROWS.
+ * (`["1","2"]`), an older publication numbers — in relation order, ALL of them: who reads the
+ * records takes the first MAX_RESOLVE_ROWS and says what it left (RDA-803).
  */
 export function relationIds(cell: unknown): number[] {
   let value = cell;
@@ -440,7 +458,13 @@ export function relationIds(cell: unknown): number[] {
   }
   if (!Array.isArray(value)) return [];
   const ids = value.map(String).filter(item => /^\d+$/.test(item)).map(Number);
-  return [...new Set(ids)].slice(0, MAX_RESOLVE_ROWS);
+  return [...new Set(ids)];
+}
+
+/** Which record a source is, and the tapes nobody has read yet after it. */
+interface TapePosition {
+  readonly id: number;
+  readonly pending: readonly number[];
 }
 
 /**
@@ -450,17 +474,21 @@ export function relationIds(cell: unknown): number[] {
  *     each in the interview's language (a tape not published in it is skipped);
  *   - any other table carrying a transcription column: its own record, as before.
  * Anything else is a publication without the AV shape for this table: 501.
+ *
+ * An interview's tapes past the MAX_RESOLVE_ROWS-th are not read: a caller that consumed every
+ * source is told them through `onUnread` (one that stopped before has its own reason to give).
  */
 async function* iterateAvSources(
   db: string,
   table: string,
   id: number,
-  lang?: string,
-): AsyncGenerator<AvSource> {
+  lang: string | undefined,
+  onUnread: (ids: readonly number[]) => void,
+): AsyncGenerator<AvSource & TapePosition> {
   const { mediaTable, transcriptionColumn, table: interviewTable, interviewMediaColumn } = avSchema;
   if (table === mediaTable) {
     await assertAvConfigured(db);
-    yield await fetchAvSource(db, table, transcriptionColumn, id, lang);
+    yield { ...(await fetchAvSource(db, table, transcriptionColumn, id, lang)), id, pending: [] };
     return;
   }
   if (table === interviewTable && (await tableHasColumn(db, table, interviewMediaColumn))) {
@@ -468,18 +496,21 @@ async function* iterateAvSources(
     const hasLang = await tableHasColumn(db, table, COLUMNS.LANG);
     const interview = await fetchRecordText(db, table, id, [interviewMediaColumn, ...(hasLang ? [COLUMNS.LANG] : [])], lang);
     const tapeLang = hasLang ? (interview[COLUMNS.LANG] as string) : lang;
-    for (const tapeId of relationIds(interview[interviewMediaColumn])) {
+    const tapes = relationIds(interview[interviewMediaColumn]);
+    for (const [index, tapeId] of tapes.slice(0, MAX_RESOLVE_ROWS).entries()) {
       try {
-        yield await fetchAvSource(db, mediaTable, transcriptionColumn, tapeId, tapeLang);
+        const source = await fetchAvSource(db, mediaTable, transcriptionColumn, tapeId, tapeLang);
+        yield { ...source, id: tapeId, pending: tapes.slice(index + 1) };
       } catch (error) {
         if (!(error instanceof NotFoundError)) throw error;
       }
     }
+    onUnread(tapes.slice(MAX_RESOLVE_ROWS));
     return;
   }
   for (const column of [...new Set([transcriptionColumn, COLUMNS.TRANSCRIPTION])]) {
     if (await tableHasColumn(db, table, column)) {
-      yield await fetchAvSource(db, table, column, id, lang);
+      yield { ...(await fetchAvSource(db, table, column, id, lang)), id, pending: [] };
       return;
     }
   }

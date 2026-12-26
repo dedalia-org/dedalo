@@ -462,12 +462,14 @@ describe('drill kit — the host-wide map (B1: the drills push the map, root ren
 		writeFileSync(join(hostBase, 'locks', 'web.lock'), '');
 		chmodSync(join(hostBase, 'locks', 'web.lock'), MODES.hostWebLock.mode);
 		const identities = join(hostBase, 'identities.json');
-		writeFileSync(identities, JSON.stringify({ pubdrill: process.getuid?.() ?? 0 }));
 		const engineMap = buildNginxMap();
 		const parsed = parseNginxMap(engineMap);
 		if (isMapRefusal(parsed)) throw new Error(`the engine map is refused: ${parsed.why}`);
 		const contribution = contributionOf(parsed, 'pubdrill');
 		if (typeof contribution === 'string') throw new Error(contribution);
+		// Root declares who owns the envelope: here, the engine's own.
+		const own = { uid: process.getuid?.() ?? 0, envelope: contribution.envelope };
+		writeFileSync(identities, JSON.stringify({ pubdrill: own }));
 		writeFileSync(join(mapDir, 'contrib', 'pubdrill.json'), JSON.stringify(contribution));
 		// A recording nginx: every argv logged, exit 0; its "master" is this test process.
 		const nginx = join(dir, 'nginx');

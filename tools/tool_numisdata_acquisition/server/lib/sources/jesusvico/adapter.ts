@@ -8,6 +8,7 @@ import {
 	parseJesusvicoLotDetail,
 	parseJesusvicoLots,
 	parseJesusvicoSingleLotAuction,
+	parseJesusvicoTotalPages,
 } from './parser.ts';
 
 const JESUSVICO_HOST_PATTERN = /(^|\.)jesusvico\.com$/i;
@@ -32,6 +33,9 @@ export const jesusvicoAdapter: SourceAdapter = {
 	parseAuctionIdentifier(rawUrl) {
 		return jesusvicoLotIdentifier(rawUrl) ?? parseJesusvicoAuctionNumber(rawUrl);
 	},
+
+	saleOfUrl: parseJesusvicoAuctionNumber,
+	otherPages: (page) => parseJesusvicoTotalPages(page.html) - 1,
 
 	acquire: (rawUrl, onProgress) =>
 		jesusvicoLotIdentifier(rawUrl)

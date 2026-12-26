@@ -14,9 +14,11 @@
  */
 
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import * as fs from 'node:fs';
 import {
 	chmodSync,
 	existsSync,
+	linkSync,
 	lstatSync,
 	mkdirSync,
 	mkdtempSync,
@@ -24,6 +26,7 @@ import {
 	readFileSync,
 	rmSync,
 	statSync,
+	symlinkSync,
 	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -31,7 +34,7 @@ import { basename, dirname, join } from 'node:path';
 import { Glob } from 'bun';
 import { config } from '../../src/config/config.ts';
 import { readNumber } from '../../src/config/readers.ts';
-import { dirIsWritable, removeProbe } from '../../src/core/install/dir_probe.ts';
+import { dirIsWritable, probeHardLinks, removeProbe } from '../../src/core/install/dir_probe.ts';
 import { checkDirectories } from '../../src/core/install/directories.ts';
 import {
 	assertTreeSegment,
@@ -43,6 +46,7 @@ import {
 	summarizeMediaTreeReport,
 	verifyMediaTree,
 } from '../../src/core/install/media_tree.ts';
+import { directoryDetails } from '../../src/core/install/steps.ts';
 import { subtitlesPath, subtitlesRelativePath } from '../../src/core/media/path.ts';
 import { markMediaRoot } from '../helpers/media_scratch_root.ts';
 import { absentScratchPath } from '../helpers/scratch_dir.ts';
@@ -646,6 +650,91 @@ describe('dirIsWritable — the documented non-throwing contract', () => {
 	});
 });
 
+describe('the hard-link probe (dir_probe.ts probeHardLinks)', () => {
+	const refuse = (code: string) => (): never => {
+		throw Object.assign(new Error(`${code}: injected`), { code });
+	};
+
+	/** What a probe left behind (the root also holds the suite's own marker). */
+	const probeFiles = (root: string): string[] =>
+		readdirSync(root).filter((name) => name.startsWith('.dedalo_link_test_'));
+
+	test('a file system with links answers ok, and nothing is left behind', () => {
+		withScratchRoot((root) => {
+			let during = 0;
+			const verdict = probeHardLinks(root, (from, to) => {
+				linkSync(from, to);
+				during = probeFiles(root).length;
+			});
+			expect([verdict, during]).toEqual([{ state: 'ok' }, 2]); // the file and its link WERE there
+			expect(probeFiles(root)).toHaveLength(0);
+			expect(probeHardLinks(root)).toEqual({ state: 'ok' });
+		});
+	});
+
+	test('a refused link names the cause and leaves nothing behind', () => {
+		withScratchRoot((root) => {
+			for (const code of ['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS']) {
+				expect(probeHardLinks(root, refuse(code))).toEqual({ state: 'no_hard_links', code });
+			}
+			expect(probeHardLinks(root, refuse('EIO'))).toEqual({ state: 'failed', code: 'EIO' });
+			expect(probeFiles(root)).toHaveLength(0);
+		});
+	});
+
+	test('a missing or unwritable folder is not one without hard links', () => {
+		withScratchRoot((root) => {
+			expect(probeHardLinks(join(root, 'absent'))).toEqual({ state: 'missing', code: 'ENOENT' });
+			chmodSync(root, 0o500);
+			try {
+				const isRoot = process.getuid?.() === 0; // root writes anywhere
+				expect(probeHardLinks(root).state).toBe(isRoot ? 'ok' : 'not_writable');
+			} finally {
+				chmodSync(root, 0o700);
+			}
+		});
+	});
+
+	test('a full disk is neither a folder without hard links nor one without permission', () => {
+		withScratchRoot((root) => {
+			const open = spyOn(fs, 'openSync').mockImplementation(refuse('ENOSPC'));
+			try {
+				expect(probeHardLinks(root)).toEqual({ state: 'failed', code: 'ENOSPC' });
+			} finally {
+				open.mockRestore();
+			}
+		});
+	});
+
+	test('two probes at one instant on one folder do not meet', () => {
+		withScratchRoot((root) => {
+			let inner: unknown = null;
+			const outer = probeHardLinks(root, (from, to) => {
+				inner = probeHardLinks(root); // the other server, between the file and its link
+				linkSync(from, to);
+			});
+			expect([outer, inner]).toEqual([{ state: 'ok' }, { state: 'ok' }]);
+			expect(probeFiles(root)).toHaveLength(0);
+		});
+	});
+
+	test('the installer says it on the media row and in its message, and does not refuse', () => {
+		withScratchRoot((root) => {
+			const refused = checkDirectories({ create: true, mediaRoot: root, link: refuse('EPERM') });
+			const row = refused.dirs.find((dir) => dir.label === 'Media');
+			expect(row?.writable).toBe(true);
+			expect(row?.warning).toContain('no hard links');
+			expect(refused.msg).toContain('no hard links');
+			expect(refused.msg).not.toContain('\n');
+			const lines = directoryDetails({ ...refused });
+			expect(lines.filter((line) => line.startsWith('warn  Media  '))).toHaveLength(1);
+			const clean = checkDirectories({ create: true, mediaRoot: root });
+			expect(clean.dirs.some((dir) => dir.warning !== undefined)).toBe(false);
+			expect(refused.ok).toBe(clean.ok);
+		});
+	});
+});
+
 describe('installer wiring', () => {
 	test('a VERIFY-ONLY check_directories keeps PHP shape and touches no media tree', () => {
 		// PHP's installer check_directories never provisioned the tree (dd_init_test
@@ -1118,7 +1207,7 @@ const DIR_MODE_REGISTER: Readonly<Record<string, DirModeRow>> = Object.freeze({
 		reason: 'posterframe bucket dirs — and the two disagree with each other',
 	},
 	'src/core/media/tools/transcription.ts': {
-		modes: ['0o775', '0o775'],
+		modes: ['0o775'],
 		kind: 'media_debt',
 		reason: 'audio_tr derivative bucket dirs',
 	},
@@ -1294,6 +1383,31 @@ describe('media tree boot: repair, never install', () => {
 			expect(report?.created.length).toBeGreaterThan(0);
 		});
 	});
+
+	// Root owns both ends of any link it makes here, so the case needs an ordinary account.
+	test.skipIf(process.getuid?.() === 0)(
+		'RDA-1753: a linked type folder whose owner is not its target’s is named once; a same-owner link is not',
+		() => {
+			withScratchRoot((root) => {
+				const own = mkdtempSync(join(tmpdir(), 'dedalo_media_tree_disk_'));
+				symlinkSync('/usr', join(root, 'image')); // ours → root's
+				symlinkSync(own, join(root, 'av')); // ours → ours
+				const errors: string[] = [];
+				const spy = spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+					errors.push(args.map(String).join(' '));
+				});
+				try {
+					provisionMediaTreeAtBoot({ root, create: false });
+				} finally {
+					spy.mockRestore();
+					rmSync(own, { recursive: true, force: true });
+				}
+				const named = errors.filter((line) => line.includes('type_folder_link_owner_differs'));
+				expect(named).toHaveLength(1);
+				expect(named[0]).toContain(join(root, 'image'));
+			});
+		},
+	);
 });
 
 /**

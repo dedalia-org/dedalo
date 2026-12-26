@@ -10,9 +10,9 @@
  */
 
 import { isObjectLike } from '../../concepts/guards.ts';
-import { adoptStoredItemIds } from '../../concepts/item_value.ts';
+import { adoptStoredItemIds, pairWithTranslations } from '../../concepts/item_value.ts';
 import { isOtherLangItem } from '../../concepts/lang_region.ts';
-import { LocatorAddressSet } from '../../concepts/locator.ts';
+import { noLongerLinked } from '../../concepts/locator.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { addTimeToDateItem } from '../../media/file_date.ts';
 import type { assertAddedParentLinksAllowed } from '../../relations/parent_link_rule.ts';
@@ -22,12 +22,14 @@ import type {
 	applySortData,
 	assertNoDeclaredOrder,
 	assertSortDataKeys,
+	linksWithType,
 	RelationInsertContext,
 	SortByColumnChange,
 	SortDataChange,
 	validateRelationInsert,
 	validateRelationInsertsInOrder,
 } from '../../relations/save.ts';
+import { isSaveAction, type SaveAction } from './change_items.ts';
 import type { applyItemGate } from './item_gates.ts';
 import type { assertItemLaneTargets, isItemLaneKey, untaggedScope } from './item_lanes.ts';
 import { type AppliedRemove, chargeChangeWeight, type SaveUnit } from './save_admission.ts';
@@ -49,6 +51,7 @@ export interface DeltaPorts {
 	componentDeclaresOrder: (componentTipo: string, sectionTipo: string) => Promise<boolean>;
 	assertAddedParentLinksAllowed: typeof assertAddedParentLinksAllowed;
 	adoptStoredLocatorIds: typeof adoptStoredLocatorIds;
+	linksWithType: typeof linksWithType;
 	applyAddNewElementStep: (
 		unit: SaveUnit,
 		change: ChangedDataItem,
@@ -62,12 +65,6 @@ export interface DeltaPorts {
 	applyItemGate: typeof applyItemGate;
 	assertItemLaneTargets: typeof assertItemLaneTargets;
 	untaggedScope: typeof untaggedScope;
-	allocateComponentItemId: (
-		table: string,
-		sectionTipo: string,
-		sectionId: number,
-		componentTipo: string,
-	) => Promise<number>;
 	applyUpdate: (
 		items: unknown[],
 		change: ChangedDataItem,
@@ -91,37 +88,16 @@ export interface DeltaPorts {
 /** The result of applying one change in the batch loop. */
 type StepOutcome = SaveResult | null;
 
-type SaveAction =
-	| 'update'
-	| 'insert'
-	| 'remove'
-	| 'clear'
-	| 'set_data'
-	| 'sort_data'
-	| 'sort_by_column'
-	| 'add_new_element';
-
-const KNOWN_SAVE_ACTIONS: ReadonlySet<string> = new Set([
-	'update',
-	'insert',
-	'remove',
-	'clear',
-	'set_data',
-	'sort_data',
-	'sort_by_column',
-	'add_new_element',
-]);
-
 /** The item ids an all-empty literal collapse releases (T2-SL-4). */
 function releasedByCollapse(
 	storedItems: readonly unknown[],
-	alreadyRemoved: readonly AppliedRemove[],
+	alreadyReleased: ReadonlySet<string>,
 ): AppliedRemove[] {
-	const seen = new Set(alreadyRemoved.map((remove) => String(remove.targetId)));
+	const seen = new Set<string>();
 	const released: AppliedRemove[] = [];
 	for (const item of storedItems) {
 		const id = (item as { id?: unknown } | null)?.id;
-		if (!isReleaseableId(id) || seen.has(String(id))) continue;
+		if (!isReleaseableId(id) || seen.has(String(id)) || alreadyReleased.has(String(id))) continue;
 		seen.add(String(id));
 		released.push({ targetId: id, removedEntries: [] });
 	}
@@ -132,27 +108,41 @@ function isReleaseableId(id: unknown): id is number | string {
 	return (typeof id === 'number' || typeof id === 'string') && id !== '';
 }
 
+/** What the batch has released so far: each release, and its ids as one growing Set. */
+type ReleaseLedger = Pick<SaveUnit, 'appliedRemoves' | 'releasedIds'>;
+
+/**
+ * THE ONE DOOR a release enters by. The id Set grows with the list, so a change
+ * pays for its OWN before and after only; rebuilt per change it cost
+ * changes × everything released so far, which the budget never saw (RDA-865).
+ */
+function recordReleases(ledger: ReleaseLedger, releases: readonly AppliedRemove[]): void {
+	for (const release of releases) {
+		ledger.appliedRemoves.push(release);
+		ledger.releasedIds.add(String(release.targetId));
+	}
+}
+
 /** THE ONE RELEASE RULE's door (RCZ-092): a slot is not a main. */
 function releasedFromMain(
 	model: string,
 	before: readonly unknown[],
 	after: readonly unknown[],
-	alreadyRemoved: readonly AppliedRemove[],
+	alreadyReleased: ReadonlySet<string>,
 ): AppliedRemove[] {
 	if (model === 'component_dataframe') return [];
-	return releasedByReplace(before, after, false, alreadyRemoved);
+	return releasedByReplace(before, after, false, alreadyReleased);
 }
 
-/** What a replace (`set_data` / `clear`) releases (RCX-308). */
+/** What a replace (`set_data` / `clear`) releases (RCX-308). A slot ignores `alreadyReleased`. */
 export function releasedByReplace(
 	before: readonly unknown[],
 	after: readonly unknown[],
 	isSlot: boolean,
-	alreadyRemoved: readonly AppliedRemove[],
+	alreadyReleased: ReadonlySet<string>,
 ): AppliedRemove[] {
 	if (isSlot) {
-		const linked = new LocatorAddressSet(after);
-		const unlinked = before.filter((entry) => isObjectLike(entry) && !linked.has(entry));
+		const unlinked = noLongerLinked(before.filter(isObjectLike), after);
 		return unlinked.length === 0 ? [] : [{ targetId: 'replace', removedEntries: unlinked }];
 	}
 	const kept = new Set(after.map(itemIdKey).filter((key) => key !== null));
@@ -161,8 +151,30 @@ export function releasedByReplace(
 			const key = itemIdKey(item);
 			return key !== null && !kept.has(key);
 		}),
-		alreadyRemoved,
+		alreadyReleased,
 	);
+}
+
+/**
+ * What the batch REALLY released, judged on the value it leaves: each change records
+ * what IT dropped, and a later change of the same batch may put that back (a clear
+ * then a set_data, an insert under the same id). An item whose id lives in `final`
+ * keeps its frames; a frame target another entry of `final` still links keeps its data.
+ */
+export function settledReleases(
+	model: string,
+	releases: readonly AppliedRemove[],
+	final: readonly unknown[],
+): AppliedRemove[] {
+	if (releases.length === 0) return [];
+	if (model !== 'component_dataframe') {
+		const alive = new Set(final.map(itemIdKey));
+		return releases.filter((release) => !alive.has(itemIdKey({ id: release.targetId })));
+	}
+	return releases.map((release) => ({
+		...release,
+		removedEntries: noLongerLinked(release.removedEntries, final),
+	}));
 }
 
 function itemIdKey(item: unknown): string | null {
@@ -206,17 +218,30 @@ function splitByItemId(
 	return { kept, removed };
 }
 
+/**
+ * Literal `set_data` replace: the whole value, or the written language's items. An id-less item
+ * of a translatable text is named as its translations are, the law of an `insert`
+ * (adoptSiblingItemId): under a fresh id it was cut from them, and from their frames (RDF-34).
+ * An ITEM lane (a media item's id is its own in every language) only keeps its stored ids.
+ */
 function replaceLiteralItems(
-	stored: unknown[],
+	unit: SaveUnit,
 	rawItems: unknown[],
-	langSliced: boolean,
-	effectiveLang: string,
+	resolveSiblingId: SiblingIdLookup,
 ): unknown[] {
-	if (!langSliced) return adoptStoredItemIds(rawItems, stored);
+	const stored = unit.items;
+	if (!unit.laneSliced) return adoptStoredItemIds(rawItems, stored);
+	const { effectiveLang, langSliced } = unit.lane;
 	const otherLangs = stored.filter((item) => isOtherLangItem(item, effectiveLang));
 	const ownLang = stored.filter((item) => isItemInLang(item, effectiveLang));
 	const stamped = rawItems.filter(isObjectLike).map((item) => ({ ...item, lang: effectiveLang }));
-	return [...otherLangs, ...adoptStoredItemIds(stamped, ownLang)];
+	const written = langSliced
+		? pairWithTranslations(stamped, ownLang, {
+				items: otherLangs,
+				idAt: resolveSiblingId(stored, [effectiveLang]),
+			})
+		: adoptStoredItemIds(stamped, ownLang);
+	return [...otherLangs, ...written];
 }
 
 function isItemInLang(item: unknown, lang: string): boolean {
@@ -228,7 +253,10 @@ export async function replaceRelationItems(
 	rawItems: readonly unknown[],
 	stored: unknown[],
 	context: Omit<RelationInsertContext, 'existingItems' | 'storedItems'>,
-	ports: Pick<DeltaPorts, 'validateRelationInsertsInOrder' | 'adoptStoredLocatorIds'>,
+	ports: Pick<
+		DeltaPorts,
+		'validateRelationInsertsInOrder' | 'adoptStoredLocatorIds' | 'linksWithType'
+	>,
 ): Promise<unknown[]> {
 	const elements = rawItems.filter(isObjectLike);
 	const validatedItems = await ports.validateRelationInsertsInOrder(elements, {
@@ -236,7 +264,8 @@ export async function replaceRelationItems(
 		existingItems: [],
 		storedItems: stored,
 	});
-	return ports.adoptStoredLocatorIds(validatedItems, stored, {
+	const links = await ports.linksWithType(stored, context.componentTipo);
+	return ports.adoptStoredLocatorIds(validatedItems, links, {
 		translatable: context.translatable === true,
 	});
 }
@@ -255,7 +284,7 @@ function collapseEmptyLiteral(
 		changedData: readonly unknown[];
 		items: unknown[];
 		storedItems: readonly unknown[];
-		appliedRemoves: AppliedRemove[];
+		ledger: ReleaseLedger;
 		rewrites: boolean;
 	},
 	isEmptyComponentData: DeltaPorts['isEmptyComponentData'],
@@ -267,7 +296,7 @@ function collapseEmptyLiteral(
 	if (!collapsed) {
 		return { items: input.items, rewrites: input.rewrites, keyValue: (items) => items };
 	}
-	input.appliedRemoves.push(...releasedByCollapse(input.storedItems, input.appliedRemoves));
+	recordReleases(input.ledger, releasedByCollapse(input.storedItems, input.ledger.releasedIds));
 	return { items: [], rewrites: true, keyValue: () => null };
 }
 
@@ -353,6 +382,7 @@ function relationContext(
 		pairing: unit.dataframePairing,
 		principal: unit.request.principal,
 		attributedUserId: unit.request.userId,
+		constraints: unit.constraints,
 	};
 }
 
@@ -361,6 +391,12 @@ function applySortDataChange(
 	change: ChangedDataItem,
 	ports: DeltaPorts,
 ): StepOutcome {
+	if (unit.column !== 'relation') {
+		throw new DedaloError('request.invalid_data', {
+			message: `saveComponentData: sort_data moves a relation's locators; ${unit.model} has none`,
+			coordinates: { ...unitCoordinates(unit), action: 'sort_data' },
+		});
+	}
 	const sortChange = toSortDataChange(change);
 	ports.assertSortDataKeys(unit.items.length, sortChange, unitCoordinates(unit));
 	const sorted = ports.applySortData(unit.items, sortChange);
@@ -415,13 +451,10 @@ async function applySetDataChange(
 	}
 	const storedItemsBaseline = unit.items.slice();
 	unit.items = await replaceSetDataItems(unit, rawItems, storedItemsBaseline, ports);
-	unit.appliedRemoves.push(
-		...releasedByReplace(
-			storedItemsBaseline,
-			unit.items,
-			unit.model === 'component_dataframe',
-			unit.appliedRemoves,
-		),
+	const isSlot = unit.model === 'component_dataframe';
+	recordReleases(
+		unit,
+		releasedByReplace(storedItemsBaseline, unit.items, isSlot, unit.releasedIds),
 	);
 	unit.hasRemovals = true;
 	return null;
@@ -440,6 +473,7 @@ async function applyAppendSetData(
 		langSliced: unit.lane.langSliced,
 		translatable: unit.lane.translatable,
 		dataframePairing: unit.dataframePairing,
+		constraints: unit.constraints,
 		resolveSiblingId: ports.resolveSiblingId,
 	};
 	const step = await appendChangeStep(
@@ -466,13 +500,12 @@ function replaceSetDataItems(
 	if (unit.column === 'relation') {
 		return replaceRelationItems(rawItems, storedItemsBaseline, relationContext(unit, []), ports);
 	}
-	return replaceLiteralItems(unit.items, rawItems, unit.laneSliced, unit.lane.effectiveLang);
+	return replaceLiteralItems(unit, rawItems, ports.resolveSiblingId);
 }
 
 function applyClearChange(unit: SaveUnit): StepOutcome {
-	unit.appliedRemoves.push(
-		...releasedByReplace(unit.items, [], unit.model === 'component_dataframe', unit.appliedRemoves),
-	);
+	const isSlot = unit.model === 'component_dataframe';
+	recordReleases(unit, releasedByReplace(unit.items, [], isSlot, unit.releasedIds));
 	unit.hasRemovals = true;
 	unit.items = [];
 	return null;
@@ -482,11 +515,11 @@ function applyRemoveChange(unit: SaveUnit, change: ChangedDataItem): StepOutcome
 	unit.hasRemovals = true;
 	const targetId = resolveRemoveTargetId(change, unitCoordinates(unit));
 	const { kept, removed } = splitByItemId(unit.items, targetId);
-	unit.items = kept;
+	unit.items = withoutRemovedSections(unit, kept, removed);
 	if (removed.length === 0) {
 		return { ok: false, message: `remove: no item with id ${targetId}` };
 	}
-	unit.appliedRemoves.push({ targetId, removedEntries: removed });
+	recordReleases(unit, [{ targetId, removedEntries: removed }]);
 	return null;
 }
 
@@ -521,7 +554,7 @@ async function resolveInsertValue(
 		value = validated;
 	}
 	const item = value as Record<string, unknown>;
-	await stampInsertItemId(unit, change, item, ports);
+	adoptSiblingItemId(unit, change, item, ports);
 	return item;
 }
 
@@ -529,26 +562,22 @@ function isNullishId(id: unknown): boolean {
 	return id === undefined || id === null;
 }
 
-async function stampInsertItemId(
+/**
+ * The id an insert shares with its translations (PHP get_id_from_key). An item
+ * left without one is numbered with every other id-less item of the save, in ONE
+ * counter statement, before the write (save_admission.ts stampMissingItemIds):
+ * minted here, each insert cost an UPDATE of the record row (RDA-039).
+ */
+function adoptSiblingItemId(
 	unit: SaveUnit,
 	change: ChangedDataItem,
 	item: Record<string, unknown>,
 	ports: DeltaPorts,
-): Promise<void> {
-	if (unit.lane.langSliced && !isNullishId(change.key)) {
-		const resolved = ports.resolveSiblingId(unit.items, Number(change.key), [
-			unit.lane.effectiveLang,
-		]);
-		if (resolved !== null) item.id = resolved;
-	}
-	if (isNullishId(item.id)) {
-		item.id = await ports.allocateComponentItemId(
-			unit.table,
-			unit.request.sectionTipo,
-			unit.request.sectionId,
-			unit.request.componentTipo,
-		);
-	}
+): void {
+	if (!unit.lane.langSliced || isNullishId(change.key)) return;
+	const siblingIdAt = ports.resolveSiblingId(unit.items, [unit.lane.effectiveLang]);
+	const resolved = siblingIdAt(Number(change.key));
+	if (resolved !== null) item.id = resolved;
 }
 
 async function applyInsertChange(
@@ -571,6 +600,61 @@ async function applyInsertChange(
 	return null;
 }
 
+/** One entry of a user's Records filter (component_filter_records). */
+type SectionEntry = { id?: unknown; tipo?: unknown } | null | undefined;
+
+/** Whether `unit` is a Records filter: the component that holds ONE entry per section. */
+function holdsOneEntryPerSection(unit: SaveUnit): boolean {
+	return unit.model === 'component_filter_records';
+}
+
+/** The entry an update is about: the one its id names, else the first one of its section; -1: none. */
+function sectionEntryPosition(entries: readonly SectionEntry[], change: ChangedDataItem): number {
+	const value = change.value as SectionEntry;
+	const id = change.id ?? value?.id;
+	const named = isNullishId(id) ? -1 : entries.findIndex((entry) => hasItemId(entry, Number(id)));
+	return named === -1 ? entries.findIndex((entry) => entry?.tipo === value?.tipo) : named;
+}
+
+/**
+ * An update of a user's Records filter REPLACES the entry of its section, keeping its id,
+ * and drops any other entry stored for that section. A second one was enforced TOGETHER
+ * with the first while the form shows only the first, so the list a curator narrowed kept
+ * the ids just taken out (RDA-901). Null: not that case.
+ */
+function replacedSectionEntry(unit: SaveUnit, change: ChangedDataItem): unknown[] | null {
+	const value = change.value as SectionEntry;
+	if (!holdsOneEntryPerSection(unit) || typeof value?.tipo !== 'string') return null;
+	const entries = unit.items as SectionEntry[];
+	const at = sectionEntryPosition(entries, change);
+	if (at === -1) return null;
+	const settled = entries.map((entry, position) =>
+		position === at ? { ...value, id: entries[at]?.id } : entry,
+	);
+	return settled.filter((entry, position) => position === at || entry?.tipo !== value.tipo);
+}
+
+/** A remove from a user's Records filter takes every entry of the section it removes (RDA-901). */
+function withoutRemovedSections(
+	unit: SaveUnit,
+	kept: unknown[],
+	removed: readonly unknown[],
+): unknown[] {
+	if (!holdsOneEntryPerSection(unit)) return kept;
+	const sections = new Set((removed as SectionEntry[]).map((entry) => entry?.tipo));
+	return (kept as SectionEntry[]).filter((entry) => !sections.has(entry?.tipo));
+}
+
+function updatedItems(unit: SaveUnit, change: ChangedDataItem, ports: DeltaPorts): unknown[] {
+	return ports.applyUpdate(
+		unit.items,
+		change,
+		unit.laneSliced ? unit.lane.effectiveLang : null,
+		ports.isMonovalueModel(unit.model),
+		ports.isItemLaneKey(unit.model, unit.lane.translatable),
+	);
+}
+
 async function applyUpdateChange(
 	unit: SaveUnit,
 	change: ChangedDataItem,
@@ -583,13 +667,14 @@ async function applyUpdateChange(
 		if (validated === null) return null;
 		effectiveChange = { ...change, value: validated };
 	}
-	unit.items = ports.applyUpdate(
-		unit.items,
-		effectiveChange,
-		unit.laneSliced ? unit.lane.effectiveLang : null,
-		ports.isMonovalueModel(unit.model),
-		ports.isItemLaneKey(unit.model, unit.lane.translatable),
-	);
+	const before = unit.items;
+	unit.items =
+		replacedSectionEntry(unit, effectiveChange) ?? updatedItems(unit, effectiveChange, ports);
+	// A frame re-pointed at another record unlinks its old target, as a remove does
+	// (a main's own update is settled by id in finalizeDeltaState).
+	if (unit.model === 'component_dataframe') {
+		recordReleases(unit, releasedByReplace(before, unit.items, true, unit.releasedIds));
+	}
 	return null;
 }
 
@@ -627,13 +712,13 @@ const ACTION_HANDLERS: Record<SaveAction, ActionHandler> = {
 };
 
 function assertKnownAction(unit: SaveUnit, action: string): SaveAction {
-	if (!KNOWN_SAVE_ACTIONS.has(action)) {
+	if (!isSaveAction(action)) {
 		throw new DedaloError('request.invalid_data', {
 			message: `saveComponentData: action '${action}' not implemented yet (Phase 5 uncovered scope)`,
 			coordinates: { ...unitCoordinates(unit), action },
 		});
 	}
-	return action as SaveAction;
+	return action;
 }
 
 /** Run the item-lane check, untagged scope, and every change in `unit.changedData`. */
@@ -688,8 +773,9 @@ export async function finalizeDeltaState(
 		componentTipo: unit.request.componentTipo,
 	});
 	applyDateTimes(unit.model, unit.items);
-	unit.appliedRemoves.push(
-		...releasedFromMain(unit.model, unit.storedValue, unit.items, unit.appliedRemoves),
+	recordReleases(
+		unit,
+		releasedFromMain(unit.model, unit.storedValue, unit.items, unit.releasedIds),
 	);
 	const collapse = collapseEmptyLiteral(
 		{
@@ -698,7 +784,7 @@ export async function finalizeDeltaState(
 			changedData: unit.changedData,
 			items: unit.items,
 			storedItems: unit.storedValue,
-			appliedRemoves: unit.appliedRemoves,
+			ledger: unit,
 			rewrites: unit.hasRemovals || unit.hasReorders || unit.hasReplacingInserts,
 		},
 		ports.isEmptyComponentData,

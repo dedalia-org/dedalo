@@ -4,9 +4,9 @@
  * the installer's root process too); this module spawns, so it reads config.
  */
 
-import { accessSync, constants, statSync } from 'node:fs';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { isValidName } from '../../security/name_grammar.ts';
+import { isExecutableFile } from './binaries.ts';
 import { tesseractModelFor } from './ocr_lang_table.ts';
 import { runBinary } from './spawn.ts';
 
@@ -25,18 +25,6 @@ export function requireTesseractModel(dedaloLang: string): string {
 // -------- host probe (system_info) --------
 // Lives HERE, under src/core/media, not in the API handler: no handler spawns a
 // binary itself (magick_policy_tripwire, "no API handler spawns a converter").
-
-/** A regular file this process may execute (never just "a path is set"). */
-export function isExecutableFile(path: string): boolean {
-	if (path === '') return false;
-	try {
-		if (!statSync(path).isFile()) return false;
-		accessSync(path, constants.X_OK);
-		return true;
-	} catch {
-		return false;
-	}
-}
 
 /** Bounded: `--list-langs` answers in milliseconds; a hung binary must not hang the panel. */
 const LIST_LANGS_TIMEOUT_MS = 10_000;

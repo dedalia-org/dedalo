@@ -78,7 +78,7 @@ export function rulesApplierConfig(input: RulesApplierInput): Readonly<Record<st
 
 /**
  * The entry: rules_apply_main.ts's own main block, with three drill seams —
- *   - config.json and web.lock belong to the drill's uid, not to root (main demands uid 0);
+ *   - config.json, web.lock and the live include belong to the drill's uid, not to root (main demands uid 0);
  *   - the closed executor (rulesApplierExec, unmodified: its argv is what is under test) spawns
  *     the mapped stand-in where the host's binary would act on the host's own web server;
  *   - nothing else: a refusal, a failed configtest and the exit code are the applier's.
@@ -86,16 +86,16 @@ export function rulesApplierConfig(input: RulesApplierInput): Readonly<Record<st
 function renderDriver(dir: string, standIns: Readonly<Record<string, string>>): string {
 	const src = (...path: string[]) => JSON.stringify(join(dir, 'src', ...path));
 	return `// DRILL ENTRY for the root oneshot — rendered by scripts/lib/publication_host_rules_applier.ts.
-import { readFileSync } from 'node:fs';
 import { rulesApplierExec } from ${src('exec.ts')};
 import { flockIo } from ${src('provision', 'flock.ts')};
-import { exitCodeOf, isValidConfig, runRulesApply } from ${src('rules', 'rules_apply_main.ts')};
-const cfg = JSON.parse(readFileSync(process.argv[process.argv.indexOf('--config') + 1], 'utf8'));
-if (!isValidConfig(cfg)) {
-	console.error('[rules-apply] invalid config: schema check failed');
+import { exitCodeOf, readApplierConfig, runRulesApply } from ${src('rules', 'rules_apply_main.ts')};
+const uid = process.getuid?.() ?? 0;
+const read = readApplierConfig(process.argv[process.argv.indexOf('--config') + 1], uid);
+if (!read.ok) {
+	console.error(\`[rules-apply] invalid config: \${read.why}\`);
 	process.exit(2);
 }
-const uid = process.getuid?.() ?? 0;
+const cfg = read.config;
 const real = flockIo();
 const lockIo = { ...real, openLockFile: (path, spec) => real.openLockFile(path, { ...spec, uid }) };
 const standIns = ${JSON.stringify(standIns)};
@@ -110,6 +110,7 @@ const result = await runRulesApply({
 	config: cfg,
 	lockIo,
 	exec,
+	rootUid: uid,
 	now: () => new Date(),
 	log: (line) => console.error(line),
 });

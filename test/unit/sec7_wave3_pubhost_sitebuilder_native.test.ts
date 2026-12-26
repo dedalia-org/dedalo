@@ -6,35 +6,35 @@
  *     rules_staging/ is agent-owned; unit_agent has NoNewPrivileges=yes and no
  *     sudo/backend/nginx-configtest write paths; sudoersRenderer appliesTo()=false;
  *     polkit starts rules-apply oneshot instead of reloading web; rules_apply_main
- *     re-validates with refuseDirectives and drops uid/gid for backend configtest.
+ *     re-validates with refuseDirectives. (The privilege drop of root's backend configtest
+ *     is gated on the real executor: publication/host_agent/tests/exec.test.ts.)
  *   - SEC7-043: host_map_main short-circuits unchanged effective map{} body
  *     (ignoring leading # comment/hash lines) without nginx -t or reload.
- *   - SEC7-050: kit_build.ts enforces 0o700/0o600 and O_NOFOLLOW|O_NONBLOCK.
+ *   - SEC7-050: readPanelKit opens no symlink and never waits on a FIFO. (The 0700/0600 of a
+ *     running build and the sidecar: publication_host_unreleased_kit_native.test.ts.)
  *   - SEC7-052: directives.ts unescapes nginx quoted strings and rejects (?J)/(?|.
- *   - SEC7-053: apply.ts removeTemp handles dirs; plan.ts sweeps dot-prefixed dirs.
+ *   - SEC7-053: plan.ts sweeps dot-prefixed dirs. (Their removal, on a real tree with planted
+ *     directories and over-long names: publication/host_agent/tests/provision_host_io.test.ts.)
  *   - SEC7-054: site_builder buildOutputSchema rejects ., .., .git, .builder/*.
  */
 
 import { describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import {
-	mkdirSync,
-	mkdtempSync,
-	readFileSync,
-	rmSync,
-	statSync,
-	symlinkSync,
-	writeFileSync,
-} from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { STATE_TREE_OWNERSHIP } from '../../publication/host_agent/src/instance/roots.ts';
 import { MODES } from '../../publication/host_agent/src/provision/layout.ts';
+import {
+	type ContributionFacts,
+	contributionJunk,
+} from '../../publication/host_agent/src/provision/plan.ts';
 import { sudoersRenderer } from '../../publication/host_agent/src/provision/render/sudoers.ts';
 import { refuseDirectives } from '../../publication/host_agent/src/rules/directives.ts';
 import { runRulesApply } from '../../publication/host_agent/src/rules/rules_apply_main.ts';
 import { buildOutputSchema } from '../../publication/site_builder/src/sites/manifest.ts';
 import { readPanelKit } from '../../src/core/publication_host/kit_build.ts';
+import { answeredWithoutWaiting } from '../helpers/fifo_read.ts';
 
 const REPO_ROOT = join(import.meta.dir, '../..');
 
@@ -206,7 +206,7 @@ describe('SEC7 Wave 3 — Publication host agent & site builder hardening', () =
 		}
 	});
 
-	test('SEC7-050: readPanelKit refuses symlinks (O_NOFOLLOW)', async () => {
+	test('SEC7-050: readPanelKit refuses symlinks and never waits on a FIFO', async () => {
 		const dir = mkdtempSync(join(tmpdir(), 'sec7-wave3-kit-'));
 		try {
 			const real = join(dir, 'real.tar.gz');
@@ -214,37 +214,37 @@ describe('SEC7 Wave 3 — Publication host agent & site builder hardening', () =
 			const data = Buffer.from('test-kit-bytes');
 			writeFileSync(real, data, { mode: 0o600 });
 			symlinkSync(real, link);
-			expect(statSync(real).mode & 0o777).toBe(0o600);
 			const sha = createHash('sha256').update(data).digest('hex');
-			const kit = await readPanelKit({
-				name: 'test',
-				instance: 'test',
-				release: '7.0.0_abcdef0',
-				kind: 'verified',
-				sha256: sha,
-				size: data.length,
-				built_at: '2026-12-22T00:00:00Z',
-				file_name: 'kit.tar.gz',
-				file: link,
-			});
-			expect(kit).toBeNull();
+			const read = (file: string) =>
+				readPanelKit({
+					name: 'test',
+					instance: 'test',
+					release: '7.0.0_abcdef0',
+					kind: 'verified',
+					sha256: sha,
+					size: data.length,
+					built_at: '2026-12-22T00:00:00Z',
+					file_name: 'kit.tar.gz',
+					file,
+				});
+			expect(await read(real)).toEqual(new Uint8Array(data)); // positive control: the same kit, read
+			expect(await read(link)).toBeNull();
+			const fifo = join(dir, 'fifo.tar.gz');
+			expect(Bun.spawnSync(['mkfifo', fifo]).exitCode).toBe(0);
+			expect(await answeredWithoutWaiting(read(fifo), fifo)).toBeNull();
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
 
-	test('SEC7-053: apply.ts removeTemp handles dirs and plan.ts removes dot-prefixed dirs', () => {
-		const applySrc = readFileSync(
-			join(REPO_ROOT, 'publication/host_agent/src/provision/apply.ts'),
-			'utf8',
-		);
-		expect(applySrc).toContain('rmSync(path, { recursive: true, force: true })');
-		const planSrc = readFileSync(
-			join(REPO_ROOT, 'publication/host_agent/src/provision/plan.ts'),
-			'utf8',
-		);
-		expect(planSrc).toContain("if (entry.name.startsWith('.') && entry.type === 'file') continue;");
-		expect(planSrc).toContain("if (entry.type === 'dir')");
+	test('SEC7-053: a dot-prefixed directory or stray in contrib/ is swept', () => {
+		const owners = new Map([['test', 990]]);
+		const swept = (name: string, type: 'dir' | 'file', uid: number) =>
+			contributionJunk({ name, type, uid } satisfies ContributionFacts, owners, 0) !== null;
+		expect(swept('.flood', 'dir', 990)).toBe(true);
+		expect(swept('.flood', 'file', 990)).toBe(true);
+		// The declared agent's own contribution stays.
+		expect(swept('test.json', 'file', 990)).toBe(false);
 	});
 
 	test('SEC7-054: site_builder buildOutputSchema rejects ., .., .git, and .builder/*', () => {

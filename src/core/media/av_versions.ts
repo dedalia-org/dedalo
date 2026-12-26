@@ -22,6 +22,7 @@ import { existsSync } from 'node:fs';
 import { basename } from 'node:path';
 import { AUDIO_TR_QUALITY, assertValidQuality, type MediaTypeSpec } from '../concepts/media.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { emit } from '../log/emit.ts';
 import { writeAtomically } from './atomic.ts';
 import { avComponentTarget } from './av_component_claim.ts';
 import {
@@ -29,14 +30,18 @@ import {
 	extractAudio,
 	type FaststartOutcome,
 	isMotionVideo,
+	isQuarterTurned,
+	type MediaStream,
 	probeStreams,
+	splitAudioTracks,
 	standardFromFps,
 	transcodeTwoPass,
 } from './engine/ffmpeg.ts';
-import { getFfmpegProfile, settingName } from './engine/ffmpeg_profiles.ts';
+import { type AvAspect, getFfmpegProfile, settingName } from './engine/ffmpeg_profiles.ts';
 import type { SpawnOptions } from './engine/spawn.ts';
+import { retireTierCompanions } from './file_ops.ts';
 import { scanContextFromItem, scanFilesInfo } from './files_info.ts';
-import { assertJobHold } from './job_scope.ts';
+import { assertJobHold, currentJobSignal } from './job_scope.ts';
 import { type JobTarget, type JobTargetClaim, mediaJobs } from './jobs.ts';
 import {
 	buildMediaLocation,
@@ -49,17 +54,47 @@ import { readStoredMediaItems } from './tool_support.ts';
 import { reconcileStoredFilesInfo } from './tools/files_info_persist.ts';
 import { wireLine } from './wire_line.ts';
 
-/** 16x9 vs 4x3 from dimensions (PHP get_aspect_ratio). */
-function pickAspect(width?: number, height?: number): '16x9' | '4x3' | null {
-	if (!width || !height) return null;
-	const ratio = width / height;
-	return ratio > 1.5 ? '16x9' : '4x3';
+/** The `W:H` ffprobe declares as the picture's shape, as a number; null when absent or `0:1`. */
+function declaredAspect(display: string | undefined): number | null {
+	const match = /^(\d+(?:\.\d+)?):(\d+(?:\.\d+)?)$/.exec(display ?? '');
+	const ratio = match === null ? 0 : Number(match[1]) / Number(match[2]);
+	return Number.isFinite(ratio) && ratio > 0 ? ratio : null;
+}
+
+/**
+ * The shapes a tier can be encoded to, widest first, each with the least width ÷ height it
+ * takes. 1.5 is PHP's 16:9 / 4:3 cut and 1/1.5 its mirror; the two around the square are
+ * half way (geometrically) between 1 and 4:3.
+ */
+const ASPECT_FLOORS: readonly (readonly [AvAspect, number])[] = [
+	['16x9', 1.5],
+	['4x3', Math.sqrt(4 / 3)],
+	['1x1', Math.sqrt(3 / 4)],
+	['3x4', 1 / 1.5],
+	['9x16', 0],
+];
+
+/**
+ * The shape the picture is SHOWN in (PHP get_aspect_ratio knew 16x9 and 4x3 only): the
+ * DISPLAY aspect the stream declares, else its pixel dimensions, turned by the file's
+ * rotation flag. The order matters for tape sources: a widescreen PAL or DV file stores
+ * 720x576 non-square pixels, so its dimensions alone read as 4:3. The flag matters for
+ * phones: a video held upright is stored 1920x1080 and shown 1080x1920.
+ */
+function pickAspect(video: MediaStream): AvAspect | null {
+	const { width, height } = video;
+	const measured = width && height ? width / height : null;
+	const stored = declaredAspect(video.display_aspect_ratio) ?? measured;
+	if (stored === null) return null;
+	const shown = isQuarterTurned(video) ? 1 / stored : stored;
+	return ASPECT_FLOORS.find(([, floor]) => shown > floor)?.[0] ?? null;
 }
 
 /** What the source file's streams say about the encode (PHP get_setting_name inputs). */
 export interface AvSourceProfile {
 	standard: 'pal' | 'ntsc';
-	aspect: '16x9' | '4x3' | null;
+	aspect: AvAspect | null;
+	/** Sound this server can decode (a track it cannot leaves the versions silent, M-1). */
 	hasAudio: boolean;
 	hasVideo: boolean;
 	/**
@@ -93,8 +128,8 @@ export async function probeAvSource(source: string): Promise<AvSourceProfile> {
 	const video = probe?.streams?.find(isMotionVideo);
 	return {
 		standard: standardFromFps(video?.avg_frame_rate),
-		aspect: pickAspect(video?.width, video?.height),
-		hasAudio: probe?.streams?.some((entry) => entry.codec_type === 'audio') ?? false,
+		aspect: pickAspect(video ?? {}),
+		hasAudio: (await splitAudioTracks(probe.streams)).tracks.length > 0,
 		hasVideo: video !== undefined,
 		durationSeconds: longestStreamDuration(probe?.streams),
 	};
@@ -123,9 +158,9 @@ function isAudioTier(quality: string): boolean {
 
 /**
  * The result of encoding ONE tier. `skipped` is a REASON, never a silent no-op:
- * ingest tolerates both (a video-only source has no audio to extract; a tier
- * outside the profile table is not buildable on this install), while the tool
- * path turns either into a loud failure the operator can read.
+ * ingest tolerates a missing audio tier (a video-only source has none to extract)
+ * but FAILS its job when the default tier is skipped, and the tool path turns either
+ * into a loud failure the operator can read.
  *
  * `faststart` reports the moov relocation for video tiers (null for the audio
  * extraction, which PHP never faststarted). A `faststart.error` NEVER fails the
@@ -183,7 +218,8 @@ export async function encodeAvQuality(
 
 	if (isAudioTier(quality)) {
 		// A silent/video-only source makes ffmpeg emit "Output file does not
-		// contain any stream" and exit non-zero — a skip, not a failure.
+		// contain any stream" and exit non-zero — a skip, not a failure. So is a film
+		// whose sound cannot be decoded: its other versions are the picture alone.
 		if (!profile.hasAudio) return { skipped: 'no_audio_stream' };
 		// `extractAudio` is atomic in its own right (it is also called with a SERVED
 		// path by tools/transcription.ts), so there is no temp to hand-roll here.
@@ -193,10 +229,11 @@ export async function encodeAvQuality(
 			quality === AUDIO_TR_QUALITY ? 'audio_tr' : 'audio',
 			spawnOptions,
 		);
+		await retireTierCompanions(spec, identity, pathOpts, [quality]);
 		return { built: target, faststart: null };
 	}
 
-	return await encodeVideoTier({
+	const outcome = await encodeVideoTier({
 		spec,
 		identity,
 		quality,
@@ -206,6 +243,10 @@ export async function encodeAvQuality(
 		onFraction,
 		target,
 	});
+	// The clips cut from the file this one replaced (RDA-281): cut while the encode ran,
+	// they show the recording before it.
+	if ('built' in outcome) await retireTierCompanions(spec, identity, pathOpts, [quality]);
+	return outcome;
 }
 
 /**
@@ -247,7 +288,7 @@ async function encodeVideoTier(input: {
 	// and NO derivative is ever produced — and its `finally` sweeps the temp on
 	// every failure path.
 	let faststart: FaststartOutcome | null = null;
-	await writeAtomically(target, async (temp) => {
+	const encode = async (temp: string): Promise<void> => {
 		await transcodeTwoPass(profileName, source, temp, spawnOptions, {
 			durationSeconds: profile.durationSeconds,
 			onFraction,
@@ -256,11 +297,22 @@ async function encodeVideoTier(input: {
 		// on the temp: the rename writeAtomically does is the one publication step.
 		faststart = await applyFaststart(temp, { format: ffmpegProfile.force, ...spawnOptions });
 		if (faststart.error !== null) {
-			console.error(
-				`[media] av ${identity.sectionTipo}/${identity.sectionId}/${identity.componentTipo} '${quality}': ${faststart.error}`,
-			);
+			emit({
+				severity: 'error',
+				subsystem: 'media',
+				event: 'av_faststart_failed',
+				fields: {
+					section_tipo: identity.sectionTipo,
+					section_id: identity.sectionId,
+					component_tipo: identity.componentTipo,
+					quality,
+					msg: faststart.error,
+				},
+			});
 		}
-	});
+	};
+	// A stopped job publishes nothing: the version that was there stays (RDA-773).
+	await writeAtomically(target, encode, () => currentJobSignal()?.throwIfAborted());
 	if (faststart === null) {
 		// The producer ran to completion without recording an outcome, which cannot
 		// happen — but a null here would report a derivative whose moov position
@@ -410,6 +462,50 @@ export function avIngestTarget(spec: MediaTypeSpec, identity: MediaIdentity): Jo
 }
 
 /**
+ * The default tier is what the player loads and what is published: an ingest that did
+ * not build it FAILS its job (RDA-080: it used to end as a success with no web version).
+ * Asked last, so the audio tier the same job extracted is kept and indexed.
+ */
+function assertDefaultTierBuilt(spec: MediaTypeSpec, outcome: AvEncodeOutcome): void {
+	if ('built' in outcome) return;
+	throw new AvBuildRefused(
+		`av_transcode: the '${spec.defaultQuality}' version could not be built (${outcome.skipped})`,
+	);
+}
+
+/**
+ * The audio tier of the ingest transcode. It runs after the default tier was published, so
+ * a stop or a failure here still tells the record about that one (RDA-773): the stored
+ * index is what diffusion, export and the versions tool read.
+ */
+async function ingestAudioTier(
+	spec: MediaTypeSpec,
+	identity: MediaIdentity,
+	pathOpts: MediaPathOptions,
+	source: string,
+	profile: AvSourceProfile,
+	progressOf: (tier: string) => (fraction: number) => void,
+): Promise<AvEncodeOutcome> {
+	if (!spec.qualities.includes('audio')) return { skipped: 'no_profile' };
+	const onFraction = progressOf('audio');
+	try {
+		return await encodeAvQuality(
+			spec,
+			identity,
+			pathOpts,
+			'audio',
+			source,
+			profile,
+			{},
+			onFraction,
+		);
+	} catch (error) {
+		await persistTranscodedOrReport(spec, identity, pathOpts);
+		throw error;
+	}
+}
+
+/**
  * Submit the INGEST transcode: the default quality (two-pass) + the audio tier,
  * then the files_info write-back. Returns the job id.
  *
@@ -466,22 +562,12 @@ export function submitAvTranscode(
 			if ('built' in video) created.push(relativeFromAbsolute(video.built, pathOpts.mediaRoot));
 			onProgress(85);
 
-			if (spec.qualities.includes('audio')) {
-				const audio = await encodeAvQuality(
-					spec,
-					identity,
-					pathOpts,
-					'audio',
-					source,
-					profile,
-					{},
-					publishTier('audio'),
-				);
-				if ('built' in audio) created.push(relativeFromAbsolute(audio.built, pathOpts.mediaRoot));
-			}
+			const audio = await ingestAudioTier(spec, identity, pathOpts, source, profile, publishTier);
+			if ('built' in audio) created.push(relativeFromAbsolute(audio.built, pathOpts.mediaRoot));
 			onProgress(95);
 
 			const persistError = await persistTranscodedOrReport(spec, identity, pathOpts);
+			assertDefaultTierBuilt(spec, video);
 			onProgress(100);
 			return {
 				created,
@@ -592,7 +678,9 @@ async function preflightAvBuild(
 function assertTierIsEncodable(quality: string, profile: AvSourceProfile): void {
 	if (isAudioTier(quality)) {
 		if (!profile.hasAudio) {
-			throw new AvBuildRefused(`build_version: the source has no audio stream ('${quality}')`);
+			throw new AvBuildRefused(
+				`build_version: the source has no audio stream this server can decode ('${quality}')`,
+			);
 		}
 		return;
 	}

@@ -33,6 +33,7 @@
 import { describe, expect, test } from 'bun:test';
 import {
 	chmodSync,
+	cpSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -57,16 +58,23 @@ import { backendOf } from '../../src/core/install/host/production/web_backend.ts
 import {
 	dropinStamp,
 	renderTemplate,
+	serverDropin,
 	watchdogDropin,
 } from '../../src/core/install/host/systemd/render.ts';
 import { renderApacheBackend } from '../../src/core/install/host/web/apache_backend.ts';
+import { DEFAULT_BODY_CAPS } from '../../src/core/install/host/web/body_limits.ts';
 import { bootMarkerPath, writeBootMarker } from '../../src/core/update/boot_marker.ts';
 import type {
 	BootSchemaStateName,
 	DataVersionStateName,
 } from '../../src/core/update/boot_state.ts';
 import { RESTART_EXIT_CODE } from '../../src/core/update/restart.ts';
-import { HOST_VARIANTS, productionPlanCtx, REPO_ROOT } from '../helpers/install_host_scratch.ts';
+import {
+	HOST_VARIANTS,
+	mergedUnit,
+	productionPlanCtx,
+	REPO_ROOT,
+} from '../helpers/install_host_scratch.ts';
 import {
 	expectOldOrNewSet,
 	failNth,
@@ -162,6 +170,22 @@ function workVhost(backend: string): string {
 const pkg = (await Bun.file(new URL('../../package.json', import.meta.url)).json()) as {
 	scripts: Record<string, string>;
 };
+
+/**
+ * THE SERVER'S UNIT on every host: the manual install's file, and what systemd applies where the
+ * installer ran — its template plus the instance's drop-ins, per OS (RDA-1548: only the first was read).
+ */
+function serverUnits(): (readonly [string, Map<string, string[]>])[] {
+	const manual = readFileSync(join(REPO_ROOT, 'deploy/dedalo-ts.service'), 'utf8');
+	const installed = HOST_VARIANTS.map((variant) => {
+		const ctx = productionPlanCtx(variant, REPO_ROOT, { instance: 'site1' });
+		const dropin = serverDropin(ctx.paths, ctx.answers, 'stamp', DEFAULT_BODY_CAPS);
+		const template = renderTemplate('dedalo-ts@.service', ctx.row, REPO_ROOT);
+		return [`installer (${ctx.row.id})`, mergedUnit(template, [dropin])] as const;
+	});
+	expect(installed.length).toBeGreaterThan(1);
+	return [['deploy/dedalo-ts.service', mergedUnit(manual, [])], ...installed];
+}
 
 /** The run scripts that must survive a planned restart (code update) unattended. */
 const SUPERVISED_SCRIPTS = ['start:supervised', 'dev'];
@@ -300,39 +324,39 @@ describe('restart supervisor contract', () => {
 	});
 
 	test('systemd does not book the planned restart exit as a failure', async () => {
-		const unit = await Bun.file(new URL('../../deploy/dedalo-ts.service', import.meta.url)).text();
-		expect(unit).toContain(`SuccessExitStatus=${RESTART_EXIT_CODE}`);
-		// Restart=always is what actually brings it back in production.
-		expect(unit).toContain('Restart=always');
+		for (const [name, unit] of serverUnits()) {
+			expect(unit.get('Service.SuccessExitStatus'), name).toEqual([String(RESTART_EXIT_CODE)]);
+			// Restart=always is what actually brings it back in production.
+			expect(unit.get('Service.Restart'), name).toEqual(['always']);
+		}
 	});
 
 	// Restart=always is NOT self-sufficient: systemd's default start-limit (5 starts
 	// per 10 s) sits right on top of RestartSec=3, so a burst of PLANNED restarts or
 	// a slow Postgres can leave the unit `failed` with nothing to bring it back —
 	// the exact outage Restart=always is there to prevent.
-	test('dedalo-ts.service widens the crash-loop budget past its own restart cadence', async () => {
-		const unit = await Bun.file(new URL('../../deploy/dedalo-ts.service', import.meta.url)).text();
-		const interval = unit.match(/^StartLimitIntervalSec=(\d+)$/m);
-		const burst = unit.match(/^StartLimitBurst=(\d+)$/m);
-		const restartSec = unit.match(/^RestartSec=(\d+)$/m);
-		expect(interval).not.toBeNull();
-		expect(burst).not.toBeNull();
-		expect(restartSec).not.toBeNull();
-		// The budget must allow at least `burst` restarts at the configured cadence,
-		// i.e. the window has to be wider than burst × RestartSec.
-		const windowSeconds = Number(interval?.[1]);
-		const allowedStarts = Number(burst?.[1]);
-		const cadenceSeconds = Number(restartSec?.[1]);
-		expect(windowSeconds).toBeGreaterThan(allowedStarts * cadenceSeconds);
+	test('every server unit widens the crash-loop budget past its own restart cadence', () => {
+		for (const [name, unit] of serverUnits()) {
+			const seconds = (key: string): number => {
+				const value = unit.get(key)?.[0] ?? '';
+				expect(value, `${name} ${key}`).toMatch(/^\d+$/);
+				return Number(value);
+			};
+			// The budget must allow at least `burst` restarts at the configured cadence,
+			// i.e. the window has to be wider than burst × RestartSec.
+			expect(seconds('Unit.StartLimitIntervalSec'), name).toBeGreaterThan(
+				seconds('Unit.StartLimitBurst') * seconds('Service.RestartSec'),
+			);
+		}
 	});
 
 	// engineering/PRODUCTION.md promises diffusion runners survive a restart. That
 	// promise lives ENTIRELY in this line: systemd's default KillMode=control-group
 	// SIGTERMs (then SIGKILLs) every runner alongside the server, truncating long
 	// publications mid-flight while the doc still claims they survive.
-	test('dedalo-ts.service signals only the server, so diffusion runners survive', async () => {
-		const unit = await Bun.file(new URL('../../deploy/dedalo-ts.service', import.meta.url)).text();
-		expect(unit).toMatch(/^KillMode=process$/m);
+	test('every server unit signals only the server, so diffusion runners survive', () => {
+		for (const [name, unit] of serverUnits())
+			expect(unit.get('Service.KillMode'), name).toEqual(['process']);
 	});
 
 	// The socket-directory contract (added after a fresh-install 502). The engine
@@ -890,7 +914,7 @@ describe('restart supervisor contract', () => {
 			expect(s.rollback_attempted).toBe(true);
 			// The service was actually restarted.
 			const calls = readFileSync(f.systemctlLog, 'utf8');
-			expect(calls).toContain('systemctl start dedalo-ts');
+			expect(calls).toContain('systemctl restart dedalo-ts');
 		} finally {
 			rmSync(f.root, { recursive: true, force: true });
 		}
@@ -1664,6 +1688,137 @@ describe('restart supervisor contract', () => {
 			expect(runWatchdog(f, false, named).calls).toBe(
 				'systemctl start dedalo-ts-restart@site1.service\n',
 			);
+		} finally {
+			rmSync(f.root, { recursive: true, force: true });
+		}
+	});
+
+	// --- RDA-608: a rollback ends with the restored tree RUNNING ---------------------
+	// A systemd of three verbs, with the one semantic the finding turns on: `start` of an
+	// ACTIVE unit does nothing. A process is the tree it was started from. The rollback and
+	// restart units are run from their shipped files, line by line.
+
+	const DEPLOY = new URL('../../deploy/', import.meta.url).pathname;
+
+	/** The unit's own `+/usr/bin/systemctl …` / ExecStart systemctl lines, for instance site1. */
+	function unitSystemctlLines(file: string): string {
+		return readFileSync(join(DEPLOY, file), 'utf8')
+			.split('\n')
+			.flatMap((line) => /^ExecStart(?:Post)?=\+?\/usr\/bin\/(systemctl .*)$/.exec(line)?.[1] ?? [])
+			.join('\n')
+			.replaceAll('%i', 'site1');
+	}
+
+	function plantSystemd(f: Fixture, rollbackUnit: string, server: string): void {
+		const running = join(f.root, 'running');
+		const rollback = `bash '${ROLLBACK_SH}' --app-dir '${f.appDir}' --backup-root '${f.backupRoot}'`;
+		writeFileSync(
+			join(f.binDir, 'systemctl'),
+			`#!/usr/bin/env bash
+verb="$1"; shift
+[ "\${1:-}" = --no-block ] && shift
+boot() { cp '${f.appDir}/src/server.ts' '${running}'; }
+case "$verb \${1%.service}" in
+	"start ${server}") [ -e '${running}' ] || boot ;;
+	"restart ${server}") boot ;;
+	"start ROLLBACK")
+		${rollback} --check || exit 0
+		${rollback} --no-restart || exit 1
+		${unitSystemctlLines(rollbackUnit)}
+		;;
+	"start RESTART")
+		${unitSystemctlLines('systemd/dedalo-ts-restart@.service').replaceAll('dedalo-ts@site1', server)}
+		;;
+esac
+exit 0
+`,
+		);
+		chmodSync(join(f.binDir, 'systemctl'), 0o755);
+	}
+
+	/** One watchdog tick: /health is the RUNNING process's (the failed tree needs a human). */
+	function tick(f: Fixture): void {
+		writeFileSync(
+			join(f.binDir, 'curl'),
+			`#!/usr/bin/env bash\ngrep -q old-tree '${join(f.root, 'running')}' && exit 0\nprintf '%s' ${JSON.stringify(bodyOf('failed', 'ok'))}\nexit 22\n`,
+		);
+		chmodSync(join(f.binDir, 'curl'), 0o755);
+		const units = ['--restart-unit', 'RESTART.service', '--rollback-unit', 'ROLLBACK.service'];
+		Bun.spawnSync(
+			['bash', WATCHDOG_SH, '--app-dir', f.appDir, '--backup-root', f.backupRoot, ...units],
+			{ env: { PATH: `${f.binDir}:${Bun.env.PATH ?? ''}` }, stdout: 'pipe', stderr: 'pipe' },
+		);
+	}
+
+	for (const [unit, server] of [
+		['systemd/dedalo-ts-rollback@.service', 'dedalo-ts@site1'],
+		['dedalo-ts-rollback.service', 'dedalo-ts'],
+	] as const) {
+		for (const trigger of ['watchdog (the failed process runs)', 'OnFailure (it is dead)']) {
+			test(`RDA-608: ${unit}, fired by ${trigger}: the restored tree is what runs`, () => {
+				const f = makeFixture();
+				try {
+					plantTree(f.appDir, 'failed-new-tree');
+					plantTree(f.backupDir, 'old-tree');
+					writePendingSentinel(f);
+					plantSystemd(f, unit, server);
+					const running = join(f.root, 'running');
+					if (trigger.startsWith('watchdog')) {
+						cpSync(join(f.appDir, 'src', 'server.ts'), running);
+						tick(f);
+						tick(f); // the tick after it: never "needs a human" over a process of the failed tree
+					} else {
+						Bun.spawnSync([join(f.binDir, 'systemctl'), 'start', 'ROLLBACK.service'], {
+							env: { PATH: `${f.binDir}:${Bun.env.PATH ?? ''}` },
+						});
+					}
+					expect(sentinelJson(f).status).toBe('rolled_back');
+					expect(readFileSync(running, 'utf8')).toContain('old-tree');
+				} finally {
+					rmSync(f.root, { recursive: true, force: true });
+				}
+			});
+		}
+	}
+
+	for (const [unit, server] of [
+		['systemd/dedalo-ts-rollback@.service', 'dedalo-ts@site1'],
+		['dedalo-ts-rollback.service', 'dedalo-ts'],
+	] as const) {
+		test(`RDA-1157: ${unit} in state 2 restarts the service once, then skips itself`, () => {
+			const f = makeFixture();
+			try {
+				plantTree(f.appDir, 'live-tree'); // the swap never happened: no backupDir
+				writePendingSentinel(f);
+				plantSystemd(f, unit, server);
+				const running = join(f.root, 'running');
+				writeFileSync(running, 'the process of before');
+				const start = () =>
+					Bun.spawnSync([join(f.binDir, 'systemctl'), 'start', 'ROLLBACK.service'], {
+						env: { PATH: `${f.binDir}:${Bun.env.PATH ?? ''}` },
+					});
+				start();
+				expect(sentinelJson(f)).toMatchObject({ status: 'pending', rollback_attempted: true });
+				expect(readFileSync(running, 'utf8')).toContain('live-tree');
+				writeFileSync(running, 'the process of now');
+				start();
+				expect(readFileSync(running, 'utf8')).toBe('the process of now');
+			} finally {
+				rmSync(f.root, { recursive: true, force: true });
+			}
+		});
+	}
+
+	test('RDA-608: the script run by hand over a live failed process restarts it before it says GREEN', () => {
+		const f = makeFixture();
+		try {
+			plantTree(f.appDir, 'failed-new-tree');
+			plantTree(f.backupDir, 'old-tree');
+			writePendingSentinel(f);
+			plantSystemd(f, 'dedalo-ts-rollback.service', 'dedalo-ts');
+			cpSync(join(f.appDir, 'src', 'server.ts'), join(f.root, 'running'));
+			expect(runRollback(f).out).toContain('GREEN');
+			expect(readFileSync(join(f.root, 'running'), 'utf8')).toContain('old-tree');
 		} finally {
 			rmSync(f.root, { recursive: true, force: true });
 		}

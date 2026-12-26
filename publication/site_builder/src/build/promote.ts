@@ -41,12 +41,12 @@
  * the other one serves, because the two stores are different directories.
  */
 
-import { copyFile, mkdir, readdir, readlink, rename, rm, symlink } from 'node:fs/promises';
 import { existsSync, lstatSync } from 'node:fs';
-import { dirname, join, relative } from 'node:path';
-import { confinedPath } from '../util/paths';
+import { chmod, copyFile, mkdir, readdir, readlink, rename, rm, symlink } from 'node:fs/promises';
+import { basename, dirname, join, relative } from 'node:path';
 import { config } from '../config';
-import { releaseNameFromLinkTarget, type SurfacePaths } from '../provision/layout';
+import { MODES, releaseNameFromLinkTarget, type SurfacePaths } from '../provision/layout';
+import { confinedPath } from '../util/paths';
 
 /**
  * The staging directory's prefix. Dot-prefixed for two reasons: `listReleases` skips it, so
@@ -55,6 +55,16 @@ import { releaseNameFromLinkTarget, type SurfacePaths } from '../provision/layou
  * seconds it exists.
  */
 const STAGING_PREFIX = '.staging-';
+/**
+ * What a release is made with, whatever the build left (RDA-827): the store's own permissions, so
+ * the web server's group READS and never writes. `copyFile` carries the source's mode past the
+ * umask, and a run's files are 0660. The directories' setgid bit is inherited, never asked for: a
+ * chmod that carries it, or that drops it, is wrong under the unit's `RestrictSUIDSGID=yes`.
+ */
+const RELEASE_DIR_MODE = MODES.releases.mode & 0o777;
+const RELEASE_FILE_MODE = MODES.releases.mode & 0o666;
+/** Between a served link's name and the release, in the link a swap makes before its rename. */
+const LINK_TMP_INFIX = '.tmp-';
 
 // A process-local monotonic counter disambiguates releases minted in the same millisecond
 // and preserves lexical ordering (zero-padded), so listReleases stays correctly sorted.
@@ -140,7 +150,7 @@ function assertSourceRoot(surface: SurfacePaths, sourceDir: string): void {
  * there as part of a web page.
  */
 async function copyTree(from: string, to: string, sourceRoot: string): Promise<void> {
-  await mkdir(to, { recursive: true });
+  await mkdir(to, { recursive: true, mode: RELEASE_DIR_MODE });
   const entries = await readdir(from, { withFileTypes: true });
   for (const entry of entries) {
     const source = join(from, entry.name);
@@ -166,6 +176,7 @@ async function copyTree(from: string, to: string, sourceRoot: string): Promise<v
       );
     }
     await copyFile(source, destination);
+    await chmod(destination, RELEASE_FILE_MODE);
   }
 }
 
@@ -252,10 +263,35 @@ async function swapSymlink(surface: SurfacePaths, release: string): Promise<void
         `for the webspace to stay relocatable. Nothing was written.`,
     );
   }
-  const tmp = surface.linkPath + '.tmp-' + release;
+  const tmp = surface.linkPath + LINK_TMP_INFIX + release;
   await rm(tmp, { force: true }).catch(() => {});
   await symlink(relativeTarget, tmp);
   await rename(tmp, surface.linkPath); // atomic on the same filesystem
+}
+
+/**
+ * What a daemon stopped in the middle of a promote or a prune left on this surface: the half copy,
+ * or the half-deleted release, in the store, and the link of a swap that was not renamed. Nothing else ever removes them — no release
+ * list names them — and the quota counts every byte, so a few stops filled a site that serves
+ * almost nothing. Only for a surface nothing is being promoted to: the boot.
+ */
+export async function unfinishedPromotes(surface: SurfacePaths): Promise<string[]> {
+  const leftIn = async (dir: string, prefix: string): Promise<string[]> => {
+    if (!existsSync(dir)) return [];
+    return (await readdir(dir)).filter(name => name.startsWith(prefix)).map(name => confinedPath(dir, name));
+  };
+  return [
+    ...(await leftIn(surface.storeDir, STAGING_PREFIX)),
+    ...(await leftIn(dirname(surface.linkPath), basename(surface.linkPath) + LINK_TMP_INFIX)),
+  ];
+}
+
+/** Remove them, from a surface the caller has proved is this instance's. */
+export async function clearUnfinishedPromotes(surface: SurfacePaths): Promise<void> {
+  for (const leftover of await unfinishedPromotes(surface)) {
+    await rm(leftover, { recursive: true, force: true });
+    console.warn(`[promote] removed '${leftover}', which a stopped daemon left unfinished.`);
+  }
 }
 
 /**
@@ -302,11 +338,36 @@ export async function pruneReleases(surface: SurfacePaths): Promise<void> {
  * function takes the name and refuses it, and `tests/promote.test.ts` hands it the names a
  * corrupted listing or a future caller could produce.
  *
- * Best-effort on the removal itself, which is the prune's contract: a failed `rm` is
+ * OFF THE LIST FIRST, THEN DELETED (RDA-789): renamed to a staging name in one step, which no
+ * release list shows. Deleted under its own name, a delete that stopped half way left a release
+ * with pages missing that a rollback accepted. What is left of an interrupted one is the boot's
+ * (`clearUnfinishedPromotes`).
+ *
+ * Best-effort on the removal itself, which is the prune's contract: a failure is said and
  * skipped, never fatal to the promotion that triggered it. The CONFINEMENT is not
  * best-effort — an escaping name throws, and throws before anything is unlinked.
  */
 export async function deleteRelease(surface: SurfacePaths, release: string): Promise<void> {
   const path = confinedPath(surface.storeDir, release);
-  await rm(path, { recursive: true, force: true }).catch(() => {});
+  const doomed = confinedPath(surface.storeDir, STAGING_PREFIX + release);
+  try {
+    await rename(path, doomed);
+    await rm(doomed, { recursive: true, force: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; // no such release
+    console.error(`[promote] release '${release}' of ${describe(surface)} was not wholly removed:`, error);
+  }
+}
+
+/**
+ * Close the releases an older version copied with the build's own modes (see RELEASE_FILE_MODE).
+ * Asked at every boot, of the daemon's own files; one that is right already is only looked at.
+ */
+export async function closeReleaseModes(surface: SurfacePaths): Promise<void> {
+  if (!existsSync(surface.storeDir)) return;
+  for (const entry of await readdir(surface.storeDir, { withFileTypes: true, recursive: true })) {
+    if (!entry.isFile()) continue;
+    const file = join(entry.parentPath, entry.name);
+    if ((lstatSync(file).mode & 0o777) !== RELEASE_FILE_MODE) await chmod(file, RELEASE_FILE_MODE);
+  }
 }

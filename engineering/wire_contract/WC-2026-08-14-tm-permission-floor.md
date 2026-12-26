@@ -34,8 +34,10 @@ The wrapper rule is replaced by an **ACL-derived floor**:
 - a global admin keeps level 1 unscoped;
 - otherwise 0.
 
-The local duplicate constant at `permissions.ts:73` is removed so the
-`log_section_policy_tripwire` grep can see the site.
+The local duplicate constant at `permissions.ts:73` is removed: one name for one
+section. (Corrected 2026-12-24, RDA-1507: this line said it let the
+`log_section_policy_tripwire` see the site. That gate read only the quoted tipo, and
+not `src/core/security`; it now reads the constant too, and declares this site.)
 
 ### The browse / scoped split
 

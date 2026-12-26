@@ -25,7 +25,6 @@
 const widget_request = (action, options={}, timeout=30*1000) => {
 
 	return data_manager.request({
-		use_worker	: true,
 		body		: {
 			dd_api			: 'dd_area_maintenance_api',
 			action			: 'widget_request',

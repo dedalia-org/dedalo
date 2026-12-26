@@ -1,5 +1,5 @@
 // @license magnet:?xt=urn:btih:0b31508aeb0634b347b8270c7bee4d411b5d4109&dn=agpl-3.0.txt AGPL-3.0
-/*global it, describe, assert, DD_TIPOS */
+/*global it, describe, assert, DD_TIPOS, get_label */
 /*eslint no-undef: "error"*/
 
 /**
@@ -164,6 +164,45 @@ describe('TOOL_CATALOGING TERM LINK GUARD (RCX-169 class)', function() {
 			instance.link_sections = new Set(['zz_other1'])
 			assert.strictEqual(term_drop_kind(link_payload, {section_tipo : 'zz_other1'}), 'link', 'another hierarchy that holds it')
 		})
+	})
+
+	// RDA-1454: 'could not be read' is not 'cannot hold the link', and a refusal is said
+	it('a section the server did not answer for is asked again at the drop; a refusal is shown', async function() {
+		const notices = []
+		const token = event_manager.subscribe('notification', (notice) => { notices.push(notice.msg) })
+		const settle = () => new Promise(resolve => setTimeout(resolve, 20))
+		const unread = get_label.drop_link_unread || 'The server did not say whether this hierarchy can store the link, so no term was created. Drop the record again.'
+		const impossible = get_label.drop_link_impossible || 'This hierarchy cannot store the link to the record, so no term was created.'
+		try {
+			await with_init({ set_new_thesaurus_value : { tipo : 'test80', section_tipo : 'test3' } }, async (instance) => {
+				const answers = {zz_other1 : null, zz_other2 : [{tipo : 'test52'}]}
+				let reads = 0
+				instance.get_section_elements_context = async ({section_tipo}) => { reads++; return answers[section_tipo] }
+				const section = (target_section_tipo) => ({type : 'hierarchy', target_section_tipo})
+				instance.area_thesaurus = { data : [{tipo : 'dd100', value : [section('zz_other1'), section('zz_other2')]}] }
+				instance.link_sections = await get_link_sections(instance)
+				assert.deepEqual([...instance.link_sections], [])
+				assert.strictEqual(reads, 2)
+
+				const on = (section_tipo) => term_drop_kind(link_payload, {section_tipo})
+				assert.isNull(on('zz_other1'), 'not known yet: refused')
+				await settle()
+				assert.deepEqual(notices, [unread], 'still no answer')
+				answers.zz_other1 = [{tipo : 'test80'}]
+				assert.isNull(on('zz_other1'))
+				await settle()
+				assert.deepEqual(notices, [unread, unread], 'read now: drop it again')
+				assert.strictEqual(on('zz_other1'), 'link', 'and the next drop links')
+				assert.strictEqual(reads, 4)
+
+				assert.isNull(on('zz_other2'), 'a real answer: it cannot hold the link')
+				await settle()
+				assert.deepEqual(notices.slice(2), [impossible])
+				assert.strictEqual(reads, 4, 'a known refusal asks nothing')
+			})
+		} finally {
+			event_manager.unsubscribe(token)
+		}
 	})
 
 	// RCZ-228: whatever stops the link after the term was created, the empty term is

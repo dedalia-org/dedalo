@@ -21,7 +21,9 @@ import {
   PROVISION_PATH,
   RENDERER_NGINX_BIN,
   ROOT_UNIT_START_WAIT_MS,
+  type RulesApplierExecInput,
   rendererExec,
+  rulesApplierExec,
   SCRATCH_LINK,
   type Spawner,
   type SpawnOptions,
@@ -33,7 +35,7 @@ import {
 } from '../src/exec';
 import { parseAccessLists } from '../src/media/web_access';
 import { FAPOLICYD_PROBE_TIMEOUT_MS } from '../src/provision/exec_contract';
-import { V2_SCRATCH_TEMPLATE_SUFFIX } from '../src/provision/layout';
+import { BACKEND_HTTPD_CANDIDATES, V2_SCRATCH_TEMPLATE_SUFFIX } from '../src/provision/layout';
 import { freshScratch } from './fixtures/instance';
 
 const PACKAGE_DIR = join(import.meta.dir, '..');
@@ -323,7 +325,7 @@ describe('the named commands', () => {
     const root = await stateTree('ex_v2');
     const v2 = join(root, 'publication_api', 'v2');
     const committed = join(v2, 'releases', COMMITTED);
-    const x = createExec({ ...config, STATE_ROOT: root }, spawner);
+    const x = createExec({ ...config, STATE_ROOT: root, V2_ROOT: v2, V2_ENV_FILE: join(v2, 'shared', 'v2.env') }, spawner);
 
     await expect(x.v2ScratchBoot(committed, 0)).rejects.toBeInstanceOf(ConflictError); // no v2.env yet
     writeFileSync(join(v2, 'shared', 'v2.env'), 'DB_NAME="web_test"\n');
@@ -398,7 +400,7 @@ describe('the named commands', () => {
     const committed = join(v2, 'releases', COMMITTED);
     mkdirSync(join(v2, 'links'), { recursive: true });
     writeFileSync(join(v2, 'shared', 'v2.env'), 'DB_NAME="web_test"\n');
-    const cfg = { ...config, STATE_ROOT: root, V2_UNIT: 'dedalo-v2-test' };
+    const cfg = { ...config, STATE_ROOT: root, V2_ROOT: v2, V2_ENV_FILE: join(v2, 'shared', 'v2.env'), V2_UNIT: 'dedalo-v2-test' };
     const x = createExec(cfg, spawner);
 
     const scratch = await x.v2ScratchBoot(committed, 2);
@@ -476,7 +478,7 @@ describe('the named commands', () => {
     const committed = join(v2, 'releases', COMMITTED);
     mkdirSync(join(v2, 'links'), { recursive: true });
     writeFileSync(join(v2, 'shared', 'v2.env'), 'DB_NAME="web_test"\n');
-    const cfg = { ...config, STATE_ROOT: root, V2_UNIT: 'dedalo-v2-test' };
+    const cfg = { ...config, STATE_ROOT: root, V2_ROOT: v2, V2_ENV_FILE: join(v2, 'shared', 'v2.env'), V2_UNIT: 'dedalo-v2-test' };
 
     const startRefused = recordingSpawner(['start']);
     const error = await createExec(cfg, startRefused.spawner).v2ScratchBoot(committed, 0).catch((e: unknown) => e);
@@ -537,6 +539,54 @@ describe('the host-map commands (spec §13.5)', () => {
     await x.startHostMap();
     await x.startRulesApply();
     expect(calls.map(c => c.options.timeoutMs)).toEqual([ROOT_UNIT_START_WAIT_MS, ROOT_UNIT_START_WAIT_MS]);
+  });
+
+  describe("the rules applier's set (SEC7-042/044, RDA-1592): root's configtest of the media backend", () => {
+    const backend = (over: Partial<RulesApplierExecInput> = {}): RulesApplierExecInput => ({
+      server: 'apache',
+      webUnit: 'dedalo-web@museo',
+      configtestBin: BACKEND_HTTPD_CANDIDATES[0] as string,
+      backendConfig: '/var/lib/dedalo/web/backend.conf',
+      backendUid: 991,
+      backendGid: 992,
+      ...over,
+    });
+
+    test('never runs as root: through setpriv with the groups cleared, or spawned as the backend uid and gid', async () => {
+      const httpdTest = [BACKEND_HTTPD_CANDIDATES[0], '-t', '-f', '/var/lib/dedalo/web/backend.conf'];
+      const viaSetpriv = recordingSpawner();
+      await rulesApplierExec(backend(), viaSetpriv.spawner, () => true).webConfigtest();
+      expect(viaSetpriv.calls.map(c => c.argv)).toEqual([['/usr/bin/setpriv', '--reuid=991', '--regid=992', '--clear-groups', '--', ...httpdTest]]);
+      const spawned = recordingSpawner();
+      await rulesApplierExec(backend(), spawned.spawner, () => false).webConfigtest();
+      expect(spawned.calls.map(c => c.argv)).toEqual([httpdTest]);
+      expect(spawned.calls[0]?.options).toMatchObject({ uid: 991, gid: 992 });
+    });
+
+    test('a backend with no identity, or root\'s, is refused before anything runs; so is another binary', () => {
+      for (const over of [{ backendUid: null }, { backendGid: null }, { backendUid: 0 }, { backendGid: 0 }]) {
+        expect(() => rulesApplierExec(backend(over), recordingSpawner().spawner)).toThrow(/positive non-root/);
+      }
+      const { spawner, calls } = recordingSpawner();
+      expect(() => rulesApplierExec(backend({ configtestBin: '/usr/sbin/apache2ctl' }), spawner).webConfigtest()).toThrow(/not a backend httpd binary/);
+      expect(calls).toEqual([]);
+    });
+
+    test('with no backend the server\'s own configtest runs as root; reload, restart and poll name the web unit alone', async () => {
+      const { spawner, calls } = recordingSpawner();
+      const bin = WEB_CONFIGTEST_CANDIDATES.apache[0] as string;
+      const x = rulesApplierExec(backend({ webUnit: 'apache2', configtestBin: bin, backendConfig: null, backendUid: null, backendGid: null }), spawner, () => true);
+      await x.webConfigtest();
+      await x.webReload();
+      await x.webActive();
+      await x.webRestart();
+      expect(calls.map(c => c.argv)).toEqual([
+        [bin, '-t'],
+        [SYSTEMCTL, 'reload', 'apache2'],
+        [SYSTEMCTL, 'is-active', '--quiet', 'apache2'],
+        [SYSTEMCTL, 'restart', 'apache2'],
+      ]);
+    });
   });
 
   test("the root renderer's set: nginx's configtest, its reload, the active poll and the roll back's restart — no sudo", async () => {

@@ -29,7 +29,7 @@ tree consumes.
 
 On the **server**, `src/core/ts_object/ts_object.ts` is a set of plain exported
 functions — `buildNodeData()`, `parseChildData()`, `getChildrenData()`,
-`getArElements()`, `isIndexable()`, `hasChildrenOfType()` (private),
+`getArElements()`, `isIndexable()`, `childKinds()` (private),
 `getPermissionsElement()`, `getCountDataGroupBy()` — composing the
 resolver/relations/search primitives directly. It is driven by
 `src/core/ts_object/ts_api.ts`, which the HTTP dispatch
@@ -72,7 +72,7 @@ Relative to neighbouring subsystems:
   (`getChildrenData()` → `parseChildData()`).
 - **Resolve node flags** — `is_descriptor` (descriptor vs ND, flipped inline
   during element resolution), `isIndexable()`, the per-parent `order`, and
-  whether a node *has* descriptor/ND children (`hasChildrenOfType()`,
+  whether a node *has* descriptor/ND children (`childKinds()`,
   private).
 - **Count indexations** — for the "U" icon, count records that index the term
   (and, in the recursive variant, the term plus all its descendants) via
@@ -294,7 +294,7 @@ plain object property.
 | function | purpose |
 | --- | --- |
 | `isIndexable(sectionTipo, sectionId)` | Hierarchy/ontology roots are never indexable; a missing/false section_map `is_indexable` role → false; else read the first `is_indexable` locator (`section_id === 1` ⇒ true). |
-| `hasChildrenOfType(arChildren, type, options)` *(private)* | Whether any child is a `descriptor` (1) or `nd` (2). Batched via `batchDescriptorFlags()`. Empty children + `options.have_children` forces the descriptor case. |
+| `childKinds(children, admittedSections)` *(private)* | Whether the children include a descriptor and an ND, as `{ descriptor, nd }`. Only the children the caller can see count (`visibleChildAddresses()`). The flags are read in batches (`batchDescriptorFlags()`), which stop once both kinds are found. No children answers `false` for both. |
 
 The ontology-area switch is not a standalone predicate: the check is inlined
 where `options.area_model === 'area_ontology'` matters (`getArElements()`).

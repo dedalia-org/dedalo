@@ -117,6 +117,21 @@ describe('the walk’s plans on the wire', () => {
 		expect(info.plans).toEqual(expected);
 	});
 
+	test('RDA-717: a nightly asker is sent the plan of the release it names; a tagged one is not', () => {
+		const lowest = Object.values(RELEASE_PLANS)[0]?.version as string;
+		const plansFor = (clientRelease: string) =>
+			buildCodeUpdateInfo({
+				clientVersion: [7, 0, 0],
+				clientRelease,
+				serverVersion: [7, 0, 1],
+				codeFilesDir: undefined,
+				publicBaseUrl: 'https://master.example',
+				info: { date: '', entity_id: null, entity: null, host: null },
+			}).plans?.map((plan) => plan.version);
+		expect(plansFor(`${lowest}-dev`)).toContain(lowest);
+		expect(plansFor(`${lowest}-beta.1`)).not.toContain(lowest);
+	});
+
 	test('consumer: absent → none (an older master); malformed → null, whole; good → plans + data', () => {
 		expect(readWirePlans(undefined)).toEqual({ plans: {}, data: {} });
 		const good = wirePlansAbove([7, 0, 1], PLANS, {});
@@ -232,6 +247,23 @@ describe('the job’s answer', () => {
 		expect(outcomeOrThrow({ state: 'restarting', journal: journalAt('BACKED_UP') }).state).toBe(
 			'restarting',
 		);
+	});
+
+	test('RDA-075: a run that lost its lock is a failed job that says what to do, never a success', () => {
+		const cut = thrown(() =>
+			outcomeOrThrow({
+				state: 'lock_lost',
+				journal: journalAt('BACKED_UP'),
+				why: 'the update lock was lost while the phase ran: import failed',
+			}),
+		);
+		expect(isDedaloError(cut) && cut.code).toBe('update.failed');
+		const said = isDedaloError(cut) ? (cut.publicMessage ?? '') : '';
+		expect(said).toContain('import failed');
+		expect(said).toContain('maintenance mode is still on');
+		expect(said).toContain('restart the server');
+		// a code run with no swap envelope installed nothing: never `ok: true`
+		expect(() => codeRunAnswer(journalAt('BACKED_UP'))).toThrow('was not installed');
 	});
 
 	test('anything else ended short of a confirm is a failed job carrying the note', () => {

@@ -9,6 +9,8 @@
  * (core/media/atomic.ts tempSibling: ImageMagick infers the format from it).
  */
 
+import { rename, rm, writeFile } from 'node:fs/promises';
+
 /** A sibling temp path for `finalPath` (same dir ⇒ same filesystem ⇒ atomic rename). */
 export function tempPathFor(finalPath: string): string {
 	const random = Math.random().toString(36).slice(2, 10);
@@ -21,4 +23,20 @@ const TEMP_SUFFIX_PATTERN = /\.tmp-[a-z0-9]+$/;
 /** True when `name` (a basename or a path) is a temp sibling tempPathFor produced. */
 export function isTempSibling(name: string): boolean {
 	return TEMP_SUFFIX_PATTERN.test(name);
+}
+
+/**
+ * Replace a file WHOLE: a reader sees the old text or the new, never the emptied file a
+ * plain write leaves first. No fsync — for a file that can be rebuilt or is rewritten
+ * often (a job's status mirror); state an operator relies on goes through atomic_json.ts.
+ */
+export async function replaceFile(path: string, text: string): Promise<void> {
+	const temp = tempPathFor(path);
+	try {
+		await writeFile(temp, text);
+		await rename(temp, path);
+	} catch (error) {
+		await rm(temp, { force: true });
+		throw error;
+	}
 }

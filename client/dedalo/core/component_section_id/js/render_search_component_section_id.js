@@ -164,6 +164,33 @@ const get_content_data = function(self) {
 
 
 
+// Every character no documented operator or id uses (docs/core/components/component_section_id.md)
+const NOT_SEARCHABLE = /[^\d.,><=!]/g
+
+
+
+/**
+* SEARCHABLE_LINES
+* The lines of a pasted text as the box holds them. Every line keeps its own list, range or
+* comparison ('1,5,8', '100...200'), and an empty one is no line: a spreadsheet puts a line
+* break after a single cell. Blanks between two numbers separate two ids, they never join
+* them into a third. A negative number is no id.
+* @param {string} paste
+* @returns {string[]}
+*/
+const searchable_lines = (paste) => paste
+	.split(/[\r\n]+/)
+	.filter(line => !line.trimStart().startsWith('-'))
+	.map(line => line
+		.trim()
+		.replace(/(\d)\s+(?=\d)/g, '$1,')
+		.replace(NOT_SEARCHABLE, '')
+		.replace(/^,+|,+$/g, '')
+	)
+	.filter(line => line.length>0)
+
+
+
 /**
 * GET_INPUT_ELEMENT_SEARCH
 * Builds a single `content_value` wrapper containing a numeric `<input>` element wired
@@ -172,20 +199,18 @@ const get_content_data = function(self) {
 *
 * Input value contract:
 *   Accepted characters (enforced by `input_handler`): digits `\d`, comma `,`, period `.`,
-*   greater-than `>`, less-than `<`, and equals `=`. This subset covers:
+*   greater-than `>`, less-than `<`, equals `=` and exclamation `!`. This subset covers:
 *   - Single id:            `42`
 *   - Comma list:           `1,5,8`
 *   - Range:                `100...200`
 *   - Comparison operators: `>=50`, `<=200`, `!=123`
 *
 * Paste handler (`paste_handler`):
-*   Intercepts the paste event to normalise multi-line clipboard text from spreadsheet
-*   or import workflows. Lines are split on `\n`; each line is trimmed and parsed as an
-*   integer with `parseInt`. Lines that fail to parse, are zero, or are negative are
-*   silently discarded. All valid ids are joined with `,` and inserted at the caret/selection
-*   (existing value preserved; `,` separators added against adjacent values).
-*   Single-line pastes are filtered with the `input_handler` character set and inserted at the
-*   caret/selection like a native paste, then fall through to the normal `change_handler`.
+*   Intercepts the paste event to normalise clipboard text from spreadsheet or import
+*   workflows (`searchable_lines`). A text with a line break is a cell or a column of ids: its
+*   lines, one or several, are joined with `,` and inserted at the caret/selection (existing
+*   value preserved; `,` separators added against adjacent ids). A text without one is
+*   inserted at the caret/selection like a native paste. Both run the normal `change_handler`.
 *
 * Change handler (`change_handler`):
 *   - Reads `input.value`; an empty string is treated as `null` (remove action) to
@@ -240,48 +265,31 @@ const get_input_element_search = (i, data_item, self) => {
 					const start	= input.selectionStart ?? input.value.length
 					const end	= input.selectionEnd ?? input.value.length
 
-					const beats = paste.split('\n')
-					const beats_length = beats.length
+					const lines = searchable_lines(paste)
 
-					// Single-line paste: treat it like a normal typed value.
-					// Apply the same character filter as input_handler (setRangeText does not fire 'input').
-					if (beats_length<2) {
-						const clean_paste = paste.replace(/[^\d.,><=]/g, '')
-						if (clean_paste.length<1) {
-							return
-						}
-						input.setRangeText(clean_paste, start, end, 'end')
+					if (lines.length===0) {
+						return
+					}
+
+					// No line break: treat it like a normal typed value.
+					// (setRangeText does not fire 'input', so the filter was applied above)
+					if (!/[\r\n]/.test(paste)) {
+						input.setRangeText(lines[0], start, end, 'end')
 						change_handler()
 						return
 					}
 
-					// Multi-line paste: collect only valid positive integers, then join
-					// with commas so the SQO parser sees a comma-separated id list.
-					const parts = []
-					for (let j = 0; j < beats_length; j++) {
-						const item = beats[j]
-						if (item && item.length) {
-							const el = parseInt(item.trim())
-							if (el && el>0) {
-								parts.push(el)
-							}
-						}
-					}
+					// a spreadsheet cell or a column of ids: whole ids, one comma-separated list
+					let value = lines.join(',')
 
-					if (parts.length<1) {
-						return
-					}
-
-					// change \n by , (paste list of section_id from import cases)
-					let value = parts.join(',')
-
-					// Add separators against adjacent existing values.
+					// Add separators against adjacent existing ids. After an operator or a
+					// range (`>=`, `1...`) the pasted id is its limit: no separator.
 					const before	= input.value.slice(0, start).trim()
 					const after		= input.value.slice(end).trim()
-					if (before.length>0 && !before.endsWith(',')) {
+					if (/\d$/.test(before)) {
 						value = ',' + value
 					}
-					if (after.length>0 && !after.startsWith(',')) {
+					if (/^[^,.]/.test(after)) {
 						value = value + ','
 					}
 
@@ -321,7 +329,7 @@ const get_input_element_search = (i, data_item, self) => {
 			const input_handler = () => {
 				// parsed_value
 				// Restrict live typing to the characters the server SQO numeric parser accepts.
-				input.value = input.value.replace(/[^\d.,><=]/g, '');
+				input.value = input.value.replace(NOT_SEARCHABLE, '');
 			}
 			input.addEventListener('input', input_handler)
 

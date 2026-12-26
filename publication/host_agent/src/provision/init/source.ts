@@ -17,14 +17,14 @@
  */
 import { join } from 'node:path';
 import { AGENT_DEV_DEPENDENCIES, TEST_SCRATCH_DIR } from '../plan';
-import { SOURCE_INSTALL_REL, SOURCE_MANIFEST } from './constants';
 import type { SourceEntry } from './constants';
+import { SOURCE_INSTALL_REL, SOURCE_MANIFEST } from './constants';
 import type { TreeReader } from './tree_copy';
-import { hostTreeReader, treeDigest, TreeRefused } from './tree_copy';
+import { hostTreeReader, TreeRefused, treeDigest } from './tree_copy';
 import type { StagedSource } from './types';
 
-export { SOURCE_MANIFEST };
 export type { SourceEntry };
+export { SOURCE_MANIFEST };
 
 /** `.bun-version`: a release pin, nothing else (install.sh step 5.5 checks the same grammar). */
 export const PIN_PATTERN = /^[0-9]+\.[0-9]+\.[0-9]+$/;

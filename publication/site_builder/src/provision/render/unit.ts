@@ -32,20 +32,21 @@
  */
 
 import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { agentUnitNames } from '../../drivers/agent_identity';
+import { DOORS } from '../../drivers/network_profile';
 import type { InstanceLayout, InstanceManifest } from '../layout';
 import {
   CPU_QUOTA_PATTERN,
   credentialSources,
   DESCRIPTION_PATTERN,
   MODES,
+  pathsOverlap,
+  readWritePaths,
   SECRET_KEY_PATTERN,
   SYSTEMD_SIZE_PATTERN,
   UNIX_NAME_PATTERN,
-  pathsOverlap,
-  readWritePaths,
+  underHomeTree,
 } from '../layout';
-import { agentUnitNames } from '../../drivers/agent_identity';
-import { DOORS } from '../../drivers/network_profile';
 import type { Renderer, RenderFacts } from './types';
 import { artifact } from './types';
 
@@ -165,6 +166,16 @@ function unitPath(label: string, value: string): string {
     );
   }
   return value.replace(/%/g, '%%');
+}
+
+/** One writable path: named in place, or bound back into the tmpfs that replaces its home tree. */
+function writableLine(path: string): string {
+  const value = unitPath('a writable path', path);
+  if (!underHomeTree(path)) return `ReadWritePaths=${value}`;
+  if (path.includes(':')) {
+    throw new Error(`render(unit): the writable path '${path}' contains a colon, which is BindPaths='s own source:target separator. Nothing was rendered.`);
+  }
+  return `BindPaths=${value}`;
 }
 
 /** A declared value that must match one of layout's grammars before it reaches a directive. */
@@ -336,7 +347,7 @@ export const unitRenderer: Renderer = {
       `# service user, so what it may write is the security model — not a hardening bonus.`,
       `NoNewPrivileges=yes`,
       `ProtectSystem=strict`,
-      `ProtectHome=yes`,
+      `ProtectHome=${readWritePaths(layout).some(underHomeTree) ? 'tmpfs' : 'yes'}`,
       `PrivateTmp=yes`,
       `# THE THREE THAT ARE ABOUT THE AGENT, not about the daemon. Every agent run is a unit`,
       `# of its own now, rendered by root per (site, door) with User= the SITE's identity`,
@@ -359,13 +370,11 @@ export const unitRenderer: Renderer = {
       `# root 0755), straight from readWritePaths(layout): the same list the provisioner creates`,
       `# the directories from, so an override in instance.json moves both or neither. Under`,
       `# ProtectSystem=strict an omitted root is not an install failure — it is EROFS the`,
-      `# first time that museum publishes. ReadWritePaths= is also what exempts the served`,
-      `# trees from ProtectHome= above, which matters because the default webspace base is`,
-      `# under /home.`,
+      `# first time that museum publishes. A path under /home (the default webspace base is) is`,
+      `# a BindPaths=, and ProtectHome= above is then tmpfs: ProtectHome=yes hides /home whole,`,
+      `# and systemd ignores a ReadWritePaths= inside what it hides.`,
+      ...readWritePaths(layout).map(writableLine),
     );
-    for (const path of readWritePaths(layout)) {
-      lines.push(`ReadWritePaths=${unitPath('a writable path', path)}`);
-    }
 
     /* ── [Service]: supervision ─────────────────────────────────────────────────────── */
     lines.push(

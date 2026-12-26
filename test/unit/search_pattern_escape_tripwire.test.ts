@@ -42,6 +42,7 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import definitions from '../../src/core/db/db_pg_definitions.json';
+import { conformTmFilter } from '../../src/core/resolve/tm_filter.ts';
 import { buildIriFragment } from '../../src/core/search/builders/builder_iri.ts';
 import { buildJsonFragment } from '../../src/core/search/builders/builder_json.ts';
 import { buildStringFragment } from '../../src/core/search/builders/builder_string.ts';
@@ -56,7 +57,11 @@ import {
 	REGEX_META,
 } from '../../src/core/search/builders/types.ts';
 import { asSqlTipo } from '../../src/core/search/identifier_gate.ts';
-import { searchBuilderFiles } from '../helpers/engine_source_corpus.ts';
+import {
+	ENGINE_SRC,
+	engineSourceFiles,
+	searchBuilderFiles,
+} from '../helpers/engine_source_corpus.ts';
 import { migrationFileNames, migrationsSql } from '../helpers/migrations_corpus.ts';
 
 // The walk roots are NOT chosen here: `searchBuilderFiles` and the migrations
@@ -185,6 +190,12 @@ const PROBES: Record<
 		run: (q, ctx) => buildIriFragment(q, null, ctx),
 		ctx: context({ column: 'iri', model: 'component_iri' }),
 	},
+	// the shared match of an anchored term (wildcardMatch), as the negated forms emit it
+	'types.ts': {
+		shapes: [`!=*${TERM}`, `!=${TERM}*`, `!=*${TERM}*`, `!=${EXPANDING_TERM}*`],
+		run: (q, ctx) => buildIriFragment(q, null, ctx),
+		ctx: context({ column: 'iri', model: 'component_iri' }),
+	},
 };
 
 /** Source with comments removed — the census counts EMITTED SQL, not prose. */
@@ -222,6 +233,46 @@ describe('search terms are literal — the escape census', () => {
 		// make every leg below vacuous while staying green.
 		expect(emitting.length).toBeGreaterThan(2);
 		expect(emitting.sort()).toEqual(Object.keys(PROBES).sort());
+	});
+
+	// RDA-1672: a LIKE pattern built from what somebody typed has the same law, wherever it
+	// is emitted. Every site that BINDS its pattern is named here with who escapes it.
+	const BOUND_LIKE: Record<string, string> = {
+		'src/core/media/rich_text_image_reconcile.ts': 'a file name through its own likePattern escape',
+		'src/core/resolve/tm_filter.ts':
+			'typed: likeText on every pattern (tm_filter.test, secret_value_never_raw RDA-1672)',
+		'src/core/search/builders/builder_string.ts': 'typed: f_like_literal (the leg below)',
+		'src/core/section_record/pending_task_store.ts': 'an identifier of the engine, no typed text',
+		'src/core/update/transform/reference_walk.ts': 'the tipos of a transform map, no typed text',
+	};
+	test('every LIKE with a bound pattern is a named site', () => {
+		const sites = engineSourceFiles()
+			.filter((path) => /\bI?LIKE \$(?!\{pgIdent)/.test(codeOf(path)))
+			.map((path) => `src${path.slice(ENGINE_SRC.length)}`);
+		expect(sites.sort()).toEqual(Object.keys(BOUND_LIKE).sort());
+	});
+
+	test('every pattern of the Time Machine filter keeps a typed backslash', () => {
+		const pattern = (tipo: string, q: string, operator: string) => {
+			const params: unknown[] = [];
+			conformTmFilter(
+				{ $and: [{ path: [{ component_tipo: tipo }], q: [q], q_operator: operator }] },
+				{ params },
+			);
+			return String(params[0]);
+		};
+		// a code column holds text, the snapshot JSON text (each stored \\ is two there)
+		const shapes = [
+			['a\\', '!='],
+			['a\\*', ''],
+			['*a\\', ''],
+			['*a\\*', ''],
+		] as const;
+		for (const [q, operator] of shapes) {
+			expect(pattern('dd577', q, operator)).toMatch(/^%?a\\\\%?$/);
+			expect(pattern('dd1574', q, operator)).toMatch(/^%?a\\\\\\\\%?$/);
+		}
+		expect(pattern('dd1574', 'a\\', '')).toBe('%a\\\\\\\\%');
 	});
 
 	test('the metacharacter class is non-trivial', () => {
@@ -293,7 +344,8 @@ describe('search terms are literal — the escape census', () => {
 			const built = asFragment(buildStringFragment(q, null, false, context()));
 			expect(built.sentence).not.toContain('~*');
 			// '=' ignores letter case (WC-014 amend); '==' and the quoted literal do not
-			expect(built.sentence).toContain(
+			// … and reads no blanks at the edges (RDA-776)
+			expect(built.sentence.replace(/btrim\((.*?), E'[^']*'\)/g, '$1')).toContain(
 				q.startsWith('=') && !q.startsWith('==')
 					? "lower(f_unaccent(elem->>'value')) = lower(f_unaccent(_Q1_))"
 					: "f_unaccent(elem->>'value') = f_unaccent(_Q1_)",

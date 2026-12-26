@@ -5,17 +5,19 @@
  * attribute calls (chattr: root's) are recorded instead of run, and their order is asserted.
  */
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
+import * as nodeFs from 'node:fs';
 import {
 	appendFileSync,
 	chmodSync,
 	chownSync,
+	closeSync,
 	existsSync,
+	fsyncSync,
 	linkSync,
 	lstatSync,
 	mkdirSync,
 	mkdtempSync,
 	openSync,
-	fsyncSync,
 	readdirSync,
 	readFileSync,
 	renameSync,
@@ -26,15 +28,12 @@ import {
 	unlinkSync,
 	writeFileSync,
 	writeSync,
-	closeSync,
 } from 'node:fs';
-import * as nodeFs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { audit, readAudit } from '../src/audit';
 import { appendTrailLine, gateSeams, MAX_REOPENS } from '../src/audit_append';
-import { flockIo } from '../src/provision/flock';
 import {
 	addMonths,
 	CAPTURE_NAME,
@@ -61,14 +60,17 @@ import {
 	markerContent,
 	STATE_SUBDIRS,
 } from '../src/instance/roots';
-import { freshScratch } from './fixtures/instance';
 import { AUDIT_ROTATOR_FILES } from '../src/provision/audit_rotator';
+import { flockIo } from '../src/provision/flock';
 import { trailContact } from '../src/provision/init/pair';
+import { freshScratch } from './fixtures/instance';
 
 const dirs: string[] = [];
 const children: { kill(): void }[] = [];
 afterEach(() => {
 	for (const child of children.splice(0)) child.kill(); // a parked writer never outlives its test
+	appendOnlyInodes.clear(); // an inode number the next test reuses must not read as flagged
+	immutableInodes.clear();
 	for (const dir of dirs.splice(0)) {
 		for (const name of existsSync(join(dir, SEGMENT_DIR))
 			? readdirSync(join(dir, SEGMENT_DIR))
@@ -86,16 +88,44 @@ function scratch(): string {
 }
 
 /**
- * The drill's model of the kernel's append-only rule, PER INODE (the flag follows the inode across
- * link and rename): Linux refuses chown/chmod on a +a inode with EPERM. Shared across one test's
- * runs (a crash run, then the run that finishes it), keyed by device+inode.
+ * The drill's model of the kernel's append-only and immutable rules, PER INODE (the flag follows the
+ * inode across link and rename): Linux refuses chown/chmod on a +a inode with EPERM, and root too may not
+ * unlink, rename or rename over one with either flag (asTheKernel). Shared across one test's runs (a
+ * crash run, then the run that finishes it), keyed by device+inode.
  */
 const appendOnlyInodes = new Set<string>();
+const immutableInodes = new Set<string>();
 const inodeKey = (path: string): string | null => {
 	if (!existsSync(path)) return null;
 	const st = statSync(path);
 	return `${st.dev}:${st.ino}`;
 };
+
+/** `run` on a kernel that keeps its rule: unlink and rename of a flagged inode, and a rename over one, are EPERM. */
+function asTheKernel<T>(run: () => T): T {
+	const { unlinkSync: unlink, renameSync: rename } = { ...nodeFs };
+	const refuseFlagged = (verb: string, path: string): void => {
+		const key = inodeKey(path);
+		if (key !== null && (appendOnlyInodes.has(key) || immutableInodes.has(key)))
+			throw Object.assign(new Error(`EPERM: operation not permitted, ${verb} '${path}'`), { code: 'EPERM' });
+	};
+	const spies = [
+		spyOn(nodeFs, 'unlinkSync').mockImplementation((path) => {
+			refuseFlagged('unlink', String(path));
+			unlink(path);
+		}),
+		spyOn(nodeFs, 'renameSync').mockImplementation((from, to) => {
+			refuseFlagged('rename', String(from));
+			refuseFlagged('rename over', String(to));
+			rename(from, to);
+		}),
+	];
+	try {
+		return run();
+	} finally {
+		for (const spy of spies) spy.mockRestore();
+	}
+}
 
 function drillIo(clock: { now: Date }): ChainIo & { calls: string[] } {
 	const calls: string[] = [];
@@ -107,8 +137,11 @@ function drillIo(clock: { now: Date }): ChainIo & { calls: string[] } {
 				if (key !== null) on ? appendOnlyInodes.add(key) : appendOnlyInodes.delete(key);
 				calls.push(`${on ? '+a' : '-a'} ${path.split('/').slice(-2).join('/')}`);
 			},
-			immutable: (path, on) =>
-				calls.push(`${on ? '+i' : '-i'} ${path.split('/').slice(-2).join('/')}`),
+			immutable: (path, on) => {
+				const key = inodeKey(path);
+				if (key !== null) on ? immutableInodes.add(key) : immutableInodes.delete(key);
+				calls.push(`${on ? '+i' : '-i'} ${path.split('/').slice(-2).join('/')}`);
+			},
 		},
 		seize: (path) => {
 			const key = inodeKey(path);
@@ -213,6 +246,19 @@ function sealed(dir: string, seq: number): { header: Record<string, unknown>; bo
 	const text = gunzipSync(readFileSync(join(dir, SEGMENT_DIR, segmentName(seq)))).toString('utf8');
 	const cut = text.indexOf('\n');
 	return { header: JSON.parse(text.slice(0, cut)), body: text.slice(cut + 1) };
+}
+
+const line = (ts: string, action: string) => `${JSON.stringify({ ts, action })}\n`;
+
+/** Three sealed segments, m01 to m03, each from a trail that was APPENDED to, as the agent does. */
+function threeMonths(dir: string): { now: Date } {
+	const clock = { now: new Date('2026-01-15T00:00:00Z') };
+	for (const month of ['01', '02', '03']) {
+		appendFileSync(live(dir), line(`2025-${month}-01T00:00:00.000Z`, `m${month}`));
+		clock.now = new Date(`2026-${month}-15T00:00:00Z`);
+		rotateAudit(dir, drillIo(clock));
+	}
+	return clock;
 }
 
 describe('audit rotation — the real drill', () => {
@@ -572,7 +618,7 @@ describe('audit rotation — the real drill', () => {
 				rotateAudit(dir, crashing(drillIo(now), crash)),
 			).toThrow(`crash at ${crash}`);
 			const io = drillIo(now);
-			rotateAudit(dir, io);
+			asTheKernel(() => rotateAudit(dir, io)); // RDA-1713: the segment a crash at 'sealed' left is immutable
 			expect(io.calls).toContain(`+a ${base(dir)}/audit.jsonl`);
 			expect(verifyChain(dir)).toEqual({ ok: true, segments: 1, pruned: 0, problems: [] });
 			expect(sealed(dir, 1).body).toBe(
@@ -581,7 +627,7 @@ describe('audit rotation — the real drill', () => {
 			expect(existsSync(join(dir, SEALING_NAME)) || existsSync(join(dir, NEXT_NAME))).toBe(false);
 			expect(readFileSync(live(dir), 'utf8')).toBe(startLine(2, now.now, segmentName(1)));
 			// and a third run changes nothing
-			rotateAudit(dir, drillIo(now));
+			asTheKernel(() => rotateAudit(dir, drillIo(now)));
 			expect(verifyChain(dir).segments).toBe(1);
 		});
 	}
@@ -630,21 +676,13 @@ describe('audit rotation — the real drill', () => {
 
 	test('retention: keep everything by default; only the declared months prune, leaving a tombstone the chain accepts', async () => {
 		const dir = scratch();
-		const clock = { now: new Date('2026-01-15T00:00:00Z') };
-		for (const month of ['01', '02', '03']) {
-			writeFileSync(
-				live(dir),
-				`${JSON.stringify({ ts: `2025-${month}-01T00:00:00.000Z`, action: `m${month}` })}\n`,
-			);
-			clock.now = new Date(`2026-${month}-15T00:00:00Z`);
-			rotateAudit(dir, drillIo(clock));
-		}
+		const clock = threeMonths(dir);
 		clock.now = new Date('2030-01-01T00:00:00Z');
 		rotateAudit(dir, drillIo(clock)); // no retention declared: nothing goes
 		expect(readdirSync(join(dir, SEGMENT_DIR)).filter((n) => n.endsWith('.gz')).length).toBe(3);
 		clock.now = addMonths(new Date('2026-02-15T00:00:00Z'), 24);
 		const io = drillIo(clock);
-		rotateAudit(dir, io, 24);
+		asTheKernel(() => rotateAudit(dir, io, 24));
 		expect(existsSync(join(dir, SEGMENT_DIR, segmentName(1)))).toBe(false);
 		expect(existsSync(join(dir, SEGMENT_DIR, segmentName(2)))).toBe(false);
 		expect(existsSync(join(dir, SEGMENT_DIR, segmentName(3)))).toBe(true);
@@ -659,15 +697,7 @@ describe('audit rotation — the real drill', () => {
 describe('audit chain — every tamper is red', () => {
 	async function chained(): Promise<string> {
 		const dir = scratch();
-		const clock = { now: new Date('2026-01-15T00:00:00Z') };
-		for (const month of ['01', '02', '03']) {
-			writeFileSync(
-				live(dir),
-				`${JSON.stringify({ ts: `2025-${month}-01T00:00:00.000Z`, action: `m${month}` })}\n`,
-			);
-			clock.now = new Date(`2026-${month}-15T00:00:00Z`);
-			rotateAudit(dir, drillIo(clock));
-		}
+		threeMonths(dir);
 		expect(verifyChain(dir).ok).toBe(true);
 		return dir;
 	}
@@ -728,8 +758,122 @@ describe('audit chain — every tamper is red', () => {
 		unlinkSync(join(fresh, SEGMENT_DIR, segmentName(9)));
 		writeFileSync(live(fresh), startLine(3, new Date(), segmentName(2)));
 		expect(verifyChain(fresh).problems).toEqual([
-			expect.stringMatching(/^audit\.jsonl: its START line continues seq 2/),
+			expect.stringMatching(/^audit\.jsonl: has a START line that continues seq 2/),
 		]);
+	});
+
+	test('RDA-1425: chain.head deleted, or put back from an older backup: BROKEN, no rotation, and no sealed segment touched', async () => {
+		const states: readonly [string, (dir: string, older: string) => void, RegExp][] = [
+			['deleted', dir => unlinkSync(join(dir, CHAIN_HEAD)), /^chain\.head: missing, but segments\/audit\.000001\.jsonl\.gz is sealed/],
+			// the segments went with it: the trail still says a month was sealed
+			['deleted with every segment', dir => {
+				unlinkSync(join(dir, CHAIN_HEAD));
+				rmSync(join(dir, SEGMENT_DIR), { recursive: true, force: true });
+			}, /^chain\.head: missing, but the trail continues audit\.000003\.jsonl\.gz/],
+			['put back old', (dir, older) => {
+				unlinkSync(join(dir, CHAIN_HEAD));
+				writeFileSync(join(dir, CHAIN_HEAD), older);
+			}, /beyond chain\.head \(seq 2\)$/],
+		];
+		for (const [how, damage, says] of states) {
+			const dir = await chained();
+			const { name, sha256: digest } = JSON.parse(gunzipSync(readFileSync(seg(dir, 3))).toString('utf8').split('\n')[0] ?? '').prev;
+			damage(dir, JSON.stringify({ seq: 2, name, sha256: digest, sealed_at: '2026-02-15T00:00:00.000Z' }));
+			const segments = (): [string, string][] =>
+				existsSync(join(dir, SEGMENT_DIR))
+					? readdirSync(join(dir, SEGMENT_DIR)).sort().map(file => [file, sha256(readFileSync(join(dir, SEGMENT_DIR, file)))])
+					: [];
+			const before = { segments: segments(), trail: readFileSync(live(dir), 'utf8') };
+			expect([how, verifyChain(dir).ok]).toEqual([how, false]);
+			expect(verifyChain(dir).problems).toContainEqual(expect.stringMatching(says));
+			// a month later, twice: refused each time, everything where it was, the live file +a
+			for (const now of ['2026-05-01T00:00:00Z', '2026-06-05T00:00:00Z']) {
+				const io = drillIo({ now: new Date(now) });
+				expect(() => rotateAudit(dir, io)).toThrow(/nothing is rotated or sealed until chain\.head is put back/);
+				expect(io.calls.filter(call => call.startsWith('-'))).toEqual([]);
+			}
+			expect({ segments: segments(), trail: readFileSync(live(dir), 'utf8') }).toEqual(before);
+		}
+	});
+
+	test('RDA-1425: chain.head written again as the operations guide says: intact with the segments, and BROKEN but rotating again without them', async () => {
+		const head = (digest: string) => `{"seq":3,"name":"${segmentName(3)}","sha256":"${digest}","sealed_at":"2026-05-01T00:00:00Z"}\n`;
+		const rebuilt = await chained();
+		unlinkSync(join(rebuilt, CHAIN_HEAD));
+		writeFileSync(join(rebuilt, CHAIN_HEAD), head(sha256(readFileSync(seg(rebuilt, 3)))));
+		expect(verifyChain(rebuilt).problems).toEqual([]);
+
+		const gone = await chained();
+		expect(readFileSync(live(gone), 'utf8').split('\n')[0]).toContain(`"after":"${segmentName(3)}"`);
+		unlinkSync(join(gone, CHAIN_HEAD));
+		rmSync(join(gone, SEGMENT_DIR), { recursive: true, force: true });
+		writeFileSync(join(gone, CHAIN_HEAD), head('lost'));
+		appendFileSync(live(gone), line('2026-05-01T00:00:00.000Z', 'after-the-loss'));
+		expect(rotateAudit(gone, drillIo({ now: new Date('2026-07-01T00:00:00Z') }))?.name).toBe(segmentName(4));
+		expect(verifyChain(gone).problems).toContain(`${segmentName(1)}: missing (no segment, no tombstone)`);
+	});
+
+	test('RDA-1425: a segment whose write was cut (its temp left behind) is no lost head: the next run seals it', () => {
+		for (const sealedBefore of [0, 1]) {
+			const dir = scratch();
+			seed(dir);
+			if (sealedBefore === 1) {
+				rotateAudit(dir, drillIo({ now: new Date('2026-03-01T00:00:00Z') }));
+				appendFileSync(live(dir), line('2026-03-02T00:00:00.000Z', 'later'));
+			}
+			const now = { now: new Date('2026-05-01T00:00:00Z') };
+			expect(() => rotateAudit(dir, crashing(drillIo(now), 'renamed'))).toThrow('crash at renamed');
+			mkdirSync(join(dir, SEGMENT_DIR), { recursive: true });
+			writeFileSync(`${seg(dir, sealedBefore + 1)}.tmp`, 'cut');
+			rotateAudit(dir, drillIo(now));
+			expect(verifyChain(dir)).toEqual({ ok: true, segments: sealedBefore + 1, pruned: 0, problems: [] });
+			expect(readdirSync(join(dir, SEGMENT_DIR)).filter(file => file.endsWith('.tmp'))).toEqual([]);
+		}
+	});
+
+	test('RDA-1425: a set-aside trail never replaces a segment sealed with other entries', async () => {
+		const dir = scratch();
+		seed(dir);
+		rotateAudit(dir, drillIo({ now: new Date('2026-03-01T00:00:00Z') }));
+		const first = sha256(readFileSync(seg(dir, 1)));
+		unlinkSync(join(dir, CHAIN_HEAD));
+		writeFileSync(join(dir, SEALING_NAME), line('2026-04-01T00:00:00.000Z', 'other'));
+		const io = drillIo({ now: new Date('2026-05-01T00:00:00Z') });
+		expect(() => rotateAudit(dir, io)).toThrow(/is already sealed with other entries — refused to replace it/);
+		expect(io.calls.filter(call => call.startsWith('-i'))).toEqual([]);
+		expect(sha256(readFileSync(seg(dir, 1)))).toBe(first);
+		expect(existsSync(join(dir, SEALING_NAME))).toBe(true);
+	});
+
+	test('the LIVE trail deleted, emptied, cut inside its START, or without it: BROKEN, and still BROKEN once it is sealed', async () => {
+		const gone = await chained();
+		unlinkSync(live(gone));
+		expect(verifyChain(gone)).toMatchObject({ ok: false, problems: [expect.stringMatching(/^audit\.jsonl: missing, chain\.head is seq 3/)] });
+		const later = line('2026-03-20T00:00:00.000Z', 'after-the-loss');
+		for (const text of ['', '{"audit_chain":"sta', later]) {
+			const dir = await chained();
+			writeFileSync(live(dir), text);
+			const problems = verifyChain(dir).problems;
+			expect({ text, problems }).toEqual({
+				text,
+				problems: [expect.stringMatching(/^audit\.jsonl: has no START line, chain\.head is seq 3/)],
+			});
+		}
+		const wrongSeq = startLine(3, new Date('2026-02-15T00:00:00Z'), segmentName(2));
+		for (const [text, says] of [
+			[later, /^audit\.000004\.jsonl\.gz: sealed from a trail that has no START line/],
+			[`${wrongSeq}${later}`, /^audit\.000004\.jsonl\.gz: sealed from a trail that has a START line that continues seq 2/],
+		] as const) {
+			const dir = await chained();
+			writeFileSync(live(dir), text);
+			rotateAudit(dir, drillIo({ now: new Date('2026-05-01T00:00:00Z') }));
+			expect(sealed(dir, 4).body).toBe(text); // no entry is thrown away for it
+			expect(verifyChain(dir)).toMatchObject({ ok: false, segments: 4, problems: [expect.stringMatching(says)] });
+			// a healthy month after it: the same one break, no cascade
+			appendFileSync(live(dir), line('2026-05-02T00:00:00.000Z', 'm05'));
+			rotateAudit(dir, drillIo({ now: new Date('2026-06-05T00:00:00Z') }));
+			expect(verifyChain(dir)).toMatchObject({ segments: 5, problems: [expect.stringMatching(says)] });
+		}
 	});
 });
 
@@ -1591,28 +1735,13 @@ describe('RCZ-047: the directory is closed around the new live inode', () => {
 	// EPERM). A throw between the link and the rename is repaired with +a on the live inode — which
 	// the sealing name still shares — so the next run's undo must clear +a (in a closed directory)
 	// before its unlink, or every later run fails there for good. The drill models that EPERM.
-	function withAppendOnlyUnlink<T>(run: () => T): T {
-		const real = nodeFs.unlinkSync;
-		const spy = spyOn(nodeFs, 'unlinkSync').mockImplementation((path) => {
-			const key = inodeKey(String(path));
-			if (key !== null && appendOnlyInodes.has(key))
-				throw Object.assign(new Error(`EPERM: operation not permitted, unlink '${String(path)}'`), { code: 'EPERM' });
-			real(path);
-		});
-		try {
-			return run();
-		} finally {
-			spy.mockRestore();
-		}
-	}
 	for (const fail of ['locked', 'captured', 'append-off', 'linked', 'renamed', 'swapped'] as const) {
 		test(`a swap that THROWS at '${fail}', repaired, then the next run (unlink of an append-only inode refused, as the kernel does): the rotation completes`, () => {
-			appendOnlyInodes.clear(); // inode numbers reused from earlier tests must not read as +a
 			const dir = scratch();
 			chmodSync(dir, 0o755);
 			seed(dir);
 			const now = { now: new Date('2026-12-06T00:00:00Z') };
-			withAppendOnlyUnlink(() => {
+			asTheKernel(() => {
 				expect(() =>
 					rotateAudit(dir, {
 						...drillIo(now),
@@ -1962,4 +2091,117 @@ describe('RCZ-047 follow-up: a rotation killed inside its closed window, then an
 		expect(boot).not.toThrow();
 		expect(verifyChain(dir)).toEqual({ ok: true, segments: 1, pruned: 0, problems: [] });
 	});
+});
+
+/** node:fs writeSync as a filling disk answers it, for the files `under` names: one short write, then the rest or ENOSPC. */
+function fillingDisk(under: (path: string) => boolean, then: 'the rest' | 'ENOSPC') {
+	const realWrite = nodeFs.writeSync as (...a: unknown[]) => number;
+	const realOpen = nodeFs.openSync as (...a: unknown[]) => number;
+	const fds = new Set<number>();
+	const seen = { short: 0 };
+	const openSpy = spyOn(nodeFs, 'openSync').mockImplementation(((...args: unknown[]) => {
+		const fd = realOpen(...args);
+		if (under(String(args[0]))) fds.add(fd);
+		else fds.delete(fd);
+		return fd;
+	}) as typeof nodeFs.openSync);
+	const writeSpy = spyOn(nodeFs, 'writeSync').mockImplementation(((fd: number, data: unknown, ...rest: unknown[]) => {
+		if (!fds.has(fd)) return realWrite(fd, data, ...rest);
+		const bytes = typeof data === 'string' ? Buffer.from(data) : (data as Uint8Array);
+		const offset = typeof rest[0] === 'number' && typeof data !== 'string' ? rest[0] : 0;
+		if (seen.short === 0) {
+			seen.short += 1;
+			return realWrite(fd, bytes, offset, Math.floor((bytes.length - offset) / 2));
+		}
+		if (then === 'ENOSPC') throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+		return realWrite(fd, bytes, offset, bytes.length - offset);
+	}) as typeof nodeFs.writeSync);
+	return {
+		seen,
+		restore: () => {
+			writeSpy.mockRestore();
+			openSpy.mockRestore();
+		},
+	};
+}
+
+describe('RDA-572: a filling disk — no torn entry reported as written, no whole copy removed for a truncated one', () => {
+	const entry = (n: number): string => `${JSON.stringify({ ts: '2026-11-02T00:00:00.000Z', actor: 'zz', action: 'rules.apply', outcome: 'ok', detail: { n } })}\n`;
+
+	test('a short append is continued: the line is whole', async () => {
+		const dir = scratch();
+		const disk = fillingDisk((path) => path === live(dir), 'the rest');
+		try {
+			await appendTrailLine(live(dir), entry(1));
+		} finally {
+			disk.restore();
+		}
+		expect(disk.seen.short).toBe(1);
+		expect(readFileSync(live(dir), 'utf8')).toBe(entry(1));
+	});
+
+	test('an append the disk cut THROWS, and the next entry starts a line of its own', async () => {
+		const dir = scratch();
+		await appendTrailLine(live(dir), entry(1));
+		const disk = fillingDisk((path) => path === live(dir), 'ENOSPC');
+		try {
+			await expect(appendTrailLine(live(dir), entry(2))).rejects.toThrow('ENOSPC');
+		} finally {
+			disk.restore();
+		}
+		await appendTrailLine(live(dir), entry(3));
+		expect((await readAudit(live(dir))).map((line) => line.detail?.n)).toEqual([3, 1]);
+	});
+
+	test('a segment the disk cut is not chained and its source stays; the next run seals it whole', () => {
+		const dir = scratch();
+		const clock = { now: new Date('2026-12-06T12:00:00.000Z') };
+		writeFileSync(live(dir), entry(1) + entry(2));
+		const disk = fillingDisk((path) => path.includes(`/${SEGMENT_DIR}/`), 'ENOSPC');
+		try {
+			expect(() => rotateAudit(dir, drillIo(clock))).toThrow('ENOSPC');
+		} finally {
+			disk.restore();
+		}
+		expect(disk.seen.short).toBe(1);
+		expect(existsSync(join(dir, CHAIN_HEAD))).toBe(false);
+		expect(readdirSync(join(dir, SEGMENT_DIR))).toEqual([]);
+		expect(readFileSync(join(dir, SEALING_NAME), 'utf8')).toBe(entry(1) + entry(2));
+		rotateAudit(dir, drillIo(clock));
+		expect(verifyChain(dir)).toEqual({ ok: true, segments: 1, pruned: 0, problems: [] });
+		const text = gunzipSync(readFileSync(join(dir, SEGMENT_DIR, segmentName(1)))).toString('utf8');
+		expect(text.slice(text.indexOf('\n') + 1)).toBe(entry(1) + entry(2));
+	});
+
+	test('a segment that reads back otherwise than it was sealed (bytes lost without an error): refused, the source kept', () => {
+		const dir = scratch();
+		writeFileSync(live(dir), entry(1) + entry(2));
+		const realWrite = nodeFs.writeSync as (...a: unknown[]) => number;
+		const realOpen = nodeFs.openSync as (...a: unknown[]) => number;
+		let segment = -1;
+		const openSpy = spyOn(nodeFs, 'openSync').mockImplementation(((...args: unknown[]) => {
+			const fd = realOpen(...args);
+			if (String(args[0]).includes(`/${SEGMENT_DIR}/`) && String(args[0]).endsWith('.tmp')) segment = fd;
+			return fd;
+		}) as typeof nodeFs.openSync);
+		const writeSpy = spyOn(nodeFs, 'writeSync').mockImplementation(((fd: number, data: Uint8Array, offset: number, length: number) =>
+			fd === segment ? (realWrite(fd, data, offset, length - 1), length) : realWrite(fd, data, offset, length)) as typeof nodeFs.writeSync);
+		try {
+			expect(() => rotateAudit(dir, drillIo({ now: new Date('2026-12-06T12:00:00.000Z') }))).toThrow('does not read back as the bytes sealed');
+		} finally {
+			writeSpy.mockRestore();
+			openSpy.mockRestore();
+		}
+		expect(existsSync(join(dir, CHAIN_HEAD))).toBe(false);
+		expect(readFileSync(join(dir, SEALING_NAME), 'utf8')).toBe(entry(1) + entry(2));
+	});
+});
+
+test("RDA-573: the verify command the root entry's header gives names the copy the unit runs", async () => {
+	const { derive } = await import('../src/provision/layout');
+	const { unixDeclaration } = await import('./fixtures/provision_declaration');
+	const layout = derive(unixDeclaration() as never);
+	const header = readFileSync(join(import.meta.dir, '../src/audit_rotate_main.ts'), 'utf8').split('*/')[0] as string;
+	const root = /\(R = <host_base>(\/audit_rotator\/<instance>[^\s,)]*)/.exec(header)?.[1]?.replace('<instance>', layout.instance);
+	expect(layout.auditRotatorDir.endsWith(root ?? 'no R in the header')).toBe(true);
 });

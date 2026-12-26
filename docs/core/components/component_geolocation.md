@@ -68,7 +68,7 @@ It exists because a single pair of coordinates is rarely enough for cultural-her
 
 **Value:** `array` of objects `{lat, lon, zoom, alt, lib_data?, sources?, legend?}`, or `null`.
 
-**Storage:** the data is stored in the **`geo` column** of the matrix table. The component is **non‑translatable**: its language slot is always `DEDALO_DATA_NOLAN`, so there are no per-language rows.
+**Storage:** the data is stored in the **`geo` column** of the matrix table. The component is **non‑translatable**: its language slot is always `lg-nolan`, so there are no per-language rows.
 
 Each item carries:
 
@@ -246,7 +246,7 @@ Client-side event subscriptions handled by the component. Recognised perform fun
 
 - `map_update_coordinates` — on a related component's `update_value`, take the view (position and zoom) of a referenced record's geolocation into this map, asking first when this record already has a position of its own (see [Notes](#notes)).
 - `load_tag_into_geo_editor` — on `click_tag_geo`, load the layer pointed by a transcription `geo` tag.
-- `layer_data_change` — on `editor_tag_geo_change`, insert/remove a layer when its tag is added/removed in the text.
+- `layer_data_change` — on `editor_tag_geo_change`, insert/remove a layer when its tag is added/removed in the text. A removed layer is kept in memory, so an undo in the text brings its shapes back; a new tag never takes the number of a tag removed in the same session.
 - `get_data_tag` — on the text editor request (e.g. `key_up_f2`), hand a new `geo` tag descriptor to the calling [component_text_area](component_text_area.md).
 
 `map_update_coordinates` reads, on the **observable** related component, a `request_config` `hide` entry with `role: "target_geolocation_tipo"` to know which geolocation component of the pointed record to copy; absent that, it falls back to the thesaurus default geolocation tipo.
@@ -267,6 +267,8 @@ The component is built by the shared `ui.component` builders; the view is read f
 | `text` | — | yes | textual list rendering |
 
 The map disables scroll-wheel zoom by default and recenters through a single non-animated camera move when the inputs change, so a typed coordinate is not overwritten by an animation settling afterwards.
+
+The four inputs take a decimal point or a decimal comma and show the value as it will be stored. Text that is not one number, a latitude beyond ±90, a longitude beyond ±180 or a negative zoom is marked as an error and does not change the value. A coordinate typed while the map libraries are still loading is kept, and the map opens on it. The **Save** button of the map counts as done only what the server stored: after a refused save, or when the position changed while the save was under way, it saves again.
 
 !!! warning "Search mode under construction"
     `search` mode is wired (`render_search_component_geolocation`) but the search view is not currently exposed in the search list (`UNDER CONSTRUCTION` in the source). Consistent with that, the TS search dispatcher (`src/core/search/conform.ts`) has no `component_geolocation` branch either — a filter against this model would throw `builder for model 'component_geolocation' not implemented yet`. The component is also **not sortable**: its descriptor declares the `sortable: false` opt-out (sortability otherwise defaults to true — `resolveSortable()`, `src/core/resolve/structure_context.ts`), so a list cannot be ordered by it.
@@ -312,7 +314,7 @@ See the full geolocation import definition in [Importing data](../../using/impor
 
 ## Notes
 
-- **Storage column & language.** Data lives in the matrix `geo` column, pinned to `DEDALO_DATA_NOLAN` (language‑neutral). The component reads/saves only through its section.
+- **Storage column & language.** Data lives in the matrix `geo` column, pinned to `lg-nolan` (language‑neutral). The component reads/saves only through its section.
 - **Coordinate accessors.** The center is resolved as floats from `lat`/`lon` when both parse to a finite number (`0` included); `null`, `""` and unparseable text resolve to no coordinate, and a missing axis is never completed with a zero. A cache-rebuild reload-then-resave path (used by cache-update tooling) has not been verified for this pass.
 - **Diffusion.** The stored item can convert to a GeoJSON `Point` object `{type, coordinates:[lon, lat]}` (Socrata-style) or to an encoded `FeatureCollection` (layer wrapper, 16‑decimal `[lon, lat]` coordinates). Precedence is the same on every path: drawn geometry publishes as the location (and on the standalone path the stored center is dropped from the published value), otherwise a usable coordinate publishes as the point, otherwise nothing is published at all. See [Diffusion parsers](../../diffusion/parsers.md).
 - **Observers / observables (client).** Configured via the `observe` property. The flagship pattern is `map_update_coordinates`: a related component (e.g. a toponymy portal) is the *observable*; on its `update_value` it fires the observer geolocation, which copies the coordinates of the referenced record (the geolocation identified by `role: "target_geolocation_tipo"` in the observable's `request_config` `hide`) and re-centers the map, recording the change like any save. The pointed record is matched by its section tipo and id, so two toponymies holding the same id are not confused. Only the **view** travels (`lat`, `lon`, `zoom`): the borrowed item's own id, its altitude (entered by hand for each record), its drawn shapes (`lib_data`) and its map `sources` and `legend` are never copied, and this record keeps its own of each, because saving replaces the whole item. The view is replaced without asking when it is still a default: the record has no position, its position is the configured `default_view`, or it was taken from a place the observable holds (or from the previous pick in this edit). Any other position is one a user set: the editor asks **Replace** or **Keep**, and Keep saves nothing. Only a newly picked place acts: refreshing, reordering or removing places in the observable moves nothing, and a place already answered for is not asked about again.

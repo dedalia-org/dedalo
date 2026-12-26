@@ -482,6 +482,27 @@ describe('fixed_filter source component_data — the record narrows the list', (
 		expect(await optionsOf(HOP_SELECT, OA)).toEqual([R1, R3]);
 	});
 
+	test('multi-hop with NO owner record lists the vocabulary; a record without a link lists none (RDA-632)', async () => {
+		clearDatalistCache();
+		expect([await optionsOf(HOP_SELECT, null), await optionsOf(HOP_SELECT, OC)]).toEqual([
+			[R1, R2, R3],
+			[],
+		]);
+		// the search panel's field: get_data of a client token, not of a record
+		const items = (await readComponentData({
+			action: 'read',
+			source: {
+				tipo: HOP_SELECT,
+				section_tipo: OWNER,
+				section_id: 'search_1',
+				mode: 'search',
+				lang: LANG,
+			},
+		} as never)) as Item[];
+		const field = items.find((item) => item.tipo === HOP_SELECT);
+		expect(ids((field?.datalist ?? []) as { section_id: number }[])).toEqual([R1, R2, R3]);
+	});
+
 	test('a non-admin with no grant on the filter component still gets the narrowed list', async () => {
 		clearDatalistCache();
 		const reader: Principal = {

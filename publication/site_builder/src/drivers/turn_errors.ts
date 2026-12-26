@@ -40,7 +40,9 @@ import { DAEMON_REASONS, type DaemonReason, reasonOf } from '../errors';
  *    unreadable brief, a file the setup could not write);
  *  - `turn_unit_lost` — the confined run ended with no exit status of record;
  *  - `turn_agent_killed` — the agent was killed by a signal;
- *  - `turn_agent_exited` — the agent exited non-zero (its stderr tail rides as `agent_output`);
+ *  - `turn_agent_exited` — the agent failed: it said so itself, or exited non-zero (its own words, or
+ *    its stderr tail, ride as `agent_output`);
+ *  - `turn_output_too_long` — the agent printed one line past `MAX_AGENT_LINE_BYTES`; the turn was stopped;
  *  - `turn_failed` — anything else that broke a running turn (reading its output, persisting it).
  */
 export const TURN_FAULT_REASONS = Object.freeze([
@@ -50,6 +52,7 @@ export const TURN_FAULT_REASONS = Object.freeze([
   'turn_unit_lost',
   'turn_agent_killed',
   'turn_agent_exited',
+  'turn_output_too_long',
   'turn_failed',
 ] as const);
 
@@ -85,11 +88,15 @@ export const TURN_ERROR_RETRIABLE: Readonly<Record<TurnErrorReason, boolean>> = 
   site_recovering: true,
   git_running: true,
   site_deleting: true,
+  site_publishing: true,
   slug_exists: false,
   workspace_exists: false,
   domain_taken: false,
+  public_api_url_missing: false,
+  release_gone: false,
   webspace_unavailable: false,
   no_build: false,
+  preview_changed: false,
   not_running: false,
   max_sites: false,
   disk_quota: false,
@@ -109,6 +116,7 @@ export const TURN_ERROR_RETRIABLE: Readonly<Record<TurnErrorReason, boolean>> = 
   turn_unit_lost: true,
   turn_agent_killed: true,
   turn_agent_exited: false,
+  turn_output_too_long: false,
   turn_failed: true,
   replay_failed: false,
 });

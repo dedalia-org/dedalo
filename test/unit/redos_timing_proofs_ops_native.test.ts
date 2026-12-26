@@ -54,7 +54,7 @@ import { isPinnedImage } from '../../src/core/install/host/stack/images.ts';
 import { pemCertificateBlocks } from '../../src/core/install/host/tls_trust.ts';
 import {
 	APACHE_MODULE_LINE,
-	apacheRoots,
+	__test as clashTest,
 	namevhostMatch,
 	nginxRoots,
 } from '../../src/core/install/host/web/clash.ts';
@@ -985,7 +985,7 @@ describe('install host — clash / firewall / facts / os_support / images / acco
 			'apache',
 			cases,
 			(text) => JSON.stringify(apacheRetired(text)),
-			(text) => JSON.stringify(apacheRoots(text)),
+			(text) => JSON.stringify(clashTest.apacheRoots(text)),
 		);
 	});
 
@@ -1044,7 +1044,8 @@ describe('install host — clash / firewall / facts / os_support / images / acco
 				.split('\n')
 				.map((line) => line.trim().split(/\s{2,}/))
 				.filter((cols) => /^ALLOW\b/.test(cols[1] ?? ''))
-				.map((cols) => (cols[0] as string).replace(/\s*\(v6\)$/, '').replace(/\s+on\s+\S+$/, ''));
+				// the interface comes last: `Anywhere (v6) on lo` (RDA-1583)
+				.map((cols) => (cols[0] as string).replace(/\s+on\s+\S+$/, '').replace(/\s*\(v6\)$/, ''));
 			return { active, allowed: [...new Set(allowed)] };
 		};
 		const words = [
@@ -1064,7 +1065,10 @@ describe('install host — clash / firewall / facts / os_support / images / acco
 			'ufw',
 			inputs(704, words, 4000, 10),
 			(output) => JSON.stringify(retired(output)),
-			(output) => JSON.stringify(parseUfwStatus(output)),
+			(output) => {
+				const { active, rules } = parseUfwStatus(output);
+				return JSON.stringify({ active, allowed: [...new Set(rules.map((rule) => rule.target))] });
+			},
 		);
 	});
 
@@ -1201,9 +1205,12 @@ describe('publication host — kit / secrets / registry / transport', () => {
 		// id_dsa, and one editor (`.#`, `._`) and one swap-dot prefix before the name. The one
 		// path that ships is exactly `.env.example`.
 		const names =
-			/(^|\/)(\.#|\._)?(\.(?=\.|service_token|credentials|id_(rsa|dsa|ecdsa|ed25519)))?(\.env(\.[^/]*)?|id_(rsa|dsa|ecdsa|ed25519)[^/]*|(service_token|credentials)([._-][^/]*)?)$/i;
+			/(^|\/)(\.#|\._)?(\.(?=\.|service_token|credentials|id_(rsa|dsa|ecdsa|ed25519)))?(\.env(\.[^/]*)?|id_(rsa|dsa|ecdsa|ed25519)[^/]*|(service_token|credentials)([^a-z0-9/][^/]*)?)$/i;
 		const shipped = /(^|\/)\.env\.example$/;
-		const keys = /(^|\/)[^/]*\.(pem|key|p12|pfx|jks|keystore|jceks|ppk|kdbx)$/i;
+		// RDA-447 / RDA-471: a copy keeps the secret — any non-alphanumeric tail after a name, a
+		// separator or a copy extension after a key extension
+		const keys =
+			/(^|\/)[^/]*\.(pem|key|p12|pfx|jks|keystore|jceks|ppk|kdbx)([^a-z0-9./][^/]*|\.(old|bak|backup|orig|sav|save|sw[a-z]|te?mp|copy|prev|disabled|rej|\d)[^/]*)?$/i;
 		const retired = {
 			test: (path: string) => !shipped.test(path) && (names.test(path) || keys.test(path)),
 		};
@@ -1235,6 +1242,7 @@ describe('publication host — kit / secrets / registry / transport', () => {
 			'.#',
 			'._',
 			'-old',
+			'~',
 			'id_dsa',
 		];
 		sameOn('secret', inputs(801, words, 4000, 6), (path) => retired.test(path), isSecretPath);

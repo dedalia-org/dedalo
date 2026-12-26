@@ -30,7 +30,7 @@
 *       period            →  { period: { year, month, day } }
 *
 *   A `dd_date` object may carry any subset of:
-*       { year, month, day, hour, minute, second, millisecond, time }
+*       { year, month, day, hour, minute, second, ms, time }
 *   where `time` is an absolute-seconds value computed server-side on `save()` —
 *   it MUST NOT be authored by hand.
 *

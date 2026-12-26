@@ -40,12 +40,11 @@ value — the access code itself is never sent to the browser.
 
 If your installation is the one **serving** the ontology (`IS_AN_ONTOLOGY_SERVER=true`), each client's **server** asks it for the update manifest. Clients of 7.0.0-beta.10 and earlier ask **from the browser** instead: while you serve them, the master must accept their origin in [`DEDALO_CORS_ALLOWED_ORIGINS`](../configuration/config.md#cross-origin-api-callers-cors), or their update panel fails with a network error.
 
-The minimum configuration for an installation that serves its ontology is three keys:
+The minimum configuration for an installation that serves its ontology is two keys:
 
 ```bash
 IS_AN_ONTOLOGY_SERVER=true
 ONTOLOGY_SERVERS=[{"name":"Museum client","url":"https://museum.example.org/dedalo/core/api/v1/json/","code":"xx-myspecialcode-xxx"}]
-DEDALO_CORS_ALLOWED_ORIGINS=["*"]
 ```
 
 [`IS_AN_ONTOLOGY_SERVER`](../configuration/config.md#is-an-ontology-master-server) opens the ontology JSON
@@ -55,9 +54,10 @@ server accepts: the `code` of each entry. Pick one per installation you authoriz
 entry without `tlds` is **code-only** — it supplies an accepted code and nothing is pulled from it. The
 retired `ONTOLOGY_SERVER_CODE` key is no longer read and authorises nothing. The
 endpoint clients register is `<your origin>/dedalo/core/api/v1/json/`, printed in the
-**Serve Ontology** panel, which also shows the three keys as a live checklist.
+**Serve Ontology** panel, which also shows both keys as a live checklist. The panel reads *Enabled* when
+the two are set; its third row, `DEDALO_CORS_ALLOWED_ORIGINS`, is optional.
 
-Which value of `DEDALO_CORS_ALLOWED_ORIGINS` depends on who you serve:
+While you serve clients of 7.0.0-beta.10 or earlier, set `DEDALO_CORS_ALLOWED_ORIGINS` too. Its value depends on who they are:
 
 * **A known set of installations** — list every client origin, as exact `scheme://host[:port]` strings (no partial wildcards, no trailing slash): `DEDALO_CORS_ALLOWED_ORIGINS=["https://archive.example.org","https://museum.example.org"]`.
 * **A public master**, serving installations you do not know in advance — their origins cannot be enumerated, so set the single entry `*`: `DEDALO_CORS_ALLOWED_ORIGINS=["*"]`. This opens only the **anonymous** API, the same surface any `curl` on the internet already reaches; clients still present an access code listed in your `ONTOLOGY_SERVERS`, and no cross-origin caller ever carries a session.
@@ -211,7 +211,7 @@ Pick a master: everything it offers is listed under **Ontologies to update**, gr
 
 A filter (by tld, name or typology) and **Selected only** narrow the list; the counter says how many are ticked. A tld in the selection that the picked master does not offer is named under the list and skipped; when the master offers none of the ticked ontologies, the update does not start.
 
-**Default selection** ticks `ACTIVE_ONTOLOGY_TLDS` unioned with the core pair, plus `matrix_dd`; **Clear** unticks everything. When `ACTIVE_ONTOLOGY_TLDS` is not set in `../private/.env` (an empty value counts as unset), the default falls back to the core ontologies every installation carries — exactly what the install database ships — and the note under the toolbar says so:
+**Default selection** ticks `ACTIVE_ONTOLOGY_TLDS` unioned with the core pair, plus `matrix_dd`; **Clear** unticks everything. An ontology server that takes tlds from another one ticks fewer: see [Promoting ontology from the beta server](#promoting-ontology-from-the-beta-server). When `ACTIVE_ONTOLOGY_TLDS` is not set in `../private/.env` (an empty value counts as unset), the default falls back to the core ontologies every installation carries — exactly what the install database ships — and the note under the toolbar says so:
 
 ```
 dd, rsc, ontology, ontologytype, hierarchy, lg
@@ -241,7 +241,7 @@ Before anything is downloaded, the server reads the master's ontology list itsel
 * a requested tld is the installation's own local ontology overrides (`localontology`) or the
   test suite's `test` ontology (*TLD(s) an update never replaces*).
 
-**Fixing the automatic update's sources (`tlds`).** The panel takes from whichever master you pick. The automatic update of a code update has no one to pick, so with several masters it needs to know where each shared tld comes from: by default everything from the first master. To split, give entries a `tlds` list — the tlds this installation takes from that master, `matrix_dd` (the shared value lists) in exactly one. Then only the declaring masters are sources of the automatic update, each for its list: a tld that no declaring master lists, or that two list, is refused. Entries without `tlds` stay available in the panel. Masters must be reached over `https://`.
+**Fixing the automatic update's sources (`tlds`).** The panel takes from whichever master you pick. The automatic update of a code update has no one to pick, so with several masters it needs to know where each shared tld comes from: by default everything from the first master. To split, give entries a `tlds` list — the tlds this installation takes from that master, `matrix_dd` (the shared value lists) in exactly one. Then only the declaring masters are sources of the automatic update, each for its list: a tld that two of them list is refused. An active tld that none lists is **not updated**, and the run goes on: the server log and `bun run update status` name it (*not updated: …*). Entries without `tlds` stay available in the panel. Masters must be reached over `https://`.
 
 **Every file is checked against the master's digest.** When a master exports its ontologies it records the sha256 of each exported file (`<tld>.copy.gz`, `matrix_dd.copy.gz`) in its `ontology.json`, under `files_sha256`. Each file this installation downloads, or copies from its own export directory, must match that digest before it is decompressed: a file that does not match is deleted and the update stops with *Ontology file does not match the master manifest*. A master that has not re-exported since digests were introduced publishes none. An update run (*Update ontology*, or the ontology phase of a code update) refuses such a source and names the files with no digest. Re-export on the master to publish digests.
 
@@ -275,7 +275,8 @@ The rules are stricter than for an ordinary installation, because a master *auth
 * With **no** `ONTOLOGY_SERVERS` entry the master behaves as always: its own export is the only source (*Local files*).
 * An entry **without** `tlds` (absent or empty) is **code-only**: its `code` is accepted by this server, but it is not a provider — nothing is pulled from it, the panel does not offer it, and it is never refused. A remote therefore never replaces the whole authored ontology by accident. A master whose entries are all code-only behaves exactly as with no entry (*Local files*).
 * An entry **with** `tlds` is a provider: those tlds are pulled from it (its code is accepted too). While at least one provider exists, the master's own export is not a source of the run.
-* Only the listed tlds are pulled, each from exactly one provider. Tlds no provider lists stay untouched, and `matrix_dd` (the shared value lists) is imported only when a provider lists it.
+* The automatic update pulls only the listed tlds, each from exactly one provider. It leaves the tlds no provider lists untouched, and imports `matrix_dd` (the shared value lists) only when a provider lists it.
+* The *Update ontology* panel opens with the same tlds ticked: those a provider lists, among the ones active here. You can tick any other, and the update then replaces it with the copy of the server you pick, so do not tick an ontology you author here. A selection this browser already remembers is kept as it is; press **Default selection** to replace it.
 * A tld is imported only when it is also in `ACTIVE_ONTOLOGY_TLDS` (the usual rule for every update).
 * A provider on a **newer data model** is refused: that is correct, update the master's code and data first.
 * The ontology the master serves afterwards is stamped by the master's own code, not by the provider.

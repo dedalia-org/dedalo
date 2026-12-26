@@ -18,4 +18,19 @@
  */
 export const OPEN_WIDGET_EVENT = 'dd_maintenance_open_widget';
 
+/**
+ * WIDGET_ACTION_DONE_EVENT
+ * Bubbling CustomEvent: an action of the panel that holds the node has ended, well or
+ * not. The System Map answers it by reading the panel's subsystem again.
+ */
+export const WIDGET_ACTION_DONE_EVENT = 'dd_maintenance_action_done';
+
+/**
+ * PUBLISH_ACTION_DONE
+ * @param {HTMLElement|null} node - any node inside the panel
+ */
+export const publish_action_done = (node) => {
+	node?.dispatchEvent(new CustomEvent(WIDGET_ACTION_DONE_EVENT, { bubbles: true }));
+};
+
 // @license-end

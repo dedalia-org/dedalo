@@ -11,6 +11,8 @@ import { handle_api_error } from '../../../../common/js/error_dispatch.js';
 import { error_text } from '../../../../common/js/render_api_error.js';
 import { ui } from '../../../../common/js/ui.js';
 import { fact_row, section } from '../../update_code/js/render_update_status.js';
+import { keep_form, release_form } from './form_keep.js';
+import { serves_no_media } from './media_copy_view.js';
 import { follow_push, follow_rules } from './push_wait.js';
 import { release_kind_text, release_text } from './render_api_lockstep.js';
 
@@ -418,6 +420,10 @@ const render_draft = function (self, row, parent, body_response, release_kind = 
 			body_response: body_response,
 			action: 'remove_draft',
 			options: { name: row.name },
+			result_text: (api_response) => {
+				release_form(self, `pair:${row.name}`);
+				return JSON.stringify(response_data(api_response) ?? null, null, 2);
+			},
 			confirm_text: `${get_label.sure || 'Are you sure?'}\n${remove_label}: ${row.name}`,
 			reload: true,
 		});
@@ -532,11 +538,14 @@ const kit_fold = function (card) {
  * and go on detached — run_first_use then waits with the step's `follow`, push_wait.js):
  * three bounded requests cannot overrun it, one request holding all three could. `state` reads each answer (push_apis answers false when a
  * host×API failed; probe_public answers the probe's own verdict).
+ * `not_applicable`: the step has nothing to do on this host, and is not asked for — a
+ * host declared without media has no media rules, and the server would refuse.
  */
 export const FIRST_USE_STEPS = Object.freeze([
 	Object.freeze({
 		action: 'apply_rules',
 		label: () => get_label.publication_hosts_apply_rules || 'Apply media rules',
+		not_applicable: (value, host_name) => (serves_no_media(value, host_name) ? no_media_text() : null),
 		options: (host_name) => ({ name: host_name }),
 		state: (api_response) =>
 			response_extension(api_response, 'running') === true ? 'running' : 'ok',
@@ -566,15 +575,22 @@ export const FIRST_USE_STEPS = Object.freeze([
 	}),
 ]);
 
+/** Why a host without media gets no media rules (the host card's button says the same). */
+export const no_media_text = () =>
+	get_label.publication_hosts_no_media_rules ||
+	'This host serves no media: there are no media rules to apply.';
+
 /** How a step's state reads in the console (the server's sentence follows it). */
-const FIRST_USE_STATE_TEXT = Object.freeze({
-	ok: 'OK',
-	failed: 'Error',
-	running: 'Running',
-	warning: 'Warning',
-	not_set_up: 'Not set up (optional)',
-	not_run: 'Not run',
-});
+const first_use_state_text = (state) =>
+	({
+		ok: get_label.publication_hosts_first_use_ok || 'OK',
+		failed: get_label.publication_hosts_first_use_failed || 'Error',
+		running: get_label.publication_hosts_first_use_running || 'Running',
+		warning: get_label.publication_hosts_first_use_warning || 'Warning',
+		not_set_up: get_label.publication_hosts_first_use_not_set_up || 'Not set up (optional)',
+		not_run: get_label.publication_hosts_first_use_not_run || 'Not run',
+		not_applicable: get_label.publication_hosts_first_use_not_applicable || 'Not applicable',
+	})[state] || state;
 
 /** The policy actions after which a later step cannot succeed (session gone, access refused). */
 const FIRST_USE_STOPS = Object.freeze(['relogin', 'no_access_page']);
@@ -613,7 +629,7 @@ export const run_first_use = async function (
 	const show = () => {
 		const lines = outcomes.map(
 			(o) =>
-				`${FIRST_USE_STATE_TEXT[o.state] || o.state} · ${o.label}${o.text ? `\n${o.text}` : ''}`,
+				`${first_use_state_text(o.state)} · ${o.label}${o.text ? `\n${o.text}` : ''}`,
 		);
 		self.last_outcome = `${host_name} · ${title}\n${lines.join('\n\n')}`;
 		body_response.textContent = self.last_outcome;
@@ -661,6 +677,10 @@ export const run_first_use = async function (
  */
 const first_use_step = async function (self, step, host_name, body_response) {
 	const label = step.label();
+	const nothing_to_do = step.not_applicable?.(self.value, host_name) ?? null;
+	if (nothing_to_do !== null) {
+		return { action: step.action, label: label, state: 'not_applicable', text: nothing_to_do };
+	}
 	try {
 		const api_response = await self.widget_request(step.action, step.options(host_name));
 		if (request_failed(api_response)) {
@@ -780,6 +800,7 @@ const render_pair_form = function (self, row, card, body_response) {
 		parent: pass_label,
 	});
 	pass_input.autocomplete = 'off';
+	keep_form(self, `pair:${row.name}`, details, { package: file_input, passphrase: pass_input });
 
 	const pair_label = get_label.publication_hosts_pair || 'Pair';
 	const button_pair = button(fields, 'button_apply button_pair_package', pair_label, false);
@@ -803,7 +824,10 @@ const render_pair_form = function (self, row, card, body_response) {
 			action: 'pair_package',
 			options: { name: row.name, package_base64: bytes_to_base64(bytes), passphrase: passphrase },
 			heading: `${row.name} · pair_package\n`,
-			result_text: (api_response) => String(response_extension(api_response, 'msg') || ''),
+			result_text: (api_response) => {
+				release_form(self, `pair:${row.name}`);
+				return String(response_extension(api_response, 'msg') || '');
+			},
 			confirm_text: `${get_label.sure || 'Are you sure?'}\n${pair_label}: ${row.name}`,
 			reload: true,
 		});
@@ -977,6 +1001,7 @@ const render_draft_form = function (self, parent, body_response) {
 	for (const path of ['listen.kind', 'apis', 'media.mode', 'layout']) {
 		inputs[path].addEventListener('change', sync_visibility);
 	}
+	keep_form(self, 'draft', details, inputs);
 	sync_visibility();
 
 	button_propose.addEventListener('click', async (e) => {
@@ -1028,7 +1053,10 @@ const render_draft_form = function (self, parent, body_response) {
 			action: 'save_draft',
 			options: { name: name, draft: draft },
 			heading: `${name} · save_draft\n`,
-			result_text: (api_response) => String(response_extension(api_response, 'msg') || ''),
+			result_text: (api_response) => {
+				release_form(self, 'draft');
+				return String(response_extension(api_response, 'msg') || '');
+			},
 			on_error: (api_error) => mark_field_errors(inputs, api_error),
 			reload: true,
 		});

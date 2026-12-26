@@ -51,6 +51,9 @@
  *   DEVELOPER    the developer flag WITHOUT the global-admin one, every grant, in
  *                scope (RCY-384): served by a 'developer' door, REFUSED by a
  *                'global_admin' one (the kind check and the bulk revert's own)
+ *   NO_PUBLISHER every grant and the TOOL grant, but neither publisher flag
+ *                (developer / global admin): past the tool grant, so ONLY the
+ *                site builder's own assertPublisher can refuse it
  *   CONTROL      every grant, in scope (the tool-granted twin at the agent door)
  * — and CONTROL is the anti-vacuity column: a door that refuses everything is
  * red on it.
@@ -72,7 +75,7 @@
  * tests twice).
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test';
 import { TOOL_REGISTRY } from '../../src/ai/mcp/registry.ts';
 import {
 	duplicateRecord,
@@ -88,6 +91,7 @@ import {
 	saveComponentValue,
 } from '../../src/ai/mcp/tools/records_write.ts';
 import { countRecords, searchRecords } from '../../src/ai/mcp/tools/search.ts';
+import * as realConfigModule from '../../src/config/config.ts';
 import { dispatchRqo } from '../../src/core/api/dispatch.ts';
 import type { ActionHandler, ApiRequestContext } from '../../src/core/api/handler_context.ts';
 import { component3dApiActions } from '../../src/core/api/handlers/dd_component_3d_api.ts';
@@ -181,6 +185,10 @@ import {
 import { DB_READY } from '../helpers/db_ready.ts';
 import { READ_DOOR_PROBED } from '../helpers/read_door_probes.ts';
 import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
+import { startStandInSiteBuilder } from '../helpers/stand_in_site_builder.ts';
+
+// Copied BEFORE any mock: the namespace object is a live view of the module.
+const REAL_CONFIG_MODULE = { ...realConfigModule };
 
 removeBulkRunsOfThisFile();
 
@@ -200,6 +208,7 @@ type IdentityKey =
 	| 'READ_COMPONENT'
 	| 'READ_SECTION'
 	| 'DEVELOPER'
+	| 'NO_PUBLISHER'
 	| 'CONTROL';
 type Verdict = 'refused' | 'served';
 interface Outcome {
@@ -425,6 +434,8 @@ function principalOf(identity: IdentityKey): Principal {
 			return ids.readSection;
 		case 'DEVELOPER':
 			return ids.developer;
+		case 'NO_PUBLISHER':
+			return ids.toolGranted;
 
 		case 'CONTROL':
 			return ids.control;
@@ -642,12 +653,11 @@ function mediaProbe(
 							}
 						: {},
 			} as unknown as Rqo;
-			// A SERVED cell probes the gate itself (no media effect: CONTROL, and
-			// READ_COMPONENT / READ_SECTION on a read action); every other identity
-			// goes through the real handler, which must refuse before any effect.
+			// CONTROL on a WRITE action probes the gate itself (no media effect); every
+			// other cell goes through the real handler: refused before any effect, or — a
+			// read action — served past ITS OWN level on a record without a file (RDA-1646).
 			return outcomeOf(() =>
-				identity === 'CONTROL' ||
-				((identity === 'READ_COMPONENT' || identity === 'READ_SECTION') && minLevel === 1)
+				identity === 'CONTROL' && minLevel === 2
 					? resolveMediaActionContext(
 							rqo,
 							handlerContext(principal),
@@ -825,7 +835,7 @@ function propagateProbe(handler: ToolActionSpec['handler']): Probe {
 					component_tipo: target.tipo,
 					action: 'delete',
 					lang: 'lg-nolan',
-					total: -1,
+					total: 1,
 					sqo: {
 						section_tipo: [target.section_tipo],
 						filter_by_locators: [
@@ -1104,6 +1114,38 @@ function importExecuteProbe(): Probe {
 				}
 				return report;
 			}),
+	};
+}
+
+/**
+ * tool_import_rdf.get_rdf_data, the REAL handler: write on the section AND on the record,
+ * asked before anything else (SEC7-152, RDA-1511). CONTROL is served PAST the door: the
+ * call names no external ontology, which is asked only after it — so nothing is fetched.
+ */
+function rdfDoorProbe(handler: ToolActionSpec['handler']): Probe {
+	return {
+		expect: {
+			NO_SECTION: 'refused',
+			READ_ONLY: 'refused',
+			OUT_OF_SCOPE: 'refused',
+			ADMIN_ID0: 'refused',
+			CONTROL: 'served',
+		},
+		run: (identity) => {
+			const principal = principalOf(identity);
+			const { section_tipo, section_id } = recordTarget(identity, AUTHZ_TEXT);
+			return outcomeOf(() =>
+				handler({
+					principal,
+					userId: principal.userId,
+					background: false,
+					options: { ar_values: ['http://127.0.0.1/id'], locator: { section_tipo, section_id } },
+				}).catch((error: DedaloError) => {
+					if (error.publicMessage?.startsWith('No external ontology') === true) return null;
+					throw error;
+				}),
+			);
+		},
 	};
 }
 
@@ -1782,8 +1824,8 @@ const ACQUISITION_CASES: Readonly<Record<string, AcquisitionCase>> = {
 		accept: acceptEmptyCommit('lots_total'),
 	},
 	[`tool:${ACQ_BIBLIOGRAPHY}:preview_url`]: {
-		refused: { url: 'https://zzauthz.invalid/index.php/zz/oai' },
-		control: { url: 'http://zzauthz.invalid/index.php/zz/oai' },
+		refused: { url: 'https://zzauthz.invalid/index.php/zz/issue/archive' },
+		control: { url: 'http://zzauthz.invalid/index.php/zz/issue/archive' },
 		accept: acceptCode('harvest.refused'),
 	},
 	[`tool:${ACQ_BIBLIOGRAPHY}:preview_html`]: {
@@ -2180,6 +2222,93 @@ function agentProbe(action: string, options: Record<string, unknown>): Probe {
 	};
 }
 
+// --- the site builder's production doors (RDA-442 / RDA-543) ----------------------
+
+/** Each door's valid options, and the ONE daemon call a served request makes. */
+const SITE_BUILDER_DOORS: Readonly<
+	Record<string, { options: Record<string, unknown>; call: string }>
+> = {
+	get_publish: {
+		options: { slug: 'zzauthz', publish_id: 'p1' },
+		call: 'GET /v1/sites/zzauthz/publishes/p1',
+	},
+	releases: { options: { slug: 'zzauthz' }, call: 'GET /v1/sites/zzauthz/releases' },
+	rollback: {
+		options: { slug: 'zzauthz', release: 'r1', confirm: true },
+		call: 'POST /v1/sites/zzauthz/rollback',
+	},
+};
+
+/** The code each refused identity must answer: the tool grant's, then the publisher flag's. */
+const SITE_BUILDER_CODES: TreeCodes = {
+	NO_TOOL: 'tool.not_authorized',
+	NO_PUBLISHER: 'site_builder.not_permitted',
+};
+
+/**
+ * Run `work` against a stand-in daemon and answer with every call it was sent (its /health, the
+ * pairing question, aside). The engine is paired with it for `work` only: config is restored and
+ * the tool caches dropped after, since an unpaired site builder is a tool nobody is offered.
+ */
+async function withStandInDaemon<T>(
+	work: () => Promise<T>,
+): Promise<{ value: T; calls: readonly string[] }> {
+	const daemon = startStandInSiteBuilder();
+	mock.module('../../src/config/config.ts', () => ({
+		...REAL_CONFIG_MODULE,
+		config: { ...REAL_CONFIG_MODULE.config, siteBuilder: daemon.config },
+	}));
+	clearAuthzDoorCaches();
+	try {
+		return { value: await work(), calls: daemon.calls };
+	} finally {
+		mock.module('../../src/config/config.ts', () => REAL_CONFIG_MODULE);
+		clearAuthzDoorCaches();
+		daemon.stop();
+	}
+}
+
+/**
+ * Driven through the REAL dispatch, so the tool grant is asked as a request meets it. NO_TOOL is
+ * played by a GLOBAL ADMIN without the grant: the publisher flag would admit them, so only the
+ * grant can refuse. The daemon executes whatever the engine sends, so a refusal that still made
+ * the call has had its effect: a refused cell must send NOTHING, a served one exactly its call.
+ */
+function siteBuilderProbe(action: string): Probe {
+	const door = SITE_BUILDER_DOORS[action] as (typeof SITE_BUILDER_DOORS)[string];
+	const principalFor = (identity: IdentityKey): Principal => {
+		if (identity === 'CONTROL') return superuser;
+		return identity === 'NO_TOOL' ? ids.dd128Admin : principalOf(identity);
+	};
+	return {
+		expect: {
+			NO_TOOL: 'refused',
+			NO_PUBLISHER: 'refused',
+			DEVELOPER: 'served',
+			CONTROL: 'served',
+		},
+		run: async (identity) => {
+			const rqo = {
+				action: 'tool_request',
+				dd_api: 'dd_tools_api',
+				source: { model: 'tool_sitebuilder', action },
+				options: door.options,
+			} as unknown as Rqo;
+			const { value, calls } = await withStandInDaemon(() =>
+				dispatchRqo(rqo, dispatchContext(principalFor(identity)) as never),
+			);
+			const want = SITE_BUILDER_CODES[identity];
+			const outcome = treeCellOutcome(value as never, want);
+			const expectedCalls = want === undefined ? [door.call] : [];
+			if (calls.join() === expectedCalls.join()) return outcome;
+			return {
+				verdict: want === undefined ? 'refused' : 'served',
+				detail: `${outcome.detail}; the daemon was sent [${calls.join(', ')}]`,
+			};
+		},
+	};
+}
+
 // --- the dd_ts_api tree doors (RCD-20/21 residual) --------------------------------
 
 /**
@@ -2400,7 +2529,8 @@ const NOT_YET_PROBED: Readonly<Record<string, string>> = {
 	'dd_area_maintenance_api:lock_components_actions':
 		'maintenance-area lock state — the dd88 admin gate, no record addressed',
 	'dd_utils_api:update_lock_components_state': 'session UI lock state — no record write',
-	'dd_utils_api:stop_process': 'process control — the job owner check, not a record door',
+	'dd_utils_api:stop_process':
+		'process control — the job owner check, not a record door: stop_process.test.ts *whose job it is*',
 	'dd_utils_api:change_lang': 'session language — no record',
 	'dd_utils_api:delete_uploaded_file': "the caller's own upload staging — no record",
 	'dd_utils_api:login': 'session lifecycle — pre-authentication',
@@ -2429,7 +2559,6 @@ const NOT_YET_PROBED: Readonly<Record<string, string>> = {
 		'section_list kind: extractor-specific payload (import batch)',
 	'tool:tool_import_dedalo_csv:validate_import':
 		'section_list kind: extractor-specific payload (import batch)',
-	'tool:tool_import_rdf:get_rdf_data': 'section_list kind: extractor-specific payload (rdf import)',
 	'tool:tool_update_cache:get_component_list':
 		'section_list kind: extractor-specific payload (component list)',
 	// permission: null — gated IN the handler (the named exemption; its
@@ -2484,7 +2613,7 @@ const NOT_YET_PROBED: Readonly<Record<string, string>> = {
  * RCD-20/21 residual — the three dd_ts_api tree writes probed on their own tree
  * situation (treeDoorProbes, test/helpers/authz_tree_door_fixture.ts).
  */
-const NOT_YET_PROBED_CEILING = 55;
+const NOT_YET_PROBED_CEILING = 54;
 
 interface Census {
 	probes: Map<string, Probe>;
@@ -2564,6 +2693,8 @@ async function deriveCensus(): Promise<Census> {
 				action === 'automatic_translation'
 			) {
 				probes.set(key, translationProbe(spec.handler));
+			} else if (toolName === 'tool_sitebuilder' && SITE_BUILDER_DOORS[action] !== undefined) {
+				probes.set(key, siteBuilderProbe(action));
 			} else if (toolName === 'tool_update_cache' && action === 'update_cache') {
 				probes.set(key, updateCacheRowProbe(spec.handler));
 			} else if (
@@ -2571,6 +2702,8 @@ async function deriveCensus(): Promise<Census> {
 				action === 'propagate_component_data'
 			) {
 				probes.set(key, propagateProbe(spec.handler));
+			} else if (toolName === 'tool_import_rdf' && action === 'get_rdf_data') {
+				probes.set(key, rdfDoorProbe(spec.handler));
 			} else if (toolName === 'tool_transcription' && TRANSCRIPTION_OPTIONS[action] !== undefined) {
 				probes.set(
 					key,
@@ -2699,8 +2832,8 @@ async function deriveCensus(): Promise<Census> {
 	// DD1725 aims it at the manager's OWN dd1725 locator (its own profile): the
 	// write door's own-record downgrade must refuse it before the locator is
 	// looked up. Every other refused identity is refused by the door before any
-	// lookup; the CONTROL is served PAST the door (the literal field holds no
-	// such locator: resource.not_found — nothing is unlinked).
+	// lookup; the CONTROL is served PAST the door: only a caller who may write the
+	// field is told that this literal is no link field (nothing is unlinked).
 	probes.set(
 		'mcp:dedalo_portal_unlink',
 		mcpWriteProbe((p, t) =>
@@ -2712,6 +2845,9 @@ async function deriveCensus(): Promise<Census> {
 					t.tipo === 'dd1725'
 						? { section_tipo: 'dd234', section_id: AUTHZ_USER_MANAGER_PROFILE_ID }
 						: { section_tipo: AUTHZ_SECTION, section_id: recordId },
+			}).catch((error: DedaloError) => {
+				if (error.publicMessage?.includes('is no link field') === true) return null;
+				throw error;
 			}),
 		),
 	);

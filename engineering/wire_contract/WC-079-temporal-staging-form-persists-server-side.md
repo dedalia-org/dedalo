@@ -244,3 +244,25 @@ The refusal is the error envelope of the failure (a database failure's `db.*`
 code, else `internal.*`), never a 200 echo. The store's deliberate refusals are
 unchanged (an oversized payload or the per-user row cap: logged, the stale row
 dropped, the edit echoed). Gate: `test/unit/temporal_scratch_rmw_native.test.ts`.
+
+## Addendum 2026-12-23 (RDA-046) — a changed choice is applied
+
+- **Shape before:** the resolve-only relation doors (this one and the search panel's non-record save)
+  applied `insert`, `remove` and `clear` to the picked set and skipped `update` and `set_data` with a
+  200. A select or radio button sends every choice as an `update`: the second choice of an import form
+  was dropped, and the first was written to every imported record.
+- **Shape after:** `mergeRelationChips` applies every change, in order, with the persisted door's
+  meaning: `update` replaces the item it names (a single-value model's only item whatever id it names),
+  `set_data` replaces the set, an `insert` on a single-value model replaces its item. Envelope unchanged.
+- **Gate:** `temporal_scratch_rmw_native` R10 (select and radio button: echo, stored row, re-read).
+
+## Addendum 2026-12-23 (RDA-225) — a staged item keeps its id
+
+- **Shape before:** every relation save of a staging form restamped the items' `id` 1..n by position,
+  in the stored row and in the echo. A `remove` names an item by id, so an unlink sent from a view
+  older than another unlink (a second tab, a queued click) removed a different record, with a 200.
+- **Shape after:** an item keeps its `id` for as long as it is staged; a new item gets the next one
+  above those held. The stored row, the echo and `get_data` carry the same ids, which need not be
+  1..n. A `remove` naming an id no longer held removes nothing. The search panel's echo is unchanged
+  (positions: a filter has no stored row).
+- **Gate:** `temporal_scratch_rmw_native` R11.

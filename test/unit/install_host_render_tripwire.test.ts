@@ -136,6 +136,7 @@ import {
 	systemdWords,
 	unitAssignments,
 	unitEnvironment,
+	unitRunsAsRoot,
 	variantName,
 } from '../helpers/install_host_scratch.ts';
 import { escapeRegExp } from '../helpers/regex_escape.ts';
@@ -281,7 +282,44 @@ describe('the watchdog is armed only by its step (b)', () => {
 
 // ── (c) root runs nothing the instance owns ──────────────────────────────────
 
+/**
+ * What is wrong with the files one root-run line names: its program, and EVERY script among its
+ * arguments (dedalo-backup-step.sh runs the script it is given, as root — RDA-1729).
+ */
+function rootLineProblems(line: string, paths: HostPlanCtx['paths']): string[] {
+	const words = systemdWords(line);
+	const scripts = words.filter((word) => word.endsWith('.sh'));
+	const replaceable = [words[0] as string, ...scripts].filter(
+		(path) => path.startsWith(paths.instanceDir) || path.startsWith('/home/'),
+	);
+	const copied = new Set(ROOT_RUN_SCRIPTS.map((name) => `${paths.binDir}/${name}`));
+	return [
+		...replaceable.map((path) => `${path}: the instance can replace it`),
+		...scripts.filter((path) => !copied.has(path)).map((path) => `${path}: not a root copy`),
+	];
+}
+
 describe('nothing a unit runs as root is a file the instance user can replace (c)', () => {
+	test('positive control: a wrong script is reported wherever the line names it', () => {
+		const { paths } = productionPlanCtx(NGINX_LE, REPO_ROOT, { backup_site_builder: true });
+		const step = `${paths.binDir}/dedalo-backup-step.sh run --last site_builder`;
+		const named = (script: string) => rootLineProblems(`${step} ${script} /var/backups/x`, paths);
+		expect(named(`${paths.binDir}/dedalo-site-builder-backup.sh`)).toEqual([]);
+		expect(named(`${paths.binDir}/dedalo-sitebuilder-backup.sh`)).toHaveLength(1);
+		expect(named(`${paths.instanceDir}/dedalo-site-builder-backup.sh`)).toHaveLength(2);
+	});
+
+	test('no Exec line, template or drop-in, reads a $NAME: systemd turns an unset one into nothing', () => {
+		const ctx = productionPlanCtx(NGINX_LE, REPO_ROOT, { backup_site_builder: true });
+		const read = UNIT_TEMPLATES.flatMap((name) =>
+			[...effective(ctx, name)]
+				.filter(([key]) => key.startsWith('Service.Exec'))
+				.flatMap(([, lines]) => lines.flatMap((line) => line.match(/\$\{?\w+/g) ?? [])),
+		);
+		// $MAINPID is systemd's own (dedalo-web@'s ExecReload) — and proves the reading sees a name.
+		expect(read).toEqual(['$MAINPID']);
+	});
+
 	for (const layout of LAYOUTS)
 		test(`${layout.name}: every root-run ExecStart is outside the instance tree; every script it names is copied root-owned`, () => {
 			const ctx = productionPlanCtx(NGINX_LE, REPO_ROOT, {
@@ -291,28 +329,16 @@ describe('nothing a unit runs as root is a file the instance user can replace (c
 			const rootRun: string[] = [];
 			for (const name of UNIT_TEMPLATES.filter((unit) => unit.endsWith('.service'))) {
 				const unit = effective(ctx, name);
-				const user = unit.get('Service.User')?.[0];
 				for (const line of unit.get('Service.ExecStart') ?? []) {
-					if (user === undefined || line.startsWith('+'))
+					if (unitRunsAsRoot(unit) || line.startsWith('+'))
 						rootRun.push(line.replace(/^[-+]/, '').replace(/%i/g, ctx.paths.instance));
 				}
 			}
 			// The floor: the watchdog, the site-builder store run as root.
 			expect(rootRun.length).toBeGreaterThanOrEqual(2);
-			const binaries = rootRun.map((line) => line.split(/\s+/)[0] as string);
-			expect(
-				binaries.filter(
-					(path) => path.startsWith(ctx.paths.instanceDir) || path.startsWith('/home/'),
-				),
-			).toEqual([]);
-			const scripts = binaries.filter((path) => path.endsWith('.sh'));
-			for (const path of scripts) {
-				expect(path.startsWith(`${ctx.paths.binDir}/`), path).toBe(true);
-				expect(ROOT_RUN_SCRIPTS as readonly string[]).toContain(
-					path.slice(ctx.paths.binDir.length + 1),
-				);
-			}
-			expect(scripts.length).toBeGreaterThanOrEqual(2);
+			expect(rootRun.flatMap((line) => rootLineProblems(line, ctx.paths))).toEqual([]);
+			const nested = rootRun.filter((line) => /\.sh .*\.sh\b/.test(line));
+			expect(nested.length).toBeGreaterThanOrEqual(1);
 		});
 
 	for (const layout of LAYOUTS)
@@ -324,7 +350,6 @@ describe('nothing a unit runs as root is a file the instance user can replace (c
 				});
 				for (const name of UNIT_TEMPLATES.filter((unit) => unit.endsWith('.service'))) {
 					const unit = effective(ctx, name);
-					const user = unit.get('Service.User')?.[0];
 					const files = (unit.get('Service.EnvironmentFile') ?? []).map((file) =>
 						file.replace(/^-/, '').replace(/%i/g, ctx.paths.instance),
 					);
@@ -333,7 +358,7 @@ describe('nothing a unit runs as root is a file the instance user can replace (c
 					);
 					for (const key of ['ExecStart', 'ExecStartPre', 'ExecStartPost', 'ExecCondition']) {
 						for (const line of unit.get(`Service.${key}`) ?? []) {
-							const root = user === undefined || /^[-@]*[+!]/.test(line);
+							const root = unitRunsAsRoot(unit) || /^[-@]*[+!]/.test(line);
 							// systemd applies EnvironmentFile to EVERY Exec line, a `+` one included.
 							expect({ name, line, instanceFiles: root ? instanceFiles : [] }).toEqual({
 								name,

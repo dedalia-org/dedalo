@@ -85,9 +85,27 @@ export async function clearStaleSocket(path: string): Promise<void> {
 	unlinkSync(path);
 }
 
+/** Bun's own ceiling for `idleTimeout`, in seconds. */
+const MAX_IDLE_TIMEOUT_S = 255;
+/** How much longer than its deadline a request's connection stays open: the 504 must still reach it. */
+const IDLE_MARGIN_S = 5;
+
+/**
+ * `idleTimeout` for Bun.serve, in seconds (RDA-458). Bun closes a connection that carried no byte
+ * for 10 s by default — exactly the default REQUEST_TIMEOUT_MS, so the documented 504 raced a
+ * dropped connection, and a longer configured deadline was never reached. 0 (none) when there is
+ * no deadline or Bun cannot count that far: the deadline itself is then the bound.
+ */
+export function idleTimeoutSeconds(requestTimeoutMs: number): number {
+	const seconds = Math.ceil(requestTimeoutMs / 1000) + IDLE_MARGIN_S;
+	return requestTimeoutMs <= 0 || seconds > MAX_IDLE_TIMEOUT_S ? 0 : seconds;
+}
+
 type ServeOptions = Parameters<typeof Bun.serve>[0];
 /** What the caller hands Bun.serve besides the listen target (fetch, body cap…). */
 export type ServeRest = Omit<ServeOptions, 'port' | 'hostname' | 'unix'> & {
+	/** Required: the default would cut a request at its own deadline (idleTimeoutSeconds). */
+	idleTimeout: number;
 	fetch: (...args: never[]) => unknown;
 };
 export type Server = ReturnType<typeof Bun.serve>;

@@ -152,6 +152,7 @@ import { insertMatrixRecordWithCounter } from '../../src/core/db/matrix_write.ts
 import { sql } from '../../src/core/db/postgres.ts';
 import { ok } from '../../src/core/errors/convert.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
+import { ERROR_CODES, ERROR_REGISTRY } from '../../src/core/errors/registry.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { inReadOnlyScope } from '../../src/core/security/read_only_scope.ts';
 import { createSession, getSession } from '../../src/core/security/session_store.ts';
@@ -211,6 +212,7 @@ const IDEMPOTENT_CEILING: ReadonlySet<string> = new Set([
 	'dd_diffusion_api:list_processes',
 	'dd_diffusion_api:validate',
 	'dd_component_text_area_api:get_tags_info',
+	'dd_component_input_text_api:check_hidden_duplicate', // pure read: one boolean
 	'dd_component_av_api:get_media_streams',
 	'dd_component_info:get_widget_data',
 	'dd_ts_api:get_node_data',
@@ -1023,9 +1025,12 @@ describe('C — the client census (TOTAL over client/ and tools/**/js)', () => {
 		// render_tool_import_dedalo_csv.js's own `request_stream` on get_job_events: the
 		// CSV import is followed by job_follow.js (already counted), which reconnects
 		// (WC-2026-12-22-job-events-reconnect-frame), so the population genuinely shrank.
+		// 2026-12-23: 19 → 20 streaming sites. The ONE that arrived is data_manager.js's own
+		// `manager.request_stream` in create_snapshot_stream (RDA-591): the caller's request
+		// asked again with `options.snapshot`, a read of the job's state that writes nothing.
 		expect(sites.length).toBeGreaterThanOrEqual(240);
 		expect(requests.length).toBeGreaterThanOrEqual(220);
-		expect(sites.length - requests.length).toBe(19);
+		expect(sites.length - requests.length).toBe(20);
 		// the finding's own headline sites are in the corpus, at the default
 		expect(
 			requests.some((s) => s.file.endsWith('section/js/section.js') && s.retries === null),
@@ -2186,6 +2191,32 @@ describe('E — the same key twice makes ONE record, and both answers match', ()
 		expect(idempotencyLedgerKey(createRqo(KEY_A), ctx, 'dd_core_api:create')).not.toBeNull();
 	});
 
+	test('SEC7-071: a login is never ledgered; an answer that carries a token is never kept', async () => {
+		resetIdempotencyLedgerForTests();
+		const ctx = context();
+		expect(idempotencyLedgerKey(createRqo(KEY_A), ctx, 'dd_utils_api:login')).toBeNull();
+		expect(idempotencyLedgerKey(createRqo(KEY_A), ctx, 'dd_core_api:create')).not.toBeNull();
+		const table = actionTableFor('dd_core_api');
+		if (table === undefined) throw new Error('dd_core_api is not registered');
+		const original = table.create;
+		const resendWith = async (key: string, token: Partial<ApiResult>): Promise<unknown> => {
+			table.create = async () =>
+				({ status: 200, body: ok(1, { requestId: 'token' }), ...token }) as ApiResult;
+			expect((await dispatchCreate(key)).status).toBe(200);
+			return codeOf(await dispatchReplay(key, ledgerGenerationForTests()));
+		};
+		try {
+			const refused = 'idempotency.replay_unavailable';
+			expect(await resendWith(KEY_A, { setSessionToken: 'fresh' })).toBe(refused);
+			expect(await resendWith(KEY_P, { setMediaAuthCookie: 'fresh' } as never)).toBe(refused);
+			// CONTROL: an answer with no token is replayed
+			expect(await resendWith(KEY_Q, {})).toBeUndefined();
+		} finally {
+			table.create = original as never;
+			resetIdempotencyLedgerForTests();
+		}
+	}, 60000);
+
 	test('an UNAUTHENTICATED request is never ledgered (the enumerated exclusion)', async () => {
 		const anon = { ...context(), session: null } as ApiRequestContext;
 		expect(idempotencyLedgerKey(createRqo(KEY_A), anon, 'dd_core_api:create')).toBeNull();
@@ -2778,7 +2809,18 @@ describe('H — a tool action that declares readOnly is not ledgered', () => {
 	const THROW_DEFAULT = 'zz_idem_throw_default';
 	const TRY_WRITE = 'zz_idem_try_write';
 	const LOOKUP_THROWS = 'zz_idem_lookup_throws';
-	const SCRATCH_A = [READ, DEFAULT_ACTION, THROW_READ, THROW_DEFAULT, TRY_WRITE, LOOKUP_THROWS];
+	/** Throws whatever `thrown` holds. */
+	const THROW_CODE = 'zz_idem_throw_code';
+	let thrown = new DedaloError('internal.unexpected');
+	const SCRATCH_A = [
+		READ,
+		DEFAULT_ACTION,
+		THROW_READ,
+		THROW_DEFAULT,
+		TRY_WRITE,
+		LOOKUP_THROWS,
+		THROW_CODE,
+	];
 	/** A user that exists nowhere: its profile grants no tool (asserted below, not assumed). */
 	const UNGRANTED_USER = 2_147_000_001;
 
@@ -2820,6 +2862,9 @@ describe('H — a tool action that declares readOnly is not ledgered', () => {
 		a[DEFAULT_ACTION] = probe(DEFAULT_ACTION, false, answer);
 		a[THROW_READ] = probe(THROW_READ, true, upstreamFailure);
 		a[THROW_DEFAULT] = probe(THROW_DEFAULT, false, upstreamFailure);
+		a[THROW_CODE] = probe(THROW_CODE, false, async () => {
+			throw thrown;
+		});
 		a[TRY_WRITE] = probe(TRY_WRITE, true, async () => {
 			// A declared-read action that reaches a record write door. Were the scope
 			// not in force this would INSERT a record on the suite table.
@@ -2955,6 +3000,115 @@ describe('H — a tool action that declares readOnly is not ledgered', () => {
 		expect(runs[THROW_DEFAULT], 'and the resend was never executed').toBe(1);
 		expect(idempotencyLedgerStats().entries).toBe(1);
 	}, 60000);
+
+	/**
+	 * THE CLASS (2026-12-23): the shipped transport against the real dispatcher. A ledgered
+	 * handler that throws has SPENT its key, so a resend can only be answered
+	 * `idempotency.outcome_unknown` — in place of the reason the first answer gave.
+	 */
+	describe('a retryable refusal of a ledgered action reaches the user, whatever its code', () => {
+		/** One call through data_manager.request; `answers` lists what the server said, in order. */
+		async function throughClient(action: string, before?: (attempt: number) => Response | null) {
+			reset();
+			const globals = globalThis as unknown as Record<string, unknown>;
+			const stalling = globals.fetch;
+			const answers: (string | undefined)[] = [];
+			let attempt = 0;
+			globals.fetch = async (url: string, init: { body?: string } = {}) => {
+				if (String(url).includes('/health')) return new Response('', { status: 503 });
+				attempt++;
+				const early = before?.(attempt) ?? null;
+				if (early !== null) return early;
+				const context_ = context();
+				context_.principal = await resolvePrincipal(USER_ID);
+				const result = await dispatchRqo(
+					rqoSchema.parse(JSON.parse(init.body as string)),
+					context_,
+				);
+				answers.push(codeOf(result));
+				return new Response(JSON.stringify(result.body), {
+					status: result.status,
+					headers: { 'Content-Type': 'application/json' },
+				});
+			};
+			try {
+				const envelope = await dataManager.request({
+					body: {
+						dd_api: 'dd_tools_api',
+						action: 'tool_request',
+						source: { model: TOOL_A, action },
+						options: {},
+					},
+					base_delay: 1,
+				});
+				return {
+					shown: (envelope.error as { code?: string } | undefined)?.code,
+					retryable: (envelope.error as { retryable?: boolean } | undefined)?.retryable,
+					answers,
+					attempts: attempt,
+				};
+			} finally {
+				globals.fetch = stalling;
+			}
+		}
+
+		const RETRYABLE = ERROR_CODES.filter((code) => ERROR_REGISTRY[code].retryable)
+			// the handshake code: data_manager resends it once by itself, on purpose
+			.filter((code) => code !== 'auth.csrf_failed');
+
+		test('every retryable code a handler throws is what the user is shown, on ONE execution', async () => {
+			expect(RETRYABLE).toContain('publication_host.busy');
+			expect(RETRYABLE.length).toBeGreaterThan(10);
+			const shown: Record<string, string | undefined> = {};
+			for (const code of RETRYABLE) {
+				thrown = new DedaloError(code);
+				const call = await throughClient(THROW_CODE);
+				shown[code] = call.shown;
+				expect(call.retryable, `${code}: the user may still try again`).toBe(true);
+				expect(runs[THROW_CODE], code).toBe(1);
+				expect(call.attempts, `${code}: no resend that cannot be answered`).toBe(1);
+			}
+			expect(shown).toEqual(Object.fromEntries(RETRYABLE.map((code) => [code, code])));
+		}, 60000);
+
+		test('CONTROL: a read-only action is still resent: its key is not ledgered', async () => {
+			const call = await throughClient(THROW_READ);
+			expect(call.shown).toBe('external.http_status');
+			expect(call.attempts).toBe(5);
+			expect(runs[THROW_READ]).toBe(5);
+		}, 60000);
+
+		test('CONTROL: a retryable refusal that came BEFORE the ledger is still resent, and executes once', async () => {
+			// the page first adopts the live ledger's generation (§D2 left a stub's)
+			await throughClient(DEFAULT_ACTION);
+			const call = await throughClient(DEFAULT_ACTION, (attempt) =>
+				attempt === 1
+					? new Response(
+							JSON.stringify({
+								ok: false,
+								request_id: 'idem-early',
+								error: { code: 'rate.limited', category: 'rate', message: 'm', retryable: true },
+							}),
+							{ status: 429, headers: { 'Content-Type': 'application/json' } },
+						)
+					: null,
+			);
+			expect(call.shown).toBeUndefined();
+			expect(call.attempts).toBe(2);
+			expect(runs[DEFAULT_ACTION]).toBe(1);
+		}, 60000);
+
+		test('only the leader that spent the key says so: not its twin, not a read-only call', async () => {
+			reset();
+			const spent = (result: ApiResult) =>
+				(result.body as Record<string, unknown>).idempotency_spent;
+			expect(spent(await dispatchTool(TOOL_A, THROW_DEFAULT, KEY_A))).toBe(true);
+			expect(spent(await dispatchTool(TOOL_A, THROW_DEFAULT, KEY_A))).toBeUndefined();
+			expect(spent(await dispatchTool(TOOL_A, THROW_DEFAULT, null))).toBeUndefined();
+			expect(spent(await dispatchTool(TOOL_A, THROW_READ, KEY_B))).toBeUndefined();
+			expect(spent(await dispatchTool(TOOL_A, DEFAULT_ACTION, KEY_B))).toBeUndefined();
+		}, 60000);
+	});
 
 	test('a read-only action cannot write: the door refuses it as internal.invariant and nothing lands', async () => {
 		reset();

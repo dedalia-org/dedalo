@@ -47,6 +47,7 @@
 */
 // imports
 	import {event_manager} from '../../common/js/event_manager.js'
+	import {a11y} from '../../common/js/a11y.js'
 	import {ui} from '../../common/js/ui.js'
 	import {open_tool} from '../../../core/tools_common/js/tool_common.js'
 	import {get_quality_selector} from './render_edit_component_image.js'
@@ -633,7 +634,7 @@ const render_image_node = function(self, file_info, content_value) {
 *      self.vector_editor_tools is set as a pointer so the vector editor can
 *      populate its own control panel into that container.
 *    (!) vector_editor_tools is declared with `const` after it is referenced
-*        inside mouseup_handler due to JS hoisting of const (temporal dead zone).
+*        inside activate_handler due to JS hoisting of const (temporal dead zone).
 *        This works at runtime because the handler only fires after the outer
 *        function has completed, but static analysers may warn about it.
 *
@@ -677,16 +678,17 @@ const get_buttons = (self) => {
 				title			: 'Toggle vector editor',
 				parent			: fragment
 			})
-			// mouseup event
-			const mouseup_handler = (e) => {
+			// activation: pointer click, Enter or Space
+			const activate_handler = (e) => {
 				e.stopPropagation()
+				a11y.release_pointer_focus(e)
 
 				vector_editor_tools.classList.toggle('hide')
 				if(!vector_editor_tools.classList.contains('hide')){
 					self.load_vector_editor()
 				}
 			}
-			vector_editor.addEventListener('mouseup', mouseup_handler)
+			a11y.make_activable(vector_editor, {on_activate : activate_handler})
 
 			// svg editor tools
 			const vector_editor_tools = ui.create_dom_element({

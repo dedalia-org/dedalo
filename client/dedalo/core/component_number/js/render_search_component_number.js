@@ -163,6 +163,24 @@ const get_content_data = function(self) {
 
 
 
+// Every character no documented search spelling uses (docs/core/components/component_number.md)
+const NOT_SEARCHABLE = /[^\d.\-><=!*]/g
+
+
+
+/**
+* CLEAN_SEARCH_TEXT
+* The search box's own filter: '5,21' becomes '5.21', and a character no search uses is dropped.
+* (!) NOT clean_value, the edit form's: a minus sign belongs to each side of a range
+* ('-10...-5') and the comparison signs are part of the condition. A text that is no search at
+* all ('5-3') stays as typed, and the server refuses it by name.
+* @param {string} text
+* @returns {string}
+*/
+const clean_search_text = (text) => text.replace(/,/g, '.').replace(NOT_SEARCHABLE, '')
+
+
+
 /**
 * GET_INPUT_ELEMENT
 * Builds a single `content_value` wrapper containing a text input for one
@@ -170,21 +188,18 @@ const get_content_data = function(self) {
 *
 * Three event listeners are attached to the `<input>`:
 *
-*  1. `input` — real-time cleanup via `self.clean_value()`: replaces commas with
-*     dots and strips non-numeric characters while the user types, so the field
-*     always holds a parse-ready string. Intentionally does NOT apply
-*     `fix_number_format()` here so that multi-value range operators like `1...7`
-*     (three dots) survive the intermediate keystroke state.
+*  1. `input` — real-time cleanup via `clean_search_text()`: replaces commas with
+*     dots and drops the characters no search uses while the user types. Neither
+*     `clean_value()` nor `fix_number_format()`: ranges and comparison signs stay.
 *
 *  2. `change` — fires on blur/Enter; validates that the value contains at least
-*     one digit (guards against stray `-`, `..` etc.), then calls
+*     one digit, or is `*` / `!*` (guards against stray `-`, `..` etc.), then calls
 *     `self.update_data_value()` to persist the parsed value into `self.data`
 *     and publishes `change_search_element` to trigger the search subsystem.
-*     If no digit is found the input is cleared and `null` is stored.
+*     Otherwise the input is cleared and `null` is stored.
 *
-*  3. `keydown` — provides inline UX feedback: on the first non-numeric keystroke
-*     (excluding allowed keys `-`, `.`, `,`, Backspace, Tab, Enter) it sets a
-*     placeholder hint `'Insert number'` and removes itself to fire only once.
+*  3. `keydown` — provides inline UX feedback: on the first keystroke of a character
+*     the box drops it sets a placeholder hint `'Insert number'` and removes itself to fire only once.
 *
 * The `changed_data_item` passed to `update_data_value` follows the standard
 * component_common mutation contract:
@@ -196,8 +211,7 @@ const get_content_data = function(self) {
 * @param {Object|undefined} current_value - The entry object at position i:
 *   `{ id: number|null, value: string|number|null }`. May be undefined when
 *   entries is empty; the input defaults to an empty string in that case.
-* @param {Object} self - component_number instance, providing `clean_value()`,
-*   `update_data_value()`, and `self.data.entries`.
+* @param {Object} self - component_number instance, providing `update_data_value()` and `self.data.entries`.
 * @returns {HTMLElement} content_value div wrapping the numeric input
 */
 const get_input_element = (i, current_value, self) => {
@@ -219,8 +233,7 @@ const get_input_element = (i, current_value, self) => {
 
 	// input handler
 	const input_check_value_handler = (e) => {
-		// fix value to valid format as '5.21' from '5,21'
-		e.target.value = self.clean_value(e.target.value)
+		e.target.value = clean_search_text(e.target.value)
 	}
 	input.addEventListener('input', input_check_value_handler)
 
@@ -230,14 +243,14 @@ const get_input_element = (i, current_value, self) => {
 		// Do not fix_number_format here to preserve between operator (...) like '1...7'
 		const parsed_value = e.target.value
 
-		// Prevent to save values without numbers like '..', '-', ...
-		const has_digit = /\d/.test(parsed_value);
+		// Prevent to save values that ask nothing like '..', '-', ... ('*' and '!*' ask without a number)
+		const is_search = /\d|^!?\*$/.test(parsed_value);
 
-		if (!has_digit) {
+		if (!is_search) {
 			e.target.value = ''
 		}
 
-		const safe_value = (has_digit)
+		const safe_value = (is_search)
 			? parsed_value
 			: null;
 
@@ -265,8 +278,8 @@ const get_input_element = (i, current_value, self) => {
 
 	// keydown event
 	const keydown_handler = (e) => {
-		// Check if the key is NOT a number. If true, add a informative placeholder
-		if (isNaN(e.key) && ![' ','-','.',',','Backspace','Tab','Enter'].includes(e.key)) {
+		// Check if the key types a character the box drops. If true, add a informative placeholder
+		if (e.key?.length===1 && e.key!==' ' && clean_search_text(e.key)==='') {
 			// Handle non-numeric key
 			input.placeholder = 'Insert number';
 			input.removeEventListener('keydown', keydown_handler)

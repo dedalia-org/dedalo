@@ -14,15 +14,15 @@
  * - A FIXED child environment: nothing of the agent's own environment (its token
  *   included) reaches a child.
  * - PUSHED RELEASE CODE NEVER RUNS AS THE AGENT. The v2 scratch boot repoints
- *   `publication_api/v2/scratch` at the release under test and `systemctl start`s the
+ *   `links/scratch` of the API v2 tree (config.V2_ROOT) at the release under test and `systemctl start`s the
  *   rendered template instance `<V2_UNIT>-scratch@<slot>.service` (polkit: start/stop only,
  *   render/unit_v2.ts): the release runs as the v2 user in v2's sandbox, with v2.env read
  *   by systemd. Never a child of this process — the agent uid owns rules/ (root parses it
  *   at configtest), holds the TLS key and the bearer and starts root's oneshots; a release
  *   running as it would hold them too (spec §2.5). The agent config carries no Bun path at all
  *   (tests/exec.test.ts pins it).
- * - Every path argument is confined by realpath to the agent's own state root; the v2
- *   scratch boot accepts ONLY a directory directly under publication_api/v2/releases/ —
+ * - Every path argument is confined by realpath to the agent's own trees; the v2
+ *   scratch boot accepts ONLY a directory directly under the API v2 tree's releases/ —
  *   the committed, not-yet-recorded, not-yet-promoted release src/releases/install.ts health-checks before
  *   the swap. Never staging/: it is agent-only (layout.ts MODES), so the v2 user the scratch
  *   unit runs as could not read it.
@@ -36,7 +36,6 @@ import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { basename, dirname, join, sep } from 'node:path';
 import type { AgentConfig } from './config';
 import { ConflictError, HostActionFailedError, ValidationError } from './errors';
-import { PUBLICATION_API_DIR } from './instance/roots';
 import { mediaChain } from './media/web_access';
 import type {
   AccessRequest,
@@ -50,6 +49,7 @@ import type {
   PublicProbeRequest,
   RestoreconTarget,
   SemanageKind,
+  UninstallExec,
 } from './provision/exec_contract';
 import {
   APACHE_MODULES,
@@ -98,12 +98,15 @@ import {
   FAGENRULES,
   FAPOLICYD_CLI,
   FAPOLICYD_UNIT,
+  FORBIDDEN_V1_USERS,
   FPM_BIN_PATTERN,
   HOST_MAP_UNIT,
   INSTANCE_PATTERN,
   isBackendHttpd,
   isConfigtestBinary,
   PHP_CLI_PATTERN,
+  PLANNED_UNIT_PATTERN,
+  PUBHOST_GROUP,
   RULES_UNIT_PREFIX,
   UNIT_NAME_PATTERN,
   UNIX_NAME_PATTERN,
@@ -301,7 +304,7 @@ const bunSpawner: Spawner = {
   },
 };
 
-/** The symlink under publication_api/v2/ the scratch template unit runs from (layout.ts ApiDirs.scratch). */
+/** The symlink in the API v2 tree's links/ the scratch template unit runs from (layout.ts ApiDirs.scratch). */
 export const SCRATCH_LINK = 'scratch';
 
 /** `<V2_UNIT>-scratch@<slot>.service` — the one instance name the polkit rule grants start/stop of. */
@@ -410,7 +413,7 @@ export function createExec(
       if (!SCRATCH_SLOTS.includes(slot)) {
         throw new ValidationError(`v2ScratchBoot refuses slot ${slot}: expected one of this instance's scratch slots ${SCRATCH_SLOTS.join(', ')}.`);
       }
-      const v2Root = join(cfg.STATE_ROOT, PUBLICATION_API_DIR, 'v2');
+      const v2Root = cfg.V2_ROOT;
       const releases = realOrRefuse(join(v2Root, 'releases'), 'v2 releases directory');
       const real = realOrRefuse(releaseDir, 'v2 release directory');
       if (dirname(real) !== releases || !statSync(real).isDirectory()) {
@@ -419,9 +422,9 @@ export function createExec(
             `Only a committed release (releases/<id>) is booted in a scratch slot.`,
         );
       }
-      const envFile = join(v2Root, 'shared', 'v2.env');
+      const envFile = cfg.V2_ENV_FILE;
       if (!existsSync(envFile)) {
-        throw new ConflictError(`The v2 environment file '${envFile}' does not exist; the provisioner renders it.`, 'v2_env_missing');
+        throw new ConflictError(`The v2 environment file '${envFile}' does not exist: provision init writes it, or create it by hand (root, 0600).`, 'v2_env_missing');
       }
       // The template unit runs WorkingDirectory=<v2>/links/scratch: repoint it atomically.
       const linksDir = join(v2Root, 'links');
@@ -577,11 +580,14 @@ export interface RulesApplierExecInput {
   readonly backendGid: number | null;
 }
 
+/** Whether this process can drop through setpriv(1): it is root, and the binary is there. A gate states both answers. */
+const canUseSetpriv = (): boolean => process.getuid?.() === 0 && existsSync('/usr/bin/setpriv');
+
 /**
  * Closed executor for `dedalo-pubhost-rules-<instance>.service` (SEC7-008/042/044).
  * In media-backend mode, `configtest` drops privileges to `backendUid`/`backendGid` — never uid 0.
  */
-export function rulesApplierExec(input: RulesApplierExecInput, spawner: Spawner = bunSpawner): RendererExec {
+export function rulesApplierExec(input: RulesApplierExecInput, spawner: Spawner = bunSpawner, setpriv: () => boolean = canUseSetpriv): RendererExec {
   const env = (): Record<string, string> => ({ PATH: CHILD_PATH, LC_ALL: 'C' });
   if (
     input.backendConfig !== null &&
@@ -593,10 +599,7 @@ export function rulesApplierExec(input: RulesApplierExecInput, spawner: Spawner 
     input.backendConfig === null
       ? [input.configtestBin, '-t']
       : [input.configtestBin, '-t', '-f', input.backendConfig];
-  const useSetpriv =
-    input.backendConfig !== null &&
-    process.getuid?.() === 0 &&
-    existsSync('/usr/bin/setpriv');
+  const useSetpriv = input.backendConfig !== null && setpriv();
   const testArgv = useSetpriv
     ? ['/usr/bin/setpriv', `--reuid=${input.backendUid}`, `--regid=${input.backendGid}`, '--clear-groups', '--', ...baseTestArgv]
     : baseTestArgv;
@@ -752,8 +755,8 @@ export const hostProbe: ExecProbe = Object.freeze({
  * enable on every real host (EL drill 2026-12-07) — the unit gates fake this door.
  */
 function provisionUnit(unit: string): string {
-  if (!UNIT_NAME_PATTERN.test(unit) || unit.endsWith('.service')) {
-    throw new Error(`exec: '${unit}' is not a bare unit name (${UNIT_NAME_PATTERN.source})`);
+  if (!PLANNED_UNIT_PATTERN.test(unit) || unit.endsWith('.service')) {
+    throw new Error(`exec: '${unit}' is not a bare unit name (${PLANNED_UNIT_PATTERN.source})`);
   }
   return unit.endsWith('.timer') ? unit : `${unit}.service`;
 }
@@ -1050,6 +1053,34 @@ export function v2SocketMemberProblem(user: string): string | null {
 function refusedIf(problem: string | null, value: string): string {
   if (problem !== null) throw new Error(`exec: ${problem}`);
   return value;
+}
+
+/* ── uninstallExec ────────────────────────────────────────────────────────────────── */
+
+/** Accounts and groups no uninstall removes, whatever plan names them. */
+const NEVER_REMOVED: readonly string[] = ['root', PUBHOST_GROUP, ...FORBIDDEN_V1_USERS, ...WEB_SERVER_ACCOUNTS];
+
+function removableName(name: string): string {
+  if (NEVER_REMOVED.includes(name)) throw new Error(`exec: '${name}' is never removed`);
+  return provisionName(name);
+}
+
+/** `provision uninstall`'s closed set (exec_contract.ts UninstallExec). */
+export function uninstallExec(spawner: SyncSpawner = provisionSpawner): UninstallExec {
+  const run = (argv: readonly string[], timeoutMs: number = COMMAND_TIMEOUT_MS): ExecResult =>
+    spawner.run(argv, { env: { PATH: PROVISION_PATH, LC_ALL: 'C' }, timeoutMs });
+  return Object.freeze({
+    stopAndDisable(unit: string): ExecResult {
+      const name = provisionUnit(unit);
+      const stopped = run(['systemctl', 'stop', name], UNIT_JOB_TIMEOUT_MS);
+      if (stopped.code !== 0) return stopped;
+      const disabled = run(['systemctl', 'disable', name]);
+      run(['systemctl', 'reset-failed', name]);
+      return disabled;
+    },
+    userRemove: (name: string) => run(['/usr/sbin/userdel', removableName(name)]),
+    groupRemove: (name: string) => run(['/usr/sbin/groupdel', removableName(name)]),
+  });
 }
 
 /* ── initExec ─────────────────────────────────────────────────────────────────────── */

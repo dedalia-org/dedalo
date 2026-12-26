@@ -102,6 +102,12 @@ export const component_image = function(){
 			this.vector_editor.destroy()
 			this.vector_editor = null
 		}
+		// resize listener of the fullscreen view (view_default_edit_image fit_image). A
+		// refresh keeps the instance, and fit_image its one handler
+		if (delete_self!==false && this._fit_image_resize_handler) {
+			window.removeEventListener('resize', this._fit_image_resize_handler)
+			this._fit_image_resize_handler = null
+		}
 		return common.prototype.destroy.call(this, delete_self, delete_dependencies, remove_dom)
 	}
 

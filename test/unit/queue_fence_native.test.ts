@@ -38,10 +38,11 @@
  * target, and deletes every row it created.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { sql } from '../../src/core/db/postgres.ts';
 import { DedaloError, isDedaloError } from '../../src/core/errors/index.ts';
-import type { DiffusionJobSpec, JobLease } from '../../src/diffusion/jobs/queue.ts';
+import * as publishGuard from '../../src/diffusion/api/excluded_elements.ts';
+import type { DiffusionJobRow, JobLease } from '../../src/diffusion/jobs/queue.ts';
 import {
 	checkpointJob,
 	claimNextQueuedJob,
@@ -67,10 +68,13 @@ const SECTION = 'zzfencesec1';
 /** A second, independent target for the admin-requeue (ABA) half. */
 const ABA_ELEMENT = 'zzfence2';
 const ABA_SECTION = 'zzfencesec2';
+/** A third one: the job whose runner entrypoint is let in. */
+const ENTRY_ELEMENT = 'zzfence3';
+const ENTRY_SECTION = 'zzfencesec3';
 
 const createdJobIds: string[] = [];
 
-function spec(element: string = ELEMENT, section: string = SECTION): DiffusionJobSpec {
+function spec(element: string = ELEMENT, section: string = SECTION): DiffusionJobRow['spec'] {
 	return {
 		diffusion_element_tipo: element,
 		section_tipo: section,
@@ -235,12 +239,45 @@ describe('every mutator refuses the revoked lease and writes nothing', () => {
 
 	test('the runner entrypoint refuses a revoked epoch before doing any work', async () => {
 		const before = await rowBytes(jobId);
-		await expect(runJob(jobId, revoked.attempt)).resolves.toBeUndefined();
+		// The unchanged row alone proves the WRITE fences (the tests above), not this refusal
+		// (RDA-1693): the publication guard is the first step of every run, so whether it was
+		// asked IS whether work began.
+		const guard = spyOn(publishGuard, 'assertPublishableElement');
+		try {
+			await expect(runJob(jobId, revoked.attempt)).resolves.toBeUndefined();
+			expect(guard, 'a revoked runner started its run').not.toHaveBeenCalled();
+		} finally {
+			guard.mockRestore();
+		}
 		expect(await rowBytes(jobId)).toBe(before);
 	});
 });
 
 describe('POSITIVE CONTROL — the live lease makes the same calls succeed', () => {
+	test('the runner entrypoint asks the publication guard under a live epoch', async () => {
+		await sql.unsafe(
+			`DELETE FROM "${DIFFUSION_JOBS_TABLE}" WHERE spec->>'diffusion_element_tipo' = $1`,
+			[ENTRY_ELEMENT],
+		);
+		const { job } = await enqueueDiffusionJob({
+			ownerUserId: OWNER,
+			clientProcessId: `process_diffusion_${OWNER}_${ENTRY_ELEMENT}_${ENTRY_SECTION}`,
+			spec: spec(ENTRY_ELEMENT, ENTRY_SECTION),
+		});
+		createdJobIds.push(job.job_id);
+		await makeOldest(job.job_id);
+		const claimed = await claimNextQueuedJob('entry-host');
+		expect(claimed?.job_id).toBe(job.job_id);
+		const guard = spyOn(publishGuard, 'assertPublishableElement');
+		try {
+			await runJob(job.job_id, claimed?.attempt ?? -1);
+			expect(guard).toHaveBeenCalledWith(ENTRY_ELEMENT);
+		} finally {
+			guard.mockRestore();
+		}
+		expect((await getJobById(job.job_id))?.state).not.toBe('running');
+	}, 30_000);
+
 	test('recordRunnerPid + heartbeatJob + progress + checkpoint all land', async () => {
 		await recordRunnerPid(live, 999_002);
 		await heartbeatJob(live);

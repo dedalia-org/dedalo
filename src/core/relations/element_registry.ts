@@ -169,6 +169,16 @@ function moreOf(notice: ApiNotice): number {
 	return typeof more === 'number' && Number.isFinite(more) ? more : 0;
 }
 
+/** The #firstChild key of a node's address. */
+function childKey(
+	parentKey: string | null,
+	tipo: string,
+	sectionTipo: string,
+	mode: string,
+): string {
+	return JSON.stringify([parentKey, tipo, sectionTipo, mode]);
+}
+
 /**
  * The registry itself. Class fields only — a fresh instance per emission (see
  * the module header); nothing here is process-wide.
@@ -178,6 +188,15 @@ export class ElementNodeRegistry {
 	readonly #byKey = new Map<string, Promise<ElementNode>>();
 	/** Resolved nodes, in resolution order (the PHP traversal order W3 serialises in). */
 	readonly #resolved: ElementNode[] = [];
+	/**
+	 * The same nodes by key and by (parent, tipo, section, mode) — first resolved wins.
+	 * The context pass asks for a node's ancestors once per emitted item (RDA-142): a
+	 * scan of #resolved there costs items × nodes × depth.
+	 */
+	readonly #resolvedByKey = new Map<string, ElementNode>();
+	readonly #firstChild = new Map<string, ElementNode>();
+	/** Own configs built once for elements whose fixed_filter reads the record (sharedConfig). */
+	readonly #sharedConfigs = new Map<string, Promise<unknown>>();
 	/** Root pseudo nodes, by the identity of the map they stand for. */
 	readonly #roots = new WeakMap<object, ElementNode>();
 	#rootCount = 0;
@@ -279,7 +298,7 @@ export class ElementNodeRegistry {
 		if (existing !== undefined) return existing;
 		const pending = build().then(
 			(node) => {
-				this.#resolved.push(node);
+				this.#addResolved(node);
 				return node;
 			},
 			(error: unknown) => {
@@ -289,6 +308,31 @@ export class ElementNodeRegistry {
 		);
 		this.#byKey.set(key, pending);
 		return pending;
+	}
+
+	#addResolved(node: ElementNode): void {
+		this.#resolved.push(node);
+		if (!this.#resolvedByKey.has(node.key)) this.#resolvedByKey.set(node.key, node);
+		const child = childKey(node.parentKey, node.tipo, node.section_tipo, node.mode);
+		if (!this.#firstChild.has(child)) this.#firstChild.set(child, node);
+	}
+
+	/**
+	 * The record-independent part of an own config, built once per emission (RDA-141):
+	 * an element with a `component_data` fixed_filter has one node per owning record, and
+	 * only that filter differs between them. Answers are shared: never mutate one.
+	 */
+	sharedConfig<T>(key: string, build: () => Promise<T>): Promise<T> {
+		let held = this.#sharedConfigs.get(key) as Promise<T> | undefined;
+		if (held === undefined) {
+			held = build();
+			this.#sharedConfigs.set(key, held);
+			held.catch(() => {
+				// swallow:cleanup the caller awaits the same promise; only the failed entry is dropped
+				void this.#sharedConfigs.delete(key);
+			});
+		}
+		return held;
 	}
 
 	/** The ROOT pseudo node for `map` (built once per map object). */
@@ -335,7 +379,7 @@ export class ElementNodeRegistry {
 	 * `nodeByKey(node.parentKey)` answers for every node, top-level included.
 	 */
 	nodeByKey(key: string): ElementNode | undefined {
-		return this.#rootsByKey.get(key) ?? this.#resolved.find((node) => node.key === key);
+		return this.#rootsByKey.get(key) ?? this.#resolvedByKey.get(key);
 	}
 
 	/**
@@ -429,13 +473,7 @@ export class ElementNodeRegistry {
 		sectionTipo: string,
 		mode: string,
 	): ElementNode | undefined {
-		return this.#resolved.find(
-			(node) =>
-				node.parentKey === parentKey &&
-				node.tipo === tipo &&
-				node.section_tipo === sectionTipo &&
-				node.mode === mode,
-		);
+		return this.#firstChild.get(childKey(parentKey, tipo, sectionTipo, mode));
 	}
 
 	/**

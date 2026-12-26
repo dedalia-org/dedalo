@@ -28,9 +28,9 @@
  * reason.
  */
 
-import { config } from '../../config/config.ts';
+import { config, INSTALLED_DATA_LANGS } from '../../config/config.ts';
 import { getComponentModel, isLangSlicedModel } from '../components/registry.ts';
-import type { Sqo } from '../concepts/sqo.ts';
+import type { Sqo, SqoFilterNode } from '../concepts/sqo.ts';
 import { getSectionTipos } from '../concepts/sqo.ts';
 import { assertMatrixTable, isMatrixTable } from '../db/matrix.ts';
 import { sql } from '../db/postgres.ts';
@@ -44,7 +44,9 @@ import {
 	getModelByTipo,
 	getTranslatableByTipo,
 } from '../ontology/resolver.ts';
+import { equivalentLangsOf } from '../resolve/lang_alias.ts';
 import { currentDataLang } from '../resolve/request_lang.ts';
+import { USERNAME_COMPONENT } from '../section_record/username_rule.ts';
 import { getUserFilterRecords } from '../security/filter_records.ts';
 import { FRONTIER_VISIBLE_TABLES, type SqlFrontierScope } from '../security/frontier_scope.ts';
 import {
@@ -61,7 +63,7 @@ import { noteScopeConsulted } from '../security/scope_ledger.ts';
 import { scopedBrowseCount } from './bare_count.ts';
 import { BRANCH_TABLE_TOKEN } from './builders/types.ts';
 import type { ConformedFilter } from './conform.ts';
-import { conformFilter } from './conform.ts';
+import { conformFilter, leafDateMode } from './conform.ts';
 import { composeContains, relationProbeGroups } from './containment.ts';
 import { planDeepFilters } from './deep_path.ts';
 import {
@@ -79,6 +81,7 @@ import {
 	substituteUsed,
 } from './params.ts';
 import { createSearchStatement, runSearch, type SearchStatement } from './search_statement.ts';
+import { leafReadClassOf } from './search_store.ts';
 
 /** Named-token prefix of a filter chain's hop ACL (`_ACL1_`…, NamedTokenCollector). */
 const HOP_ACL_TOKEN_PREFIX = 'ACL';
@@ -200,6 +203,44 @@ function hopColumnPath<Step extends { component_tipo?: string }>(
 	];
 }
 
+/** Main-row structural keys: never NULL, so never `NULLS LAST` (WC-046, buildOrderClauses). */
+const NON_NULL_ORDER_KEYS: ReadonlySet<string> = new Set(['id', 'section_id', 'section_tipo']);
+
+/**
+ * Project one sort key, once (RDA-201). Every `<expr> AS <alias>` of the ORDER BY
+ * goes through here: a repeated entry projected its alias twice and the windowed
+ * query's outer ORDER BY was ambiguous (42702, a 500 for the whole list).
+ */
+function projectSortKey(selectExtra: string[], selectItem: string): void {
+	if (!selectExtra.includes(selectItem)) selectExtra.push(selectItem);
+}
+
+/**
+ * Add one sort key to the ORDER BY. A key already there is skipped: the first
+ * one decides, a repeat orders nothing. Each NULLABLE key carries its own
+ * `NULLS LAST` (RDA-213): it was appended once, after the last key, so with two
+ * keys the records without the first one came first in a DESC sort.
+ */
+function pushOrderKey(orderClauses: string[], key: string, direction: string): void {
+	if (orderClauses.some((clause) => orderClauseKey(clause) === key.toLowerCase())) return;
+	const nulls = NON_NULL_ORDER_KEYS.has(key) ? '' : ' NULLS LAST';
+	orderClauses.push(`${key} ${direction}${nulls}`);
+}
+
+/**
+ * Refuse an order entry that names nothing to sort by (RDA-232): no known
+ * `mode`, no path, or a last step without `component_tipo` or `column`. It was
+ * skipped, so the caller read the default order as the one asked for.
+ */
+function refuseUnreadableOrder(orderEntry: unknown): never {
+	const keys = orderEntry !== null && typeof orderEntry === 'object' ? Object.keys(orderEntry) : [];
+	throw new DedaloError('search.invalid_sqo', {
+		message: `search assembler: an order entry names no sort key (keys: ${keys.join(', ') || 'none'})`,
+		publicMessage:
+			"An order entry needs a path whose last step names a component_tipo or a column, or the mode 'locator_position'",
+	});
+}
+
 /**
  * Emit an ORDER BY on an exact structural/flat matrix column (PHP
  * `search::$ar_direct_columns` + the `column` order convention). `section_id` /
@@ -223,16 +264,12 @@ function pushDirectColumnOrder(
 ): void {
 	if (orderAlias !== mainAlias) {
 		const sortAlias = `${orderAlias}_${column}_order`;
-		const hopSelect = `${orderAlias}.${column} AS ${sortAlias}`;
-		if (!selectExtra.includes(hopSelect)) selectExtra.push(hopSelect);
-		orderClauses.push(`${sortAlias} ${direction}`);
+		projectSortKey(selectExtra, `${orderAlias}.${column} AS ${sortAlias}`);
+		pushOrderKey(orderClauses, sortAlias, direction);
 		return;
 	}
-	if (column === 'id') {
-		const idSelect = `${orderAlias}.id AS id`;
-		if (!selectExtra.includes(idSelect)) selectExtra.push(idSelect);
-	}
-	orderClauses.push(`${column} ${direction}`);
+	if (column === 'id') projectSortKey(selectExtra, `${orderAlias}.id AS id`);
+	pushOrderKey(orderClauses, column, direction);
 }
 
 /**
@@ -266,15 +303,19 @@ async function orderSelectExpression(input: {
 	orderAlias: string;
 	/** The order entry's explicit lang, already validated. */
 	langRaw: string | undefined;
+	/** SearchOptions.callerIndependentOrder. */
+	callerIndependent: boolean;
 }): Promise<string> {
 	const { model, column, source, sortAlias, orderAlias, langRaw } = input;
 	if (column === 'date') {
+		// A duration is stored under `period`, every other date under `start` (RDA-680).
+		const period = (await leafDateMode(model, input.componentTipo)) === 'period';
 		// RCY-038: `time` is computed from the saved date's fields, which the save
 		// door types only as containers — a fractional or huge field stores a time
 		// no bigint holds, and one record's 22P02/22003 failed the whole sorted list.
 		// Typed like the number sort: a JSON number (or a numeric string, the legacy
 		// spelling) sorts as numeric; anything else is NULL (sorted last).
-		const time = `jsonb_path_query_first(${source}, '$[*].start.time')`;
+		const time = `jsonb_path_query_first(${source}, '$[*].${period ? 'period' : 'start'}.time')`;
 		return `(CASE jsonb_typeof(${time}) WHEN 'number' THEN (${time} #>> '{}')::numeric WHEN 'string' THEN (CASE WHEN (${time} #>> '{}') ~ '^-?[0-9]+(\\.[0-9]+)?$' THEN (${time} #>> '{}')::numeric END) END) AS ${sortAlias}`;
 	}
 	if (column === 'section_id') {
@@ -288,6 +329,9 @@ async function orderSelectExpression(input: {
 		return `(jsonb_path_query_first(${source}, '$[*].value') #>> '{}') AS ${sortAlias}`;
 	}
 	const translatable = await getTranslatableByTipo(input.componentTipo);
+	if (translatable && input.callerIndependent) {
+		return `${callerIndependentSortKey(source)} AS ${sortAlias}`;
+	}
 	// T2-SL-2: an order entry without `lang` sorts in the REQUEST data lang (PHP
 	// DEDALO_DATA_LANG is per-request) — never the install DEDALO_DATA_LANG, which
 	// answered every session the same slice.
@@ -300,6 +344,23 @@ async function orderSelectExpression(input: {
 		'order lang (request scope)',
 	);
 	return `(jsonb_path_query_first(${source}, '$[*] ? (@.lang == $lang).value', '{"lang":"${lang}"}') #>> '{}') AS ${sortAlias}`;
+}
+
+/**
+ * A translatable value's sort key that does not depend on who asks (RDA-1758): the
+ * install's main data language, else the first slice of the display fallback chain
+ * holding a value, the no-language one included (resolve/component_data.ts
+ * findFallbackSlice). The langs are the installation's own config.
+ */
+function callerIndependentSortKey(source: string): string {
+	// lang-law-exempt(stored-order): a stored order must not depend on the request (RDA-1758)
+	const main = config.lang.dataLangDefault;
+	const langs = new Set([main, ...equivalentLangsOf(main), ...INSTALLED_DATA_LANGS]);
+	const slices = [...langs].map((lang) => {
+		const code = assertValidLang(lang, 'order lang (installed)');
+		return `NULLIF(jsonb_path_query_first(${source}, '$[*] ? (@.lang == $lang).value', '{"lang":"${code}"}') #>> '{}', '')`;
+	});
+	return `COALESCE(${slices.join(', ')})`;
 }
 
 /**
@@ -337,7 +398,12 @@ async function buildOrderClauses(
 	 * whose alias another entry already joined, or a refused one, binds nothing
 	 * (it was bound positionally up front: orphan `$N`, a 500 for the list).
 	 */
-	acl?: { orderAcl: NamedTokenCollector; params: ParamsCollector },
+	acl?: {
+		orderAcl: NamedTokenCollector;
+		params: ParamsCollector;
+		/** SearchOptions.callerIndependentOrder. */
+		callerIndependent?: boolean;
+	},
 ): Promise<string[]> {
 	const orderClauses: string[] = [];
 	// One output alias per DISTINCT sort expression (RCZ-099, the RCY-154 class
@@ -399,10 +465,11 @@ async function buildOrderClauses(
 					message: 'search assembler: locator_position order supports a single-tipo pin list (v1)',
 				});
 			}
-			selectExtra.push(
+			projectSortKey(
+				selectExtra,
 				`array_position(ARRAY[${ids.join(',')}]::int[], ${alias}.section_id) AS locator_position_order`,
 			);
-			orderClauses.push('locator_position_order ASC');
+			pushOrderKey(orderClauses, 'locator_position_order', 'ASC');
 			continue;
 		}
 
@@ -416,13 +483,12 @@ async function buildOrderClauses(
 		// Order-by convention: `component_tipo` (a component value) WINS over an
 		// explicit `column` (an exact DB column). When `component_tipo` is absent,
 		// honor `column` — order by that literal structural/flat column (id,
-		// section_id, …). Neither present → skip.
+		// section_id, …). Neither present → refused.
 		if (lastStep?.component_tipo === undefined) {
 			const columnField = (lastStep as { column?: unknown })?.column;
-			if (typeof columnField === 'string') {
-				const column = assertOrderColumn(columnField);
-				pushDirectColumnOrder(column, alias, alias, direction, selectExtra, orderClauses);
-			}
+			if (typeof columnField !== 'string') refuseUnreadableOrder(orderEntry);
+			const column = assertOrderColumn(columnField);
+			pushDirectColumnOrder(column, alias, alias, direction, selectExtra, orderClauses);
 			continue;
 		}
 
@@ -530,6 +596,7 @@ async function buildOrderClauses(
 				sortAlias,
 				orderAlias,
 				langRaw,
+				callerIndependent: acl?.callerIndependent === true,
 			});
 		let sortAlias = `${orderDataTipo}_order`;
 		let selectExpression = await sortSelect(sortAlias);
@@ -540,13 +607,14 @@ async function buildOrderClauses(
 		}
 		if (!sortAliases.has(sortAlias)) {
 			sortAliases.set(sortAlias, selectExpression);
-			selectExtra.push(selectExpression);
+			projectSortKey(selectExtra, selectExpression);
 		}
-		orderClauses.push(`${sortAlias} ${direction}`);
+		pushOrderKey(orderClauses, sortAlias, direction);
 	}
 
 	if (orderClauses.length > 0) {
-		// PHP post-processing (:274-292): NULLS LAST + section_id tie-breaker.
+		// PHP post-processing (:274-292): NULLS LAST (per key, pushOrderKey) +
+		// section_id tie-breaker.
 		const flat = orderClauses.join(', ');
 		// A structural sort key (section_id / id) is NON-NULL (id is NOT NULL;
 		// section_id is sequence-backed — every matrix row carries one). PHP's
@@ -568,9 +636,8 @@ async function buildOrderClauses(
 		if (/^(?:section_id|id) (?:asc|desc)$/i.test(flat)) {
 			return [`${flat}${typeTail}`];
 		}
-		const withNulls = `${flat} NULLS LAST`;
 		const idTail = keys.has('section_id') ? '' : ', section_id ASC';
-		return [`${withNulls}${idTail}${typeTail}`];
+		return [`${flat}${idTail}${typeTail}`];
 	}
 	return orderClauses;
 }
@@ -736,6 +803,26 @@ export interface SearchOptions {
 	 * not one they may rewrite or delete (E3, RCY-040). Absent = 'read'.
 	 */
 	recordIntent?: RecordIntent;
+	/**
+	 * ONLY THESE RECORDS — server-only, never from the SQO: the expanded set of a
+	 * `children_recursive` search, ANDed on the main alias by (section_tipo,
+	 * section_id) ({@link composeRecordSetWhere}). Narrows, never widens: the
+	 * section pin and every ACL part still apply. [] = no record.
+	 */
+	withinRecords?: readonly RecordAddress[];
+	/**
+	 * THE ORDER WILL BE STORED — server-only, never from the SQO: an order entry without
+	 * `lang` sorts a translatable value by the install's main data language (then the
+	 * fallback chain), not by the request's ({@link callerIndependentSortKey}). For a
+	 * portal's declared order, which every reader sees (relations/order_locators.ts).
+	 */
+	callerIndependentOrder?: boolean;
+}
+
+/** One record, by its full identity. */
+interface RecordAddress {
+	section_tipo: string;
+	section_id: number;
 }
 
 /** What a per-record ACL predicate admits rows FOR (SearchOptions.recordIntent). */
@@ -1045,23 +1132,34 @@ async function buildMultiSectionProjectsFilter(
 	intent: RecordIntent,
 ): Promise<string> {
 	const gateable = new Set(gateableSections);
-	const disjuncts: string[] = [];
-	let anyGated = false;
-	for (const sectionTipo of [...new Set(sectionTipos)]) {
+	const predicates = new Map<string, string>();
+	for (const sectionTipo of new Set(sectionTipos)) {
 		// PHP $ar_tables_skip_projects sections (thesaurus/vocabulary tables)
 		// pass with a bare guard — they are never project-gated.
 		const sectionPredicate = gateable.has(sectionTipo)
 			? await buildRecordAclFilter(sectionTipo, alias, principal, params, intent)
 			: '';
-		const guard = `${alias}.section_tipo = ${params.getPlaceholder(sectionTipo)}::text`;
-		if (sectionPredicate === '') {
-			disjuncts.push(`(${guard})`);
-		} else {
-			anyGated = true;
-			disjuncts.push(`(${guard} AND ${sectionPredicate})`);
-		}
+		predicates.set(sectionTipo, sectionPredicate);
 	}
-	if (!anyGated) return '';
+	return guardedSectionDisjunction(predicates, alias, params);
+}
+
+/**
+ * Per-section predicates ('' = that section is unrestricted) → one OR of
+ * section_tipo-guarded arms; '' when NO section is restricted. DECIDED BEFORE
+ * ANYTHING IS BOUND (RDA-585): a guard bound for a clause that is then dropped
+ * leaves a value no `$N` names, and Postgres refuses the whole statement.
+ */
+function guardedSectionDisjunction(
+	predicates: ReadonlyMap<string, string>,
+	alias: string,
+	params: ParamsCollector,
+): string {
+	if ([...predicates.values()].every((predicate) => predicate === '')) return '';
+	const disjuncts = [...predicates].map(([sectionTipo, predicate]) => {
+		const guard = `${alias}.section_tipo = ${params.getPlaceholder(sectionTipo)}::text`;
+		return predicate === '' ? `(${guard})` : `(${guard} AND ${predicate})`;
+	});
 	return `(${disjuncts.join(' OR ')})`;
 }
 
@@ -1154,19 +1252,12 @@ function multiSectionUserRecordsFilter(
 	allowed: Map<string, number[]>,
 	params: ParamsCollector,
 ): string {
-	const disjuncts: string[] = [];
-	let anyFiltered = false;
-	for (const sectionTipo of [...new Set(sectionTipos)]) {
-		const guard = `${alias}.section_tipo = ${params.getPlaceholder(sectionTipo)}::text`;
+	const predicates = new Map<string, string>();
+	for (const sectionTipo of sectionTipos) {
 		const ids = allowed.get(sectionTipo);
-		if (ids === undefined) {
-			disjuncts.push(`(${guard})`);
-			continue;
-		}
-		anyFiltered = true;
-		disjuncts.push(`(${guard} AND ${allowedIdsIn(alias, ids)})`);
+		predicates.set(sectionTipo, ids === undefined ? '' : allowedIdsIn(alias, ids));
 	}
-	return anyFiltered ? `(${disjuncts.join(' OR ')})` : '';
+	return guardedSectionDisjunction(predicates, alias, params);
 }
 
 /**
@@ -1354,6 +1445,18 @@ async function hopNeedsProjectsFilter(
 }
 
 /**
+ * Is the hidden root record (dd128/-1) out of this hop's or aggregate's reach
+ * (SEC7-100)? Yes for its email, its name, any other field and every '!!' aggregate.
+ * Not for its USERNAME read through a stored locator: every "who" and "created by"
+ * column already shows it (root_user_hidden_tripwire), so a filter that could not
+ * reach it answered "root did nothing", and its negation listed root's own rows
+ * (RDA-190).
+ */
+function hidesRootUser(section: string, component: string | undefined): boolean {
+	return section === config.usersSectionTipo && component !== USERNAME_COMPONENT;
+}
+
+/**
  * The PATH ACL scope (SEC-02) handed to the conform stage.
  *
  * Built here rather than inline in buildSearchSql so that door keeps the
@@ -1375,13 +1478,14 @@ function buildPathScope(
 		door: 'search.path',
 		mainSectionTipos,
 		...(readFloor === undefined ? {} : { readFloor }),
-		recordPredicate: async ({ sectionTipo: hopSection, table: hopTable, alias: hopAlias }) => {
+		recordPredicate: async ({
+			sectionTipo: hopSection,
+			table: hopTable,
+			alias: hopAlias,
+			component,
+		}) => {
 			const parts: string[] = [];
-			// SEC7-100: hidden root record (dd128/-1) is excluded on path hops too,
-			// matching pushRootUserExclusion and scopedRowsSectionDisjunct.
-			if (hopSection === config.usersSectionTipo) {
-				parts.push(`${hopAlias}.section_id > 0`);
-			}
+			if (hidesRootUser(hopSection, component)) parts.push(`${hopAlias}.section_id > 0`);
 			if (
 				principal !== undefined &&
 				(await hopNeedsProjectsFilter(principal, skipProjectsFilter, hopTable, hopSection))
@@ -1493,9 +1597,16 @@ export async function buildRowsInScopeSql(
  *  1. the SAME sqo with `children_recursive:false` and NO pagination — the
  *     parent roots (pagination applies to the expanded set, never to the roots).
  *  2. every descendant of every root (getChildrenRecursive), then a rebuilt SQO
- *     whose filter is `(fixed_children_filter) AND (section_id IN parents+children)`,
- *     with `filter_by_locators` dropped (the roots are already resolved) so the
- *     locator pin cannot re-narrow the result back to the roots.
+ *     whose filter is `fixed_children_filter`, run WITHIN the parents+children
+ *     (SearchOptions.withinRecords), with `filter_by_locators` dropped (the roots
+ *     are already resolved) so the locator pin cannot re-narrow the result back
+ *     to the roots.
+ *
+ * THE SET IS ADDRESSED BY (section_tipo, section_id) (RDA-590). The walk crosses
+ * sections (one thesaurus under another's term); PHP pooled the bare ids into one
+ * section_id filter, so descendant B/33 selected the unrelated A/33 of a search
+ * over A — in the list, its count, the multi-delete and the propagate alike. A
+ * descendant outside the searched sections now selects nothing.
  *
  * WIRE: WC-2026-09-01-children-recursive-search — two deliberate divergences
  * from PHP, both in the caller's favour —
@@ -1548,33 +1659,9 @@ async function collectRecursiveDescendants(
 	return byLocator;
 }
 
-/**
- * `(fixed_children_filter) AND (section_id IN roots+descendants)` — PHP
- * generate_children_recursive_search:663-707 builds exactly one
- * component_section_id filter over the merged id list, whose path[0] carries the
- * first merged row's section (descendants first).
- */
-function childrenRecursiveFilter(
-	rows: readonly { section_id: number; section_tipo: string }[],
-	fixedChildrenFilter: unknown,
-): Record<string, unknown> {
-	const idFilter = [
-		{
-			q: rows.map((row) => row.section_id).join(','),
-			q_operator: null,
-			path: [
-				{
-					section_tipo: rows[0]?.section_tipo ?? '',
-					component_tipo: 'section_id',
-					model: 'component_section_id',
-					name: 'Id',
-				},
-			],
-		},
-	];
-	return fixedChildrenFilter === undefined || fixedChildrenFilter === null
-		? { $or: idFilter }
-		: { $and: [fixedChildrenFilter, { $or: idFilter }] };
+/** `fixed_children_filter` (a node or a bare leaf) as the filter of the expanded search. */
+function fixedChildrenNode(clause: unknown): Sqo['filter'] {
+	return clause === undefined || clause === null ? undefined : { $and: [clause as SqoFilterNode] };
 }
 
 async function buildChildrenRecursiveSql(
@@ -1586,8 +1673,9 @@ async function buildChildrenRecursiveSql(
 	const byLocator = await collectRecursiveDescendants(roots);
 
 	// No descendants: the roots ARE the answer — run the plain search so the
-	// caller's own limit/offset and full_count still apply.
-	if (byLocator.size === 0) {
+	// caller's own limit/offset and full_count still apply. With a fixed clause the
+	// roots answer to it as they do beside descendants (RDA-1387): the combined search.
+	if (byLocator.size === 0 && fixedChildrenNode(base.fixed_children_filter) === undefined) {
 		return await buildSearchSql({ ...base, children_recursive: false } as unknown as Sqo, options);
 	}
 
@@ -1595,14 +1683,18 @@ async function buildChildrenRecursiveSql(
 	for (const root of roots) {
 		byLocator.set(`${root.section_tipo}_${root.section_id}`, root);
 	}
-	const { filter_by_locators: _droppedLocators, ...withoutLocators } = base;
-	const combinedSqo = {
+	const { filter_by_locators: _droppedLocators, ...withoutLocators } = sqo;
+	const notRecursive = { children_recursive: false };
+	const combinedSqo: Sqo = {
 		...withoutLocators,
-		children_recursive: false,
-		filter: childrenRecursiveFilter([...byLocator.values()], base.fixed_children_filter),
-	} as unknown as Sqo;
+		...notRecursive,
+		filter: fixedChildrenNode(base.fixed_children_filter),
+	};
 
-	return await buildSearchSql(combinedSqo, options);
+	return await buildSearchSql(combinedSqo, {
+		...options,
+		withinRecords: [...byLocator.values()],
+	});
 }
 
 /**
@@ -1828,6 +1920,8 @@ interface WhereOptions {
 	includeRootUser?: boolean;
 	/** SearchOptions.recordIntent — main searches only (a nested row set reads). */
 	recordIntent?: RecordIntent;
+	/** SearchOptions.withinRecords — main searches only. */
+	withinRecords?: readonly RecordAddress[];
 	/** Enclosing `referenced_by` leaves (0 = a main search). */
 	depth: number;
 }
@@ -1838,7 +1932,9 @@ interface WhereOptions {
  * answer differently from the list of the same SQO):
  *   mainWhere  — the section pin, the Users root exclusion;
  *   whereParts — in a FIXED order: [the client filter tree], [the per-record
- *                ACL], [the dd478 allow-list], [filter_by_locators].
+ *                ACL], [the dd478 allow-list], [filter_by_locators], [the
+ *                expanded record set, withinRecords]. Asked PER TABLE ({@link composeFilterWhere}): the filter tree alone may
+ *                render differently on two tables of one search.
  * `nonAclWhereParts` counts the parts that are NOT the caller's ACL (PERF-10).
  * Every value binds through `params` — positional for a statement, NAMED
  * (NamedTokenCollector) for an embeddable fragment.
@@ -1850,7 +1946,7 @@ async function composeSearchWhere(
 	params: ParamsCollector,
 ): Promise<{
 	mainWhere: string[];
-	whereParts: string[];
+	wherePartsOf: (table: string) => string[];
 	nonAclWhereParts: number;
 	projectsFilterActive: boolean;
 }> {
@@ -1858,9 +1954,9 @@ async function composeSearchWhere(
 	// (projects + record ACL): the request's scope ledger records that it ran.
 	if (options.principal !== undefined) noteScopeConsulted();
 	const mainWhere = composeMainWhere(target, params, options.includeRootUser === true);
+	const filterByTable = await composeFilterWhere(sqo, target, options, params);
+	const filterSql = filterByTable.get(target.matrixTable) ?? '';
 	const whereParts: string[] = [];
-	const filterSql = await composeFilterWhere(sqo, target, options, params);
-	pushFragment(whereParts, filterSql);
 	const projectsFilter = await composeRecordAclWhere(
 		sqo,
 		target,
@@ -1888,10 +1984,16 @@ async function composeSearchWhere(
 	);
 	const locatorSql = composeLocatorWhere(sqo, target.alias, params);
 	pushFragment(whereParts, locatorSql);
+	const recordSetSql = composeRecordSetWhere(options.withinRecords, target.alias, params);
+	pushFragment(whereParts, recordSetSql);
 	return {
 		mainWhere,
-		whereParts,
-		nonAclWhereParts: (filterSql === '' ? 0 : 1) + (locatorSql === '' ? 0 : 1),
+		wherePartsOf: (table) => {
+			const parts: string[] = [];
+			pushFragment(parts, filterByTable.get(table) ?? '');
+			return [...parts, ...whereParts];
+		},
+		nonAclWhereParts: [filterSql, locatorSql, recordSetSql].filter((part) => part !== '').length,
 		projectsFilterActive: projectsFilter !== '',
 	};
 }
@@ -1958,7 +2060,29 @@ function pushRootUserExclusion(
 }
 
 /**
- * The client filter tree → one WHERE fragment ('' when it renders nothing).
+ * The searched tables grouped by what a filter leaf reads on them
+ * (search_store.ts leafReadClassOf), first-seen order. One table asks nothing.
+ */
+async function tablesByReadClass(tables: readonly string[]): Promise<string[][]> {
+	if (tables.length < 2) return [[...tables]];
+	const classes = new Map<string, string[]>();
+	for (const table of tables) {
+		const readClass = await leafReadClassOf(table);
+		classes.set(readClass, [...(classes.get(readClass) ?? []), table]);
+	}
+	return [...classes.values()];
+}
+
+/**
+ * The client filter tree → one WHERE fragment per searched table ('' when it
+ * renders nothing).
+ *
+ * PER TABLE (RDA-159): a leaf reads a table's own shape — the search stores its
+ * triggers feed, the `timestamp` column of the logs. Rendered once, for the first
+ * table, the other branches of a multi-section UNION were read with that table's
+ * shape: a text search beside Activity found none of its records, a relation
+ * search answered without the index check. Tables that read alike share one
+ * render, so the usual search builds the filter once.
  *
  * THE PATH ACL (SEC-02): every JOIN alias a multi-hop filter path opens is a
  * read of another section's records, and until 2026-08-28 the ACL was emitted
@@ -1980,8 +2104,24 @@ async function composeFilterWhere(
 	target: SearchTarget,
 	options: WhereOptions,
 	params: ParamsCollector,
+): Promise<Map<string, string>> {
+	const rendered = new Map<string, string>();
+	if (sqo.filter === undefined || sqo.filter === null) return rendered;
+	for (const tables of await tablesByReadClass(target.tables)) {
+		const filterSql = await renderFilterFor(sqo, target, tables, options, params);
+		for (const table of tables) rendered.set(table, filterSql);
+	}
+	return rendered;
+}
+
+/** The filter tree rendered for `tables`, which all read alike ({@link composeFilterWhere}). */
+async function renderFilterFor(
+	sqo: Sqo,
+	target: SearchTarget,
+	tables: readonly string[],
+	options: WhereOptions,
+	params: ParamsCollector,
 ): Promise<string> {
-	if (sqo.filter === undefined || sqo.filter === null) return '';
 	const filterAcl = new NamedTokenCollector(
 		`${HOP_ACL_TOKEN_PREFIX}${hopAclDepthTag(options.depth)}`,
 	);
@@ -1996,11 +2136,11 @@ async function composeFilterWhere(
 		await conformFilter(
 			sqo.filter as Record<string, unknown>,
 			target.alias,
-			target.matrixTable,
+			tables[0] as string,
 			filterScope,
 			options.depth,
 		),
-		target.tables,
+		tables,
 		filterAcl.tokenValues,
 	);
 	return parseConformedFilter(conformed, params);
@@ -2064,6 +2204,19 @@ async function gateableSectionsOf(sectionTipos: readonly string[]): Promise<stri
 }
 
 /**
+ * The pins are OR-ed, for every caller (RDA-231): the client schema refuses any other
+ * join, and a server-built 'AND' is refused here instead of answered as OR.
+ */
+function assertLocatorsAreOred(sqo: Sqo): void {
+	const op: unknown = sqo.filter_by_locators_op;
+	if (op === undefined || op === null || op === 'OR') return;
+	throw new DedaloError('search.invalid_sqo', {
+		message: `search assembler: filter_by_locators_op ${JSON.stringify(op)} is not applied to a record search`,
+		publicMessage: "filter_by_locators accepts only the 'OR' join",
+	});
+}
+
+/**
  * filter_by_locators (dedicated shape, PHP :1382) → one OR'd clause ('' when none).
  *
  * The section_tipo placeholders are memoed HERE, per value: every use is the
@@ -2073,6 +2226,7 @@ async function gateableSectionsOf(sectionTipos: readonly string[]): Promise<stri
  */
 function composeLocatorWhere(sqo: Sqo, alias: string, params: ParamsCollector): string {
 	if (!Array.isArray(sqo.filter_by_locators) || sqo.filter_by_locators.length === 0) return '';
+	assertLocatorsAreOred(sqo);
 	const tipoPlaceholders = new Map<string, string>();
 	const tipoPlaceholder = (tipo: string): string => {
 		let placeholder = tipoPlaceholders.get(tipo);
@@ -2096,6 +2250,33 @@ function composeLocatorWhere(sqo: Sqo, alias: string, params: ParamsCollector): 
 		return `( ${fields.join(' AND ')} )`;
 	});
 	return `(${locatorClauses.join(' OR ')})`;
+}
+
+/**
+ * {@link SearchOptions.withinRecords} → one arm per SECTION, its ids bound as ONE
+ * array ('' when the option is absent). Never a pooled id list: an id names a
+ * record only together with its section (RDA-590). The array keeps a subtree of
+ * thousands at two binds per section (MAX_STATEMENT_PARAMS).
+ */
+function composeRecordSetWhere(
+	records: readonly RecordAddress[] | undefined,
+	alias: string,
+	params: ParamsCollector,
+): string {
+	if (records === undefined) return '';
+	const idsBySection = new Map<string, number[]>();
+	for (const { section_tipo, section_id } of records) {
+		if (!fitsInt4Id(section_id)) continue; // int4 law: names no row (int4_id.ts)
+		const ids = idsBySection.get(section_tipo);
+		if (ids === undefined) idsBySection.set(section_tipo, [section_id]);
+		else ids.push(section_id);
+	}
+	const arms = [...idsBySection].map(
+		([sectionTipo, ids]) =>
+			`(${alias}.section_tipo = ${params.getPlaceholder(sectionTipo)}::text AND ` +
+			`${alias}.section_id = ANY(${params.getPlaceholder(`{${ids.join(',')}}`)}::integer[]))`,
+	);
+	return arms.length === 0 ? '(FALSE)' : `(${arms.join(' OR ')})`;
 }
 
 /**
@@ -2150,7 +2331,7 @@ export async function buildScopedRowSetSql(
 	},
 ): Promise<ScopedRowSet> {
 	const target = await resolveSearchTarget(sqo, options.alias);
-	const { mainWhere, whereParts } = await composeSearchWhere(
+	const { mainWhere, wherePartsOf } = await composeSearchWhere(
 		sqo,
 		target,
 		{
@@ -2159,7 +2340,6 @@ export async function buildScopedRowSetSql(
 		},
 		options.tokens,
 	);
-	const branchWhereAll = conjunctsOf(mainWhere, whereParts);
 	const alias = target.alias;
 	const columns =
 		options.withRelation === true
@@ -2167,7 +2347,7 @@ export async function buildScopedRowSetSql(
 			: `${alias}.section_tipo, ${alias}.section_id`;
 	const branch = (table: string) =>
 		bindBranchTable(
-			`SELECT ${columns} FROM ${table} AS ${alias} WHERE ${branchWhereAll.join(' AND ')}`,
+			`SELECT ${columns} FROM ${table} AS ${alias} WHERE ${conjunctsOf(mainWhere, wherePartsOf(table)).join(' AND ')}`,
 			table,
 		);
 	return {
@@ -2194,6 +2374,18 @@ async function buildPlainSearchSql(sqo: Sqo, options: SearchOptions): Promise<Se
 	);
 }
 
+/** The WHERE options of a statement's own (root) level. */
+function rootWhereOptions(options: SearchOptions): WhereOptions {
+	return {
+		...(options.principal === undefined ? {} : { principal: options.principal }),
+		...(options.readFloor === undefined ? {} : { readFloor: options.readFloor }),
+		includeRootUser: options.includeRootUser === true,
+		recordIntent: options.recordIntent,
+		withinRecords: options.withinRecords,
+		depth: 0,
+	};
+}
+
 /** The body of {@link buildPlainSearchSql}, rendering into `params`. */
 async function assemblePlainSearch(
 	sqo: Sqo,
@@ -2203,19 +2395,8 @@ async function assemblePlainSearch(
 	const target = await resolveSearchTarget(sqo);
 	const { sectionTipos, multiSection, mainSectionTipo, alias, tables, matrixTable } = target;
 	const principal = options.principal;
-	const { mainWhere, whereParts, nonAclWhereParts, projectsFilterActive } =
-		await composeSearchWhere(
-			sqo,
-			target,
-			{
-				...(principal === undefined ? {} : { principal }),
-				...(options.readFloor === undefined ? {} : { readFloor: options.readFloor }),
-				includeRootUser: options.includeRootUser === true,
-				recordIntent: options.recordIntent,
-				depth: 0,
-			},
-			params,
-		);
+	const { mainWhere, wherePartsOf, nonAclWhereParts, projectsFilterActive } =
+		await composeSearchWhere(sqo, target, rootWhereOptions(options), params);
 	// The ORDER paths' ACL scope (SEC-02): the same builders as the filter's,
 	// minted as named tokens and bound only for a join that is emitted (RCZ-109).
 	const orderAcl = new NamedTokenCollector(ORDER_HOP_ACL_TOKEN_PREFIX);
@@ -2237,7 +2418,7 @@ async function assemblePlainSearch(
 		joinFragments,
 		pathScope,
 		matrixTable,
-		{ orderAcl, params },
+		{ orderAcl, params, callerIndependent: options.callerIndependentOrder },
 	);
 
 	// Flatten the explicit-order shape when DISTINCT ON is provably a no-op:
@@ -2298,8 +2479,10 @@ async function assemblePlainSearch(
 	// Every part is ONE conjunct (conjunctsOf). A shallow leaf that reads its
 	// own table ('!!' aggregate, children scan) names it as BRANCH_TABLE_TOKEN:
 	// bound here to the main table, and per branch in the UNION below (RCX-278).
-	const branchWhereAll = conjunctsOf(mainWhere, whereParts);
-	const whereAll = branchWhereAll.map((part) => bindBranchTable(part, matrixTable));
+	const whereParts = wherePartsOf(matrixTable);
+	const whereAll = conjunctsOf(mainWhere, whereParts).map((part) =>
+		bindBranchTable(part, matrixTable),
+	);
 	const whereSql = whereAll.length > 0 ? `\nWHERE ${whereAll.join('\n AND ')}` : '';
 	let queryInside = `SELECT ${select.join(',\n')}\nFROM ${fromClause}${whereSql}`;
 	const countScope: BrowseCountScope = {
@@ -2312,17 +2495,14 @@ async function assemblePlainSearch(
 		countSql: `SELECT ${countColumn}\nFROM ${fromClause}${whereSql}`,
 	};
 
-	// --- multi-section UNION ALL (exact-substring FROM swap, PHP :1035) ---------
+	// --- multi-section UNION ALL (one branch per table, its own filter render) ---
 	if (multiSection && tables.length > 1) {
-		const needle = `FROM ${matrixTable} AS ${alias}`;
-		const branchWhereSql = `\nWHERE ${branchWhereAll.join('\n AND ')}`;
-		const branchInside = `SELECT ${select.join(',\n')}\nFROM ${fromClause}${branchWhereSql}`;
-		const branches = [queryInside];
-		for (const table of tables.slice(1)) {
-			const swapped = branchInside.replace(needle, `FROM ${table} AS ${alias}`);
-			branches.push(bindBranchTable(swapped, table));
-		}
-		queryInside = branches.join('\nUNION ALL\n');
+		const branches = tables.slice(1).map((table) => {
+			const where = conjunctsOf(mainWhere, wherePartsOf(table)).join('\n AND ');
+			const from = `${table} AS ${alias}${joinsSql}`;
+			return bindBranchTable(`SELECT ${select.join(',\n')}\nFROM ${from}\nWHERE ${where}`, table);
+		});
+		queryInside = [queryInside, ...branches].join('\nUNION ALL\n');
 	}
 
 	// --- full_count wrapper -------------------------------------------------------

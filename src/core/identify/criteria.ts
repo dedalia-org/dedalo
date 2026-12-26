@@ -108,8 +108,46 @@ function toNumericLiteral(value: number): string | null {
 	return /^-?\d+(\.\d+)?$/.test(fixed) ? fixed : null;
 }
 
+/** Digits a measurement is compared to: past them a double holds rounding noise, not data. */
+const MAX_DECIMALS = 10;
+
+/** The decimals a number is written with ('1.28' → 2, 1e-7 → 7), at most {@link MAX_DECIMALS}. */
+function decimalsOf(value: number): number {
+	const [mantissa = '', exponent = '0'] = String(value).split('e');
+	const written = (mantissa.split('.')[1] ?? '').length - Number(exponent);
+	return Math.min(Math.max(written, 0), MAX_DECIMALS);
+}
+
+/**
+ * `value` in the decimals its operands were WRITTEN with. A difference or a window bound is
+ * computed in doubles (1.28 - 1.13 is 0.15000000000000013), so judged raw, two measurements
+ * exactly the tolerance apart disagree about half the time (RDA-809). THE one rounding: the
+ * pool window, the scorer and the cluster consensus all use it.
+ */
+export function roundToOperands(value: number, ...operands: number[]): number {
+	return Number(value.toFixed(Math.max(...operands.map(decimalsOf))));
+}
+
+/** A criterion's tolerance as a distance: unset is 0, and its sign says nothing. */
+export function toleranceOf(criterion: Pick<Criterion, 'tolerance'>): number {
+	return Math.abs(criterion.tolerance ?? 0);
+}
+
+/**
+ * The years a dated range reaches with its criterion's tolerance (whole years). THE one
+ * window: the pool query and the scorer both read it, so a candidate the tolerance admits
+ * is never scored as a disagreement (RDA-444).
+ */
+export function yearWindow(
+	range: { from: number; to: number },
+	criterion: Pick<Criterion, 'tolerance'>,
+): [from: number, through: number] {
+	const years = Math.trunc(toleranceOf(criterion));
+	return [secondsToYear(range.from) - years, secondsToYear(range.to) + years];
+}
+
 /** Virtual-calendar seconds → the whole year they fall in (floor, negatives included). */
-function secondsToYear(seconds: number): number {
+export function secondsToYear(seconds: number): number {
 	return Math.floor(seconds / SECONDS_PER_VIRTUAL_YEAR);
 }
 
@@ -133,16 +171,53 @@ function locatorLeaf(locator: ValueLocator, path: CriterionPathStep[]): SqoFilte
 }
 
 /**
+ * The candidates dated inside a window of whole YEARS (the unit `tolerance` is measured
+ * in), in the container the component's date_mode compares (builders/builder_date.ts).
+ * An object q keeps a negative year intact; the plain-text branch would read a leading
+ * '-' as an operator.
+ *
+ * - 'range' stores spans: a typed start + end asks for the spans that OVERLAP them.
+ * - 'period' stores a duration, under `period`; every other mode one date, under
+ *   `start`: two bounds on it. The upper one is '<' the year AFTER the last, so the
+ *   whole last year is inside.
+ */
+function yearWindowFilter(
+	[from, through]: [from: number, through: number],
+	path: readonly CriterionPathStep[],
+	dateMode: string | undefined,
+): CriterionFilter {
+	if (dateMode === 'range') {
+		const q = { start: { year: from }, end: { year: through } };
+		return { q, path: sqoPath(path) } as SqoFilterLeaf;
+	}
+	const container = dateMode === 'period' ? 'period' : 'start';
+	const bound = (year: number, operator: string) => ({
+		q: { [container]: { year } },
+		q_operator: operator,
+		path: sqoPath(path),
+	});
+	return { $and: [bound(from, '>='), bound(through + 1, '<')] } as SqoFilterNode;
+}
+
+/**
  * Compile ONE criterion + the seed's value at its path into the SQO filter that
  * finds other records agreeing on it.
  *
  * Returns null when the criterion cannot be expressed as a filter: an
- * `image_similarity` criterion (routed to the vector store by the caller, never
- * SQL), or a value whose kind does not match the mode (a `numeric_tolerance`
- * criterion pointed at a text component — a profile authoring error the caller
- * should surface, not a query).
+ * `image_similarity` criterion, or a value whose kind does not match the mode (a
+ * `numeric_tolerance` criterion pointed at a text component). Neither reaches here from
+ * a stored profile: `validateProfilePaths` refuses both when the profile loads
+ * (RDA-807, RDA-808).
+ *
+ * `dateMode` is the `date_mode` of the component a `date_overlap` path ends in
+ * (search/conform.ts leafDateMode; undefined = the default 'date'): the date builder
+ * reads one container per mode and refuses a value in another (RDA-1654).
  */
-export function criterionToSqoLeaf(criterion: Criterion, value: CriterionValue): object | null {
+export function criterionToSqoLeaf(
+	criterion: Criterion,
+	value: CriterionValue,
+	dateMode?: string,
+): object | null {
 	const path = criterion.path;
 	if (path.length === 0) return null;
 
@@ -207,13 +282,13 @@ export function criterionToSqoLeaf(criterion: Criterion, value: CriterionValue):
 		// ── numbers within `tolerance` ─────────────────────────────────────────
 		case 'numeric_tolerance': {
 			if (value.kind !== 'number') return null;
-			const tolerance = Math.abs(criterion.tolerance ?? 0);
+			const tolerance = toleranceOf(criterion);
 			const leaves: CriterionFilter[] = [];
 			for (const number of value.values) {
 				// The number builder's BETWEEN lives inside q as '<low>...<high>'
 				// (builders/builder_number.ts:57-66) — there is no q_operator for it.
-				const low = toNumericLiteral(number - tolerance);
-				const high = toNumericLiteral(number + tolerance);
+				const low = toNumericLiteral(roundToOperands(number - tolerance, number, tolerance));
+				const high = toNumericLiteral(roundToOperands(number + tolerance, number, tolerance));
 				if (low === null || high === null) continue;
 				leaves.push({ q: `${low}...${high}`, path: sqoPath(path) } as SqoFilterLeaf);
 			}
@@ -223,39 +298,17 @@ export function criterionToSqoLeaf(criterion: Criterion, value: CriterionValue):
 		// ── date ranges, widened by `tolerance` YEARS ──────────────────────────
 		case 'date_overlap': {
 			if (value.kind !== 'date') return null;
-			const toleranceYears = Math.trunc(Math.abs(criterion.tolerance ?? 0));
 			const leaves: CriterionFilter[] = [];
 			for (const range of value.ranges) {
-				// The ordinary-table date builder compares ONE jsonpath predicate,
-				// `@.start.time <op> t`, where t is derived from a Y[/M/D] q
-				// (builders/builder_date.ts:304-314) — so a window is TWO leaves, and
-				// its granularity is the YEAR (which is also what `tolerance` is
-				// measured in). Object q keeps negative years intact; the plain-text
-				// branch would read a leading '-' as an operator.
-				//
-				// HONEST NARROWING: this is "the candidate's START falls inside the
-				// seed's window", not true interval overlap — the builder has no
-				// handle on `end.time` (its range/period date_mode handlers are
-				// unported, ledgered in the builder's own header). A candidate whose
-				// span brackets the seed but starts earlier is missed. Widening
-				// `tolerance` is the curator's lever until those handlers land.
-				const fromYear = secondsToYear(range.from) - toleranceYears;
-				const throughYear = secondsToYear(range.to) + toleranceYears;
-				leaves.push({
-					$and: [
-						{ q: { start: { year: fromYear } }, q_operator: '>=', path: sqoPath(path) },
-						// '<' the year AFTER the last one, so the whole upper year is inside.
-						{ q: { start: { year: throughYear + 1 } }, q_operator: '<', path: sqoPath(path) },
-					],
-				} as SqoFilterNode);
+				leaves.push(yearWindowFilter(yearWindow(range, criterion), path, dateMode));
 			}
 			return anyOf(leaves);
 		}
 
 		// ── not an SQL question at all ─────────────────────────────────────────
 		case 'image_similarity':
-			// Visual similarity lives in the vector index; the caller routes this
-			// criterion there and intersects the result with the SQO candidate pool.
+			// Visual similarity lives in the vector index and no leg compares it yet, so
+			// `validateProfilePaths` refuses a profile that scores by it (RDA-807).
 			return null;
 
 		default:
@@ -286,13 +339,14 @@ export function criterionToSqoLeaf(criterion: Criterion, value: CriterionValue):
 export function criteriaToFilter(
 	criteria: readonly Criterion[],
 	values: ReadonlyMap<string, CriterionValue | null>,
+	dateModes: ReadonlyMap<string, string | undefined> = new Map(),
 ): SqoFilterNode | null {
 	const items: CriterionFilter[] = [];
 	for (const criterion of criteria) {
 		if (!criterion.required || criterion.role === 'ignored') continue;
 		const value = values.get(criterion.id);
 		if (value === undefined || value === null) continue;
-		const compiled = criterionToSqoLeaf(criterion, value);
+		const compiled = criterionToSqoLeaf(criterion, value, dateModes.get(criterion.id));
 		if (compiled === null) continue;
 		items.push(compiled as CriterionFilter);
 	}

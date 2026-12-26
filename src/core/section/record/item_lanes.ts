@@ -32,6 +32,7 @@ import { isLangSlicedKey, isLangSlicedModel } from '../../components/registry.ts
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { NOLAN } from '../../relations/main_lanes.ts';
 import { currentDataLang } from '../../resolve/request_lang.ts';
+import { itemsOfChange } from './change_items.ts';
 
 /** Whether the key is sliced by its items' language but not by its class. */
 export function isItemLaneKey(model: string, translatable: boolean): boolean {
@@ -67,22 +68,15 @@ interface NamedId {
 	remove: boolean;
 }
 
-/** Every item id a set_data value writes into lane L. */
-function setDataIds(value: unknown): NamedId[] {
-	const values = Array.isArray(value) ? value : [];
-	return values.map((item) => ({ id: idOfValue(item), remove: false }));
-}
-
 /**
  * Every id a change names: an update/insert its own `id`, else its value's; a
  * set_data EVERY item id of its value (a set_data writes those ids into lane
  * L); a remove the id it deletes (a remove matches the WHOLE array).
  */
 function namedIds(change: { action?: string; id?: unknown; value?: unknown }): NamedId[] {
-	if (change.action === 'set_data') return setDataIds(change.value);
 	if (change.action === 'remove') return [{ id: presentId(change.id), remove: true }];
-	if (change.action !== 'update' && change.action !== 'insert') return [];
-	return [{ id: presentId(change.id) ?? idOfValue(change.value), remove: false }];
+	const target = change.action === 'set_data' ? null : presentId(change.id);
+	return itemsOfChange(change).map((item) => ({ id: target ?? idOfValue(item), remove: false }));
 }
 
 /** The language of an item (null: untagged). */
@@ -91,16 +85,20 @@ function langOf(item: unknown): string | null {
 	return typeof lang === 'string' && lang !== '' ? lang : null;
 }
 
-/** The language of EVERY stored item carrying `id` (an id may be shared by legacy data). */
-function storedLangsOf(items: readonly unknown[], id: unknown): (string | null)[] {
-	return items
-		.filter(
-			(item) =>
-				item !== null &&
-				typeof item === 'object' &&
-				normalizedId((item as { id?: unknown }).id) === id,
-		)
-		.map(langOf);
+/**
+ * Stored id → the language of EVERY item carrying it (an id may be shared by legacy
+ * data). One pass: the check costs incoming + stored, never their product (RDA-639).
+ */
+function storedLangsById(items: readonly unknown[]): Map<unknown, (string | null)[]> {
+	const byId = new Map<unknown, (string | null)[]>();
+	for (const item of items) {
+		if (item === null || typeof item !== 'object') continue;
+		const id = normalizedId((item as { id?: unknown }).id);
+		const langs = byId.get(id);
+		if (langs === undefined) byId.set(id, [langOf(item)]);
+		else langs.push(langOf(item));
+	}
+	return byId;
 }
 
 /**
@@ -134,8 +132,9 @@ export function assertItemLaneTargets(
 	coordinates: { section_tipo: string; section_id: number; tipo: string },
 ): void {
 	if (!isItemLaneKey(law.model, law.translatable)) return;
+	const stored = storedLangsById(items);
 	for (const { id, remove } of changes.flatMap(namedIds)) {
-		const owner = id === null ? null : foreignOwner(storedLangsOf(items, id), law.lane, remove);
+		const owner = id === null ? null : foreignOwner(stored.get(id) ?? [], law.lane, remove);
 		if (owner === null) continue;
 		throw new DedaloError('request.invalid', {
 			message: `saveComponentData: item ${String(id)} of ${law.model} belongs to ${owner}, not to the save's language ${law.lane} — a translatable media item is saved in its own language`,

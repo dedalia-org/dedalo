@@ -5,7 +5,7 @@
   subtree, at any depth" (menu and permissions tree identical), with an anti-lockout guard on the
   static `AREAS_DENY`. T2-SC-5 (fold the area-root pick into the one sibling order). Code:
   `src/core/concepts/area.ts` (`applyAreasDeny`, `AREAS_DENY_GUARDED_MODELS`),
-  `src/core/api/handlers/menu.ts` (`getOntologyAreas`, `collectAreaRows`),
+  `src/core/api/handlers/menu.ts` (`getOntologyAreas`), `src/core/ontology/area_walk.ts` (`shownAreaRows`, `collectAreaRows`),
   `src/core/resolve/security_access_datalist.ts` (`getAreas`, `loadOntologySnapshot`,
   `getChildrenOfThis`), `src/core/area_maintenance/widgets/config_areas.ts` (guarded set).
 - **Shape before (PHP):** `area::get_areas()` checked the deny when ADDING a node: a denied ROOT

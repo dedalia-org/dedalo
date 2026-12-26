@@ -44,7 +44,12 @@ const SITUATION = situation({
 const ROOT: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
 const KEY_DIR = 'zzjs_upload';
 
-async function upload(fileName: string, content: string, stage?: (path: string) => void) {
+async function upload(
+	fileName: string,
+	content: string,
+	stage?: (path: string) => void,
+	processOptions?: Record<string, unknown>,
+) {
 	const dir = stagingDir(-1, KEY_DIR);
 	mkdirSync(dir, { recursive: true });
 	writeFileSync(join(dir, fileName), content);
@@ -60,6 +65,7 @@ async function upload(fileName: string, content: string, stage?: (path: string) 
 			section_tipo: 'zzjs1',
 			section_id: 1,
 			file_data: { key_dir: KEY_DIR, tmp_name: fileName, extension: 'json', name: fileName },
+			process_options: processOptions,
 		},
 	});
 }
@@ -100,6 +106,26 @@ describe.if(DB_READY)('tool_upload into a component_json', () => {
 		const stored = (await storedValue()) as { value?: unknown }[];
 		expect(stored?.[0]?.value).toEqual({ a: [1, 2], b: 'x' });
 		expect(existsSync(join(stagingDir(-1, KEY_DIR), 'good.json'))).toBe(false);
+	});
+
+	test('process_options it cannot honour are refused, the staged file and the value kept', async () => {
+		const before = await storedValue();
+		for (const options of [{ ocr: true }, { crop: true }]) {
+			const error = await upload('options.json', '{"a":9}', undefined, options).then(
+				() => null,
+				(e: unknown) => e as { code?: string },
+			);
+			expect(error?.code, JSON.stringify(options)).toBe('request.invalid_options');
+			expect(existsSync(join(stagingDir(-1, KEY_DIR), 'options.json'))).toBe(true);
+			expect(await storedValue()).toEqual(before);
+		}
+		// what the panel sends for every upload: OCR not asked for
+		const plain = await upload('plain.json', '{"a":9}', undefined, { ocr: false, ocr_lang: null });
+		expect((plain as { data?: unknown }).data).toEqual({
+			original_file_name: 'plain.json',
+			extension: 'json',
+			derivative_errors: [],
+		});
 	});
 
 	test('invalid JSON is refused and writes nothing', async () => {

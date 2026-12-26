@@ -7,14 +7,15 @@
  * so there is one place the /v1/sites shape is defined.
  */
 
-import { readManifest, type SiteManifest } from './manifest';
-import { listSlugs } from './workspace';
-import { declaredSurface, siteUrl } from './webspace';
+import { type BuildStatus, latestBuild } from '../build/builder';
 import { currentRelease } from '../build/promote';
 import { getSessionState } from '../sessions/manager';
-import { latestBuild, type BuildStatus } from '../build/builder';
+import { readManifest, type SiteManifest } from './manifest';
+import { declaredSurface, type SiteTableEntry, siteTable, siteUrl, WebspaceError } from './webspace';
+import { listSlugs } from './workspace';
 
 export interface SiteStatus {
+  slug: string;
   manifest: SiteManifest;
   session: { state: 'idle' | 'running' | 'interrupted' | 'error'; session_id: string | null };
   last_build: BuildStatus | null;
@@ -36,6 +37,7 @@ export async function siteStatus(slug: string): Promise<SiteStatus> {
   const release = preprod ? await currentRelease(preprod) : null;
 
   return {
+    slug,
     manifest,
     session,
     last_build,
@@ -45,12 +47,48 @@ export async function siteStatus(slug: string): Promise<SiteStatus> {
 }
 
 /**
- * The status of every site, for the list view. One site whose status cannot be assembled
- * (a corrupt manifest, a half-deleted workspace) is dropped rather than failing the whole
- * listing — a single broken site must not blank the operator's entire dashboard.
+ * A site the list must show and whose status cannot be assembled. `manifest_unreadable`: its
+ * site.json cannot be read (a run rewrote it). `workspace_missing`: it was deleted without a purge,
+ * and production still serves it. Each names what is public, so it can be rolled back or purged.
  */
-export async function allSiteStatuses(): Promise<SiteStatus[]> {
+export interface BrokenSite {
+  slug: string;
+  manifest: null;
+  problem: 'manifest_unreadable' | 'workspace_missing';
+  production: { url: string; release: string } | null;
+}
+
+/**
+ * Every site, for the list view. One whose status cannot be assembled does not fail the listing,
+ * and is not left out of it either: it was dropped, so a run that broke its site.json made a live
+ * site vanish from the only screen that could show or delete it (RDA-427).
+ */
+export async function allSiteStatuses(): Promise<(SiteStatus | BrokenSite)[]> {
   const slugs = await listSlugs();
-  const statuses = await Promise.all(slugs.map(slug => siteStatus(slug).catch(() => null)));
-  return statuses.filter((s): s is SiteStatus => s !== null);
+  const rows = declaredRows();
+  const listed = slugs.map(slug =>
+    siteStatus(slug).catch((error: unknown) => {
+      console.error(`[sites] the status of '${slug}' could not be read:`, error);
+      return brokenSite(slug, 'manifest_unreadable', rows.get(slug));
+    }),
+  );
+  const gone = [...rows.values()].filter(row => !slugs.includes(row.slug));
+  const orphans = await Promise.all(gone.map(row => brokenSite(row.slug, 'workspace_missing', row)));
+  return [...(await Promise.all(listed)), ...orphans.filter(site => site.production !== null)];
+}
+
+/** The provisioner's rows by slug; none when the table cannot be read, which the listing survives. */
+function declaredRows(): Map<string, SiteTableEntry> {
+  try {
+    return new Map(siteTable().entries.map(row => [row.slug, row]));
+  } catch (error) {
+    if (!(error instanceof WebspaceError)) throw error;
+    console.error('[sites] the site table could not be read for the listing:', error);
+    return new Map();
+  }
+}
+
+async function brokenSite(slug: string, problem: BrokenSite['problem'], row?: SiteTableEntry): Promise<BrokenSite> {
+  const release = row ? await currentRelease(row.surfaces.prod) : null;
+  return { slug, manifest: null, problem, production: row && release ? { url: siteUrl(row, 'prod'), release } : null };
 }

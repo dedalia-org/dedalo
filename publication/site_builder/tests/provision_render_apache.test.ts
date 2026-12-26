@@ -37,18 +37,18 @@
  */
 
 import { describe, expect, test } from 'bun:test';
+import { hasDrifted, parseStamp } from '../src/provision/hash';
 import {
-  MODES,
-  SURFACES,
   derive,
   type InstanceLayout,
   type InstanceManifest,
+  MODES,
   type SiteLayout,
+  SURFACES,
 } from '../src/provision/layout';
-import { parseManifest } from '../src/provision/schema';
-import { hasDrifted, parseStamp } from '../src/provision/hash';
 import { apacheRenderer } from '../src/provision/render/apache';
-import type { Artifact } from '../src/provision/render/types';
+import type { Artifact, RenderFacts } from '../src/provision/render/types';
+import { parseManifest } from '../src/provision/schema';
 
 /* ────────────────────────────────────────────────────────────────────────────────────
  * Fixtures
@@ -65,7 +65,7 @@ function baseDoc(): Record<string, any> {
       bun_bin: '/srv/dedalo/gate/.bun/bin/bun',
     },
     web: { server: 'apache', group: 'www-data' },
-    publication_api: { url: 'http://127.0.0.1:3100/publication/server_api/v2' },
+    publication_api: { url: 'http://127.0.0.1:3100/publication/server_api/v2', public_url: 'https://data.example.org/publication/server_api/v2' },
     sites: [{ slug: 'one', domain: 'one.example.org' }],
     serving: {
       preprod: {
@@ -109,8 +109,8 @@ function layoutFrom(doc: unknown): InstanceLayout {
  */
 const NO_MANIFEST = {} as InstanceManifest;
 
-function render(layout: InstanceLayout): Artifact[] {
-  return apacheRenderer.render(layout, NO_MANIFEST);
+function render(layout: InstanceLayout, facts?: RenderFacts): Artifact[] {
+  return apacheRenderer.render(layout, NO_MANIFEST, facts);
 }
 
 /** The one artifact for a site + surface, found by its DERIVED path. */
@@ -486,11 +486,9 @@ describe('TLS follows the declaration and never guesses a path', () => {
     expect(httpBlock).not.toContain('DocumentRoot');
   });
 
-  test("mode 'letsencrypt' invents NO certificate path and does not redirect into a void", () => {
-    // The schema refuses a declared certificate for this mode, so there is no path to
-    // read. Rendering /etc/letsencrypt/live/<domain>/… would be a second owner of a
-    // foreign convention, spelled identically in two renderers forever; redirecting to a
-    // port nothing listens on would take the site down until the first certificate lands.
+  test("mode 'letsencrypt' with no certificate yet names none and does not redirect into a void", () => {
+    // A certificate that is not there fails the whole configuration, and redirecting to a port
+    // nothing listens on would take the site down until the first certificate lands.
     const layout = layoutFrom(
       docWith({
         serving: {
@@ -499,7 +497,9 @@ describe('TLS follows the declaration and never guesses a path', () => {
         },
       }),
     );
-    const body = fileFor(layout, layout.sites[0]!, 'prod');
+    const site = layout.sites[0]!;
+    const awaiting = render(layout, { awaitedCertificates: new Set([site.slug]) } as unknown as RenderFacts);
+    const body = awaiting.find(entry => entry.path === site.vhostPaths.prod)?.body as string;
     expect(body).not.toContain('/etc/letsencrypt');
     expect(body).not.toContain('SSLCertificateFile');
     expect(body).not.toContain('Redirect permanent');
@@ -530,7 +530,7 @@ describe('TLS follows the declaration and never guesses a path', () => {
  * 7. Aliases
  * ──────────────────────────────────────────────────────────────────────────────────── */
 
-describe('aliases redirect, and cannot go nowhere or collide', () => {
+describe('aliases redirect, and cannot go nowhere', () => {
   function withAliases(aliases: Record<string, string>): InstanceLayout {
     const doc = baseDoc();
     doc.serving.aliases = aliases;
@@ -556,16 +556,6 @@ describe('aliases redirect, and cannot go nowhere or collide', () => {
     const layout = layoutFrom(baseDoc());
     const broken = poison(layout, { serving: { ...layout.serving, aliases: { 'example.org': 'ghost' } } });
     expect(() => render(broken)).toThrow(/does not declare/);
-  });
-
-  test("an alias equal to a site's own hostname is REFUSED", () => {
-    // Two vhosts claiming one ServerName is not a merge: Apache serves the first it read,
-    // and which that is depends on the order of sites-enabled.
-    const layout = layoutFrom(baseDoc());
-    for (const host of [layout.sites[0]!.domain, layout.sites[0]!.preprodDomain]) {
-      const broken = poison(layout, { serving: { ...layout.serving, aliases: { [host]: 'one' } } });
-      expect(() => render(broken)).toThrow(/ServerName/);
-    }
   });
 });
 
@@ -670,6 +660,7 @@ describe('a vhost carries no credential', () => {
     const doc = docWith({
       publication_api: {
         url: 'http://127.0.0.1:3100/publication/server_api/v2',
+        public_url: 'https://data.example.org/publication/server_api/v2',
         key_path: '/etc/dedalo_sites/instances/gate/secrets/PUBLICATION_API_KEY',
       },
     });

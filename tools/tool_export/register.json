@@ -175,7 +175,7 @@
       {
         "id": 1,
         "lang": "lg-nolan",
-        "value": "2.0.3"
+        "value": "2.0.4"
       }
     ],
     "dd1328": [
@@ -851,6 +851,106 @@
             "lang": "lg-nep",
             "name": "references_not_in_raw",
             "value": "Dédalo (Raw) ढाँचामा गणना गरिएका सम्बन्धहरू निर्यात हुँदैनन्"
+          },
+          {
+            "lang": "lg-eng",
+            "name": "derived_not_applicable",
+            "value": "This option no longer applies to this field. Uncheck it to export"
+          },
+          {
+            "lang": "lg-spa",
+            "name": "derived_not_applicable",
+            "value": "Esta opción ya no se aplica a este campo. Desmárquela para exportar"
+          },
+          {
+            "lang": "lg-cat",
+            "name": "derived_not_applicable",
+            "value": "Aquesta opció ja no s'aplica a aquest camp. Desmarqueu-la per exportar"
+          },
+          {
+            "lang": "lg-fra",
+            "name": "derived_not_applicable",
+            "value": "Cette option ne s'applique plus à ce champ. Décochez-la pour exporter"
+          },
+          {
+            "lang": "lg-ita",
+            "name": "derived_not_applicable",
+            "value": "Questa opzione non si applica più a questo campo. Deselezionarla per esportare"
+          },
+          {
+            "lang": "lg-deu",
+            "name": "derived_not_applicable",
+            "value": "Diese Option gilt für dieses Feld nicht mehr. Zum Exportieren abwählen"
+          },
+          {
+            "lang": "lg-ell",
+            "name": "derived_not_applicable",
+            "value": "Αυτή η επιλογή δεν ισχύει πλέον για αυτό το πεδίο. Αποεπιλέξτε την για εξαγωγή"
+          },
+          {
+            "lang": "lg-por",
+            "name": "derived_not_applicable",
+            "value": "Esta opção já não se aplica a este campo. Desmarque-a para exportar"
+          },
+          {
+            "lang": "lg-eus",
+            "name": "derived_not_applicable",
+            "value": "Aukera hau ez zaio jada eremu honi aplikatzen. Desmarkatu esportatzeko"
+          },
+          {
+            "lang": "lg-nep",
+            "name": "derived_not_applicable",
+            "value": "यो विकल्प यस क्षेत्रमा अब लागू हुँदैन। निर्यात गर्न यसलाई हटाउनुहोस्"
+          },
+          {
+            "lang": "lg-eng",
+            "name": "derived_not_applicable_short",
+            "value": "(no longer applies)"
+          },
+          {
+            "lang": "lg-spa",
+            "name": "derived_not_applicable_short",
+            "value": "(ya no se aplica)"
+          },
+          {
+            "lang": "lg-cat",
+            "name": "derived_not_applicable_short",
+            "value": "(ja no s'aplica)"
+          },
+          {
+            "lang": "lg-fra",
+            "name": "derived_not_applicable_short",
+            "value": "(ne s'applique plus)"
+          },
+          {
+            "lang": "lg-ita",
+            "name": "derived_not_applicable_short",
+            "value": "(non si applica più)"
+          },
+          {
+            "lang": "lg-deu",
+            "name": "derived_not_applicable_short",
+            "value": "(gilt nicht mehr)"
+          },
+          {
+            "lang": "lg-ell",
+            "name": "derived_not_applicable_short",
+            "value": "(δεν ισχύει πλέον)"
+          },
+          {
+            "lang": "lg-por",
+            "name": "derived_not_applicable_short",
+            "value": "(já não se aplica)"
+          },
+          {
+            "lang": "lg-eus",
+            "name": "derived_not_applicable_short",
+            "value": "(jada ez da aplikatzen)"
+          },
+          {
+            "lang": "lg-nep",
+            "name": "derived_not_applicable_short",
+            "value": "(अब लागू हुँदैन)"
           },
           {
             "lang": "lg-eng",

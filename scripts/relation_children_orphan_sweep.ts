@@ -22,6 +22,7 @@
 
 import { sweepRelationChildrenOrphans } from '../src/core/relations/children_orphan_sweep.ts';
 import { SUPERUSER_ID } from '../src/core/security/permissions.ts';
+import { registerCliWriteHooks } from './lib/cli_write_hooks.ts';
 
 function argValues(flag: string): string[] {
 	const values: string[] = [];
@@ -35,6 +36,7 @@ function argValues(flag: string): string[] {
 const apply = process.argv.includes('--apply');
 const sections = argValues('--section');
 
+if (apply) await registerCliWriteHooks();
 const result = await sweepRelationChildrenOrphans({
 	apply,
 	actor: SUPERUSER_ID,

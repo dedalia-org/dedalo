@@ -16,16 +16,16 @@
  *     before the next one is recorded — so the round's record in the host's runtime file
  *     (one per host, RUNTIME_MAX_BYTES each) is bounded by a window, never by the plan: a
  *     mass unpublish of hundreds of thousands of paths converges in one round instead of
- *     being refused `too_large` every period forever. The bound holds what a round LEAVES
- *     too (RCZ-164): paths the agent could not delete stay pending after their window's
- *     verify, so a window of FILE paths is recorded only while the host's pending weight
- *     is under one window — past it the paths wait for a later round (`deferred`), the
- *     marker windows still go out, and the grants and puts still run. And a host past its
- *     OWN bound (PENDING_DELETIONS_MAX_WEIGHT — its file less one window, for its other
- *     fields) records no new window at all: nothing of that window is sent (recorded
- *     first, always), it waits (`deferred`, the state `pending`), and the round still
- *     verifies, grants and puts. Each host has its own runtime file, so one host's
- *     undeletable debt never refuses another host's writes.
+ *     being refused `too_large` every period forever. What a round LEAVES is bounded too
+ *     (RCZ-164): paths the agent could not delete stay pending after their window's
+ *     verify, and a host past its OWN bound (PENDING_DELETIONS_MAX_WEIGHT — its file less
+ *     one window, for its other fields) records no NEW path: what is not recorded is not
+ *     sent (recorded first, always), it waits (`deferred`, the state `pending`, its number
+ *     in the log), while the paths already pending are re-sent, the windows after it still
+ *     run, and the round still verifies, grants and puts. That is the ONLY bound: a
+ *     smaller one left every newly withdrawn file on a host with some undeletable debt for
+ *     good (RDA-535). Each host has its own runtime file, so one host's undeletable debt
+ *     never refuses another host's writes.
  *  2. WITHDRAW, per window, in bounded target-lock units (MEDIA_COPY_UNIT_KEYS keys, then
  *     one MEDIA_DELETE_BATCH per unit): `media.mark false` for every key — the gate 404s
  *     from that instant — then `media.delete`. Every marker window precedes every file
@@ -83,7 +83,10 @@
  * invariant failure — never copied.
  *
  * A put that times out is DEFERRED (one file the link cannot push in time never starves
- * the files after it). Withdrawals are per key best-effort: a refused key never shields
+ * the files after it). A put that fails for its OWN file (unreadable here, or refused by the
+ * agent for that path) is named in the log and passed over (RDA-554): the files after it are
+ * still sent and the round settles `failed` / `put_failed`; only a run of such failures
+ * (PutFailures) stops the puts. Withdrawals are per key best-effort: a refused key never shields
  * the keys after it (a transient failure stops at once). Any other transport failure
  * (unreachable / timeout / busy) stops the round as `pending`, any other as `failed`; the CODE (never agent prose) goes to the runtime file and the
  * recorded deletions stay for the next round (Review Focus 3). A deletion still listed
@@ -104,6 +107,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import type { TargetLockOutcome } from '../../../core/diffusion_bridge/target_lock.ts';
 import { DedaloError } from '../../../core/errors/index.ts';
+import { emit } from '../../../core/log/emit.ts';
 import { absoluteFromRelative, requireMediaRoot } from '../../../core/media/path.ts';
 import {
 	hostStatus,
@@ -117,10 +121,12 @@ import {
 	type HostRuntime,
 	loadHostRuntime,
 	RUNTIME_MAX_BYTES,
-	updateHostRuntime,
 } from '../../../core/publication_host/runtime.ts';
-import { isAgentRefusal } from '../../../core/publication_host/wire.ts';
+import { pairingOf, updateRuntimeOfPairing } from '../../../core/publication_host/same_pairing.ts';
+import { isAgentFailure, isAgentRefusal } from '../../../core/publication_host/wire.ts';
+import { isLocalFileError } from './local_file_error.ts';
 import type { CopyPlan, DesiredFile } from './media_copy.ts';
+import { PutFailures } from './put_failures.ts';
 
 /** The actor every copy command carries (the agent's audit names it). */
 export const MEDIA_COPY_ACTOR = 'engine:media_copy';
@@ -143,6 +149,9 @@ export const LINKED_QUALITY = 'linked_quality';
  * paths stay pending; every other batch, the grants and the puts still ran.
  */
 export const DELETE_FAILED = 'delete_failed';
+
+/** The runtime error of a round in which some files could not be put for a reason of their own. */
+const PUT_FAILED = 'put_failed';
 
 /**
  * THE UNIT BOUND of a mark unit: at most this many keys per target-lock unit (grant,
@@ -283,7 +292,9 @@ export interface CopyApplyReport {
 	/** Puts undone: the record was unpublished while its bytes were in flight. */
 	compensated: number;
 	pending_deletions: number;
-	/** A DedaloError code, `internal.unexpected`, `deletion_unverified` or `linked_quality` — never prose. */
+	/** Files not put for a reason of their own (logged by path; PUT_FAILED). */
+	put_failed: number;
+	/** A DedaloError code, `internal.unexpected`, `deletion_unverified`, `put_failed` or `linked_quality` — never prose. */
 	error: string | null;
 }
 
@@ -362,6 +373,7 @@ function newReport(host: string): CopyApplyReport {
 		deleted: 0,
 		delete_failed: 0,
 		put: 0,
+		put_failed: 0,
 		published: 0,
 		skipped_unpublished: 0,
 		deferred: 0,
@@ -573,12 +585,9 @@ export function pendingDeletionsWeight(entries: readonly { path: string }[]): nu
 }
 
 /**
- * Record a window pending (header step 1) and answer the FILE paths to delete now. A path
- * already pending adds no weight and is always re-sent (a host fixed meanwhile converges);
- * a NEW path is recorded only while what the host has pending weighs under one window
- * (RCZ-164: undeletable paths stay pending after their verify, so without this the record
- * grew a window per window). Its marker keys are always recorded — a withdrawal is never
- * held behind files. `deferred` = new paths left for a later round.
+ * Record a window pending (header step 1) and answer what of it may be sent now: all of it
+ * within the host's own bound; past it, what was already pending (it adds no weight, and a
+ * host fixed meanwhile converges). `deferred` = new paths left for a later round.
  */
 async function recordWindow(
 	deps: Pick<CopyDeps, 'updateRuntime' | 'now'>,
@@ -586,19 +595,11 @@ async function recordWindow(
 	window: DeletionWindow,
 ): Promise<{ keys: string[]; paths: string[]; deferred: boolean }> {
 	const markers = window.keys.map(agentMarkerPath);
-	let paths = window.paths;
-	if (paths.length > 0) {
-		const pending = (await deps.updateRuntime(host, (cur) => cur)).pending_deletions;
-		if (pendingDeletionsWeight(pending) >= MEDIA_COPY_PENDING_WINDOW_BYTES) {
-			const known = new Set(pending.map((entry) => entry.path));
-			paths = window.paths.filter((path) => known.has(path));
-		}
-	}
-	const admitted = await recordWindowPending(deps, host, [...markers, ...paths]);
+	const admitted = await recordWindowPending(deps, host, [...markers, ...window.paths]);
 	const keys = window.keys.filter((key) => admitted.has(agentMarkerPath(key)));
 	// a key held back keeps its marker: none of this window's files go (unmark before delete)
 	const sendable =
-		keys.length === window.keys.length ? paths.filter((path) => admitted.has(path)) : [];
+		keys.length === window.keys.length ? window.paths.filter((path) => admitted.has(path)) : [];
 	return {
 		keys,
 		paths: sendable,
@@ -610,7 +611,9 @@ async function recordWindow(
  * One window: recorded pending, its keys unmarked, then (when every unmark unit took the
  * lock) the paths recordWindow admitted deleted. Answers whether the round may go on to the
  * next window, and the first non-transient unmark failure (thrown by the caller once the
- * windows ran). New paths left unrecorded stop the windows: the next round's (`deferred`).
+ * windows ran). FILES left unrecorded wait alone (`deferred`): a later window may hold paths
+ * already pending. A KEY left unrecorded stops the windows — it keeps its marker, and no file
+ * of a marked key is deleted (unmark before delete).
  */
 async function withdrawWindow(
 	deps: CopyDeps,
@@ -623,7 +626,8 @@ async function withdrawWindow(
 	if (!unmarked.acquired) return { goOn: false, failure: unmarked.failure };
 	const deleted = await deleteUnits(deps, host, recorded.paths, report);
 	if (recorded.deferred) report.deferred += 1;
-	return { goOn: deleted && !recorded.deferred, failure: unmarked.failure };
+	const allUnmarked = recorded.keys.length === window.keys.length;
+	return { goOn: deleted && allUnmarked, failure: unmarked.failure };
 }
 
 /**
@@ -868,6 +872,17 @@ function isKeyUnpublishedRefusal(error: unknown): boolean {
 	return isAgentRefusal(error, 'key_unpublished');
 }
 
+/**
+ * The bytes did not get through in time: our own deadline, or the agent's word that they stopped
+ * arriving (`body_invalid`: 30 s without a byte, host_agent util/body.ts bodyWithin).
+ */
+function isUnfinishedPut(error: unknown): boolean {
+	return (
+		(error instanceof DedaloError && error.code === 'publication_host.timeout') ||
+		isAgentRefusal(error, 'body_invalid')
+	);
+}
+
 type SendOutcome = 'sent' | 'timed_out' | 'refused';
 
 /**
@@ -891,7 +906,8 @@ async function sendOrDefer(
 			round.known.delete(file.key);
 			return 'refused';
 		}
-		if (!(error instanceof DedaloError) || error.code !== 'publication_host.timeout') throw error;
+		if (!isUnfinishedPut(error)) throw error;
+		// swallow:probe the file counts as landed and is asked for again in the next round
 		console.error(`[media_copy] ${round.host}: put ${file.path} timed out (deferred):`, error);
 		round.landed.set(file.key, [...(round.landed.get(file.key) ?? []), file.path]);
 		round.progress.landed++;
@@ -993,6 +1009,78 @@ async function putOne(round: Round, file: DesiredFile): Promise<void> {
 	round.report[PUT_FIELD[await putUnit(round, file)]] += 1;
 }
 
+/** The agent's refusals of ONE path or its bytes; every other `rejected` is about the host. */
+const PATH_REFUSALS = [
+	'media_path_refused',
+	'media_level_foreign',
+	'size_mismatch',
+	'hash_mismatch',
+] as const;
+
+/** A failure that belongs to one file, not to the host (`failed`: the agent answered a 5xx). */
+function isOneFileFailure(error: unknown): boolean {
+	return (
+		isLocalFileError(error) ||
+		isAgentFailure(error) ||
+		PATH_REFUSALS.some((reason) => isAgentRefusal(error, reason))
+	);
+}
+
+/** putOne, passing over a file that fails for a reason of its own; false = put no more. */
+async function putOrPassOver(
+	round: Round,
+	file: DesiredFile,
+	failures: PutFailures,
+): Promise<boolean> {
+	if (failures.skips(file.path)) {
+		round.report.put_failed += 1;
+		return true;
+	}
+	try {
+		await putOne(round, file);
+		failures.landed(file.path);
+		return true;
+	} catch (error) {
+		if (!isOneFileFailure(error)) throw error;
+		// swallow:probe the file counts in put_failed, which settles the round as failed
+		round.report.put_failed += 1;
+		emit({
+			severity: 'error',
+			subsystem: 'media_copy',
+			event: 'put_passed_over',
+			fields: { host: round.host, path: file.path },
+			error,
+		});
+		return !failures.noteFailure(file.path, isLocalFileError(error));
+	}
+}
+
+/** Name what the round left untried: its given-up folders, and the files after the stop. */
+function reportUntried(round: Round, failures: PutFailures, afterStop: number): void {
+	round.report.put_failed += afterStop;
+	const folders = failures.skippedFolders();
+	if (afterStop === 0 && Object.keys(folders).length === 0) return;
+	emit({
+		severity: 'error',
+		subsystem: 'media_copy',
+		event: 'puts_left_untried',
+		fields: { host: round.host, folders: JSON.stringify(folders), after_stop: afterStop },
+	});
+}
+
+/** The round's puts, the files that failed before last (put_failures.ts). */
+async function putAll(round: Round, files: readonly DesiredFile[]): Promise<void> {
+	const failures = new PutFailures(round.host);
+	const ordered = failures.order(files);
+	let tried = 0;
+	for (const file of ordered) {
+		await preempt(round);
+		tried += 1;
+		if (!(await putOrPassOver(round, file, failures))) break;
+	}
+	reportUntried(round, failures, ordered.length - tried);
+}
+
 async function runRound(
 	deps: CopyDeps,
 	host: string,
@@ -1021,10 +1109,7 @@ async function runRound(
 		round,
 		plan.mark.filter((mark) => mark.published).map((mark) => mark.key),
 	);
-	for (const file of plan.put) {
-		await preempt(round);
-		await putOne(round, file);
-	}
+	await putAll(round, plan.put);
 	if (round.reverify || progress.landed > 0) await verifyDeletions(deps, host, deleting);
 	progress.closed = true;
 }
@@ -1032,6 +1117,12 @@ async function runRound(
 function noteFailure(report: CopyApplyReport, error: unknown): void {
 	report.error = error instanceof DedaloError ? error.code : 'internal.unexpected';
 	console.error(`[media_copy] ${report.host}: round stopped (${report.error}):`, error);
+}
+
+/** What a round that ran to its end did not do, a withdrawal first; null = nothing. */
+function passedOverFailure(report: CopyApplyReport): string | null {
+	if (report.delete_failed > 0) return DELETE_FAILED;
+	return report.put_failed > 0 ? PUT_FAILED : null;
 }
 
 function finalState(
@@ -1043,7 +1134,8 @@ function finalState(
 	if (report.error !== null) {
 		return { state: TRANSIENT_CODES.has(report.error) ? 'pending' : 'failed', error: report.error };
 	}
-	if (report.delete_failed > 0) return { state: 'failed', error: DELETE_FAILED };
+	const passedOver = passedOverFailure(report);
+	if (passedOver !== null) return { state: 'failed', error: passedOver };
 	if (pending > 0 && report.deferred === 0 && !withdrawOnly)
 		return { state: 'failed', error: DELETION_UNVERIFIED };
 	if (linked > 0) return { state: 'failed', error: LINKED_QUALITY };
@@ -1232,22 +1324,23 @@ export function explicitCopyState(
 	return row.state;
 }
 
-const realTakesCopyIo: TakesCopyIo = {
+const realTakesCopyIo = (pairing: string | null): TakesCopyIo => ({
 	status: (name) => hostStatus(name),
 	lastState: async (name) => explicitCopyState((await loadHostRuntime(name))?.media_copy),
 	// The agent's non-copy answer (media_copy_status.ts nonCopyRuntime): `n/a`, stamped, only
-	// when the host holds nothing — its media routes are refused now, so nothing it holds can
+	// when the host holds nothing (a withdrawal recorded while its mode could not be read owes
+	// nothing either: RDA-406) — its media routes are refused now, so nothing it holds can
 	// be withdrawn or verified. A host withdrawn from copy mode while it still holds bytes or
 	// unverified deletions is `failed` / copy_mode_withdrawn, its debt kept (red, never a
 	// silent n/a: the old copy root may still be served).
 	markNotCopy: async (name) => {
 		const at = new Date().toISOString();
-		await updateHostRuntime(name, (cur) => ({
+		await updateRuntimeOfPairing(name, pairing, (cur) => ({
 			...cur,
 			media_copy: nonCopyRuntime(cur.media_copy, at),
 		}));
 	},
-};
+});
 
 /**
  * Is `name` a copy-mode host? The agent's own word (`status.media.mode`). When it cannot
@@ -1295,7 +1388,7 @@ function isUnreachableHostError(error: unknown): boolean {
 
 export async function hostTakesCopy(
 	name: string,
-	io: TakesCopyIo = realTakesCopyIo,
+	io: TakesCopyIo = realTakesCopyIo(pairingOf(name)),
 ): Promise<boolean> {
 	const answer = await tryReadHostCopyMode(io, name);
 	if (answer.kind !== 'ok') {

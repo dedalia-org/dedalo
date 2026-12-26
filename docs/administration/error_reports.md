@@ -11,8 +11,8 @@ installation has sent.
 
 ## For the administrator: how to report
 
-A small circular button sits at the bottom-right of every page (it is shown to
-global administrators only). Click it from wherever the problem occurred — a
+A tab sits on the right edge of every page. It is shown to the superuser, and to a
+global administrator whose profile grants the *Error report* tool. Click it from wherever the problem occurred — a
 record edit, a list, the thesaurus tree, an area dashboard, even a menu-less
 pop-up window. A dialog opens showing:
 

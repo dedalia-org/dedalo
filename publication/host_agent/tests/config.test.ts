@@ -12,14 +12,14 @@ import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:
 import { join } from 'node:path';
 import {
   ConfigError,
+  type ConfigSources,
   CREDENTIALS_DIR_VAR,
+  defaultEnvFilePath,
   ENV_FILE_VAR,
+  isUnspecifiedHost,
   KNOWN_KEYS,
   RETIRED_KEYS,
-  defaultEnvFilePath,
-  isUnspecifiedHost,
   resolveConfig,
-  type ConfigSources,
 } from '../src/config';
 import { MODES } from '../src/provision/layout';
 import { scratchPath } from './fixtures/instance';
@@ -133,7 +133,11 @@ describe('a valid configuration resolves', () => {
     expect(resolved.MAX_BUNDLE_BYTES).toBe(268435456);
     expect(resolved.MAX_BUNDLE_ENTRIES).toBe(200000);
     expect(resolved.TLS_HOST).toBeUndefined();
-    for (const key of Object.keys(resolved)) expect(KNOWN_KEYS).toContain(key);
+    // Derived, never a key of the file: where the provisioner put API v2 (config.ts v2Places).
+    const derived = ['V2_ROOT', 'V2_ENV_FILE'];
+    expect([resolved.V2_ROOT, resolved.V2_ENV_FILE]).toEqual([join(GATE_DIR, 'host', 'api_v2', 'gate'), join(GATE_DIR, 'etc', 'v2.env')]);
+    for (const key of derived) expect(KNOWN_KEYS).not.toContain(key);
+    for (const key of Object.keys(resolved)) if (!derived.includes(key)) expect(KNOWN_KEYS).toContain(key);
     expect(Object.isFrozen(resolved)).toBe(true);
   });
 

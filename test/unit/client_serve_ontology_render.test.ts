@@ -5,8 +5,9 @@
  * Split out of update_ontology, where the same readout sat as a collapsed
  * <details> under a destructive pull action. The assertions:
  *   1. it is the panel's own content, never a collapsed note again;
- *   2. the "Enabled" badge needs ALL THREE keys — a master missing its CORS
- *      origins fails every client from the browser, so two-of-three is not ready;
+ *   2. the "Enabled" badge needs the two keys a client's server meets, and no more:
+ *      only clients up to 7.0.0-beta.10 ask from the browser, so the CORS row is
+ *      optional and the sample does not open it to every origin;
  *   3. the server-provided endpoint reaches the DOM as a TEXT node (SEC-031);
  *   4. the pull panel no longer renders a second copy (one home, no drift);
  *   5. every label it reads exists in the master catalog (the fallbacks would
@@ -42,10 +43,13 @@ describe('serve_ontology client render', () => {
 		expect(flat).not.toContain("element_type:'details'");
 	});
 
-	test('the Enabled badge requires all three serving keys', () => {
+	test('the Enabled badge requires the two serving keys; CORS is an optional row', () => {
+		expect(flat).toContain('constready=serving.enabled===true&&serving.has_server_code===true;');
 		expect(flat).toContain(
-			'constready=serving.enabled===true&&serving.has_server_code===true&&serving.cors_enabled===true',
+			"ok:serving.cors_enabled===true,optional:true,k:'DEDALO_CORS_ALLOWED_ORIGINS'",
 		);
+		// the row's own key only: the .env sample must not carry the setting
+		expect(src).not.toContain('DEDALO_CORS_ALLOWED_ORIGINS=');
 	});
 
 	test('the endpoint url is a text node, never markup', () => {

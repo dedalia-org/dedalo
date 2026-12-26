@@ -80,6 +80,26 @@ describe('diffusion: MariaDB value refusals are named', () => {
 		});
 	});
 
+	// RDA-849: over the declared type's own limit, dropping the live column brings the same
+	// refusal back. The limit is in BYTES: 30,000 three-byte characters do not fit a TEXT.
+	for (const [name, value, bytes] of [
+		['one byte over', 'a'.repeat(65_536), 65_536],
+		['multibyte', '漢'.repeat(30_000), 90_000],
+	] as const) {
+		test(`longer than TEXT stores (${name}) → the bytes, the limit, the wider type; never a drop`, () => {
+			const error = rejectedValueError(
+				section,
+				[{ sectionId: 9, lang: 'lg-spa', columns: { long: value } }],
+				driverError(1406, "Data too long for column 'long' at row 1"),
+			);
+			expect(error?.message).toContain(`this value has ${bytes}`);
+			expect(error?.message).toContain('holds 65535 bytes');
+			expect(error?.message).toContain('field_mediumtext');
+			expect(error?.message).not.toContain('drop');
+			expect(error?.message).not.toContain('older and narrower');
+		});
+	}
+
 	test.each([
 		// 40 000 chars but 80 000 bytes: the limit is bytes, not characters
 		['field_text', 'é'.repeat(40_000), 'holds 65535 bytes; this value has 80000: widen the field'],

@@ -17,7 +17,7 @@ import * as instances from '../../../core/common/js/instances.js'
 // init
 const service_upload = await instances.get_instance({
     model               : 'service_upload',
-    allowed_extensions  : ['jpg','jpeg','png','tif','tiff','bmp','psd','raw','webp','heic','avif'],
+    allowed_extensions  : ['jpg','jpeg','png','tif','tiff','bmp','psd','webp','heic','avif'],
     mode                : 'edit',
     id_variant          : 'my_service', // optionally set to prevent id collisions
     caller              : self // object mandatory, normally a component, tool or section instance

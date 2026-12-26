@@ -35,11 +35,40 @@
  * params; only table names are interpolated, from a constant allowlist.
  */
 
-import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import {
+	existsSync,
+	linkSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	renameSync,
+	rmdirSync,
+	rmSync,
+	symlinkSync,
+	unlinkSync,
+	writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { config } from '../../src/config/config.ts';
+import { readEnv } from '../../src/config/env.ts';
 import { MATRIX_TABLE_ALLOWLIST } from '../../src/core/db/matrix.ts';
 import { insertMatrixRecordWithCounter } from '../../src/core/db/matrix_write.ts';
 import { runDetachedFromTransaction, sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { ensureRecordGenerationTable } from '../../src/core/db/record_generation.ts';
+import {
+	activityTable,
+	registerNativeDiffusionSqlDelete,
+	resetNativeDiffusionSqlDeleteForTests,
+} from '../../src/core/diffusion_bridge/diffusion_delete.ts';
+import {
+	drainMediaMoves,
+	pendingMediaMoves,
+	recordMediaMoves,
+} from '../../src/core/media/address_moves.ts';
+import { requireMediaRoot } from '../../src/core/media/path.ts';
 import {
 	type RagRecordEvent,
 	registeredRagRecordHook,
@@ -48,12 +77,19 @@ import {
 	unregisterSectionDataListener,
 } from '../../src/core/section_record/save_event.ts';
 import {
+	dropSituation,
+	ensureSituation,
+	situation,
+} from '../../src/core/test_data/situations/situation.ts';
+import {
 	executeChangesInLocators as executeChangesInLocatorsUnscoped,
 	movePrimaryRows as movePrimaryRowsUnscoped,
-	REBASE_PAGE_SIZE,
 	rebaseReferencingLocators as rebaseReferencingLocatorsUnscoped,
 } from '../../src/core/update/transform/locators.ts';
+import { REBASE_PAGE_SIZE } from '../../src/core/update/transform/reference_walk.ts';
 import { TransformRecorder } from '../../src/core/update/transform/report.ts';
+import { executeChangesInTipos } from '../../src/core/update/transform/tipos.ts';
+import { ensureDiffusionScratchTables } from '../helpers/diffusion_scratch_tables.ts';
 import { asTransformOperator } from '../helpers/transform_operator.ts';
 
 /** The executors as their job door runs them: under the operator's principal. */
@@ -1263,3 +1299,553 @@ test(
 	},
 	RUN_TIMEOUT,
 );
+
+// ---------------------------------------------------------------------------
+// The address carriers (address_carriers.ts): RDA-069, 070, 083, 020
+// ---------------------------------------------------------------------------
+
+/** Insert one row with a `misc` column (the access stores live there). */
+async function seedMisc(sectionId: number, misc: unknown): Promise<number> {
+	const id = await seedRow({ section_id: sectionId, section_tipo: REF_TIPO });
+	await sql.unsafe('UPDATE matrix_test SET misc = $2::text::jsonb WHERE id = $1', [
+		id,
+		JSON.stringify(misc),
+	]);
+	return id;
+}
+
+async function miscOf(id: number): Promise<Record<string, unknown[]>> {
+	const rows = (await sql.unsafe('SELECT misc::text AS misc FROM matrix_test WHERE id = $1', [
+		id,
+	])) as { misc: string }[];
+	return JSON.parse(rows[0]?.misc ?? 'null');
+}
+
+test(
+	'RDA-069/070/083: a section move carries the deleted-record history, the text marks, the grants and the record lists',
+	async () => {
+		await cleanScratch();
+		await setCounter(NEW_TIPO, BASE);
+		await seedRow({ section_id: 901201, section_tipo: OLD_TIPO, data: { [KEY_TIPO]: ['row'] } });
+		// 069: a record deleted BEFORE the move — its snapshot row is about the section itself
+		const snapshotRow = await seedTmRow(901202, OLD_TIPO, OLD_TIPO);
+		const valueRow = await seedTmRow(901202, OLD_TIPO, KEY_TIPO);
+		// 070: a person mark of the moved section, one of another, one that cannot be read
+		const mark = (tipo: string, id: string) =>
+			`[person-a-1-Ana-data:{'section_tipo':'${tipo}','section_id':'${id}','component_tipo':'${KEY_TIPO}'}:data]`;
+		const text = (moved: string, id: string) =>
+			`<p>${mark(moved, id)} said "yes" ${mark(OTHER_TIPO, '901201')}</p>`;
+		const refId = await seedRow({
+			section_id: 901209,
+			section_tipo: REF_TIPO,
+			string: { [KEY_TIPO]: [{ id: 1, lang: 'lg-eng', value: text(OLD_TIPO, '901201') }] },
+		});
+		const markHistory = await seedTmRow(901209, REF_TIPO, KEY_TIPO);
+		await sql.unsafe('UPDATE matrix_time_machine SET data = $2::text::jsonb WHERE id = $1', [
+			markHistory,
+			JSON.stringify([{ id: 1, lang: 'lg-eng', value: text(OLD_TIPO, '901201') }]),
+		]);
+		// 083: a profile that already grants the destination, one that does not; a user limited
+		// to two records of the moved section and one of the destination
+		const grant = (tipo: string, section: string, value: number, id: number) => ({
+			id,
+			tipo,
+			section_tipo: section,
+			value,
+		});
+		const granted = [
+			grant(NEW_TIPO, NEW_TIPO, 1, 1),
+			grant(OLD_TIPO, OLD_TIPO, 3, 2),
+			grant(KEY_TIPO, OLD_TIPO, 2, 3),
+		];
+		const holder = await seedMisc(901210, { dd774: granted });
+		const free = await seedMisc(901211, { dd774: granted.slice(1) });
+		const limited = await seedMisc(901212, {
+			dd478: [
+				{ id: 1, tipo: OLD_TIPO, value: [901201, '901202'] },
+				{ id: 2, tipo: NEW_TIPO, value: [7] },
+				{ id: 3, tipo: OTHER_TIPO, value: [901201] },
+			],
+		});
+		const recorder = new TransformRecorder(false);
+		try {
+			await withTransaction(() => executeChangesInLocators([moveItem()], recorder));
+			expect(recorder.errors).toEqual([]);
+
+			const tm = (await sql.unsafe(
+				'SELECT id::int AS id, section_tipo, section_id::int AS section_id, tipo FROM matrix_time_machine WHERE id IN ($1, $2) ORDER BY id',
+				[snapshotRow, valueRow],
+			)) as unknown[];
+			expect([...tm]).toEqual([
+				{ id: snapshotRow, section_tipo: NEW_TIPO, section_id: 901702, tipo: NEW_TIPO },
+				{ id: valueRow, section_tipo: NEW_TIPO, section_id: 901702, tipo: KEY_TIPO },
+			]);
+
+			const moved = [{ id: 1, lang: 'lg-eng', value: text(NEW_TIPO, '901701') }];
+			expect(JSON.parse((await readRow(refId)).string ?? 'null')).toEqual({ [KEY_TIPO]: moved });
+			const [history] = (await sql.unsafe(
+				'SELECT data::text AS data FROM matrix_time_machine WHERE id = $1',
+				[markHistory],
+			)) as { data: string }[];
+			expect(JSON.parse(history?.data ?? 'null')).toEqual(moved);
+
+			// what the profile grants at the destination is untouched; the rest stays, inert
+			expect(await miscOf(holder)).toEqual({ dd774: granted });
+			expect(await miscOf(free)).toEqual({
+				dd774: [grant(NEW_TIPO, NEW_TIPO, 3, 2), grant(KEY_TIPO, NEW_TIPO, 2, 3)],
+			});
+			expect(recorder.counts.grant_not_carried).toBe(1);
+			// the same records, at their new ids, joined to the list the user had there
+			expect((await miscOf(limited)).dd478).toEqual([
+				{ id: 1, tipo: NEW_TIPO, value: [901701, 901702, 7] },
+				{ id: 3, tipo: OTHER_TIPO, value: [901201] },
+			]);
+		} finally {
+			await cleanScratch();
+		}
+	},
+	RUN_TIMEOUT,
+);
+
+const MEDIA_SITUATION = situation({
+	tld: 'zztlocf',
+	name: 'move_locator media',
+	nodes: [
+		{ tipo: 'zztlocf1', parent: 'test1', model: 'section', term: { 'lg-eng': 'from' } },
+		{ tipo: 'zztlocf2', parent: 'test1', model: 'section', term: { 'lg-eng': 'to' } },
+		{
+			tipo: 'zztlocf3',
+			parent: 'zztlocf2',
+			model: 'component_image',
+			term: { 'lg-eng': 'image' },
+			properties: { max_items_folder: 1000 },
+		},
+	],
+});
+const FROM = 'zztlocf3_zztlocf1_5';
+const TO = 'zztlocf3_zztlocf2_1005';
+
+/** The files of the media situation: old path → content. */
+const MEDIA_FILES: Record<string, string> = {
+	[`/image/original/0/${FROM}.tif`]: 'master',
+	[`/image/1.5MB/0/${FROM}.jpg`]: 'derivative',
+	[`/image/svg/0/${FROM}.svg`]: `<svg><g id="raster"><image xlink:href="/dedalo/${config.mediaDir}/image/1.5MB/0/${FROM}.jpg"/></g><g id="layer"/></svg>`,
+	[`/image/original/0/deleted/${FROM}_deleted_2026-01-02_1010_fzztlocf1_5.tif`]: 'older master',
+};
+/** …and where each one must be. */
+const MEDIA_MOVED: Record<string, string> = {
+	[`/image/original/1000/${TO}.tif`]: 'master',
+	[`/image/1.5MB/1000/${TO}.jpg`]: 'derivative',
+	[`/image/svg/1000/${TO}.svg`]: `<svg><g id="raster"><image xlink:href="/dedalo/${config.mediaDir}/image/1.5MB/1000/${TO}.jpg"/></g><g id="layer"/></svg>`,
+	[`/image/original/1000/deleted/${TO}_deleted_2026-01-02_1010_fzztlocf2_1005.tif`]: 'older master',
+};
+
+/** Every scratch file of the suite's image tree, path → content. */
+function scratchMedia(): Record<string, string> {
+	const root = requireMediaRoot();
+	const found: Record<string, string> = {};
+	for (const entry of readdirSync(join(root, 'image'), { recursive: true, withFileTypes: true })) {
+		if (!entry.isFile() || !entry.name.startsWith('zztlocf')) continue;
+		const path = join(entry.parentPath, entry.name);
+		found[path.slice(root.length)] = readFileSync(path, 'utf8');
+	}
+	return found;
+}
+
+function dropScratchMedia(): void {
+	for (const path of Object.keys(scratchMedia())) unlinkSync(`${requireMediaRoot()}${path}`);
+}
+
+function seedMedia(files: Record<string, string>): void {
+	for (const [path, content] of Object.entries(files)) {
+		mkdirSync(dirname(`${requireMediaRoot()}${path}`), { recursive: true });
+		writeFileSync(`${requireMediaRoot()}${path}`, content);
+	}
+}
+
+/** The record's stored item at `stem` in `bucket`. */
+function mediaItem(stem: string, bucket: number) {
+	return {
+		id: 1,
+		original_normalized_name: `${stem}.tif`,
+		files_info: [
+			{
+				quality: 'original',
+				file_exist: true,
+				file_name: `${stem}.tif`,
+				file_path: `/image/original/${bucket}/${stem}.tif`,
+				extension: 'tif',
+			},
+		],
+	};
+}
+
+test(
+	'RDA-610: an indexation follows its moved TOP record, live and in Time Machine',
+	async () => {
+		await cleanScratch();
+		await setCounter('zztloctop2', 100);
+		// the interview moves; the audiovisual record that holds the tag does not
+		const index = {
+			type: 'dd96',
+			tag_id: '58',
+			section_tipo: REF_TIPO,
+			section_id: 901009,
+			section_top_tipo: 'zztloctop1',
+			section_top_id: '7',
+		};
+		await seedRow({ section_id: 7, section_tipo: 'zztloctop1' });
+		const holder = await seedRow({
+			section_id: 901010,
+			section_tipo: OTHER_TIPO,
+			relation: { [KEY_TIPO]: [index] },
+		});
+		const history = await seedTmRow(901010, OTHER_TIPO, KEY_TIPO);
+		await sql.unsafe('UPDATE matrix_time_machine SET data = $2::text::jsonb WHERE id = $1', [
+			history,
+			JSON.stringify([index]),
+		]);
+		try {
+			const item = { old: 'zztloctop1', new: 'zztloctop2', type: 'section', perform: [] };
+			const recorder = new TransformRecorder(false);
+			await executeChangesInLocators([item], recorder);
+			expect(recorder.errors).toEqual([]);
+			expect((await readSection('zztloctop2')).map((row) => row.section_id)).toEqual([107]);
+			const moved = [{ ...index, section_top_tipo: 'zztloctop2', section_top_id: '107' }];
+			expect(JSON.parse((await readRow(holder)).relation ?? 'null')).toEqual({ [KEY_TIPO]: moved });
+			const [row] = (await sql.unsafe(
+				'SELECT data::text AS data FROM matrix_time_machine WHERE id = $1',
+				[history],
+			)) as { data: string }[];
+			expect(JSON.parse(row?.data ?? 'null')).toEqual(moved);
+		} finally {
+			await cleanScratch();
+		}
+	},
+	RUN_TIMEOUT,
+);
+
+describe('RDA-020: the media files follow their record', () => {
+	const item = { old: 'zztlocf1', new: 'zztlocf2', type: 'section', perform: [] };
+	const seed = async (): Promise<void> => {
+		await cleanScratch();
+		dropScratchMedia();
+		await sql.unsafe(`DELETE FROM matrix_pending_task WHERE misc::text LIKE '%zztlocf%'`, []);
+		await setCounter('zztlocf2', 1000);
+		seedMedia(MEDIA_FILES);
+		const id = await seedRow({ section_id: 5, section_tipo: 'zztlocf1' });
+		await sql.unsafe('UPDATE matrix_test SET media = $2::text::jsonb WHERE id = $1', [
+			id,
+			JSON.stringify({ zztlocf3: [mediaItem(FROM, 0)] }),
+		]);
+		const history = await seedTmRow(5, 'zztlocf1', 'zztlocf3');
+		await sql.unsafe('UPDATE matrix_time_machine SET data = $2::text::jsonb WHERE id = $1', [
+			history,
+			JSON.stringify([mediaItem(FROM, 0)]),
+		]);
+	};
+	const storedMedia = async (): Promise<{ record: unknown; history: unknown }> => {
+		const [row] = (await sql.unsafe(
+			`SELECT (SELECT media->'zztlocf3'->0 FROM matrix_test WHERE section_tipo LIKE 'zztlocf%')::text AS record,
+			        (SELECT data->0 FROM matrix_time_machine WHERE section_tipo LIKE 'zztlocf%')::text AS history`,
+			[],
+		)) as { record: string; history: string }[];
+		return {
+			record: JSON.parse(row?.record ?? 'null'),
+			history: JSON.parse(row?.history ?? 'null'),
+		};
+	};
+
+	beforeAll(async () => {
+		await ensureSituation(MEDIA_SITUATION);
+	}, 60_000);
+	afterAll(async () => {
+		dropScratchMedia();
+		await cleanScratch();
+		expect(await dropSituation(MEDIA_SITUATION), 'zztlocf residue after drop').toBe(0);
+	}, 60_000);
+
+	test(
+		'a dry run plans every rename and touches nothing; the run renames, refolders and repoints them all',
+		async () => {
+			await seed();
+			const dry = new TransformRecorder(true);
+			await executeChangesInLocators([item], dry);
+			expect(dry.counts.rename_media_file).toBe(Object.keys(MEDIA_FILES).length);
+			expect(scratchMedia()).toEqual(MEDIA_FILES);
+
+			const recorder = new TransformRecorder(false);
+			await withTransaction(async () => {
+				await executeChangesInLocators([item], recorder);
+				// nothing on disk before the COMMIT: the plan waits as a Pending task
+				expect(scratchMedia()).toEqual(MEDIA_FILES);
+				expect(await pendingMediaMoves()).toBe(1);
+			});
+			expect(recorder.errors).toEqual([]);
+			expect(scratchMedia()).toEqual(MEDIA_MOVED);
+			expect(await pendingMediaMoves()).toBe(0);
+			const moved = mediaItem(TO, 1000);
+			expect(await storedMedia()).toEqual({ record: moved, history: moved });
+		},
+		RUN_TIMEOUT,
+	);
+
+	test(
+		'a run that rolls back leaves files and tasks as they were; a taken name refuses the file',
+		async () => {
+			await seed();
+			const stop = new Error('zz stop before the commit');
+			await expect(
+				withTransaction(async () => {
+					await executeChangesInLocators([item], new TransformRecorder(false));
+					throw stop;
+				}),
+			).rejects.toBe(stop);
+			expect(scratchMedia()).toEqual(MEDIA_FILES);
+			expect(await pendingMediaMoves()).toBe(0);
+
+			const taken = { [`/image/original/1000/${TO}.tif`]: 'another record' };
+			seedMedia(taken);
+			await expect(
+				withTransaction(() => executeChangesInLocators([item], new TransformRecorder(false))),
+			).rejects.toMatchObject({
+				code: 'update.refused',
+				coordinates: { rule: 'media_move_collision' },
+			});
+			expect(scratchMedia()).toEqual({ ...MEDIA_FILES, ...taken });
+			expect((await readSection('zztlocf1')).length).toBe(1);
+		},
+		RUN_TIMEOUT,
+	);
+
+	test(
+		'a moved file behind a linked folder refuses the run by name; what the system keeps on a volume does not',
+		async () => {
+			await seed();
+			const bucket = join(requireMediaRoot(), 'image/original/zztlocf_link');
+			const volume = mkdtempSync(join(tmpdir(), 'zztlocf-volume-'));
+			const lost = join(requireMediaRoot(), 'image/lost+found');
+			writeFileSync(join(volume, 'zztlocf9_zztlocf9_1.tif'), 'nobody moves');
+			symlinkSync(volume, bucket);
+			const run = async (): Promise<void> => {
+				const made = !existsSync(lost);
+				if (made) mkdirSync(lost, { mode: 0 });
+				// a link back into its own folder must not be walked for ever
+				symlinkSync(volume, join(volume, 'again'));
+				try {
+					await withTransaction(() =>
+						executeChangesInLocators([item], new TransformRecorder(false)),
+					);
+				} finally {
+					unlinkSync(join(volume, 'again'));
+					if (made) rmdirSync(lost);
+				}
+			};
+			try {
+				writeFileSync(join(volume, `${FROM}.tif`), 'on another volume');
+				await expect(run()).rejects.toMatchObject({
+					code: 'update.refused',
+					coordinates: { rule: 'media_move_linked' },
+				});
+				expect(scratchMedia()).toMatchObject(MEDIA_FILES);
+				unlinkSync(join(volume, `${FROM}.tif`));
+				await run();
+				expect(scratchMedia()).toMatchObject(MEDIA_MOVED);
+			} finally {
+				unlinkSync(bucket);
+				rmSync(volume, { recursive: true, force: true });
+			}
+		},
+		RUN_TIMEOUT,
+	);
+
+	test('one file that cannot be renamed holds no other back, and its task waits', async () => {
+		dropScratchMedia();
+		const [first, second] = Object.keys(MEDIA_FILES) as [string, string];
+		const [one, two] = Object.keys(MEDIA_MOVED) as [string, string];
+		seedMedia({ [first]: 'mine', [second]: 'derivative', [one]: 'another file' });
+		await asTransformOperator(() =>
+			recordMediaMoves(
+				[
+					{ from: first, to: one },
+					{ from: second, to: two },
+				],
+				{ sectionTipo: 'zztlocf2', sectionId: 1005 },
+				-1,
+			),
+		);
+		const outcome = await drainMediaMoves();
+		expect(outcome.renamed).toBe(1);
+		expect(outcome.failures.length).toBe(1);
+		expect(scratchMedia()).toEqual({ [first]: 'mine', [one]: 'another file', [two]: 'derivative' });
+		expect(await pendingMediaMoves()).toBe(1);
+		unlinkSync(`${requireMediaRoot()}${one}`);
+		expect((await drainMediaMoves()).failures).toEqual([]);
+		expect(scratchMedia()).toEqual({ [one]: 'mine', [two]: 'derivative' });
+		expect(await pendingMediaMoves()).toBe(0);
+		dropScratchMedia();
+	});
+
+	test('a process that dies part-way: the next drain finishes, whatever step it reached', async () => {
+		dropScratchMedia();
+		seedMedia(MEDIA_FILES);
+		const [first, second, svg, last] = Object.keys(MEDIA_FILES) as [string, string, string, string];
+		const targets = Object.keys(MEDIA_MOVED) as [string, string, string, string];
+		const raster = `/dedalo/${config.mediaDir}/image/1.5MB/1000/${TO}.jpg`;
+		const root = requireMediaRoot();
+		mkdirSync(join(root, 'image/original/1000'), { recursive: true });
+		mkdirSync(join(root, 'image/svg/1000'), { recursive: true });
+		// died after the new name was taken, before the old one was given up
+		linkSync(`${root}${first}`, `${root}${targets[0]}`);
+		// died after the rename, before the raster was repointed
+		renameSync(`${root}${svg}`, `${root}${targets[2]}`);
+		await asTransformOperator(() =>
+			recordMediaMoves(
+				[
+					{ from: first, to: targets[0] },
+					{ from: second, to: targets[1] },
+					{ from: svg, to: targets[2], raster },
+					{ from: last, to: targets[3] },
+				],
+				{ sectionTipo: 'zztlocf2', sectionId: 1005 },
+				-1,
+			),
+		);
+		expect(await drainMediaMoves()).toEqual({ renamed: 4, failures: [] });
+		expect(scratchMedia()).toEqual(MEDIA_MOVED);
+		expect(await pendingMediaMoves()).toBe(0);
+		dropScratchMedia();
+	});
+});
+
+const PUBLISHED_SITUATION = situation({
+	tld: 'zztlocp',
+	name: 'moved records with a public copy',
+	nodes: [
+		{
+			tipo: 'zztlocp0',
+			parent: 'dd1190',
+			model: 'diffusion_domain',
+			term: { 'lg-spa': readEnv('DEDALO_DIFFUSION_DOMAIN') ?? '' },
+		},
+		{ tipo: 'zztlocp1', parent: 'test1', model: 'section', term: { 'lg-eng': 'from' } },
+		{ tipo: 'zztlocp2', parent: 'test1', model: 'section', term: { 'lg-eng': 'to' } },
+		{
+			tipo: 'zztlocp5',
+			parent: 'zztlocp0',
+			model: 'diffusion_element',
+			term: { 'lg-spa': 'zztlocp element' },
+			properties: { diffusion: { type: 'sql' } },
+		},
+		{ tipo: 'zztlocp6', parent: 'zztlocp5', model: 'database', term: { 'lg-spa': 'zztlocp_db' } },
+		{
+			tipo: 'zztlocp7',
+			parent: 'zztlocp6',
+			model: 'table',
+			term: { 'lg-spa': 'zztlocp_rows' },
+			relations: [{ tipo: 'zztlocp1' }],
+		},
+	],
+});
+
+describe('RDA-311: a moved record does not leave its public copy behind', () => {
+	const item = { old: 'zztlocp1', new: 'zztlocp2', type: 'section', perform: [] };
+	const swept = `relation->'dd1763'->0->>'section_tipo' LIKE 'zztlocp%'`;
+	const clean = async (): Promise<void> => {
+		await cleanScratch();
+		await sql.unsafe(`DELETE FROM "${activityTable()}" WHERE ${swept}`, []);
+		await sql.unsafe(`DELETE FROM matrix_activity_diffusion WHERE ${swept}`, []);
+	};
+	/** The unpublishes on the ledger: address and action (2 = unpublished, 3 = owed). */
+	const ledger = async (): Promise<string[]> => {
+		const rows = (await sql.unsafe(
+			`SELECT concat_ws('/', relation->'dd1763'->0->>'section_tipo', relation->'dd1763'->0->>'section_id',
+			                  relation->'dd1767'->0->>'diffusion_action') AS row
+			   FROM "${activityTable()}" WHERE ${swept} ORDER BY 1`,
+			[],
+		)) as { row: string }[];
+		return rows.map(({ row }) => row);
+	};
+	beforeAll(async () => {
+		await ensureDiffusionScratchTables();
+		await ensureSituation(PUBLISHED_SITUATION);
+		await clean();
+	}, 60_000);
+	afterAll(async () => {
+		resetNativeDiffusionSqlDeleteForTests();
+		await clean();
+		expect(await dropSituation(PUBLISHED_SITUATION), 'zztlocp residue after drop').toBe(0);
+	}, 60_000);
+
+	for (const [door, move] of [
+		['move_locator', executeChangesInLocators],
+		[
+			'move_tld',
+			(items: unknown, recorder: TransformRecorder) =>
+				asTransformOperator(() => executeChangesInTipos(items, recorder)),
+		],
+	] as const) {
+		test(
+			`${door}: the old address is withdrawn after the COMMIT; an unreachable tier leaves it owed; a rolled-back file owes nothing`,
+			async () => {
+				await clean();
+				await seedRow({ section_id: 901801, section_tipo: 'zztlocp1' });
+				await seedRow({ section_id: 901802, section_tipo: 'zztlocp1' });
+				const asked: string[] = [];
+				registerNativeDiffusionSqlDelete(async (targets) => {
+					for (const target of targets)
+						for (const id of target.section_ids) asked.push(`${target.section_tipo}/${id}`);
+					return { deleted: targets.map((t) => `${t.database_name}|${t.table_name}`), errors: [] };
+				});
+				const dry = new TransformRecorder(true);
+				await move([item], dry);
+				expect(dry.counts.unpublish_old_address).toBe(1);
+				expect(await ledger()).toEqual([]);
+
+				const stop = new Error('zz stop before the commit');
+				await expect(
+					withTransaction(async () => {
+						await move([item], new TransformRecorder(false));
+						throw stop;
+					}),
+				).rejects.toBe(stop);
+				expect(await ledger()).toEqual([]);
+
+				// an unpublish already owed at the old address, and a published row of its history
+				const [owedRow, historyRow] = (await sql.unsafe(
+					`INSERT INTO matrix_activity_diffusion (section_id, section_tipo, relation)
+					 SELECT (SELECT coalesce(max(section_id), 0) FROM matrix_activity_diffusion) + n, 'dd1758', jsonb_build_object(
+					   'dd1763', jsonb_build_array(jsonb_build_object('section_tipo', 'zztlocp1', 'section_id', 901801)),
+					   'dd1767', jsonb_build_array(jsonb_build_object('section_tipo', 'dd1774', 'diffusion_action', a)))
+					   FROM (VALUES (1, 3), (2, 1)) v(n, a) ORDER BY n
+					 RETURNING id`,
+					[],
+				)) as { id: number | string }[];
+				const recorder = new TransformRecorder(false);
+				await withTransaction(async () => {
+					await move([item], recorder);
+					expect(asked, 'nothing is withdrawn before the COMMIT').toEqual([]);
+				});
+				expect(recorder.errors).toEqual([]);
+				expect(asked.sort()).toEqual(['zztlocp1/901801', 'zztlocp1/901802']);
+				expect(await ledger()).toEqual(['zztlocp1/901801/2', 'zztlocp1/901802/2']);
+				const addressOf = async (id: number | string | undefined) => {
+					const [row] = (await sql.unsafe(
+						`SELECT relation->'dd1763'->0->>'section_tipo' AS tipo FROM matrix_activity_diffusion WHERE id = $1`,
+						[Number(id)],
+					)) as { tipo: string }[];
+					return row?.tipo;
+				};
+				expect(await addressOf(owedRow?.id), 'the debt keeps the public address').toBe('zztlocp1');
+				expect(await addressOf(historyRow?.id), 'the history follows the record').toBe('zztlocp2');
+
+				await clean();
+				resetNativeDiffusionSqlDeleteForTests();
+				await seedRow({ section_id: 901803, section_tipo: 'zztlocp1' });
+				await withTransaction(() => move([item], new TransformRecorder(false)));
+				expect(await ledger()).toEqual(['zztlocp1/901803/3']);
+			},
+			RUN_TIMEOUT,
+		);
+	}
+});

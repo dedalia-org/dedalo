@@ -160,7 +160,7 @@ Every modeled field except the two mandatory ones is optional.
 | --- | --- | --- | --- |
 | **from_component_tipo** | `string` | Source component tipo — the component that CREATED the relation; needed to navigate a relation back to its origin | `oh25` |
 | **type** | `string` | Relation type tipo — see [Relation `type` values](#relation-type-values) | `dd151` |
-| **type_rel** | `string` | Directionality descriptor: `unidirectional` / `bidirectional` / `multidirectional` | `bidirectional` |
+| **type_rel** | `string` | Directionality tipo: `dd620` unidirectional / `dd467` bidirectional / `dd621` multidirectional | `dd467` |
 
 Note that `type` and `type_rel` are **not** `from_*` fields: they describe the relation itself, not the caller side.
 
@@ -223,11 +223,11 @@ A component's `type` comes from the ontology's `properties.config_relation.relat
 
 ### Directionality (`type_rel`)
 
-For **related** relations the `type_rel` descriptor records direction, read from `properties.config_relation.relation_type_rel` and consumed by `src/core/relations/related.ts`:
+Directionality belongs to [component_relation_related](components/component_relation_related.md) only. It is set by `properties.config_relation.relation_type_rel` (default `dd620`): the engine stamps it on each new link as `type_rel`, and on read `src/core/relations/related.ts` follows the property, not the stamped copy. In every case the link is stored **once**, on the record where it was made; the other direction is computed on read:
 
-- `unidirectional` — A points at B; B does not point back.
-- `bidirectional` — both sides hold a matching locator.
-- `multidirectional` — many-to-many web.
+- `dd620` unidirectional — A points at B; B shows nothing.
+- `dd467` bidirectional — B also shows A: one computed inverse step.
+- `dd621` multidirectional — every term reached by following the links, in both directions, step after step.
 
 ## How a locator is stored
 

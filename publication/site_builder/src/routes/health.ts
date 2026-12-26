@@ -11,10 +11,10 @@
  * unpaired caller must not be handed it.
  */
 
-import { json } from '../util/response';
-import { detectDrivers } from '../drivers/registry';
 import { config } from '../config';
+import { detectDrivers } from '../drivers/registry';
 import { instanceFingerprint } from '../security/pairing';
+import { json } from '../util/response';
 
 export async function handleHealth(): Promise<Response> {
   const drivers = await detectDrivers();

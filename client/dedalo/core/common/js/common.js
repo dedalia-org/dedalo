@@ -7,13 +7,13 @@
 // imports
 	import {clone, load_style, load_script, strip_tags, is_empty_entry} from '../../common/js/utils/index.js'
 	import {event_manager} from '../../common/js/event_manager.js'
-	import {instance_scope, renew_render_scope, dispose_instance_scopes} from '../../common/js/lifecycle.js'
+	import {has_ended, instance_scope, renew_render_scope, dispose_instance_scopes} from '../../common/js/lifecycle.js'
 	import {data_manager} from '../../common/js/data_manager.js'
 	import {delete_instance} from '../../common/js/instances.js'
-	import {dd_request_idle_callback, deregister_unsaved_instance, deregister_uncommitted_input} from '../../common/js/events.js'
+	import {dd_request_idle_callback, deregister_unsaved_instance, deregister_uncommitted_input, drop_replaced_fields} from '../../common/js/events.js'
 	import {ui} from '../../common/js/ui.js'
 	import {get_inserted_rules} from '../../page/js/css.js'
-	import {render_stream} from '../../common/js/render_common.js'
+	import {render_may_be_running, render_stream, store_process_handle} from '../../common/js/render_common.js'
 	// error system (api_error.js → error_policy.js → error_dispatch.js → render_api_error.js).
 	// The cycle common ↔ render_api_error (format_label) is resolved at call time:
 	// nothing here is used while the modules evaluate.
@@ -21,7 +21,7 @@
 	// render() builds one). They were referenced without being imported until
 	// 2026-09-04 (P2-25 / DEAD-07 gate): the branch threw ReferenceError instead
 	// of rendering the error panel it promises.
-	import {ApiError, CLIENT_ERROR, is_api_error, request_failed, response_data, sent_nothing} from '../../common/js/api_error.js'
+	import {ApiError, CLIENT_ERROR, following_lost, is_api_error, request_failed, response_data, sent_nothing} from '../../common/js/api_error.js'
 	import {handle_api_error, is_page_identity_revoked} from '../../common/js/error_dispatch.js'
 	import {render_error_panel, render_build_failure, error_text, error_debug_suffix} from '../../common/js/render_api_error.js'
 
@@ -238,6 +238,7 @@ common.prototype.build = async function(autoload=false) {
 *    The override is CLONED first: `show_interface` is instance-owned, so the
 *    render paths that write flags into it never mutate the source
 *    `context.properties.show_interface` / `request_config_object.show.interface`.
+*    What the instance's owner set after an earlier build is kept (keep_owner_show_interface).
 * 4. Attach `self.rqo_test` as a lazy getter (via Object.defineProperty) that
 *    constructs a minimal debug RQO on first access without eagerly computing it.
 *
@@ -319,6 +320,7 @@ export const set_context_vars = function(self) {
 				list_from_component_data 		: true, // bool true
 				label 							: true // bool true
 			}
+			const previous_show_interface = self.show_interface
 			// set the instance show_interface
 			self.show_interface = (!self.context.properties?.show_interface && !self.request_config_object?.show?.interface)
 				? default_show_interface
@@ -338,6 +340,7 @@ export const set_context_vars = function(self) {
 
 					return new_show_interface
 				  })()
+			keep_owner_show_interface(self, previous_show_interface)
 
 		// getters
 			// const ar_getters = [
@@ -380,6 +383,48 @@ export const set_context_vars = function(self) {
 
 	return true
 }//end set_context_vars
+
+
+
+/**
+* KEEP_OWNER_SHOW_INTERFACE
+* What the OWNER of an instance set on its `show_interface` survives a rebuild. A tool
+* locks a component (`show_interface.read_only = true`) after building it; every refresh
+* rebuilds the flags from the context, and the lock was gone: the source panel of
+* tool_lang became editable the first time its language changed.
+* A key counts as the owner's when it no longer holds what the last build left in it.
+* @param {Object} self - instance whose show_interface was just composed from its context
+* @param {Object|undefined} previous - the flags before this build
+* @returns {void}
+*/
+const keep_owner_show_interface = function(self, previous) {
+
+	const built = self.built_show_interface
+	if (previous && built) {
+		self.owner_show_interface = {
+			...self.owner_show_interface,
+			...Object.fromEntries(
+				Object.entries(previous).filter(([key, value]) => value!==built[key])
+			)
+		}
+	}
+	Object.assign(self.show_interface, self.owner_show_interface)
+	note_built_show_interface(self)
+}//end keep_owner_show_interface
+
+
+
+/**
+* NOTE_BUILT_SHOW_INTERFACE
+* The flags as the build leaves them: a later difference is the owner's. Called again by a
+* model that composes flags of its own after set_context_vars (component_portal).
+* @param {Object} self
+* @returns {void}
+*/
+export const note_built_show_interface = function(self) {
+
+	self.built_show_interface = {...self.show_interface}
+}//end note_built_show_interface
 
 
 
@@ -724,6 +769,9 @@ common.prototype.render = async function (options={}) {
 			}//end switch(render_level)
 		})()//end result_node fn
 
+	// fields the new nodes replaced: what was typed in them is gone (events.js)
+		drop_replaced_fields()
+
 	// status update
 		self.status = 'rendered'
 		self._rendering_params = null
@@ -781,7 +829,8 @@ common.prototype.render = async function (options={}) {
 *
 * The owner row lock (lock_rows) is acquired after the status check and before
 * step 2: a pending editor node in a section / portal's rows refuses the
-* refresh (returns false) with nothing destroyed or rebuilt.
+* refresh (returns false) with nothing destroyed or rebuilt. So does the instance's own
+* `before_teardown` (section: an edit form with edits the user does not want to lose).
 *
 * (!) Events subscribed inside build() may duplicate on repeated refresh() calls
 * if the concrete build() implementation does not guard against re-subscription.
@@ -793,6 +842,7 @@ common.prototype.render = async function (options={}) {
 * @param {boolean} [options.destroy=true] - Destroy child instances before rebuilding
 * @param {boolean} [options.refresh_id_base_lang=false] - Publish sync event for TM siblings
 * @param {Object|null} [options.tmp_api_response=null] - Pre-fetched API response to inject
+* @param {string} [options.view] - View to render from now on; not set when the refresh is refused
 * @returns {Promise<boolean>} true when rebuild+render succeeded; false on status mismatch
 *   or when the row lock was refused
 */
@@ -831,6 +881,16 @@ common.prototype.refresh = async function(options={}) {
 			return false
 		}
 		try {
+			if (destroy===true && typeof self.before_teardown==='function' && !(await self.before_teardown())) {
+				return false
+			}
+			if (options.view) {
+				// context.view is what the renderers read, self.view what the requests carry
+				self.view = options.view
+				if (self.context) {
+					self.context.view = options.view
+				}
+			}
 			return await refresh_locked(self, {
 				build_autoload,
 				render_level,
@@ -4029,6 +4089,7 @@ export const push_browser_history = function(options) {
 			title, // string unused (only Safari)
 			url // string url optional
 		)
+		adopt_history_entry()
 		if(SHOW_DEBUG===true) {
 			console.log("[common.push_browser_history] -> navigation history state push:", state, title, url);
 		}
@@ -4036,6 +4097,56 @@ export const push_browser_history = function(options) {
 
 	return true
 }//end push_browser_history
+
+
+
+/**
+* SHOWN_ENTRY
+* The browser history entry of the view on screen, {state, url}. Back and Forward move the
+* address bar BEFORE the page agrees to leave; this is what it goes back to when it does not.
+*/
+let shown_entry = null
+
+
+
+/**
+* ADOPT_HISTORY_ENTRY
+* The current history entry is the one of the view on screen.
+* @returns {void}
+*/
+export const adopt_history_entry = function() {
+	shown_entry = {state: history.state, url: location.href}
+}//end adopt_history_entry
+
+
+
+/**
+* REPLACE_BROWSER_HISTORY
+* Rewrite the current entry in place (no new entry): its state, its URL or both.
+* @param {Object|null} state
+* @param {string} url
+* @returns {void}
+*/
+export const replace_browser_history = function(state, url) {
+	history.replaceState(state, '', url)
+	adopt_history_entry()
+}//end replace_browser_history
+
+
+
+/**
+* KEEP_SHOWN_ENTRY
+* A Back or Forward the page refused (unsaved data kept, another navigation running): the
+* browser moved already, so the entry of the view still on screen is written again on top.
+* @returns {void}
+*/
+export const keep_shown_entry = function() {
+	if (!shown_entry || (history.state===shown_entry.state && location.href===shown_entry.url)) {
+		return // nothing moved
+	}
+	history.pushState(shown_entry.state, '', shown_entry.url)
+	adopt_history_entry()
+}//end keep_shown_entry
 
 
 
@@ -4187,6 +4298,13 @@ export const build_autoload = async function(self, {recovery_retry=false}={}) {
 		const api_response = self.tmp_api_response || await data_manager.request({
 			body : self.rqo
 		})
+
+	// destroyed while the request was on its way (the record closed, the user moved
+	// on): the answer has no owner. Written into the emptied instance it threw, or
+	// brought it back to life with a new filter and new subscriptions.
+		if (has_ended(self)) {
+			return false
+		}
 
 	// build_error. The request's ApiError, kept so a caller that only sees
 	// build()===false can say what actually failed (render_build_failure)
@@ -4414,6 +4532,9 @@ const render_process_status_failure = function (api_error) {
 *   non-2xx, no body), with a terminal frame `{is_running:false, error:ApiError}`
 *   (read it with normalize_stream_error); the failure is then also stated in
 *   `container`, panel-local (never page_globals.page_error).
+*   SECOND argument `{lost:boolean}`: true when the tracking ended WITHOUT the job's
+*   end (following_lost: not opened, cut, refused for the session). The job may still
+*   be running, so a caller must not read the frame as its outcome (RDA-1016).
 * @param {Function} [on_frame] - Called with EVERY frame read, before it is
 *   rendered — for a caller that draws its own progress from the job's `data`
 *   (update_ontology's progress bar) without opening a second stream.
@@ -4445,13 +4566,13 @@ export const update_process_status = function (id, pid, pfile, container, update
 	// used to be logged and dropped: the callback never ran, so a caller gating
 	// on it (the move_* preview → execute, update_code's track) waited forever.
 	let settled = false
-	const settle = (frame) => {
+	const settle = (frame, {lost}) => {
 		if (settled===true) {
 			return
 		}
 		settled = true
 		if (callback && typeof callback === 'function') {
-			callback(frame)
+			callback(frame, {lost})
 		}
 	}
 
@@ -4467,12 +4588,17 @@ export const update_process_status = function (id, pid, pfile, container, update
 		// page identity): nothing to state, but the caller still settles
 		if (api_error.code !== CLIENT_ERROR.ABORTED) {
 			container.replaceChildren(render_process_status_failure(api_error))
+			// the job was submitted: only its stream failed
+			render_may_be_running(container)
 		}
 		settle({
 			is_running	: false,
 			error		: api_error
-		})
+		}, {lost : true})
 	}
+
+	// before the stream: a job whose stream never opens is running all the same
+	store_process_handle(id, pid, pfile)
 
 	// get_process_status from API and returns a SSE stream
 	data_manager.request_stream({
@@ -4515,10 +4641,11 @@ export const update_process_status = function (id, pid, pfile, container, update
 		const on_done = () => {
 
 			// is triggered at the reader's closing
-			render_stream_response.done()
+			const lost = following_lost(last_response)
+			render_stream_response.done({lost})
 
 			// optional callback on done
-			settle(last_response)
+			settle(last_response, {lost})
 		}
 
 		// read stream. Creates ReadableStream that fire

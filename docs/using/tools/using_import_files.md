@@ -32,7 +32,7 @@ If you do not see the tool on a section you expect to bulk-load, it has not been
 1. **Open the tool** on the configured component and read the options panel at the top.
 2. **Choose the target field** (the portal/slot the files go into) and the **quality** to store (defaults to `original`).
 3. **Drop your files** onto the drop zone. Each file appears as a preview row.
-4. **Fill the Values form** once. Any fields the administrator marked as inputs (a title, a credit, a language) render here, and their values are propagated to every imported record.
+4. **Fill the Values form** once. Any fields the administrator marked as inputs (a title, a credit, a language) render here, and their values are written to every record of the import, replacing what the field held (see the warning below). Fields you leave empty change nothing.
 5. **Pick a naming strategy** if the tool offers the checkboxes (only in section-creating configurations):
    - *Prefix indicates id* / *Name indicates id* — the leading digits in the filename become the record id.
    - *Same name same record* — files sharing a base name land in one record.
@@ -44,7 +44,7 @@ If you do not see the tool on a section you expect to bulk-load, it has not been
 
 | Option | What it does |
 | --- | --- |
-| Target field | The portal/slot the uploaded files are stored in. |
+| Target field | The portal/slot the uploaded files are stored in. Changing the choice above the queue sets it on every queued file; a choice made on a file's own row afterwards is kept when more files are added. |
 | Quality | The media quality tier the file is ingested as (defaults to `original`); other tiers appear when the component declares them. |
 | Processor (per file) | An optional named transformation applied to a file before import. See the gotcha below. |
 | Suffix indicates field | Parse the `-A`/`-B` suffix to auto-assign each file's target slot. |
@@ -60,17 +60,17 @@ The match modes are mutually exclusive with record creation and with each other;
 !!! tip "Let the filename do the work"
     Naming your files consistently — `73-portrait-A.tiff`, `73-A.tiff`, `73.jpg` — lets the tool route each file to the right record and slot without per-file clicking. The leading digits are the source id and the trailing letter is the target field.
 
-!!! note "Existing data is never overwritten"
-    The filename and metadata date are written **only when the target component is empty**. Re-running the tool over records that already have a date or filename leaves those values alone.
+!!! warning "The Values form replaces; the filename and the date only fill"
+    The filename and metadata date are written **only when the target component is empty**. Re-running the tool over records that already have a date or filename leaves those values alone. A value you type in the **Values form** is different: it **replaces** that field on every record of the import, including the existing records found by *Matching ID* or *Matching name*. The tool says so beside those two options while the form holds a value. When you re-attach files to records already catalogued, leave empty every field whose content you want to keep: an empty field changes nothing. A value replaced by mistake can be restored from the [Time machine](using_time_machine.md).
 
 !!! note "Date extraction depends on the file type"
     Images read the date from EXIF, audio/video from the media stream, PDFs from their creation date. A file type the tool does not recognise simply yields no date — it is logged, not treated as an error.
 
-!!! warning "Processors are disabled by default"
-    The per-file processor selector lists any processors the configuration declares, but no processor is registered in the running engine, so selecting one **fails closed** — the file is refused rather than transformed. Leave the processor as *none* unless your installation has registered one.
+!!! note "The file processor: splitting a coin image in two"
+    The processor selector lists the processors the button's configuration declares. The engine has one, `crop_50` (*Split image 50%*): it takes a photograph of both faces of a coin on a white background, cuts it in two, and imports each half into its own field, the left one as the obverse and the right one as the reverse. A file whose two faces cannot be told apart is reported as an error and not imported. Any other processor name is refused. Leave the processor as *none* to import the file as it is.
 
 !!! warning "Large batches run in the background and can be slow"
-    Building the standard qualities for many large files takes time; the import runs detached and streams progress. Keep the window open to watch it, or reopen the tool to re-attach to a run still in progress.
+    Building the standard qualities for many large files takes time; the import runs detached and streams progress. Keep the window open to watch it, or reopen the tool to re-attach to a run still in progress. If the connection is lost, your files stay in the list but **Import** stays disabled, because the run may still be importing them: reopen the tool to follow it.
 
 ## Related
 

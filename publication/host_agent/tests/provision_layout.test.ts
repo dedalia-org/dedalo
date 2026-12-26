@@ -7,21 +7,25 @@ import { INSTANCE_PATTERN as CONFIG_INSTANCE_PATTERN, UNIT_PATTERN as CONFIG_UNI
 import { WEB_CONFIGTEST_CANDIDATES as EXEC_CONFIGTEST_CANDIDATES } from '../src/exec';
 import {
   INSTANCE_MARKER as ROOTS_MARKER,
-  STATE_TREE_OWNERSHIP,
   markerContent as rootsMarkerContent,
+  STATE_TREE_OWNERSHIP,
 } from '../src/instance/roots';
 import type { HostDeclaration } from '../src/provision/layout';
 import {
-  dedicatedEngineGroup,
-  UNIX_NAME_PATTERN,
-  ENGINE_GROUP_SUFFIX,
   APACHE_DUMP_CANDIDATES,
   BUN_KERNEL_FLOOR,
+  canonicalDeclaration,
   DECLARATION_KEY_ORDER,
+  dedicatedEngineGroup,
+  derive,
+  ENGINE_GROUP_SUFFIX,
+  FORBIDDEN_V1_USERS,
   FPM_BIN_PATTERN,
   FPM_FLAVORS,
+  fpmLayout,
+  groupName,
   HOME_ROOT_MODE,
-  HOST_BASE,
+  HOST_BASE,HOST_LOCK_FILES, 
   HOST_LOCKS_DIR,
   HOST_MAP_RENDERER_DIR,
   HOST_MAP_UNIT,
@@ -29,32 +33,27 @@ import {
   HOST_NGINX_MAP_DIR,
   INSTANCE_MARKER,
   INSTANCE_PATTERN,
+  inferLayout,
   LayoutError,
+  layoutPaths,
   MODES,
+  markerContent,
   NGINX_FLOOR,
   NGINX_MAP_INCLUDE_PATH,
+  ownerName,
   PHP_CLI_PATTERN,
   PUBHOST_GROUP,
-  SYSTEMD_FLOOR,
-  V1_PHP_FLOOR,
-  FORBIDDEN_V1_USERS,
-  canonicalDeclaration,
-  fpmLayout,
-  webUserFor,
-  inferLayout,
-  layoutPaths,
-  SECRET_LOOKING_KEY,
-  UNIT_NAME_PATTERN,
-  WEB_CONFIGTEST_CANDIDATES,
-  derive,
-  groupName,
-  markerContent,
-  ownerName,
-  pickConfigtestBinary,
   pathsOverlap,
+  pickConfigtestBinary,
+  SECRET_LOOKING_KEY,
+  SYSTEMD_FLOOR,
+  UNIT_NAME_PATTERN,
+  UNIX_NAME_PATTERN,
+  V1_PHP_FLOOR,
+  WEB_CONFIGTEST_CANDIDATES,
   webLogBase,
+  webUserFor
 } from '../src/provision/layout';
-import { HOST_LOCK_FILES } from '../src/provision/layout';
 import { tlsDeclaration, unixDeclaration } from './fixtures/provision_declaration';
 
 /** A home-layout site declaration (decision B): apache, Debian FPM 8.4. */
@@ -200,13 +199,14 @@ describe('derive — unix instance', () => {
   test('state tree matches store.ts apiLayout, rules/apply.ts and audit.ts', () => {
     expect(layout.state.marker).toBe(`/srv/dedalo_publication/${INSTANCE_MARKER}`);
     expect(layout.state.apis.v2).toEqual({
-      root: '/srv/dedalo_publication/publication_api/v2',
-      releases: '/srv/dedalo_publication/publication_api/v2/releases',
-      shared: '/srv/dedalo_publication/publication_api/v2/shared',
-      staging: '/srv/dedalo_publication/publication_api/v2/staging',
-      links: '/srv/dedalo_publication/publication_api/v2/links',
-      current: '/srv/dedalo_publication/publication_api/v2/links/current',
-      scratch: '/srv/dedalo_publication/publication_api/v2/links/scratch',
+      root: `${HOST_BASE}/api_v2/test`,
+      releases: `${HOST_BASE}/api_v2/test/releases`,
+      // Root's, under /etc: its v2.env is the unit's EnvironmentFile=.
+      shared: '/etc/dedalo_publication_host/test',
+      staging: `${HOST_BASE}/api_v2/test/staging`,
+      links: `${HOST_BASE}/api_v2/test/links`,
+      current: `${HOST_BASE}/api_v2/test/links/current`,
+      scratch: `${HOST_BASE}/api_v2/test/links/scratch`,
     });
     expect(layout.state.rules).toBe('/srv/dedalo_publication/rules');
     expect(layout.state.audit).toBe('/srv/dedalo_publication/audit');
@@ -249,11 +249,11 @@ describe('derive — unix instance', () => {
     expect(groupName(layout, 'v2Group')).toBe('dedalo-api-v2');
     expect(groupName(layout, 'engineGroup')).toBe('dedalo');
     expect(layout.v1!.user).toBe('dedalo-api-v1');
-    // No web/v1/v2 group: the agent never reads v1 or v2 configuration (both shared dirs root:root 0711).
+    // No web/v1/v2 group: the agent never reads v1 or v2 configuration (v1's shared dir root:root 0711, v2.env root's alone).
     // …plus the v2 socket group (Q5): it connects to v2's socket. Held by the unit only.
     expect(layout.identity.agentSupplementaryGroups).toEqual(['test_v2sock']);
     expect(MODES.v1Shared).toEqual({ owner: 'root', group: 'root', mode: 0o711 });
-    expect(MODES.v2Shared).toEqual({ owner: 'root', group: 'root', mode: 0o711 });
+    expect(MODES.v2Env).toEqual({ owner: 'root', group: 'root', mode: 0o600 });
   });
 
   test('agent, v1 and v2 are three distinct users, none of them root', () => {
@@ -262,6 +262,16 @@ describe('derive — unix instance', () => {
     expect(() => derive({ ...d, v2: { ...d.v2, user: d.v1!.user } })).toThrow(/v2\.user: must differ from v1\.user/);
     expect(() => derive({ ...d, v2: { ...d.v2, user: d.agent_user } })).toThrow(/v2\.user: must differ from agent_user/);
     expect(() => derive({ ...d, v1: { user: 'root' } })).toThrow(/v1\.user: must not be root/);
+  });
+
+  test("SEC7-200: v2.unit is none of the units root installs (it would replace the unit file)", () => {
+    const d = unixDeclaration();
+    const named = (unit: string) => () => derive({ ...d, v2: { ...d.v2, unit } });
+    expect(named(HOST_MAP_UNIT)).toThrow(/v2\.unit: must differ from host unit/);
+    for (const unit of [layout.agentUnitName, layout.rulesUnitName, `${layout.agentUnitName}-audit-rotate`]) {
+      expect(named(unit), unit).toThrow(/v2\.unit: must differ from instance unit/);
+    }
+    expect(derive(d).v2.unit).toBe(d.v2.unit);
   });
 });
 
@@ -444,6 +454,7 @@ describe('derive — the site block (spec S5, S6)', () => {
       auditRotatorBase: `${HOST_BASE}/audit_rotator`,
       rulesApplierBase: `${HOST_BASE}/rules_applier`,
       agentRuntimeBase: `${HOST_BASE}/runtime`,
+      apiV2Base: `${HOST_BASE}/api_v2`,
       nginxConfD: '/etc/nginx/conf.d',
       nginxMapInclude: NGINX_MAP_INCLUDE_PATH,
     });
@@ -465,7 +476,7 @@ describe('derive — the site block (spec S5, S6)', () => {
         unit: 'php8.4-fpm',
         bin: '/usr/sbin/php-fpm8.4',
         cli: '/usr/bin/php8.4',
-        listen: '/run/php/dedalo-test-v1.sock',
+        listen: '/run/php/dedalo-test-v1-php8.4.sock',
         webUser: 'www-data',
       },
     ],

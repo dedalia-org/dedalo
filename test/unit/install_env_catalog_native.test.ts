@@ -57,6 +57,50 @@ const ANSWER_SETS: readonly { name: string; record: Record<string, unknown> }[] 
 	{ name: 'developer route', record: { ...BASE_RECORD, route: 'developer' } },
 ];
 
+/** The keys the manual's table says the installer owns; a `KEY_*` stands for its family. */
+function manualOwnedKeys(): string[] {
+	const page = readFileSync(
+		join(import.meta.dir, '../../docs/install/installer_reference.md'),
+		'utf8',
+	);
+	const section = page.slice(page.indexOf('**The installer rewrites the keys it owns**'));
+	const rows = section
+		.slice(0, section.indexOf('\n### '))
+		.split('\n')
+		.filter(
+			(line) => line.startsWith('| ') && !line.startsWith('| Section') && !line.startsWith('| ---'),
+		);
+	// the keys are the second cell; a value (`KEY=true`) and an option (`--mailer`) are not keys
+	return rows.flatMap((row) => {
+		const named = [...(row.split(' | ')[1] ?? '').matchAll(/`([A-Z][A-Z0-9_]+\*?)(?:=[^`]*)?`/g)];
+		expect(named.length, `a row that names no key: ${row}`).toBeGreaterThan(0);
+		return named.map((match) => match[1] as string);
+	});
+}
+
+test('the manual’s table of owned keys is the plans’ own set (RDA-1030)', () => {
+	const owned = new Set<string>();
+	for (const { record } of ANSWER_SETS)
+		for (const key of buildInstallPlan({ ...record }).envKeys) owned.add(key);
+	// the keys an answer or a host must give: the address, the backup and PostgreSQL places
+	const placed = {
+		server_name: 'dedalo.example.org',
+		pg_bin_path: '/usr/bin',
+		backup_dir: '/srv/b',
+	};
+	for (const route of ['production', 'docker', 'trial'])
+		for (const key of buildInstallPlan({ ...BASE_RECORD, ...placed, route }).envKeys)
+			owned.add(key);
+	const listed = manualOwnedKeys();
+	const covers = (entry: string, key: string) =>
+		entry.endsWith('*') ? key.startsWith(entry.slice(0, -1)) : entry === key;
+	const ownedKeys = [...owned].sort();
+	expect(ownedKeys.length).toBeGreaterThan(20);
+	expect(listed.length).toBeGreaterThan(20);
+	expect(ownedKeys.filter((key) => !listed.some((entry) => covers(entry, key)))).toEqual([]);
+	expect(listed.filter((entry) => ![...owned].some((key) => covers(entry, key)))).toEqual([]);
+});
+
 describe('install .env ⊆ the config catalog (RCY-184)', () => {
 	for (const { name, record } of ANSWER_SETS) {
 		test(`${name}: every key persistConfig writes into a fresh .env is a catalog key`, async () => {

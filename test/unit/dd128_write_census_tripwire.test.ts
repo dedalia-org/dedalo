@@ -120,7 +120,6 @@ const NON_PRIMITIVE_EXPORTS: Record<string, string> = {
 	normalizeItemId: 'a value normalizer over an in-memory item; writes nothing.',
 	cloneItemCounters:
 		'the duplicate’s per-component item counters (RCX-309), computed IN MEMORY from the source meta and the copied items/frames; the duplicate primitive persists what it returns. Writes nothing.',
-	getIdFromKey: 'parses an id out of a key string; writes nothing.',
 	applyUpdate: 'the in-memory merge that PRODUCES the value a primitive then persists.',
 	buildModifiedAuditWrites: 'builds the audit column payload; the caller persists it.',
 	virtualDateNow: 'the ALS-scoped clock for a record being created; writes nothing.',

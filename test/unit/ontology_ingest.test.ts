@@ -44,6 +44,7 @@ import {
 	snapshotTableRows,
 	updateOntology,
 } from '../../src/core/ontology/ontology_update.ts';
+import { ENDLESS_BYTES, endlessBody } from '../helpers/endless_body.ts';
 import { sweepOrphanScratchDatabases } from '../helpers/scratch_database.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
 
@@ -100,7 +101,84 @@ describe('confinement + COPY sanity + gunzip guards', () => {
 
 		const corrupt = join(SCRATCH_ROOT, 'corrupt.gz');
 		writeFileSync(corrupt, Buffer.from('not gzip at all'));
-		expect(gunzipWithCaps(corrupt, join(SCRATCH_ROOT, 'corrupt.out'))).rejects.toThrow();
+		await expect(gunzipWithCaps(corrupt, join(SCRATCH_ROOT, 'corrupt.out'))).rejects.toThrow();
+	});
+
+	test('RDA-326: an output that cannot be written REJECTS — never an uncaught stream error that kills the server', async () => {
+		const gz = join(SCRATCH_ROOT, 'sinkfail.gz');
+		writeFileSync(gz, gzipSync(Buffer.alloc(200_000, 7)));
+		await expect(
+			gunzipWithCaps(gz, join(SCRATCH_ROOT, 'no_such_dir', 'sinkfail.out')),
+		).rejects.toThrow(/ENOENT/);
+	}, 5000); // short: the unguarded sink hangs (or kills the run) rather than rejecting
+
+	// The disk is full for the LAST write only: the file opens, then a size limit stops it.
+	// A child, because the limit is the process's own (8 blocks of 512 bytes = 4096 bytes).
+	test.each([2_000, 14_340, 160_000])(
+		'RDA-1683: a %d-byte output cut by a full disk REJECTS and leaves no file',
+		async (bytes) => {
+			const dir = join(SCRATCH_ROOT, `cut_${bytes}`);
+			mkdirSync(dir, { recursive: true });
+			const [gz, out, script] = ['in.gz', 'out.copy', 'child.ts'].map((n) => join(dir, n)) as [
+				string,
+				string,
+				string,
+			];
+			writeFileSync(gz, gzipSync(Buffer.alloc(bytes, 7)));
+			const module = join(import.meta.dir, '..', '..', 'src/core/files/gunzip_capped.ts');
+			writeFileSync(
+				script,
+				`import { gunzipCapped } from ${JSON.stringify(module)};
+const caps = { maxBytes: 1e9, maxRatio: 1e9, ratioFloorBytes: 1e9 };
+console.log(await gunzipCapped(${JSON.stringify(gz)}, ${JSON.stringify(out)}, caps).then((n) => 'RESOLVED ' + n, () => 'REJECTED'));
+`,
+			);
+			const run = async (blocks: string): Promise<string> => {
+				const child = Bun.spawn(
+					[
+						'/bin/sh',
+						'-c',
+						`trap '' XFSZ; ulimit -f ${blocks}; exec "$0" "$1"`,
+						process.execPath,
+						script,
+					],
+					{ cwd: dir, stdout: 'pipe', stderr: 'ignore' },
+				);
+				return (await new Response(child.stdout).text()).trim();
+			};
+			// the control: with room, the same child writes the whole file
+			expect(await run('unlimited')).toBe(`RESOLVED ${bytes}`);
+			rmSync(out);
+			expect(await run(bytes === 2_000 ? '1' : '8')).toBe('REJECTED');
+			expect(existsSync(out)).toBe(false);
+		},
+	);
+
+	test('every write stream under src/ and tools/ has an error listener or rides pipeline', () => {
+		const root = join(import.meta.dir, '..', '..');
+		const naked: string[] = [];
+		let seen = 0;
+		for (const dir of ['src', 'tools']) {
+			for (const file of new Bun.Glob('**/*.ts').scanSync({ cwd: join(root, dir) })) {
+				const source = readFileSync(join(root, dir, file), 'utf8');
+				for (const match of source.matchAll(
+					/(?:const|let) (\w+) = createWriteStream\(|\bcreateWriteStream\((?!>)/g,
+				)) {
+					seen += 1;
+					const before = source.slice(Math.max(0, match.index - 200), match.index);
+					if (match[1] === undefined && /pipeline\([^;]*$/.test(before)) continue;
+					const after = source.slice(match.index);
+					const name = match[1] ?? '?';
+					const listened =
+						after.includes(`${name}.on('error'`) || after.includes(`watchSinkError(${name})`);
+					// gunzip_capped.ts hands the sink to gunzipInto, declared above it
+					const handed = source.includes("sink.on('error'") && file.endsWith('gunzip_capped.ts');
+					if (!listened && !handed) naked.push(`${dir}/${file}`);
+				}
+			}
+		}
+		expect(seen, 'the scan found no write stream (vacuous)').toBeGreaterThan(3);
+		expect(naked).toEqual([]);
 	});
 });
 
@@ -150,7 +228,32 @@ describe('downloadRemoteOntologyFile hardening', () => {
 		expect(out.errors[0]).toContain('origin mismatch');
 	});
 
-	test('basename mismatch and disallowed names are refused', async () => {
+	test('a name off the allowlist is refused, asked by both sides or not', async () => {
+		let hits = 0;
+		await withServer(
+			() => {
+				hits += 1;
+				return new Response(gzipSync(Buffer.from('data')));
+			},
+			async (origin) => {
+				// the URL and the expected name AGREE: only the allowlist can refuse these
+				for (const name of ['evil.sh', 'DD.copy.gz', 'dd.copy.gz.sh', 'dd-1.copy.gz']) {
+					const out = await downloadRemoteOntologyFile({
+						url: `${origin}/${name}`,
+						configuredOrigin: origin,
+						expectedBasename: name,
+						targetDir: join(dir, 'names'),
+					});
+					expect(out.ok, name).toBe(false);
+					expect(out.errors).toEqual([`disallowed basename: ${name}`]);
+				}
+			},
+		);
+		expect(hits).toBe(0);
+		expect(existsSync(join(dir, 'names'))).toBe(false);
+	});
+
+	test('a basename mismatch is refused', async () => {
 		const out = await downloadRemoteOntologyFile({
 			url: 'http://localhost:9/other.copy.gz',
 			configuredOrigin: 'http://localhost:9',
@@ -161,17 +264,34 @@ describe('downloadRemoteOntologyFile hardening', () => {
 		expect(out.errors[0]).toContain('basename mismatch');
 	});
 
-	test('redirects are a hard failure', async () => {
+	test('RDA-1772: a redirect to a live origin that would serve the file is never followed', async () => {
+		const targetDir = join(dir, 'redirected');
+		let hits = 0;
 		await withServer(
-			() => new Response(null, { status: 302, headers: { Location: 'http://x/' } }),
-			async (origin) => {
-				const out = await downloadRemoteOntologyFile({
-					url: `${origin}/dd.copy.gz`,
-					configuredOrigin: origin,
-					expectedBasename: 'dd.copy.gz',
-					targetDir: dir,
-				});
-				expect(out.ok).toBe(false);
+			() => {
+				hits += 1;
+				return new Response(gzipSync(Buffer.from('data')));
+			},
+			async (other) => {
+				const askFrom = (origin: string) =>
+					downloadRemoteOntologyFile({
+						url: `${origin}/dd.copy.gz`,
+						configuredOrigin: origin,
+						expectedBasename: 'dd.copy.gz',
+						targetDir,
+					});
+				// the control: asked directly, that origin's file is a good one
+				expect((await askFrom(other)).ok).toBe(true);
+				expect(hits).toBe(1);
+				rmSync(targetDir, { recursive: true });
+				await withServer(
+					() => Response.redirect(`${other}/dd.copy.gz`, 302),
+					async (origin) => {
+						expect((await askFrom(origin)).ok).toBe(false);
+					},
+				);
+				expect(hits, 'the second origin was asked').toBe(1);
+				expect(existsSync(join(targetDir, 'dd.copy.gz'))).toBe(false);
 			},
 		);
 	});
@@ -405,6 +525,42 @@ describe('checkRemoteServer posts a JSON body (TS API wire)', () => {
 		expect(contentType).toContain('application/json');
 		expect(probe?.code).toBe(200);
 		expect((probe?.data as { result?: unknown })?.result).toBe(true);
+	});
+
+	test('VM F7: a server that cannot be picked says why, in the sentence of its own role', async () => {
+		const real = globalThis.fetch;
+		const refused = Object.assign(new Error('certificate'), {
+			code: 'UNSUPPORTED_CONSTRAINT_TYPE',
+		});
+		globalThis.fetch = (() => Promise.reject(refused)) as unknown as typeof fetch;
+		try {
+			const server = { name: 'm', url: 'https://m.test/', code: 'demo' };
+			expect((await checkRemoteServer(server)).msg).toContain(
+				"unreachable (certificate) — the ontology server 'm'",
+			);
+			expect((await checkRemoteServer(server, 'code_server')).msg).toContain("the code server 'm'");
+		} finally {
+			globalThis.fetch = real;
+		}
+	});
+
+	test('RDA-1561: a master that never stops answering is cut at the ceiling, not held whole', async () => {
+		const answer = endlessBody();
+		const server = Bun.serve({ port: 0, fetch: () => new Response(answer.body) });
+		try {
+			const probe = await checkRemoteServer({
+				name: 'm',
+				url: `http://localhost:${server.port}/`,
+				code: 'demo',
+			});
+			expect(probe.data).toBe(false);
+			expect(probe.errors[0]).toMatchObject({ code: 'security.outbound_failed' });
+			// refused by SIZE, with the 5 s deadline far away: little more than the ceiling left the peer
+			expect(answer.sentBytes()).toBeGreaterThan(1024 * 1024);
+			expect(answer.sentBytes()).toBeLessThan(ENDLESS_BYTES);
+		} finally {
+			server.stop(true);
+		}
 	});
 });
 

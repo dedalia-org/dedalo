@@ -28,6 +28,7 @@ import {
 	numberFormatOf,
 	resolveNumberFormat,
 } from '../components/component_number/number_format.ts';
+import { pickOrderValueForParent } from '../concepts/parent_order.ts';
 import { int4RowIds } from '../concepts/section_id.ts';
 import { isMatrixTable, type MatrixTableName } from '../db/matrix.ts';
 import { sql } from '../db/postgres.ts';
@@ -134,90 +135,6 @@ async function orderFormatSource(orderTipo: string | null): Promise<NumberFormat
 	if (orderTipo === null) return NUMBER_FORMAT_NONE;
 	const properties = (await getNode(orderTipo))?.properties ?? null;
 	return () => numberFormatOf(properties, orderTipo);
-}
-
-/**
- * PICK_ORDER_VALUE_FOR_PARENT (PHP :466): select a child's order value under a
- * specific parent from its order dataframe. Priority: (1) id-keyed entry paired
- * to the parent-link locator item id; (2) legacy section-coords entry
- * (section_tipo_key/section_id_key); (3) legacy unkeyed single value; else the
- * first entry. Reading index 0 blindly is the reorder-does-not-persist bug.
- *
- * The pairing key of a keyed entry is the item's `id` — the field BOTH engines'
- * write paths produce (PHP trait.dataframe_common::add_value_by_id_key writes
- * `{value, id}`; TS relations/dataframe.ts addInlineValueByIdKey likewise).
- * PHP's picker matches `$item->id_key`, a field no write path has ever written,
- * so for a multi-item dataframe (multi-parent / moved node) it falls through to
- * the unkeyed scan and returns the FIRST item's stale value — the
- * reorder-reverts-on-reload bug. Deliberate divergence: WC-015.
- *
- * THE ONE RULE, TWO CALLERS (WC-2026-09-05-children-order-one-rule). The
- * CHILDREN engine (`relations/children.ts` orderChildHits) asks the same
- * question and used to answer it with a shorter chain of its own
- * (`paired ?? items[0]`), so a record carrying a legacy section-coords entry
- * sorted one way in the tree and another in a list. It now imports THIS
- * function. Step 3 plus the first-entry fallback are what preserve the
- * POSITIONAL v6 read that engine documented (mht160/6). The rule stays in this
- * module — its historical home, and the one both ratchets already recognise —
- * rather than moving to a new file: the code is unchanged, and a move would
- * report it as new debt.
- */
-export function pickOrderValueForParent(
-	orderItems: readonly Record<string, unknown>[],
-	parentItems: readonly Record<string, unknown>[],
-	parentTipo: string,
-	parentId: number,
-): unknown {
-	if (orderItems.length === 0) return null;
-
-	// Resolve the parent-link locator id (the dataframe id_key) for this parent.
-	let linkId = 0;
-	for (const loc of parentItems) {
-		if (
-			loc !== null &&
-			typeof loc === 'object' &&
-			loc.section_tipo === parentTipo &&
-			Number(loc.section_id) === parentId &&
-			loc.id !== undefined
-		) {
-			linkId = Math.trunc(Number(loc.id));
-			break;
-		}
-	}
-
-	// 1. id-keyed entry (authoritative). `id` is the written pairing field;
-	// `id_key` is honoured first for any row that might carry the name PHP's
-	// picker expected.
-	if (linkId > 0) {
-		for (const item of orderItems) {
-			const pairKey = item?.id_key ?? item?.id;
-			if (pairKey !== undefined && Math.trunc(Number(pairKey)) === linkId) {
-				return item.value ?? null;
-			}
-		}
-	}
-	// 2. section-coords entry.
-	for (const item of orderItems) {
-		if (
-			item?.section_tipo_key === parentTipo &&
-			item.section_id_key !== undefined &&
-			Number(item.section_id_key) === parentId
-		) {
-			return item.value ?? null;
-		}
-	}
-	// 3. legacy unkeyed entry (no pairing key of ANY generation).
-	for (const item of orderItems) {
-		if (
-			item?.id === undefined &&
-			item?.id_key === undefined &&
-			item?.section_id_key === undefined
-		) {
-			return item.value ?? null;
-		}
-	}
-	// fallback: first entry.
-	return orderItems[0]?.value ?? null;
 }
 
 /** The component_relation_parent tipo of a child section (resolved by walk). */

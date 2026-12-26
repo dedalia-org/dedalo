@@ -72,8 +72,14 @@ function isValidCropSize(candidate: Record<string, unknown>): boolean {
 	return isPositiveFinite(candidate.width) && isPositiveFinite(candidate.height);
 }
 
+/** The crop overlay open with nothing drawn: `{}`, or a click that drew a box of no size. */
+function isNoSelection(raw: unknown): boolean {
+	if (!isObjectLike(raw)) return false;
+	return Object.keys(raw).length === 0 || Number(raw.width) === 0 || Number(raw.height) === 0;
+}
+
 function parseCropArea(raw: unknown): CropArea | null {
-	if (raw == null) return null;
+	if (raw == null || isNoSelection(raw)) return null;
 	if (!isObjectLike(raw) || !isValidCropOrigin(raw) || !isValidCropSize(raw)) {
 		throw new DedaloError('request.invalid_options', {
 			publicMessage: 'crop_area requires finite non-negative x/y and positive width/height',

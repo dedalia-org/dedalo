@@ -28,6 +28,7 @@ import {
 	readFileSync,
 	readlinkSync,
 	realpathSync,
+	renameSync,
 	rmSync,
 	symlinkSync,
 	writeFileSync,
@@ -1190,7 +1191,7 @@ stat() { _hooked=$(shim_stat "$@"); _rc=$?; if [ "$3" = '${target}' ] && [ ! -e 
 	 * Review finding 8: a later --keep REFRESHES a copy whose bytes differ (old/new sha256 printed),
 	 * leaves an identical one alone (said so); finding 6: the copy is written whole (its last line the
 	 * trailer) and durable (synced before the rename, the directory after). TREE_OWNER_UID/the stat
-	 * shim: this uid stands for root; trusted_chain is the gate of its own tests.
+	 * shim: this uid stands for root; trusted_chain has its own legs (`the paths root is told to run`).
 	 */
 	describe('--keep: the manual install keeps root\'s install.sh (Q10)', () => {
 		// Darwin's sync ignores its argument and flushes every disk (seconds a call): a no-op there; on
@@ -1345,9 +1346,121 @@ stat() { _hooked=$(shim_stat "$@"); _rc=$?; if [ "$3" = '${target}' ] && [ ! -e 
 		});
 	});
 
-	describe('a re-run walks the installed agent tree before Bun starts (RCZ-053)', () => {
-		const rerun = (plant: (agent: string) => void, owner = process.getuid?.() as number, args?: readonly string[]) => {
+	/*
+	 * RDA-1614: trusted_chain as shipped, through main. It alone judges the declaration, the installed
+	 * Bun and every directory above them and above agent_dir, so its verdict is measured on each of
+	 * them and in each run that starts Bun or writes as root. `stat` answers root's for every path but
+	 * the named one; the paths, the links and the walk to / are real.
+	 */
+	describe('the paths root is told to run are root\'s alone, up to / (trusted_chain, RDA-1614)', () => {
+		type Paths = Readonly<Record<'etc' | 'decl' | 'opt' | 'bunDir' | 'bun' | 'agent', string>>;
+		const VERBS = { apply: ['museo', 'apply'], check: ['museo', 'check'], keep: ['museo', '--keep'], rerun: null } as const;
+		const judged = (verb: keyof typeof VERBS, bad: (paths: Paths) => { path?: string; meta?: string }) => {
 			const h = host({ fapolicyd: false });
+			h.state('museo');
+			otherInstance(h.base, 'museo');
+			const root = realpathSync(h.root);
+			const opt = join(root, 'opt');
+			const agent = join(opt, 'agent');
+			const bunDir = join(root, 'bun_tree', 'bin');
+			const bun = join(bunDir, 'bun');
+			const ran = join(root, 'bun_ran');
+			mkdirSync(join(agent, 'src', 'provision'), { recursive: true });
+			mkdirSync(join(agent, 'deploy'));
+			writeFileSync(join(agent, 'src', 'provision', 'cli.ts'), 'export {};\n', { mode: 0o644 });
+			writeFileSync(join(agent, 'deploy', 'install.sh'), `#!/bin/sh\n${TRAILER}\n`, { mode: 0o644 });
+			mkdirSync(bunDir, { recursive: true });
+			writeFileSync(bun, `#!/bin/sh\n: > '${ran}'\n`, { mode: 0o755 });
+			const config = declare(root, 'museo', bun, agent);
+			const { path = '', meta = '' } = bad({ etc: join(root, 'etc'), decl: join(root, 'etc', 'museo.json'), opt, bunDir, bun, agent });
+			const run = h.runWith(VERBS[verb] ?? ['museo', '--draft', h.draft], [
+				(LOCK_IDENTITY_SHIMS.split('\n')[0] as string).replace(/^stat\(\)/, 'shim_stat()'),
+				`stat() { if [ "$2" != '%u %a' ]; then shim_stat "$@"; return; fi; [ -e "$3" ] || return 1; if [ "$3" = '${path}' ]; then echo '${meta}'; else echo '0 755'; fi; }`,
+				`TREE_OWNER_UID=${process.getuid?.()}`,
+				config,
+				`script_path() { printf '%s\\n' '${agent}/deploy/install.sh'; }`,
+				process.platform === 'linux' ? '' : 'sync() { :; }',
+			].join('\n'));
+			return { code: run.code, err: run.err, acted: existsSync(ran) || existsSync(join(h.base, 'museo', 'kept')) };
+		};
+
+		test.each(Object.keys(VERBS) as (keyof typeof VERBS)[])('%s: every path root\'s: it goes on', (verb) => {
+			const { err, acted } = judged(verb, () => ({}));
+			expect([err.includes('re-run trust'), acted]).toEqual([false, true]);
+		});
+
+		const OWNERS: readonly (readonly [string, (paths: Paths) => string])[] = [
+			['the declaration', paths => paths.decl],
+			['the installed Bun', paths => paths.bun],
+			['agent_dir', paths => paths.agent],
+		];
+		test.each(
+			(Object.keys(VERBS) as (keyof typeof VERBS)[]).flatMap(verb => OWNERS.map(([what, of]) => [verb, what, of] as const)),
+		)('%s: %s belongs to another account: refused, nothing runs, nothing is kept', (verb, _what, of) => {
+			let named = '';
+			const { code, err, acted } = judged(verb, (paths) => {
+				named = of(paths);
+				return { path: named, meta: '1001 755' };
+			});
+			expect([code, acted]).toEqual([3, false]);
+			expect(err).toContain(`${named} is not root-owned (re-run trust)`);
+		});
+
+		test.each<readonly [string, (paths: Paths) => string]>([
+			['the declaration\'s directory', paths => paths.etc],
+			['Bun\'s directory', paths => paths.bunDir],
+			['the directory above Bun\'s', paths => join(paths.bunDir, '..')],
+			['the directory above agent_dir', paths => paths.opt],
+			['/', () => '/'],
+		])('%s: another owner, a group\'s write bit, everybody\'s: each refused', (_what, of) => {
+			for (const [meta, why] of [
+				['1001 755', 'is not root-owned'],
+				['0 775', 'is group- or other-writable'],
+				['0 757', 'is group- or other-writable'],
+				['0 1777', 'is group- or other-writable'],
+			] as const) {
+				let named = '';
+				const { code, err, acted } = judged('apply', (paths) => {
+					named = of(paths);
+					return { path: named, meta };
+				});
+				expect([meta, code, acted]).toEqual([meta, 3, false]);
+				expect(err).toContain(`${named} ${why} (re-run trust)`);
+			}
+		});
+
+		test.each<readonly [string, (paths: Paths) => string]>([
+			['the declaration', paths => paths.decl],
+			['Bun', paths => paths.bun],
+			['Bun\'s directory', paths => paths.bunDir],
+			['the directory above agent_dir', paths => paths.opt],
+		])('%s as a symlink, whoever owns its target: refused', (_what, of) => {
+			let named = '';
+			const { code, err, acted } = judged('apply', (paths) => {
+				named = of(paths);
+				renameSync(named, `${named}.real`);
+				symlinkSync(`${named}.real`, named);
+				return {};
+			});
+			expect([code, acted]).toEqual([3, false]);
+			expect(err).toContain(`${named} is a symlink (re-run trust)`);
+		});
+
+		test('a declared Bun that is not there: refused by name', () => {
+			let named = '';
+			const { code, err } = judged('apply', (paths) => {
+				named = paths.bun;
+				rmSync(named);
+				return {};
+			});
+			expect(code).toBe(3);
+			expect(err).toContain(`${named} does not exist (re-run trust)`);
+		});
+	});
+
+	describe('a re-run walks the installed agent tree before Bun starts (RCZ-053)', () => {
+		const rerun = (plant: (agent: string) => void, owner = process.getuid?.() as number, args?: readonly string[], fapolicyd?: 'no file' | 'not loaded') => {
+			const h = host({ fapolicyd: fapolicyd !== undefined });
 			const state = h.state('museo');
 			otherInstance(h.base, 'museo');
 			const ran = join(h.root, 'bun_ran');
@@ -1362,9 +1475,12 @@ stat() { _hooked=$(shim_stat "$@"); _rc=$?; if [ "$3" = '${target}' ] && [ ! -e 
 			writeFileSync(join(deep, 'run.ts'), 'export {};\n', { mode: 0o644 });
 			symlinkSync('run.ts', join(deep, 'alias.ts')); // a relative link inside the tree: fine
 			plant(agent);
+			if (fapolicyd === 'not loaded') {
+				writeFileSync(join(h.root, 'rules.d', '40-dedalo-pubhost-museo.rules'), `# dedalo-fapolicyd-rules: pubhost-museo\nallow perm=open dir=${bun}/ : all\n`);
+			}
 			const decl = declare(h.root, 'museo', join(bun, 'bun'), agent);
 			const run = h.runWith(args ?? ['museo', '--draft', h.draft], `trusted_chain() { :; }\nTREE_OWNER_UID=${owner}\n${decl}`);
-			return { run, ran: existsSync(ran), argv: existsSync(ran) ? readFileSync(ran, 'utf8').trim() : '', agent, deep, state };
+			return { run, ran: existsSync(ran), argv: existsSync(ran) ? readFileSync(ran, 'utf8').trim() : '', agent, deep, state, said: h.said() };
 		};
 
 		test('a clean tree: Bun runs', () => {
@@ -1470,10 +1586,56 @@ stat() { _hooked=$(shim_stat "$@"); _rc=$?; if [ "$3" = '${target}' ] && [ ! -e 
 			expect(bad.run.code).toBe(3);
 			expect(bad.run.err).toContain(`${bad.deep}/run.ts is group- or other-writable (re-run trust)`);
 			expect(bad.ran).toBe(false);
-			const extra = rerun(() => {}, undefined, ['museo', 'check', '--exit-code']);
-			expect(extra.run.code).toBe(3);
-			expect(extra.run.err).toContain('check takes nothing after it');
-			expect(extra.ran).toBe(false);
+			for (const more of [['--draft'], ['--exit-code', '--exit-code'], ['--exit-code', 'x']]) {
+				const extra = rerun(() => {}, undefined, ['museo', 'check', ...more]);
+				expect(extra.run.code).toBe(3);
+				expect(extra.run.err).toContain('check takes nothing after it but --exit-code');
+				expect(extra.ran).toBe(false);
+			}
+			expect(rerun(() => {}, undefined, ['museo', 'apply', '--exit-code']).ran).toBe(false);
+		});
+
+		// Owner ruling 2026-12-24: the same entry takes the instance away again.
+		test('uninstall: the installed Bun, judged first, runs cli.ts uninstall; nothing is taken after it', () => {
+			const { run, argv, agent } = rerun(() => {}, undefined, ['museo', 'uninstall']);
+			expect(run.err).toBe('');
+			expect(argv).toEndWith(` ${agent}/src/provision/cli.ts uninstall museo`);
+			const extra = rerun(() => {}, undefined, ['museo', 'uninstall', '--yes']);
+			expect([extra.run.code, extra.ran]).toEqual([3, false]);
+			const bad = rerun((tree) => chmodSync(join(tree, 'src', 'provision', 'init', 'run.ts'), 0o664), undefined, ['museo', 'uninstall']);
+			expect([bad.run.code, bad.ran]).toEqual([3, false]);
+		});
+
+		// RDA-525: the scheduled certificate check needs the status that says "something is to do".
+		test('check --exit-code: the flag reaches cli.ts, after the same walk', () => {
+			const { run, argv, agent } = rerun(() => {}, undefined, ['museo', 'check', '--exit-code']);
+			expect(run.err).toBe('');
+			expect(argv).toEndWith(` ${agent}/src/provision/cli.ts check museo --exit-code`);
+		});
+
+		// RDA-491: a Bun in a directory no loaded rule names could not read the code, and died raw.
+		describe('fapolicyd running and denying the installed Bun', () => {
+			test('apply: a rule file written and never loaded is loaded, then Bun runs', () => {
+				const { run, argv, said } = rerun(() => {}, undefined, ['museo', 'apply'], 'not loaded');
+				expect(run.err).toBe('');
+				expect(said).toContain('reloaded');
+				expect(argv).toEndWith('cli.ts apply museo');
+			});
+			test('check: changes nothing, says what would, Bun never runs', () => {
+				const { run, ran, said } = rerun(() => {}, undefined, ['museo', 'check'], 'not loaded');
+				expect(run.code).toBe(3);
+				expect(run.err).toContain('nothing was checked, and check changes nothing');
+				expect(run.err).toContain(' museo apply');
+				expect([ran, said]).toEqual([false, []]);
+			});
+			test('no rule names the new bun_bin: both stop and name the kit', () => {
+				for (const verb of ['apply', 'check']) {
+					const { run, ran, said } = rerun(() => {}, undefined, ['museo', verb], 'no file');
+					expect(run.code).toBe(3);
+					expect(run.err).toContain('with the kit (--kit, or --source)');
+					expect([ran, said]).toEqual([false, []]);
+				}
+			});
 		});
 
 		test('a symlink leaving the tree: refused before Bun runs', () => {
@@ -1976,15 +2138,44 @@ describe('install.sh stopped at its confirmation leaves nothing it made (C10 S3 
 	// gated on its own below ('confirm_stopped REAPS …'): the group check here cannot see it.
 	const STOP_REPS = Number(process.env.DD_STOP_REPS ?? 50);
 	const FORK_LOAD = 6;
+	// One loop of the load. It has its own process group, so a test run killed from outside (Ctrl-C,
+	// a timeout) never reaches the `finally` that ends it: the loop asks for its runner at every
+	// turn and counts its own seconds, and ends when the runner is gone or the bound is over.
+	const forkLoop = (runner: number, boundSeconds: number) =>
+		Bun.spawn(
+			[
+				'/bin/sh',
+				'-c',
+				'end=$(($(/bin/date +%s) + $2)); while kill -0 "$1" 2>/dev/null && [ "$(/bin/date +%s)" -lt "$end" ]; do /usr/bin/true; done',
+				'fork-load',
+				String(runner),
+				String(boundSeconds),
+			],
+			{ stdout: 'ignore', stderr: 'ignore', detached: true },
+		);
+
+	test('a loop of the fork load ends by itself: when its runner is killed, and at its bound', async () => {
+		const runner = Bun.spawn(['/bin/sleep', '60']);
+		const orphan = forkLoop(runner.pid, 60);
+		const bounded = forkLoop(process.pid, 1);
+		const endedIn = (loop: ReturnType<typeof forkLoop>, ms: number) =>
+			Promise.race([loop.exited.then(() => 'ended'), Bun.sleep(ms).then(() => 'running')]);
+		try {
+			expect(await endedIn(orphan, 300)).toBe('running'); // it does load while its runner lives
+			runner.kill('SIGKILL');
+			await runner.exited;
+			expect(await endedIn(orphan, 10000)).toBe('ended');
+			expect(await endedIn(bounded, 10000)).toBe('ended');
+		} finally {
+			for (const process of [runner, orphan, bounded]) process.kill('SIGKILL');
+		}
+	}, 30000);
+
 	test.if(HAS_BASH)(
 		`a stop the instant the question shows ends the run — ${STOP_REPS} runs under fork load (bash; skipped without /bin/bash)`,
 		async () => {
 			const load = Array.from({ length: FORK_LOAD }, () =>
-				Bun.spawn(['/bin/sh', '-c', 'while :; do /usr/bin/true; done'], {
-					stdout: 'ignore',
-					stderr: 'ignore',
-					detached: true,
-				}),
+				forkLoop(process.pid, STOP_REPS * 7 + 30),
 			);
 			const hung: string[] = [];
 			try {
@@ -2060,7 +2251,7 @@ describe('install.sh stopped at its confirmation leaves nothing it made (C10 S3 
 		60000,
 	);
 
-	// beta9 review of c2ec420fc2..7530f1ecb1: confirm_stopped REAPS the reader it KILLs (`wait "$!"`),
+	// beta9 review of c2ec420fc2..7530f1ecb1: confirm_stopped REAPS the reader it KILLs (`wait "$CONFIRM_READER"`),
 	// never leaving it for the machine's PID 1 (a container's init does not reap). The session check
 	// above counts no zombie, and after the run a reaping PID 1 (launchd) removes the evidence — so
 	// the reap is read HERE: install.sh's own children, listed from outside while it is halted at the
@@ -2071,7 +2262,7 @@ describe('install.sh stopped at its confirmation leaves nothing it made (C10 S3 
 	// fifo read (measured 2026-12-04: a planted zombie gone 8/30, the mutant green 1/30) — each
 	// hides a missing reap. Under dash (Debian's /bin/sh) only: bash also reaps on SIGCHLD at no
 	// fixed moment, so it cannot show a missing `wait` every time. Measured with the exec halt:
-	// green 30/30, `wait "$!"` deleted red 30/30, the planted zombie seen 30/30.
+	// green 30/30, that `wait` deleted red 30/30, the planted zombie seen 30/30.
 	const HALTED_RUN = `script=$0; dir=$1; plant=$2; set -- --lib; . "$script"
 arm_exit() { :; }
 nothing_ran_undo() {
@@ -2080,8 +2271,23 @@ nothing_ran_undo() {
 CONFIRM_LEAVES='nothing was run'; RERUN_TEXT='sh install.sh museo'
 sleep 30 </dev/null >/dev/null 2>&1 &
 if [ "$plant" = plant ]; then kill -s KILL "$!"; nothing_ran_undo; exit 0; fi
-CONFIRM_READING=1
+CONFIRM_READER=$!
 confirm_stopped 143 TERM`;
+
+	test('a second signal, or a late tick, while a stopped run tidies up does not end it before its undo', () => {
+		const stopped = `script=$0; set -- --lib; . "$script"
+arm_exit() { :; }
+nothing_ran_undo() { kill -s USR1 "$$"; echo undone; }
+CONFIRM_LEAVES='nothing was run'; RERUN_TEXT='sh install.sh museo'
+sleep 0.5 </dev/null >/dev/null 2>&1 &
+CONFIRM_TICK=$!
+(sleep 0.1; kill -s INT "$$"; kill -s TERM "$$") </dev/null >/dev/null 2>&1 &
+confirm_stopped 143 TERM`;
+		for (const shell of [HAS_BASH ? BASH : '/bin/sh', HAS_DASH ? DASH : '/bin/sh']) {
+			const run = spawnSync(shell, ['-c', stopped, INSTALL_SH], { encoding: 'utf8', timeout: 20000 });
+			expect([shell, run.status, run.signal, run.stdout]).toEqual([shell, 143, null, 'undone\n']);
+		}
+	});
 
 	/** The run halted before its exit: its children (pid + ps state), listed until `settled` holds. */
 	async function childrenWhenHalted(plant: 'plant' | 'reader', settled: (states: string[]) => boolean) {

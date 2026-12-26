@@ -28,8 +28,9 @@
  * export, archived by the system tar, resolves).
  */
 
-import { closeSync, mkdirSync, openSync, readSync, rmSync, statSync, writeSync } from 'node:fs';
+import { closeSync, mkdirSync, openSync, readSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { writeAllSync } from '../files/durable.ts';
 import {
 	confinedPath,
 	gunzipWithCaps,
@@ -134,7 +135,7 @@ function copyEntry(walk: ArchiveWalk, offset: number, size: number, target: stri
 		for (let done = 0; done < size; ) {
 			const read = readSync(walk.fd, chunk, 0, Math.min(COPY_CHUNK, size - done), offset + done);
 			if (read === 0) refuseArchive('the archive is truncated');
-			writeSync(out, chunk, 0, read);
+			writeAllSync(out, chunk.subarray(0, read));
 			done += read;
 		}
 	} finally {

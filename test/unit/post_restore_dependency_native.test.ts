@@ -16,6 +16,8 @@
  * ASSERTED
  *   D1 a dependency that THREW: the follower runs dry, is `deferred` and `held`;
  *   D2 a dependency that left drift unapplied: same;
+ *   D2b a dependency that could not judge something (drift 0): same; a dry step that could
+ *      not is held too;
  *   D3 a dependency whose apply was deferred by its owner (drift 0): same;
  *   D3b a dependency whose apply its owner refused; D3c a dependency that had not run before
  *      its follower (listed after it) — the follower runs dry, deferred by it;
@@ -54,7 +56,7 @@ function scriptRegistry(depOutcome: ReconcileReport | Error): { name: string; ap
 }
 
 function clean(applied: number): ReconcileReport {
-	return { drift: 1, applied, detail: {} };
+	return { drift: 1, applied, unjudged: {}, detail: {} };
 }
 
 describe('P2-17 — post-restore dependency gate', () => {
@@ -72,17 +74,29 @@ describe('P2-17 — post-restore dependency gate', () => {
 	});
 
 	test('D2 a dependency that left drift unapplied: the follower runs dry', async () => {
-		const runs = scriptRegistry({ drift: 3, applied: 1, detail: {} });
+		const runs = scriptRegistry({ drift: 3, applied: 1, unjudged: {}, detail: {} });
 		const report = await runPostRestore({ plan: PLAN });
 		expect(runs[1]).toEqual({ name: 'follower', apply: false });
 		expect(report.deferred).toEqual(['follower']);
 		expect(report.held).toEqual(['dep', 'follower']);
 	});
 
+	test('D2b drift 0 with something not judged is not complete, applied or dry', async () => {
+		const unread = { drift: 0, applied: 0, unjudged: { unreadable: 1 }, detail: {} };
+		const runs = scriptRegistry(unread);
+		const report = await runPostRestore({ plan: PLAN });
+		expect(runs[1]).toEqual({ name: 'follower', apply: false });
+		expect(report.held).toEqual(['dep', 'follower']);
+
+		const dry = await runPostRestore({ plan: [{ name: 'dep', apply: false, why: 'gate' }] });
+		expect(dry.held).toEqual(['dep']);
+	});
+
 	test('D3 a dependency whose apply its owner deferred: the follower runs dry', async () => {
 		const runs = scriptRegistry({
 			drift: 0,
 			applied: 0,
+			unjudged: {},
 			detail: {},
 			deferred: { reason: 'fence held' },
 		});
@@ -95,6 +109,7 @@ describe('P2-17 — post-restore dependency gate', () => {
 		const runs = scriptRegistry({
 			drift: 0,
 			applied: 0,
+			unjudged: {},
 			detail: {},
 			refused: { reason: 'owner refused' },
 		});
@@ -105,7 +120,7 @@ describe('P2-17 — post-restore dependency gate', () => {
 	});
 
 	test('D3c a dependency that did not run before its follower: the follower runs dry', async () => {
-		const runs = scriptRegistry({ drift: 2, applied: 2, detail: {} });
+		const runs = scriptRegistry({ drift: 2, applied: 2, unjudged: {}, detail: {} });
 		// the dependency is listed AFTER its follower — at the follower it has not run
 		const report = await runPostRestore({ plan: [PLAN[1], PLAN[0]] });
 		expect(runs).toEqual([
@@ -117,7 +132,7 @@ describe('P2-17 — post-restore dependency gate', () => {
 	});
 
 	test('D4 a dependency that completed: the follower applies', async () => {
-		const runs = scriptRegistry({ drift: 2, applied: 2, detail: {} });
+		const runs = scriptRegistry({ drift: 2, applied: 2, unjudged: {}, detail: {} });
 		const report = await runPostRestore({ plan: PLAN });
 		expect(runs).toEqual([
 			{ name: 'dep', apply: true },

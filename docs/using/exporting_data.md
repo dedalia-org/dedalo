@@ -106,9 +106,10 @@ A relation column exports the sub-fields configured for it (the fields you expan
 or, for an unexpanded relation, those its configuration lists), at every level of
 nesting, joined with the separators configured for that column. Every relation field
 exports its values, including *Projects*, *Publishable*, *Language*, *Parent*,
-*Children*, *Related* and *Index* (indexations). In an indexation column, a pointing
-record from a section you may not read exports as its section name followed by its
-id, and nothing else.
+*Children*, *Related* and *Index* (indexations). In an *Index* or
+*Children* column, a record you may not read exports as its section name followed by
+its id, and nothing else: you see that it exists, not what it holds. That is a record
+of a section your profile gives no access to, or a record outside your projects.
 
 ### What a backlinks column contains
 
@@ -137,7 +138,7 @@ All options are in the right-hand configuration panel.
 
 | Format | Value | What it produces |
 | --- | --- | --- |
-| **Standard** | `value` | One flat value per cell. Multiple values of a relation are joined in the same cell with the column's configured separators; an empty related record keeps its place between them. The most readable format. |
+| **Standard** | `value` | One flat value per cell. Multiple values of a relation are joined in the same cell with the column's configured separators (images, audiovisuals and links always with ` | `); an empty related record keeps its place between them. The most readable format. |
 | **Breakdown** | `grid_value` | Relation items are *exploded* into extra rows and/or extra `\|n` columns, so each related item gets its own cell. See [Breakdown mode](#breakdown-mode). |
 | **Dédalo (Raw)** | `dedalo_raw` | Each cell is the stored Dédalo value wrapped as `{"dedalo_data": …}`. Not meant to be read by humans; it is the format the **import tool** unwraps (see [Raw export and the import tool](#raw-export-and-the-import-tool)) — not a verbatim copy of the stored row. |
 
@@ -229,7 +230,7 @@ the same options is reused.
 | Button | File | Notes |
 | --- | --- | --- |
 | **CSV** | `.csv` | `;`-separated, every field double-quoted, UTF-8 with a byte-order mark. Re-importable (see below). |
-| **TSV** | `.tsv` | Tab-separated, unquoted; tabs and line breaks inside a value become spaces. |
+| **TSV** | `.tsv` | Tab-separated, unquoted; tabs and line breaks inside a value become spaces. Only a value that begins with a double quote (also after leading spaces) is written between quotes, its own quotes doubled. |
 | **ODS** | `.ods` | LibreOffice Calc. Every cell is a text cell. |
 | **XLSX** | `.xlsx` | Microsoft Excel. Every cell is a text cell. |
 | **HTML** | `.html` | The whole export as one standalone HTML table, with thumbnails and links. |
@@ -245,7 +246,7 @@ the same options is reused.
 !!! warning "Values that look like formulas"
 
     In CSV and TSV, a value beginning with `=`, `+`, `-`, `@`, a tab or a carriage
-    return is written with a leading `'`, so a spreadsheet program shows it as text
+    return, also after leading spaces, is written with a leading `'`, so a spreadsheet program shows it as text
     instead of evaluating it. A negative number such as `-5` therefore appears as
     `'-5`. ODS and XLSX are not affected: their cells are typed as text.
 
@@ -253,10 +254,21 @@ the same options is reused.
 
 A sheet of ODS or XLSX holds 1,048,576 rows: one header row and 1,048,575 data rows.
 A longer export **continues on further sheets** (`Sheet2`, `Sheet3`…), each starting
-with the header again, so nothing is truncated. Two limits cannot be split around,
-and the file is refused with a message instead of being cut: more than **16,384
-columns** (both formats), and, in XLSX only, a cell longer than **32,767 characters**
-(Excel's own cell limit). CSV, TSV and NDJSON have neither limit.
+with the header again, so nothing is truncated. In XLSX only, a cell longer than
+**32,767 characters** (Excel's own cell limit) cannot be split, and the file is
+refused with a message instead of being cut. Choose another format.
+
+### Limits of every export
+
+These limits stop the export itself, whatever format you want to download, with a
+message that names the limit. Nothing is cut.
+
+| Limit | Default | What you can do |
+| --- | --- | --- |
+| Columns | 16,384 (`DEDALO_TABLE_MAX_COLUMNS`) | *Breakdown* by columns makes one column for each related item: use *Breakdown* by rows, or *Standard*, or export fewer fields. An ODS or XLSX file can never hold more than 16,384 columns. |
+| The output of one record | 33,554,432 characters (`DEDALO_EXPORT_RECORD_MAX_CHARS`) | Export fewer fields of the record that the message names. |
+
+An administrator can raise both in the [configuration](../administration/configuration/config.md).
 
 ### The media ZIP
 
@@ -307,12 +319,15 @@ In the **presets** block at the top of the configuration panel:
 - **＋ (New)** — saves the current configuration (selected columns + format +
   breakdown + all options) as a new preset and opens a small editor to give it a
   **name** (one per preset), and optionally mark it **Public** (shared with all
-  users) or **Default**. The editor's fields show no tool buttons.
+  users) or **Default** (applied by itself when you open Export on this section
+  and the browser remembers no column selection for it). Your own Default preset
+  comes first; another user's Public one marked Default is used only when you have
+  none. The editor's fields show no tool buttons.
 - **Click a preset row** to apply it: it rebuilds the selected columns in order and
   restores the format and options. The applied preset is marked with a filled
   circle.
-- **Save changes** — shown while a preset is applied; updates it with the current
-  configuration.
+- **Save changes** — shown while a preset is applied, also right after you create
+  it; updates it with the current configuration, as many times as you need.
 - **Edit / Delete** — rename/flag or remove a preset. The two buttons appear at the
   end of a row when the pointer is over it (on a touch screen they are always
   visible). Delete asks for confirmation, naming the preset.
@@ -325,7 +340,8 @@ own presets are private unless you mark them public.
 
     Independently of presets, the tool remembers your **last** column selection (per
     section) and your last format/breakdown choice in the browser, so reopening the
-    tool restores where you left off. Presets are the named, shareable, cross-device
+    tool restores where you left off: the remembered selection wins over the
+    **Default** preset. Presets are the named, shareable, cross-device
     version stored in the database.
 
 ## Raw export and the import tool
@@ -530,7 +546,13 @@ all, a direct export answers `export.busy` until one of them ends. A server with
 `DB_POOL_MAX=1` cannot run exports. A streamed export whose reader stops
 pulling lines for 15 minutes is closed with `export.consumer_idle`, which frees
 its database connection; the time the server spends building the export never
-counts, so a slow export that keeps being read is never cut.
+counts there. A streamed export lives at most 60 minutes, however fast it is read:
+then it ends with `export.deadline_exceeded`, and what was received is incomplete.
+Asking again meets the same limit. One user can have one streamed export open at a
+time; a second one is refused with `export.too_many_jobs`. For a selection that needs
+longer, use the background export (`build_export_artifact`): it has no time limit unless
+an administrator sets one (`DEDALO_JOB_DEADLINE_EXPORT_S`), and one user can have
+`DEDALO_EXPORT_JOBS_PER_USER` export jobs at a time, files being built included (2 by default).
 
 `get_export_grid` without `ndjson_stream` returns the whole grid in one answer,
 so it is refused with `export.format_limit` when the selection holds more than
@@ -578,8 +600,8 @@ permission gate before running it. Request fields:
 | `data_format` | `'value'` \| `'grid_value'` \| `'dedalo_raw'`. |
 | `breakdown` | `'default'` \| `'rows'` \| `'columns'` (used with `grid_value`). |
 | `fill_the_gaps` | bool — repeat spanning values on exploded rows. |
-| `value_with_parents` | bool, **per entry of `ar_ddo_to_export`** — add that column's ancestor-chain sibling column (`value` and `grid_value`; ignored in `dedalo_raw`, which exports stored data only; a request-level value is ignored, WC-049). In `value`, the sibling column is `<column> \| parents` (key `<top>#parents`), placed right after the term column, whose cell mirrors the term cell: the same separators in the same places and one chain per term piece, so splitting both cells the same way pairs each term with its chain. An item without parents keeps an empty slot; an item with no term has no slot. |
-| `value_with_references` | bool, **per entry of `ar_ddo_to_export`** — for a `component_relation_related` leaf whose directionality calculates relations (`dd467` bidirectional, `dd621` multidirectional), add a sibling column `<column> \| references` (key `<top>#references`, after the term and parents columns) with the CALCULATED relations only: the references minus the stored locators. `value` and `grid_value`; ignored in `dedalo_raw`. On any other leaf (a `dd620` related, a portal, …) the request is REFUSED with `request.invalid_options` in every format (`WC-2026-11-11-export-related-references-column`). |
+| `value_with_parents` | bool, **per entry of `ar_ddo_to_export`** — add that column's ancestor-chain sibling column (`value` and `grid_value`; ignored in `dedalo_raw`, which exports stored data only; a request-level value is ignored, WC-049). In `value`, the sibling column is `<column> \| parents` (key `<column key>#parents`), placed right after the term column, whose cell mirrors the term cell: the same separators in the same places and one chain per term piece, so splitting both cells the same way pairs each term with its chain. An item without parents keeps an empty slot; an item with no term has no slot. |
+| `value_with_references` | bool, **per entry of `ar_ddo_to_export`** — for a `component_relation_related` leaf whose directionality calculates relations (`dd467` bidirectional, `dd621` multidirectional), add a sibling column `<column> \| references` (key `<column key>#references`, after the term and parents columns) with the CALCULATED relations only: the references minus the stored locators. `value` and `grid_value`; ignored in `dedalo_raw`. On any other leaf (a `dd620` related, a portal, …) the request is REFUSED with `request.invalid_options` in every format (`WC-2026-11-11-export-related-references-column`). |
 | `ar_ddo_to_export` | the columns, **in output order**. |
 | `sqo` | the search query object (the selection to export). |
 | `ndjson_stream` | bool — stream the flat-table protocol vs return it whole (`get_export_grid` only; the background job always writes the protocol to its spool). |
@@ -591,7 +613,7 @@ The server emits newline-delimited JSON; each line is discriminated by `t`:
 | Line | Shape | Purpose |
 | --- | --- | --- |
 | `meta` | `{t:'meta', v, data_format, breakdown, fill_the_gaps, section_tipo, total}` | Stream header. |
-| `col` | `{t:'col', i, key, group, path, label, ar_labels, cell_type, model, after}` | A column, emitted on first use. `i` is the stable ordinal cells reference; `label` is server-resolved; `after` hints live insertion. |
+| `col` | `{t:'col', i, key, group, path, label, ar_labels, cell_type, model, after, fields_separator?}` | A column, emitted on first use. `i` is the stable ordinal cells reference; `key` names the column's field: in `value`, every step of its path, `<section>_<component>`, joined with a dot, so a field reached through a relation has the key of the whole path; `label` is server-resolved; `after` hints live insertion; `fields_separator`, on an `iri` column only, is what stands between an address and its title in the cells. |
 | `row` | `{t:'row', rec, sub, c:{ordinal:value, …}}` | A (sub)row; `c` is sparse (ordinal→value); `sub` is the explosion index. |
 | `end` | `{t:'end', columns:[ordinal,…], rows, records}` | Authoritative display column order + counts. |
 
@@ -610,7 +632,15 @@ caller's `ddo_map` at every relation level. `grid_value` tabulates the atoms;
 atoms (`src/diffusion/export/join_atoms.ts joinExportAtoms`): records by segment
 `item_index`, fields by segment identity, separators by precedence caller ddo →
 the component's own `request_config` `show` → its `properties` → defaults
-(`' | '` records, `', '` fields). `component_input_text`, `component_date` and
+(`' | '` records, `', '` fields). A column of `cell_type` `img`, `av` or `iri` is the
+exception: its items are always joined with `' | '`, whatever separators are
+declared, because every reader takes the cell apart on it. The `col` line of an
+`iri` column carries its `fields_separator`, and the address of an item ends where
+it stands. A separator that an address may hold itself (`-`, `,`, `/`) ends the
+address at its last occurrence before the title's first space. There the cell cannot
+always tell address from title: a title of one word, or whose first word is followed by
+`' | '`, stays in the link, and so does the start of a first word that holds the sign
+itself (`Re-edition of…`). Declare a separator with a space. A title may contain `' | '`. `component_input_text`, `component_date` and
 `component_iri` join their own items with `records_separator ?? ' | '`; other
 leaves with the fields separator. An empty value (`''` or `'0'`) is skipped, but
 an empty related record keeps its slot. The fan-out stops only on a cycle (the
@@ -664,7 +694,7 @@ the walk rather than an override method.
   export every declared widget output, async widgets included — a user activity
   column holds the computed totals (`WC-2026-11-13-info-derived-async-published`).
   Media columns carry `cell_type` `img` only for images; audiovisual and 3D
-  columns are `av`, PDF and SVG columns plain URL text
+  columns are `av` (each address a link), PDF and SVG columns plain URL text
   (`WC-2026-11-13-export-media-cell-type`).
 - `component_inverse` is the `inverse` flatValue family: one atom per caller,
   value the caller `section_id`, path = the host segment plus a caller-pair

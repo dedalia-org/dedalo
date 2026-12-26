@@ -13,7 +13,7 @@
  *  1. a far typology id → refused naming the door, the counter not moved;
  *  2. the RCZ's own path: a record whose parent locator (ontology15) an editor pointed far
  *     into `hierarchytype0` — ensureReferencedGrouperRecords (the ontology update's grouper
- *     re-make) is refused and the counter does not move;
+ *     re-make) reports that grouper refused and the counter does not move;
  *  3. control: an id inside the headroom is created (the guard refuses only the raise).
  *
  * Mutant (checked red): the assertExplicitIdHeadroom call removed → leg 1 red (the
@@ -79,7 +79,7 @@ describe('RCZ-277 — ensureMatrixRecord asks the explicit-id headroom', () => {
 		expect(await currentCounterFloor(table, SECTION)).toBe(before);
 	});
 
-	test('a far ontology15 parent locator: ensureReferencedGrouperRecords is refused, the counter does not move', async () => {
+	test('a far ontology15 parent locator: that grouper alone is refused, naming the record; the counter does not move', async () => {
 		await assertTestDatabase('ontology_grouper_explicit_id_native');
 		const table = (await getMatrixTableFromTipo(SECTION)) as string;
 		const before = await currentCounterFloor(table, SECTION);
@@ -97,11 +97,13 @@ describe('RCZ-277 — ensureMatrixRecord asks the explicit-id headroom', () => {
 				expect(await currentCounterFloor(table, SECTION)).toBe(before);
 			}
 		});
-		expect(value).toBeUndefined();
-		expect(error).toBeInstanceOf(DedaloError);
-		expect((error as DedaloError).message).toContain(
-			`ontology_write.ensureMatrixRecord: section_id ${far}`,
-		);
+		expect(error).toBeUndefined();
+		// RDA-1531: a report line, never a throw — and no "confirm the raise": nothing here asks one
+		expect(value?.remade).toEqual([]);
+		expect(value?.errors).toHaveLength(1);
+		expect(value?.errors[0]).toContain(`section_id ${far} is more than`);
+		expect(value?.errors[0]).toContain('Named as parent by zzrzg2770/1');
+		expect(value?.errors[0]).not.toContain('confirm');
 		expect(await currentCounterFloor(table, SECTION)).toBe(before);
 	});
 

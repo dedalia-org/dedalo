@@ -58,6 +58,7 @@
 import { config } from '../../../src/config/config.ts';
 import { isDiffusionLangCode } from '../../../src/config/lang_code.ts';
 import { isMediaModel } from '../../../src/core/concepts/media.ts';
+import { sanitizeClientSqo, sqoSchema } from '../../../src/core/concepts/sqo.ts';
 import {
 	DedaloError,
 	type ErrorDetailScalar,
@@ -85,6 +86,7 @@ import {
 	toolRequestId,
 } from '../../../src/core/tools/module.ts';
 import {
+	assertExportColumns,
 	type ExportExternalDegradation,
 	exportRunShape,
 	openExportGrid,
@@ -490,17 +492,30 @@ function scalarKeys(source: unknown, keys: readonly string[]): Record<string, un
 
 /**
  * One declared column AS RECORDED (RCZ-036): its known keys with scalar
- * (or flat scalar-list) values, and its path as steps of the keys the producer reads. A non-object
- * entry is kept as given (the producer refuses it, loudly).
+ * (or flat scalar-list) values, and its path as steps of the keys the producer reads.
  */
 function recordedExportDdo(ddo: unknown): unknown {
-	if (ddo === null || typeof ddo !== 'object' || Array.isArray(ddo)) return ddo;
 	const recorded = scalarKeys(ddo, EXPORT_DDO_KEYS);
 	const path = (ddo as { path?: unknown }).path;
 	if (Array.isArray(path)) {
 		recorded.path = path.map((step) => scalarKeys(step, EXPORT_PATH_STEP_KEYS));
 	}
 	return recorded;
+}
+
+/**
+ * The SQO AS RECORDED (RDA-235): what the client gate leaves of it — the producer
+ * applies the same gate again, so the run and the record name one selection. Only the
+ * keys the caller sent and an SQO has: the gate lets an unknown key through, and adds
+ * the page of a read, which an export has not.
+ */
+function recordedSqo(sqo: Record<string, unknown>): Record<string, unknown> {
+	const sanitized = sanitizeClientSqo(structuredClone(sqo));
+	return Object.fromEntries(
+		Object.entries(sanitized).filter(
+			([key]) => Object.hasOwn(sqo, key) && Object.hasOwn(sqoSchema.shape, key),
+		),
+	);
 }
 
 /**
@@ -520,11 +535,27 @@ export function manifestOptions(options: Record<string, unknown>): Record<string
 	// RCZ-036: the columns are recorded as the KEYS a column carries, scalar
 	// values only — never the caller's raw objects (an extra key holding
 	// [[],[],…] was a few hundred KB on disk and ~12 MB of heap per read).
+	// An entry that is no column object is refused (RDA-235), as the producer does.
+	assertExportColumns(recorded.ar_ddo_to_export);
 	if (Array.isArray(recorded.ar_ddo_to_export)) {
 		recorded.ar_ddo_to_export = recorded.ar_ddo_to_export.map(recordedExportDdo);
 	}
 	assertManifestOptionsSize(recorded);
 	return recorded;
+}
+
+/**
+ * The caller's selection. An absent or malformed one is REFUSED: the producer would read
+ * every record of the section, an export nobody asked for.
+ */
+function requiredSqo(options: Record<string, unknown>): Record<string, unknown> {
+	const sqoRaw = options.sqo;
+	if (sqoRaw == null || typeof sqoRaw !== 'object' || Array.isArray(sqoRaw)) {
+		throw new DedaloError('request.invalid_options', {
+			publicMessage: 'options.sqo is required: the selection of records to export',
+		});
+	}
+	return sqoRaw as Record<string, unknown>;
 }
 
 /**
@@ -539,7 +570,9 @@ export async function runExportArtifact(run: ExportArtifactRun): Promise<ExportA
 	// the later re-checks over manifest.options judge the export that ran.
 	const options = manifestOptions(run.options);
 	const sectionTipo = requiredString(options, 'section_tipo');
+	const sqo = requiredSqo(options);
 	await assertExportSqoSections(principal, options);
+	options.sqo = recordedSqo(sqo);
 	// The owner's record scope, taken BEFORE the walk: a scope change during the
 	// walk then closes the export too (never bound to a scope newer than its rows).
 	const recordScope = await exportRecordScope(principal);

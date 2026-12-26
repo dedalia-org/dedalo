@@ -14,8 +14,8 @@
  * builder filters the hierarchy registry itself; hierarchy.json describes the rest).
  */
 
+import { DedaloError } from '../../errors/dedalo_error.ts';
 import type { Principal } from '../../security/permissions.ts';
-import { admitMaintenanceLane } from '../../tools/background.ts';
 import { requireDoorSuperuser } from '../../update/door_class.ts';
 import type { WidgetModule, WidgetResponse } from './support.ts';
 import { engineDenied, fromOutcome, gated } from './support.ts';
@@ -28,9 +28,8 @@ import { engineDenied, fromOutcome, gated } from './support.ts';
  * core/install/seed_build.ts, gated THERE (including the truncated-recovery-file
  * case; the seed build through its source/outFile seam). `buildInstallOwned`
  * OVERWRITES this checkout's vendored install seed and its manifest (compiled from
- * the repository's sources — no database is read). `restoreDdOntologyRecoveryFromFile` REPLACES the
- * shared `dd_ontology` wholesale — the single most destructive action in the
- * maintenance area — and has no scratch equivalent.
+ * the repository's sources — no database is read). `restoreDdOntologyRecoveryFromFile` drops and
+ * recreates the side table `dd_ontology_recovery`; it never touches `dd_ontology`.
  */
 async function buildRecoveryOwned(
 	options: Record<string, unknown>,
@@ -40,11 +39,20 @@ async function buildRecoveryOwned(
 	// superuser's, like the restore beside it (which is destructive_shared).
 	requireDoorSuperuser('build_database_version.build_recovery_version_file', principal);
 	const { buildRecoveryVersionFile } = await import('../../ontology/recovery_file.ts');
-	return fromOutcome(
-		await buildRecoveryVersionFile(undefined, undefined, {
-			acceptShrink: options.accept_shrink === true,
-		}),
-	);
+	const outcome = await buildRecoveryVersionFile(undefined, undefined, {
+		acceptShrink: options.accept_shrink === true,
+	});
+	if (outcome.shrink !== undefined) refuseShrink(outcome.shrink);
+	return fromOutcome(outcome);
+}
+
+/** The one refusal the superuser may lift: its own code, so the panel can ask (RDA-1399). */
+function refuseShrink(reasons: readonly string[]): never {
+	const lost = reasons.join('; ');
+	throw new DedaloError('maintenance.recovery_shrink', {
+		publicMessage: `The recovery file was NOT rebuilt: ${lost}. To rebuild it anyway, accept the question the "Create 'dd_ontology_recovery.sql' file" button asks (options.accept_shrink true)`,
+		details: { lost },
+	});
 }
 
 async function restoreRecoveryOwned(): Promise<WidgetResponse> {
@@ -64,12 +72,8 @@ async function buildInstallOwned(
 	principal: Principal,
 ): Promise<WidgetResponse> {
 	// SEC7-058: release seed build can overwrite the checkout seed/manifest and takes
-	// the reserved operator slot — superuser-only, plus maintenance-lane admission.
+	// the reserved operator slot — superuser-only (the per-user job cap exempts the superuser).
 	requireDoorSuperuser('build_database_version.build_install_version', principal);
-	admitMaintenanceLane('maintenance', principal.userId, {
-		tool: 'build_database_version',
-		method: 'build_install_version',
-	});
 	const { parseSeedSource, parseSeedTarget, runPanelSeedBuild } = await import(
 		'../../install/seed_panel.ts'
 	);

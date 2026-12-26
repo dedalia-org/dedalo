@@ -21,7 +21,7 @@ The panel shows a phase track while the update runs. The phases, in order:
 | `restart` | The server restarts itself so the supervisor boots the new code. The run's journal keeps the `code` phase open across the restart; the new code settles it at start and runs the remaining phases. |
 | `health` | The **browser** polls the server's health endpoint until the new version answers (or reports a rollback / a server that did not come back). |
 
-Nothing before the `swap` phase touches the live tree: dependencies are installed and the new tree is boot-tested in quarantine first, so any failure up to and including `preflight` leaves the installation exactly as it was.
+Nothing before the `swap` phase touches the live tree: dependencies are installed and the new tree is boot-tested in quarantine first, so any failure up to and including `preflight` leaves the code and the data exactly as they were. The `preflight` phase can add lines at the end of `../private/.env`: when the new release renames a configuration key you use, it appends the new name with your value, and never changes your own line. The added line stays if the update then fails; the running release ignores it. See [Retired configuration keys](../../install/upgrading.md#retired-configuration-keys).
 
 !!! note "What the smoke boot does — and does not — prove"
     The pre-flight boot proves the new tree parses, starts, and answers one request. It deliberately does **not** run the release's database migrations (the run's `schema` phase applies them after the swap, in the new code), and it says nothing about behaviour under load.
@@ -47,7 +47,8 @@ Each of these refuses with a message naming the problem, and changes nothing:
 
 - **Runtime data inside the code tree** — media, state or session files resolving under the install directory would be silently carried into the backup by the swap. The refusal names the offending path and, where one exists, the environment key that moves it (for example `MEDIA_PATH` or `DEDALO_ONTOLOGY_RECOVERY_PATH`).
 - **The backup directory inside the code tree** — its own swap would move it. Remove `DEDALO_BACKUP_PATH` from `../private/.env`: the default (`../backups/code`) is outside the tree.
-- **A backup directory the rollback services do not read** — the shipped rollback and watchdog units are pinned to `<instance>/backups/code` (`--backup-root`), which outranks `.env`; a `DEDALO_BACKUP_PATH` set in `.env` alone would put the rollback sentinel where no supervisor looks. Remove the key; to keep the backups on other storage, mount that storage at the pinned folder ([the systemd units](../../install/manual_install.md#manual-host_units)).
+- **A backup directory the rollback services do not read** — the shipped rollback and watchdog units are pinned to `<instance>/backups/code` (`--backup-root`), which outranks `.env`; a `DEDALO_BACKUP_PATH` set in `.env` alone would put the rollback sentinel where no supervisor looks. Remove the key ([the systemd units](../../install/manual_install.md#manual-host_units)).
+- **A backup directory on another filesystem than the code** — an update, a code restore and the automatic rollback *rename* the code tree into and out of `<instance>/backups/code`, and a rename cannot cross filesystems. Do not mount other storage at that folder. To have the code backups on other storage too, copy them there; or put the whole instance directory on that storage.
 - **Unknown entries at the tree root** — any top-level file or directory that the release does not ship and the engine does not account for would vanish into the backup. Move it out (or delete it) first. Operating-system metadata is exempt (`.DS_Store`, `Thumbs.db`, `desktop.ini`): it holds nothing, no release ships it, and a tree browsed from a macOS or Windows file manager grows it again by itself — so it rides into the backup with the old tree instead of refusing the update. Files the *installed* release shipped and the new one no longer does are exempt too: each update records the top-level entries of the release it installs, so on the next update a retired release file (for example `.vscode`, shipped until early October 2026) moves into the backup instead of refusing. An install taken before that record existed refuses once over such a file; remove it by hand that one time.
 - **Secret-shaped files under shipped directories** — untracked certificates, keys or `.env*` files nested inside the tree (for example under `deploy/certs/`) refuse for the same reason.
 - **A containerised (image) deployment** — when the code tree lives inside a container image, a swap lands in the container's writable layer and is discarded on the next recreation. Such installs update by replacing the image, not through this panel. The shipped image marks itself for this (`/etc/dedalo/image_tree`); a bind-mounted checkout inside a container, or any container that does not bake the code in, is fine.
@@ -66,7 +67,7 @@ Each of these refuses with a message naming the problem, and changes nothing:
 
 The swap moves the whole previous tree into the code backup directory — `DEDALO_BACKUP_PATH` (default `../backups/code`) — as `dedalo_<previous version>[_<digest>]_<timestamp>/` — the version is the release name the replaced code called itself (`7.0.0-beta.7`, `7.0.0`, `7.0.1-dev`), the digest the first seven characters of the archive it was installed from — including its `node_modules`, so the backed-up tree is bootable offline, with no network and no dependency install. The backup directory must be on the same filesystem as the install so the renames are atomic; the update refuses otherwise.
 
-`../private/` — your configuration and secrets — lives outside the code tree entirely and is never touched.
+`../private/` — your configuration and secrets — lives outside the code tree entirely, and the swap does not touch it. Only the `preflight` phase can add to it: the new name of a [retired key](../../install/upgrading.md#retired-configuration-keys).
 
 ## Rollback
 
@@ -127,7 +128,9 @@ data version).
     The confirmation only records that the hazard was understood. The
     installation will run the older code against the newer database schema.
     Restoring the matching database backup is a separate operation — see
-    [Backup](../backup.md).
+    [Backup](../backup.md). When the database's **data version** is ahead of the
+    restored code, `/health` stays red (`needs_human`) until you do: the
+    watchdog then neither restarts the server nor undoes your restore.
 
 ### The pre-flight boot, and when there is none
 
@@ -185,8 +188,10 @@ Each of these refuses with a message naming the problem, and changes nothing:
     an error.
 - **The backup root inside the code tree, or on another filesystem** — the
   renames must be atomic, as for an update.
-- **A leftover staging directory**, or **an update or another restore already
-  running** — both share one run lock.
+- **An update or another restore already running** — both share one run lock.
+- **A staging directory that holds the code tree of a swap that failed half-way**
+  — it is the only copy of that tree: recover it as the message says, never
+  delete it. Any other leftover staging directory is cleaned away without asking.
 - **A failed pre-flight boot** of the restore point, where one was run.
 - **A failed swap** — the previous tree is put back in place and nothing
   changed; if that repair also fails, both trees are preserved and the panel

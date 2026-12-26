@@ -29,13 +29,13 @@
 			"file": "src/core/area_maintenance/widgets/build_database_version.ts",
 			"symbol": "buildRecoveryOwned",
 			"class": "unrunnable-destructive",
-			"reason": "A single-expression delegation to core/ontology/recovery_file.ts, gated there; executing it writes an install-tree recovery dump. The delegation itself holds no decision to assert."
+			"reason": "A single-expression delegation to core/ontology/recovery_file.ts, gated there; executing it writes the installation's recovery file (<private>/db/dd_ontology_recovery.sql.gz). The delegation itself holds no decision to assert."
 		},
 		{
 			"file": "src/core/area_maintenance/widgets/build_database_version.ts",
 			"symbol": "restoreRecoveryOwned",
 			"class": "unrunnable-destructive",
-			"reason": "It REPLACES the shared dd_ontology wholesale — the single most destructive action in the maintenance area — and has no scratch equivalent. The restore semantics, including the truncated-recovery-file case, are gated in core/ontology/recovery_file.ts."
+			"reason": "A single-expression delegation to core/ontology/recovery_file.ts restoreDdOntologyRecoveryFromFile, which drops and recreates the side table dd_ontology_recovery (it never touches dd_ontology). The restore itself, the truncated-file case included, is gated by ontology_recovery_file_native, ontology_recovery_file_deadline_native and ontology_recovery_file_single_flight_native."
 		},
 		{
 			"file": "src/core/area_maintenance/widgets/build_database_version.ts",
@@ -360,12 +360,6 @@
 			"symbol": "localAsrProvider",
 			"class": "network",
 			"reason": "Posts audio to a local ASR sidecar over HTTP; the sidecar is not part of the suite. Its safety decision, isSafeLocalAsrUrl, is a pure function and is gated separately."
-		},
-		{
-			"file": "src/core/update/code_download.ts",
-			"symbol": "downloadReleaseArchive",
-			"class": "network",
-			"reason": "An outbound fetch of a release archive. A gate here would be non-hermetic and depend on a third party's availability; inject at the boundary if the surrounding logic is ever needed."
 		}
 	]
 }

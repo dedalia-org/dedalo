@@ -100,12 +100,16 @@ export const basePathSchema = z
   .regex(/^(?:\/[A-Za-z0-9._~-]+)*$/, "must be empty or '/segment[/segment…]' (letters, digits, . _ ~ -), no trailing '/'")
   .refine(value => !value.split('/').some(segment => segment === '.' || segment === '..'), "must not contain a '.' or '..' segment");
 
+/** A count or size that cannot be nothing, negative or fractional (RDA-858). */
+const positiveInteger = z.coerce.number().int().min(1);
+const portNumber = positiveInteger.max(65535);
+
 /** sun_path holds 104 bytes on macOS (108 on Linux), the NUL included: the portable bound. */
 export const UNIX_SOCKET_PATH_MAX = 103;
 
 const envSchema = z.object({
   DEPLOYMENT_MODE: z.enum(['apache', 'nginx', 'standalone']).default('apache'),
-  PORT: z.coerce.number().default(3100),
+  PORT: portNumber.default(3100),
   // Loopback by default: the expected deployment is behind Apache or nginx, so binding
   // 0.0.0.0 would publish the origin alongside the proxy rather than behind it.
   HOST: z.string().default('127.0.0.1'),
@@ -168,7 +172,7 @@ const envSchema = z.object({
   // Transport: an explicit DB_SOCKET wins; otherwise TCP DB_HOST:DB_PORT.
   DB_SOCKET: z.string().default(''),
   DB_HOST: z.string().default('localhost'),
-  DB_PORT: z.coerce.number().default(3306),
+  DB_PORT: portNumber.default(3306),
   // This API only ever SELECTs. The credential it is given should be unable to do
   // anything else — the read-only grant is the backstop for every other defence here.
   DB_USER: z.string().default('readonly_user'),
@@ -180,7 +184,7 @@ const envSchema = z.object({
   DB_NAMES: z.string().default('dedalo_web'),
   // Per database, not in total: pool.ts keeps one pool per database name, because a
   // MariaDB session binds its `database` at connect time.
-  DB_POOL_MAX: z.coerce.number().default(10),
+  DB_POOL_MAX: positiveInteger.default(10),
 
   // Seconds. Published data is immutable between diffusion runs, so a shared cache may
   // hold it; 0 switches Cache-Control to no-cache (revalidate every time), which is the
@@ -199,8 +203,9 @@ const envSchema = z.object({
   // Empty means the API is OPEN — see isAuthRequired below. That is the intended state for
   // a public publication; listing any key flips the whole surface to key-required.
   API_KEYS: z.string().default(''),
-  // Requests per minute per client IP (a token bucket; security/rate-limiter.ts).
-  RATE_LIMIT_RPM: z.coerce.number().default(100),
+  // Requests per minute per client IP (a token bucket; security/rate-limiter.ts). There is no
+  // "off" value: 0 gave every bucket no token at all, so each request was a 429.
+  RATE_LIMIT_RPM: positiveInteger.default(100),
   // IPv6 network length that counts as ONE client. An end site is handed at least a /64, so
   // its owner rotates the low bits for free; keying on the full address handed out a fresh
   // bucket per request (RCD-25). 64 is the smallest standard allocation — lower it (56, 48)
@@ -215,8 +220,8 @@ const envSchema = z.object({
   // spec forbids alongside `*` (security/cors.ts).
   CORS_ORIGIN: z.string().default('*'),
   // The only body this API accepts is a /batch envelope of at most MAX_BATCH_QUERIES
-  // queries, so 64 KiB is generous; Bun rejects anything larger at the socket.
-  MAX_BODY_SIZE: z.coerce.number().default(65536),
+  // queries, so 64 KiB is generous; a larger one is a 413 (utils/request-body.ts).
+  MAX_BODY_SIZE: positiveInteger.default(65536),
 
   // Prefix prepended to media filenames so responses carry resolvable URLs. The API serves
   // no bytes itself — the media lives wherever the publication's web server puts it.
@@ -243,7 +248,8 @@ const envSchema = z.object({
   // envBoolean, not z.coerce.boolean(): MCP_ENABLED=false used to parse TRUE, so the
   // documented way to switch the agent surface off did nothing.
   MCP_ENABLED: envBooleanDefault(true),
-  MCP_PATH: z.string().default('/mcp'),
+  // Compared whole with the routed path, which always starts with '/': `mcp` was never served.
+  MCP_PATH: basePathSchema.min(1, "must be '/segment[/segment…]'").default('/mcp'),
 
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
 });

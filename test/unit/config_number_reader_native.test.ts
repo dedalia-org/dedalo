@@ -16,12 +16,16 @@
  *
  * The security keys also carry clamps: a lockout of 0 or a window of -5 is
  * no throttle either.
+ *
+ * And a TIMEOUT longer than a JS timer can wait (2147483647 ms) refuses the boot
+ * (owner ruling T-4, 2026-12-24): the timer fired at once, so "no limit" meant "cancel now".
  */
 
 import { afterEach, describe, expect, test } from 'bun:test';
+import { join } from 'node:path';
 import { CONFIG_CATALOG } from '../../src/config/catalog/index.ts';
 import { seedProcessEnv, unsetProcessEnv } from '../../src/config/env.ts';
-import { readNumber, readString } from '../../src/config/readers.ts';
+import { assertTimerConfigValues, readNumber, readString } from '../../src/config/readers.ts';
 
 const seeded: string[] = [];
 const saved = new Map<string, string | undefined>();
@@ -135,4 +139,102 @@ describe('a number key reads as a finite number through every reader', () => {
 			expect([key, readNumber(key)]).toEqual([key, 0]);
 		}
 	});
+});
+
+const MAX_TIMER_MS = 2_147_483_647;
+type NumberEntry = { timerUnit?: 'ms' | 's'; clamp?: { max?: number }; doc?: string };
+const NUMBER_ENTRIES = Object.entries(CONFIG_CATALOG)
+	.filter(([, entry]) => entry.type === 'number')
+	.map(([key, entry]): [string, NumberEntry] => [key, entry]);
+const TIMER_KEYS = NUMBER_ENTRIES.filter(([, entry]) => entry.timerUnit !== undefined);
+const timerLimit = (entry: NumberEntry): number =>
+	entry.timerUnit === 's' ? Math.floor(MAX_TIMER_MS / 1000) : MAX_TIMER_MS;
+
+/** A duration that arms no timer: it is compared with the clock, or its budget is capped. */
+const NOT_A_TIMER: Readonly<Record<string, string>> = {
+	DEDALO_BACKUP_VERIFY_SECONDS_PER_GB: 'a rate; backup.ts caps the budget it computes',
+	DEDALO_EXTERNAL_BREAKER_COOLDOWN_MS: 'compared with the clock',
+	DEDALO_EXTERNAL_SOFT_TTL_MS: 'compared with the clock',
+	DEDALO_SLOW_QUERY_MS: 'a threshold over a measured duration',
+	DEDALO_SLOW_REQUEST_MS: 'a threshold over a measured duration',
+	DIFFUSION_RUNNER_STUB_DELAY_MS: 'a test seam',
+	LOGIN_LOCKOUT_SECONDS: 'compared with the clock',
+	MEDIA_TREE_BOOT_BUDGET_MS: 'compared with the clock',
+	PERMISSIONS_CACHE_TTL_SECONDS: 'compared with the clock',
+	SESSION_ABSOLUTE_TTL_SECONDS: 'compared with the clock',
+	SESSION_TTL_SECONDS: 'compared with the clock',
+	SESSION_WARNING_SECONDS: 'compared with the clock',
+	TM_COUNT_CACHE_TTL_MS: 'compared with the clock',
+};
+
+describe('a timeout longer than a timer can wait refuses the boot (T-4)', () => {
+	test('every key named or described as a wait declares its unit, or is a named exemption', () => {
+		const looksLikeAWait = /_MS$|_S$|TIMEOUT|DEADLINE|SECONDS|LIMIT_TIME$/;
+		const undeclared = NUMBER_ENTRIES.filter(
+			([key, entry]) => looksLikeAWait.test(key) && entry.timerUnit === undefined,
+		).map(([key]) => key);
+		expect(undeclared.filter((key) => !(key in NOT_A_TIMER))).toEqual([]);
+		// no stale exemption: each still names an undeclared key
+		expect(Object.keys(NOT_A_TIMER).filter((key) => !undeclared.includes(key))).toEqual([]);
+		expect(TIMER_KEYS.length).toBeGreaterThan(10);
+	});
+
+	test('one unit past the limit refuses, naming the key and the limit; the limit itself passes', () => {
+		for (const [key, entry] of TIMER_KEYS) {
+			const limit = timerLimit(entry);
+			seed(key, String(limit));
+			expect(() => assertTimerConfigValues()).not.toThrow();
+			expect(readNumber(key)).toBeLessThanOrEqual(limit);
+			seed(key, String(limit + 1));
+			// A key whose clamp is under the limit can never pass it: it reads as its clamp.
+			if ((entry.clamp?.max ?? Number.POSITIVE_INFINITY) <= limit) {
+				expect(readNumber(key)).toBe(entry.clamp?.max ?? -1);
+			} else {
+				expect(() => assertTimerConfigValues()).toThrow(
+					new RegExp(`'${key}' is longer than a timer can wait.* ${limit} `),
+				);
+			}
+			unsetProcessEnv([key]);
+		}
+	});
+
+	// A key config.ts itself never reads: only the boot check can refuse it.
+	test('the real boot refuses, naming the key', () => {
+		const boot = Bun.spawnSync(['bun', '-e', "await import('./src/config/config.ts')"], {
+			cwd: new URL('../..', import.meta.url).pathname,
+			env: { ...process.env, DEDALO_RAG_PROVIDER_TIMEOUT: String(MAX_TIMER_MS) },
+			stdout: 'pipe',
+			stderr: 'pipe',
+		});
+		expect(boot.exitCode).not.toBe(0);
+		expect(boot.stderr.toString()).toContain("Config key 'DEDALO_RAG_PROVIDER_TIMEOUT'");
+		expect(boot.stderr.toString()).toContain('is 2147483 seconds');
+	}, 60_000);
+});
+
+describe('a value that is no number is said, once per process (OQ-1)', () => {
+	test('two reads of the key print one line that names it and not the value', () => {
+		const KEY = 'DEDALO_RAG_CONTEXT_TOKEN_BUDGET';
+		const reader = Bun.spawnSync(
+			[
+				'bun',
+				'-e',
+				`const { readNumber } = await import('./src/config/readers.ts'); readNumber('${KEY}'); readNumber('${KEY}')`,
+			],
+			{
+				cwd: join(import.meta.dir, '../..'),
+				env: { ...process.env, [KEY]: '7 thousand' },
+				stdout: 'pipe',
+				stderr: 'pipe',
+			},
+		);
+		expect(reader.exitCode).toBe(0);
+		const said = reader.stderr
+			.toString()
+			.split('\n')
+			.filter((line) => line.includes(KEY));
+		expect(said).toHaveLength(1);
+		expect(said[0]).toContain('is not a number');
+		expect(said[0]).not.toContain('7 thousand');
+	}, 60_000);
 });

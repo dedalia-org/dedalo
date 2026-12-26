@@ -16,7 +16,7 @@ save warnings, mark repair).
 
 ## Shape after (TS)
 
-`tools/tool_lang/register.json` declares 40 more label names, each in all 11 shipped
+`tools/tool_lang/register.json` declares 41 more label names, each in all 11 shipped
 languages: the per-block refusal reasons (`block_added_markup`, `block_added_mark`,
 `block_added_emphasis`, `block_lost_text`, `block_repetition`, `block_truncated`), the
 save-with-warnings report (`sentences_short`, `emphasis_moved`, `emphasis_lost`,
@@ -24,7 +24,7 @@ save-with-warnings report (`sentences_short`, `emphasis_moved`, `emphasis_lost`,
 mark repair (`marks_unplaced`, `marks_invented`, `marks_repositioned`, `marks_reordered`,
 `marks_removed_invalid`, `marks_outside_text`, `tags_out_of_order`, `tags_crossed`), the
 refusal/failure lines (`nothing_saved`, `translation_retry`, `translation_incomplete`,
-`translation_save_failed`, `translation_empty_result`, `translation_token_collision`,
+`translation_save_failed`, `source_empty` (added 2026-12-24), `translation_empty_result`, `translation_token_collision`,
 `translation_no_model`, `translation_lang_unmapped`, `gpu_unavailable`) and the model
 picker (`configuration`, `engine_qwen`, `engine_translategemma`, `engine_nllb`,
 `engine_madlad`, `engine_opus`, `translation_model`, `model_quality`, `model_quality_q4`,
@@ -45,3 +45,9 @@ must be a TS label (a dropped or renamed one is red), and the frozen side must c
 none of them. No fixture edit and no re-harvest: the gate transforms the TS response
 before diffing (the WC-001 pattern). A suite DB whose tools were registered before the
 labels landed is red until `bun run test:db:setup`.
+
+## Addendum 2026-12-23 — one more name: `translation_target_changed`
+
+`tools/tool_lang/register.json` gained (commit 3d3adf841b, all 11 languages)
+`translation_target_changed`: the refusal of a browser translation whose target language was
+changed while it ran. Strictly additive; the gate's `ADDED` set grows by exactly this one.

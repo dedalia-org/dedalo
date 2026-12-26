@@ -42,6 +42,7 @@ import {
 	VECTOR_QUERY_ROW_CEILING,
 } from '../../src/ai/bounds.ts';
 import { type CandidateRecord, clusterRecords } from '../../src/ai/identify/cluster.ts';
+import { buildLlmProvider } from '../../src/ai/rag/ask_config.ts';
 import type { MultimodalEmbeddingProvider } from '../../src/ai/rag/multimodal_embedding_provider.ts';
 import { ObjectRetrieval } from '../../src/ai/rag/object_retrieval.ts';
 import * as retrieval from '../../src/ai/rag/retrieval.ts';
@@ -146,6 +147,43 @@ describe('RCX-028 — one agent turn is bounded', () => {
 		process.env.DEDALO_AGENT_MAX_TOOL_CALLS_PER_TURN = '-5';
 		expect(agentToolCallsPerTurn()).toBe(1);
 	});
+});
+
+describe('RDA-1356 — a provider timeout past the timer limit waits, it does not fire at once', () => {
+	// 30 days in seconds: over 2^31-1 ms, which makes setTimeout fire after 1 ms. The embedding
+	// timeout goes through the same step; its key is refused at boot past the limit.
+	const TOO_LONG = String(30 * 24 * 3600);
+	let server: ReturnType<typeof Bun.serve>;
+	beforeAll(() => {
+		server = Bun.serve({
+			port: 0,
+			hostname: '127.0.0.1',
+			fetch: async () => {
+				await Bun.sleep(150);
+				return Response.json({ choices: [{ message: { content: 'slow answer' } }] });
+			},
+		});
+	});
+	afterAll(async () => {
+		await server.stop(true);
+	});
+
+	test.each([TOO_LONG, '0', '-5'])(
+		'the generation model, DEDALO_RAG_LLM_TIMEOUT=%s',
+		async (timeout) => {
+			const provider = buildLlmProvider({
+				DEDALO_RAG_LLM_ENDPOINT: `http://127.0.0.1:${server.port}/chat`,
+				DEDALO_RAG_LLM_TIMEOUT: timeout,
+			});
+			const result = await provider.generate({
+				system: 's',
+				prompt: 'q',
+				context: '',
+				passages: [],
+			});
+			expect(result.answer).toBe('slow answer');
+		},
+	);
 });
 
 describe('mapBounded', () => {

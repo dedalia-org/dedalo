@@ -9,7 +9,7 @@ The Publication API v2 ships an embedded [Model Context Protocol](https://modelc
 The server wraps the same services that back the REST routes, so the data, the security model and the DoS bounds described in [endpoints.md](endpoints.md) and [http_semantics.md](http_semantics.md) all still apply — and since the 2026-08-26 audit that is enforced rather than assumed: the tools parse the **same** bound schemas the REST routes do, on every call, before a query is built. It is **read-only**: there is no tool that writes, updates or deletes.
 
 !!! info "Tool results are JSON text"
-    Every tool returns a single MCP `text` content block whose body is a compact JSON string (one line; the result is charged to the request's size budget at the length it is sent, framing included). The payload is the *service envelope* (`{ data, ... }`), not the full REST envelope — there is no `pagination` block and no `meta.response_time_ms` inside a tool result. On error the block is the plain string `Error: <message>` rather than an RFC 9457 Problem Details body. The message is echoed only for a deliberate API error (a validation failure, an unknown table, a time or size limit, a relation whose read failed — `Error: Could not resolve "documentos" → "image"`, the cause logged on the server); any other failure — a database driver error, say — reads `Error: An unexpected error occurred` and is logged on the server, the same disclosure rule the REST error handler follows.
+    Every tool returns a single MCP `text` content block whose body is a compact JSON string (one line; the result is charged to the request's size budget at the length it is sent, framing included). The payload is the *service envelope* (`{ data, ... }`), not the full REST envelope — there is no `pagination` block and no `meta.response_time_ms` inside a tool result. On error the result has `isError: true` and the block is the plain string `Error: <message>` rather than an RFC 9457 Problem Details body — for a refused argument too (`Error: Invalid arguments for search_records — limit: …`). The message is echoed only for a deliberate API error (a validation failure, an unknown table, a time or size limit, a relation whose read failed — `Error: Could not resolve "documentos" → "image"`, the cause logged on the server); any other failure — a database driver error, say — reads `Error: An unexpected error occurred` and is logged on the server, the same disclosure rule the REST error handler follows.
 
     Source: `src/mcp/tools.ts` (`textContent` / `errorContent`).
 
@@ -37,16 +37,18 @@ your MCP client's HTTP transport at the URL above.
 
 ## Conventions shared by all tools
 
+- **An empty argument is an absent one.** `"limit": ""`, or an empty `db` or `lang`, counts as not sent and the default applies, as on the REST routes.
 - **`db` is optional everywhere.** When omitted it defaults to the **first** entry of `DB_NAMES` (`dbNames[0]`). Any value passed is checked against the `DB_NAMES` allowlist (`assertKnownDb`); an unknown database raises an error. Use [`list_databases`](#list_databases) to discover valid names.
 - **Filters are structured, not strings.** Unlike the REST `filter[field][op]=value` query syntax, the MCP tools take `filters` as an **array of objects** `[{ field, op?, value? }]`:
     - `field` — column name (required).
     - `op` — operator (optional, defaults to `eq`). Valid: `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `like`, `in`, `not_in`, `is_null`, `is_not_null`.
     - `value` — comparison value (optional). For `in` / `not_in` pass **pipe-separated** values, e.g. `"1|2|3"`. Omit `value` entirely for `is_null` / `is_not_null`. Any other operator requires a value or the call errors.
     - Conditions are combined with **AND**.
-- **`fields`, `sort`, `resolve_relations`, `resolve_inverse_relations`** keep the same string forms as the REST query model: comma-separated field lists, `-`-prefixed descending sort keys, and JSON-string relation maps (or `"auto"` / `"true"`). See [querying.md](querying.md) for the full semantics.
+- **`fields`, `sort`, `resolve_relations`, `resolve_inverse_relations`** keep the same string forms as the REST query model: comma-separated field lists, `-`-prefixed descending sort keys, and JSON-string relation maps (`"true"` also works for `resolve_inverse_relations`). See [querying.md](querying.md) for the full semantics.
 - **`limit` / `offset`** are numbers (limit defaults to `100`, max `1000`; offset defaults to `0`, max `100000`). **Over the cap is an error result, not a clamp** — the tool answers `Error: Invalid arguments for <tool> — limit: …` and nothing is queried. The bounds are the same objects the REST routes parse (`src/validators.ts`), so the two doors cannot drift; the advertised JSON Schema carries the maxima, and the same holds for `section_id` (positive integer), `max_characters` (10–5000), `max_occurrences` (1–10) and the 512-character cap on `q`/`terms`.
-- **A request is bounded as a whole, too.** Relation resolution is capped at 10 resolve-map keys, depth 3 and 50 related rows per cell. One `POST` — all the tool calls of a batch together — may issue at most 500 database statements (`MAX_QUERIES_PER_REQUEST`) and read at most 20,000 rows / ~32 MB (`MAX_ROWS_PER_REQUEST`, `MAX_RESULT_BYTES_PER_REQUEST`); past either the call answers an error result instead of running on. What keeps one client from saturating the published database's connection pool is these bounds **together** with the deadline, the serial execution and the per-message rate-limit charge above — not the statement cap alone.
-- **`lang`** uses the `lg-xxx` form (e.g. `lg-eng`, `lg-spa`).
+- **A request is bounded as a whole, too.** Relation resolution is capped at 10 columns (the levels a dotted path passes through included), depth 3 and 50 related rows per cell. One `POST` — all the tool calls of a batch together — may issue at most 500 database statements (`MAX_QUERIES_PER_REQUEST`) and read at most 20,000 rows / ~32 MB (`MAX_ROWS_PER_REQUEST`, `MAX_RESULT_BYTES_PER_REQUEST`); past either the call answers an error result instead of running on. What keeps one client from saturating the published database's connection pool is these bounds **together** with the deadline, the serial execution and the per-message rate-limit charge above — not the statement cap alone.
+- **`lang`** uses the `lg-xxx` form (e.g. `lg-eng`, `lg-spa`). Any other form is refused, as on the REST routes: `Error: Invalid arguments for <tool> — lang: Expected lg-xx format`.
+- **Filters follow the same rules as REST**: the [type of the column](querying.md#filters-and-column-types) decides how a value is read, and the [bounds](querying.md#filter-and-sort-bounds) are the same.
 
 Source: `src/mcp/tools.ts` (`dbParam`, `filtersParam`, `resolveDb`, `toConditions`).
 
@@ -73,7 +75,7 @@ Introspect a database schema: tables, their columns and types, and row counts. U
 | `db` | string | no | Defaults to the first configured database. |
 | `table` | string | no | Inspect one table. Omit to list all tables. |
 
-With `table` it returns that table's schema (`{ name, row_count, columns:[{ name, type }] }`); without it, the table list (`[{ name, row_count, column_count }]`).
+With `table` it returns that table's schema (`{ name, row_count, columns:[{ name, type, fulltext }] }`, where `fulltext` says whether `fulltext_search` can search the column); without it, the table list (`[{ name, row_count, column_count }]`), with no columns. Row counts are estimates. Ask for one table to see its columns.
 
 ### `search_records`
 
@@ -83,14 +85,14 @@ Search and query records from any published table — the workhorse tool. Suppor
 |----------|------|----------|-------|
 | `db` | string | no | Defaults to the first configured database. |
 | `table` | string | **yes** | Target table (e.g. `interview`, `ts_themes`, `publications`). |
-| `fields` | string | no | Comma-separated columns to return. |
+| `fields` | string | no | Comma-separated columns to return; `lang` is added on a table that has it. |
 | `filters` | array | no | `[{ field, op?, value? }]`, combined with AND. |
 | `sort` | string | no | Comma-separated; prefix `-` for descending (`"title,-section_id"`). |
 | `limit` | number | no | Default `100`, max `1000` (a larger value is refused, not clamped). |
 | `offset` | number | no | Default `0`, max `100000`. |
 | `lang` | string | no | `lg-xxx`; rejected on tables without a `lang` column. |
 | `count` | boolean | no | When `true`, also return the total match count. |
-| `resolve_relations` | string | no | JSON map of column → target table (`{"image":"image"}`); dot notation for deep resolution; `"auto"` for link columns. |
+| `resolve_relations` | string | no | JSON map of column → target table (`{"image":"image"}`); dot notation for deep resolution; `{"link":"auto"}` for link columns. |
 | `resolve_inverse_relations` | string | no | `"true"` to auto-load the `dd_relations` mapping from `publication_schema`, or a JSON object like `{"rsc170":"interview"}`. |
 
 Returns `{ data: [...], total? }` (`total` only when `count: true`).
@@ -105,7 +107,7 @@ Get a single record by `section_id`. Records may have one row per language; with
 | `table` | string | **yes** | Target table. |
 | `section_id` | number | **yes** | The record id. |
 | `lang` | string | no | Return a single language variant (e.g. `lg-eng`). |
-| `fields` | string | no | Comma-separated columns to return. |
+| `fields` | string | no | Comma-separated columns to return; `lang` is added on a table that has it. |
 | `resolve_relations` | string | no | Forward relation map (same form as above). |
 | `resolve_inverse_relations` | string | no | `"true"` or a JSON mapping. |
 
@@ -160,7 +162,7 @@ Extract highlighted excerpts from a large publication text column (books, theses
 | `max_characters` | number | no | Characters per fragment (default `320`). |
 | `max_occurrences` | number | no | Fragments per term (default `1`). |
 
-Returns `{ data: [{ text, page?, position }] }`. `page` is derived from `[page-n-X]` markers when present.
+Returns `{ data: [{ text, page?, position }], notices? }`. `page` is derived from `[page-n-X]` markers when present. `notices` appears when the text [was not searched to its end](search_and_fragments.md#when-a-text-is-not-searched-to-its-end), here and in `get_av_fragment`.
 
 ### `get_av_fragment`
 
@@ -193,7 +195,7 @@ Resolve a thesaurus indexation locator to a single audiovisual fragment: the tag
 | `tc_out` | number | no | Timecode out (seconds, `>= 0`). |
 | `lang` | string | no | Language variant to read. |
 
-Returns `{ data: { locator:{ section_id, section_tipo, component_tipo, tag_id, tc_in, tc_out }, transcription, media:{ video_url, image_url, subtitles_url, tc_in, tc_out }, speakers:[{ name, role }], terms:[{ term_id, term }] } }`.
+Returns `{ data: { locator:{ section_id, section_tipo, component_tipo, tag_id, tc_in, tc_out }, transcription, media:{ video_url, image_url, subtitles_url, tc_in, tc_out }, speakers:[{ name, role }], terms:[{ term_id, term }] }, notices? }`. `notices` says when an interview names more than 50 speakers (`resolve.truncated`).
 
 ## Client usage example
 
@@ -214,7 +216,7 @@ const dbs = await client.listTools();           // → the nine tools
 await client.callTool({ name: 'list_databases', arguments: {} });
 
 // Structured filters: an ARRAY of {field, op, value}, never a string
-const result = await client.callTool({
+const answer = await client.callTool({
   name: 'search_records',
   arguments: {
     db: 'dedalo_web',                            // optional; omit to use the first DB
@@ -230,8 +232,9 @@ const result = await client.callTool({
   },
 });
 
-// Tool output is a JSON string inside a text content block
-const payload = JSON.parse(result.content[0].text);
+// Tool output is a JSON string inside a text content block; an error is plain text
+if (answer.isError) throw new Error(answer.content[0].text);
+const payload = JSON.parse(answer.content[0].text);
 console.log(payload.total, payload.data.length);
 ```
 

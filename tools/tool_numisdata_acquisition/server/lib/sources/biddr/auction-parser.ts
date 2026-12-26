@@ -1,7 +1,12 @@
 import { type HtmlQuery, loadHtml } from '../../../../../../src/core/harvest/html_selection.ts';
 import type { AuctionStatus, ExtractedAuction } from '../../domain/auction.ts';
-import { cleanText, getQueryParam, parseBiddrDateText } from '../../extraction/parser-utils.ts';
-import { biddrSearchIdentifier, biddrSingleLotIdentifier } from './identifiers.ts';
+import {
+	cleanText,
+	getQueryParam,
+	parseBiddrDateText,
+	textWithLineBreaks,
+} from '../../extraction/parser-utils.ts';
+import { biddrSearchIdentifier } from './identifiers.ts';
 
 export interface AuctionParseInput {
 	html: string;
@@ -24,10 +29,7 @@ export function parseAuction({ html, sourceUrl }: AuctionParseInput): ExtractedA
 		cleanText($('.catalog-title h1').first().text()) ??
 		cleanText($('meta[property="og:title"]').attr('content'));
 	const auctionHouse = cleanText($('.catalog-title a').first().text());
-	const description = cleanText($('.catalog-description').first().text());
-
-	const auctionNumberMatch = title?.match(/(\d+)/);
-	const auctionNumber = auctionNumberMatch?.[1] ?? null;
+	const description = cleanText(textWithLineBreaks($('.catalog-description').first()));
 
 	const lotCountText = $('.all-lots small').first().text();
 	const lotCount = lotCountText ? Number.parseInt(lotCountText.trim(), 10) : null;
@@ -51,7 +53,7 @@ export function parseAuction({ html, sourceUrl }: AuctionParseInput): ExtractedA
 		auctionIdentifier,
 		auctionHouse,
 		title,
-		auctionNumber,
+		auctionNumber: null, // Only ever part of the title: the sale's own id identifies it.
 		description,
 		location: null, // Not present in publicly visible catalogue markup; left for future enrichment.
 		startDate,
@@ -100,13 +102,13 @@ export function parseSearchAuction(html: string, sourceUrl: string): ExtractedAu
 /**
  * Builds a pseudo-auction for a single-lot URL (`?a=...&l=...`). A lot's own page renders the
  * identical `.catalog-title`/`.catalog-timetable` header a full listing page does, so this reuses
- * parseAuction's extraction wholesale, only overriding the identifier and lotCount (always 1).
+ * parseAuction's extraction wholesale, only overriding lotCount (always 1). The
+ * identifier stays the AUCTION's: it names the Auction record, which every lot of it shares.
  */
 export function parseSingleLotAuction(html: string, sourceUrl: string): ExtractedAuction {
 	const base = parseAuction({ html, sourceUrl });
 	return {
 		...base,
-		auctionIdentifier: biddrSingleLotIdentifier(sourceUrl) ?? base.auctionIdentifier,
 		lotCount: 1,
 	};
 }

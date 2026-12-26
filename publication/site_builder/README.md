@@ -232,13 +232,16 @@ One command, six verbs, and `--help` is generated from the verb table so it cann
 one that does not exist:
 
 ```bash
-bun run provision check  --all                  # plan; write nothing; exit 1 on drift
-bun run provision apply  --instance <i>         # converge; write only what drifted
-bun run provision render --instance <i>         # print the artifacts; write nothing
-bun run provision list   --all                  # the declared instances and their sites
-bun run provision adopt  --instance <i> --from <install dir> [--declare <fragment.json>]
-bun run provision remove --instance <i> [--purge-published]
+sudo bun run --cwd /opt/dedalo/provision/site_builder provision check  --all  # plan; write nothing; exit 1 on drift
+sudo bun run --cwd /opt/dedalo/provision/site_builder provision apply  --instance <i>  # converge; write only what drifted
+sudo bun run --cwd /opt/dedalo/provision/site_builder provision render --instance <i>  # print the artifacts; write nothing
+sudo bun run --cwd /opt/dedalo/provision/site_builder provision list   --all  # the declared instances and their sites
+sudo bun run --cwd /opt/dedalo/provision/site_builder provision adopt  --instance <i> --from /opt/dedalo/master_dedalo/publication/site_builder  # also --declare <fragment.json>
+sudo bun run --cwd /opt/dedalo/provision/site_builder provision remove --instance <i>  # refuses while a site is published; --purge-published gets past it
 ```
+
+Root runs the root-owned copy of this package, never the one in an engine checkout
+([how to make it](../../docs/administration/site_builder.md)).
 
 `plan()` is a pure function of `(layout, manifest, observed host)`, `apply` executes an
 already-decided plan and decides nothing, and `check` takes no io at all — which is what
@@ -252,8 +255,8 @@ of the installed unit, the roots out of its `.env`, the sites out of their own `
 all verbatim so nothing moves — moves the five plaintext credentials into root-owned `0600`
 files, renames the old `.env` to `.env.pre-instance` (never deletes it), and then calls the
 same `plan()`/`apply()` as every other host. The facts a pre-instance install never recorded
-anywhere (the paired engine, the web server's group, how the public vhost terminates TLS)
-are supplied by `--declare`, a JSON fragment merged over the inference and validated by the
+anywhere (the paired engine, the web server's group, how the public vhost terminates TLS,
+whether the drafts are behind a password) are supplied by `--declare`, a JSON fragment merged over the inference and validated by the
 ordinary schema. Before writing anything it captures what every surface of every site is
 serving and proves it agrees with what the site claims; **afterwards it proves the same
 thing again, and a run that cannot is a failure whatever else succeeded.**
@@ -261,7 +264,8 @@ thing again, and a run that cannot is a failure whatever else succeeded.**
 **`remove`** decommissions, and refuses by default while any site is still published — a
 served link pointing at a RELEASE, not merely a link existing. Even with `--purge-published`
 every tree with a museum's bytes in it is ARCHIVED, renamed beside itself as
-`<path>.retired-<utc>`; only files the provisioner can prove it wrote (by their body-hash
+`<path>.retired-<utc>`, except the per-site agent HOMEs (`<state base>/<instance>/agents`,
+transcripts included), which are left in place and named; only files the provisioner can prove it wrote (by their body-hash
 stamp) are removed, and the uid is never freed — the account is retired (locked and
 expired) and kept, because every archived byte is owned by that number.
 
@@ -276,9 +280,9 @@ expired) and kept, because every archived byte is owned by that number.
 | GET | `/v1/sessions/:id/events?after=N` | SSE event stream (replay + tail) |
 | POST | `/v1/sessions/:id/messages` | follow-up turn (resumed) |
 | POST | `/v1/sessions/:id/stop` | interrupt the running turn |
-| POST/GET | `/v1/sites/:slug/build`, `/builds/:id` | build / status + log |
+| POST/GET | `/v1/sites/:slug/build`, `/builds/:id` | build / status + the end of the log, once the build ended |
 | GET | `/v1/sites/:slug/preview` | preprod URL + current release |
-| POST | `/v1/sites/:slug/publish` | promote preprod → production (requires `confirm: true`) |
+| POST | `/v1/sites/:slug/publish` | promote preprod → production (requires `confirm: true` and the previewed `release`) |
 | GET/POST | `/v1/sites/:slug/releases`, `/rollback` | prod history / rollback |
 | GET | `/v1/audit?site=&limit=` | audit tail |
 

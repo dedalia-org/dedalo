@@ -207,18 +207,19 @@ export async function diffusionControlGetValue(): Promise<WidgetResponse> {
 	};
 }
 
-/** cancel_process — mark the queue row cancelled (admin scope), no socket. */
+/** cancel_process — mark ONE queue row cancelled by its job_id (admin scope), no socket. */
 async function diffusionCancelProcess(options: Record<string, unknown>): Promise<WidgetResponse> {
-	const processId = options.process_id;
-	if (typeof processId !== 'string' || processId === '') {
-		throw new DedaloError('diffusion.invalid_process_id');
+	const jobId = options.job_id;
+	if (typeof jobId !== 'string' || jobId === '') {
+		throw new DedaloError('diffusion.invalid_job_id');
 	}
-	const { queue } = await diffusionModules();
-	const { cancelled } = await queue.requestCancel(processId, null); // admin: any owner
+	// lazy:boundary core reaches the diffusion engine only dynamically (diffusionModules)
+	const { requestCancelJob } = await import('../../../diffusion/jobs/queue.ts');
+	const { cancelled } = await requestCancelJob(jobId); // admin: any owner
 	if (!cancelled) {
-		throw new DedaloError('resource.not_found', { coordinates: { process_id: processId } });
+		throw new DedaloError('resource.not_found', { coordinates: { job_id: jobId } });
 	}
-	return { data: true, msg: `OK. Process ${processId} cancelled` };
+	return { data: true, msg: `OK. Job ${jobId} cancelled` };
 }
 
 /** requeue_job — re-run a terminal/interrupted job, then kick the scheduler. */

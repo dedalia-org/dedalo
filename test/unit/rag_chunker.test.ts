@@ -258,3 +258,75 @@ describe('chunk — end-to-end', () => {
 		expect(withSem.length).toBeGreaterThanOrEqual(structOnly.length);
 	});
 });
+
+describe('transcriptions and paged texts keep every word and its place (RDA-517/520/549)', () => {
+	const TURN = 'We came down from the village with the mules before the snow closed the road.';
+
+	test('text before the first timecode is indexed, untimed', () => {
+		const chunks = chunk(`Interview held in the kitchen.\n[TC_00:00:10.000_TC]${TURN}`, {
+			mode: 'transcription',
+		});
+		const intro = chunks.find((c) => c.text.includes('Interview held in the kitchen'));
+		expect(intro).toBeDefined();
+		expect(intro?.chunkMeta.tcIn ?? null).toBeNull();
+	});
+
+	test('a component after a transcription does not inherit its last timecode', () => {
+		const chunks = chunk(
+			`## Transcription\n[TC_00:00:10.000_TC]${TURN}\n\n## Notes\nTape two is lost.`,
+			{
+				mode: 'transcription',
+			},
+		);
+		const notes = chunks.find((c) => c.text.includes('Tape two is lost'));
+		expect(notes?.chunkMeta.tcIn ?? null).toBeNull();
+		expect(notes?.text).not.toContain('mules');
+	});
+
+	test('one mark every few seconds is not one chunk each: short turns join, spanning first to last', () => {
+		const marks = Array.from(
+			{ length: 12 },
+			(_, i) => `[TC_00:00:${String(i * 5).padStart(2, '0')}_TC]yes, turn ${i}.`,
+		);
+		const chunks = chunk(marks.join(' '), { mode: 'transcription' });
+		expect(chunks.length).toBeLessThan(3);
+		expect(chunks[0]?.chunkMeta.tcIn).toBe('00:00:00');
+		expect(chunks.at(-1)?.chunkMeta.tcOut).toBeNull();
+		for (let i = 0; i < 12; i++) {
+			expect(chunks.some((c) => c.text.includes(`turn ${i}.`))).toBe(true);
+		}
+	});
+
+	test('a joined passage ends where the next one starts, a short last turn included (RDA-1785)', () => {
+		const long = 'the mules came down from the mountain with the salt and the wool '.repeat(6);
+		const spans = (texts: string[]) =>
+			chunk(
+				texts
+					.map((text, i) => `[TC_00:${String(i).padStart(2, '0')}:00_TC]turn ${i} ${text}`)
+					.join(' '),
+				{ mode: 'transcription', minTokens: 20, maxTokens: 300 },
+			).map(({ chunkMeta }) => [chunkMeta.tcIn, chunkMeta.tcOut]);
+		expect(spans(['yes', long, 'no', long, long])).toEqual([
+			['00:00:00', '00:02:00'],
+			['00:02:00', '00:04:00'],
+			['00:04:00', null],
+		]);
+		expect(spans([long, long, 'so it was'])).toEqual([
+			['00:00:00', '00:01:00'],
+			['00:01:00', null],
+		]);
+	});
+
+	test("the engine's own page tag starts a page; the words beside it are kept and no tag is indexed", () => {
+		const chunks = chunk(
+			'[page-n-3-3-data::data] First words.\n[page-n-4-4-data::data] Other words.',
+			{
+				mode: 'long_document',
+			},
+		);
+		expect(chunks.map((c) => [c.chunkMeta.page, c.text.trim()])).toEqual([
+			[3, 'First words.'],
+			[4, 'Other words.'],
+		]);
+	});
+});

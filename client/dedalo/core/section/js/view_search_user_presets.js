@@ -42,15 +42,17 @@
 // imports
 	import {ui} from '../../common/js/ui.js'
 	import {dd_request_idle_callback} from '../../common/js/events.js'
+	import {event_manager} from '../../common/js/event_manager.js'
 	import {set_element_css} from '../../page/js/css.js'
-	import {edit_user_search_preset, load_search_preset} from '../../search/js/search_user_presets.js'
+	import {edit_user_search_preset, load_search_preset, save_temp_preset} from '../../search/js/search_user_presets.js'
 	import {render_filter} from '../../search/js/render_search.js'
 	import {
 		apply_semantic_from_preset
 	} from '../../search/js/render_semantic.js'
 	import {get_section_records} from '../../section/js/section.js'
-	import {no_records_node} from '../../section/js/render_common_section.js'
+	import {no_records_node, run_while_loading} from '../../section/js/render_common_section.js'
 	import {get_element_tipo} from '../../common/js/section_map.js'
+	import {same_section_id} from '../../common/js/utils/index.js'
 
 
 
@@ -229,6 +231,10 @@ const get_content_data = async function(ar_section_record, self) {
 				.then(function(values) {
 					for (let i = 0; i < ar_section_record_length; i++) {
 						const section_record_node = values[i]
+						// the applied preset keeps its mark in every render of the list
+						if (same_section_id(ar_section_record[i].section_id, self.caller?.user_preset_section_id)) {
+							section_record_node.classList.add('selected')
+						}
 						fragment.appendChild(section_record_node)
 					}
 				});
@@ -383,19 +389,13 @@ export const render_column_apply_preset = function(options) {
 		const apply_preset_handler = async (e) => {
 			e.stopPropagation()
 
-			// loading
-			self.node?.classList.add('loading')
-
 			// select_preset
-			await select_preset({
+			await run_while_loading(self.node, () => select_preset({
 				self			: self,
 				section_id		: section_id,
 				button_apply	: button_apply,
 				load_preset		: true
-			})
-
-			// loading
-			self.node?.classList.remove('loading')
+			}))
 		}
 		button_apply.addEventListener('click', apply_preset_handler)
 
@@ -425,6 +425,7 @@ export const render_column_apply_preset = function(options) {
 *     are all rendered.
 *  3. self.render_search_buttons() recreates the search button toolbar to
 *     reflect the new filter state (save, clear, etc.).
+*  4. The loaded filter is saved as the editing preset (dd655), once its rows are built.
 *
 * DOM traversal for the row highlight:
 *  button_apply → parentNode (column cell) → parentNode (section_record row)
@@ -439,7 +440,8 @@ export const render_column_apply_preset = function(options) {
 *   when called programmatically (no visual highlight update in that case).
 * @param {boolean}       [options.load_preset=true] - When true, fetches and
 *   renders the preset filter. When false, only updates selection state.
-* @returns {Promise<boolean>} Resolves to true on completion.
+* @returns {Promise<boolean>} True on completion; false when the preset holds no
+*   filter: the panel and the row highlight stay as they were, and the user is told.
 */
 export const select_preset = async function (options) {
 
@@ -448,13 +450,25 @@ export const select_preset = async function (options) {
 		const section_id	= options.section_id
 		const button_apply	= options.button_apply
 		const load_preset	= options.load_preset ?? true
+		let json_filter		= null
 
 	// load_preset
 	if (load_preset) {
 		// load DDBB component_json data
-		const json_filter = await load_search_preset({
+		json_filter = await load_search_preset({
 			section_id : section_id
 		})
+
+		// the read answered no filter: the panel keeps what it shows, and the preset is not
+		// marked as applied (RDA-948). A refused read rejects
+		if (!json_filter) {
+			event_manager.publish('notification', {
+				msg			: get_label.no_data || 'No data',
+				type		: 'warning',
+				remove_time	: 10000
+			})
+			return false
+		}
 
 		// render_filter (into search_container_selection at center)
 		render_filter({
@@ -488,6 +502,13 @@ export const select_preset = async function (options) {
 
 	// fix user_preset_section_id
 	self.user_preset_section_id = section_id
+
+	// The preset is the current search now: kept as the editing preset, which a reload or
+	// a return to the list reads back (save_preset waits for its rows). Not
+	// update_state('changed'), which would offer to save the preset just applied.
+	if (json_filter) {
+		await save_temp_preset(self)
+	}
 
 
 	return true
@@ -679,9 +700,8 @@ export const render_column_remove = function(options) {
 					limit				: 1
 				}
 				const result = await section.delete_section({
-					sqo							: sqo,
-					delete_mode					: 'delete_record',
-					delete_diffusion_records	: false
+					sqo			: sqo,
+					delete_mode	: 'delete_record'
 				})
 
 				if (result) {
@@ -695,8 +715,9 @@ export const render_column_remove = function(options) {
 					await section.refresh()
 
 					// search : update buttons and selections
+					// (only when the deleted preset is the applied one)
 					const search_instance = options.caller?.caller
-					if (search_instance) {
+					if (search_instance && String(search_instance.user_preset_section_id)===String(section_id)) {
 						// hide save button if is visible
 						const button_save_preset = search_instance.button_save_preset
 						if (button_save_preset && !button_save_preset.classList.contains('hide')) {

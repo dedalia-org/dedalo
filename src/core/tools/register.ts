@@ -30,8 +30,8 @@ import {
 import { sql, withTransaction } from '../db/postgres.ts';
 import { type ReportIssue, reportIssue } from '../errors/report_issue.ts';
 import { reportDegraded } from '../errors/swallow.ts';
+import { fireSaveEvent } from '../section_record/save_event.ts';
 import { DEDALO_DATA_VERSION, formatVersion } from '../update/version.ts';
-import { invalidateAllToolCaches } from './cache.ts';
 import { getLoadedTool } from './loader.ts';
 import { DD64_SECTION_TIPO, TIPO, TOOLS_REGISTER_SECTION_TIPO } from './ontology_map.ts';
 import { getRoots } from './paths.ts';
@@ -603,7 +603,7 @@ async function clientCallsServer(dir: string): Promise<boolean> {
 		const bytes = await Bun.file(resolve(js, name))
 			.bytes()
 			.catch((error: unknown) => {
-				reportDegraded('tools', 'client_js_read_failed', error);
+				reportDegraded('tools', 'client_js_read_failed', error, { file: resolve(js, name) });
 				return null;
 			});
 		if (bytes === null) continue;
@@ -626,6 +626,24 @@ export async function missingServerWarning(
 	return 'no server module, yet its client calls tool_request — the call will be refused';
 }
 
+/**
+ * That warning, per tool: a client folder that cannot be read (another account's 0700, a
+ * plain file) is THIS tool's warning — it must not end the loop, leaving the tools after
+ * it unregistered and the caches of those before it stale (RDA-349).
+ */
+async function serverWarningOf(
+	dir: string,
+	name: string,
+	hasServerModule: boolean,
+): Promise<string | null> {
+	try {
+		return await missingServerWarning(dir, hasServerModule);
+	} catch (error) {
+		reportDegraded('tools', 'client_folder_read_failed', error, { tool: name });
+		return `its js folder cannot be read (${(error as NodeJS.ErrnoException).code ?? 'unknown error'}), so its client files will not load — see the server log`;
+	}
+}
+
 /** One tool's caught failure (P2-23): the thrown text to the log, the issue to the report. */
 function registerIssue(error: unknown, subject: string): ReportIssue {
 	return reportIssue(error, {
@@ -642,13 +660,19 @@ function registerIssue(error: unknown, subject: string): ReportIssue {
  *
  * `activeOverrides` (name → active) forces the dd1354 ACTIVE radio per tool,
  * outranking the register.json declaration — see applyActiveOverride. A tool
- * absent from the map keeps whatever its file declares.
+ * absent from the map keeps whatever its file declares, unless:
  *
- * `keepStoredActive` (the update run's ancillary phase): a tool already in the
+ * `keepStoredActive` (the update run's ancillary phase, the register_tools panel): a
+ * tool already in the
  * registry keeps the ACTIVE value STORED on its row, read under the row lock in
  * the write's own transaction (writeRegistryRecord) — the admin's choice
  * survives an update, and a toggle committed while the import runs is never
- * reverted by a value read before it (review 2026-10-30, #25).
+ * reverted by a value read before it (review 2026-10-30, #25). An override of
+ * that tool outranks it.
+ *
+ * The registry writer bypasses the record chokepoint, so a real import fires the save
+ * event itself: it clears the tool caches of this process and of the others (a tool
+ * switched off stays callable where they are kept).
  */
 export async function importTools(
 	options: {
@@ -716,15 +740,14 @@ export async function importTools(
 
 		// The admin's per-tool ACTIVE choice wins over the file, before both the
 		// diff and the write so each sees the same value.
-		const override = activeOverrides[name];
-		if (override !== undefined) applyActiveOverride(record, override);
+		const overridden = applyOverrideOf(name, record, activeOverrides);
 		item.active = radioYes(record, TIPO.ACTIVE);
 		const declaredVersion = getItems(record, TIPO.VERSION)?.[0]?.value;
 		item.version = typeof declaredVersion === 'string' ? declaredVersion : null;
 
 		item.errors.push(...validateRegister(record, name));
 		item.valid = item.errors.length === 0;
-		const serverWarning = await missingServerWarning(dir, item.hasServerModule);
+		const serverWarning = await serverWarningOf(dir, name, item.hasServerModule);
 		if (serverWarning !== null) item.warnings.push(serverWarning);
 
 		// Dry-run diff against the current registry row.
@@ -739,7 +762,7 @@ export async function importTools(
 		if (!dryRun && item.valid) {
 			try {
 				await writeRecord(name, record, registry.get(name) ?? null, undefined, {
-					keepStoredActive: options.keepStoredActive === true,
+					keepStoredActive: options.keepStoredActive === true && !overridden,
 				});
 				item.active = radioYes(record, TIPO.ACTIVE);
 			} catch (error) {
@@ -752,8 +775,20 @@ export async function importTools(
 		report.push(item);
 	}
 
-	if (!dryRun) invalidateAllToolCaches();
+	if (!dryRun) await fireSaveEvent(TOOLS_REGISTER_SECTION_TIPO);
 	return report;
+}
+
+/** Put the caller's ACTIVE choice for `name` on the record. True when it made one. */
+function applyOverrideOf(
+	name: string,
+	record: ToolRecord,
+	overrides: Record<string, boolean>,
+): boolean {
+	const override = overrides[name];
+	if (override === undefined) return false;
+	applyActiveOverride(record, override);
+	return true;
 }
 
 /** The matrix coordinates registry writes target (injectable for the scratch gate). */

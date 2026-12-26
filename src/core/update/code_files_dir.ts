@@ -109,17 +109,17 @@ function statOf(path: string): { isDirectory: boolean; mode: number } | null {
  * Returns false when the filesystem refuses the chmod — a fact for the caller
  * to report, never a reason to unwind a directory that now exists.
  */
-function forceModeOnCreated(firstCreated: string, dir: string): boolean {
+function forceModeOnCreated(firstCreated: string, dir: string, chmod: typeof chmodSync): boolean {
 	const top = resolve(firstCreated);
 	const segments = relative(top, resolve(dir))
 		.split(sep)
 		.filter((part) => part !== '');
 	let path = top;
 	try {
-		chmodSync(path, CODE_DIR_MODE);
+		chmod(path, CODE_DIR_MODE);
 		for (const segment of segments) {
 			path = resolve(path, segment);
-			chmodSync(path, CODE_DIR_MODE);
+			chmod(path, CODE_DIR_MODE);
 		}
 	} catch {
 		return false;
@@ -134,7 +134,11 @@ function forceModeOnCreated(firstCreated: string, dir: string): boolean {
  * (`/srv/dedalo/code`); the mode is then FORCED on the levels it minted (see
  * `forceModeOnCreated` — the `mode` option alone is umask-dependent).
  */
-export function ensureCodeFilesDir(configured: string): CodeFilesDirReport {
+export function ensureCodeFilesDir(
+	configured: string,
+	/** A gate's own: a mount that refuses every chmod (CIFS/SMB, exFAT). */
+	chmod: typeof chmodSync = chmodSync,
+): CodeFilesDirReport {
 	// Normalised ONCE, so the path mkdir is given, the path the mode walk
 	// traverses and the path every report field names are the same string.
 	const dir = resolve(configured);
@@ -168,7 +172,7 @@ export function ensureCodeFilesDir(configured: string): CodeFilesDirReport {
 	// failed chmod must never be reported as a creation failure (it refused a
 	// build that would otherwise have published — the whole point of this
 	// split). See `modeForced`.
-	const modeForced = firstCreated === undefined || forceModeOnCreated(firstCreated, dir);
+	const modeForced = firstCreated === undefined || forceModeOnCreated(firstCreated, dir, chmod);
 	return {
 		path: dir,
 		created: true,
@@ -268,3 +272,6 @@ export function ensureCodeFilesDirAtBoot(): CodeFilesDirReport | null {
 	reportCodeFilesDir(report, configured);
 	return report;
 }
+
+/** Test-only surface (engineering/CONVENTIONS.md §3). */
+export const __test = { reportCodeFilesDir };

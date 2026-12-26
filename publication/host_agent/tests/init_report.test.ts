@@ -8,6 +8,7 @@ import { describe, expect, test } from 'bun:test';
 import { guarded } from '../src/provision/cli';
 import { compare } from '../src/provision/init/compare';
 import { completeDraft, vhostSha8 } from '../src/provision/init/draft';
+import { shownOperatorLines } from '../src/provision/init/operator_lines';
 import { questionLines } from '../src/provision/init/questions';
 import {
   leftLine,
@@ -82,10 +83,22 @@ describe('redactLine: the value goes, the directive and its name stay', () => {
     ['ProxyPass URL userinfo', `ProxyPass /x http://admin:${SECRET}@127.0.0.1:8080/`, `ProxyPass /x http://admin:${REDACTED}@127.0.0.1:8080/`],
     ['proxy_pass URL userinfo', `proxy_pass http://admin:${SECRET}@127.0.0.1:8080;`, `proxy_pass http://admin:${REDACTED}@127.0.0.1:8080;`],
     ['a token written as the URL user', `git clone https://${SECRET}@example.org/x.git`, `git clone https://${REDACTED}@example.org/x.git`],
-  ])('%s', (_name, input, expected) => {
-    const out = redactLine(input);
-    expect(out).toBe(expected);
-    expect(out).not.toContain(SECRET);
+    // RDA-453: both servers accept a quoted argument anywhere, the NAME included.
+    ['a quoted header name', `RequestHeader set "Authorization" "Basic ${SECRET}"`, `RequestHeader set "Authorization" ${REDACTED}`],
+    ['a single-quoted header name', `RequestHeader set 'X-Api-Key' '${SECRET}'`, `RequestHeader set 'X-Api-Key' ${REDACTED}`],
+    ['proxy_set_header, quoted name', `proxy_set_header "Authorization" "Basic ${SECRET}";`, `proxy_set_header "Authorization" ${REDACTED}`],
+    ['Define, quoted name', `Define "DB_PASSWORD" "${SECRET}"`, `Define "DB_PASSWORD" ${REDACTED}`],
+    ['set, single-quoted variable', `set '$db_password' ${SECRET};`, `set '$db_password' ${REDACTED};`],
+    // RDA-538: an escaped quote does not end the value; a value with blanks, or a short one, is still one.
+    ['an escaped quote in the value', `set $dbpass "ab\\"${SECRET}";`, `set $dbpass ${REDACTED};`],
+    ['a single-quoted value with an escaped quote', `set $dbpass 'ab\\'${SECRET}';`, `set $dbpass ${REDACTED};`],
+    ['a value with blanks', `set $dbpass "my ${SECRET} phrase";`, `set $dbpass ${REDACTED};`],
+  ])('%s — alone and behind every unified-diff prefix', (_name, input, expected) => {
+    for (const prefix of /^[+-]/.test(input) ? [''] : ['', ' ', '+', '-']) {
+      const out = redactLine(`${prefix}${input}`);
+      expect(out).toBe(`${prefix}${expected}`);
+      expect(out).not.toContain(SECRET);
+    }
   });
 
   test.each([
@@ -132,12 +145,134 @@ describe('redactLine: the value goes, the directive and its name stay', () => {
     `grpc_set_header Authorization "Bearer ${SECRET}";`,
     `ProxyPass /x http://admin:${SECRET}@127.0.0.1:8080/`,
     `proxy_pass http://admin:${SECRET}@127.0.0.1:8080;`,
+    // RDA-453 / RDA-538
+    `RequestHeader set "X-Api-Key" "${SECRET}"`,
+    `proxy_set_header 'Authorization' 'Basic ${SECRET}';`,
+    `Define "DB_PASSWORD" "${SECRET}"`,
+    `SetEnv 'DB_PASSWORD' '${SECRET}'`,
+    `-set $dbpass ${SECRET};`,
+    `+Define DB_PASSWORD "ab\\"${SECRET}"`,
+    // RDA-820: a value compared in a condition, and a directive whose own name is the credential
+    `if ($http_x_api_key != "${SECRET}") { return 403; }`,
+    `if ($arg_token !~ "^${SECRET}$") { return 403; }`,
+    `+    if ($cookie_token ~* ${SECRET}) {`,
+    `RewriteCond %{HTTP:X-Api-Key} !=${SECRET}`,
+    `RewriteCond "%{HTTP:X-Api-Key}" "!=${SECRET}" [NC]`,
+    `<If "%{HTTP:X-Api-Key} != '${SECRET}'">`,
+    `<If "req('X-Api-Key') -ne '${SECRET}'">`,
+    `SessionCryptoPassphrase ${SECRET}`,
+    `secure_link_secret ${SECRET};`,
+    // RDA-1551: a name that does not say it, a header inside one argument, `_pw`, a condition the other way round
+    `secure_link_md5 "$secure_link_expires$uri$remote_addr ${SECRET}";`,
+    `AuthBasicFake demo ${SECRET}`,
+    `more_set_input_headers "Authorization: Basic ${SECRET}";`,
+    `php_admin_value mysqli.default_pw ${SECRET}`,
+    `php_admin_value[mysqli.default_pw] = ${SECRET}`,
+    `<If "'${SECRET}' == %{HTTP:X-Api-Key}">`,
+    // RDA-1585: a credential name after another name's sign
+    `RewriteRule ^ - [E=DB_PASSWORD:${SECRET}]`,
+    `RewriteRule ^x$ http://10.0.0.5/y?api_key=${SECRET} [P]`,
+    `a=b:MY_TOKEN=${SECRET}`,
   ])('the class at both doors: %s', raw => {
     const printed: string[] = [];
     const sink = guarded(line => printed.push(line));
     expect(() => sink(raw)).toThrow(/refusing to print/);
     sink(redactLine(raw));
     expect(printed.join('\n')).not.toContain(SECRET);
+  });
+});
+
+describe("an operator's own lines, as init shows them (RDA-1551): only what is known to be harmless", () => {
+  const shown = (server: 'apache' | 'nginx', ...texts: string[]) => shownOperatorLines(texts.map((text, at) => ({ line: at + 1, text })), server).map(row => row.text);
+
+  test('nginx: a directive nobody listed, a name with a plain value, several statements on a line, a statement over two lines, a comment', () => {
+    expect(
+      shown(
+        'nginx',
+        'location ~ ^/dedalo/v1/(.+\\.php)$ {',
+        `  set $x ${SECRET};fastcgi_param DB_HOST ${SECRET}; include fastcgi_params;`,
+        `  invented_directive main ${SECRET};`,
+        '  invented_directive main',
+        `     ${SECRET};`,
+        '  fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;',
+        `  # set $x ${SECRET};`,
+        '}',
+      ),
+    ).toEqual([
+      'location ~ ^/dedalo/v1/(.+\\.php)$ {',
+      `  set $x ${REDACTED};fastcgi_param DB_HOST ${REDACTED}; include fastcgi_params;`,
+      `  invented_directive ${REDACTED};`,
+      `  invented_directive ${REDACTED}`,
+      `     ${REDACTED}`,
+      '  fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;',
+      `  # set $x ${REDACTED};`,
+      '}',
+    ]);
+  });
+
+  test('Apache: the same, and the flags of a RewriteRule', () => {
+    expect(
+      shown(
+        'apache',
+        '<Directory "/var/www/dedalo">',
+        '  Require all granted',
+        `  InventedDirective demo ${SECRET}`,
+        `  RequestHeader set X-Plain "${SECRET}"`,
+        `  RewriteRule ^ - [E=PLAIN:${SECRET},L]`,
+        '  SetEnv PLAIN $ecret1234',
+        '  SetEnv PLAIN ${FROM_ENVVARS}',
+        '  InventedDirective \\',
+        `    ${SECRET}`,
+        '</Directory>',
+      ),
+    ).toEqual([
+      '<Directory "/var/www/dedalo">',
+      '  Require all granted',
+      `  InventedDirective ${REDACTED}`,
+      `  RequestHeader set X-Plain ${REDACTED}`,
+      `  RewriteRule ^ - [E=PLAIN:${REDACTED},L]`,
+      `  SetEnv PLAIN ${REDACTED}`,
+      '  SetEnv PLAIN ${FROM_ENVVARS}',
+      `  InventedDirective ${REDACTED}`,
+      `    ${REDACTED}`,
+      '</Directory>',
+    ]);
+  });
+});
+
+describe('comparisons that hold no credential (RDA-820)', () => {
+  test.each([
+    'if ($host != "example.org-is-long") { return 301; }',
+    'if ($http_x_api_key != "") { return 401; }',
+    'RewriteCond %{REQUEST_FILENAME} !-f',
+    'RewriteCond %{HTTPS} !=on',
+    'proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;',
+    // RDA-1585: PHP-FPM's usual line forwards a header; it holds no value, and it stopped init
+    'RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]',
+    'secure_link_md5_is_no_directive_here',
+  ])('unchanged, and printed: %s', raw => {
+    const printed: string[] = [];
+    guarded(line => printed.push(line))(redactLine(raw));
+    expect(printed).toEqual([raw]);
+  });
+
+  test.each([
+    ['DB_PASSWORD=$ecret1234', `DB_PASSWORD=${REDACTED}`],
+    ['password: $ecret1234', `password: ${REDACTED}`],
+    [`<If "'$ecret1234' == %{HTTP:X-Api-Key}">`, `<If "${REDACTED} == %{HTTP:X-Api-Key}">`],
+    ['"db": {.password=ab12cd34}', `"db": {.password=${REDACTED}`],
+    ['http://h/y?1key=ab12cd34', `http://h/y?1key=${REDACTED}`],
+  ])('a credential that starts with $, or a name that starts with a digit or a dot: %s', (line, shown) => {
+    expect(redactLine(line)).toBe(shown);
+  });
+
+  test('a short credential in a query string is redacted too (the guard reads 8 characters or more)', () => {
+    expect(redactLine('RewriteRule ^x$ http://10.0.0.5/y?api_key=ab12cd [P]')).toBe(`RewriteRule ^x$ http://10.0.0.5/y?api_key=${REDACTED} [P]`);
+  });
+
+  test("mod_rewrite's pattern without an operator is redacted; the condition's flags and the closing parenthesis stay", () => {
+    expect(redactLine(`RewriteCond %{HTTP:X-Api-Key} !^${SECRET}$ [NC]`)).toBe(`RewriteCond %{HTTP:X-Api-Key} ${REDACTED} [NC]`);
+    expect(redactLine(`if ($http_x_api_key != ${SECRET}) {`)).toBe(`if ($http_x_api_key != ${REDACTED}) {`);
   });
 });
 
@@ -389,6 +524,11 @@ describe('web.manual_lines on a vhost init may not edit: its "remove line N: …
     { line: 16, text: `    RequestHeader set X-Api-Key ${SECRET}` },
     { line: 17, text: `    proxy_set_header Authorization "Bearer ${SECRET}";` },
     { line: 18, text: '  }' },
+    // RDA-1551: a directive init has never heard of, and a value on a line of its own
+    { line: 19, text: `  my_module_door main ${SECRET};` },
+    { line: 20, text: '  RewriteRule ^/x/(.*)$ http://127.0.0.1:3100/$1 [P,L]' },
+    { line: 21, text: '  my_other_module one \\' },
+    { line: 22, text: `    ${SECRET}` },
   ];
   const items = (): Item[] => {
     const facts: HostFacts = {
@@ -408,13 +548,17 @@ describe('web.manual_lines on a vhost init may not edit: its "remove line N: …
     expect(manual?.blocking).toBe(true);
     expect(manual?.commands).toEqual([
       'remove line 11:   location /dedalo/publication/server_api/v1/ {',
-      `remove line 12:     fastcgi_param DB_PASSWORD ${REDACTED};`,
+      `remove line 12:     fastcgi_param DB_PASSWORD ${REDACTED}`,
       `remove line 13:     SetEnv DB_PASSWORD ${REDACTED}`,
       `remove line 14:     AuthLDAPBindPassword ${REDACTED}`,
-      `remove line 15:     Environment=DB_PASSWORD=${REDACTED}`,
+      `remove line 15:     ${REDACTED}`,
       `remove line 16:     RequestHeader set X-Api-Key ${REDACTED}`,
       `remove line 17:     proxy_set_header Authorization ${REDACTED}`,
       'remove line 18:   }',
+      `remove line 19:   my_module_door ${REDACTED}`,
+      'remove line 20:   RewriteRule ^/x/(.*)$ http://127.0.0.1:3100/$1 [P,L]',
+      `remove line 21:   my_other_module ${REDACTED}`,
+      `remove line 22:     ${REDACTED}`,
     ]);
   });
 

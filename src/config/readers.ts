@@ -25,6 +25,7 @@ import type { CatalogEntry, ComputedDefault } from './catalog_types.ts';
 import { readEnv, requireEnv } from './env.ts';
 import { UNCONFIGURED } from './install_state.ts';
 import { trimEndChars } from './linear_text.ts';
+import { OFFICIAL_UPDATE_SERVER, retiredUpdateHost } from './update_hosts.ts';
 
 /**
  * Does an empty value mean "unset"?
@@ -151,7 +152,10 @@ export function readNumber(key: string): number {
 		if (Number.isFinite(parsed)) value = parsed;
 		else {
 			value = Number(defaultOf(key));
-			warnNonNumeric(key);
+			reportConfigValue(
+				key,
+				'is not a number in the configuration — using its default. A value must be a plain number: no unit, no inline comment.',
+			);
 		}
 	}
 	const { clamp } = entry;
@@ -159,19 +163,54 @@ export function readNumber(key: string): number {
 		if (clamp.min !== undefined) value = Math.max(clamp.min, value);
 		if (clamp.max !== undefined) value = Math.min(clamp.max, value);
 	}
+	refuseTimerOverflow(key, value, entry.timerUnit);
 	return value;
 }
 
-/** Keys already reported as non-numeric — one loud line per key per process. */
-const reportedNonNumeric = new Set<string>();
+/** The longest wait a JS timer takes, in ms; a longer one fires at once. */
+const MAX_TIMER_MS = 2_147_483_647;
 
-/** Say, once, that a number key's configured value was not a number. Never echoes the value. */
-function warnNonNumeric(key: string): void {
-	if (reportedNonNumeric.has(key)) return;
-	reportedNonNumeric.add(key);
-	console.error(
-		`[config] ${key} is not a number in the configuration — using its default. A value must be a plain number: no unit, no inline comment.`,
-	);
+/** A timeout longer than any timer can wait — a BOOT refusal, like ConfigValueRefusal. */
+class ConfigTimerRefusal extends Error {
+	constructor(
+		readonly key: string,
+		/** The largest value the key takes, in its own unit. */
+		readonly limit: number,
+		unit: 'ms' | 's',
+	) {
+		super(
+			`Config key '${key}' is longer than a timer can wait: the most it takes is ${limit} ${unit === 's' ? 'seconds' : 'milliseconds'} (about 24 days). See install/sample.env.`,
+		);
+		this.name = 'ConfigTimerRefusal';
+	}
+}
+
+/** Refuse a timeout key's value past the timer limit (see CatalogEntry.timerUnit). */
+function refuseTimerOverflow(key: string, value: number, unit: CatalogEntry['timerUnit']): void {
+	if (unit === undefined) return;
+	const limit = unit === 's' ? Math.floor(MAX_TIMER_MS / 1000) : MAX_TIMER_MS;
+	if (value > limit) throw new ConfigTimerRefusal(key, limit, unit);
+}
+
+/**
+ * EVERY timeout key is read ONCE at config build, so one that is too long refuses the boot
+ * and not the first request that arms its timer (owner ruling T-4, 2026-12-24).
+ */
+export function assertTimerConfigValues(): void {
+	for (const [key, entry] of Object.entries(CONFIG_CATALOG)) {
+		if ((entry as CatalogEntry).timerUnit !== undefined) readNumber(key);
+	}
+}
+
+/** Lines already said — a reader may run on every request, its complaint is one per process. */
+const reportedValues = new Set<string>();
+
+/** Say, once per process, what the engine does with a key's unusable value. Never echoes the value. */
+export function reportConfigValue(key: string, sentence: string): void {
+	const line = `[config] ${key} ${sentence}`;
+	if (reportedValues.has(line)) return;
+	reportedValues.add(line);
+	console.error(line);
 }
 
 /**
@@ -247,6 +286,24 @@ export function readBool(key: string): boolean {
 // Collections
 // ---------------------------------------------------------------------------
 
+/**
+ * The members of a list value written as a JSON array; null when it is no array, said: the
+ * value is then cut at its commas, so `["a","b"` gives names that match nothing.
+ */
+function jsonListOf(key: string, text: string): readonly string[] | null {
+	try {
+		const parsed: unknown = JSON.parse(text);
+		if (Array.isArray(parsed)) return Object.freeze(parsed.map(String));
+	} catch {
+		// swallow:probe the line below says it
+	}
+	reportConfigValue(
+		key,
+		'starts like a JSON array but is not valid JSON — it is read as a comma-separated list, brackets and quotes included. Correct the value.',
+	);
+	return null;
+}
+
 /** JSON array OR comma list — the shape most Dédalo list settings accept. */
 export function readList(key: string): readonly string[] {
 	const configured = raw(key);
@@ -254,14 +311,8 @@ export function readList(key: string): readonly string[] {
 		return Object.freeze([...((defaultOf(key) as readonly string[] | undefined) ?? [])]);
 	}
 	const trimmed = configured.trim();
-	if (trimmed.startsWith('[')) {
-		try {
-			const parsed: unknown = JSON.parse(trimmed);
-			if (Array.isArray(parsed)) return Object.freeze(parsed.map(String));
-		} catch {
-			/* fall through to the comma parse */
-		}
-	}
+	const fromJson = trimmed.startsWith('[') ? jsonListOf(key, trimmed) : null;
+	if (fromJson !== null) return fromJson;
 	return Object.freeze(
 		trimmed
 			.split(',')
@@ -405,6 +456,29 @@ export function readMediaAccessMode(
 }
 
 /**
+ * THE parse of every key that holds a JSON array of OBJECTS: null when it is unset or
+ * empty, and null — loudly, naming the key, the consequence and the shape — when it is not
+ * JSON or not an array. The entries are the caller's to judge, and every dropped one owes a
+ * line (RDA-1309: a list that parsed on its own was silent).
+ */
+function objectListOf(key: string, consequence: string, shape: string): unknown[] | null {
+	const configured = raw(key);
+	if (configured === undefined || configured.trim() === '') return null;
+	let problem = 'is valid JSON but not an ARRAY';
+	try {
+		const parsed: unknown = JSON.parse(configured);
+		if (Array.isArray(parsed)) return parsed;
+	} catch (error) {
+		// swallow:probe the refusal below says it, with the parser's own reason
+		problem = `is not valid JSON (${error instanceof Error ? error.message : 'parse error'})`;
+	}
+	console.error(
+		`[config] ${key} ${problem} — ${consequence}. It must be a JSON array of ${shape}.`,
+	);
+	return null;
+}
+
+/**
  * A JSON array of {name,url,code} server descriptors; invalid entries are dropped.
  *
  * A MALFORMED value used to degrade to `[]` in total silence, and the two keys
@@ -419,23 +493,8 @@ export function readMediaAccessMode(
 export function readServerList(
 	key: string,
 ): readonly { name: string; url: string; code: string }[] {
-	const configured = raw(key);
-	if (configured === undefined || configured.trim() === '') return Object.freeze([]);
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(configured);
-	} catch (error) {
-		console.error(
-			`[config] ${key} is not valid JSON (${error instanceof Error ? error.message : 'parse error'}) — NO servers are configured from it. Fix the value; it must be a JSON array of {name,url,code}.`,
-		);
-		return Object.freeze([]);
-	}
-	if (!Array.isArray(parsed)) {
-		console.error(
-			`[config] ${key} is valid JSON but not an ARRAY — NO servers are configured from it. It must be a JSON array of {name,url,code}.`,
-		);
-		return Object.freeze([]);
-	}
+	const parsed = objectListOf(key, 'NO servers are configured from it', '{name,url,code}');
+	if (parsed === null) return Object.freeze([]);
 	const kept = parsed.filter(
 		(entry): entry is { name: string; url: string; code: string } =>
 			entry !== null &&
@@ -473,9 +532,6 @@ export function isSecureUpdateSource(url: string, allowHttp: boolean): boolean {
 	return allowHttp || ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
 }
 
-/** The retired official host (replaced by master7/beta7, no alias). */
-export const RETIRED_UPDATE_HOST = 'v7.master.dedalo.dev';
-
 /** Docs anchors a stale-host line points at, by list key. */
 const STALE_HOST_DOCS: Readonly<Record<string, string>> = Object.freeze({
 	CODE_SERVERS: 'docs/administration/configuration/config.md#defining-server-code-provider',
@@ -483,23 +539,20 @@ const STALE_HOST_DOCS: Readonly<Record<string, string>> = Object.freeze({
 });
 
 /**
- * ONE actionable line per list when any entry still names the retired host. The
+ * ONE actionable line per list when any entry still names a retired official host
+ * (update_hosts.ts: the v6 master, v7's first address). The
  * entry is NOT rewritten or dropped: the operator edits `../private/.env`.
  */
 export function warnRetiredUpdateHost(
 	key: string,
 	servers: readonly { readonly url: string }[],
 ): void {
-	const stale = servers.some((entry) => {
-		try {
-			return new URL(entry.url).hostname === RETIRED_UPDATE_HOST;
-		} catch {
-			return false;
-		}
-	});
-	if (!stale) return;
+	const stale = servers
+		.map((entry) => retiredUpdateHost(entry.url))
+		.filter((host) => host !== null);
+	if (stale.length === 0) return;
 	console.error(
-		`[config] ${key}: an entry still points at ${RETIRED_UPDATE_HOST}, which is retired — edit ${key} in ../private/.env to https://master7.dedalo.dev/dedalo/core/api/v1/json/ (release) or https://beta7.dedalo.dev/dedalo/core/api/v1/json/ (opt-in beta, own access code) and restart. See ${STALE_HOST_DOCS[key] ?? 'docs/administration/configuration/config.md'}.`,
+		`[config] ${key}: an entry still points at ${[...new Set(stale)].join(' and ')}, which is retired for v7 installations — edit ${key} in ../private/.env to ${OFFICIAL_UPDATE_SERVER.url} (release) or https://beta7.dedalo.dev/dedalo/core/api/v1/json/ (opt-in beta, own access code) and restart. See ${STALE_HOST_DOCS[key] ?? 'docs/administration/configuration/config.md'}.`,
 	);
 }
 
@@ -609,26 +662,27 @@ export function readOntologyServerList(
 /**
  * Additional tool roots (JSON `[{"path":...,"url":...}]`). Entries missing a path/url, or
  * with a non-root-relative (cross-origin) url, are DROPPED — the browser import()s tool JS
- * from these urls, so they MUST be same-origin.
+ * from these urls, so they MUST be same-origin — each with a line saying which and why.
  */
 export function readToolRoots(key: string): readonly { path: string; url: string }[] {
-	const configured = raw(key);
-	if (configured === undefined || configured.trim() === '') return Object.freeze([]);
-	try {
-		const parsed: unknown = JSON.parse(configured);
-		if (!Array.isArray(parsed)) return Object.freeze([]);
-		const roots: { path: string; url: string }[] = [];
-		for (const entry of parsed) {
-			const path = (entry as { path?: unknown })?.path;
-			const url = (entry as { url?: unknown })?.url;
-			if (typeof path !== 'string' || typeof url !== 'string') continue;
-			if (!url.startsWith('/') || url.startsWith('//')) continue; // same-origin only
-			roots.push({ path, url: url.replace(/\/$/, '') });
-		}
-		return Object.freeze(roots);
-	} catch {
-		return Object.freeze([]);
+	const parsed = objectListOf(key, 'NO additional tool root is configured from it', '{path,url}');
+	const roots: { path: string; url: string }[] = [];
+	for (const [index, entry] of (parsed ?? []).entries()) {
+		const root = toolRootOf(entry);
+		if (typeof root !== 'string') roots.push(root);
+		else console.error(`[config] ${key}: entry ${index + 1} was DROPPED (${root}).`);
 	}
+	return Object.freeze(roots);
+}
+
+/** One tool root, or why the entry is none. */
+function toolRootOf(entry: unknown): { path: string; url: string } | string {
+	const { path, url } = (entry ?? {}) as { path?: unknown; url?: unknown };
+	if (typeof path !== 'string' || typeof url !== 'string') return 'it needs string path and url';
+	if (!url.startsWith('/') || url.startsWith('//')) {
+		return `its url '${url}' is not an address of this site: it must start with one /`;
+	}
+	return { path, url: url.replace(/\/$/, '') };
 }
 
 /** An address the browser may open: http(s) or root-relative — never `//host`, `javascript:`, `data:`. */
@@ -671,23 +725,8 @@ export function readPublicationApiV2Url(key: string): string | null {
 export function readPublicationApiUsers(
 	key: string,
 ): readonly { db_name: string; code: string; api_ui: string | null }[] {
-	const configured = raw(key);
-	if (configured === undefined || configured.trim() === '') return Object.freeze([]);
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(configured);
-	} catch (error) {
-		console.error(
-			`[config] ${key} is not valid JSON (${error instanceof Error ? error.message : 'parse error'}) — ignoring the value. It must be a JSON array of {db_name,code,api_ui?}.`,
-		);
-		return Object.freeze([]);
-	}
-	if (!Array.isArray(parsed)) {
-		console.error(
-			`[config] ${key} is valid JSON but not an ARRAY — ignoring the value. It must be a JSON array of {db_name,code,api_ui?}.`,
-		);
-		return Object.freeze([]);
-	}
+	const parsed = objectListOf(key, 'ignoring the value', '{db_name,code,api_ui?}');
+	if (parsed === null) return Object.freeze([]);
 	const users: { db_name: string; code: string; api_ui: string | null }[] = [];
 	for (const entry of parsed) {
 		const dbName = (entry as { db_name?: unknown })?.db_name;

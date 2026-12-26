@@ -9,6 +9,7 @@
 
 import { describe, expect, test } from 'bun:test';
 import {
+	containerImages,
 	expressions,
 	jobEnvironment,
 	parseWorkflow,
@@ -88,6 +89,32 @@ describe('workflow_yaml — one reading for every spelling', () => {
 				'uses',
 			),
 		).toEqual(['a@b', 'c@d', 'e']);
+	});
+
+	test('container images: every place and spelling the runner pulls from (RDA-1224)', () => {
+		for (const body of [
+			'container: x/y:1',
+			'"container": x/y:1',
+			'container: {image: x/y:1}',
+			'container:\n      "image": x/y:1',
+			'container:\n      image : x/y:1 # c',
+			'services: {pg: {image: "x/y:1"}}',
+			'services:\n      pg:\n        image: x/y:1',
+			'steps: [{uses: docker://x/y:1}]',
+			'steps:\n      - "uses": "docker://x/y:1"',
+			'steps: [{uses: a@b, with: {image: x/y:1}}]',
+		])
+			expect(containerImages(job(body)), body).toEqual(['x/y:1']);
+		expect(containerImages(job('steps: [{uses: a@b}, {uses: ./local}]'))).toEqual([]);
+		// what cannot be read is answered, never dropped
+		for (const [body, image] of [
+			['container: {options: --user 1}', ''],
+			['container:', ''],
+			['services: {pg: {image: }}', ''],
+			['services: ${{ fromJSON(vars.S) }}', '${{ fromJSON(vars.S) }}'],
+			['container: ${{ vars.C }}', '${{ vars.C }}'],
+		] as const)
+			expect(containerImages(job(body)), body).toEqual([image]);
 	});
 
 	test('expressions: across line ends and tabs, in keys, past a quoted `}}`', () => {

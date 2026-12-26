@@ -18,8 +18,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import {
+	alignDdOntologyIdSequence,
 	createRecoverySlice,
 	deleteTldNodes,
+	dropRecoverySlice,
 	swapRecoverySliceIntoDdOntology,
 	upsertDdOntologyNode,
 } from '../../src/core/db/dd_ontology.ts';
@@ -130,6 +132,27 @@ describe('swapRecoverySliceIntoDdOntology', () => {
 			t: string | null;
 		}[];
 		expect(slice[0]?.t).toBeNull();
+	});
+});
+
+describe('swapRecoverySliceIntoDdOntology on a LAGGING id sequence (RDA-227)', () => {
+	test('the ids the sequence would hand out are held by other rows: the swap still lands', async () => {
+		await upsertDdOntologyNode({ tipo: 'zzorc1', model: 'section', tld: TLD, term: {} });
+		await upsertDdOntologyNode({ tipo: 'zzorc2', model: 'section', tld: TLD, term: {} });
+		expect((await createRecoverySlice([TLD])).created).toBe(true);
+		// what an explicit-id load leaves: the sequence BEHIND the ids in use, the next one held
+		const [held] = (await sql.unsafe(
+			'SELECT id FROM dd_ontology WHERE tld <> $1 ORDER BY id LIMIT 1',
+			[TLD],
+		)) as { id: number }[];
+		await sql.unsafe(`SELECT setval('dd_ontology_id_seq', $1, false)`, [Number(held?.id)]);
+		try {
+			expect(await swapRecoverySliceIntoDdOntology()).toEqual({ tlds: [TLD], rows: 2 });
+		} finally {
+			await alignDdOntologyIdSequence();
+			await dropRecoverySlice();
+		}
+		expect(await scratchRows()).toHaveLength(2);
 	});
 });
 

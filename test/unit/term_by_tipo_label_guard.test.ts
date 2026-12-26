@@ -349,7 +349,7 @@ const TERM_READ_LEDGER: Readonly<Record<string, CensusEntry>> = {
 		reason: 'resolveSectionLabel',
 	},
 	'src/diffusion/resolve/resolver.ts': { bases: { guarded: 1 }, reason: 'sectionLabelAtoms' },
-	'src/core/api/handlers/menu.ts': { bases: { 'not-by-tipo': 1 }, reason: 'menu walk' },
+	'src/core/ontology/area_walk.ts': { bases: { 'not-by-tipo': 1 }, reason: 'menu walk' },
 	'src/core/db/dd_ontology.ts': {
 		bases: { 'full-row': 1 },
 		reason: 'raw node-row loader of the write layer (full-row: selects model, consumer trusted)',

@@ -32,8 +32,15 @@
 
 // imports
 	import {common} from '../../common/js/common.js'
-	import {component_common} from '../../component_common/js/component_common.js'
+	import {
+		component_common,
+		forget_refused_edits,
+		has_pending_edit,
+		settle_unknown_save,
+		clear_failure_mark
+	} from '../../component_common/js/component_common.js'
 	import {event_manager} from '../../common/js/event_manager.js'
+	import {ui} from '../../common/js/ui.js'
 	import {render_edit_component_filter_records} from '../../component_filter_records/js/render_edit_component_filter_records.js'
 	import {render_list_component_filter_records} from '../../component_filter_records/js/render_list_component_filter_records.js'
 	import {render_search_component_filter_records} from '../../component_filter_records/js/render_search_component_filter_records.js'
@@ -107,6 +114,22 @@ export const component_filter_records = function(){
 
 
 /**
+* STORED_ENTRY_OF
+* The entry an id-less change is about: this component holds ONE entry per section `tipo`, so
+* the tipo names it whatever its position. component_common asks when a change was built
+* before the first save of its row was answered (retarget_update): sent without the id, the
+* server would store a second entry for the section and enforce both (RDA-901).
+* @param {Object} item - ChangedDataItem
+* @returns {Object|undefined}
+*/
+component_filter_records.prototype.stored_entry_of = function(item) {
+
+	return this.data?.entries?.find(entry => entry?.tipo===item.value?.tipo)
+}//end stored_entry_of
+
+
+
+/**
 * BUILD_CHANGED_DATA_ITEM
 * Builds a frozen `changed_data_item` descriptor from a processed value and its section tipo.
 *
@@ -130,10 +153,12 @@ export const component_filter_records = function(){
 *   null to signal removal of the existing entry for this tipo
 * @param {Array} entries - Current `self.data.entries` array used to look up the existing
 *   entry id; may be empty or omitted (defaults to [])
+* @param {number} [row] - Position of the section in the datalist: the `key` that tells an
+*   entry not stored yet from the ones of the other rows
 * @returns {Object} Plain object `{ changed_data_item: Object, action: string }` where
 *   `changed_data_item` is a frozen `{ action, id, value }` ready for `update_data_value`
 */
-export const build_changed_data_item = function(tipo, value, entries) {
+export const build_changed_data_item = function(tipo, value, entries, row) {
 
 	const action = (value===null) ? 'remove' : 'update'
 
@@ -153,7 +178,8 @@ export const build_changed_data_item = function(tipo, value, entries) {
 	const changed_data_item = Object.freeze({
 		action	: action,
 		id		: entry_id,
-		value	: value
+		value	: value,
+		...(Number.isInteger(row) ? {key : row} : {})
 	})
 
 	return {
@@ -165,13 +191,113 @@ export const build_changed_data_item = function(tipo, value, entries) {
 
 
 /**
+* IS_VALID_ID_TEXT
+* Whether a typed text is a list of record ids: positive integers separated by commas
+* (spaces and a trailing comma are fine). An empty text is valid: it removes the entry.
+* A text of blanks or commas is not empty and names no record: refused.
+* @param {string} text
+* @returns {boolean}
+*/
+const is_valid_id_text = (text) => {
+
+	if (text.length===0) {
+		return true
+	}
+	const tokens = text.split(',').map(el => el.trim()).filter(el => el!=='')
+
+	return tokens.length>0 && tokens.every(el => /^\d+$/.test(el) && Number(el)>0)
+}//end is_valid_id_text
+
+
+
+/**
+* FORGET_UNSTORED_ENTRY
+* Takes back the entry of a row whose save failed: the server holds nothing of it, so the
+* row emptied now has nothing left to send.
+* @param {Object} self - component_filter_records instance
+* @param {string} tipo - the row's section
+* @returns {void}
+*/
+const forget_unstored_entry = function(self, tipo) {
+
+	const pending = [...(self.failed_changed_data || []), ...(self.data.changed_data || [])]
+	forget_refused_edits(self, pending.filter(item => item?.value?.tipo===tipo))
+	self.data.entries = self.data.entries.filter(entry => entry?.tipo!==tipo)
+	// the failure mark goes with the last failed edit
+	if (!has_pending_edit(self) && self.node?.classList.contains('save_failed')) {
+		clear_failure_mark(self.node)
+	}
+}//end forget_unstored_entry
+
+
+
+/**
+* HAS_NOTHING_TO_REMOVE
+* Whether an emptied row has no stored entry (RDF-23): its text was refused, its save failed,
+* or the save that would have stored it is still on the wire — so that one is awaited first. A
+* row typed into again meanwhile is that later change's to save. When nobody can tell whether
+* the entry was stored (a lost answer), the row shows it again, still marked as not saved.
+* @param {Object} self - component_filter_records instance
+* @param {string} tipo - the row's section
+* @param {HTMLElement|null} input_node
+* @returns {Promise<boolean>} false when an entry is there to be removed
+*/
+const has_nothing_to_remove = async function(self, tipo, input_node) {
+
+	const row_entry	= () => self.data.entries?.find(entry => entry?.tipo===tipo)
+	const is_stored	= () => (row_entry()?.id ?? null)!==null
+
+	if (is_stored()) {
+		return false
+	}
+	await component_common.prototype.settle.call(self)
+	await settle_unknown_save(self)
+	if (input_node && input_node.value!=='') {
+		return true
+	}
+	if (is_stored()) {
+		return false
+	}
+	leave_unstored_row(self, row_entry(), input_node)
+
+	return true
+}//end has_nothing_to_remove
+
+
+
+/**
+* LEAVE_UNSTORED_ROW
+* The end of has_nothing_to_remove for a row whose entry has no id: shown again when its
+* save may have been stored, taken back when it was not.
+* @param {Object} self - component_filter_records instance
+* @param {Object|undefined} entry - the row's local entry, undefined when it has none
+* @param {HTMLElement|null} input_node
+* @returns {void}
+*/
+const leave_unstored_row = function(self, entry, input_node) {
+
+	if (entry && self.unknown_outcome_save) {
+		if (input_node) {
+			input_node.value = entry.value.join(',')
+		}
+		return
+	}
+	if (entry) {
+		forget_unstored_entry(self, entry.tipo)
+	}
+}//end leave_unstored_row
+
+
+
+/**
 * CHANGE_HANDLER
 * Central handler for every user input change on this component, shared between
 * edit and search rendering modes.
 *
 * Responsibilities:
 *   1. Parse the raw comma-separated string from the DOM input into a structured value object.
-*   2. Validate numeric section-ids (edit mode only; search mode passes raw strings through).
+*   2. Refuse, in edit mode, a text that is not a list of record ids (is_valid_id_text);
+*      search mode passes raw strings through.
 *   3. Build a frozen `changed_data_item` via `build_changed_data_item`.
 *   4. In **search mode**: update the instance data and publish 'change_search_element' so
 *      every DOM subscriber re-renders the active filter state.
@@ -185,9 +311,11 @@ export const build_changed_data_item = function(tipo, value, entries) {
 * @param {Object} options
 * @param {string} options.value - Raw comma-separated string from the DOM input (may be empty)
 * @param {string} options.tipo - Ontology tipo of the datalist row being changed (e.g. 'oh1')
+* @param {number} [options.row] - Position of that row in the datalist (edit mode)
 * @param {HTMLElement|null} [options.input_node] - The input element; used in edit mode to
 *   write the sanitised value back after save. Not required in search mode.
-* @returns {Promise<boolean>} Resolves to true once all async side effects have completed
+* @returns {Promise<boolean>} true once all async side effects have completed; false when
+*   the text is not a list of record ids: nothing is saved
 */
 component_filter_records.prototype.change_handler = async function(options) {
 
@@ -197,6 +325,16 @@ component_filter_records.prototype.change_handler = async function(options) {
 		const raw_value		= options.value		// raw string from input
 		const tipo			= options.tipo
 		const input_node	= options.input_node || null
+
+	// (!) A TEXT THE LIST CANNOT TAKE IS NOT SAVED. Its unreadable numbers used to be
+	// dropped in silence, and with none left the stored list was replaced by an empty one,
+	// which the engine reads as "no restriction" (RDA-1379). The field keeps the text,
+	// marked as an error; the stored list stays until a valid one, or an empty field, is given.
+		const valid = self.mode==='search' || is_valid_id_text(raw_value)
+		ui.component.error(!valid, input_node)
+		if (!valid) {
+			return false
+		}
 
 	// process value based on mode
 	// In search mode the raw tokens are kept as strings because the server-side
@@ -211,11 +349,17 @@ component_filter_records.prototype.change_handler = async function(options) {
 			  }
 			: null
 
+	// an emptied row with nothing stored: there is nothing to remove, and nothing to say
+		if (value===null && self.mode!=='search' && await has_nothing_to_remove(self, tipo, input_node)) {
+			return true
+		}
+
 	// build changed_data_item using shared function
 		const {changed_data_item} = build_changed_data_item(
 			tipo,
 			value,
-			self.data.entries || []
+			self.data.entries || [],
+			options.row
 		)
 
 	if (self.mode==='search') {
@@ -250,7 +394,8 @@ component_filter_records.prototype.change_handler = async function(options) {
 		// update safe value in input text
 		// Write the sanitised array back to the DOM so the displayed value matches
 		// what was actually stored (removes duplicates and non-integer tokens).
-			if (value && input_node) {
+		// (!) not over a text typed while the save was on the wire: only the field holds it
+			if (value && input_node?.value===raw_value) {
 				input_node.value = value.value.join(',')
 			}
 	}
@@ -264,6 +409,8 @@ component_filter_records.prototype.change_handler = async function(options) {
 * VALIDATE_VALUE
 * Sanitises an array of raw string tokens into a deduplicated list of positive integers
 * suitable for storing as section-id access-control entries.
+*
+* The text was already judged whole by is_valid_id_text: here it is normalised.
 *
 * Rules applied to each token:
 *   - `parseInt` coerces the token; non-numeric tokens produce NaN and are discarded.

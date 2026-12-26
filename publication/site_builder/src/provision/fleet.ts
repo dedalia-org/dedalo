@@ -42,20 +42,21 @@
  * a status path that answers the question without touching anything.
  */
 
-import { readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
+import { parseAgentIdentityName } from '../drivers/agent_identity';
 import {
   DEFAULT_PATHS,
-  INSTANCE_PATTERN,
-  SURFACES,
   derive,
-  pathsOverlap,
-  tidyPath,
+  hostnameClaims,
+  INSTANCE_PATTERN,
   type InstanceLayout,
   type InstanceManifest,
+  pathsOverlap,
+  SURFACES,
+  tidyPath,
 } from './layout';
 import { parseManifest } from './schema';
-import { parseAgentIdentityName } from '../drivers/agent_identity';
 
 /* ────────────────────────────────────────────────────────────────────────────────────
  * What a fleet is
@@ -374,9 +375,8 @@ export interface FleetCheckOptions {
  * disagree about what is wrong with a host.
  *
  * Every pair compared here is CROSS-INSTANCE. Two sites of ONE museum sharing a webspace,
- * an alias equal to its own site's hostname, a root inside its own webspace — all of those
- * are already refused, by `derive()` and by the vhost renderers, which own them. Repeating
- * their checks here would be a second owner of an intra-instance rule, and the second owner
+ * one hostname claimed twice, a root inside its own webspace — all of those are refused by
+ * `derive()`, which owns them: no layout reaches this file with one. Repeating its checks here would be a second owner of an intra-instance rule, and the second owner
  * is the one that drifts.
  */
 
@@ -384,11 +384,11 @@ export interface FleetCheckOptions {
  * A path one instance merely READS must not live in a tree another instance can WRITE.
  *
  * The exclusive census above asks "do two museums claim the same thing". This asks a
- * different and sharper question: instance A names a credential file, a TLS private key or
- * an agent binary, and that path lies inside instance B's workspaces root or one of B's
+ * different and sharper question: instance A names a credential file, a TLS private key, its
+ * daemon's code or Bun, a reviewer's password file or an agent binary, and that path lies inside instance B's workspaces root or one of B's
  * webspaces — trees B's agent turns write by design, executing arbitrary generated code.
- * B then controls the bytes A opens as its own bearer token, or the binary A executes as
- * its own agent. Nothing in the exclusive census sees this, because the two instances are
+ * B then controls the bytes A opens as its own bearer token, the password root hashes for A's
+ * drafts, or the binary A executes as its own daemon or agent. Nothing in the exclusive census sees this, because the two instances are
  * not claiming the SAME path at all.
  *
  * Sharing such a path is legitimate and common — one `claude` binary serves every museum on
@@ -400,8 +400,12 @@ function readPathsInsideForeignWritableTrees(members: readonly InstanceLayout[])
 
   const readPaths = (layout: InstanceLayout): { label: string; path: string }[] => {
     const out: { label: string; path: string }[] = [];
+    out.push({ label: "the daemon's checkout", path: layout.daemon.checkoutDir }, { label: "the daemon's Bun", path: layout.daemon.bun });
     for (const [key, path] of Object.entries(layout.secrets)) {
       out.push({ label: `the credential file for ${key}`, path });
+    }
+    for (const user of layout.serving.preprod.auth.users ?? []) {
+      out.push({ label: `the password file of reviewer '${user.name}'`, path: user.password_file });
     }
     const tls = layout.serving.prod.tls as { certificate?: string; key?: string };
     if (tls.certificate) out.push({ label: 'the production TLS certificate', path: tls.certificate });
@@ -440,8 +444,8 @@ function readPathsInsideForeignWritableTrees(members: readonly InstanceLayout[])
               `${read.label} of instance '${reader.instance}' ('${read.path}') lies inside ` +
               `instance '${owner.instance}'s ${tree.label} ('${tree.path}'), which that ` +
               `instance's agent turns write by design. '${owner.instance}' would control ` +
-              `the bytes '${reader.instance}' reads as its own credential, or the binary it ` +
-              `executes as its own agent.`,
+              `the bytes '${reader.instance}' reads as its own credential, or the code it ` +
+              `executes as its own daemon or agent.`,
           });
         }
       }
@@ -688,6 +692,8 @@ function pathClaims(layout: InstanceLayout): PathClaim[] {
     { label: 'the preprod password file', path: layout.htpasswd },
     { label: "the engine's private directory", path: layout.enginePrivateDir },
     { label: 'the systemd unit file', path: layout.unitPath },
+    { label: 'the polkit rule', path: layout.agentPolicyPath },
+    { label: 'the tmpfiles.d file', path: layout.agentTmpfilesPath },
     { label: 'the rendered env file', path: layout.envFile },
     { label: "the engine pairing fragment", path: layout.engineFragment },
     { label: 'the credential directory', path: layout.secretsDir },
@@ -813,43 +819,19 @@ function realPathOf(path: string): string {
  * ──────────────────────────────────────────────────────────────────────────────────── */
 
 /**
- * EVERY server_name THIS INSTANCE WILL CLAIM, INCLUDING THE DERIVED PREPROD HOSTNAME.
- *
- * The preprod name is the one a census forgets, because nobody wrote it down: it is
- * `<host_prefix>.<domain>`, derived, and it lands in a vhost exactly like the production
- * name does. So a museum whose production domain is `pre.www.other.example.org` silently
- * takes over the OTHER museum's draft surface — the drafts of an unpublished exhibition
- * served from the wrong host, with both declarations looking impeccable.
- *
- * Claimed whether or not `serving.preprod.enabled` is true, for two reasons: the vhost
- * renderers' own intra-instance census claims it unconditionally (one law, not two), and a
- * hostname that becomes a collision on the day a museum enables its draft surface is a
- * collision now — refusing it while both declarations are still being edited is the whole
- * value of a fleet check.
+ * Two museums' hostnames, over the one census of what an instance claims (`hostnameClaims`,
+ * layout.ts), the derived draft name included: a museum whose production domain is
+ * `pre.www.other.example.org` takes over the OTHER museum's draft surface, with both declarations
+ * looking impeccable.
  */
-function hostnameClaims(layout: InstanceLayout): { label: string; host: string }[] {
-  const claims: { label: string; host: string }[] = [];
-  for (const site of layout.sites) {
-    claims.push({ label: `site '${site.slug}'s production hostname`, host: site.domain });
-    claims.push({ label: `site '${site.slug}'s preprod hostname`, host: site.preprodDomain });
-  }
-  for (const alias of Object.keys(layout.serving.aliases ?? {})) {
-    claims.push({ label: `serving.aliases['${alias}']`, host: alias });
-  }
-  return claims;
-}
-
 function hostnameCollisions(members: readonly InstanceLayout[]): FleetViolation[] {
   const violations: FleetViolation[] = [];
   const owner = new Map<string, { instance: string; label: string }>();
 
   for (const layout of members) {
-    for (const claim of hostnameClaims(layout)) {
+    for (const claim of hostnameClaims(layout.sites, layout.serving.aliases)) {
       const first = owner.get(claim.host);
       if (first !== undefined) {
-        // Intra-instance duplicates belong to `derive()` and the vhost renderers, which
-        // already refuse them and explain them better than a fleet-level message could.
-        if (first.instance === layout.instance) continue;
         violations.push({
           kind: 'hostname',
           instances: [first.instance, layout.instance],

@@ -39,7 +39,7 @@ by a hosted one (`tier_wiring_tripwire` leg B).
 
 | Workflow | Trigger | Runner | Runs |
 |---|---|---|---|
-| `.github/workflows/ci.yml` | pull_request + push master/v7 | hosted ubuntu, `hermetic` in the CI image (uid 1001) | `dedupe` → `hermetic` (`scripts/ci/hermetic.sh`) |
+| `.github/workflows/ci.yml` | pull_request + push master/v7 | hosted ubuntu, `hermetic` in the CI image (uid 1001) | `dedupe` → `hermetic` (`scripts/ci/hermetic.sh`) and `docker_stack` (`scripts/docker_stack_gate.sh`, on the bare runner: it has Docker, a container job has none) — pulls the stack files' pinned nginx image and runs `install_stack_nginx_native` whole; a skipped case is RED there |
 | `.github/workflows/db.yml` | pull_request + push master/v7 + dispatch | hosted ubuntu, each tier job in the CI image (uid 1001) + a `pgvector` service (digest-pinned) reached as `postgres` | `dedupe` → `db` (`scripts/ci/db_tier.sh`: builds the suite database from repo-vendored bytes, starts the suite MariaDB target, then, in this order, the DB-backed tripwires → the unit tier (blocking since 2026-10-02) → the parity tier → the MariaDB tier (blocking — PUB-05, LAST on purpose: see *CI tiers → DB* below; tier_wiring leg K)) and `instance` (`scripts/ci/instance_tier.sh`: its OWN fresh suite database, then the browser client suite via `scripts/ci/client_gate.sh`, the tool phone contract, both update drills, the publication-host media drill on live Apache + nginx, the publication-host agent drill (the suite MariaDB started for it) and the publication-host engine drill (engine ↔ real agent: pair CLI, panel actions, httpd gating)). Both source `scripts/ci/hosted_env.sh` |
 | `.github/workflows/nightly.yml` | cron 04:17 UTC daily + dispatch | hosted ubuntu | the TIME-BASED checks the push gate defers: `scripts/ci/audit.ts --force --require-network` with the vendor calendar ON; `image_pin` (`bun run ci:image:pin --check`: the lock is the latest published build); `cosign_pin` (`bun run ci:cosign:pin --check`: `ci/cosign.json` is set and is the latest stable cosign); `full_gate` (environment `gitdedalo-nightly`): fetches **gitdedalo/master** with a read-only deploy key + pinned host key and runs the FULL gate on it — `bun run ci:local --docker --hermetic --db --instance --ref <sha>` — see *The nightly full gate*; `report` keeps one `ci-nightly` issue open/updated/closed (a red full gate is a problem naming the gitdedalo sha and each red stage; absent secrets are a warning) |
 | `.github/workflows/ci-image.yml` | push master/v7 touching the image definition + weekly cron (cache OFF) + dispatch | hosted ubuntu-24.04 amd64 + arm64 (native, no QEMU) | builds `ci/Dockerfile`, smoke-tests the exact bytes, pushes `ghcr.io/dedalia-org/dedalo-ci` (`fp-<fingerprint>`, `<YYYYMMDD>`, `latest`) as a multi-arch manifest list |
@@ -128,6 +128,7 @@ re-recorded. The same verdict now happens on the desk.
         [--build]            # build ci/Dockerfile locally, not the locked image
         [--base <branch>]    # behave as a pull_request against <branch>
         [--audit-base <sha>] # the push's `before` (the audit's skip base)
+        [--ledger-base <sha>[,<sha>…]]   # what the crap ledger is compared with
     any mode: [--fail-fast]  # stop after the first red tier; the rest report `not_run`
               [--summary <file.json>]
     bun run ci:local --docker --record-unit-baseline [--ref HEAD]
@@ -173,6 +174,13 @@ compose themselves (`scripts/ci/hosted_env.sh`), which is the property under tes
   (the safe direction); default: merge-base of the tree under test with the host
   branch's `@{upstream}`, none → the audit runs. Never HEAD/HEAD^. Refused together
   with `--base` (a PR diffs against its target).
+- **The crap ledger's bases** (`--docker`, push shape only): the commits the append-only
+  check compares with, EACH judged (`DEDALO_CI_LEDGER_BASE`). Resolved on the host, since
+  in the container's clone `origin/master` is the pushed sha itself. `--ledger-base` wins;
+  default: the audit base when it names a commit, else the newest commit the tree shares
+  with any remote's `master`. None of them → `none`, and the stage is RED: unlike the
+  audit, "no base" has no safe answer, and HEAD^ hides a line rewritten in an earlier
+  commit of the push.
 - **Verdicts.** Each tier is `green`, `red` or `not_run`; stages are parsed from the tier
   scripts' own `== <tier>: …` lines (`green`/`red`/`skipped`; a red stage carries its fix
   hint). `--fail-fast`: once a tier is red the run is red whatever follows, so
@@ -377,7 +385,12 @@ against local bare remotes with stubbed bank/ci:local). For the pushed refs it:
 this clone has → that sha; a new branch (`000…`), an unfetched remote tip, or gated refs
 whose remote tips differ → FORCED (`--audit-base 000…`, the audit runs, as GitHub runs
 it for a new branch). Never ci:local's `@{upstream}` fallback, which is another remote's
-state.
+state. **The crap ledger's bases** are never forced away: `--ledger-base` carries the remote
+sha of EVERY gated ref (a new ref, or a remote tip this clone never fetched: where the
+pushed commit left that remote's `master`, as of the last fetch), so a rewritten line is
+seen in any commit of the push, however many refs it moves. A remote whose `master` this
+clone does not track (a push by URL) leaves the answer to `ci:local`'s default above, where
+a commit any remote's `master` already holds counts as judged.
 
 **The repository is discovered, never inherited**: git exports `GIT_DIR` into a hook run
 from a LINKED worktree, and a caller may export its own; once the pushing checkout is
@@ -386,9 +399,10 @@ diff/add/commit act on the bank worktree, never on the pushing branch. A checkou
 cannot then rediscover the same git dir is refused.
 
 A GREEN verdict is remembered in `$(git rev-parse --git-path dedalo-prepush-green)` as
-`<sha> <level> audit:<forced|base>` (last 50): reused only for the same sha, a covering
-level (full answers hermetic) and the SAME audit base — or a forced audit, which answers
-any base — and only on a clean tree. A red is re-measured every time. So a sha pushed to
+`<sha> <level> audit:<forced|base> ledger:<sha,…>` (last 50): reused only for the same
+sha, a covering level (full answers hermetic), the SAME audit base — or a forced audit,
+which answers any base — and a ledger judged against every base this push needs, and only
+on a clean tree. A red is re-measured every time. So a sha pushed to
 several remotes (or two refs in one push) is gated once — an internal (hermetic) green
 never answers for a public push. **Docker is required** — there is no silent skip; the
 visible bypass is `git push --no-verify` (on a public mirror CI still runs; on the
@@ -433,7 +447,7 @@ remote's level from its URL.
   every locked package but the root that has its own `bunfig.toml` — and
   `ci_workflow_tripwire` rules 11/11b/15 hold hermetic.sh, the coverage split and
   `.github/dependabot.yml` to it. Each also has a path-triggered stage in
-  `scripts/verify.ts` (`site_builder`, `host_agent`). **Runner requirement** of the
+  `scripts/verify.ts`, from the same derivation (`daemonPackages`). **Runner requirement** of the
   `host_agent` suite: the `openssl` CLI (`tests/boot_mtls.test.ts` issues a scratch CA)
   and sudo's own sudoers parser (`tests/provision_render_grants.test.ts` checks the
   rendered rule with `cvtsudoers` from the `sudo` package when present — it parses
@@ -541,7 +555,7 @@ remote's level from its URL.
   publication-host AGENT (`publication/host_agent`) booted for real over mTLS
   (openssl-issued private CA; no client cert, a rogue-CA client cert and a wrong server CA
   are refused; a missing client CA refuses to BOOT, and so does `NODE_ENV=production` on
-  the drill's unprovisioned tree — the audit preflight), on nginx the HOST-WIDE map
+  the drill's unprovisioned tree — the state root the agent owns), on nginx the HOST-WIDE map
   (`NGINX_MAP_MODE=conf_d`, never a hand-written map: the main conf includes the provisioned
   zero-match glob of `<HOST_BASE>/nginx_map/`) pushed through `rules.map` — the agent's
   contribution, then `systemctl start dedalo-pubhost-map.service`, which the stand-in answers
@@ -792,7 +806,10 @@ vendor tripwire's tree-only legs (`DEDALO_VENDOR_DATED_CHECKS=0`). `nightly.yml`
 the whole thing daily, forced, network-required, calendar ON; its red is the run's red,
 and the `report` job — the ONE job holding `issues: write`, running no repository code
 — keeps a single `ci-nightly` issue: opened/updated when red or when a window closes
-within 21 days (warning), closed when green. Rule 17 holds the pair: a deferral with no
+within 21 days (warning), closed when green. A job that ended neither green nor red
+(cancelled at its time cap, skipped) is reported as *not measured*, a problem: it hides
+no other job's red and closes nothing; only a run whose four jobs were all cancelled
+reports nothing. Rule 17 holds the pair: a deferral with no
 nightly home that can fail and report is red. The ratchet itself (DEC-12) is unchanged.
 
 ### The nightly full gate — gitdedalo/master on GitHub (2026-10-10)
@@ -807,7 +824,7 @@ forced). Its rc is the run's verdict; `report` puts a red in the `ci-nightly` is
 the gitdedalo sha, each red stage and the reproduce command. Rule 20 of
 `ci_workflow_tripwire` pairs the hook's downgrade with this job (gate flags, rc carried,
 no `if:` / continue-on-error, report needs it, pinned host key) and EXECUTES the fetch
-step with stubbed git.
+step with stubbed git and the report step with a stubbed `gh`.
 
 **Without its secrets it skips LOUDLY**: an error annotation on the run and a WARNING in
 the `ci-nightly` issue naming the missing secrets — never a quiet green. A refused fetch
@@ -1002,9 +1019,15 @@ as unavailable. Gate: `image_registries_tripwire`.
   `digest_amd64` / `digest_arm64`), and `publish` assembles the multi-arch index ONCE
   there from `<staging>@<digest>` — never from the run tags, which could be moved while
   `publish` waits for its reviewer → digest D. A missing digest refuses before anything
-  is downloaded or pushed.
+  is downloaded or pushed. D is the digest `imagetools create` says it PUSHED (a progress
+  line, on stderr), never what the staging tag names afterwards: a create that does not say
+  it refuses. D is then read back and must list exactly the manifests the two smoked digests
+  hold (each image and its attestations: buildx flattens an index source), each image under
+  the platform of the leg that smoke-tested it.
 - **The same-digest rule.** For a release, every registry that already holds `:X.Y.Z`
-  must hold the same digest X (a disagreement refuses before anything is signed), and X
+  must hold the same digest X (a disagreement refuses before anything is signed). A
+  provisioned registry this run skips because its secret is missing is READ too: the release
+  it holds is the release, and when it cannot be read nothing fresh is published. X
   must carry a signature of THIS release SOMEWHERE OFFICIAL — at a holder, or at the
   staging repository the workflow built it in (`<staging>@X`) — verified with the EXACT
   identity `…/image-release.yml@refs/tags/v<tag>` (`releaseSignerIdentity`, which must
@@ -1121,7 +1144,8 @@ as unavailable. Gate: `image_registries_tripwire`.
   (`security-events: write`). `write-all` and `contents: write` are red;
   `pull_request_target`/`workflow_run` are forbidden.
 - **No expression in a `run:` script** (rule 7d): inputs, `github.event.*`, secrets and
-  job/step outputs reach a script through `env:`.
+  job/step outputs reach a script through `env:`, read there as the shell variable `$X`,
+  never as `${{ env.X }}` or `${{ matrix.X }}`: GitHub puts those into the script text too.
 - **No secret in `.github/workflows/`** (rule 11): a fork PR must find nothing. The
   runs that need a token use the run's own `github.token`. ONE carve-out: the `publish`
   job of `image-release.yml` may map the registry secrets `engineering/image_registries.json`
@@ -1148,7 +1172,9 @@ as unavailable. Gate: `image_registries_tripwire`.
   trailing comment; Dependabot (`github-actions`) proposes bumps. It scans only
   `.github/workflows/` — bump `workflows-selfhosted/` by hand in the same change
   (rule: one action, one SHA across both tiers).
-- **Pinned images** (rule 12): every `image:` and `container:` is digest-pinned.
+- **Pinned images** (rule 12): every `image:`, `container:` and `uses: docker://…`, and
+  every image a `run:` script names to `docker run` / `pull` (the gitleaks scanner), is
+  digest-pinned, read from the parsed YAML.
 - **CodeQL init and analyze move TOGETHER** (rule 9): one SHA. Dependabot models them as
   two and WILL propose the split (it did, PR #77); take the version, bump both.
 - **The secret scanner keeps its default ruleset**: `.gitleaks.toml` sets
@@ -1163,8 +1189,9 @@ as unavailable. Gate: `image_registries_tripwire`.
   `ledger`, born at `LEDGER_BIRTH`, last line = `summary`, every non-shrink line
   reasoned. `crap_baseline.ts --check --reference <rev>` proves append-only line for
   line against a reference: `verify.ts`'s `crap:ledger` (merge-base with the base) and
-  `hermetic.sh` (FETCHED: the base tip on a PR, the first parent on a push), paired by
-  leg C. An unresolvable reference is red, never a comparison against the index.
+  `hermetic.sh` (the base tip on a PR; on a push what the remote held before it, so every
+  commit of the push is judged — each remote tip, when a local push moves several refs; the
+  merge-base with the landing branch when there is no such commit), paired by leg C. An unresolvable reference is red, never a comparison against the index.
 
 ## CI seam environment (why CI never collides with interactive dev)
 
@@ -1181,6 +1208,7 @@ Externally provided values win over `test/preload/session_db.ts` defaults and ov
 | `DEDALO_TS_STATE_PATH` | scratch json (runner) | real maintenance-mode state |
 | `DEDALO_IMAGE_UPDATE_DIR` | scratch dir (`bun test` preload; per-run in every suite server) | the installation's image-update channel (a pending request, the host updater's heartbeat) |
 | `DEDALO_UPDATE_RUNS_DIR` | scratch dir (`bun test` preload; per-run in every suite server) | the installation's update run journals (an open run blocks the update door; a gate's run lands beside the real ones) |
+| `TMPDIR` | a directory of the run's own (`test/preload/run_tmp.ts`), removed at its end; the one it was started with stays reachable as `osTmpDir()` (`test/helpers/scratch_dir.ts`) | the machine's temp directory: what a gate leaves behind |
 | `DB_NAME` / `DEDALO_DATABASE_CONN` | the SUITE database (runner) | the application's records |
 | `DEDALO_TEST_MEDIA_ROOT` | `../private/test_media/<suite db>` (runner and preload) | the installation's media tree; the key also ARMS the `.dedalo_test_media` refusal |
 | `DEDALO_RECONCILE_SCHEDULER_ENABLED` | `false` (runner's server) | the installation's publication hosts and their private runtime file: the scheduled reconciles and the media-copy worker never run from a suite server |

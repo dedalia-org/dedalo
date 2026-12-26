@@ -14,7 +14,7 @@
  * The same follows through the list route: without `?lang=`, every variant of
  * every record is its own row and counts against `limit`.
  *
- * Not every published table is multilingual (thesaurus/`ts_*` tables are not).
+ * Every section table diffusion makes has `lang` (thesauri included); others may not.
  * The service detects that at runtime, which is why `meta.languages` is emitted
  * conditionally (`hasLang`) rather than as an empty array: its ABSENCE is the
  * signal that the concept does not apply to this table. `?lang=` on such a
@@ -28,13 +28,13 @@
  */
 
 import { assertKnownDb } from '../db/pool';
-import { listRecords, getRecord } from '../services/records.service';
-import { servedNotices } from '../services/resolve.service';
-import { listRecordsQuerySchema, getRecordQuerySchema, recordIdSchema } from '../validators';
-import { parseFilterParams, parseSort } from '../utils/query-params';
-import { buildLinkHeader } from '../utils/links';
-import { json } from '../utils/response';
 import { ValidationError } from '../errors';
+import { getRecord, listRecords } from '../services/records.service';
+import { servedNotices } from '../services/resolve.service';
+import { buildLinkHeader } from '../utils/links';
+import { parseFilterParams, parseSort } from '../utils/query-params';
+import { json } from '../utils/response';
+import { getRecordQuerySchema, listRecordsQuerySchema, recordIdSchema } from '../validators';
 
 /**
  * Path-segment `:id` → section_id. Exported because the fragment routes address

@@ -204,11 +204,10 @@ function rowFor(remoteId: string) {
 	};
 }
 
-/** A stub that answers the id in the query string, after `delayMs`. */
-function stubFetch(delayMs = 0, fail = false): ExternalFetchImpl {
+/** A stub that answers the id in the query string, or 503s when `fail`. */
+function stubFetch(fail = false): ExternalFetchImpl {
 	return async (url: string) => {
 		calls.push(url);
-		if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
 		if (fail) return new Response('upstream is down', { status: 503 });
 		const remoteId = new URL(url).searchParams.get('id') ?? '';
 		return new Response(JSON.stringify({ records: [rowFor(remoteId)] }), { status: 200 });
@@ -532,7 +531,7 @@ describe('per-locator dispatch across two sources', () => {
 
 describe('a service outage never costs the dedalo rows', () => {
 	test('the dedalo row renders in full while the external ones say why', async () => {
-		const items = await emitCaller(stubFetch(0, true));
+		const items = await emitCaller(stubFetch(true));
 		const dedaloItems = itemsOf(items, DEDALO_CHILD);
 		expect(dedaloItems).toHaveLength(1);
 		expect(JSON.stringify(dedaloItems[0]?.entries)).toContain(DEDALO_VALUE);
@@ -574,14 +573,23 @@ describe('external resolution is BATCHED, not one blocking call per locator', ()
 	});
 
 	test('a slow service costs ONE round trip of wall clock, not N', async () => {
-		const delayMs = 250;
-		const started = Date.now();
-		await emitCaller(stubFetch(delayMs));
-		const elapsed = Date.now() - started;
-		// Serially (v6's shape) two locators would cost 2 × delayMs. The margin is
-		// generous — this is a "not serial" assertion, not a benchmark.
+		// The first call is answered only once the second has ARRIVED: serially (v6's shape)
+		// the second never comes while the first waits. Measured by overlap, never by elapsed
+		// time — a loaded machine made a 500 ms ceiling red (664 ms) with the calls parallel.
+		const answer = stubFetch();
+		const bothArrived = Promise.withResolvers<'overlapped'>();
+		let arrived = 0;
+		const outcomes: string[] = [];
+		await emitCaller(async (url, init) => {
+			arrived += 1;
+			if (arrived === 2) bothArrived.resolve('overlapped');
+			outcomes.push(
+				await Promise.race([bothArrived.promise, Bun.sleep(3000).then(() => 'serial')]),
+			);
+			return answer(url, init);
+		});
 		expect(calls).toHaveLength(2);
-		expect(elapsed).toBeLessThan(delayMs * 2);
+		expect(outcomes).toEqual(['overlapped', 'overlapped']);
 	});
 });
 

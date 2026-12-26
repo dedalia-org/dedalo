@@ -28,6 +28,7 @@
 */
 
 // imports
+	import {a11y} from '../../../../common/js/a11y.js'
 	import {ui} from '../../../../common/js/ui.js'
 
 
@@ -125,7 +126,7 @@ const get_content_data_list = async function(self) {
 			inner_html 		: get_label.terms || 'Terms',
 			parent			: content_data
 		})
-		button_display.addEventListener('mouseup', async function(e){
+		const button_display_handler = async function(e){
 			e.stopPropagation()
 
 			button_display.classList.add('loading')
@@ -151,7 +152,8 @@ const get_content_data_list = async function(self) {
 				spinner.remove()
 				button_display.classList.remove('loading')
 			}
-		})
+		}
+		a11y.make_activable(button_display, {on_activate : button_display_handler})
 
 
 	return content_data

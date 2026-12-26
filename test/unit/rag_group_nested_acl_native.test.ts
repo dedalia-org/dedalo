@@ -31,8 +31,11 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { runAsk } from '../../src/ai/rag/ask.ts';
 import { DeterministicHashProvider } from '../../src/ai/rag/embedding_provider.ts';
-import { semanticSearch } from '../../src/ai/rag/retrieval.ts';
+import { StubLlmProvider } from '../../src/ai/rag/llm_provider.ts';
+import { PassThroughReranker } from '../../src/ai/rag/reranker.ts';
+import { retrievePassages, semanticSearch } from '../../src/ai/rag/retrieval.ts';
 import type { EmbeddingRow } from '../../src/ai/rag/types.ts';
 import { deleteRecordChunks, upsertEmbeddingRows } from '../../src/ai/rag/vector_store.ts';
 import {
@@ -72,6 +75,14 @@ const CROSS_COMPONENT = 'test54';
 const CROSS_DENIED = { host: 'test3', hostFilter: 'test101', pairSection: 'test2', id: 946754 };
 const CROSS_OPEN = { host: 'test2', hostFilter: FILTER, pairSection: 'test3', id: 946755 };
 const CROSS = [CROSS_DENIED, CROSS_OPEN];
+
+/** Chunks that quote a LINKED record (SEC7-026/028, RDA-924): the record decides, not the schema. */
+const TARGET_GROUP = 'zztarget';
+const OUTSIDE_TARGET = 946759; // a record of no project of CONTROL's
+const QUOTES_READABLE = 946756;
+const QUOTES_OUTSIDE = 946757;
+const QUOTES_UNNAMED = 946758; // text of another section, no word on whose record
+const QUOTING = [QUOTES_READABLE, QUOTES_OUTSIDE, QUOTES_UNNAMED];
 
 const SUPERUSER: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
 const textProvider = new DeterministicHashProvider();
@@ -132,8 +143,24 @@ function groupRow(sectionId: number, embedding: number[]): EmbeddingRow {
 	};
 }
 
+function quotingRow(id: number, embedding: number[]): EmbeddingRow {
+	const target = { sectionTipo: SECTION, sectionId: id === QUOTES_OUTSIDE ? OUTSIDE_TARGET : OPEN };
+	const readable = {
+		componentTipo: TOP_LEVEL,
+		sectionTipos: id === QUOTES_UNNAMED ? [SECTION, 'test3'] : [SECTION],
+		gated: [{ sectionTipo: SECTION, componentTipo: READABLE_NESTED }],
+	};
+	return {
+		...groupRow(id, embedding),
+		componentTipo: `rag:${TARGET_GROUP}`,
+		chunkMeta: {
+			contributors: [id === QUOTES_UNNAMED ? readable : { ...readable, targetRecords: [target] }],
+		},
+	};
+}
+
 async function sweep(): Promise<void> {
-	for (const id of ALL_IDS) {
+	for (const id of [...ALL_IDS, ...QUOTING, OUTSIDE_TARGET]) {
 		await deleteRecordChunks(SECTION, id);
 		await cleanScratchRecord(SECTION, id);
 	}
@@ -147,7 +174,8 @@ beforeAll(async () => {
 	await assertTestDatabase('rag_group_nested_acl_native');
 	await installReadDoorIdentityFixture();
 	await sweep();
-	for (const id of ALL_IDS) {
+	await createScratchRecord(SECTION, OUTSIDE_TARGET);
+	for (const id of [...ALL_IDS, ...QUOTING]) {
 		await createScratchRecord(SECTION, id, {
 			relation: { [FILTER]: [{ ...doorProjectLocator(), from_component_tipo: FILTER }] },
 		});
@@ -162,6 +190,7 @@ beforeAll(async () => {
 	await upsertEmbeddingRows([
 		...ALL_IDS.map((id) => groupRow(id, vector)),
 		...CROSS.map((cross) => crossRow(cross, vector)),
+		...QUOTING.map((id) => quotingRow(id, vector)),
 	]);
 	control = await resolvePrincipal(DOOR_CONTROL_USER_ID);
 });
@@ -175,8 +204,8 @@ afterAll(async () => {
 	else process.env.DEDALO_RAG_EMBEDDING_PROVIDER = PRIOR_EMBEDDING_PROVIDER;
 });
 
-const idsOf = async (principal: Principal) =>
-	(await semanticSearch(principal, TOKEN, 10, [SECTION], 'zznested'))
+const idsOf = async (principal: Principal, group = 'zznested') =>
+	(await semanticSearch(principal, TOKEN, 10, [SECTION], group))
 		.map((hit) => hit.section_id)
 		.sort();
 
@@ -212,5 +241,135 @@ describe('RCY-087 — declared nested ddos gate a group chunk', () => {
 	test('a group row indexed before the law (no `gated` record) is withheld from everyone', async () => {
 		expect(await idsOf(SUPERUSER)).not.toContain(LEGACY);
 		expect(await idsOf(control)).not.toContain(LEGACY);
+	});
+});
+
+/**
+ * RDA-500/562 — the ACL judges what the ranking returned, so WHAT is ranked and HOW MUCH of
+ * it decide whether a caller with little access finds what they may read.
+ */
+describe('RDA-500/562 — a caller finds what they may read below what they may not', () => {
+	const CROWD_GROUP = 'zzcrowd';
+	const MIXED = 946760;
+	/** Records with no project, all nearer to the query than READABLE. */
+	const HIDDEN = Array.from({ length: 60 }, (_, i) => 946761 + i);
+	const READABLE = 946830;
+	const CROWD_IDS = [MIXED, ...HIDDEN, READABLE];
+	const QUERY = 'ceca antigua';
+
+	const crowdRow = async (
+		id: number,
+		chunkIndex: number,
+		text: string,
+		nested: string,
+		meta: Record<string, unknown> = {},
+	): Promise<EmbeddingRow> => {
+		const [vector] = await textProvider.embed([text]);
+		return {
+			...groupRow(id, vector as number[]),
+			componentTipo: `rag:${CROWD_GROUP}`,
+			chunkIndex,
+			sourceText: text,
+			sourceHash: `crowd-${id}-${chunkIndex}`,
+			chunkMeta: {
+				...meta,
+				contributors: [
+					{
+						componentTipo: TOP_LEVEL,
+						sectionTipos: [SECTION],
+						gated: [{ sectionTipo: SECTION, componentTipo: nested }],
+					},
+				],
+			},
+		};
+	};
+	const sweepCrowd = async () => {
+		for (const id of CROWD_IDS) {
+			await deleteRecordChunks(SECTION, id);
+			await cleanScratchRecord(SECTION, id);
+		}
+	};
+
+	beforeAll(async () => {
+		await sweepCrowd();
+		for (const id of CROWD_IDS) {
+			const inProject = !HIDDEN.includes(id);
+			await createScratchRecord(
+				SECTION,
+				id,
+				inProject
+					? { relation: { [FILTER]: [{ ...doorProjectLocator(), from_component_tipo: FILTER }] } }
+					: {},
+			);
+		}
+	});
+	afterAll(sweepCrowd);
+
+	test('a record whose BEST chunk is unreadable is answered by its readable one', async () => {
+		await upsertEmbeddingRows([
+			await crowdRow(MIXED, 0, QUERY, DENIED_NESTED),
+			await crowdRow(MIXED, 1, `${QUERY} con más palabras`, READABLE_NESTED, {
+				tcIn: '00:01:02',
+				page: 4,
+			}),
+		]);
+		const snippet = async (principal: Principal) =>
+			(await semanticSearch(principal, QUERY, 5, [SECTION], CROWD_GROUP)).map((hit) => [
+				hit.section_id,
+				hit.snippet,
+				hit.tc_in,
+				hit.page,
+			]);
+		expect(await snippet(SUPERUSER)).toEqual([[MIXED, QUERY, undefined, undefined]]);
+		// The hit says where its text stands (RDA-547).
+		expect(await snippet(control)).toEqual([[MIXED, `${QUERY} con más palabras`, '00:01:02', 4]]);
+		// `ask` gives the model the position, and answers it in the provenance.
+		const llm = new StubLlmProvider();
+		const answer = await runAsk(
+			{ principal: control, query: QUERY, sectionTipos: [SECTION], topK: 5 },
+			{
+				llm,
+				reranker: new PassThroughReranker(),
+				egress: () => 'public',
+				contributorEgress: () => 'public',
+				systemPrompt: () => 'system',
+				reserveGeneration: async () => {},
+			},
+		);
+		expect(llm.calls[0]?.context).toContain('[source_0 tc=00:01:02 page=4]');
+		expect(answer.provenance[0]).toMatchObject({ tc_in: '00:01:02', page: 4 });
+		await deleteRecordChunks(SECTION, MIXED);
+	});
+
+	test('a readable match below a full window of unreadable ones is found', async () => {
+		await upsertEmbeddingRows([
+			...(await Promise.all(HIDDEN.map((id) => crowdRow(id, 0, QUERY, READABLE_NESTED)))),
+			await crowdRow(READABLE, 0, `${QUERY} del valle del río`, READABLE_NESTED),
+		]);
+		// Premise: the first window (20 rows a leg) holds hidden records only.
+		const top = await semanticSearch(SUPERUSER, QUERY, 20, [SECTION], CROWD_GROUP);
+		expect(top.length).toBe(20);
+		expect(top.map((hit) => hit.section_id)).not.toContain(READABLE);
+		const found = await semanticSearch(control, QUERY, 5, [SECTION], CROWD_GROUP);
+		expect(found.map((hit) => hit.section_id)).toEqual([READABLE]);
+		const passages = await retrievePassages(control, QUERY, 5, [SECTION], CROWD_GROUP);
+		expect(passages.map((hit) => hit.section_id)).toEqual([READABLE]);
+	});
+});
+
+describe('SEC7-026/028 — a chunk that quotes a linked record is judged by that record (RDA-924)', () => {
+	test('a target outside the caller’s projects withholds the chunk; the superuser reads it', async () => {
+		expect(await idsOf(control, TARGET_GROUP)).toEqual([QUOTES_READABLE]);
+		expect(await idsOf(SUPERUSER, TARGET_GROUP)).toEqual([QUOTES_READABLE, QUOTES_OUTSIDE]);
+	});
+
+	test('the passages answer alike, and text of another section with no named record is for nobody', async () => {
+		for (const [principal, ids] of [
+			[control, [QUOTES_READABLE]],
+			[SUPERUSER, [QUOTES_READABLE, QUOTES_OUTSIDE]],
+		] as const) {
+			const passages = await retrievePassages(principal, TOKEN, 10, [SECTION], TARGET_GROUP);
+			expect(passages.map((passage) => passage.section_id).sort()).toEqual([...ids]);
+		}
 	});
 });

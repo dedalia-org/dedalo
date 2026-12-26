@@ -24,7 +24,8 @@ does not repeat them:
 | --- | --- | --- |
 | A new record type with standard fields, layout, search and lists | A `section` node + `component_*` children + grouper layout | **No** |
 | Group fields into panels/tabs | `section_group` / `section_tab` grouper nodes | **No** |
-| Tune what columns the list shows, the edit form layout, pagination | `request_config` in the section node's `properties` | **No** |
+| Choose the columns of the list | A `section_list` child node of the section | **No** |
+| Replace the automatic edit form, its layout or pagination | `request_config` in the section node's `properties` (it then rules the list too) | **No** |
 | Bespoke server logic on the section itself (custom record creation, a non-standard relations rule, a special save path) | A change in the section engine (`src/core/section/`) | **Yes** (very rare) |
 
 The overwhelming majority of sections are **ontology-only**. Bespoke server
@@ -40,8 +41,9 @@ Ontology). Each step below is one node or one field on a node.
 
 ### 1. Create the section node
 
-Create a child record under the area (or TLD root) that will contain the
-section, and set:
+Create a child record under the area that will contain the section, and set
+(the area is also what puts the section in the menu, see
+[step 6](#6-check-the-menu-and-grant-access)):
 
 | field | value |
 | --- | --- |
@@ -72,8 +74,17 @@ A section does not invent a table — the engine resolves one with
 a **related term of model `matrix_table`** off the section node; its term value
 *is* the physical table name. If you author no `matrix_table` relation it
 **falls back to the shared `matrix` table**, which is the normal case for an
-ordinary section. Author a `matrix_table` term only when the section must live
-in its own physical table.
+ordinary section. Relate the section to a `matrix_table` term only when its records
+belong in **another record table that the engine already has**, for example
+`matrix_activities`, `matrix_list` or `matrix_hierarchy`.
+
+!!! warning "The list of tables is closed"
+    The name must be one of the tables in `MATRIX_TABLE_ALLOWLIST`
+    (`src/core/db/matrix.ts`; see [the matrix tables](../../core/system/db.md)).
+    With any other name, every read and write of the section is refused with
+    `ontology.invalid_node` ("is not a record table in this version"). No ontology
+    edit can add a table: a new one needs a change in the engine and a database
+    migration.
 
 !!! note "Built-in exceptions"
     Two core sections short-circuit this lookup by tipo constant:
@@ -144,30 +155,51 @@ and [section_tab](../../core/sections/section_tab.md) for the grouper reference.
 ]
 ```
 
-### 5. Configure list vs edit with `request_config`
+### 5. Add the list columns (a `section_list` node)
 
-What the list view shows and how the edit form is laid out are driven by the
-**`request_config`** descriptor in the section node's `properties` (authored in
-`ontology17`; the runtime builder is `src/core/relations/request_config/` — v5
-zero-config auto-derive and v6 explicit; see
-[Ontology authoring → properties](../../core/ontology/authoring.md#source-request_config)).
-The list and edit modes are separate configs distinguished by the `type` /
-`mode` they target. Do **not** invent the JSON — copy the closest scenario from
-[request_config examples](../../core/request_config_examples.md):
+**The list needs its own node.** Create a child of the section with model
+`section_list` and name the columns in it, in one of two ways:
 
-- list columns → [Section List Configuration](../../core/request_config_examples.md#1-section-list-configuration)
-- edit form → [Section Edit Configuration](../../core/request_config_examples.md#2-section-edit-configuration)
+- relate it to the components to show, in order (`relations`, the field
+  `ontology10`); or
+- give it a `source.request_config` (authored in `ontology17`) whose
+  `show.ddo_map` names them: copy
+  [Section List Configuration](../../core/request_config_examples.md#1-section-list-configuration).
 
-A list config selects which component tipos appear as columns via a `show.ddo_map`;
-an edit config lays out the same children for the record form. With no
-`request_config` the section still works with sensible defaults — add it to
-control ordering, hidden fields, pagination and views.
+Without a `section_list` child the list shows only the *Id* column. A virtual
+section that has none uses the one of its real section.
 
-### 6. Wire the section into a menu
+**The edit form needs nothing.** It shows every component of the section, in
+the panels of step 4.
 
-A section that no menu links to is reachable only by direct tipo. Add it to the
-ontology **menu tree** (model `menu`) under the relevant area so it appears in
-the UI navigation, exactly as existing sections are wired.
+!!! warning "A `request_config` on the section node rules both modes"
+    A `source.request_config` in the **section node's** own `properties` replaces the
+    automatic form **and** the `section_list`: the list and the edit form both show
+    exactly its `ddo_map`. No key of it selects a mode. List columns written there
+    leave the edit form with those few fields. Use it only when both must show
+    the same elements, as in
+    [Section Edit Configuration](../../core/request_config_examples.md#2-section-edit-configuration).
+
+The runtime builder is `src/core/relations/request_config/`; see
+[Ontology authoring → properties](../../core/ontology/authoring.md#source-request_config)
+and [section_list](../../core/sections/section_list.md).
+
+### 6. Check the menu and grant access
+
+**The menu.** There is no menu node to create. The menu is built from the ontology:
+it starts at the root areas and goes down by `parent` through the nodes of model
+`area`, `section` and `section_tool`. So the section appears by itself when its
+`parent` chain, from step 1, reaches a root area through such nodes. A section
+placed elsewhere, directly under the TLD root for example, is not in the menu and is
+reached only by its tipo. An installation can also hide it: see the areas and menu
+settings in [Add an area](add_an_area.md#3-wire-it-into-the-menu-roster).
+
+**The access.** A new section starts with no access for anybody but root: the profiles do not
+know it. In each profile that needs it, open the *security access* field
+(`dd774`) and give the section **and its components** a level: `1` to read,
+`2` to edit. Without it the section is neither in the user's menu nor open to
+them. See [Users and permissions](../../administration/users_and_permissions.md).
+Do this after step 7: the section is not listed there until it is compiled.
 
 ### 7. Regenerate (compile) so the edit goes live
 
@@ -180,8 +212,8 @@ the response from your nodes — no code deploy and no schema migration.
 ## Worked example — a "People" section
 
 A minimal People section with two literal fields and one relation to
-family units, stored in the shared `matrix` table (no `matrix_table` relation
-authored). This mirrors the full
+family units and a two-column list, stored in the shared `matrix` table (no
+`matrix_table` relation authored). This mirrors the full
 [worked example in the sections concept doc](../../core/sections/index.md#worked-example-a-people-section).
 
 ```json
@@ -203,13 +235,17 @@ authored). This mirrors the full
     "parent": "rsc197", "lg-eng": "Family unit",
     "properties": {
       "source": { "mode": "external", "section_to_search": ["rsc424"] }
-    } }
+    } },
+
+  { "tipo": "rsc199", "model": "section_list",
+    "parent": "rsc197", "lg-eng": "List",
+    "relations": [ { "tipo": "rsc85" }, { "tipo": "rsc86" } ] }
 ]
 ```
 
 A saved record then lives in `matrix` as `(section_tipo = "rsc197", section_id = N)`
 with the `rsc85`/`rsc86` values in its `string` column and the portal's locators
-in `relation`, under `rsc1435` — no other wiring. Regenerate, add it to a menu, and the section is
+in `relation`, under `rsc1435` — no other wiring. Regenerate, grant it in the profiles, and the section is
 fully usable: list, edit, search and the relations all come from the generic
 section-read engine.
 
@@ -232,6 +268,9 @@ component (its `descriptor.ts` `column`), not in the section engine — see
 
 - **Forgetting to regenerate.** The editable layer is not the runtime layer. An
   un-compiled section will not load. Always regenerate the TLD after editing.
+- **Forgetting the `section_list` node, or writing the list columns on the section
+  node.** Without the child the list shows only the *Id* column; on the section node
+  the same columns also become the whole edit form ([step 5](#5-add-the-list-columns-a-section_list-node)).
 - **Looking for `parent_grouper` in the node.** You author only `parent` (the
   section, or a `section_group` / `section_tab` of it). `parent_grouper` appears
   in the built context and follows from `parent`; see
@@ -240,7 +279,8 @@ component (its `descriptor.ts` `column`), not in the section engine — see
   `section_tab` / `tab` are layout only — they hold no value and emit no tools.
 - **Authoring a `matrix_table` relation you did not mean to.** Without it the
   section correctly defaults to the shared `matrix` table. Add it only for a
-  section that needs its own physical table.
+  section whose records belong in another of the engine's record tables; a name
+  outside that list is refused.
 - **Setting `model` to `section` on a node meant to be something else.** The
   section-read engine dispatches by the node's resolved model; a mismatched
   model routes the record into the wrong engine path (or refuses it), and

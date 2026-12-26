@@ -39,6 +39,7 @@ import {
 	chmodSync,
 	existsSync,
 	lstatSync,
+	mkdirSync,
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
@@ -53,6 +54,7 @@ import { basename, join } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { privateDir } from '../../src/config/env.ts';
 import {
+	__test,
 	getBackupDir,
 	getBackupFiles,
 	initBackupSequence,
@@ -86,6 +88,7 @@ for arg in "$@"; do
 done
 mode=$(cat "${scratch}/mode")
 echo "PGPASSWORD_SEEN=\${PGPASSWORD:-none}" >> "${scratch}/env_seen"
+echo "PGSSLMODE_SEEN=\${PGSSLMODE:-none}" >> "${scratch}/env_seen"
 if [ "$mode" = "fail" ]; then
   : > "$out"                       # the empty artifact a failed dump leaves
   echo "pg_dump: error: connection to server failed: fe_sendauth: no password supplied" >&2
@@ -218,6 +221,52 @@ describe('initBackupSequence verification (S2-35)', () => {
 		expect(statSync(join(dir, log)).mode & 0o777).toBe(0o600);
 	});
 
+	test('a link planted at the log name after the removal is refused, not followed (SEC7-228)', () => {
+		// The case above plants its link before the removal, so it never reaches the open.
+		const dir = mkdtempSync(join(scratch, 'log_race_'));
+		const target = join(dir, 'target');
+		const missing = join(dir, 'missing');
+		writeFileSync(target, 'untouched');
+		for (const [name, to] of [
+			['to_a_file', target],
+			['to_nothing', missing],
+		] as const) {
+			symlinkSync(to, join(dir, name));
+			expect(() => __test.openDumpLog(join(dir, name)), name).toThrow();
+		}
+		// …nor a file already there: whoever put it may still hold it open
+		expect(() => __test.openDumpLog(target)).toThrow();
+		expect(readFileSync(target, 'utf-8')).toBe('untouched');
+		expect(existsSync(missing)).toBe(false);
+		// CONTROL: a free name is created
+		__test.openDumpLog(missing);
+		expect(statSync(missing).mode & 0o777).toBe(0o600);
+	});
+
+	test('RDA-250: a folder this account may write but not chmod still takes the dump; one it owns is tightened', async () => {
+		writeFileSync(join(scratch, 'mode'), 'ok');
+		const run = (dir: string, chmodDir?: () => void) => {
+			mkdirSync(dir);
+			chmodSync(dir, 0o770);
+			return initBackupSequence(-1, true, {
+				backupDir: dir,
+				pgDumpBin: fakePgDump,
+				pgRestoreBin: null,
+				fastFailWindowMs: 5000,
+				...(chmodDir === undefined ? {} : { chmodDir }),
+			});
+		};
+		const foreign = join(scratch, 'foreign_dir');
+		const taken = await run(foreign, () => {
+			throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' });
+		});
+		expect(taken.ok, `${taken.msg} ${taken.errors.join()}`).toBe(true);
+		expect(existsSync(taken.file_path as string)).toBe(true);
+		const owned = join(scratch, 'owned_dir');
+		expect((await run(owned)).ok).toBe(true);
+		expect(statSync(owned).mode & 0o777).toBe(0o700);
+	});
+
 	test('PGPASSWORD threads from config.db.password when set', async () => {
 		const seen = existsSync(join(scratch, 'env_seen'))
 			? await Bun.file(join(scratch, 'env_seen')).text()
@@ -229,6 +278,9 @@ describe('initBackupSequence verification (S2-35)', () => {
 			// Trust/peer-auth dev box: the child must NOT receive a bogus value.
 			expect(seen).toContain('PGPASSWORD_SEEN=none');
 		}
+		// …and DB_SSLMODE in every run, or a verify-full install dumps unverified (RDA-872)
+		const modes = [...seen.matchAll(/PGSSLMODE_SEEN=(\S+)/g)].map((m) => m[1]);
+		expect(new Set(modes)).toEqual(new Set([config.db.sslMode]));
 	});
 
 	test('getBackupFiles lists newest-first with human sizes (the widget surface)', () => {

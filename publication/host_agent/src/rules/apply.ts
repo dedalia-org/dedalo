@@ -27,8 +27,10 @@
  * RELOAD FAILURE KEEPS THE NEW FILE: it passed configtest, so the disk holds the desired
  * state. The marker stays and the error reports it. A reload that returned 0 but left WEB_UNIT
  * DOWN (the active poll, rules/txn.ts — with the media backend that unit is the WORK instance's
- * own httpd) is a reload failure too (RCZ-198): the agent has no restart grant, so it reports
- * it and keeps the marker; it never answers `reloaded: true` over a dead server. `appliedRulesHash()` answers null while
+ * own httpd) is a reload failure too (RCZ-198), never answered `reloaded: true` — and root UNDOES it: its
+ * oneshot puts the last loaded include back and restarts the unit (rules/txn.ts rollBack). The answer and
+ * the audit line then say what was restored and whether the server is up (RDA-411); they claim no applied
+ * hash and no pending reload, which would send the operator to re-apply the include that killed it. `appliedRulesHash()` answers null while
  * the marker exists ("applied" means LOADED), so the panel sees a mismatch and re-pushes.
  *
  * IDEMPOTENT RE-APPLY: live bytes identical to the request AND no marker → no write, no
@@ -47,11 +49,11 @@
  * finer result (applied, unchanged, refused, host_busy, configtest_failed, reload_failed) in detail.
  *
  * THE TRANSACTION IS src/rules/txn.ts (shared with root's host-map renderer), run under the
- * HOST WEB LOCK (spec S12, src/provision/lock.ts): every configtest+reload on this host, by
- * root and by every instance's agent, is serialized, so two instances never reload the same
- * web server over each other's half-written file. The agent opens the root-created lock file
- * read-only and creates nothing (HOST_LOCKS_DIR is root:dedalo_pubhost 0750): a missing file
- * is `host_lock_missing` (run `provision apply`), a holder past 30 s is `host_busy` (503).
+ * HOST WEB LOCK (spec S12, src/provision/lock.ts): every configtest+reload on this host is
+ * serialized, so two instances never reload the same web server over each other's half-written
+ * file. On a provisioned host ROOT's oneshot runs it and takes the lock (SEC7-063: root:root, the
+ * agent cannot open it): a missing file is `host_lock_missing` (run `provision apply`), a holder
+ * past 30 s is `host_busy` (503).
  */
 
 import { randomBytes } from 'node:crypto';
@@ -122,6 +124,11 @@ export interface RulesDeps {
    * user, see productionDeps); a production agent always requires root's file.
    */
   readonly lockUid: number;
+  /**
+   * The uid whose live include counts as applied rules: root (0), who writes it. Under NODE_ENV=test (the
+   * suite and the drills, never root) this process, whose direct transaction wrote it.
+   */
+  readonly rootUid: number;
   /** `<host base>/nginx_map` (HOST_NGINX_MAP_DIR). */
   readonly nginxMapDir: string;
   /** This process's uid (the owner its own contribution must carry). */
@@ -154,6 +161,7 @@ function productionDeps(): RulesDeps {
     lockIo: flockIo(),
     locksDir: join(base, 'locks'),
     lockUid: scratchLocks ? uid : 0,
+    rootUid: config.NODE_ENV === 'test' ? uid : 0,
     nginxMapDir: join(base, 'nginx_map'),
     uid,
     lstat: lstatFacts,
@@ -179,8 +187,8 @@ export function setRulesDepsForTests(standIn: RulesDeps): () => void {
 }
 
 /**
- * The host web lock, async (the wait never blocks a request), opened read-only and never
- * created by an agent. A missing lock file or a holder past the wait is a typed 503.
+ * The host web lock, async (the wait never blocks a request), for a transaction run in THIS process
+ * (no root oneshot); opened read-only, never created. A missing lock file or a holder past the wait is a typed 503.
  */
 export async function withHostWebLock<T>(deps: RulesDeps, run: () => Promise<T>): Promise<T> {
   let handle: LockHandle;
@@ -209,13 +217,18 @@ export async function withHostWebLock<T>(deps: RulesDeps, run: () => Promise<T>)
 /**
  * The `# config-hash:` of the include the web server has LOADED, or null (none, or reload pending).
  * With a media backend the include lies in a directory only root and the backend's group enter, and
- * this process is neither: root's record of its last run says it (`loaded` in result.json).
+ * this process is neither: root's record of its last run says it (`loaded` in result.json), when that run
+ * was about this very directory: one before the backend was declared, or about another backend, says nothing here.
  */
 export function appliedRulesHash(cfg: Pick<typeof config, 'STATE_ROOT' | 'RULES_DIR' | 'WEB_SERVER'> = config): string | null {
-  if (cfg.RULES_DIR === undefined) return loadedRulesHash(rulesPaths(cfg.WEB_SERVER, cfg));
-  const recorded = readApplyResult([join(cfg.STATE_ROOT, 'rules')])?.loaded;
+  if (cfg.RULES_DIR === undefined) return loadedRulesHash(rulesPaths(cfg.WEB_SERVER, cfg), isRoots);
+  const last = readApplyResult([join(cfg.STATE_ROOT, 'rules')]);
+  const recorded = last?.live_dir === cfg.RULES_DIR ? last?.loaded : null;
   return typeof recorded === 'string' && HASH_PATTERN.test(recorded) ? recorded : null;
 }
+
+/** Root's own file (RDA-455): an include this account owns is no applied rule, whatever stamp it carries — the panel pushes again. */
+const isRoots = (uid: number): boolean => uid === rulesDeps().rootUid;
 
 /** One apply at a time: this process is the only writer of `<STATE_ROOT>/rules` (D10). */
 let tail: Promise<unknown> = Promise.resolve();
@@ -342,12 +355,31 @@ async function failedOneshot(req: RulesApplyRequest, res: RulesApplyResult): Pro
     await record(req, 'failed', 'reload_failed', { reason: res.outcome, detail: res.detail });
     throw new HostActionFailedError(res.detail ?? 'the include could not be written', 'reload_failed');
   }
+  if (res.rollback !== undefined) {
+    await record(req, 'failed', 'reload_failed', { reload: res.reload, restored: res.restored, rollback: res.rollback });
+    throw new HostActionFailedError(res.detail ?? `${config.WEB_UNIT} went down at the reload; the include was rolled back`, 'reload_failed', {
+      reload: res.reload,
+      restored: res.restored,
+      active: res.rollback.active,
+    });
+  }
   await record(req, 'failed', 'reload_failed', { reload: res.reload, active: res.active });
   throw new HostActionFailedError(
     res.detail ?? `reloading ${config.WEB_UNIT} failed`,
     'reload_failed',
     { applied_hash: req.hash, reload_pending: true, reload: res.reload },
   );
+}
+
+/** The idempotent fast path: ROOT's live include is exactly `text` and no reload is pending (no root spawn needed). */
+function isLoaded(paths: RulesPaths, text: string): boolean {
+  const live = lstatFacts(paths.live);
+  if (existsSync(paths.pending) || live?.type !== 'file' || !isRoots(live.uid)) return false;
+  try {
+    return readFileSync(paths.live, 'utf8') === text;
+  } catch {
+    return false; // unreadable: root's oneshot decides
+  }
 }
 
 async function applyRulesNow(req: RulesApplyRequest): Promise<{ hash: string; reloaded: true }> {
@@ -362,16 +394,9 @@ async function applyRulesNow(req: RulesApplyRequest): Promise<{ hash: string; re
   const liveDir = config.RULES_DIR ?? join(config.STATE_ROOT, 'rules');
   const resultDir = join(config.STATE_ROOT, 'rules');
 
-  // Idempotent fast path against root-owned live include (no root spawn needed).
-  if (!existsSync(paths.pending)) {
-    try {
-      if (readFileSync(paths.live, 'utf8') === req.text) {
-        await record(req, 'ok', 'unchanged');
-        return { hash: req.hash, reloaded: true };
-      }
-    } catch {
-      // absent or unreadable: proceed to stage and start root's oneshot
-    }
+  if (isLoaded(paths, req.text)) {
+    await record(req, 'ok', 'unchanged');
+    return { hash: req.hash, reloaded: true };
   }
 
   // Production path: stage in agent-owned rules_staging/ and delegate validation + configtest +

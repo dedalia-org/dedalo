@@ -10,7 +10,7 @@ citation matches) its Type, with the lot's image split into obverse/reverse halv
 
 Cataloguing numismatic collections from live and past auctions means re-keying the same
 information — weight, diameter, inscriptions, the auction house, the catalog reference — by hand
-for every lot. This tool fetches a public auction page from one of five supported houses, parses
+for every lot. This tool fetches a public auction page from one of four supported houses, parses
 every lot it lists, and lets the operator curate the batch before anything is written: deselect the
 lots that are not relevant, then commit the rest in one background job.
 
@@ -25,8 +25,8 @@ splitting it into obverse and reverse images attached to the new record.
 
 ## When to use it
 
-- You have a public auction URL from jesusvico.com, biddr.com, aureo.com, numisbids.com, or
-  sixbid.com and want its lots as Numismatic Object records.
+- You have a public auction URL from jesusvico.com, biddr.com, aureo.com or numisbids.com
+  and want its lots as Numismatic Object records.
 - You want the Auction and (when it matches something already catalogued) the Type linked
   automatically, and the lot's photo split and attached, without any manual data entry.
 
@@ -53,21 +53,27 @@ it, its button opens in a **modal** (not a separate window).
      results page spanning several auctions at once.
    - **aureo.com** — a full auction listing only.
    - **numisbids.com** — a full sale page, or a single lot page.
-   - **sixbid.com** — a full auction, a single lot, or a site-wide search results page spanning
-     several auctions at once.
-3. **If the source blocks automated fetching**, Preview refuses and tells you so. numisbids.com and
-   sixbid.com always refuse (their own robots.txt blocks every automated agent); any source can also
+
+   An address copied from a later page of a listing (`?page=3`) is read from its first page.
+3. **If the source blocks automated fetching**, Preview refuses and tells you so. numisbids.com
+   always refuses (its own robots.txt blocks every automated agent); any source can also
    show a CAPTCHA/"checking your browser" page instead of the real content. Either way: save the
    page yourself in your own browser (a human visiting a page is not automated retrieval, so there is
    nothing to detect or bypass), then pick the saved `.html` file in the upload field below the URL
    field — the URL field is still required, since it tells the tool which parser to use and is part
    of the Auction's dedup key. The tool tries to read the page's own URL out of the saved file
    (`<link rel="canonical">`, `og:url`, or `<base href>`) and fills the field for you when it finds
-   one.
+   one, and again when you choose another file; an address you typed yourself is never changed. The
+   page must be the one the URL names: Preview refuses a page saved from another sale or another
+   lot, so its lots are never linked to the wrong Auction. A saved file is **one page**: for a sale
+   of several pages, save and import each of them.
 4. **Click Preview.** A pasted URL runs as a background job (live fetch, possibly several pages); an
    uploaded HTML file is parsed instantly, nothing fetched. Either way you get:
    - the detected **Auction** (house and number), and whether it will **link** to an existing
-     record or a **new** one will be created;
+     record or a **new** one will be created. Every lot of one sale links to the same Auction;
+   - a message when the listing has more pages than were read, with how many were left out: the
+     pages past the tool's limit for a pasted URL, all the other pages for a saved file (when the
+     page itself says how many there are);
    - when there is an auction house name, a **Company** picker — search for the real Entity record
      it should link to, or create a new one. It runs an automatic search as soon as the list
      appears, and preselects an exact name match when it finds one. Only your latest search
@@ -83,7 +89,9 @@ it, its button opens in a **modal** (not a separate window).
    auction's company link. The tool creates one record per kept lot in the background, with live
    progress, and reports one result line per lot: the fields written, whether the Auction was linked
    (created or reused, or why it could not be), whether a Type was matched (and if a citation was
-   found but nothing in the catalog matched it), and whether the image import succeeded.
+   found but nothing in the catalog matched it), whether the image import succeeded, and any weight
+   or diameter that was not imported because it can be read two ways. A step that failed ends with a
+   request id: give it to your administrator, the server log keeps the cause under it.
 
 ## Tips and gotchas
 
@@ -97,7 +105,20 @@ it, its button opens in a **modal** (not a separate window).
     cannot tell which lot a link names (for example a listing card whose link is broken), that lot
     is matched by Auction and number only — it is never treated as a copy of another lot.
     Re-running Confirm import — including after stopping a batch partway — picks up only what is
-    left.
+    left: the lots not yet imported, and the images of a lot that was imported without them. A lot
+    that holds an image on either face is never given another.
+
+!!! note "The lot's whole description is always kept"
+    The obverse and reverse designs (`A/ … R/ …`) are copied to their own fields. The description
+    itself, with the ruler, mint, denomination, references and grade, goes complete to **Public
+    remark**, whether the designs were found or not. It keeps its lines, one paragraph each, and
+    what the page prints in angle brackets (`<title page>`).
+
+!!! warning "A weight the tool is not sure of is left empty"
+    `3.110,35 g` and `3,110.35 g` are both 3110.35 grams, and `1.25 kg` is 1250. But `1,234 g` is
+    1.234 for one house and 1234 for another: that weight is not imported, and the lot's line shows it
+    as printed so you can type it. The same holds for a diameter. Kilograms are read only after the word
+    `Weight` (biddr.com, numisbids.com); from the other houses the text stays in **Public remark**.
 
 !!! note "A coin's two images are imported together or not at all"
     If the obverse or reverse half fails, neither is kept and the summary says images were not
@@ -105,20 +126,23 @@ it, its button opens in a **modal** (not a separate window).
     so you can delete it by hand.
 
 !!! warning "Only jesusvico.com and biddr.com are verified against real auction data"
-    All five source adapters are wired up, but aureo.com, numisbids.com and sixbid.com have only
-    been checked by code review so far, not against a real production run. Watch the per-lot result
-    lines closely the first few times you use one of them.
+    aureo.com and numisbids.com have only been checked by code review so far, not against a real
+    production run. Watch the per-lot result lines closely the first few times you use one of them.
 
-!!! note "numisbids.com and sixbid.com never fetch automatically"
-    Both sites' robots.txt blocks every automated agent, confirmed live — pasting either site's URL
-    into Preview always refuses. The saved-HTML upload described above is the only way to import
-    from them.
+!!! note "numisbids.com never fetches automatically"
+    The site's robots.txt blocks every automated agent, confirmed live — pasting its URL into Preview
+    always refuses. The saved-HTML upload described above is the only way to import from it.
+
+!!! warning "sixbid.com cannot be imported"
+    Its robots.txt blocks every automated agent too, and the tool has no reader for a page saved from
+    it: both ways answer that the page cannot be imported.
 
 !!! note "The Type link only ever points to an existing record"
     A catalog citation (e.g. "ACIP-1759") parsed out of the lot's description is matched against the
     Types this Dédalo instance already curates — a shared scholarly classification, not something
     this tool fabricates. A citation found with nothing matching it is reported as such so you can
-    add the Type by hand if it is worth curating.
+    add the Type by hand if it is worth curating. The whole code counts: `RIC 207b` never links to the
+    Type `207`. A range (`RIC 207-210`) or a part in brackets (`RIC 207(b)`) names no single Type, so nothing is linked.
 
 !!! warning "A single batch is capped at 3000 lots"
     Preview shows at most the first 3000 lots found at one URL (reporting how many more were left

@@ -204,7 +204,11 @@
  * (`RqoElement.kind`), so this never guesses.
  */
 
-import { chargeRequestBudget, memoizedInRequest } from '../../api/request_budget.ts';
+import {
+	chargeRequestBudget,
+	memoizedInRequest,
+	REQUEST_CONFIG_BUILD_UNITS,
+} from '../../api/request_budget.ts';
 import type { Ddo } from '../../concepts/ddo.ts';
 import { isObjectLike } from '../../concepts/guards.ts';
 import { SCALAR_BOUNDS } from '../../concepts/scalar_bounds.ts';
@@ -216,6 +220,7 @@ import {
 import { getModelByTipo } from '../../ontology/resolver.ts';
 import { contextLabelOf } from '../../resolve/structure_context.ts';
 import { ddoIsAuthorized, type Principal } from '../../security/permissions.ts';
+import { MAX_DDO_DEPTH } from '../element_node.ts';
 import {
 	buildSqoSectionTipoDdos,
 	clientSectionTipoRefusal,
@@ -826,14 +831,6 @@ type ParentTargets = (parentTipo: unknown) => Promise<readonly string[] | null>;
 const NO_PARENT_TARGETS: ParentTargets = async () => null;
 
 /**
- * What one request_config build of an element costs the request budget (E2):
- * a whole explicit build — sqo section enrichment, every show ddo, possibly an
- * uncached field_value scan — not a per-item step. 1 000 of them exhaust the
- * default budget.
- */
-export const REQUEST_CONFIG_BUILD_UNITS = 1000;
-
-/**
  * The parent-target resolver of ONE client map (RCX-016): the parent ddo is
  * looked up in the same map and JUDGED EXACTLY AS ITS OWN DDO IS
  * (buildRequestedDdo: validation, consolidation, the read grant on every
@@ -864,23 +861,43 @@ function parentTargetsOf(rawMap: readonly unknown[], scope: ParentJudgeScope): P
 		}
 	}
 	const resolved = new Map<string, Promise<readonly string[] | null>>();
-	const resolve = (
-		parentTipo: unknown,
-		chain: ReadonlySet<string>,
-	): Promise<readonly string[] | null> => {
-		// a parent already being resolved on this chain is a loop: unjudgeable
-		if (typeof parentTipo !== 'string' || chain.has(parentTipo)) return Promise.resolve(null);
+	const resolve: ParentTargets = (parentTipo) => {
+		if (typeof parentTipo !== 'string') return Promise.resolve(null);
 		let held = resolved.get(parentTipo);
 		if (held === undefined) {
-			const inner = new Set(chain).add(parentTipo);
-			held = judgedParentTargets(byTipo.get(parentTipo), parentTipo, scope, (tipo) =>
-				resolve(tipo, inner),
-			);
+			held = reachesElement(parentTipo, byTipo, scope)
+				? judgedParentTargets(byTipo.get(parentTipo), parentTipo, scope, resolve)
+				: Promise.resolve(null);
 			resolved.set(parentTipo, held);
 		}
 		return held;
 	};
-	return (parentTipo) => resolve(parentTipo, new Set());
+	return resolve;
+}
+
+/**
+ * Whether a parent's chain ends at the element (or at an orphan, which stands for it)
+ * within the depth emission reaches (RDA-155). A looping chain never does, and a deeper
+ * one can never be emitted (read.ts emitDdoData): neither is judged. At most `maxDepth`
+ * lookups per parent, and no copy of the chain.
+ */
+function reachesElement(
+	parentTipo: string,
+	byTipo: ReadonlyMap<string, Record<string, unknown>>,
+	scope: ParentJudgeScope,
+): boolean {
+	const seen = new Set<string>();
+	let tipo: unknown = parentTipo;
+	while (typeof tipo === 'string' && !seen.has(tipo)) {
+		const ddo = byTipo.get(tipo);
+		if (ddo === undefined) return true;
+		if (isDirectChildParent(ddo.parent, scope.requestedSourceTipo, scope.element)) return true;
+		if (seen.size >= scope.maxDepth) return false;
+		seen.add(tipo);
+		tipo = ddo.parent;
+	}
+	// a parent-less ddo is unjudgeable by its own judge; a repeated tipo is a loop
+	return typeof tipo !== 'string';
 }
 
 /** What judging a map's parents needs: the read being built and who asks. */
@@ -889,6 +906,8 @@ interface ParentJudgeScope {
 	readonly requestedSourceTipo: unknown;
 	readonly principal: Principal | undefined;
 	readonly verdicts: GrantVerdicts;
+	/** The deepest level emission reaches (element_node.ts MAX_DDO_DEPTH). */
+	readonly maxDepth: number;
 }
 
 /** One parent's targets (see parentTargetsOf); `parent` undefined = an orphan. */
@@ -1138,7 +1157,14 @@ async function buildRequestedMap(
 	const dropped: ReportedDdo[] = [];
 	const clamped: ReportedDdo[] = [];
 	const map = collapseRepeatedDdos(rawMap);
-	const parentTargets = parentTargetsOf(map, { element, requestedSourceTipo, principal, verdicts });
+	const maxDepth = MAX_DDO_DEPTH;
+	const parentTargets = parentTargetsOf(map, {
+		element,
+		requestedSourceTipo,
+		principal,
+		verdicts,
+		maxDepth,
+	});
 	for (const [index, candidate] of map.entries()) {
 		const { outcome, fresh } = await sharedOrBuiltOutcome(candidate, index, outcomes, () => {
 			chargeRequestBudget(1, 'request_config.ddo_map');

@@ -3,10 +3,10 @@
  * (dd_utils_api — the sqo_test_environment maintenance widget).
  *
  * THE CONTRACT under test (pure; no DB, no scratch writes):
- * - the placeholder substitution runs HIGH→LOW. An ascending loop would rewrite
- *   $1 inside $10/$11 first and corrupt every query with ten or more params.
- *   The descending order is asserted directly AND against the ascending result
- *   as a negative control, so a reverted loop cannot stay green.
+ * - each placeholder is read WHOLE, once, off the template. An ascending
+ *   replacement loop would rewrite $1 inside $10/$11 first and corrupt every query
+ *   with ten or more params (asserted against that result as a negative control);
+ *   any loop re-reads the values it has already put in (RDA-584).
  * - literalisation is type-driven: numbers go bare, everything else is
  *   single-quoted with '' doubling (display-only — the EXECUTED query always
  *   uses the bound params, never this string).
@@ -33,7 +33,7 @@ import type { Principal } from '../../src/core/security/permissions.ts';
 
 const HANDLER_PATH = join(import.meta.dir, '../../src/core/api/handlers/dd_utils_api.ts');
 
-/** The bug the descending loop exists to prevent, written out. */
+/** The bug a replacement loop invites, written out. */
 function resolveAscending(sql: string, params: readonly unknown[]): string {
 	let resolved = sql;
 	for (let i = 1; i <= params.length; i++) {
@@ -48,7 +48,7 @@ function resolveAscending(sql: string, params: readonly unknown[]): string {
 describe('resolveSqlForDisplay — placeholder ordering', () => {
 	const ELEVEN = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K'];
 
-	test('substitutes high→low so $1 never matches inside $10/$11', () => {
+	test('$1 never matches inside $10/$11', () => {
 		expect(resolveSqlForDisplay('WHERE a=$1 AND b=$10 AND c=$11', ELEVEN)).toBe(
 			"WHERE a='A' AND b='J' AND c='K'",
 		);
@@ -74,6 +74,24 @@ describe('resolveSqlForDisplay — placeholder ordering', () => {
 
 	test('no params → the template is returned unchanged', () => {
 		expect(resolveSqlForDisplay('SELECT 1', [])).toBe('SELECT 1');
+	});
+});
+
+describe('RDA-584 — a value is never read as a template', () => {
+	test('a value holding a placeholder or a replacement pattern is shown as typed', () => {
+		expect(resolveSqlForDisplay('a=$1 AND b=$2', ['x', 'cost $1'])).toBe("a='x' AND b='cost $1'");
+		for (const value of ['$1', '$2', '$&', '$`', '$$', '$<a>']) {
+			expect(resolveSqlForDisplay('a=$1 AND b=$2', [value, 7])).toBe(`a='${value}' AND b=7`);
+		}
+	});
+
+	test('values naming each other do not multiply: the output is as long as its input', () => {
+		// 30 of them grew past the memory of the process when each was read again
+		const params = Array.from({ length: 16 }, (_, i) => `$${i} $${i}`);
+		const template = params.map((_, i) => `c${i}=$${i + 1}`).join(' OR ');
+		const shown = resolveSqlForDisplay(template, params);
+		expect(shown.length).toBeLessThan(template.length + params.join("''").length + 8);
+		expect(shown).toEndWith("c15='$15 $15'");
 	});
 });
 
@@ -142,7 +160,7 @@ describe('convert_search_object_to_sql_query — authorization door', () => {
 		expect(thrown).toBeInstanceOf(DedaloError);
 		expect((thrown as DedaloError).code).toBe('perm.denied');
 		expect((thrown as DedaloError).spec.status).toBe(403);
-		expect((thrown as DedaloError).publicMessage).toBe(
+		expect((thrown as DedaloError).message).toBe(
 			'Only global admins can use the SQO test environment',
 		);
 	});
@@ -215,10 +233,5 @@ describe('the call site is REWIRED (extraction-without-rewire guard)', () => {
 		expect(source).not.toContain('let resolved = built.sql;');
 		expect(source).not.toContain('for (let i = built.params.length; i >= 1; i--)');
 		expect(source).not.toContain('const param = built.params[i - 1];');
-	});
-
-	test('exactly one substitution loop remains in the file (the extracted one)', () => {
-		const loops = source.match(/for \(let i = params\.length; i >= 1; i--\)/g) ?? [];
-		expect(loops.length).toBe(1);
 	});
 });

@@ -26,8 +26,15 @@ info:
     Records are identified by `section_id`. Multilingual values are stored as one
     row per language (`lang` column, `lg-xxx` format). `GET .../records/{id}`
     returns **all language variants** as an array; pass `?lang=lg-eng` to narrow
-    to one variant. Tables without a `lang` column (e.g. thesaurus tables) do not
-    accept the `lang` parameter.
+    to one variant. Every table published from a section has the `lang` column,
+    thesaurus tables included: without `lang`, a list returns each record once per
+    language. Only a table without the column (`publication_schema`, or one created
+    outside Dédalo) refuses the `lang` parameter.
+    A column the engine declares as JSON is served decoded; a text column is served
+    as text, even when a cell looks like JSON (`[1936]`, a supplied date). In a column
+    with no declared format (a table published before formats were recorded, or a field
+    that declares none), a cell holding a JSON array or object is decoded and one of
+    only numbers in brackets stays text.
 
     ## Filtering
     Filters use bracketed query parameters: `filter[field][operator]=value`.
@@ -36,20 +43,33 @@ info:
 
     Operators: `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `like`, `in`, `not_in`,
     `is_null`, `is_not_null`. For `in`/`not_in`, values are pipe-separated.
-    For `gt`/`gte`/`lt`/`lte` a plain number (`-150`, `12.5`) is compared as a
-    number, so text columns holding numbers (BC years) range correctly; any
-    other value compares as text.
+    The column's type (`GET /{db}/tables/{table}`) decides how a value is read:
+    - numeric column: a number, or `true`/`false` for `1`/`0`; anything else is
+      a `400`;
+    - `date`, `datetime`, `timestamp` column: a whole date (`1936-05-01`), and in
+      `gt`/`gte`/`lt`/`lte` also a year (`1936`) or a month (`1936-05`), which
+      stand for the whole period (`gte`/`lt` from its start, `lte`/`gt` from its
+      end); anything else is a `400`;
+    - any other column: text, except that a plain number (`-150`, `12.5`) in
+      `gt`/`gte`/`lt`/`lte` is compared as a number, with the cells that begin
+      with one (BC years held as text range correctly).
+
+    At most 25 filters, 100 values in one `in`/`not_in` list, 1024 characters in
+    one value, 256 characters and 6 wildcards (`%`, `_`) in a `like` pattern;
+    past any of them, a `400`.
 
     Examples:
     - `filter[section_id]=1` → `WHERE section_id = 1`
     - `filter[code][like]=OH-%` → `WHERE code LIKE 'OH-%'`
     - `filter[section_id][in]=1|2|3` → `WHERE section_id IN (1,2,3)`
-    - `filter[date][gte]=1936&filter[date][lte]=1939` → range query
+    - `filter[date][gte]=1936&filter[date][lte]=1939` → dated from 1936 to the end of 1939
     - `filter[parent][is_null]=` → `WHERE parent IS NULL`
 
     ## Sorting
     `sort` is a comma-separated field list; prefix a field with `-` for
     descending order: `sort=title,-section_id` → `ORDER BY title ASC, section_id DESC`.
+    At most 5 fields. A page then orders by `section_id` and `lang` (those not
+    named), so tied rows keep one order and paging never repeats or skips one.
 
     ## Pagination
     List endpoints accept `limit` (default 100, max 1000; `0` for count-only
@@ -77,6 +97,9 @@ info:
     to another request.
     Conditional requests with `If-None-Match` are answered with `304 Not Modified`.
 
+    ## HEAD
+    Every `GET` route also answers `HEAD`: the same status and headers, no body.
+
     ## Response timing
     Every response carries the total server processing time (in milliseconds)
     in the `X-Response-Time` header. The body is never rewritten to carry it.
@@ -87,7 +110,14 @@ info:
     `response-too-large`, before the read that would cross it is sent. A
     `/batch` envelope shares that one allowance across its queries: the query
     that would cross it is answered `413` INLINE (its own `status` and
-    `problem`), and the envelope stays `200`.
+    `problem`), and the envelope stays `200`. The size is the UTF-8 bytes of the
+    JSON sent; the results of a `/batch` together may not pass it either.
+
+    ## Notices
+    An answer that had to leave something out, or to choose, says so in a
+    top-level `notices` array (absent otherwise): a relation matched by several
+    records, a relation (or a `dd_relations` cell) of more than 50 records, a text
+    not searched to its end, the tapes of an interview past the 50th.
 
     ## Errors
     All errors are RFC 9457 Problem Details (`application/problem+json`) with
@@ -106,8 +136,8 @@ info:
     name: Dédalo Support
     url: https://dedalo.dev
   license:
-    name: GPL-3.0
-    url: https://www.gnu.org/licenses/gpl-3.0.html
+    name: AGPL-3.0-only
+    url: https://www.gnu.org/licenses/agpl-3.0.html
 
 servers:
   - url: /publication/server_api/v2
@@ -147,6 +177,14 @@ paths:
                   docs: /publication/server_api/v2/docs
                   openapi: /publication/server_api/v2/openapi.yaml
                   health: /publication/server_api/v2/health
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
 
   /databases:
     get:
@@ -164,6 +202,14 @@ paths:
                   - name: dedalo_web
                     links:
                       tables: /publication/server_api/v2/dedalo_web/tables
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
 
   /{db}/tables:
     get:
@@ -190,6 +236,12 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalServerError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
 
   /{db}/tables/{table}:
     get:
@@ -219,6 +271,14 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalServerError'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
 
   /{db}/tables/{table}/records:
     get:
@@ -272,6 +332,12 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalServerError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
 
   /{db}/tables/{table}/records/{id}:
     get:
@@ -324,6 +390,12 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalServerError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
 
   /{db}/tables/{table}/search:
     get:
@@ -331,7 +403,8 @@ paths:
       description: |
         MariaDB FULLTEXT search (`MATCH ... AGAINST` in boolean mode) over an
         indexed text column. Each result row includes a `relevance` score and a
-        `fragments` array with highlighted excerpts.
+        `fragments` array with highlighted excerpts (a phrase as a whole; for
+        `word*` the full word found; never a word excluded with `-`).
       operationId: searchTable
       tags: [Search]
       parameters:
@@ -340,7 +413,7 @@ paths:
         - name: q
           in: query
           required: true
-          description: 'Search query. Supports boolean operators: `+word`, `-word`, `"phrase"`.'
+          description: 'Search query. Supports boolean operators: `+word`, `-word`, `"phrase"`, `word*`, parentheses. At most 20 words, 6 `*` (each after 2 characters or more) and 3 levels of parentheses; past any, or with an unclosed quote or parenthesis, a `400`.'
           schema: { type: string, maxLength: 512 }
           example: guerra
         - name: column
@@ -389,6 +462,12 @@ paths:
           $ref: '#/components/responses/FulltextNotConfigured'
         '500':
           $ref: '#/components/responses/InternalServerError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
 
   /{db}/tables/{table}/records/{id}/fragments:
     get:
@@ -396,7 +475,10 @@ paths:
       description: |
         Extracts highlighted excerpts around each occurrence of the search terms
         in a large text column (books, thesis, transcriptions). Fragments include
-        the page number derived from `[page-n-X]` markers when present.
+        the page number derived from `[page-n-X]` markers when present. At most
+        1000000 characters of one text and 2000000 in one request are searched;
+        a text not searched to its end is named in `notices`
+        (`fragments.scan_truncated`).
       operationId: getTextFragments
       tags: [Search]
       parameters:
@@ -434,6 +516,12 @@ paths:
           $ref: '#/components/responses/FulltextNotConfigured'
         '500':
           $ref: '#/components/responses/InternalServerError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
 
   /{db}/tables/{table}/records/{id}/av-fragments:
     get:
@@ -450,6 +538,9 @@ paths:
         (a bare file name under `MEDIA_BASE_URL`) with `?vbegin=&vend=`, `image_url` its
         posterframe (derived from the video's `av/<quality>/` folder), `subtitles_url` the
         stored subtitles URL with `tc_in`/`tc_out`; each `''` when absent.
+        A tape not searched to its end is named in `notices`
+        (`fragments.scan_truncated`; the bounds are those of `/fragments`), and so are the tapes
+        of an interview past the 50th.
         A database without the AV shape answers `501` `av-not-configured`.
       operationId: getAvFragments
       tags: [Search]
@@ -489,6 +580,12 @@ paths:
           $ref: '#/components/responses/InternalServerError'
         '501':
           $ref: '#/components/responses/AvNotConfigured'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
 
   /{db}/av-indexation-fragment:
     get:
@@ -506,6 +603,8 @@ paths:
         every table with `term_id`, `term`, `indexation`) — each `[]` when not
         published. Media URLs as for av-fragments. A database without the AV shape
         answers `501` `av-not-configured`.
+        Of an interview naming more than 50 speakers the first 50 are listed, and a
+        `resolve.truncated` entry in `notices` says so.
       operationId: getAvIndexationFragment
       tags: [Search]
       parameters:
@@ -516,10 +615,10 @@ paths:
           schema: { type: integer, minimum: 1 }
         - name: section_tipo
           in: query
-          schema: { type: string }
+          schema: { type: string, maxLength: 64 }
         - name: component_tipo
           in: query
-          schema: { type: string }
+          schema: { type: string, maxLength: 64 }
         - name: tag_id
           in: query
           schema: { type: integer }
@@ -559,22 +658,32 @@ paths:
           $ref: '#/components/responses/InternalServerError'
         '501':
           $ref: '#/components/responses/AvNotConfigured'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
 
   /batch:
     post:
       summary: Execute multiple queries
       description: |
-        Runs up to 20 GET data queries in parallel. Each query names a `path`
+        Runs up to 20 GET data queries, at most two at a time (one on a server with
+        `DB_POOL_MAX` 3 or less) and all under the request's one deadline: send slow
+        queries in separate requests. Each query names a `path`
         (any GET data route of this API, without query string) and optional
         `params`. Array param values become repeated keys, so bracketed filters
-        work. Each result carries the per-query HTTP status with either `data`
+        work; for `in`/`not_in` an array is one list. Each result carries the per-query HTTP status with either `data`
         or a `problem` (RFC 9457 body). Meta endpoints (`/docs`, `/health`,
         `/mcp`, `/openapi.yaml`, `/batch`, `/favicon.ico`) are not allowed, judged
         on the path as routed (dot segments resolved). Every query shares the
         request's budgets: a query stopped by one — `413` response-too-large,
         `429` request-budget-exceeded, `504` timeout — is answered inline with
         that status and its problem, like any other failed query; the envelope
-        itself stays `200` and its siblings keep their data.
+        itself stays `200` and its siblings keep their data. A result that would
+        make the envelope larger than one response may be is replaced by an
+        inline `413`.
       operationId: executeBatch
       tags: [Batch]
       requestBody:
@@ -617,12 +726,21 @@ paths:
           $ref: '#/components/responses/ValidationError'
         '500':
           $ref: '#/components/responses/InternalServerError'
+        '413':
+          $ref: '#/components/responses/RequestTooLarge'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
 
   /health:
     get:
       summary: Health check
       description: |
-        Pings every configured database. Returns 503 when any is unreachable. Never cached.
+        Pings every configured database. Returns 503 when any is unreachable, or does not
+        answer within 3 seconds; `databases` names which. Never cached.
         With `API_KEYS` set it needs the key, except on the server's own unix socket, not through
         the web server: there it answers `status` alone.
       operationId: getHealth
@@ -640,6 +758,22 @@ paths:
                 version: 2.2.0
         '503':
           description: One or more databases unreachable
+          content:
+            application/json:
+              example:
+                status: error
+                databases: { dedalo_web: error }
+                uptime: 3600.5
+                timestamp: '2026-06-10T12:00:00.000Z'
+                version: 2.2.0
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
 
 components:
   securitySchemes:
@@ -678,8 +812,9 @@ components:
         Bracketed filter conditions: `filter[field][operator]=value`
         (`operator` defaults to `eq`). Repeat for AND. Operators: eq, ne, gt,
         gte, lt, lte, like, in, not_in, is_null, is_not_null; `in`/`not_in`
-        take pipe-separated values; `gt`/`gte`/`lt`/`lte` compare a plain
-        number as a number.
+        take pipe-separated values. The column's type decides how a value is
+        read, and the number and length of filters are bounded: see Filtering
+        in the API description.
         Unknown names (across `fields`, `filter` and `sort`) → 400 listing all of them in `unknown_columns`, with the table's `valid_columns`.
       style: deepObject
       explode: true
@@ -691,7 +826,7 @@ components:
     Sort:
       name: sort
       in: query
-      description: 'Comma-separated sort fields; prefix with `-` for descending. Example: `title,-section_id`. Unknown names (across `fields`, `filter` and `sort`) → 400 listing all of them in `unknown_columns`, with the table''s `valid_columns`.'
+      description: 'Comma-separated sort fields; prefix with `-` for descending; at most 5. Example: `title,-section_id`. Unknown names (across `fields`, `filter` and `sort`) → 400 listing all of them in `unknown_columns`, with the table''s `valid_columns`.'
       schema: { type: string }
       example: '-section_id'
     Fields:
@@ -710,7 +845,9 @@ components:
       in: query
       description: |
         Number of rows to skip (max 100000; above it, `400`). To walk a longer list, sort by
-        `section_id` and filter by range: `sort=section_id&filter[section_id][gt]=<last id>`.
+        `section_id` and filter by range: `lang=<code>&sort=section_id&filter%5Bsection_id%5D%5Bgt%5D=<last id>`
+        (without `lang` a page can end in the middle of a record). The search has no `filter`:
+        narrow the query.
       schema: { type: integer, minimum: 0, maximum: 100000, default: 0 }
     Lang:
       name: lang
@@ -749,8 +886,9 @@ components:
         relations (`{"eventos.documentos":"image"}`), up to 3 levels
         (`{"eventos.documentos.image":"image"}`; every level the path passes
         through is resolved, against the same-named table unless named; a
-        deeper path is a 400); `"auto"` resolves link
-        columns dynamically. A `table.column` target matches on that column;
+        deeper path is a 400); `{"link":"auto"}` resolves link
+        columns dynamically. At most 10 columns, the levels a path passes
+        through included. A `table.column` target matches on that column;
         each id resolves to one record. On a column that is not alone a unique
         index the LAST match (highest `section_id`) wins and the response carries
         a `resolve.non_unique_match` entry in `notices`.
@@ -758,6 +896,8 @@ components:
         language variant only; without it, all variants.
         Resolved rows keep the stored order of the relation (a repeated id
         once, at its first position; a missing id omitted; all missing → `[]`).
+        Of a cell naming more than 50 records the first 50 are resolved, and a
+        `resolve.truncated` entry in `notices` says so.
 
         Failures are loud or dropped, never a raw cell under a 200: a target
         table that does not exist (explicit, the implied prefix of a dotted
@@ -781,7 +921,9 @@ components:
         language variant only; without it, all variants.
 
         A locator whose tipo is not in the map, whose `true`-map table was not
-        published, or whose row is missing is dropped. A table named in an
+        published, or whose row is missing is dropped. At most 50 distinct
+        records are resolved per cell (the first in stored order); past that the
+        response carries a `resolve.inverse_truncated` notice. A table named in an
         explicit map that does not exist is a `400`; a read that fails is a
         `500` `relation-resolution-failed` with `relation.path` `dd_relations`.
       schema: { type: string }
@@ -823,24 +965,30 @@ components:
           $ref: '#/components/schemas/Meta'
         notices:
           type: array
-          description: Present only when relation resolution raised an alert.
+          description: Present only when relation resolution raised an alert, or (search) a text was not searched to its end.
           items:
             $ref: '#/components/schemas/ResolveNotice'
 
     ResolveNotice:
       description: |
-        An alert relation resolution raised without failing. One entry per table,
+        An alert raised without failing. For `resolve.non_unique_match`, one entry per table,
         column and value (equal under the column's collation) per response, at most
         50 `resolve.non_unique_match` entries; past that, one `resolve.notices_suppressed`
         entry counts the rest.
       oneOf:
         - $ref: '#/components/schemas/NonUniqueMatchNotice'
         - $ref: '#/components/schemas/NoticesSuppressed'
+        - $ref: '#/components/schemas/TruncatedNotice'
+        - $ref: '#/components/schemas/InverseTruncatedNotice'
+        - $ref: '#/components/schemas/ScanTruncatedNotice'
       discriminator:
         propertyName: code
         mapping:
           resolve.non_unique_match: '#/components/schemas/NonUniqueMatchNotice'
           resolve.notices_suppressed: '#/components/schemas/NoticesSuppressed'
+          resolve.truncated: '#/components/schemas/TruncatedNotice'
+          resolve.inverse_truncated: '#/components/schemas/InverseTruncatedNotice'
+          fragments.scan_truncated: '#/components/schemas/ScanTruncatedNotice'
 
     NonUniqueMatchNotice:
       type: object
@@ -865,6 +1013,45 @@ components:
       properties:
         code: { type: string, enum: [resolve.notices_suppressed] }
         suppressed: { type: integer, minimum: 1 }
+        message: { type: string }
+
+    TruncatedNotice:
+      type: object
+      description: |
+        `records` cells of the relation `column` (a dotted path when nested; `speakers` on
+        `/av-indexation-fragment`) named more than 50 distinct records; the first 50 of each,
+        in stored order, were resolved and `omitted` were left out in all. At most one per
+        column and response.
+      required: [code, column, records, omitted, message]
+      properties:
+        code: { type: string, enum: [resolve.truncated] }
+        column: { type: string }
+        records: { type: integer, minimum: 1 }
+        omitted: { type: integer, minimum: 1 }
+        message: { type: string }
+
+    InverseTruncatedNotice:
+      type: object
+      description: |
+        `records` cells of `dd_relations` held more than 50 distinct mapped records; the first
+        50 of each, in stored order, were resolved and `omitted` were left out in all. At most
+        one per response.
+      required: [code, records, omitted, message]
+      properties:
+        code: { type: string, enum: [resolve.inverse_truncated] }
+        records: { type: integer, minimum: 1 }
+        omitted: { type: integer, minimum: 1 }
+        message: { type: string }
+
+    ScanTruncatedNotice:
+      type: object
+      description: |
+        The text of these records was not searched to its end, so an excerpt may be missing:
+        a long text, or a tape past the 50th of an interview. At most one per response.
+      required: [code, section_ids, message]
+      properties:
+        code: { type: string, enum: [fragments.scan_truncated] }
+        section_ids: { type: array, items: { type: integer } }
         message: { type: string }
 
     Meta:
@@ -983,6 +1170,65 @@ components:
                 status: 400
                 detail: 'resolve_relations target table "imagen" does not exist'
                 instance: '/publication/server_api/v2/dedalo_web/tables/interview/records/1?resolve_relations={"image":"imagen"}'
+    Unauthorized:
+      description: No `X-API-Key`, or a wrong one. Only on a server with `API_KEYS` set.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: https://dedalo.dev/api/problems/unauthorized
+            title: Unauthorized
+            status: 401
+            detail: 'Missing API key. Provide X-API-Key header.'
+            instance: /publication/server_api/v2/databases
+    TooManyRequests:
+      description: >-
+        The client is past its requests per minute, or this one request asked for more database
+        statements than one request may send (page size, resolve keys, depth).
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          examples:
+            rateLimit:
+              value:
+                type: https://dedalo.dev/api/problems/rate-limit-exceeded
+                title: Too Many Requests
+                status: 429
+                detail: Rate limit exceeded. Try again later.
+                instance: /publication/server_api/v2/databases
+            requestBudget:
+              value:
+                type: https://dedalo.dev/api/problems/request-budget-exceeded
+                title: Request Budget Exceeded
+                status: 429
+                detail: This request exceeded its query budget of 500 database statements. Reduce the page size (limit), the number of resolve_relations keys, or split the work across requests.
+                instance: /publication/server_api/v2/dedalo_web/tables/interview/records?limit=1000
+    GatewayTimeout:
+      description: The request, or one of its database statements, passed its time limit.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: https://dedalo.dev/api/problems/timeout
+            title: Gateway Timeout
+            status: 504
+            detail: The request took too long to process
+            instance: /publication/server_api/v2/dedalo_web/tables/interview/records
+    RequestTooLarge:
+      description: The request body is larger than the server's `MAX_BODY_SIZE` (64 KB by default). Not retryable as is.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: https://dedalo.dev/api/problems/request-too-large
+            title: Request Too Large
+            status: 413
+            detail: The request body is larger than 65536 bytes; split it into several requests
+            instance: /publication/server_api/v2/batch
     NotFound:
       description: Unknown database, table, record or route
       content:

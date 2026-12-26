@@ -73,6 +73,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { DATAFRAME_RELATION_TYPE } from '../../src/core/concepts/subdatum.ts';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
+import { wireMessage } from '../../src/core/errors/index.ts';
 import {
 	getColumnNameByModel,
 	getMatrixTableFromTipo,
@@ -674,6 +675,8 @@ describe('bulk_revert refuses to START when its dd800 cannot be minted (DATA-31)
 		);
 		expect(refusal.code).toBe('tool.action_failed');
 		expect(refusal.message).toContain('createRevertBulkProcess');
+		// what the administrator reads (RDA-1180)
+		expect(wireMessage(refusal)).toContain('the revert was NOT started. Nothing was changed.');
 		// No dd800 row for the run, no TM row, live values byte-identical.
 		expect(await scratchUserBulkCount()).toBe(bulkCountBefore);
 		expect(await storedKey(recordId, MAIN)).toEqual(mainBefore);

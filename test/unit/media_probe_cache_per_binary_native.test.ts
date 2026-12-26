@@ -41,6 +41,9 @@ const REAL_MAGICK = REAL_CONFIG.media.binaries.magick;
 /** What the mocked config answers for `media.binaries.ffmpeg` / `.magick`. */
 let currentFfmpeg = REAL_FFMPEG;
 let currentMagick = REAL_MAGICK;
+/** The other keys: a case that repoints them puts them back. */
+type OtherBinary = 'identify' | 'qtFaststart' | 'ghostscript' | 'rsvgConvert';
+let otherBinaries: Partial<Record<OtherBinary, string>> = {};
 
 function writeScript(name: string, body: string): string {
 	mkdirSync(BIN, { recursive: true });
@@ -99,6 +102,12 @@ beforeAll(() => {
 		{
 			ffmpeg: { get: () => currentFfmpeg, enumerable: true },
 			magick: { get: () => currentMagick, enumerable: true },
+			...Object.fromEntries(
+				(['identify', 'qtFaststart', 'ghostscript', 'rsvgConvert'] as const).map((key) => [
+					key,
+					{ get: () => otherBinaries[key] ?? REAL_CONFIG.media.binaries[key], enumerable: true },
+				]),
+			),
 		},
 	);
 	mock.module('../../src/config/config.ts', () => ({
@@ -195,6 +204,55 @@ describe('getAudioCodec: the answer belongs to the ffmpeg that gave it', () => {
 		await transcodeTwoPass('240_pal_16x9', source, target);
 		expect(existsSync(target)).toBe(true);
 	}, 60_000);
+});
+
+describe('a binary key names an executable FILE (RDA-1060)', () => {
+	test('a directory, or a file nobody may run, is not the binary: the fallback answers', async () => {
+		const engine = await import('../../src/core/media/engine/binaries.ts');
+		const { ghostscriptAvailable } = await import('../../src/core/media/engine/ghostscript.ts');
+		const { rsvgAvailable } = await import('../../src/core/media/engine/svg.ts');
+		const plain = join(ROOT, 'not_a_program');
+		writeFileSync(plain, 'text', { mode: 0o644 });
+		const convert = writeScript('convert', 'exit 0');
+		const directory = join(BIN, 'magick_dir', 'magick');
+		mkdirSync(directory, { recursive: true });
+		const judge = (path: string) => {
+			otherBinaries = {
+				identify: path,
+				qtFaststart: path,
+				ghostscript: path,
+				rsvgConvert: path,
+			};
+			return {
+				faststart: engine.resolveFaststart(),
+				ghostscript: ghostscriptAvailable(),
+				rsvg: rsvgAvailable(),
+			};
+		};
+		try {
+			for (const path of [directory, plain]) {
+				currentMagick = path;
+				expect(judge(path), path).toEqual({ faststart: null, ghostscript: false, rsvg: false });
+				expect(engine.resolveIdentify(), path).toEqual([path]);
+				expect(engine.identifyAvailable(), path).toBe(false);
+			}
+			// v6 beside a directory of the v7 name: `convert` is the program there.
+			rmSync(join(BIN, 'magick'), { recursive: true, force: true });
+			mkdirSync(join(BIN, 'magick'));
+			currentMagick = join(BIN, 'magick');
+			expect(engine.resolveMagick()).toBe(convert);
+			expect(judge(convert)).toEqual({ faststart: convert, ghostscript: true, rsvg: true });
+			expect(engine.identifyAvailable()).toBe(true);
+			// `convert` itself a directory: neither runs, and the CONFIGURED name is reported.
+			rmSync(convert);
+			mkdirSync(convert);
+			expect(engine.resolveMagick()).toBe(currentMagick);
+		} finally {
+			otherBinaries = {};
+			currentMagick = REAL_MAGICK;
+			rmSync(join(BIN, 'magick'), { recursive: true, force: true });
+		}
+	});
 });
 
 describe('canWriteImageFormat: the answer belongs to the magick that gave it', () => {

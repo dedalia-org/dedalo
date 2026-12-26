@@ -12,12 +12,13 @@ import { error_lines, error_text } from '../../../../common/js/render_api_error.
 // imports
 import { ui } from '../../../../common/js/ui.js';
 import { check_row, fact_row, section } from '../../update_code/js/render_update_status.js';
-import { has_media_copy } from './media_copy_view.js';
+import { keep_form, read_forms, release_form } from './form_keep.js';
+import { has_media_copy, serves_no_media } from './media_copy_view.js';
 import { media_probe_lines, probe_facts } from './probe_view.js';
 import { render_public_api } from './public_api_view.js';
-import { follow_push, follow_rules } from './push_wait.js';
+import { follow_push, follow_rollback, follow_rules } from './push_wait.js';
 import { render_api_lockstep, render_runtime_invalid } from './render_api_lockstep.js';
-import { render_new_host } from './render_new_host.js';
+import { no_media_text, render_new_host } from './render_new_host.js';
 
 /**
  * RENDER_PUBLICATION_HOSTS
@@ -110,6 +111,8 @@ const NO_PAIR_COMMAND =
 
 const get_content_data = function (self) {
 	const value = self.value || {};
+	// what the operator is typing in the forms this drawing replaces (form_keep.js)
+	read_forms(self);
 
 	const content_data = ui.create_dom_element({
 		element_type: 'div',
@@ -461,7 +464,16 @@ const render_actions = function (self, host, card, body_response) {
 	const agent_blocked = host.pairing_proved !== true;
 
 	const apply_label = get_label.publication_hosts_apply_rules || 'Apply media rules';
-	const button_apply = action_button(actions, 'button_apply_rules', apply_label, agent_blocked);
+	const no_media = serves_no_media(self.value, host.name);
+	const button_apply = action_button(
+		actions,
+		'button_apply_rules',
+		apply_label,
+		agent_blocked || no_media,
+	);
+	if (no_media) {
+		button_apply.title = no_media_text();
+	}
 	button_apply.addEventListener('click', async (e) => {
 		e.stopPropagation();
 		await run_action(self, {
@@ -521,6 +533,7 @@ const render_actions = function (self, host, card, body_response) {
 			action: 'remove_host',
 			options: { name: host.name },
 			confirm_text: confirm_text(remove_label, host.name),
+			on_success: () => release_form(self, `edit:${host.name}`),
 			reload: true,
 		});
 	});
@@ -630,8 +643,16 @@ const render_rollback = function (self, host, parent, body_response, agent_block
 			button: button,
 			body_response: body_response,
 			action: 'rollback_api',
-			options: { name: host.name, api: select.value },
+			// `from`: the release shown as serving; the host refuses if another one serves by now
+			options: {
+				name: host.name,
+				api: select.value,
+				...(apis[select.value]?.current ? { from: apis[select.value].current } : {}),
+			},
 			confirm_text: confirm_text(rollback_label, `${host.name} ${select.value}`),
+			on_success: show_followed(self, body_response, `${host.name} · rollback_api\n`, (show) =>
+				follow_rollback(self, host.name, show),
+			),
 			reload: true,
 		});
 	});
@@ -703,6 +724,9 @@ const render_edit_form = function (self, host, card, body_response) {
 		),
 	};
 
+	const form_key = `edit:${host.name}`;
+	keep_form(self, form_key, details, inputs);
+
 	// fills the two probe fields from a bounded look at the media tree; nothing is stored until Save
 	const button_propose = action_button(
 		fields,
@@ -739,11 +763,13 @@ const render_edit_form = function (self, host, card, body_response) {
 			options: read_host_fields(host.name, inputs),
 			confirm_text: null,
 			// the server sentence: it carries the notice an http public URL earns (§7)
-			result_text: (api_response) =>
-				String(
+			result_text: (api_response) => {
+				release_form(self, form_key);
+				return String(
 					response_extension(api_response, 'msg') ||
 						JSON.stringify(response_data(api_response) ?? null, null, 2),
-				),
+				);
+			},
 			reload: true,
 		});
 	});

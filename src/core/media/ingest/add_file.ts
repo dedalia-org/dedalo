@@ -21,6 +21,7 @@ import { config } from '../../../config/config.ts';
 import {
 	assertAllowedExtension,
 	assertValidQuality,
+	DERIVATIVE_SOURCE_BY_MODEL,
 	type MediaTypeSpec,
 	mediaTypeOf,
 	THUMB_SOURCE_BY_MODEL,
@@ -28,7 +29,7 @@ import {
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { isValidName } from '../../security/name_grammar.ts';
 import { tempSibling } from '../atomic.ts';
-import { renameOldFiles, restoreBackedUp } from '../file_ops.ts';
+import { managedFileSlots, moveToDeleted, renameOldFiles, restoreBackedUp } from '../file_ops.ts';
 import { ensureMediaDir } from '../mounted_tree.ts';
 import {
 	buildMediaLocation,
@@ -256,6 +257,9 @@ export interface PreparedAddFile {
 	readonly target: string;
 	/** The live files this upload replaces, each backed up by the commit (target first). */
 	readonly replaces: readonly string[];
+	/** The live files of the SUPERSEDED master, retired by the commit ({@link supersededMasters}). */
+	readonly supersedes: readonly string[];
+	readonly identity: MediaIdentity;
 	readonly result: AddFileResult;
 	readonly now: Date;
 	readonly mediaRoot: string | undefined;
@@ -281,6 +285,35 @@ function viewableTakenOver(input: AddFileInput, quality: string, extension: stri
 	if (spec.model !== 'component_image' || !spec.masterQualities.includes(quality)) return null;
 	if (extension === spec.defaultExtension) return null; // the target itself
 	return buildMediaLocation(spec, identity, quality, spec.defaultExtension, pathOpts).absolutePath;
+}
+
+/**
+ * The live files of the master this upload supersedes: every other extension of the same
+ * stem in the same master tier (RDA-081).
+ *
+ * One record holds ONE original. Backing up only the file at the new one's own path left
+ * the previous `.mp4` standing beside the new `.mov`, and every door that looked for "the
+ * original" could still build from it. PHP's add_file moved every `<id>.*` away too.
+ *
+ * The one the record names in a type no longer accepted counts too (managedFileSlots, RDA-1742):
+ * after this upload the record names the new file, and nothing would find the old one again.
+ *
+ * Not for a type whose non-default original coexists with its rendition by rule (pdf, 3d:
+ * DERIVATIVE_SOURCE_BY_MODEL), and not for a derivative tier, whose files are companions.
+ */
+function supersededMasters(
+	input: AddFileInput,
+	quality: string,
+	replaces: readonly string[],
+): string[] {
+	const { spec, identity, pathOpts } = input;
+	if (DERIVATIVE_SOURCE_BY_MODEL[spec.model] !== 'any_upload') return [];
+	if (!spec.masterQualities.includes(quality)) return [];
+	return managedFileSlots(spec, pathOpts)
+		.filter(([tier]) => tier === quality)
+		.map(([, extension]) => buildMediaLocation(spec, identity, quality, extension, pathOpts))
+		.map((location) => location.absolutePath)
+		.filter((path) => !replaces.includes(path) && existsSync(path));
 }
 
 /**
@@ -311,13 +344,17 @@ export function prepareAddFile(input: AddFileInput): PreparedAddFile {
 	).absolutePath;
 	ensureMediaDir(target.slice(0, target.lastIndexOf('/')), { mode: 0o775 });
 	const viewable = viewableTakenOver(input, quality, extension);
+	const replaces = viewable === null ? [target] : [target, viewable];
+	const supersedes = supersededMasters(input, quality, replaces);
 	const incoming = tempSibling(target);
 	renameSync(source, incoming);
 	return {
 		source,
 		incoming,
 		target,
-		replaces: viewable === null ? [target] : [target, viewable],
+		replaces,
+		supersedes,
+		identity: input.identity,
 		now: input.now ?? new Date(),
 		mediaRoot: input.pathOpts.mediaRoot,
 		result: {
@@ -366,6 +403,13 @@ export function commitAddFile(
 		beforeCommit();
 		for (const path of prepared.replaces) {
 			const backup = renameOldFiles(path, prepared.now, prepared.mediaRoot);
+			if (backup !== null) moved.push({ backup, path });
+		}
+		// A file-level retirement (owner tag `_f`): an undelete of the record must not
+		// bring the superseded master back beside the current one.
+		for (const path of prepared.supersedes) {
+			const { now, mediaRoot, identity } = prepared;
+			const backup = moveToDeleted(path, { now, mediaRoot, owner: identity });
 			if (backup !== null) moved.push({ backup, path });
 		}
 		renameSync(prepared.incoming, prepared.target);

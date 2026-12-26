@@ -559,6 +559,12 @@ function probePidError(pid: number): unknown {
 	}
 }
 
+/** No process has this pid. A pid that cannot be read, or one we may not signal, is not proven dead. */
+function isDeadPid(pid: number): boolean {
+	if (!Number.isInteger(pid) || pid <= 0) return false;
+	return (probePidError(pid) as NodeJS.ErrnoException | null)?.code === 'ESRCH';
+}
+
 async function tryReadLockMeta(
 	lockPath: string,
 ): Promise<{ mtimeMs: number; pidText: string } | null> {
@@ -571,23 +577,31 @@ async function tryReadLockMeta(
 	}
 }
 
+/** This process, as a build lock names it: a pid alone comes back (a container's server is always pid 1). */
+const BUILD_BOOT_ID = randomUUID();
+
+/** Written by an earlier process that had this pid: whoever holds it, it is not running (RDA-290). */
+function heldByAnEarlierSelf(holderPid: number, bootId: string | undefined): boolean {
+	return holderPid === process.pid && bootId !== BUILD_BOOT_ID;
+}
+
 /** Whether a stale build lock should be reclaimed before refusing busy. */
 async function isBuildLockStale(lockPath: string, maxAgeMs: number): Promise<boolean> {
 	const meta = await tryReadLockMeta(lockPath);
 	if (meta === null) return false;
 	const staleByAge = Date.now() - meta.mtimeMs > maxAgeMs;
-	const holderPid = Number.parseInt(meta.pidText.trim(), 10);
-	const killErr = Number.isInteger(holderPid) && holderPid > 0 ? probePidError(holderPid) : null;
-	const deadPid = killErr !== null && (killErr as NodeJS.ErrnoException).code === 'ESRCH';
-	return staleByAge || deadPid;
+	const [pidLine = '', bootId] = meta.pidText.split('\n');
+	const holderPid = Number.parseInt(pidLine.trim(), 10);
+	if (heldByAnEarlierSelf(holderPid, bootId)) return true;
+	return staleByAge || isDeadPid(holderPid);
 }
 
 const BUILD_LOCK_STALE_MS = 60 * 60 * 1000;
 
-function concurrentBuildRefusal(filePath: string): DedaloError {
+function concurrentBuildRefusal(filePath: string, lockPath: string): DedaloError {
 	return new DedaloError('update.refused', {
-		message: `Concurrent release build already in progress for ${filePath}`,
-		publicMessage: 'Error. Another build for this release is already in progress',
+		message: `Concurrent release build already in progress for ${filePath} (lock ${lockPath})`,
+		publicMessage: `Error. Another build for this release is already in progress. If none is, delete ${basename(lockPath)} beside the release and build again`,
 	});
 }
 
@@ -603,7 +617,7 @@ async function handleBuildLockCollision(
 		rmSync(buildLockPath, { force: true });
 		return;
 	}
-	throw concurrentBuildRefusal(filePath);
+	throw concurrentBuildRefusal(filePath, buildLockPath);
 }
 
 /** SEC7-217: serialize concurrent builds per target filePath via exclusive lockfile. */
@@ -615,14 +629,14 @@ async function acquireBuildLock(buildLockPath: string, filePath: string): Promis
 				FS.O_WRONLY | FS.O_CREAT | FS.O_EXCL | FS.O_NOFOLLOW,
 				0o600,
 			);
-			writeSync(lockFd, `${process.pid}\n`);
+			writeSync(lockFd, `${process.pid}\n${BUILD_BOOT_ID}\n`);
 			return lockFd;
 		} catch (error) {
 			// swallow:probe EEXIST checks stale lock before retrying or refusing
 			await handleBuildLockCollision(error, attempt, buildLockPath, filePath);
 		}
 	}
-	throw concurrentBuildRefusal(filePath);
+	throw concurrentBuildRefusal(filePath, buildLockPath);
 }
 
 /** Archive beside the final name, verify identity, compute sha256, and atomically publish. */
@@ -727,3 +741,6 @@ export async function buildVersionFromGit(options: {
 		rmSync(buildLockPath, { force: true });
 	}
 }
+
+/** For the gates (engineering/CONVENTIONS.md §3). */
+export const __test = { acquireBuildLock };

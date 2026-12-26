@@ -8,7 +8,7 @@
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync, lstatSync, mkdirSync, rmSync } from 'node:fs';
-import { chmod, mkdir, readdir, readFile, readlink, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, open, readdir, readFile, readlink, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { readAudit } from '../src/audit';
 import { config, hostServedApis, servedApis, setV2OnlyForTests } from '../src/config';
@@ -19,11 +19,12 @@ import {
   BUNDLE_SHA_FILE,
   installRelease,
   isPrivateV1Config,
+  recoverPromotions,
   rollbackRelease,
   setInstallSeamsForTests,
   unreadableDatabases,
 } from '../src/releases/install';
-import { apiLayout, createStaging, currentRelease } from '../src/releases/store';
+import { apiLayout, createStaging, currentRelease, previousRelease, recordedSha } from '../src/releases/store';
 import type { ApiName } from '../src/releases/ustar';
 import { resetInstance } from './fixtures/instance';
 import {
@@ -79,6 +80,21 @@ async function refusal(promise: Promise<unknown>): Promise<{ status: number; rea
     return { status: apiError.status, reason: apiError.extensions?.reason, detail: apiError.detail, ext: apiError.extensions ?? {} };
   }
   throw new Error('expected a refusal, the operation succeeded');
+}
+
+/** `before` runs ahead of every fsync (the writes that make a release durable all end in one); it may throw. Returns the undo. */
+async function atEverySync(before: () => void): Promise<() => void> {
+  const probe = await open(config.STATE_ROOT, 'r');
+  const proto = Object.getPrototypeOf(probe) as { sync: () => Promise<void> };
+  await probe.close();
+  const real = proto.sync;
+  proto.sync = async function sync(this: Awaited<ReturnType<typeof open>>) {
+    before();
+    return real.call(this);
+  };
+  return () => {
+    proto.sync = real;
+  };
 }
 
 async function releaseIds(api: ApiName): Promise<string[]> {
@@ -420,6 +436,48 @@ describe('v2 install', () => {
     expect(currentRelease('v2')).toBeNull();
   });
 
+  /** The failing step of a restore must not leave the refused release serving, whichever step it is. */
+  test('a restart that throws, and a disk that does not sync while the old release is put back: current is on the old one', async () => {
+    host.state.scratchHealthy.add(A).add(B);
+    host.state.liveHealthy.add(A);
+    await install('v2', A, V2_TREE);
+    const { links } = apiLayout('v2');
+    const { v2Restart, v2Stop } = host.exec;
+    const thrown = () => Promise.reject(new Error('spawn EMFILE'));
+    try {
+      let calls = 0;
+      host.exec.v2Restart = () => (++calls === 1 ? thrown() : v2Restart());
+      const once = await refusal(install('v2', B, V2_TREE));
+      expect([once.reason, currentRelease('v2'), host.state.live]).toEqual(['health_failed', A, A]);
+      expect(once.detail).toContain('could not be judged: spawn EMFILE');
+
+      host.exec.v2Restart = thrown;
+      expect((await refusal(install('v2', B, V2_TREE))).reason).toBe('rollback_unhealthy');
+      expect(currentRelease('v2')).toBe(A);
+
+      calls = 0;
+      host.exec.v2Restart = async () => {
+        await chmod(links, ++calls === 1 ? 0o300 : 0o750); // the swap was durable, the way back is not
+        return v2Restart();
+      };
+      expect((await refusal(install('v2', B, V2_TREE))).reason).toBe('health_failed');
+      expect([currentRelease('v2'), host.state.live]).toEqual([A, A]);
+      const rollback = (await readAudit()).find(entry => entry.action === 'release.auto_rollback');
+      expect(JSON.stringify(rollback?.detail)).toContain('EACCES');
+
+      await resetInstance();
+      await prepareReleaseRoots();
+      host.exec.v2Restart = thrown;
+      host.exec.v2Stop = thrown;
+      const first = await refusal(install('v2', B, V2_TREE));
+      expect([first.reason, currentRelease('v2')]).toEqual(['health_failed', null]);
+      expect(first.detail).toContain('may still be running');
+    } finally {
+      Object.assign(host.exec, { v2Restart, v2Stop });
+      if (existsSync(links)) await chmod(links, 0o750);
+    }
+  });
+
   test('RCY-104: an impostor on the live socket fails the restart, the restore too: rollback_unhealthy, never ok', async () => {
     host.state.scratchHealthy.add(A).add(B);
     host.state.liveHealthy.add(A).add(B);
@@ -581,6 +639,14 @@ describe('rollback', () => {
     expect(currentRelease('v1')).toBe(A);
   });
 
+  test('RDA-838: a rollback names the release it leaves; repeated after it succeeded it changes nothing', async () => {
+    await install('v1', A, V1_TREE);
+    await install('v1', B, V1_TREE);
+    expect(await rollbackRelease('v1', 'tester', B)).toEqual({ from: B, to: A });
+    expect((await refusal(rollbackRelease('v1', 'tester', B))).reason).toBe('current_changed');
+    expect(currentRelease('v1')).toBe(A);
+  });
+
   test('v2 restarts on the previous release and checks its health', async () => {
     for (const id of [A, B]) {
       host.state.scratchHealthy.add(id);
@@ -622,6 +688,59 @@ describe('rollback', () => {
       expect([currentRelease('v2'), host.state.live, host.state.restarts]).toEqual([B, B, restarts]);
       expect(await releaseIds('v2')).toEqual([A, B]); // a held release is never deleted for it
     }
+  });
+
+  // RDA-851: the order a rollback and the prune go by follows what was proved live, not every swap.
+  test('a held release that failed live is not the previous one, and the prune does not keep it instead of one that served', async () => {
+    for (const id of [A, B, C, D]) {
+      host.state.scratchHealthy.add(id);
+      host.state.liveHealthy.add(id);
+    }
+    for (const id of [A, B, C]) await install('v2', id, V2_TREE);
+    host.state.liveHealthy.delete(A);
+    expect((await refusal(install('v2', A, V2_TREE))).ext.rolled_back_to).toBe(C);
+    expect([currentRelease('v2'), previousRelease('v2')]).toEqual([C, B]);
+    await install('v2', D, V2_TREE);
+    expect(config.RELEASES_RETAINED).toBe(3);
+    expect(await releaseIds('v2')).toEqual([B, C, D]);
+  });
+
+  // RDA-1784: a full disk or a kill between the staging and the swap.
+  test.each([
+    ['the promotion record cannot be written', () => join(apiLayout('v1').links, '.promoting.json.tmp')],
+    ['the release cannot be recorded', () => join(apiLayout('v1').releases, C, `${BUNDLE_SHA_FILE}.tmp`)],
+  ])('a release whose install failed before the swap is never the one a rollback returns to: %s', async (_name, written) => {
+    await install('v1', A, V1_TREE);
+    await install('v1', B, V1_TREE);
+    let failed = false;
+    const restore = await atEverySync(() => {
+      if (failed || !existsSync(written())) return;
+      failed = true;
+      throw new Error('ENOSPC: no space left on device');
+    });
+    try {
+      await expect(install('v1', C, V1_TREE)).rejects.toThrow('ENOSPC');
+    } finally {
+      restore();
+    }
+    expect([currentRelease('v1'), previousRelease('v1'), await releaseIds('v1')]).toEqual([B, A, [A, B]]);
+  });
+
+  test('at no moment of an install is its release recorded and not current without a promotion record that names it', async () => {
+    await install('v1', A, V1_TREE);
+    const seen = { recorded: 0, unnamed: 0 };
+    const restore = await atEverySync(() => {
+      if (recordedSha('v1', B) === null || currentRelease('v1') === B) return;
+      seen.recorded++;
+      if (!existsSync(join(apiLayout('v1').links, '.promoting.json'))) seen.unnamed++;
+    });
+    try {
+      await install('v1', B, V1_TREE);
+    } finally {
+      restore();
+    }
+    expect(seen.recorded).toBeGreaterThan(0);
+    expect([seen.unnamed, currentRelease('v1')]).toEqual([0, B]);
   });
 
   test('nothing to roll back to / from is refused', async () => {
@@ -674,6 +793,179 @@ describe('single flight', () => {
     expect((await first).to).toBe(A);
     // The lock is released: the next install proceeds.
     expect((await install('v1', B, V1_TREE)).to).toBe(B);
+  });
+});
+
+describe('a sender that vanishes (RDA-435)', () => {
+  test('a bundle that stops arriving without closing is refused at the bound; the API is free again', async () => {
+    const restore = setInstallSeamsForTests({ timing: { bodyMs: 150 } });
+    try {
+      const bytes = makeBundle(V1_TREE);
+      let cancelled = false;
+      const silent = new ReadableStream<Uint8Array>({
+        start: controller => controller.enqueue(bytes.slice(0, 40)), // and then nothing, never an end
+        cancel: () => {
+          cancelled = true;
+        },
+      });
+      const r = await refusal(installRelease({ api: 'v1', releaseId: A, sha256: sha256Hex(bytes), actor: 'tester', body: silent }));
+      expect([r.status, r.reason, r.ext.bundle_reason, cancelled]).toEqual([422, 'bundle_refused', 'truncated', true]);
+      expect(r.detail).toContain('did not arrive whole within 150 ms');
+      expect(await stagingEntries('v1')).toEqual([]);
+      expect((await readAudit())[0]).toMatchObject({ action: 'release.install', outcome: 'refused' });
+      expect((await install('v1', A, V1_TREE)).to).toBe(A);
+    } finally {
+      restore();
+    }
+  });
+});
+
+describe('a silent sender (owner decision 2026-12-23)', () => {
+  test('a bundle that stalls after its first chunk is refused at the idle limit, long before the deadline; the API is free again', async () => {
+    const restore = setInstallSeamsForTests({ timing: { bodyMs: 60_000, bodyIdleMs: 150 } });
+    try {
+      const bytes = makeBundle(V1_TREE);
+      const stalled = new ReadableStream<Uint8Array>({ start: controller => controller.enqueue(bytes.slice(0, 40)) });
+      const r = await refusal(installRelease({ api: 'v1', releaseId: A, sha256: sha256Hex(bytes), actor: 'tester', body: stalled }));
+      expect([r.status, r.reason, r.ext.bundle_reason]).toEqual([422, 'bundle_refused', 'truncated']);
+      expect(r.detail).toContain('no byte for 150 ms');
+      expect(await stagingEntries('v1')).toEqual([]);
+      expect((await install('v1', A, V1_TREE)).to).toBe(A);
+    } finally {
+      restore();
+    }
+  });
+});
+
+describe('after a power cut (RDA-436)', () => {
+  test('every file and directory of a release is forced to disk before its record, and the names after them', async () => {
+    const probe = await open(config.STATE_ROOT, 'r');
+    const proto = Object.getPrototypeOf(probe) as { sync: () => Promise<void> };
+    await probe.close();
+    const real = proto.sync;
+    const synced: number[] = [];
+    proto.sync = async function sync(this: Awaited<ReturnType<typeof open>>) {
+      synced.push((await this.stat()).ino);
+      return real.call(this);
+    };
+    try {
+      await install('v1', A, V1_TREE);
+    } finally {
+      proto.sync = real;
+    }
+    const layout = apiLayout('v1');
+    const dir = join(layout.releases, A);
+    const at = (path: string) => synced.lastIndexOf(lstatSync(path).ino);
+    const record = at(join(dir, BUNDLE_SHA_FILE));
+    const entries = await readdir(dir, { recursive: true, withFileTypes: true });
+    for (const entry of entries.filter(e => !e.isSymbolicLink() && e.name !== BUNDLE_SHA_FILE)) {
+      const path = join(entry.parentPath, entry.name);
+      expect([path, at(path) >= 0 && at(path) < record]).toEqual([path, true]);
+    }
+    expect(at(dir)).toBeGreaterThan(record); // the record's own name
+    expect(at(layout.releases)).toBeGreaterThanOrEqual(0);
+    expect(at(layout.links)).toBeGreaterThan(record); // `current`
+  });
+
+  test('a release whose record is empty is no release: swept, and the same id installs again', async () => {
+    await install('v1', A, V1_TREE);
+    await install('v1', B, V1_TREE);
+    await install('v1', A, V1_TREE);
+    const record = join(apiLayout('v1').releases, B, BUNDLE_SHA_FILE);
+    await rm(record, { force: true });
+    await writeFile(record, '');
+    expect(await install('v1', B, V1_TREE)).toMatchObject({ from: A, to: B, reused: false });
+  });
+});
+
+describe('an agent stopped between the swap and the verdict (RDA-494)', () => {
+  const record = () => join(apiLayout('v2').links, '.promoting.json');
+  /** B installed over A, and then the record its death would have left. */
+  async function cut(over: Record<string, unknown> = {}): Promise<void> {
+    host.state.scratchHealthy.add(A).add(B);
+    host.state.liveHealthy.add(A).add(B);
+    await install('v2', A, V2_TREE);
+    let during = '';
+    const restart = host.exec.v2Restart;
+    host.exec.v2Restart = async () => {
+      during = await readFile(record(), 'utf8');
+      return restart();
+    };
+    try {
+      await install('v2', B, V2_TREE);
+    } finally {
+      host.exec.v2Restart = restart;
+    }
+    expect(JSON.parse(during)).toEqual({ verb: 'install', from: A, to: B, fresh: true, actor: 'tester' });
+    expect(existsSync(record())).toBe(false); // settled: nothing left
+    await writeFile(record(), JSON.stringify({ ...JSON.parse(during), ...over }));
+  }
+
+  test('an unhealthy release is taken back at the next boot, audited, and the API is claimed meanwhile', async () => {
+    await cut();
+    host.state.liveHealthy.delete(B);
+    const recovering = recoverPromotions();
+    expect((await refusal(rollbackRelease('v2', 'tester'))).reason).toBe('busy');
+    await recovering;
+    expect(currentRelease('v2')).toBe(A);
+    expect(host.state.live).toBe(A);
+    expect(await releaseIds('v2')).toEqual([A]);
+    expect(existsSync(record())).toBe(false);
+    expect((await readAudit())[0]).toMatchObject({ action: 'release.auto_rollback', outcome: 'ok', actor: 'tester', detail: { from: B, to: A } });
+  });
+
+  test('a healthy one stays, with the audit line the dead agent never wrote', async () => {
+    await cut();
+    await recoverPromotions();
+    expect(currentRelease('v2')).toBe(B);
+    expect((await readAudit())[0]).toMatchObject({ action: 'release.install', outcome: 'ok', detail: { from: A, to: B, recovered: true } });
+  });
+
+  test('a first install that is unhealthy: the unit stopped, current removed', async () => {
+    await cut({ from: null });
+    host.state.liveHealthy.delete(B);
+    await recoverPromotions();
+    expect(currentRelease('v2')).toBeNull();
+    expect(host.state.stops).toBe(1);
+  });
+
+  test('a swap already taken back: the unit is restarted onto what current names', async () => {
+    await cut();
+    await rollbackRelease('v2', 'tester');
+    await writeFile(record(), JSON.stringify({ verb: 'install', from: A, to: B, fresh: true, actor: 'tester' }));
+    host.state.live = B;
+    await recoverPromotions();
+    expect(currentRelease('v2')).toBe(A);
+    expect(host.state.live).toBe(A);
+    // RDA-851: the refused release the dead agent had not removed yet: no rollback may return to it.
+    expect(await releaseIds('v2')).toEqual([A]);
+  });
+
+  // RDA-802: the dead agent's unit spent its starts in a crash loop; systemd refuses every start until the interval ends.
+  test('restarts refused by the start limit are asked again until systemd accepts one: v2 serves the release put back', async () => {
+    await cut();
+    host.state.liveHealthy.delete(B);
+    host.state.live = null;
+    const restart = host.exec.v2Restart;
+    const opens = Date.now() + 400;
+    host.exec.v2Restart = async () => {
+      if (Date.now() >= opens) return restart();
+      return { code: 1, stdout: '', stderr: 'Job for dedalo-api-v2.service failed because start of the service was attempted too often.' };
+    };
+    try {
+      await recoverPromotions();
+    } finally {
+      host.exec.v2Restart = restart;
+    }
+    expect([currentRelease('v2'), host.state.live]).toEqual([A, A]);
+    expect((await readAudit())[0]).toMatchObject({ action: 'release.auto_rollback', outcome: 'ok' });
+  });
+
+  test('no record, or a text that is not one, moves nothing', async () => {
+    await cut({ to: '../../etc' });
+    const restarts = host.state.restarts;
+    await recoverPromotions();
+    expect([host.state.restarts, currentRelease('v2')]).toEqual([restarts, B]);
   });
 });
 

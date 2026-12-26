@@ -22,6 +22,7 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DedaloError } from '../../src/core/errors/index.ts';
 import { type ExecutorIo, executeInstall } from '../../src/core/install/executor.ts';
 import type { InstallStepId } from '../../src/core/install/install_plan.ts';
 import type { StepEvent } from '../../src/core/install/run_events.ts';
@@ -133,6 +134,57 @@ describe('executor step events', () => {
 			expect(logText).toContain('connect failed for password ***');
 			expect(logText).not.toContain(DB_SECRET);
 		});
+	});
+
+	/** A run whose `install_ontologies` throws `thrown`: its outcome and the log's text. */
+	async function runThrowing(thrown: Error): Promise<{ message: string | null; log: string }> {
+		const logged: string[] = [];
+		const restore = setLogSink(() => (record: LogRecord) => {
+			if (record.kind === 'event') logged.push(`${record.line} ${String(record.error)}`);
+		});
+		try {
+			return await withPrivateDir(scratch(), async () => {
+				const { plan, planFile } = fakePlan();
+				const outcome = await executeInstall(
+					{ mode: 'fresh', planFile, plan, secrets: { root_password: ROOT_PW } },
+					eventIo().io,
+					{
+						table: fakeTable([], {
+							install_ontologies: {
+								run: async () => {
+									throw thrown;
+								},
+							},
+						}),
+						host: fakeHost().host,
+					},
+				);
+				return { message: outcome.message, log: logged.join('\n') };
+			});
+		} finally {
+			restore();
+		}
+	}
+
+	test('RDA-295: a TYPED error without a vetted sentence is logged whole and says where', async () => {
+		const { message, log } = await runThrowing(
+			new DedaloError('internal.invariant', { message: 'Timed out acquiring state lock /x' }),
+		);
+		expect(message).toContain('(internal.invariant) — the full error is on stderr');
+		expect(message).not.toContain('/x');
+		expect(log).toContain('Timed out acquiring state lock /x');
+	});
+
+	test('RDA-295: a refusal keeps its own sentence, and the cause it carries is logged', async () => {
+		const { message, log } = await runThrowing(
+			new DedaloError('install.state_conflict', {
+				message: 'plan.json is not readable JSON',
+				publicMessage: 'plan.json is not readable JSON',
+				cause: new Error('Unexpected token at 17'),
+			}),
+		);
+		expect(message).toBe('plan.json is not readable JSON');
+		expect(log).toContain('Unexpected token at 17');
 	});
 
 	test('a resume: the done steps are announced then skipped (never run), the rest start + done', async () => {

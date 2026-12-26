@@ -60,6 +60,7 @@ import { type ReportIssue, reportIssue } from '../errors/report_issue.ts';
 import { publishTempAsync, writeTextFileDurablyAsync } from '../files/durable_async.ts';
 import { tempPathFor } from '../files/temp_path.ts';
 import { connFromConfig, runPsqlScript } from '../install/pg_exec.ts';
+import { emit } from '../log/emit.ts';
 import { currentApplicationLang } from '../resolve/request_lang.ts';
 import { saveComponentData } from '../section/record/save_component.ts';
 import {
@@ -67,7 +68,7 @@ import {
 	DEDALO_VERSION_MAJOR_MINOR,
 	formatVersion,
 } from '../update/version.ts';
-import { copyProgramPathRefusal, gzipToFileProgram } from './copy_program.ts';
+import { copyProgramPathRefusal, gzipToFileProgram, hostilePathByte } from './copy_program.ts';
 import { isTestFixtureFile, isTestFixtureTld } from './core_tlds.ts';
 import { pickLangValue } from './manifest_lang_pick.ts';
 import {
@@ -149,6 +150,18 @@ export function setOntologyIoPath(
 ): string | { error: string } {
 	// Only major.minor feed the IO path (patch releases share one dir, PHP parity).
 	const ioPath = join(baseDir, DEDALO_VERSION_MAJOR_MINOR);
+	const hostile = hostilePathByte(resolve(ioPath));
+	if (hostile !== null) {
+		emit({
+			severity: 'error',
+			subsystem: 'ontology_data_io',
+			event: 'unusable_io_dir',
+			fields: { dir: ioPath, holds: hostile },
+		});
+		return {
+			error: `the ontology IO directory (ONTOLOGY_DATA_IO_DIR) holds ${JSON.stringify(hostile)}, a character psql cannot be given in a path — use a directory without it`,
+		};
+	}
 	try {
 		mkdirSync(ioPath, { recursive: true });
 	} catch (error) {
@@ -576,7 +589,9 @@ async function manifestText(
  * COPY dumps (tool_ontology_parser runExportOntologies). The ontology18 record
  * itself stays digest-free — the digests describe files, not the ontology.
  */
-export async function exportOntologyInfo(): Promise<OntologyIoResponse> {
+export async function exportOntologyInfo(
+	deps: Pick<CopyExportDeps, 'ioBaseDir'> = {},
+): Promise<OntologyIoResponse> {
 	const response: OntologyIoResponse = {
 		ok: false,
 		msg: 'Error. Request failed',
@@ -601,7 +616,7 @@ export async function exportOntologyInfo(): Promise<OntologyIoResponse> {
 		? ((rawItems[0] as { value?: unknown } | undefined)?.value ?? null)
 		: null;
 
-	const ioPath = setOntologyIoPath();
+	const ioPath = setOntologyIoPath(deps.ioBaseDir);
 	if (typeof ioPath !== 'string') {
 		response.msg = 'Error. Invalid IO directory';
 		response.errors.push(ioPath.error);
@@ -877,14 +892,16 @@ export async function exportPrivateListsToFile(
  * <io>/ontology_llm_map.json (PHP export_llm_map). Per-section failures are
  * skipped-and-collected inside the builder (PHP catch-and-continue).
  */
-export async function exportLlmMap(): Promise<OntologyIoResponse> {
+export async function exportLlmMap(
+	deps: Pick<CopyExportDeps, 'ioBaseDir'> = {},
+): Promise<OntologyIoResponse> {
 	const response: OntologyIoResponse = {
 		ok: false,
 		msg: 'Error. Request failed',
 		errors: [],
 	};
 
-	const ioPath = setOntologyIoPath();
+	const ioPath = setOntologyIoPath(deps.ioBaseDir);
 	if (typeof ioPath !== 'string') {
 		response.msg = 'Error. Unable to create/access IO directory';
 		response.errors.push(ioPath.error);

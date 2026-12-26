@@ -6,18 +6,18 @@
 import { describe, expect, test } from 'bun:test';
 import type { DirFacts, LockFileSpec, LockIo, LockMode } from '../src/provision/lock';
 import {
-  INIT_BASE,
-  LOCK_POLL_MS,
-  LOCK_WAIT_MS,
-  LockBusy,
-  LockRefused,
   acquireHostLockAsync,
   acquireHostLockSync,
   acquireInstanceLockSync,
   describeHolder,
   encodeOwnerRecord,
   ensureInitDirs,
+  INIT_BASE,
   instanceLockPath,
+  LOCK_POLL_MS,
+  LOCK_WAIT_MS,
+  LockBusy,
+  LockRefused,
   lockHolder,
   parseOwnerRecord,
   parseProcLocks,

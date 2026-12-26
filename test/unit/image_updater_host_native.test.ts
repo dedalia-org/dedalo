@@ -47,10 +47,12 @@ import {
 	REQUEST_FILE,
 	readChannelStatus,
 	readHostUpdaterState,
+	requestOutstanding,
 	writeChannelFile,
 	writeRequest,
 } from '../../src/core/update/image_update_channel.ts';
 import { parseImageTag } from '../../src/core/update/version_walk.ts';
+import { FORMER_LE_OVERRIDES } from '../helpers/letsencrypt_override_history.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 const CLI = join(REPO_ROOT, 'scripts', 'ops', 'image_update_channel.ts');
@@ -135,6 +137,8 @@ done
 status="$(cat "$S/update_status" 2>/dev/null || echo green)"
 detail="$(cat "$S/update_detail" 2>/dev/null || echo healthy)"
 printf '{"schema":1,"request_id":"%s","from":"7.0.0","to":"%s","mode":"pull","image":"${IMAGE}","status":"%s","detail":"%s","backup":"/backups/db/pre-image-update.dump","digest":null,"started_at":"2026-10-09T10:00:00Z","finished_at":"2026-10-09T10:05:00Z"}\\n' "$id" "$to" "$status" "$detail" > "$out"
+# as the real script: green with the ancillary phase owed is exit 3
+[ "$detail" = ancillary_failed ] && exit 3
 [ "$status" = green ]
 `;
 
@@ -154,6 +158,12 @@ case "$1" in
 	-nG) cat "$STUB_STATE/groups" 2>/dev/null || echo "$2 docker" ;;
 	*) exit 64 ;;
 esac
+`;
+
+/** su -s /bin/sh <user> -c <cmd>: the command, run as this account — or refused (`su_denied`). */
+const SU_STUB = `#!/bin/bash
+[ -e "$STUB_STATE/su_denied" ] && [ "$3" = "$(cat "$STUB_STATE/su_denied")" ] && exit 1
+exec /bin/sh -c "$5"
 `;
 
 const SYSTEMCTL_STUB = `#!/bin/bash
@@ -216,6 +226,7 @@ function makeStack(situation: Situation = {}): Stack {
 		docker: DOCKER_STUB,
 		id: ID_STUB,
 		systemctl: SYSTEMCTL_STUB,
+		su: SU_STUB,
 	};
 	for (const [name, body] of Object.entries(stubs)) {
 		if (situation.without?.includes(name)) continue;
@@ -318,6 +329,31 @@ describe('a pass with nothing requested', () => {
 		expect((await readChannelStatus(new Date(), stack.channel)).last_outcome).toBeNull();
 	});
 
+	test("an earlier installer's Let's Encrypt override: rewritten when never edited, else the pass stops and says so", () => {
+		const former = `# dedalo-install docker 0123456789abcdef\n${FORMER_LE_OVERRIDES['7.0.0-beta.6 to beta.8']}`;
+		const file = (stack: Stack) => join(stack.dir, 'compose.override.yaml');
+		const untouched = makeStack();
+		writeFileSync(file(untouched), former);
+		const passed = runUpdater(untouched);
+		expect(passed.stderr).toContain('rewrote compose.override.yaml');
+		expect(at(passed.calls, HEARTBEAT)).toBeGreaterThan(-1);
+		expect(readFileSync(file(untouched), 'utf8')).toContain('profiles: !reset []');
+
+		const edited = makeStack();
+		writeFileSync(file(edited), `${former}# mine\n`);
+		const stopped = runUpdater(edited);
+		expect(stopped.stderr).toContain('was edited');
+		expect(stopped.calls).toEqual([]);
+		expect(readFileSync(file(edited), 'utf8')).toBe(`${former}# mine\n`);
+
+		// the checkout is on another release (a build running): not this text's stack file
+		const building = makeStack();
+		writeFileSync(file(building), former);
+		writeFileSync(join(building.dir, '.dedalo-image-update.checkout'), '');
+		runUpdater(building);
+		expect(readFileSync(file(building), 'utf8')).toBe(former);
+	}, 60_000);
+
 	test('a build-mode install reports no running digest (a local build has none)', async () => {
 		const stack = makeStack({ mode: 'build' });
 		expect(runUpdater(stack).code).toBe(0);
@@ -371,6 +407,19 @@ describe('a requested update', () => {
 			request_id: pending.id,
 			status: 'rolled_back',
 			detail: 'unhealthy',
+		});
+	});
+
+	test('a healthy update whose ancillary phase failed (exit 3, RDA-261) is recorded as reported: green / ancillary_failed', async () => {
+		const stack = makeStack({
+			state: { update_status: 'green', update_detail: 'ancillary_failed' },
+		});
+		const pending = await placeRequest(stack, '7.0.1');
+		expect(runUpdater(stack).code).toBe(0);
+		expect((await readChannelStatus(new Date(), stack.channel)).last_outcome).toMatchObject({
+			request_id: pending.id,
+			status: 'green',
+			detail: 'ancillary_failed',
 		});
 	});
 
@@ -609,6 +658,98 @@ describe('a previous nginx site an interrupted update left', () => {
 	});
 });
 
+describe('an update started by hand is running (RDA-354)', () => {
+	const LOCK = '.dedalo-image-update.lock';
+	const LEFT = [
+		'.dedalo-image-update.pin',
+		'.dedalo-image-update.checkout',
+		'deploy/nginx.docker.generated.conf.pre-update',
+	];
+	const outcomeFile = (stack: Stack) => join(stack.channel, 'last_outcome.json');
+
+	test('its markers are its own: no --recover, nothing recorded or claimed; the heartbeat still beats', async () => {
+		for (const marker of LEFT) {
+			const stack = makeStack();
+			await placeRequest(stack, '7.0.1');
+			writeFileSync(join(stack.dir, marker), 'from=7.0.0\nto=7.0.1\n');
+			mkdirSync(join(stack.dir, LOCK));
+			writeFileSync(join(stack.dir, LOCK, 'pid'), `${process.pid}\n`);
+			const result = runUpdater(stack);
+			expect(result.code, result.stderr).toBe(0);
+			expect(result.stderr + result.stdout).not.toContain('interrupted');
+			expect(result.calls.filter((line) => line.startsWith('update '))).toEqual([]);
+			expect(existsSync(outcomeFile(stack))).toBe(false);
+			expect(at(result.calls, HEARTBEAT)).toBeGreaterThan(-1);
+			const status = await readChannelStatus(new Date(), stack.channel);
+			expect({ marker, state: status.request?.state }).toEqual({ marker, state: 'requested' });
+			// the live run's lock and marker are untouched
+			expect(readFileSync(join(stack.dir, LOCK, 'pid'), 'utf8')).toBe(`${process.pid}\n`);
+			expect(existsSync(join(stack.dir, marker))).toBe(true);
+		}
+	});
+
+	test('control: the lock of a DEAD run is an interruption — recovered, its outcome recorded', () => {
+		const stack = makeStack();
+		writeFileSync(join(stack.dir, LEFT[0] as string), 'from=7.0.0\nto=7.0.1\n');
+		mkdirSync(join(stack.dir, LOCK));
+		writeFileSync(join(stack.dir, LOCK, 'pid'), '999999\n');
+		const result = runUpdater(stack);
+		expect(result.calls.some((line) => line.startsWith('update --recover'))).toBe(true);
+		expect(existsSync(join(stack.dir, LOCK))).toBe(false);
+	});
+
+	test('RDA-771: a DEAD run’s lock this account may not take over is a fault with its path — the request gets its outcome', async () => {
+		// root would take it over: then this leg has no lock to be refused
+		expect(process.getuid?.()).not.toBe(0);
+		const stack = makeStack();
+		const { id } = await placeRequest(stack, '7.0.1');
+		const lock = join(stack.dir, LOCK);
+		mkdirSync(lock);
+		writeFileSync(join(lock, 'pid'), '999999\n');
+		chmodSync(lock, 0o555);
+		try {
+			const result = runUpdater(stack);
+			expect(result.code).not.toBe(0);
+			expect(result.stderr).toContain(LOCK);
+			expect(result.stderr).toContain('its run is dead');
+			expect(result.stderr).not.toContain('started by hand is running');
+			expect(existsSync(join(stack.state, 'update_argv'))).toBe(false);
+			const status = await readChannelStatus(new Date(), stack.channel);
+			expect(status.request).toBeNull();
+			expect(status.last_outcome).toMatchObject({
+				request_id: id,
+				status: 'refused',
+				detail: 'locked',
+			});
+			expect((await readHostUpdaterState(new Date(), stack.channel)).state).toBe('alive');
+		} finally {
+			chmodSync(lock, 0o755);
+		}
+		// The pass's OWN lock, left the same way, is not "a pass is already running" either.
+		const own = makeStack();
+		const passLock = join(own.dir, '.dedalo-image-updater.lock');
+		mkdirSync(passLock);
+		writeFileSync(join(passLock, 'pid'), '999999\n');
+		chmodSync(passLock, 0o555);
+		try {
+			const result = runUpdater(own);
+			expect(result.code).not.toBe(0);
+			expect(result.stderr).toContain('its run is dead');
+		} finally {
+			chmodSync(passLock, 0o755);
+		}
+	});
+
+	test('one that starts after the pass looked answers `locked`: that is no outcome of any update, not recorded', () => {
+		const stack = makeStack({ state: { update_status: 'refused', update_detail: 'locked' } });
+		writeFileSync(join(stack.dir, LEFT[0] as string), 'from=7.0.0\nto=7.0.1\n');
+		const result = runUpdater(stack);
+		expect(result.calls.some((line) => line.startsWith('update --recover'))).toBe(true);
+		expect(result.calls.filter((line) => / outcome( |$)/.test(line))).toEqual([]);
+		expect(existsSync(outcomeFile(stack))).toBe(false);
+	});
+});
+
 describe('passes that do nothing, and say so', () => {
 	test('a held lock: another pass is running — no docker call at all', async () => {
 		const stack = makeStack();
@@ -714,14 +855,68 @@ describe('install-units / print-units / uninstall-units', () => {
 		expect(printed.stdout).toContain(service);
 		expect(printed.stdout).toContain(timer);
 		// …and uninstall-units reverses it
+		const before = result.calls.length;
 		const removed = runUpdater(stack, ['uninstall-units', '--unit-dir', stack.units]);
 		expect(removed.code).toBe(0);
 		expect(existsSync(join(stack.units, 'dedalo-image-updater.service'))).toBe(false);
 		expect(existsSync(join(stack.units, 'dedalo-image-updater.timer'))).toBe(false);
-		expect(removed.calls.slice(-2)).toEqual([
+		expect(removed.calls.slice(before, before + 2)).toEqual([
 			'systemctl disable --now dedalo-image-updater.timer',
 			'systemctl daemon-reload',
 		]);
+	});
+
+	test('RDA-738: uninstall-units closes a claimed request no pass will finish; an interrupted re-pin is named', async () => {
+		const claimed = async (stack: Stack) => {
+			const orphan = { ...request('7.0.1'), claimed_at: '2026-10-09T09:01:00.000Z' };
+			await writeChannelFile(stack.channel, INFLIGHT_FILE, orphan);
+			expect(requestOutstanding(stack.channel)).toBe(true);
+			return orphan;
+		};
+		const stack = makeStack();
+		const orphan = await claimed(stack);
+		const result = runUpdater(stack, unitArgs(stack, 'uninstall-units'));
+		expect(result.code, result.stderr).toBe(0);
+		expect(requestOutstanding(stack.channel)).toBe(false);
+		expect((await readChannelStatus(new Date(), stack.channel)).last_outcome).toMatchObject({
+			request_id: orphan.id,
+			status: 'failed',
+			detail: 'interrupted',
+		});
+		expect(existsSync(join(stack.state, 'update_argv')), 'nothing is updated').toBe(false);
+		// a PENDING request is the panel's to cancel: never claimed by an uninstall
+		const waiting = makeStack();
+		await placeRequest(waiting, '7.0.1');
+		expect(runUpdater(waiting, unitArgs(waiting, 'uninstall-units')).code).toBe(0);
+		expect((await readChannelStatus(new Date(), waiting.channel)).request?.state).toBe('requested');
+		// root never puts the owner's checkout back, and an engine that is down is not asked
+		for (const [arrange, said] of [
+			[(at: Stack) => writeFileSync(join(at.dir, '.dedalo-image-update.pin'), ''), 'put back'],
+			[(at: Stack) => rmSync(join(at.state, 'running')), 'could not be asked'],
+		] as const) {
+			const left = makeStack();
+			await claimed(left);
+			arrange(left);
+			const named = runUpdater(left, unitArgs(left, 'uninstall-units'));
+			expect(named.code, named.stderr).toBe(0);
+			expect(named.stderr).toContain(said);
+			expect(named.stderr).toContain('./deploy/dedalo-image-updater.sh run');
+			expect(requestOutstanding(left.channel)).toBe(true);
+		}
+	});
+
+	test('RDA-704: an account that cannot read .dedalo.env is refused before any unit; a pass names the reason', () => {
+		const stack = makeStack({ state: { su_denied: 'svc' } });
+		const refused = runUpdater(stack, [...unitArgs(stack, 'install-units'), '--user', 'svc']);
+		expect(refused.code).not.toBe(0);
+		expect(refused.stderr).toContain('svc cannot read');
+		expect(existsSync(join(stack.units, 'dedalo-image-updater.service'))).toBe(false);
+		// root reads a 0000 file: then this leg has no unreadable file to name
+		expect(process.getuid?.()).not.toBe(0);
+		chmodSync(join(stack.dir, '.dedalo.env'), 0o000);
+		const pass = runUpdater(stack);
+		expect(pass.stderr).toContain('cannot be read by this account');
+		expect(pass.stderr).not.toContain('does not say where the image comes from');
 	});
 
 	test('--user names the account the units run as', () => {

@@ -14,10 +14,19 @@
  * ../private/processes tree.
  */
 
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import {
+	closeSync,
+	mkdtempSync,
+	openSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { isTempSibling } from '../../src/core/files/temp_path.ts';
 import {
 	type JobRecord,
 	type JobTarget,
@@ -165,14 +174,14 @@ describe('live-by-target index', () => {
 });
 
 describe('jobsForRecord', () => {
-	test('returns the record’s jobs and excludes other records', () => {
+	test('returns the record’s jobs and excludes other records', async () => {
 		const manager = new MediaJobManager({ budgets: { media: 3, maintenance: 3 } });
 		const { worker, release } = blockingWorker();
 		manager.submit('av_transcode', worker, { lane: 'media', target: target('404', 7) });
 		manager.submit('av_transcode', worker, { lane: 'media', target: target('720', 7) });
 		manager.submit('av_transcode', worker, { lane: 'media', target: target('404', 99) });
 
-		const found = manager.jobsForRecord('test94', 7);
+		const found = await manager.jobsForRecordAsync('test94', 7);
 		expect(found.map((job) => job.target?.quality).sort()).toEqual(['404', '720']);
 		release();
 	});
@@ -187,7 +196,7 @@ describe('jobsForRecord', () => {
 			{ lane: 'media', target: target('404') },
 		);
 		await Bun.sleep(20);
-		const found = manager.jobsForRecord('test94', 7);
+		const found = await manager.jobsForRecordAsync('test94', 7);
 		expect(found).toHaveLength(1);
 		expect(found[0]?.status).toBe('error');
 		// Reverting an errored tier to a blank cell is the "never built" lie this
@@ -201,25 +210,25 @@ describe('jobsForRecord', () => {
 		const manager = new MediaJobManager({ budgets: { media: 2, maintenance: 2 } });
 		manager.submit('backup', async () => 'done', { lane: 'maintenance', userId: -1 });
 		await Bun.sleep(20);
-		expect(manager.jobsForRecord('test94', 7)).toEqual([]);
+		expect(await manager.jobsForRecordAsync('test94', 7)).toEqual([]);
 	});
 });
 
-describe('jobsForUser', () => {
+describe('jobsForUserAsync', () => {
 	test('returns only the caller’s jobs', async () => {
 		const manager = new MediaJobManager({ budgets: { media: 3, maintenance: 3 } });
 		const { worker, release } = blockingWorker();
 		manager.submit('av_transcode', worker, { lane: 'media', userId: 42, target: target('404') });
 		manager.submit('av_transcode', worker, { lane: 'media', userId: 99, target: target('720') });
 
-		expect(manager.jobsForUser(42).map((job) => job.target?.quality)).toEqual(['404']);
-		expect(manager.jobsForUser(99).map((job) => job.target?.quality)).toEqual(['720']);
+		expect((await manager.jobsForUserAsync(42)).map((job) => job.target?.quality)).toEqual(['404']);
+		expect((await manager.jobsForUserAsync(99)).map((job) => job.target?.quality)).toEqual(['720']);
 		release();
 	});
 });
 
 describe('pfile discovery across a process life', () => {
-	test('a running pfile from a DEAD process is discovered as interrupted', () => {
+	test('a running pfile from a DEAD process is discovered as interrupted', async () => {
 		// A job the registry never owned: written by a server that has since died.
 		// Its owner_pid cannot be alive, so reporting it 'running' would leave the
 		// panel blinking Processing against work nobody is doing.
@@ -243,7 +252,7 @@ describe('pfile discovery across a process life', () => {
 		writeFileSync(join(scratchDir, `${orphan.id}.json`), JSON.stringify(orphan));
 
 		const manager = new MediaJobManager({ budgets: { media: 2, maintenance: 2 } });
-		const found = manager.jobsForRecord('test94', 7);
+		const found = await manager.jobsForRecordAsync('test94', 7);
 		expect(found).toHaveLength(1);
 		expect(found[0]?.status).toBe('interrupted');
 
@@ -252,7 +261,61 @@ describe('pfile discovery across a process life', () => {
 		expect(manager.hasLiveJobForTarget(target('404'))).toBe(false);
 	});
 
-	test('the owner lookup also sees a previous life’s pfile', () => {
+	// RDA-343: the panel's read of a pfile between another instance's truncate and write
+	// answered "no job", and that answer was kept until the server restarted.
+	test('a pfile read half-written is read again once it changes; an unchanged corrupt one is not', async () => {
+		const id = 'av_transcode_999999_9';
+		const file = join(scratchDir, `${id}.json`);
+		writeFileSync(file, '');
+		const manager = new MediaJobManager({ budgets: { media: 2, maintenance: 2 } });
+		const reads = spyOn(manager, 'statusAsync');
+		expect(await manager.jobsForRecordAsync('test94', 7)).toEqual([]);
+		expect(await manager.jobsForRecordAsync('test94', 7)).toEqual([]);
+		expect(reads).toHaveBeenCalledTimes(1);
+		const record: Partial<JobRecord> = {
+			...{ id, kind: 'av_transcode', lane: 'media', deadline_ms: 0, pid: null },
+			...{ user_id: 42, status: 'done', progress: 100, target: target('404'), data: null },
+			...{ errors: [], startedAt: 0, updatedAt: 0, startedAtWall: Date.now() },
+		};
+		writeFileSync(file, JSON.stringify(record));
+		expect((await manager.jobsForRecordAsync('test94', 7)).map((job) => job.id)).toEqual([id]);
+	});
+
+	test('a pfile is replaced whole: a reader that holds it open never sees it emptied', async () => {
+		const manager = new MediaJobManager({ budgets: { media: 2, maintenance: 2 } });
+		const { worker, release } = blockingWorker();
+		const job = manager.submit('av_transcode', worker, { lane: 'media', target: target('404') });
+		const file = join(scratchDir, `${job.id}.json`);
+		const held = openSync(file, 'r');
+		try {
+			const before = readFileSync(file, 'utf-8');
+			release();
+			await Bun.sleep(20);
+			expect(readFileSync(held, 'utf-8')).toBe(before);
+			expect(JSON.parse(readFileSync(file, 'utf-8')).status).toBe('done');
+		} finally {
+			closeSync(held);
+		}
+		const names = readdirSync(scratchDir);
+		expect(names.length).toBeGreaterThan(0);
+		expect(names.filter(isTempSibling)).toEqual([]);
+	});
+
+	test('stopLiveJobsForTarget stops that kind on that target only, and reads no job file (RDA-278)', () => {
+		const manager = new MediaJobManager({ budgets: { media: 4, maintenance: 2 } });
+		const submit = (kind: string, quality: string): string =>
+			manager.submit(kind, blockingWorker().worker, { lane: 'media', target: target(quality) }).id;
+		const mine = submit('pdf_ocr', 'web');
+		const others = [submit('pdf_ocr', 'thumb'), submit('av_transcode', 'web')];
+		const statuses = [spyOn(manager, 'status'), spyOn(manager, 'statusAsync')];
+		const stopped = spyOn(manager, 'stop');
+		manager.stopLiveJobsForTarget('pdf_ocr', target('web'));
+		expect(stopped.mock.calls).toEqual([[mine]]);
+		for (const read of statuses) expect(read).not.toHaveBeenCalled();
+		for (const id of others) manager.stop(id);
+	});
+
+	test('the owner lookup also sees a previous life’s pfile', async () => {
 		const orphan: JobRecord = {
 			id: 'av_transcode_999999_2',
 			kind: 'av_transcode',
@@ -273,7 +336,7 @@ describe('pfile discovery across a process life', () => {
 		writeFileSync(join(scratchDir, `${orphan.id}.json`), JSON.stringify(orphan));
 
 		const manager = new MediaJobManager({ budgets: { media: 2, maintenance: 2 } });
-		const found = manager.jobsForUser(7);
+		const found = await manager.jobsForUserAsync(7);
 		expect(found).toHaveLength(1);
 		expect(found[0]?.status).toBe('interrupted');
 	});

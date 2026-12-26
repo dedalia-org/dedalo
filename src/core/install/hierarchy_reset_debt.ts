@@ -69,6 +69,7 @@ import { config } from '../../config/config.ts';
 import { pgIdent, pgLiteral, pgLiteralList } from '../db/pg_quote.ts';
 import {
 	activityTable,
+	assertPublicationsKnown,
 	ensureDiffusionActivityTable,
 	ledgerUnpublishIntent,
 	owedUnpublishClause,
@@ -77,6 +78,7 @@ import {
 	withdrawUnpublishIntent,
 } from '../diffusion_bridge/diffusion_delete.ts';
 import { getAllSectionDiffusionTargets } from '../diffusion_bridge/diffusion_map.ts';
+import { withUnansweredTargets } from '../diffusion_bridge/unanswered_targets.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { type DbConnDescriptor, runPsqlScript } from './pg_exec.ts';
 
@@ -127,6 +129,7 @@ export async function publishedResetSections(tld: string): Promise<string[]> {
 	// from the TLD (the ReDoS lint: no dynamic pattern on the server tree).
 	const isTldSection = (section: string) =>
 		section.startsWith(tld) && /^[0-9]+$/.test(section.slice(tld.length));
+	await assertPublicationsKnown(); // an unresolved domain's empty map is not "nothing published"
 	const map = await getAllSectionDiffusionTargets();
 	return [...map]
 		.filter(([section, targets]) => isTldSection(section) && targets.length > 0)
@@ -431,11 +434,13 @@ async function preparedLedger(): Promise<PreparedLedger | null> {
  */
 export async function settleResetDebt(debt: ResetDebt): Promise<ResetDebtSummary> {
 	const summary: ResetDebtSummary = { records: debt.intents.length, withdrawn: 0, pending: 0 };
-	for (const intent of debt.intents) {
-		const settled = await settleUnpublishIntent(intent);
-		if (settled.pending === 0) summary.withdrawn++;
-		else summary.pending++;
-	}
+	await withUnansweredTargets(async () => {
+		for (const intent of debt.intents) {
+			const settled = await settleUnpublishIntent(intent);
+			if (settled.pending === 0) summary.withdrawn++;
+			else summary.pending++;
+		}
+	});
 	return summary;
 }
 

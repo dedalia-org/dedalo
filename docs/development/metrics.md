@@ -107,7 +107,10 @@ The payload:
     "process_poison": false,
     "counters": { "requests_total": 19844, "requests_5xx": 0, "db_pool_waits": 0 },
     "requests": { "count": 19844, "avg_ms": 31.7, "max_ms": 1840.2 },
-    "media_jobs": { "has_headroom": true },
+    "media_jobs": {
+        "has_headroom": true,
+        "lanes": { "media": { "active": 0, "queued": 0, "max": 2 } }
+    },
     "background_jobs": { }
 }
 ```
@@ -120,19 +123,25 @@ The payload:
   comfortably hide one 1.8-second request. Watch `max_ms` and `requests_slow`
   together — the average alone will not tell you the server has a problem.
 - Each registered gauge is resolved **best-effort**: a provider that throws
-  contributes `{ "error": "…" }` instead of taking the diagnostics endpoint down
-  with it, which is precisely when it is needed most.
+  contributes `{ "error": { "code": "…", "message": "…", "request_id": "…", "subject": "<gauge>" } }`
+  instead of taking the diagnostics endpoint down with it, which is precisely when it
+  is needed most. The cause itself is only in the server log: search it by `request_id`.
 
 ## Registered gauges
 
 Some subsystems own state the counter registry must not import directly (`core/api`
 may not import `src/diffusion` — the boundary tripwire allows exactly two seams).
 Those subsystems therefore **register a provider at boot** and the endpoint pulls
-from them on read:
+from them on read. The last two in the table are not registered: the endpoint reads
+them directly. Each gauge is a key at the top level of the payload:
 
 | Gauge | Owner | What it reports |
 | --- | --- | --- |
-| diffusion | the diffusion boot chain in `startServer()` | queue depths |
+| `diffusion` | the diffusion boot chain in `startServer()` | queue depths |
+| `reconcile` | `src/core/reconcile/registry.ts` (`reconcileGauge()`) | for each reconcile: `schedule`, `auto_apply` and its last run (`last_run_at`, `last_apply`, `last_drift`, `last_applied`, `last_deferred`, `last_refused`, `last_error`; `null` before the first run) |
+| `retention` | `src/core/retention/scheduler.ts` | the scheduled clean-up of old rows, on a server where it is armed: `in_flight`, `failures` since the start, and `last_failure` (`{store, at}`, or `null`; the cause is in the server log) |
+| `observers_registry` | the observer boot probe (`src/core/boot/phases/media_and_probes.ts`) | the health of the observer declarations: `contract_violations`, `dead_wildcards`, `host_unresolved`, `cycles` — see [Observers](../core/system/observers.md) |
+| `relation_closure` | `src/core/relations/related.ts` (`relatedClosureStats()`) | `max_closure_nodes`, the largest group of equivalent records walked since the start, and `refusals`, the walks stopped because the group was too large |
 | `media_jobs` | `src/core/media/jobs.ts` (`mediaJobs.hasHeadroom()`, `mediaJobs.laneDepths()`) | whether the media lane can take more work, plus `lanes[class] = {active, queued, max}` for every job lane (`media`, `transcription`, `rag`, `maintenance`, `export`, `export_file`); the maintenance lane adds `reserved: 1` — root's own slot, so its `active` may read `max + 1` |
 | `background_jobs` | `src/core/tools/background.ts` (`getBackgroundJobStats()`) | running/queued background tool jobs |
 
@@ -141,7 +150,9 @@ from them on read:
 The counters tell you *that* the server is slow. Which SQL is to blame is the
 **slow-query log**: the engine times every statement on all three lanes
 (`src/core/db/query_tap.ts`) and writes one warn line per statement that takes
-`DEDALO_SLOW_QUERY_MS` or longer — on by default at `5000` since 7.0:
+`DEDALO_SLOW_QUERY_MS` or longer — on by default at `5000` since 7.0. The
+statements of the RAG vector store are timed too; their text starts with
+`[vector store]`:
 
 ```text
 [db] slow query 7312ms (threshold 5000ms, lane transaction): SELECT …

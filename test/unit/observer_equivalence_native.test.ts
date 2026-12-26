@@ -62,6 +62,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { getCounters } from '../../src/core/api/counter_store.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { reconcileObserverMirrors } from '../../src/core/section/record/observer_reconcile.ts';
 import { recomputeExternalRelation } from '../../src/core/section/record/observers.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 
@@ -391,10 +392,11 @@ describe('equivalence-class targets (dd621 closure)', () => {
 
 	test('the removal is AUDITED: every recomputed member gets a TM row', async () => {
 		await resetToFullChain();
-		const before = (await sql.unsafe(
-			`SELECT count(*)::int AS c FROM matrix_time_machine WHERE tipo = $1`,
-			[EQ_MIRROR],
-		)) as { c: number }[];
+		// only the removal's own rows: the reset above wrote some for every member (RDA-1570)
+		const [mark] = (await sql.unsafe(
+			'SELECT COALESCE(MAX(id), 0)::bigint::text AS id FROM matrix_time_machine',
+			[],
+		)) as { id: string }[];
 		await saveComponentData({
 			componentTipo: EQ_PEER,
 			sectionTipo: TERM_SECTION,
@@ -403,13 +405,23 @@ describe('equivalence-class targets (dd621 closure)', () => {
 			changedData: [{ action: 'set_data', key: 0, value: [] }],
 			userId: -1,
 		});
-		const after = (await sql.unsafe(
-			`SELECT DISTINCT section_id FROM matrix_time_machine WHERE tipo = $1`,
-			[EQ_MIRROR],
-		)) as { section_id: number }[];
-		// A silent recompute is not acceptable on a value users read.
-		expect((before[0]?.c ?? 0) > 0 || after.length > 0).toBe(true);
-		expect(after.map((row) => Number(row.section_id)).sort((a, b) => a - b)).toEqual(TERMS);
+		const rows = (await sql.unsafe(
+			`SELECT section_id, data FROM matrix_time_machine
+			  WHERE tipo = $1 AND id > $2::bigint ORDER BY section_id, id`,
+			[EQ_MIRROR, mark?.id ?? '0'],
+		)) as { section_id: number; data: { section_id: unknown }[] | null }[];
+		// A silent recompute is not acceptable on a value users read: one row per
+		// member, holding the shrunk mirror.
+		expect(
+			rows.map((row) => [
+				Number(row.section_id),
+				(row.data ?? []).map((entry) => Number(entry.section_id)).sort((a, b) => a - b),
+			]),
+		).toEqual([
+			[TERM_X, [REF_X, REF_Y]],
+			[TERM_Y, [REF_X, REF_Y]],
+			[TERM_Z, [REF_Z]],
+		]);
 	}, 30000);
 });
 
@@ -418,6 +430,52 @@ describe('equivalence-class targets (dd621 closure)', () => {
 // ---------------------------------------------------------------------------
 
 describe('equivalence expansion (static pins)', () => {
+	test('the reconcile sweep reaches a member referenced only THROUGH an equivalent (RDA-176)', async () => {
+		await resetToFullChain();
+		const setReferences = (refIds: number[], relation: string) =>
+			sql.unsafe(
+				`UPDATE ${SCRATCH_TABLE} SET relation = ${relation}
+				  WHERE section_tipo = '${REF_SECTION}' AND section_id = ANY(string_to_array($1, ',')::int[])`,
+				[refIds.join(',')],
+			);
+		const stripMirrors = () =>
+			sql.unsafe(
+				`UPDATE ${SCRATCH_TABLE} SET relation = relation - $1 WHERE section_tipo = '${TERM_SECTION}'`,
+				[EQ_MIRROR],
+			);
+		const sweep = async (options: { apply?: boolean; onlyId?: number }) => {
+			const drifted: number[] = [];
+			await reconcileObserverMirrors({
+				onlyObserver: EQ_MIRROR,
+				onlySection: TERM_SECTION,
+				onRecord: (record) => drifted.push(record.sectionId),
+				...options,
+			});
+			return drifted;
+		};
+		// Only X is referenced; Y (named by X, naming Z) and Z (only named) hold no mirror.
+		const [stored] = (await sql.unsafe(
+			`SELECT jsonb_object_agg(section_id, relation)::text AS bags FROM ${SCRATCH_TABLE}
+			  WHERE section_tipo = '${REF_SECTION}'`,
+			[],
+		)) as { bags: string }[];
+		await setReferences([REF_Y, REF_Z], `'{}'::jsonb`);
+		try {
+			await stripMirrors();
+			expect(await sweep({})).toEqual(TERMS);
+			expect(await sweep({ onlyId: TERM_Z })).toEqual([TERM_Z]);
+			await sweep({ apply: true });
+			for (const termId of TERMS) expect(await mirrorRefs(termId)).toEqual([REF_X]);
+			expect(await sweep({})).toEqual([]);
+		} finally {
+			await sql.unsafe(
+				`UPDATE ${SCRATCH_TABLE} SET relation = $1::text::jsonb->(section_id::text)
+				  WHERE section_tipo = '${REF_SECTION}'`,
+				[stored?.bags],
+			);
+		}
+	}, 60_000);
+
 	test('the cheapest test gates the walk: data_from_field BEFORE model/typeRel resolution', () => {
 		// An edge with no data_from_field (hierarchy93 ← rsc387 is the live
 		// example) must pay NOTHING — not "resolve the model, then find an empty
@@ -460,10 +518,17 @@ describe('equivalence expansion (static pins)', () => {
 			'return { resolver: shape.resolver, targets: sortTargets(targets) };',
 		);
 		const resolveAt = kernelSource.indexOf('const resolved = await resolveObserverTargets(');
-		const loopAt = kernelSource.indexOf('for (const target of resolved.targets)');
+		const loopAt = kernelSource.indexOf(
+			'await recomputeEdgeTargets(observerTipo, resolved.targets,',
+		);
 		expect(resolveAt).toBeGreaterThan(0);
 		expect(loopAt).toBeGreaterThan(resolveAt);
-		expect(kernelSource.slice(resolveAt, loopAt)).not.toContain('.sort(');
+		const loopEnd = kernelSource.indexOf(
+			'\n}\n',
+			kernelSource.indexOf('function recomputeEdgeTargets('),
+		);
+		expect(loopEnd).toBeGreaterThan(loopAt);
+		expect(kernelSource.slice(resolveAt, loopEnd)).not.toContain('.sort(');
 	});
 
 	test('a degenerate class is reported but never refused', () => {

@@ -57,6 +57,7 @@
  * until it ends (decision D5).
  */
 
+import { chargeRequestBudget } from '../../../src/core/api/request_budget.ts';
 import {
 	isDerivedModel,
 	isLangSlicedKey,
@@ -97,11 +98,18 @@ import {
 import { withLiveBulkRun } from '../../../src/core/tools/bulk_run_registry.ts';
 import {
 	type ToolActionContext,
+	type ToolAdmissionContext,
 	type ToolResponse,
 	type ToolServerModule,
 	toolRequestId,
 } from '../../../src/core/tools/module.ts';
-import { applyPropagation, COMPONENTS_WITH_RELATIONS, type PropagateAction } from './propagate.ts';
+import { CappedLines, reportedLines } from '../../../src/core/tools/run_report.ts';
+import {
+	applyPropagation,
+	COMPONENTS_WITH_RELATIONS,
+	type PropagateAction,
+	propagatedItems,
+} from './propagate.ts';
 
 const VALID_ACTIONS: ReadonlySet<string> = new Set(['replace', 'delete', 'add']);
 
@@ -160,7 +168,8 @@ interface PropagateTarget {
 	/** isLangSlicedKey(model, translatable) — the SAVE PATH's region law (save_component.ts laneSliced). */
 	sliced: boolean;
 	action: PropagateAction;
-	value: unknown;
+	/** The composed items, naming no item id (propagate.ts propagatedItems). */
+	value: readonly unknown[];
 	withRelations: boolean;
 	userId: number;
 	bulkProcessId: number;
@@ -271,21 +280,56 @@ export async function authorizeRow(
 	}
 }
 
+/**
+ * Count-drift ceiling: a live result larger than the client total means the SQO widened —
+ * abort rather than touch unexpected records (PHP :row_count>total).
+ */
+function assertNoCountDrift(sectionTipo: string, live: number, expected: number): void {
+	if (live <= expected) return;
+	// The selection GREW under the caller: a conflict, not a bad request — the
+	// client re-counts and asks again.
+	throw new DedaloError('resource.conflict', {
+		coordinates: { section_tipo: sectionTipo, live, expected },
+		message: `count drift: ${live} live > ${expected} expected; aborting`,
+	});
+}
+
+/**
+ * The request pays for the value it carries, one unit an item, BEFORE any work: the
+ * structural walk checks an `options` value for depth only (request_budget.ts). At
+ * ADMISSION, not in the handler — a background run (what the client always asks for)
+ * is detached and leaves the request's budget behind.
+ */
+function chargePropagatedValue({ options }: ToolAdmissionContext): void {
+	const value = options.propagate_data_value;
+	if (!Array.isArray(value)) return;
+	chargeRequestBudget(value.length, 'tool_propagate_component_data.value');
+}
+
+/** The count the caller saw. Required: without it the drift check would be skipped in silence. */
+function expectedTotal(options: Record<string, unknown>): number {
+	const total = options.total;
+	if (typeof total === 'number' && Number.isInteger(total) && total >= 0) return total;
+	throw invalidRequest(
+		'Missing/invalid parameter: total (the number of records the selection shows)',
+	);
+}
+
 async function propagateComponentData(ctx: ToolActionContext): Promise<ToolResponse> {
 	const { options, userId, principal } = ctx;
 	const sectionTipo = String(options.section_tipo ?? '');
 	const componentTipo = String(options.component_tipo ?? '');
 	const action = String(options.action ?? '') as PropagateAction;
 	const lang = String(options.lang ?? 'lg-nolan');
-	const total = Number(options.total ?? -1);
 	const sqoRaw = options.sqo;
-	const propagateValue = options.propagate_data_value ?? null;
+	const propagateValue = propagatedItems(options.propagate_data_value);
 
 	if (sectionTipo === '' || componentTipo === '' || !VALID_ACTIONS.has(action) || sqoRaw == null) {
 		throw invalidRequest(
 			'Missing/invalid parameters: section_tipo, component_tipo, action(replace|delete|add), sqo',
 		);
 	}
+	const total = expectedTotal(options);
 
 	// A FIXED dataframe slot (dd560, the IRI label frame) is written only through
 	// its MAIN, paired per record (id_key): a batch names no main, so its level
@@ -359,16 +403,7 @@ async function propagateComponentData(ctx: ToolActionContext): Promise<ToolRespo
 		section_id: number;
 	}[];
 
-	// Count-drift ceiling: a live result larger than the client total means the
-	// SQO widened — abort rather than touch unexpected records (PHP :row_count>total).
-	if (total >= 0 && rows.length > total) {
-		// The selection GREW under the caller: a conflict, not a bad request — the
-		// client re-counts and asks again.
-		throw new DedaloError('resource.conflict', {
-			coordinates: { section_tipo: sectionTipo, live: rows.length, expected: total },
-			message: `count drift: ${rows.length} live > ${total} expected; aborting`,
-		});
-	}
+	assertNoCountDrift(sectionTipo, rows.length, total);
 
 	// The label the operator reads: the REQUEST's application lang (T2-OX7-1a) —
 	// never the install DEDALO_APPLICATION_LANG (a job runs in its request's langs).
@@ -411,7 +446,7 @@ async function propagateComponentData(ctx: ToolActionContext): Promise<ToolRespo
 		section_label: sectionLabel,
 	});
 
-	const errors: string[] = [];
+	const errors = new CappedLines();
 	let counter = 0;
 	await withLiveBulkRun(bulkProcessId, async () => {
 		for (const row of rows) {
@@ -434,7 +469,7 @@ async function propagateComponentData(ctx: ToolActionContext): Promise<ToolRespo
 				// the write below.
 				const grant = await authorizeRow(principal, row, componentTipo);
 				if (typeof grant === 'string') {
-					errors.push(`section_id ${row.section_id}: ${grant}`);
+					errors.add(`section_id ${row.section_id}: ${grant}`);
 					continue;
 				}
 				counter += 1;
@@ -458,7 +493,7 @@ async function propagateComponentData(ctx: ToolActionContext): Promise<ToolRespo
 				console.error(
 					`[tool_propagate_component_data] section_id ${row.section_id}: ${error instanceof Error ? error.message : String(error)}`,
 				);
-				errors.push(`section_id ${row.section_id}: ${wireMessage(toDedaloError(error))}`);
+				errors.add(`section_id ${row.section_id}: ${wireMessage(toDedaloError(error))}`);
 			}
 		}
 	});
@@ -467,8 +502,9 @@ async function propagateComponentData(ctx: ToolActionContext): Promise<ToolRespo
 	// (`errors`), and the human summary the client renders travels with them.
 	return ok(
 		{
-			summary: `${stopped ? 'STOPPED.' : 'OK.'} ${action} data of '${componentTipo}' in section '${sectionLabel}' ${errors.length === 0 ? 'successfully' : 'done with warnings'}. ${counter} of ${rows.length} record(s) processed.`,
-			errors,
+			summary: `${stopped ? 'STOPPED.' : 'OK.'} ${action} data of '${componentTipo}' in section '${sectionLabel}' ${errors.total === 0 ? 'successfully' : 'done with warnings'}. ${counter} of ${rows.length} record(s) processed.`,
+			errors: reportedLines([['records not written', errors]]),
+			errors_total: errors.total,
 			action,
 			section_label: sectionLabel,
 			total,
@@ -488,6 +524,7 @@ export const tool: ToolServerModule = {
 			permission: null,
 			gatedInHandler:
 				'the write door, twice (T2-S06): authorizeSectionTarget(principal, {section_tipo, tipo: component_tipo}, level 2) refuses up front on the CLIENT-DECLARED target — the section floor 1, then the pair (the batch has no single record, so no declarative kind fits) — and the per-row loop asks authorizeRecordAccess (write, level 2, section floor 1, the dd128-aware pair, the write scope) on every row it actually reaches, whose grant addresses the write through saveComponentData (TOOLS-01, SEC-03; measured by the authorization matrix, test/unit/authz_door_matrix_native.test.ts).',
+			admit: chargePropagatedValue,
 			handler: propagateComponentData,
 		},
 	},

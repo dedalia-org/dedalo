@@ -18,19 +18,25 @@
  *      main_component_tipo) has nothing to be judged by: it is not copied (fail
  *      closed, W5 review 4 #7); the named main's frame beside it is kept.
  *   R. root (every grant) still copies everything.
+ *   V. (RDA-041) a withheld project filter is seeded as at any birth: the clone
+ *      is in its author's scope, never without a project.
  *
  * Situation: the ACL identity fixture (reserved scratch users/profile), its
  * profile's dd774 grants set here; scratch records swept after.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { readMatrixRecord } from '../../src/core/db/matrix.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { duplicateSectionRecord } from '../../src/core/section/record/duplicate_record.ts';
+import { getSectionDefaultsSpec } from '../../src/core/section/record/record_defaults.ts';
+import { resolvePrincipal } from '../../src/core/security/permissions.ts';
+import { principalCanAccessRecord } from '../../src/core/security/record_scope.ts';
 import {
 	ACL_NON_ADMIN_PROFILE_ID,
 	ACL_NON_ADMIN_USER_ID,
+	ACL_PROJECT_ID,
 	clearAclIdentityCaches,
 	installAclIdentityFixture,
 	removeAclIdentityFixture,
@@ -42,6 +48,8 @@ const USERS = 'dd128';
 const SECTION = 'test3';
 const TEXT = 'test52';
 const PORTAL = 'test80';
+/** A section with a component_filter that takes the birth default (test3 is excluded from it). */
+const FILTERED = 'test6099';
 /** component_iri — a main whose items carry FIXED dataframe slot (dd560) frames. */
 const IRI = 'test140';
 const FIXED_SLOT = 'dd560';
@@ -113,7 +121,7 @@ describe('a clone carries only what its author may write', () => {
 	afterAll(async () => {
 		for (const { table, section, id } of made) await cleanScratchRecord(section, id, table);
 		// create / duplicate logged NEW activity rows: none may outlive the gate
-		for (const section of [USERS, SECTION]) {
+		for (const section of [USERS, SECTION, FILTERED]) {
 			const ids = made.filter((entry) => entry.section === section).map((entry) => entry.id);
 			await sweepRecordActivityRows(section, ids);
 			expect(await countRecordActivityRows(section, ids)).toBe(0);
@@ -290,9 +298,63 @@ describe('a clone carries only what its author may write', () => {
 		expect(frames.map((entry) => entry.main_component_tipo)).toEqual([IRI]);
 	});
 
+	test('L. a value that is not a list of items is left out of the clone, and the log names it (RDA-196)', async () => {
+		const source = await born('matrix_test', SECTION, {
+			string: {
+				[TEXT]: [{ id: 1, lang: 'lg-spa', value: 'copied' }],
+				test94: { 'lg-spa': 'php-era object' },
+			},
+			meta: { [TEXT]: [{ count: 1 }] },
+		});
+		const info = spyOn(console, 'info').mockImplementation(() => {});
+		try {
+			const copy = await clone('matrix_test', SECTION, source, -1);
+			expect(copy.string).toContain(TEXT); // CONTROL
+			expect(copy.string).not.toContain('test94');
+			const lines = info.mock.calls.map((call) => String(call[0]));
+			const named = lines.filter((line) => line.includes('not a list of items'));
+			expect(named).toHaveLength(1);
+			expect(named[0]).toContain('components_not_carried');
+			expect(named[0]).toContain('tipos=test94 ');
+		} finally {
+			info.mockRestore();
+		}
+	});
+
 	test('R. root copies every component', async () => {
 		const source = await born('matrix_users', USERS, adminColumns());
 		const copy = await clone('matrix_users', USERS, source, -1);
 		expect(copy.relation).toEqual(expect.arrayContaining(['dd131', 'dd244', 'dd1725']));
+	});
+
+	test('V. an author who may not write the PROJECT FILTER can still open the clone (RDA-041)', async () => {
+		const { filterTipo } = await getSectionDefaultsSpec(FILTERED);
+		if (filterTipo === null) throw new Error('the section has no project filter');
+		await grant([
+			{ tipo: FILTERED, section_tipo: FILTERED, value: 2 },
+			{ tipo: filterTipo, section_tipo: FILTERED, value: 1 },
+		]);
+		const project = (id: number) => ({
+			id: 1,
+			type: 'dd675',
+			section_id: id,
+			section_tipo: 'dd153',
+			from_component_tipo: filterTipo,
+		});
+		// The source holds the author's project and one the author does not.
+		const source = await born('matrix_test', FILTERED, {
+			relation: { [filterTipo]: [project(ACL_PROJECT_ID), { ...project(930099), id: 2 }] },
+		});
+		const author = await resolvePrincipal(ACL_NON_ADMIN_USER_ID);
+		expect(await principalCanAccessRecord(FILTERED, source, author, 'read')).toBe(true);
+		const id = await duplicateSectionRecord(FILTERED, source, ACL_NON_ADMIN_USER_ID);
+		made.push({ table: 'matrix_test', section: FILTERED, id });
+		expect(await principalCanAccessRecord(FILTERED, id, author, 'write')).toBe(true);
+		// The birth default of a new record, not the source's list.
+		const record = await readMatrixRecord('matrix_test', FILTERED, id);
+		expect((record?.columns.relation as Record<string, unknown>)[filterTipo]).toEqual([
+			project(ACL_PROJECT_ID),
+		]);
+		expect((record?.columns.meta as Record<string, unknown>)[filterTipo]).toEqual([{ count: 1 }]);
 	});
 });

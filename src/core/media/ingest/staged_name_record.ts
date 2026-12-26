@@ -30,7 +30,7 @@
  * SHAPE. One file per staged name under `<staging dir>/.names/<staged name>`,
  * containing the display name as UTF-8 and nothing else. A directory (not a
  * shared index) so two concurrent uploads into one key_dir never write the same
- * file; dot-prefixed so `listStagedFiles` skips it and `resolveStagedPath`
+ * file; dot-prefixed so `listStagedFilesAsync` skips it and `resolveStagedPath`
  * cannot address it (it accepts `<key_dir>[/thumbnail]/<name>` and nothing else).
  *
  * LIFECYCLE. Written at the moment the staged name is claimed (both doors:

@@ -77,8 +77,10 @@ describe('generated sites are served under a CSP that lets no record value run',
 		expect(policy).not.toContain('unsafe-inline');
 		expect(policy).not.toContain('unsafe-eval');
 		expect(policy).not.toContain('unsafe-hashes');
-		// the data classes name the DECLARED API origin (the example's), never its path
-		expect(d.get('connect-src')).toContain('http://127.0.0.1:3100');
+		// the data classes name the origin the PAGES read from (the example's public_url), never its
+		// path, and never the address only the daemon calls
+		expect(d.get('connect-src')).toContain('https://data.example.org');
+		expect(policy).not.toContain('127.0.0.1');
 		expect(policy).not.toContain('/publication/server_api');
 	});
 
@@ -142,7 +144,7 @@ describe('generated sites are served under a CSP that lets no record value run',
 
 	test('a layout without the declared API origin is REFUSED, not rendered without it', () => {
 		const layout = layoutFrom();
-		const broken = { ...layout, envVars: { ...layout.envVars, PUBLICATION_API_URL: '' } };
-		expect(() => contentSecurityPolicy(broken as never)).toThrow(/PUBLICATION_API_URL/);
+		const broken = { ...layout, envVars: { ...layout.envVars, PUBLICATION_API_PUBLIC_URL: '' } };
+		expect(() => contentSecurityPolicy(broken as never)).toThrow(/PUBLICATION_API_PUBLIC_URL/);
 	});
 });

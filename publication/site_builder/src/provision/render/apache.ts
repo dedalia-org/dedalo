@@ -50,36 +50,33 @@
  * honest. Everything the vhosts need is already on the layout — `layout.serving` is echoed
  * there for precisely this reason.
  *
- * WHAT THIS RENDERER DELIBERATELY DOES NOT OWN. A `letsencrypt` declaration names no
- * certificate path — the schema refuses one (`tls.mode !== 'files'` with a certificate is
- * "a file that names a certificate nobody serves"). So this module does not invent
- * `/etc/letsencrypt/live/<domain>/…`: that is the ACME client's own convention, the
- * fifteenth path literal in a subsystem whose entire point is that paths have one owner,
- * and it would have to be spelled identically in the nginx renderer forever. The ACME
- * client writes its own companion vhost (certbot's `…-le-ssl.conf`), which this
- * provisioner neither stamps nor overwrites; what THIS file owes such a site is a
- * reachable `/.well-known/acme-challenge/` and a header comment saying so out loud, so an
- * operator reading the file learns where the TLS half lives instead of discovering that
- * there isn't one. The seam for changing that is `layout.ts`: the day a certificate path
- * is DERIVED, both renderers read it from there and neither guesses.
+ * THE HTTPS VHOST IS OURS UNDER `letsencrypt` TOO (RDA-626). It used to be left to certbot's
+ * Apache installer, which COPIES the port-80 vhost once: a moved webspace, a changed access rule
+ * or a new CSP then reached port 80 only, and the public address kept the old ones with nothing
+ * reporting it. The certificate paths come from `../certificates.ts`, the one owner nginx reads
+ * too, and only once the host has the pair: Apache refuses its whole configuration over a missing
+ * one. Until then port 80 serves the site and answers the challenge. A copy an earlier run of that
+ * installer left (`…-le-ssl.conf`) loads BEFORE this file and wins: `plan.ts` `orphanedVhosts`
+ * names it.
  */
 
+import { SLUG_PATTERN } from '../../util/slug';
+import { type CertificatePair, productionCertificate } from '../certificates';
 import {
   DESCRIPTION_PATTERN,
   DOMAIN_PATTERN,
   EMAIL_PATTERN,
   INSTANCE_PATTERN,
-  REALM_PATTERN,
-  SURFACES,
   type InstanceLayout,
   type ManifestServing,
+  REALM_PATTERN,
   type SiteLayout,
   type Surface,
+  servedSurfaces,
 } from '../layout';
-import { SLUG_PATTERN } from '../../util/slug';
-import type { Renderer } from './types';
-import { artifact } from './types';
 import { CSP_HEADER_NAME, contentSecurityPolicy } from './csp';
+import type { Renderer } from './types';
+import { artifact, HAND_EDIT_LINES } from './types';
 
 /* ────────────────────────────────────────────────────────────────────────────────────
  * The grammars of everything this module writes into a directive
@@ -336,8 +333,7 @@ function servingVhost(
 
   if (tls) {
     inner.push(
-      comment('mod_ssl and the declared material. Both paths are the declaration\'s: a certificate'),
-      comment('Apache cannot open is a startup failure, which `apachectl configtest` reports'),
+      comment('mod_ssl. A certificate Apache cannot open is a startup failure, which `apachectl -t` reports'),
       comment('before the provisioner ever reloads — the loud failure is the correct one here.'),
       'SSLEngine on',
       `SSLCertificateFile ${pathArg('serving.prod.tls.certificate', tls.certificate)}`,
@@ -371,8 +367,24 @@ function servingVhost(
   );
 
   inner.push(...accessPolicy(layout, site, surface), '', ...dotfileGuards());
+  if (surface === 'prod' && layout.serving.prod.tls.mode === 'letsencrypt') inner.push('', ...acmeChallenge(site));
 
   return section(`<VirtualHost *:${port}>`, inner, '</VirtualHost>');
+}
+
+/**
+ * THE ACME http-01 CHALLENGE, ANSWERED FROM THE WEBSPACE (RDA-111) — as the nginx vhost does.
+ * The document root is the served link, and the web root an operator can give an ACME client is
+ * the webspace: a release is immutable and replaced on every publish, so a challenge file has no
+ * place in one. Without this alias the documented web-root command got a 404 under Apache.
+ * `<Directory>` of the webspace already grants it; the dotfile guard already exempts it.
+ */
+function acmeChallenge(site: SiteLayout): string[] {
+  const directory = `${site.webspace}/.well-known/acme-challenge/`;
+  return [
+    comment('ACME http-01, answered from the WEBSPACE: the served link holds only releases.'),
+    `Alias "/.well-known/acme-challenge/" ${pathArg(`site '${site.slug}'s ACME challenge directory`, directory)}`,
+  ];
 }
 
 /** The plain-HTTP vhost that exists only to move visitors to the TLS one. */
@@ -384,6 +396,29 @@ function redirectToHttpsVhost(site: SiteLayout): string[] {
       `ServerName ${host}`,
       comment('Nothing is served over plain HTTP once a certificate is declared.'),
       `Redirect permanent "/" ${quoted(`https://${site.domain}/`)}`,
+    ],
+    '</VirtualHost>',
+  );
+}
+
+/**
+ * The same, for a certificate that is RENEWED over this port: everything redirects but the
+ * challenge. `RedirectMatch`, because mod_alias runs every `Redirect` before any `Alias`: a
+ * redirect of "/" would take the challenge with it.
+ */
+function redirectAllButChallengeVhost(site: SiteLayout): string[] {
+  const challenge = `${site.webspace}/.well-known/acme-challenge/`;
+  return section(
+    '<VirtualHost *:80>',
+    [
+      `ServerName ${hostArg(`site '${site.slug}'s production hostname`, site.domain)}`,
+      `RedirectMatch permanent "^/(?!\\.well-known/acme-challenge/)(.*)$" ${quoted(`https://${site.domain}/$1`)}`,
+      ...acmeChallenge(site),
+      ...section(
+        `<Directory ${pathArg(`site '${site.slug}'s ACME challenge directory`, challenge)}>`,
+        ['Options None', 'AllowOverride None', 'Require all granted'],
+        '</Directory>',
+      ),
     ],
     '</VirtualHost>',
   );
@@ -438,23 +473,14 @@ function aliasesFor(layout: InstanceLayout, site: SiteLayout): string[] {
 }
 
 /**
- * EVERY ALIAS MUST NAME A SITE THAT EXISTS, AND MUST NOT NAME A HOSTNAME ALREADY SERVED.
+ * EVERY ALIAS MUST NAME A SITE THAT EXISTS. (That no hostname is claimed twice is `derive()`'s.)
  *
  * An alias pointing at a slug this instance does not have would otherwise be rendered
  * nowhere: the declaration says a hostname is handled, the host handles nothing, and the
- * only symptom is a domain that does not resolve to the museum. And an alias equal to a
- * site's own domain (or its preprod hostname) is a SECOND vhost claiming a ServerName
- * Apache already has — the first block wins, silently, and which one is first depends on
- * the order `sites-enabled` happens to be read in.
+ * only symptom is a domain that does not resolve to the museum.
  */
 function assertAliasesAreCoherent(layout: InstanceLayout): void {
   const bySlug = new Set(layout.sites.map(site => site.slug));
-  const served = new Map<string, string>();
-  for (const site of layout.sites) {
-    served.set(site.domain, `site '${site.slug}'s production hostname`);
-    served.set(site.preprodDomain, `site '${site.slug}'s preprod hostname`);
-  }
-
   for (const [alias, slug] of Object.entries(layout.serving.aliases ?? {})) {
     assertGrammar(
       DOMAIN_PATTERN,
@@ -474,14 +500,6 @@ function assertAliasesAreCoherent(layout: InstanceLayout): void {
           `does not declare. The alias would be rendered into no file at all — the declaration ` +
           `would say the hostname is handled and the host would handle nothing. Nothing was ` +
           `rendered.`,
-      );
-    }
-    const collision = served.get(alias);
-    if (collision) {
-      throw new Error(
-        `apache: serving.aliases['${alias}'] is also ${collision}. Two vhosts claiming one ` +
-          `ServerName is not a merge — Apache serves the first one it read, and which that is ` +
-          `depends on the order of sites-enabled. Nothing was rendered.`,
       );
     }
   }
@@ -526,10 +544,8 @@ function header(layout: InstanceLayout, site: SiteLayout, surface: Surface, tlsN
   return [
     comment(`GENERATED by the Dédalo site-builder provisioner (src/provision/render/apache.ts).`),
     comment(''),
-    comment(`DO NOT EDIT. The stamp on the first line is the hash of everything below it, so the`),
-    comment(`next \`provision check\` reports a hand edit rather than silently overwriting it —`),
-    comment(`and \`provision apply\` will refuse to touch this file until the edit is resolved.`),
-    comment(`Change instance.json and re-run the provisioner instead.`),
+    comment(`DO NOT EDIT. The stamp on the first line is the hash of everything below it.`),
+    ...HAND_EDIT_LINES.map(comment),
     comment(''),
     comment(`instance : ${assertGrammar(INSTANCE_PATTERN, 'the instance name', layout.instance, 'It names the file\'s owner in the stamp.')}`),
     ...(description ? [comment(`about    : ${description}`)] : []),
@@ -541,7 +557,7 @@ function header(layout: InstanceLayout, site: SiteLayout, surface: Surface, tlsN
 }
 
 /** One rendered file, from its header down. */
-function renderVhostFile(layout: InstanceLayout, site: SiteLayout, surface: Surface): string {
+function renderVhostFile(layout: InstanceLayout, site: SiteLayout, surface: Surface, awaitingCertificate: boolean): string {
   assertServedPathsAreGuardable(site, surface);
 
   const lines: string[] = [];
@@ -584,15 +600,10 @@ function renderVhostFile(layout: InstanceLayout, site: SiteLayout, surface: Surf
     lines.push(
       ...header(layout, site, surface, [
         '',
-        'TLS is the ACME CLIENT\'S: the declaration names no certificate path (the schema',
-        'refuses one for this mode), so this provisioner does not invent one and does not own',
-        'the HTTPS vhost. certbot writes its own companion file beside this one; that file is',
-        'unstamped and is never touched here. What this file owes it is a reachable',
-        '/.well-known/acme-challenge/ — see the dotfile guard, whose carve-out is exactly that.',
+        ...letsencryptNotice(awaitingCertificate),
         ...acmeContact(tls),
       ]),
-      ...servingVhost(layout, site, surface, 80),
-      ...aliasVhosts(layout, site, 'http'),
+      ...letsencryptVhosts(layout, site, awaitingCertificate),
     );
     return `${lines.join('\n')}\n`;
   }
@@ -607,6 +618,27 @@ function renderVhostFile(layout: InstanceLayout, site: SiteLayout, surface: Surf
     ...aliasVhosts(layout, site, 'http'),
   );
   return `${lines.join('\n')}\n`;
+}
+
+/** What the header of a `letsencrypt` file says of its certificate. */
+function letsencryptNotice(awaitingCertificate: boolean): string[] {
+  if (!awaitingCertificate) return ['TLS from the certificate the ACME client keeps. Plain HTTP answers its challenge', 'and redirects everything else.'];
+  return [
+    'WAITING FOR THE CERTIFICATE (serving.prod.tls.mode: letsencrypt). It is not on this',
+    'host yet, so there is no HTTPS vhost here: Apache refuses its whole configuration over',
+    'a certificate it cannot open. The next apply after the certificate exists renders it.',
+  ];
+}
+
+/** Port 80 alone while the certificate is awaited; then the redirect and the HTTPS vhost. */
+function letsencryptVhosts(layout: InstanceLayout, site: SiteLayout, awaitingCertificate: boolean): string[] {
+  if (awaitingCertificate) return [...servingVhost(layout, site, 'prod', 80), ...aliasVhosts(layout, site, 'http')];
+  return [
+    ...redirectAllButChallengeVhost(site),
+    '',
+    ...servingVhost(layout, site, 'prod', 443, productionCertificate(layout, site) as CertificatePair),
+    ...aliasVhosts(layout, site, 'https'),
+  ];
 }
 
 /**
@@ -659,22 +691,20 @@ export const apacheRenderer: Renderer = {
     return layout.webServer === 'apache';
   },
 
-  render(layout) {
+  render(layout, _manifest, facts) {
     // Checked ONCE, over the whole instance, before any file is built: an alias is a fact
     // about the set of sites, and a per-site check could only ever see its own site.
     assertAliasesAreCoherent(layout);
 
     return layout.sites.flatMap(site =>
-      SURFACES.filter(
-        // A disabled draft surface has no vhost at all — an unauthenticated preprod file
-        // that merely goes unused is one `include` away from publishing a museum's drafts.
-        surface => surface !== 'preprod' || layout.serving.preprod.enabled,
-      ).map(surface =>
+      // A disabled draft surface has no vhost at all — an unauthenticated preprod file
+      // that merely goes unused is one `include` away from publishing a museum's drafts.
+      servedSurfaces(layout).map(surface =>
         artifact(layout, {
           kind: 'apache_vhost',
           path: site.vhostPaths[surface],
           mode: 'hostConfig',
-          body: renderVhostFile(layout, site, surface),
+          body: renderVhostFile(layout, site, surface, facts?.awaitedCertificates?.has(site.slug) ?? false),
         }),
       ),
     );

@@ -25,10 +25,16 @@
  *
  * CORRUPT IS LOUD, NEVER A RESET. A file that cannot be read, does not parse or does not
  * have the exact shape (strict keys, like the registry) rejects with RuntimeStateError from
- * load, and update/remove REFUSE to overwrite it. Silently resetting would erase pending
+ * load, and update REFUSES to overwrite it. Silently resetting would erase pending
  * deletions the panel must show red (Review Focus 3). Deleting a host's file (or the whole
  * directory) by hand is always SAFE: every field is re-derived by the next reconcile/probe
  * from ground truth.
+ *
+ * A FILE LIVES AS LONG AS ITS PAIRING (RDA-489). Removing a host, or pairing another agent
+ * under its name, deletes its file whatever it holds (`forgetHostRuntime`): what was observed
+ * of one machine is never read as another's. The panel reads the REGISTERED hosts' files only,
+ * so a file nobody owns (left by a crash, or written by a round that outlived the removal)
+ * can never turn the panel `runtime_invalid`; the next pairing under that name drops it.
  *
  * Request-independent: no module state; every call reads the files.
  */
@@ -37,6 +43,7 @@ import type { Stats } from 'node:fs';
 import { chmod, lstat, mkdir, readdir, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { isJsonObject } from '../concepts/guards.ts';
+import { reportDegraded } from '../errors/swallow.ts';
 import {
 	JsonFileError,
 	readPrivateJsonText,
@@ -170,8 +177,9 @@ function unknownApi(): ApiRuntime {
 	return { state: 'unknown', release: null, error: null, at: null };
 }
 
-export function loadRuntime(): Promise<Record<string, HostRuntime>> {
-	return loadRuntimeAt(runtimeDir());
+/** Every host file, or only those of `names` (the panel: the registered hosts). */
+export function loadRuntime(names?: readonly string[]): Promise<Record<string, HostRuntime>> {
+	return loadRuntimeAt(runtimeDir(), names);
 }
 
 /** One host's runtime, reading ONLY its own file: another host's bad file never hides it. */
@@ -191,15 +199,33 @@ export function removeHostRuntime(name: string): Promise<void> {
 }
 
 /**
- * Every host's runtime: absent directory → {}; any host file not exactly the shape →
- * RuntimeStateError (never a partial map — the panel shows the store invalid).
+ * removeHostRuntime for a caller whose own work is already done (a host removed or paired):
+ * null when nothing is left, else the sentence that names the file to delete by hand.
  */
-export async function loadRuntimeAt(dir: string): Promise<Record<string, HostRuntime>> {
+export async function forgetHostRuntime(name: string): Promise<string | null> {
+	const [removed] = await Promise.allSettled([removeHostRuntime(name)]);
+	if (removed.status === 'fulfilled') return null;
+	reportDegraded('publication_host', 'runtime_forget', removed.reason, { host: name });
+	return (
+		`the last observed results of '${name}' could not be deleted ` +
+		`(${hostRuntimePath(RUNTIME_DIR_NAME, name)} in the private directory). Delete that file by hand.`
+	);
+}
+
+/**
+ * Every host's runtime (of `names`, when given): absent directory → {}; any host file read that is
+ * not exactly the shape → RuntimeStateError (never a partial map — the panel shows the store
+ * invalid).
+ */
+export async function loadRuntimeAt(
+	dir: string,
+	names?: readonly string[],
+): Promise<Record<string, HostRuntime>> {
 	if (!(await runtimeDirPresent(dir))) return {};
 	const hosts: Record<string, HostRuntime> = {};
 	for (const entry of (await listRuntimeDir(dir)).sort()) {
 		const name = HOST_FILE.exec(entry)?.[1];
-		if (name === undefined) continue;
+		if (name === undefined || names?.includes(name) === false) continue;
 		const runtime = await readHostFile(hostRuntimePath(dir, name));
 		if (runtime !== null) hosts[name] = runtime;
 	}
@@ -227,6 +253,7 @@ export async function updateHostRuntimeAt(
 	return kernelCall(path, () => withJsonFileLockAsync(path, () => applyHostUpdate(path, name, fn)));
 }
 
+/** Delete `name`'s file whatever it holds: its pairing is gone, so nothing in it is anybody's debt. */
 export async function removeHostRuntimeAt(dir: string, name: string): Promise<void> {
 	assertHostName(dir, name);
 	if (!(await runtimeDirPresent(dir))) return;
@@ -236,8 +263,7 @@ export async function removeHostRuntimeAt(dir: string, name: string): Promise<vo
 }
 
 async function applyHostRemoval(path: string): Promise<void> {
-	if ((await readHostFile(path)) === null) return;
-	await rm(path);
+	await rm(path, { force: true });
 	await syncPathAsync(dirname(path), true);
 }
 

@@ -115,6 +115,7 @@ import {
 	MEDIA_SCRIPT_DENY_PATTERN,
 	MEDIA_WORKING_FILE_EXTENSIONS,
 	mediaRoot,
+	refusedSegmentMatcher,
 	ruleBPathPattern,
 } from '../../../core/media/protection.ts';
 import { MEDIA_ACTIVE_DOCUMENT_EXTENSIONS } from '../../../core/media/svg_safety.ts';
@@ -128,15 +129,11 @@ import {
 	type MediaManifest,
 } from '../../../core/publication_host/agent_client.ts';
 import { getHost, RegistryError } from '../../../core/publication_host/registry.ts';
-import { updateHostRuntime } from '../../../core/publication_host/runtime.ts';
+import { pairingOf, updateRuntimeOfPairing } from '../../../core/publication_host/same_pairing.ts';
 import { isAgentMediaRelpath } from '../../../core/publication_host/transport.ts';
 import { engineFailure, hostError, registryError } from '../../../core/publication_host/wire.ts';
-import {
-	type CopyScope,
-	copyScopeJudge,
-	qualityFolderJudge,
-	refusedSegmentMatcher,
-} from './copy_scope.ts';
+import { type CopyScope, copyScopeJudge, qualityFolderJudge } from './copy_scope.ts';
+import { isLocalFileError } from './local_file_error.ts';
 import {
 	type ApplyPlan,
 	applyCopyWith,
@@ -202,7 +199,7 @@ function isReservedRelpath(relpath: string): boolean {
 	return AGENT_RESERVED_TOP_LEVEL.has(relpath.split('/', 1)[0] ?? '');
 }
 
-/** A relpath with a segment no surface serves (copy_scope.ts refusedSegmentMatcher). */
+/** A relpath with a segment no surface serves (protection.ts refusedSegmentMatcher). */
 function refusedSegmentTest(): (relpath: string) => boolean {
 	const isRefused = refusedSegmentMatcher();
 	return (relpath) => relpath.split('/').some(isRefused);
@@ -795,6 +792,20 @@ export function toManifestView(
 	return { entries, irregular, markers: new Set(raw.markers) };
 }
 
+/** A file's own hash; null = it changed while read; 'unreadable' = put, the round names it (RDA-554). */
+async function localSha(
+	file: DesiredFile,
+	sha: (file: DesiredFile) => Promise<string | null>,
+): Promise<string | null> {
+	try {
+		return await sha(file);
+	} catch (error) {
+		// swallow:probe the file is put, and the round names it — never a plan that fails
+		if (isLocalFileError(error)) return 'unreadable'; // no sha256 equals it
+		throw error;
+	}
+}
+
 async function classifyDesired(
 	plan: CopyPlan,
 	file: DesiredFile,
@@ -810,7 +821,7 @@ async function classifyDesired(
 		plan.put.push(file); // decided without hashing
 		return;
 	}
-	const local = await sha(file);
+	const local = await localSha(file, sha);
 	if (local === null) plan.deferred.push(file.path);
 	else if (local === held.sha256) plan.present++;
 	else plan.put.push(file);
@@ -840,7 +851,9 @@ const underPrefix = (p: string, prefix: string): boolean =>
 
 /**
  * The held paths outside the desired set that are STALE (to delete). RCZ-195: a held copy
- * under a link is kept instead, and its key joins `keys` while its record is published here.
+ * under a link is kept instead, and its key joins `keys` — while its record is published here.
+ * Withdrawn, it is stale like any other (RDA-404): the decision reads `pub/`, never the linked
+ * volume, so a broken link takes nothing away.
  */
 async function heldOutsideDesired(
 	held: Iterable<string>,
@@ -852,12 +865,9 @@ async function heldOutsideDesired(
 	const stale: string[] = [];
 	for (const heldPath of held) {
 		if (paths.has(heldPath)) continue;
-		if (!linkedHere(heldPath)) {
-			stale.push(heldPath);
-			continue;
-		}
-		const key = await deepLinks.keyOf(heldPath);
-		if (key !== null) keys.add(key);
+		const key = linkedHere(heldPath) ? await deepLinks.keyOf(heldPath) : null;
+		if (key === null) stale.push(heldPath);
+		else keys.add(key);
 	}
 	return stale;
 }
@@ -1262,9 +1272,11 @@ async function validatedManifest(host: string): Promise<MediaManifest> {
  * The real dependencies of ONE copy round: the paired agent client, the marker store,
  * this host's Rule B (the same classifier and quality override the planner uses), a
  * per-round sha cache (opened lazily and asynchronously: it needs the media root), the
- * lock, the runtime file. Build it per round — never share it across rounds.
+ * lock, the runtime file. Build it per round — never share it across rounds: it records only
+ * while `host` still holds the pairing the round began under (publication_host/same_pairing.ts).
  */
-export function realCopyDeps(): CopyDeps {
+export function realCopyDeps(host: string): CopyDeps {
+	const pairing = pairingOf(host);
 	let cache: Promise<ShaCache> | null = null;
 	return {
 		put: hostMediaPut,
@@ -1282,9 +1294,13 @@ export function realCopyDeps(): CopyDeps {
 			withTargetLock(mediaCopyTargetLockKey(host), work, {
 				mode: { boundMs: MEDIA_COPY_LOCK_BOUND_MS },
 			}),
-		updateRuntime: async (host, fn) =>
-			(await updateHostRuntime(host, (cur) => ({ ...cur, media_copy: fn(cur.media_copy) })))
-				.media_copy,
+		updateRuntime: async (name, fn) =>
+			(
+				await updateRuntimeOfPairing(name, pairing, (cur) => ({
+					...cur,
+					media_copy: fn(cur.media_copy),
+				}))
+			).media_copy,
 		now: () => new Date(),
 	};
 }
@@ -1294,17 +1310,17 @@ export function realCopyDeps(): CopyDeps {
  * the host lane; any other caller wraps plan + apply in inMediaCopyLane
  * (media_copy_worker.ts), so it never applies a stale plan beside a hook run.
  */
-export function applyCopy(
+export async function applyCopy(
 	host: string,
 	plan: ApplyPlan,
 	takeWithdrawn?: () => readonly string[],
 ): Promise<CopyApplyReport> {
-	return applyCopyWith(realCopyDeps(), host, plan, { takeWithdrawn });
+	return applyCopyWith(realCopyDeps(host), host, plan, { takeWithdrawn });
 }
 
 /** Withdraw `keys` on `host` at once, outside the lane (media_copy_apply.ts withdrawNowWith). */
-export function withdrawNow(host: string, keys: readonly string[]): Promise<number> {
-	const deps = realCopyDeps();
+export async function withdrawNow(host: string, keys: readonly string[]): Promise<number> {
+	const deps = realCopyDeps(host);
 	return withdrawNowWith(
 		{
 			...deps,
@@ -1341,12 +1357,12 @@ export async function withdrawStrayMarkers(host: string): Promise<number> {
 }
 
 /** One worker run for one host: withdraw the hook's keys first, then plan + apply. */
-export function syncHost(
+export async function syncHost(
 	host: string,
 	withdrawnKeys: readonly string[],
 	takeWithdrawn?: () => readonly string[],
 ): Promise<CopyApplyReport | null> {
-	const deps = realCopyDeps();
+	const deps = realCopyDeps(host);
 	return syncHostWith(
 		{
 			takesCopy: (name) => hostTakesCopy(name),

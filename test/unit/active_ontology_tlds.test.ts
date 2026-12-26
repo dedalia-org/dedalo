@@ -46,6 +46,12 @@ const READ_PANEL_TLDS =
 	"const body = await dispatchGetWidgetValue(ADMIN, { model: 'update_ontology' });" +
 	'console.log(JSON.stringify(body.data.active_ontology_tlds));';
 
+const READ_PANEL_DEFAULT =
+	"const { dispatchGetWidgetValue } = await import('./src/core/area_maintenance/widgets/registry.ts');" +
+	'const ADMIN = { userId: -1, isGlobalAdmin: true, isDeveloper: true };' +
+	"const { data } = await dispatchGetWidgetValue(ADMIN, { model: 'update_ontology' });" +
+	'console.log(JSON.stringify([data.default_ontology_tlds, data.default_from_providers, data.active_ontology_tlds]));';
+
 function bootConfigWith(
 	env: Record<string, string | undefined>,
 	snippet: string = READ_CONFIG_KEY,
@@ -180,6 +186,32 @@ describe('update_ontology panel wire key (WC-028)', () => {
 		);
 		expect(boot.exitCode).toBe(0);
 		expect(JSON.parse(boot.stdout)).toEqual(['dd', 'oh', 'ontology', 'ontologytype']);
+	});
+
+	test('RDA-1090: a master with a provider opens with what the provider lists, the rest offered', () => {
+		const defaultOn = (isServer: string, tlds?: string[]) => {
+			const boot = bootConfigWith(
+				{
+					ACTIVE_ONTOLOGY_TLDS: 'dd,rsc,oh',
+					DEDALO_PREFIX_TIPOS: undefined,
+					IS_AN_ONTOLOGY_SERVER: isServer,
+					// a closed local port: the panel's probe fails at once
+					ONTOLOGY_SERVERS: JSON.stringify([
+						{ name: 'beta', url: 'http://127.0.0.1:9/json/', code: 'zz-code', tlds },
+					]),
+				},
+				READ_PANEL_DEFAULT,
+			);
+			expect(boot.stderr === '' || boot.exitCode === 0, boot.stderr).toBe(true);
+			return JSON.parse(boot.stdout);
+		};
+		const tracked = ['dd', 'rsc', 'oh', 'ontology', 'ontologytype'];
+		// `tch` is listed and not active: the automatic update does not take it either
+		expect(defaultOn('true', ['rsc', 'dd', 'tch'])).toEqual([['dd', 'rsc'], true, tracked]);
+		expect(defaultOn('true', ['rsc', 'matrix_dd'])).toEqual([['rsc', 'matrix_dd'], true, tracked]);
+		// a code-only entry is no provider; an ordinary installation is no master
+		expect(defaultOn('true')).toEqual([[...tracked, 'matrix_dd'], false, tracked]);
+		expect(defaultOn('false', ['rsc'])).toEqual([[...tracked, 'matrix_dd'], false, tracked]);
 	});
 
 	test('the panel distinguishes a CONFIGURED list from the engine fallback', () => {

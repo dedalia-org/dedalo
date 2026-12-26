@@ -227,6 +227,46 @@ is a regular file (a stack installed before 2026-12-20), the tree's generator
 nothing issued, nothing reloaded, the top-level names left as relative links that the old mount
 resolves identically. A pair it refuses (its key is not the certificate's), or one still flat
 after it, is this refusal: nothing backed up, re-pinned or recreated. `--check` names the move
-and makes none. Version skew: an engine older than addendum 2026-12-18 shows *interrupted*; a
+and makes none; since 2026-12-23 (RDA-356) it judges the pair as the real run does and refuses
+with the same detail. Version skew: an engine older than addendum 2026-12-18 shows *interrupted*; a
 later one `unknown_detail` until its own release knows this id. Gate: `image_update_script_native`
 ("the served certificate's layout").
+
+## Addendum 2026-12-23 — an earlier installer's Let's Encrypt override is brought up to date (owner ruling 2026-12-23)
+
+`deploy/dedalo-image-update.sh` step 1c rewrites `compose.override.yaml` with this checkout's text
+when an earlier installer wrote it and nobody edited it: its first line is the docker route's stamp
+AND the sha256 of the rest is one of the texts an installer wrote (`deploy/dedalo-image-lib.sh
+DEDALO_INSTALL_OVERRIDE_FORMER`). The stamp alone survives an edit, so it proves nothing. Any other
+file is kept and named. The host updater does the same at the start of a pass, except while a build
+has the checkout on another release: a pre-pin override made every compose call refuse, so the pass
+ended before it could run the update. Every update of such a stack then runs `up -d --no-build
+--no-deps certbot` (step 7b) and `… nginx` (step 10); compose recreates them only when their
+definition changed. `last_outcome.detail` keeps its enum: `service_pin_failed` (`status: failed`,
+nothing re-pinned) now ALSO means the override could not be written or the renewal service could
+not be started; `site_render_failed` ALSO that nginx did not stay up on the new override.
+`--check` judges the stack over the text a real run would write and changes no file. Gates:
+`operator_image_pin_tripwire` 7, `image_update_script_native`, `image_updater_host_native`.
+
+## Addendum 2026-12-23 — an image update runs the ancillary phase; `ancillary_failed` (RDA-261, owner decision)
+
+After the health check went green and the pin is confirmed, `deploy/dedalo-image-update.sh` runs the
+engine's ancillary phase once in the new container (`scripts/ops/ancillary_phase.ts`), then restarts
+the engine. `last_outcome.detail` gains `ancillary_failed`, always with `status: green`: the new
+version stays, and the tools registry, the search stores or the media rules are still owed. An engine
+without the id reads it as `unknown_detail`, the status standing. The panel shows that outcome as a
+warning with the command that runs the phase again (`--ancillary`). `green / healthy` now also means
+the phase finished. The script's exit code for `ancillary_failed` is 3. Gates:
+`image_update_script_native` (RDA-261), `update_run_ancillary_native`, client `test_update_code`.
+
+## Addendum 2026-12-24 — nginx holds the copy script of the engine that runs; an edited site is kept (RDA-877, RDA-878, RDA-883)
+
+Host behaviour only: `last_outcome` keeps its enums. After a healthy update nginx is also recreated
+when its container still holds the previous release's `deploy/dedalo-media-rules.sh` (a file mount is
+pinned at container start). A rollback, a run that failed after it recreated nginx, and `--recover`
+after a kill over the new site put the previous release's script back into the checkout (from the running nginx, else from the tag
+`v<from>`) and recreate nginx on it; when none is found, the message names the loss and the way out.
+The generated site carries the sha256 of its own text on line 2: an edited one is kept, one from
+before that line is replaced and kept as `….replaced`. Its body limits are the
+`DEDALO_PROXY_BODY_LIMITS` of `.dedalo.env`; `--site` renders and serves it again on the installed
+version. Gates: `image_update_script_native`, `install_stack_nginx_native`.

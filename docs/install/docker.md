@@ -187,7 +187,7 @@ Everything stays in the checkout and in Docker:
 | `deploy/nginx.docker.generated.conf` | the full stack's site: the same routes, headers and media gate as a production site, with **both media includes on** |
 | `deploy/certs/` | the certificate material (`0700`): the local CA, and in `deploy/certs/served/` the key and certificate nginx serves — the only directory of it nginx mounts (`/etc/dedalo/certs` in the container; key `0600`). Let's Encrypt keeps its certificate in the `dedalo_letsencrypt` volume |
 | `.dedalo-install/` | the installer's record of this install, for `--resume` and `--abort` |
-| volumes `dedalo_*` | the data: `dedalo_pgdata` (the database), `dedalo_media`, `dedalo_private` (`.env`, sessions, state), `dedalo_backups`, `dedalo_client` (derived: republished at every start), `dedalo_socket`; with Let's Encrypt, `dedalo_letsencrypt` |
+| volumes `dedalo_*` | the data: `dedalo_pgdata` (the database), `dedalo_media`, `dedalo_private` (`.env`, sessions, state), `dedalo_backups`, `dedalo_client` (derived: republished at every start), `dedalo_nginx_rules` (derived: nginx's own checked copies of the media rules), `dedalo_socket`; with Let's Encrypt, `dedalo_letsencrypt` |
 
 The engine's own configuration is not in `.dedalo.env`: it is `/private/.env`, inside the `private` volume, written by the engine steps.
 
@@ -195,7 +195,7 @@ The engine's own configuration is not in `.dedalo.env`: it is `/private/.env`, i
 
 | Step | What it does | Verify by hand |
 | --- | --- | --- |
-| `stack_preflight` | refuses, before anything is pulled or written: Docker or Compose v2 missing, a daemon this user cannot reach, under 8 GiB free, a Dédalo instance already here (the `dedalo_private` volume), stack files of an earlier install (`.dedalo.env`, `compose.override.yaml`), an image version that is not the installer's, an official image without `cosign`, an official image the registry does not publish for this release, or any official image for a development build (see [which official image the installer asks for](#which-official-image-the-installer-asks-for)), an institution certificate that does not check out | the refusal names each problem |
+| `stack_preflight` | refuses, before anything is pulled or written: Docker or Compose v2 missing, a daemon this user cannot reach, under 8 GiB free, a Dédalo instance already here (the `dedalo_private` volume), stack files of an earlier install (`.dedalo.env`, `compose.override.yaml`), an image version that is not the installer's, an official image without `cosign`, an official image the registry does not publish for this release, or any official image for a development build (see [which official image the installer asks for](#which-official-image-the-installer-asks-for)), an institution certificate that does not check out, or backup scripts the containers could not run | the refusal names each problem |
 | `stack_image` | pulls the image and verifies its `cosign` signature and its version label — or builds it here with `--image-source build` through [the local builder](#a-local-build), printing each build step as it starts (a first build takes about 2 to 6 minutes on 2 CPUs, longer on a slow network or disk). The verified digest is pinned: a re-pull between the check and the run is refused | `docker image ls <image>` |
 | `stack_tls` | Let's Encrypt (certbot in its own container, `--standalone` on port 80, before nginx exists), a local CA (`deploy/dedalo-tls-rotate.sh --mode local-ca`), or your files copied into `deploy/certs` | `ls deploy/certs`, or `docker volume ls \| grep letsencrypt` |
 | `stack_files` | writes `.dedalo.env`, `compose.override.yaml` and the generated nginx site | the three files exist; `.dedalo.env` is `0600` |
@@ -213,7 +213,7 @@ sh install.sh --route docker --resume                              # fix the cau
 sh install.sh --route docker --abort --confirm-database dedalo     # undo this install
 ```
 
-`--abort` stops the stack and removes only what this install created: the files it wrote, the certificates it made, and the volumes it created (the database volume only with `--confirm-database`). The images are kept, and the abort names those it finds on the machine (of the stack's PostgreSQL and nginx images and the Dédalo image: an install stopped early may never have pulled nginx) with the `docker image rm` command that reclaims the space — on a completed install without the PostgreSQL image, whose container keeps running with the data until you remove the instance. A **completed** install is a live instance: `--abort` then undoes only the steps after `stack_engine` — it removes the `dedalo`, `nginx` and `backup` containers (and `certbot`) that exist, while PostgreSQL keeps running with the data — and `--resume` starts them again. An install stopped inside `stack_up` before the `dedalo` container ever started has not served, and `--abort` removes it whole, database included. Removing a completed install is a job by hand: [Removing the stack](#removing-the-stack). See [Resume and abort](installer_reference.md#resuming-an-install-resume).
+`--abort` stops the stack and removes only what this install created: the files it wrote, the certificates it made, and the volumes it created (the database volume only with `--confirm-database`). The images are kept, and the abort names those it finds on the machine (of the stack's PostgreSQL and nginx images and the Dédalo image: an install stopped early may never have pulled nginx) with the `docker image rm` command that reclaims the space — on a completed install without the PostgreSQL image, whose container keeps running with the data until you remove the instance. A **completed** install is a live instance: `--abort` then undoes only the steps after `stack_engine` — it removes the `dedalo`, `nginx` and `backup` containers (and `certbot`) that exist, while PostgreSQL keeps running with the data — and `--resume` starts them again. After an [image update](#upgrading) it starts the version the update pinned in `.dedalo.env`, not the one you installed: it checks that image's version label and, for an official image, its signature again, so it needs the network. `ddc up -d` starts the same stack without the installer. Never put an older `DEDALO_VERSION` back to make a resume pass: the database may already be the newer release's. An install stopped inside `stack_up` before the `dedalo` container ever started has not served, and `--abort` removes it whole, database included. Removing a completed install is a job by hand: [Removing the stack](#removing-the-stack). See [Resume and abort](installer_reference.md#resuming-an-install-resume).
 
 A `--resume` runs in line mode, not on the full screen, and asks again on the terminal for the secrets the remaining steps need.
 
@@ -235,7 +235,13 @@ The installer generates no secret for you to keep: `.dedalo.env` and the `privat
 
 Every image that is not Dédalo's own is **pinned** in the stack file as `name:<version>@sha256:<digest>`: the readable version plus the exact bytes. Two installs of the same release run the same PostgreSQL, nginx and certbot, and a tag that moves upstream changes nothing on your machine. The pins move with Dédalo releases: update the checkout, and the next [image update](#upgrading) reconciles every service whose running image is not the stack file's pin (pulling the pin and recreating that one service), so an install never runs a release's engine beside another release's PostgreSQL or nginx; `ddc up -d` after a checkout update does the same by hand. The installer reads the images from the stack file, so it pulls, checks and names exactly these.
 
-**An install with Let's Encrypt made before the pins** has a `compose.override.yaml` that declares its own `certbot` service with the unpinned `certbot/certbot` image. Merged over the updated stack file, that service stays switched off: the next `ddc down` and `ddc up -d` would no longer start the certificate renewal, and the certificate would expire about 90 days later. The image updater refuses to drive such a stack and prints the repair. Do it before the next `ddc up -d`: in `compose.override.yaml`, replace every line from `  certbot:` down to (not including) the top-level `volumes:` line with
+**A `compose.override.yaml` written for Let's Encrypt by an earlier installer** is brought up to date by the next [image update](#upgrading), when nobody edited it: the updater compares the file, byte for byte, with what the installers wrote, replaces it with this checkout's text, and brings the `certbot` and `nginx` services to it. The host updater does the same on its next pass. A file you edited is left alone, and the update says so. Compare it with the current text yourself:
+
+```shell
+bash -c '. deploy/dedalo-image-lib.sh; dedalo_install_override_text'
+```
+
+An edited override from before the pins still declares its own `certbot` service with the unpinned `certbot/certbot` image. Merged over the updated stack file, that service stays switched off: the certificate renewal would not start again, and the certificate would expire about 90 days later. The image updater refuses to drive such a stack and prints the repair. Do it before the next `ddc up -d`: in `compose.override.yaml`, replace every line from `  certbot:` down to (not including) the top-level `volumes:` line with
 
 ```yaml
   certbot:
@@ -244,7 +250,52 @@ Every image that is not Dédalo's own is **pinned** in the stack file as `name:<
 
 then run `ddc up -d` and check that `ddc ps certbot` shows the service *Up*.
 
-The two optional services are behind compose profiles, so they do **not** start unless you ask for them (`ddc --profile diffusion up -d`, `ddc --profile rag up -d`).
+The two optional services are behind compose profiles, so they do **not** start unless you ask for them. Each one needs its password in `.dedalo.env` before its first start (without it the service refuses to start and names the key), and the engine needs the matching connection keys in `/private/.env`.
+
+**MariaDB, the publication target.** Add to `.dedalo.env`:
+
+```dotenv
+DEDALO_DIFFUSION_DB_PASSWORD=<a password you choose>
+```
+
+and to `/private/.env` (inside the `private` volume), with the same password:
+
+```dotenv
+DEDALO_DIFFUSION_DB_HOST=mariadb
+DEDALO_DIFFUSION_DB_USER=dedalo_pub
+DEDALO_DIFFUSION_DB_PASSWORD=<the same password>
+```
+
+The service creates the database `web_dedalo`; another name or user goes into `.dedalo.env` first (`DEDALO_DIFFUSION_DB_NAME`, `DEDALO_DIFFUSION_DB_USER`). Then:
+
+```shell
+ddc --profile diffusion up -d
+ddc restart dedalo
+```
+
+**pgvector, the [semantic index](../administration/ai/rag_cookbook.md).** Add to `.dedalo.env`:
+
+```dotenv
+DEDALO_RAG_DB_PASSWORD_CONN=<a password you choose>
+```
+
+and to `/private/.env`, with the same password:
+
+```dotenv
+DEDALO_RAG_DB_HOSTNAME_CONN=pgvector
+DEDALO_RAG_DB_NAME=dedalo7_rag
+DEDALO_RAG_DB_USERNAME_CONN=dedalo_rag
+DEDALO_RAG_DB_PASSWORD_CONN=<the same password>
+```
+
+Then:
+
+```shell
+ddc --profile rag up -d
+ddc restart dedalo
+```
+
+The service creates the empty database, and the engine creates its tables the first time it indexes a record. A service whose data already exists keeps the password it was created with: changing the line in `.dedalo.env` later does not change it.
 
 **A new PostgreSQL, pgvector or MariaDB major is not a pin bump.** The major version of these three images is the format of the data on disk: a `postgres:19` container refuses a volume written by `postgres:18`, and MariaDB likewise. Dédalo's dependency updater therefore never proposes such a major (only minors and digest refreshes), and the [image updater](#upgrading) refuses to recreate one of these services when the stack file's major differs from the one running. Moving to a new major is a migration you run on purpose, with the engine stopped: dump the database with the old server (the stack's `backup` service writes a verified dump), stop the stack, move the old data volume aside, start the new major on an empty volume and restore the dump into it (`pg_upgrade` between two running servers is the alternative on a host that has both binaries) — then update the checkout to the release whose stack file pins the new major, and `ddc up -d`. The engine's own restore door does the restore half, run in the container: [Restoring a database dump in a container](#restoring-a-database-dump-in-a-container).
 
@@ -285,10 +336,10 @@ Production serving is socket-only, and a socket in the container's private `/tmp
 
 ### 3. The engine writes the media rules; nginx reads them
 
-Media access control is enforced by the **web server**, using rule files the **engine generates** into `MEDIA_PATH`. So both containers mount the same media volume: the engine read-write (it writes the rules and the marker store), nginx read-only. nginx never reads the engine's files as configuration: when it starts, `deploy/dedalo-media-rules.sh` (mounted into the nginx container) checks that they are exactly this release's rules and makes its own copies in the `nginx_rules` volume, and the generated site includes those copies — `/etc/nginx/dedalo/docker/media_protection_map.conf` at `http{}` scope and `/etc/nginx/dedalo/docker/media_protection.conf` in the server. While nginx runs, the script looks at the files every few seconds: a changed media access mode, an update's new rules and a renewed certificate are taken, tested and loaded without a command. `ddc logs nginx` says when. If the engine's files are missing or are not this release's, nginx keeps the rules it is serving; at a start it serves the media to logged-in users only until they can be copied. It never serves media without a gate. The site includes the copies in **every** mode: with the media access mode off they still hold the hardening alone (no scripts, active documents or working files served, uploaded SVG as a download) without the access gate.
+Media access control is enforced by the **web server**, using rule files the **engine generates** into `MEDIA_PATH`. So both containers mount the same media volume: the engine read-write (it writes the rules and the marker store), nginx read-only. nginx never reads the engine's files as configuration: when it starts, `deploy/dedalo-media-rules.sh` (mounted into the nginx container) checks that they are exactly this release's rules and makes its own copies in the `nginx_rules` volume, and the generated site includes those copies — `/etc/nginx/dedalo/docker/media_protection_map.conf` at `http{}` scope and `/etc/nginx/dedalo/docker/media_protection.conf` in the server. While nginx runs, the script looks at the files every few seconds: a changed media access mode and a renewed certificate are taken, tested and loaded without a command. The script knows the rules of one release, and a running container keeps the script it started with, so an image update that brings another script recreates `nginx` once the new engine is healthy. `ddc logs nginx` says when. If the engine's files are missing or are not this release's, nginx keeps the rules it is serving; at a start it serves the media to logged-in users only until they can be copied. It never serves media without a gate. The site includes the copies in **every** mode: with the media access mode off they still hold the hardening alone (no scripts, active documents or working files served, uploaded SVG as a download) without the access gate.
 
 !!! note "The site follows the image"
-    `deploy/nginx.docker.generated.conf` is written by the installer's `stack_files` step, and every [image update](#upgrading) renders it again (step 8) with the **new image's** own renderer and the answers the installer recorded in `.dedalo-install/`, so the site always matches the engine it fronts. A stack installed by an earlier release gets this release's site from its first image update once the checkout is updated (the update script is a host-side file). Keep `.dedalo-install/`: without it the update cannot render the site and stops before anything changes. A file that does not start with the installer's stamp line (`# dedalo-install docker …`) was edited by hand: the update keeps it and prints the command that renders this release's site, for you to compare and put in place.
+    `deploy/nginx.docker.generated.conf` is written by the installer's `stack_files` step, and every [image update](#upgrading) renders it again (step 8) with the **new image's** own renderer and the answers the installer recorded in `.dedalo-install/`, so the site always matches the engine it fronts. A stack installed by an earlier release gets this release's site from its first image update once the checkout is updated (the update script is a host-side file). Keep `.dedalo-install/`: without it the update cannot render the site and stops before anything changes. **Do not edit it**: an edited file is kept as it is and stops following the image. Its second line is the sha256 of the lines below, which is how the update recognises an edit; a file without the installer's first line (`# dedalo-install docker …`) is kept too. The update says so and names the command that renders this release's site. A site written by a release before this one has no such second line: the update replaces it and keeps the old one as `….generated.conf.replaced`, so compare the two if you had edited it.
 
 !!! warning "nginx reads media through the engine's group"
     The engine runs as `bun` (uid/gid `1000`) under `umask 0027`, so every media file is `640` inside `750` directories. nginx's workers run as `nginx`, so the stack puts that user into a gid-`1000` group inside the nginx container before nginx starts — the `addgroup` calls at the head of the service's `command:`. Keep them if you replace the command. `group_add: ["1000"]` does **not** do this (it reaches only the master process), and never "fix" a `403` with `chmod o+r`: it makes media world-readable.
@@ -387,6 +438,8 @@ Then install with `--image-source custom --image-repository registry.example.org
 
 Building here needs this checkout and the network to fetch the base image, the system packages and the JavaScript dependencies. The first build is slow and parks several gigabytes of build cache (`docker builder prune -af` reclaims it once the build is done). Updates rebuild from the release's git tag, so the checkout must keep its git remote.
 
+The image is readable by its own user whatever the access rights of the checkout, even when it was cloned under `umask 077`. Three backup scripts are the exception: the `backup` service runs them from the checkout itself, so they must be open to others (`chmod a+rx`). The installer checks them and names the command.
+
 The installer and every later update build the same way, through one builder: `deploy/dedalo-image-build.sh` archives the checkout's last commit (`git archive`) into `.dedalo-install/image-context`, builds that directory, and removes it afterwards. So the image carries **committed files only** — an uncommitted edit, an untracked file, `.dedalo.env` or a certificate never reach it — and it reports the release of that commit — its git tag (`7.0.1`, `7.0.0-beta.7`), or `X.Y.Z.dev` for a commit without one — and the commit date. Its labels are its own: `org.opencontainers.image.version` is the tag and `org.opencontainers.image.revision` the commit; `source`, `url`, `description` and `licenses` name Dédalo (its repository, its site, `AGPL-3.0-only`) — never the labels of the Bun base image it starts from. Its `/health` shows `install_digest: null`: that field names the release archive a tree update installed, and a local build has none. To build by hand, use the same command:
 
 ```shell
@@ -406,7 +459,7 @@ The image half of `.dedalo.env` is the contract the image updater reads:
 | `DEDALO_VERSION` | the version this installation runs — the image tag | `7.0.1` or `7.0.0-beta.7` (a prerelease) |
 | `DEDALO_IMAGE_MODE` | `pull` (a registry) or `build` (a local build) | `pull` |
 | `DEDALO_IMAGE_VERIFY` | `cosign` (check Dédalo's signature on every pull) or `none` | `cosign` |
-| `DEDALO_PROXY_BODY_LIMITS` | optional: the request-body limits you gave the stack's nginx, when you raised them (`api=<bytes>,upload=<bytes>`) | `api=18874368,upload=301989888` |
+| `DEDALO_PROXY_BODY_LIMITS` | optional: the request-body limits of the stack's nginx, when the defaults are not enough (`api=<bytes>,upload=<bytes>`, each a whole number of MiB); [how to raise them](#configuration) | `api=18874368,upload=301989888` |
 
 `DEDALO_VERSION` is a **pin**: the stack runs exactly that version until the [image updater](#upgrading) moves it. The one time you edit it by hand is [a rollback after a green update](#rolling-back-by-hand).
 
@@ -419,7 +472,10 @@ Process environment wins over `/private/.env`, so the compose file is the place 
 
 The `dedalo` service also declares where its image came from (`DEDALO_CONTAINER_IMAGE`, `DEDALO_CONTAINER_IMAGE_MODE`, mirrored from `.dedalo.env`) and where it publishes its client (`DEDALO_CLIENT_PUBLISH_DIR`). Keep all three: the panel reads the first two, and without the third nginx serves an empty `client` volume.
 
-The stack's nginx files limit request bodies to the engine's default caps plus headroom: 9 MiB on every request, 288 MiB on an API upload chunk. The `dedalo` service records those limits as `DEDALO_PROXY_BODY_LIMITS`, and the Maintenance **Check config** card compares them with the engine's live caps. If you raise `SERVER_MAX_JSON_BODY_AUTH_BYTES` or `SERVER_MAX_BODY_BYTES` in `/private/.env`, the card names the nginx limit the new cap needs. Set it in the nginx file you mount, then set `DEDALO_PROXY_BODY_LIMITS` in `.dedalo.env` to the same values, and recreate the stack.
+The stack's nginx files limit request bodies to the engine's default caps plus headroom: 9 MiB on every request, 288 MiB on an API upload chunk. The `dedalo` service records those limits as `DEDALO_PROXY_BODY_LIMITS`, and the Maintenance **Check config** card compares them with the engine's live caps. If you raise `SERVER_MAX_JSON_BODY_AUTH_BYTES` or `SERVER_MAX_BODY_BYTES` in `/private/.env`, the card names the nginx limit the new cap needs. Set both limits in `DEDALO_PROXY_BODY_LIMITS` in `.dedalo.env`, then:
+
+- **the full stack** (it serves `deploy/nginx.docker.generated.conf`): run `./deploy/dedalo-image-update.sh --site`. It renders the site again with those limits, tests it, and recreates `dedalo` and `nginx`. No version changes, and every later image update keeps the limits. Never write them into the generated file.
+- **a stack that serves its own nginx file** (the trial's `deploy/nginx.simple.conf`, or yours): set the same limits in that file, then recreate the stack.
 
 To read what the installer wrote:
 
@@ -437,7 +493,7 @@ The certificate nginx serves is the one `stack_tls` provided:
 !!! note "How the key and the certificate are replaced together"
     `deploy/certs/served/` holds each pair as one generation directory (`gen-<UTC stamp>-<pid>-<n>/`) and a **relative** link, `current`, to the one being served; `privkey.pem` and `fullchain.pem` there are links through `current`, and `deploy/certs/privkey.pem` / `fullchain.pem` are links to them. A rotation writes the new pair into a new generation, then switches `current` in **one rename** — the key and the certificate change together, never one without the other — and checks through the served names that the new pair matches before it reloads nginx. If that check fails it switches back. It keeps the generation before (`previous`) and deletes older ones only after a successful switch. Put a certificate in with the script (`--mode existing`), never by copying files over the served names.
 
-    A stack installed before 2026-12-20 has the key and certificate as plain files in `deploy/certs/`, which the new nginx mount does not reach. Every run of the script turns them into a generation first, with the same bytes and without changing what is served; `--mode migrate` does only that. The [image updater](#upgrading) runs it itself before anything else, and so does a re-run of the installer. The old stack file reads the converted directory the same way, so converting before you update is safe. **If you update the checkout by hand** (`git pull`, or an image updater from before this change), convert first, then recreate the two containers whose mounts changed:
+    A stack installed before 2026-12-20 has the key and certificate as plain files in `deploy/certs/`, which the new nginx mount does not reach. Every run of the script turns them into a generation first, with the same bytes and without changing what is served; `--mode migrate` does only that. The [image updater](#upgrading) runs it itself before anything else, and so does a re-run of the installer. The old stack file reads the converted directory the same way. A pair whose key is not the certificate's cannot be converted: the script names the modes that replace it. **If the checkout reaches this release any other way, convert it yourself, once the release's files are there and before the next `ddc up -d`.** The scripts of 7.0.0-beta.10 and earlier have no `migrate` mode, so converting first is not possible with them. That is: after `git pull` or `git checkout v<version>`; and after an update in `build` mode started by an image updater from before this change, which checks the release out itself and ends green with the pair still unconverted. Then recreate the two containers whose mounts changed:
 
     ```bash
     bash deploy/dedalo-tls-rotate.sh --mode migrate --dir deploy/certs
@@ -451,11 +507,13 @@ TLS is not optional on this route: `SESSION_COOKIE_SECURE` is `true`, so over pl
 !!! note "The local CA: one step on each staff computer"
     A local certificate authority is trusted only where you install it, so until you do, browsers warn about the site. Install `deploy/certs/dedalo-local-ca.pem` on each computer that uses Dédalo. The authority can certify exactly the names it was issued for (the server name, any extra `--host` addresses, `localhost`) — not even a name below one of them, so no name may lie inside another (`museo.lan` with `dedalo.museo.lan` is refused): the key that stays on the server, `deploy/certs/dedalo-issuing-ca.key`, signs under that restriction, and the key of the authority itself is deleted the moment it has signed. Keep `deploy/certs/` private all the same — never committed, never inside an image. If the key may have escaped, rotate it.
 
+    It is made for browsers: [another Dédalo server can reach this one](troubleshooting.md#local-ca-server-to-server) only when the site has names and no IP address, and when that server trusts the authority.
+
     An authority issued before 2026-10-16 is not restricted: its key, `deploy/certs/dedalo-local-ca.key`, can mint a certificate for any hostname. It keeps working; your next rotation replaces it with a restricted one.
 
 ### Renewing the local-CA certificate
 
-The site certificate lives 397 days; the authority lives ten years. Renewing re-issues the site certificate from the SAME authority, so nothing changes on the staff computers. On this route nothing renews it for you: put a reminder in your calendar, or run the renewal from a monthly cron job, because it does nothing until the certificate is inside its last 30 days:
+The site certificate lives 397 days; the authority lives ten years. Renewing re-issues the site certificate from the SAME authority, so nothing changes on the staff computers. On this route nothing renews it for you: put a reminder in your calendar, or run the renewal from a weekly cron job. It does nothing until the certificate is inside its last 30 days, so it must run more often than that: a monthly job can miss the whole window, and one failed run then leaves an expired certificate.
 
 ```shell
 deploy/dedalo-tls-rotate.sh --mode renew --compose-file docker-compose.yml
@@ -464,7 +522,7 @@ deploy/dedalo-tls-rotate.sh --mode renew --compose-file docker-compose.yml
 Run it from the checkout directory. It reloads nginx inside the stack, so `docker` must be on the job's `PATH` — cron's default `PATH` often lacks it (on macOS it is in `/usr/local/bin` or `/opt/homebrew/bin`), for example:
 
 ```cron
-0 3 1 * * cd /srv/dedalo && PATH=/usr/local/bin:/usr/bin:/bin deploy/dedalo-tls-rotate.sh --mode renew --compose-file docker-compose.yml --quiet
+0 3 * * 1 cd /srv/dedalo && PATH=/usr/local/bin:/usr/bin:/bin deploy/dedalo-tls-rotate.sh --mode renew --compose-file docker-compose.yml --quiet
 ```
 
 If the new certificate is in place but nginx could not be reloaded, the run exits with status 3 (cron mails the error to the crontab's owner when mail is set up). Every later run tries the reload again and exits 3 until it works, so a failed reload is never forgotten.
@@ -487,9 +545,11 @@ deploy/dedalo-tls-rotate.sh --mode existing \
   --compose-file docker-compose.yml
 ```
 
+A certificate from your institution is not renewed by `--mode renew`: a cron job that still runs it does nothing and says until when the certificate is valid. Install the next one with `--mode existing` before that date.
+
 Pass `--compose-file docker-compose.yml` (the script defaults to the simple stack) so it can reload nginx for you; it tells you when it could not, and `ddc exec nginx nginx -s reload` finishes the job.
 
-- **It archives first.** The authority's files move, and a copy of the pair being served goes, to `deploy/certs/rotated-<UTC stamp>/` (mode `700`, never overwritten) before anything new is written. The pair being served is never touched until the switch (above).
+- **It archives first.** A copy of the authority's files and of the pair being served goes to `deploy/certs/rotated-<UTC stamp>/` (mode `700`, never overwritten) before anything new is written. The pair being served is never touched until the switch (above), and the authority that signed it stays until then too. A rotation cut short (a full disk, a power cut) is settled by the next run: it says whether the old certificate and authority stayed, or the new ones are in place and the **new CA must be installed on every computer**.
 - **Each authority carries its issue stamp** in its subject (`CN=Dedalo local CA <stamp>`), so you can tell which entry to delete from a trust store.
 - **Install the new CA on every computer, then delete the old entry.** Until the old one is gone, a certificate signed with the old key is still trusted there.
 
@@ -516,6 +576,7 @@ The function exists only in the shell that defined it: add the line to your `~/.
 ```shell
 ddc ps                        # every service, and its health
 ddc logs -f dedalo            # follow the engine
+ddc logs nginx                # the site's requests and errors
 ddc restart dedalo            # after an ops env change that needs no recreate
 ddc exec dedalo bash          # a shell in the engine container
 ddc stop                      # stop, keep the data
@@ -529,7 +590,21 @@ A change in `docker-compose.yml` needs `ddc up -d` (recreate), not `restart` —
 
 ## Backups from a container
 
-The stores do not change; only the way you reach them does (the [backup](../administration/backup.md) page lists them). Volume names carry the compose project prefix `dedalo_` — confirm with `docker volume ls`.
+The stack's `backup` service copies the database, the media and the private volume every day into the `dedalo_backups` volume, the first time an hour after it starts. Look at its result:
+
+```shell
+ddc ps backup                                   # healthy, or unhealthy
+ddc exec backup sh -c 'ls -l /backups; cat /backups/BACKUP_FAILED 2>/dev/null'
+```
+
+`BACKUP_FAILED` exists only when the last run failed, and says why; `LAST_OK` holds the time of the last complete run. The service runs three scripts of your checkout, `deploy/dedalo-backup-step.sh`, `deploy/dedalo-db-backup.sh` and `deploy/dedalo-tree-backup.sh`, as the container's own account (uid 1000). A checkout cloned with a restrictive umask (027 or 077) closes them to that account, so nothing would be copied: the installer refuses such a checkout, and on a running stack the service is *unhealthy* and names the script. Open them and start the service again:
+
+```shell
+chmod a+rx deploy/dedalo-backup-step.sh deploy/dedalo-db-backup.sh deploy/dedalo-tree-backup.sh
+ddc up -d --force-recreate backup
+```
+
+That volume is on the same disk as the data. The commands below take copies you can move to another machine: the stores do not change; only the way you reach them does (the [backup](../administration/backup.md) page lists them). Volume names carry the compose project prefix `dedalo_` — confirm with `docker volume ls`.
 
 ```shell
 # 1. The matrix database.
@@ -589,25 +664,33 @@ The version is a release the code server lists — the [code update panel](../ad
 
 1. **Reads `.dedalo.env`** to know where the image comes from. If the file does not say, it prints the exact lines to add and stops (see [an installation from before the image pin](#an-installation-from-before-the-image-pin)).
 2. **Checks the version**: it must move forward from the pinned `DEDALO_VERSION`, and the running engine must agree it is the next step on the upgrade path — and that its database is at the data version its code declares: a pending data update, a database newer than the code, or a version the engine could not read refuses here too (*data_version_pending*, *data_version_ahead*, *data_version_unreachable*, *data_version_unknown*), as the panel's request does. Run **Update data** first, or find out why the engine cannot read it. Versions are ordered as releases are: a prerelease comes before its release, so `7.0.0-beta.6` < `7.0.0-beta.7` < `7.0.0-rc.1` < `7.0.0` < `7.0.1`. A step back to an older `X.Y.Z` is always refused. The running engine checks the step from the version it calls itself: a later prerelease or the release of the same `X.Y.Z` is accepted, an earlier one refused, and another `X.Y.Z` must be the next one. An engine older than 7.0.0-beta.7 does not know prerelease versions: it is asked about the data version instead (`7.0.0-dev` for `7.0.1-beta.2`), and accepts the same `X.Y.Z` or the next one and refuses a skipped one. A step back within the same `X.Y.Z` crosses no database migration, and `--skip-version-check` waives it (see [a stack installed from a beta before 7.0.0-beta.7](#a-stack-installed-from-a-beta-before-700-beta7)).
-3. **Moves a certificate pair kept as plain files** in `deploy/certs/` (a stack installed before 2026-12-20) into `deploy/certs/served/`, which nginx mounts, with the same bytes (`deploy/dedalo-tls-rotate.sh --mode migrate`). A pair it refuses (the key is not the certificate's) stops the update here, with nothing changed (*cert_migration_failed*). It then **reads the stack file's service pins** — every `postgres`, `nginx`, `certbot`, `mariadb` and `pgvector` image pinned `name:version@sha256:…` — and compares each running service with its pin. A service that is not running (an optional profile) is left alone. For `postgres`, `mariadb` and `pgvector` the **major** of the pin must be the major running: a different one is refused here (*service_major_mismatch*), before anything changes, because a new major is [a migration, not an image update](#the-stack). A running container whose tag spells no major at all is refused the same way. In build mode the pins read are **the release's**: checking the release out replaces the stack file, so the script reads the release commit's stack file when the checkout already has it, and reads it again right after the checkout, before building — a refusal there puts the previous checkout (and its stack file) back.
+3. **Moves a certificate pair kept as plain files** in `deploy/certs/` (a stack installed before 2026-12-20) into `deploy/certs/served/`, which nginx mounts, with the same bytes (`deploy/dedalo-tls-rotate.sh --mode migrate`). A pair it refuses (the key is not the certificate's) stops the update here, with nothing changed (*cert_migration_failed*); `--check` refuses it too. It then **reads the stack file's service pins** — every `postgres`, `nginx`, `certbot`, `mariadb` and `pgvector` image pinned `name:version@sha256:…` — and compares each running service with its pin. A service that is not running (an optional profile) is left alone. For `postgres`, `mariadb` and `pgvector` the **major** of the pin must be the major running: a different one is refused here (*service_major_mismatch*), before anything changes, because a new major is [a migration, not an image update](#the-stack). A running container whose tag spells no major at all is refused the same way. In build mode the pins read are **the release's**: checking the release out replaces the stack file, so the script reads the release commit's stack file when the checkout already has it, and reads it again right after the checkout, before building — a refusal there puts the previous checkout (and its stack file) back.
 4. **Takes a database backup** through the stack's `backup` service and checks it is readable (`/backups/db/<time>.<database>.postgresql_pre-image-update.custom.backup`). There is no update without it; `--no-backup` waives it, and is never the default.
 5. **Keeps the running image** under a `rollback-<time>` tag.
 6. **Gets the new image**: `pull` mode pulls `<DEDALO_IMAGE>:<version>` and, with `DEDALO_IMAGE_VERIFY=cosign`, refuses it unless the signature checks out; `build` mode checks out the release tag `v<version>` in this checkout (`v7.0.0-beta.7` for a prerelease) and builds it from a clean snapshot of that commit — the same build as the installer's, so the image holds committed files only and reports the release version, never `.dev`. The commit must **be** that release: a tag that is not annotated, or that names another version than the code declares, is refused before anything is built. To reach a prerelease's commit under another name, `--ref <git ref>` names what to check out; without it the build takes the prerelease's own tag. Local changes to tracked files are refused first (the checkout itself moves to the release); untracked files may stay, they never reach the image. A tree without git cannot be rebuilt: the script refuses and says so. Before the checkout moves, the script writes where it was — your branch, or the commit when it was detached — to `.dedalo-image-update.checkout`. From then on every outcome except a healthy update puts your branch back: a refusal, a failed build, a failed step 7 or 8, and an interrupted run.
 7. **Reconciles the service pins** found in step 3, after the dump and before the engine moves: for each service whose running image differs from the pin, `docker pull <pin>` and a recreation of **that service only** (`up -d --no-build --no-deps <service>`). A PostgreSQL minor or digest refresh therefore recreates the database container here, with the dump of step 4 behind it: a few seconds in which the old engine loses its connections and reconnects. A pull or recreation that fails ends the run as *failed / service_pin_failed*: nothing is re-pinned and the engine is untouched. In `build` mode the checkout, and with it the stack file, goes back to your branch; a service already recreated keeps the pin it was recreated at until `ddc up -d` reconciles it with your stack file again.
-8. **Renders the nginx site again** (when the stack serves `deploy/nginx.docker.generated.conf`): the **new image** renders it from the install record in `.dedalo-install/`, in a one-off container with no network — never your checkout's code, which in `pull` mode is the release you installed. An identical site is left untouched. A different one replaces the file in one step (a copy of the previous one kept beside it as `….pre-update` until the outcome; a run killed before the re-pin leaves it there, and `--recover` — which the host updater runs on its next pass — puts it back, recreates `nginx` on it, and only then drops the copy, so a recreate that fails is retried) and must pass `nginx -t` in a one-off nginx container. The site and the media rules' copies need the stack file and `deploy/dedalo-media-rules.sh` of the same release: when this checkout's are older, the run ends as *failed / site_render_failed* before anything is replaced and says how to update the checkout. If the image cannot render it (the record is gone or damaged, or lacks an answer this release's site needs — no value is made up) or the test fails, the run ends as *failed / site_render_failed* with the previous site in place and nothing re-pinned. A file that does not start with the installer's stamp is kept, and the run prints the command that renders it by hand.
+8. **Renders the nginx site again** (when the stack serves `deploy/nginx.docker.generated.conf`): the **new image** renders it from the install record in `.dedalo-install/`, in a one-off container with no network — never your checkout's code, which in `pull` mode is the release you installed. An identical site is left untouched. A different one replaces the file in one step (a copy of the previous one kept beside it as `….pre-update` until the outcome; a run killed before the re-pin leaves it there, and `--recover` — which the host updater runs on its next pass — puts it back, recreates `nginx` on it, and only then drops the copy, so a recreate that fails is retried) and must pass `nginx -t` in a one-off nginx container. The site and the media rules' copies need the stack file and `deploy/dedalo-media-rules.sh` of the same release: when this checkout's are older, the run ends as *failed / site_render_failed* before anything is replaced and says how to update the checkout. The copy script is checked whatever site the full stack serves, the reference one or your own included: an older script would refuse the new engine's media rules, and published media would be hidden from visitors after the next start of `nginx`. If the image cannot render it (the record is gone or damaged, or lacks an answer this release's site needs — no value is made up) or the test fails, the run ends as *failed / site_render_failed* with the previous site in place and nothing re-pinned. A file that does not start with the installer's stamp, or was edited since it was rendered, is kept, and the run prints the command to use.
 9. **Re-pins `DEDALO_VERSION`** in `.dedalo.env` — the only line it changes.
-10. **Recreates `dedalo` and `backup`** — the other services were touched only by step 7 — and waits for the engine's healthcheck, up to 15 minutes (`--health-timeout`), since boot migrations on a large database take time. Once it is healthy, a new site from step 8 is served: `nginx` is recreated with it and must stay up.
-11. **Healthy**: done, and only the newest rollback tag is kept. **Not healthy** (or `nginx` could not be recreated with the new site, or did not stay up): it puts the previous image back under its old version, re-pins it, puts the previous site back, brings it up and says *rolled back* — or, if even that is not healthy, *rollback failed* with the path of the backup it took.
+10. **Recreates `dedalo` and `backup`** — the other services were touched only by step 7 — and waits for the engine's healthcheck, up to 15 minutes (`--health-timeout`), since boot migrations on a large database take time. Once it is healthy, a new site from step 8 is served: `nginx` is recreated with it and must stay up. `nginx` is also recreated when the release brought another `deploy/dedalo-media-rules.sh`, whatever site it serves.
+11. **Healthy**: only the newest rollback tag is kept, and the script goes on to step 12. **Not healthy** (or `nginx` could not be recreated with the new site, or did not stay up): it puts the previous image back under its old version, re-pins it, puts the previous site back, brings it up and says *rolled back* — or, if even that is not healthy, *rollback failed* with the path of the backup it took. In `pull` mode your checkout stays on the new release, so the script also puts the previous release's `deploy/dedalo-media-rules.sh` back and recreates `nginx` on it; it says so, and before the next update you run `git checkout -- deploy/dedalo-media-rules.sh`. If it cannot find that file, it says that published media will be hidden from visitors and what to do.
+12. **Brings what the release derives up to date**, once, inside the healthy new container: the tools registry (new tools appear, the labels are this release's, and each tool keeps the active or inactive state you gave it), the search stores and the media rules. It is [the ancillary phase](../administration/updates/index.md#the-ancillary-phase) that ends an update run. The engine then restarts, a short interruption, because it keeps the tools registry in memory. On a large database, a release that changes how a search store is built takes a while here: let it finish. If this step fails, the new version **stays** (nothing is rolled back): the update ends as *green / ancillary_failed*, the update panel says so, and the script names the command that runs the step again:
 
-It exits `0` only when the new version is up and healthy.
+    ```bash
+    ./deploy/dedalo-image-update.sh --ancillary
+    ```
+
+    Running it again is harmless. A run by hand prints its result; it does not change the last update the panel shows. A release older than this step has no program for it: the script says so, and you register the tools in **Maintenance › Register tools**.
+
+It exits `0` only when the new version is up, healthy and nothing is owed; `3` when the new version is healthy but step 12 did not finish; and another non-zero code otherwise.
 
 - **Boot migrations run automatically** when the engine starts. A rollback across a release that added a migration may need the database backup the script took.
+- **The first update that uses this step** is the one run by a script that has it. In `pull` mode the script is your checkout's: update the checkout first, or run `./deploy/dedalo-image-update.sh --ancillary` once afterwards, from the updated checkout. Run it also after you went back to an older version by hand.
 - **The seed is never re-applied.** The restore refuses a non-empty database.
 - **The client follows the image.** Reload open pages after an update.
 - **Host-side files come from your checkout, not from the image**: `deploy/`, the compose files. When a release's notes say they changed, update the checkout as well — the update then reconciles the stack file's service pins (step 7). The rollback of a failed update moves the **engine** only: a service recreated in step 7 stays at the checkout's pin.
-- **One update at a time**: a second run while one is in progress refuses. The lock is the directory `.dedalo-image-update.lock` in the checkout. A lock whose run is dead (killed, a power cut) is taken over by the next run, by exactly one run when several start together. Where the host has `flock` (Linux), a lock left empty by a power cut is also taken over once it is a minute old. Without `flock` (macOS), an empty lock is refused, and you remove it by hand once you are sure no update is running.
+- **One update at a time**: a second run while one is in progress refuses, and the [host updater](#the-host-updater-optional) leaves a run you started by hand alone. The lock is the directory `.dedalo-image-update.lock` in the checkout. A lock whose run is dead (killed, a power cut) is taken over by the next run, by exactly one run when several start together. Where the host has `flock` (Linux), a lock left empty by a power cut is also taken over once it is a minute old. Without `flock` (macOS), an empty lock is refused, and you remove it by hand once you are sure no update is running.
 - **An interrupted build goes back to your branch.** Stopping the script before it re-pinned `DEDALO_VERSION` (Ctrl-C during the backup or the build, `kill`, the host updater's two-hour limit) ends the run as *failed / interrupted*: nothing was re-pinned, and in `build` mode the checkout goes back to your branch. If the script could not do that (`kill -9`, a power cut), `.dedalo-image-update.checkout` stays, and the next run, or `--recover`, puts your branch back before anything else.
-- **An interrupted update rolls back.** Stopping the script (Ctrl-C, `kill`, a closed terminal) after it re-pinned `DEDALO_VERSION` and before the health check answered puts the previous version back, as a failed health check would, and reports *interrupted*. If the script could not run that rollback (killed with `kill -9`, a power cut), it leaves a `.dedalo-image-update.pin` file in the checkout, and every later run refuses until you run `./deploy/dedalo-image-update.sh --recover`. That rolls back to the version the file names. If `DEDALO_VERSION` was changed by hand since then, `--recover` refuses and keeps the file: check the pin, then delete the file yourself. The host updater runs `--recover` on its own.
+- **An interrupted update rolls back.** Stopping the script (Ctrl-C, `kill`, a closed terminal) after it re-pinned `DEDALO_VERSION` and before the health check answered puts the previous version back, as a failed health check would, and reports *interrupted*. If the script could not run that rollback (killed with `kill -9`, a power cut), it leaves a `.dedalo-image-update.pin` file in the checkout, and every later run refuses until you run `./deploy/dedalo-image-update.sh --recover`. That rolls back to the version the file names. If `DEDALO_VERSION` was changed by hand since then, `--recover` refuses and keeps the file: check the pin, then delete the file yourself. The host updater runs `--recover` on its own. An update stopped **after** the health check answered is not rolled back: `--recover` finishes it, step 12 included.
 
 ### Rolling back by hand
 
@@ -615,9 +698,11 @@ The script rolls back on its own only while the update is running. If a problem 
 
 1. **Make sure the old image is on this host.** `docker image ls <DEDALO_IMAGE>` lists it. If its version tag is gone, the last update kept it as `rollback-<time>`: `docker tag <DEDALO_IMAGE>:rollback-<time> <DEDALO_IMAGE>:<previous version>`. In `pull` mode you can also pull the previous version again.
 2. **Re-pin it**: set `DEDALO_VERSION=<previous version>` in `.dedalo.env`.
-3. **In `build` mode, return the checkout** to your branch (the script left it detached at `v<new version>`).
+3. **Return the checkout to the previous release**, in both modes: `git checkout -- deploy/dedalo-media-rules.sh`, then `git checkout v<previous version>` (or your branch, if it is at that release). The stack file, the nginx site and the script that copies the media rules must be those of the engine: a script of the newer release refuses the older engine's rules, and from the next start of `nginx` on, published media would be hidden from visitors.
 4. **Restore the database only if the newer release migrated it** in a way the older one cannot read (its release notes say so), before the older engine starts on it: `ddc stop dedalo`, then restore the dump the update took (it is in `/backups/db`) with the engine's restore door, as in [Restoring a database dump in a container](#restoring-a-database-dump-in-a-container). Everything recorded since that update is lost with it.
-5. **Recreate the engine** — and only it and the backup service: `ddc up -d --no-build dedalo backup`.
+5. **Recreate the engine** and the backup service: `ddc up -d --no-build dedalo backup`.
+6. **Put the previous nginx site back** (the full stack, once the engine is healthy). If the previous version is newer than 7.0.0-beta.10, run `./deploy/dedalo-image-update.sh --site`: the previous image renders it again. For 7.0.0-beta.10 or an older one, the update left the previous site as `deploy/nginx.docker.generated.conf.replaced`: copy it over `deploy/nginx.docker.generated.conf`. A site of your own stays as it is.
+7. **Recreate nginx**: `ddc up -d --no-build --no-deps --force-recreate nginx`. Then check from a browser with no session that a published image still opens.
 
 ### An installation from before the image pin
 
@@ -664,7 +749,7 @@ With the host updater installed, the *Update code* panel offers **Request this u
 sudo ./deploy/dedalo-image-updater.sh install-units
 ```
 
-That writes `/etc/systemd/system/dedalo-image-updater.service` and `.timer` with this stack's path in them, and starts the timer: one pass a minute, run as the owner of the checkout (who must be in the `docker` group; `--user` names another account). `print-units` shows the two files without installing anything.
+That writes `/etc/systemd/system/dedalo-image-updater.service` and `.timer` with this stack's path in them, and starts the timer: one pass a minute, run as the owner of the checkout (who must be in the `docker` group; `--user` names another account, which must be able to read `.dedalo.env` and write the checkout, or nothing is installed). `print-units` shows the two files without installing anything.
 
 - **The panel only asks for a version.** The repository, pull or build, signature checking and every flag come from `.dedalo.env` and the script; the engine is never given access to Docker. A request still needs the superuser, maintenance mode and the normal upgrade path.
 - **Never a developer image.** A request for an `X.Y.Z-dev` image is refused, whatever the installation runs: Docker has no nightly images. Nightlies reach a tree installation through the code update path.
@@ -677,7 +762,7 @@ On a host without systemd (a NAS, for instance), run the pass from the checkout 
 * * * * * cd /path/to/master_dedalo && ./deploy/dedalo-image-updater.sh >>/path/to/dedalo-image-updater.log 2>&1
 ```
 
-To turn it off: `sudo ./deploy/dedalo-image-updater.sh uninstall-units`.
+To turn it off: `sudo ./deploy/dedalo-image-updater.sh uninstall-units`. A request that was claimed and never finished is recorded as interrupted then. If the command says it could not do that, or the panel still shows a request as claimed, run one pass by hand from the checkout owner's account: `./deploy/dedalo-image-updater.sh run`. Until the request is closed, the update runs and the maintenance tools that change data are refused (`image_update_outstanding`).
 
 ## Removing the stack
 
@@ -707,7 +792,7 @@ rm -rf node_modules                                          # the installer's p
 ```shell
 ddc ps                                                   # postgres, dedalo, backup healthy; nginx Up
 ddc exec dedalo curl --fail --unix-socket /run/dedalo/dedalo_ts.sock http://localhost/health
-curl --fail https://<address>/health                     # through nginx
+curl --fail https://<address>/health                     # through nginx (local CA: add --cacert deploy/certs/dedalo-local-ca.pem)
 curl -I https://<address>/dedalo/media/.publication/auth/   # 404: the marker store is never served
 ddc exec nginx nginx -T 2>/dev/null | grep -n -E '^\s*include .*/media_protection'
 ```
@@ -732,7 +817,7 @@ Container-specific symptoms; installer refusals are in [Troubleshooting › Dock
 | Pages break in odd ways right after an update | a browser tab still holds the previous client | reload the page |
 | `failed to bind host port 0.0.0.0:80/tcp: address already in use`, or `nginx is running but publishes no port for 443/tcp` | a web server on the host already holds port 80 or 443 | stop it (`sudo ss -tlnp` names it), then `--resume`: the installer recreates nginx with its ports. Or install with other ports |
 | `nginx -t`: `open() "/run/nginx.pid" failed (13: Permission denied)` | you ran the **host's** nginx | `ddc exec nginx nginx -t` |
-| Every request is a **502** | nginx cannot write to the socket | the socket volume must be shared — [problem 2](#2-the-socket-is-invisible-across-containers) |
+| Every request is a **502** | nginx cannot write to the socket | the socket volume must be shared, and nginx's workers must be in the engine's group: keep the `addgroup` calls in nginx's `command:` — [problem 2](#2-the-socket-is-invisible-across-containers) |
 | The `dedalo` container restarts about once a minute; its log says `[boot] REFUSED — not installed` | `/private` is not on a volume, or the stack was started before the install | [problem 1](#1-the-private-directory-has-no-parent-to-live-in); otherwise run the installer |
 | Newly uploaded media is a **403**, older media serves | nginx's workers are not in the engine's group | keep the `addgroup` calls in nginx's `command:` — [problem 3](#3-the-engine-writes-the-media-rules-nginx-reads-them) |
 | Every media file **404s** for a logged-in user | the derivative is not produced yet, or the browser has no media cookie (log out and in again) | [Troubleshooting › Media](troubleshooting.md#media) |

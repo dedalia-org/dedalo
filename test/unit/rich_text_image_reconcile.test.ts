@@ -14,7 +14,7 @@
  *    apply renames it out of the grammar and repoints the text that uses it.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import {
 	existsSync,
 	mkdirSync,
@@ -26,6 +26,7 @@ import {
 	utimesSync,
 	writeFileSync,
 } from 'node:fs';
+import * as fsPromises from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { config } from '../../src/config/config.ts';
@@ -189,6 +190,12 @@ const ENCODED_EMBEDDER_ID = 990075;
 const LANGLESS_EMBEDDER_ID = 990076;
 const OTHER_COMPONENT_ID = 990077;
 const TRAVERSAL_ID = 990078;
+const RACE_ID = 990079;
+const REFUSED_ID = 990080;
+const AFTER_ID = 990081;
+const LINKER_ID = 990082;
+/** A component_text_area of another section: test3 does not store it. */
+const TEXT_ELSEWHERE = 'testaa1008';
 /** test3's component_input_text: not a text the reconcile rewrites. */
 const INPUT_TEXT = 'test52';
 const IDS = [
@@ -200,6 +207,10 @@ const IDS = [
 	LANGLESS_EMBEDDER_ID,
 	OTHER_COMPONENT_ID,
 	TRAVERSAL_ID,
+	RACE_ID,
+	REFUSED_ID,
+	AFTER_ID,
+	LINKER_ID,
 ];
 
 describe.if(DB_READY)('the reconciles on the suite database', () => {
@@ -338,6 +349,164 @@ describe.if(DB_READY)('the reconciles on the suite database', () => {
 		expect(existsSync(join(webDir(), `zzrt_held_${SECTION}_${HELD_ID}.jpg`))).toBe(false); // nothing copied
 	});
 
+	/**
+	 * Run `work` while another session's save of the record is open: it is seen by nobody
+	 * until `work` waits for the row (pg says so), then it commits.
+	 */
+	async function withSaveInBetween<T>(
+		sectionId: number,
+		text: string,
+		work: () => Promise<T>,
+	): Promise<T> {
+		const curator = await sql.reserve();
+		try {
+			await curator.unsafe('BEGIN');
+			await curator.unsafe(
+				`UPDATE "${TABLE}" SET string = $3::text::jsonb WHERE section_tipo = $1 AND section_id = $2`,
+				[SECTION, sectionId, JSON.stringify({ [TEXT]: [{ id: 1, lang: 'lg-eng', value: text }] })],
+			);
+			const [self] = (await curator.unsafe('SELECT pg_backend_pid() AS pid')) as { pid: number }[];
+			const running = work();
+			let waiting = 0;
+			for (let i = 0; i < 400 && waiting === 0; i++) {
+				await Bun.sleep(25);
+				const rows = (await curator.unsafe(
+					'SELECT count(*)::int AS n FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))',
+					[self?.pid],
+				)) as { n: number }[];
+				waiting = rows[0]?.n ?? 0;
+			}
+			await curator.unsafe('COMMIT');
+			const result = await running;
+			expect(waiting).toBeGreaterThan(0); // the run did reach the row while the save was open
+			return result;
+		} finally {
+			curator.release();
+		}
+	}
+
+	test('RDA-324 a text saved while rich_text_images runs is kept: its images are rewritten in the NEW text', async () => {
+		plantFile('zzrt_race_a.jpg');
+		plantFile('zzrt_race_b.jpg');
+		const img = (name: string) => `<img src="${prefix}/${name}">`;
+		await plantText(RACE_ID, {
+			'lg-eng': `<p>old ${img('zzrt_race_a.jpg')}${img('zzrt_race_b.jpg')}</p>`,
+		});
+		const report = await withSaveInBetween(
+			RACE_ID,
+			`<p>the curator's text ${img('zzrt_race_a.jpg')}</p>`,
+			() => runRichTextImages({ apply: true, scope: [SECTION] }),
+		);
+		const keyed = `zzrt_race_a_${SECTION}_${RACE_ID}.jpg`;
+		expect(await textOf(RACE_ID, 'lg-eng')).toBe(
+			`<p>the curator's text <img src="${storedWebImageSrc(keyed, REL)}"></p>`,
+		);
+		const mine = (list: unknown) =>
+			(list as string[]).filter((line) => line.startsWith(`${SECTION}/${RACE_ID} `));
+		expect(mine(report.detail.held)).toHaveLength(1);
+		expect(mine(report.detail.failed)).toEqual([]);
+		// The copy of the image the new text no longer has does not stay public.
+		expect(existsSync(join(webDir(), keyed))).toBe(true);
+		expect(existsSync(join(webDir(), `zzrt_race_b_${SECTION}_${RACE_ID}.jpg`))).toBe(false);
+	}, 30_000);
+
+	test('RDA-324 a text saved while web_image_exposure repoints it is kept', async () => {
+		const exposed = `zzrt_rexp_${SECTION}_${EXPOSED_ID}.jpg`;
+		plantFile(exposed);
+		await sql.unsafe(`DELETE FROM "${TABLE}" WHERE section_tipo = $1 AND section_id = $2`, [
+			SECTION,
+			RACE_ID,
+		]);
+		await plantText(RACE_ID, { 'lg-eng': `<p>old <img src="${prefix}/${exposed}"></p>` });
+		const run = await withSaveInBetween(
+			RACE_ID,
+			`<p>the curator's text <img src="${prefix}/${exposed}"></p>`,
+			() =>
+				runWebImageExposure({
+					apply: true,
+					isPublished: async (key) => key === `${SECTION}_${EXPOSED_ID}`,
+					only: (name) => name === exposed,
+				}),
+		);
+		expect(run.applied).toBe(1);
+		const renamed = `zzrt_rexp_${SECTION}_${EXPOSED_ID}.legacy.jpg`;
+		expect(await textOf(RACE_ID, 'lg-eng')).toBe(
+			`<p>the curator's text <img src="${storedWebImageSrc(renamed, REL)}"></p>`,
+		);
+		for (const path of files.splice(0)) rmSync(path, { force: true });
+	}, 30_000);
+
+	test('RDA-1596 a text the save refuses is listed, its copy taken back, and the next record done', async () => {
+		plantFile('zzrt_refused.jpg');
+		const img = `<p><img src="${prefix}/zzrt_refused.jpg"></p>`;
+		await plantRaw(REFUSED_ID, {
+			// an item id no save accepts: the save THROWS
+			[TEXT]: [{ id: 'x1', lang: 'lg-eng', value: img }],
+			// a text of another section: held, and said by the dry run
+			[TEXT_ELSEWHERE]: [{ id: 1, lang: 'lg-eng', value: img }],
+		});
+		await plantText(AFTER_ID, { 'lg-eng': img });
+		const before = await rawString(REFUSED_ID);
+		const lines = (list: unknown) =>
+			(list as string[]).filter((line) => line.startsWith(`${SECTION}/${REFUSED_ID} `));
+		const scope = [SECTION];
+		const notDefined = `${SECTION}/${REFUSED_ID} ${TEXT_ELSEWHERE} lg-eng: the section does not define this field (a save of it is refused)`;
+		const dry = await runRichTextImages({ apply: false, scope });
+		expect(lines(dry.detail.held)).toEqual([notDefined]);
+
+		const applied = await runRichTextImages({ apply: true, scope });
+		expect(lines(applied.detail.held)).toEqual([notDefined]);
+		expect(lines(applied.detail.failed)).toHaveLength(1);
+		expect(lines(applied.detail.failed)[0]).toStartWith(
+			`${SECTION}/${REFUSED_ID} ${TEXT} lg-eng: `,
+		);
+		expect(await rawString(REFUSED_ID)).toBe(before);
+		expect(existsSync(join(webDir(), `zzrt_refused_${SECTION}_${REFUSED_ID}.jpg`))).toBe(false);
+		expect(await textOf(AFTER_ID, 'lg-eng')).toContain(`zzrt_refused_${SECTION}_${AFTER_ID}.jpg`);
+	});
+
+	test('RDA-1596 / RDA-1620 web_image_exposure: a refused text and a link keep both names; the next file is done', async () => {
+		const at = (stem: string, dot = '') => `zzrt_${stem}_${SECTION}_${EXPOSED_ID}${dot}.jpg`;
+		const refused = at('b1');
+		const forms: Record<string, (url: string) => string> = {
+			c1: (url) => `<p><a href="${url}">plan</a></p>`,
+			c2: (url) => `<p><img src='${url}'></p>`,
+			c3: (url) => `<p>see ${url}. It is 100% done</p>`,
+			c4: (url) => `<p><a href=${url}?123>plan</a></p>`,
+		};
+		// Used by nobody: another host's file of the same name, a longer name.
+		const free = at('d1');
+		for (const name of [refused, free, ...Object.keys(forms).map((stem) => at(stem))]) {
+			plantFile(name);
+		}
+		for (const id of [REFUSED_ID, LINKER_ID]) {
+			await sql.unsafe(`DELETE FROM "${TABLE}" WHERE section_tipo = $1 AND section_id = $2`, [
+				SECTION,
+				id,
+			]);
+		}
+		await plantRaw(REFUSED_ID, {
+			[TEXT]: [{ id: 'x1', lang: 'lg-eng', value: `<p><img src="${prefix}/${refused}"></p>` }],
+		});
+		const linking = Object.entries(forms).map(([stem, write]) => write(`${prefix}/${at(stem)}`));
+		linking.push(`<p><a href="https://cdn.example.org${prefix}/${free}">x</a></p>`);
+		await plantText(LINKER_ID, { 'lg-eng': linking.join('') });
+
+		const applied = await runWebImageExposure({
+			apply: true,
+			isPublished: async (key) => key === `${SECTION}_${EXPOSED_ID}`,
+			only: (name) => /^zzrt_[bcd]\d_/.test(name),
+		});
+		const failed = applied.detail.failed as string[];
+		const kept = [refused, ...Object.keys(forms).map((stem) => at(stem))];
+		expect(failed.map((line) => line.split(':')[0])).toEqual(kept);
+		for (const name of kept) expect(existsSync(join(webDir(), name)), name).toBe(true);
+		expect(applied.applied).toBe(1);
+		expect(existsSync(join(webDir(), free))).toBe(false);
+		expect(existsSync(join(webDir(), at('d1', '.legacy')))).toBe(true);
+		for (const path of files.splice(0)) rmSync(path, { force: true });
+	});
+
 	test('RCY-066: an encoded traversal src or a planted link copies NOTHING into the public folder', async () => {
 		// A file OUTSIDE the web folder (a master, ../private/.env …) and a link in the web
 		// folder pointing at it. The editor plants both srcs in an ordinary text save.
@@ -362,6 +531,23 @@ describe.if(DB_READY)('the reconciles on the suite database', () => {
 		expect(await rawString(TRAVERSAL_ID)).toBe(before);
 		const lines = JSON.stringify(report.detail);
 		expect(lines).toContain(`${SECTION}/${TRAVERSAL_ID}`);
+	});
+
+	test('web_image_exposure: a folder it cannot list is drift, never "0 exposed" (RDA-733)', async () => {
+		const options = { apply: false, isPublished: async () => false, only: () => false };
+		expect((await runWebImageExposure(options)).drift).toBe(0); // CONTROL
+		const denied = Object.assign(new Error('EACCES'), { code: 'EACCES' });
+		const spy = spyOn(fsPromises, 'readdir').mockRejectedValue(denied);
+		try {
+			const report = await runWebImageExposure(options);
+			expect(report.drift).toBe(1);
+			expect(report.detail.unreadable).toHaveLength(1);
+			// CONTROL: no folder yet is an empty one.
+			spy.mockRejectedValue(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }));
+			expect((await runWebImageExposure(options)).drift).toBe(0);
+		} finally {
+			spy.mockRestore();
+		}
 	});
 
 	test('web_image_exposure: a published name its record does not embed is drift; apply renames it and repoints its embedder', async () => {

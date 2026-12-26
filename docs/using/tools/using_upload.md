@@ -33,6 +33,16 @@ Upload is tied to the media components — image, audiovisual, PDF, 3D and SVG. 
 
 **While a video is still being converted, a new upload to the same field is refused** with *"A version build is already running for this file. Wait until it finishes and try again"*. This covers the conversion started by a previous upload and any quality being rebuilt in [Media versions](using_media_versions.md): one build runs per field at a time. Other fields of the same record are not affected. The file you sent is discarded and the stored file is left exactly as it was. Wait until the job in the activity tray (bottom-right corner) finishes, then upload again.
 
+## Replacing a video or audio recording
+
+When you upload a new original over an existing one, the previous original is moved to the deleted files, together with the versions made from it (the audio, the 720 or 1080 quality): they belonged to another recording. Dédalo builds the web version and the audio again by itself; the upload shows a note naming the other qualities, which you can build again with [Media versions](using_media_versions.md).
+
+## Recordings with several audio tracks
+
+A recording may hold one audio track per microphone. The web version, the audio version and the audio used for the transcription mix them all. A track that declares **another language** than the first one declared, such as an interpreter's, is not mixed (a track that declares no language always is): the upload shows a note with how many were left out. They are kept in the original file. If the languages were declared by mistake, correct them in the file with your video editor and upload it again.
+
+The server may be unable to read a track, such as the spatial audio of some phones: the other tracks are used. When none of the sound of a film can be read, its web version has picture only and the upload tells you so. The sound is kept in the original file: to hear it in Dédalo, convert the sound to a common format such as AAC with your video editor and upload the film again.
+
 ## PDFs: the transcription and OCR
 
 When you upload a PDF, Dédalo also copies its text into the record's transcription field — the text area linked to the PDF, such as *Transcription* next to *Document* in the resources media section. Each page starts with a page tag that marks where that page begins. The text is saved in your current data language.

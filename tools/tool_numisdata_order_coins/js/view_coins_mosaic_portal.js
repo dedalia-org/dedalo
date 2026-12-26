@@ -94,6 +94,7 @@
 	} from '../../../core/component_portal/js/render_edit_component_portal.js'
 	import {build_section_record_for, window_section_rows } from '../../../core/section/js/section.js'
 	import {delegate_row_hover} from '../../../core/section_record/js/row_hover.js'
+	import {coin_status_item, coin_tick, keep_coin_inputs, set_coin_tick} from './coin_ticks.js'
 
 
 
@@ -390,6 +391,48 @@ const rebuild_columns_map = async function(base_columns_map, self, view_mosaic) 
 
 
 /**
+* BIND_RADIO_DESELECT
+* Alt+click empties a radio, which HTML alone cannot do. On `click`: the browser checks
+* a radio after `mouseup`, so a value written there was overwritten.
+* Selecting is the browser's own, by pointer and by keyboard.
+* @param {HTMLInputElement} radio
+* @param {Function} on_change - called when the radio may have changed, by either way
+* @returns {void}
+*/
+const bind_radio_deselect = (radio, on_change) => {
+	radio.addEventListener('click', (event) => {
+		if (event.altKey===true) {
+			radio.checked = false
+		}
+		on_change()
+	})
+	radio.addEventListener('change', on_change)
+}//end bind_radio_deselect
+
+
+
+/**
+* BIND_LABEL_DESELECT
+* A click on the label of a CHECKED radio empties it; on another one the browser selects,
+* through the label's `for` (ui.create_dom_element has no such option: set the attribute).
+* @param {HTMLLabelElement} label
+* @param {HTMLInputElement} radio
+* @param {Function} on_change - called after emptying it
+* @returns {void}
+*/
+const bind_label_deselect = (label, radio, on_change) => {
+	label.addEventListener('click', (event) => {
+		if (radio.checked) {
+			event.preventDefault()
+			radio.checked = false
+			on_change()
+		}
+	})
+}//end bind_label_deselect
+
+
+
+/**
 * RENDER_COLUMN_ORIGINAL_COPY
 * Renders the "Info" control column appended to each mosaic tile.
 *
@@ -403,8 +446,8 @@ const rebuild_columns_map = async function(base_columns_map, self, view_mosaic) 
 *       - `discard_value === '2'`  → pre-styles the Copy label as active.
 *     Labels for both radio buttons are retrieved from the tool via
 *     `tool_caller.get_tool_label('original')` / `get_tool_label('copy')`.
-*     Each radio button's mouseup handler toggles its checked state; holding
-*     Alt deselects (unchecks) it, allowing both to be cleared.
+*     Holding Alt on a click deselects a radio, allowing both to be cleared. The
+*     tick itself is kept on the portal (coin_ticks.js), not in the tile.
 *
 *     Snap checkbox (`.checkbox_snap`) — adds/removes the CSS class `snap`
 *     on the ancestor row container (3 levels up: snap_item → options_left_contaniner
@@ -443,8 +486,15 @@ export const render_column_original_copy = function(options){
 	// Read the current discard/classification value for this coin from the portal's datum.
 	// numisdata157 is the discard component; its entries[0].section_id indicates:
 	//   '1' → Original, '2' → Copy (enum stored in numisdata341).
-	const discard_data		= options.caller.datum.data.find(item => item.section_id === locator.section_id && item.tipo === 'numisdata157')
-	const discard_context	= options.caller.datum.context.find(item => item.tipo === 'numisdata157')
+	const coins				= options.caller
+	const discard_data		= coin_status_item(coins, locator.section_id, 'numisdata157')
+
+	// the tick is the portal's (coin_ticks.js): this tile can be released and built again
+	const status_inputs	= {}
+	const keep_tick		= () => {
+		const tick = Object.keys(status_inputs).find(key => status_inputs[key].checked) ?? null
+		set_coin_tick(coins, locator.section_id, tick)
+	}
 
 	// the stored status is the FIRST locator of the item's `entries` (WC-001): the
 	// pre-WC-001 `value` key is never sent, so the status was never shown (RCX-172)
@@ -478,30 +528,18 @@ export const render_column_original_copy = function(options){
 				parent			: radio_button_contaniner
 			})
 			input_original.section_id = locator.section_id
-			// Alt+click deselects; plain click selects. Both radio inputs in the group share
-			// the same `name`, so this toggle-off behaviour requires explicit handling since
-			// HTML radio buttons normally cannot be unchecked by the user.
-			input_original.addEventListener('mouseup',(event)=>{
-				input_original.checked = (event.altKey===true)
-					? false
-					: true
-			})
+			bind_radio_deselect(input_original, keep_tick)
 			const original_class_name = (discard_value==='1')
 				? 'label_original'
 				: ''
 				const original_label = ui.create_dom_element({
 					element_type	: 'label',
-					for 			: 'original_' + locator.section_id,
 					class_name		: original_class_name,
 					text_content	: tool_caller.get_tool_label('original') || 'Original',
 					parent			: radio_button_contaniner
 				})
-				// Clicking the label also toggles the checked state to allow deselection.
-				original_label.addEventListener('mouseup',()=>{
-					input_original.checked = input_original.checked
-						? false
-						: true
-				})
+				original_label.setAttribute('for', input_original.id)
+				bind_label_deselect(original_label, input_original, keep_tick)
 				input_original.label = original_label
 			// copy button
 			const input_copy  = ui.create_dom_element({
@@ -514,30 +552,28 @@ export const render_column_original_copy = function(options){
 				parent			: radio_button_contaniner
 			})
 			input_copy.section_id = locator.section_id
-			input_copy.addEventListener('mouseup',(event)=>{
-				input_copy.checked = (event.altKey===true)
-					? false
-					: true
-			})
+			bind_radio_deselect(input_copy, keep_tick)
 				const copy_class_name = (discard_value==='2')
 					? 'label_copy'
 					: ''
 				const copy_label = ui.create_dom_element({
 					element_type	: 'label',
-					for 			: 'copy_'+ locator.section_id,
 					class_name		: copy_class_name,
 					text_content	: tool_caller.get_tool_label('copy') || 'Copy',
 					parent			: radio_button_contaniner
 				})
-				copy_label.addEventListener('mouseup',()=>{
-					input_copy.checked = input_copy.checked
-						? false
-						: true
-				})
+				copy_label.setAttribute('for', input_copy.id)
+				bind_label_deselect(copy_label, input_copy, keep_tick)
 				input_copy.label = copy_label
 			// the coin's radios know each other: a stored status is shown on one only
-				const status_inputs = {original : input_original, copy : input_copy}
+				Object.assign(status_inputs, {original : input_original, copy : input_copy})
 				input_original.status_inputs = input_copy.status_inputs = status_inputs
+				keep_coin_inputs(coins, locator.section_id, status_inputs)
+			// ticked before this tile was built (it left the row window, or was sorted)
+				const ticked = status_inputs[coin_tick(coins, locator.section_id)]
+				if (ticked) {
+					ticked.checked = true
+				}
 
 	// columns snap_item
 		const snap_item  = ui.create_dom_element({

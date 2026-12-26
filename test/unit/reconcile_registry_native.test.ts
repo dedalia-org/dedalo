@@ -415,7 +415,11 @@ beforeAll(async () => {
 	await ensureObserverTerm();
 	OBSERVER_REF_TABLE = (await getMatrixTableFromTipo(REF_SECTION)) ?? TABLE;
 	await sweepObserverScratch();
-	await runReconcile('observer_mirrors', { apply: true, scope: [TERM_SECTION] });
+	await runReconcile('observer_mirrors', {
+		apply: true,
+		scope: [TERM_SECTION],
+		actorUserId: USER_ID,
+	});
 }, 120000);
 
 afterAll(async () => {
@@ -1089,17 +1093,21 @@ describe('reconcile registry — every definition measures its pair (S-10)', () 
 		).rejects.toMatchObject({ code: 'perm.denied' });
 		expect(lastReconcileRun('media_copy')).toBe(before); // never reached the registry
 		// a DRY run by the same admin passes the gate (it reaches the registry)
-		await reconcileStatusWidget.apiActions?.run_reconcile?.(
-			{ name: 'media_copy', scope: ['zz_root_only_nohost'] },
-			admin,
-		);
+		await expect(
+			reconcileStatusWidget.apiActions?.run_reconcile?.(
+				{ name: 'media_copy', scope: ['zz_root_only_nohost'] },
+				admin,
+			) as Promise<unknown>,
+		).rejects.toMatchObject({ code: 'resource.not_found' });
 		expect(lastReconcileRun('media_copy')).toMatchObject({ apply: false });
 		// root passes the gate: the run reaches the registry (the unknown scoped host is then
 		// the definition's own refusal, recorded as the run's error)
-		await reconcileStatusWidget.apiActions?.run_reconcile?.(
-			{ name: 'media_copy', apply: true, scope: ['zz_root_only_nohost'] },
-			{ isGlobalAdmin: true, userId: SUPERUSER_ID } as unknown as Principal,
-		);
+		await expect(
+			reconcileStatusWidget.apiActions?.run_reconcile?.(
+				{ name: 'media_copy', apply: true, scope: ['zz_root_only_nohost'] },
+				{ isGlobalAdmin: true, userId: SUPERUSER_ID } as unknown as Principal,
+			) as Promise<unknown>,
+		).rejects.toMatchObject({ code: 'resource.not_found' });
 		expect(lastReconcileRun('media_copy')).toMatchObject({
 			apply: true,
 			error: 'resource.not_found',

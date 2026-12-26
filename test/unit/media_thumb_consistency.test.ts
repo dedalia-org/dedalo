@@ -26,15 +26,25 @@
 // or a locator here, so no corpus and no DB round-trip were added.
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { config } from '../../src/config/config.ts';
-import { mediaTypeOf } from '../../src/core/concepts/media.ts';
+import {
+	type MediaTypeSpec,
+	mediaTypeOf,
+	THUMB_SOURCE_BY_MODEL,
+} from '../../src/core/concepts/media.ts';
 import { resolveMagick } from '../../src/core/media/engine/imagemagick.ts';
 import { runBinary } from '../../src/core/media/engine/spawn.ts';
 import { scanFilesInfo } from '../../src/core/media/files_info.ts';
-import type { MediaIdentity, MediaPathOptions } from '../../src/core/media/path.ts';
+import {
+	buildMediaLocation,
+	type MediaIdentity,
+	type MediaPathOptions,
+} from '../../src/core/media/path.ts';
 import { rebuildThumb, resolveThumbSource, thumbIsMissing } from '../../src/core/media/thumb.ts';
 import { posterframeAbsolutePath } from '../../src/core/media/tools/posterframe.ts';
+import { mustGet } from '../helpers/assert.ts';
+import { magickTestEnv } from '../helpers/magick_test_env.ts';
 import { resetMediaRoot } from '../helpers/media_scratch_root.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
 
@@ -279,5 +289,172 @@ describe('the repair sweep can restore any model’s thumb', () => {
 		const entries = scanFilesInfo(av, avIdentity, pathOpts);
 		const thumb = entries.find((entry) => entry.quality === config.media.thumb.quality);
 		expect(thumb?.file_exist).toBe(true);
+	});
+});
+
+// RDA-087: "Delete normalized files" asked only for an original on disk. For a model the
+// pass does not rebuild (every interview of an archive) the web version was moved away and
+// nothing took its place, with no error reported.
+describe('nothing is deleted unless its replacement can be built', () => {
+	/** Bytes the pass never opens (a model it must refuse), or a real image. */
+	async function plant(
+		model: string,
+		sectionId: number,
+		original: string,
+		valid = true,
+		config: Partial<MediaTypeSpec> = {},
+	) {
+		const spec = { ...mustGet(mediaTypeOf(model), model), ...config };
+		const identity: MediaIdentity = {
+			componentTipo: 'test99',
+			sectionTipo: 'test3',
+			sectionId,
+			lang: null,
+		};
+		const at = (quality: string, extension: string) => {
+			const path = buildMediaLocation(spec, identity, quality, extension, pathOpts).absolutePath;
+			mkdirSync(path.slice(0, path.lastIndexOf('/')), { recursive: true });
+			return path;
+		};
+		const originalPath = at(spec.originalQuality, original);
+		if (valid && (model === 'component_image' || model === 'component_pdf')) {
+			await runBinary([resolveMagick(), '-size', '64x64', 'xc:green', originalPath], {
+				nice: false,
+				env: magickTestEnv(),
+			});
+		} else {
+			writeFileSync(
+				originalPath,
+				model === 'component_svg'
+					? '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><path d="M0 0h8v8z"/></svg>'
+					: 'not a media file',
+			);
+		}
+		const web = at(spec.defaultQuality, spec.defaultExtension);
+		writeFileSync(web, 'STALE');
+		const run = async (rawExtension: string | null) => {
+			const { regenerateMissingDerivatives } = await import('../../src/core/media/repair.ts');
+			return regenerateMissingDerivatives(model, spec, identity, pathOpts, {
+				rawExtension,
+				deleteNormalized: true,
+				bulkProcessId: null,
+			});
+		};
+		return { web, originalPath, run, at };
+	}
+	const isStale = (path: string) => readFileSync(path, 'utf8') === 'STALE';
+
+	test.if(HAVE_BOTH).each([
+		['component_image', 'png'],
+		['component_pdf', 'pdf'],
+		['component_svg', 'svg'],
+		['component_3d', 'glb'],
+	])('%s: the default version is replaced by a new one', async (model, extension) => {
+		resetMediaRoot(ROOT);
+		const { web, run } = await plant(model, 60, extension);
+		await run(extension);
+		expect(existsSync(web)).toBe(true);
+		expect(isStale(web)).toBe(false);
+	});
+
+	test.if(HAVE_BOTH)('av, a missing original: kept, and said', async () => {
+		resetMediaRoot(ROOT);
+		const interview = await plant('component_av', 61, 'mp4');
+		const orphan = await plant('component_pdf', 63, 'pdf');
+		rmSync(orphan.originalPath);
+		for (const [{ web, run }, rawExtension] of [
+			[interview, 'mp4'],
+			[orphan, 'pdf'],
+		] as const) {
+			const errors = await run(rawExtension);
+			expect(existsSync(web), web).toBe(true);
+			expect(isStale(web)).toBe(true);
+			expect(errors.join(' ')).toContain('normalized files kept');
+		}
+	});
+
+	test.if(HAVE_BOTH)('a rebuild that fails puts the previous version back', async () => {
+		resetMediaRoot(ROOT);
+		const { web, run } = await plant('component_image', 64, 'png', false);
+		await expect(run('png')).rejects.toThrow();
+		expect(existsSync(web)).toBe(true);
+		expect(isStale(web)).toBe(true);
+	});
+
+	// RDA-1691: the default file came back, so its companions stayed in deleted/ unreplaced.
+	const picture = (path: string, size: string) =>
+		runBinary([resolveMagick(), '-size', size, 'xc:red', path], {
+			nice: false,
+			env: magickTestEnv(),
+		});
+
+	test.if(HAVE_BOTH)('a companion this server cannot write is put back, and said', async () => {
+		resetMediaRoot(ROOT);
+		const { web, run, at } = await plant('component_image', 65, 'png', true, {
+			alternateExtensions: ['zznofmt'],
+		});
+		const twin = at(config.media.image.defaultQuality, 'zznofmt');
+		writeFileSync(twin, 'STALE');
+		await picture(web, '32x32');
+		const before = readFileSync(web);
+		const errors = await run('png');
+		expect(readFileSync(web).equals(before)).toBe(false);
+		expect(existsSync(twin)).toBe(true);
+		expect(isStale(twin)).toBe(true);
+		expect(errors.join(' ')).toContain('.zznofmt file could not be rebuilt and was kept');
+	});
+
+	test.if(HAVE_BOTH)(
+		'a companion of a rotated tier is not put back beside the rebuilt one',
+		async () => {
+			resetMediaRoot(ROOT);
+			const { web, run, at } = await plant('component_image', 66, 'png', true, {
+				alternateExtensions: ['zznofmt'],
+			});
+			const twin = at(config.media.image.defaultQuality, 'zznofmt');
+			writeFileSync(twin, 'STALE');
+			await picture(web, '32x64');
+			const errors = await run('png');
+			expect(existsSync(web)).toBe(true);
+			expect(existsSync(twin)).toBe(false);
+			expect(errors.join(' ')).toContain('it carried a rotation or crop');
+		},
+	);
+
+	test.if(HAVE_BOTH)('a companion is put back when the thumb build ends the pass', async () => {
+		resetMediaRoot(ROOT);
+		const { web, run, at } = await plant('component_image', 68, 'png', true, {
+			alternateExtensions: ['zznofmt'],
+		});
+		const twin = at(config.media.image.defaultQuality, 'zznofmt');
+		writeFileSync(twin, 'STALE');
+		await picture(web, '32x32');
+		// a FILE where the thumb folder goes: no thumb can be written there
+		const { quality, extension } = config.media.thumb;
+		const thumb = at(quality, extension);
+		const folder = thumb.slice(0, thumb.lastIndexOf(`/${quality}/`) + quality.length + 1);
+		rmSync(folder, { recursive: true, force: true });
+		writeFileSync(folder, 'not a folder');
+		await expect(run('png')).rejects.toThrow();
+		expect(existsSync(web)).toBe(true);
+		expect(existsSync(twin)).toBe(true);
+	});
+
+	test.if(HAVE_BOTH)('a PDF cover that cannot be rebuilt is put back', async () => {
+		resetMediaRoot(ROOT);
+		const { web, run, at } = await plant('component_pdf', 67, 'pdf', false);
+		const cover = at(config.media.pdf.defaultQuality, 'jpg');
+		writeFileSync(cover, 'STALE');
+		await run('pdf');
+		expect(isStale(web)).toBe(false);
+		expect(existsSync(cover)).toBe(true);
+		expect(isStale(cover)).toBe(true);
+	});
+
+	test('the sweep tool offers the option only where the pass rebuilds', async () => {
+		const { regenerateRebuildsDefault } = await import('../../src/core/media/repair.ts');
+		const models = Object.keys(THUMB_SOURCE_BY_MODEL);
+		expect(models).toContain('component_av');
+		expect(models.filter((model) => !regenerateRebuildsDefault(model))).toEqual(['component_av']);
 	});
 });

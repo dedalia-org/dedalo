@@ -52,18 +52,19 @@ import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import {
   closeSync,
-  constants as FS,
   existsSync,
+  constants as FS,
   fchmodSync,
   fstatSync,
   lstatSync,
   mkdirSync,
   openSync,
-  readFileSync,
   readdirSync,
+  readFileSync,
   readlinkSync,
   realpathSync,
   renameSync,
+  statSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
@@ -72,25 +73,32 @@ import { basename, dirname, join } from 'node:path';
 import { agentHomeFor, agentUnitNames, isAgentOrdinal, TURN_HOME_CONFIG, TURN_HOME_SKELETON, TURN_STATE_CLI_DIR } from '../drivers/agent_identity';
 import { DOORS } from '../drivers/network_profile';
 import { SYSTEMD_FLOOR } from '../drivers/unit_properties';
-import { type AgentLedger, ledgerAllOrdinals, ledgerOrdinals, parseAgentLedger } from './identities';
+import { certificatePaths } from './certificates';
+import { daemonCodeDigest } from './daemon_code';
 import { parseStamp } from './hash';
+import { type AgentLedger, ledgerAllOrdinals, ledgerOrdinals, parseAgentLedger } from './identities';
 import { INSTANCE_MARKER, type InstanceLayout, type InstanceManifest, USER_PREFIX } from './layout';
-import { renderAll } from './render';
-import { SHIM_RELATIVE } from './render/agent_units';
+import { fileFingerprint, settleReceipt } from './loaded';
 import { inPinnedDirectory, inPinnedParent, isUnsupportedDirectoryFlush, mkdirPinned, type PinOptions, renamePinned, syncOf } from './pinned_path';
-import { retiredName } from './remove';
 import {
-  changesTheHost,
-  observedPaths,
-  parsePolkitVersion,
   type Action,
   type ArchiveAction,
+  changesTheHost,
   type EntryType,
   type FileAction,
   type HostState,
+  type HtpasswdUser,
+  observedPaths,
   type PathObservation,
+  parsePolkitVersion,
+  releaseStore,
   type TurnHomeRebuildAction,
 } from './plan';
+import { retiredName } from './remove';
+import { renderAll } from './render';
+import { SHIM_RELATIVE } from './render/agent_units';
+import { foreignEntryArgv, ownIds, type RestoredTree, type RestoredTrees, restoredTree, siteTrees } from './restored_trees';
+import { movedSites, releaseStores } from './site_moves';
 
 /* ────────────────────────────────────────────────────────────────────────────────────
  * The io seam
@@ -118,6 +126,10 @@ export interface PathFacts {
    * does not state it, which that rebuild refuses rather than assumes.
    */
   readonly dev?: number;
+  /** Which file it is (`loaded.ts` `fileFingerprint`): recorded for a credential minted by this run. */
+  readonly ino?: number;
+  readonly size?: number;
+  readonly mtimeMs?: number;
 }
 
 /** The result of running one command. `code` is the exit status; 127 means "not found". */
@@ -267,9 +279,14 @@ function octal(mode: number): string {
   return (mode & 0o7777).toString(8).padStart(4, '0');
 }
 
-/** The first lines of a command's own output, bounded — a report is read, not archived. */
+/**
+ * The first lines of a command's own output, bounded — a report is read, not archived. Control
+ * characters are shown as `?`: `find` prints names an agent chose, and a name carrying a
+ * terminal escape must not rewrite what the operator reads (RDA-100).
+ */
 function firstLines(text: string, lines = 2, max = 400): string {
   const trimmed = text
+    .replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g, '?')
     .split('\n')
     .filter(line => line.trim() !== '')
     .slice(0, lines)
@@ -832,16 +849,15 @@ function applyFile(action: FileAction, io: ProvisionIo, state: RunState): Action
     };
   }
 
-  const body = materialize(action, io);
-  if (body === null) {
+  const made = materialize(action, io);
+  if ('refused' in made) {
     return {
       action,
       status: 'failed',
-      detail:
-        `'${action.path}': a password file the recipe names could not be read. Nothing was ` +
-        'written, and no part of what was read appears here.',
+      detail: `'${action.path}': ${made.refused}. Nothing was written, and no part of what was read appears here.`,
     };
   }
+  const { body } = made;
 
   // WRITE ONLY ON DRIFT — re-checked at the instant of the write, not at plan time. The
   // comparison is skipped for the two non-deterministic sources: a bcrypt is salted and a
@@ -877,6 +893,7 @@ function applyFile(action: FileAction, io: ProvisionIo, state: RunState): Action
 function contentNoun(action: FileAction): string {
   switch (action.content.source) {
     case 'literal':
+    case 'receipt':
       return 'generated file';
     case 'random':
       return 'minted credential';
@@ -888,43 +905,120 @@ function contentNoun(action: FileAction): string {
 }
 
 /**
- * THE BYTES A FILE ACTION ASKS FOR. Null means a recipe could not be followed — and the
- * caller turns that into a failure that names the FILE and nothing it read.
+ * THE BYTES A FILE ACTION ASKS FOR, or why the recipe could not be followed — which the
+ * caller turns into a failure that names the FILE and nothing it read.
  *
  * This is the one function in the subsystem that reads a password. It reads it, hashes it,
  * and returns hashes; the plaintext exists inside this call and nowhere else. It is not
  * returned, not logged, not put in an outcome, and not kept — which is the whole reason the
  * plan carries a RECIPE (login names and file paths) instead of content.
  */
-function materialize(action: FileAction, io: ProvisionIo): string | null {
+function materialize(action: FileAction, io: ProvisionIo): { readonly body: string } | { readonly refused: string } {
   const content = action.content;
   switch (content.source) {
     case 'literal':
-      return content.body;
+      return { body: content.body };
+
+    case 'receipt':
+      return { body: settleReceipt(content.body, path => io.stat(path)) };
 
     case 'random':
       // Written and never returned to the caller. `plan.ts` states the recipe (32 bytes,
       // base64url) precisely so that no value has to travel through a printable plan.
-      return `${io.mintToken(content.bytes, content.encoding)}\n`;
+      return { body: `${io.mintToken(content.bytes, content.encoding)}\n` };
 
-    case 'htpasswd': {
-      const lines: string[] = [];
-      for (const user of content.users) {
-        const password = io.readFile(user.passwordFile);
-        if (password === null) return null;
-        // The trailing newline of a file an operator wrote with an editor is not part of the
-        // password. Nothing else is trimmed: leading spaces are somebody's deliberate choice.
-        lines.push(`${user.name}:${io.hashPassword(password.replace(/\r?\n$/, ''))}`);
-      }
-      return `${lines.join('\n')}\n`;
-    }
+    case 'htpasswd':
+      return htpasswdBody(content, action.path, io);
 
     case 'operator':
       // Only ever paired with `awaiting` or `metadata`, both of which returned above. A
       // `create` carrying it would mean the planner asked this module to invent a museum's
       // credential, which is the one thing it must never do.
-      return null;
+      return { refused: 'only an operator can supply this file' };
   }
+}
+
+/**
+ * THE LONGEST PASSWORD BCRYPT TAKES, in bytes (RDA-499). `crypt(3)` — what Apache and nginx check a
+ * login with — reads the first 72 and ignores the rest; `Bun.password` hashes a longer one another
+ * way, so the reviewer it was written for could never log in, with nothing anywhere saying why.
+ */
+const BCRYPT_MAX_BYTES = 72;
+
+/**
+ * What no login prompt can send (RDA-1780): a line break or another control character, and the byte-order
+ * mark some editors put first. Hashed with the password, they make a login that always answers 401.
+ */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: the control characters ARE the refusal
+const UNTYPABLE = /[\u0000-\u001f\u007f]|^\ufeff/;
+
+interface HtpasswdLine {
+  readonly name: string;
+  readonly line: string;
+}
+
+/** The logins of an htpasswd, each with its line as written. */
+function htpasswdLines(text: string): HtpasswdLine[] {
+  return text
+    .split('\n')
+    .map(line => line.trim())
+    .filter(line => !line.startsWith('#') && line.indexOf(':') > 0)
+    .map(line => ({ name: line.slice(0, line.indexOf(':')), line }));
+}
+
+/** The lines of the logins that stay (the first of a name, the one a web server reads), or why one could not be kept. */
+function keptLines(keep: readonly string[], path: string, io: ProvisionIo): readonly string[] | { readonly refused: string } {
+  if (keep.length === 0) return [];
+  const present = htpasswdLines(io.readFile(path) ?? '');
+  const lines: string[] = [];
+  for (const name of keep) {
+    const found = present.find(entry => entry.name === name);
+    if (!found) return { refused: `the login of reviewer '${name}', whose password file is missing, could not be read from it, and writing it again would lose that login` };
+    lines.push(found.line);
+  }
+  return lines;
+}
+
+function htpasswdBody(
+  content: { readonly users: readonly HtpasswdUser[]; readonly keep: readonly string[] },
+  path: string,
+  io: ProvisionIo,
+): { readonly body: string } | { readonly refused: string } {
+  const kept = keptLines(content.keep, path, io);
+  if ('refused' in kept) return kept;
+  const lines: string[] = [...kept];
+  for (const user of content.users) {
+    const text = io.readFile(user.passwordFile);
+    if (text === null) return { refused: `the password file '${user.passwordFile}' of reviewer '${user.name}' could not be read` };
+    // The trailing newline of a file an operator wrote with an editor is not part of the
+    // password. Nothing else is trimmed: leading spaces are somebody's deliberate choice.
+    const password = text.replace(/\r?\n$/, '');
+    // Hashed, it would be a login that asks for nothing: preprod open to whoever knows the name.
+    if (password.trim() === '') {
+      return {
+        refused:
+          `the password file '${user.passwordFile}' of reviewer '${user.name}' holds no password: that login would ` +
+          `ask for nothing. Write one in it and apply again`,
+      };
+    }
+    if (Buffer.byteLength(password, 'utf8') > BCRYPT_MAX_BYTES) {
+      return {
+        refused:
+          `the password in '${user.passwordFile}' of reviewer '${user.name}' is longer than ${BCRYPT_MAX_BYTES} bytes, ` +
+          `the most a web server's password check reads: that reviewer could not log in. Write a shorter one and apply again`,
+      };
+    }
+    if (UNTYPABLE.test(password)) {
+      return {
+        refused:
+          `the password file '${user.passwordFile}' of reviewer '${user.name}' holds more than one line of plain text (a blank ` +
+          `line at its end, a control character or a byte-order mark), which nobody can type: that reviewer could not log ` +
+          `in. Write the password alone, on one line, and apply again`,
+      };
+    }
+    lines.push(`${user.name}:${io.hashPassword(password)}`);
+  }
+  return { body: `${lines.join('\n')}\n` };
 }
 
 /* ────────────────────────────────────────────────────────────────────────────────────
@@ -1029,6 +1123,9 @@ function factsOf(path: string): PathFacts | null {
       owner: nameOfUser(entry.uid),
       group: nameOfGroup(entry.gid),
       dev: Number(entry.dev),
+      ino: entry.ino,
+      size: entry.size,
+      mtimeMs: entry.mtimeMs,
     });
   } catch {
     return null;
@@ -1311,7 +1408,7 @@ function systemctlSays(verb: string, unit: string): boolean {
  * and forgets this file. What is here: the stamped artifacts (drift is a byte comparison)
  * and the root markers (§5 turns on which instance one names). What is deliberately not:
  * every credential file, and the htpasswd — whose LOGIN NAMES are observed separately and
- * whose hashes are not needed by anything.
+ * whose hashes no plan needs (`htpasswdBody` reads the lines it keeps when it writes the file).
  */
 /**
  * THE PATHS WHOSE BYTES THIS HOST OBSERVER MUST READ.
@@ -1338,6 +1435,8 @@ function contentfulPaths(
   for (const root of [layout.roots.workspaces, layout.roots.home, layout.roots.audit, ...layout.sites.map(site => site.webspace)]) {
     paths.add(join(root, INSTANCE_MARKER));
   }
+  // The load receipt: root's, and what tells the plan which step an earlier run never reached.
+  paths.add(layout.loadReceiptPath);
   return paths;
 }
 
@@ -1349,12 +1448,7 @@ function htpasswdNames(path: string): readonly string[] | undefined {
   } catch {
     return undefined;
   }
-  return text
-    .split('\n')
-    .map(line => line.trim())
-    .filter(line => line !== '' && !line.startsWith('#'))
-    .map(line => line.slice(0, line.indexOf(':')))
-    .filter(name => name !== '');
+  return htpasswdLines(text).map(entry => entry.name);
 }
 
 /**
@@ -1541,6 +1635,49 @@ export function resolvedExecPaths(layout: InstanceLayout): Record<string, string
   return out;
 }
 
+/**
+ * The site trees another host's accounts still own, or hold entries of (`restored_trees.ts`). The question runs IN the tree, reached pinned and never through a
+ * link; a tree that is absent contributes nothing.
+ */
+export function restoredTreesOf(
+  layout: InstanceLayout,
+  ledger: AgentLedger,
+  identities: ReadonlyMap<string, number>,
+  pin: PinOptions = {},
+): RestoredTrees {
+  const found: Record<string, RestoredTree> = {};
+  // The service user exists and the enumeration does not list it (a directory service that does not
+  // enumerate): its number is unknown here, so nothing can be called foreign.
+  const unlisted = !ledger.accounts.some(account => account.name === layout.identity.user) && userExists(layout.identity.user);
+  if (unlisted) return found;
+  for (const tree of siteTrees(layout, releaseStore)) {
+    const own = ownIds(layout, ledger, identities.get(tree.slug));
+    const [command, ...args] = foreignEntryArgv(own);
+    const gid = tree.kind === 'workspace' ? own.group : own.webGroup;
+    try {
+      inPinnedDirectory(tree.root, () => {
+        const result = spawnSync(command as string, args, { encoding: 'utf8' });
+        const restored = restoredTree(lstatSync('.'), { uid: own.user, gid }, result.stdout !== '');
+        if (restored !== undefined) found[tree.root] = restored;
+      }, pin);
+    } catch {
+      // Not there (a site declared before its workspace exists), or no real directory: its own row says so.
+    }
+  }
+  return found;
+}
+
+/** The daemon's code as it stands on the disk (`daemon_code.ts`): the checkout's, and the Bun it is run by. */
+function daemonCodeOf(layout: InstanceLayout): string | undefined {
+  let runtime = 'no runtime';
+  try {
+    runtime = fileFingerprint(statSync(layout.daemon.bun));
+  } catch {
+    // Absent: the unit cannot start at all, which is not this digest's to say.
+  }
+  return daemonCodeDigest(layout.daemon.workingDirectory, runtime, { file: readRegularFileNoFollow, names: listRealDirectory });
+}
+
 /** PID 1's release (`systemctl show -p Version --value`, leading integer), or null. */
 function readPid1Version(): number | null {
   const result = spawnSync('systemctl', ['show', '-p', 'Version', '--value'], { encoding: 'utf8' });
@@ -1608,7 +1745,9 @@ export function observeHost(layout: InstanceLayout, manifest: InstanceManifest):
       ...(content !== undefined ? { content } : {}),
       ...(target !== undefined ? { target } : {}),
       ...(empty !== undefined ? { empty } : {}),
-      mtimeMs: mtimeOrUndefined(path),
+      ino: facts.ino,
+      size: facts.size,
+      mtimeMs: facts.mtimeMs,
     });
   }
 
@@ -1636,12 +1775,17 @@ export function observeHost(layout: InstanceLayout, manifest: InstanceManifest):
     nologinShell: [`/usr/sbin/nologin`, `/sbin/nologin`].find(shell => existsSync(shell)),
     // The web server's unit and the orphan census — ONE observer, shared with `remove`.
     ...web,
+    certificates: observeCertificates(certificatePaths(layout)),
+    certificateFiles: certificatePrints(certificatePaths(layout)),
+    publishedWebspaces: publishedWebspaces(layout, entries[layout.siteTablePath]?.content),
     // EACH TURN HOME, LISTED (S3-HOME): the closed world the daemon holds it to — a stray entry
     // at HOME level or in `.config` is what the plan rebuilds the HOME for. Root reads it; the
     // names only, never a byte of what a turn wrote.
     turnHomeEntries: turnHomeListings(layout, identities.values()),
     agentLedger,
     resolvedPaths: resolvedExecPaths(layout),
+    daemonCode: daemonCodeOf(layout),
+    restoredTrees: restoredTreesOf(layout, agentLedger, identities),
     pid1Version: readPid1Version(),
     polkitVersion: readPolkitVersion(),
     enabledSockets: Object.freeze(readSockets(layout, ledgerAllOrdinals(layout, agentLedger), 'is-enabled')),
@@ -1649,11 +1793,65 @@ export function observeHost(layout: InstanceLayout, manifest: InstanceManifest):
   });
 }
 
+/**
+ * DOES EACH CERTIFICATE PATH RESOLVE TO SOMETHING (RDA-111)? Followed through links — certbot's
+ * `live/` holds nothing else. Only "it is not there" is recorded as absent: a path this process
+ * may not look at (`live/` is root's 0700) contributes no entry, and nothing is decided on it.
+ */
+export function observeCertificates(paths: readonly string[]): Record<string, boolean> {
+  const seen: Record<string, boolean> = {};
+  for (const path of paths) {
+    try {
+      statSync(path);
+      seen[path] = true;
+    } catch (error) {
+      if (isAbsence(error)) seen[path] = false;
+    }
+  }
+  return seen;
+}
+
+/** Which file each of those paths is now (RDA-1499), links followed: a pair replaced in place owes a reload. */
+export function certificatePrints(paths: readonly string[]): Record<string, string> {
+  return Object.fromEntries(
+    paths.flatMap(path => {
+      try {
+        return [[path, fileFingerprint(statSync(path))] as const];
+      } catch {
+        return []; // swallow:probe absent, or not this process's to see: nothing is claimed about it
+      }
+    }),
+  );
+}
+
+function isAbsence(error: unknown): boolean {
+  return ['ENOENT', 'ENOTDIR'].includes(String((error as NodeJS.ErrnoException)?.code));
+}
+
+/**
+ * WHICH WEBSPACES HOLD RELEASES (RDA-120), among those a declared site is moving from or to —
+ * none on an ordinary run. Names only, and only of a real directory (`listRealDirectory`): the
+ * webspace is the service user's, so a link planted at a store is not listed through.
+ */
+export function publishedWebspaces(layout: InstanceLayout, table: string | undefined): readonly string[] {
+  const candidates = new Set(movedSites(layout, table).flatMap(move => [move.from, move.to]));
+  return [...candidates].filter(webspace => releaseStores(webspace).some(store => (listRealDirectory(store)?.length ?? 0) > 0));
+}
+
+/** The enabled links of this instance's generated names whose target is not there (RDA-102). */
+function danglingLinks(dir: string, names: readonly string[], prefix: string): string[] {
+  return names
+    .filter(name => name.startsWith(prefix) && name.endsWith('.conf'))
+    .map(name => join(dir, name))
+    .filter(path => !existsSync(path));
+}
+
 /** What `observeWebServer` reads: the unit, and the census `orphanedVhosts` judges. */
 export interface WebServerObservation {
   readonly webServerUnit?: string;
   readonly vhostDirEntries: Readonly<Record<string, readonly string[]>>;
   readonly vhostStamps: Readonly<Record<string, string>>;
+  readonly danglingVhostLinks: readonly string[];
 }
 
 /**
@@ -1673,10 +1871,12 @@ export interface WebServerObservation {
 export function observeWebServer(layout: InstanceLayout): WebServerObservation {
   const listing = directoryListings([layout.vhostDir, layout.vhostEnabledDir]);
   const unit = webServerUnitOf(layout);
+  const prefix = `${USER_PREFIX}${layout.instance}-`;
   return Object.freeze({
     ...(unit !== undefined ? { webServerUnit: unit } : {}),
     vhostDirEntries: Object.freeze(listing),
-    vhostStamps: vhostStamps(listing, `${USER_PREFIX}${layout.instance}-`),
+    vhostStamps: vhostStamps(listing, prefix),
+    danglingVhostLinks: Object.freeze(danglingLinks(layout.vhostEnabledDir, listing[layout.vhostEnabledDir] ?? [], prefix)),
   });
 }
 
@@ -1704,10 +1904,3 @@ function directoryIsEmpty(path: string): boolean | undefined {
   return names === undefined ? undefined : names.length === 0;
 }
 
-function mtimeOrUndefined(path: string): number | undefined {
-  try {
-    return lstatSync(path).mtimeMs;
-  } catch {
-    return undefined;
-  }
-}

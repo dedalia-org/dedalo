@@ -25,7 +25,7 @@
  * possible client-side stall — which it is by three orders of magnitude.
  *
  * WHERE IT RUNS (RCY-115 / RCX-091 / RCZ-031). Per (user, key_dir): on
- * `listStagedFiles` and on a completed join — the caller's own tree, path rebuilt
+ * `listStagedFilesAsync` and on a completed join — the caller's own tree, path rebuilt
  * through `stagingDir`, bounded by that user's staging ceilings (staging_quota.ts).
  * INSTALL-WIDE: {@link maybeSweepAllStaging} walks EVERY user's every key_dir, at
  * most once per {@link STAGING_SWEEP_INTERVAL_MS}, from a BACKGROUND TIMER
@@ -52,10 +52,10 @@
  * file there EXPIRES {@link REFERENCE_IMAGE_TTL_MS} after it was staged (its mtime,
  * stamped with this server's clock — {@link stampReferenceImage}). From then the
  * readers refuse it, and the next sweep of that dir deletes it with its preview
- * thumbnail and display-name record. The uploading user's own sweep runs before
- * every upload's quota check (`sweepReferenceImagesAsync` in upload.ts
- * receiveUpload — so an expired picture never refuses an upload), and the
- * install-wide walk runs hourly in the background.
+ * thumbnail and display-name record. When the quota refuses an upload, the uploading
+ * user's own expired pictures are swept and the quota is judged again
+ * (`sweepReferenceImagesAsync` in upload.ts admitStagedIntake — so an expired picture
+ * never refuses an upload), and the install-wide walk runs hourly in the background.
  * On an idle install an expired file may stay on disk until then; it counts against
  * nobody's upload. Not consumed on read: a request retried after a relogin names the
  * same bytes.
@@ -122,7 +122,7 @@ const THUMB_DIR = 'thumbnail';
 
 /**
  * Directory prefix for one logical upload's in-flight artifacts. The leading dot
- * keeps it out of `listStagedFiles` (which skips dotfiles) and out of
+ * keeps it out of `listStagedFilesAsync` (which skips dotfiles) and out of
  * `resolveStagedPath` (which only ever accepts `<key_dir>[/thumbnail]/<name>`).
  */
 export const UPLOAD_DIR_PREFIX = '.up_';
@@ -149,77 +149,6 @@ function isLegacyArtifact(name: string): boolean {
 	return name.endsWith('.blob') || name.endsWith('.assembling');
 }
 
-/**
- * The ACTIVITY stamp of an artifact: its own mtime, or — for an upload
- * directory — the NEWEST mtime among it and its parts. Anything unreadable
- * reports +Infinity, i.e. never collectable: the sweeper's failure mode must be
- * keeping data, never deleting it.
- */
-function lastActivity(path: string): number {
-	let newest: number;
-	try {
-		newest = statSync(path).mtimeMs;
-	} catch {
-		return Number.POSITIVE_INFINITY;
-	}
-	// A legacy flat artifact is a FILE: readdir fails on it and its own mtime is
-	// the whole answer (reading the directory listing inside the same try would
-	// have discarded it — and with it every legacy orphan).
-	let entries: string[];
-	try {
-		entries = readdirSync(path);
-	} catch {
-		return newest;
-	}
-	for (const entry of entries) {
-		try {
-			newest = Math.max(newest, statSync(resolve(path, entry)).mtimeMs);
-		} catch {
-			// Raced with our own join unlinking a part — not an error.
-		}
-	}
-	return newest;
-}
-
-/**
- * Remove every abandoned in-flight artifact under ONE user's key_dir. Returns
- * how many were removed. Completed staged files are never touched, and neither
- * is an upload whose newest artifact is younger than the TTL.
- *
- * Best effort by contract: it runs on the listing path, where a GC failure must
- * never turn into a failed render.
- */
-export function sweepStagedOrphans(
-	userId: number,
-	keyDir: string,
-	mediaRoot?: string,
-	now: number = Date.now(),
-): number {
-	const dir = existingStagingDir(userId, keyDir, mediaRoot);
-	if (dir === null) return 0;
-	let removed = 0;
-	for (const entry of safeReaddir(dir)) removed += removeIfAbandoned(dir, entry, now);
-	if (REFERENCE_IMAGE_KEY_DIRS.has(keyDir)) removed += sweepExpiredReferenceImages(dir, now);
-	// The display-name records (staged_name_record.ts) follow the same rule as the
-	// artifacts above: one belongs to ONE staged file, and is collectable once that
-	// file is gone AND it has been untouched for the retention window. Normally
-	// they are dropped with their file (by the ingest or by deleteStagedFile); this
-	// is the backstop for a file removed by something that did neither.
-	removed += pruneOrphanStagedNames(dir, now, STAGING_ORPHAN_TTL_MS);
-	return removed;
-}
-
-/**
- * Collect the COMPLETED files of one reference key_dir past {@link REFERENCE_IMAGE_TTL_MS}
- * — each with its thumbnail and display-name record. Dot entries (in-flight uploads,
- * the name records) and directories are left to the rules above.
- */
-function sweepExpiredReferenceImages(dir: string, now: number): number {
-	let removed = 0;
-	for (const entry of safeReaddir(dir)) removed += removeIfExpiredReference(dir, entry, now);
-	return removed;
-}
-
 /** The user's staging dir for `keyDir` when it exists; null for a malformed key_dir or none. */
 function existingStagingDir(userId: number, keyDir: string, mediaRoot?: string): string | null {
 	let dir: string;
@@ -237,54 +166,6 @@ function containedEntry(dir: string, entry: string): string | null {
 	return full.startsWith(dir + sep) ? full : null;
 }
 
-/** Remove one abandoned in-flight artifact (past STAGING_ORPHAN_TTL_MS). 1 = removed. */
-function removeIfAbandoned(dir: string, entry: string, now: number): number {
-	if (!entry.startsWith(UPLOAD_DIR_PREFIX) && !isLegacyArtifact(entry)) return 0;
-	const full = containedEntry(dir, entry);
-	if (full === null || now - lastActivity(full) <= STAGING_ORPHAN_TTL_MS) return 0;
-	try {
-		rmSync(full, { recursive: true, force: true });
-		return 1;
-	} catch (error) {
-		console.warn('[staging_gc] could not remove', entry, (error as Error).message);
-		return 0;
-	}
-}
-
-/** The staging time (mtime) of a regular file; null for anything else or a raced entry. */
-function stagedAtOf(full: string): number | null {
-	try {
-		const info = statSync(full);
-		return info.isFile() ? info.mtimeMs : null;
-	} catch {
-		return null; // raced with a reader or another sweep — keep, never guess
-	}
-}
-
-/** The path of `entry` when it is a completed by-reference image past its lifetime; else null. */
-function expiredReferencePath(dir: string, entry: string, now: number): string | null {
-	if (entry.startsWith('.')) return null; // in-flight uploads, the name records
-	const full = containedEntry(dir, entry);
-	if (full === null) return null;
-	const stagedAt = stagedAtOf(full);
-	return stagedAt !== null && referenceImageExpired(stagedAt, now) ? full : null;
-}
-
-/** Remove one expired by-reference image with its thumbnail and name record. 1 = removed. */
-function removeIfExpiredReference(dir: string, entry: string, now: number): number {
-	const full = expiredReferencePath(dir, entry, now);
-	if (full === null) return 0;
-	try {
-		rmSync(full, { force: true });
-		rmSync(resolve(dir, THUMB_DIR, `${entry}.jpg`), { force: true });
-		forgetStagedDisplayName(dir, entry);
-		return 1;
-	} catch (error) {
-		console.warn('[staging_gc] could not remove', entry, (error as Error).message);
-		return 0;
-	}
-}
-
 /** Per-(userId, keyDir) throttle window for request-path staging sweeps (SEC7-034). */
 const REQUEST_SWEEP_THROTTLE_MS = 30_000;
 const REQUEST_SWEEP_MAX_ENTRIES = 1024;
@@ -295,6 +176,9 @@ function requestSweepKey(userId: number, keyDir: string): string {
 }
 
 const FORCE_SWEEP_COOLDOWN_MS = 5_000;
+
+/** The request sweep running now for a (user, keyDir): a forced caller the throttle stops waits for it. */
+const requestSweepsInFlight = new Map<string, Promise<number>>();
 
 function shouldRunRequestSweep(
 	userId: number,
@@ -334,6 +218,12 @@ async function statMtimeAsync(path: string): Promise<number | null> {
 	}
 }
 
+/**
+ * The ACTIVITY stamp of an artifact: its own mtime, or — for an upload directory — the
+ * NEWEST mtime among it and its parts. A legacy flat artifact is a FILE: readdir fails on
+ * it and its own mtime is the whole answer. Anything unreadable reports +Infinity, i.e.
+ * never collectable: the sweeper's failure mode must be keeping data, never deleting it.
+ */
 async function lastActivityAsync(path: string): Promise<number> {
 	let newest = await statMtimeAsync(path);
 	if (newest === null) return Number.POSITIVE_INFINITY;
@@ -348,6 +238,7 @@ async function lastActivityAsync(path: string): Promise<number> {
 	return newest;
 }
 
+/** Remove one abandoned in-flight artifact (past STAGING_ORPHAN_TTL_MS). 1 = removed. */
 async function removeIfAbandonedAsync(
 	dir: string,
 	entry: string,
@@ -365,12 +256,13 @@ async function removeIfAbandonedAsync(
 	}
 }
 
+/** The path of `entry` when it is a completed by-reference image past its lifetime; else null. */
 async function expiredReferencePathAsync(
 	dir: string,
 	entry: string,
 	now: number,
 ): Promise<string | null> {
-	if (entry.startsWith('.')) return null;
+	if (entry.startsWith('.')) return null; // in-flight uploads, the name records
 	const full = containedEntry(dir, entry);
 	if (full === null) return null;
 	const info = await stat(full).catch(() => {
@@ -380,6 +272,7 @@ async function expiredReferencePathAsync(
 	return info?.isFile() && referenceImageExpired(info.mtimeMs, now) ? full : null;
 }
 
+/** Remove one expired by-reference image with its thumbnail and name record. 1 = removed. */
 async function removeIfExpiredReferenceAsync(
 	dir: string,
 	entry: string,
@@ -412,9 +305,11 @@ async function sweepEntriesAsync(
 }
 
 /**
- * Async, yielding, throttled variant of {@link sweepStagedOrphans} for request paths
- * (SEC7-034): uses `node:fs/promises`, yields every 64 entries, and runs at most once
- * per 30s per (user, keyDir) unless `force` is true.
+ * {@link sweepStagedOrphans}, throttled, for the request paths
+ * (SEC7-034): it runs at most once
+ * per 30 s per (user, keyDir) — 5 s with `force`. A forced call the throttle stops waits
+ * for the sweep still running, so when it answers that sweep's space is free (RDA-1619).
+ * Answers what THIS call's sweep removed: 0 never means there was nothing to free.
  */
 export async function sweepStagedOrphansAsync(
 	userId: number,
@@ -424,7 +319,39 @@ export async function sweepStagedOrphansAsync(
 	force = false,
 ): Promise<number> {
 	const dir = existingStagingDir(userId, keyDir, mediaRoot);
-	if (dir === null || !shouldRunRequestSweep(userId, keyDir, now, force)) return 0;
+	if (dir === null) return 0;
+	const key = requestSweepKey(userId, keyDir);
+	if (!shouldRunRequestSweep(userId, keyDir, now, force)) {
+		if (force) await requestSweepsInFlight.get(key);
+		return 0;
+	}
+	const sweep = sweepStagingDirAsync(dir, keyDir, now);
+	requestSweepsInFlight.set(key, sweep);
+	try {
+		return await sweep;
+	} finally {
+		if (requestSweepsInFlight.get(key) === sweep) requestSweepsInFlight.delete(key);
+	}
+}
+
+/**
+ * Remove every abandoned in-flight artifact under ONE user's key_dir. Returns how many were
+ * removed. Completed staged files are never touched (but for the by-reference images), and
+ * neither is an upload whose newest artifact is younger than the TTL. The install-wide walk
+ * calls it as it is; a request goes through {@link sweepStagedOrphansAsync}, which throttles.
+ */
+async function sweepStagedOrphans(
+	userId: number,
+	keyDir: string,
+	mediaRoot?: string,
+	now: number = Date.now(),
+): Promise<number> {
+	const dir = existingStagingDir(userId, keyDir, mediaRoot);
+	return dir === null ? 0 : sweepStagingDirAsync(dir, keyDir, now);
+}
+
+/** One pass over one staging dir, yielding every 64 entries: the ONE copy of the rules. */
+async function sweepStagingDirAsync(dir: string, keyDir: string, now: number): Promise<number> {
 	const entries = (await safeReaddirAsync(dir)) ?? [];
 	let removed = await sweepEntriesAsync(entries, (entry) =>
 		removeIfAbandonedAsync(dir, entry, now),
@@ -434,6 +361,10 @@ export async function sweepStagedOrphansAsync(
 			removeIfExpiredReferenceAsync(dir, entry, now),
 		);
 	}
+	// The display-name records (staged_name_record.ts) follow the same rule: one belongs to
+	// ONE staged file, and is collectable once that file is gone AND the record has been
+	// untouched for the retention window. The backstop for a file removed by something other
+	// than the ingest or deleteStagedFile, which drop the record with it.
 	return removed + pruneOrphanStagedNames(dir, now, STAGING_ORPHAN_TTL_MS);
 }
 
@@ -580,7 +511,7 @@ async function sweepAllStaging(
 		if (!/^-?[1-9][0-9]*$/.test(userEntry) || !Number.isSafeInteger(userId)) continue;
 		for (const keyDir of safeReaddir(resolve(base, userEntry))) {
 			await yieldToLoop();
-			removed += sweepStagedOrphans(userId, keyDir, mediaRoot, now);
+			removed += await sweepStagedOrphans(userId, keyDir, mediaRoot, now);
 			await removeStaleEmptyKeyDirAsync(resolve(base, userEntry, keyDir), now);
 		}
 	}
@@ -611,3 +542,5 @@ function safeReaddir(dir: string): string[] {
 		return [];
 	}
 }
+
+export const __test = { sweepStagedOrphans };

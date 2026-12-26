@@ -46,3 +46,12 @@ files exhausted shared memory (2 GB per file, unbounded count, every record held
 
 No parity gate covers `tool_import_marc21` `import_files` (TS-native gates only);
 no fixture change, no re-harvest.
+
+## Addendum 2026-12-24 (RDA-1114) — 64 `.mrc` files, counted as files
+
+- **Shape before:** more than 64 entries of ANY kind in `files_data` → `request.invalid_options`,
+  `Too many files in files_data (max 64)` (SEC7-038).
+- **Shape after:** only `.mrc` entries count. Over 64: `This import holds <n> .mrc files; one import reads
+  at most 64. Import them in smaller batches`. The whole list is bounded and charged as any list a request
+  carries (`request.budget_exceeded`), as tool_import_zotero does.
+- **Gate reconciliation:** `marc21_ingest_ceiling_native.test.ts` H. No fixture change.

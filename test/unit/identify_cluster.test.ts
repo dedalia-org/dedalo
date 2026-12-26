@@ -38,6 +38,7 @@ import {
 	clusterRecords,
 	type NeighbourHit,
 } from '../../src/ai/identify/cluster.ts';
+import { sharedValue } from '../../src/ai/identify/consensus.ts';
 import type { AccessFilter } from '../../src/core/identify/match.ts';
 import { ProfileError, parseProfile } from '../../src/core/identify/profile.ts';
 import type { CriterionValue, IdentificationProfile } from '../../src/core/identify/types.ts';
@@ -90,22 +91,22 @@ function link(
 }
 
 /** A minimal, DB-free profile: one identifying criterion, sameType at 0.85. */
+const DEITY = {
+	id: 'deity',
+	label: 'Deity',
+	path: [{ section_tipo: 'test3', component_tipo: 'deity' }],
+	role: 'identifying',
+	weight: 1,
+	mode: 'same_locator',
+};
+
 function profileWith(overrides: Record<string, unknown> = {}): IdentificationProfile {
 	return parseProfile({
 		id: 'p',
 		label: 'P',
 		sectionTipos: ['test3'],
 		thresholds: { sameType: 0.85, candidate: 0.5 },
-		criteria: [
-			{
-				id: 'deity',
-				label: 'Deity',
-				path: [{ section_tipo: 'test3', component_tipo: 'deity' }],
-				role: 'identifying',
-				weight: 1,
-				mode: 'same_locator',
-			},
-		],
+		criteria: [DEITY],
 		...overrides,
 	});
 }
@@ -628,6 +629,7 @@ describe('clusterRecords — the consensus a curator reads', () => {
 	const clusterOf = async (
 		values: Record<number, CriterionValue | null>,
 		grant: () => Promise<number> = async () => 1,
+		mode: Record<string, unknown> = {},
 	) =>
 		await clusterRecords({
 			sectionTipos: ['test3'],
@@ -636,7 +638,7 @@ describe('clusterRecords — the consensus a curator reads', () => {
 			imageThreshold: 0.9,
 			ports: portsFor({ '1-2': 0.99, '2-3': 0.99, '1-3': 0.99 }),
 			filterAccessible: denyNone,
-			loadProfile: async () => profileWith(),
+			loadProfile: async () => profileWith({ criteria: [{ ...DEITY, ...mode }] }),
 			componentGrant: grant,
 			readValues: corpus(values),
 		});
@@ -650,6 +652,148 @@ describe('clusterRecords — the consensus a curator reads', () => {
 		expect(consensus?.value).toBe('Athena');
 		expect(consensus?.stated).toBe(3);
 		expect(report.clusters[0]?.agreedOn).toEqual(['Deity']);
+	});
+
+	const deities = (...ids: number[]): CriterionValue => ({
+		kind: 'locators',
+		locators: ids.map((id) => ({ section_tipo: 'term1', section_id: id })),
+	});
+
+	test('"all agree" names what ALL of them hold, never what each shares with the first (RDA-811)', async () => {
+		// 2 and 3 share nothing, though each shares a deity with 1.
+		const apart = await clusterOf({ 1: deities(1, 2), 2: deities(1), 3: deities(2) });
+		expect(apart.clusters[0]?.consensus[0]?.state).toBe('differs');
+		expect(apart.clusters[0]?.agreedOn).toEqual([]);
+
+		const shared = await clusterOf({ 1: deities(1, 2), 2: deities(2, 3), 3: deities(2) });
+		expect(shared.clusters[0]?.consensus[0]).toMatchObject({
+			state: 'agreed',
+			value: 'term1/2',
+			locators: [{ section_tipo: 'term1', section_id: 2 }],
+		});
+	});
+
+	test('measurements agree when EVERY pair does, whatever the record order (RDA-811)', async () => {
+		const weights = async (tolerance: number, ...values: [number, number, number]) => {
+			const report = await clusterOf(
+				Object.fromEntries(values.map((v, i) => [i + 1, { kind: 'number', values: [v] }])),
+				undefined,
+				{ mode: 'numeric_tolerance', tolerance },
+			);
+			const { state, value } = report.clusters[0]?.consensus[0] ?? {};
+			return [state, value];
+		};
+		expect(await weights(0.1, 5.0, 4.9, 5.1)).toEqual(['differs', '']);
+		expect(await weights(0.1, 4.9, 5.0, 5.1)).toEqual(['differs', '']);
+		expect(await weights(0.2, 5.0, 4.9, 5.1)).toEqual(['agreed', '4.9 – 5.1']);
+	});
+
+	test('a big group with many values each is judged in the time of its values, not their square (RDA-935)', () => {
+		const measured = (member: number, last: number): CriterionValue => ({
+			kind: 'number',
+			values: [...Array.from({ length: 500 }, (_, index) => index * 200 + member), last],
+		});
+		const criterion = { ...DEITY, mode: 'numeric_tolerance', tolerance: 0 } as never;
+		const members = Array.from({ length: 100 }, (_, member) => member);
+		const startedAt = performance.now();
+		// nothing shared; then one value they all hold, the last of each
+		expect(
+			sharedValue(
+				criterion,
+				members.map((m) => measured(m, 1e6 + m)),
+			),
+		).toBeNull();
+		expect(
+			sharedValue(
+				criterion,
+				members.map((m) => measured(m, 1e6)),
+			),
+		).toEqual({
+			value: '1000000',
+		});
+		expect(performance.now() - startedAt).toBeLessThan(1500);
+	});
+
+	test('a run cancelled while it reads what the groups agree on stops there, marked (RDA-935)', async () => {
+		const controller = new AbortController();
+		let reads = 0;
+		const report = await clusterRecords({
+			sectionTipos: ['test3'],
+			principal: ADMIN,
+			records: [rec(1), rec(2), rec(3), rec(4)],
+			imageThreshold: 0.9,
+			ports: portsFor({ '1-2': 0.95, '3-4': 0.95 }),
+			filterAccessible: denyNone,
+			loadProfile: async () =>
+				profileWith({ criteria: [DEITY, { ...DEITY, id: 'second', label: 'Second' }] }),
+			componentGrant: async () => 1,
+			readValues: async () => {
+				reads++;
+				controller.abort();
+				return athena;
+			},
+			signal: controller.signal,
+		});
+		expect(report.clusters).toHaveLength(2); // the groups found stand
+		expect(reads).toBe(2); // one criterion of one group, not four
+		expect(report.stopped).toBe(true);
+	});
+
+	test('dates agree on a time all of them cover, shown as years (RDA-811)', async () => {
+		const YEAR = 372 * 86400;
+		const span = (from: number, to: number): CriterionValue => ({
+			kind: 'date',
+			ranges: [{ from: from * YEAR, to: (to + 1) * YEAR - 1 }],
+		});
+		const mode = { mode: 'date_overlap' };
+		const met = await clusterOf(
+			{ 1: span(100, 200), 2: span(150, 250), 3: span(180, 190) },
+			undefined,
+			mode,
+		);
+		expect(met.clusters[0]?.consensus[0]).toMatchObject({ state: 'agreed', value: '180–190' });
+		// dates that meet only within the tolerance share no year: their spread is shown
+		const near = await clusterOf(
+			{ 1: span(100, 110), 2: span(112, 120), 3: span(105, 118) },
+			undefined,
+			{ ...mode, tolerance: 5 },
+		);
+		expect(near.clusters[0]?.consensus[0]).toMatchObject({ state: 'agreed', value: '100–120' });
+		// a member with several dates: the time all share comes before a pair that is only near
+		const several: CriterionValue = {
+			kind: 'date',
+			ranges: [span(100, 110), span(180, 190)].flatMap((one) =>
+				one.kind === 'date' ? one.ranges : [],
+			),
+		};
+		const outright = await clusterOf({ 1: several, 2: span(150, 185), 3: several }, undefined, {
+			...mode,
+			tolerance: 50,
+		});
+		expect(outright.clusters[0]?.consensus[0]).toMatchObject({ value: '180–185' });
+		const chained = await clusterOf(
+			{ 1: span(100, 200), 2: span(100, 120), 3: span(180, 190) },
+			undefined,
+			mode,
+		);
+		expect(chained.clusters[0]?.consensus[0]?.state).toBe('differs');
+	});
+
+	test('a measurement every member holds is quoted alone, not as a spread with a near one', async () => {
+		const measured = (...values: number[]): CriterionValue => ({ kind: 'number', values });
+		const mode = { mode: 'numeric_tolerance', tolerance: 0.1 };
+		const same = await clusterOf(
+			{ 1: measured(4.9, 5), 2: measured(5), 3: measured(5) },
+			undefined,
+			mode,
+		);
+		expect(same.clusters[0]?.consensus[0]).toMatchObject({ state: 'agreed', value: '5' });
+		const near = await clusterOf(
+			{ 1: measured(4.9), 2: measured(5), 3: measured(5) },
+			undefined,
+			mode,
+		);
+		expect(near.clusters[0]?.consensus[0]).toMatchObject({ state: 'agreed', value: '4.9 – 5' });
 	});
 
 	test('ABSENCE is not disagreement: a value only some members state is partial', async () => {

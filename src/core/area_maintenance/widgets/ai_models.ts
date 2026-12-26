@@ -26,7 +26,6 @@
 import { type CatalogModel, readTranscriberCatalog } from '../../model_store/model_catalog.ts';
 import {
 	type ModelState,
-	modelHubAllowed,
 	modelState,
 	modelStoreAvailable,
 	modelStoreRoot,
@@ -50,7 +49,6 @@ export interface AiModelRow {
 export type AiModelsPanel = {
 	store_path: string;
 	store_available: boolean;
-	hub_allowed: boolean;
 	/**
 	 * FALSE when the tool catalog could not be read. An empty `models` then means
 	 * "not known", never "none declared" — the client must not print a verdict it
@@ -73,7 +71,6 @@ function isUsable(state: ModelState): boolean {
 export function buildAiModelsPanel(input: {
 	storePath: string;
 	storeAvailable: boolean;
-	hubAllowed: boolean;
 	catalogReadable?: boolean;
 	models: AiModelRow[];
 	speakers?: AiModelRow[];
@@ -88,7 +85,6 @@ export function buildAiModelsPanel(input: {
 	return {
 		store_path: input.storePath,
 		store_available: input.storeAvailable,
-		hub_allowed: input.hubAllowed,
 		catalog_readable: input.catalogReadable ?? true,
 		models,
 		speakers,
@@ -137,7 +133,6 @@ async function readAiModels(): Promise<AiModelsPanel> {
 	return buildAiModelsPanel({
 		storePath: modelStoreRoot(),
 		storeAvailable: modelStoreAvailable(),
-		hubAllowed: modelHubAllowed(),
 		catalogReadable: catalog.readable,
 		models: catalog.asr.map(toModelRow),
 		speakers: catalog.diarization.map(toModelRow),

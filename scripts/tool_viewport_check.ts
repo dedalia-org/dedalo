@@ -1,7 +1,7 @@
 /**
  * TOOL VIEWPORT CHECK — every probed tool, rendered on a phone, judged.
  *
- * `bun run test:tools:phone [--port <n>] [--shots <dir>] [--headful]`
+ * `bun run test:tools:phone [--port <n>] [--shots <dir>] [--tool <a,b>] [--verbose] [--headful]`
  *
  * The browser half of test/unit/tool_phone_tripwire.test.ts. Starts its OWN
  * server on the SUITE database (the same verified door as test:client), logs in
@@ -16,30 +16,37 @@
  *     is ≥ PHONE_HIT_TARGET_PX on its shortest side,
  *   - no console error / page error.
  *
+ * A probe with `screens` is walked through them instead of judged on its first paint, and again
+ * at DESKTOP_VIEWPORT: each screen must be reached, nothing may cover a control or cut a text.
+ *
  * Verdicts, shrink-only: a PHONE_CASES tool that fails is red; a NOT_YET_PHONE
  * tool whose probe PASSES is red too (move it across). A pending tool that
  * fails is expected and reported. A HIDDEN_BY_CAPABILITY tool must be OBSERVED
  * unoffered (its live caller's loaded tool list lacks it); one that renders is
  * red (move it back), and so is any other probe failure (a broken probe). `--shots`
- * writes one PNG per tool.
+ * writes one PNG per tool, or per screen and size (`<tool>.<phone|desktop>.<screen>.png`).
  *
  * The run's server gets PHONE_RUN_ENV pinned (the AI capability the assistant
- * needs), so a verdict never depends on the machine's ../private/.env.
+ * needs) and a stand-in site builder daemon of the run's own, so a verdict never depends on the
+ * machine's ../private/.env.
  *
  * Needs `bun run test:db:setup` once (the suite database).
  */
 
 import { mkdirSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import puppeteer, { type ElementHandle, type Page } from 'puppeteer';
+import puppeteer, { type CookieData, type ElementHandle, type Page } from 'puppeteer';
 import { readEnv } from '../src/config/env.ts';
 import { compareLocators, type Locator } from '../src/core/concepts/locator.ts';
+import { sitebuilderDaemon, type ToolScreen } from '../test/helpers/sitebuilder_screens.ts';
+import { startStandInSiteBuilder } from '../test/helpers/stand_in_site_builder.ts';
 import { acquireSuiteRunLock } from '../test/helpers/suite_run_lock.ts';
 import { testExportArtifactsRootPath } from '../test/helpers/test_media_root.ts';
 import {
 	type AfterOpen,
 	attachMarkerSelector,
 	attachToggleInPage,
+	DESKTOP_VIEWPORT,
 	HIDDEN_BY_CAPABILITY,
 	judgeAttach,
 	NOT_YET_PHONE,
@@ -65,6 +72,7 @@ import {
 	openSettled,
 	settle,
 } from './lib/browser_probe.ts';
+import { flagProblems, unknownNames } from './lib/crawl_selection.ts';
 import { judgePhone, PHONE_DEVICE } from './lib/phone_judge.ts';
 
 const args = Bun.argv.slice(2);
@@ -160,10 +168,31 @@ const probes: { tool: string; probe: ToolPhoneProbe; expected: Expected }[] = [
 	})),
 ].filter((p) => only === undefined || only.split(',').includes(p.tool));
 
+// a misspelled --tool beside a good one was dropped without a word (RDA-228)
+const usageProblems = [
+	...flagProblems(args, {
+		valued: ['--port', '--shots', '--tool', '--discover', '--overflow'],
+		bare: ['--headful', '--verbose'],
+	}),
+	...unknownNames(
+		'--tool',
+		only?.split(',').filter(Boolean),
+		probes.map((p) => p.tool),
+	),
+];
+if (usageProblems.length > 0) {
+	for (const problem of usageProblems) console.error(problem);
+	process.exit(2);
+}
 if (probes.length === 0 && !args.includes('--discover') && !args.includes('--overflow')) {
 	console.error('no probes to run');
 	process.exit(1);
 }
+
+// The site builder is paired with a stand-in ALWAYS: the machine's own ../private/.env may name a
+// real daemon, and this run publishes and deletes.
+const stagedSites = sitebuilderDaemon();
+const siteBuilder = startStandInSiteBuilder(stagedSites.answer, 2500);
 
 const port = await findFreePort(preferredPort);
 const server = await startClientTestServer({
@@ -171,7 +200,7 @@ const server = await startClientTestServer({
 	expectedFingerprint: await localSuiteFingerprint(),
 	port,
 	log: (m) => console.log(m),
-	pinnedEnv: PHONE_RUN_ENV,
+	pinnedEnv: { ...PHONE_RUN_ENV, ...siteBuilder.env },
 });
 
 const verdicts: Verdict[] = [];
@@ -300,8 +329,12 @@ try {
 		// external service down) that say nothing about the phone layout.
 		// An UNCAUGHT error, or the tool rendering its error panel, is a verdict.
 		const notes: string[] = [];
+		const screens = probe.kind === 'module' ? probe.screens : undefined;
+		const dialogs: string[] = [];
 		const watch = (p: Page, who: string): void => {
-			guardDialogs(p); // a blocking alert would freeze CDP
+			// a blocking alert would freeze CDP; a walk through screens says yes, and checks what was asked
+			guardDialogs(p, screens !== undefined);
+			if (screens) p.on('dialog', (dialog) => void dialogs.push(dialog.message()));
 			onConsoleError(p, (text, where) => notes.push(`${text}${where}`));
 			p.on('console', (msg) => {
 				if (msg.type() !== 'error') return;
@@ -430,18 +463,15 @@ try {
 					.catch(() => problems.push(`after_open: ${afterOpen?.wait} never shown`));
 				await toolPage.waitForNetworkIdle({ idleTime: 500, timeout: 20_000 }).catch(() => {});
 			}
-			const wrapper = `.wrapper_tool.${tool}`;
-			const judged = await judgePhone(toolPage, {
-				// scoped to the tool: page chrome (the error-report tab) and, in modal
-				// mode, the record page behind the sheet are not the tool's
-				root: opened.root ?? `${wrapper}, .tool_header.${tool}`,
-				boxed: toolPage === opener,
-				// the tool's own error panel, or the page-level API error panel inside it
-				errorPanel: `${wrapper} .content_data_error, ${wrapper} .tool_error, ${wrapper} .api_error_panel`,
-				minTarget: PHONE_HIT_TARGET_PX,
-			});
-			problems.push(...judged.problems);
-			if (shotsDir)
+			if (screens) {
+				await walkScreens(
+					{ page: toolPage, tool, root: opened.root as string, dialogs, problems, sessionCookies },
+					screens,
+				);
+			} else {
+				problems.push(...(await judge(toolPage, tool, toolPage === opener, opened.root)));
+			}
+			if (shotsDir && !screens)
 				await toolPage.screenshot({ path: join(shotsDir, `${tool}.png`), fullPage: true });
 			if (opened.attached) {
 				// leave the page as found: toggle off, marker gone, still no modal
@@ -491,6 +521,7 @@ try {
 } finally {
 	await browser.close();
 	await server.stop();
+	siteBuilder.stop();
 }
 
 // report
@@ -512,8 +543,9 @@ for (const v of verdicts) {
 					: 'pending';
 	if (status.startsWith('FAIL')) red++;
 	console.log(`\n${status.padEnd(8)} ${v.tool}`);
-	for (const p of v.problems.slice(0, 12)) console.log(`    - ${p}`);
-	if (v.problems.length > 12) console.log(`    … ${v.problems.length - 12} more`);
+	const listed = verbose ? v.problems.length : 12;
+	for (const p of v.problems.slice(0, listed)) console.log(`    - ${p}`);
+	if (v.problems.length > listed) console.log(`    … ${v.problems.length - listed} more`);
 	if (v.notes.length > 0 && (verbose || !v.ok)) {
 		for (const n of [...new Set(v.notes)].slice(0, verbose ? 30 : 4))
 			console.log(`    · console: ${n}`);
@@ -521,6 +553,154 @@ for (const v of verdicts) {
 }
 console.log(`\n${verdicts.length} probed, ${red} red.`);
 process.exit(red === 0 ? 0 : 1);
+
+/** One tool being walked through its screens: where it is drawn, and what it asked. */
+interface ScreenWalk {
+	page: Page;
+	tool: string;
+	root: string;
+	dialogs: string[];
+	problems: string[];
+	/** The run's own login, put back at the start of each walk. */
+	sessionCookies: CookieData[];
+	at: 'phone' | 'desktop';
+}
+
+/**
+ * A tool's own screens, one after another: at the phone's size, then again from the start at a
+ * desk's. Each is judged where it stands, and shot from its focus. A screen that is not reached
+ * ends the walk — what follows it starts from it.
+ */
+async function walkScreens(
+	walk: Omit<ScreenWalk, 'at'>,
+	screens: readonly ToolScreen[],
+): Promise<void> {
+	// after the repoint: it imports the engine
+	const identities = await import('../test/helpers/authz_door_fixture.ts');
+	await identities.installAuthzDoorFixture();
+	try {
+		await walkScreensAt({ ...walk, at: 'phone' }, screens);
+		await walk.page.setUserAgent({ userAgent: await browser.userAgent() });
+		await walk.page.setViewport(DESKTOP_VIEWPORT);
+		await walkScreensAt({ ...walk, at: 'desktop' }, screens);
+	} finally {
+		await identities.removeAuthzDoorFixture();
+	}
+}
+
+async function walkScreensAt(walk: ScreenWalk, screens: readonly ToolScreen[]): Promise<void> {
+	stagedSites.reset();
+	walk.dialogs.splice(0);
+	await walk.page.browserContext().setCookie(...walk.sessionCookies);
+	await walk.page.reload({ waitUntil: 'load', timeout: 45_000 });
+	await settle(walk.page);
+	for (const screen of screens) {
+		if (!(await reachScreen(walk, screen))) return;
+		await new Promise((r) => setTimeout(r, 300));
+		walk.problems.push(
+			...(await judgeScreen(walk)).map((line) => `${screen.name} (${walk.at}): ${line}`),
+		);
+		await shootScreen(walk, screen.name, screen.focus);
+	}
+}
+
+/** False when the screen never came; what the tool shows instead is the finding. */
+async function reachScreen(walk: ScreenWalk, screen: ToolScreen): Promise<boolean> {
+	const { page, dialogs } = walk;
+	try {
+		await screen.show({
+			page,
+			dialogs,
+			publish: stagedSites.publish,
+			signInWithoutPublishRights: () => signInWithoutPublishRights(page),
+		});
+		return true;
+	} catch (err) {
+		const shown = await page
+			.$eval(walk.root, (el) => String(el.textContent).trim().slice(0, 160))
+			.catch(() => 'nothing');
+		const why = String((err as Error).message).split('\n')[0];
+		walk.problems.push(
+			`${screen.name} (${walk.at}) not reached: ${why} — the tool shows: ${shown}`,
+		);
+		await shootScreen(walk, 'failed');
+		return false;
+	}
+}
+
+/** A user whose profile offers the tools, and who is neither developer nor administrator. */
+async function signInWithoutPublishRights(page: Page): Promise<void> {
+	const { createSession, SESSION_COOKIE } = await import('../src/core/security/session_store.ts');
+	const { AUTHZ_TOOL_GRANTED_USER_ID } = await import('../test/helpers/authz_door_fixture.ts');
+	const { hostname } = new URL(page.url());
+	const value = createSession(AUTHZ_TOOL_GRANTED_USER_ID, 'zzauthz_tool', false);
+	await page
+		.browserContext()
+		.setCookie({ name: SESSION_COOKIE, value, domain: hostname, path: '/' });
+	await page.reload({ waitUntil: 'load', timeout: 45_000 });
+	await settle(page);
+}
+
+async function judgeScreen({ page, tool, root, at }: ScreenWalk): Promise<string[]> {
+	return [
+		...(await judge(page, tool, false, root, at === 'phone' ? PHONE_HIT_TARGET_PX : 0)),
+		...(await coveredControls(page, root)),
+		...(await cutText(page, root)),
+	];
+}
+
+async function shootScreen(walk: ScreenWalk, name: string, focus = walk.root): Promise<void> {
+	if (!shotsDir) return;
+	await walk.page.evaluate(
+		(selector) => document.querySelector(selector)?.scrollIntoView({ block: 'start' }),
+		focus,
+	);
+	await walk.page.screenshot({ path: join(shotsDir, `${walk.tool}.${walk.at}.${name}.png`) });
+}
+
+/**
+ * Controls with something over them once they are scrolled to. The page's own notice (a toast)
+ * passes, and the user can close it.
+ */
+async function coveredControls(page: Page, root: string): Promise<string[]> {
+	return page.$$eval(`${root} :is(button, a, select, input, textarea)`, (controls) => {
+		const covering = (el: Element): Element | string | null => {
+			el.scrollIntoView({ block: 'center' });
+			const box = el.getBoundingClientRect();
+			const top = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+			if (!top) return 'the edge of the page';
+			const own = el.contains(top) || top.contains(el);
+			return own || top.closest('.bubbles_notification_container') ? null : top;
+		};
+		return controls
+			.filter((el) => el.getClientRects().length > 0)
+			.map((el) => ({ el, over: covering(el) }))
+			.filter(({ over }) => over !== null)
+			.map(({ el, over }) => {
+				const what = typeof over === 'string' ? over : `.${(over as Element).className}`;
+				return `cannot be reached: ${el.className} "${el.textContent}" — ${what} is over it`;
+			});
+	});
+}
+
+/**
+ * Text cut off by its own box, or spilling out of it. Code and tables may scroll in a box of
+ * their own; a whole pane panned sideways may not.
+ */
+async function cutText(page: Page, root: string): Promise<string[]> {
+	return page.$$eval(`${root} :not(input, textarea, select, option)`, (nodes) => {
+		const mayScroll = (el: Element) =>
+			el.matches('pre, :has(> table)') &&
+			['auto', 'scroll'].includes(getComputedStyle(el).overflowX);
+		return nodes
+			.filter((el) => el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 1)
+			.filter((el) => getComputedStyle(el).display !== 'inline' && !mayScroll(el))
+			.map(
+				(el) =>
+					`cut or spilling ${el.scrollWidth} > ${el.clientWidth}: ${el.tagName.toLowerCase()}.${el.className} "${String(el.textContent).trim().slice(0, 40)}"`,
+			);
+	});
+}
 
 /** Create one scratch record in `sectionTipo` (suite DB only), armed for sweeping. */
 async function buildRecord(
@@ -986,4 +1166,27 @@ async function discardExport(page: Page): Promise<string> {
 			? `delete_export_job refused: ${answer.error?.code ?? 'unknown'}`
 			: 'ok';
 	});
+}
+
+/**
+ * The shared phone contract (lib/phone_judge.ts), SCOPED TO THE TOOL: its wrapper and
+ * its header. Page chrome (the error-report tab, the developer debug button)
+ * and, in modal mode, the record page behind the sheet are not the tool's.
+ */
+async function judge(
+	page: Page,
+	tool: string,
+	isModal: boolean,
+	customRoot?: string,
+	minTarget = PHONE_HIT_TARGET_PX,
+): Promise<string[]> {
+	const wrapper = `.wrapper_tool.${tool}`;
+	const { problems } = await judgePhone(page, {
+		root: customRoot ?? `${wrapper}, .tool_header.${tool}`,
+		boxed: isModal,
+		// the tool's own error panel, or the page-level API error panel inside it
+		errorPanel: `${wrapper} .content_data_error, ${wrapper} .tool_error, ${wrapper} .api_error_panel`,
+		minTarget,
+	});
+	return problems;
 }

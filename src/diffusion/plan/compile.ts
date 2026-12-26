@@ -89,14 +89,17 @@ import {
 	tableRowSizeViolation,
 } from '../targets/mariadb/sql_generator.ts';
 import { currentOntologyRevision } from './cache.ts';
+import { COLUMN_FORMATS_KEY, columnFormatsOf, withSourceFormats } from './column_formats.ts';
+import { columnNameErrors } from './column_names.ts';
 import { KNOWN_FORMATS, TABLE_FORMATS } from './formats.ts';
-import { globalRowWriterErrors } from './global_row_writers.ts';
+import { globalCoWriters, globalRowWriterErrors } from './global_row_writers.ts';
 import {
 	compileGlobalTables,
 	type GlobalTableCarrier,
 	globalTableElementErrors,
 } from './global_tables.ts';
 import { isValidSqlIdentifier, sanitizeSqlName } from './identifier.ts';
+import { compileMergeSources } from './merge_sources.ts';
 import {
 	compileRdfElement,
 	compileRdfSection,
@@ -705,6 +708,47 @@ async function compileSourceChain(
 	return chain;
 }
 
+/** The declared ddos the walk reaches from the record: roots, then whatever hangs under a reached one. */
+function reachableDdos(ddoMap: readonly DdoEntry[], sectionTipo: string): Set<DdoEntry> {
+	const reached = new Set(ddoMap.filter((ddo) => parentOf(ddo, sectionTipo) === undefined));
+	for (const { tipo } of reached) {
+		// a Set grows while it is walked: the children of the ones added here are visited too
+		for (const ddo of ddoMap) if (parentOf(ddo, sectionTipo) === tipo) reached.add(ddo);
+	}
+	return reached;
+}
+
+/**
+ * RDA-552: a ddo whose `parent` chain never reaches the record is never executed, so its column
+ * is always empty. A DEGRADATION, not an error (the rest of the element publishes, and the run
+ * names the field): three shipped columns are in this state. Judged on the DECLARED map, so a
+ * ddo under a parent dropped for an uninstalled package is not one of these.
+ */
+function reportUnreachableDdos(
+	ddoMap: readonly DdoEntry[],
+	sectionTipo: string,
+	fieldTipo: string,
+	fieldLabel: string,
+	diagnostics: CompileDiagnostics,
+): void {
+	const reached = reachableDdos(ddoMap, sectionTipo);
+	const lost = ddoMap.filter((ddo) => ddo.tipo !== '' && !reached.has(ddo));
+	const first = lost[0];
+	if (first === undefined) return;
+	const named = lost.map((ddo) => `'${ddo.tipo}' (parent '${ddo.parent}')`).join(', ');
+	diagnostics.degradations.push({
+		fieldId: fieldTipo,
+		columnName: fieldLabel,
+		reason: 'unreachable_ddo',
+		ddoTipo: first.tipo,
+		disabledDdoTipos: lost.slice(1).map((ddo) => ddo.tipo),
+		message:
+			`field '${fieldTipo}' (${fieldLabel}): ddo ${named} hang under a parent the ddo_map never ` +
+			`reaches from section '${sectionTipo}', so they resolve to nothing. Add the parent as a ` +
+			'ddo of the map, or correct the parent, in the ontology.',
+	});
+}
+
 /**
  * The v6 spellings of the parser directive, and what each is now (P2-13 /
  * PUB-08).
@@ -844,6 +888,36 @@ function compileTransform(
 }
 
 /**
+ * THE CHAIN DOOR: a data-reading node's ddo_map, compiled, with every ddo the walk never reaches
+ * reported. Both readers of a map come through here — a column (compileFieldPlan) and an RDF
+ * property (RdfCompileContext.compileChain) — so neither can publish an empty value in silence.
+ */
+async function compileNodeChain(
+	tree: VirtualDiffusionTree,
+	node: {
+		nodeTipo: string;
+		properties: Record<string, unknown> | null;
+		sectionTipo: string;
+		label: string;
+	},
+	resolveModel: ModelResolver,
+	diagnostics: CompileDiagnostics,
+): Promise<{ ddoMap: DdoEntry[]; sourceChain: ResolveStep[] }> {
+	const { nodeTipo, properties, sectionTipo, label } = node;
+	const ddoMap = buildDdoMap(properties, await tree.index.relationTipos(nodeTipo), sectionTipo);
+	const sourceChain = await compileSourceChain(
+		ddoMap,
+		sectionTipo,
+		nodeTipo,
+		label,
+		resolveModel,
+		diagnostics,
+	);
+	reportUnreachableDdos(ddoMap, sectionTipo, nodeTipo, label, diagnostics);
+	return { ddoMap, sourceChain };
+}
+
+/**
  * Compile one field node of a table (build_datum_context :1263 re-expressed
  * as a plan concept). Returns null only on hard failures already recorded in
  * diagnostics.
@@ -894,12 +968,9 @@ async function compileFieldPlan(
 		columnName = identifier.name;
 	}
 
-	const ddoMap = buildDdoMap(properties, await tree.index.relationTipos(fieldTipo), sectionTipo);
-	const sourceChain = await compileSourceChain(
-		ddoMap,
-		sectionTipo,
-		fieldTipo,
-		label,
+	const { ddoMap, sourceChain } = await compileNodeChain(
+		tree,
+		{ nodeTipo: fieldTipo, properties, sectionTipo, label },
 		resolveModel,
 		diagnostics,
 	);
@@ -1091,6 +1162,13 @@ async function compileSectionPlan(
 		);
 		if (fieldPlan !== null) fields.push(fieldPlan);
 	}
+	diagnostics.errors.push(
+		...columnNameErrors(
+			`section '${sectionTipo}' (table node '${tableNode.tipo}' '${tableName}')`,
+			fields,
+			sqlTarget,
+		),
+	);
 
 	const sectionPlan: SectionPlan = {
 		sectionTipo,
@@ -1098,6 +1176,7 @@ async function compileSectionPlan(
 		tableTipo: tableNode.tipo,
 		...(tablePublishable === undefined ? {} : { publishable: tablePublishable }),
 		fields,
+		...(await compileMergeSources(tree.index, tableNode, fields, diagnostics.warnings)),
 	};
 	// v6 global_table_maps: the section's rows ALSO land in aggregate tables
 	// (plan/global_tables.ts — compiled here, written by the sql writer).
@@ -1115,7 +1194,7 @@ async function compileSectionPlan(
 		},
 		diagnostics,
 	);
-	if (globalTables.length > 0) sectionPlan.globalTables = globalTables;
+	if (globalTables.length > 0) sectionPlan.globalTables = withSourceFormats(fields, globalTables);
 	return sectionPlan;
 }
 
@@ -1274,15 +1353,12 @@ export async function compileElementPlan(
 					index: tree.index,
 					namespaces: new RdfNamespaceTable(rdfElement?.namespaces ?? []),
 					resolveModel,
-					compileChain: async (nodeTipo, properties, sectionTipo, label) =>
-						compileSourceChain(
-							buildDdoMap(properties, await tree.index.relationTipos(nodeTipo), sectionTipo),
-							sectionTipo,
-							nodeTipo,
-							label,
-							resolveModel,
-							diagnostics,
-						),
+					// The door a column's chain comes through, its unreachable ddos reported too (RDA-1349).
+					compileChain: async (nodeTipo, properties, sectionTipo, label) => {
+						const node = { nodeTipo, properties, sectionTipo, label };
+						const chain = await compileNodeChain(tree, node, resolveModel, diagnostics);
+						return chain.sourceChain;
+					},
 					errors: diagnostics.errors,
 					warnings: diagnostics.warnings,
 				}
@@ -1331,8 +1407,11 @@ export async function compileElementPlan(
 			);
 		}
 	}
+	// RDA-1771: a global column's format is decided over every element that writes the table.
+	const compilers = { classify, resolveModel };
+	const coWriters = await globalCoWriterPlans(tree, elementTipo, target, sections, compilers);
 	const publicationSchema = sqlTarget
-		? buildPublicationSchema(elementNode.properties, sections, diagnostics)
+		? buildPublicationSchema(elementNode.properties, sections, coWriters, diagnostics)
 		: null;
 
 	if (diagnostics.errors.length > 0 || target === null) {
@@ -1369,17 +1448,52 @@ export async function compileElementPlan(
 }
 
 /**
+ * The section plans of the OTHER elements of this database that write one of this element's
+ * global tables (RDA-1771): the table is shared, so its columns' declarations are decided over
+ * all its writers, whichever element runs. Compiled for their formats only — a defect of
+ * another element is reported by its own compile, never here; a writer whose map does not
+ * compile is `null`: its rows may stand in the table, in a format nobody can state.
+ */
+async function globalCoWriterPlans(
+	tree: VirtualDiffusionTree,
+	elementTipo: string,
+	target: TargetAddress | null,
+	sections: readonly SectionPlan[],
+	{ classify, resolveModel }: { classify: ParserClassifier; resolveModel: ModelResolver },
+): Promise<(SectionPlan | null)[]> {
+	if (target?.kind !== 'table') return [];
+	const plans: (SectionPlan | null)[] = [];
+	const unreported: CompileDiagnostics = { errors: [], warnings: [], degradations: [] };
+	for (const writer of await globalCoWriters(tree, elementTipo, target.database, sections)) {
+		const plan = await compileSectionPlan(
+			tree,
+			writer.node,
+			writer.sectionTipo,
+			true,
+			classify,
+			resolveModel,
+			unreported,
+		);
+		const written = new Set(plan?.globalTables?.map((global) => global.schema.tableName));
+		plans.push(writer.globalNames.every((name) => written.has(name)) ? plan : null);
+	}
+	return plans;
+}
+
+/**
  * PublicationPlan.publicationSchema: `properties.diffusion.publication_schema`
  * verbatim (v6 wrote it on ontology save; v7 had stopped writing it), with
  * `dd_relations` = section tipo → the table this plan writes it to (first
  * table wins) under the ontology's entries — so `resolve_inverse_relations=true`
  * works on any element without a hand-kept copy of a map the engine knows.
- * The v6 top-level spelling (the migration never moved it) is read when the
+ * `column_formats` = every published column's declared format (plan/column_formats.ts), which
+ * API v2 decodes by. The v6 top-level spelling (the migration never moved it) is read when the
  * nested one is absent, with a warning. A malformed map is a compile error.
  */
 function buildPublicationSchema(
 	properties: Record<string, unknown> | null | undefined,
 	sections: SectionPlan[],
+	coWriters: readonly (SectionPlan | null)[],
 	diagnostics: { errors: string[]; warnings: string[] },
 ): Record<string, unknown> {
 	const where = 'properties.diffusion.publication_schema';
@@ -1416,6 +1530,7 @@ function buildPublicationSchema(
 	return {
 		...schema,
 		dd_relations: { ...derivedRelations, ...(declaredRelations as Record<string, string>) },
+		[COLUMN_FORMATS_KEY]: columnFormatsOf(sections, coWriters),
 	};
 }
 

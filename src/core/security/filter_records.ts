@@ -28,11 +28,14 @@
  *    (class.component_filter_records.php:73-79), which is what the editor UI,
  *    the stored shape and the client all describe.
  * 3. AN EMPTY LIST IS NOT A LOCKOUT. `{tipo, value: []}` is skipped (no
- *    restriction): the editor never writes it — emptying the input sends
- *    action 'remove' (component_filter_records.js change_handler) — so it can
- *    only come from hand-edited or legacy data, and reading it as "sees
- *    nothing" would blank a section for that user with no UI affordance
- *    showing why. PHP would emit `IN ( )` there: a SQL syntax error.
+ *    restriction). No save stores one: emptying the input sends 'remove', and
+ *    the save door refuses an entry without a section and at least one valid
+ *    id (item_content_law.ts allowListRefusal). STORED DATA CAN HOLD ONE: until
+ *    2026-12-24 the editor saved a mistyped text ('oh12') as [] (RDA-1379);
+ *    legacy or hand-edited data can too, and a Time Machine restore puts it
+ *    back. Reading it as "sees nothing" would blank a section for that user
+ *    with no UI affordance showing why. PHP would emit `IN ( )` there: a SQL
+ *    syntax error.
  *
  * NOT a substitute for the projects filter (search/sql_assembler.ts
  * buildProjectsFilter): both AND together, each narrowing the other.
@@ -92,9 +95,10 @@ function collectEntry(allowed: Map<string, number[]>, entry: FilterRecordsEntry)
 	if (typeof tipo !== 'string' || tipo === '') return;
 	const ids = validIds(entry.value);
 	if (ids.length === 0) return; // see the header, divergence 3
-	// Two entries for the SAME section (only reachable from legacy/hand-edited
-	// data — the editor keys its rows by tipo): both id sets were authored as
-	// allowed, so they union rather than one silently winning.
+	// Two entries for the SAME section: legacy, hand-edited or imported data, or an
+	// explicit `insert` (an `update` leaves one entry for its section, save_delta.ts
+	// replacedSectionEntry). Both id sets were authored as allowed, so they union
+	// rather than one silently winning.
 	const previous = allowed.get(tipo);
 	allowed.set(tipo, previous === undefined ? ids : [...new Set([...previous, ...ids])]);
 }

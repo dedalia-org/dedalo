@@ -34,7 +34,7 @@
 * Safety gates
 * ------------
 * Two server-side guards are enforced and also reflected in the UI:
-*   1. Only the root (superuser) account (`page_globals.is_root === true`) may
+*   1. Only the root (superuser) account (`value.capabilities.update_data_version`) may
 *      execute the update.
 *   2. Dédalo must be running in maintenance_mode (`page_globals.maintenance_mode === true`).
 * When either condition is not met the submit button is withheld and a warning
@@ -84,6 +84,9 @@
 	import {login} from '../../../../login/js/login.js'
 	import {set_widget_label_style} from '../../../js/render_area_maintenance.js'
 	import {render_maintenance_prereq} from '../../../js/maintenance_mode.js'
+	import {may_run} from '../../../js/door_capability.js'
+	import {render_run_failure} from '../../../js/move_transform.js'
+	import {request_failed} from '../../../../common/js/api_error.js'
 
 	// hljs
 	import hljs from '../../../../../lib/highlightjs/es/core.min.js';
@@ -177,7 +180,7 @@ render_update_data_version.prototype.list = async function(options) {
 *      widget using highlight.js with the PHP grammar (when_in_dom callback).
 *   5. Builds a `body_response` container and attaches the submit form via
 *      `self.caller?.init_form` — but only when:
-*        - The current user is root (`page_globals.is_root === true`), AND
+*        - The server says the user may run it (`value.capabilities`: root), AND
 *        - Maintenance mode is active (`page_globals.maintenance_mode === true`), AND
 *        - The update bundle is not locked (`updates.lock !== true`).
 *      If either gate fails a warning div is shown instead.
@@ -418,7 +421,7 @@ const get_content_data = async function(self) {
 
 	// form init
 		switch (true) {
-			case (page_globals.is_root!==true):
+			case (!may_run(value, 'update_data_version')):
 				// message not allowed
 				ui.create_dom_element({
 					element_type	: 'div',
@@ -461,6 +464,12 @@ const get_content_data = async function(self) {
 						// update_data_version
 							update_data_version()
 							.then(function(response){
+								// refused (no fresh backup, another run holds the lock…):
+								// the server's sentence, in this panel
+								if (request_failed(response)) {
+									body_response.replaceChildren(render_run_failure(response.error))
+									return
+								}
 								// Hand the {pid, pfile} handle to the SSE poller so the
 								// administrator gets a live progress view in body_response.
 								update_process_status(
@@ -535,7 +544,7 @@ const get_content_data = async function(self) {
 		* @returns {void}
 		*/
 		const check_process_data = () => {
-			data_manager.get_local_db_data(
+			data_manager.peek_local_db_data(
 				local_db_id,
 				'status'
 			)

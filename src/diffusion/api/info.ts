@@ -32,7 +32,11 @@ import { nameOrLabelOf } from '../../core/ontology/labels.ts';
 import { isMariadbTargetFormat } from '../plan/formats.ts';
 import { requireSqlIdentifier } from '../plan/identifier.ts';
 import type { VirtualPathItem, VirtualTreeNode } from '../plan/virtual_tree.ts';
-import { buildVirtualDiffusionTree, getDatabaseNameForElement } from '../plan/virtual_tree.ts';
+import {
+	buildVirtualDiffusionTree,
+	getDatabaseNameForElement,
+	publishedSectionOf,
+} from '../plan/virtual_tree.ts';
 import { getTargetDatabaseStatus, type TargetDatabaseStatus } from '../targets/mariadb/db.ts';
 import { listMariadbTargetDatabases } from '../targets/mariadb/lang_sweep.ts';
 import { WRITER_REGISTRY } from '../writers/registry.ts';
@@ -246,7 +250,7 @@ export function selectPanelNodes(nodes: VirtualTreeNode[], sectionTipo: string):
 	const selected: VirtualTreeNode[] = [];
 	const seen = new Set<string>();
 	for (const node of nodes) {
-		if (!node.relatedSections.includes(sectionTipo)) continue;
+		if (publishedSectionOf(node) !== sectionTipo) continue;
 		const element = node.parents.find(
 			(item) => item.model === 'diffusion_element' || item.model === 'diffusion_element_alias',
 		);

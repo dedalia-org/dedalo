@@ -19,8 +19,7 @@
 
 import { promisify } from 'node:util';
 import { gzip } from 'node:zlib';
-import { TimeoutError } from '../errors';
-import { remainingRequestMs, untilRequestDeadline } from '../security/request-deadline';
+import { untilRequestDeadline } from '../security/request-deadline';
 import { appendVary } from './vary';
 
 const gzipAsync = promisify(gzip);
@@ -71,16 +70,11 @@ export function withCompression(
     // Compression is negotiated, never assumed: a client that does not advertise gzip
     // (plain curl, say) gets the identity bytes back below.
     if (acceptEncoding.includes('gzip')) {
-      const remaining = remainingRequestMs();
-      if (remaining !== null && remaining <= 0) {
-        throw new TimeoutError('Request timed out before compressing response');
-      }
-      const compressed = await untilRequestDeadline(
-        compress(new Uint8Array(body)),
-        () => {
-          throw new TimeoutError('Request timed out while compressing response');
-        },
-      );
+      // Bounded by the request deadline (opened outside this layer, src/app.ts). The answer is
+      // already here, so past the deadline it goes out as it is: a 504 would throw away a
+      // finished body, and a /batch envelope is finished AT the deadline when a sub-query hit it.
+      const compressed = await untilRequestDeadline<Uint8Array | null>(compress(new Uint8Array(body)), () => null);
+      if (compressed === null) return identityOf(res, body);
       const headers = new Headers(res.headers);
       headers.set('Content-Encoding', 'gzip');
       // Append, never set: the inner http-cache layer may already name X-API-Key (RCD-29).
@@ -92,10 +86,13 @@ export function withCompression(
       });
     }
 
-    return new Response(body, {
-      status: res.status,
-      statusText: res.statusText,
-      headers: res.headers,
-    });
+    return identityOf(res, body);
   };
+}
+
+/** `res` with its body as it was, naming the negotiation for shared caches. */
+function identityOf(res: Response, body: ArrayBuffer): Response {
+  const headers = new Headers(res.headers);
+  appendVary(headers, 'Accept-Encoding');
+  return new Response(body, { status: res.status, statusText: res.statusText, headers });
 }

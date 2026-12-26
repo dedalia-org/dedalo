@@ -4,19 +4,16 @@ import type { ExtractedImage, ExtractedLot } from '../../domain/lot.ts';
 import {
 	cleanText,
 	extractDenomination,
+	extractHeadingRulerAndDate,
 	extractMaterial,
-	extractRulerAndDate,
-	findGramWeight,
-	findMillimetreSize,
+	findPrintedGrams,
+	findPrintedMillimetres,
 	parseEuropeanDateText,
 	parseEuropeanPrice,
-	splitParenthesizedHeading,
+	printedMeasure,
+	textWithLineBreaks,
 } from '../../extraction/parser-utils.ts';
-import {
-	jesusvicoLotIdentifier,
-	parseJesusvicoAuctionNumber,
-	parseJesusvicoLotNumber,
-} from './identifiers.ts';
+import { parseJesusvicoAuctionNumber, parseJesusvicoLotNumber } from './identifiers.ts';
 
 function absoluteUrl(href: string | undefined | null, base: string): string | null {
 	if (!href) return null;
@@ -66,33 +63,15 @@ function extractJesusvicoWeight(text: string | null | undefined): string | null 
 	// The unit may end the text: cleanText trimmed it, so "... 6,75 g." at the very end has
 	// nothing after the dot (findGramWeight's end-of-text terminator). A linear scan, not the
 	// retired regex that re-scanned a digit run from each digit (RCX-142).
-	const value = findGramWeight(text)?.amount;
-	return value !== undefined ? `${value.replace(',', '.')}g` : null;
+	const value = findPrintedGrams(text)?.amount;
+	return value !== undefined ? printedMeasure(value, 'g') : null;
 }
 
 function extractJesusvicoDiameter(text: string | null | undefined): string | null {
 	if (!text) return null;
-	// findMillimetreSize: `(\d+(?:[.,]\d+)?)\s*mm` (i), scanned linearly (RCX-142).
-	const value = findMillimetreSize(text);
-	return value !== null ? `${value.replace(',', '.')}mm` : null;
-}
-
-/**
- * jesusvico.com's lot-detail description opens with "<Ruler/issuer> (<date range>)." - a
- * parenthesized date, not the comma form the shared extractRulerAndDate expects (Biddr's
- * "Ruler, 1475-1603"), so this stays local rather than loosening that heuristic. Scoped to the
- * first period-delimited segment only.
- */
-function extractJesusvicoRulerAndDate(text: string | null | undefined): {
-	ruler: string | null;
-	datePeriod: string | null;
-} {
-	if (!text) return { ruler: null, datePeriod: null };
-	const firstSegment = text.split('.')[0]?.trim() ?? '';
-	// `^(.+?)\s*\(([^)]+)\)$` as a linear scan (RCX-142).
-	const match = splitParenthesizedHeading(firstSegment);
-	if (match === null) return { ruler: null, datePeriod: null };
-	return { ruler: match.ruler.trim(), datePeriod: match.datePeriod.trim() };
+	// findPrintedMillimetres: `(\d+(?:[.,]\d+)?)\s*mm` (i), scanned linearly (RCX-142).
+	const value = findPrintedMillimetres(text);
+	return value !== null ? printedMeasure(value, 'mm') : null;
 }
 
 /** Extracts auction-level metadata from a jesusvico.com auction listing page. Single auction-house
@@ -158,7 +137,7 @@ export function parseJesusvicoSingleLotAuction(html: string, sourceUrl: string):
 	return {
 		sourceUrl,
 		sourceDomain: 'jesusvico.com',
-		auctionIdentifier: jesusvicoLotIdentifier(sourceUrl) ?? '',
+		auctionIdentifier: auctionNumber ?? '',
 		auctionHouse: 'Jesús Vico',
 		title,
 		auctionNumber,
@@ -197,7 +176,7 @@ export function parseJesusvicoLots(html: string, sourceUrl: string): ExtractedLo
 			const lotNumber = lotNumberMatch?.[1] ?? null;
 			if (!lotNumber) return;
 
-			const title = cleanText(card.find('.card-title').first().text());
+			const title = cleanText(textWithLineBreaks(card.find('.card-title').first()));
 
 			const startingPriceText = cleanText(card.find('.lot-salida-price-value').first().text());
 			const startingPrice = parseEuropeanPrice(startingPriceText);
@@ -211,7 +190,7 @@ export function parseJesusvicoLots(html: string, sourceUrl: string): ExtractedLo
 			const images: ExtractedImage[] = [];
 			if (imageUrl) images.push({ sourceUrl: imageUrl, order: 0, width: null, height: null });
 
-			const { ruler, datePeriod } = extractRulerAndDate(title);
+			const { ruler, datePeriod } = extractHeadingRulerAndDate(title);
 
 			lots.push({
 				sourceUrl: lotUrl,
@@ -258,8 +237,8 @@ export function parseJesusvicoLotDetail(html: string, sourceUrl: string): Extrac
 	const lotNumber = parseJesusvicoLotNumber(sourceUrl);
 	if (!auctionNumber || !lotNumber) return null;
 
-	const description = cleanText($('.long-description').text());
-	const { ruler, datePeriod } = extractJesusvicoRulerAndDate(description);
+	const description = cleanText(textWithLineBreaks($('.long-description')));
+	const { ruler, datePeriod } = extractHeadingRulerAndDate(description);
 
 	const images: ExtractedImage[] = [];
 	const seen = new Set<string>();

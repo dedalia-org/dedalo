@@ -403,6 +403,24 @@
 		margin: 0.25rem 0 0.5rem;
 		padding-left: 1.25rem;
 	}
+	.md_table_wrap {
+		margin: 0.4rem 0;
+		overflow-x: auto;
+	}
+	.md_table {
+		border-collapse: collapse;
+		font-size: 0.8rem;
+
+		th, td {
+			padding: 0.25rem 0.5rem;
+			border: 1px solid @border_color;
+			text-align: left;
+			vertical-align: top;
+		}
+		th {
+			background-color: var(--bg_surface_alt);
+		}
+	}
 	.md_blockquote {
 		margin: 0.4rem 0;
 		padding: 0.25rem 0.6rem;
@@ -854,5 +872,14 @@
 		padding: 2px 8px;
 		border-radius: 10px;
 		background-color: var(--assistant_pre_bg);
+		&.is_uploading { opacity: 0.5; }
+	}
+	.assistant_attachment_remove {
+		background: none;
+		border: none;
+		color: inherit;
+		cursor: pointer;
+		margin-left: 4px;
+		padding: 0 4px;
 	}
 }

@@ -26,5 +26,6 @@
 - **Gate reconciliation:** `test/unit/import_csv_chunked_plan_native.test.ts` (leg D: capped
   lines + count line, blank-row notice; legs A–C: bounded heap, event-loop turns, whole-file
   refusal). No parity fixture records an `import_files` report → no fixture change.
-- **Open (not changed here):** `failed` / `warnings` stay one entry per refused cell, unbounded
-  in a file whose every cell is refused; capping them needs a count field the panel reads.
+- **Open (not changed here), CLOSED 2026-12-23** by WC-2026-12-23-import-reports-count-everything:
+  `failed` / `warnings` stay one entry per refused cell, unbounded in a file whose every cell is
+  refused; capping them needs a count field the panel reads.

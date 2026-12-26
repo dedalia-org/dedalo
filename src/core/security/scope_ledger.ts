@@ -37,8 +37,9 @@
  *         that is the emitter check's job, where an emitter has one.
  *
  * WHO IS EXEMPT. No principal (an internal read: jobs, installer, harnesses) and
- * a GLOBAL ADMIN (unscoped by the engine's rule — `principalCanAccessRecord`)
- * pass every check: there is nothing to scope.
+ * a GLOBAL ADMIN WITH NO dd478 LIST of their own pass every check: there is nothing
+ * to scope. A global admin bound by their own list is judged like anyone else
+ * ({@link isJudgedPrincipal}, RCZ-296).
  *
  * WHY INERT IN PRODUCTION. The checks are the gate's eyes, not the boundary:
  * the boundary is the predicate the door calls. A production request must never
@@ -71,6 +72,10 @@ import { currentRequestContext } from './request_context.ts';
  *    picker/datalist and list value (filter_projects.ts getUserAuthorizedProjects)
  *    — every dd153 label/id it offers. Every record-option shape is classified in
  *    record_scope_doors.ts OPTION_EMITTER_POSTURE.
+ *  - an indexation-grid GROUP (indexation_grid.ts buildGridRows): the top record whose id
+ *    and head cells the group carries, scoped apart from its rows (RDA-1506).
+ * A component_info WIDGET is no emitter: it shows its whole set to whoever may read the
+ * component_info (owner ruling E-1, WC-2026-12-24-info-widgets-show-everything).
  */
 export const SCOPE_CHECKED_EMITTERS = [
 	'ts_object.buildNodeData',
@@ -81,6 +86,7 @@ export const SCOPE_CHECKED_EMITTERS = [
 	'relation_core.expandPortalLocator',
 	'relation_core.frameBagRecord',
 	'filter_projects.authorized_projects',
+	'indexation_grid.group',
 ] as const;
 
 /** One of {@link SCOPE_CHECKED_EMITTERS}. */
@@ -296,7 +302,8 @@ function admittedFor(
 
 /**
  * THE DOOR CHECK (api/dispatch.ts), run after the handler answered `ok` to a
- * principal that is NOT a global admin, in an armed process:
+ * {@link isJudgedPrincipal} — any non-admin, and a global admin bound by their own
+ * dd478 list — in an armed process:
  *  - a door classified `scoped` must have consulted the predicate;
  *  - a door classified `admin_only` must never have answered at all.
  * `records` is the door's record-scope posture (record_scope_doors.ts).

@@ -34,10 +34,12 @@ curl -X POST \
 Every request passes through the gates in `dispatchRqo`, in this order:
 
 1. **Allowlist** — the `(dd_api, action)` pair must be explicitly registered in `ACTION_REGISTRY`; otherwise the request is refused with *"Undefined or unauthorized method (action)"*.
-2. **Authentication** — a session is required unless the action is in `NO_LOGIN_ACTIONS` (`login`, `get_environment`, `start`, `get_login_context`, `change_lang` (the login panel's language selector), plus the ontology/code master-server actions).
-3. **CSRF** — a caller with a session must present a valid CSRF token (constant-time compare) unless the action is in `CSRF_EXEMPT_ACTIONS`. A caller without a session reaches only the no-login actions, and runs them with no token check; any token-free call must arrive as `application/json`. The [action index](#api-classes-and-actions-from-the-action-registry) gives the rule per action. A CSRF failure answers `error.code: 'auth.csrf_failed'` (HTTP 403 — the code's category is `permission`) plus the session's current `csrf_token` — the shape the client's transparent retry keys on.
-4. **Request-scoped language** — the handler runs inside a language context (`AsyncLocalStorage`, `src/core/resolve/request_lang.ts`) seeded from the session, so a user's language choice takes effect on the next request without a caller passing it explicitly, and one caller's language never bleeds into another's request.
-5. **Per-action permission gates** — each handler resolves the caller's `Principal` and checks section/component permission levels before any DB work (read requires level ≥ 1, write ≥ 2).
+2. **Authentication** — a session is required unless the action is in `NO_LOGIN_ACTIONS`: the actions the [action index](#api-classes-and-actions-from-the-action-registry) marks `optional` in its *Session* column.
+3. **Maintenance** — while maintenance mode is on, every session but root's is refused with `auth.maintenance`, except for the caller's own login, logout, login form and language. A caller without a session keeps the login and the read-only no-login actions; a password reset is refused.
+4. **CSRF** — a caller with a session must present a valid CSRF token (constant-time compare) in the `X-Dedalo-Csrf-Token` header unless the action is in `CSRF_EXEMPT_ACTIONS`. A caller without a session reaches only the no-login actions, and runs them with no token check; any token-free call must arrive as `application/json`. The [action index](#api-classes-and-actions-from-the-action-registry) gives the rule per action. A CSRF failure answers `error.code: 'auth.csrf_failed'` (HTTP 403 — the code's category is `permission`) plus the session's current `csrf_token` — the shape the client's transparent retry keys on.
+5. **Idempotency** — a request that writes and carries an `idempotency_key` runs once: a resend with the same key gets the first answer and does not write again.
+6. **Request-scoped language** — the handler runs inside a language context (`AsyncLocalStorage`, `src/core/resolve/request_lang.ts`) seeded from the session, so a user's language choice takes effect on the next request without a caller passing it explicitly, and one caller's language never bleeds into another's request.
+7. **Per-action permission gates** — each handler resolves the caller's `Principal` and checks section/component permission levels before any DB work (read requires level ≥ 1, write ≥ 2).
 
 Authentication is Argon2id (via `Bun.password`) over rotating, server-side sessions (`src/core/security/`). Sessions are carried by an HTTP cookie; the CSRF token rides in the response body.
 
@@ -67,10 +69,14 @@ Multipart upload example (routed to the media ingest branch, not the JSON dispat
 
 ```bash
 curl -X POST \
-  -F "file=@/path/to/image.jpg" \
-  -F "other_field=value" \
+  -H 'Cookie: dedalo_ts_session=<your session>' \
+  -H 'X-Dedalo-Csrf-Token: <your csrf_token>' \
+  -F "key_dir=image" \
+  -F "file_to_upload=@/path/to/image.jpg" \
   https://your-host/api/v1/json
 ```
+
+An upload does not pass the gates above: the ingest branch checks the session, maintenance mode and the token itself. A caller without a session gets `404 resource.not_found`, so the endpoint is not revealed. The token goes in the header or, when an intermediary strips it, in a `csrf_token` form field; a missing or wrong one is `auth.csrf_failed`. `key_dir` names the staging folder of the user the file waits in. The upload only stages the file: the answer's `file_data` is what [`tool_upload.process_uploaded_file`](../development/tools/reference/tool_upload.md) needs to attach it to a record.
 
 ## API classes and actions (from the action registry)
 
@@ -78,7 +84,7 @@ This index lists every `(dd_api, action)` pair registered in `src/core/api/dispa
 
 <!-- BEGIN GENERATED — the action registry (src/core/api/dispatch.ts) · regenerate: bun run docs:api-actions -->
 
-92 actions in 15 classes. **Session**: `required` refuses a caller without one (`auth.not_logged`); `optional` is the no-login set. **CSRF token**: when the dispatcher compares the token the client sends against the session's. An action that runs with no token check must still arrive as `application/json` — a cross-site page cannot send that without a preflight the server never grants.
+93 actions in 16 classes. **Session**: `required` refuses a caller without one (`auth.not_logged`); `optional` is the no-login set. **CSRF token**: when the dispatcher compares the token the client sends against the session's. An action that runs with no token check must still arrive as `application/json` — a cross-site page cannot send that without a preflight the server never grants.
 
 | `dd_api` | `action` | Session | CSRF token |
 |---|---|---|---|
@@ -117,6 +123,7 @@ This index lists every `(dd_api, action)` pair registered in `src/core/api/dispa
 | `dd_diffusion_api` | `sweep_published_langs` | required | checked |
 | `dd_diffusion_api` | `validate` | required | checked |
 | `dd_component_portal_api` | `delete_locator` | required | checked |
+| `dd_component_input_text_api` | `check_hidden_duplicate` | required | checked |
 | `dd_component_text_area_api` | `create_tm_note` | required | checked |
 | `dd_component_text_area_api` | `delete_tag` | required | checked |
 | `dd_component_text_area_api` | `get_tags_info` | required | checked |
@@ -232,6 +239,7 @@ The handlers live in `src/ai/rag/api.ts`. Results are ACL-gated inside each hand
 ### Component APIs
 
 - `dd_component_portal_api` — portal component.
+- `dd_component_input_text_api` — [input text](../core/components/component_input_text.md#unique): `check_hidden_duplicate` says whether a record the user cannot open already holds a `unique` value.
 - `dd_component_text_area_api` — transcription tags of a [text area](../core/components/component_text_area.md): `get_tags_info` resolves a text's marks into the records they point at, `delete_tag` removes one tag's marks from every language of the text, and `create_tm_note` creates a Time Machine note bound to its row.
 - `dd_component_av_api` — audio/video component.
 - `dd_component_3d_api` — 3D component.
@@ -282,8 +290,7 @@ Every JSON body is one of exactly two shapes, discriminated by the boolean `ok`:
   "error": { "code": "section.bad_locators", "category": "caller",
              "message": "Invalid or empty locators",
              "label_key": "error_section_bad_locators",
-             "retryable": false, "details": { } },
-  "csrf_token": "…" }
+             "retryable": false, "details": { } } }
 ```
 
 - **`request_id`** is top level on success and on failure. It is the join key to
@@ -313,8 +320,10 @@ Every JSON body is one of exactly two shapes, discriminated by the boolean `ok`:
   `source_status`, and the maintenance widgets' `msg` / `errors`, …). They can
   never override an envelope key, and one name is refused outright: `result`
   (the retired mirror of `data`, see below).
-- **`csrf_token`** is appended by the dispatcher to every response of a session,
-  success and failure alike, for the client's transparent-retry logic.
+- **`csrf_token`** is appended by the dispatcher, for an authenticated session,
+  to every successful response and to the `auth.csrf_failed` refusal, so the
+  client can repeat a request whose token was out of date. No other failure
+  carries it.
 
 ### The HTTP status is part of the answer
 
@@ -368,6 +377,7 @@ the error channel.
 - **[dd_identify_api](classes/dd_identify_api.md)** — object identification: matches for a seed record, identification by photograph, value proposals, Type promotion.
 - **[dd_external_api](classes/dd_external_api.md)** — search a third-party catalogue through the external-services door (one of the engine's four outbound doors).
 - **[dd_component_portal_api](classes/dd_component_portal_api.md)** — portal component helpers.
+- **[dd_component_input_text_api](classes/dd_component_input_text_api.md)** — the `unique` warning for a record the user cannot open.
 - **[dd_component_text_area_api](classes/dd_component_text_area_api.md)** — transcription tags: resolve them, delete one.
 - **[dd_component_av_api](classes/dd_component_av_api.md)** — audio/video helpers.
 - **[dd_component_3d_api](classes/dd_component_3d_api.md)** — 3D component helpers.

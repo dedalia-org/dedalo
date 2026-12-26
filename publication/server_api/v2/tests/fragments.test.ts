@@ -1,9 +1,9 @@
-import { describe, test, expect } from 'bun:test';
-import { splitTerms, extractFragments, pageAtPosition } from '../src/utils/fragments';
-import { escapeHtmlText, visibleText } from '../src/utils/visible-text';
-import { extractTranscriptionFragment } from '../src/services/av-indexation.service';
-import { MAX_FRAGMENT_TERMS, MAX_TERM_LENGTH, MAX_SCAN_LENGTH } from '../src/constants';
+import { describe, expect, test } from 'bun:test';
+import { MAX_FRAGMENT_TERMS, MAX_SCAN_LENGTH, MAX_TERM_LENGTH } from '../src/constants';
 import { ValidationError } from '../src/errors';
+import { extractTranscriptionFragment, tagPassage } from '../src/services/av-indexation.service';
+import { extractFragments, extractPreviewFragments, pageAtPosition, splitTerms } from '../src/utils/fragments';
+import { escapeHtmlText, visibleText } from '../src/utils/visible-text';
 
 describe('splitTerms', () => {
   test('splits on whitespace', () => {
@@ -99,6 +99,13 @@ describe('excerpts of editor HTML', () => {
     expect(excerpt.replaceAll(/<\/?mark>|\[TC_[^\]]*\]/g, '').replaceAll(/\s+/g, ' ')).toBe(whole);
   });
 
+  test('a long passage is one line and escaped, whatever step its blanks and signs fall on (RDA-787)', () => {
+    const long = ` ${'a \n <p>b&nbsp;&amp;</p>&lt;'.repeat(2000)}${' '.repeat(9000)}z `;
+    expect(extractTranscriptionFragment(long, 0, 0)).toBe(
+      escapeHtmlText(visibleText(long).text.replace(/\s+/g, ' ').trim()),
+    );
+  });
+
   test('entities: numeric, unknown and invalid ones', () => {
     expect(visibleText('&#233;&#xE9;&eacute;&yuml;&shy;&foo;&#0;&#xD800;').text).toBe('éééÿ\u00ad&foo;\ufffd\ufffd');
   });
@@ -113,5 +120,79 @@ describe('pageAtPosition', () => {
 
   test('returns undefined when no page tag precedes', () => {
     expect(pageAtPosition('no tags here', 5)).toBeUndefined();
+  });
+});
+
+// RDA-475: published markup that removing a tag would reassemble, through both indexation cuts.
+describe('the indexed passage never carries a tag', () => {
+  const HOSTILE = [
+    '<im<b>g src=x onerror=alert(1)>',
+    `<img src=x onerror=alert(1) title="${'x'.repeat(2000)}">`,
+    '<b title="[index-n-1]<im<i>g src=x onerror=alert(1)>[/index-n-1]">x</b>',
+    '&lt;img src=x onerror=alert(1)&gt;',
+  ];
+  test.each(HOSTILE)('%s', (html) => {
+    const marked = html.includes('[index-n-1]') ? html : `[index-n-1]a ${html} b[/index-n-1]`;
+    expect(tagPassage(marked, 1)?.text).not.toMatch(/[<>]/);
+    expect(extractTranscriptionFragment(`[TC_00:00:01.000_TC]${html}[TC_00:00:09.000_TC]`, 1, 9)).not.toMatch(/[<>]/);
+    expect(extractTranscriptionFragment(html, 0, 0)).not.toMatch(/[<>]/);
+  });
+});
+
+// RDA-513: the preview looks for the words `q` searches for, not for its operators.
+describe('extractPreviewFragments reads the boolean operators', () => {
+  const text = 'durante la guerra civil en Madrid';
+  const marked = (q: string) => [...new Set(extractPreviewFragments(text, q, 320, 3).flatMap(f => [...f.text.matchAll(/<mark>(.*?)<\/mark>/g)].map(m => m[1])))];
+  test.each([
+    ['+guerra civil', ['guerra', 'civil']],
+    ['"guerra civil"', ['guerra civil']],
+    ['guerr*', ['guerra']],
+    ['guerr', []],
+    ['guerra, (civil)', ['guerra', 'civil']],
+    ['+guerra -civil', ['guerra']],
+    ['+(guerra <civil) -(Madrid en)', ['guerra', 'civil']],
+    ['-(a (guerra)) Madrid', ['Madrid']],
+  ])('%s', (q, words) => {
+    expect(marked(q)).toEqual(words);
+  });
+  test('a phrase is found across the white space of the text', () => {
+    expect(extractPreviewFragments('guerra\n civil', '"guerra civil"', 320, 3)).toHaveLength(1);
+  });
+
+  // RDA-843: the words that made the row match — whole, as the index finds them.
+  const marks = (source: string, q: string, chars = 320) =>
+    extractPreviewFragments(source, q, chars, 3).map(f => [f.position, [...f.text.matchAll(/<mark>(.*?)<\/mark>/g)].map(m => m[1])]);
+  test('a word inside longer words takes no excerpt from the word itself', () => {
+    const coast = 'El marido de Marta marchó en marzo hacia el mar de Málaga.';
+    expect(marks(coast, 'mar')).toEqual([[coast.indexOf('mar de'), ['mar']]]);
+    // nor does the edge of an excerpt make a word of a piece of one
+    expect(marks('fumar mar marido', 'mar', 8)).toEqual([[6, ['mar']]]);
+  });
+  test('word* marks the full word found', () => {
+    expect(marks('los guerrilleros', 'guerr*')).toEqual([[4, ['guerrilleros']]]);
+  });
+  test.each([
+    ['malaga', 'en Málaga,', 'Málaga'],
+    ['malaga', 'en Ma\u0301laga,', 'Ma\u0301laga'],
+    ['MÁLAGA', 'en malaga', 'malaga'],
+    ['espana*', 'los Españas', 'Españas'],
+    ['αθηνα', 'στην Αθήνα', 'Αθήνα'],
+    ['हिन्दी', 'यह हिन्दी है', 'हिन्दी'],
+    ['ירושלים', 'אל יְרוּשָׁלַיִם', 'יְרוּשָׁלַיִם'],
+    ['c++', 'en c y d', 'c'],
+    ['uno,guerra', 'la guerra', 'guerra'],
+    ['"guerra civil"', 'la guerra, civil', 'guerra, civil'],
+  ])('%s is found in "%s", accents aside', (q, source, found) => {
+    expect(marks(source, q)).toEqual([[source.indexOf(found), [found]]]);
+  });
+  test('a word of accents alone marks nothing', () => {
+    expect(marks('la guerra', '\u0301\u0301')).toEqual([]);
+  });
+  test('a vowel sign is not an accent: another word is another word', () => {
+    expect(marks('यह हन्द है', 'हिन्दी')).toEqual([]);
+  });
+  test('the fragment endpoints still look for literal text, inside words too', () => {
+    expect(extractFragments('fumar Málaga', 'mar', 320, 3).map(f => f.position)).toEqual([2]);
+    expect(extractFragments('fumar Málaga', 'malaga', 320, 3)).toEqual([]);
   });
 });

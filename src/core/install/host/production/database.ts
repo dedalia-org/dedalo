@@ -6,8 +6,9 @@
  *    like the SERVICE USER (the plan holds db_username to it — PEER maps the OS
  *    user to the role of the same name) with LOGIN and NO password — PEER authentication over the local
  *    socket, so no database password exists at rest (owner question Q2; fixes
- *    campaign 2 L59) — and the database `dedalo_<i>` it OWNS, UTF8 from
- *    template0 (critique A9: template1's encoding may differ) — then PUBLIC's
+ *    campaign 2 L59) — and the database `dedalo_<i>` it OWNS, UTF8 with the locale
+ *    C.UTF-8 from template0 (critique A9: template1's encoding may differ; the ONE
+ *    clause, database_encoding.ts) — then PUBLIC's
  *    CONNECT and TEMPORARY on it REVOKED and granted to the role alone
  *    (PostgreSQL grants them to PUBLIC by default: another instance's role
  *    connected to it and read its catalogs — campaign 3 C3-62). The SQL
@@ -25,6 +26,7 @@
  */
 
 import { pgIdent, pgLiteral } from '../../../db/pg_quote.ts';
+import { CREATE_DATABASE_ENCODING_CLAUSE } from '../../database_encoding.ts';
 import type { ExecCommand, HostCtx, HostPlanCtx, HostStepDefinition } from '../contract.ts';
 import { executeCommands, requestOf } from '../execute.ts';
 import { hostRefuse } from '../refuse.ts';
@@ -94,7 +96,7 @@ export function databaseCommands(ctx: HostPlanCtx): ExecCommand[] {
 		},
 		{
 			...psql(ctx, 'postgres', 'postgres', {
-				stdin: `CREATE DATABASE ${pgIdent(db)} OWNER ${pgIdent(role)} ENCODING 'UTF8' TEMPLATE template0;\n`,
+				stdin: `CREATE DATABASE ${pgIdent(db)} OWNER ${pgIdent(role)} ${CREATE_DATABASE_ENCODING_CLAUSE};\n`,
 				label: `create the database ${db} owned by ${role}`,
 				mutates: true,
 			}),

@@ -17,11 +17,11 @@ import {
   ApiConfigRefused,
   checkValue,
   renderV1Config,
-  V1_API_ROOT_LINE,
   renderV2Env,
+  V1_API_ROOT_LINE,
   V1_KEYS,
-  V2_KEYS,
   type V1Values,
+  V2_KEYS,
   type V2Values,
   verifyV2RoundTrip,
 } from '../src/provision/init/api_config';

@@ -10,6 +10,7 @@
 
 import { dataframePairingOf } from '../../concepts/rqo.ts';
 import type { DataframePairing, dataframeEntryMatches } from '../../concepts/subdatum.ts';
+import type { PickerConstraintReader } from '../../relations/picker_constraint.ts';
 import type { AppendMergeResult } from './append_merge.ts';
 import {
 	type AdmissionPorts,
@@ -68,9 +69,10 @@ export interface FramePorts {
 		caller: NonNullable<SaveRequest['callerDataframe']>,
 		componentTipo: string,
 	) => Record<string, unknown>[] | null;
-	allocateComponentItemId: AdmissionPorts['allocateComponentItemId'];
+	allocateComponentItemIds: AdmissionPorts['allocateComponentItemIds'];
 	validateRelationInsertsInOrder: DeltaPorts['validateRelationInsertsInOrder'];
 	adoptStoredLocatorIds: DeltaPorts['adoptStoredLocatorIds'];
+	linksWithType: DeltaPorts['linksWithType'];
 	appendPortsFor: (
 		context: AppendSaveContext,
 	) => Pick<
@@ -154,6 +156,8 @@ export interface FrameBatchContext {
 	batch: FrameBatchSlot;
 	lane: SaveLane;
 	resolveSiblingId: SiblingIdLookup;
+	/** The save's one constraint reader: the cap is judged per item, its facts read once. */
+	constraints: PickerConstraintReader;
 }
 
 /** The batch's shape law (before any lock). */
@@ -215,16 +219,6 @@ async function applyFrameItem(
 	if (settled.items === null) {
 		return { frames: null, outcome: settled.outcome, removes: [] };
 	}
-	await stampMissingItemIds(
-		{
-			table: batch.table,
-			sectionTipo: request.sectionTipo,
-			sectionId: request.sectionId,
-			componentTipo: request.componentTipo,
-		},
-		settled.items,
-		ports.allocateComponentItemId,
-	);
 	const frames = ports.mergeCallerEntries(
 		[],
 		settled.items as Record<string, unknown>[],
@@ -261,6 +255,7 @@ async function settleFrameItem(
 			translatable: lane.translatable,
 			dataframePairing: pairing,
 			resolveSiblingId: ctx.resolveSiblingId,
+			constraints: ctx.constraints,
 		};
 		const outcome = await mergeAppendForSave(context, subset, raw, ports.appendPortsFor(context));
 		const items = appendMergeChanged(subset, outcome) ? outcome.items : null;
@@ -279,10 +274,11 @@ async function settleFrameItem(
 			pairing,
 			principal: request.principal,
 			attributedUserId: request.userId,
+			constraints: ctx.constraints,
 		},
 		ports,
 	);
-	return { items, outcome: null, removes: releasedByReplace(subset, items, true, []) };
+	return { items, outcome: null, removes: releasedByReplace(subset, items, true, new Set()) };
 }
 
 /** The batch's per-item outcomes folded into the result. */
@@ -345,8 +341,22 @@ export async function applyFrameItems(
 		const idKey = itemOf(entry);
 		return idKey === null || !changedFrames.has(idKey);
 	});
+	// The changed frames' missing ids, once for the whole batch: an allocation per
+	// main item rewrote the record row per item (RDA-039).
+	const written = [...changedFrames.values()].flat();
+	const { request } = ctx;
+	await stampMissingItemIds(
+		{
+			table: ctx.batch.table,
+			sectionTipo: request.sectionTipo,
+			sectionId: request.sectionId,
+			componentTipo: request.componentTipo,
+		},
+		written,
+		ports.allocateComponentItemIds,
+	);
 	return {
-		slot: [...untouched, ...[...changedFrames.values()].flat()],
+		slot: [...untouched, ...written],
 		changed: changedFrames.size > 0,
 		outcomes,
 		removes,

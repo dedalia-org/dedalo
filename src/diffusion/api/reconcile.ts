@@ -69,25 +69,27 @@ export async function runMediaIndexReconcile(
 	fence: MediaIndexFenceOptions = {},
 ): Promise<ReconcileReport> {
 	const probe = await diffMediaIndex();
-	if (probe === null) return { drift: 0, applied: 0, detail: { enabled: false } };
+	if (probe === null) return { drift: 0, applied: 0, unjudged: {}, detail: { enabled: false } };
 	const probed = probe.toAdd.length + probe.toRemove.length;
 	if (!apply) {
 		return {
 			drift: probed,
 			applied: 0,
+			unjudged: {},
 			detail: { enabled: true, to_add: probe.toAdd, to_remove: probe.toRemove },
 		};
 	}
 	if (probed === 0)
-		return { drift: 0, applied: 0, detail: { enabled: true, added: 0, removed: 0 } };
+		return { drift: 0, applied: 0, unjudged: {}, detail: { enabled: true, added: 0, removed: 0 } };
 	const healed = await reconcileMediaIndex(fence);
-	if (healed === null) return { drift: 0, applied: 0, detail: { enabled: false } };
+	if (healed === null) return { drift: 0, applied: 0, unjudged: {}, detail: { enabled: false } };
 	if (healed.deferred !== undefined) {
 		const diff = await diffMediaIndex();
 		const drift = diff === null ? 0 : diff.toAdd.length + diff.toRemove.length;
 		return {
 			drift,
 			applied: 0,
+			unjudged: {},
 			detail: { enabled: true, deferred: healed.deferred },
 			deferred: {
 				reason: `publication target ${healed.deferred.busy_target} held by a writer past the fence budget`,
@@ -99,7 +101,8 @@ export async function runMediaIndexReconcile(
 	const debt = await retryPendingUnpublishOpportunistically();
 	if (debt.log.length > 0 || debt.errors.length > 0) detail.pending_unpublish = debt;
 	for (const line of debt.errors) console.warn(`[reconcile] media_index: ${line}`);
-	return { drift, applied: drift, detail };
+	// An unreadable marker directory THROWS (media_index.ts, RCY-250): nothing is left unjudged.
+	return { drift, applied: drift, unjudged: {}, detail };
 }
 
 /**

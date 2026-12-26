@@ -32,12 +32,11 @@ import {
 	renameSync,
 	rmSync,
 	statSync,
-	writeSync,
 } from 'node:fs';
 import { hostname } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DedaloError } from '../errors/dedalo_error.ts';
-import { fsyncDirectory } from '../files/durable.ts';
+import { fsyncDirectory, writeAllSync } from '../files/durable.ts';
 import { DEDALO_DATA_VERSION, formatVersion } from '../update/version.ts';
 import type { HostCreated, HostPreflight } from './host/state_types.ts';
 import type { InstallAnswers, InstallPlan, StepId } from './install_plan.ts';
@@ -442,8 +441,11 @@ export function writeFileAtomic(path: string, text: string): void {
 	rmSync(tmp, { force: true });
 	const fd = openSync(tmp, 'wx', 0o600);
 	try {
-		writeSync(fd, text);
+		writeAllSync(fd, text);
 		fsyncSync(fd);
+	} catch (error) {
+		rmSync(tmp, { force: true });
+		throw error;
 	} finally {
 		closeSync(fd);
 	}
@@ -621,7 +623,7 @@ function createLockFile(path: string, mine: LockInfo): boolean {
 		throw error;
 	}
 	try {
-		writeSync(fd, `${JSON.stringify(mine)}\n`);
+		writeAllSync(fd, `${JSON.stringify(mine)}\n`);
 		fsyncSync(fd);
 	} finally {
 		closeSync(fd);

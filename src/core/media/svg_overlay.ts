@@ -130,6 +130,42 @@ export async function createDefaultSvgFile(
 	});
 }
 
+/** The size an envelope states for its raster (the first `<image>`), or null when it states none. */
+function envelopeRasterSize(content: string): { width: number; height: number } | null {
+	let tag = '';
+	replaceFirstHtmlTag(content, /<image\b/iy, (found) => {
+		tag = found;
+		return found;
+	});
+	const width = Number(/\swidth="([\d.]+)(?:px)?"/i.exec(tag)?.[1]);
+	const height = Number(/\sheight="([\d.]+)(?:px)?"/i.exec(tag)?.[1]);
+	return width > 0 && height > 0 ? { width, height } : null;
+}
+
+/** How far (relative) the proportions may differ: one pixel of rounding on a small picture. */
+const ENVELOPE_ASPECT_TOLERANCE = 0.01;
+
+/**
+ * REPAIR'S HALF of the envelope size (RDA-709): records rotated or cropped before the
+ * rotation refitted the envelope still show their picture letterboxed in the old frame.
+ * Judged by PROPORTIONS, not pixels — a frame of the same shape at another scale displays
+ * correctly, and the layers drawn in it stay where the curator put them.
+ */
+export async function refitStaleEnvelope(
+	spec: MediaTypeSpec,
+	identity: MediaIdentity,
+	pathOpts: MediaPathOptions,
+	rasterPath: string,
+): Promise<void> {
+	const content = readEnvelope(svgOverlayLocation(spec, identity, pathOpts).absolutePath);
+	const framed = content === null ? null : envelopeRasterSize(content);
+	if (framed === null) return;
+	const actual = await getDimensions(rasterPath);
+	const drift = (framed.width * actual.height) / (framed.height * actual.width) - 1;
+	if (!Number.isFinite(drift) || Math.abs(drift) <= ENVELOPE_ASPECT_TOLERANCE) return;
+	await createDefaultSvgFile(spec, identity, pathOpts);
+}
+
 /**
  * The envelope currently on disk, or null when there is nothing worth keeping.
  *
@@ -519,7 +555,7 @@ export function identityHasMediaFiles(
 	identity: MediaIdentity,
 	pathOpts: MediaPathOptions,
 ): boolean {
-	return managedFileSlots(spec).some(([quality, extension]) =>
+	return managedFileSlots(spec, pathOpts).some(([quality, extension]) =>
 		existsSync(buildMediaLocation(spec, identity, quality, extension, pathOpts).absolutePath),
 	);
 }

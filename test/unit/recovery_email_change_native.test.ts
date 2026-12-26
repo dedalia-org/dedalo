@@ -46,12 +46,12 @@ import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import * as realMailerModule from '../../src/core/mailer/mailer.ts';
 import { ARGON2_OPTIONS } from '../../src/core/security/argon2_params.ts';
 import {
+	__test,
 	buildAccountThrottleKey,
 	createSession,
 	getSession,
 	isThrottled,
 	LOGIN_MAX_ATTEMPTS,
-	loadPasswordReset,
 	resetSessionStoreForTests,
 	type Session,
 	storePasswordReset,
@@ -245,7 +245,7 @@ describe('A/B — a self change of the recovery email proves the current passwor
 		expect(answer.status).toBe(403);
 		expect(await storedEmail(account.id)).toBe(account.email);
 		expect(getSession(other.token)).not.toBeNull();
-		expect(loadPasswordReset(resetId)).not.toBeNull();
+		expect(__test.loadPasswordReset(resetId)).not.toBeNull();
 		expect(sentMails).toHaveLength(0);
 	});
 
@@ -326,7 +326,7 @@ describe('D — the right proof: saved, a transition, the OLD address told after
 		expect(await storedEmail(account.id)).toBe(fresh);
 		expect(getSession(acting.token)).not.toBeNull();
 		expect(getSession(other.token)).toBeNull();
-		expect(loadPasswordReset(resetId)).toBeNull();
+		expect(__test.loadPasswordReset(resetId)).toBeNull();
 		expect(sentMails).toHaveLength(1);
 		expect(sentMails[0]?.to).toBe(account.email);
 		expect(sentMails[0]?.subject).toBe(NOTICE_SUBJECT);

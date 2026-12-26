@@ -35,6 +35,15 @@ export function withRequestDeadline<T>(deadline: number, fn: () => T): T {
 }
 
 /**
+ * Run `fn` with a deadline of its own, `ms` from now, or the request's when that is nearer: work
+ * that must report its own failure before the request is answered 504 over it (/health).
+ */
+export function withinShorterDeadline<T>(ms: number, fn: () => T): T {
+	const own = Date.now() + ms;
+	return deadlineStore.run(Math.min(own, deadlineStore.getStore() ?? own), fn);
+}
+
+/**
  * Milliseconds left before the current request's deadline (≤ 0 once it has passed), or
  * null when no request deadline is in force.
  */

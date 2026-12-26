@@ -29,7 +29,8 @@ coverage = true
 # Gives this run its OWN scratch roots before any module resolves the config (a copy of
 # .env.test in a fresh directory, named by DEDALO_SITE_ENV_FILE): two concurrent runs in one
 # checkout never share a root. Gate: tests/suite_run_root.test.ts.
-preload = ["./tests/preload.ts"]
+# The run's own temp directory (TMPDIR), removed at its end: after the roots, which hold sockets.
+preload = ["./tests/preload.ts", "../../test/preload/run_tmp.ts"]
 # The repo-root test helpers and the preload are harness, not daemon code.
 coveragePathIgnorePatterns = ["../../test/**", "**/tests/preload.ts"]
 

@@ -21,6 +21,8 @@ Registered actions (`src/ai/rag/api.ts`): `semantic_search`, `embed_groups`, `re
 - The retrieval actions accept an optional `group` — an embed-group facet id validated against a slug grammar and applied as a bound filter (never raw SQL). `limit` is clamped to `[1, 50]` (default 10).
 - The doors that are **charged** against the daily AI limits and embed the query — `semantic_search`, `retrieve`, `get_agent_context`, `search_by_text_image`, `ask`, `characterize_object` — are run once per request. When the client resends a call that timed out, the server answers the resend with the first answer: the limit is not charged a second time and the query is not sent to the model again.
 - Every `query` is a question, not a document: one longer than **4096 bytes** (UTF-8) is declined with `request.invalid_options` (400) before anything is charged, embedded or sent to a model. The bound is the same for the assistant's own search tools.
+- **A cut answer says so.** `semantic_search`, `retrieve`, `get_agent_context`, `similar_to`, `similar_objects` and `search_by_text_image` look through at most 1000 candidates for ones the caller may read. When the search stops at that ceiling with fewer than `limit` results, the envelope carries `partial: true` beside `data`: there may be more matches than the list shows. The key is absent from a complete answer, and it never says how many records were withheld.
+- **A passage says where it is.** A `<passage>` is a `<hit>` plus `chunk_index` and `contributors`; one from a timed transcription also carries `tc_in` / `tc_out` (timecodes, `HH:MM:SS.mmm`), and one from a paged document `page`. `ask` gives the same keys in `provenance`. A key is absent when the text has no such place.
 
 ## semantic_search
 
@@ -38,7 +40,7 @@ Meaning-based record search — the single best record per semantic hit.
 
 ### Returns
 
-`{ ok: true, msg: "ok", data: [ <hit> ] }`. A missing `query` declines with `request.invalid_options` (*"Missing query"*). When the embedding service does not answer the query with a usable vector, the action declines with `rag.embedding_unavailable` (503, *"The embedding service did not return a query vector"*, retryable) rather than running the dense leg blind and ranking arbitrary records.
+`{ ok: true, msg: "ok", data: [ <hit> ], partial?: true }`. A missing `query` declines with `request.invalid_options` (*"Missing query"*). When the embedding service does not answer the query with a usable vector, the action declines with `rag.embedding_unavailable` (503, *"The embedding service did not return a query vector"*, retryable) rather than running the dense leg blind and ranking arbitrary records.
 
 ### Example Request
 
@@ -95,7 +97,7 @@ Retrieve passages (chunks) that best match a query.
 
 ### Returns
 
-`{ ok: true, msg: "ok", data: [ <passage> ] }`. A missing `query` declines with `request.invalid_options`; when the embedding service does not answer the query with a usable vector, the action declines with `rag.embedding_unavailable` (503, *"The embedding service did not return a query vector"*, retryable) rather than running the dense leg blind and ranking arbitrary records.
+`{ ok: true, msg: "ok", data: [ <passage> ], partial?: true }`. A missing `query` declines with `request.invalid_options`; when the embedding service does not answer the query with a usable vector, the action declines with `rag.embedding_unavailable` (503, *"The embedding service did not return a query vector"*, retryable) rather than running the dense leg blind and ranking arbitrary records.
 
 ### Example Request
 
@@ -119,7 +121,7 @@ Retrieve passages shaped as LLM context (same passage retrieval as `retrieve`, d
 
 ### Returns
 
-`{ ok: true, msg: "agent_context", data: [ <passage> ] }`. Same decline modes as `retrieve`, `rag.embedding_unavailable` included — it is the same passage retrieval.
+`{ ok: true, msg: "agent_context", data: [ <passage> ], partial?: true }`. Same decline modes as `retrieve`, `rag.embedding_unavailable` included — it is the same passage retrieval.
 
 ## similar_to
 
@@ -138,7 +140,7 @@ Records similar to a seed record.
 
 ### Returns
 
-`{ ok: true, msg: "ok", data: [ <hit> ] }`. A missing/invalid seed declines with `request.invalid_options`.
+`{ ok: true, msg: "ok", data: [ <hit> ], partial?: true }`. A missing/invalid seed declines with `request.invalid_options`.
 
 ### Example Request
 
@@ -196,7 +198,7 @@ Visual object similarity from a seed record's stored image vectors.
 
 ### Returns
 
-`{ ok: true, msg: "ok", data: [ <object> ] }` — each object carries `section_tipo`, `section_id`, `similarity`, `score`, `view`, `thumb_url`, `context`.
+`{ ok: true, msg: "ok", data: [ <object> ], partial?: true }` — each object carries `section_tipo`, `section_id`, `similarity`, `score`, `view`, `thumb_url`, `context`.
 
 ### Usage
 
@@ -227,7 +229,7 @@ A text query into the image space (joint text/image tower).
 
 ### Returns
 
-`{ ok: true, msg: "ok", data: [ <object> ] }` (same object shape as `similar_objects`). When the multimodal encoder does not answer the query with a usable vector (no answer, a zero-width or non-finite one), the action declines with `rag.embedding_unavailable` (503, retryable) — never an empty list that reads as "nothing matched".
+`{ ok: true, msg: "ok", data: [ <object> ], partial?: true }` (same object shape as `similar_objects`). When the multimodal encoder does not answer the query with a usable vector (no answer, a zero-width or non-finite one), the action declines with `rag.embedding_unavailable` (503, retryable) — never an empty list that reads as "nothing matched".
 
 ### Usage
 

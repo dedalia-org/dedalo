@@ -37,7 +37,7 @@ import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { RequestBudget, runWithRequestBudget } from '../../src/core/api/request_budget.ts';
 import * as matrix from '../../src/core/db/matrix.ts';
 import { sql } from '../../src/core/db/postgres.ts';
-import { isDedaloError } from '../../src/core/errors/index.ts';
+import { DedaloError, isDedaloError } from '../../src/core/errors/index.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
@@ -47,6 +47,7 @@ import {
 	executeRdfImport,
 	type RdfImportReport,
 } from '../../tools/tool_import_rdf/server/rdf_import_execute.ts';
+import * as membership from '../../tools/tool_import_rdf/server/rdf_import_membership.ts';
 import { pruneWritable } from '../../tools/tool_import_rdf/server/rdf_import_membership.ts';
 import {
 	loadRdfImportOntology,
@@ -179,6 +180,28 @@ const NODES: MemoryNode[] = [
 		term: 'ex:label',
 		related: ['zzrbd904'],
 	},
+	// an IRI leaf on the caller (the weight of the IRIs one op carries)
+	{
+		tipo: 'zzrbd825',
+		parent: 'zzrbd801',
+		model: 'owl:ObjectProperty',
+		term: 'ex:see',
+		related: ['zzrbd906'],
+	},
+	// a path into a sub-resource, whose leaf links a record of the class
+	{
+		tipo: 'zzrbd826',
+		parent: 'zzrbd801',
+		model: 'owl:ObjectProperty',
+		term: 'ex:part',
+	},
+	{
+		tipo: 'zzrbd827',
+		parent: 'zzrbd826',
+		model: 'owl:ObjectProperty',
+		term: 'ex:legend',
+		related: ['zzrbd903', 'zzrbd801'],
+	},
 ];
 
 function memoryReader(nodes: readonly MemoryNode[]): RdfOntologyReader {
@@ -225,7 +248,9 @@ function plan(graph: RdfGraph): readonly RdfImportOp[] {
 /** The graph, with every query the plan makes counted (its own internal calls are not). */
 function countingGraph(graph: RdfGraph): { graph: RdfGraph; reads: () => number } {
 	let reads = 0;
-	const counted = new Set(['objects', 'resources', 'resource', 'literals', 'literal']);
+	const counted = new Set([
+		...['objects', 'hasObjects', 'resources', 'resourceNodes', 'resource', 'literals', 'literal'],
+	]);
 	const proxy = new Proxy(graph, {
 		get(target, property, receiver) {
 			const value = Reflect.get(target, property, receiver);
@@ -267,6 +292,59 @@ describe('P. the plan is bounded where it is built (RCY-052)', () => {
 			code: 'tool.rdf_graph_too_large',
 			bound: 'plan_weight',
 		});
+	});
+
+	test('weight counts the IRIs an op carries, before they are written out (RDA-076)', () => {
+		// 1,000 short references under a 1 MB xml:base: 1 GB of text for one predicate
+		const base = `http://r.test/${'d/'.repeat(512 * 1024)}`;
+		const document = (property: string) => {
+			const links = Array.from(
+				{ length: 1000 },
+				(_, n) => `<ex:${property} rdf:resource="p${n}"/>`,
+			).join('');
+			return `<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:ex="${EX}"><ex:Thing rdf:about="${EX}a" xml:base="${base}">${links}</ex:Thing></rdf:RDF>`;
+		};
+		for (const property of ['auth', 'see']) {
+			const before = process.memoryUsage().rss;
+			expect(refusal(() => plan(parseRdfGraph(document(property))))).toEqual({
+				code: 'tool.rdf_graph_too_large',
+				bound: 'plan_weight',
+			});
+			expect((process.memoryUsage().rss - before) / 1024 / 1024).toBeLessThan(300);
+		}
+	});
+
+	test('N links to ONE record are charged for its identifier N times (RDA-934)', () => {
+		const document = (base: string, links: number) => {
+			const parts = Array.from(
+				{ length: links },
+				(_, n) =>
+					`<ex:part><ex:Part rdf:about="${EX}p${n}"><ex:legend rdf:resource="${base}"/></ex:Part></ex:part>`,
+			).join('');
+			return `<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:ex="${EX}"><ex:Thing rdf:about="${EX}a">${parts}</ex:Thing></rdf:RDF>`;
+		};
+		const long = `http://r.test/${'d/'.repeat(16 * 1024)}`; // 32 KB, no xml:base needed
+		const kilobytes = (ops: readonly RdfImportOp[]) =>
+			ops.reduce(
+				(sum, op) => sum + (op.op === 'link' && op.to.kind !== 'caller' ? op.to.key.length : 0),
+				0,
+			) / 1024;
+		const few = plan(parseRdfGraph(document(long, 100)));
+		expect(few.filter((op) => op.op === 'link')).toHaveLength(100);
+		expect(kilobytes(few)).toBeLessThan(rdfPlanMaxWeight());
+		// the same ops spliced from several plans: each LINK is weighed by the key it holds
+		const links = few.filter((op) => op.op === 'link');
+		expect(planBoundsRefusal(links)).toBeNull();
+		expect(planBoundsRefusal(Array.from({ length: 6 }, () => links).flat())).not.toBeNull();
+		// 600 links: 19 MB of one identifier, past the ~16 MB the plan may hold
+		expect(refusal(() => plan(parseRdfGraph(document(long, 600))))).toEqual({
+			code: 'tool.rdf_graph_too_large',
+			bound: 'plan_weight',
+		});
+		// a normal identifier costs its links nothing beyond the op
+		expect(
+			plan(parseRdfGraph(document('http://r.test/legend', 600))).filter((op) => op.op === 'link'),
+		).toHaveLength(600);
 	});
 
 	test('planBoundsRefusal judges a spliced list (the run) and a handed plan (the executor) alike', () => {
@@ -481,6 +559,31 @@ describe.skipIf(!DB_READY)('M + E: the membership prune and the executor', () =>
 		);
 		expect(report.iris.map((iri) => iri.failure)).toEqual([undefined, undefined]);
 		expect(await links(caller)).toHaveLength(4);
+	});
+
+	test('E (RDA-1699): a fault in the target check of a LATER IRI fails that IRI; the report names what the first wrote', async () => {
+		const caller = await newRecord();
+		const real = membership.pruneWritable;
+		let asked = 0;
+		const spy = spyOn(membership, 'pruneWritable').mockImplementation(async (...args) => {
+			asked += 1;
+			if (asked === 2) throw new DedaloError('db.unreachable', { message: 'zz connection lost' });
+			return await real(...args);
+		});
+		let report: RdfImportReport;
+		try {
+			report = await rdf(
+				caller,
+				['a', 'b', 'c'].map((n) => creatorsPlan(`fault-${n}`, 1)),
+			);
+		} finally {
+			spy.mockRestore();
+		}
+		expect(asked).toBe(3);
+		expect(report.bulk_process_id).toBeGreaterThan(0);
+		expect(report.iris.map((iri) => iri.created.length > 0)).toEqual([true, false, true]);
+		const failure = report.iris[1]?.failure;
+		expect(isDedaloError(failure) && failure.code).toBe('db.unreachable');
 	});
 
 	test('E (RCY-052): N intermediates cost O(N) record reads — created, then found again', async () => {

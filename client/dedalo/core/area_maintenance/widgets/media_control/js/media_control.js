@@ -174,10 +174,8 @@ media_control.prototype.build = async function(autoload=false) {
 * immediately on the server (rewrites media/.htaccess, restores auth markers
 * when re-enabling protection).
 *
-* The request is sent through a web worker (use_worker: true) to keep the
-* main thread free; a single attempt is made because the operation is not
-* idempotent and the caller inspects api_response.result to decide how to
-* proceed.
+* A single attempt is made: the operation is not idempotent and the caller reads
+* the answer to decide how to proceed.
 *
 * Accepted values for `value`
 * ---------------------------
@@ -199,7 +197,6 @@ media_control.prototype.build = async function(autoload=false) {
 media_control.prototype.set_media_access_mode = async function(value) {
 
 	const api_response = await data_manager.request({
-		use_worker	: true,
 		body		: {
 			dd_api			: 'dd_area_maintenance_api',
 			action			: 'widget_request',
@@ -253,7 +250,6 @@ media_control.prototype.set_media_access_mode = async function(value) {
 media_control.prototype.rebuild_media_index = async function() {
 
 	const api_response = await data_manager.request({
-		use_worker	: true,
 		body		: {
 			dd_api			: 'dd_area_maintenance_api',
 			action			: 'widget_request',

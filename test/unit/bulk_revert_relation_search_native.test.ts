@@ -24,7 +24,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { sql } from '../../src/core/db/postgres.ts';
 import { getNode } from '../../src/core/ontology/resolver.ts';
-import { getParentChainLocators } from '../../src/core/resolve/dd_info.ts';
+import { parentChainsOf } from '../../src/core/resolve/dd_info.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
@@ -102,8 +102,12 @@ beforeAll(async () => {
 	// STRUCTURE FLOOR: the index law applies to this node, and the two terms'
 	// chains are non-empty and different — else every assertion is vacuous.
 	expect((await getNode(HI_TIPO))?.model).toBe('component_autocomplete_hi');
-	const chainA = (await getParentChainLocators(THESAURUS, String(TERM_A))).map((p) => p.section_id);
-	const chainB = (await getParentChainLocators(THESAURUS, String(TERM_B))).map((p) => p.section_id);
+	const [chainA = [], chainB = []] = (
+		await parentChainsOf([
+			{ section_tipo: THESAURUS, section_id: String(TERM_A) },
+			{ section_tipo: THESAURUS, section_id: String(TERM_B) },
+		])
+	).map((chain) => chain.map((p) => p.section_id));
 	expect(chainA.length).toBeGreaterThan(0);
 	expect(chainB.length).toBeGreaterThan(0);
 	expect(chainA).not.toEqual(chainB);

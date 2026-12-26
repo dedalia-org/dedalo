@@ -19,6 +19,7 @@
  * DEDALO_THESAURUS_CODE_TIPO 'hierarchy41' (code).
  */
 
+import { encodeForJsonb } from '../db/json_codec.ts';
 import { sql } from '../db/postgres.ts';
 import { createDataCache } from '../ontology/cache_factory.ts';
 import { currentApplicationLang, currentDataLang } from '../resolve/request_lang.ts';
@@ -82,7 +83,7 @@ const langCodeCache = createDataCache<number, string | null>((cache, sectionTipo
 // record rebuilds the list on next read (S1-11 channel; WS-B lifecycle sweep).
 registerSectionDataListener((sectionTipo) => {
 	if (sectionTipo === LANGS_SECTION_TIPO) resolvedLangsCache = null;
-});
+}, clearSelectLangCache);
 
 /**
  * PHP lang::get_section_id_from_code — the lg1 record id for a lang code,
@@ -103,6 +104,40 @@ export async function getLangSectionIdByCode(code: string): Promise<number | nul
 		[LANGS_SECTION_TIPO, bare],
 	)) as { section_id: number }[];
 	return rows[0]?.section_id ?? null;
+}
+
+/** The codes one statement of {@link getLangSectionIdsByCodes} asks for. */
+const LANG_CODES_PER_READ = 1000;
+
+/**
+ * {@link getLangSectionIdByCode} for a SET of 'lg-<code>' codes, each asked once: a cell
+ * of an import repeats a code as often as it likes, and one query per code was two million
+ * of them (RDA-759). `ids` holds the codes that resolve; `unknown` is the first that does
+ * not, and the reading stops there — so it never outgrows the languages that exist.
+ */
+export async function getLangSectionIdsByCodes(
+	codes: ReadonlySet<string>,
+): Promise<{ ids: Map<string, number>; unknown: string | null }> {
+	const ids = new Map<string, number>();
+	const wanted = [...codes];
+	for (let from = 0; from < wanted.length; from += LANG_CODES_PER_READ) {
+		const page = wanted.slice(from, from + LANG_CODES_PER_READ);
+		const bare = page.map((code) => code.replace(/^lg-/, ''));
+		// The set rides as one jsonb array: the driver binds no JS array.
+		const rows = (await sql.unsafe(
+			`SELECT "string"->'${CODE_TIPO}'->0->>'value' AS code, min(section_id) AS section_id
+			   FROM "${LANGS_TABLE}"
+			  WHERE section_tipo = $1
+			    AND "string"->'${CODE_TIPO}'->0->>'value' IN
+			        (SELECT jsonb_array_elements_text($2::text::jsonb))
+			  GROUP BY 1`,
+			[LANGS_SECTION_TIPO, encodeForJsonb(bare)],
+		)) as { code: string; section_id: number }[];
+		for (const row of rows) ids.set(`lg-${row.code}`, Number(row.section_id));
+		const unknown = page.find((code) => !ids.has(code));
+		if (unknown !== undefined) return { ids, unknown };
+	}
+	return { ids, unknown: null };
 }
 
 /**
@@ -315,7 +350,7 @@ export async function getSelectLangListValue(
 	return labels;
 }
 
-/** Test-only cache reset. */
+/** Drop both langs caches (missed notices of other processes; tests). */
 export function clearSelectLangCache(): void {
 	resolvedLangsCache = null;
 	langCodeCache.clear();

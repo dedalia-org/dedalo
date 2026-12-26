@@ -80,7 +80,7 @@ import {
   turnSystemGitconfigPath,
   unitFixedEnvironment,
 } from '../../drivers/agent_identity';
-import { CGROUPFS_MASK, DOOR_PROFILE, DOORS, type ConfinementDoor, unitNetworkProperties } from '../../drivers/network_profile';
+import { CGROUPFS_MASK, type ConfinementDoor, DOOR_PROFILE, DOORS, unitNetworkProperties } from '../../drivers/network_profile';
 import { extraRendered, floorRefusal, renderedKeys, SYSTEMD_FLOOR } from '../../drivers/unit_properties';
 import type { InstanceLayout, InstanceManifest } from '../layout';
 import { CPU_QUOTA_PATTERN, SYSTEMD_SIZE_PATTERN, UNIX_NAME_PATTERN } from '../layout';

@@ -13,6 +13,7 @@
  */
 
 import { describe, expect, test } from 'bun:test';
+import { formatEnvValue, parseEnvFile } from '../../src/config/env.ts';
 import { envQuote } from '../../src/core/install/config_persist.ts';
 import { assertSafeConnField } from '../../src/core/install/pg_exec.ts';
 
@@ -49,5 +50,42 @@ describe('OPS-02 — .env value guard', () => {
 		expect(envQuote('simple')).toBe('simple');
 		expect(envQuote('has space')).toBe('"has space"');
 		expect(envQuote('quote"inside')).toBe('"quote\\"inside"');
+	});
+
+	/**
+	 * systemd's EnvironmentFile= value grammar (systemd.exec(5); src/basic/env-file.c): an
+	 * unquoted `\` keeps the next character only, a double-quoted one escapes only `"\`$`,
+	 * between single quotes nothing is special.
+	 */
+	const systemdReads = (written: string): string => {
+		if (written.startsWith("'")) return written.slice(1, written.indexOf("'", 1));
+		if (written.startsWith('"')) {
+			return written.slice(1, -1).replace(/\\(["\\`$])/g, '$1');
+		}
+		return written.replace(/\\(.)/g, '$1');
+	};
+
+	test('RDA-747: the engine and systemd (the nightly backup unit) read the SAME value', () => {
+		const awkward = [
+			'ab\\cd',
+			'end\\',
+			'a\\\\b',
+			'a\\"b',
+			'a b\\c',
+			"it's\\ok",
+			'a"b',
+			"a'b",
+			'p#q=r',
+			'$HOME`x`',
+			'plain-1.2',
+		];
+		for (const value of awkward) {
+			for (const written of [envQuote(value), formatEnvValue(value)]) {
+				expect(parseEnvFile(`K=${written}`).K, written).toBe(value);
+				expect(systemdReads(written), written).toBe(value);
+			}
+		}
+		// CONTROL: the bare line the installer used to write gives systemd another password.
+		expect(systemdReads('ab\\cd')).toBe('abcd');
 	});
 });

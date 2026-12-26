@@ -66,7 +66,7 @@ export interface RuntimePathEntry {
 	readonly consumer: string;
 	/** The EFFECTIVE path right now; null = unconfigured. */
 	readonly resolve: () => string | null;
-	/** The updater's remedy when the generic "move it, or set <key>" is wrong advice
+	/** The updater's remedy when the generic "move it AND set <key> to its new place" is wrong advice
 	 * (a function: it may depend on the install's role, read at refusal time). */
 	readonly remedy?: () => string;
 	/**
@@ -465,6 +465,8 @@ export const RUNTIME_PATH_SCAN_EXEMPTIONS: Readonly<Record<string, string>> = Ob
 		"RELEASE_NOTES_DIR is the master's shipped changes/ tree (changes/<version>/release.json, frozen at the release cut — release content, read-only); the manifest writes nothing",
 	'src/core/update/catalog_file.ts':
 		"UPDATE_CATALOG_DIR is the SHIPPED install/update/ tree (catalog.json + each release's data-rung SQL files — release content, replaced WITH the tree); the loader only reads it",
+	'src/core/update/image_registries.ts':
+		'IMAGE_REGISTRIES_PATH is the SHIPPED engineering/image_registries.json (release content, replaced WITH the tree); the module only reads it',
 	'src/core/update/status.ts':
 		'the readiness PANEL: read-only introspection of the live tree (the shipped .bun-version pin, the unaccounted root entries) — it writes nothing and asks this census itself for the swap blockers',
 	'src/core/area_maintenance/widgets/system_info.ts':
@@ -507,7 +509,6 @@ export const RUNTIME_PATH_KEY_EXEMPTIONS: Readonly<Record<string, string>> = Obj
 	DEDALO_AV_FASTSTART_PATH: TOOL_BINARY,
 	DEDALO_AV_FFMPEG_PATH: TOOL_BINARY,
 	DEDALO_AV_FFPROBE_PATH: TOOL_BINARY,
-	DEDALO_FILE_BIN_PATH: TOOL_BINARY,
 	DEDALO_IDENTIFY_PATH: TOOL_BINARY,
 	DEDALO_RSVG_CONVERT_PATH: TOOL_BINARY,
 	DEDALO_MAGICK_PATH: TOOL_BINARY,

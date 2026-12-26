@@ -224,7 +224,10 @@ Each carries its `reason` in the registry, next to the code, not only here.
   chains into a CommonJS `lib/`; it cannot load in a browser without a bundler.
   `@highlightjs/cdn-assets` ships the same release as browser-ready ESM.
 - **json-view** — `pgrabovets/json-view` is distributed via GitHub/jsDelivr only and
-  was never published to npm. It is 16 KB, so it is simply committed.
+  was never published to npm. It is 16 KB, so it is committed, with one patch of ours: the
+  bundle escapes keys and values, which upstream writes as HTML. The patch is listed in
+  the `patches` field of its `vendor/vendor_manifest.json` row. Apply it again whenever
+  you refresh the copy.
 
 - **lz-string** — on npm, but **UMD only**: `libs/lz-string.js` declares a top-level
   `var LZString` and exports through `define`/`module`/`angular`; no release up to

@@ -43,7 +43,7 @@
  */
 
 import { TIME_MACHINE_SECTION_TIPO } from '../concepts/section.ts';
-import { classifyWireSectionId } from '../concepts/section_id.ts';
+import { classifyWireSectionId } from '../concepts/wire_section_id.ts';
 import { isErrorInDomain } from '../errors/dedalo_error.ts';
 import { tipoBelongsToSection } from '../ontology/resolver.ts';
 import { getVirtualSectionsOf } from '../ontology/virtual_sections.ts';

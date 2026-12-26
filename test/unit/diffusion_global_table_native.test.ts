@@ -29,7 +29,8 @@
  *   C. the row derivation (pure, table-driven): composite key, provenance,
  *      lang kept, single passthrough with JSON decode, '[]' → NULL, multi-source
  *      JSON array, `format:'string'` with custom/default separator, automatic
- *      `section_id`/`lang` sources; a carrier absent from an item's
+ *      `section_id`/`lang` sources; a source cell read by its DECLARED format,
+ *      never by its look (RDA-439); a carrier absent from an item's
  *      `sourceCarriers` writes NULL (C11); the key grammar round-trips and
  *      rejects a foreign prefix.
  *   D. a REAL run (runJob → the sql writer → the suite MariaDB): `zzdif_global`
@@ -77,7 +78,11 @@ import { bumpOntologyRevision } from '../../src/diffusion/plan/cache.ts';
 import type { ParserClassifier } from '../../src/diffusion/plan/compile.ts';
 import { compileElementPlan, validateElementPlan } from '../../src/diffusion/plan/compile.ts';
 import { globalTableNamesOf } from '../../src/diffusion/plan/global_tables.ts';
-import type { GlobalTablePlan, SectionPlan } from '../../src/diffusion/plan/types.ts';
+import type {
+	GlobalSourceFormat,
+	GlobalTablePlan,
+	SectionPlan,
+} from '../../src/diffusion/plan/types.ts';
 import type {
 	OntologyIndex,
 	RawOntologyNode,
@@ -162,6 +167,8 @@ const BASE_RAW: Record<string, Raw> = {
 	ddgtm30: { model: 'field_text', label: 'not_a_table' },
 	ddgtm40: { model: 'table', label: 'gt_source_a', children: ['ddgtm23'] },
 	ddgtm50: { model: 'table', label: 'gt_global', children: ['ddgtm23'] },
+	ddgtm60: { model: 'table', label: 'gt_twice', children: ['ddgtm23', 'ddgtm61'] },
+	ddgtm61: { model: 'field_text', label: 'Title' },
 	ddgtm9: { model: 'field_varchar', label: 'title' },
 	ddgtm8: { model: 'field_varchar', label: 'extra' },
 };
@@ -298,7 +305,9 @@ describe('B — compile laws (hermetic)', () => {
 		]);
 		expect(global.keyLength).toBe(32);
 		expect(global.provenance).toEqual(['ref_section_id']);
-		expect(global.columnsMap).toEqual([{ targetColumn: 'title', sourceColumns: ['title'] }]);
+		expect(global.columnsMap).toEqual([
+			{ targetColumn: 'title', sourceColumns: ['title'], sourceFormats: ['text'] },
+		]);
 		expect(plan.warnings.filter((warning) => warning.startsWith('global_table_maps'))).toEqual([]);
 	});
 
@@ -343,6 +352,13 @@ describe('B — compile laws (hermetic)', () => {
 			],
 			'sql',
 			/global table name 'gt_global' is declared by two different nodes/,
+		],
+		[
+			// RDA-834: MariaDB refuses the CREATE (errno 1060) and every table of the element with it.
+			'two fields of the global table under one column name, both named',
+			[sourceTable({ global_table_maps: titleMap('ddgtm60') })],
+			'sql',
+			/'ddgtm60'.*'ddgtm23', 'ddgtm61' all publish the column 'title'/,
 		],
 		[
 			'maps on a non-sql element',
@@ -437,11 +453,24 @@ describe('B — compile laws (hermetic)', () => {
 		const real = plan.sections.find((section) => section.tableTipo === 'ddgtm3');
 		const alias = plan.sections.find((section) => section.tableTipo === 'ddgtm7');
 		expect(real?.globalTables?.[0]?.columnsMap).toEqual([
-			{ targetColumn: 'title', sourceColumns: ['title'] },
-			{ targetColumn: 'ref_section_id', sourceColumns: ['extra'], sourceCarriers: ['ddgtm7'] },
+			{ targetColumn: 'title', sourceColumns: ['title'], sourceFormats: ['text'] },
+			{
+				targetColumn: 'ref_section_id',
+				sourceColumns: ['extra'],
+				sourceCarriers: ['ddgtm7'],
+				sourceFormats: [null], // not a column of this carrier
+			},
 		]);
 		// the alias compiles the SAME map (inherited): every carrier has `title`, only it has `extra`
-		expect(alias?.globalTables?.[0]?.columnsMap).toEqual(real?.globalTables?.[0]?.columnsMap);
+		expect(alias?.globalTables?.[0]?.columnsMap).toEqual([
+			{ targetColumn: 'title', sourceColumns: ['title'], sourceFormats: ['text'] },
+			{
+				targetColumn: 'ref_section_id',
+				sourceColumns: ['extra'],
+				sourceCarriers: ['ddgtm7'],
+				sourceFormats: ['text'],
+			},
+		]);
 		// the pure derivation: the real's rows write NULL there, the alias's rows the value
 		const map = real?.globalTables?.[0] as GlobalTablePlan;
 		const row: ProjectedRow = { sectionId: 1, lang: 'lg-eng', columns: { title: 'T', extra: 'E' } };
@@ -570,6 +599,41 @@ describe('C — global row derivation (pure)', () => {
 	for (const [name, map, expected] of cases) {
 		test(`map: ${name}`, () => {
 			expect(one(map)).toBe(expected);
+		});
+	}
+
+	// RDA-439: [cell, format, single copy, in a list, joined]
+	const formats: [string, GlobalSourceFormat, string | null, string, string][] = [
+		['[1936.50]', 'text', '[1936.50]', '["[1936.50]",null]', '[1936.50] | '],
+		['["a"]', 'text', '["a"]', '["[\\"a\\"]",null]', '["a"] | '],
+		['[]', 'text', '[]', '["[]",null]', '[] | '],
+		['true', 'text', 'true', '["true",null]', 'true | '],
+		['1.50', 'text', '1.50', '["1.50",null]', '1.50 | '],
+		['[1936.50]', 'json', '[1936.5]', '[[1936.5],null]', '1936.5 | '],
+		['[]', 'json', null, '[[],null]', ' | '],
+		['[1] | [2]', 'json', '[1] | [2]', '["[1] | [2]",null]', '[1] | [2] | '],
+		['5', 'number', '5', '[5,null]', '5 | '],
+		['[1936.50]', null, '[1936.50]', '["[1936.50]",null]', '[1936.50] | '],
+		['["a"]', null, '["a"]', '[["a"],null]', 'a | '],
+		['{"a":1}', null, '{"a":1}', '[{"a":1},null]', '{"a":1} | '],
+		['[sic]', null, '[sic]', '["[sic]",null]', '[sic] | '],
+		['1.50', null, '1.50', '["1.50",null]', '1.50 | '],
+	];
+	for (const [cell, format, copied, listed, joined] of formats) {
+		test(`a source cell ${cell} declared ${format}: copied, listed and joined by the declaration`, () => {
+			const cellRow = { ...row, columns: { cell, none: null } };
+			const derive = (map: Partial<GlobalTablePlan['columnsMap'][number]>) =>
+				deriveGlobalRows(
+					section,
+					global([{ targetColumn: 't', sourceColumns: ['cell'], sourceFormats: [format], ...map }]),
+					[cellRow],
+				)[0]?.columns.t;
+			const two = { sourceColumns: ['cell', 'none'], sourceFormats: [format, 'text' as const] };
+			expect([derive({}), derive(two), derive({ ...two, format: 'string' })]).toEqual([
+				copied,
+				listed,
+				joined,
+			]);
 		});
 	}
 
@@ -778,11 +842,12 @@ describe('A — compile on the zzdif global element (real dd_ontology rows)', ()
 				targetColumn: 'title',
 				sourceColumns: [ZZDIF_GLOBAL_ALIAS_ONLY_COLUMN],
 				sourceCarriers: [ZZDIF_GLOBAL_ALIAS_TABLE_TIPO],
+				sourceFormats: [null], // not a column of the real table
 			},
 		]);
 		const linked = plan.sections.find((section) => section.sectionTipo === ZZDIF_LINKED_SECTION);
 		expect(linked?.globalTables?.[0]?.columnsMap).toEqual([
-			{ targetColumn: 'title', sourceColumns: ['name'] },
+			{ targetColumn: 'title', sourceColumns: ['name'], sourceFormats: ['text'] },
 		]);
 		// The alias element compiles the SAME shared maps for its alias table.
 		const aliasPlan = await compileElementPlan(ZZDIF_GLOBAL_ALIAS_ELEMENT, { tree });
@@ -795,7 +860,9 @@ describe('A — compile on the zzdif global element (real dd_ontology rows)', ()
 			ZZDIF_GLOBAL_TABLE,
 			ZZDIF_GLOBAL_ALIAS_ONLY_TABLE,
 		]);
-		expect(alias?.globalTables?.[1]?.columnsMap).toEqual(aliasOnly?.columnsMap);
+		expect(alias?.globalTables?.[1]?.columnsMap).toEqual(
+			aliasOnly?.columnsMap.map((map) => ({ ...map, sourceFormats: ['text'] })),
+		);
 	});
 });
 

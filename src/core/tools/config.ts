@@ -19,6 +19,7 @@
 
 import { isJsonObject } from '../concepts/guards.ts';
 import { sql } from '../db/postgres.ts';
+import { registerToolCacheReset } from './cache.ts';
 import { TIPO, TOOLS_CONFIG_SECTION_TIPO, TOOLS_REGISTER_SECTION_TIPO } from './ontology_map.ts';
 
 /** A per-tool config object (option name → scalar or {value, client, …}). */
@@ -39,12 +40,13 @@ let overrideIndexCache: OverrideIndexes | null = null;
 let configGeneration = 0;
 
 /** Reset the config caches (called by invalidateAllToolCaches). */
-export function resetConfigCache(): void {
+function resetConfigCache(): void {
 	configGeneration++;
 	defaultConfigCache = null;
 	installConfigCache = null;
 	overrideIndexCache = null;
 }
+registerToolCacheReset(resetConfigCache);
 
 /**
  * The tool a Tools-configuration / register record configures: its FIRST name

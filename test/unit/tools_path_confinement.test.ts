@@ -22,8 +22,8 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, rmSync, symlinkSync } from 'node:fs';
-import { dirname, join, resolve, sep } from 'node:path';
+import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { getLoadedTool, loadToolModules } from '../../src/core/tools/loader.ts';
 import { getRoots, resolveToolAssetPath } from '../../src/core/tools/paths.ts';
 import { serveToolsRequest } from '../../src/core/tools/serving.ts';
@@ -51,7 +51,14 @@ const HOST_TOOL = 'tool_dev_template';
 const ESCAPE_LINK = join(repoRoot, 'tools', HOST_TOOL, 'js', 'zz_confinement_escape.json');
 const INSIDE_LINK = join(repoRoot, 'tools', HOST_TOOL, 'js', 'zz_confinement_inside.json');
 
+/** Files that EXIST beside the tool's assets, one per extension: a 404 is a refusal, not an absence. */
+const plantedPath = (extension: string) =>
+	join(repoRoot, 'tools', HOST_TOOL, 'js', `zz_confinement_planted${extension}`);
+const NON_ASSET_EXTENSIONS = ['.ts', '.d.ts', '.php', '.env', '.sh', '.sql', ''];
+const PLANTED = ['.json', ...NON_ASSET_EXTENSIONS].map(plantedPath);
+
 beforeAll(() => {
+	for (const file of PLANTED) writeFileSync(file, '{}');
 	rmSync(ESCAPE_LINK, { force: true });
 	rmSync(INSIDE_LINK, { force: true });
 	// Points OUT of the package (three levels up = the repo root's package.json).
@@ -62,6 +69,7 @@ beforeAll(() => {
 });
 
 afterAll(() => {
+	for (const file of PLANTED) rmSync(file, { force: true });
 	rmSync(ESCAPE_LINK, { force: true });
 	rmSync(INSIDE_LINK, { force: true });
 });
@@ -140,13 +148,25 @@ describe('serving: the server/ subtree is never public', () => {
 });
 
 describe('serving: non-asset extensions are refused', () => {
-	test.each(['.ts', '.php', '.env', '.sh', '.sql', ''])(
-		'a %p file under a tool dir is not public',
+	const statusOf = async (extension: string) =>
+		(
+			await serveToolsRequest(
+				`/dedalo/tools/${HOST_TOOL}/js/${basename(plantedPath(extension))}`,
+				REQ,
+			)
+		)?.status;
+
+	test.each(NON_ASSET_EXTENSIONS)(
+		'an existing %p file under a tool dir is not public',
 		async (extension) => {
-			const path = `/dedalo/tools/tool_export/js/whatever${extension}`;
-			expect((await serveToolsRequest(path, REQ))?.status).toBe(404);
+			expect(existsSync(plantedPath(extension))).toBe(true);
+			expect(await statusOf(extension)).toBe(404);
 		},
 	);
+
+	test('its .json sibling is served (the control)', async () => {
+		expect(await statusOf('.json')).toBe(200);
+	});
 });
 
 describe('serving: escapes out of the tool package are refused', () => {

@@ -61,7 +61,7 @@
 // import
 	import {event_manager} from '../../../core/common/js/event_manager.js'
 	import {get_instance} from '../../../core/common/js/instances.js'
-	import {clone, dd_console} from '../../../core/common/js/utils/index.js'
+	import {clone, dd_console, report_record_write} from '../../../core/common/js/utils/index.js'
 	import {data_manager} from '../../../core/common/js/data_manager.js'
 	import {response_data} from '../../../core/common/js/api_error.js'
 	import {common, create_source} from '../../../core/common/js/common.js'
@@ -452,8 +452,7 @@ tool_time_machine.prototype.build = async function(autoload=false) {
 					order		: [{
 						direction	: 'DESC',
 						path		: [{ component_tipo : 'id' }]
-					}],
-					skip_projects_filter : true
+					}]
 				}
 				if (is_section_caller) {
 					// Whole-record snapshots of this section: WHERE tipo = section_tipo.
@@ -645,12 +644,14 @@ tool_time_machine.prototype.get_component = async function(lang, mode, matrix_id
 *   - Write that data back to the live component (or section) via `set_data`
 *     + `save()`.
 *   - Log the restore as a RECOVER COMPONENT/SECTION activity entry.
+*   - Refuse a whole-record restore (resource.conflict) when the record is live again:
+*     it is asked with `expect_absent`, and the list is then read again (RDA-1730).
 *   - Write the restore's own history row (a section recover writes a whole-record
 *     row); the TM row that was just restored is kept.
 *
 * Dataframe context: when `self.caller_dataframe` is set (the tool was opened
-* on a dataframe-paired component), it is forwarded so the server handler can
-* correctly route the restore to the right dataframe slot.
+* on a dataframe-paired component), it is forwarded, and the server refuses
+* the restore (engine.uncovered_scope): a slot is restored with its main component.
 *
 * Timeout is intentionally generous (60 s) because section restores can
 * involve a large number of components.
@@ -701,10 +702,16 @@ tool_time_machine.prototype.apply_value = function(options) {
 		if (options.dry_run===true) {
 			rqo.options.dry_run = true
 		}
+		// a whole record is only ever restored from the list of DELETED records: when it is
+		// live again (the list was left open) the server refuses instead of overwriting it
+		const is_recover = tipo===section_tipo
+		if (is_recover) {
+			rqo.options.expect_absent = true
+		}
 
 	// dataframe caller
-		// Forward the dataframe context so the server handler routes the restore
-		// to the correct dataframe slot when the component is dataframe-paired.
+		// Forwarded so the server refuses it (engine.uncovered_scope) instead of
+		// restoring the slot's whole key: a slot is restored with its main component.
 		if (self.caller_dataframe) {
 			rqo.options.caller_dataframe = self.caller_dataframe
 		}
@@ -712,16 +719,26 @@ tool_time_machine.prototype.apply_value = function(options) {
 	// call to the API, fetch data and get response
 		return new Promise(function(resolve){
 
-			data_manager.request({
+			const send = () => data_manager.request({
 				body : rqo,
 				retries : 1, // one try only
 				timeout : 60 * 1000, // 60 secs waiting response
 				// 'caller': the Apply button renders them itself (the window may close on success)
 				notices	: options.notices || 'page'
 			})
-			.then(function(response){
+			// the page that opened this window shows the restored value (a dry run writes none)
+			const sent = options.dry_run===true
+				? send()
+				: report_record_write(self.main_element, send)
+			sent
+			.then(async function(response){
 				if(SHOW_DEVELOPER===true) {
 					dd_console("-> apply_value API response:",'DEBUG',response);
+				}
+
+				// already recovered by somebody else: the list offers it no more
+				if (is_recover && response.error?.code==='resource.conflict') {
+					await self.tm_list?.refresh()
 				}
 
 				resolve(response)
@@ -756,7 +773,8 @@ tool_time_machine.prototype.apply_value = function(options) {
 * COUNTED in `response.data.skipped[]` as `{reason:'out_of_scope'}` — with no
 * coordinates, since the batch may name records outside the caller's scope
 * (SEC-16, WC-2026-09-03-bulk-revert-skipped-typed-entries). Every other
-* skipped entry (`changed_since_run`, `interleaved_write`, `created_record_kept`,
+* skipped entry (`changed_since_run`, `interleaved_write`, `media_replaced`,
+* `created_record_kept`,
 * `cascade_delete_not_reverted`, `no_pre_batch_state`, `no_column`,
 * `no_lang`, `failed`) carries its coordinates; the words
 * behind a refusal are in the server log, never on the wire. The renderer shows
@@ -819,11 +837,11 @@ tool_time_machine.prototype.bulk_revert_process = function(options) {
 	// call to the API, fetch data and get response
 		return new Promise(function(resolve){
 
-			data_manager.request({
+			report_record_write(self.main_element, () => data_manager.request({
 				body : rqo,
 				retries : 1, // one try only
 				timeout : 180 * 1000 // 180 secs waiting response
-			})
+			}))
 			.then(function(response){
 				if(SHOW_DEVELOPER===true) {
 					dd_console("-> bulk revert_process API response:",'DEBUG',response);

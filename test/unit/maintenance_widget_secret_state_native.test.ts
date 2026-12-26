@@ -14,7 +14,10 @@
  * nor the keys' names. Control: the same canary planted in an ALLOWED key
  * (`notification`) IS seen — the walk reads the payloads it claims to.
  *
- * Mutant: `state` served whole again → red.
+ * The ACTIONS that answer the state (set_maintenance_mode, set_notification) are driven
+ * too, with the same canaries planted: that is the door SEC7-226 came through.
+ *
+ * Mutants: `state` served whole again, by the panel or by either action → red.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -25,6 +28,7 @@ import {
 import {
 	ALL_WIDGET_MODULES,
 	dispatchGetWidgetValue,
+	dispatchWidgetRequest,
 	getMaintenanceWidgets,
 } from '../../src/core/area_maintenance/widgets/registry.ts';
 import {
@@ -96,7 +100,7 @@ describe('RCZ-150 — the installer secret never reaches a maintenance payload',
 
 	test('the catalog (every eager value) and every get_value hold neither canary nor key name', async () => {
 		expect(getServerState().information).toBe(INFO); // planted
-		const catalog = JSON.stringify(await getMaintenanceWidgets(ALL_WIDGET_MODULES));
+		const catalog = JSON.stringify(await getMaintenanceWidgets(ROOT, ALL_WIDGET_MODULES));
 		const { text, read } = await everyGetValue();
 		expect(read).toBeGreaterThan(10);
 		for (const payload of [catalog, text]) {
@@ -106,6 +110,29 @@ describe('RCZ-150 — the installer secret never reaches a maintenance payload',
 			expect(payload).not.toContain('"information"');
 		}
 	}, 180_000);
+
+	test('SEC7-226: the actions that answer the state withhold both keys', async () => {
+		expect(getServerState().info_key).toBe(KEY); // planted
+		const { maintenance_mode, notification } = getServerState();
+		const SAID = 'zz said by the operator';
+		try {
+			for (const [action, value, said] of [
+				['set_maintenance_mode', maintenance_mode === true, '"maintenance_mode"'],
+				['set_notification', SAID, SAID],
+			] as const) {
+				const answer = JSON.stringify(
+					await dispatchWidgetRequest(ROOT, { model: 'check_config', action }, { value }),
+				);
+				// the control: the answer does carry the state it is judged on
+				expect(answer, action).toContain(said);
+				for (const secret of [INFO, KEY, '"info_key"', '"information"']) {
+					expect(answer.includes(secret), `${action} answers ${secret}`).toBe(false);
+				}
+			}
+		} finally {
+			setServerState({ notification });
+		}
+	}, 60_000);
 
 	test('control: a canary in an ALLOWED key is seen (the walk reads what it claims)', async () => {
 		const notification = getServerState().notification;

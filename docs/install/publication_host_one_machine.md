@@ -424,8 +424,8 @@ asks you to type `yes`. Without a terminal init stops there and names
 `--decide pair.engine=replace`. A host you paired by hand is
 recognised: when the work system already holds this same agent under this name, init reports
 it as paired and changes nothing. A pairing recorded by an earlier run is shown as recorded, not
-verified: check the panel, and `--decide pair.engine=replace` pairs again. `--pair-name` chooses the name,
-`--no-pair` prints the commands instead.
+verified: check the panel, and `--decide pair.engine=replace` pairs again. `--pair-name` chooses the name (a later run keeps it
+without the flag), `--no-pair` prints the commands instead.
 
 If a pairing precondition fails (the account is not in the socket group, or does not own the
 private directory), init names it and prints the pairing command with every value filled in:
@@ -438,7 +438,8 @@ On Apache, the installer runs each work system behind its **own** web backend
 (`dedalo-web@<instance>`, account `dw_<instance>`), the only account in the instance's group
 besides Dédalo itself. The server's Apache account cannot read the media, by design. When the
 publication site shares that media directory, init finds the backend in the installer's records
-and declares it as `media.backend`, so you have nothing to answer:
+and declares it as `media.backend`, so you have nothing to answer (a declaration written by hand must
+state it: [step 2](publication_host_manual.md#2-declare-the-instance)):
 
 - the site's include sends `/dedalo/media/` to the backend, under a reserved name
   (`publication-media.dedalo.invalid`) that only the backend's publication part answers;

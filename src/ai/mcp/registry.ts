@@ -24,7 +24,7 @@ import { runWithWritableSections } from '../../core/security/write_section_scope
 import type { AgentToolDefinition } from '../agent/llm_provider.ts';
 import { logToolActivity } from './activity.ts';
 import { ok, Page, type Structured } from './envelope.ts';
-import type { ToolSpec } from './tool_spec.ts';
+import { parseToolInput, type ToolSpec } from './tool_spec.ts';
 import { DISCOVERY_SPECS } from './tools/discovery.ts';
 import { FIELDS_WRITE_SPECS } from './tools/fields_write.ts';
 import { MEDIA_SPECS } from './tools/media.ts';
@@ -101,19 +101,14 @@ export async function runTool(
 		// SERVER_REQUEST_* limits, BEFORE zod and any handler: the arguments are the
 		// tool's request structure (wrapped, so no top-level key reads as a bag).
 		assertRequestStructure({ arguments: input ?? {} });
-		const parsed = z.object(spec.inputShape).safeParse(input ?? {});
-		if (!parsed.success) {
-			throw new DedaloError('request.invalid', {
-				publicMessage: `Invalid input for ${spec.name}: ${parsed.error.message}`,
-			});
-		}
-		if (spec.write) assertWriteAdmitted(spec, gates, parsed.data);
+		const args = parseToolInput(spec, input ?? {});
+		if (spec.write) assertWriteAdmitted(spec, gates, args);
 		// Handlers return raw payloads and THROW on refusal; the envelope is
 		// applied here, once (a save outcome's own ok/message stays inside data).
 		// A Page result carries its pagination up to the envelope top level.
-		const result = await runHandlerInScope(spec, principal, parsed.data, gates);
+		const result = await runHandlerInScope(spec, principal, args, gates);
 		if (spec.write && spec.activity !== undefined) {
-			await logToolActivity(spec.name, spec.activity, principal.userId, parsed.data, result);
+			await logToolActivity(spec.name, spec.activity, principal.userId, args, result);
 		}
 		return result instanceof Page ? ok(result.data, result.pagination) : ok(result);
 	} catch (error) {
@@ -195,7 +190,7 @@ export function toAgentToolDefinition(spec: ToolSpec): AgentToolDefinition {
 		// keeps the PRE-transform shape (the model is told what to SEND, not what the
 		// parse produces); `cycles: 'ref'` never fires on a flat tool shape, but a
 		// $ref the Messages API would reject beats a silent throw if one ever does.
-		input_schema: z.toJSONSchema(z.object(spec.inputShape), {
+		input_schema: z.toJSONSchema(z.strictObject(spec.inputShape), {
 			io: 'input',
 			cycles: 'ref',
 		}) as Record<string, unknown>,

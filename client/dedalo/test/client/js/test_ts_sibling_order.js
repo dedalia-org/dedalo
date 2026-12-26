@@ -15,9 +15,12 @@
 
 import { ApiError } from '../../../core/common/js/api_error.js';
 import { data_manager } from '../../../core/common/js/data_manager.js';
+import { event_manager } from '../../../core/common/js/event_manager.js';
 import { get_instance_by_id } from '../../../core/common/js/instances.js';
 import { ROW_WINDOW_MAX_ROWS } from '../../../core/common/js/row_window.js';
+import { ui } from '../../../core/common/js/ui.js';
 // imports
+import { render_delete_record_dialog } from '../../../core/ts_object/js/render_ts_dialogs.js';
 import { key_instances_builder, ts_object } from '../../../core/ts_object/js/ts_object.js';
 
 const section_tipo = 'test52';
@@ -38,6 +41,7 @@ const row = (section_id, options = {}) => ({
 	permissions_button_delete: 3,
 	ar_elements: [
 		{ type: 'term', tipo: 'test_term', value: `Term ${section_id}`, model: 'component_input_text' },
+		{ type: 'link_children', tipo: 'test71' },
 	],
 	...options,
 });
@@ -59,6 +63,7 @@ describe('TS_OBJECT sibling order', function () {
 	let stored; // the level's children, in stored order
 	let saves; // the save_order lists received
 	let page_size; // the children door's default page
+	let refused; // actions the server refuses
 	let opened; // instances to destroy
 	let host;
 
@@ -66,12 +71,31 @@ describe('TS_OBJECT sibling order', function () {
 		stored = [];
 		saves = [];
 		page_size = 300;
+		refused = new Set();
 		opened = [];
 		host = document.createElement('div');
 		document.getElementById('content').appendChild(host);
 
 		data_manager.request = async (options) => {
 			const body = options.body;
+			if (refused.has(body?.action)) {
+				return {
+					ok: false,
+					error: new ApiError({ code: 'client.network', message: 'zz connection lost' }),
+				};
+			}
+			if (body?.action === 'get_children_data' && body.source.children) {
+				const ids = body.source.children.map((el) => Number(el.section_id));
+				return {
+					ok: true,
+					data: {
+						ar_children_data: stored
+							.filter((el) => ids.includes(Number(el.section_id)))
+							.map((el) => ({ ...el })),
+						pagination: null,
+					},
+				};
+			}
 			if (body?.action === 'get_children_data') {
 				const pagination = body.options?.pagination ?? {};
 				const offset = Number(pagination.offset) || 0;
@@ -102,6 +126,15 @@ describe('TS_OBJECT sibling order', function () {
 				stored = sent.map((el, i) => ({ ...by_key.get(el), order: i + 1 }));
 				return { ok: true, data: true };
 			}
+			if (body?.action === 'get_node_data') {
+				return {
+					ok: true,
+					data: row(body.source.section_id, {
+						has_descriptor_children: stored.some((el) => el.is_descriptor),
+					}),
+				};
+			}
+			if (body?.action === 'get_indexation_grid') return { ok: true, data: [] };
 			return { ok: true, data: true };
 		};
 	});
@@ -407,6 +440,504 @@ describe('TS_OBJECT sibling order', function () {
 		);
 		const moved = await child_of(parent, 1);
 		assert.equal(number_of(moved), String(total), 'with its new number');
+	});
+
+	const held_ids = (parent) =>
+		parent.children_data.ar_children_data.map((el) => Number(el.section_id));
+	const nd = (id, order) => row(id, { order, is_descriptor: false });
+	const make_level = (count) =>
+		Array.from({ length: count }, (_, i) => row(i + 1, { order: i + 1 }));
+
+	/** A term rendered in the page, its children not read. */
+	const make_term = async (id, options = {}) => {
+		const instance = await ts_object.get_instance({
+			section_tipo,
+			section_id: id,
+			children_tipo: 'test71',
+			thesaurus_mode: 'default',
+			ts_parent: `${parent_ts_id}_host`,
+			caller: options.caller ?? area_caller(),
+			is_root_node: options.is_root_node ?? false,
+			area_model: 'area_thesaurus',
+			is_ontology: false,
+			ts_id: `${section_tipo}_${id}`,
+			data: row(id, options.data),
+		});
+		opened.push(instance);
+		await instance.build(false);
+		host.appendChild(await instance.render({ render_level: 'full' }));
+		return instance;
+	};
+
+	it('RDA-1220: a child added to a level longer than a page is shown, and the loaded pages stay', async () => {
+		page_size = 3;
+		stored = make_level(8);
+		const parent = await open_parent();
+		await show_more(parent);
+		assert.deepEqual(held_ids(parent), [1, 2, 3, 4, 5, 6], 'control: two pages loaded');
+
+		stored.push(row(90, { order: 9 })); // add_child: the server puts it last
+		assert.isTrue(await parent.reload_children_after_add(90));
+		assert.deepEqual(held_ids(parent), [1, 2, 3, 4, 5, 6, 90]);
+		const added = await child_of(parent, 90);
+		assert.isTrue(added.node.isConnected, 'the new term is on screen');
+		assert.equal(number_of(added), '9', 'with its own position');
+
+		// the rest of the level still arrives a page at a time, each term once
+		await show_more(parent);
+		assert.deepEqual(held_ids(parent), [1, 2, 3, 4, 5, 6, 7, 8, 90]);
+		assert.isTrue(await type_order(await child_of(parent, 2), 1));
+		assert.deepEqual(stored_ids(), [2, 1, 3, 4, 5, 6, 7, 8, 90]);
+	});
+
+	it('RDA-1220: past the row window the new child is drawn', async () => {
+		stored = make_level(ROW_WINDOW_MAX_ROWS + 40);
+		const parent = await open_parent();
+		stored.push(row(900, { order: stored.length + 1 }));
+		await parent.reload_children_after_add(900);
+		assert.isTrue((await child_of(parent, 900)).node.isConnected);
+	});
+
+	it('RDA-1120: "Show more" after a failed page is live again, and the next try loads', async () => {
+		page_size = 3;
+		stored = make_level(5);
+		const parent = await open_parent();
+		const button = await wait_for(
+			() => parent.children_container.querySelector(':scope > .button.show_more'),
+			'Show more',
+		);
+		refused.add('get_children_data');
+		button.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+		assert.isTrue(button.classList.contains('loading_spinner'), 'control: loading');
+		await wait_for(() => !button.classList.contains('loading_spinner'), 'the button to be live');
+		refused.clear();
+		await show_more(parent);
+		assert.deepEqual(held_ids(parent), [1, 2, 3, 4, 5]);
+	});
+
+	it('RDA-1120: a node whose children cannot be read closes, and the next open reads', async () => {
+		stored = make_level(2);
+		const term = await make_term(parent_id, { data: { has_descriptor_children: true } });
+		refused.add('get_children_data');
+		assert.isFalse(await term.set_open(true, { persist: false }));
+		assert.isFalse(term.is_open);
+		assert.isFalse(term.link_children_element.classList.contains('loading_spinner'));
+		assert.isTrue(term.children_container.classList.contains('hide'));
+		refused.clear();
+		assert.isTrue(await term.set_open(true, { persist: false }));
+		assert.deepEqual(held_ids(term), [1, 2]);
+	});
+
+	it('RDA-1121: the last HELD child gone is not the level empty', async () => {
+		page_size = 2;
+		stored = make_level(5);
+		const parent = await open_parent();
+		for (const id of [1, 2]) {
+			stored = stored.filter((el) => el.section_id !== id);
+			parent.remove_children_item(row(id));
+		}
+		assert.isTrue(parent.has_descriptor_children, 'three terms are still to load');
+		assert.isTrue(parent.is_open, '"Show more" stays reachable');
+		assert.ok(parent.link_children_element, 'and the arrow');
+		await show_more(parent);
+		assert.deepEqual(held_ids(parent), [3, 4]);
+	});
+
+	it('RDA-1270: the arrow follows the descriptors, never the length of the list', async () => {
+		// the last descriptor goes, a synonym stays
+		stored = [row(1, { order: 1 }), nd(2, 2)];
+		const parent = await open_parent();
+		parent.remove_children_item(row(1));
+		await parent.update_children_state({ render: false, show_children: parent.is_open });
+		assert.isFalse(parent.has_descriptor_children);
+		assert.isNull(parent.link_children_element, 'no arrow over synonyms only');
+		assert.isFalse(parent.is_open);
+
+		// a level of synonyms only gains its first descriptor
+		parent.add_children_item(row(3, { order: 3 }));
+		assert.isTrue(parent.has_descriptor_children);
+		assert.isTrue(parent.is_open);
+		await parent.update_children_state({ render: false });
+		assert.ok(parent.link_children_element, 'the arrow is back');
+
+		// a fresh read of a level of synonyms only
+		stored = [nd(2, 1)];
+		await parent.update_children_state({ fetch_data: true });
+		assert.isFalse(parent.has_descriptor_children);
+	});
+
+	it('RDA-1218: the synonyms panel survives a refresh of the term line', async () => {
+		stored = [row(1, { order: 1 }), nd(2, 2)];
+		const parent = await open_parent();
+		const shown = () =>
+			parent.node.contains(parent.nd_container) &&
+			!parent.nd_container.classList.contains('hide') &&
+			parent.nd_container.querySelectorAll('.wrap_ts_object').length;
+		await parent.toggle_nd();
+		assert.strictEqual(shown(), 1, 'control: the panel shows its synonym');
+		await parent.refresh_element(false); // what every term save does
+		assert.strictEqual(shown(), 1, 'the refresh keeps it');
+		await parent.toggle_nd();
+		assert.isFalse(shown(), 'control: it closes');
+		await parent.toggle_nd();
+		assert.strictEqual(shown(), 1);
+	});
+
+	it('RDA-1218: the panel opens on a term whose container holds rows but no level', async () => {
+		stored = [row(1, { order: 1 }), nd(2, 2)];
+		const parent = await make_term(parent_id, { data: { has_descriptor_children: true } });
+		parent.children_container.appendChild(document.createElement('div'));
+		await parent.toggle_nd();
+		assert.strictEqual(parent.nd_container.querySelectorAll('.wrap_ts_object').length, 1);
+	});
+
+	it('RDA-1271: a term moved into a node whose children cannot be read: that node still loads whole', async () => {
+		stored = make_level(3);
+		const target = await make_term(parent_id, { data: { has_descriptor_children: true } });
+		const old_parent = await make_term(7100);
+		const moving = await make_term(50, { caller: old_parent });
+		old_parent.children_data = { ar_children_data: [moving.data], pagination: null };
+		const unhandled = [];
+		const on_unhandled = (event) => {
+			event.preventDefault();
+			unhandled.push(String(event.reason));
+		};
+		window.addEventListener('unhandledrejection', on_unhandled);
+		try {
+			refused.add('get_children_data');
+			assert.ok(
+				await target.swap_parent({ moving_instance: moving, old_parent_instance: old_parent }),
+			);
+			stored.push(row(50, { order: 4 }));
+			await wait_for(() => !old_parent.has_descriptor_children, 'the old parent to follow');
+			await new Promise((resolve) => setTimeout(resolve, 200));
+			assert.deepEqual(unhandled, []);
+			assert.isTrue(target.has_descriptor_children);
+			assert.isFalse(target.is_open === true, 'closed: its level is not known');
+			refused.clear();
+			await target.set_open(true, { persist: false });
+			assert.deepEqual(held_ids(target), [1, 2, 3, 50], 'every sibling, once');
+			assert.strictEqual(
+				target.children_container.querySelectorAll(':scope > .wrap_ts_object').length,
+				4,
+			);
+		} finally {
+			window.removeEventListener('unhandledrejection', on_unhandled);
+		}
+	});
+
+	it('RDA-1320: Escape after typing a number saves nothing; leaving the field does', async () => {
+		stored = make_level(3);
+		const parent = await open_parent();
+		const open_form = async (value) => {
+			const child = await child_of(parent, 3);
+			child.order_number_link.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+			const input = child.node.querySelector('input.input_order');
+			// an edit of the user's own: only this makes the browser fire 'change' on blur
+			document.execCommand('insertText', false, String(value));
+			assert.strictEqual(input.value, String(value), 'precondition: typed');
+			return input;
+		};
+		const cancelled = await open_form(1);
+		cancelled.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+		assert.isFalse(cancelled.isConnected, 'the form is closed');
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		assert.deepEqual(saves, [], 'cancelled');
+
+		(await open_form(1)).blur();
+		await wait_for(() => saves.length === 1, 'the control: leaving the field saves');
+		assert.deepEqual(stored_ids(), [3, 1, 2]);
+	});
+
+	// the server runs the action, its answer never arrives
+	const lose_answer_of = (action, run) => {
+		const answer = data_manager.request;
+		data_manager.request = async (options) => {
+			if (options.body?.action !== action) return answer(options);
+			await run(options, answer);
+			return {
+				ok: false,
+				error: new ApiError({
+					code: 'client.timeout',
+					message: 'zz answer lost',
+					transport: true,
+				}),
+			};
+		};
+	};
+	const listen = () => {
+		const told = [];
+		const token = event_manager.subscribe('notification', (options) => told.push(options));
+		return { told, stop: () => event_manager.unsubscribe(token) };
+	};
+	const rows_of = (parent) =>
+		[...parent.children_container.querySelectorAll(':scope > .wrap_ts_object')].map((el) =>
+			Number(el.dataset.section_id),
+		);
+
+	it('RDA-1322: a reorder whose answer is lost shows the stored order, and the next one keeps it', async () => {
+		stored = make_level(4);
+		const parent = await open_parent();
+		const before = data_manager.request;
+		lose_answer_of('save_order', (options, answer) => answer(options));
+		const { told, stop } = listen();
+		try {
+			await type_order(await child_of(parent, 4), 1);
+			await wait_for(() => told.length > 0, 'the user to be told');
+			assert.deepEqual(stored_ids(), [4, 1, 2, 3], 'precondition: the server ran it');
+			assert.deepEqual(held_ids(parent), [4, 1, 2, 3], 'the level is what is stored');
+			assert.deepEqual(rows_of(parent), [4, 1, 2, 3], 'and so are the rows');
+			assert.deepEqual(
+				told.map((el) => el.type),
+				['warning'],
+				'not told as a failure',
+			);
+
+			data_manager.request = before;
+			await type_order(await child_of(parent, 3), 3);
+			assert.deepEqual(stored_ids(), [4, 1, 3, 2], 'the first change is not undone');
+		} finally {
+			stop();
+		}
+	});
+
+	it('RDA-1322: when the level cannot be read either, the user is told to reload', async () => {
+		stored = make_level(3);
+		const parent = await open_parent();
+		lose_answer_of('save_order', () => {
+			saves.push([]);
+			refused.add('get_children_data');
+		});
+		const { told, stop } = listen();
+		try {
+			await type_order(await child_of(parent, 3), 1);
+			await wait_for(() => told.length > 0, 'the user to be told');
+			assert.deepEqual(held_ids(parent), [1, 2, 3], 'the last known order');
+			assert.deepEqual(
+				told.map((el) => el.msg),
+				[
+					get_label.tree_change_unknown ||
+						'The change could not be confirmed (it may have been saved). Reload the tree before changing it again.',
+				],
+			);
+		} finally {
+			stop();
+		}
+	});
+
+	it('RDA-1322: a move whose answer is lost shows both levels as they are stored', async () => {
+		stored = make_level(2);
+		const target = await open_parent();
+		const old_parent = await make_term(7100, { data: { has_descriptor_children: true } });
+		const moving = await make_term(50, { caller: old_parent });
+		old_parent.children_data = { ar_children_data: [moving.data], pagination: null };
+		old_parent.children_container.appendChild(moving.node);
+		const answer_level = data_manager.request;
+		data_manager.request = async (options) =>
+			options.body?.action === 'get_children_data' &&
+			Number(options.body.source.section_id) === 7100
+				? {
+						ok: true,
+						data: { ar_children_data: [], pagination: { total: 0, limit: 300, offset: 0 } },
+					}
+				: answer_level(options);
+		lose_answer_of('update_parent_data', () => stored.push(row(50, { order: 3 })));
+		const { told, stop } = listen();
+		try {
+			assert.isFalse(
+				await target.swap_parent({ moving_instance: moving, old_parent_instance: old_parent }),
+			);
+			assert.deepEqual(held_ids(target), [1, 2, 50]);
+			assert.deepEqual(rows_of(target), [1, 2, 50], 'under the new parent');
+			assert.deepEqual(rows_of(old_parent), [], 'and no longer under the old one');
+			assert.deepEqual(
+				told.map((el) => el.type),
+				['warning'],
+			);
+		} finally {
+			stop();
+		}
+	});
+
+	it('RDF-53: a lost move of a term held past the loaded page leaves no row under the old parent', async () => {
+		page_size = 3;
+		stored = make_level(5);
+		const parent = await open_parent();
+		stored.push(row(90, { order: 6 }));
+		await parent.reload_children_after_add(90);
+		assert.deepEqual(held_ids(parent), [1, 2, 3, 90], 'precondition: held after the page');
+		const target = await make_term(7100);
+		lose_answer_of('update_parent_data', () => {
+			stored = stored.filter((el) => Number(el.section_id) !== 90);
+		});
+		const { told, stop } = listen();
+		try {
+			await target.swap_parent({
+				moving_instance: await child_of(parent, 90),
+				old_parent_instance: parent,
+			});
+			assert.deepEqual(held_ids(parent), [1, 2, 3]);
+			assert.deepEqual(rows_of(parent), [1, 2, 3]);
+			assert.deepEqual(
+				told.map((el) => el.type),
+				['warning'],
+			);
+		} finally {
+			stop();
+		}
+	});
+
+	it('RDA-1322: a lost move into a SIBLING is told as read: the level above drew the new parent anew', async () => {
+		stored = make_level(3);
+		const parent = await open_parent();
+		const moving = await child_of(parent, 3);
+		const target = await child_of(parent, 1);
+		let under_target = [];
+		const answer_level = data_manager.request;
+		data_manager.request = async (options) =>
+			options.body?.action === 'get_children_data' && Number(options.body.source.section_id) === 1
+				? {
+						ok: true,
+						data: {
+							ar_children_data: under_target,
+							pagination: { total: under_target.length, limit: 300, offset: 0 },
+						},
+					}
+				: answer_level(options);
+		lose_answer_of('update_parent_data', () => {
+			under_target = [row(3, { order: 1, ts_parent: `${section_tipo}_1` })];
+			stored = [row(1, { order: 1, has_descriptor_children: true }), row(2, { order: 2 })];
+		});
+		const { told, stop } = listen();
+		try {
+			await target.swap_parent({ moving_instance: moving, old_parent_instance: parent });
+			assert.deepEqual(rows_of(parent), [1, 2], 'no longer under the old parent');
+			assert.deepEqual(
+				told.map((el) => el.msg),
+				[
+					get_label.tree_change_read_again ||
+						'The server did not confirm the change. The tree was read again and shows what is stored now.',
+				],
+			);
+			const drawn = await child_of(parent, 1);
+			await drawn.set_open(true, { persist: false });
+			assert.deepEqual(rows_of(drawn), [3], 'and opening the new parent shows it');
+		} finally {
+			stop();
+		}
+	});
+
+	it('RDA-1219: a deleted ROOT term leaves the tree', async () => {
+		const root = await make_term(7200, { is_root_node: true });
+		root.delete_term_record = async () => true;
+		const node = root.node;
+		assert.isTrue(await root.delete_term({ section_tipo, section_id: 7200 }));
+		assert.strictEqual(root.status, 'destroyed');
+		assert.isFalse(node.isConnected);
+	});
+
+	it('RDA-1219: the delete dialog of a root closes; a delete that throws leaves it usable', async () => {
+		const native_confirm = window.confirm;
+		window.confirm = () => true;
+		const modals_before = new Set(document.querySelectorAll('dd-modal'));
+		const open_dialog = async (root) => {
+			render_delete_record_dialog({
+				self: root,
+				section_id: root.section_id,
+				section_tipo,
+				has_descriptor_children: false,
+			});
+			const modal = await wait_for(
+				() => [...document.querySelectorAll('dd-modal')].find((el) => !modals_before.has(el)),
+				'the dialog',
+			);
+			return modal;
+		};
+		const on_unhandled = (event) => event.preventDefault();
+		window.addEventListener('unhandledrejection', on_unhandled);
+		try {
+			const root = await make_term(7201, { is_root_node: true });
+			const modal = await open_dialog(root);
+			const footer = modal.querySelector('.footer.content');
+			const button = modal.querySelector('button.danger.remove');
+
+			root.delete_term_record = async () => {
+				throw new Error('zz delete failed');
+			};
+			button.click();
+			await wait_for(() => !footer.classList.contains('loading'), 'the footer to unlock');
+			assert.isTrue(modal.isConnected);
+
+			root.delete_term_record = async () => true;
+			button.click();
+			await wait_for(() => !modal.isConnected, 'the dialog to close');
+			assert.strictEqual(root.status, 'destroyed');
+		} finally {
+			window.removeEventListener('unhandledrejection', on_unhandled);
+			window.confirm = native_confirm;
+			for (const modal of document.querySelectorAll('dd-modal')) {
+				if (!modals_before.has(modal)) modal.remove();
+			}
+		}
+	});
+
+	it('RDA-1219: Duplicate on a ROOT term reads the area again and opens the copy', async () => {
+		const native_confirm = ui.confirm;
+		ui.confirm = async () => true;
+		let refreshed = 0;
+		const caller = {
+			...area_caller(),
+			model: 'area_ontology',
+			refresh: async () => {
+				refreshed++;
+				return true;
+			},
+		};
+		const answer = data_manager.request;
+		data_manager.request = async (options) =>
+			options.body?.action === 'duplicate' ? { ok: true, data: 7299 } : answer(options);
+		try {
+			const root = await make_term(7202, { is_root_node: true, caller });
+			const opened_records = [];
+			root.open_record = (id) => opened_records.push(Number(id));
+			root.node.querySelector('button.duplicate').click();
+			await wait_for(() => opened_records.length > 0, 'the copy to open');
+			assert.strictEqual(refreshed, 1);
+			assert.deepEqual(opened_records, [7299]);
+		} finally {
+			ui.confirm = native_confirm;
+		}
+	});
+
+	it('RDA-1273: a failed indexation read says so, and the next opening reads again', async () => {
+		const term = await make_term(7300);
+		const button = document.createElement('div');
+		const target = term.indexations_container;
+		const open = () =>
+			term.show_indexations({
+				uid: 'zz_uid',
+				button_obj: button,
+				section_tipo,
+				section_id: 7300,
+				component_tipo: 'test52',
+				target_div: target,
+				total: 37,
+			});
+		refused.add('get_indexation_grid');
+		await open();
+		assert.isFalse(target.classList.contains('hide'));
+		assert.include(target.textContent, 'Error');
+		assert.ok(target.querySelector('button.reload'), 'a Retry');
+		assert.notOk(button.dd_grid, 'a failed grid is not kept');
+
+		await target.querySelector('button.reload').click();
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		assert.ok(target.querySelector('button.reload'), 'refused again: still said');
+
+		refused.clear();
+		target.querySelector('button.reload').click();
+		await wait_for(() => button.dd_grid && !target.querySelector('button.reload'), 'the grid');
+		assert.notInclude(target.textContent, 'Error');
 	});
 });
 

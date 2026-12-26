@@ -33,6 +33,7 @@ export const BUSY_REASONS = Object.freeze([
   'site_recovering',
   'git_running',
   'site_deleting',
+  'site_publishing',
 ] as const);
 
 /** A 409: the request names a real resource in a state that cannot accept it. */
@@ -41,8 +42,11 @@ export const CONFLICT_REASONS = Object.freeze([
   'slug_exists',
   'workspace_exists',
   'domain_taken',
+  'public_api_url_missing',
   'webspace_unavailable',
   'no_build',
+  'preview_changed',
+  'release_gone',
   'not_running',
 ] as const);
 

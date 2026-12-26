@@ -537,7 +537,8 @@ describe('dedalo_raw: the frame slot is its OWN column (WC-2026-08-09)', () => {
 			group: `${SECTION}_${FRAME}`,
 			label: FRAME,
 			ar_labels: [SECTION, FRAME],
-			cell_type: 'text',
+			// the column's own model decides, its first cell being empty or not (RDA-256)
+			cell_type: 'json',
 			model: 'component_dataframe',
 			after: mainColumn?.i, // ordered immediately after its main
 		});
@@ -601,7 +602,7 @@ describe('a DECLARED dataframe path step stays LOUD', () => {
 		expect((grid.columns ?? []).map(colProjection)).toEqual([
 			{
 				i: 0,
-				key: `${SECTION}_${MAIN}`,
+				key: `${SECTION}_${MAIN}.${SECTION}_${FRAME}`,
 				group: `${SECTION}_${MAIN}`,
 				label: 'zz main | zz frame',
 				ar_labels: ['zz owner', 'zz main', 'zz owner', 'zz frame'],

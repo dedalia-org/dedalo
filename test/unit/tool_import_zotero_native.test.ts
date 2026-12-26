@@ -58,6 +58,7 @@ import { ensureRecordGenerationTable } from '../../src/core/db/record_generation
 import type { ApiNotice } from '../../src/core/errors/index.ts';
 import { getLabels } from '../../src/core/labels/catalog.ts';
 import { ghostscriptAvailable } from '../../src/core/media/engine/ghostscript.ts';
+import * as ingestDoor from '../../src/core/media/ingest/ingest_and_persist.ts';
 import { buildMediaLocation } from '../../src/core/media/path.ts';
 import { resolveMediaToolContext } from '../../src/core/media/tool_support.ts';
 import { getModelByTipo } from '../../src/core/ontology/resolver.ts';
@@ -70,11 +71,13 @@ import {
 	resolvePrincipal,
 } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import { isBulkRunLive } from '../../src/core/tools/bulk_run_registry.ts';
 import { CSV_INGEST_MAX_BYTES } from '../../src/core/tools/import_csv.ts';
 import { lockLinkNames } from '../../src/core/tools/import_link.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import type { ToolResponse } from '../../src/core/tools/module.ts';
-import { readZoteroConfig } from '../../src/core/tools/zotero_map.ts';
+import { REPORT_LINES_MAX } from '../../src/core/tools/run_report.ts';
+import { mapCslItem, readZoteroConfig } from '../../src/core/tools/zotero_map.ts';
 import {
 	type AddressedItem,
 	addressOutcome,
@@ -82,6 +85,7 @@ import {
 	refusalNotices,
 	screenAddresses,
 } from '../../tools/tool_import_zotero/server/call_number_address.ts';
+import { __test as zoteroServer } from '../../tools/tool_import_zotero/server/index.ts';
 import { toolTimeMachineBulkRevert } from '../../tools/tool_time_machine/server/bulk_revert.ts';
 import { sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
@@ -161,15 +165,17 @@ interface Report {
 	errors: string[];
 	notices: string[];
 	attachments: string[];
+	attachments_total: number;
 	bulk_process_id: number | null;
+	stopped: boolean;
 	/** Records created AT their call-number id. */
-	created_at_id: number[];
+	created_at_id: (number | string)[];
 	/** Records updated at their call-number id. */
-	updated_at_id: number[];
+	updated_at_id: (number | string)[];
 	/** How many records were TAKEN OVER (never also counted in `updated`). */
 	taken_over: number;
 	/** Records taken over at their call-number id: they had no Zotero key and hold the item's now. */
-	taken_over_at_id: number[];
+	taken_over_at_id: (number | string)[];
 	/** Items the run refused, typed: the item, the refusal's code, its sentence. */
 	refused: { item: string; code: string; message: string }[];
 }
@@ -199,6 +205,8 @@ function stage(
 interface Importer {
 	principal: Principal;
 	userId: number;
+	/** The job's stop, when the run has one. */
+	signal?: AbortSignal;
 }
 
 async function runRaw(
@@ -218,6 +226,7 @@ async function runRaw(
 			key_dir: KEY_DIR,
 			...options,
 		},
+		...(importer?.signal === undefined ? {} : { signal: importer.signal }),
 	});
 }
 
@@ -461,6 +470,75 @@ describe('tool_import_zotero: a CSL-JSON export through the server map', () => {
 		expect(report.refused).toEqual([]);
 	});
 
+	test('RDA-033: an export with no item, and uploads no item names, are said — and counted', async () => {
+		const [empty] = stage('empty.json', '[]');
+		const report = await run({
+			files_data: [
+				empty,
+				{ name: 'orphan.pdf', tmp_name: 'orphan.pdf' },
+				{ name: 'orphan.pdf', tmp_name: 'orphan-1.pdf' },
+			],
+		});
+		expect(report.errors).toEqual(['empty.json: it holds no item']);
+		expect(report.attachments).toEqual([
+			'orphan.pdf: not imported — no imported item names this file',
+			'orphan.pdf: not imported — no imported item names this file',
+		]);
+		expect(report.summary).toContain('1 files not read');
+	});
+
+	test('RDA-1098: every list of the answer is a sample, the attachments counted exactly', async () => {
+		const [empty] = stage('empty.json', '[]');
+		const orphans = Array.from({ length: 250 }, (_, index) => ({
+			name: `orphan-${index}.pdf`,
+			tmp_name: `orphan-${index}.pdf`,
+		}));
+		const report = await run({ files_data: [empty, ...orphans] });
+		expect(report.attachments_total).toBe(250);
+		expect(report.attachments).toHaveLength(REPORT_LINES_MAX + 1);
+		expect(report.attachments.at(-1)).toBe('150 more attachments omitted — only 100 are listed');
+	});
+
+	test('RDA-1098: …and the lists of the records written at their call number, whatever their length', () => {
+		const ids = Array.from({ length: 250 }, (_, index) => index + 1);
+		const lines = ids.map((id) => `line ${id}`);
+		const issues = ids.map((id) => ({
+			section_id: id,
+			component_tipo: 'test52',
+			data: '',
+			msg: 'x',
+		}));
+		const payload = zoteroServer.reportPayload(
+			{
+				created: 250,
+				updated: 500,
+				failed: issues,
+				warnings: issues,
+				createdIds: ids,
+				records: [],
+				bulkProcessId: null,
+				notReached: 0,
+			},
+			{ errors: [], notices: lines, refusals: refusalLedger() },
+			{
+				items: [],
+				atId: { createdAtId: ids, updatedAtId: ids, takenOverAtId: ids },
+				attachments: lines,
+				notReached: 0,
+				stopped: false,
+			},
+		);
+		const long = Object.entries(payload).filter(
+			([, value]) => Array.isArray(value) && value.length > REPORT_LINES_MAX + 1,
+		);
+		expect(long.map(([key]) => key)).toEqual([]);
+		for (const key of ['created_at_id', 'updated_at_id', 'taken_over_at_id']) {
+			expect((payload[key] as unknown[]).at(-1)).toBe(
+				'150 more records omitted — only 100 are listed',
+			);
+		}
+	});
+
 	test('C51: an export over the 64 MB ingest ceiling is refused at the door — nothing read, the file stays staged', async () => {
 		const [entry] = stage('huge.json', '[]');
 		const path = resolve(stagedDir, 'huge.json');
@@ -504,6 +582,27 @@ describe('tool_import_zotero: a CSL-JSON export through the server map', () => {
 		]);
 		expect((await itemsOf(b as number, 'relation', 'test88')).map((l) => l.section_id)).toEqual([
 			1, 2,
+		]);
+	});
+
+	test('a text of several lines keeps them in a formatted-text field, one paragraph each (RDF-21)', () => {
+		const cfg = readZoteroConfig({
+			map: [
+				{ name: 'id', ddo_map: [{ tipo: 'test52', section_tipo: 'test3' }] },
+				{ name: 'abstract', ddo_map: [{ tipo: 'test17', section_tipo: 'test3' }] },
+			],
+			main: [],
+		});
+		const abstract = 'First <title page> & more\nSecond';
+		const record = mapCslItem({ id: uri('PAR'), abstract }, cfg, {
+			kindOf: new Map([
+				['test52', 'text' as const],
+				['test17', 'html' as const],
+			]),
+		});
+		const field = record.fields.find(({ component_tipo }) => component_tipo === 'test17');
+		expect(field?.values).toEqual([
+			JSON.stringify([{ value: '<p>First &lt;title page&gt; &amp; more</p><p>Second</p>' }]),
 		]);
 	});
 
@@ -2383,6 +2482,15 @@ describe('attachments: the archive PDF and its cover', () => {
 	test.skipIf(!HAVE_GS)(
 		'the archive PDF lands in the pdf component and its cover in the image',
 		async () => {
+			// RDA-316: every ingest runs inside the live run, so no revert is accepted meanwhile
+			const live: boolean[] = [];
+			const ingest = ingestDoor.ingestAndPersist;
+			using _door = spyOn(ingestDoor, 'ingestAndPersist').mockImplementation(
+				async (input, persist) => {
+					live.push(isBulkRunLive(persist?.bulkProcessId as number));
+					return ingest(input, persist);
+				},
+			);
 			const report = await run({
 				files_data: stage(
 					'pdf.json',
@@ -2391,6 +2499,7 @@ describe('attachments: the archive PDF and its cover', () => {
 				),
 			});
 			expect(report.created).toBe(1);
+			expect(live).toEqual([true, true]);
 			const [id] = await recordsWithKey(key('PDF'));
 			const pdf = await itemsOf(id as number, 'media', 'test85');
 			const image = await itemsOf(id as number, 'media', 'test99');
@@ -2441,6 +2550,84 @@ describe('attachments: the archive PDF and its cover', () => {
 			expect(report.attachments.some((l) => l.includes('cover'))).toBe(true);
 		},
 	);
+});
+
+describe('RDA-720: a stop while the attachments are written is a stopped run', () => {
+	test('the answer says so, and the export and the PDFs left stay staged', async () => {
+		const job = new AbortController();
+		using _door = spyOn(ingestDoor, 'ingestAndPersist').mockImplementation(async () => {
+			job.abort();
+			throw new Error('the first PDF fails, and the job is stopped');
+		});
+		const files_data = stage(
+			'stop.json',
+			[
+				{ id: uri('STOP1'), archive: `${RUN}s1.pdf` },
+				{ id: uri('STOP2'), archive: `${RUN}s2.pdf` },
+			],
+			[
+				{ name: `${RUN}s1.pdf`, from: PDF_KIT },
+				{ name: `${RUN}s2.pdf`, from: PDF_KIT },
+			],
+		);
+		const { report } = await runEnvelope(
+			{ files_data },
+			{ principal: await resolvePrincipal(-1), userId: SCRATCH_USER, signal: job.signal },
+		);
+		expect(report.created).toBe(2);
+		expect(report.attachments).toContain(`${RUN}s2.pdf: not imported — the import was stopped`);
+		expect(report.stopped).toBe(true);
+		expect(report.summary).toStartWith('Stopped.');
+		expect(existsSync(resolve(stagedDir, 'stop.json'))).toBe(true);
+	});
+});
+
+describe('RDA-1204: the run after a stop', () => {
+	test('a PDF the stopped run attached is said to be held already; the one left is attached', async () => {
+		const names = [`${RUN}r1.pdf`, `${RUN}r2.pdf`];
+		const files_data = stage(
+			'rerun.json',
+			names.map((archive, index) => ({ id: uri(`RERUN${index + 1}`), archive })),
+			names.map((name) => ({ name, from: PDF_KIT })),
+		);
+		const job = new AbortController();
+		const ingest = ingestDoor.ingestAndPersist;
+		const first = await (async () => {
+			using _door = spyOn(ingestDoor, 'ingestAndPersist').mockImplementation(
+				async (input, persist) => {
+					job.abort();
+					return ingest(input, persist);
+				},
+			);
+			return await runEnvelope(
+				{ files_data },
+				{ principal: await resolvePrincipal(-1), userId: SCRATCH_USER, signal: job.signal },
+			);
+		})();
+		expect(first.report.stopped).toBe(true);
+		expect(existsSync(resolve(stagedDir, names[0] as string))).toBe(false);
+		expect(existsSync(resolve(stagedDir, names[1] as string))).toBe(true);
+
+		const second = await run({ files_data });
+		expect(second.updated).toBe(2);
+		expect(second.stopped).toBe(false);
+		expect(second.attachments).toContain(
+			`${names[0]}: not imported again — the record already holds this file`,
+		);
+		expect(second.attachments.some((line) => String(line).includes('not imported —'))).toBe(false);
+		for (const suffix of ['RERUN1', 'RERUN2']) {
+			const [id] = await recordsWithKey(key(suffix));
+			expect(await itemsOf(id as number, 'media', 'test85'), suffix).toHaveLength(1);
+		}
+
+		// after a reload the upload list no longer names the attached file
+		const third = await run({
+			files_data: stage('rerun.json', [{ id: uri('RERUN1'), archive: names[0] }]),
+		});
+		expect(third.attachments).toEqual([
+			`${names[0]}: not imported again — the record already holds this file`,
+		]);
+	}, 60_000);
 });
 
 describe("attachments: the cover is THIS import's, and every failure is named where it happened", () => {

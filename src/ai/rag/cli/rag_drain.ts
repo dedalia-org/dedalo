@@ -62,7 +62,7 @@ export async function reconcileSectionMarkers(
 	const outcome = await indexer.reconcileSection(
 		sectionTipo,
 		() => ids(sectionTipo),
-		(locator, op) => queue.enqueueOrThrow(locator, op),
+		(locator, op) => queue.enqueueOrThrow(locator, op, 'keep'),
 	);
 	const corrections = outcome.missing + outcome.orphan;
 	reportQueued(

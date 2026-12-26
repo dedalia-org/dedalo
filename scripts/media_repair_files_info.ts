@@ -24,6 +24,7 @@
 // requires (standalone scripts must do what the server entrypoint does).
 import '../src/core/components/registry.ts';
 import { sweepFilesInfo } from '../src/core/media/files_info_reconcile.ts';
+import { registerCliWriteHooks } from './lib/cli_write_hooks.ts';
 
 interface Args {
 	apply: boolean;
@@ -80,6 +81,7 @@ async function main(): Promise<void> {
 			: 'ALL media components';
 	console.log(`media_repair_files_info — mode ${args.apply ? 'APPLY' : 'DRY-RUN'}, scope ${scope}`);
 
+	if (args.apply) await registerCliWriteHooks();
 	let summary: Awaited<ReturnType<typeof sweepFilesInfo>>;
 	try {
 		summary = await sweepFilesInfo({ ...args, log: (line) => console.log(line) });
@@ -93,6 +95,11 @@ async function main(): Promise<void> {
 	if (summary.skippedModels.length > 0) {
 		console.log(
 			`non-media models in the media column (ignored): ${summary.skippedModels.join(', ')}`,
+		);
+	}
+	if (summary.refused > 0) {
+		console.log(
+			`NOT JUDGED: ${summary.refused} component(s) whose record stores a file or folder name the media rules refuse (the REFUSED lines above).`,
 		);
 	}
 	if (!args.apply) {

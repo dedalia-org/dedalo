@@ -15,18 +15,18 @@
  *   - readProcFile serves only the /proc allowlist.
  */
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test';
-import { type Stats, chmodSync, closeSync, fstatSync, linkSync, openSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { join } from 'node:path';
+import { chmodSync, chownSync, closeSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, type Stats, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { STATE_TREE_OWNERSHIP } from '../src/instance/roots';
 import type { ProvisionExec } from '../src/provision/exec_contract';
 import { flockIo } from '../src/provision/flock';
-import { INIT_TEMP_SUFFIX, READ_CAP_BYTES, initHostIo, readStageFileAt, readLinesBackward, readLinesBackwardOver, initTempPath, lstatFacts, PROC_ALLOWLIST, procPathAllowed, ensureDir } from '../src/provision/init/host_io';
+import { ensureDir, INIT_TEMP_SUFFIX, initHostIo, initTempPath, lstatFacts, PROC_ALLOWLIST, procPathAllowed, READ_CAP_BYTES, readLinesBackward, readLinesBackwardOver, readStageFileAt } from '../src/provision/init/host_io';
 import type { InitIo } from '../src/provision/init/types';
-import type { PinExpectation } from '../src/provision/plan';
 import { BINARY_READ_CAP_BYTES } from '../src/provision/init/types';
-import { freshScratch } from './fixtures/instance';
 import { MODES } from '../src/provision/layout';
-import { STATE_TREE_OWNERSHIP } from '../src/instance/roots';
+import type { PinExpectation } from '../src/provision/plan';
+import { freshScratch } from './fixtures/instance';
 
 const UID = process.getuid?.() ?? 0;
 const GID = process.getgid?.() ?? 0;
@@ -216,11 +216,11 @@ describe('the ancestry is judged at the moment of every write', () => {
   // re-run — init runs IN install.sh's stage and removes it (cleanupAfterSuccess) before the last
   // screen, so withPinnedDir's process.cwd() threw ENOENT, caught as "no file": no read-only line.
   // The real situation: a removed working directory, the file as init writes it (v2Env row 0640 in
-  // a v2Shared-row 0750 directory under an untrusted grandparent), read AND written through the pin.
+  // a v1Shared-row directory under an untrusted grandparent), read AND written through the pin.
   test('a REMOVED working directory (init removed its own stage): the pinned read and write still land; the process ends in /', () => {
     const shared = nested('publication_api', 'v2', 'shared');
     chmodSync(join(root, 'publication_api', 'v2'), 0o777);
-    chmodSync(shared, MODES.v2Shared.mode);
+    chmodSync(shared, MODES.v1Shared.mode);
     const file = join(shared, 'v2.env');
     writeFileSync(file, 'DB_USER=museo_ro\n', { mode: MODES.v2Env.mode });
     chmodSync(file, MODES.v2Env.mode);
@@ -230,11 +230,11 @@ describe('the ancestry is judged at the moment of every write', () => {
       process.chdir(stage);
       rmdirSync(stage);
       expect(() => process.cwd()).toThrow(); // the situation is real: the cwd is gone
-      expect(io.readRootFile(file, { ...sharedRow(shared), mode: MODES.v2Shared.mode })).toBe('DB_USER=museo_ro\n');
+      expect(io.readRootFile(file, { ...sharedRow(shared), mode: MODES.v1Shared.mode })).toBe('DB_USER=museo_ro\n');
       expect(process.cwd()).toBe('/');
       process.chdir(nested('init', 'stage2'));
       rmdirSync(join(root, 'init', 'stage2'));
-      io.writeBytesAtomic(join(shared, 'v1.txt'), new TextEncoder().encode('x\n'), 0o640, UID, GID, { ...sharedRow(shared), mode: MODES.v2Shared.mode });
+      io.writeBytesAtomic(join(shared, 'v1.txt'), new TextEncoder().encode('x\n'), 0o640, UID, GID, { ...sharedRow(shared), mode: MODES.v1Shared.mode });
       expect(readFileSync(join(shared, 'v1.txt'), 'utf8')).toBe('x\n');
       expect(process.cwd()).toBe('/');
     } finally {
@@ -355,7 +355,7 @@ describe('the ancestry is judged at the moment of every write', () => {
     const v2 = nested('publication_api', 'v2');
     chmodSync(v2, 0o777);
     const shared = nested('publication_api', 'v2', 'shared');
-    chmodSync(shared, 0o755); // root's, closed to others — but not v2Shared's 0750
+    chmodSync(shared, 0o755); // root's, closed to others — but not v1Shared's 0711
     const file = join(shared, 'v2.env');
     expect(() => io.writeBytesAtomic(file, new Uint8Array([1]), 0o640, UID, GID)).toThrow('stated no expectation');
     expect(() => io.writeBytesAtomic(file, new Uint8Array([1]), 0o640, UID, GID, sharedRow(v2))).toThrow('expectation names');
@@ -608,6 +608,22 @@ describe('the other doors', () => {
     expect(() => io.readOperatorFile(join(dir, 'd'))).toThrow('not a regular file');
   });
 
+  // RDA-819: discovery reads what another site keeps under its own tree; the write door still refuses it.
+  test('readFoundFile: an untrusted ancestor and a second hard link are facts, a link or a directory is refused', () => {
+    const dir = nested('www', 'site', 'conf');
+    const path = join(dir, 'vhost.conf');
+    writeFileSync(path, 'ServerName other.org\n');
+    linkSync(path, join(dir, 'twin.conf'));
+    chmodSync(join(root, 'www', 'site'), 0o775);
+    expect(() => io.readOperatorFile(path)).toThrow('is group- or world-writable');
+    const found = io.readFoundFile(path);
+    expect(Buffer.from(found.bytes).toString()).toBe('ServerName other.org\n');
+    expect(found.links).toBe(2);
+    symlinkSync(path, join(dir, 'link.conf'));
+    expect(() => io.readFoundFile(join(dir, 'link.conf'))).toThrow('symbolic link');
+    expect(() => io.readFoundFile(dir)).toThrow('not a regular file');
+  });
+
   test('readOperatorFile caps: 8 MiB by default; a binary cap reads the Bun archive; a larger cap is clamped', () => {
     const dir = nested('cap');
     const path = join(dir, 'bun-linux-aarch64.zip');
@@ -645,6 +661,46 @@ describe('the other doors', () => {
     io.removeOperatorFile(kit, digest);
     expect(() => lstatSync(kit)).toThrow();
     expect(readFileSync(join(dir, 'victim'), 'utf8')).toBe(bytes);
+  });
+
+  test("removeOperatorFile: root removes the kit from an account's own home (RDA-415), and a swap of the file or of the directory meanwhile removes nothing else", () => {
+    const dir = nested('admin_home');
+    if (UID === 0) chownSync(dir, 1000, 1000);
+    const bytes = 'kit bytes';
+    const digest = createHash('sha256').update(bytes).digest('hex');
+    const kit = join(dir, 'kit.tar.gz');
+    const cwd = process.cwd();
+    const getuid = process.getuid;
+    process.getuid = () => 0; // init runs as root: the directory is another account's
+    try {
+      writeFileSync(kit, bytes);
+      io.removeOperatorFile(kit, digest);
+      expect(() => lstatSync(kit)).toThrow();
+      // the file replaced after its digest was read
+      writeFileSync(kit, bytes);
+      const swapsFile = initHostIo(exec, { trustRoot: root, rootUid: UID, onPinned: () => {
+        writeFileSync(`${kit}.other`, 'not the kit');
+        renameSync(`${kit}.other`, kit);
+      } });
+      expect(() => swapsFile.removeOperatorFile(kit, digest)).toThrow('it was replaced while it was checked');
+      expect(readFileSync(kit, 'utf8')).toBe('not the kit');
+      // the directory replaced by a link to another one holding the same bytes
+      writeFileSync(kit, bytes);
+      const victim = join(nested('elsewhere'), 'kit.tar.gz');
+      writeFileSync(victim, bytes);
+      const swapsDir = initHostIo(exec, { trustRoot: root, rootUid: UID, onPinned: () => {
+        renameSync(dir, `${dir}.moved`);
+        symlinkSync(dirname(victim), dir);
+      } });
+      swapsDir.removeOperatorFile(kit, digest);
+      expect(readFileSync(victim, 'utf8')).toBe(bytes);
+      expect(() => lstatSync(join(`${dir}.moved`, 'kit.tar.gz'))).toThrow();
+      expect(() => io.removeOperatorFile(join(dir, 'kit.tar.gz'), digest)).toThrow('its directory cannot be opened without following a link');
+      expect(readFileSync(victim, 'utf8')).toBe(bytes);
+      expect(process.cwd()).toBe(cwd);
+    } finally {
+      process.getuid = getuid;
+    }
   });
 
   test('ensureDir creates once with the mode; an existing non-directory is refused', () => {

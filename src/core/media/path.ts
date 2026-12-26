@@ -20,10 +20,11 @@
  */
 
 import { existsSync, realpathSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { join, relative, resolve, sep } from 'node:path';
 import { catalogEntry } from '../../config/catalog/index.ts';
 import { config } from '../../config/config.ts';
 import { trimEndChars } from '../../config/linear_text.ts';
+import { foldFileName } from '../concepts/file_name_fold.ts';
 import {
 	assertValidQuality,
 	hasPosterframe,
@@ -36,7 +37,7 @@ import { assertValidTipo } from '../search/identifier_gate.ts';
 import { resolveInside } from '../security/path_confinement.ts';
 import { MEDIA_FILENAME_GRAMMAR } from './protection.ts';
 import { assertTestMediaRoot } from './test_media_root.ts';
-import { MEDIA_SEGMENT_NAMES } from './type_folders.ts';
+import { MEDIA_SEGMENT_NAMES, mediaTypeFolderNames } from './type_folders.ts';
 
 /** A media component instance's identity (the identifier inputs). */
 export interface MediaIdentity {
@@ -98,6 +99,33 @@ export interface MediaPathOptions {
 	 * (engineering/MEDIA_SPEC.md §7). When set, confinement is relative to this root.
 	 */
 	mediaRoot?: string;
+	/**
+	 * The extension of the CURRENT original, as the record states it
+	 * (`original_normalized_name`; {@link withCurrentOriginal}). Shapes no path: it is the
+	 * cue `resolveMaster` (processing.ts) follows when the original tier holds more than one
+	 * extension, so every derivative is built from the original the record holds NOW, not
+	 * from a leftover of a previous one (RDA-081). Absent or null: not known.
+	 */
+	currentOriginalExtension?: string | null;
+	/** The same cue for the retouched image (`modified_normalized_name`), for ITS tier (RDA-708). */
+	currentModifiedExtension?: string | null;
+}
+
+/** `pathOpts` carrying the current masters' extensions, read from the stored media item. */
+export function withCurrentOriginal(pathOpts: MediaPathOptions, item: unknown): MediaPathOptions {
+	const names = (item ?? {}) as Record<string, unknown>;
+	const extensionOf = (name: unknown): string | null =>
+		typeof name === 'string' && name.includes('.') ? name.split('.').pop() || null : null;
+	return {
+		...pathOpts,
+		currentOriginalExtension: extensionOf(names.original_normalized_name),
+		currentModifiedExtension: extensionOf(names.modified_normalized_name),
+	};
+}
+
+/** The stored media item of one language; the first item when none carries it. */
+export function mediaItemOfLang<T>(items: readonly T[], lang: string | null): T | undefined {
+	return items.find((item) => ((item as { lang?: unknown })?.lang ?? null) === lang) ?? items[0];
 }
 
 /** A resolved media file location (all three forms the engine needs). */
@@ -137,6 +165,11 @@ export const MEDIA_LANG_GRAMMAR = 'lg-[a-z0-9]{2,12}';
 export const MEDIA_EXTENSION_GRAMMAR = '[A-Za-z0-9]+';
 const MEDIA_LANG = new RegExp(`^${MEDIA_LANG_GRAMMAR}$`);
 const MEDIA_EXTENSION = new RegExp(`^${MEDIA_EXTENSION_GRAMMAR}$`);
+
+/** Is `extension` one a media path may carry? A stored file name is data: asked before it names one. */
+export function isMediaExtension(extension: string): boolean {
+	return MEDIA_EXTENSION.test(extension);
+}
 
 export function buildMediaIdentifier(identity: MediaIdentity): string {
 	const componentTipo = assertValidTipo(identity.componentTipo, 'media identifier component_tipo');
@@ -283,10 +316,11 @@ export function stemRecord(
  * `MI-001` and `mi-001` — and NFC/NFD spellings — to ONE file. Every stem uniqueness
  * judgement (stemRecord, the C20 (c) holder probe, the RCD-37 address probe, their
  * claim locks) compares folded stems, so two records can never name one file there.
- * The stored stem keeps its spelling; only the comparison folds.
+ * The address probe folds the FOLDER by the same rule (RDA-597). The stored value keeps
+ * its spelling; only the comparison folds. What the fold is: concepts/file_name_fold.ts.
  */
 export function foldStem(value: string): string {
-	return value.normalize('NFC').toLowerCase();
+	return foldFileName(value);
 }
 
 /**
@@ -538,6 +572,21 @@ export function requireMediaRoot(override?: string): string {
 	return assertTestMediaRoot(resolve(root), 'requireMediaRoot');
 }
 
+/**
+ * The directory a path's symbolic links may not leave: its media TYPE FOLDER, once
+ * followed, for a path under one — the media root for anything else. An operator may keep
+ * a whole type folder on another disk (`image -> /mnt/media/image`); judged from the media
+ * root every path below it was refused, so that media could no longer be uploaded, built,
+ * deleted or restored (RDA-276). The same rule as the development route's
+ * (server.ts mediaFallbackFile): a link BELOW the type folder that leaves it is refused.
+ */
+function linkConfinementRoot(root: string, normalized: string): string {
+	const folder = relative(root, normalized).split(sep)[0] ?? '';
+	if (!mediaTypeFolderNames().includes(folder)) return root;
+	const absolute = join(root, folder);
+	return existsSync(absolute) ? absolute : root;
+}
+
 /** The I/O error that kept `path` from being resolved; undefined when it resolves or is simply absent. */
 function realpathFailure(path: string): NodeJS.ErrnoException | undefined {
 	try {
@@ -568,9 +617,10 @@ export function assertInsideMediaRoot(absolutePath: string, mediaRoot?: string):
 			coordinates: { path: normalized },
 		});
 	}
+	const tree = linkConfinementRoot(root, normalized);
 	if (
-		existsSync(root) &&
-		resolveInside(root, normalized, { realpath: true, allowRoot: true }) === null
+		existsSync(tree) &&
+		resolveInside(tree, normalized, { realpath: true, allowRoot: true }) === null
 	) {
 		// Refused either way; a path the DISK could not answer for carries the I/O error
 		// as its cause, so no caller takes it for a settled "no file" (RCZ-175).
@@ -617,22 +667,35 @@ export function relativeFromAbsolute(absolutePath: string, mediaRoot?: string): 
  * `folder + DEDALO_SUBTITLES_FOLDER + '/' + identifier + '_' + lang + '.' + ext`.
  * PHP defines the subtitles grammar on component_av only, so the folder is the
  * AV media folder regardless of identity.componentTipo's own type. The lang is
- * an EXPLICIT suffix (AV identities carry lang:null — the component is not
- * translatable; the subtitle FILE is per-language). SINGLE SOURCE: the tool
+ * an EXPLICIT suffix after the identifier — which, on a translatable component_av,
+ * already ends with the media item's own language. SINGLE SOURCE: the tool
  * writer (tool_transcription build_subtitles_file) and the component emitter
  * (component_emit.ts item.subtitles) both build through here — no drift.
  */
 export function subtitlesRelativePath(identity: MediaIdentity, lang: string): string {
-	const spec = mediaTypeOf('component_av');
-	if (spec === null) throw new Error('component_av media spec is not registered');
 	if (!MEDIA_LANG.test(lang)) {
 		throw new DedaloError('media.invalid_identifier', {
 			message: `Invalid subtitles lang '${lang}'`,
 		});
 	}
 	const identifier = buildMediaIdentifier(identity);
-	const { subtitlesFolder, subtitlesExtension } = config.media.avExtras;
-	return `${spec.folder}${subtitlesFolder}/${identifier}_${lang}.${subtitlesExtension}`;
+	return `${subtitlesRelativeDir()}/${identifier}_${lang}.${config.media.avExtras.subtitlesExtension}`;
+}
+
+function subtitlesRelativeDir(): string {
+	const spec = mediaTypeOf('component_av');
+	if (spec === null) throw new Error('component_av media spec is not registered');
+	return `${spec.folder}${config.media.avExtras.subtitlesFolder}`;
+}
+
+/** Whether `lang` is a language suffix a media file name may carry. */
+export function isMediaLang(lang: string): boolean {
+	return MEDIA_LANG.test(lang);
+}
+
+/** The one folder every subtitles file is in (subtitlesRelativePath's), absolute. */
+export function subtitlesDir(mediaRoot?: string): string {
+	return absoluteFromRelative(subtitlesRelativeDir(), mediaRoot);
 }
 
 /** Absolute subtitles file path, confined inside the media root (PHP get_subtitles_path). */

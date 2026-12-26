@@ -110,6 +110,7 @@ import {
 	toolExportComponentsWithReferences,
 	toolExportGetExportGrid,
 } from '../../tools/tool_export/server/tool_export.ts';
+import { cellParts } from '../../tools/tool_export/server/writers/cells.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
 import { exportFrontierIdentity } from '../helpers/export_frontier_identity.ts';
 import {
@@ -1313,6 +1314,9 @@ function cellByKey(result: { columns: Line[]; rows: Line[] }, key: string): stri
 	return cells.join(' | ');
 }
 
+/** What each col line says of the glue inside its iri items. */
+const iriGlueOf = (result: { columns: Line[] }) => result.columns.map((c) => c.fields_separator);
+
 const referencesKeys = (columns: Line[]) =>
 	columns.map((c) => String(c.key ?? '')).filter((key) => key.includes('#references'));
 
@@ -1728,7 +1732,16 @@ describe.if(DB_READY)('D7 — grid_value cell join = PHP join_cell; iri glue pre
 	for (const format of ['value', 'grid_value']) {
 		test(`${format}: iri glue — properties rung`, async () => {
 			const result = await exportColumn(format, HOST, HID.iri, IRI_SEP);
-			expect(cellByKey(result, `${HOST}_${IRI_SEP}`)).toBe(`${ONE} — ${TITLE} | ${TWO}`);
+			const cell = cellByKey(result, `${HOST}_${IRI_SEP}`);
+			expect(cell).toBe(`${ONE} — ${TITLE} | ${TWO}`);
+			// RDA-1468: the reader of that cell links each address, whatever the glue
+			expect(cellParts({ cell_type: 'iri' }, cell, { origin: '' })).toEqual({
+				kind: 'links',
+				items: [
+					{ href: ONE, text: `${ONE} — ${TITLE}` },
+					{ href: TWO, text: TWO },
+				],
+			});
 		});
 		test(`${format}: iri glue — default ", "`, async () => {
 			const result = await exportColumn(format, HOST, HID.iri, IRI_PLAIN);
@@ -1746,6 +1759,31 @@ describe.if(DB_READY)('D7 — grid_value cell join = PHP join_cell; iri glue pre
 				},
 			);
 			expect(cellByKey(result, `${HOST}_${IRI_SEP}`)).toBe(`${ONE} ~ ${TITLE} | ${TWO}`);
+			expect(iriGlueOf(result)).toEqual([' ~ ']);
+		});
+		test(`${format}: RDA-1468 — the col line says the glue, so the link ends before a title joined with "-"`, async () => {
+			const result = await exportColumn(
+				format,
+				HOST,
+				HID.iri,
+				IRI_SEP,
+				{},
+				{ fields_separator: '-' },
+			);
+			const column = result.columns[0] as Line;
+			const cell = cellByKey(result, `${HOST}_${IRI_SEP}`);
+			expect(cell).toBe(`${ONE}-${TITLE} | ${TWO}`);
+			expect(cellParts(column, cell, { origin: '' })).toEqual({
+				kind: 'links',
+				items: [
+					{ href: ONE, text: `${ONE}-${TITLE}` },
+					{ href: TWO, text: TWO },
+				],
+			});
+			// every rung reaches the line, and only an iri column carries it
+			expect(iriGlueOf(await exportColumn(format, HOST, HID.iri, IRI_SEP))).toEqual([' — ']);
+			expect(iriGlueOf(await exportColumn(format, HOST, HID.iri, IRI_PLAIN))).toEqual([', ']);
+			expect(iriGlueOf(await exportColumn(format, HOST, HID.c1, CYCLE))).toEqual([undefined]);
 		});
 	}
 
@@ -1867,16 +1905,20 @@ async function exportG6(
 }
 
 /** dedalo_raw with media capture (the tool_export background build): captured addresses or the refusal. */
-async function mediaG6(principal: Principal): Promise<string> {
+async function mediaG6(
+	principal: Principal,
+	component = P6,
+	recordId: number = G6_ID,
+): Promise<string> {
 	const options = {
 		section_tipo: A6,
 		lang: LANG,
 		data_format: 'dedalo_raw',
 		breakdown: 'default',
-		ar_ddo_to_export: [{ path: [{ section_tipo: A6, component_tipo: P6 }] }],
+		ar_ddo_to_export: [{ path: [{ section_tipo: A6, component_tipo: component }] }],
 		sqo: {
 			section_tipo: [A6],
-			filter_by_locators: [{ section_tipo: A6, section_id: G6_ID }],
+			filter_by_locators: [{ section_tipo: A6, section_id: recordId }],
 			limit: 10,
 			offset: 0,
 		},
@@ -2232,6 +2274,34 @@ describe.if(DB_READY)(
 						expect(scoped).not.toContain(UNREADABLE_SENTINEL);
 					});
 				}
+
+				// RDA-364: what a real job runs — raw WITH media capture. The strict media walk
+				// crosses nothing at an existence-only pointer (D8: an address carries no file)
+				test('export dedalo_raw with media capture: the pointers a persona may not read never refuse it', async () => {
+					expect(await mediaG6(identity.admin, index.tipo, INDEX_TARGET)).toStartWith('OK:');
+					expect(await mediaG6(identity.scoped, index.tipo, INDEX_TARGET)).toBe('OK:');
+				});
+
+				// RDA-363: a withheld RECORD of a readable section took the first child of the
+				// component's own map — the term, or an image — as its column
+				test('export grid_value: the name + id sit in the address column, never in the term', async () => {
+					const ddo = { path: [{ section_tipo: A6, component_tipo: index.tipo }] };
+					const scoped = await exportG6(identity.scoped, ddo, 'grid_value', INDEX_TARGET);
+					const { columns, rows } = JSON.parse(scoped.slice('OK:'.length)) as {
+						columns: { i: number; model: string; path: { component_tipo: string }[] }[];
+						rows: { c: Record<string, string> }[];
+					};
+					const columnOf = (text: string) => {
+						const key = rows
+							.flatMap((row) => Object.entries(row.c))
+							.find(([, v]) => v.includes(text));
+						const column = columns.find((col) => String(col.i) === key?.[0]);
+						return [column?.path.at(-1)?.component_tipo, column?.model];
+					};
+					expect(columnOf('zzxv index visible')).toEqual([A7_LABEL, 'component_input_text']);
+					expect(columnOf(EXISTENCE_RECORD)).toEqual([A6_SECTION_ID, 'component_section_id']);
+					expect(columnOf(EXISTENCE)).toEqual([B6_SECTION_ID, 'component_section_id']);
+				});
 
 				test('export value: the cell bytes (admin full, scoped name + id)', async () => {
 					const ddo = { path: [{ section_tipo: A6, component_tipo: index.tipo }] };

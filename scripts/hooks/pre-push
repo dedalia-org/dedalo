@@ -108,14 +108,23 @@
 # tips differ: the audit is FORCED (`--audit-base 000…`), as GitHub runs it for
 # a new branch.
 #
+# THE LEDGER BASES ARE EVERY TIP THIS PUSH MOVES. The crap ledger is append-only
+# against what the remote HELD, so it needs commits even when the audit is forced:
+# `--ledger-base` carries each gated ref's remote sha, and for a new ref (or a
+# remote tip this clone never fetched) the merge-base with this remote's master.
+# All of them, not the oldest: a line added between two tips and rewritten since
+# shows only against the newer one. The container cannot work them out (its
+# origin/master IS the pushed sha). None found (a push by URL): the flag is
+# omitted and ci:local resolves it on this host.
+#
 # RUNS ONCE PER SHA. `git push github master v7` hands both refs in one call
 # (usually the same sha) and the gate runs once over the union of their
 # ranges. Across calls (`bun run push` feeds three remotes; a manual second
-# `git push gitlab …`) a GREEN verdict is remembered per sha, tier level AND
-# audit base in `$(git rev-parse --git-path dedalo-prepush-green)`: a sha
-# already gated at the needed level with the same audit base (or a forced
-# audit) is not gated again. Only green is remembered — a red is re-measured
-# every time.
+# `git push gitlab …`) a GREEN verdict is remembered per sha, tier level, audit
+# base AND ledger bases in `$(git rev-parse --git-path dedalo-prepush-green)`: a
+# sha already gated at the needed level with the same audit base (or a forced
+# audit), against every ledger base this push needs, is not gated again. Only
+# green is remembered — a red is re-measured every time.
 #
 # THE REPOSITORY IS DISCOVERED, NEVER INHERITED: git's repository-local
 # variables (GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, … — `git rev-parse
@@ -313,6 +322,14 @@ gated_any=0
 # refs whose remote tips differ) — the audit then RUNS, as GitHub runs it for a
 # new branch (`before` = 000…). Never left to ci:local's upstream fallback.
 audit_key=''
+# The crap ledger's references, comma-separated (see "THE LEDGER BASES" in the header).
+ledger_bases=''
+add_ledger_base() { # <commit, or nothing>
+	[ -n "$1" ] || return 0
+	case ",$ledger_bases," in *",$1,"*) ;; *) ledger_bases="${ledger_bases:+$ledger_bases,}$1" ;; esac
+}
+# Where <commit> left this remote's landing branch, as of the last fetch or push.
+landing_base() { git merge-base "$1" "refs/remotes/$remote_name/master" 2>/dev/null || :; }
 gated_refs=''
 # `<tag>:<commit>` per HELD release tag in this push (see "A RELEASE TAG NEEDS A FULL
 # GREEN") — filled by the release-tag check below, never by a regex here. `:` is the
@@ -340,8 +357,10 @@ while read -r local_ref local_sha remote_ref remote_sha; do
 		[ "$new_count" -gt 0 ] || continue
 		git diff --no-renames --name-only "$remote_sha" "$commit" >>"$files_file"
 		ref_audit="$(git rev-parse --verify -q "${remote_sha}^{commit}")" || ref_audit=forced
+		ref_ledger="$remote_sha"
 	else
 		ref_audit=forced
+		ref_ledger="$(landing_base "$commit")"
 		# `--remotes=<name>` matches nothing when git was handed a URL, not a
 		# remote name: the whole history then counts as new, i.e. "full".
 		new_count="$(git rev-list --count "$commit" --not --remotes="${remote_name}" 2>/dev/null || echo "$((MAX_LISTED + 1))")"
@@ -365,6 +384,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
 		exit 1
 	fi
 	gated_any=1
+	add_ledger_base "$ref_ledger"
 	# The local refs this push publishes at HEAD: a bank commit must land ON them
 	# (see step 1, exit 3), or the re-push still sends the pre-bank sha.
 	case " $gated_refs " in *" $local_ref "*) ;; *) gated_refs="$gated_refs $local_ref" ;; esac
@@ -433,6 +453,7 @@ if [ "$gated_any" -eq 0 ] && [ "$release_needs_gate" -eq 0 ]; then
 fi
 # A release gated with no new commit has no remote range: the audit runs.
 [ -n "$audit_key" ] || audit_key=forced
+[ -n "$ledger_bases" ] || add_ledger_base "$(landing_base "$head_sha")"
 
 case "$remote_class" in
 	internal) say "remote: internal (${remote_name:-?})." ;;
@@ -477,17 +498,35 @@ else
 	audit_base="$audit_key"
 fi
 say "dependency audit base: $([ "$audit_key" = forced ] && echo '<none — the audit runs>' || echo "$audit_key")"
+say "crap ledger judged against: ${ledger_bases:-<resolved by ci:local on this host>}"
 
-# ── the green cache: this sha already passed at this level and audit base ───
-# A line is `<sha> <level> audit:<forced|base sha>`. The audit decision is a
-# function of (sha, base) — whether the pushed range carries a lockfile /
+# ── the green cache: this sha already passed at this level and these bases ──
+# A line is `<sha> <level> audit:<forced|base sha> ledger:<sha,sha…>`. The
+# audit decision is a function of (sha, base) — whether the pushed range carries a lockfile /
 # manifest / vendor change — so a verdict is reused only for the SAME base, or
 # from a `forced` run (the audit ran whatever the base). A verdict that skipped
 # the audit against base A never answers for a push whose range from base B
-# carries a lockfile bump. Lines without the audit field (older hook) never match.
-if [ "$level" = hermetic ]; then levels='(full|hermetic)'; else levels='full'; fi
+# carries a lockfile bump. The ledger verdict is a function of its bases, forced
+# audit or not: EVERY base this push needs must be among those the green was
+# judged against, and a push whose bases are unknown reuses nothing. Lines
+# without either field (older hook) never match.
+green_answers() {
+	awk -v sha="$head_sha" -v level="$level" -v audit="$audit_key" -v need="$ledger_bases" '
+		$1 != sha || ($2 != "full" && $2 != level) { next }
+		$3 != "audit:forced" && $3 != "audit:" audit { next }
+		$4 !~ /^ledger:/ { next }
+		{
+			have = "," substr($4, 8) ","
+			n = split(need, base, ",")
+			missing = (n == 0)
+			for (i = 1; i <= n; i++) if (index(have, "," base[i] ",") == 0) missing = 1
+			if (!missing) { found = 1; exit }
+		}
+		END { exit !found }
+	' "$green_file"
+}
 if [ -f "$green_file" ]; then
-	if grep -Eq "^$head_sha $levels audit:(forced|$audit_key)\$" "$green_file"; then
+	if green_answers; then
 		# Same sha, same content (the clean-tree check below ran when it was
 		# recorded) — a second remote or a second ref gets the same verdict.
 		if [ -z "$(git status --porcelain --untracked-files=no)" ]; then
@@ -724,7 +763,8 @@ if [ "$level" = full ]; then
 else
 	set -- --docker --hermetic
 fi
-bun run ci:local "$@" --ref "$head_sha" --audit-base "$audit_base" --summary "$summary_file" </dev/null
+bun run ci:local "$@" --ref "$head_sha" --audit-base "$audit_base" \
+	${ledger_bases:+--ledger-base "$ledger_bases"} --summary "$summary_file" </dev/null
 ci_code=$?
 if [ "$ci_code" -ne 0 ]; then
 	rule
@@ -747,7 +787,7 @@ fi
 # Remember the verdict for the next remote/ref of this sha (last 50 kept).
 {
 	[ -f "$green_file" ] && tail -n 49 "$green_file"
-	printf '%s %s audit:%s\n' "$head_sha" "$level" "$audit_key"
+	printf '%s %s audit:%s ledger:%s\n' "$head_sha" "$level" "$audit_key" "$ledger_bases"
 } >"$green_file.tmp" && mv "$green_file.tmp" "$green_file"
 say "GREEN ($level) — pushing $head_sha."
 exit 0

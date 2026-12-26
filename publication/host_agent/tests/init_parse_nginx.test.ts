@@ -4,6 +4,7 @@
  * includes, http{}, servers, maps, the run user, `-v`.
  */
 import { describe, expect, test } from 'bun:test';
+import { OUR_MAP_VARIABLES } from '../src/provision/init/observe';
 import {
   confDIncludedInHttp,
   expandIncludes,
@@ -21,7 +22,6 @@ import {
   splitNginxT,
   tokenizeNginx,
 } from '../src/provision/init/parse/nginx';
-import { OUR_MAP_VARIABLES } from '../src/provision/init/observe';
 import { fixture } from './fixtures/init/load';
 
 const REFERENCE = '/etc/dedalo_publication_host/museum_org/web.nginx.con[f]';

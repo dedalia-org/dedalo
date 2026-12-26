@@ -277,9 +277,9 @@ DEDALO_AV_FASTSTART_PATH="/usr/bin/qt-faststart"
 		typeLabel: 'int',
 		doc: `This parameter defines how many bytes of cut audiovisual fragments Dédalo keeps, per folder.
 
-Every audiovisual index entry has "Download fragment" buttons. A click cuts the excerpt of the recording that the entry describes and saves it in a \`fragments\` folder beside the recording's web copy, so the next click on the same entry can be served again. These files are copies, not archival media: when a folder would hold more than this many bytes, the oldest fragments are deleted, and they are cut again the next time someone asks for them. The fragment just cut is always kept.
+Every audiovisual index entry has "Download fragment" buttons. A click cuts the excerpt of the recording that the entry describes and saves it in a \`fragments\` folder beside the recording's web copy, where the browser downloads it from. Every click cuts the excerpt again, also when its file is still there. These files are copies, not archival media: when a folder would hold more than this many bytes, or more than 64 files (a fixed limit), the oldest fragments are deleted. The fragment just cut is always kept.
 
-Two gigabytes by default. Lower it on a small media volume; raise it when the same excerpts are downloaded again and again.
+Two gigabytes by default. Lower it on a small media volume. Raising it does not make a repeated download faster; it only leaves more time to finish the download of a long excerpt while others are being cut.
 
 \`\`\`bash
 DEDALO_AV_FRAGMENT_CACHE_BYTES=2147483648
@@ -402,23 +402,6 @@ By default Dédalo uses \`/usr/bin\` (the location the system packages install t
 DEDALO_BINARY_BASE="/usr/local/bin"
 \`\`\``,
 	},
-	DEDALO_FILE_BIN_PATH: {
-		type: 'string',
-		scope: 'operator',
-		default: (get: CatalogGet) => `${get('DEDALO_BINARY_BASE')}/file`,
-		defaultDoc: '`<DEDALO_BINARY_BASE>/file`',
-		heading: 'External binaries',
-		typeLabel: 'string',
-		doc: `This parameter defines the path to the \`file\` utility in the server, the program that reports the type of a file from its content.
-
-The path is derived from DEDALO_BINARY_BASE and is resolved together with the rest of the external binaries when the server boots, so on a standard install there is nothing to set. Point it at an explicit location only when the utility is not installed alongside the other binaries.
-
-Note that Dédalo does not depend on it to accept an upload: the upload endpoint validates every file by reading its signature bytes with its own detector and refuses anything whose content does not match the declared extension, so an install without this utility still uploads and processes media normally.
-
-\`\`\`bash
-DEDALO_FILE_BIN_PATH="/usr/bin/file"
-\`\`\``,
-	},
 	DEDALO_GEO_DEFAULT_LAT: {
 		type: 'number',
 		scope: 'operator',
@@ -485,7 +468,7 @@ DEDALO_GEO_DEFAULT_ZOOM="2"
 		typeLabel: 'string',
 		doc: `This parameter names the directory, inside the media directory, that holds self-contained HTML copies generated from records — the single files an institution hands to a visitor or publishes beside a catalogue.
 
-The directory is created and verified when the server starts, along with the rest of the media directories, so it always carries the same owner and permissions as the rest of the tree instead of being minted by whichever process happens to write there first. Images uploaded from the rich-text editor's toolbar are stored here and embedded in the text by URL. Each file is named after the record it was inserted into (\`<name>_<section_tipo>_<section_id>.<ext>\`), so an anonymous visitor can read it exactly while that record is published (see \`DEDALO_MEDIA_PUBLIC_QUALITIES\`).
+The directory is created and verified when the server starts, along with the rest of the media directories, so it always carries the same owner and permissions as the rest of the tree instead of being minted by whichever process happens to write there first. Nothing in this engine writes into it yet: the folder is reserved, and it is not one of the public folders (\`DEDALO_MEDIA_PUBLIC_QUALITIES\`). The images uploaded from the rich-text editor's toolbar are elsewhere, in the \`DEDALO_IMAGE_WEB_FOLDER\` of the image directory.
 
 Change the value only to match a directory an install already carries. It names the folder Dédalo provisions — it does not move files that are already sitting in the old one, and it is a single folder name (a leading slash is optional and removed), never a path: the media directory is the only place this can live.
 
@@ -521,22 +504,14 @@ ImageMagick is deliberately NOT used for this. Dédalo runs ImageMagick under a 
 
 Install librsvg (\`brew install librsvg\`, \`apt install librsvg2-bin\`) and the path is derived from DEDALO_BINARY_BASE, so no configuration is needed. Set this key only to point at a binary in a non-standard location. Without it, SVG records keep working — upload, storage, display and download are unaffected — but their thumbnail cannot be built, and the media-versions panel says so.
 
+Every SVG is drawn to fit a box of 1024 × 1024 pixels, keeping its proportions, so an SVG thumbnail is never larger than that, even on an installation with a larger thumbnail size. An SVG file larger than 32 MB is not drawn: the record keeps the file, without a thumbnail.
+
 \`\`\`bash
 DEDALO_RSVG_CONVERT_PATH="/usr/bin/rsvg-convert"
 \`\`\``,
 	},
-	DEDALO_SVG_THUMB_DPI: {
-		type: 'number',
-		scope: 'operator',
-		default: 150,
-		heading: 'SVG',
-		typeLabel: 'int',
-		doc: `This parameter defines the resolution, in dots per inch, at which an SVG is rendered before it is reduced to a thumbnail. A vector file has no pixels of its own, so a resolution has to be chosen for it; 150 dpi is enough for a crisp thumbnail without rendering a needlessly large intermediate image.
-
-\`\`\`bash
-DEDALO_SVG_THUMB_DPI=150
-\`\`\``,
-	},
+	// DEDALO_SVG_THUMB_DPI retired 2026-12-23 (owner decision, RDA-325): the drawing's size comes
+	// from its 1024 px box (engine/svg.ts). A line left in ../private/.env is ignored.
 	// --- ImageMagick resource ceilings (audit MEDIA-01) --------------------------
 	// The shipped policy.xml (src/core/media/engine/imagemagick-policy/) is the HARD
 	// ceiling; these keys are the OPERATING limit spliced into every ImageMagick argv
@@ -647,6 +622,7 @@ DEDALO_MAGICK_LIMIT_LIST_LENGTH=4096
 	},
 	DEDALO_MAGICK_LIMIT_TIME: {
 		type: 'number',
+		timerUnit: 's',
 		scope: 'operator',
 		default: 900,
 		heading: 'ImageMagick resource limits',
@@ -752,8 +728,10 @@ DEDALO_IMAGE_EXTENSION="jpg"
 
 Dédalo will use this parameter to identify the file format of the original files uploaded by the users before compress it to the standard defined in the DEDALO_IMAGE_EXTENSION parameter.
 
+The list has two uses. It names the originals Dédalo looks for on disk, and it names the formats the upload offers. A format whose content Dédalo cannot check is never offered, and an upload of one is refused: \`raw\` is such a format. It stays in the list so that the \`.raw\` originals an older installation holds are still found; do not remove it if you have any.
+
 \`\`\`bash
-DEDALO_IMAGE_EXTENSIONS_SUPPORTED=["jpg","jpeg","png","tif","tiff","bmp","psd","raw","webp","heic"]
+DEDALO_IMAGE_EXTENSIONS_SUPPORTED=["jpg","jpeg","png","tif","tiff","bmp","psd","raw","webp","heic","avif"]
 \`\`\``,
 	},
 	DEDALO_IMAGE_FOLDER: {
@@ -772,9 +750,11 @@ DEDALO_IMAGE_FOLDER="/image"
 		type: 'number',
 		scope: 'operator',
 		default: 150,
-		heading: 'Image',
+		heading: 'PDF',
 		typeLabel: 'int',
-		doc: `This parameter defines the resolution in pixels per inch that will be used in the image compression to be apply when the images will be printed.
+		doc: `This parameter defines the density, in dots per inch, at which the first page of a PDF is rendered to make its cover image. In spite of its name, no image file uses it: the size and the resolution of an image version come from its quality.
+
+The cover is made while the person who uploaded the PDF waits. Twice the density is four times the pixels, so a higher value takes longer, and the cover of a large page can go over \`DEDALO_MAGICK_LIMIT_WIDTH\` or \`DEDALO_MAGICK_LIMIT_HEIGHT\`: the PDF is then stored without a cover.
 
 \`\`\`bash
 DEDALO_IMAGE_PRINT_DPI=150
@@ -874,10 +854,10 @@ DEDALO_IMAGE_WEB_FOLDER="/web"
 		defaultDoc: '`<DEDALO_BINARY_BASE>/magick`',
 		heading: 'Image',
 		typeLabel: 'string',
-		doc: `This parameter defines the path to image magick library in the server (when image magick library is installed)
+		doc: `This parameter defines the full path of the ImageMagick program, \`magick\`: the program itself, never the directory that holds it. The engine runs this value as a command, so a directory (\`/usr/bin/\`, the v6 form) makes every image operation fail. Set it only when the program is not in \`DEDALO_BINARY_BASE\`.
 
 \`\`\`bash
-DEDALO_MAGICK_PATH="/usr/bin/"
+DEDALO_MAGICK_PATH="/usr/bin/magick"
 \`\`\``,
 	},
 	DEDALO_MEDIA_DIR: {
@@ -925,7 +905,7 @@ DEDALO_MEDIA_EXPORT_BASE="https://my_institution.org/dedalo/media"
 
 Unlike media jobs, these conversions happen while somebody waits: the preview of a file being uploaded, a regenerated thumbnail, a rotation. Each one is already limited in how much memory and disk it may use (see the \`DEDALO_MAGICK_LIMIT_*\` parameters), but that limit applies to ONE conversion, and a large photograph can legitimately use all of it. Without this parameter, ten simultaneous uploads meant ten simultaneous conversions, each allowed to spend the whole budget, and the server ran out of disk while every upload waited.
 
-With it, a conversion that arrives when the lanes are busy waits for a free one and then runs normally. Nothing is lost and nobody is refused, unless the wait exceeds \`DEDALO_MEDIA_CONVERT_QUEUE_SECONDS\`.
+With it, a conversion that arrives when the lanes are busy waits for a free one and then runs normally. Nothing is lost. A conversion is refused ("too many requests, try again") in two cases: its wait exceeds \`DEDALO_MEDIA_CONVERT_QUEUE_SECONDS\`, or the queue is already full — it holds 8 conversions per lane, and never fewer than 16 — and then it is refused at once.
 
 By default Dédalo runs 2 conversions at a time. Raise it on a server with cores and disk to spare and many people uploading at once; lower it to 1 on a small machine that also serves the public website. Values below 1 are raised to 1.
 
@@ -990,6 +970,7 @@ DEDALO_MEDIA_COPY_MAX_DELETE_SHARE=0.5
 	},
 	DEDALO_MEDIA_CONVERT_QUEUE_SECONDS: {
 		type: 'number',
+		timerUnit: 's',
 		scope: 'operator',
 		default: 120,
 		heading: 'Defining how long a conversion waits for a free lane',
@@ -999,6 +980,8 @@ DEDALO_MEDIA_COPY_MAX_DELETE_SHARE=0.5
 Waiting is not free: the person's browser is holding a connection open while it waits. When the server is so busy that the wait becomes long, answering "too many requests, try again" is more useful than an operation that eventually times out with no explanation. The client can retry, and the record is untouched — the original file is never modified by a conversion.
 
 By default Dédalo waits up to 120 seconds. Raise it on an installation that ingests large masters in bulk and prefers slow success to a refusal; lower it on an interactive installation where a quick answer matters more.
+
+A conversion can also be refused AT ONCE, without waiting: when the queue is full. The queue holds 8 conversions per lane, and never fewer than 16. The server log then says \`queue full\` and names these two parameters. Raising the wait does not help there — it keeps the queue full for longer; raise \`DEDALO_MEDIA_CONVERT_CONCURRENCY\` instead.
 
 \`\`\`bash
 DEDALO_MEDIA_CONVERT_QUEUE_SECONDS=120
@@ -1015,7 +998,7 @@ DEDALO_MEDIA_CONVERT_QUEUE_SECONDS=120
 
 Video work is the heaviest thing this server does, and not all of it happens in a media job: two actions of the audiovisual component run WHILE THE PERSON WAITS — creating a posterframe, and cutting the fragment an index entry points at. Those belong to no job lane, so before this parameter existed the only limit on how many transcodes a server ran at once was how many people pressed the button.
 
-With it, every ffmpeg the engine starts — the jobs and the two interactive actions alike — takes one of these lanes; one that arrives when they are all busy waits, and is refused with "too many requests" if the wait exceeds \`DEDALO_MEDIA_AV_QUEUE_SECONDS\`.
+With it, every ffmpeg the engine starts — the jobs and the two interactive actions alike — takes one of these lanes; one that arrives when they are all busy waits, and is refused with "too many requests" if the wait exceeds \`DEDALO_MEDIA_AV_QUEUE_SECONDS\`, or at once if the queue is already full (it holds 8 conversions per lane, and never fewer than 16).
 
 By default Dédalo allows one more than the media-job lanes (\`DEDALO_MEDIA_JOB_CONCURRENCY\`), so a full job queue still leaves room for one interactive fragment. Raise both together on a machine with cores to spare; lower this to 1 on a small server. Values below 1 are raised to 1.
 
@@ -1025,6 +1008,7 @@ DEDALO_MEDIA_AV_CONCURRENCY=4
 	},
 	DEDALO_MEDIA_AV_QUEUE_SECONDS: {
 		type: 'number',
+		timerUnit: 's',
 		scope: 'operator',
 		default: 120,
 		heading: 'Defining how long an audio or video conversion waits for a free lane',
@@ -1034,6 +1018,8 @@ DEDALO_MEDIA_AV_CONCURRENCY=4
 It exists for the two audiovisual actions that run while somebody waits (the posterframe and the fragment download): when every lane is busy transcoding, answering "too many requests, try again" is more useful than a browser holding a connection open for an hour. Nothing is lost — the original file is never modified, and the person can repeat the action.
 
 A queued media JOB is refused the same way, and its failure is reported in the job's own status, so raise this value on an installation that ingests long interviews in bulk and prefers a slow success to a refusal.
+
+A conversion can also be refused AT ONCE, without waiting: when the queue is full. The queue holds 8 conversions per lane, and never fewer than 16. The server log then says \`queue full\` and names these two parameters. Raising the wait does not help there — it keeps the queue full for longer; raise \`DEDALO_MEDIA_AV_CONCURRENCY\` instead.
 
 \`\`\`bash
 DEDALO_MEDIA_AV_QUEUE_SECONDS=120
@@ -1063,11 +1049,13 @@ DEDALO_MEDIA_JOB_CONCURRENCY=3
 		typeLabel: 'string',
 		doc: `This parameter defines the directory holding the process files of the media jobs.
 
-Every media job writes a small JSON file with its state (progress, errors, result) that the client polls while it waits, and that lets a job be resumed after a restart. Terminal files are pruned automatically.
+Every media job writes a small JSON file with its state (progress, errors, result) that the client polls while it waits. The files are a record, not a queue: a restart of the server INTERRUPTS the running and the waiting jobs, which are marked as interrupted and never continue by themselves. The original file is untouched; ask for the version again. Files of finished jobs are pruned automatically.
 
 By default Dédalo writes them to \`processes/\` inside the private directory, which the server creates on demand. Change it when the private directory is on a read-only or network volume, or when several installations share one host and their job files must stay apart. The server needs read/write access to the directory as its owner.
 
 The directory also holds the audio/video build locks (\`component_locks/\`): one build per field at a time. When several server instances serve the SAME installation and media files, they must all use ONE shared processes directory, on a filesystem with atomic exclusive file creation, link, rename and directory removal (any local disk; NFS version 3 or later) — otherwise each instance can start a build of the same field. An NFS share must be mounted WITHOUT caching: \`lookupcache=none,actimeo=0\` (or \`lookupcache=none,noac\`), and never \`nocto\` — a client that caches lookups or attributes can see a stale heartbeat and take a live build's lock. On Linux the server checks the mount at boot and refuses to start (and every build refuses) when one of these options is missing. Every instance must run as a user that can read and write that directory: a lock an instance cannot read counts as BUSY and is never taken over (the log names the file and the error), so a permissions mistake shows up as a field that stays busy, never as two builds at once. The lock calls wait on that filesystem: on an NFS share mounted \`hard\` (the default), a server that stops answering freezes every instance until it answers, so mount it \`soft\` with a timeout (for example \`soft,timeo=50,retrans=2\`), or keep the directory on local disk with a single instance.
+
+The file system of this directory must have **hard links**, also with a single server instance: exFAT, FAT and some network shares do not work. Dédalo takes the lock of a media field with a hard link, so without them every upload, new version, deletion and restoration of media is refused, and the error says that the file system has no hard links. The server checks it at every start: it starts anyway, and its log and the *System info* panel in Maintenance name the directory and what to do.
 
 \`\`\`bash
 DEDALO_MEDIA_PROCESSES_DIR="/var/lib/dedalo/processes"
@@ -1572,6 +1560,8 @@ A file arriving in chunks is written there piece by piece, under a subdirectory 
 
 The default is \`upload/service_upload/tmp\`, and there is normally no reason to change it. A change is only useful to move the staging tree to a different subdirectory of the media volume — it must stay inside it, because the final move has to be a rename on the same filesystem, not a copy.
 
+Do not run a cleanup job of your own over this directory. Dédalo removes abandoned uploads itself, after 24 hours without a change, and keeps the finished files that users have staged for a later import: your job would delete those.
+
 \`\`\`bash
 DEDALO_UPLOAD_TMP_SUBDIR="upload/service_upload/tmp"
 \`\`\``,
@@ -1589,7 +1579,7 @@ DEDALO_UPLOAD_TMP_SUBDIR="upload/service_upload/tmp"
 
 Unset, the fallback is bound to conditions a production install cannot meet, so it needs no flag: it answers ONLY on the development TCP listener (production serves through a unix socket) and ONLY while media protection is unconfigured (once it is, the generated rules are authoritative and the engine must never undercut them).
 
-Set the key only to override that decision. \`true\` FORCES the fallback on for every listener, the production socket included, serving every file under the media root to any logged-in session with no per-record or per-project check — never do this on a shared or public host; the server logs a loud warning when you do. \`false\` forces it off even in development.
+Set the key only to override that decision. \`true\` forces the fallback on for every logged-in session with no per-record or per-project check, but it never reopens a gate: once a media access mode is chosen the key is ignored, and while none is chosen the default still keeps the route off the production socket. It reaches the socket only where protection is switched off (\`DEDALO_MEDIA_ACCESS_MODE=false\`) — never do this on a shared or public host; the server logs a loud warning then. \`false\` forces it off even in development.
 
 \`\`\`bash
 MEDIA_DEV_ROUTE_ENABLED=false
@@ -1600,16 +1590,22 @@ MEDIA_DEV_ROUTE_ENABLED=false
 		scope: 'operator',
 		default: () => legacyAwareDefaultDir('MEDIA_PATH', ['media'], ['media']),
 		defaultDoc:
-			'`<private dir>/media` — auto-derived; a legacy `<install dir>/media` holding files keeps being used (with a start-up warning) so nothing moves',
+			'`<private dir>/media` — auto-derived; a legacy `<install dir>/media` that held files at the first start keeps being used (with a start-up warning) so nothing moves',
 		heading: 'Defining media base path',
 		typeLabel: 'string',
 		doc: `This parameter defines the root media directory in the directory tree.
 
-Unset, it defaults to \`media\` inside the private directory — OUTSIDE the code tree, because a code update replaces the whole install directory and must never carry the media library away with the old code. Installs that already keep their media at the legacy in-tree \`<install dir>/media\` location are not moved: while that directory holds files and this key is unset, it keeps being used and the server logs a one-line warning naming this key as the fix. Set the key (and move the directory) to end the warning.
+Unset, it defaults to \`media\` inside the private directory — OUTSIDE the code tree, because a code update replaces the whole install directory and must never carry the media library away with the old code. Installs that already keep their media at the legacy in-tree \`<install dir>/media\` location are not moved: that directory keeps being used, and the server logs a one-line warning naming this key as the fix. The choice between the two places is made ONCE, at the first start with this key unset, and recorded: moving, emptying or filling either directory later does not change it. To move the media, do both steps: move the directory AND set this key to its new location, then restart.
 
-The directory can be set to any path. The server needs read/write access to this directory as its owner. Unset in dev leaves media handling disabled.
+The directory can be set to any path. The server needs read/write access to this directory as its owner. The web server must serve this same directory: if you change this key, change the web server's media path too.
 
-The installer creates the media directories inside it, even before the first file arrives. Dédalo relies on this: a root that holds none of them is read as a volume that is not mounted (or a root that was never installed), and nothing is written there. An upload, an import, an archive restore and the publication of files are refused (*Media storage is not configured on this server*; the server log names the directory and the remedy), instead of leaving files on the system disk where the mounted volume would later hide them. The same is asked of each media type directory (\`image\`, \`av\`…), which may be a volume of its own. Mount the volume and repeat the action. A publication to a database does publish its records, and its result says that their media are still closed to the public: use *Rebuild media index* in Maintenance once the volume is back. To start on a new, empty root, run the installer, or create one media type directory in it (for example \`image\`) and restart the server, which creates the rest.
+The volume must have **hard links**. exFAT and FAT do not have them, and neither do some network shares (SMB in particular). This applies to the media root, to a media type directory mounted on a volume of its own, and to the directory of the media job process files (\`DEDALO_MEDIA_PROCESSES_DIR\`). At every start the server makes and deletes one test link in each of them. When a directory has no hard links the server still starts; its log names the directory, the reason and what to do, and the *System info* panel in Maintenance shows the same.
+
+The installer creates the media directories inside it, even before the first file arrives. Dédalo relies on this: a root that holds none of them is read as a volume that is not mounted (or a root that was never installed), and nothing is written there. An upload, an import, an archive restore and the publication of files are refused (*Media storage is not configured on this server*; the server log names the directory and the remedy), instead of leaving files on the system disk where the mounted volume would later hide them. The same is asked of each media type directory (\`image\`, \`av\`…), which may be a volume of its own. Mount the volume and repeat the action.
+
+On a production installation, put a media type directory on another volume by MOUNTING it there (a bind mount works too), for example at \`<media>/av\`. Do not use a symbolic link: the service may write only to its own directories, so the server **refuses to start** while the media root, or a directory directly under it, is a link that leads out of them. The message names the link and where it leads: remove the link and mount that volume at the same place. Only where the service is not confined that way (a developer installation) may a media type directory be a symbolic link to a directory on another volume, and there the link must belong to the account that owns the directory it leads to. The web server follows a link only when both have the same owner: a link made by \`root\` belongs to \`root\`, and every file behind it answers 403 (\`chown -h\` changes the owner of the link itself). A directory INSIDE it may not be a link (a quality such as \`original\`, or one of the numbered folders that hold the files): Dédalo refuses to read or write the files behind such a link. Mount the volume at that place instead. When the server starts it names in the log each quality directory that is a link.
+
+A publication to a database does publish its records, and its result says that their media are still closed to the public: use *Rebuild media index* in Maintenance once the volume is back. To start on a new, empty root, run the installer, or create one media type directory in it (for example \`image\`) and restart the server, which creates the rest.
 
 Two cases cannot be told apart from a mounted volume: a mount point where media directories were already created on the system disk, and a media type volume that was missing while the server started, because the start-up pass completes its directories. To be safe, make the bare mount point unwritable for the service user.
 
@@ -1643,7 +1639,7 @@ MEDIA_TREE_BOOT_BUDGET_MS=5000
 		defaultDoc: '`<DEDALO_BINARY_BASE>/pdftotext`',
 		heading: 'PDF',
 		typeLabel: 'string',
-		doc: `This parameter defines the path to the library, usually [xpdf](http://www.xpdfreader.com/download.html) (pdftotext), to be used for process the pdf to extract the information, this library will be used get the text fo the pdf files and store in the component_text_area. The text will be use to search inside the pdf information.
+		doc: `This parameter defines the path to the library, usually Poppler (\`pdftotext\`, package \`poppler-utils\`), to be used for process the pdf to extract the information, this library will be used get the text fo the pdf files and store in the component_text_area. The text will be use to search inside the pdf information.
 
 \`\`\`bash
 PDF_AUTOMATIC_TRANSCRIPTION_ENGINE="/usr/bin/pdftotext"
@@ -1679,6 +1675,25 @@ Tesseract is installed together with ocrmypdf, in the same directory, so the pat
 
 \`\`\`bash
 DEDALO_TESSERACT_PATH="/usr/bin/tesseract"
+\`\`\``,
+	},
+	DEDALO_PDF_OCR_WORKERS: {
+		type: 'number',
+		scope: 'operator',
+		default: 1,
+		clamp: { min: 1, max: 64 },
+		heading: 'PDF',
+		typeLabel: 'int',
+		doc: `This parameter defines how many pages of one scanned PDF Dédalo recognises at the same time.
+
+By default it is 1: a long scan is read page by page, on one processor core, and the rest of the server stays responsive. On a machine with cores to spare, a higher value finishes a long scan sooner: with 4, up to four pages are read at once.
+
+Count the whole load before raising it. Each worker uses one core and some hundreds of MB of memory on large pages, and several OCR can run together: at most DEDALO_MEDIA_JOB_CONCURRENCY × this value pages are read at once (3 × 4 = 12 with the default concurrency). A page that takes more than 120 seconds is left without text, so too many workers on a busy server can lose text, not only time.
+
+The value is a whole number from 1 to 64; one outside that range is moved to the nearest limit. Restart the server after changing it.
+
+\`\`\`bash
+DEDALO_PDF_OCR_WORKERS=1
 \`\`\``,
 	},
 } as const satisfies Record<string, CatalogEntry>;

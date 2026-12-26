@@ -26,6 +26,13 @@
  *     missing literals. SHRINK-ONLY: entries may be removed (by defining the
  *     key), never added; a stale entry (no longer referenced, or now defined)
  *     fails.
+ *  4b. two wrong-word checks a machine can make (RDA-1210, 1211): words that must
+ *     differ do not share one translation (WORDS_APART), and a catalog in a
+ *     non-Latin script carries no Latin word its master string lacks;
+ *  4c. what else shows a wrong text without knowing the language: a translation with
+ *     fewer sentences than its master, a lost number, a phrase pasted from an unrelated
+ *     language, an HTML entity, a button named otherwise than it is labelled. A master
+ *     reworded within the same number of sentences is NOT caught: re-translate it by hand;
  *  5. tool labels (tools/<tool>/register.json → dd1372) — every lang of a
  *     label name carries the same fill-placeholder multiset (`{n}` ≡ `%s`).
  *
@@ -90,11 +97,116 @@ const UNCATALOGED_CLIENT_KEYS: ReadonlySet<string> = new Set([
 	'style',
 	'tool_print_confirm_n',
 	'tool_print_rendering',
-	'tool_print_too_many',
 	'error_report', // no call-site literal at all
-	'show_more',
 	'theme_toggle',
 ]);
+
+/**
+ * Words a user must be able to tell apart: no catalog gives two of them one translation. French
+ * `next` read « Supprimer » (its `delete`), `file` « Télécharger » (its `download`) and Italian
+ * `less_than_or_equal` « Minore di » (its `less_than`) — RDA-1210.
+ */
+const WORDS_APART = [
+	...['and', 'back', 'build', 'cancel', 'close', 'contains', 'copy', 'day', 'delete', 'download'],
+	...['edit', 'empty', 'fail_to_save', 'file', 'greater_than', 'greater_than_or_equal', 'hour'],
+	...['import', 'less_than', 'less_than_or_equal', 'literal', 'loading', 'month', 'new', 'next'],
+	...['no', 'or', 'password', 'previous', 'print', 'publish', 'reset', 'save', 'saved', 'search'],
+	...['situation', 'state', 'terms', 'upload', 'year', 'yes'],
+] as const;
+
+/** Catalogs not written in the Latin script. */
+const NON_LATIN = ['ara', 'ben', 'chi', 'ell', 'hin', 'jpn', 'kor', 'nep', 'rus', 'urd'];
+
+/** Latin words a translator keeps on purpose, though the master string words it otherwise. */
+const KEPT_LATIN_WORDS: ReadonlySet<string> = new Set(['tables', 'endpoints']);
+
+/** Languages near enough to share a phrase word for word; any other pair that does is a paste. */
+const LANGUAGE_FAMILY: Readonly<Record<string, string>> = {
+	...{ cat: 'romance', fra: 'romance', ita: 'romance', por: 'romance', spa: 'romance' },
+	...{ hin: 'devanagari', nep: 'devanagari' },
+};
+
+/** A number a language words instead of writing it: Arabic « one day old ». */
+const NUMBER_WORDED: ReadonlySet<string> = new Set(['lg-ara maintenance_map_day_old']);
+
+/** How many sentences a text has. Greek asks with « ; » and Hindi, Urdu, Chinese… end their own way. */
+function sentenceCount(text: string): number {
+	return text
+		.replace(/\$?\{[^}]*\}|%s/g, 'X')
+		.replace(/\b(?:e\.g|i\.e)\./g, '')
+		.split(/[.?!…;]+(?=[\s"”»)]|$)|[。！？।۔؟]/)
+		.filter((sentence) => /[\p{L}\p{N}]/u.test(sentence)).length;
+}
+
+/**
+ * Entries with fewer sentences than their master: a text the master outgrew (the Optimize tables
+ * help did not say that indexes are dropped, RDA-1261) or one that belongs to another key (RDA-1110).
+ */
+function shortenedEntries(map: Record<string, string>, master: Record<string, string>): string[] {
+	const sentences = (text: string): number => sentenceCount(text.replaceAll(';', ','));
+	return Object.entries(map)
+		.filter(([key, text]) => {
+			const expected = sentences(master[key] ?? '');
+			return expected > 1 && sentenceCount(text) < expected;
+		})
+		.map(([key, text]) => `${key}: ${text}`);
+}
+
+/** The numbers of a text, whatever digits it writes them with. */
+function numbersOf(text: string): string[] {
+	const latin = text.replace(/[०-९০-৯]/g, (digit) => String((digit.charCodeAt(0) & 0xf) - 6));
+	return latin.match(/\d+/g) ?? [];
+}
+
+/** Entries that lost a number of their master (« Importar MARC 22 », RDA-1111). */
+function lostNumbers(map: Record<string, string>, master: Record<string, string>): string[] {
+	return Object.entries(map)
+		.filter(([key, text]) => {
+			const found = new Set(numbersOf(text));
+			return numbersOf(master[key] ?? '').some((number) => !found.has(number));
+		})
+		.map(([key, text]) => `${key}: ${text}`);
+}
+
+/** Phrases (two words and more) two unrelated languages share and the master does not say. */
+function pastedPhrases(catalogs: readonly Catalog[], master: Record<string, string>): string[] {
+	const firstSeen = new Map<string, string>();
+	const pasted: string[] = [];
+	for (const { lang, map } of catalogs) {
+		const family = LANGUAGE_FAMILY[lang.slice(3)] ?? lang;
+		for (const [key, text] of Object.entries(map)) {
+			if (!text.trim().includes(' ') || text === master[key]) continue;
+			const seen = firstSeen.get(`${key}\n${text}`);
+			if (seen !== undefined && seen !== family) pasted.push(`${lang} ${key}: ${text}`);
+			firstSeen.set(`${key}\n${text}`, family);
+		}
+	}
+	return pasted;
+}
+
+/** The pairs of WORDS_APART one catalog translates with the same words. */
+function confusedWords(map: Record<string, string>): string[] {
+	const byText = new Map<string, string>();
+	const confused: string[] = [];
+	for (const key of WORDS_APART) {
+		const text = (map[key] ?? '').toLowerCase().replace(/[\s.…!]/g, '');
+		const other = byText.get(text);
+		if (other !== undefined && text !== '') confused.push(`${other} = ${key} (${map[key]})`);
+		byText.set(text, key);
+	}
+	return confused;
+}
+
+/** Latin words (4 letters and more) of a non-Latin catalog that its master strings do not carry. */
+function strayLatinWords(map: Record<string, string>, master: Record<string, string>): string[] {
+	return Object.entries(map).flatMap(([key, text]) => {
+		const source = (master[key] ?? '').toLowerCase();
+		return (text.match(/[A-Za-z]{4,}/g) ?? [])
+			.map((word) => word.toLowerCase())
+			.filter((word) => !source.includes(word) && !KEPT_LATIN_WORDS.has(word))
+			.map((word) => `${key}: ${word}`);
+	});
+}
 
 interface Catalog {
 	lang: string;
@@ -233,6 +345,73 @@ describe('labels tripwire (WC-033 — master.json defines, catalogs translate)',
 			}
 		}
 		expect(drifted).toEqual([]);
+	});
+
+	test('no catalog gives one translation to two words that must differ (RDA-1210)', () => {
+		for (const key of WORDS_APART) expect(masterKeys.has(key), key).toBe(true);
+		expect(catalogs.length).toBeGreaterThan(15);
+		const confused = catalogs.flatMap(({ lang, map }) =>
+			confusedWords(map).map((pair) => `${lang} ${pair}`),
+		);
+		expect(confused).toEqual([]);
+		expect(confusedWords({ delete: 'Supprimer', next: 'Supprimer' })).toHaveLength(1);
+	});
+
+	test('a non-Latin catalog carries no Latin word its master string lacks (RDA-1211)', () => {
+		const nonLatin = catalogs.filter(({ lang }) => NON_LATIN.includes(lang.slice(3)));
+		expect(nonLatin).toHaveLength(NON_LATIN.length);
+		const stray = nonLatin.flatMap(({ lang, map }) =>
+			strayLatinWords(map, master).map((found) => `${lang} ${found}`),
+		);
+		expect(stray, 'a word left untranslated: translate it, or list it in KEPT_LATIN_WORDS').toEqual(
+			[],
+		);
+		expect(strayLatinWords({ a: 'στην langgerger' }, { a: 'in lang' })).toEqual(['a: langgerger']);
+	});
+
+	test('a translation has every sentence of its master (RDA-1110, 1261)', () => {
+		expect(
+			catalogs.flatMap(({ lang, map }) =>
+				shortenedEntries(map, master).map((found) => `${lang} ${found}`),
+			),
+			'a master text gained a sentence, or the entry belongs to another key: translate it again',
+		).toEqual([]);
+		expect(shortenedEntries({ a: 'Solo una.' }, { a: 'One. Two.' })).toHaveLength(1);
+		expect(shortenedEntries({ a: 'Μία; Δύο.' }, { a: 'One? Two.' })).toEqual([]);
+	});
+
+	test('a translation keeps the numbers of its master (RDA-1111)', () => {
+		const lost = catalogs.flatMap(({ lang, map }) =>
+			lostNumbers(map, master).map((found) => `${lang} ${found}`),
+		);
+		expect(lost.filter((found) => !NUMBER_WORDED.has(found.split(':')[0] as string))).toEqual([]);
+		expect(lost).toHaveLength(NUMBER_WORDED.size); // a stale exemption fails
+		expect(lostNumbers({ a: 'MARC 22' }, { a: 'MARC 21' })).toHaveLength(1);
+	});
+
+	test('no phrase is pasted from the catalog of an unrelated language (RDA-1262)', () => {
+		expect(pastedPhrases(catalogs, master)).toEqual([]);
+		const pasted = [
+			{ lang: 'lg-deu', map: { a: 'Leere Auswahl' } },
+			{ lang: 'lg-ita', map: { a: 'Leere Auswahl' } },
+		];
+		expect(pastedPhrases(pasted, { a: 'Empty selection' })).toHaveLength(1);
+	});
+
+	test('no label carries an HTML entity: it is shown as text (RDA-1358)', () => {
+		const escaped = [{ lang: 'master', map: master }, ...catalogs].flatMap(({ lang, map }) =>
+			Object.keys(map)
+				.filter((key) => /&(?:#\d+|#x[0-9a-f]+|[a-z]+);/i.test(map[key] as string))
+				.map((key) => `${lang} ${key}`),
+		);
+		expect(escaped).toEqual([]);
+	});
+
+	test('the truncated-search notice names the button by the button’s own label (RDA-1311)', () => {
+		for (const { lang, map } of [{ lang: 'master', map: master }, ...catalogs]) {
+			const label = (key: string): string => map[key] ?? (master[key] as string);
+			expect(label('thesaurus_search_truncated'), lang).toContain(label('show_more'));
+		}
 	});
 
 	test('every catalog key set is a subset of the master', () => {

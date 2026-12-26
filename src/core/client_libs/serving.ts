@@ -15,8 +15,8 @@
  * staticAssetResponse, exactly as for the rest of the client tree.
  */
 
-import { existsSync } from 'node:fs';
-import { extname } from 'node:path';
+import { existsSync, realpathSync } from 'node:fs';
+import { extname, relative, sep } from 'node:path';
 import { staticAssetResponse } from '../api/static_asset.ts';
 import { edgeFailureResponse } from '../edge/failure.ts';
 import { DedaloError } from '../errors/index.ts';
@@ -75,21 +75,37 @@ function notFound(): Response {
  * 404. Exported so the client_libs tripwire can assert the mapping without
  * standing a server up.
  */
-// SEC7-165: never serve PDF.js QuickJS scripting sandbox assets (vendor tree stays byte-identical).
-function isBlockedPdfjsAsset(id: string, subPath: string): boolean {
-	return (
-		id === 'pdfjs' &&
-		/^(?:build\/pdf\.sandbox\.|web\/wasm\/quickjs-eval\.)/i.test(subPath.replace(/^\/+/, ''))
-	);
+export function resolveClientLibPath(id: string, subPath: string): string | null {
+	return resolveClientLib(id, subPath)?.path ?? null;
 }
 
-export function resolveClientLibPath(id: string, subPath: string): string | null {
+/** A file of a library: the canonical path to open, and its NAME under the library root. */
+interface ClientLibFile {
+	path: string;
+	name: string;
+}
+
+// SEC7-165: never serve PDF.js QuickJS scripting sandbox assets (vendor tree stays
+// byte-identical). Both PDF.js rules judge the NAME of the file that will be opened, never
+// the text of the request: `web/.%2Fviewer.html` opens web/viewer.html too (RDA-271).
+// Case-insensitive, as the file system may be.
+function isBlockedPdfjsAsset(id: string, name: string): boolean {
+	return id === 'pdfjs' && /^(?:build\/pdf\.sandbox\.|web\/wasm\/quickjs-eval\.)/i.test(name);
+}
+
+/** The root of a library this server serves now, or null. */
+function servedLibRoot(id: string): string | null {
 	const lib = registeredClientLib(id);
 	if (lib === null) return null; // ← the allowlist. Nothing else may be reached.
-	if (lib.devOnly === true && !isDevMode()) return null;
-	if (isBlockedPdfjsAsset(id, subPath)) return null;
-	const root = libRoot(id);
-	return root === null ? null : libFileUnder(root, subPath);
+	return lib.devOnly === true && !isDevMode() ? null : libRoot(id);
+}
+
+function resolveClientLib(id: string, subPath: string): ClientLibFile | null {
+	const root = servedLibRoot(id);
+	const path = root === null ? null : libFileUnder(root, subPath);
+	if (root === null || path === null) return null;
+	const name = relative(realpathSync(root), path).replaceAll(sep, '/');
+	return isBlockedPdfjsAsset(id, name) ? null : { path, name };
 }
 
 /** A servable extension, on the path as requested AND on the file actually opened. */
@@ -134,8 +150,8 @@ function parseClientLibTarget(pathname: string): { id: string; subPath: string }
 }
 
 // SEC7-165: refuse direct top-level browser navigation to viewer.html (must be iframe-framed so parent enforces enableScripting:false/disablePreferences:true).
-function isForbiddenPdfjsViewer(id: string, subPath: string, request: Request): boolean {
-	if (id !== 'pdfjs' || subPath !== 'web/viewer.html') return false;
+function isForbiddenPdfjsViewer(id: string, name: string, request: Request): boolean {
+	if (id !== 'pdfjs' || name.toLowerCase() !== 'web/viewer.html') return false;
 	const dest = request.headers.get('sec-fetch-dest');
 	return dest !== null && dest !== 'iframe';
 }
@@ -147,13 +163,13 @@ export async function serveClientLibRequest(
 	if (!pathname.startsWith(CLIENT_LIB_URL_PREFIX)) return null;
 	const target = parseClientLibTarget(pathname);
 	if (target === null) return notFound();
-	if (isForbiddenPdfjsViewer(target.id, target.subPath, request)) {
+	const file = resolveClientLib(target.id, target.subPath);
+	if (file === null) return notFound();
+	if (isForbiddenPdfjsViewer(target.id, file.name, request)) {
 		return new Response('Forbidden', {
 			status: 403,
 			headers: { 'Content-Type': 'text/plain; charset=utf-8' },
 		});
 	}
-	const fullPath = resolveClientLibPath(target.id, target.subPath);
-	if (fullPath === null) return notFound();
-	return (await staticAssetResponse(fullPath, request)) ?? notFound();
+	return (await staticAssetResponse(file.path, request)) ?? notFound();
 }

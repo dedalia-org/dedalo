@@ -297,9 +297,22 @@ describe.if(DB_READY)('deep-path containment: uncovered source tables, exact ans
 		expect(kept.ids).toEqual([A_INT, A_TEXT]);
 	});
 
-	test('several main tables (UNION): falls back to the forward shape, same answer', async () => {
-		const result = await run({ $and: [oneHop('zzcont alpha')] }, SINGLE, [MAIN, 'test3']);
-		expect(result.shape).toBe('forward');
-		expect(result.ids).toEqual([A_INT, A_TEXT]);
+	test('several main tables (UNION): each branch takes its own table’s shape, same answer', async () => {
+		// RDA-159: the filter is rendered per table, so the log's branch walks back alone
+		for (const sections of [
+			[MAIN, 'test3'],
+			['test3', MAIN],
+		]) {
+			const result = await run({ $and: [oneHop('zzcont alpha')] }, SINGLE, sections);
+			expect(result.shape).toBe('containment');
+			expect(result.ids).toEqual([A_INT, A_TEXT]);
+		}
+	});
+
+	test('several main tables read alike: one render, never walked back', async () => {
+		const tables = ['matrix_activity', 'matrix_test'];
+		const kept = await scoped({ $and: [oneHop('zzcont alpha')] }, SINGLE, [], tables);
+		expect(kept.shape).toBe('other');
+		expect(kept.ids).toEqual([A_INT, A_TEXT]);
 	});
 });

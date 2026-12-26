@@ -39,6 +39,7 @@ import {
 	withholdRefusedTagAddresses,
 } from '../../core/components/component_text_area/tag_html.ts';
 import { isJsonObject } from '../../core/concepts/guards.ts';
+import { hasDrawnFeatures } from '../../core/geo/drawn_features.ts';
 import { decodeHtmlEntities } from './default_value.ts';
 import {
 	hasCoordinate,
@@ -171,14 +172,14 @@ export function geojsonPointFallbackLayers(
  * component_text_area::get_geojson_data (:1612-1665): the paired
  * component_geolocation's lib_data layers kept VERBATIM as
  * [{layer_id, text:'', layer_data}] (build_geolocation_data geojson=true,
- * :1765-1799 — text is always '', v5 diffusion format parity); when lib_data
- * is absent, the single-point fallback above. [] when nothing resolves.
+ * :1765-1799 — text is always '', v5 diffusion format parity); when no layer
+ * carries a drawn feature, the single-point fallback above (drawn_features.ts:
+ * the three geo publication paths agree). [] when nothing resolves.
  */
 export function buildGeojsonLayers(geoItems: unknown[] | null): GeojsonLayer[] {
 	const first = firstGeolocationItem(geoItems);
-	const libData = libDataOf(first);
-	if (libData.length > 0) {
-		return libData.map((layer) => ({
+	if (hasDrawnFeatures(first?.lib_data)) {
+		return libDataOf(first).map((layer) => ({
 			layer_id: layer?.layer_id ?? null,
 			text: '' as const,
 			layer_data: layer?.layer_data ?? null,
@@ -323,32 +324,58 @@ function isFiniteNumber(value: unknown): value is number {
 	return typeof value === 'number' && Number.isFinite(value);
 }
 
-/** Twice the signed area of a closed or open ring (shoelace). */
+/**
+ * A ring seen from its own first vertex. The shoelace sums subtract products of the coordinates: on
+ * absolute degrees (products ~10³, area of a 5 m trench ~10⁻⁹) nothing but rounding noise is left,
+ * and the "centroid" landed up to kilometres away (RDA-551). From a local origin the products are as
+ * small as the shape.
+ */
+function localRing(ring: LonLat[]): { origin: LonLat; local: LonLat[] } {
+	const origin = ring[0] ?? [0, 0];
+	return { origin, local: ring.map(([x, y]) => [x - origin[0], y - origin[1]]) };
+}
+
+/** Below this share of its own bounding box a ring encloses nothing (double rounding is ~1e-16). */
+const DEGENERATE_AREA_RATIO = 1e-12;
+
+/** Twice the signed area of a closed or open ring (shoelace), from a local origin. */
 function signedArea(ring: LonLat[]): number {
+	const { local } = localRing(ring);
 	let sum = 0;
-	for (let index = 0; index < ring.length; index++) {
-		const [x1, y1] = ring[index] as LonLat;
-		const [x2, y2] = ring[(index + 1) % ring.length] as LonLat;
+	for (let index = 0; index < local.length; index++) {
+		const [x1, y1] = local[index] as LonLat;
+		const [x2, y2] = local[(index + 1) % local.length] as LonLat;
 		sum += x1 * y2 - x2 * y1;
 	}
 	return sum;
 }
 
-/** The area centroid of a ring; null when the ring is degenerate (zero area). */
+/**
+ * The area centroid of a ring; null when the ring is degenerate: an area that is nothing beside the
+ * ring's own extent (a line drawn back over itself), or a centroid outside the ring's bounding box —
+ * the two signs of a sum that is rounding noise. Judged RELATIVE to the shape: an absolute epsilon
+ * is a 1 m² threshold in degrees.
+ */
 function ringCentroid(ring: LonLat[]): LonLat | null {
 	if (ring.length < 3) return null;
+	const { origin, local } = localRing(ring);
 	const area2 = signedArea(ring);
-	if (Math.abs(area2) < Number.EPSILON) return null;
+	const box = extentOf(local);
+	const extent = (box.maxX - box.minX) * (box.maxY - box.minY);
+	if (Math.abs(area2) <= extent * DEGENERATE_AREA_RATIO) return null;
 	let cx = 0;
 	let cy = 0;
-	for (let index = 0; index < ring.length; index++) {
-		const [x1, y1] = ring[index] as LonLat;
-		const [x2, y2] = ring[(index + 1) % ring.length] as LonLat;
+	for (let index = 0; index < local.length; index++) {
+		const [x1, y1] = local[index] as LonLat;
+		const [x2, y2] = local[(index + 1) % local.length] as LonLat;
 		const cross = x1 * y2 - x2 * y1;
 		cx += (x1 + x2) * cross;
 		cy += (y1 + y2) * cross;
 	}
-	return [cx / (3 * area2), cy / (3 * area2)];
+	const x = cx / (3 * area2);
+	const y = cy / (3 * area2);
+	if (x < box.minX || x > box.maxX || y < box.minY || y > box.maxY) return null;
+	return [origin[0] + x, origin[1] + y];
 }
 
 /** The position half the path's length along it; null for a zero-length path. */
@@ -380,6 +407,12 @@ function distance(a: LonLat, b: LonLat): number {
 /** The centre of the bounding box over the positions (one position = itself). */
 function bboxCentre(positions: LonLat[]): LonLat | null {
 	if (positions.length === 0) return null;
+	const { minX, minY, maxX, maxY } = extentOf(positions);
+	return [(minX + maxX) / 2, (minY + maxY) / 2];
+}
+
+/** The bounding box over the positions. */
+function extentOf(positions: LonLat[]): { minX: number; minY: number; maxX: number; maxY: number } {
 	let minX = Number.POSITIVE_INFINITY;
 	let minY = Number.POSITIVE_INFINITY;
 	let maxX = Number.NEGATIVE_INFINITY;
@@ -390,16 +423,23 @@ function bboxCentre(positions: LonLat[]): LonLat | null {
 		minY = Math.min(minY, y);
 		maxY = Math.max(maxY, y);
 	}
-	return [(minX + maxX) / 2, (minY + maxY) / 2];
+	return { minX, minY, maxX, maxY };
 }
 
 // ---------------------------------------------------------------------------
 // get_diffusion_iconography — separators + join semantics
 // ---------------------------------------------------------------------------
 
-/** The ddo options with PHP defaults (class.component_portal.php :479-482). */
+/** What the ddo_map says of an iconography field (separators: PHP defaults, class.component_portal.php :479-482). */
 export interface IconographyOptions {
+	/** The component of the scene that holds the terms. */
 	innerTipo: string;
+	/**
+	 * Where innerTipo comes from: the `chain` (the one step below the portal), the inherited
+	 * `default` (the ddo_map has no such step), or nowhere — `unreadable`: other steps than one
+	 * component below the portal, which the field refuses (iconographyTermsOf).
+	 */
+	inner: 'chain' | 'default' | 'unreadable';
 	termSeparator: string;
 	fieldsSeparator: string;
 	sceneSeparator: string;
@@ -408,28 +448,54 @@ export interface IconographyOptions {
 /**
  * THE ONE INSTALL-NAMED CONSTANT IN THE ENGINE, and it is inherited, not chosen.
  *
- * PHP's component_portal (:479-482) defaults `inner_relation` to this literal —
- * a component of the `numisdata` installation, meaningful nowhere else. On any
- * other install a ddo that omits `inner_relation` therefore reads a component
- * that does not exist and resolves NOTHING, silently.
+ * PHP's component_portal (:479-482) defaults the inner component to this literal —
+ * a component of the `numisdata` installation, meaningful nowhere else.
  *
- * It is kept, named, and ledgered rather than deleted because removing it is a
- * WIRE change: the only element known to use `get_diffusion_iconography` is that
- * installation's, and if its ddo relies on the implicit default, dropping it
- * would empty a published column. The durable fix is on the ONTOLOGY side — that
- * ddo declares `inner_relation` explicitly — after which this constant, and the
- * baseline entry naming it, both go.
+ * It is NOT a rare case: 50 shipped nodes use `get_diffusion_iconography` and none
+ * says which component holds the terms (RDA-118). For one of them the default is the
+ * right component; for the others it is not a component of the linked section, so the
+ * field can never resolve. The resolver therefore asks whether the component belongs
+ * to the scene's section and FAILS the field when it does not (iconographyTermsOf) —
+ * it never publishes the empty answer.
+ *
+ * The constant stays only for the one node that relies on it: dropping it before that
+ * node's ddo_map carries the step on the master ontology would stop its publication.
+ * After that, this constant and the baseline entry naming it both go.
  */
 const PHP_DEFAULT_INNER_RELATION = 'numisdata722';
 
-/** Read the fn ddo's options, PHP defaults applied. */
-export function iconographyOptionsOf(ddo: Record<string, unknown> | undefined): IconographyOptions {
+type RawDdo = Record<string, unknown>;
+
+/** The inner component as the ddo_map writes it: every step that is not the portal's own. */
+function innerComponentOf(
+	portal: RawDdo | undefined,
+	steps: readonly RawDdo[],
+): Pick<IconographyOptions, 'innerTipo' | 'inner'> {
+	const [step] = steps;
+	if (step === undefined) return { innerTipo: PHP_DEFAULT_INNER_RELATION, inner: 'default' };
+	const below = typeof step.tipo === 'string' && step.parent === portal?.tipo;
+	if (steps.length > 1 || !below) return { innerTipo: '', inner: 'unreadable' };
+	return { innerTipo: step.tipo as string, inner: 'chain' };
+}
+
+const separatorOf = (value: unknown, fallback: string): string =>
+	typeof value === 'string' ? value : fallback;
+
+/**
+ * The fn's reading of its field's ddo_map: the portal ddo carries the fn and the separators,
+ * the step below it names the component of the scene that holds the terms
+ * (WC-2026-12-23-diffusion-iconography-chain; PHP named it in an `inner_relation` option).
+ */
+export function iconographyOptionsOf(ddoMap: readonly RawDdo[]): IconographyOptions {
+	const portal = ddoMap.find((ddo) => ddo?.fn === 'get_diffusion_iconography');
 	return {
-		innerTipo:
-			typeof ddo?.inner_relation === 'string' ? ddo.inner_relation : PHP_DEFAULT_INNER_RELATION,
-		termSeparator: typeof ddo?.term_separator === 'string' ? ddo.term_separator : ' | ',
-		fieldsSeparator: typeof ddo?.fields_separator === 'string' ? ddo.fields_separator : ', ',
-		sceneSeparator: typeof ddo?.scene_separator === 'string' ? ddo.scene_separator : ' | ',
+		...innerComponentOf(
+			portal,
+			ddoMap.filter((ddo) => ddo !== portal),
+		),
+		termSeparator: separatorOf(portal?.term_separator, ' | '),
+		fieldsSeparator: separatorOf(portal?.fields_separator, ', '),
+		sceneSeparator: separatorOf(portal?.scene_separator, ' | '),
 	};
 }
 

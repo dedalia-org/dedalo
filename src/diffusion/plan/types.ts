@@ -255,6 +255,11 @@ export interface SectionPlan {
 	publishable?: boolean;
 	fields: FieldPlan[];
 	/**
+	 * table_alias only: inherited field tipo → the alias's own field that replaced it. A
+	 * merge_columns source is read through it (plan/merge_sources.ts). Absent = none.
+	 */
+	replacedFields?: Readonly<Record<string, string>>;
+	/**
 	 * Secondary aggregate tables this section's rows ALSO land in — the v6
 	 * `global_table_maps` (diffusion_sql::save_global_table_data), compiled
 	 * (plan/global_tables.ts). Absent = none. Only on sql elements.
@@ -385,7 +390,20 @@ export interface GlobalColumnMap {
 	 * carrier that has the column fills it. Absent = every carrier has them.
 	 */
 	sourceCarriers?: string[];
+	/**
+	 * RDA-439: how each of `sourceColumns` is read, by the source column's
+	 * DECLARED format (plan/column_formats.ts withSourceFormats; aligned by
+	 * index). `compileElementPlan` always sets it; absent (a hand-built plan)
+	 * reads as undeclared.
+	 */
+	sourceFormats?: GlobalSourceFormat[];
 }
+
+/**
+ * 'text': the cell byte for byte · 'json' / 'number': decoded · null: nothing
+ * declares it, the value-shape rule decides (project/global_table.ts).
+ */
+export type GlobalSourceFormat = 'json' | 'number' | 'text' | null;
 
 /** Provenance columns v6 writes on every global row (each only when the node declares it). */
 export type GlobalProvenanceColumn = 'ref_section_id' | 'ref_section_tipo' | 'ref_table' | 'link';
@@ -455,8 +473,11 @@ export interface PlanDegradation {
 	 * spelling naming an unknown fn would have been a hard compile error.
 	 * Silence about a directive the engine no longer reads is worse than
 	 * loudness about a misspelt one.
+	 *
+	 * `unreachable_ddo` (RDA-552): the ddo's `parent` chain does not reach the
+	 * record, so nothing ever executes it.
 	 */
-	reason: 'dangling_ddo_tipo' | 'retired_parser_spelling';
+	reason: 'dangling_ddo_tipo' | 'retired_parser_spelling' | 'unreachable_ddo';
 	/** The offending ddo tipo (empty for a degradation that is not about a ddo). */
 	ddoTipo: string;
 	/**
@@ -508,7 +529,8 @@ export interface PublicationPlan {
 	 * `resolve_inverse_relations=true`). The element's
 	 * `properties.diffusion.publication_schema` verbatim, with `dd_relations`
 	 * = this element's section tipo → table map (getTargetSectionTableNames)
-	 * under the ontology's own entries. Optional so hand-built plan literals
+	 * under the ontology's own entries, and `column_formats` = each published
+	 * column's declared format (plan/column_formats.ts). Optional so hand-built plan literals
 	 * stay valid; absent = nothing written.
 	 */
 	publicationSchema?: Record<string, unknown>;

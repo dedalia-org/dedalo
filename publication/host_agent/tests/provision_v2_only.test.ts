@@ -11,14 +11,14 @@ import type { AgentLayout, HostDeclaration } from '../src/provision/layout';
 import { derive, ownerName } from '../src/provision/layout';
 import type { WriteAction } from '../src/provision/plan';
 import { accessRefusals, plan, renderAll } from '../src/provision/plan';
-import { apacheWebInclude, nginxWebInclude, webIncludeRenderer } from '../src/provision/render/web_include';
 import { fpmPoolRenderer } from '../src/provision/render/fpm_pool';
 import { logrotateBody, v1LogrotateRenderer } from '../src/provision/render/logrotate';
+import { apacheWebInclude, nginxWebInclude, webIncludeRenderer } from '../src/provision/render/web_include';
 import { DeclarationError, parseDeclaration } from '../src/provision/schema';
 import { selinuxRules } from '../src/provision/selinux';
 import { siblingRefusals } from '../src/provision/siblings';
-import { factsFor } from './fixtures/provision_facts';
 import { unixDeclaration, v2OnlySiteDeclaration } from './fixtures/provision_declaration';
+import { factsFor } from './fixtures/provision_facts';
 import { FakeInitHost } from './support/provision_fake_host';
 
 const FACTS = factsFor('test', 'v2-only-test-token-not-a-secret-00000000000');

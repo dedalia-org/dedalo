@@ -3,7 +3,12 @@ import { getQueryParam } from '../../extraction/parser-utils.ts';
 import type { SourceAdapter } from '../types.ts';
 import { urlHostname } from '../types.ts';
 import { acquireAuction, acquireBiddrSearch, acquireBiddrSingleLot } from './acquisition.ts';
-import { parseAuction, parseSearchAuction, parseSingleLotAuction } from './auction-parser.ts';
+import {
+	parseAuction,
+	parseSearchAuction,
+	parseSingleLotAuction,
+	parseTotalPages,
+} from './auction-parser.ts';
 import { biddrSearchIdentifier, biddrSingleLotIdentifier } from './identifiers.ts';
 import { parseLotDetail, parseLotListing, parseSearchResultLots } from './lot-parser.ts';
 
@@ -34,6 +39,9 @@ export const biddrAdapter: SourceAdapter = {
 			getQueryParam(rawUrl, 'a')
 		);
 	},
+
+	saleOfUrl: (rawUrl) => (biddrSearchIdentifier(rawUrl) ? null : getQueryParam(rawUrl, 'a')),
+	otherPages: (page) => parseTotalPages(page.html) - 1,
 
 	acquire: (rawUrl, onProgress) => {
 		if (biddrSearchIdentifier(rawUrl)) return acquireBiddrSearch(rawUrl, onProgress);

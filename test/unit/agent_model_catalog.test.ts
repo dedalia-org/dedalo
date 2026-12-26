@@ -8,6 +8,8 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { AnthropicProvider } from '../../src/ai/agent/anthropic_provider.ts';
 import {
 	agentModelCatalog,
@@ -15,6 +17,8 @@ import {
 	publicModelList,
 	resolveProvider,
 } from '../../src/ai/agent/model_catalog.ts';
+import { CONFIG_CATALOG } from '../../src/config/catalog/index.ts';
+import { parseEnvFile } from '../../src/config/env.ts';
 
 const VALID_CATALOG = JSON.stringify([
 	{
@@ -265,5 +269,38 @@ describe('agent model catalog — resolveProvider', () => {
 		expect(() => resolveProvider('a', { DEDALO_AGENT_MODELS: catalog })).toThrow(
 			/UNSET_TEST_API_KEY/,
 		);
+	});
+});
+
+describe('what the manual tells an administrator to paste', () => {
+	const DOCS = join(import.meta.dir, '../../docs');
+	const pages = readdirSync(DOCS, { recursive: true, encoding: 'utf8' })
+		.filter((file) => file.endsWith('.md'))
+		.map((file) => ({ file, text: readFileSync(join(DOCS, file), 'utf8') }));
+
+	test('every printed DEDALO_AGENT_MODELS value is a catalog the engine accepts (RDA-1087)', () => {
+		// one line, or the multi-line form the page shows only for reading
+		const example = /^[ \t]*DEDALO_AGENT_MODELS=(\[\n(?:[ \t]+\{.*\n)+\]|\[.+)$/gm;
+		const printed = pages.flatMap(({ file, text }) =>
+			[...text.matchAll(example)].map((match) => ({ file, value: match[1] as string })),
+		);
+		expect(printed.length).toBeGreaterThanOrEqual(8);
+		const refused = printed.filter(({ value }) => {
+			const line = `DEDALO_AGENT_MODELS=${value.replaceAll('\n', '')}\n`;
+			try {
+				return agentModelCatalog(parseEnvFile(line)).length === 0;
+			} catch (error) {
+				if (error instanceof ModelCatalogError) return true;
+				throw error;
+			}
+		});
+		expect(refused).toEqual([]);
+	});
+
+	test('the page that calls itself complete has a row for every DEDALO_AGENT_* key (RDA-1152)', () => {
+		const page = pages.find(({ file }) => file.endsWith('assistant/configuration.md'))?.text ?? '';
+		const keys = Object.keys(CONFIG_CATALOG).filter((key) => key.startsWith('DEDALO_AGENT_'));
+		expect(keys.length).toBeGreaterThan(5);
+		expect(keys.filter((key) => !page.includes(`\n| \`${key}\` |`))).toEqual([]);
 	});
 });

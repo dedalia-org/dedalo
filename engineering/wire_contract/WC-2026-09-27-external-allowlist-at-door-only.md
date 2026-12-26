@@ -26,7 +26,7 @@ Every answer that depended on `parseApiConfig` refusing an `api_url` /
 3. Classification (`isExternalReferenceSection`, `src/external/record_fields.ts`)
    and every door that asks it — above all the time-machine restore
    (`listExternalSectionTipos`, `src/core/update/transform/section_id_restore.ts`).
-4. The section-id classifier `classifyWireSectionId` (`src/core/concepts/section_id.ts`,
+4. The section-id classifier `classifyWireSectionId` (`src/core/concepts/wire_section_id.ts`,
    read / permissions / import doors), the record-reference frontier
    (`frontierRecordReference`, `src/core/security/frontier_scope.ts`) and the
    export degradation report (`src/diffusion/export/external_prefetch.ts`).

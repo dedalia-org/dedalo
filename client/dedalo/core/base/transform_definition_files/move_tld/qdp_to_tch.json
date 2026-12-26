@@ -74,9 +74,9 @@
 	{"old":"rsc944"	,"new": "rsc944"	,"type":"component"	,"perform":["replace_tipo"]	,"info":"--Urgencia de intervención"},
 	{"old":"rsc945"	,"new": "rsc945"	,"type":"component"	,"perform":["replace_tipo"]	,"info":"--Patologías"},
 	{"old":"rsc947"	,"new": "rsc986"	,"type":"component"	,"perform":["replace_tipo"]	,"info":"Proyecto"},
-	{"old":"qdp506"	,"new": "tch507"	,"type":"component"	,"perform":["replace_tipo"]	,"info":"Estado de conservación"},
+	{"old":"qdp506"	,"new": "tch507"	,"type":"component"	,"perform":["replace_tipo","merge_links"]	,"info":"Estado de conservación"},
 
-	{"old":"qdp507"	,"new": "tch507"	,"type":"component"	,"perform":["replace_tipo"]	,"info":"Inspecciones / Estado de conservación"},
+	{"old":"qdp507"	,"new": "tch507"	,"type":"component"	,"perform":["replace_tipo","merge_links"]	,"info":"Inspecciones / Estado de conservación"},
 	{"old":"qdp508"	,"new": "tch508"	,"type":"component"	,"perform":["replace_tipo"]	,"info":"Recomendaciones y parámetros de conservación preventiva (HR, Tª, Lux...)"},
 	{"old":"qdp150"	,"new": "tch150"	,"type":"component"	,"perform":["replace_tipo"]	,"info":"Restaurada"},
 	{"old":"qdp150"	,"new": "tch150"	,"type":"component"	,"perform":["replace_tipo"]	,"info":"Restaurada"},

@@ -5,11 +5,13 @@ import {
 	cleanMultilineText,
 	cleanText,
 	extractDenomination,
+	extractHeadingRulerAndDate,
 	extractMaterial,
-	extractRulerAndDate,
-	findGramWeight,
+	findPrintedGrams,
 	parseEuropeanDateText,
 	parseEuropeanPrice,
+	printedMeasure,
+	textWithLineBreaks,
 } from '../../extraction/parser-utils.ts';
 import { parseAureoAuctionId } from './acquisition.ts';
 
@@ -33,9 +35,9 @@ function absoluteUrl(href: string | undefined | null, base: string): string | nu
  */
 function extractAureoWeight(text: string | null): string | null {
 	if (!text) return null;
-	// findGramWeight: the same pattern, scanned linearly (RCX-142).
-	const value = findGramWeight(text)?.amount;
-	return value !== undefined ? `${value.replace(',', '.')}g` : null;
+	// findPrintedGrams: the same pattern, scanned linearly (RCX-142).
+	const value = findPrintedGrams(text)?.amount;
+	return value !== undefined ? printedMeasure(value, 'g') : null;
 }
 
 /**
@@ -46,7 +48,7 @@ function extractAureoWeight(text: string | null): string | null {
 function extractAureoDiameter(text: string | null): string | null {
 	if (!text) return null;
 	const value = text.match(/Ø\s*(\d+(?:[.,]\d+)?)\s*mm\b/i)?.[1];
-	return value !== undefined ? `${value.replace(',', '.')}mm` : null;
+	return value !== undefined ? printedMeasure(value, 'mm') : null;
 }
 
 /**
@@ -111,11 +113,11 @@ function parseAureoLotCard(card: HtmlSelection, pageUrl: string): ExtractedLot |
 		? [{ sourceUrl: imageUrl, order: 0, width: null, height: null }]
 		: [];
 
-	const description = cleanMultilineText(card.find('.item-text').text());
+	const description = cleanMultilineText(textWithLineBreaks(card.find('.item-text')));
 	const priceText = card.find('.row .col-12.small').first().text();
 	const priceInfo = extractAureoPriceInfo(priceText);
 
-	const { ruler, datePeriod } = extractRulerAndDate(description);
+	const { ruler, datePeriod } = extractHeadingRulerAndDate(description);
 	const lotIdentifierAuction = auctionIdPadded ?? auctionNumber ?? '';
 
 	// aureo.com has no bookmarkable per-lot URL (pure client-side AJAX nav, every lot link is "#"),
@@ -128,7 +130,7 @@ function parseAureoLotCard(card: HtmlSelection, pageUrl: string): ExtractedLot |
 		sourceUrl: lotSourceUrl,
 		lotIdentifier: `aureo:${lotIdentifierAuction}:${numcatalog}`,
 		lotNumber,
-		title: description,
+		title: cleanText(description),
 		description,
 		descriptionHtml: null,
 		category: null,

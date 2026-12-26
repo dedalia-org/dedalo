@@ -21,7 +21,7 @@ Use it when a `component_pdf` has extractable text that should become a searchab
 5. delegates to `extractPdfCore(spec, identity, pathOpts, { method, pageIn, pageOut })` (`src/core/media/tools/pdf_extract.ts`), coercing `options.page_in` / `options.page_out` to numbers (or `null`);
 6. shapes the raw output with `answerPdfPayload(raw, request)` — the SAME validated request, so the offset that was checked is the offset the page keys use — and answers it as the envelope's `data`.
 
-`extractPdfCore` builds the absolute path of the record's **default-quality** PDF (`buildMediaLocation(spec, identity, spec.defaultQuality, 'pdf', pathOpts)`), throws `media.file_not_found` when it is absent, and calls `extractText` (`src/core/media/engine/pdf.ts`). `extractText` spawns the engine with argv `<engine> -enc UTF-8 [-f pageIn] [-l pageOut] [-i -p -noframes] <source> <outFile>` — `pdftotext` for `text`, `pdftohtml` for `html` (the `-i -p -noframes` flags apply to HTML only; `pdftohtml` has no `-layout` option and exits on it) — then reads the output file and returns a UTF-8-cleaned string (invalid sequences and control characters stripped). The engine binaries come from `config.media.binaries.pdftotext` / `pdftohtml`.
+`extractPdfCore` builds the absolute path of the record's **default-quality** PDF (`buildMediaLocation(spec, identity, spec.defaultQuality, 'pdf', pathOpts)`), throws `media.file_not_found` when it is absent, and calls `extractText` (`src/core/media/engine/pdf.ts`). `extractText` spawns the engine with argv `<engine> -enc UTF-8 [-f pageIn] [-l pageOut] <source> -` for `text` (`pdftotext`) and `… [-l pageOut] -i -p -noframes -stdout <source>` for `html` (`pdftohtml`; `pdftohtml` has no `-layout` option and exits on it) — reads its standard output (no temporary file is written) and returns a UTF-8-cleaned string (invalid sequences and control characters stripped). A PDF whose text is larger than [`DEDALO_PDF_TEXT_MAX_BYTES`](../../../administration/configuration/config.md) (32 MiB by default) is refused with `media.too_large`, and nothing is returned. The engine binaries come from `config.media.binaries.pdftotext` / `pdftohtml`.
 
 **The payload is shaped on the server** (`shapePdfPayload`, `pdf_payload.ts`):
 
@@ -53,13 +53,13 @@ Options read by `get_pdf_data`:
 | `page_out` | number \| false | Last page to extract, inclusive (`-l`). `false`, `null`, `''` or absent → to the last page; refused as `page_in` is. |
 | `lang` | string | The component's language code. The server ignores it for a PDF field without languages (the client sends `lg-nolan` there); for a translatable field it must be a project language, else the request is refused. |
 
-Response: the envelope v2 `data` is `{ value: <string>, render_class: 'text' | 'html' }` (see above for how each is shaped). A failure is an `ok:false` envelope with a typed error (`request.invalid_options`, `perm.denied`, `tool.unsupported_target`, `media.file_not_found`, or an engine failure) — never an empty value. Wire contract: `engineering/wire_contract/WC-2026-10-11-pdf-extractor-render-class.md`.
+Response: the envelope v2 `data` is `{ value: <string>, render_class: 'text' | 'html' }` (see above for how each is shaped). A failure is an `ok:false` envelope with a typed error (`request.invalid_options`, `perm.denied`, `tool.unsupported_target`, `media.file_not_found`, `media.too_large` when the text passes `DEDALO_PDF_TEXT_MAX_BYTES`, or an engine failure) — never an empty value. Wire contract: `engineering/wire_contract/WC-2026-10-11-pdf-extractor-render-class.md`.
 
 ## How it is registered & surfaced
 
 `tools/tool_pdf_extractor/register.json` is a **column-keyed dump** (`string`/`relation`/`misc`/… keyed by component tipo — a seeded matrix-row snapshot, not a hand-authored file); `importTools()` passes it through as-is (see [register.json reference](../register_json.md)). The essentials it carries:
 
-- `dd1326` name = `tool_pdf_extractor`; `dd1327` version = `1.0.4`; `dd1328` minimum Dédalo version = `6.0.0`; `dd1644` developer = "Dédalo team".
+- `dd1326` name = `tool_pdf_extractor`; `dd1327` version and `dd1328` minimum Dédalo version (the current values are in the file); `dd1644` developer = "Dédalo team".
 - `dd799` label = *Extract PDF file content* (localized across project languages); `dd612` and `dd1362` descriptions. The `dd1362` note records that extraction requires an installed `pdftotext`-style daemon (historically configured as `PDF_AUTOMATIC_TRANSCRIPTION_ENGINE`).
 - `dd1633` config defaults name the engines: `text_engine` (`/usr/local/bin/pdftotext`) and `html_engine` (`/usr/local/bin/pdftohtml`). On this engine the effective binaries are resolved through `config.media.binaries.pdftotext` / `pdftohtml`.
 - `dd1372` labels supply the localized UI strings the client reads via `get_tool_label(...)`: `page_in`, `page_out`, `total_pages`, `proces_method`, `do_process`, `select_text`.

@@ -9,7 +9,9 @@
 
 import { isRegexWhitespace, trimEndRegexWhitespace } from '../../config/linear_text.ts';
 import { phpStripTags } from '../resolve/php_strip_tags.ts';
+import { asOneSource, asPicks, langViewsOf } from './lang_views.ts';
 import { phpTrim } from './php_string.ts';
+import { sharedReadPath } from './record_rows.ts';
 import { recordSlotKey } from './record_slot.ts';
 import type { ItemParserFn, ParserItem } from './types.ts';
 
@@ -50,7 +52,7 @@ export const getFirst: ItemParserFn = (items) => {
 		result.push({ ...item, value: finalVal });
 	}
 
-	return result.length > 0 ? result : null;
+	return result.length > 0 ? asPicks(result) : null;
 };
 
 // ---------------------------------------------------------------------------
@@ -66,11 +68,11 @@ export const getTail: ItemParserFn = (items) => {
 
 	for (const item of items) {
 		const lang = item.lang ?? '__nolan__';
-		if (langSeen.has(lang)) {
-			result.push(item);
-		} else {
+		if (!langSeen.has(lang)) {
 			langSeen.add(lang);
+			continue;
 		}
+		result.push(item);
 	}
 
 	return result.length > 0 ? result : null;
@@ -102,7 +104,7 @@ export const count: ItemParserFn = (items) => {
 		}
 	}
 
-	return [{ ...firstItem, value: countVal }];
+	return [{ ...firstItem, ...sharedReadPath(items), value: countVal }];
 };
 
 // ---------------------------------------------------------------------------
@@ -132,183 +134,146 @@ interface MergeColumn {
  *   'pipe'    → JSON.stringify(col_values) per section, joined by records_separator
  *   'unique'  → deduplicated flat list (implode:true joins it)
  *
- * Per-slot lang fallback (oracle parser_helper.ts:245-262):
+ * The language ladder is lang_views.ts's (oracle parser_helper.ts:245-262, there per slot):
  *   exact lang → nolan → main_lang → any available → "" (slot kept empty).
  */
 export const merge: ItemParserFn = (items, options, ctx) => {
 	if (!items || items.length === 0) return null;
 
+	// The old engine injected main_lang into the options; here it travels in ctx.
+	const mainLang = (options.main_lang as string | undefined) ?? ctx.mainLang ?? null;
+
 	const columns = options.columns as MergeColumn[] | undefined;
 	if (!columns || columns.length === 0) {
-		return mergeStandalone(items, options);
+		return mergeStandalone(items, options, mainLang);
 	}
 
-	const mergeStyle = options.merge as string | undefined;
 	const fieldsSep = (options.fields_separator as string) ?? ', ';
 	const recordsSep = (options.records_separator as string) ?? ' | ';
-	// Old engine received main_lang injected into options by the processor;
-	// the new engine's per-run language config travels in ctx instead.
-	const mainLang = (options.main_lang as string | undefined) ?? ctx.mainLang ?? null;
 	const emptyColumns = (options.empty_columns as boolean) ?? true;
 
-	// Phase 1: index record (section_tipo+section_id) → tipo → lang_key → values (insertion-ordered
-	// sections; lang_key '__nolan__' covers null and 'lg-nolan').
-	type LangMap = Map<string, unknown[]>;
-	type TipoMap = Map<string, LangMap>;
+	const records = [...new Set(items.map((item) => recordSlotKey(item)))];
+	// One output item per language view: each source of each record has answered with its own rung.
+	const views = langViewsOf(items, mainLang).map(({ lang, items: shown }) => {
+		const texts = columnTextsOf(shown, recordsSep);
+		// Ordered col values per record, '' for missing/empty slots
+		const rows = records.map((record) =>
+			columns
+				.map((column) => columnText(column, texts.get(columnSlotKey(record, column.tipo))))
+				.filter((text) => emptyColumns || text !== ''),
+		);
+		return { lang, shown, rows };
+	});
+	const result: ParserItem[] = [];
+	for (const { lang, shown, rows } of withoutEmptyNeutral(views)) {
+		const value = styledRows(rows, options, fieldsSep, recordsSep);
+		result.push({ ...mergedFrom(items, shown), lang, value });
+	}
+	return result;
+};
 
-	const sectionData = new Map<string, TipoMap>();
-	const seenSections: string[] = [];
-	const langRefItems = new Map<string, ParserItem>();
+/**
+ * A neutral result whose columns came out EMPTY (a stored value of tags only) beside others is no
+ * value: published, it would stand in the place of the main language's in every row that has none of
+ * its own. A value stored empty never gets here (lang_views.ts, rule 2).
+ */
+function withoutEmptyNeutral<View extends { lang: string | null; rows: string[][] }>(
+	views: View[],
+): View[] {
+	if (views.length === 1) return views;
+	return views.filter(({ lang, rows }) => lang !== null || rows.flat().some((text) => text !== ''));
+}
 
-	for (const item of items) {
+/** NUL separates: it cannot occur in a tipo. */
+const columnSlotKey = (record: string, tipo: string): string => `${record}\u0000\u0000${tipo}`;
+
+/** The text of every record × component slot: its values, joined by the records separator. */
+function columnTextsOf(shown: readonly ParserItem[], recordsSep: string): Map<string, string> {
+	const parts = new Map<string, string[]>();
+	for (const item of shown) {
+		if (item.value === null || item.value === undefined) continue;
 		// (section_tipo, section_id): a multi-target portal links rsc197#3 AND
 		// rsc106#3 — two records, two slots (record_slot.ts).
-		const sectionKey = recordSlotKey(item);
-		const tipoKey = item.tipo ?? '__unknown__';
-		const langKey = !item.lang || item.lang === 'lg-nolan' ? '__nolan__' : item.lang;
-
-		if (!sectionData.has(sectionKey)) {
-			sectionData.set(sectionKey, new Map());
-			seenSections.push(sectionKey);
-		}
-		const tipoMap = sectionData.get(sectionKey) as TipoMap;
-		if (!tipoMap.has(tipoKey)) tipoMap.set(tipoKey, new Map());
-		const langMap = tipoMap.get(tipoKey) as LangMap;
-		if (!langMap.has(langKey)) langMap.set(langKey, []);
-		(langMap.get(langKey) as unknown[]).push(item.value);
-
-		// First ref item per specific lang (nolan is not emitted standalone)
-		if (langKey !== '__nolan__' && !langRefItems.has(langKey)) {
-			langRefItems.set(langKey, item);
-		}
+		const key = columnSlotKey(recordSlotKey(item), item.tipo ?? '__unknown__');
+		const slot = parts.get(key) ?? [];
+		slot.push(String(item.value));
+		parts.set(key, slot);
 	}
+	return new Map([...parts].map(([key, texts]) => [key, texts.join(recordsSep)]));
+}
 
-	// Phase 2: langs to render — nolan-only input emits one lang:null item.
-	const specificLangs = [...langRefItems.keys()];
-	const langsToRender = specificLangs.length > 0 ? specificLangs : ['__nolan__'];
-	if (specificLangs.length === 0) {
-		langRefItems.set('__nolan__', items[0] as ParserItem);
+/** One slot as its column publishes it. */
+function columnText({ model }: MergeColumn, text = ''): string {
+	// strip_tags only. v6's get_locator_value pushes $element_value VERBATIM
+	// and uses trim() solely as its emptiness test; the real trim happens on
+	// the component READ (see default_value.ts component_input_text).
+	if (model !== 'component_input_text' || text === '') return text;
+	const stripped = phpStripTags(text);
+	// phpTrim, not JS trim: PHP's charlist excludes U+00A0, so a decoded
+	// &nbsp; slot is NON-empty to v6 and must survive here too.
+	return phpTrim(stripped) === '' ? '' : stripped;
+}
+
+/** v6 emits pure-integer values as JSON numbers; the round trip coerces "1"→1, never "007" & co. */
+function pipeValue(text: string): string | number {
+	return text !== '' && String(Number(text)) === text ? Number(text) : text;
+}
+
+function implodedIf(implode: boolean, texts: string[], separator: string): string | string[] {
+	return implode ? texts.join(separator) : texts;
+}
+
+/** The records' column texts in the shape the `merge` style asks for. */
+function styledRows(
+	rows: string[][],
+	options: Record<string, unknown>,
+	fieldsSep: string,
+	recordsSep: string,
+): unknown {
+	const filled = (): string[] => rows.flat().filter((text) => text !== '');
+	switch (options.merge) {
+		case 'nested':
+			return rows;
+		case 'flat':
+			return rows.map((row) => row.join(fieldsSep));
+		case 'pipe':
+			return rows.map((row) => JSON.stringify(row.map(pipeValue))).join(recordsSep);
+		case 'unique':
+			return implodedIf(options.implode === true, [...new Set(filled())], recordsSep);
+		case 'string':
+			// Empty slots produce adjacent separators — preserved intentionally.
+			return rows.map((row) => row.join(fieldsSep)).join(recordsSep);
+		default:
+			// flat array of all non-empty slot values, order preserved, dups allowed
+			return filled();
 	}
+}
 
-	// Phase 3: one output item per lang, slots resolved via the fallback chain.
-	const resolveSlot = (tipoMap: TipoMap, tipo: string, langKey: string): string => {
-		const langMap = tipoMap.get(tipo);
-		if (!langMap || langMap.size === 0) return '';
-
-		let vals: unknown[] | undefined;
-		if (langMap.has(langKey))
-			vals = langMap.get(langKey); // 1. exact lang
-		else if (langMap.has('__nolan__'))
-			vals = langMap.get('__nolan__'); // 2. nolan
-		else if (mainLang && langMap.has(mainLang))
-			vals = langMap.get(mainLang); // 3. main_lang
-		else vals = langMap.values().next().value; // 4. any lang
-
-		if (!vals || vals.length === 0) return ''; // 5. empty
-
-		const parts = vals.filter((v) => v !== null && v !== undefined).map((v) => String(v));
-		return parts.length > 0 ? parts.join(recordsSep) : '';
-	};
-
-	const result: ParserItem[] = [];
-
-	for (const langKey of langsToRender) {
-		// Ordered col values per section, '' for missing/empty slots
-		const sectionsColValues: string[][] = seenSections.map((sectionKey) => {
-			const tipoMap = sectionData.get(sectionKey) as TipoMap;
-			return columns.map((col) => {
-				const v = resolveSlot(tipoMap, col.tipo, langKey);
-				// strip_tags only. v6's get_locator_value pushes $element_value VERBATIM
-				// and uses trim() solely as its emptiness test; the real trim happens on
-				// the component READ (see default_value.ts component_input_text).
-				if (col.model !== 'component_input_text' || v === '') return v;
-				const stripped = phpStripTags(v);
-				// phpTrim, not JS trim: PHP's charlist excludes U+00A0, so a decoded
-				// &nbsp; slot is NON-empty to v6 and must survive here too.
-				return phpTrim(stripped) === '' ? '' : stripped;
-			});
-		});
-
-		const effectiveColValues = emptyColumns
-			? sectionsColValues
-			: sectionsColValues.map((cv) => cv.filter((v) => v !== ''));
-
-		let finalValue: unknown;
-
-		switch (mergeStyle) {
-			case 'nested':
-				finalValue = effectiveColValues;
-				break;
-
-			case 'flat':
-				finalValue = effectiveColValues.map((cv) => cv.join(fieldsSep));
-				break;
-
-			case 'pipe':
-				// v6 emits pure-integer values as JSON numbers; the round-trip guard
-				// (String(Number(v))===v) coerces "1"→1 but leaves "007" & co alone.
-				finalValue = effectiveColValues
-					.map((cv) =>
-						JSON.stringify(
-							cv.map((v) =>
-								typeof v === 'string' && v !== '' && String(Number(v)) === v ? Number(v) : v,
-							),
-						),
-					)
-					.join(recordsSep);
-				break;
-
-			case 'unique': {
-				const uniqueVals = [...new Set(effectiveColValues.flat().filter((v) => v !== ''))];
-				finalValue = options.implode === true ? uniqueVals.join(recordsSep) : uniqueVals;
-				break;
-			}
-
-			case 'string':
-				// Empty slots produce adjacent separators — preserved intentionally.
-				finalValue = effectiveColValues.map((cv) => cv.join(fieldsSep)).join(recordsSep);
-				break;
-
-			default:
-				// flat array of all non-empty slot values, order preserved, dups allowed
-				finalValue = effectiveColValues.flat().filter((v) => v !== '');
-				break;
-		}
-
-		result.push({
-			...(langRefItems.get(langKey) as ParserItem),
-			lang: langKey === '__nolan__' ? null : langKey,
-			value: finalValue,
-		});
-	}
-
-	return result.length > 0 ? result : null;
-};
+/**
+ * The provenance of one language's merged value: one source for all of them (lang_views.ts, rule 4).
+ * It is a list, not one stored date: the stamp of the first date (`entryIndex`) does not describe it.
+ */
+function mergedFrom(items: readonly ParserItem[], shown: readonly ParserItem[]): ParserItem {
+	const { entryIndex: _oneDate, ...rest } = shown[0] as ParserItem;
+	return { ...asOneSource(items[0] as ParserItem, rest), ...sharedReadPath(items) };
+}
 
 /** Standalone merge (oracle parser_helper.ts:154-188): no column context. */
 function mergeStandalone(
 	items: ParserItem[],
 	options: Record<string, unknown>,
+	mainLang: string | null,
 ): ParserItem[] | null {
 	const unique = (options.merge as string | undefined) === 'unique';
-	const byLang = new Map<string, unknown[]>();
-	const refLang = new Map<string, ParserItem>();
-
-	for (const it of items) {
-		const lk = !it.lang || it.lang === 'lg-nolan' ? '__nolan__' : it.lang;
-		if (!byLang.has(lk)) {
-			byLang.set(lk, []);
-			refLang.set(lk, it);
-		}
-		const v = it.value;
-		if (v !== null && v !== undefined && v !== '') (byLang.get(lk) as unknown[]).push(v);
-	}
 
 	const recordsSep = (options.records_separator as string) ?? ' | ';
 	const implode = options.implode === true;
 	const out: ParserItem[] = [];
 
-	for (const [lk, vals] of byLang) {
+	for (const { lang, items: langItems } of langViewsOf(items, mainLang)) {
+		const vals = langItems
+			.map((item) => item.value)
+			.filter((value) => value !== null && value !== undefined && value !== '');
 		let vv = vals;
 		if (unique) {
 			const seen = new Set<string>();
@@ -321,11 +286,10 @@ function mergeStandalone(
 				}
 			}
 		}
-		const ref = refLang.get(lk) as ParserItem;
 		// implode:true → ONE string per lang joined by records_separator (v6
 		// "merged_unique_implode"); otherwise the value list stays an array.
 		const finalV = implode ? vv.map((v) => String(v)).join(recordsSep) : vv;
-		out.push({ ...ref, lang: lk === '__nolan__' ? null : lk, value: finalV });
+		out.push({ ...mergedFrom(items, langItems), lang, value: finalV });
 	}
 
 	return out.length > 0 ? out : null;

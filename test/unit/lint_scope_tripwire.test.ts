@@ -115,9 +115,6 @@ const EXPECTED_EXCLUSIONS = [
 	// Not ours, not edited here.
 	'!**/node_modules',
 	'!**/vendor',
-	'!**/tools/tool_lang/translators/browser_transformer',
-	'!**/tools/tool_transcription/transcribers/browser_whisper',
-	'!**/tools/**/*/transcribers/lib/**/*.js',
 	// Tooling and editor state.
 	'!**/.agents',
 	'!**/.claude',
@@ -224,6 +221,9 @@ const MUST_BE_LINTED = [
 	'src/external',
 	'src/diffusion',
 	'tools/tool_time_machine/server',
+	'tools/tool_lang/translators/browser_transformer',
+	'tools/tool_transcription/transcribers/browser_whisper',
+	'tools/tool_transcription/transcribers/lib',
 	'scripts',
 	'test/unit',
 ] as const;
@@ -536,14 +536,14 @@ const PUBLICATION_BUDGET_EXCLUSIONS = [
 ] as const;
 
 /**
- * Error ceilings per package — SHRINK-ONLY. Measured 2026-10-21 (biome 2.5.15).
+ * Error ceilings per package — SHRINK-ONLY. Measured 2026-12-23.
  * When a burn-down lowers a count by more than PUBLICATION_SLACK, lower the
  * ceiling in the same commit; raising one is never the fix.
  */
 const PUBLICATION_BUDGETS: Record<string, number> = {
-	'publication/host_agent': 395,
-	'publication/server_api/v2': 125,
-	'publication/site_builder': 350,
+	'publication/host_agent': 330,
+	'publication/server_api/v2': 84,
+	'publication/site_builder': 252,
 };
 
 /** How far below its ceiling a package may fall before the ceiling must follow. */
@@ -646,3 +646,59 @@ describe('the publication daemons are linted, or measured under a shrink-only bu
 		}
 	});
 });
+
+// ─────────────────────────────────────────────────────────────────────────────
+// EVERY SOURCE FILE, NOT EVERY PATTERN (RDA-1324). The checks above ask whether an
+// exclusion is written down with a reason; a FALSE reason satisfies them. Six workers
+// of our own (3,866 lines, one imported by the server) sat for months under "vendored
+// third-party libraries", read by no lint and counted by no budget. So biome is asked
+// for the files it read under the lint and under each budget, and every other source
+// file of the tree must be named here.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** The source no lint and no budget reads: path prefix → why. */
+const UNREAD_SOURCE: Readonly<Record<string, string>> = {
+	'vendor/': 'third-party releases, held byte for byte by vendor/vendor_manifest.json',
+	'publication/server_api/v1/': 'the legacy PHP API and its vendored swagger-ui bundle',
+	'docs/': 'the manual: its one script belongs to the site theme',
+	'.agents/': 'agent workflows, never part of the product',
+};
+
+/** The files biome reads for `targets` under `configPath`, by its own list. */
+function filesReadByBiome(configPath: string, targets: readonly string[]): string[] {
+	const run = Bun.spawnSync(
+		[
+			'bunx',
+			'biome',
+			'lint',
+			`--config-path=${configPath}`,
+			'--verbose',
+			'--max-diagnostics=0',
+		].concat(targets),
+		{ cwd: REPO_ROOT, stdout: 'pipe', stderr: 'pipe' },
+	);
+	return [...`${run.stdout}${run.stderr}`.matchAll(/^ {2}- (\S.*)$/gm)].map((m) => m[1] as string);
+}
+
+test('every source file of the tree is linted, or measured under a budget, or named with its reason (RDA-1324)', () => {
+	const configs = [CONFIG, materializeScopeConfig(), materializePublicationConfig()] as const;
+	try {
+		const linted = filesReadByBiome(configs[0], ['.']);
+		const browser = filesReadByBiome(configs[1], ['client', 'tools']);
+		const daemons = filesReadByBiome(configs[2], Object.keys(PUBLICATION_BUDGETS));
+		// anti-vacuity: each of the three answered with a real list
+		expect(linted.length).toBeGreaterThan(1000);
+		expect(browser.length).toBeGreaterThan(500);
+		expect(daemons.length).toBeGreaterThan(PUBLICATION_MIN_FILES);
+		const read = new Set([...linted, ...browser, ...daemons]);
+		const unread = shippableFiles().filter(
+			(file) => /\.(?:[cm]?js|ts)$/.test(file) && !read.has(file),
+		);
+		const reasons = Object.keys(UNREAD_SOURCE);
+		expect(unread.filter((file) => !reasons.some((prefix) => file.startsWith(prefix)))).toEqual([]);
+		// shrink-only: a prefix that excuses nothing leaves the list
+		expect(reasons.filter((prefix) => !unread.some((file) => file.startsWith(prefix)))).toEqual([]);
+	} finally {
+		for (const path of configs.slice(1)) rmSync(dirname(path), { force: true, recursive: true });
+	}
+}, 60_000);

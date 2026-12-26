@@ -1,5 +1,5 @@
-import { describe, test, expect } from 'bun:test';
-import { parseRelationMap, parseInverseRelationMap, normalizeResolveRelations, normalizeResolveInverseRelations } from '../src/services/resolve.service';
+import { describe, expect, test } from 'bun:test';
+import { normalizeResolveInverseRelations, normalizeResolveRelations, parseInverseRelationMap, parseRelationMap } from '../src/services/resolve.service';
 
 describe('parseRelationMap', () => {
   test('parses valid JSON object', () => {

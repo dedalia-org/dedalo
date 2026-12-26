@@ -477,7 +477,7 @@ export async function dispatchAreaRead(rqo: Rqo, principal: Principal): Promise<
 		return {
 			status: 200,
 			body: ok(
-				{ context, data: [await buildMaintenanceDataItem()] },
+				{ context, data: [await buildMaintenanceDataItem(principal)] },
 				{ requestId: currentRequestId() },
 			),
 		};

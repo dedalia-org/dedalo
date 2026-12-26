@@ -31,7 +31,7 @@ separate question from the work itself.
     targets.
 
 The value is **language-neutral**: it never carries `lg-*` keys. The producing
-component forces `lang = DEDALO_DATA_NOLAN`, so a position is the same in every
+component forces `lang = lg-nolan`, so a position is the same in every
 interface language.
 
 ## Canonical JSON shape
@@ -402,8 +402,8 @@ That fallback-point builder is wired into one specific diffusion path today:
 a paired `component_text_area`'s `get_geojson_data` step
 (`src/diffusion/resolve/resolver.ts`) publishes the linked
 `component_geolocation`'s `lib_data` layers verbatim, falling back to a
-single-point `FeatureCollection` built from `lat`/`lon` when `lib_data` is
-empty (`buildGeojsonLayers()`, `src/diffusion/resolve/ddo_fns.ts`). Its
+single-point `FeatureCollection` built from `lat`/`lon` when no layer holds a
+drawn feature (`buildGeojsonLayers()`, `src/diffusion/resolve/ddo_fns.ts`). Its
 sibling `get_geolocation_data` reads the same pairing but publishes each layer's
 features flattened to `{type, lon, lat}`: a `Point`'s own coordinates, and for any
 other geometry one **representative point** — the centroid of a polygon's outer

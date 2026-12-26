@@ -9,10 +9,6 @@
  * hooks on the fake exec (a configtest that fails, a master that dies on reload).
  */
 
-import { FakeStopSignals } from './support/fake_stop_signals';
-import { INIT_HANDOVER_NAME, INIT_RULE_KEPT_NAME } from '../src/provision/init/handover';
-import { STOP_SIGNALS } from '../src/provision/init/stop_signals';
-import { MARIADB_CONFIGURED_FACT } from '../src/provision/init/compare';
 import { describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -20,35 +16,47 @@ import { basename, dirname, join } from 'node:path';
 import type { ProvisionDeps } from '../src/provision/cli';
 import { EXIT, run } from '../src/provision/cli';
 import type { ExecResult } from '../src/provision/exec_contract';
-import type { DraftDeclaration } from '../src/provision/init/draft';
-import { vhostSha8 } from '../src/provision/init/draft';
 import { generatedPassword } from '../src/provision/init/api_config';
 import { allApiQuestions, createdAccountFact, foundSocketFact, keptAccountFact, reusedAccountFact, sameAccountFact } from '../src/provision/init/api_questions';
+import { MARIADB_CONFIGURED_FACT } from '../src/provision/init/compare';
+import { INSTALL_SH_TRAILER, QUESTIONS_STAGE_PREFIX, RERUN_ARGS_NAME } from '../src/provision/init/constants';
 import { classifyDecision } from '../src/provision/init/decision_class';
+import type { DraftDeclaration } from '../src/provision/init/draft';
+import { vhostSha8 } from '../src/provision/init/draft';
 import { lastKept } from '../src/provision/init/draft_kept';
-import { registeredDecisionItem } from '../src/provision/init/pair';
+import { INIT_HANDOVER_NAME, INIT_RULE_KEPT_NAME } from '../src/provision/init/handover';
+import { READ_CAP_BYTES } from '../src/provision/init/host_io';
+import { restartByHandLine } from '../src/provision/init/item_text';
 import { decodeJournal, encodeRecord } from '../src/provision/init/journal_format';
+import { registeredDecisionItem } from '../src/provision/init/pair';
 import { parseRestoreconDryRun } from '../src/provision/init/parse/selinux';
 import { questionLines } from '../src/provision/init/questions';
-import { restartByHandLine } from '../src/provision/init/item_text';
 import type { InitWorld, Unasked } from '../src/provision/init/run';
-import { READ_CAP_BYTES } from '../src/provision/init/host_io';
-import { INSTALL_SH_TRAILER, QUESTIONS_STAGE_PREFIX, RERUN_ARGS_NAME } from '../src/provision/init/constants';
+import { STOP_SIGNALS } from '../src/provision/init/stop_signals';
+import { FakeStopSignals } from './support/fake_stop_signals';
 
 /** A whole install.sh as the fake source and kept copy hold it: its last line the trailer (finding 6). */
 const WHOLE_INSTALL_SH = `#!/bin/sh\n${INSTALL_SH_TRAILER}\n`;
-import { RERUN_ARGS_MAX } from '../src/provision/init/rerun_args';
-import { AUDIT_SCAN_BUDGET_BYTES } from '../src/provision/init/types';
+
 import { segmentName, startLine } from '../src/audit_chain';
+import { digestOfFileHashes, renderAgentRuntimeVersion, runtimeFileSet } from '../src/provision/agent_runtime';
+import { observedContentPaths } from '../src/provision/apply';
+import { AUDIT_ROTATOR_FILES } from '../src/provision/audit_rotator';
+import type { RuntimeOpenClass } from '../src/provision/fapolicyd_instance';
+import { instanceFapolicydRules, runtimeOpenClass } from '../src/provision/fapolicyd_instance';
+import { renderFapolicydRules } from '../src/provision/fapolicyd_rules';
+import { pendingIdentity, pendingRunTimes } from '../src/provision/init/answers_pending';
+import { APACHE_ENVVARS } from '../src/provision/init/observe';
+import { RERUN_ARGS_MAX } from '../src/provision/init/rerun_args';
 import {
   footgunProblems,
   INTERRUPTED_ITEM,
   initHostDeps,
+  invocationLine,
   keptConfirmation,
+  keptInstallOf,
   PREREQUISITE_STOP_TAIL,
   productionWorld,
-  invocationLine,
-  keptInstallOf,
   rerunCommand,
   runInit,
   SECRET_PROMPTS,
@@ -58,32 +66,28 @@ import {
 import { sourceDigest } from '../src/provision/init/source';
 import type { ScriptedAnswers } from '../src/provision/init/tty';
 import { Interrupted, SCRIPTED_ENTER, scriptedPrompter } from '../src/provision/init/tty';
-import { pendingIdentity, pendingRunTimes } from '../src/provision/init/answers_pending';
-import { abortForgotLine, abortNothingLine, INIT_SPEAKER } from './support/kept_answers_words';
 import type { Item, ItemOption, MountRow, Prompter } from '../src/provision/init/types';
+import { AUDIT_SCAN_BUDGET_BYTES } from '../src/provision/init/types';
 import type { AgentLayout, HostDeclaration } from '../src/provision/layout';
 import { canonicalDeclaration, derive, HOME_TREES } from '../src/provision/layout';
-import { digestOfFileHashes, renderAgentRuntimeVersion, runtimeFileSet } from '../src/provision/agent_runtime';
-import { observedContentPaths } from '../src/provision/apply';
-import type { RuntimeOpenClass } from '../src/provision/fapolicyd_instance';
-import { instanceFapolicydRules, runtimeOpenClass } from '../src/provision/fapolicyd_instance';
-import { renderFapolicydRules } from '../src/provision/fapolicyd_rules';
-import { PENDING_FACTS } from '../src/provision/render/types';
-import { parseRecord, recordPath, recordWatch } from '../src/provision/retire';
-import { APACHE_ENVVARS } from '../src/provision/init/observe';
 import { acquireInstanceLockSync, INIT_BASE, instanceLockPath } from '../src/provision/lock';
 import { openPairingPackage } from '../src/provision/pairing_package';
 import type { HostState, SelinuxObserved } from '../src/provision/plan';
 import { RENDERERS, renderAll, ruleFacts } from '../src/provision/plan';
+import type { PublicUrl } from '../src/provision/public_urls';
+import { publicApiUrls } from '../src/provision/public_urls';
+import { PENDING_FACTS } from '../src/provision/render/types';
+import { parseRecord, recordPath, recordWatch } from '../src/provision/retire';
+import { RULES_APPLIER_FILES } from '../src/provision/rules_applier';
 import { DEFAULT_RULE_FACTS, restoreconTargets, selinuxRules } from '../src/provision/selinux';
+import { v2MovePaths } from '../src/provision/v2_move';
 import { envelopePcre, NGINX_MAP_PINS } from '../src/rules/directives';
 import { renderHostMap } from '../src/rules/host_map';
 import { instanceFingerprint } from '../src/security/pairing';
-import type { PublicUrl } from '../src/provision/public_urls';
-import { publicApiUrls } from '../src/provision/public_urls';
 import { fixture } from './fixtures/init/load';
 import { PANEL_ONE_MACHINE_DRAFT, PANEL_ONE_MACHINE_DRAFT_V1_V2 } from './fixtures/init_drafts';
 import { jargonIn } from './fixtures/init_jargon';
+import { abortForgotLine, abortNothingLine, INIT_SPEAKER } from './support/kept_answers_words';
 import type { FakeOs } from './support/provision_fake_host';
 import { FAKE_TOKEN, FakeInitHost } from './support/provision_fake_host';
 
@@ -677,6 +681,14 @@ function operator(w: World, choices: Record<string, string> = {}): ScriptedAnswe
   return { confirm: true, secrets: SECRETS, visible: VISIBLE, choices: { 'api_config.v1_db_transport': 'socket', [vhostId(w)]: 'act', 'home.root': 'act', ...choices } };
 }
 
+/** The commands a stopped run lists as taking its changes back, in the order printed. */
+function undoListed(w: World): string[] {
+  const at = w.out.findIndex(line => line.startsWith('to undo what this run changed — ONLY if you abandon the install'));
+  const rest = at < 0 ? [] : w.out.slice(at + 1);
+  const end = rest.findIndex(line => !line.startsWith('  $ '));
+  return (end < 0 ? rest : rest.slice(0, end)).map(line => line.slice(4));
+}
+
 function useOperator(w: World, choices: Record<string, string> = {}): void {
   w.prompter = scriptedPrompter(operator(w, choices));
 }
@@ -1111,7 +1123,7 @@ describe('case 5: a failing configtest restores, (Debian) disables the modules i
     expect(enabled).toBeGreaterThan(-1);
     const after = calls.slice(enabled);
     expect(after.filter(call => call === 'configtest apache')).toHaveLength(2);
-    expect(after).toContain('a2dismod proxy_fcgi rewrite');
+    expect(after).toContain('a2dismod rewrite proxy_fcgi');
     expect(after.some(call => call.startsWith('reload '))).toBe(false);
     expect(w.host.apacheMods.has('rewrite')).toBe(false);
     expect(journalText(w)).toContain('"item":"web.modules","phase":"rolled_back"');
@@ -1120,6 +1132,16 @@ describe('case 5: a failing configtest restores, (Debian) disables the modules i
     expect(w.err[at]).toContain('nothing was reloaded: it fails with this change and passes without it');
     expect(w.err[at]).not.toContain('already broken before this change');
     expect(w.err.slice(at + 1, at + 3)).toEqual(["    the web server's configuration test said:", '      syntax error']);
+  });
+
+  // RDA-1476: the modules are a step of their own; the vhost's rollback never disabled them, and no line said so.
+  test('debian: the vhost step failing after the modules step — the modules stay, and their undo is listed', async () => {
+    const w = makeWorld();
+    useOperator(w);
+    w.configtestFails = host => (host.body(w.profile.vhost) ?? '').includes(MARKER);
+    expect(await init(w, firstRun(w))).toBe(EXIT.FAILED);
+    expect(w.host.apacheMods.has('rewrite')).toBe(true);
+    expect(undoListed(w)).toContain('a2dismod rewrite proxy_fcgi && systemctl reload apache2');
   });
 
   test('el: the vhost transaction restores the file and never runs a2dismod', async () => {
@@ -1193,6 +1215,38 @@ describe('case 7: a crash after a begin', () => {
     expect(await init(w, ['test', '--yes'])).toBe(EXIT.OK);
   });
 
+  // RDA-853: every exit was REFUSED and nothing could end the record.
+  test('an operator file corrected by hand after the crash: init asks, the web server judges, and the record ends', async () => {
+    const w = await converged();
+    const vhost = w.profile.vhost;
+    const own = `${w.host.body(vhost)}# corrected by hand\n`;
+    const backup = `${INIT}/test/backup/7-example.org.conf`;
+    w.host.seedFile(backup, 'what it held', 0o600);
+    w.host.seedFile(vhost, own);
+    appendBegin(w, vhostId(w), { target: vhost, backup, beforeSha: sha('what it held'), afterSha: sha('what init wrote'), mode: 0o644, uid: 0, gid: 0 });
+    // No terminal: both ways to end it are named, and nothing is touched.
+    w.prompter = scriptedPrompter({ interactive: false });
+    expect(await init(w, ['test', '--yes', '--resume'])).toBe(EXIT.REFUSED);
+    const said = w.err.join('\n');
+    expect(said).toContain(vhost);
+    expect(said).toContain(`cat ${backup} > ${vhost}`);
+    expect(said).toContain('answer yes');
+    // On a terminal, the web server refusing its configuration keeps the record open.
+    rerunMode(w);
+    useOperator(w);
+    w.configtestFails = () => true;
+    w.err.length = 0;
+    expect(await init(w, ['test', '--resume'])).toBe(EXIT.REFUSED);
+    expect(w.err.join('\n')).toContain('the web server refuses its configuration as it stands');
+    w.configtestFails = () => false;
+    rerunMode(w);
+    expect(await init(w, ['test', '--resume'])).toBe(EXIT.OK);
+    expect(w.out).toContain(`resume: [kept] ${vhostId(w)}: ${vhost} stays as it is (the web server accepted it)`);
+    expect(w.host.body(vhost)).toBe(own);
+    rerunMode(w);
+    expect(await init(w, ['test', '--yes'])).toBe(EXIT.OK);
+  });
+
   test('a code tree swapped in by a run that died: --resume puts the previous tree back', async () => {
     const w = await converged();
     const dst = w.layout.agentDir;
@@ -1204,6 +1258,25 @@ describe('case 7: a crash after a begin', () => {
     expect(await init(w, ['test', ...sourceArgs(w), '--yes', '--resume'])).toBe(EXIT.OK);
     expect(w.out.some(line => line.startsWith('resume: [rolled_back] code.install'))).toBe(true);
     expect(w.host.body(`${dst}/src/index.ts`)).toBe('export {};\n');
+  });
+});
+
+// RDA-798: `mkdir … (keystone_agent:keystone_agent 0750)` was judged a credential by init's own guard,
+// the finished apply was called refused, and the code was taken back.
+describe('an account whose name holds a credential word', () => {
+  test('agent_user keystone_agent: the first run converges, every line printed', async () => {
+    const decl = expectedDeclaration(NGINX_PROFILE, { agent_user: 'keystone_agent' });
+    const w = makeWorld({ nginx: true, declaration: decl });
+    w.host.seedDir(w.layout.host.nginxConfD);
+    // The map's contributions are listed, as on a real host: apply reserves this instance's own file.
+    const { observeHost } = w.world.provisionDeps;
+    Object.assign(w.world.provisionDeps, { observeHost: (l: AgentLayout) => ({ ...observeHost(l, []), siblings: [], contributions: [] }) });
+    useOperator(w);
+    expect(await init(w, firstRun(w, { ...DRAFT, agent_user: 'keystone_agent' }))).toBe(EXIT.OK);
+    const printed = [...w.out, ...w.err].join('\n');
+    expect(printed).toContain('(keystone_agent:dedalo_pubhost ');
+    expect(printed).not.toContain('withheld');
+    expect(w.host.lstat(`${w.layout.agentDir}/src/index.ts`)?.type).toBe('file');
   });
 });
 
@@ -1277,7 +1350,7 @@ describe('case 9b: a refused provision apply answered `manual` stops what depend
     expect(w.host.lstat(join(w.layout.state.apis.v2.shared, 'v2.env'))).toBeNull();
     expect(journalText(w)).not.toContain('api_config.v2_env');
     const refusal = w.err.at(-2) ?? '';
-    expect(refusal).toContain(`not done: write ${join(w.layout.state.apis.v2.shared, 'v2.env')}`);
+    expect(refusal).toContain(`not done: restart dedalo-publication-host-test; write ${join(w.layout.state.apis.v2.shared, 'v2.env')}`);
     expect(refusal).toContain(
       'they wait for provision apply is refused, which you chose to do by hand',
     );
@@ -1448,6 +1521,92 @@ describe('case 11b: a guided upgrade of a converged host reaches the copy the se
     expect(listOf(w, 'provision.apply')).toBe(2);
     expect(runtime(w, 'bun')).toBe(pinned);
   });
+
+  describe('case 12a: a shared Bun replaced, and the run stops before the sibling is applied (RDA-1664)', () => {
+    const system = { agent_dir: '/opt/dedalo_publication_host/host_agent', state_root: '/srv/dedalo_publication_host/test', bun_bin: '/opt/dedalo_publication_host/bun/bin/bun' };
+    const draft: DraftDeclaration = { ...DRAFT, layout: 'system' };
+    /** Two converged instances, then the host as an older release left it: its Bun, and both root copies of it. */
+    async function olderBun(): Promise<{ w: World; siblingBun: () => string | null }> {
+      const w = withRuntimeCopy(makeWorld({ declaration: expectedDeclaration(PROFILES.debian, system) }));
+      w.host.addSibling({
+        instance: 'other',
+        listen: { kind: 'unix' },
+        agent_user: 'other_agent',
+        engine_group: 'dedalo',
+        agent_dir: system.agent_dir,
+        web: { server: 'apache', unit: 'apache2' },
+        v1: { user: 'other_v1' },
+        state_root: '/srv/dedalo_publication_host/other',
+        media: { mode: 'copy', root: '/srv/other_media' },
+        php_bin: '/usr/bin/php8.4',
+        bun_bin: system.bun_bin,
+        v2: { unit: 'dedalo-publication-api-v2-other', user: 'other_v2', group: 'other_v2', health_url: 'http://localhost/health' },
+      });
+      seedSiblingAccounts(w);
+      useOperator(w, { 'declaration.shared_code': 'act' });
+      expect(await init(w, firstRun(w, draft))).toBe(EXIT.OK);
+      w.host.seedFile(system.bun_bin, 'AN OLDER BUN', 0o755);
+      const older = w.world.observeHost(w.layout).agentRuntime?.ownDigest as string;
+      const copies = ['test', 'other'].map(name => ({ name, root: join(dirname(w.layout.agentRuntimeRoot), name) }));
+      for (const { name, root } of copies) {
+        const served = w.host.entries.get(join(root, 'current'))?.link as string;
+        for (const path of [...w.host.entries.keys()].filter(key => key.startsWith(join(root, served)))) w.host.entries.delete(path);
+        w.host.seedFile(join(root, older, 'bun'), 'AN OLDER BUN', 0o755);
+        w.host.seedFile(join(root, older, 'VERSION'), renderAgentRuntimeVersion(older, name), 0o644);
+        w.host.seedLink(join(root, 'current'), older, join(root, older));
+      }
+      w.host.bunVersions.get = path => (w.host.body(path) === 'AN OLDER BUN' ? '1.0.0' : PIN);
+      const siblingBun = () => {
+        const root = join(dirname(w.layout.agentRuntimeRoot), 'other');
+        return w.host.body(join(root, w.host.entries.get(join(root, 'current'))?.link ?? 'none', 'bun')) ?? null;
+      };
+      expect(siblingBun()).toBe('AN OLDER BUN');
+      return { w, siblingBun };
+    }
+    const again = async (w: World, answer: string) => {
+      sourceMode(w);
+      w.out.length = 0;
+      useOperator(w, { 'declaration.shared_code': answer });
+      return await init(w, firstRun(w, draft));
+    };
+
+    test('the next run still asks about it, updates it, and the one after asks nothing', async () => {
+      const { w, siblingBun } = await olderBun();
+      // Run 1: the Bun goes in, then this instance's own apply fails: the sibling is never reached.
+      w.host.failOn = 'restart dedalo-publication-host-test';
+      expect(await again(w, 'act')).toBe(EXIT.FAILED);
+      expect(w.host.body(system.bun_bin)).not.toBe('AN OLDER BUN');
+      expect(siblingBun()).toBe('AN OLDER BUN');
+      w.host.failOn = null;
+      // Run 2: nothing shared changes in it, and the sibling still runs the old one.
+      expect(await again(w, 'act')).toBe(EXIT.OK);
+      expect(listOf(w, 'declaration.shared_code')).toBe(3);
+      expect(reportOf(w, 'declaration.shared_code').length).toBeGreaterThan(0);
+      expect(siblingBun()).toBe(w.host.body(system.bun_bin) as string);
+      expect(await again(w, 'act')).toBe(EXIT.OK);
+      expect(listOf(w, 'declaration.shared_code')).toBe(1);
+    });
+
+    test('the run died just after the Bun was in place: --resume asks about it too', async () => {
+      const { w, siblingBun } = await olderBun();
+      w.host.seedFile(system.bun_bin, 'THE NEW BUN', 0o755);
+      appendBegin(w, 'bun.install', { pin: PIN, path: system.bun_bin, temps: [] });
+      sourceMode(w);
+      w.out.length = 0;
+      useOperator(w, { 'declaration.shared_code': 'act' });
+      expect(await init(w, [...firstRun(w, draft), '--resume'])).toBe(EXIT.OK);
+      expect(listOf(w, 'declaration.shared_code')).toBe(3);
+      expect(siblingBun()).toBe('THE NEW BUN');
+    });
+
+    test('answered "I update them myself": the question is settled, not asked for ever', async () => {
+      const { w, siblingBun } = await olderBun();
+      expect(await again(w, 'manual')).toBe(EXIT.OK);
+      expect(siblingBun()).toBe('AN OLDER BUN');
+      expect(await again(w, 'manual')).toBe(EXIT.OK);
+      expect(listOf(w, 'declaration.shared_code')).toBe(1);
+    });
+  });
 });
 
 describe('case 12: a shared agent_dir (system layout) applies the sibling only on act', () => {
@@ -1486,6 +1645,41 @@ describe('case 12: a shared agent_dir (system layout) applies the sibling only o
       expect(w.host.calls).toContain('restart dedalo-publication-host-test');
     });
   }
+
+  // RDA-437: the question was asked at every run of a converged host (so `--yes` always ended refused), and
+  // `act` applied the sibling and restarted this instance for nothing.
+  for (const answer of ['act', 'manual'] as const) {
+    test(`a second run on a converged host asks nothing and touches nothing (first answered ${answer})`, async () => {
+      const w = sharedWorld();
+      useOperator(w, { 'declaration.shared_code': answer });
+      expect(await init(w, firstRun(w, draft))).toBe(EXIT.OK);
+      const before = hostMutations(w).length;
+      w.out.length = 0;
+      sourceMode(w); // the kit again, the same code and Bun
+      w.prompter = scriptedPrompter({ interactive: false });
+      expect(await init(w, [...firstRun(w, draft), '--yes'])).toBe(EXIT.OK);
+      expect(listOf(w, 'declaration.shared_code')).toBe(1);
+      expect(hostMutations(w).slice(before).filter(call => /^restart|other/.test(call))).toEqual([]);
+    });
+  }
+
+  // RDA-508: a run killed between the swap and the restart leaves `.dedalo-init.prev`; the next run found the
+  // code right, never removed it, and the next version could not be installed.
+  test('a run killed after the code swap: the next run restarts, clears the previous copy, and the next version installs', async () => {
+    const w = sharedWorld();
+    useOperator(w, { 'declaration.shared_code': 'act' });
+    expect(await init(w, firstRun(w, draft))).toBe(EXIT.OK);
+    const prev = `${system.agent_dir}.dedalo-init.prev`;
+    w.host.seedDir(prev);
+    w.host.seedFile(join(prev, 'old.ts'), 'old');
+    const restarts = () => w.host.calls.filter(call => call === 'restart dedalo-publication-host-test').length;
+    const before = restarts();
+    sourceMode(w);
+    useOperator(w, { 'declaration.shared_code': 'act' });
+    expect(await init(w, firstRun(w, draft))).toBe(EXIT.OK);
+    expect(restarts()).toBe(before + 1);
+    expect(w.host.lstat(prev)).toBeNull();
+  });
 });
 
 describe('case 12b: a restart that fails restores the shared code and re-applies every instance on it (owner ruling 2026-12-17, Q7)', () => {
@@ -1507,6 +1701,8 @@ describe('case 12b: a restart that fails restores the shared code and re-applies
       v2: { unit: 'dedalo-publication-api-v2-other', user: 'other_v2', group: 'other_v2', health_url: 'http://localhost/health' },
     });
     seedSiblingAccounts(w);
+    // The tree being replaced is one this version's apply can serve (RDA-818 covers the one that is not).
+    for (const file of [...AUDIT_ROTATOR_FILES, ...RULES_APPLIER_FILES]) w.host.seedFile(join(system.agent_dir, file), 'code');
     useOperator(w, { 'declaration.shared_code': 'act' });
     w.host.restartFails.add('dedalo-publication-host-test');
     expect(await init(w, firstRun(w, { ...DRAFT, layout: 'system' }))).toBe(EXIT.FAILED);
@@ -2093,11 +2289,56 @@ describe('B5: a work engine on this machine', () => {
     expect(w.out.join('\n')).toContain('this run did not verify it');
   });
 
+  // RDA-854: "paired" was one journal word, whatever token and name it was paired with.
+  test('the token replaced since the pairing: this run pairs again with the new one, and the next does not', async () => {
+    const w = withEngine();
+    expect(await init(w, firstRun(w))).toBe(EXIT.OK);
+    const token = w.host.entries.get(w.layout.serviceTokenPath) as { body?: string };
+    token.body = 'N'.repeat(43);
+    w.health = { status: 200, body: JSON.stringify({ status: 'ok', instance_fingerprint: instanceFingerprint('test', 'N'.repeat(43)) }) }; // restarted with it
+    rerunMode(w);
+    useOperator(w);
+    w.out.length = 0;
+    await init(w, ['test']);
+    expect(listOf(w, 'pair.engine')).toBe(2);
+    expect(reportOf(w, 'pair.engine').join('\n')).toContain('the service token is not the one the run of');
+    expect(w.host.pairCalls.slice(2).map(call => [call.name, call.token, call.dryRun])).toEqual([
+      ['test', 'N'.repeat(43), true],
+      ['test', 'N'.repeat(43), false],
+    ]);
+    rerunMode(w);
+    w.out.length = 0;
+    await init(w, ['test']);
+    expect(listOf(w, 'pair.engine')).toBe(1);
+    expect(w.host.pairCalls).toHaveLength(4);
+  });
+
+  test('--pair-name: a new name pairs, and a later run without it keeps the name this host is paired under', async () => {
+    const w = withEngine();
+    expect(await init(w, firstRun(w))).toBe(EXIT.OK);
+    const again = async (...extra: string[]) => {
+      rerunMode(w);
+      w.out.length = 0;
+      expect(await init(w, ['test', ...extra])).toBe(EXIT.OK);
+    };
+    await again('--pair-name', 'zzpub');
+    expect(w.host.pairCalls.slice(2).map(call => [call.verb, call.name, call.dryRun])).toEqual([
+      ['add', 'zzpub', true],
+      ['add', 'zzpub', false],
+    ]);
+    await again();
+    expect(listOf(w, 'pair.engine')).toBe(1);
+    expect(w.host.pairCalls).toHaveLength(4);
+    expect(w.out.at(-2)).toContain("'zzpub'");
+  });
+
   test("'already registered' from the engine: REFUSED, naming --decide pair.engine=replace", async () => {
     const w = withEngine();
     w.host.pairResult = { code: 3, stdout: '', stderr: "provision: 'test' is already registered. Use `replace`" };
     expect(await init(w, firstRun(w))).toBe(EXIT.REFUSED);
     expect(w.err.join('\n')).toContain('--decide pair.engine=replace');
+    // RDA-1738: refused after the whole first half ran: what that half created is still listed.
+    expect(undoListed(w)).toContain('userdel test_agent');
   });
 
   /** The work system holds the name for ANOTHER agent: `add` is refused, `replace` goes through. */
@@ -2642,6 +2883,21 @@ describe('initHostDeps', () => {
       throw new Error('built');
     } })).toBe(EXIT.USAGE);
     expect(err).toEqual(['provision init: --decide nope.item: no such item']);
+  });
+
+  test('SEC7-199: what a refused command line repeats of itself reaches the terminal without its control bytes', async () => {
+    for (const argv of [
+      ['test', '--decide', 'nope\u001b[2Jitem\u009b31m=act'],
+      ['test', '--no-such\u001b]0;title\u0007flag\u009b2J'],
+    ]) {
+      const err: string[] = [];
+      expect(await runInit(argv, { out: () => {}, err: line => err.push(line), world: () => {
+        throw new Error('built');
+      } })).toBe(EXIT.USAGE);
+      expect(err.length).toBeGreaterThan(0);
+      // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what is refused
+      expect(err.filter(line => /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/.test(line))).toEqual([]);
+    }
   });
 });
 
@@ -3410,7 +3666,10 @@ describe('P2: settleDecisions asks only what has a real choice', () => {
     // C8 S2 F2: install.sh's own line, quoted back exactly — and only that line.
     const line = `cd '/root/my kits' && sh install.sh test --kit kit.tar.gz --kit-sha256 ${'a'.repeat(64)}`;
     expect(rerunCommand('test', null, `${line}\n`)).toBe(line);
-    expect(rerunCommand('test', kept, `${line}\n`)).toBe(`sh ${kept} test`);
+    expect(rerunCommand('test', kept, `${line}\n`)).toBe(`sh ${kept} test`); // no source given to this run, or all of it in place
+    // RDA-536: a run whose source is not kept yet is repeated with it, never with the previous release's copy.
+    expect(rerunCommand('test', kept, `${line}\n`, true)).toBe(line);
+    expect(rerunCommand('test', kept, null, true)).toStartWith('sh install.sh test --source <dir> (or --kit <file>), the one you gave this run');
     for (const bad of ['', 'sh install.sh test\n', `${line}\n${line}\n`, `${line}\u001b[2J`, `rm -rf / ; ${line}`, `cd /root && sh ${'x'.repeat(5000)}`]) {
       expect(invocationLine(bad), JSON.stringify(bad.slice(0, 40))).toBeNull();
       expect(rerunCommand('test', null, bad)).toStartWith(NO_KEPT);
@@ -3421,6 +3680,38 @@ describe('P2: settleDecisions asks only what has a real choice', () => {
     expect(invocationLine(oldRerun)).toBe(oldRerun);
     expect(rerunCommand('test', null, `${oldRerun}\n`)).toStartWith(NO_KEPT);
     expect(rerunCommand('test', null, `cd /root && sh install.sh test --source=/root/src\n`)).toBe('cd /root && sh install.sh test --source=/root/src');
+  });
+});
+
+describe('RDA-536: a run given a new source that stops is repeated with that source, not with the previous release', () => {
+  const UPGRADE = `cd /root && sh install.sh test --kit new.tar.gz`;
+  async function upgrade(prepare: (w: World) => void): Promise<{ readonly w: World; readonly code: number; readonly said: string }> {
+    const w = makeWorld();
+    useOperator(w);
+    expect(await init(w, firstRun(w))).toBe(EXIT.OK);
+    expect(w.host.lstat(`${INIT}/test/kept/install.sh`)).not.toBeNull();
+    sourceMode(w);
+    w.host.seedFile(`${SOURCE}/publication/host_agent/src/new_in_this_version.ts`, 'export {};\n');
+    w.host.seedFile(`${STAGE}/invocation`, `${UPGRADE}\n`, 0o600);
+    w.out.length = 0;
+    w.err.length = 0;
+    useOperator(w);
+    prepare(w);
+    const code = await init(w, firstRun(w));
+    return { w, code, said: [...w.out, ...w.err].join('\n') };
+  }
+  test('a failure (the restart): the old code is back, and the command names the new kit', async () => {
+    const { w, code, said } = await upgrade(run => run.host.restartFails.add('dedalo-publication-host-test'));
+    expect(code).toBe(EXIT.FAILED);
+    expect(w.host.lstat(`${w.layout.agentDir}/src/new_in_this_version.ts`)).toBeNull();
+    expect(said).toContain(`then re-run: ${UPGRADE}`);
+    expect(said).not.toContain('then re-run: sh /var/lib');
+  });
+  test('converged: the new code is in place, and the kept copy (now this version) is the command', async () => {
+    const { w, code, said } = await upgrade(() => {});
+    expect(code).toBe(EXIT.OK);
+    expect(w.host.lstat(`${w.layout.agentDir}/src/new_in_this_version.ts`)).not.toBeNull();
+    expect(said).not.toContain(UPGRADE);
   });
 });
 
@@ -3567,8 +3858,8 @@ describe('P2 in a whole run', () => {
 
 describe('declaration.write answered "keep the file on this server" (the draft differs from the host)', () => {
   const DECLARATION = '/etc/dedalo_publication_host/test.json';
-  /** A draft whose v2 unit differs: every later step would be planned from ANOTHER layout than the host's. */
-  const OTHER: DraftDeclaration = { ...DRAFT, v2: { unit: 'dedalo-publication-api-v2-other' } };
+  /** A draft whose v2 account differs: every later step would be planned from ANOTHER layout than the host's. (Another v2.unit is refused: RDA-800.) */
+  const OTHER: DraftDeclaration = { ...DRAFT, v2: { user: 'other_v2' } };
 
   async function rerunWithDraft(answer: 'manual' | 'act') {
     const w = await converged();
@@ -3618,7 +3909,7 @@ describe('declaration.write answered "keep the file on this server" (the draft d
     const { w, declared, code, mutations } = await rerunWithDraft('act');
     expect(code).toBe(EXIT.OK);
     expect(w.host.body(DECLARATION)).not.toBe(declared);
-    expect(w.host.body(DECLARATION)).toContain('dedalo-publication-api-v2-other');
+    expect(w.host.body(DECLARATION)).toContain('other_v2');
     expect(mutations.length).toBeGreaterThan(0);
   });
 
@@ -3942,6 +4233,30 @@ describe('init creates the databases and the read-only account itself, where it 
     expect(all).not.toContain('Installing a database server is yours to do');
     expect(all).toContain('which is installed and not running: until it runs again, they cannot answer');
     expect(w.err.filter(line => line.startsWith('then re-run: '))).toHaveLength(1);
+  });
+
+  /** The host as v7.0.0-beta.10 left it: v2.env root 0600 in the old tree, nothing in the new one. */
+  function beta10Env(w: World): string {
+    const from = join(w.layout.state.apis.v2.shared, 'v2.env');
+    const old = v2MovePaths(w.layout)?.oldRoot ?? '';
+    const body = w.host.body(from) ?? '';
+    for (const path of [...w.host.entries.keys()]) if (path === w.layout.state.apis.v2.shared || path.startsWith(`${w.layout.state.apis.v2.shared}/`)) w.host.entries.delete(path);
+    w.host.seedFile(join(old, 'shared', 'v2.env'), body, 0o600);
+    const gid = w.host.groups.get('test_v2');
+    Object.assign(w.host.entries.get(join(old, 'shared')) as object, { uid: 0, gid, mode: 0o750 });
+    // …and `v2/` itself the agent's, as that release provisioned it: the door needs the pin of `shared/`.
+    Object.assign(w.host.entries.get(old) as object, { uid: w.host.users.get('test_agent'), gid: 0, mode: 0o755 });
+    return join(old, 'shared', 'v2.env');
+  }
+
+  test('C11 S3#1 on a host v7.0.0-beta.10 converged (RDA-839): v2.env at its old place says this machine\'s MariaDB too', async () => {
+    const w = await convergedThen('stopped', null, '127.0.0.1');
+    beta10Env(w);
+    // v1's own configuration says nothing here: v2's alone must be enough.
+    w.host.entries.delete(join(w.layout.v1?.dirs.shared ?? '', 'server_config_api.php'));
+    expect(await init(w, ['test'])).toBe(EXIT.REFUSED);
+    expect(said(w)).toContain('MariaDB is not running on this server');
+    expect(said(w)).toContain(MARIADB_CONFIGURED_FACT);
   });
 
   test('C11 S3#1 control: the same converged host with MariaDB RUNNING is already right', async () => {
@@ -4299,6 +4614,17 @@ describe('init creates the databases and the read-only account itself, where it 
       return w;
     }
     const V2_ENV = (w: World) => join(w.layout.state.apis.v2.shared, 'v2.env');
+
+    test('v2.env still at the place of v7.0.0-beta.10 (RDA-839): its account is the one v1 is given, as well', async () => {
+      const w = await withoutV1();
+      const old = beta10Env(w);
+      const prompter = operate(w);
+      await init(w, firstRun(w, DRAFTED));
+      expect(questions(prompter)).toEqual([`secret ${P.v1.webUserCode}`]);
+      expect(w.out).toContain(reusedAccountFact('test_ro', 'v2', true));
+      expect(v1Config(w)).toContain(`define('MYSQL_DEDALO_PASSWORD_CONN', '${GENERATED}');`);
+      expect(old).toContain('/publication_api/v2/shared/');
+    });
 
     test('MariaDB still accepts what v2.env holds: nothing is asked but v1\'s code, the same password is written, and init gives THAT account what v1 reads — a new database, its SELECT (review d85c7665e6 F3)', async () => {
       const w = await withoutV1();
@@ -4820,7 +5146,8 @@ describe('P4: the last screen — the end is proved from outside', () => {
     // …then the pairing state and the next step: the LAST lines of the run.
     expect(w.out.slice(-2)).toEqual([
       'Pairing: this host is not paired with a work system yet: the pairing command is above.',
-      "Next step: pair it, then in the work system open Maintenance, Publication hosts, find 'test' and press First use.",
+      // (this fake's MariaDB answers no account question)
+      "Next step: pair it, then in the work system open Maintenance, Publication hosts, find 'test' and press First use. Before that, settle what this screen says above about the MariaDB account web_user, which was not checked.",
     ]);
   });
 
@@ -4901,7 +5228,7 @@ describe('P4: the last screen — the end is proved from outside', () => {
     await converged(w, { ...DRAFT, work });
     expect(w.out.slice(-2)).toEqual([
       "Pairing: this host is paired with the work system as 'test'.",
-      "Next step: in the work system, open Maintenance, Publication hosts, find 'test' and press First use. It pushes the API releases and the media rules to this host and checks it.",
+      "Next step: in the work system, open Maintenance, Publication hosts, find 'test' and press First use. It pushes the API releases and the media rules to this host and checks it. Before that, settle what this screen says above about the MariaDB account web_user, which was not checked.",
     ]);
     // A later run reads the pairing from the journal: a RECORD, and the screen says so — the work
     // system can remove a host without telling it (measured 2026-12-03: the registry emptied and a
@@ -6193,7 +6520,10 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
       // The undo of what THIS run created, newest first: the two files, then the account, then the database.
       const undoAt = w.out.indexOf('to undo what this run changed — ONLY if you abandon the install (a re-run keeps these changes and goes on; do not run them to finish):');
       expect(undoAt).toBeGreaterThan(-1);
-      expect(w.out.slice(undoAt + 1, undoAt + 5)).toEqual([
+      expect(w.out.slice(undoAt + 1, undoAt + 7)).toEqual([
+        // The declaration is on the host: the verb that takes the provisioned files and services away comes first.
+        '  $ sh /home/example.org/host_agent/deploy/install.sh test --keep',
+        '  $ sh /var/lib/dedalo_publication_host_init/test/kept/install.sh test uninstall',
         `  $ rm -f -- ${w.layout.v1?.dirs.shared}/server_config_api.php`,
         `  $ rm -f -- ${w.layout.state.apis.v2.shared}/v2.env`,
         `  $ mariadb --socket=/run/mysqld/mysqld.sock -e "DROP USER 'museo_ro'@'localhost'"`,
@@ -7040,6 +7370,26 @@ describe('the runtime-opens census: everything init opens under the INSTALLED Bu
    had changed (the site home given back to its account, the SELinux boolean off) — read as steps,
    run, and two decisions just taken were undone. They are for an operator who abandons. */
 describe('a failed run: what to finish and what would undo it are said apart', () => {
+  // RDA-1738: the run acts in two calls (before and after the agent answers); the first one's undo was lost.
+  for (const [how, exit, stop] of [
+    ['the agent does not answer', EXIT.FAILED, (w: World) => { w.health = 'down'; }],
+  ] as const) {
+    test(`${how}: everything the run created before is listed, newest first`, async () => {
+      const w = makeWorld();
+      useOperator(w);
+      stop(w);
+      expect(await init(w, firstRun(w, DRAFT))).toBe(exit);
+      const undo = undoListed(w);
+      const users = [...w.host.calls].filter(call => /^(useradd|groupadd) /.test(call)).length;
+      expect(users).toBeGreaterThan(3);
+      expect(undo.filter(line => /^(userdel|groupdel) /.test(line))).toHaveLength(users);
+      expect(undo).toContain('a2dismod rewrite proxy_fcgi && systemctl reload apache2');
+      expect(undo.some(line => line.startsWith('rm -f -- ') && line.endsWith('v2.env'))).toBe(true);
+      // Newest first: the configuration files before the accounts, the shared group last of these.
+      expect(undo.findIndex(line => line.startsWith('rm -f -- '))).toBeLessThan(undo.findIndex(line => line.startsWith('userdel ')));
+    });
+  }
+
   test('the undo commands are under their own heading (only if you abandon), never under "still to do"', async () => {
     const w = makeWorld();
     useOperator(w);

@@ -39,8 +39,13 @@ import { SECURITY_KEYS } from '../../src/config/catalog/security.ts';
 import * as postgres from '../../src/core/db/postgres.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { setServerState } from '../../src/core/resolve/server_state.ts';
-import { ARGON2_OPTIONS, ARGON2_VERIFY_CEILING } from '../../src/core/security/argon2_params.ts';
+import {
+	ARGON2_OPTIONS,
+	ARGON2_VERIFY_CEILING,
+	isPolicyArgon2Hash,
+} from '../../src/core/security/argon2_params.ts';
 import { LOGIN_FAILED_MESSAGE, login } from '../../src/core/security/auth.ts';
+import { passwordPolicyFailure } from '../../src/core/security/password_policy.ts';
 import { revokeAccountAccess } from '../../src/core/security/revocation.ts';
 import {
 	buildAccountThrottleKey,
@@ -283,6 +288,24 @@ describe('RCX-286 — the cost-upgrade rehash never reverts a concurrent change'
 		expect(ok).toBe(true);
 		expect(transactions).toBeGreaterThan(0);
 		expect(await storedHash()).not.toBe(slowHash);
+	}, 15_000);
+});
+
+describe('RDA-203 — the cost upgrade never judges the password the account already has', () => {
+	test('a password today’s policy refuses, over a foreign-cost hash: the login brings it to the policy cost', async () => {
+		const old = 'museo'; // short, no upper case, no digit
+		expect(passwordPolicyFailure(old)).not.toBeNull();
+		const phpEra = await Bun.password.hash(old, { ...ARGON2_OPTIONS, timeCost: 4 });
+		await setPassword(phpEra);
+		let ok = false;
+		await settleTransactions(async () => {
+			ok = (await quietly(() => login(USERNAME, old, IP))).ok;
+		});
+		expect(ok).toBe(true);
+		const stored = (await storedHash()) ?? '';
+		expect(stored).not.toBe(phpEra);
+		expect(isPolicyArgon2Hash(stored)).toBe(true);
+		expect(await Bun.password.verify(old, stored)).toBe(true);
 	}, 15_000);
 });
 

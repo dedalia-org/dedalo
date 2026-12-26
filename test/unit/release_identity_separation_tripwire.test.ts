@@ -103,7 +103,6 @@ const DATA_CONSUMERS: ReadonlyArray<{
 		module: 'src/core/install/ontology_install.ts',
 		why: 'staged ontology manifests match the data version',
 	},
-	{ module: 'src/core/archive/extract.ts', why: 'archive manifests carry the data version' },
 	{
 		module: 'src/core/install/run_files_core.ts',
 		why: 'the plan file engine_version the resume check compares',
@@ -138,14 +137,12 @@ const DATA_CONSUMERS: ReadonlyArray<{
 	},
 	{
 		module: 'src/core/update/status.ts',
-		why: 'the code-server status (advertised rungs, the tag/version.ts verdict) is data; consumerStatus displays the identity',
-		functions: [
-			'codeServerStatus',
-			'advertisedRungs',
-			'declaredVersionAtRef',
-			'releaseVersionCheck',
-			'tagVersionVerdict',
-		],
+		// NOT here since RDA-718: codeServerStatus, advertisedRungs, releaseVersionCheck and
+		// tagVersionVerdict. "Is this tag newer than what runs?" and "what is a prerelease or
+		// nightly offered?" are identity questions (version_walk.ts sameTripleRefusal): asked
+		// of the data version they called 7.0.0 useless to every 7.0.0-beta.N.
+		why: 'the manifest ask names this master by its data version; the rest of the file reads the identity',
+		functions: ['declaredVersionAtRef', 'filesOfferedTo'],
 	},
 	{
 		module: 'src/core/api/handlers/dd_utils_api.ts',
@@ -159,6 +156,10 @@ const DATA_CONSUMERS: ReadonlyArray<{
  * which of its sites is which. Exact both ways: a stale entry is red too.
  */
 const MIXED: ReadonlyMap<string, string> = new Map([
+	[
+		'src/core/archive/extract.ts',
+		'the archive manifest carries both: engine_version = data version, engine_release = identity (display site below)',
+	],
 	[
 		'src/core/api/handlers/login_context.ts',
 		"login About: 'Code version' = identity (display site below), 'Data version' = DEDALO_DATA_VERSION",
@@ -202,6 +203,7 @@ const DISPLAY_SITES: readonly DisplaySite[] = [
 		within: /"Code version"/,
 	},
 	{ module: 'src/core/update/status.ts', fn: 'consumerStatus', key: 'engine_version' },
+	{ module: 'src/core/archive/extract.ts', fn: 'extractArchive', key: 'engine_release' },
 	{ module: 'src/core/install/probes.ts', fn: 'systemCheck', key: 'version' },
 	{ module: 'src/core/install/installer_identity.ts', fn: 'installerVersionLabel' },
 	{ module: 'src/core/install/host/stack/layout.ts', fn: 'imageVersionOf' },

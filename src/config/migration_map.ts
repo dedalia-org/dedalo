@@ -18,8 +18,9 @@
  *            MOVED into the tool's Tools-configuration record (dd996) by
  *            `--execute` (core/tools/tool_config_move.ts), never into the .env
  *
- * ALIAS and RENAMED are DERIVED from the tables in `env.ts` rather than
- * restated, so a future rename cannot fall out of step with the migration.
+ * ALIAS, RENAMED and the keys retired without a replacement are DERIVED from the
+ * tables in `env.ts` rather than restated, so a future rename cannot fall out of step
+ * with the migration.
  * `test/unit/config_census_tripwire.test.ts` proves the rest: every legacy
  * constant is classified, and every non-DROPPED target is a key the engine
  * actually reads.
@@ -30,8 +31,9 @@
  */
 
 import { EXCLUDED_ELEMENTS_LOCATION, parseElementTipoList } from './element_tipo_list.ts';
-import { PHP_KEY_ALIASES, RETIRED_ENV_KEYS } from './env.ts';
+import { PHP_KEY_ALIASES, RETIRED_ENV_KEYS, RETIRED_IGNORED_KEYS } from './env.ts';
 import { trimEndChars } from './linear_text.ts';
+import { asUpdateServers } from './update_hosts.ts';
 
 export type MigrationClass = 'SAME' | 'ALIAS' | 'RENAMED' | 'RESHAPED' | 'DROPPED' | 'TOOL_CONFIG';
 
@@ -77,7 +79,6 @@ const SAME_KEYS: readonly string[] = [
 	'DEDALO_DATA_LANG_SYNC',
 	'DEDALO_APPLICATION_LANG',
 	'DEDALO_DATA_LANG',
-	'DEDALO_DATA_NOLAN',
 	'DEDALO_PROJECTS_DEFAULT_LANGS',
 	'DEDALO_STRUCTURE_LANG',
 	// app defaults / features
@@ -85,7 +86,6 @@ const SAME_KEYS: readonly string[] = [
 	'DEDALO_DEFAULT_PROJECT',
 	'DEDALO_FILTER_SECTION_TIPO_DEFAULT',
 	'DEDALO_LOCK_COMPONENTS',
-	'DEDALO_NOTIFICATIONS',
 	'DEDALO_AR_EXCLUDE_COMPONENTS',
 	// media — image
 	'DEDALO_IMAGE_FOLDER',
@@ -151,15 +151,13 @@ const SAME_KEYS: readonly string[] = [
 	// ops / backup (DEDALO_BACKUP_PATH changed meaning: RESHAPED/DROPPED below)
 	'DEDALO_BACKUP_TIME_RANGE',
 	'UPDATE_LOG_FILE',
-	// ontology io + code update
-	'ONTOLOGY_SERVERS',
+	// ontology io + code update (CODE_SERVERS / ONTOLOGY_SERVERS are RESHAPED below — RDA-911)
 	// RETIRED in v7 (v6 deprecated it too): carried so a v6 .env parses, never read.
 	// The codes an ontology server accepts are the `code` of its ONTOLOGY_SERVERS entries.
 	'ONTOLOGY_SERVER_CODE',
 	'IS_AN_ONTOLOGY_SERVER',
 	'ONTOLOGY_DATA_IO_DIR',
 	'STRUCTURE_FROM_SERVER',
-	'CODE_SERVERS',
 	'IS_A_CODE_SERVER',
 	'DEDALO_CODE_FILES_DIR',
 	'DEDALO_CODE_SERVER_GIT_DIR',
@@ -260,6 +258,9 @@ const asZeroWhenFalse = (value: unknown): unknown =>
  * be a security bug, not a migration.
  */
 const RESHAPED: Readonly<Record<string, MigrationRule>> = {
+	// RDA-911: v6 and v7 update from different official servers; custom servers pass unchanged.
+	CODE_SERVERS: { cls: 'RESHAPED', target: 'CODE_SERVERS', transform: asUpdateServers },
+	ONTOLOGY_SERVERS: { cls: 'RESHAPED', target: 'ONTOLOGY_SERVERS', transform: asUpdateServers },
 	// The MariaDB (diffusion) connection moved to its own DEDALO_DIFFUSION_DB_* family:
 	// in v7 the Bun engine — not PHP — owns MariaDB.
 	MYSQL_DEDALO_HOSTNAME_CONN: { cls: 'RESHAPED', target: 'DEDALO_DIFFUSION_DB_HOST' },
@@ -735,6 +736,11 @@ function build(): Readonly<Record<string, MigrationRule>> {
 		map[retired] = { cls: 'RENAMED', target: replacement };
 	}
 
+	// Retired without a replacement — derived from env.ts, with its sentence as the reason.
+	for (const [retired, instead] of Object.entries(RETIRED_IGNORED_KEYS)) {
+		map[retired] = { cls: 'DROPPED', reason: `retired: ${instead}` };
+	}
+
 	Object.assign(map, RESHAPED, DROPPED, TOOL_CONFIG);
 	return Object.freeze(map);
 }
@@ -770,6 +776,9 @@ export const NEW_IN_V7: readonly string[] = [
 	// records). v6 had no such bound.
 	'DEDALO_DIFFUSION_RDF_LINK_SKIP_CEILING',
 	'DEDALO_DIFFUSION_RDF_DOCUMENT_RECORD_CEILING',
+	// RDA-466: the active publication job caps. v6 had no job queue.
+	'DEDALO_DIFFUSION_ACTIVE_JOBS_PER_USER',
+	'DEDALO_DIFFUSION_ACTIVE_JOBS_TOTAL',
 	// identity: the installation colour (src/config/instance_color.ts)
 	'DEDALO_INSTANCE_COLOR',
 	// server / runtime
@@ -850,7 +859,6 @@ export const NEW_IN_V7: readonly string[] = [
 	'SESSION_WARNING_SECONDS',
 	'SESSION_COOKIE_SECURE',
 	'DEDALO_SESSION_DB_PATH',
-	'DEDALO_SESSION_CACHE_EXPIRE',
 	'DEDALO_SINGLE_SESSION',
 	'LOGIN_MAX_ATTEMPTS',
 	'LOGIN_ATTEMPT_WINDOW',
@@ -883,7 +891,6 @@ export const NEW_IN_V7: readonly string[] = [
 	// is a JSON map, always produced garbage and fell through to a hardcoded
 	// 'lg-spa,lg-cat,lg-eng' literal. Same defect as the rsc92 picker bug (see
 	// core/resolve/component_data.ts). They now read config.menu.projectsDefaultLangs.
-	'DEDALO_SECTION_USERS_TIPO',
 	'DEDALO_SEARCH_CLIENT_MAX_LIMIT',
 	// DEDALO_OBSERVER_CASCADE was DELETED here (2026-08-02, same day it landed):
 	// the D1/D2 rollout flag gated whether declared observer edges fire, i.e.
@@ -899,7 +906,6 @@ export const NEW_IN_V7: readonly string[] = [
 	'DEDALO_IDENTIFY_PATH',
 	'DEDALO_PDFTOHTML_PATH',
 	'DEDALO_PDFINFO_PATH',
-	'DEDALO_FILE_BIN_PATH',
 	// The SVG rasterizer. NEW_IN_V7 with no v6 counterpart BY CONSTRUCTION: v6 built
 	// its svg thumb with ImageMagick, which v7 cannot do — the hardened policy
 	// disables the MVG coder ImageMagick's SVG renderer emits, so the renderer is a
@@ -914,7 +920,8 @@ export const NEW_IN_V7: readonly string[] = [
 	// ocrmypdf and never asked which language models the host has; v7 lists them
 	// (`tesseract --list-langs`) so the upload offers only an OCR it can run.
 	'DEDALO_TESSERACT_PATH',
-	'DEDALO_SVG_THUMB_DPI',
+	// How many pages one OCR reads at once. NEW_IN_V7: v6 never passed ocrmypdf `--jobs`.
+	'DEDALO_PDF_OCR_WORKERS',
 	// The ImageMagick resource bound (audit MEDIA-01). NEW_IN_V7 by construction:
 	// v6 passed no `-limit` and shipped no policy at all, so there is no v6
 	// constant these could be a rename of.
@@ -1111,6 +1118,7 @@ export const NEW_IN_V7: readonly string[] = [
 	'DEDALO_RAG_DB_SOCKET_CONN',
 	'DEDALO_RAG_DB_USERNAME_CONN',
 	'DEDALO_RAG_DB_PASSWORD_CONN',
+	'DEDALO_RAG_DB_SSLMODE',
 	'RAG_DB_NAME',
 	// The test-vector-database seam: repoints the RAG pool AND arms the marker
 	// guard (src/ai/rag/test_rag_db.ts). NEW_IN_V7 by construction — v6 had no
@@ -1120,10 +1128,8 @@ export const NEW_IN_V7: readonly string[] = [
 	'DEDALO_RAG_PROVIDER_TIMEOUT',
 	// DEDALO_RAG_EMBEDDABLE_MODELS retired 2026-07-22: selection moved to the
 	// section_map rag.embed ddo_map descriptor (no install-wide model scan).
-	'DEDALO_RAG_CHUNK_STRATEGY',
 	'DEDALO_RAG_CHUNK_TOKENS',
 	'DEDALO_RAG_CHUNK_MIN_TOKENS',
-	'DEDALO_RAG_SEMANTIC_BREAKPOINT_THRESHOLD',
 	'DEDALO_RAG_RRF_K',
 	// The RAG opt-in for repository text leaving the premises (plan Q5.4): read
 	// since the ask path, declared only now. NEW_IN_V7 — v6 had no external embedder.
@@ -1133,6 +1139,15 @@ export const NEW_IN_V7: readonly string[] = [
 	// that forwards off premises. NEW_IN_V7.
 	'DEDALO_RAG_EMBEDDING_EGRESS',
 	'DEDALO_RAG_LLM_EGRESS',
+	// The answering model of `ask`: read since the first version, declared 2026-12-24 (OQ-1).
+	'DEDALO_RAG_LLM_ENDPOINT',
+	'DEDALO_RAG_LLM_MODEL',
+	'DEDALO_RAG_LLM_API_KEY',
+	'DEDALO_RAG_LLM_TEMPERATURE',
+	'DEDALO_RAG_LLM_TIMEOUT',
+	'DEDALO_RAG_LLM_MAX_OUTPUT_TOKENS',
+	'DEDALO_RAG_LLM_SYSTEM_PROMPT',
+	'DEDALO_RAG_CONTEXT_TOKEN_BUDGET',
 	// The image layer (object photographs). DEDALO_RAG_IMAGE_EGRESS_POLICY is the
 	// institution's own switch for whether those images may be embedded off-host.
 	'DEDALO_RAG_MEDIA_ENABLED',
@@ -1150,13 +1165,12 @@ export const NEW_IN_V7: readonly string[] = [
 	'DEDALO_AGENT_MAX_TOOL_CALLS_PER_TURN',
 	'DEDALO_AGENT_TOOL_CONCURRENCY',
 	// In-browser inference (transcription, translation): where the model weights
-	// live, and whether a public hub may be used at all. No v6 equivalent — v6 had
+	// live. No v6 equivalent — v6 had
 	// no local AI. See engineering/TRANSCRIPTION.md.
 	// Language equivalence classes (Català===Valencià etc.) — hardcoded case
 	// statements in v6 (lang::get_label_lang), a declared config in v7.
 	'DEDALO_LANG_EQUIVALENCES',
 	'DEDALO_AI_MODEL_STORE',
-	'DEDALO_AI_MODEL_ALLOW_HUB',
 	// The named exemption that lets a transcription server live on the LAN.
 	'DEDALO_TRANSCRIBER_ALLOW_PRIVATE_HOSTS',
 	'ANTHROPIC_API_KEY',

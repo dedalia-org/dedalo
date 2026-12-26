@@ -7,7 +7,7 @@
 *
 * Translates a text component's content from the active source language into
 * every other language configured for the project. Supports:
-*   - Server-side engines (e.g. Babel, Google Translate) via the dd_tools_api
+*   - Server-side engines (e.g. Babel) via the dd_tools_api
 *     `automatic_translation` action with bounded-concurrency batching.
 *   - Client-side (browser) AI translation via a shared Web Worker / WebGPU
 *     model, running translations sequentially to avoid GPU contention.

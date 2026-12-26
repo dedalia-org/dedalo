@@ -4,6 +4,7 @@
  *   bun run src/provision/cli.ts render <instance> [--declaration <file>]   print the artifacts
  *   bun run src/provision/cli.ts check  <instance> [--declaration <file>]   dry run (root)
  *   bun run src/provision/cli.ts apply  <instance> [--declaration <file>]   converge (root)
+ *   bun run src/provision/cli.ts uninstall <instance>                       take the instance away again (root, a terminal; uninstall.ts)
  *   <bun> src/provision/cli.ts init <instance> …   the guided install (init/run.ts), started ONLY
  *                                                  through deploy/install.sh (spec §1.1)
  *
@@ -17,7 +18,7 @@
  * see declarationTrustProblems. Exit codes and
  * the secret guard are copied from publication/site_builder/src/provision/cli.ts (EXIT,
  * secretShapedAssignment incl. its placeholder exemption, guarded sinks); the fleet, adopt
- * and remove verbs are not.
+ * and remove verbs are not (`uninstall` is this package's own).
  *
  * `apply` CONVERGES IN ONE RUN, in this order:
  *   1. the plan's FILESYSTEM actions (directories, marker, the token — minted here on a first
@@ -30,8 +31,9 @@
  *   4. step 1's SERVICE tail (daemon-reload → enable → start → restart), whose effects are the
  *      writes of step 1, plus a restart of a RUNNING agent when step 2 reissued the CA or the
  *      server certificate (tlsRestart: the agent loads TLS once, at boot).
- * The restarts are recorded on the host before step 1 and struck off after step 4 (restart_owed.ts):
- * a run stopped in between leaves them to the next one.
+ * What the run will owe a service (restart_owed.ts) and what it may have to retire one day (retire.ts)
+ * are recorded on the host before step 1's first file — on a first run, as soon as the instance's
+ * directory exists — and settled after step 4: a run stopped in between leaves them to the next one.
  * A second `apply` is then a no-op and `check` is clean. `check` reports the same, writing
  * nothing: TLS issues in memory to learn what it WOULD write. Reads no environment variable
  * (the process environment is src/config.ts's alone). The host doors are used with their
@@ -41,25 +43,26 @@ import { lstatSync, readdirSync, readFileSync, realpathSync, unlinkSync } from '
 import { basename, join, resolve } from 'node:path';
 import { provisionExec } from '../exec';
 import type { ProvisionIo } from './apply';
-import { apply, clearOwedRestarts, hostIo, lockHostProvision, observeHost, recordOwedRestarts, writeAtomic } from './apply';
+import { apply, clearOwedRestarts, hostIo, lockHostProvision, observeHost, recordOwedRestarts, recordProvisioning, writeAtomic } from './apply';
 import type { ProvisionExec } from './exec_contract';
 import { flockIo } from './flock';
-import { STAGE_DIR_NAME } from './init/constants';
-import { credentialArgument } from './init/report';
+import { KEPT_UNINSTALL_VERB, STAGE_DIR_NAME } from './init/constants';
+import { apacheReferencesOnly, bareWord, CREDENTIAL_NAME, credentialArgument, credentialComparisons, credentialDirective, QUOTED_HEADER, variablesOnly } from './init/report';
 import { runInit } from './init/run';
 import type { AgentLayout } from './layout';
 import { DEFAULT_PATHS, FAPOLICYD_CLI, INSTANCE_PATTERN, PUBHOST_GROUP } from './layout';
 import type { LockHandle, LockMode } from './lock';
-import { acquireInstanceLockSync, describeHolder, INIT_BASE, LockBusy, LockRefused } from './lock';
+import { acquireInstanceLockSync, describeHolder, INIT_BASE, LockBusy, type LockIo, LockRefused } from './lock';
 import type { Action, EntryType, HostState, PathFacts } from './plan';
-import { ancestorsBelow, describe, PlanRefused, plan, planReport, renderAll, trustProblem } from './plan';
+import { ancestorsBelow, describe, isFilesystemAction, PlanRefused, plan, planReport, renderAll, trustProblem } from './plan';
 import { renderFacts, TOKEN_PLACEHOLDER } from './render/engine_fragment';
-import { restartedUnits, restartOwedPath } from './restart_owed';
+import { owedUnits, restartOwedPath } from './restart_owed';
 import { DeclarationError, parseDeclaration } from './schema';
 import type { Sibling, SiblingIds } from './siblings';
 import { anySiblingHomeBound, siblingRefusals } from './siblings';
 import type { TlsIo } from './tls';
 import { ensureTls } from './tls';
+import { runUninstall } from './uninstall';
 
 export const EXIT = Object.freeze({
   /** Did what was asked, or there was nothing to do. */
@@ -94,32 +97,38 @@ export const VERBS = ['render', 'check', 'apply'] as const;
 export type Verb = (typeof VERBS)[number];
 /** The guided install: its own argv grammar (init/args.ts), dispatched to init/run.ts runInit. */
 export const INIT_VERB = 'init';
+/** Takes an instance away again (uninstall.ts): it asks at the terminal, so it is dispatched apart too. */
+export const UNINSTALL_VERB = KEPT_UNINSTALL_VERB;
 
 /* ── the secret guard ─────────────────────────────────────────────────────────────── */
 
-// SEC7-198: align credential pattern with init/report.ts (include PASS/PWD/AUTH/COOKIE/CREDENTIAL).
-export const CREDENTIAL_NAME_PATTERN = /(KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PWD|AUTH|COOKIE|CREDENTIAL)/i;
+// SEC7-198: init/report.ts's own pattern, never a second copy.
+export const CREDENTIAL_NAME_PATTERN = CREDENTIAL_NAME;
 const MIN_SECRET_LENGTH = 8;
 
 /**
  * The KEY of a credential-shaped assignment anywhere in `line`, or null. Allowed: a path
  * value (`TLS_KEY_FILE="/etc/…"`), a value with whitespace, a value shorter than 8, and the
  * engine fragment's TOKEN_PLACEHOLDER (an impossible value, greppable on purpose).
+ *
+ * `names`: the instance and the accounts the declaration names. Their words say nothing about a value:
+ * `compass_museum_agent:dedalo_pubhost` is an owner and a group (RDA-452: that line stopped an apply half
+ * way, naming a credential that was none). The rest of the key is still judged (`compass_museum_token`).
  */
-export function secretShapedAssignment(line: string): string | null {
+export function secretShapedAssignment(line: string, names: Iterable<string> = []): string | null {
   // Overlapping (a zero-width match at each word start): `Environment=SECRET=v` is also read at SECRET.
   // SEC7-198: also catch ':' assignments and any-scheme ://token@host userinfo.
   const assignments = /\b(?=([A-Za-z_][A-Za-z0-9_]*)\s*[=:]\s*(?:"((?:\\.|[^"\\\r\n])*)"|(\S+)))/g;
   for (const match of line.matchAll(assignments)) {
     const key = match[1] ?? '';
-    if (!CREDENTIAL_NAME_PATTERN.test(key)) continue;
+    if (!CREDENTIAL_NAME_PATTERN.test(without(key, names))) continue;
     const val = match[2] ?? match[3] ?? '';
     if ((key === 'LoadCredential' || key === 'LoadCredentialEncrypted') && /^[A-Za-z0-9._-]+:\//.test(val)) {
       continue;
     }
     if (secretValue(val)) return key;
   }
-  const directive = secretShapedDirective(line);
+  const directive = secretShapedDirective(line, names);
   if (directive !== null) return directive;
   for (const match of line.matchAll(/[A-Za-z][A-Za-z0-9+.-]*:\/\/([^\s/@]+)@/g)) {
     const userinfo = match[1] ?? '';
@@ -129,19 +138,22 @@ export function secretShapedAssignment(line: string): string | null {
   return null;
 }
 
+function without(key: string, names: Iterable<string>): string {
+  return [...names].reduce((rest, name) => rest.replaceAll(name, ''), key);
+}
+
 /** A value the guard refuses: 8+ characters, no whitespace, not a path, not the fragment's placeholder. */
 function secretValue(raw: string): boolean {
   const value = raw.trim().replace(/;$/, '');
   if (value.length < MIN_SECRET_LENGTH) return false;
   if (/\s/.test(value)) return false;
+  if (apacheReferencesOnly(value.replace(/["'>\],)]+$/, ''))) return false; // `E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]` forwards a header (RDA-1585)
   if (value === TOKEN_PLACEHOLDER) return false; // the fragment's impossible sentinel, greppable on purpose
   return !value.startsWith('/');
 }
 
 /** A header that carries a credential: Authorization, Cookie, or a credential-shaped name. */
 const CREDENTIAL_HEADER_PATTERN = /^(Proxy-)?Authorization$|^(Set-)?Cookie$|KEY|TOKEN|SECRET|PASSWORD/i;
-/** Apache's CamelCase credential directive (AuthLDAPBindPassword, SSLPassPhrase…): never ProxyPass. */
-const CREDENTIAL_DIRECTIVE_PATTERN = /^[A-Z][A-Za-z0-9]*[a-z0-9](Password|Passwd|PassPhrase|Secret|Token)$/;
 /**
  * A directive's value the guard refuses: secretValue after its quotes and an HTTP auth scheme
  * (`"Bearer <token>"` — the scheme's blank must not hide the token) are stripped. A bare variable
@@ -151,48 +163,66 @@ const CREDENTIAL_DIRECTIVE_PATTERN = /^[A-Z][A-Za-z0-9]*[a-z0-9](Password|Passwd
 function secretDirectiveValue(raw: string): boolean {
   const value = raw
     .replace(/;$/, '')
-    .replace(/^"|"$/g, '')
+    .replace(/^["']|["']$/g, '')
     .replace(/^(?:Bearer|Basic|Token|Digest|Negotiate)\s+/i, '');
   if (/^\$\{?[a-z_][a-z0-9_]*\}?$/.test(value)) return false;
   return secretValue(value);
+}
+
+/** A credential that is part of ONE quoted argument (RDA-1551): `"Authorization: Basic v"`, or a word of secure_link_md5's expression. */
+function secretInsideQuotes(line: string, names: Iterable<string>): string | null {
+  for (const match of line.matchAll(QUOTED_HEADER)) {
+    const name = match[2] ?? '';
+    if (CREDENTIAL_HEADER_PATTERN.test(without(name, names)) && secretDirectiveValue(match[4] ?? '')) return name;
+  }
+  const hashed = /\bsecure_link_md5\s+([^;]+)/.exec(line)?.[1] ?? '';
+  return hashed.split(/[\s"']+/).some(word => !variablesOnly(word) && secretValue(word)) ? 'secure_link_md5' : null;
 }
 
 /**
  * THE DIRECTIVE SHAPES (RCY-371/RCZ-191 class, the guard's half of init/report.ts redactLine): a
  * credential written as a web-server or unit directive, not as `NAME=value` — `SetEnv NAME value`,
  * every `*_param NAME value;` (fastcgi_/uwsgi_/scgi_param), `env[NAME] = value`,
+ * a value a credential-shaped name is compared with in a condition (report.ts credentialComparisons),
  * `*_set_header|RequestHeader|Header … <header> value` (`\b` before the WHOLE directive:
  * `grpc_set_header` has none before `header`), `AuthLDAPBindPassword value`, ANY
  * `<directive> <credential NAME or $var> <value>` (Apache `Define`, nginx `set`), and a URL's
  * `//user:password@`. The name must be credential-shaped and the value pass secretValue, so
  * init's prose and redacted lines (`***`, 3 characters) are never refused.
  */
-function secretShapedDirective(line: string): string | null {
+function secretShapedDirective(line: string, names: Iterable<string>): string | null {
   const shapes: readonly { readonly pattern: RegExp; readonly named: (name: string) => boolean }[] = [
-    { pattern: /\b(?:SetEnv|[a-z][a-z0-9]*_param)\s+([A-Za-z_][A-Za-z0-9_]*)\s+("[^"\r\n]*"|\S+)/gi, named: n => CREDENTIAL_NAME_PATTERN.test(n) },
-    { pattern: /\benv\[([^\]\r\n]*)\]\s*=\s*("[^"\r\n]*"|\S+)/gi, named: n => CREDENTIAL_NAME_PATTERN.test(n) },
+    { pattern: /\b(?:SetEnv|[a-z][a-z0-9]*_param)\s+(["']?[A-Za-z_][A-Za-z0-9_]*["']?)\s+("(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|\S+)/gi, named: n => CREDENTIAL_NAME_PATTERN.test(n) },
+    { pattern: /\benv\[([^\]\r\n]*)\]\s*=\s*("(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|\S+)/gi, named: n => CREDENTIAL_NAME_PATTERN.test(n) },
     {
-      pattern: /\b(?:[a-z][a-z0-9]*_set_header|RequestHeader|Header)\s+(?:(?:set|append|add|merge|setifempty|always|onsuccess)\s+)*([A-Za-z0-9_-]+)\s+("[^"\r\n]*"|\S+)/gi,
+      pattern: /\b(?:[a-z][a-z0-9]*_set_header|RequestHeader|Header)\s+(?:(?:set|append|add|merge|setifempty|always|onsuccess)\s+)*(["']?[A-Za-z0-9_-]+["']?)\s+("(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|\S+)/gi,
       named: n => CREDENTIAL_HEADER_PATTERN.test(n),
     },
-    { pattern: /(?:^|[\s+\-])([A-Z][A-Za-z0-9]*)\s+("[^"\r\n]*"|\S+)/g, named: n => CREDENTIAL_DIRECTIVE_PATTERN.test(n) },
+    // Its second word is the credential (RDA-1551).
+    { pattern: /\b(AuthBasicFake)\s+\S+\s+(\S+)/g, named: () => true },
+    { pattern: /\bphp_(?:admin_)?(?:value|flag)(?:\[|\s+)([^\]\s]+)(?:\]\s*=)?\s+("(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|\S+)/gi, named: n => CREDENTIAL_NAME_PATTERN.test(n) },
+    { pattern: /(?:^|[\s+\-])([A-Z][A-Za-z0-9]*)\s+("(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|\S+)/g, named: credentialDirective },
+    // nginx's own (`secure_link_secret v;`): only as a statement, its `;` there — init's prose names such words too.
+    { pattern: /(?:^|[\s;{+\-])([a-z][a-z0-9_]*)\s+("(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\s;]+)\s*;/g, named: credentialDirective },
     // THE CLASS: any directive, its second word a credential NAME or $var (overlapping: every word
     // start). credentialArgument is report.ts's own — ONE name test for both doors, never two copies.
-    { pattern: /(?<=^|[\s;{+\-])(?=[A-Za-z_][A-Za-z0-9_]*\s+(\S+)\s+("[^"\r\n]*"|[^\s;]+))/g, named: credentialArgument },
+    { pattern: /(?<=^|[\s;{+\-])(?=[A-Za-z_][A-Za-z0-9_]*\s+(\S+)\s+("(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\s;]+))/g, named: credentialArgument },
     // URL userinfo: `scheme://user:password@host` (ProxyPass / proxy_pass targets, clone URLs).
     { pattern: /\/\/([^\s/@:]*):([^\s/@]+)@/g, named: () => true },
   ];
+  const quoted = secretInsideQuotes(line, names);
+  if (quoted !== null) return quoted;
   for (const { pattern, named } of shapes) {
     for (const match of line.matchAll(pattern)) {
-      const name = match[1] ?? '';
-      if (named(name) && secretDirectiveValue(match[2] ?? '')) return name === '' ? 'URL userinfo' : name;
+      const name = bareWord(match[1] ?? '');
+      if (named(without(name, names)) && secretDirectiveValue(match[2] ?? '')) return name === '' ? 'URL userinfo' : name;
     }
   }
-  return null;
+  return credentialComparisons(line).find(({ name, value }) => CREDENTIAL_NAME_PATTERN.test(without(name, names)) && secretDirectiveValue(value))?.name ?? null;
 }
 
 export class SecretOutputRefused extends Error {
-  constructor(key: string) {
+  constructor(readonly key: string) {
     super(
       `provision: refusing to print a line that assigns '${key}' a value — the provisioner names ` +
         'credential FILES, never credential VALUES. Nothing further was printed.',
@@ -201,10 +231,15 @@ export class SecretOutputRefused extends Error {
   }
 }
 
-/** Every printed line passes here (init's report and pairing output too, spec §1.2). */
-export function guarded(sink: (line: string) => void): (line: string) => void {
+/** The accounts and groups `layout` declares (secretShapedAssignment's `names`; init's guard takes them too, RDA-798). */
+export function accountNames({ identity, v1 }: AgentLayout): string[] {
+  return [identity.agentUser, identity.v2User, identity.v2Group, identity.engineGroup, v1?.user].filter(name => typeof name === 'string');
+}
+
+/** Every printed line passes here (init's report and pairing output too, spec §1.2). `names` may grow as the run learns them. */
+export function guarded(sink: (line: string) => void, names?: ReadonlySet<string>): (line: string) => void {
   return (line: string): void => {
-    const key = secretShapedAssignment(line);
+    const key = secretShapedAssignment(line, names);
     if (key !== null) throw new SecretOutputRefused(key);
     sink(line);
   };
@@ -225,6 +260,7 @@ export function usageLines(): string[] {
     'usage: bun run src/provision/cli.ts <render|check|apply> <instance> [--declaration <file>] [--exit-code]',
     `  the declaration defaults to ${DEFAULT_PATHS.configBase}/<instance>.json`,
     `       <bun> src/provision/cli.ts ${INIT_VERB} <instance> [...]   the guided install — start it with deploy/install.sh`,
+    `       bun run src/provision/cli.ts ${UNINSTALL_VERB} <instance>   takes the instance away again: lists it, then asks`,
     '  exit: 0 ok (check: also when it lists changes) · 1 drift (check --exit-code) · 2 usage · 3 refused · 4 failed' +
       ' · 5 busy (check: init or apply holds the instance)',
   ];
@@ -255,6 +291,7 @@ export function parseArgs(argv: readonly string[]): ProvisionArgs | { readonly e
   const [verb, instance, ...rest] = positional;
   if (verb === undefined) return { error: 'no verb' };
   if (verb === INIT_VERB) return { error: `'${INIT_VERB}' has its own command line: init/run.ts runInit (start it with deploy/install.sh)` };
+  if (verb === UNINSTALL_VERB) return { error: `'${UNINSTALL_VERB}' asks at the terminal: uninstall.ts runUninstall` };
   if (!(VERBS as readonly string[]).includes(verb)) return { error: `unknown verb '${verb}'` };
   if (instance === undefined) return { error: 'no instance' };
   if (!INSTANCE_PATTERN.test(instance)) return { error: `instance '${instance}' must match ${INSTANCE_PATTERN.source}` };
@@ -329,7 +366,8 @@ function lstatFacts(path: string): PathFacts | null {
   }
 }
 
-export function hostDeps(): ProvisionDeps {
+/** `lockIo`: flock(2) and the lock files' own doors (a gate records them; the instance lock's place and mode are fixed here). */
+export function hostDeps(lockIo: LockIo = flockIo()): ProvisionDeps {
   return {
     readDeclaration: readOrNull,
     listDeclarations: dir => {
@@ -363,7 +401,7 @@ export function hostDeps(): ProvisionDeps {
     io: () => hostIo(),
     readRootFile: readOrNull,
     now: () => new Date(),
-    lock: (instance, mode, verb) => acquireInstanceLockSync(instance, mode, { base: INIT_BASE, io: flockIo(), verb }),
+    lock: (instance, mode, verb) => acquireInstanceLockSync(instance, mode, { base: INIT_BASE, io: lockIo, verb }),
     hostIds: () => hostSiblingIds(provisionExec()),
   };
 }
@@ -480,6 +518,17 @@ function readSiblings(
   deps: ProvisionDeps,
   judged: Set<string>,
 ): { problems: string[]; siblings: Sibling[] } {
+  const { problems, siblings } = trustedSiblings(layout, source, deps, judged);
+  return { problems: [...problems, ...siblingRefusals(layout, siblings, deps.hostIds())], siblings };
+}
+
+/** Every other declaration of the config base, trusted and parsed; `problems` names each that is not. Nothing is compared. */
+export function trustedSiblings(
+  layout: AgentLayout,
+  source: string,
+  deps: Pick<ProvisionDeps, 'canonical' | 'lstat' | 'listDeclarations' | 'readDeclaration'>,
+  judged: Set<string>,
+): { problems: string[]; siblings: Sibling[] } {
   // Compared canonically: `--declaration ./x.json`, a doubled '/' or a symlinked config base
   // still names this instance's own file, never a sibling.
   const own = new Set([source, join(layout.configBase, `${layout.instance}.json`)].map(path => deps.canonical(path)));
@@ -515,7 +564,7 @@ function readSiblings(
       );
     }
   }
-  return { problems: [...problems, ...siblingRefusals(layout, siblings, deps.hostIds())], siblings };
+  return { problems, siblings };
 }
 
 export interface RunOptions {
@@ -527,24 +576,15 @@ export interface RunOptions {
    * run() then takes none. A handle for another instance is a programming error and throws.
    */
   readonly lockHeld?: LockHandle;
+  /**
+   * What a run that converged with a line withheld (RDA-452) answers; default EXIT.REFUSED. Init says
+   * EXIT.OK: a line that was not printed is no reason to take the code back (RDA-798).
+   */
+  readonly withheldExit?: ExitCode;
 }
 
 function octal(mode: number): string {
   return `0${mode.toString(8)}`;
-}
-
-/** plan.ts's filesystem ops, the append-only seal included (it closes the filesystem phase). */
-function isFilesystemAction(action: Action): boolean {
-  return (
-    action.op === 'mkdir' ||
-    action.op === 'write' ||
-    action.op === 'chown' ||
-    action.op === 'chmod' ||
-    action.op === 'append-only' ||
-    // Unvalidated junk removals (e.g. planted directories in sticky contrib/) must run before writes
-    // so a reserved file path colliding with a planted directory is cleared before writeAtomic.
-    (action.op === 'remove' && action.validator === undefined)
-  );
 }
 
 /**
@@ -573,7 +613,7 @@ export function tlsRestart(
  * a file it loads at start (never the engine's bundle) is about to be written under a running one; `settle` ends the debt once everything succeeded.
  */
 function owedRestarts(layout: AgentLayout, host: HostState, io: ProvisionIo, actions: readonly Action[]): { readonly material: (path: string) => void; readonly settle: () => void } {
-  const units = restartedUnits(layout, actions);
+  const units = owedUnits(layout, actions);
   const agentRuns = host.units.get(layout.agentUnitName)?.active === true;
   let standing = recordOwedRestarts(layout, host, io, units) || host.contents.has(restartOwedPath(layout));
   return {
@@ -615,8 +655,9 @@ function tlsIo(deps: ProvisionDeps, io: ProvisionIo | null, host: HostState, bef
 export function run(argv: readonly string[], options: RunOptions = {}): number {
   const rawOut = options.out ?? ((line: string) => console.log(line));
   const rawErr = options.err ?? ((line: string) => console.error(line));
-  const out = guarded(rawOut);
-  const err = guarded(rawErr);
+  const names = new Set<string>();
+  const out = guarded(rawOut, names);
+  const err = guarded(rawErr, names);
   const deps = options.deps ?? hostDeps();
 
   const args = parseArgs(argv);
@@ -626,6 +667,7 @@ export function run(argv: readonly string[], options: RunOptions = {}): number {
     return EXIT.USAGE;
   }
 
+  names.add(args.instance);
   const held = options.lockHeld;
   if (held !== undefined && (held.instance !== args.instance || held.mode !== 'ex')) {
     throw new Error(
@@ -682,6 +724,8 @@ export function run(argv: readonly string[], options: RunOptions = {}): number {
       err(`provision: '${source}' declares instance '${layoutOf.instance}', not '${args.instance}'`);
       return EXIT.REFUSED;
     }
+
+    for (const name of accountNames(layoutOf)) names.add(name);
 
     if (args.verb === 'render') {
       const renderedFacts = renderFacts(layoutOf, path => deps.readRootFile(path));
@@ -749,13 +793,21 @@ export function run(argv: readonly string[], options: RunOptions = {}): number {
 
       const io = deps.io();
       let written = 0;
+      let withheld = false;
       const runActions = (list: readonly Action[]): boolean => {
         if (list.length === 0) return true;
         const report = apply(list, io);
         for (const outcome of report.outcomes) {
           const line = `[${outcome.status}] ${describe(outcome.action)}`;
-          if (outcome.status === 'failed') err(`${line}: ${outcome.detail}`);
-          else out(line);
+          try {
+            if (outcome.status === 'failed') err(`${line}: ${outcome.detail}`);
+            else out(line);
+          } catch (error) {
+            // The action ran: a line that may not be printed never skips the phases after it (RDA-452).
+            if (!(error instanceof SecretOutputRefused)) throw error;
+            withheld = true;
+            rawErr(`[${outcome.status}] ${outcome.action.op} — its line is withheld: it assigns '${error.key}' a value`);
+          }
         }
         written += report.written.length;
         return report.ok;
@@ -765,11 +817,15 @@ export function run(argv: readonly string[], options: RunOptions = {}): number {
         return EXIT.FAILED;
       };
 
-      // 0. The restarts this run ends with, on the host BEFORE the files that oblige them (restart_owed.ts).
+      // 0. What this run will owe and may retire, on the host BEFORE the files that oblige it — a first run makes its directory first.
+      const files = actions.filter(isFilesystemAction);
+      const home = 1 + files.findIndex(action => action.op === 'mkdir' && action.path === layout.instanceDir);
+      if (!runActions(files.slice(0, home))) return failed();
       const debt = owedRestarts(layout, host, io, actions);
+      recordProvisioning(host, io, actions);
 
       // 1. The filesystem (the token is minted here on a first run).
-      if (!runActions(actions.filter(isFilesystemAction))) return failed();
+      if (!runActions(files.slice(home))) return failed();
 
       // 2. The mTLS material, before any unit starts.
       const tls = ensureTls(layout, tlsIo(deps, io, host, debt.material), deps.now());
@@ -809,7 +865,7 @@ export function run(argv: readonly string[], options: RunOptions = {}): number {
         return EXIT.OK;
       }
       out(`provision: instance '${layout.instance}' converged (${written} file(s) written)`);
-      return EXIT.OK;
+      return withheld ? (options.withheldExit ?? EXIT.REFUSED) : EXIT.OK;
     } finally {
       hostLock?.release();
     }
@@ -835,7 +891,10 @@ export function run(argv: readonly string[], options: RunOptions = {}): number {
 // The hand-over mark: taken by init itself once it can own the rule (init/handover.ts), never here.
 export { INIT_HANDOVER_NAME, INIT_RULE_KEPT_NAME, takeInitHandover } from './init/handover';
 
-if (import.meta.main) {
-  const argv = process.argv.slice(2);
-  process.exit(argv[0] === INIT_VERB ? await runInit(argv.slice(1)) : run(argv));
+function dispatch(argv: readonly string[]): number | Promise<number> {
+  if (argv[0] === INIT_VERB) return runInit(argv.slice(1));
+  if (argv[0] === UNINSTALL_VERB) return runUninstall(argv.slice(1));
+  return run(argv);
 }
+
+if (import.meta.main) process.exit(await dispatch(process.argv.slice(2)));

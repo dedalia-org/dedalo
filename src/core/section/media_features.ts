@@ -12,6 +12,7 @@
  */
 
 import { config, type MediaTypeConfig } from '../../config/config.ts';
+import { isAdmissibleExtension } from '../media/engine/mime.ts';
 
 /** model → its config.media entry (PHP component_<model> ↔ media type). */
 const MEDIA_MODEL_CONFIG: Readonly<Record<string, MediaTypeConfig>> = {
@@ -49,7 +50,9 @@ export function buildMediaFeatures(
 	// The media-store shard label is the folder name (DEDALO_<M>_FOLDER, '/image' → 'image').
 	const mediaType = spec.folder.replace(/^\//, '');
 	return {
-		allowed_extensions: [...spec.allowedExtensions],
+		// What may be UPLOADED: a configured extension no content check admits (`raw`) stays in
+		// the configured list, where it finds the originals old installations hold.
+		allowed_extensions: spec.allowedExtensions.filter(isAdmissibleExtension),
 		default_target_quality: spec.originalQuality,
 		ar_quality: [...spec.qualities],
 		default_quality: spec.defaultQuality,

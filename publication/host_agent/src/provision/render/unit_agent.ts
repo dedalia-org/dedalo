@@ -10,8 +10,8 @@
  * after the bind (src/boot.ts) and the socket's group is the process's, so this line is what
  * lets the engine — and nobody else — connect (spec §1.1). SupplementaryGroups= carries the
  * instance's v2 socket group (the health probe connects as the agent) and PUBHOST_GROUP, never the
- * v2 group: v1/shared and v2/shared are root:root 0711 (layout.ts MODES), so the agent stats the
- * configuration there by name (src/exec.ts v2ScratchBoot, src/releases/install.ts) and reads neither.
+ * v2 group: v1/shared is root:root 0711 and the instance's directory under /etc 0755 (layout.ts MODES),
+ * so the agent stats the configuration there by name (src/exec.ts v2ScratchBoot, src/releases/install.ts) and reads neither.
  *
  * CONFIGURATION. src/config.ts parses the env file itself; this unit only NAMES it
  * (Environment=DEDALO_HOST_AGENT_ENV_FILE=…, src/config.ts ENV_FILE_VAR) and never loads it with
@@ -25,14 +25,16 @@
  * TLS key and starts root's oneshots, so no code running as it may hold a sibling's loopback agent port.
  * A TLS agent may bind only its own listener port, a unix one no IP port at all (`SocketBindAllow=`
  * + `SocketBindDeny=any`, systemd 249 cgroup bind hooks — an IP-family rule: its unix socket and
- * every outbound connection are untouched). Every child of the unit is fenced with it (php -l,
+ * every outbound connection are untouched). ONLY WHERE systemd is built with its BPF framework: RHEL 9
+ * and Ubuntu 24.04 ignore both lines (render/unit_v2.ts). There what holds is that the engine accepts
+ * an answer on a TLS port only with the certificate of the agent it paired with. Every child of the unit is fenced with it (php -l,
  * systemctl): none binds a port. The v1 PHP-FPM pool, which runs pushed v1
  * code, is the distribution's master — NOT fenced here (an OWNER topology question, RCZ-049).
  *
  * HOST-WIDE STATE (spec S11, §13.5). Every agent gets PUBHOST_GROUP (dedalo_pubhost) through
- * SupplementaryGroups= — it opens the host web lock read-only to flock it (no write path needed),
- * and on nginx `conf_d` writes its own map contribution in the sticky contrib directory (its only
- * host-wide write path, `-` prefixed). No existing account is ever modified to join it.
+ * SupplementaryGroups=, for ONE use: on nginx `conf_d` it writes its own map contribution in the sticky
+ * contrib directory (its only host-wide write path, `-` prefixed). The host locks are root's alone
+ * (SEC7-063: root's rules oneshot takes the web lock, never the agent). No existing account is ever modified to join it.
  *
  * ROOT'S ROTATOR RUNS FIRST (RCZ-047 follow-up). A rotation killed inside its closed-directory
  * window (SIGKILL at its TimeoutStartSec, the OOM killer, a power cut) leaves audit/ root 0700; the
@@ -111,7 +113,7 @@ export const RUNTIME_DIRECTORY_PATTERN = /^[a-z][a-z0-9_-]*(\/[a-z0-9][a-z0-9_-]
 
 /**
  * layout.identity.agentSupplementaryGroups (the v2 group — layout.ts owns the list) plus
- * PUBHOST_GROUP (spec S11: the host web lock, the map contribution), without the one Group=
+ * PUBHOST_GROUP (spec S11: the nginx host map contribution), without the one Group=
  * already gives (unix: the engine group). plan.ts judges the agent's access with this same list.
  */
 export function agentSupplementaryGroups(layout: AgentLayout): string[] {
@@ -138,7 +140,7 @@ export function nginxLogWritePaths(layout: AgentLayout): string[] {
  * listener (the socket's group) and absent on tls; SupplementaryGroups= is
  * agentSupplementaryGroups(). The renderer emits its lines from this, plan.ts judges with it.
  */
-/** The agent's bind fence: its TLS port, or (unix listener) no IP port at all. */
+/** The agent's bind fence, where systemd enforces it: its TLS port, or (unix listener) no IP port at all. */
 export function agentBindLines(layout: AgentLayout): string[] {
   return layout.listen.kind === 'tls' ? [`SocketBindAllow=tcp:${layout.listen.port}`, 'SocketBindDeny=any'] : ['SocketBindDeny=any'];
 }
@@ -204,7 +206,7 @@ export const agentUnitRenderer: Renderer = {
     if (groups.supplementary.length > 0) {
       lines.push(
         `# ${layout.v2.socketGroup}: the v2 sockets, which the agent's health probe connects to.`,
-        `# ${PUBHOST_GROUP}: the host web lock (opened read-only) and the host map contribution.`,
+        `# ${PUBHOST_GROUP}: the host map contribution (nginx conf_d); no host lock, those are root's.`,
         `SupplementaryGroups=${groups.supplementary.join(' ')}`,
       );
     }
@@ -217,7 +219,7 @@ export const agentUnitRenderer: Renderer = {
       `Environment=${AGENT_ENV_FILE_VAR}=${layout.envFile}`,
     );
     if (runtimeDirectory !== null) lines.push(`RuntimeDirectory=${runtimeDirectory}`, `RuntimeDirectoryMode=0750`);
-    lines.push(`# Binds: its own listener only, never a sibling's loopback port (RCZ-049; see the header).`, ...agentBindLines(layout));
+    lines.push(`# Where systemd is built with its BPF framework, it may bind its own listener only, never a sibling's loopback port (RCZ-049).`, ...agentBindLines(layout));
     lines.push(
       `# The bearer: a root-only file -> $CREDENTIALS_DIRECTORY/${SERVICE_TOKEN_CREDENTIAL}. Never in an env file.`,
       `LoadCredential=${SERVICE_TOKEN_CREDENTIAL}:${layout.serviceTokenPath}`,
@@ -234,8 +236,10 @@ export const agentUnitRenderer: Renderer = {
       `PrivateTmp=yes`,
       `ProtectProc=invisible`,
       `UMask=0027`,
-      `# THE writable set: the agent's own state root (root-owned rules/, audit/, publication_api/ are DAC-enforced read-only), nothing else.`,
+      `# THE writable set: the agent's own state root (root-owned rules/, audit/, publication_api/ are DAC-enforced read-only)`,
+      `# and the API v2 tree it installs releases into (root-owned above releases/, staging/, links/), nothing else.`,
       `ReadWritePaths=${layout.state.root}`,
+      `ReadWritePaths=${layout.state.apis.v2.root}`,
     );
     if (layout.media.mode === 'copy' && layout.media.root !== null) lines.push(`ReadWritePaths=${layout.media.root}`);
     if (layout.web.server === 'nginx' && layout.web.nginxMap === 'conf_d') {

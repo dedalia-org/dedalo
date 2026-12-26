@@ -97,6 +97,8 @@ export interface ImportRunState {
 	filesProcessed: number;
 	errors: string[];
 	counter: number;
+	/** The files a stop left out, by staged name (the client keeps their rows — RDA-768). */
+	filesNotReached: string[];
 	totalFiles: number;
 	runStartedAt: number;
 	lastPublishAt: number;
@@ -113,7 +115,12 @@ export interface ImportFileOps {
 	assertRecord: (sectionTipo: string, sectionId: number) => Promise<void>;
 	assertWritableComponent: (sectionTipo: string, sectionId: number, tipo: string) => Promise<void>;
 	assertCreatableComponent: (sectionTipo: string, tipo: string) => Promise<void>;
-	assertHeadroom: (sectionTipo: string, explicitId: number) => Promise<void>;
+	/**
+	 * The counter headroom of an id a filename names. `creates`: asked right before the
+	 * create, so the id counts against what the whole batch skipped (RDA-1727); the other
+	 * asks (before the run is filed, of a record that exists) judge the id alone.
+	 */
+	assertHeadroom: (sectionTipo: string, explicitId: number, creates: boolean) => Promise<void>;
 	createHost: (
 		sectionTipo: string,
 		explicitId: number | undefined,
@@ -152,6 +159,8 @@ export interface ImportFileOps {
 		extension: string,
 		originalFileName: string,
 	) => Promise<void>;
+	/** The extension a file processor's staged output is ingested under; throws when it is not accepted. */
+	outputExtension: (tmpName: string) => string;
 	reportFileFailure: (name: string, error: unknown) => string;
 	mediaDateOf: (
 		path: string,
@@ -297,6 +306,7 @@ export function createImportRunState(totalFiles: number): ImportRunState {
 		filesProcessed: 0,
 		errors: [],
 		counter: 0,
+		filesNotReached: [],
 		totalFiles,
 		runStartedAt: Date.now(),
 		lastPublishAt: Number.NEGATIVE_INFINITY,
@@ -497,7 +507,7 @@ async function planEnumeratedHost(
 		);
 		return null;
 	}
-	await ops.assertHeadroom(cfg.sectionTipo, explicitId);
+	await ops.assertHeadroom(cfg.sectionTipo, explicitId, false);
 	const hostTable = await getMatrixTableFromTipo(cfg.sectionTipo);
 	const exists =
 		hostTable !== null && (await readMatrixRecord(hostTable, cfg.sectionTipo, explicitId)) !== null;
@@ -514,7 +524,7 @@ function makePlannedEnumeratedHost(
 	return {
 		kind: 'planned',
 		create: async (run, born) => {
-			await ops.assertHeadroom(sectionTipo, explicitId);
+			await ops.assertHeadroom(sectionTipo, explicitId, true);
 			await ops.createHost(
 				sectionTipo,
 				explicitId,
@@ -539,7 +549,7 @@ async function confirmExistingEnumeratedHost(
 	explicitId: number,
 ): Promise<void> {
 	await withTransaction(async () => {
-		await ops.assertHeadroom(sectionTipo, explicitId);
+		await ops.assertHeadroom(sectionTipo, explicitId, false);
 		await ops.createHost(
 			sectionTipo,
 			explicitId,
@@ -567,8 +577,9 @@ export function buildImportSummary(
 	totalFiles: number,
 	imported: number,
 	errorCount: number,
+	stopped: boolean,
 ): string {
 	const note =
 		imported !== filesProcessed ? ` (${imported} record${imported === 1 ? '' : 's'} created)` : '';
-	return `OK. Imported ${filesProcessed} of ${totalFiles} (${nameMode} mode)${note}${errorCount > 0 ? ' with errors' : ''}.`;
+	return `${stopped ? 'Stopped.' : 'OK.'} Imported ${filesProcessed} of ${totalFiles} (${nameMode} mode)${note}${errorCount > 0 ? ' with errors' : ''}.`;
 }

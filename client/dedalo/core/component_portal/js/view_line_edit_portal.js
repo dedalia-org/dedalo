@@ -51,7 +51,7 @@
 *       as the callback for the `ddinfo` column.
 *   - `self.data.references`       {Array}   — back-references to render at the bottom.
 *   - `self.data.errors`           {Array}   — server-detected errors (e.g. infinite loops).
-*   - `self.data.pagination`       {Object}  — `{ offset, limit }` adjusted on record removal.
+*   - `self.data.pagination`       {Object}  — `{ offset, limit }` of the page shown.
 *   - `self.total`                 {number}  — total matched records (pagination denominator).
 *   - `self.permissions`           {number}  — `1` read-only, `≥2` full edit.
 *   - `self.ar_instances`          {Array}   — accumulator for child instances; the row
@@ -518,10 +518,8 @@ view_line_edit_portal.render_column_id = function(options) {
 * uses a native `window.confirm()` dialog with the `get_label.sure` text.  This keeps the
 * line-view UI compact; the trade-off is that there is no "hard delete" option here.
 *
-* Pagination offset adjustment: when the row being removed is the first item on a page
-* that is not the very first page (`row_key === 0 && pagination.offset > 0`), the stored
-* `pagination.offset` is decremented by `pagination.limit` before the save API call so
-* that the returned page window is correct after the removal.
+* The save sends the page the portal shows; the server answers that page, or the last one
+* that is left when the removed row was the only one of its page.
 *
 * After unlinking, `dd_request_idle_callback` removes any visible Tippy tooltip
 * (`'.ct.ct--shown'`) that may have been left open over the now-removed button.
@@ -543,7 +541,6 @@ view_line_edit_portal.render_column_remove = function(options) {
 
 	// options
 		const self				= options.caller
-		const row_key			= options.row_key
 		const paginated_key		= options.paginated_key
 		const section_id		= options.section_id
 		const section_tipo		= options.section_tipo
@@ -563,25 +560,11 @@ view_line_edit_portal.render_column_remove = function(options) {
 					return
 				}
 
-			// data pagination offset. Check and update self data to allow save API request return the proper paginated data
-				const key				= parseInt(row_key)
-				const previous_offset	= self.data.pagination.offset
-				if (key===0 && self.data.pagination.offset>0) {
-					const next_offset = (self.data.pagination.offset - self.data.pagination.limit)
-					// set before exec API request on Save
-					self.data.pagination.offset = next_offset>0
-						? next_offset
-						: 0
-				}
-
 			// fire the unlink_record method
-			// Note that this function refresh current instance. Its answer is READ:
-			// a refused unlink (already surfaced by the save path) leaves the row
-			// in place, so the offset moved above must be put back or the next
-			// save would page the portal to a slot the row never left.
+			// Note that this function refresh current instance. A refused unlink (already
+			// surfaced by the save path) leaves the row in place.
 				const removed = await self.unlink_record(options.locator)
 				if (removed!==true) {
-					self.data.pagination.offset = previous_offset
 					return
 				}
 

@@ -49,6 +49,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+	declaredPatches,
 	libRootAbsolute,
 	libRootRelative,
 	listTreeFiles,
@@ -210,6 +211,9 @@ if (drop.length > 0) {
 	}
 	console.log(`   dropped ${removed} files matching ${drop.join(', ')}`);
 }
+
+const patches = declaredPatches(lib, readManifest().libs[lib]);
+if (replacing && patches !== '') console.log(`\n${patches}`);
 
 rmSync(target, { recursive: true, force: true });
 renameSync(staged, target);

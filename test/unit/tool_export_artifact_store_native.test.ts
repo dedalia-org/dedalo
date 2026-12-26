@@ -23,7 +23,7 @@
  *     removes only its own lock instance.
  */
 
-import { afterAll, describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, spyOn, test } from 'bun:test';
 import {
 	existsSync,
 	mkdirSync,
@@ -36,6 +36,7 @@ import {
 	utimesSync,
 	writeFileSync,
 } from 'node:fs';
+import * as fsAsync from 'node:fs/promises';
 import { open } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -96,6 +97,7 @@ import {
 	type ExportWriter,
 	type ExportWriterOptions,
 } from '../../tools/tool_export/server/writers/types.ts';
+import { liveHeapFromShallowStack } from '../helpers/live_heap.ts';
 import { markExportArtifactsRoot } from '../helpers/media_scratch_root.ts';
 import {
 	rebuildTestExportArtifactsRoot,
@@ -913,20 +915,37 @@ describe('C. the spool', () => {
 		};
 		let stats: Awaited<ReturnType<Awaited<ReturnType<typeof spoolOf>>['close']>>;
 		let file: Awaited<ReturnType<typeof buildArtifactFile>>;
-		try {
-			stats = await (await spoolOf(store, job, lines, 4)).close();
-			await store.updateManifest(job, { status: 'ended', ended_at: new Date().toISOString() });
-			file = await buildArtifactFile({
+		let csv: Awaited<ReturnType<typeof buildArtifactFile>>;
+		const build = (format: 'ndjson' | 'csv') =>
+			buildArtifactFile({
 				store,
 				job,
-				format: 'ndjson',
+				format,
 				options: { origin: 'https://example.test', showTipoInLabel: false },
 				signal: new AbortController().signal,
 			});
+		const bytesOf = (built: { basename: string }) =>
+			readFileSync(join(job.dir, built.basename), 'utf8');
+		let shortCsv = '';
+		let sinkCalls = 0;
+		try {
+			stats = await (await spoolOf(store, job, lines, 4)).close();
+			await store.updateManifest(job, { status: 'ended', ended_at: new Date().toISOString() });
+			// ndjson is the spool, hard-linked: only a format with a writer goes through the
+			// file sink, so csv is the built file whose bytes prove it (RDA-1643)
+			file = await build('ndjson');
+			const spoolCalls = calls;
+			csv = await build('csv');
+			sinkCalls = calls - spoolCalls;
+			shortCsv = bytesOf(csv);
 		} finally {
 			proto.write = realWrite;
 		}
 		expect(calls).toBeGreaterThan(10); // the cap was live
+		expect(sinkCalls).toBeGreaterThan(10); // and the sink wrote under it
+		expect(csv.bytes).toBe(Buffer.byteLength(shortCsv));
+		rmSync(join(job.dir, csv.basename));
+		expect(shortCsv).toBe(bytesOf(await build('csv'))); // the same file, uncapped
 		const grid = readFileSync(join(job.dir, SPOOL_FILES.grid), 'utf8');
 		expect(grid).toBe(serialize(lines));
 		// the offsets the manifest and grid.idx carry are bytes that ARE on disk
@@ -1386,6 +1405,24 @@ describe('E. the TTL sweep', () => {
 		expect(existsSync(orphan.dir)).toBe(false);
 		expect(later.deleted).toBeGreaterThanOrEqual(2);
 		expect(existsSync(live.dir)).toBe(true);
+	});
+
+	test('one unreadable user entry costs only its own sweep: the users after it still expire (RDA-292)', async () => {
+		const store = markedStore({ ttlHours: 1 });
+		const now = Date.now();
+		const { job } = await store.createJob({ ...INIT, jobId: 'expired_after_broken' });
+		await (await spoolOf(store, job, protocol(2))).close();
+		await store.updateManifest(job, {
+			status: 'ended',
+			ended_at: new Date(now - 3 * 3600_000).toISOString(),
+		});
+		// numeric names, plain files (readdir answers ENOTDIR), one on each side
+		// of the user's own directory whatever the listing order
+		writeFileSync(join(store.root, '0'), 'not a directory');
+		writeFileSync(join(store.root, '99999999'), 'not a directory');
+		const report = await store.sweep({ now });
+		expect(report.deleted).toBe(1);
+		expect(existsSync(job.dir)).toBe(false);
 	});
 
 	test('a running job of ANOTHER boot whose pid is OURS is dead (pid reuse: container PID 1)', async () => {
@@ -2176,6 +2213,89 @@ describe('H. the manifest lock: a stale takeover admits ONE holder, a release re
 		);
 	});
 
+	/** A volume without hard links: every link(2) is refused. */
+	const withoutHardLinks = async (code: string, body: () => Promise<void>): Promise<void> => {
+		const link = spyOn(fsAsync, 'link').mockImplementation(async () => {
+			throw Object.assign(new Error(`${code}: link`), { code });
+		});
+		try {
+			await body();
+			expect(link).toHaveBeenCalled(); // CONTROL: the store did meet the refusal
+		} finally {
+			link.mockRestore();
+		}
+	};
+
+	test.each(['EPERM', 'EOPNOTSUPP', 'ENOTSUP', 'ENOSYS'])(
+		'on a volume without hard links (%s) an export ends, is downloaded and is deleted (RDA-1673)',
+		(code) =>
+			withoutHardLinks(code, async () => {
+				const store = markedStore();
+				const { job } = await store.createJob(INIT);
+				await (await spoolOf(store, job, protocol(4))).close();
+				await store.updateManifest(job, { status: 'ended', ended_at: new Date().toISOString() });
+				const file = await buildArtifactFile({
+					store,
+					job,
+					format: 'ndjson',
+					options: { origin: 'https://example.test', showTipoInLabel: false },
+					signal: new AbortController().signal,
+				});
+				const built = readFileSync(join(job.dir, file.basename));
+				expect(built.equals(readFileSync(join(job.dir, SPOOL_FILES.grid)))).toBe(true);
+				expect(readdirSync(job.dir).filter((name) => name.includes('.lock'))).toEqual([]);
+				await store.deleteIdleJob(job);
+				expect(existsSync(job.dir)).toBe(false);
+			}),
+	);
+
+	test('without hard links the lock still admits one holder at a time, dead empty locks included', () =>
+		withoutHardLinks('EPERM', async () => {
+			const store = markedStore();
+			const { job } = await store.createJob({ ...INIT, jobId: 'no_link_lock' });
+			const lock = join(job.dir, 'manifest.json.lock');
+			writeFileSync(lock, ''); // killed between the create and its token
+			const longAgo = new Date(Date.now() - 3_600_000);
+			utimesSync(lock, longAgo, longAgo);
+			let active = 0;
+			let peak = 0;
+			let entered = 0;
+			await Promise.all(
+				Array.from({ length: 8 }, () =>
+					withManifestLock(job.dir, async () => {
+						entered++;
+						peak = Math.max(peak, ++active);
+						await Bun.sleep(5);
+						active--;
+					}),
+				),
+			);
+			expect([entered, peak]).toEqual([8, 1]);
+		}));
+
+	test('an empty lock judged dead is not removed once another holder is creating its own', async () => {
+		const store = markedStore();
+		const { job } = await store.createJob({ ...INIT, jobId: 'empty_lock_race' });
+		const lock = join(job.dir, 'manifest.json.lock');
+		writeFileSync(lock, '');
+		const longAgo = new Date(Date.now() - 3_600_000);
+		utimesSync(lock, longAgo, longAgo);
+		let kept = false;
+		await withManifestLock(job.dir, async () => {}, {
+			staleMs: 300,
+			// between the verdict and the removal the dead lock is replaced: empty too, and new
+			beforeTakeover: async () => {
+				if (kept) return;
+				rmSync(lock);
+				writeFileSync(lock, '');
+				setTimeout(() => {
+					kept = existsSync(lock);
+				}, 100);
+			},
+		});
+		expect(kept).toBe(true);
+	});
+
 	test('several concurrent waiters on one planted stale lock hold it one at a time', async () => {
 		const store = markedStore();
 		const { job } = await store.createJob({ ...INIT, jobId: 'stale_lock_many' });
@@ -2261,14 +2381,12 @@ describe('RCZ-036 — request retention and the recorded columns', () => {
 		for (let i = 0; i < jobs; i++) {
 			await store.createJob({ ...INIT, jobId: `junk_${i}`, options: { ...INIT.options, junk } });
 		}
-		Bun.gc(true);
-		const before = process.memoryUsage().heapUsed;
+		const before = await liveHeapFromShallowStack();
 		let listed = 0;
 		for await (const manifest of store.eachJob(INIT.userId)) {
 			if (manifest.job_id.startsWith('junk_')) listed += 1;
 		}
-		Bun.gc(true);
-		const retainedMb = (process.memoryUsage().heapUsed - before) / 1024 / 1024;
+		const retainedMb = ((await liveHeapFromShallowStack()) - before) / 1024 / 1024;
 		expect(listed).toBe(jobs);
 		// a Map memo retained ~jobs × 12 MB here (the store is still referenced)
 		expect(retainedMb).toBeLessThan(40);
@@ -2300,5 +2418,22 @@ describe('RCZ-036 — request retention and the recorded columns', () => {
 			},
 			{ id: 'c2', path: [{ section_tipo: ['test3'], component_tipo: 'test52' }] },
 		]);
+	});
+
+	test('RDA-235: an entry that is no column is refused, never recorded', async () => {
+		const { manifestOptions } = await import('../../tools/tool_export/server/export_job.ts');
+		const good = { id: 'c1', path: [{ section_tipo: 'test3', component_tipo: 'test52' }] };
+		const refusal = (entry: unknown): unknown => {
+			try {
+				return manifestOptions({ section_tipo: 'test3', ar_ddo_to_export: [good, entry] });
+			} catch (error) {
+				return (error as { publicMessage?: string }).publicMessage;
+			}
+		};
+		for (const junk of [[[], [[]]], 'text', 7, null, true]) {
+			expect(refusal(junk), JSON.stringify(junk)).toBe(
+				'options.ar_ddo_to_export[1] is not a column',
+			);
+		}
 	});
 });

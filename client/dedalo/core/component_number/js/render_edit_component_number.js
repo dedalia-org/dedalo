@@ -5,6 +5,7 @@
 
 
 // imports
+	import {a11y} from '../../common/js/a11y.js'
 	import {ui} from '../../common/js/ui.js'
 	import {render_value} from '../../common/js/utils/render_escape.js'
 	import {attach_item_dataframe} from '../../component_common/js/component_common.js'
@@ -399,8 +400,7 @@ const get_content_value_read = (i, current_value, self) => {
 *     value:{value:null}, then refreshes the component.  After the refresh, it
 *     focuses the newly created input slot identified by index
 *     (self.data.entries.length - 1) so the user can start typing immediately.
-*     The event is attached to 'mouseup' (not 'click') to avoid conflicts with the
-*     wrapper's mousedown-based activation listener.
+*     Wired through a11y.make_activable (click, Enter, Space).
 *
 *   tools {boolean} — appends the ontology-configured tool buttons from self.tools[]
 *     via ui.add_tools(self, fragment).  Tools are assembled server-side from the
@@ -452,7 +452,7 @@ export const get_buttons = (self) => {
 					input_node.focus()
 				}
 			}
-			button_add_input.addEventListener('mouseup', add_handler)
+			a11y.make_activable(button_add_input, {on_activate : add_handler})
 		}
 
 	// buttons tools

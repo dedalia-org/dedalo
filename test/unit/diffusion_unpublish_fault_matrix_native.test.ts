@@ -55,6 +55,7 @@ import {
 	countZzdOntology,
 	dropZzdOntology,
 	SQL_ELEMENT_ONE,
+	SQL_PANELS,
 	SQL_SECTION,
 	seedZzdOntology,
 	zzdTargetDatabases,
@@ -218,6 +219,8 @@ describe.if(DB_READY)('unpublish fails closed — the fault-injection matrix (D7
 		await closeAllTargetPools();
 		await dropZzdOntology();
 		expect(await countZzdOntology()).toBe(0);
+		await sql.unsafe(`DROP TABLE IF EXISTS "${SCRATCH_ACTIVITY_TABLE}"`);
+		await sql.unsafe(`DROP SEQUENCE IF EXISTS "${SCRATCH_ACTIVITY_TABLE}_section_id_seq"`);
 		if (PRELOAD_ACTIVITY_TABLE === undefined) delete process.env.DIFFUSION_ACTIVITY_TABLE;
 		else process.env.DIFFUSION_ACTIVITY_TABLE = PRELOAD_ACTIVITY_TABLE;
 	}, 120_000);
@@ -405,6 +408,44 @@ describe.if(DB_READY)('unpublish fails closed — the fault-injection matrix (D7
 	});
 
 	// --------------------------------------------------------------- P4
+
+	test('P3 DRAIN: a server that does not answer is asked ONCE per drain; the other target is still settled (RDA-794)', async () => {
+		silence();
+		await sql.unsafe(`DELETE FROM "${SCRATCH_ACTIVITY_TABLE}" WHERE section_tipo = 'dd1758'`);
+		const down = [];
+		for (const id of deletedIds.slice(0, 3)) down.push(await pendingRow(id));
+		const up = await logDiffusionActivity({
+			sectionTipo: SQL_SECTION,
+			sectionId: ABSENT_ID,
+			elementTipo: SQL_PANELS[1].element,
+			action: DIFFUSION_ACTION.unpublishPending,
+		});
+		registerNativeDiffusionSqlDelete(executeSqlDeleteTargets);
+		const connections = spyOn(getTargetPool(SQL_PANELS[0].database), 'begin').mockImplementation(
+			(() =>
+				Promise.reject(
+					Object.assign(new Error('injected: connection timeout'), {
+						code: 'ERR_MYSQL_CONNECTION_TIMEOUT',
+					}),
+				)) as never,
+		);
+		try {
+			expect(await retryPendingDiffusion()).toEqual({ total: 4, retried: 1, remaining: 3 });
+			expect(connections).toHaveBeenCalledTimes(1);
+			for (const row of down) {
+				const after = await ledgerRow(row.section_id);
+				expect(after.action).toBe(DIFFUSION_ACTION.unpublishPending);
+				expect(after.stamp.terminal).toBeUndefined();
+			}
+			expect((await ledgerRow(up)).action).toBe(DIFFUSION_ACTION.unpublished);
+			// the memory is the drain's: the next one asks again
+			await retryPendingDiffusion();
+			expect(connections).toHaveBeenCalledTimes(2);
+		} finally {
+			connections.mockRestore();
+			await sql.unsafe(`DELETE FROM "${SCRATCH_ACTIVITY_TABLE}" WHERE section_tipo = 'dd1758'`);
+		}
+	});
 
 	test('P4: restored WHILE the removal ran → superseded, never "unpublished"', async () => {
 		const row = await pendingRow(ABSENT_ID);

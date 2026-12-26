@@ -1,11 +1,10 @@
 /**
  * component_relation_index — computed inverse-index relation (PHP
- * core/component_relation_index). Stores/computes in the `relation` column; uses
- * the dedicated index resolver (computed inverse pages in list/tm, portal
- * otherwise).
+ * core/component_relation_index). Owns no stored value (`derived`); uses the
+ * dedicated index resolver (computed inverse pages in list/tm, portal otherwise).
  *
- * SEARCH is UNPORTED: its computed-inverse search trait is not ported, so the
- * search dispatcher throws.
+ * SEARCH: `*` / `!*` only, a correlated EXISTS over matrix_relation_index
+ * (search/builders/builder_relation_index.ts).
  */
 import type { ComponentModel } from '../types.ts';
 

@@ -6,13 +6,13 @@
 
 // imports
 	import {event_manager} from '../../../core/common/js/event_manager.js'
-	import {dd_request_idle_callback} from '../../../core/common/js/events.js'
 	import {format_elapsed} from '../../../core/common/js/job_follow.js'
 	import {render_job_progress} from '../../../core/common/js/job_progress.js'
+	import {render_may_be_running} from '../../../core/common/js/render_common.js'
 	import {ui} from '../../../core/common/js/ui.js'
-	import {request_failed, response_data} from '../../../core/common/js/api_error.js'
+	import {client_skipped, following_lost, normalize_stream_error, request_failed, request_skipped, response_data} from '../../../core/common/js/api_error.js'
 	import {handle_api_error} from '../../../core/common/js/error_dispatch.js'
-	import {error_text, render_error_inline, render_error_toast} from '../../../core/common/js/render_api_error.js'
+	import {error_text, render_error_toast, report_issue_text} from '../../../core/common/js/render_api_error.js'
 	import {bytes_format, download_file, open_window} from '../../../core/common/js/utils/index.js'
 	import {open_tool} from '../../../core/tools_common/js/tool_common.js'
 
@@ -197,7 +197,7 @@ const get_content_data = async function(self) {
 *  - A toggle icon button ('eye' when in sync, 'exclamation' when not) and a label
 *    that reveal/hide the raw JSON comparison panel (pre_data).
 *  - A "Regenerate component" button that calls self.sync_files() after confirmation,
-*    then refreshes the tool on success or shows an alert on failure.
+*    then repaints the tool and reports what the server did (settle_action).
 *  - A "Delete normalized files" checkbox that sets self.regenerate_options before
 *    the sync_files call, directing the server to also delete derived files.
 *  - A hidden <pre> panel with the JSON diff between DB and disk for debugging.
@@ -277,6 +277,8 @@ const render_sync_data = function(self) {
 				button_icon_show_data.click(e)
 			})
 
+		const delete_normalized_files_text = self.get_tool_label('delete_normalized_files') || 'Delete normalized files'
+
 		// button_sync: triggers full media regeneration with optional file cleanup
 			const button_sync = ui.create_dom_element({
 				element_type	: 'button',
@@ -288,53 +290,50 @@ const render_sync_data = function(self) {
 			button_sync.addEventListener('click', function(e) {
 				e.stopPropagation()
 
-				// confirm dialog
-				if ( !confirm( (get_label.sure || 'Sure?') ) ) {
+				// confirm dialog. It names the deletion when the box asks for one
+				const question = (get_label.sure || 'Sure?')
+					+ (self.regenerate_options.delete_normalized_files ? '\n\n' + delete_normalized_files_text : '')
+				if ( !confirm(question) ) {
 					return false
 				}
 
-				self.node.content_data.classList.add('loading')
-
-				self.sync_files()
-				.then(async function(response){
-					report_side_effects(self, response)
+				run_action(self, async () => {
+					const response = await self.sync_files()
+					// asked once, done once: the next regeneration deletes only if ticked again
 					if (action_succeeded(response)) {
-						self.refresh({
-							build_autoload	: false,
-							destroy			: false
-						})
-					}else{
-						self.node.content_data.classList.remove('loading')
-						// ONE error model: the dispatcher decides the surface and the
-						// renderer emits TEXT (server msg is untrusted, never alert/HTML)
-						console.error('sync_files failed:', response.error)
-						await handle_api_error(response.error, {wrapper: self.node.content_data})
+						self.regenerate_options.delete_normalized_files = false
 					}
+					return response
 				})
 			})
 
 		// delete_normalized_files check box
-			// When checked, the server will delete all derived images produced by the
-			// upload process (original, modified, default generated) before regenerating,
-			// keeping only the uploaded source file (e.g. .tiff, .psd).
-			// label
-			const delete_normalized_files_label = ui.create_dom_element({
-				element_type	: 'label',
-				class_name		: 'delete_normalized_files_label',
-				inner_html		: self.get_tool_label('delete_normalized_files') || 'Delete normalized files',
-				parent			: versions_container
-			})
+			// When checked, the server moves the normalized files of the default quality to
+			// deleted/ before regenerating, keeping the uploaded source file (e.g. .tiff, .psd).
+			// Not offered for component_av: a regeneration never rebuilds its versions, so the
+			// server would refuse to clear them (each quality has its own rebuild button).
+			if (self.main_element.model!=='component_av') {
+				// label
+				const delete_normalized_files_label = ui.create_dom_element({
+					element_type	: 'label',
+					class_name		: 'delete_normalized_files_label',
+					inner_html		: delete_normalized_files_text,
+					parent			: versions_container
+				})
 
-			// delete_normalized_files_checkbox
-				const delete_normalized_files_checkbox = ui.create_dom_element({
-					element_type	: 'input',
-					type			: 'checkbox'
-				})
-				delete_normalized_files_label.prepend(delete_normalized_files_checkbox)
-				delete_normalized_files_checkbox.addEventListener('change', function(e) {
-					// set the delete option checked by the user into the global regenerate options object.
-					self.regenerate_options.delete_normalized_files = delete_normalized_files_checkbox.checked
-				})
+				// delete_normalized_files_checkbox
+					const delete_normalized_files_checkbox = ui.create_dom_element({
+						element_type	: 'input',
+						type			: 'checkbox'
+					})
+					// the option outlives this node: every render shows what would be sent
+					delete_normalized_files_checkbox.checked = self.regenerate_options.delete_normalized_files===true
+					delete_normalized_files_label.prepend(delete_normalized_files_checkbox)
+					delete_normalized_files_checkbox.addEventListener('change', function(e) {
+						// set the delete option checked by the user into the global regenerate options object.
+						self.regenerate_options.delete_normalized_files = delete_normalized_files_checkbox.checked
+					})
+			}
 
 		// pre_data: hidden JSON panel showing the raw DB vs disk file metadata for debugging
 			const pre_data = ui.create_dom_element({
@@ -910,12 +909,7 @@ const render_file_upload = function(quality, self) {
 				const render_handler = () => {
 					event_manager.unsubscribe(token)
 					self.main_element_quality = quality
-					// destroy:false — a destroying refresh nulls main_element.context and
-					// the grid re-render throws on its first line (see render_build_version).
-					self.refresh({
-						build_autoload	: false,
-						destroy			: false
-					})
+					reload_grid(self)
 				}
 				token = event_manager.subscribe('render_'+self.main_element.id, render_handler)
 				// store token so tool destroy can clean up if the user closes before uploading
@@ -1064,25 +1058,7 @@ const render_file_versions = function(quality, self) {
 						return false
 					}
 
-					self.node.content_data.classList.add('loading')
-
-					self.delete_version(quality, extension)
-					.then(async function(response){
-						report_side_effects(self, response)
-						if (action_succeeded(response)) {
-							// destroy:false — see the note in render_build_version: a
-							// destroying refresh nulls main_element.context and the
-							// re-render throws before it can repaint.
-							self.refresh({
-								build_autoload	: false,
-								destroy			: false
-							})
-						}else{
-							self.node.content_data.classList.remove('loading')
-							console.error('delete_version failed:', response.error)
-							await handle_api_error(response.error, {wrapper: self.node.content_data})
-						}
-					})
+					run_action(self, () => self.delete_version(quality, extension))
 				})
 		}//end for (let k = 0; k < files_info_length; k++)
 
@@ -1152,21 +1128,9 @@ const render_file_delete = function(quality, self) {
 				class_name		: 'button delete',
 				parent			: file_info_node
 			})
-			button_file_delete.addEventListener('click', async function(){
-				self.node.classList.add('loading')
-				// exec delete_quality: confirmation is handled inside self.delete_quality
-				const response = await self.delete_quality(quality)
-				// The full response now (see tool_media_versions.js delete_quality):
-				// a successful delete can still have taken companion files with it.
-				report_side_effects(self, response)
-				if (action_succeeded(response)) {
-					// self.main_element_quality = quality
-					self.refresh({
-						build_autoload	: false,
-						destroy			: false
-					})
-				}
-				self.node.classList.remove('loading')
+			button_file_delete.addEventListener('click', function(){
+				// confirmation is handled inside self.delete_quality
+				run_action(self, () => self.delete_quality(quality))
 			})
 		}
 
@@ -1211,8 +1175,7 @@ const render_file_delete = function(quality, self) {
 *    create_3d_posterframe for the viewer-less fallback.
 *
 *  All other models (images, etc.):
-*    Processing is fast enough that a single dd_request_idle_callback refresh
-*    after the build call is sufficient.
+*    The build is over when it answers: the grid is read again (settle_action).
 *
 * 'original' quality is excluded: you cannot build the original from itself.
 *
@@ -1240,7 +1203,8 @@ const THUMB_QUALITY = 'thumb'
 */
 const action_succeeded = (response) => {
 
-	if (!response || request_failed(response)) {
+	// a cancelled confirmation is `ok` too: nothing failed, and nothing ran
+	if (!response || request_failed(response) || request_skipped(response)) {
 		return false
 	}
 
@@ -1263,8 +1227,8 @@ const action_succeeded = (response) => {
 * could remove files the operator never named, or leave a tier stale, and the only
 * record of it was the server log. The sentences existed; nobody ever saw them.
 *
-* It is a dismissible banner, not a blocking dialog: the action succeeded, so it
-* must not block the refresh that follows. Real FAILURES go the other way — they
+* It is a dismissible banner inside content_data, so it is written after the
+* repaint (settle_action). Real FAILURES go the other way — they
 * are ApiErrors and the dispatcher (handle_api_error) owns their surface.
 *
 * @param {Object} self - the tool_media_versions instance
@@ -1301,8 +1265,7 @@ const report_side_effects = function(self, response) {
 	// (media_versions.ts:338-343) appends the errors and withRetiredTwins the
 	// retired twins to the sentence — so the entries are printed once, as the
 	// summary, and only fall back to a per-item list when the server sent none.
-	// A coded entry resolves through the ONE renderer, a bare string prints as-is.
-	const item_line	= (entry) => typeof entry==='string' ? entry : error_text(entry)
+	// Each entry is a sentence or a coded report issue: report_issue_text reads both.
 	const summary	= (typeof data.summary==='string' && data.summary.length>0)
 		? data.summary
 		: null
@@ -1313,15 +1276,15 @@ const report_side_effects = function(self, response) {
 			// ui.show_message writes the text through `text_content` — never a sink
 			ui.show_message(wrapper, summary, severity)
 		}else{
-			// no sentence: each item on its own line, through the ONE renderer
+			// no sentence: each item on its own line
 			for (const entry of [...error_entries, ...retired]) {
-				render_error_inline(wrapper, entry)
+				ui.show_message(wrapper, report_issue_text(entry), severity)
 			}
 		}
 	}else{
 		// no node to host the banner — the ONE renderer's toast surface, text-only
 		render_error_toast({
-			message		: summary ?? [...error_entries, ...retired].map(item_line).join('; '),
+			message		: summary ?? [...error_entries, ...retired].map(report_issue_text).join('; '),
 			severity	: severity
 		})
 	}
@@ -1329,6 +1292,99 @@ const report_side_effects = function(self, response) {
 
 	return true
 }//end report_side_effects
+
+
+
+/**
+* RELOAD_GRID
+* Read the files again and repaint the panel.
+*
+* destroy:false is load-bearing: the default refresh destroys DEPENDENCIES, which
+* nulls main_element.context — and the first thing the grid re-reads is
+* main_element.context.features.default_quality. build(false) re-scans
+* get_files_info regardless of autoload.
+*
+* @param {Object} self - the tool_media_versions instance
+* @returns {Promise<boolean>}
+*/
+const reload_grid = async (self) => await self.refresh({
+	build_autoload	: false,
+	destroy			: false
+})
+
+
+
+/**
+* SETTLE_ACTION
+* The one ending of an answered action: repaint, THEN speak.
+*
+* The order is the point. A message lives inside content_data, and the repaint puts
+* another node in its place: said first, the server's account was on screen only until
+* the refresh ended.
+*
+* A lost answer (the transport gave up) says nothing about the files, so it repaints
+* too: the grid shows what is on disk.
+*
+* @param {Object} self - the tool_media_versions instance
+* @param {Object} response - the answer of the action
+* @param {boolean} repaint - whether this answer changes what the panel shows
+* @param {Function} [reload] - the repaint of this action. Default the whole grid
+* @returns {Promise<void>}
+*/
+const settle_action = async function(self, response, repaint, reload=reload_grid) {
+
+	if (repaint || response.error?.transport===true) {
+		await reload(self)
+	}
+
+	report_side_effects(self, response)
+
+	// ONE error model: the dispatcher decides the surface and the renderer emits
+	// TEXT (server msg is untrusted, never alert/HTML)
+	if (request_failed(response)) {
+		console.error('media versions action failed:', response.error)
+		await handle_api_error(response.error, {wrapper: self.node?.content_data || self.node})
+	}
+}//end settle_action
+
+
+
+/**
+* RUN_ACTION
+* Run one mutating action of the panel, from the busy state to its settled answer.
+*
+* @param {Object} self - the tool_media_versions instance
+* @param {Function} action - sends the request; answers the envelope, or a skipped one
+*   when the operator cancelled: nothing was sent, so nothing is said or repainted
+* @param {Function} [reload] - see settle_action
+* @returns {Promise<void>}
+*/
+const run_action = async function(self, action, reload) {
+
+	self.node.classList.add('loading')
+	try {
+		const response = await action()
+		if (!request_skipped(response)) {
+			await settle_action(self, response, action_succeeded(response), reload)
+		}
+	} finally {
+		self.node.classList.remove('loading')
+	}
+}//end run_action
+
+
+
+/**
+* RELOAD_ROTATED
+* A rotation changes a picture, not the list: only the preview is repainted.
+* @param {string} quality
+* @returns {Function}
+*/
+const reload_rotated = (quality) => async (self) => {
+	self.main_element.quality = quality
+	await self.main_element.refresh()
+}
+
 
 
 /**
@@ -1359,8 +1415,8 @@ const report_side_effects = function(self, response) {
 * because the scene will not draw would be the worse failure.
 *
 * @param {Object} self - the tool_media_versions instance
-* @returns {Promise<Object>} `{result:boolean, msg:string}` — the shape the click
-*   handler reads (same contract as self.build_version's response)
+* @returns {Promise<Object>} what self.build_version answers: an envelope, or a skipped
+*   one when the operator cancelled
 */
 const create_3d_posterframe = async function(self) {
 
@@ -1388,9 +1444,7 @@ const create_3d_posterframe = async function(self) {
 	// from it) with the camera angle on screen right now — the same confirmation
 	// every other mutating gear in this panel asks for.
 		if ( !confirm( (get_label.sure || 'Sure?') ) ) {
-			// the user cancelled: the same `{ok}` discriminator every answer carries,
-			// with no ApiError behind it (nothing failed)
-			return { ok : false }
+			return client_skipped('cancelled')
 		}
 
 	// capture path: the component's own posterframe method, driven by the live viewer
@@ -1402,6 +1456,7 @@ const create_3d_posterframe = async function(self) {
 	// A refusal THIS function produced has no server round-trip behind it — there is
 	// no ApiError to dispatch, so it is reported here as a client-side failure.
 	// Server refusals travel the other path (self.build_version → handle_api_error).
+	// It is told here, so the plain `{ok:false}` leaves nothing more to say.
 		const msg = 'The 3D scene could not be captured or uploaded. Check the browser console.'
 		alert('Error: ' + msg)
 
@@ -1627,6 +1682,29 @@ export const grey_component_gears = function(self, building) {
 
 
 
+/**
+* SHOW_BUILD_LOST
+* The cell of a build whose following ended while its own fate is unknown (following_lost).
+* The gears stay as they are: the server may still be building.
+*
+* @param {Object|null} frame - the last frame; a session refusal says why
+* @param {Object} progress_ui - render_job_progress handle
+* @param {HTMLElement} cell
+* @returns {void}
+*/
+const show_build_lost = function(frame, progress_ui, cell) {
+
+	progress_ui.stop()
+	progress_ui.node.remove()
+	const line	= render_may_be_running(cell, 'build_error')
+	const cause	= normalize_stream_error(frame)
+	if (cause) {
+		line.textContent = error_text(cause) + ' ' + line.textContent
+	}
+}//end show_build_lost
+
+
+
 // The 2 s poll ladder and its one-hour cap are GONE (2026-08-12): the panel now
 // follows a job over dd_utils_api::get_job_events, which pushes a frame on every
 // transition and ends on the terminal one. The cap existed because a poller that
@@ -1674,6 +1752,9 @@ export const render_build_version = function(quality, self) {
 				},
 				on_done : function(frame) {
 					progress_ui.stop()
+					if (following_lost(frame)) {
+						return show_build_lost(frame, progress_ui, file_info_node)
+					}
 					const reported	= frame && frame.errors
 					const errors	= Array.isArray(reported) ? reported : []
 					if (errors.length>0) {
@@ -1686,15 +1767,12 @@ export const render_build_version = function(quality, self) {
 							parent			: file_info_node
 						})
 						// Server error text carries paths and tool output; textContent.
-						err_node.textContent = (get_label.error || 'Error') + ': ' + errors.join('; ')
+						err_node.textContent = (get_label.error || 'Error') + ': ' + errors.map(report_issue_text).join('; ')
 						// The component is free again: un-grey the other tiers' gears.
 						release_component_busy_gears(self)
 						return
 					}
-					self.refresh({
-						build_autoload	: false,
-						destroy			: false
-					})
+					reload_grid(self)
 				}
 			})
 
@@ -1756,211 +1834,162 @@ export const render_build_version = function(quality, self) {
 				in_flight = false
 			}
 		}
+		const is_av_transcode = self.main_element.model==='component_av' && quality!==THUMB_QUALITY
 		const run_build = async function () {
 
 			self.node.classList.add('loading')
-
-			// exec build_version: the server accepted the job when result===true,
-			// and for AV it hands back the job_id of the transcode it started.
-			// The 3D thumb goes the other way round — the browser produces the file
-			// and the server derives the thumb from it (create_3d_posterframe).
-			const response	= is_3d_posterframe
-				? await create_3d_posterframe(self)
-				: await self.build_version(quality)
-			const accepted	= action_succeeded(response)
-			// A build that SUCCEEDED can still have failed to write a configured
-			// format (the twin channel) — the server says so, and this is where the
-			// operator hears it.
-			report_side_effects(self, response)
-			// A REFUSED build must be readable. report_side_effects deliberately
-			// answers only for result===true, so before this a rejection was
-			// completely silent — the gear simply did nothing and the operator had
-			// no way to learn why. That path is now reachable on purpose: the server
-			// refuses a build while the component already has one
-			// (media.build_running — one av build per component), and a
-			// refusal nobody can see is the same defect as a job that dies quietly.
-			if (!accepted) {
-				const wrapper = self.node?.content_data || self.node
-				if (request_failed(response)) {
-					// a real server refusal: ONE error model, ONE renderer (text-only)
-					console.error('build_version refused:', response.error)
-					await handle_api_error(response.error, {wrapper: wrapper})
+			try {
+				// The 3D thumb goes the other way round — the browser produces the file
+				// and the server derives the thumb from it (create_3d_posterframe).
+				const response	= is_3d_posterframe
+					? await create_3d_posterframe(self)
+					: await self.build_version(quality)
+				// the operator cancelled: nothing was asked, the panel stays as it is
+				if (request_skipped(response)) {
+					return
+				}
+				// An av transcode runs on after its answer, so its cell follows the job.
+				// Everything else is over, and so is a refusal — which usually MEANS that
+				// someone else's job holds this tier: the grid is read again and shows it.
+				if (is_av_transcode && action_succeeded(response)) {
+					await settle_action(self, response, false)
+					follow_build(response)
 				}else{
-					// a refusal THIS client synthesised (create_3d_posterframe) — no
-					// envelope behind it, so there is no ApiError to dispatch
-					const reason = 'the server refused this build'
-					if (wrapper) {
-						ui.show_message(wrapper, reason, 'warning')
-					}else{
-						render_error_toast({message: reason, severity: 'warning'})
-					}
+					await settle_action(self, response, true)
 				}
-				// The panel's view of what is running is now stale — the refusal
-				// usually MEANS someone else's job holds this tier. Re-render so the
-				// cell shows that job instead of the gear that was just refused.
-				self.refresh({
-					build_autoload	: false,
-					destroy			: false
-				})
+			} finally {
+				self.node.classList.remove('loading')
 			}
-			if (accepted) {
+		}
+		// follow_build: the cell of an accepted av transcode, until its job ends
+		const follow_build = async function(response) {
+			// Replace the button with the SAME busy readout a discovered job
+			// renders (render_job_progress), so a build looks identical whether
+			// this browser started it or the panel found it already running.
+			button_build_version.remove()
+			// The av transcode now holds the WHOLE component: grey the other
+			// tiers at once, not on the next get_record_jobs.
+			grey_component_gears(self, quality)
 
-				// Replace the button with the SAME busy readout a discovered job
-				// renders (render_job_progress), so a build looks identical whether
-				// this browser started it or the panel found it already running.
-				button_build_version.remove()
-				// The av transcode now holds the WHOLE component: grey the other
-				// tiers at once, not on the next get_record_jobs.
-				if (self.main_element.model === 'component_av' && quality !== THUMB_QUALITY) {
-					grey_component_gears(self, quality)
+			const progress_ui = render_job_progress(
+				{
+					label		: quality,
+					progress	: null,
+					started_at	: Date.now()
+				},
+				file_info_node
+			)
+
+			// give_up: end the wait honestly — say WHY, and put the gear back so
+			// the operator can act. Never leave the label blinking on a build
+			// that is not happening.
+			const give_up = function(reason) {
+				if (self.timer) {
+					clearTimeout(self.timer)
+					self.timer = null
 				}
+				progress_ui.stop()
+				progress_ui.node.remove()
+				file_info_node.appendChild(button_build_version)
+				// The component is free again: un-grey the other tiers' gears.
+				release_component_busy_gears(self)
+				const reason_node = ui.create_dom_element({
+					element_type	: 'span',
+					class_name		: 'build_error',
+					parent			: file_info_node
+				})
+				reason_node.textContent = (get_label.error || 'Error') + ': ' + reason
+			}
 
-				const progress_ui = render_job_progress(
-					{
-						label		: quality,
-						progress	: null,
-						started_at	: Date.now()
-					},
-					file_info_node
-				)
-
-				// give_up: end the wait honestly — say WHY, and put the gear back so
-				// the operator can act. Never leave the label blinking on a build
-				// that is not happening.
-				const give_up = function(reason) {
-					if (self.timer) {
-						clearTimeout(self.timer)
-						self.timer = null
-					}
-					progress_ui.stop()
-					progress_ui.node.remove()
-					file_info_node.appendChild(button_build_version)
-					// The component is free again: un-grey the other tiers' gears.
-					release_component_busy_gears(self)
-					const reason_node = ui.create_dom_element({
-						element_type	: 'span',
-						class_name		: 'build_error',
-						parent			: file_info_node
-					})
-					reason_node.textContent = (get_label.error || 'Error') + ': ' + reason
+			// done: the file is really there — re-render against it.
+			const done = async function() {
+				if (self.timer) {
+					clearTimeout(self.timer)
+					self.timer = null
 				}
+				progress_ui.stop()
+				self.main_element_quality = quality
 
-				// done: the file is really there — re-render against it.
-				const done = async function() {
-					if (self.timer) {
-						clearTimeout(self.timer)
-						self.timer = null
-					}
-					progress_ui.stop()
-					self.main_element_quality = quality
+				// NO force_save here. PHP needed one: its build ran outside the
+				// component, so someone had to trigger the save pipeline to get the
+				// new files_info into the record. The TS engine persists it on the
+				// build path itself — the av transcode job writes files_info back
+				// when it finishes, and the synchronous types write it back in the
+				// build_version handler. The call was also a guaranteed 500:
+				// 'force_save' is not an implemented save action (save_component.ts
+				// refuses unknown actions loudly), so this line failed the whole
+				// completion step and left the cell blinking on a build that HAD
+				// succeeded. A component with no stored files_info at all is the
+				// one case still needing a write — that is what Regenerate
+				// (sync_files) is for, and the unsync bar says so.
+				await reload_grid(self)
+			}
 
-					// NO force_save here. PHP needed one: its build ran outside the
-					// component, so someone had to trigger the save pipeline to get the
-					// new files_info into the record. The TS engine persists it on the
-					// build path itself — the av transcode job writes files_info back
-					// when it finishes, and the synchronous types write it back in the
-					// build_version handler. The call was also a guaranteed 500:
-					// 'force_save' is not an implemented save action (save_component.ts
-					// refuses unknown actions loudly), so this line failed the whole
-					// completion step and left the cell blinking on a build that HAD
-					// succeeded. A component with no stored files_info at all is the
-					// one case still needing a write — that is what Regenerate
-					// (sync_files) is for, and the unsync bar says so.
-					//
-					// destroy:false is load-bearing (the pattern sync_files already
-					// uses): the default refresh destroys DEPENDENCIES, which nulls
-					// main_element.context — and the first thing this grid re-reads is
-					// main_element.context.features.default_quality, so the re-render
-					// died on a TypeError and the cell kept blinking on a build that
-					// had finished. build(false) re-scans get_files_info regardless of
-					// autoload, so the grid is still fresh.
-					self.refresh({
-						build_autoload	: false,
-						destroy			: false
-					})
+			const job_id	= response.job_id || null
+
+			// THE FILE CHECK. A quality counts as built only when the scan
+			// reports the entry present AND non-empty: a zero-byte file is a
+			// failed encode, not a version (the encoder writes to a temp name
+			// and renames, so a partial file should never be visible — this is
+			// the belt to that braces).
+			const file_is_ready = async function() {
+				const files_info	= await self.get_files_info()
+				const found			= files_info.find(el => el.quality===quality)
+				return !!(found && found.file_exist===true && (found.file_size===null || found.file_size>0))
+			}
+
+			// PUSH, not poll. The job runs in the server process, so every
+			// transition is pushed as it happens and the stream ENDS on the
+			// terminal frame. The old setTimeout ladder (2 s, capped at an hour)
+			// is gone with its cap: a frame arrives when there is news, and a
+			// stream that closes without a terminal frame is itself the answer.
+			if (job_id===null) {
+				// A server that accepted the build without minting a job: nothing
+				// to follow. Check the disk once and report honestly either way.
+				if (await file_is_ready()) {
+					done()
+				}else{
+					give_up('the server accepted the build but returned no job to follow')
 				}
-
-				if (self.main_element.model === 'component_av' && quality !== THUMB_QUALITY) {
-
-					const job_id	= response.job_id || null
-
-					// THE FILE CHECK. A quality counts as built only when the scan
-					// reports the entry present AND non-empty: a zero-byte file is a
-					// failed encode, not a version (the encoder writes to a temp name
-					// and renames, so a partial file should never be visible — this is
-					// the belt to that braces).
-					const file_is_ready = async function() {
-						const files_info	= await self.get_files_info()
-						const found			= files_info.find(el => el.quality===quality)
-						return !!(found && found.file_exist===true && (found.file_size===null || found.file_size>0))
-					}
-
-					// PUSH, not poll. The job runs in the server process, so every
-					// transition is pushed as it happens and the stream ENDS on the
-					// terminal frame. The old setTimeout ladder (2 s, capped at an hour)
-					// is gone with its cap: a frame arrives when there is news, and a
-					// stream that closes without a terminal frame is itself the answer.
-					if (job_id===null) {
-						// A server that accepted the build without minting a job: nothing
-						// to follow. Check the disk once and report honestly either way.
-						if (await file_is_ready()) {
-							done()
-						}else{
-							give_up('the server accepted the build but returned no job to follow')
+			}else{
+				// Through the instance group — a build started here and then
+				// abandoned (the operator closes the panel while it encodes) must
+				// give its connection back. See tool_media_versions.js job_followers.
+				self.job_followers.follow(job_id, {
+					on_frame : function(frame) {
+						if (frame && typeof frame.progress==='number') {
+							progress_ui.update(frame.progress)
 						}
-					}else{
-						// Through the instance group — a build started here and then
-						// abandoned (the operator closes the panel while it encodes) must
-						// give its connection back. See tool_media_versions.js job_followers.
-						self.job_followers.follow(job_id, {
-							on_frame : function(frame) {
-								if (frame && typeof frame.progress==='number') {
-									progress_ui.update(frame.progress)
-								}
-							},
-							on_done : async function(frame) {
-								progress_ui.stop()
+					},
+					on_done : async function(frame) {
+						progress_ui.stop()
 
-								// No terminal frame: the stream died with the server. In-process
-								// jobs do not survive that, so this is "not running any more",
-								// never "still working" — but the file may have landed before
-								// the restart, so ask the disk before calling it a failure.
-								if (!frame) {
-									if (await file_is_ready()) {
-										return done()
-									}
-									return give_up('job lost (the server restarted while it ran)')
-								}
-
-								// Errors win over everything else.
-								const reported	= frame.errors
-								const errors	= Array.isArray(reported) ? reported : []
-								if (errors.length>0) {
-									return give_up(errors.join('; '))
-								}
-								// Terminal and clean, but the tier is not on disk: the job did
-								// something other than what was asked. Say so instead of waiting.
-								if (!(await file_is_ready())) {
-									return give_up(quality + ' not built')
-								}
+						// No terminal frame, or the session's refusal: the FOLLOWING ended,
+						// the build may go on. With no frame the file may be there already.
+						if (following_lost(frame)) {
+							if (!frame && await file_is_ready()) {
 								return done()
 							}
-						})
-					}
-				}else{
-					// non-AV builds complete synchronously; refresh on the next idle frame
-					dd_request_idle_callback(
-						() => {
-							self.refresh({
-								build_autoload	: false,
-								destroy			: false
-							})
+							return show_build_lost(frame, progress_ui, file_info_node)
 						}
-					)
-				}
+
+						// Errors win over everything else.
+						const reported	= frame.errors
+						const errors	= Array.isArray(reported) ? reported : []
+						if (errors.length>0) {
+							return give_up(errors.map(report_issue_text).join('; '))
+						}
+						// Terminal and clean, but the tier is not on disk: the job did
+						// something other than what was asked. Say so instead of waiting.
+						if (!(await file_is_ready())) {
+							return give_up(quality + ' not built')
+						}
+						return done()
+					}
+				})
 			}
-			self.node.classList.remove('loading')
-		}
+		}//end follow_build
+
 		button_build_version.addEventListener('click', fn_click)
 		button_build_version.addEventListener('keydown', function(e) {
 			if (e.key==='Enter' || e.key===' ') {
@@ -2036,23 +2065,11 @@ const render_specific_actions = {
 				title			: (get_label.conform_headers || 'Conform headers'),
 				parent			: file_info_node
 			})
-			button_conform_headers.addEventListener('click', async function(){
-				self.node.classList.add('loading')
-				// exec conform_headers. The method resolves the WHOLE envelope now:
-				// the payload is `{summary, errors, files_info}`, never the bare
-				// `true` this branch used to compare against — which is why the
-				// panel stopped repainting after a remux.
-				const response = await self.conform_headers(quality)
-				report_side_effects(self, response)
-				if (action_succeeded(response)) {
+			button_conform_headers.addEventListener('click', function(){
+				run_action(self, () => self.conform_headers(quality), async () => {
 					self.main_element_quality = quality
-					// destroy:false — see render_build_version.
-					self.refresh({
-						build_autoload	: false,
-						destroy			: false
-					})
-				}
-				self.node.classList.remove('loading')
+					await reload_grid(self)
+				})
 			})
 		}
 
@@ -2086,7 +2103,8 @@ const render_specific_actions = {
 
 		// file_info
 			const file_info = self.files_info_safe.find(el => el.quality===quality)
-			if (file_info && file_info.file_exist===true) {
+			// the original is never rotated (the server refuses it)
+			if (file_info && quality!=='original' && file_info.file_exist===true) {
 
 				// button_rotate_left: counter-clockwise (-90 degrees)
 					const button_rotate_left = ui.create_dom_element({
@@ -2095,18 +2113,10 @@ const render_specific_actions = {
 						title			: (get_label.rotate || 'Rotate') +' '+ (get_label.left || 'left') +' ('+ (get_label.destructive || 'destructive')+')',
 						parent			: file_info_node
 					})
-					button_rotate_left.addEventListener('click', async function(e){
+					button_rotate_left.addEventListener('click', function(e){
 						e.stopPropagation()
 
-						self.node.classList.add('loading')
-						// exec rotate (see the conform_headers note: the whole envelope)
-						const response = await self.rotate(quality, -90)
-						report_side_effects(self, response)
-						if (action_succeeded(response)) {
-							self.main_element.quality = quality
-							self.main_element.refresh()
-						}
-						self.node.classList.remove('loading')
+						run_action(self, () => self.rotate(quality, -90), reload_rotated(quality))
 					})
 
 				// button_rotate_right: clockwise (+90 degrees)
@@ -2116,18 +2126,10 @@ const render_specific_actions = {
 						title			: (get_label.rotate || 'Rotate') +' '+ (get_label.right || 'right') +' ('+ (get_label.destructive || 'destructive')+')',
 						parent			: file_info_node
 					})
-					button_rotate_right.addEventListener('click', async function(e){
+					button_rotate_right.addEventListener('click', function(e){
 						e.stopPropagation()
 
-						self.node.classList.add('loading')
-						// exec rotate (see the conform_headers note: the whole envelope)
-						const response = await self.rotate(quality, 90)
-						report_side_effects(self, response)
-						if (action_succeeded(response)) {
-							self.main_element.quality = quality
-							self.main_element.refresh()
-						}
-						self.node.classList.remove('loading')
+						run_action(self, () => self.rotate(quality, 90), reload_rotated(quality))
 					})
 			}
 

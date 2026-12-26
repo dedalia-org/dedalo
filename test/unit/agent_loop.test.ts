@@ -16,17 +16,24 @@
 // install the database happens to hold. The summarizer's tipo is an opaque
 // string, rewritten through src/core/test_data/test_tld_tipo_map.json.
 
-import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, test } from 'bun:test';
 import type {
 	AgentAssistantTurn,
 	AgentLlmProvider,
 	AgentTranscriptEntry,
 } from '../../src/ai/agent/llm_provider.ts';
 import { runAgent } from '../../src/ai/agent/loop.ts';
+import { DeterministicHashProvider } from '../../src/ai/rag/embedding_provider.ts';
 import * as realRetrieval from '../../src/ai/rag/retrieval.ts';
+import { deleteRecordChunks, upsertEmbeddingRows } from '../../src/ai/rag/vector_store.ts';
+import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { TEST_METER } from '../helpers/agent_meter.ts';
-import { ensureCanonicalTest3 } from '../helpers/test_data.ts';
+import {
+	cleanScratchRecord,
+	createScratchRecord,
+	ensureCanonicalTest3,
+} from '../helpers/test_data.ts';
 
 /**
  * PIN THE EMBEDDING PROVIDER — the header says this gate runs fully OFFLINE, and
@@ -262,33 +269,41 @@ describe('agent loop — RAG tools (2026-07-22 scope/group + passages)', () => {
 		return resultsEntry.results[0] as { content: string; is_error: boolean };
 	}
 
-	test('dedalo_semantic_search forwards scope + group (shape; group-scoped hits are rag:<group>)', async () => {
-		const provider = new ScriptedProvider(
-			ragScript('dedalo_semantic_search', {
-				query: 'guerra en el mundo ibérico',
-				section_tipo: 'test3',
-				group: 'card',
-				limit: 5,
-			}),
-		);
-		const run = await runAgent(SUPERUSER, 'find warfare publications', provider, {
-			meter: TEST_METER,
-		});
-		expect(run.stop).toBe('end_turn');
-		const result = toolResultOf(provider);
-		expect(result.is_error).toBe(false);
-		const hits = JSON.parse(result.content) as {
-			section_tipo: string;
-			component_tipo: string;
-		}[];
-		expect(Array.isArray(hits)).toBe(true);
-		for (const hit of hits) {
-			expect(hit.section_tipo).toBe('test3'); // scope pushdown respected
-			expect(hit.component_tipo).toBe('rag:card'); // facet respected
-		}
-	});
+	/** Replace both retrieval functions; returns the (limit, scope, group) each call received. */
+	function recordRetrieval(): unknown[][] {
+		const calls: unknown[][] = [];
+		const record = async (...args: unknown[]) => {
+			calls.push(args.slice(2, 5));
+			return [];
+		};
+		mock.module(RETRIEVAL, () => ({
+			...REAL_RETRIEVAL,
+			semanticSearch: record,
+			retrievePassages: record,
+		}));
+		return calls;
+	}
 
-	test('dedalo_retrieve_passages clamps, dedupes (section,id,chunk) and carries chunk_index', async () => {
+	for (const [tool, limit] of [
+		['dedalo_semantic_search', 5],
+		['dedalo_retrieve_passages', 15], // over-fetched: one language per document is kept after
+	] as const) {
+		test(`${tool} hands the section and the group to retrieval; a malformed group is absent (RDA-1584)`, async () => {
+			const calls = recordRetrieval();
+			for (const group of ['card', 'NOT A SLUG!']) {
+				const input = { query: 'q', section_tipo: 'test3', group, limit: 5 };
+				const provider = new ScriptedProvider(ragScript(tool, input));
+				await runAgent(SUPERUSER, 'q', provider, { meter: TEST_METER });
+				expect(toolResultOf(provider).is_error).toBe(false);
+			}
+			expect(calls).toEqual([
+				[limit, ['test3'], 'card'],
+				[limit, ['test3'], undefined],
+			]);
+		});
+	}
+
+	test('dedalo_retrieve_passages clamps, dedupes (section,id,group,chunk) and carries chunk_index', async () => {
 		const provider = new ScriptedProvider(
 			ragScript('dedalo_retrieve_passages', {
 				query: 'guerra ibérica',
@@ -303,34 +318,279 @@ describe('agent loop — RAG tools (2026-07-22 scope/group + passages)', () => {
 		const passages = JSON.parse(result.content) as {
 			section_tipo: string;
 			section_id: number;
+			component_tipo: string;
 			chunk_index: number;
 		}[];
 		expect(Array.isArray(passages)).toBe(true);
 		expect(passages.length).toBeLessThanOrEqual(20);
-		const keys = passages.map((p) => `${p.section_tipo}|${p.section_id}|${p.chunk_index}`);
+		const keys = passages.map(
+			(p) => `${p.section_tipo}|${p.section_id}|${p.component_tipo}|${p.chunk_index}`,
+		);
 		expect(new Set(keys).size).toBe(keys.length); // per-lang duplicates removed
 		for (const passage of passages) {
 			expect(typeof passage.chunk_index).toBe('number');
 		}
 	});
 
-	test('an invalid group slug is treated as ABSENT (no error, api.ts parity)', async () => {
+	test('chunk 0 of two groups are two passages; two languages of one group are one (RDA-521)', async () => {
+		const hit = (component_tipo: string, lang: string) => ({
+			section_tipo: 'test3',
+			section_id: 1,
+			component_tipo,
+			lang,
+			chunk_index: 0,
+			snippet: `${component_tipo} ${lang}`,
+			score: 1,
+		});
+		mock.module(RETRIEVAL, () => ({
+			...REAL_RETRIEVAL,
+			retrievePassages: async () => [
+				hit('rag:card', 'lg-eng'),
+				hit('rag:card', 'lg-spa'),
+				hit('rag:fulltext', 'lg-eng'),
+			],
+		}));
 		const provider = new ScriptedProvider(
-			ragScript('dedalo_semantic_search', {
-				query: 'anything',
-				// SCOPED like its siblings. Unscoped, the search fuses whatever the
-				// ambient vector store holds — an installation's records, whose
-				// section_tipo need not exist in the suite ontology; the ACL gate then
-				// throws and the tool result is an error for a reason that has nothing
-				// to do with the slug this gate is about.
-				section_tipo: 'test3',
-				group: 'NOT A SLUG!',
-				limit: 2,
-			}),
+			ragScript('dedalo_retrieve_passages', { query: 'q', section_tipo: 'test3' }),
 		);
-		const run = await runAgent(SUPERUSER, 'q', provider, { meter: TEST_METER });
-		expect(run.stop).toBe('end_turn');
-		expect(toolResultOf(provider).is_error).toBe(false);
+		await runAgent(SUPERUSER, 'q', provider, { meter: TEST_METER });
+		const passages = JSON.parse(toolResultOf(provider).content) as { snippet: string }[];
+		expect(passages.map((passage) => passage.snippet)).toEqual([
+			'rag:card lg-eng',
+			'rag:fulltext lg-eng',
+		]);
+	});
+
+	test('a translation cut into other chunks costs no passage: one language per document (RDA-848)', async () => {
+		const hit = (lang: string, chunk_index: number, section_id = 1) => ({
+			section_tipo: 'test3',
+			section_id,
+			component_tipo: 'rag:fulltext',
+			lang,
+			chunk_index,
+			snippet: `${section_id} ${lang} ${chunk_index}`,
+			score: 1,
+		});
+		mock.module(RETRIEVAL, () => ({
+			...REAL_RETRIEVAL,
+			// spa#4 translates eng#3; eng#4 is another passage
+			retrievePassages: async () => [
+				hit('lg-eng', 3),
+				hit('lg-spa', 4),
+				hit('lg-spa', 3, 2),
+				hit('lg-eng', 4),
+			],
+		}));
+		const provider = new ScriptedProvider(
+			ragScript('dedalo_retrieve_passages', { query: 'q', section_tipo: 'test3' }),
+		);
+		await runAgent(SUPERUSER, 'q', provider, { meter: TEST_METER });
+		const passages = JSON.parse(toolResultOf(provider).content) as { snippet: string }[];
+		expect(passages.map((passage) => passage.snippet)).toEqual([
+			'1 lg-eng 3',
+			'2 lg-spa 3',
+			'1 lg-eng 4',
+		]);
+	});
+});
+
+describe('agent loop — what leaves for a provider is judged before the search (SEC7-005/025/027, RDA-923)', () => {
+	const RAG_KEYS = [
+		'DEDALO_RAG_ENABLED',
+		'DEDALO_RAG_EMBEDDING_PROVIDER',
+		'DEDALO_RAG_EMBEDDING_ENDPOINT',
+		'DEDALO_RAG_EXTERNAL_PROVIDER_FORBIDDEN_SECTIONS',
+		'DEDALO_RAG_ALLOW_EXTERNAL_PROVIDER_DEFAULT',
+	];
+	const realFetch = globalThis.fetch;
+	const before = Object.fromEntries(RAG_KEYS.map((key) => [key, process.env[key]]));
+	let embedRequests = 0;
+	let searches = 0;
+	let charges: string[] = [];
+	let candidateFilter: ((candidate: unknown) => Promise<boolean>) | undefined;
+
+	beforeEach(() => {
+		embedRequests = 0;
+		searches = 0;
+		charges = [];
+		candidateFilter = undefined;
+		globalThis.fetch = (async () => {
+			embedRequests += 1;
+			throw new Error('no embedding endpoint may be reached');
+		}) as unknown as typeof fetch;
+		const search = async (...args: unknown[]) => {
+			searches += 1;
+			candidateFilter = args[5] as typeof candidateFilter;
+			return [];
+		};
+		mock.module(RETRIEVAL, () => ({
+			...REAL_RETRIEVAL,
+			semanticSearch: search,
+			retrievePassages: search,
+		}));
+	});
+	afterEach(() => {
+		globalThis.fetch = realFetch;
+		for (const [key, value] of Object.entries(before)) {
+			if (value === undefined) delete process.env[key];
+			else process.env[key] = value;
+		}
+	});
+
+	const external = (restricted: (section: string, id: number) => boolean) => ({
+		external: true,
+		policy: async (section: string, id: number) =>
+			restricted(section, id) ? ('restricted' as const) : ('public' as const),
+	});
+	const metered = (chargeEmbed = async (tool: string) => void charges.push(tool)) => ({
+		...TEST_METER,
+		chargeEmbed,
+	});
+	const script = (tool: string, input: Record<string, unknown>) =>
+		new ScriptedProvider([
+			{ text: '', tool_uses: [{ id: 't1', name: tool, input }], stop_reason: 'tool_use' },
+			{ text: 'done', tool_uses: [], stop_reason: 'end_turn' },
+		]);
+	/** The tool result the model reads: its payload, or its error's code. */
+	async function ask(
+		tool: string,
+		input: Record<string, unknown>,
+		options: Partial<Parameters<typeof runAgent>[3]> = {},
+	): Promise<{ code?: string; payload: unknown }> {
+		const provider = script(tool, { query: 'q', ...input });
+		await runAgent(SUPERUSER, 'q', provider, { meter: metered(), ...options });
+		const results = provider.seenTranscripts[1]?.find((entry) => entry.role === 'tool_results') as {
+			results: { content: string; is_error: boolean }[];
+		};
+		const payload = JSON.parse(results.results[0]?.content ?? 'null');
+		return { ...(payload?.error ? { code: payload.error.code } : {}), payload };
+	}
+	const nothingLeft = () => ({ embedRequests, searches, charges });
+	const NOTHING = { embedRequests: 0, searches: 0, charges: [] };
+
+	for (const tool of ['dedalo_semantic_search', 'dedalo_retrieve_passages']) {
+		test(`${tool}: an external model and a restricted section, named or by default: refused, nothing searched`, async () => {
+			const egress = external((section) => section === 'test3');
+			expect((await ask(tool, { section_tipo: 'test3' }, { egress })).code).toBe(
+				'mcp.egress_restricted',
+			);
+			expect((await ask(tool, {}, { egress: external(() => true) })).code).toBe(
+				'mcp.egress_restricted',
+			);
+			expect(nothingLeft()).toEqual(NOTHING);
+			// the control: a public section is searched, and paid for once
+			expect((await ask(tool, { section_tipo: 'test2' }, { egress })).code).toBeUndefined();
+			expect(nothingLeft()).toEqual({ embedRequests: 0, searches: 1, charges: [tool] });
+		});
+
+		test(`${tool}: the search itself drops what may not leave, contributors included`, async () => {
+			const candidate = (sectionTipo: string, contributors?: string[]) => ({
+				sectionTipo,
+				sectionId: 1,
+				componentTipo: 'rag:card',
+				chunkMeta:
+					contributors === undefined
+						? null
+						: { contributors: [{ componentTipo: 'test52', sectionTipos: contributors }] },
+			});
+			await ask(tool, {}, { egress: external((section) => section === 'test3') });
+			const verdicts = [];
+			for (const one of [
+				candidate('test2', ['test2']),
+				candidate('test3', ['test3']),
+				candidate('test2', ['test2', 'test3']), // a public record printing restricted text
+				candidate('test2'), // no word on whose text it is
+			]) {
+				verdicts.push(await candidateFilter?.(one));
+			}
+			expect(verdicts).toEqual([true, false, false, false]);
+			// a local model reads them all
+			await ask(tool, {}, {});
+			expect(candidateFilter).toBeUndefined();
+		});
+
+		test(`${tool}: a local model whose EMBEDDER is off the premises is refused before the text is sent`, async () => {
+			process.env.DEDALO_RAG_EMBEDDING_PROVIDER = 'sidecar';
+			process.env.DEDALO_RAG_EMBEDDING_ENDPOINT = 'https://embed.example.org';
+			process.env.DEDALO_RAG_ALLOW_EXTERNAL_PROVIDER_DEFAULT = 'true';
+			process.env.DEDALO_RAG_EXTERNAL_PROVIDER_FORBIDDEN_SECTIONS = 'test3';
+			expect((await ask(tool, { section_tipo: 'test2' })).code).toBe('mcp.egress_restricted');
+			expect(nothingLeft()).toEqual(NOTHING);
+			// the control: with nothing restricted the same embedder is used
+			process.env.DEDALO_RAG_EXTERNAL_PROVIDER_FORBIDDEN_SECTIONS = '';
+			expect((await ask(tool, { section_tipo: 'test2' })).code).toBeUndefined();
+			expect(searches).toBe(1);
+		});
+
+		test(`${tool}: with semantic search off the tool says so`, async () => {
+			process.env.DEDALO_RAG_ENABLED = 'false';
+			expect((await ask(tool, { section_tipo: 'test3' })).code).toBe('rag.disabled');
+			expect(nothingLeft()).toEqual(NOTHING);
+		});
+
+		test(`${tool}: a spent budget stops the search`, async () => {
+			const spent = metered(async () => {
+				throw new DedaloError('rate.limited');
+			});
+			expect((await ask(tool, { section_tipo: 'test3' }, { meter: spent })).code).toBe(
+				'rate.limited',
+			);
+			expect(nothingLeft()).toEqual(NOTHING);
+		});
+	}
+
+	test('restricted passages do not use up the limit: public ones fill it', async () => {
+		mock.module(RETRIEVAL, () => REAL_RETRIEVAL);
+		const provider = new DeterministicHashProvider();
+		const restricted = [946841, 946842];
+		const open = [946843, 946844];
+		const ids = [...restricted, ...open];
+		const rowOf = async (sectionId: number) => {
+			// the restricted ones repeat the question alone, so they rank first
+			const text = restricted.includes(sectionId)
+				? 'zzegress amphora'
+				: `zzegress amphora other words ${sectionId}`;
+			return {
+				sectionTipo: 'test3',
+				sectionId,
+				componentTipo: 'test52',
+				lang: 'lg-eng',
+				chunkIndex: 0,
+				chunkMeta: null,
+				provider: provider.name,
+				model: provider.model,
+				dimension: provider.dimension,
+				tokenCount: 4,
+				parentKey: null,
+				embedding: (await provider.embed([text]))[0] ?? [],
+				sourceHash: `zzegress-${sectionId}`,
+				sourceText: text,
+			};
+		};
+		for (const id of ids) await createScratchRecord('test3', id);
+		await upsertEmbeddingRows(await Promise.all(ids.map(rowOf)));
+		try {
+			const find = async (egress?: ReturnType<typeof external>) => {
+				const { payload } = await ask(
+					'dedalo_semantic_search',
+					{ query: 'zzegress amphora', section_tipo: 'test3', limit: 2 },
+					egress === undefined ? {} : { egress },
+				);
+				// for an outside model nothing beside the hits: a count of what was withheld is an oracle
+				if (egress !== undefined) expect(Object.keys(payload as object)).toEqual(['hits']);
+				const hits = (Array.isArray(payload) ? payload : (payload as { hits: unknown[] }).hits) as {
+					section_id: number;
+				}[];
+				return hits.map((hit) => hit.section_id).sort();
+			};
+			expect(await find()).toEqual(restricted); // the control
+			expect(await find(external((_section, id) => restricted.includes(id)))).toEqual(open);
+		} finally {
+			for (const id of ids) {
+				await deleteRecordChunks('test3', id);
+				await cleanScratchRecord('test3', id);
+			}
+		}
 	});
 });
 

@@ -28,18 +28,15 @@ import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
-import { getToolConfigValue, resetConfigCache } from '../../src/core/tools/config.ts';
+import { invalidateAllToolCaches } from '../../src/core/tools/cache.ts';
+import { getToolConfigValue } from '../../src/core/tools/config.ts';
 import {
 	TIPO,
 	TOOLS_CONFIG_SECTION_TIPO,
 	TOOLS_REGISTER_SECTION_TIPO,
 } from '../../src/core/tools/ontology_map.ts';
 import { listToolDirectories } from '../../src/core/tools/register.ts';
-import {
-	buildToolElementContext,
-	getSuperuserUserTools,
-	resetRegistryCache,
-} from '../../src/core/tools/registry.ts';
+import { buildToolElementContext, getSuperuserUserTools } from '../../src/core/tools/registry.ts';
 
 const ADMIN: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true } as Principal;
 
@@ -138,14 +135,12 @@ beforeAll(async () => {
 		await plantTwin(section, TWIN_HIGH_ID, ACTIVE_YES);
 		await plantTwin(section, TWIN_LOW_ID, ACTIVE_NO);
 	}
-	resetRegistryCache();
-	resetConfigCache();
+	invalidateAllToolCaches();
 });
 
 afterAll(async () => {
 	await cleanGhost();
-	resetRegistryCache();
-	resetConfigCache();
+	invalidateAllToolCaches();
 	const [left] = (await sql.unsafe(
 		`SELECT count(*)::int AS n FROM matrix_tools
 		 WHERE section_tipo IN ($1, $2) AND string->'${TIPO.NAME}'->0->>'value' IN ($3, $4)`,
@@ -255,7 +250,7 @@ describe('register_tools get_value', () => {
 	});
 
 	test('RCX-294: no reader offers the tool on the higher twin’s Active flag (always_active included)', async () => {
-		resetRegistryCache();
+		invalidateAllToolCaches();
 		const names = (await getSuperuserUserTools()).map((tool) => tool.name);
 		expect(names).not.toContain(TWIN);
 		// the element context by name addresses the lowest row (never an arbitrary twin)
@@ -264,7 +259,7 @@ describe('register_tools get_value', () => {
 	}, 30_000); // the element context loads the AI-capabilities module cold
 
 	test('RCX-294 (review F2/F6/F7): the config reader serves the LOWEST twin — dd1324 default AND dd996 install config', async () => {
-		resetConfigCache();
+		invalidateAllToolCaches();
 		// review R3-3/R3-7: the twin is never silent — one warning per section, naming it
 		const warn = spyOn(console, 'warn').mockImplementation(() => {});
 		try {
@@ -334,11 +329,62 @@ describe('register_tools get_value', () => {
 		}
 	});
 
-	test('an unregistered on-disk tool is warned about and defaults to active', async () => {
-		const { datalist } = await panel();
-		for (const item of datalist.filter((row) => row.installed_version === null && row.on_disk)) {
-			expect(item.warning).toBe('Not registered tool');
-			expect(item.active).toBe(true);
+	/**
+	 * The suite registry holds a current row for every directory, so neither state exists
+	 * unless it is BUILT (RDA-1622): one tool's rows are renamed away (its directory stays),
+	 * another's version is changed; both are put back byte for byte.
+	 */
+	test('an unregistered and an outdated on-disk tool are exactly those two, in rows and summary', async () => {
+		const before = await panel();
+		const current = before.datalist.filter((item) => item.state === 'ok');
+		expect(current.length).toBeGreaterThan(1);
+		const [away, stale] = current as [ToolListItem, ToolListItem];
+		const names = [away.name, stale.name];
+		const kept = (await sql.unsafe(
+			`SELECT section_id, string::text AS string FROM matrix_tools
+			 WHERE section_tipo = $1 AND string->'${TIPO.NAME}'->0->>'value' IN ($2, $3)`,
+			[TOOLS_REGISTER_SECTION_TIPO, ...names],
+		)) as { section_id: number; string: string }[];
+		expect(kept.length).toBeGreaterThanOrEqual(2);
+		const setValue = (component: string, value: string, name: string) =>
+			sql.unsafe(
+				`UPDATE matrix_tools SET string = jsonb_set(string, $1::text[], to_jsonb($2::text))
+				 WHERE section_tipo = $3 AND string->'${TIPO.NAME}'->0->>'value' = $4`,
+				[`{${component},0,value}`, value, TOOLS_REGISTER_SECTION_TIPO, name],
+			);
+		try {
+			await setValue(TIPO.NAME, GHOST, away.name);
+			await setValue(TIPO.VERSION, GHOST_VERSION, stale.name);
+			const { datalist, registry_state } = await panel();
+			const rowOf = (name: string) => datalist.filter((item) => item.name === name);
+			expect(rowOf(away.name)).toEqual([
+				{
+					...away,
+					warning: 'Not registered tool',
+					developer: null,
+					installed_version: null,
+					active: true,
+					on_disk: true,
+					state: 'unregistered',
+				},
+			]);
+			expect(rowOf(stale.name)).toEqual([
+				{ ...stale, installed_version: GHOST_VERSION, state: 'outdated' },
+			]);
+			const added = (now: string[], then: string[]) => now.filter((name) => !then.includes(name));
+			expect(added(registry_state.unregistered, before.registry_state.unregistered)).toEqual([
+				away.name,
+			]);
+			expect(added(registry_state.outdated, before.registry_state.outdated)).toEqual([stale.name]);
+		} finally {
+			for (const row of kept) {
+				await sql.unsafe(
+					`UPDATE matrix_tools SET string = $1::text::jsonb WHERE section_tipo = $2 AND section_id = $3`,
+					[row.string, TOOLS_REGISTER_SECTION_TIPO, row.section_id],
+				);
+			}
+			invalidateAllToolCaches();
 		}
-	});
+		expect((await panel()).datalist).toEqual(before.datalist);
+	}, 60_000);
 });

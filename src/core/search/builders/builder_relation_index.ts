@@ -1,29 +1,34 @@
 /**
  * component_relation_index SEARCH builder — the computed-inverse pipeline
  * (PHP trait.search_component_relation_index.php). Only `*` (indexed) and
- * `!*` (orphan) exist; any other operator returns no clause (PHP leaves the
- * SQO sentence-less → the WHERE builder drops it; TS-native `false`).
+ * `!*` (orphan) exist; any other operator or a value has no clause here (`false`),
+ * which search/leaf_law.ts refuses (PHP dropped it and listed the whole section).
  *
- * `*`  → the searched section's records that ARE the target of a dd96
- *        (indexation) locator anywhere;
+ * `*`  → the searched section's records that ARE the target of a locator the
+ *        component lists;
  * `!*` → the ones that are not.
  *
- * ONE UNCORRELATED SEMI-JOIN, NOT A MATERIALISED ID LIST (audit PERF-05). The
- * port previously reproduced PHP's shape literally: fetch EVERY inverse dd96
+ * WHICH LOCATORS is the component's own inverse question (RDA-588), resolved by
+ * the door its cell and the tree badge read (locator_source.ts
+ * relationIndexQuestion): `config_relation.relation_type` (dd96, indexation, when
+ * it declares none; tch60 declares dd151) and the target sections of its
+ * request_config ('all' when it has none). Asked as dd96 from anywhere, `!*` on
+ * such a component answered records whose cell is full.
+ *
+ * ONE CORRELATED SEMI-JOIN, NOT A MATERIALISED ID LIST (audit PERF-05). The
+ * port previously reproduced PHP's shape literally: fetch EVERY inverse
  * reference into the process, dedup the referenced ids in JS, and inline them
  * into the statement TEXT as intval'd literals (`… IN (1,2,3,…)`). On a museum
  * corpus that is the whole indexation table on the wire and a megabyte-class
  * SQL string that no plan cache can ever reuse — for a set the database can
- * hash in place. The `intval'd LITERALS exactly like PHP` note this header used
+ * answer in place. The `intval'd LITERALS exactly like PHP` note this header used
  * to carry was a parity argument for an oracle that is dead: the ROWS the two
- * shapes select are identical (`x IN (…)` over the same id set), so this is a
- * PLAN change, not a wire change, and it needs no wire-contract entry.
+ * shapes select are identical, but for the identity below (RCX-281): the row's
+ * full (section_tipo, section_id), not section_id alone.
  *
  * The empty cases need no special-casing either, which is why PHP's `1=0` /
- * `1=1` branches are gone rather than translated: an empty semi-join makes
- * `IN` false for every row and `NOT IN` true for every row, all by itself.
- * `NOT IN` is NULL-safe here — target_section_id is NOT NULL in the DDL, and
- * the subselect says so explicitly rather than trusting it.
+ * `1=1` branches are gone rather than translated: with no matching locator
+ * `EXISTS` is false for every row and `NOT EXISTS` true, all by itself.
  *
  * SCOPE, DELIBERATELY: this emits a PREDICATE, not a result set. It is ANDed
  * into the caller's own already-scoped search (buildSearchSql applies the
@@ -39,17 +44,15 @@
  */
 
 import { DedaloError } from '../../errors/dedalo_error.ts';
+import { relationIndexQuestion } from '../../relations/locator_source.ts';
 import { type BuilderContext, type BuilderResult, type Classified, fragment } from './types.ts';
-
-/** DEDALO_RELATION_TYPE_INDEX_TIPO — the indexation locator type. */
-const INDEX_RELATION_TYPE = 'dd96';
 
 /** The one parsed operator of a relation_index leaf. */
 export type RelationIndexOp = 'indexed' | 'orphan' | 'none';
 
 /**
  * THE relation_index classifier (see builder_string classifyString — same
- * law): '!*' neg(twin '*'); '*' pos; any other operator emits no clause.
+ * law): '!*' neg(twin '*'); '*' pos; any other operator has no clause (refused, leaf_law.ts).
  */
 export function classifyRelationIndex(
 	_rawQ: unknown,
@@ -80,24 +83,29 @@ export async function buildRelationIndexFragment(
 	// whole section (feeding list, count and every bulk tool).
 
 	// The coverage gate keeps the strength the retired scan had: EVERY
-	// relation-capable table, not just the searched one — the dd96 locators
+	// relation-capable table, not just the searched one — the locators
 	// pointing at this section are owned by records in any of them.
 	const [{ getRelationTables }, { requireRelationIndex }] = await Promise.all([
 		import('../search_related.ts'),
 		import('../search_store.ts'),
 	]);
 	await requireRelationIndex(await getRelationTables());
+	const question = await relationIndexQuestion(context.tipo, context.sectionTipo);
 
 	// Keyed on the row's FULL identity (RCX-281), never the client-declared
 	// path section: a multi-section search (or a hop admitting several
 	// sections) marked a record "indexed" because a same-id record of the
 	// declared section was. Correlated on (type, target_section_tipo,
 	// target_section_id) — matrix_relation_index_type_idx answers it per row.
+	const tokens: Record<string, unknown> = { _Qri1_: question.relationType };
+	let pointingSections = '';
+	if (question.targetSections !== 'all') {
+		tokens._Qri2_ = `{${[...new Set(question.targetSections)].join(',')}}`;
+		pointingSections = ' AND ri.section_tipo = ANY(_Qri2_::text[])';
+	}
 	const referenced =
 		'SELECT 1 FROM matrix_relation_index ri ' +
 		`WHERE ri.type = _Qri1_::text AND ri.target_section_tipo = ${context.alias}.section_tipo ` +
-		`AND ri.target_section_id = ${context.alias}.section_id`;
-	return fragment(`${op === 'indexed' ? 'EXISTS' : 'NOT EXISTS'} (${referenced})`, {
-		_Qri1_: INDEX_RELATION_TYPE,
-	});
+		`AND ri.target_section_id = ${context.alias}.section_id${pointingSections}`;
+	return fragment(`${op === 'indexed' ? 'EXISTS' : 'NOT EXISTS'} (${referenced})`, tokens);
 }

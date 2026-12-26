@@ -90,7 +90,7 @@ describe('sliceRefusalLines', () => {
 			'the rsc TLD has no rows (the previous recovery file held 40)',
 		]);
 		expect(sliceRefusalLines({ dd: 10 }, { dd: 100 }, 0, false)).toEqual([
-			'the dd TLD shrank from 100 to 10 rows (accept_shrink to rebuild anyway)',
+			'the dd TLD shrank from 100 to 10 rows',
 		]);
 	});
 
@@ -284,6 +284,7 @@ describe('buildRecoveryVersionFile (judged against the previous manifest)', () =
 					typeof line === 'string' && line.includes('the previous counts manifest cannot be read'),
 			),
 		).toBe(true);
+		expect(torn.shrink).toHaveLength(1);
 		expect(readFileSync(slot).equals(before)).toBe(true);
 		const accepted = await buildRecoveryVersionFile(connFromConfig(), slot, { acceptShrink: true });
 		expect(accepted.ok).toBe(true);
@@ -319,6 +320,7 @@ describe('buildRecoveryVersionFile (judged against the previous manifest)', () =
 			acceptShrink: true,
 		});
 		expect(emptied.ok).toBe(false);
+		expect(emptied.shrink).toBeUndefined();
 		expect(emptied.errors).toContain(
 			'dd_ontology_recovery: the zzgone TLD has no rows (the previous recovery file held 7)',
 		);
@@ -336,26 +338,53 @@ describe('buildRecoveryVersionFile (judged against the previous manifest)', () =
 	}, 180_000);
 });
 
+/** Run the panel's action with the slot repointed into scratch; the thrown error, or null. */
+async function runDoor(
+	slot: string,
+	options: Record<string, unknown>,
+	principal: Principal,
+): Promise<{ code?: string; details?: unknown } | null> {
+	const saved = process.env.DEDALO_ONTOLOGY_RECOVERY_PATH;
+	process.env.DEDALO_ONTOLOGY_RECOVERY_PATH = slot;
+	try {
+		await widget.apiActions?.build_recovery_version_file?.(options, principal);
+		return null;
+	} catch (error) {
+		return error as { code?: string; details?: unknown };
+	} finally {
+		if (saved === undefined) delete process.env.DEDALO_ONTOLOGY_RECOVERY_PATH;
+		else process.env.DEDALO_ONTOLOGY_RECOVERY_PATH = saved;
+	}
+}
+
 describe('the widget door', () => {
+	test('RDA-1399: only a refusal the waiver lifts answers recovery_shrink, naming what is lost', async () => {
+		const root: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
+		const slot = join(mkdtempSync(join(workDir, 'shrink-')), 'recovery.sql.gz');
+		expect(await runDoor(slot, {}, root)).toBeNull();
+		const real = manifestCounts(slot);
+		const dd = real.dd ?? 0;
+
+		// a shrink and an emptied TLD together: the waiver would not help
+		setManifest(slot, { ...real, dd: dd * 10, zzgone: 7 });
+		expect((await runDoor(slot, {}, root))?.code).toBe('maintenance.action_failed');
+
+		setManifest(slot, { ...real, dd: dd * 10 });
+		const refused = await runDoor(slot, {}, root);
+		expect(refused?.code).toBe('maintenance.recovery_shrink');
+		expect(refused?.details).toEqual({ lost: `the dd TLD shrank from ${dd * 10} to ${dd} rows` });
+		expect(recoveryGenerations(slot)).toEqual([]);
+
+		expect(await runDoor(slot, { accept_shrink: true }, root)).toBeNull();
+		expect(manifestCounts(slot)).toEqual(real);
+	}, 180_000);
+
 	test('build_recovery_version_file is the superuser’s', async () => {
 		const admin: Principal = { userId: 2, isGlobalAdmin: true, isDeveloper: true };
-		const action = widget.apiActions?.build_recovery_version_file;
-		expect(action).toBeDefined();
 		// The door resolves its slot from the config key: pointed into scratch, so
 		// a regressed check writes there — never the installation's safety net.
 		const slot = join(mkdtempSync(join(workDir, 'door-')), 'recovery.sql.gz');
-		const saved = process.env.DEDALO_ONTOLOGY_RECOVERY_PATH;
-		process.env.DEDALO_ONTOLOGY_RECOVERY_PATH = slot;
-		let code = '';
-		try {
-			await action?.({}, admin);
-		} catch (error) {
-			code = String((error as { code?: string }).code);
-		} finally {
-			if (saved === undefined) delete process.env.DEDALO_ONTOLOGY_RECOVERY_PATH;
-			else process.env.DEDALO_ONTOLOGY_RECOVERY_PATH = saved;
-		}
-		expect(code).toBe('perm.superuser_required');
+		expect((await runDoor(slot, {}, admin))?.code).toBe('perm.superuser_required');
 		expect(existsSync(slot)).toBe(false);
 		const slice = await sql.unsafe("SELECT to_regclass('dd_ontology_recovery')::text AS t", []);
 		expect((slice as unknown as { t: string | null }[])[0]?.t).toBeNull();

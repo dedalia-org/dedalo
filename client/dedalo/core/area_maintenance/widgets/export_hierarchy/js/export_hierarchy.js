@@ -194,9 +194,8 @@ export_hierarchy.prototype.build = async function(autoload=false) {
 * engine's hierarchy import directory (`install/import/hierarchy/`), from where
 * the same files can be re-imported by the "Add hierarchy" panel.
 *
-* The request is dispatched through a Web Worker (`use_worker: true`) because
-* the export can take several minutes for large ontologies; `prevent_lock: true`
-* keeps the PHP session unlocked so other browser tabs remain responsive.
+* The export can take several minutes for large ontologies: one-hour timeout, and
+* `prevent_lock: true` so it does not hold the session's request lock.
 *
 * (!) This method is defined as an arrow function assigned to the prototype.
 *     Arrow functions do not bind `this`, so `self` inside the body refers to
@@ -221,7 +220,6 @@ export_hierarchy.prototype.exec_export_hierarchy = async (section_tipo) => {
 
 	// get value from API
 	const api_response = await data_manager.request({
-		use_worker	: true,
 		body		: {
 			dd_api			: 'dd_area_maintenance_api',
 			action			: 'widget_request',
@@ -273,7 +271,6 @@ export_hierarchy.prototype.exec_export_hierarchy_json = async () => {
 
 	// get value from API
 	const api_response = await data_manager.request({
-		use_worker	: true,
 		body		: {
 			dd_api			: 'dd_area_maintenance_api',
 			action			: 'widget_request',
@@ -310,7 +307,7 @@ export_hierarchy.prototype.exec_export_hierarchy_json = async () => {
 * are activated/deactivated through the thesaurus UI without touching hierarchy
 * records directly.
 *
-* Like `exec_export_hierarchy`, this is dispatched through a Web Worker with
+* Like `exec_export_hierarchy`, this is sent with
 * `prevent_lock: true` and a one-hour timeout.  No options are sent because the
 * operation always runs across all sections.
 *
@@ -329,7 +326,6 @@ export_hierarchy.prototype.sync_hierarchy_active_status = async () => {
 
 	// get value from API
 	const api_response = await data_manager.request({
-		use_worker	: true,
 		body		: {
 			dd_api			: 'dd_area_maintenance_api',
 			action			: 'widget_request',

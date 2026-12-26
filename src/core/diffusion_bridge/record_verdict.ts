@@ -27,6 +27,11 @@ import { isFlaggedPublishable, publicationComponentOf } from './publication_flag
 /** The matrix's verdict on one record: exists? flagged publishable? */
 export type MatrixVerdict = 'publishable' | 'unpublishable' | 'absent' | 'unknown_section';
 
+/** Did the matrix hold the record? Only an existing record is judged by the plan's override. */
+export function recordExists(verdict: MatrixVerdict): boolean {
+	return verdict === 'publishable' || verdict === 'unpublishable';
+}
+
 /**
  * Batched verdicts for `ids` of one section (one read). Throws on a failed read
  * — callers fail closed.

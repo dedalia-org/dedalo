@@ -47,12 +47,14 @@ import { DedaloError } from '../errors/dedalo_error.ts';
 import { isReportIssue, reportEntryText } from '../errors/report_issue.ts';
 import { CORE_ONTOLOGY_TLDS } from '../ontology/core_tlds.ts';
 import { DEDALO_DATA_VERSION, formatVersion } from '../update/version.ts';
+import { ACCENTED_CASE_FOLDS_SQL } from './database_encoding.ts';
 import { SEED_DUMP_PATH } from './paths.ts';
 import { resolvePgBinary } from './pg_bin.ts';
 import {
 	connArgs,
 	connFromConfig,
 	type DbConnDescriptor,
+	failedSqlState,
 	installSessionEnv,
 	runPsql,
 	runPsqlScript,
@@ -356,6 +358,8 @@ export interface TargetDatabaseState {
 	 * Judged by database_encoding.ts — the one policy every door applies (RCY-122).
 	 */
 	encoding: string | null;
+	/** `lower('É') = 'é'` there; null when unread (database_encoding.ts — RDA-187). */
+	foldsAccentedCase: boolean | null;
 }
 
 /** Not a system schema (the catalog's own, toast, temp). */
@@ -426,8 +430,8 @@ async function installerSessions(
  * The terminal installer's DATABASE PREFLIGHT: does the target exist, is it
  * empty for an install (zero user objects), which extensions predate the
  * install, is any other installer session (a seed restore above all) still
- * running on it, and its encoding (fresh_target.ts refuses anything but UTF8 —
- * RCY-122). Never writes. `ownAppName` = this process's PGAPPNAME, so its
+ * running on it, its encoding and whether its letters fold (fresh_target.ts refuses
+ * anything but a UTF8 database that folds accented capitals — RCY-122, RDA-187). Never writes. `ownAppName` = this process's PGAPPNAME, so its
  * own pool and psql sessions are not counted.
  */
 export async function inspectTargetDatabase(
@@ -447,6 +451,7 @@ export async function inspectTargetDatabase(
 		installStamp: null,
 		canStamp: false,
 		encoding: null,
+		foldsAccentedCase: null,
 	};
 	if ((await scalar(conn, 'SELECT 1')) === null) {
 		const maintenance = await scalar(
@@ -488,7 +493,14 @@ export async function inspectTargetDatabase(
 		installStamp: await installStampOf(conn),
 		canStamp: canStamp === 't',
 		encoding: await databaseEncodingOf(conn),
+		foldsAccentedCase: await foldsAccentedCase(conn),
 	};
+}
+
+/** `lower('É') = 'é'` on the connected database, or null when unread. */
+async function foldsAccentedCase(conn: DbConnDescriptor): Promise<boolean | null> {
+	const answer = await scalar(conn, ACCENTED_CASE_FOLDS_SQL);
+	return answer === null || answer === '' ? null : answer === 't';
 }
 
 /** The connected database's encoding (pg_encoding_to_char spelling), or null when unread. */
@@ -837,11 +849,6 @@ async function waitSessionsGone(conn: DbConnDescriptor, pids: readonly number[])
 		'install.step_failed',
 		`the session(s) ended on '${conn.database}' before the reset did not go within ${SESSIONS_GONE_TIMEOUT_MS / 1000} s (still there: ${left ?? 'cannot be asked'}) — nothing was reset`,
 	);
-}
-
-/** The SQLSTATE psql printed for the failing statement (VERBOSITY=verbose: `ERROR:  40P01: …`), or ''. */
-function failedSqlState(stderr: string): string {
-	return /ERROR:\s+([0-9A-Z]{5}):/.exec(stderr)?.[1] ?? '';
 }
 
 /** Options of resetDatabaseToEmpty. */

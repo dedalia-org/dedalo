@@ -32,7 +32,8 @@
  *      census missed.
  *
  * HONEST LIMITS: the static leg binds the SPELLINGS `join(projectRoot`,
- * `resolve(projectRoot`, `${projectRoot}` and `process.cwd()` — a path built
+ * `resolve(projectRoot`, `${projectRoot}`, `projectRoot +` and `process.cwd()`,
+ * on one line or wrapped by the formatter (RDA-1572) — a path built
  * through an intermediate variable, or an operator key set to an in-tree path
  * by hand, is invisible to it (the census RESOLUTION covers the second: the
  * updater consults the effective value, not the default). And it proves the
@@ -45,7 +46,7 @@
 
 import { describe, expect, test } from 'bun:test';
 import { mkdirSync, rmSync } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { Glob } from 'bun';
 import { CONFIG_CATALOG } from '../../src/config/catalog/index.ts';
 import { privateDir } from '../../src/config/env.ts';
@@ -81,11 +82,18 @@ function sourceFiles(): string[] {
 
 /** The spellings that anchor a path INSIDE the code tree (or the cwd, which under systemd IS the tree). */
 const TREE_ANCHOR_PATTERNS: readonly RegExp[] = [
-	/\bjoin\(projectRoot\b/,
-	/\bresolve\(projectRoot\b/,
-	/\$\{projectRoot\}/,
+	/\bjoin\(\s*projectRoot\b/,
+	/\bresolve\(\s*projectRoot\b/,
+	/\$\{\s*projectRoot\b/,
+	/\bprojectRoot\s*\+/,
 	/\bprocess\.cwd\(\)/,
 ];
+
+/** The anchor spellings one file's CODE carries. */
+function treeAnchors(source: string): RegExp[] {
+	const code = stripComments(source);
+	return TREE_ANCHOR_PATTERNS.filter((pattern) => pattern.test(code));
+}
 
 describe('runtime_paths_census_tripwire', () => {
 	// -----------------------------------------------------------------------
@@ -97,8 +105,7 @@ describe('runtime_paths_census_tripwire', () => {
 		// floor bound to the walk (census_derivation: a TOTAL row floors what it walks)
 		expect(scanned.length).toBeGreaterThan(1000);
 		for (const file of scanned) {
-			const source = stripComments(await Bun.file(join(REPO_ROOT, file)).text());
-			const hits = TREE_ANCHOR_PATTERNS.filter((pattern) => pattern.test(source));
+			const hits = treeAnchors(await Bun.file(join(REPO_ROOT, file)).text());
 			if (hits.length === 0) continue;
 			if (RUNTIME_PATH_SCAN_EXEMPTIONS[file] !== undefined) continue;
 			offenders.push(`${file} (${hits.map(String).join(', ')})`);
@@ -113,14 +120,27 @@ describe('runtime_paths_census_tripwire', () => {
 		).toEqual([]);
 	});
 
+	test('control: the scan sees the anchor in every layout, and only in code (RDA-1572)', () => {
+		for (const planted of [
+			"join(projectRoot, 'data')",
+			"join(\n\tprojectRoot,\n\t'data',\n)",
+			"resolve(\n\t// the tree\n\tprojectRoot,\n\t'data',\n)",
+			'`${projectRoot}/data`',
+			"projectRoot\n\t+ '/data'",
+			"join(process.cwd(), 'data')",
+		]) {
+			expect(treeAnchors(`const PATH = ${planted};`), planted).toHaveLength(1);
+		}
+		expect(treeAnchors("// join(projectRoot, 'data')\njoin(privateDir, 'data');")).toEqual([]);
+	});
+
 	test('every exemption is live (names an existing file that still matches) and carries a substantive reason', async () => {
 		for (const [file, reason] of Object.entries(RUNTIME_PATH_SCAN_EXEMPTIONS)) {
 			expect(reason.length, `exemption reason for ${file} must be substantive`).toBeGreaterThan(20);
 			const bunFile = Bun.file(join(REPO_ROOT, file));
 			expect(await bunFile.exists(), `stale exemption: ${file} does not exist`).toBe(true);
-			const source = stripComments(await bunFile.text());
 			expect(
-				TREE_ANCHOR_PATTERNS.some((pattern) => pattern.test(source)),
+				treeAnchors(await bunFile.text()).length > 0,
 				`stale exemption: ${file} no longer constructs a tree-anchored path — remove its entry`,
 			).toBe(true);
 		}
@@ -144,9 +164,7 @@ describe('runtime_paths_census_tripwire', () => {
 		for (const entry of RUNTIME_PATH_CENSUS) {
 			const path = entry.resolve(); // a throw here fails the test loudly
 			if (path !== null) {
-				expect(path.length, `census entry '${entry.id}' resolved to an empty path`).toBeGreaterThan(
-					0,
-				);
+				expect(isAbsolute(path), `census entry '${entry.id}' resolved to '${path}'`).toBe(true);
 			}
 		}
 	});

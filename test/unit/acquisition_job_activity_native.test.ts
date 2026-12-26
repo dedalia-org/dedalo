@@ -64,7 +64,7 @@ const clients = new Map<string, ClientJobRows>();
 /** The renderer's imports — browser modules; the functions under test touch none of them. */
 const RENDERER_IMPORT_STUBS: Record<string, string> = {
 	'core/common/js/api_error.js':
-		'export const normalize_stream_error = () => null\nexport const request_failed = () => false\nexport const response_data = () => null\n',
+		'export const normalize_stream_error = () => null\nexport const request_failed = () => false\nexport const response_data = () => null\nexport const following_lost = () => false\n',
 	'core/common/js/data_manager.js':
 		'export const data_manager = {}\nexport const release_stream_reader = () => {}\n',
 	'core/common/js/error_dispatch.js':

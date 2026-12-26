@@ -3,8 +3,8 @@
  * server that prints it.
  *
  * Behind a web server (the production topology: unix socket only) the fail-closed
- * default changes what anonymous visitors can read, and on nginx ONLY AFTER A
- * RELOAD — so the line says so. A development server (`SERVER_TCP_PORT`) has no
+ * default changes what anonymous visitors can read, once root's copy of the rules
+ * is refreshed — so the line says so. A development server (`SERVER_TCP_PORT`) has no
  * web server in front of its media: the engine serves them to logged-in users
  * itself, and a line about reloading nginx there is noise that teaches people to
  * skip warnings (install campaign 3, C3-60).
@@ -23,8 +23,9 @@ export function unconfiguredMediaProtectionNotice(mode: string, devListener: boo
 	return (
 		`[media_protection] no media access mode is configured, so the FAIL-CLOSED DEFAULT '${mode}' applies: ` +
 		'logged-in users see everything; anonymous visitors see only media of PUBLISHED records in the ' +
-		'public quality folders. Apache picks this up immediately; NGINX NEEDS A RELOAD ' +
-		'(include both generated files, then `nginx -t && nginx -s reload`). Set ' +
+		"public quality folders. The web server (nginx or Apache) follows WHEN ROOT'S COPY OF THE RULES " +
+		'IS REFRESHED: docs/install/production.md, "Changing the media access mode" ' +
+		'(a Docker stack needs no command). Set ' +
 		'DEDALO_MEDIA_ACCESS_MODE explicitly — including to `false` — to make the choice yours.'
 	);
 }

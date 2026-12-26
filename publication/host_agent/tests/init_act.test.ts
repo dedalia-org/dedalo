@@ -11,20 +11,22 @@
 import { describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
+import { initExec } from '../src/exec';
+import { AUDIT_ROTATOR_FILES } from '../src/provision/audit_rotator';
 import type { ActContext, ActPorts, MapSeedRequest, OperatorEditRequest, TxnResult } from '../src/provision/init/act';
-import { cleanupAfterSuccess, executeItems, RERUN_PATH_PATTERN, readSebool, removeInstallerFapolicydRules, relocationFileType, relocationLines, resumeOpen, seededPaths, specPath } from '../src/provision/init/act';
+import { cleanupAfterSuccess, executeItems, keepOperatorFile, RERUN_PATH_PATTERN, readSebool, relocationFileType, relocationLines, removeInstallerFapolicydRules, resumeOpen, seededPaths, specPath } from '../src/provision/init/act';
 import type { V1Values, V2Values } from '../src/provision/init/api_config';
 import { INSTALL_SH_TRAILER } from '../src/provision/init/constants';
 import { openJournal } from '../src/provision/init/journal';
 import { decodeJournal } from '../src/provision/init/journal_format';
 import { newPathOf, prevPathOf, treeDigest } from '../src/provision/init/tree_copy';
-import { insertApacheReference, insertNginxReference, removeManualLines } from '../src/provision/init/web_edit';
 import type { InitAction, Item, ItemList } from '../src/provision/init/types';
+import { insertApacheReference, insertNginxReference, removeManualLines } from '../src/provision/init/web_edit';
+import { hostMapSeedFiles } from '../src/provision/init/web_txn';
 import type { AgentLayout, HostDeclaration } from '../src/provision/layout';
 import { canonicalDeclaration, derive, HOME_ROOT_MODE, MODES } from '../src/provision/layout';
-import { hostMapSeedFiles } from '../src/provision/init/web_txn';
 import type { LockHandle } from '../src/provision/lock';
-import { initExec } from '../src/exec';
+import { RULES_APPLIER_FILES } from '../src/provision/rules_applier';
 import { FakeInitHost, type FakeOs, siteHomeDeclaration } from './support/provision_fake_host';
 
 const INIT_DIR = '/var/lib/dedalo_publication_host_init/test';
@@ -369,10 +371,15 @@ describe("the agent's socket group on one machine (owner decision 2026-11-29)", 
     expect(failed.outcomes.map(o => o.status)).toEqual(['failed', 'not_reached']);
     expect(failed.outcomes[0]?.detail).toContain(`usermod -aG ${GROUP} ded_museo exited 1`);
     expect(socketCalls(usermod)).not.toContain('restart dedalo-ts');
+    // RDA-1698: what each stopped run left behind, newest first — the member leaves before the group goes
+    expect(failed.undoIfAbandoned).toEqual([`groupdel ${GROUP}`]);
+    const both = [`gpasswd -d ded_museo ${GROUP}`, `groupdel ${GROUP}`];
 
     const restart = museum();
     restart.host.failOn = 'restart dedalo-ts';
-    expect(executeItems([groupItem()], restart.ctx).outcomes[0]?.detail).toContain('systemctl restart dedalo-ts exited 1');
+    const unrestarted = executeItems([groupItem()], restart.ctx);
+    expect(unrestarted.outcomes[0]?.detail).toContain('systemctl restart dedalo-ts exited 1');
+    expect(unrestarted.undoIfAbandoned).toEqual(both);
 
     const dead = museum();
     dead.host.restartFails.add('dedalo-ts');
@@ -384,6 +391,7 @@ describe("the agent's socket group on one machine (owner decision 2026-11-29)", 
     const report = executeItems([groupItem()], deaf.ctx);
     expect(report.exit).toBe(4);
     expect(report.outcomes[0]?.detail).toContain(`dedalo-ts was restarted and still runs without the group '${GROUP}'`);
+    expect(report.undoIfAbandoned).toEqual(both);
   });
 
   test('the restart is judged once the new process has taken its account: the first instants (forked, still root, no groups) are not a failure', () => {
@@ -478,6 +486,7 @@ describe('home.root and directories (§5.2)', () => {
     const cases: [string, (w: World) => void, string][] = [
       ['symlink', w => w.host.seedLink(HOME, '/srv/elsewhere', '/srv/elsewhere'), 'symbolic link'],
       ['/home not root', w => Object.assign(w.host.entries.get('/home') as object, { uid: 1000 }), 'not a root-owned directory'],
+      ['/home group-writable', w => Object.assign(w.host.entries.get('/home') as object, { mode: 0o775 }), 'not a root-owned directory'],
       ['/home other-writable', w => Object.assign(w.host.entries.get('/home') as object, { mode: 0o777 }), 'not a root-owned directory'],
       ['nfs4', w => w.host.mounts.push({ mountPoint: '/home', fsType: 'nfs4', readOnly: false, noexec: false, seclabel: false, context: null }), 'network filesystem (nfs4)'],
       ['fuse', w => w.host.mounts.push({ mountPoint: HOME, fsType: 'fuse.sshfs', readOnly: false, noexec: false, seclabel: false, context: null }), 'network filesystem'],
@@ -516,6 +525,19 @@ describe('home.root and directories (§5.2)', () => {
     const w = homeWorld();
     w.behave.apply = 4;
     const report = executeItems([homeRoot(), item({ kind: 'provision_apply', instance: 'test' })], w.ctx);
+    expect(report.exit).toBe(4);
+    expect(w.host.lstat(HOME)?.uid).toBe(0);
+    expect(report.undoIfAbandoned).toEqual([`chown 1001:1001 '${HOME}' && chmod 0700 '${HOME}'`]);
+  });
+
+  test('RDA-1698: the owner changed and then the mode refused: the restoring command is listed', () => {
+    const w = homeWorld();
+    const chmod = w.host.chmod.bind(w.host);
+    w.host.chmod = (path, ...rest) => {
+      if (path === HOME) throw new Error('EROFS: read-only file system, chmod');
+      chmod(path, ...rest);
+    };
+    const report = executeItems([homeRoot()], w.ctx);
     expect(report.exit).toBe(4);
     expect(w.host.lstat(HOME)?.uid).toBe(0);
     expect(report.undoIfAbandoned).toEqual([`chown 1001:1001 '${HOME}' && chmod 0700 '${HOME}'`]);
@@ -719,6 +741,11 @@ describe('Bun (§5.4) and agent code (§5.5)', () => {
     w.host.seedDir(HOME);
     return w;
   }
+  /** A tree this version's `provision apply` can serve: every file root copies, and one of its own. */
+  function servableTree(w: World): void {
+    for (const file of [...AUDIT_ROTATOR_FILES, ...RULES_APPLIER_FILES]) w.host.seedFile(`${DST}/${file}`, 'code');
+    w.host.seedFile(`${DST}/old.ts`, 'old');
+  }
   const code = (w: World): Item => item({ kind: 'code_install', src: SRC, dst: DST, digest: treeDigest(SRC, w.host.treeReader) }, 'change', 'code.install');
 
   test('installed, kept as .prev until the restart succeeds, then committed', () => {
@@ -731,6 +758,25 @@ describe('Bun (§5.4) and agent code (§5.5)', () => {
     expect(w.host.lstat(prevPathOf(DST))).toBeNull();
     expect(w.host.lstat(`${DST}/old.ts`)).toBeNull();
     expect(executeItems([code(w)], w.ctx).outcomes[0]?.status).toBe('noop');
+  });
+
+  // RDA-508: a run killed between the swap and the restart leaves the last tree that ran as `.prev`.
+  test('code an earlier run swapped in and never confirmed gives way: a failure now brings back the last tree that ran', () => {
+    const w = codeWorld();
+    w.host.seedFile(`${DST}/unconfirmed.ts`, 'never ran');
+    w.host.seedFile(`${prevPathOf(DST)}/old.ts`, 'old');
+    w.host.restartFails.add('dedalo-publication-host-test');
+    const restart = item({ kind: 'unit_restart', units: ['dedalo-publication-host-test'] }, 'change', 'provision.restart');
+    expect(executeItems([code(w), restart], w.ctx).exit).toBe(4);
+    expect(w.host.body(`${DST}/old.ts`)).toBe('old');
+    expect(w.host.lstat(`${DST}/unconfirmed.ts`)).toBeNull();
+    w.host.restartFails.clear();
+    expect(executeItems([code(w), restart], w.ctx).exit).toBe(0);
+    expect(w.host.lstat(prevPathOf(DST))).toBeNull();
+    // the same code already in place: the restart alone settles it
+    w.host.seedFile(`${prevPathOf(DST)}/old.ts`, 'old');
+    expect(executeItems([item({ kind: 'unit_restart', units: ['dedalo-publication-host-test'], settles: DST }, 'change', 'provision.restart')], w.ctx).exit).toBe(0);
+    expect(w.host.lstat(prevPathOf(DST))).toBeNull();
   });
 
   test('MUTATION: a later failure before the restart puts the previous tree back', () => {
@@ -762,7 +808,7 @@ describe('Bun (§5.4) and agent code (§5.5)', () => {
   // this instance and every sibling sharing the code, so no copy is left differing from its source.
   test('Q7: a failed restart leaves no runtime copy that differs from its source (this instance and a sibling sharing the code)', () => {
     const w = codeWorld();
-    w.host.seedFile(`${DST}/old.ts`, 'old');
+    servableTree(w);
     const source = () => treeDigest(DST, w.host.treeReader);
     // An apply makes the instance's copy what its agent_dir holds at that moment.
     const copies = new Map([['test', source()], ['sibling', source()]]);
@@ -809,7 +855,7 @@ describe('Bun (§5.4) and agent code (§5.5)', () => {
 
   test("a sibling's apply that does not finish fails the step: the code goes back and every instance on it is applied again", () => {
     const w = codeWorld();
-    w.host.seedFile(`${DST}/old.ts`, 'old');
+    servableTree(w);
     const applied: string[] = [];
     (w.ctx.ports as { runApply: (instance: string) => number }).runApply = instance => {
       applied.push(instance);
@@ -827,22 +873,40 @@ describe('Bun (§5.4) and agent code (§5.5)', () => {
 
   test('Q7: no apply ran in this run: the restore applies only the siblings (a written declaration is not applied by the rollback)', () => {
     const w = codeWorld();
-    w.host.seedFile(`${DST}/old.ts`, 'old');
+    servableTree(w);
     w.host.restartFails.add('x');
     const install = item({ kind: 'code_install', src: SRC, dst: DST, digest: treeDigest(SRC, w.host.treeReader), sharedBy: ['sibling'] }, 'change', 'code.install');
     executeItems([install, item({ kind: 'unit_restart', units: ['x'] })], w.ctx);
     expect(w.calls.filter(c => c.startsWith('apply '))).toEqual(['apply sibling']);
   });
 
+  // RDA-818: a beta.10 tree has no src/rules/rules_apply_main.ts, so this version's planner refuses it every time.
+  test('the restored tree is of an earlier release: no apply is run or advised, the guided install is', () => {
+    const w = codeWorld();
+    servableTree(w);
+    w.host.entries.delete(`${DST}/src/rules/rules_apply_main.ts`);
+    w.behave.apply = 4;
+    const install = item({ kind: 'code_install', src: SRC, dst: DST, digest: treeDigest(SRC, w.host.treeReader), sharedBy: ['sibling'] }, 'change', 'code.install');
+    const report = executeItems([install, item({ kind: 'provision_apply', instance: 'test' }, 'change', 'provision.apply')], w.ctx);
+    expect(report.exit).toBe(4);
+    expect(w.host.body(`${DST}/old.ts`)).toBe('old');
+    expect(w.calls.filter(call => call.startsWith('apply '))).toEqual(['apply test']);
+    const said = report.outcomes.map(o => o.detail).join('\n');
+    expect(said).toContain('provision apply was not run again for test, sibling: ');
+    expect(said).toContain('it has no src/rules/rules_apply_main.ts');
+    expect(said).toContain('run the guided install again with the same --source or --kit');
+    expect(said).not.toContain('run it again so its runtime copy');
+  });
+
   test('Q7: an apply that fails after the restore is said, never thrown over the first failure', () => {
     const w = codeWorld();
-    w.host.seedFile(`${DST}/old.ts`, 'old');
+    servableTree(w);
     w.behave.apply = 4;
     const report = executeItems([code(w), item({ kind: 'provision_apply', instance: 'test' }, 'change', 'provision.apply')], w.ctx);
     expect(report.exit).toBe(4);
     expect(report.outcomes.map(o => o.detail)).toContain('provision apply test after the restore exited 4: run it again so its runtime copy matches the restored code');
     const v = codeWorld();
-    v.host.seedFile(`${DST}/old.ts`, 'old');
+    servableTree(v);
     (v.ctx.ports as { runApply: (instance: string) => number }).runApply = () => {
       throw new Error('boom\nmore');
     };
@@ -984,6 +1048,40 @@ describe('the MariaDB account step (api_config.database_account): only what the 
     }
   });
 
+  test('RDA-1698: a step that stops part-way lists the DROP of what it created, and never of what somebody else did', () => {
+    const drop = (statement: string) => `mariadb --socket=${SOCKET} -e ${statement}`;
+    const dropped = [drop("'DROP DATABASE `web_db`'"), drop(`"DROP USER 'test_ro'@'localhost'"`)];
+    const cases: [string, (w: World) => void, string[]][] = [
+      ['refused before anything', () => {}, []],
+      ['the database created, then refused', w => w.host.mariadbModel?.databases.add('web_db'), dropped.slice(0, 1)],
+      ['the database and the account created, the GRANT refused', w => {
+        w.host.mariadbModel?.databases.add('web_db');
+        w.host.mariadbModel?.accounts.set('test_ro', { password: GENERATED, grants: new Set() });
+      }, [...dropped].reverse()],
+      ['the account is somebody else\'s, with another password', w => {
+        w.host.mariadbModel?.databases.add('web_db');
+        w.host.mariadbModel?.accounts.set('test_ro', { password: 'somebody-elses-password', grants: new Set() });
+      }, dropped.slice(0, 1)],
+    ];
+    for (const [how, ran, undo] of cases) {
+      const w = world(SETTLED);
+      (w.settled as { exec: typeof w.host.exec }).exec = {
+        ...w.settled.exec,
+        mariadbAdminProvision: () => {
+          ran(w);
+          return { code: 1, stdout: '', stderr: 'ERROR 1044 at line 3' };
+        },
+      };
+      const report = executeItems([step()], w.settled);
+      expect([how, report.exit, report.undoIfAbandoned]).toEqual([how, 4, undo]);
+    }
+    // a database there before the run is never listed
+    const found = world(SETTLED);
+    found.host.mariadbModel?.databases.add('web_db');
+    found.host.adminProvisionRefusal = { code: 1, stdout: '', stderr: 'ERROR 1044 at line 3' };
+    expect(executeItems([step()], found.settled).undoIfAbandoned).toEqual([]);
+  });
+
   test('why the door did not do it, by what it may say: no client, no answer in time, MariaDB\'s number — and the next run is told it can go on by hand', () => {
     const cases: [number, string, string][] = [
       [127, '', 'this server has no MariaDB command-line client'],
@@ -1004,11 +1102,11 @@ describe('the MariaDB account step (api_config.database_account): only what the 
 });
 
 describe('API config (§5.8)', () => {
-  const v2Path = `${HOME}/dedalo/publication_api/v2/shared/v2.env`;
+  const v2Path = `/etc/dedalo_publication_host/test/v2.env`;
   const v1Path = `${HOME}/dedalo/publication_api/v1/shared/server_config_api.php`;
   function apiWorld(secrets = true): World {
     const w = makeWorld({ secrets });
-    w.host.seedDir(`${HOME}/dedalo/publication_api/v2/shared`);
+    w.host.seedDir('/etc/dedalo_publication_host/test');
     w.host.seedDir(`${HOME}/dedalo/publication_api/v1/shared`);
     w.host.groups.set('test_v2', 3001);
     w.host.users.set('test_v1', 3002);
@@ -1028,10 +1126,10 @@ describe('API config (§5.8)', () => {
     expect(w.host.body(v1Path)).toContain(`define('API_WEB_USER_CODE', '${CODE}');`);
   });
 
-  test('S3-1: each write states the shared/ directory it expects — the MODES row (v2Shared root:root 0711, v1Shared root:root 0711)', () => {
+  test('S3-1: each write states the shared/ directory it expects — the MODES row (v2: the instance dir root:root 0755 under /etc, v1Shared root:root 0711)', () => {
     const w = apiWorld();
     expect(executeItems([v2(), v1()], w.ctx).exit).toBe(0);
-    expect(w.host.pins.get(`writeBytesAtomic ${v2Path}`)).toEqual({ parent: `${HOME}/dedalo/publication_api/v2/shared`, uid: 0, gid: 0, mode: 0o711 });
+    expect(w.host.pins.get(`writeBytesAtomic ${v2Path}`)).toEqual({ parent: `/etc/dedalo_publication_host/test`, uid: 0, gid: 0, mode: 0o755 });
     expect(w.host.pins.get(`writeBytesAtomic ${v1Path}`)).toEqual({ parent: `${HOME}/dedalo/publication_api/v1/shared`, uid: 0, gid: 0, mode: 0o711 });
   });
 
@@ -1041,7 +1139,7 @@ describe('API config (§5.8)', () => {
     const fix = item({ kind: 'path_meta', path: v2Path, uid: 0, gid: 0, mode: 0o600 }, 'change', 'api_config.v2_env');
     expect(executeItems([fix], w.ctx).exit).toBe(0);
     expect(w.host.lstat(v2Path)).toEqual({ type: 'file', uid: 0, gid: 0, mode: 0o600 });
-    expect(w.host.pins.get(`chmod ${v2Path}`)).toEqual({ parent: `${HOME}/dedalo/publication_api/v2/shared`, uid: 0, gid: 0, mode: 0o711 });
+    expect(w.host.pins.get(`chmod ${v2Path}`)).toEqual({ parent: `/etc/dedalo_publication_host/test`, uid: 0, gid: 0, mode: 0o755 });
     const other = apiWorld();
     other.host.seedFile(`${HOME}/dedalo/x.txt`, 'x', 0o644, 0, 0);
     const wrong = item({ kind: 'path_meta', path: `${HOME}/dedalo/x.txt`, uid: 0, gid: 0, mode: 0o600 }, 'change', 'api_config.v2_env');
@@ -1138,6 +1236,49 @@ describe('Apache modules (§5.9, Debian only)', () => {
     expect(w.host.units.get('apache2')?.active).toBe(true);
   });
 
+  // RDA-1476: the undo's order, its own result, and the undo line of a run that stops later.
+  test('a2dismod takes the modules that need another first; what it could not disable is said, never "put back"', () => {
+    const all = item({ kind: 'apache_modules', mods: ['proxy', 'proxy_http', 'proxy_fcgi'] }, 'change', 'web.modules');
+    const undo = ['a2dismod proxy_fcgi proxy_http proxy && systemctl reload apache2'];
+    const broken = () => {
+      const w = makeWorld();
+      w.host.apacheMods.clear();
+      w.host.configtestBreakers.push('ServerName example.org');
+      w.host.seedFile('/etc/apache2/sites-enabled/x.conf', 'ServerName example.org');
+      return w;
+    };
+    const w = broken();
+    const back = executeItems([all], w.ctx);
+    expect([...w.host.apacheMods]).toEqual([]);
+    expect(back.outcomes[0]?.detail).toContain("init's change was put back");
+    expect(back.undoIfAbandoned).toEqual([]);
+    const stuck = broken();
+    stuck.host.failOn = 'a2dismod proxy_fcgi proxy_http proxy';
+    const left = executeItems([all], stuck.ctx);
+    expect(left.outcomes[0]?.detail).toContain('NOT put back whole — a2dismod exited 1: some of proxy_fcgi, proxy_http, proxy may still be enabled');
+    expect(left.undoIfAbandoned).toEqual(undo);
+    // Enabled, then a later step fails: they stay, and the way back is given.
+    const later = makeWorld();
+    later.behave.verify = 'failed';
+    expect(executeItems([all, item({ kind: 'verify_agent' })], later.ctx).undoIfAbandoned).toEqual(undo);
+  });
+
+  test('a2enmod failing half way: what it had enabled is disabled again', () => {
+    const w = makeWorld();
+    const exec = w.ctx.exec;
+    (w.ctx as { exec: ActContext['exec'] }).exec = {
+      ...exec,
+      enableApacheModules: mods => {
+        exec.enableApacheModules(mods.slice(0, 1));
+        return { code: 1, stdout: '', stderr: 'ERROR: Module proxy_fcgi does not exist!' };
+      },
+    };
+    const report = executeItems([mods()], w.ctx);
+    expect(report.exit).toBe(4);
+    expect(report.outcomes[0]?.detail).toContain('disabled again');
+    expect(w.host.apacheMods.has('rewrite')).toBe(false);
+  });
+
   test('EL is refused (conf.modules.d is the operator’s); nothing to enable is a noop; a2enmod failing is FAILED', () => {
     const el = makeWorld({ os: 'el' });
     expect(executeItems([mods()], el.ctx).exit).toBe(3);
@@ -1188,6 +1329,21 @@ describe('operator files (§5.10)', () => {
     expect(after[3]).toBe('<VirtualHost *:443>');
     expect(after[5]).toBe('    IncludeOptional /etc/dedalo_publication_host/test/web.apache.conf');
     expect(after.slice(0, 3).join('\n')).not.toContain('IncludeOptional');
+  });
+
+  // RDA-797: a Latin-1 vhost came back with U+FFFD on every accented byte, and the configtest passed.
+  test('a vhost that is not UTF-8: only the two lines are added, every other byte stays', () => {
+    const w = makeWorld();
+    const [head, tail] = ['<VirtualHost *:443>\n', '  # Configuraci\xf3n\n  DocumentRoot /srv/colecci\xf3n\n</VirtualHost>\n'];
+    const bytes = new Uint8Array(Buffer.from(head + tail, 'latin1'));
+    w.host.seedFile(VHOST, '');
+    (w.host.entries.get(VHOST) as { bytes?: Uint8Array }).bytes = bytes;
+    const ctx = { ...w.ctx, ports: { ...w.ctx.ports, webEdit: { insertApacheReference, insertNginxReference, removeManualLines } } };
+    expect(executeItems([item({ kind: 'vhost_reference', path: VHOST, beforeSha: sha(bytes), server: 'apache', edit: 'reference', line: 1 })], ctx).exit).toBe(0);
+    const after = Buffer.from(w.edits[0]?.after ?? []);
+    expect(after.subarray(0, head.length).toString('latin1')).toBe(head);
+    expect(after.subarray(after.length - tail.length).toString('latin1')).toBe(tail);
+    expect(after.subarray(head.length, after.length - tail.length).toString('utf8').split('\n')).toHaveLength(3);
   });
 
   test('address-family twins in ONE file (alsoLines): one edit, one transaction, the include after EACH opener — bottom-up, idempotent', () => {
@@ -1562,6 +1718,17 @@ describe('resumeOpen (§7 --resume)', () => {
     const other = crashed('user nginx;\n# edited by hand\n');
     expect(resumeOpen(other.ctx.journal.unfinished(), other.ctx).decisions).toHaveLength(1);
     expect(other.host.body(map)).toBe('user nginx;\n# edited by hand\n');
+    // RDA-853: the operator says it is right. The web server judges it; refused, the begin stays open.
+    const row = 'web.nginx_manual_map.0a1b2c3d';
+    other.host.configtestBreakers.push('edited by hand');
+    expect(keepOperatorFile(other.ctx, row, map)).toContain('the web server refuses its configuration as it stands');
+    expect(other.ctx.journal.unfinished()).toHaveLength(1);
+    expect(other.host.calls).not.toContain('reload nginx');
+    other.host.configtestBreakers.length = 0;
+    expect(keepOperatorFile(other.ctx, row, map)).toBeNull();
+    expect(other.host.calls).toContain('reload nginx');
+    expect(other.ctx.journal.unfinished()).toHaveLength(0);
+    expect(other.host.body(map)).toBe('user nginx;\n# edited by hand\n');
   });
 
   // review of RCY-102 (S2): the step runs after provision.apply, so contrib/ already stands at its
@@ -1647,6 +1814,7 @@ describe('the FakeInitHost world', () => {
     expect(exec.apacheModules('/usr/sbin/httpd').stdout).toContain(' ssl_module (shared)\n');
     w.host.outputs.set('apache -M /usr/sbin/httpd', { code: 1, stdout: '', stderr: 'bad' });
     expect(exec.apacheModules('/usr/sbin/httpd').code).toBe(1);
+    for (const bin of ['/usr/sbin/php-fpm', '/usr/bin/php']) w.host.seedFile(bin, '', 0o755);
     expect(exec.fpmDump('/usr/sbin/php-fpm').code).toBe(0);
     expect(exec.phpVersion('/usr/bin/php').code).toBe(0);
     expect(exec.webVersion('/usr/sbin/httpd').code).toBe(0);
@@ -1656,6 +1824,8 @@ describe('the FakeInitHost world', () => {
     w.host.failOn = 'fpm -tt /usr/sbin/php-fpm';
     expect(exec.fpmDump('/usr/sbin/php-fpm').code).toBe(1);
     expect(() => exec.enableApacheModules(['ssl'])).toThrow('Debian family');
+    // The fake refuses what the real door refuses (EL's reduced script is no dump binary).
+    expect(() => exec.apacheVhosts('/usr/sbin/apachectl')).toThrow('not an apache dump binary');
     expect(() => exec.disableApacheModules(['ssl'])).toThrow('Debian family');
     expect(() => exec.setsebool('httpd_graceful_shutdown', false)).toThrow('read, never written');
     expect(w.host.readProcFile('/proc/sys/kernel/osrelease')).toBe('6.1.0-25-amd64\n');
@@ -1667,7 +1837,7 @@ describe('the FakeInitHost world', () => {
 
   test('pairing child: recorded, never with a token in what the fake logs', () => {
     const w = makeWorld();
-    const invocation = { user: 'dedalo', bun: '/usr/local/bin/bun', checkout: '/opt/dedalo', verb: 'add' as const, name: 'test', fragment: '/etc/f.json', dryRun: true, env: {}, token: 'tok', publicUrl: null };
+    const invocation = { user: 'dedalo', bun: '/usr/local/bin/bun', checkout: '/opt/dedalo', verb: 'add' as const, name: 'test', fragment: '/etc/f.json', dryRun: true, env: {}, token: 'A'.repeat(43), publicUrl: null };
     expect(w.host.exec.pairAsEngine(invocation)).toEqual({ code: 0, stdout: '', stderr: '' });
     expect(w.host.calls).toContain('pair add test --dry-run');
     expect(w.host.pairCalls).toHaveLength(1);
@@ -1698,8 +1868,11 @@ describe('the FakeInitHost world', () => {
     expect(exec.restorecon([{ path: '/x', recursive: false }], true).code).toBe(1);
     w.host.selinuxMode = 'absent';
     expect(exec.selinuxMode().code).toBe(127);
-    expect(exec.getsebool('not_a_boolean').code).toBe(1);
+    w.host.booleans.delete('httpd_use_nfs');
+    expect(exec.getsebool('httpd_use_nfs').code).toBe(1);
+    expect(() => exec.getsebool('not_a_boolean')).toThrow('SELinux booleans');
     expect(exec.systemdVersion().stdout).toStartWith('systemd 252 (252)');
+    w.host.seedFile('/usr/sbin/php-fpm', '', 0o755);
     expect(exec.fpmConfigtest('/usr/sbin/php-fpm').code).toBe(0);
     w.host.webDump = 'Included configuration files:\n';
     expect(exec.apacheIncludes('/usr/sbin/httpd').stdout).toBe('Included configuration files:\n');

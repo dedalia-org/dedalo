@@ -1,3 +1,4 @@
+import { DedaloError } from '../../../../../../src/core/errors/dedalo_error.ts';
 import type { AuctionStatus, ExtractedAuction } from '../../domain/auction.ts';
 import type { ExtractedImage, ExtractedLot } from '../../domain/lot.ts';
 import {
@@ -9,7 +10,7 @@ import {
 	extractRulerAndDate,
 	extractWeight,
 } from '../../extraction/parser-utils.ts';
-import { sixbidLotIdentifier, sixbidSearchIdentifier } from './api.ts';
+import { sixbidSearchIdentifier } from './api.ts';
 import { sixbidImageUrl } from './image.ts';
 
 interface SixbidLotItem {
@@ -59,6 +60,26 @@ interface SixbidSearchResponse {
 	items: SixbidSearchGroup[];
 }
 
+/** The lots API's answer; anything else — an HTML page saved from the browser — refused by name. */
+function sixbidJson(raw: string): object {
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(raw) as unknown;
+	} catch (error) {
+		throw unreadablePage(error);
+	}
+	if (parsed === null || typeof parsed !== 'object') throw unreadablePage();
+	return parsed;
+}
+
+function unreadablePage(cause?: unknown): DedaloError {
+	return new DedaloError('tool.unsupported_target', {
+		publicMessage:
+			'This page cannot be read: a page saved from sixbid.com does not hold the lots in a form this tool can import.',
+		cause,
+	});
+}
+
 /**
  * sixbid's single-lot endpoint (`/v2/{company}/{auction}/{lotId}/`) returns the lot's fields
  * directly at the top level rather than wrapped in `{items: [...]}` like a listing page - detected
@@ -66,16 +87,19 @@ interface SixbidSearchResponse {
  * parseSixbidAuction/parseSixbidLots don't need their own separate single-lot logic.
  */
 function parsePage(rawJson: string): SixbidApiPage {
-	const parsed = JSON.parse(rawJson);
-	if (
-		parsed &&
-		typeof parsed === 'object' &&
-		!Array.isArray(parsed.items) &&
-		typeof parsed.lotId === 'number'
-	) {
-		return { total_items: 1, items: [parsed as SixbidLotItem] };
-	}
-	return parsed as SixbidApiPage;
+	const parsed = sixbidJson(rawJson);
+	if (isLotPage(parsed)) return parsed;
+	if (isSingleLot(parsed)) return { total_items: 1, items: [parsed] };
+	throw unreadablePage();
+}
+
+/** The API's own shape is trusted past the key that names it (every field is read null-safe). */
+function isLotPage(answer: object): answer is SixbidApiPage {
+	return 'items' in answer && Array.isArray(answer.items);
+}
+
+function isSingleLot(answer: object): answer is SixbidLotItem {
+	return 'lotId' in answer && typeof answer.lotId === 'number';
 }
 
 /**
@@ -127,7 +151,6 @@ export function parseSixbidAuction(rawJson: string, sourceUrl: string): Extracte
 
 	const startDate = toIso(first.auctionStart);
 	const endDate = toIso(first.auctionOnlineEnd ?? first.auctionEnd);
-	const auctionNumberMatch = first.auctionName?.match(/(\d+)/);
 
 	return {
 		sourceUrl,
@@ -135,7 +158,7 @@ export function parseSixbidAuction(rawJson: string, sourceUrl: string): Extracte
 		auctionIdentifier: String(first.auctionId),
 		auctionHouse: cleanText(first.companyName),
 		title: cleanText(first.auctionName),
-		auctionNumber: auctionNumberMatch?.[1] ?? null,
+		auctionNumber: null, // Only ever part of the name: the sale's own id identifies it.
 		description: cleanText(first.auctionDescription),
 		location: null,
 		startDate,
@@ -150,13 +173,13 @@ export function parseSixbidAuction(rawJson: string, sourceUrl: string): Extracte
 /**
  * Builds a pseudo-auction for a single-lot URL - reuses parseSixbidAuction's field extraction
  * wholesale (the single-lot endpoint denormalizes the same auction fields onto its one lot),
- * overriding auctionIdentifier to the lot-scoped one and lotCount to 1.
+ * overriding lotCount to 1. auctionIdentifier stays the AUCTION's: it names the Auction record,
+ * which every lot of it shares.
  */
 export function parseSixbidSingleLotAuction(rawJson: string, sourceUrl: string): ExtractedAuction {
 	const base = parseSixbidAuction(rawJson, sourceUrl);
 	return {
 		...base,
-		auctionIdentifier: sixbidLotIdentifier(sourceUrl) ?? base.auctionIdentifier,
 		lotCount: 1,
 	};
 }
@@ -167,7 +190,7 @@ export function parseSixbidSingleLotAuction(rawJson: string, sourceUrl: string):
  * auctions) - same honest-labeling approach as Biddr's parseSearchAuction.
  */
 export function parseSixbidSearchAuction(rawJson: string, sourceUrl: string): ExtractedAuction {
-	const page = JSON.parse(rawJson) as SixbidSearchResponse;
+	const page: Partial<SixbidSearchResponse> = sixbidJson(rawJson);
 
 	let term = page.terms?.[0] ?? '';
 	if (!term && URL.canParse(sourceUrl)) {
@@ -276,7 +299,7 @@ export function parseSixbidLots(rawJson: string): ExtractedLot[] {
  * convention Biddr's own search-divider text uses, confirmed live for both independently.
  */
 export function parseSixbidSearchLots(rawJson: string): ExtractedLot[] {
-	const page = JSON.parse(rawJson) as SixbidSearchResponse;
+	const page: Partial<SixbidSearchResponse> = sixbidJson(rawJson);
 	const lots: ExtractedLot[] = [];
 	for (const group of page.items ?? []) {
 		const company = cleanText(group.companyName);

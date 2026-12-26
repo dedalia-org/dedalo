@@ -37,12 +37,14 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { readFileSync, rmSync } from 'node:fs';
+import { readdirSync, readFileSync, rmSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
+import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import type { HarvestDeps } from '../../src/core/harvest/harvest.ts';
 import { ghostscriptAvailable } from '../../src/core/media/engine/ghostscript.ts';
+import { stagingDir } from '../../src/core/media/ingest/add_file.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import type { PinnedHopRequest, PinnedHopResponse } from '../../src/core/security/ssrf_guard.ts';
@@ -66,6 +68,10 @@ import {
 	type BibliographyTargets,
 	withBibliographySeamForTests,
 } from '../../tools/tool_bibliography_acquisition/server/lib/domain/targets.ts';
+import {
+	MAX_BATCH_PDFS,
+	REASON_KEYS,
+} from '../../tools/tool_bibliography_acquisition/server/lib/error_body.ts';
 import { toolTimeMachineBulkRevert } from '../../tools/tool_time_machine/server/bulk_revert.ts';
 import {
 	countActivityRows,
@@ -89,6 +95,7 @@ const TARGETS: BibliographyTargets = {
 	publisher: 'zzbqa8',
 	seriesRelation: 'zzbqa9',
 	seriesNumber: 'zzbqa10',
+	issueNumber: 'zzbqa18',
 	publicationDate: 'zzbqa11',
 	url: 'zzbqa12',
 	pdfUri: 'zzbqa13',
@@ -138,6 +145,7 @@ const SITUATION = situation({
 		component(T.publisher, T.publication, 'component_input_text'),
 		{ ...component(T.seriesRelation, T.publication, 'component_portal'), ...INDEX_LINK },
 		component(T.seriesNumber, T.publication, 'component_input_text'),
+		component(T.issueNumber, T.publication, 'component_input_text'),
 		component(T.publicationDate, T.publication, 'component_date'),
 		component(T.url, T.publication, 'component_iri'),
 		component(T.pdfUri, T.publication, 'component_iri'),
@@ -188,7 +196,8 @@ interface PublicationResult {
 	author_section_ids: number[];
 	author_errors: unknown[];
 	document_imported: boolean;
-	document_error: unknown;
+	document_error: { code: string; message: string } | null;
+	abstract_skipped: { lang: string | null; reason: string }[];
 }
 
 const PDF_URL = 'https://journal.zz.example/index.php/zzj/article/download/1/2';
@@ -197,21 +206,56 @@ const PDF_BYTES = new Uint8Array(
 );
 const HAVE_GS = ghostscriptAvailable();
 
+/** Four of these fit the batch's 200 MB, a fifth does not. */
+const LARGE_PDF = new Uint8Array(45 * 1024 * 1024);
+/** What the one capped reader throws past a hop's ceiling (ssrf_guard.ts). */
+const bodyCap = (maxBytes: number) =>
+	new DedaloError('security.outbound_failed', {
+		message: `response exceeds ${maxBytes} bytes`,
+		coordinates: { reason: 'body_cap', max_bytes: maxBytes },
+	});
+
+/** Every PDF address asked for. */
+const pdfRequests: string[] = [];
+/** Runs while a PDF is on its way (between the ask and the answer). */
+let duringPdfDownload: () => Promise<void> = async () => {};
+
 /** A scripted journal site through the harvesting door's own `hop` seam (no socket). */
 function scriptedJournal(): HarvestDeps {
 	const hop = async (request: PinnedHopRequest): Promise<PinnedHopResponse> => {
-		const found = request.url.toString() === PDF_URL;
+		const url = request.url.toString();
+		if (url.includes('/download/')) {
+			pdfRequests.push(url);
+			await duringPdfDownload();
+		}
+		const filler = url.includes('/zzfiller/'); // counted, but no document
+		const large = url.includes('/zzlarge/'); // 45 MB, counted, but no document
+		if (large && LARGE_PDF.byteLength > request.maxBytes) throw bodyCap(request.maxBytes);
+		const found = url === PDF_URL || filler || large;
 		return {
 			status: found ? 200 : 404,
 			headers: new Headers(found ? { 'content-type': 'application/pdf' } : {}),
 			location: null,
-			bytes: found ? PDF_BYTES : new Uint8Array(0),
+			bytes: large
+				? LARGE_PDF
+				: filler
+					? new Uint8Array([1])
+					: found
+						? PDF_BYTES
+						: new Uint8Array(0),
 			truncated: false,
 			bodySkipped: false,
 		};
 	};
 	return { hop, sleep: async () => {}, setTimer: () => {} };
 }
+
+/** The refusal of a PDF past the batch's budget: this tool's own sentence, whole (RDA-1177). */
+const PDF_BUDGET_REFUSAL = {
+	code: 'tool.unsupported_target',
+	message: REASON_KEYS.pdf_budget_spent as string,
+	details: { reason_key: 'pdf_budget_spent' },
+};
 
 interface CommitData {
 	results: PublicationResult[];
@@ -221,14 +265,14 @@ interface CommitData {
 
 async function commit(
 	publications: Record<string, unknown>[],
-	signal?: AbortSignal,
+	extra: Partial<ToolActionContext> = {},
 ): Promise<CommitData> {
 	const action = tool.apiActions?.commit_publications as {
 		handler: (context: ToolActionContext) => Promise<unknown>;
 	};
 	const response = (await withBibliographySeamForTests(
 		{ targets: TARGETS, harvest: scriptedJournal() },
-		async () => action.handler(await contextFor({ publications }, signal ? { signal } : {})),
+		async () => action.handler(await contextFor({ publications }, extra)),
 	)) as { ok: boolean; data: CommitData };
 	expect(response.ok, JSON.stringify(response)).toBe(true);
 	if (response.data.bulk_process_id !== null) bulkProcessIds.push(response.data.bulk_process_id);
@@ -259,6 +303,54 @@ async function exists(sectionTipo: string, sectionId: number): Promise<boolean> 
 	)) as unknown[];
 	return rows.length > 0;
 }
+
+describe('tool_bibliography_acquisition — the refusals it words itself', () => {
+	test('each English label IS the declared sentence, with the limits the code applies', () => {
+		const register = JSON.parse(
+			readFileSync('tools/tool_bibliography_acquisition/register.json', 'utf8'),
+		);
+		const labels = register.labels.filter(
+			(label: { lang: string; name: string }) =>
+				label.lang === 'lg-eng' && label.name.startsWith('reason_'),
+		);
+		expect(
+			Object.fromEntries(
+				labels.map((label: { name: string; value: string }) => [
+					label.name.slice('reason_'.length),
+					label.value,
+				]),
+			),
+		).toEqual({ ...REASON_KEYS });
+		expect(tool.reasonKeys).toBe(REASON_KEYS);
+	});
+});
+
+describe('tool_bibliography_acquisition — preview_html of one page of a longer list (RDA-1095)', () => {
+	const preview = async (listTail: string): Promise<Record<string, unknown>> => {
+		const html = `<?xml version="1.0"?><OAI-PMH xmlns="http://www.openarchives.org/OAI/2.0/"><ListRecords><record><header><identifier>oai:zz:1</identifier></header><metadata><oai_dc:dc xmlns:oai_dc="a" xmlns:dc="b"><dc:title>Zz one</dc:title></oai_dc:dc></metadata></record>${listTail}</ListRecords></OAI-PMH>`;
+		const action = tool.apiActions?.preview_html as {
+			handler: (context: ToolActionContext) => Promise<{ data: Record<string, unknown> }>;
+		};
+		const response = await action.handler(
+			await contextFor({ url: 'https://journal.zz.example/index.php/zz/issue/current', html }),
+		);
+		expect(response.data.publications).toHaveLength(1);
+		return response.data;
+	};
+
+	test('a resumptionToken with text is answered; an empty one closes the list', async () => {
+		expect(
+			(await preview('<resumptionToken cursor="0"> tok/1&amp;x= </resumptionToken>'))
+				.next_page_token,
+		).toBe('tok/1&x=');
+		for (const last of [
+			'',
+			'<resumptionToken/>',
+			'<resumptionToken cursor="100"></resumptionToken>',
+		])
+			expect(await preview(last)).not.toHaveProperty('next_page_token');
+	});
+});
 
 describe.if(DB_READY)('tool_bibliography_acquisition — the commit is ONE revertable run', () => {
 	beforeAll(async () => {
@@ -297,6 +389,7 @@ describe.if(DB_READY)('tool_bibliography_acquisition — the commit is ONE rever
 				abstract: 'An abstract',
 				publisher: 'Zz Press',
 				seriesNumber: '7',
+				issueNumber: '3',
 				seriesName: 'Zz Run Series',
 				authors: ['Doe, Jane'],
 				publicationDate: '2020',
@@ -328,6 +421,15 @@ describe.if(DB_READY)('tool_bibliography_acquisition — the commit is ONE rever
 		for (const tipo of [T.authorship, T.seriesRelation, T.typologyRelation]) {
 			expect([tipo, links?.bag[tipo]?.map((link) => link.type)]).toEqual([tipo, ['dd96']]);
 		}
+		// RDA-765/766: volume and issue in their own fields; a year stays a year
+		const [stored] = (await sql.unsafe(
+			'SELECT string, date FROM matrix_test WHERE section_tipo = $1 AND section_id = $2',
+			[T.publication, result?.section_id],
+		)) as Record<'string' | 'date', Record<string, { value?: string; start?: object }[]>>[];
+		expect(stored?.string[T.seriesNumber]?.[0]?.value).toBe('7');
+		expect(stored?.string[T.issueNumber]?.[0]?.value).toBe('3');
+		expect(stored?.date[T.publicationDate]?.[0]?.start).toMatchObject({ year: 2020 });
+		expect(stored?.date[T.publicationDate]?.[0]?.start).not.toHaveProperty('month');
 		expect(run).toBeGreaterThan(0);
 		const bulkTable = (await getMatrixTableFromTipo('dd800')) as string;
 		const minted = (await sql.unsafe(
@@ -435,7 +537,7 @@ describe.if(DB_READY)('tool_bibliography_acquisition — the commit is ONE rever
 				return reads > 3;
 			},
 		} as AbortSignal;
-		const stoppedRun = await commit([publication], signal);
+		const stoppedRun = await commit([publication], { signal });
 		await adopt();
 		// FLOOR: it stopped INSIDE the loop — some persons exist, not all
 		expect((await recordsOf(T.peopleSection)).length - peopleBefore).toBe(2);
@@ -470,6 +572,192 @@ describe.if(DB_READY)('tool_bibliography_acquisition — the commit is ONE rever
 		]);
 		const stored = (await recordsOf(T.publication)).find((row) => row.id === result?.section_id);
 		expect(authors.filter((name) => !stored?.text.includes(name))).toEqual([]);
+	}, 60000);
+
+	test('abstracts past the variant cap are reported, never dropped in silence (RDA-389)', async () => {
+		const abstractVariants = Array.from({ length: 23 }, (_, n) => ({
+			lang: `q${String.fromCharCode(97 + n)}`,
+			text: `Zz variant ${n}`,
+		}));
+		const { results } = await commit([
+			{ publicationIdentifier: 'oai:zz.example:article/abs', title: 'Zz abs', abstractVariants },
+		]);
+		await adopt();
+		const skipped = results[0]?.abstract_skipped ?? [];
+		expect(skipped.map((skip) => skip.lang)).toEqual(abstractVariants.map(({ lang }) => lang));
+		expect(skipped.filter((skip) => skip.reason === 'over_limit')).toHaveLength(3);
+	}, 60000);
+
+	test('a batch has no time limit: it runs to its end, says where it is, and Stop still ends it (owner decision 2026-12-23)', async () => {
+		const publications = [1, 2, 3].map((n) => ({
+			publicationIdentifier: `oai:zz.example:article/slow${n}`,
+			title: `Zz slow ${n}`,
+		}));
+		const progress: number[] = [];
+		const stop = new AbortController();
+		const stopAtSecond = await commit(publications, {
+			signal: stop.signal,
+			publishProgress: (data) => {
+				if ((data as { counter: number }).counter === 2) stop.abort();
+			},
+		});
+		await adopt();
+		expect(stopAtSecond.stopped).toBe(true);
+		expect(stopAtSecond.results.length).toBeLessThan(publications.length);
+		const realNow = Date.now;
+		let reads = 0;
+		const start = realNow();
+		let data: CommitData;
+		try {
+			// every read of the clock is six minutes after the one before
+			Date.now = () => start + 6 * 60_000 * reads++;
+			data = await commit(publications, {
+				publishProgress: (data) => {
+					progress.push((data as { counter: number }).counter);
+				},
+			});
+		} finally {
+			Date.now = realNow;
+		}
+		await adopt();
+		expect([data.stopped, data.results.length]).toEqual([false, publications.length]);
+		expect(progress).toEqual([1, 2, 3]);
+	}, 60000);
+
+	test('a document added while the PDF downloads is kept, and the line says so (RDA-684)', async () => {
+		const own = { [T.document]: [{ id: 1, files_info: [], original_file_name: 'curator.pdf' }] };
+		duringPdfDownload = async () => {
+			await sql.unsafe(
+				`UPDATE matrix_test SET media = $1::text::jsonb WHERE section_tipo = $2 AND section_id =
+				 (SELECT max(section_id) FROM matrix_test WHERE section_tipo = $2)`,
+				[JSON.stringify(own), T.publication],
+			);
+		};
+		let data: CommitData;
+		try {
+			data = await commit([
+				{
+					publicationIdentifier: 'oai:zz.example:article/race',
+					title: 'Zz race',
+					pdfUrl: PDF_URL,
+				},
+			]);
+		} finally {
+			duringPdfDownload = async () => {};
+		}
+		await adopt();
+		const [line] = data.results;
+		expect(line?.document_imported).toBe(false);
+		expect(line?.document_error?.code).toBe('resource.conflict');
+		expect(line?.document_error?.message).toContain('already has a document');
+		const [row] = (await sql.unsafe(
+			'SELECT media FROM matrix_test WHERE section_tipo = $1 AND section_id = $2',
+			[T.publication, line?.section_id],
+		)) as { media: unknown }[];
+		expect(row?.media).toEqual(own);
+		const staging = stagingDir(USER_ID, 'bibliography_acquisition');
+		expect(readdirSync(staging).filter((name) => name.endsWith('.pdf'))).toEqual([]);
+	}, 60000);
+
+	test.if(HAVE_GS)(
+		'a PDF past the batch budget says how to get it, and the next import gets it (RDA-237)',
+		async () => {
+			const late = {
+				publicationIdentifier: 'oai:zz.example:article/late',
+				title: 'Zz late document',
+				pdfUrl: PDF_URL,
+			};
+			// spend the batch's budget first
+			const filler = Array.from({ length: MAX_BATCH_PDFS }, (_, n) => ({
+				publicationIdentifier: `oai:zz.example:article/filler${n}`,
+				title: `Zz filler ${n}`,
+				pdfUrl: `https://journal.zz.example/index.php/zzfiller/article/download/${100 + n}/2`,
+			}));
+			const first = await commit([...filler, late]);
+			await adopt();
+			const refused = first.results.at(-1);
+			expect(refused?.document_imported).toBe(false);
+			expect(refused?.document_error).toMatchObject(PDF_BUDGET_REFUSAL);
+
+			pdfRequests.length = 0;
+			const second = await commit([late]);
+			expect(second.results[0]?.skipped).toBe(true);
+			expect(second.results[0]?.section_id).toBe(refused?.section_id as number);
+			expect(second.results[0]?.document_error).toBeNull();
+			expect(second.results[0]?.document_imported).toBe(true);
+			expect(second.bulk_process_id).toBeGreaterThan(0);
+			expect(pdfRequests).toEqual([PDF_URL]);
+			expect(await tmBulkIds(T.publication, refused?.section_id as number)).toContain(
+				second.bulk_process_id,
+			);
+
+			const third = await commit([late]);
+			expect(third.results[0]?.document_imported).toBe(false);
+			expect(third.results[0]?.document_error).toBeNull();
+			expect(third.bulk_process_id).toBeNull();
+			expect(pdfRequests, 'a stored document is never asked for again').toEqual([PDF_URL]);
+		},
+		120000,
+	);
+
+	test('a pdfUrl the server must refuse is never asked for (SEC7-145, RDA-1626)', async () => {
+		pdfRequests.length = 0;
+		const refused = [
+			{ pdfUrl: 'https://journal.zz.example/files/a.pdf', says: 'not a valid HTTPS OJS' },
+			{ pdfUrl: PDF_URL.replace('https:', 'http:'), says: 'not a valid HTTPS OJS' },
+			{
+				pdfUrl: PDF_URL,
+				landingPageUrl: 'https://other.zz.example/a',
+				says: 'origin does not match',
+			},
+			{ pdfUrl: PDF_URL, landingPageUrl: 'zz no address', says: 'malformed landingPageUrl' },
+		];
+		// the control: an address of the landing page's own site is asked for
+		const own = 'https://journal.zz.example/index.php/zzfiller/article/download/7/2';
+		const lines = refused.map(({ says: _says, ...addresses }, n) => ({
+			publicationIdentifier: `oai:zz.example:article/refused${n}`,
+			title: `Zz refused ${n}`,
+			...addresses,
+		}));
+		const { results } = await commit([
+			...lines,
+			{
+				publicationIdentifier: 'oai:zz.example:article/own',
+				title: 'Zz own site',
+				pdfUrl: own,
+				landingPageUrl: 'https://journal.zz.example/index.php/zzfiller/article/view/7',
+			},
+		]);
+		await adopt();
+		expect(results).toHaveLength(refused.length + 1);
+		for (const [n, { says }] of refused.entries()) {
+			expect(results[n]?.error).toBeNull(); // the publication itself is imported
+			expect(results[n]?.document_imported).toBe(false);
+			expect(results[n]?.document_error?.message).toContain(`Rejected pdfUrl: ${says}`);
+		}
+		expect(pdfRequests).toEqual([own]);
+	}, 60000);
+
+	test('one import stops at its 200 MB of PDFs, and says how to get the rest (SEC7-145, RDA-1626)', async () => {
+		pdfRequests.length = 0;
+		const large = (n: number) =>
+			`https://journal.zz.example/index.php/zzlarge/article/download/${n}/2`;
+		const { results } = await commit(
+			[1, 2, 3, 4, 5, 6].map((n) => ({
+				publicationIdentifier: `oai:zz.example:article/large${n}`,
+				title: `Zz large ${n}`,
+				pdfUrl: large(n),
+			})),
+		);
+		await adopt();
+		const codes = results.map((line) => line.document_error?.code);
+		// FLOOR: the first four came whole (their bytes are no PDF, so their own line says that)
+		expect(codes.slice(0, 4)).not.toContain(PDF_BUDGET_REFUSAL.code);
+		for (const line of results.slice(4)) {
+			expect(line.document_error).toMatchObject(PDF_BUDGET_REFUSAL);
+		}
+		// the fifth did not fit in what was left; from there nothing more is asked for
+		expect(pdfRequests).toEqual([1, 2, 3, 4, 5].map(large));
 	}, 60000);
 
 	test('a re-commit of the same publication writes nothing and mints NO run (W5 review #13)', async () => {

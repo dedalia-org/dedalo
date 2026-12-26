@@ -21,16 +21,16 @@
  * enough that a republish shows up on its own.
  */
 
+import { COLUMNS } from '../constants';
 import { dbExecute } from '../db/pool';
 import { projectedColumn, temporalColumnsOf, validateTableName } from '../db/query-builder';
 import { TTLCache } from '../db/schema-cache';
 import { NotFoundError } from '../errors';
-import { COLUMNS } from '../constants';
 
 /** The record key every by-id door addresses rows with. */
 const RECORD_KEY = COLUMNS.SECTION_ID;
-import type { TableInfo, ColumnInfo } from '../db/types';
-import type { DbRow } from '../db/types';
+
+import type { ColumnInfo, DbRow, TableInfo } from '../db/types';
 
 // Keyed by db (the table list) and by `db:table` (one table) — the pools are per
 // database, and two databases may well publish a table of the same name.
@@ -140,6 +140,14 @@ export async function getTable(db: string, table: string): Promise<TableInfo> {
 }
 
 /**
+ * A listing as every door serves it (REST and the MCP get_schema tool, RDA-479): each table's
+ * columns reduced to a count. The columns themselves are the single-table answer's.
+ */
+export function tableListing(tables: readonly TableInfo[]): { name: string; row_count: number; column_count: number }[] {
+  return tables.map(({ name, row_count, columns }) => ({ name, row_count, column_count: columns.length }));
+}
+
+/**
  * The guard every read path calls first. It is the existence probe under a name that says
  * what it is FOR: the caller wants the 404-or-throw. One cached, single-flight
  * INFORMATION_SCHEMA lookup per table per 30 s — never a row count (RCX-269).
@@ -171,11 +179,13 @@ export async function tableColumnNames(db: string, table: string): Promise<strin
 export async function withTableProjection<T>(
   db: string,
   table: string,
-  read: (columns: readonly string[], temporal: ReadonlySet<string>) => Promise<T>,
+  read: (columns: readonly string[], temporal: ReadonlySet<string>, types: ReadonlyMap<string, string>) => Promise<T>,
 ): Promise<T> {
   // `temporal`: the DATE/DATETIME/TIMESTAMP columns, which every projection reads as text
   // (projectedColumn, TODO-106) — the lookup that names the columns also types them.
-  const readFrom = (columns: ColumnInfo[]) => read(columns.map(column => column.name), temporalColumnsOf(columns));
+  // `types`: each column's DATA_TYPE — how a filter value is read (utils/filter-operands.ts).
+  const readFrom = (columns: ColumnInfo[]) =>
+    read(columns.map(column => column.name), temporalColumnsOf(columns), new Map(columns.map(column => [column.name, column.type])));
   try {
     return await readFrom(await getTableColumns(db, table));
   } catch (error) {
@@ -209,8 +219,8 @@ export async function tableExists(db: string, table: string): Promise<boolean> {
 
 /**
  * Whether a table carries a given column — in practice `lang`, since a table's being
- * multilingual is not knowable in advance (thesaurus tables have no `lang` column while
- * content tables do). Callers branch on this to decide whether a `lang` parameter is
+ * multilingual is not knowable in advance (diffusion gives every section table a `lang`
+ * column, thesauri included; `publication_schema` and tables made by other tools have none). Callers branch on this to decide whether a `lang` parameter is
  * even meaningful, and to keep `lang` in the projection.
  */
 export async function tableHasColumn(db: string, table: string, column: string): Promise<boolean> {

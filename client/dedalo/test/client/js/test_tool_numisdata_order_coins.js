@@ -22,6 +22,7 @@ import {client_refusal} from '../../../core/common/js/api_error.js'
 import {delete_instances} from '../../../core/common/js/instances.js'
 import {component_radio_button} from '../../../core/component_radio_button/js/component_radio_button.js'
 import {component_relation_related} from '../../../core/component_relation_related/js/component_relation_related.js'
+import {ticked_coins} from '../../../tools/tool_numisdata_order_coins/js/coin_ticks.js'
 import {order_coin_entries} from '../../../tools/tool_numisdata_order_coins/js/render_tool_numisdata_order_coins.js'
 import {ORDER_COINS_TIPOS, tool_numisdata_order_coins} from '../../../tools/tool_numisdata_order_coins/js/tool_numisdata_order_coins.js'
 import {discard_coin_status, render_column_original_copy} from '../../../tools/tool_numisdata_order_coins/js/view_coins_mosaic_portal.js'
@@ -177,7 +178,7 @@ describe('TOOL_NUMISDATA_ORDER_COINS CLIENT TEST', function() {
 				assert.deepEqual(discards.map(c => [c.section_id, c.changed_data[0].id, c.changed_data[0].value.section_id]),
 					[['91001', 7, '1'], ['91002', 7, '2']])
 				const equivalents = calls.filter(c => c.model==='component_relation_related')
-				assert.deepEqual(equivalents.map(c => c.changed_data[0].value), [[{section_id: '91002', section_tipo: 'zzcoins_w12'}]])
+				assert.deepEqual(equivalents.map(c => c.changed_data), [[{action: 'insert', value: {section_id: '91002', section_tipo: 'zzcoins_w12'}}]], 'the copy is added, the stored links are not replaced (RDA-875)')
 				assert.isTrue(original.label.classList.contains('label_original'))
 				assert.isTrue(copy.label.classList.contains('label_copy'))
 			})
@@ -206,6 +207,59 @@ describe('TOOL_NUMISDATA_ORDER_COINS CLIENT TEST', function() {
 					assert.deepEqual(coin.shown(), ['label_' + now])
 				}
 			})
+		})
+
+		it('a tile built again keeps its tick and shows the status stored meanwhile (RDA-1065, RDA-1184)', async function() {
+			const coins = {
+				datum	: {
+					context	: [discard_context],
+					data	: [{tipo: ORDER_COINS_TIPOS.discard, section_id: '104', entries: [{section_id: '1'}]}]
+				},
+				data	: {entries: [{section_tipo: 'zzcoins_w12', section_id: '104'}]},
+				caller	: {get_tool_label: () => null, ordered_coins: {datum: {data: []}}}
+			}
+			// in the document: a radio that is not in it sends no change event
+			const page = document.createElement('div')
+			document.body.appendChild(page)
+			const build_tile = () => {
+				page.replaceChildren(render_column_original_copy({locator: {section_tipo: 'zzcoins_w12', section_id: '104'}, caller: coins}))
+				return page
+			}
+			try {
+				build_tile().querySelector('input.input_copy').click()
+				assert.isTrue(build_tile().querySelector('input.input_copy').checked, 'the tick is the portal\'s, not the tile\'s')
+				assert.deepEqual(ticked_coins(coins, 'copy'), [{section_id: '104'}])
+
+				await with_patched({ok: true}, async () => {
+					const tool = tool_with()
+					tool.coins = coins
+					await tool.set_original_copy({ar_original: [], ar_copies: ticked_coins(coins, 'copy')})
+				})
+				const status = () => [...page.querySelectorAll('.label_original, .label_copy')].map(el => el.className)
+				assert.deepEqual(status(), ['label_copy'], 'the tile on screen')
+				build_tile()
+				assert.deepEqual(status(), ['label_copy'], 'the tile built after a sort')
+				assert.isFalse(page.querySelector('input.input_copy').checked)
+
+				// emptied by hand: it is ticked no more
+				const copy = page.querySelector('input.input_copy')
+				copy.click()
+				copy.label.click()
+				assert.deepEqual(ticked_coins(coins, 'copy'), [])
+
+				// the word beside an empty radio ticks it, and on the ticked one empties it (RDF-38)
+				for (const status of ['original', 'copy']) {
+					const input = page.querySelector('input.input_' + status)
+					input.label.click()
+					assert.isTrue(input.checked, status)
+					assert.deepEqual(ticked_coins(coins, status), [{section_id: '104'}], status)
+				}
+				copy.label.click()
+				assert.isFalse(copy.checked)
+				assert.deepEqual(ticked_coins(coins, 'copy'), [])
+			} finally {
+				page.remove()
+			}
 		})
 
 		after(function() {

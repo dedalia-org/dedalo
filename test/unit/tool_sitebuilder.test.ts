@@ -14,7 +14,7 @@
  * and unconfigured paths.
  */
 
-import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, mock, spyOn, test } from 'bun:test';
 // NAMESPACE imports for the reason lists: a gate that imported a not-yet-exported name would
 // die at link time and report a setup error instead of the finding (WIRE-MAP gate-first).
 import * as daemonErrors from '../../publication/site_builder/src/errors.ts';
@@ -98,6 +98,12 @@ let pairingAnswer: () => Record<string, unknown> = () => ({
  */
 let nextProblem: unknown = null;
 
+/** When set, this daemon answers the path it names with a 302 to the same path elsewhere. */
+let redirect: { path: string; origin: string } | null = null;
+
+/** How much of the 'huge' answer the engine took, in MB. */
+let sentMb = 0;
+
 function ctx(principal: Principal, options: Record<string, unknown>): ToolActionContext {
 	return { principal, userId: principal.userId, options, background: false };
 }
@@ -124,6 +130,10 @@ beforeAll(async () => {
 				username: req.headers.get('x-dedalo-username'),
 				body,
 			});
+
+			if (redirect !== null && url.pathname === redirect.path) {
+				return Response.redirect(redirect.origin + url.pathname, 302);
+			}
 
 			if (nextProblem !== null && url.pathname !== '/health') {
 				const thrown = nextProblem;
@@ -167,8 +177,30 @@ beforeAll(async () => {
 					{ status: 201 },
 				);
 			}
+			// An answer of 40 MB, sent as fast as it is taken: `sentMb` says how much was.
+			if (url.pathname === '/v1/sites/demo/builds/huge') {
+				sentMb = 0;
+				const chunk = new Uint8Array(1024 * 1024).fill(0x20);
+				return new Response(
+					new ReadableStream({
+						pull(controller) {
+							if (sentMb === 40) return controller.close();
+							sentMb += 1;
+							controller.enqueue(chunk);
+						},
+					}),
+				);
+			}
 			if (url.pathname === '/v1/sites/demo/publish') {
-				return Response.json({ release: 'r1', url: 'http://prod/demo/' });
+				return Response.json({ publish_id: 'pub1' }, { status: 202 });
+			}
+			// Accepted, carried out, and never answered in time.
+			if (url.pathname.startsWith('/v1/sites/slow/')) {
+				await Bun.sleep(500);
+				return Response.json({ ok: true });
+			}
+			if (url.pathname === '/v1/sites/demo/rollback') {
+				return Response.json({ release: 'r0', url: 'http://prod/demo/' });
 			}
 			if (url.pathname.startsWith('/v1/sites/') && req.method === 'DELETE') {
 				return Response.json({
@@ -216,7 +248,21 @@ beforeAll(async () => {
 			if (url.pathname === '/v1/sites/validationme/sessions') {
 				return daemonProblem(new daemonErrors.ValidationError('daemon prose: prompt too long'));
 			}
-			if (url.pathname.endsWith('/events')) {
+			// a turn that is still running: the daemon keeps its stream open, or dies under it
+			const running = /^\/v1\/sessions\/(held|dies)\/events$/.exec(url.pathname)?.[1];
+			if (running !== undefined) {
+				const first = 'id: 0\ndata: {"seq":0,"body":{"type":"turn_start"}}\n\n';
+				const stream = new ReadableStream({
+					async start(controller) {
+						controller.enqueue(new TextEncoder().encode(first));
+						if (running === 'held') return;
+						await Bun.sleep(10);
+						controller.error(new Error('the daemon died'));
+					},
+				});
+				return new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } });
+			}
+			if (url.pathname.endsWith('/events') && !url.pathname.includes('/refused/')) {
 				const sse =
 					'id: 0\ndata: {"seq":0,"body":{"type":"turn_start"}}\n\nid: 1\ndata: {"seq":1,"body":{"type":"turn_end","state":"idle"}}\n\n';
 				return new Response(sse, { headers: { 'Content-Type': 'text/event-stream' } });
@@ -332,7 +378,9 @@ describe('tool_sitebuilder proxy', () => {
 		// The fork is gone (test/unit/site_builder_single_source_tripwire.test.ts, fact
 		// `layout_constants`, holds it gone), so these now REACH the owner — which is the
 		// regression this asserts, not the daemon's verdict on them.
-		for (const domain of ['a.b', 'x.123']) {
+		// `localhost`, an underscore and an over-long name are the owner's to refuse, with its own
+		// answer: here they came back as "you did not say which domain" (RDA-253).
+		for (const domain of ['a.b', 'x.123', 'localhost', 'museum_1.example.org', 'a'.repeat(300)]) {
 			const before = requests.length;
 			await tool.apiActions.create_site!.handler(ctx(DEV, { slug: 'demo', name: 'Demo', domain }));
 			expect(requests.length, `'${domain}' was refused locally again`).toBe(before + 1);
@@ -370,9 +418,34 @@ describe('tool_sitebuilder proxy', () => {
 		expect(wireOf(refusal)).not.toContain('site table');
 	});
 
+	test("SEC7-080: the daemon's words are ONE bounded log line, whatever control characters they hold", async () => {
+		const lines: string[] = [];
+		const spied = spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+			lines.push(args.map(String).join(' '));
+		});
+		try {
+			nextProblem = new daemonErrors.ValidationError(
+				`first\r\nzz_forged line\u001b[31m${'x'.repeat(5000)}`,
+			);
+			await refusalOf(
+				tool.apiActions.create_site!.handler(
+					ctx(DEV, { slug: 'demo', name: 'Demo', domain: 'demo.example.org' }),
+				),
+			);
+		} finally {
+			nextProblem = null;
+			spied.mockRestore();
+		}
+		const line = lines.find((text) => text.includes('zz_forged'));
+		expect(line).toBeDefined();
+		// biome-ignore lint/suspicious/noControlCharactersInRegex: the characters under test
+		expect(line).not.toMatch(/[\x00-\x1f\x7f]/);
+		expect((line as string).length).toBeLessThan(1000);
+	});
+
 	test('publish is denied to a plain user, allowed to a developer and a global admin', async () => {
 		const denied = await refusalOf(
-			tool.apiActions.publish!.handler(ctx(PLAIN, { slug: 'demo', confirm: true })),
+			tool.apiActions.publish!.handler(ctx(PLAIN, { slug: 'demo', release: 'r1', confirm: true })),
 		);
 		expect(denied.code).toBe('site_builder.not_permitted');
 
@@ -380,13 +453,31 @@ describe('tool_sitebuilder proxy', () => {
 		const noConfirm = await refusalOf(tool.apiActions.publish!.handler(ctx(DEV, { slug: 'demo' })));
 		expect(noConfirm.code).toBe('site_builder.confirmation_required');
 
-		const dev = await tool.apiActions.publish!.handler(ctx(DEV, { slug: 'demo', confirm: true }));
-		expect(dev.data).toMatchObject({ release: 'r1' });
+		// Confirmed, but naming no previewed release → refused before proxying too.
+		const noRelease = await refusalOf(
+			tool.apiActions.publish!.handler(ctx(DEV, { slug: 'demo', confirm: true })),
+		);
+		expect(noRelease.code).toBe('site_builder.invalid_id');
+
+		const dev = await tool.apiActions.publish!.handler(
+			ctx(DEV, { slug: 'demo', release: 'r1', confirm: true }),
+		);
+		expect(dev.data).toEqual({ publish_id: 'pub1' });
+		// The daemon is told WHICH release was approved.
+		expect(requests.at(-1)?.body).toMatchObject({ release: 'r1', confirm: true });
 
 		const admin = await tool.apiActions.publish!.handler(
-			ctx(ADMIN, { slug: 'demo', confirm: true }),
+			ctx(ADMIN, { slug: 'demo', release: 'r1', confirm: true }),
 		);
-		expect(admin.data).toMatchObject({ release: 'r1' });
+		expect(admin.data).toEqual({ publish_id: 'pub1' });
+	});
+
+	test('an answer over the bound is refused, and not read to its end', async () => {
+		const refusal = await refusalOf(
+			tool.apiActions.get_build!.handler(ctx(DEV, { slug: 'demo', build_id: 'huge' })),
+		);
+		expect(refusal.code).toBe('site_builder.failed');
+		expect(sentMb).toBeLessThan(40);
 	});
 
 	/**
@@ -450,6 +541,52 @@ describe('tool_sitebuilder proxy', () => {
 		);
 		expect(admin.data).toMatchObject({ purged_prod: true });
 		expect(lastRequest().path).toBe('/v1/sites/demo?purge_prod=true');
+	});
+
+	test('rollback needs the confirm flag and a release, and tells the daemon which (RDA-543)', async () => {
+		const rollback = (options: Record<string, unknown>) =>
+			tool.apiActions.rollback!.handler(ctx(DEV, { slug: 'demo', ...options }));
+		const before = requests.length;
+		expect((await refusalOf(rollback({ release: 'r0' }))).code).toBe(
+			'site_builder.confirmation_required',
+		);
+		expect((await refusalOf(rollback({ confirm: true }))).code).toBe('site_builder.invalid_id');
+		expect(requests.length).toBe(before);
+		expect((await rollback({ release: 'r0', confirm: true })).data).toMatchObject({
+			release: 'r0',
+		});
+		expect(lastRequest()).toMatchObject({ method: 'POST', body: { release: 'r0' } });
+	});
+
+	/**
+	 * RDA-442: "not reachable, try again" about a change the daemon has carried out makes the user
+	 * do it twice. Only a call that was never sent, or that changes nothing, may say that.
+	 */
+	test('a change with no answer says its outcome is unknown; a read, or a daemon never reached, does not', async () => {
+		const { timeoutMs, url } = siteBuilder;
+		const ask = async (action: string, options: Record<string, unknown>) =>
+			(await refusalOf(tool.apiActions[action]!.handler(ctx(DEV, options)))).code as string;
+		siteBuilder.timeoutMs = 100;
+		try {
+			expect({
+				publish: await ask('publish', { slug: 'slow', release: 'r1', confirm: true }),
+				rollback: await ask('rollback', { slug: 'slow', release: 'r0', confirm: true }),
+				build: await ask('build', { slug: 'slow' }),
+				read: await ask('releases', { slug: 'slow' }),
+			}).toEqual({
+				publish: 'site_builder.outcome_unknown',
+				rollback: 'site_builder.outcome_unknown',
+				build: 'site_builder.outcome_unknown',
+				read: 'site_builder.unreachable',
+			});
+			siteBuilder.url = 'http://127.0.0.1:1';
+			expect(await ask('publish', { slug: 'demo', release: 'r1', confirm: true })).toBe(
+				'site_builder.unreachable',
+			);
+		} finally {
+			Object.assign(siteBuilder, { timeoutMs, url });
+		}
+		expect(ERROR_REGISTRY['site_builder.outcome_unknown'].retryable).toBe(false);
 	});
 
 	test('get_audit is developer/admin-gated', async () => {
@@ -581,6 +718,44 @@ describe('tool_sitebuilder proxy', () => {
 		pairingAnswer = () => ({ instance_fingerprint: pairedFingerprint() });
 	});
 
+	test('SEC7-232: a redirect is never followed, on the probe, a call or the stream', async () => {
+		let hits = 0;
+		const other = Bun.serve({
+			port: 0,
+			fetch: () => {
+				hits += 1;
+				return Response.json({ instance_fingerprint: pairedFingerprint(), data: [] });
+			},
+		});
+		const { daemonStream } = await import('../../tools/tool_sitebuilder/server/daemon_client.ts');
+		const list = () => tool.apiActions.list_sites!.handler(ctx(DEV, {}));
+		const stream = () =>
+			daemonStream(
+				'/v1/sites/demo/events',
+				{ user_id: 7, username: 'user_7' },
+				AbortSignal.timeout(3000),
+			);
+		const savedToken = siteBuilder.token;
+		try {
+			await list(); // the control: with no redirect the call is answered
+			for (const [path, call] of [
+				['/v1/sites', list],
+				['/v1/sites/demo/events', stream],
+				['/health', list],
+			] as const) {
+				// a pairing not proved yet, so the probe really runs
+				if (path === '/health') siteBuilder.token = 'a-token-asked-through-a-redirect';
+				redirect = { path, origin: `http://127.0.0.1:${other.port}` };
+				expect((await refusalOf(call())).code, path).toBe('site_builder.unreachable');
+				expect(hits, path).toBe(0);
+			}
+		} finally {
+			redirect = null;
+			siteBuilder.token = savedToken;
+			other.stop(true);
+		}
+	});
+
 	test('unconfigured install: every action fails closed and isAvailable is false', async () => {
 		const savedUrl = siteBuilder.url;
 		siteBuilder.url = undefined;
@@ -647,6 +822,52 @@ describe('tool_sitebuilder proxy', () => {
 });
 
 /**
+ * RDA-1702 — a session stream is a follow stream like the job wires (core/api/stream_slots.ts):
+ * one user holds at most four, and every way one ends gives its slot back.
+ */
+describe('the cap on open session streams', () => {
+	/** Written out: a change of the cap is a decision. */
+	const STREAMS_PER_USER = 4;
+	const FOLLOWER: Principal = { userId: 1702, isGlobalAdmin: true, isDeveloper: false };
+	const open = async (session_id: string, principal = FOLLOWER) => {
+		const answer = await tool.apiActions.session_stream!.handler(ctx(principal, { session_id }));
+		return answer.stream as ReadableStream<Uint8Array>;
+	};
+	const asked = () => requests.filter(({ path }) => path.endsWith('/events?after=-1')).length;
+
+	test('the fifth is refused before the daemon is asked; one that ends makes room', async () => {
+		const held: ReadableStream<Uint8Array>[] = [];
+		try {
+			for (let n = 0; n < STREAMS_PER_USER; n++) held.push(await open('held'));
+			const before = asked();
+			const refusal = await refusalOf(open('held'));
+			expect(toErrorBody(refusal)).toMatchObject({
+				code: 'site_builder.too_many_streams',
+				retryable: true,
+				details: { limit: STREAMS_PER_USER },
+			});
+			expect(asked()).toBe(before);
+			// another user has a count of its own
+			await (await open('held', { ...FOLLOWER, userId: 1703 })).cancel();
+
+			await held.pop()?.cancel();
+			held.push(await open('held'));
+			expect((await refusalOf(open('held')))?.code).toBe('site_builder.too_many_streams');
+		} finally {
+			for (const stream of held) await stream.cancel();
+		}
+	});
+
+	test('a stream the daemon ends, breaks or never opens gives its slot back', async () => {
+		for (let n = 0; n <= STREAMS_PER_USER; n++) {
+			expect(await new Response(await open('ends')).text()).toContain('turn_end');
+			expect(await new Response(await open('dies')).text()).toContain('site_builder.stream_lost');
+			expect((await refusalOf(open('refused')))?.code).toBe('site_builder.rejected');
+		}
+	});
+});
+
+/**
  * WIRE-MAP — EVERY REASON THE DAEMON SENDS LANDS ON ITS OWN REGISTERED CODE.
  *
  * Before: only the confinement reasons were mapped. `slug_exists`, `workspace_exists`, the
@@ -674,6 +895,7 @@ describe('WIRE-MAP — every daemon reason → its own code', () => {
 		'site_recovering',
 		'git_running',
 		'site_deleting',
+		'site_publishing',
 	] as const;
 	const EXPECTED: Readonly<Record<string, string>> = {
 		...Object.fromEntries(BUSY.map((reason) => [reason, 'site_builder.busy'])),
@@ -682,6 +904,9 @@ describe('WIRE-MAP — every daemon reason → its own code', () => {
 		domain_taken: 'site_builder.domain_taken',
 		webspace_unavailable: 'site_builder.webspace_unavailable',
 		no_build: 'site_builder.no_build',
+		preview_changed: 'site_builder.preview_changed',
+		release_gone: 'site_builder.release_gone',
+		public_api_url_missing: 'site_builder.public_address_missing',
 		not_running: 'site_builder.not_running',
 		max_sites: 'site_builder.site_limit',
 		disk_quota: 'site_builder.disk_quota',
@@ -764,8 +989,10 @@ describe('WIRE-MAP — every daemon reason → its own code', () => {
 					? tool.apiActions.create_site!.handler(
 							ctx(DEV, { slug: 'demo', name: 'Demo', domain: 'demo.example.org' }),
 						)
-					: reason === 'no_build'
-						? tool.apiActions.publish!.handler(ctx(DEV, { slug: 'demo', confirm: true }))
+					: reason === 'no_build' || reason === 'preview_changed' || reason === 'release_gone'
+						? tool.apiActions.publish!.handler(
+								ctx(DEV, { slug: 'demo', release: 'r1', confirm: true }),
+							)
 						: tool.apiActions.session_start!.handler(ctx(DEV, { slug: 'demo', prompt: 'go' })),
 			);
 			nextProblem = null;

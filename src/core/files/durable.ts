@@ -44,6 +44,7 @@
 
 import {
 	closeSync,
+	fchownSync,
 	fsyncSync,
 	mkdirSync,
 	openSync,
@@ -82,6 +83,25 @@ export function directoryFsyncUnsupported(dir: string, error: unknown): boolean 
 	return true;
 }
 
+/** The link errors that mean "this filesystem gives no hard link here" (exFAT, some FUSE and network shares). */
+const NO_HARD_LINK_CODES: ReadonlySet<string> = new Set([
+	'EPERM',
+	'ENOTSUP',
+	'EOPNOTSUPP',
+	'ENOSYS',
+	'EXDEV',
+	'EMLINK',
+]);
+
+/**
+ * True when a refused hard link is the filesystem's limit, not a failure: the caller checks the
+ * target name and renames instead. The ONE definition for every door of the media tree
+ * (file_ops.ts, address_moves.ts, the marker store's identity in media_index.ts).
+ */
+export function isNoHardLinkError(error: unknown): boolean {
+	return NO_HARD_LINK_CODES.has(String((error as { code?: unknown } | null)?.code));
+}
+
 /** fsync a DIRECTORY: the entries created, renamed or unlinked in it survive a power cut. */
 export function fsyncDirectory(dir: string): void {
 	const fd = openSync(dir, 'r');
@@ -104,6 +124,12 @@ export function fsyncFile(path: string): void {
 	}
 }
 
+/** Who a written file belongs to, when it is not the writing process (root for a service). */
+export interface FileOwner {
+	readonly uid: number;
+	readonly gid: number;
+}
+
 /**
  * Durably and atomically replace `target` with `bytes`: a sibling temp file
  * (tempPathFor, created 'wx' at `mode`, never following or truncating anything
@@ -116,15 +142,15 @@ export function fsyncFile(path: string): void {
 export function writeFileDurably(
 	target: string,
 	bytes: Uint8Array | string,
-	options: { mode?: number; barrier?: DirectoryBarrier } = {},
+	options: { mode?: number; barrier?: DirectoryBarrier; owner?: FileOwner } = {},
 ): void {
-	const payload = typeof bytes === 'string' ? new TextEncoder().encode(bytes) : bytes;
 	const temp = tempPathFor(target);
 	// 'wx' refuses a name that exists: what it refuses is not ours to remove.
 	const fd = openSync(temp, 'wx', options.mode ?? 0o600);
 	try {
 		try {
-			writeAllSync(fd, payload);
+			writeAllSync(fd, bytes);
+			if (options.owner !== undefined) fchownSync(fd, options.owner.uid, options.owner.gid);
 			fsyncSync(fd);
 		} finally {
 			closeSync(fd);
@@ -139,10 +165,11 @@ export function writeFileDurably(
 }
 
 /** Write every byte of `bytes` to `fd` (a short write is continued, never dropped). */
-export function writeAllSync(fd: number, bytes: Uint8Array): void {
+export function writeAllSync(fd: number, bytes: Uint8Array | string): void {
+	const payload = typeof bytes === 'string' ? new TextEncoder().encode(bytes) : bytes;
 	let offset = 0;
-	while (offset < bytes.byteLength) {
-		offset += writeSync(fd, bytes, offset, bytes.byteLength - offset);
+	while (offset < payload.byteLength) {
+		offset += writeSync(fd, payload, offset, payload.byteLength - offset);
 	}
 }
 

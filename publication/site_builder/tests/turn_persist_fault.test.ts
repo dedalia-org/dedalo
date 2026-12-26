@@ -22,7 +22,8 @@ import { rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { __setTestDriver } from '../src/drivers/registry';
 import type { AgentDriver, AgentEvent, AgentProcess } from '../src/drivers/types';
-import { getSessionState, startSession } from '../src/sessions/manager';
+import { getSessionState, startSession, withLiveState } from '../src/sessions/manager';
+import { sessionEventStream } from '../src/sessions/sse';
 import { readMeta } from '../src/sessions/store';
 import { createSite } from '../src/sites/workspace';
 import { busyReason } from '../src/workspace_activity';
@@ -149,4 +150,37 @@ test('CONTROL: a turn whose log accepts every write is never interrupted', async
 		state: 'idle',
 		recorded: 'before.html',
 	});
+}, 30_000);
+
+test('RDA-828: a turn whose end the log refuses still ends for whoever is watching it', async () => {
+	const slug = 'persist-watched';
+	const { domain } = await provisionSite(slug);
+	await createSite({ slug, name: slug, domain, actor: ACTOR });
+	const probe: RunProbe = { interrupted: false, heldWhenSettled: 'never' };
+	const living = livingDriver(slug, true, probe);
+	let watched: () => void = () => {};
+	const watching = new Promise<void>((resolve) => {
+		watched = resolve;
+	});
+	__setTestDriver('claude_code', {
+		...living,
+		startTurn(options): AgentProcess {
+			const run = living.startTurn(options);
+			const events = (async function* (): AsyncIterable<AgentEvent> {
+				await watching; // the log is planted once a viewer has read it
+				yield* run.events;
+			})();
+			return { ...run, events };
+		},
+	});
+	const { session_id } = await startSession(slug, 'write a page');
+	const stream = sessionEventStream(slug, session_id, -1);
+	await Bun.sleep(100);
+	watched();
+	const text = await Promise.race([stream.text(), Bun.sleep(8_000).then(() => 'STILL OPEN')]);
+	expect(text).toContain('"type":"error"');
+	expect(text).toContain('"type":"turn_end","state":"error"');
+	const listed = { session_id, started_at: '', turns: 0, state: 'running' as const };
+	expect(withLiveState(listed).state).toBe('error');
+	expect(withLiveState({ ...listed, session_id: 'zz-of-another-life' }).state).toBe('interrupted');
 }, 30_000);

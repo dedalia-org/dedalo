@@ -6,10 +6,9 @@
  * (`-f d`, no `(/.*)?`); content it reads gets `httpd_sys_content_t` on that subtree only.
  * Everything else keeps a type httpd cannot read — under the home layout the policy's
  * `user_home_t`, under the system layout the path's default (`var_t` under /srv) — so the secrets
- * (`v2/shared/v2.env`, `audit/`, the v2 releases and staging) are never covered by a rule with an
+ * (`audit/`, the v2 releases and staging) are never covered by a rule with an
  * httpd-readable type (HTTPD_READABLE_TYPES; tests/provision_selinux.test.ts holds it). The v2 tree
- * (row S/publication_api/v2) is one systemd must read — its env file and its links — which it may
- * not under `user_home_t` (measured, RHEL 9.8) nor under `var_t` (sesearch, RHEL 9.8): EVERY layout
+ * (row S/publication_api/v2) is one systemd must read (its links) and httpd must not: EVERY layout
  * gives it `dedalo_publication_v2_t`, the one type of the provisioner's own policy module
  * (./selinux_module.ts: init_t reads it, httpd_t is given nothing; owner decision 2026-10-09 — one v2
  * type on every EL layout). An earlier provisioner typed the home layout's tree `data_home_t`
@@ -67,12 +66,36 @@ export const RETIRED_SELINUX_TYPES = Object.freeze(['data_home_t'] as const);
 /** Every type a `-d` import line may name: ours, and the retired ones. */
 export const REMOVABLE_SELINUX_TYPES: readonly string[] = Object.freeze([...SELINUX_TYPES, ...RETIRED_SELINUX_TYPES]);
 
-/** Types `httpd_t` can read (spec S9). No rule covering a secret subtree may use one. */
+/**
+ * Types `httpd_t` can read (spec S9): what the web server may be given, and what no rule covering a
+ * secret subtree may use. `public_content*` is the policy's own label of a tree httpd shares with
+ * Samba, NFS or FTP (RDA-1631).
+ */
 export const HTTPD_READABLE_TYPES: readonly string[] = Object.freeze([
   'usr_t',
-  'httpd_sys_content_t',
-  'httpd_config_t',
+  'bin_t',
   'etc_t',
+  'httpd_sys_content_t',
+  'httpd_sys_rw_content_t',
+  'httpd_sys_ra_content_t',
+  'httpd_config_t',
+  'httpd_log_t',
+  'public_content_t',
+  'public_content_rw_t',
+]);
+
+/**
+ * Types a tree has when nobody labelled it for a service: `httpd_t` cannot read files of them without
+ * a boolean. A type in neither list is one this program does not know: it says so, and never "cannot".
+ */
+export const HTTPD_UNREADABLE_TYPES: readonly string[] = Object.freeze([
+  'default_t',
+  'unlabeled_t',
+  'mnt_t',
+  'var_t',
+  'user_home_t',
+  'user_home_dir_t',
+  'admin_home_t',
 ]);
 
 /**
@@ -275,14 +298,12 @@ function labelTable(layout: AgentLayout, facts: SelinuxRuleFacts): FcontextRule[
   );
   // The v1 tree the web server serves (and the v1 pool runs): none on a v2-only instance.
   if (layout.v1 !== null) rules.push(rule('S/publication_api/v1', layout.v1.dirs.root, 'a', 'httpd_sys_content_t', true));
-  // The v2 tree, EVERY layout: its default type is one systemd (init_t) may not read — `user_home_t`
-  // under the home layout (measured RHEL 9.8: AVC init_t read on lnk_file/file), `var_t` under /srv
-  // (sesearch) — neither `shared/v2.env` (the units' EnvironmentFile=) nor the agent's
-  // `current`/`scratch` links (WorkingDirectory=, AssertPathIsDirectory=), so no v2 unit could start.
-  // The type is the provisioner's own module's (moduleNeeded): init_t reads it (read-only), httpd_t
-  // may not read it under any boolean; what the agent creates in it (links, releases) inherits it.
-  // Under /home the local rule beats the policy's generic home-directory entries (a longer stem:
-  // matchpathcon and restorecon, measured RHEL 9.8, also after `semodule -B`).
+  // The v2 tree, EVERY layout: `<host_base>/api_v2/<instance>` (owner decision 2026-12-23, item 15; the row
+  // keeps the name it had in the state tree). systemd (init_t) reads the agent's `current`/`scratch` links
+  // there (WorkingDirectory=, AssertPathIsDirectory=); where the tree was before, the default type did not let
+  // it (`user_home_t`, `var_t`; measured RHEL 9.8). The type is the provisioner's own module's (moduleNeeded):
+  // init_t reads it (read-only), httpd_t may not read it under any boolean; what the agent creates in it
+  // inherits it. v2.env has no row: it is under /etc (etc_t), read by systemd as root.
   rules.push(rule('S/publication_api/v2', layout.state.apis.v2.root, 'a', V2_TREE_TYPE, true));
   // The v2 socket tree (row Y; owner ruling 2026-12-17, Q6/RCZ-049): `/run/dedalo_publication_v2/
   // <instance>` and below — systemd labels each RuntimeDirectory= it creates from this rule, and

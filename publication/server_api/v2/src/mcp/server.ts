@@ -1,10 +1,12 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
+import { CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { config } from '../config';
 import { API_VERSION, MAX_BATCH_QUERIES } from '../constants';
-import { MethodNotAllowedError, TimeoutError, ValidationError } from '../errors';
+import { MethodNotAllowedError, ValidationError } from '../errors';
 import { chargeRateLimit } from '../security/rate-limiter';
-import { untilRequestDeadline, withRequestDeadline } from '../security/request-deadline';
+import { withRequestDeadline } from '../security/request-deadline';
+import { readBodyText } from '../utils/request-body';
 import { handleToolCall, tools } from './tools';
 
 /**
@@ -48,16 +50,22 @@ export function createMcpServer(deadline: number | null = mcpDeadline()): McpSer
   });
   const serially = serialQueue();
 
+  // Dispatch through handleToolCall — the same entry point the tests drive — so a
+  // tool failure comes back as a readable error result, and there is exactly one
+  // invocation path to reason about.
+  const call = (name: string, args: Record<string, unknown>) =>
+    serially(() => withDeadline(deadline, () => handleToolCall(name, args)));
+
   for (const tool of tools) {
-    // Dispatch through handleToolCall — the same entry point the tests drive — so a
-    // tool failure comes back as a readable error result, and there is exactly one
-    // invocation path to reason about (it used to call tool.handler directly, leaving
-    // production and tests on different paths, with prod missing the error wrapping).
     server.registerTool(tool.name, {
       description: tool.description,
       inputSchema: tool.inputSchema,
-    }, async (args) => serially(() => withDeadline(deadline, () => handleToolCall(tool.name, args as Record<string, unknown>))));
+    }, async (args) => call(tool.name, args as Record<string, unknown>));
   }
+  // The registration above advertises the tools (tools/list). A call goes straight to
+  // handleToolCall: the SDK's own handler validates the arguments first and refuses them in
+  // its own words, so one door had two error shapes (RDA-822).
+  server.server.setRequestHandler(CallToolRequestSchema, ({ params }) => call(params.name, params.arguments ?? {}));
 
   return server;
 }
@@ -80,10 +88,7 @@ function assertPost(req: Request): void {
  * reads the original body itself and answers its own JSON-RPC parse error.
  */
 async function readJsonRpcBody(req: Request): Promise<unknown> {
-  // SEC7-178: bound the MCP body read by the active request deadline and rethrow TimeoutError.
-  const raw = await untilRequestDeadline(req.clone().text(), () => {
-    throw new TimeoutError();
-  });
+  const raw = await readBodyText(req.clone());
   try {
     return JSON.parse(raw);
   } catch {

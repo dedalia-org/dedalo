@@ -93,28 +93,6 @@ The default value is 'false', which allows the application language and data lan
 DEDALO_DATA_LANG_SYNC=false
 \`\`\``,
 	},
-	DEDALO_DATA_NOLAN: {
-		type: 'string',
-		scope: 'operator',
-		default: 'lg-nolan',
-		heading: 'Defining data without language (no lang)',
-		typeLabel: 'string',
-		doc: `!!! info "Renamed — was \`DATA_NOLAN\`"
-    The key now carries its v6 name and the \`DEDALO_\` prefix of its siblings. The old spelling is retired — if it is still in your \`.env\`, the server appends
-    the new key with the same value at its next start (a code update does it before the swap);
-    the old line is kept and configures nothing. Set in the process environment (a systemd
-    unit, a container) it cannot be renamed: the server refuses to boot, naming every such key.
-
-This parameter defines the tld used by Dédalo to tag data without translation possibility.
-
-Dédalo is multi language by default, all information could be translated to other languages that the main lang, but some data is not susceptible to be translated, like numbers, dates or personal names. In these cases Dédalo defines this kind of data as "not translatable" with the specific tld define in this parameter.
-
-By default and for global Dédalo definition for non translatable data this tld is: \`lg-nolan\`
-
-\`\`\`bash
-DEDALO_DATA_NOLAN="lg-nolan"
-\`\`\``,
-	},
 	DEDALO_APPLICATION_LANGS: {
 		required: true,
 		installSentinel: { 'lg-eng': 'English' },
@@ -129,7 +107,9 @@ DEDALO_DATA_NOLAN="lg-nolan"
 		heading: 'Defining application languages',
 		typeLabel: 'object',
 		typeSuffix: '(a JSON map of `lg-*` code → label)',
-		doc: `This parameter defines the languages that Dédalo will use for the data and user interface. Dédalo is a true multi-language application, any text field can be defined as translatable and this configuration define the languages that the installation will use to store and translate text data. When the user select one of those languages Dédalo will change the data showed or the user interface, so it will render all data with this new language.
+		doc: `This parameter defines the languages of the user interface: the options of the interface language selector, each with the name shown for it. The texts of the interface and the names of the fields appear in the language the user selects.
+
+It does NOT open a language for the data. The languages the records are written in are \`DEDALO_PROJECTS_DEFAULT_LANGS\`: a language that is only in this list gives an interface in that language, and no value can be stored in it. One tool reads it too: the text recognition (OCR) of a PDF offers the languages of this list that have their recognition model installed.
 
 **Required** — the server refuses to boot without a non-empty value. The installer writes it from the working languages picked (\`lg-eng\` and \`lg-spa\` by default).
 
@@ -215,7 +195,9 @@ DEDALO_LANG_EQUIVALENCES='[["lg-cat","lg-vlca"]]'
 		typeLabel: 'bool',
 		doc: `It defines if the menu show or hide the data language selector.
 
-When the selector is showed the user can change the data language independently of the interface language. If the selector is hide the data language is synchronous to the interface language a change in the interface language will be a change in the data language.
+When the selector is shown, users can change the data language from the menu. When it is hidden (\`false\`) they cannot, and nothing else changes: the data language does **not** follow the interface language by itself. A user would then keep typing into the default data language after changing the interface to another one.
+
+To have one language control for both, hide the selector **and** set [DEDALO_DATA_LANG_SYNC](#defining-data-language-sync) to \`true\`.
 
 \`\`\`bash
 DEDALO_DATA_LANG_SELECTOR=true
@@ -300,13 +282,13 @@ DEDALO_STRUCTURE_LANG="lg-spa"
     the old line is kept and configures nothing. Set in the process environment (a systemd
     unit, a container) it cannot be renamed: the server refuses to boot, naming every such key.
 
-This parameter defines the languages that will use for export and publish data.
+This parameter defines the languages the installation catalogues in: the options of the data language selector, the languages a translatable field can be filled in, and the languages a text is looked for in when it is missing in the current one. They are also the languages of an export and, unless \`DEDALO_DIFFUSION_LANGS\` says otherwise, of the publication.
 
 **Required** — the server refuses to boot without it. The installer writes it from the working languages picked (\`lg-eng\`, \`lg-spa\` by default).
 
-This definition control the amount of languages that will be processed to export data or publish data in the publication process.
+**Removing a language closes it for cataloguing.** The texts already stored in it stay in the database, but the language leaves the selector, and a new value in it is refused (*the language is not one this installation declares*). Put the language back to open it again. The default data language (\`DEDALO_DATA_LANG_DEFAULT\`) and the declared equivalents (\`DEDALO_LANG_EQUIVALENCES\`) of a language that stays in the list are always open.
 
-When Dédalo export data or publish data, it check the languages of every field of every record to create a fixed version of the data with the language processed or his own correspondences of the main languages when the data is not available in the current language. This parameter reduce the amount languages used in those processes.
+To publish fewer languages than you catalogue in, do not shorten this list: set \`DEDALO_DIFFUSION_LANGS\`.
 
 \`\`\`bash
 DEDALO_PROJECTS_DEFAULT_LANGS=[ "lg-spa", "lg-cat", "lg-eng"]

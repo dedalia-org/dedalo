@@ -10,7 +10,7 @@
  * minus links, archives and removal. Every child process goes through src/exec.ts.
  *
  * ROOT NEVER FOLLOWS A LINK IT DID NOT CREATE. Some managed paths sit inside directories the
- * agent owns (releases/, staging/, shared/ inside publication_api/<api>/), so between
+ * agent owns (releases/, staging/, links/ of an API's tree), so between
  * observeHost and apply the agent could swap one for a symlink. Every hostIo door therefore:
  *   1. re-verifies, at apply time, every ancestor below the trust root: a real directory
  *      (lstat, not a link), and — all but the immediate parent — root-owned and not
@@ -64,14 +64,15 @@ import {
   rmSync,
   statSync,
   symlinkSync,
-  writeSync,
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import type { ExecResult, FapolicydExec, ProvisionExec } from '../exec';
 import { fapolicydExec, listedScratchInstances, provisionExec, SELINUX_IMPORT_TEMP_NAME } from '../exec';
 import { probeAppendOnly } from '../instance/roots';
-import { HOST_MAP_FILE, HOST_MAP_RESULT_FILE } from '../rules/host_map';
+import { HOST_MAP_BINDINGS_FILE, HOST_MAP_FILE, HOST_MAP_RESULT_FILE, withoutBindings } from '../rules/host_map';
+import { MAX_RULES_BYTES } from '../rules/rules_apply_main';
 import { RELOAD_ACTIVE_POLL } from '../rules/txn';
+import { writeAllSync } from '../write_all';
 import type { AccountGroups } from './access';
 import type { RuntimeLinkFacts, RuntimeRootEntry, RuntimeTreeEntry } from './agent_runtime';
 import { AGENT_RUNTIME_BUN, AGENT_RUNTIME_BUNFIG, AGENT_RUNTIME_VERSION_FILE, digestOfFileHashes, PROVISION_TEMP_SUFFIX, runtimeFileSet, runtimeLinkVerdict } from './agent_runtime';
@@ -81,10 +82,10 @@ import { instanceRuntimeDirs } from './fapolicyd_instance';
 import { flockIo } from './flock';
 import { IDENTITIES_FILE, MAP_RENDERER_FILES, MAP_RENDERER_VERSION_FILE, rendererDigest } from './host_map_renderer';
 import { isNetworkFs, mountOf, parseMountinfo } from './init/parse/mounts';
-import { parseGetenforce, parseGetsebool, parseRestoreconDryRun, parseSelinuxConfig, parseSemanageFcontextLocal, parseSemanagePorts, parseSemoduleList, readEquivalences, equivalenceFiles, singlePorts, tcpPortTypes } from './init/parse/selinux';
+import { equivalenceFiles, parseGetenforce, parseGetsebool, parseRestoreconDryRun, parseSelinuxConfig, parseSemanageFcontextLocal, parseSemanagePorts, parseSemoduleList, readEquivalences, singlePorts, tcpPortTypes } from './init/parse/selinux';
 import { parseSystemdVersion } from './init/parse/systemd';
 import type { AgentLayout } from './layout';
-import { APACHE_DUMP_CANDIDATES, FAPOLICYD_GROUP, MODES, PUBHOST_GROUP } from './layout';
+import { FAPOLICYD_GROUP, MODES, PUBHOST_GROUP, pickApacheDumpBinary } from './layout';
 import type { LockHandle, LockIo } from './lock';
 import { acquireHostLockSync } from './lock';
 import type {
@@ -96,6 +97,7 @@ import type {
   FapolicydUpdateAction,
   HostLockRef,
   HostState,
+  MapUnbindAction,
   PathFacts,
   PinExpectation,
   RemoveAction,
@@ -116,9 +118,11 @@ import {
   describe,
   extraDirectories,
   fapolicydLoadedPath,
+  formerLocks,
   hostDirTemp,
   hostLockFiles,
   managedUnitNames,
+  mediaRulesPaths,
   PlanRefused,
   POLKIT_DAEMON_USER,
   RENDERERS,
@@ -128,16 +132,20 @@ import {
   trustProblem,
   VALIDATED_BACKUP_SUFFIX,
   VALIDATED_CREATED_SUFFIX,
+  v2EnvPath,
 } from './plan';
 import type { Renderer } from './render/types';
 import { PENDING_FACTS } from './render/types';
 import { webIncludePath } from './render/web_include';
-import { parseRecord, recordPath, recordWatch } from './retire';
-import { renderRestartOwed, RESTART_OWED_MODE, restartOwedPath } from './restart_owed';
+import { RESTART_OWED_MODE, renderRestartOwed, restartOwedPath } from './restart_owed';
+import { formerV2Unit, parseRecord, recordPath, recordWatch, unionRecordText } from './retire';
 import { RULES_APPLIER_CONFIG_FILE, RULES_APPLIER_FILES, RULES_APPLIER_VERSION_FILE } from './rules_applier';
 import { isHomeLayout, NO_EQUIVALENCES, restoreconTargets, SELINUX_BOOLEANS } from './selinux';
 import type { SelinuxModuleObserved } from './selinux_module';
 import { NO_MODULE, SELINUX_MODULE_NAME, SELINUX_MODULE_PRIORITY, selinuxModulePath } from './selinux_module';
+import type { V2CurrentMoveAction, V2EnvMoveAction, V2MoveObserved, V2MovePaths, V2ReleaseMoveAction, V2TreeRetireAction } from './v2_move';
+import { keepReason, observeV2Move, v2MovePaths } from './v2_move';
+import { moveCurrent, moveEnv, moveRelease, V2_MOVE_READER } from './v2_move_io';
 import { webReferencePresent } from './web_reference';
 
 /** Suffix of the temp file a write goes through. `removeTemp` refuses anything else. */
@@ -163,7 +171,7 @@ export interface ProvisionIo {
    * (withPinnedDir); hostIo refuses such a path without one.
    */
   mkdir(path: string, mode: number, pin?: PinExpectation): void;
-  /** Writes tempPath(path) — an unpredictable name (SEC7-063) — exclusively; returns it. */
+  /** Writes tempPath(path) — an unpredictable name (SEC7-063) — exclusively, once an interrupted run's are cleared; returns it. */
   writeTemp(path: string, body: string, mode: number): string;
   /**
    * `<dir>/<name>` in a new directory of its own beside `path` (0700, an unpredictable name made
@@ -177,6 +185,8 @@ export interface ProvisionIo {
   chmod(path: string, mode: number, pin?: PinExpectation): void;
   rename(from: string, to: string): void;
   removeTemp(path: string): void;
+  /** A root record's text, never through a link; null = absent. Any other failure throws. */
+  readRecord(path: string): string | null;
   /** Sets the append-only attribute on the file itself (the audit trail), never a link target. */
   appendOnly(path: string): void;
   /** base64url of `bytes` random bytes. Returned to the writer and nothing else. */
@@ -209,6 +219,16 @@ export interface ProvisionIo {
    * `fapolicyd-update` ops. Absent = those ops FAIL naming it (the file changed; the daemon was not told).
    */
   readonly fapolicydExec?: FapolicydExec;
+  /** The API v2 move's doors (v2_move.ts; v2_move_io.ts). Absent = those ops FAIL naming it. */
+  readonly v2Move?: V2MoveDoors;
+}
+
+/** Bytes, never text: the environment holds the site's database credentials and is carried, not read. */
+export interface V2MoveDoors {
+  moveEnv(action: V2EnvMoveAction): void;
+  moveRelease(action: V2ReleaseMoveAction): void;
+  moveCurrent(action: V2CurrentMoveAction): void;
+  observe(paths: V2MovePaths): V2MoveObserved;
 }
 
 export interface ActionOutcome {
@@ -324,12 +344,12 @@ function checked(label: string, result: ExecResult): void {
   }
 }
 
-function said(result: ExecResult): string {
+export function said(result: ExecResult): string {
   return firstLine(result.stderr, OUTPUT_LINE_CAP) || firstLine(result.stdout, OUTPUT_LINE_CAP) || 'no output';
 }
 
 /** The host web lock (spec S12 3), exclusive, through the io's flock door. Throws when the io has none. */
-function takeWebLock(io: ProvisionIo, ref: HostLockRef): LockHandle {
+export function takeWebLock(io: ProvisionIo, ref: HostLockRef): LockHandle {
   if (io.lockIo === undefined) {
     throw new Error('apply: this io has no lock door — the host web lock cannot be taken, so nothing is configtested or reloaded');
   }
@@ -337,26 +357,37 @@ function takeWebLock(io: ProvisionIo, ref: HostLockRef): LockHandle {
 }
 
 /** The configtest a validator or a reload rollback runs. */
-function configtest(io: ProvisionIo, target: { readonly kind: 'web'; readonly server: 'apache' | 'nginx'; readonly bin: string } | { readonly kind: 'fpm'; readonly bin: string }): ExecResult {
+export function configtest(io: ProvisionIo, target: { readonly kind: 'web'; readonly server: 'apache' | 'nginx'; readonly bin: string } | { readonly kind: 'fpm'; readonly bin: string }): ExecResult {
   return target.kind === 'web' ? io.exec.webConfigtest(target.bin, target.server) : io.exec.fpmConfigtest(target.bin);
 }
 
-/** Removes a file through the one removal door: renamed to the provisioner temp name, then removeTemp. */
 /**
  * A root copy's leftover (plan.ts RemoveLeftoverAction). One that is itself a provisioner temp
- * (`x.dedalo-provision.tmp`, left by an install killed mid-file) is removed as one, never renamed:
- * the removal of `x` — earlier by name — renames onto that name and takes it, so it may be gone
- * already (review v2 #2: its rename then failed ENOENT and the migration's first apply failed).
+ * (`x.dedalo-provision.tmp`, left by an install killed mid-file) is removed as one, never renamed.
  */
 function removeLeftover(io: ProvisionIo, path: string): void {
   if (path.endsWith(TEMP_SUFFIX)) io.removeTemp(path);
   else removeThroughTemp(io, path);
 }
 
-function removeThroughTemp(io: ProvisionIo, path: string): void {
-  const temp = `${path}${TEMP_SUFFIX}`;
-  io.removeTemp(temp);
-  io.rename(path, temp);
+/** The longest entry name a removal's temp name repeats: with tempPath's own parts it stays under NAME_MAX (255 bytes). */
+const REMOVAL_NAME_CAP = 180;
+
+/**
+ * Removes an entry through the one removal door: renamed to a fresh provisioner temp name beside it,
+ * then removeTemp. The entry may be a stranger's (the `contrib/` sweep), so nothing of it may fail the
+ * removal, which would skip every later action of this and each next run (RDA-930): a name too long
+ * to take the suffix is not repeated, and an entry its owner removed meanwhile is a removal done.
+ */
+export function removeThroughTemp(io: ProvisionIo, path: string): void {
+  const name = basename(path);
+  const temp = tempPath(join(dirname(path), Buffer.byteLength(name) > REMOVAL_NAME_CAP ? 'removed' : name));
+  try {
+    io.rename(path, temp);
+  } catch (error) {
+    if (errno(error) === 'ENOENT') return;
+    throw error;
+  }
   io.removeTemp(temp);
 }
 
@@ -364,7 +395,9 @@ function removeThroughTemp(io: ProvisionIo, path: string): void {
  * THE POST-RENAME INSTALL (spec §5.9, twin of installValidatedSudoers) for a web/fpm-validated
  * file, under the host web lock: keep the previous bytes as `<path>.dedalo-provision.bak` (or mark
  * a create), rename the new file into place, run the server's configtest; on failure restore and
- * run configtest again, reporting both exits. The rollback stays until the reload succeeded.
+ * run configtest again, reporting both exits. The rollback stays until the reload succeeded. A rollback
+ * that already stands (`action.unloaded`) is of the last state the server LOADED: it is kept, only the
+ * file it never loaded is replaced, and a failure goes back to the loaded one (RDA-817).
  */
 function installValidatedPostRename(action: WriteAction, temp: string, io: ProvisionIo): void {
   const validator = action.validator;
@@ -382,25 +415,47 @@ function installValidatedPostRename(action: WriteAction, temp: string, io: Provi
   try {
     const backup = `${action.path}${BACKUP_SUFFIX}`;
     const marker = `${action.path}${CREATED_SUFFIX}`;
-    const hadPrevious = action.disposition === 'rewrite';
-    if (hadPrevious) io.rename(action.path, backup);
-    else writeAtomic(io, marker, '', 0o600, action.uid, action.gid);
+    const rollback = action.unloaded ?? action.disposition;
+    if (action.unloaded === undefined) keepRollback(action, io, backup, marker);
     try {
       io.rename(temp, action.path);
     } catch (error) {
-      if (hadPrevious) io.rename(backup, action.path);
-      else removeThroughTemp(io, marker);
+      if (action.unloaded === undefined) dropKept(action, io, backup, marker);
       io.removeTemp(temp);
       throw error;
     }
     const first = configtest(io, validator);
     if (first.code === 0) return;
-    restoreValidated(io, { path: action.path, disposition: action.disposition });
+    restoreValidated(io, { path: action.path, disposition: rollback });
     const again = configtest(io, validator);
     throw new Error(
       `${validator.bin} -t exited ${first.code} with the new ${action.label} in place (${said(first)}); the previous ` +
         `state was restored and ${validator.bin} -t then exited ${again.code}${again.code === 0 ? '' : ` (${said(again)})`}`,
     );
+  } finally {
+    lock.release();
+  }
+}
+
+/** What a failure goes back to: the file the server runs, moved aside, or the mark that there was none. */
+function keepRollback(action: WriteAction, io: ProvisionIo, backup: string, marker: string): void {
+  if (action.disposition === 'rewrite') io.rename(action.path, backup);
+  else writeAtomic(io, marker, '', 0o600, action.uid, action.gid);
+}
+
+/** keepRollback undone: the new file never took its place. */
+function dropKept(action: WriteAction, io: ProvisionIo, backup: string, marker: string): void {
+  if (action.disposition === 'rewrite') io.rename(backup, action.path);
+  else removeThroughTemp(io, marker);
+}
+
+/** Clears map bindings under the host web lock, from what the file holds THEN (plan.ts MapUnbindAction). */
+function unbindMap(action: MapUnbindAction, io: ProvisionIo): boolean {
+  const lock = takeWebLock(io, action.lock);
+  try {
+    const body = withoutBindings(io.readRecord(action.path), action.instances);
+    if (body !== null) writeAtomic(io, action.path, body, action.mode, action.uid, action.gid);
+    return body !== null;
   } finally {
     lock.release();
   }
@@ -510,8 +565,36 @@ function retireTree(action: RemoveTreeAction, io: ProvisionIo): void {
   checked(`rm -rf ${action.temp}`, io.exec.removeTree(action.temp));
 }
 
+function v2MoveDoors(io: ProvisionIo): V2MoveDoors {
+  if (io.v2Move === undefined) throw new Error('apply: this io cannot move API v2 out of the state root — nothing of it was moved');
+  return io.v2Move;
+}
+
+/** `current` follows the old one as the plan read it. A push or a rollback the agent took since: stopped here, before anything runs from the new place. */
+function moveV2Current(action: V2CurrentMoveAction, io: ProvisionIo): void {
+  const serving = v2MoveDoors(io).observe(action.paths).oldCurrent;
+  if (serving !== action.id) {
+    throw new Error(`the agent switched API v2 from release ${action.id} to ${serving ?? 'none'} while this apply ran — '${action.path}' was not moved, and v2 still runs from the old place: run provision apply again`);
+  }
+  v2MoveDoors(io).moveCurrent(action);
+}
+
+/**
+ * The old API v2 tree goes (v2_move.ts, step 4), judged at this moment, not at the plan's: v2 is seen
+ * running (restarted on the new place just above), and everything the old tree holds is in the new one.
+ */
+function retireV2Tree(action: V2TreeRetireAction, io: ProvisionIo): void {
+  const again = `'${action.path}' is kept, and nothing of it is lost`;
+  if (action.unit !== null && !staysActive(io, action.unit)) {
+    throw new Error(`${action.unit} is not running from the new place — ${again}: read why (journalctl -u ${action.unit}), then run provision apply again`);
+  }
+  const keep = keepReason(v2MoveDoors(io).observe(action.paths));
+  if (keep !== null) throw new Error(`${again}: ${keep}; run provision apply again`);
+  retireTree({ op: 'remove-tree', path: action.path, temp: action.temp, uid: action.uid, gid: action.gid, resume: false }, io);
+}
+
 /** True when `unit` stayed active for the whole poll (spec §5.9: an inactive unit after a reload is a failure). */
-function staysActive(io: ProvisionIo, unit: string): boolean {
+export function staysActive(io: ProvisionIo, unit: string): boolean {
   const sleep = io.sleepSync?.bind(io) ?? ((ms: number) => Bun.sleepSync(ms));
   for (let attempt = 0; attempt < RELOAD_POLL.count; attempt += 1) {
     if (!io.exec.unitState(unit).active) return false;
@@ -620,11 +703,29 @@ function run(action: Action, io: ProvisionIo, written: string[]): void {
       if (action.validator !== undefined) retireValidated(action, io);
       else removeThroughTemp(io, action.path);
       return;
+    case 'map-unbind':
+      if (unbindMap(action, io)) written.push(action.path);
+      return;
     case 'remove-leftover':
       removeLeftover(io, action.path);
       return;
     case 'remove-tree':
       retireTree(action, io);
+      return;
+    case 'v2-env-move':
+      v2MoveDoors(io).moveEnv(action);
+      written.push(action.path);
+      return;
+    case 'v2-release-move':
+      v2MoveDoors(io).moveRelease(action);
+      written.push(action.path);
+      return;
+    case 'v2-current-move':
+      moveV2Current(action, io);
+      written.push(action.path);
+      return;
+    case 'v2-tree-retire':
+      retireV2Tree(action, io);
       return;
     case 'provision-record':
       writeAtomic(io, action.path, action.body, MODES.provisionRecord.mode, action.uid, action.gid);
@@ -729,13 +830,25 @@ export function semanageImport(
 }
 
 /**
- * THE OWED RESTARTS, written down before the files that oblige them (restart_owed.ts). An instance directory that
- * does not exist yet has no running unit that read anything from it: nothing is recorded there. True = recorded.
+ * THE OWED SERVICE ACTIONS, written down before the files that oblige them (restart_owed.ts), in an instance
+ * directory that exists (cli.ts step 0). True = recorded.
  */
 export function recordOwedRestarts(layout: AgentLayout, host: HostState, io: ProvisionIo, units: readonly string[]): boolean {
-  if (units.length === 0 || !host.paths.has(layout.instanceDir)) return false;
+  if (units.length === 0) return false;
   writeAtomic(io, restartOwedPath(layout), renderRestartOwed(units), RESTART_OWED_MODE, host.users.get('root') ?? 0, host.groups.get('root') ?? 0);
   return true;
+}
+
+/**
+ * WHAT THIS APPLY WILL HAVE PROVISIONED, beside what was, on the host before its first retirable file (retire.ts): a
+ * run that stops leaves a record of everything it may have made. The plan's last action reduces it to what is.
+ */
+export function recordProvisioning(host: HostState, io: ProvisionIo, actions: readonly Action[]): void {
+  const last = actions.find(action => action.op === 'provision-record');
+  if (last === undefined) return;
+  const text = host.contents.get(last.path) ?? undefined;
+  const body = unionRecordText(text, last.body);
+  if (body !== text) writeAtomic(io, last.path, body, MODES.provisionRecord.mode, last.uid, last.gid);
 }
 
 /** The whole apply succeeded: nothing is owed any more. */
@@ -814,7 +927,7 @@ export function lockHostProvision(
     }
     if (facts.type !== 'dir' || facts.uid !== ids.rootUid || (facts.mode & 0o7777) !== row.mode) {
       throw new PlanRefused(layout.instance, [
-        `'${path}' (host-wide) is not a ${row.mode.toString(8)} directory owned by root — a host-wide anomaly; it is never chowned`,
+        `'${path}' (host-wide) is not a ${row.mode.toString(8)} directory owned by root — a host-wide anomaly; it is never chowned${path === layout.host.locksDir ? formerLocks(layout) : ''}`,
       ]);
     }
   }
@@ -998,25 +1111,6 @@ export function withPinnedDir<T>(expect: PinExpectation, rootUid: number, fn: ()
 }
 
 /**
- * Writes EVERY byte of `bytes` through `fd`: write(2) on a regular file may return a SHORT count (a
- * filling disk answers part of the write; the ENOSPC only comes on the NEXT call), so a single
- * writeSync whose count is dropped can fsync and rename a truncated file into place. A short write
- * is continued, never dropped; the error the continuation meets is thrown to the caller (who
- * removes its temp); a call that writes nothing is refused, never spun on. THE ONE copy — every
- * write door of the provisioner (hostIo) and of init (init/host_io.ts) writes with it.
- */
-export function writeAllSync(fd: number, bytes: Uint8Array): void {
-  let offset = 0;
-  while (offset < bytes.length) {
-    const written = writeSync(fd, bytes, offset, bytes.length - offset);
-    if (written <= 0) {
-      throw new Error(`write made no progress at byte ${offset} of ${bytes.length}: refusing to leave a short file`);
-    }
-    offset += written;
-  }
-}
-
-/**
  * fsync a DIRECTORY, so the entries a rename created or moved in it survive a power cut with the
  * bytes the file's own fsync already forced. Best-effort durability, never a correctness
  * condition: a directory that cannot be opened (O_NOFOLLOW: never through a link), or a
@@ -1071,11 +1165,24 @@ function tempPath(path: string): string {
   return `${path}.${process.pid}.${randomBytes(6).toString('hex')}${TEMP_SUFFIX}`;
 }
 
+/**
+ * What a write of `path` killed before its rename left beside it (tempPath's names, exactly). The name
+ * is random, so nothing else would ever clear one — and logrotate, for one, reads every file of its
+ * directory (RDA-454). Only this run writes here: provisioners are serialized by the host provision lock.
+ */
+function clearStaleTemps(path: string): void {
+  const [dir, name] = [dirname(path), basename(path)];
+  for (const entry of listOrNull(dir) ?? []) {
+    if (!entry.startsWith(`${name}.`) || !entry.endsWith(TEMP_SUFFIX)) continue;
+    if (/^\.\d+\.[0-9a-f]{12}$/.test(entry.slice(name.length, -TEMP_SUFFIX.length))) rmSync(join(dir, entry), { force: true, recursive: true });
+  }
+}
+
 /** Every byte of `body` in a file this call creates, synced; a file that does not hold them all is removed. */
 function writeNewFile(path: string, body: string, mode: number): void {
   const fd = openSync(path, FS.O_WRONLY | FS.O_CREAT | FS.O_EXCL | FS.O_NOFOLLOW, mode);
   try {
-    writeAllSync(fd, Buffer.from(body, 'utf8'));
+    writeAllSync(fd, body);
     fsyncSync(fd);
   } catch (error) {
     closeSync(fd);
@@ -1106,7 +1213,17 @@ export function hostIo(exec: ProvisionExec = provisionExec(), options: HostDoorO
     }
     withPinnedDir(pin, rootUid, () => fn(basename(path)), 'apply', options.onPinned);
   };
+  const v2Move = { rootUid, safeParent, fsyncDir, returnDir: returnDirOf };
   return Object.freeze({
+    v2Move: Object.freeze({
+      moveEnv(action: V2EnvMoveAction): void {
+        clearStaleTemps(action.path);
+        moveEnv(action, v2Move, tempPath(action.path));
+      },
+      moveRelease: (action: V2ReleaseMoveAction) => moveRelease(action, v2Move),
+      moveCurrent: (action: V2CurrentMoveAction) => moveCurrent(action, v2Move),
+      observe: (paths: V2MovePaths) => observeV2Move(paths, V2_MOVE_READER),
+    }),
     mkdir(path: string, mode: number, pin?: PinExpectation): void {
       dirDoor(path, pin, entry => {
         mkdirSync(entry, { mode });
@@ -1119,13 +1236,14 @@ export function hostIo(exec: ProvisionExec = provisionExec(), options: HostDoorO
     },
     writeTemp(path: string, body: string, mode: number): string {
       safeParent(path);
+      clearStaleTemps(path);
       const temp = tempPath(path);
-      rmSync(temp, { force: true, recursive: true });
       writeNewFile(temp, body, mode);
       return temp;
     },
     writeTempNamedAs(path: string, name: string, body: string, mode: number): string {
       safeParent(path);
+      clearStaleTemps(path);
       const dir = tempPath(path);
       // Exclusive: an entry already there (EEXIST) is never entered, and the mode admits root alone.
       mkdirSync(dir, { mode: 0o700 });
@@ -1165,6 +1283,16 @@ export function hostIo(exec: ProvisionExec = provisionExec(), options: HostDoorO
         throw error;
       }
       rmSync(path, { force: true });
+    },
+    readRecord(path: string): string | null {
+      safeParent(path);
+      if (facts(path, true) === null) return null;
+      let text: string | null = null;
+      onDescriptor(path, 0, (fd, stats) => {
+        if (stats.isFile() && stats.uid === rootUid) text = readFileSync(fd, 'utf8');
+      });
+      if (text === null) throw new Error(`apply: refusing '${path}': it is not a regular file of root's`);
+      return text;
     },
     appendOnly(path: string): void {
       safeParent(path);
@@ -1353,11 +1481,6 @@ function observeSelinux(
       if (value !== null) booleans[name] = value;
     }
   }
-  let mediaLabelable = true;
-  if (layout.media.root !== null) {
-    const mount = mountOf(layout.media.root, parseMountinfo(readText('/proc/self/mountinfo') ?? ''));
-    mediaLabelable = mount === null || !isNetworkFs(mount.fsType) || mount.seclabel;
-  }
   const state = readText(selinuxPaths(layout).stateFile);
   const module = observeModule(exec, listed);
   const base: SelinuxObserved = {
@@ -1370,7 +1493,7 @@ function observeSelinux(
     pending: [],
     state,
     booleans,
-    mediaLabelable,
+    mediaLabelable: mediaLabelable(layout, readText),
     module,
   };
   if (mode === 'disabled') return base;
@@ -1384,6 +1507,12 @@ function observeSelinux(
 }
 
 /** The provisioner's policy module as the store holds it: every row of its name, and what -E extracts at 400. */
+function mediaLabelable(layout: AgentLayout, readText: (path: string) => string | null): boolean {
+  if (layout.media.root === null) return true;
+  const mount = mountOf(layout.media.root, parseMountinfo(readText('/proc/self/mountinfo') ?? ''));
+  return mount === null || !isNetworkFs(mount.fsType) || mount.seclabel;
+}
+
 function observeModule(exec: ProvisionExec, listed: (result: ExecResult, what: string) => string): SelinuxModuleObserved {
   const rows = parseSemoduleList(listed(exec.semoduleList(), 'semodule --list-modules=full')).filter(row => row.name === SELINUX_MODULE_NAME);
   if (rows.length === 0) return NO_MODULE;
@@ -1403,8 +1532,8 @@ function observeModule(exec: ProvisionExec, listed: (result: ExecResult, what: s
 function observeWebReference(layout: AgentLayout, exec: ProvisionExec, isFile: (path: string) => boolean): boolean | null {
   const include = webIncludePath(layout);
   if (layout.web.server === 'apache') {
-    const bin = APACHE_DUMP_CANDIDATES.find(isFile);
-    if (bin === undefined) return null;
+    const bin = pickApacheDumpBinary(isFile);
+    if (bin === null) return null;
     const dump = exec.apacheIncludes(bin);
     return dump.code === 0 ? webReferencePresent('apache', `${dump.stdout}\n${dump.stderr}`, include) : null;
   }
@@ -1440,11 +1569,11 @@ function ownRendererDigest(layout: AgentLayout, closure: readonly string[] = MAP
 }
 
 /** A regular file's bytes through an O_NOFOLLOW descriptor, or null (absent, a link, not a file, unreadable). */
-function readNoFollow(path: string): Buffer | null {
+function readNoFollow(path: string, max = Number.POSITIVE_INFINITY): Buffer | null {
   let bytes: Buffer | null = null;
   try {
     onDescriptor(path, 0, (fd, stats) => {
-      if (stats.isFile()) bytes = readFileSync(fd);
+      if (stats.isFile() && stats.size <= max) bytes = readFileSync(fd);
     });
   } catch {
     return null;
@@ -1583,6 +1712,9 @@ function observeScratchInstances(layout: AgentLayout, exec: ProvisionExec): Pick
   return listing.code === 0 ? { scratchInstances: listedScratchInstances(listing.stdout, layout.v2.unit) } : {};
 }
 
+/** Undeclared contrib/ entries one run judges (SEC7-063); the rest wait for the next. */
+const CONTRIB_SCAN_CAP = 1024;
+
 export function observeHost(
   layout: AgentLayout,
   exec: ProvisionExec = provisionExec(),
@@ -1608,6 +1740,8 @@ export function observeHost(
     join(layout.rulesApplierRoot, RULES_APPLIER_CONFIG_FILE),
     layout.serviceTokenPath,
     layout.state.auditFile,
+    ...mediaRulesPaths(layout).flatMap(paths => [paths.live, ...paths.companions]),
+    v2EnvPath(layout),
     ...artifactPaths,
     ...validatedMarkers,
     layout.web.configtestBin,
@@ -1632,7 +1766,10 @@ export function observeHost(
   const record = recordPath(layout);
   const recordFacts = facts(record, true);
   const recorded = recordWatch(parseRecord(recordFacts?.type === 'file' ? readOrNull(record) : undefined) ?? { v: 1, artifacts: [], trees: [] });
-  watched.push(record, ...recorded.paths);
+  // A v2 unit under a former name (retire.ts formerV2Unit): read, so that plan() can tell it is this instance's.
+  const formerUnit = formerV2Unit(layout, facts(layout.envFile)?.type === 'file' ? readOrNull(layout.envFile) : undefined);
+  const formerUnits = formerUnit === null ? [] : [formerUnit.path];
+  watched.push(record, ...recorded.paths, ...formerUnits);
   // Relabel targets the plan does not create (spec S9): a shared media root.
   if (layout.media.root !== null) watched.push(layout.media.root);
   const mapManaged = layout.web.server === 'nginx' && layout.web.nginxMap === 'conf_d';
@@ -1647,9 +1784,11 @@ export function observeHost(
     if (found) paths.set(path, found);
   }
   const agentTree = walkAgentTree(layout.agentDir, options.agentTreeCap ?? AGENT_TREE_WALK_CAP, paths);
-  for (const path of observedContentPaths(layout, artifactPaths, recorded.files)) {
+  for (const path of observedContentPaths(layout, artifactPaths, [...recorded.files, ...formerUnits])) {
     if (paths.get(path)?.type === 'file') contents.set(path, readOrNull(path));
   }
+  // The media include may be the agent's own (plan.ts takeOverMediaRules): never through a link, never past its bound.
+  for (const { live } of mediaRulesPaths(layout)) if (paths.has(live)) contents.set(live, readNoFollow(live, MAX_RULES_BYTES)?.toString('utf8') ?? null);
   const users = new Map<string, number>();
   // No v1 account on a v2-only instance.
   const accounts = [layout.identity.agentUser, ...(layout.v1 === null ? [] : [layout.v1.user]), layout.identity.v2User];
@@ -1696,7 +1835,11 @@ export function observeHost(
   const selinux = observeSelinux(layout, exec, readText, exists);
   let siblings: SiblingFacts[] | undefined;
   if (options.siblings !== undefined) {
-    siblings = options.siblings.map(sibling => ({ layout: sibling.layout, agentUid: exec.userId(sibling.layout.identity.agentUser) }));
+    siblings = options.siblings.map(sibling => ({
+      layout: sibling.layout,
+      agentUid: exec.userId(sibling.layout.identity.agentUser),
+      ...(selinux.mode === 'absent' ? {} : { mediaLabelable: mediaLabelable(sibling.layout, readText) }),
+    }));
   }
   let contributions: ContributionFacts[] | undefined;
   // root's uid: the owner every root copy's `current` must have (runtimeLinkVerdict).
@@ -1706,20 +1849,24 @@ export function observeHost(
   if (mapManaged) {
     contributions = [];
     try {
-      const names = readdirSync(layout.host.nginxContribDir).sort();
-      // SEC7-063: cap scanned contrib/ entries in observeHost to prevent unbounded readdir+lstat DoS.
-      for (const name of names.slice(0, 1024)) {
+      // SEC7-063: the lstat work of one run is capped — but never for the DECLARED names (RDA-492: a
+      // flood that sorts first hid this instance's own contribution, and root wrote an empty one over it).
+      const own = [layout, ...(options.siblings ?? []).map(sibling => sibling.layout)].map(each => `${each.instance}.json`);
+      const others = readdirSync(layout.host.nginxContribDir).sort().filter(name => !own.includes(name));
+      for (const name of [...own, ...others.slice(0, CONTRIB_SCAN_CAP)]) {
         const found = facts(join(layout.host.nginxContribDir, name), true);
         if (found) contributions.push({ name, type: found.type, uid: found.uid });
       }
-    } catch {
-      // absent (created by this plan) or unlistable: nothing to sweep this run
+    } catch (error) {
+      // Absent: created by this plan, every name is free. Unlistable: not observed.
+      if (errno(error) !== 'ENOENT') contributions = undefined;
     }
     const copy = { root: layout.host.mapRendererRoot, link: layout.host.mapRendererDir, label: "root's host map renderer copy" };
     renderer = { ...observeServing(copy, rootUid).facts, ownDigest: ownRendererDigest(layout) };
     hostMap = {
       live: facts(join(layout.host.nginxMapDir, HOST_MAP_FILE), true)?.type === 'file',
       result: readOrNull(join(layout.host.nginxMapDir, HOST_MAP_RESULT_FILE)),
+      bindings: readOrNull(join(layout.host.nginxMapDir, HOST_MAP_BINDINGS_FILE)),
     };
   }
   const auditRotator: HostState['auditRotator'] = {
@@ -1759,6 +1906,7 @@ export function observeHost(
     ...(hostMap === undefined ? {} : { hostMap }),
     ...(fapolicyd === undefined ? {} : { fapolicyd }),
     ...observeScratchInstances(layout, exec),
+    v2Move: observeV2Move(v2MovePaths(layout), V2_MOVE_READER),
     webReference,
   };
 }

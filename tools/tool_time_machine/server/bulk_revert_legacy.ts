@@ -341,7 +341,9 @@ async function legacyFramePlan(
  */
 async function legacyMainValue(key: RevertKey, row: HistoryRow, live: unknown): Promise<unknown> {
 	const mainData = splitComposed(await canonicalSnapshot(row.data)).main;
-	if (!key.sliced) return mainData;
+	// a NULL row is an EMPTY key — absent, as the undo log reads it: planned as null it never
+	// equals the live key its own revert removed (RDA-1486)
+	if (!key.sliced) return mainData ?? undefined;
 	const { items, adoptsLangless } = preBatchLangSlice(mainData, key.lang, row.lang);
 	const liveItems = Array.isArray(live) ? live : [];
 	const mergeBase = adoptsLangless ? liveItems.filter((item) => !isLanglessItem(item)) : liveItems;

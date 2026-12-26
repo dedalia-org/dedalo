@@ -55,6 +55,9 @@ sits next to these neighbouring client subsystems:
   the inspector tool buttons, selection info, element-info block, project block,
   relation list, time-machine list, component history, activity feed and the
   bottom "view record data" / register-download buttons.
+- **Switch the record to its graph** — the graph button calls `section.switch_view`: the
+  write under way ends first, unsaved text is saved, and the user is asked about what
+  could not be saved before the form is taken down.
 - **React to the active component** — on the `activate_component` event swap the
   element-info block from *section* info to *component* info, load that
   component's history, and (in developer mode) re-point an open ontology window.
@@ -88,8 +91,8 @@ it renders is read straight off the caller, *not* re-fetched:
   `view` / `rqo` — identity, paginator and the `read_raw` RQO.
 
 The inspector issues its own API calls for three things: the raw-record
-fetch (`get_raw_record`), the on-demand `service_time_machine` /
-`relation_list` instances, and the record's created / modified / published
+fetch (`get_raw_record`), the on-demand Time Machine lists (`dd15` `section`
+instances) and `relation_list`, and the record's created / modified / published
 metadata (`load_record_info`, below).
 
 ### Record info: created, modified, published
@@ -295,8 +298,8 @@ apply_inspector_state(self.inspector, inspector_container) // rail/width before 
 overrides `common.destroy`: it unsubscribes the live
 `update_value_*` token stored on `element_info_container`, then delegates to
 `common.prototype.destroy`. (Event tokens collected in `self.events_tokens` and
-the on-demand `service_time_machine` instance are cleaned up through the common
-destroy / service destroy paths.)
+the on-demand Time Machine lists are cleaned up through the common destroy
+path.)
 
 ## Key methods
 
@@ -355,7 +358,7 @@ event handlers and by the section view.
 | --- | --- | --- |
 | `load_time_machine_list(self, options)` | export | **Serializing entry point.** Skips when the block is collapsed, then hands the build to `load_block` (placeholder + spinner, one task at a time per container); `options.reload` says the data moved. |
 | `load_time_machine_list_instance(self)` | | The actual load: instance a `dd15` `section` (mode `list`, `tm_view` `mini`) for the current record and render it into the Latest-changes body; destroys the previous `tm_list` first. |
-| `load_component_history(self, component)` | export | Instance a `service_time_machine` (view `history`) for the active component + its notes (`rsc329`/`rsc832`) and render it; clears when `component` is null. |
+| `load_component_history(self, component)` | export | Instance a `dd15` `section` (mode `list`, `tm_view` `history`) for the active component + its notes (`rsc329`/`rsc832`) and render it; clears when `component` is null. |
 | `load_record_info(self)` | export | Fetch `dd_utils_api::get_record_info` for the current record (edit mode, saved record only), cache it, fill the rows; drops a stale response. |
 | `fill_record_info_nodes(nodes, record_info)` | export | Write a `record_info` payload into the created / modified / published rows (text only) and release their reserved height. |
 | `format_record_info_date(date)` | export | `YYYY-MM-DD HH:MM:SS` → `DD-MM-YYYY HH:MM:SS`. |
@@ -414,7 +417,7 @@ component's own toolbar instead. See the tool context example in
 ### Time Machine
 
 The "Latest changes" and "Component history" cards are rendered by instancing
-`service_time_machine` (model `service_time_machine`) on demand and calling its
+an ordinary `section` of `dd15` in `list` mode on demand and calling its
 `build()` / `render()`. The inspector never queries `dd15` history directly. The
 component-history loader also pairs the selected component (mode `tm`,
 `fixed_mode`) with the annotation note component (`rsc329` in section `rsc832`),

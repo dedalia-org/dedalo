@@ -34,8 +34,8 @@ The masters' side is unchanged: `dd_utils_api:get_code_update_info` /
 ## Supersedes
 
 The premise of WC-2026-08-08-csp-connect-src-update-masters (the browser fetches the
-master, so the page's `connect-src` must admit it). The derivation it added is still in
-place and is now unused by the client.
+master, so the page's `connect-src` must admit it). The derivation it added was removed
+on 2026-12-23 (owner decision; addendum there).
 
 ## Gates
 

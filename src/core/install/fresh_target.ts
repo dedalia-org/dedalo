@@ -7,12 +7,17 @@
  * non-empty or foreign database is said where its name is typed, in the run's
  * own words. Pure (the measure is db_restore.ts inspectTargetDatabase's).
  * A target that is not UTF8 is refused here too — the ONE encoding policy
- * (database_encoding.ts) every door applies, the boot included (RCY-122).
+ * (database_encoding.ts) every door applies, the boot included (RCY-122) — and so is
+ * one that does not fold accented capitals (RDA-187, this door only).
  * Gates: test/unit/install_existing_install_native.test.ts,
  * test/unit/database_encoding_native.test.ts (a real SQL_ASCII database).
  */
 
-import { createDatabaseStatement, databaseEncodingProblem } from './database_encoding.ts';
+import {
+	createDatabaseStatement,
+	databaseCaseFoldingProblem,
+	databaseEncodingProblem,
+} from './database_encoding.ts';
 import type { TargetDatabaseState } from './db_restore.ts';
 
 /**
@@ -23,13 +28,15 @@ import type { TargetDatabaseState } from './db_restore.ts';
  * anything (RCY-122 review).
  */
 function encodingRefusal(db: string, target: TargetDatabaseState): string | null {
-	const problem = databaseEncodingProblem(db, target.encoding);
+	const encoding = databaseEncodingProblem(db, target.encoding);
+	// the same CREATE DATABASE remedies both: one sentence, the encoding's first
+	const problem = encoding ?? databaseCaseFoldingProblem(db, target.foldsAccentedCase);
 	if (problem === null) return null;
-	if (target.encoding === null) {
+	if ((encoding === null ? target.foldsAccentedCase : target.encoding) === null) {
 		return `${problem} — check that the install role can connect to '${db}', then run again`;
 	}
 	if (!target.emptyForInstall) {
-		return `${problem} — its data must move: dump it, create a UTF8 database (${createDatabaseStatement(db)}) and restore into that`;
+		return `${problem} — its data must move: dump it, create a new database (${createDatabaseStatement(db)}) and restore into that`;
 	}
 	return `${problem} — drop it and create it again: ${createDatabaseStatement(db)}`;
 }

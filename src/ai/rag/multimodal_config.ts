@@ -1,5 +1,10 @@
 import { DedaloError } from '../../core/errors/index.ts';
-import { DEFAULT_MULTIMODAL_MODEL, type MultimodalRuntimeConfig } from '../api/settings.ts';
+import {
+	DEFAULT_MULTIMODAL_MODEL,
+	isMediaEnabled,
+	type MultimodalRuntimeConfig,
+	multimodalConfigFromEnv,
+} from '../api/settings.ts';
 import { endpointEgress } from '../egress_decision.ts';
 import {
 	DeterministicMultimodalProvider,
@@ -54,6 +59,20 @@ function assertEgressAllowed(cfg: MultimodalRuntimeConfig): void {
 	});
 }
 
+/** The model name of the network-free provider an install with no endpoint uses. */
+const DETERMINISTIC_MULTIMODAL_MODEL = 'deterministic-multimodal';
+
+/**
+ * The model whose partition holds TODAY's image rows (buildMultimodalProvider's own
+ * choice), or null when the image layer is off. Rows of any other model are retired:
+ * nothing rewrites them, so nothing may search them (RDA-464).
+ */
+export function activeMultimodalModel(): string | null {
+	if (!isMediaEnabled()) return null;
+	const cfg = multimodalConfigFromEnv();
+	return cfg.endpoint === '' ? DETERMINISTIC_MULTIMODAL_MODEL : cfg.model;
+}
+
 /**
  * Build the multimodal provider: the sidecar when an endpoint is configured, else
  * the network-free DeterministicMultimodalProvider (so the image layer works in dev
@@ -81,5 +100,5 @@ export function buildMultimodalProvider(cfg: MultimodalRuntimeConfig): Multimoda
 			`[rag] DEDALO_RAG_MULTIMODAL_MODEL='${cfg.model}' is ignored: no DEDALO_RAG_MULTIMODAL_ENDPOINT is configured, so images are embedded by the local deterministic provider and stored under its own model name. Set an endpoint to use that model.`,
 		);
 	}
-	return new DeterministicMultimodalProvider({ model: 'deterministic-multimodal' });
+	return new DeterministicMultimodalProvider({ model: DETERMINISTIC_MULTIMODAL_MODEL });
 }

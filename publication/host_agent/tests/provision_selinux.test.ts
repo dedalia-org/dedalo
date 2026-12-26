@@ -8,22 +8,22 @@
 import { describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
+import { SELINUX_BOOLEANS as EXEC_BOOLEANS } from '../src/provision/exec_contract';
 import type { HostDeclaration } from '../src/provision/layout';
 import { derive } from '../src/provision/layout';
+import type { SelinuxObserved } from '../src/provision/plan';
+import { ruleFacts } from '../src/provision/plan';
 import {
   DEFAULT_RULE_FACTS,
-  EL_DRILL_INPUTS,
-  HOME_TRAVERSE_TYPE,
-  HTTPD_READABLE_TYPES,
-  IMPORT_LINE_PATTERN,
-  REMOVABLE_SELINUX_TYPES,
-  RETIRED_SELINUX_TYPES,
-  SELINUX_BOOLEANS,
-  SELINUX_TYPES,
-  encodeSelinuxState,
   dedicatedBunDir,
+  EL_DRILL_INPUTS,
+  encodeSelinuxState,
   escapeSpec,
   fcontextEntry,
+  HOME_TRAVERSE_TYPE,
+  HTTPD_READABLE_TYPES,
+  HTTPD_UNREADABLE_TYPES,
+  IMPORT_LINE_PATTERN,
   importLines,
   isHomeLayout,
   labelScope,
@@ -31,12 +31,13 @@ import {
   NO_EQUIVALENCES,
   parseSelinuxState,
   portEntry,
+  REMOVABLE_SELINUX_TYPES,
+  RETIRED_SELINUX_TYPES,
   restoreconTargets,
+  SELINUX_BOOLEANS,
+  SELINUX_TYPES,
   selinuxRules,
 } from '../src/provision/selinux';
-import { SELINUX_BOOLEANS as EXEC_BOOLEANS } from '../src/provision/exec_contract';
-import type { SelinuxObserved } from '../src/provision/plan';
-import { ruleFacts } from '../src/provision/plan';
 import { NO_MODULE, V2_TREE_TYPE } from '../src/provision/selinux_module';
 import { unixDeclaration } from './fixtures/provision_declaration';
 
@@ -125,7 +126,9 @@ describe('the closed sets', () => {
     expect([...RETIRED_SELINUX_TYPES]).toEqual(['data_home_t']);
     expect(SELINUX_TYPES).not.toContain('data_home_t');
     expect([...REMOVABLE_SELINUX_TYPES]).toEqual([...SELINUX_TYPES, 'data_home_t']);
-    expect([...HTTPD_READABLE_TYPES]).toEqual(['usr_t', 'httpd_sys_content_t', 'httpd_config_t', 'etc_t']);
+    // RDA-1631: every type this program itself gives httpd's trees is in the list, with the policy's shared ones.
+    expect(HTTPD_READABLE_TYPES).toEqual(expect.arrayContaining(['usr_t', 'bin_t', 'etc_t', ...SELINUX_TYPES.filter(type => type.startsWith('httpd_')), 'httpd_sys_ra_content_t', 'public_content_t', 'public_content_rw_t']));
+    expect(HTTPD_UNREADABLE_TYPES.filter(type => HTTPD_READABLE_TYPES.includes(type))).toEqual([]);
     expect(HOME_TRAVERSE_TYPE).toBe('home_root_t');
     expect(SELINUX_TYPES).toContain(HOME_TRAVERSE_TYPE);
     expect(SELINUX_BOOLEANS).toBe(EXEC_BOOLEANS);
@@ -141,7 +144,7 @@ describe('the S9 table', () => {
       ['S/publication_api', 'd', 'usr_t', '/home/museum\\.example\\.org/dedalo/publication_api'],
       ['S/publication_api/v1', 'a', 'httpd_sys_content_t', '/home/museum\\.example\\.org/dedalo/publication_api/v1(/.*)?'],
       // systemd (init_t) must read v2.env and the agent's current/scratch links: not under user_home_t.
-      ['S/publication_api/v2', 'a', 'dedalo_publication_v2_t', '/home/museum\\.example\\.org/dedalo/publication_api/v2(/.*)?'],
+      ['S/publication_api/v2', 'a', 'dedalo_publication_v2_t', '/var/lib/dedalo_publication_host/_host/api_v2/test(/.*)?'],
       // v2's socket tree (Q6): httpd_t connects to v2 through it (selinux_module.ts V2_RUN_TYPE).
       ['Y', 'a', 'dedalo_publication_v2_run_t', '/run/dedalo_publication_v2/test(/.*)?'],
       ['S/rules', 'a', 'httpd_config_t', '/home/museum\\.example\\.org/dedalo/rules(/.*)?'],

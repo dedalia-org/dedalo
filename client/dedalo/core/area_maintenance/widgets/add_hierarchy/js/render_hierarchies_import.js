@@ -219,6 +219,7 @@ const api_call_with_spinner = async function(options) {
 * @param {string} [options.hierarchy_files_dir_path=''] - Server path shown for information
 * @param {Function} [options.callback]                 - Called with api_response on a successful import/reset
 * @param {Array}  [options.hierarchy_typologies=[]]    - Typology group descriptors ({label, typology})
+* @param {boolean} [options.may_reset=true]            - false: this user may not re-import, so an installed row cannot be ticked
 * @param {boolean} [options.show_filter=false]         - Render a live name/TLD text filter above the list
 * @returns {DocumentFragment}
 */
@@ -241,6 +242,7 @@ export const render_hierarchies_import_block = function(options) {
 		const callback					= options.callback
 		const hierarchy_typologies		= options.hierarchy_typologies || []
 		const show_filter				= options.show_filter===true
+		const may_reset					= options.may_reset!==false
 
 	// DocumentFragment
 		const fragment = new DocumentFragment();
@@ -340,8 +342,11 @@ export const render_hierarchies_import_block = function(options) {
 						continue
 					}
 
+				// an installed row ticked is a RE-IMPORT: locked for a user who may not run it
+					const locked = !may_reset && installed_hierarchies.includes( current_hierarchy.tld.toLowerCase() )
+
 				// default check (a recommended thesaurus is pre-checked, never locked)
-					const checked = default_checked.includes(current_hierarchy.tld)
+					const checked = !locked && default_checked.includes(current_hierarchy.tld)
 
 				// li element
 					const hierarchy_li = ui.create_dom_element({
@@ -386,6 +391,7 @@ export const render_hierarchies_import_block = function(options) {
 					})
 					hierarchy_label.prepend(hierarchy_checkbox)
 					hierarchy_checkbox.checked = checked
+					hierarchy_checkbox.disabled = locked
 					// "strongly recommended by: …" + the declined warning — filled by
 					// refresh_recommendations (never a lock: a thesaurus never blocks)
 					const recommend_node = ui.create_dom_element({
@@ -515,13 +521,18 @@ export const render_hierarchies_import_block = function(options) {
 			apply_filter('') // seed the count
 		}
 
-	// status msg
-		const import_hierarchies_status = create_status_msg(fragment)
+	// status msg. One block per call of a run: a re-import and the import that follows it
+	// each keep their own answer (a review warning of the first is not repeated later)
+		const status_container = ui.create_dom_element({
+			element_type	: 'div',
+			class_name		: 'import_status_container',
+			parent			: fragment
+		})
 
 	// the shared result contract of import and reset: the action's verdict is the
 	// payload; `msg`, `errors[]` and `warnings[]` are its extension keys. Success only when the
 	// verdict is true AND no per-item error was recorded.
-		const show_result = function(api_response, failure_fallback) {
+		const show_result = function(status_node, api_response, failure_fallback) {
 			const step_errors	= response_extension(api_response, 'errors')
 			const ar_errors		= Array.isArray(step_errors) ? step_errors : []
 			const ok			= response_data(api_response)===true && ar_errors.length===0
@@ -530,23 +541,23 @@ export const render_hierarchies_import_block = function(options) {
 			const step_warnings	= response_extension(api_response, 'warnings')
 			const ar_warnings	= Array.isArray(step_warnings) ? step_warnings : []
 			if (ok && ar_warnings.length>0) {
-				import_hierarchies_status.classList.add('warning')
-				import_hierarchies_status.textContent = server_text(api_response)
+				status_node.classList.add('warning')
+				status_node.textContent = server_text(api_response)
 				for (const warning of ar_warnings) {
 					ui.create_dom_element({
 						element_type	: 'div',
 						class_name		: 'hierarchy_import_warning',
 						text_content	: String(warning),
-						parent			: import_hierarchies_status
+						parent			: status_node
 					})
 				}
 			}else if (ok) {
-				import_hierarchies_status.classList.add('ok')
-				import_hierarchies_status.textContent = server_text(api_response)
+				status_node.classList.add('ok')
+				status_node.textContent = server_text(api_response)
 			}else{
 				console.error('hierarchy import errors:', ar_errors, api_response);
-				import_hierarchies_status.classList.add('error')
-				import_hierarchies_status.textContent = ar_errors.length>0
+				status_node.classList.add('error')
+				status_node.textContent = ar_errors.length>0
 					? String(ar_errors[0])
 					: server_text(api_response, failure_fallback)
 			}
@@ -563,11 +574,12 @@ export const render_hierarchies_import_block = function(options) {
 			text_content	: get_label.import_hierarchies_button || 'Import hierarchies',
 			parent			: hierarchy_container
 		})
-		import_hierarchies_button.addEventListener('mouseup', fn_import_hierarchies)
+		import_hierarchies_button.addEventListener('click', fn_import_hierarchies)
 
 		/**
 		* POST_ACTION
-		* One import/reset call through the spinner, its verdict shown by show_result.
+		* One import/reset call through the spinner, its verdict shown by show_result in a
+		* status block of its own.
 		* @param {Object} request - import_request or reset_request
 		* @param {Array<string>} tlds
 		* @param {string} failure_fallback
@@ -575,8 +587,9 @@ export const render_hierarchies_import_block = function(options) {
 		* @returns {Promise<Object|null>} api_response on success, null on failure
 		*/
 		async function post_action(request, tlds, failure_fallback, extra_options={}) {
+			const status_node = create_status_msg(status_container)
 			const api_response = await api_call_with_spinner({
-				status_node	: import_hierarchies_status,
+				status_node	: status_node,
 				button_node	: import_hierarchies_button,
 				timeout		: 600 * 1000, // hierarchy imports can take minutes
 				body		: {
@@ -587,7 +600,7 @@ export const render_hierarchies_import_block = function(options) {
 					options			: { ...extra_options, hierarchies: tlds }
 				}
 			})
-			return show_result(api_response, failure_fallback) ? api_response : null
+			return show_result(status_node, api_response, failure_fallback) ? api_response : null
 		}
 
 		/**
@@ -711,6 +724,9 @@ export const render_hierarchies_import_block = function(options) {
 
 			// lock container
 				hierarchy_container.classList.add('loading')
+
+			// a new run starts with no answers
+				status_container.replaceChildren()
 
 			// API calls: the acknowledged re-import FIRST — it is the call whose
 			// preconditions can refuse it, and a refusal must leave nothing half done

@@ -33,7 +33,12 @@ import {
 	boundedShortName,
 	SCALAR_BOUNDS,
 } from './scalar_bounds.ts';
-import { extractNormalizedQ, splitSearchWords } from './search_terms.ts';
+import {
+	extractNormalizedQ,
+	isEmptySearchInput,
+	searchValues,
+	splitSearchUnits,
+} from './search_terms.ts';
 
 /** Max rows an untrusted (client) SQO may request. PHP: DEDALO_SEARCH_CLIENT_MAX_LIMIT. */
 export const CLIENT_MAX_LIMIT = config.features.searchClientMaxLimit;
@@ -72,6 +77,20 @@ export const sqoPathStepSchema = z
 	.passthrough();
 export type SqoPathStep = z.infer<typeof sqoPathStepSchema>;
 
+/** The filter tree's boolean operators — THE set (conform.ts classes nodes by it too): a node naming one is NO leaf. */
+const FILTER_BOOLEAN_OPERATORS: readonly string[] = Object.freeze([
+	'$and',
+	'$or',
+	'$not',
+	'$nand',
+	'$nor',
+]);
+
+/** The `$` keys of a filter object: naming any makes it a node, never a leaf. */
+function operatorKeysOf(filter: object): string[] {
+	return Object.keys(filter).filter((key) => key.startsWith('$'));
+}
+
 /**
  * A filter LEAF: one comparison. `q` is the value; `path` locates the
  * component whose data is compared. The remaining fields tune how the
@@ -90,47 +109,120 @@ export const sqoFilterLeafSchema = z
 		use_function: boundedIdentifier().optional(), // DEPRECATED (format:'function' only): legacy flat-variant name, e.g. relations_flat_fct_st_si — wire vocabulary, no DB function exists
 		q_split: z.boolean().optional(),
 		unaccent: z.boolean().optional(),
-		type: boundedShortName().optional(), // jsonb | string
+		type: boundedShortName().optional(), // jsonb | string — accepted, read by nothing: the field's model decides
 		lang: boundedLang().optional(),
 	})
-	.passthrough();
+	.passthrough()
+	// RDA-191: the leaf keeps unknown keys, so `{ $and: […] }` one level down was
+	// read as a LEAF and everything under it went unbounded (path steps, q bytes,
+	// list entries). An object naming an operator is judged as a node, or refused.
+	.refine((leaf) => operatorKeysOf(leaf).length === 0, {
+		message: 'a filter operator needs a list of clauses',
+	});
 export type SqoFilterLeaf = z.infer<typeof sqoFilterLeafSchema>;
 
+/** Does an operator key hold something to apply? An empty list or null does not. */
+function holdsClauses(value: unknown): boolean {
+	return Array.isArray(value) ? value.length > 0 : value !== null && value !== undefined;
+}
+
+/** The keys that make a leaf of an object: beside an operator they would be ignored. */
+function asksAsLeaf(node: Record<string, unknown>): boolean {
+	if (['path', 'referenced_by', 'references'].some((key) => holdsClauses(node[key]))) return true;
+	return !isEmptySearchInput(node.q, null);
+}
+
+/** Why a filter node cannot be applied whole, or null. */
+function filterNodeProblem(node: Record<string, unknown>): string | null {
+	const operators = operatorKeysOf(node);
+	const unknown = operators.find((key) => !FILTER_BOOLEAN_OPERATORS.includes(key));
+	if (unknown !== undefined) return `'${unknown.slice(0, 20)}' is not a filter operator`;
+	const holding = operators.filter((key) => holdsClauses(node[key]));
+	if (holding.length > 1) {
+		return `a filter group holds ONE operator, not ${holding.join(' and ')}: nest one inside the other`;
+	}
+	if (asksAsLeaf(node)) return `a condition cannot stand beside '${operators[0]}' in one group`;
+	return null;
+}
+
 /**
- * A filter NODE: `$and` / `$or` over leaves and nested nodes, to any depth.
+ * THE operator of a filter object — null when it names none (a leaf). A node applies
+ * exactly one: a second group beside it, or a condition's own keys, was silently
+ * dropped (`{ $and: […], $or: […] }` answered the `$and` alone), so it is refused
+ * (`search.invalid_sqo`). A second operator that holds nothing changes nothing.
+ */
+export function filterOperatorOf(node: Record<string, unknown>): string | null {
+	const operators = operatorKeysOf(node);
+	const [first] = operators;
+	if (first === undefined) return null;
+	const problem = filterNodeProblem(node);
+	if (problem === null) return operators.find((key) => holdsClauses(node[key])) ?? first;
+	throw new DedaloError('search.invalid_sqo', {
+		message: `sqo: ${problem}`,
+		publicMessage: `The search filter cannot be applied: ${problem}`,
+	});
+}
+
+/**
+ * The ONE `column_name` clause a Time Machine filter may hold: a direct member of its top
+ * `$and`, `{ column_name: 'tipo', q: <section tipo> }`, which asks for the deleted-records
+ * list of that section. Null when the filter holds none. The WHERE (resolve/read_tm.ts) and
+ * the grant scope (section/list_definitions/time_machine_list.ts) both read it here.
+ */
+export function tmRecordListClause(filter: unknown): { q: string } | null {
+	const members = (filter as { $and?: unknown } | null | undefined)?.$and;
+	if (!Array.isArray(members)) return null;
+	const clause = members.find((member) => member?.column_name === 'tipo');
+	return typeof clause?.q === 'string' && clause.q !== '' ? clause : null;
+}
+
+/** Every node of a filter tree holds one operator ({@link filterOperatorOf}), refused typed. */
+function assertFilterNodes(filter: unknown): void {
+	if (filter === null || typeof filter !== 'object') return;
+	if (!Array.isArray(filter)) filterOperatorOf(filter as Record<string, unknown>);
+	if (isReferencedByLeaf(filter)) assertFilterNodes(referencedBySourceFilter(filter));
+	for (const item of filterNodeChildren(filter)) assertFilterNodes(item);
+}
+
+/**
+ * A filter NODE: one boolean operator over leaves and nested nodes, to any depth.
  * (Recursive type — zod needs the explicit lazy definition.)
  */
 export type SqoFilterNode =
 	| { $and: (SqoFilterNode | SqoFilterLeaf)[] }
-	| { $or: (SqoFilterNode | SqoFilterLeaf)[] };
+	| { $or: (SqoFilterNode | SqoFilterLeaf)[] }
+	| { $not: (SqoFilterNode | SqoFilterLeaf)[] }
+	| { $nand: (SqoFilterNode | SqoFilterLeaf)[] }
+	| { $nor: (SqoFilterNode | SqoFilterLeaf)[] };
 
-export const sqoFilterNodeSchema: z.ZodType<SqoFilterNode> = z.lazy(() =>
-	z.union([
-		z.object({
-			$and: z
-				.array(z.union([sqoFilterNodeSchema, sqoFilterLeafSchema]))
-				.max(SCALAR_BOUNDS.listEntries),
-		}),
-		z.object({
-			$or: z
-				.array(z.union([sqoFilterNodeSchema, sqoFilterLeafSchema]))
-				.max(SCALAR_BOUNDS.listEntries),
-		}),
-	]),
+/** The clauses one operator holds. */
+const filterClausesSchema = z.lazy(() =>
+	z.array(z.union([sqoFilterNodeSchema, sqoFilterLeafSchema])).max(SCALAR_BOUNDS.listEntries),
 );
+
+export const sqoFilterNodeSchema: z.ZodType<SqoFilterNode> = z
+	.object({
+		$and: filterClausesSchema.nullish(),
+		$or: filterClausesSchema.nullish(),
+		$not: filterClausesSchema.nullish(),
+		$nand: filterClausesSchema.nullish(),
+		$nor: filterClausesSchema.nullish(),
+	})
+	.passthrough()
+	.superRefine((node, context) => {
+		const problem =
+			operatorKeysOf(node).length === 0
+				? 'a filter group needs an operator'
+				: filterNodeProblem(node);
+		if (problem !== null) context.addIssue({ code: 'custom', message: problem });
+	}) as z.ZodType<SqoFilterNode>;
 
 /**
  * A filter clause that may be a BARE LEAF at its root (`fixed_children_filter`:
  * docs/api/sqo.md documents the leaf, the ontology's configs carry it, and the
- * client sends the config's clause back verbatim). A root naming a `$` operator
- * is a node and is judged as one: the leaf schema passes unknown keys through.
+ * client sends the config's clause back verbatim).
  */
-const sqoFilterClauseSchema = z.union([
-	sqoFilterNodeSchema,
-	sqoFilterLeafSchema.refine((leaf) => !Object.keys(leaf).some((key) => key.startsWith('$')), {
-		message: 'a filter operator needs a list of clauses',
-	}),
-]);
+const sqoFilterClauseSchema = z.union([sqoFilterNodeSchema, sqoFilterLeafSchema]);
 
 /** An order clause: direction + component path. */
 export const sqoOrderSchema = z
@@ -184,7 +276,8 @@ export const sqoSchema = z
 		// Wire bound (listEntries); the SEMANTIC clamp to CLIENT_MAX_LOCATOR_PINS (DEC-07) stays
 		// in sanitizeClientSqo.
 		filter_by_locators: z.array(sqoLocatorPinSchema).max(SCALAR_BOUNDS.listEntries).nullish(),
-		filter_by_locators_op: z.enum(['OR', 'AND']).nullish(),
+		// The pins are always OR-ed (RDA-231): 'AND' was accepted and answered as OR.
+		filter_by_locators_op: z.literal('OR').nullish(),
 		allow_sub_select_by_id: z.boolean().nullish(),
 		children_recursive: z.boolean().nullish(),
 		remove_distinct: z.boolean().nullish(),
@@ -376,14 +469,13 @@ export function parseReferencedBySource(raw: unknown): ReferencedBySource {
 	return source.data;
 }
 
-/** The items of a filter array, or the children of a boolean node ([] for a leaf). */
+/** The items of a filter array, or the children of a boolean node, every operator's ([] for a leaf). */
 function filterNodeChildren(node: object): unknown[] {
 	if (Array.isArray(node)) return node;
-	for (const key of ['$and', '$or', '$not', '$nand', '$nor']) {
+	return FILTER_BOOLEAN_OPERATORS.flatMap((key) => {
 		const items = (node as Record<string, unknown>)[key];
-		if (Array.isArray(items)) return items;
-	}
-	return [];
+		return Array.isArray(items) ? items : [];
+	});
 }
 
 /**
@@ -513,6 +605,7 @@ function referencedBySourceFilter(leaf: { referenced_by: unknown }): unknown {
  */
 export function sanitizeClientReferencedBySource(untrusted: unknown): ReferencedBySource {
 	const stripped = stripServerOnlyKeysRecursive(untrusted, 0, { nodes: 0 });
+	assertFilterNodes((stripped as { filter?: unknown } | null)?.filter);
 	const source = parseReferencedBySource(stripped);
 	// the same per-search term budget as a client SQO (RCY-037): this door's
 	// source filter is a search of its own. Counted on the stripped tree (the
@@ -555,27 +648,13 @@ function assertSearchTermBudget(filter: unknown): void {
 	});
 }
 
-/** The filter tree's boolean operators — THE set (conform.ts classes nodes by it too): a node naming one is NO leaf. */
-export const FILTER_BOOLEAN_OPERATORS: readonly string[] = Object.freeze([
-	'$and',
-	'$or',
-	'$not',
-	'$nand',
-	'$nor',
-]);
-
 /**
- * The terms a filter (sub)tree can render — an UPPER BOUND, independent of
- * which operator key a later stage keeps. A node naming boolean operators
- * counts the operands of EVERY one of them: which one renders is decided
- * downstream (the schema union keeps `$and` over `$or` whatever the wire order,
- * a passthrough leaf keeps a nested `$nand`/`$nor`/`$not` in client key order,
- * conformFilter renders the first key of whatever it receives), so counting
- * one key in client order counted a tree that is not the one rendered
- * (RCY-037 reopened: `{$or:[1 leaf], $and:[5 × 256 words]}` counted 256,
- * rendered 1 280). A stray `q` beside an operator renders nothing and counts
- * nothing; any other object is a leaf — its terms, plus a `referenced_by`
- * leaf's own source filter.
+ * The terms a filter (sub)tree can render — an UPPER BOUND. A node counts the
+ * operands of EVERY operator it names, although one only is admitted
+ * ({@link filterOperatorOf}): counting one key in client order once counted a tree
+ * that was not the one rendered (RCY-037 reopened). An empty `q` beside an
+ * operator renders nothing and counts nothing; any other object is a leaf — its
+ * terms, plus a `referenced_by` leaf's own source filter.
  */
 function searchTermsOf(node: unknown): number {
 	if (Array.isArray(node))
@@ -589,11 +668,37 @@ function searchTermsOf(node: unknown): number {
 	return leafTerms(record) + (source === undefined ? 0 : searchTermsOf(source));
 }
 
-/** One leaf's terms: its q_split words as the builders split them (same normaliser), else one. */
+/**
+ * One leaf's terms: one per value of its `q` list (a list of locators is one value, with
+ * its own fan-out budget), each with its q_split units as the builders split them.
+ */
 function leafTerms(leaf: Record<string, unknown>): number {
-	if (leaf.q_split !== true) return 1;
-	const q = extractNormalizedQ(leaf.q);
-	return q === null ? 1 : Math.max(1, splitSearchWords(q).length);
+	const operator = typeof leaf.q_operator === 'string' ? leaf.q_operator : null;
+	const values = isLocatorList(leaf.q) ? [leaf.q] : searchValues(leaf.q);
+	if (leaf.q_split !== true) return values.length;
+	return values.reduce((sum: number, value) => sum + splitTerms(value, operator), 0);
+}
+
+function splitTerms(value: unknown, operator: string | null): number {
+	const q = extractNormalizedQ(value);
+	return q === null ? 1 : Math.max(1, splitSearchUnits(q, operator).length);
+}
+
+/** The keys that make an object a value to compare; a locator holds none of them. */
+const VALUE_KEYS = ['value', 'start', 'end', 'period'] as const;
+
+/**
+ * A list whose members are locators (a relation leaf's q). A member that also holds a
+ * value is one more alternative on a field that is no relation, and counts as one: the
+ * door does not know the field's model (RDA-635).
+ */
+function isLocatorList(q: unknown): boolean {
+	return Array.isArray(q) && q.every(isLocatorMember);
+}
+
+function isLocatorMember(member: unknown): boolean {
+	if (member === null || typeof member !== 'object' || !('section_tipo' in member)) return false;
+	return !VALUE_KEYS.some((key) => key in member);
 }
 
 /**
@@ -909,6 +1014,9 @@ export function sanitizeClientSqo(untrustedSqo: Record<string, unknown>): Sqo {
 			? stripped.filter
 			: [stripped.filter, stripped.fixed_children_filter].filter(Boolean),
 	);
+
+	assertFilterNodes(stripped.filter);
+	assertFilterNodes(stripped.fixed_children_filter);
 
 	// referenced_by leaves: strict shape + nesting bound, refused here at the
 	// client gate (server-only keys inside a nested source were already

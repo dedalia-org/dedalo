@@ -3,11 +3,11 @@ import { existsSync, lstatSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   BootRefused,
-  MTLS_VERIFY,
   bootSequence,
   claimListenTarget,
   drainServer,
   listenTarget,
+  MTLS_VERIFY,
   serveOptions,
   startServer,
 } from '../src/boot';

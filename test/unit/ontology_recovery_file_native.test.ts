@@ -421,6 +421,37 @@ describe('restoreDdOntologyRecoveryFromFile', () => {
 		await sql.unsafe(`DROP TABLE IF EXISTS "dd_ontology_recovery" CASCADE`, []);
 	}, 90_000);
 
+	test('RDA-1353: a restore over a standing table replaces it; a file that does not load leaves it', async () => {
+		const outFile = join(workDir, 'restore_twice.sql.gz');
+		expect((await buildRecoveryVersionFile(conn, outFile)).ok).toBe(true);
+		const rows = async (): Promise<number> => {
+			const [row] = (await sql.unsafe(
+				'SELECT count(*)::int AS n FROM dd_ontology_recovery',
+				[],
+			)) as unknown as { n: number }[];
+			return row?.n ?? -1;
+		};
+		try {
+			expect((await restoreDdOntologyRecoveryFromFile(conn, outFile)).ok).toBe(true);
+			const whole = await rows();
+			expect(whole).toBeGreaterThan(1);
+			await sql.unsafe('DELETE FROM dd_ontology_recovery WHERE tld = $1', ['dd']);
+			expect(await rows()).toBeLessThan(whole);
+			expect(await restoreDdOntologyRecoveryFromFile(conn, outFile)).toMatchObject({
+				ok: true,
+				errors: [],
+			});
+			expect(await rows()).toBe(whole);
+
+			const bad = join(workDir, 'restore_twice_bad.sql.gz');
+			writeFileSync(bad, gzipSync(Buffer.from('SELECT this is not sql;\n', 'utf8')));
+			expect((await restoreDdOntologyRecoveryFromFile(conn, bad)).ok).toBe(false);
+			expect(await rows()).toBe(whole);
+		} finally {
+			await sql.unsafe('DROP TABLE IF EXISTS "dd_ontology_recovery" CASCADE', []);
+		}
+	}, 90_000);
+
 	test('bad SQL fails through ON_ERROR_STOP and still removes the plain file', async () => {
 		const outFile = join(workDir, 'restore_bad.sql.gz');
 		writeFileSync(outFile, gzipSync(Buffer.from('SELECT this is not sql;\n', 'utf8')));

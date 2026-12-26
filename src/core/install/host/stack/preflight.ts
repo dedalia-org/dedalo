@@ -24,6 +24,8 @@
  *  - a local CA already in deploy/certs that cannot serve the answered
  *    addresses (host/tls_authority.ts — stack_tls would skip its issue);
  *  - Compose older than 2.24.4 (the override's `!override` tag).
+ *  - backup scripts the `backup` container's account cannot run (a checkout
+ *    cloned under umask 027 or 077, RDA-1487);
  *  - a port the stack publishes that something already listens on (`ss`;
  *    campaign 3c D2 — found at stack_up, after the build, before);
  *  - an official image that is not published for this release identity
@@ -36,7 +38,7 @@
  * resume, executes. It creates nothing (no undo); done once, a resume skips it.
  */
 
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { imageSourceRefusedFor, installerIdentity } from '../../installer_identity.ts';
 import type { HostCtx, HostPlanCtx, HostRunResult, HostStepDefinition } from '../contract.ts';
@@ -50,6 +52,7 @@ import { gatherStackFacts, type StackFacts } from './facts.ts';
 import { type ImageProbeOutcome, probeImageAvailability } from './image_verify.ts';
 import {
 	acceptedImageVersions,
+	DATABASE_VOLUME,
 	ENV_FILE,
 	imageRefOf,
 	imageRefusalMessage,
@@ -174,6 +177,18 @@ export interface ExistingStackPlace {
 }
 
 /**
+ * A database volume alone (its instance's private volume is gone): PostgreSQL ignores a new
+ * password on an old data directory, so the install would only fail at the engine step (RDA-1752).
+ */
+function leftDatabase(facts: StackFacts): string[] {
+	return facts.volumes?.includes(DATABASE_VOLUME)
+		? [
+				`this machine still holds the database of an earlier Dédalo instance (volume ${DATABASE_VOLUME}) — the seed restore needs an empty database: keep it, or remove it if nobody needs it any more (docker volume rm ${DATABASE_VOLUME}, which deletes that database)`,
+			]
+		: [];
+}
+
+/**
  * A Dédalo instance (its private volume), or an earlier install's stack files,
  * already here — ONE wording for the run, the Review and the System check
  * (T1-P08: screen 2 says it, not the Review after every question).
@@ -181,11 +196,17 @@ export interface ExistingStackPlace {
 export function existingStackProblems(place: ExistingStackPlace, facts: StackFacts): string[] {
 	const { source, fs, stackFile } = place;
 	return [
-		...(facts.volumes.includes(PRIVATE_VOLUME)
+		// Judged only while the daemon answers: without it, that is the problem said.
+		...(facts.volumes === null && facts.daemon
+			? [
+					"Docker's volumes could not be listed (docker volume ls), so whether this machine already has a Dédalo instance is not known — run that command, fix what it reports, then run this again",
+				]
+			: []),
+		...(facts.volumes?.includes(PRIVATE_VOLUME)
 			? [
 					`this machine already has a Dédalo instance (volume ${PRIVATE_VOLUME}) — the seed restore needs an empty database: keep that instance, or destroy it first (docker compose -f ${stackFile} --env-file ${ENV_FILE} down -v)`,
 				]
-			: []),
+			: leftDatabase(facts)),
 		...[ENV_FILE, OVERRIDE_FILE]
 			.filter((name) => fs.exists(join(source, name)))
 			.map(
@@ -193,6 +214,32 @@ export function existingStackProblems(place: ExistingStackPlace, facts: StackFac
 					`${join(source, name)} is from an earlier install — remove it (or keep that instance) and run this again`,
 			),
 	];
+}
+
+/** The account the product image runs as (`USER bun` of the oven/bun base): uid and gid 1000. */
+const IMAGE_ID = 1000;
+
+/** The checkout's files the stacks bind-mount into the `backup` service (docker-compose*.yml). */
+const BACKUP_SCRIPTS = ['dedalo-backup-step.sh', 'dedalo-db-backup.sh', 'dedalo-tree-backup.sh'];
+
+/** Can the image's account read and execute a bind-mounted `path`? A bind mount keeps the host's owner and mode. */
+function runsInTheImage(path: string): boolean {
+	const stat = statSync(path, { throwIfNoEntry: false });
+	if (stat === undefined) return false;
+	const shift = stat.uid === IMAGE_ID ? 6 : stat.gid === IMAGE_ID ? 3 : 0;
+	return ((stat.mode >> shift) & 0o5) === 0o5;
+}
+
+/** The backup scripts the `backup` service could not run: it would copy nothing, night after night. */
+function backupScriptProblems(source: string): string[] {
+	const unusable = BACKUP_SCRIPTS.map((name) => join('deploy', name)).filter(
+		(path) => !runsInTheImage(join(source, path)),
+	);
+	return unusable.length === 0
+		? []
+		: [
+				`the backup container could not run ${unusable.join(', ')} of ${source}, so no nightly backup would be made (a checkout cloned under umask 027 or 077 is closed to other accounts) — run: chmod a+rx ${unusable.map((path) => join(source, path)).join(' ')}`,
+			];
 }
 
 /** An instance, or an earlier install's stack files, already here. */
@@ -445,6 +492,7 @@ async function evaluateStack(
 	const problems = [
 		...machineProblems(facts),
 		...instanceProblems(ctx, facts),
+		...backupScriptProblems(ctx.source),
 		...imageProblems(withFacts(ctx, facts), facts),
 		...published.problems,
 		...portProblems(ctx.answers, facts),
@@ -501,3 +549,5 @@ export function stackPreflightStep(
 		refusals: stackPreflightRefusals,
 	};
 }
+
+export const __test = { BACKUP_SCRIPTS, backupScriptProblems };

@@ -15,6 +15,7 @@
 
 import { config } from '../../config/config.ts';
 import { readNumber } from '../../config/readers.ts';
+import { oldestUnsavedActivityDay } from '../area_maintenance/user_stats.ts';
 import { ERROR_REPORTS_TABLE } from '../error_report/store.ts';
 import { type RetentionReport, type RetentionRunOptions, registerRetention } from './registry.ts';
 
@@ -47,6 +48,18 @@ async function pruneTerminalDiffusionJobs(apply: boolean): Promise<RetentionRepo
 }
 
 /**
+ * The session store prune. NO dry-run short circuit: a prune that is never executed on the
+ * dry path is a prune the gate cannot prove RUNS (this one shipped a DELETE against a column
+ * the `sessions` table does not have). The purge counts with the same predicates when apply
+ * is false.
+ */
+async function pruneExpiredSessionState(apply: boolean): Promise<RetentionReport> {
+	// lazy:cold the session store, asked only when its prune runs
+	const { purgeExpiredSessionState } = await import('../security/session_store.ts');
+	return { ...purgeExpiredSessionState({ apply }), detail: { owner: 'session_store' } };
+}
+
+/**
  * Register every store. Called once at import; idempotent per process because
  * the registry keys by name.
  */
@@ -71,6 +84,7 @@ export function registerRetentionCatalog(): void {
 			'src/core/area_maintenance/widgets/check_config.ts',
 			'src/core/install/hierarchy_import.ts',
 			'src/core/update/transform/locators.ts',
+			'src/core/update/transform/reference_walk.ts',
 			'src/core/update/transform/tables.ts',
 			'src/core/update/transform/tipos.ts',
 			'src/core/test_data/seed.ts',
@@ -119,7 +133,7 @@ export function registerRetentionCatalog(): void {
 		name: 'matrix_activity',
 		store: 'matrix_activity',
 		description:
-			'The audit trail: who did what, when — including every denied login attempt. Pruning removes rows older than the window.',
+			'The audit trail: who did what, when — including every denied login attempt. Pruning removes rows older than the window, and stops at the first day not yet in the saved activity statistics of a user that still exists.',
 		// activity_log.ts is the ONE emitter; the INSERT itself lives in the matrix
 		// DML writer home, which is also where the age prune lives.
 		writers: ['src/core/api/handlers/activity_log.ts', 'src/core/db/matrix_write.ts'],
@@ -134,15 +148,14 @@ export function registerRetentionCatalog(): void {
 				// The statement lives in the matrix DML writer home; this module
 				// decides only WHETHER and FROM WHEN (sql_confinement T2).
 				const { pruneMatrixEventRowsByAge } = await import('../db/matrix_write.ts');
-				const outcome = await pruneMatrixEventRowsByAge(
-					'matrix_activity',
-					cutoffIso(days, options),
-					{
-						apply: options.apply,
-						batchRows: options.batchRows,
-						signal: options.signal,
-					},
-				);
+				const cutoff = cutoffIso(days, options);
+				// the saved statistics are computed from these rows: a day not saved yet waits (RDA-1259)
+				const heldFrom = await oldestUnsavedActivityDay(cutoff);
+				const outcome = await pruneMatrixEventRowsByAge('matrix_activity', heldFrom ?? cutoff, {
+					apply: options.apply,
+					batchRows: options.batchRows,
+					signal: options.signal,
+				});
 				return {
 					candidates: outcome.candidates,
 					deleted: outcome.deleted,
@@ -151,6 +164,7 @@ export function registerRetentionCatalog(): void {
 						batches: outcome.batches,
 						batch_rows: outcome.batchRows,
 						stopped: outcome.stopped,
+						...(heldFrom === null ? {} : { held_from: heldFrom }),
 					},
 				};
 			},
@@ -162,7 +176,7 @@ export function registerRetentionCatalog(): void {
 		name: 'diffusion_publication_ledger',
 		store: 'matrix_activity_diffusion (dd1758)',
 		description:
-			'One row per record per publish/unpublish run. Pruning removes SETTLED rows older than the window; rows still owing an unpublish are never pruned.',
+			'One row per record per publish/unpublish run. Pruning removes SETTLED rows older than the window; rows still owing an unpublish and the newest published row are never pruned.',
 		writers: ['src/core/diffusion_bridge/diffusion_delete.ts'],
 		policy: {
 			kind: 'window',
@@ -225,15 +239,7 @@ export function registerRetentionCatalog(): void {
 			kind: 'window',
 			configKey: '(constant: SESSION_TTL / LOGIN_ATTEMPT_WINDOW + LOGIN_LOCKOUT)',
 			windowDays: () => 1,
-			prune: async (options) => {
-				// NO dry-run short circuit: a prune that is never executed on the dry
-				// path is a prune the gate cannot prove RUNS (this one shipped a DELETE
-				// against a column the `sessions` table does not have). The purge counts
-				// with the same predicates when apply is false.
-				const { purgeExpiredSessionState } = await import('../security/session_store.ts');
-				const result = purgeExpiredSessionState({ apply: options.apply });
-				return { ...result, detail: { owner: 'session_store' } };
-			},
+			prune: (options) => pruneExpiredSessionState(options.apply),
 		},
 	});
 

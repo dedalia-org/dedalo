@@ -49,10 +49,10 @@ const CALLERS: Readonly<Record<string, number>> = {
 	'client/dedalo/core/search/js/render_search.js': 1, // a preset saved
 	'client/dedalo/core/search/js/search.js': 1, // a search, "Show all"
 	'client/dedalo/core/section/js/render_common_section.js': 2, // the delete dialog
-	'client/dedalo/core/section/js/section.js': 4, // pinned record ×2, new record, the paginator's
+	'client/dedalo/core/section/js/section.js': 3, // pinned record, new record, the paginator's
 	'client/dedalo/core/section/js/view_export_user_presets.js': 1,
 	'client/dedalo/core/section/js/view_search_user_presets.js': 1,
-	'tools/tool_export/js/render_tool_export.js': 1,
+	'tools/tool_export/js/export_user_presets.js': 1,
 };
 
 describe('a section total is forgotten through invalidate_total (RCZ-242)', () => {

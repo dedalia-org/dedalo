@@ -30,7 +30,9 @@ import { JOB_ID_PATTERN, type JobRecord, type JobStatusFrame, mediaJobs } from '
 import { getServerState } from '../resolve/server_state.ts';
 import type { Principal } from '../security/permissions.ts';
 import { isSessionActiveForUser } from '../security/session_gate.ts';
+import { activityStatusOf } from './activity.ts';
 import { type ApiResult, streamResult } from './response.ts';
+import { jobStreamSlots } from './stream_slots.ts';
 
 /** Old-engine SSE framing: pad to keep intermediary proxies flushing eagerly. */
 const SSE_PAD_LENGTH = 16384;
@@ -43,6 +45,16 @@ export function encodeSseChunk(frame: Record<string, unknown>): Uint8Array {
 		payload += ' '.repeat(SSE_PAD_LENGTH - payload.length);
 	}
 	return encoder.encode(`${payload}\n\n`);
+}
+
+/**
+ * Has the client not taken the last frame yet? (`desiredSize` follows the socket: a reader
+ * that trickles leaves the frame queued.) Both job wires send the job's STATE, so a progress
+ * frame is skipped then: the next one says it all. Queued instead, one slow reader held 64 KB
+ * more every second for as long as the job ran (RDA-591). A last frame is always sent.
+ */
+export function readerIsBehind(controller: ReadableStreamDefaultController<Uint8Array>): boolean {
+	return controller.desiredSize !== null && controller.desiredSize <= 0;
 }
 
 export const SSE_HEADERS: Record<string, string> = {
@@ -112,10 +124,13 @@ const KEEPALIVE_MS = 15000;
 const MAX_STREAM_LIFETIME_MS = 15 * 60 * 1000;
 
 /** Why a stream may no longer be served to its caller. */
-type StreamRefusal = 'auth.not_logged' | 'auth.maintenance';
+export type StreamRefusal = 'auth.not_logged' | 'auth.maintenance';
 
-/** Re-asked before EVERY push (SEC7-070): the caller's right to the stream, or its refusal. */
-function createSessionValidator(
+/**
+ * Re-asked before EVERY frame of both job wires (SEC7-070, RDA-121; process_status.ts is the
+ * other): the caller's right to the stream, or its refusal.
+ */
+export function createSessionValidator(
 	principal: Principal,
 	sessionToken: string | null,
 ): () => StreamRefusal | null {
@@ -134,7 +149,7 @@ function createSessionValidator(
  * the job (its data may be another session's by now). `is_running: false` ends the FOLLOWING;
  * the error says why, and the client answers it (the relogin overlay, for a dead session).
  */
-function refusalFrame(jobId: string, code: StreamRefusal): Record<string, unknown> {
+export function refusalFrame(jobId: string, code: StreamRefusal): Record<string, unknown> {
 	const frame = toStreamFrame(new DedaloError(code));
 	return {
 		...frame,
@@ -152,17 +167,26 @@ interface JobStreamPlan {
 	readonly sessionRefusal: () => StreamRefusal | null;
 	readonly lifetimeMs: number;
 	readonly clientSignal: AbortSignal | undefined;
+	/** Gives the user's stream slot back; runs once, when the stream ends (any way). */
+	readonly release: () => void;
 }
 
 /**
- * The push side of one stream: `push` writes a frame (or ends, when the client is gone),
+ * The push side of one stream: `push` writes a frame (or ends, when the client is gone);
+ * a progress frame waits while the reader is behind, and `owed` says one was skipped.
  * `end` runs the teardown and closes, once.
  */
 function streamSink(
 	controller: ReadableStreamDefaultController<Uint8Array>,
 	teardown: () => void,
-): { push: (frame: Record<string, unknown>) => void; end: () => void; ended: () => boolean } {
+): {
+	push: (frame: Record<string, unknown>, last: boolean) => void;
+	end: () => void;
+	ended: () => boolean;
+	owed: () => boolean;
+} {
 	let closed = false;
+	let skipped = false;
 	const end = (): void => {
 		if (closed) return;
 		closed = true;
@@ -173,8 +197,10 @@ function streamSink(
 			// swallow:cleanup stream controller already closed or errored
 		}
 	};
-	const push = (frame: Record<string, unknown>): void => {
+	const push = (frame: Record<string, unknown>, last: boolean): void => {
 		if (closed) return;
+		skipped = !last && readerIsBehind(controller);
+		if (skipped) return;
 		try {
 			controller.enqueue(encodeSseChunk(frame));
 		} catch {
@@ -182,7 +208,20 @@ function streamSink(
 			end();
 		}
 	};
-	return { push, end, ended: () => closed };
+	return { push, end, ended: () => closed, owed: () => skipped };
+}
+
+/**
+ * The last frame of a job that ENDED: it says how, in the words of get_activity (a stop, a
+ * deadline and a shutdown carry no typed error, so `is_running: false` alone does not tell).
+ */
+function endedFrame(jobId: string, frame: JobStatusFrame): Record<string, unknown> {
+	const record = mediaJobs.status(jobId);
+	return {
+		...frame,
+		job_id: jobId,
+		...(record === null ? {} : { status: activityStatusOf(record.status) }),
+	};
 }
 
 /**
@@ -197,18 +236,25 @@ function nextStreamFrame(
 ): { frame: Record<string, unknown>; last: boolean } {
 	const refusal = plan.sessionRefusal();
 	if (refusal !== null) return { frame: refusalFrame(plan.jobId, refusal), last: true };
+	if (frame.is_running !== true) return { frame: endedFrame(plan.jobId, frame), last: true };
 	const sent = { ...frame, job_id: plan.jobId };
-	if (frame.is_running !== true) return { frame: sent, last: true };
 	if (atLifetime) return { frame: { ...sent, reconnect: true }, last: true };
 	return { frame: sent, last: false };
 }
 
-/** Subscribe `controller` to the job; answers the teardown the stream's cancel() runs. */
+/** What the stream's own callbacks run: `end` on cancel, `resume` when the reader caught up. */
+interface AttachedStream {
+	readonly end: () => void;
+	/** Send the job's state of now if a frame was skipped while the reader was behind. */
+	readonly resume: () => void;
+}
+
+/** Subscribe `controller` to the job. */
 function attachJobStream(
 	controller: ReadableStreamDefaultController<Uint8Array>,
 	plan: JobStreamPlan,
-): () => void {
-	const { jobId, clientSignal } = plan;
+): AttachedStream {
+	const { jobId, clientSignal, release } = plan;
 	const timers: { keepalive?: Timer; lifetime?: Timer } = {};
 	let unsubscribe: (() => void) | null = null;
 	const teardown = (): void => {
@@ -216,6 +262,7 @@ function attachJobStream(
 		unsubscribe?.();
 		clearInterval(timers.keepalive);
 		clearTimeout(timers.lifetime);
+		release();
 	};
 	const sink = streamSink(controller, teardown);
 
@@ -228,7 +275,7 @@ function attachJobStream(
 		}
 		try {
 			const next = nextStreamFrame(plan, frame, atLifetime);
-			sink.push(next.frame);
+			sink.push(next.frame, next.last);
 			if (next.last) sink.end();
 		} catch (error) {
 			reportDegraded('job_stream', 'session_check_failed', error);
@@ -249,14 +296,29 @@ function attachJobStream(
 	wake(mediaJobs.frame(jobId));
 	// a client gone before the listener was attached fires no event
 	if (clientSignal?.aborted === true) sink.end();
-	return sink.end;
+	return {
+		end: sink.end,
+		resume: () => {
+			if (sink.owed()) wake(mediaJobs.frame(jobId));
+		},
+	};
+}
+
+/** Is one frame the whole answer? The job has ended, or the client asked for its state of now. */
+function isOneFrameAnswer(frame: JobStatusFrame, snapshot: unknown): boolean {
+	return snapshot === true || frame.is_running !== true;
+}
+
+/** The one frame of such an answer: how the job ended, or its state of now. */
+function oneFrameOf(jobId: string, current: JobStatusFrame) {
+	return current.is_running === true ? { ...current, job_id: jobId } : endedFrame(jobId, current);
 }
 
 function resolveStreamJob(
 	rqo: Rqo,
 	principal: Principal,
 ): { jobId: string } | { terminal: ApiResult } {
-	const rqoOptions = (rqo.options ?? {}) as { job_id?: unknown };
+	const rqoOptions = (rqo.options ?? {}) as { job_id?: unknown; snapshot?: unknown };
 	const jobId = typeof rqoOptions.job_id === 'string' ? rqoOptions.job_id : '';
 	if (jobId === '' || !JOB_ID_PATTERN.test(jobId)) {
 		return { terminal: terminalStream(notFoundFrame(jobId, 'invalid job_id')) };
@@ -266,10 +328,11 @@ function resolveStreamJob(
 		return { terminal: terminalStream(notFoundFrame(jobId, 'job not found')) };
 	}
 	// Already terminal (a poll that arrives after the job finished — e.g. the client
-	// reconnecting after a reload): one frame carrying the report, then close.
+	// reconnecting after a reload): one frame carrying the report, then close. A `snapshot`
+	// asks for that one frame of a running job too, and takes no slot (stream_slots.ts).
 	const current = mediaJobs.frame(jobId);
-	if (current !== null && current.is_running !== true) {
-		return { terminal: terminalStream({ ...current, job_id: jobId }) };
+	if (current !== null && isOneFrameAnswer(current, rqoOptions.snapshot)) {
+		return { terminal: terminalStream(oneFrameOf(jobId, current)) };
 	}
 	return { jobId };
 }
@@ -282,9 +345,11 @@ function resolveStreamJob(
  * the poll wire emits, so the client's read_stream is unchanged) with `job_id`
  * added. The stream ENDS on the first frame whose `is_running` is false, which
  * is the frame that carries the job's return value in `data` — for an import,
- * the full report. A stream that reaches its own lifetime ends on a frame still
+ * the full report; its `status` says how the job ended, in get_activity's words. A stream that reaches its own lifetime ends on a frame still
  * running with `reconnect: true`: the job goes on, ask again with the same id
- * (WC-2026-12-22-job-events-reconnect-frame).
+ * (WC-2026-12-22-job-events-reconnect-frame). `options.snapshot: true` answers the state
+ * of now as one frame; past JOB_STREAMS_PER_USER open streams that is the one way
+ * (`request.too_many_streams`, WC-2026-12-23-job-streams-per-user).
  */
 export function getJobEvents(
 	rqo: Rqo,
@@ -303,14 +368,18 @@ export function getJobEvents(
 		sessionRefusal: createSessionValidator(principal, options.sessionToken ?? null),
 		lifetimeMs: options.lifetimeMs ?? MAX_STREAM_LIFETIME_MS,
 		clientSignal: options.clientSignal,
+		release: jobStreamSlots.admit(principal.userId),
 	};
-	let teardown: (() => void) | null = null;
+	let attached: AttachedStream | null = null;
 	const stream = new ReadableStream<Uint8Array>({
 		start(controller) {
-			teardown = attachJobStream(controller, plan);
+			attached = attachJobStream(controller, plan);
+		},
+		pull() {
+			attached?.resume();
 		},
 		cancel() {
-			teardown?.();
+			attached?.end();
 		},
 	});
 	return streamResult(stream, { ...SSE_HEADERS });

@@ -29,6 +29,7 @@ import { type ApiRequestContext, dispatchRqo } from '../../src/core/api/dispatch
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
 import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import {
@@ -60,6 +61,22 @@ const seed = <T extends string, N extends number>(tld: T, id: N): `${T}${N}` => 
 const ROW_TEXT_AREA = seed('rsc', 36);
 const ROW_INDEX = seed('rsc', 860);
 
+/** component_alias of CODE: stores nothing under its own tipo (WC-020). */
+const CODE_ALIAS = `${TLD}90`;
+
+/** One column per flat family whose items hold no `value` text (RDA-1351, RDA-1396). */
+const IRI = `${TLD}6`;
+const MAP = `${TLD}7`;
+const JSON_COLUMN = `${TLD}8`;
+const INFO = `${TLD}9`;
+const FAMILY_MODELS: Record<string, string> = {
+	[IRI]: 'component_iri',
+	[MAP]: 'component_geolocation',
+	[JSON_COLUMN]: 'component_json',
+	[INFO]: 'component_info',
+};
+const FAMILY_COLUMNS = Object.keys(FAMILY_MODELS);
+
 const SITUATION = situation({
 	name: 'indexation grid top-level text_area column',
 	tld: TLD,
@@ -67,7 +84,29 @@ const SITUATION = situation({
 		{ tipo: TOP, model: 'section', parent: 'dd14', relations: [{ tipo: 'test24' }] },
 		{ tipo: CODE, parent: TOP, model: 'component_input_text' },
 		{ tipo: TEXT_COLUMN, parent: TOP, model: 'component_text_area' },
+		{
+			tipo: CODE_ALIAS,
+			parent: TOP,
+			model: 'component_alias',
+			properties: { alias_of: CODE },
+		},
 		{ tipo: TOP_FILTER, parent: TOP, model: 'component_filter' },
+		...FAMILY_COLUMNS.map((tipo) => ({
+			tipo,
+			parent: TOP,
+			model: FAMILY_MODELS[tipo] as string,
+			...(tipo === INFO && {
+				properties: {
+					widgets: [
+						{
+							ipo: [{ output: [{ id: 'main', label: 'Main' }] }],
+							path: '/test/test_info',
+							widget_name: 'test_info',
+						},
+					],
+				},
+			}),
+		})),
 		{
 			tipo: INDEXATION_LIST,
 			parent: TOP,
@@ -78,6 +117,8 @@ const SITUATION = situation({
 						ddo_map: [
 							{ tipo: CODE, section_tipo: TOP, parent: TOP },
 							{ tipo: TEXT_COLUMN, section_tipo: TOP, parent: TOP },
+							{ tipo: CODE_ALIAS, section_tipo: TOP, parent: TOP },
+							...FAMILY_COLUMNS.map((tipo) => ({ tipo, section_tipo: TOP, parent: TOP })),
 						],
 					},
 				},
@@ -93,6 +134,9 @@ const SITUATION = situation({
 					[CODE]: [{ id: 1, lang: NOLAN, value: 'ZZIGT-1' }],
 					[TEXT_COLUMN]: [{ id: 1, lang: 'lg-spa', value: `<p>${TOP_OWN_TEXT}</p>` }],
 				},
+				iri: { [IRI]: [{ id: 1, iri: 'https://example.org/zzigt' }] },
+				geo: { [MAP]: [{ id: 1, lat: 41.5, lon: 2.25, zoom: 9 }] },
+				misc: { [JSON_COLUMN]: [{ id: 1, value: { zzigt_key: 'zzigt json' } }] },
 				relation: {
 					[TOP_FILTER]: [
 						{
@@ -116,7 +160,9 @@ const BASE_GRANTS: [string, string, number][] = [
 	[ROW_SECTION, ROW_TEXT_AREA, 1],
 	[TOP, TOP, 1],
 	[TOP, CODE, 1],
+	[TOP, CODE_ALIAS, 1],
 	[TOP, TOP_FILTER, 1],
+	...FAMILY_COLUMNS.map((tipo): [string, string, number] => [TOP, tipo, 1]),
 ];
 const IDENTITIES = profileIdentities('indexation_grid_text_area_column_native', {
 	control: { userId: 945701, project: PROJECT, grants: [...BASE_GRANTS, [TOP, TEXT_COLUMN, 1]] },
@@ -208,13 +254,13 @@ interface GridBody {
 }
 
 /** The exact rqo the client builds (ts_object.js show_indexations). */
-async function grid(principal: Principal): Promise<GridBody> {
+async function gridOutcome(principal: Principal) {
 	const source = {
 		section_tipo: GRID_TERM.section_tipo,
 		section_id: String(GRID_TERM.section_id),
 		tipo: 'hierarchy40',
 	};
-	const outcome = await runWithRequestLangs({ applicationLang: 'lg-spa', dataLang: 'lg-spa' }, () =>
+	return await runWithRequestLangs({ applicationLang: 'lg-spa', dataLang: 'lg-spa' }, () =>
 		dispatchRqo(
 			{
 				action: 'get_indexation_grid',
@@ -233,6 +279,10 @@ async function grid(principal: Principal): Promise<GridBody> {
 			contextFor(principal),
 		),
 	);
+}
+
+async function grid(principal: Principal): Promise<GridBody> {
+	const outcome = await gridOutcome(principal);
 	expect(outcome.status).toBe(200);
 	const body = outcome.body as unknown as GridBody;
 	expect(body.ok).toBe(true);
@@ -270,6 +320,12 @@ describe('get_indexation_grid — a top-level text_area that is NOT the tagged q
 		expect(body.withheld_rows ?? 0).toBe(0);
 	});
 
+	test('an alias column shows its target’s value, under its own id (RDA-665)', async () => {
+		const json = JSON.stringify((await grid(control)).data);
+		expect(json).toContain(`${TOP}_${CODE_ALIAS}`);
+		expect(json.split('ZZIGT-1').length - 1).toBe(2); // the code column and its alias
+	});
+
 	test('TEXT_COLUMN_DENIED: the row is served, the zzigt3 column dropped, nothing withheld', async () => {
 		const body = await grid(textColumnDenied);
 		const json = JSON.stringify(body.data);
@@ -277,5 +333,52 @@ describe('get_indexation_grid — a top-level text_area that is NOT the tagged q
 		expect(json).not.toContain(`${TOP}_${TEXT_COLUMN}`);
 		expect(json).not.toContain(TOP_OWN_TEXT); // nor its value, under any other key
 		expect(body.withheld_rows ?? 0).toBe(0);
+	});
+});
+
+describe('get_indexation_grid — a column of any flat family shows its value (RDA-1351, RDA-1396)', () => {
+	/** The cell of one top column, wherever the grid nests it. */
+	function cellOf(node: unknown, column: string): Record<string, unknown> | undefined {
+		if (node === null || typeof node !== 'object') return undefined;
+		const own = node as { type?: unknown; ar_columns_obj?: { id?: unknown }[] };
+		if (own.type === 'column' && own.ar_columns_obj?.[0]?.id === `${TOP}_${column}`) {
+			return node as Record<string, unknown>;
+		}
+		for (const child of Object.values(node)) {
+			const found = cellOf(child, column);
+			if (found !== undefined) return found;
+		}
+		return undefined;
+	}
+
+	test('an iri its address, a map and a JSON value their JSON text, a widget its live output', async () => {
+		const { data } = await grid(control);
+		const textOf = (column: string) => cellOf(data, column)?.value as string[];
+		expect(textOf(IRI)).toEqual(['https://example.org/zzigt']);
+		expect(textOf(MAP).map((text) => JSON.parse(text))).toEqual([
+			{ id: 1, lat: 41.5, lon: 2.25, zoom: 9 },
+		]);
+		expect(textOf(JSON_COLUMN).map((text) => JSON.parse(text))).toEqual([
+			{ id: 1, value: { zzigt_key: 'zzigt json' } },
+		]);
+		expect(textOf(INFO)).toEqual([`test_info widget value for section ${TOP} - ${TOP_ID}`]);
+	});
+
+	test('a model with no flat form is refused, never a blank column', async () => {
+		const setModel = async (model: string) => {
+			await sql.unsafe('UPDATE dd_ontology SET model = $1 WHERE tipo = $2', [model, IRI]);
+			clearOntologyDerivedCaches();
+		};
+		await setModel('component_not_of_this_version');
+		try {
+			const { status, body } = await gridOutcome(control);
+			const { error } = body as { error?: { code?: string } };
+			expect({ status, code: error?.code }).toEqual({
+				status: 503,
+				code: 'engine.uncovered_scope',
+			});
+		} finally {
+			await setModel(FAMILY_MODELS[IRI] as string);
+		}
 	});
 });

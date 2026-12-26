@@ -17,8 +17,8 @@
  * re-reads the widget value until `api_lockstep.running` is false, then reads
  * the outcome from the rows the push recorded (each host and API's last push).
  *
- * apply_rules answers the same way when the host's web server takes minutes: its
- * round is read on the host's own row (`rules_apply`), by the same poll.
+ * apply_rules and rollback_api answer the same way when the host takes minutes: the
+ * round is read on the host's own row (`rules_apply`, `rollback`), by the same poll.
  *
  * No imports: the pure readers are unit-tested from test/unit
  * (publication_host_push_wait_client.test.ts).
@@ -26,9 +26,9 @@
 
 /** Between two reads of the widget value. */
 export const PUSH_POLL_MS = 5 * 1000;
-/** After this the wait stops and says so: a v2 dependency build is bounded at 10 min, an agent install at 15. */
-export const PUSH_WAIT_MAX_MS = 30 * 60 * 1000;
-/** The same for an apply_rules: above the engine's own waits on the host (nginx map, then the include). */
+/** After this the wait stops and says so: a v2 dependency build is bounded at 10 min, an agent install at 25. */
+export const PUSH_WAIT_MAX_MS = 40 * 60 * 1000;
+/** The same for a host round: above the engine's own waits (nginx map then include; a rollback). */
 export const RULES_WAIT_MAX_MS = 40 * 60 * 1000;
 
 /**
@@ -77,17 +77,18 @@ export const push_outcome = function (panel, host_name) {
 }; //end push_outcome
 
 /**
- * RULES_ROUND
- * Pure: the host row's last apply_rules round, or null (a failed read, a host no
- * longer listed, a server restarted meanwhile: it forgets the round).
+ * HOST_ROUND
+ * Pure: the host row's last round of one kind (`rules_apply` | `rollback`), or null (a
+ * failed read, a host no longer listed, a server restarted meanwhile: it forgets the round).
  * @param {Object|null|undefined} value - the widget value
  * @param {string} host_name
+ * @param {'rules_apply'|'rollback'} field
  * @returns {{state: 'running'|'ok'|'failed', text?: string}|null}
  */
-export const rules_round = function (value, host_name) {
+export const host_round = function (value, host_name, field) {
 	const hosts = Array.isArray(value?.hosts) ? value.hosts : [];
-	return hosts.find((host) => host?.name === host_name)?.rules_apply ?? null;
-}; //end rules_round
+	return hosts.find((host) => host?.name === host_name)?.[field] ?? null;
+}; //end host_round
 
 /**
  * WAIT_FOR_PUSH
@@ -162,38 +163,60 @@ export const follow_push = async function (self, host_name, show) {
 	};
 }; //end follow_push
 
+/** What each round waits for on the host, and where to look when this panel stopped waiting. */
+const ROUND_WAITS = {
+	rules_apply: {
+		running: 'The host waits for its web server.',
+		lost: "The host's own row shows which media rules it holds.",
+	},
+	rollback: {
+		running: 'The host tries the previous release, restarts the API and checks it.',
+		lost: "The host's own row shows which release each API serves.",
+	},
+};
+
 /**
- * FOLLOW_RULES
- * The follow-up of an apply_rules answered `running`, as follow_push: wait, then
- * the sentence the round ended with.
+ * FOLLOW_ROUND
+ * The follow-up of an apply_rules or rollback_api answered `running`, as follow_push: wait,
+ * then the sentence the round ended with.
  * @param {Object} self
  * @param {string} host_name
  * @param {function(string): void} show
+ * @param {'rules_apply'|'rollback'} field
  * @returns {Promise<{state: 'ok'|'failed'|'running', text: string}>}
  */
-export const follow_rules = async function (self, host_name, show) {
+const follow_round = async function (self, host_name, show, field) {
+	const waits = ROUND_WAITS[field];
 	const waited = await wait_for_push(self, {
 		max_ms: self.push_wait_max_ms ?? RULES_WAIT_MAX_MS,
 		ended: (value) => {
-			const round = rules_round(value, host_name);
+			const round = host_round(value, host_name, field);
 			return round === null ? null : round.state !== 'running';
 		},
 		on_tick: (elapsed_ms) =>
 			show(
-				`Still running: ${Math.round(elapsed_ms / 1000)} s. The host waits for its web server. This panel shows the outcome when it ends.`,
+				`Still running: ${Math.round(elapsed_ms / 1000)} s. ${waits.running} This panel shows the outcome when it ends.`,
 			),
 	});
 	if (!waited.ended) {
 		return {
 			state: 'running',
-			text: `The outcome was not read after ${Math.round(waited.elapsed_ms / 1000)} s, and this panel stopped waiting. The host's own row shows which media rules it holds.`,
+			text: `The outcome was not read after ${Math.round(waited.elapsed_ms / 1000)} s, and this panel stopped waiting. ${waits.lost}`,
 		};
 	}
-	const round = rules_round(waited.value, host_name);
+	const round = host_round(waited.value, host_name, field);
 	return {
 		state: round.state,
 		text: `Ended after ${Math.round(waited.elapsed_ms / 1000)} s more.\n${round.text}`,
 	};
-}; //end follow_rules
+}; //end follow_round
+
+/** The follow-up of an apply_rules answered `running`. */
+export const follow_rules = (self, host_name, show) =>
+	follow_round(self, host_name, show, 'rules_apply');
+
+/** The follow-up of a rollback_api answered `running`. */
+export const follow_rollback = (self, host_name, show) =>
+	follow_round(self, host_name, show, 'rollback');
 
 // @license-end

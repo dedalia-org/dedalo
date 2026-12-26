@@ -289,6 +289,9 @@ export function load_style(src) {
 
 			element.addEventListener('error', function() {
 				pending_styles.delete(src);
+				// Remove the FAILED tag, as load_script does: left in the document, the
+				// "already loaded" check above would answer every later attempt with it.
+				element.remove();
 				reject(src);
 			});
 
@@ -959,9 +962,10 @@ let unloading_hooked = false
 /**
 * BROADCAST_RECORD_SAVE
 * Child side of the open_window refresh contract: tell the window that opened
-* this one (window.opener) about a component save. Called by component_common
+* this one (window.opener) about a write. Called by component_common
 * run_save with 'saving' right before the request, 'saved' on success and
-* 'failed' on an error response. No-op without an opener. Never throws: a save
+* 'failed' on an error response; a tool that writes through its own server action
+* wraps the request in report_record_write instead. No-op without an opener. Never throws: a save
 * must not fail over a notification.
 * @param {string} type - 'saving' | 'saved' | 'failed'
 * @param {Object} instance - the saving component instance
@@ -1001,6 +1005,34 @@ export function broadcast_record_save(type, instance) {
 
 
 /**
+* REPORT_RECORD_WRITE
+* A write that is not a component save (a tool action: Time Machine restore, upload,
+* server translation, import): the opener refreshes once it has landed, exactly as after
+* a component save. Only the server's own refusal is 'failed'. When the write may have landed
+* the opener reads again: no answer (timeout, lost connection), a resend the server cannot
+* vouch for (`idempotency.*`), a handler that stopped half way (`idempotency_spent`).
+* @param {Object|null} instance - whose record is written (section_tipo, section_id, tipo)
+* @param {Function} send - sends the request; resolves to the API envelope
+* @returns {Promise<Object>} what `send` resolved to
+*/
+export const report_record_write = async function(instance, send) {
+	broadcast_record_save('saving', instance)
+	let refused = false
+	try {
+		const api_response = await send()
+		const error_code = api_response?.error?.code
+		refused = Boolean(error_code)
+			&& api_response.idempotency_spent!==true
+			&& !/^(client|idempotency)\./.test(error_code)
+		return api_response
+	} finally {
+		broadcast_record_save(refused ? 'failed' : 'saved', instance)
+	}
+}//end report_record_write
+
+
+
+/**
 * WATCH_WINDOW_SAVES
 * Opener side of the open_window on_blur contract. Accepts RECORD_SAVE_MESSAGE
 * messages only from `new_window` itself (same origin, e.source===new_window)
@@ -1014,9 +1046,11 @@ export function broadcast_record_save(type, instance) {
 *    beforeunload and the child died before it could report);
 *  - once RECORD_SAVE_CLOSE_SETTLE_MS after an 'unloading' report while a save
 *    is in flight (the child reloads or navigates mid-save and stays open);
+*  - after a 'failed' that ends the last save in flight, when a run was held back
+*    by it (an earlier save WAS stored, RDA-1315);
 *  - once RECORD_SAVE_CLOSE_SETTLE_MS after a run whose on_blur resolved false
 *    (common.refresh refused: another refresh was still building).
-* The timer never runs on_blur while a save is in flight (its 'saved' re-arms
+* The timer never runs on_blur while a save is in flight (its report re-arms
 * it), and runs never overlap: common.refresh drops a call while the previous
 * one is still building, so a run asked for during an in-flight on_blur (when
 * on_blur returns its promise) is re-run once that one settles. Any run also
@@ -1039,6 +1073,7 @@ const watch_window_saves = function(new_window, target, on_blur) {
 	let poll		= null
 	let running		= null // in-flight on_blur promise
 	let dirty		= false // a run was asked for while one was in flight
+	let owed		= false // a due run was held back by a save in flight
 	let retried		= false // the one retry after a refused (false) run is spent
 
 	const run = function(e) {
@@ -1046,6 +1081,7 @@ const watch_window_saves = function(new_window, target, on_blur) {
 			dirty = true
 			return
 		}
+		owed = false
 		// a save-driven run already refreshed: the focus fallback is redundant
 		focus_used = true
 		try {
@@ -1080,6 +1116,8 @@ const watch_window_saves = function(new_window, target, on_blur) {
 			timer = null
 			if (pending===0) {
 				run(e)
+			}else{
+				owed = true
 			}
 		}, delay)
 	}
@@ -1136,6 +1174,9 @@ const watch_window_saves = function(new_window, target, on_blur) {
 			pending++
 		}else if (message.type==='failed') {
 			pending = Math.max(0, pending - 1)
+			if (owed && pending===0) {
+				schedule(e, RECORD_SAVE_DEBOUNCE_MS)
+			}
 		}else if (message.type==='saved') {
 			pending = Math.max(0, pending - 1)
 			schedule(e, RECORD_SAVE_DEBOUNCE_MS)
@@ -1496,8 +1537,8 @@ export const JSON_LANGS_TIMEOUT_MS = 5000
 * Returns immediately from the window cache when the data has already been
 * loaded. Concurrent calls before the first response arrives all receive the
 * same in-flight Promise (_json_langs_promise) to prevent duplicate HTTP
-* requests. The request is sent with cache: 'force-cache' because lang.json
-* does not change at runtime.
+* requests. The request always revalidates (cache: 'no-cache', a 304 when nothing
+* changed): an update can add a language, and a kept copy would go on lacking it.
 *
 * Sample record shape:
 * { section_id: 34, dd_lang: 'lg-aar', tld4: 'aar', tld2: 'aa',
@@ -1539,7 +1580,7 @@ export const get_json_langs = function () {
 		_json_langs_promise = fetch(DEDALO_CORE_URL + '/common/js/lang.json', {
 			method		: 'GET',
 			credentials	: 'same-origin',
-			cache		: 'force-cache', // force use cache because the file do not changes
+			cache		: 'no-cache', // the browser asks whether its copy is still the file (see above)
 			// bounded: a stalled answer would pin the in-flight singleton (and every
 			// caller joined to it) forever; aborted, it releases like any failure
 			signal		: AbortSignal.timeout(JSON_LANGS_TIMEOUT_MS)

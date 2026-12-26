@@ -394,6 +394,7 @@ describe('record content outside the loop: cleared by the record egress policy (
 			sealAnswer: 'seal (mints nothing)',
 			sealIsValid: 'seal check (mints nothing)',
 			WITHHELD_ANSWER: 'placeholder text',
+			historyAnswer: 'empty answer → placeholder text (mints nothing)',
 		};
 		expect(Object.keys(egressDoor).sort()).toEqual(Object.keys(MINTS_AND_JUDGES).sort());
 	});

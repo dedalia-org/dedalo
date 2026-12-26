@@ -291,6 +291,22 @@ function carriesEnvFile(file: string, text: string): boolean {
 	return file === HOST_LIB && text.includes('"${compose_argv[@]}"');
 }
 
+/**
+ * The stack commands of one page that name no environment file, whatever stack they are for
+ * (RDA-1189: `docker compose exec nginx …`, with no stack file at all, was outside the census).
+ */
+const STACK_VERB = /docker compose (?:[^`]*\s)?(?:up|down|stop|start|restart|exec|run|logs|ps)\b/;
+function bareStackCommands(source: string): string[] {
+	return (
+		logicalLines(source)
+			.flatMap((entry) => entry.text.split(/&&|\|\||;/))
+			.filter((text) => STACK_VERB.test(text) && !text.includes(`--env-file ${ENV_FILE}`))
+			// a sentence that elides the arguments is not a command to copy
+			.filter((text) => !text.includes('docker compose …'))
+			.map((text) => text.trim())
+	);
+}
+
 describe('a TLS install cannot lose its TLS', () => {
 	const targets = [...docsInstallFiles(), ...deployAndScriptFiles()];
 
@@ -301,6 +317,16 @@ describe('a TLS install cannot lose its TLS', () => {
 		// The installer's own: every plan's stack steps run compose many times.
 		for (const raw of STACK_PLANS)
 			expect(composeInvocations(stackPlanCtx(raw)).length, String(raw.route)).toBeGreaterThan(5);
+	});
+
+	test('no install page prints a stack command without its environment file (RDA-1189)', () => {
+		expect(bareStackCommands("docker compose exec nginx sh -c 'id'")).toHaveLength(1);
+		const offenders = docsInstallFiles().flatMap((file) =>
+			bareStackCommands(readFileSync(join(REPO_ROOT, file), 'utf8')).map(
+				(text) => `${file}: ${text}`,
+			),
+		);
+		expect(offenders).toEqual([]);
 	});
 
 	test('install.sh (the bootstrap) drives no compose at all — the installer does', () => {
@@ -578,5 +604,38 @@ describe('the host library always hands compose the env file', () => {
 		const { code, argv } = runLibrary(null, 'plain');
 		expect(code).not.toBe(0);
 		expect(argv).toBeNull();
+	});
+});
+
+describe('the stack files’ own headers give commands that work (RDA-1373)', () => {
+	const headers = ['docker-compose.yml', 'docker-compose.simple.yml'].map((file) => ({
+		file,
+		lines: readFileSync(join(REPO_ROOT, file), 'utf8')
+			.split('\n')
+			.slice(0, 40)
+			.filter((line) => line.startsWith('#'))
+			.map((line) => line.replace(/^#\s*/, '')),
+	}));
+
+	test('they install with the installer, never with its engine program by hand', () => {
+		for (const { file, lines } of headers) {
+			expect(
+				lines.some((line) => /^(sh |\.\/)install\.sh\b/.test(line)),
+				file,
+			).toBe(true);
+			// `scripts/install.ts --route docker` inside a container is a HOST run: refused
+			expect(
+				lines.filter((line) => line.includes('scripts/install.ts')),
+				file,
+			).toEqual([]);
+		}
+	});
+
+	test('every compose command of a header names the env file', () => {
+		const commands = headers.flatMap(({ lines }) =>
+			lines.filter((line) => line.startsWith('docker compose ')),
+		);
+		expect(commands.length).toBeGreaterThanOrEqual(2);
+		expect(commands.filter((line) => !line.includes('--env-file .dedalo.env'))).toEqual([]);
 	});
 });

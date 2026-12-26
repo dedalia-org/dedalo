@@ -20,7 +20,8 @@ result.
 - The client reads it so: the job's own `done`/`error` is the outcome. `tool.job_not_found`
   (the server was restarted, or the job is another user's) is the one failure that says the job
   is gone: the outcome is then what the run's language holds after a fresh read, and unknown
-  when the editor does not show that language. Any other failed answer says nothing about the
+  when the editor does not show that language or holds changes not saved yet (it is then not
+  refreshed, RDA-868). Any other failed answer says nothing about the
   job: it is asked again and the handle is kept. The handle is stored per user.
 
 ## Reason

@@ -36,7 +36,7 @@
 // imports
 	import {event_manager} from '../../common/js/event_manager.js'
 	import {ui} from '../../common/js/ui.js'
-	import {render_column_node_callback} from './view_default_list_section_record.js'
+	import {render_column_node_callback, settle_renders} from './view_default_list_section_record.js'
 
 
 
@@ -169,28 +169,7 @@ view_mini_section_record.render = async function(self, options) {
 			// render all instances in parallel before create the columns nodes (to get the internal nodes)
 			// Parallel rendering avoids sequential await latency when a column holds
 			// multiple component instances (e.g. a portal with several children).
-			// Already-rendered instances (node !== null) short-circuit immediately.
-				const ar_promises = []
-				for (let k = 0; k < ar_instances_length; k++) {
-					const current_promise = new Promise(function(resolve){
-						const current_instance = ar_instances[k]
-
-						// already rendered case
-						if (current_instance.node!==null) {
-							resolve(true)
-						}else{
-							current_instance.render()
-							.then(function(){
-								resolve(true)
-							}).catch((errorMsg) => {
-								console.error(errorMsg);
-							})
-						}
-					})
-					ar_promises.push(current_promise)
-				}
-				// nodes. Await all instances are parallel rendered
-				await Promise.all(ar_promises)// render work done safely
+				await settle_renders(ar_instances)
 
 			// create the column nodes and assign the instances nodes to it.
 			// A single `column_node` is shared by all instances that share the same
@@ -204,6 +183,10 @@ view_mini_section_record.render = async function(self, options) {
 					// check instance
 						if (typeof current_instance==="undefined") {
 							console.error("Undefined current_instance:", current_instance, j, ar_instances);
+							continue;
+						}
+					// a field whose render failed has no node: the other fields are shown
+						if (!current_instance.node) {
 							continue;
 						}
 					// check if the current_instance has column_id if not a error was done by the common creating the columns.

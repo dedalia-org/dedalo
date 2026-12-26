@@ -5,14 +5,14 @@
  * → restore + configtest + restart, rolled_back{reload}; the hand-map seed as ONE transaction.
  */
 import { describe, expect, test } from 'bun:test';
-import { derive } from '../src/provision/layout';
-import type { HostDeclaration } from '../src/provision/layout';
+import { insertApacheReference } from '../src/provision/init/web_edit';
 import type { WebTxnPorts } from '../src/provision/init/web_txn';
 import { configtestLines, editOperatorFile, handMapLines, seedNginxMap, sha256 } from '../src/provision/init/web_txn';
-import { insertApacheReference } from '../src/provision/init/web_edit';
-import { NGINX_MAP_PINS, envelopePcre, parseNginxMap } from '../src/rules/directives';
+import type { HostDeclaration } from '../src/provision/layout';
+import { derive } from '../src/provision/layout';
+import { envelopePcre, NGINX_MAP_PINS, parseNginxMap } from '../src/rules/directives';
 import { renderHostMap } from '../src/rules/host_map';
-import { unixDeclaration, tlsDeclaration } from './fixtures/provision_declaration';
+import { tlsDeclaration, unixDeclaration } from './fixtures/provision_declaration';
 import { FakeInitHost } from './support/provision_fake_host';
 
 const VHOST = '/etc/apache2/sites-enabled/museum.conf';
@@ -114,7 +114,7 @@ describe('editOperatorFile', () => {
     other.host.seedFile('/etc/apache2/conf-enabled/zz-c9-break.conf', 'InvalidDirectiveC9\n');
     const theirs = editOperatorFile(edit(), other.ports);
     expect(theirs).toMatchObject({ outcome: 'rolled_back', exit1: 1, exit2: 1 });
-    expect(theirs.reason).toContain('The configuration was already broken before this change: the configtest fails with the previous file too, so the error below is not in the lines init added');
+    expect(theirs.reason).toContain('The configuration was already broken before this change: the configtest fails with the previous file too, so the error below is not in the lines Dédalo changed');
     expect(theirs.configtestSaid?.length).toBe(1);
   });
 
@@ -211,6 +211,21 @@ describe('nginx_map_seed', () => {
     expect(kept).not.toContain('map $uri');
     expect(kept).not.toContain('config-hash');
     expect(host.entries.has(layout.host.nginxMapInclude)).toBe(false);
+  });
+
+  // RDA-797: the lines the edit leaves keep their bytes, in a file that is not UTF-8 too.
+  test('mixed into a Latin-1 file: every byte that is not the hand map stays', () => {
+    const { host, ports } = nginx();
+    const [before, after] = ['# configuraci\xf3n\nuser nginx;\n\n', '# fin de la secci\xf3n\nevents {}\n'];
+    host.seedFile(HAND, '');
+    const entry = host.entries.get(HAND)!;
+    entry.bytes = new Uint8Array(Buffer.from(`${before}${handMap}${after}`, 'latin1'));
+    const result = seedNginxMap({ item: 'x', target: HAND, beforeSha: sha256(entry.bytes), standalone: false, backup: BACKUP, seeded: [] }, ports);
+    expect(result).toEqual({ outcome: 'done' });
+    const kept = Buffer.from(host.readOperatorFile(HAND).bytes).toString('latin1');
+    expect(kept.startsWith(before)).toBe(true);
+    expect(kept.endsWith(after)).toBe(true);
+    expect(kept).not.toContain('map $');
   });
 
   // RCY-262: a host map already there (root rendered it from the instances' contributions, or an

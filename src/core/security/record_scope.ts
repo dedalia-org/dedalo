@@ -36,12 +36,14 @@ import { hostRecordId } from '../concepts/section_id.ts';
 import { CLIENT_MAX_LIMIT, CLIENT_MAX_LOCATOR_PINS, sanitizeClientSqo } from '../concepts/sqo.ts';
 import { sql } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
-import { getMatrixTableFromTipo } from '../ontology/resolver.ts';
+import { findRecordTable, getSectionTableVerdict } from '../ontology/resolver.ts';
 import { runSearch } from '../search/search_statement.ts';
 import { buildRowsInScopeSql, buildSearchSql, type RecordIntent } from '../search/sql_assembler.ts';
 import { type AllowListJudge, globalAdminAllowList } from './filter_records.ts';
+import { frontierRecordReference } from './frontier_scope.ts';
 import { getPermissions, type Principal } from './permissions.ts';
 import { admitRecords, noteScopeConsulted } from './scope_ledger.ts';
+import { USERS_SECTION } from './user_identity.ts';
 
 /**
  * True when a principal-scoped existence search for `sectionTipo/sectionId`
@@ -172,6 +174,38 @@ export async function principalCanAccessRecord(
 	const admin = await globalAdminAllowList(principal);
 	if (admin !== null) return admittedByList(admin, sectionTipo, sectionId);
 	return isRecordInScope(sectionTipo, sectionId, principal, intent);
+}
+
+/**
+ * May a DISPLAY read (a relation cell, a label) open a STORED locator's target? The
+ * record scope of {@link principalCanAccessRecord}, and nothing where there is no
+ * record of ours to scope — the caller's section / component grants judge those:
+ *  - a target of a section with no matrix table, or a remote id ('000065686', 'Q42') of
+ *    a section bound to an external service: the remote record, addressed VERBATIM;
+ *  - the root user (dd128/-1): it resolves to a LABEL ({@link scopedLocatorAddress}).
+ *
+ * The SECTION decides what a non-address id is (RDA-582, the frontier's own law,
+ * frontierRecordReference): on a local section '05' names no record, so it is refused —
+ * waved through as "remote", a reader that casts it served record 5 unasked.
+ */
+export async function storedTargetInScope(
+	principal: Principal,
+	sectionTipo: string,
+	sectionId: unknown,
+): Promise<boolean> {
+	noteScopeConsulted();
+	const verdict = await getSectionTableVerdict(sectionTipo);
+	// a table this version does not hold: there is no record of it to show (RDA-359)
+	if (verdict.kind === 'unrecognized') return false;
+	if (verdict.table === null) return true;
+	const address = await frontierRecordReference(sectionTipo, sectionId);
+	if (address === null) return false;
+	if (address === 'external') return true;
+	const scoped = scopedLocatorAddress(
+		{ section_tipo: sectionTipo, section_id: address },
+		USERS_SECTION,
+	);
+	return scoped === null || principalCanAccessRecord(sectionTipo, address, principal, 'read');
 }
 
 /**
@@ -367,6 +401,11 @@ export async function assertRecordWriteTarget(
 	});
 }
 
+/** False for a section naming a table this version does not hold (a definition defect). */
+async function tableIsKnown(sectionTipo: string): Promise<boolean> {
+	return (await getSectionTableVerdict(sectionTipo)).kind !== 'unrecognized';
+}
+
 /** No section admitted beyond the principal's own grant. */
 const NO_ADMITTED_SECTIONS: ReadonlySet<string> = new Set();
 
@@ -375,7 +414,10 @@ const NO_ADMITTED_SECTIONS: ReadonlySet<string> = new Set();
  * readable decision: the hits whose SECTION the principal may read, in input
  * order, together with the per-section id sets the projects probe then asks
  * about (deduplicated for the query, re-expanded onto the input by the caller).
- * One `getPermissions` per distinct section, cached across the walk.
+ * One `getPermissions` per distinct section, cached across the walk. A section naming a
+ * table this version does not hold drops here for everyone, as a refused grant does
+ * (RDA-1567): no record of it can be judged or shown, and the probe behind this leg
+ * refuses such a section, which refused the whole read of the healthy record it points at.
  */
 async function hitsWithSectionGrant<T extends { section_tipo: string; section_id: number }>(
 	hits: readonly T[],
@@ -389,8 +431,9 @@ async function hitsWithSectionGrant<T extends { section_tipo: string; section_id
 		let readable = sectionReadable.get(hit.section_tipo);
 		if (readable === undefined) {
 			readable =
-				admittedSections.has(hit.section_tipo) ||
-				(await getPermissions(principal, hit.section_tipo, hit.section_tipo)) >= 1;
+				(admittedSections.has(hit.section_tipo) ||
+					(await getPermissions(principal, hit.section_tipo, hit.section_tipo)) >= 1) &&
+				(await tableIsKnown(hit.section_tipo));
 			sectionReadable.set(hit.section_tipo, readable);
 		}
 		if (!readable) continue;
@@ -532,7 +575,7 @@ async function sectionsWithRecordTable<T extends { section_tipo: string }>(
 	const kept: T[] = [];
 	for (const section of sections) {
 		if (!isValidTipo(section.section_tipo)) continue;
-		if ((await getMatrixTableFromTipo(section.section_tipo)) !== null) kept.push(section);
+		if ((await findRecordTable(section.section_tipo)) !== null) kept.push(section);
 	}
 	return kept;
 }
@@ -768,5 +811,6 @@ async function admittedRecordIds(
 	if (admin !== null) {
 		return new Set(records.filter((id) => admittedByList(admin, sectionTipo, id)));
 	}
-	return records.length === 0 ? new Set() : visibleSectionIds(sectionTipo, records, principal);
+	if (records.length === 0 || !(await tableIsKnown(sectionTipo))) return new Set();
+	return visibleSectionIds(sectionTipo, records, principal);
 }

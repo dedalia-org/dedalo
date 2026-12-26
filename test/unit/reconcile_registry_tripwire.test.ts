@@ -89,6 +89,8 @@ const EXEMPT: Readonly<Record<string, string>> = {
 		'the maintenance DOOR onto the registry — lists and runs definitions, compares nothing',
 	'scripts/reconcile.ts':
 		'the CLI DOOR onto the registry — lists and runs definitions, compares nothing',
+	'scripts/lib/observer_reconcile_cli.ts':
+		'the argument list, shrink budget and exit code of scripts/observer_reconcile.ts (a registered source of `observer_mirrors`) — a CLI DOOR that calls the registered kernel reconcileObserverMirrors and compares nothing itself',
 	'scripts/ci/image_release.ts':
 		'inspectDigest: the RELEASE pipeline asking a container registry what digest one image reference resolves to (the tag-immutability refusal) — a CI probe of a remote manifest, no installation data store is compared or converged',
 };
@@ -372,7 +374,7 @@ describe('reconcile registry completeness (S-10)', () => {
 			join(ROOT, 'src/core/area_maintenance/widgets/reconcile_status.ts'),
 			'utf8',
 		);
-		expect(widgetSource).toContain('requireApplyPrincipal(name, apply, principal)');
+		expect(widgetSource).toContain('requireApplyPrincipal(definition, apply, principal)');
 	});
 
 	test('publication_probe is an INTERVAL observation whose scheduled apply only records it (phase 6, P3)', () => {
@@ -422,7 +424,7 @@ describe('the ops doc (PRODUCTION.md §6.5) names what the registry runs', () =>
 	});
 
 	test('the gauge row names exactly the keys the gauge publishes', () => {
-		const row = /^\| `GET \/api\/v1\/counters` → `gauges\.reconcile` \|(.*)\|$/m.exec(doc);
+		const row = /^\| `GET \/api\/v1\/counters` → `reconcile` \|(.*)\|$/m.exec(doc);
 		expect(row).not.toBeNull();
 		const named = [...(row?.[1] ?? '').matchAll(/`([a-z_]+)`/g)].map((m) => m[1]).sort();
 		const gauge = reconcileGauge() as Record<string, Record<string, unknown>>;
@@ -472,7 +474,8 @@ describe('reconcile registry doors (S-10)', () => {
 		const source = stripComments(readFileSync(join(ROOT, 'scripts/reconcile.ts'), 'utf8'));
 		expect(source).toContain("from '../src/core/reconcile/catalog.ts'");
 		expect(source).toMatch(/runReconcile\(name, \{\s*apply,/);
-		expect(source).toMatch(/argv\.includes\('--apply'\)/);
+		// the apply and the scope come from its closed argument list (reconcile_cli_args_native)
+		expect(source).toContain('const { apply, scope } = args;');
 	});
 
 	test('the server boot registers the catalog, starts the scheduler behind its flag, stops it on shutdown and drains its run in flight', () => {

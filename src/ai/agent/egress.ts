@@ -31,13 +31,16 @@
  * the whole request.
  *
  * Both ends of a gated read tool are classified, because a section can be
- * named without being the addressed one:
- *  - IN  (`gateAgentToolCall` → `collectSectionTipos`): a `filter.path` step or
+ * named without being the addressed one (egress_sections.ts answers which):
+ *  - IN  (`gateAgentToolCall` → `callSections`): a `filter.path` step or
  *    a `raw_sqo` tree may traverse a restricted section — the rows come from
  *    the public one, but the filter is an inference oracle over the
  *    restricted values;
  *  - OUT (`gateAgentToolResult`): `readSectionRecord` resolves portal/relation
- *    components to the LABELS of linked records in other sections.
+ *    components to the LABELS of linked records in other sections, and a computed
+ *    widget prints their text.
+ * Both also cover what is NOT named: every target a search hop can join, the records a
+ * relation index asks about, the source of a label or widget that arrives as bare text.
  * Both refuse the whole call fail-closed. Over-refusal is the correct privacy
  * semantic here — the hint steers the user to the (never-gated) local model.
  */
@@ -124,34 +127,6 @@ export function defaultAgentEgressEnv(): Record<string, string | undefined> {
 }
 
 /**
- * Collect EVERY section_tipo named anywhere in a tool input (deep walk).
- *
- * Load-bearing: `dedalo_search_records` filter rules carry multi-hop
- * `path:[{section_tipo, component_tipo}]` steps, and `raw_sqo` carries a whole
- * SQO tree — either can reference a DIFFERENT section than the top-level
- * `section_tipo`. Rows come back from the main section, but a filter over a
- * restricted section is still an inference oracle ("does a record in the
- * restricted section match X?"). Classifying only the addressed section would
- * leak exactly that. Every named section is classified instead.
- */
-export function collectSectionTipos(input: unknown, out: Set<string> = new Set()): Set<string> {
-	if (Array.isArray(input)) {
-		for (const item of input) collectSectionTipos(item, out);
-		return out;
-	}
-	if (typeof input === 'object' && input !== null) {
-		for (const [key, value] of Object.entries(input)) {
-			if (key === 'section_tipo' && typeof value === 'string' && value !== '') {
-				out.add(value);
-			} else {
-				collectSectionTipos(value, out);
-			}
-		}
-	}
-	return out;
-}
-
-/**
  * The coded refusal envelope (`mcp.egress_restricted`, registry hint attached):
  * the sentence names the tool and the section for the model — public
  * disclosure, the section tipo is what the model itself addressed.
@@ -164,8 +139,8 @@ export function egressRefusal(publicMessage: string): StructuredErr {
  * Pre-execution gate for a registry tool call. Returns null (allowed) or the
  * coded refusal envelope that becomes the tool's is_error result — the
  * handler NEVER runs on a refusal. Fail-closed: a gated tool that names NO
- * section, or names ANY restricted section (at any depth — see
- * collectSectionTipos), is refused.
+ * section, or names or reaches ANY restricted section (at any depth — see
+ * callSections), is refused.
  */
 export async function gateAgentToolCall(
 	egress: AgentEgressOptions,
@@ -175,8 +150,10 @@ export async function gateAgentToolCall(
 	if (!egress.external) return null;
 	if (!EGRESS_GATED_READ_TOOLS.has(toolName)) return null;
 
-	const sectionTipos = collectSectionTipos(input);
-	if (sectionTipos.size === 0) {
+	// lazy:cold the assistant's tools and discovery; the boot's identify facade needs only the policy
+	const { callSections } = await import('./egress_sections.ts');
+	const sectionTipos = await callSections(input);
+	if (sectionTipos === null) {
 		return egressRefusal(`${toolName}: cannot classify the addressed section for external egress`);
 	}
 	const sectionId = Number(input.section_id ?? 0);
@@ -203,7 +180,7 @@ export async function gateAgentToolCall(
  * name reached through a public record). Classifying only the addressed
  * section would route around the forbidden-sections list.
  *
- * So: walk the result for every section named anywhere in it and refuse the
+ * So: take every section the result carries content of (resultSections) and refuse the
  * WHOLE envelope (fail-closed) if any is restricted. Over-refusal is the
  * correct privacy semantic — the hint tells the user to switch to the local
  * model, which is never gated.
@@ -216,7 +193,13 @@ export async function gateAgentToolResult(
 	if (!egress.external) return null;
 	if (!EGRESS_GATED_READ_TOOLS.has(toolName)) return null;
 
-	for (const sectionTipo of collectSectionTipos(envelope)) {
+	// lazy:cold as in gateAgentToolCall
+	const { resultSections } = await import('./egress_sections.ts');
+	const sectionTipos = await resultSections(envelope);
+	if (sectionTipos === null) {
+		return egressRefusal(`${toolName}: cannot classify the result for external egress`);
+	}
+	for (const sectionTipo of sectionTipos) {
 		const klass = await egress.policy(sectionTipo, 0);
 		if (klass === 'restricted') {
 			return egressRefusal(
@@ -225,26 +208,6 @@ export async function gateAgentToolResult(
 		}
 	}
 	return null;
-}
-
-/**
- * Post-execution per-hit filter for search-hit-shaped results (semantic
- * search): restricted hits are dropped BEFORE they enter the model context.
- */
-async function filterEgressHits<
-	T extends {
-		section_tipo: string;
-		section_id: number;
-		component_tipo?: string;
-		contributors?: string[];
-	},
->(egress: AgentEgressOptions, hits: T[]): Promise<{ allowed: T[]; removed: number }> {
-	if (!egress.external) return { allowed: hits, removed: 0 };
-	const allowed: T[] = [];
-	for (const hit of hits) {
-		if (await hitIsPublic(egress, hit)) allowed.push(hit);
-	}
-	return { allowed, removed: hits.length - allowed.length };
 }
 
 /**
@@ -278,5 +241,3 @@ export async function hitIsPublic(
 	}
 	return true;
 }
-
-export const __test = { filterEgressHits };

@@ -21,12 +21,15 @@
  * the pointing sections' related_list components are dumped per locator.
  */
 
+import { chargeRequestBudget } from '../../api/request_budget.ts';
+import { INVERSE_SCAN_UNITS } from '../../components/component_inverse/emit.ts';
 import { configOwnerOf } from '../../concepts/emit_row.ts';
 import type { GoverningDdo } from '../../concepts/governing_ddo.ts';
 import type { StoredSectionId } from '../../concepts/locator.ts';
 import { clampClientLimit } from '../../concepts/sqo.ts';
+import { cloneColumns } from '../../db/partial_record.ts';
 import { memoizedReadMatrixRecord } from '../../db/record_memo.ts';
-import { getMatrixTableFromTipo } from '../../ontology/resolver.ts';
+import { findRecordTable } from '../../ontology/resolver.ts';
 import { buildDataItem, type DataItem, EmissionContext } from '../../resolve/component_data.ts';
 import { currentDataLang } from '../../resolve/request_lang.ts';
 import { findInverseReferenceWindowBounded } from '../../search/search_related.ts';
@@ -42,16 +45,15 @@ import {
 	PORTAL_LIST_LIMIT,
 } from '../relation_core.ts';
 import type { InjectableConfigItem } from '../request_config/caller_injection.ts';
+import { requestTargetSections } from '../request_config/target_memo.ts';
 import { portalResolver } from './portal.ts';
 
-/** Pointing sections whose related_list ddos were already emitted in THIS
- * read — per-read memory in the EmissionContext scratch (S2-29; was a module
- * WeakMap keyed by the request's data array). PHP re-parents the SHARED cached
- * section context's ddo_map after the first relation_index row (json
- * controller "update parents" step), so every later row of the same request
- * finds no section children and emits the entries item alone — a pinned
- * per-request state bleed the differential must reproduce. */
-const SOLVED_SECTIONS = Symbol('relation_index.solvedSections');
+/** Pointing sections whose CONTEXT SEED (contextSeedId) was already asked for in
+ * THIS read — per-read memory in the EmissionContext scratch (S2-29): a column's
+ * context is needed once per section per read. The cells are not: every row emits
+ * its own page's (RDA-587, WC-2026-12-23-relation-index-list-cells-every-row; PHP
+ * lost them past the first row of a section, a shared-instance state bleed). */
+const SEEDED_SECTIONS = Symbol('relation_index.seededSections');
 
 /**
  * The page an EMITTED relation_index cell reads from the inverse sink — the
@@ -70,6 +72,20 @@ const SOLVED_SECTIONS = Symbol('relation_index.solvedSections');
  */
 function inversePageLimit(rawLimit: number, tipo: string): number {
 	return clampClientLimit(rawLimit, `relation_index ${tipo}`);
+}
+
+/**
+ * THE door of every index window this resolver reads (a cell, an edit page, the
+ * pointing sections, a context seed): charged BEFORE it runs, like the backlink
+ * scan of component_inverse — the same statements, the same units (RCZ-001). A
+ * list of index columns runs one per row however little each row shows.
+ */
+function chargedIndexWindow(
+	filter: Parameters<typeof findInverseReferenceWindowBounded>[0],
+	window: Parameters<typeof findInverseReferenceWindowBounded>[1],
+): ReturnType<typeof findInverseReferenceWindowBounded> {
+	chargeRequestBudget(INVERSE_SCAN_UNITS, 'relation_index.scan');
+	return findInverseReferenceWindowBounded(filter, window);
 }
 
 /** The component's effective inverse-question filters (see the header). */
@@ -114,9 +130,12 @@ export async function resolveIndexConfig(
 	// exists; an EMPTY extraction falls back to the ['all'] default.
 	let targetSections: string[] | 'all' = 'all';
 	if (hasRequestConfig) {
-		const { getElementTargetSectionTipos } = await import('../request_config/build.ts');
-		const tipos = await getElementTargetSectionTipos(tipo, ownerSectionTipo);
-		if (tipos.length > 0) targetSections = tipos;
+		const tipos = await requestTargetSections(tipo, ownerSectionTipo, async () => {
+			// lazy:cold only a node that declares a request_config needs the builder
+			const { getElementTargetSectionTipos } = await import('../request_config/build.ts');
+			return getElementTargetSectionTipos;
+		});
+		if (tipos.length > 0) targetSections = [...tipos];
 	}
 
 	// The expandPortal EDIT limit chain (relation_core): sqo.limit ??
@@ -169,7 +188,6 @@ async function emitOwnConfigIndexData(
 	config: RelationIndexConfig,
 ): Promise<void> {
 	const { ddo, row, ddoMode, emission, dataTipo } = context;
-	const { findInverseReferenceWindowBounded } = await import('../../search/search_related.ts');
 	const { parseInverseEntry } = await import('../../resolve/relation_index.ts');
 
 	// The page limit mirrors expandPortal's mode chains EXACTLY, then is pinned
@@ -181,9 +199,9 @@ async function emitOwnConfigIndexData(
 		section_tipo: row.section_tipo,
 		section_id: row.section_id,
 	};
-	// HUB-BOUNDED (RCZ-110, the RCY-158 class): page + owner total + sections in
+	// HUB-BOUNDED (RCZ-110, the RCY-158 class): page + locator total + sections in
 	// one door whose DB work is bounded however many records point at the row.
-	const counted = await findInverseReferenceWindowBounded(filter, {
+	const counted = await chargedIndexWindow(filter, {
 		limit,
 		sectionTipos: config.targetSections,
 	});
@@ -196,7 +214,10 @@ async function emitOwnConfigIndexData(
 	};
 	const syntheticRecord = {
 		...context.record,
-		columns: { ...context.record.columns, relation: relationSlot },
+		columns: Object.assign(
+			cloneColumns(context.record, (columns) => ({ ...columns })),
+			{ relation: relationSlot },
+		),
 	};
 	// D9 (owner, 2026-11-11): the name + id / blank-columns rule of the
 	// config-less index holds for a CONFIGURED one too — every pointer stays an
@@ -407,7 +428,7 @@ type RelatedLists = Map<string, RelatedListDdo[]>;
 
 /** Per-emission memory of each pointing section's related_list for the
  * current viewer (EmissionContext scratch: request- AND principal-scoped, like
- * SOLVED_SECTIONS — an emission never outlives its request). `[]` = the
+ * SEEDED_SECTIONS — an emission never outlives its request). `[]` = the
  * section contributes NO column (unreadable, or nothing authorised). */
 const RELATED_LISTS = Symbol('relation_index.relatedLists');
 
@@ -678,10 +699,9 @@ export async function hostPointingSections(
 ): Promise<string[]> {
 	const config = await resolveIndexConfig(tipo, sectionTipo);
 	if (config.hasRequestConfig) return [];
-	const { findInverseReferenceWindowBounded } = await import('../../search/search_related.ts');
 	// HUB-BOUNDED (RCZ-110): the sections alone — a one-row window's companion
 	return (
-		await findInverseReferenceWindowBounded(
+		await chargedIndexWindow(
 			{ type: config.relationType, section_tipo: sectionTipo, section_id: sectionId },
 			{ limit: 1, sectionTipos: config.targetSections },
 		)
@@ -715,7 +735,7 @@ export async function emittedIndexNode(context: RelationEmitContext): Promise<El
  * No-request_config strategy (PHP json controller's per-locator branch):
  * entries = one page of inverse locators (+ full count pagination);
  * children = the pointing sections' related_list components resolved against
- * [representative record, …page records] — first row of the request only.
+ * [context seed (once per section per read), …this row's page records].
  * No inverse references → NO data item at all (PHP skips on empty page).
  */
 async function emitRelationIndexData(
@@ -728,7 +748,6 @@ async function emitRelationIndexData(
 	// readRelationIndexData (section/read.ts), so the two doors cannot drift.
 	// Read per call from the request scope, never captured at module level.
 	const dataLang = currentDataLang();
-	const { findInverseReferenceWindowBounded } = await import('../../search/search_related.ts');
 	const { parseInverseEntry } = await import('../../resolve/relation_index.ts');
 	const filter = {
 		type: config.relationType,
@@ -741,8 +760,8 @@ async function emitRelationIndexData(
 		ddoMode === 'list' ? PORTAL_LIST_LIMIT : (ddo.limit ?? config.editLimit),
 		ddo.tipo,
 	);
-	// HUB-BOUNDED (RCZ-110): page + owner total + pointing sections, one door.
-	const counted = await findInverseReferenceWindowBounded(filter, {
+	// HUB-BOUNDED (RCZ-110): page + locator total + pointing sections, one door.
+	const counted = await chargedIndexWindow(filter, {
 		limit,
 		sectionTipos: config.targetSections,
 	});
@@ -775,27 +794,18 @@ async function emitRelationIndexData(
 	emission.nodes.bindItem(item, node);
 	await mergeRelatedListIntoNode(emission.nodes, node, ddo.tipo, relatedLists);
 
-	// Children — once per pointing section per read (see the scratch note).
-	let solved = emission.scratch.get(SOLVED_SECTIONS) as Set<string> | undefined;
-	if (solved === undefined) {
-		solved = new Set();
-		emission.scratch.set(SOLVED_SECTIONS, solved);
-	}
+	const admitted = admittedHits(page, withheld);
 	for (const pointingSection of counted.sections) {
-		if (solved.has(pointingSection)) continue;
-		solved.add(pointingSection);
-		const table = await getMatrixTableFromTipo(pointingSection);
+		const table = await findRecordTable(pointingSection);
 		if (table === null) continue;
 		// Record pool: the section's CONTEXT SEED first (contextSeedId), then
 		// this page's locators of the same section (pool accumulation).
-		const recordIds: number[] = [];
-		const seed = await contextSeedId(filter, pointingSection);
-		if (seed !== null) recordIds.push(seed);
-		for (const hit of admittedHits(page, withheld)) {
-			if (hit.section_tipo === pointingSection && !recordIds.includes(hit.section_id)) {
-				recordIds.push(hit.section_id);
-			}
+		const pool = new Set(await firstContextSeed(emission, filter, pointingSection));
+		for (const hit of admitted) {
+			if (hit.section_tipo === pointingSection) pool.add(hit.section_id);
 		}
+		if (pool.size === 0) continue;
+		const recordIds = [...pool];
 		const childTipos = relatedListTiposOf(relatedLists, pointingSection);
 		if (childTipos.length === 0) continue;
 		// DEPTH BOUND (element_node.ts MAX_DDO_DEPTH): the related_list children
@@ -846,9 +856,9 @@ export async function readRelationIndexData(
 	const { parseInverseEntry } = await import('../../resolve/relation_index.ts');
 	const config = await resolveIndexConfig(tipo, sectionTipo);
 	const filter = { type: config.relationType, section_tipo: sectionTipo, section_id: sectionId };
-	// HUB-BOUNDED (RCZ-110): page + owner total + pointing sections, one door.
+	// HUB-BOUNDED (RCZ-110): page + locator total + pointing sections, one door.
 	// A deep offset is a page like any other (the skip happens in the index).
-	const counted = await findInverseReferenceWindowBounded(filter, {
+	const counted = await chargedIndexWindow(filter, {
 		limit,
 		offset: Number.isSafeInteger(offset) && offset >= 0 ? offset : 0,
 		sectionTipos: config.targetSections,
@@ -1031,6 +1041,23 @@ async function indexRecordWithholding(): Promise<Pick<RelationEmitContext, 'with
 	return withheldRecords === undefined ? {} : { withheldRecords };
 }
 
+/** The section's context seed the FIRST time this read meets it; [] after that (SEEDED_SECTIONS). */
+async function firstContextSeed(
+	emission: EmissionContext,
+	filter: Parameters<typeof contextSeedId>[0],
+	pointingSection: string,
+): Promise<number[]> {
+	let seeded = emission.scratch.get(SEEDED_SECTIONS) as Set<string> | undefined;
+	if (seeded === undefined) {
+		seeded = new Set();
+		emission.scratch.set(SEEDED_SECTIONS, seeded);
+	}
+	if (seeded.has(pointingSection)) return [];
+	seeded.add(pointingSection);
+	const seed = await contextSeedId(filter, pointingSection);
+	return seed === null ? [] : [seed];
+}
+
 /** How many of a pointing section's first pointers {@link contextSeedId} asks the scope about. */
 const CONTEXT_SEED_PROBE = 50;
 
@@ -1050,13 +1077,12 @@ async function contextSeedId(
 	filter: { type: string; section_tipo: string; section_id: StoredSectionId },
 	pointingSection: string,
 ): Promise<number | null> {
-	const { findInverseReferenceWindowBounded } = await import('../../search/search_related.ts');
 	const { parseInverseEntry } = await import('../../resolve/relation_index.ts');
 	const { currentPrincipal } = await import('../../security/request_context.ts');
 	const { scopeRecords } = await import('../../security/record_scope.ts');
 	// HUB-BOUNDED (RCZ-110): the probe's page through the same bounded door
 	const pointers = (
-		await findInverseReferenceWindowBounded(filter as never, {
+		await chargedIndexWindow(filter as never, {
 			limit: CONTEXT_SEED_PROBE,
 			sectionTipos: [pointingSection],
 		})
@@ -1078,7 +1104,7 @@ async function emitPoolEntry(
 ): Promise<void> {
 	// the pool is admitted by construction (scoped seeds + admitted page hits): held to it (RCY-429)
 	assertEmissionScoped('relation_index.emitPoolEntry', entry.sectionTipo, entry.sectionId);
-	const table = await getMatrixTableFromTipo(entry.sectionTipo);
+	const table = await findRecordTable(entry.sectionTipo);
 	if (table === null) return;
 	const targetRecord = await memoizedReadMatrixRecord(table, entry.sectionTipo, entry.sectionId);
 	if (targetRecord === null) return;

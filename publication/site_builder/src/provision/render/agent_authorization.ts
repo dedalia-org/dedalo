@@ -42,7 +42,7 @@ import { INSTANCE_SUFFIX_SOURCE, isAgentOrdinal } from '../../drivers/agent_iden
 import { DOORS } from '../../drivers/network_profile';
 import type { InstanceLayout, InstanceManifest } from '../layout';
 import { UNIX_NAME_PATTERN } from '../layout';
-import type { RenderFacts, Renderer } from './types';
+import type { Renderer, RenderFacts } from './types';
 import { artifact } from './types';
 
 /** The polkit action every unit verb (start, stop, kill…) is checked against. */

@@ -106,7 +106,6 @@ const DECL_CEILINGS = new Map<string, number>([
 	['src/core/ontology/hierarchy_provision.ts', 1],
 	['src/core/ontology/ontology_write.ts', 1],
 	['src/core/ontology/parser.ts', 1],
-	['src/core/relations/children.ts', 1],
 	// relation_related.ts drained 1→0 (2026-11-10): the raw-jsonb list branch went
 	// with WC-2026-11-10-related-list-cells (list takes the portal path).
 	['src/core/relations/parent.ts', 4],
@@ -121,7 +120,8 @@ const DECL_CEILINGS = new Map<string, number>([
 	// dd_info.ts 4→1 (2026-12-01): the ancestor chain is NARROWED to int (ChainAddress,
 	// a non-convertible stored parent dropped); left: the raw stored-row read of buildDdInfoChain.
 	['src/core/resolve/dd_info.ts', 1],
-	['src/core/search/search_related.ts', 1],
+	// moved whole from search_related.ts (RDA-676): the probe target as the caller holds it
+	['src/core/search/related_locator_clauses.ts', 1],
 	['src/core/section/indexation_grid.ts', 2],
 	['src/core/section/read_facade.ts', 1],
 	['src/core/section/record/delete_record.ts', 1],

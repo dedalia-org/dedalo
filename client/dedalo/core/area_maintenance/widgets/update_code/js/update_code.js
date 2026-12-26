@@ -140,6 +140,7 @@ export const update_code = function() {
 	update_code.prototype.render	= widget_common.prototype.render
 	update_code.prototype.destroy	= widget_common.prototype.destroy
 	update_code.prototype.get_value	= area_maintenance.prototype.get_value
+	update_code.prototype.own_read_states	= ['pending'] // the running version and build, known without the value
 	// render
 	update_code.prototype.edit		= render_update_code.prototype.list
 	update_code.prototype.list		= render_update_code.prototype.list

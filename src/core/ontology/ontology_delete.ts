@@ -61,14 +61,12 @@
  */
 
 import { lockOntologyProjection } from '../db/dd_ontology.ts';
-import { encodeForJsonb } from '../db/json_codec.ts';
 import { isInTransaction, sql, withTransaction } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { assertSectionInWriteScope } from '../security/write_section_scope.ts';
 import { clearOntologyDerivedCaches } from './cache_invalidation.ts';
 import { retractOntology } from './ontology_state.ts';
-import { HIERARCHY_TLD, ONTOLOGY_MAIN_SECTION } from './ontology_tipos.ts';
-import { getOntologyMainFromTld } from './ontology_write.ts';
+import { HIERARCHY_TLD, hierarchyTldEqualsSql, ONTOLOGY_MAIN_SECTION } from './ontology_tipos.ts';
 import { getMatrixTableFromTipo } from './resolver.ts';
 import {
 	anotherRegistryRowDeclaresTld,
@@ -151,13 +149,19 @@ export async function lockTldTeardownRows(tld: string): Promise<void> {
 			[nodesSection],
 		);
 	}
-	const mainTable = await getMatrixTableFromTipo(ONTOLOGY_MAIN_SECTION);
-	if (mainTable === null) return;
-	await sql.unsafe(
-		`SELECT section_id FROM "${mainTable}"
-		 WHERE section_tipo = $1 AND string @> $2::text::jsonb ORDER BY section_id FOR UPDATE`,
-		[ONTOLOGY_MAIN_SECTION, encodeForJsonb({ hierarchy6: [{ value: tld }] })],
-	);
+	await ontologyMainIds(tld, 'FOR UPDATE');
+}
+
+/** EVERY ontology35 row declaring `tld`, lowest id first (an installation may hold two, RDA-360). */
+async function ontologyMainIds(tld: string, lockClause: LockClause): Promise<number[]> {
+	const table = await getMatrixTableFromTipo(ONTOLOGY_MAIN_SECTION);
+	if (table === null) return [];
+	const rows = (await sql.unsafe(
+		`SELECT section_id FROM "${table}"
+		 WHERE section_tipo = $1 AND ${hierarchyTldEqualsSql('$2')} ORDER BY section_id ${lockClause}`,
+		[ONTOLOGY_MAIN_SECTION, tld],
+	)) as { section_id: unknown }[];
+	return rows.map((row) => Number(row.section_id));
 }
 
 /**
@@ -227,17 +231,13 @@ async function tearDownTld(
 	// orphan) is only reached here.
 	outcome.deletedNodes = (await retractOntology(safe)).length;
 
-	// 2. the ontology_main registry row FOR THIS TLD (PHP delete_ontology step 2).
+	// 2. every ontology_main registry row FOR THIS TLD (PHP delete_ontology step 2).
 	// Resolved from the tld, never from the caller — the caller may be a
 	// hierarchy1 record, which must survive a force_to_create rebuild.
-	const main = await getOntologyMainFromTld(safe);
-	const mainIsSkipped =
-		main !== null &&
-		skip !== undefined &&
-		skip.sectionTipo === ONTOLOGY_MAIN_SECTION &&
-		skip.sectionId === main.section_id;
-	if (main !== null && !mainIsSkipped) {
-		await deleteRecord(ONTOLOGY_MAIN_SECTION, main.section_id);
+	const skippedMain = skip?.sectionTipo === ONTOLOGY_MAIN_SECTION ? skip.sectionId : null;
+	for (const mainId of await ontologyMainIds(safe, '')) {
+		if (mainId === skippedMain) continue;
+		await deleteRecord(ONTOLOGY_MAIN_SECTION, mainId);
 		outcome.deletedRecords++;
 	}
 

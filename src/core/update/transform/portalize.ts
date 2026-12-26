@@ -56,19 +56,37 @@
  *    committed in between — the W9 review S2-1 lost update). The walk stops at
  *    the section's highest section_id read before the first page, so a target
  *    record this run creates in the SAME section is never walked as a source.
+ * EVERY CARRIER (2026-12-23, RDA-020/070): what must follow a moved value is the shared
+ * list address_carriers.ts, answered in {@link PORTAL_CARRIERS} — its media files and the
+ * index and tag locators that name the value itself included.
  * ONT-5 (RCY-400): through the save entry a component mapped onto a
  * component_relation_parent, or a portal that is one, is cycle-checked like a
  * curator's save (gate: tree_cycle_race_native C6 `update.move_to_portal`).
  */
 
-import { MATRIX_JSONB_COLUMNS, type MatrixJsonbColumn } from '../../db/matrix.ts';
+import {
+	BULK_WRITABLE_MATRIX_TABLES,
+	MATRIX_JSONB_COLUMNS,
+	type MatrixJsonbColumn,
+} from '../../db/matrix.ts';
+import { absorbComponentItemIds, allocateComponentItemId } from '../../db/matrix_write.ts';
 import { sql, withTransaction } from '../../db/postgres.ts';
 import { getMatrixTableFromTipo, getModelByTipo } from '../../ontology/resolver.ts';
 import { createSectionRecord } from '../../section/record/create_record.ts';
 import { gateReplayedValue } from '../../section/record/write_value_gates.ts';
 import { persistRestoredKeys, type RecordWriteTarget } from '../../section_record/record_write.ts';
 import { transformActorUserId } from './actor.ts';
+import {
+	type CarrierPlan,
+	carryAddresses,
+	MOVE_CARRIERS,
+	type MoveCarrier,
+} from './address_carriers.ts';
+import { AddressMap, addressKey } from './address_map.ts';
+import { followedReferences, renamedHolders } from './component_references.ts';
 import type { PortalizeItem } from './definitions.ts';
+import { destinationBase } from './locators.ts';
+import { beginMediaCarry, carryMedia } from './media_carry.ts';
 import {
 	collectPortalizeMoves,
 	decodeColumnText,
@@ -79,7 +97,10 @@ import {
 	planPortalWrite,
 	planTmRelocations,
 	portalValueRefusal,
+	unmappedFrameSlots,
+	valuedSourceTipos,
 } from './portalize_plan.ts';
+import { walkReferences } from './reference_walk.ts';
 import type { TransformRecorder } from './report.ts';
 
 const TIPO_RE = /^[a-z]+[0-9]+$/;
@@ -88,18 +109,155 @@ export async function executePortalize(
 	rawItems: unknown,
 	recorder: TransformRecorder,
 ): Promise<void> {
-	const items = Array.isArray(rawItems) ? (rawItems as PortalizeItem[]) : [];
-	for (const item of items) {
-		if (
-			!TIPO_RE.test(item.source_section ?? '') ||
-			!TIPO_RE.test(item.target_section ?? '') ||
-			!TIPO_RE.test(item.portal ?? '')
-		) {
-			recorder.error(`portalize: invalid section/portal tipos in ${item.info ?? 'item'}`);
-			continue;
+	const given = Array.isArray(rawItems) ? (rawItems as PortalizeItem[]) : [];
+	const items = given.filter((item) => {
+		const refusal = itemRefusal(item);
+		if (refusal !== null) recorder.error(refusal);
+		return refusal === null;
+	});
+	if (items.length === 0) return;
+	const actor = recorder.dryRun ? null : transformActorUserId('move_to_portal');
+	const file = portalFile(items, recorder, actor);
+	const components = [...new Set(items.flatMap((item) => sourceTiposOf(item)))];
+	const media = await beginMediaCarry({ sections: [], components }, file.map, recorder, actor);
+	await carryAddresses(MOVE_CARRIERS, PORTAL_CARRIERS, file);
+	await carryMedia(media, 'move_to_portal');
+}
+
+/**
+ * Why an item cannot run, or null. A malformed component mapping refuses the WHOLE item
+ * (RDA-375): run without it, every record got a target missing that component, under a
+ * report that said OK — and a corrected rerun creates a second target, never completes
+ * the first.
+ */
+function itemRefusal(item: PortalizeItem): string | null {
+	const tipos = [item.source_section, item.target_section, item.portal];
+	if (!tipos.every((tipo) => TIPO_RE.test(tipo ?? '')))
+		return `portalize: invalid section/portal tipos in ${item.info ?? 'item'}`;
+	const given = Array.isArray(item.components) ? item.components : [];
+	const bad = given.filter((component) => !isMapping(component));
+	if (given.length > 0 && bad.length === 0) return null;
+	const what =
+		given.length === 0
+			? 'no component mapping'
+			: `invalid component mapping ${bad.map((c) => `${c?.source_tipo}→${c?.target_tipo}`).join(', ')}`;
+	return `portalize: ${what} in ${item.info ?? `${item.source_section}→${item.target_section}`} — the item was not run`;
+}
+
+/** Are both ends of a component mapping tipos? */
+function isMapping(component: { source_tipo?: string; target_tipo?: string } | null): boolean {
+	return TIPO_RE.test(component?.source_tipo ?? '') && TIPO_RE.test(component?.target_tipo ?? '');
+}
+
+/** What the steps of one definition file share. */
+interface PortalFile {
+	items: readonly PortalizeItem[];
+	/** Where every moved value went. */
+	map: AddressMap;
+	recorder: TransformRecorder;
+	actor: number | null;
+	/** DRY RUN: the last id each target section would have given out. */
+	predicted: Map<string, number>;
+}
+
+function portalFile(
+	items: readonly PortalizeItem[],
+	recorder: TransformRecorder,
+	actor: number | null,
+): PortalFile {
+	return { items, map: new AddressMap(), recorder, actor, predicted: new Map() };
+}
+
+/** The item's usable component mappings. */
+function componentsOf(item: PortalizeItem): { source_tipo: string; target_tipo: string }[] {
+	return item.components.filter(isMapping);
+}
+
+function sourceTiposOf(item: PortalizeItem): string[] {
+	return componentsOf(item).map((component) => component.source_tipo);
+}
+
+/** move_to_portal's answer for every address carrier (address_carriers.ts), in that list's order. */
+const PORTAL_CARRIERS: CarrierPlan<MoveCarrier, PortalFile> = {
+	pending_tasks: {
+		not_moved:
+			'a waiting task is about the source RECORD, which stays; every write here owes its own',
+	},
+	record_rows: async (file) => {
+		for (const item of file.items) await portalizeOne(item, file.recorder, {}, file);
+	},
+	time_machine_rows: { with: 'record_rows' },
+	record_generation: {
+		not_moved:
+			'the target record is new (its birth sets its own fence) and the source record stays',
+	},
+	counters: { with: 'record_rows' },
+	record_values: async (file) => {
+		for (const table of BULK_WRITABLE_MATRIX_TABLES) {
+			if (table === 'matrix_counter' || table === 'matrix_counter_dd') continue;
+			await followValues(table, MATRIX_JSONB_COLUMNS, file);
 		}
-		await portalizeOne(item, recorder);
-	}
+	},
+	text_marks: { with: 'record_values' },
+	profile_grants: {
+		not_moved:
+			'the value is now in another section: who may read or edit it there is that section’s own grants, an administrator’s decision',
+	},
+	record_filters: { not_moved: 'a record list names records, and the source record stays' },
+	time_machine_values: async (file) => {
+		await followValues('matrix_time_machine', ['data'], file);
+		for (const item of file.items) await renameRelocatedHolders(item, file);
+	},
+};
+
+/** Every locator and mark that names a moved VALUE follows it (component_references.ts). */
+async function followValues(
+	table: string,
+	columns: readonly string[],
+	{ map, items, recorder, actor }: PortalFile,
+): Promise<void> {
+	if (map.records.size === 0) return;
+	const tipos = [...new Set(items.flatMap(sourceTiposOf))];
+	const rewrite = (text: string) => followedReferences(text, map);
+	await walkReferences(
+		table,
+		{ door: 'move_to_portal', tipos, columns, rewrite, actor },
+		recorder,
+		{
+			onRow: (id, changed) =>
+				recorder.record({
+					op: 'rewrite_locator',
+					table,
+					target: `id ${id}`,
+					detail: `follow the moved value (${changed.join(',')})`,
+				}),
+		},
+	);
+}
+
+/** The relocated history of a moved relation names its new component, as its value does. */
+async function renameRelocatedHolders(
+	item: PortalizeItem,
+	{ recorder, actor }: PortalFile,
+): Promise<void> {
+	const components = componentsOf(item);
+	const tipos = new Map(components.map((c) => [c.source_tipo, c.target_tipo]));
+	const targets = [...new Set(tipos.values())].join(',');
+	await walkReferences(
+		'matrix_time_machine',
+		{
+			door: 'move_to_portal',
+			tipos: [],
+			where: {
+				text: "section_tipo = $2 AND tipo = ANY(string_to_array($3, ',')) AND data::text LIKE '%component_tipo\"%'",
+				params: [item.target_section, targets],
+			},
+			columns: ['data'],
+			rewrite: (text) => renamedHolders(text, tipos),
+			actor,
+		},
+		recorder,
+	);
 }
 
 /** Source rows read per keyset page (the RCX-303 bound). Exported for the gate. */
@@ -123,6 +281,7 @@ interface PortalizeRun {
 	recorder: TransformRecorder;
 	/** The operator (execute); null on a dry run. */
 	actor: number | null;
+	file: PortalFile;
 }
 
 /** Exported for test/unit/portalize_plan_native.test.ts (the dry-run gate). */
@@ -130,8 +289,9 @@ export async function portalizeOne(
 	item: PortalizeItem,
 	recorder: TransformRecorder,
 	options: PortalizeOptions = {},
+	file?: PortalFile,
 ): Promise<void> {
-	const run = await portalizeRunOf(item, recorder);
+	const run = await portalizeRunOf(item, recorder, file);
 	if (run === null) return;
 	const pageSize = Math.max(1, Math.trunc(options.pageSize ?? PORTALIZE_PAGE_SIZE));
 	const ceiling = await highestSectionId(run.sourceTable, item.source_section);
@@ -150,6 +310,7 @@ export async function portalizeOne(
 async function portalizeRunOf(
 	item: PortalizeItem,
 	recorder: TransformRecorder,
+	file: PortalFile | undefined,
 ): Promise<PortalizeRun | null> {
 	const sourceTable = await getMatrixTableFromTipo(item.source_section);
 	const targetTable = await getMatrixTableFromTipo(item.target_section);
@@ -157,16 +318,16 @@ async function portalizeRunOf(
 		recorder.error(`portalize: no matrix table for ${item.source_section}/${item.target_section}`);
 		return null;
 	}
+	// the operator the job carries — resolved BEFORE the first write; none refuses
+	const actor = recorder.dryRun ? null : transformActorUserId('move_to_portal');
 	return {
 		item,
 		sourceTable,
 		targetTable,
-		components: item.components.filter(
-			(c) => TIPO_RE.test(c.source_tipo ?? '') && TIPO_RE.test(c.target_tipo ?? ''),
-		),
+		components: componentsOf(item),
 		recorder,
-		// the operator the job carries — resolved BEFORE the first write; none refuses
-		actor: recorder.dryRun ? null : transformActorUserId('move_to_portal'),
+		actor,
+		file: file ?? portalFile([item], recorder, actor),
 	};
 }
 
@@ -203,18 +364,18 @@ async function sourcePage(
 	)) as SourceRow[];
 }
 
-/** A source row's moves and stored portal value, or null (reported) when a column is unreadable. */
+/** A source row's moves and stored relations, or null (reported) when a column is unreadable. */
 function parseSourceRow(
 	run: PortalizeRun,
 	row: SourceRow,
-): { moves: PortalizeMove[]; existingPortalValue: unknown } | null {
+): { moves: PortalizeMove[]; relation: Record<string, unknown> } | null {
 	try {
 		return {
 			moves: collectPortalizeMoves(
 				row as Readonly<Partial<Record<MatrixJsonbColumn, string | null>>>,
 				run.components,
 			),
-			existingPortalValue: decodeColumnText(row.relation)[run.item.portal],
+			relation: decodeColumnText(row.relation),
 		};
 	} catch (error) {
 		run.recorder.error(
@@ -236,8 +397,11 @@ async function portalizeRow(run: PortalizeRun, row: SourceRow): Promise<void> {
 	// transform mid-run, after earlier rows were already half-written. The
 	// parse is now per-row fatal only: the row is reported and skipped.
 	const parsed = parseSourceRow(run, row);
-	if (parsed === null || parsed.moves.length === 0) return;
-	const { moves, existingPortalValue } = parsed;
+	if (parsed === null) return;
+	const { moves, relation } = parsed;
+	const valued = valuedSourceTipos(moves);
+	if (valued.size === 0) return;
+	const existingPortalValue = relation[item.portal];
 
 	// D6: dedupe the moves by (column, target_tipo) — first in plan order
 	// wins, the loser is neither written nor nulled (see planPortalizeWrites).
@@ -249,17 +413,21 @@ async function portalizeRow(run: PortalizeRun, row: SourceRow): Promise<void> {
 				`kept ${collision.keptSourceTipo}, left ${collision.droppedSourceTipo} on the source record`,
 		);
 	}
-	// D6: a portal key holding a non-array payload is refused BEFORE anything
-	// is created, so the row is left exactly as it was.
-	const refusal = portalValueRefusal(existingPortalValue);
+	// Refused BEFORE anything is created, so the row is left exactly as it was: a portal
+	// key holding a non-array payload (D6), or a value whose frames the file leaves out.
+	const refusal =
+		portalValueRefusal(existingPortalValue) ??
+		frameSlotRefusal(unmappedFrameSlots(relation, run.components, valued));
 	if (refusal !== null) {
 		recorder.error(
 			`portalize: ${item.source_section}/${sourceId} ${item.portal}: ${refusal} — row skipped`,
 		);
 		return;
 	}
+	const relocations = planTmRelocations(run.components, plan, relation);
 	if (run.actor === null) {
 		recordDryRun(run, sourceId, plan);
+		noteMovedValues(run, sourceId, await predictedId(run), relocations);
 		return;
 	}
 	const actor = run.actor;
@@ -268,19 +436,57 @@ async function portalizeRow(run: PortalizeRun, row: SourceRow): Promise<void> {
 	// with the source not yet nulled. On execute this JOINS the file's own
 	// unit (engine.ts runDefinitionFile — one transaction per definition
 	// file), so a failed row rolls the WHOLE file back and the report names it.
-	await withTransaction(() =>
+	const newId = await withTransaction(() =>
 		applyPortalizeRow({
 			item,
 			sourceTable: run.sourceTable,
 			targetTable: run.targetTable,
 			sourceId,
 			plan,
-			components: run.components,
+			relocations,
 			existingPortalValue,
 			recorder,
 			actor,
 		}),
 	);
+	noteMovedValues(run, sourceId, newId, relocations);
+}
+
+/** The refusal of a row whose moved values have frames the definition does not map; null: none. */
+function frameSlotRefusal(slots: readonly string[]): string | null {
+	if (slots.length === 0) return null;
+	return `the moved values have qualifiers in ${slots.join(', ')}, which the definition file does not map — add a component mapping for it`;
+}
+
+/** DRY RUN: the id the target section would give this record. */
+async function predictedId({ item, file }: PortalizeRun): Promise<number> {
+	const section = item.target_section;
+	const last = file.predicted.get(section) ?? (await destinationBase(section, section, true));
+	file.predicted.set(section, last + 1);
+	return last + 1;
+}
+
+/** Note where one source record's values went, for the carriers that follow them. */
+function noteMovedValues(
+	{ item, file }: PortalizeRun,
+	sourceId: number,
+	newId: number,
+	relocations: PortalizeRun['components'],
+): void {
+	for (const component of relocations) {
+		const from = {
+			componentTipo: component.source_tipo,
+			sectionTipo: item.source_section,
+			sectionId: sourceId,
+		};
+		// one source mapped to two targets: what can only be in one place goes to the first
+		if (file.map.records.has(addressKey(from))) continue;
+		file.map.records.set(addressKey(from), {
+			componentTipo: component.target_tipo,
+			sectionTipo: item.target_section,
+			sectionId: newId,
+		});
+	}
 }
 
 /** A dry run's four deltas for one row (nothing written). */
@@ -312,19 +518,20 @@ function recordDryRun(run: PortalizeRun, sourceId: number, plan: PortalizeWriteP
 	});
 }
 
-/** The five write steps for ONE source row — transaction-wrapped by the caller. */
+/** The five write steps for ONE source row — transaction-wrapped by the caller. Answers the new id. */
 async function applyPortalizeRow(context: {
 	item: PortalizeItem;
 	sourceTable: string;
 	targetTable: string;
 	sourceId: number;
 	plan: PortalizeWritePlan;
-	components: readonly { source_tipo: string; target_tipo: string }[];
+	/** The mapped components whose history follows them (planTmRelocations). */
+	relocations: PortalizeRun['components'];
 	existingPortalValue: unknown;
 	recorder: TransformRecorder;
 	/** The operator the job carries (transform/actor.ts). */
 	actor: number;
-}): Promise<void> {
+}): Promise<number> {
 	const { item, sourceTable, targetTable, sourceId, plan, recorder, actor } = context;
 	// 1. create the new target record and write the flat data into it — ONE
 	//    save through the record chokepoint (its birth is createSectionRecord's).
@@ -354,7 +561,10 @@ async function applyPortalizeRow(context: {
 	const portalPlan = planPortalWrite(context.existingPortalValue, portalLocator);
 	const sourceWrites: PortalizeKeyWrite[] = [];
 	if (portalPlan.action === 'write') {
-		sourceWrites.push({ column: 'relation', key: item.portal, value: portalPlan.value });
+		const kept = portalPlan.value.slice(0, -1);
+		const id = await nextPortalItemId(sourceTable, item, sourceId, kept);
+		const value = [...kept, { id, ...portalLocator }];
+		sourceWrites.push({ column: 'relation', key: item.portal, value });
 	}
 	recorder.record({
 		op: 'link_portal',
@@ -383,8 +593,8 @@ async function applyPortalizeRow(context: {
 	});
 
 	// 4. relocate TM history to the new coordinates (save_tm suppressed —
-	//    a direct UPDATE, no new snapshot). Per mapped component tipo.
-	for (const component of planTmRelocations(context.components, plan)) {
+	//    a direct UPDATE, no new snapshot). Per relocated component tipo.
+	for (const component of context.relocations) {
 		await sql.unsafe(
 			`UPDATE matrix_time_machine SET tipo = $1, section_id = $2, section_tipo = $3
 			 WHERE section_id = $4 AND section_tipo = $5 AND tipo = $6`,
@@ -406,6 +616,21 @@ async function applyPortalizeRow(context: {
 	});
 	// The source record is KEPT — only its moved components are nulled and it
 	// now carries the portal link back to the new record (PHP parity).
+	return newId;
+}
+
+/**
+ * The new link's item id (RDA-332), above every id the portal holds: the curator's unlink
+ * removes an item BY its id, so a link written without one could not be removed.
+ */
+async function nextPortalItemId(
+	table: string,
+	item: PortalizeItem,
+	sourceId: number,
+	kept: readonly unknown[],
+): Promise<number> {
+	await absorbComponentItemIds(table, item.source_section, sourceId, item.portal, kept);
+	return allocateComponentItemId(table, item.source_section, sourceId, item.portal);
 }
 
 /**
@@ -431,3 +656,6 @@ async function persistMovedKeys(
 	}
 	await persistRestoredKeys(target, gated, { userId: actor }, { actor });
 }
+
+/** For the gates (engineering/CONVENTIONS.md §3). */
+export const __test = { PORTAL_CARRIERS };

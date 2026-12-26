@@ -73,19 +73,26 @@ Two rules that never bend:
 It may live on the same server as the matrix DB (default) or a separate one.
 
 ```bash
-createdb dedalo7_rag              # or: CREATE DATABASE dedalo7_rag;
+createdb -E UTF8 --locale-provider=builtin --locale=C.UTF-8 -T template0 dedalo7_rag
 ```
+
+The same rule as the main database: UTF8, with PostgreSQL's own `C.UTF-8` locale. A plain
+`createdb` copies the cluster's encoding. A database that is not UTF8 is refused at the first
+index write with `rag.store_unsupported`, and the server log gives the command that creates it
+again; nothing is lost, for the index is rebuilt from the records (R2). A database with another
+locale is accepted, but there a word search can miss `Éfeso` when you type `éfeso`.
 
 ### Step 2 — Provision the schema
 
-> **One file, applied once.** The matrix-side queue table self-creates
-> (`ensureRagQueueTable()`); the vector schema does not, so it is applied by hand
-> from the DDL vendored in the repo at `install/db/rag_embeddings.sql` — the parent
+> **An empty database is enough.** The engine applies the schema by itself, from
+> `install/db/rag_embeddings.sql`, on its first index write — the parent
 > table, its lookup and lexical indexes, and the
 > `rag_create_model_partition(model, dimension)` provisioner the store calls before
-> its first write. It is idempotent, and it is also the upgrade path: the store
-> stamps the database with the file's checksum and re-applies the file by itself on
-> its first write after an upgrade that changed it. You apply it once, at install.
+> its first write. It stamps the database with the file's checksum and re-applies the
+> file on its first write after an upgrade that changed it.
+
+The role the engine connects with must be allowed to create the two extensions. When it is
+not, apply the file once yourself, as a role that is (it is idempotent):
 
 ```bash
 psql -d dedalo7_rag -f install/db/rag_embeddings.sql
@@ -107,7 +114,7 @@ model's index (R11).
 ### Step 3 — The queue table (matrix DB) — automatic
 
 The dirty-marker queue lives in the **matrix** database and self-provisions:
-`initRagHooks()` (called from `startServer()`) runs `ensureRagQueueTable()` at boot
+`initRagHooks()` (called at server start, through `registerWriteProcessHooks()`) runs `ensureRagQueueTable()` at boot
 when RAG is enabled. For reference, its DDL is:
 
 ```sql
@@ -194,7 +201,7 @@ template ships in `install/sample.env`; see the [settings reference](../configur
 | Key | Default | Effect |
 |---|---|---|
 | `DEDALO_RAG_ENABLED` | `false` | Master gate. Off ⇒ every `dd_rag_api` action declines with `rag.disabled` and the save hook is not registered. `embed_groups` is the exception: the capability probe answers `{groups: []}`, so a RAG-less install shows its users no semantic UI and no alert. |
-| `DEDALO_RAG_MEDIA_ENABLED` | `false` | Gate for the three image actions (`similar_objects`, `search_by_text_image`, `characterize_object`); off ⇒ `rag.media_disabled`. |
+| `DEDALO_RAG_MEDIA_ENABLED` | `false` | Gate for the three image actions (`similar_objects`, `search_by_text_image`, `characterize_object`); off ⇒ `rag.media_disabled`. They answer the same while `DEDALO_RAG_IMAGE_EGRESS_POLICY` refuses the image endpoint. |
 
 ### Vector database
 
@@ -206,6 +213,7 @@ template ships in `install/sample.env`; see the [settings reference](../configur
 | `DEDALO_RAG_DB_USERNAME_CONN` | matrix user | |
 | `DEDALO_RAG_DB_PASSWORD_CONN` | matrix password | |
 | `DEDALO_RAG_DB_SOCKET_CONN` | — | Unix socket path (wins over host/port). |
+| `DEDALO_RAG_DB_SSLMODE` | `DB_SSLMODE` | TLS mode of these connections; set it when the vector DB is on another host. |
 
 ### Text embedding
 
@@ -222,10 +230,8 @@ template ships in `install/sample.env`; see the [settings reference](../configur
 
 | Key | Default | Notes |
 |---|---|---|
-| `DEDALO_RAG_CHUNK_STRATEGY` | `structural_semantic` | or `structural`. |
 | `DEDALO_RAG_CHUNK_TOKENS` | `450` | Target max tokens per chunk. |
 | `DEDALO_RAG_CHUNK_MIN_TOKENS` | `120` | Orphan-absorption floor. |
-| `DEDALO_RAG_SEMANTIC_BREAKPOINT_THRESHOLD` | `0.92` | Percentile for a semantic split. |
 
 ### Retrieval fusion
 
@@ -241,7 +247,7 @@ template ships in `install/sample.env`; see the [settings reference](../configur
 | `DEDALO_RAG_LLM_API_KEY` | — | Bearer token. |
 | `DEDALO_RAG_LLM_MODEL` | `local-model` | |
 | `DEDALO_RAG_LLM_MAX_OUTPUT_TOKENS` | `1024` | |
-| `DEDALO_RAG_LLM_TIMEOUT` | `60` | Seconds. |
+| `DEDALO_RAG_LLM_TIMEOUT` | `60` | Seconds. Zero or less means the default. More than about 24 days stops the server at start. |
 | `DEDALO_RAG_LLM_TEMPERATURE` | `0` | |
 | `DEDALO_RAG_LLM_SYSTEM_PROMPT` | built-in safe default | Per-section section_map `rag.system_prompt` wins (node `properties.rag.system_prompt` as legacy fallback). |
 | `DEDALO_RAG_CONTEXT_TOKEN_BUDGET` | `12000` | Passage budget handed to the model. |
@@ -261,6 +267,7 @@ template ships in `install/sample.env`; see the [settings reference](../configur
 | `DEDALO_RAG_MULTIMODAL_MODEL` | `clip-ViT-B-32` | |
 | `DEDALO_RAG_MULTIMODAL_ENDPOINT` | `` | Unset ⇒ deterministic multimodal provider. |
 | `DEDALO_RAG_MULTIMODAL_API_KEY` | — | |
+| `DEDALO_RAG_IMAGE_EGRESS_POLICY` | `local_only` | Whether photographs may be sent off the premises. `local_only` refuses an endpoint that is off premises (a public address or any DNS name) or declared external; `allow_external` permits it. |
 | `DEDALO_RAG_IMAGE_MAX_PX` | `512` | Downsize cap (ingest side, when built). |
 | `DEDALO_RAG_IMAGE_HYBRID` | `true` | Add a lexical-over-context leg to object similarity. |
 | `DEDALO_RAG_NEAR_DUPLICATE_SIMILARITY` | `0.93` | Floor for `near_duplicate: true`. |
@@ -282,7 +289,6 @@ template ships in `install/sample.env`; see the [settings reference](../configur
 | Key | Notes |
 |---|---|
 | `APPLICATION_LANGS` | Data langs a translatable component is indexed in. |
-| `DEDALO_DATA_NOLAN` | The no-lang code for non-translatable components (`lg-nolan`). |
 
 ---
 
@@ -293,21 +299,27 @@ template ships in `install/sample.env`; see the [settings reference](../configur
 1. Provision the vector DB ([Install](#install)).
 2. `../private/.env`: `DEDALO_RAG_ENABLED=true`.
 3. Opt a section + a text component in via the ontology (Recipe 1).
-4. Index a record (Recipe 2) and query it (Recipe 4). The deterministic embedder
-   makes this work with no keys — but it is **lexical-ish, not semantic**; use it
+4. Set the **daily AI limits** of the user (or the profile) that will query, in the
+   *AI usage* group of its record: *Query embeddings* for the searches, and also
+   *Model runs* and *Model tokens* for `ask`. On a new installation every limit is empty,
+   which counts as 0, and the first query is refused with `ai.budget_exhausted`. Nobody is
+   exempt, root included ([AI spend limits](assistant/configuration.md#ai-spend-limits)).
+   For `ask`, also grant the `tool_rag` tool in the user's profile.
+5. Index a record (Recipe 2) and query it (Recipe 4). The deterministic embedder
+   makes this work with no API keys — but it is **lexical-ish, not semantic**; use it
    only to prove the wiring.
 
 ### B. Production (real semantic quality)
 
-1. Everything in A, plus a real **embedding sidecar**:
+1. Everything in A (the daily AI limits too), plus a real **embedding sidecar**:
    ```dotenv
    DEDALO_RAG_EMBEDDING_PROVIDER=sidecar
    DEDALO_RAG_EMBEDDING_ENDPOINT=http://127.0.0.1:8088
    DEDALO_RAG_EMBEDDING_MODEL=bge-m3
    ```
 2. Wire the **drain to cron** (Recipe 3) — without it, markers never index.
-3. (Optional) a **generation LLM** for `ask` (Recipe 5) and the **egress policy**
-   (Recipe 7).
+3. (Optional) a **generation LLM** for `ask` (Recipe 5), with the `tool_rag` grant for
+   each profile that may ask, and the **egress policy** (Recipe 7).
 4. (Optional) the **image layer** (`DEDALO_RAG_MEDIA_ENABLED=true` + a multimodal
    sidecar — Recipe 8).
 
@@ -378,7 +390,8 @@ Rules and powers:
 - **One canonical shape.** `embed` is always an array; every group is always
   `{ id, ddo_map, chunk?, mode?, strategy? }`. `id` is a slug (≤ 40 chars),
   unique per section — `default` by convention when one group is enough. Chunks
-  are stored under `component_tipo = 'rag:<id>'`.
+  are stored under `component_tipo = 'rag:<id>'`. `strategy` has no effect today:
+  every text is cut by its structure only.
 - **Omit the ddo `mode` unless you mean it.** A ddo's `mode` selects the model's
   RENDER transform, and `"list"` applies the literal list-preview —
   `component_text_area` truncates to 130 chars, silent data loss in a vector.
@@ -409,40 +422,19 @@ Rules and powers:
   tipo).
 - **Coherence guarantee.** Each group always embeds its FULL definition with
   system scope, whoever's save triggered the re-index — the vector never encodes
-  the editor's permissions or language. Retrieval gates `rag:` chunks at the
-  RECORD level (section read permission + per-record projects ACL).
+  the editor's permissions or language. Retrieval gives a
+  chunk to a reader who may read EVERY component and every linked record that fed
+  it, and to nobody else. Keep a restricted field in its own group: in a shared
+  one it hides the whole group from whoever may not read that field.
 
 ### R2 — Backfill existing records
 
-There is no dedicated backfill CLI yet; drive the indexer directly, or enqueue and
-let the drain do it.
-
-```ts
-// scripts/rag_backfill_oh1.ts  —  bun run scripts/rag_backfill_oh1.ts
-import { buildRagIndexer } from '../src/ai/rag/indexer.ts';
-import { sql } from '../src/core/db/postgres.ts';
-
-const indexer = buildRagIndexer();
-const rows = (await sql.unsafe(
-  `SELECT section_id FROM matrix WHERE section_tipo = $1 ORDER BY section_id`, ['oh1'],
-)) as { section_id: number }[];
-
-for (const { section_id } of rows) {
-  // indexRecord = text AND images (indexRecordText alone leaves image rows stale)
-  const ok = await indexer.indexRecord({ sectionTipo: 'oh1', sectionId: section_id });
-  console.log(`oh1/${section_id}: ${ok ? 'indexed' : 'retry-later'}`);
-}
+```bash
+bun run src/ai/rag/cli/rag_drain.ts --reindex oh1        # queue every record, then drain a batch
 ```
 
-Or enqueue everything and let cron drain it:
-
-```ts
-import { buildRagQueue } from '../src/ai/rag/queue.ts';
-const queue = buildRagQueue();
-for (const { section_id } of rows) {
-  await queue.enqueue({ sectionTipo: 'oh1', sectionId: section_id }, 'index');
-}
-```
+It queues a marker for each record of the section, whichever table stores it, and
+drains one batch; cron (Recipe 3) does the rest. Text and images are both indexed.
 
 From then on, **ordinary saves keep the index fresh** automatically (the save hook
 enqueues a marker; the drain processes it).
@@ -454,8 +446,11 @@ Postgres advisory lock (safe to overlap / run on every worker) and no-ops when R
 is off.
 
 ```cron
-* * * * * cd /srv/dedalo-ts && bun run src/ai/rag/cli/rag_drain.ts >> /var/log/dedalo/rag_drain.log 2>&1
+# /etc/cron.d/dedalo-rag-<i> : every minute, as the instance's service user
+* * * * * ded_<i> /opt/dedalo/bun/<pin>/bun run --cwd /home/ded_<i>/dedalo src/ai/rag/cli/rag_drain.ts 2>&1 | logger -t dedalo-rag-<i>
 ```
+
+cron does not have `bun` on its `PATH`, so the line names the pinned runtime by its full path. Change `<pin>` there when you change the Bun version. On a host set up by hand, put your own service user and install folder. The output goes to the system journal: `journalctl -t dedalo-rag-<i>`.
 
 ```bash
 # Manual run (optional batch-size arg; default 100):
@@ -498,7 +493,9 @@ the auth handshake). The request is an **RQO** posted to `/api/v1/json`:
 `[1, 50]`, default `10`), and `group` (optional — an embed-group id from R1;
 scopes the search to that facet's vectors, e.g. `"group": "transcription"`).
 `retrieve` / `get_agent_context` take the same options but return **passages**
-(each hit + `chunk_index` + `contributors`). `similar_to` takes
+(each hit + `chunk_index` + `contributors`, plus `tc_in`/`tc_out` timecodes for a
+timed transcription or `page` for a paged document). An answer cut by the
+1000-candidate ceiling carries `"partial": true` beside `data`. `similar_to` takes
 `{ section_tipo, section_id, limit, group? }` and returns nearest records (seed
 excluded); with `group` it compares by that facet only ("similar by
 profession"). `embed_groups` takes `{ section_tipo }` and returns
@@ -506,7 +503,12 @@ profession"). `embed_groups` takes `{ section_tipo }` and returns
 read, or a section without a descriptor (byte-identical by design; never an
 existence oracle).
 
-**Quick programmatic test** (bypasses the HTTP/CSRF layer — for a dev box):
+Each query spends one *Query embeddings* unit of the caller's daily AI limits
+([checklist A, step 4](#enable-the-two-checklists)); `similar_to` and `embed_groups`
+spend nothing.
+
+**Quick programmatic test** (bypasses the HTTP/CSRF layer — for a dev box; the daily
+limits of the root user still apply):
 
 ```ts
 // bun run scripts/rag_try.ts
@@ -523,7 +525,8 @@ console.log(res.body.msg, res.body.data);
 ### R4b — Semantic search in the CLIENT (list quick-input + search panel)
 
 Since 2026-07-22 semantic search is part of the normal section-search UI — no
-API calls needed:
+API calls needed. Each search spends one *Query embeddings* unit of the user's daily AI
+limits, so set them first ([checklist A, step 4](#enable-the-two-checklists)):
 
 - **Quick input** ("Search by meaning…") in the section list toolbar, and a
   **semantic block** at the top of the search panel, where the query COMPOSES
@@ -547,6 +550,10 @@ API calls needed:
   user's permissions. The resolved id list is never frozen into a preset.
 
 ### R5 — Grounded `ask` with a local LLM
+
+`ask` needs the `tool_rag` tool in the caller's profile (without it:
+`tool.not_authorized`) and room in three daily AI limits: *Model runs*, *Model tokens*
+and *Query embeddings*. This holds for the offline stub too.
 
 Point `ask` at any OpenAI-compatible endpoint (llama.cpp `--api`, vLLM, TEI, LM
 Studio, Ollama's OpenAI shim, …):
@@ -675,13 +682,17 @@ DEDALO_RAG_MULTIMODAL_MODEL=clip-ViT-B-32
 real cataloged neighbours, per role, with confidence and cited evidence
 (thumbnails included).
 
-> **⚠ Ingest gap.** Only the *retrieval* side of the image layer is built today.
-> There is no automated pipeline that reads a record's images off disk and writes
-> `modality:'image'` vectors on save (unlike text). Until that lands, image vectors
-> must be inserted by an out-of-band job that calls the multimodal provider's
-> `embedImage()` and `upsertEmbeddingRows()` (see `test/unit/rag_multimodal.test.ts`
-> for the exact row shape). `similar_objects` / `search_by_text_image` /
-> `characterize_object` are real and ACL-gated, but return empty until vectors exist.
+**4. Index the images.** The drain embeds the declared images of every record saved
+from now on. For the records you already have:
+
+```bash
+bun run src/ai/rag/cli/rag_drain.ts --reindex numisdata4
+```
+
+The three actions return empty until those records are indexed. **Never write image
+vectors yourself:** the indexer is what checks that a photograph may leave the server,
+detects a changed image, and records which fields its description came from. Without
+that last record, every reader is refused the row.
 
 ### R9 — Drive it as an agent (MCP)
 
@@ -705,31 +716,28 @@ Read tools (`dedalo_search_section`, `dedalo_read_record`, `dedalo_describe_node
 are always on; write tools appear only with `DEDALO_MCP_ALLOW_WRITE=true` and are
 still permission-checked per call. The **agent loop** (`src/ai/agent/loop.ts`,
 Anthropic-backed) adds `dedalo_semantic_search`; it fails closed without
-`ANTHROPIC_API_KEY`.
+`ANTHROPIC_API_KEY`. In the in-app assistant every turn spends the user's daily AI limits
+(runs, tokens, and one query embedding per semantic search), so set them first.
 
 ### R10 — Monitor & reconcile
 
 ```ts
 import { RagQueue, defaultMatrixQueryer } from '../src/ai/rag/queue.ts';
 const queue = new RagQueue(defaultMatrixQueryer());
-console.log(await queue.stats()); // { pending, ready, blocked, failed, oldestAgeSec }
+console.log(await queue.stats()); // { pending, ready, blocked, failed, parked, oldestAgeSec }
 ```
 
 Fix presence drift (records added/removed while the drain was off):
 
-```ts
-import { buildRagIndexer } from '../src/ai/rag/indexer.ts';
-import { buildRagQueue } from '../src/ai/rag/queue.ts';
-import { sql } from '../src/core/db/postgres.ts';
-
-const indexer = buildRagIndexer();
-const queue = buildRagQueue();
-await indexer.reconcileSection(
-  'oh1',
-  async () => ((await sql.unsafe('SELECT section_id FROM matrix WHERE section_tipo=$1', ['oh1'])) as { section_id: number }[]).map(r => r.section_id),
-  (loc, op) => queue.enqueue(loc, op),
-); // enqueues index/delete corrections for the drift
+```bash
+bun run src/ai/rag/cli/rag_drain.ts --reconcile oh1   # one section
+bun run scripts/reconcile.ts                          # every section that declares groups, and the other checks
 ```
+
+The first prints how many corrections it queued and exits 1 if any could not be
+written: run it again. It is safe while people work: a record that is waiting in the queue
+already keeps its own marker, and a record that exists is never removed from the index. A record that is present but out of date is not drift; use
+`--reindex` (R2) for that.
 
 ### R11 — Re-index after a model or chunker change
 
@@ -767,10 +775,13 @@ from the same query a superuser gets real hits from.
 |---|---|---|
 | Action declines with `rag.disabled` | Master switch off | `DEDALO_RAG_ENABLED=true`, restart. (`embed_groups` never does: off, it answers `{groups: []}`.) |
 | Image action declines with `rag.media_disabled` | Media switch off | `DEDALO_RAG_MEDIA_ENABLED=true`. |
+| The same, with the media switch on | The image endpoint is off the premises (a public address, or any DNS name) or declared external, and `DEDALO_RAG_IMAGE_EGRESS_POLICY` is `local_only`, its default | Name an on-premises endpoint by its IP address (`DEDALO_RAG_MULTIMODAL_ENDPOINT=http://192.168.1.20:8089`), with `DEDALO_RAG_MULTIMODAL_PROVIDER=local`; or, if the photographs may be sent to that service, set `allow_external`. |
+| A query declines with `ai.budget_exhausted` (429), even the first one | The user's daily AI limit is used up, or none is set (an empty limit is 0) | Set the limits in the *AI usage* group of the user or the profile ([AI spend limits](assistant/configuration.md#ai-spend-limits)). A used-up limit resets at midnight UTC. |
+| `ask` declines with `tool.not_authorized` | The user's profile does not grant `tool_rag` | Grant it in the profile ([`tool_rag`](../../development/tools/reference/tool_rag.md)). |
 | Action declines with `auth.not_logged` | No session/principal on the call | Authenticate (real API) or pass a `Principal` (script). |
 | `semantic_search` returns `[]` for everyone | Nothing indexed | No `rag.embed` groups in the section_map (R1) — or malformed (check server log: `rag: … dropped`); or drain never ran (R3); or backfill not done (R2). |
 | Returns `[]` for one user but not another | **Working as designed** — ACL. That user can't read those records. | — |
-| `relation "rag_embeddings" does not exist` / errors on first write | Vector schema not provisioned | Run `rag_schema.sql` (Install Step 2). |
+| `relation "rag_embeddings" does not exist` / errors on first write | Vector schema not provisioned | The engine applies the schema on its first index write, so save or reindex one record. If its database role may not create the extensions, apply the file yourself: `psql -d dedalo7_rag -f install/db/rag_embeddings.sql` (Install Step 2). |
 | Connection refused / wrong DB | Vector DB creds | Check `DEDALO_RAG_DB_*_CONN` vs the actual server; default is the matrix host with DB name `dedalo7_rag`. |
 | Lexical leg never matches | Index expression drift | The GIN index must be `to_tsvector('simple', f_unaccent(coalesce(source_text,'')))` — recreate it exactly. |
 | `ask` returns `generation_failed` | LLM endpoint down/incompatible | Verify `DEDALO_RAG_LLM_ENDPOINT` speaks OpenAI chat-completions; check `_API_KEY`/`_TIMEOUT`. |

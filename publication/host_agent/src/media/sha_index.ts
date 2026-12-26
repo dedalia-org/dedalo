@@ -26,7 +26,7 @@
 import { existsSync, readFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { config } from '../config';
-import { PRIVATE_DIR_MODE, PUBLIC_DIR_MODE, ensureDirExact, writePrivateSync } from './fs_modes';
+import { ensureDirExact, PRIVATE_DIR_MODE, PUBLIC_DIR_MODE, writePrivateSync } from './fs_modes';
 
 export interface ShaRecord {
   size: number;

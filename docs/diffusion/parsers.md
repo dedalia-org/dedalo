@@ -23,10 +23,10 @@ This page is a **cookbook first** (goal-titled recipes you can paste into a fiel
 Five things explain every recipe on this page:
 
 - **The step shape.** A parser step is `{fn, id?, options}`. `fn` is a `"class::method"` name from the registry (e.g. `parser_helper::merge`). A single step object (no array) is accepted and normalized to a one-step array at compile time.
-- **Chaining.** Steps run **in order**; each step's output is the next step's input. After the last step, the engine's *default completion* collapses any remaining array-valued results into the final cell (column-aware merge, or a per-lang join using the last step's `records_separator`) — so a parser that emits row arrays still publishes as one string unless `output_format` says otherwise.
-- **The `id` handle.** Every `ddo_map` entry (a source component in the field's resolution chain) may declare an `id` (`"a"`, `"b"`, …). Pattern options reference values by handle — `"pattern": "${a}, ${b}"`. A parser **step** with an `id` consumes only the values carrying that handle and parks its result under it; a later id-less step consumes all parked results combined. This lets you transform one source, then compose it with the others.
-- **Per-language grouping.** Parsers receive the atoms of *all* output languages at once, group them by language internally, and emit one result per language (language-neutral values are `lang: null`). Projection then builds one published row per configured language, filling gaps with the fallback ladder: exact lang → language-neutral → main lang → any available.
-- **Runtime vs compile time.** Of the 33 registered fn names, **23 run at runtime** as pure value transforms and **10 are compile-time rewriters**: the plan compiler absorbs them into plan structure (chain transforms, lookup tables, synthetic fields, run constants). All 33 names keep working in ontologies **unchanged** — only where they execute moved. See [Compile-time rewriters](#compile-time-rewriters).
+- **Chaining.** Steps run **in order**; each step's output is the next step's input. After the last step, the engine's *default completion* collapses any remaining array-valued results into the final cell (column-aware merge, or a per-lang join using the last step's `records_separator`) — so a parser that emits row arrays still publishes as one string unless `output_format` says otherwise. Several values of one language (one per linked record) are collapsed the same way: a list with `output_format: "json"`, joined otherwise. A column that holds one number or date takes no list and keeps the last value.
+- **The `id` handle.** Every `ddo_map` entry (a source component in the field's resolution chain) may declare an `id` (`"a"`, `"b"`, …). Pattern options reference values by handle — `"pattern": "${a}, ${b}"`. A parser **step** with an `id` consumes only the values carrying that handle and parks its result under it; a later id-less step consumes all parked results combined. When the step yields nothing (an empty paragraph, a root term without itself), the handle is empty: the unparsed value never comes back. This lets you transform one source, then compose it with the others.
+- **Per-language grouping.** Parsers receive the atoms of *all* output languages at once, and emit one result per language (language-neutral values are `lang: null`). A parser that composes several sources (`text_format`, `parser_map::custom`, `merge`, `parser_iri::flat`) fills each language from **every** source of every linked record: its value in that language, else the language-neutral one, else the main language's, else any. A language-neutral value stored empty beside a translation counts as none. So a neutral code stands beside the translated name in every row. Each record answers for itself, also at the end of a path of several references: of two authors, one with a Greek form of the name and one without, the Greek row shows the Greek form and the other author's own name. A language in which nothing is written shows the language-neutral values: a name with only a Greek version stays in its base form in the Spanish and English rows. Projection then builds one published row per configured language, filling gaps with the fallback ladder: exact lang → language-neutral → main lang → any available.
+- **Runtime vs compile time.** Of the 34 registered fn names, **24 run at runtime** as pure value transforms and **10 are compile-time rewriters**: the plan compiler absorbs them into plan structure (chain transforms, lookup tables, synthetic fields, run constants). All 34 names keep working in ontologies **unchanged** — only where they execute moved. See [Compile-time rewriters](#compile-time-rewriters).
 
 !!! danger "`validate` is your safety net"
     An `fn` not in the registry is a **loud compile error** naming the field — never a silent skip:
@@ -164,7 +164,7 @@ output: '2024-03-15'
 output: 1710460800
 ```
 
-`string_date` selects `start` by default and only the **first** stored date (`keys:[0]`); pass `"keys": [0, 1]` to publish both, joined by `fields_separator`: `'2020-01-01, 2021-06-15'`. Negative years zero-pad under `Y` (`'-094-05-02'`) and stay raw under `y` (`'-94'`).
+`string_date` selects `start` by default and only the **first** stored date of each record (`keys:[0]`); pass `"keys": [0, 1]` to publish both, joined by `fields_separator`: `'2020-01-01, 2021-06-15'`. `keys` counts stored dates, not the two ends of a range: for the end of a range use `"select": ["end"]` with `keys:[0]`. The dates of several linked records are joined by `records_separator`. Negative years zero-pad under `Y` (`'-094-05-02'`) and stay raw under `y` (`'-94'`).
 
 ### Publish the ancestor path of a hierarchy term
 
@@ -209,7 +209,7 @@ input : (none of its own — reads the record's other resolved columns)
 output: 'Code-001 — Manuel González'
 ```
 
-`columns` lists the **field node tipos** of the source columns; per column the value is picked language-neutral first, then main language, then any. Empty columns are skipped; the default separator is a single space. The compiler turns this field into a deferred synthetic column — it resolves **after** all normal fields of the record.
+`columns` lists the **field node tipos** of the source columns; each published language has its own row, and per column the value is picked in this order: the language of the row, the language-neutral value, the main language, any other. Empty columns are skipped; the default separator is a single space. The compiler turns this field into a deferred synthetic column — it resolves **after** all normal fields of the record.
 
 ### Publish the run's stable publish timestamp
 
@@ -243,7 +243,7 @@ output: [{layer_id:1, text:'', layer_data:{type:'FeatureCollection',
                      geometry:{type:'Point', coordinates:[2.1, 41.5]}}]}}]
 ```
 
-Stored map layers (`lib_data`) that already carry features pass through as-is; otherwise a Point FeatureCollection is built from `lat`/`lon` (comma decimal separators normalized, GeoJSON `[lon, lat]` order), accepting both the string and the number form of a coordinate.
+Stored map layers (`lib_data`) pass through as-is when at least one of them carries a drawn feature; otherwise a Point FeatureCollection is built from `lat`/`lon` (comma decimal separators normalized, GeoJSON `[lon, lat]` order), accepting both the string and the number form of a coordinate.
 
 **This parser emits layers, so the view only reaches it as a fallback.** Where the item carries drawn features, those layers are what the parser publishes; where it does not, the view becomes a one-Point layer. That is a property of this output format, not a precedence rule about the value: the **view** (`lat`/`lon`/`zoom`) and the **features** (`lib_data`) are independent, and no path drops one because the other exists — the standalone geolocation atom (`src/diffusion/resolve/default_value.ts`) publishes both, as stored (see [Geolocation values](../core/data_model/geolocation.md#the-view-and-the-features-are-independent)).
 
@@ -293,19 +293,38 @@ input : a='Manuel', b='González' (record 1) · a='María', b='Gómez' (record 2
 output: 'Manuel González | María Gómez'
 ```
 
-Why: the `ddo_map` hops through the portal (`oh24`) into each linked person record and reads name (`id:"a"`) and surname (`id:"b"`); `text_format` fills the pattern per language group. `group_by_section_id:true` formats each related record as a coherent unit before joining with `records_separator` — without it, all values of one handle zip positionally across records (single values broadcast). Separators around empty handles are cleaned automatically: pattern `'${a}, ${b}/${c}'` with an empty `b` publishes `'Title/Code'`, not `'Title, /Code'`.
+Why: the `ddo_map` hops through the portal (`oh24`) into each linked person record and reads name (`id:"a"`) and surname (`id:"b"`); `text_format` fills the pattern per language group. `group_by_section_id:true` formats each related record as a coherent unit before joining with `records_separator` — without it, each value still stands beside the values of its own record, see [which values share a row](#which-values-share-a-row). A parser that carries an `id` works on that handle only, and the linked records keep their stored order. Separators around empty handles are cleaned automatically: pattern `'${a}, ${b}/${c}'` with an empty `b` publishes `'Title/Code'`, not `'Title, /Code'`.
+
+### Which values share a row
+
+`text_format` and `parser_map::custom` fill their pattern once per row. A row is one linked record:
+
+- **Each value stands beside the values read from its own record.** A coin whose publication has the authors *Ruiz, Ana*, *Gomez* (no name) and *Gil, Luis* publishes, with `'${surname}, ${name}'`:
+
+    ```
+    Ruiz, Ana | Gomez | Gil, Luis
+    ```
+
+    A record without a value leaves its place empty; it never takes the next record's.
+
+- **A value of a record above is repeated** in the rows of the records reached through it, and only there: with `'${title}: ${surname}'`, the publication's title stands beside each of its authors, not beside the authors of another publication.
+- **The links of one relation are one list**, in their stored order, whatever section each one points to. The same record linked twice gives two rows.
+- **Values with no known relation pair by position**: two values of one component in one record, or the records of two different relations (the authors and the places of one publication). A single one is repeated beside the others.
+- **The rule is the same for records linked directly by the field**, with or without `group_by_section_id`. `parser_map::custom` builds one object per record linked directly.
+
+A step that joins several records into one value before the pattern (`merge`, `count`, `format_string_date`…) gives a value of the record above them all: it is repeated. A value picked by `get_first` stays beside its own record.
 
 ---
 
 ## Reference — runtime parsers
 
-The 23 runtime fns, by family. Every example is taken from the engine's test suite (`test/unit/diffusion_parsers.test.ts`); input lines show the resolved values a step receives (references appear as `{section_tipo, section_id}` link lists, dates as dd date objects).
+The 24 runtime fns, by family. Every example is taken from the engine's test suite (`test/unit/diffusion_parsers.test.ts`); input lines show the resolved values a step receives (references appear as `{section_tipo, section_id}` link lists, dates as dd date objects).
 
 ### parser_helper
 
 | fn | Purpose |
 | --- | --- |
-| `parser_helper::get_first` | Keep only the **first** value of each language group; array values collapse to their first element. |
+| `parser_helper::get_first` | Keep only the **first** value of each language group; array values collapse to their first element. Values of several fields keep their handle, so a later `text_format`, `merge` or `parser_map::custom` still finds each one. |
 | `parser_helper::get_tail` | The complement: drop the first value of each language group, keep the rest. |
 | `parser_helper::count` | Publish the number of value elements (arrays count their length; a resolved reference counts one per link; a bare reference with no literal value still counts 1). |
 | `parser_helper::merge` | The workhorse collapse/join — see below. |
@@ -334,6 +353,8 @@ output: 5
 | `'pipe'` | `'["Madrid","Spain"] | ["Paris","France"]'` — JSON per record (pure-integer strings become JSON numbers: `'[1,"007"]'`) |
 | `'unique'` | deduplicated flat list; `implode:true` joins it |
 
+After a step that already composed the sources (`text_format`, `parser_map::custom`), each finished row counts as one record with one column: `text_format` then `merge:'flat'` gives `['Ana Ruiz','Luis Gil']`.
+
 Other options: `fields_separator` (default `', '`), `records_separator` (default `' | '`), `empty_columns` (default `true` — keep empty slots, producing adjacent separators under `'string'`).
 
 ### parser_text
@@ -341,7 +362,7 @@ Other options: `fields_separator` (default `', '`), `records_separator` (default
 | fn | Purpose |
 | --- | --- |
 | `parser_text::default_join` | Collapse all values into one string per language (alias of `merge` with `merge:'string'`). Option: `records_separator`. |
-| `parser_text::text_format` | `${id}` pattern formatting — see the [recipe](#compose-text-from-several-sources-with-id-handles). Options: `pattern`, `group_by_section_id`, `fields_separator`, `records_separator`. Without a `pattern` it falls back to `default_join`. |
+| `parser_text::text_format` | `${id}` pattern formatting — see the [recipe](#compose-text-from-several-sources-with-id-handles). Options: `pattern`, `group_by_section_id`, `fields_separator`, `records_separator`. Without a `pattern` it falls back to `default_join`. The result is limited to what its column can store; a record that passes it is held back and named in the run. |
 | `parser_text::map_value` | Dictionary substitution — see the [enum recipe](#map-a-selectenum-relation-to-labels). Option: `map: [{ handle: { raw: mapped } }]`. |
 | `parser_text::v5_html` | Normalize legacy editor HTML: empty paragraphs removed, `<p>…</p>` converted to `<br>` flow, boundary `<br>`/`&nbsp;` trimmed. Each language keeps its own value. |
 
@@ -382,11 +403,11 @@ output: '["99927"] | ["128187","133934"]'      — grouped ids are serialized as
 | fn | Purpose | Options (defaults) |
 | --- | --- | --- |
 | `parser_date::select_properties` | Pick `start`/`end`/`period` parts out of dd date objects. | `select: ['start']` |
-| `parser_date::select_keys` | Pick stored dates by position; pads missing `month`/`day` with `0` for SQL compatibility. | `keys: [0]` |
+| `parser_date::select_keys` | Pick the dates of each record by position (from `0`), counted among the dates the steps before it left: after `select_properties`, a date without the selected part does not count; pads missing `month`/`day` with `0` for SQL compatibility. | `keys: [0]` |
 | `parser_date::format_string_date` | Format date parts with a pattern (`Y y m d H i s`); multiple dates collapse into one joined value. | `pattern: 'Y-m-d'`, `fields_separator: ', '`, `records_separator: ' | '` |
-| `parser_date::string_date` | The convenience chain `select_properties → select_keys → format_string_date` — see the [date recipe](#publish-a-date-year-formatted-string-or-unix-timestamp). | all of the above |
+| `parser_date::string_date` | Pick the stored dates (`keys`), take their parts (`select`) and format them — see the [date recipe](#publish-a-date-year-formatted-string-or-unix-timestamp). | all of the above |
 | `parser_date::unix_timestamp` | Selected part → epoch seconds (UTC). | `select: ['start']`, `keys: [0]` |
-| `parser_date::default` | Mode-aware formatting via `date_mode`: `'date'` (default) → `'Y-m-d H:i:s'` of the start; `'range'`/`'time_range'` → `'start,end'` (separator via `range_separator`, default a bare comma); `'period'` → localized duration per output language. | `date_mode`, `range_separator` |
+| `parser_date::default` | Mode-aware formatting via `date_mode`: `'date'` (default) → `'Y-m-d H:i:s'` of the start; `'range'`/`'time_range'` → `'start,end'` (separator via `range_separator`, default a bare comma); `'period'` → localized duration per output language, with the `years`, `months` and `days` labels of that language's interface catalog (English when it has none). | `date_mode`, `range_separator` |
 
 ```
 input : [{value:[{start:{year:2020,month:1,day:1}, end:{year:2024,month:12,day:31}}]}]
@@ -410,7 +431,7 @@ output: [{year:2024, month:0, day:0}]
 | `parser_info::default` | Clean a `component_info` string: strip `<mark>` markers; with `keys`, keep only the listed `record_separator`-split parts. | `keys`, `record_separator: ', '` |
 | `parser_iri::flat` | `{iri, title}` records → one flat string — see the [IRI recipe](#publish-iris-as-one-flat-string). | `fields_separator`, `records_separator` |
 | `parser_geo::geojson` | Geolocation → GeoJSON layer array — see the [geo recipe](#publish-a-geolocation-as-geojson). | — |
-| `parser_map::custom` | Build a JSON array of objects from a `map` template: values group by originating record, each group resolves the template row matching its `section_tipo` (or the `'${section_tipo}'` wildcard) by interpolating `${id}` placeholders per index. | `map: [template]` |
+| `parser_map::custom` | Build a JSON array of objects from a `map` template: values group by originating record, each group resolves the template row matching its `section_tipo` (or the `'${section_tipo}'` wildcard) by interpolating `${id}` placeholders once per [row](#which-values-share-a-row). One array per language. | `map: [template]` |
 
 ```
 input : [{widget:'get_archive_weights', widget_id:'media_diameter', value:12},
@@ -429,9 +450,9 @@ output: [{section_tipo:'rsc205', section_id:'1', table:'publications',
           title:'bbb', author:'jo jo, la 11'}]
 ```
 
-`parser_map::custom` details worth knowing: repeated handles interpolate **per index** (the i-th surname pairs with the i-th name: `'Gomez, Élian, Ugolini, Daniela'`); a field whose placeholders all resolve empty publishes `null`; values are tag-stripped and trimmed; `${section_id}`/`${section_tipo}` are always available as built-in handles. Those two built-ins are template **handles**, so the row publishes `section_id` in its string form — the published byte shape, not the engine's int-canonical record address.
+`parser_map::custom` details worth knowing: repeated handles interpolate **per linked record** (each author's surname with their own name: `'Gomez, Élian, Ugolini, Daniela'`; see [which values share a row](#which-values-share-a-row)). An author without a name keeps the pattern's separator: `'Ruiz, Ana, Gomez, , Gil, Luis'`; a field whose placeholders all resolve empty publishes `null`; values are tag-stripped and trimmed; `${section_id}`/`${section_tipo}` are always available as built-in handles. Those two built-ins are template **handles**, so the row publishes `section_id` in its string form — the published byte shape, not the engine's int-canonical record address.
 
-A handle with only one value is repeated at every index of a handle with several (`'${b}, ${c}'` with one surname and five names gives the surname five times). So one record's data can multiply a field's size. The field's output is therefore limited to what its column can store: the storage limit of the field's MariaDB column (`TEXT` 64 KiB, `MEDIUMTEXT` 16 MiB, `VARCHAR(n)` 4n bytes). When no column limit applies (a non-MariaDB format, or a column type with no text limit), the limit is 16 MiB, the size of the widest text column the SQL writer declares. Each piece counts as it is built, in UTF-8 bytes. The limit stops the multiplication: it is not an exact fit check. A value under the limit that still does not fit its column (a varchar of more characters than its length) is refused by the database at write time, as before. A field past its limit is refused with `diffusion.value_rejected`, which names the limit. Its record is held back: nothing is written for it, the previous publication stays, the run reports the failure, and the next run tries again.
+A value of the record above is repeated in every row of the records below it (`'${title}: ${b}'` with one title and five authors gives the title five times), and so is a single value beside several with no known relation to it. So one record's data can multiply a field's size. The field's output is therefore limited, in each language, to what its column can store: the storage limit of the field's MariaDB column (`TEXT` 64 KiB, `MEDIUMTEXT` 16 MiB, `VARCHAR(n)` 4n bytes). When no column limit applies (a non-MariaDB format, or a column type with no text limit), the limit is 16 MiB, the size of the widest text column the SQL writer declares. Each piece counts as it is built, in UTF-8 bytes. The limit stops the multiplication: it is not an exact fit check. A value under the limit that still does not fit its column (a varchar of more characters than its length) is refused by the database at write time, as before. A field past its limit is refused with `diffusion.value_rejected`, which names the limit. Its record is held back: nothing is written for it, the previous publication stays, the run reports the failure, and the next run tries again.
 
 ---
 
@@ -441,7 +462,7 @@ These 10 fn names are **still written in ontologies exactly as before** — but 
 
 | fn | The compiler turns it into | Author-visible effect |
 | --- | --- | --- |
-| `parser_locator::get_locator` | The resolved chain itself, projected to reference objects. | Publishes `[{section_tipo, section_id}, …]` (usually with `output_format: "json"`). `with_meta:true` adds `from_component_tipo`/`type`; `index_meta:true` emits the relation-index key order (`type, section_id, section_tipo, from_component_tipo, from_component_top_tipo`). Results sort by the first reference's `section_tipo`. |
+| `parser_locator::get_locator` | The resolved chain itself, projected to reference objects. | Publishes `[{section_tipo, section_id}, …]` (usually with `output_format: "json"`). `with_meta:true` adds `from_component_tipo`/`type`; `index_meta:true` emits the relation-index key order (`type, tag_id, section_id, section_tipo, component_tipo, section_top_id, section_top_tipo, from_component_tipo, from_component_top_tipo`; `section_id` and `section_tipo` always, as text, and each other key only when the link has it). Results sort by the first reference's `section_tipo`. |
 | `parser_locator::parents` | The reference's ancestor chain, with per-language terms prefetched. | The term-ladder output of the [ancestor recipe](#publish-the-ancestor-path-of-a-hierarchy-term). Options: `value` (`'term'` default, `'term_id'`, `'section_id'`), `include_self` (default `true`), `include_parents` (default `true`), `fields_separator` (`', '`), `records_separator` (`' - '`), `merge` (`'string'` default for terms; `'unique'` → one label per node, **not** deduplicated; `'flat'` → array of ladder strings) — plus all chain-filter options below, applied in order: end-by-term, end-by-typology, tipo filter, term-id filter, splice, slice. |
 | `parser_locator::truncate_by_term_id` | A chain-truncation option on the resolve step. | Cuts the chain before the first node whose term id is in `parent_end_by_term_id` (node excluded). |
 | `parser_locator::filter_parents_by_term_id` | A chain-filter option. | Keeps only nodes whose term id is in `parent_term_id`. |

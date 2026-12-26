@@ -120,7 +120,13 @@ As a child of this term you create a `field_varchar` model term (it matches the 
 
 This element points (related term) to the source component of the data, `Code` (`oh14`). The same applies to every desired column.
 
-For a publication ontology to work, you must always create a `field_enum` column related to the section's publication component. This gives you control over whether a record is publishable or not.
+A record is published or held back by its own section, not by a column of the table. The rule, in order:
+
+1. If the `table` node sets `is_publishable` in its properties, that decides for every record of the section.
+2. Else the section's publication component (`component_publication`) decides, record by record: only a record marked *yes* is published.
+3. **A section with no publication component publishes every record you select.** If the cataloguers need to hold records back, add that component to the section first.
+
+You can also create a `field_enum` column related to the publication component. It is optional, and it only shows the status in the public table: adding or removing it does not change what is published.
 
 #### Common models
 
@@ -154,7 +160,8 @@ The diffusion element defines the start point of a publication model. These node
 | table            | name of table in database                                          |
 | table_alias      | name of table in database (copy of schema of other table term )    |
 | field_boolean    | bool field inside table in database                                |
-| field_date       | timestamp field inside table in database                           |
+| field_date       | date field inside table in database: a day, with no time           |
+| field_datetime   | datetime field inside table in database: a day and a time          |
 | field_decimal    | float field inside table in database                               |
 | field_enum       | enum field inside table in database                                |
 | field_int        | in field inside table in database                                  |
@@ -381,10 +388,11 @@ For example, if the diffusion ontology only has a `code` node defined as a `fiel
 
 ```sql
 CREATE TABLE IF NOT EXISTS `interview` (
-    `section_id` int NOT NULL,
-    `lang` varchar(8) NOT NULL,
-    `code` varchar(160),
-    PRIMARY KEY (`section_id`, `lang`)
+  `section_id` INT(12) NOT NULL,
+  `lang` VARCHAR(16) DEFAULT NULL,
+  `code` VARCHAR(160) DEFAULT NULL COMMENT 'code - oh100',
+  PRIMARY KEY (section_id, lang),
+  KEY `code` (`code`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 ```
 
@@ -392,7 +400,8 @@ CREATE TABLE IF NOT EXISTS `interview` (
     There is no separate `id` column: the **composite primary key is
     `(section_id, lang)`**, and rows are written with
     `INSERT … ON DUPLICATE KEY UPDATE` (a true upsert on that key), not
-    delete-then-recreate. The storage engine is **InnoDB**; this schema is the
+    delete-then-recreate. Each column's comment names the ontology
+    node it comes from, and most columns get an index. The storage engine is **InnoDB**; this schema is the
     only one v7 produces. Target *databases* are pre-created by the
     administrator — a missing database is a loud configuration error, never an
     auto-create.
@@ -526,7 +535,7 @@ The order of the related data matches the order of the `section_id` array. If th
 
 `skip_publication_state_check` `boolean`
 
-Every record has a publication status (its `component_publication`). A record marked "not published" is removed from the public site when it is published, instead of being written to it. This check is what keeps records the cataloguers have held back off the public site.
+A record's publication status is its `component_publication`; a section without that component has no status, and all its records are published. A record marked "not published" is removed from the public site when it is published, instead of being written to it. This check is what keeps records the cataloguers have held back off the public site.
 
 In some cases, such as a staging site, it is useful to publish every record whatever its status. This option does that for one run: with it, records marked "not published" are written to the public site.
 

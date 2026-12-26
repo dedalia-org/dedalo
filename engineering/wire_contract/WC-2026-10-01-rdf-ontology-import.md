@@ -197,3 +197,14 @@ restore it from Time Machine`) with nothing written, created, born or logged. Ga
 `security.ssrf_blocked`. "Permanently unreadable", created and linked by IRI, is every other refusal of
 the document: a 404 or another 4xx, not RDF, too large, a robots.txt or a redirect rule that says no. See
 WC-2026-12-18-harvest-foreground-wait-limit.
+
+## Addendum 2026-12-24 — a nested intermediate is asked for at its own turn (RDA-1503)
+
+An intermediate whose target is itself still pending is now asked for at its own turn (the link to it
+from the section of the one above, and its creation), not when the completing op realizes the chain:
+by then the resource it leads to was already created, linked by nothing. The skips are again the plain
+`'not created: refused (<code>)'` (or `'not writable by the importer (<code>)'`) and
+`"record '<key>' not resolved"`, then `'intermediate not created — …'` for each outer one; nothing is
+created or linked. A term only a refused intermediate leads to is skipped `'not imported — no record of
+this import links to it'`. This replaces the first item of fix round 4 above for a refusal known at that
+turn. Gate: `rdf_import_execute_native` (RDA-743 / "a NESTED intermediate whose create is refused").

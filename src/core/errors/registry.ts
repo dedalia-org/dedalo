@@ -291,7 +291,7 @@ export const ERROR_REGISTRY = {
 		message:
 			"The file is too large to send inside a JSON request: upload it through the multipart upload (multipart/form-data, key_dir 'identify' or 'assistant') and send the {key_dir, tmp_name} it answers",
 		severity: 'warn',
-		disclosure: 'operator',
+		disclosure: 'public',
 		retryable: false,
 		details_keys: ['max_bytes'],
 		hint: "Upload the file with a multipart/form-data POST to the API path (key_dir 'identify' for identify_by_image, 'assistant' for assistant images), then send the {key_dir, tmp_name} it answers instead of the bytes.",
@@ -360,6 +360,19 @@ export const ERROR_REGISTRY = {
 	// (nodes / depth / array / string_bytes) or the per-request work budget a fan-out
 	// charges before the work (work). Refused, never truncated. `bound` names which,
 	// `limit` its configured value. Caller: a narrower request is served.
+	// A user past the cap on concurrent job progress streams (RDA-591, owner decision 2026-12-23:
+	// get_job_events + get_process_status; api/stream_slots.ts). The job is not affected, and the
+	// client asks for single frames instead. `limit` = the cap.
+	'request.too_many_streams': {
+		category: 'limit',
+		status: 429,
+		label_key: 'error_request_too_many_streams',
+		message: 'This user already has the maximum number of job progress streams open',
+		severity: 'warn',
+		disclosure: 'public',
+		retryable: true,
+		details_keys: ['limit'],
+	},
 	'request.budget_exceeded': {
 		category: 'caller',
 		status: 400,
@@ -391,7 +404,7 @@ export const ERROR_REGISTRY = {
 		label_key: 'error_request_invalid_model',
 		message: 'Invalid or unsupported component model',
 		severity: 'warn',
-		disclosure: 'operator',
+		disclosure: 'public',
 		retryable: false,
 	},
 	'request.invalid_options': {
@@ -495,7 +508,7 @@ export const ERROR_REGISTRY = {
 		label_key: 'error_rate_limited',
 		message: 'Too many requests',
 		severity: 'warn',
-		disclosure: 'operator',
+		disclosure: 'public',
 		retryable: true,
 	},
 
@@ -535,7 +548,7 @@ export const ERROR_REGISTRY = {
 		label_key: 'error_engine_uncovered_scope',
 		message: 'This operation is uncovered scope on this server (ledgered)',
 		severity: 'warn',
-		disclosure: 'operator',
+		disclosure: 'public',
 		retryable: false,
 	},
 
@@ -734,6 +747,19 @@ export const ERROR_REGISTRY = {
 		disclosure: 'operator',
 		retryable: false,
 	},
+	// A NOTICE on a save's SUCCESS, never thrown: the write committed and the read
+	// that answers it failed (dd_core_api/save.ts committedSaveEcho, RDA-659). An
+	// error envelope there told the user nothing was stored, and a repeated add
+	// created a second record.
+	'record.saved_answer_incomplete': {
+		category: 'internal',
+		status: 500,
+		label_key: 'error_record_saved_answer_incomplete',
+		message: 'The change was saved, but the field could not be read back; reload the record',
+		severity: 'warn',
+		disclosure: 'public',
+		retryable: false,
+	},
 
 	// ── search ──────────────────────────────────────────────────────────────
 	'search.failed': {
@@ -795,6 +821,8 @@ export const ERROR_REGISTRY = {
 		retryable: false,
 		details_keys: ['method'],
 	},
+	// The tools' own permission-target refusal, thrown at the source; the shared gate of
+	// tools/security.ts still answers a PermissionCheck token (LEGACY_TOKEN_MAP → request.invalid).
 	'tool.invalid_target': {
 		category: 'caller',
 		status: 400,
@@ -803,11 +831,6 @@ export const ERROR_REGISTRY = {
 		severity: 'warn',
 		disclosure: 'operator',
 		retryable: false,
-		reason:
-			'Registered by WC-2026-08-15-tool-response-envelope-v2 for the tools/security.ts ' +
-			'permission-target refusal; that gate still answers a PermissionCheck token that ' +
-			'dispatch.ts maps through LEGACY_TOKEN_MAP (request.invalid). The P3 tools sweep ' +
-			'throws this code at the source.',
 	},
 	'tool.background_not_allowed': {
 		category: 'caller',
@@ -1152,6 +1175,21 @@ export const ERROR_REGISTRY = {
 			'marked "local" in the model picker to include restricted records.',
 	},
 
+	// The account the MCP server runs as can no longer serve (deleted, deactivated, or global
+	// admin in write mode): the sentence names DEDALO_MCP_USER_ID and what to repair (RDA-1180).
+	'mcp.service_account_refused': {
+		category: 'permission',
+		status: 403,
+		label_key: 'error_mcp_service_account_refused',
+		message: 'The user account this MCP server runs as can no longer serve it',
+		severity: 'warn',
+		disclosure: 'public',
+		retryable: false,
+		hint:
+			'No tool of this server will work until its administrator repairs the account it runs ' +
+			'as. Tell the user what the message says; do not retry.',
+	},
+
 	// A write tool called on a surface whose write opt-in is off — a deployment
 	// posture, not the user's profile (that is perm.denied).
 	'mcp.write_disabled': {
@@ -1445,12 +1483,14 @@ export const ERROR_REGISTRY = {
 	},
 	// Thrown by every dense query (src/ai/rag/vector_store.ts
 	// applyDenseScanSettings) when the vector database's pgvector predates
-	// hnsw.iterative_scan (0.8): scoped searches would come back short, silently.
+	// hnsw.iterative_scan (0.8): scoped searches would come back short, silently. Also by
+	// the schema step (refuseNonUtf8Store) on a database that is not UTF8: its texts would
+	// be indexed wrong, or not at all.
 	'rag.store_unsupported': {
 		category: 'unavailable',
 		status: 503,
 		label_key: 'error_rag_store_unsupported',
-		message: 'The vector database needs pgvector 0.8 or newer',
+		message: 'The vector database needs pgvector 0.8 or newer and UTF8 encoding',
 		severity: 'error',
 		disclosure: 'operator',
 		retryable: false,
@@ -1521,6 +1561,15 @@ export const ERROR_REGISTRY = {
 		severity: 'error',
 		disclosure: 'operator',
 		retryable: true,
+	},
+	'site_builder.outcome_unknown': {
+		category: 'unavailable',
+		status: 503,
+		label_key: 'error_site_builder_outcome_unknown',
+		message: 'The site builder did not answer in time; the request may have been carried out',
+		severity: 'error',
+		disclosure: 'operator',
+		retryable: false,
 	},
 	'site_builder.auth': {
 		category: 'unavailable',
@@ -1664,6 +1713,33 @@ export const ERROR_REGISTRY = {
 		disclosure: 'operator',
 		retryable: false,
 	},
+	'site_builder.preview_changed': {
+		category: 'conflict',
+		status: 409,
+		label_key: 'error_site_builder_preview_changed',
+		message: 'The draft changed after it was previewed; nothing was published',
+		severity: 'warn',
+		disclosure: 'operator',
+		retryable: false,
+	},
+	'site_builder.release_gone': {
+		category: 'conflict',
+		status: 409,
+		label_key: 'error_site_builder_release_gone',
+		message: 'Production no longer keeps that release; nothing was changed',
+		severity: 'warn',
+		disclosure: 'operator',
+		retryable: false,
+	},
+	'site_builder.public_address_missing': {
+		category: 'conflict',
+		status: 409,
+		label_key: 'error_site_builder_public_address_missing',
+		message: 'No public address of the publication API is configured; nothing was created',
+		severity: 'error',
+		disclosure: 'operator',
+		retryable: false,
+	},
 	'site_builder.not_running': {
 		category: 'conflict',
 		status: 409,
@@ -1699,6 +1775,18 @@ export const ERROR_REGISTRY = {
 		severity: 'warn',
 		disclosure: 'operator',
 		retryable: true,
+	},
+	// A user past the cap on open agent-session streams (RDA-1702,
+	// tools/tool_sitebuilder/server/session_stream_slots.ts). The turn is not affected. `limit` = the cap.
+	'site_builder.too_many_streams': {
+		category: 'limit',
+		status: 429,
+		label_key: 'error_site_builder_too_many_streams',
+		message: 'This user already has the maximum number of agent session views open',
+		severity: 'warn',
+		disclosure: 'public',
+		retryable: true,
+		details_keys: ['limit'],
 	},
 	'site_builder.invalid_slug': {
 		category: 'caller',
@@ -1804,6 +1892,15 @@ export const ERROR_REGISTRY = {
 		status: 503,
 		label_key: 'error_site_builder_agent_failed',
 		message: 'The agent exited with an error',
+		severity: 'warn',
+		disclosure: 'operator',
+		retryable: false,
+	},
+	'site_builder.turn_output_too_long': {
+		category: 'unavailable',
+		status: 503,
+		label_key: 'error_site_builder_turn_output_too_long',
+		message: 'The agent wrote one line of output longer than the site builder accepts',
 		severity: 'warn',
 		disclosure: 'operator',
 		retryable: false,
@@ -2171,6 +2268,30 @@ export const ERROR_REGISTRY = {
 		retryable: true,
 		details_keys: ['limit'],
 	},
+	// The cap on ACTIVE (queued + running) publication jobs (RDA-466, owner decision
+	// 2026-12-23; diffusion/jobs/queue.ts ActiveJobLimits): one user's, then everybody's.
+	// Refused under the admission lock with nothing queued; an admin requeue leaves its row
+	// unchanged. `retryable` is for the user's own next attempt, once a job ends. `limit` = the cap.
+	'diffusion.too_many_user_jobs': {
+		category: 'limit',
+		status: 429,
+		label_key: 'error_diffusion_too_many_user_jobs',
+		message: 'This user already has the maximum number of publication jobs queued or running',
+		severity: 'warn',
+		disclosure: 'public',
+		retryable: true,
+		details_keys: ['limit'],
+	},
+	'diffusion.too_many_jobs': {
+		category: 'limit',
+		status: 429,
+		label_key: 'error_diffusion_too_many_jobs',
+		message: 'The maximum number of publication jobs is already queued or running',
+		severity: 'warn',
+		disclosure: 'public',
+		retryable: true,
+		details_keys: ['limit'],
+	},
 	'diffusion.runner_spawn_failed': {
 		category: 'unavailable',
 		status: 503,
@@ -2354,7 +2475,8 @@ export const ERROR_REGISTRY = {
 	// a statement a referenced_by leaf rendered into, door `referenced_by_search`);
 	// and by diffusion/export/selection_cursor.ts (a 25P04 materializing the export
 	// selection on its reserved connection — re-stated with the search door's
-	// coordinates when the selection carries the leaf). The raiser set is pinned by
+	// coordinates when the selection carries the leaf). ai/rag/vector_pool.ts raises
+	// both codes for the vector store's own pool. The raiser set is pinned by
 	// test/unit/error_taxonomy_tripwire.test.ts (C3).
 	'db.statement_timeout': {
 		category: 'unavailable',
@@ -2685,6 +2807,21 @@ export const ERROR_REGISTRY = {
 		severity: 'warn',
 		disclosure: 'operator',
 		retryable: false,
+	},
+	/**
+	 * The recovery file's rebuild would lose rows the superuser may accept to lose
+	 * (options.accept_shrink); `lost` says which. A refusal the waiver does not lift
+	 * stays maintenance.action_failed.
+	 */
+	'maintenance.recovery_shrink': {
+		category: 'conflict',
+		status: 409,
+		label_key: 'error_maintenance_recovery_shrink',
+		message: 'The recovery file was not rebuilt',
+		severity: 'warn',
+		disclosure: 'public',
+		retryable: false,
+		details_keys: ['lost'],
 	},
 	'maintenance.dev_mode_required': {
 		category: 'conflict',
@@ -3178,7 +3315,7 @@ export const ERROR_REGISTRY = {
 		label_key: 'error_tool_action_failed',
 		message: 'The tool action could not be completed',
 		severity: 'error',
-		disclosure: 'operator',
+		disclosure: 'public',
 		retryable: false,
 	},
 	'diffusion.connection_failed': {
@@ -3844,7 +3981,7 @@ export const ERROR_REGISTRY = {
 		// A NET-NEW relation locator refused by the insert chokepoint's
 		// constraint gates (relations/save.ts refuseByPickerConstraint):
 		// `constraint` names which — off_target / project_not_member /
-		// preset_not_owner / term_not_selectable / selection_limit — and `section_tipo` the linked
+		// preset_not_owner / term_not_selectable / selection_limit / frame_on_other_model — and `section_tipo` the linked
 		// section the actor itself named in the payload. The read-grant refusal
 		// is NOT this code: it is the generic perm.denied, so a refusal never
 		// describes what the actor may not reach.
@@ -3869,12 +4006,14 @@ export const ERROR_REGISTRY = {
 		// locator (T1-19 / D01; section_record/locator_targets.ts;
 		// WC-2026-11-12-locator-target-deleted-refused). Kept locators, external
 		// remote ids and never-existed addresses are not judged. Nothing is written.
-		// `section_tipo` is the linked (deleted) record's section.
+		// `section_tipo` / `section_id` are the linked (deleted) record's address and
+		// `component_tipo` the field that holds the link: the user removes THAT link
+		// (RDA-1446). The caller sent or stores all three.
 		message: 'The linked record was deleted',
 		severity: 'info',
 		disclosure: 'public',
 		retryable: false,
-		details_keys: ['section_tipo'],
+		details_keys: ['section_tipo', 'section_id', 'component_tipo'],
 	},
 	'relation.subtree_too_large': {
 		category: 'caller',

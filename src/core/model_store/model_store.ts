@@ -62,6 +62,7 @@ import { staticAssetResponse } from '../api/static_asset.ts';
 import { edgeFailureResponse } from '../edge/failure.ts';
 import { DedaloError } from '../errors/index.ts';
 import { isQuarantinePath } from '../files/integrity.ts';
+import { emit } from '../log/emit.ts';
 import { quarantineFile, verifiedDigest } from './model_integrity.ts';
 import { expectedDigest, expectedSize, forgetFile, MANIFEST_FILE } from './model_manifest.ts';
 import { resolveStoreTarget } from './model_path.ts';
@@ -653,15 +654,6 @@ export function modelStoreAvailable(): boolean {
 }
 
 /**
- * True when the engine may fall back to a public model hub. Default FALSE: the
- * privacy promise is the default, and an install that wants the convenience of
- * on-demand downloads has to say so.
- */
-export function modelHubAllowed(): boolean {
-	return (readString('DEDALO_AI_MODEL_ALLOW_HUB') ?? '').trim() === 'true';
-}
-
-/**
  * A store path a request named, resolved: the NAME it asked for (store-relative,
  * `..` normalised — the name a pin or a manifest entry is keyed by) and the
  * canonical file that name currently points at (the bytes that get served).
@@ -816,9 +808,28 @@ async function servable(resolved: ResolvedStorePath): Promise<boolean> {
 	if (stillArriving(resolved.realFull, known.size)) return false;
 	const actual = await verifiedDigest(resolved.realFull);
 	if (actual === known.sha256) return true;
-	console.error(
-		`[ai] refusing to serve '${resolved.requested}': sha256 ${actual ?? 'unreadable'} != ${known.source} ${known.sha256}`,
-	);
+	if (actual === null) {
+		// a failed read is no evidence about the bytes: not served, never moved (RDA-341)
+		emit({
+			severity: 'error',
+			subsystem: 'ai',
+			event: 'model_file_unreadable',
+			fields: { file: resolved.requested, effect: 'not served, left in place' },
+		});
+		return false;
+	}
+	emit({
+		severity: 'error',
+		subsystem: 'ai',
+		event: 'model_file_hash_mismatch',
+		fields: {
+			file: resolved.requested,
+			sha256: actual,
+			expected: known.sha256,
+			expected_from: known.source,
+			effect: 'not served',
+		},
+	});
 	quarantineFile(resolved.canonicalRoot, resolved.requested);
 	forgetFile(modelStoreRoot(), known.modelId, known.file);
 	return false;

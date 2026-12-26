@@ -5,33 +5,56 @@
 > [The engine layer](common.md)
 
 How the Dédalo server starts: the config catalog, the module graph, the component
-registry and the process entry point. There is no loader, no autoloader and no
-boot ritual — starting the server is a plain module load.
+registry and the process entry point. There is no loader and no autoloader: the
+modules load as a plain import graph, and `startServer()` then runs an ordered
+sequence before anything listens.
 
 ## Role
 
-Booting is three things, in order:
+Booting is four things, in order:
 
-1. **Config.** `src/config/env.ts` reads `../private/.env`; `src/config/config.ts`
+1. **The refusal.** `src/boot_refusal.ts` is the first import of `src/server.ts`. An
+   engine that is not installed stops there with exit code 78, which the supervisors
+   do not restart
+   ([Fail-closed boot](../../development/ts_install_internals.md#fail-closed-boot)).
+2. **Config.** `src/config/env.ts` reads `../private/.env`; `src/config/config.ts`
    builds the frozen, typed config catalog once at import. A missing required key
    throws at boot — a misconfigured server refuses to start rather than failing
    at the first request.
-2. **The module graph.** Every symbol is reached by an explicit `import`. The
+3. **The module graph.** Every symbol is reached by an explicit `import`. The
    dependency order *is* the import graph, resolved statically at load. A missing
    symbol is a load error, not a runtime resolution miss.
-3. **The process entry.** `src/server.ts` runs `Bun.serve` on a **unix socket** —
-   the reverse proxy owns TCP — and creates a per-request `RequestContext`.
+4. **The process entry.** `startServer()` checks, migrates and wires, and only then
+   opens the **unix socket** — the reverse proxy owns TCP. Each request gets its own
+   `RequestContext`.
 
 ```text
 bun src/server.ts
+ ├─ import src/boot_refusal.ts      → not installed: exit 78
  ├─ import src/config/config.ts
  │    └─ import src/config/env.ts   → read ../private/.env (requireEnv throws on a missing key)
  │       → build + freeze the config catalog once
  ├─ import src/core/…               (the module graph resolves statically as files are imported)
  │    └─ src/core/components/registry.ts runs its load-time integrity check
- ├─ initRagHooks()                  → wire the AI/RAG hooks
- └─ Bun.serve({ unix: config.server.unixSocketPath, fetch: handleRequest })
+ └─ startServer()
+      ├─ refuse to start (exit 78)     → not installed · a folder outside the writable
+      │                                  roots · a database that is not UTF-8 · a bad dev listener
+      ├─ write the boot marker, evaluate the core module graph (a failure exits 1)
+      ├─ runBootSchemaPreamble()       → the boot migrations
+      ├─ registerWriteProcessHooks()   → RAG, publication on delete, media index, account runs
+      ├─ sweepers, schedulers, media folders and web-server rules
+      ├─ check the processes folder's mount (a failure exits 1), publish the client copy
+      └─ bind the unix socket          → then the optional dev TCP listener
 ```
+
+- **While the database does not answer**, nothing is migrated: a holding listener
+  answers `/health` with the reason, and every other request with `db.unreachable`
+  (HTTP 503). The boot goes on by itself when the database answers.
+- `registerWriteProcessHooks()` (`src/write_process_boot.ts`) is the one list of hooks
+  a process that writes records must register. The stand-alone MCP server runs the same
+  list.
+- A new boot step goes inside `startServer()`, before the socket is bound if requests
+  depend on it.
 
 !!! warning "The module graph cannot be redirected at runtime"
     There is no name→path resolver and no dynamic include. A compromised config

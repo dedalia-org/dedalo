@@ -29,12 +29,13 @@
 // seed-shipped ones (rsc/dd/hierarchy/ontology/lg) have no twin and stay, because they
 // ship with every installation.
 
-import { describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { type ApiRequestContext, dispatchRqo } from '../../src/core/api/dispatch.ts';
 import { resolveGridColumns } from '../../src/core/components/component_info/widgets/grid.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
+import { insertMatrixRecordWithExplicitId } from '../../src/core/db/matrix_write.ts';
 import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
 import {
 	currentApplicationLang,
@@ -44,9 +45,13 @@ import {
 import {
 	buildStructureContext,
 	clearStructureContextCache,
+	type StructureContextCore,
+	type StructureContextEntry,
 } from '../../src/core/resolve/structure_context.ts';
 import { readSectionRows } from '../../src/core/section/read.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
+import { TEST_CORPUS_TABLE } from '../../src/core/test_data/test_corpus/ensure.ts';
+import { invalidateAllToolCaches } from '../../src/core/tools/cache.ts';
 
 /** Repo root, for the ISO-02 key-shape pin at the end of this file. */
 const REPO_ROOT_ISO = join(import.meta.dir, '..', '..');
@@ -56,8 +61,10 @@ import {
 	runWithRequestContext,
 } from '../../src/core/security/request_context.ts';
 import { createSession, getSession } from '../../src/core/security/session_store.ts';
-import { getElementTools, resetRegistryCache } from '../../src/core/tools/registry.ts';
+import { getElementTools } from '../../src/core/tools/registry.ts';
+import { profileIdentities } from '../helpers/profile_identities.ts';
 import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
+import { cleanScratchRecord } from '../helpers/test_data.ts';
 
 /** Seed-shipped tipo, spelled so the census sees a reference, not a binding. */
 const seed = <T extends string, N extends number>(tld: T, id: N): `${T}${N}` => `${tld}${id}`;
@@ -157,46 +164,99 @@ describe('request isolation — dispatch integration', () => {
 
 // --- Layer 3: resolver-level lang read (DB-backed) --------------------------
 
-function buildReadRqo(lang: string): Rqo {
+/** The generic mint section, its translatable name (component_input_text), and this gate's records. */
+const LANG_SECTION = 'testmint1';
+const LANG_COMPONENT = 'testmint1002';
+const LANG_RECORDS = [990201, 990202, 990203] as const;
+const valueIn = (lang: string, id: number) => `${lang} name of ${id}`;
+
+/** A list read of the three records; `lang` null = the RQO names none (the request scope decides). */
+function buildReadRqo(lang: string | null): Rqo {
+	const spoken = lang === null ? {} : { lang };
 	return {
 		action: 'read',
 		source: {
 			model: 'section',
-			tipo: 'testmint1',
-			section_tipo: 'testmint1',
+			tipo: LANG_SECTION,
+			section_tipo: LANG_SECTION,
 			mode: 'list',
-			lang,
 			action: 'search',
+			...spoken,
 		},
-		sqo: { section_tipo: ['testmint1'], limit: 3, offset: 0 },
+		sqo: {
+			section_tipo: [LANG_SECTION],
+			filter_by_locators: LANG_RECORDS.map((section_id) => ({
+				section_tipo: LANG_SECTION,
+				section_id,
+			})),
+			limit: 3,
+			offset: 0,
+		},
 		show: {
-			ddo_map: [{ tipo: 'testmint1002', section_tipo: 'self', parent: 'self', mode: 'list', lang }],
+			ddo_map: [
+				{ tipo: LANG_COMPONENT, section_tipo: 'self', parent: 'self', mode: 'list', ...spoken },
+			],
 		},
 	} as unknown as Rqo;
 }
 
 describe('request isolation — resolver lang read', () => {
-	test('10 interleaved rounds of lg-spa vs lg-eng reads never cross-contaminate', async () => {
-		const rounds = Array.from({ length: 10 }, async () => {
-			const [spanishData, englishData] = await Promise.all([
-				readSectionRows(buildReadRqo('lg-spa')),
-				readSectionRows(buildReadRqo('lg-eng')),
-			]);
-			for (const item of spanishData.slice(1) as Record<string, unknown>[]) {
-				expect(item.lang).toBe('lg-spa');
-				for (const entry of (item.entries as { lang: string }[] | null) ?? []) {
-					expect(entry.lang).toBe('lg-spa');
-				}
-			}
-			for (const item of englishData.slice(1) as Record<string, unknown>[]) {
-				expect(item.lang).toBe('lg-eng');
-				for (const entry of (item.entries as { lang: string }[] | null) ?? []) {
-					expect(entry.lang).toBe('lg-eng');
-				}
-			}
-		});
-		await Promise.all(rounds);
-	}, 30000);
+	/** Only this gate's own records: the section belongs to other gates too. */
+	const sweepLangRecords = async () => {
+		for (const id of LANG_RECORDS) await cleanScratchRecord(LANG_SECTION, id, TEST_CORPUS_TABLE);
+	};
+
+	// The gate BUILDS its records, one value per language (RDA-1627): the suite database holds
+	// no corpus, and a loop over the rows of an empty section asserted nothing.
+	beforeAll(async () => {
+		await sweepLangRecords();
+		for (const id of LANG_RECORDS) {
+			await insertMatrixRecordWithExplicitId(TEST_CORPUS_TABLE, LANG_SECTION, id, {
+				data: { section_id: id, section_tipo: LANG_SECTION },
+				string: {
+					[LANG_COMPONENT]: ['lg-spa', 'lg-eng'].map((lang, index) => ({
+						id: index + 1,
+						lang,
+						value: valueIn(lang, id),
+					})),
+				},
+			});
+		}
+	});
+	afterAll(async () => {
+		await sweepLangRecords();
+	});
+
+	/** Every name the read emitted: record → [item lang, its values]. */
+	const namesOf = async (scope: string, rqoLang: string | null) => {
+		const items = await runWithRequestLangs({ applicationLang: scope, dataLang: scope }, () =>
+			readSectionRows(buildReadRqo(rqoLang)),
+		);
+		return (items as unknown as Record<string, unknown>[])
+			.filter((item) => item.tipo === LANG_COMPONENT)
+			.map((item) => [
+				Number(item.section_id),
+				item.lang,
+				(item.entries as { value: string }[]).map((entry) => entry.value),
+			])
+			.sort((a, b) => Number(a[0]) - Number(b[0]));
+	};
+	const expected = (lang: string) => LANG_RECORDS.map((id) => [id, lang, [valueIn(lang, id)]]);
+
+	// `explicit`: the RQO names the language; else only the request scope does, which is what a
+	// module-level language capture in the resolver would get wrong.
+	for (const explicit of [true, false]) {
+		test(`10 interleaved rounds of lg-spa vs lg-eng reads never cross-contaminate (${explicit ? 'the language in the RQO' : 'the language of the request scope'})`, async () => {
+			const rounds = Array.from({ length: 10 }, async () => {
+				const [spanish, english] = await Promise.all(
+					['lg-spa', 'lg-eng'].map((lang) => namesOf(lang, explicit ? lang : null)),
+				);
+				expect(spanish).toEqual(expected('lg-spa'));
+				expect(english).toEqual(expected('lg-eng'));
+			});
+			await Promise.all(rounds);
+		}, 30000);
+	}
 });
 
 // --- Layer 4: grid-columns cache — application-lang keyed + hub-cleared (S1-12) --
@@ -272,7 +332,7 @@ describe('request isolation — tools registry cache (S1-13)', () => {
 	}
 
 	test('lg-eng after an lg-spa cache build receives English labels', async () => {
-		resetRegistryCache(); // the lg-spa request below performs the build
+		invalidateAllToolCaches(); // the lg-spa request below performs the build
 		const spanish = await runWithRequestLangs(
 			{ applicationLang: 'lg-spa', dataLang: 'lg-spa' },
 			() => getElementTools(target),
@@ -327,53 +387,101 @@ describe('request isolation — tools registry cache (S1-13)', () => {
  * stated in its own header: `coreCache` is keyed
  * `applicationLang_tipo_sectionTipo_mode` with NO user dimension, therefore
  * every field on the cached core must be user-INDEPENDENT. `tools` and
- * `buttons` are on that core. The day either becomes user-dependent, the key
- * must gain a user dimension — and this is the test that says so.
+ * `buttons` are empty there and stamped per call.
+ *
+ * Two real identities, each inside its own request scope (RDA-1624): the core built
+ * COLD by each is the same (one cached object compared with itself proves nothing),
+ * and over a WARM core each still gets their own level and tools.
  */
 describe('request isolation — structure-context core cache (ISO-02)', () => {
 	const TIPO = 'test6836';
 	const SECTION_TIPO = 'test2';
+	const IDENTITIES = profileIdentities('concurrency_interleave ISO-02', {
+		reader: { userId: 945721, project: 945723, grants: [[SECTION_TIPO, TIPO, 1]] },
+	});
+	let reader: Principal;
+	beforeAll(async () => {
+		({ reader } = await IDENTITIES.install());
+	}, 30000);
+	afterAll(() => IDENTITIES.sweep());
 
-	test('two different-permission principals share the cached core BYTE-FOR-BYTE', async () => {
+	/** The context `principal`'s own request builds, at the level the request resolved. */
+	const contextOf = async (principal: Principal, permissions: number) => {
+		const entry = await runWithRequestContext(
+			{ principal, session: null, requestId: 'iso-02', clientIp: '127.0.0.1' },
+			() =>
+				runWithRequestLangs({ applicationLang: 'lg-eng', dataLang: 'lg-eng' }, () =>
+					buildStructureContext({
+						configFrom: { source: 'own', reason: 'unit-test' },
+						tipo: TIPO,
+						sectionTipo: SECTION_TIPO,
+						mode: 'edit',
+						lang: 'lg-eng',
+						permissions,
+					}),
+				),
+		);
+		if (entry === null) throw new Error('the fixture element did not resolve');
+		return entry;
+	};
+	const toolNames = (entry: StructureContextEntry) =>
+		(entry.tools as { name?: string }[]).map((tool) => tool.name);
+
+	test('the core one user builds is the core another would build (each built cold)', async () => {
 		clearStructureContextCache();
-		// permissions 1 (read) then 2 (write): the widest real spread, since only
-		// userId -1 ever reaches 3.
-		const low = await runWithRequestLangs({ applicationLang: 'lg-eng', dataLang: 'lg-eng' }, () =>
-			buildStructureContext({
-				configFrom: { source: 'own', reason: 'unit-test' },
-				tipo: TIPO,
-				sectionTipo: SECTION_TIPO,
-				mode: 'edit',
-				lang: 'lg-eng',
-				permissions: 1,
-			}),
-		);
-		const high = await runWithRequestLangs({ applicationLang: 'lg-eng', dataLang: 'lg-eng' }, () =>
-			buildStructureContext({
-				configFrom: { source: 'own', reason: 'unit-test' },
-				tipo: TIPO,
-				sectionTipo: SECTION_TIPO,
-				mode: 'edit',
-				lang: 'lg-eng',
-				permissions: 2,
-			}),
-		);
-		expect(low, 'the fixture element did not resolve — the corpus moved').not.toBeNull();
-		expect(high).not.toBeNull();
+		const readerBuilt = await contextOf(reader, 1);
+		clearStructureContextCache(); // else the second call only re-reads the first one's core
+		const adminBuilt = await contextOf(ADMIN, 2);
+		// Every field of StructureContextCore but `tools` / `buttons`, which are stamped per
+		// call. One that differs can no longer be cached under a key with no user dimension:
+		// make it a per-call stamp, or add the user to the key.
+		const core = ({
+			label,
+			tipo,
+			section_tipo,
+			model,
+			legacy_model,
+			parent_grouper,
+			mode,
+			translatable,
+			properties,
+			css,
+			sortable,
+			render_class,
+			delete_policy,
+			declared_order,
+			add_label,
+		}: StructureContextEntry): Omit<StructureContextCore, 'tools' | 'buttons'> => ({
+			label,
+			tipo,
+			section_tipo,
+			model,
+			legacy_model,
+			parent_grouper,
+			mode,
+			translatable,
+			properties,
+			css,
+			sortable,
+			render_class,
+			delete_policy,
+			declared_order,
+			add_label,
+		});
+		expect(core(adminBuilt).label).not.toBeNull();
+		expect(core(adminBuilt)).toEqual(core(readerBuilt));
+	}, 30000);
 
-		// THE INVARIANT. The core is cached under a key with no user dimension, so
-		// the cached fields must be identical for both principals. If a future
-		// change makes `tools`/`buttons` depend on the actor, this diverges HERE —
-		// which is the whole point, because in production it would instead mean one
-		// user's toolbar served to another from a long-lived process.
-		for (const field of ['tools', 'buttons', 'label', 'model', 'properties', 'css'] as const) {
-			expect(
-				JSON.stringify((high as unknown as Record<string, unknown>)[field]),
-				`core field '${field}' differs between permission levels — coreCache has NO user ` +
-					'dimension in its key, so this field can no longer be cached there. Either make ' +
-					'it a per-call stamp (like entry.tools) or add a user dimension to the key.',
-			).toBe(JSON.stringify((low as unknown as Record<string, unknown>)[field]));
-		}
+	test('a warm core serves each user their own level and tools', async () => {
+		clearStructureContextCache();
+		const readerFirst = await contextOf(reader, 1);
+		const adminWarm = await contextOf(ADMIN, 2);
+		const readerWarm = await contextOf(reader, 1);
+		expect([readerFirst.permissions, adminWarm.permissions, readerWarm.permissions]).toEqual([
+			1, 2, 1,
+		]);
+		expect(toolNames(readerWarm)).toEqual(toolNames(readerFirst));
+		expect(toolNames(adminWarm).length).toBeGreaterThan(toolNames(readerWarm).length);
 	}, 30000);
 
 	test('the cache key still carries lang, tipo, section and mode — and no user', async () => {

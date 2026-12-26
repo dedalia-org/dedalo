@@ -231,6 +231,8 @@ const RENAME = /\brenameSync\s*\(/;
 const MOVE_ONLY_RENAME: Record<string, string> = {
 	'src/core/media/component_lock.ts':
 		'the cross-process component lock (A1-01) — its renames are COMPARE-AND-SWAP moves of an EXISTING lock or reclaim mutex to a unique aside name (release, reclaim, stale-mutex clear), never the publication of a produced file: a lock is published with link() (EEXIST-atomic) and its heartbeat through writeAtomicallySync. Not in the media tree (<processes>/component_locks); nothing to sweep',
+	'src/core/media/jobs.ts':
+		'replaces a job’s own small JSON status record whole (replaceFileSync), so a reader in another instance never meets an emptied one. Not a derivative and not in the media tree (<processes>/); the job hold writeAtomicallySync asserts is not its rule, since the record of a job that LOST its hold must still be written',
 	'src/core/media/ingest/add_file.ts':
 		'moves the STAGED UPLOAD into the media tree (the irreversible step every derivative failure now happens after); the bytes already exist and are not produced here',
 	'src/core/media/file_ops.ts':
@@ -858,6 +860,8 @@ const READ_ONLY_PROBE: Record<string, string> = {
 		'ffprobe -show_format, read-only: a killed probe yields unparseable JSON and the function answers null. Its consumers ask for a DATE or a duration and treat null as "unknown", which is the documented probe degradation',
 	'src/core/media/engine/ffmpeg.ts::probeStreams':
 		'ffprobe -show_streams, read-only and null on a failed probe — but null here is NOT "no streams" (a stream-less file still answers {"streams":[]}), so av_versions.probeAvSource REFUSES to guess from it rather than silently skipping the audio tier of an interview',
+	'src/core/media/engine/ffmpeg.ts::undecodableCodecs':
+		'ffmpeg -codecs, read-only: an unread or cut table names fewer codecs, so a track counts as decodable and the encode that reads it asserts its own outcome (the behaviour before the table was asked). No file is produced',
 	'src/core/media/engine/pdf.ts::getPageCount':
 		'pdfinfo page count, read-only: the Pages: line simply does not match and the function answers null, which callers already handle as "page count unknown"',
 	'src/core/media/file_date.ts::pdfDate':

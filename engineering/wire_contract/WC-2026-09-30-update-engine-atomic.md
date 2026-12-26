@@ -92,3 +92,10 @@
   statements for a refused descriptor, and the module-load check actually running),
   `test/unit/update_engine.test.ts` (PHP-parity step bytes + the rollback line, the job's
   `deadline_ms: 0`, the job's abort signal reaching the engine).
+
+## Addendum 2026-12-23 — a failed run ends its job in error (RDA-348)
+
+With `background_running`, a run that failed or was rolled back ended its job `done`, and the panel printed
+"Process completed" over it. The job now ends in error with `maintenance.action_failed` and the sentence the
+inline door already answered; the engine response stays in the job's data. A job the operator stopped is
+unchanged. Gate: `update_engine.test.ts`.

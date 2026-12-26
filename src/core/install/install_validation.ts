@@ -171,12 +171,7 @@ function validateAbsolutePath(name: string, value: string, problems: Problems): 
 	// SEC7-231: reject control characters (CR/LF/NUL), unnormalized paths, and non-plain segments.
 	// biome-ignore lint/suspicious/noControlCharactersInRegex: SEC7-231 — rejecting ASCII control characters in config paths
 	if (/[\x00-\x1f\x7f]/.test(value) || !normalizedDeep(value) || !PLAIN_SEGMENTS.test(value)) {
-		problems.push(
-			problem(
-				name,
-				`${name} '${value}' must be a normalized absolute path of at least two levels with plain segments (no control chars, trailing /, . or ..)`,
-			),
-		);
+		problems.push(problem(name, `${name} '${value}' ${PLAIN_PATH_WORDS}`));
 	}
 }
 
@@ -558,12 +553,7 @@ function tlsFileErrors(a: InstallAnswers, problems: Problems): void {
 			!normalizedDeep(value) ||
 			!PLAIN_SEGMENTS.test(value)
 		) {
-			problems.push(
-				problem(
-					key,
-					`${key} '${value}' must be a normalized absolute path with plain segments (no control chars, trailing /, . or ..)`,
-				),
-			);
+			problems.push(problem(key, `${key} '${value}' ${PLAIN_PATH_WORDS}`));
 		}
 	}
 }
@@ -640,6 +630,13 @@ export function sameOrInside(path: string, dir: string): boolean {
 export function pathsOverlap(a: string, b: string): boolean {
 	return sameOrInside(a, b) || sameOrInside(b, a);
 }
+
+/**
+ * The shape every path of the server's own files has, in the words a refusal uses:
+ * it NAMES the characters allowed, so a space is seen to be the cause (RDA-239).
+ */
+const PLAIN_PATH_WORDS =
+	"must be a normalized absolute path of at least two levels with plain segments (letters, digits, '.', '_', '-') — no space, no trailing /, no empty, . or .. segment";
 
 /** Every segment plain: letters, digits, '.', '_', '-'. */
 const PLAIN_SEGMENTS = /^(\/[A-Za-z0-9._-]+)+$/;

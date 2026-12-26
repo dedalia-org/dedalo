@@ -8,8 +8,9 @@ breaking: true
 When one server runs several publication host instances, each one's Publication API v2 now
 listens only on its own unix socket, under `/run/dedalo_publication_v2/<instance>/`, and so does
 the test copy of a new release (see the API v2 unix socket entry). No instance can listen in
-another's place. systemd enforces it as well: no v2 service of any instance may bind a network
-port, so the units now need systemd 249 (every supported system ships 252 or newer).
+another's place. Where systemd is built for it, it also refuses the v2 services any network
+port (RHEL 9 and Ubuntu 24.04 ignore that line). The units now need systemd 249 (every
+supported system ships 252 or newer).
 `provision check`/`apply` refuses two instances whose agents listen on the same local TLS port,
 whichever instance is applied second. It also refuses an instance whose v2 group, or the group
 that opens its agent socket, is held by another instance's accounts, compared by group id (a

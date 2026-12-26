@@ -36,7 +36,7 @@
 *   {
 *     id       : string|null            // entry identifier (null for new entries)
 *     lib_data : {
-*       offset : number                 // current viewer page offset (0-based page index)
+*       offset : number                 // the document page number of the first PDF page (1 when unset)
 *       [key]  : *                      // additional viewer state keys set via change_handler
 *     }
 *   }
@@ -226,6 +226,25 @@ component_pdf.prototype.go_to_page = async function(options) {
 
 
 /**
+* GET_PAGE_OFFSET
+* The document page number of the first PDF page. The same rule as the server's
+* storedPdfPageOffset (src/core/media/pdf_page_tag.ts): a whole number, or 1.
+* @param {Object|undefined} entry - The stored entry
+* @returns {number}
+*/
+export const get_page_offset = function(entry) {
+
+	const stored = entry?.lib_data?.offset
+	const offset = (stored===undefined || stored===null || stored==='')
+		? NaN
+		: Number(stored)
+
+	return Number.isInteger(offset) ? offset : 1
+}//end get_page_offset
+
+
+
+/**
 * GET_DATA_TAG
 * Builds and returns a tag descriptor for creating a new page annotation tag in a
 * linked component_text_area. Called by the text-area when the user initiates a tag
@@ -235,8 +254,7 @@ component_pdf.prototype.go_to_page = async function(options) {
 * the first entry) and the total page count (from the live viewer) so that the
 * text-area can store a meaningful cross-reference.
 *
-* When no lib_data exists yet (the PDF has never been saved with viewer state),
-* offset defaults to 0.
+* When no offset is stored (the state after every upload) it is 1: see get_page_offset.
 *
 * (!) Requires self.pdf_viewer to be mounted. self.pdf_viewer.pagesCount is read
 *     directly from the live PDF.js viewer object; calling this before the viewer
@@ -249,16 +267,14 @@ component_pdf.prototype.go_to_page = async function(options) {
 *     state       : 'n',          // 'n' = new / unsaved
 *     label       : '',
 *     data        : '',
-*     offset      : number,       // 0-based viewer page offset from lib_data
+*     offset      : number,       // the document page number of the first PDF page
 *     total_pages : number        // total pages reported by the PDF.js viewer
 *   }
 */
 component_pdf.prototype.get_data_tag = function() {
 
 	const self = this
-	const offset 		= self.data.entries[0] && self.data.entries[0].lib_data
-		? self.data.entries[0].lib_data.offset
-		: 0
+	const offset 		= get_page_offset(self.data.entries?.[0])
 	const total_pages 	= self.pdf_viewer.pagesCount
 
 	const data_tag = {

@@ -4,7 +4,7 @@ Run up to 20 read-only GET queries in a single `POST /batch` request, each with 
 
 ## Overview
 
-`POST /batch` lets a client collapse several round trips into one. The server resolves each query against the same internal router used for normal HTTP requests, runs them **in parallel**, and returns one result per query. Every result carries the HTTP status the equivalent standalone GET would have produced, alongside either the route's `data` envelope or an [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) `problem` body.
+`POST /batch` lets a client collapse several round trips into one. The server resolves each query against the same internal router used for normal HTTP requests, runs them **at most two at a time**, and returns one result per query. Every result carries the HTTP status the equivalent standalone GET would have produced, alongside either the route's `data` envelope or an [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) `problem` body.
 
 Batch is the v2 replacement for the v1 `combi` endpoint.
 
@@ -44,7 +44,7 @@ In addition, two per-query path checks run at dispatch time. Instead of failing 
 - The `path` does not stay on this API (`//host/...`, a protocol-relative form) — also when the `//` is what is left after its dot segments are resolved (`/.//x/health`).
 
 !!! warning "Params, not query strings"
-    `path` is the bare route only. Put everything else in `params`. Because array values expand to repeated keys, you can express the bracketed filter DSL directly, e.g. `"filter[code][like]": "OH-%"` or `"filter[lang][in]": ["lg-eng", "lg-spa"]`.
+    `path` is the bare route only. Put everything else in `params`. Because array values expand to repeated keys, you can express the bracketed filter DSL directly, e.g. `"filter[code][like]": "OH-%"`. An array given to `in` or `not_in` is one list, so `"filter[lang][in]": ["lg-eng", "lg-spa"]` is the same as `"filter[lang][in]": "lg-eng|lg-spa"`.
 
 ### Request example
 
@@ -104,7 +104,7 @@ curl -X POST http://localhost:3100/publication/server_api/v2/batch \
 
 ## Response
 
-The top-level response is always `200 OK` with `{ "results": [ … ] }`. Results are returned in the same order as the input `queries` array (`Promise.all` preserves index order even though queries run concurrently); you can also correlate them by the echoed `id`.
+A batch that runs answers `200 OK` with `{ "results": [ … ] }`, whatever the status of each query. A batch that is **refused** runs nothing and answers a problem body with no `results`: `400` (invalid envelope), `401` (missing API key), `413` (body too large) or `429` (rate limit). Check the status before you read `results`. Results are returned in the same order as the input `queries` array (whatever the order in which they finish); you can also correlate them by the echoed `id`.
 
 | Field | Type | Description |
 |-------|------|-------------|
@@ -116,7 +116,7 @@ The top-level response is always `200 OK` with `{ "results": [ … ] }`. Results
 Exactly one of `data` or `problem` is present per result.
 
 !!! note "Per-query isolation"
-    Queries run with `Promise.all`, but a non-2xx response from any single query is captured as that query's `problem` and never aborts the others. A failed lookup (e.g. an unknown table) returns a `404` problem for that one entry while sibling queries still return their `data`.
+    A non-2xx response from any single query is captured as that query's `problem` and never aborts the others. A failed lookup (e.g. an unknown table) returns a `404` problem for that one entry while sibling queries still return their `data`.
 
 ### Response example
 
@@ -167,7 +167,11 @@ For the request above, where `ts_themes` does not exist in this database:
 
 - **GET data routes only.** Meta and streaming endpoints (`/batch`, `/mcp`, `/docs`, `/openapi.yaml`, `/health`, `/favicon.ico`) are rejected per query with a `400` problem, however the path spells them.
 - **One budget for the whole envelope.** The queries share the request's statement budget and its result budget (about 32 MB / 20,000 rows). A query that would carry the envelope past a bound is refused before its read is sent and answered **inline** — `413` `response-too-large`, `429` `request-budget-exceeded`, or `504` past the request deadline — with its `problem`, like any other failed query. The envelope itself stays `200`: check each result's `status`, never only the envelope's.
+- **Two at a time, one deadline.** A batch runs at most two queries at once (one when the server's `DB_POOL_MAX` is 3 or less), so that one request cannot take every database connection. All of them share the envelope's `REQUEST_TIMEOUT_MS` (10 seconds by default): a batch takes about half the sum of its queries, and the ones the deadline reaches first answer `504` inline. Send slow queries in separate requests.
+- **The body has a size.** A body larger than `MAX_BODY_SIZE` (64 KB by default) is a `413` `request-too-large`, and no query runs.
+- **The whole answer is measured.** The results together may not pass the size of one response (about 32 MB). A result that does not fit is replaced by an inline `413`, and its siblings keep their data.
 - **Max 20 queries** per batch (`MAX_BATCH_QUERIES`). More than 20 is a `400` validation error.
+- **One rate-limit token per query.** A batch of 10 queries spends 10 of the client's `RATE_LIMIT_RPM` (100 per minute by default). If the quota cannot pay for all of them, the whole batch is a `429` `rate-limit-exceeded` and no query runs. With `RATE_LIMIT_RPM` below 20, a full batch is always refused. See [rate limiting](security.md#rate-limiting).
 - **Unique, non-empty `id`s** are required; results are correlated by `id`.
 - **`data` envelopes are nested.** Each successful result's `data` is the complete envelope of the inner route, so a record list shows up as `data.data` with its own `pagination`.
 - **Per-result caching does not apply.** ETag/`304` validation and `Cache-Control` are HTTP-surface concerns; the batch response itself is a single JSON success body. Pagination `Link` headers from inner queries are not propagated — read `pagination` from each result's `data` instead.

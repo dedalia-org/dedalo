@@ -1,5 +1,5 @@
-import { describe, test, expect } from 'bun:test';
-import { isWithin, confinedPath } from '../src/util/paths';
+import { describe, expect, test } from 'bun:test';
+import { confinedPath, isWithin } from '../src/util/paths';
 
 describe('path confinement', () => {
   test('isWithin recognises a path inside its root and rejects escapes', () => {

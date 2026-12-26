@@ -184,7 +184,7 @@ export function gateManifestDoc(instance: string, slugs: readonly string[]): Rec
       bun_bin: `/srv/dedalo/${instance}/.bun/bin/bun`,
     },
     web: { server: 'nginx', group: 'www-data' },
-    publication_api: { url: 'http://127.0.0.1:3100/publication/server_api/v2' },
+    publication_api: { url: 'http://127.0.0.1:3100/publication/server_api/v2', public_url: 'https://data.example.org/publication/server_api/v2' },
     sites: slugs.map(slug => ({ slug, domain: `${slug}.${instance}.example.org` })),
     serving: {
       preprod: { enabled: false, auth: { mode: 'none' } },

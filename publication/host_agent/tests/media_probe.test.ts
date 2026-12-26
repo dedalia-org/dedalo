@@ -4,28 +4,28 @@
  * nodeProbeFs over a scratch root under the marker-guarded state root, plus the route.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { chmod, mkdir, readdir, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { config } from '../src/config';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { type AccessList, SEARCH, identityOf, mediaChain, parseAccessLists, permits, webAccountFor } from '../src/media/web_access';
 import { type Exec, setExecForTests } from '../src/exec';
 import {
   createNodeProbeFs,
-  systemWebIdentity,
+  type MediaProbe,
+  nodeProbeFs,
   PROBE_FILE_PREFIX,
   PROBLEM_LINE_MAX,
+  type ProbeFs,
   PUB_DIR,
-  READ_ONLY_CODES,
-  nodeProbeFs,
   probeMedia,
   probeMediaTarget,
-  type MediaProbe,
-  type ProbeFs,
+  READ_ONLY_CODES,
+  systemWebIdentity,
 } from '../src/media/probe';
-import { routeRequest } from '../src/router';
+import { type AccessList, identityOf, mediaChain, parseAccessLists, permits, SEARCH, webAccountFor } from '../src/media/web_access';
 import type { MountRow } from '../src/provision/init/types';
+import { routeRequest } from '../src/router';
 import { resetInstance, roots } from './fixtures/instance';
 
 const BASE = '/publication/host_agent';

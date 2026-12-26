@@ -54,6 +54,7 @@ import {
 	answersFromCliArgs,
 	buildInstallPlan,
 	INSTALL_CLI_FLAGS,
+	normalizeInstallAnswers,
 	SECRET_ANSWER_KEYS,
 } from '../../src/core/install/install_plan.ts';
 import { rootPasswordErrors } from '../../src/core/install/install_validation.ts';
@@ -243,6 +244,11 @@ const BAD_ROWS: readonly BadRow[] = [
 		answers: { media_path: 'media/here' },
 		error: 'media_path must be an absolute path',
 	},
+	...['/Volumes/Museum Media/dedalo', '/media1', '/srv/media/'].map((media_path) => ({
+		name: `media_path ${media_path}: the refusal names the characters allowed (RDA-239)`,
+		answers: { media_path },
+		error: `media_path '${media_path}' must be a normalized absolute path of at least two levels with plain segments (letters, digits, '.', '_', '-') — no space, no trailing /, no empty, . or .. segment`,
+	})),
 	{
 		name: 'relative unix_socket',
 		answers: { unix_socket: 'run/dedalo.sock' },
@@ -892,6 +898,31 @@ describe('install validation — the spawned CLI refuses before writing anything
 			"entity '1x' must start with a letter and contain only letters, digits and _",
 		);
 	}, 60000);
+
+	test('RDA-722: a switch given as text is refused, "true" and "false" alike; a JSON boolean is taken', () => {
+		const switches = Object.entries(normalizeInstallAnswers({}).answers)
+			.filter(([, value]) => typeof value === 'boolean')
+			.map(([key]) => key);
+		expect(switches).toContain('diffusion');
+		expect(switches).toContain('register_tools');
+		for (const key of switches) {
+			for (const text of ['true', 'false']) {
+				const read = answersFromAnswersFile({
+					schema: ANSWERS_FILE_SCHEMA,
+					answers: { [key]: text },
+				});
+				expect(read.errors, key).toEqual([
+					`answers file: '${key}' must be true or false (a JSON boolean, without quotes)`,
+				]);
+				expect(read.raw, key).toEqual({});
+			}
+			const given = answersFromAnswersFile({
+				schema: ANSWERS_FILE_SCHEMA,
+				answers: { [key]: false },
+			});
+			expect(given).toEqual({ raw: { [key]: false }, errors: [] });
+		}
+	});
 
 	test('an answers file carrying a SECRET is refused (each secret key), nothing written', () => {
 		expect(SECRET_ANSWER_KEYS.length).toBeGreaterThanOrEqual(3);

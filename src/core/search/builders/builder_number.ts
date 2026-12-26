@@ -10,13 +10,13 @@
  * '!=' (WC-2026-09-29-number-not-equal): "has a value AND no value equals n".
  * It used to fall through to the default '=' branch, whose coercion turned
  * '!=5' into '= 0' — a "different from 5" search returned the records whose
- * value is ZERO. Every bound value is cast ::numeric; non-numeric
- * input coerces to '0' (PHP SEARCH-02 hardening) — except an EMPTY side of
- * '...', which is absent (open half-range, C41: open_range.ts).
+ * value is ZERO. Every bound value is cast ::numeric; text that is no number is
+ * REFUSED (owner decision 2026-12-23, SEARCH-02: it was compared as 0) — an EMPTY
+ * side of '...' is absent (open half-range, C41: open_range.ts).
  */
 
 import { DedaloError } from '../../errors/dedalo_error.ts';
-import { isEmptyOpenRange, splitOpenRange } from './open_range.ts';
+import { isEmptyOpenRange, type OpenRangeBounds, splitOpenRange } from './open_range.ts';
 import type { BuilderContext, BuilderResult, Classified } from './types.ts';
 import { effectiveOf, fragment } from './types.ts';
 
@@ -48,15 +48,45 @@ export const NUMERIC_INTEGER_DIGITS = 131_072;
 const NUMERIC_FRACTION_DIGITS = 16_383;
 
 /**
- * SEARCH-02: coerce to a numeric literal string; garbage → '0'. A well-formed
- * number past the numeric domain is REFUSED (search.invalid_sqo), never bound.
+ * SEARCH-02: a typed number as a numeric literal string. Text that is no number, and
+ * a number past the numeric domain, are REFUSED (search.invalid_sqo), never bound.
  */
-function coerceNumeric(value: string): string {
+function numericLiteral(value: string): string {
 	const normalized = value.replaceAll(',', '.').replace(/[+\s]/g, '');
 	const match = /^-?(\d+)(?:\.(\d+))?$/.exec(normalized);
-	if (match === null) return '0';
+	if (match === null) refuseText(value);
 	assertNumericDomain(match[1] as string, match[2] ?? '');
 	return normalized;
+}
+
+/** Text on a number field: no number equals it, and none stands in for it. */
+function refuseText(value: string): never {
+	const shown = JSON.stringify(value.trim().slice(0, 40));
+	throw new DedaloError('search.invalid_sqo', {
+		message: `number search: ${shown} is not a number`,
+		publicMessage: `A number field can only be searched by a number: ${shown} is not one`,
+	});
+}
+
+/** The bounds of an `a...b` range: a BLANK side is absent, any other must be a number. */
+function numberRange(effective: string): OpenRangeBounds {
+	return splitOpenRange(effective, numericLiteral, (side) => side.trim() === '');
+}
+
+/**
+ * Does a typed number search hold only numbers — one value, or the sides of an
+ * `a...b` range, after an optional comparison? For a caller that judges the text
+ * before the builder refuses it (the MCP typed filter, the picker's shared text).
+ */
+export function readsAsNumberSearch(text: string): boolean {
+	const sides = text
+		.replace(/^\s*(?:[!=<>]=|[=<>])/, '')
+		.split('...')
+		.map((side) => side.replaceAll(',', '.').replace(/[+\s]/g, ''));
+	return (
+		sides.some((side) => side !== '') &&
+		sides.every((side) => side === '' || /^-?\d+(?:\.\d+)?$/.test(side))
+	);
 }
 
 /** Refuse a literal whose integer or fraction part overflows Postgres' numeric. */
@@ -98,14 +128,19 @@ export function classifyNumber(rawQ: unknown, qOperator: string | null): Classif
 	if (effective === '*') return { kind: 'pos', op: 'notEmpty' };
 	if (effective.startsWith('!=')) return classifyDifferent(effective.slice(2));
 	if (effective.includes('...')) {
-		// C41 open-range rule (open_range.ts): no digit on either side = empty input.
-		const empty = isEmptyOpenRange(splitOpenRange(effective, coerceNumeric));
+		// C41 open-range rule (open_range.ts): nothing on either side = empty input.
+		const empty = isEmptyOpenRange(numberRange(effective));
 		return { kind: 'pos', op: empty ? 'none' : 'between' };
 	}
-	if (['>=', '<=', '>', '<'].some((comparison) => effective.startsWith(comparison))) {
-		return { kind: 'pos', op: 'compare' };
-	}
-	return { kind: 'pos', op: 'equal' };
+	return { kind: 'pos', op: comparisonOf(effective) };
+}
+
+/** A value behind an optional '<', '>', '<=', '>=', '=' or '==': which operator it asks. */
+function comparisonOf(effective: string): 'none' | 'compare' | 'equal' {
+	const comparison = /^(?:[<>]=?|={1,2})/.exec(effective)?.[0] ?? '';
+	// an operator with no value asks nothing (concepts/search_terms.ts isEmptySearchInput)
+	if (effective.slice(comparison.length).trim() === '') return 'none';
+	return /^[<>]/.test(comparison) ? 'compare' : 'equal';
 }
 
 /**
@@ -155,12 +190,11 @@ function buildDifferentFragment(
  * value ≤ 5 (negatives included). Before, an empty side coerced to '0' —
  * '5...' built `>= 5 AND <= 0` and matched nothing. Both bounds present keep
  * the ONE envelope (the SAME element must satisfy both — never two EXISTS)
- * and the pre-change SQL byte for byte. A side with digits that is still
- * malformed keeps the SEARCH-02 '0' coercion. Both sides absent never reach
- * here (the classifier answers 'none').
+ * and the pre-change SQL byte for byte. A side holding text that is no number is
+ * refused. Both sides absent never reach here (the classifier answers 'none').
  */
 function buildBetweenFragment(effective: string, context: BuilderContext): BuilderResult {
-	const { low, high } = splitOpenRange(effective, coerceNumeric);
+	const { low, high } = numberRange(effective);
 	if (low !== null && high !== null) {
 		return fragment(
 			numericEnvelope(
@@ -210,16 +244,16 @@ export function buildNumberFragment(
 			const comparisonOperator = (['>=', '<=', '>', '<'] as const).find((comparison) =>
 				effective.startsWith(comparison),
 			) as string;
-			const value = coerceNumeric(effective.slice(comparisonOperator.length));
+			const value = numericLiteral(effective.slice(comparisonOperator.length));
 			return fragment(
 				numericEnvelope(context, `${STORED_NUMBER} ${comparisonOperator} (_Q1_)::numeric`),
 				{ _Q1_: value },
 			);
 		}
-		// Default '=' (strip '+' and commas already handled by coerceNumeric).
+		// Default '=', spelled '=', '==' or bare ('==5' used to compare with 0 — RDA-030).
 		case 'equal':
 			return fragment(numericEnvelope(context, `${STORED_NUMBER} = (_Q1_)::numeric`), {
-				_Q1_: coerceNumeric(effective.replace(/^=/, '')),
+				_Q1_: numericLiteral(effective.replace(/^={1,2}/, '')),
 			});
 	}
 }

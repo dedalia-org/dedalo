@@ -37,7 +37,8 @@
 import { coerceSectionId } from '../../concepts/section_id.ts';
 import { ok } from '../../errors/convert.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
-import { getNode, tipoInSectionContainment } from '../../ontology/resolver.ts';
+import { getEffectivePropertiesByTipo } from '../../ontology/alias.ts';
+import { tipoInSectionContainment } from '../../ontology/resolver.ts';
 import { currentDataLang } from '../../resolve/request_lang.ts';
 import { getRecordComponentPermission, isActorsOwnUserRecord } from '../../security/permissions.ts';
 import { admitRecords, noteScopeConsulted } from '../../security/scope_ledger.ts';
@@ -157,8 +158,8 @@ export const componentInfoApiActions: Record<string, ActionHandler> = {
 
 		// The component's ontology widget definitions (PHP resolves the instance
 		// in mode 'list' / lang NOLAN — only properties are needed here).
-		const node = await getNode(grant.componentTipo);
-		const widgets = (node?.properties as { widgets?: WidgetDefWire[] } | null)?.widgets;
+		const properties = await getEffectivePropertiesByTipo(grant.componentTipo);
+		const widgets = (properties as { widgets?: WidgetDefWire[] } | null)?.widgets;
 		if (!Array.isArray(widgets) || widgets.length === 0) {
 			// PHP: ' Empty defined widgets for dd_component_info : <label> [<tipo>] '.
 			// The label is resolved for the LOG line only — the wire carries the code.
@@ -193,8 +194,7 @@ export const componentInfoApiActions: Record<string, ActionHandler> = {
 			sectionId: grant.sectionId,
 			mode,
 			lang: currentDataLang(),
-			userId: principal.userId,
-			isAdmin: principal.isGlobalAdmin,
+			principal,
 		});
 
 		return { status: 200, body: ok(widgetData, { requestId: context.requestId }) };

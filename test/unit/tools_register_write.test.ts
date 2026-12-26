@@ -27,7 +27,11 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { updateMatrixRecord } from '../../src/core/db/matrix_write.ts';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import type { RegistryRow, ToolRecord } from '../../src/core/tools/register.ts';
-import { readRegistryByName, writeRegistryRecord } from '../../src/core/tools/register.ts';
+import {
+	importTools,
+	readRegistryByName,
+	writeRegistryRecord,
+} from '../../src/core/tools/register.ts';
 import { cleanScratchTipo } from '../helpers/test_data.ts';
 
 const TARGET = { table: 'matrix_test', sectionTipo: 'zztws2' } as const;
@@ -139,6 +143,26 @@ describe('S1-07 — writeRegistryRecord round-trip on the scratch target', () =>
 		expect(rows[0]?.string_type).toBe('object'); // UPDATE was the live corruption mode
 		expect(rows[0]?.version).toBe('2.0');
 	}, 30000);
+
+	test('keepStoredActive + overrides: a tool the map names takes the override, every other one keeps what is stored (RDA-1269)', async () => {
+		const kept = new Map<string, boolean | undefined>();
+		const active = new Map<string, unknown>();
+		const spy: typeof writeRegistryRecord = async (name, record, _hint, _target, options) => {
+			kept.set(name, options?.keepStoredActive);
+			active.set(name, record.relation?.dd1354?.[0]?.section_id);
+		};
+		await importTools({
+			dryRun: false,
+			activeOverrides: { tool_export: false },
+			keepStoredActive: true,
+			writeRecord: spy,
+		});
+		expect(kept.get('tool_export')).toBe(false);
+		expect(String(active.get('tool_export'))).toBe('2');
+		kept.delete('tool_export');
+		expect(kept.size).toBeGreaterThan(5);
+		expect([...new Set(kept.values())]).toEqual([true]);
+	});
 
 	test('keepStoredActive: the stored ACTIVE value wins; a toggle committed under the lock is not reverted', async () => {
 		const found = (await sql.unsafe(

@@ -37,13 +37,15 @@
  */
 
 import { config } from '../../config/config.ts';
-import { readRaw } from '../api/handlers/read_raw.ts';
+import { type ReadRawResult, readRaw } from '../api/handlers/read_raw.ts';
 import { isValidTipo } from '../concepts/ontology.ts';
 import { edgeFailureResponse } from '../edge/failure.ts';
 import { ok } from '../errors/convert.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import type { ErrorCode } from '../errors/registry.ts';
-import { resolvePrincipal } from '../security/permissions.ts';
+import { type Principal, resolvePrincipal } from '../security/permissions.ts';
+import { readDoorNotices } from '../security/read_door.ts';
+import { runWithRequestContext } from '../security/request_context.ts';
 import { liveSessionFromCookie } from '../security/session_gate.ts';
 
 /**
@@ -109,7 +111,44 @@ export async function handleRawView(
 
 	// Server-built read_raw: action/type/model are FIXED here, not client-controllable.
 	// A single-locator SQO on the requested record (PHP inspector get_raw_record_rqo).
-	const outcome = await readRaw(
+	// Inside a request context (this route runs outside dispatchRqo): what the profile
+	// withheld is recorded there, and a narrowed answer says so like the POST (RDA-161).
+	const { outcome, notices } = await runWithRequestContext(
+		{ principal, session, requestId, clientIp: '' },
+		async () => ({
+			outcome: await readRawRecord(sectionTipo, sectionId, principal),
+			notices: readDoorNotices(),
+		}),
+	);
+
+	const body = rawBody(outcome, notices, requestId);
+	// Always pretty-print — this endpoint exists for human inspection.
+	return new Response(JSON.stringify(body, null, 2), {
+		status: 200,
+		headers: { 'Content-Type': 'application/json' },
+	});
+}
+
+/** The envelope: the record, its table, and what the profile withheld (no key when nothing was). */
+function rawBody(
+	outcome: ReadRawResult,
+	notices: ReturnType<typeof readDoorNotices>,
+	requestId: string,
+): ReturnType<typeof ok> {
+	return ok(outcome.result, {
+		requestId,
+		extend: { table: outcome.table },
+		...(notices === undefined ? {} : { notices }),
+	});
+}
+
+/** The one record, through the engine of dd_core_api::read_raw. */
+function readRawRecord(
+	sectionTipo: string,
+	sectionId: number,
+	principal: Principal,
+): Promise<ReadRawResult> {
+	return readRaw(
 		{
 			sectionTipo,
 			tipo: sectionTipo,
@@ -123,11 +162,4 @@ export async function handleRawView(
 		},
 		principal,
 	);
-
-	// Always pretty-print — this endpoint exists for human inspection.
-	const body = ok(outcome.result, { requestId, extend: { table: outcome.table } });
-	return new Response(JSON.stringify(body, null, 2), {
-		status: 200,
-		headers: { 'Content-Type': 'application/json' },
-	});
 }

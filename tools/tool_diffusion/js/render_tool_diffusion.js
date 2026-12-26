@@ -7,7 +7,7 @@
 // imports
 	import {ui} from '../../../core/common/js/ui.js'
 	import {object_to_url_vars, time_unit_auto, open_window, printf} from '../../../core/common/js/utils/index.js'
-	import {render_stream} from '../../../core/common/js/render_common.js'
+	import {render_may_be_running, render_stream, render_stream_not_opened} from '../../../core/common/js/render_common.js'
 	import {data_manager} from '../../../core/common/js/data_manager.js'
 	import {when_in_viewport} from '../../../core/common/js/events.js'
 	import {build_report_model, tsv_tables, tsv_errors, report_download_url} from './report_model.js'
@@ -15,7 +15,7 @@
 	// normalize_stream_error and routed by the shared dispatcher — the report
 	// panel below keeps rendering the per-record error list, which is a RESULT,
 	// not the failure that stopped the job.
-	import {is_api_error, normalize_stream_error, request_failed, response_data} from '../../../core/common/js/api_error.js'
+	import {CLIENT_ERROR, following_lost, is_api_error, normalize_stream_error, request_failed, response_data} from '../../../core/common/js/api_error.js'
 	import {handle_api_error} from '../../../core/common/js/error_dispatch.js'
 	// The ONE error text resolver: label_key → English message → code. Used for
 	// the coded `connection_status` verdict below (a payload, not an envelope).
@@ -755,10 +755,11 @@ export const render_publication_items = function(self) {
 *    was removed because the Bun engine now handles consolidation for RDF and
 *    XML the same way).
 *
-* On mount, check_process_data inspects self.active_processes to see whether a
-* diffusion job with this process_id is still running (e.g. after a page
-* reload).  If found, update_process_status is called immediately to reconnect
-* the SSE polling stream.
+* On mount, check_process_data inspects self.active_processes for a diffusion job
+* with this process_id. One still running (e.g. after a page reload) is followed at
+* once (update_process_status reconnects the SSE stream); one that ended (the server
+* lists those of the last 24 h) shows its last report, with no stream
+* (show_finished_run).
 *
 * The publish button is given focus as soon as it scrolls into the viewport,
 * via when_in_viewport.
@@ -838,7 +839,14 @@ export const render_container_bottom = function (self, item, lock_items, process
 			const sorted_processes = [...processes].sort((a,b) => b.started_at - a.started_at)
 			const my_process = sorted_processes.find(p => p.process_id === process_id)
 
-			if (my_process) {
+			if (my_process?.is_running===false) {
+				show_finished_run({
+					self,
+					item		: item,
+					frame		: my_process,
+					container	: response_message
+				})
+			}else if (my_process) {
 				// blur button
 				document.activeElement.blur()
 				update_process_status({
@@ -931,24 +939,30 @@ const publish_content = async (self, options) => {
 		document.activeElement.blur()
 
 	// export API call — now returns a ReadableStream
+		let start_error = null
 		const stream = await self.export({
 			item					: item,
 			diffusion_element_tipo	: diffusion_element_tipo,
 			diffusion_tipo			: diffusion_tipo,
-			process_id				: process_id
+			process_id				: process_id,
+			on_error				: (api_error) => { start_error = api_error }
 		})
 		if (!stream) {
 			// The failure itself was already routed as ONE ApiError by export()
-			// (tool_diffusion.js): here the panel only says the run did not start and
+			// (tool_diffusion.js): here the panel only says whether the run started and
 			// gives the button back. text_content, never update_node_content — that
 			// helper is insertAdjacentHTML (ui.js).
 			response_message.replaceChildren()
-			ui.create_dom_element({
-				element_type	: 'div',
-				class_name		: 'stream_not_opened',
-				text_content	: 'The publication did not start.',
-				parent			: response_message
-			})
+			if (start_unknown(start_error)) {
+				render_may_be_running(response_message)
+			}else{
+				ui.create_dom_element({
+					element_type	: 'div',
+					class_name		: 'stream_not_opened',
+					text_content	: 'The publication did not start.',
+					parent			: response_message
+				})
+			}
 			response_message.classList.add('error')
 			publication_button.classList.remove('loading')
 			console.error('Error: data_manager.request_stream did not return a valid stream.');
@@ -1007,6 +1021,23 @@ const publish_content = async (self, options) => {
 
 
 /**
+* START_UNKNOWN
+* Whether a publication that could not be followed may have started all the same: the answer
+* was lost on the way (network, proxy page, empty body). A refusal of the server queued
+* nothing, and a request the page itself held back was never sent.
+* @param {Object|null} api_error - what request_stream rejected with
+* @returns {boolean}
+*/
+const start_unknown = (api_error) => [
+	CLIENT_ERROR.NETWORK,
+	CLIENT_ERROR.TIMEOUT,
+	CLIENT_ERROR.BAD_RESPONSE,
+	CLIENT_ERROR.HTTP_STATUS
+].includes(api_error?.code)
+
+
+
+/**
 * UPDATE_PROCESS_STATUS
 * Reconnect to an already-running diffusion SSE stream: after a page reload, or when
 * the server ended the stream at its lifetime with a `reconnect: true` frame
@@ -1061,12 +1092,6 @@ const update_process_status = (options) => {
 	})
 	.then(function(stream){
 
-		if (!stream) {
-			console.error('Error: request_stream did not return a valid stream for process:', process_id);
-			lock_items.forEach(el => el.classList.remove('loading'))
-			return
-		}
-
 		// clean container
 		container.replaceChildren()
 
@@ -1112,20 +1137,45 @@ const update_process_status = (options) => {
 	.catch((error) => {
 		// request_stream REJECTS on a network failure or a non-2xx response (429
 		// diffusion.too_many_streams: the user follows too many runs already). The run
-		// itself goes on; this panel cannot show it, so it says why and gives its
-		// buttons back. text_content: the message may carry server text.
+		// itself goes on; this panel cannot show it, so it says why, that the run may
+		// still be going, and gives its buttons back.
 		console.error('[tool_diffusion] could not follow process status:', error)
-		container.replaceChildren()
-		ui.create_dom_element({
-			element_type	: 'div',
-			class_name		: 'stream_not_opened',
-			text_content	: error_text(error),
-			parent			: container
-		})
-		container.classList.add('error')
-		lock_items.forEach(el => el.classList.remove('loading'))
+		render_stream_not_opened({error, container, lock_items})
 	})
 }//end update_process_status
+
+
+
+/**
+* SHOW_FINISHED_RUN
+* The last report of a run that already ended: its listed frame is the last one its
+* stream sent, so it is rendered as such. No stream is opened (a user may hold only a
+* few, and there is nothing to follow) and its failure, announced when it happened, is
+* shown in the report and not announced again.
+* @param {Object} options
+* @param {Object}      options.self
+* @param {Object}      options.item       - diffusion node descriptor
+* @param {Object}      options.frame      - the `list_processes` entry, is_running false
+* @param {HTMLElement} options.container  - response_message
+* @returns {void}
+*/
+const show_finished_run = ({self, item, frame, container}) => {
+
+	const {on_read, on_done} = build_stream_handlers({
+		self,
+		item			: item,
+		process_id		: frame.process_id,
+		container		: container,
+		render_response	: render_stream({
+			container	: container,
+			id			: frame.process_id,
+			display_json: false // no on_stop: nothing left to stop
+		}),
+		announce_error	: false
+	})
+	on_read(frame)
+	on_done()
+}//end show_finished_run
 
 
 
@@ -1252,6 +1302,7 @@ const diag_key_of = {
 * @param {HTMLElement} options.container
 * @param {Object}      options.render_response - the render_stream panel API
 * @param {Array}       options.lock_items
+* @param {boolean}     [options.announce_error=true] - false: the failure is only shown in the report
 * @return {Object} { on_read, on_done }
 */
 const build_stream_handlers = function(options) {
@@ -1267,7 +1318,7 @@ const build_stream_handlers = function(options) {
 	// The failure that ended the run is announced ONCE: a stream can deliver
 	// several frames after it, and a diffusion run legitimately reports dozens of
 	// per-record errors that are not this.
-	let error_dispatched = false
+	let error_dispatched = options.announce_error===false
 
 	/**
 	* ROUTE_FRAME_ERROR
@@ -1348,7 +1399,8 @@ const build_stream_handlers = function(options) {
 			return
 		}
 
-		render_response.done()
+		// a stream cut before the run's end says nothing about the run
+		render_response.done({lost: following_lost(last_sse_response)})
 
 		lock_items.forEach(el => {
 			el.classList.remove('loading')

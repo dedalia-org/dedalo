@@ -16,7 +16,8 @@ import { compareLocators, type Locator } from '../../../concepts/locator.ts';
 import { isMatrixTable, type MatrixRecord } from '../../../db/matrix.ts';
 import { memoizedReadMatrixRecord } from '../../../db/record_memo.ts';
 import { DedaloError } from '../../../errors/dedalo_error.ts';
-import { getMatrixTableFromTipo, getModelByTipo } from '../../../ontology/resolver.ts';
+import { findRecordTable, getModelByTipo } from '../../../ontology/resolver.ts';
+import type { Principal } from '../../../security/permissions.ts';
 
 /** One emitted widget data item (shape is widget-specific; keys ordered as PHP inserts them). */
 export type WidgetItem = Record<string, unknown>;
@@ -33,10 +34,19 @@ export interface WidgetContext {
 	sectionId: number | string;
 	mode: string;
 	lang: string;
-	/** Session user for user-scoped tool availability; null/undefined → superuser set. */
-	userId?: number | null;
-	/** Global-admin flag of that user (admins resolve the superuser tool set, PHP parity). */
-	isAdmin?: boolean;
+	/**
+	 * WHO the values are computed for: ONLY their tools depend on it (media_icons; absent
+	 * = the superuser's set). It never narrows a value: a widget shows the whole set to
+	 * whoever may read the component_info (owner ruling E-1,
+	 * WC-2026-12-24-info-widgets-show-everything). The caller names it, and the registry
+	 * computes with NO ambient reader (RDA-124).
+	 */
+	principal?: Principal;
+	/**
+	 * Set by a PUBLICATION only: the account it runs as, whose record scope bounds what
+	 * may be made public (grid.ts linkedRecordShown). A read or an export never sets it.
+	 */
+	publishedAs?: Principal;
 	/**
 	 * Compute the ASYNC widgets too (isAsync — PHP is_async(): user_activity).
 	 * The read/edit path never sets it: there the client fetches an async
@@ -46,6 +56,13 @@ export interface WidgetContext {
 	 * WC-2026-11-13-info-derived-async-published.
 	 */
 	includeAsync?: true;
+	/**
+	 * The result is STORED as a record's shared history (observers.ts
+	 * infoSnapshotItems), not served to anybody: a widget puts nothing in it that
+	 * belongs to a reader — media_icons no tool context. An absent `principal` is not
+	 * this: it means the superuser's tools.
+	 */
+	snapshot?: true;
 	/**
 	 * The calculation inputs being computed above this one (`tipo@section/id`
 	 * keys, outermost first) — threaded BY ARGUMENT through chained calculation
@@ -268,7 +285,7 @@ export async function readWidgetRecord(
 	sectionTipo: string,
 	sectionId: number | string,
 ): Promise<MatrixRecord | null> {
-	const table = await getMatrixTableFromTipo(sectionTipo);
+	const table = await findRecordTable(sectionTipo);
 	if (table === null) return null;
 	// A VIRTUAL section whose declared matrix_table is not a readable record
 	// store (dd15 Time Machine -> matrix_time_machine, flat columns, rejected by

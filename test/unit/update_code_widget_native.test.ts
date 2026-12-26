@@ -229,6 +229,59 @@ describe('the update_code JOB hands its stop to the pipeline (OPS-1 review, thir
 		}
 	});
 
+	test('RDA-398: so do the restore and the ontology update: a STOP aborts what they await on', async () => {
+		const REAL_START = { ...(await import('../../src/core/update/run/start.ts')) };
+		const REAL_RESTORE = { ...(await import('../../src/core/update/code_restore.ts')) };
+		const REAL_DOOR = { ...(await import('../../src/core/update/door_class.ts')) };
+		const { mediaJobs } = await import('../../src/core/media/jobs.ts');
+		const { SUPERUSER_ID } = await import('../../src/core/security/permissions.ts');
+		const root = { userId: SUPERUSER_ID } as never;
+		let seen = Promise.withResolvers<AbortSignal | undefined>();
+		let release = Promise.withResolvers<void>();
+		const held = async (hooks: { signal?: AbortSignal }) => {
+			seen.resolve(hooks.signal);
+			await release.promise;
+			return { state: 'ended', journal: { run_id: 'r', state: 'REFUSED', note: null, phases: [] } };
+		};
+		mock.module('../../src/core/update/run/start.ts', () => ({
+			...REAL_START,
+			startOntologyUpdateRun: (_principal: unknown, options: { signal?: AbortSignal }) =>
+				held(options),
+		}));
+		mock.module('../../src/core/update/code_restore.ts', () => ({
+			...REAL_RESTORE,
+			restoreCode: (_options: unknown, _principal: unknown, seams: { signal?: AbortSignal }) =>
+				held(seams),
+		}));
+		mock.module('../../src/core/update/door_class.ts', () => ({
+			...REAL_DOOR,
+			holdUpdateRunLock: (_what: string, _request: unknown, work: () => Promise<unknown>) => work(),
+		}));
+		try {
+			const code = await widgetModule();
+			const ontology = await import('../../src/core/area_maintenance/widgets/update_ontology.ts');
+			for (const action of [
+				code.widget.apiActions?.restore_code,
+				ontology.widget.apiActions?.update_ontology,
+			]) {
+				seen = Promise.withResolvers();
+				release = Promise.withResolvers();
+				const response = await action?.({}, root);
+				const pfile = String((response?.extend as { pfile?: unknown } | undefined)?.pfile ?? '');
+				const signal = await seen.promise;
+				expect(signal).toBeInstanceOf(AbortSignal);
+				expect(mediaJobs.stop(pfile.replace(/\.json$/, ''))).toBe(true);
+				expect(signal?.aborted).toBe(true);
+				release.resolve();
+			}
+		} finally {
+			release.resolve();
+			mock.module('../../src/core/update/run/start.ts', () => REAL_START);
+			mock.module('../../src/core/update/code_restore.ts', () => REAL_RESTORE);
+			mock.module('../../src/core/update/door_class.ts', () => REAL_DOOR);
+		}
+	});
+
 	test('…and the run’s code phase hands that signal to updateCode', async () => {
 		const realCodeUpdate = await import('../../src/core/update/code_update.ts');
 		const REAL_CODE_UPDATE = { ...realCodeUpdate };

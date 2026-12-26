@@ -55,6 +55,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AI_KEYS } from '../../src/config/catalog/ai.ts';
 import { parseEnvFile, privateDir, projectRoot, readEnv } from '../../src/config/env.ts';
+import { CREATE_DATABASE_ENCODING_CLAUSE } from '../../src/core/install/database_encoding.ts';
 import { type EnvRead, suiteBunSqlTarget, suiteRagPgEndpoint } from './suite_pg.ts';
 
 /**
@@ -275,7 +276,7 @@ export async function ensureSuiteRagDatabase(options: {
 			dropped = true;
 		}
 
-		await admin.unsafe(`CREATE DATABASE "${database}"`);
+		await admin.unsafe(`CREATE DATABASE "${database}" ${CREATE_DATABASE_ENCODING_CLAUSE}`);
 	} finally {
 		await admin.end();
 	}

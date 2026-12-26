@@ -38,8 +38,8 @@ Root terms are **resolved or created, never assumed at a fixed id**: every store
 
 **Server** (`tools/tool_hierarchy/server/{index,tool_hierarchy}.ts`). Two API actions:
 
-- `inspect_hierarchy` — **read**, `permission: 'targets', minLevel: 1` over `hierarchy1/<section_id>`. Returns the checklist (`state`) and `rebuild: {allowed, reason}` — whether *Force to create* may run here. The client calls it when the tool opens and disables the checkbox, with the `rebuild_refused_<reason>` label, when it may not.
-- `generate_virtual_section` — **write**, `permission: 'targets', minLevel: 2` over `hierarchy1/<section_id>` — the record the core writer is pinned to, never the `section_tipo` the client sends (which the writer ignores). Converges the record (`ensureHierarchy`); with `force_to_create`, deletes the TLD's ontology from scratch and re-provisions it (`rebuildHierarchy`) — only for a hierarchy that OWNS its provisioned ontology (`classifyHierarchyRebuild`); any other is refused `ontology.teardown_refused` with a `reason` before anything is written. The action name is kept because it is wire contract; the semantics are "make this hierarchy consistent", which is what pressing the button always meant.
+- `inspect_hierarchy` — **read**, `permission: 'targets', minLevel: 1` over `hierarchy1/<section_id>`. Returns the checklist (`state`), `rebuild: {allowed, reason}` — whether *Force to create* may run here — and `repair: {allowed, reason}`, the same for *Activate / repair*. The client calls it when the tool opens and disables the checkbox (`rebuild_refused_<reason>` label) or the button (`repair_refused_<reason>` label) when it may not.
+- `generate_virtual_section` — **write**, `permission: 'targets', minLevel: 2` over `hierarchy1/<section_id>` — the record the core writer is pinned to, never the `section_tipo` the client sends (which the writer ignores). Converges the record (`ensureHierarchy`); with `force_to_create`, deletes the TLD's ontology from scratch and re-provisions it (`rebuildHierarchy`) — only for a hierarchy that OWNS its provisioned ontology (`classifyHierarchyRebuild`); any other is refused `ontology.teardown_refused` with a `reason` before anything is written. A rebuild needs a global administrator; so does a repair when the TLD already has an ontology, unless the caller may write (level 2) both `<tld>1` and `<tld>2`. The repair is judged on the registry row it locked (`EnsureOptions.admit`); a refusal is `perm.denied`. The action name is kept because it is wire contract; the semantics are "make this hierarchy consistent", which is what pressing the button always meant.
 
 The handler sequences nothing itself. The invariant, and every write that establishes it, lives in `src/core/ontology/hierarchy_state.ts` — one writer, guarded by `test/unit/hierarchy_single_writer_tripwire.test.ts`. Afterwards the ontology-derived caches are invalidated (`clearOntologyDerivedCaches`) so the menu and the tree pick the hierarchy up.
 
@@ -62,8 +62,8 @@ The write response carries the fresh `state`, so the panel repaints from what ac
 
 Response (envelope v2), where `state` is `{section_id, tld, typology, usable, checks: [{id, label, ok, detail}]}`:
 
-- `inspect_hierarchy` — `{ ok: true, request_id, data: { state, rebuild: { allowed, reason } } }`.
-- `generate_virtual_section` — on success `{ ok: true, request_id, data: { state, applied[], summary } }`; when the record cannot be made usable, `ok: false` with error code `tool.action_failed` and the extension keys `state` and `errors[]` beside `error` (see the examples below). A refused rebuild answers `ontology.teardown_refused` instead (below).
+- `inspect_hierarchy` — `{ ok: true, request_id, data: { state, rebuild: { allowed, reason }, repair: { allowed, reason } } }`.
+- `generate_virtual_section` — on success `{ ok: true, request_id, data: { state, applied[], summary, errors[]? } }`, where `errors` is present only when part of the work did not land (for example, the profile grant failed) and names each part; when the record cannot be made usable, `ok: false` with error code `tool.action_failed` and the extension keys `state` and `errors[]` beside `error` (see the examples below). A refused rebuild answers `ontology.teardown_refused` instead (below).
 
 !!! warning "Rebuild deletes the ontology, not the terms"
     The old label ("existing thesaurus data may be lost") was wrong, and being wrong in the scary direction meant nobody used the one control that fixes a broken ontology. A rebuild removes the TLD's ontology nodes and node records and re-creates them; the thesaurus records in `<tld>1` survive, and the root is re-linked to them afterwards.
@@ -118,7 +118,7 @@ A response on a record that needed repairing:
 }
 ```
 
-A refusal — the tool does **not** paper over an operator error. It answers HTTP 500 with the checklist `state` and the per-check `errors` beside the error, so the panel can re-render it. `tool.action_failed` is an operator-disclosure code, so `error.message` is always the registry's fixed sentence. The specific reason (for example, that the section named in *Real section tipo* (`hierarchy109`) is not a section) reaches the client in `errors` and in the failing check's `detail` in `state.checks`, and the server log records it under the `request_id`. The panel shows it from those keys, never from `message`:
+A refusal — the tool does **not** paper over an operator error. It answers HTTP 500 with the checklist `state` and the per-check `errors` beside the error, so the panel can re-render it. The tool gives its `tool.action_failed` no public sentence, so `error.message` is always the registry's fixed one. The specific reason (for example, that the section named in *Real section tipo* (`hierarchy109`) is not a section) reaches the client in `errors` and in the failing check's `detail` in `state.checks`, and the server log records it under the `request_id`. The panel shows it from those keys, never from `message`:
 
 ```json
 {

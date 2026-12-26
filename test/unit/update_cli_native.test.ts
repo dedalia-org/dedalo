@@ -14,7 +14,7 @@
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { abortTarget, type LockProbe, runUpdateCli } from '../../scripts/update.ts';
@@ -104,6 +104,14 @@ describe('status', () => {
 		expect(text.split('to do (as root)').length).toBe(2);
 	});
 
+	test("status prints a phase's warning under it (RDA-1091)", async () => {
+		const root = scratch();
+		const warning = 'not updated: zzupcli — no ONTOLOGY_SERVERS entry lists them in its tlds';
+		await writeRunJournal(root, finishPhase(startPhase(runAt(0)), 'ok', { warning }));
+		const { lines } = await cli(root, 'status');
+		expect(lines[lines.indexOf('  7.0.2 ontology — ok') + 1]).toBe(`    ${warning}`);
+	});
+
 	test('an unreadable journal → 4', async () => {
 		const root = scratch();
 		writeFileSync(join(root, '20261030T000000Z_torn.json'), '{"format":');
@@ -139,6 +147,26 @@ describe('abort', () => {
 		expect(journal.phases.at(-1)).toMatchObject({ outcome: 'failed', evidence: { aborted: true } });
 	});
 
+	test('an unknown option is never the note: `abort --help` / `--dry-run` answer usage, journal untouched', async () => {
+		const root = scratch();
+		await writeRunJournal(root, runAt(1, true));
+		const before = readdirSync(root, { recursive: true, withFileTypes: true })
+			.filter((entry) => entry.isFile())
+			.map((entry) => readFileSync(join(entry.parentPath, entry.name), 'utf8'));
+		expect(before.length).toBeGreaterThan(0);
+		for (const argv of [['--help'], ['--dry-run'], ['-h'], ['hung', '--force']]) {
+			const answered = await cli(root, 'abort', ...argv);
+			expect(answered.code, argv.join(' ')).toBe(2);
+			expect(answered.lines.join('\n')).toContain('usage:');
+		}
+		expect((await runUpdateCli(['abort', '--root'], FREE)).code).toBe(2);
+		expect((await runUpdateCli(['abort', '--root', '--json'], FREE)).code).toBe(2);
+		const after = readdirSync(root, { recursive: true, withFileTypes: true })
+			.filter((entry) => entry.isFile())
+			.map((entry) => readFileSync(join(entry.parentPath, entry.name), 'utf8'));
+		expect(after).toEqual(before);
+	});
+
 	test('refused while a process holds the update lock — the live server would overwrite the abort; the lock is released after', async () => {
 		const root = scratch();
 		await writeRunJournal(root, runAt(2, true));
@@ -169,6 +197,8 @@ describe('abort', () => {
 		const closed = await cli(root, 'abort', 'restored', 'the', 'dump');
 		expect(closed.code).toBe(0);
 		expect(closed.json).toMatchObject({ run_id: restored.run_id, restore_closed: true });
+		// RDA-289: migrations were withheld while it was open; only a restart applies them
+		expect(closed.lines.join('\n')).toMatch(/restart the server/i);
 		expect(await unclosedRestore(root)).toBeNull();
 		expect((await cli(root, 'abort')).code).toBe(3);
 	});

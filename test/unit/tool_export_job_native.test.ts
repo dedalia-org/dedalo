@@ -1150,6 +1150,12 @@ describe("E2. the manifest records only the export's own options, size-capped", 
 					ndjson_stream: true,
 					junk: 'j'.repeat(64 * 1024),
 					nested: { deep: ['k'.repeat(1024)] },
+					// RDA-235: the SQO's own keys only, as the client gate leaves them
+					sqo: {
+						...(exportOptions().sqo as Record<string, unknown>),
+						junk: [[], [[]]],
+						skip_projects_filter: true,
+					},
 				},
 			}),
 		);
@@ -2953,6 +2959,11 @@ describe('wire helpers', () => {
 		const cutUrls = previewCell(media, urls) as string;
 		expect(cutUrls.length).toBeLessThanOrEqual(max);
 		expect(cutUrls.split(' | ').every((part) => part === url)).toBe(true);
+		// links are cut between items too, and a first item over the limit is never an empty cell
+		const links: SpoolColLine = { t: 'col', i: 3, cell_type: 'iri' };
+		const cutLinks = previewCell(links, urls) as string;
+		expect([...new Set(cutLinks.split(' | '))]).toEqual([url]);
+		expect(previewCell(links, long)).toBe(`${'x'.repeat(max)}…`);
 	});
 
 	test('windowRow keeps only the window cells, each through previewCell', () => {

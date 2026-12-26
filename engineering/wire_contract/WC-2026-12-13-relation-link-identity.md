@@ -35,3 +35,20 @@
   a CSV `set_data` giving item 2 the same rating target item 1 already holds was refused
   `selection_limit` on a `data_limit: 1` slot. It is accepted now; a second frame for an item
   that already holds one is still refused. Gate: `relation_link_law_native` leg F.
+
+## Addendum 2026-12-23 (RDA-230)
+
+The links a `set_data` writes back are counted before any new one is judged, whatever their order in the list. A new
+link listed before the stored ones was judged against an empty set and accepted, so a capped component grew by one at
+each save. The outcomes keep the submission order. Gate: `relation_link_law_native` E″ and F.
+
+## Addendum 2026-12-24 — a frame is a frame only in a dataframe slot (RDA-1787)
+
+- **Before:** the cap scope was read from the entry sent: an insert with `type:'dd490'` + `main_component_tipo` /
+  `id_key` on an ordinary portal was counted as the frame of an item, so `data_limit` never applied to it. The
+  stored entry then read as a frame, and a Time Machine restore of the portal left it out.
+- **After:** a NET-NEW entry with a frame's keys (`type:'dd490'` or `main_component_tipo`) on a component that is not
+  a `component_dataframe` is refused: `relation.insert_refused`, `details.constraint:'frame_on_other_model'`,
+  nothing stored. One already stored is written back unjudged, as every stored link. The per-item cap applies only
+  to `component_dataframe`.
+- **Gate:** `relation_link_law_native` E‴. TS-only; no fixture sends one.

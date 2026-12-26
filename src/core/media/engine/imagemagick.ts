@@ -9,8 +9,11 @@
  * SCENE SELECTION (2026-08-04): an image source can hold N images — Photoshop
  * layers, TIFF/PDF pages, GIF frames. An argv that leaves N images in the
  * pipeline makes ImageMagick write N files (`<stem>-0.jpg`…) and never the bare
- * target, so EVERY recipe here names a scene and collapses the stack. See
+ * target, so every DERIVING recipe here names a scene and collapses the stack. See
  * `./probe.ts` for the shape abstraction and `SceneSelection` below for the rule.
+ * ROTATE AND CROP DO NOT: they rewrite a file in its own format, where dropping the
+ * other layers or pages would destroy a curator's work. A source holding several
+ * fails their one-image postcondition, and tools/rotation.ts then changes nothing.
  *
  * OUTPUT TOKENS (2026-08-07): every recipe's target goes through `coderToken`,
  * which states the coder explicitly (`AVIF:/abs/x.avif`) and requires an
@@ -40,6 +43,7 @@ import {
 import { probeImageSource } from './probe.ts';
 import { type SceneSelection, sceneToken } from './scene.ts';
 import { describeSpawnFailure, runBinary, type SpawnResult } from './spawn.ts';
+import { withSpillDir } from './spill_dir.ts';
 
 // The binary resolvers and the scene-selector token live in leaf modules so that
 // `probe.ts` can use them without closing an import cycle with this file (see
@@ -191,9 +195,8 @@ export function compressionForTarget(_target: string, explicit?: number): number
  * recipe that cannot run: measured, ImageMagick then exits 1 and writes NOTHING,
  * i.e. every CMYK master would silently lose its whole derivative ladder.
  */
-export const CMYK_SOURCE_PROFILE = new URL('./icc/Generic_CMYK_Profile.icc', import.meta.url)
-	.pathname;
-export const SRGB_TARGET_PROFILE = new URL('./icc/sRGB_Profile.icc', import.meta.url).pathname;
+export const CMYK_SOURCE_PROFILE = join(import.meta.dir, 'icc/Generic_CMYK_Profile.icc');
+export const SRGB_TARGET_PROFILE = join(import.meta.dir, 'icc/sRGB_Profile.icc');
 
 /** The CMYK→sRGB ICC profile pair + -strip (PHP :408-448). */
 function cmykProfileArgs(): string[] {
@@ -460,7 +463,7 @@ export function buildRotateArgv(
 			message: 'buildRotateArgv: degrees must be finite',
 		});
 	}
-	const argv: string[] = [resolveMagick(), source];
+	const argv: string[] = [resolveMagick(), source, '-auto-orient'];
 	if (background !== null && background !== '') {
 		// SEC7-153: defensive allowlist against ImageMagick %[fx:...] / @file injection.
 		if (!/^#[0-9a-fA-F]{3,8}$|^(?:none|transparent|white|black)$/i.test(background)) {
@@ -491,7 +494,15 @@ export function buildRotateArgv(
 	return argv;
 }
 
-/** crop recipe (PHP :781): -crop WxH+x+y +repage. */
+/**
+ * crop recipe (PHP :781): -crop WxH+x+y +repage.
+ *
+ * `-auto-orient` FIRST, here and in every recipe that addresses pixels of a source
+ * (RDA-060): getDimensions, the client's preview and the derived tiers all speak of
+ * the picture as it is SEEN, while a camera JPEG kept as a master stores its pixels
+ * unrotated behind an EXIF orientation. Without it the box cut another region of the
+ * master than the one drawn. It also resets the tag, so the result is not turned again.
+ */
 export interface CropBox {
 	x: number;
 	y: number;
@@ -517,6 +528,7 @@ export function buildCropArgv(source: string, target: string, box: CropBox): str
 	return [
 		resolveMagick(),
 		source,
+		'-auto-orient',
 		'-crop',
 		`${box.width}x${box.height}+${box.x}+${box.y}`,
 		'+repage',
@@ -541,7 +553,8 @@ export function buildCropAndPadArgv(
 ): string[] {
 	return [
 		resolveMagick(),
-		source,
+		sceneToken(source, 'representative'),
+		'-auto-orient',
 		'-crop',
 		`${box.width}x${box.height}+${box.x}+${box.y}`,
 		'+repage',
@@ -566,7 +579,8 @@ export function buildCropAndPadArgv(
 export function buildBilevelMaskArgv(source: string, target: string): string[] {
 	return [
 		resolveMagick(),
-		source,
+		sceneToken(source, 'representative'),
+		'-auto-orient',
 		'-colorspace',
 		'gray',
 		'-negate',
@@ -675,22 +689,25 @@ async function runMagickTo(
 	// request. The permit is taken around the SPAWN only, never around the probe
 	// below, so no permit is ever held while waiting for another.
 	//
-	// `magickPolicyEnv(dirname(expectedOutput))` also names WHERE that spill may
-	// land: the directory of the file being written, inside the media root, the twin
+	// `withSpillDir(dirname(expectedOutput))` also names WHERE that spill may
+	// land: a directory of this run's own beside the file being written, the twin
 	// of the `TMPDIR` the PDF rasterizer hands Ghostscript. Left unset it followed
 	// the OS temp dir, which on both shipped compose stacks is the database's volume.
 	const result = await withConverterSlot('magick', () =>
-		runBinary([argv[0] as string, ...magickResourceLimitArgs(), ...argv.slice(1)], {
-			env: magickPolicyEnv(dirname(expectedOutput)),
-			// THE SAME BUDGET THE ARGV ASKS FOR, as a real process cap. `-limit time`
-			// is ImageMagick's own promise to stop, and a converter that is thrashing a
-			// disk cache is precisely the one least able to keep it; the default spawn
-			// budget (10 minutes) was longer than the limit the recipe declares, so the
-			// runner would sit past the point the engine had already called too long.
-			// One key (`DEDALO_MAGICK_LIMIT_TIME`) now bounds a conversion whichever
-			// program is doing it — the twin of the cap engine/ghostscript.ts uses.
-			timeoutMs: config.media.magickLimits.time * 1000,
-		}),
+		withSpillDir(dirname(expectedOutput), (spillDir) =>
+			runBinary([argv[0] as string, ...magickResourceLimitArgs(), ...argv.slice(1)], {
+				env: magickPolicyEnv(spillDir),
+				scratchDir: spillDir,
+				// THE SAME BUDGET THE ARGV ASKS FOR, as a real process cap. `-limit time`
+				// is ImageMagick's own promise to stop, and a converter that is thrashing a
+				// disk cache is precisely the one least able to keep it; the default spawn
+				// budget (10 minutes) was longer than the limit the recipe declares, so the
+				// runner would sit past the point the engine had already called too long.
+				// One key (`DEDALO_MAGICK_LIMIT_TIME`) now bounds a conversion whichever
+				// program is doing it — the twin of the cap engine/ghostscript.ts uses.
+				timeoutMs: config.media.magickLimits.time * 1000,
+			}),
+		),
 	);
 	// A KILLED magick, not merely a TIMED-OUT one (audit 2026-08 B2, corrected
 	// 2026-08-09). `timedOut` is `capExpired && signal !== null` — a strict SUBSET
@@ -1037,6 +1054,14 @@ export async function assertWritableTargetExtension(
 	});
 }
 
+/** EXIF orientations 5–8: width and height are exchanged when the image is shown. */
+const TRANSPOSED_ORIENTATIONS: ReadonlySet<string> = new Set([
+	'LeftTop',
+	'RightTop',
+	'RightBottom',
+	'LeftBottom',
+]);
+
 /**
  * Image dimensions with EXIF-orientation swap (PHP get_dimensions :1027).
  *
@@ -1047,8 +1072,9 @@ export async function assertWritableTargetExtension(
  */
 export async function getDimensions(source: string): Promise<{ width: number; height: number }> {
 	const probe = await probeImageSource(source);
-	// LeftBottom / RightTop orientations store the image rotated 90° — swap.
-	if (probe.orientation === 'LeftBottom' || probe.orientation === 'RightTop') {
+	// The four orientations that store the image turned a quarter (two of them
+	// mirrored too) — swap.
+	if (TRANSPOSED_ORIENTATIONS.has(probe.orientation)) {
 		return { width: probe.canvasHeight, height: probe.canvasWidth };
 	}
 	return { width: probe.canvasWidth, height: probe.canvasHeight };

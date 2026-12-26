@@ -25,14 +25,20 @@
  *                        (the Quality selector offers them; none declares it yet)
  *   requires_webgpu    — a multi-GB model cannot run on the WASM/CPU backend
  *   note               — licence / size note (v6)
- *   langs              — 'all' | 'pairs' | string[] (browser_transformer.js supports_langs)
+ *   langs              — the languages the model covers (supports_langs), one list per model
+ *                        (owner ruling on RDA-1228): the ISO codes Dédalo emits (lang.json
+ *                        `locale`) that the model itself declares: qwen from its published
+ *                        language table, translategemma from its chat template, nllb from its
+ *                        FLORES codes, madlad from its model card. 'pairs' = one model per
+ *                        pair. 'all' is what a configuration stored before the lists says:
+ *                        it reads the list of the model of that name here.
  *   offered_by_default — false: listed, NOT offered in the model selector unless the
  *                        installation's tool config sets it to true (owner ruling Q1,
  *                        2026-11-22: a model whose licence forbids use or redistribution
  *                        here is still catalogued, not offered by default)
  *   not_offered_reason — why, when offered_by_default is false
  *
- * Exports: BROWSER_MODELS, offered_models, is_offered
+ * Exports: BROWSER_MODELS, offered_models, is_offered, supports_langs
  */
 
 /**
@@ -60,7 +66,7 @@ export const BROWSER_MODELS = Object.freeze([
 		dtype: 'q4f16',
 		requires_webgpu: true,
 		note: 'apache',
-		langs: 'all',
+		langs: 'af ar as az ba be bg bn bs ca cs cy da de el en es et eu fa fi fo fr ga gl gu he hi hr ht hu hy id is it ja jv ka kk km kn ko lb li lo lt lv mk ml mr mt my nb ne nl nn oc or pa pl pt ro ru sc sd si sk sl sq sr su sv ta te tg th tl tr tt uk ur uz vi yi zh'.split(' '),
 		offered_by_default: true,
 	},
 	{
@@ -70,7 +76,7 @@ export const BROWSER_MODELS = Object.freeze([
 		shape: 'chat_gemma',
 		dtype: 'q4',
 		requires_webgpu: true,
-		langs: 'all',
+		langs: 'aa ab af ak am an ar as az ba be bg bm bn br bs ca ce co cs cv cy da de dv dz el en eo es et eu fa fi fo fr fy ga gd gl gu gv ha he hi hr ht hu hy ia id ii ik io is it ja jv ka kk kl km kn ko ks ku kw ky la lb lo lt lv mk ml mn mr mt my nb ne nl nn nv oc om or os pa pl ps pt rm ro ru sa sc sd se si sk sl so sq sr su sv ta te tg th ti tk tl tr tt ug uk ur uz vi wa yi za zh'.split(' '),
 		offered_by_default: true,
 	},
 	{
@@ -81,7 +87,7 @@ export const BROWSER_MODELS = Object.freeze([
 		dtype: 'q8',
 		requires_webgpu: false,
 		note: 'non_commercial',
-		langs: 'all',
+		langs: 'af ak am ar as az ba be bg bm bn bs ca cs cy da de dz el en eo es et eu fa fi fo fr ga gd gl gu ha he hi hr ht hu hy id is it ja jv ka kk km kn ko ku ky lb li lo lt lv mk ml mn mr mt my nb ne nl nn oc om or pa pl ps pt ro ru sa sc sd si sk sl so sq sr su sv ta te tg th ti tk tl tr tt ug uk ur uz vi yi zh'.split(' '),
 		offered_by_default: false,
 		not_offered_reason:
 			'CC-BY-NC-4.0: licensed for non-commercial purposes only (§2(a)(1)); an installation run for commercial advantage may not use it. Enable it in the tool config only after confirming the use is non-commercial.',
@@ -94,7 +100,7 @@ export const BROWSER_MODELS = Object.freeze([
 		dtype: 'q8',
 		requires_webgpu: true,
 		note: 'large_download',
-		langs: 'all',
+		langs: 'aa af ak am ar as av az ba be bg bi bm bn br bs ca ce ch co cr cs cv cy da de dv dz el en eo es et eu fa fi fo fr fy ga gd gl gu gv ha he hi hr ht hu hy id is it ja jv ka kk kl km kn ko ks ku kv kw ky la lb lo lt lv mk ml mn mr mt my nb ne nl nv oc oj om or os pa pl ps pt rm ro ru sa sd se si sk sl so sq sr su sv ta te tg th ti tk tl tr tt ug uk ur uz vi wa yi za zh'.split(' '),
 		offered_by_default: true,
 	},
 	{
@@ -132,5 +138,32 @@ export const offered_models = (configured) => {
  */
 export const is_offered = (model) =>
 	model != null && (model.offered_by_default === undefined || model.offered_by_default === true); //end is_offered
+
+/**
+ * SUPPORTS_LANGS
+ * Does a model cover this pair, judged from its `langs` alone?
+ *   Array   — both languages are in the list;
+ *   'pairs' — any two distinct languages are PLAUSIBLE; whether that model exists is settled
+ *             by the load (a 404 → 'unsupported_pair');
+ *   'all'   — the catalogue's own list for the model of that name, or, for a model the
+ *             catalogue does not hold, the languages this engine has codes for (nllb's).
+ * @param {BrowserModel} model
+ * @param {string} src - source ISO code
+ * @param {string} tgt - target ISO code
+ * @returns {boolean}
+ */
+export const supports_langs = (model, src, tgt) => {
+	if (model.langs === 'pairs') {
+		return src !== tgt;
+	}
+	const langs = model.langs === 'all' ? catalogue_langs(model.name) : model.langs;
+
+	return Array.isArray(langs) && langs.includes(src) && langs.includes(tgt);
+}; //end supports_langs
+
+/** The catalogue's list for a model name; the engine's widest one (nllb) for an unknown name. */
+const catalogue_langs = (name) =>
+	(BROWSER_MODELS.find((el) => el.name === name) || BROWSER_MODELS.find((el) => el.name === 'nllb'))
+		.langs;
 
 // @license-end

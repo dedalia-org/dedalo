@@ -35,6 +35,7 @@ export type {
 	OpenedExportGrid,
 } from './grid.ts';
 export {
+	assertExportColumns,
 	assertExportDeclarationReadable,
 	exportGridUnified,
 	exportRunShape,

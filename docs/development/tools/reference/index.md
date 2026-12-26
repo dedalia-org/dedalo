@@ -18,7 +18,7 @@ A Dédalo tool is an **isolated block of code that extends a component, section 
 - a **server** package `server/index.ts` exporting a `ToolServerModule` (no per-tool class, no autoloader — a tool with no remote actions ships no `server/` directory at all), and
 - a **client** JS/CSS module under `js/` and `css/` — vanilla constructor-function/prototype JS, no build step.
 
-A `register.json` file describes the tool to the framework (label, version, which models it affects, where it surfaces, its configuration and UI hints). New tools use the hand-authorable [flat authoring format](../register_json.md); the 34 in-repo tools ship as column-keyed matrix-row dumps instead (pass-through, not hand-edited).
+A `register.json` file describes the tool to the framework (label, version, which models it affects, where it surfaces, its configuration and UI hints). New tools use the hand-authorable [flat authoring format](../register_json.md); most in-repo tools ship a column-keyed matrix-row dump instead (pass-through), and the newer ones (`tool_identify`, `tool_rag`…) the flat format.
 
 Every remotely callable server action is declared as a key of the module's **`apiActions`** map — there is no reflection, so an action exists on the API only if it is literally a property of that object. Each entry attaches a declarative permission (`section` / `section_list` / `targets` / `tipo` / `record` / `record_tipo` / `developer` / `global_admin`, with a `minLevel` where it applies) that the framework runs **before** the handler, and before any background fork (`permission: null` defers the gate to the handler itself, for the few actions whose target can't be expressed declaratively). A handler is `(context) => Promise<ToolResponse>`: it succeeds by returning `ok(data, { requestId: toolRequestId(context) })` — envelope v2 `{ ok: true, request_id, data }`, which replaces the API response wholesale — and refuses by throwing a registered `DedaloError`; a body without `ok` is refused by the dispatcher as `internal.unexpected`. Long-running actions additionally list themselves in `backgroundRunnable`. See the [server contract](../server_contract.md) and [security](../security.md).
 
@@ -44,7 +44,7 @@ Section-level tools surface on the section itself. A tool's own `isAvailable(con
 | `tool_import_marc21` | Parses MARC21 binary (`.mrc`) files and maps fields/subfields to Dédalo components per ontology config, matching or creating records | [reference](tool_import_marc21.md) |
 | `tool_import_rdf` | Imports RDF/OWL graphs, mapping classes/properties to Dédalo components with resource matching/creation and special handling for iri/geolocation/date | [reference](tool_import_rdf.md) |
 | `tool_import_zotero` | Imports a Zotero CSL JSON export into Publications (rsc205), with its PDFs and covers | [reference](tool_import_zotero.md) |
-| `tool_numisdata_acquisition` | Imports coin-auction lots from a pasted URL (jesusvico.com, biddr.com, aureo.com, numisbids.com, sixbid.com) into Numismatic Object (numisdata4) records, with operator review, Auction/Type resolution and obverse/reverse image import | [reference](tool_numisdata_acquisition.md) |
+| `tool_numisdata_acquisition` | Imports coin-auction lots from a pasted URL (jesusvico.com, biddr.com, aureo.com, numisbids.com) into Numismatic Object (numisdata4) records, with operator review, Auction/Type resolution and obverse/reverse image import | [reference](tool_numisdata_acquisition.md) |
 
 ### Export & publishing
 
@@ -89,7 +89,7 @@ Section-level tools surface on the section itself. A tool's own `isAvailable(con
 
 | Tool | Purpose | Reference |
 | --- | --- | --- |
-| `tool_identify` | Ranks the records most likely to be the same type as an open record, under the section's identification profile, with a per-criterion breakdown and thumbnails; UI over `dd_identify_api`, plus a one-action server package (`cluster`) that exists only to reach the background tier | [reference](tool_identify.md) |
+| `tool_identify` | **Withdrawn until it is redesigned** (hidden from every user, not grantable). Ranks the records most likely to be the same type as an open record, under the section's identification profile, with a per-criterion breakdown and thumbnails; UI over `dd_identify_api`, plus a one-action server package (`cluster`) that exists only to reach the background tier | [reference](tool_identify.md) |
 | `tool_propagate_component_data` | Batch replace/add/delete of component data across records matched by an SQO, with bulk-process audit and time-machine reversion; CLI-runnable | [reference](tool_propagate_component_data.md) |
 | `tool_time_machine` | Audit/history view and reversion of record and component changes over time | [reference](tool_time_machine.md) |
 | `tool_update_cache` | Bulk cache regeneration/clean for components, chunked with progress tracking and background execution | [reference](tool_update_cache.md) |
@@ -99,7 +99,7 @@ Section-level tools surface on the section itself. A tool's own `isAvailable(con
 
 | Tool | Purpose | Reference |
 | --- | --- | --- |
-| `tool_lang` | Automatic translation of a component's data from a source to a target language using configured external services (Babel/Google) | [reference](tool_lang.md) |
+| `tool_lang` | Automatic translation of a component's data from a source to a target language using the configured Babel service or a model in the browser | [reference](tool_lang.md) |
 | `tool_lang_multi` | Translates a source component into multiple target languages at once, delegating to tool_lang's translation logic with its own defense-in-depth gate | [reference](tool_lang_multi.md) |
 | `tool_dd_label` | Helper for authoring multi-language tool UI labels across all project languages, generating the component_json (dd1372) labels payload; UI-only | [reference](tool_dd_label.md) |
 

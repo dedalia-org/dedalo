@@ -9,7 +9,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { lstatSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { flockIo, splitDev } from '../src/provision/flock';
-import { LockBusy, LockRefused, acquireInstanceLockSync, parseOwnerRecord, peekInstanceLock } from '../src/provision/lock';
+import { acquireInstanceLockSync, LockBusy, LockRefused, parseOwnerRecord, peekInstanceLock } from '../src/provision/lock';
 import { freshScratch } from './fixtures/instance';
 
 const UID = process.getuid?.() ?? 0;

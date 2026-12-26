@@ -46,8 +46,8 @@ import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, readlinkSync } from 'node:fs';
 import { connect, createServer, type Server } from 'node:net';
 import { networkInterfaces } from 'node:os';
-import { Duplex } from 'node:stream';
 import { join } from 'node:path';
+import { Duplex } from 'node:stream';
 import {
   DOOR_ENV,
   DOORS,
@@ -331,6 +331,14 @@ export async function main(_argv: readonly string[], seams: ShimSeams = {}): Pro
   return new Promise<number>(resolve => {
     let finished = false;
     let killTimer: ReturnType<typeof setTimeout> | null = null;
+    // On the unit's own stderr (the journal) AND to the daemon, as the run's error output: a build
+    // whose program is not there must say so in its log, not only where root looks (RDA-561).
+    const sayCannotRun = (error: Error) => {
+      const line = `[confinement] shim: cannot run '${spec.argv[0]}' (${error.message})\n`;
+      stderr(line);
+      send(encodeFrame('E', Buffer.from(line).subarray(0, MAX_CHUNK_BYTES)));
+      send(encodeJsonFrame('X', { code: 127, signal: null }));
+    };
     // A spawn that THROWS (an argv or environment with a NUL byte — the kernel cannot carry one)
     // is an exit status like any other: X {127}, never a rejected main() that leaves the daemon
     // with no exit frame (and every later turn of the site failing the same way).
@@ -344,8 +352,7 @@ export async function main(_argv: readonly string[], seams: ShimSeams = {}): Pro
       });
     } catch (error) {
       stopForwards();
-      stderr(`[confinement] shim: cannot run '${spec.argv[0]}' (${(error as Error).message})\n`);
-      send(encodeJsonFrame('X', { code: 127, signal: null }));
+      sayCannotRun(error as Error);
       void endFlushed(io).then(() => resolve(127));
       return;
     }
@@ -399,8 +406,9 @@ export async function main(_argv: readonly string[], seams: ShimSeams = {}): Pro
     if (child.stderr) pump(child.stderr, 'E');
 
     child.once('error', error => {
-      stderr(`[confinement] shim: cannot run '${spec.argv[0]}' (${error.message})\n`);
-      send(encodeJsonFrame('X', { code: 127, signal: null }));
+      // A program that never started closes as well, with a code of its own: this is its one exit.
+      child.removeAllListeners('close');
+      sayCannotRun(error);
       void endFlushed(io).then(() => finish(127));
     });
     // 8. THE EXIT, after every byte of output: X — and only once the connection has TAKEN it

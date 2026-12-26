@@ -18,7 +18,9 @@ import { stopUtilsProcess } from '../../src/core/api/process_status.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { mediaJobs } from '../../src/core/media/jobs.ts';
-import { resolvePrincipal } from '../../src/core/security/permissions.ts';
+import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
+
+const CLIENT_CORE = '../../client/dedalo/core';
 
 const rqoWith = (options: Record<string, unknown>): Rqo =>
 	({ dd_api: 'dd_utils_api', action: 'stop_process', options }) as unknown as Rqo;
@@ -102,4 +104,102 @@ describe('dd_utils_api stop_process', () => {
 		expect(sawAbort).toBe(true);
 		expect(mediaJobs.status(record.id)?.status).toBe('stopped');
 	});
+
+	/**
+	 * THE OWNER RULE (RDA-1586): the only thing between a logged-in user and somebody else's
+	 * running import, export or transcode, whose id anyone can guess.
+	 */
+	describe('whose job it is', () => {
+		const OWNER = { userId: 1586, isGlobalAdmin: false } as Principal;
+		const OTHER = { userId: 1587, isGlobalAdmin: false } as Principal;
+		const ADMIN = { userId: 1588, isGlobalAdmin: true } as Principal;
+		const stop = (jobId: string, principal: Principal) =>
+			stopUtilsProcess(rqoWith({ pid: 1, pfile: `${jobId}.json` }), principal, 'stop-test');
+		/** The owner's job, running until something aborts it. */
+		async function runningJob() {
+			const started = Promise.withResolvers<AbortSignal>();
+			const { id } = mediaJobs.submit(
+				'test_stop_owner',
+				async ({ signal }) => {
+					started.resolve(signal);
+					if (!signal.aborted) {
+						await new Promise((resolve) => signal.addEventListener('abort', resolve));
+					}
+					return {};
+				},
+				{ lane: 'media', userId: OWNER.userId },
+			);
+			return { id, signal: await started.promise };
+		}
+		const ended = async (id: string) => {
+			while (mediaJobs.status(id)?.status === 'running') await Bun.sleep(5);
+			return mediaJobs.status(id)?.status;
+		};
+		/** What the caller is told, less the id it asked about itself. */
+		const answer = (jobId: string, principal: Principal) => {
+			const { code, message, publicMessage } = refusalOf(() => stop(jobId, principal));
+			return { code, publicMessage, message: message.replaceAll(jobId, '<id>') };
+		};
+		const UNKNOWN = 'test_stop_owner_u1586_none_1';
+
+		test('another user is told what an unknown job is told, and the job goes on', async () => {
+			const job = await runningJob();
+			try {
+				expect(answer(job.id, OTHER)).toEqual(answer(UNKNOWN, OTHER));
+				expect(answer(job.id, OTHER).code).toBe('resource.not_found');
+				expect(job.signal.aborted).toBe(false);
+				expect(mediaJobs.status(job.id)?.status).toBe('running');
+			} finally {
+				mediaJobs.stop(job.id);
+			}
+			// and a job that has ended is no different, not even to its owner
+			expect(await ended(job.id)).toBe('stopped');
+			expect(answer(job.id, OWNER)).toEqual(answer(UNKNOWN, OWNER));
+		});
+
+		test('its owner stops it, and so does a global administrator', async () => {
+			for (const principal of [OWNER, ADMIN]) {
+				const job = await runningJob();
+				expect(stop(job.id, principal).body.data).toBe(true);
+				expect(job.signal.aborted).toBe(true);
+				expect(await ended(job.id)).toBe('stopped');
+			}
+		});
+	});
+
+	test('the job tray’s Cancel sends the body this handler reads (RDA-153)', async () => {
+		const body = await trayStopBody('observer_deferred_recompute_u7_1');
+		const refusal = refusalOf(() =>
+			stopUtilsProcess(body as unknown as Rqo, { userId: 7 } as Principal, 'stop-test'),
+		);
+		// the id was understood: an unknown job (404), not an unusable request (400)
+		expect(refusal.code).toBe('resource.not_found');
+		expect(refusal.message).toContain('observer_deferred_recompute_u7_1');
+	});
 });
+
+/** The request body the client's tray posts to stop `jobId` (its own module, transport stubbed). */
+async function trayStopBody(jobId: string): Promise<Record<string, unknown>> {
+	const scope = globalThis as unknown as Record<string, unknown>;
+	const saved = { window: scope.window, document: scope.document };
+	scope.window = globalThis;
+	scope.document = { addEventListener() {}, createElement: () => ({}), documentElement: {} };
+	try {
+		const { data_manager } = await import(`${CLIENT_CORE}/common/js/data_manager.js`);
+		const { stop_job } = await import(`${CLIENT_CORE}/page/js/job_tray.js`);
+		const request = data_manager.request;
+		let sent: Record<string, unknown> = {};
+		data_manager.request = async (options: { body: Record<string, unknown> }) => {
+			sent = options.body;
+			return { ok: true, data: true };
+		};
+		try {
+			await stop_job({ job_id: jobId });
+		} finally {
+			data_manager.request = request;
+		}
+		return sent;
+	} finally {
+		Object.assign(scope, saved);
+	}
+}

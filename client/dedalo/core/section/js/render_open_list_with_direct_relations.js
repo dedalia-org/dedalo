@@ -3,6 +3,7 @@
 /*eslint no-undef: "error"*/
 
 
+	import {a11y} from '../../common/js/a11y.js'
 // import
 	import { request_failed, response_data } from '../../common/js/api_error.js'
 	import { data_manager } from '../../common/js/data_manager.js'
@@ -535,7 +536,7 @@ export const render_open_list_with_direct_relations = ( options ) => {
 			inner_html		: get_label.cancel || 'Cancel',
 			parent			: button_open_container
 		})
-		button_cancel.addEventListener('mouseup', () => modal.close())
+		a11y.make_activable(button_cancel, {on_activate : () => modal.close()})
 
 		const button_open = ui.create_dom_element({
 			element_type	: 'button',
@@ -745,7 +746,7 @@ export const render_open_list_with_direct_relations = ( options ) => {
 						inner_html		: get_label.reload || 'Reload',
 						parent			: target_sections_block
 					})
-					button_reload.addEventListener('mouseup', () => load_targets())
+					a11y.make_activable(button_reload, {on_activate : () => load_targets()})
 					update_open_state()
 					return
 				}
@@ -787,7 +788,7 @@ export const render_open_list_with_direct_relations = ( options ) => {
 				self_caller		: self_caller
 			})
 		}
-		button_open.addEventListener('mouseup', perform_open)
+		a11y.make_activable(button_open, {on_activate : perform_open})
 
 	// height freeze. Once an answer is rendered the dialog keeps its height, so
 	// the footer does not move on every filter keystroke nor while a scope flip

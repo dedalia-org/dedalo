@@ -595,6 +595,11 @@ describe('the harvesting transport override reaches the engine only through a te
 			`${numisSeam}: export acquisitionHarvestDeps is not a store accessor`,
 			`${numisSeam}: withAcquisitionSeamForTests has no AsyncLocalStorage store`,
 			`${numisIndex}: harvestFetch deps 'acquisitionHarvestDeps()' is not the seam store`,
+			// the listing fetches read the same seam (aureo makes two door calls)
+			...['aureo', 'aureo', 'biddr', 'jesusvico'].map(
+				(source) =>
+					`tools/tool_numisdata_acquisition/server/lib/sources/${source}/acquisition.ts: harvestFetch deps 'acquisitionHarvestDeps()' is not the seam store`,
+			),
 		]);
 		const plant = (tail: string) =>
 			seamCensus({ ...sources, [numisSeam]: `${sources[numisSeam]}\n${tail}\n` }).violations;

@@ -21,6 +21,9 @@
 - **Reason:** any compile error anywhere in an element (an unknown process type in another
   section's field, an RCX-056 collision) unpublished the records a working table override kept
   public.
+- **Amended 2026-12-23 (RDA-402):** an unreadable plan hides the verdict of an EXISTING record only.
+  A record that does not exist owes its unpublish under any plan, so the settle, the scan and the
+  apply still withdraw it: WC-2026-12-23-diffusion-withdrawal-doors.
 - **Gate reconciliation:** `test/unit/diffusion_unpublish_identity_native.test.ts` RCZ-178 legs
   (lookup, settle, scan + apply re-check). No parity fixture covers the reconcile detail or the
   settle; no re-harvest.

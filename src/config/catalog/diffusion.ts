@@ -42,6 +42,42 @@ its documentation buttons come from the paired publication hosts (or
 API_WEB_USER_CODE_MULTIPLE=[{"db_name":"web_my_entity","code":"my_api_code"}]
 \`\`\``,
 	},
+	DEDALO_DIFFUSION_ACTIVE_JOBS_PER_USER: {
+		type: 'number',
+		scope: 'operator',
+		default: 10,
+		clamp: { min: 1 },
+		heading: 'Defining how many publications one user may have waiting or running',
+		typeLabel: 'int',
+		doc: `This parameter defines how many publication jobs one user may have waiting or running at the same time. One job is one section published to one target.
+
+Publications share a few runners (see \`DEDALO_DIFFUSION_MAX_RUNNERS\`), so without a limit one user could queue enough of them to make everybody else wait. A publication over the limit is refused at once with a message that names the limit, and nothing is queued; the user can start it when one of their publications has finished or been cancelled. Opening the progress of a publication that is already waiting or running is never refused.
+
+The limit holds for every user, the root user included. It also applies when an administrator requeues a finished job from the maintenance panel: the job counts for the user who started it, and a refused requeue leaves it as it was. Deleting records, retrying pending withdrawals and recovering an interrupted publication are never limited.
+
+Values below 1 are raised to 1. See also \`DEDALO_DIFFUSION_ACTIVE_JOBS_TOTAL\`.
+
+\`\`\`bash
+DEDALO_DIFFUSION_ACTIVE_JOBS_PER_USER=10
+\`\`\``,
+	},
+	DEDALO_DIFFUSION_ACTIVE_JOBS_TOTAL: {
+		type: 'number',
+		scope: 'operator',
+		default: 100,
+		clamp: { min: 1 },
+		heading: 'Defining how many publications may be waiting or running in total',
+		typeLabel: 'int',
+		doc: `This parameter defines how many publication jobs all the users together may have waiting or running at the same time. It keeps the queue to a length the runners can finish.
+
+A publication over the limit is refused at once with a message that names the limit, and nothing is queued; it can be started when any publication has finished. The limit is applied together with \`DEDALO_DIFFUSION_ACTIVE_JOBS_PER_USER\`, in the same cases, and the lower of the two is the one a user meets.
+
+Values below 1 are raised to 1.
+
+\`\`\`bash
+DEDALO_DIFFUSION_ACTIVE_JOBS_TOTAL=100
+\`\`\``,
+	},
 	DEDALO_DIFFUSION_BATCH_RECORDS: {
 		type: 'number',
 		scope: 'operator',
@@ -76,7 +112,8 @@ when it writes a published table into the target database. Default \`200\`.
 Raise it to reduce the number of statements sent to a remote target database (fewer,
 bigger writes); lower it if the target rejects or chokes on large statements — a very
 wide table (many columns, long texts) can hit the target's maximum packet size before
-it hits the row cap. Any value that is not a positive number falls back to the default.
+it hits the row cap. One statement never binds more than the 65,535 values MariaDB accepts:
+for a wide table the engine lowers the number of rows by itself. Any value that is not a positive number falls back to the default.
 
 \`\`\`bash
 DEDALO_DIFFUSION_BATCH_ROWS=200
@@ -169,15 +206,15 @@ DEDALO_DIFFUSION_DB_USER="my_username"
 		default: undefined,
 		heading: 'Diffusion domain',
 		typeLabel: 'string',
-		doc: `This parameter would be set with the diffusion domain of our project publication, diffusion domain is the target domain or the part of diffusion ontology that will be used to get the tables and fields and the relation components in the back-end.
+		doc: `This parameter names the diffusion domain this installation publishes: the part of the diffusion ontology that says which sections are published, and to which databases, tables and fields.
 
-The definition for diffusion domain in the configuration file can set only one ontology diffusion_domain for our installation, it can have different diffusion groups or diffusion elements with different databases and tables.
+The value is the exact name of ONE \`diffusion_domain\` node, a direct child of the diffusion root (\`dd1190\`) of the ontology. It is not a tipo or a tld: \`oh1\` or \`oh\` works only if a domain has that very name. One installation has one domain; the domain can have several groups and elements, with different databases and tables.
 
 \`\`\`bash
 DEDALO_DIFFUSION_DOMAIN="default"
 \`\`\`
 
-> Any other 'section_tipo' are accepted and it can be other standard tlds used in the ontology like oh1 or ich1. If your institution has a specific tld space in the ontology, you can use your own tld into the DEDALO_DIFFUSION_DOMAIN.`,
+**A name that matches no domain publishes nothing**: no section offers the publication tool, and a deleted record that was public stays public, its withdrawal pending, until the name is corrected.`,
 	},
 	DEDALO_DIFFUSION_FILES_ROOT: {
 		type: 'string',
@@ -218,9 +255,10 @@ the scheduler will have in flight; further jobs simply wait in the queue. Defaul
 minimum \`1\`.
 
 Raise it on a machine with spare cores and database connections; each runner opens its
-own database pool, so the budget to respect is
-\`DB_POOL_MAX × (1 + DEDALO_DIFFUSION_MAX_RUNNERS)\` connections against the PostgreSQL
-server's \`max_connections\`.
+own database connections, as many as the server itself:
+\`DB_POOL_MAX + 2 × DB_MAINTENANCE_POOL_MAX + 5\` (19 with the defaults). Multiply that by
+\`1 + DEDALO_DIFFUSION_MAX_RUNNERS\` (57 with the defaults) and keep it below the PostgreSQL
+server's \`max_connections\`; with semantic search on, add what \`DB_POOL_MAX\` says it needs.
 
 \`\`\`bash
 DEDALO_DIFFUSION_MAX_RUNNERS=2

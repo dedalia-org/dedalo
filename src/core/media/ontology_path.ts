@@ -36,7 +36,7 @@
 
 import type { MatrixRecord } from '../db/matrix.ts';
 import { memoizedReadMatrixRecord } from '../db/record_memo.ts';
-import { DedaloError } from '../errors/index.ts';
+import { DedaloError, isDedaloError } from '../errors/index.ts';
 import { getMatrixTableFromTipo, getModelByTipo, getNode } from '../ontology/resolver.ts';
 import { readComponentItems } from '../resolve/component_data.ts';
 import { assertImageIdNotTranslatable } from './image_id_siblings.ts';
@@ -73,7 +73,7 @@ export const SECTION_SCOPED_PATH_OPTION_CALLERS: ReadonlyArray<{
 	{
 		file: 'tools/tool_export/server/writers/media_zip.ts',
 		reason:
-			'caches options per (section, component) and reads only relativeDir, so the image_id stem never matters to it — but a record-scoped additional_path bucket does: a record with a named bucket is exported from the numeric one (neighbour of T1-10, not fixed by it)',
+			'NOT migration debt: caches the section-scoped options per (section, component) and completes the bucket itself through resolveAdditionalPathOverride (record-scoped, RDA-739); it reads only relativeDir, so the image_id stem never matters to it and must not be re-asserted (a bad stored stem would refuse the whole record)',
 	},
 	{
 		file: 'src/core/media/stem_address.ts',
@@ -123,7 +123,7 @@ export async function resolveMediaPathOptions(
 	if (initialMap && typeof initialMap === 'object') {
 		const value = initialMap[componentTipo];
 		if (typeof value === 'string' && value !== '') {
-			initialMediaPath = value.startsWith('/') ? value : `/${value}`;
+			initialMediaPath = withoutEmptySegments(value);
 		}
 	}
 
@@ -306,20 +306,45 @@ export async function resolveAdditionalPathOverride(
 }
 
 /**
+ * Is this the path law refusing a name one RECORD stores (its image_id stem, its
+ * additional_path folder)? Such values are on disk and in the data of installations older
+ * than the law. A run over many records reports that record and goes on; it never stops
+ * there, on this pass and on every later one (RDA-382).
+ */
+export function isStoredNameRefusal(error: unknown): boolean {
+	return isDedaloError(error) && error.code === 'media.invalid_identifier';
+}
+
+/**
+ * A media sub-path in its ONE spelling: a leading slash, no trailing one, no empty
+ * segment. `a//b`, `/a/b/` and `a/b` name one folder on every filesystem (the path
+ * builder's `resolve()` collapses them), so they must be one string wherever folders
+ * are compared or locked (stem_address.ts, RDA-597). '' for a value with no segment.
+ */
+function withoutEmptySegments(value: string): string {
+	return value
+		.split('/')
+		.filter((segment) => segment !== '')
+		.map((segment) => `/${segment}`)
+		.join('');
+}
+
+/**
  * PHP get_additional_path's slash normalisation (:788-796): trim, force a leading
  * slash, strip a trailing one. `''` (and a bare `'/'`, which PHP reduces to `''`)
  * means "no named bucket on this record" and the caller falls back to the numeric
  * one.
  *
- * INTERIOR slashes are preserved — PHP allowed a multi-segment value and narrowing
- * that here would remove capability an install may already depend on. What is NOT
+ * A MULTI-SEGMENT value is preserved — PHP allowed it and narrowing that here would
+ * remove capability an install may already depend on; only its empty segments go
+ * ({@link withoutEmptySegments}: the same folder, one spelling). What is NOT
  * allowed is a segment that escapes: a `.`/`..` segment or a NUL is REFUSED
  * outright rather than handed to the path builder, so the failure names the
  * ontology value instead of surfacing as a traversal error three layers down.
  * (`assertInsideMediaRoot` is still the chokepoint; this is the readable error.)
  */
 export function normalizeAdditionalPath(raw: string): string {
-	let value = raw.trim();
+	const value = raw.trim();
 	if (value === '') return '';
 	// Every refusal is TYPED (RCD-37 review): the address probe skips a holder the
 	// path law refuses by its code, and an untyped arm turned it into a 500.
@@ -344,17 +369,14 @@ export function normalizeAdditionalPath(raw: string): string {
 			message: `additional_path value '${raw}' contains a character refused in a media path (a control character or one of " < > \\ & # ? %)`,
 		});
 	}
-	if (!value.startsWith('/')) value = `/${value}`;
-	if (value.endsWith('/')) value = value.slice(0, -1);
-	if (value === '') return '';
-	for (const segment of value.slice(1).split('/')) {
+	for (const segment of value.split('/')) {
 		if (segment === '.' || segment === '..') {
 			throw new DedaloError('media.invalid_identifier', {
 				message: `additional_path value '${raw}' escapes the media tree`,
 			});
 		}
 	}
-	return value;
+	return withoutEmptySegments(value);
 }
 
 /**

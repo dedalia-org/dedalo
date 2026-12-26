@@ -35,10 +35,14 @@ import { compareLocators, type Locator, locatorAddressKey } from '../../../../co
 import { int4RowIds } from '../../../../concepts/section_id.ts';
 import { sql } from '../../../../db/postgres.ts';
 import { DedaloError } from '../../../../errors/dedalo_error.ts';
-import { getMatrixTableFromTipo } from '../../../../ontology/resolver.ts';
-import { getPermissions } from '../../../../security/permissions.ts';
-import { filterLocatorsInScope } from '../../../../security/record_scope.ts';
-import { currentPrincipal } from '../../../../security/request_context.ts';
+import { findRecordTable, getMatrixTableFromTipo } from '../../../../ontology/resolver.ts';
+import type { Principal } from '../../../../security/permissions.ts';
+import {
+	filterLocatorsInScope,
+	type ScopeAddress,
+	scopeRecords,
+} from '../../../../security/record_scope.ts';
+import { stringTermFragment } from '../../../../ts_object/term_resolver.ts';
 import {
 	findTyped,
 	type InfoWidgetDescriptor,
@@ -135,11 +139,7 @@ async function computePeriodValue(
 	const targetModelSectionId = period.target_model_section_id ?? 0;
 	const tsRows = await loadThesaurusRows(targetSections);
 	const orderedHierarchy = await loadOrderedHierarchy(targetSections, tsRows);
-	const arHierarchies = await projectHierarchy(
-		orderedHierarchy,
-		targetModelSectionId,
-		context.lang,
-	);
+	const arHierarchies = projectHierarchy(orderedHierarchy, targetModelSectionId);
 
 	const coinRows = await readSourceCoins(inputs, context);
 	if (typeof coinRows === 'symbol') return coinRows;
@@ -153,7 +153,64 @@ async function computePeriodValue(
 		period.use_parent === true,
 		targetModelSectionId,
 	);
-	return buildPeriodValue(arHierarchies, emptyPeriodCount);
+	// every reader is given every term and every coin; only what a PUBLICATION names
+	// is judged per record, before any label is read (grid.ts linkedRecordShown)
+	const withheldCount = await withholdUnpublishableTerms(arHierarchies, context.publishedAs);
+	await labelCountedTerms(arHierarchies, context.lang);
+	return buildPeriodValue(arHierarchies, addCounts(emptyPeriodCount, withheldCount));
+}
+
+/** Two '?' totals added; null when nothing fell into either. */
+function addCounts(a: number | null, b: number | null): number | null {
+	return a === null ? b : a + (b ?? 0);
+}
+
+/**
+ * A publication names only the terms the account it runs as may open — section
+ * grant, projects filter and dd478 list, the one record-scope predicate
+ * (scopeRecords). A counted term outside it loses its row (address, label, parent)
+ * and its coins are returned to be counted under '?', as a coin with no known period
+ * is; a term under one emits `parent: null`. Returns the withheld coins, null when none.
+ */
+async function withholdUnpublishableTerms(
+	entries: readonly HierarchyEntry[],
+	principal: Principal | undefined,
+): Promise<number | null> {
+	if (principal === undefined) return null; // a read: the whole set (owner ruling E-1)
+	const counted = entries.filter((entry) => entry.count !== null);
+	const emitted = counted
+		.flatMap((entry) => [entry, entry.parent ?? entry])
+		.map(
+			({ section_tipo, section_id }): ScopeAddress => ({
+				section_tipo: String(section_tipo),
+				section_id: section_id as ScopeAddress['section_id'],
+			}),
+		);
+	const admitted = await scopeRecords(principal, emitted);
+	const readable = new Set(admitted.map(addressKey));
+	const withheld = counted.filter((entry) => !readable.has(addressKey(entry)));
+	const coins = withheld.reduce((sum, entry) => sum + Number(entry.count), 0);
+	for (const entry of withheld) entry.count = null;
+	const kept = counted.filter((entry) => entry.count !== null);
+	for (const entry of kept) dropUnpublishableParent(entry, readable);
+	return withheld.length === 0 ? null : coins;
+}
+
+/** The parent is named only when it may be published too. */
+function dropUnpublishableParent(
+	entry: HierarchyEntry,
+	readable: ReadonlySet<string | null>,
+): void {
+	if (entry.parent !== null && !readable.has(addressKey(entry.parent))) entry.parent = null;
+}
+
+/** Stamp the label of every term that is emitted (a counted one), and of no other. */
+async function labelCountedTerms(entries: readonly HierarchyEntry[], lang: string): Promise<void> {
+	const counted = entries.filter((entry) => entry.count !== null);
+	const labels = await resolveThesaurusTerms(counted, lang);
+	for (const entry of counted) {
+		entry.label = labels.get(termLabelKey(entry.section_tipo, entry.section_id)) ?? null;
+	}
 }
 
 /** source portal → coin id list → bulk rows (or the early outcome). */
@@ -169,16 +226,16 @@ async function readSourceCoins(
 		source.component_tipo,
 	)) as { section_id?: unknown }[];
 	if (portalData.length === 0) return EMPTY_SOURCE;
-	const principal = currentPrincipal();
+	const { publishedAs } = context;
 	let scopedPortal = portalData;
-	if (principal !== undefined) {
+	if (publishedAs !== undefined) {
 		const locators = portalData
 			.map((item) => ({
 				section_tipo: inputs.coinSection,
 				section_id: Number(item.section_id),
 			}))
 			.filter((loc) => Number.isInteger(loc.section_id) && loc.section_id > 0);
-		const kept = await filterLocatorsInScope(locators, principal, config.usersSectionTipo);
+		const kept = await filterLocatorsInScope(locators, publishedAs, config.usersSectionTipo);
 		const allowed = new Set(kept.map((loc) => Number(loc.section_id)));
 		scopedPortal = portalData.filter((item) => allowed.has(Number(item.section_id)));
 	}
@@ -186,16 +243,14 @@ async function readSourceCoins(
 	return await loadCoinRows(inputs.coinSection, scopedPortal);
 }
 
-/** Every record of every target thesaurus section (section_id order). */
+/**
+ * Every record of every target thesaurus section (section_id order) — the routing
+ * index, not an answer: what leaves is judged by {@link withholdUnpublishableTerms}.
+ */
 async function loadThesaurusRows(targetSections: readonly string[]): Promise<ThesaurusRow[]> {
-	const principal = currentPrincipal();
 	const tsRows: ThesaurusRow[] = [];
 	for (const tsSection of targetSections) {
-		// SEC7-021: skip thesaurus sections the caller may not read.
-		if (principal !== undefined && (await getPermissions(principal, tsSection, tsSection)) < 1) {
-			continue;
-		}
-		const table = await getMatrixTableFromTipo(tsSection);
+		const table = await findRecordTable(tsSection);
 		if (table === null) continue;
 		// section_id is the INT record address (emitted as such, WC-2026-08-10);
 		// the matching below is the locator law, so string locators still match.
@@ -247,25 +302,19 @@ async function loadOrderedHierarchy(
 	return orderedHierarchy;
 }
 
-/** Project the flattened terms to hierarchy entries with label + model. */
-async function projectHierarchy(
+/** Project the flattened terms to hierarchy entries (label: {@link labelCountedTerms}). */
+function projectHierarchy(
 	orderedHierarchy: readonly ThesaurusRow[],
 	targetModelSectionId: number | string,
-	lang: string,
-): Promise<HierarchyEntry[]> {
-	const arHierarchies: HierarchyEntry[] = [];
-	const labels = await resolveThesaurusTerms(orderedHierarchy, lang);
-	for (const section of orderedHierarchy) {
-		arHierarchies.push({
-			section_id: section.section_id,
-			section_tipo: section.section_tipo,
-			parent: section.parent ?? null,
-			label: labels.get(termLabelKey(section.section_tipo, section.section_id)) ?? null,
-			count: null,
-			model_section_id: resolveModelSectionId(section.relation, targetModelSectionId),
-		});
-	}
-	return arHierarchies;
+): HierarchyEntry[] {
+	return orderedHierarchy.map((section) => ({
+		section_id: section.section_id,
+		section_tipo: section.section_tipo,
+		parent: section.parent ?? null,
+		label: null,
+		count: null,
+		model_section_id: resolveModelSectionId(section.relation, targetModelSectionId),
+	}));
 }
 
 /** The coin rows the source portal lists, in one bulk read (exported for int4_row_ids_native). */
@@ -619,14 +668,14 @@ function termLabelKey(sectionTipo: unknown, sectionId: unknown): string {
 }
 
 /**
- * Every flattened term's label (PHP ts_object::get_term_by_locator: the
+ * Every given term's label (PHP ts_object::get_term_by_locator: the
  * section_map term slice), ONE READ PER SECTION (RCZ-011): a term emitted on
  * several paths, and every term of a section, share one statement — it was one
  * statement + one section_map lookup per emitted row. Each distinct term is
  * charged before the read.
  */
 async function resolveThesaurusTerms(
-	rows: readonly ThesaurusRow[],
+	rows: readonly { section_tipo: unknown; section_id: unknown }[],
 	lang: string,
 ): Promise<Map<string, string | null>> {
 	const idsBySection = new Map<string, number[]>();
@@ -653,7 +702,7 @@ async function readSectionTermLabels(
 	lang: string,
 ): Promise<Map<number, string | null>> {
 	const labels = new Map<number, string | null>();
-	const table = await getMatrixTableFromTipo(sectionTipo);
+	const table = await findRecordTable(sectionTipo);
 	if (table === null || ids.length === 0) return labels;
 	const termComponents = await termComponentsOf(sectionTipo);
 	const rows = (await sql.unsafe(
@@ -662,7 +711,8 @@ async function readSectionTermLabels(
 		[sectionTipo, `{${ids.join(',')}}`],
 	)) as TermRecord[];
 	for (const record of rows) {
-		labels.set(Number(record.section_id), termLabelOf(record, termComponents, lang));
+		const label = await termLabelOf(sectionTipo, record, termComponents, lang);
+		labels.set(Number(record.section_id), label);
 	}
 	return labels;
 }
@@ -690,19 +740,20 @@ async function termComponentsOf(sectionTipo: string): Promise<string[]> {
 	return Array.isArray(declared) ? declared : [declared];
 }
 
-/** The first non-empty term value of the record: the lang's item, else the first item. */
-function termLabelOf(
+/** The first term of the record that holds a text, in `lang` or its fallback (the tree's law, RDA-672). */
+async function termLabelOf(
+	sectionTipo: string,
 	record: TermRecord,
 	termComponents: readonly string[],
 	lang: string,
-): string | null {
+): Promise<string | null> {
 	for (const component of termComponents) {
 		const items = (record.string?.[component] ?? record.data?.[component] ?? []) as {
 			lang?: string;
-			value?: string;
+			value?: unknown;
 		}[];
-		const match = items.find((item) => item.lang === lang) ?? items[0];
-		if (match?.value !== undefined && match.value !== '') return match.value;
+		const { text } = await stringTermFragment(sectionTipo, component, items, lang);
+		if (text !== '') return text;
 	}
 	return null;
 }

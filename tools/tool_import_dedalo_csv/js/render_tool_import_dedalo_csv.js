@@ -6,12 +6,13 @@
 
 // imports
 	import {validate_tipo} from '../../../core/common/js/common.js'
-	import {append_text_lines} from '../../../core/common/js/utils/index.js'
+	import {append_text_lines, broadcast_record_save} from '../../../core/common/js/utils/index.js'
 	import {ui} from '../../../core/common/js/ui.js'
 	import {a11y} from '../../../core/common/js/a11y.js'
 	import {is_in_flight_creation} from '../../../core/common/js/unknown_outcome.js'
-	import {normalize_stream_error, request_failed, response_data} from '../../../core/common/js/api_error.js'
-	import {error_text, error_lines, report_issue_text} from '../../../core/common/js/render_api_error.js'
+	import {following_lost, normalize_stream_error, request_failed, response_data} from '../../../core/common/js/api_error.js'
+	import {error_text} from '../../../core/common/js/render_api_error.js'
+	import {report_entry_text} from '../../../core/tools_common/js/import_report.js'
 	import {handle_api_error} from '../../../core/common/js/error_dispatch.js'
 	import {get_section_tipo_candidates} from './section_tipo_from_file_name.js'
 
@@ -1448,6 +1449,8 @@ export const follow_import_job = (options) => {
 			}
 		},
 		on_done : (frame) => {
+			// the list that opened this window shows what the import wrote
+			broadcast_record_save('saved', self.caller)
 			if (following_lost(frame)) {
 				// (!) The button STAYS locked: the import may still be writing, and a
 				// second run of the same file creates its rows again. Opening the tool
@@ -1464,27 +1467,6 @@ export const follow_import_job = (options) => {
 		}
 	})
 }//end follow_import_job
-
-
-
-/**
-* FOLLOWING_LOST
-* Whether the FOLLOWING ended while the job's own fate is unknown: no terminal frame at
-* all, or a stream refused for the caller's session (logged out, maintenance) — neither
-* says anything about the import.
-*
-* @param {Object|null} frame - follow_job's on_done argument
-* @returns {boolean}
-*/
-const following_lost = (frame) => {
-
-	if (!frame) {
-		return true
-	}
-	const api_error = normalize_stream_error(frame)
-
-	return api_error!==null && String(api_error.code).startsWith('auth.')
-}//end following_lost
 
 
 
@@ -1718,29 +1700,6 @@ const render_id_block = (self, parent, label_key, fallback_label, ids) => {
 
 
 /**
-* REPORT_ENTRY_TEXT
-* One entry of a server report as plain text: a string as is, a REPORT ISSUE
-* (src/core/errors/report_issue.ts — `{code, label_key, message, request_id,
-* subject?}`) through report_issue_text — the label first, the request id last —
-* plus the issue's own public sentence when it says more than the label (a typed
-* refusal's repair instruction: "No column is mapped for import"). Never HTML.
-* @param {string|Object} entry
-* @returns {string}
-*/
-export const report_entry_text = (entry) => {
-
-	const text = report_issue_text(entry)
-	if (!entry || typeof entry!=='object') {
-		return text
-	}
-	const more = error_lines(entry)[1]
-
-	return more ? `${text} — ${more}` : text
-}//end report_entry_text
-
-
-
-/**
 * ISSUE_TEXT
 * The sentence of one failed / warning row. A TYPED refusal (`code` + `label_key`,
 * e.g. section_id.out_of_record_range — an id above the highest record number inside
@@ -1776,10 +1735,11 @@ export const issue_text = (issue) => {
 * RENDER_ISSUE_BLOCK
 * The failed / warning rows. A failed cell was NOT written (the record kept its
 * previous value); a warning cell WAS written but needs a human look.
+* `issues` is the server's bounded sample; `total` is how many there were.
 *
 * @returns {void}
 */
-const render_issue_block = (self, parent, label_key, fallback_label, issues, css_class) => {
+const render_issue_block = (self, parent, label_key, fallback_label, issues, css_class, total) => {
 
 	if (!issues || issues.length < 1) return
 
@@ -1791,7 +1751,7 @@ const render_issue_block = (self, parent, label_key, fallback_label, issues, css
 	ui.create_dom_element({
 		element_type	: 'div',
 		class_name		: 'label',
-		text_content	: (self.get_tool_label(label_key) || fallback_label) + ' (' + issues.length + ')',
+		text_content	: (self.get_tool_label(label_key) || fallback_label) + ' (' + (total>issues.length ? issues.length + ' / ' + total : issues.length) + ')',
 		parent			: header
 	})
 
@@ -1841,7 +1801,7 @@ const render_issue_block = (self, parent, label_key, fallback_label, issues, css
 * @param {HTMLElement} options.process_info_container
 * @returns {void}
 */
-const render_final_report = function(options){
+export const render_final_report = function(options){
 
 	const self			= options.self
 	const batch_report	= options.batch_report
@@ -1875,7 +1835,11 @@ const render_final_report = function(options){
 
 		// OK / Error headline. A file is 'ok' when it RAN — it may still hold failed
 		// rows, which is why the counts below matter more than this badge.
-			const has_failures	= (report.failed && report.failed.length > 0)
+			// The lists are SAMPLES (first 100 lines): the counts are the server's totals.
+			// A skipped row is a line of `errors`, so a file that has any is not a clean one.
+			const failed_total		= report.failed_total ?? report.failed.length
+			const warnings_total	= report.warnings_total ?? report.warnings.length
+			const has_failures		= failed_total > 0 || (report.errors || []).length > 0
 			const message_class	= report.ok
 				? (has_failures ? 'warning_text' : 'success')
 				: 'danger'
@@ -1894,8 +1858,8 @@ const render_final_report = function(options){
 			const summary = [
 				(self.get_tool_label('created') || 'Created') + ': ' + report.created.length,
 				(self.get_tool_label('updated') || 'Updated') + ': ' + report.updated.length,
-				(self.get_tool_label('failed') || 'Failed') + ': ' + report.failed.length,
-				(self.get_tool_label('warnings') || 'Warnings') + ': ' + report.warnings.length
+				(self.get_tool_label('failed') || 'Failed') + ': ' + failed_total,
+				(self.get_tool_label('warnings') || 'Warnings') + ': ' + warnings_total
 			].join(' · ')
 
 			ui.create_dom_element({
@@ -1945,8 +1909,8 @@ const render_final_report = function(options){
 			parent			: result_container
 		})
 
-		render_issue_block(self, result_info_container, 'failed', 'Failed', report.failed, 'error')
-		render_issue_block(self, result_info_container, 'warnings', 'Warnings', report.warnings, 'warning')
+		render_issue_block(self, result_info_container, 'failed', 'Failed', report.failed, 'error', failed_total)
+		render_issue_block(self, result_info_container, 'warnings', 'Warnings', report.warnings, 'warning', warnings_total)
 		render_id_block(self, result_info_container, 'created', 'Created', report.created)
 		render_id_block(self, result_info_container, 'updated', 'Updated', report.updated)
 	}

@@ -28,6 +28,7 @@
 import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { config } from '../../config/config.ts';
+import { checkHardLinksOf, hardLinksSentence } from '../media/hard_links.ts';
 import { assertTestMediaRoot } from '../media/test_media_root.ts';
 import { dirIsWritable } from './dir_probe.ts';
 import { probeFailureSentence } from './install_probe_failure.ts';
@@ -44,6 +45,8 @@ interface DirReport {
 	path: string;
 	exists: boolean;
 	writable: boolean;
+	/** Said beside the row, never a refusal: the media folder's file system has no hard links. */
+	warning?: string;
 }
 
 export interface CheckDirectoriesOptions {
@@ -59,6 +62,8 @@ export interface CheckDirectoriesOptions {
 	 * default stays `config.media.rootPath`.
 	 */
 	readonly mediaRoot?: string;
+	/** The gates' seam of the hard-link probe (dir_probe.ts probeHardLinks). */
+	readonly link?: (from: string, to: string) => void;
 }
 
 /** The directories the installer manages, with human labels. */
@@ -109,6 +114,24 @@ function resolveCheckedMediaRoot(override: string | undefined): string | null {
 	return configured === null ? null : assertTestMediaRoot(configured, 'checkDirectories');
 }
 
+/**
+ * HARD LINKS of the media folder: a requirement of Dédalo, asked with the probe the boot
+ * uses (media/hard_links.ts). Reported on the folder's own row and in the message, and not
+ * a refusal, like the boot. A folder that cannot be written is already its row's verdict.
+ */
+function noteHardLinks(
+	reports: readonly DirReport[],
+	notes: string[],
+	link: CheckDirectoriesOptions['link'],
+): void {
+	const media = reports.find((report) => report.label === 'Media' && report.writable);
+	if (media === undefined) return;
+	const checked = checkHardLinksOf('media', media.path, link);
+	if (checked.state === 'ok') return;
+	media.warning = hardLinksSentence(checked);
+	notes.push(`WARNING: ${media.warning}`);
+}
+
 /** Verify (optionally create) the install directories AND the media tree. */
 export function checkDirectories(options: CheckDirectoriesOptions): CheckDirectoriesResult {
 	const mediaRoot = resolveCheckedMediaRoot(options.mediaRoot);
@@ -127,6 +150,8 @@ export function checkDirectories(options: CheckDirectoriesOptions): CheckDirecto
 		const exists = existsSync(path);
 		reports.push({ label, path, exists, writable: exists && dirIsWritable(path) });
 	}
+
+	noteHardLinks(reports, notes, options.link);
 
 	// The media tree, driven from the SAME step: the installer creates the root
 	// above, the provisioner fills it. A configuration that cannot be provisioned

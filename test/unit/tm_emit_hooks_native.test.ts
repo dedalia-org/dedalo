@@ -29,8 +29,10 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { RequestBudget, runWithRequestBudget } from '../../src/core/api/request_budget.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { recordTimeMachine } from '../../src/core/db/time_machine.ts';
+import { emissionBytesPerUnit } from '../../src/core/resolve/emission_budget.ts';
 import { readTimeMachineData } from '../../src/core/resolve/read_tm.ts';
 import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
 import { createScratchRecord } from '../helpers/test_data.ts';
@@ -176,6 +178,22 @@ describe('a TM text_area cell obeys list emit policy', () => {
 		const value = firstValue(cellOf(data, hugeRowId));
 		expect(value.length).toBeLessThan(LIST_SOURCE_CAP);
 		expect(value.length).toBeLessThan(LIST_MAX_CHARS * 8);
+	});
+
+	test('RDA-042: the snapshot a history page LOADS is charged, however short its preview', async () => {
+		const loaded = HUGE_VALUE.length / emissionBytesPerUnit();
+		const spent = async (sectionId: number, units: number) => {
+			const budget = new RequestBudget(units);
+			const code = await runWithRequestBudget(budget, () => readHistory(sectionId)).then(
+				() => 'ok',
+				(error: { code?: string }) => error.code,
+			);
+			return { code, units: budget.spent };
+		};
+		const full = await spent(ID_HUGE, 1_000_000);
+		expect(full.code).toBe('ok');
+		expect(full.units).toBeGreaterThanOrEqual(loaded);
+		expect((await spent(ID_HUGE, Math.floor(loaded / 2))).code).toBe('request.budget_exceeded');
 	});
 
 	test('text_area always carries the fallback_value key', async () => {

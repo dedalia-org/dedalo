@@ -1786,6 +1786,9 @@ const RAW_WRITERS: Readonly<Record<string, ParentWriteClass>> = {
 			'its T2 statement re-keys matrix_time_machine rows (history, not records); its record writes go through the record chokepoint (persistRestoredKeys → writeKeys above, C6 `update.move_to_portal`)',
 	},
 	'src/core/update/transform/locators.ts': { probed: ['update.move_locator'] },
+	'src/core/update/transform/reference_walk.ts': {
+		probed: ['update.move_locator', 'update.move_tld'],
+	},
 	'src/core/update/transform/lang.ts': {
 		no_parent_link:
 			'relabels the `lang` of one component’s items — no locator’s section_tipo / section_id changes',

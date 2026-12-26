@@ -40,16 +40,18 @@ import { FAPOLICYD_RULES_DIR, FAPOLICYD_RULES_MARKER, FAPOLICYD_RULES_PREFIX } f
 import { MAP_RENDERER_VERSION_FILE, parseRendererVersion } from '../host_map_renderer';
 import type { AgentLayout, WebServer } from '../layout';
 import {
-  APACHE_DUMP_CANDIDATES,
   DEFAULT_PATHS,
   FAPOLICYD_CLI,
   FAPOLICYD_CONF,
   HOST_BASE,
+  MODES,
   markerContent,
   NGINX_MAP_INCLUDE_NAME,
   PUBHOST_GROUP,
+  pickApacheDumpBinary,
   pickConfigtestBinary,
   SECRET_LOOKING_KEY,
+  V2_ENV_FILE_NAME,
 } from '../layout';
 import type { HostState, PathFacts } from '../plan';
 import { ancestorsBelow, PlanRefused, plan, trustProblem } from '../plan';
@@ -66,6 +68,7 @@ import {
 } from '../selinux';
 import type { Sibling } from '../siblings';
 import { anySiblingHomeBound } from '../siblings';
+import { v2MovePaths } from '../v2_move';
 import { webIncludePath, webReferenceInclude } from '../web_reference';
 import type { ForeignMapFacts } from './compare';
 import { MARIADB_INSTANCE_UNIT, MARIADB_SOCKET_CANDIDATES, MARIADB_TCP_PORT, MARIADB_UNIT_NAMES } from './constants';
@@ -167,16 +170,17 @@ import type {
   InitIo,
   InstallerMap,
   MapDef,
-  MariadbAdmin,
+  MariadbAdmin,OsFamily,
+  OtherSite,
   PasswdRow,
   SecretFileMeta,
   UnitSandbox,
-  Vhost,
+  Vhost,WorkBackend, 
   WorkProcess,
-  WorkUnit,
+  WorkUnit
 } from './types';
-import type { OsFamily, WorkBackend } from './types';
 import { DRAFT_WORK_UNIT } from './types';
+import { operatorFileText } from './web_edit';
 import { configtestLines, handMapLines, hostMapSeedFiles } from './web_txn';
 
 /* ── the doors ───────────────────────────────────────────────────────────────────── */
@@ -195,7 +199,7 @@ export interface ObserveFs {
 }
 
 export interface ObservePorts {
-  readonly io: Pick<InitIo, 'readRootFile' | 'readProcFile' | 'readOperatorFile'>;
+  readonly io: Pick<InitIo, 'readRootFile' | 'readProcFile' | 'readOperatorFile' | 'readFoundFile'>;
   readonly exec: ProvisionExec & InitExec;
   readonly fs: ObserveFs;
 }
@@ -278,8 +282,9 @@ function must(result: ExecResult, what: string): ExecResult {
   return result;
 }
 
+/** As the edit will read it (RDA-797), without the BOM: what is judged here is the text. */
 function decode(bytes: Uint8Array): string {
-  return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+  return operatorFileText(bytes).text.replace(/^\uFEFF/, '');
 }
 
 /** The owner uid of what `path` resolves to (its target when a link), or null when nothing resolves. */
@@ -715,6 +720,45 @@ function judgeAncestorsLocal(
   return refusals;
 }
 
+interface SiteFile {
+  readonly realpath: string;
+  readonly text: string;
+  readonly sha: string;
+  readonly trust: readonly string[];
+}
+
+function siteFile(ports: ObservePorts, path: string): SiteFile {
+  const realpath = ports.fs.realpath(path) ?? path;
+  const found = ports.io.readFoundFile(realpath);
+  const links = found.links === 1 ? [] : [`'${realpath}' has ${found.links} hard links`];
+  return { realpath, text: decode(found.bytes), sha: found.sha, trust: [...fileTrustProblems(ports.fs, realpath, 0), ...links] };
+}
+
+/**
+ * The site files the web server loads, each read once. Who could swap one is a fact of the file
+ * (`trust`: compare reports it, never edits it), and one that cannot be read at all stops the run only
+ * when it may be `ours`: another site's file never does (null) — RDA-819.
+ */
+function siteFileReader(ports: ObservePorts): (path: string, ours: boolean) => SiteFile | null {
+  const read = new Map<string, SiteFile>();
+  return (path, ours) => {
+    try {
+      const file = read.get(path) ?? siteFile(ports, path);
+      read.set(path, file);
+      return file;
+    } catch (error) {
+      if (ours) throw error;
+      return null;
+    }
+  };
+}
+
+/** Another site of the server (one that answers the draft's domain only by an alias or a wildcard is one too), once per file and directory: one block may answer on several ports. */
+function noteOtherSite(sites: OtherSite[], serverName: string | null, file: string, documentRoot: string | null): void {
+  if (documentRoot === null || sites.some(site => site.file === file && site.documentRoot === documentRoot)) return;
+  sites.push(Object.freeze({ serverName: serverName ?? '(no server name)', file, documentRoot }));
+}
+
 function observeWeb(
   draft: ObserveDraft,
   ports: ObservePorts,
@@ -758,6 +802,7 @@ function observeWeb(
     foreignMaps: Object.freeze([]),
     installerMaps: Object.freeze([]),
     vhosts: Object.freeze([]),
+    otherSites: Object.freeze([]),
   } satisfies HostFacts['web'];
   if (server === null) return Object.freeze(empty);
 
@@ -767,14 +812,13 @@ function observeWeb(
   // refuses the missing one by name: "install <server> first").
   const picked = pickConfigtestBinary(server, path => isFile(fs, path));
   const configtestBin = isFile(fs, picked) ? picked : null;
-  const dumpBin = server === 'apache' ? (APACHE_DUMP_CANDIDATES.find(path => isFile(fs, path)) ?? null) : configtestBin;
+  const dumpBin = server === 'apache' ? pickApacheDumpBinary(path => isFile(fs, path)) : configtestBin;
   const version = dumpBin === null ? null : parseWebVersion(server, both(exec.webVersion(dumpBin)));
   const base = { ...empty, unit: entry.unit, flavor, configtestBin, dumpBin, version, unitSandbox: sandboxOf(ports, entry.unit), logRotation: distributionLogRotation(ports, entry.unit) };
   if (dumpBin === null) return Object.freeze(base);
 
   const domain = draft.site?.domain ?? null;
   const configBase = draftConfigBase(draft);
-  const rootUid = 0;
   if (server === 'apache') {
     const vhostsS = parseApacheS(both(must(exec.apacheVhosts(dumpBin), `${dumpBin} -S`)));
     const modules = parseModules(must(exec.apacheModules(dumpBin), `${dumpBin} -M`).stdout);
@@ -799,23 +843,20 @@ function observeWeb(
       }
     }
     const vhosts: Vhost[] = [];
+    const otherSites: OtherSite[] = [];
     // What a `${NAME}` in a log path expands to: a Define (`-S` lists them), else — Debian — the
     // environment apache2ctl gives the server (parse/apache.ts parseApacheEnvvars).
     const variables = apacheVariables(ports, flavor, vhostsS.defines);
     if (domain !== null) {
       const referencePath = webIncludePath(configBase, draft.instance, 'apache');
-      const read = new Map<string, { realpath: string; text: string; sha: string; trust: string[] }>();
+      const read = siteFileReader(ports);
       for (const sEntry of vhostsS.entries) {
-        let file = read.get(sEntry.file);
-        if (file === undefined) {
-          const realpath = fs.realpath(sEntry.file) ?? sEntry.file;
-          const operator = ports.io.readOperatorFile(realpath);
-          file = { realpath, text: decode(operator.bytes), sha: operator.sha, trust: fileTrustProblems(fs, realpath, rootUid) };
-          read.set(sEntry.file, file);
-        }
+        const file = read(sEntry.file, matchVhost(sEntry.serverName, sEntry.aliases, domain) !== null);
+        if (file === null) continue;
         const block = readVhostBlock(file.text, sEntry.line, { referencePath });
         const aliases = [...new Set([...block.aliases, ...sEntry.aliases.map(alias => alias.toLowerCase())])];
         const matchedBy = matchVhost(block.serverName, aliases, domain);
+        if (matchedBy !== 'servername') noteOtherSite(otherSites, block.serverName ?? sEntry.serverName, file.realpath, block.documentRoot);
         if (matchedBy === null) continue;
         vhosts.push(
           Object.freeze({
@@ -851,6 +892,7 @@ function observeWeb(
       phpModuleOnly: servesV1 && flavor === 'el' && phpModule && globalPhpHandler === null,
       globalPhpHandler,
       vhosts: Object.freeze(vhosts),
+      otherSites: Object.freeze(otherSites),
     });
   }
 
@@ -867,18 +909,16 @@ function observeWeb(
   const theirs = new Set(installerMaps.map(map => map.file));
   const foreignMaps: MapDef[] = foreignMapFacts(ports, maps.filter(map => !theirs.has(map.file)), loadedBy);
   const vhosts: Vhost[] = [];
+  const otherSites: OtherSite[] = [];
   if (domain !== null) {
     const servers = findServers(tree, files, { referenceInclude: webReferenceInclude(configBase, draft.instance) });
-    const read = new Map<string, { realpath: string; sha: string; trust: string[] }>();
+    const read = siteFileReader(ports);
     for (const server of servers) {
       const matchedBy = matchServerNames(server.names, domain);
+      if (matchedBy !== 'servername') noteOtherSite(otherSites, server.names[0] ?? null, server.file, server.root);
       if (matchedBy === null) continue;
-      let file = read.get(server.file);
-      if (file === undefined) {
-        const realpath = fs.realpath(server.file) ?? server.file;
-        file = { realpath, sha: ports.io.readOperatorFile(realpath).sha, trust: fileTrustProblems(fs, realpath, rootUid) };
-        read.set(server.file, file);
-      }
+      const file = read(server.file, true);
+      if (file === null) continue;
       // ONE row per port and TLS-ness, never per `listen`: `listen 443 ssl; listen [::]:443 ssl;`
       // is one site on two address families (types.ts Vhost). A port listened on both with and
       // without ssl is two rows — two different services, never merged.
@@ -923,6 +963,7 @@ function observeWeb(
     foreignMaps: Object.freeze(foreignMaps),
     installerMaps: Object.freeze(installerMaps),
     vhosts: Object.freeze(vhosts),
+    otherSites: Object.freeze(otherSites),
   });
 }
 
@@ -963,15 +1004,14 @@ export function installerMapFacts(files: readonly DumpedFile[], loadedBy: Readon
  * map grammar as one contribution (null: they do). The same reading web_txn.seedNginxMap performs.
  */
 function foreignMapFacts(ports: ObservePorts, maps: readonly MapDef[], loadedBy: ReadonlyMap<string, readonly IncludeSite[]>): ForeignMapFacts[] {
-  const byFile = new Map<string, { fileSha: string; standalone: boolean; parseProblem: string | null; namedBy?: string }>();
+  const byFile = new Map<string, { fileSha: string; fileTrust: readonly string[]; standalone: boolean; parseProblem: string | null; namedBy?: string }>();
   for (const map of maps) {
     if (byFile.has(map.file)) continue;
-    const realpath = ports.fs.realpath(map.file) ?? map.file;
-    const file = ports.io.readOperatorFile(realpath);
-    const text = decode(file.bytes);
+    const file = siteFile(ports, map.file);
+    const text = file.text;
     const found = handMapLines(text);
     if ('why' in found) {
-      byFile.set(map.file, { fileSha: file.sha, standalone: false, parseProblem: found.why });
+      byFile.set(map.file, { fileSha: file.sha, fileTrust: file.trust, standalone: false, parseProblem: found.why });
       continue;
     }
     const all = text.split('\n');
@@ -988,7 +1028,7 @@ function foreignMapFacts(ports: ObservePorts, maps: readonly MapDef[], loadedBy:
       const contribution = contributionOf(parsed, SEED_CONTRIBUTION);
       if (typeof contribution === 'string') parseProblem = contribution;
     }
-    byFile.set(map.file, { fileSha: file.sha, standalone, parseProblem, ...(namedBy === undefined ? {} : { namedBy }) });
+    byFile.set(map.file, { fileSha: file.sha, fileTrust: file.trust, standalone, parseProblem, ...(namedBy === undefined ? {} : { namedBy }) });
   }
   return maps.map(map => Object.freeze({ ...map, ...(byFile.get(map.file) as object) }) as ForeignMapFacts);
 }
@@ -1264,6 +1304,24 @@ export function declaredWritePaths(layout: AgentLayout): string[] {
   return [...new Set(paths)];
 }
 
+/** Where API v2's `v2.env` is NOW: where its unit reads it, else the old place `provision apply` carries it from (v2_move.ts). ONE answer for what init reports and what it reads (RDA-839). */
+export function v2EnvNow(fs: Pick<ObserveFs, 'lstat'>, layout: AgentLayout): string {
+  const { newEnv, oldRoot } = v2MovePaths(layout);
+  const old = join(oldRoot, 'shared', V2_ENV_FILE_NAME);
+  return fs.lstat(newEnv) === null && fs.lstat(old)?.type === 'file' ? old : newEnv;
+}
+
+/**
+ * v2.env where v2 reads it; or, on a host whose API v2 is still in its old place, what provision.apply —
+ * which every api_config item runs after — makes of the old one (v2_move.ts: carried byte for byte, root
+ * 0600). Without it init asked for the database account and wrote a second file over a working one.
+ */
+function v2EnvMeta(fs: ObserveFs, layout: AgentLayout, rootUid: number): SecretFileMeta | null {
+  const { newEnv } = v2MovePaths(layout);
+  if (v2EnvNow(fs, layout) === newEnv) return secretMeta(fs, newEnv);
+  return Object.freeze({ exists: true, uid: rootUid, gid: 0, mode: MODES.v2Env.mode });
+}
+
 function secretMeta(fs: ObserveFs, path: string): SecretFileMeta | null {
   const facts = fs.lstat(path);
   if (facts === null) return null;
@@ -1515,19 +1573,15 @@ export function observeDeclared(layout: AgentLayout, facts: HostFacts, ports: De
   for (const path of declaredWritePaths(layout)) {
     const found = fs.lstat(path);
     if (found) paths.set(path, found);
-    // Judged per path (a fresh set): compare names every path a bad ancestor puts at risk.
+    // Judged per path (a fresh set), there or not yet: compare names every path a bad ancestor puts at
+    // risk, and homeCannotBeRoot reads the site home's own (SEC7-174).
     const problems = path === trustRoot ? [] : judgeAncestorsLocal(path, trustRoot, p => fs.lstat(p), rootUid, new Set());
     if (problems.length > 0) ancestorProblems.set(path, Object.freeze(problems));
   }
-  // SEC7-174: also judge site.home's ancestors even if site.home is not yet created.
-  if (layout.site?.home !== undefined && !ancestorProblems.has(layout.site.home)) {
-    const home = layout.site.home;
-    const problems = home === trustRoot ? [] : judgeAncestorsLocal(home, trustRoot, p => fs.lstat(p), rootUid, new Set());
-    if (problems.length > 0) ancestorProblems.set(home, Object.freeze(problems));
-  }
-
   const agentFacts = fs.lstat(layout.agentDir);
   const agentTreeStrangers = agentTreeStrangersOf(fs, layout.agentDir, rootUid);
+  const previousTree = fs.lstat(prevPathOf(layout.agentDir));
+  const agentTreeUnconfirmed = previousTree?.type === 'dir' && previousTree.uid === rootUid;
   const agentTreeDigest = agentFacts?.type === 'dir' ? treeDigest(layout.agentDir, ports.treeReader) : null;
 
   // The pinned Bun runs only when it passes the trust law (root runs it).
@@ -1555,7 +1609,6 @@ export function observeDeclared(layout: AgentLayout, facts: HostFacts, ports: De
     if (targets.length > 0) selinuxPending = Object.freeze(parseRestoreconDryRun(must(exec.restorecon(targets, true), 'restorecon -n').stdout));
   }
 
-  const v2Shared = layout.state.apis.v2.shared;
   const renderer = parseRendererVersion(installedRendererVersion(fs, io, layout));
 
   let hostState: HostState | null = null;
@@ -1574,6 +1627,7 @@ export function observeDeclared(layout: AgentLayout, facts: HostFacts, ports: De
     ancestorProblems,
     agentTreeDigest,
     agentTreeStrangers,
+    agentTreeUnconfirmed,
     bunVersion,
     siblings: Object.freeze(siblings),
     stateRoot: stateRootKind(fs, io, layout, rootUid),
@@ -1591,7 +1645,7 @@ export function observeDeclared(layout: AgentLayout, facts: HostFacts, ports: De
       anyHomeBound: layout.homeBound || anySiblingHomeBound(siblings),
     }),
     apiConfig: Object.freeze({
-      v2: secretMeta(fs, join(v2Shared, 'v2.env')),
+      v2: v2EnvMeta(fs, layout, rootUid),
       // No v1 tree on a v2-only instance: nothing to look at.
       v1: layout.v1 === null ? null : secretMeta(fs, join(layout.v1.dirs.shared, 'server_config_api.php')),
     }),

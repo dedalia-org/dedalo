@@ -28,7 +28,7 @@
  * BUILTINS ONLY: the shim imports it inside the unit, and the repo tripwire directly.
  */
 
-import { DOORS, type ConfinementDoor } from './network_profile';
+import { type ConfinementDoor, DOORS } from './network_profile';
 
 export const FRAME_TYPES = ['H', 'S', 'O', 'E', 'X'] as const;
 export type FrameType = (typeof FRAME_TYPES)[number];

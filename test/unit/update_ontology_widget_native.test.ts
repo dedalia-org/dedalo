@@ -17,6 +17,9 @@
  */
 
 import { afterAll, describe, expect, mock, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
 	type OntologyProgressFrame,
 	reportOntologyProgress,
@@ -102,6 +105,9 @@ async function askWidget(options: Record<string, unknown>) {
 	return status.data as Record<string, unknown>;
 }
 
+/** The job's stop, handed to the run so a stopped update ends before its next step (RDA-398). */
+const signal = expect.any(AbortSignal);
+
 const ROOT_INFO = { tipo: 'dd1', properties: { version: '7.0.0' } };
 const SOURCE = {
 	source: 'https://m.example/dedalo/core/api/v1/json/',
@@ -129,8 +135,9 @@ describe('update_ontology → startOntologyUpdateRun: the options', () => {
 				waiveBackup: true,
 				source: 'https://m.example/dedalo/core/api/v1/json/',
 				scope: ['a', 'matrix_dd'],
+				signal,
 			},
-			{ waiveBackup: false, source: 'localhost', scope: ['b'] },
+			{ waiveBackup: false, source: 'localhost', scope: ['b'], signal },
 		]);
 	});
 
@@ -142,7 +149,10 @@ describe('update_ontology → startOntologyUpdateRun: the options', () => {
 		} finally {
 			mock.module('../../src/core/update/run/start.ts', () => REAL_START);
 		}
-		expect(received).toEqual([{ waiveBackup: false }, { waiveBackup: false, scope: ['a'] }]);
+		expect(received).toEqual([
+			{ waiveBackup: false, signal },
+			{ waiveBackup: false, scope: ['a'], signal },
+		]);
 	});
 
 	test('a named server with NO files is still a pick (empty scope), never the unattended set', async () => {
@@ -152,7 +162,9 @@ describe('update_ontology → startOntologyUpdateRun: the options', () => {
 		} finally {
 			mock.module('../../src/core/update/run/start.ts', () => REAL_START);
 		}
-		expect(received).toEqual([{ waiveBackup: false, source: 'https://m.example/', scope: [] }]);
+		expect(received).toEqual([
+			{ waiveBackup: false, source: 'https://m.example/', scope: [], signal },
+		]);
 	});
 });
 
@@ -342,6 +354,7 @@ describe('the ontology catalog: the panel names the source, the engine presents 
 	async function ask(
 		ontologyIo: Record<string, unknown>,
 		server: unknown,
+		ontologyDataIoDir?: string,
 	): Promise<{ data?: unknown; code?: string; publicMessage?: string }> {
 		const REAL_CONFIG = { ...(await import('../../src/config/config.ts')) };
 		mock.module('../../src/config/config.ts', () => ({
@@ -349,6 +362,10 @@ describe('the ontology catalog: the panel names the source, the engine presents 
 			config: {
 				...REAL_CONFIG.config,
 				ontologyIo: { ...REAL_CONFIG.config.ontologyIo, ...ontologyIo },
+				ops: {
+					...REAL_CONFIG.config.ops,
+					...(ontologyDataIoDir === undefined ? {} : { ontologyDataIoDir }),
+				},
 			},
 		}));
 		try {
@@ -396,16 +413,45 @@ describe('the ontology catalog: the panel names the source, the engine presents 
 	});
 
 	test("'Local files' on an ontology server answers this engine's own export", async () => {
-		const answer = await ask({ servers: [], isOntologyServer: true }, { code: 'localhost' });
-		const { config } = await import('../../src/config/config.ts');
-		const { getOntologyIoPath } = await import('../../src/core/ontology/data_io_import.ts');
-		const { DEDALO_DATA_VERSION } = await import('../../src/core/update/version.ts');
-		if (getOntologyIoPath(config.ops.ontologyDataIoDir, DEDALO_DATA_VERSION) === false) {
-			expect(answer.code).toBe('maintenance.action_refused');
-			return;
+		// The export dir is BUILT (RDA-1637): the suite has none, and the refusal of a missing
+		// one carries the same code as a door that lost its local branch.
+		const { DEDALO_DATA_VERSION, DEDALO_VERSION_MAJOR_MINOR } = await import(
+			'../../src/core/update/version.ts'
+		);
+		const { publicOrigin } = await import('../../src/core/resolve/public_origin.ts');
+		const master = { servers: [], isOntologyServer: true };
+		const exportDir = mkdtempSync(join(tmpdir(), 'zzuow_export_'));
+		try {
+			const none = await ask(master, { code: 'localhost' }, exportDir);
+			expect(none.code).toBe('maintenance.action_refused');
+			expect(none.publicMessage).toContain('This version does not contain ontology files');
+
+			const versionDir = join(exportDir, DEDALO_DATA_VERSION.slice(0, 2).join('.'));
+			mkdirSync(versionDir);
+			const info = { version: 'zzuow version' };
+			writeFileSync(join(versionDir, 'ontology.json'), JSON.stringify(info));
+			writeFileSync(join(versionDir, 'zzuow.copy.gz'), 'a package');
+			expect(await ask(master, { code: 'localhost' }, exportDir)).toEqual({
+				data: {
+					info,
+					files: [
+						{
+							tld: 'zzuow',
+							section_tipo: 'zzuow0',
+							url: `${publicOrigin()}/dedalo/install/import/ontology/${DEDALO_VERSION_MAJOR_MINOR}/zzuow.copy.gz`,
+						},
+					],
+				},
+			});
+			// an install that is no master has no 'Local files' source, whatever it holds
+			const client = await ask(
+				{ servers: [], isOntologyServer: false },
+				{ code: 'localhost' },
+				exportDir,
+			);
+			expect(client.publicMessage).toContain('not configured on this instance');
+		} finally {
+			rmSync(exportDir, { recursive: true, force: true });
 		}
-		const files = (answer.data as { files: { tld: string; url: string }[] }).files;
-		expect(files.length).toBeGreaterThan(0);
-		for (const file of files) expect(file.url).toContain('/dedalo/install/import/ontology/');
 	});
 });

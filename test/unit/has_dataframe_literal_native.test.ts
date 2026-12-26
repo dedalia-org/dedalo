@@ -33,7 +33,7 @@
  * Oracle-pinned semantics frozen here: the frame item precedes the literal
  * (frame mode 'list' — the generic default, unlike dd560's node-declared
  * 'edit'), the frame carries its own sqo_config limit (5), and the literal
- * item carries counter (data.counters[tipo] ?? 0).
+ * item carries counter (meta[tipo][0].count, 0 when never minted).
  *
  * Scratch id: test3/900311 in matrix_test — the reserved-high (900000+)
  * range, clear of the canonical ids (1/2/27), of createSectionRecord scratch
@@ -399,7 +399,7 @@ describe('generic has_dataframe literal read (TS-native, oracle-captured golden)
 		expect(items.map((item) => item.tipo)).toEqual([FRAME_TIPO, 'dd1715', MAIN_TIPO]);
 		expect(items[0]?.mode).toBe('list'); // generic frame default (not dd560's 'edit')
 		expect((items[0]?.pagination as { limit?: unknown })?.limit).toBe(5); // frame sqo_config limit
-		expect(items[2]?.counter).toBe(0); // literal carries counter (counters[tipo] ?? 0)
+		expect(items[2]?.counter).toBe(0); // literal carries counter (0: no id minted)
 		expect(JSON.stringify(items[0]?.entries)).toContain('"type":"dd490"');
 
 		expect(tsItems.map(comparable)).toEqual(items as never);

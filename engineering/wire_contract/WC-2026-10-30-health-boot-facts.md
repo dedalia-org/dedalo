@@ -41,3 +41,14 @@ rollback on it (a pending sentinel included: nothing judged the tree, and a migr
 outage cut may have moved the schema unrecorded) — a restart stays allowed. The update panel reads
 `waiting` as any not-yet-ready 503. Canon: WC-2026-12-11-boot-unread-data-version (addendum
 2026-12-12).
+
+## Addendum 2026-12-23 — `no_rollback` also while the data version is `ahead` (RDA-059)
+
+A code restore the operator confirmed (`confirm_downgrade`) boots over a newer database, confirms
+nothing (SEC7-057), and leaves its sentinel `pending`: the watchdog undid the restore after the
+grace. `/health` now carries `no_rollback: true` beside `needs_human: true` while `data_version` is
+`ahead` — except when the update run itself ordered the rollback (`ROLLED_BACK_CODE`, still on the
+target tree). `unreachable` does not carry it: that tree moved nothing, so the previous code still
+fits. A failed migration that did not move the schema still rolls back. Gates:
+`test/unit/health_payload_native.test.ts`, `test/unit/watchdog_default_probe_native.test.ts` (the
+engine's own body through the shipped script over a pending sentinel).

@@ -23,7 +23,7 @@
             "mode" : "list | tm"
         }
     ],
-    "data": "object",
+    "data": "array of locators",
     "sample_data": [
         {
             "id"                  : 8,
@@ -47,7 +47,7 @@
 ```
 
 !!! note "Typology"
-    `component_radio_button` is a **related** component, declared as a descriptor over the shared relations engine like every relation-column model (see [component_portal](component_portal.md)). It does not own literal data: instead of a string it stores a [locator](../locator.md) pointing at a record of a *list-of-values* section, and the displayed value is resolved from that target record. Its descriptor is thin — it sets `defaultRelationType: 'dd151'`, a fixed duplicate-detection key (`section_tipo`, `section_id`, `type`, `from_component_tipo`), and is sortable by default; everything else (validation, storage, grid/export/diffusion resolution, import) comes from the shared relations engine.
+    `component_radio_button` is a **related** component, declared as a descriptor over the shared relations engine like every relation-column model (see [component_portal](component_portal.md)). It does not own literal data: instead of a string it stores a [locator](../locator.md) pointing at a record of a *list-of-values* section, and the displayed value is resolved from that target record. Its descriptor is thin — it sets `defaultRelationType: 'dd151'`, and is sortable by default; everything else (validation, storage, grid/export/diffusion resolution, import) comes from the shared relations engine.
 
 !!! info "About `default_tools`"
     The toolbar is assembled from the model + ontology, not hardcoded in the descriptor. The verified sample (`samples/context.json`) carries `tool_propagate_component_data` and `tool_time_machine`. Because the component is **non-translatable**, `tool_lang` / `tool_lang_multi` are not added. Tools are read-only context.
@@ -59,7 +59,7 @@
 
 `component_radio_button` is the **single-select** related field of Dédalo. It renders a group of radio inputs, one per option in a closed list of values, and lets the cataloguer pick exactly one. Selecting an option stores a single locator pointing at the chosen list-of-values record; selecting a different option **replaces** the previous selection rather than adding to it.
 
-**Why it exists.** Many catalogue fields are mutually exclusive choices drawn from a short controlled vocabulary: a yes/no flag, a publication state, an acquisition type, a single condition grade. A radio group makes the exclusivity visible and enforces it at the UI level (the underlying data is a one-entry locator array). It is the related sibling of the literal text field: the cataloguer never types the value, they pick a record from a managed list, so the vocabulary stays consistent and is itself editable as a section.
+**Why it exists.** Many catalogue fields are mutually exclusive choices drawn from a short controlled vocabulary: a yes/no flag, a publication state, an acquisition type, a single condition grade. A radio group makes the exclusivity visible, and the server enforces it: any insert replaces the stored option (the underlying data is a one-entry locator array). It is the related sibling of the literal text field: the cataloguer never types the value, they pick a record from a managed list, so the vocabulary stays consistent and is itself editable as a section.
 
 **When to use it.**
 
@@ -75,7 +75,7 @@
 
 ## Data model
 
-**Data:** `object`. On the server the value is an array of [locator](../locator.md) objects (single entry for a radio button). On the client the data datum also carries a `datalist` array — the resolved option list — and the selected value under `entries`.
+**Data:** `array of locators`. On the server the value is an array of [locator](../locator.md) objects (single entry for a radio button). On the client the data datum also carries a `datalist` array — the resolved option list — and the selected value under `entries`.
 
 **Value:** `array` of `locators` (one element), or `null`.
 
@@ -183,6 +183,8 @@ All properties are optional and live in the ontology node `properties` JSON. Ver
     }
     ```
 
+    `relation_type_rel` has no effect here: directionality belongs to [component_relation_related](component_relation_related.md#config_relation).
+
 ### source
 
 - **Values:** object (RQO / list-of-values configuration). Verify the exact shape in the ontology.
@@ -251,5 +253,5 @@ When the radio button points at a single target section, a bare `section_id` (or
 - **Sortable.** A radio-button column **can** be used to order a list / portal by its selected value. `resolveSortable()` (`src/core/resolve/structure_context.ts`) defaults every model to sortable and `component_radio_button`'s descriptor does not opt out.
 - **Observers / observables.** Wiring, when needed, is configured in the ontology `properties` (`observe` / `observers`) like any other component. See the index page *Observers and observables* section.
 - **Default tools.** A standard instance exposes `tool_propagate_component_data` and `tool_time_machine` in `context.tools`. Tools are read-only context.
-- **Permissions.** Resolved by the permissions engine (`getPermissions()`, `src/core/security/permissions.ts`; 0 none / 1 read / 2 read+write / 3 admin). Read users (level 1) get the read-only label; selecting and saving require level >= 2. Saves are refused in `search` mode.
+- **Permissions.** Resolved by the permissions engine (`getPermissions()`, `src/core/security/permissions.ts`; 0 none / 1 read / 2 read+write / 3 admin). Read users (level 1) get the read-only label; selecting and saving require level >= 2. The client sends no save from a search view; the server does not look at the request's `mode`.
 - **Related components:** [component_check_box](component_check_box.md) (multi-select sibling), [component_select](component_select.md) (drop-down single select), [component_portal](component_portal.md) (free relation / autocomplete), [component_relation_related](component_relation_related.md), [component_dataframe](component_dataframe.md), [component_input_text](component_input_text.md).

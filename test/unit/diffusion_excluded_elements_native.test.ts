@@ -41,7 +41,10 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { config } from '../../src/config/config.ts';
 import { parseElementTipoList } from '../../src/config/element_tipo_list.ts';
 import {
 	planToolConfigMoves,
@@ -58,7 +61,7 @@ import {
 	situation,
 } from '../../src/core/test_data/situations/situation.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
-import { resetConfigCache } from '../../src/core/tools/config.ts';
+import { invalidateAllToolCaches } from '../../src/core/tools/cache.ts';
 import { moveValueIntoToolConfig } from '../../src/core/tools/tool_config_move.ts';
 import { diffuseAction } from '../../src/diffusion/api/actions.ts';
 import {
@@ -72,7 +75,7 @@ import {
 } from '../../src/diffusion/api/excluded_elements.ts';
 import { buildDiffusionInfo, selectPublishablePanelNodes } from '../../src/diffusion/api/info.ts';
 import {
-	type DiffusionJobSpec,
+	type DiffusionJobRow,
 	deleteJobsForTests,
 	enqueueDiffusionJob,
 	getJobByClientProcessId,
@@ -81,6 +84,7 @@ import {
 	requeueTerminalJob,
 	sweepStaleJobs,
 } from '../../src/diffusion/jobs/queue.ts';
+import { pauseScheduler, resumeScheduler } from '../../src/diffusion/jobs/scheduler.ts';
 import { DIFFUSION_JOBS_TABLE } from '../../src/diffusion/jobs/schema.ts';
 import {
 	buildVirtualDiffusionTree,
@@ -97,7 +101,11 @@ import {
 	ZZDIF_DOMAIN_NAME,
 	ZZDIF_ELEMENT,
 	ZZDIF_FILE_ELEMENT,
+	ZZDIF_HOP_FILE_ELEMENT,
+	ZZDIF_PUBLICATION,
 	ZZDIF_SECTION,
+	ZZDIF_SITUATION,
+	ZZDIF_TABLE_ALIAS,
 } from '../helpers/zzdif_diffusion_domain.ts';
 
 /** A malformed install config is the OPERATOR's fault, never the caller's (review LOW-7). */
@@ -211,7 +219,7 @@ async function sweepTrackedConfigRecords(): Promise<void> {
 		await sql`DELETE FROM matrix_tools WHERE section_tipo = 'dd996' AND section_id = ${id}`;
 	}
 	await sweepActivityRows('dd996', ids);
-	resetConfigCache();
+	invalidateAllToolCaches();
 }
 
 /** TM rows left on the tracked dd996 records. */
@@ -227,7 +235,7 @@ async function trackedTimeMachineRows(): Promise<number> {
 
 /** A queue row for `element` on a fake section of its own (never claimable: parked at once). */
 async function scratchJob(element: string, section: string): Promise<string> {
-	const spec: DiffusionJobSpec = {
+	const spec: DiffusionJobRow['spec'] = {
 		diffusion_element_tipo: element,
 		section_tipo: section,
 		type: 'sql',
@@ -420,6 +428,65 @@ describe.if(DB_READY)('R3 — EXCLUDE_DIFFUSION_ELEMENTS (tool_diffusion config)
 			// FLOOR: the count below DOES see a job this file queued.
 			expect(await jobsQueuedSince(INCLUDED, before)).toBeGreaterThan(0);
 		});
+	});
+
+	test('B2. door: only an element that PUBLISHES the section is queued (RDA-466), under the caller’s own label (RDA-467)', async () => {
+		const domain = process.env.DEDALO_DIFFUSION_DOMAIN;
+		process.env.DEDALO_DIFFUSION_DOMAIN = ZZDIF_DOMAIN_NAME;
+		pauseScheduler(); // what is queued stays queued: no runner starts
+		const ask = (element: string, section: string, processId?: string) =>
+			diffuseAction(
+				{
+					action: 'diffuse',
+					dd_api: 'dd_diffusion_api',
+					source: { section_tipo: section },
+					sqo: { section_tipo: [section], limit: 1 },
+					options: {
+						type: 'sql',
+						diffusion_element_tipo: element,
+						...(processId === undefined ? {} : { process_id: processId }),
+					},
+				} as never,
+				root,
+			);
+		const before = new Date();
+		try {
+			// a component of the section, a table of the element, an element of another domain
+			for (const tipo of [
+				ZZDIF_PUBLICATION,
+				ZZDIF_TABLE_ALIAS,
+				ZZDIF_SECTION,
+				`${ZZDIF_SITUATION.tld}99999`,
+			]) {
+				const refusal = await ask(tipo, ZZDIF_SECTION).catch((error: unknown) => error);
+				expect((refusal as DedaloError).code, tipo).toBe('request.invalid_options');
+				expect(await jobsQueuedSince(tipo, before), tipo).toBe(0);
+			}
+			// the right element, a section it does not publish
+			const mismatch = await ask(INCLUDED, ZZDIF_HOP_FILE_ELEMENT).catch((error: unknown) => error);
+			expect((mismatch as DedaloError).code).toBe('request.invalid_options');
+			// another user's label
+			const label = `process_diffusion_${root.userId}_${INCLUDED}_${ZZDIF_SECTION}`;
+			const foreign = await ask(
+				INCLUDED,
+				ZZDIF_SECTION,
+				`process_diffusion_${root.userId + 7}_${INCLUDED}_${ZZDIF_SECTION}`,
+			).catch((error: unknown) => error);
+			expect((foreign as DedaloError).code).toBe('diffusion.invalid_process_id');
+			expect(await jobsQueuedSince(INCLUDED, before)).toBe(0);
+
+			// CONTROL: the element that publishes it is queued, under the label the server built
+			const result = await ask(INCLUDED, ZZDIF_SECTION);
+			void (result.stream as ReadableStream<Uint8Array>).cancel();
+			const job = await getJobByClientProcessId(label, root.userId);
+			expect(job?.state).toBe('queued');
+			createdJobIds.push(job?.job_id ?? '');
+			await requestCancel(label, root.userId);
+		} finally {
+			resumeScheduler();
+			if (domain === undefined) delete process.env.DEDALO_DIFFUSION_DOMAIN;
+			else process.env.DEDALO_DIFFUSION_DOMAIN = domain;
+		}
 	});
 
 	test('C. alias: an alias whose REAL element is listed is excluded (panel + door resolution)', () => {
@@ -746,6 +813,58 @@ describe.if(DB_READY)('R3 — EXCLUDE_DIFFUSION_ELEMENTS (tool_diffusion config)
 			}
 		});
 
+		test('--execute on an install with NO .env yet moves the define into the MIGRATED database (RDA-177)', async () => {
+			const root = mkdtempSync(join(tmpdir(), 'migrate-config-'));
+			const before = await diffusionConfigRecords();
+			const quoted = (value: string) => `'${value.replace(/['\\\\]/g, '\\\\$&')}'`;
+			const lang = "['lg-eng'=>'English']";
+			try {
+				mkdirSync(join(root, 'v6'));
+				writeFileSync(
+					join(root, 'v6', 'config.php'),
+					[
+						'<?php',
+						"define('DEDALO_ENTITY', 'zz_migrated');",
+						`define('DEDALO_HOSTNAME_CONN', ${quoted(config.db.host)});`,
+						`define('DEDALO_DB_PORT_CONN', ${quoted(String(config.db.port))});`,
+						`define('DEDALO_SOCKET_CONN', ${quoted(config.db.socket)});`,
+						`define('DEDALO_DATABASE_CONN', ${quoted(config.db.database)});`,
+						`define('DEDALO_USERNAME_CONN', ${quoted(config.db.user)});`,
+						`define('DEDALO_PASSWORD_CONN', ${quoted(config.db.password)});`,
+						`define('DEDALO_APPLICATION_LANGS', ${lang});`,
+						"define('DEDALO_APPLICATION_LANGS_DEFAULT', 'lg-eng');",
+						"define('DEDALO_DATA_LANG_DEFAULT', 'lg-eng');",
+						"define('DEDALO_PROJECTS_DEFAULT_LANGS', ['lg-eng']);",
+						`define('EXCLUDE_DIFFUSION_ELEMENTS', ['${EXCLUDED}']);`,
+						'',
+					].join('\n'),
+				);
+				const run = Bun.spawnSync(
+					[
+						process.execPath,
+						join(import.meta.dir, '../../scripts/migrate_v6_config.ts'),
+						`--config-dir=${join(root, 'v6')}`,
+						'--execute',
+					],
+					{
+						// nothing of this run's database reaches the child but through the v6 config
+						env: { PATH: '/usr/bin:/bin', HOME: root, DEDALO_PRIVATE_DIR: join(root, 'private') },
+						stdout: 'pipe',
+						stderr: 'pipe',
+					},
+				);
+				const born = (await diffusionConfigRecords()).filter((id) => !before.includes(id));
+				track(born);
+				expect({ code: run.exitCode, err: run.stderr.toString() }).toMatchObject({ code: 0 });
+				invalidateAllToolCaches();
+				expect(born).toHaveLength(1);
+				expect([...(await excludedDiffusionElements())]).toEqual([EXCLUDED]);
+			} finally {
+				rmSync(root, { recursive: true, force: true });
+				await sweepTrackedConfigRecords();
+			}
+		}, 60_000);
+
 		test('a record with an EMPTY list → WRITTEN into it (v6 fell back to the define)', async () => {
 			const move = plannedMove(`['${EXCLUDED}']`);
 			await withScratchToolConfig(
@@ -821,7 +940,7 @@ describe.if(DB_READY)('R3 — EXCLUDE_DIFFUSION_ELEMENTS (tool_diffusion config)
 							],
 						})}::text::jsonb,
 						${JSON.stringify({ dd999: [{ id: 1, value: { [EXCLUSION_KEY]: [] } }] })}::text::jsonb)`;
-				resetConfigCache();
+				invalidateAllToolCaches();
 				// FLOOR: the reader sees no tool_diffusion config in it.
 				expect((await excludedDiffusionElements()).size).toBe(0);
 				const result = await apply(move);

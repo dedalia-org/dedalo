@@ -61,8 +61,8 @@ import { MATRIX_TABLE_ALLOWLIST } from '../db/matrix.ts';
 import { sql } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { getModelByTipo } from '../ontology/resolver.ts';
-import type { ReconcileDefinition } from '../reconcile/registry.ts';
-import { resolveMediaPathOptions } from './ontology_path.ts';
+import { type ReconcileDefinition, unjudgedUnits } from '../reconcile/registry.ts';
+import { isStoredNameRefusal, resolveMediaPathOptions } from './ontology_path.ts';
 import { type MediaIdentity, requireMediaRoot } from './path.ts';
 import { refreshMediaItems, rescanMediaItems } from './repair.ts';
 import { type StoredMediaItem, transformStoredMediaItems } from './tools/files_info_persist.ts';
@@ -124,6 +124,8 @@ export interface FilesInfoSweepSummary {
 	heldOnApply: number;
 	/** Applied changes the locked items no longer needed (already current). */
 	unchangedOnApply: number;
+	/** Components not judged: their record stores a file or folder name the path law refuses. */
+	refused: number;
 	/** Non-media models found in the media column (ignored). */
 	skippedModels: string[];
 }
@@ -309,6 +311,7 @@ export async function sweepFilesInfo(
 	const scan: SweepScan = {
 		changes: [],
 		skippedModels: new Set(),
+		refused: 0,
 		scannedRows: 0,
 		scannedItems: 0,
 	};
@@ -336,6 +339,7 @@ export async function sweepFilesInfo(
 		held: held.length,
 		repaired: applied.repaired,
 		...applied.tally,
+		refused: scan.refused,
 		skippedModels: [...scan.skippedModels],
 	};
 }
@@ -352,6 +356,7 @@ interface SweepScope {
 interface SweepScan {
 	changes: FilesInfoChange[];
 	skippedModels: Set<string>;
+	refused: number;
 	scannedRows: number;
 	scannedItems: number;
 }
@@ -423,7 +428,16 @@ async function scanRow(
 	if (media === null) return;
 	for (const [componentTipo, rawItems] of Object.entries(media)) {
 		if (!isSweptComponent(scope, componentTipo, rawItems)) continue;
-		await scanComponent(table, row, componentTipo, rawItems, scope.allowShrink, scan);
+		try {
+			await scanComponent(table, row, componentTipo, rawItems, scope.allowShrink, scan);
+		} catch (error) {
+			if (!isStoredNameRefusal(error)) throw error;
+			// swallow:probe the component is counted as refused and named in the report
+			scan.refused++;
+			log(
+				`  REFUSED ${table} ${row.section_tipo}/${row.section_id} ${componentTipo} — ${(error as Error).message}; not judged, correct the value and run again`,
+			);
+		}
 	}
 }
 
@@ -627,18 +641,26 @@ export const FILES_INFO_RECONCILE: ReconcileDefinition = {
 			parts.push(await sweepFilesInfo({ apply, section }));
 		}
 		const changes = parts.flatMap((part) => part.changes);
+		const total = (key: 'held' | 'missing' | 'locked' | 'heldOnApply' | 'refused') =>
+			parts.reduce((sum, part) => sum + part[key], 0);
+		// A stale index no apply rewrote: a SHRINK, a record gone or locked, a refused item.
+		const left = {
+			held: total('held'),
+			missing: total('missing'),
+			locked: total('locked'),
+			heldOnApply: total('heldOnApply'),
+			refused: total('refused'),
+		};
 		return {
 			drift: changes.length,
 			applied: parts.reduce((sum, part) => sum + part.repaired, 0),
+			unjudged: unjudgedUnits(left),
 			detail: {
 				root: parts[0]?.root ?? null,
 				scannedRows: parts.reduce((sum, part) => sum + part.scannedRows, 0),
 				scannedItems: parts.reduce((sum, part) => sum + part.scannedItems, 0),
-				held: parts.reduce((sum, part) => sum + part.held, 0),
-				// Applied-but-not-written outcomes (see FilesInfoSweepSummary).
-				missing: parts.reduce((sum, part) => sum + part.missing, 0),
-				locked: parts.reduce((sum, part) => sum + part.locked, 0),
-				heldOnApply: parts.reduce((sum, part) => sum + part.heldOnApply, 0),
+				// `held`, and the applied-but-not-written outcomes (see FilesInfoSweepSummary).
+				...left,
 				unchangedOnApply: parts.reduce((sum, part) => sum + part.unchangedOnApply, 0),
 				skippedModels: [...new Set(parts.flatMap((part) => part.skippedModels))],
 				// newItems are whole media arrays — too big for a gauge/widget report.

@@ -37,7 +37,7 @@ A permission is a single integer; a higher level always includes the lower ones.
 | --- | --- | --- |
 | `0` | no access | the element is not returned and may not be read |
 | `1` | read only | read, but every write is refused |
-| `2` | read / write | read and save |
+| `2` | read / write | read and save; on a section, also create, duplicate and delete its records |
 | `3` | admin | full control (structure edits, debug) |
 
 The absence of a stored row means level `0`. Rows whose value is `0` are **never
@@ -51,7 +51,7 @@ levels from a component's point of view.
 
 | concept | section | tipo | notes |
 | --- | --- | --- | --- |
-| User | **Users** | `dd128` (`DEDALO_SECTION_USERS_TIPO`) | login name, password, active flag, profile, projects |
+| User | **Users** | `dd128` | login name, password, active flag, profile, projects |
 | Profile | **Profiles** | `dd234` | carries the `component_security_access` matrix (`dd774`) |
 
 A user record links to a profile through its profile
@@ -61,7 +61,7 @@ matrix** (`component_security_access`, tipo `dd774`). When the user logs in, tha
 matrix is flattened into the fast lookup table that gates the rest of the
 session — on the TS server this is `getPermissionsTable()` in
 `src/core/security/permissions.ts`, cached per `user_id` in a module `Map`
-(see the cache warning below).
+(see the note on the cache below).
 
 ```mermaid
 flowchart LR
@@ -82,7 +82,10 @@ user record and read back from the session for the current user:
 
 - **Global admin** (`dd244`) — bypasses
   the per-record project scope and unlocks the admin-only surfaces (the
-  Maintenance area, Time Machine reads, structural operations). It does **not**
+  Maintenance area, structural operations, and the Time Machine browsed as a
+  whole). History itself is not admin-only: any user reads the past values of a
+  field from its section's Time Machine when their profile grants that section's
+  Time Machine list and lets them read the field. It does **not**
   bypass the per-element permission matrix: an admin-flagged user still resolves
   each element through their profile's grants — only the superuser `root`
   resolves level `3` everywhere. Give an admin's profile the grants you expect
@@ -156,7 +159,13 @@ steps 3–4 above — lives in `client/dedalo/core/component_security_access/`.
     policy, stores only an Argon2id hash, writes a Time Machine row, and ends
     every open session of that account, its media cookie and any pending
     recovery code. That makes it the right way to cut off a compromised or
-    departing account. An `UPDATE` of `matrix_users` in SQL does none of that:
+    departing account. It also stops every background job the account left waiting or
+    running (a bulk change, an import, an export, a publication): the job ends at its
+    next step and what it had already written stays. The same happens when the account is
+    deactivated or deleted, or its login name, email or global-admin flag is changed. A
+    user who changes **their own** password stays logged in where they are, but their own
+    jobs stop too: tell them to wait for a running import before changing it.
+    An `UPDATE` of `matrix_users` in SQL does none of that:
     the old sessions keep working until they expire. SQL is only for
     [the root password](#changing-the-root-password), which has its own procedure
     and its own step to end the sessions.
@@ -164,7 +173,7 @@ steps 3–4 above — lives in `client/dedalo/core/component_security_access/`.
 !!! note "Changing a user's email ends their sessions"
     The email field (`dd134`) is where the password recovery code goes, so saving
     a new address in the Users section works like a password change: every open
-    session of that account ends, any pending recovery code stops working, and the
+    session of that account ends, its background jobs stop, any pending recovery code stops working, and the
     previous address receives a notice that the recovery email was changed. Whoever
     changes another account's email is not asked for a password (and may not change
     it on an account that outranks them — see below). A person
@@ -197,8 +206,9 @@ client. There are two independent tiers:
    section or component type?"* — resolved from the flattened permission table.
    A single function reproduces the whole decision order —
    `getPermissions(principal, parentTipo, tipo)` in
-   `src/core/security/permissions.ts` — including the Time-Machine admin-only
-   clamp, the superuser/tools-register/temp-preset shortcuts, the maintenance
+   `src/core/security/permissions.ts` — including the Time Machine rule (a
+   non-admin reads history only inside a section's Time Machine, on fields they
+   may read), the superuser/tools-register/temp-preset shortcuts, the maintenance
    area block, and the public list/dd/notes read fallback. Resolves to `0` when
    not logged in.
 2. **Per-record / project scope (layer 2).** *"Is this specific record inside the
@@ -230,17 +240,13 @@ gate.
 The full enforcement diagram and method list are in
 [security](../core/system/security.md#how-permissions-are-enforced).
 
-!!! warning "Invalidate the cache after editing permissions"
-    The permission table is cached in a single per-`user_id` module `Map`
-    (`permissionsTableCache` in `permissions.ts`) — after editing a profile's
-    permissions, the next request must see the new matrix. Call
-    `clearPermissionsCache(userId)` (or with no argument, to clear every user)
-    after a profile's dd774 data or a user's profile assignment changes; the
-    companion `clearUserProjectsCache()` does the same for layer-2 project
-    grants. The server is request-scoped via `AsyncLocalStorage` (see
-    `engineering/REWRITE_SPEC.md`), so there is no cross-request identity bleed to
-    worry about — but these two caches are long-lived across requests by
-    design and still need explicit invalidation.
+!!! note "A permission change applies to the next request"
+    The server caches each user's permission table and projects. Saving a
+    profile's permissions (`dd774`), a user's profile or projects, or creating or
+    deleting a user or profile record clears those caches by itself, whichever
+    door the change came through (form, import, tool, Time Machine restore):
+    there is nothing to clear by hand, and the user does not have to log in again.
+    Only a change written with SQL is not seen: restart the Dédalo server after one.
 
 ### The no-login allowlist
 
@@ -328,7 +334,7 @@ The root user password is established during the initial installation process an
 
 Ordinary users do not need this procedure: an administrator sets a new password by editing the user record in the Users section (the write engine hashes it with Argon2id on save — `src/core/section/record/save_component.ts` via `src/core/security/password_hash.ts`), and users can recover a forgotten password themselves from the login screen — see [Password recovery](password_recovery.md).
 
-The root user is different. Its record never appears in the Users section, it is excluded from the self-service recovery flow, and **the application never changes its password**: no save, import, tool or Time Machine restore writes it, whoever is logged in — root included. In root's own account panel the password field is read-only (root still edits its own name, email and image), and a Time Machine restore of root's record restores every other field and keeps the password as it is. Root's password is changed on the server, by the installation's operator.
+The root user is different. Its record never appears in the Users section, it is excluded from the self-service recovery flow, and **the application never changes its password**: no save, import, tool or Time Machine restore writes it, whoever is logged in — root included. In root's own account panel the password field is read-only (root still edits its own name and email; its image is read-only too), and a Time Machine restore of root's record restores every other field and keeps the password as it is. Root's password is changed on the server, by the installation's operator.
 
 #### With the operator command (the procedure)
 
@@ -338,11 +344,11 @@ Run it from the installation directory, as the GNU/Linux account created for the
 bun run root:password
 ```
 
-It asks for the new password twice (nothing is echoed), checks it against the password policy, stores it as an Argon2id hash, and **ends every root session that is open**, so anyone still logged in as root must log in again with the new password. It prints how many root sessions it ended. The change is recorded in the activity log — who ran it and when, never the password.
+It asks for the new password twice (nothing is echoed), checks it against the password policy, stores it as an Argon2id hash, and **ends every root session that is open**, so anyone still logged in as root must log in again with the new password. It also stops root's background jobs: publications at once, any other within a minute. It prints how many root sessions it ended. The change is recorded in the activity log — who ran it and when, never the password.
 
 For automation, `bun run root:password --stdin` reads the password from the first line of standard input. The password is never accepted as a command-line argument or an environment variable.
 
-To end root's open sessions without changing the password, run `bun run root:password --end-sessions`.
+To end root's open sessions and stop its jobs without changing the password, run `bun run root:password --end-sessions`.
 
 Log in as root with the new password to confirm the change took effect.
 

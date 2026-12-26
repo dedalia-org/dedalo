@@ -39,18 +39,40 @@
  * `media_writer_discipline_tripwire` enforces.
  */
 
-import { existsSync, mkdirSync } from 'node:fs';
+import { accessSync, constants, mkdirSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import { config } from '../../../config/config.ts';
 import { withConverterSlot } from './admission.ts';
 import { runBinary, type SpawnResult } from './spawn.ts';
 
+/**
+ * A regular file this process may execute (never just "a path is set"):
+ * a directory in a binary key exists too, and hid the fallback behind a spawn that dies
+ * with EACCES (RDA-1060).
+ */
+export function isExecutableFile(path: string): boolean {
+	return path !== '' && executableFile(path) !== null;
+}
+
+/** `path` when it is one, else null. */
+function executableFile(path: string): string | null {
+	try {
+		if (!statSync(path).isFile()) return null;
+		accessSync(path, constants.X_OK);
+		return path;
+	} catch {
+		// swallow:probe nothing there, or nothing this process may run
+		return null;
+	}
+}
+
 /** Resolve the ImageMagick binary: `magick` (v7) if present, else `convert` (v6). */
 export function resolveMagick(): string {
 	const magick = config.media.binaries.magick;
-	if (existsSync(magick)) return magick;
+	if (isExecutableFile(magick)) return magick;
 	// config.media.binaries.magick is '<base>/magick'; the v6 fallback is '<base>/convert'.
 	const convert = magick.replace(/magick$/, 'convert');
-	return existsSync(convert) ? convert : magick;
+	return isExecutableFile(convert) ? convert : magick;
 }
 
 /**
@@ -68,20 +90,20 @@ export function resolveMagick(): string {
  */
 export function resolveFaststart(): string | null {
 	const configured = config.media.binaries.qtFaststart;
-	return configured !== '' && existsSync(configured) ? configured : null;
+	return isExecutableFile(configured) ? configured : null;
 }
 
 /** Resolve the identify binary: `magick identify` (v7) or `identify` (v6). */
 export function resolveIdentify(): string[] {
 	const magick = config.media.binaries.magick;
-	if (existsSync(magick)) return [magick, 'identify'];
+	if (isExecutableFile(magick)) return [magick, 'identify'];
 	const identify = config.media.binaries.identify;
 	return [identify];
 }
 
 /** True when the resolved identify binary is actually installed on this host. */
 export function identifyAvailable(): boolean {
-	return existsSync(resolveIdentify()[0] as string);
+	return isExecutableFile(resolveIdentify()[0] as string);
 }
 
 /**
@@ -89,9 +111,10 @@ export function identifyAvailable(): boolean {
  * ImageMagick load OUR policy FIRST — disabling the PS/EPS/XPS/MSL/MVG/URL
  * coders and the remote delegates, so a hostile upload cannot reach the
  * Ghostscript-delegate RCE / SSRF / file-read vectors. Kept next to this module
- * so it ships with the app.
+ * so it ships with the app. A path, never a URL's `pathname`: that one is percent-encoded, so
+ * under a folder with a space or an accent the policy was not found and not applied.
  */
-const IMAGEMAGICK_POLICY_DIR = new URL('./imagemagick-policy/', import.meta.url).pathname;
+const IMAGEMAGICK_POLICY_DIR = join(import.meta.dir, 'imagemagick-policy/');
 
 /**
  * The env EVERY ImageMagick spawn must carry. A fresh object per call: a shared
@@ -104,9 +127,9 @@ const IMAGEMAGICK_POLICY_DIR = new URL('./imagemagick-policy/', import.meta.url)
  * `magick-*` cache files. ImageMagick chooses that filesystem from
  * MAGICK_TMPDIR/TMPDIR, and the OS temp dir is, on both shipped compose stacks,
  * the volume the DATABASE lives on. Callers pass a directory INSIDE the media
- * root — the directory of the file being written or read — so a spill lands on
- * the storage the archive already sized for media, and a killed process leaves its
- * debris where the media sweeps look.
+ * root — beside the file being written or read — so a spill lands on the storage the
+ * archive already sized for media. A run that can spill passes a directory of its own
+ * (engine/spill_dir.ts), so what a killed process leaves goes with it.
  *
  * The directory is ensured rather than trusted: an unwritable MAGICK_TMPDIR is not
  * a refusal, ImageMagick silently falls back to the OS temp dir — which is exactly

@@ -30,7 +30,8 @@ divergence from what the TS engine emitted yesterday, not from PHP.
 1. **`posterframe_url` is existence-checked.** It was built from the grammar
    alone, so every av/3d record without a posterframe handed the client a URL that
    404s — every fresh av record, and every DUPLICATED record (the posterframe is
-   not among the files `duplicateMediaFiles` copies). It is now `null` when the
+   not among the files `duplicateMediaFiles` copies; since 2026-12-23 the duplicate
+   carries it, and the subtitles, RDA-171). It is now `null` when the
    file is absent, exactly like its sibling `base_svg_url`, which the same emitter
    has always existence-checked. The client fallback chain (`thumb` →
    `posterframe_url` → placeholder) only works if this field can be null; until

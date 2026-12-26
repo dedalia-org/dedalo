@@ -26,12 +26,15 @@
 #      dedalo_lock_acquire in deploy/dedalo-image-lib.sh: a dead pass's lock is
 #      taken over); a held lock is a pass already running — this one stops quietly;
 #   2. .dedalo.env says where the image comes from, or nothing happens (logged);
+#   2a. an update started by hand is running (its lock is held by a live run): this pass
+#      only beats the heartbeat (4) — nothing recovered, claimed or recorded (RDA-354);
 #   2b. RECONCILE: an update interrupted after it re-pinned DEDALO_VERSION (its pin
 #      marker, .dedalo-image-update.pin, is still in the stack directory — a KILL
 #      or a host reboot between the re-pin and the health check) is rolled back
 #      by `./deploy/dedalo-image-update.sh --recover`, and its outcome recorded —
 #      before anything else, the engine may be down or running the unverified
-#      target (U-20); a BUILD that was killed before it re-pinned (its checkout
+#      target (U-20); one interrupted AFTER its health check went green is finished by
+#      the same --recover, its ancillary phase included (RDA-261); a BUILD that was killed before it re-pinned (its checkout
 #      marker, .dedalo-image-update.checkout, and no pin marker) has the operator's
 #      checkout put back by the same --recover (RCY-195) — its request is recorded
 #      as interrupted by step 5 or by the pass that ran it;
@@ -57,7 +60,8 @@
 #      then through `exec`, and as a last resort into this program's log.
 # Every pass that reaches a decision exits 0, so the timer keeps going; only an
 # internal error (a usage error, a host floor this program cannot even address)
-# exits non-zero, and systemd shows it as a failed run.
+# exits non-zero, and systemd shows it as a failed run. So does what only an operator can
+# clear: a dead run's lock this account may not take over (RDA-771).
 #
 # THREAT MODEL. What a compromised engine (or a compromised superuser account)
 # CAN do through this channel: ask for a newer release or prerelease tag of
@@ -177,19 +181,31 @@ read_pinned() {
 	VERIFY="$(dedalo_env_get "$ENV_FILE" DEDALO_IMAGE_VERIFY)"
 }
 
+# refresh_override — an earlier installer's Let's Encrypt override, never edited, becomes
+# this checkout's text (owner ruling 2026-12-23): a stale one makes every compose call
+# refuse, and the pass would end below before it could run the update that rewrites it.
+# Not while a build has the checkout on another release: that text would not be its own.
+refresh_override() {
+	{ [ "$UPDATE_RUNNING" = 'true' ] || [ -f "$CHECKOUT_MARKER" ]; } && return 0
+	dedalo_install_override_refresh || return 0
+	say "rewrote $DEDALO_INSTALL_OVERRIDE: an earlier installer wrote it and nobody edited it. The next image update, or your compose 'up -d', starts the services as it says"
+}
+
 # env_ready — .dedalo.env is complete and names a stack file that is here.
 env_ready() {
 	local problems='' status=0
 	[ -f "$ENV_FILE" ] || { say "no $ENV_FILE in $STACK_DIR — nothing to do"; return 1; }
+	[ -r "$ENV_FILE" ] || { say "$STACK_DIR/$ENV_FILE cannot be read by this account ($(id -un)) — run the updater as the account that owns it (install-units --user)"; return 1; }
 	problems="$(dedalo_env_problems "$ENV_FILE")"
 	if [ -n "$problems" ]; then
 		say "$ENV_FILE does not say where the image comes from ($(printf '%s' "$problems" | tr '\n' ',' | sed 's/,$//')) — nothing to do"
 		return 1
 	fi
+	refresh_override
 	dedalo_compose_args "$ENV_FILE" plain >/dev/null || status=$?
 	case "$status" in
 		0) : ;;
-		3) say "the installer's compose override in $STACK_DIR predates the pinned certbot — repair it (above) — nothing to do"; return 1 ;;
+		3) say "the compose override in $STACK_DIR predates the pinned certbot and was edited — repair it (above) — nothing to do"; return 1 ;;
 		*) say "DEDALO_COMPOSE_FILE names no stack file in $STACK_DIR — nothing to do"; return 1 ;;
 	esac
 }
@@ -286,6 +302,38 @@ record_orphan() {
 	record_own failed interrupted
 }
 
+# --- 2a. an update running now --------------------------------------------------------
+
+# update_running — a LIVE run of the update script holds its lock (an operator's update by
+# hand). Its markers are its own state then, not an interruption (RDA-354): asked with the
+# lock itself, taken and given back at once, so a dead run's lock is no run. In a subshell:
+# this pass's own lock keeps its descriptor. UPDATE_LOCK_STUCK: that run is dead, but its
+# lock is another account's and stays until an operator removes it.
+UPDATE_RUNNING='false' UPDATE_LOCK_STUCK='false'
+UPDATE_LOCK='.dedalo-image-update.lock'
+update_running() {
+	local code=0
+	(dedalo_lock_acquire "$STACK_DIR" dedalo-image-update && dedalo_lock_release "$STACK_DIR" dedalo-image-update) || code=$?
+	if [ "$code" = 2 ]; then UPDATE_LOCK_STUCK='true'; fi
+	[ "$code" = 1 ]
+}
+
+# stuck_lock — no pass can update, recover or put anything back past that lock: a waiting
+# request gets its outcome now, and the run fails until an operator removes the lock.
+stuck_lock() {
+	local line='' note=''
+	note="$(dedalo_lock_dead_note "$STACK_DIR/$UPDATE_LOCK")"
+	if engine_running && send_heartbeat; then
+		line="$(channel claim 2>/dev/null)" || line=''
+		if [ -n "$line" ]; then
+			parse_claim "$line"
+			say "request $REQUEST_ID ($REQUEST_TAG) cannot run — recorded as refused (locked)"
+			record_own refused locked
+		fi
+	fi
+	die "$note"
+}
+
 # --- 2b. the interrupted re-pin -----------------------------------------------------
 
 # The update script's pin marker (deploy/dedalo-image-update.sh, U-20): present
@@ -299,10 +347,17 @@ PIN_MARKER='.dedalo-image-update.pin'
 reconcile_pin() {
 	local tmp='' code=0
 	[ -f "$PIN_MARKER" ] || return 0
-	say "an update was interrupted after it re-pinned DEDALO_VERSION ($PIN_MARKER) — rolling it back"
+	if grep -q '^healthy=1$' "$PIN_MARKER"; then
+		say "an update that came up healthy was interrupted before it ended ($PIN_MARKER) — finishing it"
+	else
+		say "an update was interrupted after it re-pinned DEDALO_VERSION ($PIN_MARKER) — rolling it back"
+	fi
 	tmp="$(mktemp "${TMPDIR:-/tmp}/dedalo-image-outcome.XXXXXX")"
 	./deploy/dedalo-image-update.sh --recover --outcome-file "$tmp" || code=$?
-	if [ -s "$tmp" ]; then
+	if grep -q '"detail":"locked"' "$tmp"; then
+		# started since this pass looked: nothing was recovered, so nothing is recorded
+		say 'an image update is running now — its marker is its own, left to it'
+	elif [ -s "$tmp" ]; then
 		record_outcome "$tmp"
 	else
 		say "the recovery ended (exit $code) without an outcome — the marker is left for the next pass"
@@ -370,8 +425,15 @@ run_update() {
 # pass — steps 2–9, after the lock is held.
 pass() {
 	local line='' refusal=''
+	if update_running; then UPDATE_RUNNING='true'; fi
 	env_ready || return 0
 	read_pinned
+	if [ "$UPDATE_LOCK_STUCK" = 'true' ]; then stuck_lock; fi
+	if [ "$UPDATE_RUNNING" = 'true' ]; then
+		say 'an image update started by hand is running — only the heartbeat this pass; a request waits for the next one'
+		if engine_running; then send_heartbeat || true; fi
+		return 0
+	fi
 	reconcile_pin
 	reconcile_checkout
 	reconcile_site
@@ -393,17 +455,48 @@ pass() {
 }
 
 run_pass() {
+	enter_pass
+	if [ "$PASS_LOCKED" = 'true' ]; then pass; fi
+}
+
+# settle — what uninstall-units still owes a request in flight (RDA-738): with no further
+# pass, a claim nobody finished would refuse every maintenance door for good. Only the
+# outcome is recorded here: this runs as root, and an interrupted re-pin or build is put
+# back in the checkout, which is the owner's — that is named instead.
+settle() {
+	local by_hand="run it once more by hand, as the checkout's owner: ./deploy/dedalo-image-updater.sh run"
+	if update_running; then say "an image update is running now — when it ends, $by_hand"; return 0; fi
+	if [ -f "$PIN_MARKER" ] || [ -f "$CHECKOUT_MARKER" ] || [ -f "$SITE_PREV" ]; then
+		say "an interrupted image update is still to be put back — $by_hand"
+		return 0
+	fi
+	UPDATE_RUNNING='true' # this visit is root's: it rewrites no file of the checkout (refresh_override)
+	if ! env_ready || ! engine_running; then
+		say "the engine could not be asked whether a request is still in flight — if the panel shows one, $by_hand"
+		return 0
+	fi
+	read_pinned
+	record_orphan
+}
+
+# enter_pass — into the stack directory, as the one pass of this host: PASS_LOCKED says
+# whether this visit is it (a status would switch `set -e` off for the whole entry).
+PASS_LOCKED='false'
+enter_pass() {
+	local code=0
 	cd "$STACK_DIR"
 	# shellcheck source=deploy/dedalo-image-lib.sh
 	. deploy/dedalo-image-lib.sh
 	dedalo_registries_load deploy/image_registries.sh || say 'deploy/image_registries.sh is missing — the update script will say so too'
 	dedalo_env_isolate
-	if ! dedalo_lock_acquire "$STACK_DIR" "$UNIT_NAME"; then
+	dedalo_lock_acquire "$STACK_DIR" "$UNIT_NAME" || code=$?
+	if [ "$code" = 2 ]; then die "$(dedalo_lock_dead_note "$STACK_DIR/.$UNIT_NAME.lock")"; fi
+	if [ "$code" != 0 ]; then
 		say "a pass is already running (lock: $STACK_DIR/.$UNIT_NAME.lock — a dead pass's lock is taken over by itself; one that stays with no pass behind it is removed by hand)"
 		return 0
 	fi
 	trap 'dedalo_lock_release "$STACK_DIR" "$UNIT_NAME"' EXIT
-	pass
+	PASS_LOCKED='true'
 }
 
 # --- the systemd units --------------------------------------------------------------
@@ -488,6 +581,15 @@ require_docker_account() {
 		die "$RUN_AS (the owner of $STACK_DIR) is not in the docker group — add it, or name another account with --user"
 }
 
+# require_stack_access — the unit's account can read .dedalo.env (0600, the installing
+# account's) and write the stack directory, or every pass would do nothing (RDA-704).
+# Asked AS that account. The paths are SAFE_PATH_RE's (check_unit_inputs).
+require_stack_access() {
+	[ "$RUN_AS" = 'root' ] && return 0
+	su -s /bin/sh "$RUN_AS" -c "test -r '$STACK_DIR/$ENV_FILE' && test -w '$STACK_DIR'" </dev/null >/dev/null 2>&1 ||
+		die "$RUN_AS cannot read $STACK_DIR/$ENV_FILE and write $STACK_DIR — name the account that owns them with --user (it must be in the docker group)"
+}
+
 # write_unit NAME RENDERER — atomically, 0644.
 write_unit() {
 	local tmp=''
@@ -503,6 +605,7 @@ install_units() {
 	require_systemd
 	require_docker_account
 	[ -f "$STACK_DIR/$ENV_FILE" ] || die "no $ENV_FILE in $STACK_DIR — install with ./install.sh first (or write it as docs/install/docker.md says)"
+	require_stack_access
 	write_unit "$UNIT_NAME.service" render_service
 	write_unit "$UNIT_NAME.timer" render_timer
 	"$SYSTEMCTL" daemon-reload
@@ -517,6 +620,9 @@ uninstall_units() {
 	rm -f "$UNIT_DIR/$UNIT_NAME.service" "$UNIT_DIR/$UNIT_NAME.timer"
 	"$SYSTEMCTL" daemon-reload
 	say 'removed. The panel shows the host updater as stale from now on and offers the manual command again.'
+	resolve_stack_dir
+	enter_pass
+	if [ "$PASS_LOCKED" = 'true' ]; then settle; fi
 }
 
 # --- main -------------------------------------------------------------------------

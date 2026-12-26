@@ -28,6 +28,22 @@ const TARGET_DATABASE = zzdTargetDatabases()[0] as string;
 const API_DIR = join(import.meta.dir, '..', '..', 'publication', 'server_api', 'v2');
 const EVENTS = 'api_dt_events';
 const IMAGE = 'api_dt_image';
+const FILTERS = 'api_dt_filters';
+
+/** RDA-440/559 — a filter on the FILTERS table → the section_ids MariaDB answers. */
+const FILTER_CASES: Record<string, { query: string; ids: number[] }> = {
+	years: { query: 'filter[fecha][gte]=1936&filter[fecha][lte]=1939', ids: [1, 2, 3] },
+	afterYear: { query: 'filter[fecha][gt]=1938', ids: [4, 5] },
+	beforeYear: { query: 'filter[fecha][lt]=1938', ids: [3] },
+	months: { query: 'filter[fecha][gte]=1938-05&filter[fecha][lte]=1938-05', ids: [1] },
+	partialYear: { query: 'filter[fecha]=1938-00-00', ids: [2] },
+	datetimeYear: { query: 'filter[momento][gte]=1939&filter[momento][lte]=1939', ids: [3, 4] },
+	datetimeDay: { query: 'filter[momento][lte]=1939-12-31', ids: [1, 3, 4] },
+	timestampYear: { query: 'filter[creado][gte]=2020&filter[creado][lte]=2020', ids: [1] },
+	numericText: { query: 'filter[date_in][gte]=-150&filter[date_in][lte]=100', ids: [1, 2] },
+	isPublic: { query: 'filter[is_public]=true', ids: [1, 2] },
+	notPublic: { query: 'filter[is_public]=false', ids: [3, 4, 5] },
+};
 
 const DRIVER = `
 import { dispatch } from './src/router';
@@ -46,7 +62,10 @@ const out = {
     { id: 'events', path: '/' + db + '/tables/${EVENTS}/records', params: { lang: 'lg-spa' } },
     { id: 'image', path: '/' + db + '/tables/${IMAGE}/records/160', params: { lang: 'lg-spa' } },
   ] }),
+  filters: {},
 };
+for (const [name, query] of Object.entries(${JSON.stringify(Object.fromEntries(Object.entries(FILTER_CASES).map(([name, { query }]) => [name, query])))}))
+  out.filters[name] = await get('/tables/${FILTERS}/records?fields=section_id&' + encodeURI(query));
 console.log(JSON.stringify(out));
 await closePools();
 `;
@@ -83,6 +102,7 @@ interface DriverOut {
 	whole: Answer<Row[]>;
 	resolved: Answer<ResolvedRow[]>;
 	batch: { results: BatchResult[] };
+	filters: Record<string, Answer<Row[]>>;
 }
 
 async function runDriver(): Promise<DriverOut> {
@@ -114,7 +134,8 @@ async function runDriver(): Promise<DriverOut> {
 
 async function dropTables(): Promise<void> {
 	const pool = getTargetPool(TARGET_DATABASE);
-	for (const table of [EVENTS, IMAGE]) await pool.unsafe(`DROP TABLE IF EXISTS \`${table}\``, []);
+	for (const table of [EVENTS, IMAGE, FILTERS])
+		await pool.unsafe(`DROP TABLE IF EXISTS \`${table}\``, []);
 }
 
 /** Zero / partial dates need a permissive sql_mode for THIS statement only (no session state left). */
@@ -154,6 +175,19 @@ beforeAll(async () => {
 			(160, 'lg-spa', 'i160', '2011-00-00'), (161, 'lg-spa', 'i161', '1999-12-31')`),
 		[],
 	);
+	await pool.unsafe(
+		`CREATE TABLE \`${FILTERS}\` (section_id INT NOT NULL PRIMARY KEY, fecha DATE, momento DATETIME, creado TIMESTAMP NULL DEFAULT NULL, date_in TEXT, is_public TINYINT(1)) DEFAULT CHARSET=utf8mb4`,
+		[],
+	);
+	await pool.unsafe(
+		permissive(`INSERT INTO \`${FILTERS}\` VALUES
+			(1, '1938-05-01', '1938-05-01 10:00:00', '2020-05-06 07:08:09', '-150', 1),
+			(2, '1938-00-00', NULL, NULL, '100', 1),
+			(3, '1936-00-00', '1939-00-00 00:00:00', '2021-01-01 00:00:00', 's. III a.C.', 0),
+			(4, '1940-01-01', '1939-12-31 18:30:00', NULL, 'unknown', 0),
+			(5, '1945-12-31', '1940-01-01 00:00:00', NULL, NULL, 0)`),
+		[],
+	);
 	out = await runDriver();
 }, 120_000);
 
@@ -162,30 +196,39 @@ afterAll(async () => {
 }, 60_000);
 
 describe('TODO-106 — Publication API v2 serves temporal columns as stored', () => {
+	// `fields` adds `lang` on a table that has it (RDA-821).
 	test('an explicitly selected partial date answers 200 with its stored text', () => {
 		expect(out.fields.status).toBe(200);
-		expect(out.fields.body.data).toEqual([{ section_id: 82, fecha: '2017-00-00' }]);
+		expect(out.fields.body.data).toEqual([{ section_id: 82, fecha: '2017-00-00', lang: 'lg-spa' }]);
 	});
 
 	test('a mixed list: every shape served as stored (DATE, DATETIME, TIMESTAMP, zero, NULL), ordered by the stored column', () => {
 		expect(out.list.status).toBe(200);
 		expect(out.list.body.data).toEqual([
-			{ section_id: 84, fecha: null, fecha_fin: null, creado: null },
-			{ section_id: 75, fecha: '0000-00-00', fecha_fin: '0000-00-00 00:00:00', creado: null },
+			{ section_id: 84, fecha: null, fecha_fin: null, creado: null, lang: 'lg-spa' },
+			{
+				section_id: 75,
+				fecha: '0000-00-00',
+				fecha_fin: '0000-00-00 00:00:00',
+				creado: null,
+				lang: 'lg-spa',
+			},
 			{
 				section_id: 77,
 				fecha: '1947-03-17',
 				fecha_fin: '1947-03-17 10:11:12',
 				creado: '2020-05-06 07:08:09',
+				lang: 'lg-spa',
 			},
 			{
 				section_id: 51,
 				fecha: '1984-00-00',
 				fecha_fin: '2011-00-00 00:00:00',
 				creado: '0000-00-00 00:00:00',
+				lang: 'lg-spa',
 			},
-			{ section_id: 76, fecha: '1984-05-00', fecha_fin: null, creado: null },
-			{ section_id: 82, fecha: '2017-00-00', fecha_fin: null, creado: null },
+			{ section_id: 76, fecha: '1984-05-00', fecha_fin: null, creado: null, lang: 'lg-spa' },
+			{ section_id: 82, fecha: '2017-00-00', fecha_fin: null, creado: null, lang: 'lg-spa' },
 		]);
 		expect(out.sortedDesc.body.data.map((row) => row.section_id)).toEqual([82, 76, 51, 77, 75, 84]);
 	});
@@ -194,6 +237,15 @@ describe('TODO-106 — Publication API v2 serves temporal columns as stored', ()
 		expect(out.dateFilter.status).toBe(200);
 		expect(out.dateFilter.body.data.map((row) => row.section_id).sort()).toEqual([82]);
 	});
+
+	test.each(Object.entries(FILTER_CASES))(
+		'a filter is read by the type of its column: %s',
+		(name, { ids }) => {
+			const answer = out.filters[name];
+			expect(answer?.status).toBe(200);
+			expect(answer?.body.data.map((row) => row.section_id)).toEqual(ids);
+		},
+	);
 
 	test('no `fields` (the whole row) answers 200', () => {
 		expect(out.whole.status).toBe(200);

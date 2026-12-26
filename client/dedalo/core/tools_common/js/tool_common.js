@@ -56,9 +56,10 @@
 // imports
 	import {data_manager} from '../../../core/common/js/data_manager.js'
 	import {get_instance, delete_instance} from '../../../core/common/js/instances.js'
-	import {dd_request_idle_callback} from '../../../core/common/js/events.js'
+	import {dd_request_idle_callback, get_unsaved_instances} from '../../../core/common/js/events.js'
 	import {common, create_source} from '../../../core/common/js/common.js'
 	import {ui} from '../../../core/common/js/ui.js'
+	import {retire_component} from '../../../core/component_common/js/component_common.js'
 	import {event_manager} from '../../../core/common/js/event_manager.js'
 	import {
 		ApiError,
@@ -75,6 +76,7 @@
 		printf,
 		open_window,
 		load_style,
+		report_record_write,
 		tool_css_url
 		} from '../../../core/common/js/utils/index.js'
 	import {render_error} from './render_tool_common.js'
@@ -657,6 +659,9 @@ tool_common.prototype.render = async function(options={}) {
 * @param {number} [options.timeout] - Per-attempt deadline in ms (data_manager default 5000)
 * @param {boolean|null} [options.busy_notice] - Whether the slow-call "busy" notice is shown
 *   (data_manager default: on, except for background actions and long timeouts)
+* @param {boolean} [options.writes_record=false] - true when the action changes a record in
+*   this request (not in a background job): the page that opened the tool's window then shows
+*   the change (report_record_write)
 * @returns {Promise<Object>} API envelope v2 `{ ok, request_id, data, error, ... }`
 */
 tool_common.prototype.tool_request = async function(options) {
@@ -701,14 +706,15 @@ tool_common.prototype.tool_request = async function(options) {
 		if (options.busy_notice!==undefined)	transport_options.busy_notice	= options.busy_notice
 
 	// request
-		const api_response = await data_manager.request({
+		const send = () => data_manager.request({
 			body : rqo,
 			...(url ? {url} : {}),
 			...transport_options
 		})
 
-
-	return api_response
+	return options.writes_record===true
+		? report_record_write(self.caller, send)
+		: send()
 }//end tool_request
 
 
@@ -771,7 +777,8 @@ export const wire_tool = function(tool_constructor, render_module) {
 * Lifecycle steps performed:
 *   1. Resolves optional args (`matrix_id`, `data_source`, `caller_dataframe`).
 *   2. Destroys any instances listed in `to_delete_instances`, removing them from
-*      `self.ar_instances` first (reverse iteration to keep indices stable).
+*      `self.ar_instances` first (reverse iteration to keep indices stable). An edit
+*      typed in one is saved before (component_common retire_component).
 *   3. Calls `get_instance(instance_options)` — returns the cached instance if the
 *      same key was already registered, or creates a new one.
 *   4. Adds the new instance to `self.ar_instances` if not already present (prevents
@@ -866,13 +873,10 @@ export const load_component = async function(options) {
 			for (let i = self.ar_instances.length - 1; i >= 0; i--) {
 				const current_instance = self.ar_instances[i]
 				if (to_delete_instances.includes(current_instance)) {
-					// remove from array of instances and destroy
+					// remove from array of instances and destroy, once what was typed in it is
+					// saved (the new one reads the record after this)
 					self.ar_instances.splice(i, 1)
-					await current_instance.destroy(
-						true, // delete_self
-						delete_dependencies, // delete_dependencies (default false: shallow)
-						false // remove_dom
-					)
+					await retire_component(current_instance, delete_dependencies)
 				}
 			}
 		}
@@ -2301,10 +2305,9 @@ const view_attach = async function(options) {
 *   - null: `open_window` falls back to 'new_tab'.
 *   Anything outside the grammar throws, naming the key.
 *
-* After the popup opens, a one-shot `focus` listener on the parent window fires
-* when the user returns (popup closed or alt-tabbed back) and refreshes the caller
-* to pick up any changes made in the tool window.  The 'blur' event is intentionally
-* NOT used because tool_upload triggers a blur when opening the native file-picker.
+* While the tool window is open the caller is refreshed after every write the tool
+* reports, and once when the user first returns to this page (open_window `on_blur`,
+* watch_window_saves; refresh_window_caller).
 *
 * URL length guard: URLs above 3 000 characters are flagged with a console warning
 * (some proxy/browser combinations silently truncate long URLs).
@@ -2418,35 +2421,41 @@ const view_window = async function(options) {
 		const tool_window	= open_window({
 			url			: url,
 			target		: window_name,
-			features	: parsed_windowFeatures || 'new_tab'
+			features	: parsed_windowFeatures || 'new_tab',
+			// the caller is read again after every write the tool reports (component saves,
+			// report_record_write) and once on the first return to this page
+			on_blur		: () => refresh_window_caller(caller)
 		})
 		if (!tool_window) {
 			console.error('view_window: popup blocked or failed to open');
 		}
-		// this window focus event (not use blur because tool_upload blurs on open file window)
-		// One-shot focus handler: fires when the user returns to the parent window
-		// (e.g. after closing the tool window) and triggers a caller refresh.
-		const fn_refresh_caller = function() {
-			window.removeEventListener('focus', fn_refresh_caller)
-			// refresh caller
-			// Note that in some situations, caller is not an instance like in grid_dd indexation button
-				if (caller && typeof caller.refresh==='function') {
-					// List-mode callers need a full re-render to reflect row changes;
-					// non-list callers only need a content refresh.
-					const render_level = (caller.mode==='list')
-						? 'full'
-						: 'content'
-					caller.refresh({
-						refresh_id_base_lang	: true,
-						render_level			: render_level
-					})
-				}
-		}
-		window.addEventListener('focus', fn_refresh_caller)
 
 
 	return tool_window
 }//end view_window
+
+
+
+/**
+* REFRESH_WINDOW_CALLER
+* Show again the caller of a tool opened in its own window (open_window on_blur).
+* A list needs a full render to show its rows; anything else only its content.
+* Some callers are not an instance (the indexation button of a dd_grid): nothing to do.
+* A field holding an edit not saved yet is left as it is: the refresh would drop the text.
+* @param {Object} caller
+* @returns {Promise<boolean>|undefined} the refresh, so the watch can wait for it and retry
+*/
+const refresh_window_caller = function(caller) {
+
+	if (typeof caller?.refresh!=='function' || get_unsaved_instances().includes(caller)) {
+		return undefined
+	}
+
+	return caller.refresh({
+		refresh_id_base_lang	: true,
+		render_level			: caller.mode==='list' ? 'full' : 'content'
+	})
+}//end refresh_window_caller
 
 
 

@@ -19,10 +19,12 @@
  *      shipped single-unit set pins the layout root, so any other is refused;
  *  RCY-321 — the unwritable-root remedy follows the pin (never "move
  *      DEDALO_BACKUP_PATH" where the pin check would refuse the move).
+ *  RDA-077 — a backup root on another filesystem is refused with the other location
+ *      refusals, before the download, and no refusal prescribes a mount there.
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { projectRoot } from '../../src/config/env.ts';
@@ -36,6 +38,7 @@ import {
 import type { InstallAnswers } from '../../src/core/install/install_plan.ts';
 import { parseWritableRootsManifest } from '../../src/core/install/writable_roots.ts';
 import {
+	assertSwapPreconditions,
 	resolveBackupRootOrRefuse,
 	SWAP_LOCATION_REFUSALS,
 	type SwapLocationRefusal,
@@ -180,6 +183,47 @@ describe('the code-backup root the swap uses is the one the supervisor reads (RC
 		expect(parseWritableRootsManifest(JSON.stringify(bad))).toBe(
 			'code_backup_root is not an absolute path',
 		);
+	});
+});
+
+/**
+ * RDA-077 — the swap renames the tree into the backup root. `/dev` is a real other
+ * filesystem on every host the suite runs on, so no device is faked.
+ */
+describe('a backup root on another filesystem is refused before anything runs (RDA-077)', () => {
+	const instance = join(scratch, 'one_filesystem');
+	const tree = join(instance, 'dedalo');
+	mkdirSync(tree, { recursive: true });
+	const preconditions = (backupRoot: string): string => {
+		try {
+			return assertSwapPreconditions(tree, {
+				backupRoot,
+				writableRootsManifest: '',
+				channel: 'tree_swap',
+			});
+		} catch (error) {
+			return String((error as Error).message);
+		}
+	};
+
+	test('the pre-download battery refuses it, whether the folder exists or not', () => {
+		expect(statSync('/dev').dev).not.toBe(statSync(tree).dev);
+		for (const root of ['/dev', '/dev/zz_absent/code']) {
+			const refusal = preconditions(root);
+			expect(refusal).toContain('is on another filesystem than the code tree');
+			expect(refusal).toContain('copy them there');
+		}
+	});
+
+	test('control: a root on the tree filesystem, absent yet, passes', () => {
+		const root = join(instance, 'backups', 'code');
+		expect(preconditions(root)).toBe(root);
+	});
+
+	test('no location refusal sends the operator to a mount the swap refuses', () => {
+		const elsewhere = supervisorBackupRootRefusal('/srv/elsewhere/code', '', false);
+		expect(elsewhere).toContain('no other storage mounted there');
+		expect(elsewhere).not.toMatch(/mount (it|that|writable)/);
 	});
 });
 

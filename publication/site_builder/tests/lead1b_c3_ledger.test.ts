@@ -34,14 +34,14 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { apply, type ExecResult, type PathFacts, type ProvisionIo } from '../src/provision/apply';
-import { derive, markerContent, type InstanceLayout, type InstanceManifest } from '../src/provision/layout';
-import { type Action, type HostState, markedRoots, markerPath, observedPaths, plan } from '../src/provision/plan';
 import { ledgerOrdinals } from '../src/provision/identities';
+import { derive, type InstanceLayout, type InstanceManifest, markerContent } from '../src/provision/layout';
+import { type Action, type HostState, markedRoots, markerPath, observedPaths, plan } from '../src/provision/plan';
 import { removalPlan } from '../src/provision/remove';
 import { renderAll } from '../src/provision/render';
 import { parseManifest } from '../src/provision/schema';
-import { caught, gateManifestDoc, identityName, loadRule, type AgentLedger, type LedgerAccount, type LedgerGroup } from './support/lead1b_contract';
 import { type FakeAccount, fakeLedger, useraddAccount, usermodAccount } from './support/fake_accounts';
+import { type AgentLedger, caught, gateManifestDoc, identityName, type LedgerAccount, type LedgerGroup, loadRule } from './support/lead1b_contract';
 
 const prefixes: string[] = [];
 afterAll(() => {
@@ -481,6 +481,9 @@ function makeIo(s: Omit<Synthetic, 'io'>): ProvisionIo {
         mode: recorded?.mode ?? entry.mode & 0o7777,
         owner: recorded?.owner ?? 'root',
         group: recorded?.group ?? 'root',
+        ino: entry.ino,
+        size: entry.size,
+        mtimeMs: entry.mtimeMs,
       };
     },
     readFile(path: string): string | null {
@@ -604,7 +607,9 @@ function observe(s: Synthetic): HostState {
       ...(facts.type === 'file' && !path.startsWith(`${secretsDir}/`) ? { content: readFileSync(real, 'utf8') } : {}),
       ...(facts.type === 'symlink' ? { target: readlinkSync(real) } : {}),
       ...(facts.type === 'dir' ? { empty: readdirSync(real).length === 0 } : {}),
-      mtimeMs: lstatSync(real).mtimeMs,
+      ino: facts.ino,
+      size: facts.size,
+      mtimeMs: facts.mtimeMs,
     };
   }
   return {

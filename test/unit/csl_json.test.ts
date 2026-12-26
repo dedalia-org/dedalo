@@ -15,6 +15,7 @@ import {
 	cslDate,
 	cslDoiIri,
 	cslNames,
+	cslUnreadNameParts,
 	cslZoteroIdentity,
 	cslZoteroKey,
 	parseCslJson,
@@ -56,6 +57,28 @@ describe('cslNames', () => {
 		).toEqual(['Museo Nacional', 'Jane Smith', 'Solo', 'Only']);
 	});
 
+	test('the particle and the suffix Zotero writes apart are part of the name (RDA-910)', () => {
+		const cases: [Record<string, unknown>, string][] = [
+			[{ given: 'Vincent', 'non-dropping-particle': 'van', family: 'Gogh' }, 'Vincent van Gogh'],
+			[{ given: 'Simone', 'dropping-particle': 'de', family: 'Beauvoir' }, 'Simone de Beauvoir'],
+			[
+				{ given: 'A', 'dropping-particle': 'de', 'non-dropping-particle': 'la', family: 'B' },
+				'A de la B',
+			],
+			[{ given: 'Jean', 'dropping-particle': "d'", family: 'Alembert' }, "Jean d'Alembert"],
+			[{ given: 'Martin Luther', family: 'King', suffix: 'Jr.' }, 'Martin Luther King Jr.'],
+			[{ given: 'A', family: 'B', suffix: 'Jr.', 'comma-suffix': true }, 'A B, Jr.'],
+		];
+		for (const [name, text] of cases) {
+			expect(cslNames([name])).toEqual([text]);
+			expect(cslUnreadNameParts([name])).toEqual([]);
+		}
+		expect(cslUnreadNameParts([{ family: 'B', 'zz-title': 'Sir', multi: {}, blank: '' }])).toEqual([
+			'zz-title',
+		]);
+		expect(cslNames([{ suffix: 'Jr.' }])).toHaveProperty('refusal');
+	});
+
 	test('a name with no part, and a non-list, are refused', () => {
 		expect(cslNames([{}])).toHaveProperty('refusal');
 		expect(cslNames('Smith')).toHaveProperty('refusal');
@@ -82,6 +105,24 @@ describe('cslDate', () => {
 		expect((refused as { refusal: string }).refusal).toContain('circa 1900');
 		expect(cslDate({ 'date-parts': [[]] }, true)).toHaveProperty('refusal');
 		expect(cslDate({ 'date-parts': [['c.1900']] }, true)).toHaveProperty('refusal');
+		// a month or day that cannot be read is not dropped from a date said to be imported
+		for (const parts of [
+			[1998, 'June'],
+			[1998, 6, '3rd'],
+			[1998, null, 3],
+			[1998, 6.5],
+		]) {
+			expect(cslDate({ 'date-parts': [parts] }, true)).toEqual({
+				refusal: 'the date has a month or a day that is not a number',
+			});
+			expect(cslDate({ 'date-parts': [[1997], parts] }, true)).toEqual({
+				refusal: 'the date range end has a month or a day that is not a number',
+			});
+		}
+		expect(cslDate({ 'date-parts': [[1998, '', null]] }, true)).toEqual({
+			item: { start: { year: 1998 } },
+			notices: [],
+		});
 	});
 
 	test('a range end is kept for a range component, dropped with a notice otherwise', () => {
@@ -93,6 +134,24 @@ describe('cslDate', () => {
 		const single = cslDate(range, false) as { item: unknown; notices: string[] };
 		expect(single.item).toEqual({ start: { year: 2010 } });
 		expect(single.notices).toHaveLength(1);
+	});
+
+	test('a qualifier beside date-parts is said, never lost (RDA-1436)', () => {
+		const date = { 'date-parts': [[1900]] };
+		const notices = (extra: object) =>
+			(cslDate({ ...date, ...extra }, true) as { item: unknown; notices: string[] }).notices;
+		for (const circa of [true, 1, '1', 'true']) {
+			expect(notices({ circa })).toEqual([
+				"the date is approximate ('circa') — it was imported as an exact date",
+			]);
+		}
+		for (const circa of [false, 0, '', null]) expect(notices({ circa })).toHaveLength(0);
+		expect(notices({ literal: 'late 1900' })).toEqual([
+			"the date's 'literal' ('late 1900') was not imported",
+		]);
+		expect(cslDate({ ...date, circa: true }, true)).toMatchObject({
+			item: { start: { year: 1900 } },
+		});
 	});
 
 	test('season: a clock time is the time; a CSL season is NOT (PHP read "1" as hour 1)', () => {

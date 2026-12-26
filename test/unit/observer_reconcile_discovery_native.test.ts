@@ -24,6 +24,7 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { getCounters } from '../../src/core/api/counter_store.ts';
+import { runMessage } from '../../src/core/area_maintenance/run_message.ts';
 
 /** Seed-shipped tipo, spelled so the census sees a reference, not a binding. */
 const seed = <T extends string, N extends number>(tld: T, id: N): `${T}${N}` => `${tld}${id}`;
@@ -35,6 +36,7 @@ import {
 	expandTuplesByHostSections,
 	expandTuplesByIndexSections,
 	isCoveredReconcileEdge,
+	observerMirrorsReport,
 	type ReconcileIO,
 	type ReconcileRecord,
 	type ReconcileTuple,
@@ -615,29 +617,40 @@ describe('expandTuplesByHostSections', () => {
 		expect(out[2]?.law).toEqual(copyLaw);
 	});
 
-	test('law (c) and refused tuples are NOT fanned out by declaration', async () => {
-		const asked: string[] = [];
+	test('law (c) with data_from_field fans out too: a face reached only through an equivalent is in no index row (RDA-176)', async () => {
+		const law: ExternalLaw = {
+			kind: 'inverse_search',
+			observerTipo: 'observer1',
+			componentToSearch: 'c1',
+			sectionToSearch: 'all',
+			dataFromField: ['peer1'],
+		};
 		const out = await expandTuplesByHostSections(
-			[
-				tuple(),
-				tuple({
-					observerTipo: 'rf',
-					law: {
-						kind: 'refused',
-						observerTipo: 'rf',
-						reason: 'both_sublaws',
-						detail: '',
-						counters: [],
-					},
-				}),
-			],
+			[tuple({ hostSection: 'real1', law })],
+			async () => ['real1', 'virtual1'],
+		);
+		expect(out.map((t) => t.hostSection)).toEqual(['real1', 'virtual1']);
+	});
+
+	test('a law (c) without equivalents is fanned out too (RDA-1640); a refused tuple is NOT', async () => {
+		const asked: string[] = [];
+		const refused = {
+			kind: 'refused',
+			observerTipo: 'rf',
+			reason: 'both_sublaws',
+			detail: '',
+			counters: [],
+		} as const;
+		const plain = tuple();
+		const out = await expandTuplesByHostSections(
+			[plain, tuple({ observerTipo: 'rf', law: refused })],
 			async (observerTipo) => {
 				asked.push(observerTipo);
 				return ['elsewhere'];
 			},
 		);
-		expect(asked).toEqual([]);
-		expect(out.length).toBe(2);
+		expect(asked).toEqual([plain.observerTipo]);
+		expect(out.slice(2)).toEqual([{ ...plain, hostSection: 'elsewhere' }]);
 	});
 });
 
@@ -711,6 +724,30 @@ describe('reconcileObserverMirrors (stubbed IO)', () => {
 		expect(spy.recomputeCalls.length).toBe(0);
 		expect(lines.join('\n')).toContain('REFUSED');
 		expect(lines.join('\n')).toContain('set_observed_data');
+	});
+
+	test('the REGISTRY door lists what nothing judged as drift no apply repairs, never as agreement (RDA-1656)', async () => {
+		const refusedLaw = stubIO({}, freshSpy(), [edge()], {
+			set_observed_data: {},
+			component_to_search: ['test6230'],
+		});
+		const hostless = stubIO({}, freshSpy(), [edge({ hostSection: undefined })]);
+		for (const [io, reason] of [
+			[refusedLaw, 'observed_data_malformed'],
+			[hostless, 'host_unresolved'],
+		] as const) {
+			for (const apply of [false, true]) {
+				const report = await observerMirrorsReport({ apply, actorUserId: 938102 }, io);
+				expect(report.detail.held).toEqual([expect.objectContaining({ reason })]);
+				expect([report.drift, report.applied], reason).toEqual([1, 0]);
+				const message = runMessage('observer_mirrors', apply, report);
+				expect(message, reason).not.toContain('agree');
+				expect(message, reason).toContain('unresolved: held 1');
+			}
+		}
+		// control: a judged, clean mirror is agreement
+		const clean = await observerMirrorsReport({ apply: false }, stubIO({}, freshSpy(), [edge()]));
+		expect(runMessage('observer_mirrors', false, clean)).toContain('agree');
 	});
 
 	test('UNPROVISIONED host: the tuple exists but is skipped loudly, nothing recomputed', async () => {
@@ -894,8 +931,8 @@ describe('observer reconcile extraction is rewired (static)', () => {
 	test('the injected IO defaults to the real one — callers stay unchanged', () => {
 		expect(RECONCILE_SOURCE).toContain('io: ReconcileIO = defaultReconcileIO');
 		// Both production callers still pass options only.
-		const cli = readFileSync(join(REPO_ROOT, 'scripts/observer_reconcile.ts'), 'utf-8');
-		expect(cli).toContain('reconcileObserverMirrors({');
+		const cli = readFileSync(join(REPO_ROOT, 'scripts/lib/observer_reconcile_cli.ts'), 'utf-8');
+		expect(cli).toContain('reconcileObserverMirrors(options)');
 		const updater = readFileSync(join(REPO_ROOT, 'src/core/update/engine.ts'), 'utf-8');
 		expect(updater).toContain('reconcileObserverMirrors({');
 	});

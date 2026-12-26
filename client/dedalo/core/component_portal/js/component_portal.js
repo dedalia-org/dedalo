@@ -45,7 +45,7 @@
 
 
 // imports
-	import {clone,object_to_url_vars, open_window, get_section_id_from_tipo} from '../../common/js/utils/index.js'
+	import {clone,object_to_url_vars, open_window, get_section_id_from_tipo, report_record_write} from '../../common/js/utils/index.js'
 	import {event_manager} from '../../common/js/event_manager.js'
 	import {dd_request_idle_callback} from '../../common/js/events.js'
 	import {get_instance} from '../../common/js/instances.js'
@@ -54,6 +54,7 @@
 	import {
 		common,
 		set_context_vars,
+		note_built_show_interface,
 		get_columns_map,
 		build_autoload,
 		create_source,
@@ -67,7 +68,7 @@
 		create_callers,
 		create_search_callers
 	} from '../../common/js/common.js'
-	import {component_common, init_events_subscription, check_unsaved_data} from '../../component_common/js/component_common.js'
+	import {component_common, init_events_subscription, check_unsaved_data, forget_refused_edits, is_lasting_refusal} from '../../component_common/js/component_common.js'
 	import {DATAFRAME_TYPE} from '../../component_common/js/dataframe.js'
 	import {paginator} from '../../paginator/js/paginator.js'
 	import {render_edit_component_portal, can_open_target} from '../../component_portal/js/render_edit_component_portal.js'
@@ -76,7 +77,9 @@
 	// the ONE picker module: its channel prefix and its wiring call. Nothing about the
 	// picker (mode, channel name, publisher, selection cap) is re-declared here.
 	import {PICKER_LINK_CHANNEL_PREFIX, attach_picker} from '../../area_thesaurus/js/thesaurus_picker.js'
-	import {response_data, request_failed, request_skipped} from '../../common/js/api_error.js'
+	import {is_api_error, response_data, request_failed, request_skipped} from '../../common/js/api_error.js'
+	import {error_text} from '../../common/js/render_api_error.js'
+	import {has_ended} from '../../common/js/lifecycle.js'
 	import {handle_api_error} from '../../common/js/error_dispatch.js'
 	import {max_page_limit} from '../../common/js/sqo_limit.js'
 	import {can_view_sort, can_save_view_order} from '../../component_portal/js/drag_and_drop.js'
@@ -139,9 +142,6 @@
 *   @var {boolean} view_order_changing     - True while a set_view_order / save_view_order
 *                                              is in flight: a second one is refused, never
 *                                              run beside it (single flight).
-*   @var {boolean|null} delete_diffusion_records - When true, deleting a linked record also
-*                                              triggers diffusion record deletion (default true
-*                                              in delete_linked_record).
 */
 export const component_portal = function() {
 
@@ -187,9 +187,6 @@ export const component_portal = function() {
 	this.view_order				= null
 	// view_order_changing. Single-flight guard of set_view_order / save_view_order
 	this.view_order_changing	= false
-
-	// delete_diffusion_records bool (on delete record, check this value)
-	this.delete_diffusion_records = null
 }//end component_portal
 
 
@@ -787,6 +784,56 @@ export const merge_fixed_filter_sqo = function(context, fresh_request_config) {
 
 
 /**
+* LAST_PAGE_OFFSET
+* The offset to read instead of one at or past the end of the rows (their number shrank
+* since: an unlink, a deleted record), or null when the page read exists.
+* @param {Object|null|undefined} pagination - {total, offset, limit} the server answered.
+* @returns {number|null}
+*/
+export const last_page_offset = function(pagination) {
+
+	const total		= Number(pagination?.total)
+	const offset	= Number(pagination?.offset)
+	const limit		= Number(pagination?.limit)
+
+	if (!(total>0) || !(limit>0) || !(offset>=total)) {
+		return null
+	}
+
+	return Math.floor((total - 1) / limit) * limit
+}//end last_page_offset
+
+
+
+/**
+* LOAD_EXISTING_PAGE
+* build_autoload, and once more on the last page when the page asked for no longer exists.
+* @param {Object} self - Portal instance.
+* @returns {Promise<Object|null|false>} What build_autoload answers.
+*/
+const load_existing_page = async function(self) {
+
+	const api_response = await build_autoload(self)
+	if (!api_response) {
+		return api_response
+	}
+
+	const own		= response_data(api_response)?.data?.find?.(el => el.tipo===self.tipo
+		&& el.section_tipo===self.section_tipo
+		&& String(el.section_id)===String(self.section_id)
+	)
+	const offset	= last_page_offset(own?.pagination)
+	if (offset===null || !self.rqo?.sqo) {
+		return api_response
+	}
+	self.rqo.sqo.offset = offset
+
+	return build_autoload(self)
+}//end load_existing_page
+
+
+
+/**
 * BUILD
 * Loads server data (context + data) when `autoload=true`, then resolves all
 * instance state that depends on context: RQO, columns_map, paginator, show_interface
@@ -939,14 +986,16 @@ component_portal.prototype.build = async function(autoload=false) {
 			// the echo is dropped and the rqo (stamped by sync_view_order_sqo above) is
 			// read instead — the rows, the header arrows and the order indicator always
 			// show the order the rows were READ in. One gate for every echo path.
-				if (self.tmp_api_response && echo_hides_view_order(self)) {
+			// An echo with NO context is the answer of a save that was stored but could
+			// not be read back (record.saved_answer_incomplete): the field reads itself.
+				if (self.tmp_api_response && (echo_hides_view_order(self) || echo_without_context(self.tmp_api_response))) {
 					delete self.tmp_api_response
 				}
 
 			// build_autoload
 			// Unified loader: sends the RQO to the API, handles login-expired and
 			// network-error cases, and returns the raw api_response or null/false.
-				const api_response = await build_autoload(self)
+				const api_response = await load_existing_page(self)
 
 				// server: wrong response
 				if (!api_response) {
@@ -965,6 +1014,11 @@ component_portal.prototype.build = async function(autoload=false) {
 			// render repopulates it). The rows a record window holds are NOT torn down
 			// here: its next content render retires them, adopting or flushing first.
 				await destroy_unwindowed_dependencies(self)
+
+				// destroyed during that teardown: nothing left to fill (as build_autoload)
+				if (has_ended(self)) {
+					return false
+				}
 
 			// set Context
 				// Context is preserved when it was already set before this build cycle.
@@ -1376,6 +1430,7 @@ const compose_show_interface = function(self) {
 		}
 
 	self.show_interface = show_interface
+	note_built_show_interface(self)
 
 
 	return show_interface
@@ -1634,11 +1689,17 @@ const link_records_locked = async function(self, values, options={}) {
 	// caller reaches 2 and the pick is refused outright. Removes first leaves the
 	// resulting count at 1, which the cap accepts.
 	// Frozen to prevent accidental mutation after this point.
-		const changed_data = remove_changes.concat(accepted.map(value => Object.freeze({
-			action	: 'insert',
-			id		: null,
-			value	: value
-		})))
+	// (!) A NEW LINK HAS NO ITEM ID: a locator copied from another list (a row dragged
+	// between portals) carries that list's `id` and position, and the server refuses a
+	// second item under an id this component already uses (item-id law; RDA-939).
+		const changed_data = remove_changes.concat(accepted.map(value => {
+			const {id: _source_id, paginated_key: _source_key, ...link} = value
+			return Object.freeze({
+				action	: 'insert',
+				id		: null,
+				value	: link
+			})
+		}))
 
 	// debug
 		if(SHOW_DEBUG===true) {
@@ -1670,6 +1731,14 @@ const link_records_locked = async function(self, values, options={}) {
 			console.error('Invalid API response on link_records:', api_response);
 			for (let i = 0; i < accepted.length; i++) {
 				refused.push({locator: accepted[i], reason: 'api_error'})
+			}
+			// refused for good: the whole gesture is taken back, the removes of a replace
+			// with it (sent later they would delete the value with nothing in its place)
+			if (is_lasting_refusal(api_response?.error)) {
+				forget_refused_edits(self, changed_data)
+				const kept = self.data.entries || []
+				const lost = replace_entries.filter(entry => !kept.some(el => el.id===entry.id))
+				self.data.entries = [...lost, ...kept]
 			}
 			return {linked: [], refused: refused, total: self.total ?? null}
 		}
@@ -2390,6 +2459,7 @@ component_portal.prototype.navigate = async function(options) {
 	// owner row lock, before the first mutation (the callback)
 		const release_rows = await lock_rows(self)
 		if (!release_rows) {
+			self.paginator?.end_turn?.() // no render comes to unlock the strip
 			return false
 		}
 		try {
@@ -2436,6 +2506,7 @@ const navigate_locked = async function(self, options) {
 
 		if (!container) {
 			console.error('Error on navigate: container not found. self.node:', self.node);
+			self.paginator?.end_turn?.()
 			return false
 		}
 
@@ -2495,7 +2566,8 @@ component_portal.prototype.delete_locator = function(locator, ar_properties) {
 
 	const self = this
 
-	return data_manager.request({
+	// no component save: a page that opened this window is told here (RDA-1456)
+	return report_record_write(self, () => data_manager.request({
 		body : {
 			action	: 'delete_locator',
 			dd_api	: 'dd_component_portal_api', // component_portal
@@ -2512,7 +2584,7 @@ component_portal.prototype.delete_locator = function(locator, ar_properties) {
 		},
 		retries : 1, // one try only
 		timeout : 10 * 1000 // 10 secs waiting response
-	})
+	}))
 }//end delete_locator
 
 
@@ -3014,6 +3086,19 @@ const echo_hides_view_order = function(self) {
 
 
 /**
+* ECHO_WITHOUT_CONTEXT
+* Whether a save response carries no component context: nothing to build from.
+* @param {Object} api_response
+* @returns {boolean}
+*/
+const echo_without_context = function(api_response) {
+
+	return !(response_data(api_response)?.context?.length > 0)
+}//end echo_without_context
+
+
+
+/**
 * FIND_COLUMN
 * The columns_map entry (sub-columns included) whose tipo is `tipo`.
 * @param {Array|null} columns_map
@@ -3217,11 +3302,8 @@ const unlink_record_locked = async function(self, locator) {
 * Implementation: a lightweight section instance is spun up in 'list' mode (`id_variant:
 * 'delete_section'` ensures a unique instance key so it does not collide with any
 * existing editor instance for the same section_id).  The section's `delete_section`
-* method handles the SQO-based record lookup, confirmation dialog, and diffusion
-* propagation.  The temporary section instance is destroyed immediately after.
-*
-* `delete_diffusion_records` defaults to `true` (propagates to the diffusion/MariaDB
-* layer) unless overridden via `self.delete_diffusion_records`.
+* method handles the SQO-based record lookup; the server withdraws the record's published
+* copy with it.  The temporary section instance is destroyed immediately after.
 *
 * @param {Object} options                - Delete parameters.
 * @param {string} options.section_tipo   - Ontology tipo of the target section.
@@ -3237,10 +3319,6 @@ component_portal.prototype.delete_linked_record = async function(options) {
 		const section_id		= options.section_id
 		const section_tipo		= options.section_tipo
 		// const caller_dataframe	= options.caller_dataframe || null
-
-	// delete_diffusion_records
-	// Defaults to true so that deleting a linked record also cleans up its diffusion entries.
-		const delete_diffusion_records = self.delete_diffusion_records ?? true
 
 	// create the instance of the section called by the row of the portal,
 	// section will be in list because it's not necessary get all data, only the instance context to be deleted it.
@@ -3272,10 +3350,8 @@ component_portal.prototype.delete_linked_record = async function(options) {
 
 	// call to the section and delete it
 		const delete_section_result = await section.delete_section({
-			sqo							: sqo,
-			delete_mode					: 'delete_record',
-			// caller_dataframe			: caller_dataframe,
-			delete_diffusion_records	: delete_diffusion_records
+			sqo			: sqo,
+			delete_mode	: 'delete_record'
 		})
 
 	// destroy section after use it
@@ -3870,6 +3946,9 @@ const position_thesaurus_pane = function(self, pane, options={}) {
 *
 * @param {Object} self - The `component_portal` instance (module-private function).
 * @param {HTMLElement} pane - The `.thesaurus_pane` node built by the tree view.
+* A build that fails, whichever way, is DROPPED with its reason left in the pane: the next open
+* asks the server again (toggle_thesaurus_pane reuses only an area that was mounted).
+*
 * @returns {Promise<boolean>} true when the pane holds a wired picker.
 */
 const build_thesaurus_pane = async function(self, pane) {
@@ -3891,10 +3970,11 @@ const build_thesaurus_pane = async function(self, pane) {
 		// one picker area per caller; what it builds carries the same scope
 		const area_key		= `${area_model}_${area_tipo}_picker_${self.id}`
 
+	let area = null
 	try {
 
 		// instance. The standard door — same as any declared element
-			const area = await get_instance({
+			area = await get_instance({
 				model			: area_model,
 				tipo			: area_tipo,
 				section_tipo	: area_tipo,
@@ -3932,7 +4012,12 @@ const build_thesaurus_pane = async function(self, pane) {
 					tree_scope		: area_key
 				}
 			})
-			await area.build(true)
+			// (!) a refused or lost read does not throw: build answers false and keeps the
+			// reason in build_error
+			if (await area.build(true)!==true) {
+				await drop_failed_pane(self, pane, area, area.build_error)
+				return false
+			}
 
 		// (!) NOT in self.ar_instances. The area's lifetime is the PANE's, not the
 		// component's refresh cycle. Every successful pick runs self.refresh(), and
@@ -3961,25 +4046,59 @@ const build_thesaurus_pane = async function(self, pane) {
 		// picker that just fails to open teaches nothing; the second case in
 		// particular is an ontology configuration the operator can act on.
 		console.error('Error building the thesaurus pane:', error);
-		// (!) plain DOM, not ui.create_dom_element: `ui` is not imported in this
-		// module, and reaching for it here threw a ReferenceError from inside the
-		// very catch meant to report the failure — turning a named refusal into a
-		// second, uglier crash.
-		const status = error?.status ?? error?.response?.status ?? null
-		const message = document.createElement('div')
-		message.classList.add('thesaurus_pane_error','warning')
-		message.textContent = status===409
-			? (get_label.picker_no_hierarchy || 'picker_no_hierarchy')
-			: status===403
-				? (get_label.picker_not_authorized || 'picker_not_authorized')
-				: (get_label.error || 'Error')
-		pane.append(message)
+		await drop_failed_pane(self, pane, area, error)
 		return false
 	}
 
 
 	return true
 }//end build_thesaurus_pane
+
+
+
+/**
+* PANE_FAILURE_TEXT
+* @param {Error|null} error - the ApiError of the refused read, or what the build threw
+* @returns {string}
+*/
+const pane_failure_text = (error) => {
+
+	// the two refusals of the server's picker (area/read.ts emptyPickerRefusal)
+	if (error?.code==='resource.conflict') {
+		return get_label.picker_no_hierarchy || 'picker_no_hierarchy'
+	}
+	if (error?.code==='perm.denied') {
+		return get_label.picker_not_authorized || 'picker_not_authorized'
+	}
+
+	return is_api_error(error)
+		? error_text(error)
+		: (get_label.error || 'Error')
+}//end pane_failure_text
+
+
+
+/**
+* DROP_FAILED_PANE
+* Leaves the pane with the reason of the failure and nothing else: no area, no picker.
+* (!) plain DOM, not ui.create_dom_element: `ui` is not imported in this module.
+* @param {Object} self - The `component_portal` instance (module-private function).
+* @param {HTMLElement} pane
+* @param {Object|null} area - The area instance, null when it was never made
+* @param {Error|null} error
+* @returns {Promise<void>}
+*/
+const drop_failed_pane = async function(self, pane, area, error) {
+
+	const message = document.createElement('div')
+	message.classList.add('thesaurus_pane_error','warning')
+	message.textContent = pane_failure_text(error)
+	pane.replaceChildren(message)
+
+	self.thesaurus_area	= null
+	self.picker			= null
+	await area?.destroy(true, true, true)
+}//end drop_failed_pane
 
 
 

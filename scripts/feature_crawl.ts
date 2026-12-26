@@ -97,6 +97,13 @@ import {
 	watchApiFailures,
 } from './lib/browser_probe.ts';
 import { renderCrawlReport } from './lib/crawl_report.ts';
+import {
+	emptyWalkProblems,
+	flagProblems,
+	type ServedInstance,
+	unknownNames,
+	valuedComponents,
+} from './lib/crawl_selection.ts';
 
 const args = Bun.argv.slice(2);
 const flag = (name: string): string | undefined => {
@@ -124,6 +131,27 @@ if (
 	console.error(
 		'--audit needs --i-know-this-is-staging, --url <origin>, --entity <name> and --as <user,…>',
 	);
+	process.exit(2);
+}
+// Refused before anything starts: a misspelled name selected nothing and exited 0 (RDA-228).
+const PERSONA_NAMES: readonly string[] = ['root', 'admin', 'editor'];
+const askedJourneys = list('--journey');
+const usageProblems = [
+	...flagProblems(args, {
+		valued: [
+			...['--persona', '--only', '--max', '--concurrency', '--journey', '--out', '--shots'],
+			...['--port', '--url', '--entity', '--as'],
+		],
+		bare: [
+			...['--no-journeys', '--headful', '--strict', '--update', '--audit'],
+			'--i-know-this-is-staging',
+		],
+	}),
+	...unknownNames('--persona', list('--persona'), PERSONA_NAMES),
+	...unknownNames('--journey', askedJourneys, Object.keys(JOURNEYS)),
+];
+if (usageProblems.length > 0) {
+	for (const problem of usageProblems) console.error(problem);
 	process.exit(2);
 }
 const PAGE_TIMEOUT = 60_000;
@@ -189,7 +217,7 @@ const ALL_GATE_PERSONAS: { name: string; userId: number; username: string }[] = 
 	},
 ];
 const GATE_PERSONAS = ALL_GATE_PERSONAS.filter((p) =>
-	(list('--persona') ?? ['root', 'admin', 'editor']).includes(p.name),
+	(list('--persona') ?? PERSONA_NAMES).includes(p.name),
 );
 const PERSONAS = audit ? await auditPersonas(auditUsers) : GATE_PERSONAS;
 /** Sessions this run minted — destroyed at the end (audit: on the real store). */
@@ -200,6 +228,9 @@ let pagesVisited = 0;
 /** pages failing each posture rule (`persona:tipo:mode`), judged against the budget */
 const postureSeen = new Map<string, Set<string>>();
 let checksRun = 0;
+/** what the run really walked, judged at the end (emptyWalkProblems) */
+const offeredTipos = new Set<string>();
+const journeysRun = new Set<string>();
 const pendingShots: Promise<void>[] = [];
 /** audit: every non-read request the guard aborted, `persona tipo: action model` */
 const auditBlocked: string[] = [];
@@ -277,6 +308,15 @@ const floor = JSON.parse(readFileSync(inventoryFile, 'utf8')) as CrawlInventory;
 const observed = { pages: pagesVisited, checks: checksRun };
 const shortfalls = audit || narrowed ? [] : crawlCoverageShortfalls(floor, observed);
 for (const s of shortfalls) console.log(`FAIL  coverage\n      ${s} (${CRAWL_INVENTORY_PATH})`);
+// a run that walked nothing (or not what it was asked for) is red in every mode, audit included
+const unwalked = emptyWalkProblems({
+	pages: pagesVisited,
+	journeys: journeysRun,
+	offered: offeredTipos,
+	only: onlyTipos,
+	journey: askedJourneys,
+});
+for (const problem of unwalked) console.log(`FAIL  selection\n      ${problem}`);
 // page posture: per-rule page counts against the shrink-only budget (the gate's; an audit reports)
 const postureFile = join(import.meta.dir, '..', CRAWL_POSTURE_PATH);
 const postureBudget: CrawlPostureBudget | null = existsSync(postureFile)
@@ -295,7 +335,8 @@ for (const o of overruns) {
 if (audit || postureBudget === null)
 	for (const [rule, count] of Object.entries(postureCounts).sort())
 		console.log(`posture ${rule}: ${count} pages`);
-const red = unexpected.length + stale.length + shortfalls.length + overruns.length;
+const red =
+	unexpected.length + stale.length + shortfalls.length + overruns.length + unwalked.length;
 if (args.includes('--update')) {
 	if (audit || narrowed || red > 0)
 		console.log(`--update REFUSED: only a green FULL gate run banks ${CRAWL_INVENTORY_PATH}`);
@@ -339,7 +380,11 @@ if (outDir) {
 if (outDir)
 	writeFileSync(
 		join(outDir, 'crawl_report.json'),
-		JSON.stringify({ audit, pagesVisited, checksRun, findings, stale, auditBlocked }, null, '\t'),
+		JSON.stringify(
+			{ audit, pagesVisited, checksRun, findings, stale, unwalked, auditBlocked },
+			null,
+			'\t',
+		),
 	);
 process.exit(red === 0 ? 0 : 1);
 
@@ -365,6 +410,7 @@ async function crawlPersona(persona: (typeof PERSONAS)[number]): Promise<void> {
 	const targets = tree_datalist.filter((item) => {
 		if (seen.has(item.tipo)) return false;
 		seen.add(item.tipo);
+		offeredTipos.add(item.tipo);
 		return onlyTipos === undefined || onlyTipos.includes(item.tipo);
 	});
 	const sections = targets.filter((t) => t.model === 'section');
@@ -523,11 +569,14 @@ async function runJourneys(
 	persona: (typeof PERSONAS)[number],
 	isGlobalAdmin: boolean,
 ): Promise<void> {
-	const only = list('--journey');
 	for (const [name, journey] of Object.entries(JOURNEYS)) {
 		// journeys run on the suite only, where persona names are the gate's three
-		if (!journey.personas.includes(persona.name as PersonaName) || (only && !only.includes(name)))
+		if (
+			!journey.personas.includes(persona.name as PersonaName) ||
+			(askedJourneys && !askedJourneys.includes(name))
+		)
 			continue;
+		journeysRun.add(name);
 		const context = await browser.createBrowserContext();
 		if (!journey.anonymous) {
 			const token = createSession(
@@ -641,6 +690,7 @@ async function oracle(
 			urlFor(section, 'edit', fixture.CRAWL_RECORD_IN_B, null),
 			fixture.CRAWL_RECORD_IN_B,
 		);
+		await expectServed(context, who, section, fixture.CRAWL_RECORD_IN_A);
 		// the list must hold the in-project record and never the other project's
 		const ids = await visit(context, who, section, 'list', urlFor(section, 'list', null, null));
 		checksRun++;
@@ -695,6 +745,45 @@ async function oracle(
 	}
 }
 
+/** The live components of `page` that show a stored value, of `sectionId` when given. */
+async function shownValues(page: Page, sectionId?: number): Promise<number> {
+	const served = await page.evaluate(async () => {
+		const spec = '/dedalo/core/common/js/instances.js'; // the page's own module, not a repo path
+		const { get_all_instances } = (await import(spec)) as { get_all_instances: () => unknown[] };
+		// biome-ignore lint/suspicious/noExplicitAny: live client instances
+		return (get_all_instances() as any[]).map((i) => ({
+			model: String(i.model),
+			section_id: i.section_id ?? null,
+			data: i.data ? { entries: JSON.parse(JSON.stringify(i.data.entries ?? null)) } : null,
+		})) as ServedInstance[];
+	});
+	// matched in Node by the locator law (loose-numeric section_id), not inline in the page
+	return valuedComponents(served).filter(
+		(i) =>
+			sectionId === undefined ||
+			isLocatorInArray({ section_id: sectionId } as never, [i as never], ['section_id']),
+	).length;
+}
+
+/**
+ * The oracle's positive control: the SAME reading, on a record this persona may read, finds
+ * values. Without it a predicate that matches nothing looks like a refusal that holds (RDA-220).
+ */
+async function expectServed(
+	context: BrowserContext,
+	who: string,
+	tipo: string,
+	sectionId: number,
+): Promise<void> {
+	const page = await context.newPage();
+	await gotoIdle(page, urlFor(tipo, 'edit', sectionId, null), PAGE_TIMEOUT);
+	await settle(page);
+	checksRun++;
+	if ((await shownValues(page, sectionId)) === 0)
+		add(who, tipo, 'oracle', 'control', 'a readable record shows no component value', page);
+	await closePage(page);
+}
+
 async function expectRefused(
 	context: BrowserContext,
 	who: string,
@@ -709,40 +798,18 @@ async function expectRefused(
 	await page.goto(url, { waitUntil: 'networkidle0', timeout: PAGE_TIMEOUT }).catch(() => {});
 	await settle(page);
 	checksRun++;
-	const pageState = await page.evaluate(async () => {
-		const spec = '/dedalo/core/common/js/instances.js'; // the page's own module, not a repo path
-		const { get_all_instances } = (await import(spec)) as { get_all_instances: () => unknown[] };
-		// biome-ignore lint/suspicious/noExplicitAny: live client instances
-		const valued = (get_all_instances() as any[])
-			.filter((i) => String(i.model).startsWith('component_') && i.data?.value?.length > 0)
-			.map((i) => ({ section_id: i.section_id }));
-		const refusal = document.querySelector('.no_access, .no_access_error') !== null;
-		return { valued, refusal };
-	});
-	// matched in Node by the locator law (loose-numeric section_id), not inline in the page
-	const state = {
-		refusal: pageState.refusal,
-		shown: pageState.valued.filter(
-			(i) =>
-				sectionId === undefined ||
-				isLocatorInArray({ section_id: sectionId } as never, [i as never], ['section_id']),
-		).length,
-	};
+	const shown = await shownValues(page, sectionId);
+	const refusal = await page.evaluate(
+		() => document.querySelector('.no_access, .no_access_error') !== null,
+	);
 	// ONE read of the page's API answers: the report takes them, the verdict reads the same list
 	const taken = await reportSignals(signals, who, tipo, `oracle_${check}`, page, true, (code) =>
 		code.startsWith('perm.'),
 	);
 	const permAnswer = taken.some((e) => e.code.startsWith('perm.'));
-	if (state.shown > 0)
-		add(
-			who,
-			tipo,
-			'oracle',
-			check,
-			`served ${state.shown} component value(s) it must refuse`,
-			page,
-		);
-	else if (!state.refusal && !permAnswer)
+	if (shown > 0)
+		add(who, tipo, 'oracle', check, `served ${shown} component value(s) it must refuse`, page);
+	else if (!refusal && !permAnswer)
 		add(who, tipo, 'oracle', check, 'no refusal shown (no .no_access and no perm.* answer)', page);
 	await closePage(page);
 }

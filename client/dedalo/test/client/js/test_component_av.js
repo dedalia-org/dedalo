@@ -9,8 +9,8 @@ import {get_instance} from '../../../core/common/js/instances.js'
 import {event_manager} from '../../../core/common/js/event_manager.js'
 import {is_empty} from '../../../core/component_common/js/component_common.js'
 import {ui} from '../../../core/common/js/ui.js'
-import {response_data} from '../../../core/common/js/api_error.js'
 import {render_running_build, is_own_job} from '../../../core/component_av/js/view_default_edit_av.js'
+import { assert_same_items, assert_saved, saved_entries, stored_entries } from './save_outcome.js'
 
 
 
@@ -271,14 +271,11 @@ describe(`COMPONENT_AV DATA OPERATIONS`, function() {
 			refresh			: false
 		})
 
-		assert.isOk(response, 'change_value expected response')
-		const saved = response_data(response)
-		if (saved) {
-			assert.isOk(saved, 'change_value payload expected ok')
-		}
-
-		// verify data was updated
-		assert.isOk(instance.data, 'data expected after change_value')
+		assert_saved(response, 'set_data')
+		assert_same_items(saved_entries(response, instance.tipo), new_value, 'the server echo')
+		const stored = await stored_entries(instance)
+		assert.isAbove(stored.length, 0, 'the server holds the new item')
+		assert_same_items(stored, new_value, 'the stored record')
 	});
 
 
@@ -287,24 +284,30 @@ describe(`COMPONENT_AV DATA OPERATIONS`, function() {
 
 		const entries = instance.data.entries || []
 
-		if (entries.length > 0) {
-			// modify existing entry
-			const updated_entry = {...entries[0]}
-			updated_entry.original_file_name = 'updated_test_file.mp4'
+		// the previous case left one, so an empty array here is a failure
+		assert.isAbove(entries.length, 0, 'a stored entry expected')
 
-			const changed_data = [Object.freeze({
-				action	: 'update',
-				id		: updated_entry.id || 1,
-				value	: updated_entry
-			})]
+		// modify existing entry
+		const updated_entry = {...entries[0]}
+		updated_entry.original_file_name = 'updated_test_file.mp4'
 
-			const response = await instance.change_value({
-				changed_data	: changed_data,
-				refresh			: false
-			})
+		const changed_data = [Object.freeze({
+			action	: 'update',
+			id		: updated_entry.id || 1,
+			value	: updated_entry
+		})]
 
-			assert.isOk(response, 'change_value update expected response')
-		}
+		const response = await instance.change_value({
+			changed_data	: changed_data,
+			refresh			: false
+		})
+
+		assert_saved(response, 'update')
+		assert.strictEqual(
+			(await stored_entries(instance))[0]?.original_file_name,
+			'updated_test_file.mp4',
+			'the stored record holds the updated name'
+		)
 	});
 
 
@@ -313,23 +316,28 @@ describe(`COMPONENT_AV DATA OPERATIONS`, function() {
 
 		const entries = instance.data.entries || []
 
-		if (entries.length > 0) {
-			const entry_to_remove = entries[entries.length - 1]
+		// the previous case left one, so an empty array here is a failure
+		assert.isAbove(entries.length, 0, 'a stored entry expected')
 
-			const changed_data = [Object.freeze({
-				action	: 'remove',
-				id		: entry_to_remove.id || 1,
-				value	: null
-			})]
+		const entry_to_remove = entries[entries.length - 1]
 
-			const response = await instance.change_value({
-				changed_data	: changed_data,
-				refresh			: false,
-				remove_dialog 	: () => true
-			})
+		const changed_data = [Object.freeze({
+			action	: 'remove',
+			id		: entry_to_remove.id || 1,
+			value	: null
+		})]
 
-			assert.isOk(response, 'change_value remove expected response')
-		}
+		const response = await instance.change_value({
+			changed_data	: changed_data,
+			refresh			: false,
+			remove_dialog 	: () => true
+		})
+
+		assert_saved(response, 'remove')
+		assert.isFalse(
+			(await stored_entries(instance)).some(el => el.id===entry_to_remove.id),
+			'the stored record no longer holds the removed entry'
+		)
 	});
 
 

@@ -14,10 +14,10 @@
  */
 
 import { ZodError } from 'zod';
-import { ApiError, ValidationError, ServiceError, causeText } from '../errors';
-import { problem } from '../utils/response';
 import { isDevelopment } from '../config';
+import { ApiError, causeText, ServiceError, ValidationError } from '../errors';
 import { publicPath } from '../utils/base-path';
+import { problem } from '../utils/response';
 
 // RFC 9457's `instance`: which request produced this problem — its PUBLIC path (BASE_PATH +
 // route path, utils/base-path publicPath, RCY-107), not the path a prefix-stripping proxy

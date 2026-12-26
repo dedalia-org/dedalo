@@ -7,12 +7,12 @@
  * handlers assemble the status join (sites/store.ts).
  */
 
-import { json } from '../util/response';
-import { requireActor } from '../security/auth';
-import { NotFoundError, ValidationError } from '../errors';
 import { audit } from '../audit';
-import { createSite, deleteSite, siteExists, type CreateSiteInput } from '../sites/workspace';
-import { siteStatus, allSiteStatuses } from '../sites/store';
+import { ApiError, NotFoundError, ValidationError } from '../errors';
+import { requireActor } from '../security/auth';
+import { allSiteStatuses, siteStatus } from '../sites/store';
+import { type CreateSiteInput, createSite, deleteSite, siteExists } from '../sites/workspace';
+import { json } from '../util/response';
 
 export async function handleCreateSite(req: Request): Promise<Response> {
   const body = (await readJson(req)) as Record<string, unknown>;
@@ -61,7 +61,13 @@ export async function handleDeleteSite(req: Request, params: Record<string, stri
   // caller and into the audit trail. A delete that silently left a museum's live production
   // in place (because the webspace no longer declares itself ours, say) would look exactly
   // like one that took it down, and the operator would learn the difference from a browser.
-  const result = await deleteSite(slug, purgeProd);
+  const result = await deleteSite(slug, purgeProd).catch(async (error: unknown) => {
+    // A delete that failed part-way may already have taken pages down: that is on the trail too.
+    if (!(error instanceof ApiError)) {
+      await audit({ actor, action: 'delete_site', site: slug, detail: { purge_prod: purgeProd, failed: true } });
+    }
+    throw error;
+  });
   await audit({
     actor,
     action: 'delete_site',

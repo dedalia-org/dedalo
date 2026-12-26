@@ -75,11 +75,11 @@ import { connect as netConnect, type Socket } from 'node:net';
 import { userInfo } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { config } from '../config';
-import { openEgressGate, provisionedDirProblem, type EgressGate, type EgressGateOptions } from '../egress/gate';
+import { type EgressGate, type EgressGateOptions, openEgressGate, provisionedDirProblem } from '../egress/gate';
 import { ConfinementRefusedError, ConfinementUnavailableError } from '../errors';
 import { daemonUnitName } from '../provision/layout';
 import { confinedPath } from '../util/paths';
-import { CONFINED_ARGV, spawnChild, type SpawnResult } from '../util/spawn';
+import { CONFINED_ARGV, type SpawnResult, spawnChild } from '../util/spawn';
 import { holdsReservation } from '../workspace_activity';
 import {
   agentHomeFor,
@@ -87,47 +87,48 @@ import {
   agentSocketPath,
   agentUnitNames,
   egressDirForSite,
-  legacyTransientUnitGlob,
   gitconfigDirectives,
+  legacyTransientUnitGlob,
   legacyTransientUnitRegex,
   TURN_BARE_REPOSITORY_MARKER,
-  TURN_HOME_CONFIG,
   TURN_HOME_CARRY,
+  TURN_HOME_CONFIG,
   TURN_SYSTEM_GITCONFIG_DIRECTIVES,
   turnBareRepositoryMarker,
-  unconfinedTurnChildEnvironment,
-  unconfinedTurnDirs,
-  turnHomeShapeProblems,
   turnGitconfigBind,
+  turnHomeShapeProblems,
   turnMaskedPaths,
   turnSystemGitconfigPath,
+  unconfinedTurnChildEnvironment,
+  unconfinedTurnDirs,
   unitFixedEnvironment,
 } from './agent_identity';
 import {
   bindablePathProblem,
   CGROUPFS_MASK,
+  type ConfinementDoor,
   childEgressEnv,
   DATABASE_SOCKET_DIRS,
   DOOR_PROFILE,
   DOORS,
-  type ConfinementDoor,
-  type EgressFacts,
   EGRESS_MOUNT,
+  type EgressFacts,
   egressPlanFor,
   parseHostList,
   planProblems,
 } from './network_profile';
+import type { DriverId, McpUpstream } from './types';
 import {
+  type ExitRecord,
   encodeJsonFrame,
   FrameDecoder,
   FrameError,
   isFixedEnvKey,
+  MAX_CHUNK_BYTES,
   parseExit,
   parseHello,
-  type ExitRecord,
 } from './unit_frames';
 import { extraRendered, floorRefusal, SYSTEMD_FLOOR } from './unit_properties';
-import type { DriverId, McpUpstream } from './types';
 
 export type { ConfinementDoor } from './network_profile';
 
@@ -281,6 +282,8 @@ export interface HostFacts {
   readonly readNetns: () => string;
   /** stat(2) of a resolved path. */
   readonly stat: (path: string) => FileFacts;
+  /** The owner of a LINK itself (a test seam: absent in production — the real lstat). */
+  readonly linkUid?: (path: string) => number;
   /** PID 1's release (`systemctl show -p Version --value`), or null when unreadable. */
   readonly pid1Version: () => number | null;
   /** The control plane: `systemctl <args>` — show, list-units and stop only. */
@@ -654,12 +657,106 @@ interface NamedIdentity {
   readonly identity: AgentIdentity;
 }
 
+/** What the kernel passes on the way to a path: every directory it looks a name up in, every link it follows. */
+interface PathTrail {
+  readonly dirs: readonly string[];
+  readonly links: readonly string[];
+}
+
+/** The most links the kernel follows for one path (Linux's MAXSYMLINKS). */
+const MAX_LINKS = 40;
+
+/**
+ * THE WHOLE WAY, NOT ITS TWO ENDS (SEC7-205). `realpath` answers where a chain of links finishes;
+ * whoever can replace a link in the MIDDLE of it — or a linked directory on the way — chooses
+ * what the unit executes just as well as one who can replace the first.
+ */
+function pathTrail(path: string): PathTrail {
+  const pending = resolve(path).split('/');
+  const dirs = new Set<string>(['/']);
+  const links: string[] = [];
+  let at = '/';
+  while (pending.length > 0) {
+    const name = pending.shift() as string;
+    // `.`, `..` and an empty name look nothing up; `at` is real, so its parent is `dirname`'s.
+    if (['', '.', '..'].includes(name)) {
+      at = join(at, name);
+      continue;
+    }
+    dirs.add(at);
+    const next = join(at, name);
+    const target = linkTarget(next);
+    if (target === null) {
+      at = next;
+      continue;
+    }
+    if (links.push(next) > MAX_LINKS) throw new Error(`too many links on the way to '${path}'`);
+    at = isAbsolute(target) ? '/' : at;
+    pending.unshift(...target.split('/'));
+  }
+  return { dirs: [...dirs], links };
+}
+
+/** What a link says, or null for anything that is not one. */
+function linkTarget(path: string): string | null {
+  return lstatSync(path).isSymbolicLink() ? readlinkSync(path) : null;
+}
+
+/** Why the way to a file lets `identity` choose another one, or keeps it from arriving; or null. */
+function trailProblem(what: string, trail: PathTrail, who: string, identity: AgentIdentity, host: HostFacts): string | null {
+  const linkUid = host.linkUid ?? ((link: string) => lstatSync(link).uid);
+  const owned = trail.links.find(link => linkUid(link) === identity.uid);
+  if (owned !== undefined) {
+    return `${what} is reached through the link '${owned}', which is owned by ${who}: it could point it at its own file.`;
+  }
+  for (const dir of trail.dirs) {
+    const problem = directoryProblem(what, dir, who, identity, host);
+    if (problem) return problem;
+  }
+  return null;
+}
+
+function directoryProblem(what: string, dir: string, who: string, identity: AgentIdentity, host: HostFacts): string | null {
+  let facts: FileFacts;
+  try {
+    facts = host.stat(dir);
+  } catch {
+    return `${what}: its directory '${dir}' cannot be examined.`;
+  }
+  if (canReplaceIn(facts, identity)) {
+    return (
+      `${what} lies under '${dir}', which ${who} can write: it could rename its ` +
+      `own file over what every site's unit executes first.`
+    );
+  }
+  // …and every directory on the way must be SEARCHABLE by it: the file's own bits say
+  // nothing about reaching it, and a 0750 directory of another group makes every run
+  // fail at its first exec (203/EXEC, or the shim's 127) after the gate opened — nameless.
+  if ((bitsFor(facts, identity) & 0o1) === 0) {
+    return (
+      `${what} lies under '${dir}', which ${who} cannot search (mode ` +
+      `${(facts.mode & 0o7777).toString(8)}, owner ${facts.uid}, group ${facts.gid}) — the unit runs AS that ` +
+      `identity, so it could never reach it. Make the directory traversable (o+x) or install it elsewhere.`
+    );
+  }
+  return null;
+}
+
+/**
+ * May `who` put another entry in the place of one it does not own? A directory it OWNS is
+ * writable whatever its mode says today (its owner can chmod it back), sticky or not.
+ */
+function canReplaceIn(dir: FileFacts, who: AgentIdentity): boolean {
+  if (dir.uid === who.uid) return true;
+  return (bitsFor(dir, who) & 0o2) !== 0 && (dir.mode & 0o1000) === 0;
+}
+
 /**
  * Why a file a unit executes cannot be trusted to be what this daemon shipped, or null.
  *
  * THE TRUST RULE: the file must be changeable by NO site identity — neither owned by one, nor
  * group/world-writable, nor inside a directory one can write (it could rename a replacement
- * over it) — and every identity must be able to use it (`need`: read the shim, execute the
+ * over it), however many links lead to it — and every identity must be able to use it (`need`: read the shim, execute the
  * runtime). Asked of EVERY identity, never the first: the unit of site 2 executes the same shim
  * as site 1's. Root, this daemon's uid and a third uid (the engine's, which owns the checkout)
  * are all acceptable owners: what makes a file untrustworthy is that a principal being confined
@@ -675,13 +772,15 @@ function executableProblem(
   const maskedPrefixes = policy.unitExec.maskedPrefixes;
   let real: string;
   let file: FileFacts;
+  let trail: PathTrail;
   try {
     real = realpathSync(path);
     file = policy.host.stat(real);
+    trail = pathTrail(path);
   } catch {
     return `${label} ('${path}') does not exist, so the unit has nothing to execute.`;
   }
-  const masked = maskedPrefixes.find(prefix => under(path, prefix) || under(real, prefix));
+  const masked = maskedPrefixes.find(prefix => [path, real, ...trail.links].some(step => under(step, prefix)));
   if (masked) {
     return (
       `${label} ('${path}') is under ${masked}, which the unit masks (ProtectHome=, ` +
@@ -707,46 +806,8 @@ function executableProblem(
         `that identity, so every run would fail at its first exec.`
       );
     }
-    // SEC7-205: walk ancestors of BOTH the lexical path AND realpath so writable symlink parents are caught.
-    const checkedDirs = new Set<string>();
-    const rootsToWalk = path === real ? [dirname(real)] : [dirname(real), dirname(path)];
-    for (const startDir of rootsToWalk) {
-      for (let dir = startDir; ; dir = dirname(dir)) {
-        if (checkedDirs.has(dir)) {
-          if (dir === dirname(dir)) break;
-          continue;
-        }
-        checkedDirs.add(dir);
-        let parent: FileFacts;
-        try {
-          parent = policy.host.stat(dir);
-        } catch {
-          return `${label}: its directory '${dir}' cannot be examined.`;
-        }
-        // A directory the identity OWNS is writable whatever its mode says today (its owner can
-        // chmod it back), and the owner of a sticky directory may rename anything inside it.
-        const owned = parent.uid === identity.uid;
-        const writable = owned || (bitsFor(parent, identity) & 0o2) !== 0;
-        const sticky = (parent.mode & 0o1000) !== 0 && !owned;
-        if (writable && !sticky) {
-          return (
-            `${label} ('${real}') lies under '${dir}', which ${who} can write: it could rename its ` +
-            `own file over what every site's unit executes first.`
-          );
-        }
-        // …and every directory on the way must be SEARCHABLE by it: the file's own bits say
-        // nothing about reaching it, and a 0750 directory of another group makes every run
-        // fail at its first exec (203/EXEC, or the shim's 127) after the gate opened — nameless.
-        if ((bitsFor(parent, identity) & 0o1) === 0) {
-          return (
-            `${label} ('${real}') lies under '${dir}', which ${who} cannot search (mode ` +
-            `${(parent.mode & 0o7777).toString(8)}, owner ${parent.uid}, group ${parent.gid}) — the unit runs AS that ` +
-            `identity, so it could never reach it. Make the directory traversable (o+x) or install it elsewhere.`
-          );
-        }
-        if (dir === dirname(dir)) break;
-      }
-    }
+    const onTheWay = trailProblem(`${label} ('${real}')`, trail, who, identity, policy.host);
+    if (onTheWay) return onTheWay;
   }
   return null;
 }
@@ -2064,16 +2125,37 @@ export async function conformance(k: number, door: ConfinementDoor, policy: Conf
  * The run
  * ──────────────────────────────────────────────────────────────────────────────────── */
 
-/** A byte stream the consumer iterates. Closed exactly once. */
+/**
+ * A byte stream the consumer iterates. Closed exactly once. It never refuses a chunk: whoever
+ * fills it asks `full` and stops reading its source (`relay`), and is told by `onTake` when the
+ * consumer took one.
+ */
 class ChunkQueue implements AsyncIterable<Uint8Array> {
   private buffer: Uint8Array[] = [];
   private waiters: Array<(result: IteratorResult<Uint8Array>) => void> = [];
   private done = false;
+  private waitingBytes = 0;
+  constructor(private readonly onTake: () => void) {}
+  /** One frame's worth is waiting for the consumer: read no more until it is taken. */
+  get full(): boolean {
+    return this.waitingBytes >= MAX_CHUNK_BYTES;
+  }
   push(chunk: Uint8Array): void {
     if (this.done) return;
     const waiter = this.waiters.shift();
-    if (waiter) waiter({ value: chunk, done: false });
-    else this.buffer.push(chunk);
+    if (waiter) {
+      waiter({ value: chunk, done: false });
+      return;
+    }
+    this.buffer.push(chunk);
+    this.waitingBytes += chunk.byteLength;
+  }
+  private take(): Uint8Array | undefined {
+    const chunk = this.buffer.shift();
+    if (!chunk) return undefined;
+    this.waitingBytes -= chunk.byteLength;
+    this.onTake();
+    return chunk;
   }
   close(): void {
     if (this.done) return;
@@ -2083,7 +2165,7 @@ class ChunkQueue implements AsyncIterable<Uint8Array> {
   [Symbol.asyncIterator](): AsyncIterator<Uint8Array> {
     return {
       next: () => {
-        const chunk = this.buffer.shift();
+        const chunk = this.take();
         if (chunk) return Promise.resolve({ value: chunk, done: false });
         if (this.done) return Promise.resolve({ value: undefined, done: true });
         return new Promise(resolveNext => this.waiters.push(resolveNext));
@@ -2678,8 +2760,14 @@ function relay(
     slug: string;
   },
 ): ConfinedChild {
-  const stdout = new ChunkQueue();
-  const stderr = new ChunkQueue();
+  // BACKPRESSURE: what the run prints accumulates in ITS unit (the shim pauses the child's pipes
+  // when the connection stops draining), never in this daemon, which every site shares.
+  const full = () => stdout.full || stderr.full;
+  const readOn = () => {
+    if (!full()) socket.resume();
+  };
+  const stdout = new ChunkQueue(readOn);
+  const stderr = new ChunkQueue(readOn);
   let exit: ExitRecord | null = null;
   let violation: string | null = null;
   const take = (frame: { type: string; payload: Uint8Array }) => {
@@ -2727,8 +2815,9 @@ function relay(
       violation ??= (error as Error).message;
       socket.destroy();
     }
+    if (full()) socket.pause();
   });
-  socket.resume();
+  readOn();
 
   let cleaned: Promise<void> | null = null;
   return {
@@ -2775,6 +2864,66 @@ export interface ConfinedResult extends SpawnResult {
 }
 
 /**
+ * HOW MUCH OF A STREAM THE RESULT KEEPS: its TAIL. What a run prints is agent-authored and as
+ * long as the run likes (a build script, a git hook), and the daemon is one process for every
+ * site — so the result is a window for a message, and nothing is refused for passing it. A caller
+ * that needs every byte gives a sink, and is read no faster than the sink takes them.
+ */
+export const RESULT_TAIL_CHARS = 1024 * 1024;
+
+/**
+ * WHERE A RUN'S OUTPUT GOES. AWAITED: the run is not read further until the sink has taken the
+ * chunk, and a sink that rejects ENDS the run and rejects `runConfined` — a rejection nobody
+ * awaited ended the daemon, with every live turn and build of every site.
+ */
+export type OutputSink = (chunk: string) => unknown;
+
+type ConfinedRunOptions = ConfineOptions & {
+  readonly onStdout?: OutputSink;
+  readonly onStderr?: OutputSink;
+};
+
+/** Read one stream to its end into its sink, keeping its tail. */
+async function drainToSink(stream: AsyncIterable<Uint8Array>, sink?: OutputSink): Promise<string> {
+  const decoder = new TextDecoder();
+  let tail = '';
+  const take = async (text: string) => {
+    if (!text) return;
+    tail += text;
+    // Cut at twice the window, not at every chunk: one copy per window printed.
+    if (tail.length > 2 * RESULT_TAIL_CHARS) tail = tail.slice(-RESULT_TAIL_CHARS);
+    await sink?.(text);
+  };
+  for await (const chunk of stream) await take(decoder.decode(chunk, { stream: true }));
+  await take(decoder.decode());
+  return tail.slice(-RESULT_TAIL_CHARS);
+}
+
+/** A line of the daemon's own, whose refusal must not replace the run's result (or reject unseen). */
+async function sayBestEffort(sink: OutputSink | undefined, line: string): Promise<void> {
+  try {
+    await sink?.(line);
+  } catch (error) {
+    console.error('[confinement] a run output sink refused a line of the daemon:', error);
+  }
+}
+
+/** The run's streams drained and its status of record taken; a run without one is a failure. */
+async function collectRun(child: ConfinedChild, opts: ConfinedRunOptions): Promise<Omit<ConfinedResult, 'timedOut'>> {
+  // An unconfined run says so in the ONE durable place this caller has — its own output sink.
+  if (child.announcement) await opts.onStdout?.(`${child.announcement}\n`);
+  const [stdout, stderr] = await Promise.all([
+    drainToSink(child.stdout, opts.onStdout),
+    drainToSink(child.stderr, opts.onStderr),
+  ]);
+  const exit = await child.exited;
+  if (!exit.failure) return { exitCode: exit.exitCode, stdout, stderr };
+  const line = `[confinement] the ${opts.door} run FAILED: ${exit.failure} — no status of record, so it is not a success.\n`;
+  await sayBestEffort(opts.onStderr, line);
+  return { exitCode: null, stdout, stderr: `${stderr}${line}`, failure: exit.failure };
+}
+
+/**
  * RUN A COMMAND IN A SITE WORKSPACE, AS THE SITE'S IDENTITY.
  *
  * A build step, an install script and a `git add` are agent-authored text as much as a turn
@@ -2788,65 +2937,35 @@ export interface ConfinedResult extends SpawnResult {
  * a convention a later call site can forget — it is the only way in.
  */
 export async function runConfined(
-  opts: ConfineOptions & {
-    readonly onStdout?: (chunk: string) => void;
-    readonly onStderr?: (chunk: string) => void;
-  },
+  opts: ConfinedRunOptions,
   policy: ConfinementPolicy = policyFromConfig(),
 ): Promise<ConfinedResult> {
   const child = await confineTurn(
     {
       ...opts,
       // A build's blocked host is a line in the build log a museum reads afterwards.
-      onEgress: opts.onEgress ?? (line => opts.onStdout?.(`${line}\n`)),
+      onEgress: opts.onEgress ?? (line => void sayBestEffort(opts.onStdout, `${line}\n`)),
     },
     policy,
   );
-  // An unconfined run says so in the ONE durable place this caller has — its own output sink.
-  if (child.announcement) opts.onStdout?.(`${child.announcement}\n`);
   let timedOut = false;
   const timer = setTimeout(() => {
     timedOut = true;
     void child.stop();
   }, opts.timeoutMs);
   try {
-    const drain = async (stream: AsyncIterable<Uint8Array>, sink?: (chunk: string) => void): Promise<string> => {
-      const decoder = new TextDecoder();
-      let out = '';
-      for await (const chunk of stream) {
-        const text = decoder.decode(chunk, { stream: true });
-        out += text;
-        if (text) sink?.(text);
-      }
-      const tail = decoder.decode();
-      if (tail) {
-        out += tail;
-        sink?.(tail);
-      }
-      return out;
-    };
-    const [stdout, stderr] = await Promise.all([drain(child.stdout, opts.onStdout), drain(child.stderr, opts.onStderr)]);
-    const exit = await child.exited;
-    if (exit.failure) {
-      const line = `[confinement] the ${opts.door} run FAILED: ${exit.failure} — no status of record, so it is not a success.\n`;
-      try {
-        opts.onStderr?.(line);
-      } catch {
-        // A broken sink must not replace the result.
-      }
-      return { exitCode: null, stdout, stderr: `${stderr}${line}`, timedOut, failure: exit.failure };
-    }
-    return { exitCode: exit.exitCode, stdout, stderr, timedOut };
+    return { ...(await collectRun(child, opts)), timedOut };
+  } catch (error) {
+    // The sink refused (or a stream broke): nobody reads this run any more, so it is ENDED
+    // before its site is let go — `cleanup` alone does not end a declared-unconfined child.
+    await child.stop();
+    throw error;
   } finally {
     clearTimeout(timer);
     try {
       await child.cleanup();
     } catch (closeError) {
-      try {
-        opts.onStdout?.(`${EGRESS_CLOSE_FAILED_LINE}\n`);
-      } catch {
-        // A broken sink must not replace the run's result either.
-      }
+      await sayBestEffort(opts.onStdout, `${EGRESS_CLOSE_FAILED_LINE}\n`);
       console.error('[confinement] a run egress gate failed to close:', closeError);
     }
   }

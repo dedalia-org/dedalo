@@ -1,7 +1,8 @@
 /**
  * The language keys carry their v6 names (owner ruling 2026-11-22, extending the
  * DEDALO_DATA_LANG_SYNC rename — data_lang_sync_key.test.ts): early v7 spelled
- * four of them without the DEDALO_ prefix. Each early spelling is RETIRED the
+ * three more of them without the DEDALO_ prefix (a fourth, the no-language
+ * code, is no setting any more: config_boolean_refusal_native). Each early spelling is RETIRED the
  * way every renamed key is (env.ts RETIRED_ENV_KEYS): left ALONE in
  * ../private/.env it REFUSES the boot naming the new key; set beside the new key
  * it configures nothing. Never an alias (two spellings that could disagree).
@@ -30,20 +31,16 @@ const ROOT = join(import.meta.dir, '..', '..');
 const RENAMED = {
 	APPLICATION_LANG: 'DEDALO_APPLICATION_LANG',
 	DATA_LANG: 'DEDALO_DATA_LANG',
-	DATA_NOLAN: 'DEDALO_DATA_NOLAN',
 	PROJECTS_DEFAULT_LANGS: 'DEDALO_PROJECTS_DEFAULT_LANGS',
 } as const;
 
-// What the engine read for each key: the three config.ts readers + the
-// DEDALO_DATA_NOLAN reader the environment/RAG modules share (readers.ts).
+// What the engine read for each key.
 const READ_LANG_KEYS =
 	"const { config } = await import('./src/config/config.ts');" +
-	"const { readString } = await import('./src/config/readers.ts');" +
 	'console.log(JSON.stringify({' +
 	'applicationLang: config.menu.applicationLang,' +
 	'dataLang: config.menu.dataLang,' +
-	'projects: config.menu.projectsDefaultLangs,' +
-	"nolan: readString('DEDALO_DATA_NOLAN')}));";
+	'projects: config.menu.projectsDefaultLangs}));';
 
 const EMPTY_PRIVATE_DIR = mkdtempSync(join(tmpdir(), 'dd_lang_keys_'));
 afterAll(() => rmSync(EMPTY_PRIVATE_DIR, { recursive: true, force: true }));
@@ -85,7 +82,6 @@ function bootWith(env: Record<string, string>): {
 const NEW_VALUES = {
 	DEDALO_APPLICATION_LANG: 'lg-cat',
 	DEDALO_DATA_LANG: 'lg-cat',
-	DEDALO_DATA_NOLAN: 'lg-zzno',
 	DEDALO_PROJECTS_DEFAULT_LANGS: '["lg-cat","lg-eng"]',
 };
 
@@ -106,7 +102,6 @@ describe('language keys renamed to their DEDALO_ (v6) names', () => {
 			applicationLang: 'lg-cat',
 			dataLang: 'lg-cat',
 			projects: ['lg-cat', 'lg-eng'],
-			nolan: 'lg-zzno',
 		});
 	});
 
@@ -128,7 +123,6 @@ describe('language keys renamed to their DEDALO_ (v6) names', () => {
 				applicationLang: 'lg-cat',
 				dataLang: 'lg-cat',
 				projects: ['lg-cat', 'lg-eng'],
-				nolan: 'lg-zzno',
 			});
 		});
 

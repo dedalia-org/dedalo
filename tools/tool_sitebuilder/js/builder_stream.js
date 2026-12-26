@@ -126,6 +126,7 @@ export async function builder_stream(opts) {
 	const decoder	= new TextDecoder()
 	let buffer		= ''
 	let terminal	= false
+	let broken		= false // an `event: error` frame came: the clean close after it is no end
 
 	const process_record = function(record) {
 		let event_name	= 'message'
@@ -149,6 +150,7 @@ export async function builder_stream(opts) {
 		// (tools/tool_sitebuilder/server/wire.ts relaySessionFrames).
 		if (event_name === 'error') {
 			terminal = true
+			broken = true
 			let payload = null
 			try { payload = JSON.parse(data_lines.join('\n')) } catch(e) { /* ignore */ }
 			// The frame's data IS the error body ({code, message}); normalize_stream_error
@@ -185,5 +187,6 @@ export async function builder_stream(opts) {
 		return
 	}
 
-	on_done()
+	// the broken stream was reported: that says nothing about the turn (RDA-693)
+	if (!broken) on_done()
 }//end builder_stream

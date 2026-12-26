@@ -106,6 +106,12 @@ export interface HostCreated {
 	web_backend_port_label?: boolean;
 	/** Web server files this install wrote (the site file, the challenge root). */
 	site_files: string[];
+	/**
+	 * An --abort removed web server files and the server has not reloaded yet (recorded
+	 * before the first removal, cleared by the reload): the next --abort tests and reloads
+	 * even though no file is left (RDA-381). Absent: no.
+	 */
+	web_reload_owed?: boolean;
 	/** The Let's Encrypt certificate name this install issued, or null. */
 	cert_name: string | null;
 	/**

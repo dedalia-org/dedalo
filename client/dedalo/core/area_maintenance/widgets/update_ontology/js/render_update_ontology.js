@@ -59,6 +59,8 @@
 	import {is_api_error, normalize_stream_error, request_failed, response_data, response_extension} from '../../../../common/js/api_error.js'
 	import {error_text, report_issue_text} from '../../../../common/js/render_api_error.js'
 	import {build_waive_backup_row} from '../../update_code/js/render_update_status.js'
+	import {may_run, root_only_note} from '../../../js/door_capability.js'
+	import {publish_action_done} from '../../../js/maintenance_events.js'
 
 
 
@@ -550,6 +552,8 @@ export const tld_catalog_rows = function (manifest, installed, tracked, lang) {
 * @param {Function} options.set_value - writes the input value (and persists it)
 * @param {string[]} options.installed - value.installed_tlds
 * @param {string[]} options.tracked - value.active_ontology_tlds
+* @param {string[]} options.defaults - value.default_ontology_tlds
+* @param {boolean} options.from_providers - value.default_from_providers
 * @param {boolean} options.configured_by_env - value.active_ontology_tlds_configured
 * @param {Function} options.fetch_manifest - async (server) => manifest | ApiError (the master refused) | null
 * @returns {{node:HTMLElement, sync:Function, set_server:Function, untracked_selected:Function}}
@@ -559,7 +563,7 @@ const build_tld_catalog = function (options) {
 	const get_value	= options.get_value
 	const set_value	= options.set_value
 	const tracked	= options.tracked || []
-	const defaults	= [...new Set([...tracked, 'matrix_dd'])]
+	const defaults	= options.defaults || []
 	const lang		= page_globals.dedalo_application_lang || 'lg-eng'
 
 	const node = ui.create_dom_element({
@@ -621,9 +625,12 @@ const build_tld_catalog = function (options) {
 	ui.create_dom_element({
 		element_type	: 'p',
 		class_name		: 'dd_note tld_default_note',
-		inner_html		: options.configured_by_env===true
-			? (get_label.update_ontology_default_env || 'Default selection: <code>ACTIVE_ONTOLOGY_TLDS</code> from <code>../private/.env</code>, plus the core pair and the shared value lists.')
-			: (get_label.update_ontology_default_fallback || 'Default selection: the engine’s built-in list, because <code>ACTIVE_ONTOLOGY_TLDS</code> is not set in <code>../private/.env</code>. Set it to make your own set the default for everyone.'),
+		// an ontology server writes the ontologies no provider lists itself (RDA-1090)
+		inner_html		: options.from_providers===true
+			? (get_label.update_ontology_default_providers || 'Default selection: the ontologies that the <code>tlds</code> lists of <code>ONTOLOGY_SERVERS</code> name. This installation is an ontology server: the others are written here, and ticking one replaces it with the copy of the server you picked.')
+			: options.configured_by_env===true
+				? (get_label.update_ontology_default_env || 'Default selection: <code>ACTIVE_ONTOLOGY_TLDS</code> from <code>../private/.env</code>, plus the core pair and the shared value lists.')
+				: (get_label.update_ontology_default_fallback || 'Default selection: the engine’s built-in list, because <code>ACTIVE_ONTOLOGY_TLDS</code> is not set in <code>../private/.env</code>. Set it to make your own set the default for everyone.'),
 		parent			: node
 	})
 
@@ -675,7 +682,7 @@ const build_tld_catalog = function (options) {
 		while (notes.firstChild) {
 			notes.removeChild(notes.firstChild)
 		}
-		const untracked = untracked_selected()
+		const untracked = untracked_of(rows, [...current])
 		if (untracked.length>0) {
 			ui.create_dom_element({
 				element_type	: 'div',
@@ -698,11 +705,19 @@ const build_tld_catalog = function (options) {
 		}
 	}
 
-	/** The selected TLDs the listed master offers that are installed here but not tracked. */
-	const untracked_selected = function () {
-		const current = new Set(current_list())
-		return rows.filter(row => row.state==='untracked' && current.has(row.tld)).map(row => row.tld)
-	}
+	/** The selected TLDs that are offered, installed here and not tracked. */
+	const untracked_of = (offered_rows, selected) => offered_rows
+		.filter(row => row.state==='untracked' && selected.includes(row.tld))
+		.map(row => row.tld)
+
+	/**
+	* The same, of the manifest a submit has just read. The painted rows are empty while the
+	* list is on its way, or when its read failed, and the submit does not wait for them (RDA-1365).
+	*/
+	const untracked_in = (manifest, selected) => untracked_of(
+		tld_catalog_rows(manifest, options.installed, tracked, lang),
+		selected
+	)
 
 	const state_badge = {
 		new			: { cls:'pill_ok',    text:() => get_label.update_ontology_state_new || 'New' },
@@ -809,7 +824,7 @@ const build_tld_catalog = function (options) {
 		// keystroke so the checkboxes never lie about what is in the line
 		sync,
 		set_server,
-		untracked_selected
+		untracked_in
 	}
 }//end build_tld_catalog
 
@@ -1126,13 +1141,13 @@ export const update_progress_share = function (progress) {
 * shared common.js update_process_status) with a
 * progress bar (the widget kit's .dd_bar) and a caption naming the stage and the
 * ontology in work. Resolves the LAST frame — its `data` is the import's answer,
-* or its `error` the coded refusal/failure — once the job ends or the stream
-* cannot be opened (then a terminal frame carrying that error).
+* or its `error` the coded refusal/failure — and `lost`: the FOLLOWING ended without
+* the job's end (cut, not opened, refused for the session), so the frame is not its outcome.
 *
 * @param {string|number} pid
 * @param {string} pfile
 * @param {HTMLElement} parent
-* @returns {Promise<Object|null>}
+* @returns {Promise<{frame:Object|null, lost:boolean}>}
 */
 const track_update_job = function (pid, pfile, parent) {
 
@@ -1201,9 +1216,9 @@ const track_update_job = function (pid, pfile, parent) {
 			pfile,
 			stream_node,
 			1000,
-			(last) => {
+			(last, {lost}) => {
 				node.remove()
-				resolve(last)
+				resolve({ frame : last, lost })
 			},
 			(frame) => paint(frame?.data?.progress)
 		)
@@ -1222,7 +1237,9 @@ const track_update_job = function (pid, pfile, parent) {
 * {
 *   current_ontology : { version, date, host, entity, entity_label },
 *   servers          : [{ name, url, code, tld?, response_code, result? }],
-*   active_ontology_tlds : string[],
+*   active_ontology_tlds : string[],  // tracked here
+*   default_ontology_tlds : string[], // ticked on opening
+*   default_from_providers : boolean, // …because this is an ontology server
 *   backup           : { id:'backup_fresh', state, detail?, scope? },
 *   confirm_text     : string
 * }
@@ -1247,13 +1264,19 @@ const get_content_data_edit = async function(self) {
 			class_name		: 'content_data update_ontology_content'
 		})
 
+	// the update, and reading a master's offer, are the superuser's (server capabilities):
+	// any other administrator sees the installed ontology and who may update it
+		const may_update = may_run(value, 'update_ontology') && may_run(value, 'get_ontology_update_info')
+
 	// a. danger callout — the overwrite is irreversible
-		ui.create_dom_element({
-			element_type	: 'div',
-			class_name		: 'dd_note state_danger overwrite_note',
-			inner_html		: (get_label.update_ontology_overwrite_note || '<b>Replaces the ontologies of the selected TLDs.</b> Imports them from the master over the live ontologies and re-processes them. Local TLDs and localontology overrides are never part of an update and are kept.'),
-			parent			: content_data
-		})
+		if (may_update) {
+			ui.create_dom_element({
+				element_type	: 'div',
+				class_name		: 'dd_note state_danger overwrite_note',
+				inner_html		: (get_label.update_ontology_overwrite_note || '<b>Replaces the ontologies of the selected TLDs.</b> Imports them from the master over the live ontologies and re-processes them. Local TLDs and localontology overrides are never part of an update and are kept.'),
+				parent			: content_data
+			})
+		}
 
 	// b. installed ontology readout
 		const installed_section = ui.create_dom_element({ element_type:'div', class_name:'section', parent:content_data })
@@ -1264,6 +1287,14 @@ const get_content_data_edit = async function(self) {
 			{ k:(get_label.installed || 'Installed'), v:(typeof current_ontology.date==='string' ? current_ontology.date.slice(0,10) : null) },
 			{ k:(get_label.entity_label || 'Entity'), v:current_ontology.entity_label || current_ontology.entity }
 		]))
+
+		if (!may_update) {
+			const what = get_label.update_ontology_submit || 'Replace selected ontologies'
+			if (!root_only_note(value, 'update_ontology', content_data, what)) {
+				root_only_note(value, 'get_ontology_update_info', content_data, what)
+			}
+			return content_data
+		}
 
 	// c. master server picker
 	// on_server_change: THIS caller's selection callback — the only place the
@@ -1311,8 +1342,7 @@ const get_content_data_edit = async function(self) {
 					name		: 'active_ontology_tlds',
 					label		: (get_label.update_ontology_tlds_title || 'Ontologies to update'),
 					mandatory	: true,
-					// the default selection: the tracked TLDs + the shared value lists
-					value		: [...new Set([...active_ontology_tlds, 'matrix_dd'])].join(',')
+					value		: (value.default_ontology_tlds || []).join(',')
 				}],
 				on_render : (nodes) => {
 					const input_nodes = nodes.input_nodes || []
@@ -1339,6 +1369,8 @@ const get_content_data_edit = async function(self) {
 							? active_ontology_tlds
 							: String(active_ontology_tlds).split(','),
 						installed	: value.installed_tlds || [],
+						defaults	: value.default_ontology_tlds || [],
+						from_providers : value.default_from_providers===true,
 						configured_by_env : value.active_ontology_tlds_configured===true,
 						get_value	: () => tlds_input.value,
 						set_value	: (new_value) => {
@@ -1425,7 +1457,7 @@ const get_content_data_edit = async function(self) {
 							server,
 							result,
 							selected_files,
-							untracked		: catalog ? catalog.untracked_selected() : [],
+							untracked		: catalog.untracked_in(result, selected_files.map(el => el.tld)),
 							confirm_text
 						})
 						if (decision===null) {
@@ -1458,12 +1490,25 @@ const get_content_data_edit = async function(self) {
 							}
 							return
 						}
-						const final_frame = await track_update_job(pid, pfile, body_response)
+						const { frame : final_frame, lost } = await track_update_job(pid, pfile, body_response)
+						publish_action_done(body_response)
+
+					// nobody saw the end: the update may still be running. Said before the
+					// error of the stream, which would read as the update's own (RDA-1016)
+						if (lost) {
+							ui.reveal(ui.create_dom_element({
+								element_type	: 'div',
+								class_name		: 'error',
+								text_content	: get_label.update_ontology_job_lost || 'Lost contact with the update while it was running. It may still be running: reload this panel in a few minutes to see the installed version.',
+								parent			: body_response
+							}))
+							return
+						}
 
 					// fail case. SUCCESS IS ONLY a finished job carrying the run's answer
 					// (ontologyAnswer always sets run_id): while running, the job's data
-					// is a PROGRESS frame, and a dropped stream, a stop or the lane
-					// deadline all end on one with no coded error
+					// is a PROGRESS frame, and a stop or the lane deadline ends on one
+					// with no coded error
 						const job_error = normalize_stream_error(final_frame)
 						const job_result = final_frame?.data
 						const finished = final_frame?.is_running===false
@@ -1475,11 +1520,8 @@ const get_content_data_edit = async function(self) {
 								: ui.create_dom_element({
 									element_type	: 'div',
 									class_name		: 'error',
-									// still running for all we know (the stream dropped), or ended
-									// without an answer (stopped / deadline: its lines say why)
-									text_content	: final_frame?.is_running===false
-										? [get_label.update_ontology_import_failed || 'The ontology import failed.', ...(Array.isArray(final_frame.errors) ? final_frame.errors.map(report_issue_text) : [])].join(' ')
-										: (get_label.update_ontology_job_lost || 'Lost contact with the update while it was running. It may still be running: reload this panel in a few minutes to see the installed version.'),
+									// ended without an answer (stopped / deadline: its lines say why)
+									text_content	: [get_label.update_ontology_import_failed || 'The ontology import failed.', ...(Array.isArray(final_frame.errors) ? final_frame.errors.map(report_issue_text) : [])].join(' '),
 									parent			: body_response
 								}))
 							return

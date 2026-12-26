@@ -68,3 +68,5 @@
   and `test/unit/transcription_report.test.ts` ("absent is UNKNOWN, empty is
   NONE") for the client mapping.
 - **Fixture interaction (DEC-14b):** none — no fixture carries this action.
+
+**Later (2026-12-24):** `allow_hub` is removed from the answer: see WC-2026-12-24-retired-config-wire-fields.

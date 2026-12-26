@@ -124,7 +124,10 @@ export const MEDIA_SCRIPT_DENY_PATTERN = 'phps?|phtml|phar|pht|cgi|pl|py|rb|sh|l
 // them under a private tier is no longer served through Rule B's gap.
 // 9 (SEC7-006/032): case-insensitive nginx MEDIA-03 map regexes (`~*`) so uppercase
 // .SVG/.XML/.XSL/.XSLT extensions cannot bypass quarantine headers on case-insensitive mounts.
-export const TEMPLATE_VERSION = 9;
+// 10 (RDA-242/395): the hash is taken from the rendered text, so every value in it counts;
+// a neutral rule after MEDIA_HTACCESS_ADDONS keeps the default deny unconditional.
+// 11 (RDA-876): the nginx header names the refresh of root's copy (comment only).
+export const TEMPLATE_VERSION = 11;
 
 /** The effective access mode. 'off' is a GENERATOR-only value — never returned here. */
 export type MediaAccessMode = 'private' | 'publication' | false;
@@ -1007,6 +1010,29 @@ function addonValidatorOf(directive: string): (typeof ADDON_DIRECTIVES)[string] 
 	return Object.hasOwn(ADDON_DIRECTIVES, directive) ? ADDON_DIRECTIVES[directive] : undefined;
 }
 
+/** Ends the addon block of the .htaccess; root's script reads the block up to it (addons_of). */
+const ADDONS_END_LINE = '# End of MEDIA_HTACCESS_ADDONS. A condition left open ends here.';
+
+/**
+ * A RewriteCond with no RewriteRule of its own set after it. Apache applies a condition to
+ * the next RewriteRule, across comments and </IfModule>: left open at the end of the set it
+ * reached the gate's default deny and made it conditional — the tree was served to anyone
+ * the condition did not match (RDA-395). An <IfModule> boundary counts as the end: the
+ * rule beyond it may not be there.
+ */
+function danglingCondRefusal(lines: readonly string[]): string | null {
+	const why = 'a RewriteCond with no RewriteRule after it (Apache would apply it to the deny)';
+	// Only these lines matter to an open condition: a rule closes it, the others do not.
+	const steps = lines
+		.map((line) => line.trim().split(/\s+/, 1)[0] as string)
+		.filter((directive) => /^(?:RewriteCond|RewriteRule|<IfModule|<\/IfModule>)$/.test(directive));
+	const dangling = steps.some(
+		(directive, index) =>
+			directive === 'RewriteCond' && !/^Rewrite/.test(steps[index + 1] ?? 'the end'),
+	);
+	return dangling ? why : null;
+}
+
 /** The `<IfModule>` nesting of a set: balanced, or why not. */
 function ifModuleBalanceRefusal(lines: readonly string[]): string | null {
 	let depth = 0;
@@ -1032,8 +1058,8 @@ export function validateHtaccessAddons(lines: readonly string[]): {
 		const refusal = addonLineRefusal(line);
 		if (refusal !== null) return refuse(`line ${index + 1} has ${refusal}`);
 	}
-	const unbalanced = ifModuleBalanceRefusal(lines);
-	if (unbalanced !== null) return refuse(`has ${unbalanced}`);
+	const shape = ifModuleBalanceRefusal(lines) ?? danglingCondRefusal(lines);
+	if (shape !== null) return refuse(`has ${shape}`);
 	return { lines: [...lines], refused: null };
 }
 
@@ -1063,25 +1089,33 @@ export function addonRefusal(): string | null {
 // The rule templates (PURE — no filesystem, freely callable for preview/diff)
 // ---------------------------------------------------------------------------
 
+/** What the hash line holds while the text is being hashed (sealRuleText). */
+const UNSEALED_HASH = '0'.repeat(64);
+
+/** The `# config-hash:` line of a rule text under construction. */
+export function configHashLine(): string {
+	return `# config-hash: ${UNSEALED_HASH}`;
+}
+
 /**
- * Stable hash of EVERYTHING that shapes the generated rules. Embedded as
- * `# config-hash: …` in both files and compared before rewriting, so a login is a no-op
- * unless something actually changed. TEMPLATE_VERSION is folded in so bumping it in code
- * forces every install to regenerate.
+ * Fill a rendered rule text's own hash line. The hash is taken FROM THE TEXT (plus
+ * TEMPLATE_VERSION), never from a list of the settings that shaped it: root's copies are
+ * judged current by this hash alone (served_rule_copies.ts), and a hand-kept list had
+ * forgotten the type folders and the master qualities — a renamed folder answered 404 for
+ * everyone while the panel called the served copy up to date (RDA-242).
  */
-export function getConfigHash(mode: RuleMode, qualities: string[], addons: string[]): string {
-	return createHash('sha256')
-		.update(
-			JSON.stringify({
-				version: TEMPLATE_VERSION,
-				mode,
-				qualities,
-				addons,
-				media: mediaRoot(),
-				media_dir: config.mediaDir,
-			}),
-		)
-		.digest('hex');
+export function sealRuleText(text: string): string {
+	const hash = createHash('sha256').update(`${TEMPLATE_VERSION}\n${text}`).digest('hex');
+	return text.replace(configHashLine(), `# config-hash: ${hash}`);
+}
+
+/** The config-hash a sealed rule text carries. */
+export function ruleTextHash(text: string): string {
+	const hash = /^# config-hash: ([0-9a-f]{64})$/m.exec(text)?.[1];
+	if (hash === undefined) {
+		throw new DedaloError('internal.unexpected', { message: 'rule text without a config-hash' });
+	}
+	return hash;
 }
 
 /**
@@ -1332,6 +1366,18 @@ export function ruleBRefusedAlternation(alsoRefused: readonly string[] = []): st
 }
 
 /**
+ * A segment no surface serves, at ANY depth (RCZ-271): hidden, a master tier, or `deleted`
+ * (the soft-delete and bulk stores — the hardening 404s them everywhere) — Rule B's own
+ * case-classed names. THE one compile of them, for the copy round (copy_scope.ts, media_copy.ts)
+ * and the public-gate probe files (publication_host/probe.ts); per judge: the master tiers are
+ * config-derived. An anchored literal alternation (ReDoS-exempt with its timing proof).
+ */
+export function refusedSegmentMatcher(): (segment: string) => boolean {
+	const refused = new RegExp(`^(?:${ruleBRefusedAlternation()})$`);
+	return (segment) => segment.startsWith('.') || refused.test(segment);
+}
+
+/**
  * Rule B's PATH pattern (relative to the media URL/root, no anchor), shared by Apache,
  * nginx and the publication-host profile. Captures: exactly the grammar's two (section
  * tipo, section id) — everything else is non-capturing, so Apache's `$1_$2` holds.
@@ -1412,12 +1458,11 @@ export function buildHtaccess(
 	addons: string[] = [],
 ): string {
 	const root = trimEndChars(mediaRoot() ?? '', '/');
-	const hash = getConfigHash(mode, qualities, addons);
 
 	const lines: string[] = [
 		'# Dédalo media access control — GENERATED by src/core/media/protection.ts.',
 		'# Do not edit: this file is overwritten whenever the configuration changes.',
-		`# config-hash: ${hash}`,
+		configHashLine(),
 		'',
 		htaccessHardeningBlock(),
 	];
@@ -1425,7 +1470,7 @@ export function buildHtaccess(
 	// 'off': hardening only. Used when an admin disables protection, so the previously
 	// generated deny rules do not linger and keep denying.
 	if (mode === 'off') {
-		return `${lines.join('\n')}`;
+		return sealRuleText(lines.join('\n'));
 	}
 
 	lines.push(
@@ -1447,7 +1492,17 @@ export function buildHtaccess(
 	}
 
 	if (addons.length > 0) {
-		lines.push('', '# MEDIA_HTACCESS_ADDONS (from config)', ...addons);
+		// The rule after the addons takes any RewriteCond they leave open (Apache hands one
+		// to the NEXT rule, whatever stands between): the deny below has no condition,
+		// whatever the set holds. The grammar refuses such a set too (danglingCondRefusal).
+		lines.push(
+			'',
+			'# MEDIA_HTACCESS_ADDONS (from config)',
+			...addons,
+			'',
+			ADDONS_END_LINE,
+			'RewriteRule ^ -',
+		);
 	}
 
 	lines.push(
@@ -1458,7 +1513,7 @@ export function buildHtaccess(
 		'',
 	);
 
-	return lines.join('\n');
+	return sealRuleText(lines.join('\n'));
 }
 
 /**
@@ -1488,24 +1543,26 @@ export function buildHtaccess(
 export function buildNginxConf(mode: RuleMode, qualities: string[] = []): string {
 	const root = trimEndChars(mediaRoot() ?? '', '/');
 	const url = `/dedalo/${config.mediaDir}`;
-	const hash = getConfigHash(mode, qualities, []);
 	const nest = (line: string): string => (line === '' ? '' : `\t${line}`);
 
 	const lines: string[] = [
 		'# Dédalo media access control — GENERATED by src/core/media/protection.ts.',
 		'# Do not edit: this file is overwritten whenever the configuration changes.',
-		`# config-hash: ${hash}`,
+		configHashLine(),
 		'#',
-		'# WIRING (two includes — nginx requires it, a `map` is http{}-only):',
-		'#   http   { include <media>/dedalo_media_protection_map.nginx.conf; }',
-		'#   server { include <media>/dedalo_media_protection.nginx.conf;     }',
+		"# WIRING (two includes of ROOT'S COPIES — nginx requires it, a `map` is http{}-only):",
+		'#   http   { include /etc/nginx/dedalo/<instance>/media_protection_map.conf; }',
+		'#   server { include /etc/nginx/dedalo/<instance>/media_protection.conf;     }',
 		'# Omit the map and nginx REFUSES TO START ("unknown $dedalo_auth_key") — loud,',
 		'# which is the intent: a half-wired gate must never boot half-open.',
 		'#',
-		'# (!) RELOAD REQUIRED. Unlike the Apache .htaccess (read per request), nginx reads',
-		'# this at reload: after a mode change, run `nginx -t && nginx -s reload` or the OLD',
-		"# rules keep serving. A new session's cookie VALUE needs no reload — that is exactly",
-		'# why the cookie NAME is fixed and only its value changes.',
+		"# (!) REFRESH REQUIRED. The site includes ROOT'S COPY of this file, never this one:",
+		'# after a mode change, refresh the copy as root with dedalo-media-rules.sh (it tests',
+		'# and reloads nginx) or the OLD rules keep serving. The command is in',
+		'# docs/install/production.md, "Changing the media access mode". The nginx container of',
+		'# the full Docker stack does it by itself. A site that includes this file directly needs',
+		"# `nginx -t && nginx -s reload`. A new session's cookie VALUE needs none of it: that",
+		'# is why the cookie NAME is fixed.',
 		'#',
 		'# Operational notes:',
 		'#  - Do NOT enable open_file_cache on these locations (or keep open_file_cache_valid',
@@ -1557,7 +1614,7 @@ export function buildNginxConf(mode: RuleMode, qualities: string[] = []): string
 	}
 	lines.push(...nginxSvgHeaderLines(), "\tmp4;   # '?start='/'?end=' clipping", '}', '');
 
-	return lines.join('\n');
+	return sealRuleText(lines.join('\n'));
 }
 
 /** Rule B's path pattern with nginx's NAMED captures (see nginxNamedGrammar). */
@@ -1717,18 +1774,13 @@ function ruleModeOf(mode: MediaAccessMode): RuleMode {
 interface RuleArtifact {
 	readonly path: string;
 	readonly text: string;
-	readonly hash: string;
 }
 
 /**
- * The three generated artifacts for `mode`, each with ITS OWN hash, because they are
- * not shaped by the same inputs: MEDIA_HTACCESS_ADDONS is Apache syntax and reaches the
- * .htaccess only — buildNginxConf never sees it, and embeds `getConfigHash(mode,
- * qualities, [])` accordingly (judging both by the addons-inclusive hash reported the
- * nginx file out of date forever on any install with an addon). The map carries its own
- * hash too: it is not static any more (MEDIA-03 put two $uri classification maps in it),
- * and a stale map makes nginx refuse to reload. 'off' carries no addons and no
- * qualities: its template emits neither.
+ * The three generated artifacts for `mode`, each carrying the hash of its OWN text
+ * (sealRuleText): MEDIA_HTACCESS_ADDONS is Apache syntax and reaches the .htaccess only,
+ * so an addon never makes the nginx file look out of date. 'off' carries no addons and
+ * no qualities: its template emits neither.
  */
 function ruleArtifacts(
 	paths: { htaccess: string; nginx: string; nginxMap: string },
@@ -1737,17 +1789,9 @@ function ruleArtifacts(
 	const qualities = mode === 'publication' ? getPublicQualities() : [];
 	const addons = mode === 'off' ? [] : validAddonLines();
 	return [
-		{
-			path: paths.htaccess,
-			text: buildHtaccess(mode, qualities, addons),
-			hash: getConfigHash(mode, qualities, addons),
-		},
-		{
-			path: paths.nginx,
-			text: buildNginxConf(mode, qualities),
-			hash: getConfigHash(mode, qualities, []),
-		},
-		{ path: paths.nginxMap, text: buildNginxMap(), hash: nginxMapConfigHash() },
+		{ path: paths.htaccess, text: buildHtaccess(mode, qualities, addons) },
+		{ path: paths.nginx, text: buildNginxConf(mode, qualities) },
+		{ path: paths.nginxMap, text: buildNginxMap() },
 	];
 }
 
@@ -1847,7 +1891,7 @@ function writeRuleArtifacts(artifacts: readonly RuleArtifact[]): void {
 export function expectedNginxRuleHashes(): { server: string | null; map: string } {
 	const mode = ruleModeOf(resolveMediaAccessMode());
 	const qualities = mode === 'publication' ? getPublicQualities() : [];
-	return { server: getConfigHash(mode, qualities, []), map: nginxMapConfigHash() };
+	return { server: ruleTextHash(buildNginxConf(mode, qualities)), map: nginxMapConfigHash() };
 }
 
 /**
@@ -1857,7 +1901,7 @@ export function expectedNginxRuleHashes(): { server: string | null; map: string 
 export function expectedApacheRuleHash(): string {
 	const mode = ruleModeOf(resolveMediaAccessMode());
 	const qualities = mode === 'publication' ? getPublicQualities() : [];
-	return getConfigHash(mode, qualities, mode === 'off' ? [] : validAddonLines());
+	return ruleTextHash(buildHtaccess(mode, qualities, mode === 'off' ? [] : validAddonLines()));
 }
 
 /** Read-only inspection of the generated files against the current config, for the

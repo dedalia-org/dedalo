@@ -34,7 +34,7 @@ import type { ApiNotice } from '../../errors/schema.ts';
 import { createOntologyCache } from '../../ontology/cache_factory.ts';
 import { registerOntologyCacheClearer } from '../../ontology/cache_invalidation.ts';
 import { getModelSectionForSection } from '../../ontology/model_section.ts';
-import { getModelByTipo, getNode } from '../../ontology/resolver.ts';
+import { findRecordTable, getModelByTipo, getNode } from '../../ontology/resolver.ts';
 import { contextLabelOf } from '../../resolve/structure_context.ts';
 import {
 	composeContains,
@@ -47,7 +47,12 @@ import {
 	memoizeDerivedReadAt,
 	registerSectionDataListener,
 } from '../../section_record/save_event.ts';
-import { expandFilterByList, expandFixedFilter, type FixedFilterAudience } from './filters.ts';
+import {
+	expandFilterByList,
+	expandFixedFilter,
+	type FixedFilterAudience,
+	readsOwningRecord,
+} from './filters.ts';
 import {
 	partitionDeepSelfDdos,
 	SQO_SOURCES_WITHOUT_SECTION_VALUE,
@@ -97,6 +102,11 @@ export interface RequestConfigContext {
 	 * only narrow a search run here, never emitted (relations/datalist.ts).
 	 */
 	fixedFilterAudience?: FixedFilterAudience;
+	/**
+	 * Leave each fixed_filter descriptor that reads the owning record as declared; the
+	 * caller expands it per record (own_config.ts fillRecordFilters, RDA-141).
+	 */
+	deferRecordFilters?: boolean;
 	/** Request data lang for live expansions (filter_by_list datalists). */
 	lang?: string;
 	/**
@@ -946,7 +956,7 @@ export interface SqoSectionTipoDdo {
 }
 
 /** A parsed request_config item (v0 field subset). */
-export interface ParsedRequestConfigItem {
+export type ParsedRequestConfigItem = {
 	api_engine: string;
 	type: string;
 	sqo: {
@@ -973,7 +983,7 @@ export interface ParsedRequestConfigItem {
 	 * divergence. Only ./external.ts may set it to a non-null value.
 	 */
 	api_config: PublishedApiConfig | null;
-}
+};
 
 /**
  * Flat tipo strings of a parsed item's (enriched) sqo.section_tipo (PHP
@@ -1061,7 +1071,6 @@ async function findSectionButtonTipo(
  * either way — every read and write is authorized independently server-side.
  */
 export async function buildSqoSectionTipoDdos(tipos: string[]): Promise<SqoSectionTipoDdo[]> {
-	const { getMatrixTableFromTipo } = await import('../../ontology/resolver.ts');
 	const { currentPrincipal } = await import('../../security/request_context.ts');
 	const { getPermissions } = await import('../../security/permissions.ts');
 	const principal = currentPrincipal();
@@ -1090,7 +1099,9 @@ export async function buildSqoSectionTipoDdos(tipos: string[]): Promise<SqoSecti
 			label: await contextLabelOf(tipo),
 			buttons,
 			color: (node?.properties as { color?: string } | null)?.color ?? '#b9b9b9',
-			matrix_table: await getMatrixTableFromTipo(tipo),
+			// descriptive only: a target whose table is not of this version is described
+			// without one, and the host stays usable (RDA-359)
+			matrix_table: await findRecordTable(tipo),
 		});
 	}
 	return enriched;
@@ -1350,6 +1361,19 @@ function resolveItemTargetTipos(
 
 /** `fixed_filter` expanded for the config's owner record and its audience. */
 async function expandOwnerFixedFilter(descriptors: unknown, context: RequestConfigContext) {
+	if (context.deferRecordFilters !== true || !Array.isArray(descriptors)) {
+		return expandFor(descriptors, context);
+	}
+	const groups: unknown[] = [];
+	for (const descriptor of descriptors) {
+		groups.push(
+			...(readsOwningRecord(descriptor) ? [descriptor] : await expandFor([descriptor], context)),
+		);
+	}
+	return groups;
+}
+
+function expandFor(descriptors: unknown, context: RequestConfigContext) {
 	return expandFixedFilter(
 		descriptors,
 		context.ownerSectionTipo,

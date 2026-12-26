@@ -22,8 +22,10 @@ import type { DbRow } from '../src/db/types';
 import { TimeoutError } from '../src/errors';
 import { raceWithTimeout } from '../src/middleware/timeout';
 import { dispatchRouted } from '../src/router';
-import { estimateResultBytes } from '../src/security/request-budget';
+import { estimateResultBytes, withRequestBudget } from '../src/security/request-budget';
+import { executeBatch } from '../src/services/batch.service';
 import { invalidateSchemaCache } from '../src/services/schema.service';
+import { serverBodyLimit } from '../src/utils/request-body';
 
 const DB = dbNames[0] as string;
 /** How long a statement on the `slow` table takes (the RCZ-185 leg's deadline is far shorter). */
@@ -138,7 +140,10 @@ describe('RCY-277: a request stop arrives inline, under a 200 envelope — and t
 		// The /batch path item: from its key to the next path key at the same indent.
 		const operation = /\n {2}\/batch:\n([\s\S]*?)\n {2}\/[a-z]/.exec(spec)?.[1] ?? '';
 		expect(operation).toContain('responses:');
-		expect(operation).not.toContain("'413':");
+		// The envelope's only 413 is about the body it was sent (RDA-825), never about its answer.
+		expect(/'413':\n\s+\$ref: '(.+)'/.exec(operation)?.[1]).toBe(
+			'#/components/responses/RequestTooLarge',
+		);
 		expect(operation).toContain('inline');
 	});
 });
@@ -251,6 +256,43 @@ describe('RCZ-185: a sub-query past the request deadline is an INLINE 504 — th
 	});
 });
 
+describe('RDA-825: a body over MAX_BODY_SIZE is a problem the caller can read, on both POST doors', () => {
+	const post = (url: string, body: RequestInit['body']) =>
+		fetch(url, {
+			method: 'POST',
+			headers: { 'content-type': 'application/json', 'x-forwarded-for': `198.18.73.${++ipSeq}` },
+			body,
+			duplex: 'half',
+		} as RequestInit);
+
+	test.each(['/batch', config.MCP_PATH])('POST %s through a real listener', async (path) => {
+		// The listener as src/index.ts configures it: its own refusal never reaches the handler.
+		const server = Bun.serve({
+			port: 0,
+			hostname: '127.0.0.1',
+			maxRequestBodySize: serverBodyLimit(config.MAX_BODY_SIZE),
+			fetch: (req) => handler(req),
+		});
+		try {
+			const url = `http://127.0.0.1:${server.port}${path}`;
+			const over = 'x'.repeat(config.MAX_BODY_SIZE + 1);
+			const chunked = new Response(over).body as ReadableStream<Uint8Array>; // no Content-Length to judge by
+			for (const body of [over, over.repeat(3), chunked]) {
+				const res = await post(url, body);
+				expect(res.status).toBe(413);
+				expect(res.headers.get('content-type')).toBe('application/problem+json');
+				expect(res.headers.get('access-control-allow-origin')).toBe(config.CORS_ORIGIN);
+				expect(((await res.json()) as { type: string }).type).toEndWith('/request-too-large');
+			}
+			const fits = await post(url, 'x'.repeat(config.MAX_BODY_SIZE)); // read, and refused as not JSON
+			expect([400, 406]).toContain(fits.status);
+			await fits.text();
+		} finally {
+			await server.stop(true);
+		}
+	});
+});
+
 describe('RCZ-185: the RESPONSE race never answers POST /batch — its own deadline races do', () => {
 	test('a body still arriving at the deadline is the ENVELOPE 504 (the body read is raced, not the response)', async () => {
 		const saved = config.REQUEST_TIMEOUT_MS;
@@ -302,5 +344,28 @@ describe('RCZ-185: the RESPONSE race never answers POST /batch — its own deadl
 		} finally {
 			config.REQUEST_TIMEOUT_MS = saved;
 		}
+	});
+});
+
+// RDA-422: content is charged as read, JSON framing is not, so results that each fitted could
+// exceed the limit TOGETHER, and one 413 then replaced every one of them.
+describe('RDA-422: a result that no longer fits the envelope is its own 413', () => {
+	test('wide, short-valued rows: the overrunning query is refused inline, the others are answered', async () => {
+		const queries = ['a', 'b', 'c'].map((id) => ({
+			id,
+			path: `/${DB}/tables/src/records`,
+			params: { limit: 500, fields: 'section_id' },
+		}));
+		const alone = Buffer.byteLength(
+			JSON.stringify(await executeBatch({ queries: queries.slice(0, 1) })),
+			'utf8',
+		);
+		const limit = Math.floor(alone * 2.5);
+		const { results } = await withRequestBudget(() => executeBatch({ queries }), 500, {
+			rows: 20_000,
+			bytes: limit,
+		});
+		expect(results.map((result) => result.status).sort()).toEqual([200, 200, 413]);
+		expect(Buffer.byteLength(JSON.stringify({ results }), 'utf8')).toBeLessThan(limit + 1000);
 	});
 });

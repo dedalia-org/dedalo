@@ -33,10 +33,12 @@ import { DATAFRAME_RELATION_TYPE, isDataframeEntry } from '../../src/core/concep
 import { raiseSectionCounterTo } from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { ddDateToSeconds } from '../../src/core/media/file_date.ts';
+import { getLangSectionIdByCode } from '../../src/core/relations/select_lang.ts';
 import { ARGON2_OPTIONS } from '../../src/core/security/argon2_params.ts';
 import { login } from '../../src/core/security/auth.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { planCsvImport } from '../../src/core/tools/import_csv.ts';
+import { conformImportData } from '../../src/core/tools/import_data.ts';
 import type { ImportFileReport } from '../../src/core/tools/import_wire.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import {
@@ -46,6 +48,7 @@ import {
 } from '../helpers/acl_identity_fixture.ts';
 import { sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
+import { expectQueryBudget } from '../helpers/query_budget.ts';
 
 const SECTION = 'test3';
 const USER = 987670;
@@ -65,6 +68,8 @@ const CELL_BEFORE_ID = 914240; // the in-cell id-range gate: the row before the 
 const CELL_OFFENDER_ID = 914241; // …the row whose portal + iri cells carry an id above int4
 const CELL_AFTER_ID = 914242; // …and the row after it
 const FOREIGN_MAIN_ID = 914250; // RCZ-131: a replace envelope whose frames name ANOTHER main
+const PREFLIGHT_FREE_ID = 914260; // the preflight gate: an id no test creates
+const PREFLIGHT_STORED_ID = 914261; // …and a record it must leave as it is
 const IRI = 'test140';
 /** A component_portal of test3 (→ test3): an APPEND main distinct from TEXT. */
 const PORTAL = 'test80';
@@ -101,6 +106,8 @@ const scratchIds = (): number[] => [
 	CELL_OFFENDER_ID,
 	CELL_AFTER_ID,
 	FOREIGN_MAIN_ID,
+	PREFLIGHT_FREE_ID,
+	PREFLIGHT_STORED_ID,
 ];
 
 beforeAll(async () => {
@@ -604,82 +611,122 @@ describe('a bare section_id into component_select_lang imports (D20)', () => {
 		// int-canonical stored address (WC-2026-08-10-section-id-int-canonical)
 		expect(rows[0]?.langs?.[0]).toMatchObject({ section_tipo: 'lg1', section_id: 17344 });
 	});
+
+	/** One select_lang cell, conformed. */
+	function conformLangs(cell: string) {
+		return conformImportData({
+			model: 'component_select_lang',
+			importValue: cell,
+			columnName: SELECT_LANG,
+			sectionTipo: SECTION,
+			sectionId: DF_ID,
+			componentTipo: SELECT_LANG,
+		});
+	}
+
+	test('RDA-759: a code repeated in a cell is one link and one read, in the order of the cell', async () => {
+		const { result: conform } = await expectQueryBudget(
+			'a cell of 1000 repeated codes',
+			{ ceiling: 10, corpus: 1000 }, // the languages in one statement; the rest is cold ontology
+			() => conformLangs('lg-spa,lg-eng,'.repeat(500)),
+		);
+		expect(conform.errors).toEqual([]);
+		const ids = (conform.result as { section_id: number }[]).map((item) => item.section_id);
+		expect(ids).toEqual([
+			await getLangSectionIdByCode('lg-spa'),
+			await getLangSectionIdByCode('lg-eng'),
+		] as number[]);
+		const unknown = await conformLangs('lg-spa,lg-zznone');
+		expect(unknown.errors[0]?.msg).toContain('lg-zznone');
+	});
+
+	test('RDA-777: the JSON form without the prefix is the same language — no false warning', async () => {
+		const [projectLang] = config.menu.projectsDefaultLangs;
+		const conform = await conformLangs(JSON.stringify([String(projectLang).slice(3)]));
+		expect(conform.errors).toEqual([]);
+		expect(conform.warnings).toEqual([]);
+		expect(conform.result).toHaveLength(1);
+	});
 });
 
 describe('validate_import (preflight) — catches the map BEFORE anything is written', () => {
-	test('a column mapped outside the section is reported, and nothing is imported', async () => {
-		writeFileSync(resolve(dir, CSV), `section_id;ontology5\n${ID};not my component\n`);
+	/** Run the tool's real validate_import over `csv`; the one file's report. */
+	async function preflight(
+		csv: string,
+		columnsMap: Record<string, unknown>[],
+	): Promise<Record<string, unknown>> {
+		writeFileSync(resolve(dir, CSV), csv);
 		const loaded = await getLoadedTool('tool_import_dedalo_csv');
 		const res = await mustGet(loaded!.module.apiActions.validate_import, 'validate_import').handler(
 			{
 				principal: await resolvePrincipal(-1),
 				userId: USER,
 				background: false,
-				options: {
-					files: [
-						{
-							file: CSV,
-							section_tipo: SECTION,
-							// ontology5 is a real component tipo — of a DIFFERENT section.
-							ar_columns_map: [
-								KEY_COLUMN,
-								{
-									tipo: 'ontology5',
-									model: 'component_input_text',
-									checked: true,
-									map_to: 'ontology5',
-								},
-							],
-						},
-					],
-				},
+				options: { files: [{ file: CSV, section_tipo: SECTION, ar_columns_map: columnsMap }] },
 			},
 		);
-		const file = (res.data as { files: Record<string, unknown>[] }).files[0] as Record<
-			string,
-			unknown
-		>;
+		return (res.data as { files: Record<string, unknown>[] }).files[0] as Record<string, unknown>;
+	}
+
+	/** All a write could leave of these records: the whole rows, their time machine, the counter. */
+	async function stored(...ids: number[]) {
+		const params = [SECTION, ids[0], ids[1] ?? ids[0]];
+		const rows = await sql.unsafe(
+			`SELECT to_jsonb(m)::text AS row FROM matrix_test m
+			  WHERE section_tipo = $1 AND section_id IN ($2, $3) ORDER BY section_id`,
+			params,
+		);
+		const history = await sql.unsafe(
+			`SELECT count(*)::text AS n FROM matrix_time_machine
+			  WHERE section_tipo = $1 AND section_id IN ($2, $3)`,
+			params,
+		);
+		const counter = await sql.unsafe(
+			'SELECT value::text AS n FROM matrix_counter WHERE tipo = $1',
+			[SECTION],
+		);
+		return {
+			rows: (rows as { row: string }[]).map(({ row }) => row),
+			history: (history as { n: string }[])[0]?.n,
+			counter: (counter as { n: string }[])[0]?.n,
+		};
+	}
+
+	const TEXT_COLUMN = { tipo: TEXT, model: 'component_input_text', checked: true, map_to: TEXT };
+
+	test('a column mapped outside the section is reported, and nothing is imported', async () => {
+		const before = await stored(PREFLIGHT_FREE_ID);
+		expect(before.rows).toEqual([]); // the id is free: a row here can only come from the call
+		// ontology5 is a real component tipo — of a DIFFERENT section.
+		const file = await preflight(`section_id;ontology5\n${PREFLIGHT_FREE_ID};not my component\n`, [
+			KEY_COLUMN,
+			{ tipo: 'ontology5', model: 'component_input_text', checked: true, map_to: 'ontology5' },
+		]);
 		expect(file.ok).toBe(false);
 		expect((file.errors as string[]).join(' ')).toContain('not a component of section');
-
-		// The preflight is READ-ONLY: it must not have created the record.
-		const rows = (await sql.unsafe(
-			'SELECT 1 FROM matrix_test WHERE section_tipo = $1 AND section_id = $2',
-			[SECTION, 900701],
-		)) as unknown[];
-		expect(rows).toHaveLength(0);
+		expect(await stored(PREFLIGHT_FREE_ID)).toEqual(before);
 	});
 
-	test('a clean map + parseable values preflight OK', async () => {
-		writeFileSync(resolve(dir, CSV), `section_id;${TEXT}\n${ID};fine\n`);
-		const loaded = await getLoadedTool('tool_import_dedalo_csv');
-		const res = await mustGet(loaded!.module.apiActions.validate_import, 'validate_import').handler(
-			{
-				principal: await resolvePrincipal(-1),
-				userId: USER,
-				background: false,
-				options: {
-					files: [
-						{
-							file: CSV,
-							section_tipo: SECTION,
-							ar_columns_map: [
-								KEY_COLUMN,
-								{ tipo: TEXT, model: 'component_input_text', checked: true, map_to: TEXT },
-							],
-						},
-					],
-				},
-			},
+	test('a clean map + parseable values preflight OK — and still write NOTHING (RDA-1563)', async () => {
+		// The one case where an accidental write would succeed: a new record and a stored one.
+		const made = await importCsv(`section_id;${TEXT}\n${PREFLIGHT_STORED_ID};as stored\n`, [
+			KEY_COLUMN,
+			TEXT_COLUMN,
+		]);
+		expect(made.created).toEqual([PREFLIGHT_STORED_ID]);
+		const before = await stored(PREFLIGHT_FREE_ID, PREFLIGHT_STORED_ID);
+		expect(before.rows).toHaveLength(1);
+		expect(before.rows[0]).toContain('as stored');
+
+		const file = await preflight(
+			`section_id;${TEXT}\n${PREFLIGHT_FREE_ID};fine\n${PREFLIGHT_STORED_ID};changed\n`,
+			[KEY_COLUMN, TEXT_COLUMN],
 		);
-		const file = (res.data as { files: Record<string, unknown>[] }).files[0] as Record<
-			string,
-			unknown
-		>;
 		expect(file.ok).toBe(true);
 		expect(file.errors).toEqual([]);
 		expect(file.failed).toEqual([]);
-		expect(file.rows_total).toBe(1);
+		expect(file.rows_total).toBe(2);
+		expect(await stored(PREFLIGHT_FREE_ID, PREFLIGHT_STORED_ID)).toEqual(before);
 	});
 });
 
@@ -796,6 +843,50 @@ describe('append mode (import_mode: append)', () => {
 		expectRowRefusal(report.failed[0], "this row's cell does not carry");
 		// rolled back: the main append did not land either
 		expect(await storedText(APPEND_FRAME_ID)).toEqual(before);
+	});
+
+	test('RDA-035: past the report cap the counts stay exact and a rolled-back row is still named', async () => {
+		const plain = (tipo: string, model: string) => ({ tipo, model, checked: true, map_to: tipo });
+		// 150 rows, each with a refused cell (the map), a warned one (the language) and a
+		// written one (the code) — then one row that is rolled back whole.
+		const rows = Array.from({ length: 150 }, () => `${APPEND_FRAME_ID};no-place;lg-vtvn;ok;`);
+		rows.push(`${APPEND_FRAME_ID};;;;${legacyCell(5, 'orphan-framed', 99)}`);
+		const report = await importCsv(
+			`section_id;test100;${SELECT_LANG};test162;${TEXT}\n${rows.join('\n')}\n`,
+			[
+				KEY_COLUMN,
+				plain('test100', 'component_geolocation'),
+				plain(SELECT_LANG, 'component_select_lang'),
+				plain('test162', 'component_input_text'),
+				{ ...appendColumn, import_mode: 'append' },
+			],
+		);
+		expect({ failed: report.failed_total, warned: report.warnings_total }).toEqual({
+			failed: 151,
+			warned: 150,
+		});
+		expect({ failed: report.failed.length, warned: report.warnings.length }).toEqual({
+			failed: 100,
+			warned: 100,
+		});
+		expect(report.failed.at(-1)?.row).toBe(152);
+		expectRowRefusal(report.failed.at(-1), "this row's cell does not carry");
+		expect(report.errors).toEqual([
+			'51 more failed row issues omitted — only 100 are listed',
+			'50 more row warnings omitted — only 100 are listed',
+		]);
+	}, 60_000);
+
+	test('a row whose only column is an iri with an unknown label is not "updated"', async () => {
+		const report = await importCsv(
+			`section_id;${IRI}\n${APPEND_FRAME_ID};2000000000, https://a.test/x\n`,
+			[KEY_COLUMN, { tipo: IRI, model: 'component_iri', checked: true, map_to: IRI }],
+		);
+		expect(report.updated).toEqual([]);
+		expect(report.failed.map((line) => line.msg)).toEqual([
+			expect.stringContaining('label record 2000000000 does not exist'),
+			expect.stringContaining('no column of this row was written'),
+		]);
 	});
 
 	test('an empty REPLACE slot that STORES frames of an APPEND main fails the row', async () => {

@@ -39,11 +39,12 @@ import {
 	markCrossingSentinel,
 	markFailedBootSchema,
 } from '../boot_confirm.ts';
-import { recordUpdateRunFacts } from '../boot_state.ts';
+import { dataVersionState, recordUpdateRunFacts } from '../boot_state.ts';
 import { DEDALO_ENGINE_VERSION } from '../build_stamp.ts';
 import { getMatchedDescriptor, UPDATE_CATALOG, type UpdateDescriptor } from '../catalog.ts';
 import { updateCode } from '../code_update.ts';
 import { updateVersion } from '../engine.ts';
+import { requestOutstanding } from '../image_update_channel.ts';
 import { INSTALLED_DIGEST } from '../install_stamp.ts';
 import { backupFreshness, checkUpdatePreconditions, freshBackupRefusal } from '../preconditions.ts';
 import { runAncillaryPhase } from './ancillary.ts';
@@ -269,8 +270,14 @@ export interface ProductionSeams {
 	sentinelPath?: string | null;
 	/** The run journals' root (default: the production one). */
 	runsRoot?: string;
+	/** The run lock (default: the advisory lock of this database). */
+	lock?: RunEffects['lock'];
+	/** The post-verify (default: verify.ts over this installation). */
+	verify?: RunEffects['verify'];
 	/** Start the post-listen online migration lane (default: migrate.ts startOnlineMigrations). */
 	startOnlineLane?: () => void;
+	/** Is an image update outstanding (default: the installation's own channel)? */
+	imageRequestOutstanding?: () => boolean;
 }
 
 /**
@@ -297,6 +304,38 @@ async function runBackupsToKeep(root: string, journal: RunJournal): Promise<Set<
 	return new Set([journal.run_id, ...(pending === null ? [] : [pending.run_id])]);
 }
 
+/** Where a run reads and writes: this installation's own places, or the test's. */
+function productionPlaces(seams: ProductionSeams) {
+	return {
+		sentinelPath: seams.sentinelPath === undefined ? codeUpdateSentinelPath() : seams.sentinelPath,
+		freshnessOf: seams.freshness ?? backupFreshness,
+		runsRoot: seams.runsRoot ?? updateRunsRoot(),
+	};
+}
+
+/** The run's own backup: the fresh verified dump, linked under the run's name — or the refusal. */
+async function adoptFreshBackup(
+	freshness: Awaited<ReturnType<typeof backupFreshness>>,
+	runsRoot: string,
+	journal: RunJournal,
+): ReturnType<RunEffects['backup']> {
+	// The ONE refusal builder (preconditions.ts freshBackupRefusal): it names
+	// the dump that did not verify and why — never a generic sentence.
+	const refusal = freshBackupRefusal(freshness);
+	if (refusal !== null || freshness.verdict === null) {
+		throw refusal ?? new DedaloError('update.refused');
+	}
+	// RCY-081: the run's OWN name for the dump (run_backup.ts) — the nightly
+	// series' retention may delete the adopted file; never the run's link.
+	const source = freshness.verdict.filePath;
+	await reclaimRunBackups(dirname(source), await runBackupsToKeep(runsRoot, journal));
+	return {
+		path: await ownRunBackup(source, journal.run_id),
+		taken: new Date(freshness.verdict.mtimeMs).toISOString(),
+		waivedBy: null,
+	};
+}
+
 /** The production effects; `context` null = a run resumed at boot (`afterConfirmed` then given apart). */
 export function productionRunEffects(
 	context: RunStartContext | null,
@@ -305,10 +344,7 @@ export function productionRunEffects(
 	seams: ProductionSeams = {},
 ): RunEffects {
 	const principal = context?.principal ?? SUPERUSER;
-	const sentinelPath =
-		seams.sentinelPath === undefined ? codeUpdateSentinelPath() : seams.sentinelPath;
-	const freshnessOf = seams.freshness ?? backupFreshness;
-	const runsRoot = seams.runsRoot ?? updateRunsRoot();
+	const { sentinelPath, freshnessOf, runsRoot } = productionPlaces(seams);
 	const startLane = () =>
 		startLaneUnlessStopping(
 			stopping,
@@ -319,8 +355,10 @@ export function productionRunEffects(
 		);
 	return {
 		...(stopping === undefined ? {} : { stopping }),
+		stopRequested: () => context?.signal?.aborted === true,
+		imageRequestOutstanding: seams.imageRequestOutstanding ?? (() => requestOutstanding()),
 		root: runsRoot,
-		lock: tryAcquireUpdateRunLock,
+		lock: seams.lock ?? tryAcquireUpdateRunLock,
 		maintenance: {
 			get: () => getServerState().maintenance_mode === true,
 			set: (on) => void setMaintenanceMode(on),
@@ -333,26 +371,10 @@ export function productionRunEffects(
 				return failureSentence('the update preflight refused', error);
 			}
 		},
-		backup: async (journal) => {
-			if (context?.waiveBackup === true)
-				return { path: null, taken: null, waivedBy: principal.userId };
-			const freshness = await freshnessOf();
-			// The ONE refusal builder (preconditions.ts freshBackupRefusal): it names
-			// the dump that did not verify and why — never a generic sentence.
-			const refusal = freshBackupRefusal(freshness);
-			if (refusal !== null || freshness.verdict === null) {
-				throw refusal ?? new DedaloError('update.refused');
-			}
-			// RCY-081: the run's OWN name for the dump (run_backup.ts) — the nightly
-			// series' retention may delete the adopted file; never the run's link.
-			const source = freshness.verdict.filePath;
-			await reclaimRunBackups(dirname(source), await runBackupsToKeep(runsRoot, journal));
-			return {
-				path: await ownRunBackup(source, journal.run_id),
-				taken: new Date(freshness.verdict.mtimeMs).toISOString(),
-				waivedBy: null,
-			};
-		},
+		backup: async (journal) =>
+			context?.waiveBackup === true
+				? { path: null, taken: null, waivedBy: principal.userId }
+				: await adoptFreshBackup(await freshnessOf(), runsRoot, journal),
 		runners: {
 			code: codePhase(context),
 			ontology: (entry, journal) =>
@@ -360,12 +382,13 @@ export function productionRunEffects(
 					...(journal.ontology_scope === undefined ? {} : { scope: journal.ontology_scope }),
 					...(journal.ontology_source === undefined ? {} : { source: journal.ontology_source }),
 					sourceOptional: isDefaultOntologyStep(entry, journal),
+					...(context?.signal === undefined ? {} : { signal: context.signal }),
 				}),
 			schema: schemaPhase,
 			data: (entry) => dataPhase(entry, seams.dataPhase),
 			ancillary: (_entry, journal) => runAncillaryPhase(journal),
 		},
-		verify: (journal) => verifyRun(journal),
+		verify: seams.verify ?? ((journal) => verifyRun(journal)),
 		confirm: async (journal) => {
 			// Only a run that swapped code has a sentinel to flip and an online lane
 			// the boot left to the run (an ontology-only run has neither).
@@ -388,7 +411,10 @@ export function productionRunEffects(
 		},
 		// AB10: the boot gave the online lane up to this run's confirm; ended on the
 		// previous tree, which keeps serving, the lane is started here instead.
-		onEndedOnPreviousTree: startLane,
+		// NOT over a database AHEAD of this tree (RDA-255): it moves no schema there.
+		onEndedOnPreviousTree: () => {
+			if (dataVersionState()?.state !== 'ahead') startLane();
+		},
 		rollbackCode: async (journal) => {
 			console.error(
 				`[update run] ${journal.run_id}: code rollback ORDERED (${journal.note ?? 'a phase failed'}) — /health is red on this tree, the supervisor puts ${journal.from.release} back`,

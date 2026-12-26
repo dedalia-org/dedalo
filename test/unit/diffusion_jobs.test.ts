@@ -17,7 +17,7 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { sql } from '../../src/core/db/postgres.ts';
 import { DedaloError } from '../../src/core/errors/index.ts';
-import type { DiffusionJobSpec, JobLease } from '../../src/diffusion/jobs/queue.ts';
+import type { DiffusionJobRow, JobLease } from '../../src/diffusion/jobs/queue.ts';
 import {
 	checkpointJob,
 	claimNextQueuedJob,
@@ -77,7 +77,7 @@ const OWNER_A = 424201;
 const OWNER_B = 424202;
 const createdJobIds: string[] = [];
 
-function spec(element: string, section: string): DiffusionJobSpec {
+function spec(element: string, section: string): DiffusionJobRow['spec'] {
 	return {
 		diffusion_element_tipo: element,
 		section_tipo: section,
@@ -151,7 +151,7 @@ describe('diffusion job queue (durable, Postgres-backed)', () => {
 		expect(active.attached).toBe(false);
 
 		/** The enqueue outcome, or the refusal it threw. */
-		async function attempt(owner: number, jobSpec: DiffusionJobSpec) {
+		async function attempt(owner: number, jobSpec: DiffusionJobRow['spec']) {
 			try {
 				const result = await enqueueDiffusionJob({
 					ownerUserId: owner,
@@ -266,6 +266,26 @@ describe('diffusion job queue (durable, Postgres-backed)', () => {
 		expect((await getJobById(running))?.state).toBe('running');
 	});
 
+	test('one cancel by label ends EVERY active run of the label, not the first (SEC7-194)', async () => {
+		const label = `process_diffusion_${OWNER_A}_jobtestall_jobsec1`;
+		const ids: string[] = [];
+		for (const section of ['jobsec1', 'jobsec2', 'jobsec3']) {
+			const { job } = await enqueueDiffusionJob({
+				ownerUserId: OWNER_A,
+				clientProcessId: label,
+				spec: spec('jobtestall', section),
+			});
+			createdJobIds.push(job.job_id);
+			ids.push(job.job_id);
+		}
+		expect(new Set(ids).size).toBe(3); // the situation: three runs, one label
+		expect((await requestCancel(label, OWNER_A)).cancelled).toBe(true);
+		const rows = await Promise.all(ids.map((id) => getJobById(id)));
+		// a queued run nobody finalizes is claimed later, or waits for ever
+		expect(rows.map((row) => row?.state)).toEqual(['cancelled', 'cancelled', 'cancelled']);
+		expect(rows.map((row) => row?.result?.ok)).toEqual([false, false, false]);
+	});
+
 	test('sweeper re-queues a stale running job, then fails it past the attempt budget', async () => {
 		const victim = await enqueueDiffusionJob({
 			ownerUserId: OWNER_A,
@@ -300,7 +320,10 @@ describe('diffusion job queue (durable, Postgres-backed)', () => {
 		expect(String(failedRow?.result?.msg)).toContain('Interrupted after 3 attempts');
 		// The persisted outcome is a converter-made FAILURE RECORD, not a bare msg.
 		expect(failedRow?.result?.ok).toBe(false);
-		expect((failedRow?.result?.error as { code?: string })?.code).toBe('diffusion.runner_lost');
+		expect(failedRow?.result?.error).toMatchObject({
+			code: 'diffusion.runner_lost',
+			details: { attempts: 3 },
+		});
 		// What its committed batches reported is still owed (jobs/run_report.ts).
 		expect(failedRow?.result?.errors).toEqual(['zz run line', 'zz writer line']);
 	});

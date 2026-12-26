@@ -133,6 +133,21 @@ describe('resolveEmbedDocs', () => {
 		expect(eng!.text).toContain('Mint of Lugdunum');
 	});
 
+	test('a document with no text yet still names what it was read through (RDA-832)', async () => {
+		const linkOnly = { ...INPUT, groups: [{ ...GROUP, ddoMap: GROUP.ddoMap.slice(1) }] };
+		const emitEmptyTerm: EmbedSourceDeps['emitDdo'] = async (...args) => {
+			await fakeEmit(...args);
+			for (const item of args[7].items) {
+				if (item.tipo === 'dd812') item.entries = [{ value: '' }];
+			}
+		};
+		const docs = await resolveEmbedDocs(linkOnly, fakeDeps({ emitDdo: emitEmptyTerm }));
+		expect(docs.map((doc) => [doc.lang, doc.text, doc.dependsOn])).toEqual([
+			['lg-spa', '', [{ sectionTipo: 'dd810', sectionId: 7 }]],
+			['lg-eng', '', [{ sectionTipo: 'dd810', sectionId: 7 }]],
+		]);
+	});
+
 	test('contributors carry the contributing component AND the deep target section', async () => {
 		const docs = await resolveEmbedDocs(INPUT, fakeDeps());
 		const spa = docs.find((d) => d.lang === 'lg-spa');
@@ -453,5 +468,39 @@ describe('declaredNestedPairs (RCY-087) — what the retrieval ACL judges at its
 			{ sectionTipo: 'test3', componentTipo: 'test90' },
 			{ sectionTipo: 'test2', componentTipo: 'test90' },
 		]);
+	});
+});
+
+describe('every value kind reaches the document as words (RDA-548/563)', () => {
+	const only = async (tipo: string, value: unknown) =>
+		(
+			await resolveEmbedDocs(
+				{ ...INPUT, groups: [{ id: 'one', ddoMap: [{ ...TITLE_DDO, tipo }] }], langs: ['lg-spa'] },
+				fakeDeps({
+					labelOf: async () => 'Field',
+					isRelation: async () => false,
+					emitDdo: async (_d, _m, _r, row, _mode, lang, _c, emission) => {
+						emission.items.push(
+							buildDataItem(tipo, row.section_tipo, row.section_id, 'list', lang, [value]),
+						);
+					},
+				}),
+			)
+		)[0]?.text;
+
+	test('a number, a date and an IRI are embedded', async () => {
+		expect(await only('test22', { value: 1931 })).toContain('1931');
+		expect(await only('test145', { start: { year: 1931, month: 4, day: 14 } })).toContain('1931');
+		expect(await only('test140', { iri: 'https://example.org/coin/7' })).toContain(
+			'https://example.org/coin/7',
+		);
+	});
+
+	test('annotation marks are not words', async () => {
+		const text = await only('test17', {
+			value: '<p>Before [index-n-1-uno-data::data]coin[/index-n-1-uno-data::data] after</p>',
+		});
+		expect(text).toContain('coin');
+		expect(text).not.toContain('index-n');
 	});
 });

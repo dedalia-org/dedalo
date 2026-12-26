@@ -232,13 +232,6 @@ const REQUEST_EXEMPTIONS: Exemption[] = [
 			'the lock RELEASE of the previous component after a record answered in_use: best-effort ' +
 			'housekeeping, corrected by the lock TTL; nothing on screen depends on the answer.',
 	},
-	{
-		file: 'client/dedalo/core/page/js/page.js',
-		call: 'prevent_lock : true, options : { component_tipo : ca.tipo,',
-		reason:
-			'the 45 s lock HEARTBEAT: best-effort housekeeping. A toast every 45 s on a network blip ' +
-			'would be wrong; a lost refresh is corrected by the next beat or the lock TTL.',
-	},
 ];
 
 const DOOR_EXEMPTIONS: Exemption[] = [];

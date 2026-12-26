@@ -57,6 +57,7 @@ import {
 	mkdirSync,
 	readdirSync,
 	readFileSync,
+	renameSync,
 	rmSync,
 	writeFileSync,
 } from 'node:fs';
@@ -65,10 +66,13 @@ import { config } from '../../src/config/config.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { decodeTmImage, recordBulkBirth } from '../../src/core/db/time_machine.ts';
+import { avComponentTarget } from '../../src/core/media/av_component_claim.ts';
 import { avIngestTarget } from '../../src/core/media/av_versions.ts';
+import { scanFilesInfo } from '../../src/core/media/files_info.ts';
 import { mediaJobs } from '../../src/core/media/jobs.ts';
 import { resolveMediaPathOptions } from '../../src/core/media/ontology_path.ts';
 import { buildMediaLocation } from '../../src/core/media/path.ts';
+import { persistUploadedMedia } from '../../src/core/media/tools/files_info_persist.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
 import {
@@ -126,6 +130,7 @@ import {
 	countRecordActivityRows,
 	countScratchSectionActivityRows,
 	sweepBulkRuns,
+	sweepRecordActivityRows,
 	sweepScratchSectionActivityRows,
 } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
@@ -1099,6 +1104,75 @@ describe('the COMPOSED revert (amendment 2026-09-27: main + frames from one row)
 	});
 });
 
+describe('a unit is judged as the save door judges the RECORD (SEC7-113)', () => {
+	test('a run that changed the reader’s own restriction list: out_of_scope and unlocated; their own name is reverted', async () => {
+		const [USERS, FULL_NAME, RECORD_LIST] = ['dd128', 'dd452', 'dd478'];
+		await installAclIdentityFixture();
+		try {
+			await sql.unsafe(
+				`UPDATE matrix_profiles SET misc = jsonb_set(misc, '{dd774}', $1::text::jsonb)
+				 WHERE section_tipo = 'dd234' AND section_id = $2`,
+				[
+					JSON.stringify(
+						[USERS, FULL_NAME, RECORD_LIST].map((tipo, index) => ({
+							id: 70 + index,
+							tipo,
+							section_tipo: USERS,
+							value: 2,
+						})),
+					),
+					ACL_NON_ADMIN_PROFILE_ID,
+				],
+			);
+			clearAclIdentityCaches();
+			const saveOwn = async (componentTipo: string, value: unknown, bulk: number | null) => {
+				const saved = await saveComponentData({
+					componentTipo,
+					sectionTipo: USERS,
+					sectionId: ACL_NON_ADMIN_USER_ID,
+					lang: 'lg-nolan',
+					changedData: [{ action: 'set_data', value: [value] }] as never,
+					userId: USER_ID,
+					bulkProcessId: bulk,
+				});
+				expect(saved.ok, saved.message).toBe(true);
+			};
+			const listOf = (section_id: number) => ({ id: 1, tipo: SECTION, value: [section_id] });
+			await saveOwn(FULL_NAME, { id: 1, lang: 'lg-nolan', value: 'before' }, null);
+			await saveOwn(RECORD_LIST, listOf(1), null);
+			const run = await mint();
+			await saveOwn(FULL_NAME, { id: 1, lang: 'lg-nolan', value: 'after' }, run);
+			await saveOwn(RECORD_LIST, listOf(2), run);
+			await saveOwn(RECORD_LIST, listOf(3), null); // by hand, mid-run: the unit cannot be exact
+			await saveOwn(RECORD_LIST, listOf(4), run);
+			clearAclIdentityCaches();
+			const response = await revertBatch({
+				principal: await resolvePrincipal(ACL_NON_ADMIN_USER_ID),
+				userId: ACL_NON_ADMIN_USER_ID,
+				options: { bulk_process_id: run },
+				background: false,
+			});
+			const data = response.data as RevertData;
+			minted.push(data.bulk_process_id);
+			const [user] = (await sql.unsafe(
+				`SELECT string->$2->0->>'value' AS name, misc->$3->0->'value' AS list
+				   FROM matrix_users WHERE section_tipo = 'dd128' AND section_id = $1`,
+				[ACL_NON_ADMIN_USER_ID, FULL_NAME, RECORD_LIST],
+			)) as { name: string; list: number[] }[];
+			expect(user).toEqual({ name: 'before', list: [4] });
+			// the grant alone says 2: judged by it, the entry says why and NAMES the address
+			expect(data.skipped).toEqual([{ reason: 'out_of_scope' }]);
+		} finally {
+			await sql.unsafe(
+				`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd128' AND section_id = $1`,
+				[ACL_NON_ADMIN_USER_ID],
+			);
+			await sweepRecordActivityRows(USERS, [ACL_NON_ADMIN_USER_ID]);
+			await removeAclIdentityFixture();
+		}
+	});
+});
+
 describe('pre-run values the time machine never saw (catalogue wt:1051, wt:1159)', () => {
 	test('a portal seeded with the TM OFF: its locator survives the revert; only the appended one goes', async () => {
 		const host = await rec();
@@ -1584,6 +1658,198 @@ describe('the dataframe cascade of a run (D3)', () => {
 			true,
 		);
 		expect(readFileSync(live, 'utf8')).toBe('soft-cascade-image');
+	});
+
+	/** An import's file for `id`: the file at its served address, and the key as an upload stores it. */
+	async function importImage(
+		id: number,
+		run: number | null,
+		content: string,
+		lang: string | null = null,
+	): Promise<string> {
+		const spec = mustGet(mediaTypeOf('component_image'), 'image spec');
+		const identity = { componentTipo: IMAGE, sectionTipo: SECTION, sectionId: id, lang };
+		const pathOpts = await resolveMediaPathOptions(IMAGE, SECTION, id);
+		const live = buildMediaLocation(
+			spec,
+			identity,
+			spec.defaultQuality,
+			spec.defaultExtension,
+			pathOpts,
+		).absolutePath;
+		mkdirSync(dirname(live), { recursive: true });
+		writeFileSync(live, content);
+		plantedMedia.push(live);
+		await persistUploadedMedia({
+			...identity,
+			filesInfo: scanFilesInfo(spec, identity, pathOpts),
+			originalFileName: `${content}.jpg`,
+			originalNormalizedName: 'x.jpg',
+			audit: { userId: USER_ID, bulkProcessId: run },
+		});
+		return live;
+	}
+
+	test('RDA-751: a file imported into an EMPTY field leaves with the revert, and comes back with its revert', async () => {
+		const id = await rec();
+		const run = await mint();
+		const live = await importImage(id, run, 'the imported picture');
+		const imported = await stored(id, 'media', IMAGE);
+		const undone = await revert(run);
+		expect({ exact: undone.exact, skipped: undone.skipped }).toEqual({
+			exact: 'full',
+			skipped: [],
+		});
+		expect(await stored(id, 'media', IMAGE)).toBeUndefined();
+		expect(existsSync(live), 'a file no record names stayed at its served address').toBe(false);
+		expect(deletedVersionsOf(live)).toHaveLength(1);
+		const redone = await revert(undone.bulk_process_id);
+		expect(redone.exact).toBe('full');
+		expect(await stored(id, 'media', IMAGE)).toEqual(imported);
+		expectBackLive(live, 'the imported picture');
+	});
+
+	test('RDA-1607: the revert of a revert never puts ANOTHER picture, or none, under the key it brings back', async () => {
+		const refusal = (id: number) => [{ reason: 'media_replaced', section_id: id, tipo: IMAGE }];
+
+		// a later picture wiped between the two reverts: it is the newest deleted version
+		const id = await rec();
+		const run = await mint();
+		const live = await importImage(id, run, 'the imported picture');
+		const undone = await revert(run);
+		await importImage(id, null, 'a later one');
+		await deleteSectionData(SECTION, id, USER_ID);
+		expect(deletedVersionsOf(live)).toHaveLength(2);
+		const redone = await revert(undone.bulk_process_id);
+		expect(redone.skipped).toMatchObject(refusal(id));
+		expect(redone.exact).toBe('none');
+		expect(await stored(id, 'media', IMAGE)).toBeUndefined();
+		expect(existsSync(live)).toBe(false);
+		expect(deletedVersionsOf(live)).toHaveLength(2);
+
+		// deleted/ emptied meanwhile: there is no picture to bring back
+		const emptied = await rec();
+		const other = await mint();
+		const gone = await importImage(emptied, other, 'thrown away');
+		const back = await revert(other);
+		for (const version of deletedVersionsOf(gone)) rmSync(version);
+		expect((await revert(back.bulk_process_id)).skipped).toMatchObject(refusal(emptied));
+		expect(await stored(emptied, 'media', IMAGE)).toBeUndefined();
+	});
+
+	test('RDA-1607: another picture under ONE language refuses the key, whatever the other language has', async () => {
+		const id = await rec();
+		const run = await mint();
+		const spanish = await importImage(id, run, 'the Spanish picture', 'lg-spa');
+		const english = await importImage(id, run, 'the English one', 'lg-eng');
+		const undone = await revert(run);
+		expect([existsSync(spanish), existsSync(english)]).toEqual([false, false]);
+		await importImage(id, null, 'a later English picture', 'lg-eng');
+		await deleteSectionData(SECTION, id, USER_ID);
+		const redone = await revert(undone.bulk_process_id);
+		expect(redone.skipped).toMatchObject([{ reason: 'media_replaced', section_id: id }]);
+		expect([existsSync(spanish), existsSync(english)]).toEqual([false, false]);
+		expect(await stored(id, 'media', IMAGE)).toBeUndefined();
+	});
+
+	test('RDA-1607: some of the files gone from deleted/: the rest comes back, and is not called exact', async () => {
+		const id = await rec();
+		const spec = mustGet(mediaTypeOf('component_image'), 'image spec');
+		const thumb = buildMediaLocation(
+			spec,
+			{ componentTipo: IMAGE, sectionTipo: SECTION, sectionId: id, lang: null },
+			config.media.thumb.quality,
+			config.media.thumb.extension,
+			await resolveMediaPathOptions(IMAGE, SECTION, id),
+		).absolutePath;
+		mkdirSync(dirname(thumb), { recursive: true });
+		writeFileSync(thumb, 'its thumb');
+		plantedMedia.push(thumb);
+		const run = await mint();
+		const live = await importImage(id, run, 'the imported picture');
+		const undone = await revert(run);
+		const [thrown] = deletedVersionsOf(thumb);
+		rmSync(mustGet(thrown, 'the deleted thumb'));
+		const redone = await revert(undone.bulk_process_id);
+		expect(redone.skipped).toEqual([]);
+		expect(redone.inexact.map((entry) => entry.basis)).toEqual(['media_not_restored']);
+		expectBackLive(live, 'the imported picture');
+
+		// a later picture WITHOUT a thumb, deleted in the same minute as the imported one: the
+		// thumb in deleted/ is the import's, the picture beside it is not
+		const mixed = await rec();
+		const mixedThumb = thumb.replace(`_${id}.`, `_${mixed}.`);
+		expect(mixedThumb).not.toBe(thumb);
+		writeFileSync(mixedThumb, 'its thumb');
+		plantedMedia.push(mixedThumb);
+		const mixedRun = await mint();
+		const mixedLive = await importImage(mixed, mixedRun, 'the imported picture');
+		const mixedUndone = await revert(mixedRun);
+		await importImage(mixed, null, 'a later one');
+		await deleteSectionData(SECTION, mixed, USER_ID);
+		// the minute may have turned between the two deletions: give both one stamp
+		const stampOf = (path: string) => /_deleted_(\d{4}-\d{2}-\d{2}_\d+)/.exec(path)?.[1] ?? '';
+		const newest = mustGet(deletedVersionsOf(mixedLive).sort().at(-1), 'the later picture');
+		const its = mustGet(deletedVersionsOf(mixedThumb).at(-1), 'the imported thumb');
+		renameSync(its, its.replace(stampOf(its), stampOf(newest)));
+		expect((await revert(mixedUndone.bulk_process_id)).skipped).toMatchObject([
+			{ reason: 'media_replaced', section_id: mixed },
+		]);
+		expect(existsSync(mixedLive)).toBe(false);
+	});
+
+	test('RDA-751: a record the run created is deleted WITH the file the run imported into it', async () => {
+		const run = await mint();
+		const id = await rec(run);
+		const live = await importImage(id, run, 'born with a picture');
+		expect((await revert(run)).exact).toBe('full');
+		expect(await stored(id, 'media', IMAGE)).toBe('NO-RECORD');
+		expect(existsSync(live)).toBe(false);
+		expect(deletedVersionsOf(live)).toHaveLength(1);
+	});
+
+	test('RDA-751: a file imported OVER another is named as not reverted; record and file stay together', async () => {
+		const id = await rec();
+		await importImage(id, null, 'the first');
+		const before = await stored(id, 'media', IMAGE);
+		const run = await mint();
+		const live = await importImage(id, run, 'the replacement, longer');
+		const imported = await stored(id, 'media', IMAGE);
+		const undone = await revert(run);
+		expect(undone.exact).toBe('none');
+		expect(undone.skipped).toMatchObject([
+			{ reason: 'media_replaced', section_id: id, tipo: IMAGE },
+		]);
+		expect(await stored(id, 'media', IMAGE)).toEqual(imported);
+		expect(readFileSync(live, 'utf8')).toBe('the replacement, longer');
+		// CONTROL: the previous file put back by hand — the key follows it, exactly.
+		writeFileSync(live, 'the first');
+		expect((await revert(run)).exact).toBe('full');
+		expect(await stored(id, 'media', IMAGE)).toEqual(before);
+	});
+
+	test('RDA-751: a live build of the component refuses the revert; key and file stay', async () => {
+		const id = await rec();
+		const run = await mint();
+		const live = await importImage(id, run, 'being built');
+		const claim = mustGet(
+			mediaJobs.claimTarget(
+				avComponentTarget(
+					{ componentTipo: IMAGE, sectionTipo: SECTION, sectionId: id, lang: null },
+					'a build',
+				),
+			),
+			'the claim',
+		);
+		try {
+			expect((await revert(run)).skipped).toMatchObject([
+				{ reason: 'failed', code: 'media.build_running' },
+			]);
+			expect(await stored(id, 'media', IMAGE)).toBeDefined();
+			expect(existsSync(live)).toBe(true);
+		} finally {
+			claim.release();
+		}
 	});
 
 	test('SOFT, target edited after the wipe: the edit survives, the record is reported — the unit re-linking it still runs', async () => {
@@ -2232,6 +2498,20 @@ describe('LEGACY per-language history (catalogue wt:1419, wt:1559 second case, w
 		await seed(id, 'string', TEXT, [{ id: 1, lang: 'lg-eng', value: 'RUN' }]);
 		await revert(run);
 		expect(texts(await stored(id, 'string', TEXT))).toEqual(['lg-eng:E0']);
+	});
+
+	test('an UNSLICED key emptied before the run (data NULL): reverted, and a second revert says unchanged (RDA-1486)', async () => {
+		const id = await rec();
+		const run = await mint();
+		const day = [{ id: 1, start: { year: 1990 } }];
+		await history(id, [
+			{ lang: 'lg-nolan', tipo: DATE, data: null },
+			{ lang: 'lg-nolan', tipo: DATE, data: day, bulk: run },
+		]);
+		await seed(id, 'date', DATE, day);
+		expect(await revert(run)).toMatchObject({ counter: 1, unchanged: 0, skipped: [] });
+		expect(await stored(id, 'date', DATE)).toBeUndefined();
+		expect(await revert(run)).toMatchObject({ counter: 0, unchanged: 1, skipped: [] });
 	});
 });
 

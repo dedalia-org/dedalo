@@ -25,6 +25,9 @@
  *      refused as a conflict — never overwritten without consent (review-diff 2026-10-21);
  *   P5 control: an EQUAL definition created in that window is left as it is, and the outcome
  *      counts it unchanged, not inserted.
+ *   P6 (RDA-611) the restored tld has nodes and no source record: the ontology reconcile applied
+ *      over it, and a rebuild of it, delete nothing and say so (pre-fix: every definition gone,
+ *      counted as repaired).
  *
  * Scratch: tld `zzarp` (section `zzarp1` + its component `zzarp2`, records in matrix_test; the
  * source record `zzarp0/50` for P1). Swept before and after, zero residue asserted.
@@ -43,7 +46,12 @@ import {
 import { sql } from '../../src/core/db/postgres.ts';
 import { isDedaloError } from '../../src/core/errors/index.ts';
 import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
-import { inspectOntology, rebuildOntology } from '../../src/core/ontology/ontology_state.ts';
+import {
+	inspectOntology,
+	ONTOLOGY_RECONCILE,
+	rebuildOntology,
+	releaseSyncVerdict,
+} from '../../src/core/ontology/ontology_state.ts';
 import {
 	ensureSituation,
 	modelTipoFor,
@@ -205,6 +213,27 @@ describe('the archive restore and the projection invariant', () => {
 		expect(await readDdOntologyRow(SECTION)).not.toBeNull();
 		expect(await readDdOntologyRow(COMPONENT)).not.toBeNull();
 		expect(await recordCount()).toBe(1);
+	});
+
+	test('P6 the ontology reconcile and a rebuild keep the restored definitions, and name them', async () => {
+		await restoreArchive({ archiveDir: ARCHIVE, userId: 1, mediaRoot });
+		const run = await ONTOLOGY_RECONCILE.run({ apply: true, scope: [TLD], actorUserId: 1 });
+		expect({ drift: run.drift, applied: run.applied }).toEqual({ drift: 0, applied: 0 });
+		expect(run.detail.sourceless).toEqual({ [TLD]: 2 });
+
+		const rebuilt = await rebuildOntology(TLD, 1);
+		expect({ ok: rebuilt.ok, noSource: rebuilt.noSource, applied: rebuilt.applied }).toEqual({
+			ok: false,
+			noSource: true,
+			applied: [],
+		});
+		expect(rebuilt.errors[0]).toContain(`${TLD}0`);
+		expect(await readDdOntologyRow(SECTION)).not.toBeNull();
+		expect(await readDdOntologyRow(COMPONENT)).not.toBeNull();
+		// a release must not ship such a tld as in sync
+		const state = await inspectOntology(TLD);
+		expect(state.drift).toEqual([]);
+		expect(releaseSyncVerdict(TLD, state)).toHaveProperty('error');
 	});
 
 	/** The situation's COMPONENT node as the archive carries it (model_tipo resolved), `term` overridable. */

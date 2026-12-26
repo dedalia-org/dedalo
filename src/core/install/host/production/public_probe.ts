@@ -18,7 +18,8 @@
  *
  * POLLED, BOUNDED: a web server's reload returns before its new workers serve
  * (Debian's nginx: `nginx -s reload`), so a single probe raced it — every probe
- * is retried every 2 s until all answer as expected, refused after 90 s.
+ * is retried every 2 s until all answer as expected, refused after 90 s — or at
+ * once when systemd gave up on a unit that serves the address (naming it).
  *
  * The logged-in half (the media cookie answering 200/206) needs a root
  * session on the wire; it is the drill's (scripts/install_host_drill.ts),
@@ -31,10 +32,13 @@ import { hostRefuse } from '../refuse.ts';
 import type { RunResult } from '../runner.ts';
 import { readProbeCaSeam } from '../scratch.ts';
 import { TRUST_CA_STEPS } from '../tls_trust.ts';
+import { backendUnit } from '../web/apache_backend.ts';
 import { mediaGated } from '../web/site.ts';
 import { exec, ran, webFlavor } from './common.ts';
-import { pollUntil } from './first_boot.ts';
+import { failedUnitProblem, pollUntil } from './first_boot.ts';
 import { localCaFile } from './tls.ts';
+import { serverUnit } from './units.ts';
+import { hasBackend } from './web_backend.ts';
 
 const PROBE_NAME = 'dd_install_probe_dd0_0.jpg';
 
@@ -207,6 +211,25 @@ async function failures(ctx: HostCtx, ca: string | null): Promise<string[]> {
 	return failed;
 }
 
+/** The units the public address is served by: the engine, the web server, the instance's own backend. */
+function servingUnits(ctx: HostPlanCtx): string[] {
+	return [
+		serverUnit(ctx),
+		`${webFlavor(ctx).service}.service`,
+		...(hasBackend(ctx) ? [backendUnit(ctx.paths.instance)] : []),
+	];
+}
+
+/** Every serving unit systemd gave up on, in words: retrying the address cannot help. */
+async function givenUpUnits(ctx: HostCtx): Promise<string[]> {
+	const problems: string[] = [];
+	for (const unit of servingUnits(ctx)) {
+		const problem = await failedUnitProblem(ctx, unit);
+		if (problem !== null) problems.push(problem);
+	}
+	return problems;
+}
+
 /** A staging certificate is a test one: say so, and how to replace it. */
 function stagingNote(ctx: HostPlanCtx): string[] {
 	if (ctx.answers.tls_mode !== 'letsencrypt' || !ctx.answers.letsencrypt_staging) return [];
@@ -237,7 +260,11 @@ export const host_public_probe: HostStepDefinition = {
 				ctx,
 				async () => {
 					failed = await failures(ctx, ca);
-					return failed.length === 0;
+					if (failed.length === 0) return true;
+					const givenUp = await givenUpUnits(ctx);
+					failed.push(...givenUp);
+					if (givenUp.length > 0) hostRefuse('install.step_failed', failed.join('; '));
+					return false;
 				},
 				'the public address answering as expected',
 				PUBLIC_PROBE_BOUND,

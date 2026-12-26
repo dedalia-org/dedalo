@@ -580,7 +580,7 @@ const TOOL_MINTERS: Readonly<Record<string, { probes: SectionCreateDoorId[]; rea
 		reason:
 			'posterframe’s identifying image: a new image record through the host portal, its image pair already authorized at write; toolCreateAccess(ctx.principal, tool_posterframe).',
 	},
-	'tools/tool_numisdata_acquisition/server/index.ts#importImagePair': {
+	'tools/tool_numisdata_acquisition/server/index.ts#createFaceRecord': {
 		probes: ['tool:add_new_element'],
 		reason:
 			'acquisition lot image faces: a new image record per face through the lot’s portal; toolCreateAccess(context.principal, tool_numisdata_acquisition).',

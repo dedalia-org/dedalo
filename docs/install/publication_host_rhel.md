@@ -57,7 +57,7 @@ installed, the rules are registered and nothing is relabelled. What gets which t
 | `/home/museum.org/dedalo` | `d` | `usr_t` | passed through only |
 | `/home/museum.org/dedalo/publication_api` | `d` | `usr_t` | passed through only |
 | `/home/museum.org/dedalo/publication_api/v1` | `a` | `httpd_sys_content_t` | v1 only: httpd serves it, the v1 pool reads it |
-| `/home/museum.org/dedalo/publication_api/v2` | `a` | `dedalo_publication_v2_t` | systemd must read `v2.env` and the release links to start v2, which it may not under the home's own `user_home_t`; httpd may not read it under any boolean. The type comes from the publication host's own policy module (below) |
+| `/var/lib/dedalo_publication_host/_host/api_v2/museum_org` | `a` | `dedalo_publication_v2_t` | the v2 releases: systemd reads the release links to start v2; httpd may not read them under any boolean. The type comes from the publication host's own policy module (below) |
 | `/run/dedalo_publication_v2/museum_org` | `a` | `dedalo_publication_v2_run_t` | v2's socket and the directories systemd creates for it at each start: httpd may pass through, write to the socket and connect to v2, and nothing else. The type comes from the policy module (below). RHEL 9 lists this rule as `/var/run/dedalo_publication_v2/museum_org`: its policy treats `/run` as another name for `/var/run` and takes a rule under that name only; RHEL 10 lists it as written here |
 | `/home/museum.org/dedalo/rules` | `a` | `httpd_config_t` | the media rules, included by the web server |
 | `/home/museum.org/host_agent` | `a` | `usr_t` | the agent's code (no secret) |
@@ -79,11 +79,16 @@ installed, the rules are registered and nothing is relabelled. What gets which t
 `-f d` is the directory alone; `a` a whole subtree. The site's web server logs need no rule of
 ours: `/var/log/httpd/museum.org` and `/var/log/nginx/museum.org` are `httpd_log_t` by the
 policy's own `/var/log/httpd(/.*)?` and `/var/log/nginx(/.*)?` rules. Everything else keeps a type `httpd_t`
-cannot read: the v2 configuration (`v2.env`), the v2 releases and the audit log above all. The
-v1 configuration is readable by `httpd_t` (the v1 pool must read it) and is protected by its
-owner and mode instead (`museum_org_v1`, `0400`). v2 has no port: it listens on its own unix
+cannot read: the v2 releases and the audit log above all. **Two files are not protected by SELinux,
+only by their owner and mode.** The v2 configuration, `/etc/dedalo_publication_host/<instance>/v2.env`,
+holds the v2 API's database password and has the type of everything under `/etc`, `etc_t`, which
+`httpd_t` can read: keep it `root:root 0600`. The v1 configuration must be readable by `httpd_t`
+(the v1 pool reads it): it is `museum_org_v1`, `0400`. Check both after restoring a backup or editing by hand. v2 has no port: it listens on its own unix
 socket, `/run/dedalo_publication_v2/<instance>/live/v2.sock`, and a v2 port label an earlier
-`provision apply` registered is removed.
+`provision apply` registered is removed. The server is only given that socket path. Its unit also says
+`SocketBindDeny=any`, which has systemd refuse it any network port, but only a systemd built with
+`+BPF_FRAMEWORK` does that (`systemctl --version` shows it): the one of RHEL 9 is not, and ignores the
+line.
 
 httpd reaches v2 through that socket. Two things let it, and `provision apply` sets up both:
 
@@ -113,7 +118,7 @@ type. It defines two file types:
 
 | Type | Who may read it | Who may not |
 | --- | --- | --- |
-| `dedalo_publication_v2_t`, the rule `-f a` on the v2 tree (`/home/museum.org/dedalo/publication_api/v2`, or `/srv/dedalo_publication_host/museum_org/publication_api/v2` in the system layout: releases, `shared/v2.env`, the `current` and `scratch` links) | systemd (`init_t`): the units' `EnvironmentFile=` and `WorkingDirectory=`; the v2 service and the agent, which run as `unconfined_service_t` | httpd, nginx and PHP-FPM (`httpd_t`): no rule gives them anything on it; they reach v2 through its socket |
+| `dedalo_publication_v2_t`, the rule `-f a` on the v2 tree (`/var/lib/dedalo_publication_host/_host/api_v2/museum_org`, in both layouts: releases, the `current` and `scratch` links) | systemd (`init_t`): the units' `WorkingDirectory=`; the v2 service and the agent, which run as `unconfined_service_t` | httpd, nginx and PHP-FPM (`httpd_t`): no rule gives them anything on it; they reach v2 through its socket |
 | `dedalo_publication_v2_run_t`, the rule `-f a` on `/run/dedalo_publication_v2/museum_org`, which holds v2's socket | systemd creates and removes the directories at each v2 start and stop. httpd (`httpd_t`) may pass through them, write to the socket file, and connect to the v2 service (`unconfined_service_t`) through it | everything else |
 
 init lists it as `selinux.v2_policy`, a *will change* item. A site installed in its home before
@@ -190,6 +195,8 @@ it itself, in two steps, and **nothing is done by hand**:
    the file is there, fapolicyd had not loaded it: `install.sh` has fapolicyd read it (the same
    reload), checks again and goes on. When it is not there, `install.sh` stops and tells you to run it with the
    kit, because only the run that brings its own Bun can write that file.
+   The kept copy's `apply` passes the same check. Its `check` changes nothing: when fapolicyd denies the
+   Bun, it stops and says which of the two to run.
 2. Nothing is trusted file by file. On a host where
    fapolicyd is installed (running or not), `provision apply` writes one rule file per instance,
    `/etc/fapolicyd/rules.d/40-dedalo-pubhost-<instance>.rules`, and has fapolicyd read it
@@ -214,9 +221,9 @@ allow perm=open all : path=/etc/polkit-1/rules.d/60-dedalo-publication-host-<ins
 
 - The first line lets the site's Bun run. The lines that start with
   `allow perm=open dir=<that directory>/` let that Bun, and no other program, open what is
-  Dédalo's on this host: the agent's code, the instance's state (every release of the
-  Publication API v2 is in it), the instance's configuration and its declaration, the guided
-  install's own state, and the state the instances of this host share. They name
+  Dédalo's on this host: the agent's code, the instance's state, the instance's
+  configuration and its declaration, the guided install's own state, and what the instances of this
+  host have in common (every release of the Publication API v2 is in it). They name
   *directories*, so a release you push tomorrow is already covered: a push changes nothing
   under `/etc/fapolicyd` and asks root for nothing.
 - The same lines are written for root's own copies of Bun under
@@ -394,8 +401,7 @@ fapolicyd, with the file to write, not as a network problem. To see what fapolic
 ## EL 8 is not supported
 
 **EL 8 is not supported.** It ships systemd 239 and kernel 4.18: the units need systemd 249
-(`LoadCredential=` delivers the agent's token, `ProtectProc=` hides other processes,
-`SocketBindAllow=` keeps each Publication API v2 on its own local ports), and Bun
+(`LoadCredential=` delivers the agent's token, `ProtectProc=` hides other processes), and Bun
 documents kernel 5.1 or newer. `install.sh` refuses EL 8 (and any kernel below 5.1) before it
 downloads Bun, and `provision apply` refuses its systemd. Upgrade the host to RHEL, Rocky or
 Alma 9 or 10.

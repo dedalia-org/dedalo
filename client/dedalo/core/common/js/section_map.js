@@ -3,7 +3,7 @@
 
 /**
 * SECTION_MAP (client)
-* Pure-function mirror of the PHP `section_map` resolver, operating on a
+* Pure-function mirror of the server resolver (src/core/ontology/section_map.ts), on a
 * section_map object received in the datum/section context (config.section_map).
 *
 * A `section_map` object groups display-configuration nodes by *scope*. Each
@@ -15,8 +15,8 @@
 * Scope fallback: the requested scope is tried first; if absent, the chain
 * main -> thesaurus -> relation_list is walked, skipping the already-tried scope.
 * A null scope starts the chain at `main`; `strict` disables the chain.
-* Element/term lookup is per-KEY: a scope present but lacking the key does not
-* stop the walk. The join separator travels with the scope that supplied `term`.
+* Element/term lookup is per-KEY: a scope present but lacking the key, or declaring it
+* empty (null, '', []), does not stop the walk. The join separator travels with the scope that supplied `term`.
 *
 * Exports: resolve_scope_name, get_scope, get_element_tipo,
 *          get_term_tipos, get_fields_separator,
@@ -120,14 +120,31 @@ export const get_scope = function(section_map, scope=null, strict=false) {
 
 
 /**
+* NAMES_VALUE
+* Does a role value NAME something? `null`, '' and [] name nothing: a scope that
+* declares the key with such a value is treated as not declaring it. `false` IS a value
+* (`thesaurus.is_indexable: false`). Mirror of the server's namesSectionMapValue.
+* @param {*} value
+* @returns {boolean}
+*/
+const names_value = function(value) {
+
+	if (value===undefined || value===null || value==='') {
+		return false
+	}
+	return !(Array.isArray(value) && value.length===0)
+}//end names_value
+
+
+
+/**
 * RESOLVE_KEY_SCOPE
-* Returns the name of the first scope that *owns the requested key* (via
-* hasOwnProperty), applying the fallback chain.
+* Returns the name of the first scope whose value for `key` NAMES something
+* (names_value), walking the requested scope and then SCOPE_FALLBACK. Mirror of the
+* server's winningSectionMapScope (WC-2026-12-20-section-map-empty-role-fallback).
 *
 * This is the per-key variant of resolve_scope_name: a scope node that exists
-* but does NOT contain `key` is skipped rather than returned. This allows
-* callers to pick up a key from a fallback scope even when the originally
-* requested scope is present in section_map.
+* but does not name `key` is skipped rather than returned.
 *
 * Not exported — internal helper consumed by get_element_tipo and
 * get_fields_separator.
@@ -135,41 +152,21 @@ export const get_scope = function(section_map, scope=null, strict=false) {
 * @param {Object|null} section_map - The section_map config object (config.section_map)
 * @param {string}      key         - The property key to look for within each scope node
 * @param {string|null} scope       - Requested scope name; null defaults to 'main'
-* @param {boolean}     strict      - When true, disables the fallback chain
-* @returns {string|null} The name of the first scope that owns `key`, or null
+* @returns {string|null} The name of the winning scope, or null
 */
-const resolve_key_scope = function(section_map, key, scope=null, strict=false) {
+const resolve_key_scope = function(section_map, key, scope=null) {
 
 	if (!section_map || typeof section_map !== 'object') {
 		return null
 	}
 
-	// requested scope first (null -> 'main')
-	const requested	= scope ?? 'main'
-	const req_node	= section_map[requested]
-	if (req_node && typeof req_node === 'object' && Object.prototype.hasOwnProperty.call(req_node, key)) {
-		return requested
-	}
-
-	if (strict===true) {
-		return null
-	}
-
-	// walk the fallback chain, skipping the already-tried scope
-	// (!) hasOwnProperty is required: inherited keys (e.g. from Object.prototype)
-	// must never be treated as valid section_map configuration entries.
-	for (let i = 0; i < SCOPE_FALLBACK.length; i++) {
-		const candidate = SCOPE_FALLBACK[i]
-		if (candidate===requested) {
-			continue
-		}
+	return [scope ?? 'main', ...SCOPE_FALLBACK].find(candidate => {
 		const node = section_map[candidate]
-		if (node && typeof node === 'object' && Object.prototype.hasOwnProperty.call(node, key)) {
-			return candidate
-		}
-	}
-
-	return null
+		// (!) hasOwn: inherited keys (Object.prototype) are never configuration entries
+		return node !== null && typeof node === 'object' && !Array.isArray(node)
+			&& Object.hasOwn(node, key)
+			&& names_value(node[key])
+	}) ?? null
 }//end resolve_key_scope
 
 
@@ -191,14 +188,9 @@ const resolve_key_scope = function(section_map, key, scope=null, strict=false) {
 */
 export const get_element_tipo = function(section_map, key, scope=null) {
 
-	const name = resolve_key_scope(section_map, key, scope, false)
-	if (name===null) {
-		return null
-	}
+	const name = resolve_key_scope(section_map, key, scope)
 
-	const value = section_map[name][key]
-	// Guard against an explicitly-stored undefined (edge case in malformed data).
-	return (value===undefined) ? null : value
+	return name===null ? null : section_map[name][key]
 }//end get_element_tipo
 
 
@@ -220,13 +212,10 @@ export const get_element_tipo = function(section_map, key, scope=null) {
 */
 export const get_term_tipos = function(section_map, scope=null) {
 
-	const value = get_element_tipo(section_map, 'term', scope)
-	if (value===null || value===undefined) {
-		return []
-	}
-
 	// Normalise: a scalar tipo is wrapped into a single-element array.
-	return Array.isArray(value) ? value.slice() : [value]
+	const value = get_element_tipo(section_map, 'term', scope)
+
+	return [value].flat().filter(tipo => typeof tipo === 'string' && tipo !== '')
 }//end get_term_tipos
 
 
@@ -251,9 +240,9 @@ export const get_term_tipos = function(section_map, scope=null) {
 */
 export const get_fields_separator = function(section_map, scope=null) {
 
-	// Find the scope that owns `term` — separator must come from the same scope
+	// Find the scope that names `term` — separator must come from the same scope
 	// so that term rendering stays self-consistent even after a chain fallback.
-	const term_scope = resolve_key_scope(section_map, 'term', scope, false)
+	const term_scope = resolve_key_scope(section_map, 'term', scope)
 	if (term_scope===null) {
 		return DEFAULT_FIELDS_SEPARATOR
 	}

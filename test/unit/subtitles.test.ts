@@ -110,6 +110,65 @@ describe('buildSubtitlesText', () => {
 		expect(lines).toHaveLength(4);
 		expect(`${lines[2]} ${lines[3]}`.replace(/\s+/g, ' ')).toBe(text);
 	});
+
+	test.each([
+		['y electroencefalografistas y yo y ya', 40],
+		['No, no, no, no. No, no, no, no. fin', 32],
+	])(
+		'speech that repeats its first words keeps every one of them: %p (RDA-755)',
+		(text, maxCharLine) => {
+			const sourceText = `[TC_00:00:00.000_TC]${text}`;
+			const built = buildSubtitlesText({ sourceText, maxCharLine, total_ms: 60_000 });
+			const shown = (built.data as string)
+				.slice('WEBVTT\n\n'.length)
+				.split('\n')
+				.filter((line) => line !== '' && !/^\d+$/.test(line) && !line.includes(' --> '))
+				.join(' ');
+			expect(shown.replace(/\s+/g, ' ')).toBe(text);
+		},
+	);
+});
+
+describe('line breaks of the transcript inside one time mark (RDA-1685)', () => {
+	/** The spoken words of every cue, in order; a line outside a cue is not shown by a player. */
+	const shownWords = (vtt: string): string =>
+		vtt
+			.split('\n\n')
+			.filter((block) => block.includes(' --> '))
+			.map((block) => block.split('\n').slice(2).join(' '))
+			.join(' ')
+			.replace(/\s+/g, ' ')
+			.trim();
+
+	test.each([
+		['two paragraphs', '<p>[TC_00:00:00.000_TC]mi padre</p><p>madre y yo</p>'],
+		['paragraphs on their own lines', '<p>[TC_00:00:00.000_TC]mi padre</p>\n<p>madre y yo</p>'],
+		[
+			'a paragraph with attributes',
+			'<p>[TC_00:00:00.000_TC]mi padre</p><P class="a">madre y yo</P>',
+		],
+		['a <br> inside a sentence', '[TC_00:00:00.000_TC]mi padre<br>madre y<br/>yo'],
+		['a <br /> with a class', '[TC_00:00:00.000_TC]mi padre<br class="x" />madre y yo'],
+		['a raw blank line', '[TC_00:00:00.000_TC]mi padre\n\nmadre\r\n\r\ny yo'],
+	])('%s: the cues keep every word, apart', (_name, sourceText) => {
+		for (const maxCharLine of [16, 144]) {
+			const built = buildSubtitlesText({ sourceText, maxCharLine, total_ms: 10_000 });
+			expect(shownWords(built.data as string)).toBe('mi padre madre y yo');
+		}
+	});
+
+	test('a run of breaks is one space', () => {
+		expect(cleanTextForSubtitles('uno</p>\n\n<p><br>dos')).toBe('uno dos');
+	});
+
+	test('a paragraph boundary beside a time mark adds no empty cue', () => {
+		const sourceText =
+			'<p>[TC_00:00:00.000_TC]uno</p><p></p><p>[TC_00:00:05.000_TC]</p><p>[TC_00:00:06.000_TC]dos</p>';
+		const vtt = buildSubtitlesText({ sourceText, maxCharLine: 144, total_ms: 10_000 }).data;
+		expect(vtt).toBe(
+			'WEBVTT\n\n1\n00:00:00.000 --> 00:00:06.000\nuno\n\n2\n00:00:06.000 --> 00:00:11.000\ndos\n\n',
+		);
+	});
 });
 
 describe('subtitles helpers', () => {

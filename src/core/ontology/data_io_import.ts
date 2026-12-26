@@ -43,7 +43,6 @@ import {
 	statSync,
 } from 'node:fs';
 import { basename, join, resolve, sep } from 'node:path';
-import { createGunzip } from 'node:zlib';
 import { z } from 'zod';
 import { isOntologyIoFileName } from '../../config/catalog/maintenance.ts';
 import { config } from '../../config/config.ts';
@@ -53,15 +52,19 @@ import { isJsonObject } from '../concepts/guards.ts';
 import { MATRIX_COPY_COLUMNS } from '../db/matrix_write.ts';
 import { pgIdent, pgLiteral, pgLiteralList, psqlCopyFile } from '../db/pg_quote.ts';
 import { type ReportIssue, reportIssue } from '../errors/report_issue.ts';
+import { closeSink, gunzipCapped } from '../files/gunzip_capped.ts';
 import {
 	connFromConfig,
 	type DbConnDescriptor,
 	runPsql,
 	runPsqlScript,
 } from '../install/pg_exec.ts';
+import { readBytesCapped } from '../security/ssrf_guard.ts';
+import { hostilePathByte } from './copy_program.ts';
 import { isTestFixtureFile, isTestFixtureTld } from './core_tlds.ts';
 import { fileSha256, isSafeSectionTipo, safeTld } from './data_io.ts';
 import { importedMachineNameMessages } from './machine_name_reconcile.ts';
+import { masterFailureReason } from './master_failure.ts';
 import { DATA_NOLAN, ONTOLOGY_MODEL, ONTOLOGY_TLD } from './ontology_tipos.ts';
 import { requiredOntologyTld } from './tld.ts';
 
@@ -70,6 +73,8 @@ import { requiredOntologyTld } from './tld.ts';
 // ---------------------------------------------------------------------------
 
 export const CHECK_TIMEOUT_MS = 5_000; // preflight probe (PHP parity: 5 s)
+/** The probe's answer is one small envelope: a longer body is refused, never held whole (RDA-1561). */
+const CHECK_MAX_BYTES = 1024 * 1024;
 export const DOWNLOAD_TIMEOUT_MS = 600_000; // per-file total deadline (PHP parity: 600 s)
 export const DOWNLOAD_STALL_TIMEOUT_MS = 60_000; // per-read idle guard (PHP has none)
 export const MAX_DOWNLOAD_BYTES = 256 * 1024 * 1024; // per .copy.gz
@@ -118,17 +123,15 @@ export function assertTlsVerificationOn(): void {
 }
 
 /**
- * Confine a filename under a base dir and reject quote/backslash/whitespace bytes.
- * NOT the TO PROGRAM shell door (that is ontology/copy_program.ts, RCZ-158 — the
- * export side; nothing here hands a path to a shell): a stricter, older screen on
- * the import side's own paths.
+ * Confine a filename under a base dir, on the ONE path rule of psql's `\copy`
+ * (ontology/copy_program.ts, the export side's too — RDA-734): null for a name that
+ * leaves the dir, or a resolved path holding a byte that rule refuses.
  */
 export function confinedPath(baseDir: string, fileName: string): string | null {
 	if (fileName.includes('/') || fileName.includes('..') || fileName.includes('\0')) return null;
 	const resolved = resolve(join(baseDir, fileName));
 	if (!resolved.startsWith(resolve(baseDir) + sep)) return null;
-	if (/['"\\\s]/.test(resolved)) return null;
-	return resolved;
+	return hostilePathByte(resolved) === null ? resolved : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -177,7 +180,8 @@ export async function checkRemoteServer(
 			redirect: 'error',
 			signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
 		});
-		const text = await response.text();
+		const { bytes } = await readBytesCapped(response, CHECK_MAX_BYTES);
+		const text = new TextDecoder().decode(bytes);
 		let decoded: unknown = false;
 		try {
 			decoded = JSON.parse(text);
@@ -193,10 +197,10 @@ export async function checkRemoteServer(
 			code: response.status,
 		};
 	} catch (error) {
-		// The fetch failure's text to the log; the row gets the registered body (P2-23).
+		// The fetch failure's text to the log; the row gets the sentence and the registered body (P2-23).
 		return {
 			data: false,
-			msg: 'Error. Request failed [check_remote_server]',
+			msg: masterFailureReason(server.name, error, check === 'code_server' ? 'code' : 'ontology'),
 			errors: [
 				reportIssue(error, {
 					subsystem: 'ontology_data_io',
@@ -477,7 +481,8 @@ async function finalizeDownloadStream(
 			// swallow:cleanup best-effort stream cancel after interrupted download
 		});
 	}
-	await new Promise<void>((resolveEnd) => sink.end(() => resolveEnd()));
+	// waits for 'close': `end`'s callback runs before 'error', so a disk full on the last write read as a success
+	await closeSink(sink);
 	reader.releaseLock();
 }
 
@@ -592,50 +597,13 @@ export async function downloadRemoteOntologyFile(options: {
 // 4. Decompression + COPY-shape sanity (zip-bomb guards)
 // ---------------------------------------------------------------------------
 
-/**
- * Stream-gunzip `srcPath` to `destPath` under byte + ratio ceilings
- * (WC-023 D6). Throws on any ceiling trip or zlib error; the partial output
- * file is removed.
- */
-export async function gunzipWithCaps(srcPath: string, destPath: string): Promise<number> {
-	const compressedSize = statSync(srcPath).size;
-	const gunzip = createGunzip();
-	const sink = createWriteStream(destPath);
-	let out = 0;
-	try {
-		await new Promise<void>((resolveDone, reject) => {
-			gunzip.on('data', (chunk: Buffer) => {
-				out += chunk.byteLength;
-				if (out > MAX_DECOMPRESSED_BYTES) {
-					gunzip.destroy(
-						new Error(`decompressed output exceeds the ${MAX_DECOMPRESSED_BYTES}-byte cap`),
-					);
-					return;
-				}
-				if (compressedSize > 1024 * 1024 && out / compressedSize > MAX_DECOMPRESSION_RATIO) {
-					gunzip.destroy(
-						new Error(`decompression ratio exceeds ${MAX_DECOMPRESSION_RATIO}x (zip bomb?)`),
-					);
-					return;
-				}
-				if (!sink.write(chunk)) {
-					gunzip.pause();
-					sink.once('drain', () => gunzip.resume());
-				}
-			});
-			gunzip.on('error', reject);
-			gunzip.on('end', () => {
-				sink.end(() => resolveDone());
-			});
-			const source = readFileSync(srcPath);
-			gunzip.end(source);
-		});
-		return out;
-	} catch (error) {
-		sink.destroy();
-		rmSync(destPath, { force: true });
-		throw error;
-	}
+/** Stream-gunzip `srcPath` to `destPath` under this module's ceilings (files/gunzip_capped.ts). */
+export function gunzipWithCaps(srcPath: string, destPath: string): Promise<number> {
+	return gunzipCapped(srcPath, destPath, {
+		maxBytes: MAX_DECOMPRESSED_BYTES,
+		maxRatio: MAX_DECOMPRESSION_RATIO,
+		ratioFloorBytes: 1024 * 1024,
+	});
 }
 
 /**
@@ -722,9 +690,9 @@ function importOptionsRefusal(
 	return filePathRefusal(options.filePath);
 }
 
-/** The staged file must be a screened path that exists (it is inlined into a `\copy`). */
-function filePathRefusal(filePath: string): { msg: string; error: string } | null {
-	if (/^[a-zA-Z0-9_/.-]+$/.test(filePath) && existsSync(filePath)) return null;
+/** The staged file must exist, on the one path rule (it is inlined into a `\copy`). */
+export function filePathRefusal(filePath: string): { msg: string; error: string } | null {
+	if (hostilePathByte(filePath) === null && existsSync(filePath)) return null;
 	return { msg: 'Error. Invalid file_path', error: `file_path is not valid: ${filePath}` };
 }
 
@@ -939,8 +907,7 @@ export async function stagedOntologyDiff(
 	stagedPath: string,
 	conn: DbConnDescriptor = connFromConfig(),
 ): Promise<StagedSliceChange[] | null> {
-	if (!isSafeSectionTipo(sectionTipo) || !/^[a-zA-Z0-9_/.-]+$/.test(stagedPath)) return null;
-	if (!existsSync(stagedPath)) return null;
+	if (!isSafeSectionTipo(sectionTipo) || filePathRefusal(stagedPath) !== null) return null;
 	if (statSync(stagedPath).size === 0) return [];
 	const model = `relation->'${ONTOLOGY_MODEL}'->0`;
 	const script = [

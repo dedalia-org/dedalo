@@ -64,6 +64,7 @@ import { areaMaintenanceApiActions } from './handlers/dd_area_maintenance_api.ts
 import { component3dApiActions } from './handlers/dd_component_3d_api.ts';
 import { componentAvApiActions } from './handlers/dd_component_av_api.ts';
 import { componentInfoApiActions } from './handlers/dd_component_info.ts';
+import { componentInputTextApiActions } from './handlers/dd_component_input_text_api.ts';
 import { componentPortalApiActions } from './handlers/dd_component_portal_api.ts';
 import { componentTextAreaApiActions } from './handlers/dd_component_text_area_api.ts';
 import { coreApiActions } from './handlers/dd_core_api.ts';
@@ -188,6 +189,8 @@ const ACTION_REGISTRY: Record<string, Record<string, ActionHandler>> = {
 	dd_area_maintenance_api: areaMaintenanceApiActions,
 	dd_diffusion_api: diffusionApiActions,
 	dd_component_portal_api: componentPortalApiActions,
+	// check_hidden_duplicate: the `unique` warning for a record the user cannot open.
+	dd_component_input_text_api: componentInputTextApiActions,
 	// Transcription tags (WC-077): get_tags_info (read the resolved tag payload)
 	// + delete_tag (remove one tag's marks from every lang of the text); and
 	// create_tm_note (T0-4: the one door that creates a TM note bound to its row).
@@ -368,7 +371,10 @@ function summarizeRqo(rqo: Rqo): string | null {
 // own real error — that is the truth about its own attempt. Every later request
 // under the same key is refused with `idempotency.outcome_unknown` (409), which
 // names the action, the original request_id and the original error code, and
-// tells the operator to reload before acting. A duplicate heritage record
+// tells the operator to reload before acting. The leader's own answer says that its
+// key is spent (`idempotency_spent`, stampSpentKey), so a client that RECEIVED it
+// does not resend and shows the reason; `outcome_unknown` is for the client that
+// never received it. A duplicate heritage record
 // created silently is worse than an error a curator can act on.
 //
 // THIS LOCKS OUT NOTHING LAWFUL. The key names ONE LOGICAL OPERATION and is
@@ -519,6 +525,7 @@ export const ACTION_IDEMPOTENCY: ReadonlyMap<string, ActionIdempotency> = new Ma
 	['dd_diffusion_api:validate', 'idempotent'],
 	// ── component families ─────────────────────────────────────────────────
 	['dd_component_portal_api:delete_locator', 'mutating'],
+	['dd_component_input_text_api:check_hidden_duplicate', 'idempotent'],
 	['dd_component_text_area_api:delete_tag', 'mutating'],
 	['dd_component_text_area_api:get_tags_info', 'idempotent'],
 	// Creates at most ONE note per TM row (an existing binding is ANSWERED, under
@@ -1474,7 +1481,32 @@ async function executeRqo(rqo: Rqo, context: ApiRequestContext): Promise<ApiResu
 		result.body.session_user_id = context.session.userId;
 	}
 	stampLedgerGeneration(result, rqo, context);
+	stampSpentKey(result, rqo, context, `${apiClass}:${action}`);
 	return result;
+}
+
+/**
+ * `idempotency_spent: true` on the failure of the LEADER whose handler threw: the ledger
+ * holds its key as `ambiguous`, so no resend under that key can ever run — it can only be
+ * answered `idempotency.outcome_unknown`, in place of the reason this answer carries. The
+ * client's automatic resend reads it and stops, so the user is shown the reason
+ * (WC-2026-08-28-idempotency-key, addendum 2026-12-23). `error.retryable` keeps its meaning:
+ * the USER may try again, which is a new operation under a new key.
+ *
+ * Only that one answer: a gate's refusal (rate limit, CSRF) spent nothing, and a twin's
+ * `idempotency.in_progress` is worth asking again.
+ */
+function stampSpentKey(
+	result: ApiResult,
+	rqo: Rqo,
+	context: ApiRequestContext,
+	actionKey: string,
+): void {
+	const ledgerKey = idempotencyLedgerKey(rqo, context, actionKey);
+	const stored = ledgerKey === null ? undefined : idempotencyLedger.get(ledgerKey)?.stored;
+	if (!stored || !('ambiguous' in stored)) return;
+	if (stored.ambiguous.requestId !== context.requestId) return;
+	Object.assign(result.body, { idempotency_spent: true });
 }
 
 /**
@@ -1484,7 +1516,7 @@ async function executeRqo(rqo: Rqo, context: ApiRequestContext): Promise<ApiResu
  */
 function stampLedgerGeneration(result: ApiResult, rqo: Rqo, context: ApiRequestContext): void {
 	if (context.session !== null && typeof rqo.idempotency_key === 'string') {
-		(result.body as unknown as Record<string, unknown>).ledger_generation = LEDGER_GENERATION;
+		Object.assign(result.body, { ledger_generation: LEDGER_GENERATION });
 	}
 }
 
@@ -1566,7 +1598,7 @@ function unknownAction(action: unknown): DedaloError {
  * 3 — CSRF for authenticated, non-exempt actions. `auth.csrf_failed` (403) is
  * the code the client's transparent single retry keys on (SEC-008,
  * data_manager); the envelope MUST carry the session's current token
- * (`csrf_token`, appended by executeRqo to every response) so that retry can
+ * (`csrf_token`, appended by executeRqo to this refusal and to a success, SEC7-006) so that retry can
  * succeed — without the fresh token the client would loop on the stale one.
  * `action` rides as an extension key for the same reason it always did.
  */

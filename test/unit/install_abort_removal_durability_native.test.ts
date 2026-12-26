@@ -24,13 +24,14 @@
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { processEnvValue, seedProcessEnv, unsetProcessEnv } from '../../src/config/env.ts';
 import { executeInstall } from '../../src/core/install/executor.ts';
 import { PLAN_FILE, STATE_FILE } from '../../src/core/install/run_files.ts';
 import { INSTALL_STEPS } from '../../src/core/install/steps.ts';
-import { setServerState } from '../../src/core/resolve/server_state.ts';
+import { setServerState, statePath } from '../../src/core/resolve/server_state.ts';
 import {
 	FAKE_BASE_ANSWERS,
 	fakeHost,
@@ -60,11 +61,14 @@ describe('--abort removals survive a power cut', () => {
 				env_sha256: null,
 				env_backups_before: [],
 				sample_env_existed: false,
+				runtime_files_before: [],
 			},
 			created: { env_backup: null, env_backups: ['.env.bak.3000'], sample_env: true },
 		};
 		const undo = INSTALL_STEPS.persist_config.undo;
 		if (undo === undefined) throw new Error('persist_config has no undo');
+		const previousState = processEnvValue('DEDALO_TS_STATE_PATH');
+		seedProcessEnv({ DEDALO_TS_STATE_PATH: join(privateDir, 'ts_state.json') });
 		await withPrivateDir(privateDir, async () => {
 			const model = startPowerLossModel(root);
 			// By NAME, not by count: the undo also resets ts_state.json under its lockfile,
@@ -85,8 +89,15 @@ describe('--abort removals survive a power cut', () => {
 						true,
 					);
 				}
+				// the state file this install created goes with its lock file
+				expect(statePath().startsWith(privateDir), 'control: the state file is in this dir').toBe(
+					true,
+				);
+				expect(readdirSync(privateDir).filter((name) => name.startsWith('ts_state'))).toEqual([]);
 			} finally {
 				model.restore();
+				if (previousState === undefined) unsetProcessEnv(['DEDALO_TS_STATE_PATH']);
+				else seedProcessEnv({ DEDALO_TS_STATE_PATH: previousState });
 			}
 		});
 	});

@@ -38,6 +38,7 @@
  * refuses when its database changed since it sealed.
  */
 
+import { emit } from '../../../log/emit.ts';
 import { HOST_ONLY_ANSWER_KEYS, type InstallAnswers } from '../../install_plan.ts';
 import type { SecretKey } from '../../run_files_core.ts';
 import {
@@ -175,15 +176,64 @@ const NOT_A_REASON: readonly RegExp[] = [
 	/^\.\.\.\s*killed\.?$/,
 ];
 
+/** A child's stderr without its progress chatter. */
+function reasonLines(stderr: string): string[] {
+	return stderr
+		.split('\n')
+		.map((line) => line.trim())
+		.filter((line) => line !== '' && !NOT_A_REASON.some((pattern) => pattern.test(line)));
+}
+
 /** The last stderr line that can be a reason ('' when none). */
 function stderrReason(stderr: string): string {
-	return (
-		stderr
-			.split('\n')
-			.map((line) => line.trim())
-			.filter((line) => line !== '' && !NOT_A_REASON.some((pattern) => pattern.test(line)))
-			.at(-1) ?? ''
-	);
+	return reasonLines(stderr).at(-1) ?? '';
+}
+
+/** The most lines of a failed child's stderr handed on (its last ones: the error is there). */
+const CHILD_STDERR_LINES = 200;
+
+/**
+ * Hand a FAILED child's stderr to this process's own (RDA-320): the child logs the
+ * error whole there and its sentence says "the full error is on stderr" — a pipe
+ * only this process reads (the docker route's container is gone with it). Already
+ * redacted by the runner, and again by the run's sink; nothing said, nothing printed.
+ */
+function tellChildStderr(who: string, stderr: string): void {
+	const lines = reasonLines(stderr).slice(-CHILD_STDERR_LINES);
+	for (const said of stderrPieces(lines)) {
+		emit({
+			severity: 'error',
+			subsystem: 'install',
+			event: 'child_stderr',
+			fields: { who },
+			error: said,
+		});
+	}
+}
+
+/** The longest text one log record keeps whole (the logger cuts an error at 8192). */
+const STDERR_PIECE_CHARS = 8000;
+
+/** The lines, in order, as texts no log record cuts: the reason is at the end. */
+function stderrPieces(lines: readonly string[]): string[] {
+	const pieces: string[] = [];
+	let piece = '';
+	for (const line of lines.flatMap(cutLine)) {
+		if (piece.length + line.length + 1 > STDERR_PIECE_CHARS) {
+			pieces.push(piece);
+			piece = '';
+		}
+		piece += piece === '' ? line : `\n${line}`;
+	}
+	return piece === '' ? pieces : [...pieces, piece];
+}
+
+/** A line longer than one piece, cut into several. */
+function cutLine(line: string): string[] {
+	const parts: string[] = [];
+	for (let at = 0; at < line.length; at += STDERR_PIECE_CHARS)
+		parts.push(line.slice(at, at + STDERR_PIECE_CHARS));
+	return parts;
 }
 
 /** Linux signal numbers (the hosts this installer supports). */
@@ -227,7 +277,8 @@ function childReason(report: ChildReport, exitCode: number, stderr: string): str
 /**
  * The host's ✖ sentence for a failed child: `<what>: <the child's reason> —
  * <consequence> (exit N)`. Never "see above": the reason is quoted here, or the
- * sentence says the child gave none.
+ * sentence says the child gave none. The child's whole stderr goes to this process's
+ * (tellChildStderr).
  */
 export function childFailure(
 	what: string,
@@ -235,6 +286,7 @@ export function childFailure(
 	report: ChildReport,
 	result: { exitCode: number; stderr: string },
 ): string {
+	tellChildStderr(report.who, result.stderr);
 	const reason = childReason(report, result.exitCode, result.stderr);
 	const said = reason === null ? ' (the engine child gave no reason)' : `: ${reason}`;
 	return `${what}${said} — ${consequence} (exit ${result.exitCode})`;

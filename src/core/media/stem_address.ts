@@ -15,7 +15,9 @@
  * bucket` (every quality and extension of one stem shares it, so one
  * comparison covers the whole ladder); the bucket is the record's (the named
  * `additional_path` folder, else the numeric one) — exactly buildMediaLocation's
- * rule, so two records collide here iff their files do.
+ * rule, so two records collide here iff their files do. It is compared, and its lock
+ * is taken, FOLDED like the stem (foldStem, RDA-597): on a case-insensitive volume
+ * `Fotos` and `fotos` are one folder, and an NFC and an NFD spelling are one name.
  *
  * THE PEERS are every (section, sibling, image) of the installation whose image
  * declares `image_id`: the homes of the `image_id` nodes and every section whose
@@ -40,7 +42,11 @@
  */
 
 import { mediaTypeOf } from '../concepts/media.ts';
-import { readMatrixRecordBatch, readOtherSectionIdsHoldingValue } from '../db/matrix.ts';
+import {
+	type MatrixRecord,
+	readMatrixRecordBatch,
+	readOtherSectionIdsHoldingValue,
+} from '../db/matrix.ts';
 import { acquireValueClaimLock } from '../db/postgres.ts';
 import { isDedaloError } from '../errors/dedalo_error.ts';
 import { createOntologyCache } from '../ontology/cache_factory.ts';
@@ -101,6 +107,9 @@ interface AddressPeer {
  */
 export const HOLDER_PAGE_SIZE = 1000;
 
+/** How many holders' whole records are in memory at once (peerHolderAt). */
+const HOLDER_RECORDS_PAGE = 100;
+
 /** The claim-lock namespace of an address (never a tipo: a tipo carries digits). */
 const ADDRESS_LOCK_SCOPE = 'media';
 
@@ -114,29 +123,6 @@ async function pendingBucketTipo(
 	return declaredAdditionalPathOf(imageTipo);
 }
 
-function rawBucketFromRecord(record: Record<string, unknown>, ownTipo: string): unknown {
-	return (
-		(record.string as Record<string, unknown> | undefined)?.[ownTipo] ??
-		(record.relation as Record<string, unknown> | undefined)?.[ownTipo] ??
-		(record.misc as Record<string, unknown> | undefined)?.[ownTipo]
-	);
-}
-
-async function readPreloadedBucket(
-	imageTipo: string,
-	sectionTipo: string,
-	sectionId: number,
-	preloadedRecord: Record<string, unknown> | null,
-): Promise<string | null> {
-	if (preloadedRecord === null) return null;
-	const ownTipo = await declaredAdditionalPathOf(imageTipo);
-	if (ownTipo === null) return null;
-	const raw = rawBucketFromRecord(preloadedRecord, ownTipo);
-	return raw === undefined
-		? resolveAdditionalPathOverride(imageTipo, sectionTipo, sectionId)
-		: normalizeAdditionalPath(flatItemsValue(raw));
-}
-
 /**
  * The named bucket of `imageTipo` on the record: the value the write stores when
  * `pendingBuckets` carries the image's `additional_path` sibling (the
@@ -147,17 +133,14 @@ async function namedBucketOf(
 	sectionTipo: string,
 	sectionId: number,
 	pendingBuckets: ReadonlyMap<string, unknown> | undefined,
-	preloadedRecord?: Record<string, unknown> | null,
+	record?: MatrixRecord | null,
 ): Promise<string | null> {
 	const bucketTipo = await pendingBucketTipo(imageTipo, pendingBuckets);
 	if (bucketTipo !== null && pendingBuckets?.has(bucketTipo) === true) {
 		// The resolver's own rule on the written value (the owner is a live record: id > 0).
 		return normalizeAdditionalPath(flatItemsValue(pendingBuckets.get(bucketTipo)));
 	}
-	if (preloadedRecord !== undefined) {
-		return readPreloadedBucket(imageTipo, sectionTipo, sectionId, preloadedRecord);
-	}
-	return resolveAdditionalPathOverride(imageTipo, sectionTipo, sectionId);
+	return resolveAdditionalPathOverride(imageTipo, sectionTipo, sectionId, record);
 }
 
 /** The quality-free directory of `imageTipo`'s files of record `sectionTipo/sectionId`. */
@@ -166,17 +149,11 @@ async function addressOf(
 	sectionTipo: string,
 	sectionId: number,
 	pendingBuckets?: ReadonlyMap<string, unknown>,
-	preloadedRecord?: Record<string, unknown> | null,
+	record?: MatrixRecord | null,
 ): Promise<string> {
 	const folder = mediaTypeOf('component_image')?.folder ?? '/image';
 	const options = await resolveMediaPathOptions(imageTipo, sectionTipo);
-	const named = await namedBucketOf(
-		imageTipo,
-		sectionTipo,
-		sectionId,
-		pendingBuckets,
-		preloadedRecord,
-	);
+	const named = await namedBucketOf(imageTipo, sectionTipo, sectionId, pendingBuckets, record);
 	const bucket =
 		named !== null && named !== '' ? named : additionalPath(sectionId, options.maxItemsFolder);
 	return `${folder}${options.initialMediaPath}${bucket}`;
@@ -194,22 +171,24 @@ async function holderAddressOf(
 	imageTipo: string,
 	sectionTipo: string,
 	sectionId: number,
-	preloadedRecord?: Record<string, unknown> | null,
+	record?: MatrixRecord | null,
 ): Promise<string | null> {
 	try {
-		return await addressOf(imageTipo, sectionTipo, sectionId, undefined, preloadedRecord);
+		return await addressOf(imageTipo, sectionTipo, sectionId, undefined, record);
 	} catch (error) {
 		if (isDedaloError(error) && error.code.startsWith('media.')) return null;
 		throw error;
 	}
 }
 
-/** The owner's addresses for `stem`'s sibling: one per image the sibling names, sorted, distinct. */
+/** The owner's addresses for `stem`'s sibling, FOLDED: one per image the sibling names, sorted, distinct. */
 async function ownerAddresses(owner: StemAddressOwner, sibling: ImageIdSibling): Promise<string[]> {
 	const addresses = new Set<string>();
 	for (const imageTipo of sibling.imageTipos) {
 		addresses.add(
-			await addressOf(imageTipo, owner.sectionTipo, owner.sectionId, owner.pendingBuckets),
+			foldStem(
+				await addressOf(imageTipo, owner.sectionTipo, owner.sectionId, owner.pendingBuckets),
+			),
 		);
 	}
 	return [...addresses].sort();
@@ -325,13 +304,13 @@ async function resolvePeerDirectory(
 		peer.imageTipo,
 		peer.sectionTipo,
 		sectionId,
-		(batched.get(sectionId) as Record<string, unknown> | undefined) ?? null,
+		batched.get(sectionId) ?? null,
 	);
 	addressMemo.set(memoKey, directory);
 	return directory;
 }
 
-/** The first holder of `stem` in one peer whose image names a file at one of `addresses`. */
+/** The first holder of `stem` in one peer whose image names a file at one of the (folded) `addresses`. */
 async function peerHolderAt(
 	peer: AddressPeer,
 	stem: string,
@@ -340,13 +319,16 @@ async function peerHolderAt(
 	addressMemo: Map<string, string | null>,
 ): Promise<StemAddressHolder | null> {
 	const ids = await peerHolderIds(peer, stem, probed);
-	if (ids.length === 0) return null;
-	// SEC7-140: batch-read peer records in one query instead of N+1 sequential readMatrixRecord calls.
-	const batched = await readMissingPeerRecords(peer, ids, addressMemo);
-	for (const sectionId of ids) {
-		const directory = await resolvePeerDirectory(peer, sectionId, batched, addressMemo);
-		if (directory !== null && addresses.includes(directory)) {
-			return { sectionTipo: peer.sectionTipo, sectionId, directory };
+	// SEC7-140: one query per page of holders, never one per holder — this runs under the
+	// address lock. A page, not the whole list: each record comes with all its columns.
+	for (let at = 0; at < ids.length; at += HOLDER_RECORDS_PAGE) {
+		const page = ids.slice(at, at + HOLDER_RECORDS_PAGE);
+		const batched = await readMissingPeerRecords(peer, page, addressMemo);
+		for (const sectionId of page) {
+			const directory = await resolvePeerDirectory(peer, sectionId, batched, addressMemo);
+			if (directory !== null && addresses.includes(foldStem(directory))) {
+				return { sectionTipo: peer.sectionTipo, sectionId, directory };
+			}
 		}
 	}
 	return null;
@@ -387,3 +369,6 @@ export async function acquireStemAddressLocks(
 		await acquireValueClaimLock(ADDRESS_LOCK_SCOPE, address, foldStem(stem));
 	}
 }
+
+/** Reached by the gates only (engineering/CONVENTIONS.md §3). */
+export const __test = { HOLDER_RECORDS_PAGE };

@@ -46,6 +46,9 @@ The tool attaches **only** to hierarchy-definition records (tipo `hierarchy1`). 
 !!! note "When Rebuild is not available"
     Rebuild is disabled, with the reason next to the checkbox, when the hierarchy does not own its ontology: a core ontology or an installed ontology package (repair those with an ontology update), a hierarchy that points at an existing defined section instead of its own, a TLD that another hierarchy record also declares, or a record that cannot be provisioned (for example a *Real section tipo* that is not a section). A hierarchy that points at a defined section is never given sections of its own by **Activate / repair** either.
 
+!!! note "When Activate / repair is not available"
+    Anyone who may edit the record can activate a hierarchy whose TLD is new. When the TLD already has an ontology, or terms or models kept from a hierarchy that was deleted, only a global administrator, or a user who may edit the terms and the models of that hierarchy, can repair it. Otherwise the button is disabled and the tool says why. **Rebuild** always needs a global administrator.
+
 ## Tips and gotchas
 
 !!! tip "Read the status panel before you press anything"

@@ -48,6 +48,28 @@ function countKeys(create: string): { secondary: number; primary: number } {
 	return { secondary, primary };
 }
 
+describe('the manual’s CREATE TABLE', () => {
+	test('diffusion_data_flow.md prints what the generator emits for its one-column example (RDA-1082)', async () => {
+		const page = await Bun.file(
+			`${import.meta.dir}/../../docs/diffusion/diffusion_data_flow.md`,
+		).text();
+		const printed = page
+			.split('```sql\n')
+			.map((part) => part.split('\n```')[0])
+			.find((block) => block?.startsWith('CREATE TABLE'));
+		// the provenance COMMENT ends in the page's own ontology node
+		const nodeTipo = /'code - (\w+)'/.exec(printed ?? '')?.[1] ?? '';
+		const example: FieldPlan = {
+			...field(1),
+			id: nodeTipo,
+			columnName: 'code',
+			column: { fieldModel: 'field_varchar', varcharLength: 160 },
+		};
+		const section = { ...wideSection(0), tableName: 'interview', fields: [example] };
+		expect(printed).toBe(generateCreateTable(section));
+	});
+});
+
 describe('MariaDB 64-key cap', () => {
 	test('CREATE TABLE never exceeds MariaDB 64-key ceiling for wide sections', () => {
 		const create = generateCreateTable(wideSection(70));

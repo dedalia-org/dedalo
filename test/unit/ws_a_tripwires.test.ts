@@ -123,6 +123,10 @@ describe('S2-07 — jsonb parameter binds are ::text::jsonb (json_codec owns enc
 // or not, `ONLY` or not — or an interpolated `${…}` target) is read whole, its
 // write positions are parsed, and every placeholder found in one is judged.
 //
+// SCOPE. Each write position is judged by the target of its OWN DML head: a
+// statement may lock rows (`FOR UPDATE OF h`) or write a second, non-matrix
+// table in a CTE, and the matrix write in it is still judged (RDA-1736).
+//
 // WRITE POSITIONS. (a) Every SET clause (UPDATE, MERGE … WHEN MATCHED THEN
 // UPDATE, ON CONFLICT DO UPDATE): the assignments are split at top-level
 // commas; `col = <expression>` and the row form `(a, b) = (<e1>, <e2>)` /
@@ -234,28 +238,38 @@ function chainStatesItsType(chain: string, tail: string): boolean {
 		return chain === '::text' && /^jsonb(?:\[\])?$/i.test((castTo[1] as string).replace(/\s/g, '')); // CAST(<ph>::text AS jsonb)
 	return steps.every((step) => SCALAR_TYPES.has(step.replace(/\[\]$/, '')));
 }
+/** The DML verbs. The `UPDATE` of a row lock (`FOR UPDATE`, `FOR NO KEY UPDATE`) is not one. */
+const DML_VERB_SOURCE = String.raw`(?:(?<!\bFOR\s+(?:NO\s+KEY\s+)?)\bUPDATE|\bINSERT\s+INTO|\bMERGE\s+INTO)`;
 /**
  * The DML verbs and their TARGET, read the way Postgres does: an optional
  * `ONLY`, an optional `schema.` (quoted or not), the name (quoted or not, or a
  * `${…}` hole). The name is group 1. MERGE's inner `UPDATE SET` names `set` —
  * a keyword, not a table — and is skipped by name.
  */
-const DML_TARGET =
-	/\b(?:UPDATE|INSERT\s+INTO|MERGE\s+INTO)\s+(?:ONLY\s+)?(?:"?[a-z_]\w*"?\s*\.\s*)?"?(\$\{[^}]*\}|[a-z_]\w*)"?/gi;
-const DML_VERB = /\b(?:UPDATE|INSERT\s+INTO|MERGE\s+INTO)\b/i;
+const DML_TARGET = new RegExp(
+	String.raw`${DML_VERB_SOURCE}\s+(?:ONLY\s+)?(?:"?[a-z_]\w*"?\s*\.\s*)?"?(\$\{[^}]*\}|[a-z_]\w*)"?`,
+	'gi',
+);
+const DML_VERB = new RegExp(String.raw`${DML_VERB_SOURCE}\b`, 'i');
 /** A literal that BEGINS with a `${…}` hole and then a matrix target + write clause: the verb is in the hole. */
 const HEADLESS_TARGET =
 	/^(\s*\$\{[^}]*\}\s+)(?:ONLY\s+)?(?:"?[a-z_]\w*"?\s*\.\s*)?"?matrix\w*"?(?:\s+(?:AS\s+)?[a-z_]\w*)?\s*(?:\([^)]*\)\s*)?(?:SET|VALUES|SELECT|DEFAULT\s+VALUES)\b/i;
 const READ_VERB = /\b(?:SELECT|DELETE)\b/i;
-/** A statement is matrix-scoped unless a DML verb targets a literal NON-matrix name. */
-function isMatrixScopedStatement(statement: string): boolean {
-	for (const match of statement.matchAll(DML_TARGET)) {
-		const name = (match[1] as string).toLowerCase();
-		if (name === 'set') continue; // MERGE … WHEN MATCHED THEN UPDATE SET
-		if (name.startsWith('${') || name.includes('matrix')) continue;
-		return false;
-	}
-	return true;
+/**
+ * Whether the write position at `at` belongs to a MATRIX target: the nearest DML
+ * head before it whose parenthesis is still open there. A statement can hold
+ * several heads (a CTE that inserts elsewhere, then the matrix UPDATE), so each
+ * position is judged by its own (RDA-1736). A target that is a hole, and a
+ * position with no head at all, count as matrix (fail-closed).
+ */
+function writesMatrixAt(statement: string, at: number): boolean {
+	const heads = [...statement.matchAll(DML_TARGET)].filter((head) => {
+		if ((head.index as number) > at) return false;
+		if ((head[1] as string).toLowerCase() === 'set') return false; // MERGE … THEN UPDATE SET
+		return scanTopLevel(statement, (head.index as number) + head[0].length) >= at;
+	});
+	const name = heads.at(-1)?.[1]?.toLowerCase();
+	return name === undefined || name.startsWith('${') || name.includes('matrix');
 }
 
 /**
@@ -482,6 +496,7 @@ const INSERT_LIST_END = /\b(?:FROM|WHERE|ON\s+CONFLICT|RETURNING|WHEN)\b/iy;
 function setClauseBinds(statement: string): ColumnShapedBind[] {
 	const binds: ColumnShapedBind[] = [];
 	for (const set of statement.matchAll(/\bSET\b/gi)) {
+		if (!writesMatrixAt(statement, set.index as number)) continue;
 		const start = (set.index as number) + set[0].length;
 		const end = scanTopLevel(statement, start, SET_CLAUSE_END);
 		for (const assignment of splitTopLevel(statement.slice(start, end))) {
@@ -514,6 +529,7 @@ function insertBinds(statement: string): ColumnShapedBind[] {
 	const insertHead =
 		/\bINSERT\s+(?:INTO\s+(?:ONLY\s+)?(?:"?[a-z_]\w*"?\s*\.\s*)?"?(?:\$\{[^}]*\}|[a-z_]\w*)"?\s*)?/gi;
 	for (const head of statement.matchAll(insertHead)) {
+		if (!writesMatrixAt(statement, head.index as number)) continue;
 		let index = (head.index as number) + head[0].length;
 		let columns: string | null = null;
 		if (/^\s*\(/.test(statement.slice(index))) {
@@ -569,7 +585,6 @@ const NON_JSONB_COLUMN_INTERPOLATIONS: Readonly<Record<string, { binds: number; 
 /** Every placeholder in a jsonb-column write position of ONE literal, with its verdict. */
 function columnShapedBinds(literalText: string): ColumnShapedBind[] {
 	let statement = normalizeSqlLiteral(literalText);
-	if (!isMatrixScopedStatement(statement)) return [];
 	// The verb in a hole (`${verb} matrix_test SET …`): the statement without
 	// its first word. Any DML head lets the SET / column-list parsers run —
 	// which one it was does not change where the write positions are.
@@ -813,6 +828,38 @@ describe('GATE-18 — COLUMN-shaped jsonb binds: every placeholder feeding a mat
 		expect(bad('INSERT INTO "${table}" SELECT * FROM dd_import_stage')).toEqual([
 			'INSERT without a column list (slot order = physical column order, unknowable)',
 		]);
+		// --- each head is judged by its own target; a row lock is not a head (RDA-1736) ---
+		expect(
+			bad(
+				'UPDATE matrix_time_machine tm SET data = $1 FROM (SELECT h.id FROM matrix_test h WHERE h.section_tipo = $2 FOR NO KEY UPDATE OF h) AS target WHERE tm.id = target.id',
+			),
+		).toEqual(['SET for data']);
+		expect(
+			bad(
+				'WITH l AS (SELECT id FROM matrix_test WHERE id = $2 FOR UPDATE SKIP LOCKED) UPDATE matrix_test SET data = $1 FROM l WHERE matrix_test.id = l.id',
+			),
+		).toEqual(['SET for data']);
+		expect(
+			bad(
+				'WITH a AS (INSERT INTO dedalo_ts_x (id, data) VALUES ($3, $4) RETURNING id) UPDATE matrix_test SET data = $2 WHERE id = $1',
+			),
+		).toEqual(['SET for data']); // the CTE's own insert is another table's
+		expect(
+			bad(
+				'WITH a AS (UPDATE matrix_test SET data = $1::text::jsonb RETURNING id) INSERT INTO dedalo_ts_x (id, data) SELECT id, $2 FROM a ON CONFLICT (id) DO UPDATE SET data = $2',
+			),
+		).toEqual([]);
+		expect(
+			bad(
+				'INSERT INTO matrix_test (id, data) SELECT $1, (WITH a AS (UPDATE dedalo_ts_x SET data = $3 RETURNING data) SELECT x FROM a) ON CONFLICT (id) DO UPDATE SET data = $2',
+			),
+		).toContain('SET for data'); // the closed CTE does not own the conflict clause
+		expect(
+			bad(
+				'INSERT INTO matrix_test (id, data) SELECT h.id, h.data FROM matrix_x h FOR NO KEY UPDATE OF h ON CONFLICT (id) DO UPDATE SET data = $1',
+			),
+		).toEqual(['SET for data']); // nor does the lock before it
+		expect(bad('SELECT data FROM matrix_test WHERE id = $1 FOR UPDATE')).toEqual([]);
 		expect(bad('INSERT INTO public.matrix_test (section_id, data) VALUES ($1, $2)')).toEqual([
 			'VALUES slot for data',
 		]);
@@ -958,7 +1005,6 @@ const INLINE_SECTION_ID_MATCH_RATCHET = new Set<string>([
 	'src/core/tools/register.ts', // radio-button truthy check (dd64/1), not locator matching
 	'src/core/tools/registry.ts', // radio-button truthy check (dd64/1), not locator matching
 	'src/core/ts_object/node_repository.ts',
-	'tools/tool_propagate_component_data/server/propagate.ts',
 	'tools/tool_time_machine/server/tool_time_machine.ts',
 	// scripts/ entered the census 2026-09-02 (P2-20/S-3, shared write-path
 	// corpus). Two hits, neither an upward extension of the locator debt:

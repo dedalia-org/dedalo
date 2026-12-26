@@ -60,7 +60,7 @@ Decide with one question: **does an existing model already do what I need?**
 | Add a record type (a "table") | Yes — `section` | **Ontology only.** Author a `section` node + child component nodes. |
 | Add a field to a section (text, number, date, picker, image, …) | Yes — `component_*` | **Ontology only.** Author a `component_<type>` node under the section. |
 | Group/lay out fields (tabs, groups) | Yes — `section_tab`, `section_group`, … | **Ontology only.** Author grouper nodes (they store no data). |
-| Add a back-office area that reuses existing fields | Yes — the generic `area` model plus menu nodes | **Ontology only**, unless the area needs its own client JS/CSS. |
+| Add a back-office area that reuses existing fields | Yes — the generic `area` model, placed under an existing area | **Ontology only**, unless the area needs its own client JS/CSS. |
 | Add a *new field type* with its own value shape, render and validation | **No** | **Code:** new `component_<X>` (a `descriptor.ts` + registry entry + engine wiring + client JS/CSS) **and** an ontology node. |
 | Add a reusable client interaction (uploader, picker UI) hosted by a component | **No** | **Code:** new `service_<X>` (client-only JS), consumed by a host component. |
 | Add a computed read-only display embedded in a host | **No** | **Code:** new widget — a client module under `client/dedalo/core/widgets/<X>/` plus its server-side compute descriptor under `src/core/components/component_info/widgets/<tld>/`, hosted by a `component_info`. |
@@ -99,7 +99,7 @@ client/dedalo/core/<model>/              # or core/services/<model>/, core/widge
 │   ├── <model>.js                       # client class; named export === <model>
 │   ├── render_edit_<model>.js           # per-mode render dispatchers
 │   └── view_*.js                        # the actual DOM builders
-├── css/<model>.less                     # bundled into page.css
+├── css/<model>.less                     # imported by core/page/css/main.less
 └── img/icon.svg                         # where an icon is needed
 ```
 
@@ -147,7 +147,7 @@ the specifics:
    `term`/`lg-*` label, `order_number`, and any `properties` /`relations`. See
    [Ontology authoring](../../core/ontology/authoring.md).
 6. **Wire it into the tree.** Sections need a `matrix_table` term (or fall back
-   to the shared `matrix`); areas need a `menu` entry; components are children
+   to the shared `matrix`); areas and sections enter the menu by their `parent`; components are children
    of their section; services/widgets are hosted (rendered inline) by a
    component rather than placed as a data node.
 7. **Regenerate so the edit goes live.** An ontology edit is not live until you

@@ -603,7 +603,7 @@ describe.if(DB_READY)('tool_posterframe create judges BEFORE it creates (RCY-342
 		// a box, not a bare `let`: TS narrows a let assigned only inside a closure to null
 		const born: { id: number | null } = { id: null };
 		const source = spyOn(posterframeCore, 'resolvePosterframeSource').mockImplementation(
-			(async () => ({ path: '/nonexistent/forced.mp4', width: 320, height: 240 })) as never,
+			(async () => ({ path: '/nonexistent/forced.mp4' })) as never,
 		);
 		const capture = spyOn(posterframeCore, 'createIdentifyingImageCore').mockImplementation((async (
 			_av: unknown,
@@ -642,7 +642,7 @@ describe.if(DB_READY)('tool_posterframe create judges BEFORE it creates (RCY-342
 	test('RCZ-160: a failure AFTER the capture wrote files leaves NO born file in the live tree', async () => {
 		const written: string[] = [];
 		const source = spyOn(posterframeCore, 'resolvePosterframeSource').mockImplementation(
-			(async () => ({ path: '/nonexistent/forced.mp4', width: 320, height: 240 })) as never,
+			(async () => ({ path: '/nonexistent/forced.mp4' })) as never,
 		);
 		// the capture writes the frame and a derivative under the born identity, then the
 		// regen dies — the state a failed ImageMagick or persist leaves on disk

@@ -16,7 +16,7 @@
  *                       read, a float 0.0 slipped past `===` and served the
  *                       formula minimum — an accident, not a contract.
  *  - to_euros           pesetas → euros (166.386).
- *  - range_to_days      date range → days (minimum 1).
+ *  - range_to_days      date range → days (minimum 1; 1 when no range has both ends).
  *  - days_correction_manually  the manual day count wins when set.
  *  - subtract           total − total_period.
  *  - final_total        manual / major / minor amount − paid. A1 (ruling
@@ -132,10 +132,12 @@ export const MDCAT_CALCULATION_FUNCTIONS: Readonly<Record<string, CalculationFn>
 	},
 
 	range_to_days({ dataMap }) {
+		// a range without its start measures as little as one without its end: 1 day, never the
+		// days since 1970 (RDA-1776)
+		const open = NO_VALUE.has(dataMap.start) || NO_VALUE.has(dataMap.end);
 		const start = scalarNumber(dataMap.start, 'start', 'range_to_days');
-		const time = NO_VALUE.has(dataMap.end)
-			? 0
-			: phpRound(scalarNumber(dataMap.end, 'end', 'range_to_days') - start, 0);
+		const end = scalarNumber(dataMap.end, 'end', 'range_to_days');
+		const time = open ? 0 : phpRound(end - start, 0);
 		return total(time <= 0 ? 1 : phpRound(time / 86400, 0));
 	},
 

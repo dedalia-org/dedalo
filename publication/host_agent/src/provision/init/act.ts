@@ -31,34 +31,40 @@
 import { createHash } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
 import { parseEnvFile } from '../../env_file';
+import { semanageImport } from '../apply';
+import { AUDIT_ROTATOR_FILES } from '../audit_rotator';
 import type { AdminProvisionRequest, InitExec, ProvisionExec, RestoreconTarget } from '../exec_contract';
 import { MARIADB_LOCAL_HOST, NOLOGIN_SHELLS, SELINUX_READ_ONLY_BOOLEANS } from '../exec_contract';
+import { fapolicydRulesPath, isOurFapolicydRules, RECOMMENDED_RUNTIME_ROOT } from '../fapolicyd_rules';
+import { MAP_RENDERER_FILES } from '../host_map_renderer';
 import type { AgentLayout, HostDeclaration, WebServer } from '../layout';
 import { ABSOLUTE_PATH_PATTERN, canonicalDeclaration, dedicatedEngineGroup, HOME_ROOT_MODE, initFapolicydRulesName, MODES } from '../layout';
 import type { LockHandle } from '../lock';
-import { semanageImport } from '../apply';
+import { packageHeaderProblem } from '../pairing_package';
 import type { PathFacts, PinExpectation } from '../plan';
 import { selinuxPaths } from '../plan';
+import { rootProgramProblem } from '../root_program';
+import { RULES_APPLIER_FILES } from '../rules_applier';
+import { v2MovePaths } from '../v2_move';
 import type { V1Values, V2Values } from './api_config';
 import { ApiConfigRefused, renderV1Config, renderV2Env, verifyV2RoundTrip } from './api_config';
-import { mariadbNotReached, parseDatabases } from './grants';
-import { parseUnitShow } from './parse/systemd';
-import { shellWord } from './item_rules';
-import { configtestLines, hostMapSeedFiles, seedAfterSha } from './web_txn';
-import { restartByHandLine } from './item_text';
 import { installScriptWhole, KEPT_DIR_NAME, KEPT_INSTALL_NAME, MARIADB_TCP_PORT, MARIADB_UNIT, MARIADB_UNIT_NAMES, STAGE_DIR_NAME } from './constants';
-import { fapolicydRulesPath, isOurFapolicydRules, RECOMMENDED_RUNTIME_ROOT } from '../fapolicyd_rules';
-import { rootProgramProblem } from '../root_program';
-import { ensureDir, initTempPath, INIT_TEMP_SUFFIX } from './host_io';
+import { mariadbNotReached, parseDatabases } from './grants';
+import { ensureDir, INIT_TEMP_SUFFIX, initTempPath } from './host_io';
+import { shellWord } from './item_rules';
+import { restartByHandLine } from './item_text';
+import type { Journal } from './journal';
+import { JournalFormatError } from './journal_format';
 import { processGroupsOf } from './observe';
 import { PAIRING_PACKAGE_MODE } from './pair';
 import { groupHolders, parseGroup, parsePasswd } from './parse/accounts';
-import { packageHeaderProblem } from '../pairing_package';
-import type { Journal } from './journal';
-import { JournalFormatError } from './journal_format';
+import { parseUnitShow } from './parse/systemd';
 import type { TreeReader, TreeWriter } from './tree_copy';
 import { commitTree, installTree, newPathOf, prevPathOf, restoreTree, treeDigest } from './tree_copy';
 import type { GroupRow, InitAction, InitIo, Item, JournalRecord, PairInvocation, SelinuxMode } from './types';
+import type { OperatorFileText } from './web_edit';
+import { operatorFileText } from './web_edit';
+import { configtestLines, disableModulesAgain, hostMapSeedFiles, modulesToDisable, seedAfterSha } from './web_txn';
 
 /* ── the ports (other packages' modules, wired at integration) ───────────────────────── */
 
@@ -115,6 +121,8 @@ export interface MapSeedRequest {
 export interface PortResult {
   readonly outcome: 'done' | 'noop' | 'failed' | 'refused';
   readonly reason?: string;
+  /** What the journal keeps of a step that ended well (the closed keys of journal_format.ts). */
+  readonly detail?: Record<string, unknown>;
 }
 
 export interface BunInstallRequest {
@@ -218,7 +226,9 @@ export interface ActReport {
   readonly exit: 0 | 3 | 4;
   readonly outcomes: readonly ActOutcome[];
   /**
-   * Commands that UNDO what a run that then failed left changed (home.root, booleans) — for an
+   * Commands that UNDO what these items changed, newest first, whether they all finished or not:
+   * the run acts in more than one call, and a later one may fail (RDA-1738). run.ts prints them
+   * only for a run that did not finish — for an
    * operator who abandons the install, never steps of it: a re-run keeps those changes and goes on
    * (C8 campaign S4 F3: printed under "still to do", they read as steps, and running them undid two
    * decisions just taken). run.ts prints them under their own heading.
@@ -241,6 +251,12 @@ export const BACKUP_DIR_NAME = 'backup';
  * refuses to keep a copy that could not read them.
  */
 export const RERUN_PATH_PATTERN = /^\/[A-Za-z0-9._/-]+$/;
+
+/**
+ * Records the command that takes a change back, AT the change (printed newest first when the run does
+ * not finish): a step that then fails has already said what it left behind (RDA-1698).
+ */
+type RecordUndo = (line: string) => void;
 
 /** A refusal (exit 3) or a failure (exit 4), with its one line and the journal detail. */
 class StepError extends Error {
@@ -398,7 +414,7 @@ function restartForGroup(ctx: ActContext, action: Extract<InitAction, { kind: 'e
  * member is never removed, and no other account or group is touched (the exec doors admit only
  * `<account>_pubagent` and only that account into it).
  */
-function engineGroupStep(ctx: ActContext, action: Extract<InitAction, { kind: 'engine_group' }>): StepDone {
+function engineGroupStep(ctx: ActContext, action: Extract<InitAction, { kind: 'engine_group' }>, undo: RecordUndo): StepDone {
   const { group, user } = action;
   if (action.installAccounts.includes(user)) {
     throw new StepError(`${user} is one of the accounts of this install (${action.installAccounts.join(', ')}): init never puts it in the group that may reach the agent, and nothing was changed`, {
@@ -432,9 +448,15 @@ function engineGroupStep(ctx: ActContext, action: Extract<InitAction, { kind: 'e
       detail: { group, user },
     });
   }
-  if (created) mustSucceed(ctx.exec.engineGroupCreate(group), `groupadd ${group}`, { group });
+  if (created) {
+    mustSucceed(ctx.exec.engineGroupCreate(group), `groupadd ${group}`, { group });
+    undo(`groupdel ${group}`);
+  }
   const joined = joins;
-  if (joined) mustSucceed(ctx.exec.engineGroupJoin(group, user, action.installAccounts), `usermod -aG ${group} ${user}`, { group, user });
+  if (joined) {
+    mustSucceed(ctx.exec.engineGroupJoin(group, user, action.installAccounts), `usermod -aG ${group} ${user}`, { group, user });
+    undo(`gpasswd -d ${user} ${group}`);
+  }
   const after = created || joined ? holdersNow(ctx, group) : before;
   if (after === null || after.holders.length !== 1 || after.holders[0] !== user) {
     throw new StepError(`'${group}' does not hold ${user} alone after the change (getent group ${group})`, { detail: { group, user } });
@@ -454,7 +476,7 @@ function engineGroupStep(ctx: ActContext, action: Extract<InitAction, { kind: 'e
 /** The one item that gives a directory init did not create to root (decision B): its target metadata is fixed. */
 export const HOME_ROOT_ITEM = 'home.root';
 
-function pathMeta(ctx: ActContext, item: Item, action: Extract<InitAction, { kind: 'path_meta' }>): StepDone {
+function pathMeta(ctx: ActContext, item: Item, action: Extract<InitAction, { kind: 'path_meta' }>, undo: RecordUndo): StepDone {
   if (item.id === HOME_ROOT_ITEM) {
     const { uid, gid } = rootIds(ctx);
     if (action.uid !== uid || action.gid !== gid || action.mode !== HOME_ROOT_MODE || ctx.layout.site?.home !== action.path) {
@@ -484,23 +506,30 @@ function pathMeta(ctx: ActContext, item: Item, action: Extract<InitAction, { kin
     return { outcome: 'noop', detail: { path: action.path, previous } };
   }
   ctx.io.chown(action.path, action.uid, action.gid, pin);
+  undo(`chown ${previous.uid}:${previous.gid} '${action.path}' && chmod ${octal(previous.mode)} '${action.path}'`);
   ctx.io.chmod(action.path, action.mode, pin);
   return { outcome: 'done', detail: { path: action.path, uid: action.uid, gid: action.gid, mode: action.mode, previous } };
 }
 
+const OLD_V2_SHARED_MODE = 0o750;
+
 /**
- * What the state tree's `shared/` must be when init writes in it (security review S3-1): its
- * grandparent `publication_api/<api>/` is the agent's, so the door pins `shared/` and refuses any
- * directory but this one — the MODES row exactly (v1Shared root:root, v2Shared root:<v2 group>).
- * Undefined for a path whose parent is not one of the two (or while the v2 group has no id).
+ * What the directory of an API's configuration must be when init writes in it (security review
+ * S3-1): the MODES row exactly, so the door refuses any other directory there. v1's is `shared/` in
+ * the state tree, v2's the instance's directory under config_base (owner decision 2026-12-23, item 15).
+ * Undefined for a path whose parent is not one of the two — or v2's old `shared/`, as v7.0.0-beta.10
+ * provisioned it, which init reads until `provision apply` carried its file (observe.ts v2EnvNow).
  */
-export function sharedPin(ctx: Pick<ActContext, 'layout' | 'exec' | 'root'>, path: string): PinExpectation | undefined {
+export function sharedPin(ctx: Pick<ActContext, 'layout' | 'root'> & { readonly exec: Pick<ProvisionExec, 'groupId'> }, path: string): PinExpectation | undefined {
   const parent = dirname(path);
   const { uid, gid: rootGid } = ctx.root ?? { uid: 0, gid: 0 };
   if (ctx.layout.v1 !== null && parent === ctx.layout.v1.dirs.shared) return { parent, uid, gid: rootGid, mode: MODES.v1Shared.mode };
+  if (parent === join(v2MovePaths(ctx.layout).oldRoot, 'shared')) {
+    const gid = ctx.exec.groupId(ctx.layout.identity.v2Group);
+    return gid === null ? undefined : { parent, uid, gid, mode: OLD_V2_SHARED_MODE };
+  }
   if (parent !== ctx.layout.state.apis.v2.shared) return undefined;
-  // SEC7-170: v2Shared is now root:root 0o711 (matching v1Shared).
-  return { parent, uid, gid: rootGid, mode: MODES.v2Shared.mode };
+  return { parent, uid, gid: rootGid, mode: MODES.instanceDir.mode };
 }
 
 function mkdirStep(ctx: ActContext, action: Extract<InitAction, { kind: 'mkdir' }>): StepDone {
@@ -532,7 +561,7 @@ export function readSebool(exec: ProvisionExec, name: string): boolean | null {
   return match[2] === 'on';
 }
 
-function seboolStep(ctx: ActContext, action: Extract<InitAction, { kind: 'sebool' }>): StepDone {
+function seboolStep(ctx: ActContext, action: Extract<InitAction, { kind: 'sebool' }>, undo: RecordUndo): StepDone {
   if ((SELINUX_READ_ONLY_BOOLEANS as readonly string[]).includes(action.name)) {
     throw new StepError(`'${action.name}' is read, never written`, { refused: true });
   }
@@ -545,6 +574,7 @@ function seboolStep(ctx: ActContext, action: Extract<InitAction, { kind: 'sebool
       detail: { name: action.name, exit: result.code, previous: current },
     });
   }
+  undo(`setsebool -P ${action.name} ${current ? 'on' : 'off'}`);
   if (readSebool(ctx.exec, action.name) !== action.value) throw new StepError(`${action.name} does not read back as set`);
   return { outcome: 'done', detail: { name: action.name, value: action.value, previous: current } };
 }
@@ -824,7 +854,7 @@ function provisionRefusal(result: { readonly code: number; readonly stderr: stri
  *   - a refusal by MariaDB is reported by its error number alone (the client's own text may
  *     repeat the statement it was running).
  */
-function mariadbAccount(ctx: ActContext, action: Extract<InitAction, { kind: 'mariadb_account' }>): StepDone {
+function mariadbAccount(ctx: ActContext, action: Extract<InitAction, { kind: 'mariadb_account' }>, undo: RecordUndo): StepDone {
   const { plan, password } = settledAccount(ctx, action);
   const detail = accountNames(plan);
   const kept = plan.account === 'keep';
@@ -838,14 +868,27 @@ function mariadbAccount(ctx: ActContext, action: Extract<InitAction, { kind: 'ma
   const before = databasesNow(ctx, plan.socket);
   const result = ctx.exec.mariadbAdminProvision(plan);
   if (result.code !== 0 && mariadbNotReached(result.stderr)) throw notRunning(ctx, plan, result.stderr, detail);
+  const answers = accountAnswers(ctx, plan, password);
+  if (result.code !== 0 || !answers) for (const line of partialAccountUndo(ctx, plan, before, answers)) undo(line);
   if (result.code !== 0) {
     // The sentence is journaled: the next run reads what MariaDB answered from it (run.ts lastAccountRefusal) and offers the by-hand way first.
     throw new StepError(`init could not create the databases and the account ${plan.user} in MariaDB: ${provisionRefusal(result)}. The API configuration was not written. Run init again: it offers to go on by hand`, { detail: { ...detail, exit: result.code } });
   }
-  if (!accountAnswers(ctx, plan, password)) {
+  if (!answers) {
     throw new StepError(`MariaDB took the statements but does not let ${plan.user} in with the password init ${kept ? 'was given' : 'gave it'}; the API configuration was not written. Run init again`, { detail });
   }
-  return { outcome: 'done', detail: { ...detail, outcome: ACCOUNT_OUTCOMES[plan.account] }, line: accountDoneLine(plan, before), undo: accountUndo(plan, before) };
+  for (const line of accountUndo(plan, before)) undo(line);
+  return { outcome: 'done', detail: { ...detail, outcome: ACCOUNT_OUTCOMES[plan.account] }, line: accountDoneLine(plan, before) };
+}
+
+/**
+ * accountUndo of a step that STOPPED part-way (MariaDB ran some of the statements): only a database
+ * absent before and there now, and the account only when it lets the generated password in — CREATE
+ * USER IF NOT EXISTS leaves an account somebody else created in between, with ITS password.
+ */
+function partialAccountUndo(ctx: ActContext, plan: AdminProvisionRequest, before: readonly string[] | null, answers: boolean): string[] {
+  const now = databasesNow(ctx, plan.socket) ?? [];
+  return accountUndo({ ...plan, databases: plan.databases.filter(name => now.includes(name)), account: answers ? plan.account : 'keep' }, before);
 }
 
 /**
@@ -900,13 +943,14 @@ export function accountDoneLine(plan: Pick<AdminProvisionRequest, 'databases' | 
 /**
  * configtest → reload → active poll, the caller holding the host web lock. On a failed
  * configtest `undo()` runs and configtest is repeated; on an inactive master after the reload
- * `undo()` runs, then configtest and restart (the EL AVC case, spec §5.9).
+ * `undo()` runs, then configtest and restart (the EL AVC case, spec §5.9). `undo` answers null, or
+ * what it could not put back: the reason says that instead of claiming everything is as it was.
  */
-function configtestAndReload(ctx: ActContext, undo: () => void): { outcome: 'done' | 'rolled_back'; reason?: string; said?: readonly string[]; exit1?: number; exit2?: number } {
+function configtestAndReload(ctx: ActContext, undo: () => string | null): { outcome: 'done' | 'rolled_back'; reason?: string; said?: readonly string[]; exit1?: number; exit2?: number } {
   const server = ctx.layout.web.server;
   const first = ctx.exec.webConfigtest(ctx.layout.web.configtestBin, server);
   if (first.code !== 0) {
-    undo();
+    const left = undo();
     const second = ctx.exec.webConfigtest(ctx.layout.web.configtestBin, server);
     // Failing again without init's change: the error is in a file init does not manage (C11 S1#1:
     // "configtest failed (exit 1); restored, configtest again exit 1" said no cause). As the vhost
@@ -917,7 +961,7 @@ function configtestAndReload(ctx: ActContext, undo: () => void): { outcome: 'don
         : 'the configuration was already broken before this change: it fails without it too, so the error below is not in what init changed — fix it, then run init again';
     return {
       outcome: 'rolled_back',
-      reason: `the web server's configtest failed (exit ${first.code}); init's change was put back (configtest after that: exit ${second.code}); nothing was reloaded: ${cause}`,
+      reason: `the web server's configtest failed (exit ${first.code}); init's change was ${left === null ? 'put back' : `NOT put back whole — ${left}`} (configtest after that: exit ${second.code}); nothing was reloaded: ${cause}`,
       said: configtestLines(first),
       exit1: first.code,
       exit2: second.code,
@@ -925,32 +969,44 @@ function configtestAndReload(ctx: ActContext, undo: () => void): { outcome: 'don
   }
   const reload = ctx.exec.reloadUnit(ctx.layout.web.unit);
   if (reload.code === 0 && pollActive(ctx, ctx.layout.web.unit)) return { outcome: 'done' };
-  undo();
+  const left = undo();
   const second = ctx.exec.webConfigtest(ctx.layout.web.configtestBin, server);
   const restart = ctx.exec.restartUnit(ctx.layout.web.unit);
   const back = restart.code === 0 && pollActive(ctx, ctx.layout.web.unit);
   return {
     outcome: 'rolled_back',
-    reason: `${ctx.layout.web.unit} was not active after the reload; restored, configtest exit ${second.code}, restart ${back ? 'brought it back' : 'did NOT bring it back'}`,
+    reason: `${ctx.layout.web.unit} was not active after the reload; ${left === null ? 'restored' : `NOT restored whole — ${left}`}, configtest exit ${second.code}, restart ${back ? 'brought it back' : 'did NOT bring it back'}`,
     exit1: reload.code,
     exit2: second.code,
   };
 }
 
-function apacheModules(ctx: ActContext, action: Extract<InitAction, { kind: 'apache_modules' }>): StepDone {
+/**
+ * A step of its own, before the vhost edit: a later step that fails leaves the modules enabled (a
+ * re-run goes on from them), so their undo is recorded here, and again when a2dismod did not do it.
+ */
+function apacheModules(ctx: ActContext, action: Extract<InitAction, { kind: 'apache_modules' }>, undo: RecordUndo): StepDone {
   if (ctx.family !== 'debian') throw new StepError('apache modules are enabled by init on Debian/Ubuntu only (EL: conf.modules.d is the operator\'s)', { refused: true });
   if (ctx.layout.web.server !== 'apache') throw new StepError('apache modules on a non-apache host', { refused: true });
   if (action.mods.length === 0) return { outcome: 'noop', detail: { mods: [] } };
+  const undoLine = `a2dismod ${modulesToDisable(action.mods).join(' ')} && systemctl reload ${ctx.layout.web.unit}`;
+  const disableAgain = (): string | null => {
+    const left = disableModulesAgain(ctx.exec, action.mods);
+    if (left !== null) undo(undoLine);
+    return left;
+  };
   const lock = ctx.webLock();
   try {
     const enabled = ctx.exec.enableApacheModules(action.mods);
-    if (enabled.code !== 0) throw new StepError(`a2enmod exited ${enabled.code}`, { detail: { mods: action.mods, exit: enabled.code } });
-    const result = configtestAndReload(ctx, () => {
-      ctx.exec.disableApacheModules(action.mods);
-    });
+    if (enabled.code !== 0) {
+      const left = disableAgain(); // a2enmod takes them one by one: some may be on
+      throw new StepError(`a2enmod exited ${enabled.code}; ${left ?? 'the modules it had enabled were disabled again'}; nothing was reloaded`, { detail: { mods: action.mods, exit: enabled.code } });
+    }
+    const result = configtestAndReload(ctx, disableAgain);
     if (result.outcome === 'rolled_back') {
       throw new StepError(result.reason as string, { rolledBack: true, said: result.said ?? [], detail: { mods: action.mods, exit1: result.exit1 ?? 0, exit2: result.exit2 ?? 0 } });
     }
+    undo(undoLine);
     return { outcome: 'done', detail: { mods: action.mods, modsEnabled: action.mods } };
   } finally {
     lock.release();
@@ -958,12 +1014,12 @@ function apacheModules(ctx: ActContext, action: Extract<InitAction, { kind: 'apa
 }
 
 /** Re-reads an operator file at its realpath and requires the sha that was shown (spec §5.10 steps 1-2). */
-function reread(ctx: ActContext, path: string, beforeSha: string): { real: string; text: string; uid: number; gid: number; mode: number } {
+function reread(ctx: ActContext, path: string, beforeSha: string): OperatorFileText & { real: string; bytes: Uint8Array; uid: number; gid: number; mode: number } {
   const real = ctx.realpath(path);
   if (real === null) throw new StepError(`'${path}' does not resolve — changed since shown; re-run`, { detail: { path, beforeSha } });
   const file = ctx.io.readOperatorFile(real);
   if (file.sha !== beforeSha) throw new StepError(`'${real}' changed since shown; re-run`, { detail: { path, realpath: real, beforeSha } });
-  return { real, text: Buffer.from(file.bytes).toString('utf8'), uid: file.uid, gid: file.gid, mode: file.mode };
+  return { ...operatorFileText(file.bytes), real, bytes: file.bytes, uid: file.uid, gid: file.gid, mode: file.mode };
 }
 
 function backupPath(ctx: ActContext, target: string): string {
@@ -1043,7 +1099,7 @@ function beginDetail(ctx: ActContext, action: InitAction): Record<string, unknow
     case 'provision_apply':
       return { instance: action.instance };
     case 'unit_restart':
-      return { units: action.units, ...(action.applyFirst === undefined ? {} : { applyFirst: action.applyFirst }) };
+      return { units: action.units, ...(action.applyFirst === undefined ? {} : { applyFirst: action.applyFirst }), ...(action.settles === undefined ? {} : { settles: action.settles }) };
     case 'engine_group':
       return { group: action.group, user: action.user, ...(action.unit === null ? {} : { unit: action.unit }) };
     case 'mariadb_account':
@@ -1081,7 +1137,7 @@ function operatorEdit(ctx: ActContext, item: Item, action: Extract<InitAction, {
   const after = vhostAfter(ctx, action, file.text);
   if (after === file.text) return { outcome: 'noop', detail: { path: action.path, realpath: file.real, sha: action.beforeSha } };
   ensureBackupDir(ctx);
-  const bytes = new TextEncoder().encode(after);
+  const bytes = file.encode(after);
   const request: OperatorEditRequest = {
     item: item.id,
     target: file.real,
@@ -1130,7 +1186,7 @@ function mapSeed(ctx: ActContext, item: Item, action: Extract<InitAction, { kind
   const file = reread(ctx, action.path, action.beforeSha);
   // The bytes the file will hold, computed HERE (as operatorEdit does for a vhost) and journaled:
   // a crash after the rewrite is then settled by --resume from the sha alone (RCZ-184).
-  const after = seedAfterSha(file.text, file.real, action.standalone, ctx.layout);
+  const after = seedAfterSha(file.bytes, file.real, action.standalone, ctx.layout);
   if ('why' in after) throw new StepError(after.why, { detail: { path: action.path, realpath: file.real } });
   ensureBackupDir(ctx);
   const request: MapSeedRequest = {
@@ -1180,7 +1236,7 @@ function keepRef(ctx: ActContext, action: Extract<InitAction, { kind: 'keep_ref'
 }
 
 function fromPort(result: PortResult, what: string): StepDone {
-  if (result.outcome === 'done' || result.outcome === 'noop') return { outcome: result.outcome };
+  if (result.outcome === 'done' || result.outcome === 'noop') return { outcome: result.outcome, ...(result.detail === undefined ? {} : { detail: result.detail }) };
   throw new StepError(result.reason ?? `${what} ${result.outcome}`, { refused: result.outcome === 'refused' });
 }
 
@@ -1197,6 +1253,7 @@ function undoneBy(state: RunState, done: StepDone, undo: string): StepDone {
 }
 
 function step(ctx: ActContext, item: Item, action: InitAction, state: RunState): StepDone {
+  const undo: RecordUndo = line => state.undo.push(line);
   switch (action.kind) {
     case 'group_add':
       return undoneBy(state, createAccount(ctx, 'group', action.name, () => ctx.exec.groupAdd(action.name)), `groupdel ${action.name}`);
@@ -1205,21 +1262,12 @@ function step(ctx: ActContext, item: Item, action: InitAction, state: RunState):
       return undoneBy(state, createAccount(ctx, 'user', action.name, () => ctx.exec.userAddOwnGroup(action.name, nologinShell(ctx))), `userdel ${action.name}`);
     case 'user_add_in':
       return undoneBy(state, createAccount(ctx, 'user', action.name, () => ctx.exec.userAddInGroup(action.name, action.group, nologinShell(ctx))), `userdel ${action.name}`);
-    case 'path_meta': {
-      const done = pathMeta(ctx, item, action);
-      if (done.outcome === 'done') {
-        const previous = done.detail?.previous as { uid: number; gid: number; mode: number };
-        state.undo.push(`chown ${previous.uid}:${previous.gid} '${action.path}' && chmod ${octal(previous.mode)} '${action.path}'`);
-      }
-      return done;
-    }
+    case 'path_meta':
+      return pathMeta(ctx, item, action, undo);
     case 'mkdir':
       return mkdirStep(ctx, action);
-    case 'sebool': {
-      const done = seboolStep(ctx, action);
-      if (done.outcome === 'done') state.undo.push(`setsebool -P ${action.name} ${(done.detail?.previous as boolean) ? 'on' : 'off'}`);
-      return done;
-    }
+    case 'sebool':
+      return seboolStep(ctx, action, undo);
     case 'fcontext_relocate':
       return fcontextRelocate(ctx, action);
     case 'bun_install':
@@ -1227,6 +1275,9 @@ function step(ctx: ActContext, item: Item, action: InitAction, state: RunState):
     case 'code_install': {
       if (digestOrNull(ctx, action.dst) === action.digest) return { outcome: 'noop', detail: { dst: action.dst, digest: action.digest } };
       const { uid, gid } = rootIds(ctx);
+      // Code an earlier run swapped in and never confirmed gives way to the last tree that ran (RDA-508):
+      // that one is what a failure of THIS run must bring back. The services run root's copy, not this directory.
+      if (ctx.lstat(prevPathOf(action.dst)) !== null) restoreTree(action.dst, ctx.tree.reader, ctx.io);
       const installed = installTree(action.src, action.dst, ctx.tree.reader, ctx.tree.writer, { uid, gid, expectedDigest: action.digest });
       state.pendingTrees.push({ item: item.id, dst: action.dst, instances: [ctx.instance, ...(action.sharedBy ?? [])] });
       if (ctx.selinux.agentRuleRegistered && (ctx.selinux.mode === 'permissive' || ctx.selinux.mode === 'enforcing')) {
@@ -1247,22 +1298,18 @@ function step(ctx: ActContext, item: Item, action: InitAction, state: RunState):
       for (const sibling of action.applyFirst ?? []) applySibling(ctx, sibling);
       const done = restartUnits(ctx, action.units);
       commitTrees(ctx, state);
+      if (action.settles !== undefined) commitTree(action.settles, ctx.tree.reader, ctx.io);
       return done;
     }
-    case 'engine_group': {
-      const done = engineGroupStep(ctx, action);
-      // Pushed oldest first (printed reversed): the member leaves before the group goes.
-      if (done.detail?.created === true) state.undo.push(`groupdel ${action.group}`);
-      if (done.detail?.joined === true) state.undo.push(`gpasswd -d ${action.user} ${action.group}`);
-      return done;
-    }
+    case 'engine_group':
+      return engineGroupStep(ctx, action, undo);
     case 'mariadb_account':
-      return withUndo(state, mariadbAccount(ctx, action));
+      return mariadbAccount(ctx, action, undo);
     case 'v2_env':
     case 'v1_config':
       return withUndo(state, apiConfig(ctx, action));
     case 'apache_modules':
-      return apacheModules(ctx, action);
+      return apacheModules(ctx, action, undo);
     case 'vhost_reference':
     case 'vhost_manual_removal':
       return operatorEdit(ctx, item, action);
@@ -1332,10 +1379,14 @@ function applySibling(ctx: ActContext, instance: string): void {
  * running from a restored tree, this one and each sibling sharing it: the units run root's runtime
  * copy (RCZ-057), which this run's apply may already have refreshed from the code just taken back,
  * and only an apply makes the copy match its source again (and restarts what runs it).
+ *
+ * THIS version's apply cannot serve every tree (RDA-818): one of an earlier release lacks files root
+ * copies now, and the refusal would come back each time. There no apply is run or advised: what works
+ * is the guided install again, with its source.
  */
 function restoreTrees(ctx: ActContext, state: RunState): string[] {
   const lines: string[] = [];
-  const instances = new Set<string>();
+  const reapply = new Set<string>();
   while (state.pendingTrees.length > 0) {
     const tree = state.pendingTrees.pop() as PendingTree;
     const did = restoreTree(tree.dst, ctx.tree.reader, ctx.io);
@@ -1343,10 +1394,21 @@ function restoreTrees(ctx: ActContext, state: RunState): string[] {
     lines.push(`${tree.dst}: previous tree ${did}`);
     // This instance's copy moved only if its apply ran; a declaration written but never applied is
     // not applied by the rollback. Siblings: their apply runs as ruled (it rebuilds from the restored code).
-    for (const instance of tree.instances) if (instance !== ctx.instance || state.applyRan) instances.add(instance);
+    const owed = tree.instances.filter(instance => instance !== ctx.instance || state.applyRan);
+    const why = notServable(ctx, tree.dst);
+    if (why === null) for (const instance of owed) reapply.add(instance);
+    else if (owed.length > 0) lines.push(`provision apply was not run again for ${owed.join(', ')}: ${why}. Fix what failed above, then run the guided install again with the same --source or --kit; provision apply alone would be refused`);
   }
-  for (const instance of instances) lines.push(reapplyAfterRestore(ctx, instance));
+  for (const instance of reapply) lines.push(reapplyAfterRestore(ctx, instance));
   return lines;
+}
+
+/** Why this version's `provision apply` would refuse the restored tree (plan.ts planRootCopy: a root copy's files not whole), or null. */
+function notServable(ctx: ActContext, dst: string): string | null {
+  if (ctx.lstat(dst) === null) return `there was no earlier agent code to put back in ${dst}`;
+  const needed = [...AUDIT_ROTATOR_FILES, ...RULES_APPLIER_FILES, ...(ctx.layout.web.nginxMap === 'conf_d' ? MAP_RENDERER_FILES : [])];
+  const missing = needed.find(file => ctx.lstat(join(dst, file))?.type !== 'file');
+  return missing === undefined ? null : `the code put back in ${dst} is of an earlier release (it has no ${missing}), while the host's files stay as this run left them`;
 }
 
 /** One instance's apply after a restore: the line that says how it ended (a failure here is reported, never thrown over the first). */
@@ -1418,7 +1480,7 @@ export function executeItems(items: readonly Item[], ctx: ActContext): ActReport
   }
   if (exit === EXIT_OK) commitTrees(ctx, state);
   // Newest first: what a later step built on (an account in a group) is taken back before it.
-  return { ok: exit === EXIT_OK, exit, outcomes, undoIfAbandoned: exit === EXIT_OK ? [] : [...state.undo].reverse() };
+  return { ok: exit === EXIT_OK, exit, outcomes, undoIfAbandoned: [...state.undo].reverse() };
 }
 
 /**
@@ -1508,8 +1570,8 @@ function restoreBackup(ctx: ActContext, target: string, backup: string, previous
   if (ctx.selinux.mode === 'permissive' || ctx.selinux.mode === 'enforcing') ctx.exec.restorecon([{ path: target, recursive: false }], false);
 }
 
-function dismod(ctx: ActContext, mods: readonly string[]): void {
-  if (ctx.family === 'debian' && mods.length > 0) ctx.exec.disableApacheModules(mods);
+function dismod(ctx: ActContext, mods: readonly string[]): string | null {
+  return ctx.family === 'debian' ? disableModulesAgain(ctx.exec, mods) : null;
 }
 
 /**
@@ -1540,10 +1602,10 @@ function resumeOperatorFile(ctx: ActContext, record: JournalRecord): { phase: 'd
   const isSeed = record.item.startsWith('web.nginx_manual_map') || 'standalone' in d;
   const current = shaOf(ctx, target);
   const backupExists = ctx.lstat(backup) !== null;
-  const undo = (): void => {
+  const undo = (): string | null => {
     if (backupExists && current !== beforeSha) restoreBackup(ctx, target, backup, d.previous);
     for (const path of seeded) if (ctx.lstat(path) !== null) ctx.io.removeTree(path, dirname(path));
-    dismod(ctx, mods);
+    return dismod(ctx, mods);
   };
   const lock = ctx.webLock();
   try {
@@ -1555,11 +1617,30 @@ function resumeOperatorFile(ctx: ActContext, record: JournalRecord): { phase: 'd
     }
     if (current === beforeSha) {
       for (const path of seeded) if (ctx.lstat(path) !== null) ctx.io.removeTree(path, dirname(path));
-      dismod(ctx, mods);
+      const left = dismod(ctx, mods);
       const test = ctx.exec.webConfigtest(ctx.layout.web.configtestBin, ctx.layout.web.server);
-      return { phase: 'rolled_back', detail: `the file was untouched; configtest exit ${test.code}` };
+      return { phase: 'rolled_back', detail: `the file was untouched; ${left === null ? '' : `${left}; `}configtest exit ${test.code}` };
     }
     return 'decision';
+  } finally {
+    lock.release();
+  }
+}
+
+/**
+ * An operator file changed after an interrupted edit, closed AS IT STANDS once the operator said it is
+ * right (RDA-853: the refusal's own advice, "fix it by hand, then re-run", met the same refusal for
+ * ever). The web server judges it first; nothing is written or put back. Null when closed, else why not.
+ */
+export function keepOperatorFile(ctx: ActContext, item: string, target: string): string | null {
+  const lock = ctx.webLock();
+  try {
+    const test = ctx.exec.webConfigtest(ctx.layout.web.configtestBin, ctx.layout.web.server);
+    if (test.code !== 0) return ['the web server refuses its configuration as it stands (nothing was reloaded); it said:', ...configtestLines(test).map(line => `  ${line}`)].join('\n');
+    const unit = ctx.layout.web.unit;
+    if (ctx.exec.reloadUnit(unit).code !== 0 || !pollActive(ctx, unit)) return `${unit} is not active after the reload; see journalctl -u ${unit} --since -2min -o cat`;
+    ctx.journal.append(item, 'skipped', { resumed: true, target, reason: 'closed by the operator: the file is right as it stands (configtest and reload passed)' });
+    return null;
   } finally {
     lock.release();
   }

@@ -70,8 +70,12 @@ const LITERAL_LAW_SITES: Record<string, [number, string]> = {
 		'the key law itself: isLangSlicedKey (class OR item-sliced translatable media) and keyLaneLaw (slicedClass, which tells nolanWholeKey apart)',
 	],
 	'src/core/section/record/save_component.ts': [
-		2,
-		'literal class laws only: fieldlessValueRefusal (the class emptiness rule) and `langSliced` (emptiness, collapse, sibling ids, append) — the lane region is `laneSliced` (isLangSlicedKey)',
+		1,
+		'literal class laws only: `langSliced` (emptiness, collapse, sibling ids, append) — the lane region is `laneSliced` (isLangSlicedKey)',
+	],
+	'src/core/section/record/item_content_law.ts': [
+		1,
+		'fieldlessValueRefusal: the class emptiness rule of a LITERAL — judges incoming items, reads no lane',
 	],
 	'src/core/resolve/read_tm.ts': [
 		1,

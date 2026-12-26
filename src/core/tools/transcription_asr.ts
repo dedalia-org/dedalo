@@ -17,14 +17,17 @@
  * the job payload — nothing here reads the ALS stores (isolation Rule 6).
  */
 
+import { setTimeout as delay } from 'node:timers/promises';
 import { segments_to_html as segmentsToHtml } from '../../../tools/tool_transcription/transcribers/lib/paragraphs.js';
-import type { MatrixJsonbColumn } from '../db/matrix.ts';
 import { DedaloError } from '../errors/index.ts';
 import { reportIssue } from '../errors/report_issue.ts';
+import { emit } from '../log/emit.ts';
+import { isEmptyDataItem } from '../resolve/data_item_emptiness.ts';
+import { readLockedComponentItems } from '../section_record/component_items.ts';
 import type { Principal } from '../security/permissions.ts';
 // The ONE transcript formatter, shared verbatim with the browser engine (plain
 // ESM, no build step — see segmentsToTcText).
-import { fetchGuardedText, isSsrfRefusal } from '../security/ssrf_guard.ts';
+import { fetchGuardedText, isSsrfRefusal, isUnresolvedRefusal } from '../security/ssrf_guard.ts';
 import { authorizeRecordAccess } from '../security/write_door.ts';
 import {
 	INVALID_TRANSCRIBER_URL,
@@ -318,12 +321,28 @@ export const babelTranscriberStatusProvider: TranscriberStatusProvider = async (
 		const body = JSON.parse(rawBody) as { result?: unknown };
 		return body.result ?? null;
 	} catch (error) {
-		// Same as the submit: the guard's sentence, or the logged value's registered one.
 		const issue = reportIssue(error, TRANSCRIBER_FAILURE);
-		const msg = isSsrfRefusal(error) ? INVALID_TRANSCRIBER_URL : issue.message;
-		return { ok: false, msg };
+		if (babelPollIsOver(error)) {
+			// Same as the submit: the guard's sentence, or the logged value's registered one.
+			const msg = isSsrfRefusal(error) ? INVALID_TRANSCRIBER_URL : issue.message;
+			return { ok: false, msg };
+		}
+		// RDA-305: the on-premise engine's rule (pollTransportStatus). The transcription may
+		// still be running there, and this poll is the only thing that saves it.
+		return { status: 2, unreachable: true, msg: issue.message };
 	}
 };
+
+/**
+ * Does a poll that threw END the wait? Only what no later poll changes: the address was
+ * refused (a name that did not RESOLVE is a hiccup, not a refusal), or the server says
+ * the job is not there. A timeout, a 5xx, a dropped connection does not.
+ */
+function babelPollIsOver(error: unknown): boolean {
+	if (isSsrfRefusal(error)) return !isUnresolvedRefusal(error);
+	const status = (error as { coordinates?: { status?: unknown } } | null)?.coordinates?.status;
+	return status === 404 || status === 410;
+}
 
 /**
  * Resolve a STATUS provider by engine name. Mirrors the PHP
@@ -389,15 +408,19 @@ export interface TranscriptionDdo {
 }
 
 /**
- * PHP process_file guard: the target component's existing data in the target
- * lang is NEVER overwritten — the user must delete it before re-transcribing.
- * (PHP checks !empty($current_data[0]); any object item is non-empty in PHP,
- * so ANY item in the lang slice blocks the save.)
+ * The target component's existing text in the target lang is NEVER overwritten — the user
+ * must delete it before re-transcribing. EMPTY is the engine's own rule for a rich text
+ * (data_item_emptiness): a deleted text leaves its item behind, with no value, beside a
+ * language that holds one, and that item is not a transcription (RDA-949). A timecode or a
+ * tag alone IS content. The client's twin: tool_transcription.js holds_transcription.
  */
 export function hasExistingTranscription(items: readonly unknown[], lang: string): boolean {
 	return items.some(
 		(item) =>
-			item !== null && typeof item === 'object' && (item as { lang?: string }).lang === lang,
+			item !== null &&
+			typeof item === 'object' &&
+			(item as { lang?: string }).lang === lang &&
+			!isEmptyDataItem('rich_text', item),
 	);
 }
 
@@ -449,7 +472,7 @@ export async function saveTranscriptionResult(
 	}
 	const { withTransaction } = await import('../db/postgres.ts');
 	try {
-		return await withTransaction(() => saveIfSliceEmpty({ grant, table, model, lang, data }));
+		return await withTransaction(() => saveIfSliceEmpty({ grant, model, lang, data }));
 	} catch (error) {
 		// The refused save rolled back with the door's transaction; the caller
 		// still gets the save's own message, never a throw.
@@ -472,10 +495,9 @@ class TranscriptSaveRefused extends Error {
 	}
 }
 
-/** The locked write's coordinates: the grant, its resolved table/model, the slice and the text. */
+/** The locked write's coordinates: the grant, its model, the slice and the text. */
 interface LockedTranscriptWrite {
 	grant: { sectionTipo: string; sectionId: number; componentTipo: string; userId: number };
-	table: string;
 	model: string;
 	lang: string;
 	data: string;
@@ -526,27 +548,7 @@ async function saveIfSliceEmpty(write: LockedTranscriptWrite): Promise<Transcrip
 
 /** The target component's items read AFTER taking the row lock ([] when the row is gone). */
 async function lockedTargetItems(write: LockedTranscriptWrite): Promise<unknown[]> {
-	const { grant, table, model } = write;
-	const { getColumnNameByModel } = await import('../ontology/resolver.ts');
-	const { readMatrixKeyForUpdate } = await import('../db/matrix_write.ts');
-	const { readMatrixRecord } = await import('../db/matrix.ts');
-	const { readComponentItems } = await import('../resolve/component_data.ts');
-	const column = getColumnNameByModel(model);
-	if (column === null) {
-		throw new DedaloError('request.invalid_tipo', {
-			coordinates: { tipo: grant.componentTipo, section_tipo: grant.sectionTipo },
-		});
-	}
-	const locked = await readMatrixKeyForUpdate(
-		table,
-		grant.sectionTipo,
-		grant.sectionId,
-		column as MatrixJsonbColumn,
-		grant.componentTipo,
-	);
-	if (locked === null) return [];
-	const record = await readMatrixRecord(table, grant.sectionTipo, grant.sectionId);
-	return record === null ? [] : (readComponentItems(record, grant.componentTipo, model) ?? []);
+	return (await readLockedComponentItems(write.grant)) ?? [];
 }
 
 /** The write door's name for a transcript written by this module (the grant's `door`). */
@@ -600,10 +602,16 @@ export interface TranscriptionPollOptions {
 	 * saveTranscriptionResult, which asks the write door itself).
 	 */
 	save: (input: TranscriptionPollSave) => Promise<TranscriptionSaveOutcome>;
-	/** PHP recurses forever every 4 s; we BOUND the loop (default ~30 min). */
+	/** A gate's bound. Production has none: the job's `signal` is what ends the wait. */
 	maxAttempts?: number;
 	intervalMs?: number;
 	sleep?: (ms: number) => Promise<void>;
+	/**
+	 * The job's stop (ToolActionContext.signal), heard in the wait between two polls.
+	 * A result already in hand is still saved: the poll that fetched it made the
+	 * transcriber delete its own copy (`deleteResult`).
+	 */
+	signal?: AbortSignal | undefined;
 }
 
 /**
@@ -612,8 +620,9 @@ export interface TranscriptionPollOptions {
  *   1 → no pid / no result file on the server: terminal, nothing to do;
  *   2 → still processing: sleep (PHP sleep(4)) and poll again;
  *   3 → done: process_file-equivalent save (guarded against overwrite).
- * Bounded: after maxAttempts the poll gives up LOUDLY (console.error + a
- * failed job record) — it never throws into the server.
+ * Bounded by the JOB: its lane deadline (DEDALO_JOB_DEADLINE_TRANSCRIPTION_S) and a stop both
+ * arrive as `signal`. A count of its own (450 polls, half an hour) gave up on every recording
+ * whose recognition took longer, and the operator's key did not move it (RDA-874).
  *
  * THE PROVIDER FOLLOWS THE ENGINE (audit 2026-08 §5.6). This defaulted to
  * `babelTranscriberStatusProvider` for every job, whatever engine had produced
@@ -624,6 +633,16 @@ export interface TranscriptionPollOptions {
  * transcript was never written back: on-premise recognition could not complete on
  * the server side at all. Same engine, same routing table, both directions.
  */
+/** Wait `ms`; rejects as soon as the job is stopped (at once when it already was). */
+async function pauseUntilNextPoll(ms: number, signal: AbortSignal | undefined): Promise<void> {
+	await delay(ms, undefined, { signal }).catch(() => {
+		throw new DedaloError('tool.action_failed', {
+			coordinates: { action: 'check_background_transcriber_status' },
+			message: 'the job was stopped while waiting for the transcriber',
+		});
+	});
+}
+
 /*
  * COVERAGE-EXEMPT — the PROVIDER CALL below (coverage plan §5.2; reason
  * registered in engineering/crap_coverage_exempt.json): it posts to a
@@ -647,10 +666,9 @@ export async function pollTranscriptionCompletion(
 		return { ok: false, msg };
 	}
 	const save = opts.save;
-	const maxAttempts = opts.maxAttempts ?? 450;
+	const maxAttempts = opts.maxAttempts ?? Number.POSITIVE_INFINITY;
 	const intervalMs = opts.intervalMs ?? 4000;
-	const sleep =
-		opts.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+	const sleep = opts.sleep ?? ((ms: number) => pauseUntilNextPoll(ms, opts.signal));
 
 	for (let attempt = 1; attempt <= maxAttempts; attempt++) {
 		// delete_result=true: only the server-side poll may let babel clean up
@@ -707,9 +725,18 @@ export async function pollTranscriptionCompletion(
 		return { ok: false, msg: `Error. status not valid: ${detail}` };
 	}
 
-	console.error(
-		`[tool_transcription] gave up polling babel pid ${job.status.pid} after ${maxAttempts} attempts (the job may still be running on the transcriber server; the client can keep polling via check_server_transcriber_status)`,
-	);
+	emit({
+		severity: 'error',
+		subsystem: 'tool_transcription',
+		event: 'poll_gave_up',
+		fields: {
+			pid: job.status.pid,
+			attempts: maxAttempts,
+			effect:
+				'it may still be running on the transcriber server, but nothing here fetches its result any more: transcribe the recording again',
+		},
+	});
+
 	return {
 		ok: false,
 		msg: `gave up after ${maxAttempts} poll attempts (pid ${job.status.pid})`,

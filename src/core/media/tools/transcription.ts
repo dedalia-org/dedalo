@@ -9,11 +9,13 @@
  * PHP, which unlink()s the file directly.
  */
 
-import { existsSync, unlinkSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { AUDIO_TR_QUALITY, type MediaTypeSpec } from '../../concepts/media.ts';
+import type { MediaTypeSpec } from '../../concepts/media.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
+import { withAvComponentClaim } from '../av_component_claim.ts';
 import { extractAudio } from '../engine/ffmpeg.ts';
+import { dropTranscribableAudio, transcribableAudioLocation } from '../file_ops.ts';
 import { ensureMediaDir } from '../mounted_tree.ts';
 import {
 	buildMediaLocation,
@@ -23,23 +25,14 @@ import {
 } from '../path.ts';
 import { resolveMasterSource } from '../processing.ts';
 
+export { transcribableAudioLocation };
+
 /** The one "there is nothing to extract audio from" refusal, shared by both entry points. */
 function avOriginalMissing(): DedaloError {
 	return new DedaloError('media.file_not_found', {
 		message: 'AV original file not found',
 		publicMessage: 'AV original file not found',
 	});
-}
-
-const AUDIO_TR_EXTENSION = 'wav';
-
-/** The on-disk + relative location of the audio_tr WAV for a component instance. */
-export function transcribableAudioLocation(
-	spec: MediaTypeSpec,
-	identity: MediaIdentity,
-	pathOpts: MediaPathOptions,
-): MediaLocation {
-	return buildMediaLocation(spec, identity, AUDIO_TR_QUALITY, AUDIO_TR_EXTENSION, pathOpts);
 }
 
 /**
@@ -62,14 +55,7 @@ export async function ensureTranscribableAudio(
 	const location = transcribableAudioLocation(spec, identity, pathOpts);
 	if (existsSync(location.absolutePath)) return location.relativePath;
 
-	const source = resolveMasterSource(spec, identity, pathOpts);
-	if (source === null) throw avOriginalMissing();
-
-	ensureMediaDir(dirname(location.absolutePath), { mode: 0o775 });
-	await extractAudio(source, location.absolutePath, 'audio_tr');
-	if (!existsSync(location.absolutePath)) {
-		throw new Error('Audio file could not be created in audio_tr quality');
-	}
+	await extractFromOriginal(spec, identity, pathOpts, 'audio_tr', location);
 	return location.relativePath;
 }
 
@@ -90,12 +76,31 @@ export async function ensureAudioQuality(
 		});
 	const location = buildMediaLocation(spec, identity, 'audio', spec.defaultExtension, pathOpts);
 	if (existsSync(location.absolutePath)) return location.relativePath;
-	const source = resolveMasterSource(spec, identity, pathOpts);
-	if (source === null) throw avOriginalMissing();
-	ensureMediaDir(dirname(location.absolutePath), { mode: 0o775 });
-	await extractAudio(source, location.absolutePath, 'audio');
-	if (!existsSync(location.absolutePath)) throw new Error('audio quality could not be created');
+	await extractFromOriginal(spec, identity, pathOpts, 'audio', location);
 	return location.relativePath;
+}
+
+/**
+ * Extract one audio tier from the CURRENT original, holding the component (RDA-082): an
+ * upload or its transcode running now is replacing that original, or writing this very
+ * tier, so the answer is `media.build_running` — never the audio of the recording being
+ * replaced, which would then stand as the new one's. A file already there needs no claim:
+ * the ingest drops the previous original's tiers in the step that moves it away.
+ */
+async function extractFromOriginal(
+	spec: MediaTypeSpec,
+	identity: MediaIdentity,
+	pathOpts: MediaPathOptions,
+	tier: 'audio' | 'audio_tr',
+	location: MediaLocation,
+): Promise<void> {
+	await withAvComponentClaim(spec, identity, tier, async () => {
+		const source = resolveMasterSource(spec, identity, pathOpts);
+		if (source === null) throw avOriginalMissing();
+		ensureMediaDir(dirname(location.absolutePath), { mode: 0o775 });
+		await extractAudio(source, location.absolutePath, tier);
+		if (!existsSync(location.absolutePath)) throw new Error(`${tier} quality could not be created`);
+	});
 }
 
 /**
@@ -107,8 +112,5 @@ export function deleteTranscribableAudio(
 	identity: MediaIdentity,
 	pathOpts: MediaPathOptions,
 ): boolean {
-	const location = transcribableAudioLocation(spec, identity, pathOpts);
-	if (!existsSync(location.absolutePath)) return false;
-	unlinkSync(location.absolutePath);
-	return true;
+	return dropTranscribableAudio(spec, identity, pathOpts);
 }

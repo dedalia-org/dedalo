@@ -31,18 +31,19 @@
 
 import { ZodError, z } from 'zod';
 import { avSchema, dbNames, isDevelopment } from '../config';
-import { assertKnownDb } from '../db/pool';
-import { listRecords, getRecord } from '../services/records.service';
-import { servedNotices } from '../services/resolve.service';
-import { fulltextSearch, textFragments, avFragments } from '../services/search.service';
-import { listTables, getTable } from '../services/schema.service';
-import { getAvIndexationFragment } from '../services/av-indexation.service';
-import { assertFilterValueLength, assertLikeBounded, parseSort } from '../utils/query-params';
-import type { FilterCondition } from '../utils/query-params';
-import { ApiError, ValidationError, causeText } from '../errors';
 import { DEFAULT_LIMIT, DEFAULT_MAX_CHARACTERS, DEFAULT_MAX_OCCURRENCES, MAX_FILTERS, MAX_IN_VALUES, VALID_OPERATORS_HINT } from '../constants';
+import { assertKnownDb } from '../db/pool';
+import { ApiError, causeText, ValidationError } from '../errors';
+import { chargeSerialisedFraming, jsonEscapedUtf8Bytes } from '../security/request-budget';
+import { getAvIndexationFragment } from '../services/av-indexation.service';
+import { getRecord, listRecords } from '../services/records.service';
+import type { ResolveNotice } from '../services/resolve.service';
+import { servedNotices } from '../services/resolve.service';
+import { getTable, listTables, tableListing } from '../services/schema.service';
+import { avFragments, fulltextSearch, textFragments } from '../services/search.service';
+import type { FilterCondition } from '../utils/query-params';
+import { assertFilterValueLength, assertLikeBounded, parseSort } from '../utils/query-params';
 import { mcpBounded, withoutBlankValues } from '../validators';
-import { chargeSerialisedFraming } from '../security/request-budget';
 
 /**
  * A tool as this module defines it, before the MCP SDK sees it.
@@ -59,7 +60,15 @@ export interface ToolDefinition {
   name: string;
   description: string;
   inputSchema: Record<string, z.ZodTypeAny>;
-  handler: (args: Record<string, unknown>) => Promise<{ content: Array<{ type: 'text'; text: string }> }>;
+  handler: (args: Record<string, unknown>) => Promise<ToolResult>;
+}
+
+export interface ToolResult {
+  // The SDK's result type is open (an index signature); ours adds nothing to these two.
+  [key: string]: unknown;
+  content: Array<{ type: 'text'; text: string }>;
+  /** The protocol's sign of a failed call. Absent on a result (RDA-822). */
+  isError?: true;
 }
 
 // MCP answers in CONTENT BLOCKS, not JSON bodies, so a result is a JSON string inside a
@@ -71,24 +80,19 @@ export interface ToolDefinition {
 // (one indented line per array element, every quote then escaped) emitted ~4x what the result
 // budget charged. The framing the block adds beyond the data's content weight is charged
 // before the block is built — a result that fits as read but not as sent is the size error.
-function textContent(data: object): { content: Array<{ type: 'text'; text: string }> } {
+function textContent(data: object): ToolResult {
   const text = JSON.stringify(data);
-  chargeSerialisedFraming(data, jsonStringLength(text));
+  chargeSerialisedFraming(data, jsonStringBytes(text));
   return { content: [{ type: 'text', text }] };
 }
 
 /**
- * The length of `text` once JSON-encoded as a string, as the JSON-RPC message carries it: the
- * quotes plus one escape per `"` and `\`. A JSON text holds no raw control character (its own
- * encoding escaped them), so those two are all a second encoding adds.
+ * The UTF-8 bytes of `text` once JSON-encoded as a string, as the JSON-RPC message carries it —
+ * the unit the data itself was charged in (RDA-460): in UTF-16 units, a Greek or CJK answer
+ * measured shorter than its data and its second encoding went uncharged.
  */
-function jsonStringLength(text: string): number {
-  let length = text.length + 2;
-  for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i);
-    if (code === 0x22 || code === 0x5c) length++;
-  }
-  return length;
+function jsonStringBytes(text: string): number {
+  return jsonEscapedUtf8Bytes(text) + 2;
 }
 
 // A failed tool call must come back as a READABLE RESULT, not a protocol error: an agent
@@ -101,8 +105,8 @@ function jsonStringLength(text: string): number {
 // is echoed. Anything else is a bug or a driver/runtime failure whose message can carry SQL
 // text, schema names or connection details: the operator gets it in the log, the caller a
 // constant sentence (the message itself only in development, as on the REST door).
-function errorContent(error: unknown): { content: Array<{ type: 'text'; text: string }> } {
-  return { content: [{ type: 'text', text: `Error: ${disclosableMessage(error)}` }] };
+function errorContent(error: unknown): ToolResult {
+  return { content: [{ type: 'text', text: `Error: ${disclosableMessage(error)}` }], isError: true };
 }
 
 function disclosableMessage(error: unknown): string {
@@ -231,17 +235,17 @@ export const tools: ToolDefinition[] = [
   },
   {
     name: 'get_schema',
-    description: 'Introspect a database schema. Returns available tables, their columns and types, and row counts. Use this to understand the data structure before querying.',
+    description: 'Introspect a database schema. Without table: every table with its row count (an estimate) and column count. With table: its columns (name, type, and fulltext — whether it can be searched with fulltext_search) and exact row count. Use this to understand the data structure before querying.',
     inputSchema: {
       db: dbParam,
-      table: z.string().optional().describe('Specific table to inspect (optional, returns all tables if omitted)'),
+      table: z.string().optional().describe('Table to describe column by column; omitted, the list of tables'),
     },
     handler: async (args) => {
       const db = resolveDb(args);
       if (args.table) {
         return textContent(await getTable(db, args.table as string));
       }
-      return textContent(await listTables(db));
+      return textContent(tableListing(await listTables(db)));
     },
   },
   {
@@ -255,9 +259,9 @@ export const tools: ToolDefinition[] = [
       sort: z.string().optional().describe('Sort fields, comma-separated; prefix with "-" for descending (e.g., "title,-section_id")'),
       limit: mcpBounded.limit,
       offset: mcpBounded.offset,
-      lang: z.string().optional().describe('Language filter (e.g., lg-eng, lg-spa)'),
+      lang: mcpBounded.lang,
       count: z.boolean().optional().describe('When true, also return the total count of matching rows'),
-      resolve_relations: z.string().optional().describe('JSON object mapping column names to target tables for forward relation resolution (e.g., {"image":"image","informant":"informant"}). Supports dot notation for deep resolution (e.g., {"eventos.documentos":"image"}). Use "auto" for link columns.'),
+      resolve_relations: z.string().optional().describe('JSON object mapping column names to target tables for forward relation resolution (e.g., {"image":"image","informant":"informant"}). Supports dot notation for deep resolution (e.g., {"eventos.documentos":"image"}). Use {"link":"auto"} for a link column.'),
       resolve_inverse_relations: z.string().optional().describe('Resolve inverse relations (dd_relations column). Pass "true" to auto-load mapping from publication_schema, or a JSON object like {"rsc170":"images"}'),
     },
     handler: async (args) => {
@@ -283,7 +287,7 @@ export const tools: ToolDefinition[] = [
       db: dbParam,
       table: z.string().describe('Target table name'),
       section_id: mcpBounded.section_id,
-      lang: z.string().optional().describe('Language variant to return (e.g., lg-eng)'),
+      lang: mcpBounded.lang,
       fields: z.string().optional().describe('Comma-separated list of fields to return'),
       resolve_relations: z.string().optional().describe('JSON object mapping column names to target tables for forward relation resolution'),
       resolve_inverse_relations: z.string().optional().describe('Resolve inverse relations. "true" for auto-load, or JSON mapping like {"rsc170":"images"}'),
@@ -306,9 +310,9 @@ export const tools: ToolDefinition[] = [
       db: dbParam,
       table: z.string().describe('Target table name'),
       filters: filtersParam,
-      lang: z.string().optional().describe('Language filter (e.g., lg-eng, lg-spa)'),
+      lang: mcpBounded.lang,
       q: mcpBounded.q.optional().describe('Fulltext search query to count matching rows instead of filters (max 512 characters)'),
-      column: z.string().optional().describe('Column for fulltext count (default: the table\'s transcription or sole FULLTEXT-indexed column; see get_schema `fulltext`)'),
+      column: z.string().optional().describe('Column for fulltext count (default: the table\'s transcription or sole FULLTEXT-indexed column; get_schema with this table marks them `fulltext`)'),
     },
     // Counting is not a third query path: it is the ordinary search with `limit: 0`, which
     // both services read as "skip the data query, run only the COUNT". `q` and `filters`
@@ -344,8 +348,8 @@ export const tools: ToolDefinition[] = [
       db: dbParam,
       table: z.string().describe('Target table name'),
       q: mcpBounded.q,
-      column: z.string().optional().describe('FULLTEXT-indexed column to search (default: the table\'s transcription or sole FULLTEXT-indexed column; see get_schema `fulltext`)'),
-      lang: z.string().optional().describe('Language filter (e.g., lg-eng, lg-spa); without it a hit is returned once per language'),
+      column: z.string().optional().describe('FULLTEXT-indexed column to search (default: the table\'s transcription or sole FULLTEXT-indexed column; get_schema with this table marks them `fulltext`)'),
+      lang: mcpBounded.lang,
       limit: mcpBounded.limit,
       offset: mcpBounded.offset,
       count: z.boolean().optional().describe('When true, also return the total count of matching rows'),
@@ -376,20 +380,21 @@ export const tools: ToolDefinition[] = [
       section_id: mcpBounded.section_id,
       terms: mcpBounded.terms,
       column: z.string().optional().describe('Column containing the text (default: the table\'s transcription or sole FULLTEXT-indexed column)'),
-      lang: z.string().optional().describe('Language variant to read (e.g., lg-eng)'),
+      lang: mcpBounded.lang,
       max_characters: mcpBounded.max_characters,
       max_occurrences: mcpBounded.max_occurrences,
     },
     handler: async (args) => {
       const db = resolveDb(args);
+      const notices: ResolveNotice[] = [];
       const fragments = await textFragments(db, args.table as string, args.section_id as number, {
         terms: args.terms as string,
         column: args.column as string | undefined,
         lang: args.lang as string | undefined,
         max_characters: (args.max_characters ?? DEFAULT_MAX_CHARACTERS) as number,
         max_occurrences: (args.max_occurrences ?? DEFAULT_MAX_OCCURRENCES) as number,
-      });
-      return textContent({ data: fragments });
+      }, notices);
+      return textContent({ data: fragments, ...servedNotices(notices) });
     },
   },
   {
@@ -400,7 +405,7 @@ export const tools: ToolDefinition[] = [
       table: z.string().optional().describe(`Table name (default: ${avSchema.table}, the configured AV_TABLE)`),
       section_id: mcpBounded.section_id,
       terms: mcpBounded.terms,
-      lang: z.string().optional().describe('Language variant to read (e.g., lg-eng)'),
+      lang: mcpBounded.lang,
       max_characters: mcpBounded.max_characters,
       max_occurrences: mcpBounded.max_occurrences,
     },
@@ -410,13 +415,14 @@ export const tools: ToolDefinition[] = [
     // AV_TABLE the default call read `interview`, a 404 or the wrong table).
     handler: async (args) => {
       const db = resolveDb(args);
+      const notices: ResolveNotice[] = [];
       const fragments = await avFragments(db, (args.table as string) || avSchema.table, args.section_id as number, {
         terms: args.terms as string,
         lang: args.lang as string | undefined,
         max_characters: (args.max_characters ?? DEFAULT_MAX_CHARACTERS) as number,
         max_occurrences: (args.max_occurrences ?? DEFAULT_MAX_OCCURRENCES) as number,
-      });
-      return textContent({ data: fragments });
+      }, notices);
+      return textContent({ data: fragments, ...servedNotices(notices) });
     },
   },
   {
@@ -430,10 +436,11 @@ export const tools: ToolDefinition[] = [
       tag_id: mcpBounded.tag_id,
       tc_in: mcpBounded.tc_in,
       tc_out: mcpBounded.tc_out,
-      lang: z.string().optional().describe('Language variant to read (e.g., lg-eng)'),
+      lang: mcpBounded.lang,
     },
     handler: async (args) => {
       const db = resolveDb(args);
+      const notices: ResolveNotice[] = [];
       const result = await getAvIndexationFragment(db, {
         section_id: args.section_id as number,
         section_tipo: args.section_tipo as string | undefined,
@@ -441,8 +448,8 @@ export const tools: ToolDefinition[] = [
         tag_id: args.tag_id as number | undefined,
         tc_in: args.tc_in as number | undefined,
         tc_out: args.tc_out as number | undefined,
-      }, args.lang as string | undefined);
-      return textContent({ data: result });
+      }, args.lang as string | undefined, notices);
+      return textContent({ data: result, ...servedNotices(notices) });
     },
   },
 ];
@@ -454,7 +461,7 @@ export const toolsByName = new Map(tools.map(t => [t.name, t]));
  * by the tests alike. It exists so a failing tool answers with an error *result* the
  * agent can read and act on, rather than a protocol-level exception.
  */
-export async function handleToolCall(name: string, args: Record<string, unknown>): Promise<{ content: Array<{ type: 'text'; text: string }> }> {
+export async function handleToolCall(name: string, args: Record<string, unknown>): Promise<ToolResult> {
   const tool = toolsByName.get(name);
   if (!tool) {
     return errorContent(new ValidationError(`Unknown tool: ${name}`));
@@ -470,10 +477,8 @@ export async function handleToolCall(name: string, args: Record<string, unknown>
 /**
  * Parse a tool's arguments against ITS OWN declared shape, before the handler body runs.
  *
- * The MCP SDK validates the shape too, on the transport path — but only there. This
- * module also exposes `handleToolCall` as the ONE invocation path (server.ts and the tests
- * both go through it), and a bound that only holds when a particular transport is in front
- * of it is exactly the layering mistake PUB-06 was. Parsing here makes the schema
+ * This is the ONE validation: the transport hands the call over as it came (server.ts), so
+ * every refusal has the one documented shape (RDA-822). Parsing here makes the schema
  * unbypassable: whatever calls a tool, an over-cap `limit` is refused before a query is
  * built, and a coercible value ("100") arrives at the handler as the number it means.
  *

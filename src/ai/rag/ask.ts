@@ -31,7 +31,7 @@ import { estimateTokens, truncateToTokens } from './chunker.ts';
 import type { LlmCitation, LlmPassage, LlmProvider, LlmUsage } from './llm_provider.ts';
 import { generationTokenCeiling, passageLocator } from './llm_provider.ts';
 import type { Reranker } from './reranker.ts';
-import { type RagPassageHit, retrievePassages } from './retrieval.ts';
+import { type ChunkPosition, type RagPassageHit, retrievePassages } from './retrieval.ts';
 
 /**
  * The live egress decision for ONE record, recomputed at generation time from the
@@ -56,7 +56,7 @@ export interface AskDeps {
 	 * Checked beside the host record so a forbidden section's text can never be
 	 * promoted into external generation through a host it was embedded into.
 	 */
-	contributorEgress?: (
+	contributorEgress: (
 		sectionTipo: string,
 	) => Promise<'restricted' | 'public'> | ('restricted' | 'public');
 	systemPrompt: SystemPromptResolver;
@@ -89,7 +89,7 @@ export interface AskRequest {
 	topK: number;
 }
 
-export interface AskProvenance {
+export interface AskProvenance extends ChunkPosition {
 	section_tipo: string;
 	section_id: number;
 	component_tipo: string | null;
@@ -224,17 +224,36 @@ function shapeProvenance(passages: RagPassageHit[]): AskProvenance[] {
 		chunk_index: p.chunk_index,
 		text: p.snippet,
 		score: p.score,
+		...passagePosition(p),
 	}));
 }
 
-/** Flatten passages into the `[source_i]\n…` context block the HTTP provider expects. */
+/** Only the position keys of a passage, for an answer that names where a text stands. */
+function passagePosition({ tc_in, tc_out, page }: ChunkPosition): ChunkPosition {
+	return {
+		...(tc_in === undefined ? {} : { tc_in }),
+		...(tc_out === undefined ? {} : { tc_out }),
+		...(page === undefined ? {} : { page }),
+	};
+}
+
+/**
+ * Flatten passages into the `[source_i]\n…` context block the HTTP provider expects. The
+ * header names the moment or page (`[source_0 tc=00:01:02-00:01:30 page=4]`), so the
+ * model can cite it: the chunk text itself carries no mark.
+ */
 function buildContext(passages: RagPassageHit[]): string {
-	return passages.map((p, i) => `\n[source_${i}]\n${p.snippet ?? ''}\n`).join('');
+	return passages.map((p, i) => `\n[source_${i}${positionTag(p)}]\n${p.snippet ?? ''}\n`).join('');
+}
+
+function positionTag({ tc_in, tc_out, page }: ChunkPosition): string {
+	const tc = tc_in === undefined ? '' : ` tc=${tc_in}${tc_out === undefined ? '' : `-${tc_out}`}`;
+	return `${tc}${page === undefined ? '' : ` page=${page}`}`;
 }
 
 async function hasRestrictedContributor(
 	passage: RagPassageHit,
-	contributorEgress: NonNullable<AskDeps['contributorEgress']>,
+	contributorEgress: AskDeps['contributorEgress'],
 ): Promise<boolean> {
 	const contributors = passage.contributors ?? [];
 	// SEC7-123: fail closed on rag: group chunks carrying an empty contributor list.
@@ -255,12 +274,7 @@ async function hasRestrictedPassage(fitted: RagPassageHit[], deps: AskDeps): Pro
 		if ((await deps.egress(passage.section_tipo, passage.section_id)) === 'restricted') {
 			return true;
 		}
-		if (
-			deps.contributorEgress !== undefined &&
-			(await hasRestrictedContributor(passage, deps.contributorEgress))
-		) {
-			return true;
-		}
+		if (await hasRestrictedContributor(passage, deps.contributorEgress)) return true;
 	}
 	return false;
 }

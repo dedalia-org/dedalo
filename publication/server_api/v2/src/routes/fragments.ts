@@ -23,27 +23,32 @@
  * Neither route paginates — every extracted fragment is returned inline. What
  * bounds them instead is extraction itself: max terms, max term length, and a
  * cap on how much of the text is scanned (see utils/fragments), plus the
- * per-request `max_characters`/`max_occurrences` limits the schemas clamp.
+ * per-request `max_characters`/`max_occurrences` limits the schemas clamp. A text that was not
+ * scanned to its end is reported in `notices` (fragments.scan_truncated).
  */
 
 import { assertKnownDb } from '../db/pool';
-import { textFragments, avFragments } from '../services/search.service';
-import { fragmentsQuerySchema, avFragmentsQuerySchema } from '../validators';
+import type { ResolveNotice } from '../services/resolve.service';
+import { servedNotices } from '../services/resolve.service';
+import { avFragments, textFragments } from '../services/search.service';
+import { json } from '../utils/response';
+import { avFragmentsQuerySchema, fragmentsQuerySchema } from '../validators';
 // The same id parser the record routes use: a fragment addresses a record, so a
 // malformed id must fail identically here and there.
 import { parseRecordId } from './records';
-import { json } from '../utils/response';
 
 export async function handleTextFragments(_req: Request, params: Record<string, string>, url: URL): Promise<Response> {
   const db = assertKnownDb(params.db);
   const id = parseRecordId(params.id);
   const query = fragmentsQuerySchema.parse(Object.fromEntries(url.searchParams));
 
-  const fragments = await textFragments(db, params.table, id, query);
+  const notices: ResolveNotice[] = [];
+  const fragments = await textFragments(db, params.table, id, query, notices);
 
   return json({
     data: fragments,
     meta: { section_id: id, terms: query.terms },
+    ...servedNotices(notices),
   });
 }
 
@@ -52,10 +57,12 @@ export async function handleAvFragments(_req: Request, params: Record<string, st
   const id = parseRecordId(params.id);
   const query = avFragmentsQuerySchema.parse(Object.fromEntries(url.searchParams));
 
-  const fragments = await avFragments(db, params.table, id, query);
+  const notices: ResolveNotice[] = [];
+  const fragments = await avFragments(db, params.table, id, query, notices);
 
   return json({
     data: fragments,
     meta: { section_id: id, terms: query.terms },
+    ...servedNotices(notices),
   });
 }

@@ -7,7 +7,7 @@
  * section_id (the PRIMARY KEY is the composite `(section_id, lang)`; there is no
  * surrogate `id`). So "get a record" is not "get a row" — `getRecord` returns an ARRAY,
  * one entry per language variant, and narrows to a single entry only when the caller
- * names a `lang`. Tables without a `lang` column (thesauri, for instance) simply yield
+ * names a `lang`. Tables without a `lang` column (made outside diffusion) simply yield
  * one row and no language metadata.
  *
  * Both functions assert the table exists before building any SQL (schema.service), and
@@ -15,14 +15,14 @@
  * resolution read fails the request — resolve.service.ts contract, TODO-109).
  */
 
+import { COLUMNS } from '../constants';
 import { executeQuery } from '../db/query-builder';
 import { NotFoundError, ValidationError } from '../errors';
-import { COLUMNS } from '../constants';
-import { assertRecordAddressable, assertTableExists, tableColumnNames, tableHasColumn, withTableProjection } from './schema.service';
-import { resolveRelations, resolveInverseRelations, normalizeResolveRelations, normalizeResolveInverseRelations } from './resolve.service';
-import type { ResolveNotice } from './resolve.service';
-import { condition } from '../utils/query-params';
 import type { FilterCondition, OrderClause } from '../utils/query-params';
+import { condition } from '../utils/query-params';
+import type { ResolveNotice } from './resolve.service';
+import { normalizeResolveInverseRelations, normalizeResolveRelations, resolveInverseRelations, resolveRelations } from './resolve.service';
+import { assertRecordAddressable, assertTableExists, tableColumnNames, tableHasColumn, withTableProjection } from './schema.service';
 
 export interface ResolveOptions {
   resolve_relations?: string;
@@ -68,7 +68,7 @@ async function applyResolvers(
     resolved = await resolveRelations(db, resolved, relMap, notices, options.lang);
   }
   if (invMap) {
-    resolved = await resolveInverseRelations(db, resolved, invMap, options.lang);
+    resolved = await resolveInverseRelations(db, resolved, invMap, options.lang, notices);
   }
 
   return resolved;
@@ -125,6 +125,16 @@ async function assertLangSupported(db: string, table: string, lang: string | und
 }
 
 /**
+ * The caller's `fields`, with `lang` kept on a multilingual table — at every records door (RDA-821).
+ * Without it `fields=title` returns N indistinguishable titles per record, and nothing says which
+ * language each one is.
+ */
+function withLangField(fields: string[] | undefined, hasLang: boolean): string[] | undefined {
+  if (!fields?.length || !hasLang || fields.includes(COLUMNS.LANG)) return fields;
+  return [...fields, COLUMNS.LANG];
+}
+
+/**
  * The listing. `limit: 0` with `withTotal` is the count-only request — `executeQuery`
  * skips the data query entirely and only the COUNT runs (the MCP `count_records` tool
  * and `?limit=0&count=true` both rely on this).
@@ -136,7 +146,7 @@ export async function listRecords(
 ): Promise<{ rows: Record<string, unknown>[]; total?: number; notices: ResolveNotice[] }> {
   await assertTableExists(db, table);
   await assertColumnsExist(db, table, options);
-  await assertLangSupported(db, table, options.lang);
+  const hasLang = await assertLangSupported(db, table, options.lang);
 
   // `lang` is just another equality filter — it is a real column, not a dimension of the
   // query language. Copy the caller's conditions rather than pushing into them: the array
@@ -146,11 +156,11 @@ export async function listRecords(
     conditions.push(condition(COLUMNS.LANG, 'eq', [options.lang]));
   }
 
-  const { rows, total } = await withTableProjection(db, table, (tableColumns, temporalColumns) =>
+  const { rows, total } = await withTableProjection(db, table, (tableColumns, temporalColumns, columnTypes) =>
     executeQuery({
       db,
       table,
-      fields: options.fields,
+      fields: withLangField(options.fields, hasLang),
       conditions,
       order: options.order,
       limit: options.limit,
@@ -158,6 +168,7 @@ export async function listRecords(
       withTotal: options.withTotal,
       tableColumns,
       temporalColumns,
+      columnTypes,
     }),
   );
 
@@ -197,13 +208,7 @@ export async function getRecord(
 
   const hasLang = await assertLangSupported(db, table, options.lang);
 
-  // Keep lang in the selection so language variants stay identifiable.
-  // Without this, `fields=title` on a multilingual record returns N indistinguishable
-  // titles and the caller has no way to tell which language each one is.
-  let fields = options.fields;
-  if (fields && fields.length > 0 && hasLang && !fields.includes(COLUMNS.LANG)) {
-    fields = [...fields, COLUMNS.LANG];
-  }
+  const fields = withLangField(options.fields, hasLang);
 
   const conditions: FilterCondition[] = [condition(COLUMNS.SECTION_ID, 'eq', [id])];
   if (options.lang) {
@@ -214,8 +219,8 @@ export async function getRecord(
   // storage engine happens to return is not a contract, and clients index into this.
   const order: OrderClause[] = hasLang ? [{ field: COLUMNS.LANG, direction: 'ASC' }] : [];
 
-  const { rows } = await withTableProjection(db, table, (tableColumns, temporalColumns) =>
-    executeQuery({ db, table, fields, conditions, order, tableColumns, temporalColumns }),
+  const { rows } = await withTableProjection(db, table, (tableColumns, temporalColumns, columnTypes) =>
+    executeQuery({ db, table, fields, conditions, order, tableColumns, temporalColumns, columnTypes }),
   );
 
   // No rows at all means the section_id does not exist (or not in that language) — the

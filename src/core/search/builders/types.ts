@@ -18,9 +18,15 @@
  */
 
 import { SCALAR_BOUNDS } from '../../concepts/scalar_bounds.ts';
-import { extractNormalizedQ, splitSearchWords } from '../../concepts/search_terms.ts';
+import {
+	extractNormalizedQ,
+	isLiteralQ,
+	splitSearchUnits,
+	unboxedQ,
+} from '../../concepts/search_terms.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import type { SqlTipo } from '../identifier_gate.ts';
+import { aggAclClause } from './aggregate_acl.ts';
 
 /** Resolved context for one leaf (everything already gate-validated). */
 export interface BuilderContext {
@@ -32,8 +38,8 @@ export interface BuilderContext {
 	 * (identifier_gate.ts SqlTipo: minted only by asSqlTipo / resolveSqlDataTipo). */
 	tipo: SqlTipo;
 	/** The leaf path step's section tipo ('' when the step omits it) — the
-	 * children builder resolves its paired parent against it. (The index
-	 * builder needs none: its scan is keyed on the row's own identity.) */
+	 * children builder resolves its paired parent against it, the index builder
+	 * its component's question ('self' targets); its scan stays keyed on the row. */
 	sectionTipo: string;
 	/** Physical table (needed by self-join shapes). */
 	table: string;
@@ -59,6 +65,8 @@ export interface BuilderContext {
 	 * SQL (byte-identical, store-less behavior).
 	 */
 	searchStoreCovered?: boolean;
+	/** The leaf asked `unaccent: false`: its text compares accents as typed ({@link folded}). */
+	accentExact?: boolean;
 	/**
 	 * The search runs for a PRINCIPAL (a frontier scope with a caller): every
 	 * '!!' duplicate aggregate must then carry an explicit record decision —
@@ -93,6 +101,15 @@ export interface BuilderContext {
  * branch's table. Never a real identifier, so an unbound one fails loudly.
  */
 export const BRANCH_TABLE_TOKEN = '__dd_branch_table__';
+
+/**
+ * The append-only logs: their date is the `timestamp` column and they carry no
+ * `relation_search` ancestor index, so a leaf never reads them like a record table.
+ */
+export const TIME_MACHINE_TABLES: ReadonlySet<string> = new Set([
+	'matrix_time_machine',
+	'matrix_activity',
+]);
 
 /** A resolved SQL fragment: sentence with _Q1_-style tokens + their values. */
 export interface Fragment {
@@ -135,25 +152,23 @@ export function compound(op: '$and' | '$or', items: BuilderResult[]): CompoundFr
  */
 export const MAX_SEARCH_TERMS = SCALAR_BOUNDS.searchTerms;
 
-/** Re-exported: THE q normaliser lives with the term split in concepts/search_terms.ts. */
-export { extractNormalizedQ };
+/** Re-exported: THE q normaliser and literal test live with the term split in concepts/search_terms.ts. */
+export { extractNormalizedQ, isLiteralQ, unboxedQ };
 
 /**
- * Split a q string into search tokens (PHP split_search_terms): operators and
- * wildcards are glued to their word, then whitespace-split. Linear in `q`
- * (gate: test/unit/search_bounds_linear_native.test.ts — a differential
- * against the retired regex pair, and N vs 4N timing). More than
- * MAX_SEARCH_TERMS tokens is refused.
+ * The units a q_split text leaf fans out to (concepts/search_terms.ts
+ * splitSearchUnits — free words apart, a whole-value operator with its whole term,
+ * RDA-021). More than MAX_SEARCH_TERMS is refused.
  */
-export function splitSearchTerms(q: string): string[] {
-	const tokens = splitSearchWords(q);
-	if (tokens.length > MAX_SEARCH_TERMS) {
+export function splitLeafUnits(q: string, qOperator: string | null): string[] {
+	const units = splitSearchUnits(q, qOperator);
+	if (units.length > MAX_SEARCH_TERMS) {
 		throw new DedaloError('search.invalid_sqo', {
-			message: `sqo: a q_split leaf splits into ${tokens.length} terms (maximum ${MAX_SEARCH_TERMS})`,
+			message: `sqo: a q_split leaf splits into ${units.length} terms (maximum ${MAX_SEARCH_TERMS})`,
 			publicMessage: `The search text holds more than the maximum of ${MAX_SEARCH_TERMS} words`,
 		});
 	}
-	return tokens;
+	return units;
 }
 
 /**
@@ -204,8 +219,20 @@ export const LIKE_LITERAL_FN = 'f_like_literal';
  * (`'^' || regexOperand(...)`), and Dedalo's own wildcard `*` is stripped from
  * `q` before binding — it is a Dedalo wildcard, not a regex one.
  */
-export function regexOperand(token: string): string {
-	return `${REGEX_LITERAL_FN}(f_unaccent(${token}))`;
+export function regexOperand(token: string, context: AccentRule): string {
+	return `${REGEX_LITERAL_FN}(${folded(context, token)})`;
+}
+
+/** The leaf's accent rule: `unaccent: false` compares accents as typed. */
+export type AccentRule = Pick<BuilderContext, 'accentExact'>;
+
+/**
+ * BOTH sides of every text comparison pass here: accents folded, or — a leaf sent
+ * with `unaccent: false` (RDA-143) — the text as it is. The search-store pre-filter
+ * keeps folding: it stays a superset of the accent-exact match.
+ */
+export function folded(context: AccentRule, operand: string): string {
+	return context.accentExact === true ? operand : `f_unaccent(${operand})`;
 }
 
 /**
@@ -226,10 +253,14 @@ const SQL_CONCAT = ' || ';
  * `|| ${…}` — a jsonb-concat-shaped hole the write-path scanner (GATE-18) must
  * read as a bind.
  */
-export function anchoredRegexOperand(token: string, anchor: 'begins' | 'ends'): string {
+export function anchoredRegexOperand(
+	token: string,
+	anchor: 'begins' | 'ends',
+	context: AccentRule,
+): string {
 	return anchor === 'begins'
-		? `('^'${SQL_CONCAT}${regexOperand(token)})`
-		: `(${regexOperand(token)}${SQL_CONCAT}'$')`;
+		? `('^'${SQL_CONCAT}${regexOperand(token, context)})`
+		: `(${regexOperand(token, context)}${SQL_CONCAT}'$')`;
 }
 
 /**
@@ -247,9 +278,57 @@ export function likeContainsPattern(token: string): string {
 	return `'%'${SQL_CONCAT}${likeOperand(token)}${SQL_CONCAT}'%'`;
 }
 
-/** PHP search::is_literal — q wrapped in single quotes means exact match. */
-export function isLiteralQ(q: string): boolean {
-	return q.length >= 2 && q.startsWith("'") && q.endsWith("'");
+/**
+ * The term of a `contains` search: ONE leading operator (`=` "similar to", `+`)
+ * removed, every other character kept — `=`, `+` and `*` inside a term are its text
+ * (RDA-224: a pasted `…/item?id=123` was searched as `…/item?id123` and found
+ * nothing). `+` alone is the text the curator typed; `=` alone is an operator with
+ * no value: ''.
+ */
+export function containsTerm(effective: string): string {
+	return effective === '+' ? effective : effective.replace(/^[=+]/, '');
+}
+
+/**
+ * The term of an anchored wildcard (`text*`, `*text`, `*text*`): the edge stars, and
+ * the quotes around the whole term, removed. A star or an apostrophe INSIDE it is
+ * its text (`*d'or*` was searched as `dor`, RDA-224 class).
+ */
+export function wildcardTerm(term: string): string {
+	return unquoted(withoutEdgeStars(term));
+}
+
+/** The term without the wildcard stars at its edges. */
+export function withoutEdgeStars(term: string): string {
+	// a scan, not /\*+$/: that retries at every star of an inner run (quadratic)
+	let start = 0;
+	let end = term.length;
+	while (term[start] === '*') start += 1;
+	while (end > start && term[end - 1] === '*') end -= 1;
+	return term.slice(start, end);
+}
+
+/** Is the term anchored by a Dédalo wildcard at an edge? */
+export function isAnchored(term: string): boolean {
+	return term.startsWith('*') || term.endsWith('*');
+}
+
+/**
+ * The match of an anchored term (`x*` begins, `*x` ends, `*x*` contains) against the
+ * entry's `field`, its bound text `_Q1_` (wildcardTerm). ONE reading for `=x*` and for
+ * the `!=x*` that must be its complement (RDA-667).
+ */
+export function wildcardMatch(context: AccentRule, field: 'value' | 'iri', term: string): string {
+	const stored = folded(context, `elem->>'${field}'`);
+	if (!term.startsWith('*'))
+		return `${stored} ~* ${anchoredRegexOperand('_Q1_', 'begins', context)}`;
+	if (!term.endsWith('*')) return `${stored} ~* ${anchoredRegexOperand('_Q1_', 'ends', context)}`;
+	return `${stored} ~* ${regexOperand('_Q1_', context)}`;
+}
+
+/** The text inside a literal's surrounding quotes; any other term as typed. */
+export function unquoted(term: string): string {
+	return isLiteralQ(term) ? term.slice(1, -1) : term;
 }
 
 /**
@@ -263,9 +342,6 @@ export function isLiteralQ(q: string): boolean {
  *                             not-contain branch, byte-for-byte (raw term, no
  *                             operator stripping, lang kept) — so NOT EXISTS
  *                             over it is exactly the shallow negation lifted.
- * - `mode: 'hasEntries'`   — string/iri: the lang-scoped entries-exist guard
- *                             of '!=' (entries with EMPTY values count — the
- *                             exact guard, which '*' is not).
  * - `mode: 'differentTwin'` — string: the positive body of '!=' (q = the term
  *                             after '!=', wildcards kept, anchors as '!=' reads
  *                             them) — no re-parse through the q grammar.
@@ -276,7 +352,7 @@ export function isLiteralQ(q: string): boolean {
  *                             "duplicate".
  */
 export interface BuilderOpts {
-	mode?: 'nonEmpty' | 'containsRaw' | 'hasEntries' | 'differentTwin';
+	mode?: 'nonEmpty' | 'containsRaw' | 'differentTwin';
 	aggTable?: string;
 	aggAcl?: (alias: string) => string;
 	/** '!!': the caller's record predicate is empty for every row section (global admin). */
@@ -310,6 +386,14 @@ export type Classified<Op extends string> = LeafPolarity & { op: Op };
 
 export const POSITIVE: { kind: 'pos' } = Object.freeze({ kind: 'pos' }) as { kind: 'pos' };
 
+/**
+ * Is a glued text `==x`, "exactly"? Not a `=` q_operator beside a text that begins with
+ * `=`: only the first sign is an operator, the second is the text searched.
+ */
+export function isExact(effective: string, qOperator: string | null): boolean {
+	return effective.startsWith('==') && qOperator !== '=';
+}
+
 /** '<op><q>' — the glued effective operator string every text family dispatches on. */
 export function effectiveOf(rawQ: unknown, qOperator: string | null): string {
 	const q = extractNormalizedQ(rawQ) ?? '';
@@ -318,24 +402,40 @@ export function effectiveOf(rawQ: unknown, qOperator: string | null): string {
 }
 
 /**
- * The '!!' ACL restriction of the duplicate aggregate (BuilderOpts aggAcl),
- * shallow and deep alike (conform.ts duplicateAggregateOpts): '' only when the
- * caller's record predicate is empty (internal search, global admin).
- */
-export function aggAclClause(context: BuilderContext, opts: BuilderOpts | undefined): string {
-	if (opts?.aggAcl) return ` AND (${opts.aggAcl('m2')})`;
-	if (context.recordScoped === true && opts?.aggUnrestricted !== true) {
-		throw new DedaloError('internal.invariant', {
-			message: `search: a '!!' duplicate aggregate on ${context.tipo} reached rendering with no record decision for its caller`,
-		});
-	}
-	return '';
-}
-
-/**
  * The '!!' duplicate aggregate's FROM table: the deep hop's (`aggTable`), else
  * the shallow leaf's own branch table (`fromTable`, RCX-278), else the table.
  */
-export function aggregateTableOf(context: BuilderContext, opts: BuilderOpts | undefined): string {
+function aggregateTableOf(context: BuilderContext, opts: BuilderOpts | undefined): string {
 	return opts?.aggTable ?? context.fromTable ?? context.table;
+}
+
+/**
+ * '!!' — the records whose value also stands on ANOTHER record of the same section,
+ * for the value field `field` ('value'; 'iri') under `jsonPath`.
+ *
+ * ONE UNCORRELATED SELF-AGGREGATE (PERF-07; builder_string carries the full
+ * reasoning): the duplicate set does not depend on the outer row, so it is grouped
+ * once. Keyed and asked by (section_tipo, section_id): a duplicate pair in another
+ * tipo of the same table cannot match a same-numbered record here. An entry with no
+ * value is no duplicate.
+ */
+export function duplicatedSetSql(
+	context: BuilderContext,
+	opts: BuilderOpts | undefined,
+	jsonPath: string,
+	field: 'value' | 'iri',
+): string {
+	return `(${context.alias}.section_tipo, ${context.alias}.section_id) IN (
+  SELECT dup.section_tipo, dup_id
+  FROM (
+    SELECT dv.section_tipo AS section_tipo, array_agg(DISTINCT dv.section_id) AS ids
+    FROM (SELECT m2.section_tipo AS section_tipo, m2.section_id AS section_id,
+                 ${folded(context, `m2_elem->>'${field}'`)} AS val
+          FROM ${aggregateTableOf(context, opts)} AS m2,
+               jsonb_path_query(m2.${context.column}, '${jsonPath}') AS m2_elem
+          WHERE m2_elem->>'${field}' IS NOT NULL${aggAclClause(context, opts)}) dv
+    GROUP BY dv.section_tipo, dv.val
+    HAVING count(DISTINCT dv.section_id) > 1
+  ) dup, unnest(dup.ids) AS dup_id
+ )`;
 }

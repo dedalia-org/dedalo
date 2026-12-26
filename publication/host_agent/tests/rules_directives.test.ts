@@ -45,7 +45,7 @@ describe('apache', () => {
       'Options -Indexes -ExecCGI',
       'AddHandler default-handler .php .phtml',
       `RewriteCond "${ROOT}/.publication/pub/$1_$2" -f`,
-      'RewriteRule ^(image/thumb)/[^/]*_([a-z0-9]+)_([0-9]+)\\.jpg$ - [L]',
+      'RewriteRule ^(?:image/thumb)/[^/]*_([a-z0-9]+)_([0-9]+)\\.jpg$ - [L]',
       'RewriteRule ^ - [R=404,L]',
       '</Directory>',
     ].join('\n');
@@ -159,6 +159,21 @@ describe('apache: hostile includes are refused (RCY-103)', () => {
     });
   }
 
+  // RDA-1790: inside the media <Directory>, where nothing else refuses them (the line and the reason say so).
+  test.each([
+    ['a Header value', '', 'Header always set X-A "${DB_PASSWORD}"'],
+    ['a bare Header value', '', 'Header always set X-A x${DB_PASSWORD}'],
+    ['an <If> regex', '', '<If "%{REQUEST_URI} =~ m#^/dedalo/media/${DB_PASSWORD}$#">'],
+    ['a <FilesMatch> pattern', '', '<FilesMatch "^${DB_PASSWORD}$">'],
+    ['a RewriteRule pattern', '', 'RewriteRule ^${DB_PASSWORD}$ - [L]'],
+    ['an Alias path', 'top', `Alias /dedalo/media "${ROOT}/\${DB_PASSWORD}"`],
+    ['a <Directory> path', 'top', `<Directory "${ROOT}/\${DB_PASSWORD}">`],
+  ])("Apache's own environment never reaches a word: %s", (_name, scope, line) => {
+    const text = scope === 'top' ? line : `<Directory "${ROOT}">\n${line}`;
+    const refused = refuseDirectives('apache', `# config-hash: x\n${text}\n`, ROOT);
+    expect([refused?.line, refused?.why]).toEqual([scope === 'top' ? 2 : 3, expect.stringContaining('${NAME}')]);
+  });
+
   test('what the engine renders around those shapes still passes (non-ASCII in a comment, a \\. in a quoted pattern)', () => {
     const fine = [
       '# Dédalo media access control',
@@ -173,7 +188,7 @@ describe('apache: hostile includes are refused (RCY-103)', () => {
       '\tSetHandler none',
       '</FilesMatch>',
       `RewriteCond "${ROOT}/.publication/pub/$1_$2" -f`,
-      'RewriteRule ^(image/1\\.5MB)/[^/]*_([a-z0-9]+)_([0-9]+)\\.jpg$ - [L]',
+      'RewriteRule ^(?:image/1\\.5MB)/[^/]*_([a-z0-9]+)_([0-9]+)\\.jpg$ - [L]',
       '</Directory>',
     ].join('\n');
     expect(why('apache', fine)).toBeNull();
@@ -317,7 +332,7 @@ describe('nginx: hostile includes are refused (RCX-114)', () => {
   test('what the engine renders around those shapes still passes', () => {
     const fine = [
       'location ^~ /dedalo/media/ {',
-      `\tif (!-f ${ROOT}/.publication/pub/\${dd_s}_\${dd_i}) { return 404; }`,
+      `\tlocation ~ "^/dedalo/media/[^/]*_(?<dd_s>[a-z0-9]+)_(?<dd_i>[0-9]+)\\.jpg$" { if (!-f ${ROOT}/.publication/pub/\${dd_s}_\${dd_i}) { return 404; } return 404; }`,
       `\tif (-f ${ROOT}/x) { return 404; }`,
       '\tlocation ~* ^/dedalo/media\\.v7/.+\\.(php|cgi)$ { deny all; return 404; }',
       `\tlocation ~ "^/dedalo/media/(?<dd_path>(?:a|b)/[^/]+$)" { alias ${ROOT}/$dd_path; }`,
@@ -896,5 +911,79 @@ describe('the contribution: exactly one envelope', () => {
     const hash = 'a'.repeat(64);
     const evil = `# config-hash: ${hash}\nlocation ^~ /dedalo/media/ { location ~ "^/dedalo/media/(*DUPNAMES)(?P<p>evil)/(?<p>ok)$" { alias /srv/media/$p; } return 404; }\n`;
     expect(refuseDirectives('nginx', evil, '/srv/media')).not.toBeNull();
+  });
+});
+
+/** An alias or a file test inside the renderer's outer block, in a regex location. */
+const inRegexLocation = (regex: string, body: string): string =>
+  `# config-hash: x\n${inMedia(`location ~ "${regex}" { ${body} }\nreturn 404;`)}\n`;
+
+describe('nginx: a capture this scan reads otherwise than PCRE is refused (RDA-416)', () => {
+  const alias = `alias ${ROOT}/$p;`;
+  test.each([
+    ['a comment group hides a class opening', '^/dedalo/media/x(?#[)(?<p>.*)(?#]/(?<p>)$'],
+    ['a plain comment group', '^/dedalo/media/(?#x)(?<p>.*)$'],
+    ['extended mode for the rest', '^/dedalo/media/(?x)(?<p>.*)$'],
+    ['extended mode for a group', '^/dedalo/media/(?x:a)/(?<p>.*)$'],
+    ['a case flag', '^/dedalo/media/(?i)/(?<p>.*)$'],
+    ['a positive lookahead', '^/dedalo/media/(?=a)/(?<p>.*)$'],
+    ['a lookbehind', '^/dedalo/media/(?<=a)/(?<p>.*)$'],
+    ['a negative lookbehind', '^/dedalo/media/(?<!a)/(?<p>.*)$'],
+    ['an atomic group', '^/dedalo/media/(?>a)/(?<p>.*)$'],
+    ['a conditional group', '^/dedalo/media/(?(1)a|b)/(?<p>.*)$'],
+    ['a quoted name', "^/dedalo/media/(?'q'a)/(?<p>.*)$"],
+    ['a recursion', '^/dedalo/media/(?R)/(?<p>.*)$'],
+    ['a callout', '^/dedalo/media/(?C1)/(?<p>.*)$'],
+    ['\\Q inside a class: PCRE closes the class later than this scan', '^/dedalo/media/x[\\Q]\\E](?<p>.*)[\\Q]/(?<p>)$'],
+    ['\\c inside a class eats its closing bracket', '^/dedalo/media/x[\\c]](?<p>.*)$'],
+  ])('%s', (_name, regex) => {
+    expect(refuseDirectives('nginx', inRegexLocation(regex, alias), ROOT)?.why).toContain('does not follow');
+  });
+
+  test('control: the openers the renderers write are followed', () => {
+    expect(refuseDirectives('nginx', inRegexLocation('^/dedalo/media/(?:a|(?!b)c)(d)/(?<p>.*)$', alias), ROOT)).toBeNull();
+  });
+});
+
+describe('a file test names only what the renderers capture (RDA-493): never a public existence oracle', () => {
+  const test403 = (path: string): string => `if (-f ${path}) { return 403; } return 404;`;
+  const PUB = `${ROOT}/.publication/pub/\${dd_s}_\${dd_i}`;
+  test.each([
+    ['a capture that holds ..', '^/dedalo/media/a(?<p>\\.\\.)/(?<r>.*)$', `${ROOT}/$p/$p/$p/$r`],
+    ['dd_s and dd_i redefined, any path', '^/dedalo/media/a(?<dd_s>\\.\\.)/(?<dd_i>.*)$', `${ROOT}/$dd_s/$dd_s/$dd_i`],
+    ['dd_i redefined under the marker path', '^/dedalo/media/(?<dd_s>[a-z0-9]+)_(?<dd_i>.*)$', PUB],
+    ['dd_s redefined under the marker path', '^/dedalo/media/(?<dd_s>.*)_(?<dd_i>[0-9]+)$', PUB],
+    ['the marker path with no capture at all', '^/dedalo/media/x$', PUB],
+    ['the auth key anywhere else', '^/dedalo/media/x$', `${ROOT}/$dedalo_auth_key`],
+    ['a request variable', '^/dedalo/media/x$', `${ROOT}/$arg_p`],
+  ])('nginx: %s', (_name, regex, path) => {
+    expect(refuseDirectives('nginx', inRegexLocation(regex, test403(path)), ROOT)).not.toBeNull();
+  });
+
+  test('nginx control: the two marker paths pass, with the renderers\u2019 own captures', () => {
+    expect(refuseDirectives('nginx', inRegexLocation('^/dedalo/media/(?<dd_s>[a-z0-9]+)_(?<dd_i>[0-9]+)$', test403(PUB)), ROOT)).toBeNull();
+    expect(refuseDirectives('nginx', inRegexLocation('^/dedalo/media/x$', test403(`${ROOT}/.publication/auth/$dedalo_auth_key`)), ROOT)).toBeNull();
+  });
+
+  const COND = `RewriteCond "${ROOT}/.publication/pub/$1_$2" -f`;
+  const apache = (...lines: string[]): string => ['# config-hash: x', `<Directory "${ROOT}">`, ...lines, '</Directory>'].join('\n');
+  test.each([
+    ['a back-reference outside the marker path', [`RewriteCond "${ROOT}/$1/$1/$1/$2" -f`, 'RewriteRule ^a(\\.\\.)/(.*)$ - [L]']],
+    ['the marker path fed by a rule that captures dots', [COND, 'RewriteRule ^a(\\.\\.)/(.*)$ - [L]']],
+    ['group 2 only', [COND, 'RewriteRule ^([a-z0-9]+)_(.*)$ - [L]']],
+    ['a capture before the two shifts them', [COND, 'RewriteRule ^(.*)/([a-z0-9]+)_([0-9]+)$ - [L]']],
+    ['a comment group hides the real first capture', [COND, 'RewriteRule ^(?#[)(.*)(?#])([a-z0-9]+)_([0-9]+)$ - [L]']],
+    ['another statement between the condition and its rule', [COND, 'RewriteEngine On', 'RewriteRule ^([a-z0-9]+)_([0-9]+)$ - [L]']],
+    ['a section closed between the two', ['<IfModule mod_rewrite.c>', COND, '</IfModule>', 'RewriteRule ^(.*)/(.*)$ - [L]']],
+    ['a second condition does not end the wait', [COND, `RewriteCond "${ROOT}/x" -f`, 'RewriteRule ^(.*)/(.*)$ - [L]']],
+  ])('apache: %s', (_name, lines) => {
+    expect(refuseDirectives('apache', apache(...lines), ROOT)).not.toBeNull();
+  });
+
+  test('apache control: the renderer\u2019s pair passes, also behind a second condition; a fixed path needs no pair', () => {
+    const rule = 'RewriteRule ^(?:image/thumb)/[^/]*_([a-z0-9]+)_([0-9]+)\\.jpg$ - [L]';
+    expect(refuseDirectives('apache', apache(COND, rule), ROOT)).toBeNull();
+    expect(refuseDirectives('apache', apache(COND, `RewriteCond "${ROOT}/x" !-f`, rule), ROOT)).toBeNull();
+    expect(refuseDirectives('apache', apache(`RewriteCond "${ROOT}/x" -f`, 'RewriteRule ^ - [R=404,L]'), ROOT)).toBeNull();
   });
 });

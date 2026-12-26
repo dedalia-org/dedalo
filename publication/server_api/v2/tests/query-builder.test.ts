@@ -1,5 +1,5 @@
-import { describe, test, expect } from 'bun:test';
-import { validateTableName, validateColumnName } from '../src/db/query-builder';
+import { describe, expect, test } from 'bun:test';
+import { validateColumnName, validateTableName } from '../src/db/query-builder';
 
 describe('Query Builder Validation', () => {
   test('validateTableName accepts valid names', () => {

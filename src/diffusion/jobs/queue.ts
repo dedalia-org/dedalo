@@ -63,6 +63,7 @@
  * same owner's identical run; otherwise `diffusion.target_busy` (409).
  */
 
+import { config } from '../../config/config.ts';
 import { sql, sqlStateOf, withTransaction } from '../../core/db/postgres.ts';
 import {
 	DedaloError,
@@ -95,7 +96,7 @@ export const JOB_PROGRESS_CHANNEL = 'diffusion_job_progress';
 const LIVENESS_NOW = 'GREATEST(heartbeat_at, clock_timestamp())';
 
 /** The immutable enqueue spec (sanitized BEFORE it gets here — never raw client SQO). */
-export interface DiffusionJobSpec {
+interface DiffusionJobSpec {
 	diffusion_element_tipo: string;
 	section_tipo: string;
 	/** Output format type from the element ('sql'|'rdf'|'xml'|'markdown'|...). */
@@ -231,15 +232,107 @@ export function canonicalRunSpec(spec: DiffusionJobSpec): string {
 	return stableJson({ type: spec.type, sqo: spec.sqo, options });
 }
 
+/**
+ * THE ACTIVE JOB CAP (RDA-466, owner decision 2026-12-23;
+ * WC-2026-12-23-diffusion-active-job-cap): at most `perUser` queued + running
+ * jobs of one owner and `total` of everybody (DEDALO_DIFFUSION_ACTIVE_JOBS_*).
+ *
+ * WHO ASKS IT: the two doors that make a row active — enqueue (a new run) and
+ * the admin requeue (a terminal row back to queued; refused, the row stays as it
+ * was). WHO NEVER DOES: the sweeper's re-queue (running → queued, the row held
+ * its place all along), the claim, the runner's own writes, an attach. Record
+ * deletes and pending withdrawals (dd1758) are not jobs of this table at all.
+ * So nothing the engine owes is refused or lost at the cap.
+ */
+interface ActiveJobLimits {
+	readonly perUser: number;
+	readonly total: number;
+}
+
+function configuredJobLimits(): ActiveJobLimits {
+	return {
+		perUser: config.diffusion.activeJobsPerUser,
+		total: config.diffusion.activeJobsTotal,
+	};
+}
+
+interface AdmissionSnapshot {
+	/** Active jobs of the owner / of everybody. */
+	own: number;
+	total: number;
+	/** The active run of the requested target, null when it is free. */
+	targetJobId: string | null;
+}
+
+/**
+ * Take the admission lock (held to the end of the caller's transaction) and read
+ * what is active. ATOMIC with the write that follows: every door that adds an
+ * active row takes the same lock, so the second of two simultaneous requests
+ * counts after the first committed. A job ending meanwhile only frees a place.
+ *
+ * The target is read HERE, never left to the unique index: an INSERT that meets
+ * a row its runner is updating WAITS for that batch, and it would wait with the
+ * lock held — one busy target would stop everybody's publications.
+ */
+async function admissionSnapshot(
+	ownerUserId: number,
+	element: string,
+	section: string,
+): Promise<AdmissionSnapshot> {
+	await sql.unsafe('SELECT pg_advisory_xact_lock(hashtext($1))', [
+		`${DIFFUSION_JOBS_TABLE}:admission`,
+	]);
+	const rows = (await sql.unsafe(
+		`SELECT count(*)::int AS total,
+		        (count(*) FILTER (WHERE owner_user_id = $1))::int AS own,
+		        min(job_id::text) FILTER (
+		            WHERE spec->>'diffusion_element_tipo' = $2 AND spec->>'section_tipo' = $3
+		        ) AS "targetJobId"
+		   FROM "${DIFFUSION_JOBS_TABLE}"
+		  WHERE state IN ('queued','running')`,
+		[ownerUserId, element, section],
+	)) as [AdmissionSnapshot];
+	return rows[0];
+}
+
+/** Refuse a job past a cap: the user's own first, the one they can act on. */
+function assertRoomForJob(
+	active: AdmissionSnapshot,
+	limits: ActiveJobLimits,
+	ownerUserId: number,
+): void {
+	if (active.own >= limits.perUser) {
+		throw new DedaloError('diffusion.too_many_user_jobs', {
+			details: { limit: limits.perUser },
+			coordinates: { user_id: ownerUserId, active: active.own },
+		});
+	}
+	if (active.total >= limits.total) {
+		throw new DedaloError('diffusion.too_many_jobs', {
+			details: { limit: limits.total },
+			coordinates: { user_id: ownerUserId, active: active.total },
+		});
+	}
+}
+
+interface EnqueueInput {
+	ownerUserId: number;
+	clientProcessId: string;
+	spec: DiffusionJobSpec;
+}
+
 /** How many INSERT → read-the-live-row rounds enqueue makes before it gives up. */
 const ENQUEUE_ATTEMPTS = 3;
 
 /**
  * Enqueue a diffusion run — or, when an ACTIVE run already holds the same
  * (element, section), ATTACH to it only if it is the caller's own identical
- * request. The partial unique index is the arbiter (no read-check race), and
- * it stays keyed by the TARGET, not the owner: it is what keeps two writers
- * off one publication target.
+ * request. The target is read and the row inserted under the admission lock
+ * (admissionSnapshot); the partial unique index stays the backstop, keyed by the
+ * TARGET, not the owner: it is what keeps two writers off one publication target.
+ *
+ * Past a cap (ActiveJobLimits) a NEW run is refused `diffusion.too_many_user_jobs`
+ * / `diffusion.too_many_jobs` {limit} and leaves no row. An attach is not a new run.
  *
  * ATTACH IS SCOPED (DIFF-3, WC-2026-09-30-diffusion-attach-scope): the live
  * run is handed back only when its owner IS the caller (strict — admins
@@ -251,14 +344,60 @@ const ENQUEUE_ATTEMPTS = 3;
  * label): user B never receives user A's run, and A's second selection is
  * never silently dropped into the first.
  */
-export async function enqueueDiffusionJob(input: {
-	ownerUserId: number;
-	clientProcessId: string;
-	spec: DiffusionJobSpec;
-}): Promise<EnqueueResult> {
+export async function enqueueDiffusionJob(
+	input: EnqueueInput,
+	limits: ActiveJobLimits = configuredJobLimits(),
+): Promise<EnqueueResult> {
 	await ensureDiffusionJobTables();
 	for (let attempt = 0; attempt < ENQUEUE_ATTEMPTS; attempt++) {
-		const rows = (await sql.unsafe(
+		const { inserted, activeJobId } = await insertAdmitted(input, limits);
+		if (inserted !== undefined) {
+			await notifyProgress(inserted.job_id);
+			return { job: inserted, attached: false };
+		}
+		const active = activeJobId === null ? null : await getJobById(activeJobId);
+		// The active run finished since it was read — try the INSERT again.
+		if (active === null || !isActiveState(active.state)) continue;
+		if (
+			active.owner_user_id === input.ownerUserId &&
+			canonicalRunSpec(active.spec) === canonicalRunSpec(input.spec)
+		) {
+			return { job: active, attached: true };
+		}
+		break;
+	}
+	throw targetBusy(input.spec.diffusion_element_tipo, input.spec.section_tipo);
+}
+
+function isActiveState(state: DiffusionJobState): boolean {
+	return state === 'queued' || state === 'running';
+}
+
+/** Another run of this element + section is queued or running. */
+function targetBusy(element: string, section: string, cause?: unknown): DedaloError {
+	return new DedaloError('diffusion.target_busy', {
+		coordinates: { element_tipo: element, section_tipo: section },
+		...(cause === undefined ? {} : { cause }),
+	});
+}
+
+/**
+ * One admission: the target's active run when there is one (nothing inserted, no
+ * cap asked — an attach takes no place), else the new row under both caps.
+ */
+async function insertAdmitted(
+	input: EnqueueInput,
+	limits: ActiveJobLimits,
+): Promise<{ inserted?: DiffusionJobRow; activeJobId: string | null }> {
+	return withTransaction(async () => {
+		const active = await admissionSnapshot(
+			input.ownerUserId,
+			input.spec.diffusion_element_tipo,
+			input.spec.section_tipo,
+		);
+		if (active.targetJobId !== null) return { activeJobId: active.targetJobId };
+		assertRoomForJob(active, limits, input.ownerUserId);
+		const rows = await sql.unsafe(
 			`INSERT INTO "${DIFFUSION_JOBS_TABLE}" (client_process_id, owner_user_id, spec, totals)
 			 VALUES ($1, $2, $3::jsonb, $4::jsonb)
 			 ON CONFLICT ((spec->>'diffusion_element_tipo'), (spec->>'section_tipo'))
@@ -279,37 +418,8 @@ export async function enqueueDiffusionJob(input: {
 					msg: 'Starting diffusion...',
 				},
 			],
-		)) as unknown;
-		const inserted = normalizeJobRows(rows)[0];
-		if (inserted !== undefined) {
-			await notifyProgress(inserted.job_id);
-			return { job: inserted, attached: false };
-		}
-		// Conflict path: read the live run for this target.
-		const active = normalizeJobRows(
-			await sql.unsafe(
-				`SELECT ${JOB_COLUMNS} FROM "${DIFFUSION_JOBS_TABLE}"
-				 WHERE spec->>'diffusion_element_tipo' = $1 AND spec->>'section_tipo' = $2
-				   AND state IN ('queued','running')
-				 ORDER BY created_at DESC LIMIT 1`,
-				[input.spec.diffusion_element_tipo, input.spec.section_tipo],
-			),
-		)[0];
-		// The active run finished between INSERT and SELECT — try the INSERT again.
-		if (active === undefined) continue;
-		if (
-			active.owner_user_id === input.ownerUserId &&
-			canonicalRunSpec(active.spec) === canonicalRunSpec(input.spec)
-		) {
-			return { job: active, attached: true };
-		}
-		break;
-	}
-	throw new DedaloError('diffusion.target_busy', {
-		coordinates: {
-			element_tipo: input.spec.diffusion_element_tipo,
-			section_tipo: input.spec.section_tipo,
-		},
+		);
+		return { inserted: normalizeJobRows(rows)[0], activeJobId: null };
 	});
 }
 
@@ -509,28 +619,60 @@ export async function finalizeQueuedJob(
 }
 
 /**
- * Cancellation request (server side, owner-scoped; admin passes ownerUserId
+ * Cancellation request by LABEL (server side, owner-scoped; admin passes ownerUserId
  * null). Marks the flag — the runner honors it between batches — and returns
- * whether an ACTIVE job matched (the pinned cancel_process contract).
+ * whether an ACTIVE job matched (the pinned cancel_process contract). A label belongs
+ * to one owner (api/actions.ts processLabelOf); one row of a list is cancelled by its
+ * job_id (requestCancelJob).
  */
 export async function requestCancel(
 	clientProcessId: string,
 	ownerUserId: number | null,
 ): Promise<{ cancelled: boolean; job: DiffusionJobRow | null }> {
+	return firstOf(
+		await cancelActive('client_process_id = $1 AND ($2::int IS NULL OR owner_user_id = $2::int)', [
+			clientProcessId,
+			ownerUserId,
+		]),
+	);
+}
+
+/** Cancellation of ONE run by its job_id, any owner — the maintenance panel's row (RDA-467). */
+export async function requestCancelJob(
+	jobId: string,
+): Promise<{ cancelled: boolean; job: DiffusionJobRow | null }> {
+	return firstOf(await cancelActive('job_id::text = $1', [jobId]));
+}
+
+/** Cancellation of EVERY active run of one account: its access was revoked (RDA-915). How many. */
+export async function cancelRunsOfOwner(ownerUserId: number): Promise<number> {
+	return (await cancelActive('owner_user_id = $1::int', [ownerUserId])).length;
+}
+
+function firstOf(matched: readonly DiffusionJobRow[]): {
+	cancelled: boolean;
+	job: DiffusionJobRow | null;
+} {
+	return { cancelled: matched.length > 0, job: matched[0] ?? null };
+}
+
+async function cancelActive(
+	/** Authored here, never caller text: `$n` placeholders over `params`. */
+	predicate: string,
+	params: unknown[],
+): Promise<DiffusionJobRow[]> {
 	await ensureDiffusionJobTables();
 	const rows = (await sql.unsafe(
 		`UPDATE "${DIFFUSION_JOBS_TABLE}"
 		 SET cancel_requested = true,
 		     errors = errors || to_jsonb('Process cancelled by user'::text),
 		     totals = totals || jsonb_build_object('msg', 'Process cancelled by user')
-		 WHERE client_process_id = $1
+		 WHERE ${predicate}
 		   AND state IN ('queued','running')
-		   AND ($2::int IS NULL OR owner_user_id = $2::int)
 		 RETURNING ${JOB_COLUMNS}`,
-		[clientProcessId, ownerUserId],
+		params,
 	)) as unknown;
 	const matched = normalizeJobRows(rows);
-	if (matched.length === 0) return { cancelled: false, job: null };
 	// SEC7-194: finalize ALL matched queued rows (not only index 0) and notify every running row.
 	for (const row of matched) {
 		if (row.state === 'queued') {
@@ -545,7 +687,7 @@ export async function requestCancel(
 			await notifyProgress(row.job_id);
 		}
 	}
-	return { cancelled: true, job: matched[0] ?? null };
+	return matched;
 }
 
 /** Runner-side check between batches. */
@@ -792,6 +934,9 @@ const ADMIN_REQUEUE_ATTEMPT_BUDGET = 3;
  * while another run of the same target is queued or running the UPDATE raises
  * 23505 — refused as the same retryable `diffusion.target_busy` (409) enqueue
  * answers for that conflict, never a raw unique violation (internal.unexpected).
+ *
+ * THE ACTIVE JOB CAP holds here too (RDA-466, ActiveJobLimits): a requeue takes
+ * one of the OWNER's places; past a cap it is refused and the row is unchanged.
  */
 /**
  * SEC7-051: a job carrying skip_publication_state_check may only be requeued
@@ -815,7 +960,10 @@ async function assertRequeueOwnerAllowed(
 	});
 }
 
-export async function requeueTerminalJob(jobId: string): Promise<DiffusionJobRow | null> {
+export async function requeueTerminalJob(
+	jobId: string,
+	limits: ActiveJobLimits = configuredJobLimits(),
+): Promise<DiffusionJobRow | null> {
 	await ensureDiffusionJobTables();
 	const eligible = (await sql.unsafe(
 		`SELECT owner_user_id,
@@ -844,39 +992,49 @@ export async function requeueTerminalJob(jobId: string): Promise<DiffusionJobRow
 	}
 	await assertPublishableElement(target.element);
 	await assertRequeueOwnerAllowed(jobId, target.owner_user_id, target.skip_check);
+	const { element, owner_user_id: ownerUserId } = target;
+	const section = target.section ?? '';
 	let rows: unknown;
 	try {
-		rows = await sql.unsafe(
-			`UPDATE "${DIFFUSION_JOBS_TABLE}"
-			 SET state = 'queued', runner = '{}'::jsonb, heartbeat_at = NULL,
-			     cancel_requested = false, finished_at = NULL, result = NULL,
-			     max_attempts = attempt + $2::int,
-			     errors = '[]'::jsonb,
-			     totals = totals || jsonb_build_object('msg', 'Requeued by admin')
-			 WHERE job_id = $1 AND state IN ('failed','cancelled','interrupted')
-			 RETURNING ${JOB_COLUMNS}`,
-			[jobId, ADMIN_REQUEUE_ATTEMPT_BUDGET],
-		);
+		rows = await withTransaction(async () => {
+			const active = await admissionSnapshot(ownerUserId, element, section);
+			if (active.targetJobId !== null) throw targetBusy(element, section);
+			assertRoomForJob(active, limits, ownerUserId);
+			return requeueRow(jobId);
+		});
 	} catch (error) {
-		throw requeueConflict(error, target.element, target.section ?? '');
+		throw requeueConflict(error, element, section);
 	}
 	const job = normalizeJobRows(rows)[0] ?? null;
 	if (job !== null) await notifyProgress(job.job_id);
 	return job;
 }
 
+/** The requeue's transition: a terminal row back to queued, with a new attempt budget. */
+function requeueRow(jobId: string): Promise<unknown> {
+	return sql.unsafe(
+		`UPDATE "${DIFFUSION_JOBS_TABLE}"
+		 SET state = 'queued', runner = '{}'::jsonb, heartbeat_at = NULL,
+		     cancel_requested = false, finished_at = NULL, result = NULL,
+		     max_attempts = attempt + $2::int,
+		     errors = '[]'::jsonb,
+		     totals = totals || jsonb_build_object('msg', 'Requeued by admin')
+		 WHERE job_id = $1 AND state IN ('failed','cancelled','interrupted')
+		 RETURNING ${JOB_COLUMNS}`,
+		[jobId, ADMIN_REQUEUE_ATTEMPT_BUDGET],
+	);
+}
+
 /**
  * A requeue's failure, typed: a unique violation (23505) can only be the
  * one-active-run-per-target index (the UPDATE touches no other unique key) —
- * another run of this element + section is queued or running. Anything else
+ * another run of this element + section is queued or running (the backstop: the
+ * door reads the target first, under the admission lock). Anything else
  * passes through unchanged.
  */
 function requeueConflict(error: unknown, element: string, section: string): unknown {
 	if (sqlStateOf(error) !== '23505') return error;
-	return new DedaloError('diffusion.target_busy', {
-		coordinates: { element_tipo: element, section_tipo: section },
-		cause: error,
-	});
+	return targetBusy(element, section, error);
 }
 
 /** The ONE predicate of a purgeable job row ($1 = age in hours): the purge and its dry count. */
@@ -954,9 +1112,12 @@ export async function sweepStaleJobs(staleAfterSeconds: number): Promise<{
 	// The failure RECORDs (`{ok:false, error:{code:'diffusion.runner_lost',…}}`,
 	// and the publication guard's) are converter-made in TS and bound as jsonb
 	// (`$N::text::jsonb` — the Bun.sql bind rule: a bare `::jsonb` on a string
-	// param double-encodes it as a jsonb STRING scalar); only the attempt-count
-	// `msg` line is composed in SQL (the count is known only inside the UPDATE).
-	const runnerLost = JSON.stringify(toFailureRecord(new DedaloError('diffusion.runner_lost')));
+	// param double-encodes it as a jsonb STRING scalar); the attempt count
+	// (the `msg` line and the label's `details.attempts`) is written in SQL: it is
+	// known only inside the UPDATE, so the 0 bound here is never stored.
+	const runnerLost = JSON.stringify(
+		toFailureRecord(new DedaloError('diffusion.runner_lost', { details: { attempts: 0 } })),
+	);
 	const block = await staleRunBlock();
 	const reports = await staleRunReports(staleAfterSeconds);
 	const swept = (await sql.unsafe(
@@ -976,7 +1137,8 @@ export async function sweepStaleJobs(staleAfterSeconds: number): Promise<{
 		     result = CASE
 		         WHEN stale.blocked THEN $5::text::jsonb || stale.kept || jsonb_build_object('msg', $6::text)
 		         WHEN jobs.attempt < jobs.max_attempts THEN jobs.result
-		         ELSE $2::text::jsonb || stale.kept || jsonb_build_object(
+		         ELSE jsonb_set($2::text::jsonb, '{error,details,attempts}', to_jsonb(jobs.attempt))
+		             || stale.kept || jsonb_build_object(
 		             'msg', 'Interrupted after ' || jobs.attempt || ' attempts (runner lost)') END,
 		     totals = CASE
 		         WHEN stale.blocked THEN jobs.totals || jsonb_build_object('msg', $6::text)

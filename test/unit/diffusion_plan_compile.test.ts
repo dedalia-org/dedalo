@@ -49,6 +49,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { config, resolveDiffusionLangs } from '../../src/config/config.ts';
+import { deleteDdOntologyNode, upsertDdOntologyNode } from '../../src/core/db/dd_ontology.ts';
 import { classifyParserFn } from '../../src/diffusion/parsers/registry.ts';
 import {
 	bumpOntologyRevision,
@@ -72,6 +73,7 @@ import {
 	findElementNodes,
 	getTargetSectionTableNames,
 } from '../../src/diffusion/plan/virtual_tree.ts';
+import { resolvePublication } from '../../src/diffusion/resolve/resolver.ts';
 import {
 	dropZzdifDomain,
 	ensureZzdifDomain,
@@ -80,7 +82,10 @@ import {
 	ZZDIF_DOMAIN_NAME,
 	ZZDIF_DOMAIN_TIPO,
 	ZZDIF_ELEMENT,
+	ZZDIF_LINKED_IDS,
+	ZZDIF_LINKED_SECTION,
 	ZZDIF_RDF_BROKEN_ELEMENT,
+	ZZDIF_SITUATION,
 	ZZDIF_TABLE_ALIAS,
 	ZZDIF_UNKNOWN_PARSER_FN,
 } from '../helpers/zzdif_diffusion_domain.ts';
@@ -273,6 +278,101 @@ describe('compileElementPlan over the real domain', () => {
 			break;
 		}
 		expect(checkedAliasSection).toBe(true);
+	});
+
+	test('RDA-570: an alias field REPLACES the inherited one of its name; the other inherited fields stay', async () => {
+		const { tld } = ZZDIF_SITUATION;
+		const OWN = `${tld}59`;
+		const inherited = `${tld}61`; // the real table's 'name'
+		await upsertDdOntologyNode({
+			tipo: OWN,
+			parent: ZZDIF_TABLE_ALIAS,
+			model: 'field_text',
+			tld,
+			term: { 'lg-spa': 'name' },
+			relations: [{ tipo: `${tld}21` }],
+			order_number: 9,
+		});
+		try {
+			const overridden = await buildVirtualDiffusionTree(ZZDIF_DOMAIN_NAME);
+			const alias = overridden?.nodes.find((node) => node.tipo === ZZDIF_TABLE_ALIAS);
+			expect(alias?.directChildrenTipos).not.toContain(inherited);
+			expect(alias?.directChildrenTipos).toContain(`${tld}62`); // inherited, not overridden
+			const plan = await compileElementPlan(ZZDIF_ELEMENT, {
+				tree: overridden as VirtualDiffusionTree,
+				classifyParserFn: testClassifier,
+			});
+			const linked = plan.sections.find((section) => section.tableTipo === ZZDIF_TABLE_ALIAS);
+			const named = linked?.fields.filter((field) => field.columnName === 'name');
+			expect(named?.map((field) => field.id)).toEqual([OWN]);
+		} finally {
+			await deleteDdOntologyNode(OWN);
+		}
+		// CONTROL: without it the inherited field publishes
+		expect(
+			tree.nodes.find((node) => node.tipo === ZZDIF_TABLE_ALIAS)?.directChildrenTipos,
+		).toContain(inherited);
+	});
+
+	test("RDA-813: an inherited merge_columns reads the alias's own field where it replaced its source", async () => {
+		const { tld } = ZZDIF_SITUATION;
+		const [OWN, SEARCH] = [`${tld}59`, `${tld}64`];
+		const at = { tld, relations: [{ tipo: `${tld}21` }], order_number: 9 };
+		await upsertDdOntologyNode({
+			...at,
+			tipo: SEARCH,
+			parent: `${tld}60`, // the REAL table: the alias inherits it
+			model: 'field_text',
+			term: { 'lg-spa': 'search_data' },
+			properties: {
+				process: {
+					parser: [
+						{
+							fn: 'parser_global::merge_columns',
+							options: { columns: [`${tld}61`, `${tld}9999`] },
+						},
+					],
+				},
+			},
+		});
+		await upsertDdOntologyNode({
+			...at,
+			tipo: OWN,
+			parent: ZZDIF_TABLE_ALIAS,
+			model: 'field_text',
+			term: { 'lg-spa': 'name' },
+		});
+		try {
+			const overridden = (await buildVirtualDiffusionTree(
+				ZZDIF_DOMAIN_NAME,
+			)) as VirtualDiffusionTree;
+			const plan = await compileElementPlan(ZZDIF_ELEMENT, {
+				tree: overridden,
+				classifyParserFn: testClassifier,
+			});
+			const merged: unknown[] = [];
+			const [linked] = ZZDIF_LINKED_IDS;
+			for await (const batch of resolvePublication(plan, {
+				sectionTipo: ZZDIF_LINKED_SECTION,
+				runStartedAt: 1_751_700_000,
+				tree: overridden,
+				maxLevels: 0,
+				sqo: {
+					section_tipo: ZZDIF_LINKED_SECTION,
+					filter_by_locators: [{ section_tipo: ZZDIF_LINKED_SECTION, section_id: String(linked) }],
+				},
+			})) {
+				merged.push(...batch.rows.map((row) => row.columns.search_data));
+			}
+			expect(merged.length).toBeGreaterThan(0);
+			expect(new Set(merged)).toEqual(new Set([`zzdif linked ${linked}`]));
+			// a source that is no field of the table is said, never skipped in silence
+			expect(plan.warnings).toContain(`merge-source-unknown:${tld}9999@${SEARCH}`);
+			expect(plan.warnings.join()).not.toContain(`merge-source-unknown:${tld}61@`);
+		} finally {
+			await deleteDdOntologyNode(OWN);
+			await deleteDdOntologyNode(SEARCH);
+		}
 	});
 
 	test('map_target_section_tipo map: alias label in place, scoped to the owning element', () => {

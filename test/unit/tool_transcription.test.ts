@@ -15,6 +15,7 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import { sql } from '../../src/core/db/postgres.ts';
@@ -27,9 +28,11 @@ import {
 	ensureTranscribableAudio,
 	transcribableAudioLocation,
 } from '../../src/core/media/tools/transcription.ts';
+import { readPinTable } from '../../src/core/model_store/model_pins.ts';
 import { secondsToTc } from '../../src/core/resolve/tr_marks.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
-import { getToolConfig, resetConfigCache } from '../../src/core/tools/config.ts';
+import { invalidateAllToolCaches } from '../../src/core/tools/cache.ts';
+import { getToolConfig } from '../../src/core/tools/config.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import type { ToolActionContext } from '../../src/core/tools/module.ts';
 import {
@@ -138,8 +141,8 @@ describe('tool_transcription module', () => {
 			// Admin-gated in-UI model seeding (validated against the catalog).
 			'download_model',
 			// Where the BROWSER engine may load its model from. The browser cannot
-			// read the install's configuration, so the operator's model-store and
-			// hub-fallback settings would otherwise be inert.
+			// read the install's configuration, so the operator's model-store
+			// setting would otherwise be inert.
 			'get_model_sources',
 			// Admin-gated: discard and re-fetch the files that fail their check.
 			'repair_model',
@@ -347,11 +350,11 @@ describe('check_server_transcriber_status against a configured transcriber', () 
 				${'{"dd1326":[{"id":1,"value":"tool_transcription"}]}'}::text::jsonb,
 				${'{"dd999":[{"id":1,"value":{"transcriber_config":[{"name":"babel_transcriber","uri":"http://127.0.0.1:9/api/","key":"scratch-key"}]}}]}'}::text::jsonb
 			)`;
-		resetConfigCache();
+		invalidateAllToolCaches();
 	});
 	afterAll(async () => {
 		await sql`DELETE FROM matrix_tools WHERE section_tipo = 'dd996' AND section_id = ${SCRATCH_SECTION_ID}`;
-		resetConfigCache();
+		invalidateAllToolCaches();
 	});
 
 	test('the seeded config resolves through the real getToolConfig shape', async () => {
@@ -534,6 +537,7 @@ async function installClientEnvelopeHelpers(): Promise<void> {
 	const g = globalThis as any;
 	g.request_failed = clientHelpers.request_failed;
 	g.response_data = clientHelpers.response_data;
+	g.action_label = (_self: unknown, key: string) => key; // render_transcription_status.js
 	g.error_text = (error: { message?: string; code?: string } | null) =>
 		typeof error?.message === 'string' && error.message.length > 0
 			? error.message
@@ -564,6 +568,10 @@ function refusedEnvelope(code: string, message: string): Record<string, unknown>
 	});
 }
 
+/** The render module's own functions, as the browser loads them. */
+// biome-ignore lint/suspicious/noExplicitAny: untyped browser module.
+let renderModule: any;
+
 async function loadClientPoller(): Promise<(options: unknown) => void> {
 	const raw = await Bun.file(CLIENT_SOURCE).text();
 	// named ({ a, b }) OR default (Split) imports — the module uses both.
@@ -584,8 +592,8 @@ async function loadClientPoller(): Promise<(options: unknown) => void> {
 	}
 	const probe = `${ROOT}/client_probe/render_tool_transcription.probe.mjs`;
 	await Bun.write(probe, `${stripped}\nexport { get_server_status }\n`);
-	const module = (await import(probe)) as { get_server_status: (options: unknown) => void };
-	return module.get_server_status;
+	renderModule = await import(probe);
+	return renderModule.get_server_status;
 }
 
 /** Drive one poll cycle against a stubbed browser world. */
@@ -593,7 +601,17 @@ async function drivePoll(
 	response: unknown,
 	storedPid: number | null = 4321,
 	job?: { status: string; error?: string },
+	world: {
+		/** the editor holds a change not saved yet */
+		pending?: boolean;
+		/** the language the editor shows (the stored run's is lg-spa) */
+		shownLang?: string;
+		/** what the second poll meets; the first one's timer then runs */
+		second?: { storedPid: null; job?: { status: string } };
+	} = {},
 ) {
+	let stored = storedPid;
+	let saveJob = job;
 	const deleted: string[] = [];
 	const scheduled: number[] = [];
 	const refreshes: number[] = [];
@@ -608,7 +626,14 @@ async function drivePoll(
 		setTimeout: g.setTimeout,
 		ui: g.ui,
 		page_globals: g.page_globals,
+		has_pending_edit: g.has_pending_edit,
+		broadcast_record_save: g.broadcast_record_save,
 	};
+	const announced: string[] = [];
+	g.broadcast_record_save = (state: string) => announced.push(state);
+	let committed = false;
+	// what was typed a moment ago is pending only once the editor handed it over
+	g.has_pending_edit = () => world.pending === true && committed;
 	g.page_globals = { user_id: 7 }; // the stored run is keyed by its user
 	// `ui` is one of the module-scope imports the harness strips, so the poller
 	// reads it free like data_manager. Recording the busy toggles here is what
@@ -623,27 +648,38 @@ async function drivePoll(
 	};
 	g.data_manager = {
 		get_local_db_data: async (id: string) =>
-			storedPid === null
+			stored === null
 				? null
-				: { id, pid: storedPid, ...(job === undefined ? {} : { background_job_id: 'zz_job' }) },
+				: {
+						id,
+						pid: stored,
+						lang: 'lg-spa',
+						...(job === undefined ? {} : { background_job_id: 'zz_job' }),
+					},
 		delete_local_db_data: (id: string) => {
 			deleted.push(id);
 		},
 	};
 	// Record the re-poll / refresh scheduling WITHOUT firing it (4s in real time).
-	g.setTimeout = (_fn: unknown, ms: number) => {
+	const timers: (() => void)[] = [];
+	g.setTimeout = (fn: () => void, ms: number) => {
 		scheduled.push(ms);
+		timers.push(fn);
 		return 0;
 	};
 	const self = {
 		media_component: { section_tipo: 'test3', section_id: 1 },
 		transcription_component: {
+			lang: world.shownLang ?? 'lg-spa',
+			commit_typing: async () => {
+				committed = true;
+			},
 			refresh: () => {
 				refreshes.push(1);
 			},
 		},
 		get_tool_label: () => null, // unlabelled instance → the literal fallbacks
-		get_background_job_status: async () => ({ ok: true, data: job }),
+		get_background_job_status: async () => ({ ok: true, data: saveJob }),
 		check_server_transcriber_status: async (options: unknown) => {
 			requests.push(options);
 			return response;
@@ -660,14 +696,22 @@ async function drivePoll(
 		// every stubbed await resolves immediately: draining the microtask queue
 		// runs the whole poll deterministically, with no wall-clock dependency.
 		for (let i = 0; i < 100; i++) await Promise.resolve();
+		if (world.second !== undefined) {
+			stored = world.second.storedPid;
+			saveJob = world.second.job;
+			for (const timer of timers.splice(0)) timer();
+			for (let i = 0; i < 100; i++) await Promise.resolve();
+		}
 	} finally {
+		g.has_pending_edit = prior.has_pending_edit;
+		g.broadcast_record_save = prior.broadcast_record_save;
 		g.data_manager = prior.data_manager;
 		g.setTimeout = prior.setTimeout;
 		g.ui = prior.ui;
 		g.page_globals = prior.page_globals;
 	}
 
-	return { deleted, scheduled, refreshes, requests, status_panel, button, busy };
+	return { deleted, scheduled, refreshes, requests, status_panel, button, busy, announced };
 }
 
 describe('client poll honesty (render_tool_transcription.get_server_status)', () => {
@@ -747,6 +791,7 @@ describe('client poll honesty (render_tool_transcription.get_server_status)', ()
 			const done = await drivePoll({ ok: true, data: { status } }, 4321, { status: 'done' });
 			expect(panelText(done.status_panel)).toBe('Process done');
 			expect(done.refreshes).toHaveLength(1);
+			expect(done.announced).toEqual(['saved']); // the page that opened the window is told
 			expect(done.deleted).toEqual(['transcriber_process_7_test3_1']);
 
 			const skipped = await drivePoll({ ok: true, data: { status } }, 4321, {
@@ -764,6 +809,139 @@ describe('client poll honesty (render_tool_transcription.get_server_status)', ()
 			expect(saving.scheduled).toEqual([4000]);
 		});
 	}
+
+	test('RDA-874: a save job that ended while the transcriber still works is said at once', async () => {
+		const stopped = await drivePoll({ ok: true, data: { status: 2 } }, 4321, {
+			status: 'error',
+			error: 'the job deadline passed',
+		});
+		expect(panelText(stopped.status_panel)).toContain('not saved');
+		expect(stopped.scheduled).toEqual([]);
+		expect(stopped.busy).toEqual([false]);
+	});
+
+	test('RDA-868: the end of a server run keeps what is typed and not saved', async () => {
+		const run = await drivePoll(
+			{ ok: true, data: { status: 3 } },
+			4321,
+			{ status: 'done' },
+			{
+				pending: true,
+			},
+		);
+		expect(run.refreshes, 'a refresh rebuilds the editor').toEqual([]);
+		expect(run.status_panel.reports.at(-1)?.severity).toBe('warning');
+		expect(panelText(run.status_panel)).toContain('changes of yours that are not saved');
+		expect(run.busy).toEqual([false]);
+
+		// another language on screen: nothing of the run to show there
+		const other = await drivePoll(
+			{ ok: true, data: { status: 3 } },
+			4321,
+			{ status: 'done' },
+			{
+				shownLang: 'lg-eng',
+			},
+		);
+		expect(other.refreshes).toEqual([]);
+		expect(panelText(other.status_panel)).toBe('Process done');
+	});
+
+	test('RDA-950: the window that did not see the end gets its button back, and the outcome', async () => {
+		const run = await drivePoll(
+			{ ok: true, data: { status: 2 } },
+			4321,
+			{ status: 'running' },
+			{
+				second: { storedPid: null, job: { status: 'done' } },
+			},
+		);
+		expect(run.busy).toEqual([true, false]);
+		expect(run.button.classList.contains('disable')).toBe(false);
+		expect(panelText(run.status_panel)).toBe('Process done');
+		expect(run.refreshes).toHaveLength(1);
+
+		// a run of before the save job existed: no verdict to ask, the button all the same
+		const legacy = await drivePoll({ ok: true, data: { status: 2 } }, 4321, undefined, {
+			second: { storedPid: null },
+		});
+		expect(legacy.busy).toEqual([true, false]);
+		expect(panelText(legacy.status_panel)).toBe('Inactive');
+	});
+
+	test('RDA-950: a free button starts a run — its class is its only state', async () => {
+		const source = await Bun.file(CLIENT_SOURCE).text();
+		expect(source).not.toMatch(/button_automatic_transcription\.active/);
+	});
+
+	/** report_saved_run over a stubbed panel. */
+	async function savedReport(saved: Promise<unknown>) {
+		const status_panel = stubPanel();
+		const self: Record<string, unknown> = { get_tool_label: () => null };
+		const written = await renderModule.report_saved_run(self, status_panel, saved);
+		return { written, status_panel, self };
+	}
+
+	test('RDA-1019: only a SAVED browser run is reported as completed', async () => {
+		const saved = await savedReport(Promise.resolve(true));
+		expect(saved.written).toBe(true);
+		expect(saved.status_panel.reports.map((r) => r.severity)).toEqual(['success']);
+
+		const refused = await savedReport(Promise.reject(new Error('the save was refused')));
+		expect(refused.written).toBe(false);
+		expect(refused.status_panel.reports.map((r) => r.severity)).toEqual(['error']);
+
+		const result = { html: '<p>run</p>', lang: 'lg-spa' };
+		const declined = await savedReport(
+			Promise.reject(Object.assign(new Error('kept'), { kept_edits: true, run_result: result })),
+		);
+		expect(declined.status_panel.reports.map((r) => r.severity)).toEqual(['warning']);
+		expect(declined.self.declined_run).toEqual(result);
+	});
+
+	/** download_speaker_models over two models; `ends` answers each watched job. */
+	async function speakerDownload(answers: Record<string, unknown>, ends: Record<string, boolean>) {
+		const status_panel = stubPanel();
+		const watched: string[] = [];
+		await renderModule.download_speaker_models(
+			{
+				get_tool_label: () => null,
+				download_model: async (name: string) => answers[name] ?? { ok: true, data: {} },
+			},
+			['zz/segmentation', 'zz/embedding'],
+			{
+				status_panel,
+				watch: (model: string, _response: unknown, on_end: (ready: boolean) => void) => {
+					watched.push(model);
+					on_end(ends[model] ?? true);
+				},
+			},
+		);
+		return { status_panel, watched };
+	}
+
+	test('RDA-1418: every speaker model download is watched, and one failure is no success', async () => {
+		const both = await speakerDownload({}, {});
+		expect(both.watched).toEqual(['zz/segmentation', 'zz/embedding']);
+		expect(both.status_panel.reports.map((r) => r.severity)).toEqual(['success']);
+
+		// the FIRST one failed: its own watch says it, nothing says 'installed'
+		const failed = await speakerDownload({}, { 'zz/segmentation': false });
+		expect(failed.watched).toHaveLength(2);
+		expect(failed.status_panel.reports).toEqual([]);
+
+		// one start refused: named, and the other is still followed
+		const refused = await speakerDownload(
+			{ 'zz/segmentation': refusedEnvelope('tool.dependency_unavailable', 'no room') },
+			{},
+		);
+		expect(refused.watched).toEqual(['zz/embedding']);
+		expect(refused.status_panel.reports).toHaveLength(1);
+		expect(refused.status_panel.reports[0]).toMatchObject({
+			severity: 'error',
+			detail: 'model: zz/segmentation',
+		});
+	});
 
 	test('status 1 still clears the stale pid, reads Inactive and stops the spinner', async () => {
 		const run = await drivePoll({ ok: true, data: { status: 1 } });
@@ -960,11 +1138,20 @@ describe('ASR write-back (process_file port)', () => {
 		);
 	});
 
-	test('hasExistingTranscription: any item in the target lang blocks the save', () => {
+	test('hasExistingTranscription: any TEXT in the target lang blocks the save', () => {
 		expect(hasExistingTranscription([], 'lg-spa')).toBe(false);
 		expect(hasExistingTranscription([{ value: 'x', lang: 'lg-eng' }], 'lg-spa')).toBe(false);
-		// PHP: an object item is non-empty even with an empty value → skip.
-		expect(hasExistingTranscription([{ value: '', lang: 'lg-spa' }], 'lg-spa')).toBe(true);
+		// RDA-949: what a deleted text leaves behind is no transcription
+		for (const value of ['', null, undefined, '<p></p>', ' ']) {
+			expect(hasExistingTranscription([{ id: 1, value, lang: 'lg-spa' }], 'lg-spa')).toBe(false);
+		}
+		// a timecode alone is content
+		expect(
+			hasExistingTranscription(
+				[{ value: '<p>[TC_00:00:01.000_TC]</p>', lang: 'lg-spa' }],
+				'lg-spa',
+			),
+		).toBe(true);
 		expect(hasExistingTranscription([{ value: 'manual edit', lang: 'lg-spa' }], 'lg-spa')).toBe(
 			true,
 		);
@@ -1024,6 +1211,54 @@ describe('ASR write-back (process_file port)', () => {
 		});
 	});
 
+	test('RDA-305: a babel poll that times out or gets a 502 keeps waiting, and the finished transcript is saved', async () => {
+		// The REAL babel provider (no opts.provider): the engine routes to it.
+		const job = {
+			...pollJob,
+			status: {
+				...pollJob.status,
+				engine: 'babel_transcriber',
+				uri: 'https://93.184.216.34/',
+				avUrl: 'https://93.184.216.34/a.mp4',
+			},
+		};
+		const answers: (() => Response)[] = [
+			() => {
+				throw new Error('connection reset');
+			},
+			() => new Response('bad gateway', { status: 502 }),
+			() =>
+				Response.json({
+					result: { status: 3, transcription_data: { segments: [{ start: 0, text: 'hola' }] } },
+				}),
+		];
+		const originalFetch = globalThis.fetch;
+		globalThis.fetch = (async () => answers.shift()?.()) as unknown as typeof fetch;
+		const saves: unknown[] = [];
+		const run = () =>
+			pollTranscriptionCompletion(job, {
+				save: async (input) => {
+					saves.push(input);
+					return { saved: true, msg: 'OK' };
+				},
+				maxAttempts: 5,
+				sleep: async () => {},
+			});
+		try {
+			expect((await run()).ok).toBe(true);
+			expect(saves).toHaveLength(1);
+			// the server SAYING the job is not there still ends the wait at once
+			answers.push(
+				() => new Response('', { status: 404 }),
+				() => new Response('', { status: 500 }),
+			);
+			expect((await run()).ok).toBe(false);
+			expect(answers, 'a 404 is terminal: the second answer was never asked for').toHaveLength(1);
+		} finally {
+			globalThis.fetch = originalFetch;
+		}
+	});
+
 	test('poll: the save guard outcome propagates (skip is not a crash)', async () => {
 		const outcome = await pollTranscriptionCompletion(pollJob, {
 			provider: async () => ({
@@ -1038,7 +1273,21 @@ describe('ASR write-back (process_file port)', () => {
 		expect(outcome.msg).toContain('already has data');
 	});
 
-	test('poll: bounded — gives up loudly after maxAttempts, never throws', async () => {
+	test('RDA-874: a job of more than half an hour is waited for, and its transcript saved', async () => {
+		// no attempt bound, as in production: the lane deadline (the signal) is the only one
+		let polls = 0;
+		const outcome = await pollTranscriptionCompletion(pollJob, {
+			provider: async () =>
+				++polls <= 2000
+					? { status: 2 }
+					: { status: 3, transcription_data: { segments: [{ start: 0, text: 'x' }] } },
+			save: async () => ({ saved: true, msg: 'OK' }),
+			sleep: async () => {},
+		});
+		expect(outcome).toEqual({ ok: true, msg: 'OK' });
+	});
+
+	test('poll: a gate bound gives up loudly after maxAttempts, never throws', async () => {
 		const outcome = await pollTranscriptionCompletion(pollJob, {
 			provider: async () => ({ status: 2 }),
 			save: async () => ({ saved: true, msg: 'unreachable' }),
@@ -1206,6 +1455,13 @@ describe('model actions are admin-gated and catalog-bound', () => {
 		}
 	});
 
+	const verifyKnownModel = () =>
+		mustGet(tool.apiActions.verify_model, 'verify_model').handler({
+			options: { model: KNOWN_CATALOG_MODEL },
+			principal: admin,
+			userId: 1,
+		} as unknown as ToolActionContext);
+
 	test('verify_model judges a PINNED catalog model LOCALLY: wrong bytes → damaged + quarantined (no network)', async () => {
 		// P1-25: the catalog model has a repo pin (src/core/model_store/model_pins.json), so
 		// verification is a sha256 against it — no hub HEAD, nothing leaves the box.
@@ -1219,11 +1475,7 @@ describe('model actions are admin-gated and catalog-bound', () => {
 		const prior = process.env.DEDALO_AI_MODEL_STORE;
 		process.env.DEDALO_AI_MODEL_STORE = scratchStore;
 		try {
-			const verdict = await tool.apiActions.verify_model!.handler({
-				options: { model: KNOWN_CATALOG_MODEL },
-				principal: admin,
-				userId: 1,
-			} as unknown as ToolActionContext);
+			const verdict = await verifyKnownModel();
 			expect(verdict.ok).toBe(true);
 			const data = verdict.data as { state: string; quarantined: string[]; unverifiable: string[] };
 			expect(data.state).toBe('damaged');
@@ -1232,6 +1484,32 @@ describe('model actions are admin-gated and catalog-bound', () => {
 			expect(existsSync(`${modelDir}/config.json`)).toBe(false);
 			expect(existsSync(`${modelDir}/onnx/encoder_model_fp16.onnx`)).toBe(false);
 			expect(existsSync(`${scratchStore}/.quarantine/${KNOWN_CATALOG_MODEL}`)).toBe(true);
+		} finally {
+			if (prior === undefined) delete process.env.DEDALO_AI_MODEL_STORE;
+			else process.env.DEDALO_AI_MODEL_STORE = prior;
+		}
+	});
+
+	test('RDA-746: verify_model leaves a file it cannot READ in place and names it — never damaged', async () => {
+		const scratchStore = `${ROOT}/verify_store_unreadable`;
+		const modelDir = `${scratchStore}/${KNOWN_CATALOG_MODEL}`;
+		const target = `${modelDir}/config.json`;
+		mkdirSync(modelDir, { recursive: true });
+		// The pinned LENGTH: the length alone never convicts it, only its (unreadable) bytes could.
+		const size = readPinTable().models[KNOWN_CATALOG_MODEL]?.files['config.json']?.size ?? 0;
+		writeFileSync(target, 'x'.repeat(size), { mode: 0o000 });
+		const prior = process.env.DEDALO_AI_MODEL_STORE;
+		process.env.DEDALO_AI_MODEL_STORE = scratchStore;
+		try {
+			// root reads a 0000 file: then this leg has no unreadable file to judge
+			expect(process.getuid?.()).not.toBe(0);
+			const verdict = await verifyKnownModel();
+			const data = verdict.data as { state: string; quarantined: string[]; unreadable: string[] };
+			expect(data.state).not.toBe('damaged');
+			expect(data.quarantined).toEqual([]);
+			expect(data.unreadable).toEqual(['config.json']);
+			expect(existsSync(target)).toBe(true);
+			expect(existsSync(`${scratchStore}/.quarantine`)).toBe(false);
 		} finally {
 			if (prior === undefined) delete process.env.DEDALO_AI_MODEL_STORE;
 			else process.env.DEDALO_AI_MODEL_STORE = prior;
@@ -1465,6 +1743,31 @@ describe('backgroundRepairModel — deletes only what fails, restores only what 
 		expect(existsSync(`${REPAIR_STORE}/${MODEL}/onnx/encoder_model_q4.onnx`)).toBe(true);
 	});
 
+	test('RDA-340: an absent preprocessor_config.json the catalogue PINS is missing — fetched back, and a failure is a failure', async () => {
+		const PINNED = 'onnx-community/whisper-large-v3-turbo';
+		const at = `${REPAIR_STORE}/${PINNED}`;
+		const repair = (download: ReturnType<typeof recordingDownload>['download']) =>
+			backgroundRepairModel(ctx({ model: PINNED, dtype: DTYPE, kind: 'asr' }), { download });
+		try {
+			const lost = recordingDownload({ ok: true });
+			// (the stub writes under MODEL: PINNED's file stays absent, as after a lost download)
+			const refusal = await refusalOf(repair(lost.download));
+			expect(lost.asked[0]).toContain('preprocessor_config.json');
+			expect(refusal.message).toMatch(/still failing after repair:.*preprocessor_config\.json/);
+		} finally {
+			rmSync(at, { recursive: true, force: true });
+		}
+		// CONTROL: a model no pin speaks for may lack it
+		const { 'preprocessor_config.json': _absent, ...files } = healthyFiles();
+		seed(files);
+		const unpinned = recordingDownload();
+		const response = await backgroundRepairModel(ctx({ model: MODEL, dtype: DTYPE, kind: 'asr' }), {
+			download: unpinned.download,
+		});
+		expect(response.ok).toBe(true);
+		expect(unpinned.asked).toEqual([]);
+	});
+
 	test('a failed re-download reports result:false — never a success over a missing file', async () => {
 		const files = healthyFiles();
 		files['onnx/encoder_model_q4.onnx'] = '<!doctype html>';
@@ -1539,6 +1842,24 @@ describe('model sources report a real state, and a download cannot claim a broke
 		else process.env.DEDALO_AI_MODEL_STORE = priorStore;
 	});
 
+	test('no answer sends the browser to a public hub, whatever a retired line says (OQ-4)', async () => {
+		const prior = process.env.DEDALO_AI_MODEL_ALLOW_HUB;
+		process.env.DEDALO_AI_MODEL_ALLOW_HUB = 'true';
+		try {
+			const response = await tool.apiActions.get_model_sources!.handler({
+				options: {},
+				principal: admin,
+				userId: 1,
+			} as unknown as ToolActionContext);
+			const result = response.data as Record<string, unknown>;
+			expect(result.model_host).toBe('/dedalo/ai_models/');
+			expect(result).not.toHaveProperty('allow_hub');
+		} finally {
+			if (prior === undefined) delete process.env.DEDALO_AI_MODEL_ALLOW_HUB;
+			else process.env.DEDALO_AI_MODEL_ALLOW_HUB = prior;
+		}
+	});
+
 	test('the speaker pair answers per half, and `installed` follows those states', async () => {
 		const response = await tool.apiActions.get_model_sources!.handler({
 			options: {},
@@ -1552,16 +1873,19 @@ describe('model sources report a real state, and a download cannot claim a broke
 				models: { role: string; name: string; state: string }[];
 			} | null;
 		};
-		if (result.diarization === null) return; // this install declares no speaker model
+		// The tool ships both halves (register.json), so the panel names both; "no speaker
+		// model" is buildModelSourcesPayload's own case.
+		expect(result.diarization?.models.map(({ role, name }) => [role, name])).toEqual([
+			['segmentation', 'onnx-community/pyannote-segmentation-3.0'],
+			['embedding', 'onnx-community/wespeaker-voxceleb-resnet34-LM'],
+		]);
+		if (result.diarization === null) throw new Error('unreachable: asserted above');
 
 		// ONE ENTRY PER HALF, each with its own name and its own state — a single
 		// boolean could not say WHICH half was broken, so the remedy could not be
 		// aimed and repaired the selected ASR model instead.
-		expect(result.diarization.models.length).toBeGreaterThan(0);
 		for (const part of result.diarization.models) {
-			expect(typeof part.name).toBe('string');
 			expect(['ready', 'unverified', 'incomplete', 'damaged', 'missing']).toContain(part.state);
-			expect(['segmentation', 'embedding']).toContain(part.role);
 		}
 		// The empty scratch store: nothing is on disk, so nothing is runnable.
 		expect(result.diarization.installed).toBe(false);
@@ -1619,7 +1943,7 @@ describe('model sources report a real state, and a download cannot claim a broke
  * gated without a database and without a mock that could leak into another file.
  */
 describe('the degraded answer: absent means "cannot tell", never "none"', () => {
-	const base = { model_host: '/dedalo/ai_models/', allow_hub: false, store_ready: true };
+	const base = { model_host: '/dedalo/ai_models/', store_ready: true };
 
 	test('an unreadable catalog OMITS installed / models / diarization', () => {
 		const payload = buildModelSourcesPayload({ readable: false, asr: [], diarization: [] }, base);
@@ -2077,7 +2401,9 @@ describe('tool_transcription interrupted-run recovery', () => {
 
 	type Entry = { segments: unknown[]; updated?: number };
 	type PartialProbe = {
-		read_partials: (stored: unknown) => Record<string, Entry>;
+		read_partials: (stored: unknown, recording: string) => Record<string, Entry>;
+		recording_id: (media_component: unknown) => string;
+		audio_fingerprint: (samples: Float32Array) => string;
 		resume_seconds_of: (segments: unknown[]) => number;
 	};
 
@@ -2087,7 +2413,12 @@ describe('tool_transcription interrupted-run recovery', () => {
 	async function loadPartialProbe(): Promise<PartialProbe> {
 		const raw = await Bun.file(`${TOOL_DIR}/js/tool_transcription.js`).text();
 		const slices: string[] = [];
-		for (const name of ['read_partials', 'resume_seconds_of']) {
+		for (const name of [
+			'read_partials',
+			'resume_seconds_of',
+			'recording_id',
+			'audio_fingerprint',
+		]) {
 			const from = raw.indexOf(`export const ${name} = function(`);
 			const to = raw.indexOf(`}//end ${name}`, from);
 			if (from === -1 || to === -1) {
@@ -2097,7 +2428,9 @@ describe('tool_transcription interrupted-run recovery', () => {
 		}
 		const dir = PARTIAL_PROBE_DIR;
 		const probe = `${dir}/partials.probe.mjs`;
-		await Bun.write(probe, slices.join('\n'));
+		const age = raw.match(/const PARTIAL_MAX_AGE\s*=.*/)?.[0];
+		if (age === undefined) throw new Error('partial harness: PARTIAL_MAX_AGE is gone');
+		await Bun.write(probe, [age, ...slices].join('\n'));
 		return (await import(probe)) as unknown as PartialProbe;
 	}
 
@@ -2105,38 +2438,78 @@ describe('tool_transcription interrupted-run recovery', () => {
 
 	test('two models keep two partials — neither can overwrite the other', async () => {
 		const probe = await loadPartialProbe();
-		const partials = probe.read_partials({
-			partials: {
-				'Xenova/whisper-small': { segments: [{ start: 0, end: 2530 }], updated: 10 },
-				'Xenova/whisper-medium': { segments: [{ start: 0, end: 90 }], updated: 20 },
-			},
+		const slot = (end: number) => ({
+			segments: [{ start: 0, end }],
+			updated: Date.now(),
+			recording: 'zz_rec',
 		});
+		const partials = probe.read_partials(
+			{ partials: { 'Xenova/whisper-small': slot(2530), 'Xenova/whisper-medium': slot(90) } },
+			'zz_rec',
+		);
 		expect(Object.keys(partials).sort()).toEqual(['Xenova/whisper-medium', 'Xenova/whisper-small']);
 		// and the cursor offered is the one the worker will actually resume from
 		expect(probe.resume_seconds_of(partials['Xenova/whisper-small']!.segments)).toBe(2530);
 	});
 
-	test('a partial saved before the per-model store still resumes', async () => {
-		// The legacy single slot. An archivist whose run was interrupted the day
-		// before this change must not lose it to the migration.
+	test('RDA-1063: a partial of another recording, or too old, is never offered', async () => {
 		const probe = await loadPartialProbe();
-		const partials = probe.read_partials({
-			segments: [{ start: 0, end: 42 }],
-			model: 'Xenova/whisper-small',
-			updated: 7,
+		const av = (over: object) => ({
+			data: {
+				entries: [
+					{
+						original_file_name: 'interview.mp4',
+						files_info: [
+							{
+								quality: 'original',
+								file_exist: true,
+								file_name: 'zz.mp4',
+								file_size: 100,
+								file_time: { timestamp: '2026-01-01 10:00:00' },
+								...over,
+							},
+							// a derivative rebuilt meanwhile is the same recording
+							{ quality: '404', file_exist: true, file_name: 'zz.mp4', file_size: Math.random() },
+						],
+					},
+				],
+			},
 		});
-		expect(Object.keys(partials)).toEqual(['Xenova/whisper-small']);
-		expect(probe.resume_seconds_of(partials['Xenova/whisper-small']!.segments)).toBe(42);
+		const recording = probe.recording_id(av({}));
+		const stored = (updated: number, of: string | undefined = recording) => ({
+			partials: { 'zz/model': { segments: [{ start: 0, end: 42 }], updated, recording: of } },
+		});
+		const offered = (record: unknown, now: unknown) =>
+			Object.keys(probe.read_partials(record, probe.recording_id(now)));
+
+		expect(offered(stored(Date.now()), av({}))).toEqual(['zz/model']);
+		// the file was replaced: by another size, or the same size at another moment
+		expect(offered(stored(Date.now()), av({ file_size: 101 }))).toEqual([]);
+		expect(
+			offered(stored(Date.now()), av({ file_time: { timestamp: '2026-01-02 10:00:00' } })),
+		).toEqual([]);
+		// a fortnight, on the READ too
+		expect(offered(stored(Date.now() - 15 * 24 * 3600 * 1000), av({}))).toEqual([]);
+		// one that does not say which recording it is of, the single slot of old included
+		const { recording: _none, ...unnamed } = stored(Date.now()).partials['zz/model'];
+		expect(offered({ partials: { 'zz/model': unnamed } }, av({}))).toEqual([]);
+		expect(offered({ segments: [{ start: 0, end: 42 }], model: 'zz/model' }, av({}))).toEqual([]);
+
+		// and the samples themselves: one second of silence is not one second of speech
+		const speech = Float32Array.from({ length: 16000 }, (_, i) => Math.sin(i / 9) / 2);
+		expect(probe.audio_fingerprint(speech)).toBe(probe.audio_fingerprint(speech.slice()));
+		expect(probe.audio_fingerprint(speech)).not.toBe(
+			probe.audio_fingerprint(new Float32Array(16000)),
+		);
 	});
 
 	test('an empty or absent store offers nothing, and never throws', async () => {
 		const probe = await loadPartialProbe();
-		expect(probe.read_partials(null)).toEqual({});
-		expect(probe.read_partials({})).toEqual({});
+		expect(probe.read_partials(null, 'zz_rec')).toEqual({});
+		expect(probe.read_partials({}, 'zz_rec')).toEqual({});
 		// a slot emptied by a finished run is not an offer to resume
-		expect(probe.read_partials({ partials: { 'a/b': { segments: [], updated: 1 } } })).toEqual({});
-		// the legacy shape, already cleared
-		expect(probe.read_partials({ segments: [], model: null })).toEqual({});
+		const emptied = { segments: [], updated: Date.now(), recording: 'zz_rec' };
+		expect(probe.read_partials({ partials: { 'a/b': emptied } }, 'zz_rec')).toEqual({});
 	});
 
 	test('the run writes its own slot only, and finish clears only its own', async () => {
@@ -2193,5 +2566,263 @@ describe('tool_transcription interrupted-run recovery', () => {
 		// get_server_status re-polls it, so a warning there would be a lie.
 		const serverRun = source.indexOf('automatic_transcription_server = async function');
 		expect(source.slice(serverRun, serverRun + 3000)).not.toContain('arm_unload_guard');
+	});
+});
+
+/**
+ * THE BROWSER RUN ITSELF, driven: tools/tool_transcription/js/tool_transcription.js with its
+ * core imports stubbed and a worker, an audio decoder and a server of this file's own.
+ */
+describe('tool_transcription browser run (automatic_transcription)', () => {
+	const RUN_PROBE_DIR = scratchDir('run_probe');
+	const TOOL = join(import.meta.dir, '../../tools/tool_transcription');
+	// biome-ignore lint/suspicious/noExplicitAny: untyped browser module.
+	let run: any;
+
+	beforeAll(async () => {
+		await installClientEnvelopeHelpers();
+		const raw = await Bun.file(`${TOOL}/js/tool_transcription.js`).text();
+		const names: string[] = [];
+		const source = raw
+			.replace(
+				/^\t+import \{([^}]*)\} from '(?:\.\.\/\.\.\/|\.\/render_)[^']*'$/gm,
+				(_all, list) => {
+					names.push(...list.split(',').map((name: string) => name.trim()));
+					return '';
+				},
+			)
+			.replaceAll("from '../transcribers/", `from '${TOOL}/transcribers/`)
+			.replaceAll("from './", `from '${TOOL}/js/`);
+		const probe = `${RUN_PROBE_DIR}/run.probe.mjs`;
+		await Bun.write(probe, `const { ${names.join(', ')} } = globalThis.zz_run_core;\n${source}`);
+		const noop = () => {};
+		// biome-ignore lint/suspicious/noExplicitAny: browser globals.
+		const g = globalThis as any;
+		g.zz_run_core = {
+			...clientHelpers,
+			drain_body: noop,
+			error_text: g.error_text,
+			dd_console: noop,
+			get_json_langs: async () => [],
+			create_source: () => ({}),
+			tool_common: { prototype: {} },
+			common: { prototype: {} },
+			instance_scope: () => ({ add: () => noop }),
+			ui: { set_button_busy: noop },
+			data_manager: {
+				request: async (options: { body: { action: string; source: unknown } }) =>
+					run.serve(options),
+				get_local_db_data: async () => run.stored,
+				set_local_db_data: (record: unknown) => {
+					run.stored = record;
+				},
+			},
+		};
+		run = { module: await import(probe) };
+	});
+	afterAll(() => {
+		// biome-ignore lint/suspicious/noExplicitAny: browser globals.
+		(globalThis as any).zz_run_core = undefined;
+		removeScratchDir(RUN_PROBE_DIR);
+	});
+
+	/**
+	 * One run. `cancel` names the wait during which Cancel is pressed; `stored` is the partial
+	 * record of an interrupted run. Answers what the worker received and the panel showed.
+	 */
+	async function drive(options: {
+		lang?: string;
+		langs?: { dd_lang: string; tld2: string }[];
+		cancel?: 'prepare' | 'sources' | 'decode';
+		stored?: unknown;
+	}) {
+		// biome-ignore lint/suspicious/noExplicitAny: browser globals the module reads free.
+		const g = globalThis as any;
+		const prior = {
+			window: g.window,
+			Worker: g.Worker,
+			AudioContext: g.AudioContext,
+			fetch: g.fetch,
+			page_globals: g.page_globals,
+			SHOW_DEVELOPER: g.SHOW_DEVELOPER,
+		};
+		const posted: { action: string; options?: Record<string, unknown> }[] = [];
+		const actions: string[] = [];
+		const status_panel = stubPanel();
+		const { tool_transcription } = run.module;
+		const self = Object.create(tool_transcription.prototype);
+		let accepted: unknown = null;
+		const press = (at: string) => {
+			if (options.cancel === at) accepted = self.abort_transcription();
+		};
+		class StubWorker {
+			onmessage: ((event: { data: unknown }) => void) | null = null;
+			postMessage(message: { action: string; options?: Record<string, unknown> }) {
+				posted.push(message);
+				if (message.action === 'transcribe') {
+					this.onmessage?.({
+						data: { status: 'end', data: { segments: [{ start: 0, end: 1, text: 'run' }] } },
+					});
+				}
+			}
+			terminate() {}
+		}
+		run.stored = options.stored ?? null;
+		run.serve = async (request: { body: { action: string; source: unknown } }) => {
+			actions.push(request.body.action);
+			await Promise.resolve();
+			// the first request prepares the audio; the only other one deletes it
+			if (actions.length === 1) press('prepare');
+			return { ok: true, data: '/zz.wav' };
+		};
+		Object.assign(self, {
+			media_component: {
+				section_tipo: 'test3',
+				section_id: 1,
+				tipo: 'test94',
+				data: { entries: [{}] },
+			},
+			transcription_component: { tipo: 'test17', lang: options.lang ?? 'lg-spa' },
+			json_langs: options.langs ?? [{ dd_lang: 'lg-spa', tld2: 'es' }],
+			get_tool_label: () => null,
+			get_model_sources: async () => {
+				press('sources');
+				return { ok: true, data: { store_ready: true } };
+			},
+		});
+		g.window = {
+			page_globals: { user_id: 7 },
+			addEventListener: () => {},
+			removeEventListener: () => {},
+		};
+		g.page_globals = { user_id: 7 };
+		g.SHOW_DEVELOPER = false;
+		g.Worker = StubWorker;
+		g.AudioContext = class {
+			async decodeAudioData() {
+				press('decode');
+				return { getChannelData: () => new Float32Array(1600) };
+			}
+			async close() {}
+		};
+		g.fetch = async () => new Response(new ArrayBuffer(8));
+		try {
+			const result = await self.automatic_transcription({
+				transcriber_engine: 'zz_browser',
+				transcriber_quality: 'zz/model',
+				source_lang: options.lang ?? 'lg-spa',
+				nodes: { status_panel, button_automatic_transcription: stubNode('disable') },
+			});
+			return { result, posted, actions, status_panel, accepted, self };
+		} finally {
+			Object.assign(g, prior);
+		}
+	}
+
+	test('a run reaches the worker in the language of the recording, and returns its text', async () => {
+		const done = await drive({});
+		expect(done.posted.map((message) => message.action)).toEqual(['transcribe']);
+		expect(done.posted[0]?.options?.language).toBe('es');
+		expect(done.result).toHaveLength(1);
+		// nothing to cancel once it ended
+		expect(done.self.abort_transcription()).toBe(false);
+
+		// a language lang.json lacks and the models know
+		const yoruba = await drive({ lang: 'lg-yor' });
+		expect(yoruba.posted[0]?.options?.language).toBe('yo');
+	});
+
+	test('RDA-1417: an unknown language, or an unread list, starts nothing — never English', async () => {
+		const unknown = await drive({ lang: 'lg-que', langs: [{ dd_lang: 'lg-que', tld2: 'qu' }] });
+		const unread = await drive({ langs: [] });
+		for (const refused of [unknown, unread]) {
+			expect(refused.result).toBe(false);
+			expect(refused.posted).toEqual([]);
+			expect(refused.actions, 'the audio was prepared for nothing').toEqual([]);
+			expect(panelIsError(refused.status_panel)).toBe(true);
+		}
+		expect(unknown.status_panel.reports[0]?.message).toContain('lg-que');
+	});
+
+	for (const cancel of ['prepare', 'sources', 'decode'] as const) {
+		test(`RDA-1371: a Cancel pressed while waiting (${cancel}) ends the run with nothing to save`, async () => {
+			const stored = { partials: { 'zz/other': { segments: [1], updated: 1 } } };
+			const cancelled = await drive({ cancel, stored });
+			expect(cancelled.accepted).toBe(true);
+			expect(cancelled.result).toBe(false);
+			expect(cancelled.posted.filter((message) => message.action !== 'abort')).toEqual([]);
+			expect(cancelled.actions, 'the prepared audio is deleted').toHaveLength(2);
+			expect(cancelled.status_panel.reports.map((r) => r.severity)).toEqual(['warning']);
+			expect(cancelled.status_panel.reports[0]?.message).toContain('cancelled');
+			expect(run.stored, 'an interrupted run is kept').toEqual(stored);
+		});
+	}
+
+	test('RDA-1063: an interrupted run resumes over the same samples only', async () => {
+		const { recording_id, audio_fingerprint } = run.module;
+		const recording = recording_id({ data: { entries: [{}] } });
+		const slot = (audio: string) => ({
+			partials: {
+				'zz/model': { segments: [{ start: 0, end: 42 }], updated: Date.now(), recording, audio },
+			},
+		});
+		const same = await drive({ stored: slot(audio_fingerprint(new Float32Array(1600))) });
+		expect(same.posted[0]?.options?.resume_seconds).toBe(42);
+
+		const other = await drive({ stored: slot('1600_1') });
+		expect(other.posted[0]?.options?.resume_seconds).toBe(0);
+		expect(other.posted[0]?.options?.resume_segments).toBeUndefined();
+		expect(other.status_panel.reports.map((r) => r.severity)).toEqual(['warning']);
+	});
+
+	test('RDA-949: a lost save job is not "saved" over what a deleted text leaves behind', async () => {
+		await loadClientPoller();
+		// biome-ignore lint/suspicious/noExplicitAny: browser globals the module reads free.
+		const g = globalThis as any;
+		const prior = g.has_pending_edit;
+		const priorBroadcast = g.broadcast_record_save;
+		g.has_pending_edit = () => false;
+		g.broadcast_record_save = () => {};
+		const verdict = async (value: string) => {
+			const self = Object.create(run.module.tool_transcription.prototype);
+			self.get_background_job_status = async () => refusedEnvelope('tool.job_not_found', 'gone');
+			self.transcription_component = {
+				lang: 'lg-spa',
+				status: 'rendered',
+				data: { entries: [{ id: 1, lang: 'lg-spa', value }] },
+				refresh: async () => true,
+			};
+			const job = { background_job_id: 'zz_job', lang: 'lg-spa' };
+			return renderModule.saved_by_server_job(self, job);
+		};
+		try {
+			expect(await verdict('<p></p>')).toMatchObject({ running: false, saved: false });
+			expect(await verdict('<p>text</p>')).toMatchObject({ running: false, saved: true });
+		} finally {
+			g.has_pending_edit = prior;
+			g.broadcast_record_save = priorBroadcast;
+		}
+	});
+
+	test('RDA-949: the page and the save agree on what an empty transcription is', () => {
+		const { tool_transcription } = run.module;
+		for (const value of [
+			'',
+			' ',
+			'<p></p>',
+			'<p> </p>',
+			'<br data-mce-bogus="1">',
+			'x',
+			'[TC_00:00:01.000_TC]',
+		]) {
+			const self = Object.create(tool_transcription.prototype);
+			const item = { id: 1, lang: 'lg-spa', value };
+			self.transcription_component = {
+				lang: 'lg-spa',
+				status: 'rendered',
+				data: { entries: [item] },
+			};
+			expect(self.holds_transcription(), value).toBe(hasExistingTranscription([item], 'lg-spa'));
+		}
 	});
 });

@@ -2112,7 +2112,7 @@ const render_changes_files_selector = function (options) {
 * builds a visual change-log panel.  Each change entry renders:
 *   - A breadcrumb path (`parents_labels`) showing the ancestry chain, with
 *     the root `dd1` entry filtered out for readability.
-*   - A clickable `section_label` div.  When clicked (`mouseup`):
+*   - A clickable `section_label` div.  When activated (click, Enter, Space):
 *       1. Writes `false` to `data_manager.set_local_db_data` for every parent
 *          and the section itself under the key `security_acccess_<tipo>`.
 *          Setting these keys to `false` instructs `ui.collapse_toggle_track`
@@ -2125,10 +2125,6 @@ const render_changes_files_selector = function (options) {
 *          layout jump; clears `minHeight` after ~1.5 s via `setTimeout`.
 *   - A `children_container` `ul` listing the newly added child ontology
 *     elements (informational only — not interactive).
-*
-* (!) The `mouseup` event is used instead of `click` to ensure the handler
-* fires even when the pointer moves slightly between press and release —
-* intentional behaviour in the original code.
 *
 * @param {Object} options - configuration bag
 * @param {Array} options.changes_data - array of change objects, each:
@@ -2181,7 +2177,7 @@ const render_changes_data = function (options) {
 			// when the user click into the section label active all parent nodes and the section
 			// open all nodes and load the section to show all components.
 			// this event show the tree as if the user had clicked on the path items (open the tree nodes)
-			const mouseup_handler = async (e) => {
+			const activate_handler = async (e) => {
 				e.stopPropagation()
 
 				const section_tipo = current_section.section.tipo
@@ -2230,7 +2226,7 @@ const render_changes_data = function (options) {
 						ul.style.minHeight = ''
 					}, 1500);
 			}
-			section_label.addEventListener('mouseup', mouseup_handler)
+			make_activable(section_label, {on_activate : activate_handler})
 
 		// children
 		// show the children additions

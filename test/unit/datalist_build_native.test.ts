@@ -40,14 +40,17 @@
  * DB is shared and other section rows come and go.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { RequestBudget, runWithRequestBudget } from '../../src/core/api/request_budget.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import {
 	clearDatalistCache,
 	type DatalistItem,
 	getDatalist as getComponentDatalist,
+	getRelationListValue,
 	probeDatalistSize,
 } from '../../src/core/relations/datalist.ts';
+import * as configBuild from '../../src/core/relations/request_config/build.ts';
 import { fireSaveEvent } from '../../src/core/section_record/save_event.ts';
 import { PROFILE_TOOLS_COMPONENT } from '../../src/core/tools/ontology_map.ts';
 
@@ -590,6 +593,78 @@ describe('getDatalist — the cache', () => {
 			LATE_ID,
 		]);
 		await fireSaveEvent(SECTION);
+	});
+});
+
+describe('a list read matches its rows against one list (RDA-229)', () => {
+	const pick = (id: number) => ({ section_tipo: SECTION, section_id: id });
+	const recordFilter = [
+		{
+			source: 'component_data',
+			value: [{ q: MARKER_DDO, path: [{ section_tipo: SECTION, component_tipo: MARKER_DDO }] }],
+		},
+	];
+
+	/** The labels 20 rows get in one emission, and the config builds they cost. */
+	async function twentyRows(tipo: string, props: unknown) {
+		const builds = spyOn(configBuild, 'buildRequestConfigForElement');
+		const emission = {};
+		const budget = new RequestBudget();
+		try {
+			const labels = await runWithRequestBudget(budget, async () => {
+				const rows: string[][] = [];
+				for (let row = 1; row <= 20; row += 1) {
+					rows.push(
+						await getRelationListValue(
+							tipo,
+							props,
+							{ section_tipo: SECTION, section_id: row },
+							LANG,
+							[pick(929010), pick(929001), pick(929010)],
+							emission,
+						),
+					);
+				}
+				return rows;
+			});
+			const own = builds.mock.calls.filter((call) => call[1].ownerTipo === tipo).length;
+			return { labels, builds: own, spent: budget.spent };
+		} finally {
+			builds.mockRestore();
+		}
+	}
+
+	test('twenty rows name the list once; a filter that reads the record is named per row', async () => {
+		await seedOptions();
+		clearDatalistCache();
+		const plain = await twentyRows('zzdlrows1', properties({}));
+		// list order, each pick once — and three picks charged per row
+		expect(plain.labels).toEqual(Array.from({ length: 20 }, () => ['Item 1', 'Item 10']));
+		expect(plain.builds).toBe(1);
+		expect(plain.spent).toBeGreaterThanOrEqual(60);
+		const perRecord = await twentyRows('zzdlrows2', properties({ fixedFilter: recordFilter }));
+		expect(perRecord.builds).toBe(20);
+	});
+
+	test('an option is read once for the whole list, not once per row', async () => {
+		await seedOptions();
+		clearDatalistCache();
+		const props = properties({});
+		const owner = { section_tipo: SECTION, section_id: null };
+		const [first] = await getDatalist('zzdlrows3', props, owner, LANG);
+		let reads = 0;
+		const value = first?.value;
+		Object.defineProperty(first as object, 'value', {
+			get: () => {
+				reads += 1;
+				return value;
+			},
+		});
+		for (let row = 0; row < 20; row += 1) {
+			await getRelationListValue('zzdlrows3', props, owner, LANG, [pick(929001)]);
+		}
+		expect(reads).toBe(1);
+		clearDatalistCache();
 	});
 });
 

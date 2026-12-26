@@ -56,8 +56,9 @@ render_serve_ontology.prototype.list = async function (options) {
  */
 const get_content_data_edit = function (self) {
 	const serving = self.value || {};
-	const ready =
-		serving.enabled === true && serving.has_server_code === true && serving.cors_enabled === true;
+	// CORS is no part of it: a client's SERVER asks for the manifest (beta.11 on); only the
+	// panels of clients up to 7.0.0-beta.10 ask from the browser
+	const ready = serving.enabled === true && serving.has_server_code === true;
 
 	const content_data = ui.create_dom_element({
 		element_type: 'div',
@@ -117,6 +118,7 @@ const get_content_data_edit = function (self) {
 		},
 		{
 			ok: serving.cors_enabled === true,
+			optional: true,
 			k: 'DEDALO_CORS_ALLOWED_ORIGINS',
 			v:
 				serving.cors_enabled === true
@@ -124,7 +126,7 @@ const get_content_data_edit = function (self) {
 					: get_label.serve_ontology_state_not_set || 'not set',
 			d:
 				get_label.serve_ontology_key_cors_info ||
-				'Clients call this server from their browser, so their origin must be allowed. <code>["*"]</code> opens it to any origin; list the client origins instead when you know them.',
+				'Optional: only to serve clients of 7.0.0-beta.10 or earlier, which ask from their browser; later ones ask server to server. <code>["*"]</code> opens it to any origin; list the client origins instead when you know them.',
 		},
 	];
 	const list = ui.create_dom_element({
@@ -135,7 +137,7 @@ const get_content_data_edit = function (self) {
 	checks.forEach((check) => {
 		const row = ui.create_dom_element({
 			element_type: 'div',
-			class_name: check.ok ? 'chk on' : 'chk off',
+			class_name: `chk ${check.ok ? 'on' : 'off'}${check.optional ? ' optional' : ''}`,
 			parent: list,
 		});
 		ui.create_dom_element({
@@ -168,7 +170,6 @@ const get_content_data_edit = function (self) {
 		text_content: [
 			'IS_AN_ONTOLOGY_SERVER=true',
 			'ONTOLOGY_SERVERS=[{"name":"A client","url":"https://client.example.org/dedalo/core/api/v1/json/","code":"xx-myspecialcode-xxx"}]',
-			'DEDALO_CORS_ALLOWED_ORIGINS=["*"]',
 		].join('\n'),
 		parent: content_data,
 	});

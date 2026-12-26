@@ -318,6 +318,7 @@ describe('planner', () => {
 			'7.0.2 schema',
 			'7.1.0 ontology',
 			'7.1.0 data',
+			'7.1.0 ancillary', // no release declared one: the swap owes it (RDA-088)
 		]);
 		expect(plan.from.model).toBe('7.0.0');
 		expect(plan.to.model).toBe('7.1.0');
@@ -337,7 +338,7 @@ describe('planner', () => {
 		expect(refusal('not-a-version')).toMatchObject({ ok: false, refusal: 'release_unreadable' });
 	});
 
-	test('the same triple is a code-only run (prerelease → stable, a developer build); the walk’s plans are journaled', () => {
+	test('the same triple runs the swap and what every swap owes (prerelease → stable, a developer build; RDA-088); the walk’s plans are journaled', () => {
 		const same = planRun({
 			installedRelease: '7.0.2-beta.1',
 			installedData: [7, 0, 0],
@@ -351,6 +352,7 @@ describe('planner', () => {
 			expect(same.plan).toEqual([
 				{ release: '7.0.2', step: { kind: 'code' } },
 				{ release: '7.0.2', step: { kind: 'schema' } },
+				{ release: '7.0.2', step: { kind: 'ancillary' } },
 			]);
 		const walked = planRun({
 			installedRelease: '7.0.0',
@@ -362,6 +364,71 @@ describe('planner', () => {
 		if (!walked.ok) throw new Error('planned walk refused');
 		expect(Object.keys(walked.releasePlans).sort()).toEqual(['7.0.1', '7.0.2', '7.1.0']);
 		expect(createRunJournal(walked).release_plans['7.1.0']?.compat).toBe('incompatible');
+	});
+
+	test('RDA-717: a nightly left behind still owes its release’s data; a run to a nightly leaves it for the tag', () => {
+		const phases = (
+			installedRelease: string,
+			target: string,
+			extra: Partial<Parameters<typeof planRun>[0]> = {},
+		) => {
+			const plan = planRun({
+				installedRelease,
+				installedData: [7, 0, 0],
+				target,
+				plans: CATALOG,
+				...extra,
+			});
+			if (!plan.ok) throw new Error(`${installedRelease} → ${target}: ${plan.refusal}`);
+			return {
+				data: plan.to.data,
+				kinds: plan.plan.map(({ release, step }) => `${release} ${step.kind}`),
+			};
+		};
+		const tagged = { targetData: [7, 1, 0] };
+		for (const target of ['7.1.0', '7.1.0-beta.1']) {
+			const left = phases('7.1.0-dev', target, tagged);
+			expect(left.data, target).toBe('7.1.0');
+			expect(left.kinds, target).toContain('7.1.0 data');
+			expect(left.kinds, target).toContain('7.1.0 ontology');
+		}
+		// the nightly's own rebuild, and a run TO a nightly, move no data — whatever the master says
+		for (const from of ['7.1.0-dev', '7.0.2']) {
+			const to = phases(from, '7.1.0-dev', tagged);
+			expect(to.data, from).toBe('7.0.0');
+			expect(
+				to.kinds.filter((kind) => kind.endsWith(' data')),
+				from,
+			).toEqual([]);
+			expect(to.kinds, from).toContain('7.1.0-dev code');
+		}
+	});
+
+	test('RDA-1735: a database its prerelease already moved is ahead of the nightly — refused before the swap', () => {
+		const to = (target: string, installedRelease: string, installedData: number[]) =>
+			planRun({ installedRelease, installedData, target, plans: CATALOG });
+		const refused = to('7.1.0-dev', '7.1.0-beta.1', [7, 1, 0]);
+		expect(refused).toMatchObject({ ok: false, refusal: 'data_ahead' });
+		expect(refused).toMatchObject({
+			detail: expect.stringContaining('7.1.0-dev works on 7.0.0'),
+		});
+		// the next prerelease, the release, and a nightly ABOVE the data release all carry it
+		const tagged = {
+			...CATALOG,
+			'7.1.1': { ...CATALOG['7.0.1'], version: '7.1.1' } as ReleasePlan,
+		};
+		for (const target of ['7.1.0-beta.2', '7.1.0', '7.1.1-dev']) {
+			const plan = planRun({
+				installedRelease: '7.1.0-beta.1',
+				installedData: [7, 1, 0],
+				target,
+				targetData: [7, 1, 0],
+				plans: tagged,
+			});
+			expect(plan, target).toMatchObject({ ok: true, to: { data: '7.1.0' } });
+		}
+		// a release without a data step: its nightly is taken (S5)
+		expect(to('7.0.2-dev', '7.0.2-beta.1', [7, 0, 0])).toMatchObject({ ok: true });
 	});
 });
 
@@ -441,11 +508,34 @@ describe('post-verify', () => {
 		recordedHashes: async () => [{ version: '0001_a.sql', sha256: migrationSha256('A') }],
 		ledger: async () => ledger,
 		installedDataVersion: async () => [7, 1, 0],
+		engineDataVersion: () => [7, 1, 0],
 		hostUnits: async () => ({ kind: 'not_systemd' as const }),
 		bootedTree: () => ({ release: '7.1.0', digest: null }),
 		...overrides,
 	});
 	const journal = { ...journalOf([]), to: { release: '7.1.0', data: '7.1.0', model: '7.1.0' } };
+
+	test('RDA-717: the target tree’s own data version decides too — a plan that missed its data step is not VERIFIED', async () => {
+		const swapped = {
+			...journalOf([{ release: '7.1.0', step: { kind: 'code' } }]),
+			to: { release: '7.1.0', data: '7.0.0', model: '7.0.0' },
+		};
+		const at = (engine: number[]) =>
+			verifyRun(
+				swapped,
+				reads({
+					installedDataVersion: async () => [7, 0, 0],
+					engineDataVersion: () => engine,
+				}),
+			);
+		const verdict = async (engine: number[]) =>
+			(await at(engine)).verdicts.find((v) => v.id === 'data_version');
+		expect((await verdict([7, 0, 0]))?.ok).toBe(true);
+		expect(await verdict([7, 1, 0])).toMatchObject({
+			ok: false,
+			detail: "database 7.0.0, target 7.0.0, this release's code 7.1.0",
+		});
+	});
 
 	test('every predicate ok → VERIFIED (a target from the SHIPPED catalog)', async () => {
 		// data_model reads the shipped catalog (version_contract.ts dataModelOf), so
@@ -567,6 +657,37 @@ describe('post-verify', () => {
 		expect(handCurrent.offer).toBeUndefined();
 		expect(handCurrent.detail).toContain('already on this release');
 		expect(handCurrent.detail).not.toContain('before adopting');
+		// RDA-1047: installed by hand — no install record, so the command would refuse it: what is
+		// owed, each with the manual's remedy, and no command
+		const byHand = await of({
+			kind: 'hand_installed',
+			instance: 'zzhu',
+			templates: ['dedalo-ts@.service'],
+			copies: ['/etc/nginx/dedalo/zzhu/media_protection.conf'],
+			manifest: 'predates_plan',
+		});
+		expect(byHand).toMatchObject({ ok: true, notice: true });
+		expect(byHand.offer).toBeUndefined();
+		expect(byHand.detail).not.toContain('--refresh-units');
+		for (const said of [
+			'dedalo-ts@.service',
+			'/etc/nginx/dedalo/zzhu/media_protection.conf',
+			'keeps serving the old gate',
+			'`planned`',
+			'docs/install/manual_install.md',
+		])
+			expect(byHand.detail).toContain(said);
+		const byHandBefore = await of({
+			kind: 'hand_installed',
+			instance: 'zzhu',
+			templates: [],
+			copies: [],
+			manifest: 'none',
+		});
+		expect(byHandBefore).toMatchObject({ ok: true, notice: true });
+		expect(byHandBefore.offer).toBeUndefined();
+		expect(byHandBefore.detail).toContain('ReadWritePaths=');
+		expect(byHandBefore.detail).toContain('host_units');
 		// the manifest named but unreadable: ok, no command to offer (the engine names the script)
 		const unreadable = await of({
 			kind: 'manifest_unreadable',
@@ -666,6 +787,20 @@ describe('post-verify', () => {
 			instance: 'zzhu',
 			refresh: expect.stringContaining('--instance zzhu'),
 		});
+		// RDA-1047: the same instance made from the hand-install page of beta.6 to beta.8, which
+		// wrote no manifest: its drop-in's stamp says so — no command, its record does not exist
+		const handDropin = join(SYSTEMD_DIR, 'dedalo-ts@zzhu.service.d', '10-dedalo-install.conf');
+		files.set(handDropin, '# dedalo-install zzhu manual\n[Service]\nUser=zzhu\n');
+		expect(await underUnit('dedalo-ts@zzhu.service')).toEqual({
+			kind: 'hand_installed',
+			instance: 'zzhu',
+			templates: [...UNIT_TEMPLATES].sort(),
+			copies: [],
+			manifest: 'none',
+		});
+		files.set(handDropin, '# dedalo-install zzhu 0a1b2c3d\n[Service]\nUser=zzhu\n');
+		expect(await underUnit('dedalo-ts@zzhu.service')).toMatchObject({ kind: 'legacy' });
+		files.delete(handDropin);
 		// a hand-deployed unit (dots — INSTANCE_PATTERN refuses it, so no install record,
 		// no re-render can serve it) or a foreign unit: `hand_managed`, offered NO command
 		expect(await underUnit('dedalo-ts@master7.dedalo.dev.service')).toEqual({
@@ -824,6 +959,35 @@ describe('post-verify', () => {
 			path: manifest,
 			refresh,
 		});
+		files.set(manifest, withPlan);
+		// RDA-1047: the same host, its manifest stamped by the hand-install page: current owes
+		// nothing; a stale template, a stale copy and a missing plan are one state, no command
+		const byHand = (patch: object) =>
+			files.set(manifest, JSON.stringify({ ...JSON.parse(withPlan), stamp: 'manual', ...patch }));
+		byHand({});
+		expect(await readHostUnitsState({ manifestPath: manifest, readText, source })).toEqual({
+			kind: 'current',
+		});
+		byHand({ planned: undefined });
+		const server = join(SYSTEMD_DIR, 'dedalo-ts@.service');
+		const rendered = files.get(server) as string;
+		files.set(server, `${rendered}# earlier\n`);
+		expect(
+			await readHostUnitsState({
+				manifestPath: manifest,
+				readText,
+				source,
+				servedRules: () => ({ kind: 'none' }),
+				servedApacheRules: apache(true),
+			}),
+		).toEqual({
+			kind: 'hand_installed',
+			instance: manifestInstance,
+			templates: ['dedalo-ts@.service'],
+			copies: [apacheConf],
+			manifest: 'predates_plan',
+		});
+		files.set(server, rendered);
 		files.set(manifest, withPlan);
 		// the placeholder law: a render for ANY PostgreSQL unit name is this release's; another
 		// unit name, or one extra byte, is not (no host fact decides)
@@ -1097,6 +1261,29 @@ describe('post-verify', () => {
 		expect(schemaOf(drifted)).toMatchObject({
 			detail: expect.stringContaining('hash differs from the ledger: 0001_a.sql'),
 		});
+		// RDA-391: a migration this release does not ship (what a code rollback leaves)
+		const foreign = reads({
+			recordedHashes: async () => [
+				{ version: '0001_a.sql', sha256: migrationSha256('A') },
+				{ version: '0099_later.sql', sha256: 'e'.repeat(64) },
+			],
+		});
+		const noCode = { ...journal, plan: journal.plan.filter((entry) => entry.step.kind !== 'code') };
+		const withCode = {
+			...journal,
+			plan: [{ release: '7.0.1', step: { kind: 'code' as const } }, ...noCode.plan],
+		};
+		for (const [run, ok] of [
+			[noCode, true],
+			[withCode, false],
+		] as const) {
+			const verdict = schemaOf(await verifyRun(run, foreign));
+			expect(verdict).toMatchObject({
+				ok,
+				detail: expect.stringContaining('not in this one: 0099_later.sql'),
+			});
+			expect(verdict).not.toMatchObject({ detail: expect.stringContaining('hash differs') });
+		}
 		const behind = await verifyRun(journal, reads({ installedDataVersion: async () => [7, 0, 0] }));
 		expect(behind.verdicts.find((v) => v.id === 'data_version')?.ok).toBe(false);
 		const broken = await verifyRun(

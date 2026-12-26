@@ -325,7 +325,7 @@ A TM row is written by the **callers**, after a successful save, through
 1. **`src/core/section/record/save_component.ts`** — after the component's new
    data is persisted, it builds a `TimeMachineEntry` (`sectionTipo`, `sectionId`,
    `componentTipo`, `lang`, `userId`, `data`) and calls
-   `recordTimeMachine(entry, nowDbTimestamp())`. For a **lang-sliced** translatable
+   `recordTimeMachine(entry, dbTimestamp())`. For a **lang-sliced** translatable
    component (`component_input_text`, `component_text_area`…) the snapshot is the
    **current-lang slice**, not the whole value. An unsliced model (every relation
    component, whatever its `translatable` flag) writes its whole value in one
@@ -340,7 +340,8 @@ A TM row is written by the **callers**, after a successful save, through
    back-fill pair described below.
 
 ```typescript
-import { recordTimeMachine, nowDbTimestamp } from '../db/time_machine.ts';
+import { dbTimestamp } from '../db/db_timestamp.ts';
+import { recordTimeMachine } from '../db/time_machine.ts';
 
 await recordTimeMachine(
   {
@@ -351,7 +352,7 @@ await recordTimeMachine(
     userId,
     data: tmSnapshot,
   },
-  nowDbTimestamp(),
+  dbTimestamp(),
 );
 ```
 
@@ -460,12 +461,11 @@ not a save through the `tm`-mode component.
 | function | purpose |
 | --- | --- |
 | `readTimeMachineRow(tmRowId)` | Read one row by its `matrix_time_machine` primary key, or `null`. |
-| `readTimeMachineHistory(sourceSectionTipo, sourceSectionId, componentTipo, limit?)` | A component's change history on one source record, newest first (`ORDER BY timestamp DESC`). |
+| `readTimeMachineHistory(sourceSectionTipo, sourceSectionId, componentTipo, limit?)` | A component's change history on one source record, newest first (`ORDER BY id DESC`, never by the wall clock: a daylight-saving change or a corrected clock can put two timestamps in the wrong order). |
 | `recordTimeMachine(entry, timestamp)` | Insert one ordinary (visible) audit row. No-ops for `section_id <= 0` or an excluded section tipo. Never used for a bulk save. |
 | `recordBulkPair(entry)` | A bulk save's undo pair: the hidden BEFORE row, then the visible after-row, both with the bulk id; nothing when before and after are canonically equal. Returns the two ids, or `null`. |
 | `recordBulkBirth(entry)` / `recordBulkCascadeDelete(entry)` | The hidden role-3 birth marker / role-4 cascade snapshot (a run's cascade wipe, or a revert's D2 delete) of a bulk run. |
 | `TM_ROLE`, `decodeTmImage()` | The role codes, and the decoder of an undo-log image (`data IS NULL` = the region held nothing — select `TM_IMAGE_ABSENT_COLUMN`; the pair writer never stores a JSON `null` image, it maps one to absence). |
-| `nowDbTimestamp()` | The current time as a Postgres-style timestamp string. |
 | `TM_EXCLUDED_SECTIONS` | The section tipos never versioned — `dd15` itself, `dd655` (editing search preset) and `dd1521` (user-activity statistics). Owned by `src/core/concepts/section.ts`. |
 
 There is **no** row-deletion function: Time Machine rows are never deleted by this

@@ -11,18 +11,19 @@
  * DEDALO_SESSION_DB_PATH), so the session-store wipe is safe.
  */
 
-import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, describe, expect, mock, spyOn, test } from 'bun:test';
 import {
 	deleteMatrixRecord,
 	insertMatrixRecordWithCounter,
 } from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import * as realMailerModule from '../../src/core/mailer/mailer.ts';
+import { revokeAccountAccess } from '../../src/core/security/revocation.ts';
 import {
+	__test,
 	createSession,
 	getSession,
 	LOGIN_MAX_ATTEMPTS,
-	loadPasswordReset,
 	resetSessionStoreForTests,
 	storePasswordReset,
 } from '../../src/core/security/session_store.ts';
@@ -123,6 +124,15 @@ async function cleanupScratchUser(sectionId: number): Promise<void> {
 	]);
 }
 
+/** dd131 of one of this file's users: list entry '1' (Yes) or '2' (No). */
+async function setActive(sectionId: number, entry: '1' | '2'): Promise<void> {
+	await sql.unsafe(
+		`UPDATE matrix_users SET relation = jsonb_set(relation, '{dd131,0,section_id}', to_jsonb($3::text))
+		 WHERE section_tipo = $1 AND section_id = $2`,
+		[USERS_SECTION_TIPO, sectionId, entry],
+	);
+}
+
 /** Request a code for the scratch user and return {resetId, code} from the capture. */
 async function requestCode(): Promise<{ resetId: string; code: string }> {
 	sentMails.length = 0;
@@ -221,7 +231,7 @@ describe('happy path', () => {
 		expect(await Bun.password.verify(OLD_PASSWORD, hash)).toBe(false);
 
 		// The entry is burned: the same code can never be replayed.
-		expect(loadPasswordReset(resetId)).toBeNull();
+		expect(__test.loadPasswordReset(resetId)).toBeNull();
 		expect(await confirmCode(resetId, code, NEW_PASSWORD)).toBe(
 			'password_reset.invalid_or_expired',
 		);
@@ -242,8 +252,35 @@ describe('happy path', () => {
 	});
 });
 
-describe('RCY-162 — one address, many spellings: ONE account bucket', () => {
-	test('LOGIN_MAX_ATTEMPTS + 3 spellings of the email, from rotating sources: at most the cap in mails (the spellings: none)', async () => {
+describe('OPS-06 — the per-account inbox cap holds across source addresses (RDA-1636)', () => {
+	test('one address requested from rotating sources: exactly the cap in mails, then throttled_account; another account still gets its mail', async () => {
+		const mark = await activityMark();
+		for (let n = 0; n < LOGIN_MAX_ATTEMPTS + 3; n++)
+			await requestPasswordReset(EMAIL, `198.51.100.${n + 20}`);
+		expect(sentMails.map((mail) => mail.to)).toEqual(Array(LOGIN_MAX_ATTEMPTS).fill(EMAIL));
+		const causes: unknown[] = [];
+		for (const deadline = Date.now() + 3000; Date.now() < deadline; await Bun.sleep(50)) {
+			const rows = (await activityRowsSince(mark, 1, -666)).filter(
+				(row) => row.data.username === EMAIL,
+			);
+			causes.splice(0, causes.length, ...rows.map((row) => row.data.cause));
+			if (causes.length >= LOGIN_MAX_ATTEMPTS + 3) break;
+		}
+		expect(causes.filter((cause) => cause === 'throttled_account')).toHaveLength(3);
+		// control: the cap is the account's, not the mailer's
+		await setActive(inactiveUserId, '1');
+		try {
+			sentMails.length = 0;
+			await requestPasswordReset(`${RUN_TAG}_inactive`, '198.51.100.19');
+			expect(sentMails).toHaveLength(1);
+		} finally {
+			await setActive(inactiveUserId, '2');
+		}
+	}, 60_000);
+});
+
+describe('RCY-162 — one address, many spellings: no spelling of it reaches the lookup', () => {
+	test('LOGIN_MAX_ATTEMPTS + 3 spellings of the email, from rotating sources: no mail', async () => {
 		const spellings = [
 			...Array.from({ length: LOGIN_MAX_ATTEMPTS + 1 }, (_, n) => `n${n} <${EMAIL}>`),
 			EMAIL.replace('@', '\u0000@'),
@@ -251,7 +288,6 @@ describe('RCY-162 — one address, many spellings: ONE account bucket', () => {
 		];
 		for (const [n, spelling] of spellings.entries())
 			await requestPasswordReset(spelling, `198.51.100.${(n % 200) + 20}`);
-		expect(sentMails.length).toBeLessThanOrEqual(LOGIN_MAX_ATTEMPTS);
 		expect(sentMails).toHaveLength(0);
 	}, 60_000);
 
@@ -283,7 +319,7 @@ describe('RCX-291 — another account claiming the same email cannot disable rec
 			sentMails.length = 0;
 			const byUsername = await requestPasswordReset(ownerName, IP);
 			expect(sentMails).toHaveLength(1);
-			expect(loadPasswordReset(byUsername.reset_id)?.userId).toBe(ownerId);
+			expect(__test.loadPasswordReset(byUsername.reset_id)?.userId).toBe(ownerId);
 		} finally {
 			await cleanupScratchUser(ownerId);
 			await cleanupScratchUser(claimantId);
@@ -330,7 +366,7 @@ describe('RCX-291 — another account claiming the same email cannot disable rec
 			const answer = await requestPasswordReset(shared, '203.0.113.11');
 			expect(sentMails).toHaveLength(1);
 			expect(sentMails[0]?.to).toBe(shared);
-			expect(loadPasswordReset(answer.reset_id)?.userId).toBe(ownerId);
+			expect(__test.loadPasswordReset(answer.reset_id)?.userId).toBe(ownerId);
 		} finally {
 			console.warn = realWarn;
 			await cleanupScratchUser(ownerId);
@@ -400,6 +436,60 @@ describe('ACTIVITY (2026-12-10) — every request, every refusal, the reset and 
 			sessions_ended: 1,
 		});
 		expect(JSON.stringify([...saves, ...logouts])).not.toContain(NEW_PASSWORD);
+	});
+});
+
+describe('RDA-169 — a request in flight across a revocation', () => {
+	/** Run `during` inside the hash of the emailed code: after the account read, before the store. */
+	async function requestWhile(during: () => Promise<void>, times = 1): Promise<string> {
+		const realHash = Bun.password.hash.bind(Bun.password);
+		let interleaved = 0;
+		const hash = spyOn(Bun.password, 'hash').mockImplementation((async (
+			value: string,
+			options?: Parameters<typeof realHash>[1],
+		) => {
+			if (/^\d{8}$/.test(value) && interleaved < times) {
+				interleaved++;
+				await during();
+			}
+			return await realHash(value, options);
+		}) as typeof Bun.password.hash);
+		sentMails.length = 0;
+		try {
+			const response = await requestPasswordReset(USERNAME, IP);
+			expect(interleaved).toBe(times);
+			return response.reset_id;
+		} finally {
+			hash.mockRestore();
+		}
+	}
+	const setEmail = (email: string) =>
+		sql.unsafe(
+			`UPDATE matrix_users SET string = jsonb_set(string, '{dd134,0,value}', to_jsonb($3::text))
+			 WHERE section_tipo = $1 AND section_id = $2`,
+			[USERS_SECTION_TIPO, scratchUserId, email],
+		);
+
+	test('the recovery address changes during the hash: the code goes to the NEW address, never the old', async () => {
+		const moved = `moved_${EMAIL}`;
+		try {
+			const resetId = await requestWhile(async () => {
+				await setEmail(moved);
+				revokeAccountAccess(scratchUserId, 'recovery email changed (test)');
+			});
+			expect(sentMails.map((mail) => mail.to)).toEqual([moved]);
+			expect(__test.loadPasswordReset(resetId)?.userId).toBe(scratchUserId);
+		} finally {
+			await setEmail(EMAIL);
+		}
+	});
+
+	test('a revocation during every try: the generic answer, no code stored, no mail', async () => {
+		const resetId = await requestWhile(async () => {
+			revokeAccountAccess(scratchUserId, 'revoked again (test)');
+		}, 2);
+		expect(sentMails).toEqual([]);
+		expect(__test.loadPasswordReset(resetId)).toBeNull();
 	});
 });
 
@@ -490,13 +580,14 @@ describe('confirm guards', () => {
 	test('weak password refuses WITHOUT consuming the code, which still works after', async () => {
 		const { resetId, code } = await requestCode();
 		expect(await confirmCode(resetId, code, 'short')).toBe('password_reset.weak_password');
-		expect(loadPasswordReset(resetId)?.attempts).toBe(0);
+		expect(__test.loadPasswordReset(resetId)?.attempts).toBe(0);
 
 		const ok = await confirmPasswordReset(resetId, code, NEW_PASSWORD, IP);
 		expect(ok.msg).toBe('Your password has been updated. You can now log in.');
 	});
 
 	test('wrong codes hit the attempt cap; then even the correct code fails', async () => {
+		const before = await storedPasswordHash(scratchUserId);
 		const { resetId, code } = await requestCode();
 		const wrongCode = code === '00000000' ? '00000001' : '00000000';
 
@@ -509,10 +600,51 @@ describe('confirm guards', () => {
 		expect(await confirmCode(resetId, wrongCode, NEW_PASSWORD)).toBe(
 			'password_reset.too_many_attempts',
 		);
-		expect(loadPasswordReset(resetId)).toBeNull();
+		expect(__test.loadPasswordReset(resetId)).toBeNull();
 
-		expect(await confirmCode(resetId, code, NEW_PASSWORD)).toBe(
-			'password_reset.invalid_or_expired',
+		// …and the id stays spent: even the right code verifies nothing.
+		expect(await confirmCode(resetId, code, NEW_PASSWORD)).toBe('password_reset.too_many_attempts');
+		expect(await storedPasswordHash(scratchUserId)).toBe(before);
+	});
+
+	// RDA-927: step 1 hands EVERY caller a reset id. A confirm that answers, counts or
+	// costs differently for the id of a real account tells an anonymous caller it exists.
+	test('an id issued for no account answers and costs exactly like a live one, throttle included', async () => {
+		const live = await requestCode();
+		const dead = await requestPasswordReset(`${RUN_TAG}_nobody`, IP);
+		expect(__test.loadPasswordReset(live.resetId)).not.toBeNull(); // FLOOR: one names a stored code…
+		expect(__test.loadPasswordReset(dead.reset_id)).toBeNull(); // …and the other does not
+		const wrongCode = live.code === '00000000' ? '00000001' : '00000000';
+		const verify = spyOn(Bun.password, 'verify');
+		/** Weak password first, then wrong codes past the code's cap and the bucket's. */
+		const run = async (resetId: string): Promise<[string, number][]> => {
+			const answers: [string, number][] = [];
+			for (const password of ['short', ...Array(LOGIN_MAX_ATTEMPTS + 1).fill(NEW_PASSWORD)]) {
+				const before = verify.mock.calls.length;
+				const answer = await confirmCode(resetId, wrongCode, password);
+				answers.push([answer, verify.mock.calls.length - before]);
+			}
+			return answers;
+		};
+		try {
+			const answered = await run(live.resetId);
+			expect(await run(dead.reset_id)).toEqual(answered);
+			expect(answered.slice(0, 6)).toEqual([
+				['password_reset.weak_password', 0],
+				...Array(4).fill(['password_reset.invalid_or_expired', 1]),
+				['password_reset.too_many_attempts', 1],
+			]);
+		} finally {
+			verify.mockRestore();
+		}
+	}, 60_000);
+
+	test('a weak-password probe spends the throttle too (SEC7-018)', async () => {
+		const { resetId } = await requestCode();
+		for (let n = 0; n < LOGIN_MAX_ATTEMPTS; n++)
+			expect(await confirmCode(resetId, '12345678', 'short')).toBe('password_reset.weak_password');
+		expect(await confirmCode(resetId, '12345678', 'short')).toBe(
+			'password_reset.too_many_attempts',
 		);
 	});
 
@@ -524,7 +656,7 @@ describe('confirm guards', () => {
 		expect(await confirmCode(resetId, '12345678', NEW_PASSWORD)).toBe(
 			'password_reset.invalid_or_expired',
 		);
-		expect(loadPasswordReset(resetId)).toBeNull();
+		expect(__test.loadPasswordReset(resetId)).toBeNull();
 	});
 });
 

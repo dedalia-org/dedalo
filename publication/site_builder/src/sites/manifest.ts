@@ -4,7 +4,8 @@
  * It is validated on read (a hand-edited or corrupt manifest is a loud failure, not a
  * silent default) and written atomically (tmp file + rename) so a crash mid-write can
  * never leave a half-written manifest that fails validation forever. The agent is told
- * NOT to touch this file (AGENTS.md rules); the daemon is its sole writer.
+ * NOT to touch this file (AGENTS.md rules), and can: it lies in the workspace its runs write.
+ * So what it SAYS is judged where it is read (`readManifest`).
  *
  * `owner_user_id` is informational only — the site model is collaborative (any user with
  * the engine tool grant may work on any site), so ownership drives display and audit,
@@ -12,14 +13,16 @@
  */
 
 import { join } from 'node:path';
-import { readFileShared, writeFileSharedAtomic } from '../util/shared_tree';
 import { z } from 'zod';
-import { confinedPath } from '../util/paths';
 import { config } from '../config';
+import { MAX_BRIEF_BYTES } from '../drivers/claude_argv';
 import { DOMAIN_PATTERN } from '../provision/layout';
+import { confinedPath } from '../util/paths';
+import { readFileSharedBounded, writeFileSharedAtomic } from '../util/shared_tree';
 
 const BUILD_OUTPUT_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
+/** Which output a build may promote. Asked by the build, not by the reader below (RDA-427). */
 export const buildOutputSchema = z
   .string()
   .min(1, 'build.output must not be empty')
@@ -37,7 +40,7 @@ export const buildOutputSchema = z
 export const buildSpecSchema = z.object({
   install: z.string().default('bun install'),
   build: z.string().default('bun run build'),
-  output: buildOutputSchema,
+  output: z.string().default('dist'),
 });
 
 export const manifestSchema = z.object({
@@ -88,21 +91,40 @@ function manifestPath(slug: string): string {
  * `manifestPath` is lexical and `<slug>/` is the agent's own workspace, so a turn that
  * replaced `site.json` with a link had this daemon read whatever it pointed at as ITSELF —
  * and the manifest is parsed into the domain a publish then writes to, so the confused
- * deputy is a read AND a redirect. `readFileShared` walks every component `O_NOFOLLOW` and
+ * deputy is a read AND a redirect. `readFileSharedBounded` walks every component `O_NOFOLLOW` and
  * refuses a second name on the inode. SHARED, not private: the agent may legitimately
  * rewrite `site.json` (it is 0660 and the directory around it is its own), which is why the
- * schema — not the owner — is what this file trusts.
+ * schema — not the owner — is what this file trusts. And two things the schema cannot say:
+ *
+ *   - IT DESCRIBES THIS SITE. Every served path is found from the manifest's `slug` and `domain`
+ *     (`sites/webspace.ts`), and that a slug and a domain agree with each other proves nothing
+ *     when both are a sibling's: a run of site A that wrote B's pair made A's build, publish and
+ *     delete act on B's live pages. The slug the caller asked for is the only one accepted; the
+ *     site table then holds the domain to it.
+ *   - IT IS SMALL. The daemon parses it for every site at every listing, so one site's huge file
+ *     ended the daemon for all. Its bound is the brief's, the other file a run rewrites and the
+ *     daemon reads whole.
  */
 export async function readManifest(slug: string): Promise<SiteManifest> {
-  const raw = await readFileShared(config.SITES_ROOT, join(slug, 'site.json'));
-  if (raw === null) {
+  const read = await readFileSharedBounded(config.SITES_ROOT, join(slug, 'site.json'), MAX_BRIEF_BYTES);
+  if (read === null) {
     const error = new Error(
       `ENOENT: no manifest for site '${slug}' at '${manifestPath(slug)}'`,
     ) as NodeJS.ErrnoException;
     error.code = 'ENOENT';
     throw error;
   }
-  return manifestSchema.parse(JSON.parse(raw));
+  if (read.size > MAX_BRIEF_BYTES) {
+    throw new Error(`the site.json of '${slug}' is ${read.size} bytes, over the ${MAX_BRIEF_BYTES} a manifest may be. It was not read.`);
+  }
+  const manifest = manifestSchema.parse(JSON.parse(read.bytes.toString('utf8')));
+  if (manifest.slug !== slug) {
+    throw new Error(
+      `the site.json of '${slug}' names the site '${manifest.slug}'. A manifest describes the site whose ` +
+        `workspace it lies in; nothing is done to either site on its word. Restore its slug.`,
+    );
+  }
+  return manifest;
 }
 
 /**

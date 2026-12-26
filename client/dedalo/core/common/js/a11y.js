@@ -206,6 +206,21 @@ export const make_activable = function (el, options = {}) {
 }; //end make_activable
 
 /**
+ * RELEASE_POINTER_FOCUS
+ * A control pressed with the POINTER gives the focus back to the page; one pressed with
+ * Enter or Space keeps it. For a surface with keys of its own, taken only while no control
+ * has the focus (the image vector editor): make_activable makes its tools focusable, and
+ * the canvas never takes the focus from the last one clicked.
+ * @param {Event} e - click (its `detail` counts the presses) or keydown (0)
+ * @return {void}
+ */
+export const release_pointer_focus = function (e) {
+	if (e.detail > 0) {
+		e.target?.closest?.('[role="button"]')?.blur();
+	}
+}; //end release_pointer_focus
+
+/**
  * SET_EXPANDED
  * Project an open/closed state onto a node made activable as a disclosure.
  * @param {HTMLElement} el
@@ -592,6 +607,7 @@ export const a11y = {
 	is_native_activable,
 	set_label,
 	make_activable,
+	release_pointer_focus,
 	set_expanded,
 	name_controls,
 	label_group,

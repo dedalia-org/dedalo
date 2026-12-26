@@ -5,23 +5,23 @@
  * in the v1 tree; the media rules first; the v2 loopback proxy; every value re-checked.
  */
 import { describe, expect, test } from 'bun:test';
-import { RULES_FILE_PREFIX } from '../src/rules/apply';
 import { parseStamp } from '../src/provision/hash';
+import { parsePhpConf } from '../src/provision/init/parse/apache';
 import type { AgentLayout, HostDeclaration } from '../src/provision/layout';
 import { derive } from '../src/provision/layout';
+import { PENDING_FACTS } from '../src/provision/render/types';
 import {
+  apacheWebInclude,
   MEDIA_RULES_FILE_PREFIX,
+  nginxWebInclude,
   PHP_HANDLER_PATTERN,
   V1_DENIED_DIRS,
   V1_JSON_ROUTE,
-  apacheWebInclude,
-  nginxWebInclude,
   webIncludePath,
   webIncludeRenderer,
   zeroMatchGlob,
 } from '../src/provision/render/web_include';
-import { PENDING_FACTS } from '../src/provision/render/types';
-import { parsePhpConf } from '../src/provision/init/parse/apache';
+import { RULES_FILE_PREFIX } from '../src/rules/apply';
 import { fixture } from './fixtures/init/load';
 import { tlsDeclaration, unixDeclaration } from './fixtures/provision_declaration';
 
@@ -86,7 +86,7 @@ describe('Apache', () => {
     expect(PHP_HANDLER_PATTERN).toBe('\\.ph(?:ar|p|tml)$');
     expect(files).toBeGreaterThan(-1);
     expect(files < ifAt && ifAt < handler && handler < endIf && endIf < endFiles).toBe(true);
-    expect(lines[handler]).toBe('SetHandler "proxy:unix:/run/php/dedalo-test-v1.sock|fcgi://localhost"');
+    expect(lines[handler]).toBe('SetHandler "proxy:unix:/run/php/dedalo-test-v1-php8.2.sock|fcgi://localhost"');
     expect(lines.filter(line => line.startsWith('SetHandler'))).toHaveLength(1);
     const pattern = new RegExp(PHP_HANDLER_PATTERN);
     for (const name of ['a.php', 'a.phar', 'a.phtml', '.php', '.phar', '.phtml']) expect(pattern.test(name)).toBe(true);
@@ -179,12 +179,20 @@ describe('nginx', () => {
     expect(lines).toContain('alias /srv/dedalo_publication/publication_api/v1/links/current/;');
     expect(lines).toContain(`location ~ ${PHP_HANDLER_PATTERN} {`);
     expect(lines).toContain('fastcgi_param SCRIPT_FILENAME $request_filename;');
-    expect(lines).toContain('fastcgi_pass unix:/run/php/dedalo-test-v1.sock;');
+    expect(lines).toContain('fastcgi_pass unix:/run/php/dedalo-test-v1-php8.2.sock;');
     expect(lines).toContain('location ^~ /dedalo/publication/server_api/v2/ {');
     expect(lines).toContain('proxy_pass http://unix:/run/dedalo_publication_v2/test/live/v2.sock:/dedalo/publication/server_api/v2/;');
     for (const header of ['Host $host', 'X-Forwarded-For $proxy_add_x_forwarded_for', 'X-Forwarded-Proto $scheme']) {
       expect(lines).toContain(`proxy_set_header ${header};`);
     }
+  });
+
+  // RDA-539: nginx inherits add_header only into a location that has none, so one line here would drop the
+  // Strict-Transport-Security the site's server block sets. v2 sends its own headers (server_api/v2 app.ts,
+  // held by its sec7_s3_pubapi_hardening test); Apache's Header directives merge, so its include may repeat them.
+  test('no location sets a header: the ones of the site\'s server block keep reaching every answer', () => {
+    expect(lines.filter(line => line.startsWith('location ')).length).toBeGreaterThan(2);
+    expect(lines.filter(line => /^(add_header|proxy_hide_header|add_trailer)\b/.test(line))).toEqual([]);
   });
 
   test("the v1 json router (rewrite, the query kept) and the config_api denial, inside the v1 location", () => {

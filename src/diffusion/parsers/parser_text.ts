@@ -9,9 +9,12 @@
  * auto-completion merge), not the parser's job.
  */
 
+import { fieldOutputCharges } from './field_output_charge.ts';
 import { stringifyValue } from './item_bridge.ts';
+import { langViewsOf } from './lang_views.ts';
 import { merge, replace } from './parser_helper.ts';
 import { phpTrim } from './php_string.ts';
+import { recordRowsOf, sharedLeafRecord, sharedReadPath } from './record_rows.ts';
 import { recordSlotKey } from './record_slot.ts';
 import type { ItemParserFn, ParserItem } from './types.ts';
 
@@ -32,18 +35,23 @@ export const defaultJoin: ItemParserFn = (items, options, ctx) => {
  * Applies a pattern template ("${a}, ${b} / ${c}") to items keyed by their
  * source id. Three phases (oracle parser_text.ts:64-321):
  *
- * 1. LANG GROUPING — items are grouped by lang; each language gets its own
- *    independent formatting pass (per-lang zip, no cross-lang contamination).
- * 2. VALUE ZIPPING — within a lang group, values are collected per id; the
- *    longest id list drives the row count. Single-element lists broadcast
- *    across rows, multi-element lists are consumed positionally.
- * 3. PATTERN REPLACEMENT — each zip-row runs through replace(), which cleans
+ * 1. LANG VIEWS — each language gets its own formatting pass over what it shows
+ *    of every handle of every linked record: its own value, else the neutral, the
+ *    main-language or any one (lang_views.ts). A neutral handle fills its
+ *    placeholder in every translated row (RDA-889).
+ * 2. ROWS — within a lang group, one row per linked record the values were READ from; values with
+ *    no known relation pair by position and a single one repeats (record_rows.ts).
+ * 3. PATTERN REPLACEMENT — each row runs through replace(), which cleans
  *    up separators around empty values.
  *
  * group_by_section_id:true additionally sub-groups by originating section so
  * each related record formats as a coherent unit; sections are joined with
  * records_separator (one output item per lang). Without a pattern the parser
  * falls back to default_join.
+ *
+ * BOUNDED BY WEIGHT (RDA-403, parser_map::custom's rule): a single value is repeated
+ * in every row, so each formatted row is charged against the field's output ceiling as it is built
+ * — in both modes, across every section of one LANGUAGE: a language is its own cell (RDA-613).
  */
 export const textFormat: ItemParserFn = (items, options, ctx) => {
 	if (!items || items.length === 0) return null;
@@ -56,28 +64,27 @@ export const textFormat: ItemParserFn = (items, options, ctx) => {
 	const groupBySectionId = options.group_by_section_id === true;
 	const fieldsSep = (options.fields_separator as string) ?? ', ';
 	const recordsSep = (options.records_separator as string) ?? ' | ';
+	const charges = fieldOutputCharges(
+		'parser_text::text_format',
+		'a placeholder with one value is repeated once per value of another',
+		ctx.fieldOutputMaxBytes,
+	);
 
-	// Unique placeholder names, in order of appearance in the pattern
-	const placeholderNames: string[] = [];
-	const phRegex = /\$\{([a-zA-Z0-9_]+)\}/g;
-	let match: RegExpExecArray | null = phRegex.exec(pattern);
-	while (match !== null) {
-		const name = match[1] as string;
-		if (!placeholderNames.includes(name)) placeholderNames.push(name);
-		match = phRegex.exec(pattern);
-	}
+	const placeholderNames = placeholderNamesOf(pattern);
+	/** The separator the grouped text puts before its next row: none before the first of all. */
+	const separatorBytesBefore = (rowsInRecord: number, recordsDone: number): number => {
+		if (rowsInRecord > 0) return Buffer.byteLength(fieldsSep, 'utf8');
+		return recordsDone > 0 ? Buffer.byteLength(recordsSep, 'utf8') : 0;
+	};
 
-	// Phase 1: group by lang ('__nolan__' = language-agnostic)
-	const langGroups = new Map<string, ParserItem[]>();
-	for (const item of items) {
-		const langKey = item.lang ?? '__nolan__';
-		if (!langGroups.has(langKey)) langGroups.set(langKey, []);
-		(langGroups.get(langKey) as ParserItem[]).push(item);
-	}
-
+	// one identity for every language's rows (lang_views.ts, rule 4)
+	const firstItem = items[0] as ParserItem;
+	const leafStamp = sharedLeafRecord(items);
 	const allResults: ParserItem[] = [];
 
-	for (const [langKey, langItems] of langGroups) {
+	// Phase 1: one pass per published language
+	for (const { lang, items: langItems } of langViewsOf(items, ctx.mainLang ?? null)) {
+		const charge = charges(lang);
 		if (groupBySectionId) {
 			// Sub-group by linked record (section_tipo+section_id, record_slot.ts)
 			// preserving insertion order, format each
@@ -95,12 +102,11 @@ export const textFormat: ItemParserFn = (items, options, ctx) => {
 
 			const sectionStrings: string[] = [];
 			for (const skey of sectionOrder) {
-				const { idMap, maxLen } = buildIdMap(sectionGroups.get(skey) as ParserItem[]);
-
+				const slotItems = sectionGroups.get(skey) as ParserItem[];
 				const sectionParts: string[] = [];
-				for (let i = 0; i < maxLen; i++) {
-					const resultStr = replace(pattern, zipRowValues(placeholderNames, idMap, i));
-					if (resultStr) sectionParts.push(resultStr);
+				for (const { text } of formattedRows(pattern, placeholderNames, slotItems)) {
+					charge(text, separatorBytesBefore(sectionParts.length, sectionStrings.length));
+					sectionParts.push(text);
 				}
 				if (sectionParts.length > 0) {
 					sectionStrings.push(sectionParts.join(fieldsSep));
@@ -108,33 +114,31 @@ export const textFormat: ItemParserFn = (items, options, ctx) => {
 			}
 
 			if (sectionStrings.length > 0) {
-				const firstLangItem = langItems[0] as ParserItem;
 				allResults.push({
 					id: null,
 					value: [sectionStrings.join(recordsSep)],
-					tipo: firstLangItem.tipo,
-					lang: langKey === '__nolan__' ? null : langKey,
-					section_id: firstLangItem.section_id,
-					section_tipo: firstLangItem.section_tipo,
+					tipo: firstItem.tipo,
+					lang,
+					section_id: firstItem.section_id,
+					section_tipo: firstItem.section_tipo,
+					...leafStamp,
+					...sharedReadPath(items),
 				});
 			}
 		} else {
-			// Standard mode: zip the whole lang group; one output item per row.
-			const firstLangItem = langItems[0] as ParserItem;
-			const { idMap, maxLen } = buildIdMap(langItems);
-
-			for (let i = 0; i < maxLen; i++) {
-				const resultStr = replace(pattern, zipRowValues(placeholderNames, idMap, i));
-				if (resultStr) {
-					allResults.push({
-						id: null,
-						value: [resultStr],
-						tipo: firstLangItem.tipo,
-						lang: langKey === '__nolan__' ? null : langKey,
-						section_id: firstLangItem.section_id,
-						section_tipo: firstLangItem.section_tipo,
-					});
-				}
+			// Standard mode: the rows of the whole lang group; one output item per row.
+			for (const { text, ...readFrom } of formattedRows(pattern, placeholderNames, langItems)) {
+				charge(text);
+				allResults.push({
+					id: null,
+					value: [text],
+					tipo: firstItem.tipo,
+					lang,
+					section_id: firstItem.section_id,
+					section_tipo: firstItem.section_tipo,
+					...leafStamp,
+					...readFrom,
+				});
 			}
 		}
 	}
@@ -142,42 +146,45 @@ export const textFormat: ItemParserFn = (items, options, ctx) => {
 	return allResults.length > 0 ? allResults : null;
 };
 
-/** Collect values per source id (normalized to string|null lists) + max row count. */
-function buildIdMap(items: ParserItem[]): {
-	idMap: Map<string, (string | null)[]>;
-	maxLen: number;
-} {
-	const idMap = new Map<string, (string | null)[]>();
-	let maxLen = 1;
-	for (const item of items) {
-		if (item.id === null || item.id === undefined) continue;
-		const key = String(item.id);
-		const val = item.value;
-		const newVals = Array.isArray(val)
-			? val.map((v) => (v !== null && v !== undefined ? stringifyValue(v) : null))
-			: [val !== null && val !== undefined ? stringifyValue(val) : null];
-
-		if (idMap.has(key)) {
-			(idMap.get(key) as (string | null)[]).push(...newVals);
-		} else {
-			idMap.set(key, newVals);
-		}
-		maxLen = Math.max(maxLen, (idMap.get(key) as (string | null)[]).length);
-	}
-	return { idMap, maxLen };
+/** Unique placeholder names, in order of appearance in the pattern. */
+function placeholderNamesOf(pattern: string): string[] {
+	const names = [...pattern.matchAll(/\$\{([a-zA-Z0-9_]+)\}/g)].map((match) => match[1] as string);
+	return [...new Set(names)];
 }
 
-/** Row i values in placeholder order: single-element lists broadcast, others positional. */
-function zipRowValues(
-	placeholderNames: string[],
-	idMap: Map<string, (string | null)[]>,
-	i: number,
-): (string | null)[] {
-	return placeholderNames.map((name) => {
-		const mapped = idMap.get(name);
-		if (!mapped) return null;
-		return mapped.length === 1 ? (mapped[0] ?? null) : (mapped[i] ?? null);
-	});
+/** One text of an item, null where a list value holds none. */
+interface TextCell {
+	text: string | null;
+	item: ParserItem;
+}
+
+/** An item's texts: one per element of a list value. */
+function textCellsOf(item: ParserItem): TextCell[] {
+	const values: unknown[] = Array.isArray(item.value) ? item.value : [item.value];
+	return values.map((entry) => ({
+		text: entry === null || entry === undefined ? null : stringifyValue(entry),
+		item,
+	}));
+}
+
+/** The pattern filled once: its text, and the record all the row's values were read through. */
+interface FormattedRow extends Pick<ParserItem, 'readPath'> {
+	text: string;
+}
+
+/** The pattern filled once per row of the items (record_rows.ts); a row that comes out empty is none. */
+function* formattedRows(
+	pattern: string,
+	names: readonly string[],
+	items: readonly ParserItem[],
+): Generator<FormattedRow> {
+	for (const row of recordRowsOf(items, textCellsOf)) {
+		const text = replace(
+			pattern,
+			names.map((name) => row.get(name)?.text),
+		);
+		if (text) yield { text, ...sharedReadPath([...row.values()].map(({ item }) => item)) };
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -257,11 +264,21 @@ export const v5Html: ItemParserFn = (items) => {
 			lang: item.lang,
 			section_id: item.section_id,
 			section_tipo: item.section_tipo,
+			...sourceStampsOf(item),
 		});
 	}
 
 	return out.length > 0 ? out : null;
 };
+
+/** What a value rewritten in place still says of its source (lang_views.ts). */
+function sourceStampsOf({ leafRecord, readPath, picked }: ParserItem): Partial<ParserItem> {
+	return {
+		...(leafRecord === undefined ? {} : { leafRecord }),
+		...(readPath === undefined ? {} : { readPath }),
+		...(picked === undefined ? {} : { picked }),
+	};
+}
 
 /** The 8-step v5 HTML normalization (oracle parser_text.ts:460-494). */
 function cleanV5Html(input: string): string {

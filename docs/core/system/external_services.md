@@ -28,8 +28,10 @@ is **store**:
   section's `section_id` **is** the remote identifier;
 - nothing is ever written back to the third party, and nothing the third party
   returns is ever written into a local record;
-- the value is re-derived on every read, so it is always the remote system's
-  current answer.
+- the value is not saved anywhere: the server only keeps the remote answer in
+  memory for a short time, and asks again. A correction made in the remote
+  system may therefore take one more reading to appear (see
+  [How fresh a value is](#how-fresh-a-value-is)).
 
 !!! warning "The identifier is a string, and its leading zeros matter"
     Zenon identifiers look like `"001338683"`. That is the `section_id` of the
@@ -98,6 +100,11 @@ definition, and `zenon8` is the column set a list view uses.
     stripped again before anything reaches a browser. A service credential
     belongs in the install's private environment file, under the key the
     adapter declares. See [Configuration](../../administration/configuration/config.md).
+
+    Once that key is set, the credential travels over **https on port 443
+    only**. A service whose `api_url` is an `http://` address, or names another
+    port, is refused before any request is made and shows as misconfigured,
+    even though its host is allowed.
 
 ### 3. The field mapping — `fields_map` on each component node
 
@@ -217,8 +224,8 @@ An external field never goes silently blank. If it cannot show the remote
 values it shows a small marker saying why, and a tooltip with the service name,
 when the shown data was fetched, and how many values were withheld.
 
-A field that is working shows **no marker at all** — the marker means something
-is wrong, so it must never appear on the healthy path:
+A field that is working and shows all its values has **no marker at all** — the
+marker means something is wrong, so it must never appear on the healthy path:
 
 | Marker | What it means | Worth retrying |
 | --- | --- | --- |
@@ -229,11 +236,14 @@ is wrong, so it must never appear on the healthy path:
 | circuit open | The service stopped answering (timeouts, server errors) repeatedly and is being left alone for a cooldown. A rejected or missing record never causes this | yes |
 | disabled | An operator has turned this service, or all of them, off | no |
 | misconfigured | The connection, the mapping or the allowlist is wrong | no — fix the configuration |
+| Some values from the external source were not shown | The service answered well and the values shown are real, but the list is **incomplete**; the tooltip says how many are missing. Either there are more values than [`DEDALO_EXTERNAL_MAX_ENTRIES`](../../administration/configuration/config.md#defining-the-external-entry-count-ceiling) (50 by default), or a value is longer than [`DEDALO_EXTERNAL_MAX_ENTRY_CHARS`](../../administration/configuration/config.md#defining-the-external-entry-length-ceiling) (8192 by default; it is left out whole, never cut), or the mapped remote field is not text and its mapping gives no `format` that can write it | no — raise the limit or fix the mapping |
 
 !!! warning "Empty with no marker means empty"
     A field showing nothing **and** no marker really has no value in the remote
-    record. A field showing a marker could not be derived. Do not catalogue
-    around the second case as if the remote record were blank.
+    record. A field showing a marker is either not derived (nothing beside the
+    marker), an older copy (*stale*), or an incomplete list (*some values … were
+    not shown*). Never catalogue around a marker as if the remote record were blank
+    or complete.
 
 !!! note "The marker is compact in dense views"
     In the `text`, `line` and `mini` views several external fields of one
@@ -241,8 +251,22 @@ is wrong, so it must never appear on the healthy path:
     glyph and the full sentence moves into its tooltip. It is shortened, never
     hidden — the state colours are the same, and hovering says the same thing.
 
-The engine also keeps itself polite by construction: values are cached with a
-soft age and shared between the fields of one record, requests to one service
+### How fresh a value is
+
+The server remembers each remote record and shares it between the fields that
+show it. Up to a *soft age* (5 minutes by default,
+[`DEDALO_EXTERNAL_SOFT_TTL_MS`](../../administration/configuration/config.md#defining-how-often-a-cached-external-row-is-refreshed))
+it answers from memory. The first read after that **still shows the remembered
+copy, with no marker**, and asks the service again behind it; the next read
+shows the new values. A copy that nobody reads is forgotten after 24 hours (12
+times the soft age, when that is longer), so an unmarked value can be up to a
+day old the first time it is shown.
+
+If you expect a change made in the remote system, open the record again before
+you conclude that the change is missing. Before an export that must be current,
+do the same: an export reads through the same memory.
+
+The engine also keeps itself polite by construction: requests to one service
 are capped in parallel, and a repeatedly failing service is dropped for a
 cooldown instead of being re-dialled on every page view.
 

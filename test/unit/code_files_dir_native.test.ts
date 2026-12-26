@@ -15,7 +15,7 @@
  * Scratch root under TMPDIR: no ../private, no live tree, no DB.
  */
 
-import { afterAll, describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, spyOn, test } from 'bun:test';
 import {
 	chmodSync,
 	existsSync,
@@ -27,7 +27,11 @@ import {
 	writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { CODE_DIR_MODE, ensureCodeFilesDir } from '../../src/core/update/code_files_dir.ts';
+import {
+	CODE_DIR_MODE,
+	__test as codeFilesDirTest,
+	ensureCodeFilesDir,
+} from '../../src/core/update/code_files_dir.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
@@ -156,16 +160,38 @@ describe('ensureCodeFilesDir', () => {
 	test('a chmod refusal is a REPORT field, never a creation failure', () => {
 		// The regression this split exists for: a filesystem without POSIX modes
 		// (CIFS/SMB, exFAT — an ordinary home for release archives on a mirror
-		// box) answers EPERM to every chmod. Such a mount cannot be conjured in
-		// a unit test, so the invariant is asserted where it bites: a successful
-		// create reports `error:null` + `isDirectory:true` and carries the mode
-		// outcome SEPARATELY, on `modeForced` — the two fields code_build.ts
-		// keys its refusal on stay clean either way.
-		const report = ensureCodeFilesDir(join(ROOT, 'forced'));
-		expect(report.error).toBeNull();
-		expect(report.isDirectory).toBe(true);
-		expect(report.created).toBe(true);
-		expect(report.modeForced).toBe(true);
+		// box) answers EPERM to every chmod. The directory exists and is usable:
+		// code_build.ts keys its refusal on `error` and `isDirectory` alone.
+		const asked: string[] = [];
+		const refusing = ((path: string) => {
+			asked.push(path);
+			throw Object.assign(new Error('EPERM: operation not permitted, chmod'), { code: 'EPERM' });
+		}) as typeof chmodSync;
+		const dir = join(ROOT, 'refused', 'code');
+		const report = ensureCodeFilesDir(dir, refusing);
+		expect(asked).toEqual([join(ROOT, 'refused')]);
+		expect(report).toMatchObject({
+			error: null,
+			isDirectory: true,
+			created: true,
+			writable: true,
+			modeForced: false,
+			mode: statSync(dir).mode & 0o777,
+		});
+		// the operator is told it is usable, and at which mode — never that it failed
+		const said = spyOn(console, 'warn').mockImplementation(() => {});
+		const failed = spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			codeFilesDirTest.reportCodeFilesDir(report, dir);
+			const mode = (report.mode ?? 0).toString(8).padStart(4, '0');
+			expect(said.mock.calls.flat().join('\n')).toContain(
+				`could not force mode ${CODE_DIR_MODE.toString(8).padStart(4, '0')} on '${dir}' — it was created and is usable, at mode ${mode}`,
+			);
+			expect(failed).not.toHaveBeenCalled();
+		} finally {
+			said.mockRestore();
+			failed.mockRestore();
+		}
 	});
 
 	test.skipIf(asRoot)('reports the failure instead of throwing when it cannot create', () => {

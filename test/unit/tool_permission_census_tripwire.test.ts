@@ -241,6 +241,9 @@ const CENSUS: Record<string, CensusEntry> = {
 	'tool_sitebuilder:get_build': { entry: 'getBuild', gate: 'assertPublisher' },
 	'tool_sitebuilder:preview': { entry: 'preview', gate: 'assertPublisher' },
 	'tool_sitebuilder:publish': { entry: 'publish', gate: 'assertPublisher' },
+	'tool_sitebuilder:get_publish': { entry: 'getPublish', gate: 'assertPublisher' },
+	'tool_sitebuilder:releases': { entry: 'releases', gate: 'assertPublisher' },
+	'tool_sitebuilder:rollback': { entry: 'rollback', gate: 'assertPublisher' },
 	'tool_sitebuilder:get_audit': { entry: 'getAudit', gate: 'assertPublisher' },
 
 	// --- tool_transcription: the target is a NESTED media_ddo, so the gate is

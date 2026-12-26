@@ -11,6 +11,7 @@
 
 import { describe, expect, test } from 'bun:test';
 import { conformImportData } from '../../src/core/tools/import_data.ts';
+import { REPORT_LINES_MAX } from '../../src/core/tools/run_report.ts';
 
 function conform(
 	model: string,
@@ -54,6 +55,15 @@ describe('component_date — the order comes from the column-name suffix', () =>
 	test('a negative (BCE) year survives the separator normalization', async () => {
 		const out = await conform('component_date', '-205/05/21');
 		expect(out.result).toEqual([{ start: { year: -205, month: 5, day: 21 } }]);
+	});
+	test('a cell of thousands of bad dates lists a sample of its errors and how many more (RDA-578)', async () => {
+		const out = await conform(
+			'component_date',
+			JSON.stringify(Array(5_000).fill({ start: { year: 1998, month: 13 } })),
+		);
+		const { errors } = out.errors[0] as unknown as { errors: string[] };
+		expect(errors).toHaveLength(REPORT_LINES_MAX + 1);
+		expect(errors.at(-1)).toContain(`${5_000 - REPORT_LINES_MAX} more`);
 	});
 	test('an ambiguous mdy pair is REFUSED (month/day? month/year?)', async () => {
 		const out = await conform('component_date', '05/1998', { columnName: 't1_mdy' });
@@ -164,6 +174,144 @@ describe('component_number — a cell holds ONE number or is refused', () => {
 	});
 });
 
+describe('RDA-061: what a cell holds and the component cannot store is refused or said', () => {
+	const REFUSED: [string, string, string][] = [
+		['a number past 2^53', 'component_number', '9007199254740993'],
+		['a year past 2^53', 'component_date', '9007199254740993'],
+		['a range with three bounds', 'component_date', '1990 <> 1995 <> 2000'],
+		[
+			'two languages in a number',
+			'component_number',
+			'{"lg-eng":[{"value":1}],"lg-spa":[{"value":2}]}',
+		],
+		[
+			'two languages in an email',
+			'component_email',
+			'{"lg-eng":[{"value":"a@b.test"}],"lg-spa":[{"value":"c@d.test"}]}',
+		],
+		[
+			'two languages in a date',
+			'component_date',
+			'{"lg-eng":[{"start":{"year":1}}],"lg-spa":[{"start":{"year":2}}]}',
+		],
+		['a zoom that is no number', 'component_geolocation', '[{"lat":1,"lon":2,"zoom":"far"}]'],
+		[
+			'a GeoJSON point with no longitude',
+			'component_geolocation',
+			'{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"Point","coordinates":[null,41]}}]}',
+		],
+		['a list entry that is no text', 'component_text_area', '["one",true]'],
+		// RDA-899: an item that says something in no field the component reads
+		['a date under an unknown key', 'component_date', '[{"value":"1990"}]'],
+		['a date with a misspelt bound', 'component_date', '[{"strat":{"year":1990}}]'],
+		['a date with misspelt parts', 'component_date', '[{"start":{"yaer":1990}}]'],
+		['a date bound that is a text', 'component_date', '[{"start":"1990"}]'],
+		['a date of bare parts', 'component_date', '{"year":1990}'],
+		['a number under an unknown key', 'component_number', '[{"number":5}]'],
+		['a number item among good ones', 'component_number', '[{"value":1},{"number":5}]'],
+		['a number language with no value', 'component_number', '{"lg-spa":[{"number":5}]}'],
+		['a number among the iris', 'component_iri', '[{"iri":"https://a.test/1"},7]'],
+	];
+	test.each(REFUSED)('%s refuses the cell', async (_what, model, cell) => {
+		const out = await conform(model, cell);
+		expect(out.result).toBeNull();
+		expect(out.errors).toHaveLength(1);
+	});
+
+	test('an item with its value field, or with nothing but its identity, is still read (RDA-899)', async () => {
+		const cells: [string, string][] = [
+			['component_date', '[{"id":2,"start":null}]'],
+			['component_date', '[{"id":2}]'],
+			['component_date', '[{"end":{"year":1990}}]'],
+			['component_date', '[{"period":{"year":3}}]'],
+			['component_date', '[{"hour":10,"minute":5}]'],
+			['component_number', '[{"id":2,"value":null}]'],
+			['component_number', '[{"id":2}]'],
+		];
+		for (const [model, cell] of cells) {
+			const out = await conform(model, cell);
+			expect(out.errors, cell).toEqual([]);
+			expect(out.result, cell).toEqual(JSON.parse(cell));
+		}
+	});
+
+	const TEXT_MODELS = [
+		['component_input_text', (text: string) => text],
+		['component_text_area', (text: string) => `<p>${text}</p>`],
+	] as const;
+
+	test('bare numbers in brackets are the text itself, brackets kept (RDA-907)', async () => {
+		for (const [model, stored] of TEXT_MODELS) {
+			for (const cell of ['[1987]', '[12, 14]', '[1.50]', '[1987?]']) {
+				const out = await conform(model, cell);
+				expect(out, `${model} ${cell}`).toMatchObject({ errors: [], warnings: [] });
+				expect(out.result, `${model} ${cell}`).toEqual([{ value: stored(cell) }]);
+			}
+			// quoted texts, a mixed list and a Dédalo export are lists, and an empty one clears
+			const lists: [string, { wrapped?: boolean }, string[]][] = [
+				['["1987"]', {}, ['1987']],
+				['["one", 12]', {}, ['one', '12']],
+				['[12, 14]', { wrapped: true }, ['12', '14']],
+				['[]', {}, []],
+			];
+			for (const [cell, options, texts] of lists) {
+				const out = await conform(model, cell, options);
+				expect(out.result ?? [], `${model} ${cell}`).toEqual(
+					texts.map((text) => ({ value: stored(text) })),
+				);
+			}
+		}
+		// text components only: a number stays a number
+		expect((await conform('component_number', '[1987]')).result).toEqual([{ value: 1987 }]);
+	});
+
+	test('a text cell of broken Dédalo data is refused, never stored as its source (RDA-1346)', async () => {
+		for (const [model, stored] of TEXT_MODELS) {
+			for (const cell of [
+				'{"dedalo_data":[{"value":"x","lang":"lg-spa"}]',
+				'[{"value":"x"}',
+				'{"lg-spa":["mi dato"],"lg-eng":["my "data""]}',
+				'["a","b',
+				'[ { "value": "x"',
+			]) {
+				const out = await conform(model, cell);
+				expect(out.result, `${model} ${cell}`).toBeNull();
+				expect(out.errors[0]?.msg, `${model} ${cell}`).toStartWith('IGNORED: malformed data');
+			}
+			for (const text of ['[Ac]', '{sic}', '[ca. 1987]', 'see {"a"}']) {
+				const out = await conform(model, text);
+				expect(out.errors, `${model} ${text}`).toEqual([]);
+				expect(out.result, `${model} ${text}`).toEqual([{ value: stored(text) }]);
+			}
+		}
+	});
+
+	test('one filled language of a model that has none is read, whichever it is', async () => {
+		const out = await conform('component_number', '{"lg-eng":[],"lg-spa":[{"value":2}]}');
+		expect(out.errors).toEqual([]);
+		expect(out.result).toEqual([{ value: 2 }]);
+	});
+
+	test('what a v6 export writes for these models is not refused: blanks, and one value said twice', async () => {
+		const cells: [string, string, unknown][] = [
+			['component_number', '{"lg-spa":[""],"lg-nolan":[{"value":2}]}', [{ value: 2 }]],
+			['component_number', '{"lg-spa":[2],"lg-nolan":[2]}', [{ value: 2 }]],
+			['component_email', '{"lg-nolan":[null],"lg-spa":["a@b.test"]}', [{ value: 'a@b.test' }]],
+			[
+				'component_date',
+				'{"lg-nolan":[{"start":{"year":1}}],"lg-spa":[null]}',
+				[{ start: { year: 1 } }],
+			],
+			['component_geolocation', '{"lg-nolan":[{"lat":"","lon":"","zoom":"","alt":""}]}', null],
+		];
+		for (const [model, cell, expected] of cells) {
+			const out = await conform(model, cell);
+			expect(out.errors, cell).toEqual([]);
+			expect(out.result, cell).toEqual(expected as never);
+		}
+	});
+});
+
 describe('component_email', () => {
 	test('single address', async () => {
 		expect((await conform('component_email', 'a@b.com')).result).toEqual([{ value: 'a@b.com' }]);
@@ -171,6 +319,17 @@ describe('component_email', () => {
 	test("multiple addresses split on ' | ' (space-pipe-space, not a bare pipe)", async () => {
 		const out = await conform('component_email', 'a@b.com | c@d.org');
 		expect(out.result).toEqual([{ value: 'a@b.com' }, { value: 'c@d.org' }]);
+	});
+	test('broken Dédalo data is refused, never stored as an address (RDA-1346)', async () => {
+		for (const cell of [
+			'{"dedalo_data":[{"value":"a@b.com"}]',
+			'[{"value":"a@b.com"}',
+			'["a@b.com',
+		]) {
+			const out = await conform('component_email', cell);
+			expect(out.result, cell).toBeNull();
+			expect(out.errors[0]?.msg, cell).toStartWith('IGNORED: malformed data');
+		}
 	});
 });
 
@@ -408,6 +567,30 @@ describe('component_iri — the json branch', () => {
 	});
 });
 
+describe('component_geolocation — a flat cell with decimal commas (RDA-1739)', () => {
+	test('is refused, never stored as another place', async () => {
+		for (const cell of ['41,38, 2,17', '41,5, 2', '41,38 ,2,17', '-41,38, -2,17, 12']) {
+			const out = await conform('component_geolocation', cell);
+			expect(out.result, cell).toBeNull();
+			expect(out.errors[0]?.msg, cell).toContain('Write the decimals with a point');
+		}
+	});
+	test('the documented form is read whatever its spacing', async () => {
+		const read: [string, object][] = [
+			['41.38, 2.17', { lat: 41.38, lon: 2.17, zoom: 16, alt: 0 }],
+			['41.38,2.17, 12,5', { lat: 41.38, lon: 2.17, zoom: 12, alt: 5 }],
+			['41, 2, 12, 5', { lat: 41, lon: 2, zoom: 12, alt: 5 }],
+			['41,2,12,5', { lat: 41, lon: 2, zoom: 12, alt: 5 }],
+			[' 41,2 ', { lat: 41, lon: 2, zoom: 16, alt: 0 }],
+		];
+		for (const [cell, item] of read) {
+			const out = await conform('component_geolocation', cell);
+			expect(out.errors, cell).toHaveLength(0);
+			expect(out.result, cell).toEqual([item]);
+		}
+	});
+});
+
 describe('component_json — the wrapper is what disambiguates a dato from a value', () => {
 	test('WRAPPED: the cell IS the stored dato and round-trips verbatim', async () => {
 		const out = await conform('component_json', '[{"id":1,"value":{"a":2}}]', { wrapped: true });
@@ -417,6 +600,22 @@ describe('component_json — the wrapper is what disambiguates a dato from a val
 	test('UNWRAPPED: the same text is a literal json VALUE, so it nests under {value}', async () => {
 		const out = await conform('component_json', '{"open_as":"window"}');
 		expect(out.result).toEqual([{ value: { open_as: 'window' } }]);
+	});
+	test('the legacy one-language form is unwrapped and SAYS so (RDA-1344)', async () => {
+		const out = await conform('component_json', '{"lg-spa":["uno","dos"]}');
+		expect(out.result).toEqual([{ value: 'uno' }, { value: 'dos' }]);
+		expect(out.warnings).toHaveLength(1);
+		expect(out.warnings[0]?.msg).toContain("'lg-spa' was dropped");
+		expect(out.warnings[0]?.msg).toContain('dedalo_data');
+		for (const whole of [
+			'{"lg-spa":["uno"],"lg-eng":["one"]}',
+			'{"lg-spa":"uno"}',
+			'{"lg-spa":[]}',
+		]) {
+			const kept = await conform('component_json', whole);
+			expect(kept.result).toEqual([{ value: JSON.parse(whole) }]);
+			expect(kept.warnings).toHaveLength(0);
+		}
 	});
 	test('a wrapped cell whose items lack `value` is REFUSED', async () => {
 		const out = await conform('component_json', '[{"id":1}]', { wrapped: true });
@@ -502,15 +701,29 @@ describe('component_portal — an id outside the record range INSIDE a cell', ()
 			expect(out.errors[0]?.msg).toContain(`the section_id '${digits}' in this cell`);
 		}
 		// On an external-reference target (test3) it is the remote id — verbatim,
-		// as the locator form keeps it; a padded id on a matrix target stays verbatim.
+		// as the locator form keeps it.
 		const remote = await portal('99999999999999999999', 'test80_test3');
 		expect(remote.errors).toEqual([]);
 		expect((remote.result as { section_id: unknown }[])[0]?.section_id).toBe(
 			'99999999999999999999',
 		);
-		const padded = await matrixPortal('007', 'test1066_test1037');
-		expect(padded.errors).toEqual([]);
-		expect((padded.result as { section_id: unknown }[])[0]?.section_id).toBe('007');
+		// A padded id is no record number: refused on a matrix target in BOTH forms (RDA-1248),
+		// the remote id on an external one.
+		for (const cell of ['007', '1,007', '-07', '00']) {
+			const padded = await matrixPortal(cell, 'test1066_test1037');
+			expect(padded.result).toBeNull();
+			expect(padded.errors).toHaveLength(1);
+			expect(padded.errors[0]?.msg).toContain('Write it without zeros in front');
+		}
+		const locator = await matrixPortal(
+			'[{"section_tipo":"test1037","section_id":"007"}]',
+			'test1066',
+		);
+		expect(locator.result).toBeNull();
+		expect(locator.errors).toHaveLength(1);
+		const paddedRemote = await portal('001338683', 'test80_test3');
+		expect(paddedRemote.errors).toEqual([]);
+		expect((paddedRemote.result as { section_id: unknown }[])[0]?.section_id).toBe('001338683');
 	});
 
 	test('a value kept VERBATIM is not a record number and is never bounded (a padded remote id)', async () => {

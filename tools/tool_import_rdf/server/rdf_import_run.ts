@@ -39,20 +39,23 @@
  */
 
 import { chargeRequestBudget } from '../../../src/core/api/request_budget.ts';
-import {
-	type ApiErrorBody,
-	DedaloError,
-	toDedaloError,
-	toErrorBody,
-} from '../../../src/core/errors/index.ts';
+import { DedaloError, toDedaloError } from '../../../src/core/errors/index.ts';
+import type { ReportIssue } from '../../../src/core/errors/report_issue.ts';
+import { reportDegraded } from '../../../src/core/errors/swallow.ts';
 import { getSectionRealTipo, getTermByTipo } from '../../../src/core/ontology/resolver.ts';
 import { currentApplicationLang } from '../../../src/core/resolve/request_lang.ts';
 import type { Principal } from '../../../src/core/security/permissions.ts';
-import { itemAsText } from '../../../src/core/tools/import_code_lookup.ts';
-import { parseRdfGraph, type RdfGraph } from '../../../src/core/tools/rdf_graph.ts';
+import {
+	isBlankNode,
+	parseRdfGraph,
+	RDF_NS,
+	type RdfGraph,
+} from '../../../src/core/tools/rdf_graph.ts';
 import { parseRdfXml } from '../../../src/core/tools/rdf_xml.ts';
+import { equivalentsOf } from './rdf_import_equivalents.ts';
 import {
 	executeRdfImport,
+	iriIssue,
 	type RdfCallerLocator,
 	type RdfCreatedEntry,
 	type RdfIriReport,
@@ -71,7 +74,6 @@ import {
 	type RdfImportOp,
 	type RdfImportPlan,
 	type RdfPlanLangs,
-	type RdfSetOp,
 } from './rdf_import_plan.ts';
 import { type PrunedSkip, withoutKey } from './rdf_import_prune.ts';
 
@@ -130,7 +132,7 @@ export interface RdfImportResult {
 	/** Every loaded IRI's parsed subjects (the pre-import dump, kept for compatibility). */
 	rdf: { uri: string; subjects: unknown[] }[];
 	/** Per-URI failures: fetch, read, unmapped type, a rolled-back write. */
-	errors: { uri: string; error: ApiErrorBody }[];
+	errors: { uri: string; error: ReportIssue }[];
 	/** One entry per IRI that reached the executor (a rolled-back one with empty lists). */
 	report: RdfUriReport[];
 	/** The run's dd800 bulk process (the revert handle); null when nothing was applied. */
@@ -174,7 +176,7 @@ export async function runRdfImport(input: RdfRunInput): Promise<RdfImportResult>
 		try {
 			prepared.push(await prepareUri(uri, input, result));
 		} catch (error) {
-			result.errors.push({ uri, error: toErrorBody(toDedaloError(error)) });
+			result.errors.push({ uri, error: iriIssue(error, uri) });
 		}
 	}
 	if (prepared.length > 0) await applyPrepared(prepared, input, result);
@@ -219,7 +221,11 @@ function reportSkip(skip: PrunedSkip): RdfReportSkipped {
  * types. Falls back to the IRI as given (the plan then finds no class).
  */
 export function subjectOf(graph: RdfGraph, uri: string): string {
-	return subjectCandidates(uri).find((candidate) => graph.types(candidate).length > 0) ?? uri;
+	return subjectCandidates(uri).find((candidate) => isTyped(graph, candidate)) ?? uri;
+}
+
+function isTyped(graph: RdfGraph, iri: string): boolean {
+	return graph.resourceNodes(iri, `${RDF_NS}type`).some((type) => !isBlankNode(type));
 }
 
 function subjectCandidates(uri: string): string[] {
@@ -242,7 +248,7 @@ async function mappedPlan(
 	const plan = planRdfImport(input.ontology, graph, { subject, langs: input.langs });
 	if (await importsInto(plan.section_tipo, input.caller.section_tipo)) return plan;
 	throw new DedaloError('tool.rdf_class_unmapped', {
-		details: { type: graph.types(subject, input.ontology.xmlns)[0] ?? '-' },
+		details: { type: graph.typeOf(subject, input.ontology.xmlns) ?? '-' },
 		coordinates: {
 			tool: 'tool_import_rdf',
 			class_tipo: plan.class_tipo ?? '',
@@ -424,28 +430,6 @@ async function fetchedPlan(
 }
 
 /**
- * The term's OTHER identifiers: every value its own plan writes into its match
- * component (the ontology decides what identifies a record of the class — on
- * the live Nomisma mapping, `skos:exactMatch`), its own identifier excluded.
- */
-export function equivalentsOf(op: RdfFindOrCreateOp, ops: readonly RdfImportOp[]): string[] {
-	const values = ops
-		.filter((candidate) => writesIdentity(candidate, op))
-		.flatMap((set) => (set as RdfSetOp).value.map((item) => itemAsText(item) ?? ''));
-	const own = new Set(['', op.match_value.trim()]);
-	return [...new Set(values)].filter((value) => !own.has(value));
-}
-
-function writesIdentity(candidate: RdfImportOp, op: RdfFindOrCreateOp): boolean {
-	return (
-		candidate.op === 'set' &&
-		candidate.target.kind === 'found_or_created' &&
-		candidate.target.key === op.key &&
-		candidate.component_tipo === op.match_component_tipo
-	);
-}
-
-/**
  * Failures that do not say "not there": nothing was learned about the document.
  * `security.ssrf_blocked` is here WHOLE: a name that did not resolve may resolve next
  * time, and a private address must read the same, or the report would tell an editor
@@ -534,9 +518,7 @@ async function applyPrepared(
 	const labels = new Map<string, string | null>();
 	for (const [index, entry] of prepared.entries()) {
 		const iri = executed.iris[index] as RdfIriReport;
-		if (iri.failure !== undefined) {
-			result.errors.push({ uri: entry.uri, error: toErrorBody(toDedaloError(iri.failure)) });
-		}
+		if (iri.issue !== undefined) result.errors.push({ uri: entry.uri, error: iri.issue });
 		result.report.push(await uriReport(entry, iri, labels));
 	}
 }
@@ -568,9 +550,21 @@ async function uriReport(
 	};
 }
 
-/** The tipo's term in the user's language, read once per call. */
+/**
+ * The tipo's term in the user's language, read once per call. The writes it names are
+ * committed: a label that cannot be read is null, never the end of the report (RDA-1699).
+ */
 async function termOf(tipo: string, labels: Map<string, string | null>): Promise<string | null> {
 	if (tipo === '') return null;
-	if (!labels.has(tipo)) labels.set(tipo, await getTermByTipo(tipo, currentApplicationLang()));
+	if (!labels.has(tipo)) labels.set(tipo, await readTerm(tipo));
 	return labels.get(tipo) ?? null;
+}
+
+async function readTerm(tipo: string): Promise<string | null> {
+	try {
+		return await getTermByTipo(tipo, currentApplicationLang());
+	} catch (error) {
+		reportDegraded('tool_import_rdf', 'report_label_unread', error);
+		return null;
+	}
 }

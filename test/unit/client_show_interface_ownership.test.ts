@@ -24,7 +24,7 @@
  * masked. No DB, no server, no browser.
  */
 
-import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test';
+import { afterAll, beforeAll, beforeEach, describe, expect, mock, test } from 'bun:test';
 import { join } from 'node:path';
 import { isIsolatedGateChild, mirrorIsolatedGate } from '../helpers/isolated_gate.ts';
 
@@ -44,6 +44,11 @@ else {
 		'js',
 	);
 	const COMMON_PATH = join(CLIENT_COMMON, 'common.js');
+
+	/** A component node as the duplicate warning leaves it. */
+	interface WarnedNode {
+		warning_wrap: { message: string; link: boolean; remove: () => void } | null;
+	}
 
 	/** The flags set_context_vars builds (button_edit_options is the one nested flag the legs read). */
 	type ShowInterface = Record<string, unknown> & {
@@ -81,6 +86,22 @@ else {
 		mock.module(join(CLIENT_COMMON, 'ui.js'), () => ({
 			ui: {
 				create_dom_element: () => ({ classList: { add() {}, remove() {} }, addEventListener() {} }),
+				component: {
+					// the `unique` legs below read what the component's node would show
+					add_component_warning: (
+						node: WarnedNode,
+						message: string,
+						_type: string,
+						_clean: boolean,
+						on_click?: unknown,
+					) => {
+						node.warning_wrap = {
+							message,
+							link: typeof on_click === 'function',
+							remove: () => {},
+						};
+					},
+				},
 			},
 		}));
 		// SPREAD, never truncate — a one-export factory makes css.js exportless for
@@ -182,6 +203,157 @@ else {
 			expect(a.show_interface).not.toBe(b.show_interface);
 			a.show_interface.button_add = false;
 			expect(b.show_interface.button_add).toBe(true);
+		});
+	});
+
+	// ────────────────────────────────────────────────────────────────────────────
+	// The `unique` warning of component_input_text (RDA-1497,
+	// WC-2026-12-25-unique-hidden-duplicate). Here because it needs this file's
+	// loader: the REAL component module and its REAL common.js over a mocked ui.
+	// ────────────────────────────────────────────────────────────────────────────
+	describe('component_input_text — the duplicate warning', () => {
+		// biome-ignore lint/suspicious/noExplicitAny: the modules under test are untyped client JS.
+		type Client = any;
+		let check_duplicates: (self: Client, value: string) => Promise<void>;
+		let component_input_text: new () => Client;
+		let data_manager: Client;
+		let real_request: unknown;
+
+		/** what each door answers, by value; a function may delay or fail */
+		let readable: Record<string, unknown>;
+		let hidden: Record<string, unknown>;
+		let sent: { action: string; body: Client; silent_error?: (error: unknown) => boolean }[];
+
+		const envelope_of = async (answers: Record<string, unknown>, value: string) => {
+			const answer = answers[value];
+			return typeof answer === 'function' ? await answer() : answer;
+		};
+		const doors: Record<string, (body: Client) => Promise<unknown>> = {
+			read: async (body) => {
+				const id = await envelope_of(readable, body.sqo.filter.$and[0].q.value);
+				const entries = id === undefined ? [] : [{ section_id: id }];
+				return { ok: true, data: { data: [{ tipo: 'test160', entries }] } };
+			},
+			check_hidden_duplicate: async (body) => {
+				const used = await envelope_of(hidden, body.options.value);
+				if (used === 'refused') return { ok: false, error: { code: 'perm.denied' } };
+				return { ok: true, data: { used_in_hidden_record: used === true } };
+			},
+		};
+
+		beforeAll(async () => {
+			const COMPONENT = join(CLIENT_COMMON, '..', '..', 'component_input_text', 'js');
+			({ component_input_text } = await import(join(COMPONENT, 'component_input_text.js')));
+			({ check_duplicates } = await import(join(COMPONENT, 'render_edit_component_input_text.js')));
+			({ data_manager } = await import(join(CLIENT_COMMON, 'data_manager.js')));
+			real_request = data_manager.request;
+			data_manager.request = async (options: Client) => {
+				sent.push({ action: options.body.action, ...options });
+				return await (doors[options.body.action] as (body: Client) => Promise<unknown>)(
+					options.body,
+				);
+			};
+		});
+		afterAll(() => {
+			data_manager.request = real_request;
+		});
+		beforeEach(() => {
+			readable = {};
+			hidden = {};
+			sent = [];
+		});
+
+		const editor = (over: Record<string, unknown> = {}): Client =>
+			Object.assign(new component_input_text(), {
+				model: 'component_input_text',
+				tipo: 'test160',
+				section_tipo: 'test65',
+				section_id: 7,
+				permissions: 2,
+				context: { properties: { unique: true } },
+				node: { warning_wrap: null },
+				...over,
+			});
+		const shown = (self: Client) =>
+			self.node.warning_wrap === null
+				? null
+				: { message: self.node.warning_wrap.message, link: self.node.warning_wrap.link };
+		const actions = () => sent.map((call) => call.action);
+		const HIDDEN_WARNING = "Already used in a record you cannot open: 'x'";
+
+		test('a readable duplicate is shown with its link, and the server is asked nothing more', async () => {
+			readable = { x: 12 };
+			hidden = { x: true };
+			const self = editor();
+			await check_duplicates(self, 'x');
+			expect(shown(self)).toEqual({ message: "Duplicated: 'x' (id: 12)", link: true });
+			expect(actions()).toEqual(['read']);
+		});
+
+		test('a duplicate the user cannot open is announced without a link; one value, one record asked', async () => {
+			hidden = { x: true };
+			const self = editor();
+			await check_duplicates(self, 'x');
+			expect(shown(self)).toEqual({ message: HIDDEN_WARNING, link: false });
+			expect(sent[1]?.body).toEqual({
+				dd_api: 'dd_component_input_text_api',
+				action: 'check_hidden_duplicate',
+				source: { tipo: 'test160', section_tipo: 'test65', section_id: 7 },
+				options: { value: 'x' },
+			});
+			// answered once: the same value is not asked again
+			await check_duplicates(self, 'x');
+			expect(actions()).toEqual(['read', 'check_hidden_duplicate']);
+			// and the warning leaves with the duplicate
+			await check_duplicates(self, 'free');
+			expect(shown(self)).toBeNull();
+		});
+
+		test('a refusal is no warning and stays with the caller; a server failure is announced', async () => {
+			hidden = { x: 'refused' };
+			const self = editor();
+			await check_duplicates(self, 'x');
+			expect(shown(self)).toBeNull();
+			const silent = sent[1]?.silent_error as (error: unknown) => boolean;
+			expect(
+				['perm.denied', 'perm.out_of_scope', 'request.invalid_source', 'internal.unexpected'].map(
+					(code) => silent({ code }),
+				),
+			).toEqual([true, true, true, false]);
+			// not remembered: the next check asks again
+			hidden = { x: true };
+			await check_duplicates(self, 'x');
+			expect(shown(self)).toEqual({ message: HIDDEN_WARNING, link: false });
+		});
+
+		test('nothing the server would refuse is asked, and a blank text asks nothing at all', async () => {
+			hidden = { x: true };
+			for (const over of [{ permissions: 1 }, { section_id: null }, { is_temporal: true }]) {
+				const self = editor(over);
+				await check_duplicates(self, 'x');
+				expect({ over, shown: shown(self) }).toEqual({ over, shown: null });
+			}
+			expect(actions()).toEqual(['read', 'read', 'read']);
+			await check_duplicates(editor(), '   ');
+			expect(actions()).toEqual(['read', 'read', 'read']);
+		});
+
+		test('only the last check started writes; a destroyed component is left alone', async () => {
+			const gate = Promise.withResolvers<boolean>();
+			hidden = { x: () => gate.promise };
+			const self = editor();
+			const slow = check_duplicates(self, 'x');
+			await check_duplicates(self, 'free');
+			gate.resolve(true);
+			await slow;
+			expect(shown(self)).toBeNull();
+
+			const gone = Promise.withResolvers<boolean>();
+			hidden = { y: () => gone.promise };
+			const pending = check_duplicates(self, 'y');
+			self.node = null;
+			gone.resolve(true);
+			expect(await pending).toBeUndefined();
 		});
 	});
 }

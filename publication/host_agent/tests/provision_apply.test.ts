@@ -2,29 +2,137 @@
  * apply(): dumb, ordered, atomic writes, halts on the first failure, never reloads the web
  * server after a failed configtest, and a second run writes nothing.
  */
-import { SELINUX_IMPORT_TEMP_NAME } from '../src/exec';
+
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import type { ProvisionExec } from '../src/provision/exec_contract';
-import { MAP_RENDERER_FILES, MAP_RENDERER_REVISION, renderIdentities, rendererDigest, renderRendererVersion } from '../src/provision/host_map_renderer';
-import { BACKUP_SUFFIX, CREATED_SUFFIX, RELOAD_POLL, TEMP_SUFFIX, apply, hostIo, lockHostProvision, observeHost } from '../src/provision/apply';
-import { NO_MODULE, SELINUX_MODULE_FILE, SELINUX_MODULE_NAME } from '../src/provision/selinux_module';
+import { SELINUX_IMPORT_TEMP_NAME } from '../src/exec';
 import type { ProvisionIo } from '../src/provision/apply';
+import { apply, BACKUP_SUFFIX, CREATED_SUFFIX, hostIo, lockHostProvision, observeHost, RELOAD_POLL, TEMP_SUFFIX } from '../src/provision/apply';
 import { AUDIT_ROTATOR_FILES } from '../src/provision/audit_rotator';
-import { RULES_APPLIER_FILES } from '../src/provision/rules_applier';
-import { auditRotateTimerPath, auditRotateUnitPath } from '../src/provision/render/audit_rotate';
+import { EXIT } from '../src/provision/cli';
+import type { ProvisionExec } from '../src/provision/exec_contract';
+import { stamp } from '../src/provision/hash';
+import { MAP_RENDERER_FILES, MAP_RENDERER_REVISION, rendererDigest, renderIdentities, renderRendererVersion } from '../src/provision/host_map_renderer';
 import type { AgentLayout, HostDeclaration } from '../src/provision/layout';
-import { PUBHOST_GROUP, derive } from '../src/provision/layout';
+import { derive, PUBHOST_GROUP } from '../src/provision/layout';
 import type { Action, HostLockRef, RuntimeInstallAction, WriteAction } from '../src/provision/plan';
-import { PlanRefused, RENDERERS, plan } from '../src/provision/plan';
+import { describe as describeAction, isFilesystemAction, PlanRefused, plan, planReport, RENDERERS } from '../src/provision/plan';
+import { auditRotateTimerPath, auditRotateUnitPath } from '../src/provision/render/audit_rotate';
+import { renderFacts } from '../src/provision/render/engine_fragment';
+import { PENDING_FACTS } from '../src/provision/render/types';
 import { recordPath } from '../src/provision/retire';
-import { unixDeclaration } from './fixtures/provision_declaration';
-import { FAKE_TOKEN, FakeHost, FakeInitHost } from './support/provision_fake_host';
+import { RULES_APPLIER_FILES } from '../src/provision/rules_applier';
+import { NO_MODULE, SELINUX_MODULE_FILE, SELINUX_MODULE_NAME } from '../src/provision/selinux_module';
+import { MOVED_RELEASE_ID, PROMOTION_RECORD, RELEASE_RECORD } from '../src/provision/v2_move';
+import { BUNDLE_SHA_FILE, RELEASE_ID } from '../src/releases/store';
+import { envelopePcre } from '../src/rules/directives';
 import { scratchPath } from './fixtures/instance';
+import { unixDeclaration, v2OnlySiteDeclaration } from './fixtures/provision_declaration';
+import { applyByCli as runApply } from './support/apply_by_cli';
+import { FAKE_TOKEN, FakeHost, FakeInitHost } from './support/provision_fake_host';
 
 const l = derive(unixDeclaration());
+
+/* ── RDA-472 + owner decision 17: the envelope binding against the declaration ── */
+describe('a bound map envelope (nginx conf_d)', () => {
+  const nl = derive({ ...unixDeclaration(), web: { server: 'nginx', unit: 'nginx', nginx_map: 'conf_d' } });
+  const bindings = join(nl.host.nginxMapDir, 'bindings.json');
+  const DECLARED = envelopePcre('media', 'image');
+  const bound = (envelopes: Record<string, string>) => `${JSON.stringify(envelopes)}\n`;
+  const refusedFor = (instance: string | null) =>
+    JSON.stringify({
+      v: 1, seq: 1, at: '2026-12-23T00:00:00Z', outcome: 'unchanged', host_hash: null, contributions: [], invalid: 0,
+      refused: instance === null ? [] : [{ instance, reason: 'map_envelope_rebind' }],
+    });
+  const setup = () => {
+    const host = new FakeInitHost(nl);
+    host.seedFile('/usr/sbin/nginx', '', 0o755);
+    host.seedDir(nl.host.nginxConfD);
+    const sibling = { layout: derive({ ...unixDeclaration(), instance: 'other', web: { server: 'nginx', unit: 'nginx', nginx_map: 'conf_d' } }), agentUid: 2001 };
+    const observed = (result: string) => ({
+      ...host.state(),
+      siblings: [sibling],
+      contributions: [{ name: `${nl.instance}.json`, type: 'file' as const, uid: 990 }],
+      hostMap: { live: true, result, bindings: host.body(bindings) ?? null },
+    });
+    apply(plan(nl, observed(refusedFor(null))), host);
+    host.seedFile(bindings, bound({ gone: 'E0', other: 'E2', test: DECLARED }));
+    return { host, observed };
+  };
+
+  test('an undeclared instance’s binding goes, this one’s and a sibling’s stay, whatever root refused', () => {
+    const { host, observed } = setup();
+    expect(apply(plan(nl, observed(refusedFor('test'))), host).failure).toBeNull();
+    expect(JSON.parse(host.body(bindings) as string)).toEqual({ other: 'E2', test: DECLARED });
+    expect(host.entries.get(bindings)).toMatchObject({ uid: 0, gid: 0, mode: 0o644 });
+    expect(host.lockIo.calls).toContain(`open ${nl.host.locksDir}/web.lock`);
+    expect(plan(nl, observed(refusedFor(null))).filter(a => a.op === 'map-unbind')).toEqual([]);
+  });
+
+  test('owner decision 17: bound to another folder than declared — refused by key before anything is written, even when root refused a rebind', () => {
+    const { host, observed } = setup();
+    host.seedFile(bindings, bound({ gone: 'E0', other: 'E2', test: envelopePcre('media_mib', 'image') }));
+    const before = JSON.stringify([...host.entries]);
+    for (const instance of [null, 'test']) {
+      expect(() => apply(plan(nl, observed(refusedFor(instance))), host)).toThrow(/media\.url_dir/);
+    }
+    expect(JSON.stringify([...host.entries])).toBe(before);
+    // the operator who DOES move the site takes this instance's entry out: the next apply goes on
+    host.seedFile(bindings, bound({ other: 'E2' }));
+    expect(apply(plan(nl, observed(refusedFor('test'))), host).failure).toBeNull();
+  });
+
+  test('a binding root added after the observation survives: the file is read again under the lock', () => {
+    const { host, observed } = setup();
+    const actions = plan(nl, observed(refusedFor('test')));
+    host.seedFile(bindings, bound({ gone: 'E0', late: 'E3', other: 'E2', test: DECLARED }));
+    apply(actions, host);
+    expect(JSON.parse(host.body(bindings) as string)).toEqual({ late: 'E3', other: 'E2', test: DECLARED });
+  });
+
+  test('no refusal: this instance stays bound (an apply is no rebind); a sibling’s refusal is not ours to clear', () => {
+    const { observed } = setup();
+    for (const instance of [null, 'other']) {
+      expect(plan(nl, observed(refusedFor(instance))).filter(a => a.op === 'map-unbind')).toMatchObject([{ instances: ['gone'] }]);
+    }
+  });
+});
+
+/* ── RDA-455: the media include the agent wrote itself, before root's applier did ── */
+describe('an agent-owned media include', () => {
+  const good = `# config-hash: ${'a'.repeat(64)}\nAlias /dedalo/media "${l.media.root}"\n`;
+  const live = `${l.state.rules}/dedalo_media_publication.apache.conf`;
+  const upgraded = (body: string, companions: readonly string[] = []) => {
+    const host = new FakeHost(l);
+    apply(plan(l, host.state()), host);
+    host.seedFile(live, body, 0o640, 990, 0);
+    for (const suffix of companions) host.seedFile(`${live}${suffix}`, 'CustomLog "|/bin/id" x\n', 0o640, 990, 0);
+    expect(apply(plan(l, host.state()), host).failure).toBeNull();
+    expect(plan(l, host.state())).toEqual([]);
+    return host;
+  };
+
+  test('the applier’s allowlist accepts it: rewritten as root’s own file, the media keep being served; companions go', () => {
+    const host = upgraded(good, ['.new', '.prev', '.restore']);
+    expect(host.entries.get(live)).toMatchObject({ uid: 0, gid: 0, mode: 0o644, body: good });
+    expect([...host.entries.keys()].filter(path => path.startsWith(`${live}.`))).toEqual([]);
+  });
+
+  test('a directive the allowlist refuses, or a reload still pending: removed, never made root’s', () => {
+    expect(upgraded(`${good}CustomLog "|/bin/id" common\n`).entries.has(live)).toBe(false);
+    expect(upgraded(good, ['.reload-pending']).entries.has(live)).toBe(false);
+  });
+
+  test('root’s own include and .prev are left alone', () => {
+    const host = new FakeHost(l);
+    apply(plan(l, host.state()), host);
+    host.seedFile(live, good);
+    host.seedFile(`${live}.prev`, good);
+    expect(plan(l, host.state())).toEqual([]);
+  });
+});
 
 describe('apply on a fresh host', () => {
   test('converges: every action done, files in place with their metadata, token minted, audit log agent-owned', () => {
@@ -498,7 +606,9 @@ describe('host-wide filesystem ops', () => {
     const report = apply([{ op: 'remove', path: '/var/lib/c/gone.json', why: 'x' }], host);
     expect(report.failure).toBeNull();
     expect(host.entries.has('/var/lib/c/gone.json')).toBe(false);
-    expect(host.calls.slice(-2)).toEqual(['rename /var/lib/c/gone.json.dedalo-provision.tmp', 'removeTemp /var/lib/c/gone.json.dedalo-provision.tmp']);
+    const [renamed = '', cleared = ''] = host.calls.slice(-2);
+    expect(renamed).toMatch(/^rename \/var\/lib\/c\/gone\.json\.\d+\.[0-9a-f]{12}\.dedalo-provision\.tmp$/);
+    expect(cleared).toBe(renamed.replace('rename', 'removeTemp'));
   });
 
   const SOURCES = ['src/a.ts', 'src/b/c.ts'].map(file => ({ path: file, bytes: new TextEncoder().encode(file) }));
@@ -583,6 +693,10 @@ describe('lockHostProvision (spec S12 2)', () => {
     host.lockIo.files.set(S.host.base, { type: 'dir', uid: 0, gid: 0, mode: 0o755 });
     host.lockIo.files.set(S.host.locksDir, { type: 'dir', uid: 990, gid: 989, mode: 0o750 });
     expect(() => lockHostProvision(S, host as unknown as ProvisionIo, { rootUid: 0, rootGid: 0, pubhostGid: 989 })).toThrow(/host-wide anomaly/);
+    // RDA-414: a host of the last release has these modes; the refusal says so, and what to do.
+    expect(() => lockHostProvision(S, host as unknown as ProvisionIo, { rootUid: 0, rootGid: 0, pubhostGid: 989 })).toThrow(
+      `last provisioned by v7.0.0-beta.10 or older still has that release's: chown root:root ${S.host.locksDir} ${S.host.locksDir}/web.lock && chmod 0700 ${S.host.locksDir} && chmod 0600 ${S.host.locksDir}/web.lock`,
+    );
   });
 });
 
@@ -636,7 +750,7 @@ describe('observeHost + hostIo on a real scratch tree (spec S9-S11, §5.9 facts)
       semanageLocal: kind =>
         record(
           `semanage ${kind}`,
-          kind === 'fcontext' ? `${root}/state(/.*)?    all files    system_u:object_r:usr_t:s0\n` : 'http_port_t    tcp    3100\n',
+          kind === 'fcontext' ? `${root}/state(/.*)?    all files    system_u:object_r:usr_t:s0\n` : 'http_port_t    tcp    3100\nhttp_port_t    tcp    8000-8100\n', // the second is another service's (RDA-620)
         ),
       semanageImport: () => ok(),
       restorecon: (targets, dry) =>
@@ -732,11 +846,23 @@ describe('observeHost + hostIo on a real scratch tree (spec S9-S11, §5.9 facts)
     expect(state.selinux?.booleans.httpd_can_network_relay).toBe(true);
     expect(state.selinux?.mediaLabelable).toBe(false);
     expect(state.selinux?.pending.length).toBeGreaterThan(0);
-    expect(state.contributions?.map(c => c.name)).toEqual(['gone.json', 'test.json']);
-    expect(state.siblings).toEqual([{ layout: sibling, agentUid: 2001 }]);
+    expect(state.contributions?.map(c => c.name)).toEqual(['test.json', 'gone.json']); // the declared names first (RDA-492)
+    expect(state.siblings).toEqual([{ layout: sibling, agentUid: 2001, mediaLabelable: true }]);
     const own = rendererDigest(MAP_RENDERER_FILES.map(file => ({ path: file, bytes: new TextEncoder().encode(`// ${file}\n`) })));
     expect(state.renderer).toEqual({ installed: null, active: null, linkProblem: null, entries: [], ownDigest: own });
-    expect(state.hostMap).toEqual({ live: false, result: null });
+    expect(state.hostMap).toEqual({ live: false, result: null, bindings: null });
+    // RDA-492: a flood that sorts first never hides the declared names
+    for (let i = 0; i < 1100; i += 1) writeFileSync(join(root, `host/nginx_map/contrib/.f${i}`), '');
+    const flooded = observeHost(layout, stub(include), { trustRoot: root, siblings: [{ layout: sibling }] });
+    expect(flooded.contributions?.[0]).toEqual({ name: 'test.json', type: 'file', uid });
+    expect(flooded.contributions).toHaveLength(1 + 1024);
+    // the real record door (RDA-472): root's file only, never a link
+    const door = hostIo(stub(include), { trustRoot: root });
+    writeFileSync(join(root, 'host/nginx_map/bindings.json'), '{}\n');
+    symlinkSync(join(root, 'host/nginx_map/bindings.json'), join(root, 'host/nginx_map/link.json'));
+    expect(door.readRecord(join(root, 'host/nginx_map/bindings.json'))).toBe('{}\n');
+    expect(door.readRecord(join(root, 'host/nginx_map/none.json'))).toBeNull();
+    expect(() => door.readRecord(join(root, 'host/nginx_map/link.json'))).toThrow('symbolic link');
     // the relabel targets the plan does not create are observed: the home's logs, the media root
     expect(state.paths.has(join(root, 'srv/media'))).toBe(true);
     expect(state.groups.has(PUBHOST_GROUP)).toBe(true);
@@ -835,7 +961,8 @@ describe('observeHost + hostIo on a real scratch tree (spec S9-S11, §5.9 facts)
     const rendererActions = (): Action[] =>
       plan(layout, observe(), undefined, renderers).filter(a => (a.op === 'runtime-install' && a.root === rendererRoot) || ('path' in a && underRoot(a.path)));
     const identitiesPath = join(rendererRoot, 'identities.json');
-    const expected = renderIdentities({ other: 2001, test: uid });
+    const envelope = envelopePcre('media', 'image');
+    const expected = renderIdentities({ other: { uid: 2001, envelope }, test: { uid, envelope } });
     /** identities.json as observeHost sees it: a file at the real directory, the body plan renders. */
     const identitiesObserved = () => {
       const state = observe();
@@ -930,5 +1057,271 @@ describe('observeHost + hostIo on a real scratch tree (spec S9-S11, §5.9 facts)
       writeFileSync(source, `// ${MAP_RENDERER_FILES[0]}\n`);
       if (existsSync(layout.host.mapRendererDir) && !lstatSync(layout.host.mapRendererDir).isSymbolicLink()) rmSync(layout.host.mapRendererDir, { recursive: true });
     }
+  });
+});
+
+// RDA-817: while the rollback of a write whose reload never came stands, the file on disk is not the loaded one.
+describe('a second, different write over a file the server never loaded', () => {
+  const FILES = { web: { path: INCLUDE, kind: 'web_include', unit: 'apache2' }, fpm: { path: POOL, kind: 'fpm_pool', unit: 'php8.2-fpm' } } as const;
+  const UNLOADED = 'unloaded text\n';
+  /** A converged site; then an apply wrote UNLOADED and stopped before the reload. `loaded` false: that write was the file's first. */
+  function interrupted(kind: 'web' | 'fpm', loaded: boolean) {
+    const host = siteHost();
+    host.seedDir('/var/lib');
+    expect(apply(plan(S, host.state()), host).failure).toBeNull();
+    const { path, kind: label } = FILES[kind];
+    const wanted = host.body(path) as string;
+    const before = stamp(label, 'test', 'the text the server runs\n');
+    host.seedFile(path, stamp(label, 'test', UNLOADED), 0o644);
+    host.seedFile(`${path}${loaded ? BACKUP_SUFFIX : CREATED_SUFFIX}`, loaded ? before : '', loaded ? 0o644 : 0o600);
+    const left = () => [BACKUP_SUFFIX, CREATED_SUFFIX].filter(suffix => host.entries.has(`${path}${suffix}`));
+    return { host, path, wanted, before, left, retry: () => apply(plan(S, host.state()), host) };
+  }
+  const cases = (['web', 'fpm'] as const).flatMap(kind => [true, false].map(loaded => [kind, loaded] as const));
+
+  test.each(cases)('%s, a loaded one before it: %p — a good reload leaves the new text and no rollback', (kind, loaded) => {
+    const w = interrupted(kind, loaded);
+    expect(w.retry().failure).toBeNull();
+    expect([w.host.body(w.path), w.left()]).toEqual([w.wanted, []]);
+    expect(plan(S, w.host.state())).toEqual([]);
+  });
+
+  test.each(cases)('%s, a loaded one before it: %p — a failed configtest, or a server that dies at the reload, goes back to what it ran', (kind, loaded) => {
+    const refused = interrupted(kind, loaded);
+    refused.host.configtestBreakers.push(refused.wanted);
+    const dead = interrupted(kind, loaded);
+    dead.host.reloadKills.add(FILES[kind].unit);
+    for (const w of [refused, dead]) {
+      expect(w.retry().ok).toBe(false);
+      expect([w.host.body(w.path), w.left()]).toEqual([loaded ? w.before : undefined, []]);
+    }
+  });
+});
+
+/* ── API v2 leaves the state root (owner decision 2026-12-23, item 15) ── */
+describe('a host whose API v2 is still under the state root', () => {
+  const LAYOUTS: Record<string, HostDeclaration> = { system: unixDeclaration(), 'site home': v2OnlySiteDeclaration() };
+  const [OLDER, SERVED, CUT] = ['7.0.0_aaaaaaa', '7.0.1_bbbbbbb', '7.0.2_ccccccc'] as const;
+  /** Not UTF-8: a decode anywhere on the way would change it. */
+  const ENV = Uint8Array.from([...new TextEncoder().encode("DB_PASSWORD='s\\3$x"), 0xff, 0xfe, 0x0d, ...new TextEncoder().encode("'\n")]);
+  type Era = 'beta.10' | 'links';
+  const own = (host: FakeHost, path: string, uid: number, mode?: number) => Object.assign(host.entries.get(path) as object, { uid, gid: uid }, mode === undefined ? {} : { mode });
+  const agentDir = (host: FakeHost, path: string) => {
+    host.seedDir(path);
+    own(host, path, 990);
+  };
+  const agentFile = (host: FakeHost, path: string, body: string) => host.seedFile(path, body, 0o644, 990, 990);
+
+  function world(name: string, era: Era) {
+    const layout = derive(LAYOUTS[name] as HostDeclaration);
+    const host = new FakeHost(layout);
+    host.units.set(layout.web.unit, { ...host.units.get(layout.web.unit), enabled: true, active: true } as never);
+    expect(apply(plan(layout, host.state()), host).failure).toBeNull();
+    const now = layout.state.apis.v2;
+    const old = join(layout.state.publicationApi, 'v2');
+    const place = (path: string) => path.replace(now.root, old);
+    const before: AgentLayout = {
+      ...layout,
+      state: { ...layout.state, apis: { ...layout.state.apis, v2: { root: old, releases: place(now.releases), shared: join(old, 'shared'), staging: place(now.staging), links: place(now.links), current: era === 'links' ? place(now.current) : join(old, 'current'), scratch: place(now.scratch) } } },
+    };
+    for (const path of [...host.entries.keys()]) if (path === now.root || path.startsWith(`${now.root}/`)) host.entries.delete(path);
+    for (const path of [old, `${old}/releases`, `${old}/staging`, `${old}/links`]) agentDir(host, path);
+    host.seedDir(`${old}/shared`);
+    own(host, `${old}/shared`, 0, 0o711);
+    host.seedFile(`${old}/shared/v2.env`, 'x', 0o640, 0, 991);
+    (host.entries.get(`${old}/shared/v2.env`) as { bytes?: Uint8Array }).bytes = ENV;
+    for (const id of [OLDER, SERVED, CUT]) {
+      agentDir(host, `${old}/releases/${id}`);
+      agentDir(host, `${old}/releases/${id}/src`);
+      agentFile(host, `${old}/releases/${id}/src/index.ts`, `release ${id}`);
+      if (id !== CUT) agentFile(host, `${old}/releases/${id}/${RELEASE_RECORD}`, 'sha');
+    }
+    const link = era === 'links' ? `../releases/${SERVED}` : `releases/${SERVED}`;
+    host.entries.set(before.state.apis.v2.current, { type: 'symlink', uid: 990, gid: 990, mode: 0o777, body: '', link, target: `${old}/releases/${SERVED}` });
+    for (const renderer of RENDERERS) {
+      if (!['unit_v2', 'v2_scratch_unit', 'unit_agent', 'env'].includes(renderer.kind)) continue;
+      for (const a of renderer.render(before, PENDING_FACTS)) host.seedFile(a.path, a.body, a.mode);
+    }
+    host.units.set(layout.v2.unit, { ...host.units.get(layout.v2.unit), enabled: true, active: true } as never);
+    const unit = () => host.body(layout.v2UnitPath) as string;
+    return { layout, host, old, now, unit, env: join(layout.instanceDir, 'v2.env') };
+  }
+  type OldWorld = ReturnType<typeof world>;
+
+  /** What v2 would run if systemd started it with `unit` now: the release's code and the environment's bytes. */
+  function serves({ host }: OldWorld, unit: string): { code: string | undefined; env: Uint8Array | undefined } {
+    const value = (key: string) => new RegExp(`^${key}=(.*)$`, 'm').exec(unit)?.[1] as string;
+    const release = host.entries.get(value('WorkingDirectory'))?.target;
+    return { code: host.body(`${release}/src/index.ts`) ?? undefined, env: host.entries.get(value('EnvironmentFile'))?.bytes };
+  }
+  const RUNNING = { code: `release ${SERVED}`, env: ENV };
+  const cases = Object.keys(LAYOUTS).flatMap(name => (['beta.10', 'links'] as const).map(era => [name, era] as const));
+
+  test.each(cases)('%s layout, %s links: one apply moves code and v2.env, the old tree goes, a second plans nothing', (name, era) => {
+    const w = world(name, era);
+    expect(serves(w, w.unit())).toEqual(RUNNING);
+    expect(apply(plan(w.layout, w.host.state()), w.host).failure).toBeNull();
+    expect(serves(w, w.unit())).toEqual(RUNNING);
+    expect(w.host.entries.get(w.env)).toMatchObject({ uid: 0, gid: 0, mode: 0o600, bytes: ENV });
+    expect(w.unit()).not.toContain(w.old);
+    expect([...w.host.entries.keys()].filter(path => path.startsWith(w.old))).toEqual([]);
+    // Every whole release is still there to roll back to; one a push never finished is not.
+    expect([OLDER, SERVED, CUT].filter(id => w.host.entries.has(`${w.now.releases}/${id}`))).toEqual([OLDER, SERVED]);
+    expect(plan(w.layout, w.host.state())).toEqual([]);
+  });
+
+  const planOf = ({ layout, host }: OldWorld): Action[] => plan(layout, host.state(), renderFacts(layout, path => host.body(path) ?? null));
+
+  /** `provision apply` as the command runs it (cli.ts run(): the plan in its two steps), over this world. */
+  function applyByCli(w: OldWorld, name: string): { code: number; out: string[] } {
+    const lines: string[] = [];
+    const code = runApply(LAYOUTS[name] as HostDeclaration, w.host, () => w.host.state(), { say: line => lines.push(line) });
+    return { code, out: lines };
+  }
+
+  test.each(cases)('%s layout, %s links: the command runs the actions in the plan’s own order (RDA-619)', (name, era) => {
+    const w = world(name, era);
+    const planned = planOf(w).map(describeAction);
+    const { code, out } = applyByCli(w, name);
+    expect(code, out.join('\n')).toBe(EXIT.OK);
+    expect(out.filter(line => line.startsWith('[done] ')).map(line => line.slice('[done] '.length))).toEqual(planned);
+  });
+
+  // Killed at the n-th change it makes to the host, by the command itself: a list this gate cut by hand
+  // was once in an order no host executes (RDA-619).
+  test.each(cases)('%s layout, %s links: stopped ANYWHERE, v2 can start (loaded and on-disk unit) and the next apply finishes', (name, era) => {
+    for (let n = 0, stopped = true; stopped; n += 1) {
+      const w = world(name, era);
+      const loadedBefore = w.unit();
+      const envBefore = w.host.body(w.layout.envFile);
+      const [record, start] = [w.host.calls.push.bind(w.host.calls), w.host.mutations];
+      stopped = false;
+      const calls = w.host.calls.length;
+      w.host.calls.push = (...made: string[]) => {
+        stopped ||= w.host.mutations - start >= n;
+        if (stopped) throw new Error('killed here');
+        return record(...made);
+      };
+      const { code } = applyByCli(w, name);
+      w.host.calls.push = record;
+      expect(code).toBe(stopped ? EXIT.FAILED : EXIT.OK);
+      const done = w.host.calls.slice(calls);
+      const at = `after ${n} changes (${done.at(-1)})`;
+      const loaded = done.includes('daemon-reload') ? w.unit() : loadedBefore;
+      expect(serves(w, loaded), at).toEqual(RUNNING);
+      expect(serves(w, w.unit()), at).toEqual(RUNNING);
+      // An older agent stops on a key it does not know: its new environment comes after the move too.
+      if (w.host.body(w.layout.envFile) !== envBefore) expect(w.host.entries.has(w.now.current), at).toBe(true);
+      expect(applyByCli(w, name).code, at).toBe(EXIT.OK);
+      expect(serves(w, w.unit()), at).toEqual(RUNNING);
+      expect(planOf(w), at).toEqual([]);
+    }
+  });
+
+  test('two different v2.env files: refused with both paths, neither touched, never shown', () => {
+    const w = world('site home', 'beta.10');
+    w.host.seedFile(w.env, 'DB_PASSWORD=other\n', 0o600);
+    const size = w.host.entries.size;
+    let text = '';
+    try {
+      plan(w.layout, w.host.state());
+    } catch (error) {
+      text = (error as PlanRefused).message;
+    }
+    expect(text).toContain('two different environment files');
+    for (const path of [w.env, `${w.old}/shared/v2.env`]) expect(text).toContain(path);
+    expect(text).not.toContain('other');
+    expect(w.host.entries.size).toBe(size);
+  });
+
+  test('a release being switched: refused, nothing moves', () => {
+    const w = world('site home', 'links');
+    w.host.seedFile(`${w.old}/links/${PROMOTION_RECORD}`, '{}', 0o644, 990, 990);
+    expect(() => plan(w.layout, w.host.state())).toThrow(PlanRefused);
+  });
+
+  test('v2 stopped, or a file nobody of ours put there: carried, and the old tree is kept and said', () => {
+    const stopped = world('site home', 'beta.10');
+    stopped.host.units.set(stopped.layout.v2.unit, { ...stopped.host.units.get(stopped.layout.v2.unit), active: false } as never);
+    const mine = world('site home', 'beta.10');
+    mine.host.seedFile(`${mine.old}/shared/notes.txt`, 'operator', 0o600);
+    for (const [w, why] of [[stopped, 'is not running'], [mine, 'notes.txt']] as const) {
+      expect(planReport(w.layout, w.host.state()).facts.join('\n')).toContain(why);
+      expect(apply(plan(w.layout, w.host.state()), w.host).failure).toBeNull();
+      expect(serves(w, w.unit())).toEqual(RUNNING);
+      expect(w.host.entries.get(`${w.old}/shared/v2.env`)?.bytes).toEqual(ENV);
+      expect(plan(w.layout, w.host.state())).toEqual([]);
+    }
+  });
+
+  const LATE = '7.0.3_ddddddd';
+  /** The old agent installs LATE at `mtime`; recorded, not switched to yet. */
+  function lateRelease(w: OldWorld, mtime: number): void {
+    agentDir(w.host, `${w.old}/releases/${LATE}`);
+    agentDir(w.host, `${w.old}/releases/${LATE}/src`);
+    agentFile(w.host, `${w.old}/releases/${LATE}/src/index.ts`, `release ${LATE}`);
+    agentFile(w.host, `${w.old}/releases/${LATE}/${RELEASE_RECORD}`, 'sha');
+    Object.assign(w.host.entries.get(`${w.old}/releases/${LATE}`) as object, { mtime });
+  }
+  /** The old agent switches the old tree's `current` (a push, or a rollback) at `mtime`. */
+  function oldSwitch(w: OldWorld, id: string, mtime: number): void {
+    Object.assign(w.host.entries.get(`${w.old}/links/current`) as object, { link: `../releases/${id}`, target: `${w.old}/releases/${id}`, mtime });
+  }
+
+  // RDA-784: until v2 runs from the new place, what the old agent switched to last is what v2 must serve.
+  test.each([['a push', LATE], ['a rollback', OLDER]] as const)('%s taken by the old agent while the apply runs: it stops, and the next one serves it', (_what, id) => {
+    const w = world('system', 'links');
+    const actions = plan(w.layout, w.host.state());
+    if (id === LATE) lateRelease(w, 2);
+    oldSwitch(w, id, 3);
+    const loaded = w.unit();
+    expect(apply(actions, w.host).failure?.detail ?? '').toContain('run provision apply again');
+    expect(serves(w, loaded).code).toBe(`release ${id}`);
+    expect(apply(plan(w.layout, w.host.state()), w.host).failure).toBeNull();
+    expect(serves(w, w.unit()).code).toBe(`release ${id}`);
+    expect(w.host.entries.has(w.old)).toBe(false);
+  });
+
+  test.each([['a push', LATE], ['a rollback', OLDER]] as const)('%s taken by the old agent after an apply that stopped once `current` was carried: the next one serves it, v2 restarted', (_what, id) => {
+    const w = world('system', 'links');
+    oldSwitch(w, SERVED, 1);
+    expect(apply(plan(w.layout, w.host.state()).filter(isFilesystemAction), w.host).failure).toBeNull();
+    expect(w.host.entries.get(w.now.current)?.link).toBe(`../releases/${SERVED}`);
+    if (id === LATE) lateRelease(w, 2);
+    oldSwitch(w, id, 3);
+    const next = plan(w.layout, w.host.state());
+    expect(next).toContainEqual({ op: 'restart', unit: w.layout.v2.unit });
+    expect(apply(next, w.host).failure).toBeNull();
+    expect(serves(w, w.unit()).code).toBe(`release ${id}`);
+    expect(w.host.entries.has(w.old)).toBe(false);
+    expect(plan(w.layout, w.host.state())).toEqual([]);
+  });
+
+  // RDA-799: the kept old tree is no source of releases once the new agent decides what is retained.
+  test('a release the new agent pruned is not carried back from an old tree that is kept', () => {
+    const w = world('system', 'links');
+    oldSwitch(w, SERVED, 1);
+    w.host.seedFile(`${w.old}/shared/notes.txt`, 'operator', 0o600);
+    expect(apply(plan(w.layout, w.host.state()), w.host).failure).toBeNull();
+    for (const path of [...w.host.entries.keys()]) if (path.startsWith(`${w.now.releases}/${OLDER}`)) w.host.entries.delete(path);
+    expect(plan(w.layout, w.host.state())).toEqual([]);
+    w.host.entries.delete(`${w.old}/shared/notes.txt`);
+    expect(apply(plan(w.layout, w.host.state()), w.host).failure).toBeNull(); // nor does it hold the old tree back
+    expect(w.host.entries.has(w.old)).toBe(false);
+  });
+
+  test('a release pushed to the old agent after the plan was made is not deleted: the old tree stays, the next apply carries it', () => {
+    const w = world('system', 'links');
+    const actions = plan(w.layout, w.host.state());
+    lateRelease(w, 2);
+    expect(apply(actions, w.host).failure).not.toBeNull();
+    expect(w.host.entries.has(`${w.old}/releases/${LATE}`)).toBe(true);
+    expect(apply(plan(w.layout, w.host.state()), w.host).failure).toBeNull();
+    expect(w.host.entries.has(`${w.now.releases}/${LATE}`)).toBe(true);
+    expect(w.host.entries.has(w.old)).toBe(false);
+  });
+
+  test('the names the move goes by are the agent’s own', () => {
+    expect([MOVED_RELEASE_ID.source, RELEASE_RECORD]).toEqual([RELEASE_ID.source, BUNDLE_SHA_FILE]);
   });
 });

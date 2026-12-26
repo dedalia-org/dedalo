@@ -75,7 +75,6 @@ export const menu_skip_tipos = function() {
 menu_skip_tipos.prototype.save = async function(tipos) {
 
 	const api_response = await data_manager.request({
-		use_worker	: true,
 		body		: {
 			dd_api			: 'dd_area_maintenance_api',
 			action			: 'widget_request',

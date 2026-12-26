@@ -244,16 +244,19 @@ template() {
 # Do not edit: this file is overwritten whenever the configuration changes.
 # config-hash: @HASH@
 #
-# WIRING (two includes — nginx requires it, a `map` is http{}-only):
-#   http   { include <media>/dedalo_media_protection_map.nginx.conf; }
-#   server { include <media>/dedalo_media_protection.nginx.conf;     }
+# WIRING (two includes of ROOT'S COPIES — nginx requires it, a `map` is http{}-only):
+#   http   { include /etc/nginx/dedalo/<instance>/media_protection_map.conf; }
+#   server { include /etc/nginx/dedalo/<instance>/media_protection.conf;     }
 # Omit the map and nginx REFUSES TO START ("unknown $dedalo_auth_key") — loud,
 # which is the intent: a half-wired gate must never boot half-open.
 #
-# (!) RELOAD REQUIRED. Unlike the Apache .htaccess (read per request), nginx reads
-# this at reload: after a mode change, run `nginx -t && nginx -s reload` or the OLD
-# rules keep serving. A new session's cookie VALUE needs no reload — that is exactly
-# why the cookie NAME is fixed and only its value changes.
+# (!) REFRESH REQUIRED. The site includes ROOT'S COPY of this file, never this one:
+# after a mode change, refresh the copy as root with dedalo-media-rules.sh (it tests
+# and reloads nginx) or the OLD rules keep serving. The command is in
+# docs/install/production.md, "Changing the media access mode". The nginx container of
+# the full Docker stack does it by itself. A site that includes this file directly needs
+# `nginx -t && nginx -s reload`. A new session's cookie VALUE needs none of it: that
+# is why the cookie NAME is fixed.
 #
 # Operational notes:
 #  - Do NOT enable open_file_cache on these locations (or keep open_file_cache_valid
@@ -313,16 +316,19 @@ DEDALO_TEMPLATE
 # Do not edit: this file is overwritten whenever the configuration changes.
 # config-hash: @HASH@
 #
-# WIRING (two includes — nginx requires it, a `map` is http{}-only):
-#   http   { include <media>/dedalo_media_protection_map.nginx.conf; }
-#   server { include <media>/dedalo_media_protection.nginx.conf;     }
+# WIRING (two includes of ROOT'S COPIES — nginx requires it, a `map` is http{}-only):
+#   http   { include /etc/nginx/dedalo/<instance>/media_protection_map.conf; }
+#   server { include /etc/nginx/dedalo/<instance>/media_protection.conf;     }
 # Omit the map and nginx REFUSES TO START ("unknown $dedalo_auth_key") — loud,
 # which is the intent: a half-wired gate must never boot half-open.
 #
-# (!) RELOAD REQUIRED. Unlike the Apache .htaccess (read per request), nginx reads
-# this at reload: after a mode change, run `nginx -t && nginx -s reload` or the OLD
-# rules keep serving. A new session's cookie VALUE needs no reload — that is exactly
-# why the cookie NAME is fixed and only its value changes.
+# (!) REFRESH REQUIRED. The site includes ROOT'S COPY of this file, never this one:
+# after a mode change, refresh the copy as root with dedalo-media-rules.sh (it tests
+# and reloads nginx) or the OLD rules keep serving. The command is in
+# docs/install/production.md, "Changing the media access mode". The nginx container of
+# the full Docker stack does it by itself. A site that includes this file directly needs
+# `nginx -t && nginx -s reload`. A new session's cookie VALUE needs none of it: that
+# is why the cookie NAME is fixed.
 #
 # Operational notes:
 #  - Do NOT enable open_file_cache on these locations (or keep open_file_cache_valid
@@ -381,16 +387,19 @@ DEDALO_TEMPLATE
 # Do not edit: this file is overwritten whenever the configuration changes.
 # config-hash: @HASH@
 #
-# WIRING (two includes — nginx requires it, a `map` is http{}-only):
-#   http   { include <media>/dedalo_media_protection_map.nginx.conf; }
-#   server { include <media>/dedalo_media_protection.nginx.conf;     }
+# WIRING (two includes of ROOT'S COPIES — nginx requires it, a `map` is http{}-only):
+#   http   { include /etc/nginx/dedalo/<instance>/media_protection_map.conf; }
+#   server { include /etc/nginx/dedalo/<instance>/media_protection.conf;     }
 # Omit the map and nginx REFUSES TO START ("unknown $dedalo_auth_key") — loud,
 # which is the intent: a half-wired gate must never boot half-open.
 #
-# (!) RELOAD REQUIRED. Unlike the Apache .htaccess (read per request), nginx reads
-# this at reload: after a mode change, run `nginx -t && nginx -s reload` or the OLD
-# rules keep serving. A new session's cookie VALUE needs no reload — that is exactly
-# why the cookie NAME is fixed and only its value changes.
+# (!) REFRESH REQUIRED. The site includes ROOT'S COPY of this file, never this one:
+# after a mode change, refresh the copy as root with dedalo-media-rules.sh (it tests
+# and reloads nginx) or the OLD rules keep serving. The command is in
+# docs/install/production.md, "Changing the media access mode". The nginx container of
+# the full Docker stack does it by itself. A site that includes this file directly needs
+# `nginx -t && nginx -s reload`. A new session's cookie VALUE needs none of it: that
+# is why the cookie NAME is fixed.
 #
 # Operational notes:
 #  - Do NOT enable open_file_cache on these locations (or keep open_file_cache_valid
@@ -766,6 +775,9 @@ RewriteRule ^ - [L]
 # MEDIA_HTACCESS_ADDONS (from config)
 @ADDONS@
 
+# End of MEDIA_HTACCESS_ADDONS. A condition left open ends here.
+RewriteRule ^ -
+
 # 3. Default deny: 404 hides the existence of unpublished media.
 RewriteRule ^ - [R=404,L]
 </IfModule>
@@ -980,6 +992,9 @@ RewriteRule ^(?:@QUALITIES@)/(?:(?!(?:@MASTERS@)/)[^/.][^/]*/)*[^/]*_([a-z0-9]+)
 
 # MEDIA_HTACCESS_ADDONS (from config)
 @ADDONS@
+
+# End of MEDIA_HTACCESS_ADDONS. A condition left open ends here.
+RewriteRule ^ -
 
 # 3. Default deny: 404 hides the existence of unpublished media.
 RewriteRule ^ - [R=404,L]
@@ -1243,10 +1258,11 @@ hole_of() {
 # typefolders_of <copy> <template> <source> — `|`-joined literal names ([A-Za-z0-9_-], `\.`
 # escaped, never a leading dot). More names serve more of the instance's OWN media dir;
 # none is a regex.
+FOLDER_NAME='([A-Za-z0-9_-]|\\\.)+' # one folder name, as the engine escapes it (typefolders_of, prefix_of)
 typefolders_of() {
 	t=$(hole_of "$1" "$2" @TYPEFOLDERS@)
 	[ -n "$t" ] || refuse "$3: the served type-folder list is missing"
-	printf '%s\n' "$t" | LC_ALL=C grep -Eqx '([A-Za-z0-9_-]|\\\.)+(\|([A-Za-z0-9_-]|\\\.)+)*' ||
+	printf '%s\n' "$t" | LC_ALL=C grep -Eqx "$FOLDER_NAME(\|$FOLDER_NAME)*" ||
 		refuse "$3: the served type folders are not literal folder names"
 	case "|$t" in *'|\.'*) refuse "$3: a served type folder is a hidden name" ;; esac
 	printf '%s' "$t"
@@ -1268,8 +1284,9 @@ masters_of() {
 }
 prefix_of() { # prefix_of <copy> <envelope start> <source>
 	p=$(between "$1" "$2" '/(?:[^/]+/)*svg/')
-	printf '%s\n' "$p" | grep -Eqx "$MEDIA_DIR(/[A-Za-z0-9_-]+)+" ||
+	printf '%s\n' "$p" | LC_ALL=C grep -Eqx "$MEDIA_DIR(/$FOLDER_NAME)+" ||
 		refuse "$3: the SVG envelope prefix is not a literal path under /dedalo/$MEDIA_DIR/"
+	case "$p" in *'/\.'*) refuse "$3: the SVG envelope prefix names a hidden folder" ;; esac
 	printf '%s' "$p"
 }
 
@@ -1293,6 +1310,7 @@ addon_refusal() {
 		return 0
 	fi
 	LC_ALL=C awk -v sq="'" '
+		BEGIN { dangling = "a RewriteCond with no RewriteRule after it" }
 		# -1 when Apache would split the line otherwise (RCZ-064): an unterminated quote, a
 		# quote inside a word, a quoted word not followed by a blank.
 		function tokenize(s,   n, i, c, j, q) {
@@ -1394,8 +1412,11 @@ addon_refusal() {
 			if (t ~ /\\[ \t"]/) return "a backslash before a blank or a quote (Apache reads it as an escape)"
 			split("", tok); n = tokenize(t); d = tok[1]
 			if (n < 0) return "a quote inside a word, or an unterminated quote"
-			if (d == "RewriteRule") return rewrite_rule(n)
-			if (d == "RewriteCond") return rewrite_cond(n)
+			# a RewriteCond waits for the RewriteRule of its own block: still open at an <IfModule>
+			# boundary or at the end, Apache would hand it to the rule after the addons, the deny
+			if (cond && (d == "<IfModule" || d == "</IfModule>")) return dangling
+			if (d == "RewriteRule") { cond = 0; return rewrite_rule(n) }
+			if (d == "RewriteCond") { cond = 1; return rewrite_cond(n) }
 			if (d == "SetEnvIf") return set_env_if(n)
 			if (d == "Header") return header(n)
 			if (d == "<IfModule") { depth++; return if_module(n) }
@@ -1404,7 +1425,7 @@ addon_refusal() {
 			return "the directive outside RewriteRule AddHandler RewriteCond SetEnvIf Header <IfModule </IfModule>"
 		}
 		{ why = judge($0); if (why != "") { print NR ": " why; bad = 1; exit } }
-		END { if (!bad && depth != 0) print "end: an <IfModule> that is never closed" }' "$1"
+		END { if (!bad && (depth != 0 || cond)) print "end: " (cond ? dangling : "an <IfModule> that is never closed") }' "$1"
 }
 # END addon grammar
 
@@ -1412,7 +1433,7 @@ addon_refusal() {
 addons_of() {
 	LC_ALL=C awk '
 		$0 == "# MEDIA_HTACCESS_ADDONS (from config)" { on = 1; next }
-		on && index($0, "# 3. Default deny:") == 1 { exit }
+		on && index($0, "# End of MEDIA_HTACCESS_ADDONS.") == 1 { exit }
 		on { lines[n++] = $0 }
 		END { if (n > 0 && lines[n - 1] == "") n--; for (i = 0; i < n; i++) print lines[i] }' "$1" > "$2"
 }

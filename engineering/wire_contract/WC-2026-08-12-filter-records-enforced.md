@@ -99,9 +99,11 @@ the empty case is the overwhelming default and produces a byte-identical query.
   the same account.
 - **Skipped for internal searches** (no principal) — the projects-filter posture.
 - **An empty `value: []` is NOT a lockout**: the entry is skipped. The editor
-  never writes it (emptying the input sends `action:'remove'` —
+  never writes it (emptying the input sends `action:'remove'`; since 2026-12-24 a
+  text that is not a list of ids is not sent at all — it used to be saved as
+  `value: []`, which lifted the restriction, RDA-1379 —
   `component_filter_records.js change_handler`), so it can only come from
-  hand-edited or legacy data, and reading it as "sees nothing" would blank a
+  hand-edited data or from a save before that date, and reading it as "sees nothing" would blank a
   section for that user with no UI affordance showing why. PHP would emit
   `IN ( )` there — a SQL syntax error.
 - **Ids are int-validated at the reader and interpolated as literals**, not
@@ -224,3 +226,53 @@ carve-out leg, "a restricted admin is a JUDGED principal", and "dispatch judges 
 admin — the wiring" (through `dispatchRqo`; mutants red: flag line dropped, admin_only arg
 dropped, old shortcut). No fixture changes (no harvested interaction ran as an admin with a
 list); no re-harvest.
+
+## Addendum 2026-12-23 — a restricted admin's publication (RDA-376)
+
+The diffusion walk's target door (`src/diffusion/resolve/resolver.ts frontierTargetAllowed`)
+passes a target unasked only for an UNRESTRICTED principal. A global admin bound by their own
+record list is judged on the record key like everyone; the section key stays open to an admin.
+Before, every global admin passed, list or not. Gate: `admin_allow_list_doors_native`
+(`textLinkVerdictOf`).
+
+## Addendum 2026-12-24 — root's datalist does not depend on a profile
+
+PHP read `get_datalist()` from the grant table for every user, root included. Root is
+governed by no profile, and since its hierarchy set-ups no longer grant one
+(WC-2026-11-10-hierarchy-rebuild-ownership) its table is empty on a new installation:
+the field came with `datalist: []` and no row. **Shape after:** for root, the sections of
+the area walk without the denied areas (`src/core/ontology/area_walk.ts`), at the level the
+permission rule gives root; a consultation-only section stays out. Every other user:
+unchanged. Gate: `test/unit/filter_records_native.test.ts`.
+
+**Addendum 2026-12-24 (RDA-901).** One stored entry per section: an `update` whose `tipo`
+already has an entry REPLACES that entry and keeps its id (sent with no item id, with `''` or
+with an id no longer stored, and within one save too), instead of adding a second one the reader
+unions with the first. Duplicates already stored collapse on the next edit of that section: the
+`update` drops the other entries of its `tipo`, a `remove` takes them all. An explicit `insert`
+and a `set_data` still store what they are sent. Gate:
+`test/unit/filter_records_native.test.ts`.
+
+## Addendum 2026-12-24 — a save never stores an entry that restricts nothing (RDA-1379)
+
+- **Before:** the save door stored any object as a `component_filter_records` item. An entry with no
+  usable id (`{tipo, value: []}`, `['oh12']`), or with no section `tipo`, is read as *no restriction*,
+  so storing one opened the section whole and answered ok.
+- **After:** an `insert`, `update` or `set_data` item must be `{tipo, value}` with a section tipo and a
+  non-empty array of positive integers; anything else answers `request.invalid_data` and nothing is
+  written. A restriction is lifted with `remove`, `clear`, or a `set_data` without the entry. The
+  enforcement of what is already stored does not change. A stored list in another shape (an id
+  written as text, an entry with an empty list) is refused too when a save re-sends it (an import of
+  an exported cell, the propagate tool). A Time Machine restore is no save: it puts the old value
+  back as it was, such an entry included.
+- The log-only text of this refusal and of the no-field one is now `no usable value for <model>`
+  (`WC-2026-11-21-empty-literal-stored-absent` quotes `no value field for`).
+- **Gate:** `filter_records_native` (RDA-1379); the assistant's plan validation asks the same law
+  (`agent_change_plan`).
+
+## Addendum 2026-12-24 — the activity metric's user names (RDA-1782)
+
+- **Before:** `get_activity_metric` and the area dashboard named every user with activity to a global
+  administrator, their own `dd478` list on the users section notwithstanding.
+- **After:** a user outside that list answers `User #<id>`, as for any reader who may not see the record.
+- **Gate:** `admin_allow_list_doors_native` (RDA-1782, and the census over every written form of the shortcut).

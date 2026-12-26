@@ -53,6 +53,7 @@ import {
 	type TranscriptionSaveOutcome,
 } from '../../src/core/tools/transcription_asr.ts';
 import { countActivityRows, sweepActivityRows } from '../helpers/activity_rows.ts';
+import { withScratchAlias } from '../helpers/scratch_component_alias.ts';
 import { cleanScratchRecord } from '../helpers/test_data.ts';
 
 const SECTION = 'test3';
@@ -211,6 +212,49 @@ describe('RCD-40 twin — the ASR transcript fill-when-empty is decided on the l
 		expect(outcome.saved).toBe(false);
 		expect(outcome.msg).toContain('already has data');
 		expect(valuesIn(await storedItems(id), ASR_LANG)).toEqual([CURATOR_TEXT]);
+	}, 30_000);
+
+	test('A8 a language whose text was deleted beside a filled one is empty: item 1 is filled (RDA-949)', async () => {
+		const id = await newRecord();
+		await curatorSave(id, 'lg-spa');
+		// the editor's own two saves: a text, then the same item emptied
+		for (const value of ['draft', null]) {
+			const saved = await saveComponentData({
+				componentTipo: TEXT,
+				sectionTipo: SECTION,
+				sectionId: id,
+				lang: ASR_LANG,
+				changedData: [{ action: 'update', id: 1, key: 0, value: { id: 1, lang: ASR_LANG, value } }],
+				userId: ROOT.userId,
+			});
+			expect(saved.ok).toBe(true);
+		}
+		const left = (await storedItems(id)).filter((item) => item.lang === ASR_LANG);
+		expect(left, 'the emptied item stays beside the other language').toHaveLength(1);
+
+		expect((await asrSave(id)).saved).toBe(true);
+		const items = await storedItems(id);
+		const filled = items.filter((item) => item.lang === ASR_LANG);
+		expect(filled).toHaveLength(1);
+		expect(Number(filled[0]?.id)).toBe(1);
+		expect(filled[0]?.value).toContain(MACHINE_TEXT);
+		expect(valuesIn(items, 'lg-spa')).toEqual([CURATOR_TEXT]);
+	}, 30_000);
+
+	test('A7 a component_alias target: the curator transcript it stands for is kept (RDA-353)', async () => {
+		await withScratchAlias(TEXT, async (alias) => {
+			const id = await newRecord();
+			await curatorSave(id, ASR_LANG);
+			const outcome = await asrSave(id, alias);
+			expect(outcome.saved).toBe(false);
+			expect(outcome.msg).toContain('already has data');
+			expect(valuesIn(await storedItems(id), ASR_LANG)).toEqual([CURATOR_TEXT]);
+			// control: an empty one receives the transcript, under the target's key
+			const empty = await newRecord();
+			expect((await asrSave(empty, alias)).saved).toBe(true);
+			expect(valuesIn(await storedItems(empty), ASR_LANG)).toHaveLength(1);
+			expect(await storedItems(empty, alias)).toEqual([]);
+		});
 	}, 30_000);
 
 	test('A5 non-translatable target: an lg-nolan curator transcript stands against an lg-eng job', async () => {

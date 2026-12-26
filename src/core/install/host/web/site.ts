@@ -21,6 +21,8 @@ export interface SiteInput {
 	readonly acme: boolean;
 	/** The web server's log directory (this instance's own log files go there). */
 	readonly logDir: string;
+	/** nginx: the site's log files where they are not `dedalo-<i>.*.log` in logDir (a container's). */
+	readonly logs?: { access: string; error: string };
 	/**
 	 * The media gate's rule files the site includes — GIVEN by the caller, never
 	 * derived from the instance name (campaign 3 C3-2: the docker stack once

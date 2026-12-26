@@ -90,7 +90,7 @@ The editable record's `section_id` *is* the node's numeric id: a record with
 
 A `dd_ontology` row (the compiled node the runtime reads) is a flat object. The
 authoritative field list is the `DdOntologyRow` / `DdOntologyNode` interface in
-`src/core/db/dd_ontology.ts` — a 13-column shape. Example (a `section`):
+`src/core/db/dd_ontology.ts` . Example (a `section`):
 
 ```jsonc
 {
@@ -107,6 +107,8 @@ authoritative field list is the `DdOntologyRow` / `DdOntologyNode` interface in
     "is_model":        false,                // bool — true only for model nodes (dd2 subtree)
     "is_translatable": true,                 // bool — true ⇒ data stored per language
     "is_main":         false,                // bool — true only for <tld>0 root nodes
+    "machine_name":     null,                // string|null — stable program name; null unless use_machine_name
+    "use_machine_name": false,               // bool|null — true ⇒ the node is named by machine_name
     "propiedades":     "{}"                  // string — DEPRECATED v5 JSON, compatibility only
 }
 ```
@@ -127,12 +129,13 @@ Reading a node has two surfaces, split by what the engines need:
 | `is_model` | `readDdOntologyRow(tipo).is_model` | Model nodes (the `section`, `component_*`, `tool_*`, `area_*` definitions) live under `dd2`. |
 | `is_translatable` | `getTranslatableByTipo(tipo)` (`resolver.ts`, cached) or `readDdOntologyRow(tipo).is_translatable` | Controls per-language storage. |
 | `is_main` | `readDdOntologyRow(tipo).is_main` | `<tld>0` roots. |
+| `machine_name` / `use_machine_name` | `readDdOntologyRow(tipo).machine_name` / `.use_machine_name` | The stable name programs use for a node, e.g. a model. See [Machine names](machine_names.md). |
 | `propiedades` | `readDdOntologyRow(tipo).propiedades` | **Do not author** — v5/v6 carry-over, kept only for old imports; stored as pretty-printed JSON text so legacy readers see byte-identical output. |
 
 The **cached** registry (`resolver.ts`) only exposes the fields the horizontal
 engines actually consume (`model`, `parent`, `translatable`, `properties`,
-`relations`); the full 13-column row (including `tld`, `model_tipo`, `is_model`,
-`is_main`, `order_number`, `propiedades`) is read uncached via
+`relations`); the full row (including `tld`, `model_tipo`, `is_model`,
+`is_main`, `order_number`, `machine_name`, `use_machine_name`, `propiedades`) is read uncached via
 `readDdOntologyRow()` — used by the parser/write pipeline, which needs the
 current on-disk state rather than the process-wide cache.
 
@@ -349,9 +352,10 @@ edge covers when one component is reused across several sections.
 
 The server-side shapes that are implemented are the
 `{config: {use_observable_dato}, perform: set_dato_external}` family, the
-`component_info` observers (both `filter: {SQO}` and `filter: false` forms), and
-the no-perform relay. Any other `server.filter` + `perform` shape is a logged
-skip — never guessed. Full rules, counters and diagnostics:
+`component_info` observers (both `filter: {SQO}` and `filter: false` forms), the
+no-perform relay, and `perform: refresh_data`, which **clears the observer's stored
+value** on the host record each time the watched value changes. Any other
+`server.filter` + `perform` shape is a logged skip — never guessed. Full rules, counters and diagnostics:
 [Server-side observers](../system/observers.md).
 
 ### Other common keys
@@ -407,7 +411,7 @@ The rule has one moment and no exceptions:
 `properties` is a free-form bag, so a key the engine no longer reads looks
 exactly like one it honours: the node saves and nothing happens. The keys that
 are inert today are enumerated, each with the reason and the replacement, in
-`src/core/ontology/property_census.ts` — 35 of them across the shipped
+`src/core/ontology/property_census.ts` — across the shipped
 ontology, `portal_link_open` on 90 nodes, `image_tag` on 48, `multi_value`
 on 48. Three things follow from that one registry:
 
@@ -433,8 +437,8 @@ on 48. Three things follow from that one registry:
 
 A TLD (Top-Level Domain) is the namespace prefix of a `tipo`. Creating one
 registers a whole **local ontology** you can grow independently of the shared
-core. The four mandatory core TLDs (`dd`, `ontology`, `lg`, `hierarchy`) cannot
-be removed.
+core. The core TLDs (`dd`, `rsc`, `ontology`, `ontologytype`, `hierarchy`, `lg`)
+cannot be removed.
 
 ### Create a TLD (UI)
 
@@ -495,8 +499,21 @@ selection installed.
 
 ## How changes apply live
 
-Editing a node updates the **editable** record only. The runtime keeps reading
-the old compiled `dd_ontology` row until you **regenerate**. The full path:
+Editing a **field** of a node updates the **editable** record only. The runtime keeps
+reading the old compiled `dd_ontology` row until you **regenerate**.
+
+!!! warning "Three acts are live at once"
+    - **Deleting a node record, or emptying its data, removes its node** from the
+      running application for every user, whoever does it. Restoring the deleted record
+      from the Time Machine brings the node back only when a **developer** restores it;
+      after emptying a record, restore its data and then regenerate.
+    - **Deleting or restoring a local override**, done by a developer, applies the
+      node it overrides again.
+    - **Reordering nodes in the tree**, done by a developer, changes the live order.
+
+    See [Ontology write](ontology_write.md) for the exact rules.
+
+The full path of a field edit:
 
 ```mermaid
 flowchart TD

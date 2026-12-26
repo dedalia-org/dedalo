@@ -16,11 +16,11 @@
 
 
 
-// ERROR POLICY. Every site_builder.* failure is about THIS tool's own workspace,
-// and the tool owns a full-width pane the user is already looking at — so the
-// message belongs inside that pane, not in a page-corner bubble that disappears
-// while the operator is reading the chat log. The core codes are untouched: a
-// mid-run auth.not_logged still raises the relogin overlay.
+// ERROR POLICY. Every site_builder.* failure is about THIS tool's own workspace and is
+// written in its conversation (show_error), where it stays. `silent` is the policy's word
+// for "the caller renders it": the page's every-request listener hears each failure too, and
+// under any other action it raised a toast for what the conversation already says. The core
+// codes are untouched: a mid-run auth.not_logged still raises the relogin overlay.
 //
 // The six `site_builder_*` UNDERSCORE aliases are GONE: the engine proxy refuses
 // by throwing the registered dotted codes (tools/tool_sitebuilder/server/wire.ts
@@ -36,7 +36,7 @@
 // into the converter's body for a registered `site_builder.*` code. Its policy
 // row is gone with it.
 register_error_policy({
-	'site_builder.*'	: {action:'inline'}
+	'site_builder.*'	: {action:'silent'}
 })
 
 
@@ -64,9 +64,12 @@ export const sitebuilder_controller = function(tool, nodes) {
 	this.sites			= []
 	this.selected		= null   // slug
 	this.session_id		= null
+	this.session_own	= true   // false: another user's, shown but never continued
+	this.last_seq		= -1     // highest event of session_id already on screen
+	this.echoed			= null   // the prompt already on screen when its turn starts
 	this.can_publish	= false
 	this.stream_abort	= null
-	this.building		= false
+	this.building		= new Set() // slugs with a build in flight
 }
 
 
@@ -86,21 +89,47 @@ sitebuilder_controller.prototype.request = async function(action, options) {
 
 /**
  * REPORT
- * Route a failed envelope through the ONE dispatcher. No local code→prose map: the
- * message comes from the registry label (render_api_error), and the SURFACE from the
- * policy registered above (inline, in this tool's chat pane).
- *
- * @param {Object} api_response - a failed envelope (request_failed(api_response)===true)
- * @returns {Promise<Object>} {recovered, action}
+ * Show a failed envelope (request_failed(api_response)===true).
  */
 sitebuilder_controller.prototype.report = function(api_response) {
 
-	const self = this
-	return handle_api_error(api_response.error, {
-		wrapper	: self.chat_log || self.nodes.root,
-		scope	: 'tool_sitebuilder'
-	})
+	return this.show_error(api_response.error)
 }//end report
+
+
+
+/**
+ * SHOW_ERROR
+ * This tool's own failures become a line of the conversation; any other code goes to the ONE
+ * dispatcher, whose policy names its surface. No local code→prose map: the message is the
+ * registry label (render_api_error).
+ *
+ * @param {ApiError} api_error
+ */
+sitebuilder_controller.prototype.show_error = function(api_error) {
+
+	const self = this
+	if (!api_error.code.startsWith('site_builder.')) {
+		return handle_api_error(api_error, { scope: 'tool_sitebuilder' })
+	}
+	self.append_line('sb_error', '✖ ' + error_text(api_error))
+	// on a phone the conversation stands under the list and over the preview
+	self.chat_log?.lastElementChild?.scrollIntoView({ block: 'nearest' })
+}//end show_error
+
+
+
+/**
+ * RENDER_EMPTY_LOG
+ * The conversation pane with no site open: what the tool has to say is still read there.
+ */
+sitebuilder_controller.prototype.render_empty_log = function() {
+
+	const self = this
+	self.chat_log = document.createElement('div')
+	self.chat_log.className = 'sb_chat_log'
+	self.nodes.chat.replaceChildren(self.chat_log)
+}//end render_empty_log
 
 
 
@@ -125,6 +154,7 @@ sitebuilder_controller.prototype.boot = async function() {
 	if (value.reachable === false) return self.render_empty_state(self.label('sitebuilder_unreachable', 'The site builder service is not reachable right now.'))
 
 	self.can_publish = value.can_publish === true
+	self.render_empty_log()
 	await self.refresh_sites()
 }//end boot
 
@@ -162,7 +192,7 @@ sitebuilder_controller.prototype.render_sites = function() {
 	create.className = 'sb_create'
 	const slug_input = document.createElement('input')
 	slug_input.type = 'text'
-	slug_input.placeholder = 'my-site'
+	slug_input.placeholder = self.label('sitebuilder_slug_example', 'my-site')
 	slug_input.className = 'sb_slug_input'
 	const name_input = document.createElement('input')
 	name_input.type = 'text'
@@ -189,17 +219,18 @@ sitebuilder_controller.prototype.render_sites = function() {
 	const list = document.createElement('ul')
 	list.className = 'sb_site_list'
 	for (const site of self.sites) {
-		const manifest = site.manifest || {}
+		// the daemon names every site itself: one whose site.json cannot be read has no manifest
+		const slug = site.slug || site.manifest?.slug
 		const li = document.createElement('li')
-		li.className = 'sb_site' + (manifest.slug === self.selected ? ' is_selected' : '')
+		li.className = 'sb_site' + (slug === self.selected ? ' is_selected' : '')
 		const label = document.createElement('span')
 		label.className = 'sb_site_name'
-		label.textContent = manifest.name || manifest.slug
+		label.textContent = (site.problem ? '⚠ ' : '') + (site.manifest?.name || slug)
 		const state = document.createElement('span')
 		state.className = 'sb_site_state'
 		state.textContent = site.session && site.session.state === 'running' ? '●' : ''
 		li.append(label, state)
-		li.addEventListener('click', () => self.select_site(manifest.slug))
+		li.addEventListener('click', () => self.select_site(slug))
 		list.appendChild(li)
 	}
 	pane.appendChild(list)
@@ -217,7 +248,7 @@ sitebuilder_controller.prototype.render_sites = function() {
 sitebuilder_controller.prototype.create_site = async function(slug, name, domain) {
 
 	const self = this
-	if (!slug || !name || !domain) return self.toast('A slug, a name and a domain are required.')
+	if (!slug || !name || !domain) return self.toast(self.label('sitebuilder_create_needs', 'A short name, a title and a domain are required.'))
 	const res = await self.request('create_site', {
 		slug	: slug.trim(),
 		name	: name.trim(),
@@ -235,48 +266,171 @@ sitebuilder_controller.prototype.create_site = async function(slug, name, domain
  * Switch the workspace to a site. Clears the previous session and tears down any live
  * stream first (a leftover stream would keep writing into the new site's chat log), then
  * repaints the three panes and loads the site's preview + session history.
+ *
+ * EVERY ANSWER BELONGS TO THE SITE IT WAS ASKED FOR. The user may select another site while a
+ * request is on its way, so each method keeps the slug it started with and drops, or reports
+ * elsewhere, an answer that arrives when that site is no longer the selected one.
  */
 sitebuilder_controller.prototype.select_site = async function(slug) {
 
 	const self = this
 	self.selected = slug
-	self.session_id = null
-	self.abort_stream()
+	self.leave_session()
+	// the pane belongs to the site left: its Publish button must not outlive it
+	self.draft_node			= document.createElement('div')
+	self.production_node	= document.createElement('div')
+	self.nodes.preview.replaceChildren(self.draft_node, self.production_node)
 	self.render_sites()
-	self.render_chat_shell()
-	await self.load_preview()
-	await self.load_history()
+	const problem = self.sites.find((site) => site.slug === slug)?.problem
+	self.render_chat_shell(problem)
+	if (problem) {
+		self.toast(self.site_problem_text(problem))
+		return self.load_releases()
+	}
+	await Promise.all([self.load_preview(), self.load_history(), self.load_releases()])
 }//end select_site
+
+
+
+/** Why a site in the list cannot be worked on; its public pages can still be managed. */
+sitebuilder_controller.prototype.site_problem_text = function(problem) {
+
+	const self = this
+	return problem === 'workspace_missing'
+		? self.label('sitebuilder_workspace_missing', 'This site was deleted, and its public pages are still online.')
+		: self.label('sitebuilder_manifest_unreadable', 'The file that describes this site cannot be read, so it cannot be edited or built. Its public pages are not affected.')
+}//end site_problem_text
+
+
+
+/**
+ * LEAVE_SESSION
+ * Forget the session on screen and close its stream. The agent itself is not touched: a
+ * running one goes on, and is found again when its site is selected (load_history).
+ */
+sitebuilder_controller.prototype.leave_session = function() {
+
+	const self = this
+	self.join_session(null)
+	self.echoed = null // the log it was printed in is left too (RDA-762)
+	self.abort_stream()
+}//end leave_session
+
+
+
+/**
+ * JOIN_SESSION
+ * The session this pane shows. Its events are counted from none seen.
+ * @param {string|null} session_id
+ * @param {boolean} own - false: another user's, which can be watched and stopped (a global
+ *	administrator sees every session) but is never what the next message continues
+ */
+sitebuilder_controller.prototype.join_session = function(session_id, own = true) {
+
+	const self = this
+	self.session_id		= session_id
+	self.session_own	= own
+	self.last_seq	= -1
+}//end join_session
 
 
 
 /**
  * DELETE_SITE
- * Delete the selected site (delete_site action) after a blocking confirm. On success the
- * selection is cleared and the chat/preview panes are emptied — the site no longer exists.
+ * Delete the selected site (delete_site action) after a blocking confirm. A delete alone leaves
+ * the PUBLIC pages online: the dialog says so with their address, and taking them down is a
+ * second question of its own (RDA-544). What the daemon left behind is shown, never dropped.
  */
 sitebuilder_controller.prototype.delete_site = async function() {
 
 	const self = this
-	if (!self.selected) return
-	// eslint-disable-next-line no-alert
-	if (!window.confirm('Delete site "' + self.selected + '"? This cannot be undone.')) return
-	const res = await self.request('delete_site', { slug: self.selected })
-	if (request_failed(res)) return self.report(res)
-	self.selected = null
+	const slug = self.selected
+	if (!slug) return
+	// asked now: the page may have been open since before the site was published
+	const releases = await self.request('releases', { slug: slug })
+	if (request_failed(releases)) return self.report(releases)
+	const { current, url } = response_data(releases) || {}
+	const options = self.confirm_delete(slug, current ? url : null)
+	if (!options) return
+	const res = await self.request('delete_site', options)
+	if (request_failed(res)) {
+		self.report(res)
+		return self.refresh_sites()
+	}
+	if (self.selected === slug) {
+		self.selected = null
+		self.leave_session()
+		self.nodes.preview.replaceChildren()
+		self.render_empty_log()
+	}
+	self.report_deleted(slug, response_data(res) || {}, current ? url : null)
 	await self.refresh_sites()
-	self.nodes.chat.replaceChildren()
-	self.nodes.preview.replaceChildren()
 }//end delete_site
+
+
+
+/**
+ * CONFIRM_DELETE
+ * @param {string} slug
+ * @param {string|null} public_url - where the site is public now, null when it is not
+ * @returns {Object|null} the options of delete_site; null when the user declines
+ */
+sitebuilder_controller.prototype.confirm_delete = function(slug, public_url) {
+
+	const self = this
+	const purge = { slug: slug, purge_prod: true, confirm: true }
+	const purge_question = self.label('sitebuilder_confirm_purge', 'Take the PUBLIC site offline too?\n{0}\nOK removes its pages and every earlier version. Cancel leaves them online.', public_url)
+	const gone = self.sites.find((site) => site.slug === slug)?.problem === 'workspace_missing'
+	// only the public pages are left to remove
+	// eslint-disable-next-line no-alert
+	if (gone) return window.confirm(purge_question) ? purge : null
+	const question = self.label('sitebuilder_confirm_delete', 'Delete site "{0}"? Its workspace, its conversations and its draft are removed. This cannot be undone.', slug)
+	const online = public_url
+		? '\n\n' + self.label('sitebuilder_stays_online', 'The public site stays online at {0}: the next question is about that.', public_url)
+		: ''
+	// eslint-disable-next-line no-alert
+	if (!window.confirm(question + online)) return null
+	// eslint-disable-next-line no-alert
+	return public_url && window.confirm(purge_question) ? purge : { slug: slug }
+}//end confirm_delete
+
+
+
+/** Say what a delete left: a public site still online, and each surface the daemon did not touch. */
+sitebuilder_controller.prototype.report_deleted = function(slug, result, public_url) {
+
+	const self = this
+	const skipped = result.skipped_surfaces || []
+	const prod_kept = !result.purged_prod || skipped.some((entry) => entry.surface === 'prod')
+	self.toast(self.label('sitebuilder_deleted', 'Site "{0}" deleted.', slug))
+	if (public_url && prod_kept) {
+		self.toast(self.label('sitebuilder_still_online', 'Its public pages are still online: {0}', public_url))
+	}
+	for (const entry of skipped) {
+		self.append_line('sb_error', self.label('sitebuilder_left_behind', 'Not removed ({0}): {1}', self.surface_name(entry.surface), entry.reason))
+	}
+}//end report_deleted
+
+
+
+/** The daemon's name of a surface, in the words the rest of the tool uses for it. */
+sitebuilder_controller.prototype.surface_name = function(surface) {
+
+	const self = this
+	return surface === 'prod'
+		? self.label('sitebuilder_surface_prod', 'public pages')
+		: self.label('sitebuilder_surface_preprod', 'draft')
+}//end surface_name
 
 
 
 /**
  * RENDER_CHAT_SHELL
  * Center pane: a message log, a composer with send/stop, and a build button. Reused across
- * selection changes; the log is repopulated by load_history and the live stream.
+ * selection changes; the log is repopulated by load_history and the live stream. A site that
+ * cannot be worked on (`problem`) gets the log and Delete alone.
  */
-sitebuilder_controller.prototype.render_chat_shell = function() {
+sitebuilder_controller.prototype.render_chat_shell = function(problem) {
 
 	const self	= this
 	const pane	= self.nodes.chat
@@ -290,17 +444,17 @@ sitebuilder_controller.prototype.render_chat_shell = function() {
 	const composer = document.createElement('div')
 	composer.className = 'sb_composer'
 	const textarea = document.createElement('textarea')
-	textarea.placeholder = 'Describe the site or the change you want…'
+	textarea.placeholder = self.label('sitebuilder_prompt', 'Describe the site or the change you want…')
 	textarea.className = 'sb_prompt'
 	self.prompt_input = textarea
 
 	const send = document.createElement('button')
-	send.textContent = 'Send'
+	send.textContent = self.label('sitebuilder_send', 'Send')
 	send.className = 'sb_send'
 	send.addEventListener('click', () => self.send())
 
 	const stop = document.createElement('button')
-	stop.textContent = 'Stop'
+	stop.textContent = self.label('sitebuilder_stop', 'Stop')
 	stop.className = 'sb_stop'
 	stop.disabled = true
 	stop.addEventListener('click', () => self.stop())
@@ -312,11 +466,17 @@ sitebuilder_controller.prototype.render_chat_shell = function() {
 	build.addEventListener('click', () => self.run_build())
 
 	const del = document.createElement('button')
-	del.textContent = 'Delete site'
+	del.textContent = self.label('sitebuilder_delete_site', 'Delete site')
 	del.className = 'sb_delete'
 	del.addEventListener('click', () => self.delete_site())
 
-	composer.append(textarea, send, stop, build, del)
+	const fresh = document.createElement('button')
+	fresh.textContent = self.label('sitebuilder_new_conversation', 'New conversation')
+	fresh.className = 'sb_new_conversation'
+	fresh.addEventListener('click', () => self.new_conversation())
+	self.new_btn = fresh
+
+	composer.append(...(problem ? [del] : [textarea, send, stop, fresh, build, del]))
 	pane.append(log, composer)
 }//end render_chat_shell
 
@@ -324,53 +484,95 @@ sitebuilder_controller.prototype.render_chat_shell = function() {
 
 /**
  * LOAD_HISTORY
- * Fetch the site's past sessions (session_history) and note how many exist. It does NOT
- * replay their events — the live stream only opens for a session the user starts or
- * continues; a full past-session browser is a later refinement.
+ * Join the conversation this user would go on with: a session that is RUNNING — its events are
+ * replayed and followed and Stop works, after a reload or after coming back from another site
+ * (RDA-330) — else their own newest one, whose next message continues it (RDA-577). A session
+ * of somebody else is never continued here; when one is at work, the pane says the site is busy.
+ * @param {boolean} unanswered - a message got no answer in time: the turn it may have started is
+ *	followed even with a session on screen, that same one included (RDA-716)
  */
-sitebuilder_controller.prototype.load_history = async function() {
+sitebuilder_controller.prototype.load_history = async function(unanswered = false) {
+
+	const self = this
+	const slug = self.selected
+	if (!slug) return
+	const res = await self.request('session_history', { slug: slug })
+	if (self.selected !== slug) return
+	if (request_failed(res)) return self.report(res)
+	const history = response_data(res) || {}
+	const sessions = history.data || []
+	const running = sessions.find((session) => session.state === 'running')
+	if (history.other_running || running?.own === false) {
+		self.toast(self.label('sitebuilder_other_at_work', 'Another user\'s agent is working on this site. You can send a message when it finishes.'))
+	}
+	if (unanswered && running) return self.follow_session(running)
+	// newest first; a session the user started meanwhile is the current one already
+	const current = running || sessions.find((session) => session.own)
+	if (current && !self.session_id) self.follow_session(current)
+}//end load_history
+
+
+
+/** Show a session of the history: the one on screen goes on after its last event, another from its first. */
+sitebuilder_controller.prototype.follow_session = function(session) {
+
+	const self = this
+	if (session.session_id !== self.session_id) {
+		self.join_session(session.session_id, session.own !== false)
+	}
+	self.open_stream(session.state === 'running')
+}//end follow_session
+
+
+
+/**
+ * NEW_CONVERSATION
+ * Leave the conversation on screen: the next message starts another. A running turn is not
+ * touched, and the daemon refuses a second one on the site until it ends.
+ */
+sitebuilder_controller.prototype.new_conversation = function() {
 
 	const self = this
 	if (!self.selected) return
-	const res = await self.request('session_history', { slug: self.selected })
-	if (request_failed(res)) return
-	// The most recent session's events are streamed on demand; here we only show that a
-	// history exists. A full past-session browser is a later refinement.
-	const sessions = response_data(res)?.data || []
-	if (sessions.length > 0 && self.chat_log) {
-		const note = document.createElement('div')
-		note.className = 'sb_history_note'
-		note.textContent = sessions.length + ' previous session(s).'
-		self.chat_log.appendChild(note)
-	}
-}//end load_history
+	self.leave_session()
+	self.render_chat_shell()
+	self.prompt_input.focus()
+}//end new_conversation
 
 
 
 /**
  * SEND
- * Start a new session for the selected site with the composer's prompt, then open the SSE
- * stream and render events as they arrive.
+ * Start a new session for the selected site with the composer's prompt — or send the message
+ * to the open one — then open the SSE stream and render events as they arrive. An answer that
+ * arrives after another site was selected is not bound to that site (RDA-329): the agent it
+ * started is found again when its own site is selected.
  */
 sitebuilder_controller.prototype.send = async function() {
 
 	const self = this
-	if (!self.selected) return
+	const slug = self.selected
+	if (!slug) return
 	const prompt = (self.prompt_input.value || '').trim()
 	if (!prompt) return
 
 	self.append_user(prompt)
+	self.echoed = prompt
 	self.prompt_input.value = ''
 
-	let res
-	if (self.session_id) {
-		res = await self.request('session_message', { session_id: self.session_id, message: prompt })
-	} else {
-		res = await self.request('session_start', { slug: self.selected, prompt: prompt })
-		const started = response_data(res)
-		if (started && started.session_id) self.session_id = started.session_id
+	const session_id = self.session_own ? self.session_id : null
+	const res = session_id
+		? await self.request('session_message', { session_id: session_id, message: prompt })
+		: await self.request('session_start', { slug: slug, prompt: prompt })
+	if (self.selected !== slug) return
+	if (request_failed(res)) {
+		self.report(res)
+		// it may have started: what runs is found, watched and stoppable
+		if (outcome_unknown(res)) await self.load_history(true)
+		return
 	}
-	if (request_failed(res)) return self.report(res)
+	const started = session_id || response_data(res)?.session_id
+	if (started !== self.session_id) self.join_session(started || null)
 
 	self.open_stream()
 }//end send
@@ -379,32 +581,45 @@ sitebuilder_controller.prototype.send = async function() {
 
 /**
  * OPEN_STREAM
- * Subscribe to the current session's event stream from seq 0 (replay + tail) and render
- * each event. Closes when the turn ends.
+ * Subscribe to the current session's event stream after the last event on screen (replay +
+ * tail) and render each new one once: the log is never cleared between turns, so a replay
+ * from the start would print every earlier turn again (RDA-287). Closes when the turn ends.
+ *
+ * A stream that breaks says nothing about the agent, which goes on: Stop stays available
+ * (RDA-330) until the daemon answers that no turn is running.
+ *
+ * @param {boolean} running - false for a finished conversation that is only read again
  */
-sitebuilder_controller.prototype.open_stream = function() {
+sitebuilder_controller.prototype.open_stream = function(running = true) {
 
 	const self = this
 	if (!self.session_id) return
 	self.abort_stream()
-	self.stream_abort = new AbortController()
-	self.set_running(true)
+	const stream = new AbortController()
+	self.stream_abort = stream
+	self.set_running(running)
+	// a stream replaced or torn down has no say in the pane
+	const live = () => self.stream_abort === stream
 
 	builder_stream({
-		options	: { session_id: self.session_id, after: -1 },
-		signal	: self.stream_abort.signal,
-		on_event: (stored) => self.render_event(stored.body),
+		options	: { session_id: self.session_id, after: self.last_seq },
+		signal	: stream.signal,
+		on_event: (stored) => {
+			if (!live() || stored.seq <= self.last_seq) return
+			self.last_seq = stored.seq
+			self.render_event(stored.body)
+		},
 		// on_error carries an ApiError (builder_stream.js): the dispatcher owns the
 		// surface, so a session that died mid-build raises the relogin overlay
 		// instead of a line in a chat log nobody can act on.
-		on_error: async (api_error) => {
-			self.set_running(false)
-			await handle_api_error(api_error, {
-				wrapper	: self.chat_log || self.nodes.root,
-				scope	: 'tool_sitebuilder'
-			})
+		on_error: (api_error) => {
+			if (live()) self.show_error(api_error)
 		},
-		on_done	: () => { self.set_running(false); self.load_preview() }
+		on_done	: () => {
+			if (!live()) return
+			self.set_running(false)
+			if (running) self.load_preview()
+		}
 	})
 }//end open_stream
 
@@ -423,7 +638,10 @@ sitebuilder_controller.prototype.render_event = function(body) {
 	if (!self.chat_log) return
 	switch (body.type) {
 		case 'turn_start':
-			self.append_line('sb_turn', '— turn ' + body.turn + ' —')
+			// a turn read again brings its own prompt; one just sent is on screen already
+			if (body.prompt && body.prompt.trim() !== self.echoed) self.append_user(body.prompt)
+			self.echoed = null
+			self.append_line('sb_turn', '— ' + self.label('sitebuilder_turn', 'Turn {0}', body.turn) + ' —')
 			break
 		case 'text':
 			self.append_agent_text(body.text)
@@ -432,7 +650,8 @@ sitebuilder_controller.prototype.render_event = function(body) {
 			self.append_line('sb_tool', '⚙ ' + (body.summary || body.name))
 			break
 		case 'file_change':
-			self.append_line('sb_files', '✎ ' + body.files.length + ' file(s): ' + body.files.slice(0, 6).join(', '))
+			// `truncated`: the daemon names only the first files of a very long list
+			self.append_line('sb_files', '✎ ' + self.label('sitebuilder_files_changed', 'Files changed ({0}): {1}', body.files.length + (body.truncated ? '+' : ''), body.files.slice(0, 6).join(', ')))
 			break
 		case 'error':
 			// THE STREAM DOOR (WIRE-MAP): an error event carries the converter's body
@@ -445,7 +664,7 @@ sitebuilder_controller.prototype.render_event = function(body) {
 			}
 			break
 		case 'turn_end':
-			self.append_line('sb_turn_end', body.state === 'idle' ? '✓ done' : ('■ ' + body.state))
+			self.append_line('sb_turn_end', self.turn_end_text(body.state))
 			break
 		default:
 			break
@@ -454,17 +673,31 @@ sitebuilder_controller.prototype.render_event = function(body) {
 
 
 
+/** How a turn ended. A state this client does not know is shown as the daemon names it. */
+sitebuilder_controller.prototype.turn_end_text = function(state) {
+
+	const self = this
+	if (state === 'idle') return '✓ ' + self.label('sitebuilder_turn_done', 'Finished')
+	if (state === 'interrupted') return '■ ' + self.label('sitebuilder_turn_interrupted', 'Stopped before the end')
+	return '■ ' + (state === 'error' ? self.label('sitebuilder_turn_error', 'Ended with an error') : state)
+}//end turn_end_text
+
+
+
 /**
  * STOP
  * Interrupt the running turn: ask the daemon to stop (session_stop), then tear down the
- * local stream and re-enable the composer. Best-effort — we do not wait to confirm the
- * daemon actually halted before releasing the UI.
+ * local stream. A refused stop is REPORTED and Stop stays available — the agent is still
+ * editing the site and spending (RDA-330); only "no turn is running" counts as stopped.
  */
 sitebuilder_controller.prototype.stop = async function() {
 
 	const self = this
-	if (!self.session_id) return
-	await self.request('session_stop', { session_id: self.session_id })
+	const session_id = self.session_id
+	if (!session_id) return
+	const res = await self.request('session_stop', { session_id: session_id })
+	if (self.session_id !== session_id) return
+	if (request_failed(res) && res.error.code !== 'site_builder.not_running') return self.report(res)
 	self.abort_stream()
 	self.set_running(false)
 }//end stop
@@ -473,19 +706,22 @@ sitebuilder_controller.prototype.stop = async function() {
 
 /**
  * RUN_BUILD
- * Trigger a build (build action) and start polling its outcome. The `building` flag guards
- * against a second concurrent build while one is in flight.
+ * Trigger a build (build action) and start polling its outcome. `building` guards against a
+ * second build of the same site while one is in flight.
  */
 sitebuilder_controller.prototype.run_build = async function() {
 
 	const self = this
-	if (!self.selected || self.building) return
-	self.building = true
-	self.append_line('sb_build_status', 'Building…')
-	const res = await self.request('build', { slug: self.selected })
-	if (request_failed(res)) { self.building = false; return self.report(res) }
-	const build_id = response_data(res)?.build_id
-	self.poll_build(build_id)
+	const slug = self.selected
+	if (!slug || self.building.has(slug)) return
+	self.building.add(slug)
+	self.append_line('sb_build_status', self.label('sitebuilder_building', 'Building…'))
+	const res = await self.request('build', { slug: slug })
+	if (request_failed(res)) {
+		self.building.delete(slug)
+		return self.report(res)
+	}
+	self.poll_build(slug, response_data(res)?.build_id)
 }//end run_build
 
 
@@ -493,53 +729,181 @@ sitebuilder_controller.prototype.run_build = async function() {
 /**
  * POLL_BUILD
  * Poll get_build every 1.5s until the outcome is no longer 'running'. On success it reloads
- * the preview cache-busted so the freshly built output is shown; on failure it writes the
+ * the draft's release, which is what Publish names; on failure it writes the
  * error into the chat log. Self-rescheduling via setTimeout — there is no separate timer to
  * clear because each tick either reschedules itself or stops.
+ *
+ * It follows the site the build STARTED on, whichever is selected now (RDA-288): the outcome
+ * of another site's build is one notice naming it. A poll that could not be answered is not a
+ * failed build: a passing failure (network, 5xx) is asked again, a refusal is reported as one.
+ *
+ * @param {string} slug - the site being built
+ * @param {string} build_id
  */
-sitebuilder_controller.prototype.poll_build = async function(build_id) {
+sitebuilder_controller.prototype.poll_build = async function(slug, build_id) {
 
 	const self = this
-	const res = await self.request('get_build', { slug: self.selected, build_id: build_id })
-	const record = response_data(res) || {}
-	if (record.outcome === 'running') {
-		window.setTimeout(() => self.poll_build(build_id), 1500)
+	const res		= await self.request('get_build', { slug: slug, build_id: build_id })
+	const failed	= request_failed(res)
+	const record	= (!failed && response_data(res)) || {}
+	if (record.outcome === 'running' || (failed && may_pass(res.error))) {
+		window.setTimeout(() => self.poll_build(slug, build_id), 1500)
 		return
 	}
-	self.building = false
+	self.building.delete(slug)
+	if (failed) return self.report(res)
+	if (self.selected !== slug) {
+		self.toast(record.outcome === 'success'
+			? self.label('sitebuilder_other_built', 'The build of "{0}" finished.', slug)
+			: self.label('sitebuilder_other_build_failed', 'The build of "{0}" failed.', slug))
+		return
+	}
 	if (record.outcome === 'success') {
-		self.append_line('sb_build_status', '✓ Built. Reloading preview…')
-		await self.load_preview(true)
+		self.append_line('sb_build_status', self.label('sitebuilder_built', '✓ Built. Open the draft to see it.'))
+		await self.load_preview()
 	} else {
-		self.append_line('sb_error', '✖ Build failed: ' + (record.error || 'see log'))
+		self.append_line('sb_error', '✖ ' + self.label('sitebuilder_build_failed', 'The build failed. {0}', record.error))
+		// the record names the step only: what went wrong in it is in the log's end (RDA-1440)
+		if (record.log) self.append_line('sb_agent_output', record.log)
 	}
 }//end poll_build
 
 
 
+/** Whether the same request may be answered later unchanged (network, timeout, 5xx). */
+const may_pass = (api_error) =>
+	api_error.retryable === true || api_error.transport === true || api_error.status >= 500
+
+
+
+/** Whether the daemon may have carried out a change it did not answer. */
+const outcome_unknown = (res) => res.error.code === 'site_builder.outcome_unknown'
+
+
+
 /**
  * LOAD_PREVIEW
- * Right pane: an iframe on the site's preprod URL, a reload/open control, and — for a
- * publisher — a Publish button with a confirm dialog.
+ * Right pane, the draft: when it was built, a link that opens it in its own tab and — for a
+ * publisher — Publish. The draft is NOT framed here (RDA-528): it answers with
+ * `frame-ancestors 'none'`, and this page's own policy names no other host, so a frame could
+ * only ever stay blank.
  */
-sitebuilder_controller.prototype.load_preview = async function(bust) {
+sitebuilder_controller.prototype.load_preview = async function() {
 
 	const self = this
-	if (!self.selected) return
-	const res = await self.request('preview', { slug: self.selected })
-	if (request_failed(res)) return
+	const slug = self.selected
+	if (!slug) return
+	const res = await self.request('preview', { slug: slug })
+	if (self.selected !== slug) return
+	if (request_failed(res)) return self.report(res)
 	const preview = response_data(res) || {}
 
-	const pane = self.nodes.preview
-	pane.replaceChildren()
+	const state = document.createElement('div')
+	state.className = 'sb_draft_state'
+	state.textContent = preview.release
+		? self.label('sitebuilder_draft', 'Draft {0}', preview.release)
+		: self.label('sitebuilder_no_draft', 'Nothing built yet.')
+	self.draft_node.replaceChildren(self.preview_bar(preview, slug), state)
+}//end load_preview
 
+
+
+/**
+ * LOAD_RELEASES
+ * Right pane, production: the address and the release the public gets, and the way back to an
+ * earlier one (RDA-543). It answers for a site that can no longer be edited, too.
+ */
+sitebuilder_controller.prototype.load_releases = async function() {
+
+	const self = this
+	const slug = self.selected
+	if (!slug || !self.can_publish) return
+	const res = await self.request('releases', { slug: slug })
+	if (self.selected !== slug) return
+	if (request_failed(res)) return self.report(res)
+	const { releases = [], current, url } = response_data(res) || {}
+	self.production_node.className = 'sb_production'
+	self.production_node.replaceChildren(self.production_state(current, url))
+	const earlier = releases.filter((release) => release !== current)
+	if (current && earlier.length > 0) {
+		self.production_node.appendChild(self.rollback_control(slug, earlier, url))
+	}
+}//end load_releases
+
+
+
+/** The line that says what the public gets now. */
+sitebuilder_controller.prototype.production_state = function(current, url) {
+
+	const self = this
+	const state = document.createElement('div')
+	state.className = 'sb_production_state'
+	if (!current) {
+		state.textContent = self.label('sitebuilder_not_public', 'Not published.')
+		return state
+	}
+	const link = document.createElement('a')
+	link.textContent = url
+	link.target = '_blank'
+	link.rel = 'noopener'
+	link.href = url
+	state.append(self.label('sitebuilder_public_release', 'Public release {0}:', current) + ' ', link)
+	return state
+}//end production_state
+
+
+
+/** The earlier releases and the button that makes the chosen one public again. */
+sitebuilder_controller.prototype.rollback_control = function(slug, earlier, url) {
+
+	const self = this
+	const box = document.createElement('div')
+	box.className = 'sb_rollback'
+	const choice = document.createElement('select')
+	for (const release of earlier) choice.appendChild(new Option(release, release))
+	choice.setAttribute('aria-label', self.label('sitebuilder_earlier_releases', 'Earlier releases'))
+	const go = document.createElement('button')
+	go.textContent = self.label('sitebuilder_rollback', 'Go back to this release')
+	go.addEventListener('click', () => self.rollback(slug, choice.value, url))
+	box.append(choice, go)
+	return box
+}//end rollback_control
+
+
+
+/**
+ * ROLLBACK
+ * Make an earlier release public again (rollback action), after a blocking confirm that names it
+ * and the public address. The draft and the workspace are not touched.
+ */
+sitebuilder_controller.prototype.rollback = async function(slug, release, url) {
+
+	const self = this
+	// eslint-disable-next-line no-alert
+	if (!window.confirm(self.label('sitebuilder_confirm_rollback', 'Make release {0} the public site again?\n{1}\nThe draft is not changed.', release, url))) return
+	const res = await self.request('rollback', { slug: slug, release: release, confirm: true })
+	if (request_failed(res)) self.report(res)
+	else self.toast(self.label('sitebuilder_rolled_back', 'The public site is release {0} again.', release))
+	if (self.selected === slug) await self.load_releases()
+}//end rollback
+
+
+
+/**
+ * PREVIEW_BAR
+ * The draft's controls: reload, open in its own tab, and — for a publisher — Publish,
+ * for the release this preview shows, of the site it was loaded for.
+ */
+sitebuilder_controller.prototype.preview_bar = function(preview, slug) {
+
+	const self = this
 	const bar = document.createElement('div')
 	bar.className = 'sb_preview_bar'
 	const reload = document.createElement('button')
-	reload.textContent = 'Reload'
-	reload.addEventListener('click', () => self.load_preview(true))
+	reload.textContent = self.label('sitebuilder_reload', 'Reload')
+	reload.addEventListener('click', () => self.load_preview())
 	const open = document.createElement('a')
-	open.textContent = 'Open ↗'
+	open.textContent = self.label('sitebuilder_open_draft', 'Open') + ' ↗'
 	open.target = '_blank'
 	open.rel = 'noopener'
 	open.href = preview.url || '#'
@@ -549,55 +913,78 @@ sitebuilder_controller.prototype.load_preview = async function(bust) {
 		const publish = document.createElement('button')
 		publish.textContent = self.label('sitebuilder_publish', 'Publish')
 		publish.className = 'sb_publish'
-		publish.addEventListener('click', () => self.publish(preview.url))
+		// nothing built yet: nothing to approve
+		publish.disabled = !preview.release
+		publish.addEventListener('click', () => self.publish(preview, slug))
 		bar.appendChild(publish)
 	}
 
-	const frame = document.createElement('iframe')
-	frame.className = 'sb_preview_frame'
-	// SANDBOX: 'allow-scripts' AND NOTHING ELSE.
-	// The framed document is arbitrary agent-generated HTML/JS. Pairing 'allow-scripts'
-	// with 'allow-same-origin' is the one combination that is worth nothing when the frame
-	// is cross-origin and worth everything when it is not: on a preprod co-located with the
-	// engine the agent's script would run AT THE ENGINE ORIGIN — reading the operator's
-	// session cookie and driving the API as the logged-in operator. The preview needs only
-	// scripts to render, so the attribute states the guarantee instead of borrowing it from
-	// a deployment assumption. Gated by test/unit/sitebuilder_path_confinement_tripwire.
-	frame.setAttribute('sandbox', 'allow-scripts')
-	const src = preview.url || 'about:blank'
-	frame.src = bust ? (src + (src.indexOf('?') === -1 ? '?' : '&') + 'v=' + Date.now()) : src
-
-	pane.append(bar, frame)
-}//end load_preview
+	return bar
+}//end preview_bar
 
 
 
 /**
  * PUBLISH
  * Push the site live (publish action) after a blocking confirm that shows the public URL.
+ * What goes live is the release THIS preview shows: it is named, and the daemon refuses
+ * when the draft has been rebuilt since (`site_builder.preview_changed`) — the new draft is
+ * then loaded, because that is what has to be reviewed.
  * The button only exists when can_publish is true, but the server re-checks the publisher
  * gate and the confirm flag regardless — this dialog is UX, not the security boundary.
  */
-sitebuilder_controller.prototype.publish = async function(url) {
+sitebuilder_controller.prototype.publish = async function(preview, slug = this.selected) {
 
 	const self = this
-	if (!self.selected) return
+	if (!slug) return
 	// eslint-disable-next-line no-alert
-	if (!window.confirm('Publish "' + self.selected + '" to production?\nIt will be public at:\n' + (url || ''))) return
-	const res = await self.request('publish', { slug: self.selected, confirm: true })
-	if (request_failed(res)) return self.report(res)
-	self.toast('Published.')
+	if (!window.confirm(self.label('sitebuilder_confirm_publish', 'Publish "{0}"?\nThis draft will be public at:\n{1}', slug, preview.production_url))) return
+	self.toast(self.label('sitebuilder_publishing', 'Publishing "{0}"…', slug))
+	const res = await self.request('publish', { slug: slug, release: preview.release, confirm: true })
+	if (request_failed(res)) {
+		self.report(res)
+		if (self.selected !== slug) return
+		if (res.error.code === 'site_builder.preview_changed') await self.load_preview()
+		// it may be public by now: what production serves is the answer
+		if (outcome_unknown(res)) await self.load_releases()
+		return
+	}
+	self.poll_publish(slug, response_data(res)?.publish_id)
 }//end publish
+
+
+
+/**
+ * POLL_PUBLISH
+ * Ask how a publish ended, as poll_build does: a large site is copied for longer than a request
+ * waits (RDA-442). The notice names the site, whichever is selected by then.
+ */
+sitebuilder_controller.prototype.poll_publish = async function(slug, publish_id) {
+
+	const self = this
+	const res		= await self.request('get_publish', { slug: slug, publish_id: publish_id })
+	const failed	= request_failed(res)
+	const record	= (!failed && response_data(res)) || {}
+	if (record.outcome === 'running' || (failed && may_pass(res.error))) {
+		window.setTimeout(() => self.poll_publish(slug, publish_id), 1500)
+		return
+	}
+	if (failed) self.report(res)
+	else if (record.outcome === 'success') self.toast(self.label('sitebuilder_published', 'Published "{0}": {1}', slug, record.url || ''))
+	else self.append_line('sb_error', '✖ ' + self.label('sitebuilder_publish_failed', 'Publishing "{0}" failed. What the public sees now is shown beside the draft. {1}', slug, record.error || ''))
+	if (self.selected === slug) await self.load_releases()
+}//end poll_publish
 
 
 
 // --- small helpers ---
 
-/** Toggle the Stop button: enabled only while a turn is streaming. */
+/** Toggle the Stop button: enabled only while a turn is streaming; a new conversation waits for it. */
 sitebuilder_controller.prototype.set_running = function(running) {
 
 	const self = this
 	if (self.stop_btn) self.stop_btn.disabled = !running
+	if (self.new_btn) self.new_btn.disabled = running
 }//end set_running
 
 
@@ -693,7 +1080,7 @@ sitebuilder_controller.prototype.render_empty_state = function(message) {
 	self.nodes.root.replaceChildren()
 	const box = document.createElement('div')
 	box.className = 'sb_empty'
-	box.textContent = message || 'The site builder is unavailable.'
+	box.textContent = message
 	self.nodes.root.appendChild(box)
 }//end render_empty_state
 
@@ -708,13 +1095,13 @@ sitebuilder_controller.prototype.toast = function(text) {
 
 
 
-/** Resolve a localized tool label by name, falling back to the given literal when absent. */
-sitebuilder_controller.prototype.label = function(name, fallback) {
+/**
+ * Resolve a localized tool label by name, falling back to the given literal when absent.
+ * `{0}`, `{1}`… in either are the values that follow.
+ */
+sitebuilder_controller.prototype.label = function(name, fallback, ...values) {
 
 	const self = this
-	if (self.tool && typeof self.tool.get_tool_label === 'function') {
-		const value = self.tool.get_tool_label(name)
-		if (value) return value
-	}
-	return fallback
+	const found = typeof self.tool?.get_tool_label === 'function' ? self.tool.get_tool_label(name) : null
+	return values.reduce((text, value, index) => text.replace('{' + index + '}', () => String(value ?? '')), found || fallback)
 }//end label

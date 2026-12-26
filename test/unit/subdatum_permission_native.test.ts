@@ -647,7 +647,9 @@ const S = situation({
 			tipo: THES_MAP,
 			parent: THES,
 			model: 'section_map',
-			properties: { thesaurus: { is_descriptor: THES_FLAG } },
+			properties: {
+				thesaurus: { term: TERM, parent: THES_PARENT, is_descriptor: THES_FLAG },
+			},
 			order_number: 8,
 		},
 		{
@@ -1460,6 +1462,27 @@ describe('(h) DECIDED: the autocomplete search a WRITER picks a term with, throu
 		expect(entryOf(hit, TERM, THES)?.permissions).toBe(1);
 		expect(itemsOf(hit, THES_REL, THES)).toHaveLength(0);
 		expect(entryOf(hit, THES_REL, THES)).toBeUndefined();
+	});
+
+	// Owner decision 2026-12-23 (RDA-179): the candidates tell where a term belongs.
+	test('the candidates carry the LABELS of their ancestors, and no other record or column of them', async () => {
+		const withParents = [
+			{ tipo: TERM, parent: TERM_REF, section_tipo: THES, value_with_parents: true },
+		];
+		const answer = await send(
+			pickSearch(TERM_REF, 'term two*', { callers: PEOPLE_ROOT, show: withParents }),
+			restricted,
+		);
+		expect(answer.errorCode).toBeNull();
+		expect(answer.rows).toEqual([2]);
+		const crumbs = answer.items.filter((item) => item.tipo === 'ddinfo') as {
+			section_id?: unknown;
+			value?: unknown;
+		}[];
+		expect(crumbs.map((crumb) => [crumb.section_id, crumb.value])).toEqual([[2, ['term one']]]);
+		expect(answer.items.filter((item) => item.tipo !== 'ddinfo').map((item) => item.tipo)).toEqual([
+			TERM,
+		]);
 	});
 
 	test('the TREE twin (also a writer) searches alike through the same chain', async () => {

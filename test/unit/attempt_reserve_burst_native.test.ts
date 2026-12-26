@@ -26,6 +26,7 @@ import {
 	requestPasswordReset,
 } from '../../src/core/security/password_reset.ts';
 import {
+	__test,
 	buildAccountThrottleKey,
 	buildSourceThrottleKey,
 	buildThrottleKey,
@@ -34,7 +35,6 @@ import {
 	isThrottled,
 	LOGIN_MAX_ATTEMPTS,
 	LOGIN_SOURCE_MAX_ATTEMPTS,
-	loadPasswordReset,
 	recordFailedAttempt,
 	SESSION_DB_PATH,
 	storePasswordReset,
@@ -123,7 +123,7 @@ describe('a recovery code: at most DEDALO_PWRESET_MAX_ATTEMPTS verifies, however
 		);
 		const cap = readNumber('DEDALO_PWRESET_MAX_ATTEMPTS');
 		// The guesses that reached the Argon2 verify of THIS code's hash.
-		const codeHash = loadPasswordReset(resetId)?.codeHash;
+		const codeHash = __test.loadPasswordReset(resetId)?.codeHash;
 		const realVerify = Bun.password.verify.bind(Bun.password);
 		const verify = spyOn(Bun.password, 'verify').mockImplementation((plain, hash, algorithm) =>
 			realVerify(plain, hash, algorithm),
@@ -142,7 +142,7 @@ describe('a recovery code: at most DEDALO_PWRESET_MAX_ATTEMPTS verifies, however
 		expect(verifiesOfThisCode).toBe(cap);
 		expect(results.every((result) => result.status === 'rejected')).toBe(true);
 		expect(await storedHash()).toBe(storedBefore);
-		expect(loadPasswordReset(resetId)).toBeNull();
+		expect(__test.loadPasswordReset(resetId)).toBeNull();
 	}, 30_000);
 
 	test('two concurrent RIGHT codes: exactly one consumes the entry and writes', async () => {

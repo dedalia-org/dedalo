@@ -32,7 +32,7 @@ This is equivalent to a one-entry catalog classed `external`. It is the quickest
 `DEDALO_AGENT_MODELS` is a **JSON array** in `../private/.env`. Each entry is one selectable model:
 
 ```bash
-DEDALO_AGENT_MODELS=[{"id":"claude","label":"Claude Opus 4.8","provider":"anthropic","model":"claude-opus-4-8","egress":"external","vision":true},{"id":"llama-local","label":"Llama 3.1 (local)","provider":"openai_compatible","model":"llama3.1:70b","endpoint":"http://127.0.0.1:11434/v1/chat/completions","egress":"local","timeout_s":120}]`
+DEDALO_AGENT_MODELS=[{"id":"claude","label":"Claude Opus 4.8","provider":"anthropic","model":"claude-opus-4-8","egress":"external","vision":true},{"id":"llama-local","label":"Llama 3.1 (local)","provider":"openai_compatible","model":"llama3.1:70b","endpoint":"http://127.0.0.1:11434/v1/chat/completions","egress":"local","timeout_s":120}]
 ```
 
 The **first entry is the default** model (pre-selected in the picker). Read for a moment as pretty-printed JSON:
@@ -79,15 +79,21 @@ The **first entry is the default** model (pre-selected in the picker). Read for 
 `egress` tells the assistant whether a conversation on this model may receive restricted record content:
 
 - **`external`** — the model runs off your infrastructure (any cloud API, or a self-hosted endpoint you deliberately mark external). Record content is subject to the [egress gate](privacy_and_security.md#the-egress-gate): by default it is **withheld**.
-- **`local`** — the model runs on infrastructure you control, so data never leaves. Local conversations are **never gated**; the model may read anything its user could read.
+- **`local`** — the model runs on infrastructure you control, so data never leaves. A conversation the server **judges** local (see below) is not gated; the model may read anything its user could read.
 
-Two rules the catalog enforces so this can't be mis-set by accident:
+Your declaration is not the last word. **The endpoint's address decides, and the declaration can only make it stricter:**
+
+- `localhost`, a loopback address and a private-network IP address (`10.…`, `172.16.…`–`172.31.…`, `192.168.…`) are on your premises, so an entry declared `local` is served as `local`.
+- A public address, and **any DNS name** other than `localhost`, is served as `external` even when you declare it `local`: a name can point anywhere, and can change. For a model on another machine of your network, write its **IP address** in `endpoint`.
+- An entry declared `external` stays external wherever it runs.
+
+Two more rules the catalog enforces so this can't be mis-set by accident:
 
 - An `anthropic` entry is **forced** to `egress: external` — an Anthropic API call always leaves the host, so declaring it `local` is rejected as a config error.
-- An `openai_compatible` entry **must declare** `egress` explicitly — you cannot leave it ambiguous, because only you know whether `http://some-host:8000` is inside your walls.
+- An `openai_compatible` entry **must declare** `egress` explicitly — you cannot leave it ambiguous.
 
-!!! danger "'local' means you host it"
-    Marking an endpoint `local` is a claim that the endpoint runs on trusted infrastructure and does not forward data elsewhere. The assistant takes you at your word: a `local` conversation bypasses the egress gate. Do not mark a proxy to a cloud provider `local`.
+!!! danger "A local address is not always a local model"
+    The server can judge an address, not what runs behind it. A proxy on `localhost` that forwards to a cloud provider looks local, and its conversations would not be gated. Declare such an endpoint `external`.
 
 ---
 
@@ -152,7 +158,7 @@ The picker shows both, each badged **local / private** or **external service**. 
 
 ## Vision (images)
 
-A model marked `vision: true` can receive images. When the selected model is vision-capable, the chat footer shows an **attach** button; the user can attach an image file (JPEG, PNG, WebP, GIF) or the current record's image, and ask the assistant to describe or transcribe it. Attaching an image to a non-vision model is refused server-side, not silently dropped. Image size limits are in the [configuration reference](configuration.md#request-limits-fixed-in-code).
+A model marked `vision: true` can receive images. When the selected model is vision-capable, the chat footer shows an **attach** button; the user can attach an image file (JPEG, PNG, WebP, GIF) and ask the assistant to describe or transcribe it. The image shows above the question while it is uploaded, and a question cannot be sent until it is ready; an image past the limits is refused when it is chosen. Attaching an image to a non-vision model is refused server-side, not silently dropped. Image size limits are in the [configuration reference](configuration.md#request-limits-fixed-in-code).
 
 ## Validation and fail-closed rules
 

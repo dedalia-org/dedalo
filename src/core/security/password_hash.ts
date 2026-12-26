@@ -25,6 +25,7 @@
 import { DedaloError } from '../errors/index.ts';
 import { ARGON2_OPTIONS, argon2VerifyCostBounded, isPolicyArgon2Hash } from './argon2_params.ts';
 import { assertPasswordPolicy } from './password_policy.ts';
+import { accountRevocationSuppressedBy, LOGIN_COST_UPGRADE_SCOPE } from './revocation_scope.ts';
 
 /** An Argon2 (any variant) PHC string, as produced by Bun.password / PHP password_hash. */
 export function isArgon2Hash(value: unknown): value is string {
@@ -211,15 +212,25 @@ async function hashItem(item: unknown, allowPrehashed: boolean): Promise<unknown
 	return await hashNewPassword(item, allowPrehashed);
 }
 
+/** The policy, for every plaintext but the login's own cost upgrade (see hashNewPassword). */
+function assertNewPasswordPolicy(plaintext: string): void {
+	if (accountRevocationSuppressedBy() !== LOGIN_COST_UPGRADE_SCOPE) assertPasswordPolicy(plaintext);
+}
+
 /**
  * A save carries a NEW password: plaintext must satisfy the policy before it is
  * hashed (password_policy.ts). A hash cannot be judged by that policy, so it is
  * refused (SEC7-064) unless the save is an import of stored credentials — and
  * even then only at the server's parameters (hashPasswordForStorage).
+ *
+ * The login's cost upgrade (LOGIN_COST_UPGRADE_SCOPE, the scope root_password_guard admits
+ * by name) carries NO new password: it is the one the account just proved it holds, so the
+ * policy — which judges new passwords only (password_policy.ts) — does not refuse it
+ * (RDA-203). Refusing left exactly the oldest, weakest accounts at a foreign cost for good.
  */
 async function hashNewPassword(value: unknown, allowPrehashed: boolean): Promise<unknown> {
 	if (typeof value !== 'string' || value === '') return value;
-	if (!isArgon2Hash(value)) assertPasswordPolicy(value);
+	if (!isArgon2Hash(value)) assertNewPasswordPolicy(value);
 	else if (!allowPrehashed && isPolicyArgon2Hash(value)) {
 		throw new DedaloError('validation.password_policy', { details: { rule: PREHASHED_RULE } });
 	}

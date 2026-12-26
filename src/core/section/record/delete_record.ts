@@ -43,7 +43,7 @@ import { compareLocators } from '../../concepts/locator.ts';
 import { isConsultationOnlySection } from '../../concepts/section.ts';
 import { backfillTimestamp, dbTimestamp } from '../../db/db_timestamp.ts';
 import { MATRIX_JSONB_COLUMNS, type MatrixJsonbColumn } from '../../db/matrix.ts';
-import { allocateComponentItemId, deleteMatrixRecord } from '../../db/matrix_write.ts';
+import { allocateComponentItemIds, deleteMatrixRecord } from '../../db/matrix_write.ts';
 import { sql, withTransaction } from '../../db/postgres.ts';
 import { recordBulkCascadeDelete, recordTimeMachine } from '../../db/time_machine.ts';
 import type { UnpublishIntent } from '../../diffusion_bridge/diffusion_delete.ts';
@@ -170,17 +170,14 @@ async function wipedComponentValue(
 	if (model !== 'component_filter') return null;
 	const { resolveDefaultFilterData } = await import('./record_defaults.ts');
 	const defaults = await resolveDefaultFilterData(target.userId, componentTipo);
-	const items: unknown[] = [];
-	for (const locator of defaults) {
-		const id = await allocateComponentItemId(
-			target.table,
-			target.sectionTipo,
-			target.sectionId,
-			componentTipo,
-		);
-		items.push({ ...locator, id });
-	}
-	return items;
+	const ids = await allocateComponentItemIds(
+		target.table,
+		target.sectionTipo,
+		target.sectionId,
+		componentTipo,
+		defaults.length,
+	);
+	return defaults.map((locator, index) => ({ ...locator, id: ids[index] }));
 }
 
 export interface DeleteRecordResult {
@@ -358,7 +355,7 @@ export async function deleteSectionRecord(
 				//     every dataframe slot in the snapshot applies its delete policy to
 				//     the frame targets its entries addressed. Queued on the commit lane
 				//     by the applier — they run after this row is gone.
-				await applyOwnFramePolicies(snapshot.relation, userId, options.bulkProcessId);
+				await applyOwnFramePolicies(snapshot.relation, {}, userId, options.bulkProcessId);
 
 				// 3. Referential integrity: remove every locator in OTHER records that
 				//    points at this one (PHP remove_all_inverse_references, delete step 3).
@@ -885,6 +882,13 @@ async function unwipedSlotMain(
 	return { tipo, stored: value, newData: value, extraSlots: [slotTipo] };
 }
 
+/** The frames each rewritten slot still holds (applyOwnFramePolicies' `keptBag`). */
+function keptFramesOf(slots: readonly WipedKey[]): Record<string, readonly unknown[]> {
+	return Object.fromEntries(
+		slots.map((slot) => [slot.tipo, Array.isArray(slot.newData) ? slot.newData : []]),
+	);
+}
+
 /**
  * A WIPED RECORD'S FRAMES LEAVE WITH IT — whatever the main's kind, and
  * whether or not the main held a value. The subtree walk empties a slot only
@@ -1048,6 +1052,18 @@ async function recordWipeHistory(
 }
 
 /**
+ * The media components a wipe empties — those in scope that store something. Their files
+ * go too (the sweep after the commit), so they do not hold the file name or the folder the
+ * same wipe empties (media/stem_rules.ts C22, RDA-686).
+ */
+function retiringMediaOf(components: readonly { tipo: string }[], media: unknown): Set<string> {
+	const bag = (media ?? {}) as Record<string, unknown>;
+	const stores = (value: unknown): boolean =>
+		Array.isArray(value) ? value.length > 0 : value != null;
+	return new Set(components.map(({ tipo }) => tipo).filter((tipo) => stores(bag[tipo])));
+}
+
+/**
  * delete_data mode (PHP section_record::delete_data): keep the row, EMPTY
  * every component of the section's WIPE SCOPE that has stored data (a virtual
  * section's FIRST exclude_elements subtrees are left untouched, with an
@@ -1124,13 +1140,14 @@ export async function deleteSectionData(
 		 */
 		const writeWipedKey = async (column: string, componentTipo: string, value: unknown) =>
 			persistRelationRemovalKeys(
-				{ table, sectionTipo, sectionId },
+				{ table, sectionTipo, sectionId, retiringMedia },
 				[{ column: column as MatrixJsonbColumn, key: componentTipo, value }],
 				false,
 				{ actor: userId, now },
 			);
 
 		const { components, excluded } = await wipeScopeComponents(sectionTipo);
+		let retiringMedia: ReadonlySet<string> = new Set();
 
 		const backfillStamp = backfillTimestamp(now);
 		const nowStamp = stamp(now);
@@ -1167,6 +1184,7 @@ export async function deleteSectionData(
 				// record delete — not narrowed to the wipe scope (a build on a component
 				// a virtual section excludes refuses the wipe too: the safe side).
 				held.hold = await holdRecordAvComponents(sectionTipo, sectionId, record.media);
+				retiringMedia = retiringMediaOf(components, record.media);
 				// Under a bulk run's cascade: the PRE-WIPE record's role-4 twin (see
 				// recordCascadeDeleteTwin) — the row survives a wipe, its data does not.
 				await recordCascadeDeleteTwin(options, {
@@ -1260,11 +1278,11 @@ export async function deleteSectionData(
 				// frame's data survives. ONLY the frames the wipe REMOVED: the slots it
 				// emptied, and a main's own frames (wiped or empty) out of a declared
 				// slot outside the subtree (wipeDeclaredSlotsOfMains); any other dd490
-				// bag keeps its key, and a target deleted under a surviving locator is
-				// the state this contract forbids. Queued on the commit lane by the applier; the
-				// grant on the target section is asked here, inside the transaction,
-				// so a refusal rolls the wipe back.
-				await applyOwnFramePolicies(emptiedFrames, userId, options.bulkProcessId);
+				// bag keeps its key, and a target a KEPT frame still links is not released.
+				// Queued on the commit lane by the applier; the grant on the target section
+				// is asked here, inside the transaction, so a refusal rolls the wipe back.
+				const keptFrames = keptFramesOf(stripped);
+				await applyOwnFramePolicies(emptiedFrames, keptFrames, userId, options.bulkProcessId);
 				// Modified stamps (PHP update_modified_section_data 'update_record').
 				await persistModifiedStamp({ table, sectionTipo, sectionId }, { userId, now });
 				// THE ONTOLOGY NODE (ONT-3, PHP parity): an emptied `<tld>0` record
@@ -1290,8 +1308,7 @@ export async function deleteSectionData(
 		// `remove_component_media_files()` per emptied media component) — the SAME
 		// implementation the record delete uses, so "this record's files" can never
 		// mean two different sets. The pre-wipe row is handed over as the snapshot:
-		// the `additional_path` sibling this loop may itself have just emptied is
-		// still in it. POST-COMMIT: a moved file cannot be rolled back.
+		// the `additional_path` sibling is still in it. POST-COMMIT: a move has no rollback.
 		if (Object.keys(emptiedMedia).length > 0) {
 			const { removeSectionMediaFiles } = await import('../../media/file_ops.ts');
 			const outcome = await removeSectionMediaFiles(sectionTipo, sectionId, emptiedMedia, {
@@ -1309,8 +1326,7 @@ export async function deleteSectionData(
 		// obligation ledger — drained after the COMMIT above, with ONE guard shared
 		// by the whole transaction (the delete door's fan-out reason, step 9 there).
 
-		// (No explicit save event here: every chokepoint write of the wipe fires
-		// it through the write chokepoint's afterRecordWrite, on the post-tx lane.)
+		// (No explicit save event: each chokepoint write fires it — afterRecordWrite.)
 		return { deleted: [sectionId], removed: false };
 	});
 }

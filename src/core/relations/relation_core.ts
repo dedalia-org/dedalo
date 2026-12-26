@@ -26,13 +26,15 @@ import type { GoverningDdo } from '../concepts/governing_ddo.ts';
 import { canonicalizeStoredSectionId, isSectionId } from '../concepts/section_id.ts';
 import { dataframeEntryMatches } from '../concepts/subdatum.ts';
 import type { MatrixRecord } from '../db/matrix.ts';
-import { getMatrixTableFromTipo, getModelByTipo } from '../ontology/resolver.ts';
+import { resolveDataTipo } from '../ontology/alias.ts';
+import { findRecordTable, getModelByTipo } from '../ontology/resolver.ts';
 import {
 	buildDataItem,
 	type DataItem,
 	type EmissionContext,
 	type TmAsOf,
 } from '../resolve/component_data.ts';
+import { buildDdInfoChain, ddInfoMemoOf, servesRecord } from '../resolve/dd_info.ts';
 import { isTimeMachineRead } from '../section/list_definitions/tm_scope_context.ts';
 import { loadRecordCached } from '../section/record_loader.ts';
 import { assertEmissionScoped } from '../security/scope_ledger.ts';
@@ -936,7 +938,7 @@ async function expandPortalLocator(
 	for (const childDdo of expansion.childDdos) {
 		await emitPortalChild(expansion, childDdo, locator, target, targetRow, childScope);
 	}
-	await emitPortalDdinfo(expansion, targetSectionTipo, targetSectionId);
+	await emitPortalDdinfo(expansion, targetSectionTipo, targetSectionId, before);
 	restampPortalChildren(expansion, before, targetSectionId);
 }
 
@@ -964,7 +966,9 @@ async function resolvePortalTarget(
 	if (shape?.hasDerived === true && !shape.hasStored) {
 		return { record: externalTargetRecord(targetSectionTipo, targetSectionId), derivedOnly: true };
 	}
-	const targetTable = await getMatrixTableFromTipo(targetSectionTipo);
+	// No table HERE — a remote section, or one whose declared table this version does
+	// not hold: the link shows nothing, and the HOST record still opens (RDA-359).
+	const targetTable = await findRecordTable(targetSectionTipo);
 	if (targetTable === null) return null;
 	// Per-read cached read (targets repeat across a page's rows and nested
 	// expansions) — consulted AFTER the null-table early-return, same
@@ -1200,14 +1204,17 @@ async function portalEmitsDdinfo(
 	return isThesaurusTarget(targetSectionTipo);
 }
 
-/** Emits the target's ddinfo breadcrumb item when the cell qualifies (portalEmitsDdinfo). */
+/**
+ * Emits the target's ddinfo breadcrumb item when the cell qualifies (portalEmitsDdinfo).
+ * `before`: where the emission of this target began (what the reader was served of it).
+ */
 async function emitPortalDdinfo(
 	expansion: PortalExpansion,
 	targetSectionTipo: string,
 	targetSectionId: number | string,
+	before: number,
 ): Promise<void> {
 	if (!(await portalEmitsDdinfo(expansion, targetSectionTipo))) return;
-	const { buildDdInfoChain } = await import('../resolve/dd_info.ts');
 	const stamped = expansion.options.ddinfoBare !== true;
 	// ddinfoBare (the component get_data / save-echo surface, PHP
 	// component get_json → get_subdatum → get_ddinfo_parents): the item
@@ -1216,24 +1223,29 @@ async function emitPortalDdinfo(
 	// hierarchy label). Byte-diffed vs the oracle on rsc92/fr1
 	// (2026-07-09). The section-read portal cell keeps the stamped,
 	// label-terminated shape.
-	const ddInfoItem = {
+	const ddInfoItem: Partial<DataItem> = {
 		tipo: 'ddinfo',
 		section_id: targetSectionId,
 		section_tipo: targetSectionTipo,
-		value: await buildDdInfoChain(
-			targetSectionTipo,
-			targetSectionId,
-			expansion.childrenLang,
-			stamped,
-		),
+		value: await buildDdInfoChain(targetSectionTipo, targetSectionId, expansion.childrenLang, {
+			withHierarchyLabel: stamped,
+			targetServed: servesRecord(
+				expansion.emission.items.slice(before),
+				targetSectionTipo,
+				targetSectionId,
+			),
+			memo: ddInfoMemoOf(expansion.emission),
+		}),
 		parent: expansion.portalDdo.tipo,
-	} as unknown as DataItem;
+	};
 	if (stamped) {
-		(ddInfoItem as Record<string, unknown>).row_section_id = expansion.row.section_id;
-		(ddInfoItem as Record<string, unknown>).parent_tipo = expansion.callerTipo;
+		ddInfoItem.row_section_id = expansion.row.section_id;
+		ddInfoItem.parent_tipo = expansion.callerTipo;
 	}
-	expansion.emission.markStamped(ddInfoItem);
-	expansion.emission.items.push(ddInfoItem);
+	// A breadcrumb carries none of a value item's own keys (mode, lang, entries).
+	const item = ddInfoItem as DataItem;
+	expansion.emission.markStamped(item);
+	expansion.emission.items.push(item);
 }
 
 /** The outer-subdatum re-stamp (PHP :2792-2799) of every item this locator emitted from index `before` on. */
@@ -1335,7 +1347,7 @@ async function frameBagRecord(
 	// subject it stands for holds the bag; any other section is a sibling.
 	const declared = siblingFrameSection(frameDdo, [subject.section_tipo, mainRecord.section_tipo]);
 	if (declared === null) return mainRecord;
-	const frameTable = await getMatrixTableFromTipo(declared);
+	const frameTable = await findRecordTable(declared);
 	if (frameTable === null) return null;
 	const anchor = { sectionTipo: declared, sectionId: Number(subject.section_id) };
 	// A SIBLING bag is ANOTHER record's content (RCZ-026): the frame door judged
@@ -1411,6 +1423,22 @@ function siblingFrameSection(
 
 /** A frame that declares no page size pairs ONE entry per main item (the engine's frame default, kept as it was). */
 const FRAME_DEFAULT_PAGE_LIMIT = 1;
+
+/**
+ * The frames of `bag` paired to one item of `mainTipo`. Stored frames name the DATA tipo of
+ * their main; the wire names the main the client holds — a component_alias's own tipo
+ * (RDA-644): its editor pairs by it.
+ */
+async function framesOfMain<Entry extends object>(
+	bag: readonly Entry[],
+	mainTipo: string,
+	pairId: number | string,
+): Promise<Entry[]> {
+	const dataTipo = await resolveDataTipo(mainTipo);
+	return bag
+		.filter((entry) => dataframeEntryMatches(entry, dataTipo, pairId))
+		.map((entry) => ({ ...entry, main_component_tipo: mainTipo }));
+}
 
 /**
  * component_dataframe slot (PHP get_subdatum's dataframe branch + the frame's
@@ -1508,13 +1536,12 @@ export async function emitDataframeItem(
 		bound,
 	);
 	// component_alias data key (WC-020) — uniformity; no live alias targets a frame.
-	const { resolveDataTipo: resolveFrameDataTipo } = await import('../ontology/alias.ts');
 	// KEPT UNION below: the raw stored dataframe bag — unswept rows still hold
 	// the legacy string id, and a frame paired to an external target holds that
 	// service's non-convertible remote id. Entries are re-emitted VERBATIM.
 	const bag =
 		((bagRecord?.columns.relation as Record<string, unknown[]> | null)?.[
-			await resolveFrameDataTipo(frameDdo.tipo)
+			await resolveDataTipo(frameDdo.tipo)
 		] as
 			| {
 					id_key?: number | string;
@@ -1523,7 +1550,7 @@ export async function emitDataframeItem(
 					section_id?: number | string;
 			  }[]
 			| undefined) ?? [];
-	const matched = bag.filter((entry) => dataframeEntryMatches(entry, mainComponentTipo, pairId));
+	const matched = await framesOfMain(bag, mainComponentTipo, pairId);
 	const page = matched.slice(0, frameLimit).map((entry, index) => ({
 		...entry,
 		paginated_key: index,
@@ -1566,7 +1593,7 @@ export async function emitDataframeItem(
 		const targetSection = entry.section_tipo;
 		const targetId = entry.section_id;
 		if (typeof targetSection !== 'string' || targetId === undefined) continue;
-		const table = await getMatrixTableFromTipo(targetSection);
+		const table = await findRecordTable(targetSection);
 		if (table === null) continue;
 		// A matrix ADDRESS reads its stored row; anything else (an external remote
 		// id, verbatim — never Number()-ed into a different local record) has none,

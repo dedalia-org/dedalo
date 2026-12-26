@@ -30,6 +30,8 @@ export interface ExportColumn {
 	key?: unknown;
 	label?: unknown;
 	cell_type?: unknown;
+	/** iri columns: what stands between an address and its title (absent in an older spool). */
+	fields_separator?: unknown;
 	path?: unknown;
 	[key: string]: unknown;
 }
@@ -106,17 +108,91 @@ export function cellToText(
 /**
  * What flat_table.js _build_cell (rich mode) puts in a <td>, as data:
  *   empty  — nothing
- *   media  — one lazy <img class="export_media_thumb" src=url> per url
- *   link   — <a href target=_blank>text</a> (href = the first ', '-separated
- *            IRI, ONLY when it is http(s); any other IRI is text)
+ *   media  — one lazy <img class="export_media_thumb" src=url> per url (images only)
+ *   links  — the cell's items (' | ' between them), each an <a href target=_blank>
+ *            when its address is http(s), text otherwise (a link column, and an
+ *            audiovisual / 3D one, whose file no <img> can draw)
  *   text   — textContent
  * The HTML writer renders these; escaping is the writer's (the server's one
  * HTML escaper), never here.
  */
+export interface CellLink {
+	/** The http(s) address, or null: the item is text. */
+	href: string | null;
+	text: string;
+}
+
+/** An http(s) address, or null (a scheme-less one would be RELATIVE in a downloaded file). */
+function linkHref(address: string): string | null {
+	return /^https?:\/\//i.test(address) ? address : null;
+}
+
+/** flat_table.js iri_href: the address an iri item starts with, by the column's `glue`. */
+function iriHref(text: string, glue: string): string | null {
+	const run = /^https?:\/\/[^\s|]+/i.exec(text)?.[0] ?? null;
+	if (run === null || run.length === text.length)
+		return run === null ? null : beforeGlue(run, glue);
+	return glue === '' ? run.replace(/[,;:]$/, '') : beforeTitle(text, run, glue);
+}
+
+/** flat_table.js before_glue: no address holds this glue, so it ends one. */
+function beforeGlue(run: string, glue: string): string {
+	const at = IN_ADDRESS.test(glue) ? -1 : run.indexOf(glue);
+	return at > 0 ? run.slice(0, at) : run;
+}
+
+/** flat_table.js before_title: `text` goes on after `run`, so it has a title and the glue before it. */
+function beforeTitle(text: string, run: string, glue: string): string {
+	if (!IN_ADDRESS.test(glue)) {
+		const end = text.indexOf(glue);
+		return end > 0 && end <= run.length ? text.slice(0, end) : run;
+	}
+	// ' | ' right after it: the next piece may be another item, and this address without a title
+	if (text.startsWith(' | ', run.length)) return run;
+	const last = run.lastIndexOf(glue);
+	return last > 'https://'.length ? run.slice(0, last) : run;
+}
+
+/** A glue an address may hold itself ('-', ',', '/'); '' too: it says nothing. */
+const IN_ADDRESS = /^[\w\-.~:/?#[\]@!$&'()*+,;=%]*$/;
+
+/** flat_table.js iri_items: a piece that begins as no address belongs to the title of the link before it. */
+function iriItems(value: string, glue: string): string[] {
+	const items: string[] = [];
+	for (const piece of value.split(' | ')) {
+		const last = items.at(-1);
+		const beginsAsAddress = /\w[:./]\w|:\/\//.test(piece.split(/[\s,]/, 1)[0] ?? '');
+		if (last !== undefined && iriHref(last, glue) !== null && !beginsAsAddress) {
+			items[items.length - 1] = `${last} | ${piece}`;
+		} else {
+			items.push(piece);
+		}
+	}
+	return items;
+}
+
+/** flat_table.js cell_links: the items of an iri / av cell, in order. */
+function cellLinks(
+	col: ExportColumn | null | undefined,
+	value: unknown,
+	options: CellTextOptions,
+): CellLink[] {
+	if (col?.cell_type === 'iri') {
+		const glue = String(col.fields_separator ?? '');
+		// an item is '<iri>' or '<iri><glue><title>'
+		return iriItems(String(value), glue).map((text) => ({ href: iriHref(text, glue), text }));
+	}
+	return String(value)
+		.split(' | ')
+		.map((url) => resolveMediaUrl(url, options.origin))
+		.filter((url) => url !== '')
+		.map((url) => ({ href: linkHref(url), text: url }));
+}
+
 export type CellParts =
 	| { kind: 'empty' }
 	| { kind: 'media'; urls: string[] }
-	| { kind: 'link'; href: string; text: string }
+	| { kind: 'links'; items: CellLink[] }
 	| { kind: 'text'; text: string };
 
 export function cellParts(
@@ -127,8 +203,7 @@ export function cellParts(
 	if (value === null || value === undefined || value === '') return { kind: 'empty' };
 	const cellType = col ? col.cell_type : 'text';
 	switch (cellType) {
-		case 'img':
-		case 'av': {
+		case 'img': {
 			const urls: string[] = [];
 			for (const url of String(value).split(' | ')) {
 				const resolved = resolveMediaUrl(url, options.origin);
@@ -137,15 +212,9 @@ export function cellParts(
 			}
 			return { kind: 'media', urls };
 		}
-		case 'iri': {
-			// Only an http(s) first IRI becomes a link — the preview's exact rule
-			// (flat_table.js _build_cell). A scheme-less value ('plain', '0') would
-			// otherwise be a RELATIVE href in the file and text in the preview.
-			const href = String(value).split(', ')[0] as string;
-			return /^https?:\/\//i.test(href)
-				? { kind: 'link', href, text: String(value) }
-				: { kind: 'text', text: String(value) };
-		}
+		case 'av':
+		case 'iri':
+			return { kind: 'links', items: cellLinks(col, value, options) };
 		default:
 			return { kind: 'text', text: String(value) };
 	}

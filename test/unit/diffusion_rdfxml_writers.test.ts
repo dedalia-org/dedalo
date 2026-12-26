@@ -46,7 +46,7 @@ import {
 import { getDiffusionWriter } from '../../src/diffusion/writers/registry.ts';
 import * as xmlModule from '../../src/diffusion/writers/xml.ts';
 import {
-	langToAlpha2,
+	__test,
 	renderXmlRecord,
 	sanitizeXmlNodeName,
 	xmlWriter,
@@ -475,7 +475,10 @@ describe('rdf writer', () => {
 		]);
 		const missing = summary.errors.filter((line) => line.includes('published file missing'));
 		expect(missing).toHaveLength(1);
-		expect(missing[0]).toContain('nmonumismaticobject-test6100-2.rdf');
+		// SEC7-075: the file's NAME, never where the server keeps it
+		expect(missing[0]).toBe(
+			'rdf close: published file missing, left out of the archive: nmonumismaticobject-test6100-2.rdf',
+		);
 	});
 
 	test('mergeRdfParts: empty → "", single part untouched (old-engine pins)', () => {
@@ -673,7 +676,10 @@ describe('xml writer', () => {
 		]);
 		const missing = summary.errors.filter((line) => line.includes('published file missing'));
 		expect(missing).toHaveLength(1);
-		expect(missing[0]).toContain('test6101_2.xml');
+		// SEC7-075: the file's NAME, never where the server keeps it
+		expect(missing[0]).toBe(
+			'xml close: published file missing, left out of the archive: test6101_2.xml',
+		);
 	});
 
 	test('mergeXmlParts: empty → "", single part untouched', () => {
@@ -685,12 +691,32 @@ describe('xml writer', () => {
 
 // ---------------------------------------------------------------- shared
 
-describe('lang mapping (PHP lang::get_alpha2_from_code)', () => {
-	test('known codes map, unknown codes degrade deterministically', () => {
-		expect(langToAlpha2('lg-eng')).toBe('en');
-		expect(langToAlpha2('lg-spa')).toBe('es');
-		expect(langToAlpha2('lg-cat')).toBe('ca');
-		expect(langToAlpha2('lg-zzz')).toBe('zz');
+describe('the per-language element name of an xml document', () => {
+	test('a mapped language is its ISO 639-1 code; an unmapped one its full code, never a cut one', () => {
+		expect(__test.langElementName('lg-eng')).toBe('en');
+		expect(__test.langElementName('lg-spa')).toBe('es');
+		expect(__test.langElementName('lg-cat')).toBe('ca');
+		expect(__test.langElementName('lg-swe')).toBe('sv');
+		expect(__test.langElementName('lg-est')).toBe('et');
+		expect(__test.langElementName('lg-kor')).toBe('ko');
+		expect(__test.langElementName('lg-ast')).toBe('lg-ast'); // ISO 639-1 has none for Asturian
+	});
+
+	test('RDA-465: no two languages answer to one element name', () => {
+		const langs = [
+			...'spa eng cat vlca fra eus por ara arb rus ell deu ita lat glg nep nob swe nld zho jpn'.split(
+				' ',
+			),
+			...'arg est slk slv ast asm srd srp pol chi kor nor'.split(' '),
+		].map((code) => `lg-${code}`);
+		const names = langs.map((lang) => sanitizeXmlNodeName(__test.langElementName(lang)));
+		expect(new Set(names).size).toBe(langs.length);
+		const xml = renderXmlRecord(section('objects', 'test6100', [field('title')]), [
+			{ sectionId: 1, lang: 'lg-spa', columns: { title: 'uno' } },
+			{ sectionId: 1, lang: 'lg-ast', columns: { title: 'ún' } },
+		]);
+		expect(xml).toContain('<es>uno</es>');
+		expect(xml).toContain('<lg-ast>ún</lg-ast>');
 	});
 });
 

@@ -2,8 +2,8 @@
  * Section BUTTONS context (SECTION_SPEC §9).
  *
  * A section's action definitions — its ontology button_* children in order,
- * gated by permission and the disable/exclude rules, emitted as {typo,type,
- * tipo,model,label} DDOs. Extracted from resolve/structure_context.ts into the
+ * gated by permission and the disable rule, emitted as {typo,type,tipo,model,
+ * properties?,label,tools?} DDOs (ButtonContext). Extracted from resolve/structure_context.ts into the
  * section module home.
  *
  * PHP reference: common::get_buttons_context (class.common.php:4179-4326).

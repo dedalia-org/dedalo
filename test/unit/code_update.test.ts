@@ -40,6 +40,8 @@ import * as realConfigModule from '../../src/config/config.ts';
 import { config } from '../../src/config/config.ts';
 import { readEnv } from '../../src/config/env.ts';
 import { resolvePgRestore } from '../../src/core/area_maintenance/backup.ts';
+import { wireMessage } from '../../src/core/errors/convert.ts';
+import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { setServerState } from '../../src/core/resolve/server_state.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { confirmBootedCodeUpdate } from '../../src/core/update/boot_confirm.ts';
@@ -637,58 +639,74 @@ describe('full swap chain against a synthetic release (mocked gate, temp tree)',
 		}
 	}, 60000);
 
-	test('a job STOPPED before the swap never swaps: live tree, sentinel and code backups untouched', async () => {
-		if (!zipAvailable) return;
-		// The stop lands while the run is past its last await before the swap (the
-		// smoke boot): the pre-swap re-check is the only thing between a stopped
-		// job and a replaced live tree plus a restart.
-		const base = join(ROOT, 'stopped_before_swap');
-		const zipPath = await buildReleaseZip(base);
-		const sha = createHash('sha256').update(readFileSync(zipPath)).digest('hex');
-		const server = Bun.serve({ port: 0, fetch: () => new Response(readFileSync(zipPath)) });
-		const origin = `http://localhost:${server.port}`;
-		const targetRoot = join(base, 'live');
-		buildLiveTree(targetRoot);
-		const before = treeDigest(targetRoot);
-		const backupRoot = join(base, 'backups');
-		const job = new AbortController();
-		let restarted = false;
-		try {
-			mockUpdateEnv(origin);
-			const refusal = await refusalOf(
-				updateCode(
-					{
-						file: { version: '7.0.1', url: `${origin}/7.0.1.zip`, sha256: sha },
-						waive_backup: true,
-					},
-					SUPERUSER,
-					pipelineSeams({
-						targetRoot,
-						backupRoot,
-						signal: job.signal,
-						smokeBoot: async () => {
-							job.abort();
+	for (const { name, midway, code, says } of [
+		{
+			name: 'a job STOPPED before the swap',
+			midway: (job: AbortController) => job.abort(),
+			code: 'update.refused',
+			says: 'stopped before the swap',
+		},
+		{
+			// RDA-379: the switch was read once, after the backup wait
+			name: 'an update whose maintenance mode is switched OFF before the swap',
+			midway: () => void setServerState({ maintenance_mode: false }),
+			code: 'maintenance.mode_required',
+			says: 'aintenance mode',
+		},
+	] as const)
+		test(`${name} never swaps: live tree, sentinel and code backups untouched`, async () => {
+			if (!zipAvailable) return;
+			// The stop lands while the run is past its last await before the swap (the
+			// smoke boot): the pre-swap re-check is the only thing between a stopped
+			// job and a replaced live tree plus a restart.
+			const base = join(ROOT, `before_swap_${code}`);
+			const zipPath = await buildReleaseZip(base);
+			const sha = createHash('sha256').update(readFileSync(zipPath)).digest('hex');
+			const server = Bun.serve({ port: 0, fetch: () => new Response(readFileSync(zipPath)) });
+			const origin = `http://localhost:${server.port}`;
+			const targetRoot = join(base, 'live');
+			buildLiveTree(targetRoot);
+			const before = treeDigest(targetRoot);
+			const backupRoot = join(base, 'backups');
+			const job = new AbortController();
+			let restarted = false;
+			try {
+				mockUpdateEnv(origin);
+				const refusal = await refusalOf(
+					updateCode(
+						{
+							file: { version: '7.0.1', url: `${origin}/7.0.1.zip`, sha256: sha },
+							waive_backup: true,
 						},
-						restart: () => {
-							restarted = true;
-						},
-					}),
-				),
-			);
-			expect(refusal.code).toBe('update.refused');
-			expect(refusal.message).toContain('stopped before the swap');
-			expect(restarted).toBe(false);
-			expect(treeDigest(targetRoot)).toBe(before);
-			expect(existsSync(join(backupRoot, 'last_code_update.json'))).toBe(false);
-			const codeBackups = existsSync(backupRoot)
-				? readdirSync(backupRoot).filter((name) => name.startsWith('dedalo_'))
-				: [];
-			expect(codeBackups).toEqual([]);
-		} finally {
-			server.stop(true);
-			unmockUpdateEnv();
-		}
-	}, 60000);
+						SUPERUSER,
+						pipelineSeams({
+							targetRoot,
+							backupRoot,
+							signal: job.signal,
+							smokeBoot: async () => {
+								midway(job);
+							},
+							restart: () => {
+								restarted = true;
+							},
+						}),
+					),
+				);
+				expect(refusal.code).toBe(code);
+				expect(refusal.message).toContain(says);
+				expect(restarted).toBe(false);
+				expect(treeDigest(targetRoot)).toBe(before);
+				expect(existsSync(join(backupRoot, 'last_code_update.json'))).toBe(false);
+				const codeBackups = existsSync(backupRoot)
+					? readdirSync(backupRoot).filter((name) => name.startsWith('dedalo_'))
+					: [];
+				expect(codeBackups).toEqual([]);
+			} finally {
+				setServerState({ maintenance_mode: true });
+				server.stop(true);
+				unmockUpdateEnv();
+			}
+		}, 60000);
 
 	test('a checksum mismatch refuses before any tree touch', async () => {
 		if (!zipAvailable) return;
@@ -911,7 +929,8 @@ describe('full swap chain against a synthetic release (mocked gate, temp tree)',
 			);
 			expect(refusal.code).toBe('update.refused');
 			expect(refusal.publicMessage).toContain('Runtime data lives inside the code tree');
-			expect(refusal.publicMessage).toContain('DEDALO_GEOIP_DIR');
+			// both steps: moving alone leaves the engine reading the old place (RDA-1208)
+			expect(refusal.publicMessage).toContain('move it AND set DEDALO_GEOIP_DIR to its new place');
 			expect(fetched).toBe(0);
 		} finally {
 			if (previousGeoip === undefined) delete process.env.DEDALO_GEOIP_DIR;
@@ -1176,6 +1195,7 @@ describe('full swap chain against a synthetic release (mocked gate, temp tree)',
 
 	test('a failed SECOND swap rename restores the backup in place (the pair is not atomic)', async () => {
 		if (!zipAvailable) return;
+		const frames: { message?: string }[] = [];
 		const base = join(ROOT, 'swap_restore');
 		const zipPath = await buildReleaseZip(base);
 		const sha = createHash('sha256').update(readFileSync(zipPath)).digest('hex');
@@ -1189,6 +1209,24 @@ describe('full swap chain against a synthetic release (mocked gate, temp tree)',
 		const backupRoot = join(base, 'b');
 		try {
 			mockUpdateEnv(origin);
+			// RDA-694: a failed phase's frame speaks the WIRE sentence, never the log-only text.
+			const file = { version: '7.0.1', url: `${origin}/7.0.1.zip`, sha256: sha };
+			const installDeps = async () => {
+				throw new DedaloError('update.failed', {
+					message: 'bun install failed: ENOENT /srv/private/bunfig.toml',
+				});
+			};
+			const onPhase = (frame: { message?: string }) => frames.push(frame);
+			const deps = await refusalOf(
+				updateCode(
+					{ file, waive_backup: true },
+					SUPERUSER,
+					pipelineSeams({ targetRoot, backupRoot, installDeps, onPhase }),
+				),
+			);
+			expect(deps.message).toContain('/srv/private');
+			expect(frames.at(-1)?.message).toBe(wireMessage(deps));
+			expect(frames.at(-1)?.message).not.toContain('/srv/private');
 			const refusal = await refusalOf(
 				updateCode(
 					{

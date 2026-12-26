@@ -219,7 +219,8 @@ a prune, where the caller is definitionally holding the real store.
 The override lives in `ts_state.json` and **not** in `.env` because `../private/.env` is
 append-only *and* parsed once at import — this Bun process lives for weeks, so a `.env`
 change could never take effect without a restart. `getServerState()` re-reads its file on
-every call, so a widget mode change applies immediately.
+every call, so a widget mode change reaches the ENGINE immediately; the web server follows when
+root's copy of the rules is refreshed (§7).
 
 `'off'` is a **generator-only** mode: `resolveMediaAccessMode()` never returns it.
 
@@ -231,12 +232,15 @@ until someone happens to log in.
 
 | File | Consumer |
 |---|---|
-| `.htaccess` | Apache, per-directory, **no reload needed** |
-| `dedalo_media_protection.nginx.conf` | nginx `server{}` — `include` it |
-| `dedalo_media_protection_map.nginx.conf` | nginx `http{}` — `include` it (a `map` cannot live in `server{}`) |
+| `.htaccess` | the source of Apache's root copy (`media_protection.conf`); Apache never reads this file |
+| `dedalo_media_protection.nginx.conf` | the source of nginx's root copy, included in `server{}` |
+| `dedalo_media_protection_map.nginx.conf` | the source of nginx's root copy, included in `http{}` (a `map` cannot live in `server{}`) |
 
-**Bump `TEMPLATE_VERSION` whenever a template changes**, or existing installs — whose other
-inputs are unchanged — never regenerate.
+**The config-hash is the hash of the rendered text** (`sealRuleText`, plus
+`TEMPLATE_VERSION`), never of a list of settings: a served copy is judged current by it
+alone, and the old hand-kept list had left out the type folders and the master-tier names
+(RDA-242). Bump `TEMPLATE_VERSION` whenever a template changes (banked by
+`engineering/derivation_versions.json`).
 
 **The web server serves ROOT-OWNED COPIES, never these files** (RC remediation, 2026-12):
 nginx includes `/etc/nginx/dedalo/<instance>/`, and Apache's media `<Directory>` is
@@ -263,7 +267,10 @@ CORS/`Vary`/`Cache-Control` name with an optional `env=[!]DEDALO_<NAME>`, balanc
 joins it — comments too), a `'`, a quote inside a word or left open, and `\` before a blank
 or a quote are refused, so the split both judges use is the one Apache reads — proven by
 the Apache-reader differential in `media_rules_copy_native` (4b), not only by the two
-judges agreeing. ONE
+judges agreeing. A `RewriteCond` must be followed by a `RewriteRule` before the set or its
+`<IfModule>` ends (`danglingCondRefusal`, RDA-395): Apache hands it to the next rule, which
+after the addons is the default deny. A neutral `RewriteRule ^ -` closes the addon block as
+well, so the deny carries no condition by construction. ONE
 line outside it refuses the whole set (a half-applied set is a different policy), the
 generated file carries none, the log names the line on every write, and
 `addonRefusal()` returns it (`getRulesStatus()` stays a map of rule files only).
@@ -357,16 +364,21 @@ Note what does **not** need a reload: a new session's cookie value (§5).
   from JS); and `curl -H "Cookie: dedalo_media_auth=<that session's key>" <a real media URL>`
   returns 200. If curl passes and the browser does not, the cookie is missing or stale, not
   the rules.
-- **The #1 misconfiguration** is an unset `MEDIA_PATH`: publishes succeed but anonymous
-  access stays 404. The widget surfaces it. (`MEDIA_PATH` now DERIVES to `<projectRoot>/media`
-  — `config.media.rootPath` — so this bites only when an install overrides it wrongly.)
+- **The #1 misconfiguration** is a web server that serves another directory than the one the
+  engine resolved: publishes succeed but anonymous access stays 404, because the markers are
+  written where the web server does not look. An unset `MEDIA_PATH` is not a fault: it derives
+  to `<private dir>/media` (`config.media.rootPath`). Compare that path with the web server's
+  media root.
 - The **engine media fallback** (Bun serving media itself: session-gated, no per-record ACL,
   bypasses these rules — MEDIA-04) is bound to conditions production cannot meet, so it needs
   no flag and cannot leak into a real deployment: it answers **only** on the TCP dev listener
   (production is socket-only) and **only** while protection is unconfigured. Setting a mode
   stands the engine down — the generated rules become authoritative, and the engine must never
-  serve the same bytes with weaker checks. `MEDIA_DEV_ROUTE_ENABLED=true` overrides that and
-  forces the fallback on for EVERY listener, socket included: never do it on a shared host.
+  serve the same bytes with weaker checks. `MEDIA_DEV_ROUTE_ENABLED=true` does not override
+  that: it is ignored under a chosen mode, and under the unchosen default the socket still
+  refuses. It opens EVERY listener, socket included, only where protection is explicitly
+  `false`: never do it on a shared host. One decision, which the boot line also reports:
+  `src/core/media/engine_fallback.ts`.
   It exists because the dev listener has no web server in front, so without it a fresh install
   set up exactly per `docs/install/dev_quickstart.md` 404s every image, video and PDF.
   Gate: `test/unit/media_fallback_listener.test.ts`.

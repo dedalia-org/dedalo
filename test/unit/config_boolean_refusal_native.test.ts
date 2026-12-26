@@ -14,10 +14,28 @@
  * the call is removed from config.ts, the census legs when the '' allowance
  * stops looking at the default.
  */
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 import { join } from 'node:path';
 import { CONFIG_CATALOG } from '../../src/config/catalog/index.ts';
-import { assertBooleanConfigValues, ConfigBooleanRefusal } from '../../src/config/readers.ts';
+import { config } from '../../src/config/config.ts';
+import {
+	RETIRED_IGNORED_KEYS,
+	readEnv,
+	seedProcessEnv,
+	unsetProcessEnv,
+} from '../../src/config/env.ts';
+import { V6_MIGRATION } from '../../src/config/migration_map.ts';
+import {
+	assertBooleanConfigValues,
+	assertChoiceConfigValues,
+	ConfigBooleanRefusal,
+	ConfigValueRefusal,
+	readString,
+} from '../../src/config/readers.ts';
+import {
+	__test as preflight,
+	warnBootConfiguration,
+} from '../../src/core/boot/phases/preflight.ts';
 
 const REPO = join(import.meta.dir, '..', '..');
 const BOOLEANS = Object.entries(CONFIG_CATALOG).filter(([, entry]) => entry.type === 'boolean');
@@ -92,5 +110,117 @@ describe('RCY-326 — boolean values are exactly true or false', () => {
 		expect(refused.stdout.toString()).not.toContain('BOOTED');
 		const booted = boot('true');
 		expect(booted.stdout.toString()).toContain('BOOTED');
+	}, 60_000);
+});
+
+describe('a closed-choice key: an empty line is its default, a value outside the set refuses the boot', () => {
+	/** What the boot check says with `key` set to `value`, and what the key then reads as. */
+	function bootWith(key: string, value: string): { refused: string | null; reads: string } {
+		const previous = process.env[key];
+		process.env[key] = value;
+		try {
+			assertChoiceConfigValues();
+			return { refused: null, reads: readString(key) };
+		} catch (error) {
+			if (!(error instanceof ConfigValueRefusal)) throw error;
+			return { refused: error.key, reads: '' };
+		} finally {
+			if (previous === undefined) delete process.env[key];
+			else process.env[key] = previous;
+		}
+	}
+
+	// RDA-946: the manual called every other value harmless.
+	for (const [key, byDefault] of [
+		['DEDALO_RAG_EMBEDDING_EGRESS', 'address'],
+		['DEDALO_RAG_LLM_EGRESS', 'address'],
+	] as const) {
+		test(key, () => {
+			expect(bootWith(key, '')).toEqual({ refused: null, reads: byDefault });
+			expect(bootWith(key, byDefault)).toEqual({ refused: null, reads: byDefault });
+			expect(bootWith(key, 'test1').refused).toBe(key);
+		});
+	}
+});
+
+describe('a key retired without a replacement is ignored, and said (J-2 to J-4, OQ-2 to OQ-5)', () => {
+	const KEYS = [
+		'DATA_NOLAN',
+		'DEDALO_AI_MODEL_ALLOW_HUB',
+		'DEDALO_DATA_NOLAN',
+		'DEDALO_FILE_BIN_PATH',
+		'DEDALO_NOTIFICATIONS',
+		'DEDALO_RAG_CHUNK_STRATEGY',
+		'DEDALO_RAG_SEMANTIC_BREAKPOINT_THRESHOLD',
+		'DEDALO_SECTION_USERS_TIPO',
+		'DEDALO_SESSION_CACHE_EXPIRE',
+	];
+
+	test('none has a catalog entry; the v6 migration drops it with its reason', () => {
+		expect(Object.keys(RETIRED_IGNORED_KEYS).sort()).toEqual(KEYS);
+		for (const key of KEYS) {
+			expect(Object.keys(CONFIG_CATALOG)).not.toContain(key);
+			expect(V6_MIGRATION[key]).toEqual({
+				cls: 'DROPPED',
+				reason: `retired: ${RETIRED_IGNORED_KEYS[key]}`,
+			});
+		}
+		expect(config.usersSectionTipo).toBe('dd128');
+	});
+
+	test('one boot line per set key, never its value; none when unset or empty', () => {
+		const spy = spyOn(console, 'warn').mockImplementation(() => {});
+		try {
+			preflight.warnRetiredIgnoredKeys(() => undefined);
+			preflight.warnRetiredIgnoredKeys(() => ' ');
+			expect(spy).not.toHaveBeenCalled();
+			for (const key of KEYS) {
+				spy.mockClear();
+				preflight.warnRetiredIgnoredKeys(only(key, 'zzvalue'));
+				expect(spy).toHaveBeenCalledTimes(1);
+				expect(String(spy.mock.calls[0]?.[0])).toContain(`[config] retired_key_ignored key=${key}`);
+				expect(String(spy.mock.calls[0]?.[0])).not.toContain('zzvalue');
+			}
+		} finally {
+			spy.mockRestore();
+		}
+	});
+
+	test('the boot call itself says it (server.ts calls warnBootConfiguration)', () => {
+		const key = 'DEDALO_SESSION_CACHE_EXPIRE';
+		const before = readEnv(key);
+		const spy = spyOn(console, 'warn').mockImplementation(() => {});
+		try {
+			seedProcessEnv({ [key]: '180' });
+			warnBootConfiguration();
+			const lines = spy.mock.calls.map((call) => String(call[0]));
+			expect(lines.filter((line) => line.includes(`retired_key_ignored key=${key}`))).toHaveLength(
+				1,
+			);
+		} finally {
+			spy.mockRestore();
+			unsetProcessEnv([key]);
+			if (before !== undefined) seedProcessEnv({ [key]: before });
+		}
+	});
+
+	test('the configuration loads with every one set to a value of its own; none configures anything', () => {
+		const boot = Bun.spawnSync(
+			[
+				'bun',
+				'-e',
+				"const { config } = await import('./src/config/config.ts'); console.log('BOOTED', config.usersSectionTipo)",
+			],
+			{
+				cwd: REPO,
+				env: {
+					...process.env,
+					...Object.fromEntries(KEYS.map((key) => [key, 'test1'])),
+				},
+				stdout: 'pipe',
+				stderr: 'pipe',
+			},
+		);
+		expect(boot.stdout.toString()).toContain('BOOTED dd128');
 	}, 60_000);
 });

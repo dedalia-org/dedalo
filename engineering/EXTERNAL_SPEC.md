@@ -129,7 +129,9 @@ of truth: no engine path reads a CALLER's copy.
   value); WHERE the
   server may go is decided at the outbound door, step 3 of §5 (the host
   allowlist `DEDALO_EXTERNAL_ALLOWED_HOSTS`, before any DNS), and nowhere
-  else. A non-allowlisted host therefore still PARSES: the binding answers
+  else — save that a request carrying the service's credential goes over
+  `https:` on port 443 only (step 5, SEC7-119): with the credential set, an
+  `http:` or other-port `api_url` still parses and every request is refused. A non-allowlisted host therefore still PARSES: the binding answers
   classification (`isExternalReferenceSection`, the restore/sweep set) the same
   on every install, and the request itself is refused `blocked_host` when it
   is made. Until 2026-09-27 the allowlist was also applied at parse, so on an
@@ -479,8 +481,8 @@ leak something:
 | 1 | master switch + per-service kill switch | `disabled` | no |
 | 2 | circuit breaker for (service, origin) | `circuit_open` | no |
 | 3 | HOST ALLOWLIST, before any DNS lookup | `blocked_host` | no, and no resolver traffic |
-| 4 | `assertPublicUrl` → vet every address, PIN the socket to a vetted one, SNI kept at the real host | `blocked_host` | — |
-| 5 | attach the credential — ONLY NOW | `bad_config` | — |
+| 4 | `assertPublicUrl` → vet every address, PIN the socket to a vetted one, SNI kept at the real host | `blocked_host` (an address is refused); `transport` (the name did not resolve: an outage, step 7 retries it) | — |
+| 5 | attach the credential — ONLY NOW; when one is set, `https:` on port 443 only (SEC7-119) | `bad_config` (the credential's declaration), `blocked_host` (the target's scheme or port) | no |
 | 6 | fetch: `redirect:'error'`, AbortSignal at the timeout, STREAMED byte ceiling | `timeout`/`transport`/`http_status`/`too_large` | yes |
 | 7 | retry ONLY on a SERVICE failure (timeout/transport/408/429/5xx), full jitter, `Retry-After` honoured | — | maybe |
 | 8 | breaker update: 3 consecutive SERVICE failures open; any other outcome is NEUTRAL; half-open admits ONE probe, which MUST be settled | — | — |
@@ -733,8 +735,9 @@ illegal — the day an adapter needs one, the principal joins the key, or that
 service opts out of the shared cache.
 
 Rows are coalesced in flight (a portal row with four external children issues
-ONE call — and, with the section-wide field set, so do four sequential cells) and served past their soft TTL as `stale` while a refresh runs behind
-the request. Lifecycle is `createOntologyCache`, which is RIGHT here: the
+ONE call — and, with the section-wide field set, so do four sequential cells) and served past their soft TTL with
+their own status (`ok`: no marker) while a refresh runs behind the request; they are
+`stale` only once a refresh has FAILED (RDA-1469). Lifecycle is `createOntologyCache`, which is RIGHT here: the
 content derives from `api_config` and the field set, both ontology-derived.
 Dropping the map is not the whole of that lifecycle: a fetch already in the air
 settles AFTER the write, carrying a row unwrapped by the PRE-edit binding, so
@@ -752,7 +755,7 @@ screen, and a cataloguer will act on the difference.
 | state | Cause | `retryable` | label key |
 |---|---|---|---|
 | `ok` | fresh success — **never reaches the wire** (except with drop counters) | false | — (`external_source_truncated` when values were dropped) |
-| `stale` | served past the soft TTL; carries `stale_since` | true | `external_source_stale` |
+| `stale` | past the soft TTL and its last refresh FAILED; carries `stale_since` | true | `external_source_stale` |
 | `unavailable` | transport / http_status / too_large / protocol, no cached row | true | `external_source_unavailable` |
 | `timeout` | the request exceeded the timeout | true | `external_source_timeout` |
 | `not_found` | the service answered; the record is not in the answer — including a record-path 400/404/410/422, unless the endpoint is SUSPECT (§5: then `unavailable`) | false | `external_source_not_found` |
@@ -905,11 +908,14 @@ per-service formatter and the whole client-side answer fabrication are DELETED �
 the browser now says only who is asking and what was typed.
 
 **A failed search is NAMED.** The action answers a service/configuration failure
-with HTTP 200 + `result:false` + the record path's own `source_status`
+with HTTP 200, `ok:true`, an empty `data`, the `external.*` code in `notices[]`,
+and the record path's own `source_status`
 (`stateForKind` + `externalSourceStatus`: one taxonomy, one state→label_key
-map), which the widget renders through the shared `source_status_label`. A 4xx
-would be worse than useless here — `data_manager` discards a non-ok body (only
-401 survives, WC-051) — so 4xx is reserved for CALLER FAULTS. Two new keys:
+map), which the widget renders through the shared `source_status_label`
+(`WC-2026-08-15-external-degradation-is-a-notice`; there is no `result` key). A busy
+door (the service's line is full) has the same shape with a `rate.limited` notice.
+Anything else — a caller fault, a defect — is `ok:false` with the status of its
+code's category (`WC-2026-08-15-error-status-is-a-channel`). Two new keys:
 `external_search_empty_query` (the one neutral state) and
 `external_search_failed` (a failure with no envelope at all).
 
@@ -926,7 +932,7 @@ autocomplete path), and `client/dedalo/test/client/js/test_service_autocomplete.
 | Gate | Guards |
 |---|---|
 | `external_registry_totality_tripwire` | every declared engine/entity resolves to a registered adapter; unknown THROWS; every `api_config` parses; every `fields_map` well-formed; every adapter declares egress + capabilities + a round-tripping id codec |
-| `external_outbound_tripwire` | ONE outbound door under `src/external/`, and it still performs every step of §5 in order (the engine's other two doors: `engineering/OUTBOUND_SPEC.md`) |
+| `external_outbound_tripwire` | ONE outbound door under `src/external/`, and it still performs every step of §5 in order (the engine's other doors: `engineering/OUTBOUND_SPEC.md`) |
 | `external_secret_confinement_tripwire` | §7, on BOTH publication paths + a no-third-path scan |
 | `external_isolation_tripwire` | the closed set of module-level state; no captured request identity; concurrent langs/field sets never serve each other's row |
 | `external_egress_tripwire` | §6, sentinel-driven; per-PATH classes (`egress` / `searchEgress`) |
@@ -944,6 +950,6 @@ Census source: the FROZEN `test/fixtures/external/ontology_census.json`,
 harvested from the application DB, because the gates must be credless and the
 test DB holds a smaller ontology that would quietly assert less.
 
-Operator knobs: `src/config/catalog/external.ts` (twelve `DEDALO_EXTERNAL_*`
+Operator knobs: `src/config/catalog/external.ts` (the `DEDALO_EXTERNAL_*`
 keys; the rendered operator prose is `docs/administration/configuration/config.md`). Cataloguer's
 guide: `docs/core/system/external_services.md`.

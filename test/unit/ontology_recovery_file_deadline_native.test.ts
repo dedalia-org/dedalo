@@ -26,6 +26,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
+import { config } from '../../src/config/config.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { connFromConfig, type DbConnDescriptor } from '../../src/core/install/pg_exec.ts';
 import {
@@ -33,6 +34,9 @@ import {
 	restoreDdOntologyRecoveryFromFile,
 } from '../../src/core/ontology/recovery_file.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+
+/** The protocol's SSLRequest code: the first message of a client that wants TLS. */
+const SSL_REQUEST = 80877103;
 
 let workDir = '';
 let conn: DbConnDescriptor;
@@ -66,10 +70,16 @@ describe('the recovery file children run under a deadline', () => {
 		// A server that accepts the connection and never answers: pg_dump waits
 		// on it FOREVER (no connect timeout of its own). Only the deadline's kill
 		// ends it — a deadline that only flagged the outcome would hang here.
+		let firstRequest: number | null = null;
 		const silent = Bun.listen({
 			hostname: '127.0.0.1',
 			port: 0,
-			socket: { data() {}, open() {} },
+			socket: {
+				data(_socket, bytes) {
+					firstRequest ??= bytes.readInt32BE(4);
+				},
+				open() {},
+			},
 		});
 		const silentConn: DbConnDescriptor = {
 			...conn,
@@ -77,13 +87,21 @@ describe('the recovery file children run under a deadline', () => {
 			port: silent.port,
 			socket: '',
 		};
+		const asksTls = !['disable', 'allow'].includes(config.db.sslMode);
+		const ambientTls = process.env.PGSSLMODE;
 		const started = Date.now();
 		let killed: Awaited<ReturnType<typeof buildRecoveryVersionFile>>;
 		try {
+			// The ambient mode asks for the opposite: only the engine's DB_SSLMODE decides
+			// whether pg_dump opens with a TLS request (RDA-872).
+			process.env.PGSSLMODE = asksTls ? 'disable' : 'require';
 			killed = await buildRecoveryVersionFile(silentConn, outFile, { deadlineMs: 500 });
 		} finally {
+			if (ambientTls === undefined) delete process.env.PGSSLMODE;
+			else process.env.PGSSLMODE = ambientTls;
 			silent.stop(true);
 		}
+		expect(firstRequest === SSL_REQUEST).toBe(asksTls);
 		expect(Date.now() - started).toBeLessThan(15_000);
 		expect(killed.ok).toBe(false);
 		expect(

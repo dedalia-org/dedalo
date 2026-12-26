@@ -80,7 +80,7 @@ bun run test:db:setup
 #
 # The EXIT trap stops the server whatever happens after this line. ANY later EXIT
 # trap in this script must CHAIN this stop, not replace it.
-trap 'bun run scripts/ci/suite_mariadb.ts stop >/dev/null 2>&1 || :' EXIT
+trap 'drop_ci_run_tmp || :; bun run scripts/ci/suite_mariadb.ts stop >/dev/null 2>&1 || :' EXIT
 echo "== db_tier: start the suite MariaDB target"
 mdb_rc=0
 bun run scripts/ci/suite_mariadb.ts start || mdb_rc=$?

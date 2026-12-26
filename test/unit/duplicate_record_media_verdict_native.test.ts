@@ -71,6 +71,7 @@ import { config } from '../../src/config/config.ts';
 import { getCounters } from '../../src/core/api/counter_store.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { AvRecordHold } from '../../src/core/media/av_component_claim.ts';
 import { resolveMagick } from '../../src/core/media/engine/imagemagick.ts';
 import { runBinary } from '../../src/core/media/engine/spawn.ts';
 import { scanFilesInfo } from '../../src/core/media/files_info.ts';
@@ -79,6 +80,8 @@ import {
 	buildMediaLocation,
 	type MediaIdentity,
 	type MediaPathOptions,
+	posterframeLocation,
+	subtitlesPath,
 } from '../../src/core/media/path.ts';
 import {
 	baseSvgUrl,
@@ -125,6 +128,9 @@ const BUCKETED = 'zzdm4';
 const FRAME_SECTION = 'zzdm5';
 const FRAME_IMAGE = 'zzdm6';
 const FRAME_SLOT = 'zzdm7';
+/** The models that keep a posterframe beside their quality files (RDA-171). */
+const FILM = 'zzdm8';
+const OBJECT_3D = 'zzdm9';
 const TABLE = 'matrix_test';
 const USER_ID = -1;
 
@@ -141,6 +147,8 @@ const SITUATION = situation({
 			parent: SECTION,
 			properties: { additional_path: BUCKET_TEXT },
 		},
+		{ tipo: FILM, model: 'component_av', parent: SECTION },
+		{ tipo: OBJECT_3D, model: 'component_3d', parent: SECTION },
 		{ tipo: FRAME_SLOT, model: 'component_dataframe', parent: SECTION },
 		{ tipo: FRAME_SECTION, model: 'section', parent: 'dd14' },
 		{ tipo: FRAME_IMAGE, model: 'component_image', parent: FRAME_SECTION },
@@ -758,6 +766,115 @@ describe('duplicate with media: a verdict, and a clone that never indexes the so
 		});
 	}, 60_000);
 
+	/** A record with one video or 3d file, its posterframe and (video) one subtitles file. */
+	async function framedSource(tipo: string, model: 'component_av' | 'component_3d', root: string) {
+		const spec = mediaTypeOf(model)!;
+		const source = await createSectionRecord(SECTION, USER_ID);
+		const opts = { ...(await optsFor(tipo, source)), mediaRoot: root };
+		const filesOf = (sectionId: number): string[] => {
+			const own = identity(tipo, sectionId);
+			return [
+				buildMediaLocation(spec, own, spec.defaultQuality, spec.defaultExtension, opts)
+					.absolutePath,
+				posterframeLocation(spec, own, opts)!.absolutePath,
+				...(model === 'component_av' ? [subtitlesPath(own, 'lg-spa', root)] : []),
+			];
+		};
+		for (const path of filesOf(source)) seed(path);
+		await setMedia(source, tipo, []);
+		return { source, filesOf };
+	}
+
+	test.each([
+		[FILM, 'component_av'],
+		[OBJECT_3D, 'component_3d'],
+	] as const)(
+		'F2 the clone of %s (%s) keeps its posterframe and subtitles; one that cannot be copied is a verdict (RDA-171)',
+		async (tipo, model) => {
+			const root = scratchMediaRoot('dedalo_dup_frame_');
+			scratchRoots.push(root);
+			const { source, filesOf } = await framedSource(tipo, model, root);
+			const duplicate = () =>
+				duplicateSectionRecordWithVerdict(SECTION, source, USER_ID, undefined, undefined, {
+					mediaRoot: root,
+				});
+			const whole = await duplicate();
+			expect(
+				filesOf(whole.sectionId).map((path) => existsSync(path) && readFileSync(path, 'utf8')),
+			).toEqual(filesOf(source).map((path) => `duplicate_record_media_verdict ${path}`));
+			expect(verdictOf(whole.media, tipo)).toMatchObject({ copiedFiles: 1, incomplete: false });
+
+			// a directory stands where the clone's posterframe goes
+			mkdirSync(filesOf(await nextId())[1] as string, { recursive: true });
+			const { result } = await capturingLog(duplicate);
+			expect(verdictOf(result.media, tipo)).toMatchObject({ stage: 'copy', incomplete: true });
+		},
+		60_000,
+	);
+
+	/** The section's highest record id, and its counter: what a refused duplicate must not move. */
+	async function births(section: string): Promise<unknown> {
+		const [row] = (await sql.unsafe(
+			`SELECT (SELECT max(section_id) FROM "${TABLE}" WHERE section_tipo = $1) AS last,
+			        (SELECT value FROM matrix_counter WHERE tipo = $1) AS counter`,
+			[section],
+		)) as unknown[];
+		return row;
+	}
+
+	test.each(['source', 'clone'] as const)(
+		'F3 a %s whose component is held refuses the duplicate and leaves no clone (RDA-170, owner decision 2026-12-23)',
+		async (side) => {
+			const { source } = await plainSource();
+			const cloneId = await nextId();
+			const before = await births(SECTION);
+			const other = new AvRecordHold(SECTION, side === 'source' ? source : cloneId);
+			other.require(PLAIN);
+			try {
+				await expect(
+					duplicateSectionRecordWithVerdict(SECTION, source, USER_ID),
+				).rejects.toMatchObject({ code: 'media.build_running' });
+				expect(await births(SECTION)).toEqual(before);
+				expect(existsSync(fileAt(PLAIN, cloneId, await optsFor(PLAIN, cloneId)))).toBe(false);
+			} finally {
+				other.release();
+			}
+			// released: the next one is whole, so nothing of the refused one stays held
+			const next = await duplicateSectionRecordWithVerdict(SECTION, source, USER_ID);
+			expect(verdictOf(next.media, PLAIN)).toMatchObject({ copiedFiles: 1, incomplete: false });
+			// and neither record is still held after a duplicate that ran
+			for (const id of [source, next.sectionId]) {
+				const probe = new AvRecordHold(SECTION, id);
+				expect(probe.takeComponents([PLAIN])).toBe(true);
+				probe.release();
+			}
+		},
+		60_000,
+	);
+
+	test('F4 the source stays held from the check to the end of the copy', async () => {
+		const { source } = await plainSource();
+		const files = await import('../../src/core/media/file_ops.ts');
+		const real = files.duplicateSectionMediaFiles;
+		const asked: boolean[] = [];
+		const spy = spyOn(files, 'duplicateSectionMediaFiles').mockImplementation(async (...args) => {
+			// an upload arriving once the clone exists, before a file is copied
+			for (const id of [source, args[2]]) {
+				const late = new AvRecordHold(SECTION, id);
+				asked.push(late.takeComponents([PLAIN]));
+				late.release();
+			}
+			return real(...args);
+		});
+		try {
+			const { media } = await duplicateSectionRecordWithVerdict(SECTION, source, USER_ID);
+			expect(asked).toEqual([false, false]);
+			expect(verdictOf(media, PLAIN)).toMatchObject({ copiedFiles: 1, incomplete: false });
+		} finally {
+			spy.mockRestore();
+		}
+	}, 60_000);
+
 	test('G NO media root (an explicit `mediaRoot: null`): a claiming source is a `no_media_root` verdict, counted, with an EMPTY clone index; a source claiming nothing is no verdict', async () => {
 		const { source } = await plainSource();
 		const incomplete = counter(INCOMPLETE);
@@ -805,6 +922,40 @@ describe('duplicate with media: a verdict, and a clone that never indexes the so
 		);
 		expect(unclaimed.media, 'a source that claimed no file raised a verdict').toEqual([]);
 		expect(counter(INCOMPLETE)).toBe(before);
+	}, 60_000);
+
+	test('H2 a busy frame target refuses the whole duplicate before any other target is copied', async () => {
+		const free = await createSectionRecord(FRAME_SECTION, USER_ID);
+		const busy = await createSectionRecord(FRAME_SECTION, USER_ID);
+		const host = await createSectionRecord(SECTION, USER_ID);
+		await setMedia(host, PLAIN, []);
+		const frames = [free, busy].map((target, index) => ({
+			id: index + 1,
+			type: 'dd490',
+			section_tipo: FRAME_SECTION,
+			section_id: target,
+			from_component_tipo: FRAME_SLOT,
+			main_component_tipo: PLAIN,
+			id_key: index + 1,
+		}));
+		await sql.unsafe(
+			`UPDATE "${TABLE}" SET relation = COALESCE(relation, '{}'::jsonb) || jsonb_build_object($3::text, $4::text::jsonb)
+			  WHERE section_tipo = $1 AND section_id = $2`,
+			[SECTION, host, FRAME_SLOT, JSON.stringify(frames)],
+		);
+		const before = [await births(SECTION), await births(FRAME_SECTION)];
+		const other = new AvRecordHold(FRAME_SECTION, busy);
+		other.require(FRAME_IMAGE);
+		try {
+			await expect(duplicateSectionRecord(SECTION, host, USER_ID)).rejects.toMatchObject({
+				code: 'media.build_running',
+			});
+			expect([await births(SECTION), await births(FRAME_SECTION)]).toEqual(before);
+		} finally {
+			other.release();
+		}
+		await duplicateSectionRecord(SECTION, host, USER_ID);
+		expect(await births(FRAME_SECTION)).not.toEqual(before[1]);
 	}, 60_000);
 
 	test('H a re-minted FRAME TARGET’s media verdict names ITS record — never mixed into the host clone’s', async () => {

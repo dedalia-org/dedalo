@@ -41,6 +41,8 @@ This document does **not** re-explain the architecture or the wire format — se
 
 **Scenario**: Configure a section to display a list of numismatic objects with key columns.
 
+**Where it goes**: in the `properties` of the section's **`section_list` child node**, not of the section itself. On the section node the same config would also replace the edit form, which would then show only these columns.
+
 ```json
 {
   "source": {
@@ -101,7 +103,7 @@ This document does **not** re-explain the architecture or the wire format — se
 - `ddo_map` — the columns to display (publication, number, mint, date). Each entry is a DDO.
 - `section_tipo: "self"` / `parent: "self"` — placeholders resolved server-side: `self` section_tipo → the current section's tipo, `self` parent → the element's own tipo.
 - `view: "line"` on the first ddo controls its row rendering variant.
-- `sqo_config` — display-side SQO tuning. `full_count: true` makes the server return the total (for the pager); `operator: "$or"` is the default for section lists.
+- `sqo_config` — display-side SQO tuning. `full_count` does not bring the total: a read answers records, and the pager asks for the total with a [`count`](../api/classes/dd_core_api.md#count) request of its own; `operator: "$or"` is the default for section lists.
 
 *See properties:* [`sqo`](../api/rqo.md#sqo-object-optional), [`show.ddo_map` / `sqo_config`](../api/rqo.md#show-object-optional), [pagination defaults](request_config.md#default-limits).
 
@@ -110,6 +112,8 @@ This document does **not** re-explain the architecture or the wire format — se
 ## 2. Section edit configuration
 
 **Scenario**: Configure section edit mode with grouped components.
+
+**Where it goes**: in the `properties` of the **section node**. It replaces the automatic form, which already shows every component of the section, and it also replaces the section's `section_list`: the list view then shows these same elements.
 
 ```json
 {
@@ -933,37 +937,38 @@ Response (`data` is the new `section_id`; a refusal throws — e.g. `request.inv
     "tipo"       : "numisdata3",
     "section_tipo" : "numisdata3",
     "mode"       : "list",
-    "lang"       : "lg-eng"
+    "lang"       : "lg-eng",
+    "delete_mode"  : "delete_record"
   },
   "sqo" : {
+    "section_tipo" : ["numisdata3"],
     "filter_by_locators" : [
       { "section_tipo": "numisdata3", "section_id": 1042 },
       { "section_tipo": "numisdata3", "section_id": 1043 }
-    ]
+    ],
+    "limit" : null
   },
   "options" : {
-    "delete_mode"               : "delete_record",
-    "delete_with_children"      : true,
-    "delete_diffusion_records"  : true
+    "delete_with_children" : true
   }
 }
 ```
 
 **Explanation**:
-- `delete_mode` — `"delete_data"` empties the record's components but keeps the (now-empty) record; `"delete_record"` removes the record itself.
-- `delete_with_children: true` — also delete the record's hierarchy children.
-- `delete_diffusion_records: true` — also remove the published diffusion rows for these records.
-- `delete` is section-model only and requires write (≥ 2). Using `filter_by_locators` deletes several records in one call.
+- `source.delete_mode` — `"delete_data"` empties the record's components but keeps the (now-empty) record; `"delete_record"` removes the record itself. Without it the call is a `delete_data`. A mode sent in `options` is refused (`request.invalid_options`).
+- `sqo.section_tipo` is required, and names only the section being deleted from. `sqo.limit` is required too: a number is that many records, and `null`, `0` or `"all"` is every record found.
+- `delete_with_children: true` — delete a record that still has hierarchy children. The children are **not** deleted: they stay, without their parent. Without this flag such a record is skipped and named in `notices`.
+- A `delete_record` always withdraws the published copy of each record. A `delete_data` leaves it as it is until the record is published again.
+- `delete` is section-model only and requires write (≥ 2). Using `filter_by_locators` deletes several records in one call: for a global administrator only. One pin, with no filter, is one record, which any user with write on the section deletes inside their projects.
 
 !!! note "Delete option flags"
     `options.delete_with_children` is read at the dispatch chokepoint: it lets
     the caller explicitly accept subtree orphaning, bypassing the
     children-exist refusal for the ontology/hierarchy registry cascade (only
     those registry sections cascade their whole TLD on delete — an arbitrary
-    section's hierarchy-children are not recursively deleted). `options.delete_diffusion_records`
-    is accepted on the wire but not read anywhere: diffusion unpublish runs
-    unconditionally as a post-commit step of every `delete_record`, with no
-    opt-out. `delete_mode` and `filter_by_locators`-based multi-delete are
+    section's hierarchy-children are not recursively deleted). The published
+    copy is withdrawn after the commit of every `delete_record`: there is no
+    option to keep it. `delete_mode` and `filter_by_locators`-based multi-delete are
     fully implemented.
 
 **Count** without blocking the session (forces `full_count` and refuses a section the caller cannot read with `perm.denied` (403), as `read` does). It counts the SQO it is sent — nothing is merged in from the session's stored SQO:
@@ -1255,7 +1260,7 @@ The smallest valid config — one column, defaults for everything else:
 }
 ```
 
-`full_count: false` skips the expensive total-count query — use it when the UI does not need an exact record count.
+`full_count` does not decide whether the total is counted: a read never counts. The pager asks for the total with its own `count` request.
 
 ### `fixed_filter` and `filter_by_list` always read live data
 

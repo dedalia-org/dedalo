@@ -284,6 +284,8 @@ describe('hermetic: the refusal reaches the drain, and no test names a slug part
 			deleteRecordModality: async () => {},
 			deleteRecord: async () => {},
 			listSectionIds: async () => [],
+			listIndexedTextIds: async () => [],
+			setRecordEmpty: async () => {},
 		};
 		return { store, written };
 	}
@@ -298,6 +300,8 @@ describe('hermetic: the refusal reaches the drain, and no test names a slug part
 			deleteRecordModality: async () => {},
 			deleteRecord: async () => {},
 			listSectionIds: async () => [],
+			listIndexedTextIds: async () => [],
+			setRecordEmpty: async () => {},
 		};
 	}
 
@@ -469,6 +473,30 @@ describe.if(DB_READY)('DB tier (suite vector database)', () => {
 	});
 
 	describe('the upgrade path of an existing install', () => {
+		test('a store that is not UTF8 is refused by name before anything is applied (RDA-1745)', async () => {
+			const pool = ragPool();
+			const real = pool.unsafe;
+			await pool.unsafe('UPDATE rag_schema_meta SET sha256 = NULL');
+			pool.unsafe = ((text: string, params?: (string | number | null)[]) =>
+				text.includes('pg_encoding_to_char')
+					? Promise.resolve([{ database: 'zzragreg_ascii', encoding: 'SQL_ASCII' }])
+					: real.call(pool, text, params)) as typeof pool.unsafe;
+			try {
+				const refusal = await upsertEmbeddingRows([row('zzragreg-A.b', 8, 21)]).then(
+					() => null,
+					(error: unknown) => error as DedaloError,
+				);
+				expect(refusal?.code).toBe('rag.store_unsupported');
+				expect(refusal?.message).toContain('its encoding is SQL_ASCII');
+				expect(refusal?.message).toContain("CREATE DATABASE zzragreg_ascii ENCODING 'UTF8'");
+				expect(await stamp()).toBeNull();
+			} finally {
+				pool.unsafe = real;
+			}
+			await ensureRagSchema();
+			expect(await stamp()).toBe(RAG_SCHEMA_SHA256);
+		});
+
 		test('concurrent upgraders all succeed and land on one stamp', async () => {
 			await ragPool().unsafe('UPDATE rag_schema_meta SET sha256 = NULL');
 			await Promise.all([ensureRagSchema(), ensureRagSchema(), ensureRagSchema()]);

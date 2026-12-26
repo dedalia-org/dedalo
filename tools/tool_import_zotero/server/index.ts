@@ -51,8 +51,14 @@
  * Divergences from PHP, each deliberate: WC-2026-11-12-zotero-csl-json-import.
  */
 
-import { copyFileSync, existsSync, rmSync, statSync } from 'node:fs';
+import { existsSync, rmSync, statSync } from 'node:fs';
+import { copyFile } from 'node:fs/promises';
 import { basename, resolve, sep } from 'node:path';
+import {
+	chargeRequestBudget,
+	requestBudgetExceeded,
+	requestStructureLimits,
+} from '../../../src/core/api/request_budget.ts';
 import { getComponentModel } from '../../../src/core/components/registry.ts';
 import { isJsonObject } from '../../../src/core/concepts/guards.ts';
 import {
@@ -68,7 +74,10 @@ import { stagingDir } from '../../../src/core/media/ingest/add_file.ts';
 import { ingestAndPersist } from '../../../src/core/media/ingest/ingest_and_persist.ts';
 import { resolveStagedName } from '../../../src/core/media/ingest/staged_files.ts';
 import { buildMediaLocation } from '../../../src/core/media/path.ts';
-import { resolveMediaToolContext } from '../../../src/core/media/tool_support.ts';
+import {
+	readStoredMediaItems,
+	resolveMediaToolContext,
+} from '../../../src/core/media/tool_support.ts';
 import { nameKeysForQuality } from '../../../src/core/media/tools/files_info_persist.ts';
 import { getEffectivePropertiesByTipo } from '../../../src/core/ontology/alias.ts';
 import { getModelByTipo } from '../../../src/core/ontology/resolver.ts';
@@ -91,7 +100,9 @@ import {
 	importMappedRecords,
 	type MappedField,
 	type MappedRecord,
+	mappedReportLists,
 	type RecordResult,
+	stoppedImportLines,
 } from '../../../src/core/tools/import_execute.ts';
 import {
 	type FormDdo,
@@ -111,6 +122,11 @@ import {
 	toolRequestId,
 	type WriteTarget,
 } from '../../../src/core/tools/module.ts';
+import {
+	omittedLines,
+	REPORT_LINES_MAX,
+	sampledLines,
+} from '../../../src/core/tools/run_report.ts';
 import {
 	assertConfigSection,
 	mapCslItem,
@@ -308,7 +324,7 @@ function stagedSize(path: string): number | null {
  */
 function stageExport(dir: string, entry: FileEntry, errors: ReportLine[]): StagedExport | null {
 	const name = displayName(entry);
-	if (!name.toLowerCase().endsWith('.json')) return null;
+	if (!isExportEntry(entry)) return null;
 	const staged = stagedPath(dir, name, entry.tmp_name ?? null);
 	if (typeof staged !== 'string') {
 		errors.push(staged.error);
@@ -431,6 +447,7 @@ function mapExport(
 		batch.errors.push(`${file.name}: ${parsed.error}`);
 		return;
 	}
+	if (parsed.items.length === 0) batch.errors.push(`${file.name}: it holds no item`);
 	batch.mapped.push(...parsed.items.map((item) => mapCslItem(item, cfg, { kindOf })));
 	batch.consumed.push(file.path);
 	batch.names.push(file.name);
@@ -532,7 +549,9 @@ async function resolveItems(
 	batch: ReadBatch,
 	cfg: ZoteroConfig,
 	sectionTipo: string,
-): Promise<{ items: AddressedItem[]; records: MappedRecord[] }> {
+	/** The job's stop: it ends the lookups, and the items not looked up are `unresolved`. */
+	signal: AbortSignal | undefined,
+): Promise<{ items: AddressedItem[]; records: MappedRecord[]; unresolved: number }> {
 	const variable = cfg.fieldToSectionId ?? '';
 	const screened = screenAddresses(batch.mapped, variable, batch.refusals);
 	const byKey = await resolveMappedCodesInWholeSection(
@@ -541,10 +560,13 @@ async function resolveItems(
 		cfg.idTarget,
 		'ruling 2026-11-18: a Zotero key identifies ONE record of the section — a holder outside the importer’s projects must be seen, or the import writes the key onto a second record; only its section_id is answered, and the record door is asked before any write',
 		'Zotero item key',
+		signal,
 	);
-	refuseSharedRecord(screened, byKey);
+	const resolved = screened.slice(0, byKey.length);
+	refuseSharedRecord(resolved, byKey);
 	const scope = { variable, idTarget: cfg.idTarget, sectionTipo };
-	return addressRecords(screened, byKey, scope, batch.refusals);
+	const kept = addressRecords(resolved, byKey, scope, batch.refusals);
+	return { ...kept, unresolved: screened.length - resolved.length };
 }
 
 /**
@@ -565,7 +587,7 @@ async function readBatch(
 }
 
 /** The run's notices: the per-item ones (named by the item's key) and the unmapped variables, once. */
-function runNotices(batch: ReadBatch, items: readonly AddressedItem[]): string[] {
+function runNotices(batch: Pick<ReadBatch, 'notices'>, items: readonly AddressedItem[]): string[] {
 	const notices = [...batch.notices];
 	const unmapped = new Set<string>();
 	for (const { who, mapped } of items) {
@@ -756,7 +778,7 @@ async function importCover(
 	let result: { kind: 'ok'; warnings: string[] } | { kind: 'failed'; error: unknown };
 	try {
 		const media = await prepareIngest(scope, sectionId, imageTipo);
-		copyFileSync(cover, staged);
+		await copyFile(cover, staged);
 		copied = true;
 		const { warnings } = await ingestPrepared(scope, media, tmpName, `${archive} cover`);
 		result = { kind: 'ok', warnings };
@@ -805,6 +827,31 @@ async function ingestArchivePdf(
 	}
 }
 
+/**
+ * The line of an archive with no staged file. An earlier run of the same upload may have
+ * attached it (an ingest MOVES its file, so a run after a stop finds only the ones left):
+ * the record's PDF component then holds it, and the line says so (RDA-1204). Asked behind the
+ * component's write door, as the ingest would be.
+ */
+async function absentArchiveLine(
+	scope: AttachmentScope,
+	sectionId: number,
+	pdfTipo: string,
+	archive: string,
+	absent: ReportLine,
+): Promise<ReportLine> {
+	let held: { kind: 'ok'; same: boolean } | { kind: 'failed'; error: unknown };
+	try {
+		await authorizeMedia(scope, sectionId, pdfTipo);
+		const items = await readStoredMediaItems(scope.sectionTipo, sectionId, pdfTipo);
+		held = { kind: 'ok', same: items.some((item) => item.original_file_name === archive) };
+	} catch (error) {
+		held = { kind: 'failed', error };
+	}
+	if (held.kind === 'failed') return attachmentFailure(scope, archive, held.error);
+	return held.same ? `${archive}: not imported again — the record already holds this file` : absent;
+}
+
 /** One record's `archive` PDF (+ its cover), as report lines. */
 async function importArchive(
 	scope: AttachmentScope,
@@ -817,10 +864,15 @@ async function importArchive(
 	}
 	const entry = scope.filesByName.get(archive);
 	if (entry === undefined) {
-		return [`${archive}: not imported — the file was not uploaded with the export`];
+		const absent = `${archive}: not imported — the file was not uploaded with the export`;
+		return [await absentArchiveLine(scope, sectionId, pdfTipo, archive, absent)];
 	}
 	const staged = stagedPath(scope.dir, archive, entry.tmp_name ?? null, `${archive}: not imported`);
-	if (typeof staged !== 'string') return [notImportedLine(staged.error)];
+	if (typeof staged !== 'string') {
+		return [
+			await absentArchiveLine(scope, sectionId, pdfTipo, archive, notImportedLine(staged.error)),
+		];
+	}
 	const result = await ingestArchivePdf(scope, sectionId, pdfTipo, staged, archive);
 	if (result.kind !== 'ok') return [attachmentFailure(scope, archive, result.error)];
 	const { pdf, cover } = result;
@@ -831,23 +883,52 @@ async function importArchive(
 	return [...lines, ...(await importCover(scope, sectionId, cover, archive))];
 }
 
-/** Every committed record's attachments. A failure is that record's report line, never the run's. */
+/**
+ * Every committed record's attachments. A failure is that record's report line, never the run's.
+ * `left`: the attachments a stop left out — the run is then a stopped one (RDA-720).
+ */
 async function importAttachments(
 	scope: AttachmentScope,
 	mapped: readonly ZoteroMappedRecord[],
 	results: readonly RecordResult[],
-): Promise<ReportLine[]> {
+): Promise<{ lines: ReportLine[]; left: number }> {
 	const lines: ReportLine[] = [];
+	let left = 0;
 	for (const { index, sectionId } of results) {
 		const archive = mapped[index]?.archive ?? null;
 		if (archive === null) continue;
+		if (scope.ctx.signal?.aborted === true) {
+			lines.push(`${archive}: not imported — the import was stopped`);
+			left++;
+			continue;
+		}
 		lines.push(
 			...(sectionId === null
 				? [`${archive}: not imported — its record was not written`]
 				: await importArchive(scope, sectionId, archive)),
 		);
 	}
-	return lines;
+	return { lines, left };
+}
+
+/**
+ * The uploaded files the run made no use of, one line each: a file no item names (its item was
+ * refused, or names another file), and a second file of one name (the first was used).
+ */
+function unusedUploads(
+	filesData: readonly FileEntry[],
+	filesByName: ReadonlyMap<string, FileEntry>,
+	items: readonly AddressedItem[],
+): string[] {
+	const named = new Set(items.map((item) => item.mapped.archive));
+	return filesData.flatMap((file) => {
+		const name = displayName(file);
+		if (isExportEntry(file)) return [];
+		if (!named.has(name)) return [`${name}: not imported — no imported item names this file`];
+		return filesByName.get(name) === file
+			? []
+			: [`${name}: not imported — another file with this name was uploaded before it`];
+	});
 }
 
 // ---------------------------------------------------------------------------
@@ -897,7 +978,18 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 	const dir = stagingDir(ctx.userId, keyDir);
 
 	const batch = await readBatch(filesData, dir, cfg, kindOf);
-	const { items, records } = await resolveItems(batch, cfg, sectionTipo);
+	const { items, records, unresolved } = await resolveItems(batch, cfg, sectionTipo, ctx.signal);
+	const filesByName = filesByDisplayName(filesData);
+	const attachments: ReportLine[] = [];
+	let attachmentsLeft = 0;
+	// The attachments are part of the run: written while it is live, so a revert waits for them.
+	const whileLive = async ({ bulkProcessId, records: results }: ImportReport): Promise<void> => {
+		const scope = { ctx, cfg, sectionTipo, dir, keyDir, filesByName, bulkProcessId };
+		const mapped = items.map((item) => item.mapped);
+		const { lines, left } = await importAttachments(scope, mapped, results);
+		attachments.push(...lines);
+		attachmentsLeft = left;
+	};
 	const report = await importMappedRecords(
 		withFormValues(records, formFields),
 		sectionTipo,
@@ -909,48 +1001,60 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 			addressDoor: DOOR,
 			// A large counter raise to a call-number: judged (global admin) in importMappedRecords.
 			confirmLargeRaise: ctx.options[CONFIRM_LARGE_RAISE_OPTION],
+			signal: ctx.signal,
+			whileLive,
 		},
 	);
 	const scope = { variable: cfg.fieldToSectionId ?? '', idTarget: cfg.idTarget };
 	const atId = addressOutcome(items, report, scope, batch.refusals);
-	const attachments = await importAttachments(
-		{
-			ctx,
-			cfg,
-			sectionTipo,
-			dir,
-			keyDir,
-			filesByName: filesByDisplayName(filesData),
-			bulkProcessId: report.bulkProcessId,
-		},
-		items.map((item) => item.mapped),
-		report.records,
-	);
-	for (const staged of batch.consumed) rmSync(staged, { force: true });
-	if (report.created + report.updated > 0) await clearForm(ctx.userId);
+	attachments.push(...unusedUploads(filesData, filesByName, items));
+	// THE ONE VERDICT of the stop — the summary, `stopped`, the uploads and the form follow it.
+	const notReached = report.notReached + unresolved;
+	const stopped = notReached + attachmentsLeft > 0;
+	// A stopped run keeps its form, its export and the PDFs not attached yet (an attached one
+	// was moved into its record): the operator runs it again.
+	if (!stopped) {
+		for (const staged of batch.consumed) rmSync(staged, { force: true });
+		if (report.created + report.updated > 0) await clearForm(ctx.userId);
+	}
 	// A per-file, per-item or per-field failure never fails the batch: every list
 	// is PAYLOAD, and the client renders each one (render_tool_import_zotero.js).
 	// What the user must act on beyond the lines — a call-number past the limit, a
 	// record they may not change, a key-less item against a keyed record — is a
 	// NOTICE: coded, labelled (owner 2026-11-18).
 	const notices = refusalNotices(batch.refusals, scope.variable);
-	return ok(reportPayload(report, batch, { items, atId, attachments }), {
+	return ok(reportPayload(report, batch, { items, atId, attachments, notReached, stopped }), {
 		requestId: toolRequestId(ctx),
 		...(notices.length === 0 ? {} : { notices }),
 	});
 }
 
-/** Maximum number of entries accepted in options.files_data per request (SEC7-038). */
-const MAX_ZOTERO_FILES_DATA = 64;
+/** The most EXPORTS (.json) one import reads (SEC7-038). Their PDFs do not count (RDA-173). */
+const MAX_ZOTERO_EXPORTS = 64;
 
-/** Validate and narrow options.files_data within the per-request bound (SEC7-038). */
+const isExportEntry = (entry: FileEntry): boolean =>
+	displayName(entry).toLowerCase().endsWith('.json');
+
+/**
+ * Validate and narrow options.files_data (SEC7-038): the export AND every PDF it names come
+ * in one list, so the list is bounded as any list a request carries (tool_import_files'
+ * law) and only the exports by {@link MAX_ZOTERO_EXPORTS}.
+ */
 function parseZoteroFilesData(raw: unknown): FileEntry[] {
 	if (raw !== undefined && !Array.isArray(raw)) {
 		throw invalidRequest('files_data must be an array');
 	}
 	const filesData = (Array.isArray(raw) ? raw : []) as FileEntry[];
-	if (filesData.length > MAX_ZOTERO_FILES_DATA) {
-		throw invalidRequest(`Too many files in files_data (max ${MAX_ZOTERO_FILES_DATA})`);
+	const { maxArray } = requestStructureLimits();
+	if (filesData.length > maxArray) {
+		throw requestBudgetExceeded('array', maxArray, `${TOOL_NAME}.files_data`);
+	}
+	chargeRequestBudget(filesData.length, `${TOOL_NAME}.files_data`);
+	const exports = filesData.filter(isExportEntry).length;
+	if (exports > MAX_ZOTERO_EXPORTS) {
+		throw invalidRequest(
+			`This import holds ${exports} Zotero exports; one import reads at most ${MAX_ZOTERO_EXPORTS}. Import them in smaller batches (their PDFs do not count)`,
+		);
 	}
 	return filesData;
 }
@@ -980,31 +1084,58 @@ function counted(count: number, what: string): string {
  * the call-number addresses came to, SEPARATELY (owner ruling 2026-11-17, rule
  * 7); `errors` stays the per-FILE list. A record TAKEN OVER (it had no Zotero
  * key and holds the item's now — owner ruling 2026-11-18, c) is counted in
- * `taken_over`, never in `updated`: the three counts are disjoint.
+ * `taken_over`, never in `updated`: the three counts are disjoint. Every list is a
+ * sample (run_report.ts): a library of thousands of references whose PDFs were not
+ * uploaded must not put thousands of lines in the answer and the job's frame (RDA-1098).
  */
 function reportPayload(
 	report: ImportReport,
-	batch: ReadBatch,
-	run: { items: readonly AddressedItem[]; atId: AddressOutcome; attachments: ReportLine[] },
+	batch: Pick<ReadBatch, 'errors' | 'notices' | 'refusals'>,
+	run: {
+		items: readonly AddressedItem[];
+		atId: AddressOutcome;
+		attachments: ReportLine[];
+		notReached: number;
+		stopped: boolean;
+	},
 ): Record<string, unknown> {
+	const lists = mappedReportLists(report);
+	const refused = batch.refusals.refused.slice(0, REPORT_LINES_MAX);
 	const takenOver = run.atId.takenOverAtId.length;
 	const updated = report.updated - takenOver;
 	const takenOverCount = counted(takenOver, 'taken over');
 	const refusedCount = counted(batch.refusals.refused.length, 'refused');
 	const failedCount = counted(report.failed.length, 'failed');
+	const unreadCount = counted(batch.errors.length, 'files not read');
+	const alteredCount = counted(report.warnings.length, 'stored differently');
 	return {
-		summary: `Zotero import done. Created ${report.created}, updated ${updated}${takenOverCount}${refusedCount}${failedCount}.`,
+		summary: `${run.stopped ? 'Stopped. Zotero import not finished.' : 'Zotero import done.'} Created ${report.created}, updated ${updated}${takenOverCount}${refusedCount}${failedCount}${unreadCount}${alteredCount}.`,
 		created: report.created,
 		updated,
 		taken_over: takenOver,
-		created_at_id: run.atId.createdAtId,
-		updated_at_id: run.atId.updatedAtId,
-		taken_over_at_id: run.atId.takenOverAtId,
-		refused: batch.refusals.refused,
-		failed: report.failed,
-		errors: batch.errors,
-		notices: runNotices(batch, run.items),
-		attachments: run.attachments,
+		created_at_id: sampledLines(run.atId.createdAtId, 'records'),
+		updated_at_id: sampledLines(run.atId.updatedAtId, 'records'),
+		taken_over_at_id: sampledLines(run.atId.takenOverAtId, 'records'),
+		refused,
+		refused_total: batch.refusals.refused.length,
+		failed: lists.failed,
+		failed_total: lists.failed_total,
+		warnings: lists.warnings,
+		warnings_total: lists.warnings_total,
+		errors: [
+			...stoppedImportLines(run.notReached),
+			...lists.omitted,
+			...omittedLines(
+				batch.refusals.refused.length - refused.length,
+				refused.length,
+				'refused items',
+			),
+			...batch.errors,
+		],
+		stopped: run.stopped,
+		notices: sampledLines(runNotices(batch, run.items), 'notices'),
+		attachments: sampledLines(run.attachments, 'attachments'),
+		attachments_total: run.attachments.length,
 		bulk_process_id: report.bulkProcessId,
 	};
 }
@@ -1052,3 +1183,6 @@ export const tool: ToolServerModule = {
 	// A bulk import — operator work (PERF-11 lane declaration).
 	backgroundLanes: { import_files: 'maintenance' },
 };
+
+/** Reached by the gate only: 250 records at a call number are 250 real writes otherwise. */
+export const __test = { reportPayload };

@@ -559,6 +559,9 @@ async function connect(
 			body: req.body,
 			redirect: 'manual',
 			signal: deadline,
+			// Bun ends a fetch after 5 silent minutes by default, and the agent is silent while
+			// root's oneshot runs: the deadline above and the body's idle bound are the limits.
+			timeout: false,
 			...target.init,
 		});
 	} catch (error) {
@@ -655,3 +658,6 @@ export async function agentRequest(
 	}
 	return dialAgent(host, tls, req, withBearer);
 }
+
+/** Reached by the gates only. */
+export const __test = { IDLE_CEILING_MS };

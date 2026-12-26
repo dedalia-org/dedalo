@@ -410,6 +410,13 @@ describe('media', () => {
 			state: 'blocked',
 			detail: 'no_markers_of_12:root_not_a_mount',
 		});
+		// The work system's count stops at its cap: "or more", never a total (RDA-1252).
+		expect(
+			emptyHost(
+				{ publication_dir: false, own_filesystem: false },
+				{ present: true, markers: 1000, markers_capped: true },
+			),
+		).toEqual({ state: 'blocked', detail: 'no_markers_of_1000_or_more:root_not_a_mount' });
 		// Something IS mounted there, and it is not this work system's media.
 		expect(emptyHost({ publication_dir: false, own_filesystem: true }, work)).toEqual({
 			state: 'blocked',

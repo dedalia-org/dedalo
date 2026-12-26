@@ -56,6 +56,7 @@
  */
 
 import { config } from '../../../config/config.ts';
+import { unknownPublicationsSentence } from '../../../core/diffusion_bridge/diffusion_delete.ts';
 import {
 	boundSqlTargetStatement,
 	OPERATOR_FENCE_BOUND_MS,
@@ -74,8 +75,10 @@ import {
 	getTargetPool,
 	isMissingDatabaseError,
 	isMissingTableError,
+	isTargetUnansweredError,
 	isUnreachableDatabaseError,
 	type MariadbExecResult,
+	MissingTargetDatabaseError,
 } from './db.ts';
 
 /** One published lang value and how many target rows carry it. */
@@ -98,6 +101,8 @@ export interface TableLangAudit {
 	 */
 	null_lang_rows: number;
 	error?: string;
+	/** `error` was no answer at all (refused, closed, timed out, denied): stop asking this database. */
+	unreachable?: boolean;
 }
 
 /** Per-target-database audit result. */
@@ -136,7 +141,10 @@ export interface LangCoherenceReport {
 	/** Union across every database — the one number an operator acts on. */
 	phantom_langs: string[];
 	phantom_rows: number;
-	/** false ⇒ the table budget ran out; `skipped_tables` counts what went unseen. */
+	/**
+	 * false ⇒ something was NOT measured: the table budget ran out (`skipped_tables`), a table
+	 * or a whole database could not be read (`errors` names it). Never "nothing found".
+	 */
 	complete: boolean;
 	skipped_tables: number;
 	/** Sum of every database's `unmarked_tables` — foreign ground, left alone. */
@@ -203,6 +211,8 @@ export interface LangSweepDependencies {
 	listTargetDatabases: () => Promise<{ databases: string[]; invalid: string[] }>;
 	/** Lower-cased table names the diffusion map declares (positive id, part 2). */
 	listDeclaredTables: () => Promise<Set<string>>;
+	/** Why no target can be known, when an empty list does not mean "none" (default: asked of the domain). */
+	unknownTargets?: () => Promise<string | null>;
 	/** The publication language policy the published rows are judged against. */
 	policyLangs: () => string[];
 	/**
@@ -246,6 +256,20 @@ function withStatementBudget(sql: string, seconds: number): string {
  */
 function failureText(error: unknown): string {
 	return reportFailureText(error, { subsystem: 'diffusion' });
+}
+
+/** The database gave no answer, or this user may not read it: nothing more to ask it now. */
+function isUnreachable(error: unknown): boolean {
+	return isTargetUnansweredError(error) || isUnreachableDatabaseError(error);
+}
+
+/** failureText of a target read: "no answer" is named as a connection failure, not "unexpected". */
+function targetFailureText(database: string, error: unknown): string {
+	return failureText(
+		isUnreachable(error) && !(error instanceof DedaloError)
+			? new MissingTargetDatabaseError(database, error)
+			: error,
+	);
 }
 
 /**
@@ -389,28 +413,46 @@ export async function discoverPublishedTables(
 	dependencies: LangSweepDependencies = DEFAULT_LANG_SWEEP_DEPENDENCIES,
 ): Promise<PublishedTableDiscovery> {
 	const pool = dependencies.getPool(database);
-	const markerRows = (await pool.unsafe(
-		withStatementBudget(PUBLISHED_TABLE_MARKER_SQL, budget.statementSeconds),
+	const markerRows = (await boundedRead(
+		pool,
+		PUBLISHED_TABLE_MARKER_SQL,
 		[database],
+		budget,
+		database,
 	)) as { table_name?: string; TABLE_NAME?: string }[];
 	const declared = await dependencies.listDeclaredTables();
 	const tables = markerRows
 		.map(rowTableName)
 		.filter((name) => name !== '' && declared.has(name.toLowerCase()));
 
-	let langColumnTables = tables.length;
+	const langColumnTables = await countLangColumnTables(pool, database, budget);
+	return { tables, unmarked: Math.max(0, (langColumnTables ?? tables.length) - tables.length) };
+}
+
+/**
+ * How many tables have a lang column; null when the schema does not say. REPORTING only: a
+ * schema that will not answer it still gets a correct (narrower) sweepable set.
+ */
+async function countLangColumnTables(
+	pool: MariadbQueryable,
+	database: string,
+	budget: LangAuditBudget,
+): Promise<number | null> {
 	try {
-		const countRows = (await pool.unsafe(
-			withStatementBudget(LANG_COLUMN_TABLE_COUNT_SQL, budget.statementSeconds),
+		const rows = (await boundedRead(
+			pool,
+			LANG_COLUMN_TABLE_COUNT_SQL,
 			[database],
+			budget,
+			database,
 		)) as { n?: number | string }[];
-		langColumnTables = Number(countRows[0]?.n ?? tables.length) || 0;
-	} catch (_error) {
-		// The counter is REPORTING only: a schema that will not answer it still
-		// gets a correct (narrower) sweepable set from the marker read above.
-		langColumnTables = tables.length;
+		const counted = rows[0]?.n;
+		return counted === undefined || counted === null ? null : Number(counted) || 0;
+	} catch (error) {
+		if (isUnreachable(error)) throw error;
+		// swallow:probe the count is reporting only; the marked tables are counted instead
+		return null;
 	}
-	return { tables, unmarked: Math.max(0, langColumnTables - tables.length) };
 }
 
 /**
@@ -438,7 +480,13 @@ async function withClientTimeout<T>(
 			promise,
 			new Promise<never>((_, reject) => {
 				timer = setTimeout(
-					() => reject(new Error(`${label} timed out after ${seconds}s`)),
+					() =>
+						reject(
+							new DedaloError('diffusion.connection_failed', {
+								message: `${label}: no answer from the publication database after ${seconds}s`,
+								coordinates: { target: label },
+							}),
+						),
 					Math.max(1000, seconds * 1000 + 2000),
 				);
 			}),
@@ -448,10 +496,21 @@ async function withClientTimeout<T>(
 	}
 }
 
-function isUnreachableOrTimeout(error: unknown): boolean {
-	const msg = failureText(error);
-	return /timed? ?out|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|Connection lost|socket/i.test(
-		msg,
+/**
+ * One read of this module: bounded on the server (`max_statement_time`) and, for a server that
+ * gives no answer at all, by a client ceiling just past it (SEC7-193).
+ */
+function boundedRead(
+	pool: MariadbQueryable,
+	statement: string,
+	params: unknown[],
+	budget: LangAuditBudget,
+	label: string,
+): Promise<unknown> {
+	return withClientTimeout(
+		Promise.resolve(pool.unsafe(withStatementBudget(statement, budget.statementSeconds), params)),
+		budget.statementSeconds,
+		`lang_sweep ${label}`,
 	);
 }
 
@@ -465,14 +524,12 @@ async function auditTable(
 ): Promise<TableLangAudit> {
 	const audit: TableLangAudit = { table, published: [], phantom: [], null_lang_rows: 0 };
 	try {
-		const pool = dependencies.getPool(database);
-		// SEC7-193: enforce client-side timeout ceiling over pool.unsafe().
-		const rows = (await withClientTimeout(
-			Promise.resolve(
-				pool.unsafe(withStatementBudget(langAuditSql(table), budget.statementSeconds), []),
-			),
-			budget.statementSeconds,
-			`lang_sweep ${database}.${table}`,
+		const rows = (await boundedRead(
+			dependencies.getPool(database),
+			langAuditSql(table),
+			[],
+			budget,
+			`${database}.${table}`,
 		)) as { lang: string | null; n: number | string }[];
 		for (const row of rows) {
 			const count = Number(row.n) || 0;
@@ -485,12 +542,14 @@ async function auditTable(
 			if (!policy.has(row.lang)) audit.phantom.push(entry);
 		}
 	} catch (error) {
-		// A table that vanished between the INFORMATION_SCHEMA read and this
-		// statement holds nothing to sweep — the same idempotent tolerance the
-		// delete path applies (delete_record.ts). Anything else is reported.
-		if (!isMissingTableError(error)) {
-			audit.error = failureText(error);
-		}
+		// swallow:probe a table that vanished since the INFORMATION_SCHEMA read holds
+		// nothing to sweep (delete_record.ts tolerates it too); any other failure is reported
+		if (isMissingTableError(error)) return audit;
+		return {
+			...audit,
+			error: targetFailureText(database, error),
+			unreachable: isUnreachable(error),
+		};
 	}
 	return audit;
 }
@@ -527,6 +586,67 @@ function mergeDatabaseAuditIntoReport(
 	for (const message of entry.errors) report.errors.push(`${database}: ${message}`);
 }
 
+/** The audits running now, per wiring and budget (auditPublishedLangsOnce). */
+const auditsInFlight = new WeakMap<
+	LangSweepDependencies,
+	Map<LangAuditBudget, Promise<LangCoherenceReport>>
+>();
+
+/**
+ * auditPublishedLangs, SINGLE-FLIGHT: a caller that arrives while the same audit runs shares its
+ * answer. The dashboard and the operator's report ask through this, so several panels opened on a
+ * slow target cost one scan, not one each of the four pooled connections every unpublish shares.
+ * The audit taken AFTER a sweep must not: it would report the rows the sweep just removed.
+ */
+export function auditPublishedLangsOnce(
+	budget: LangAuditBudget = OPERATOR_AUDIT_BUDGET,
+	dependencies: LangSweepDependencies = DEFAULT_LANG_SWEEP_DEPENDENCIES,
+): Promise<LangCoherenceReport> {
+	const running = auditsInFlight.get(dependencies) ?? new Map();
+	auditsInFlight.set(dependencies, running);
+	const joined = running.get(budget);
+	if (joined !== undefined) return joined;
+	const audit = auditPublishedLangs(budget, dependencies).finally(() => running.delete(budget));
+	running.set(budget, audit);
+	return audit;
+}
+
+/** One database's discovery, or null once its failure is recorded: an unread database is never "complete". */
+async function discoverOrReport(
+	report: LangCoherenceReport,
+	entry: DatabaseLangAudit,
+	budget: LangAuditBudget,
+	dependencies: LangSweepDependencies,
+): Promise<PublishedTableDiscovery | null> {
+	try {
+		return await discoverPublishedTables(entry.database, budget, dependencies);
+	} catch (error) {
+		entry.reachable = !isUnreachable(error);
+		entry.errors.push(targetFailureText(entry.database, error));
+		report.complete = false;
+		mergeDatabaseAuditIntoReport(report, entry.database, entry);
+		return null;
+	}
+}
+
+/**
+ * No target to audit: "none is configured" only when the diffusion domain can say so. A domain
+ * that is mistyped, or unset on an installation that has published, leaves the published rows
+ * unaudited, which is never "complete" (RDA-815).
+ */
+async function noTargetsReport(
+	report: LangCoherenceReport,
+	dependencies: LangSweepDependencies,
+): Promise<LangCoherenceReport> {
+	const unknown = await (dependencies.unknownTargets ?? unknownPublicationsSentence)();
+	report.reason = unknown ?? 'no MariaDB publication target is configured';
+	if (unknown !== null) {
+		report.complete = false;
+		report.errors.push(unknown);
+	}
+	return report;
+}
+
 export async function auditPublishedLangs(
 	budget: LangAuditBudget = OPERATOR_AUDIT_BUDGET,
 	dependencies: LangSweepDependencies = DEFAULT_LANG_SWEEP_DEPENDENCIES,
@@ -559,10 +679,7 @@ export async function auditPublishedLangs(
 	for (const label of targets.invalid) {
 		report.errors.push(`database label '${label}' is not a usable SQL identifier`);
 	}
-	if (targets.databases.length === 0) {
-		report.reason = 'no MariaDB publication target is configured';
-		return report;
-	}
+	if (targets.databases.length === 0) return noTargetsReport(report, dependencies);
 	report.applicable = true;
 
 	let tableBudget = budget.maxTables;
@@ -577,14 +694,8 @@ export async function auditPublishedLangs(
 			errors: [],
 		};
 		report.databases.push(entry);
-		let discovery: PublishedTableDiscovery;
-		try {
-			discovery = await discoverPublishedTables(database, budget, dependencies);
-		} catch (error) {
-			entry.reachable = !isUnreachableDatabaseError(error);
-			entry.errors.push(failureText(error));
-			continue;
-		}
+		const discovery = await discoverOrReport(report, entry, budget, dependencies);
+		if (discovery === null) continue;
 		entry.unmarked_tables = discovery.unmarked;
 		report.unmarked_tables += discovery.unmarked;
 		for (const table of discovery.tables) {
@@ -598,10 +709,10 @@ export async function auditPublishedLangs(
 			entry.tables.push(tableAudit);
 			if (tableAudit.error !== undefined) {
 				entry.errors.push(`${table}: ${tableAudit.error}`);
-				// SEC7-193: abort remaining tables for this database on unreachable/timeout errors.
-				if (isUnreachableOrTimeout(tableAudit.error)) {
+				report.complete = false;
+				// SEC7-193: a database that stopped answering is not asked for its other tables.
+				if (tableAudit.unreachable === true) {
 					entry.reachable = false;
-					report.complete = false;
 					break;
 				}
 			}
@@ -821,7 +932,7 @@ async function sweepDatabase(
 	try {
 		discovery = await discoverPublishedTables(database, OPERATOR_AUDIT_BUDGET, dependencies);
 	} catch (error) {
-		result.errors.push(`${database}: ${failureText(error)}`);
+		result.errors.push(`${database}: ${targetFailureText(database, error)}`);
 		return;
 	}
 	const pool = dependencies.getPool(database);
@@ -838,6 +949,7 @@ async function sweepDatabase(
 		);
 		if (before.error !== undefined) {
 			result.errors.push(`${database}.${table}: ${before.error}`);
+			if (before.unreachable === true) return; // under the exclusive fence: never table by table
 			continue;
 		}
 		const deletable = before.phantom

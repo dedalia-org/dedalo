@@ -14,6 +14,7 @@ import { dbNames } from '../src/config';
 import { MAX_RESOLVE_ROWS } from '../src/constants';
 import { __setTestDbExecute } from '../src/db/pool';
 import type { DbRow } from '../src/db/types';
+import type { ResolveNotice } from '../src/services/resolve.service';
 import { resolveRelations } from '../src/services/resolve.service';
 import { invalidateSchemaCache } from '../src/services/schema.service';
 
@@ -25,6 +26,7 @@ const TABLES: Record<string, Record<string, unknown>[]> = {
 	eventos: EVENT_IDS.flatMap((id) =>
 		LANGS.map((lang) => ({ section_id: id, lang, title: `${id}-${lang}`, docs: '[3,1,2]' })),
 	),
+	largos: [{ section_id: 1, docs: JSON.stringify(Array.from({ length: 60 }, (_, i) => i + 1)) }],
 	docs: [1, 2, 3].flatMap((id) => LANGS.map((lang) => ({ section_id: id, lang }))),
 };
 
@@ -189,5 +191,41 @@ describe('resolve_relations keeps the stored order (TODO-107)', () => {
 		expect(idsOf(rows[0].eventos)).toEqual(many.slice(0, 40));
 		expect(idsOf(rows[1].eventos)).toEqual(many.slice(20));
 		expect(MAX_RESOLVE_ROWS).toBe(50);
+	});
+
+	test('a cell over MAX_RESOLVE_ROWS is cut and the cut is said, one notice per path (RDA-788)', async () => {
+		const ids = EVENT_IDS.slice(5); // 60 distinct ids
+		const notices: ResolveNotice[] = [];
+		const page = [ids, ids, ids.slice(0, 3)].map((cell, i) => ({
+			section_id: i,
+			eventos: JSON.stringify([...cell, ...cell]),
+		}));
+		const rows = await resolveRelations(DB, page, '{"eventos":"eventos"}', notices, 'lg-eng');
+		expect(rows.map((row) => idsOf(row.eventos).length)).toEqual([50, 50, 3]); // a repeated id is not an omitted one
+		expect(notices).toEqual([
+			expect.objectContaining({
+				code: 'resolve.truncated',
+				column: 'eventos',
+				records: 2,
+				omitted: 20,
+			}),
+		]);
+
+		const nested: ResolveNotice[] = [];
+		await resolveRelations(
+			DB,
+			[{ section_id: 1, l: '[1]' }],
+			'{"l":"largos","l.docs":"docs"}',
+			nested,
+			'lg-eng',
+		);
+		expect(nested).toEqual([
+			expect.objectContaining({
+				code: 'resolve.truncated',
+				column: 'l.docs',
+				records: 1,
+				omitted: 10,
+			}),
+		]);
 	});
 });

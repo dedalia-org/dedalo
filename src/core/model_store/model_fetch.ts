@@ -7,10 +7,9 @@
  *     which is how an administrator seeds a model from the browser without shell
  *     access to the server.
  *
- * Downloading is an OPERATOR/ADMIN act, distinct from `DEDALO_AI_MODEL_ALLOW_HUB`:
- * that flag governs whether the BROWSER may stream weights from the hub at
- * inference time (a per-recording privacy leak); this module runs on the server,
- * once per model, on an explicit request. An air-gapped install simply gets a
+ * Downloading is an OPERATOR/ADMIN act: this module runs on the server, once per
+ * model, on an explicit request. The BROWSER never asks the hub (a per-recording
+ * privacy leak); it reads the local store alone. An air-gapped install simply gets a
  * clean failure here and seeds the store by rsync instead.
  *
  * Transport is `curl` (resume, retry, and — observed on this project's own dev
@@ -47,6 +46,7 @@ import { dirname } from 'node:path';
 import type { FileSink } from 'bun';
 import type { DedaloError } from '../errors/dedalo_error.ts';
 import { logError } from '../errors/log.ts';
+import { emit } from '../log/emit.ts';
 import {
 	curlDownloadHopAnswer,
 	curlDownloadHopArgs,
@@ -96,7 +96,11 @@ export const COMMON_FILES: readonly string[] = [
 	'tokenizer_config.json',
 ];
 
-/** Files a model may legitimately lack (not every repo publishes every one). */
+/**
+ * Files a model may legitimately lack (not every repo publishes every one). "Lacks" is the
+ * PIN's word: a pinned file is one the repository publishes, so failing to obtain it is a
+ * failed download whatever this list says (RDA-340).
+ */
 export const OPTIONAL_FILES: readonly string[] = [
 	'generation_config.json',
 	'preprocessor_config.json',
@@ -327,26 +331,13 @@ export interface DownloadReport {
 	refused: string[];
 }
 
-/** Whether curl is on PATH (checked once per process). */
-let curlChecked: boolean | null = null;
+/**
+ * Whether curl is on PATH. LOOKED UP, never spawned: `Bun.spawnSync` THROWS on a missing
+ * binary, which killed the seed on exactly the curl-less host `plainFetch` serves (and it
+ * would block the request path).
+ */
 function haveCurl(): boolean {
-	if (curlChecked === null) {
-		try {
-			curlChecked = Bun.spawnSync(['curl', '--version'], {
-				stdout: 'ignore',
-				stderr: 'ignore',
-			}).success;
-		} catch {
-			// (!) A MISSING BINARY THROWS, it does not return `{success:false}`.
-			// Measured: on a PATH without curl, `Bun.spawnSync(['curl','--version'])`
-			// raises `Executable not found in $PATH: "curl"`. Unguarded, that escaped
-			// `transport` → `fetchOneFile` → `downloadModel`, so the seed died before
-			// a single byte — on exactly the curl-less host `plainFetch` exists to
-			// serve. The fallback was correct and unreachable.
-			curlChecked = false;
-		}
-	}
-	return curlChecked;
+	return Bun.which('curl') !== null;
 }
 
 /** One file's identity on disk: which model, which file, where the store put it. */
@@ -355,6 +346,31 @@ interface FileRef {
 	modelId: string;
 	file: string;
 	target: string;
+}
+
+/**
+ * A file at least as long as its pin, against the pin. A read that failed judged NOTHING:
+ * the file stays where it is and the next attempt asks again (RDA-341) — only a digest that
+ * was computed and differs, or a length the pin cannot have, is a mismatch. The one judge of
+ * both callers: this door and tool_transcription's verify_model (RDA-746).
+ */
+export async function judgeBytes(
+	path: string,
+	size: number,
+	pin: FilePin,
+): Promise<'match' | 'mismatch' | 'unreadable'> {
+	if (size !== pin.size) return 'mismatch';
+	const actual = await verifiedDigest(path);
+	if (actual === null) {
+		emit({
+			severity: 'error',
+			subsystem: 'ai_model_fetch',
+			event: 'hash_unreadable',
+			fields: { path, effect: 'left in place' },
+		});
+		return 'unreadable';
+	}
+	return actual === pin.sha256 ? 'match' : 'mismatch';
 }
 
 /**
@@ -372,8 +388,9 @@ async function verifyAndRecord(ref: FileRef, expect: FileExpectation): Promise<F
 	// Shorter than the pin is a PARTIAL (the transport resumes it next time);
 	// longer can never be, and a resume would only append to the wrong object.
 	if (size < expect.pin.size) return false;
-	const actual = size === expect.pin.size ? await verifiedDigest(ref.target) : null;
-	if (actual !== expect.pin.sha256) {
+	const verdict = await judgeBytes(ref.target, size, expect.pin);
+	if (verdict === 'unreadable') return false;
+	if (verdict === 'mismatch') {
 		quarantineFile(ref.store, `${ref.modelId}/${ref.file}`);
 		forgetFile(ref.store, ref.modelId, ref.file);
 		return 'refused';
@@ -624,9 +641,9 @@ export async function plainFetch(
 /**
  * The one transport door: curl when it exists, `fetch` otherwise.
  *
- * EXPORTED for its gate: `haveCurl()` is what decides here, and it is memoized
- * for the life of the process, so the only honest way to test the curl-less host
- * is a subprocess that reaches this door with curl absent from PATH.
+ * EXPORTED for its gate: `haveCurl()` is what decides here, from the process's own PATH,
+ * so the only honest way to test the curl-less host is a subprocess that reaches this
+ * door with curl absent from it.
  */
 export function transport(
 	target: string,
@@ -685,9 +702,10 @@ async function promotePartial(
 	if (!existsSync(partial)) return false;
 	const size = statSync(partial).size;
 	if (size < expect.pin.size) return false;
-	const actual = size === expect.pin.size ? await verifiedDigest(partial) : null;
+	const verdict = await judgeBytes(partial, size, expect.pin);
 	forgetVerdict(partial);
-	if (actual !== expect.pin.sha256) {
+	if (verdict === 'unreadable') return false;
+	if (verdict === 'mismatch') {
 		quarantineFile(ref.store, `${ref.modelId}/${ref.file}${partial.slice(ref.target.length)}`);
 		forgetFile(ref.store, ref.modelId, ref.file);
 		return 'refused';
@@ -707,7 +725,7 @@ interface DownloadPlan {
 	quiet: boolean;
 	/** The files to fetch, deduplicated. */
 	wanted: string[];
-	/** Of those, the ones a 404 may not fail. */
+	/** Of those, the ones that may be UNPINNED (obtainOne) — a pinned one must be obtained. */
 	optional: readonly string[];
 	fetchFile: FetchFile;
 	pins: PinTable | undefined;
@@ -849,7 +867,7 @@ function refuse(report: DownloadReport, why: string): void {
 /**
  * One file, start to finish: pin lookup, transport, the integrity verdict, and
  * the report line it earns. A file is either obtained AND verified, skipped
- * (optional, unpublished or unpinned), refused (integrity) or failed (transport).
+ * (optional AND unpinned: not published), refused (integrity) or failed (transport).
  */
 async function obtainOne(
 	modelId: string,
@@ -927,9 +945,10 @@ function recordVerdict(
 		refuse(report, `${file}: bytes do not match the pinned sha256 for ${modelId} — quarantined`);
 	} else if (verdict === true) {
 		report.files.push(file);
-	} else if (plan.optional.includes(file)) {
-		report.skipped.push(file);
 	} else {
 		report.errors.push(`${file}: download failed from ${plan.hubBase}/${modelId}`);
 	}
 }
+
+/** For the gates (engineering/CONVENTIONS.md §3). */
+export const __test = { verifyAndRecord };

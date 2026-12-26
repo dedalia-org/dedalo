@@ -101,6 +101,7 @@ import {
 	type InstallStepId,
 	isInstallStepId,
 	mergeAnswerSources,
+	normalizeInstallAnswers,
 	OFFICIAL_CODE_SERVER,
 	OFFICIAL_ONTOLOGY_SERVER,
 	PRODUCTION_HOST_STEP_IDS,
@@ -1149,6 +1150,28 @@ describe('install plan — the install folder and the service account (k)', () =
 			expect(emitted).toEqual(IDENTITY_FLAGS.filter((flag) => item.argv.includes(flag)));
 		});
 	}
+
+	test('RDA-1289: cliArgsOf restates every answer whose DEFAULT another answer moves (db_mode → the socket)', () => {
+		const matrix: Record<string, unknown>[] = ['create', 'existing'].flatMap((db_mode) =>
+			['', '/var/run/postgresql', '/run/other'].flatMap((db_socket) =>
+				['files', 'letsencrypt'].map((tls_mode) => ({
+					...PRODUCTION_IDENTITY_BASE,
+					db_mode,
+					db_socket,
+					tls_mode,
+					db_username: 'zz_role',
+				})),
+			),
+		);
+		for (const route of ['developer', 'docker', 'trial'])
+			matrix.push({ route, entity: 'parity', db_socket: '/var/run/postgresql' }, { route });
+		for (const record of matrix) {
+			const { answers } = normalizeInstallAnswers(record);
+			const replay = answersFromCliArgs(cliArgsOf(answers));
+			expect(replay.errors).toEqual([]);
+			expect(normalizeInstallAnswers(replay.raw).answers, JSON.stringify(record)).toEqual(answers);
+		}
+	});
 
 	test('the cases differ in their plan hash (the matrix is not vacuous)', () => {
 		const hashes = IDENTITY_CASES.map((item) =>

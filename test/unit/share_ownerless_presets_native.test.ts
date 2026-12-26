@@ -12,6 +12,8 @@
  *   dd623  owned by B, no dd640       → untouched (an owner's private row)
  *   dd1781 ownerless, no dd640        → shared (a dd623 virtual, by class)
  *   dd655  ownerless, no dd640        → untouched (owner-only: no public arm)
+ *   dd25   ownerless, layout blob names its owner, never shared → untouched (RDA-1337)
+ *   dd25   ownerless, no owner in the blob → shared
  * Legs: the plan names exactly those; --apply as root shares them through
  * saveComponentData (TM-audited) and a stranger then reads them; a second
  * plan is empty (idempotent); a non-admin --user is refused before any write; a
@@ -46,6 +48,7 @@ import { scopeBindingSlot } from '../helpers/scope_binding_fixture.ts';
 const sb = scopeBindingSlot();
 const TABLE = 'matrix_list';
 const EXPORT_PRESETS = 'dd1781';
+const PRINT_TEMPLATES = 'dd25';
 const NO = 2;
 
 const written: { sectionTipo: string; sectionId: number }[] = [];
@@ -56,6 +59,8 @@ const ids = {
 	owned: 0,
 	ownerlessVirtual: 0,
 	ownerlessDd655: 0,
+	privateTemplate: 0,
+	ownerlessTemplate: 0,
 };
 let stranger: Principal;
 
@@ -71,6 +76,7 @@ async function insertRow(
 	sectionTipo: string,
 	ownerId: number | null,
 	flag: number | null,
+	layout?: Record<string, unknown>,
 ): Promise<number> {
 	const relation: Record<string, unknown> = {};
 	if (ownerId !== null)
@@ -79,6 +85,7 @@ async function insertRow(
 		relation[PRESET_PUBLIC_COMPONENT] = [locator(PRESET_PUBLIC_COMPONENT, YES_NO_SECTION, flag)];
 	const sectionId = await insertMatrixRecordWithCounter(TABLE, sectionTipo, {
 		relation,
+		...(layout ? { misc: { dd625: [{ id: 1, value: layout }] } } : {}),
 		data: {
 			section_id: null,
 			section_tipo: sectionTipo,
@@ -134,6 +141,11 @@ describe.if(DB_READY)('share_ownerless_presets: the one-time ops command', () =>
 		ids.ownerlessYes = await insertRow(SEARCH_PRESET_SECTION, null, SI_NO_YES);
 		ids.owned = await insertRow(SEARCH_PRESET_SECTION, sb.userB, null);
 		ids.ownerlessVirtual = await insertRow(EXPORT_PRESETS, null, null);
+		ids.privateTemplate = await insertRow(PRINT_TEMPLATES, null, null, {
+			owner_user_id: String(sb.userB),
+			visibility: 'user',
+		});
+		ids.ownerlessTemplate = await insertRow(PRINT_TEMPLATES, null, null, { name: 'old' });
 		ids.ownerlessDd655 = await insertRow(TEMP_PRESET_SECTION, null, null);
 	});
 	afterAll(async () => {
@@ -162,12 +174,13 @@ describe.if(DB_READY)('share_ownerless_presets: the one-time ops command', () =>
 
 	test('the plan names exactly the ownerless, not-yet-public rows (dd655 excluded)', async () => {
 		const plan = await ourPlan();
-		expect(plan).toHaveLength(3);
+		expect(plan).toHaveLength(4);
 		expect(plan.map(key).sort()).toEqual(
 			[
 				`${SEARCH_PRESET_SECTION}/${ids.ownerless}`,
 				`${SEARCH_PRESET_SECTION}/${ids.ownerlessNo}`,
 				`${EXPORT_PRESETS}/${ids.ownerlessVirtual}`,
+				`${PRINT_TEMPLATES}/${ids.ownerlessTemplate}`,
 			].sort(),
 		);
 		const flags = Object.fromEntries(plan.map((c) => [key(c), c.publicFlag]));
@@ -225,6 +238,7 @@ describe.if(DB_READY)('share_ownerless_presets: the one-time ops command', () =>
 			expect(await newestTmFlag(c.sectionTipo, c.sectionId)).toEqual([YES_NO_SECTION, SI_NO_YES]);
 			expect(await isRecordInScope(c.sectionTipo, c.sectionId, stranger)).toBe(true);
 		}
+		expect(await flagOf(PRINT_TEMPLATES, ids.privateTemplate)).toBeNull();
 		// untouched: the owner's private row, the already-public row, dd655
 		expect(await flagOf(SEARCH_PRESET_SECTION, ids.owned)).toBeNull();
 		expect(await tmRows(SEARCH_PRESET_SECTION, ids.ownerlessYes)).toBe(0);

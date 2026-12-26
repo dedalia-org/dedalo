@@ -113,11 +113,23 @@ done one layer up.
 
 !!! note "`section_id` is allocated by a counter table"
     `insertMatrixRecordWithCounter()` does **not** rely on a serial PK for the
-    logical record id. In one statement it takes an advisory lock, computes
-    `COALESCE(MAX(section_id),0)+1` as a self-healing fallback, UPSERTs a
-    per-section counter into `matrix_counter` (or `matrix_counter_dd` for
-    `_dd`/ontology tables), and inserts the row with the returned counter as its
-    `section_id`. `insertMatrixRecordWithExplicitId()` is the import/provisioning
+    logical record id. In one statement it raises the section's counter in
+    `matrix_counter` (or `matrix_counter_dd` for `_dd`/ontology tables) and
+    inserts the row with the returned value as its `section_id`. Raising the
+    counter row is what puts concurrent creates in order; this function takes no
+    advisory lock.
+
+    The counter is the highest id **ever issued**, not a count of live records:
+    a counter above the highest live `section_id` is normal after a delete, and a
+    deleted record's id is not given out again. If the counter row is missing, it
+    starts again from the higher of two values: the highest live `section_id` and
+    the highest one in `matrix_time_machine`, where deleted records are still
+    listed. Never set a counter by hand from the live records: a row that is
+    missing repairs itself, a row that is too low gives out used ids.
+
+    A record that is nevertheless born at an address used before opens a new
+    generation (`dedalo_ts_record_generation`), so it does not show the history
+    of the record that was there. `insertMatrixRecordWithExplicitId()` is the import/provisioning
     twin that takes a caller-chosen id and raises the counter to
     `GREATEST(value, section_id)` so a later auto-allocation can never reuse it.
 
@@ -191,7 +203,7 @@ modules included, is refused by `postgres_facade_tripwire`.
 | `sql` | The database handle used everywhere. A `Proxy` over the pool that, on every use, routes to the ambient transaction connection when one is active (see `withTransaction`) and to the pool otherwise. The tagged-template form ``sql`SELECT … ${value}` `` always binds values as parameters; `sql.unsafe(text, params)` is the positional-parameter form used when the query text is built from allowlisted identifiers. |
 | `withTransaction(work)` | Run `work` inside a single `BEGIN … COMMIT/ROLLBACK` on one reserved connection; every query issued through `sql` while `work` runs is pinned to it, so in-transaction reads see in-transaction writes. A throw rolls back. Nesting **joins** the ambient transaction — no nested `BEGIN`, no savepoint. |
 | `isInTransaction()` | `true` when the current async context is inside a `withTransaction` block. |
-| `acquireNodeLock(sectionTipo, sectionId)` | `SELECT pg_advisory_xact_lock(hashtext('<tipo>_<id>'))` — a per-record transaction lock. Throws if called outside a transaction, where the lock would release immediately. |
+| `acquireNodeLock(sectionTipo, sectionId)` | `SELECT pg_advisory_xact_lock(17580009, hashtext('<tipo>_<id>'))` — a per-record transaction lock. `17580009` is the class of the node locks: a session that must wait for the engine takes the same two-integer key, because the one-argument form is a different lock. Throws if called outside a transaction, where the lock would release immediately. |
 | `closeDatabasePool()` | End the pool (tests and graceful shutdown). |
 
 !!! note "Transactions flatten, they do not nest with savepoints"
@@ -216,8 +228,9 @@ modules included, is refused by `postgres_facade_tripwire`.
 | `updateMatrixKeysData(table, sectionTipo, sectionId, writes)` | Surgical per-key update — one UPDATE covering every `{column, key, value}` pair. A non-null value upserts via `jsonb_set_lax` over `COALESCE(col,'{}')`; a `null` value **removes** the key with `#-` (a NULL column stays NULL; a column that loses its last key keeps `'{}'`). This is the call a component save resolves to. |
 | `updateMatrixKeyData(table, sectionTipo, sectionId, column, key, value)` | Single-pair convenience wrapper over `updateMatrixKeysData`. |
 | `allocateComponentItemId(table, sectionTipo, sectionId, componentTipo)` | Atomically allocate the next data-item id for a component (increment the per-component counter in the `meta` column via one `UPDATE … RETURNING`; row-level locking serializes concurrent allocations — no explicit advisory lock needed). |
+| `allocateComponentItemIds(table, sectionTipo, sectionId, componentTipo, count)` | The same for `count` items in ONE `UPDATE`, returning the new ids in order. A save stamps all its id-less items with one call: an allocation per item rewrites the whole record row each time. |
 | `absorbComponentItemIds(table, sectionTipo, sectionId, componentTipo, items)` | Raise a component's item-id counter to at least the highest explicit id in `items` (imports, migrations, restored data) so a later allocation can never reuse one. It never lowers the counter. Run it on every write that carries explicit item ids. |
-| `insertMatrixRecordWithCounter(table, sectionTipo, jsonbColumns)` | INSERT a new record, allocating `section_id` from the matrix counter under an advisory lock, in one statement. Returns the new `section_id`. |
+| `insertMatrixRecordWithCounter(table, sectionTipo, jsonbColumns)` | INSERT a new record, allocating `section_id` from the matrix counter in the same statement. Returns the new `section_id`. |
 | `insertMatrixRecordWithExplicitId(table, sectionTipo, sectionId, jsonbColumns)` | INSERT with a caller-chosen `section_id` (import / ontology-provisioning path), raising the counter to `GREATEST(value, section_id)`. Throws if the row already exists. |
 | `deleteMatrixRecord(table, sectionTipo, sectionId)` | `DELETE … WHERE section_tipo AND section_id RETURNING id`. Returns the number of rows removed (0 or 1). |
 
@@ -302,7 +315,7 @@ column holds the **source** section — never filter TM by `section_tipo='dd15'`
 | `readTimeMachineHistory(sourceSectionTipo, sourceSectionId, componentTipo, limit?)` | Change history of one component on one source record, newest first. |
 | `recordTimeMachine(entry, timestamp)` | Append one audit row for a component data change; skipped for excluded sections and non-positive ids. Called by the save/delete pipeline. |
 | `TimeMachineWriteHook` / `TimeMachineEntry` | The hook contract the save pipeline honours so Time Machine history cannot be silently dropped. |
-| `nowDbTimestamp()` | The Postgres-style timestamp stamped on a Time Machine row. |
+| `dbTimestamp(now?)` — `src/core/db/db_timestamp.ts` | The `YYYY-MM-DD HH:MM:SS` timestamp stamped on a Time Machine row, as wall-clock time in `DEDALO_TIMEZONE`. It is the only clock for these rows: a timestamp made any other way (in UTC, for example) puts the row at the wrong hour. |
 | `TIME_MACHINE_SECTION_TIPO` (`'dd15'`) / `TM_EXCLUDED_SECTIONS` | The virtual section tipo and the excluded-section set. |
 
 ### Schema assets (`db_assets.ts`)

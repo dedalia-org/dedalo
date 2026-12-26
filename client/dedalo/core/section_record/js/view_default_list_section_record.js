@@ -585,4 +585,25 @@ const render_empty_column_node = function(column_obj, self){
 
 
 
+/**
+* SETTLE_RENDERS
+* Render the fields of a column in parallel and wait until each one ENDED, whatever its
+* end: a field whose render fails is logged and keeps no node, the row shows the others
+* (a promise that never settles held the row, its portal and the whole list).
+* @param {Array} ar_instances - component instances; a rendered one is not rendered again
+* @returns {Promise<void>}
+*/
+export const settle_renders = async function(ar_instances) {
+
+	const pending = ar_instances.filter(el => el && !(el.status==='rendered' && el.node!==null))
+	const settled = await Promise.allSettled(pending.map(async el => el.render()))
+	for (const result of settled) {
+		if (result.status==='rejected') {
+			console.error('render of a column field failed:', result.reason)
+		}
+	}
+}//end settle_renders
+
+
+
 // @license-end

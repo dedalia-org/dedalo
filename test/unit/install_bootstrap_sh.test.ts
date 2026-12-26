@@ -65,6 +65,7 @@ import {
 	parseOsRelease,
 	unsupportedOsSentence,
 } from '../../src/core/install/host/os_support.ts';
+import { __test as preflight } from '../../src/core/install/host/stack/preflight.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 const INSTALL_SH = join(REPO_ROOT, 'install.sh');
@@ -240,16 +241,20 @@ function boot(
 		stdin?: string;
 		cache?: string;
 		root?: string;
+		/** Another curl than the one that serves the fixtures (its whole text). */
+		curl?: string;
 	},
 ): BootRun {
 	const home = dir('home');
+	const bin = stubs(options.fixtures, options.kernel, options.machine);
+	if (options.curl !== undefined) writeFileSync(join(bin, 'curl'), options.curl);
 	const cache = options.cache ?? dir('cache');
 	const record = join(home, 'bun.record');
 	const curlLog = join(home, 'curl.log');
 	const result = run(['sh', INSTALL_SH, ...args], {
 		cwd: home,
 		env: {
-			PATH: `${stubs(options.fixtures, options.kernel, options.machine)}:/usr/bin:/bin:/usr/sbin:/sbin`,
+			PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin`,
 			HOME: home,
 			XDG_CACHE_HOME: cache,
 			BUN_RECORD: record,
@@ -329,9 +334,9 @@ describe('the bootstrap runs end to end under sh (a)', () => {
 		const argv = result.installer ?? [];
 		expect(argv.slice(0, 2)).toEqual(['--no-env-file', '--no-install']);
 		expect(argv[2]).toMatch(
-			/^--config=.*\/release\/[0-9a-f]{64}\/tree\/dedalo_code\/bunfig\.toml$/,
+			/^--config=.*\/release\/[0-9a-f]{64}\/tree\/run\.\d+\.\w+\/bunfig\.toml$/,
 		);
-		expect(argv[3]).toMatch(/\/release\/[0-9a-f]{64}\/tree\/dedalo_code\/scripts\/install\.ts$/);
+		expect(argv[3]).toMatch(/\/release\/[0-9a-f]{64}\/tree\/run\.\d+\.\w+\/scripts\/install\.ts$/);
 		expect(argv.slice(4)).toEqual(operatorArgs);
 		expect(result.stdin).toBe('typed by the operator');
 		// The secret reached the installer through its environment — and no argv.
@@ -373,6 +378,101 @@ describe('the bootstrap runs end to end under sh (a)', () => {
 		expect(tampered.stderr).toContain('not the pinned release (removed)');
 		expect(tampered.installer).toBeNull();
 		expect(existsSync(cached)).toBe(false);
+	});
+
+	/** curl for one run: writes half of what it was asked for, then fails with `exit`. */
+	function brokenCurl(exit: number): string {
+		return `#!/bin/sh\nprintf '%s\\0' "$@" >> "$CURL_LOG"\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && printf half > "$2"; shift; done\nexit ${exit}\n`;
+	}
+
+	test('a download is bounded in time, and one that broke off is never kept: the next run downloads again (RDA-1560)', () => {
+		const set = fixtureSet();
+		const cache = dir('cache');
+		const args = ['--release', set.archive, '--release-sha256', set.archiveSha, '--', '--plan'];
+		const zips = join(cache, 'dedalo-install/bun', PIN);
+		for (const [exit, said] of [
+			[18, 'curl exit 18'],
+			[28, 'timed out'],
+		] as const) {
+			const broken = boot(args, { fixtures: set.fixtures, cache, curl: brokenCurl(exit) });
+			expect(broken.code).toBe(3);
+			expect(broken.stderr).toContain('download failed: ');
+			expect(broken.stderr).toContain(said);
+			expect(broken.installer).toBeNull();
+			// Neither the half file curl wrote nor the cached name stays.
+			const half = /\0-o\0([^\0]+)\0/.exec(broken.curl)?.[1] ?? '';
+			expect(half.startsWith(`${zips}/`), half).toBe(true);
+			expect([half, join(zips, `${ASSET}.zip`)].map((path) => existsSync(path))).toEqual([
+				false,
+				false,
+			]);
+			for (const limit of ['--connect-timeout', '--max-time'])
+				expect(broken.curl).toMatch(new RegExp(`\\0${limit}\\0[1-9][0-9]*\\0`));
+		}
+		const again = boot(args, { fixtures: set.fixtures, cache });
+		expect(again.code, again.stderr).toBe(0);
+		expect(again.curl).toContain(`${ASSET}.zip`);
+		expect(existsSync(join(zips, `${ASSET}.zip`))).toBe(true);
+	});
+
+	test('a second run of the same release never touches the tree or the Bun a first, still running installer uses; what ended runs left is removed (RDA-1722)', async () => {
+		const set = fixtureSet();
+		const cache = dir('cache');
+		const args = ['--release', set.archive, '--release-sha256', set.archiveSha, '--', '--plan'];
+		const home = dir('home_first');
+		const record = join(home, 'bun.record');
+		// The first installer: the fake Bun reads its standard input, held open — it runs until told.
+		const first = Bun.spawn(['sh', INSTALL_SH, ...args], {
+			cwd: home,
+			env: {
+				PATH: `${stubs(set.fixtures)}:/usr/bin:/bin:/usr/sbin:/sbin`,
+				HOME: home,
+				XDG_CACHE_HOME: cache,
+				BUN_RECORD: record,
+				CURL_LOG: join(home, 'curl.log'),
+				DEDALO_INSTALL_HOST_ROOT: hostRoot(),
+			},
+			stdin: 'pipe',
+			stdout: 'ignore',
+			stderr: 'ignore',
+		});
+		try {
+			const started = () =>
+				existsSync(record) && readFileSync(record, 'utf8').includes('/install.ts');
+			for (let waited = 0; !started() && waited < 200; waited += 1) await Bun.sleep(50);
+			expect(started(), 'the first installer runs').toBe(true);
+			const trees = join(cache, 'dedalo-install/release', set.archiveSha, 'tree');
+			const buns = join(cache, 'dedalo-install/bun', PIN);
+			const firstTree = readdirSync(trees).map((name) => join(trees, name));
+			const runs = () => readdirSync(buns).filter((name) => name.startsWith('run'));
+			const firstBun = runs();
+			expect([firstTree.length, firstBun.length]).toEqual([1, 1]);
+			// What the first run made in its tree (the dependency install's node_modules).
+			mkdirSync(join(firstTree[0] as string, 'node_modules'));
+
+			const second = boot(args, { fixtures: set.fixtures, cache });
+			expect(second.code, second.stderr).toBe(0);
+			expect(first.exitCode, 'the first still runs').toBeNull();
+			for (const path of ['scripts/install.ts', 'node_modules'])
+				expect(existsSync(join(firstTree[0] as string, path)), path).toBe(true);
+			expect(existsSync(join(buns, firstBun[0] as string, 'bun'))).toBe(true);
+
+			first.stdin.end();
+			await first.exited;
+			// The second's tree became a Docker install's: its record lives in it.
+			const secondTree = readdirSync(trees)
+				.map((name) => join(trees, name))
+				.find((path) => path !== firstTree[0]) as string;
+			mkdirSync(join(secondTree, '.dedalo-install'));
+			const third = boot(args, { fixtures: set.fixtures, cache });
+			expect(third.code, third.stderr).toBe(0);
+			expect(existsSync(firstTree[0] as string), 'an ended run leaves nothing').toBe(false);
+			expect(existsSync(secondTree), 'a Docker install keeps its tree').toBe(true);
+			expect(readdirSync(trees)).toHaveLength(2);
+			expect(runs()).toHaveLength(1);
+		} finally {
+			first.kill();
+		}
 	});
 });
 
@@ -579,7 +679,8 @@ describe('the bootstrap refuses, exit 3, nothing exec’d (b)', () => {
 		);
 		expect(staged.code, staged.stderr).toBe(0);
 		const tree = staged.stdout.trim();
-		expect(tree.endsWith('/tree/dedalo_code')).toBe(true);
+		// <sha256>/tree/<one directory>: the shape the verb's stage judge accepts (isStageShape).
+		expect(tree).toMatch(/\/release\/[0-9a-f]{64}\/tree\/run\.\d+\.\w+$/);
 		const paths = [
 			join(cache, 'release'),
 			join(cache, 'release', sha256File(archive)),
@@ -589,6 +690,54 @@ describe('the bootstrap refuses, exit 3, nothing exec’d (b)', () => {
 			join(tree, 'deploy/x.sh'),
 		];
 		expect(paths.filter((path) => (statMode(path) & 0o022) !== 0)).toEqual([]);
+	});
+
+	test('a .tar.gz release staged under a closed umask stays readable and runnable by the containers’ account (RDF-1)', () => {
+		const archive = release('d'.repeat(64), (tree) => {
+			mkdirSync(join(tree, 'deploy'));
+			for (const name of preflight.BACKUP_SCRIPTS) {
+				writeFileSync(join(tree, 'deploy', name), '#!/bin/sh\n');
+				chmodSync(join(tree, 'deploy', name), 0o755);
+			}
+			writeFileSync(join(tree, 'deploy/plain.conf'), 'x\n');
+			chmodSync(join(tree, 'deploy/plain.conf'), 0o644);
+		});
+		for (const umask of ['077', '027']) {
+			const cache = dir(`closed_umask_${umask}`);
+			const staged = run(
+				[
+					'sh',
+					'-c',
+					`umask ${umask}; set -- --lib; . "${INSTALL_SH}"; resolve_sha256; stage_release "${archive}" "${sha256File(archive)}" "${cache}"`,
+				],
+				{ cwd: scratch },
+			);
+			expect(staged.code, staged.stderr).toBe(0);
+			const tree = staged.stdout.trim();
+			// the installer's own check of the tree it is about to mount
+			expect({ umask, problems: preflight.backupScriptProblems(tree) }).toEqual({
+				umask,
+				problems: [],
+			});
+			const modes = ['', 'deploy', `deploy/${preflight.BACKUP_SCRIPTS[0]}`, 'deploy/plain.conf'];
+			expect(modes.map((path) => (statMode(join(tree, path)) & 0o777).toString(8))).toEqual([
+				'755',
+				'755',
+				'755',
+				'644',
+			]);
+			// opened below the stage only: the cache above it stays the invoker's own
+			expect((statMode(join(cache, 'release')) & 0o077).toString(8)).toBe('0');
+		}
+	});
+
+	test('as root the umask is pinned to 022, whatever the login carries; another user keeps theirs (RDA-079)', () => {
+		const umaskAs = (uid: number) =>
+			run(['sh', '-c', `umask 077; set -- --lib; . "${INSTALL_SH}"; root_umask ${uid}; umask`], {
+				cwd: scratch,
+			}).stdout.trim();
+		expect(Number.parseInt(umaskAs(0), 8)).toBe(0o022);
+		expect(Number.parseInt(umaskAs(501), 8)).toBe(0o077);
 	});
 
 	test('an archive naming a member outside itself is refused before extraction (the member check)', () => {
@@ -824,12 +973,16 @@ describe('under sudo: the production OS gate, and the dependencies as the checko
 		chmodSync(join(bin, 'getent'), 0o755);
 		chmodSync(join(bin, 'runuser'), 0o755);
 		chmodSync(join(bin, 'setsid'), 0o755);
+		// The proxy's URL carries a password: it reaches the install, and no command line (RDA-1076 —
+		// setsid and runuser wait with their arguments readable by every account).
+		const PROXY = 'http://user:pr0xy%20pass word@proxy.test:3128';
 		// Root's environment: a secret, a proxy, a BUN_* variable — and a DEPS_QUIET carrying an
 		// argument (P2-6: only the plain mode sets it; the environment's never reaches an argv).
 		const env = {
 			PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin`,
 			DEDALO_SECRET_PROBE: 's3cret',
-			https_proxy: 'http://proxy.test:3128',
+			https_proxy: PROXY,
+			HTTP_PROXY: `${PROXY}\nBUN_CONFIG_REGISTRY=http://second.line/`,
 			BUN_CONFIG_REGISTRY: 'http://registry.invalid/',
 			DEPS_QUIET: '--registry=http://registry.invalid/',
 		};
@@ -838,14 +991,24 @@ describe('under sudo: the production OS gate, and the dependencies as the checko
 		const shared = join(cache, 'bun-shared', PIN, 'bun');
 		const lines = readFileSync(log, 'utf8').trim().split('\n');
 		// A NEW session, waited for (setsid -w): no controlling terminal of root's (RCX-088); under
-		// `env -i` with the allowlist (P2-5): a fixed PATH, the OWNER's home, the proxy — nothing else.
+		// `env -i` with the allowlist (P2-5): a fixed PATH, the OWNER's home, the proxy — nothing else
+		// (a value of two lines is left out: its second line names no variable of the install).
+		expect(lines).toHaveLength(3);
 		const ownerEnv =
-			'env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/home/operator https_proxy=http://proxy.test:3128';
-		expect(lines).toEqual([
-			`setsid -w runuser -u operator -- ${ownerEnv} ${shared} install --frozen-lockfile --production --ignore-scripts`,
-			`runuser -u operator -- ${ownerEnv} ${shared} install --frozen-lockfile --production --ignore-scripts`,
-			'bun install --frozen-lockfile --production --ignore-scripts||/home/operator|unset|http://proxy.test:3128|unset',
-		]);
+			'env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/home/operator /bin/sh -c ';
+		const ownerInstall = ` sh ${shared} install --frozen-lockfile --production --ignore-scripts`;
+		expect(lines[0]?.startsWith(`setsid -w runuser -u operator -- ${ownerEnv}`), lines[0]).toBe(
+			true,
+		);
+		expect(lines[1]?.startsWith(`runuser -u operator -- ${ownerEnv}`), lines[1]).toBe(true);
+		for (const argv of lines.slice(0, 2)) {
+			expect(argv.endsWith(ownerInstall), argv).toBe(true);
+			expect(argv).not.toContain('proxy.test');
+			expect(argv).not.toContain('pr0xy');
+		}
+		expect(lines[2]).toBe(
+			`bun install --frozen-lockfile --production --ignore-scripts||/home/operator|unset|${PROXY}|unset`,
+		);
 		// The copy it runs is root's to replace, not the operator's: 0755 (others read and run it).
 		expect(statMode(shared)).toBe(0o755);
 		expect(statMode(join(cache, 'bun-shared', PIN))).toBe(0o755);
@@ -855,7 +1018,7 @@ describe('under sudo: the production OS gate, and the dependencies as the checko
 		const own = lib(`install_deps "${bun}" "${tree}" 0 "${cache}" Darwin ${PIN}`, env, work);
 		expect(own.code, own.stderr).toBe(0);
 		expect(readFileSync(log, 'utf8')).toBe(
-			`bun install --frozen-lockfile --production --ignore-scripts|${cache}/bun-install-cache|unset|s3cret|http://proxy.test:3128|http://registry.invalid/\n`,
+			`bun install --frozen-lockfile --production --ignore-scripts|${cache}/bun-install-cache|unset|s3cret|${PROXY}|http://registry.invalid/\n`,
 		);
 		// Not root: as before (its own HOME's cache), no runuser.
 		writeFileSync(log, '');
@@ -863,7 +1026,7 @@ describe('under sudo: the production OS gate, and the dependencies as the checko
 			lib(`install_deps "${bun}" "${tree}" 1000 "${cache}" Linux ${PIN}`, env, work).code,
 		).toBe(0);
 		expect(readFileSync(log, 'utf8')).toBe(
-			'bun install --frozen-lockfile --production --ignore-scripts||unset|s3cret|http://proxy.test:3128|http://registry.invalid/\n',
+			`bun install --frozen-lockfile --production --ignore-scripts||unset|s3cret|${PROXY}|http://registry.invalid/\n`,
 		);
 	});
 

@@ -219,11 +219,12 @@ describe('get_geojson_data — lib_data layers verbatim + point fallback', () =>
 	});
 
 	test('multi-layer lib_data emits one {layer_id, text:"", layer_data} per layer', () => {
+		const drawn = { type: 'Feature', geometry: { type: 'Point', coordinates: [2, 41] } };
 		const layers = buildGeojsonLayers([
 			{
 				lib_data: [
 					{ layer_id: 1, layer_data: { type: 'FeatureCollection', features: [] } },
-					{ layer_id: 2, layer_data: { type: 'FeatureCollection', features: [] } },
+					{ layer_id: 2, layer_data: { type: 'FeatureCollection', features: [drawn] } },
 				],
 			},
 		]);
@@ -425,6 +426,44 @@ describe('get_geolocation_data — build_geolocation_data(false): features flatt
 		expect(point?.lat).toBeCloseTo(5 / 6, 10);
 	});
 
+	test('RDA-551: a trench a few metres wide publishes a point INSIDE it, wherever it stands', () => {
+		const METRE = 1 / 111_320; // degrees of latitude
+		// a right-angled L of `size` metres at (lon, lat): its centroid is known
+		const ringAt = (lon: number, lat: number, size: number) => {
+			const s = size * METRE;
+			return [
+				[lon, lat],
+				[lon + s, lat],
+				[lon + s, lat + s / 2],
+				[lon + s / 2, lat + s / 2],
+				[lon + s / 2, lat + s],
+				[lon, lat + s],
+				[lon, lat],
+			];
+		};
+		for (const [lon, lat] of [
+			[23.7, 38],
+			[28.98, 41.01],
+			[-0.38, 39.47],
+			[179.9, -80],
+		] as [number, number][]) {
+			for (const size of [0.5, 1, 5, 10]) {
+				const ring = ringAt(lon, lat, size);
+				const offset = ((size * METRE) / 12) * 5; // the L's centroid: 5/12 of its side
+				for (const [type, coordinates] of [
+					['Polygon', [ring]],
+					['MultiPolygon', [[ringAt(lon + 1, lat, size / 2)], [ring]]],
+				] as [string, unknown][]) {
+					const [point] = geometryLayer({ type, coordinates }) ?? [];
+					const metresOff =
+						Math.hypot(Number(point?.lon) - lon - offset, Number(point?.lat) - lat - offset) /
+						METRE;
+					expect(metresOff, `${type} of ${size} m at ${lon},${lat}`).toBeLessThan(0.01);
+				}
+			}
+		}
+	});
+
 	test('C15: a MultiPolygon takes the centroid of its LARGEST ring', () => {
 		const small = [
 			[0, 0],
@@ -617,30 +656,58 @@ const ENGINE_ICONOGRAPHY_DEFAULT_INNER = ['numis', 'data722'].join('');
 
 describe('get_diffusion_iconography — options + join semantics', () => {
 	test('ddo options default to the PHP hardcoded values', () => {
-		expect(iconographyOptionsOf(undefined)).toEqual({
+		expect(iconographyOptionsOf([])).toEqual({
 			innerTipo: ENGINE_ICONOGRAPHY_DEFAULT_INNER,
+			inner: 'default',
 			termSeparator: ' | ',
 			fieldsSeparator: ', ',
 			sceneSeparator: ' | ',
 		});
 		expect(
-			iconographyOptionsOf({
-				fn: 'get_diffusion_iconography',
-				inner_relation: 'testimmovable1064',
-				term_separator: ' / ',
-				fields_separator: '; ',
-				scene_separator: ' — ',
-			}),
+			iconographyOptionsOf([
+				{
+					fn: 'get_diffusion_iconography',
+					tipo: 'test80',
+					term_separator: ' / ',
+					fields_separator: '; ',
+					scene_separator: ' — ',
+				},
+				{ tipo: 'testimmovable1064', parent: 'test80' },
+			]),
 		).toEqual({
 			innerTipo: 'testimmovable1064',
+			inner: 'chain',
 			termSeparator: ' / ',
 			fieldsSeparator: '; ',
 			sceneSeparator: ' — ',
 		});
 	});
 
+	test('the inner component is the ONE step below the portal: any other chain is unreadable', () => {
+		const portal = { fn: 'get_diffusion_iconography', tipo: 'test80' };
+		const inner = (rest: Record<string, unknown>[]) =>
+			iconographyOptionsOf([portal, ...rest]).inner;
+		expect(inner([{ tipo: 'test54', parent: 'test80' }])).toBe('chain');
+		// two components below the portal, a second level, a step that names no parent
+		expect(
+			inner([
+				{ tipo: 'test54', parent: 'test80' },
+				{ tipo: 'test55', parent: 'test80' },
+			]),
+		).toBe('unreadable');
+		expect(
+			inner([
+				{ tipo: 'test54', parent: 'test80' },
+				{ tipo: 'test55', parent: 'test54' },
+			]),
+		).toBe('unreadable');
+		expect(inner([{ tipo: 'test54' }])).toBe('unreadable');
+		// the PHP option is no longer a second way to say it
+		expect(iconographyOptionsOf([{ ...portal, inner_relation: 'test54' }]).inner).toBe('default');
+	});
+
 	test('terms join by fields_separator, scenes by scene_separator (designs#401 shape)', () => {
-		const options = iconographyOptionsOf(undefined);
+		const options = iconographyOptionsOf([]);
 		expect(
 			joinIconographyScenes(
 				[
@@ -655,13 +722,13 @@ describe('get_diffusion_iconography — options + join semantics', () => {
 	});
 
 	test('a null term contributes an EMPTY slot (PHP implode-of-[null] quirk)', () => {
-		const options = iconographyOptionsOf(undefined);
+		const options = iconographyOptionsOf([]);
 		expect(joinIconographyScenes([['A', null]], options)).toBe('A, ');
 		expect(joinIconographyScenes([[null]], options)).toBe('');
 	});
 
 	test('scenes with NO terms are skipped; nothing at all → null', () => {
-		const options = iconographyOptionsOf(undefined);
+		const options = iconographyOptionsOf([]);
 		expect(joinIconographyScenes([['X'], []], options)).toBe('X');
 		expect(joinIconographyScenes([[], []], options)).toBe(null);
 		expect(joinIconographyScenes([], options)).toBe(null);

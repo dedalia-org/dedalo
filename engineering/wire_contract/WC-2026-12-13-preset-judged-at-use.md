@@ -8,8 +8,9 @@
 - **Shape after (TS):** `src/core/relations/request_config/preset_judge.ts judgePresetAtUse`
   judges every name in the payload against the user APPLYING it, the way a client-sent request
   config is judged. Who wrote it decides nothing.
-  - **Columns:** a ddo (show / search / choose ddo_map) whose component the user may not read
-    at every section it names is dropped, and every ddo whose parent chain reaches it is dropped
+  - **Columns:** a ddo (show / search / choose ddo_map) is narrowed to the sections it names
+    where the user may read its component (since 2026-12-23, addendum below), dropped when none
+    is left, and every ddo whose parent chain reaches it is dropped
     with it.
   - **Sections:** an `sqo.section_tipo` name (plain, or a `{source:'section'}` value) the user
     may not read is dropped (section grant ≥ 1). Other source entries name no section and stay.
@@ -43,3 +44,16 @@
 - New gate legs: order path; fixed_filter sources (`q`, `ddo_map`, `hierarchy_terms`, with the
   root control); `hide` with a descendant; a multi-section ddo (every section). Mutants red: no
   `hide`, no fixed_filter pairs, no `ddo_map`, no `hierarchy_terms`.
+
+## Addendum 2026-12-23 (RDA-211/212)
+
+- A ddo's `section_tipo` is resolved as the engine reads it before it is judged: a source array, and `self` = the
+  item's own (already judged) targets. Such a ddo was refused to everybody, root included.
+- The judge works per ENTRY of the map: a component placed under two parents stays under the one the user may read,
+  in either order. A child whose every parent is refused is left out.
+- A ddo that names several sections is NARROWED to those where the user may read its component, and dropped only when
+  none is left (owner decision 2026-12-23; it was dropped when one was refused). A narrowed ddo carries the readable
+  names as a plain list, so `self` or a source array is not resolved again to the refused ones. A ddo readable at all
+  of them stays as declared.
+- Unchanged: a filter needs every name readable, else the preset is not applied.
+- Gate: `preset_judged_at_use_native` (one leg each, red on the previous source).

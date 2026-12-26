@@ -23,7 +23,7 @@ import { sanitizeLine } from '../display_text.ts';
 import type { ScreenView } from '../prompter_contract.ts';
 import { ROUTE_TEXT } from '../screen_text.ts';
 import type { TuiFrontEnd, TuiOptions } from '../tui_loader.ts';
-import { captureConsole, type LogRing, logRing } from './console_capture.ts';
+import { captureConsole, type LogRing, logRing, NO_CAPTURE } from './console_capture.ts';
 import { drawModel, type FrameModel, headerLine } from './frame.ts';
 import { type Lifecycle, lifecycle, type ProcessPort } from './lifecycle.ts';
 import { type Palette, paletteFor } from './palette.ts';
@@ -457,8 +457,12 @@ export function openTuiOn(
 ): TuiFrontEnd & { app: App; dispose(): void } {
 	const log = logRing();
 	const app = appOn(renderer, options, log);
-	const restoreConsole = options.captureConsole === false ? () => undefined : captureConsole(log);
-	app.life.onClose(restoreConsole);
+	const captured = options.captureConsole === false ? NO_CAPTURE : captureConsole(log);
+	app.life.onClose(() => {
+		captured.restore();
+		// Printed on the restored screen's stderr, after the outcome's own lines (RDA-270).
+		app.life.notice(captured.takeErrors());
+	});
 	const onKeypress = (key: KeyEvent): void => onKey(app, key);
 	const onPaste = (event: PasteEvent): void => {
 		if (!app.layout().tooSmall) app.widget?.onPaste?.(new TextDecoder().decode(event.bytes));
@@ -473,7 +477,7 @@ export function openTuiOn(
 		renderer.keyInput.off('paste', onPaste);
 		renderer.off('resize', onResize);
 		app.life.dispose();
-		restoreConsole();
+		captured.restore();
 	};
 	try {
 		app.draw();

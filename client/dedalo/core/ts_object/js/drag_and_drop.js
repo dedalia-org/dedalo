@@ -392,12 +392,7 @@ export const on_drop = async function(self, event, wrap_ts_object) {
 				// invisible until a reload (RCX-169)
 				dd_request_idle_callback(
 					async () => {
-						await parent_instance.update_children_state({
-							fetch_data: true,
-							render: true,
-							refresh_content: true,
-							show_children: true
-						})
+						await parent_instance.reload_children_after_add(new_section_id, section_tipo)
 					}
 				)
 
@@ -423,12 +418,7 @@ export const on_drop = async function(self, event, wrap_ts_object) {
 						// Refresh parent_instance to display the newly added child
 						dd_request_idle_callback(
 							async () => {
-								await parent_instance.update_children_state({
-									fetch_data: true,
-									render: true,
-									refresh_content: true,
-									show_children: true
-								})
+								await parent_instance.reload_children_after_add(new_section_id, section_tipo)
 							}
 						)
 					},
@@ -439,12 +429,13 @@ export const on_drop = async function(self, event, wrap_ts_object) {
 							section_tipo	: section_tipo,
 							section_id		: new_section_id
 						})
-						await parent_instance.update_children_state({
-							fetch_data: true,
-							render: true,
-							refresh_content: true,
-							show_children: true
+						// held by the reload above, wherever it stood
+						parent_instance.remove_children_item({
+							ts_id			: section_tipo + '_' + new_section_id,
+							section_tipo	: section_tipo,
+							section_id		: new_section_id
 						})
+						await parent_instance.reload_children_after_add()
 						return deleted
 					}
 				});

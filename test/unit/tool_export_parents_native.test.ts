@@ -490,6 +490,8 @@ describe('WC-049 parents chain — value format (addendum 2026-09-25)', () => {
 				await setRelationSlot(1, PORTAL, [portalTarget(27), portalTarget(2)]);
 				await setRelationSlot(27, PORTAL, [portalTarget(27), portalTarget(2)]);
 				await setRelationSlot(2, PORTAL, [portalTarget(27)]);
+				// the value column of a drilled field is keyed by its whole declared path
+				const deepKey = (steps: number) => Array(steps).fill(PORTAL).join(`.${SECTION}_`);
 				const deep = {
 					path: [
 						{ section_tipo: SECTION, component_tipo: PORTAL, name: PORTAL },
@@ -497,14 +499,14 @@ describe('WC-049 parents chain — value format (addendum 2026-09-25)', () => {
 					],
 					value_with_parents: true,
 				};
-				const { term, parents } = await termAndParents(exportOptions('value', [deep]), PORTAL);
+				const { term, parents } = await termAndParents(exportOptions('value', [deep]), deepKey(2));
 				// hop 27 → leaf [27, 2]; hop 2 → leaf [27]
 				expect(term).toBe('Leaf C, Parent A | Leaf C');
 				expect(parents).toBe(`${EXPECTED_CHAIN}, Root B | ${EXPECTED_CHAIN}`);
 				// three steps: the INTERMEDIATE level joins with its own
 				// fields_separator (', '), never the records separator
 				const deeper = { ...deep, path: [...deep.path, deep.path[0]] };
-				const three = await termAndParents(exportOptions('value', [deeper]), PORTAL);
+				const three = await termAndParents(exportOptions('value', [deeper]), deepKey(3));
 				// hop 27 → [27 → leaf [27, 2], 2 → leaf [27]]; hop 2 → [27 → leaf [27, 2]]
 				expect(three.term).toBe('Leaf C, Parent A, Leaf C | Leaf C, Parent A');
 				expect(three.parents).toBe(

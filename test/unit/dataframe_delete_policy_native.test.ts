@@ -55,7 +55,7 @@ import { MATRIX_JSONB_COLUMNS } from '../../src/core/db/matrix.ts';
 import { deleteMatrixRecord, updateMatrixKeyData } from '../../src/core/db/matrix_write.ts';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import * as REAL_TIME_MACHINE from '../../src/core/db/time_machine.ts';
-import { isDedaloError } from '../../src/core/errors/dedalo_error.ts';
+import { type DedaloError, isDedaloError } from '../../src/core/errors/dedalo_error.ts';
 import {
 	clearOntologyCaches,
 	getMatrixTableFromTipo,
@@ -604,6 +604,8 @@ async function installReaderIdentity(): Promise<void> {
 				// (deletePortalLocator) admits this caller, so its frame-target
 				// refusal below is the cascade's grant, not the door's.
 				{ id: 3, tipo: MAIN, section_tipo: HOST, value: 2 },
+				// and the (HOST, SLOT) pair: the same door addressed at the slot (RDA-638)
+				{ id: 4, tipo: SLOT, section_tipo: HOST, value: 2 },
 			],
 		},
 	});
@@ -1133,5 +1135,240 @@ describe('a REPLACE releases frames as a remove does (RCX-308)', () => {
 		expect((await slotEntries(hostId)).map((entry) => entry.id_key)).toEqual([1, 2]);
 		expect(await targetState(frameA)).toEqual({ row: true, note: true });
 		expect(await targetState(frameB)).toEqual({ row: true, note: true });
+	}, 30000);
+
+	/** One save of `component` on the host under delete_target, as the wire sends it. */
+	async function saveBatch(
+		hostId: number,
+		component: string,
+		changedData: Record<string, unknown>[],
+		callerDataframe?: unknown,
+	): Promise<void> {
+		const result = await saveComponentData({
+			componentTipo: component,
+			sectionTipo: HOST,
+			sectionId: hostId,
+			lang: 'lg-nolan',
+			changedData,
+			callerDataframe,
+			userId: USER_ID,
+		} as never);
+		expect(result.ok).toBe(true);
+	}
+
+	test('RDA-139: an `update` re-pointing a frame releases its old target as a remove does', async () => {
+		await ensureSlot(SOFT);
+		const { hostId, frameA, frameB } = await seed();
+		const fresh = await mintFrameTarget('frame C');
+		const [entry] = await slotEntries(hostId);
+		await saveBatch(
+			hostId,
+			SLOT,
+			[{ action: 'update', id: 1, value: { ...entry, section_id: fresh } }],
+			CALLER_FRAME_1(hostId),
+		);
+		expect((await slotEntries(hostId)).map((e) => Number(e.section_id)).sort()).toEqual(
+			[frameB, fresh].sort(),
+		);
+		expect(await targetState(frameA)).toEqual({ row: true, note: false });
+		expect(await targetState(fresh)).toEqual({ row: true, note: true });
+		expect(await targetState(frameB)).toEqual({ row: true, note: true });
+	}, 30000);
+
+	test('RDA-139: an `update` that keeps the address, or leaves the target linked by another frame, releases nothing', async () => {
+		await ensureSlot(SOFT);
+		const { hostId, frameA, frameB } = await seed();
+		const [entry, sibling] = await slotEntries(hostId);
+		await saveBatch(
+			hostId,
+			SLOT,
+			[{ action: 'update', id: 1, value: { ...entry } }],
+			CALLER_FRAME_1(hostId),
+		);
+		expect(await targetState(frameA)).toEqual({ row: true, note: true });
+		// both frames on target A, then frame 1 moves to B: A is still linked by frame 2
+		await updateMatrixKeyData(HOST_TABLE, HOST, hostId, 'relation', SLOT, [
+			entry,
+			{ ...sibling, section_id: frameA },
+		]);
+		await saveBatch(
+			hostId,
+			SLOT,
+			[{ action: 'update', id: 1, value: { ...entry, section_id: frameB } }],
+			CALLER_FRAME_1(hostId),
+		);
+		expect(await targetState(frameA)).toEqual({ row: true, note: true });
+	}, 30000);
+
+	test('RDA-140: a target another item’s frame links outlives a removed main item and a removed frame', async () => {
+		await ensureSlot(SOFT);
+		const shared = async () => {
+			const { hostId, frameA } = await seed();
+			const [entry, sibling] = await slotEntries(hostId);
+			await updateMatrixKeyData(HOST_TABLE, HOST, hostId, 'relation', SLOT, [
+				entry,
+				{ ...sibling, section_id: frameA },
+			]);
+			return { hostId, frameA };
+		};
+		const byMain = await shared();
+		await saveBatch(byMain.hostId, MAIN, [{ action: 'remove', id: 1, value: null }]);
+		expect((await slotEntries(byMain.hostId)).map((entry) => entry.id_key)).toEqual([2]);
+		expect(await targetState(byMain.frameA)).toEqual({ row: true, note: true });
+		// the last frame that links it does release it
+		await saveBatch(byMain.hostId, MAIN, [{ action: 'remove', id: 2, value: null }]);
+		expect(await targetState(byMain.frameA)).toEqual({ row: true, note: false });
+
+		const bySlot = await shared();
+		await saveBatch(
+			bySlot.hostId,
+			SLOT,
+			[{ action: 'remove', id: 1, value: null }],
+			CALLER_FRAME_1(bySlot.hostId),
+		);
+		expect((await slotEntries(bySlot.hostId)).map((entry) => entry.id_key)).toEqual([2]);
+		expect(await targetState(bySlot.frameA)).toEqual({ row: true, note: true });
+	}, 30000);
+
+	test('RDA-216: an item dropped and put back under its id in one batch keeps its frame', async () => {
+		await ensureSlot(SOFT);
+		for (const drop of [
+			{ action: 'clear', value: null },
+			{ action: 'set_data', value: [] },
+		]) {
+			const { hostId, frameA, frameB } = await seed();
+			const kept = (await mainItems(hostId)).find((item) => item.id === 1);
+			await saveBatch(hostId, MAIN, [drop, { action: 'set_data', value: [kept] }]);
+			expect((await mainItems(hostId)).map((item) => item.id)).toEqual([1]);
+			expect((await slotEntries(hostId)).map((entry) => entry.id_key)).toEqual([1]);
+			expect(await targetState(frameA)).toEqual({ row: true, note: true });
+			expect(await targetState(frameB), 'item 2 really left').toEqual({ row: true, note: false });
+		}
+	}, 30000);
+
+	/** The host's stored bags with every link of `component` written without its `type`. */
+	async function dropStoredTypes(hostId: number, component: string): Promise<void> {
+		const bare = (await mainItems(hostId)).map((item) =>
+			Object.fromEntries(Object.entries(item).filter(([key]) => key !== 'type')),
+		);
+		await updateMatrixKeyData(HOST_TABLE, HOST, hostId, 'relation', component, bare);
+	}
+
+	/** An id-less link to `sectionId`, as a CSV cell or a picker sends it. */
+	const pick = (sectionId: number) => ({ section_tipo: PORTAL_TARGET, section_id: sectionId });
+
+	test('RDA-679: an id-less replay of a stored link with no `type` keeps its id and its frame', async () => {
+		await ensureSlot(SOFT);
+		const { hostId, portalTargetId, frameA } = await seed();
+		await updateMatrixKeyData(HOST_TABLE, HOST, hostId, 'relation', MAIN, [
+			(await mainItems(hostId))[0],
+		]);
+		await dropStoredTypes(hostId, MAIN);
+		await saveBatch(hostId, MAIN, [{ action: 'set_data', value: [pick(portalTargetId)] }]);
+		expect((await mainItems(hostId)).map((item) => item.id)).toEqual([1]);
+		expect((await slotEntries(hostId)).map((entry) => entry.id_key)).toContain(1);
+		expect(await targetState(frameA)).toEqual({ row: true, note: true });
+	}, 30000);
+
+	test('RDA-679: an insert and an append of a target already linked with no `type` store nothing new', async () => {
+		await ensureSlot(SOFT);
+		const { hostId, portalTargetId } = await seed();
+		await dropStoredTypes(hostId, MAIN);
+		const before = await mainItems(hostId);
+		await saveBatch(hostId, MAIN, [{ action: 'insert', id: null, value: pick(portalTargetId) }]);
+		expect(await mainItems(hostId)).toEqual(before);
+		const appended = await saveComponentData({
+			componentTipo: MAIN,
+			sectionTipo: HOST,
+			sectionId: hostId,
+			lang: 'lg-nolan',
+			changedData: [{ action: 'set_data', value: [pick(portalTargetId)] }],
+			appendImport: {},
+			userId: USER_ID,
+		} as never);
+		expect(appended.appendSkipped).toBe(1);
+		expect(await mainItems(hostId)).toEqual(before);
+	}, 30000);
+
+	const ROOT = { isGlobalAdmin: true, userId: SUPERUSER_ID };
+	const unlink = (hostId: number, tipo: string, options: Record<string, unknown>) =>
+		deletePortalLocator(ROOT, { tipo, section_tipo: HOST, section_id: hostId }, options);
+
+	test('RDA-679: the unlink door finds a stored link with no `type` by the link as it is read', async () => {
+		await ensureSlot(SOFT);
+		const { hostId } = await seed();
+		await dropStoredTypes(hostId, MAIN);
+		const [first] = await mainItems(hostId);
+		expect((await unlink(hostId, MAIN, { locator: first })).removed).toBe(1);
+		expect((await mainItems(hostId)).map((item) => item.id)).toEqual([2]);
+	}, 30000);
+
+	test('RDA-638: unlinking a frame by its SLOT applies the slot policy, a sibling link included', async () => {
+		await ensureSlot(SOFT);
+		const { hostId, frameA, frameB } = await seed();
+		const [entry, sibling] = await slotEntries(hostId);
+		// both frames on target A: the first unlink leaves it linked, the second releases it
+		await updateMatrixKeyData(HOST_TABLE, HOST, hostId, 'relation', SLOT, [
+			entry,
+			{ ...sibling, section_id: frameA },
+		]);
+		expect((await unlink(hostId, SLOT, { locator: entry })).removed).toBe(1);
+		expect(await targetState(frameA)).toEqual({ row: true, note: true });
+		const [last] = await slotEntries(hostId);
+		expect((await unlink(hostId, SLOT, { locator: last })).removed).toBe(1);
+		expect(await slotEntries(hostId)).toEqual([]);
+		expect(await targetState(frameA)).toEqual({ row: true, note: false });
+		expect(await targetState(frameB)).toEqual({ row: true, note: true });
+	}, 30000);
+
+	test('RDA-638: the slot unlink asks the write grant of the frame target section', async () => {
+		await ensureSlot(SOFT);
+		await installReaderIdentity();
+		const { hostId, frameA } = await seed();
+		const [entry] = await slotEntries(hostId);
+		const answer = deletePortalLocator(
+			await resolvePrincipal(READER_USER_ID),
+			{ tipo: SLOT, section_tipo: HOST, section_id: hostId },
+			{ locator: entry },
+		);
+		const refused = (await answer.catch((error) => error)) as DedaloError;
+		expect(refused.code).toBe('perm.denied');
+		expect(refused.coordinates?.target_section_tipo).toBe(FRAME_SECTION);
+		expect((await slotEntries(hostId)).map((item) => item.id_key)).toEqual([1, 2]);
+		expect(await targetState(frameA)).toEqual({ row: true, note: true });
+	}, 30000);
+
+	test('RDA-668: ar_properties names locator properties the posted locator carries, else nothing is unlinked', async () => {
+		await ensureSlot(SOFT);
+		const { hostId } = await seed();
+		const [first] = await mainItems(hostId);
+		for (const names of [
+			['tag_idd'],
+			Array(170_000).fill(''),
+			['section_id', 'nope'],
+			['lang'],
+			[{}],
+		]) {
+			const refused = await unlink(hostId, MAIN, { locator: first, ar_properties: names }).catch(
+				(error) => error,
+			);
+			expect(refused.code, JSON.stringify(names).slice(0, 40)).toBe('request.invalid_options');
+		}
+		expect((await mainItems(hostId)).map((item) => item.id)).toEqual([1, 2]);
+		const outcome = await unlink(hostId, MAIN, { locator: first, ar_properties: ['id', 'id'] });
+		expect(outcome.removed).toBe(1);
+	}, 30000);
+
+	test('RDA-668: a very wide posted locator costs one comparison per stored link', async () => {
+		await ensureSlot(SOFT);
+		const { hostId } = await seed();
+		const [first] = await mainItems(hostId);
+		const many = Array.from({ length: 2000 }, (_, i) => ({ ...first, id: i + 1 }));
+		await updateMatrixKeyData(HOST_TABLE, HOST, hostId, 'relation', MAIN, many);
+		const wide = { ...first } as Record<string, unknown>;
+		for (let i = 0; i < 60_000; i++) wide[`k${i}`] = 1;
+		const started = performance.now();
+		expect((await unlink(hostId, MAIN, { locator: wide })).removed).toBe(0);
+		expect(performance.now() - started).toBeLessThan(1000);
 	}, 30000);
 });

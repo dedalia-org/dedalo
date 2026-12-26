@@ -14,8 +14,8 @@
  *     op is skipped with the reason the operator can act on: the external
  *     ontology node maps a section the component does not target. The record it
  *     would have linked is not created either when no other (valid) link
- *     reaches it — it would be an orphan no later run could find — and every op
- *     that depends on it is skipped with it.
+ *     reaches it — it would be an orphan no later run could find — nor any record
+ *     only IT led to (RDA-743), and every op that depends on them is skipped too.
  *
  * Called by the run (rdf_import_run.ts) before any linked term is looked up or
  * fetched, and by the executor before its transaction (a plan handed to it
@@ -54,15 +54,19 @@ export function dependsOn(key: string): string {
  * The ops without the records `keys` and everything that reaches them: ops on
  * them, links to them, intermediates under them (and, in turn, what reaches
  * those) — and the INTERMEDIATE that only leads to one of them (see
- * {@link deadIntermediates}). One pass suffices — a key is always emitted
- * before any op names it.
+ * {@link deadIntermediates}) — and every record only THEY led to
+ * ({@link orphansOf}). `linkedBy` is the list whose links say what was reached:
+ * the caller's, when it already took refused links out of `ops`. One pass
+ * suffices — a key is always emitted before any op names it.
  */
 export function withoutKey(
 	ops: readonly RdfImportOp[],
 	keys: string | Iterable<string>,
-): { kept: RdfImportOp[]; removed: RdfImportOp[] } {
-	const dead = new Set(typeof keys === 'string' ? [keys] : keys);
-	for (const key of deadIntermediates(ops, dead)) dead.add(key);
+	linkedBy: readonly RdfImportOp[] = ops,
+): { kept: RdfImportOp[]; removed: RdfImportOp[]; dead: ReadonlySet<string> } {
+	const dropped = new Set(typeof keys === 'string' ? [keys] : keys);
+	const unfindable = new Set([...dropped, ...deadIntermediates(ops, dropped)]);
+	const dead = new Set([...unfindable, ...orphansOf(linkedBy, ops, unfindable)]);
 	const kept: RdfImportOp[] = [];
 	const removed: RdfImportOp[] = [];
 	for (const op of ops) {
@@ -73,7 +77,94 @@ export function withoutKey(
 		removed.push(op);
 		if (op.op === 'intermediate') dead.add(op.key);
 	}
-	return { kept, removed };
+	return { kept, removed, dead };
+}
+
+/**
+ * The records the caller led to before and no longer does (RDA-743): a region
+ * described inside a mint that is not imported would be created with no record
+ * pointing to it. A root of its own is a record no link named in the first place,
+ * and one the ops are written ON but do not emit: a fetched linked term, whose
+ * find_or_create is in the list that asked for it (RDA-931).
+ */
+function orphansOf(
+	linkedBy: readonly RdfImportOp[],
+	ops: readonly RdfImportOp[],
+	dead: ReadonlySet<string>,
+): string[] {
+	const inbound = inboundLinks(linkedBy);
+	const emitted = new Set(keysOf(linkedBy));
+	const unlinked = [...emitted].filter((key) => !inbound.has(key));
+	const outside = [...inbound.values()].flat().filter((key) => !emitted.has(key));
+	const now = reachedKeys(ops, [CALLER_KEY, ...unlinked, ...outside], dead);
+	return [...emitted].filter((key) => !now.has(key) && !dead.has(key));
+}
+
+/** The records the ops emit. */
+function keysOf(ops: readonly RdfImportOp[]): string[] {
+	return ops.flatMap((op) => identityOf(op)?.key ?? []);
+}
+
+/** The records a chain of links from `roots` reaches, through no dead one. */
+function reachedKeys(
+	ops: readonly RdfImportOp[],
+	roots: readonly string[],
+	dead: ReadonlySet<string>,
+): Set<string> {
+	const children = linkedFrom(
+		ops,
+		(parent) => parent,
+		(_, child) => child,
+	);
+	const reached = new Set<string>();
+	const next = [...roots];
+	for (let key = next.pop(); key !== undefined; key = next.pop()) {
+		if (reached.has(key) || dead.has(key)) continue;
+		reached.add(key);
+		next.push(...(children.get(key) ?? []));
+	}
+	return reached;
+}
+
+/** The caller in {@link inboundLinks} (no record key is empty). */
+export const CALLER_KEY = '';
+
+/** Each record → the records that link it ({@link CALLER_KEY}: the caller does). */
+export function inboundLinks(ops: readonly RdfImportOp[]): Map<string, string[]> {
+	return linkedFrom(
+		ops,
+		(_, child) => child,
+		(parent) => parent,
+	);
+}
+
+/** The links of `ops`, grouped by one end of each. */
+function linkedFrom(
+	ops: readonly RdfImportOp[],
+	by: (parent: string, child: string) => string,
+	value: (parent: string, child: string) => string,
+): Map<string, string[]> {
+	const groups = new Map<string, string[]>();
+	for (const op of ops) {
+		const child = isEdge(op) ? linkedKey(op) : null;
+		if (child === null) continue;
+		const parent = keyOf((op as EdgeOp).target);
+		const name = by(parent, child);
+		const group = groups.get(name);
+		if (group === undefined) groups.set(name, [value(parent, child)]);
+		else group.push(value(parent, child));
+	}
+	return groups;
+}
+
+/** The record an edge leads to; null when it leads back to the caller. */
+function linkedKey(op: EdgeOp): string | null {
+	if (op.op === 'intermediate') return op.key;
+	return op.to.kind === 'caller' ? null : op.to.key;
+}
+
+function keyOf(ref: RecordRef): string {
+	return ref.kind === 'caller' ? CALLER_KEY : ref.key;
 }
 
 /** A record an op emits: its key and the identifier it is found by. */
@@ -324,9 +415,8 @@ export function pruneByVerdicts(
 		reason,
 		code,
 	}));
-	const dead = deadKeys(ops, verdicts);
 	const live = ops.filter((op) => !verdicts.has(op));
-	const { kept, removed } = withoutKey(live, dead);
+	const { kept, removed, dead } = withoutKey(live, deadKeys(ops, verdicts), ops);
 	return { ops: kept, skipped: [...skipped, ...dependentSkips(removed, dead, code)] };
 }
 

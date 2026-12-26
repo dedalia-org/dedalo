@@ -1,17 +1,21 @@
 /**
  * THE PUBLICATION HOST'S SELINUX POLICY MODULE (spec §9.8, owner decision 2026-10-09) — pure.
  *
- * WHY. The Publication API v2 tree (`<state>/publication_api/v2`) keeps its path's default type —
- * `var_t` under /srv (system layout), `user_home_t` in a home (home layout) — and systemd (`init_t`)
- * may read neither (sesearch / AVC, RHEL 9.8): neither the v2 units' `EnvironmentFile=`
- * (`shared/v2.env`) nor the `current`/`scratch` links of `WorkingDirectory=` /
- * `AssertPathIsDirectory=` — no v2 unit can start. No policy type fits a tree systemd must read and
+ * WHY. The Publication API v2 tree was under `<state>/publication_api/v2`, whose default type — `var_t`
+ * under /srv (system layout), `user_home_t` in a home (home layout) — systemd (`init_t`) may not read
+ * (sesearch / AVC, RHEL 9.8): not the `current`/`scratch` links of `WorkingDirectory=` /
+ * `AssertPathIsDirectory=`, so no v2 unit could start. Since 2026-12-23 (owner decision, item 15) it is
+ * `<host_base>/api_v2/<instance>`, and `v2.env` is under /etc, outside it. The type stays: it is what
+ * keeps httpd out of v2's code whatever the policy lets it read under /var/lib. THE MODULE'S BODY IS
+ * BYTE-IDENTICAL to the one installed on existing hosts (its comments still say `shared/v2.env`): one
+ * module serves every instance of a host, so a new text would be a reinstall for a comment. No policy
+ * type fits a tree systemd must read and
  * httpd must not: the home layout once used `data_home_t`, which init_t reads only as a
  * `gnome_home_type` (read AND write) and httpd_t reads under `httpd_read_user_content` (a
  * `user_home_type`). So the provisioner ships ONE small module defining ONE file type, used by EVERY
  * layout (owner decision 2026-10-09):
  *
- *   dedalo_publication_v2_t — the whole v2 tree (releases, staging, shared/v2.env, the links).
+ *   dedalo_publication_v2_t — the whole v2 tree (releases, staging, the links).
  *     init_t: search/read its directories, read its files and links (the unit start).
  *     the v2 service and the agent: `unconfined_service_t` (init_t → bin_t execs transition there;
  *       a `files_unconfined_type`), so they need no rule.

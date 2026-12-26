@@ -47,7 +47,7 @@
     is literal (`is_literal: true`), it is not a relation locator (`is_related: false`),
     not media (`is_media: false`), and not translatable
     (`could_be_translatable: false`): its single static instance is loaded under
-    `DEDALO_DATA_NOLAN`.
+    `lg-nolan`.
 
 ## Definition
 
@@ -73,7 +73,9 @@ query.
     There is no staging step and no global switch: the moment an entry is saved on a user
     record, that user's next search of the named section is restricted. Clear the row (empty
     the input) to remove the restriction — an entry saved with an **empty** id list is read
-    as *no restriction*, never as *sees nothing*. The restriction applies to global admins
+    as *no restriction*, never as *sees nothing*. The editor never saves one: a text that is not
+    a list of record numbers (`#12`, `oh12`, a blank) is not saved, its row is marked in red and
+    the stored list stays. The restriction applies to global admins
     too, so an allow-list written onto an administrator's own account restricts that
     administrator.
 
@@ -100,6 +102,8 @@ with one row per section (a section is a kind of record: *Oral History*, *Image*
   profile and projects already allow.
 - **Row with numbers** → the user sees **only** those records of that section, and nothing
   else in it.
+- **Row marked in red** → the text is not a list of record numbers. It was not saved, and the
+  list saved before still applies. Correct it, or empty the row.
 
 *Example.* Ana is a volunteer transcribing three interviews. In Ana's user record, in the
 row **Oral History** (`oh1`), you type `12,15,40`. From her next search on, Ana finds only
@@ -139,17 +143,16 @@ Ana's.
 !!! tip "Why is section X missing from my list?"
     Check **your own** profile, not the edited user's:
 
-    - Does your user record have a profile? A user without a profile — **root included** —
-      sees an empty list.
+    - Does your user record have a profile? A user without a profile sees an
+      empty list (root is the exception, below).
     - In that profile's permissions, is the **section** itself ticked (not just its
       fields)?
     - Is it at least **read and write**?
 
     Fix the profile, then reload the user record: the section appears.
 
-!!! note "root follows the same rule"
-    Being root does not show every section. root's list comes from root's own profile like
-    anyone else's.
+!!! note "root does not depend on a profile"
+    root's list holds every section the menu shows, whatever root's own profile ticks.
 
 ### Working with a long list
 
@@ -159,7 +162,10 @@ Ana's.
 - **Column headers**: click **Tipo**, **Section** or **Value** to sort by that column; click
   again to reverse the order. Sorting by **Value** brings the rows that already have record
   numbers to the top (empty rows always stay at the bottom) — the quickest way to review
-  which restrictions a user has.
+  which restrictions a user has. A restriction on a section that is not in your list (see
+  above) is shown too, as a read-only row with its code and its record numbers, without the
+  section name: it applies to the user, but only someone whose own list has that section can
+  change it.
 - **Help icon** (ⓘ, top right of the field): opens this page.
 
 **When *not* to use it**
@@ -180,7 +186,7 @@ Ana's.
 
 **Storage:** the component stores its data in the matrix **`misc`** column (a *direct
 object*, not a relation locator). It is **not** translatable, so there is a single instance
-under `DEDALO_DATA_NOLAN` and no per-language rows.
+under `lg-nolan` and no per-language rows.
 
 Each entry pairs a target **section `tipo`** with the array of allowed **`section_id`s** for
 that section, plus the standard counter-assigned `id`:
@@ -196,9 +202,13 @@ that section, plus the standard counter-assigned `id`:
 - `id` — counter-assigned entry id, used to target `update`/`remove` operations on the item
   array.
 - `tipo` — the target section ontology tipo the restriction applies to.
-- `value` — array of integer `section_id`s the user may access in that section. Client-side
-  the input is validated to **positive, de-duplicated integers**; search mode keeps the raw
-  comma split until saved.
+- `value` — array of integer `section_id`s the user may access in that section. The
+  editor accepts only **positive integers separated by commas** and removes duplicates; any
+  other text is refused whole; search mode keeps the raw
+  comma split until saved. The save refuses it too, whoever sends it (form, import, API):
+  an entry without a `tipo`, or whose `value` is not a non-empty array of positive
+  integers, answers `request.invalid_data` and nothing is written. To lift a restriction,
+  take the entry out: empty the field, or send `remove`.
 
 In the JSON-API datum the array is delivered under the `data` item's **`entries`** property,
 and in `edit` and `search` modes the resolved list of authorized sections is attached as
@@ -213,8 +223,13 @@ because every id it returns reaches SQL as an integer literal:
 - an entry with no `tipo` names no section and contributes nothing (legacy data does carry
   these, with a nested `{tipo, value}` payload under `value`);
 - ids are coerced to integers and kept only when positive; anything else is dropped;
-- an entry whose id list ends up **empty** is skipped — it is *no restriction*, not a lockout;
-- two entries for the same section (only reachable from hand-edited data) are **unioned**.
+- an entry whose id list ends up **empty** is skipped — it is *no restriction*, not a lockout
+  (no save stores one any more, but older data can hold one, and a Time Machine restore
+  puts an old value back as it was);
+- two entries for the same section are **unioned**. The editor keeps one entry per section; two
+  can come from a hand-edited or imported value, or from an explicit `insert`. An `update`
+  replaces the entry of its section, also when it is sent without the stored `id`, and drops
+  any other entry of that section; a `remove` takes every entry of the section.
 
 The result is cached per user and dropped whenever any Users-section record is written, so an
 edited allow-list applies to the next search.
@@ -275,7 +290,8 @@ empty (`{}`), as shown in the shipped sample context. Behaviour is driven by:
 !!! note "The datalist is the EDITOR's list, not the edited user's"
     It is resolved from the *logged* user's own authorized areas, so it describes what the
     person filling the form may restrict. Editing another user's record does not widen it: a
-    section the editor cannot administer cannot be given a restriction here.
+    section the editor cannot administer cannot be given a restriction here. One it already
+    has is shown as a read-only row.
 
 The standard generic component properties (e.g. `mandatory`, `css`, `request_config`) may be
 attached through the ontology node like any component; none are specific to or required by
@@ -294,7 +310,7 @@ The client model wires modes to renders in `js/component_filter_records.js`
 | `list` / `tm` | `default` | `view_default_list_filter_records.js` | Read-only string: each entry serialized as JSON, joined by `context.fields_separator`. |
 | `list` / `tm` | `mini` | `view_mini_list_filter_records.js` | Minimal wrapper, same JSON-joined string. |
 | `list` / `tm` | `text` | `view_text_list_filter_records.js` | Plain `span`, entries serialized as JSON, newline-separated. |
-| `search` | `default` | `render_search_component_filter_records.js` | One text input per authorized section; on change publishes `change_search_element` (raw comma split, no integer validation). |
+| `search` | `default` | `render_search_component_filter_records.js` | One text input per authorized section; on change publishes `change_search_element` (raw comma split, no integer validation). The search panel does not offer this field: the engine has no search on it. |
 
 `tm` (Time Machine) reuses the `list` render. The shared change logic lives in
 `change_handler()` / `build_changed_data_item()` in the client model: in `edit` it saves on
@@ -303,8 +319,8 @@ event.
 
 !!! note "Permission-aware edit render"
     In `edit`, when `permissions === 1` the view renders only the stored entries read-only;
-    with write permission (`> 1`) it renders one editable input per authorized section and
-    exposes the toolbar buttons (tools + fullscreen).
+    with write permission (`> 1`) it renders one editable input per authorized section, then a
+    read-only row for each stored entry whose section is not in the datalist, and exposes the toolbar buttons (tools + fullscreen).
 
 ## Import / export model
 

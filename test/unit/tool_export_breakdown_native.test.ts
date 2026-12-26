@@ -27,9 +27,9 @@
  *     rsc86 + rsc85);
  *   - deterministic column order, 'after' chain, ar_labels alternation
  *     (section term / component label), the 'end' line's authoritative order;
- *   - value format: ddos sharing the SAME top component dedupe into ONE
- *     column, later non-empty flats overwrite (frozen f67ce127), and joins
- *     use the DECLARED fields_separator per level (authorship ', ');
+ *   - value format: one column per DECLARED PATH (deliberate divergence from
+ *     frozen f67ce127 — WC-2026-12-23-export-value-column-per-field), and
+ *     joins use the DECLARED fields_separator per level (authorship ', ');
  *   - dedalo_raw: the stored bytes under the {"dedalo_data": …} wrapper
  *     (frozen 63735ea3);
  *   - WC-008 (deliberate, ledgered divergence): a SINGLE-step [portal] ddo
@@ -410,34 +410,68 @@ describe('tool_export deep-breakdown native twin (frozen rules on a built chain)
 		});
 	}, 60000);
 
-	// Frozen f67ce127: value format dedupes the three same-top ddos into ONE
-	// column keyed by the top component; the LAST non-empty flat wins the cell
-	// (authors only — no titles), refs join with the level-0 ' | ' and the
-	// authorship parts with its DECLARED ', ' separator.
-	test('value format: same-top-component dedupe into ONE column, declared separators', async () => {
+	// RDA-599 / WC-2026-12-23-export-value-column-per-field (deliberate divergence
+	// from frozen f67ce127, whose ONE column kept the authors under the title's
+	// header): N declared fields are N columns, each holding what its header names,
+	// keyed as the breakdown format keys them. Refs join with the level-0 ' | ' and
+	// the authorship parts with its DECLARED ', ' separator.
+	test('value format: fields drilled through one relation keep a column each', async () => {
 		const grid = await gridOf(buildOptions('value', 'default', true));
-		expect((grid.columns ?? []).map(colProjection)).toEqual([
-			{
-				i: 0,
-				key: BASE,
-				group: BASE,
-				// Label registers from the FIRST ddo (the title path) — frozen rule.
-				label: 'zzbib bibliography | zzbib publication | zzbib title',
-				ar_labels: [...ARL_HEAD, 'zzbib publication', 'zzbib publications', 'zzbib title'],
-				cell_type: 'text',
-				model: 'component_portal',
-				after: null,
-			},
-		]);
-		expect((grid.rows ?? []).map(rowProjection)).toEqual([
-			row(0, {
-				0: 'zzbib surname A, zzbib name A, zzbib surname B, zzbib name B | zzbib surname C, zzbib name C | zzbib surname D, zzbib name D',
-			}),
-		]);
-		expect(grid.end ?? null).toEqual(end([0], 1));
+		const portalColumn = (i: number, key: string, label: string, arTail: string[]) =>
+			col(
+				i,
+				key,
+				label,
+				['zzbib publication', 'zzbib publications', ...arTail],
+				'component_portal',
+			);
+		const HEAD = 'zzbib bibliography | zzbib publication';
+		assertGrid(grid, {
+			columns: [
+				portalColumn(0, K(SEG_PUB, SEG_TITLE), `${HEAD} | zzbib title`, ['zzbib title']),
+				portalColumn(1, K(SEG_PUB, SEG_DATE), `${HEAD} | zzbib date`, ['zzbib date']),
+				// the fan-out leaf's header is its first atom's chain (frozen rule)
+				portalColumn(2, K(SEG_PUB, SEG_AUTH), `${HEAD} | zzbib authorship | zzbib surname`, [
+					'zzbib authorship',
+					'zzbib persons',
+					'zzbib surname',
+				]),
+			],
+			rows: [
+				row(0, {
+					0: 'zzbib title one | zzbib title two | zzbib title three',
+					1: '2004 | 2012 | 2015',
+					2: 'zzbib surname A, zzbib name A, zzbib surname B, zzbib name B | zzbib surname C, zzbib name C | zzbib surname D, zzbib name D',
+				}),
+			],
+			end: end([0, 1, 2], 1),
+		});
 	}, 60000);
 
-	// Frozen 63735ea3: dedalo_raw dedupes the same way and ships the STORED
+	// RDA-740: the relation fans out into its fields, so a field picked beside it walks to
+	// the SAME values and mints the same column; each cell joined every value twice.
+	test('grid_value: a relation and one of its own fields export each value once', async () => {
+		const authorship = [PORTAL_STEP, PUB_STEP, THREE_DDOS[2]?.path[2]];
+		const relation = { path: authorship };
+		const field = {
+			path: [...authorship, step('zzbib30', 'zzbib32', 'component_input_text', 'Name')],
+		};
+		for (const breakdown of ['default', 'rows', 'columns']) {
+			const alone = await gridOf(buildOptions('grid_value', breakdown, true, [relation]));
+			const cells = JSON.stringify((alone.rows ?? []).map(rowProjection));
+			expect(cells, 'FLOOR: the relation shows the names').toContain('zzbib name A');
+			const both = await gridOf(buildOptions('grid_value', breakdown, true, [relation, field]));
+			expect((both.columns ?? []).map(colProjection), breakdown).toEqual(
+				(alone.columns ?? []).map(colProjection),
+			);
+			expect((both.rows ?? []).map(rowProjection), breakdown).toEqual(
+				(alone.rows ?? []).map(rowProjection),
+			);
+		}
+	}, 60000);
+
+	// Frozen 63735ea3: dedalo_raw keeps ONE column per top component (its
+	// stored slice is the same whatever was drilled below it) and ships the STORED
 	// bytes under the {"dedalo_data": …} wrapper, cell_type json.
 	test('dedalo_raw: stored locators under the dedalo_data wrapper, ONE json column', async () => {
 		const grid = await gridOf(buildOptions('dedalo_raw', 'default', true));

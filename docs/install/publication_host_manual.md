@@ -415,6 +415,32 @@ the v1 API adds; for a new site, use the v2-only declaration that follows it:
 }
 ```
 
+On Apache, when the **installer** installed the work system on this same machine, the declaration
+above is not complete: the site's web server cannot read that system's media, which its own web
+backend serves. Its `media` block must also name that backend. For a work instance `museum`, whose
+media is in `/srv/dedalo/museum/dedalo/media`, on Debian or Ubuntu:
+
+```json
+  "media": {
+    "mode": "shared",
+    "root": "/srv/dedalo/museum/dedalo/media",
+    "backend": {
+      "unit": "dedalo-web@museum",
+      "user": "dw_museum",
+      "group": "ded_museum",
+      "port": 648,
+      "config": "/etc/apache2/dedalo/museum/backend.conf",
+      "httpd": "/usr/sbin/apache2",
+      "path": "/dedalo/media"
+    }
+  },
+```
+
+The installer's record `/var/lib/dedalo-install/instances/museum.json` holds three of the values:
+`media` (the root), `group`, and `web_backend_port` (the port). On RHEL, `config` begins with
+`/etc/httpd/dedalo/` and `httpd` is `/usr/sbin/httpd`. `provision init` writes this block for you;
+[what it does](publication_host_one_machine.md#media-through-the-work-backend).
+
 **A v2-only declaration** (the recommended shape for a new site) leaves out the three v1 keys,
 `v1`, `php_bin` and `site.fpm`, and names the host's family instead, `site.os_family`
 (`debian` for Debian and Ubuntu, `el` for RHEL, Rocky and Alma: it places the site's web logs):
@@ -456,7 +482,12 @@ It removes only files that still carry its own stamp for this instance, and only
 as it left them: a hand-edited, unstamped or foreign file, or a tree with another owner or mode,
 stops the run and is named, so you can move it aside. The SELinux rules for v1 are deleted with
 the rest. The v1 account stays (`apply` never removes an account): delete it yourself once
-nothing runs as it. A pool that moves (another PHP version) is retired the same way.
+nothing runs as it.
+
+**Changing the PHP version of v1.** Install the new PHP-FPM, change `php_bin` and
+`site.fpm.version`, and run `provision apply museum_org`. The new pool starts on its own socket,
+the web server moves to it, and only then is the old pool retired the same way. Both PHP-FPM
+services can stay running.
 
 Write it as root, then make sure root alone can change it:
 
@@ -483,16 +514,16 @@ On **two machines**, the listener is the private address the agent binds, and th
 | `instance` | a name for this publication host: lowercase letters, digits and `_`, starting with a letter, 2 to 32 characters. The file is named after it. Name it after the site's domain, with each `.` and `-` replaced by `_`: `museum.org` becomes `museum_org`, its declaration `/etc/dedalo_publication_host/museum_org.json` and its agent service `dedalo-publication-host-museum_org` (a hyphenated `my-hosts.org` becomes `my_hosts_org`). Shorten a longer domain, and prefix one that starts with a digit |
 | `listen` | `{"kind": "unix"}` on one machine (the socket path is derived). On two machines `{"kind": "tls", "host": …, "port": …}`: the host is the **private IPv4 address** the agent binds, written as a literal such as `10.20.0.2`, or a unique local IPv6 address (`fc00::/7`; in practice one starting with `fd`) such as `fd00:20::2`: no hostname, no wildcard (`0.0.0.0`). Write an IPv6 address bare (no brackets) in its short canonical form (`fd00:20::2`, not `FD00:20:0::2`): another spelling is refused with the canonical one. A link-local address (`fe80::…`) is refused: it needs a zone id (`%eth0`), which the certificate, an https address and the work system's registry cannot carry. An IPv4-mapped one (`::ffff:10.20.0.2`) is refused too: write the IPv4. The address also becomes the server certificate's name, so the work system connects to that address. For IPv4 the provisioner does not check that the address is private (for IPv6 it does): choosing a private interface and firewalling it is yours |
 | `agent_user` | a new account for the agent alone (step 3 creates it), named after the site |
-| `engine_group` | one machine only: the group that may open the agent's socket. The agent's service runs with it (`Group=`), and every account in it can give orders to the agent, so it must hold the account that runs Dédalo **alone**: never `www-data` or any PHP-FPM pool's group. Use a group of its own, named after the account: `dedalo_pubagent` for `dedalo`. The panel proposes it and `provision init` creates it after asking. By hand: `groupadd --system dedalo_pubagent`, `usermod -aG dedalo_pubagent dedalo`, then restart Dédalo (`systemctl restart dedalo-ts`), because a running program does not get a new group. The account's own group (`id -gn dedalo`) is right only when nobody else is in it, and the work system's installer puts the web server's account there. Check with `getent group <group>`: it must list `dedalo` and nobody else (or nobody, when it is `dedalo`'s own group), and its third field is the group id; then `awk -F: '$4 == <group id> {print $1}' /etc/passwd` must print nothing, or `dedalo` alone. init never takes an account out of a group: when the group holds another account, it stops and names it. `check` refuses a group that is certainly wrong: the primary group of `agent_user`, of `v1.user` or of `v2.user`, or `v2.group` itself, with `engine_group '<group>' is the agent's own group — it must be a group that holds the account that runs Dédalo and nobody else (provision init creates <that account>_pubagent)` (or *the v1 user's group*, *the v2 group*, *the v2 user's group*). It cannot tell whether `dedalo` is in the group, or whether another account is: get it right here, and step 7 proves it |
+| `engine_group` | one machine only: the group that may open the agent's socket. The agent's service runs with it (`Group=`), and every account in it can give orders to the agent, so it must hold the account that runs Dédalo **alone**: never `www-data` or any PHP-FPM pool's group. Use a group of its own, named after the account: `dedalo_pubagent` for `dedalo`. The panel proposes it and `provision init` creates it after asking. By hand: `groupadd --system dedalo_pubagent`, `usermod -aG dedalo_pubagent dedalo`, then restart Dédalo (`systemctl restart dedalo-ts`), because a running program does not get a new group. The account's own group (`id -gn dedalo`) is right only when nobody else is in it, and the work system's installer puts the web server's account there. Check with `getent group <group>`: it must list `dedalo` and nobody else (or nobody, when it is `dedalo`'s own group), and its third field is the group id; then `awk -F: '$4 == <group id> {print $1}' /etc/passwd` must print nothing, or `dedalo` alone. init never takes an account out of a group: when the group holds another account, it stops and names it. `check` refuses a group that is certainly wrong: the primary group of `agent_user`, of `v1.user` or of `v2.user`, or `v2.group` itself, with `engine_group '<group>' is the agent's own group — it must be a group that holds the account that runs Dédalo and nobody else (provision init creates <that account>_pubagent)` (or *the v1 user's group*, *the v2 group*, *the v2 user's group*). It also refuses a group that has one of those three accounts as a member, and prints the `gpasswd -d` line that takes it out (then restart what runs as that account: a running program keeps its groups). It cannot tell whether `dedalo` is in the group, or whether any other account is: get it right here, and step 7 proves it |
 | `agent_dir` | where you copied the agent's code in step 1: `/home/museum.org/host_agent`. Beside the state root, never inside it: the two may not contain each other |
-| `web` | the web server (`apache` or `nginx`) and its systemd unit (`apache2` on Debian and Ubuntu, `httpd` on RHEL, `nginx`). You do not declare the configuration-test command: the provisioner picks it on the host, `/usr/sbin/apache2ctl` on Debian and Ubuntu (where `apachectl` is only a link to it), `/usr/sbin/apachectl` on RHEL, `/usr/sbin/nginx` for nginx. nginx only: `"nginx_map": "conf_d"` when `/etc/nginx/conf.d/*.conf` is included inside `http{}` (the Debian and RHEL default) — `apply` then provisions the host-wide media map include and the panel pushes the map into it (step 9); leave it out to keep placing the map by hand |
+| `web` | the web server (`apache` or `nginx`) and its systemd unit (`apache2` on Debian and Ubuntu, `httpd` on RHEL, `nginx`). You do not declare the configuration-test command: the provisioner picks it on the host, `/usr/sbin/apache2ctl` on Debian and Ubuntu (where `apachectl` is only a link to it), `/usr/sbin/apachectl` on RHEL, `/usr/sbin/nginx` for nginx. nginx only: `"nginx_map": "conf_d"` when `/etc/nginx/conf.d/*.conf` is included inside `http{}` (the Debian and RHEL default) — `apply` then provisions the host-wide media map include and the panel pushes the map into it (step 9); leave it out to keep placing the map by hand. Optional: `log_dirs`, the directories of the log files the site's virtual host names, which the configuration test opens (init fills it on nginx) |
 | `site` | the website this instance serves: its `domain`; **(v1 only)** the PHP-FPM install its v1 API runs in, `fpm` — `flavor` `debian` (`/etc/php/<version>/fpm`), `el` (RHEL AppStream) or `remi` (Remi's `php<NN>`), and its `version` (8.1 or newer); on a v2-only site instead `os_family`, `debian` or `el` (with `fpm` it is optional and must agree with the flavour). With it, `apply` writes the site's web include (step 9) and, for v1, the v1 API's own pool. Optional: `home` (default `/home/<domain>`), `web_logs` (only value `"elsewhere"`: the virtual host's log files are already rotated by another rotation, such as the web server package's own, so `apply` creates neither the site's log directory nor its rotation file; without it both are created; init reads the virtual host and writes it for you) and `api_paths` (default `/dedalo/publication/server_api/v1` and `…/v2`; `v1` only with the v1 block) |
 | `v1.user` | **(v1 only)** a new account for the v1 API alone (step 3 creates it), named after the site: `museum_org_v1`. It runs the v1 API's own PHP-FPM pool and alone can read its configuration ([why](publication_host_concepts.md#who-owns-and-runs-what)). Never the web server's user or a catch-all account: `www-data`, `apache`, `nginx`, `www` and `nobody` are refused |
 | `state_root` | a new directory for the agent: the API releases, the media rules, the audit log. It and **every directory above it** must be owned by root and writable by no one else: `/home/museum.org/dedalo` ([why](publication_host_concepts.md#who-owns-and-runs-what)) |
-| `media` | `shared` (the publication host reads the work system's media), `copy` (the agent keeps its own copy of the published files) or `none`; unless `none`, the media `root`. One machine: `shared`, with the work system's media directory (`/srv/dedalo/media` in the production layout), or, stronger, a read-only bind mount of only the public quality folders and `.publication/pub`. Two machines, `shared`: a read-only mount of the work system's media (see [media protection](../core/system/media_protection.md#a-separate-publication-server-with-shared-media-storage)). Shared only: `selinux_label: true` lets `provision apply` label that directory for httpd on an SELinux host (init writes it when you choose to label it at `selinux.media_access`) |
+| `media` | the `mode`: `shared` (the publication host reads the work system's media), `copy` (the agent keeps its own copy of the published files) or `none`; unless `none`, the media `root`. One machine: `shared`, with the work system's media directory (`/srv/dedalo/media` in the production layout), or, stronger, a read-only bind mount of only the public quality folders and `.publication/pub`. Two machines, `shared`: a read-only mount of the work system's media (see [media protection](../core/system/media_protection.md#a-separate-publication-server-with-shared-media-storage)). Shared only: `selinux_label: true` lets `provision apply` label that directory for httpd on an SELinux host (init writes it when you choose to label it at `selinux.media_access`). Optional: `url_dir` (default `media`) and `image_folder` (default `image`), the two folder names in the work system's media addresses, `/dedalo/<url_dir>/<image_folder>/…`: its `DEDALO_MEDIA_DIR` and its image folder. Each is one folder name of letters, digits, `.`, `_` and `-`. Set them when the work system uses other names: on nginx with `conf_d`, the host accepts this instance's media map only for the folders declared here ([media folders](publication_host_operations.md#media-folders-on-nginx)). Shared only, on Apache: `backend`, required when the installer installed the work system on this same machine, as shown above; without it published images are refused. It names that instance's web backend: its `unit`, `user`, `group`, `port`, `config`, `httpd` and the media `path` in the addresses, `/dedalo/<last folder of the media root>` |
 | `php_bin` | **(v1 only)** the PHP command-line binary of the same version as `site.fpm` (`apt install php8.3-cli`), which checks v1 releases. Never `php-fpm8.3`, never a link (see below) |
 | `bun_bin` | the site's own Bun from step 1, `/home/museum.org/.bun/bin/bun`, never a link |
-| `v2` | the v2 API's systemd unit name, its own new user and group (step 3 creates them), its local port, and its health URL: `http://127.0.0.1:<port>/health`. The v2 API answers `/health` whatever URL prefix it is published under, so keep that form. Name the unit after the site, so that a second site's never collides |
+| `v2` | the v2 API's systemd unit name (`unit`), its own new user and group (`user`, `group`: step 3 creates them), and its health URL (`health_url`): `http://localhost/health`, exactly that. The API listens on its own unix socket, never on a port: a port here, in the URL or as a key, is refused. It answers `/health` whatever URL prefix it is published under. Name the unit after the site, so that a second site's never collides |
 | `releases_retained` | optional, an integer from 2 to 20, default 3: how many releases each API keeps |
 | `audit_retention_months` | optional, an integer from 12 to 1200. Leave it out to keep every sealed segment of the audit trail, which is the default. Set it only to have the rotation delete segments sealed that many months ago ([the audit trail](publication_host_operations.md#the-audit-trail)) |
 | `paths` | test-only directory overrides; leave it out |
@@ -598,7 +629,7 @@ API's own PHP-FPM pool and its directory under `/var/lib/dedalo_publication_host
 site's web include and, in the home layout, the site's log directory
 (`/var/log/apache2/museum.org/`, step 0) with its `/etc/logrotate.d/dedalo_museum_org_web`, and (v1 only) the v1 log's
 `/etc/logrotate.d/dedalo_museum_org_v1`; on nginx with `"nginx_map": "conf_d"`, the host-wide media map include;
-on an SELinux host, the file contexts and the v2 port label
+on an SELinux host, the file contexts
 ([RHEL, Rocky and Alma](publication_host_rhel.md)).
 
 Root runs `provision check` and `provision apply` through its own copy of `install.sh`, never
@@ -620,7 +651,9 @@ belong to root, with every directory above them and every file below `agent_dir`
 other account can change them. It then writes
 `/var/lib/dedalo_publication_host_init/museum_org/kept/install.sh`, root's alone, and runs no
 Bun. Every later run of that copy reads `agent_dir` and `bun_bin` from the declaration again: after
-a Bun upgrade, change `bun_bin` in the declaration and the next `check` or `apply` uses the new Bun.
+a Bun upgrade, change `bun_bin` in the declaration and the next `check` or `apply` uses the new Bun
+(where fapolicyd runs, a Bun in a new directory needs
+[one step more](publication_host_operations.md#upgrading-a-sites-bun)).
 From then on, re-runs, `check` and `apply` go through that copy, which repeats the same check
 before Bun runs any of the agent's code. Run `--keep` again after you copy new agent code
 ([upgrading the agent's code](publication_host_operations.md#upgrading-the-agents-code)): when
@@ -628,7 +661,8 @@ the code's `install.sh` differs from the kept one, it replaces the kept one and 
 sha256 sums; when they are the same, it says so and changes nothing. The copy is written to
 disk before it replaces the old one, so a power cut leaves the old copy or the new one. A copy
 that does not end with its last line (an empty or cut-off file) refuses to run, and `--keep`
-never keeps one. `check` and `apply` take nothing after them. `bun run provision check` and `bun run provision apply`, run from the code
+never keeps one. `apply` takes nothing after it, and
+`check` only `--exit-code` (exit code 1 when something is to do). `bun run provision check` and `bun run provision apply`, run from the code
 directory with the site's Bun, are for development: they run that code without the check.
 
 On a fresh host, `check` lists one `would: …` line per change and ends with *N action(s)
@@ -648,9 +682,10 @@ them by hand. Run `apply`, then `check` again.
 service runs from with that service's own user and groups, the way systemd starts it: the
 agent with `Group=` `engine_group` on one machine (its own primary group on two) plus its
 supplementary groups, v2 with `v2.group`, v1 with its user's groups as `id -G` lists them.
-The agent must traverse every directory above `agent_dir` and read its whole tree (step 1);
-the agent and v2 must read and execute `bun_bin`, and the agent `php_bin`; all three must
-traverse every directory above the state root (step 0). Each refusal names the account, the
+The agent and v2 must traverse every directory above root's copy of the agent's code and Bun
+(`/var/lib/dedalo_publication_host/_host/runtime/museum_org/`); they never read `agent_dir` or
+`bun_bin`, which only root does. The agent must also read and execute `php_bin` **(v1 only)**, and
+all three must traverse every directory above the state root (step 0). Each refusal names the account, the
 path and the narrowest `chmod`, applied to the permission class the kernel checks for that
 account (owner, group or other). Only the mode bits count: an ACL that would grant access is
 not read, so `check` may refuse a path that would work, never accept one that would not. If
@@ -690,7 +725,8 @@ gives up after 5 starts in 300 seconds (*Start request repeated too quickly*). A
 systemctl reset-failed dedalo-publication-host-museum_org && systemctl restart dedalo-publication-host-museum_org
 ```
 
-The same applies to the v2 service once it runs.
+The v2 service needs no such reset: a start is accepted again at most 40 seconds after a crash
+loop began.
 
 **Only a declaration that root alone can change is acted on.** Root grants permissions
 from the declaration (the polkit rule, the units, the accounts they name), so
@@ -717,29 +753,29 @@ overwriting it.
 
 ### 5. Create the API configuration files
 
-**On:** the publication host · **As:** `root`, after step 4 (the `shared/` directories exist
-only after `apply`)
+**On:** the publication host · **As:** `root`, after step 4 (the directories exist only after
+`apply`)
 
-**Changes:** `/home/museum.org/dedalo/publication_api/v2/shared/v2.env` and, for v1 only,
+**Changes:** `/etc/dedalo_publication_host/museum_org/v2.env` and, for v1 only,
 `/home/museum.org/dedalo/publication_api/v1/shared/server_config_api.php`.
 
 `provision apply` does not write the configuration of the Publication APIs (the
 [guided install](publication_host_init.md) does, asking for the secrets on its terminal), and the agent
-cannot: the `shared/` directories belong to root. Until each file exists, installing a
+cannot: the directories they are in belong to root. Until each file exists, installing a
 release of that API is refused with `shared_config_missing`. Create the file of each API you
 install. On two machines, copy the sample files from the work system's checkout first.
 
-**v2.** The environment the v2 service reads, owned by root and readable by the v2 group
-only:
+**v2.** The environment the v2 service reads, owned by root and readable by root
+alone (systemd reads it and gives the service its values):
 
 ```bash
 # publication host, as root
-install -o root -g museum_org_api -m 0640 \
+install -o root -g root -m 0600 \
   /opt/dedalo/master_dedalo/publication/server_api/v2/.env.example \
-  /home/museum.org/dedalo/publication_api/v2/shared/v2.env
+  /etc/dedalo_publication_host/museum_org/v2.env
 ```
 
-Edit `publication_api/v2/shared/v2.env`: the `DB_*` keys name the site's read-only MariaDB
+Edit `/etc/dedalo_publication_host/museum_org/v2.env`: the `DB_*` keys name the site's read-only MariaDB
 user; the other keys are in the
 [environment reference](../diffusion/publication_api/v2/deployment.md#environment-reference).
 `HOST`, `PORT` and `NODE_ENV` are set by the service after the file is read, so their values
@@ -753,7 +789,7 @@ the web server's group, so it belongs to `museum_org_v1` and is readable by it a
 
 ```bash
 # publication host, as root
-install -o museum_org_v1 -m 0400 \
+install -o museum_org_v1 -g root -m 0400 \
   /opt/dedalo/master_dedalo/publication/server_api/v1/config_api/sample.server_config_api.php \
   /home/museum.org/dedalo/publication_api/v1/shared/server_config_api.php
 ```
@@ -786,9 +822,9 @@ neither, the install is refused with `shared_config_missing`.
 
 ```bash
 # publication host, as root
-stat -c '%U:%G %a %n' /home/museum.org/dedalo/publication_api/v2/shared/v2.env \
+stat -c '%U:%G %a %n' /etc/dedalo_publication_host/museum_org/v2.env \
   /home/museum.org/dedalo/publication_api/v1/shared/server_config_api.php
-# root:museum_org_api 640 …/v2.env
+# root:root 600 …/v2.env
 # museum_org_v1:root 400 …/server_config_api.php
 ```
 
@@ -1095,7 +1131,7 @@ Alias /dedalo/publication/server_api/v1 /home/museum.org/dedalo/publication_api/
     # Inside <If>: <If> merges after the server-wide FilesMatch section of EL's php.conf, so ours wins here.
     <FilesMatch "\.ph(?:ar|p|tml)$">
         <If "-f %{REQUEST_FILENAME}">
-            SetHandler "proxy:unix:/run/php/dedalo-museum_org-v1.sock|fcgi://localhost"
+            SetHandler "proxy:unix:/run/php/dedalo-museum_org-v1-php8.3.sock|fcgi://localhost"
         </If>
     </FilesMatch>
 </Directory>
@@ -1157,7 +1193,7 @@ the FPM install, see [RHEL, Rocky and Alma](publication_host_rhel.md)):
 [dedalo_museum_org_v1]
 user = museum_org_v1
 ; group: the user's primary group (FPM's default when unset).
-listen = /run/php/dedalo-museum_org-v1.sock
+listen = /run/php/dedalo-museum_org-v1-php8.3.sock
 listen.owner = www-data
 listen.group = www-data
 listen.mode = 0660
@@ -1204,7 +1240,7 @@ apache2ctl configtest && systemctl reload apache2     # RHEL: apachectl configte
 
 **Success:** `configtest` prints *Syntax OK*, and `provision check museum_org` reports no
 missing reference. The APIs answer only after step 10's first push: until then the v2 proxy
-answers 503 and (v1 only) `v1/current` does not exist.
+answers 503 and (v1 only) `v1/links/current` does not exist.
 
 ### 10. First use: rules, releases, public check
 
@@ -1220,7 +1256,8 @@ build* of its own files when it runs from a git checkout
 host's row, in this order:
 
 1. **Apply media rules.** Success: the *Media rules* row is green, with the expected and the
-   reported hash equal.
+   reported hash equal. On a host whose media mode is `none` there are no rules to apply: the
+   button is disabled, and **First use** shows the step as *Not applicable* and goes on.
 2. **Push API releases.** Success: the *API v1* and *API v2* rows show the release (on a
    v2-only host the *API v1* row says *Not served*, which is not a fault), and
    `systemctl status dedalo-publication-api-v2-museum_org` shows the v2 service running.
@@ -1272,7 +1309,7 @@ You choose the rest, and each instance needs its own:
 | --- | --- |
 | `agent_user`, `v1.user`, `v2.user` | permissions are granted by user, and the v1 user is the only one that can read its site's v1 configuration ([who owns what](publication_host_concepts.md#who-owns-and-runs-what)). Two instances sharing a user could each change the other's media rules and API releases, so a flaw in one would reach the other |
 | `v2.group` | it reads the v2 API configuration, which holds that API's settings |
-| `v2.unit` | two v2 services cannot have one name. (v2 has no port: each instance's v2 listens on its own unix socket, `/run/dedalo_publication_v2/<instance>/live/v2.sock`, named after the instance, so two instances never share one.) The v2 unit name must not be another instance's web-server or agent unit name either: the instance's v2 unit file would replace that unit |
+| `v2.unit` | two v2 services cannot have one name. (v2 has no port: each instance's v2 listens on its own unix socket, `/run/dedalo_publication_v2/<instance>/live/v2.sock`, named after the instance, so two instances never share one.) The v2 unit name must not be another instance's web-server or agent unit name either: the instance's v2 unit file would replace that unit. To change it on a working host, retire the old service first: `apply` refuses the new name while the old unit file is there, and prints the commands |
 | `listen` port (two machines) | two agents cannot listen on one address and port |
 | `state_root`, and a `copy` media root | each instance writes only its own directories |
 | `site.domain` | one site, one instance |

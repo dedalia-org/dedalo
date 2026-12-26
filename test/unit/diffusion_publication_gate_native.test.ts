@@ -40,6 +40,7 @@ import {
 	type RunContext,
 	resolveGate,
 	resolvePublication,
+	__test as resolverInternals,
 } from '../../src/diffusion/resolve/resolver.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
 import { cleanScratchRecord, createScratchRecord } from '../helpers/test_data.ts';
@@ -123,15 +124,36 @@ describe('a publication decision is never silent', () => {
 		expect(await resolveGate(ctx, RECORD)).toEqual({ status: 'publish' });
 	});
 
-	test('the failure reaches the operator-facing error list, not just the log', async () => {
-		// A console line is not a record: journald rotates. processRecord must put
-		// the failure into the batch errors — the job's error list is the
-		// operator's ONLY view of a partial publication.
-		const source = readFileSync(join(REPO_ROOT, 'src/diffusion/resolve/resolver.ts'), 'utf8');
-		expect(source).toContain('PUBLICATION_GATE_ERROR_FIELD');
-		expect(source).toMatch(/if \(gate\.failure !== undefined\) \{[\s\S]{0,400}errors\.push\(/);
-		expect(source).toContain('REMOVED from the public site');
-	});
+	test.each(['sql', 'rdf'] as const)(
+		'%s: the failure reaches the operator-facing error list, not just the log',
+		async (path) => {
+			// A console line is not a record: journald rotates. The job's error list is the
+			// operator's ONLY view of a partial publication (RDA-1559: each path driven whole).
+			const section = { sectionTipo: 'test2', tableName: 't', tableTipo: 'tb1', fields: [] };
+			const run = (ctx: RunContext) =>
+				path === 'sql'
+					? resolverInternals.processRecord(ctx, section, RECORD, 0)
+					: resolverInternals.processRdfRecord(ctx, section, RECORD);
+			const failed = await run(contextWith(true));
+			expect(failed.record.status).toBe('unpublish');
+			expect(failed.errors).toMatchObject([
+				{
+					sectionTipo: RECORD.section_tipo,
+					sectionId: RECORD.section_id,
+					fieldId: '(publication gate)',
+					message: expect.stringContaining('REMOVED from the public site'),
+				},
+			]);
+			// control: a curator's decision to unpublish reports nothing
+			const decided = await run(
+				contextWith(false, {
+					sectionPublishableOverride: new Map([['test2', false]]),
+				} as Partial<RunContext>),
+			);
+			expect(decided.record.status).toBe('unpublish');
+			expect(decided.errors).toEqual([]);
+		},
+	);
 });
 
 // The smallest tree the compiler will walk: one sql element → database →
@@ -280,7 +302,7 @@ describe('a retired parser spelling is reported, not silently dropped', () => {
 		// A free-text message alone would be unreportable: the run report groups by
 		// reason, so a new degradation kind has to be declared, not improvised.
 		const types = readFileSync(join(REPO_ROOT, 'src/diffusion/plan/types.ts'), 'utf8');
-		expect(types).toMatch(/reason: 'dangling_ddo_tipo' \| 'retired_parser_spelling';/);
+		expect(types).toMatch(/reason: 'dangling_ddo_tipo' \| 'retired_parser_spelling'/);
 	});
 });
 

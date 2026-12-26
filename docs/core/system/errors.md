@@ -100,8 +100,7 @@ A failure:
     "message": "Insufficient permissions",
     "label_key": "no_access_page",
     "retryable": false
-  },
-  "csrf_token": "…"
+  }
 }
 ```
 
@@ -168,7 +167,8 @@ What reaches the wire is decided in one place, `toErrorBody`, and only these fou
    serialized. An `internal.*` failure never echoes the exception it wrapped.
 4. **`debug`** — `{exception, stack, coordinates, cause_chain}` — appears only when the
    installation runs with `DEDALO_DEBUG_API_ERRORS=true`. The literal `debug` exists in
-   exactly one source file, the converter, and one schema.
+   exactly one source file, the converter, and one schema. Only the answer itself carries it:
+   an error inside a tool's result, a job or a report never does, because those are stored.
 
 !!! warning "`DEDALO_DEBUG_API_ERRORS` is a development switch"
     It puts stack traces and record coordinates on the wire. Leave it off in production;
@@ -313,19 +313,17 @@ list, a code that does not carry the key, or a sentence other than the declared 
 becomes `internal.invariant`, so a mistake is loud instead of a detail silently dropped.
 This holds for a refusal the handler throws and for a failure envelope it returns. A
 refusal the tool *embeds* in its answer instead (the per-item errors of a batch) goes
-through `toolErrorBody(tool, action, error)`, which makes the same check and logs the
-refusal it replaces — a tool that declares reasons names none of the converter's body
-builders (`toErrorBody`, `toErrorEnvelope`, `toStructuredErr`, `toFailureRecord`,
-`toStreamFrame`) at all.
+through `toolErrorBody(tool, action, error)`, which makes the same check, logs the error and
+puts the request id of that log line on the body. A tool that declares no reasons may call
+`reportIssue` instead. No tool names the converter's own body builders (`toErrorBody`,
+`toErrorEnvelope`, `toStructuredErr`, `toFailureRecord`, `toStreamFrame`): they log nothing.
 
 !!! warning "`tool.source_unavailable` is retryable"
-    The browser transport resends a retryable error, and a mutating action's first
-    attempt leaves an *ambiguous* reservation under its idempotency key, so the resend is
-    answered `idempotency.outcome_unknown` and the user never sees your reason. Refuse
-    with `tool.source_unavailable` from a [read-only action](../../development/tools/server_contract.md#read-only-actions-readonly-true)
-    called with the literal `retries: 1`; from any other action pick a code that is not
-    retryable (`tool.unsupported_target`, `request.invalid_options`), or pass `retries: 1`
-    on that `tool_request(` call.
+    The browser transport resends a retryable error, except when the answer says
+    `idempotency_spent: true`. A failure thrown by a mutating action says it, so your reason
+    is shown at once and nothing is resent. A [read-only action](../../development/tools/server_contract.md#read-only-actions-readonly-true)
+    has no idempotency key, so call it with the literal `retries: 1`: otherwise the
+    transport runs it again, up to five times, before the user reads the reason.
 
 In the browser, `data_manager` stamps `ApiError.tool` from the `tool_request` it sent, the
 tool registers its `reason_*` labels when it builds, and `error_text` resolves **tool label
@@ -358,7 +356,7 @@ already rotting. The tests that hold this subsystem:
 | --- | --- |
 | `error_registry_native` | the registry is coherent — grammar, a label for every code, label placeholders equal to `details_keys`, status matching category, family totality. |
 | `error_envelope_native`, `error_converter_native` | the two envelope shapes and the disclosure ladder. |
-| `dispatch_error_native` | the chokepoint — registry status, `ok:false` implying non-2xx, `Retry-After`, `csrf_token` on both outcomes, a non-envelope handler body refused. |
+| `dispatch_error_native` | the chokepoint — registry status, `ok:false` implying non-2xx, `Retry-After`, `csrf_token` on a success and on `auth.csrf_failed` only, a non-envelope handler body refused. |
 | `error_taxonomy_tripwire` | the whole tree only speaks through the registry: no hand-built failure bodies, no orphan codes, every client-spoken code resolving. |
 | `error_throw_ratchet` | untyped throws may only shrink, and the zero-tier directories stay at zero. |
 | `client_error_contract_tripwire` | the client half — one transport, no second fetch wrapper, no reader of the retired keys. |

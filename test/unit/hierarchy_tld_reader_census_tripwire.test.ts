@@ -78,6 +78,12 @@ const EQUALS_SITES: Readonly<Record<string, number>> = {
 	'src/core/install/hierarchy_activate.ts': 1, // findHierarchyByTld
 	'src/core/ontology/teardown_scope.ts': 1, // anotherRegistryRowDeclaresTld
 	'src/core/ts_object/term_resolver.ts': 1, // getMainLang
+	// The ontology35 registry: its hierarchy6 is an ordinary saveable field (RDA-360).
+	'src/core/ts_object/search.ts': 1, // getMainOrder
+	'src/core/ontology/ontology_write.ts': 1, // getOntologyMainFromTld
+	'src/core/ontology/ontology_delete.ts': 1, // the teardown's row lock
+	'src/core/ontology/hierarchy_provision.ts': 1, // the provisioning's row lock
+	'src/core/ontology/hierarchy_state.ts': 1, // lockTeardownRows
 	'src/core/test_data/synthetic_hierarchy_fixture.ts': 2, // the fixture teardown (select + delete)
 };
 
@@ -95,9 +101,6 @@ const UNTRIMMED_EXEMPT: Readonly<Record<string, { count: number; reason: string 
 	},
 };
 
-const ENGINE_MINTED =
-	'exact containment on an ontology35 registry row: its hierarchy6 is ENGINE-MINTED, normalised at mint (ontology_registry_mint_tld_normalized_native), and the probe keeps the GIN index; the TLD compared is normalised first';
-
 /** Every file that mentions the TLD tipo, at its exact count, with what it does with it. */
 const READERS: Readonly<Record<string, { mentions: number; role: string }>> = {
 	'src/core/ontology/ontology_tipos.ts': {
@@ -105,20 +108,20 @@ const READERS: Readonly<Record<string, { mentions: number; role: string }>> = {
 		role: 'the definitions: HIERARCHY_TLD and its SQL normaliser',
 	},
 	'src/core/ontology/hierarchy_state.ts': {
-		mentions: 7,
-		role: 'every judge reads through hierarchyTld; one detail sentence names the tipo; one engine-minted ontology35 containment (lockTeardownRows)',
+		mentions: 6,
+		role: 'every judge reads through hierarchyTld; one detail sentence names the tipo',
 	},
 	'src/core/ontology/hierarchy_provision.ts': {
-		mentions: 3,
-		role: `Generate reads through hierarchyTld; one error sentence names the tipo; ${ENGINE_MINTED}`,
+		mentions: 2,
+		role: 'Generate reads through hierarchyTld; one error sentence names the tipo',
 	},
 	'src/core/ontology/hierarchy_census.ts': {
 		mentions: 2,
 		role: 'rowKeys reads through hierarchyTld; one reason sentence names the tipo',
 	},
 	'src/core/ontology/ontology_delete.ts': {
-		mentions: 2,
-		role: `readRegistryTld reads through hierarchyTld; ${ENGINE_MINTED}`,
+		mentions: 1,
+		role: 'readRegistryTld reads through hierarchyTld',
 	},
 	'src/core/ontology/ontology_state.ts': {
 		mentions: 1,
@@ -129,8 +132,12 @@ const READERS: Readonly<Record<string, { mentions: number; role: string }>> = {
 		role: 'the export of the registry reads through hierarchyTld',
 	},
 	'src/core/ontology/ontology_write.ts': {
-		mentions: 3,
-		role: `two writes of the minted value; getMainTld reads an ENGINE-MINTED ontology35 row (lower-cased); ${ENGINE_MINTED}`,
+		mentions: 2,
+		role: 'two writes of the minted value; getMainTld reads through hierarchyTld',
+	},
+	'src/core/area_maintenance/widgets/root_profile_grants.ts': {
+		mentions: 2,
+		role: 'the registry SELECT returns the raw value; grantsByHierarchy reads it through hierarchyTld',
 	},
 	'src/core/area_maintenance/widgets/export_hierarchy.ts': {
 		mentions: 2,
@@ -152,10 +159,6 @@ const READERS: Readonly<Record<string, { mentions: number; role: string }>> = {
 	'src/core/test_data/test_corpus/ensure.ts': {
 		mentions: 1,
 		role: 'suite fixture WRITE of a canonical TLD (marked suite DB only)',
-	},
-	'src/core/ts_object/search.ts': {
-		mentions: 1,
-		role: ENGINE_MINTED,
 	},
 };
 

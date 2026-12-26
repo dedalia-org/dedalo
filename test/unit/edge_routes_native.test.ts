@@ -7,8 +7,9 @@
  *     door's class — `no-store` on every refusal and every `no-store` door's success,
  *     never `no-store` on a `revalidate` door's success. The witness map is typed
  *     complete over the table's ids (a door added without a witness does not compile),
- *     and every door has a SUCCESS witness or a named reason in OK_EXEMPT (a refusal
- *     alone cannot measure a class: every refusal is no-store). The process-level 500
+ *     and every door has a SUCCESS witness here, or a gate in MEASURED_IN that calls
+ *     `measureEdgeSuccess` for it (a refusal alone cannot measure a class: every refusal
+ *     is no-store). The staged upload's success also keeps its own sandbox CSP. The process-level 500
  *     (`jsonErrorResponse`) is measured here; the holding listener's 503 in
  *     ops_health_db_down (it needs a booted server that cannot read its database). Red before Q4.1: the raw/environment
  *     views, the counters, the upload and tag endpoints and the tile proxy answered
@@ -26,10 +27,14 @@
  *     origin. The allowlist is read once at boot, so this leg boots a child with one
  *     configured (the serve_ontology_widget pattern); red before Q4.1 (those refusals
  *     were built before the CORS headers were attached).
+ *  E. THE MASTER DOORS, SERVED: a child booted as an ontology + code master serves one
+ *     file of each kind, and the answers carry the header set and `no-store`.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { resolve } from 'node:path';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { vendoredHierarchyTlds } from '../../scripts/lib/hierarchy_allowlist.ts';
 import { config } from '../../src/config/config.ts';
 import { HIERARCHY_EXPORT_URL_PREFIX } from '../../src/core/area_maintenance/widgets/export_hierarchy.ts';
 import { CLIENT_LIB_URL_PREFIX } from '../../src/core/client_libs/serving.ts';
@@ -43,17 +48,23 @@ import {
 	UNROUTED_POLICY,
 } from '../../src/core/edge/routes.ts';
 import { SEED_BUILD_URL_PREFIX } from '../../src/core/install/seed_build_download.ts';
+import { stagingDir } from '../../src/core/media/ingest/add_file.ts';
 import { STAGED_URL_PREFIX } from '../../src/core/media/ingest/staged_files.ts';
 import { AI_MODEL_URL_PREFIX } from '../../src/core/model_store/model_store.ts';
+import { getServerState, setServerState } from '../../src/core/resolve/server_state.ts';
 import {
 	createSession,
 	destroySession,
+	getSession,
 	SESSION_COOKIE,
 } from '../../src/core/security/session_store.ts';
 import { toolHttpRouteFor } from '../../src/core/tools/loader.ts';
 import { CODE_RELEASE_URL_PREFIX } from '../../src/core/update/code_serving.ts';
 import { createRequestContext, handleRequest, jsonErrorResponse } from '../../src/server.ts';
 import { EXPORT_ARTIFACT_URL_PREFIX } from '../../tools/tool_export/server/download.ts';
+import { expectEdgeShape, measureEdgeSuccess } from '../helpers/edge_shape.ts';
+import { removeScratchDir, scratchDir } from '../helpers/scratch_dir.ts';
+import { stripComments } from '../helpers/strip_comments.ts';
 import { cleanScratchRecord, createScratchRecord } from '../helpers/test_data.ts';
 
 const { cacheControlFor } = finalizeTest;
@@ -61,20 +72,72 @@ const { EDGE_ROUTE_IDS, MAP_TILE_PATH, edgePrecedenceProblems } = routesTest;
 
 const ROOT = resolve(import.meta.dir, '../..');
 
+const VENDORED_TLDS = vendoredHierarchyTlds();
+
 const tokens: string[] = [];
-function rootCookie(): string {
+function rootSession(): { cookie: string; csrf: string } {
 	const token = createSession(-1, 'root', true);
 	tokens.push(token);
-	return `${SESSION_COOKIE}=${token}`;
+	return { cookie: `${SESSION_COOKIE}=${token}`, csrf: getSession(token)?.csrfToken ?? '' };
 }
+const rootCookie = (): string => rootSession().cookie;
 // A record this gate BUILDS (the raw view's success witness): a scratch test3 row, swept after.
 const RAW_SCRATCH_ID = 990412;
+
+// THE FILES the served doors answer with, all in the suite's own media root / a scratch store.
+const MEDIA_REL = 'image/thumb/0/zz_edge_routes_1.jpg';
+const STAGED_KEY = 'zz_edge_routes';
+const UPLOAD_KEY = 'zz_edge_upload';
+const MODEL = 'fixture-org/zz-edge-model';
+/** An active document: what the staged door's own sandbox exists for. */
+const STAGED_SVG =
+	'<svg xmlns="http://www.w3.org/2000/svg"><script>document.title="ran"</script></svg>';
+const TINY_PNG = Buffer.from(
+	'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+	'base64',
+);
+const planted: string[] = [];
+let modelStore = '';
+const priorModelStore = process.env.DEDALO_AI_MODEL_STORE;
+const priorMediaRoute = process.env.MEDIA_DEV_ROUTE_ENABLED;
+let priorMediaMode: ReturnType<typeof getServerState>['media_access_mode'];
+
+function plant(path: string, bytes: string): void {
+	mkdirSync(dirname(path), { recursive: true });
+	writeFileSync(path, bytes);
+	planted.push(path);
+}
+
+function restoreEnv(key: string, value: string | undefined): void {
+	if (value === undefined) delete process.env[key];
+	else process.env[key] = value;
+}
+
 beforeAll(async () => {
 	await createScratchRecord('test3', RAW_SCRATCH_ID);
+	const mediaRoot = config.media.rootPath;
+	if (mediaRoot === null) throw new Error('the suite arms a media root (test/preload)');
+	plant(join(mediaRoot, MEDIA_REL), 'fake-media-bytes');
+	plant(join(stagingDir(-1, STAGED_KEY), 'active.svg'), STAGED_SVG);
+	modelStore = scratchDir('edge_models');
+	plant(join(modelStore, MODEL, 'config.json'), '{"model_type":"mine"}');
+	process.env.DEDALO_AI_MODEL_STORE = modelStore;
+	// The media fallback answers where protection is off and the flag unset.
+	priorMediaMode = getServerState().media_access_mode;
+	setServerState({ media_access_mode: false });
+	process.env.MEDIA_DEV_ROUTE_ENABLED = '';
 });
 afterAll(async () => {
 	for (const token of tokens) destroySession(token);
 	await cleanScratchRecord('test3', RAW_SCRATCH_ID);
+	setServerState({ media_access_mode: priorMediaMode ?? null });
+	restoreEnv('MEDIA_DEV_ROUTE_ENABLED', priorMediaRoute);
+	restoreEnv('DEDALO_AI_MODEL_STORE', priorModelStore);
+	for (const path of planted) rmSync(path, { force: true });
+	for (const key of [STAGED_KEY, UPLOAD_KEY]) {
+		rmSync(stagingDir(-1, key), { recursive: true, force: true });
+	}
+	removeScratchDir(modelStore);
 });
 
 function request(path: string, init: RequestInit & { cookie?: string } = {}): Request {
@@ -89,6 +152,8 @@ interface Witness {
 	readonly make: () => Request;
 	/** `ok` = a 2xx/3xx is expected; `refusal` = a ≥ 400. */
 	readonly kind: 'ok' | 'refusal';
+	/** What this door's own handler adds to the edge shape. */
+	readonly also?: (response: Response) => void;
 }
 
 const tagUrl = (id: string) => `/dedalo/core/component_text_area/tag/?id=${encodeURIComponent(id)}`;
@@ -105,6 +170,11 @@ const WITNESSES: Record<EdgeRouteId, readonly Witness[]> = {
 			name: 'anonymous media file',
 			make: () => request(`/dedalo/${config.mediaDir}/image/zz_edge/none.jpg`),
 			kind: 'refusal',
+		},
+		{
+			name: 'a session, a media file this gate planted',
+			make: () => request(`/dedalo/${config.mediaDir}/${MEDIA_REL}`, { cookie: rootCookie() }),
+			kind: 'ok',
 		},
 	],
 	tool_assets: [
@@ -152,12 +222,21 @@ const WITNESSES: Record<EdgeRouteId, readonly Witness[]> = {
 	labels: [{ name: 'the catalog', make: () => request('/api/v1/labels?lang=lg-eng'), kind: 'ok' }],
 	text_area_tag: [
 		{ name: 'a malformed tag id', make: () => request(tagUrl('zz-not-a-tag')), kind: 'refusal' },
+		{ name: 'a drawn badge', make: () => request(tagUrl('[index-n-5]')), kind: 'ok' },
 	],
 	hierarchy_export: [
 		{
 			name: 'anonymous',
 			make: () => request(`${HIERARCHY_EXPORT_URL_PREFIX}zz1.copy.gz`),
 			kind: 'refusal',
+		},
+		{
+			name: 'root, a vendored dump',
+			make: () =>
+				request(`${HIERARCHY_EXPORT_URL_PREFIX}${VENDORED_TLDS[0]}1.copy.gz`, {
+					cookie: rootCookie(),
+				}),
+			kind: 'ok',
 		},
 	],
 	seed_build: [
@@ -183,6 +262,11 @@ const WITNESSES: Record<EdgeRouteId, readonly Witness[]> = {
 			make: () => request(`${CLIENT_LIB_URL_PREFIX}zz_none/x.js`),
 			kind: 'refusal',
 		},
+		{
+			name: 'a registered library file',
+			make: () => request(`${CLIENT_LIB_URL_PREFIX}pdfjs/build/pdf.mjs`),
+			kind: 'ok',
+		},
 	],
 	ai_model: [
 		{
@@ -190,10 +274,26 @@ const WITNESSES: Record<EdgeRouteId, readonly Witness[]> = {
 			make: () => request(`${AI_MODEL_URL_PREFIX}zz/config.json`),
 			kind: 'refusal',
 		},
+		{
+			name: 'a session, a planted model file',
+			make: () => request(`${AI_MODEL_URL_PREFIX}${MODEL}/config.json`, { cookie: rootCookie() }),
+			kind: 'ok',
+		},
 	],
 	entry_redirect: [{ name: 'the root', make: () => request('/'), kind: 'ok' }],
 	staged_upload: [
 		{ name: 'anonymous', make: () => request(`${STAGED_URL_PREFIX}zz/x.jpg`), kind: 'refusal' },
+		{
+			name: 'its uploader, an active .svg',
+			make: () => request(`${STAGED_URL_PREFIX}${STAGED_KEY}/active.svg`, { cookie: rootCookie() }),
+			kind: 'ok',
+			// Unverified bytes: the handler's sandbox, not the application's CSP the exit
+			// would fill in its absence.
+			also: (response) => {
+				expect(response.headers.get('Content-Security-Policy')).toBe("default-src 'none'; sandbox");
+				expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+			},
+		},
 	],
 	tool_http: [
 		{
@@ -231,6 +331,24 @@ const WITNESSES: Record<EdgeRouteId, readonly Witness[]> = {
 			},
 			kind: 'refusal',
 		},
+		{
+			name: 'a session with its CSRF token stages a file',
+			make: () => {
+				const { cookie, csrf } = rootSession();
+				const form = new FormData();
+				form.set('key_dir', UPLOAD_KEY);
+				form.set('file_name', 'dot.png');
+				form.set('chunked', 'false');
+				form.set('file_to_upload', new Blob([TINY_PNG], { type: 'image/png' }), 'dot.png');
+				return request('/api/v1/json', {
+					method: 'POST',
+					body: form,
+					cookie,
+					headers: { 'x-dedalo-csrf-token': csrf },
+				});
+			},
+			kind: 'ok',
+		},
 	],
 	api: [
 		{
@@ -257,47 +375,30 @@ const WITNESSES: Record<EdgeRouteId, readonly Witness[]> = {
 };
 
 /**
- * The doors with no SUCCESS witness, each with why. A refusal is no-store whatever the
- * door's class, so these doors' classes are measured only where a success is named.
+ * The doors whose SUCCESS needs another gate's situation, and the gate that measures it.
+ * Not a reason in prose: that file must CALL `measureEdgeSuccess('<door>', …)` (or
+ * `measureHandlerSuccess`) on a real answer — a gate that is named and measures nothing
+ * is red (RDA-1562).
  */
-const OK_EXEMPT: Partial<Record<EdgeRouteId, string>> = {
-	dev_media: 'a media file under the suite root plus a live session: media_serving.test.ts',
-	map_tile:
-		"needs a configured geo source and a stubbed provider: map_tile_proxy_native's routed leg",
-	text_area_tag:
-		"a tag the principal may read on a built record: non_dispatch_session_gate_native's",
-	hierarchy_export: 'a built hierarchy dump on disk: export_hierarchy_export_native',
-	seed_build: 'a compiled seed artifact on disk: seed_build_download_native',
-	ontology_io: 'a staged ontology file on disk: ontology_io_dir_default_native',
-	code_release: 'a signed release on disk: code_serving.test.ts',
-	client_lib: 'a vendored library built on disk: client_libs_tripwire',
-	ai_model: 'a downloaded model on disk and a session: ai_model_store.test.ts',
-	staged_upload: "a staged upload under the session's user: media_upload.test.ts",
-	tool_http: "a built export artifact owned by the session: export_artifact_download_native's",
-	api_preflight: 'needs a booted CORS allowlist: measured in D',
-	api_upload: 'an authorized multipart upload: media_upload_endpoint.test.ts',
+const MEASURED_IN: Partial<Record<EdgeRouteId, string>> = {
+	// a configured geo source and a stubbed provider
+	map_tile: 'test/unit/map_tile_proxy_native.test.ts',
+	// a finished seed build (its real directory is the private one)
+	seed_build: 'test/unit/seed_build_download_native.test.ts',
+	// legs E and D of this file: a child booted as a master / with a CORS allowlist
+	ontology_io: 'test/unit/edge_routes_native.test.ts',
+	code_release: 'test/unit/edge_routes_native.test.ts',
+	api_preflight: 'test/unit/edge_routes_native.test.ts',
+	// a built export artifact owned by the session
+	tool_http: 'test/unit/export_artifact_download_native.test.ts',
 };
 
-const HEADER_SET = [
-	'X-Content-Type-Options',
-	'X-Frame-Options',
-	'Referrer-Policy',
-	'Content-Security-Policy',
-];
-
-function expectEdgeShape(route: EdgeRoute | null, witness: string, response: Response): void {
-	for (const name of HEADER_SET) {
-		expect(response.headers.get(name), `${witness}: ${name}`).not.toBeNull();
-	}
-	expect(response.headers.get('X-Content-Type-Options')).toBe('nosniff');
-	const cache = response.headers.get('Cache-Control') ?? '';
-	if (response.status >= 400 || route === null || route.cache === 'no-store') {
-		expect(cache, `${witness}: a refusal / no-store door`).toMatch(/\bno-store\b/);
-		return;
-	}
-	expect(cache, `${witness}: a ${route.cache} door names its policy`).not.toBe('');
-	// A revalidate door's success is storable: no-store there is a class broken.
-	if (route.cache === 'revalidate') expect(cache, witness).not.toMatch(/\bno-store\b/);
+/** Does the gate at `path` CALL a measurement of door `id` (comments are not calls)? */
+async function measuresSuccess(path: string, id: EdgeRouteId): Promise<boolean> {
+	const code = stripComments(await Bun.file(join(ROOT, path)).text());
+	return ['measureEdgeSuccess', 'measureHandlerSuccess'].some((name) =>
+		code.replace(/\s/g, '').includes(`${name}('${id}',`),
+	);
 }
 
 /** The door that answers: the first matching one whose answer is not a decline. */
@@ -307,19 +408,26 @@ function firstMatch(method: string, pathname: string): EdgeRoute | null {
 
 describe('A. every door, success and refusal, leaves with the header set and its cache class', () => {
 	test('the witness map covers every door of the table', () => {
+		expect(VENDORED_TLDS.length).toBeGreaterThan(10); // FLOOR: the served dump is a real one
 		expect(Object.keys(WITNESSES).sort()).toEqual([...EDGE_ROUTE_IDS].sort());
 		expect(EDGE_ROUTES.map((route) => route.id)).toEqual([...EDGE_ROUTE_IDS]);
 	});
 
-	test('every door has a success witness XOR a named exemption', () => {
+	test('every door has a success witness XOR a gate that MEASURES its success', async () => {
 		const problems: string[] = [];
 		for (const id of EDGE_ROUTE_IDS) {
 			const hasOk = WITNESSES[id].some((witness) => witness.kind === 'ok');
-			const exempt = OK_EXEMPT[id] !== undefined;
-			if (hasOk === exempt)
+			const gate = MEASURED_IN[id];
+			if (hasOk === (gate !== undefined))
 				problems.push(`${id}: ${hasOk ? 'stale exemption' : 'no success witness'}`);
+			if (gate !== undefined && !(await measuresSuccess(gate, id)))
+				problems.push(`${id}: ${gate} never measures its success`);
 		}
 		expect(problems).toEqual([]);
+	});
+
+	test('CONTROL: a gate that only NAMES a door does not measure it', async () => {
+		expect(await measuresSuccess('test/unit/media_serving.test.ts', 'dev_media')).toBe(false);
 	});
 
 	test('the tool_http witness is a declared tool route (the tool answers, nothing declines)', async () => {
@@ -346,6 +454,7 @@ describe('A. every door, success and refusal, leaves with the header set and its
 					`${route.id}: ${witness.name}`,
 					response,
 				);
+				witness.also?.(response);
 				await response.body?.cancel();
 			}, 30000);
 		}
@@ -432,6 +541,7 @@ describe('C. precedence is declared and equals the computed overlaps', () => {
 			declines: false,
 			yieldsTo,
 			what: 'planted',
+			readDoor: { none: 'planted, answers nothing' },
 		});
 		expect(
 			edgePrecedenceProblems([door('labels', { prefix: '/a/' }), door('api', { prefix: '/a/b/' })]),
@@ -483,12 +593,25 @@ for (const [name, req] of Object.entries(cases)) {
 	const body = await res.clone().json().catch(() => null);
 	out[name] = { code: body?.error?.code ?? null, status: res.status, allow: res.headers.get('Access-Control-Allow-Origin'),
 		credentials: res.headers.get('Access-Control-Allow-Credentials'), vary: res.headers.get('Vary'),
-		nosniff: res.headers.get('X-Content-Type-Options'), cache: res.headers.get('Cache-Control') };
+		nosniff: res.headers.get('X-Content-Type-Options'), cache: res.headers.get('Cache-Control'),
+		headers: Object.fromEntries(res.headers) };
 	await res.body?.cancel();
 }
 console.log(JSON.stringify(out));
 process.exit(0);
 `;
+
+/** What a probe child reports of one answer. */
+interface Reported {
+	status: number;
+	headers: Record<string, string>;
+}
+
+/** The answer a child reported, as a Response the shape can be measured on. */
+function answered(reported: Reported | undefined): Response {
+	if (reported === undefined) throw new Error('the child reported no such answer');
+	return new Response(null, { status: reported.status, headers: reported.headers });
+}
 
 describe('D. CORS on every response of the API doors (P3-4)', () => {
 	test('the early refusals carry Access-Control-Allow-Origin for an allowed origin', () => {
@@ -513,6 +636,7 @@ describe('D. CORS on every response of the API doors (P3-4)', () => {
 				vary: string | null;
 				nosniff: string | null;
 				cache: string | null;
+				headers: Record<string, string>;
 			}
 		>;
 		const codes: Record<string, string> = {
@@ -533,6 +657,57 @@ describe('D. CORS on every response of the API doors (P3-4)', () => {
 			expect(answer?.cache, name).toMatch(/\bno-store\b/);
 		}
 		expect(out.preflight?.status).toBeLessThan(300);
+		measureEdgeSuccess('api_preflight', answered(out.preflight));
 		expect(out.preflight?.allow).toBe('https://client.example.org');
 	}, 60000);
+});
+
+/** Boot a child as an ontology + code master and answer what one served file of each carries. */
+const MASTER_PROBE = `
+const { handleRequest, createRequestContext } = await import('./src/server.ts');
+const out = {};
+for (const [name, path] of Object.entries({
+	ontology_io: '/dedalo/install/import/ontology/7.0/ontology.json',
+	code_release: '/dedalo/install/code/7.0.1/7.0.1.zip',
+})) {
+	const res = await handleRequest(new Request('http://localhost' + path), createRequestContext({}));
+	out[name] = { status: res.status, headers: Object.fromEntries(res.headers), body: await res.text() };
+}
+console.log(JSON.stringify(out));
+process.exit(0);
+`;
+
+describe('E. the master doors, served', () => {
+	const files = scratchDir('edge_master');
+	afterAll(() => removeScratchDir(files));
+
+	test('an ontology file and a release archive leave with the header set and no-store', () => {
+		const planted = {
+			ontology: join(files, 'io', '7.0', 'ontology.json'),
+			release: join(files, 'code', '7', '7.0', '7.0.1.zip'),
+		};
+		for (const path of Object.values(planted)) mkdirSync(dirname(path), { recursive: true });
+		writeFileSync(planted.ontology, '{"active_ontologies":[]}');
+		writeFileSync(planted.release, 'PK-not-a-real-zip');
+		const child = Bun.spawnSync([process.execPath, '-e', MASTER_PROBE], {
+			cwd: ROOT,
+			env: {
+				...process.env,
+				IS_AN_ONTOLOGY_SERVER: 'true',
+				ONTOLOGY_DATA_IO_DIR: join(files, 'io'),
+				IS_A_CODE_SERVER: 'true',
+				DEDALO_CODE_FILES_DIR: join(files, 'code'),
+			} as Record<string, string>,
+			stdout: 'pipe',
+			stderr: 'pipe',
+		});
+		const last = child.stdout.toString().trim().split('\n').pop() ?? '';
+		expect(last.startsWith('{'), child.stderr.toString().slice(-2000)).toBe(true);
+		const out = JSON.parse(last) as Record<string, Reported & { body: string }>;
+		// FLOOR: the planted bytes are what was served.
+		expect(out.ontology_io?.body).toBe('{"active_ontologies":[]}');
+		expect(out.code_release?.body).toBe('PK-not-a-real-zip');
+		measureEdgeSuccess('ontology_io', answered(out.ontology_io));
+		measureEdgeSuccess('code_release', answered(out.code_release));
+	}, 60_000);
 });

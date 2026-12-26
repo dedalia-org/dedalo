@@ -698,6 +698,28 @@ describe('the asker floor: no offered item ranks at or below the asker identity'
 		expect(info.files[0]?.channel).toBe('dev');
 	});
 
+	test('RDA-1735: a prerelease of a DATA release is not offered its nightly; one without a data step is', () => {
+		const ask = (updateData: boolean, clientRelease: string) =>
+			urls(
+				buildCodeUpdateInfo({
+					clientVersion: [7, 0, 1],
+					serverVersion: [7, 0, 1],
+					codeFilesDir: FLOOR_FILES,
+					publicBaseUrl: 'http://m',
+					info: { ...BASE_INFO },
+					catalog: catalogOf({ ...target(7, 0, 1), updateData } as never),
+					...OPTED_IN,
+					channel: 'dev',
+					clientRelease,
+				}),
+			);
+		const nightly = 'http://m/7.0.1/7.0.1-dev.zip';
+		expect(ask(true, '7.0.1-beta.1')).toEqual(['http://m/7.0.1/7.0.1.zip']);
+		expect(ask(false, '7.0.1-beta.1')).toContain(nightly);
+		// the nightly reinstalled over itself ran no data step: still offered
+		expect(ask(true, '7.0.1-dev')).toContain(nightly);
+	});
+
 	test('a legacy X.Y.Z.dev claim (pre-d803117865 builds) reads as X.Y.Z-dev on the dev channel', () => {
 		// anti-vacuity: unparsed it would be stable 7.0.1, and its nightly a downgrade
 		expect(

@@ -60,6 +60,11 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { config } from '../../config/config.ts';
 import { getComponentModel, getFlatValueFamily } from '../components/registry.ts';
+import {
+	canonicalizeStoredSectionId,
+	isSectionId,
+	type SectionId,
+} from '../concepts/section_id.ts';
 import { readMatrixRecord } from '../db/matrix.ts';
 import { sql } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
@@ -67,12 +72,13 @@ import { createDataCache } from '../ontology/cache_factory.ts';
 import { registerOntologyCacheClearer } from '../ontology/cache_invalidation.ts';
 import { hierarchyTldEqualsSql } from '../ontology/ontology_tipos.ts';
 import {
+	findRecordTable,
 	getColumnNameByModel,
 	getMatrixTableFromTipo,
 	getModelByTipo,
 	getTranslatableByTipo,
 } from '../ontology/resolver.ts';
-import { getSectionMap } from '../ontology/section_map.ts';
+import { getSectionMap, winningSectionMapScope } from '../ontology/section_map.ts';
 import { getTldFromTipo } from '../ontology/tld.ts';
 import { isEmptyDataItem } from '../resolve/data_item_emptiness.ts';
 import type { CellFrontier, CellValueResolveOptions } from '../resolve/relation_list.ts';
@@ -116,8 +122,6 @@ export interface TermText {
 }
 
 const NO_TEXT: TermText = Object.freeze({ text: '', untranslated: false });
-/** section_map::SCOPE_FALLBACK. */
-const SCOPE_FALLBACK = ['main', 'thesaurus', 'relation_list'];
 
 /**
  * A locator that identifies a node (plus optional decoration keys PHP appends).
@@ -186,47 +190,27 @@ export function invalidateNode(sectionTipo: string, sectionId: number): void {
 // section_map scope resolution (per-key chain walk).
 // ---------------------------------------------------------------------------
 
-/** Name of the first scope providing `key` (PHP resolve_key_scope, non-strict). */
-function resolveKeyScope(
-	map: Record<string, unknown>,
-	key: string,
+/** The section_map scope that supplies `term` (section_map.ts holds the ONE walk), or null. */
+async function termScope(
+	sectionTipo: string,
 	scope: string | null,
-): string | null {
-	const requested = scope ?? 'main';
-	const requestedNode = map[requested];
-	if (requestedNode !== null && typeof requestedNode === 'object' && key in requestedNode) {
-		return requested;
-	}
-	for (const candidate of SCOPE_FALLBACK) {
-		if (candidate === requested) continue;
-		const node = map[candidate];
-		if (node !== null && typeof node === 'object' && key in (node as Record<string, unknown>)) {
-			return candidate;
-		}
-	}
-	return null;
+): Promise<Record<string, unknown> | null> {
+	const map = await getSectionMap(sectionTipo);
+	return map === null ? null : winningSectionMapScope(map, scope ?? 'main', 'term');
 }
 
 /** Normalized list of `term` component tipos for the scope (PHP get_term_tipos). */
 export async function getTermTipos(sectionTipo: string, scope: string | null): Promise<string[]> {
-	const map = await getSectionMap(sectionTipo);
-	if (map === null) return [];
-	const winning = resolveKeyScope(map, 'term', scope);
-	if (winning === null) return [];
-	const value = (map[winning] as Record<string, unknown>).term;
-	if (value === null || value === undefined) return [];
-	if (Array.isArray(value)) return value.filter((v): v is string => typeof v === 'string');
-	return typeof value === 'string' ? [value] : [];
+	const value = (await termScope(sectionTipo, scope))?.term;
+	return (Array.isArray(value) ? value : [value]).filter(
+		(v): v is string => typeof v === 'string' && v !== '',
+	);
 }
 
 /** The separator from the SAME scope that supplied `term` (PHP get_fields_separator). */
 async function getFieldsSeparator(sectionTipo: string, scope: string | null): Promise<string> {
-	const map = await getSectionMap(sectionTipo);
-	if (map === null) return DEFAULT_FIELDS_SEPARATOR;
-	const termScope = resolveKeyScope(map, 'term', scope);
-	if (termScope === null) return DEFAULT_FIELDS_SEPARATOR;
-	const sep = (map[termScope] as Record<string, unknown>).fields_separator;
-	return typeof sep === 'string' ? sep : DEFAULT_FIELDS_SEPARATOR;
+	const separator = (await termScope(sectionTipo, scope))?.fields_separator;
+	return typeof separator === 'string' ? separator : DEFAULT_FIELDS_SEPARATOR;
 }
 
 // ---------------------------------------------------------------------------
@@ -259,7 +243,8 @@ export async function getMainLang(sectionTipo: string): Promise<string> {
 	const tld = (getTldFromTipo(sectionTipo) ?? '').toLowerCase();
 	if (tld !== '') {
 		// hierarchy1 record whose hierarchy6 TLD value equals the node's TLD — read through the
-		// one SQL normaliser (a stored ' Es ' is `es`, RCZ-157).
+		// one SQL normaliser (a stored ' Es ' is `es`, RCZ-157); the lowest id answers when two rows
+		// declare one tld, as in every other single-row reader (ts_object/search.ts).
 		// KEPT UNION on lang_items[].section_id: a stored relation slice off
 		// matrix_hierarchy_main — an install whose sweep has not run still holds
 		// the string form here (WC-2026-08-10-section-id-int-canonical).
@@ -268,6 +253,7 @@ export async function getMainLang(sectionTipo: string): Promise<string> {
 			 FROM matrix_hierarchy_main
 			 WHERE section_tipo = 'hierarchy1'
 			   AND ${hierarchyTldEqualsSql('$1')}
+			 ORDER BY section_id
 			 LIMIT 1`,
 			[tld],
 		)) as { lang_items: { section_id?: number | string }[] | null }[];
@@ -307,6 +293,17 @@ async function codeFromLangLocator(langSectionId: number): Promise<string | null
 // term reads.
 // ---------------------------------------------------------------------------
 
+/**
+ * A locator's row. Only an ADDRESS has one: '05' is never Number()-ed into record 5 (RDA-582).
+ * A LINKED record is described, not opened: a section whose table this version does not hold has
+ * no row here, so one such link never fails the whole form, batch or grid (RDA-1568).
+ */
+async function readTermRecord(sectionTipo: string, sectionId: number | string) {
+	const address = canonicalizeStoredSectionId(sectionId);
+	const table = isSectionId(address) ? await findRecordTable(sectionTipo) : null;
+	return table === null ? null : readMatrixRecord(table, sectionTipo, address as SectionId);
+}
+
 /** The raw items stored for one component tipo on a record (its typed column). */
 async function readComponentItems(
 	sectionTipo: string,
@@ -317,9 +314,7 @@ async function readComponentItems(
 	if (model === null) return [];
 	const column = getColumnNameByModel(model);
 	if (column === null) return [];
-	const table = await getMatrixTableFromTipo(sectionTipo);
-	if (table === null) return [];
-	const record = await readMatrixRecord(table, sectionTipo, Number(sectionId));
+	const record = await readTermRecord(sectionTipo, sectionId);
 	if (record === null) return [];
 	const bag = record.columns[column as keyof typeof record.columns] as Record<
 		string,

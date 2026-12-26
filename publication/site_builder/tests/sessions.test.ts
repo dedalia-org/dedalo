@@ -1,20 +1,20 @@
-import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { provisionSite, resetInstance, workspacePath } from './fixtures/instance';
-import { createSite } from '../src/sites/workspace';
-import { __setTestDriver } from '../src/drivers/registry';
-import { startSession, sendMessage, stopSession, getSessionState } from '../src/sessions/manager';
-import { sessionEventStream } from '../src/sessions/sse';
-import { readMeta, listSessions, replayEvents } from '../src/sessions/store';
-import { startBuild, getBuild } from '../src/build/builder';
-import { readManifest, writeManifest } from '../src/sites/manifest';
-import { holdsReservation } from '../src/workspace_activity';
-import type { AgentDriver, AgentEvent, AgentProcess, SessionStartOptions } from '../src/drivers/types';
-import type { StoredEvent } from '../src/sessions/events';
+import { getBuild, startBuild } from '../src/build/builder';
 import { config } from '../src/config';
+import { __setTestDriver } from '../src/drivers/registry';
+import type { AgentDriver, AgentEvent, AgentProcess, SessionStartOptions } from '../src/drivers/types';
 import { LimitExceededError } from '../src/errors';
+import type { StoredEvent } from '../src/sessions/events';
+import { getSessionState, isTurnRunning, sendMessage, startSession, stopSession } from '../src/sessions/manager';
+import { sessionEventStream } from '../src/sessions/sse';
+import { listSessions, readMeta, replayEvents } from '../src/sessions/store';
+import { readManifest, writeManifest } from '../src/sites/manifest';
+import { createSite } from '../src/sites/workspace';
+import { holdsReservation } from '../src/workspace_activity';
+import { provisionSite, resetInstance, workspacePath } from './fixtures/instance';
 
 const ACTOR = { user_id: 9, username: 'agent-tester' };
 
@@ -185,6 +185,30 @@ describe('session flow', () => {
     // mutual-exclusion tests below assert on. Settle it here, as the two tests below do.
     await stopSession(first.session_id);
     await waitFor(() => getSessionState('lock').state !== 'running');
+  });
+
+  /** RDA-560: a site's live entry is its LATEST session's, and it answered for every older one. */
+  test("a finished session is not running, and cannot be stopped, because another session of its site is", async () => {
+    await makeSite('two', 'Two');
+    __setTestDriver('claude_code', fakeDriver([{ type: 'result', ok: true, durationMs: 1 }]));
+    const first = await startSession('two', 'first');
+    await waitFor(() => getSessionState('two').state === 'idle' && !holdsReservation('two'));
+
+    __setTestDriver('claude_code', fakeDriver([], { hang: true }));
+    const second = await startSession('two', 'second', undefined, undefined, '11111111-2222-4333-8444-555555555555');
+    expect(second.session_id).toBe('11111111-2222-4333-8444-555555555555');
+    await waitFor(() => isTurnRunning(second.session_id));
+    expect(isTurnRunning(first.session_id)).toBe(false);
+    await expect(stopSession(first.session_id)).rejects.toMatchObject({ reason: 'not_running' });
+    // Its stream ends with its own backlog instead of following somebody else's turn.
+    expect((await collectStream(sessionEventStream('two', first.session_id, -1))).at(-1)?.body.type).toBe('turn_end');
+    expect(isTurnRunning(second.session_id)).toBe(true);
+
+    await stopSession(second.session_id);
+    await waitFor(() => !holdsReservation('two'));
+    // The caller's id names one session, once.
+    await expect(startSession('two', 'again', undefined, undefined, second.session_id)).rejects.toThrow(/already exists/);
+    expect(holdsReservation('two')).toBe(false);
   });
 
   test('stop interrupts a running turn and marks it done', async () => {

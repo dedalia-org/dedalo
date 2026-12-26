@@ -23,6 +23,7 @@
 import {request_failed, response_data} from '../../../core/common/js/api_error.js'
 import {data_manager} from '../../../core/common/js/data_manager.js'
 import {create_transfer} from '../../../core/services/service_upload/js/upload_transport.js'
+import {report_entry_text} from '../../../core/tools_common/js/import_report.js'
 import * as render_module from '../../../tools/tool_import_dedalo_csv/js/render_tool_import_dedalo_csv.js'
 import {
 	follow_import_job,
@@ -30,7 +31,7 @@ import {
 	issue_text,
 	render_columns_mapper,
 	render_file_info,
-	report_entry_text
+	render_final_report
 } from '../../../tools/tool_import_dedalo_csv/js/render_tool_import_dedalo_csv.js'
 import {
 	render_csv_files_messages,
@@ -377,7 +378,10 @@ describe('TOOL_IMPORT_DEDALO_CSV READ ERRORS (real server answer)', function() {
 	// load_csv_files_list — no stubbed payload.
 	const file_name	= `bad_read_${Date.now()}.csv`
 	const csv		= 'section_id;test52\n1;bad\uFFFD\n'
-	let staged		= false
+	// its readable neighbour: what the panel must go on offering in full
+	const good_name	= `good_read_${Date.now()}_test3.csv`
+	const good_csv	= 'section_id;test52\n1;good\n'
+	const staged	= []
 	let self		= null
 
 	const tool_api = async function(action, options) {
@@ -396,28 +400,37 @@ describe('TOOL_IMPORT_DEDALO_CSV READ ERRORS (real server answer)', function() {
 		return response_data(api_response)
 	}
 
-	before(async function() {
+	const stage = async function(name, content) {
 		const upload = await create_transfer({
-			file			: new File([csv], file_name, {type: 'text/csv'}),
-			name			: file_name,
+			file			: new File([content], name, {type: 'text/csv'}),
+			name			: name,
 			key_dir			: 'csv',
 			chunk_size_mb	: 0
 		}).start()
 		assert.ok(upload && !request_failed(upload) && upload.file_data, `upload staged the CSV: ${JSON.stringify(upload?.error || upload)}`)
 		const processed = await tool_api('process_uploaded_file', {file_data: upload.file_data})
-		assert.equal(processed.file_name, file_name)
-		staged = true
+		assert.equal(processed.file_name, name)
+		staged.push(name)
+	}
+
+	before(async function() {
+		await stage(file_name, csv)
+		await stage(good_name, good_csv)
 
 		self		= new tool_import_dedalo_csv()
 		self.model	= 'tool_import_dedalo_csv'
 		self.mode	= 'edit'
+		// what the readable card reads of the page that opened the tool
+		self.caller		= {tipo: 'test3'}
+		self.context	= {label: 'Import CSV'}
+		self.get_tool_label	= () => null
 		self.csv_files_list = await tool_import_dedalo_csv.prototype.load_csv_files_list.call(self)
 	})
 
 	after(async function() {
 		// The tool's own SOFT delete — it accepts a file the list does not show.
-		if (staged) {
-			await tool_api('delete_csv_file', {file_name})
+		for (const name of staged) {
+			await tool_api('delete_csv_file', {file_name: name})
 		}
 	})
 
@@ -484,16 +497,25 @@ describe('TOOL_IMPORT_DEDALO_CSV READ ERRORS (real server answer)', function() {
 		assert.equal(card.querySelector('.read_error').textContent, '<b class="injected">boom</b> &amp; more')
 	})
 
-	it('a readable entry still renders the full card (control)', function() {
-		const readable = self.csv_files_list.find(item => !item.read_error)
-		if (!readable) {
-			this.skip() // the suite user has no other staged CSV in this run
-			return
-		}
+	it('a readable entry beside it renders the full card: selection, section and a mapper with its columns', async function() {
+		const readable = self.csv_files_list.find(item => item.name===good_name)
+		assert.isOk(readable, `the readable file is listed: ${JSON.stringify(self.csv_files_list.map(i => i.name))}`)
+		assert.isNotOk(readable.read_error, 'and it has no read error')
 		const card = render_file_info(self, readable)
 		assert.ok(!card.classList.contains('unreadable'))
-		assert.ok(card.querySelector('input[type="checkbox"]'), 'selection offered')
-		assert.ok(card.querySelector('.columns_mapper'), 'mapper offered')
+		const line = card.querySelector('.file_line')
+		assert.include(line.querySelector('.checkbox_label').textContent, good_name, 'the card names the file')
+		assert.ok(line.querySelector('.checkbox_label input[type="checkbox"]'), 'selection offered')
+		assert.equal(line.querySelector('input.input_section_tipo').value, 'test3', 'the section read from the file name')
+		assert.ok(line.querySelector('.button.delete'), 'delete offered')
+
+		// the mapper asks the server for the section's components, then fills
+		const until = Date.now() + 10000
+		const lines = () => card.querySelectorAll('.columns_mapper .columns_mapper_line:not(.names)')
+		while (lines().length===0 && Date.now()<until) {
+			await new Promise(resolve => setTimeout(resolve, 25))
+		}
+		assert.equal(lines().length, 2, 'one mapper line per CSV column')
 	})
 
 })
@@ -695,5 +717,43 @@ describe('TOOL_IMPORT_DEDALO_CSV REPORT ISSUE: label + request id, never the thr
 
 	it('a sentence entry is printed as is', function() {
 		assert.equal(report_entry_text('Ignored column 2: unknown target'), 'Ignored column 2: unknown target')
+	})
+})
+
+
+
+describe('TOOL_IMPORT_DEDALO_CSV REPORT COUNTS (RDA-035)', function() {
+
+	it('the summary shows the server totals, not the length of the listed samples', function() {
+		const result_container = document.createElement('div')
+		const issue = {section_id: 1, component_tipo: 'test52', row: 2, msg: 'IGNORED: x', data: null}
+		render_final_report({
+			self : {
+				csv_files_list	: [{name: 'a.csv', section_tipo: 'test3', result_container}],
+				get_tool_label	: () => null
+			},
+			batch_report : {
+				ok			: true,
+				request_id	: 'req-3',
+				data		: {files: [{
+					file			: 'a.csv',
+					section_tipo	: 'test3',
+					ok				: true,
+					created			: [],
+					updated			: [1],
+					failed			: [issue],
+					warnings		: [issue],
+					failed_total	: 151,
+					warnings_total	: 150,
+					errors			: [],
+					notices			: []
+				}]}
+			},
+			process_info_container : document.createElement('div')
+		})
+		const text = result_container.textContent
+		assert.ok(text.includes('Failed: 151'), text)
+		assert.ok(text.includes('Warnings: 150'), text)
+		assert.ok(result_container.querySelector('.response_msg.warning_text'), 'a file with failures is not green')
 	})
 })

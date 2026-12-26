@@ -48,6 +48,18 @@ function isBatchPath(req: Request): boolean {
 }
 
 /**
+ * Open the request's deadline scope around the WHOLE chain (src/app.ts, RDA-423): the layers
+ * outside the response race — the ETag, compression — read what is left of the same deadline.
+ * raceWithTimeout's own scope keeps an open one, so the request has a single deadline.
+ */
+export function withDeadlineScope(handler: (req: Request) => Promise<Response>): (req: Request) => Promise<Response> {
+  return req =>
+    config.REQUEST_TIMEOUT_MS > 0
+      ? withRequestDeadline(Date.now() + config.REQUEST_TIMEOUT_MS, () => handler(req))
+      : handler(req);
+}
+
+/**
  * Run `run()` under the deadline. The rejection is a TimeoutError, so it lands in the normal
  * error handler and the client sees the standard problem+json 504 — a timeout is not a special
  * case on the wire.

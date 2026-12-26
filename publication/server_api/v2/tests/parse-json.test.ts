@@ -1,4 +1,7 @@
-import { describe, test, expect } from 'bun:test';
+import { afterEach, describe, expect, test } from 'bun:test';
+import { dbNames } from '../src/config';
+import { decodeRows, invalidateColumnFormats } from '../src/db/column-formats';
+import { __setTestDbExecute } from '../src/db/pool';
 import { parseJsonStrings } from '../src/utils/parse-json';
 
 describe('parseJsonStrings', () => {
@@ -57,6 +60,17 @@ describe('parseJsonStrings', () => {
     const row = { id: 1, empty: '' } as Record<string, unknown>;
     const result = parseJsonStrings(row);
     expect(result.empty).toBe('');
+  });
+
+  // RDA-439, a column with no declaration: cataloguing brackets mark supplied data. Decoded,
+  // `[1936.50]` lost a digit and the brackets.
+  test.each(['[1936]', '[12]', '[1936.50]', '[90071992547409931]', '[1, 2]', '[-3]'])('bracketed numbers are text: %s', (value) => {
+    expect(parseJsonStrings({ v: value }).v).toBe(value);
+  });
+
+  test('what diffusion writes as JSON still decodes', () => {
+    const row = { a: '["1","2"]', b: '[]', c: '[{"id":1}]', d: '[[1,2],[3,4]]', e: '{"n":1}', f: '[null]' } as Record<string, unknown>;
+    expect(parseJsonStrings(row)).toEqual({ a: ['1', '2'], b: [], c: [{ id: 1 }], d: [[1, 2], [3, 4]], e: { n: 1 }, f: [null] });
   });
 
   test('handles booleans in JSON', () => {
@@ -122,5 +136,88 @@ describe('parseJsonStrings', () => {
 
     expect(result.relations).toEqual([{ section_id: 1 }]);
     expect(result.properties).toEqual({ lang: 'lg-spa' });
+  });
+});
+// RDA-439: the engine DECLARES each published column in `publication_schema`; the declaration
+// decides, never the look of the cell. Round trip on a real MariaDB: the engine's
+// test/unit/diffusion_publication_schema_native.test.ts.
+describe('decodeRows — the declared column format decides', () => {
+  const FORMATS = { objects: { ids: 'json', dating: 'text' } };
+  const DB = dbNames[0] as string;
+  let reads = 0;
+
+  /** The seam's `publication_schema`: a row, or the error its read answers. */
+  function publish(data: unknown): void {
+    invalidateColumnFormats();
+    reads = 0;
+    __setTestDbExecute(async (_db, sql) => {
+      if (!sql.includes('publication_schema')) throw new Error(`unexpected statement: ${sql}`);
+      reads++;
+      if (data instanceof Error) throw data;
+      return data === null ? [] : [{ data }];
+    });
+  }
+
+  afterEach(() => {
+    __setTestDbExecute(null);
+    invalidateColumnFormats();
+  });
+
+  const cells = () => [{ section_id: 1, ids: '[12]', dating: '[12]', other: '[12]', rel: '["1"]' }];
+
+  test('json: a list of bare numbers is a list; text: never decoded; undeclared: the value-shape rule', async () => {
+    publish(JSON.stringify({ dd_relations: {}, column_formats: FORMATS }));
+    expect(await decodeRows(DB, 'objects', cells())).toEqual([
+      { section_id: 1, ids: [12], dating: '[12]', other: '[12]', rel: ['1'] },
+    ] as never);
+    const text = [{ dating: '["a"]' }, { dating: '{"a":1}' }];
+    expect(await decodeRows(DB, 'objects', structuredClone(text))).toEqual(text);
+    expect(reads).toBe(1); // cached
+  });
+
+  test('null, or a format this API does not know, declares nothing: the value-shape rule', async () => {
+    publish(JSON.stringify({ column_formats: { objects: { ids: null, dating: 'yaml' } } }));
+    expect(await decodeRows(DB, 'objects', [{ ids: '[12]', dating: '["a"]' }])).toEqual([
+      { ids: '[12]', dating: ['a'] },
+    ] as never);
+    expect(await decodeRows(DB, 'objects', [{ ids: '["1"]' }])).toEqual([{ ids: ['1'] }] as never);
+  });
+
+  test('a json cell that is not one JSON value stays the text it is', async () => {
+    publish(JSON.stringify({ column_formats: FORMATS }));
+    const rows = [{ ids: '[12] | [13]' }, { ids: '[sic]' }, { ids: 'plain' }];
+    expect(await decodeRows(DB, 'objects', structuredClone(rows))).toEqual(rows);
+  });
+
+  test('names match whatever case the request wrote them in, own keys only', async () => {
+    publish(JSON.stringify({ column_formats: FORMATS }));
+    expect(await decodeRows(DB, 'Objects', [{ IDS: '[12]' }])).toEqual([{ IDS: [12] }] as never);
+    expect(await decodeRows(DB, 'constructor', [{ toString: '["1"]' }])).toEqual([{ toString: ['1'] }] as never);
+  });
+
+  const UNDECLARED: [string, unknown][] = [
+    ['no table (errno 1146)', Object.assign(new Error('no such table'), { errno: 1146 })],
+    ['no row', null],
+    ['a row older than the declarations', JSON.stringify({ dd_relations: { sec1: 'objects' } })],
+    ['an unreadable row', '{broken'],
+    ['a malformed declaration', JSON.stringify({ column_formats: ['objects'] })],
+  ];
+  test.each(UNDECLARED)('nothing declared — %s: numbers in brackets are text, other JSON is decoded', async (_name, data) => {
+    publish(data);
+    const expected = [{ section_id: 1, ids: '[12]', dating: '[12]', other: '[12]', rel: ['1'] }];
+    expect(await decodeRows(DB, 'objects', cells())).toEqual(expected as never);
+    expect(await decodeRows(DB, 'objects', cells())).toEqual(expected as never);
+    expect(reads).toBe(1); // the absence is cached too
+  });
+
+  test('a failed read of the declarations fails the request: never a guessed shape', async () => {
+    publish(new Error('server has gone away'));
+    await expect(decodeRows(DB, 'objects', cells())).rejects.toThrow('server has gone away');
+  });
+
+  test('rows with no cell that could be JSON cost no statement', async () => {
+    publish(null);
+    await decodeRows(DB, 'objects', [{ section_id: 1, title: 'plain' }]);
+    expect(reads).toBe(0);
   });
 });

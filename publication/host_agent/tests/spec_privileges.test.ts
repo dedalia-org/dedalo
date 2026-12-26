@@ -113,6 +113,23 @@ describe('the README, spec §2.5 and the operator manual state the grants the pr
     }
   });
 
+  // RDA-785/852: the gate above reads one section; the rest of the README and §9.6 still named the retired grants.
+  test('the whole README and spec: no sudoers artifact, no lock an agent takes, the links as laid out, the verbs as install.sh takes them', () => {
+    const readme = README.replace(/\s+/g, ' ');
+    const locks = specSubsection(6).replace(/\s+/g, ' ');
+    const layout = derive(unixDeclaration());
+    expect(layout.host.locksDir.length > 0 && [MODES.hostLocks.group, MODES.hostWebLock.group]).toEqual(['root', 'root']);
+    expect(readme).not.toMatch(/the sudoers rule,/);
+    expect(locks).not.toMatch(/by every agent|agents? open/);
+    expect(locks).toContain('by root only (SEC7-063');
+    for (const text of [readme, SPEC.replace(/\s+/g, ' ')]) {
+      expect(text).toContain('repoints `links/scratch`');
+      expect(text).not.toContain('`v2/scratch`');
+    }
+    expect(readFileSync(join(PACKAGE, 'deploy', 'install.sh'), 'utf8')).toContain('install.sh <instance> check [--exit-code]');
+    expect(readme).toContain('`apply` takes nothing after it, `check` only `--exit-code`');
+  });
+
   test('no operator page hands the agent a sudo grant', () => {
     const pages = [...new Bun.Glob('publication_host*.md').scanSync(DOCS)];
     expect(pages.length).toBeGreaterThan(5);

@@ -37,7 +37,7 @@ import {
 	type Session,
 } from '../../src/core/security/session_store.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
-import { resetRegistryCache } from '../../src/core/tools/registry.ts';
+import { invalidateAllToolCaches } from '../../src/core/tools/cache.ts';
 import {
 	ACL_NON_ADMIN_PROFILE_ID,
 	ACL_NON_ADMIN_USER_ID,
@@ -125,7 +125,7 @@ beforeAll(async () => {
 		`UPDATE matrix_profiles SET relation = COALESCE(relation, '{}'::jsonb) || jsonb_build_object('dd1067', $1::text::jsonb) WHERE section_tipo = 'dd234' AND section_id = $2`,
 		[encodeForJsonb([await toolGrantLocator('tool_assistant')]), ACL_NON_ADMIN_PROFILE_ID],
 	);
-	resetRegistryCache();
+	invalidateAllToolCaches();
 	for (const id of VISIBLE_IDS) await createGatedRecord(id, ACL_PROJECT_ID);
 	await createGatedRecord(HIDDEN_ID, OTHER_PROJECT_ID);
 	adminToken = createSession(-1, 'debug_superuser', true);

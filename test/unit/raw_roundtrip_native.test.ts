@@ -21,7 +21,8 @@
  * this sweep; the gate makes the sweep permanent.
  *
  * POSITIVE CONTROLS: the raw `1.10` numeric (a parse/stringify hop makes it
- * `1.1`), the `<br>`/newline text_area value (the CSV door rewrites it), the
+ * `1.1`), the U+2028 / U+2029 line separators (a reader that ends a line there
+ * cuts the record in two: RDA-867), the `<br>`/newline text_area value (the CSV door rewrites it), the
  * geolocation item `id` (the CSV door drops it), a sparse record whose NULL
  * columns must come back NULL, and a tampered records file that the restore
  * refuses by digest.
@@ -44,8 +45,10 @@ import {
 	lstatSync,
 	mkdirSync,
 	readFileSync,
+	renameSync,
 	rmSync,
 	statSync,
+	symlinkSync,
 	utimesSync,
 	writeFileSync,
 } from 'node:fs';
@@ -81,6 +84,8 @@ import {
 	type RagRecordEvent,
 	registerRagRecordHook,
 } from '../../src/core/section_record/save_event.ts';
+import { DEDALO_ENGINE_VERSION } from '../../src/core/update/build_stamp.ts';
+import { DEDALO_DATA_VERSION, formatVersion } from '../../src/core/update/version.ts';
 import { childDriver, repoModule } from '../helpers/child_driver.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
 import { resetMediaRoot } from '../helpers/media_scratch_root.ts';
@@ -115,6 +120,8 @@ const MEDIA_ROOT = join(SCRATCH, 'media_root');
 const ARCHIVE = join(SCRATCH, 'archive');
 const VIRTUAL_ALONE = join(SCRATCH, 'archive_virtual_alone');
 const s = zzarcSituation();
+/** plantZzarcMedia: an image quality, its thumb, the av posterframe, the image's SVG envelope. */
+const ZZARC_MEDIA_FILES = 4;
 const RECORD_COUNT = ZZARC_ARCHIVED_IDS.reduce((n, [, ids]) => n + ids.length, 0);
 
 /** rawText of every record of the archived sections, keyed `tipo/id`. */
@@ -134,11 +141,11 @@ async function snapshotRows(): Promise<Map<string, MatrixRecord['rawText']>> {
  * archived record (a component tipo) is a row of ontology.json `subtree`.
  * Returns the undefined keys, `tipo/id.column:key`, so a failure names them.
  */
-function undefinedColumnKeys(archiveDir: string, m: ArchiveManifest): string[] {
+async function undefinedColumnKeys(archiveDir: string, m: ArchiveManifest): Promise<string[]> {
 	const defined = new Set(readArchiveOntology(archiveDir, m).subtree.map((row) => row.tipo));
 	const undefinedKeys: string[] = [];
 	for (const section of m.sections) {
-		for (const line of readArchiveRecords(archiveDir, section)) {
+		for (const line of await readArchiveRecords(archiveDir, section)) {
 			for (const [column, text] of Object.entries(line.columns)) {
 				if (text === null || column === 'data' || column === 'meta') continue;
 				for (const key of Object.keys(JSON.parse(text) as Record<string, unknown>)) {
@@ -243,7 +250,11 @@ describe.if(DB_READY)('the artifact is complete and self-describing', () => {
 	});
 
 	test('manifest: engine version, sections with table + counts, ontology digest, per-file digests, media, not_archived', async () => {
-		expect(manifest.engine_version).toMatch(/^\d+\.\d+\.\d+/);
+		// the DATA version, never the release identity (engineering/ARCHIVE_FORMAT.md)
+		expect(manifest.engine_version).toBe(formatVersion(DEDALO_DATA_VERSION));
+		// RDA-1139: the release beside it, in its own key
+		expect(manifest.engine_release).toBe(DEDALO_ENGINE_VERSION);
+		expect(readManifest(ARCHIVE).engine_release).toBe(DEDALO_ENGINE_VERSION);
 		expect(
 			manifest.sections.map((x) => [
 				x.section_tipo,
@@ -260,13 +271,13 @@ describe.if(DB_READY)('the artifact is complete and self-describing', () => {
 		// MAIN + its model children, TARGET + its child, VIRTUAL + its own decoration.
 		expect(manifest.ontology.subtree_count).toBe(1 + Object.keys(VALUE_BY_MODEL).length + 2 + 2);
 		expect(manifest.ontology.referenced_count).toBeGreaterThan(3); // model nodes, test24, zzarc20
-		expect(manifest.media.file_count).toBe(3);
+		expect(manifest.media.file_count).toBe(ZZARC_MEDIA_FILES);
 		expect(manifest.not_archived).toEqual([...NOT_ARCHIVED]);
 		// readManifest re-verifies every digest; verifyArchive parses everything.
 		expect(readManifest(ARCHIVE).ontology.sha256).toBe(manifest.ontology.sha256);
 		expect((await verifyArchive(ARCHIVE)).sections.length).toBe(ZZARC_ARCHIVED_SECTIONS.length);
 		// SELF-DESCRIPTION over the whole set: no record column key without a definition.
-		expect(undefinedColumnKeys(ARCHIVE, manifest)).toEqual([]);
+		expect(await undefinedColumnKeys(ARCHIVE, manifest)).toEqual([]);
 	});
 
 	test('a VIRTUAL section archived ALONE carries its real section: every column key defined, real_section_tipo named, verify refuses an artifact that is not self-describing', async () => {
@@ -288,13 +299,13 @@ describe.if(DB_READY)('the artifact is complete and self-describing', () => {
 		expect(subtree).toContain(ZZARC_TARGET); // the REAL section …
 		expect(subtree).toContain(ZZARC_TARGET_CHILD); // … and the child that defines the record's key
 		expect(subtree).not.toContain(ZZARC_MAIN); // the walk is the real section's subtree, not the TLD
-		const lines = readArchiveRecords(
+		const lines = await readArchiveRecords(
 			VIRTUAL_ALONE,
 			alone.sections[0] as ArchiveManifest['sections'][0],
 		);
 		expect(lines.map((l) => l.section_id)).toEqual([...ZZARC_VIRTUAL_IDS]);
 		expect(lines[0]?.columns.string).toContain(`"${ZZARC_TARGET_CHILD}"`);
-		expect(undefinedColumnKeys(VIRTUAL_ALONE, alone)).toEqual([]);
+		expect(await undefinedColumnKeys(VIRTUAL_ALONE, alone)).toEqual([]);
 		// Positive control of the walk: the same artifact with the real section's
 		// subtree cut out of ontology.json is the reviewer's refuted shape — the
 		// invariant names every orphaned key, and verify refuses the artifact
@@ -315,7 +326,7 @@ describe.if(DB_READY)('the artifact is complete and self-describing', () => {
 			restamped.ontology.sha256 = sha256Hex(cutText);
 			restamped.ontology.digest = ontologyDigest(cut.subtree);
 			writeFileSync(manifestPath, JSON.stringify(restamped));
-			expect(undefinedColumnKeys(VIRTUAL_ALONE, restamped)).toEqual([
+			expect(await undefinedColumnKeys(VIRTUAL_ALONE, restamped)).toEqual([
 				`${ZZARC_VIRTUAL}/1.string:${ZZARC_TARGET_CHILD}`,
 			]);
 			await expect(verifyArchive(VIRTUAL_ALONE)).rejects.toThrow(/not self-describing.*zzarc10/);
@@ -336,10 +347,46 @@ describe.if(DB_READY)('the artifact is complete and self-describing', () => {
 		expect(full.columns.number).toContain('1.10');
 		expect(full.columns.string).toContain('<br>second\\nthird');
 		expect(full.columns.geo).toContain('"id": 7');
+		expect(full.columns.string).toContain('\u2028b\u2029c');
 		expect(Object.keys(full.columns).sort()).toEqual([...MATRIX_JSONB_COLUMNS].sort());
 		const sparse = lines[1] as { columns: Record<string, string | null> };
 		expect(sparse.columns.number).toBeNull();
 		expect(sparse.columns.media).toBeNull();
+	});
+
+	test('RDA-1139 an archive without the release key reads; a value that is no release is read as absent', async () => {
+		const copy = join(SCRATCH, 'archive_no_release');
+		cpSync(ARCHIVE, copy, { recursive: true });
+		const manifestPath = join(copy, MANIFEST_FILE);
+		const { engine_release: written, ...before } = JSON.parse(
+			readFileSync(manifestPath, 'utf8'),
+		) as ArchiveManifest;
+		expect(written).toBeDefined();
+		writeFileSync(manifestPath, JSON.stringify(before));
+		const read = await verifyArchive(copy);
+		expect('engine_release' in read).toBe(false);
+		expect(read.engine_version).toBe(before.engine_version);
+		for (const engine_release of ['\u001b[31mnot a release', 7, null]) {
+			writeFileSync(manifestPath, JSON.stringify({ ...before, engine_release }));
+			expect('engine_release' in readManifest(copy)).toBe(false);
+		}
+	});
+
+	test('RDA-867 a line that is not a record is archive.invalid naming the file and the line', async () => {
+		const copy = join(SCRATCH, 'archive_bad_line');
+		cpSync(ARCHIVE, copy, { recursive: true });
+		const manifestPath = join(copy, MANIFEST_FILE);
+		const bad = JSON.parse(readFileSync(manifestPath, 'utf8')) as ArchiveManifest;
+		const section = bad.sections[0] as ArchiveManifest['sections'][0];
+		const file = join(copy, section.file);
+		const lines = readFileSync(file, 'utf8').split('\n');
+		lines[1] = (lines[1] as string).slice(0, 20);
+		writeFileSync(file, lines.join('\n'));
+		section.sha256 = sha256File(file);
+		writeFileSync(manifestPath, JSON.stringify(bad));
+		const refused = await verifyArchive(copy).catch((error: unknown) => error);
+		expect(isDedaloError(refused) && refused.code).toBe('archive.invalid');
+		expect((refused as Error).message).toContain(`line 2 in ${section.file}`);
 	});
 
 	test('a tampered records file is refused by digest before anything is written', async () => {
@@ -387,7 +434,7 @@ describe.if(DB_READY)(
 		test('after drop + restore: eleven columns byte-equal per record, ontology rows equal, media digests identical, TM stamped', async () => {
 			expect(before.size).toBe(RECORD_COUNT);
 			expect(before.has(`${ZZARC_VIRTUAL}/1`)).toBe(true);
-			expect(beforeMedia.size).toBe(3);
+			expect(beforeMedia.size).toBe(ZZARC_MEDIA_FILES);
 			// DROP: rows, TM, counters, every zzarc node, every media file.
 			expect(await dropSituation(s)).toBe(0);
 			resetMediaRoot(MEDIA_ROOT);
@@ -426,7 +473,7 @@ describe.if(DB_READY)(
 				[...before.keys()].map((key) => `index:${key}`).sort(),
 			);
 			expect(outcome.ontology.inserted).toBe(manifest.ontology.subtree_count);
-			expect(outcome.media).toEqual({ copied: 3, unchanged: 0, overwritten: 0 });
+			expect(outcome.media).toEqual({ copied: ZZARC_MEDIA_FILES, unchanged: 0, overwritten: 0 });
 			expect(outcome.locators.dangling).toEqual([ZZARC_EXTERNAL_EXISTING, ZZARC_EXTERNAL_DANGLING]);
 			expect(outcome.locators.internal).toBeGreaterThan(10);
 
@@ -493,7 +540,7 @@ describe.if(DB_READY)(
 				unchanged: manifest.ontology.subtree_count,
 				overwritten: 0,
 			});
-			expect(again.media).toEqual({ copied: 0, unchanged: 3, overwritten: 0 });
+			expect(again.media).toEqual({ copied: 0, unchanged: ZZARC_MEDIA_FILES, overwritten: 0 });
 			const after = await snapshotRows();
 			expect(after.get(`${ZZARC_MAIN}/1`)?.number).toBe(
 				before.get(`${ZZARC_MAIN}/1`)?.number as string,
@@ -634,7 +681,72 @@ describe.if(DB_READY)(
 			// the SAME restore again (the stop's instruction), no --on-existing-media
 			const resumed = await restoreArchive(options);
 			expect(resumed.resumed).not.toBeNull();
-			expect(resumed.media.copied + resumed.media.unchanged).toBe(3);
+			expect(resumed.media.copied + resumed.media.unchanged).toBe(ZZARC_MEDIA_FILES);
+			expect(zzarcMediaDigests(MEDIA_ROOT)).toEqual(beforeMedia);
+		});
+
+		test('SEC7-012 / RDA-1532 the media copy follows no link: not out of the media root, not from the archive', async () => {
+			resetMediaRoot(MEDIA_ROOT);
+			const options = {
+				archiveDir: ARCHIVE,
+				userId: 1,
+				mediaRoot: MEDIA_ROOT,
+				allowExternal: true,
+				onExistingRecord: 'overwrite' as const,
+			};
+			const pathsOf = manifest.media.files.map((entry) => entry.path.split('/').filter(Boolean));
+			const parts = pathsOf[0] as string[];
+			// a file copied later, in another quality folder
+			const later = pathsOf.find((p) => p.slice(0, 2).join() !== parts.slice(0, 2).join());
+			if (later === undefined) throw new Error('the archive has media in one folder only');
+			const source = join(ARCHIVE, 'media', ...parts);
+			const outside = join(SCRATCH, 'outside_media');
+			mkdirSync(outside, { recursive: true });
+			const realOpen = nodeFsPromises.open.bind(nodeFsPromises);
+			/** The restore, with `act` run once, as the copy opens the first file's source. */
+			const refusedAfter = async (act: () => void): Promise<string> => {
+				let acted = false;
+				const spy = spyOn(nodeFsPromises, 'open').mockImplementation(async (...args) => {
+					if (!acted && args[0] === source) {
+						acted = true;
+						act();
+					}
+					return await realOpen(...args);
+				});
+				try {
+					return await restoreArchive(options).then(
+						() => 'restored',
+						(error: { code?: string }) => String(error.code),
+					);
+				} finally {
+					spy.mockRestore();
+					expect(acted).toBe(true);
+				}
+			};
+			// TARGET: a quality folder becomes a link that leaves the root while the copy runs
+			const folder = join(MEDIA_ROOT, ...later.slice(0, 2));
+			const planted = await refusedAfter(() => {
+				mkdirSync(dirname(folder), { recursive: true });
+				symlinkSync(outside, folder);
+			});
+			expect(planted).toBe('media.invalid_path');
+			expect(scratchRunEntries(outside)).toEqual([]);
+			resetMediaRoot(MEDIA_ROOT);
+			// SOURCE: swapped for a link to a file outside once the archive has been verified
+			const secret = join(outside, 'secret.txt');
+			writeFileSync(secret, 'zz secret bytes');
+			const kept = `${source}.kept`;
+			try {
+				const swapped = await refusedAfter(() => {
+					renameSync(source, kept);
+					symlinkSync(secret, source);
+				});
+				expect(swapped).toBe('archive.invalid');
+			} finally {
+				if (existsSync(kept)) renameSync(kept, source);
+			}
+			expect(existsSync(join(MEDIA_ROOT, ...parts))).toBe(false);
+			await restoreArchive(options); // the same call again completes
 			expect(zzarcMediaDigests(MEDIA_ROOT)).toEqual(beforeMedia);
 		});
 

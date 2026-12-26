@@ -127,6 +127,21 @@ const BUILT = D(1);
 /** The per-arch digests the build legs smoke-tested (the build job's outputs). */
 const ARCH_AMD64 = D(2);
 const ARCH_ARM64 = D(3);
+/**
+ * What each leg pushed: with provenance and an SBOM its digest is an INDEX of the image
+ * and its attestation (one entry per line, as the stub registry stores an index).
+ */
+const legIndex = (image: string, attestation: string, architecture: string): string =>
+	[
+		{ digest: image, platform: { os: 'linux', architecture } },
+		{ digest: attestation, platform: { os: 'unknown', architecture: 'unknown' } },
+	]
+		.map((entry) => `${JSON.stringify(entry)}\n`)
+		.join('');
+const LEGS: Record<string, string> = {
+	[ARCH_AMD64]: legIndex(D(4), D(5), 'amd64'),
+	[ARCH_ARM64]: legIndex(D(6), D(8), 'arm64'),
+};
 
 /**
  * The recording stub: docker, curl and (once downloaded) cosign. State: one file per
@@ -154,13 +169,28 @@ case "$me" in
           [ -n "\${STUB_COPY_WRONG:-}" ] && [ "$5" = "$STUB_COPY_WRONG" ] && d="sha256:$(printf 'f%.0s' $(seq 64))"
           put "$5" "$d"
         else
-          put "$5" "$STUB_BUILT"
-          : > "$STUB_STATE.children"
+          # As buildx does: which digest went where is progress, printed on STDERR.
+          echo "#1 [internal] pushing $5" >&2
+          for src in "\${@:6}"; do echo "#1 0.1 copying $(digest_of "$src") from \${src%@*} to \${5%:*}" >&2; done
+          [ -n "\${STUB_CREATE_QUIET:-}" ] || echo "#1 0.2 pushing $STUB_BUILT to $5" >&2
+          put "$5" "$STUB_BUILT"; pushed="$5"
+          # As buildx does: an index source gives its ENTRIES (never itself), a plain manifest itself.
+          index="$STUB_STATE/$(key "index_$STUB_BUILT")"
+          [ -n "\${STUB_FOREIGN_CHILD:-}" ] && printf '%s\\n' "$STUB_FOREIGN_CHILD" > "$index"
           shift 5
           for src in "$@"; do
             sd="$(digest_of "$src")"
-            [ -n "$sd" ] && printf '%s\\n' "$sd" >> "$STUB_STATE.children"
+            if [ -f "$STUB_STATE/$(key "index_$sd")" ]; then cat "$STUB_STATE/$(key "index_$sd")" >> "$index"
+            else printf '{"digest":"%s","platform":{"os":"linux","architecture":"%s"}}\\n' "$sd" "\${STUB_PLAIN_ARCH:-}" >> "$index"; fi
           done
+          # "Someone else" re-points the staging tag right after the push: the same children,
+          # their platforms swapped.
+          if [ -n "\${STUB_TAG_MOVED_TO:-}" ]; then
+            moved="$STUB_STATE/$(key "index_$STUB_TAG_MOVED_TO")"
+            sed -e 's/"amd64"/"X"/; s/"arm64"/"amd64"/; s/"X"/"arm64"/' "$index" > "$moved"
+            printf '%s' "$STUB_TAG_MOVED_TO" > "$STUB_STATE/$(key "$pushed")"
+          fi
+          [ -n "\${STUB_SWAP_PLATFORMS:-}" ] && { sed -e 's/"amd64"/"X"/; s/"arm64"/"amd64"/; s/"X"/"arm64"/' "$index" > "$index.s"; mv "$index.s" "$index"; }
         fi
         exit 0 ;;
       "buildx imagetools inspect")
@@ -177,14 +207,8 @@ case "$me" in
         if [ -n "\${STUB_INSPECT_ERROR:-}" ] && [ "$4" = "$STUB_INSPECT_ERROR" ]; then echo "unauthorized: denied" >&2; exit 1; fi
         d="$(digest_of "$4")"
         if [ -z "$d" ]; then echo "ERROR: $4: not found" >&2; exit 1; fi
-        if [ "\${6:-}" = "{{ json .Manifest }}" ] && [ -f "$STUB_STATE.children" ]; then
-          ms=""
-          while IFS= read -r cd; do
-            [ -z "$cd" ] && continue
-            [ -n "$ms" ] && ms="$ms,"
-            ms="$ms$(printf '{"digest":"%s"}' "$cd")"
-          done < "$STUB_STATE.children"
-          printf '{"mediaType":"application/vnd.oci.image.index.v1+json","digest":"%s","manifests":[%s]}\\n' "$d" "$ms"; exit 0
+        if [ -f "$STUB_STATE/$(key "index_$d")" ]; then
+          printf '{"mediaType":"application/vnd.oci.image.index.v1+json","digest":"%s","manifests":[%s]}\\n' "$d" "$(paste -sd, "$STUB_STATE/$(key "index_$d")")"; exit 0
         fi
         printf '{"mediaType":"application/vnd.oci.image.index.v1+json","digest":"%s"}\\n' "$d"; exit 0 ;;
       *) exit 0 ;;
@@ -261,6 +285,8 @@ let runCounter = 0;
 function publish(options: {
 	channel?: 'master' | 'prerelease' | 'dev';
 	preset?: Record<string, string>;
+	/** The index each smoked digest names (null = that leg pushed a plain manifest). */
+	legs?: Record<string, string | null>;
 	/** `<repository>@<digest>` references signed by THIS run's release identity. */
 	signed?: string[];
 	/** `<repository>@<digest>` → the identity its signature carries (another tag, master…). */
@@ -279,6 +305,8 @@ function publish(options: {
 	const key = (ref: string) => ref.replaceAll(/[/:@]/g, '_');
 	for (const [ref, digest] of Object.entries(options.preset ?? {}))
 		writeFileSync(join(state, key(ref)), digest);
+	for (const [digest, index] of Object.entries({ ...LEGS, ...options.legs }))
+		if (index !== null) writeFileSync(join(state, key(`index_${digest}`)), index);
 	const channel = options.channel ?? 'master';
 	// A dev run names its nightly after the NEXT release (7.0.0 until v7.0.0 is tagged, VERSIONING_SPEC §5)
 	const version = channel === 'dev' ? '7.0.0' : '7.0.1';
@@ -531,8 +559,43 @@ describe('publish — the order of effects is the safety argument', () => {
 			(item) => item.id === 'dockerhub',
 		);
 		expect(hub).toMatchObject({ status: 'skipped', reason: 'missing_secret: DOCKERHUB_TOKEN' });
-		expect(run.log.some((line) => line.includes(HUB))).toBe(false);
+		// it is READ (a release it holds is the release), never written, signed or logged in to
+		expect(run.log.filter((line) => line.includes(HUB))).toEqual([
+			`docker buildx imagetools inspect ${HUB}:7.0.1 --format {{json .Manifest}}`,
+		]);
+		expect(run.log.some((line) => line.startsWith('docker login docker.io'))).toBe(false);
 		expect(run.state(`${GHCR}:7.0.1`)).toBe(BUILT);
+	});
+
+	test('a skipped registry that already holds the release decides it: its digest goes everywhere, the rebuild nowhere (RDA-1678)', () => {
+		const held = D(7);
+		const run = publish({
+			env: { DOCKERHUB_TOKEN: '' },
+			preset: { [`${HUB}:7.0.1`]: held },
+			signed: [`${HUB}@${held}`],
+		});
+		expect(run.code, run.stdout).toBe(0);
+		expect(run.state(`${GHCR}:7.0.1`)).toBe(held);
+		expect(run.record?.digest).toBe(held);
+		expect(run.log.some((line) => line.startsWith('cosign sign ') && line.includes(BUILT))).toBe(
+			false,
+		);
+	});
+
+	test('a skipped registry that cannot be read refuses a FRESH release, not the spreading of an existing one (RDA-1678)', () => {
+		const env = { DOCKERHUB_TOKEN: '', STUB_INSPECT_ERROR: `${HUB}:7.0.1` };
+		const fresh = publish({ env });
+		expect(fresh.code).toBe(1);
+		expect(fresh.stdout).toContain(`cannot read ${HUB}`);
+		expect(fresh.log.some((line) => line.startsWith('cosign sign '))).toBe(false);
+		const held = D(7);
+		const existing = publish({
+			env,
+			preset: { [`${GHCR}:7.0.1`]: held },
+			signed: [`${GHCR}@${held}`],
+		});
+		expect(existing.code, existing.stdout).toBe(0);
+		expect(existing.record?.digest).toBe(held);
 	});
 
 	test('a missing or non-digest arch digest refuses before ANY command (no tag fallback)', () => {
@@ -546,6 +609,80 @@ describe('publish — the order of effects is the safety argument', () => {
 			expect(run.stdout).toContain('publish assembles only what the build legs smoke-tested');
 			expect(run.log).toEqual([]);
 		}
+	});
+
+	test('the assembled index holds exactly the smoke-tested manifests, one image per arch — or nothing is signed or copied', () => {
+		const foreign = JSON.stringify({
+			digest: D(9),
+			platform: { os: 'linux', architecture: 'amd64' },
+		});
+		const refused: [string, Parameters<typeof publish>[0], string][] = [
+			['a foreign child', { env: { STUB_FOREIGN_CHILD: foreign } }, D(9)],
+			[
+				'a leg that built the other arch',
+				{ legs: { [ARCH_ARM64]: legIndex(D(6), D(8), 'amd64') } },
+				`linux/arm64 ${D(6)}`,
+			],
+			[
+				'both legs handed over the same build',
+				{ legs: { [ARCH_ARM64]: LEGS[ARCH_AMD64] as string } },
+				`linux/arm64 ${D(4)}`,
+			],
+			[
+				'an unreadable smoked digest',
+				{ env: { STUB_INSPECT_ERROR: `${STAGING}@${ARCH_ARM64}` } },
+				'cannot read the manifest',
+			],
+			[
+				'an unreadable assembled index',
+				{ env: { STUB_INSPECT_ERROR: `${STAGING}@${BUILT}` } },
+				'cannot be read back',
+			],
+			['an entry without a digest', { legs: { [ARCH_ARM64]: '{}\n' } }, 'has no sha256 digest'],
+		];
+		for (const [name, options, reason] of refused) {
+			const run = publish(options);
+			expect(run.code, `${name}: ${run.stdout}`).toBe(1);
+			expect(run.stdout, name).toContain(reason);
+			expect(
+				run.log.filter((line) => /^cosign sign /.test(line)),
+				name,
+			).toEqual([]);
+			expect([run.state(`${GHCR}:7.0.1`), run.state(`${HUB}:7.0.1`)], name).toEqual([null, null]);
+		}
+	});
+
+	test('what is signed is the digest the create PUSHED, whoever moves the staging tag after it (RDA-1225)', () => {
+		const run = publish({ env: { STUB_TAG_MOVED_TO: D(7) } });
+		expect(run.state(`${STAGING}:7.0.1-run-42`)).toBe(D(7)); // the tag did move
+		expect(run.code, run.stdout).toBe(0);
+		expect(run.log.filter((line) => line.startsWith('cosign sign '))[0]).toBe(
+			`cosign sign --yes ${STAGING}@${BUILT}`,
+		);
+		expect(run.state(`${GHCR}:7.0.1`)).toBe(BUILT);
+	});
+
+	test('smoke-tested images listed under each other’s platform are refused (RDA-1225)', () => {
+		const run = publish({ env: { STUB_SWAP_PLATFORMS: '1' } });
+		expect(run.code).toBe(1);
+		expect(run.stdout).toContain('do not match the smoke-tested manifests');
+		expect(run.log.some((line) => line.startsWith('cosign sign '))).toBe(false);
+	});
+
+	test('a create that does not say what it pushed refuses: the tag is never read instead', () => {
+		const run = publish({ env: { STUB_CREATE_QUIET: '1' } });
+		expect(run.code).toBe(1);
+		expect(run.stdout).toContain('did not say which digest it pushed');
+		expect(run.log.some((line) => line.startsWith('cosign sign '))).toBe(false);
+	});
+
+	test('a leg that pushed a plain manifest is a child itself', () => {
+		const run = publish({
+			legs: { [ARCH_ARM64]: null },
+			env: { STUB_PLAIN_ARCH: 'arm64' },
+		});
+		expect(run.code, run.stdout).toBe(0);
+		expect(run.state(`${GHCR}:7.0.1`)).toBe(BUILT);
 	});
 
 	test('an UNPINNED cosign refuses before any registry command', () => {

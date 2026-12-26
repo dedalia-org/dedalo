@@ -44,13 +44,12 @@ describe('builder_json', () => {
 		);
 	});
 
-	test("'*' not-empty / '!*' empty test the tipo entries", () => {
-		expect(buildJsonFragment(null, '*', ctx())).toMatchObject({
-			sentence: "(dd542.misc @? '$.dd551[*]')",
+	test("'!*' empty is the exact negation of '*' not-empty", () => {
+		const { sentence } = buildJsonFragment(null, '*', ctx()) as { sentence: string };
+		expect(sentence).toStartWith('EXISTS (');
+		expect(buildJsonFragment(null, '!*', ctx())).toMatchObject({
+			sentence: `(dd542.misc IS NULL OR NOT ${sentence})`,
 		});
-		expect((buildJsonFragment(null, '!*', ctx()) as { sentence: string }).sentence).toContain(
-			'dd542.misc IS NULL OR NOT EXISTS',
-		);
 	});
 
 	test("'==' exact, '!=' and '-' not-contains", () => {

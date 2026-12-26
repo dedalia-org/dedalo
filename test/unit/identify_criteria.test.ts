@@ -218,6 +218,16 @@ describe('criterionToSqoLeaf — numeric_tolerance', () => {
 		expectValidSqo(compiled);
 	});
 
+	test('the bounds are the decimals the values were written with (RDA-809)', () => {
+		// 1.13 + 0.15 is 1.2799999999999998 in doubles: a coin of 1.28 fell outside the pool.
+		expect(
+			criterionToSqoLeaf(criterion('numeric_tolerance', { tolerance: 0.15 }), {
+				kind: 'number',
+				values: [1.13],
+			}),
+		).toEqual({ q: '0.98...1.28', path: PATH });
+	});
+
 	test('tolerance 0 (and an absent tolerance) degenerate to equality', () => {
 		expect(
 			criterionToSqoLeaf(criterion('numeric_tolerance', { tolerance: 0 }), {
@@ -338,7 +348,7 @@ describe('criterionToSqoLeaf — date_overlap', () => {
 });
 
 describe('criterionToSqoLeaf — non-SQO and malformed cases', () => {
-	test('image_similarity is NOT an SQO leaf — the caller routes it to the vector store', () => {
+	test('image_similarity is NOT an SQO leaf (a profile that scores by it is refused at load)', () => {
 		expect(
 			criterionToSqoLeaf(criterion('image_similarity', { tolerance: 0.8 }), {
 				kind: 'text',

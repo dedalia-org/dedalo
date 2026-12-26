@@ -26,6 +26,7 @@ import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
+import { readLockedComponentItems } from '../../src/core/section_record/component_items.ts';
 import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import {
@@ -34,7 +35,13 @@ import {
 	findSectionIdsByFoldedText,
 } from '../../src/core/tools/import_code_lookup.ts';
 import { lockCodeClaim } from '../../src/core/tools/import_execute.ts';
-import { claimTermIdentifiers } from '../../tools/tool_import_rdf/server/rdf_import_execute.ts';
+import {
+	claimTermIdentifiers,
+	executeRdfImport,
+	type RdfImportReport,
+} from '../../tools/tool_import_rdf/server/rdf_import_execute.ts';
+import type { RdfImportOp } from '../../tools/tool_import_rdf/server/rdf_import_plan.ts';
+import { sweepActivityRows, sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { cleanScratchRecord } from '../helpers/test_data.ts';
 
 /** The value-claim lock's own class (src/core/db/locks.ts; SEC7-098 gave each lock family one). */
@@ -48,9 +55,20 @@ const SCRATCH_PARENT = 'test34';
 const ALIAS_TLD = 'zzicla';
 /** Scratch node: a component_alias of CODE. */
 const CODE_ALIAS = `${ALIAS_TLD}1`;
+/** component_select → dd64 (single choice), and its alias. */
+const SELECT = 'test91';
+const SELECT_ALIAS = `${ALIAS_TLD}2`;
+/** component_portal → test3, and its alias. */
+const PORTAL = 'test80';
+const PORTAL_ALIAS = `${ALIAS_TLD}3`;
+/** A single choice of ONE test3 record. */
+const SINGLE = `${ALIAS_TLD}4`;
+/** component_iri: where an intermediate holds its resource. */
+const IRI = 'test140';
 const RUN = `rcx082${Date.now().toString(36)}`;
 
 const created: number[] = [];
+const bulkIds = new Set<number>();
 let root: Principal;
 let holder = 0;
 const identifier = `${RUN}-Núñez`;
@@ -59,16 +77,37 @@ beforeAll(async () => {
 	await assertTestDatabase('import_code_lookup_alias_native');
 	root = await resolvePrincipal(-1);
 	await deleteTldNodes(ALIAS_TLD);
+	for (const [tipo, target] of [
+		[CODE_ALIAS, CODE],
+		[SELECT_ALIAS, SELECT],
+		[PORTAL_ALIAS, PORTAL],
+	] as const) {
+		await upsertDdOntologyNode({
+			tipo,
+			parent: SCRATCH_PARENT,
+			model: 'component_alias',
+			tld: ALIAS_TLD,
+			term: { 'lg-spa': `scratch import alias of ${target}` },
+			is_model: false,
+			is_translatable: false,
+			is_main: false,
+			properties: { alias_of: target },
+		});
+	}
 	await upsertDdOntologyNode({
-		tipo: CODE_ALIAS,
+		tipo: SINGLE,
 		parent: SCRATCH_PARENT,
-		model: 'component_alias',
+		model: 'component_select',
 		tld: ALIAS_TLD,
-		term: { 'lg-spa': `scratch import code alias of ${CODE}` },
+		term: { 'lg-spa': 'scratch single choice of records' },
 		is_model: false,
 		is_translatable: false,
 		is_main: false,
-		properties: { alias_of: CODE },
+		properties: {
+			source: {
+				request_config: [{ sqo: { section_tipo: [{ value: [SECTION], source: 'section' }] } }],
+			},
+		},
 	});
 	await clearOntologyDerivedCaches();
 	holder = await createSectionRecord(SECTION, -1);
@@ -88,6 +127,8 @@ afterAll(async () => {
 	await deleteTldNodes(ALIAS_TLD);
 	await clearOntologyDerivedCaches();
 	for (const id of created) await cleanScratchRecord(SECTION, id, TABLE);
+	await sweepBulkRuns(bulkIds);
+	await sweepActivityRows(SECTION, created);
 	const residue = (await sql.unsafe(
 		`SELECT count(*)::int AS n FROM ${TABLE} WHERE section_tipo = $1 AND section_id = ANY($2::int[])`,
 		[SECTION, `{${created.join(',')}}`],
@@ -110,6 +151,28 @@ describe('RCX-082: the lookup reads an alias id component under its DATA tipo', 
 		expect(await findSectionIdByCode(target, identifier, root)).toBe(holder);
 		expect(await findSectionIdsByCodes(target, [identifier], root)).toEqual([holder]);
 	});
+
+	test('a code with a star at an edge is text, not a wildcard (RDA-1590 follow-up)', async () => {
+		// more look-alikes than the candidate cap, then the one the code names
+		const store = async (value: string): Promise<number> => {
+			const id = await createSectionRecord(SECTION, -1);
+			created.push(id);
+			const saved = await saveComponentData({
+				componentTipo: CODE,
+				sectionTipo: SECTION,
+				sectionId: id,
+				lang: 'lg-nolan',
+				changedData: [{ action: 'set_data', id: null, value: [{ value }] }],
+				userId: -1,
+			});
+			expect(saved.ok).toBe(true);
+			return id;
+		};
+		for (let n = 0; n < 55; n++) await store(`${RUN}star${n}`);
+		const starred = await store(`${RUN}star*`);
+		const target = { sectionTipo: SECTION, componentTipo: CODE };
+		expect(await findSectionIdsByCodes(target, [`${RUN}star*`], root)).toEqual([starred]);
+	}, 60000);
 
 	test('a look-alike spelling is still not an address through the alias', async () => {
 		const target = { sectionTipo: SECTION, componentTipo: CODE_ALIAS };
@@ -273,3 +336,128 @@ async function waitForBlockedAdvisoryLock(): Promise<void> {
 	}
 	throw new Error('the claim never waited on the held lock');
 }
+
+describe('RDA-085: what is stored under an alias is read before the RDF import writes', () => {
+	const base = { ontology_tipo: 'zzicla9', rdf_predicate: 'zz:p', section_tipo: SECTION };
+	const caller = { kind: 'caller' } as const;
+	const choice = (sectionId: number) => ({
+		type: 'dd151',
+		section_tipo: 'dd64',
+		section_id: sectionId,
+		from_component_tipo: SELECT,
+	});
+
+	async function newRecord(): Promise<number> {
+		const id = await createSectionRecord(SECTION, -1);
+		created.push(id);
+		return id;
+	}
+
+	async function curate(sectionId: number, componentTipo: string, value: unknown[]): Promise<void> {
+		const saved = await saveComponentData({
+			componentTipo,
+			sectionTipo: SECTION,
+			sectionId,
+			lang: 'lg-nolan',
+			changedData: [{ action: 'set_data', id: null, value }],
+			userId: -1,
+		});
+		expect(saved.ok).toBe(true);
+	}
+
+	const items = async (sectionId: number, componentTipo: string) =>
+		(await withTransaction(() =>
+			readLockedComponentItems({ sectionTipo: SECTION, sectionId, componentTipo }),
+		)) as Record<string, unknown>[];
+
+	async function run(sectionId: number, ops: unknown[]): Promise<RdfImportReport> {
+		const report = await executeRdfImport({
+			caller: { section_tipo: SECTION, section_id: sectionId },
+			plans: [
+				{
+					subject: `http://zz.test/${RUN}`,
+					class_tipo: 'zzicla9',
+					section_tipo: SECTION,
+					ops: ops as RdfImportOp[],
+				},
+			],
+			principal: root,
+			bulkLabel: 'import_code_lookup_alias_native',
+		});
+		if (report.bulk_process_id !== null) bulkIds.add(report.bulk_process_id);
+		for (const born of report.created) created.push(Number(born.section_id));
+		expect(report.iris[0]?.error ?? null).toBeNull();
+		return report;
+	}
+
+	const set = (componentTipo: string, value: unknown) => ({
+		...base,
+		op: 'set',
+		target: caller,
+		component_tipo: componentTipo,
+		model: null,
+		lang: 'lg-nolan',
+		value: [value],
+	});
+
+	test("a curator's single choice and text stand, named by their aliases", async () => {
+		const id = await newRecord();
+		await curate(id, SELECT, [choice(1)]);
+		await curate(id, CODE, [{ value: 'curator', lang: 'lg-nolan' }]);
+		const report = await run(id, [
+			set(SELECT_ALIAS, choice(2)),
+			set(CODE_ALIAS, { value: 'remote', lang: 'lg-nolan' }),
+		]);
+		expect(report.written).toHaveLength(0);
+		expect(report.skipped.map((entry) => entry.reason)).toEqual([
+			'already set (single choice) — never overwritten',
+			'not empty in lg-nolan — never overwritten',
+		]);
+		expect((await items(id, SELECT)).map((item) => Number(item.section_id))).toEqual([1]);
+		expect((await items(id, CODE)).map((item) => item.value)).toEqual(['curator']);
+	});
+
+	/** caller.`field` → a record of test3 whose IRI is `resource`. */
+	const intermediateOps = (field: string, resource: string) => [
+		{
+			...base,
+			op: 'intermediate',
+			key: 'between',
+			target: caller,
+			component_tipo: field,
+			model: null,
+			intermediate_section_tipo: SECTION,
+			match_value: resource,
+			path: [
+				{ parent: SECTION, section_tipo: SECTION, component_tipo: field },
+				{ parent: field, section_tipo: SECTION, component_tipo: IRI },
+			],
+		},
+		{
+			...set(IRI, { iri: resource }),
+			target: { kind: 'found_or_created', key: 'between' },
+		},
+	];
+
+	test('a second run finds the intermediate the first one linked through the alias', async () => {
+		const id = await newRecord();
+		const ops = intermediateOps(PORTAL_ALIAS, `http://zz.test/${RUN}/resource`);
+		expect((await run(id, ops)).created).toHaveLength(1);
+		expect(await items(id, PORTAL)).toHaveLength(1);
+		expect((await run(id, ops)).created).toHaveLength(0);
+		expect(await items(id, PORTAL)).toHaveLength(1);
+	});
+
+	test('an intermediate whose link is not written is not created either', async () => {
+		const id = await newRecord();
+		await curate(id, SINGLE, [
+			{ type: 'dd151', section_tipo: SECTION, section_id: holder, from_component_tipo: SINGLE },
+		]);
+		const report = await run(id, intermediateOps(SINGLE, `http://zz.test/${RUN}/unlinked`));
+		expect(report.created).toHaveLength(0);
+		expect(report.skipped.map((entry) => entry.reason).join(' ')).toContain(
+			'already set (single choice)',
+		);
+		expect((await items(id, SINGLE)).map((item) => Number(item.section_id))).toEqual([holder]);
+	});
+});

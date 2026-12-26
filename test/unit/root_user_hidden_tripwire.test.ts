@@ -87,6 +87,7 @@ import {
 	isRecordInScope,
 	principalCanAccessRecord,
 } from '../../src/core/security/record_scope.ts';
+import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { buildSearchSql } from '../helpers/search_sql.ts';
 
 const USERS = 'dd128';
@@ -748,5 +749,98 @@ describe('the write DOORS refuse section_id < 1 for EVERY caller, admins include
 			},
 		);
 		expect(outcome).toEqual({ threw: false, status: 200 });
+	});
+});
+
+// RDA-190 — every "who" / "created by" column shows root's username from the stored
+// locator; a search through that same locator must answer what the column shows. Only
+// the username: root's other fields and every '!!' aggregate stay out of reach (SEC7-100).
+describe('a search through a stored user locator reads what its column shows', () => {
+	const LOG = 'dd542';
+	const WHO = 'dd543';
+	const BY_ROOT = 900970;
+	const BY_OTHER = 900971;
+	const sweepLog = () =>
+		sql.unsafe('DELETE FROM matrix_activity WHERE section_tipo = $1 AND section_id IN ($2, $3)', [
+			LOG,
+			BY_ROOT,
+			BY_OTHER,
+		]);
+
+	beforeAll(async () => {
+		await assertTestDatabase('root_user_hidden_tripwire');
+		await sweepLog();
+		for (const [id, user] of [
+			[BY_ROOT, -1],
+			[BY_OTHER, 987654],
+		] as const) {
+			const who = {
+				type: 'dd151',
+				section_tipo: USERS,
+				section_id: user,
+				from_component_tipo: WHO,
+			};
+			await sql.unsafe(
+				'INSERT INTO matrix_activity (section_tipo, section_id, relation) VALUES ($1, $2, $3::text::jsonb)',
+				[LOG, id, JSON.stringify({ [WHO]: [who] })],
+			);
+		}
+	});
+	afterAll(async () => {
+		await sweepLog();
+	});
+
+	const built = (component: string, leaf: Record<string, unknown>, rest = {}) =>
+		buildSearchSql(
+			sanitizeClientSqo({
+				section_tipo: [LOG],
+				limit: 10,
+				filter: {
+					$and: [
+						{
+							q: `${BY_ROOT},${BY_OTHER}`,
+							path: [{ section_tipo: LOG, component_tipo: 'section_id' }],
+						},
+						{
+							...leaf,
+							path: [
+								{ section_tipo: LOG, component_tipo: WHO },
+								{ section_tipo: USERS, component_tipo: component },
+							],
+						},
+					],
+				},
+				...rest,
+			} as never),
+			{ principal: SUPERUSER, idsOnly: true },
+		);
+	const ask = async (leaf: Record<string, unknown>, rest = {}) => {
+		const statement = await built('dd132', leaf, rest);
+		const rows = (await sql.unsafe(statement.sql, statement.params as never[])) as {
+			section_id: number | string;
+		}[];
+		return rows.map((row) => Number(row.section_id));
+	};
+
+	test("the username 'root' finds root's rows, and its negation leaves them out", async () => {
+		const [root] = (await sql.unsafe(
+			`SELECT string->'dd132'->0->>'value' AS name FROM matrix_users WHERE section_tipo = $1 AND section_id = -1`,
+			[USERS],
+		)) as { name: string }[];
+		expect(root?.name).toBe('root'); // control: the suite's root holds it
+		expect(await ask({ q: 'root' })).toEqual([BY_ROOT]);
+		expect(await ask({ q: '=root' })).toEqual([BY_ROOT]);
+		expect(await ask({ q: '-root' })).toEqual([BY_OTHER]);
+		expect(await ask({ q: null, q_operator: '!*' })).toEqual([BY_OTHER]);
+	});
+
+	test("root's other fields, and a shared-value ('!!') search, never reach its record", async () => {
+		const hidden = /\.section_id > 0/;
+		expect((await built('dd132', { q: 'root' })).sql).not.toMatch(hidden);
+		for (const component of ['dd134', 'dd452']) {
+			expect((await built(component, { q: 'root' })).sql).toMatch(hidden);
+		}
+		const duplicated = await built('dd132', { q: null, q_operator: '!!' });
+		expect(duplicated.sql).toMatch(/m2\.section_id > 0/);
 	});
 });

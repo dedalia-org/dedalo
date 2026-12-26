@@ -8,9 +8,8 @@
  * are NOT routing: the menu/area model dispatch, permission gate A (source
  * section_tipo+tipo) and gate B (every SQO target section). Everything below —
  * relation-list, related-sections (related_search), time-machine, resolve_data,
- * component get_data, the stale-lock release and the generic readSection — is
- * behavior-identical to the pre-split
- * dispatch body, with ONE deliberate routing fix (2026-07-09, BUG-0): a
+ * component get_data and the generic readSection — is behavior-identical to the
+ * pre-split dispatch body, with ONE deliberate routing fix (2026-07-09, BUG-0): a
  * component-model source with `action:'search'` (the service_autocomplete
  * picker, input_text find_equal) routes to the generic readSection — PHP
  * dispatches on source.action alone (dd_core_api.php:2050/:2256) and the
@@ -19,7 +18,7 @@
 
 import type { ApiResult } from '../api/response.ts';
 import { type Rqo, sourceAddressesRecord } from '../concepts/rqo.ts';
-import { canonicalizeStoredSectionId, classifyWireSectionId } from '../concepts/section_id.ts';
+import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
 import {
 	type ClientPage,
 	clampClientPage,
@@ -27,6 +26,7 @@ import {
 	pageClampedNotice,
 	requestedPage,
 } from '../concepts/sqo.ts';
+import { classifyWireSectionId } from '../concepts/wire_section_id.ts';
 import { type ApiNotice, DedaloError, isErrorInDomain, ok, specOf } from '../errors/index.ts';
 import type { RelatedLocatorFilter } from '../search/search_related.ts';
 import type { Principal } from '../security/permissions.ts';
@@ -623,24 +623,6 @@ async function getDataRecordGateAdmits(
 	return principalCanAccessRecord(source.section_tipo, wireSectionId.id, principal);
 }
 
-/**
- * PHP's stale-lock release (`case 'search'`, dd_core_api:2322): a read whose
- * `source.action ?? 'search'` is `search` frees every edit lock its reader
- * holds. Best-effort — a lock subsystem hiccup must never fail a read.
- */
-async function releaseStaleLocksOnSearchRead(
-	source: NonNullable<Rqo['source']>,
-	principal: Principal,
-): Promise<void> {
-	if ((source.action ?? 'search') !== 'search') return;
-	try {
-		const { forceUnlockAllComponents } = await import('./locks.ts');
-		await forceUnlockAllComponents(principal.userId);
-	} catch {
-		// non-critical; TTL expiry + blur release still apply
-	}
-}
-
 /** Route a permission-gated dd_core_api read RQO to its read strategy. */
 export async function routeSectionRead(
 	rqo: Rqo,
@@ -674,11 +656,10 @@ export async function routeSectionRead(
 	// `case 'search': // Used by section and service autocomplete`): the
 	// service_autocomplete target-record picker and the input_text find_equal
 	// probe. Never treat it as a component get_data — with or without a
-	// section_id it must fall through to the stale-lock release + generic
-	// readSection below (PHP runs force_unlock inside `case 'search'` too,
-	// dd_core_api.php:2322). Deliberate routing fix (BUG-0, 2026-07-09): the
-	// branches below used to swallow it into the get_data no-id empty shell,
-	// so the picker rendered empty for every user.
+	// section_id it must fall through to the generic readSection below.
+	// Deliberate routing fix (BUG-0, 2026-07-09): the branches below used to
+	// swallow it into the get_data no-id empty shell, so the picker rendered
+	// empty for every user.
 	const isComponentSearch = source.action === 'search';
 
 	// Component-level get_data (portal pagination / "show more"): resolve
@@ -751,7 +732,7 @@ export async function routeSectionRead(
 		// button, source.build_options.get_data_external — PHP
 		// component_portal_json.php :97): recompute the requested external
 		// mirror BEFORE it is read, AWAITED to commit, so the read below serves
-		// the fresh row (this branch opens no record memo). Here — the top-level
+		// the fresh row (no record memo is open yet: the read below opens it). Here — the top-level
 		// component get_data only, after the record gate and the level ≥ 1 check
 		// above — and nowhere else: never a subdatum, a section read, a search or
 		// a TM read (external_refresh.ts states every precondition). The read is
@@ -791,15 +772,10 @@ export async function routeSectionRead(
 		return emptyShell();
 	}
 
-	// Release the reader's own stale edit locks on a section list read
-	// (PHP force_unlock_all_components, dd_core_api:2321): navigating to a
-	// list means the user is no longer editing. ONLY on PHP's door for it —
-	// `case 'search'`, i.e. `source.action ?? 'search'` (dd_core_api:2050) —
-	// never on an unrouted action that falls through to the generic read:
-	// RCD-42, a TM label probe with action 'get_value' released every lock
-	// the admin held in other tabs.
-	// Gate: tm_bulk_label_read_native.
-	await releaseStaleLocksOnSearchRead(source, principal);
+	// NO READ TOUCHES AN EDIT LOCK (owner ruling E-3, 2026-12-24,
+	// WC-2026-12-24-reads-release-no-lock): a list opened in another tab, a picker or
+	// the inspector's history says nothing about the field being edited here. Leaving
+	// the field, or the expiry of a lost holder, frees it. Gate: tm_bulk_label_read_native.
 
 	// Pass the principal so the per-record projects filter applies
 	// (non-admins never over-see records on a gated section, §7.4).

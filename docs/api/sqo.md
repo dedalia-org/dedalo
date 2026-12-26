@@ -76,34 +76,33 @@ The SQO is the query language, but not every SQO is equally trusted. **A client-
 - **section_tipo** : `array || string` array of section_tipo or string with the section_tipo to search **mandatory** | ex : `['oh1']`
 - **mode** : `string` ('edit' || 'list' || 'tm' || 'related') configures the SQO to search the different models of matrix tables in the database **optional** | ex : 'list'
 - **filter** : `object` definition of the filter to apply to the search **optional**
-  - **operator** : `array of objects` the operator key defines the operator ('\$and' || '\$or'); they are identified by a dollar sign (\$) prefix in the property name, and the array value holds the argument `objects` affected by the operator. **mandatory**, `{"$operator": [arguments]}`
+  - **operator** : `array of objects` the operator key defines the operator ('\$and' || '\$or' || '\$not' || '\$nand' || '\$nor'); they are identified by a dollar sign (\$) prefix in the property name, and the array value holds the argument `objects` affected by the operator. **mandatory**, `{"$operator": [arguments]}`
     - **q** : `string` string to search **mandatory**, ex: 'John'
     - **q_operator** : `string` operator to apply to q,  **optional**, ex: '<'
     - **path** : `array of objects` array of components creating a sequential path to the component to be searched,  **mandatory**, ex: `[{"section_tipo":"oh1", "component_tipo":"oh24"},{"section_tipo":"rsc197", "component_tipo":"rsc85"}]}`
-    - **format** : `string` ('direct' || 'array_elements' || 'typeof' || 'column' || 'in_column' || 'relation' || 'function' (deprecated)) used to change the WHERE format **optional**, ex: 'direct'
+    - **format** : `string` ('relation' || 'function' (deprecated)) how `q` is read; any other value changes nothing (see [format](#format)) **optional**, ex: 'relation'
     - **use_function** : `string` DEPRECATED (format:'function' only) — names the legacy flat-locator variant; new emitters use `format:'relation'` with a locator-object q (see [Relation filter leaves](#relation-filter-leaves-format-relation)). **optional**, ex: 'relations_flat_fct_st_si'
-    - **q_split** : `bool` (true || false) defines whether q is split into multiple WHERE queries. Default : true **optional**, ex: 'false'
-    - **unaccent** : `bool` (true || false) defines whether q uses the unaccent function to remove accent characters in WHERE **optional**, ex: 'false'
-    - **type** : `string` ('jsonb' || 'string')  defines the type of data to search **optional**, ex: 'jsonb'
+    - **q_split** : `bool` (true || false) defines whether q is split into multiple WHERE queries. Default : false **optional**, ex: 'true'
+    - **unaccent** : `bool` (true || false) defines whether q uses the unaccent function to remove accent characters in WHERE. Default : true **optional**, ex: 'false'
+    - **type** : `string` accepted from old saved searches and read by nothing (see [type](#type)) **optional**
 - **limit** : `int` records limit **optional**, ex: 10
 - **offset** : `int` records offset **optional**, ex: 10
-- **full_count** : `bool` (true || false) get the total records found and set the total with it **optional**, ex: true
+- **full_count** : `bool` (true || false) makes the search answer the number of records found instead of the records. The `count` action sets it; a `read` ignores it (see [full_count](#full_count)) **optional**
 - **order** : `array of objects` sets the order of the records; every object in the array is a column with its paths and direction **optional** `[{"direction": "ASC", "path":[{ddo},{ddo}]}]]`
   - **direction** : `string` (ASC || DESC) sort direction of the column **optional**, ex: 'DESC'
   - **path** : `array of objects` the [ddo](dd_object.md) object that defines the path of the column, beginning from the main section of the filter and following the ddo path to the component in the related section(s). **optional** `[{"section_tipo":"oh1","component_tipo":"oh24"},{"section_tipo":"rsc197", "component_tipo":"rsc85"}]`
-  - **section_tipo** : `string` name of the section to order by **optional**
-  - **column_name** : `string` name of the column to order by **optional**
-  - **column_values** : `array` array that defines the order of the values **optional**
+    - **column** : `string` in the last step, in place of `component_tipo`: the record's own column to sort by, ex: `[{"column":"section_id"}]`
+  - **mode** : `string` ('locator_position') in place of `path`: the order of [filter_by_locators](#filter_by_locators) **optional**
 - **view_order** : `object || null` a portal read's temporary display order, `{"tipo": <column tipo>, "direction": "ASC" || "DESC"}`; never written; ignored by every non-portal read (see [view_order](#view_order)) **optional**
 - **filter_by_locators** : `array of objects` pins the search to an explicit locator set; every object is a [locator](../core/locator.md). The array ORDER is preserved in the result only when the SQO also carries the `{"mode":"locator_position"}` order entry (see [order](#order)) — without it rows come back in the default `section_id ASC`. Client lists are clamped to 1000 pins (loud server log on truncation). **optional** ex : `[{"section_tipo":"oh1", "section_id":8},{"section_tipo":"oh1", "section_id":3}]`
-- **allow_sub_select_by_id** : `bool` (true || false) create a sub-select in the SQL query that passes the filter and gets the id to select the main section. Default : true **optional** .
+- **filter_by_locators_op** : `string` ('OR') a record matches when it is one of the locators. `OR` is the only accepted value: no record is two locators at once, so `AND` is refused. Default : 'OR' **optional**
+- **allow_sub_select_by_id** : `bool` accepted and read by nothing (see [below](#allow_sub_select_by_id)) **optional**
 - **children_recursive** : `bool` (true || false) filter the hierarchy term and get all children nodes that depend on the searched term. Default : false  **optional** — see [Recursive children](#children_recursive).
 - **fixed_children_filter** : `object` a filter clause ANDed over the expanded set when `children_recursive` is true; it narrows the descendants without touching the filter that selected the roots. Ignored when `children_recursive` is false. **optional** ex : `{"q":{...}, "path":[{...}], "q_operator":null}`
 - **remove_distinct** : `bool` (true || false) remove duplicate records when the SQL query has a sub-select with multiple criteria that can return duplicate records. Default : false **optional**
 - **skip_projects_filter** : `bool` (true || false) remove the mandatory component_filter applied to all users except root and global admin users. Default : false **optional**
-- **breakdown** : `bool` (true || false) split the data of the matching section (a database row) into a row for every match. Used to locate specific locators and count the values that match the locator being searched. Applied in `related` mode to search the indexations that call specific interviews, persons, etc. Default false  **optional**
-- **tables** : `array` list of tables to search. Used in related searches to limit the tables to search. Overwrites the default relation-capable table list (see [tables](#tables) below). **optional**
-- **parsed** : `bool` (true || false) state of the SQO; it indicates whether the filter was parsed by the components to add operators to q. It is used as an internal property, but it is possible to parse it manually and set this state. Default false  **optional**
+- **breakdown** : `bool` accepted and read by nothing (see [breakdown](#breakdown)) **optional**
+- **parsed** : `bool` internal state of the SQO: whether the components already added their operators to `q`. The server sets it; a value sent by a client is replaced by `false` **optional**
 - **select** : `array of objects` array of ddo that defines the SELECT columns. When omitted, the search returns `section_id`, `section_tipo` and every typed data column (`DEFAULT_SELECT_COLUMNS` in `src/core/search/sql_assembler.ts`: `data`, `relation`, `string`, `date`, `iri`, `geo`, `number`, `media`, `misc`, `meta`). **optional** — narrowing via an explicit `select` to specific component columns is not implemented; the engine always projects the default full column set.
 
 ### Summary
@@ -113,7 +112,7 @@ id                      : 'oh1' // optional. section_tipo and other params to de
 section_tipo            : ["oh1"] // array of section_tipo for search
 mode                    : ('edit' || 'list' || 'tm' || 'related') // configures the SQO to search the different models of matrix tables in the database
 filter                  : {
-                                operator : // string ('$and' || '$or')
+                                operator : // string ('$and' || '$or' || '$not' || '$nand' || '$nor')
                                     [{
                                         q           : '2'   // string to search
                                         q_operator  : '<'   // string || null
@@ -121,20 +120,20 @@ filter                  : {
                                                             section_tipo
                                                             component_tipo
                                                         }]
-                                        format      : 'direct' || 'array_elements' || 'typeof' || 'column' || 'in_column' || 'relation' || 'function' (deprecated) // string, used to change the WHERE format
+                                        format      : 'relation' || 'function' (deprecated) // string, how q is read
                                         use_function : 'data_relations_flat_fct_st_si' // if format is function, use_function names the flat-locator variant (translated to a matrix_relation_index lookup)
                                         q_split     : true || false // bool, defines whether q is split into multiple WHERE queries
                                         unaccent    : true || false // bool, defines whether q uses the unaccent function in WHERE
-                                        type        : 'jsonb' || 'string' // defines the type of data to search
+                                        type        : 'jsonb' || 'string' // accepted and read by nothing
                                         lang        : string || null  // defines whether the search is lang selective. If not defined, lang = all langs; if defined, lang = the lang sent, e.g. `lg-eng`
 
                                     }]
                             } || null
 limit                   : 1 // int
 offset                  : 2 // int
-total                   : (null || int ) // by default total is null and is calculated; when an int is set the SQO does not count and returns that value
+total                   : (null || int ) // a total the client keeps from an earlier count; the server never reads it
 full_count              : (true || false ) // boolean
-group_by                : ["section_tipo"] // array with "section_tipo" or specific literal component as "dd199"
+group_by                : ["section_tipo"] // the only grouping; counts in related mode only
 order                   : [{
                                 direction   : (ASC || DESC) // string
                                 path        : [{
@@ -146,7 +145,7 @@ filter_by_locators      : [{
                                 section_tipo
                                 component_tipo
                             }]
-allow_sub_select_by_id  : (true || false) // default true
+allow_sub_select_by_id  : (true || false) // accepted and read by nothing
 children_recursive      : (true || false) // default false
 fixed_children_filter   : {          // optional, only read when children_recursive is true
                                 q
@@ -155,9 +154,8 @@ fixed_children_filter   : {          // optional, only read when children_recurs
                             }
 remove_distinct         : (true || false) // default false
 skip_projects_filter    : (true || false) // default false
-breakdown               : (true || false) // default false
-tables                  : (array) // default null
-parsed                  : (true || false) // boolean, state of the sqo | default false
+breakdown               : (true || false) // accepted and read by nothing
+parsed                  : (true || false) // state of the sqo, set by the server: false in every client SQO
 select                  : [{    // array of objects, optional. Return specific component columns instead of the full typed-column set
                             section_tipo
                             component_tipo
@@ -279,9 +277,6 @@ Example with multiple sections: search 'Benimamet' in the Term field [hierarchy2
             {
               "section_tipo": "es1",
               "component_tipo": "hierarchy25"
-            },{
-              "section_tipo": "fr1",
-              "component_tipo": "hierarchy25"
             }
           ]
       }]
@@ -289,7 +284,7 @@ Example with multiple sections: search 'Benimamet' in the Term field [hierarchy2
 }
 ```
 
-In the previous example, the section_tipo is an array, `["es1", "fr1"]`, with multiple sections to search. This kind of search is useful in many situations, and it can be used with mixed fields; the sections do not have to be equal (in these cases Dédalo does not create a UNION SQL, it resolves it as a normal WHERE statement).
+In the previous example, the section_tipo is an array, `["es1", "fr1"]`, with multiple sections to search. The `path` has **one** step: `hierarchy25` is the same field in both sections, and the SQO's `section_tipo` says where to look. A second step would not add a section, it would follow a relation from the first one. This kind of search is useful in many situations, and it can be used with mixed fields; the sections do not have to be equal (in these cases Dédalo does not create a UNION SQL, it resolves it as a normal WHERE statement).
 
 #### Record identity in multi-section searches
 
@@ -374,7 +369,20 @@ The filter is an object with at least one boolean operator as its first property
 
 Defines which boolean operator applies to the query. The operator is an array of query objects; every query object has its own properties, and the operator is applied between each of these query objects.
 
-Definition : `array of objects` the operator key defines the operator ('\$and' || '\$or'); they are identified by a dollar sign (\$) prefix in the property name, and the array value holds the argument `objects` affected by the operator. **mandatory**, `{"$operator": [arguments]}`
+Definition : `array of objects` the operator key defines the operator ('\$and' || '\$or' || '\$not' || '\$nand' || '\$nor'); they are identified by a dollar sign (\$) prefix in the property name, and the array value holds the argument `objects` affected by the operator. **mandatory**, `{"$operator": [arguments]}`
+
+| operator | the record matches when |
+| --- | --- |
+| `$and` | every argument matches |
+| `$or` | at least one argument matches |
+| `$not`, `$nor` | no argument matches |
+| `$nand` | at least one argument does not match |
+
+An argument is a condition or another group, so groups nest, and any of the five can be the first property of the filter. Each group holds **one** operator. These are refused, because reading only a part of them would answer a wider search than the one written:
+
+- a group with two operators, such as `{"$and": [...], "$or": [...]}`: write one inside the other;
+- a group with an unknown operator (`$xor`), or with condition properties (`q`, `path`) beside its operator;
+- a condition with a property that begins with `$`.
 
 !!! note "About the mandatory operator"
     This property depends on the filter. When the filter is present in the SQO, the operator is mandatory; if the filter is not present, no operator needs to be defined.
@@ -424,21 +432,21 @@ Nested operators can be added:
 
 ```json
 "filter":{
-  "$or":[{
-    "q" : "Isis"
-  },
-  {
-    "q" : "Raspa"
-  },
-  {
-    "$and" : [{
-      "q" : "Osiris"
+  "$and":[{
+    "$or" : [{
+      "q" : "Isis"
+    },
+    {
+      "q" : "Raspa"
     }]
+  },
+  {
+    "q" : "Osiris"
   }]
 }
 ```
 
-Nested operations are parsed as an SQL WHERE clause like:
+Each operator joins only its own items, and a nested group counts as one item of the group around it. Nested operations are parsed as an SQL WHERE clause like:
 
 ```sql
 ...
@@ -453,7 +461,21 @@ Nested operations are parsed as an SQL WHERE clause like:
 
 Defines the value (literal or locator) to search. The 'q' property (short for query) has two states: first, 'q' holds the value the user typed in the client user interface; second, after the component analyzes the operators, this data is parsed to add modifications to the literal format, or, when q is a locator, it is analyzed to add properties that adapt q to what the user wants to search, for example time machine or inverse mode.
 
-Definition : `string` string to search **mandatory**, ex: 'John'
+Definition : `string`, `object` (a date or a locator) or `array` of them **mandatory**, ex: 'John'
+
+**Several values.** In an array, the values are alternatives: a record matches when it matches any of them. With an operator that excludes (`!=`, `-`), in `q_operator` or typed in the value, the record must match none of them. When some values exclude and others do not, the record must match any of the others and none of the excluded ones. Blank values (`null`, `""`) are left out. One condition takes at most 256 values, and each one counts towards the search-term limit of the whole search.
+
+To define a filter that searches the names 'Isis' or 'Osiris':
+
+```json
+"filter":{
+  "$and":[{
+    "q" : ["Isis", "Osiris"]
+  }]
+}
+```
+
+The locators of a relation component are the exception: in one `q`, a record must hold all of them. To search any of them, write one condition for each inside an `$or`.
 
 To define a filter that searches the name 'Isis':
 
@@ -503,7 +525,19 @@ Example: find whether the component has no value
 }
 ```
 
+**One operator per condition.** The operator can be written in `q_operator` or at the start of `q`. Written in both, it must be the same one: `>` with `">5"` is `>5`, and `>` with `">=5"` is refused with `search.invalid_sqo`. A range (`5...9`) and, on a record id, a list (`5,9`) are operators too, `...` and `,`. The minus of a negative number or of a year before our era is not an operator. In text fields (text, email, IRI, JSON), when `q_operator` is set the whole `q` is the text to search, with its signs; a star at an edge is still the wildcard (`=` with `museo*` is "begins with"). `!*` and `!!` take no value, nor does `*` outside a text field: a condition that sends both is refused. One exception: `*casa` in `q` with no `q_operator`, on a date or a record id, is the text a picker sends to all its fields; the date ignores it and the record id matches nothing.
+
 For relation components (select, check box, radio button, portal, autocomplete…) the operator travels **only** in `q_operator`, and `q` is either empty (`null`, `""` or the client's `"only_operator"` placeholder) or a locator / array of locators (an object or its JSON string). An operator written into `q` (`"q":"!*"`) or any other text is refused with a `request.invalid` error. It is not ignored, because an ignored clause turns the search into "every record of the section" (`engineering/wire_contract/WC-2026-09-23-relation-q-is-a-locator.md`).
+
+**A condition is applied, or the search is refused.** A condition that asks something the field cannot answer is refused with `search.invalid_sqo`. It is never ignored, because an ignored condition lists every record of the section. Examples of what is refused: a comparison (`>=`) with text that is no date, an operator other than `*` and `!*` on a [component_relation_index](../core/components/component_relation_index.md), a value in a date container the field does not have, a relation operator other than `*`, `!*`, `=`, `==`, `!=` and `!==`, a condition with no `path`.
+
+Only these contribute nothing:
+
+- an empty condition: no value, and no operator that works without one. The client's placeholder `"only_operator"` counts as no value in every component, not only in relations;
+- plain text that is no date, sent to a date field with no `q_operator`. The autocomplete sends one text to all its fields;
+- a date with no year, searched in Time Machine or in the activity log, whose column is a full timestamp.
+
+(`engineering/wire_contract/WC-2026-12-23-search-leaf-applied-or-refused.md`)
 
 ##### path
 
@@ -564,83 +598,15 @@ The last object of the path is used to search the value of the query. The result
 
 ##### format
 
-Defines the parse method applied to the SQO when it is transformed into SQL.
+Defines how [q](#q) is read. Without it, the model of the searched component decides, and that is what nearly every search needs.
 
-The SQO can be interpreted as different SQL for different uses; the format property controls how it is parsed and which kind of search is performed.
+Definition : `string` ('relation' || 'function' (deprecated)) **optional**, ex: 'relation'
 
-Definition : `string` ('direct' || 'array_elements' || 'typeof' || 'column' || 'in_column' || 'relation' || 'function' (deprecated)) used to change the WHERE format **optional**, ex: 'direct'
-
-Example: search ids 1 and 6 of interviews [oh1](https://dedalo.dev/ontology/oh1).
-
-1.- format "column":
-
-```json
-{
-  "section_tipo": [ "oh1" ],
-  "filter": {
-      "$and": [
-          {
-              "q": [ "1,6" ],
-              "path": [
-                  {
-                      "section_tipo": "oh1",
-                      "component_tipo": "oh62",
-                      "model": "component_section_id"
-                  }
-              ],
-              "format": "column"
-          }
-      ]
-  }
-}
-```
-
-And it is rendered as:
-
-```sql
-SELECT *
-FROM matrix AS oh1
-WHERE (oh1.section_tipo='oh1') AND
-    (oh1.section_id = 1 OR oh1.section_id = 6)
-ORDER BY oh1.section_id ASC
-LIMIT 10
-```
-
-2.- format "in_column", the same SQO:
-
-```json
-{
-  "section_tipo": [ "oh1" ],
-  "filter": {
-      "$and": [
-          {
-              "q": ["1,6"],
-              "path": [
-                  {
-                      "section_tipo": "oh1",
-                      "component_tipo": "oh62",
-                      "model": "component_section_id"
-                  }
-              ],
-              "format": "in_column"
-          }
-      ]
-  }
-}
-```
-
-And it is rendered as:
-
-```sql
-SELECT *
-FROM matrix AS oh1
-WHERE (oh1.section_tipo='oh1') AND
-    (oh1.section_id IN(1,6))
-ORDER BY oh1.section_id ASC
-LIMIT 10
-```
-
-Both are valid SQL, but with a different approach.
+| value | how `q` is read |
+| --- | --- |
+| `relation` | one partial locator, or an array of them (see [below](#relation-filter-leaves-format-relation)) |
+| `function` | deprecated, see [use_function](#use_function) |
+| any other value | accepted from old saved searches, and changes nothing |
 
 ##### Relation filter leaves (format 'relation')
 
@@ -874,14 +840,17 @@ is called.
 | `relations_flat_ty_st` | `<ty>_<st>` | `type, section_tipo` |
 
 The allowlist lives in `conformFilter()` (`src/core/search/conform.ts`); an
-unknown `use_function` throws, a malformed key contributes nothing. This is
-the WC-012 wire-contract entry (amendment 3 records the deprecation).
+unknown `use_function` throws, and a malformed key is refused with
+`search.invalid_sqo`. This is the WC-012 wire-contract entry (amendment 3
+records the deprecation, amendment 4 the refusal).
 
 ##### q_split
 
-Defines whether the words of the query (in the [q](#q) parameter) are split into multiple WHERE statements. When q_split is set to true, it creates one WHERE clause for every word in the query and adds an AND operator between them, so the words are searched anywhere in the text. It is true by default.
+Defines whether the words of the query (in the [q](#q) parameter) are split into multiple WHERE statements. When q_split is set to true, it creates one WHERE clause for every word in the query and adds an AND operator between them, so the words are searched anywhere in the text. It is false by default: without it, the text is searched as it was typed.
 
-Definition : `bool` (true || false) defines whether q is split into multiple WHERE queries. Default : true **optional**, ex: 'false'
+An operator that compares the whole value is never split: `=Casa del Mar`, `==Casa del Mar`, `!=Casa del Mar`, the literal `'Casa del Mar'` and the wildcards `Casa del*` / `*del Mar` keep their whole term. Only free words and `-` are split. A `-` written directly before a word excludes it (`Museo -Sala`). A sign with a space after it, or a comparison sign that does not begin the text, is part of the text: `Museo Nacional - Sala 3` finds the record with that title. So is a quoted word among others (`Moneda 'Roma' plata`), and a star between spaces asks nothing.
+
+Definition : `bool` (true || false) defines whether q is split into multiple WHERE queries. Default : false **optional**, ex: 'true'
 
 Example: search the interviews [oh1](https://dedalo.dev/ontology/oh1) whose abstract [oh23](https://dedalo.dev/ontology/oh23) has the words "war 1939".
 
@@ -971,9 +940,11 @@ LIMIT 10
 
 ##### unaccent
 
-Defines whether the unaccent function is applied to [q](#q). The unaccent function searches without accents, and all letters are searched in lowercase (the letter case is not matched). By default, text search sets this parameter to true. This function is used by languages such as Spanish, Catalan or French that use accented letters such as àáäâéèëêìíïîòóöôùúüû, etc.
+Defines whether the unaccent function is applied to [q](#q). The unaccent function searches without accents, and all letters are searched in lowercase (the letter case is not matched). It is true by default. This function is used by languages such as Spanish, Catalan or French that use accented letters such as àáäâéèëêìíïîòóöôùúüû, etc.
 
-Definition: `bool` (true || false) defines whether q uses the unaccent function to remove accent characters in WHERE **optional**, ex: 'false'
+Definition: `bool` (true || false) defines whether q uses the unaccent function to remove accent characters in WHERE. Default : true **optional**, ex: 'false'
+
+With `unaccent` set to `false` the accents count and the letter case still does not: `Bélic` finds `bélic` and does not find `belic`. It applies to text, IRI and JSON fields, with every operator, `!!` included. Time Machine searches ignore it.
 
 Example: search interviews [oh1](https://dedalo.dev/ontology/oh1) whose abstract [oh23](https://dedalo.dev/ontology/oh23) has the word `Bèl·lic`; the unaccent function matches words such as `bel·lic`, `Bel·lic`, `bèl·lic`, etc.
 
@@ -1013,7 +984,7 @@ ORDER BY oh1.section_id ASC
 LIMIT 10
 ```
 
-To search exactly the word the user typed, unaccent can be disabled:
+To search the accents the user typed, unaccent can be disabled:
 
 ```json
 {
@@ -1053,31 +1024,9 @@ LIMIT 10
 
 ##### type
 
-Defines whether the search uses the json or string format in the SQL WHERE clause. In Dédalo all data is stored in JSON format, and every component has its own data inside an array, but some components have a string as their value and others have an object. If the component has an object, such as component_date, the search uses the `json` type; if the component has a string as its value, such as component_input_text, it decides whether to use the `jsonb` or `string` type depending on [q](#q).
+Accepted, because old saved searches carry it, and read by nothing: the model of the searched component decides how its data is compared. Leave it out of a new SQO.
 
-Definition: `string` ('jsonb' || 'string')  defines the type of data to search **optional**, ex: 'jsonb'
-
-Example: search interviews [oh1](https://dedalo.dev/ontology/oh1) with title [oh16](https://dedalo.dev/ontology/oh16) `mother` in jsonb format.
-
-```json
-{
- "section_tipo": ["oh1"],
-    "filter": {
-        "$and": [
-            {
-                "q": [ "mother" ],
-                "path": [
-                    {
-                        "section_tipo": "oh1",
-                        "component_tipo": "oh16"
-                    }
-                ],
-                "type": "jsonb"
-            }
-        ]
-    }
-}
-```
+Definition: `string` **optional**
 
 ##### lang
 
@@ -1086,7 +1035,7 @@ It is used by translatable components such as `component_input_text` or `compone
 By default it is set to `null`.
 
 It can be defined with a specific language such as `lg-fra` to restrict the query to that language.
-When the parameter is set to `null` or `all`, the query uses all possible data languages defined in [DEDALO_PROJECTS_DEFAULT_LANGS](../administration/configuration/config.md#defining-default-projects-languages).
+When the parameter is set to `null` or `all`, the query searches every language stored in the data, whether or not [DEDALO_PROJECTS_DEFAULT_LANGS](../administration/configuration/config.md#defining-default-projects-languages) lists it.
 
 Non-translatable components such as `component_number`, `component_image`, etc. set this parameter to `lg-nolan`, but it does not need to be set in SQO calls; the component parses and sets it automatically.
 
@@ -1160,7 +1109,7 @@ Example: search interviews [oh1](https://dedalo.dev/ontology/oh1) whose title [o
 }
 ```
 
-Both engines still honor [DEDALO_PROJECTS_DEFAULT_LANGS](../administration/configuration/config.md#defining-default-projects-languages), but the v7 typed-column jsonpath needs no per-language `OR` chain: the JSONB array under `string -> 'oh16'` already holds every language's entries side by side (`[{"lang":"lg-spa","value":"..."},{"lang":"lg-eng","value":"..."},...]`), so a lang-unscoped jsonpath filter scans across all of them in one pass:
+The search needs no condition per language: the JSONB array under `string -> 'oh16'` already holds every language's entries side by side (`[{"lang":"lg-spa","value":"..."},{"lang":"lg-eng","value":"..."},...]`), so a jsonpath filter without a language scans all of them in one pass:
 
 ```sql
 SELECT DISTINCT *
@@ -1178,7 +1127,7 @@ Defines the maximum records to get from the database. It is equivalent to LIMIT 
 Definition: `int` records limit **optional**, ex: 10
 
 !!! note "Client limit ceiling"
-    A `limit` arriving from the HTTP API is clamped to [`DEDALO_SEARCH_CLIENT_MAX_LIMIT`](../administration/configuration/search.md#dedalo_search_client_max_limit) (default 1000): the `all` sentinel, `0`/negative and out-of-range values all become the ceiling. Server-internal callers bypass this clamp and may still use `limit: 'all'`.
+    A `limit` arriving from the HTTP API is clamped to [`DEDALO_SEARCH_CLIENT_MAX_LIMIT`](../administration/configuration/search.md#dedalo_search_client_max_limit) (default 1000): the `all` sentinel, `0`/negative and out-of-range values all become the ceiling. Server-internal callers bypass this clamp and may still use `limit: 'all'`. The [`delete`](rqo.md#delete-records-mode-and-flags) action does not page its selection and requires an explicit `limit`.
 
 Example: search the first 10 interviews [oh1](https://dedalo.dev/ontology/oh1) with title [oh16](https://dedalo.dev/ontology/oh16) `mother`.
 
@@ -1234,12 +1183,11 @@ Example: search the next 10 interviews [oh1](https://dedalo.dev/ontology/oh1) wi
 
 ### total
 
-Defines the total records counted in a search. This parameter is not used in an SQL statement; total has no equivalent in SQL because it is the result of a count. The SQO defines total to store a previous count and reduce counting during pagination: if the query does not change, the total is kept and the count is not necessary, so the SQO stores the total and reuses it.
-`total` says how many records were found in the previous query. When it is defined and is an `int` > 0, the count is ignored. It is used in pagination when the filter is the same.
+The total a previous count answered, kept by the client while it pages through the same filter so it does not have to ask again. The server never reads it: it does not skip or change a count. To avoid counting, do not call `count` again and do not send `full_count`.
 
 Definition: `null` or `int` of records found **optional**, ex: 10
 
-Example: search the next 10 interviews [oh1](https://dedalo.dev/ontology/oh1) with title [oh16](https://dedalo.dev/ontology/oh16) `mother` after the first 10 interviews that match the criteria (it returns interviews 11 to 20), but do not use the count statement.
+Example: search the next 10 interviews [oh1](https://dedalo.dev/ontology/oh1) with title [oh16](https://dedalo.dev/ontology/oh16) `mother` after the first 10 interviews that match the criteria (it returns interviews 11 to 20), carrying the total of the first search.
 
 ```json
 {
@@ -1265,11 +1213,13 @@ Example: search the next 10 interviews [oh1](https://dedalo.dev/ontology/oh1) wi
 
 ### full_count
 
-Defines whether the search counts the total records found. When `full_count` is enabled, the SQO creates two different SQL statements, the first one for the search and the second one to count the records, and both run in parallel. This parameter is used to get the total records found; because this SQL can take a lot of time and server resources, it is usually active in the first query only, and the following requests set this parameter to false and pass the previously calculated total, which avoids running the count on every request.
+Turns the search into its count: the query answers the **number** of records found, never the records. `limit`, `offset` and `order` have no effect on it.
 
-Definition: `bool` (true || false) get the total records found and fix the number as total **optional**, ex: true
+A client does not need to send it. The total comes from the [`count`](classes/dd_core_api.md#count) action, called with the same SQO, and that action sets `full_count` itself. A `read` ignores the flag and answers the records. The count can take a lot of time and server resources, so ask for it once per filter, keep the number while paging, and do not ask again until the filter changes.
 
-Example: search the first 10 interviews [oh1](https://dedalo.dev/ontology/oh1) with title [oh16](https://dedalo.dev/ontology/oh16) `mother` and count the total matches.
+Definition: `bool` (true || false) answer the number of records instead of the records. Default : false **optional**
+
+Example: the first 10 interviews [oh1](https://dedalo.dev/ontology/oh1) with title [oh16](https://dedalo.dev/ontology/oh16) `mother`, and the total of matches. The same SQO is sent twice: to `read` for the records and to `count` for the total.
 
 ```json
 {
@@ -1287,13 +1237,12 @@ Example: search the first 10 interviews [oh1](https://dedalo.dev/ontology/oh1) w
             }
         ]
     },
-    "limit": 10,
-    "full_count": true
+    "limit": 10
 }
 ```
 
 ```sql
---1 search the records:
+-- read: search the records
 SELECT *
 FROM matrix AS oh1
 WHERE (oh1.section_tipo='oh1') AND oh1.section_id>0  AND
@@ -1306,7 +1255,7 @@ WHERE (oh1.section_tipo='oh1') AND oh1.section_id>0  AND
 ORDER BY oh1.section_id ASC
 LIMIT 10;
 
--- 2 count the total
+-- count: the total
 SELECT COUNT(*) as full_count FROM (
     SELECT DISTINCT oh1.section_id
     FROM matrix AS oh1
@@ -1323,12 +1272,9 @@ x;
 
 ### group_by
 
-Defines whether the query counts the result by some criteria.
+Splits a **count** in `related` mode by the section of the records found. It has no effect on a search, nor on a count in another mode.
 
-!!! note "About the `group_by` implementation"
-    In the current version the `group_by` property is not fully equivalent to the SQL `GROUP BY` clause; `group_by` is used only to count records grouped by concept. The SQO can create a `GROUP BY` clause in other parts of the query, but that is not controlled directly by this parameter. TS: `countInverseReferences()` (`src/core/search/search_related.ts`) — each `group_by` column is validated against a simple identifier regex before being interpolated (never client-supplied SQL) and mirrors this exact per-table `UNION ALL` shape.
-
-Definition: array of strings, such as "section_tipo" or a specific literal component such as "dd199" **optional**, ex: \["section_tipo"\]
+Definition: `array` with the single value `"section_tipo"` **optional**. Any other column of the record is refused with `engine.uncovered_scope`; a name that is no column of the record, such as a component tipo (`"dd199"`), is dropped, and the answer is then the plain total without groups.
 
 Example: count the sections `Objects` [tch1](https://dedalo.dev/ontology/tch1) and `Publications` [rsc205](https://dedalo.dev/ontology/rsc205) that call the chronological descriptor (section_tipo = dc1) with section_id = 1, and return the total grouped by section_tipo.
 
@@ -1391,6 +1337,18 @@ And the API returns something like:
 Defines the component or components used to order the records found. order is set as an array of columns that defines the configuration of the component used to order; every object has a [path](#path_1) and a [direction](#direction), and the array order fixes the priority.
 
 Definition: `array of objects` sets the order of the records; every object in the array is a column with its paths and direction **optional** `[{"direction": "ASC", "path":[{ddo},{ddo}]}]]`
+
+The last step of a path names what to sort by: a `component_tipo`, or a `column` of the record itself, such as `section_id`:
+
+```json
+{ "order": [ { "direction": "DESC", "path": [ { "column": "section_id" } ] } ] }
+```
+
+- Records with no value in a column come last in that column, ascending or descending.
+- A column repeated in the array sorts once, where it comes first.
+- An entry that names nothing to sort by is refused with `search.invalid_sqo`: no `path`, a last step with neither `component_tipo` nor `column`, or an unknown `mode`.
+
+A read of the history (`mode: 'tm'`) sorts by one key: a path of one step that names a column of the history list, or a `column` of its table, such as `timestamp` or `section_id` (the id of the record the row belongs to). Any other order is refused with `search.invalid_sqo`.
 
 A special order entry `{"mode": "locator_position"}` (2026-07-22, WC-047) orders the rows by their POSITION in [`filter_by_locators`](#filter_by_locators) — the mechanism behind ranked semantic-search results: the pins arrive best-first and the rank survives pagination, counts and exports. Rules: a no-op when the SQO carries no pins (a session-merged leftover never errors); the pin list must be single-section (a multi-tipo list is refused loudly); pin ids must be integers (refused loudly otherwise); an integer pin too large (or too small) to be a record id names no record and is ignored, the other pins keep their rank.
 
@@ -1694,59 +1652,7 @@ OFFSET 0;
 
 ### allow_sub_select_by_id
 
-Defines whether the query uses a sub-select in SQL to get a pre-selection of the query with section_id as the selector. It is used to improve search speed: the filter is applied in the sub-select WHERE statement, and the section_ids of the selection are used to get the main section in the main SQL. By default it is set to true.
-
-Definition : `bool` (true || false) create a sub-select in the SQL query that passes the filter and gets the id to select the main section. Default : true **optional** .
-
-Example: give me the first 5 sections of the Numismatic object section [numisdata4](https://dedalo.dev/ontology/numisdata4) without a pre-selecting sub-select:
-
-```json
-{
-  "section_tipo": [ "numisdata4"],
-  "allow_sub_select_by_id":false,
-  "limit": 5
-}
-```
-
-The SQL equivalent:
-
-```sql
-SELECT DISTINCT ON (nu4.section_id) nu4.section_id,
-    nu4.section_tipo,
-    nu4.string, nu4.relation, nu4.number, nu4.date, nu4.iri, nu4.geo, nu4.media, nu4.misc
-FROM matrix AS nu4
-WHERE (nu4.section_tipo='numisdata4') AND nu4.section_id>0
-ORDER BY nu4.section_id ASC
-LIMIT 5;
-```
-
-The same with a pre-selecting sub-select:
-
-```json
-{
-  "section_tipo": [ "numisdata4"],
-  "allow_sub_select_by_id":true,
-  "limit": 5
-}
-```
-
-The SQL equivalent:
-
-```sql
-SELECT DISTINCT ON (nu4.section_id) nu4.section_id,
-    nu4.section_tipo,
-    nu4.string, nu4.relation, nu4.number, nu4.date, nu4.iri, nu4.geo, nu4.media, nu4.misc
-FROM matrix AS nu4
-WHERE nu4.id in (
-    SELECT DISTINCT ON(nu4.section_id,nu4.section_tipo) nu4.id
-    FROM matrix AS nu4
-    WHERE (nu4.section_tipo='numisdata4') AND nu4.section_id>0
-    ORDER BY nu4.section_id ASC
-    LIMIT 5
-)
-ORDER BY nu4.section_id ASC
-LIMIT 5;
-```
+Accepted for older clients and read by nothing: the server decides by itself how each search selects its records, and the answer is the same with `true`, `false` or without the key.
 
 ### children_recursive
 
@@ -1757,7 +1663,9 @@ Definition : `bool` (true || false) filter the hierarchy term and get all childr
 The search runs in two passes:
 
 1. the SQO as written, **unpaginated**, resolves the ROOTS (`limit` and `offset` apply to the expanded set, never to the roots);
-2. every descendant of every root, at every depth, is resolved through the parent/children relations, and the search re-runs with `section_id IN (roots + descendants)`.
+2. every descendant of every root, at every depth, is resolved through the parent/children relations, and the search re-runs within that set (roots + descendants), each record addressed by its `section_tipo` and `section_id`.
+
+A descendant that lives in another section (a branch of one thesaurus placed under a term of another) is answered only when `section_tipo` names its section too.
 
 `filter_by_locators` is dropped in the second pass — the pins already selected the roots, and keeping them would narrow the answer back to those roots. The `filter` that selected the roots is replaced by the id set for the same reason.
 
@@ -1794,7 +1702,7 @@ A filter clause ANDed over the **expanded** set of a `children_recursive` search
 
 Definition : `object` a filter clause (`q`, `q_operator`, `path`), read only when `children_recursive` is true. **optional**
 
-The combined filter of the second pass is `(fixed_children_filter) AND (section_id IN roots + descendants)`.
+The combined filter of the second pass is `(fixed_children_filter) AND (the record is one of roots + descendants)`.
 
 Example: the subtree of 'Benimamet', restricted to terms whose 'Usable in indexing' flag is set:
 
@@ -1805,7 +1713,7 @@ Example: the subtree of 'Benimamet', restricted to terms whose 'Usable in indexi
   "fixed_children_filter": {
     "q": {
       "type": "dd151",
-      "section_id": 2,
+      "section_id": 1,
       "section_tipo": "dd64",
       "from_component_tipo": "hierarchy24"
     },
@@ -1833,18 +1741,19 @@ Example: the subtree of 'Benimamet', restricted to terms whose 'Usable in indexi
 }
 ```
 
+The flag points at a record of the yes/no list `dd64`: `1` is yes, `2` is no.
+
 ### remove_distinct
 
 Defines whether the query returns unique records. If the SQL has a sub-select, multiple records can be returned; this parameter prevents that. By default it is deactivated.
 
 Definition: `bool` (true || false) remove duplicate records when the SQL query has a sub-select with multiple criteria that can return duplicate records. Default : false **optional**
 
-Example: give me the first 5 sections of the Numismatic object section [numisdata4](https://dedalo.dev/ontology/numisdata4) without a pre-selecting sub-select and without DISTINCT:
+Example: give me the first 5 sections of the Numismatic object section [numisdata4](https://dedalo.dev/ontology/numisdata4) without DISTINCT:
 
 ```json
 {
   "section_tipo": [ "numisdata4"],
-  "allow_sub_select_by_id": false,
   "remove_distinct": true,
   "limit": 5
 }
@@ -1858,7 +1767,7 @@ SELECT nu4.section_id,
     nu4.string, nu4.relation, nu4.number, nu4.date, nu4.iri, nu4.geo, nu4.media, nu4.misc
 FROM matrix AS nu4
 WHERE (nu4.section_tipo='numisdata4') AND nu4.section_id>0
-ORDER BY nu4.section_id ASC -- allow_sub_select_by_id=false
+ORDER BY nu4.section_id ASC
 LIMIT 5;
 ```
 
@@ -1873,25 +1782,11 @@ Definition: `bool` (true || false) remove the mandatory component_filter applied
 
 ### breakdown
 
-Defines whether the search result is split by each locator: each section matching the query produces one row per matching locator. It is only used in `related` mode.
+Accepted for older clients and read by nothing: a client search in `related` mode always answers one row per **record** that points at the locator, never one row per locator. A record that points at it twice is one row, with its full data; read the individual locators from its `relation` column.
 
-Definition: `bool` (true || false) When set to `true`, give me every locator that matches the query in its own row. When set to `false`, give me the full section that matches the query. Default : false **optional**
+The server does split by locator where its own features need it, for example the indexation list of a thesaurus term, and there no SQO asks for it.
 
-It is used to obtain all locators that call some other locator. For instance, an indexation of an audiovisual can use multiple locators to point to specific segments of the interview. These locators can be used repeatedly throughout the interview, because they represent recurrent themes, individuals, topics, and so on. For example, a single person can be indexed multiple times within an interview. The audiovisual of the interview is a section with its full data and all its locators; if the referenced individual is mentioned twice, they are stored as two distinct locators within that section.
-
-Example: in an audiovisual section we have stored 2 locators pointing to the same person, `"section_id": 7, "section_tipo": "rsc197"`, and one locator pointing to another person, `section_id: 42, section_tipo: "rsc197"`, like this:
-
-```mermaid
-    graph LR
-    A(("Audiovisual :: section_id 1"))-->B(Indexation :: tag_id 1)
-    A-->C(Indexation :: tag_id  3)
-    B-->D(("Person :: section_id 7"))
-    C-->D
-    A-->E(Indexation :: tag_id 2)
-    E-->F(("Person :: section_id 42"))
-```
-
-Data — stored in the audiovisual record's `relation` column, keyed by the indexation component tipo (`rsc860`):
+Example: an audiovisual record stores two locators pointing to the same person, `"section_id": 7, "section_tipo": "rsc197"`, and one pointing to another person. The data is in the record's `relation` column, keyed by the indexation component tipo (`rsc860`):
 
 ```json
 {
@@ -1928,13 +1823,11 @@ Data — stored in the audiovisual record's `relation` column, keyed by the inde
 }
 ```
 
-In the following examples, the goal is to identify the caller of person 7.
-
-Example 1: `breakdown` set to `false`
+Which audiovisual records call person 7? In `related` mode `section_tipo` names the sections to look **in** (the records that hold the locator), and `filter_by_locators` the record they point at. Use `["all"]` to look in every section:
 
 ```json
 {
-    "section_tipo" : ["rsc197"],
+    "section_tipo" : ["rsc167"],
     "mode" : "related",
     "filter_by_locators" : [
         {
@@ -1942,81 +1835,25 @@ Example 1: `breakdown` set to `false`
             "section_tipo" : "rsc197",
             "section_id" : 7
         }
-    ],
-   "breakdown": false
+    ]
 }
 ```
 
-The SQL equivalent (owner discovery on the relation index — the `type` field
-is a first-class typed column there, which is exactly what the retired
-`ty_st_si` flat variant existed to fake):
+The SQL equivalent (the records are found on the relation index, then read from their matrix tables):
 
 ```sql
 SELECT r.section_tipo, r.section_id
 FROM matrix_relation_index r
 WHERE (r.target_section_tipo = 'rsc197' AND r.target_section_id = 7 AND r.type = 'dd96')
+  AND r.section_tipo IN ('rsc167')
 GROUP BY r.section_tipo, r.section_id
 ORDER BY r.section_id ASC;
 ```
 
-and the result is 1 row with the full audiovisual section data:
-
-| section_id | section_tipo | relation |
-| --- | --- | --- |
-| 1 | rsc167 | `{"rsc860":[{"type":"dd96","tag_id":"1","section_id":7,"section_tipo":"rsc197","tag_component_tipo":"rsc36","from_component_tipo":"rsc860"},{"type":"dd96","tag_id":"2","section_id":42,"section_tipo":"rsc197","tag_component_tipo":"rsc36","from_component_tipo":"rsc860"},{"type":"dd96","tag_id":"3","section_id":7,"section_tipo":"rsc197","tag_component_tipo":"rsc36","from_component_tipo":"rsc860"}]}` |
-
-Example 2: `breakdown` set to `true`
-
-```json
-{
-    "section_tipo" : ["rsc197"],
-    "mode" : "related",
-    "filter_by_locators" : [
-        {
-            "type" : "dd96",
-            "section_tipo" : "rsc197",
-            "section_id" : 7
-        }
-    ],
-    "breakdown": true
-}
-```
-
-The SQL equivalent — breakdown is the ONE shape that still walks the `relation`
-JSONB (the result contract needs the EXACT locator payload, which only the
-jsonb has), but its row narrowing is a tuple-IN over the relation index:
-
-```sql
-SELECT section_tipo, section_id, '{table}' AS "table", locator_data
-FROM "{table}"
-CROSS JOIN jsonb_path_query(relation, '$.*[*]') AS locator_data
-WHERE ( (section_tipo, section_id) IN (
-        SELECT r.section_tipo, r.section_id FROM matrix_relation_index r
-        WHERE r.target_section_tipo = 'rsc197' AND r.target_section_id = 7 AND r.type = 'dd96')
-    AND locator_data->>'type' = 'dd96'
-    AND locator_data->>'section_tipo' = 'rsc197'
-    AND locator_data->>'section_id' = '7' )
--- … UNION ALL over each relation-capable matrix table …
-ORDER BY section_tipo, section_id ASC;
-```
-
-The result is two rows, one for each locator calling person 7, like this:
-
-| section_id | section_tipo | locator_data |
-| --- | --- | --- |
-| 1 | rsc167 | `{"type":"dd96","tag_id":"1","section_id":7,"section_tipo":"rsc197","tag_component_tipo":"rsc36","from_component_tipo":"rsc860"}` |
-| 1 | rsc167 | `{"type":"dd96","tag_id":"3","section_id":7,"section_tipo":"rsc197","tag_component_tipo":"rsc36","from_component_tipo":"rsc860"}` |
-
-The result can be counted or paginated directly in a simple way.
-
-### tables
-
-List of tables to search. Used in related searches to limit the tables to search. Overwrites the default relation-capable table list (`getRelationTables()` in `src/core/search/search_related.ts` — the ontology-enumerated `dd627` children with `properties.inverse_relations === true`, plus `matrix_test` in the development posture).
-
-Definition: `array` list of tables to search. **optional**
+The result is **one** row, the audiovisual record 1 with its full `relation` data, although two of its locators call person 7.
 
 ### parsed
 
 Defines whether the SQO has been parsed by the components and has its own operators.
 
-Definition: `bool` (true || false) state of the SQO; it indicates whether the filter was parsed by the components to add operators to q. It is used as an internal property, but it is possible to parse it manually and set this state. Default false  **optional**
+Definition: `bool` (true || false) state of the SQO; it indicates whether the filter was parsed by the components to add operators to q. The server sets it while it builds the search: a value sent by a client is always replaced by `false`, so a filter cannot be sent already parsed.

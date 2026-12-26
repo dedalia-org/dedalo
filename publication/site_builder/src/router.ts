@@ -13,31 +13,32 @@
  */
 
 import { config } from './config';
-import { requireBearer } from './security/auth';
-import { NotFoundError, MethodNotAllowedError } from './errors';
-import { problem } from './util/response';
-import { handleHealth } from './routes/health';
+import { MethodNotAllowedError, NotFoundError } from './errors';
+import { handleBuild, handleGetBuild, handlePreview } from './routes/builds';
 import { handleCapabilities } from './routes/capabilities';
+import { handleHealth } from './routes/health';
 import {
-  handleCreateSite,
-  handleListSites,
-  handleGetSite,
-  handleDeleteSite,
-} from './routes/sites';
+  handleAudit,
+  handleGetPublish,
+  handleListReleases,
+  handlePublish,
+  handleRollback,
+} from './routes/publish';
 import {
-  handleStartSession,
   handleListSessions,
   handleSessionEvents,
   handleSessionMessage,
   handleSessionStop,
+  handleStartSession,
 } from './routes/sessions';
-import { handleBuild, handleGetBuild, handlePreview } from './routes/builds';
 import {
-  handlePublish,
-  handleListReleases,
-  handleRollback,
-  handleAudit,
-} from './routes/publish';
+  handleCreateSite,
+  handleDeleteSite,
+  handleGetSite,
+  handleListSites,
+} from './routes/sites';
+import { requireBearer } from './security/auth';
+import { problem } from './util/response';
 
 export type RouteHandler = (
   req: Request,
@@ -79,6 +80,7 @@ register('POST', '/v1/sites/:slug/build', handleBuild);
 register('GET', '/v1/sites/:slug/builds/:id', handleGetBuild);
 register('GET', '/v1/sites/:slug/preview', handlePreview);
 register('POST', '/v1/sites/:slug/publish', handlePublish);
+register('GET', '/v1/sites/:slug/publishes/:id', handleGetPublish);
 register('GET', '/v1/sites/:slug/releases', handleListReleases);
 register('POST', '/v1/sites/:slug/rollback', handleRollback);
 register('GET', '/v1/audit', handleAudit);

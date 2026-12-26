@@ -6,17 +6,17 @@
  */
 import { describe, expect, test } from 'bun:test';
 import type { DraftCompletion, DraftDeclaration } from '../src/provision/init/draft';
-import { DEFAULTS, LAYOUTS, addressFamily, completeDraft, describeVhost, draftServesV1, fpmOptionId, homeCannotBeRoot, homeOfVhost,
-  installedHome, layoutDecisionFor, versionAtLeast, vhostSha8, draftWorkProblem, draftDatabasesProblem, proposedEngineGroup } from '../src/provision/init/draft';
+import { addressFamily, completeDraft, DEFAULTS, describeVhost, draftDatabasesProblem, draftServesV1, draftWorkProblem, fpmOptionId, homeCannotBeRoot, homeOfVhost,
+  installedHome, LAYOUTS, layoutDecisionFor, proposedEngineGroup, versionAtLeast, vhostSha8 } from '../src/provision/init/draft';
 import { DRAFT_APIS, DraftError, draftSchema, parseDraft } from '../src/provision/init/draft_schema';
 import { mediaWebUser } from '../src/provision/init/observe';
 import type { HostFacts } from '../src/provision/init/types';
 import type { HostDeclaration } from '../src/provision/layout';
 import { derive, V2_PORT_RETIRED } from '../src/provision/layout';
-import { DECLARATION_KEY_ORDER, canonicalDeclaration, parseDeclaration } from '../src/provision/schema';
+import { canonicalDeclaration, DECLARATION_KEY_ORDER, parseDeclaration } from '../src/provision/schema';
 import { siblingRefusals } from '../src/provision/siblings';
+import { appStreamFpm, DOMAIN, debianFpm, debianHost, declaredFresh, draft, elHost, HOME, INSTANCE, remiFpm, v2Draft, vhost, workUnit } from './fixtures/init_drafts';
 import { unixDeclaration } from './fixtures/provision_declaration';
-import { DOMAIN, HOME, INSTANCE, appStreamFpm, debianFpm, debianHost, declaredFresh, draft, elHost, remiFpm, v2Draft, vhost, workUnit } from './fixtures/init_drafts';
 
 function valid(completion: DraftCompletion) {
   expect(completion.unfilled).toEqual([]);
@@ -274,9 +274,8 @@ describe('completeDraft: layout', () => {
     const fresh = declaredFresh();
     expect(reasons(base, { ...fresh, home: { ...fresh.home, facts: { type: 'symlink', uid: 1002, gid: 1002, mode: 0o777, target: '/data/site' } } })[0]).toMatch(/symlink.*\/data\/site/);
     expect(reasons(base, { ...fresh, home: { ...fresh.home, facts: { type: 'file', uid: 0, gid: 0, mode: 0o644 } } })[0]).toMatch(/not a directory/);
-    expect(reasons(base, { ...fresh, paths: new Map([['/home', { type: 'dir', uid: 1000, gid: 0, mode: 0o755 }]]) })[0]).toMatch(/\/home .*not root-owned/);
-    expect(reasons(base, { ...fresh, paths: new Map([['/home', { type: 'dir', uid: 0, gid: 0, mode: 0o775 }]]) })[0]).toMatch(/group- or other-writable/);
-    expect(reasons(base, { ...fresh, paths: new Map([['/home', { type: 'symlink', uid: 0, gid: 0, mode: 0o777 }]]) })[0]).toMatch(/\/home .*symlink/);
+    // What observeDeclared answers for a bad parent (init_observe.test.ts drives the two together).
+    expect(reasons(base, { ...fresh, ancestorProblems: new Map([[HOME, [{ dir: '/home', text: 'is group- or world-writable (mode 775)' }]]]) })).toEqual([`/home (an ancestor of ${HOME}): is group- or world-writable (mode 775)`]);
   });
 
   test('the declared pass settles relocations: foreign .bun / host_agent / a foreign state root', () => {
@@ -345,8 +344,8 @@ describe("the site's home, when the draft names none, is READ from its vhost", (
     expect(homeOfVhost('example.org', { documentRoot: '/var/www/vhosts/example.org/httpdocs' })).toBe('/var/www/vhosts/example.org');
     // Another site served from the same directory: it is not this site's alone.
     const others = [
-      { serverName: 'example.org', documentRoot: '/srv/museum/www' },
-      { serverName: 'other.example', documentRoot: '/srv/museum/other' },
+      { serverName: 'www.example.org', file: 'a.conf', documentRoot: '/srv/museum/www/' }, // this site under another name
+      { serverName: 'other.example', file: 'b.conf', documentRoot: '/srv/museum/other' },
     ];
     expect(homeOfVhost('example.org', { documentRoot: '/srv/museum/www' }, others)).toBeNull();
     expect(homeOfVhost('example.org', { documentRoot: '/srv/museum/www' }, others.slice(0, 1))).toBe('/srv/museum');
@@ -530,7 +529,7 @@ describe('completeDraft carries every declaration key (DECLARATION_KEY_ORDER cen
       ...base,
       web: { ...base.web, log_dirs: ['/var/log/apache2'] },
       site: { ...(base.site as NonNullable<HostDeclaration['site']>), home: HOME, os_family: 'debian', api_paths: { v1: '/api/v1', v2: '/api/v2' } },
-      media: { ...base.media, selinux_label: true },
+      media: { ...base.media, selinux_label: true, url_dir: 'media_mib', image_folder: 'fotos' },
       releases_retained: 4,
       audit_retention_months: 120,
       paths: {
@@ -590,12 +589,24 @@ describe('completeDraft carries every declaration key (DECLARATION_KEY_ORDER cen
   }
 });
 
+describe('completeDraft: the work system\'s media folders (owner decision 17)', () => {
+  test('a draft that says nothing keeps the existing declaration\'s; one that states them wins; neither = no key', () => {
+    const base = valid(completeDraft(draft(), debianHost())).declaration;
+    expect(base.media).not.toHaveProperty('url_dir');
+    const existing: HostDeclaration = { ...base, media: { ...base.media, url_dir: 'media_mib', image_folder: 'fotos' } };
+    const kept = valid(completeDraft(draft(), debianHost(), { existing })).declaration;
+    expect(kept.media).toMatchObject({ url_dir: 'media_mib', image_folder: 'fotos' });
+    const stated = draft({ media: { ...draft().media, url_dir: 'media' } });
+    expect(valid(completeDraft(stated, debianHost(), { existing })).declaration.media).toMatchObject({ url_dir: 'media', image_folder: 'fotos' });
+  });
+});
+
 describe('completeDraft: fields', () => {
   test('Debian: the S5 FPM row, the derived web user, accounts proposed per instance, a source per field', () => {
     const completion = completeDraft(draft(), debianHost());
     const { declaration, layout } = valid(completion);
     expect(declaration.site?.fpm).toEqual({ flavor: 'debian', version: '8.2' });
-    expect(layout.site?.v1?.fpm.listen).toBe(`/run/php/dedalo-${INSTANCE}-v1.sock`);
+    expect(layout.site?.v1?.fpm.listen).toBe(`/run/php/dedalo-${INSTANCE}-v1-php8.2.sock`);
     expect(layout.site?.v1?.fpm.webUser).toBe('www-data');
     expect(declaration.php_bin).toBe('/usr/bin/php8.2');
     expect(declaration.agent_user).toBe(DEFAULTS.agentUser(INSTANCE));
@@ -655,7 +666,7 @@ describe('completeDraft: fields', () => {
     expect(completion.vhost?.port).toBe(443);
     const port80 = `v-${vhostSha8(vhost({ port: 80, ssl: false, realpath: '/etc/apache2/sites-available/example.org.conf' }))}`;
     expect(completeDraft(draft(), two, { answers: answers({ 'declaration.vhost': port80 }) }).vhost?.port).toBe(80);
-    const alias = completeDraft(draft(), { ...debianHost(), web: { ...debianHost().web, vhosts: [vhost({ matchedBy: 'alias' })] } });
+    const alias = completeDraft(draft(), { ...debianHost(), web: { ...debianHost().web, vhosts: [vhost({ matchedBy: 'alias', serverName: 'www.example.org' })] } });
     expect(decision(alias, 'declaration.vhost')?.blocking).toBe(true);
     expect(decision(alias, 'declaration.vhost')?.facts.join(' ')).toMatch(/only by alias/);
     expect(alias.vhost).toBeNull();

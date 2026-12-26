@@ -54,7 +54,7 @@
  * so the held string never exceeds the cap plus one pipe chunk.
  */
 
-import { existsSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
 import { basename, delimiter } from 'node:path';
 import { config } from '../../../config/config.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
@@ -120,12 +120,16 @@ export interface SpawnOptions {
 	nice?: boolean;
 	/** Working directory. */
 	cwd?: string;
+	/** The run's own spill directory (engine/spill_dir.ts), removed with it at shutdown. */
+	scratchDir?: string;
 	/**
 	 * Called with each stdout chunk (for ffmpeg -progress streaming). A streamed
 	 * stdout is consumed by the callback, so the result keeps only its TAIL — the
 	 * same as `stdoutCapture: 'tail'`.
 	 */
 	onStdout?: (chunk: string) => void;
+	/** Called with each stderr chunk — for a line the kept TAIL could have lost by the end. */
+	onStderr?: (chunk: string) => void;
 	/**
 	 * How stdout is kept (module header, RCY-019). 'full' (default): the caller
 	 * parses it, so it is kept whole up to `maxStdoutBytes`, and one byte past
@@ -146,6 +150,11 @@ export interface SpawnOptions {
 	 * one allowlisted reader of the inherited env.
 	 */
 	pathPrepend?: string;
+	/**
+	 * Stops the command: on abort its process group is killed and the run THROWS the
+	 * signal's reason, so no caller reads a stopped command as one that failed.
+	 */
+	signal?: AbortSignal;
 }
 
 /**
@@ -178,8 +187,8 @@ function childEnv(options: SpawnOptions): Record<string, string> {
  * media commands treat some non-zero exits as advisory, keying on output text),
  * and a caller that produces a FILE uses `assertSpawnOk`.
  */
-/** Active media subprocesses tracked so shutdown and stream errors never orphan children (SEC7-015). */
-const activeMediaSubprocesses = new Set<ReturnType<typeof Bun.spawn>>();
+/** Active media subprocesses tracked so shutdown and stream errors never orphan children (SEC7-015), each with its spill directory. */
+const activeMediaSubprocesses = new Map<ReturnType<typeof Bun.spawn>, string | undefined>();
 
 function tryKillGroup(pid: number): true | null {
 	try {
@@ -213,10 +222,12 @@ function killProcessGroup(child: ReturnType<typeof Bun.spawn>): true | null {
 /** Force-kill every currently running media subprocess (called during graceful shutdown). */
 export function killActiveMediaSubprocesses(): number {
 	let killed = 0;
-	for (const child of activeMediaSubprocesses) {
+	for (const [child, scratchDir] of activeMediaSubprocesses) {
 		if (child.exitCode === null && child.signalCode === null && killProcessGroup(child) === true) {
 			killed += 1;
 		}
+		// The process exits before the run's own cleanup could (engine/spill_dir.ts).
+		if (scratchDir !== undefined) rmSync(scratchDir, { recursive: true, force: true });
 	}
 	activeMediaSubprocesses.clear();
 	return killed;
@@ -281,11 +292,22 @@ function createWatchdog(child: ReturnType<typeof Bun.spawn>, policy: TimeoutPoli
 	};
 }
 
+/** Kill `child` when `signal` aborts; returns how to stop listening. */
+function killOnAbort(
+	child: ReturnType<typeof Bun.spawn>,
+	signal: AbortSignal | undefined,
+): () => void {
+	const kill = (): void => killChildQuietly(child);
+	signal?.addEventListener('abort', kill, { once: true });
+	return () => signal?.removeEventListener('abort', kill);
+}
+
 export async function runBinary(
 	argv: readonly string[],
 	options: SpawnOptions = {},
 ): Promise<SpawnResult> {
 	assertSafeArgv(argv);
+	options.signal?.throwIfAborted();
 	// `nice -n 19 <binary> <args…>` — nice is a real argv prefix, not a shell string.
 	const finalArgv = (options.nice ?? true) ? ['nice', '-n', '19', ...argv] : [...argv];
 	const policy = resolveTimeoutPolicy(options);
@@ -302,8 +324,9 @@ export async function runBinary(
 			detached: true,
 		} as Parameters<typeof Bun.spawn>[1],
 	);
-	activeMediaSubprocesses.add(child);
+	activeMediaSubprocesses.set(child, options.scratchDir);
 	const watchdog = createWatchdog(child, policy);
+	const stopListening = killOnAbort(child, options.signal);
 	const stdoutSink = new OutputSink(stdoutCapLimit(options));
 	const stderrSink = new OutputSink(null);
 	try {
@@ -319,10 +342,14 @@ export async function runBinary(
 		const stderrPromise = readAll(
 			child.stderr as ReadableStream<Uint8Array>,
 			stderrSink,
-			watchdog.tick,
+			(text) => {
+				watchdog.tick?.();
+				if (text !== '') options.onStderr?.(text);
+			},
 		);
 		await Promise.all([stdoutPromise, stderrPromise]);
 		await child.exited;
+		options.signal?.throwIfAborted();
 		if (stdoutSink.overflowed) throw outputTooLarge(argv[0] as string, stdoutSink.capBytes);
 		return buildSpawnResult(
 			child,
@@ -333,6 +360,7 @@ export async function runBinary(
 		);
 	} finally {
 		watchdog.stop();
+		stopListening();
 		activeMediaSubprocesses.delete(child);
 		killChildQuietly(child);
 	}

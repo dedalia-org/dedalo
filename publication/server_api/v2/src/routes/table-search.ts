@@ -26,9 +26,9 @@
 import { assertKnownDb } from '../db/pool';
 import { servedNotices } from '../services/resolve.service';
 import { fulltextSearch } from '../services/search.service';
-import { fulltextQuerySchema } from '../validators';
 import { buildLinkHeader } from '../utils/links';
 import { json } from '../utils/response';
+import { fulltextQuerySchema } from '../validators';
 
 export async function handleTableSearch(_req: Request, params: Record<string, string>, url: URL): Promise<Response> {
   const db = assertKnownDb(params.db);

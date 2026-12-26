@@ -783,3 +783,10 @@ fixture covers these surfaces; no re-harvest.
 The run now also asks the component key on each IMPLICIT child the fan-out reads; every pair it
 ALLOWS joins `frontier_grants`, so a later revocation closes the finished export exactly as for a
 leaf grant. See `WC-2026-11-09-export-frontier-fanout`.
+
+## Addendum 2026-12-23 — `build_export_artifact` requires `sqo`
+
+An absent or malformed `options.sqo` (null, text, a list) answers `request.invalid_options`; before,
+the run exported every record of the section. The option was already documented as required and the
+client always sends it. `get_export_grid` is unchanged. Gate: `tool_export_sqo_gate`. No fixture is
+affected; no re-harvest.

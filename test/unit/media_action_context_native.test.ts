@@ -59,13 +59,16 @@ import {
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import type { MatrixRecord } from '../../src/core/db/matrix.ts';
+import { updateMatrixKeysData } from '../../src/core/db/matrix_write.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { avComponentTarget } from '../../src/core/media/av_component_claim.ts';
 import { mediaEmitHook } from '../../src/core/media/component_emit.ts';
 import { mediaJobs } from '../../src/core/media/jobs.ts';
-import { posterframeLocation } from '../../src/core/media/path.ts';
+import { posterframeLocation, subtitlesUrl } from '../../src/core/media/path.ts';
 import * as resolver from '../../src/core/ontology/resolver.ts';
+import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { EmissionContext } from '../../src/core/resolve/component_data.ts';
+import { currentDataLang } from '../../src/core/resolve/request_lang.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { READ_DOOR_POSTURE } from '../../src/core/security/read_door.ts';
 import type { Session } from '../../src/core/security/session_store.ts';
@@ -86,6 +89,7 @@ import { DB_READY } from '../helpers/db_ready.ts';
 
 const SECTION = AUTHZ_SECTION;
 const COMPONENT_3D = AUTHZ_3D; // model component_3d
+const COMPONENT_AV = 'test94';
 const COMPONENT_IMAGE = 'test99'; // model component_image
 
 /**
@@ -287,6 +291,21 @@ describe.if(DB_READY)('the media door — derived census × identities', () => {
 			contextFor(principal),
 		);
 
+	/** What a read action answers past its door on the scratch record, which has no file. */
+	const SERVED_WITHOUT_A_FILE = new Map<string, unknown>([
+		['get_media_streams', { status: 200, ok: true, data: null }],
+		['download_fragment', { code: 'media.file_not_found' }],
+	]);
+	const servedOf = async (answer: ReturnType<typeof call>): Promise<unknown> => {
+		try {
+			const { status, body } = await answer;
+			return { status, ok: body.ok, data: body.data };
+		} catch (error) {
+			if (error instanceof DedaloError) return { code: error.code };
+			throw error;
+		}
+	};
+
 	for (const door of MEDIA_DOORS) {
 		describe(door.key, () => {
 			test('SECTION_ONLY (section granted, the component at 0) → perm.denied', async () => {
@@ -330,36 +349,19 @@ describe.if(DB_READY)('the media door — derived census × identities', () => {
 					}).toEqual({ code: PERM_CODE, required: 2, half: true });
 				});
 			} else {
-				test('READ_SECTION (section 1, the component WRITABLE) on a READ door passes the gate', async () => {
-					const result = await resolveMediaActionContext(
-						rqoOf(sourceOf(door)),
-						contextFor(ids.readSection),
-						1,
-						door.model,
-						door.key,
-					);
-					expect(result.grant).toMatchObject({ componentTipo: door.tipo, sectionId: recordId });
-				});
-				test('READ_COMPONENT (section 2, the component READ-only) on a READ door passes the gate', async () => {
-					const result = await resolveMediaActionContext(
-						rqoOf(sourceOf(door)),
-						contextFor(ids.readComponent),
-						1,
-						door.model,
-						door.key,
-					);
-					expect(result.grant).toMatchObject({ componentTipo: door.tipo, sectionId: recordId });
-				});
-				test('LEVEL_1 on a READ door passes the gate', async () => {
-					const result = await resolveMediaActionContext(
-						rqoOf(sourceOf(door)),
-						contextFor(ids.level1),
-						1,
-						door.model,
-						door.key,
-					);
-					expect(result.ctx.identity.sectionId).toBe(recordId);
-				});
+				// Through the ACTION, whose own level is the fact under test (RDA-1646): the shared
+				// resolver asked with a level written here passes whatever the action passes it.
+				for (const [who, principal] of [
+					['READ_SECTION (section 1, the component WRITABLE)', () => ids.readSection],
+					['READ_COMPONENT (section 2, the component READ-only)', () => ids.readComponent],
+					['LEVEL_1 (both at 1)', () => ids.level1],
+				] as const) {
+					test(`${who} on a READ door is served by the action`, async () => {
+						expect(await servedOf(call(door, principal()))).toEqual(
+							mustGet(SERVED_WITHOUT_A_FILE.get(door.action), door.action),
+						);
+					});
+				}
 			}
 
 			test('a global admin with a non-positive id → request.invalid_source', async () => {
@@ -462,7 +464,29 @@ describe.if(DB_READY)('the media door — derived census × identities', () => {
 				maxItemsFolder: 1000,
 				additionalPathOverride: null,
 				fileIdOverride: null,
+				currentModifiedExtension: null,
+				currentOriginalExtension: null, // no stored item: the original is not known
 			});
+		});
+
+		test('the context states the CURRENT original of the stored item (RDA-081)', async () => {
+			const table = mustGet(await getMatrixTableFromTipo(SECTION), 'the door section table');
+			const store = (value: unknown[] | null) =>
+				updateMatrixKeysData(table, SECTION, recordId, [
+					{ column: 'media', key: COMPONENT_3D, value },
+				]);
+			await store([{ id: 1, original_normalized_name: 'any.glb', files_info: [] }]);
+			try {
+				const { ctx } = await resolveMediaActionContext(
+					rqoOf({ tipo: COMPONENT_3D, section_tipo: SECTION, section_id: recordId }),
+					contextFor(ids.control),
+					2,
+					'component_3d',
+				);
+				expect(ctx.pathOpts.currentOriginalExtension).toBe('glb');
+			} finally {
+				await store(null);
+			}
 		});
 
 		test('a TRANSLATABLE component (RCZ-138): the identity carries the requested project lang, a foreign lang is refused', async () => {
@@ -543,6 +567,48 @@ describe.if(DB_READY)('the media door — derived census × identities', () => {
 			} finally {
 				translatable.mockRestore();
 				if (planted !== null) rmSync(planted, { force: true });
+			}
+		});
+
+		test('a TRANSLATABLE av: the player is given the subtitles file the tool writes (RDA-689)', async () => {
+			const lang = mustGet(config.menu.projectsDefaultLangs.at(-1), 'a project lang');
+			const translatable = spyOn(resolver, 'getTranslatableByTipo').mockImplementation(
+				async (tipo: string) => tipo === COMPONENT_AV,
+			);
+			try {
+				const { ctx } = await resolveMediaActionContext(
+					rqoOf({ tipo: COMPONENT_AV, section_tipo: SECTION, section_id: recordId }, { lang }),
+					contextFor(ids.control),
+					2,
+					'component_av',
+				);
+				const emission = new EmissionContext();
+				await mediaEmitHook.emitItem?.({
+					ddo: { tipo: COMPONENT_AV, section_tipo: SECTION } as never,
+					record: {
+						section_tipo: SECTION,
+						section_id: recordId,
+						columns: { media: { [COMPONENT_AV]: [{ id: 1, lang, files_info: [] }] } },
+						id: 0,
+						rawText: {},
+					},
+					row: { section_tipo: SECTION, section_id: recordId },
+					model: 'component_av',
+					ddoMode: 'edit',
+					ddoLang: lang,
+					defaultMode: 'edit',
+					defaultLang: lang,
+					callerTipo: SECTION,
+					emission,
+					door: 'read',
+					principal: undefined,
+				});
+				const item = emission.items[0] as { subtitles?: { subtitles_url?: string } };
+				// build_subtitles_file writes under the door's identity, in the data language
+				expect(item.subtitles?.subtitles_url).toBe(subtitlesUrl(ctx.identity, currentDataLang()));
+				expect(ctx.identity.lang).toBe(lang);
+			} finally {
+				translatable.mockRestore();
 			}
 		});
 

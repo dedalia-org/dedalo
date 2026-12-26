@@ -32,12 +32,24 @@
  *   6. an override written BEFORE the pin (its own unpinned certbot, no profile
  *      switch) is refused by the host library with its repair — merged over the
  *      new stack file it would silently stop the certificate renewal (T1-17
- *      review).
+ *      review);
+ *   7. what the image update writes over an earlier installer's override (owner
+ *      ruling 2026-12-23) IS the installer's own text, and only a file whose stamp
+ *      and bytes prove nobody edited it is taken for one.
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import {
+	copyFileSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { stackImages } from '../../src/core/install/host/stack/database.ts';
@@ -59,6 +71,11 @@ import {
 } from '../helpers/deploy_artifact_corpus.ts';
 import { REPO_ROOT, stackPlanCtx } from '../helpers/install_host_scratch.ts';
 import { PINNED_IDENTITY, pinInstallerIdentity } from '../helpers/installer_identity.ts';
+import {
+	FORMER_LE_OVERRIDES,
+	RECORDED_LE_OVERRIDE_SHA256,
+} from '../helpers/letsencrypt_override_history.ts';
+import { scratchRunEntries } from '../helpers/scratch_run_entries.ts';
 
 // A released installer (a dev identity plans no Docker image).
 pinInstallerIdentity(PINNED_IDENTITY.stable);
@@ -484,5 +501,105 @@ describe('6. an override written before the pin is refused, with its repair', ()
 			expect(run.stdout.split('\n')).toContain(run.stack);
 			if (override !== null) expect(run.stdout.split('\n')).toContain('compose.override.yaml');
 		}
+	});
+});
+
+describe("7. an earlier installer's Let's Encrypt override, brought up to date (owner ruling 2026-12-23)", () => {
+	const LIB = join(REPO_ROOT, 'deploy', 'dedalo-image-lib.sh');
+	const SCRATCH = mkdtempSync(join(tmpdir(), 'dedalo-override-refresh-'));
+	afterAll(() => rmSync(SCRATCH, { recursive: true, force: true }));
+	const FILE = 'compose.override.yaml';
+	const STAMP = '# dedalo-install docker 0123456789abcdef';
+	const RENDERED = renderOverride(
+		stackPlanCtx({
+			route: 'docker',
+			entity: 'museo',
+			server_name: 'dedalo.example.org',
+			letsencrypt_email: 'ops@example.org',
+		}),
+	);
+	const CURRENT = RENDERED.slice(RENDERED.indexOf('\n') + 1);
+	let cases = 0;
+
+	/** Run a library function in a directory holding this override. */
+	function lib(script: string, override: string | null) {
+		cases += 1;
+		const dir = join(SCRATCH, `case-${cases}`);
+		mkdirSync(dir);
+		if (override !== null) writeFileSync(join(dir, FILE), override, { mode: 0o640 });
+		const run = spawnSync(
+			'bash',
+			['-c', `set -euo pipefail; . ${JSON.stringify(LIB)}; ${script}`],
+			{
+				cwd: dir,
+				encoding: 'utf8',
+				env: { PATH: '/usr/bin:/bin' },
+			},
+		);
+		return { dir, code: run.status, stdout: run.stdout, stderr: run.stderr };
+	}
+	const stateOf = (override: string | null) =>
+		lib(`dedalo_install_override_state ${FILE}`, override).stdout.trim();
+
+	test('the text is the one recorded for this release: a new one moves the old into both FORMER lists', () => {
+		const sha = (text: string) => createHash('sha256').update(text).digest('hex');
+		expect(
+			sha(CURRENT),
+			'renderOverride changed. Add the text it had to FORMER_LE_OVERRIDES (test/helpers/letsencrypt_override_history.ts) and its sha256 to DEDALO_INSTALL_OVERRIDE_FORMER (deploy/dedalo-image-lib.sh), THEN pin the new one in RECORDED_LE_OVERRIDE_SHA256 — or every museum installed with it keeps a file no update brings up to date.',
+		).toBe(RECORDED_LE_OVERRIDE_SHA256);
+		// The two lists are one: the library knows exactly the texts kept here, and not today's.
+		const listed = lib('printf %s "$DEDALO_INSTALL_OVERRIDE_FORMER"', null).stdout.split('\n');
+		expect(listed.sort()).toEqual(Object.values(FORMER_LE_OVERRIDES).map(sha).sort());
+		expect(listed).not.toContain(RECORDED_LE_OVERRIDE_SHA256);
+	});
+
+	test("the library's text is the installer's, byte for byte", () => {
+		expect(CURRENT).toContain('profiles: !reset []');
+		expect(lib('dedalo_install_override_text', null).stdout).toBe(CURRENT);
+		expect(stateOf(RENDERED)).toBe('current');
+	});
+
+	test("every text an earlier installer wrote, unedited, becomes this release's under its own stamp and mode", () => {
+		expect(Object.keys(FORMER_LE_OVERRIDES).length).toBeGreaterThan(0);
+		for (const [release, text] of Object.entries(FORMER_LE_OVERRIDES)) {
+			expect(stateOf(`${STAMP}\n${text}`), release).toBe('outdated');
+			const run = lib('dedalo_install_override_refresh', `${STAMP}\n${text}`);
+			expect({ release, code: run.code, stderr: run.stderr }).toEqual({
+				release,
+				code: 0,
+				stderr: '',
+			});
+			expect(readFileSync(join(run.dir, FILE), 'utf8')).toBe(`${STAMP}\n${CURRENT}`);
+			expect(statSync(join(run.dir, FILE)).mode & 0o777).toBe(0o640);
+			expect(scratchRunEntries(run.dir)).toEqual([FILE]);
+		}
+	}, 60_000);
+
+	test('an edit below the stamp, a changed stamp, a link: the operator’s file, left alone', () => {
+		const former = FORMER_LE_OVERRIDES['7.0.0-beta.9 and beta.10'] as string;
+		const edited = [
+			`${STAMP}\n${former}# mine\n`,
+			`${STAMP}\n${former.replace('sleep 6h', 'sleep 1h')}`,
+			`# mine\n${former}`,
+			`${STAMP}\n${CURRENT.replace('letsencrypt:/etc', 'other:/etc')}`,
+		];
+		for (const text of edited) {
+			expect(stateOf(text), text).toBe('edited');
+			const run = lib('dedalo_install_override_refresh', text);
+			expect(run.code).toBe(1);
+			expect(readFileSync(join(run.dir, FILE), 'utf8')).toBe(text);
+		}
+		const link = lib(
+			`mv ${FILE} real.yaml; ln -s real.yaml ${FILE}; dedalo_install_override_state ${FILE}`,
+			`${STAMP}\n${former}`,
+		);
+		expect(link.stdout.trim()).toBe('edited');
+	});
+
+	test("a stack without Let's Encrypt has nothing to bring up to date", () => {
+		expect(stateOf(null)).toBe('none');
+		expect(stateOf(renderOverride(stackPlanCtx({ route: 'trial', entity: 'trial_museum' })))).toBe(
+			'none',
+		);
 	});
 });

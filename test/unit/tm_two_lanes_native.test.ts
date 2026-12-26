@@ -429,6 +429,27 @@ async function applyRow(main: Main, id: number, rowId: number, lang: string): Pr
 	expect(response.ok).toBe(true);
 }
 
+/**
+ * What each row's restore is announced as (RDA-1457): the dry run before the overwrite
+ * confirm, asked in the language the tool is opened in, whatever the row's own.
+ */
+async function announced(main: Main, id: number, entries: readonly Entry[], lang: string) {
+	const principal = await resolvePrincipal(USER_ID);
+	const out: unknown[] = [];
+	for (const { rowId } of entries) {
+		const options = { section_tipo: SECTION, section_id: id, tipo: main.tipo, lang };
+		const response = await toolTimeMachineApplyValue({
+			principal,
+			userId: USER_ID,
+			options: { ...options, matrix_id: rowId, dry_run: true },
+			background: false,
+		});
+		const { lang: lane, restores_value } = response.data as Record<string, unknown>;
+		out.push({ lane, restores_value });
+	}
+	return out;
+}
+
 interface RevertData {
 	counter: number;
 	bulk_process_id: number;
@@ -853,6 +874,12 @@ describe('(3) THE WORKED EXAMPLE — spa Casa, eng House, frames author, spa Cas
 		}
 	}, 60_000);
 
+	test('the dry run names the lane each row restores; an lg-nolan row restores its frames only', async () => {
+		expect(await announced(L, id, driven.entries, SPA)).toEqual(
+			STEPS.map(({ lane }) => ({ lane, restores_value: lane !== NOLAN })),
+		);
+	});
+
 	test('restoring EVERY row in turn gives exactly the state at it in its lane + the frames as of it, the other language untouched; the restore writes rows under the same rule', async () => {
 		await applyEveryRow(L, id, driven.entries, LANES, {
 			nolanHoldsValue: false,
@@ -1106,6 +1133,12 @@ describe('(4) a TRANSLITERABLE main (with_lang_versions: lg-nolan base + lg-ell 
 		}
 		expect(got).toEqual(want);
 	}, 60_000);
+
+	test('the dry run, asked in the tool’s lg-nolan, names lg-ell for a transliteration and lg-nolan for the base', async () => {
+		expect(await announced(X, id, driven.entries, NOLAN)).toEqual(
+			STEPS.map(({ lane }) => ({ lane, restores_value: true })),
+		);
+	});
 
 	test('restoring EVERY row in turn: an lg-nolan row puts back the base + its frames; an lg-ell row the transliteration + the frames as of it; the other lane untouched', async () => {
 		await applyEveryRow(X, id, driven.entries, LANES, {

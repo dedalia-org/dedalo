@@ -308,14 +308,14 @@ export function nginxWebInclude(layout: AgentLayout): string {
     `# Publication API v2, on its unix socket ${v.v2Socket}. The path passes unchanged: v2 runs with BASE_PATH=${v.v2Path}.`,
     `# ${v.v2Path} without its slash: nginx itself answers 301 ${v.v2Path}/ (a proxied prefix location ending in /).`,
     "# ^~: no regex location of the site (a `~* \\.(css|js)$` static block) takes the docs pages' assets.",
+    // RDA-539: a location with ONE add_header inherits none of the server's (Strict-Transport-Security, a CSP). v2
+    // sends its own nosniff / X-Frame-Options / Referrer-Policy on every answer (server_api/v2 src/app.ts).
+    '# No add_header here: with one, nginx would drop every header the server block sets (HSTS included).',
     `location ^~ ${v.v2Path}/ {`,
     `    proxy_pass http://unix:${v.v2Socket}:${v.v2Path}/;`,
     '    proxy_set_header Host $host;',
     '    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;',
     '    proxy_set_header X-Forwarded-Proto $scheme;',
-    '    add_header X-Content-Type-Options "nosniff" always;',
-    '    add_header X-Frame-Options "DENY" always;',
-    '    add_header Referrer-Policy "no-referrer" always;',
     '}',
     '',
   ].join('\n');

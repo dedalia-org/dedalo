@@ -114,17 +114,72 @@ export async function resolvePickerConstraint(
 	callerSectionId: number | string,
 	pairing: DataframePairing | null = null,
 ): Promise<PickerConstraint> {
-	const sectionId = asSectionId(canonicalizeStoredSectionId(callerSectionId));
+	return pickerConstraintReader(callerTipo, callerSectionTipo, callerSectionId)(pairing);
+}
 
-	const selectionLimit = await resolveSelectionLimit(callerTipo);
-	const held = await countHeldLocators(callerTipo, callerSectionTipo, sectionId, pairing);
-	const targets = await resolveCallerTargets(callerTipo, callerSectionTipo);
+/** The constraint of one caller on one record, asked per cap scope. */
+export type PickerConstraintReader = (
+	pairing: DataframePairing | null,
+) => Promise<PickerConstraint>;
 
-	return {
-		selection_limit: selectionLimit,
-		remaining: selectionLimit === null ? null : selectionLimit - held,
-		targets,
+/**
+ * {@link resolvePickerConstraint} for a caller that asks it several times over ONE
+ * stored state of the record: the limit, the targets and the stored entries are read
+ * once, on the first question, and only the count differs per cap scope. A save holds
+ * one reader for its whole length — its row lock keeps the stored value, and it writes
+ * that value last — where a frame batch read some 25 rows per framed item. Never keep
+ * one past the write.
+ */
+export function pickerConstraintReader(
+	callerTipo: string,
+	callerSectionTipo: string,
+	callerSectionId: number | string,
+): PickerConstraintReader {
+	let facts: ReturnType<typeof readConstraintFacts> | undefined;
+	return async (pairing) => {
+		facts ??= readConstraintFacts(callerTipo, callerSectionTipo, callerSectionId);
+		const { selectionLimit, held, targets } = await facts;
+		return {
+			selection_limit: selectionLimit,
+			remaining: selectionLimit === null ? null : selectionLimit - held(pairing),
+			targets,
+		};
 	};
+}
+
+async function readConstraintFacts(
+	callerTipo: string,
+	callerSectionTipo: string,
+	callerSectionId: number | string,
+): Promise<{
+	selectionLimit: number | null;
+	held: (pairing: DataframePairing | null) => number;
+	targets: string[];
+}> {
+	const sectionId = asSectionId(canonicalizeStoredSectionId(callerSectionId));
+	const selectionLimit = await resolveSelectionLimit(callerTipo);
+	const items = await readHeldLocators(callerTipo, callerSectionTipo, sectionId);
+	const targets = await resolveCallerTargets(callerTipo, callerSectionTipo);
+	return { selectionLimit, held: capScopeCounter(items), targets };
+}
+
+/**
+ * How many of `items` each cap scope holds, counted once (per scope it was a filter of
+ * the whole slot, O(items × slot) for a frame batch). Same rule as {@link inCapScope}.
+ */
+function capScopeCounter(items: readonly unknown[]): (pairing: DataframePairing | null) => number {
+	const keyOf = (main: unknown, idKey: unknown) => JSON.stringify([String(main), String(idKey)]);
+	const perItem = new Map<string, number>();
+	for (const item of items) {
+		if (item === null || typeof item !== 'object') continue;
+		const { main_component_tipo, id_key } = item as Record<string, unknown>;
+		const key = keyOf(main_component_tipo, id_key);
+		perItem.set(key, (perItem.get(key) ?? 0) + 1);
+	}
+	return (pairing) =>
+		pairing === null
+			? items.length
+			: (perItem.get(keyOf(pairing.mainComponentTipo, pairing.idKey)) ?? 0);
 }
 
 /**
@@ -172,7 +227,7 @@ export async function resolveSelectionLimit(callerTipo: string): Promise<number 
 }
 
 /**
- * How many locators the caller already holds on this record.
+ * The locators the caller already holds on this record.
  *
  * REUSES the engine's one way of reading a component's relation entries —
  * `getMatrixTableFromTipo` → `readMatrixRecord` → `columns[<column>][<tipo>]`,
@@ -189,19 +244,18 @@ export async function resolveSelectionLimit(callerTipo: string): Promise<number 
  * mistake, and a wiring mistake must not answer "capacity: unlimited".
  *
  * A record that does not exist yet (a new, unsaved caller record) holds
- * nothing — 0, which is an answer, not a missing one.
+ * nothing — none, which is an answer, not a missing one.
  *
- * Counted IN THE CAP SCOPE ({@link inCapScope}): the whole slot for a relation
+ * The caller counts them IN THE CAP SCOPE ({@link inCapScope}): the whole slot for a relation
  * component, the main item's frames for a dataframe pairing — the same filter
  * the write path applies to the count it compares against, so `held` and
  * `resulting` can never be measured in different units.
  */
-async function countHeldLocators(
+async function readHeldLocators(
 	callerTipo: string,
 	callerSectionTipo: string,
 	sectionId: number,
-	pairing: DataframePairing | null,
-): Promise<number> {
+): Promise<readonly unknown[]> {
 	const model = await getModelByTipo(callerTipo);
 	const column = model === null ? null : getColumnNameByModel(model);
 	if (column !== 'relation') {
@@ -226,7 +280,7 @@ async function countHeldLocators(
 	}
 	const record = await memoizedReadMatrixRecord(table, callerSectionTipo, sectionId);
 	const items = (record?.columns.relation as Record<string, unknown[]> | null)?.[callerTipo];
-	return Array.isArray(items) ? inCapScope(items, pairing).length : 0;
+	return Array.isArray(items) ? items : [];
 }
 
 /**

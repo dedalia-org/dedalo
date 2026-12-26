@@ -582,20 +582,68 @@ describe('suite assertion floor — the GENERATOR ITSELF, over a planted floor d
 		expect(frozenAssertions(tier)).toBe(5);
 	});
 
-	test('a NEW red is refused by the same door (the two are one guard)', () => {
-		const tier = spec('red');
+	// RDA-367: the full writer read a corrupt artifact as absent and froze whatever was red.
+	test('a CORRUPT record (conflict markers, a truncated write, a wrong shape) is refused, never re-minted', () => {
+		const tier = spec('corrupt');
 		freeze(tier);
-		const red = run(5, {
+		const whole = readFileSync(tier.baselinePath, 'utf8');
+		for (const [damage, text] of Object.entries({
+			conflict: `<<<<<<< HEAD\n${whole}=======\n${whole}>>>>>>> lane\n`,
+			truncated: whole.slice(0, whole.length / 2),
+			empty: '',
+			'wrong shape': '{"files":{},"measured":{}}',
+		})) {
+			writeFileSync(tier.baselinePath, text);
+			for (const flags of [[], ['--allow-regression']])
+				expect(() => drive(tier, flags, run(5)), damage).toThrow('is CORRUPT');
+			expect({ damage, text: readFileSync(tier.baselinePath, 'utf8') }).toEqual({ damage, text });
+		}
+	});
+
+	test('NO record yet: a measurement mints one; a tier that did not run, or a runner fault, does not', () => {
+		const minted = spec('first');
+		expect(drive(minted, [], run(5)).written).toEqual([minted.baselinePath]);
+		expect(frozenAssertions(minted)).toBe(5);
+		for (const [name, refused] of Object.entries({
+			unrun: { ...spec('unrun'), testFloor: 1_000 },
+			fault: spec('fault'),
+		})) {
+			const measured =
+				name === 'fault' ? run(5, { runnerFaults: ['error: outside a test'] }) : run(5);
+			const r = drive(refused, ['--allow-regression'], measured);
+			expect({ name, exit: r.exitCode, written: r.written }).toEqual({
+				name,
+				exit: 1,
+				written: [],
+			});
+			expect(r.said).toContain('--allow-regression does not apply');
+		}
+	});
+
+	const redRun = () =>
+		run(5, {
 			totals: { tests: 2, pass: 1, fail: 1, skip: 0 },
 			cases: [
 				{ file: FILE, name: 'a', status: 'pass' },
 				{ file: FILE, name: 'b', status: 'fail' },
 			],
 		});
-		const r = drive(tier, [], red);
+
+	test('a NEW red is refused by the same door (the two are one guard)', () => {
+		const tier = spec('red');
+		freeze(tier);
+		const r = drive(tier, [], redRun());
 		expect(r.exitCode).toBe(1);
 		expect(r.written).toEqual([]);
 		expect(r.said).toContain('REFUSING to write');
+	});
+
+	test('NO record and a red run: every red would be new, so it needs the flag (RDA-1579)', () => {
+		const tier = spec('absent_red');
+		const r = drive(tier, [], redRun());
+		expect({ exit: r.exitCode, written: r.written }).toEqual({ exit: 1, written: [] });
+		expect(r.said).toContain('is absent');
+		expect(drive(tier, ['--allow-regression'], redRun()).written).toEqual([tier.baselinePath]);
 	});
 
 	test('--allow-regression is the ONE escape: the lowered floor is banked, exit 0', () => {

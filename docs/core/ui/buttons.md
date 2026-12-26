@@ -44,12 +44,10 @@ So the subsystem spans three layers:
   permission and by the node's `disable` property.
 - **Carry per-button configuration** in the node `properties`: a `disable` flag,
   an optional `css.style` class hint, and (for tool-dispatching buttons) a
-  `tool_config` map keyed by tool name — see the gap below for what is
-  currently surfaced of this.
-- **Bridge to tools** *(not yet implemented)*: `button_import` /
-  `button_trigger` are meant to resolve the user's tools and attach a `tools`
-  array of tool contexts to the button ddo so the client can open the
-  matching tool — see the wire-shape gap below.
+  `tool_config` map keyed by tool name. The client receives them.
+- **Bridge to tools**: `button_import` / `button_trigger` resolve the user's
+  tools and carry a `tools` array of tool contexts on the button ddo, so the
+  client can open the matching tool.
 
 ## Key concepts
 
@@ -66,38 +64,41 @@ any node:
 
 ### Button `properties`
 
-| property | declared meaning | `buildSectionButtons()` support today |
+| property | declared meaning | what `buildSectionButtons()` does |
 | --- | --- | --- |
-| `disable: true` | the button is skipped entirely (not emitted into the context). | supported — read via `getNode(tipo)`, skipped before emit. |
-| `css.style` | a CSS class name the client adds to the rendered `<button>` (e.g. `"css": { "style": "import_files" }`). | **not surfaced** — `ButtonContext` carries no `properties` field at all, so a `css.style` hint never reaches the client via this path. |
-| `tool_config` | (only for `button_import` / `button_trigger`) an object keyed by tool name; each value is a tool config (notably a `ddo_map`) used to build the tool context attached to the button. | **not read** — see the tool-bridge gap below. |
+| `disable: true` | the button is skipped entirely (not emitted into the context). | skips the button. |
+| `css.style` | a CSS class name the client adds to the rendered `<button>` (e.g. `"css": { "style": "import_files" }`). | sends it, with the rest of the node's `properties`. |
+| `tool_config` | (only for `button_import` / `button_trigger`) an object keyed by tool name; each value is a tool config (notably a `ddo_map`) used to build the tool context attached to the button. | builds one tool context for each named tool the user has, and sends the resolved config both in `tools[n].tool_config` and in `properties.tool_config`. |
 
 ### The button ddo (wire shape)
 
 Each surviving button becomes a `dd_object` with `type:'button'`.
 `buildSectionButtons()`'s `ButtonContext` (`src/core/section/buttons.ts`)
-emits exactly:
+emits:
 
 ```json
 {
-    "typo"  : "ddo",
-    "type"  : "button",
-    "tipo"  : "<button node tipo>",
-    "model" : "button_new",
-    "label" : "New"
+    "typo"       : "ddo",
+    "type"       : "button",
+    "tipo"       : "<button node tipo>",
+    "model"      : "button_import",
+    "properties" : { "css": { "style": "import_files" }, "tool_config": { } },
+    "label"      : "Add images",
+    "tools"      : [ { "name": "tool_import_files", "tool_config": { } } ]
 }
 ```
 
+- `properties` — the node's own properties. The key is absent when the node has none.
+- `tools` — present only on `button_import` and `button_trigger`: the user's tools that
+  this button configures. It is an empty array when the user has none of them.
+
 The whole array lands under `context.buttons` of the section envelope.
 
-!!! warning "No `properties`, no `tools` on the wire yet"
-    The button ddo carries no `properties` or `tools` key at all today, and
-    `button_import` is excluded outright (`BUTTON_EXCLUDE_MODELS`) rather
-    than resolved with a tool context. `button_trigger` is not special-cased
-    either, so it is emitted as a bare button with no `tools` array for the
-    client's `current_button.tools[0]` lookup to read. **A section header
-    that relies on `button_import`/`button_trigger` to open a tool will not
-    work yet.**
+!!! note "Where the tool configuration comes from"
+    The ontology declares it in the button's `properties.tool_config.<tool>`. An entry of
+    the Tools configuration for this button and section replaces its `ddo_map`, and such an
+    entry alone is enough to put the tool on the button. See
+    [Per-field override](../../development/tools/server_contract.md#per-field-override-of-a-tools-components-propertiestool_config).
 
 ### Concrete button models
 
@@ -105,7 +106,7 @@ The whole array lands under `context.buttons` of the section envelope.
 | --- | --- | --- |
 | `button_new` | create a new record in the section | publishes `new_section_<id>` (the section creates a record). |
 | `button_delete` | delete record(s) of the section | opens the delete dialog (`render_delete_record_dialog`) over the current SQO; in the list view it is gated to global admins for multiple delete, and a per-row trash-can `button_delete` is also rendered from the same context entry. |
-| `button_import` / `button_trigger` | dispatch a **tool** from the section header (v5-compat) | opens the tool via `open_tool(...)` using `current_button.tools[0]`. The two are treated identically in code; they are intended to merge into a future `button_tool` model. `button_import` never reaches the client (excluded server-side); `button_trigger` reaches it without a `tools` array — see the gap above. |
+| `button_import` / `button_trigger` | dispatch a **tool** from the section header (v5-compat) | opens the tool via `open_tool(...)` using `current_button.tools[0]`. The two are treated identically in code; they are intended to merge into a future `button_tool` model. |
 | *(other `button_*`)* | any other button model | falls through to the default: publishes `click_<model>` on the event manager so a subscriber can handle it. |
 
 ## Files & structure
@@ -141,18 +142,17 @@ called from `stampSectionContext()`:
    section's own additions, minus any tipos named by the virtual section's
    first `exclude_elements` child.
 3. **Per button**, in order:
-   - **Model exclude** — skip if the model is in `BUTTON_EXCLUDE_MODELS`
-     (currently just `button_import`).
    - **Permission** — with a `principal`, the real per-button ACL
      `getPermissions(principal, sectionTipo, buttonTipo) < 2` → skip; without
      one, the caller-level permission was already checked `>= 2` before the
      loop (an admin-path proxy).
    - **Properties** — `getNode(tipo)`; skip if `properties.disable === true`.
    - **Label** — `labelByTipo(tipo)` (application language).
-   - **Tools** — **not implemented**: `button_import`/`button_trigger` never
-     get a resolved `tools` array (see the wire-shape gap above).
-   - **Build ddo** — a `ButtonContext` with `typo/type/tipo/model/label` only
-     (no `properties`, no `tools`).
+   - **Tools** — for `button_import` / `button_trigger`, each of the user's
+     tools (`getUserTools()`) that the button configures becomes a tool context
+     with its resolved `tool_config` (`resolveElementToolConfig()`).
+   - **Build ddo** — a `ButtonContext`: `typo/type/tipo/model/label`, plus
+     `properties` and `tools` when there are any. No button model is excluded.
 4. The permission-filtered button array is rebuilt fresh on every call; only
    the underlying ontology row fetch (`sectionButtonRows()`) is cached
    (`buttonRowsCache`, cleared by `clearSectionButtonsCache()`).
@@ -239,33 +239,11 @@ get a custom CSS class on the client:
 }
 ```
 
-### The intended full shape (not yet emitted)
+### The resulting context (server → client)
 
-The `tool_config` above is meant to resolve into a `properties` object and a
-`tools` array carried on the button ddo:
-
-```json
-{
-    "context": {
-        "tipo"    : "tch7",
-        "model"   : "section",
-        "buttons" : [
-            { "type":"button", "tipo":"tch136", "model":"button_import",
-              "label":"Add images", "properties":{ "css":{"style":"import_files"} },
-              "tools":[ { "type":"tool", "model":"tool_import_files", "name":"tool_import_files" } ] },
-            { "type":"button", "tipo":"...", "model":"button_new",
-              "label":"New", "properties":{}, "tools":null }
-        ]
-    },
-    "data": [ ]
-}
-```
-
-### The resulting context (server → client) today
-
-The same section, resolved by `buildSectionButtons()`: `button_import` is
-dropped entirely (excluded model), and the surviving buttons carry no
-`properties`/`tools` keys at all —
+The same section, resolved by `buildSectionButtons()` for a user who has the tool. The
+button's properties and the tool context are shortened here; `...` stands for another
+button's tipo:
 
 ```json
 {
@@ -273,6 +251,10 @@ dropped entirely (excluded model), and the surviving buttons carry no
         "tipo"    : "tch7",
         "model"   : "section",
         "buttons" : [
+            { "typo":"ddo", "type":"button", "tipo":"tch136", "model":"button_import",
+              "properties":{ "css":{"style":"import_files"}, "tool_config":{ } },
+              "label":"Add images",
+              "tools":[ { "name":"tool_import_files", "tool_config":{ } } ] },
             { "typo":"ddo", "type":"button", "tipo":"...", "model":"button_new",
               "label":"New" }
         ]
@@ -302,9 +284,8 @@ never needs one.
   `stampSectionContext()`) decides which buttons a section exposes; the
   section's list/edit views render them unchanged.
 - **[Tools](../../development/tools/creating_tools.md)** — `button_import` /
-  `button_trigger` are meant to bridge from a section header into the tools
-  subsystem, carrying built tool contexts. **Not yet implemented** — see the
-  gap noted above.
+  `button_trigger` open a tool from a section header: each carries the tool
+  contexts already built.
 - **[dd_object (ddo)](../../api/dd_object.md)** — each button is emitted as a
   `dd_object`-shaped object of `type:'button'`.
 - **[Ontology](../ontology/index.md)** — buttons are plain ontology nodes; their

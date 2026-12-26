@@ -16,6 +16,11 @@
  *  3. one failed count (no `total`) omits that badge only: the remaining
  *     mirrors still render, with their badges;
  *  4. a single call replaces whatever the container held before.
+ *  5/6. what is typed in a shown text while the new ones load is SAVED before the
+ *     text is replaced, and the new one shows it (RDA-1275); one that cannot be
+ *     saved is kept as a pending edit, never destroyed;
+ *  7. the same door in tool_common load_component: a replaced component (the
+ *     transcription of another lang) saves what was typed before the new one reads.
  *
  * HERMETIC + ISOLATED GATE (ui.js substituted; a resolver plugin maps the
  * tool's serving-relative `../../../core/` imports onto client/dedalo/core).
@@ -64,6 +69,7 @@ else {
 		className: string;
 		textContent = '';
 		text_mirror_generation?: number;
+		inert = false;
 		constructor(className = '', textContent = '') {
 			this.className = className;
 			this.textContent = textContent;
@@ -77,6 +83,7 @@ else {
 			this.children = [];
 			for (const node of nodes) this.appendChild(node);
 		}
+		addEventListener() {}
 	}
 	class FakeFragment {
 		children: FakeEl[] = [];
@@ -109,6 +116,9 @@ else {
 	const g = globalThis as Record<string, unknown>;
 	const saved: Record<string, unknown> = {};
 	let mirror: (self: unknown, options: Record<string, unknown>) => Promise<boolean>;
+	let register: (instance: unknown) => void;
+	let deregister: (instance: unknown) => void;
+	let unsaved: () => unknown[];
 
 	beforeAll(async () => {
 		for (const key of [
@@ -132,6 +142,10 @@ else {
 		g.SHOW_DEBUG = false;
 		g.DocumentFragment = FakeFragment;
 		mirror = (await import(RENDER_PATH)).mirror_portal_text_nodes;
+		const events = await import(join(CLIENT_CORE, 'common', 'js', 'events.js'));
+		register = events.register_unsaved_instance;
+		deregister = events.deregister_unsaved_instance;
+		unsaved = events.get_unsaved_instances;
 	});
 	afterAll(() => {
 		for (const [key, value] of Object.entries(saved)) {
@@ -157,18 +171,57 @@ else {
 		const wait = async (id: string) => {
 			if (held.includes(id)) await gate;
 		};
-		type Fake = { id: string; destroyed: boolean };
+		/** What the server holds, by record. */
+		const stored: Record<string, string> = {};
+		type Fake = {
+			id: string;
+			destroyed: boolean;
+			refuse: boolean;
+			type_text: (text: string) => void;
+			[key: string]: unknown;
+		};
 		const self = {
 			ar_instances: [] as Fake[],
 			get_tool_label: (key: string) => (key === 'used_in' ? 'Used in' : key),
 			get_component: async (request: { data: Locator }) => {
 				await wait(request.data.section_id);
-				const instance = {
-					id: request.data.section_id,
+				const id = request.data.section_id;
+				const read = stored[id];
+				const entries = () => ({ entries: [{ id: 1, value: read ?? null }] });
+				/** The editor's debounced text: nobody but commit_typing knows of it yet. */
+				let typed: string | null = null;
+				const instance: Fake = {
+					id,
 					destroyed: false,
-					render: async () => new FakeEl('text', request.data.section_id),
+					refuse: false,
+					caller: self,
+					events_tokens: [],
+					data: { ...entries(), changed_data: [] as unknown[] },
+					db_data: entries(),
+					type_text: (text) => {
+						typed = text;
+					},
+					commit_typing: async () => {
+						if (typed === null) return;
+						(instance.data as { changed_data: unknown[] }).changed_data = [
+							{ action: 'update', id: 1, value: typed },
+						];
+						typed = null;
+						register(instance);
+					},
+					save: async () => {
+						if (instance.refuse) return false;
+						const data = instance.data as { changed_data: { value: string }[] };
+						stored[id] = data.changed_data[0]?.value as string;
+						instance.db_data = { entries: [{ id: 1, value: stored[id] }] };
+						data.changed_data = [];
+						deregister(instance);
+						return true;
+					},
+					render: async () => new FakeEl('text', read ?? id),
 					destroy: async () => {
 						instance.destroyed = true;
+						typed = null;
 					},
 				};
 				self.ar_instances.push(instance);
@@ -180,7 +233,7 @@ else {
 				return id in totals ? totals[id] : { total: 7 };
 			},
 		};
-		return { self, release: () => open() };
+		return { self, stored, release: () => open() };
 	}
 
 	const portal = (...ids: string[]) => ({ data: { entries: ids.map(locator) } });
@@ -252,6 +305,79 @@ else {
 			expect(node.children.length).toBe(1); // FLOOR: the stale node is gone, one mirror stands
 			expect(await mirror(self, options(portal(), node))).toBe(true);
 			expect(shown(node), 'an emptied portal empties its mirror').toEqual([]);
+		});
+	});
+
+	describe('RDA-1275: a text typed while its replacement loads', () => {
+		test('5. is saved before the swap, and the new text shows it; closed to typing only meanwhile', async () => {
+			const { self, stored, release } = fakeTool(['102']);
+			const node = new FakeEl('text_container');
+			expect(await mirror(self, options(portal('101'), node))).toBe(true);
+			const old = self.ar_instances[0];
+			// the portal gains 102; its round trips are slow, and 101 is read before the edit
+			const again = mirror(self, options(portal('101', '102'), node));
+			await settle();
+			expect(node.inert, 'typing goes on while the new texts load').toBe(false);
+			old?.type_text('VICTORIA');
+			release();
+			expect(await again).toBe(true);
+			expect(stored['101']).toBe('VICTORIA');
+			expect(shown(node)).toEqual(['VICTORIA', '102']);
+			expect(old?.destroyed).toBe(true);
+			expect(self.ar_instances).toHaveLength(2);
+			expect(node.inert).toBe(false);
+		});
+
+		test('6. and cannot be saved: kept pending, never destroyed', async () => {
+			const { self } = fakeTool();
+			const node = new FakeEl('text_container');
+			await mirror(self, options(portal('101'), node));
+			const old = self.ar_instances[0];
+			if (old) old.refuse = true;
+			old?.type_text('VICTORIA');
+			expect(await mirror(self, options(portal('101'), node))).toBe(true);
+			expect(old?.destroyed).toBe(false);
+			expect(unsaved()).toContain(old);
+			expect(self.ar_instances).not.toContain(old as never);
+			deregister(old);
+		});
+
+		test('7. load_component: the component it replaces is saved before the new one reads the record', async () => {
+			const { load_component } = await import(
+				join(CLIENT_CORE, 'tools_common', 'js', 'tool_common.js')
+			);
+			const { add_instance, delete_instance, key_instances_builder } = await import(
+				join(CLIENT_CORE, 'common', 'js', 'instances.js')
+			);
+			const { self, stored } = fakeTool();
+			const old = await self.get_component({ data: locator('101') });
+			old.type_text('VICTORIA');
+			const request = {
+				self,
+				model: 'component_text_area',
+				mode: 'edit',
+				tipo: 'test17',
+				section_tipo: 'test3',
+				section_id: '101',
+				lang: 'lg-eng',
+				type: 'component',
+			};
+			let read: string | undefined;
+			const next = {
+				build: async () => {
+					read = stored['101'];
+				},
+			};
+			const key = key_instances_builder(request);
+			add_instance(key, next);
+			try {
+				expect(await load_component({ ...request, to_delete_instances: [old] })).toBe(next);
+			} finally {
+				delete_instance(key);
+			}
+			expect(read).toBe('VICTORIA');
+			expect(old.destroyed).toBe(true);
+			expect(self.ar_instances as unknown[]).toEqual([next]);
 		});
 	});
 }

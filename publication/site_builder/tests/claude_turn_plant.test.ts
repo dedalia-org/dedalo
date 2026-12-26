@@ -24,8 +24,7 @@
  *   P6. through a stand-in PID 1, the spec frame's argv carries the restriction.
  */
 
-import { withDaemonLog } from './support/daemon_log';
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -50,13 +49,20 @@ import type { AgentEvent, SessionStartOptions } from '../src/drivers/types';
 import { ConfinementRefusedError } from '../src/errors';
 import { mkdirPrivate, writeFileShared } from '../src/util/shared_tree';
 import { busyReason, end, tryBegin } from '../src/workspace_activity';
-import { LEGACY_HELP, MODERN_HELP, loadReport, writeFakeClaude } from './support/fake_claude';
-import { type GatePolicy, lead1bPolicy } from './support/lead1b_host';
-import { caught } from './support/lead1b_contract';
 import { roots, workspacePath } from './fixtures/instance';
+import { withDaemonLog } from './support/daemon_log';
+import { LEGACY_HELP, loadReport, MODERN_HELP, writeFakeClaude } from './support/fake_claude';
+import { caught } from './support/lead1b_contract';
+import { type GatePolicy, lead1bPolicy } from './support/lead1b_host';
 
 const scratch: string[] = [];
 const hosts: GatePolicy[] = [];
+/** The roots marked before anything is written in them (as in agent_confinement.test.ts). */
+beforeAll(async () => {
+  const { resetInstance } = await import('./fixtures/instance');
+  await resetInstance();
+});
+
 afterEach(async () => {
   __setTestDriver('claude_code', null);
   for (const host of hosts.splice(0)) {
@@ -299,6 +305,29 @@ describe('P3 — the brief still reaches the turn, from the daemon', () => {
     expect(JSON.stringify(events)).not.toContain('DAEMON_SECRET');
     // Refused BEFORE the MCP config was written.
     expect(existsSync(join(ws, '.builder', 'mcp.json'))).toBe(false);
+  });
+});
+
+describe('the per-turn MCP config, which can carry the museum\'s Publication API key', () => {
+  // RDA-1734: the REAL driver's cleanup, not a stand-in's — the turn read the file, and it is gone.
+  test('is there during the turn and gone after it, whether the CLI succeeds or fails', async () => {
+    const { modern } = bins();
+    const failing = join(scratchDir('fake-claude-failing-'), 'claude');
+    writeFileSync(failing, `#!/bin/sh\n'${modern}' "$@"\ncase "$1" in -p) exit 3;; esac\n`, { mode: 0o755 });
+    for (const [slug, bin, failed] of [
+      ['zzplant-mcp-ok', modern, []],
+      ['zzplant-mcp-fail', failing, ['turn_agent_exited']],
+    ] as const) {
+      const { ws, home } = await plantedWorkspace(slug);
+      const events = await runTurn(slug, bin, home);
+      const servers = ((loadReport(texts(events))?.mcp ?? []) as Array<{ name: string }>).map(server => server.name);
+      expect({ slug, servers, errors: errors(events), left: existsSync(join(ws, '.builder', 'mcp.json')) }).toEqual({
+        slug,
+        servers: ['dedalo_publication'],
+        errors: [...failed],
+        left: false,
+      });
+    }
   });
 });
 

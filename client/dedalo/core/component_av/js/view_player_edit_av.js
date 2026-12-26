@@ -5,6 +5,7 @@
 
 
 // imports
+	import {a11y} from '../../common/js/a11y.js'
 	import {ui} from '../../common/js/ui.js'
 	import {render_value} from '../../common/js/utils/render_escape.js'
 	import {when_in_viewport} from '../../common/js/events.js'
@@ -153,11 +154,9 @@ view_player_edit_av.render = async function(self, options) {
 *   entry is found, video_url is null and the video element is omitted entirely.
 *
 * Fragment URL syntax:
-*   When self.fragment is set, Media Fragment URI parameters are appended to the
-*   video src: `?vbegin=<tc_in_seconds>&vend=<tc_out_seconds>`.  tc_in defaults
-*   to 0 when self.fragment.tc_in is falsy.  tc_out falls back to self.video.duration
-*   — which at this point may be undefined because the video has not yet loaded;
-*   callers relying on tc_out should ensure the video metadata is available first.
+*   When self.fragment is set, get_media_url adds the trim parameters to the video src:
+*   `&vbegin=<tc_in_seconds>&vend=<tc_out_seconds>`. tc_in defaults to 0; without
+*   tc_out the video plays to the end.
 *
 * Lazy loading:
 *   The <video> element's src attribute is NOT set immediately. Instead, the node
@@ -212,32 +211,11 @@ export const get_content_data_player = function(options) {
 		// media
 			const file_info	= files_info.find(el => el.quality===quality && el.file_exist===true && el.extension===extension)
 			const video_url	= file_info && file_info.file_path
-				? get_media_url(file_info) // file-versioned: a rebuilt rendition gets a new URL
+				? get_media_url(file_info, self.fragment) // file-versioned: a rebuilt rendition gets a new URL
 				: null
 
 	// player
 		if (video_url) {
-
-			// fragment
-			// Build Media Fragment URI parameters when self.fragment is set.
-			// vbegin/vend are expected to carry TC strings (HH:MM:SS.mmm) as produced
-			// by component_av.prototype.time_to_tc — the browser interprets them as seconds.
-				const tc_in = (!self.fragment)
-					? null
-					: (self.fragment.tc_in)
-						? 'vbegin='+ self.fragment.tc_in
-						: 'vbegin=0';
-
-				const tc_out = (!self.fragment)
-					? null
-					:(self.fragment.tc_out)
-						? 'vend='+ self.fragment.tc_out
-						: null; // duration is unknown before metadata loads (self.video does
-						         // not exist yet here); omit vend and let it play to the end
-
-				const fragment_url = (tc_in)
-					? (tc_out ? tc_in + '&' + tc_out : tc_in)
-					: null
 
 			// video node
 				const video		= document.createElement('video')
@@ -252,9 +230,7 @@ export const get_content_data_player = function(options) {
 					video, // node to observe
 					() => { // callback
 						video.preload = 'metadata' // load only metadata (duration, dimensions) not full video
-						video.src = (self.fragment)
-							? video_url + '?' + fragment_url
-							: video_url
+						video.src = video_url
 					}
 				)
 
@@ -269,9 +245,9 @@ export const get_content_data_player = function(options) {
 				}
 
 			// subtitles track.
-				if (tc_in) {
+				if (self.fragment) {
 					// Add only if its not a fragment
-					console.warn('Skip create subtitles track to fragment. tc_in: ', tc_in);
+					console.warn('Skip create subtitles track to fragment. tc_in: ', self.fragment.tc_in);
 				}else{
 					const subtitles	= self.data.subtitles
 					if(subtitles && subtitles.subtitles_url) {
@@ -380,9 +356,8 @@ export const get_content_data_player = function(options) {
 *   to avoid floating-point drift accumulating across many frame-step operations.
 *
 * Event handling strategy:
-*   All interactive controls listen on 'mouseup' (not 'click') to allow the user to
-*   position the playhead precisely without triggering an accidental click event from a
-*   mousedown-drag sequence. The ±seconds buttons also call e.stopPropagation() to
+*   All interactive controls go through a11y.make_activable: the pointer click and the
+*   Enter/Space keys reach the same callback. The ±seconds buttons also call e.stopPropagation() to
 *   prevent the event from bubbling to a potential parent drag handler in the section.
 *
 * (!) The Play/Pause button's event listeners use `async` arrow functions but perform
@@ -408,12 +383,13 @@ const get_av_control_buttons = (self) => {
 			inner_html		: get_label.beginning || 'Beginning',
 			parent			: fragment
 		})
-		av_begin_button.addEventListener('mouseup', () =>{
+		const av_begin_button_handler = () =>{
 			const seconds = 0
 			self.go_to_time({
 				seconds : seconds
 			});
-		})
+		}
+		a11y.make_activable(av_begin_button, {on_activate : av_begin_button_handler})
 
 	// av_play_button. play / pause media
 		const av_play_button = ui.create_dom_element({
@@ -432,9 +408,10 @@ const get_av_control_buttons = (self) => {
 			av_play_button.classList.add('pause')
 		})
 		// change the state of the av
-		av_play_button.addEventListener('mouseup', () =>{
+		const av_play_button_handler = () =>{
 			self.play_pause();
-		})
+		}
+		a11y.make_activable(av_play_button, {on_activate : av_play_button_handler})
 
 	// av_smpte. Show the SMPTE (time code)
 		const av_smpte = ui.create_dom_element({
@@ -462,14 +439,15 @@ const get_av_control_buttons = (self) => {
 			text_content	: '< 10s',
 			parent			: fragment
 		})
-		av_minus_10_seg.addEventListener('mouseup', (e) =>{
+		const av_minus_10_seg_handler = (e) =>{
 			e.stopPropagation()
 
 			const seconds = self.video.currentTime - 10
 			self.go_to_time({
 				seconds : seconds
 			});
-		})
+		}
+		a11y.make_activable(av_minus_10_seg, {on_activate : av_minus_10_seg_handler})
 
 	// av_minus_5_seg. Go to 5 seconds before of the current time ( - 5 seconds )
 		const av_minus_5_seg = ui.create_dom_element({
@@ -478,14 +456,15 @@ const get_av_control_buttons = (self) => {
 			text_content	: '< 5s',
 			parent			: fragment
 		})
-		av_minus_5_seg.addEventListener('mouseup', (e) =>{
+		const av_minus_5_seg_handler = (e) =>{
 			e.stopPropagation()
 
 			const seconds = self.video.currentTime - 5
 			self.go_to_time({
 				seconds : seconds
 			});
-		})
+		}
+		a11y.make_activable(av_minus_5_seg, {on_activate : av_minus_5_seg_handler})
 
 	// move_frame function
 		const move_frame = (e) => {
@@ -522,7 +501,7 @@ const get_av_control_buttons = (self) => {
 			parent			: fragment
 		})
 		av_minus_1_frame.direction = 'backward'
-		av_minus_1_frame.addEventListener('mouseup', move_frame)
+		a11y.make_activable(av_minus_1_frame, {on_activate : move_frame})
 
 	// av_plus_1_frame. go to 1 frame after of the current time ( + 1 frame )
 		// the server send the head information in the media_info streams
@@ -534,7 +513,7 @@ const get_av_control_buttons = (self) => {
 			parent			: fragment
 		})
 		av_plus_1_frame.direction = 'forward'
-		av_plus_1_frame.addEventListener('mouseup', move_frame)
+		a11y.make_activable(av_plus_1_frame, {on_activate : move_frame})
 
 	// av_plus_5_seg. Go to 5 seconds after of the current time ( + 5 seconds )
 		const av_plus_5_seg = ui.create_dom_element({
@@ -543,14 +522,15 @@ const get_av_control_buttons = (self) => {
 			text_content	: '> 5s',
 			parent			: fragment
 		})
-		av_plus_5_seg.addEventListener('mouseup', (e) =>{
+		const av_plus_5_seg_handler = (e) =>{
 			e.stopPropagation()
 
 			const seconds = self.video.currentTime + 5
 			self.go_to_time({
 				seconds : seconds
 			});
-		})
+		}
+		a11y.make_activable(av_plus_5_seg, {on_activate : av_plus_5_seg_handler})
 
 	// av_plus_10_seg. Go to 10 seconds after of the current time ( + 10 seconds )
 		const av_plus_10_seg = ui.create_dom_element({
@@ -559,14 +539,15 @@ const get_av_control_buttons = (self) => {
 			text_content	: '> 10s',
 			parent			: fragment
 		})
-		av_plus_10_seg.addEventListener('mouseup', (e) =>{
+		const av_plus_10_seg_handler = (e) =>{
 			e.stopPropagation()
 
 			const seconds = self.video.currentTime + 10
 			self.go_to_time({
 				seconds : seconds
 			});
-		})
+		}
+		a11y.make_activable(av_plus_10_seg, {on_activate : av_plus_10_seg_handler})
 
 	// av_control_buttons main container
 		const av_control_buttons = ui.create_dom_element({

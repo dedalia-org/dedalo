@@ -38,6 +38,12 @@ import type { ImportFileReport } from '../../src/core/tools/import_wire.ts';
 import { readIngestTextFile } from '../../src/core/tools/ingest_encoding.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import type { ToolActionContext, ToolResponse } from '../../src/core/tools/module.ts';
+import {
+	CSV_WORKER_TIMEOUT_MS,
+	MAX_CSV_WORKERS_GLOBAL,
+	MAX_CSV_WORKERS_PER_USER,
+} from '../../tools/tool_import_dedalo_csv/server/index.ts';
+import { CsvWorkerSlots } from '../../tools/tool_import_dedalo_csv/server/worker_slots.ts';
 import { sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 
@@ -71,7 +77,11 @@ function sparse(path: string, size: number): void {
 	truncateSync(path, size);
 }
 
-async function run(action: string, options: Record<string, unknown>): Promise<ToolResponse> {
+async function run(
+	action: string,
+	options: Record<string, unknown>,
+	extra: Partial<ToolActionContext> = {},
+): Promise<ToolResponse> {
 	const loaded = await getLoadedTool('tool_import_dedalo_csv');
 	const spec = mustGet(loaded?.module.apiActions[action], action);
 	return spec.handler({
@@ -79,6 +89,7 @@ async function run(action: string, options: Record<string, unknown>): Promise<To
 		userId: SCRATCH_USER,
 		background: false,
 		options,
+		...extra,
 	} as ToolActionContext);
 }
 
@@ -181,7 +192,7 @@ describe('the CSV size ceiling holds at every door, before the read', () => {
 				file_data: {
 					key_dir: 'kd',
 					tmp_name: 'big_staged.csv',
-					file_name: BIG.replace('.csv', '_2.csv'),
+					name: BIG.replace('.csv', '_2.csv'),
 				},
 			});
 		} catch (error) {
@@ -223,5 +234,162 @@ describe('the CSV size ceiling holds at every door, before the read', () => {
 			expect(caught.code).toBe('media.too_large');
 			expect(caught.publicMessage).toContain(label);
 		}
+	});
+});
+
+/**
+ * THE CSV SLOTS ARE WAITED FOR (SEC7-039, RDA-145/186). Two files at once in the process and
+ * one per user: a caller past that used to be refused on the spot, so a background import
+ * lost a file because its owner reloaded the panel, and a listing answered nothing at all.
+ */
+describe('a CSV read waits its turn', () => {
+	const HEADER_ONLY = 'header_only.csv';
+	const importOf = (extra: Partial<ToolActionContext> = {}) =>
+		run('import_files', { files: [{ file: HEADER_ONLY, section_tipo: 'test3' }] }, extra).then(
+			(res) => (res.data as { files: ImportFileReport[] }).files[0],
+		);
+
+	beforeAll(() => {
+		writeFileSync(resolve(userDir, HEADER_ONLY), 'section_id;test52');
+	});
+
+	test('an import and three listings of one user at once: every file is read', async () => {
+		const [report, ...listings] = await Promise.all([
+			importOf(),
+			...[1, 2, 3].map(() => run('get_csv_files', {})),
+		]);
+		// The file's own verdict, never the server's load.
+		expect(JSON.stringify(report?.errors)).toContain('CSV has no data rows');
+		for (const listing of listings) {
+			const files = (listing.data as { files: { name: string; read_error?: string }[] }).files;
+			const mine = files.find((file) => file.name === HEADER_ONLY);
+			expect(mine).toBeDefined();
+			expect(mine?.read_error).toBeUndefined();
+		}
+	});
+
+	/** The CSV workers alive at once while `work` runs; `silent` = they never answer. */
+	async function workersDuring(work: () => Promise<unknown>, silent = false) {
+		const seen = { started: 0, live: 0, peak: 0 };
+		const RealWorker = globalThis.Worker;
+		const realSetTimeout = globalThis.setTimeout;
+		class CountedWorker extends RealWorker {
+			#live = true;
+			constructor(url: string | URL, options?: WorkerOptions) {
+				super(url, options);
+				expect(String(url)).toEndWith('csv_worker.ts');
+				seen.started += 1;
+				seen.live += 1;
+				seen.peak = Math.max(seen.peak, seen.live);
+			}
+			override postMessage(message: unknown): void {
+				if (!silent) super.postMessage(message);
+			}
+			override terminate(): void {
+				if (this.#live) seen.live -= 1;
+				this.#live = false;
+				super.terminate();
+			}
+		}
+		globalThis.Worker = CountedWorker;
+		if (silent) {
+			// the worker's own limit, spent at once
+			globalThis.setTimeout = Object.assign(
+				(handler: () => void, ms?: number) =>
+					realSetTimeout(handler, ms === CSV_WORKER_TIMEOUT_MS ? 5 : ms),
+				realSetTimeout,
+			);
+		}
+		try {
+			await work();
+		} finally {
+			globalThis.Worker = RealWorker;
+			globalThis.setTimeout = realSetTimeout;
+		}
+		return seen;
+	}
+
+	const OTHER_USERS = [987662, 987663];
+	const otherDirs = OTHER_USERS.map((id) => resolve(root, 'import/files', String(id)));
+	const doorsOf = (userId: number) => {
+		const files = [{ file: HEADER_ONLY, section_tipo: 'test3', ar_columns_map: [] }];
+		return [
+			() => run('get_csv_files', {}, { userId }),
+			() => run('validate_import', { files }, { userId }),
+			() => run('import_files', { files }, { userId }),
+		];
+	};
+	const atOnce = (calls: (() => Promise<unknown>)[]) => Promise.all(calls.map((call) => call()));
+
+	test('AT THE DOORS: one worker per user, two in the process, whatever is asked at once (RDA-1611)', async () => {
+		// each door on its own first: one that takes no slot cannot hide behind the others
+		for (const door of doorsOf(SCRATCH_USER)) {
+			const seen = await workersDuring(() => atOnce([door, door, door]));
+			expect(seen).toEqual({ started: 3, live: 0, peak: MAX_CSV_WORKERS_PER_USER });
+		}
+		for (const dir of otherDirs) {
+			mkdirSync(dir, { recursive: true });
+			writeFileSync(resolve(dir, HEADER_ONLY), 'section_id;test52');
+		}
+		try {
+			const everyone = [SCRATCH_USER, ...OTHER_USERS].flatMap(doorsOf);
+			const seen = await workersDuring(() => atOnce(everyone));
+			expect(seen).toEqual({ started: everyone.length, live: 0, peak: MAX_CSV_WORKERS_GLOBAL });
+		} finally {
+			for (const dir of otherDirs) rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test('a worker that never answers is ended at its limit, and gives its place back (RDA-1611)', async () => {
+		let listing: ToolResponse | undefined;
+		const seen = await workersDuring(async () => {
+			listing = await run('get_csv_files', {});
+		}, true);
+		expect(seen).toEqual({ started: 1, live: 0, peak: 1 });
+		const { files } = listing?.data as { files: { name: string; read_error?: string }[] };
+		expect(files.find((file) => file.name === HEADER_ONLY)?.read_error).toContain('busy');
+		expect(JSON.stringify((await importOf())?.errors)).toContain('CSV has no data rows');
+	});
+
+	test('a client that left does not cut the batch; the run’s own stop does', async () => {
+		const gone = AbortSignal.abort();
+		expect(JSON.stringify((await importOf({ clientSignal: gone }))?.errors)).toContain(
+			'CSV has no data rows',
+		);
+		expect(JSON.stringify((await importOf({ signal: gone }))?.errors)).toContain('stopped');
+	});
+
+	test('first come first served, a user at their ceiling passed over; the wait ends on abort and on spent patience', async () => {
+		const slots = new CsvWorkerSlots(2, 1);
+		const order: string[] = [];
+		const held: (() => void)[] = [];
+		const hold = (userId: number, name: string) =>
+			slots.run({ userId }, async () => {
+				order.push(name);
+				await new Promise<void>((done) => held.push(done));
+			});
+		const runs = [hold(1, 'a'), hold(1, 'b'), hold(2, 'c'), hold(3, 'd')];
+		await Bun.sleep(0);
+		expect(order).toEqual(['a', 'c']);
+
+		const abort = new AbortController();
+		const aborted = slots.run({ userId: 4, signal: abort.signal }, async () => order.push('never'));
+		const impatient = slots.run({ userId: 5, patience: { leftMs: 5 } }, async () =>
+			order.push('never'),
+		);
+		abort.abort();
+		expect(await aborted.catch((error) => error.code)).toBe('request.invalid');
+		expect(await impatient.catch((error) => error.code)).toBe('rate.limited');
+
+		// c ends: user 1 still holds its one place, so b is passed over and d runs.
+		held[1]?.();
+		await Bun.sleep(0);
+		expect(order).toEqual(['a', 'c', 'd']);
+		held[0]?.();
+		await Bun.sleep(0);
+		expect(order).toEqual(['a', 'c', 'd', 'b']);
+		for (const release of held) release();
+		await Promise.all(runs);
+		expect(order).not.toContain('never');
 	});
 });

@@ -164,7 +164,7 @@ const STANDALONE_DOCUMENTS: Record<string, string> = {
 const BANK = {
 	css: {
 		/** bare paint literals whose value a root token already carries */
-		has_token: 27,
+		has_token: 26,
 		/** `var(--declared, literal)` where the literal is not a value of that token */
 		stale_fallback: 38,
 		/** `var(--undeclared, literal)` — the literal paints in every axis */
@@ -175,7 +175,8 @@ const BANK = {
 		// 2026-10-31: 265 — measured at 71770c7462 (the CSS landed since 9154be154b, row box stages 4/5 among it, net one site fewer).
 		// 2026-11-10: 264 — measured at 480df63561 (net one site fewer).
 		// 2026-12-01: 262 — tool_upload's fixed green/red status colours became --color_success/--color_danger.
-		paint_literals: 262,
+		// 2026-12-23: 261 — measured at ea432b0194 (net one site fewer, one HAS_TOKEN fewer).
+		paint_literals: 261,
 	},
 	js: {
 		has_token: 27,

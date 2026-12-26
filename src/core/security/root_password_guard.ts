@@ -29,7 +29,7 @@
  *   - the LOGIN-TIME COST UPGRADE (auth.ts rehashStoredPassword): the SAME
  *     password, proved a millisecond earlier, re-hashed at the current cost —
  *     not a change of the credential. It is recognised by the scope it already
- *     runs in (revocation.ts runWithoutAccountRevocation — "this dd133 write is
+ *     runs in (revocation_scope.ts runWithoutAccountRevocation — "this dd133 write is
  *     not an account transition", ONE caller, ALS-scoped, request-local), read
  *     BY NAME (LOGIN_COST_UPGRADE_SCOPE): another suppression scope is refused.
  *     Without it a root password set by the manual procedure at a lower cost
@@ -47,7 +47,7 @@
  */
 
 import { DedaloError } from '../errors/dedalo_error.ts';
-import { accountRevocationSuppressedBy, LOGIN_COST_UPGRADE_SCOPE } from './revocation.ts';
+import { accountRevocationSuppressedBy, LOGIN_COST_UPGRADE_SCOPE } from './revocation_scope.ts';
 
 const USERS_SECTION_TIPO = 'dd128';
 const ROOT_SECTION_ID = -1;

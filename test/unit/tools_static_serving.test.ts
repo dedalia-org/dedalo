@@ -51,9 +51,11 @@ describe('tool static serving', () => {
 	});
 
 	test('refuses a non-asset extension (404)', async () => {
-		// A .ts file anywhere under a tool dir is not a public asset.
-		const res = await serveToolsRequest('/dedalo/tools/tool_export/js/anything.ts', REQ);
-		expect(res?.status).toBe(404);
+		// A .ts file anywhere under a tool dir is not a public asset; this one exists, and
+		// its .js sibling is served.
+		const path = '/dedalo/tools/tool_transcription/js/transcription_report';
+		expect((await serveToolsRequest(`${path}.d.ts`, REQ))?.status).toBe(404);
+		expect((await serveToolsRequest(`${path}.js`, REQ))?.status).toBe(200);
 	});
 
 	test('refuses path traversal out of the tool dir (404)', async () => {

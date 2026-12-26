@@ -20,13 +20,17 @@
  * (the panel's manual door may still stage such a file, logged UNVERIFIED — an
  * unattended run never does; review 2026-10-30 #14). A step with `min` (an
  * ontology precondition of the release) also requires the source's version ≥ min.
+ * An active TLD that no declaring source lists is never asked for: the phase names
+ * it (`warning`, RDA-1091) and goes on.
  *
  * Seams: the catalog, the active TLDs, the manifest reader and the door.
  */
 
 import { join } from 'node:path';
 import { config } from '../../../config/config.ts';
+import { DedaloError } from '../../errors/dedalo_error.ts';
 import { isReportIssue, type ReportEntry, reportEntryText } from '../../errors/report_issue.ts';
+import { reportDegraded } from '../../errors/swallow.ts';
 import type { ManifestResult } from '../../ontology/ontology_manifest.ts';
 import {
 	fetchOntologyManifest,
@@ -77,6 +81,8 @@ export interface OntologyPhaseDeps {
 	 * ACTIVE_ONTOLOGY_TLDS boundary (ontology_update.ts assertUpdateTldScope).
 	 */
 	source?: string;
+	/** The job's signal: stopped before a source's import starts, that import never runs (RDA-398). */
+	signal?: AbortSignal;
 	activeTlds?: readonly string[];
 	readManifest?: (
 		source: OntologySource,
@@ -85,7 +91,7 @@ export interface OntologyPhaseDeps {
 	update?: (
 		options: unknown,
 		userId: number,
-		doorDeps?: { operatorPicked?: boolean },
+		doorDeps?: { operatorPicked?: boolean; signal?: AbortSignal },
 	) => Promise<{
 		ok: boolean;
 		msg: string;
@@ -256,8 +262,11 @@ function selectedFiles(
 }
 
 /** The door's mode: an operator's pick, or the unattended run. */
-function doorDepsOf(deps: ResolvedDeps): { operatorPicked?: boolean } {
-	return deps.source === undefined ? {} : { operatorPicked: true };
+function doorDepsOf(deps: ResolvedDeps): { operatorPicked?: boolean; signal?: AbortSignal } {
+	return {
+		...(deps.source === undefined ? {} : { operatorPicked: true }),
+		...(deps.signal === undefined ? {} : { signal: deps.signal }),
+	};
 }
 
 /** One failed source, for the run's note: where, and the door's own sentences (an issue as its text line). */
@@ -277,12 +286,14 @@ function problemsOf(line: Record<string, unknown>): ReportEntry[] {
 	);
 }
 
-type ResolvedDeps = Required<Omit<OntologyPhaseDeps, 'scope' | 'source' | 'sourceOptional'>> &
-	Pick<OntologyPhaseDeps, 'scope' | 'source'>;
+type OptionalDeps = Pick<OntologyPhaseDeps, 'scope' | 'source' | 'signal'>;
+type ResolvedDeps = Required<Omit<OntologyPhaseDeps, keyof OptionalDeps | 'sourceOptional'>> &
+	OptionalDeps;
 
-/** The run's scope and pick, each only when set (absent ≠ undefined). */
-function narrowingOf(deps: OntologyPhaseDeps): Pick<OntologyPhaseDeps, 'scope' | 'source'> {
+/** The run's scope and pick and the job's signal, each only when set (absent ≠ undefined). */
+function optionalDepsOf(deps: OntologyPhaseDeps): OptionalDeps {
 	return {
+		...(deps.signal === undefined ? {} : { signal: deps.signal }),
 		...(deps.scope === undefined ? {} : { scope: deps.scope }),
 		...(deps.source === undefined ? {} : { source: deps.source }),
 	};
@@ -290,7 +301,7 @@ function narrowingOf(deps: OntologyPhaseDeps): Pick<OntologyPhaseDeps, 'scope' |
 
 function resolvedDeps(deps: OntologyPhaseDeps): ResolvedDeps {
 	return {
-		...narrowingOf(deps),
+		...optionalDepsOf(deps),
 		catalog: deps.catalog ?? config.ontologyIo,
 		activeTlds: deps.activeTlds ?? config.ontologyIo.activeOntologyTlds,
 		readManifest: deps.readManifest ?? defaultReadManifest,
@@ -318,6 +329,30 @@ async function runPickedPhase(
 		: { outcome: 'failed', evidence: { sources: [line], summary: failureLine(line) } };
 }
 
+/**
+ * The TLDs this installation tracks that no source of the unattended run declares (D-8,
+ * RDA-1091): the run updates none of them. Empty while one source serves everything, and on
+ * an ontology SERVER, whose own TLDs no provider lists on purpose.
+ */
+function unassignedTlds(deps: ResolvedDeps): string[] {
+	const declared = sourcesOf(deps.catalog).map((source) => source.tlds);
+	if (deps.catalog.isOntologyServer || declared.includes(undefined)) return [];
+	const taken = new Set(declared.flatMap((tlds) => tlds ?? []));
+	const scope = deps.scope;
+	return [...admissibleUpdateTlds(deps.activeTlds)].filter(
+		(tld) => !taken.has(tld) && (scope === undefined || scope.includes(tld)),
+	);
+}
+
+/** The phase's word on them, in the journal (`bun run update status`) and the log. */
+function unassignedWarning(deps: ResolvedDeps): { warning?: string } {
+	const tlds = unassignedTlds(deps);
+	if (tlds.length === 0) return {};
+	const warning = `not updated: ${tlds.join(', ')} — no ONTOLOGY_SERVERS entry lists them in its tlds`;
+	reportDegraded('ontology_update', 'tld.unassigned', warning);
+	return { warning };
+}
+
 /** The phase: the operator's pick, else every unattended source in catalog order; failed when any failed. */
 export async function runOntologyPhase(
 	step: ReleaseStep,
@@ -336,14 +371,19 @@ export async function runOntologyPhase(
 		return { outcome: 'failed', evidence: { summary } };
 	}
 	const failed = sources.filter((line) => line.succeeded !== true);
-	if (failed.length === 0) return { outcome: 'ok', evidence: { sources } };
-	return { outcome: 'failed', evidence: { sources, summary: failed.map(failureLine).join('; ') } };
+	const evidence = { sources, ...unassignedWarning(resolved) };
+	if (failed.length === 0) return { outcome: 'ok', evidence };
+	return {
+		outcome: 'failed',
+		evidence: { ...evidence, summary: failed.map(failureLine).join('; ') },
+	};
 }
 
 /**
  * What the panel shows for a CONFIRMED ontology-only run: each source's door
  * sentence, the problems it reported (warnings of a successful import), and the
- * last dd1 read-back.
+ * last dd1 read-back. Any other journal is REFUSED (RDA-075): a run that was cut
+ * off has no source lines, and used to read as a bare "OK".
  */
 export function ontologyRunAnswer(journal: RunJournal): {
 	msg: string;
@@ -352,6 +392,10 @@ export function ontologyRunAnswer(journal: RunJournal): {
 	/** Every source's import census, flattened (U-14; WC-2026-10-30-ontology-import-census-restore); null when none reported one. */
 	census: unknown[] | null;
 } {
+	if (journal.state !== 'CONFIRMED') {
+		const said = `The ontology update did not finish (update run ${journal.run_id}: ${journal.state})`;
+		throw new DedaloError('update.failed', { message: said, publicMessage: said });
+	}
 	const phase = journal.phases.filter((record) => record.step.kind === 'ontology').at(-1);
 	const lines = Array.isArray(phase?.evidence.sources)
 		? (phase.evidence.sources as Record<string, unknown>[])

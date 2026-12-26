@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
 import { parseStamp } from '../src/provision/hash';
 import type { AgentLayout, HostDeclaration } from '../src/provision/layout';
 import { derive, LayoutError } from '../src/provision/layout';
-import { POOL_EXTENSIONS, fpmPoolBody, fpmPoolRenderer } from '../src/provision/render/fpm_pool';
+import { fpmPoolBody, fpmPoolRenderer, POOL_EXTENSIONS } from '../src/provision/render/fpm_pool';
 import { PENDING_FACTS } from '../src/provision/render/types';
 import { tlsDeclaration, unixDeclaration } from './fixtures/provision_declaration';
 
@@ -67,7 +67,7 @@ describe('the pool body (spec §5.9)', () => {
     expect(pool(DEBIAN).body).toContain('\n[dedalo_test_v1]\n');
     expect(k).toMatchObject({
       user: 'dedalo-api-v1',
-      listen: '/run/php/dedalo-test-v1.sock',
+      listen: '/run/php/dedalo-test-v1-php8.2.sock',
       'listen.mode': '0660',
       pm: 'ondemand',
       'pm.max_children': '5',

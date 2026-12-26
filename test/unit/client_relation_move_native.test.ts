@@ -115,11 +115,21 @@
  * functions, which is why it is decidable — and mutation-proved — at this seam.
  */
 
-import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
+import {
+	afterAll,
+	afterEach,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	setSystemTime,
+	test,
+} from 'bun:test';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { plugin } from 'bun';
 import { CLIENT_LIB_URL_PREFIX, resolveClientLibPath } from '../../src/core/client_libs/serving.ts';
+import { introducedDuplicateIds } from '../../src/core/section/record/item_id_law.ts';
 import { unnamedRemoveRefusal } from '../../src/core/section/record/save_component.ts';
 import { resolveClientModuleOverride } from '../helpers/client_module_overrides.ts';
 import { isIsolatedGateChild, mirrorIsolatedGate } from '../helpers/isolated_gate.ts';
@@ -185,6 +195,10 @@ else {
 					const matched = args.path.match(pattern);
 					if (matched && existsSync(base + matched[1])) return { path: base + matched[1] };
 				}
+				// a lib whose served id is not its npm name (iro, svgedit)
+				const lib = args.path.match(/(?:^|\/)lib\/([^/]+)\/(.+)$/);
+				const served = lib && resolveClientLibPath(String(lib[1]), String(lib[2]));
+				if (served) return { path: served };
 				return undefined;
 			});
 		},
@@ -204,6 +218,7 @@ else {
 		paginated_key?: number;
 		tag_id?: string;
 		tag_type?: string;
+		type?: string;
 	};
 	type LinkOutcome = {
 		linked: Locator[];
@@ -351,6 +366,10 @@ else {
 	//      RESULT in against the selection limit — which is why removes-first passes a
 	//      `data_limit:1` replace and inserts-first does not.
 	//
+	//   3. the item-id law (item_id_law.ts, the REAL `introducedDuplicateIds`): an insert
+	//      keeps the id its value names, and a batch that leaves one id on two items is
+	//      refused whole (RDA-939: this door used to mint its own id and hide it).
+	//
 	// Everything it receives is first run through the REAL `unnamedRemoveRefusal`, the
 	// predicate the API door itself calls, so an id-less remove is refused here by the
 	// production function and not by a local guess.
@@ -392,6 +411,7 @@ else {
 				return { ok: false, data: null };
 			}
 
+			const before = this.entries();
 			for (const change of changed_data) {
 				if (change.action === 'remove') {
 					const index = this.items.findIndex((item) => item.id === Number(change.id));
@@ -406,8 +426,15 @@ else {
 					if (this.selection_limit !== null && this.items.length + 1 > this.selection_limit)
 						continue;
 					if (this.refuse_insert(locator)) continue;
-					this.items.push({ id: this.next_id++, locator: { ...locator, id: this.next_id - 1 } });
+					const id = locator.id ? Number(locator.id) : this.next_id++;
+					this.items.push({ id, locator: { ...locator, id } });
 				}
+			}
+			const doubled = introducedDuplicateIds(before, this.entries());
+			if (doubled.length > 0) {
+				this.items = before.map((locator) => ({ id: Number(locator.id), locator }));
+				this.door_refusals.push(`two items would hold one id (${doubled.join(', ')})`);
+				return { ok: false, data: null };
 			}
 			return {
 				ok: true,
@@ -539,6 +566,30 @@ else {
 			// the real server door accepted every batch — no id-less remove was ever sent.
 			expect(source_door.door_refusals).toEqual([]);
 			expect(alerts).toEqual([]);
+		});
+
+		test('a NON-EMPTY target already using the dragged item id: the link lands under its own id and type', async () => {
+			const { source_door, target_door, target, stored } = build();
+			target_door.seed({ section_tipo: 'zzrelmv10', section_id: '1' }, 7);
+			await target.refresh();
+
+			const result = await on_drop(
+				drop_node,
+				drag_event(drop_payload({ ...stored, type: 'zztype_source', paginated_key: 0 })),
+				{ caller: target },
+			);
+
+			expect(target_door.door_refusals).toEqual([]);
+			expect(result).toBe(true);
+			expect(target_door.items.map((item) => item.locator.section_id)).toEqual(['1', '5']);
+			const [insert] = target_door.batches[0] as ChangedData;
+			// only the link travels: item id, position and relation type belong to the source
+			expect(insert?.value).toEqual({
+				section_tipo: 'zzrelmv10',
+				section_id: '5',
+				from_component_tipo: 'zzrelmv_target',
+			});
+			expect(source_door.items).toHaveLength(0);
 		});
 
 		test('REFUSAL: THE SOURCE RELATION STILL EXISTS and the operator is told', async () => {
@@ -762,6 +813,2147 @@ else {
 				expect(door.batches).toHaveLength(0);
 				expect(door.items).toHaveLength(1);
 			}
+		});
+	});
+
+	describe('list and block headers (the real ui.js on a small DOM)', () => {
+		/** a node with classes, children and a click */
+		const make_node = () => {
+			const classes = new Set<string>();
+			const listeners: Record<string, (e: unknown) => unknown> = {};
+			return {
+				classes,
+				title: '',
+				setAttribute() {},
+				appendChild() {},
+				addEventListener: (type: string, fn: (e: unknown) => unknown) => {
+					listeners[type] = fn;
+				},
+				click: () => listeners.click?.({ stopPropagation() {} }),
+				set className(names: string) {
+					for (const name of names.split(' ')) classes.add(name);
+				},
+				classList: {
+					add: (...names: string[]) => {
+						for (const name of names) classes.add(name);
+					},
+					remove: (...names: string[]) => {
+						for (const name of names) classes.delete(name);
+					},
+					contains: (name: string) => classes.has(name),
+				},
+			};
+		};
+		type Node = ReturnType<typeof make_node>;
+		let ui: {
+			add_column_order_set: (self: unknown, column: unknown, header: unknown) => Node;
+			collapse_toggle_track: (options: Record<string, unknown>) => boolean;
+		};
+		let data_manager: { get_local_db_data: (id: string, table: string) => Promise<unknown> };
+		const saved_document = globals.document;
+		beforeAll(async () => {
+			const js = join(CLIENT_ROOT, 'dedalo/core/common/js');
+			({ ui } = await import(join(js, 'ui.js')));
+			({ data_manager } = await import(join(js, 'data_manager.js')));
+			globals.document = { createElement: make_node };
+		});
+		afterAll(() => {
+			globals.document = saved_document;
+		});
+
+		test('RDA-1408: the sort arrow shows the order the rows were read in, also when the sort is cancelled or refused', async () => {
+			const path = (...tipos: string[]) =>
+				tipos.map((component_tipo) => ({ section_tipo: 'zzrelmv1', component_tipo }));
+			const columns = [
+				{ tipo: 'zzrelmv21', sortable: true, path: path('zzrelmv21') },
+				// a relation column is ordered by its target's component
+				{ tipo: 'zzrelmv22', sortable: true, path: path('zzrelmv22', 'zzname') },
+			];
+			let accepts = true;
+			const asked: string[] = [];
+			const sqo = { order: [{ direction: 'ASC', path: path('zzrelmv21') }] };
+			const self = {
+				model: 'section',
+				rqo: { sqo },
+				request_config_object: { sqo: {} as Record<string, unknown> },
+				navigate: async ({ callback }: { callback: () => Promise<void> }) => {
+					const before = sqo.order;
+					await callback();
+					asked.push(sqo.order[0]?.direction ?? '');
+					if (!accepts) sqo.order = before;
+					return accepts;
+				},
+			};
+			const header: { sort_nodes: Node[] } = { sort_nodes: [] };
+			const nodes = columns.map((column) => ui.add_column_order_set(self, column, header));
+			header.sort_nodes = nodes;
+			const [a, b] = nodes as [Node, Node];
+			const arrows = () =>
+				nodes.map((el) => ['asc', 'desc'].filter((name) => el.classes.has(name)).join());
+			expect(arrows()).toEqual(['asc', '']);
+
+			await b.click();
+			expect(arrows()).toEqual(['', 'desc']);
+			await b.click();
+			expect(arrows()).toEqual(['', 'asc']);
+
+			accepts = false;
+			await a.click();
+			await b.click();
+			await b.click();
+			expect(arrows()).toEqual(['', 'asc']);
+			// every refused click asked for the reverse of what the rows show
+			expect(asked.slice(-2)).toEqual(['DESC', 'DESC']);
+			expect(a.classes.has('loading')).toBe(false);
+		});
+
+		test('RDA-1408: a column ordered through a relation does not light the column of its last step', async () => {
+			const step = (component_tipo: string) => ({ section_tipo: 'zzrelmv1', component_tipo });
+			// a thesaurus list: its term, and its parent ordered by the parent's term
+			const term = { tipo: 'zzrelmv21', sortable: true, path: [step('zzrelmv21')] };
+			const parent = {
+				tipo: 'zzrelmv22',
+				sortable: true,
+				path: [step('zzrelmv22'), step('zzrelmv21')],
+			};
+			const sqo = { order: [{ direction: 'ASC', path: parent.path }] };
+			const self = {
+				model: 'section',
+				rqo: { sqo },
+				request_config_object: { sqo: {} },
+				navigate: async ({ callback }: { callback: () => Promise<void> }) => {
+					await callback();
+					return true;
+				},
+			};
+			const header: { sort_nodes: Node[] } = { sort_nodes: [] };
+			const nodes = [term, parent].map((el) => ui.add_column_order_set(self, el, header));
+			header.sort_nodes = nodes;
+			const arrows = () =>
+				nodes.map((el) => ['asc', 'desc'].filter((name) => el.classes.has(name)).join());
+			expect(arrows()).toEqual(['', 'asc']);
+			await nodes[1]?.click();
+			expect(arrows()).toEqual(['', 'desc']);
+			// the term was not ordered: its first click is the default, not a reversal
+			await nodes[0]?.click();
+			expect(arrows()).toEqual(['desc', '']);
+		});
+
+		test('RDA-1359: a block opens in its default state when there is no local database, or its read fails', async () => {
+			const real = data_manager.get_local_db_data;
+			const real_error = console.error;
+			console.error = () => {};
+			const starts_hidden = async (stored: () => Promise<unknown>, default_state?: string) => {
+				data_manager.get_local_db_data = stored;
+				const container = make_node();
+				if (default_state === 'closed') container.classes.add('hide');
+				ui.collapse_toggle_track({
+					toggler: make_node(),
+					container,
+					collapsed_id: 'zz_block',
+					default_state,
+				});
+				await Bun.sleep(0);
+				return container.classes.has('hide');
+			};
+			try {
+				const unavailable = async () => false;
+				const stalled = async () => {
+					throw new Error('stalled');
+				};
+				expect(await starts_hidden(unavailable)).toBe(false);
+				expect(await starts_hidden(stalled)).toBe(false);
+				expect(await starts_hidden(unavailable, 'closed')).toBe(true);
+				// controls: what the user stored still rules
+				expect(await starts_hidden(async () => ({ id: 'zz_block', value: true }))).toBe(true);
+				expect(await starts_hidden(async () => ({ id: 'zz_block', value: false }), 'closed')).toBe(
+					false,
+				);
+			} finally {
+				data_manager.get_local_db_data = real;
+				console.error = real_error;
+			}
+		});
+	});
+
+	describe('media fields (the real components on a small DOM)', () => {
+		type Av = {
+			time_to_tc: (time: number) => string;
+			tc_to_seconds: (tc: string) => number;
+			set_playback_rate: (rate: string) => number | boolean;
+		};
+		let av: Av;
+		beforeAll(async () => {
+			av = (await import(join(CLIENT_ROOT, 'dedalo/core/component_av/js/component_av.js')))
+				.component_av.prototype;
+		});
+
+		test('RDA-1316: a time code is the position, whatever day and time zone it is written in', () => {
+			const zone = process.env.TZ;
+			const cases: [number, string][] = [
+				[0, '00:00:00.000'],
+				[5.05, '00:00:05.050'],
+				[59.9996, '00:01:00.000'],
+				[739.878, '00:12:19.878'],
+				[7500, '02:05:00.000'],
+				[10_799, '02:59:59.000'],
+				[46_800, '13:00:00.000'],
+			];
+			const days = [
+				['Europe/Madrid', '2026-03-29T10:00:00Z'],
+				['America/Santiago', '2026-09-06T10:00:00Z'],
+			] as const;
+			try {
+				for (const [tz, now] of days) {
+					process.env.TZ = tz;
+					setSystemTime(new Date(now));
+					for (const [seconds, tc] of cases) expect(av.time_to_tc(seconds)).toBe(tc);
+				}
+			} finally {
+				setSystemTime();
+				if (zone === undefined) process.env.TZ = '';
+				else process.env.TZ = zone;
+			}
+			expect(av.tc_to_seconds(av.time_to_tc(739.878))).toBe(739.878);
+		});
+
+		test('RDA-1214: every step of the speed slider plays at the speed its label shows', () => {
+			const video = { playbackRate: 1 };
+			for (let step = 1; step <= 20; step++) {
+				const shown = String(step / 10); // the range input's value
+				expect(av.set_playback_rate.call({ ...av, video }, shown)).toBe(Number(shown));
+				expect(video.playbackRate).toBe(Number(shown));
+			}
+		});
+
+		test('RDA-1411: a reader sees the 3D viewer and no developer text; only a writer gets the upload click; print has the still', async () => {
+			type El = Record<string, unknown> & { children: El[]; listeners: string[] };
+			const viewport: (() => void)[] = [];
+			const make = (tag: string): El => {
+				const el: El = {
+					tag,
+					children: [],
+					listeners: [],
+					dataset: {},
+					classList: { add() {}, remove() {}, contains: () => false },
+					setAttribute() {},
+					removeEventListener() {},
+					addEventListener: (type: string) => void el.listeners.push(type),
+					appendChild: (child: El) => void el.children.push(child),
+					append: (...nodes: El[]) => void el.children.push(...nodes),
+				};
+				return Object.setPrototypeOf(el, FakeElement.prototype);
+			};
+			class FakeElement {}
+			const saved = Object.fromEntries(
+				[
+					'document',
+					'HTMLElement',
+					'IntersectionObserver',
+					'requestAnimationFrame',
+					'page_globals',
+				].map((name) => [name, globals[name]]),
+			);
+			Object.assign(globals, {
+				HTMLElement: FakeElement,
+				document: { createElement: make },
+				requestAnimationFrame: (run: () => void) => run(),
+				page_globals: { fallback_image: '/fallback.svg' },
+				IntersectionObserver: class {
+					constructor(run: (entries: unknown[], observer: unknown) => void) {
+						viewport.push(() => run([{ isIntersecting: true }], this));
+					}
+					observe() {}
+					disconnect() {}
+				},
+			});
+			try {
+				const { view_default_edit_3d } = await import(
+					join(CLIENT_ROOT, 'dedalo/core/component_3d/js/view_default_edit_3d.js')
+				);
+				const cell = async (view: string, permissions: number, stored: boolean) => {
+					viewport.length = 0;
+					const files_info = [{ quality: 'web', file_exist: true, file_path: '/3d/web/a.glb' }];
+					const self = {
+						view,
+						permissions,
+						mode: 'edit',
+						context: { features: { quality: 'web' } },
+						// epoch 1 after render: the lazy build stops before three.js
+						viewer_epoch: 0,
+						events_tokens: [],
+						tools: [],
+						data: { entries: stored ? [{ files_info }] : [], posterframe_url: '/still.jpg' },
+					};
+					const content = await view_default_edit_3d.render(self, { render_level: 'content' });
+					const viewer = viewport.length > 0;
+					if (stored) self.viewer_epoch = 1;
+					for (const enter of viewport) enter();
+					const node: El = content[0];
+					return {
+						viewer,
+						text: String(node.innerHTML ?? '') + String(node.textContent ?? ''),
+						images: node.children.map((el) => el.src),
+						upload: node.listeners.includes('mousedown'),
+					};
+				};
+				const still = ['/still.jpg'];
+				expect(await cell('default', 1, true)).toEqual({
+					viewer: true,
+					text: '',
+					images: still,
+					upload: false,
+				});
+				expect(await cell('line', 1, true)).toEqual({
+					viewer: true,
+					text: '',
+					images: still,
+					upload: false,
+				});
+				expect(await cell('print', 1, true)).toEqual({
+					viewer: false,
+					text: '',
+					images: still,
+					upload: false,
+				});
+				const fallback = ['/fallback.svg'];
+				expect(await cell('default', 1, false)).toEqual({
+					viewer: true,
+					text: '',
+					images: fallback,
+					upload: false,
+				});
+				expect(await cell('default', 2, false)).toEqual({
+					viewer: true,
+					text: '',
+					images: fallback,
+					upload: true,
+				});
+				expect(await cell('print', 1, false)).toEqual({
+					viewer: false,
+					text: '',
+					images: [],
+					upload: false,
+				});
+			} finally {
+				Object.assign(globals, saved);
+			}
+		});
+	});
+
+	describe('image vector editor (the real editor on a fake canvas)', () => {
+		type Layer = { layer_id: number; name: string; visible: boolean; layer_data: unknown[] };
+		type Any = Record<string, unknown>;
+		const CORE = join(CLIENT_ROOT, 'dedalo/core');
+		afterEach(async () => {
+			const { reset_unsaved_data } = await import(join(CORE, 'common/js/events.js'));
+			reset_unsaved_data();
+		});
+		/** the canvas library probes the browser while it loads; nothing here draws with it */
+		const load_editor = async () => {
+			const saved = { document: globals.document, SVGPathElement: globals.SVGPathElement };
+			const createElement = () => ({ style: {} });
+			globals.SVGPathElement = class {};
+			globals.document = { createElement, createElementNS: createElement, documentElement: {} };
+			try {
+				return await import(join(CORE, 'component_image/js/vector_editor.js'));
+			} finally {
+				Object.assign(globals, saved);
+			}
+		};
+		const make = async (layers: Pick<Layer, 'layer_id' | 'visible'>[]) => {
+			const { vector_editor } = await load_editor();
+			const stored = layers.map((el) => ({ ...el, name: `layer_${el.layer_id}`, layer_data: [] }));
+			// the canvas: its layers by position, and the group opacity of each
+			const groups: { name: string; opacity: number }[] = [{ name: 'Layer 1', opacity: 1 }];
+			const group = (name: string) => groups.find((el) => el.name === name);
+			const drawing = {
+				current: '',
+				all_layers: [],
+				createLayer(name: string) {
+					groups.push({ name, opacity: 1 });
+					drawing.current = name;
+					return {};
+				},
+				getCurrentLayer: () => ({}),
+				getNumLayers: () => groups.length,
+				getLayerName: (i: number) => groups[i]?.name ?? '',
+				getLayerOpacity: (name: string) => group(name)?.opacity ?? 0,
+				setLayerOpacity(name: string, opacity: number) {
+					const found = group(name);
+					if (found) found.opacity = opacity;
+				},
+				setCurrentLayer: (name: string) => {
+					drawing.current = name;
+				},
+			};
+			const undoMgr = {
+				undoStack: [] as unknown[],
+				undoStackPointer: 0,
+				getUndoStackSize: () => undoMgr.undoStackPointer,
+				undo: () => undoMgr.undoStackPointer--,
+			};
+			let selected: unknown[] = [];
+			const stage = {
+				undoMgr,
+				getCurrentDrawing: () => drawing,
+				renameCurrentLayer: (name: string) => {
+					(groups[0] as { name: string }).name = name;
+				},
+				setCurrentLayer: drawing.setCurrentLayer,
+				getSelectedElements: () => selected,
+				getSvgString: () => groups.map((el) => `${el.name}:${el.opacity}`).join(' '),
+				setColor() {},
+				// (!) the library records it and reports nothing ('changed' comes from setColor only)
+				setOpacity: (alpha: number) => record('opacity', alpha),
+			};
+			/** a user action on the canvas, as the library reports it */
+			const record = (...command: unknown[]) => {
+				undoMgr.undoStack.splice(undoMgr.undoStackPointer);
+				undoMgr.undoStackPointer = undoMgr.undoStack.push(command);
+			};
+			const run = (...command: unknown[]) => {
+				record(...command);
+				editor.changed_handler();
+			};
+			const answers: Any[] = [];
+			const component: Any = {
+				id: 'zz_vector',
+				ar_layers: [],
+				data: { entries: [{ id: 1, lib_data: stored }] },
+				get_lib_data: () => stored,
+				vector_editor_tools: { classList: { contains: () => false } },
+				change_value: async (sent: Any) => {
+					saves.push(sent);
+					return answers.shift() ?? { ok: true };
+				},
+			};
+			const saves: Any[] = [];
+			const editor = Object.assign(new vector_editor(), {
+				stage,
+				image_definition: {},
+				component,
+				sync_layer_descriptors() {},
+			});
+			editor.load_data(component);
+			editor._saved_mark = editor.canvas_mark();
+			const shown = () => groups.map((el) => el.opacity);
+			const saved_svg = () => {
+				const [item] = (saves.at(-1) as { changed_data: { value: Any }[] }).changed_data;
+				return item?.value.svg_file_data;
+			};
+			return {
+				editor,
+				component,
+				stored,
+				groups,
+				drawing,
+				shown,
+				run,
+				saved_svg,
+				answers,
+				select: (...nodes: unknown[]) => {
+					selected = nodes;
+				},
+			};
+		};
+
+		test('RDA-1072: the eye hides its own layer when the ids are not the positions', async () => {
+			const seen = [];
+			for (const last of [[2, 3], [2]]) {
+				const ids = [0, ...last].map((layer_id) => ({ layer_id, visible: true }));
+				const { editor, component, stored, shown } = await make(ids);
+				editor.toggle_layer(component, stored[1]);
+				seen.push(shown());
+				editor.toggle_layer(component, stored[1]);
+				expect(shown().every((opacity) => opacity === 1)).toBe(true);
+			}
+			expect(seen).toEqual([
+				[1, 0, 1],
+				[1, 0],
+			]);
+		});
+
+		test('RDA-1410: a layer stored hidden opens hidden, is not the drawing target, and stays out of the next save', async () => {
+			const vector = await make([
+				{ layer_id: 0, visible: true },
+				{ layer_id: 1, visible: true },
+				{ layer_id: 2, visible: false },
+			]);
+			expect(vector.shown()).toEqual([1, 1, 0]);
+			expect(vector.drawing.current).toBe('layer_1');
+			await vector.editor.save_data(vector.component);
+			expect(vector.saved_svg()).toBe('layer_0:1 layer_1:1 layer_2:0');
+			// the first click shows it
+			vector.editor.toggle_layer(vector.component, vector.stored[2]);
+			expect(vector.shown()).toEqual([1, 1, 1]);
+			// a hidden raster is dimmed
+			expect((await make([{ layer_id: 0, visible: false }])).shown()).toEqual([0.5]);
+		});
+
+		test('RDA-1448: a draw mark shows one layer on screen; the save writes every visible one', async () => {
+			const vector = await make([0, 1, 2].map((layer_id) => ({ layer_id, visible: true })));
+			vector.editor.activate_layer(1, vector.component);
+			expect(vector.shown()).toEqual([1, 1, 0]);
+			await vector.editor.save_data(vector.component);
+			expect(vector.saved_svg()).toBe('layer_0:1 layer_1:1 layer_2:1');
+			expect(vector.shown()).toEqual([1, 1, 0]);
+			// one click on the eye of the layer put aside brings it back
+			vector.editor.toggle_layer(vector.component, vector.stored[2]);
+			expect(vector.shown()).toEqual([1, 1, 1]);
+		});
+
+		test('RDA-1448: what is drawn on a layer stored hidden that a draw mark shows is saved visible; a look changes nothing', async () => {
+			const vector = await make([
+				{ layer_id: 0, visible: true },
+				{ layer_id: 1, visible: false },
+				{ layer_id: 2, visible: true },
+			]);
+			vector.editor.activate_layer(1, vector.component);
+			expect(vector.shown()).toEqual([1, 1, 0]);
+			await vector.editor.save_data(vector.component);
+			expect(vector.saved_svg()).toBe('layer_0:1 layer_1:0 layer_2:1');
+			vector.run('insert', 'rect');
+			await vector.editor.save_data(vector.component);
+			expect(vector.saved_svg()).toBe('layer_0:1 layer_1:1 layer_2:1');
+			// hidden again by its eye: a drawing on another layer leaves it so
+			vector.editor.toggle_layer(vector.component, vector.stored[1]);
+			vector.run('insert', 'rect');
+			await vector.editor.save_data(vector.component);
+			expect(vector.saved_svg()).toBe('layer_0:1 layer_1:0 layer_2:1');
+		});
+
+		test('RDA-1447: clicking a shape is not a step of the undo history; a colour the user picks is', async () => {
+			const { editor, component } = await make([{ layer_id: 0, visible: true }]);
+			const { get_unsaved_instances } = await import(join(CORE, 'common/js/events.js'));
+			const iro = await import(join(REPO_ROOT, 'node_modules/@jaames/iro/dist/iro.min.js'));
+			const color = new iro.default.Color('#ff0000', (picked: unknown) =>
+				editor.color_selected(picked),
+			);
+			editor.button_color_picker = { style: {} };
+			editor.color_picker = { color };
+			const shape = { nodeName: 'rect', fill: '#00ff00', opacity: '0.3' } as Record<string, string>;
+			editor.selected_changed(null, [
+				Object.assign(shape, { getAttribute: (name: string) => shape[name] }),
+			]);
+			expect(editor.stage.undoMgr.undoStack).toEqual([]);
+			expect(get_unsaved_instances()).not.toContain(component);
+			expect(editor.button_color_picker.style).toEqual({
+				backgroundColor: '#00ff00',
+				opacity: 0.3,
+			});
+			color.alpha = 0.8;
+			expect(editor.stage.undoMgr.undoStack).toEqual([['opacity', 0.8]]);
+			expect(get_unsaved_instances()).toContain(component);
+		});
+
+		test('RDA-1405: a copy is the canvas’ only when a shape is selected on it, its tools are open and no text is selected', async () => {
+			const { editor, component, select } = await make([{ layer_id: 0, visible: true }]);
+			const real_selection = globals.getSelection;
+			let text = '';
+			globals.getSelection = () => ({ toString: () => text });
+			const copy = (target: unknown) => {
+				const taken: string[] = [];
+				editor.copy_handler({
+					target,
+					clipboardData: { setData: (_type: string, value: string) => taken.push(value) },
+					preventDefault: () => taken.push('prevented'),
+				});
+				return taken;
+			};
+			const body = { nodeName: 'BODY' };
+			try {
+				expect(copy(body)).toEqual([]);
+				select({});
+				expect(copy(body)).toEqual(['layer_0:1', 'prevented']);
+				expect(copy({ nodeName: 'INPUT' })).toEqual([]);
+				expect(copy({ nodeName: 'DIV', isContentEditable: true })).toEqual([]);
+				text = 'a title';
+				expect(copy(body)).toEqual([]);
+				text = '';
+				component.vector_editor_tools = { classList: { contains: () => true } };
+				expect(copy(body)).toEqual([]);
+			} finally {
+				globals.getSelection = real_selection;
+			}
+		});
+
+		test('RDA-1407: a drawing is unsaved until its own save is answered, and what is drawn meanwhile still is', async () => {
+			const { get_unsaved_instances } = await import(join(CORE, 'common/js/events.js'));
+			const vector = await make([0, 1].map((layer_id) => ({ layer_id, visible: true })));
+			const { editor, component, run, answers } = vector;
+			const unsaved = () => get_unsaved_instances().includes(component);
+			const save = () => editor.save_data(component);
+			expect(unsaved()).toBe(false);
+			editor.activate_layer(1, component);
+			expect(unsaved()).toBe(false);
+			run('draw');
+			expect(unsaved()).toBe(true);
+			editor.undo();
+			expect(unsaved()).toBe(false);
+			run('draw');
+			answers.push({ ok: false, error: {} });
+			await save();
+			expect(unsaved()).toBe(true);
+			const saving = save();
+			run('draw again');
+			await saving;
+			expect(unsaved()).toBe(true);
+			await save();
+			expect(unsaved()).toBe(false);
+			// what the canvas history does not hold: names, colours, visibility
+			editor.toggle_layer(component, vector.stored[1]);
+			expect(unsaved()).toBe(true);
+			// a refused save that the unsaved-data sweep sends again: its answer comes as an event
+			const { event_manager } = await import(join(CORE, 'common/js/event_manager.js'));
+			const { create_scope } = await import(join(CORE, 'common/js/lifecycle.js'));
+			editor.scope = create_scope({ label: 'vector_editor', event_manager });
+			component.id_base = 'zz_vector_base';
+			editor.watch_saves(component);
+			answers.push({ ok: false, error: {} });
+			await save();
+			expect(unsaved()).toBe(true);
+			const answered = { api_response: { ok: true } };
+			event_manager.publish('save_zz_vector_base', { ...answered, instance: {} });
+			expect(unsaved()).toBe(true);
+			event_manager.publish('save_zz_vector_base', { ...answered, instance: component });
+			expect(unsaved()).toBe(false);
+			// the editor is gone, and its drawing with it
+			run('draw');
+			expect(unsaved()).toBe(true);
+			editor.destroy();
+			expect(unsaved()).toBe(false);
+		});
+	});
+
+	describe('geolocation and its neighbours (the real components, no map drawn)', () => {
+		type Place = { section_tipo: string; section_id: number | string };
+		type Change = Record<string, unknown>;
+		const CORE = join(CLIENT_ROOT, 'dedalo/core');
+
+		test('RDA-1554: only an event that puts a place in is a pick, on the first event and on every later one', async () => {
+			const { component_geolocation } = await import(
+				join(CORE, 'component_geolocation/js/component_geolocation.js')
+			);
+			const { ui } = await import(join(CORE, 'common/js/ui.js'));
+			const place = (id: number | string): Place => ({ section_tipo: 'zzrelmv24', section_id: id });
+			const real_confirm = ui.confirm;
+			let asked = 0;
+			ui.confirm = async () => {
+				asked += 1;
+				return false; // Keep
+			};
+			const instance = () => ({
+				...component_geolocation.prototype,
+				data: { entries: [{ id: 1, lat: 41, lon: 2, zoom: 7 }] },
+				current_value: [{ id: 1, lat: 41, lon: 2, zoom: 7 }],
+			});
+			const tell = async (self: unknown, page: Place[], changed_data?: Change[]) => {
+				const before = asked;
+				await component_geolocation.prototype.map_update_coordinates.call(self, {
+					changed_data,
+					caller: {
+						request_config_object: {},
+						data: { entries: page },
+						datum: {
+							data: page.map((el) => ({
+								tipo: 'hierarchy31',
+								...el,
+								entries: [{ id: 1, lat: Number(el.section_id), lon: 1, zoom: 5 }],
+							})),
+						},
+					},
+				});
+				return asked - before;
+			};
+			const insert = (el: Place) => [{ action: 'insert', id: null, value: { ...el } }];
+			const page_1 = [place(1), place(2)];
+			const page_2 = [place(3), place(4)];
+			try {
+				const self = instance();
+				expect(await tell(self, page_1)).toBe(0);
+				// page 2 is shown, then a refresh, a removal and a reorder there
+				expect(await tell(self, page_2)).toBe(0);
+				expect(await tell(self, page_1)).toBe(0);
+				expect(await tell(self, page_2, [{ action: 'remove', id: 9, value: null }])).toBe(0);
+				expect(await tell(self, page_2, [{ action: 'sort_data' }])).toBe(0);
+				// controls: a pick, whatever its position and the form of its id
+				expect(await tell(self, [...page_2, place(5)], insert(place('5')))).toBe(1);
+				expect(await tell(self, [place(6), place(4)], insert(place(6)))).toBe(1);
+				// a select says 'update' with the new value
+				expect(await tell(self, [place(7)], [{ action: 'update', id: 1, value: place(7) }])).toBe(
+					1,
+				);
+				// a pick that is not on the shown page: nobody picked the page's last place
+				expect(await tell(self, page_1, insert(place(8)))).toBe(0);
+				// a record created by the caller; asked once about the same place
+				const created = [{ action: 'add_new_element', id: null, value: 'zzrelmv24' }];
+				expect(await tell(self, [place(9)], created)).toBe(1);
+				expect(await tell(self, [place(9)], created)).toBe(0);
+				// taken out and picked again: a new pick
+				expect(await tell(self, page_1, [{ action: 'remove', id: 9, value: null }])).toBe(0);
+				expect(await tell(self, [place(9)], insert(place(9)))).toBe(1);
+				// … also when it was the only one: the caller was left empty
+				expect(await tell(self, [], [{ action: 'remove', id: 9, value: null }])).toBe(0);
+				expect(await tell(self, [place(9)], insert(place(9)))).toBe(1);
+			} finally {
+				ui.confirm = real_confirm;
+			}
+		});
+
+		test('RDA-1124: Reload drops what was drawn from the save queue and from the map', async () => {
+			const { component_geolocation } = await import(
+				join(CORE, 'component_geolocation/js/component_geolocation.js')
+			);
+			const { get_unsaved_instances, register_unsaved_instance } = await import(
+				join(CORE, 'common/js/events.js')
+			);
+			type Layer = { layer_id: number; layer_data: string };
+			for (const stored of [
+				{ id: 1, lat: 41, lib_data: [{ layer_id: 1, layer_data: 'stored shapes' }] },
+				null,
+			]) {
+				const controls = new Set<unknown>();
+				const loaded: string[] = [];
+				const drawn = {
+					id: 1,
+					lib_data: [{ layer_id: 1, layer_data: 'stored shapes and a new one' }],
+				};
+				const queued = { action: 'update', id: 1, value: drawn };
+				/** geoman ends the edition of a shape taken off the map, and reports it as an edit */
+				const group = (layer_id: number) => {
+					const made = {
+						toGeoJSON: () => ({}),
+						eachLayer() {},
+						remove: () => map.update_draw_data(layer_id),
+					};
+					controls.add(made);
+					return made;
+				};
+				const map = {
+					...component_geolocation.prototype,
+					data: { entries: stored ? [stored] : [], changed_data: [queued] },
+					current_value: [drawn],
+					is_data_changed: true,
+					active_layer_id: 1,
+					ar_layer_loaded: drawn.lib_data,
+					FeatureGroup: { 1: group(1), 2: group(2) } as Record<number, unknown>,
+					map: { getContainer: () => ({ dataset: { key: '0' } }) },
+					node: { classList: { contains: () => true, remove() {}, toggle() {} } },
+					db_data: { entries: stored ? [structuredClone(stored)] : [] },
+					layer_control: { removeLayer: (el: unknown) => controls.delete(el) },
+					load_layer(layer: Layer) {
+						map.FeatureGroup[layer.layer_id] = group(layer.layer_id);
+						loaded.push(String(layer.layer_data));
+					},
+				};
+				register_unsaved_instance(map);
+				map.discard_edit(0);
+				expect(map.data.changed_data).toEqual([]);
+				expect(get_unsaved_instances()).not.toContain(map);
+				expect(map.is_data_changed).toBe(false);
+				expect(map.current_value[0]).toEqual(stored ?? undefined);
+				// one layer, the stored one or an empty one to draw in, and no other left to draw in
+				expect(loaded).toEqual([stored ? 'stored shapes' : '']);
+				expect(Object.keys(map.FeatureGroup)).toEqual(['1']);
+				expect(controls.size).toBe(1);
+				// what is drawn next does not reach the stored entry
+				expect(map.ar_layer_loaded).not.toBe(stored?.lib_data);
+			}
+		});
+
+		test('RDA-1406: a new geo tag never gets the shapes of a tag removed before it; an undo still does', async () => {
+			const { component_geolocation } = await import(
+				join(CORE, 'component_geolocation/js/component_geolocation.js')
+			);
+			const { component_text_area } = await import(
+				join(CORE, 'component_text_area/js/component_text_area.js')
+			);
+			type Layer = { layer_id: number; layer_data: unknown };
+			const layer = (layer_id: number): Layer => ({
+				layer_id,
+				layer_data: `shapes of ${layer_id}`,
+			});
+			const group = () => ({ remove() {}, clearLayers() {} });
+			const map = {
+				...component_geolocation.prototype,
+				ar_layer_loaded: [layer(1), layer(2), layer(3)],
+				ar_data_buffer: [],
+				FeatureGroup: { 1: group(), 2: group(), 3: group() } as Record<number, unknown>,
+				load_layer(added: Layer) {
+					map.FeatureGroup[added.layer_id] = group();
+				},
+				get_entry_buffer: () => ({}),
+				build_changed_data_item: () => ({}),
+				change_value: async () => true,
+			};
+			// the editor: its text is the list of its geo tags
+			let tags = [1, 2, 3];
+			const text = {
+				...component_text_area.prototype,
+				id_base: 'zz_geo_text',
+			};
+			const editor_says = (action: string, tag_id: number) =>
+				text.change_data_handler([{ action, tag_id: String(tag_id), type: 'geo' }]);
+			const editor = {
+				get_last_tag_id: () => Math.max(0, ...tags),
+				set_content(tag: { tag_id: string | number }) {
+					tags.push(Number(tag.tag_id));
+					editor_says('insert', Number(tag.tag_id));
+					return true;
+				},
+			};
+			const remove = (tag_id: number) => {
+				tags = tags.filter((id) => id !== tag_id);
+				editor_says('remove', tag_id);
+			};
+			const token = event_manager.subscribe(
+				'editor_tag_geo_change_zz_geo_text',
+				(change: unknown) => map.layer_data_change(change),
+			);
+			const shapes = () => map.ar_layer_loaded.map((el: Layer) => el.layer_data);
+			try {
+				remove(3);
+				text.create_geo_tag({ text_editor: editor });
+				expect(shapes()).toEqual(['shapes of 1', 'shapes of 2', []]);
+				// undo of the removal: the tag comes back with its shapes
+				tags.push(3);
+				editor_says('insert', 3);
+				expect(shapes()).toEqual(['shapes of 1', 'shapes of 2', [], 'shapes of 3']);
+				expect(new Set(tags).size).toBe(tags.length);
+			} finally {
+				event_manager.unsubscribe(token);
+			}
+		});
+
+		test('RDA-1379: a text that is not a list of record ids is never saved as an allow-list', async () => {
+			const { component_filter_records } = await import(
+				join(CORE, 'component_filter_records/js/component_filter_records.js')
+			);
+			const saved: unknown[] = [];
+			const self = {
+				...component_filter_records.prototype,
+				mode: 'edit',
+				data: { entries: [{ id: 1, tipo: 'zzrelmv23', value: [12, 15] }] },
+				change_value: async ({ changed_data }: { changed_data: Change[] }) => {
+					const [{ action, value }] = changed_data as [Change];
+					saved.push(action === 'remove' ? 'remove' : (value as Change).value);
+				},
+			};
+			const type = async (value: string) => {
+				saved.length = 0;
+				const attributes = new Set<string>();
+				const input_node = {
+					value,
+					classList: { add() {}, remove() {}, contains: () => false },
+					matches: () => true,
+					closest: () => null,
+					querySelector: () => null,
+					focus() {},
+					setAttribute: (name: string) => attributes.add(name),
+					hasAttribute: (name: string) => attributes.has(name),
+					removeAttribute: (name: string) => attributes.delete(name),
+				};
+				await self.change_handler({ value, tipo: 'zzrelmv23', row: 0, input_node });
+				return {
+					saved: [...saved],
+					text: input_node.value,
+					refused: attributes.has('aria-invalid'),
+				};
+			};
+			for (const text of [
+				'#12,#15',
+				'test12, test15',
+				'n12',
+				' ',
+				',',
+				'12,#15',
+				'1-5',
+				'0',
+				'-3',
+				'1.5',
+			]) {
+				expect(await type(text)).toEqual({ saved: [], text, refused: true });
+			}
+			expect(await type('12, 40,12,')).toEqual({
+				saved: [[12, 40]],
+				text: '12,40',
+				refused: false,
+			});
+			// emptying the row is how a restriction is lifted
+			expect(await type('')).toEqual({ saved: ['remove'], text: '', refused: false });
+		});
+
+		test('RDA-1319: every way of leaving a field releases its lock; moving on within the record does not', async () => {
+			const { page } = await import(join(CORE, 'page/js/page.js'));
+			const { data_manager } = await import(join(CORE, 'common/js/data_manager.js'));
+			const { ui } = await import(join(CORE, 'common/js/ui.js'));
+			const { deactivate_components, run_escape_ladder } = await import(
+				join(CORE, 'component_common/js/component_common.js')
+			);
+			const names = ['document', 'page_globals', 'DEDALO_LOCK_COMPONENTS', 'requestIdleCallback'];
+			const saved = Object.fromEntries(names.map((name) => [name, globals[name]]));
+			const real_request = data_manager.request;
+			const real_delete = data_manager.delete_local_db_data;
+			const released: unknown[] = [];
+			data_manager.delete_local_db_data = async () => true;
+			data_manager.request = async ({ body }: { body: { action: string; options: Change } }) => {
+				const { action, component_tipo, section_id } = body.options;
+				released.push([body.action, action, component_tipo, section_id]);
+				return { ok: true, data: null };
+			};
+			const page_globals: Record<string, unknown> = {};
+			Object.assign(globals, {
+				page_globals,
+				DEDALO_LOCK_COMPONENTS: true,
+				document: {
+					activeElement: null,
+					querySelector: () => null,
+					getElementById: () => ({}),
+				},
+				requestIdleCallback: (run: () => void) => setTimeout(run, 0),
+			});
+			// the subscription under test is the page's OWN: its real init makes it
+			const booted = new page();
+			booted.add_events = () => {};
+			await booted.init({ context: [], menu_data: null });
+			const field = (extra: Change = {}) => ({
+				id: 'zz_lock_a',
+				tipo: 'zzrelmv21',
+				section_tipo: 'zzrelmv1',
+				section_id: 12,
+				mode: 'edit',
+				model: 'component_input_text',
+				permissions: 2,
+				active: true,
+				...extra,
+			});
+			const leave = async (left: Change, how: () => unknown, next?: Change) => {
+				released.length = 0;
+				page_globals.component_active = left;
+				await how();
+				if (next) page_globals.component_active = next;
+				await Bun.sleep(5);
+				return [...released];
+			};
+			const click = () =>
+				deactivate_components({ stopPropagation() {}, target: { parentElement: {} } });
+			const release = [['update_lock_components_state', 'blur', 'zzrelmv21', 12]];
+			try {
+				expect(await leave(field(), () => run_escape_ladder())).toEqual(release);
+				expect(await leave(field(), click)).toEqual(release);
+				const tabbed = field();
+				expect(await leave(tabbed, () => ui.component.deactivate(tabbed))).toEqual(release);
+				// the next field of the record takes the lock over; one of another record does not
+				const next = field({ id: 'zz_lock_b', tipo: 'zzrelmv22', section_id: '12' });
+				expect(await leave(field(), click, next)).toEqual([]);
+				expect(await leave(field(), click, { ...next, section_id: 13 })).toEqual(release);
+				// a read-only next field asks for no lock
+				expect(await leave(field(), click, { ...next, permissions: 1 })).toEqual(release);
+				// a field that never took one releases none
+				expect(await leave(field({ permissions: 1 }), click)).toEqual([]);
+			} finally {
+				for (const token of booted.events_tokens) event_manager.unsubscribe(token);
+				Reflect.deleteProperty(globals, 'dd_page');
+				data_manager.request = real_request;
+				data_manager.delete_local_db_data = real_delete;
+				Object.assign(globals, saved);
+			}
+		});
+	});
+
+	// THE PAGE AND ITS OWN SECTION: keys, browser history, and which record a position opens.
+	describe('page navigation', () => {
+		// biome-ignore lint/suspicious/noExplicitAny: untyped client modules
+		type Any = any;
+		const core = join(CLIENT_ROOT, 'dedalo/core');
+		const HERE = 'https://zz.test/dedalo/core/page/';
+		const TIPO = 'zzrelmv1';
+		let page_module: Any;
+		let section_module: Any;
+		let data_manager: Any;
+		let saved: Record<string, unknown> = {};
+		let real: Record<string, unknown> = {};
+		let store: Map<string, Any>;
+		let browser: Any;
+		let answer: (body: Any) => unknown;
+		const DOORS = ['request', 'get_local_db_data', 'set_local_db_data', 'delete_local_db_data'];
+		const NAMES = [
+			'document',
+			'page_globals',
+			'history',
+			'location',
+			'addEventListener',
+			'fetch',
+			'confirm',
+			'unsaved_data',
+			'setInterval',
+			'requestIdleCallback',
+			'DEDALO_ENVIRONMENT',
+			'DEDALO_LOCK_COMPONENTS',
+			'dd_page',
+		];
+
+		/** the browser's own rules: Back moves the address first, then tells the page */
+		const make_browser = (search: string) => {
+			const entries: Any[] = [{ state: null, url: `${HERE}${search}` }];
+			let at = 0;
+			const listeners: Record<string, (event: Any) => void> = {};
+			const resolve_url = (url: string) => new URL(url, entries[at].url).href;
+			return {
+				entries,
+				listeners,
+				history: {
+					get state() {
+						return entries[at].state;
+					},
+					pushState(state: unknown, _title: string, url: string) {
+						const entry = { state: structuredClone(state), url: resolve_url(url) };
+						entries.splice(at + 1, entries.length, entry);
+						at += 1;
+					},
+					replaceState(state: unknown, _title: string, url: string) {
+						entries[at] = { state: structuredClone(state), url: resolve_url(url) };
+					},
+				},
+				location: {
+					get href() {
+						return entries[at].url;
+					},
+					get search() {
+						return new URL(entries[at].url).search;
+					},
+				},
+				back() {
+					at -= 1;
+					listeners.popstate?.({ state: entries[at].state });
+				},
+			};
+		};
+
+		beforeEach(async () => {
+			page_module = await import(join(core, 'page/js/page.js'));
+			section_module = await import(join(core, 'section/js/section.js'));
+			({ data_manager } = await import(join(core, 'common/js/data_manager.js')));
+			saved = Object.fromEntries(NAMES.map((name) => [name, globals[name]]));
+			real = Object.fromEntries(DOORS.map((name) => [name, data_manager[name]]));
+			browser = make_browser(`?tipo=${TIPO}&mode=list`);
+			store = new Map();
+			const node = () => ({
+				classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+				style: { setProperty() {} },
+				dataset: {},
+				setAttribute() {},
+				appendChild() {},
+				append() {},
+				addEventListener() {},
+				querySelector: () => null,
+			});
+			Object.assign(globals, {
+				document: {
+					title: '',
+					body: node(),
+					head: node(),
+					documentElement: node(),
+					activeElement: null,
+					createElement: node,
+					querySelector: () => null,
+					getElementById: () => node(),
+					addEventListener: (type: string, fn: (event: Any) => void) => {
+						browser.listeners[type] = fn;
+					},
+				},
+				addEventListener: (type: string, fn: (event: Any) => void) => {
+					browser.listeners[type] = fn;
+				},
+				page_globals: { is_logged: true, user_id: 1, stream_readers: [] },
+				history: browser.history,
+				fetch: async () => new Response('{}'),
+				unsaved_data: false,
+				setInterval: () => 0,
+				requestIdleCallback: (run: () => void) => setTimeout(run, 0),
+				DEDALO_ENVIRONMENT: true,
+				DEDALO_LOCK_COMPONENTS: false,
+			});
+			Object.defineProperty(globals, 'location', { value: browser.location, configurable: true });
+			data_manager.request = async ({ body }: Any) => answer(structuredClone(body));
+			data_manager.get_local_db_data = async (id: string) => store.get(id);
+			data_manager.set_local_db_data = async (row: Any) => {
+				store.set(row.id, structuredClone(row));
+			};
+		});
+		afterEach(() => {
+			Object.assign(data_manager, real);
+			Object.defineProperty(globals, 'location', {
+				value: saved.location,
+				configurable: true,
+				writable: true,
+			});
+			for (const name of NAMES.filter((el) => el !== 'location')) {
+				if (saved[name] === undefined) Reflect.deleteProperty(globals, name);
+				else globals[name] = saved[name];
+			}
+		});
+
+		test('RDA-1109, 1186, 1413, 1450: a key pressed in a control is not a page shortcut', async () => {
+			const turned: string[] = [];
+			const toggled: unknown[] = [];
+			const panel = {
+				model: 'section',
+				id: 'zz_list',
+				mode: 'list',
+				paginator: {
+					navigate_to_next_page: () => turned.push('next'),
+					navigate_to_previous_page: () => turned.push('previous'),
+				},
+				filter: { node: { contains: (el: Any) => el.in_panel === true } },
+			};
+			page_module.page.prototype.add_events.call({ ar_instances: [panel] });
+			const token = event_manager.subscribe('toggle_search_panel_zz_list', (el) =>
+				toggled.push(el),
+			);
+			/** `nodeName` pressed: the page listens at the document, a shadow tree included */
+			const press = (key: string, target: Any = {}, event: Any = {}) => {
+				turned.length = toggled.length = 0;
+				const el = { closest: () => null, ...target };
+				browser.listeners.keydown({
+					key,
+					target: { nodeName: 'DIV' },
+					composedPath: () => [el],
+					...event,
+				});
+				return [...turned, ...toggled.map(() => 'panel')];
+			};
+			const shift = { shiftKey: true };
+			const editable = [
+				{ nodeName: 'INPUT' },
+				{ nodeName: 'TEXTAREA' },
+				{ nodeName: 'SELECT' },
+				{ nodeName: 'DIV', isContentEditable: true },
+			];
+			const button = { nodeName: 'SPAN', closest: (query: string) => /button/.test(query) };
+			try {
+				expect(press('ArrowRight', { nodeName: 'BODY' }, shift)).toEqual(['next']);
+				expect(press('ArrowLeft', { nodeName: 'BODY' }, shift)).toEqual(['previous']);
+				expect(press('ArrowRight', { nodeName: 'BODY' })).toEqual([]);
+				expect(press('Enter', { nodeName: 'BODY' })).toEqual(['panel']);
+				expect(press('Enter', { nodeName: 'INPUT', in_panel: true })).toEqual(['panel']);
+				for (const target of editable) {
+					expect(press('ArrowRight', target, shift)).toEqual([]);
+					expect(press('ArrowLeft', target, shift)).toEqual([]);
+				}
+				for (const target of [button, { nodeName: 'INPUT' }, editable[3]]) {
+					expect(press('Enter', target)).toEqual([]);
+				}
+				expect(press('Enter', { nodeName: 'BODY' }, { defaultPrevented: true })).toEqual([]);
+			} finally {
+				event_manager.unsubscribe(token);
+			}
+		});
+
+		test('RDA-1266: Back to the first page opens it; a refused Back leaves the address on the view shown', async () => {
+			const first = { model: 'section', tipo: TIPO, mode: 'list', section_tipo: TIPO };
+			answer = ({ action }) => ({
+				ok: true,
+				data:
+					action === 'start' ? { context: [{ model: 'menu', tipo: 'zzrelmv23' }, first] } : null,
+				environment: { result: { page_globals: {} } },
+			});
+			const booted = new page_module.page();
+			await booted.init({ context: null, menu_data: null });
+			const opened: Any[] = [];
+			const token = event_manager.subscribe('user_navigation', (el) => opened.push(el));
+			try {
+				await booted.build(true);
+				const { push_browser_history } = await import(join(core, 'common/js/common.js'));
+				push_browser_history({ source: { ...first, mode: 'edit' }, sqo: null, url: '?id=7' });
+				const shown = browser.location.href;
+				// another navigation is running: the page stays where it is
+				booted.navigation_in_progress = true;
+				browser.back();
+				await Bun.sleep(5);
+				expect(opened.map((el) => el.source)).toEqual([first]);
+				expect(browser.location.href).toBe(shown);
+				expect(browser.history.state.user_navigation_options.source.mode).toBe('edit');
+				browser.back();
+				expect(browser.location.search).toBe(`?tipo=${TIPO}&mode=list`);
+			} finally {
+				event_manager.unsubscribe(token);
+				for (const el of booted.events_tokens) event_manager.unsubscribe(el);
+			}
+		});
+
+		/** a found set of `ids` behind the read, count and start doors */
+		const serve = (ids: () => number[], asked: Any[] = []) => {
+			answer = (body) => {
+				asked.push(body);
+				if (body.action === 'count') return { ok: true, data: { total: ids().length } };
+				if (body.action === 'start') {
+					const id = Number(body.options.search_obj.id);
+					const offset = ids().indexOf(id);
+					const placed = {
+						section_id_selected: id,
+						request_config: [{ api_engine: 'dedalo', type: 'main', sqo: { limit: 1, offset } }],
+					};
+					return {
+						ok: true,
+						data: {
+							context: [
+								{ model: 'section', tipo: TIPO, ...(offset < 0 ? { section_id: id } : placed) },
+							],
+						},
+					};
+				}
+				const { offset, limit, filter_by_locators: pins } = body.sqo;
+				const rows = pins?.length
+					? ids().filter((id) => id === Number(pins[0].section_id))
+					: ids().slice(offset ?? 0, (offset ?? 0) + (limit ?? 10));
+				return {
+					ok: true,
+					data: {
+						context: [
+							{ model: 'section', tipo: TIPO, mode: body.source.mode, sqo_session: body.sqo },
+						],
+						data: [
+							{
+								tipo: TIPO,
+								typo: 'sections',
+								entries: rows.map((section_id) => ({ section_tipo: TIPO, section_id })),
+							},
+						],
+					},
+				};
+			};
+			return asked;
+		};
+		const open_section = async (mode: string, sqo: Any, extra: Any = {}) => {
+			const self = new section_module.section();
+			await self.init({
+				model: 'section',
+				tipo: TIPO,
+				section_tipo: TIPO,
+				mode,
+				lang: 'lg-eng',
+				filter: false,
+				inspector: false,
+				paginator: false,
+				caller: { model: 'page', id: 'zz_page' },
+				request_config: [
+					{ api_engine: 'dedalo', type: 'main', sqo: { section_tipo: [TIPO], ...sqo } },
+				],
+				...extra,
+			});
+			await self.build(true);
+			for (const token of self.events_tokens) event_manager.unsubscribe(token);
+			return self;
+		};
+
+		test('RDA-1317: a record opened by its position is the record that was clicked', async () => {
+			let ids = [5, 99, 100, 101];
+			const asked = serve(() => ids);
+			const click = { limit: 1, offset: 2, filter: { $and: [{ q: 'x', path: [] }] } };
+			const open = () => open_section('edit', click, { asked_section_id: 100 });
+			expect((await open()).section_id).toBe(100);
+			expect(asked.map((body) => body.action)).toEqual(['read']);
+			// a colleague deletes a lower record: found again at its new position, still paging
+			ids = [99, 100, 101];
+			const moved = await open();
+			expect([moved.section_id, moved.rqo.sqo.offset]).toEqual([100, 1]);
+			expect(moved.rqo.sqo.filter_by_locators).toEqual([]);
+			moved.rqo.sqo.offset = 2;
+			await moved.build(true);
+			expect(moved.section_id).toBe(101);
+			// it left the set: alone, never a neighbour, and no filter beside the pin
+			ids = [99, 101];
+			const gone = await open();
+			expect(gone.section_id).toBe(null);
+			expect(gone.rqo.sqo.filter_by_locators).toEqual([{ section_tipo: TIPO, section_id: 100 }]);
+			expect(gone.rqo.sqo.filter).toBeUndefined();
+			// the page hands the clicked id over
+			const element = await page_module.instantiate_page_element(
+				{ id: 'zz_page', model: 'page' },
+				{ model: 'section', tipo: TIPO, mode: 'edit', lang: 'lg-eng', section_id_selected: 100 },
+			);
+			expect(element.asked_section_id).toBe(100);
+			await element.destroy(true, true, false);
+		});
+
+		test('RDA-1318: a position past the end opens the last page there is, and stores that one', async () => {
+			let ids = Array.from({ length: 21 }, (_, at) => at + 1);
+			serve(() => ids);
+			const list = await open_section('list', { limit: 10, offset: 20 });
+			expect(list.data.entries.length).toBe(1);
+			ids = ids.slice(0, 20);
+			list.total = 21;
+			await list.build(true);
+			expect(list.data.entries.length).toBe(10);
+			expect(list.rqo.sqo.offset).toBe(10);
+			expect(store.get(`${TIPO}_list`).value).toEqual({ limit: 10, offset: 10 });
+			store.set(`${TIPO}_list`, { value: { limit: 10, offset: 500 } });
+			expect((await open_section('list', {})).data.entries.length).toBe(10);
+			ids = [];
+			const empty = await open_section('list', { limit: 10, offset: 20 });
+			expect(empty.rqo.sqo.offset).toBe(0);
+		});
+
+		test('RDA-1266: the entry on show carries the search and the record it shows', async () => {
+			serve(() => [7, 8, 9]);
+			const state = { source: { tipo: TIPO, mode: 'edit', section_id_selected: 7 }, sqo: null };
+			browser.history.replaceState({ user_navigation_options: state }, '', '');
+			const self = await open_section('edit', { limit: 1, offset: 1 });
+			const entry = () => browser.history.state.user_navigation_options;
+			expect(entry().sqo.offset).toBe(1);
+			expect(entry().source.section_id_selected).toBe(8);
+			// an entry is about to be pushed: this one is still the view being left
+			self.pushes_entry = true;
+			self.rqo.sqo.offset = 2;
+			await self.build(true);
+			expect(entry().sqo.offset).toBe(1);
+		});
+
+		test('RDA-1268: a record created from the edit view keeps the page size of the list', async () => {
+			const self = {
+				model: 'section',
+				tipo: TIPO,
+				section_tipo: TIPO,
+				mode: 'edit',
+				session_save: true,
+				rqo: { sqo: { section_tipo: [TIPO], limit: 1, offset: 4 } },
+			};
+			const create = () => section_module.section.prototype.navigate_to_new_section.call(self, 9);
+			await create();
+			expect(store.has(`${TIPO}_list`)).toBe(false);
+			store.set(`${TIPO}_list`, { value: { limit: 100, offset: 300 } });
+			await create();
+			expect(store.get(`${TIPO}_list`).value).toEqual({ limit: 100, offset: 0 });
+		});
+
+		test('RDA-1213: a page turn the user refuses unlocks the paginator', async () => {
+			const { paginator } = await import(join(core, 'paginator/js/paginator.js'));
+			const { register_unsaved_instance, reset_unsaved_data } = await import(
+				join(core, 'common/js/events.js')
+			);
+			const classes = new Set<string>();
+			const owner: Any = { model: 'section', id: 'zz_owner', status: 'rendered' };
+			const strip = Object.assign(new paginator(), {
+				id: 'zz_strip',
+				caller: owner,
+				status: 'rendered',
+				events_tokens: [],
+				node: {
+					classList: {
+						add: (name: string) => classes.add(name),
+						remove: (name: string) => classes.delete(name),
+					},
+				},
+			});
+			owner.paginator = strip;
+			globals.confirm = () => false;
+			const pending = {
+				id: 'zz_pending',
+				status: 'rendered',
+				data: { changed_data: [{ action: 'update', id: 1, value: 'typed' }] },
+				save: async () => false,
+			};
+			register_unsaved_instance(pending);
+			try {
+				await strip.paginate(10);
+				expect(classes.has('loading')).toBe(true);
+				expect(await section_module.section.prototype.navigate.call(owner, {})).toBe(false);
+				expect(classes.has('loading')).toBe(false);
+				// the portal's strip too, when no render comes to unlock it
+				const { component_portal } = await import(
+					join(core, 'component_portal/js/component_portal.js')
+				);
+				await strip.paginate(10);
+				const portal = Object.assign(new component_portal(), owner, { node: {} });
+				expect(await portal.navigate({})).toBe(false);
+				expect(classes.has('loading')).toBe(false);
+				// and when the user keeps what is typed in its rows (the row lock is refused)
+				await strip.paginate(10);
+				let asked_rows = 0;
+				const held = Object.assign(new component_portal(), owner, {
+					node: {},
+					record_windows: {
+						list: { commit_uncommitted: () => ({ pending: [{}] }), freeze: () => {} },
+					},
+				});
+				let turned = false;
+				globals.confirm = () => {
+					asked_rows += 1;
+					return false;
+				};
+				const refused = await held.navigate({
+					callback: async () => {
+						turned = true;
+					},
+				});
+				expect([refused, turned, asked_rows]).toEqual([false, false, 1]);
+				expect(classes.has('loading')).toBe(false);
+				// a turn that renders unlocks it once, and leaves no listener behind
+				await strip.paginate(20);
+				const events = event_manager as Any;
+				events.publish('render_zz_owner', {});
+				expect(classes.has('loading')).toBe(false);
+				expect(events.event_name_exists('render_zz_strip')).toBeFalsy();
+			} finally {
+				reset_unsaved_data();
+			}
+		});
+
+		test('RDA-1015: the marks of a second incomplete record are still watched after a content render', async () => {
+			const banner = await import(join(core, 'section/js/ontology_config_banner.js'));
+			const { renew_render_scope } = await import(join(core, 'common/js/lifecycle.js'));
+			const live = new Set<unknown>();
+			const real_observer = globals.MutationObserver;
+			globals.MutationObserver = class {
+				observe() {
+					live.add(this);
+				}
+				disconnect() {
+					live.delete(this);
+				}
+			};
+			const real_create = (globals.document as Any).createElement;
+			const make = (): Any => ({ ...real_create(), insertBefore() {}, remove() {} });
+			(globals.document as Any).createElement = make;
+			const wrapper = make();
+			const config_state = {
+				defects: [{ kind: 'required', components: ['zzrelmv23'] }],
+				held: true,
+			};
+			const self: Any = { id: 'zz_marks', mode: 'edit', section_tipo: TIPO };
+			const turn_to = (section_id: number) => {
+				Object.assign(self, {
+					section_id,
+					data: { entries: [{ section_tipo: TIPO, section_id, config_state }] },
+				});
+				renew_render_scope(self, event_manager);
+				banner.sync_config_banner_from_data(self, wrapper);
+			};
+			try {
+				turn_to(1);
+				expect(live.size).toBe(1);
+				turn_to(2);
+				expect(live.size).toBe(1);
+				banner.release_config_banner(self);
+				expect(live.size).toBe(0);
+			} finally {
+				globals.MutationObserver = real_observer;
+			}
+		});
+
+		test('RDA-1125: text typed in the last half second is unsaved work at once, and leaving the field or a guard saves it', async () => {
+			const { component_text_area } = await import(
+				join(core, 'component_text_area/js/component_text_area.js')
+			);
+			const { service_ckeditor } = await import(
+				join(core, 'services/service_ckeditor/js/service_ckeditor.js')
+			);
+			const { check_unsaved_data } = await import(
+				join(core, 'component_common/js/component_common.js')
+			);
+			const { ui } = await import(join(core, 'common/js/ui.js'));
+			const { reset_unsaved_data } = await import(join(core, 'common/js/events.js'));
+			data_manager.delete_local_db_data = async () => true;
+			const sent: string[] = [];
+			const confirms: string[] = [];
+			globals.confirm = (text: string) => {
+				confirms.push(text);
+				return false;
+			};
+			let serial = 0;
+			const make_field = (stored = 'A') => {
+				serial++;
+				const field: Any = new component_text_area();
+				const entry = { id: 1, lang: 'lg-eng', value: stored };
+				Object.assign(field, {
+					id: `zz_text_${serial}`,
+					type: 'component',
+					model: 'component_text_area',
+					tipo: 'zzrelmv23',
+					section_tipo: TIPO,
+					section_id: serial,
+					mode: 'edit',
+					lang: 'lg-eng',
+					status: 'rendered',
+					active: true,
+					permissions: 2,
+					node: (globals.document as Any).createElement(),
+					data: { entries: [entry], changed_data: [] },
+					db_data: { entries: [structuredClone(entry)] },
+					preprocess_text_to_save: async (text: string) => text,
+				});
+				const store_pending = async () => {
+					for (const item of field.data.changed_data) sent.push(item.value.value);
+					field.data.changed_data = [];
+					field.typing_ended();
+					return { ok: true, data: {} };
+				};
+				field.save = store_pending;
+				field.change_value = store_pending;
+				let changed = () => {};
+				let text = stored;
+				const editor: Any = new service_ckeditor();
+				Object.assign(editor, {
+					key: 0,
+					caller: field,
+					is_dirty: false,
+					editor: {
+						getData: () => text,
+						destroy: async () => {},
+						model: { document: { on: (_name: string, fn: () => void) => (changed = fn) } },
+					},
+				});
+				editor.init_status_changes();
+				field.text_editor = [editor];
+				add_instance(field.id, field);
+				return {
+					field,
+					editor,
+					type: (value: string) => {
+						text = value;
+						changed();
+					},
+				};
+			};
+			const made = [make_field(), make_field(), make_field(), make_field()];
+			const [left, guarded, reverted, replaced] = made as [Any, Any, Any, Any];
+			try {
+				left.type('left');
+				expect(globals.unsaved_data).toBe(true);
+				await ui.component.deactivate(left.field);
+				expect(sent).toEqual(['left']);
+				expect(globals.unsaved_data).toBe(false);
+
+				guarded.type('guarded');
+				expect(await check_unsaved_data()).toBe(true);
+				expect(sent).toEqual(['left', 'guarded']);
+				expect(confirms).toEqual([]);
+
+				// typed and taken back: nothing to save, nothing to ask
+				reverted.type('Ax');
+				reverted.type('A');
+				expect(await check_unsaved_data()).toBe(true);
+				expect(sent).toHaveLength(2);
+
+				// the render that held it is replaced: no unsaved mark is left behind
+				replaced.type('gone');
+				await replaced.editor.destroy();
+				expect(globals.unsaved_data).toBe(false);
+			} finally {
+				for (const { field, editor } of made) {
+					clearTimeout(editor.change_timer);
+					delete_instance(field.id);
+				}
+				reset_unsaved_data();
+			}
+		});
+
+		test('RDA-1362, 1482: an applied preset becomes the current search, and its row stays marked', async () => {
+			const { select_preset, view_search_user_presets } = await import(
+				join(core, 'section/js/view_search_user_presets.js')
+			);
+			const stored = { $and: [{ q: ['preset'], path: [] }] };
+			const writes: Any[] = [];
+			answer = (body) => {
+				if (body.action === 'save') writes.push(body);
+				const { tipo, section_tipo, section_id, mode } = body.source;
+				const item = { tipo, section_tipo, section_id, mode, entries: [{ id: 1, value: stored }] };
+				return {
+					ok: true,
+					data: {
+						context: [{ tipo, section_tipo, mode, model: body.source.model, permissions: 2 }],
+						data: [item],
+					},
+				};
+			};
+			const search: Any = {
+				id: 'zz_search',
+				semantic: {},
+				node: null,
+				leaf_builds: [],
+				component_json_data: {
+					section_tipo: 'dd655',
+					section_id: 4,
+					entries: [{ id: 1, value: { $and: [{ q: ['older'], path: [] }] } }],
+				},
+				search_group_container: { hasChildNodes: () => false, append() {}, appendChild() {} },
+				render_search_buttons() {},
+				// its rows are drawn when their components answer
+				build_dom_group(preset: Any) {
+					search.leaf_builds.push(
+						Bun.sleep(5).then(() => {
+							search.filter_model = preset;
+						}),
+					);
+				},
+				parse_dom_to_json_filter: ({ filter_model }: Any) => ({ filter: filter_model }),
+			};
+			await select_preset({ self: search, section_id: 31 });
+			expect(search.user_preset_section_id).toBe(31);
+			expect(writes.map((body) => [body.source.section_tipo, body.source.section_id])).toEqual([
+				['dd655', 4],
+			]);
+			expect(writes[0].data.changed_data[0].value[0].value).toEqual(stored);
+			// the list drawn again (a page turn, a preset saved) marks the applied row
+			const rows = [30, 31].map((section_id) => {
+				const classes = new Set<string>();
+				const node = { classList: { add: (name: string) => classes.add(name) } };
+				return { section_id: String(section_id), classes, render: async () => node };
+			});
+			globals.DocumentFragment = class {
+				appendChild() {}
+			};
+			try {
+				await view_search_user_presets.render(
+					{ caller: search, ar_instances: rows, columns_map: [], mode: 'list', type: 'section' },
+					{ render_level: 'content' },
+				);
+			} finally {
+				Reflect.deleteProperty(globals, 'DocumentFragment');
+			}
+			expect(rows.map((row) => row.classes.has('selected'))).toEqual([false, true]);
+		});
+
+		test('RDA-1014: the graph button of a row opens the section its field names', async () => {
+			(globals.document as Any).createElement = () => ({
+				set innerHTML(html: string) {
+					this.content = { textContent: html };
+				},
+				content: { textContent: '' },
+			});
+			const { graph_target_tipo } = await import(
+				join(core, 'section/js/view_graph_list_section.js')
+			);
+			const item = (section_id: number, entries: unknown) => ({
+				tipo: 'zzrelmv23',
+				section_tipo: TIPO,
+				section_id,
+				entries,
+			});
+			const data = [item(1, [{ id: 1, value: 'zzrelmv2', lang: 'lg-nolan' }]), item(2, null)];
+			const target = (section_id: number) =>
+				graph_target_tipo(data, { tipo: 'zzrelmv23', section_tipo: TIPO, section_id });
+			expect([target(1), target(2), target(3)]).toEqual(['zzrelmv2', '', '']);
+		});
+	});
+
+	// RDA-887: a dialog option no server code reads is a promise nobody keeps.
+	test('a section delete sends no option its door does not read', async () => {
+		const js = join(CLIENT_ROOT, 'dedalo/core');
+		const { data_manager } = await import(join(js, 'common/js/data_manager.js'));
+		const { section } = await import(join(js, 'section/js/section.js'));
+		const real_request = data_manager.request;
+		let body: Record<string, Record<string, unknown> | undefined> = {};
+		data_manager.request = async (options: { body: typeof body }) => {
+			body = options.body;
+			return { ok: true, data: null };
+		};
+		try {
+			await section.prototype.delete_section.call(
+				{ model: 'section', tipo: 'zzrelmv1', section_tipo: 'zzrelmv1', section_id: '1' },
+				{ sqo: { limit: 1 }, delete_mode: 'delete_record', delete_diffusion_records: false },
+			);
+		} finally {
+			data_manager.request = real_request;
+		}
+		expect(body.source?.delete_mode).toBe('delete_record');
+		const door = readFileSync(
+			join(import.meta.dir, '../../src/core/api/handlers/dd_core_api/delete.ts'),
+			'utf8',
+		);
+		expect(Object.keys(body.options ?? {}).filter((key) => !door.includes(key))).toEqual([]);
+	});
+
+	test('deleting a record, or only its data, takes the edits still pending on it: the refresh that follows writes none back', async () => {
+		const js = join(CLIENT_ROOT, 'dedalo/core');
+		const { data_manager } = await import(join(js, 'common/js/data_manager.js'));
+		const { section } = await import(join(js, 'section/js/section.js'));
+		const events = await import(join(js, 'common/js/events.js'));
+		const saved = { request: data_manager.request, page_globals: globals.page_globals };
+		const edit = { action: 'update', id: 1, value: { id: 1, value: 'typed' } };
+		const make_field = (section_tipo: string, section_id: string) => {
+			const field = {
+				section_tipo,
+				section_id,
+				data: { changed_data: [] as unknown[] },
+				// the editor's half second: handed over once
+				typing: true,
+				commit_typing: async () => {
+					if (field.typing) {
+						field.typing = false;
+						field.data.changed_data = [edit];
+						events.register_unsaved_instance(field);
+					}
+				},
+			};
+			return field;
+		};
+		const deleted = make_field('zzrelmv1', '1');
+		const other_record = make_field('zzrelmv1', '2');
+		const other_section = make_field('zzrelmv10', '1');
+		await other_record.commit_typing();
+		await other_section.commit_typing();
+		globals.page_globals = { component_active: deleted };
+		data_manager.request = async () => ({ ok: true, data: [1] });
+		try {
+			await section.prototype.delete_section.call(
+				{ model: 'section', tipo: 'zzrelmv1', section_tipo: 'zzrelmv1', section_id: '1' },
+				{ sqo: { limit: 1 }, delete_mode: 'delete_data' },
+			);
+			await deleted.commit_typing(); // as before_teardown does
+			expect(deleted.data.changed_data).toEqual([]);
+			expect(events.get_unsaved_instances()).toEqual([other_record, other_section]);
+			expect(other_record.data.changed_data).toEqual([edit]);
+		} finally {
+			events.reset_unsaved_data();
+			data_manager.request = saved.request;
+			globals.page_globals = saved.page_globals;
+		}
+	});
+
+	test('a new record opened from a filtered list is selected by its pin alone; back in the list the stored search rules', async () => {
+		const js = join(CLIENT_ROOT, 'dedalo/core');
+		const { section } = await import(join(js, 'section/js/section.js'));
+		const { event_manager } = await import(join(js, 'common/js/event_manager.js'));
+		type Navigation = {
+			source: Record<string, unknown>;
+			sqo: Record<string, unknown>;
+		};
+		const seen: Navigation[] = [];
+		const token = event_manager.subscribe('user_navigation', (el: Navigation) => seen.push(el));
+		const self = {
+			model: 'section',
+			tipo: 'zzrelmv1',
+			section_tipo: 'zzrelmv1',
+			section_id: 7,
+			mode: 'list',
+			session_save: false,
+			total: 3,
+			rqo: {
+				sqo: {
+					section_tipo: ['zzrelmv1'],
+					limit: 10,
+					offset: 20,
+					filter: { $and: [{ q: 'x', path: [] }] },
+					children_recursive: true,
+				},
+			},
+		};
+		const list_sqo = structuredClone(self.rqo.sqo);
+		try {
+			await section.prototype.navigate_to_new_section.call(self, 9);
+			const pin = [{ section_tipo: 'zzrelmv1', section_id: 9 }];
+			await section.prototype.goto_list.call({
+				...self,
+				mode: 'edit',
+				section_id: 9,
+				rqo: { sqo: { ...seen[0]?.sqo, filter_by_locators: pin } },
+			});
+		} finally {
+			event_manager.unsubscribe(token);
+		}
+		const [form, list] = seen;
+		expect(form?.source.section_id).toBe(9);
+		expect(form?.sqo.filter ?? null).toBeNull();
+		expect(form?.sqo.children_recursive ?? false).toBe(false);
+		expect(form?.sqo.offset).toBe(0);
+		// an own key, even null, would keep the server from filling in the stored search
+		expect(Object.keys(list?.sqo ?? {})).not.toContain('filter');
+		expect(Object.keys(list?.sqo ?? {})).not.toContain('filter_by_locators');
+		expect(self.rqo.sqo).toEqual(list_sqo);
+	});
+
+	test('the form gives way to the graph only when nothing is lost: saved, or given up by the user', async () => {
+		const js = join(CLIENT_ROOT, 'dedalo/core');
+		const { section } = await import(join(js, 'section/js/section.js'));
+		const events = await import(join(js, 'common/js/events.js'));
+		const saved = { page_globals: globals.page_globals, confirm: globals.confirm };
+		const steps: string[] = [];
+		const text = (value: string) => [{ id: 1, value }];
+		const identity = { tipo: 'test1', section_tipo: 'zzrelmv1', section_id: '1', mode: 'edit' };
+		// after a first save the component's data is another object than the datum's item
+		const datum = { data: [{ ...identity, entries: text('typed') }], context: [] };
+		const { component_common } = await import(join(js, 'component_common/js/component_common.js'));
+		// typed, still in the editor's half second; this save never reaches the database
+		const component = {
+			model: 'component_text_area',
+			save_on_deactivate: true,
+			data: { entries: text('typed'), changed_data: [] as unknown[] },
+			db_data: { ...identity, entries: text('stored') },
+			datum,
+			update_datum: component_common.prototype.update_datum,
+			commit_typing: async () => {
+				steps.push('typing');
+				component.data.changed_data = [{ action: 'update', id: 1, value: text('typed')[0] }];
+				events.register_unsaved_instance(component);
+			},
+			save: async () => {
+				steps.push('save');
+			},
+		};
+		const make_form = (mode: string) =>
+			Object.assign(Object.create(section.prototype), {
+				model: 'section',
+				mode,
+				view: null,
+				context: { view: 'default' },
+				status: 'rendered',
+				destroy: async () => steps.push('destroy'),
+				build: async function (this: { status: string }) {
+					this.status = 'built';
+				},
+				render: async function (this: { status: string }) {
+					this.status = 'rendered';
+				},
+			});
+		globals.page_globals = { component_active: component };
+		try {
+			const form = make_form('edit');
+			globals.confirm = () => false;
+			expect(await form.switch_view('graph')).toBe(false);
+			expect([form.view, form.context.view]).toEqual([null, 'default']);
+			expect(steps.slice(0, 2)).toEqual(['typing', 'save']);
+			expect(steps).not.toContain('destroy');
+			expect(component.data.entries).toEqual(text('typed'));
+			// any other refresh that destroys the form asks the same
+			expect(await form.refresh()).toBe(false);
+
+			globals.confirm = () => true;
+			expect(await form.switch_view('graph')).toBe(true);
+			expect([form.view, form.context.view]).toEqual(['graph', 'graph']);
+			expect(steps.at(-1)).toBe('destroy');
+			// the form is rebuilt from this data without a read
+			expect(component.data.entries).toEqual(text('stored'));
+			expect(datum.data.map((el) => el.entries)).toEqual([text('stored')]);
+
+			// a list holds no such edits: its row lock already asked
+			globals.confirm = () => false;
+			events.register_unsaved_instance(component);
+			expect(await make_form('list').refresh()).toBe(true);
+		} finally {
+			events.reset_unsaved_data();
+			globals.page_globals = saved.page_globals;
+			globals.confirm = saved.confirm;
+		}
+	});
+
+	// ────────────────────────────────────────────────────────────────────────────────────
+	// RDA-1775: a pick the server refuses FOR GOOD is not an unsent edit. Here the REAL
+	// change_value / save run; only the transport is replaced.
+	test('RDA-1456: a tool that writes through its own action tells the window that opened it; a dry run does not', async () => {
+		const tool = async (name: string) =>
+			(await import(join(TOOLS_ROOT, name, 'js', `${name}.js`)))[name].prototype;
+		const { data_manager } = await import(
+			join(CLIENT_ROOT, 'dedalo/core/common/js/data_manager.js')
+		);
+		const { tool_common } = await import(
+			join(CLIENT_ROOT, 'dedalo/core/tools_common/js/tool_common.js')
+		);
+		const real_request = data_manager.request;
+		const window_keys = ['opener', 'location', 'addEventListener', 'document'];
+		const before = window_keys.map((key) => [key, globals[key]] as const);
+		const log: string[] = [];
+		globals.opener = { postMessage: (message: { type: string }) => log.push(message.type) };
+		globals.location = { origin: 'https://zz.test' };
+		globals.addEventListener = () => {};
+		globals.document = { createElement: () => ({ style: {} }) }; // read when split.js loads
+		const { ui } = await import(join(CLIENT_ROOT, 'dedalo/core/common/js/ui.js'));
+		const real_message = ui.show_message;
+		ui.show_message = () => {};
+		data_manager.request = async () => {
+			log.push('request');
+			return { ok: false, error: { code: 'client.timeout' } };
+		};
+		const record = { section_tipo: 'test3', section_id: 1, tipo: 'test52' };
+		const self = {
+			model: 'tool_upload',
+			main_element: record,
+			caller: record,
+			context: { config: {} },
+			ar_instances: [],
+			get_tool_label: () => null,
+		};
+		const told = async (run: () => Promise<unknown>) => {
+			log.length = 0;
+			await run();
+			return log.join(' ');
+		};
+		try {
+			const machine = await tool('tool_time_machine');
+			const lang = await tool('tool_lang');
+			const { process_uploaded_file } = await import(
+				join(TOOLS_ROOT, 'tool_upload', 'js', 'tool_upload.js')
+			);
+			const REPORTED = 'saving request saved';
+			expect(await told(() => machine.apply_value.call(self, { dry_run: true }))).toBe('request');
+			expect(await told(() => machine.apply_value.call(self, {}))).toBe(REPORTED);
+			expect(await told(() => machine.bulk_revert_process.call(self, {}))).toBe(REPORTED);
+			expect(await told(() => process_uploaded_file({ ...record, caller: self }))).toBe(REPORTED);
+			const translate = () =>
+				lang.automatic_translation_server.call(self, 'zzengine', 'lg-spa', 'lg-eng', null);
+			expect(await told(translate)).toBe(REPORTED);
+			const lang_multi = await tool('tool_lang_multi');
+			const translate_multi = () =>
+				lang_multi.automatic_translation.call(self, 'zzengine', 'lg-spa', 'lg-eng', null);
+			expect(await told(translate_multi)).toBe(REPORTED);
+			// the indexation window deletes a tag of the text and its link by their own actions
+			const { component_text_area } = await import(
+				join(CLIENT_ROOT, 'dedalo/core/component_text_area/js/component_text_area.js')
+			);
+			const { component_portal } = await import(
+				join(CLIENT_ROOT, 'dedalo/core/component_portal/js/component_portal.js')
+			);
+			const text = { ...record, text_editor: [{ delete_tag: async () => {} }] };
+			const drop_tag = () => component_text_area.prototype.delete_tag.call(text, '2', 'index');
+			expect(await told(drop_tag)).toBe(REPORTED);
+			const link = { tag_id: '2', type: 'dd96' };
+			const portal = component_portal.prototype;
+			expect(await told(() => portal.delete_locator.call(record, link, ['tag_id']))).toBe(REPORTED);
+			const act = (writes_record?: boolean) =>
+				tool_common.prototype.tool_request.call(self, { action: 'zz_action', writes_record });
+			expect(await told(() => act(true))).toBe(REPORTED);
+			expect(await told(() => act())).toBe('request');
+		} finally {
+			data_manager.request = real_request;
+			ui.show_message = real_message;
+			for (const [key, value] of before) {
+				if (value === undefined) delete globals[key];
+				else globals[key] = value;
+			}
+		}
+	});
+
+	test('RDA-1312: a thesaurus picker whose build failed says why, and the next open asks the server again', async () => {
+		const CORE = join(CLIENT_ROOT, 'dedalo/core');
+		const { component_portal } = await import(
+			join(CORE, 'component_portal/js/component_portal.js')
+		);
+		const { add_instance, delete_instance } = await import(join(CORE, 'common/js/instances.js'));
+		const { ApiError } = await import(join(CORE, 'common/js/api_error.js'));
+		type Node = { textContent: string };
+		const saved = {
+			document: globals.document,
+			addEventListener: globals.addEventListener,
+			removeEventListener: globals.removeEventListener,
+			get_label: globals.get_label,
+			console_error: console.error,
+		};
+		const listeners = { addEventListener() {}, removeEventListener() {} };
+		Object.assign(globals, listeners);
+		globals.document = {
+			...listeners,
+			createElement: () => ({ textContent: '', classList: { add() {} } }),
+		};
+		globals.get_label = {
+			picker_no_hierarchy: 'no hierarchy',
+			picker_not_authorized: 'not authorized',
+			error: 'Error',
+		};
+		console.error = () => {};
+		const children: Node[] = [];
+		const classes = new Set(['hide']);
+		const pane = {
+			classList: {
+				contains: (name: string) => classes.has(name),
+				add: (name: string) => classes.add(name),
+				remove: (name: string) => classes.delete(name),
+			},
+			get firstChild() {
+				return children[0] ?? null;
+			},
+			replaceChildren: (...nodes: Node[]) => children.splice(0, children.length, ...nodes),
+			appendChild: (node: Node) => children.push(node),
+		};
+		const self = Object.assign(Object.create(component_portal.prototype), {
+			id: 'zz_picker_portal',
+			tipo: 'test111',
+			section_tipo: 'test3',
+			section_id: 1,
+			lang: 'lg-nolan',
+			node: null,
+			thesaurus_pane: pane,
+			picker: null,
+		});
+		const key = `area_thesaurus_dd100_picker_${self.id}`;
+		/** the area get_instance answers with: `outcome` is what its read did */
+		const destroyed: unknown[] = [];
+		const offer = (outcome: unknown) => {
+			const area = {
+				context: {},
+				build_error: outcome instanceof ApiError ? outcome : null,
+				build: async () => {
+					if (outcome instanceof ApiError) return false;
+					if (outcome instanceof Error) throw outcome;
+					return true;
+				},
+				render: async () => ({ textContent: 'the tree' }),
+				destroy: async () => {
+					destroyed.push(area);
+					delete_instance(key);
+				},
+			};
+			add_instance(key, area);
+			return area;
+		};
+		const open = async () => {
+			if (!classes.has('hide')) await self.toggle_thesaurus_pane();
+			const answer = await self.toggle_thesaurus_pane();
+			return [answer, children.map((node) => node.textContent)];
+		};
+		try {
+			for (const [outcome, text] of [
+				[new ApiError({ code: 'resource.conflict', status: 409 }), 'no hierarchy'],
+				[new ApiError({ code: 'perm.denied', status: 403 }), 'not authorized'],
+				[new ApiError({ code: 'client.offline', message: 'no connection' }), 'no connection'],
+				[new Error('zz broken'), 'Error'],
+			] as const) {
+				const area = offer(outcome);
+				expect(await open()).toEqual([false, [text]]);
+				expect(destroyed.pop()).toBe(area);
+				expect(self.thesaurus_area).toBe(null);
+			}
+			const area = offer(null);
+			expect(await open()).toEqual([true, ['the tree']]);
+			expect(self.thesaurus_area).toBe(area);
+			// a live tree is kept: opening it again builds nothing
+			offer(new Error('zz never built'));
+			expect(await open()).toEqual([true, ['the tree']]);
+			await self.toggle_thesaurus_pane();
+		} finally {
+			delete_instance(key);
+			const { console_error, ...rest } = saved;
+			console.error = console_error;
+			Object.assign(globals, rest);
+		}
+	});
+
+	describe('a refused pick leaves nothing behind (real change_value and save)', () => {
+		type Sent = { action: string; id: unknown; value: Locator | null };
+		type Answer = { code: string; category: string; retryable?: boolean } | null;
+		let sent: Sent[][] = [];
+		let answers: Answer[] = [];
+		let data_manager: { request: (options: unknown) => Promise<unknown> };
+		let real_request: typeof data_manager.request;
+		let ApiError: new (fields: Record<string, unknown>) => Error;
+		let unsaved: () => unknown[];
+
+		beforeAll(async () => {
+			const common_js = join(CLIENT_ROOT, 'dedalo/core/common/js');
+			data_manager = (await import(join(common_js, 'data_manager.js'))).data_manager;
+			ApiError = (await import(join(common_js, 'api_error.js'))).ApiError;
+			unsaved = (await import(join(common_js, 'events.js'))).get_unsaved_instances;
+			real_request = data_manager.request;
+			// change_value asks before a remove: the operator says yes
+			saved_globals.confirm = globals.confirm;
+			globals.confirm = () => true;
+			data_manager.request = async (options) => {
+				const { data } = (options as { body: { data: Record<string, unknown> } }).body;
+				sent.push(structuredClone(data.changed_data) as Sent[]);
+				const refusal = answers.shift() ?? null;
+				if (refusal !== null) return { ok: false, error: new ApiError(refusal) };
+				const entries = (data.entries as Locator[]).map((entry, i) => ({ id: i + 1, ...entry }));
+				const { tipo, section_tipo, section_id } = data;
+				const pagination = { total: entries.length };
+				return {
+					ok: true,
+					data: {
+						data: [{ tipo, section_tipo, section_id, entries, pagination }],
+						context: [],
+					},
+				};
+			};
+		});
+		afterAll(() => {
+			data_manager.request = real_request;
+		});
+
+		const REFUSED: Answer = { code: 'relation.insert_refused', category: 'caller' };
+		const LOST: Answer = { code: 'server.unspecified', category: 'unavailable' };
+		const pick = (section_id: string): Locator => ({ section_tipo: 'zzrelmv10', section_id });
+
+		function real_portal(entries: Locator[], data_limit?: number): PortalInstance {
+			sent = [];
+			answers = [];
+			const door = new FakeSaveDoor('zzrelmv_portal');
+			const portal = make_portal({
+				id: 'real_portal',
+				tipo: 'zzrelmv_portal',
+				door,
+				properties: { data_limit },
+			});
+			const own = portal as unknown as Record<string, unknown>;
+			Reflect.deleteProperty(own, 'change_value');
+			const model = {
+				tipo: 'zzrelmv_portal',
+				section_tipo: 'zzrelmv1',
+				section_id: '1',
+			};
+			Object.assign(own, model, {
+				id_base: `zzrelmv1_1_zzrelmv_portal_${entries.length}_${data_limit}`,
+				status: 'rendered',
+				standalone: true,
+				change_value_pool: [],
+				node: null,
+				total: entries.length,
+				data: { ...model, entries: structuredClone(entries), changed_data: [] },
+				db_data: { ...model, entries: structuredClone(entries) },
+				refresh: async () => true,
+			});
+			return portal;
+		}
+		const remove = (portal: PortalInstance, id: number) =>
+			portal.change_value({
+				changed_data: [{ action: 'remove', id, value: null }],
+				remove_dialog: false,
+			} as never);
+
+		test('single-value portal: after the refusal it is empty, not pending, and takes the next pick', async () => {
+			const portal = real_portal([], 1);
+			answers = [REFUSED];
+			const refused = await portal.link_records([pick('1')]);
+			expect(refused.refused.map((el) => el.reason)).toEqual(['api_error']);
+			expect(portal.data.entries).toEqual([]);
+			expect(unsaved()).not.toContain(portal);
+
+			const next = await portal.link_records([pick('2')]);
+			expect(alerts, 'the refused pick was counted against the limit').toEqual([]);
+			expect(next.linked).toHaveLength(1);
+			expect(sent[1]?.map((el) => el.value?.section_id)).toEqual(['2']);
+		});
+
+		test('the unlink after a refused pick travels alone', async () => {
+			const portal = real_portal([{ ...pick('1'), id: 1 }]);
+			answers = [REFUSED];
+			await portal.link_records([pick('2')]);
+			await remove(portal, 1);
+			expect(sent[1]).toEqual([{ action: 'remove', id: 1, value: null }]);
+		});
+
+		test('a pick whose answer was lost is KEPT, and dropped once the server refuses it', async () => {
+			const portal = real_portal([{ ...pick('1'), id: 1 }]);
+			answers = [LOST, REFUSED];
+			await portal.link_records([pick('2')]);
+			expect(unsaved()).toContain(portal);
+			await remove(portal, 1); // carries the kept pick first: refused because of it
+			expect(sent[1]?.map((el) => el.action)).toEqual(['insert', 'remove']);
+			await remove(portal, 1);
+			expect(sent[2]?.map((el) => el.action)).not.toContain('insert');
+			expect(unsaved()).not.toContain(portal);
+		});
+
+		test('a refused REPLACE takes its remove back too: the stored value stays', async () => {
+			const stored = { ...pick('1'), id: 1 };
+			const portal = real_portal([stored], 1);
+			answers = [REFUSED];
+			await portal.link_records([pick('2')], {
+				enforce_client_data_limit: false,
+				replace_entries: [stored],
+			});
+			expect(sent[0]?.map((el) => el.action)).toEqual(['remove', 'insert']);
+			expect(portal.data.entries).toEqual([stored]);
+			expect(unsaved()).not.toContain(portal);
 		});
 	});
 

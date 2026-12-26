@@ -47,7 +47,7 @@ const PROCESS_ENV_ALLOWLIST: Record<string, { maxLines: number; reason: string }
 	'src/core/area_maintenance/backup.ts': {
 		maxLines: 1,
 		reason:
-			'subprocess passthrough (inheritedEnvironment): pg_dump gets the whole env; pg_restore the same with the message locale pinned to C and no PGPASSWORD',
+			'subprocess passthrough (inheritedEnvironment): a file-reading pg_restore gets the whole env with the message locale pinned to C and no PGPASSWORD',
 	},
 	'src/core/media/engine/spawn.ts': {
 		maxLines: 1,

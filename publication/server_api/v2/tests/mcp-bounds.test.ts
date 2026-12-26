@@ -184,6 +184,53 @@ describe('RCX-116 — a JSON-RPC batch is charged and bounded like /batch', () =
 		expect(statements.length).toBe(0);
 	});
 
+	test('a body still arriving at the deadline is a 504', async () => {
+		const original = config.REQUEST_TIMEOUT_MS;
+		config.REQUEST_TIMEOUT_MS = 100;
+		const neverEnds = new ReadableStream<Uint8Array>({
+			start: (controller) => controller.enqueue(new TextEncoder().encode('{"jsonrpc":')),
+		});
+		try {
+			const req = new Request(MCP_URL, {
+				method: 'POST',
+				headers: { 'content-type': 'application/json', 'x-forwarded-for': freshIp() },
+				body: neverEnds,
+				duplex: 'half',
+			} as RequestInit);
+			expect((await within(handler(req)))?.status).toBe(504);
+		} finally {
+			config.REQUEST_TIMEOUT_MS = original;
+		}
+	});
+
+	test('every failed call says so with isError and the one documented message; a result does not (RDA-822)', async () => {
+		const answer = async (name: string, args: Record<string, unknown>) => {
+			const text = await (await handler(mcpPost(toolCall(1, name, args)))).text();
+			const data = text.split('\n').find((line) => line.startsWith('data: ')) as string;
+			return (
+				JSON.parse(data.slice(6)) as { result: { isError?: boolean; content: { text: string }[] } }
+			).result;
+		};
+		const failures: [string, Record<string, unknown>, string][] = [
+			[
+				'search_records',
+				{ db: DB, table: 'probe', limit: 5000 },
+				'Error: Invalid arguments for search_records — limit: ',
+			],
+			['search_records', { db: DB }, 'Error: Invalid arguments for search_records — table: '],
+			['search_records', { db: 'zz_not_published', table: 'probe' }, 'Error: '],
+			['no_such_tool', {}, 'Error: Unknown tool: no_such_tool'],
+		];
+		for (const [name, args, message] of failures) {
+			const result = await answer(name, args);
+			expect({ message, isError: result.isError }).toEqual({ message, isError: true });
+			expect(result.content[0]?.text).toStartWith(message);
+		}
+		const served = await answer('list_databases', {});
+		expect(served).not.toHaveProperty('isError');
+		expect(JSON.parse(served.content[0]?.text as string)).toHaveProperty('databases');
+	});
+
 	test('N messages cost N rate-limit tokens', async () => {
 		const ip = freshIp();
 		// Leave exactly 10 tokens: a 10-message batch is 1 (routeRequest) + 9 (charged here).

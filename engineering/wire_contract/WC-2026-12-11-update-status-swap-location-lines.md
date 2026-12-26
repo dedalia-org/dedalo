@@ -23,3 +23,12 @@
   pinning elsewhere → line blocked, ready false; control), `supervisor_backup_root_native`
   ((e) RCY-121 legs, RCY-321 remedy legs), `labels_tripwire`.
 - **Fixtures:** none.
+
+## Addendum 2026-12-23 — `backup_root_same_filesystem` (RDA-077)
+
+New line between `backup_root_supervisor_reads` and `swap_dirs_writable` (detail = the backup
+root): blocked when the code-backup root is on another filesystem than the code tree. The swap
+always refused it, but only after the backup wait, the download and the smoke boot, while the
+panel said ready; the update and the code restore now refuse with the other location refusals. The
+refusals' and labels' "mount other storage at that folder" advice, which led there, is gone.
+Gate: `supervisor_backup_root_native`.

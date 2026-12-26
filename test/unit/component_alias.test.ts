@@ -13,6 +13,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { deleteTldNodes, upsertDdOntologyNode } from '../../src/core/db/dd_ontology.ts';
+import { assertMatrixTable } from '../../src/core/db/matrix.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import {
 	clearAliasCaches,
@@ -22,7 +23,11 @@ import {
 	resolveDataTipo,
 } from '../../src/core/ontology/alias.ts';
 import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
-import { getModelByTipo, getTranslatableByTipo } from '../../src/core/ontology/resolver.ts';
+import {
+	getMatrixTableFromTipo,
+	getModelByTipo,
+	getTranslatableByTipo,
+} from '../../src/core/ontology/resolver.ts';
 import { buildStructureContext } from '../../src/core/resolve/structure_context.ts';
 import { readComponentData, readSection } from '../../src/core/section/read.ts';
 import { refusalOf } from '../helpers/refusal.ts';
@@ -45,12 +50,36 @@ const SECTION_ID_TARGET = `${TLD}13`; // an emit hook that owns the emission —
 const SECTION_ID_ALIAS = `${TLD}14`;
 const IMAGE_TARGET = `${TLD}15`; // media: the other emission-owning hook — refused
 const IMAGE_ALIAS = `${TLD}16`;
+// RDA-218 — a portal whose chip shows the target's literal, and its alias.
+const CHIP_TARGET = `${TLD}17`;
+const CHIP_ALIAS = `${TLD}18`;
+// RDA-645 — relation faces a get_data served by a door of its own (never emitDdoData).
+const FRAME_FACE = [`${TLD}19`, 'component_dataframe', `${TLD}20`] as const;
+const CHILDREN_FACE = [`${TLD}21`, 'component_relation_children', `${TLD}22`] as const;
+const INDEX_FACE = [`${TLD}23`, 'component_relation_index', `${TLD}24`] as const;
+// RDA-644 — a framed literal, its slot, its alias.
+const FRAMED_TARGET = `${TLD}25`;
+const FRAME = `${TLD}26`;
+const FRAMED_ALIAS = `${TLD}27`;
+// RDA-653 — a text area whose original language is a related select's, and its alias.
+const TEXT_TARGET = `${TLD}28`;
+const TEXT_LANG = `${TLD}29`;
+const TEXT_ALIAS = `${TLD}30`;
+// RDA-656 — a component_iri and its alias (the other families reuse the nodes above).
+const IRI_TARGET = `${TLD}31`;
+const IRI_ALIAS = `${TLD}32`;
+// RDA-678 — a portal configured by ontology relations alone, and its alias.
+const IMPLICIT_TARGET = `${TLD}33`;
+const IMPLICIT_ALIAS = `${TLD}34`;
 /** [target, its model, its alias] — provisioned in beforeAll, read in the U04-a describe. */
 const GUARD_PAIRS = [
 	[LITERAL_TARGET, 'component_input_text', LITERAL_ALIAS],
 	[SELECT_TARGET, 'component_select', SELECT_ALIAS],
 	[SECTION_ID_TARGET, 'component_section_id', SECTION_ID_ALIAS],
 	[IMAGE_TARGET, 'component_image', IMAGE_ALIAS],
+	FRAME_FACE,
+	CHILDREN_FACE,
+	INDEX_FACE,
 ] as const;
 
 const TARGET_PROPERTIES = {
@@ -166,6 +195,80 @@ beforeAll(async () => {
 			term: { 'lg-eng': `Guard alias of ${model}` },
 			properties: { alias_of: target },
 		});
+	}
+	await upsertDdOntologyNode({
+		tipo: CHIP_TARGET,
+		model: 'component_portal',
+		parent: SECTION,
+		tld: TLD,
+		term: { 'lg-eng': 'Chip portal' },
+		properties: {
+			source: {
+				request_config: [
+					{
+						sqo: { section_tipo: [{ value: [SECTION], source: 'section' }] },
+						show: { ddo_map: [{ tipo: LITERAL_TARGET, parent: 'self', section_tipo: 'self' }] },
+					},
+				],
+			},
+		},
+	});
+	await upsertDdOntologyNode({
+		tipo: CHIP_ALIAS,
+		model: 'component_alias',
+		parent: SECTION,
+		tld: TLD,
+		term: { 'lg-eng': 'Chip alias' },
+		properties: { alias_of: CHIP_TARGET },
+	});
+	const frameColumn = {
+		sqo: { section_tipo: [{ value: [SECTION], source: 'section' }] },
+		show: { ddo_map: [{ tipo: LITERAL_TARGET, parent: 'self', section_tipo: 'self' }] },
+	};
+	const nodes: { tipo: string; model: string; parent?: string; [key: string]: unknown }[] = [
+		{
+			tipo: FRAMED_TARGET,
+			model: 'component_input_text',
+			is_translatable: false,
+			properties: { has_dataframe: true },
+		},
+		{
+			tipo: FRAME,
+			parent: FRAMED_TARGET,
+			model: 'component_dataframe',
+			properties: { source: { request_config: [frameColumn] } },
+		},
+		{ tipo: TEXT_LANG, model: 'component_select_lang' },
+		{
+			tipo: TEXT_TARGET,
+			model: 'component_text_area',
+			is_translatable: true,
+			relations: [{ tipo: TEXT_LANG }],
+		},
+		{ tipo: IRI_TARGET, model: 'component_iri', is_translatable: false },
+		{
+			tipo: IMPLICIT_TARGET,
+			model: 'component_portal',
+			relations: [{ tipo: SECTION }, { tipo: LITERAL_TARGET }],
+		},
+		...[
+			[FRAMED_ALIAS, FRAMED_TARGET],
+			[TEXT_ALIAS, TEXT_TARGET],
+			[IRI_ALIAS, IRI_TARGET],
+			[IMPLICIT_ALIAS, IMPLICIT_TARGET],
+		].map(([tipo, target]) => ({
+			tipo: tipo as string,
+			model: 'component_alias',
+			properties: { alias_of: target },
+		})),
+	];
+	for (const node of nodes) {
+		await upsertDdOntologyNode({
+			parent: SECTION,
+			tld: TLD,
+			term: { 'lg-eng': node.tipo },
+			...node,
+		} as never);
 	}
 });
 afterAll(async () => {
@@ -381,6 +484,119 @@ describe('data identity — read round-trip on a scratch record (WC-020)', () =>
 		const own = items.find((item) => item.tipo === TARGET);
 		expect((own?.pagination as { total: number }).total).toBe(3);
 	});
+
+	/** The history rows the alias's own timeline lists, newest first. */
+	async function aliasTimeline(tipo: string): Promise<number[]> {
+		const { countTimeMachineData } = await import('../../src/core/resolve/read_tm.ts');
+		const count = await countTimeMachineData({
+			sqo: {
+				filter_by_locators: [
+					{ section_tipo: SECTION, section_id: RECORD_ID, tipo, lang: 'lg-nolan' },
+				],
+			},
+		} as never);
+		const rows = (await sql.unsafe(
+			`SELECT id FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2
+			  AND tipo = $3 ORDER BY id DESC`,
+			[SECTION, RECORD_ID, await resolveDataTipo(tipo)],
+		)) as { id: number }[];
+		expect(count).toBe(rows.length);
+		return rows.map((row) => Number(row.id));
+	}
+
+	/** The entries a get_data under the alias answers, previewing `matrixId` when given. */
+	async function aliasEntries(tipo: string, matrixId?: number): Promise<unknown[]> {
+		const items = await readComponentData({
+			action: 'read',
+			source: {
+				tipo,
+				section_tipo: SECTION,
+				section_id: String(RECORD_ID),
+				mode: 'edit',
+				lang: 'lg-nolan',
+				...(matrixId === undefined ? {} : { data_source: 'tm', matrix_id: matrixId }),
+			},
+			sqo: { limit: 10 },
+		} as unknown as Rqo);
+		return (items.find((item) => item.tipo === tipo)?.entries ?? []) as unknown[];
+	}
+
+	test('its Time Machine lists, previews and restores what was saved through it (RDA-218)', async () => {
+		const { saveComponentData } = await import('../../src/core/section/record/save_component.ts');
+		const { toolTimeMachineApplyValue } = await import(
+			'../../tools/tool_time_machine/server/tool_time_machine.ts'
+		);
+		const { resolvePrincipal } = await import('../../src/core/security/permissions.ts');
+		const saveText = (value: string) =>
+			saveComponentData({
+				componentTipo: LITERAL_ALIAS,
+				sectionTipo: SECTION,
+				sectionId: RECORD_ID,
+				lang: 'lg-nolan',
+				changedData: [{ action: 'set_data', id: null, value: [{ id: 1, value }] }],
+				userId: -1,
+			});
+		await saveText('zz first');
+		const [first] = await aliasTimeline(LITERAL_ALIAS);
+		if (first === undefined) throw new Error('the alias save left no history row');
+		await saveText('zz second');
+		expect((await aliasTimeline(LITERAL_ALIAS)).length).toBeGreaterThanOrEqual(2);
+
+		const values = async (matrixId?: number) =>
+			(await aliasEntries(LITERAL_ALIAS, matrixId)).map(
+				(item) => (item as { value: string }).value,
+			);
+		expect(await values()).toEqual(['zz second']);
+		expect(await values(first)).toEqual(['zz first']); // the past value, never the live one
+
+		const restored = await toolTimeMachineApplyValue({
+			principal: await resolvePrincipal(-1),
+			userId: -1,
+			options: {
+				section_tipo: SECTION,
+				section_id: RECORD_ID,
+				tipo: LITERAL_ALIAS,
+				lang: 'lg-nolan',
+				matrix_id: first,
+			},
+			background: false,
+		});
+		expect(restored.ok).toBe(true);
+		expect(await values()).toEqual(['zz first']);
+		const [row] = (await sql.unsafe(
+			'SELECT "string" ? $3 AS alias_key FROM matrix_test WHERE section_tipo = $1 AND section_id = $2',
+			[SECTION, RECORD_ID, LITERAL_ALIAS],
+		)) as { alias_key: boolean }[];
+		expect(row?.alias_key).toBe(false);
+	});
+
+	test('a portal alias previews its past links, and its search chips resolve (RDA-218)', async () => {
+		const [linked] = await aliasTimeline(ALIAS); // the three links saved above
+		if (linked === undefined) throw new Error('the alias save left no history row');
+		await sql.unsafe(
+			`UPDATE matrix_test SET relation = jsonb_set(relation, ARRAY[$3], '[]'::jsonb)
+			  WHERE section_tipo = $1 AND section_id = $2`,
+			[SECTION, RECORD_ID, TARGET],
+		);
+		expect(await aliasEntries(ALIAS)).toEqual([]);
+		expect(await aliasEntries(ALIAS, linked)).toHaveLength(3);
+
+		// resolve_data: the injected locator's record is read for the chip's label
+		const { resolveSearchData } = await import('../../src/core/section/read.ts');
+		const chip = { type: 'dd151', section_id: RECORD_ID, section_tipo: SECTION };
+		const resolved = async (tipo: string) =>
+			(
+				await resolveSearchData({
+					action: 'read',
+					source: { tipo, section_tipo: SECTION, mode: 'search', lang: 'lg-nolan', value: [chip] },
+				} as unknown as Rqo)
+			)
+				.filter((item) => item.tipo !== tipo)
+				.map((item) => ({ tipo: item.tipo, entries: item.entries }));
+		const direct = await resolved(CHIP_TARGET);
+		expect(direct.length).toBeGreaterThan(0);
+		expect(await resolved(CHIP_ALIAS)).toEqual(direct);
+	});
 });
 
 describe('the read guard: an alias reads as its target ONLY where the emission is alias-wired (T2-U04-a)', () => {
@@ -470,5 +686,266 @@ describe('the read guard: an alias reads as its target ONLY where the emission i
 			(item) => item.tipo === SECTION_ID_TARGET,
 		);
 		expect(sectionId).toBeDefined();
+	});
+});
+
+describe('an alias answers what its target answers, in every reader', () => {
+	const RECORD_ID = 9990003;
+	const LINKED_ID = 9990004;
+	/** dd560's label records (seed ontology): the row is this file's own, by id. */
+	const LABEL_SECTION = 'dd1706';
+	let labelTable = '';
+	const FILE = { quality: '1.5MB', file_path: '/image/1.5MB/zzalias.jpg', file_exist: true };
+	const link = (tipo: string) => ({
+		id: 1,
+		type: 'dd151',
+		section_id: LINKED_ID,
+		section_tipo: SECTION,
+		from_component_tipo: tipo,
+	});
+
+	beforeAll(async () => {
+		const columns = {
+			string: {
+				[LITERAL_TARGET]: [{ id: 1, lang: 'lg-nolan', value: 'zz literal' }],
+				[FRAMED_TARGET]: [{ id: 1, lang: 'lg-nolan', value: 'zz framed' }],
+				[TEXT_TARGET]: [{ id: 1, lang: 'lg-fra', value: '<p>zz original</p>' }],
+			},
+			iri: { [IRI_TARGET]: [{ id: 1, iri: 'https://example.org/zz' }] },
+			media: { [IMAGE_TARGET]: [{ id: 1, files_info: [FILE] }] },
+			relation: {
+				[CHIP_TARGET]: [link(CHIP_TARGET)],
+				[IMPLICIT_TARGET]: [link(IMPLICIT_TARGET)],
+				// the iri's label: a frame naming the TARGET as its main
+				dd560: [
+					{
+						id: 1,
+						type: 'dd490',
+						id_key: 1,
+						section_tipo: LABEL_SECTION,
+						section_id: LINKED_ID,
+						from_component_tipo: 'dd560',
+						main_component_tipo: IRI_TARGET,
+					},
+				],
+			},
+			meta: { [FRAMED_TARGET]: [{ count: 4 }] },
+		};
+		const insert = (id: number, bags: Record<string, unknown>) =>
+			sql.unsafe(
+				`INSERT INTO matrix_test (section_id, section_tipo, string, iri, media, relation, meta)
+				 VALUES ($1, $2, $3::text::jsonb, $4::text::jsonb, $5::text::jsonb, $6::text::jsonb, $7::text::jsonb)`,
+				[
+					id,
+					SECTION,
+					...['string', 'iri', 'media', 'relation', 'meta'].map((key) =>
+						JSON.stringify(bags[key] ?? {}),
+					),
+				],
+			);
+		await insert(RECORD_ID, columns);
+		labelTable = (await getMatrixTableFromTipo(LABEL_SECTION)) ?? '';
+		assertMatrixTable(labelTable);
+		await sql.unsafe(
+			`INSERT INTO "${labelTable}" (section_id, section_tipo, string) VALUES ($1, $2, $3::text::jsonb)`,
+			[
+				LINKED_ID,
+				LABEL_SECTION,
+				JSON.stringify({ dd1715: [{ id: 1, lang: 'lg-nolan', value: 'zz iri label' }] }),
+			],
+		);
+		await insert(LINKED_ID, {
+			string: { [LITERAL_TARGET]: [{ id: 1, lang: 'lg-nolan', value: 'zz linked' }] },
+		});
+	});
+	afterAll(async () => {
+		await sql.unsafe(`DELETE FROM "${labelTable}" WHERE section_tipo = $1 AND section_id = $2`, [
+			LABEL_SECTION,
+			LINKED_ID,
+		]);
+		await sql.unsafe('DELETE FROM matrix_test WHERE section_tipo = $1', [SECTION]);
+		await sql.unsafe('DELETE FROM matrix_time_machine WHERE section_tipo = $1', [SECTION]);
+	});
+
+	type Item = Record<string, unknown> & { tipo?: string; entries?: Record<string, unknown>[] };
+	/** The items of a section read showing `tipo`. */
+	async function columnItems(tipo: string, mode: string, lang = 'lg-nolan'): Promise<Item[]> {
+		const { data } = await readSection({
+			action: 'read',
+			source: { tipo: SECTION, section_tipo: SECTION, mode, lang },
+			sqo: {
+				section_tipo: [SECTION],
+				filter_by_locators: [{ section_tipo: SECTION, section_id: RECORD_ID }],
+				limit: 1,
+				offset: 0,
+			},
+			show: { ddo_map: [{ tipo, section_tipo: SECTION, parent: SECTION, mode }] },
+		} as never);
+		return data as Item[];
+	}
+
+	test('a frame saved through the alias is the target’s, and both faces read it as theirs (RDA-644)', async () => {
+		const { saveComponentData } = await import('../../src/core/section/record/save_component.ts');
+		const saved = await saveComponentData({
+			componentTipo: FRAME,
+			sectionTipo: SECTION,
+			sectionId: RECORD_ID,
+			lang: 'lg-nolan',
+			callerDataframe: { main_component_tipo: FRAMED_ALIAS, id_key: 1 },
+			changedData: [
+				{ action: 'insert', id: null, value: { section_tipo: SECTION, section_id: LINKED_ID } },
+			],
+			userId: -1,
+		} as never);
+		expect(saved.ok, JSON.stringify(saved)).toBe(true);
+		const [row] = (await sql.unsafe(
+			`SELECT relation->$3 AS frames FROM matrix_test WHERE section_tipo = $1 AND section_id = $2`,
+			[SECTION, RECORD_ID, FRAME],
+		)) as { frames: Record<string, unknown>[] }[];
+		expect(row?.frames.map((frame) => frame.main_component_tipo)).toEqual([FRAMED_TARGET]);
+
+		for (const main of [FRAMED_TARGET, FRAMED_ALIAS]) {
+			const items = await columnItems(main, 'edit');
+			const slot = items.find((item) => item.tipo === FRAME);
+			// the client pairs by the main it holds, on the item and on each entry
+			expect(slot?.main_component_tipo).toBe(main);
+			expect(slot?.entries?.map((entry) => [entry.main_component_tipo, entry.section_id])).toEqual([
+				[main, LINKED_ID],
+			]);
+			expect(items.find((item) => item.tipo === main)?.counter).toBe(4);
+		}
+	});
+
+	test('a link removed through the alias leaves the target’s slot', async () => {
+		const { deletePortalLocator } = await import('../../src/core/relations/save.ts');
+		const stored = async () => {
+			const [row] = (await sql.unsafe(
+				'SELECT relation->$3 AS links FROM matrix_test WHERE section_tipo = $1 AND section_id = $2',
+				[SECTION, RECORD_ID, CHIP_TARGET],
+			)) as { links: unknown[] | null }[];
+			return row?.links ?? [];
+		};
+		const before = await stored();
+		expect(before).toHaveLength(1);
+		const outcome = await deletePortalLocator(
+			{ userId: -1, isGlobalAdmin: true },
+			{ tipo: CHIP_ALIAS, section_tipo: SECTION, section_id: RECORD_ID },
+			{ locator: link(CHIP_TARGET) },
+		);
+		const after = await stored();
+		// put back what the cases below read
+		await sql.unsafe(
+			`UPDATE matrix_test SET relation = jsonb_set(relation, ARRAY[$3], $4::text::jsonb)
+			 WHERE section_tipo = $1 AND section_id = $2`,
+			[SECTION, RECORD_ID, CHIP_TARGET, JSON.stringify(before)],
+		);
+		expect(outcome.removed).toBe(1);
+		expect(after).toEqual([]);
+	});
+
+	test('a text area alias reads in its target’s original language (RDA-653)', async () => {
+		await sql.unsafe(
+			`UPDATE matrix_test SET relation = jsonb_set(relation, ARRAY[$3], $4::text::jsonb)
+			  WHERE section_tipo = $1 AND section_id = $2`,
+			[
+				SECTION,
+				RECORD_ID,
+				TEXT_LANG,
+				JSON.stringify([
+					{
+						id: 1,
+						type: 'dd151',
+						section_tipo: 'lg1',
+						section_id: 5450, // lg-fra
+						from_component_tipo: TEXT_LANG,
+					},
+				]),
+			],
+		);
+		const text = async (tipo: string) => {
+			const own = (await columnItems(tipo, 'list', 'lg-eng')).find((item) => item.tipo === tipo);
+			return { entries: own?.entries, fallback: own?.fallback_value };
+		};
+		const target = await text(TEXT_TARGET);
+		expect(JSON.stringify(target)).toContain('zz original');
+		expect(await text(TEXT_ALIAS)).toEqual(target);
+	});
+
+	test('an alias declares the target sections and columns of its target (RDA-678)', async () => {
+		const { getElementTargetSectionTipos } = await import(
+			'../../src/core/relations/request_config/build.ts'
+		);
+		for (const [target, alias] of [
+			[TARGET, BARE_ALIAS],
+			[CHIP_TARGET, CHIP_ALIAS],
+			[IMPLICIT_TARGET, IMPLICIT_ALIAS],
+		] as const) {
+			expect(await getElementTargetSectionTipos(target, SECTION)).toEqual([SECTION]);
+			expect(await getElementTargetSectionTipos(alias, SECTION)).toEqual([SECTION]);
+		}
+		const linked = async (tipo: string, mode: string) =>
+			(await columnItems(tipo, mode))
+				.filter((item) => item.tipo === LITERAL_TARGET)
+				.map((item) => item.entries);
+		for (const mode of ['edit', 'list']) {
+			const target = await linked(IMPLICIT_TARGET, mode);
+			expect(target).toHaveLength(1);
+			expect(await linked(IMPLICIT_ALIAS, mode)).toEqual(target);
+		}
+	});
+
+	test('the relation panel, the value export and the raw export (RDA-656)', async () => {
+		const { resolveCellValue } = await import('../../src/core/resolve/relation_list.ts');
+		const { toolExportGetExportGrid } = await import(
+			'../../tools/tool_export/server/tool_export.ts'
+		);
+		const { resolvePrincipal } = await import('../../src/core/security/permissions.ts');
+		const principal = await resolvePrincipal(-1);
+		const exported = async (tipo: string, dataFormat: string): Promise<string[]> => {
+			const response = await toolExportGetExportGrid({
+				principal,
+				userId: -1,
+				background: false,
+				options: {
+					section_tipo: SECTION,
+					model: 'section',
+					data_format: dataFormat,
+					breakdown: 'default',
+					ar_ddo_to_export: [
+						{ path: [{ section_tipo: SECTION, component_tipo: tipo, name: tipo }] },
+					],
+					sqo: {
+						section_tipo: [SECTION],
+						limit: 0,
+						offset: 0,
+						filter_by_locators: [{ section_tipo: SECTION, section_id: RECORD_ID }],
+					},
+				},
+			} as never);
+			const { rows } = response.data as { rows: { c?: Record<string, string> }[] };
+			return rows.flatMap((row) => Object.values(row.c ?? {}));
+		};
+		const panel = async (tipo: string) => {
+			const media: unknown[] = [];
+			const value = await resolveCellValue(SECTION, RECORD_ID, tipo, 'lg-nolan', [], ' | ', {
+				onMediaRead: (read: unknown) => media.push(read),
+			} as never);
+			return { value, media: media.length };
+		};
+		for (const [target, alias, stored] of [
+			[LITERAL_TARGET, LITERAL_ALIAS, 'zz literal'],
+			[IRI_TARGET, IRI_ALIAS, 'example.org'],
+			[CHIP_TARGET, CHIP_ALIAS, String(LINKED_ID)],
+			[IMAGE_TARGET, IMAGE_ALIAS, 'zzalias.jpg'],
+		] as const) {
+			const raw = await exported(target, 'dedalo_raw');
+			expect(raw.join(' '), target).toContain(stored);
+			expect(await exported(alias, 'dedalo_raw')).toEqual(raw);
+			expect(await exported(alias, 'value')).toEqual(await exported(target, 'value'));
+			expect(await panel(alias)).toEqual(await panel(target));
+		}
+		expect((await panel(CHIP_ALIAS)).value).toContain('zz linked');
+		expect((await panel(IRI_ALIAS)).value).toContain('zz iri label');
+		expect((await panel(IMAGE_ALIAS)).media).toBe(1); // an export's media ZIP is told of the file
 	});
 });

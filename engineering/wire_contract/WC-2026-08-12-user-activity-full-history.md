@@ -192,3 +192,17 @@ day is yesterday on DEDALO_TIMEZONE's clock, never the host's. Gate:
 `user_stats_catchup_native` leg 1 ("today" is the stamping zone's day). One instant is read in
 UTC+14 and in UTC−11; no host zone is both, so a process-local "today" reds one of the two. Leg 4
 covers the nightly hour in another zone.
+
+## Addendum 2026-12-24 — the stamping clock is the DATABASE session's (RDA-1789)
+
+The addendum of 2026-12-18 took DEDALO_TIMEZONE for the clock that stamps matrix_activity. It is not:
+the engine never sends the column, which fills itself with `DEFAULT now()`, the wall clock of the
+Postgres session zone. With DEDALO_TIMEZONE more than three hours east of the database, the 03:00 pass
+saved a day whose rows were still being written, and they were lost from the history for good.
+
+`statsToday` is replaced by `activityToday` (`src/core/area_maintenance/activity_clock.ts`), which asks
+the database: the fill, the full rebuild, the catch-up's selection and the area dashboard's activity
+window use it. The nightly hour stays 03:00 of DEDALO_TIMEZONE (a quiet hour, no longer a correctness
+condition). A day of these statistics is therefore a day of the database's clock. The widget's live
+tail ends on that same day (`activityWindow(await activityToday())`). Wire shapes unchanged. Gate:
+`user_stats_catchup_native` leg 5 (a row logged through `logActivity`, sessions 25 hours apart).

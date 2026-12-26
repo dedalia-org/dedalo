@@ -51,6 +51,7 @@ import {
 	LE_WEBROOT_VOLUME,
 	LOCAL_CA_FILE,
 } from './layout.ts';
+import { removeVolumes } from './volumes.ts';
 
 /** The certificate files in deploy/certs (host paths). */
 /** The SERVED names (deploy/certs/served/…, through `current`): what nginx mounts. */
@@ -318,6 +319,8 @@ function tlsIntent(ctx: HostCtx): void {
 		files.key,
 		inCheckout(ctx, `${CERT_DIR}/fullchain.pem`),
 		inCheckout(ctx, `${CERT_DIR}/privkey.pem`),
+		// which certificate an outside issuer supplied (--mode existing, RDA-1650)
+		inCheckout(ctx, `${CERT_DIR}/dedalo-certificate-supplied`),
 		...(ctx.answers.tls_mode === 'local_ca' ? local : []),
 	];
 	for (const path of candidates) if (!ctx.fs.exists(path)) remember(created.certs, path);
@@ -403,22 +406,7 @@ async function undoTls(ctx: HostCtx): Promise<string> {
 		ctx,
 		created.certs.filter((path) => !kept.includes(path)),
 	);
-	if (volumes.length > 0) {
-		await executeCommands(
-			[
-				dockerCommand(
-					ctx,
-					['volume', 'rm', ...volumes],
-					'remove the certificate volumes this install created',
-					{
-						okExit: [0, 1],
-					},
-				),
-			],
-			ctx,
-		);
-	}
-	created.volumes = created.volumes.filter((name) => !volumes.includes(name));
+	await removeVolumes(ctx, volumes, 'remove the certificate volumes this install created');
 	created.certs = [];
 	created.flat_certs = undefined;
 	const mine =

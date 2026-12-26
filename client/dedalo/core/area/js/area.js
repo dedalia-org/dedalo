@@ -11,6 +11,7 @@
 	import {event_manager} from '../../common/js/event_manager.js'
 	import {render_area} from './render_area.js'
 	import {response_data} from '../../common/js/api_error.js'
+	import {has_ended} from '../../common/js/lifecycle.js'
 
 
 
@@ -191,6 +192,10 @@ area.prototype.build = async function(autoload=true) {
 					true, // bool delete_dependencies
 					false // bool remove_dom
 				)
+				// destroyed during that teardown: nothing left to fill
+				if (has_ended(self)) {
+					return false
+				}
 
 			// set the result to the datum
 				self.datum = datum
@@ -222,7 +227,11 @@ area.prototype.build = async function(autoload=true) {
 				self.request_config_object	= self.context.request_config.find(el => el.api_engine==='dedalo' && el.type==='main')
 
 			// rqo build
-				self.rqo = await self.build_rqo_show(self.request_config_object, 'get_data')
+				const rqo = await self.build_rqo_show(self.request_config_object, 'get_data')
+				if (has_ended(self)) {
+					return false
+				}
+				self.rqo = rqo
 		}//end if (autoload===true)
 
 		self.label = self.context.label

@@ -100,7 +100,7 @@ function buildRelationFragmentTm(
 	qOperator: string | null,
 	context: BuilderContext,
 ): BuilderResult {
-	const operator = qOperator ?? '';
+	const operator = relationOperator(qOperator);
 	const columnRef = `${context.alias}.user_id`;
 	if (operator === '!*') return fragment(`${columnRef} IS NULL`);
 	if (operator === '*') return fragment(`${columnRef} IS NOT NULL`);
@@ -109,6 +109,9 @@ function buildRelationFragmentTm(
 	// as TEXT: the live user_id column is VARCHAR (PHP binds string params).
 	// Typed request.invalid on a non-locator string (RCX-280), as every relation leaf.
 	const locator = typeof rawQ === 'string' ? decodeRelationQString(rawQ) : rawQ;
+	if (Array.isArray(locator) && locator.length > 1) {
+		return anyActor(locator, operator, (one) => buildRelationFragmentTm(one, qOperator, context));
+	}
 	const first = Array.isArray(locator) ? locator[0] : locator;
 	const userId = Number((first as { section_id?: unknown } | null)?.section_id);
 	if (!Number.isFinite(userId)) return false;
@@ -117,6 +120,20 @@ function buildRelationFragmentTm(
 		return fragment(`${columnRef} != _Q1_`, { _Q1_: String(userId) });
 	}
 	return fragment(`${columnRef} = _Q1_`, { _Q1_: String(userId) });
+}
+
+/**
+ * Several actors on a log row, which holds ONE: any of them, or — negated — none of
+ * them (only the first was read).
+ */
+function anyActor(
+	locators: readonly unknown[],
+	operator: string,
+	build: (locator: unknown) => BuilderResult,
+): BuilderResult {
+	const items = locators.map(build);
+	if (items.includes(false)) return false;
+	return compound(NEGATING_RELATION_OPERATORS.has(operator) ? '$and' : '$or', items);
 }
 
 /**
@@ -155,6 +172,9 @@ function buildActivityWhoFragment(
 ): BuilderResult {
 	// Typed request.invalid on a non-locator string (RCX-280), as every relation leaf.
 	const locator = typeof rawQ === 'string' ? decodeRelationQString(rawQ) : rawQ;
+	if (Array.isArray(locator) && locator.length > 1) {
+		return anyActor(locator, operator, (one) => buildActivityWhoFragment(one, operator, context));
+	}
 	const first = (Array.isArray(locator) ? locator[0] : locator) as {
 		section_id?: unknown;
 		section_tipo?: unknown;
@@ -246,7 +266,7 @@ export function buildRelationSearchAncestorFragment(
 	qOperator: string | null,
 	context: BuilderContext,
 ): BuilderResult {
-	const operator = qOperator ?? '';
+	const operator = relationOperator(qOperator);
 	const direct = buildRelationFragment(rawQ, qOperator, context);
 	if (direct === false) return false;
 	const negating = NEGATING_RELATION_OPERATORS.has(operator);
@@ -275,14 +295,14 @@ export function buildRelationFragment(
 	}
 	const classified = classifyRelation(rawQ, qOperator);
 	const { op, qLocators } = classified;
-	const operator = qOperator ?? '';
+	const operator = relationOperator(qOperator);
 	// The comparison target: `<alias>.<column>`, or the context's explicit
 	// NULL-safe ancestor expression (BuilderContext.columnExpr).
 	const columnRef = columnRefOf(context);
 
 	// '!*' — empty: the component key is absent from the relation column.
 	if (op === 'empty') {
-		return fragment(`NOT (${columnRef} ? _Q1_)`, { _Q1_: context.tipo });
+		return fragment(orNoRelation(context, `NOT (${columnRef} ? _Q1_)`), { _Q1_: context.tipo });
 	}
 
 	// dd542 Activity's actor column rides an expression index instead of the
@@ -317,7 +337,7 @@ export function buildRelationFragment(
 		return fragment(`(${columnRef} ? _K_) AND ${notContains}`, tokenValues);
 	}
 
-	// '!==' — strict different: not-contains (includes records with no key).
+	// '!==' — strict different: not-contains (includes records with no key, or no relation at all).
 	if (op === 'strictDifferent' && qLocators !== null) {
 		const tokenValues: Record<string, unknown> = {};
 		const notContains = composeNotContains(
@@ -325,7 +345,7 @@ export function buildRelationFragment(
 			relationProbeGroups(context.tipo, qLocators),
 			bindSequential(tokenValues),
 		);
-		return fragment(notContains, tokenValues);
+		return fragment(orNoRelation(context, notContains), tokenValues);
 	}
 
 	// Default / '==' — containment.
@@ -339,6 +359,34 @@ export function buildRelationFragment(
 		bindSequential(tokenValues),
 	);
 	return fragment(contains, tokenValues);
+}
+
+/**
+ * A negation that a record with NO relation at all satisfies too: its column is
+ * NULL, NOT over NULL is unknown, and the emptiest records were left out of
+ * "empty". The ancestor expression is COALESCEd already (columnExpr).
+ */
+function orNoRelation(context: BuilderContext, negation: string): string {
+	if (context.columnExpr !== undefined) return negation;
+	return `(${columnRefOf(context)} IS NULL OR ${negation})`;
+}
+
+/** Operators that ask "holds this locator": a stored leaf may carry '=' or '=='. */
+const CONTAINS_OPERATORS: ReadonlySet<string> = new Set(['', '=', '==']);
+
+/**
+ * The operator of a relation leaf. One this family does not have (`-`, `>`, `!!`) was
+ * answered as "contains" — `-` listed exactly the records it asked to leave out — so
+ * it is refused.
+ */
+export function relationOperator(qOperator: string | null): string {
+	const operator = (qOperator ?? '').trim();
+	if (CONTAINS_OPERATORS.has(operator)) return '';
+	if (operator === '*' || NEGATING_RELATION_OPERATORS.has(operator)) return operator;
+	throw new DedaloError('search.invalid_sqo', {
+		message: `relation search: operator '${operator.slice(0, 20)}' is not a relation operator`,
+		publicMessage: `The operator '${operator.slice(0, 20)}' cannot be used on a relation field (*, !*, !=, !==)`,
+	});
 }
 
 /** The one parsed operator of a relation leaf. */
@@ -365,7 +413,7 @@ export function classifyRelation(
 	rawQ: unknown,
 	qOperator: string | null,
 ): Classified<RelationOp> & { qLocators: Record<string, unknown>[] | null } {
-	const operator = qOperator ?? '';
+	const operator = relationOperator(qOperator);
 	const qLocators = normalizeRelationQ(rawQ);
 	if (operator === '!*') {
 		return { kind: 'neg', op: 'empty', twin: { q: null, qOperator: '*' }, qLocators };

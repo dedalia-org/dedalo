@@ -185,7 +185,7 @@ async function runCappedTemporalWrite(
 	maxRows: number,
 	options?: { table?: string; ttlHours?: number; maxBytes?: number; maxRowsPerUser?: number },
 ): Promise<boolean> {
-	await sql.unsafe('SELECT pg_advisory_xact_lock($1, $2)', [
+	await sql.unsafe('SELECT pg_advisory_xact_lock($1::int, $2::int)', [
 		TEMPORAL_SCRATCH_USER_LOCK_CLASS,
 		userId,
 	]);

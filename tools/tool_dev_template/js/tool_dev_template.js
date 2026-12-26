@@ -293,7 +293,8 @@ tool_dev_template.prototype.file_upload_handler = async function(options) {
 			section_id		: self.main_element.section_id,
 			section_tipo	: self.main_element.section_tipo,
 			file_data		: options.file_data
-		}
+		},
+		writes_record : true // the page that opened this window shows the change
 	})
 
 	if(SHOW_DEVELOPER===true) {

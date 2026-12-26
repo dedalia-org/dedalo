@@ -12,10 +12,10 @@
  *
  * WHAT IS HELD, DERIVED from the write-path corpus (test/helpers/write_path_corpus.ts —
  * src/, tools/, scripts/, the registered lister that owns those roots) on every run:
- *   1. every `const <NAME>_LOCK_CLASS = <int>` is an int4 > 0, its NAME and its
+ *   1. every `const <NAME>_LOCK_CLASS = <int>` (or `_LOCK_NAMESPACE`) is an int4 > 0, its NAME and its
  *      VALUE both unique across the tree (floor: the three known families);
  *   2. every SQL site taking a two-int advisory lock (`pg_[try_]advisory_[xact_]
- *      lock[_shared]($1::int, …)`) binds a DECLARED class as its first
+ *      lock[_shared]($1::int, …)`, the cast written or not) binds a DECLARED class as its first
  *      parameter — never a literal, never an undeclared identifier;
  *   3. no SQL literal spells a class inline (`advisory_…lock(<digits>`).
  * The scanner is proven against planted offenders of each clause (positive
@@ -43,8 +43,9 @@ interface SourceFile {
 	text: string;
 }
 
-const CLASS_DECL = /\bconst\s+([A-Z][A-Z0-9_]*_LOCK_CLASS)\s*(?::\s*number\s*)?=\s*([0-9_]+)\s*;/g;
-const TWO_INT_SITE = /pg_(?:try_)?advisory_(?:xact_)?lock(?:_shared)?\(\$1::int\s*,/g;
+const CLASS_DECL =
+	/\bconst\s+([A-Z][A-Z0-9_]*_LOCK_(?:CLASS|NAMESPACE))\s*(?::\s*number\s*)?=\s*([0-9_]+)\s*;/g;
+const TWO_INT_SITE = /pg_(?:try_)?advisory_(?:xact_)?lock(?:_shared)?\(\s*\$\d+(?:::int4?)?\s*,/g;
 const LITERAL_CLASS = /pg_(?:try_)?advisory_(?:xact_)?lock(?:_shared)?\(\s*-?[0-9]/g;
 
 interface Census {
@@ -152,6 +153,18 @@ describe('advisory-lock classes', () => {
 			expect(problems.some((line) => line.startsWith('c.ts: a two-int advisory lock binds'))).toBe(
 				true,
 			);
+		});
+
+		test('a site that writes no cast is a site too', () => {
+			const { problems } = census([
+				{
+					path: 'a.ts',
+					text: "await sql.unsafe('SELECT pg_try_advisory_lock($1, hashtext($2))', [SOME_OTHER, k]);",
+				},
+			]);
+			expect(problems).toEqual([
+				"a.ts: a two-int advisory lock binds 'SOME_OTHER' — not a declared *_LOCK_CLASS",
+			]);
 		});
 
 		test('an inline class literal in the SQL', () => {

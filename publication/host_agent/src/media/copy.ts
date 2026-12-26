@@ -46,7 +46,10 @@
  * #9/#11: a whole-name list had no bound, so a root of such names outgrew the 16 MB cap again)
  * — never counts toward the limit and never becomes a cursor (RCX-205: one
  * such name in `entries` made the engine refuse the WHOLE manifest, stopping that host's media
- * copy until someone removed the file by hand). It is reported, not deleted: it is not a file
+ * copy until someone removed the file by hand). An entry whose NAME IS NOT VALID UTF-8 is counted
+ * there too (RDA-786): it is listed under a name with U+FFFD in it that opens nothing, so the file
+ * read as gone and a directory as empty. A directory of such a name counts as ONE: nothing below
+ * it can be named. It is reported, not deleted: it is not a file
  * the engine put, and the operator decides. An unreadable
  * directory FAILS the call: a shorter list would let the engine record an unpublish as
  * verified while the bytes are still there.
@@ -71,7 +74,7 @@
  */
 
 import { randomBytes } from 'node:crypto';
-import { type Dirent, type Stats, existsSync, statSync } from 'node:fs';
+import { type Dirent, existsSync, type Stats, statSync } from 'node:fs';
 import {
   type FileHandle,
   lstat,
@@ -86,22 +89,23 @@ import { dirname, isAbsolute, join, relative } from 'node:path';
 import { type AuditAction, audit } from '../audit';
 import { config } from '../config';
 import { ApiError, ConflictError, RefusedError, ValidationError } from '../errors';
+import { BODY_IDLE_MS, bodyWithin, mediaBodyMs } from '../util/body';
 import {
-  MARKER_KEY,
-  MAX_MEDIA_FILE_BYTES,
-  type MediaPathVerdict,
-  RESERVED_TOP_LEVEL,
-  classifyMediaPath,
-} from './grammar';
-import {
+  createFileExact,
+  ensureDirExact,
+  escapesRoot,
   PRIVATE_DIR_MODE,
   PRIVATE_FILE_MODE,
   PUBLIC_DIR_MODE,
   PUBLIC_FILE_MODE,
-  createFileExact,
-  ensureDirExact,
-  escapesRoot,
 } from './fs_modes';
+import {
+  classifyMediaPath,
+  MARKER_KEY,
+  MAX_MEDIA_FILE_BYTES,
+  type MediaPathVerdict,
+  RESERVED_TOP_LEVEL,
+} from './grammar';
 import { PUB_DIR } from './probe';
 import { COPY_STATE_DIR, ensureCopyStateDir, forgetSha, lookupSha, recordSha } from './sha_index';
 
@@ -261,6 +265,10 @@ export interface PutRequest {
   size: number;
   actor: string;
   body: ReadableStream<Uint8Array> | null;
+  /** How long the whole body may take: the engine's own deadline for this size, unless a gate gives another. */
+  bodyMs?: number;
+  /** How long the sender may stay silent: BODY_IDLE_MS, unless a gate gives another. */
+  bodyIdleMs?: number;
 }
 
 export interface PutResult {
@@ -345,12 +353,17 @@ async function isUnchanged(root: string, finalPath: string, req: PutRequest): Pr
   return lookupSha(root, req.path, st.size, st.mtimeMs) === req.sha256;
 }
 
+function boundedBody(req: PutRequest): ReadableStream<Uint8Array> | null {
+  if (req.body === null) return null;
+  return bodyWithin(req.body, { totalMs: req.bodyMs ?? mediaBodyMs(req.size), idleMs: req.bodyIdleMs ?? BODY_IDLE_MS });
+}
+
 async function receive(root: string, req: PutRequest): Promise<string> {
   ensureCopyStateDir(root);
   ensureDirExact(join(root, COPY_STATE_DIR), 'incoming', PRIVATE_DIR_MODE);
   const temp = join(root, INCOMING_DIR, `${randomBytes(12).toString('hex')}.part`);
   try {
-    assertReceived(await writeBody(temp, req.body, req.size), req);
+    assertReceived(await writeBody(temp, boundedBody(req), req.size), req);
     return temp;
   } catch (error) {
     await rm(temp, { force: true });
@@ -644,7 +657,8 @@ async function describePage(root: string, page: Listed[]): Promise<{ entries: Ma
 
 interface Child {
   name: string;
-  kind: 'dir' | 'file' | 'irregular';
+  /** `misnamed`: a name that is not valid UTF-8, so no path spells this entry (a directory included). */
+  kind: 'dir' | 'file' | 'irregular' | 'misnamed';
 }
 
 /** A directory sorts as `name/`, so the depth-first order IS the full-path string order. */
@@ -662,17 +676,37 @@ function isReservedTopLevel(rel: string, name: string): boolean {
   return rel === '' && (RESERVED_TOP_LEVEL as readonly string[]).includes(name);
 }
 
+/**
+ * Which of `names` (as readdir decoded them) are not the entry's own name: U+FFFD stands for bytes
+ * that are not UTF-8. A name that really holds U+FFFD is in `raw` byte for byte, once.
+ */
+export function misnamedEntries(names: readonly string[], raw: readonly Uint8Array[]): boolean[] {
+  const real = new Set(raw.map(bytes => ({ bytes, text: Buffer.from(bytes).toString('utf8') })).filter(({ bytes, text }) => Buffer.from(text, 'utf8').equals(bytes)).map(({ text }) => text));
+  return names.map(name => name.includes('\uFFFD') && !real.delete(name));
+}
+
+/** The raw names are read only when a decoded one is in doubt. */
+async function kindsOf(dir: string, dirents: readonly Dirent[]): Promise<Child['kind'][]> {
+  const names = dirents.map(d => d.name);
+  const doubted = names.some(name => name.includes('\uFFFD'));
+  const misnamed = doubted ? misnamedEntries(names, await readdir(dir, { encoding: 'buffer' })) : [];
+  return dirents.map((d, i) => (misnamed[i] === true ? 'misnamed' : childKind(d)));
+}
+
 async function children(root: string, rel: string): Promise<Child[]> {
+  const dir = rel === '' ? root : join(root, rel);
+  let kinds: Child['kind'][];
   let dirents: Dirent[];
   try {
-    dirents = await readdir(rel === '' ? root : join(root, rel), { withFileTypes: true });
+    dirents = await readdir(dir, { withFileTypes: true });
+    kinds = await kindsOf(dir, dirents);
   } catch (error) {
     if (errnoOf(error) === 'ENOENT') return [];
     throw error;
   }
   return dirents
-    .filter(d => !isReservedTopLevel(rel, d.name))
-    .map(d => ({ name: d.name, kind: childKind(d) }))
+    .map((d, i) => ({ name: d.name, kind: kinds[i] as Child['kind'] }))
+    .filter(child => !isReservedTopLevel(rel, child.name))
     .sort((a, b) => (sortKey(a) < sortKey(b) ? -1 : sortKey(a) > sortKey(b) ? 1 : 0));
 }
 
@@ -685,7 +719,7 @@ interface WalkOut {
   /** Addressable leaves, path order; the page limit counts these only (the walk stops at limit + 1). */
   listed: Listed[];
   limit: number;
-  /** Leaves outside the shared grammar met before the page's last leaf (never a cursor). Tallied, never listed whole. */
+  /** Leaves outside the shared grammar, and misnamed entries, met before the page's last leaf (never a cursor). Tallied, never listed whole. */
   onPage: UnaddressableTally;
   /** …and after it: on this page only if no further leaf follows, else the next page's. */
   pastLast: UnaddressableTally;
@@ -704,7 +738,7 @@ async function walk(
     const path = rel === '' ? child.name : `${rel}/${child.name}`;
     if (child.kind !== 'dir') {
       if (after !== null && path <= after) continue;
-      if (!addressable(path)) tally(out.listed.length < out.limit ? out.onPage : out.pastLast, path);
+      if (child.kind === 'misnamed' || !addressable(path)) tally(out.listed.length < out.limit ? out.onPage : out.pastLast, path);
       else out.listed.push({ path, irregular: hidden || child.kind === 'irregular' });
       continue;
     }

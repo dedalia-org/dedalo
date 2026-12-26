@@ -22,7 +22,9 @@
     never against its author:
 
     - a column (`ddo_map` entry) whose component that user may not read is
-      left out, together with every entry nested under it;
+      left out, together with every entry nested under it. A column that names
+      several sections is kept for the sections where the user may read its
+      component, and left out only if there is none;
     - a section in `sqo.section_tipo` that user may not read is left out. If
       every named section is left out, the preset is not used;
     - if a filter (`fixed_filter`, `filter_by_list`, a filter or order path)

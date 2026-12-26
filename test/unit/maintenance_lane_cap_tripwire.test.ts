@@ -39,11 +39,13 @@ import {
 } from '../../src/core/media/jobs.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { SUPERUSER_ID } from '../../src/core/security/superuser.ts';
-import { admitMaintenanceLane, scheduleBackground } from '../../src/core/tools/background.ts';
+import { __test, scheduleBackground } from '../../src/core/tools/background.ts';
 import type { LoadedTool } from '../../src/core/tools/loader.ts';
 import type { ToolActionSpec, ToolServerModule } from '../../src/core/tools/module.ts';
 import { stripComments } from '../helpers/strip_comments.ts';
 import { writePathSourceFiles } from '../helpers/write_path_corpus.ts';
+
+const { admitMaintenanceLane } = __test;
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 const CATALOGUER = 930_142;

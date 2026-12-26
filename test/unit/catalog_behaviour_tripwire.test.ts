@@ -108,9 +108,9 @@ const BEHAVIOUR_CLAIMS: readonly BehaviourClaim[] = [
 	},
 	{
 		key: 'DEDALO_GEOIP_AUTO_UPDATE',
-		claim: 'the server downloads the IP-to-Country database on first use and refreshes it monthly',
-		performedBy: 'ensureGeoipDb',
-		definedIn: 'src/core/geoip/ensure.ts',
+		claim: 'the server checks the IP-to-Country database at start-up and once a day after that',
+		performedBy: 'startGeoipInit',
+		definedIn: 'src/core/boot/phases/warmup.ts',
 	},
 	{
 		key: 'DEDALO_SLOW_REQUEST_MS',
@@ -123,6 +123,12 @@ const BEHAVIOUR_CLAIMS: readonly BehaviourClaim[] = [
 		claim: 'received error reports older than this many days are pruned',
 		performedBy: 'insertErrorReport',
 		definedIn: 'src/core/error_report/store.ts',
+	},
+	{
+		key: 'DEDALO_ACTIVITY_RETENTION_DAYS',
+		claim: 'the daily prune stops at the first day whose user statistics are not saved yet',
+		performedBy: 'oldestUnsavedActivityDay',
+		definedIn: 'src/core/area_maintenance/user_stats.ts',
 	},
 	{
 		key: 'DEDALO_SINGLE_SESSION',
@@ -171,14 +177,12 @@ const BEHAVIOUR_CLAIMS: readonly BehaviourClaim[] = [
 	},
 	{
 		key: 'ONTOLOGY_SERVERS',
-		claim: 'every origin named here is added to the connect-src Content-Security-Policy',
-		performedBy: 'deriveUpdateMasterOrigins',
-		definedIn: 'src/core/api/static_asset.ts',
-		// Module-level derivation: the result feeds CONNECT_SRC -> APP_CSP ->
-		// ENGINE_RESPONSE_HEADERS in the same file, and ENGINE_RESPONSE_HEADERS is what server.ts
-		// puts on responses. Nobody CALLS the deriver across a file boundary, so the
-		// plain caller rule would fire on code that is demonstrably live.
-		wiredInto: 'ENGINE_RESPONSE_HEADERS',
+		// Its earlier row (connect-src carried these origins) went with the behaviour: the
+		// browser asks no update master (owner decision 14, 6f51275662), and the prose
+		// never says it does.
+		claim: 'the servers listed here are where the ontology updates come from',
+		performedBy: 'resolveUpdateTarget',
+		definedIn: 'src/core/ontology/ontology_update_target.ts',
 	},
 	{
 		key: 'DEDALO_RECONCILE_SCHEDULER_ENABLED',
@@ -216,6 +220,13 @@ const BEHAVIOUR_CLAIMS: readonly BehaviourClaim[] = [
 		// source), so a claim performed there is gated exactly like a src/ one.
 		definedIn: 'client/dedalo/core/services/service_upload/js/upload_transport.js',
 	},
+	{
+		key: 'DB_SSLMODE',
+		claim:
+			'psql, pg_dump and pg_restore, the nightly backup included, run with the TLS mode of the engine',
+		performedBy: 'pgClientEnv',
+		definedIn: 'src/core/install/pg_exec.ts',
+	},
 ];
 
 /**
@@ -224,9 +235,10 @@ const BEHAVIOUR_CLAIMS: readonly BehaviourClaim[] = [
  * claiming a behaviour — which means lowering this number in the same change,
  * with the reason in the diff. Measured 2026-08-30: 14 rows; 15 with the
  * reconcile scheduler (S-10); 16 with the export artifacts sweeper (2026-09-23);
- * 17 with the user-stats nightly catch-up (RCZ-143, 2026-12-18).
+ * 17 with the user-stats nightly catch-up (RCZ-143, 2026-12-18); 18 with the
+ * TLS mode of the PostgreSQL programs (RDA-872 class, 2026-12-24).
  */
-const COVERAGE_FLOOR = 17;
+const COVERAGE_FLOOR = 18;
 
 /**
  * LEG B trigger: prose that promises an action the engine takes BY ITSELF —

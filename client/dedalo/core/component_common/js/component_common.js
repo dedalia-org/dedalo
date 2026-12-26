@@ -35,6 +35,7 @@
 *   check_unsaved_data       — prompt/auto-save guard for navigation events.
 *   save_unsaved_components  — sweep all instances (and orphans) and flush pending changed_data.
 *   orphan_unsaved_instance  — keep a dirty instance alive after its row is torn down.
+*   retire_component         — destroy a replaced component, after it has finished writing.
 *   deactivate_components    — click-away handler that deactivates the active component.
 *   is_empty                 — check whether a component instance has no user data.
 *   activate_edit_in_list    — unified inline-or-modal edit entry point for list views.
@@ -70,17 +71,17 @@
 // imports
 	import { clone, dd_console, is_equal, broadcast_record_save } from '../../common/js/utils/index.js'
 	import { event_manager } from '../../common/js/event_manager.js'
-	import { set_before_unload, register_unsaved_instance, deregister_unsaved_instance, reset_unsaved_data, dd_request_idle_callback, get_unsaved_instances, orphaned_unsaved, claim_orphaned_unsaved_writers } from '../../common/js/events.js'
+	import { has_refused_field, set_before_unload, register_unsaved_instance, deregister_unsaved_instance, reset_unsaved_data, get_unsaved_instances, orphaned_unsaved, claim_orphaned_unsaved_writers } from '../../common/js/events.js'
 	import { data_manager } from '../../common/js/data_manager.js'
 	import { get_instance, get_all_instances, get_instance_by_id, delete_instance } from '../../common/js/instances.js'
 	import { set_context_vars, create_source, declared_properties_of, same_occurrence_on_merge, root_caller_chains } from '../../common/js/common.js'
 	import { events_subscription } from './events_subscription.js'
 	import { ui } from '../../common/js/ui.js'
 	import {request_failed, is_api_error, normalize_transport_error, response_data, client_failure, client_refusal, client_skipped} from '../../common/js/api_error.js'
+	import {has_ended} from '../../common/js/lifecycle.js'
 	import { handle_api_error, is_page_identity_revoked, outcome_unknown } from '../../common/js/error_dispatch.js'
 	import { CURRENT_PASSWORD_REQUIRED } from '../../common/js/error_policy.js'
 	import { UNKNOWN_SAVE_REPLAY_WINDOW_MS, is_replayable, never_stored } from '../../common/js/unknown_outcome.js'
-	import { adopt_dedalo_notification } from '../../common/js/utils/notifications.js'
 
 
 
@@ -390,8 +391,11 @@ component_common.prototype.build = async function(autoload=false) {
 		self._build_waiter = (async () => {
 			try {
 				const result = await do_build(self, autoload)
-				// status update
-				self.status = 'built'
+				// status update. Never over 'destroyed': a component destroyed while its
+				// read was on the way stays so (do_build dropped the answer).
+				if (!has_ended(self)) {
+					self.status = 'built'
+				}
 				event_manager.publish('built_' + self.id, self)
 				return result
 			} catch (error) {
@@ -501,6 +505,11 @@ const do_build = async (self, autoload) => {
 				const api_response = await data_manager.request({
 					body : rqo
 				})
+
+				// destroyed while the read was on its way (as build_autoload, common.js)
+				if (has_ended(self)) {
+					return false
+				}
 
 				// server: a failure envelope rejects with its own ApiError (its code tells
 				// a gone tipo from a transport/server failure), not a TypeError on datum.
@@ -870,7 +879,7 @@ const run_save = async function(self, new_changed_data, own) {
 	// (!) A previously FAILED edit (self.failed_changed_data) is sent FIRST, in
 	// the same request: a later successful save must never retire the
 	// registration of an edit that is still not persisted.
-		let changed_data = with_failed_changed_data(self, new_changed_data || self.data.changed_data)
+		let changed_data = without_replaced_slots(self, with_failed_changed_data(self, new_changed_data || self.data.changed_data))
 
 	// check changed_data format
 		// nothing to send is a SKIP; something that is not a changed_data array is
@@ -1017,9 +1026,15 @@ const run_save = async function(self, new_changed_data, own) {
 	// and the user saw orange-then-green instead of the green line alone.
 	// The error branch below re-adds it, so a failed save still flags unsaved data.
 		if (self.node) {
-			self.node.classList.remove('error', 'save_success', 'modified')
+			clear_failure_mark(self.node)
+			self.node.classList.remove('save_success', 'modified')
 			self.node.classList.add('saving')
 		}
+
+	// what THIS request carries, as its own array: the caller may pass the live
+	// data.changed_data (ui.component.deactivate), which set_changed_data mutates in
+	// place — an edit handed over during the request would then read as sent
+		changed_data = [...changed_data]
 
 	// Internal helper: send_data
 		const send_data = async () => {
@@ -1053,7 +1068,6 @@ const run_save = async function(self, new_changed_data, own) {
 
 				// data_manager API request
 					const api_response = await data_manager.request({
-						use_worker		: false,
 						body			: rqo,
 						// this door asks for the password itself (recover_save_error): a page
 						// toast beside that dialog would say it twice. ONLY here: any other
@@ -1161,10 +1175,11 @@ const settle_save_response = async function(self, changed_data, api_response, ow
 			// close the opener's 'saving' (open_window on_blur watch): nothing to refresh
 				broadcast_record_save('failed', self)
 			// restore 'modified': the data is still unsaved, so the orange marker
-			// must come back (it was cleared when the request started)
+			// must come back (it was cleared when the request started). 'save_failed' tells
+			// this 'error' from a value the component refused (ui.component.error)
 			if (self.node) {
 				self.node.classList.remove('saving', 'loading')
-				self.node.classList.add('error', 'modified')
+				self.node.classList.add('error', 'save_failed', 'modified')
 			}
 
 			console.error('component save error:', api_response.error)
@@ -1185,6 +1200,9 @@ const settle_save_response = async function(self, changed_data, api_response, ow
 			// the next save replays it verbatim (replay_unknown_save).
 				keep_unknown_outcome(self, changed_data, api_response)
 
+			// A LINK THE SERVER WILL ALWAYS REFUSE is not an unsent edit (RDA-1775)
+				retire_refused_links(self, changed_data, api_response.error)
+
 			// THE handler. `recovered:true` means the cause is gone (the user
 			// re-logged in, or typed the current password a credential change
 			// asked for — recover_save_error), so the save is worth repeating;
@@ -1192,7 +1210,9 @@ const settle_save_response = async function(self, changed_data, api_response, ow
 			const {recovered} = await recover_save_error(self, api_response.error)
 			if (recovered===true) {
 				// restore styles
-				self.node?.classList.remove('error')
+				if (self.node) {
+					clear_failure_mark(self.node)
+				}
 				// release the concurrency guard BEFORE repeating the call, or the
 				// retry hits the "already saving" short-circuit at the top. The
 				// repeated save publishes its own 'save' event.
@@ -1215,6 +1235,9 @@ const settle_save_response = async function(self, changed_data, api_response, ow
 			if (self.node) {
 				self.node.classList.remove('saving', 'loading')
 			}
+
+			// what is pending NOW, read before the data model is replaced
+				const handed_over = Array.isArray(self.data?.changed_data) ? self.data.changed_data : []
 
 			// Update Data Model
 			// NOTE the save SUCCEEDED; a record missing from the response is a
@@ -1275,18 +1298,35 @@ const settle_save_response = async function(self, changed_data, api_response, ow
 					self.unknown_outcome_save = null
 				}
 				self.failed_changed_data = still_failed.length > 0 ? still_failed : null
-				if (still_failed.length > 0 && self.data) {
-					const current = Array.isArray(self.data.changed_data) ? self.data.changed_data : []
-					self.data.changed_data = [...still_failed, ...current.filter(item => !still_failed.includes(item))]
+
+			// an edit handed over WHILE this save was on the wire (set_changed_data:
+			// the text typed after Save, RDA-873) is not stored either: it moves to
+			// the replaced data model and keeps the instance registered
+				const still_pending = pending_after_save(self, handed_over, changed_data)
+				if (self.data) {
+					const unsent = [...still_failed, ...still_pending.filter(item => !still_failed.includes(item))]
+					// none left = no list at all, as the stored model has it
+					self.data.changed_data = unsent.length > 0 ? unsent : undefined
+				}
+				if (still_pending.length > 0) {
+					self.node?.classList.add('modified')
+				}
+				const nothing_pending = self.failed_changed_data===null && still_pending.length===0
+
+			// the shared datum too, whoever called save() (a sweep, settle(), change_value):
+			// a view rebuilt from it without a read (the graph's Close) showed a value just
+			// stored as missing. AFTER the pending edits above: they are read off self.data
+				if (!self.standalone && self.datum && result) {
+					await self.update_datum(result)
 				}
 
 			// orphan sweep. An orphaned unsaved instance (its row was torn down
 			// while it was dirty, see orphan_unsaved_instance) is released by its
 			// first successful save: out of orphaned_unsaved BEFORE the
 			// deregistration below recomputes the flag, destroyed after this save
-			// completes (end of this function). Never while a never-sent failed
-			// item remains (above): destroying it would drop that edit.
-				if (self.failed_changed_data===null && orphaned_unsaved_writers.delete(self)===true) {
+			// completes (end of this function). Never while an unsent item
+			// remains (above): destroying it would drop that edit.
+				if (nothing_pending && orphaned_unsaved_writers.delete(self)===true) {
 					released_orphan = true
 				}
 
@@ -1295,10 +1335,10 @@ const settle_save_response = async function(self, changed_data, api_response, ow
 			// armed while OTHER components are still dirty. The coarse
 			// instance-less assertion (filter_records/security_access keystroke
 			// guards, which save through this same prototype) is cleared too,
-			// as a completed save always did. NOT while a never-sent failed
-			// item remains (above): its registration is the only thing the
+			// as a completed save always did. NOT while an unsent item
+			// remains (above): its registration is the only thing the
 			// unsaved guard, settle() and the sweep can still see it by.
-				if (self.failed_changed_data===null) {
+				if (nothing_pending) {
 					deregister_unsaved_instance(self)
 					set_before_unload(false)
 				}
@@ -1425,6 +1465,23 @@ export const settle_unknown_save = async function(self) {
 
 
 /**
+* CLEAR_FAILURE_MARK
+* Takes back the red mark of a failed save. (!) Not that of a refused value: while a field
+* shows a text the component did not take, the component stays marked (ui.component.error).
+* @param {HTMLElement} node - The component wrapper
+* @returns {void}
+*/
+export const clear_failure_mark = function(node) {
+
+	node.classList.remove('save_failed')
+	if (!has_refused_field(node)) {
+		node.classList.remove('error')
+	}
+}//end clear_failure_mark
+
+
+
+/**
 * DROP_UNSAVED_EDIT
 * Forgets what the instance still holds to send and its unsaved registration: its record
 * is gone, so the edit has nowhere to go.
@@ -1474,7 +1531,7 @@ const replay_unknown_save = async function(self, new_changed_data, own) {
 		if (!is_replayable(held)) {
 			if (self.node) {
 				self.node.classList.remove('saving', 'loading')
-				self.node.classList.add('error', 'modified')
+				self.node.classList.add('error', 'save_failed', 'modified')
 			}
 			const msg = 'Ignored save. An earlier save of this field has an unknown outcome; reload the page and check the record before editing it again.'
 			console.warn(`[component_common] ${self.model} ${self.tipo}: ${msg}`)
@@ -1490,7 +1547,8 @@ const replay_unknown_save = async function(self, new_changed_data, own) {
 
 	// 3. replay
 		if (self.node) {
-			self.node.classList.remove('error', 'save_success', 'modified')
+			clear_failure_mark(self.node)
+			self.node.classList.remove('save_success', 'modified')
 			self.node.classList.add('saving', 'loading')
 		}
 		broadcast_record_save('saving', self)
@@ -1561,6 +1619,159 @@ const register_failed_save = function(self, changed_data) {
 
 
 /**
+* IS_LASTING_REFUSAL
+* True when the server judged the request itself and would answer the same again: sending
+* it once more cannot succeed. A lost answer, a session, a lock or a busy server is not one.
+*
+* @param {Object|null} error - ApiError
+* @returns {boolean}
+*/
+export const is_lasting_refusal = function(error) {
+
+	if (!is_api_error(error) || error.retryable===true || String(error.code).startsWith('auth.')) {
+		return false
+	}
+
+	return ['caller', 'permission', 'not_found'].includes(error.category) || LINK_REFUSED_CODES.has(error.code)
+}//end is_lasting_refusal
+
+// the codes that judge an inserted locator, whatever else the save carried
+	const LINK_REFUSED_CODES = new Set(['relation.insert_refused', 'relation.target_deleted'])
+
+
+
+/**
+* FORGET_REFUSED_EDITS
+* Takes back edits the server refused for good (is_lasting_refusal) and the user was told
+* about: they are no longer pending, and a link they added leaves the local model. Kept,
+* they would go first in every later save of the field and refuse it whole, and count
+* against its limit (RDA-1775).
+*
+* @param {Object} self - The component instance
+* @param {Array<Object>} items - ChangedDataItem array
+* @returns {void}
+*/
+export const forget_refused_edits = function(self, items) {
+
+	drop_pending_items(self, items)
+	const added = items.filter(item => item?.action==='insert').map(item => item.value)
+	if (Array.isArray(self.data?.entries)) {
+		self.data.entries = self.data.entries.filter(entry => !added.includes(entry))
+	}
+	if (!has_pending_edit(self)) {
+		deregister_unsaved_instance(self)
+		self.node?.classList.remove('modified')
+	}
+}//end forget_refused_edits
+
+
+
+/**
+* RETIRE_REFUSED_LINKS
+* settle_save_response's part of forget_refused_edits: the links (`insert`) of a save that
+* was refused BECAUSE of a link. Only on a component that links records (link_records), whose
+* view draws a link once it is stored; a check box already shows its tick.
+*
+* @param {Object} self - The component instance
+* @param {Array<Object>} changed_data - The items the refused save carried
+* @param {Object} error - its ApiError
+* @returns {void}
+*/
+const retire_refused_links = function(self, changed_data, error) {
+
+	if (typeof self.link_records==='function' && LINK_REFUSED_CODES.has(error?.code)) {
+		forget_refused_edits(self, changed_data.filter(item => item?.action==='insert'))
+	}
+}//end retire_refused_links
+
+
+
+/**
+* RETARGET_UPDATE
+* An `update` built while its slot had no stored item names none (`id` empty, `key` the
+* slot). Once the first save of that slot is answered the item exists: sent as built, the
+* server would APPEND a second one. Returns the item addressed to the stored one, or the
+* item itself when there is nothing to correct.
+*
+* @param {Object} self - The component instance (data.entries = the saved model)
+* @param {Object} item - ChangedDataItem
+* @returns {Object}
+*/
+const retarget_update = function(self, item) {
+
+	if (item?.action!=='update' || !is_unresolved_id(item.id) || !Number.isInteger(item.key)) {
+		return item
+	}
+	// a component whose slots are not the positions of its entries says which one it is
+	const stored = typeof self.stored_entry_of==='function'
+		? self.stored_entry_of(item)
+		: self.data?.entries?.[item.key]
+	const stored_id = stored?.id
+	if (is_unresolved_id(stored_id)) {
+		return item
+	}
+
+	const value = (item.value && typeof item.value==='object' && !Array.isArray(item.value))
+		? {...item.value, id: stored_id}
+		: item.value
+	const retargeted = Object.freeze({...item, id: stored_id, value: value})
+	// the same edit, handed over when it was
+	edit_stamps.set(retargeted, edit_stamp(item))
+
+	return retargeted
+}//end retarget_update
+
+
+
+/**
+* IS_COVERED_BY
+* True when `sent` (stored now) is the last word on what the pending `item` writes: it was
+* not handed over earlier and writes the same thing. Two updates that name no item, one of them
+* without a slot (component_json), are the same unnamed one.
+*
+* @param {Object} item - a pending ChangedDataItem the save did not carry
+* @param {Object} sent - a ChangedDataItem the save carried
+* @returns {boolean}
+*/
+const is_covered_by = function(item, sent) {
+
+	if (edit_stamp(sent) < edit_stamp(item)) {
+		return false
+	}
+	const unnamed = (el) => el.action==='update' && is_unresolved_id(el.id)
+	const same_unnamed = unnamed(item) && unnamed(sent) && !(Number.isInteger(item.key) && Number.isInteger(sent.key))
+
+	return same_unnamed || edits_overlap(item, sent)
+}//end is_covered_by
+
+
+
+/**
+* PENDING_AFTER_SAVE
+* The edits a SUCCESSFUL save leaves to send (RDA-873): those of `handed_over` it neither
+* carried nor covers (is_covered_by), addressed to the item the save created
+* (retarget_update), without the ones that equal what is stored now.
+*
+* @param {Object} self - The component instance, its data and db_data already the saved ones
+* @param {Array<Object>} handed_over - data.changed_data as it was when the answer arrived
+* @param {Array<Object>} sent - the items the save carried
+* @returns {Array<Object>}
+*/
+const pending_after_save = function(self, handed_over, sent) {
+
+	const is_stored = (item) => item.action==='update' && self.data_degraded!==true
+		&& !is_unresolved_id(item.id)
+		&& is_equal(item.value, self.db_data?.entries?.find(entry => entry?.id===item.id) ?? null)
+
+	return handed_over
+		.filter(item => !sent.includes(item) && !sent.some(el => is_covered_by(item, el)))
+		.map(item => retarget_update(self, item))
+		.filter(item => !is_stored(item))
+}//end pending_after_save
+
+
+
+/**
 * WITH_FAILED_CHANGED_DATA
 * The changed_data a save must send: the instance's pending FAILED items
 * (self.failed_changed_data) first, in their order, then the requested ones.
@@ -1586,6 +1797,35 @@ const with_failed_changed_data = function(self, requested) {
 		? [...missing, ...asked]
 		: requested
 }//end with_failed_changed_data
+
+
+
+/**
+* WITHOUT_REPLACED_SLOTS
+* An `update` that names no item is APPENDED by the server, so a refused one resent in front
+* of a newer one of the same empty slot stored the value twice (two texts of one language, two
+* record filters of one section). Only the newer goes; the older leaves the pending sets.
+*
+* @param {Object} self - The component instance
+* @param {Array<Object>|undefined} changed_data - what the save would send, in order
+* @returns {Array<Object>|undefined}
+*/
+const without_replaced_slots = function(self, changed_data) {
+
+	if (!Array.isArray(changed_data)) {
+		return changed_data
+	}
+	const is_slot	= (item) => item?.action==='update' && is_unresolved_id(item.id) && Number.isInteger(item.key)
+	const replaced	= changed_data.filter((item, i) => is_slot(item)
+		&& changed_data.slice(i + 1).some(later => is_slot(later) && later.key===item.key)
+	)
+	if (replaced.length < 1) {
+		return changed_data
+	}
+	drop_pending_items(self, replaced)
+
+	return changed_data.filter(item => !replaced.includes(item))
+}//end without_replaced_slots
 
 
 
@@ -1628,7 +1868,7 @@ const has_pending_edit = function(instance) {
 
 // edit_seq / edit_stamps. The HAND-OVER ORDER of changed_data items, page-wide:
 // an item is stamped the first time the edit-safety code sees it —
-// set_changed_data (the hand-over itself), the save that sends it, an orphaning,
+// set_changed_data and change_value (the hand-over itself), the save that sends it, an orphaning,
 // or a supersession scan. A retry keeps its original stamp, so a resent failed
 // edit is never mistaken for a fresh one (WeakMap: frozen items are fine, and
 // an item that is gone is forgotten).
@@ -2619,6 +2859,10 @@ component_common.prototype.change_value = function(options) {
 	// entry, before any guard or await.
 		self.commit_seq = (Number.isInteger(self.commit_seq) ? self.commit_seq : 0) + 1
 
+	// edit stamp: the hand-over order (a queued call is sent later than an edit
+	// handed over after it: RDA-873)
+		stamp_edit_items(options?.changed_data)
+
 	// the call itself. (!) Kept INLINE (not a separate function): source gates
 	// read the change_value body between its declaration and its end marker
 	// (remove_sentinel_native: pre-flight before apply).
@@ -2638,7 +2882,6 @@ component_common.prototype.change_value = function(options) {
 			}
 
 		// options
-			const changed_data			= options.changed_data
 			const label					= options.label
 			const refresh				= typeof options.refresh!=='undefined' ? options.refresh : false
 			const build_autoload		= typeof options.build_autoload!=='undefined' ? options.build_autoload : false
@@ -2646,13 +2889,18 @@ component_common.prototype.change_value = function(options) {
 
 		// check changed_data valid format: a refusal, never a throw — the door
 		// ALWAYS resolves to an envelope (Q8.1)
-			if (!Array.isArray(changed_data)) {
-				console.error(`[component_common] change_value: changed_data is not an array (${typeof changed_data})`)
+			if (!Array.isArray(options.changed_data)) {
+				console.error(`[component_common] change_value: changed_data is not an array (${typeof options.changed_data})`)
 				// an exit before the try below: hand the queue on, or a call queued
 				// behind this (drained) one would wait forever
 				drain_change_value_pool(self)
 				return client_refusal('invalid_changed_data', 'changed_data is not an array')
 			}
+
+		// changed_data. This call's own array (the caller may pass the live
+		// data.changed_data), its items addressed to what is stored NOW: a call that
+		// waited in the queue was built before the save ahead of it created the item
+			const changed_data = options.changed_data.map(item => retarget_update(self, item))
 
 		// remove dialog. Check the remove dialog (default or sent by caller) user confirmation prevents remove accidentally
 			// UIUX-01: changed_data items are objects ({action, ...}), not strings.
@@ -2755,21 +3003,11 @@ component_common.prototype.change_value = function(options) {
 				const saved_datum = response_data(api_response)
 				if (saved_datum) {
 
-					// reset component changed_data — to the still-failed items when a
-				// failed edit was registered while this save was on the wire
-				// (run_save kept them pending; an empty array would hide them
-				// from save_unsaved_components' changed_data filter)
-					self.data.changed_data = Array.isArray(self.failed_changed_data)
-						? [...self.failed_changed_data]
-						: []
-
-					// update_datum. Force update datum with received API response result
-					// That is necessary for example to allow update maps with ddo.hide items
-					// containing coordinates value
-					// @see component_geolocation tch244
-					if(!self.standalone){
-						await self.update_datum(saved_datum)
-					}
+					// retire what this call saved. (!) Never the whole array: save() left
+					// there what is still to send (a failed edit, or one handed over while
+					// the save was on the wire: settle_save_response)
+					self.data.changed_data = (Array.isArray(self.data.changed_data) ? self.data.changed_data : [])
+						.filter(item => !changed_data.includes(item))
 				}
 
 			// refresh (optional, default is false)
@@ -3313,6 +3551,7 @@ component_common.prototype.set_changed_data = function(changed_data_item) {
 * proceeds.
 *
 * Two-phase approach:
+*  0. Every live editor hands over the text it still debounces (commit_typing).
 *  1. If window.unsaved_data === true, call save_unsaved_components() to auto-save
 *     any component instances that still carry non-empty changed_data. This handles
 *     the common text-area debounce window (500 ms delay before the component marks
@@ -3351,6 +3590,12 @@ export const check_unsaved_data = async function(options={}) {
 	// options
 		const confirm_msg = options.confirm_msg ||
 							(get_label.discard_changes || 'Discard unsaved changes?')
+
+	// text typed in the last half second and not handed over yet (component_text_area,
+	// component_json) counts as unsaved: it is handed over before the flag is read
+		for (const instance of get_all_instances()) {
+			await instance.commit_typing?.()
+		}
 
 	// unsaved_data case
 	// Checks for unsaved components usually happens in component_text_area editions
@@ -3442,13 +3687,14 @@ export const save_unsaved_components = async function() {
 				// save every dirty component, not just the first one (otherwise
 				// later unsaved edits are silently dropped on navigation/unload)
 				await item.save()
-			} else if (orphaned_unsaved.has(item) && item.model!=='component_password') {
+			} else if (orphaned_unsaved.has(item) && item.model!=='component_password' && item.unsaved_draft!==true) {
 				// an orphan with nothing left to send can never be retried, so it
 				// could never leave orphaned_unsaved and would pin the unsaved
 				// guard for the page's life: retire it. (!) Not a password: its
 				// failed edit is registered WITHOUT changed_data on purpose
 				// (register_failed_save) and only its own Save or the user's
-				// discard may end it.
+				// discard may end it. Nor an image with an unsaved drawing
+				// (vector_editor.js update_unsaved_mark), for the same reason.
 				console.warn('[component_common] save_unsaved_components: retiring an orphan with nothing left to send', item.id)
 				retire_orphan(item)
 			}
@@ -3776,18 +4022,41 @@ export const orphan_unsaved_instance = function(instance) {
 
 
 /**
+* RETIRE_COMPONENT
+* THE way to destroy a component that may be an editor on screen, when another one takes
+* its place (RDA-1275): it finishes writing first (settle, the text its editor still
+* debounces included). What cannot be saved now is not destroyed: it stays pending as an
+* orphan. A bare destroy() drops the typed text without a word.
+* @param {Object} instance - the component to take away
+* @param {boolean} [delete_dependencies=false] - destroy its subtree too
+* @returns {Promise<boolean>} true when destroyed, false when kept as an orphan
+*/
+export const retire_component = async function(instance, delete_dependencies=false) {
+
+	if (await component_common.prototype.settle.call(instance)!==true) {
+		orphan_unsaved_instance(instance)
+		return false
+	}
+	await instance.destroy(
+		true, // delete_self
+		delete_dependencies,
+		false // remove_dom
+	)
+
+	return true
+}//end retire_component
+
+
+
+/**
 * DEACTIVATE_COMPONENTS
 * Click-away handler attached to the document (and to section wrappers in edit mode)
 * that deactivates the currently active component when the user clicks outside it.
 *
 * Two code paths:
 *  A. A component is currently active (page_globals.component_active is set):
-*     - If component locking is enabled (DEDALO_LOCK_COMPONENTS === true) and the
-*       component is in edit mode, a background worker request is fired via
-*       dd_request_idle_callback to send a 'blur' lock-state update to the server
-*       (preventing the record from appearing locked to other users after the focus
-*       leaves without an explicit save).
-*     - ui.component.deactivate() is called to visually deactivate the component.
+*     - ui.component.deactivate() is called: it saves, and its 'deactivate_component'
+*       event releases the edit lock (page.js lock_release_handler).
 *  B. No component is active:
 *     - check_unsaved_data() is called to handle the text-area debounce window edge
 *       case where the user clicks outside any component before the debounce timer fires.
@@ -3814,32 +4083,6 @@ export const deactivate_components = function(e) {
 	if (page_globals.component_active) {
 
 		const component_instance = page_globals.component_active
-
-		// lock_component. launch worker
-			if (DEDALO_LOCK_COMPONENTS===true && component_instance.mode==='edit') {
-				dd_request_idle_callback(
-					() => {
-						data_manager.request({
-							use_worker	: true,
-							body		: {
-								dd_api			: 'dd_utils_api',
-								action			: 'update_lock_components_state',
-								prevent_lock	: true,
-								options			: {
-									component_tipo	: component_instance.tipo,
-									section_tipo	: component_instance.section_tipo,
-									section_id		: component_instance.section_id,
-									action			: 'blur' // delete_user_section_locks | blur | focus
-								}
-							}
-						})
-						.then(function(api_response) {
-							// the operator's banner: adopted from a SUCCESS answer only (RCY-295)
-							adopt_dedalo_notification(api_response)
-						})
-					}
-				)
-			}
 
 		// deactivate
 			ui.component.deactivate(component_instance)

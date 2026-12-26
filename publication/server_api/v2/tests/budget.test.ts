@@ -30,36 +30,34 @@
  * test/unit/publication_bounds_tripwire.test.ts, which only READS these files.
  */
 
-import { describe, test, expect, afterEach, beforeEach } from 'bun:test';
-
-import { tools, handleToolCall } from '../src/mcp/tools';
-import * as validators from '../src/validators';
-import {
-  BOUNDED_PARAMETERS,
-  mcpBounded,
-  clampLimit,
-  clampOffset,
-  listRecordsQuerySchema,
-  fulltextQuerySchema,
-  fragmentsQuerySchema,
-  avFragmentsQuerySchema,
-  avIndexationParamsSchema,
-  recordIdSchema,
-} from '../src/validators';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { dbNames, envBoolean, environmentSchema, resolveTrustProxy } from '../src/config';
 import {
   MAX_LIMIT,
-  MAX_RESOLVE_KEYS,
   MAX_QUERIES_PER_REQUEST,
+  MAX_RESOLVE_KEYS,MAX_RESOLVE_ROWS 
 } from '../src/constants';
 import { __setTestDbExecute } from '../src/db/pool';
 import { executeQuery } from '../src/db/query-builder';
-import { fulltextSearch } from '../src/services/search.service';
-import { parseRelationMap, parseInverseRelationMap, resolveRelations } from '../src/services/resolve.service';
-import { withRequestBudget, chargeQuery, currentBudgetSpent } from '../src/security/request-budget';
-import { clientIp, setSocketIp } from '../src/security/client-ip';
-import { environmentSchema, envBoolean, resolveTrustProxy, dbNames } from '../src/config';
-import { MAX_RESOLVE_ROWS } from '../src/constants';
 import { BudgetExceededError, ValidationError } from '../src/errors';
+import { handleToolCall, tools } from '../src/mcp/tools';
+import { clientIp, setSocketIp } from '../src/security/client-ip';
+import { chargeQuery, currentBudgetSpent, withRequestBudget } from '../src/security/request-budget';
+import { parseInverseRelationMap, parseRelationMap, resolveRelations } from '../src/services/resolve.service';
+import { fulltextSearch } from '../src/services/search.service';
+import * as validators from '../src/validators';
+import {
+  avFragmentsQuerySchema,
+  avIndexationParamsSchema,
+  BOUNDED_PARAMETERS,
+  clampLimit,
+  clampOffset,
+  fragmentsQuerySchema,
+  fulltextQuerySchema,
+  listRecordsQuerySchema,
+  mcpBounded,
+  recordIdSchema,
+} from '../src/validators';
 
 /**
  * A table name OF THIS GATE'S OWN. bun runs every test file in one process and the schema
@@ -87,6 +85,7 @@ const OVER_CAP: Record<string, unknown> = {
   tc_out: -1,
   section_tipo: 'x'.repeat(65),
   component_tipo: 'x'.repeat(65),
+  lang: 'en', // RDA-514: no `lg-xxx` code; it matched nothing, silently, at the MCP door
 };
 
 const WITHIN_CAP: Record<string, unknown> = {
@@ -102,6 +101,7 @@ const WITHIN_CAP: Record<string, unknown> = {
   tc_out: 12.5,
   section_tipo: 'rsc167',
   component_tipo: 'rsc36',
+  lang: 'lg-eng',
 };
 
 // Arguments a tool needs beyond the bounded one under test, so that a call which is NOT
@@ -451,6 +451,17 @@ describe('client identity under a spoofed forwarding header (PUB-09)', () => {
     expect(clientIp(req, true, 2)).toBe('198.51.100.4');
     // Declaring more hops than the chain can prove: not believed at all.
     expect(clientIp(req, true, 9)).toBe('127.0.0.1');
+  });
+
+  test('a forwarded entry carrying a port is its address, whatever the port (RDA-575)', () => {
+    expect(clientIp(asDeliveredByProxy(null, '203.0.113.9:51234'), true)).toBe('203.0.113.9');
+    expect(clientIp(asDeliveredByProxy(null, '203.0.113.9:80'), true)).toBe('203.0.113.9');
+    expect(clientIp(asDeliveredByProxy(null, '[2001:db8::1]:443'), true)).toBe('2001:db8::1');
+    expect(clientIp(asDeliveredByProxy(null, '[2001:db8::1]'), true)).toBe('2001:db8::1');
+    expect(clientIp(asDeliveredByProxy(null, '2001:db8::1'), true)).toBe('2001:db8::1');
+    for (const junk of ['203.0.113.9:', '203.0.113.9:x', '1.2.3:80', '[203.0.113.9]:80', '[2001:db8::1]x']) {
+      expect(clientIp(asDeliveredByProxy(null, junk), true)).toBe('127.0.0.1');
+    }
   });
 
   test('X-Real-IP is not an identity in either mode (Apache never sets it)', () => {

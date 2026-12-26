@@ -16,6 +16,9 @@
  *    A needed key that the record lacks REFUSES, naming it, so the update stops before
  *    anything is brought up.
  *
+ * The request-body limits are the ones `.dedalo.env` records (DEDALO_PROXY_BODY_LIMITS,
+ * RDA-883), handed over beside the record; none recorded = the defaults, as at install.
+ *
  * The render is the install's own (renderStackNginx), stamp included: the same plan
  * gives the same stamp, which is how the updater tells the installer's file from a
  * hand-written one.
@@ -30,12 +33,36 @@ import { pathsFor } from '../layout.ts';
 import { OS_ROWS, osRowById } from '../os_support.ts';
 import { hostRefuse } from '../refuse.ts';
 import { bunPinOf } from '../source.ts';
+import {
+	bodyCapsOfLimits,
+	DEFAULT_BODY_CAPS,
+	type EngineBodyCaps,
+	PROXY_LIMITS_KEY,
+	parseProxyBodyLimits,
+} from '../web/body_limits.ts';
 import { renderStackNginx } from './files.ts';
 
 /** What the updater feeds the renderer: the install record's two files, parsed. */
 export interface StackRecord {
 	readonly plan: PlanFile | null;
 	readonly state: InstallState | null;
+	/** DEDALO_PROXY_BODY_LIMITS as .dedalo.env holds it; empty or absent: the defaults. */
+	readonly body_limits?: string | null;
+}
+
+/** The caps that render the recorded limits; a record no cap gives is refused, never guessed. */
+function recordedBodyCaps(record: StackRecord): EngineBodyCaps {
+	const text = record.body_limits ?? '';
+	if (text === '') return DEFAULT_BODY_CAPS;
+	const limits = parseProxyBodyLimits(text);
+	const caps = limits === null ? null : bodyCapsOfLimits(limits);
+	if (caps === null) {
+		hostRefuse(
+			'install.state_conflict',
+			`${PROXY_LIMITS_KEY} in .dedalo.env is '${text}', not api=<bytes>,upload=<bytes> with each limit a whole number of MiB (2 or more) — Maintenance > Check config names the values`,
+		);
+	}
+	return caps;
 }
 
 /** The record's plan, refused unless it is intact and a docker route's. */
@@ -80,15 +107,19 @@ function siteFor(
 	facts: HostPlanCtx['facts'],
 	answers: HostPlanCtx['answers'],
 	source: string,
+	bodyCaps: EngineBodyCaps,
 ): string {
-	return renderStackNginx({
-		plan,
-		answers,
-		facts,
-		row: facts.os === null ? (OS_ROWS[0] as (typeof OS_ROWS)[number]) : osRowById(facts.os),
-		paths: pathsFor(answers, bunPinOf(source), facts),
-		source,
-	});
+	return renderStackNginx(
+		{
+			plan,
+			answers,
+			facts,
+			row: facts.os === null ? (OS_ROWS[0] as (typeof OS_ROWS)[number]) : osRowById(facts.os),
+			paths: pathsFor(answers, bunPinOf(source), facts),
+			source,
+		},
+		bodyCaps,
+	);
 }
 
 /** Another value of the same kind as `value` — what the dependence probe renders with. */
@@ -134,7 +165,8 @@ export function renderRecordedStackSite(record: StackRecord, source: string): st
 	const plan = intactDockerPlan(record);
 	const facts = frozenFacts(record);
 	const answers = normalizeInstallAnswers(plan.answers as Record<string, unknown>).answers;
-	const render = (given: HostPlanCtx['answers']) => siteFor(plan, facts, given, source);
+	const caps = recordedBodyCaps(record);
+	const render = (given: HostPlanCtx['answers']) => siteFor(plan, facts, given, source, caps);
 	const site = render(answers);
 	const added = Object.keys(answers).filter((key) => !(key in plan.answers));
 	const needed = added.filter((key) => siteNeeds(key, site, render, answers));

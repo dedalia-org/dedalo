@@ -20,9 +20,13 @@
  */
 
 import { TOOL_OPEN_AS_VALUES, type ToolOpenAs } from '../../src/core/tools/types.ts';
+import { SITEBUILDER_SCREENS, type ToolScreen } from './sitebuilder_screens.ts';
 
 /** The phone floor — equal to `@min_target_viewport` in vars.less (pinned by the tripwire). */
 export const PHONE_VIEWPORT = { width: 360, height: 740 } as const;
+
+/** The desk a tool with `screens` is judged on too: nothing off the page, nothing covered. */
+export const DESKTOP_VIEWPORT = { width: 1400, height: 900 } as const;
 
 /** Minimum hit target (WCAG 2.5.5) — equal to `@phone_hit_target` in tool_responsive.less. */
 export const PHONE_HIT_TARGET_PX = 44;
@@ -118,7 +122,18 @@ export type ToolPhoneProbe =
 			as?: 'door_reader';
 	  }
 	/** a launcher's own exported open function, called as its button does */
-	| { kind: 'module'; url: string; module: string; fn: string; root?: string };
+	| {
+			kind: 'module';
+			url: string;
+			module: string;
+			fn: string;
+			root?: string;
+			/**
+			 * What the opened tool is walked through, each screen judged on its own at the
+			 * phone's size and again at DESKTOP_VIEWPORT. Without it only its first paint is.
+			 */
+			screens?: readonly ToolScreen[];
+	  };
 
 /**
  * The AI capability the run PINS instead of borrowing it from the machine
@@ -280,16 +295,16 @@ export const PHONE_CASES: Record<string, ToolPhoneProbe> = {
 	tool_print: test3Section(),
 	tool_propagate_component_data: test3('test88', 'component_check_box'),
 	tool_qr: { kind: 'button', section: 'test7007', button: 'test7151', build: 'test7007' },
-	// the probe reaches the 'not configured' state (no site-builder daemon on the
-	// suite); the 3-pane workspace stacks to one column below @width_break_point_0
-	// (tool_sitebuilder.less) — judged when a daemon is available
+	// the run pairs its server with a stand-in daemon and judges each screen of the
+	// workspace (sitebuilder_screens.ts); 'not configured' on screen is red
 	tool_sitebuilder: {
 		kind: 'module',
 		url: 'tipo=test3&mode=list&menu=false',
 		module:
 			'/dedalo/core/area_maintenance/widgets/site_builder_status/js/render_site_builder_status.js',
 		fn: 'open_site_builder',
-		root: 'div.tool_sitebuilder',
+		root: 'div.wrapper_tool.tool_sitebuilder',
+		screens: SITEBUILDER_SCREENS,
 	},
 	tool_tc: {
 		caller: {

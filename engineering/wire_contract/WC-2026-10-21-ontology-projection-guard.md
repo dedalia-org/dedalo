@@ -20,13 +20,11 @@
     scopes the whole query to that axis, so every matched row is a record of `<section_tipo>`
     and its id is read under it (on `ontology35`, as a registry id). A sqo with
     `children_recursive: true` is REFUSED on both routes (`request.invalid_options`,
-    `a children_recursive sqo cannot scope this action: …`), nothing written: the search layer
-    merges descendant ids of ANY section into one section_id list the axis then scopes
-    (`src/core/search/sql_assembler.ts` childrenRecursiveFilter), so it would select same-id
-    records of `<section_tipo>` the caller never chose and lose the real descendants
-    (measured: `zzgua0/1` with descendant `zzgub0/8` matches `zzgua0/8`). Projection of
-    descendants under their OWN sections is NOT delivered; it needs the assembler to return
-    them per section (open, outside this entry).
+    `a children_recursive sqo cannot scope this action: …`), nothing written: the search
+    answers the descendants of `<section_tipo>` only, so those in other sections would be left
+    out without a word (until 2026-12-23 it also matched same-id records of `<section_tipo>`,
+    RDA-590). Projection of descendants under their OWN sections is NOT delivered (open,
+    outside this entry).
   - **Per record:** a record parsing into another namespace is an error line
     (`<x>0/<id> declares tld '<y>' (parses to '<tipo>'), not '<x>' — nothing written`); the
     rest of the batch still runs (partial success, unchanged); a batch where every record

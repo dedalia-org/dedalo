@@ -3,12 +3,12 @@
  * carry (D8), the ONE way a release directory comes into being, and the ONE way `current`
  * moves.
  *
- *   <STATE_ROOT>/publication_api/<api>/
+ *   v1: <STATE_ROOT>/publication_api/v1/ — v2: config.V2_ROOT, never under the site's home
  *     releases/<id>/     extracted, immutable releases (id = RELEASE_ID, D9), each holding
  *                        its BUNDLE_SHA_FILE record
- *     shared/            state outside the code (D8 links for v1, v2.env for v2)
+ *     shared/            v1 only: its configuration (D8 links). v2's is config.V2_ENV_FILE, under /etc
  *     staging/<tmp>/     where a bundle is extracted before it is a release
- *     current -> releases/<id>   RELATIVE symlink; the web server / unit read through it
+ *     links/current -> ../releases/<id>   RELATIVE symlink; the web server / unit read through it
  *
  * THE INSTALL FLOW (install.ts, serialized per API): createStaging → extractBundle(…,
  * reservedBundlePaths(api)) → sha check → per-API prep → commitStaging into releases/<id>
@@ -20,6 +20,9 @@
  * `rename(2)`-ing it over: a reader sees the old target or the new one, never no link.
  * A crash leaves at worst a `.current.*.tmp` link and a `staging/*` dir, both swept by the
  * next `createStaging` — never a half-pointed `current`.
+ *
+ * DURABILITY. A committed release, its record and `current` are forced to disk in that order
+ * (durable.ts): after a power cut a record never vouches for files that are not there.
  *
  * SERIALIZATION. `promote` and `pruneReleases` run under one in-process lock per API, so
  * two concurrent promotes report a consistent `from → to` chain (the audit records it) and
@@ -34,10 +37,11 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { existsSync, constants as FS, lstatSync, readdirSync, readlinkSync } from 'node:fs';
+import { existsSync, constants as FS, lstatSync, readdirSync, readFileSync, readlinkSync } from 'node:fs';
 import { lstat, mkdir, mkdtemp, open, readdir, rename, rm, symlink, utimes } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { config } from '../config';
+import { syncDir, syncTree } from './durable';
 import { type ApiName, type BundleLimits, DEFAULT_MAX_PATH_LENGTH } from './ustar';
 
 /**
@@ -50,6 +54,7 @@ import { type ApiName, type BundleLimits, DEFAULT_MAX_PATH_LENGTH } from './usta
  */
 export const RELEASE_ID = /^\d+(\.\d+){1,3}_[0-9a-f]{7}(-unreleased)?$/;
 const UNRELEASED_ID = /-unreleased$/;
+export const SHA256_HEX = /^[0-9a-f]{64}$/;
 
 /** The kind a release id spells (only meaningful for an id RELEASE_ID accepts). */
 export function releaseKind(id: string): 'verified' | 'unreleased' {
@@ -59,6 +64,7 @@ export function releaseKind(id: string): 'verified' | 'unreleased' {
 export interface ApiLayout {
   root: string;
   releases: string;
+  /** The directory of the API's configuration: v1's own `shared/`, v2's under /etc (config.V2_ENV_FILE). */
   shared: string;
   links: string;
   current: string;
@@ -77,9 +83,7 @@ export const V1_CONFIG_DIR = 'config_api';
 export const V1_SHARED_CONFIG = 'server_config_api.php';
 export const V1_SHARED_HEADERS = 'server_config_headers.php';
 
-/** v2's environment, outside every release: the unit's EnvironmentFile= and the scratch boot read it. */
-export const V2_SHARED_ENV = 'v2.env';
-/** Bun auto-loads these from the release cwd; v2's env comes from `shared/v2.env` only. */
+/** Bun auto-loads these from the release cwd; v2's env comes from config.V2_ENV_FILE (the unit's EnvironmentFile=) only. */
 export const V2_ENV_FILES: readonly string[] = Object.freeze([
   '.env',
   '.env.local',
@@ -129,12 +133,12 @@ const DIR_MODE = 0o755;
 const TMP_LINK = /^\.current\..+\.tmp$/;
 
 export function apiLayout(api: ApiName): ApiLayout {
-  const root = join(config.STATE_ROOT, 'publication_api', api);
+  const root = api === 'v2' ? config.V2_ROOT : join(config.STATE_ROOT, 'publication_api', api);
   const links = join(root, 'links');
   return {
     root,
     releases: join(root, 'releases'),
-    shared: join(root, 'shared'),
+    shared: api === 'v2' ? dirname(config.V2_ENV_FILE) : join(root, 'shared'),
     links,
     current: join(links, 'current'),
     staging: join(root, 'staging'),
@@ -163,11 +167,14 @@ async function realDir(path: string): Promise<void> {
   if (st.isSymbolicLink() || !st.isDirectory()) throw new ReleaseStoreError('not_a_directory', path);
 }
 
-/** Creates (or proves) every directory of the layout, one level at a time, never through a link. */
+/**
+ * Creates (or proves) every directory of the layout, one level at a time, never through a link. What
+ * holds the tree is the provisioner's to make; v2's configuration directory is root's alone.
+ */
 export async function ensureLayout(api: ApiName): Promise<ApiLayout> {
   const l = apiLayout(api);
-  await realDir(join(config.STATE_ROOT, 'publication_api'));
-  for (const p of [l.root, l.releases, l.shared, l.staging, l.links]) await realDir(p);
+  await realDir(dirname(l.root));
+  for (const p of [l.root, l.releases, ...(api === 'v1' ? [l.shared] : []), l.staging, l.links]) await realDir(p);
   return l;
 }
 
@@ -203,7 +210,7 @@ export function releaseExists(api: ApiName, id: string): boolean {
   return releaseDirState(api, id) === 'dir';
 }
 
-/** Release ids, newest (most recently promoted/committed) first. Non-matching names are not ours. */
+/** Release ids, newest (most recently served or committed) first. Non-matching names are not ours. */
 export function listReleases(api: ApiName): string[] {
   const { releases } = apiLayout(api);
   let names: string[];
@@ -251,16 +258,35 @@ export function currentRelease(api: ApiName): string | null {
   return id;
 }
 
+/** The sha256 `releases/<id>` is recorded under, or null: absent, or not one (an empty file a power cut left proves nothing). */
+export function recordedSha(api: ApiName, id: string): string | null {
+  try {
+    const text = readFileSync(join(apiLayout(api).releases, id, BUNDLE_SHA_FILE), 'utf8').trim();
+    return SHA256_HEX.test(text) ? text : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The release a rollback returns to: the last one that served before `current`. Only a recorded one: a
+ * directory without its record is an install that never finished, and the next operation sweeps it. The
+ * engine sends no bundle for the release named here (RDA-837).
+ */
 export function previousRelease(api: ApiName): string | null {
   const cur = currentRelease(api);
-  return listReleases(api).find((id) => id !== cur) ?? null;
+  return listReleases(api).find((id) => id !== cur && recordedSha(api, id) !== null) ?? null;
 }
 
 /** Mode of a committed `releases/<id>` root (its entries are normalized by extractBundle). */
 const RELEASE_DIR_MODE = 0o755;
 
-/** Stamps `releases/<id>` newer than every other release (monotonic, even within one ms). */
-async function stampNewest(api: ApiName, id: string): Promise<void> {
+/**
+ * Stamps `releases/<id>` newer than every other release (monotonic, even within one ms). The order is what
+ * a rollback and the prune go by, so a swap does not move it: the caller of promote() stamps once the
+ * release is proved live, and one that was refused keeps its place (RDA-851).
+ */
+export async function stampNewest(api: ApiName, id: string): Promise<void> {
   const { releases } = apiLayout(api);
   let newest = 0;
   for (const other of listReleases(api)) {
@@ -307,27 +333,63 @@ export async function commitStaging(api: ApiName, stagedDir: string, releaseId: 
   } finally {
     await h.close();
   }
+  // On disk BEFORE it has a release's name (RDA-436); the name itself after.
+  await syncTree(staged);
   await rename(staged, join(l.releases, releaseId));
+  await syncDir(l.releases);
   await stampNewest(api, releaseId);
 }
 
-/** Points `current` at `releases/<id>`: temp symlink (relative target) + rename over `current`. */
+/** `current` → `releases/<id>`: a temp symlink (relative target) renamed over it. */
+async function pointCurrent(l: ApiLayout, releaseId: string): Promise<void> {
+  const tmp = join(l.links, `.current.${process.pid}.${randomUUID()}.tmp`);
+  await symlink(`../releases/${releaseId}`, tmp);
+  try {
+    await rename(tmp, l.current);
+  } catch (err) {
+    await rm(tmp, { force: true });
+    throw err;
+  }
+}
+
+/**
+ * Points `current` at `releases/<id>`, durably. A swap that cannot be made durable is taken back
+ * before the error goes out: a promote that threw left `current` where it was, never on a release
+ * nobody will prove (its caller only sees the throw).
+ */
 export async function promote(api: ApiName, releaseId: string): Promise<{ from: string | null; to: string }> {
   assertReleaseId(releaseId);
   return withApiLock(api, async () => {
     const l = await ensureLayout(api);
     if (releaseDirState(api, releaseId) === 'absent') throw new ReleaseStoreError('unknown_release', releaseId);
     const from = currentRelease(api);
-    const tmp = join(l.links, `.current.${process.pid}.${randomUUID()}.tmp`);
-    await symlink(`../releases/${releaseId}`, tmp);
+    await pointCurrent(l, releaseId);
     try {
-      await rename(tmp, l.current);
+      await syncDir(l.links);
     } catch (err) {
-      await rm(tmp, { force: true });
+      await (from === null ? rm(l.current, { force: true }) : pointCurrent(l, from));
       throw err;
     }
-    await stampNewest(api, releaseId);
     return { from, to: releaseId };
+  });
+}
+
+/**
+ * `current` put back on the release a refused one replaced. Unlike `promote` it stays where it was put
+ * when the disk does not sync: taking THIS back would leave the refused release serving. The answer says
+ * why it is not durable, null when it is.
+ */
+export async function restoreCurrent(api: ApiName, releaseId: string): Promise<string | null> {
+  assertReleaseId(releaseId);
+  return withApiLock(api, async () => {
+    const l = await ensureLayout(api);
+    await pointCurrent(l, releaseId);
+    try {
+      await syncDir(l.links);
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
   });
 }
 

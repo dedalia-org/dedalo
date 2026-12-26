@@ -9,7 +9,8 @@
  *   row    = each column's cellToText in end.columns order; a column the row
  *            does not carry is an empty field (the client's sparse-cell rule)
  *   CSV    = ';'-separated, EVERY field double-quoted, '"' doubled
- *   TSV    = TAB-separated, unquoted, every run of [\t\n\r] collapsed to ' '
+ *   TSV    = TAB-separated, every run of [\t\n\r] collapsed to ' ', unquoted except a
+ *            field that opens with '"' (tsvCell)
  *
  * THE FORMULA RULE IS THE ENGINE'S, imported, never re-typed:
  * `neutralizeSpreadsheetFormula` (src/core/files/spreadsheet_formula.ts — the same

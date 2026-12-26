@@ -11,10 +11,14 @@
 
 import { describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { provisionExec } from '../src/exec';
 import type { InitExec, ProvisionExec } from '../src/provision/exec_contract';
 import { compare } from '../src/provision/init/compare';
 import { MARIADB_UNIT_NAMES } from '../src/provision/init/constants';
-import { completeDraft } from '../src/provision/init/draft';
+import { completeDraft, homeCannotBeRoot } from '../src/provision/init/draft';
+import { initHostIo } from '../src/provision/init/host_io';
 import { hasControl } from '../src/provision/init/item_rules';
 import type { DeclaredPorts, ObserveFs, ObservePorts } from '../src/provision/init/observe';
 import {
@@ -38,6 +42,7 @@ import { parseDeclaration } from '../src/provision/schema';
 import { HOME_TRAVERSE_TYPE } from '../src/provision/selinux';
 import { fixture } from './fixtures/init/load';
 import { compareCtx } from './fixtures/init_drafts';
+import { freshScratch } from './fixtures/instance';
 
 type AnyExec = ProvisionExec & InitExec;
 type Handlers = Partial<Record<keyof AnyExec, (...args: never[]) => unknown>>;
@@ -128,6 +133,9 @@ function ports(host: FakeHost): ObservePorts {
         const bytes = new TextEncoder().encode(text);
         const facts = host.entries.get(path) ?? FILE();
         return { bytes, uid: facts.uid, gid: facts.gid, mode: facts.mode, sha: createHash('sha256').update(bytes).digest('hex') };
+      },
+      readFoundFile(path) {
+        return { ...this.readOperatorFile(path), links: 1 };
       },
     },
     exec: fakeExec(host.handlers, host.calls),
@@ -236,7 +244,7 @@ function elHost(release: 'rocky9' | 'rocky10' = 'rocky9'): FakeHost {
       name === 'httpd_use_fusefs'
         ? r('', 1, fixture('typed/selinux/getsebool_unknown_stderr.txt'))
         : r(`${name} --> ${name === 'httpd_can_network_relay' || name === 'httpd_graceful_shutdown' ? 'on' : 'off'}\n`),
-    semanageLocal: (kind: string) => r(fixture(kind === 'fcontext' ? 'typed/selinux/fcontext_local_ours.txt' : 'typed/selinux/port_local_ours.txt')),
+    semanageLocal: (kind: string) => r(kind === 'fcontext' ? fixture('typed/selinux/fcontext_local_ours.txt') : `${fixture('typed/selinux/port_local_ours.txt').trimEnd()}\nhttp_port_t                    tcp      8000-8100\n`),
     semanagePortList: () => r(c('semanage_port_l.txt')),
     selinuxLabel: (paths: readonly string[]) =>
       r(
@@ -291,6 +299,46 @@ describe('observeHostWide — EL 10 unit sandboxes as the RHEL 10.2 drill VM mea
 
   test('polkit.service sandboxed (ProtectSystem=strict, User=polkitd) is still the running polkit 125', () => {
     expect(facts.polkit).toEqual({ version: 125, state: 'running' });
+  });
+});
+
+// RDA-819: the REAL door over a scratch tree, `site/` 0775 as another site's own tree is.
+describe('a vhost file another account could swap: a fact of that file, never the end of discovery', () => {
+  const S_LINE = 'port 443 namevhost 172.17.0.5 (/etc/httpd/conf.d/ssl.conf:40)';
+  async function observed(serverName: string, file = 'vhost.conf') {
+    const root = await freshScratch('ifound');
+    chmodSync(root, 0o755);
+    const path = join(root, 'www/site/conf', file);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(join(dirname(path), 'vhost.conf'), `<VirtualHost *:443>\n  ServerName ${serverName}\n  SSLEngine on\n</VirtualHost>\n`);
+    chmodSync(join(root, 'www/site'), 0o775);
+    const host = elHost();
+    put(host, path, null);
+    host.entries.set(join(root, 'www/site'), DIR(0, 0o775));
+    const s = fixture('captured/rocky9/apache_S.txt').replace(S_LINE, `port 443 namevhost ${serverName} (${path}:1)`);
+    expect(s).toContain(path);
+    host.handlers.apacheVhosts = () => r('', 0, s);
+    const base = ports(host);
+    const uid = process.getuid?.() ?? 0;
+    const real = initHostIo(provisionExec(), { trustRoot: root, rootUid: uid });
+    const io = { ...base.io, readFoundFile: (at: string) => (at.startsWith(root) ? real.readFoundFile(at) : base.io.readFoundFile(at)) };
+    return { root, vhosts: observeHostWide(EL_DRAFT, { ...base, io }).web.vhosts };
+  }
+  const OURS = '/etc/httpd/conf.d/museum.org-le-ssl.conf';
+
+  test("another site's: read, and no part of this install", async () => {
+    expect((await observed('other.org')).vhosts.map(vhost => vhost.file)).toEqual([OURS]);
+  });
+
+  test("the site's own: reported with who could swap it, for compare's by-hand lines", async () => {
+    const { root, vhosts } = await observed('museum.org');
+    expect(vhosts).toHaveLength(2);
+    expect(vhosts[1]?.fileTrust.join('; ')).toContain(`'${join(root, 'www/site')}' (above`);
+  });
+
+  test("a file that cannot be read stops the run only when it is the site's", async () => {
+    expect((await observed('other.org', 'gone.conf')).vhosts.map(vhost => vhost.file)).toEqual([OURS]);
+    await expect(observed('museum.org', 'gone.conf')).rejects.toThrow('cannot open it (ENOENT)');
   });
 });
 
@@ -758,6 +806,77 @@ function debianNginxHost(): FakeHost {
   } satisfies Handlers);
   return host;
 }
+
+/* RDA-1748 / RDA-1749: from the web server's own words to the item, never from a row written by hand. */
+describe('what else the web server serves, observed and then judged', () => {
+  const V2 = { apis: 'v2_only', instance: 'museum_org', engine_group: 'dedalo', media: { mode: 'copy', root: '/srv/dedalo_media' } } as const;
+  /** The host with `sites` as its whole web server configuration: [names, DocumentRoot]. */
+  function serving(server: 'apache' | 'nginx', sites: readonly (readonly [readonly string[], string])[]): FakeHost {
+    if (server === 'nginx') {
+      const host = debianNginxHost();
+      put(host, '/etc/nginx/conf.d/sites.conf', 'server {}\n');
+      const blocks = sites.map(([names, root]) => `server {\n    listen 443 ssl;\n    server_name ${names.join(' ')};\n    root ${root};\n}\n`).join('');
+      const dump = `# configuration file /etc/nginx/nginx.conf:\nuser www-data;\nevents {}\nhttp {\n    include /etc/nginx/conf.d/*.conf;\n}\n\n# configuration file /etc/nginx/conf.d/sites.conf:\n${blocks}`;
+      host.handlers.nginxDump = () => r(dump);
+      return host;
+    }
+    const host = debianApacheHost();
+    const lines = sites.map(([names, root], index) => {
+      const path = `/etc/apache2/sites-enabled/site${index}.conf`;
+      put(host, path, `<VirtualHost *:443>\n  ServerName ${names[0]}\n${names.slice(1).map(name => `  ServerAlias ${name}\n`).join('')}  DocumentRoot ${root}\n  SSLEngine on\n</VirtualHost>\n`);
+      return `         port 443 namevhost ${names[0]} (${path}:1)\n${names.slice(1).map(name => `                 alias ${name}\n`).join('')}`;
+    });
+    host.handlers.apacheVhosts = () => r('', 0, `VirtualHost configuration:\n*:443                  is a NameVirtualHost\n${lines.join('')}ServerRoot: "/etc/apache2"\nUser: name="www-data" id=33\nGroup: name="www-data" id=33\n`);
+    return host;
+  }
+  const homeItem = (host: FakeHost, site: { domain: string; home?: string }) => {
+    const draft = { ...V2, site };
+    const facts = observeHostWide(draft, ports(host));
+    const completion = completeDraft(draft, facts);
+    return { completion, item: compare(facts, completion, null, compareCtx()).find(row => row.id === 'declaration.home') };
+  };
+  const OURS = [['museum.org'], '/srv/museum/www'] as const;
+  const SHOP = [['shop.org'], '/srv/museum/shop'] as const;
+
+  for (const server of ['apache', 'nginx'] as const) {
+    test(`${server}: a directory another site is served from is never read as this site's home, and refused when it is typed`, () => {
+      const alone = homeItem(serving(server, [OURS]), { domain: 'museum.org' });
+      expect(alone.completion.declaration?.site?.home).toBe('/srv/museum');
+      // The same directory under another name is this site.
+      expect(homeItem(serving(server, [OURS, [['archive.org'], '/srv/museum/www']]), { domain: 'museum.org' }).completion.homeFromVhost).toBe(true);
+      const shared = homeItem(serving(server, [OURS, SHOP]), { domain: 'museum.org' });
+      expect(shared.completion.declaration?.site?.home).toBeUndefined(); // /home/<domain>, the default
+      expect(shared.item?.list).toBe('right');
+      const typed = homeItem(serving(server, [OURS, SHOP]), { domain: 'museum.org', home: '/srv/museum' });
+      expect(typed.item?.blocking).toBe(true);
+      expect(typed.item?.facts.join('\n')).toContain('shop.org (/etc/');
+    });
+
+    test(`${server}: a site that answers this name only by a wildcard is another site of the home`, () => {
+      const every = [['shop.museum.org', '*.museum.org'], '/srv/museum/shop'] as const;
+      const own = [['www.museum.org'], '/srv/museum/www'] as const;
+      expect(homeItem(serving(server, [own, every]), { domain: 'www.museum.org' }).completion.declaration?.site?.home).toBeUndefined();
+      const typed = homeItem(serving(server, [own, every]), { domain: 'www.museum.org', home: '/srv/museum' });
+      expect(typed.item?.blocking).toBe(true);
+      expect(typed.item?.facts.join('\n')).toContain('shop.museum.org (/etc/');
+    });
+  }
+
+  test('a vhost that claims the domain only by an alias or a wildcard is named, file and line', () => {
+    const named = (server: 'apache' | 'nginx', names: readonly string[]) => {
+      const draft = { ...V2, site: { domain: 'museum.org' } };
+      const row = completeDraft(draft, observeHostWide(draft, ports(serving(server, [[names, '/srv/museum/www']])))).decisions.find(entry => entry.id === 'declaration.vhost');
+      expect(row?.blocking).toBe(true);
+      return row?.facts.join('\n');
+    };
+    const alias = named('apache', ['www.museum.org', 'museum.org']);
+    expect(alias).toContain('/etc/apache2/sites-enabled/site0.conf:1');
+    expect(alias).toContain('matches museum.org only by alias');
+    const wildcard = named('nginx', ['.museum.org']);
+    expect(wildcard).toContain('/etc/nginx/conf.d/sites.conf:1');
+    expect(wildcard).toContain('matches museum.org only by wildcard');
+  });
+});
 
 describe('observeHostWide — a local MariaDB (B4: the v1 transport default)', () => {
   const SOCKET: PathFacts = { type: 'other', uid: 0, gid: 0, mode: 0o777 };
@@ -1298,6 +1417,25 @@ describe('observeDeclared — the home layout on the EL 9 enforcing host', () =>
     expect(declaredWritePaths(layout)).toContain('/var/lib/dedalo_publication_host/museum_org');
   });
 
+  // SEC7-174, COMPOSED (observe → homeCannotBeRoot): whoever writes the directory ABOVE the home can put
+  // another in its place after home.root. `declared.paths` never holds a parent, so rows forged there prove nothing.
+  test('observe → homeCannotBeRoot: a parent of the home others can write, or not root’s, is a reason — the home there or not yet', () => {
+    const reasonsWith = (parent: ReturnType<typeof DIR> | null, homeThere: boolean) => {
+      const other = declaredHost();
+      if (parent !== null) other.host.entries.set('/home', parent);
+      if (!homeThere) {
+        for (const path of [...other.host.entries.keys()]) if (path === '/home/museum.org' || path.startsWith('/home/museum.org/')) other.host.entries.delete(path);
+      }
+      const seenFacts = observeHostWide(EL_DRAFT, ports(other.host));
+      return homeCannotBeRoot('/home/museum.org', seenFacts, null, observeDeclared(other.layout, seenFacts, other.declared)).filter(reason => reason.startsWith('/home (an ancestor'));
+    };
+    for (const homeThere of [true, false]) {
+      expect(reasonsWith(null, homeThere)).toEqual([]);
+      expect(reasonsWith(DIR(0, 0o775), homeThere)[0]).toMatch(/group- or world-writable/);
+      expect(reasonsWith(DIR(1000), homeThere)[0]).toMatch(/uid 1000, not root/);
+    }
+  });
+
   test('the pinned Bun does not run while its ancestry is untrusted', () => {
     expect(result.bunVersion).toBeNull();
     expect(host.calls.some(call => call.name === 'bunVersion')).toBe(false);
@@ -1374,7 +1512,9 @@ describe('observeDeclared — the home layout on the EL 9 enforcing host', () =>
     // the host map's files that are there: the seed, not the live map
     expect(result.hostShared.hostMap).toEqual([`${layout.host.nginxContribDir}/_seed.json`]);
     expect(result.hostShared.locks?.mode).toBe(0o750);
-    expect(result.apiConfig.v2).toEqual({ exists: true, uid: 0, gid: 0, mode: 0o640 });
+    // v2.env is still in the state tree (a beta.10 host, 0640): answered as what provision.apply makes of it, so
+    // init neither asks for a database account again nor writes a second file over the one in use.
+    expect(result.apiConfig.v2).toEqual({ exists: true, uid: 0, gid: 0, mode: 0o600 });
     expect(result.apiConfig.v1).toBeNull();
     expect(result.plan).toBeInstanceOf(PlanRefused);
     expect(result.hostState).toBe(EMPTY_HOST_STATE);

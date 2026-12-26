@@ -3,7 +3,7 @@
  * 122 Debian 12, 124 Ubuntu 24.04, 125 EL 10, 126 Debian 13, 127 Ubuntu 26.04).
  */
 import { describe, expect, test } from 'bun:test';
-import { POLKIT_JS_FLOOR, POLKIT_UNIT, dbusActivatesUnit, parsePolkitVersion, polkitState } from '../src/provision/init/parse/polkit';
+import { dbusActivatesUnit, POLKIT_JS_FLOOR, POLKIT_UNIT, parsePolkitVersion, polkitState } from '../src/provision/init/parse/polkit';
 import { parseUnitShow } from '../src/provision/init/parse/systemd';
 import { fixture } from './fixtures/init/load';
 

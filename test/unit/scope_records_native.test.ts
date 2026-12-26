@@ -41,6 +41,7 @@
 
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { actionTableFor, dispatchRqo } from '../../src/core/api/dispatch.ts';
+import { logActivity } from '../../src/core/api/handlers/activity_log.ts';
 import { RequestBudget, runWithRequestBudget } from '../../src/core/api/request_budget.ts';
 import { sanitizeClientSqo } from '../../src/core/concepts/sqo.ts';
 import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
@@ -54,7 +55,7 @@ import {
 	buildStructureContext,
 	structureContextCacheSize,
 } from '../../src/core/resolve/structure_context.ts';
-import * as builderTypes from '../../src/core/search/builders/types.ts';
+import * as aggregateAcl from '../../src/core/search/builders/aggregate_acl.ts';
 import { DUPLICATE_AGGREGATE_UNITS } from '../../src/core/search/conform.ts';
 import {
 	clearPermissionsCache,
@@ -802,6 +803,63 @@ describe.if(DB_READY)('the one record-scope rule (W2)', () => {
 			expect(sectionsOf(rootMetric).has(DENIED_SECTION)).toBe(true);
 			expect(rootMetric.users.length).toBeGreaterThan(0);
 		});
+
+		test('RDA-166: a row about a record out of the reader’s scope is not counted, whoever wrote it', async () => {
+			const counted = async (who: number) => {
+				const metric = (await call(who, metricRqo)).body.data as Metric;
+				return metric.days.reduce((sum, day) => sum + (day.by_section[SECTION] ?? 0), 0);
+			};
+			const before = { persona: await counted(USER_ID), root: await counted(-1) };
+			// the engine's own writer, for the payload shape it stores; then into the window
+			for (const id of [IN_SCOPE_ID, OUT_OF_SCOPE_ID]) {
+				await logActivity({
+					what: 'NEW',
+					tipo: SECTION,
+					userId: USER_ID,
+					host: CLIENT_IP,
+					data: { msg: 'scope probe', section_id: id, section_tipo: SECTION, tipo: SECTION },
+				});
+			}
+			await sql.unsafe(
+				`UPDATE matrix_activity SET "timestamp" = (CURRENT_DATE - 2) + TIME '12:00'
+				 WHERE string->'dd544'->0->>'value' = $1
+				   AND misc->'dd551'->0->'value'->>'msg' = 'scope probe'`,
+				[CLIENT_IP],
+			);
+			expect(await counted(-1)).toBe(before.root + 2);
+			expect(await counted(USER_ID)).toBe(before.persona + 1);
+		});
+
+		test('RDA-690: an edit-open names its record as dd551 `id` — scoped too; a list load is always counted', async () => {
+			const counted = async (who: number) => {
+				const metric = (await call(who, metricRqo)).body.data as Metric;
+				return metric.days.reduce((sum, day) => sum + (day.by_section[SECTION] ?? 0), 0);
+			};
+			const before = { persona: await counted(USER_ID), root: await counted(-1) };
+			// the shapes the read door logs (dd_core_api/read.ts logReadActivity)
+			for (const load of [
+				{ what: 'LOAD EDIT', id: IN_SCOPE_ID },
+				{ what: 'LOAD EDIT', id: OUT_OF_SCOPE_ID },
+				{ what: 'LOAD LIST' },
+			]) {
+				const { what, ...about } = load;
+				await logActivity({
+					what,
+					tipo: SECTION,
+					userId: USER_ID,
+					host: CLIENT_IP,
+					data: { msg: 'scope load probe', tipo: SECTION, ...about },
+				});
+			}
+			await sql.unsafe(
+				`UPDATE matrix_activity SET "timestamp" = (CURRENT_DATE - 2) + TIME '12:00'
+				 WHERE string->'dd544'->0->>'value' = $1
+				   AND misc->'dd551'->0->'value'->>'msg' = 'scope load probe'`,
+				[CLIENT_IP],
+			);
+			expect(await counted(-1)).toBe(before.root + 3);
+			expect(await counted(USER_ID)).toBe(before.persona + 2);
+		});
 	});
 
 	describe('B. relation_related references (RCX-020 class)', () => {
@@ -1244,15 +1302,16 @@ describe.if(DB_READY)('the one record-scope rule (W2)', () => {
 			return rows.map((row) => Number(row.section_id)).sort((a, b) => a - b);
 		};
 
-		test("RCY-034: a '!!' that is a LATER q_split token keeps the caller's record ACL", async () => {
-			const leaf = {
-				q: `${SHARED_VALUE} !!`,
-				q_split: true,
-				path: [{ section_tipo: SECTION, component_tipo: EDITABLE }],
-			};
+		test("RCY-034: a '!!' under q_split keeps the caller's record ACL; one after a word is text (RDA-657)", async () => {
+			const path = [{ section_tipo: SECTION, component_tipo: EDITABLE }];
+			const leaf = { q: '!!', q_split: true, path };
 			expect(await idsForLeaf(leaf, persona)).toEqual([]);
 			// control: root sees the pair (the leaf really finds the duplicate)
 			expect(await idsForLeaf(leaf, ROOT)).toEqual([IN_SCOPE_ID, OUT_OF_SCOPE_ID]);
+			// no aggregate runs for a sign inside a text: the word `!!` is stored in no record
+			const inText = { q: `${SHARED_VALUE} !!`, q_split: true, path };
+			expect(await idsForLeaf(inText, ROOT)).toEqual([]);
+			expect(await idsForLeaf({ ...inText, q: SHARED_VALUE }, ROOT)).toContain(IN_SCOPE_ID);
 		});
 
 		for (const [label, step] of [
@@ -1364,7 +1423,7 @@ describe.if(DB_READY)('the one record-scope rule (W2)', () => {
 		});
 
 		test('RCY-034 wiring: a caller-scoped search hands the builders recordScoped; an internal one does not', async () => {
-			const spy = spyOn(builderTypes, 'aggAclClause');
+			const spy = spyOn(aggregateAcl, 'aggAclClause');
 			try {
 				const leaf = { q: '!!', path: [{ section_tipo: SECTION, component_tipo: EDITABLE }] };
 				await idsForLeaf(leaf, persona);
@@ -1381,20 +1440,29 @@ describe.if(DB_READY)('the one record-scope rule (W2)', () => {
 			}
 		});
 
-		test("RCY-036: a q_split leaf is charged per '!!' TOKEN (one aggregate each)", async () => {
+		test("RCY-036: a '!!' leaf under q_split renders ONE aggregate, however often it is written, and is charged one", async () => {
 			const leaf = {
-				q: Array.from({ length: 5 }, () => `!!${SHARED_VALUE}`).join(' '),
+				q: '!! !! !! !! !!',
 				q_split: true,
 				path: [{ section_tipo: SECTION, component_tipo: EDITABLE }],
 			};
+			// '!!' reads the whole value: it is not cut into words (RDA-021), nor takes one (RDA-1668)
+			await expect(idsForLeaf({ ...leaf, q: `!!${SHARED_VALUE}` }, ROOT)).rejects.toMatchObject({
+				code: 'search.invalid_sqo',
+			});
+			const built = await buildSearchSql(
+				sanitizeClientSqo({ section_tipo: [SECTION], filter: { $and: [leaf] } } as never),
+				{ principal: ROOT },
+			);
+			expect(built.sql.match(/HAVING/gi)).toHaveLength(1);
 			await expect(
-				runWithRequestBudget(new RequestBudget(4 * DUPLICATE_AGGREGATE_UNITS), () =>
+				runWithRequestBudget(new RequestBudget(DUPLICATE_AGGREGATE_UNITS - 1), () =>
 					idsForLeaf(leaf, persona),
 				),
 			).rejects.toMatchObject({ code: 'request.budget_exceeded', details: { bound: 'work' } });
-			// control: the budget for five aggregates (plus the build's own units) builds
+			// control: the budget for one aggregate (plus the build's own units) builds
 			expect(
-				await runWithRequestBudget(new RequestBudget(6 * DUPLICATE_AGGREGATE_UNITS), () =>
+				await runWithRequestBudget(new RequestBudget(2 * DUPLICATE_AGGREGATE_UNITS), () =>
 					idsForLeaf(leaf, ROOT),
 				),
 			).toEqual([IN_SCOPE_ID, OUT_OF_SCOPE_ID]);

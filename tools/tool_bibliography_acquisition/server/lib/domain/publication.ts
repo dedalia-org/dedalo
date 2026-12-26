@@ -19,7 +19,10 @@ export interface ExtractedPublication {
 	issn: string | null;
 	seriesName: string | null;
 	seriesNumber: string | null;
+	issueNumber: string | null;
 	pages: string | null;
+	/** A part of the source's citation nobody could read: shown in the review row, never stored. */
+	citationUnread: string | null;
 	publicationDate: string | null;
 	landingPageUrl: string | null;
 	pdfUrl: string | null;

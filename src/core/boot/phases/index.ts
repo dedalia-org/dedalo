@@ -11,9 +11,9 @@ export {
 	startRelationClosureAndManifestPrewarm,
 } from './media_and_probes.ts';
 export {
-	startMediaPfileReconcile,
+	startMediaFolderChecks,
 	startOntologyMachineNameDerive,
-	warnIfUpdateServerHasLocalOrigin,
+	warnBootConfiguration,
 } from './preflight.ts';
 export {
 	startReconcileAndMediaCopyAtBoot,
@@ -24,7 +24,7 @@ export {
 export {
 	loadDirectTileHostsAtBoot,
 	registerSectionIdCoercionObserverAtBoot,
-	reportLegacyPasswordAndIdHeadroom,
+	reportDatabaseStateAtBoot,
 	startSessionMediaSweeper,
 	startUploadStagingSweeper,
 } from './security_and_hooks.ts';

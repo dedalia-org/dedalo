@@ -424,4 +424,23 @@ describe('wiped_filter_projects reconcile — history-walk regressions (review 2
 		const again = await runReconcile(NAME, { apply: false, scope: [FSECTION] });
 		expect(matchFor(again.report.detail, id)).toBeUndefined();
 	});
+
+	test('a pre-wipe project id no record can hold is reported missing, and the run goes on (SEC7-111)', async () => {
+		const ids: number[] = [];
+		for (const projectId of [3_000_000_000, 0, -4, 1.5, 1e300, 'not an id']) {
+			ids.push(
+				await recordWithHistory(
+					[
+						{ data: projectFilter(projectId as number), stamp: stampAt(0) },
+						{ data: legacyWiped(), stamp: stampAt(60_000) },
+					],
+					legacyWiped(),
+				),
+			);
+		}
+		const { report } = await runReconcile(NAME, { apply: false, scope: [FSECTION] });
+		expect(ids.map((id) => matchFor(report.detail, id)?.status)).toEqual(
+			ids.map(() => 'project_missing'),
+		);
+	});
 });

@@ -10,6 +10,9 @@
 	import {data_manager} from '../../../../common/js/data_manager.js'
 	import {normalize_stream_error, request_failed, response_data, response_extension} from '../../../../common/js/api_error.js'
 	import {build_failure} from '../../update_ontology/js/render_update_ontology.js'
+	import {render_may_be_running} from '../../../../common/js/render_common.js'
+	import {error_text} from '../../../../common/js/render_api_error.js'
+	import {root_only_note} from '../../../js/door_capability.js'
 
 
 
@@ -507,11 +510,12 @@ const render_result = function (result) {
 * TRACK_BUILD_JOB
 * Follows the build job (the ONE shared tracker, update_process_status): the
 * finished steps (`frame.data.steps`) are written live into a console block; the
-* tracker's own status nodes stay out of sight. Resolves the LAST frame.
+* tracker's own status nodes stay out of sight. Resolves the LAST frame, and whether
+* the FOLLOWING was lost (update_process_status): the build may then still be running.
 * @param {string|number} pid
 * @param {string} pfile
 * @param {HTMLElement} parent
-* @returns {Promise<Object|null>}
+* @returns {Promise<{frame:Object|null, lost:boolean}>}
 */
 const track_build_job = function (pid, pfile, parent) {
 
@@ -534,9 +538,9 @@ const track_build_job = function (pid, pfile, parent) {
 			pfile,
 			stream_node,
 			1000,
-			(last) => {
+			(last, {lost}) => {
 				stream_node.remove()
-				resolve(last)
+				resolve({ frame: last, lost })
 			},
 			(frame) => {
 				const steps = frame?.data?.steps
@@ -547,6 +551,37 @@ const track_build_job = function (pid, pfile, parent) {
 		)
 	})
 }//end track_build_job
+
+
+
+/**
+* RENDER_BUILD_LOST
+* The following of a build ended without its end: why, when it is known, that it may
+* still be running, and a button that follows it again.
+* @param {HTMLElement} parent
+* @param {Object|null} api_error - the ApiError that ended the following, or null (cut)
+* @param {Function} on_follow
+* @returns {HTMLButtonElement}
+*/
+const render_build_lost = function (parent, api_error, on_follow) {
+
+	if (api_error) {
+		parent.appendChild(build_failure(api_error))
+	}
+	render_may_be_running(parent, 'dd_note state_warning seed_build_lost')
+	const button_follow = ui.create_dom_element({
+		element_type	: 'button',
+		class_name		: 'light button_follow',
+		text_content	: get_label.seed_follow || 'Follow the build again',
+		parent			: parent
+	})
+	button_follow.addEventListener('click', (e) => {
+		e.stopPropagation()
+		on_follow()
+	})
+
+	return button_follow
+}//end render_build_lost
 
 
 
@@ -632,6 +667,11 @@ const render_seed_panel = function (self, value) {
 				{ k: get_label.size || 'Size', v: format_bytes(last.seed?.bytes) }
 			]))
 			panel.appendChild(build_downloads())
+		}
+
+	// the build is the superuser's (server capability): the readouts stay, the controls do not
+		if (root_only_note(value, 'build_install_version', panel)) {
+			return panel
 		}
 
 	// choices: source + output
@@ -725,7 +765,16 @@ const render_seed_panel = function (self, value) {
 			button_build.classList.add('button_spinner')
 			panel.classList.add('running')
 			try {
-				const final_frame = await track_build_job(pid, pfile, response)
+				const {frame: final_frame, lost} = await track_build_job(pid, pfile, response)
+				if (lost) {
+					// the build's end was not seen: its handle stays, so this button and the
+					// next opening of the panel follow it again (RDA-1067)
+					render_build_lost(response, normalize_stream_error(final_frame), () => {
+						response.replaceChildren()
+						follow(pid, pfile)
+					})
+					return
+				}
 				data_manager.delete_local_db_data(JOB_KEY, 'status')
 				const job_error = normalize_stream_error(final_frame)
 				const result = final_frame?.data
@@ -777,7 +826,7 @@ const render_seed_panel = function (self, value) {
 		})
 
 	// a build already running (this page was reloaded mid-build): follow it, else check
-		data_manager.get_local_db_data(JOB_KEY, 'status')
+		data_manager.peek_local_db_data(JOB_KEY, 'status')
 		.then((local) => {
 			if (local?.value?.pid && local?.value?.pfile) {
 				follow(local.value.pid, local.value.pfile)
@@ -793,12 +842,42 @@ const render_seed_panel = function (self, value) {
 
 
 /**
+* BUILD_RECOVERY_ASKING
+* Builds the recovery file. When the server refuses because the new file would hold much less
+* than the one it replaces (maintenance.recovery_shrink), a second question names what would be
+* lost and, accepted, the build is sent again with the waiver (RDA-1399).
+* @param {Object} self - Widget instance (build_database_version).
+* @returns {Promise<Object>} the last API response: the refusal itself when it is not accepted
+*/
+const build_recovery_asking = async function (self) {
+
+	const api_response = await self.build_recovery_version_file()
+	if (api_response?.error?.code!=='maintenance.recovery_shrink') {
+		return api_response
+	}
+
+	const question = get_label.recovery_accept_shrink || 'Replace the recovery file anyway? The one it replaces is kept beside it.'
+	const accepted = await ui.confirm({
+		header			: get_label.seed_recovery_title || 'Ontology recovery file',
+		// the error's own sentence names the loss (its label holds ${lost})
+		body			: `${error_text(api_response.error)}. ${question}`,
+		accept_class	: 'warning'
+	})
+
+	return accepted===true
+		? self.build_recovery_version_file(true)
+		: api_response
+}//end build_recovery_asking
+
+
+
+/**
 * RENDER_BUILD_RECOVERY_VERSION_FILE
 * Builds the DOM fragment for the "build recovery version file" operation panel.
 *
 * The panel triggers `self.build_recovery_version_file()`, which dispatches to
-* the server via `dd_area_maintenance_api → widget_request` and exports the live
-* `dd_ontology` table as `dd_ontology_recovery.sql` under `/install/db/`.
+* the server via `dd_area_maintenance_api → widget_request` and exports the basic
+* part of the live `dd_ontology` to `dd_ontology_recovery.sql.gz`.
 *
 * The panel contains:
 *   - An info line describing the file that will be generated.
@@ -809,11 +888,6 @@ const render_seed_panel = function (self, value) {
 * The response area is cleared with a `while (firstChild)` loop before printing
 * the new result. This is equivalent to `replaceChildren()` but written for
 * broader compatibility.
-*
-* (!) `self.build_recovery_version_file()` uses `use_worker: true` in its
-* data_manager.request call, intended to keep the main thread unblocked. In
-* the current codebase the worker path falls back to a normal fetch internally,
-* so there is no functional difference.
 *
 * @param {Object} self - Widget instance (build_database_version).
 * @param {Object} value - Server-supplied value object (not used in this panel).
@@ -831,6 +905,10 @@ const render_build_recovery_version_file = function (self, value) {
 			class_name		: 'info_text',
 			parent			: fragment
 		})
+
+		if (root_only_note(value, 'build_recovery_version_file', fragment)) {
+			return fragment
+		}
 
 	// button_process build_recovery_version
 		const button_process = ui.create_dom_element({
@@ -856,7 +934,7 @@ const render_build_recovery_version_file = function (self, value) {
 
 			try {
 				// build_recovery_version
-				const api_response = await self.build_recovery_version_file()
+				const api_response = await build_recovery_asking(self)
 
 				if(SHOW_DEBUG===true) {
 					console.log('**** render_build_recovery_version_file api_response:', api_response);
@@ -899,9 +977,8 @@ const render_build_recovery_version_file = function (self, value) {
 * operation panel.
 *
 * The panel triggers `self.restore_dd_ontology_recovery_from_file()`, which
-* dispatches via `dd_area_maintenance_api → class_request` (not `widget_request`)
-* and reimports `/install/db/dd_ontology_recovery.sql` to recreate the
-* `dd_ontology_recovery` table in the live database.
+* recreates the `dd_ontology_recovery` table in the live database from the
+* recovery file. `dd_ontology` is not touched.
 *
 * The panel contains:
 *   - An info line describing the operation.
@@ -911,7 +988,7 @@ const render_build_recovery_version_file = function (self, value) {
 *
 * Like the other panels, this operation dispatches via `widget_request` to
 * `build_database_version::restore_dd_ontology_recovery_from_file`, gated by the
-* widget-level `API_ACTIONS` list in `class.build_database_version.php`.
+* widget's action list on the server.
 *
 * (!) This handler calls `console.log` unconditionally (not guarded by
 * `SHOW_DEBUG`). This differs from the pattern used in the other two panels.
@@ -932,6 +1009,10 @@ const render_restore_dd_ontology_recovery_from_file = function (self, value) {
 			class_name		: 'info_text',
 			parent			: fragment
 		})
+
+		if (root_only_note(value, 'restore_dd_ontology_recovery_from_file', fragment)) {
+			return fragment
+		}
 
 	// button_process restore_dd_ontology_recovery_from_file
 		const button_process = ui.create_dom_element({

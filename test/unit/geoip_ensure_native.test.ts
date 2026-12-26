@@ -9,6 +9,7 @@
 
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
+import { startGeoipInit } from '../../src/core/boot/phases/warmup.ts';
 import { decideGeoipAction } from '../../src/core/geoip/ensure.ts';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -106,5 +107,24 @@ describe('rewire proof — the inline policy is gone from ensure.ts', () => {
 		expect(source).toContain('const action = decideGeoipAction({');
 		expect(source).toContain('if (action.download) {');
 		expect(source).toContain('if (!action.load) {');
+	});
+});
+
+describe('a running server checks the database again (RDA-1170)', () => {
+	test('at start, then every period; a check that fails does not stop the next one', async () => {
+		let checks = 0;
+		const third = Promise.withResolvers<void>();
+		const timer = startGeoipInit(async () => {
+			checks += 1;
+			if (checks === 3) third.resolve();
+			throw new Error('no network');
+		}, 5);
+		try {
+			expect(checks).toBe(1);
+			await third.promise;
+			expect(checks).toBeGreaterThanOrEqual(3);
+		} finally {
+			clearInterval(timer);
+		}
 	});
 });

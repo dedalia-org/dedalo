@@ -72,7 +72,7 @@ Richer items add destination and pairing fields (all optional, sparse):
     "from_section_tipo"   : "oh1",
     "from_section_id"     : "1",
     "type"                : "dd151",
-    "type_rel"            : "bidirectional",
+    "type_rel"            : "dd467",
     "tag_id"              : "1",
     "tag_component_tipo"  : "rsc36",
     "id_key"              : 1
@@ -84,9 +84,10 @@ Richer items add destination and pairing fields (all optional, sparse):
   a text-area component.
 - `from_*` — the source side (the record/component that stored the locator),
   needed to navigate a relation back to its origin.
-- `type_rel` — directionality descriptor (`'unidirectional'`,
-  `'bidirectional'`, `'multidirectional'`); used by
-  [`component_relation_related`](../components/component_relation_related.md).
+- `type_rel` — directionality tipo (`dd620` unidirectional, `dd467`
+  bidirectional, `dd621` multidirectional); written only by
+  [`component_relation_related`](../components/component_relation_related.md). Reads
+  follow the component's current configuration, not this stored copy.
 - `id_key` — dataframe pairing key (positive int); ties a dataframe locator to
   the exact main-component item it qualifies
   (`section_id_key` / `section_tipo_key` are **@deprecated** and no longer read by
@@ -156,10 +157,9 @@ The write chokepoint is `src/core/section/record/save_component.ts` /
 `src/core/relations/save.ts`, which every related component's insert/update/
 remove goes through. Insert-time validation and dedup — requiring a
 `type`, and rejecting a locator that already matches an existing one — are
-standalone functions over the locator value object
-(`src/core/concepts/locator.ts`, e.g. its comparison/dedup helpers) and
-`validateRelationInsert()` (`src/core/relations/save.ts`), called at the
-point of use rather than through a shared aggregation object.
+standalone functions of `src/core/relations/save.ts`: `validateRelationInsert()`, and
+`sameRelationLink()` for the duplicate (same target, `type` and `tag_id`, plus `lang` on a
+translatable relation).
 
 ---
 

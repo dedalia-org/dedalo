@@ -10,15 +10,24 @@
  * change exists to remove.
  */
 
-import { describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { rmSync } from 'node:fs';
 import {
 	build_report,
 	classify_failure,
 	installed_answer,
 	MODEL_STATES,
 	model_state_of,
+	models_of_engine,
 	server_answered,
+	verify_outcome,
 } from '../../tools/tool_transcription/js/transcription_report.js';
+import {
+	FakeNode,
+	fakeElement,
+	type ServedToolClient,
+	serveToolClient,
+} from '../helpers/served_tool_client.ts';
 
 describe('classify_failure maps runtime strings to remedies', () => {
 	test('the ONNX protobuf failure names a damaged model', () => {
@@ -249,5 +258,380 @@ describe('absent is UNKNOWN, empty is NONE', () => {
 		// and the same rule for the two model fields.
 		expect(server_answered({ models: [] }, 'models')).toBe(true);
 		expect(server_answered({ installed: [] }, 'models')).toBe(false);
+	});
+});
+
+describe('verify_outcome — the worst finding is the one said', () => {
+	const clean = { state: 'ready', checked: 3, quarantined: [], unreadable: [], unverifiable: [] };
+	test.each([
+		[clean, 'success', 'verify_ok', null, []],
+		[
+			{ ...clean, state: 'damaged', quarantined: ['a'], unreadable: ['b'] },
+			'error',
+			'verify_set_aside',
+			'action_repair_model',
+			['a'],
+		],
+		[
+			{ ...clean, state: 'incomplete', unreadable: ['b'] },
+			'warning',
+			'verify_unreadable',
+			null,
+			['b'],
+		],
+		[{ ...clean, state: 'incomplete' }, 'error', 'state_incomplete', 'action_repair_model', []],
+		[
+			{ ...clean, state: 'unverified', unverifiable: ['c'] },
+			'warning',
+			'verify_unpinned',
+			null,
+			['c'],
+		],
+		// an answer without a verdict is not "correct"
+		[null, 'error', 'verify_failed', null, []],
+		[{ quarantined: [] }, 'error', 'verify_failed', null, []],
+	] as const)('%j → %s %s', (data, severity, message_key, action_key, files) => {
+		const outcome = verify_outcome(data);
+		expect(outcome).toMatchObject({ severity, message_key, action_key, files: [...files] });
+		expect(outcome.message).not.toBe('');
+	});
+});
+
+test('models_of_engine: a model and an engine that state no kind are browser ones', () => {
+	const entries = [{ name: 'a' }, { name: 'b', tier: 'browser' }, { name: 'c', tier: 'server' }];
+	const names = (engine?: { type?: string }) =>
+		models_of_engine(entries, engine).map(({ name }) => name);
+	expect(names({ type: 'browser' })).toEqual(['a', 'b']);
+	expect(names({})).toEqual(['a', 'b']);
+	expect(names(undefined)).toEqual(['a', 'b']);
+	expect(names({ type: 'server' })).toEqual(['c']);
+	expect(models_of_engine(undefined, {})).toEqual([]);
+});
+
+/**
+ * THE SETTINGS OF THE AUTOMATIC TRANSCRIPTION, RUN: the tool's real modules over a stand-in
+ * page. RDA-1423 — the picker lists the models of the chosen engine. RDA-1463 — the check of
+ * the model files, which three texts send an administrator to, is really offered.
+ */
+describe('the settings panel, from its controls', () => {
+	/** A select: its value is one of its options' or ''. */
+	class SelectNode extends FakeNode {
+		private chosen = '';
+		constructor() {
+			super();
+			Object.defineProperty(this, 'value', {
+				get: () => this.chosen || String(this.children[0]?.value ?? ''),
+				set: (value: unknown) => {
+					this.chosen = this.children.some((option) => option.value === value) ? String(value) : '';
+				},
+			});
+		}
+		get options(): FakeNode[] {
+			return this.children;
+		}
+		override replaceChildren(...children: FakeNode[]): void {
+			super.replaceChildren(...children);
+			this.chosen = '';
+		}
+	}
+	const element = (options: Record<string, unknown>): FakeNode => {
+		if (options.element_type !== 'select') return fakeElement(options);
+		const node = new SelectNode();
+		(options.parent as FakeNode).appendChild(node);
+		return node;
+	};
+
+	const globals = globalThis as unknown as Record<string, unknown>;
+	const page_globals = { is_global_admin: true, dedalo_data_langs: [] };
+	const PAGE = {
+		window: { page_globals },
+		page_globals,
+		get_label: {},
+		SHOW_DEBUG: false,
+		SHOW_DEVELOPER: false,
+	};
+	const before = Object.fromEntries(Object.keys(PAGE).map((key) => [key, globals[key]]));
+	let served: ServedToolClient;
+	let saved: Record<string, unknown> = {};
+	const written: { id: string; value: unknown }[] = [];
+
+	beforeAll(() => {
+		Object.assign(globals, PAGE);
+		served = serveToolClient(
+			['tool_transcription'],
+			{
+				ui: { create_dom_element: element, show_message() {} },
+				data_manager: {
+					get_local_db_data: async (id: string) => (id in saved ? { value: saved[id] } : null),
+					set_local_db_data: async (row: { id: string; value: unknown }) => written.push(row),
+				},
+				event_manager: { subscribe() {} },
+				render_scope_of: () => ({ is_current: () => true }),
+				ua: { check_transformers_webgpu: async () => ({ overall: true }) },
+				common: function common() {},
+				tool_common: function tool_common() {},
+			},
+			['core/common/js/api_error.js'],
+		);
+	});
+	afterAll(() => {
+		Object.assign(globals, before);
+		rmSync(served.root, { recursive: true, force: true });
+	});
+
+	const ENGINES = [
+		{ name: 'here', type: 'browser', label: 'here' },
+		{ name: 'box', type: 'server', label: 'box' },
+		{ name: 'bare', type: 'server', label: 'bare' },
+	];
+	const QUALITY = [
+		{ name: 'zz/small', label: 'small', tier: 'browser' },
+		{ name: 'zz/large', label: 'large' },
+		{ name: 'box-large', label: 'box_large', tier: 'server' },
+		{ name: 'box-turbo', label: 'box_turbo', tier: 'server' },
+	];
+
+	/** The panel, settled. `sources` is what the server says of its store. */
+	const panel = async (
+		sources: Record<string, unknown>,
+		{ quality = QUALITY, verify = {} }: { quality?: typeof QUALITY; verify?: unknown } = {},
+	) => {
+		const { render_automatic_transcription } = await served.load(
+			'tools/tool_transcription/js/render_tool_transcription.js',
+		);
+		const verified: string[] = [];
+		const self: Record<string, unknown> = {
+			model: 'tool_transcription',
+			context: {
+				config: {
+					transcriber_engine: { value: ENGINES },
+					transcriber_quality: { value: quality, default: 'large' },
+				},
+			},
+			get_tool_label: () => null,
+			media_component: { tipo: 'test99', section_tipo: 'test3', section_id: 1 },
+			transcription_component: {
+				tipo: 'test98',
+				section_tipo: 'test3',
+				section_id: 1,
+				lang: 'lg-spa',
+			},
+			get_model_sources: async () => ({ ok: true, data: sources }),
+			verify_model: async (model: string) => {
+				verified.push(model);
+				return { ok: true, data: verify };
+			},
+		};
+		const node: FakeNode = render_automatic_transcription({ self });
+		await Bun.sleep(5);
+		const select = (label: string) => node.querySelector(`.${label}`)?.children[0] as SelectNode;
+		const choose = async (picker: SelectNode, value: string) => {
+			picker.value = value;
+			await picker.fire('change');
+			await Bun.sleep(5);
+		};
+		const engine = select('engine_label');
+		const model = select('quality_label');
+		return {
+			node,
+			verified,
+			engine,
+			model,
+			choose,
+			listed: () => model.options.map((option) => String(option.value)),
+			remedy: () => {
+				const button = node.querySelector('.button_download_model') as FakeNode;
+				return button.classes.has('hide') ? null : button.dataset.action_key;
+			},
+		};
+	};
+	const store = (state: string) => ({
+		installed: ['zz/small', 'zz/large'],
+		models: [
+			{ name: 'zz/small', state: 'ready' },
+			{ name: 'zz/large', state },
+		],
+		diarization: null,
+	});
+
+	test('the picker lists the models of the chosen engine, and only those (RDA-1423)', async () => {
+		saved = {};
+		const { engine, model, choose, listed, remedy, node } = await panel(store('ready'));
+		expect(listed()).toEqual(['zz/small', 'zz/large']);
+		expect(model.value).toBe('zz/large'); // the configured default
+		await choose(engine, 'box');
+		expect(listed()).toEqual(['box-large', 'box-turbo']);
+		// the box's models are not in this server's store: no state, no remedy for them
+		expect(model.options.map((option) => option.text)).toEqual(['box_large', 'box_turbo']);
+		expect(remedy()).toBeNull();
+		await choose(engine, 'here');
+		expect(listed()).toEqual(['zz/small', 'zz/large']);
+		expect(node.textContent).not.toContain('This engine has no models');
+	});
+
+	test('a server engine without models of its own says so', async () => {
+		saved = {};
+		const browserOnly = QUALITY.filter((entry) => entry.tier !== 'server');
+		const { engine, choose, listed, node } = await panel(store('ready'), { quality: browserOnly });
+		await choose(engine, 'bare');
+		expect(listed()).toEqual([]);
+		expect(node.textContent).toContain('This engine has no models in the tool configuration');
+	});
+
+	test('the saved engine and model come back together; a picked model waits for its engine', async () => {
+		saved = { transcriber_engine_select: 'box', transcriber_engine_quality: 'box-turbo' };
+		const { engine, model, choose, listed } = await panel(store('ready'));
+		expect([engine.value, model.value]).toEqual(['box', 'box-turbo']);
+		expect(listed()).toEqual(['box-large', 'box-turbo']);
+		await choose(engine, 'here');
+		expect(model.value).toBe('zz/large');
+		await choose(engine, 'box');
+		expect(model.value).toBe('box-turbo');
+	});
+
+	test.each([
+		['ready', null],
+		['unverified', 'action_verify_model'],
+		['incomplete', 'action_repair_model'],
+		['damaged', 'action_repair_model'],
+		['missing', 'action_download_model'],
+	])(
+		'an administrator is offered the remedy of a model that is %s: %s (RDA-1463)',
+		async (state, action) => {
+			saved = {};
+			expect((await panel(store(state))).remedy() ?? null).toBe(action);
+		},
+	);
+
+	test('the check is offered to an administrator alone, and its answer is said (RDA-1463)', async () => {
+		saved = {};
+		page_globals.is_global_admin = false;
+		expect((await panel(store('unverified'))).remedy()).toBeNull();
+		page_globals.is_global_admin = true;
+
+		const verify = {
+			state: 'unverified',
+			checked: 1,
+			quarantined: [],
+			unreadable: ['encoder.onnx'],
+			unverifiable: [],
+			note: '1 file(s) could not be read',
+		};
+		const { node, verified } = await panel(store('unverified'), { verify });
+		const button = node.querySelector('.button_download_model') as FakeNode;
+		await button.fire('click');
+		await Bun.sleep(5);
+		expect(verified).toEqual(['zz/large']);
+		expect(node.textContent).toContain('Some model files could not be read');
+		expect(node.textContent).toContain('encoder.onnx');
+		expect(node.textContent).toContain(verify.note);
+		expect(button.classes.has('disable')).toBe(false); // it can be asked again
+	});
+
+	test('the unchecked halves of the speaker detection are checked from its field', async () => {
+		saved = {};
+		const half = (role: string, name: string, state: string) => ({ role, name, state });
+		const diarization = {
+			name: 'zz/seg',
+			models: [half('segmentation', 'zz/seg', 'unverified'), half('embedding', 'zz/emb', 'ready')],
+		};
+		const { node, verified } = await panel({ ...store('ready'), diarization });
+		const button = node.querySelector('.button_verify_speaker_model') as FakeNode;
+		expect(button.classes.has('hide')).toBe(false);
+		await button.fire('click');
+		expect(verified).toEqual(['zz/seg']);
+	});
+});
+
+describe('a browser run that ends over an edit asks before it replaces it', () => {
+	const globals = globalThis as unknown as Record<string, unknown>;
+	const before = ['get_label', 'SHOW_DEBUG', 'page_globals'].map(
+		(key) => [key, globals[key]] as const,
+	);
+	let served: ServedToolClient;
+	let asked = 0;
+	let answer = false;
+	type Edited = { data: { changed_data?: unknown[] } };
+
+	beforeAll(() => {
+		Object.assign(globals, { get_label: {}, SHOW_DEBUG: false, page_globals: {} });
+		served = serveToolClient(
+			['tool_transcription'],
+			{
+				ui: {
+					confirm: async () => {
+						asked++;
+						return answer;
+					},
+				},
+				common: function common() {},
+				tool_common: function tool_common() {},
+				has_pending_edit: ({ data }: Edited) => (data.changed_data?.length ?? 0) > 0,
+			},
+			['core/common/js/api_error.js'],
+		);
+	});
+	afterAll(() => {
+		for (const [key, value] of before) {
+			if (value === undefined) Reflect.deleteProperty(globals, key);
+			else globals[key] = value;
+		}
+		rmSync(served.root, { recursive: true, force: true });
+	});
+
+	/** A run during which `typed` was typed, the editor still waiting for a pause at its end. */
+	const run_over = async (typed: string | null) => {
+		const { tool_transcription } = await served.load(
+			'tools/tool_transcription/js/tool_transcription.js',
+		);
+		const { run_browser_transcription } = await served.load(
+			'tools/tool_transcription/js/render_tool_transcription.js',
+		);
+		const written: string[] = [];
+		let waiting: string | null = null;
+		const data: Record<string, unknown[]> = {
+			entries: [{ id: 1, lang: 'lg-spa', value: '<p>stored</p>' }],
+		};
+		const component = {
+			lang: 'lg-spa',
+			status: 'rendered',
+			data,
+			// component_text_area: hands over what its editor still debounces
+			commit_typing: async () => {
+				if (waiting !== null) data.changed_data = [{ action: 'update', value: waiting }];
+				waiting = null;
+			},
+			change_value: async ({ changed_data }: { changed_data: { value: { value: string } }[] }) => {
+				written.push(changed_data[0]?.value.value ?? '');
+				return { ok: true, data: {} };
+			},
+		};
+		const self = Object.assign(Object.create(tool_transcription.prototype), {
+			transcription_component: component,
+			get_tool_label: () => null,
+			automatic_transcription: async () => {
+				waiting = typed;
+				return ['<p>run</p>'];
+			},
+		});
+		asked = 0;
+		const { saved } = await run_browser_transcription(self, {}, 'lg-spa');
+		const kept = await saved.then(
+			() => false,
+			(error: { kept_edits?: boolean }) => error.kept_edits === true,
+		);
+		return { asked, kept, written };
+	};
+
+	test('text typed in the last half second of the run is an edit (RDF-49)', async () => {
+		answer = false;
+		expect(await run_over('<p>typed</p>')).toEqual({ asked: 1, kept: true, written: [] });
+		answer = true;
+		expect(await run_over('<p>typed</p>')).toEqual({
+			asked: 1,
+			kept: false,
+			written: ['<p>run</p>'],
+		});
+		expect(await run_over(null)).toEqual({ asked: 0, kept: false, written: ['<p>run</p>'] });
 	});
 });

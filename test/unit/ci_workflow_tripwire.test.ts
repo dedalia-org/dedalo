@@ -97,8 +97,7 @@
  *      .github/workflows/nightly.yml runs them unconditionally: scheduled, forced,
  *      network-required, its red carried to the run's verdict, reported by the ONE
  *      job holding `issues: write` — a job that runs no repository code. Rule 7d
- *      widened with it (job/step outputs, the `- run:` spelling), and rule 12 now
- *      reads the inline `container:` spelling the tiers are moving to.
+ *      widened with it (job/step outputs, the `- run:` spelling).
  *  18. THE AUDIT'S SKIP BASE COVERS THE WHOLE PUSH (2026-09-26) — the deferral
  *      in rule 17 is honest only if "the push changed no audit input" is judged
  *      over EVERY commit the push carries. hermetic.sh's `audit_reference` is
@@ -158,11 +157,18 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Glob } from 'bun';
-import { PACKAGES } from '../../scripts/ci/audit.ts';
 import {
 	DRIVER_SCRIPT,
 	groupsFileName,
@@ -180,6 +186,7 @@ import {
 	lockedImageRef,
 	readCiImageLock,
 } from '../../scripts/lib/ci_image.ts';
+import { daemonPackages } from '../../scripts/lib/daemon_stage.ts';
 import { findStatusProse } from '../../scripts/lib/status_prose.ts';
 import {
 	checkGeneratedTargets,
@@ -195,11 +202,13 @@ import {
 	loadImageRegistries,
 } from '../../src/core/update/image_registries.ts';
 import {
+	containerImages,
 	expressions,
 	jobEnvironment,
 	jobRunnerLabels,
 	parseWorkflow,
 	runnerLabels,
+	scriptImages,
 	valuesOfKey,
 	workflowEvents,
 	workflowJobs,
@@ -211,19 +220,13 @@ const repoRoot = join(import.meta.dir, '..', '..');
 const read = (rel: string) => readFileSync(join(repoRoot, rel), 'utf8');
 
 /**
- * THE ISOLATED DAEMON PACKAGES, DERIVED — never a list kept here. A daemon package is a
- * locked package (scripts/ci/audit.ts `PACKAGES`: every package.json with a sibling
- * bun.lock) other than the root, that carries its OWN bunfig.toml — a Bun program with its
- * own test configuration, gated by its own install + tsc + suite. The site template
- * (publication/site_builder/templates/basic) locks but has no bunfig: a vite toolchain
- * copied into generated sites, not a daemon. Rules 11, 11b and 15 hold every place a
+ * THE ISOLATED DAEMON PACKAGES, DERIVED — never a list kept here (scripts/lib/daemon_stage.ts
+ * `daemonPackages`, which verify.ts's stages read too). Rules 11, 11b and 15 hold every place a
  * daemon package must be wired to THIS set, so the next package is red the day its
  * lockfile lands instead of silently unrun. The hand lists they replace said "exactly
  * two", and a third package (publication/host_agent) had to edit around each of them.
  */
-const DAEMON_PACKAGES: readonly string[] = PACKAGES.filter(
-	(root) => root !== '.' && existsSync(join(repoRoot, root, 'bunfig.toml')),
-);
+const DAEMON_PACKAGES: readonly string[] = daemonPackages();
 
 /**
  * Every package a Dockerfile's `apt-get install` lines name (rule 1c). Comment lines
@@ -546,12 +549,14 @@ const NOT_HERMETIC: ReadonlyMap<string, string> = new Map(
 /**
  * Rule 7d's matcher: every expression of every `run:` SCRIPT (read from the parsed workflow,
  * so a quoted key, a flow-form step and an expression over several lines are seen too) that
- * names an input, `github.event`, a secret, or a job/step output — anywhere in it, in any
- * case, by dot or by bracket. A job/step's own result word is GitHub's, not an output.
+ * names an input, `github.event`, a secret, a job/step output, or a value that can CARRY one
+ * of them (`env.*`, `matrix.*`: GitHub substitutes `${{ env.T }}` into the script text just as
+ * it does the title `T` was set from) — anywhere in it, in any case, by dot or by bracket. A job/step's own result word is GitHub's, not an output.
  */
 function runInterpolations(src: string): string[] {
 	const result = /\b(?:needs|steps)\.[\w-]+\.(?:result|outcome|conclusion)\b/gi;
-	const untrusted = /\b(?:inputs|secrets|needs|steps)\b|\bgithub\b(?!\.(?!event\b|head_ref\b)\w)/i;
+	const untrusted =
+		/\b(?:inputs|secrets|needs|steps|matrix)\b|(?<![\w.-])env\b|\bgithub\b(?!\.(?!event\b|head_ref\b)\w)/i;
 	return valuesOfKey(parseWorkflow(src), 'run')
 		.flatMap(expressions)
 		.filter((expression) => untrusted.test(expression.replace(result, '')))
@@ -1477,7 +1482,12 @@ describe('CI workflow tripwire', () => {
 	//     text nobody in this repo wrote. It reaches the `report` script through `env:`.
 	//   - the LIST-ITEM spelling `- run: …` was invisible: the matcher anchored `run:`
 	//     at line start, so `      - run: echo ${{ inputs.x }}` passed. Controls below.
-	test('no run: line interpolates an input, a secret or a job/step output', () => {
+	//
+	// WIDENED 2026-12-24 (RDA-1224): the HOP. `env: {T: ${{ github.event… }}}` is the
+	// sanctioned shape only when the script reads `$T`; `run: echo ${{ env.T }}` puts the
+	// same text back into the script. The shell variable is always there, so no `env.` (nor a
+	// `matrix.` value, which `fromJSON(needs…)` can fill) belongs in a script's text.
+	test('no run: line interpolates an input, a secret, a job/step output or a value carrying one', () => {
 		const steps = (text: string) => `on: push\njobs:\n  a:\n    steps:\n${text}\n`;
 		const controls = [
 			'      - run: echo ${{ inputs.x }}',
@@ -1492,6 +1502,10 @@ describe('CI workflow tripwire', () => {
 			"      - run: echo ${{ needs['a'].outputs.x }}",
 			"      - run: echo ${{ github['event'].issue.title }}",
 			'      - run: echo ${{ toJSON(steps) }}',
+			'      - env: {T: "${{ github.event.pull_request.title }}"}\n        run: echo ${{ env.T }}',
+			"      - run: echo ${{ env['T'] }}",
+			'      - run: echo ${{ toJSON(env) }}',
+			'      - run: echo ${{ matrix.title }}',
 		];
 		for (const control of controls) {
 			expect(
@@ -1596,7 +1610,7 @@ describe('CI workflow tripwire', () => {
 		// pass over nothing.
 		expect(
 			DAEMON_PACKAGES.length,
-			'the daemon-package derivation (PACKAGES with a bunfig.toml) found too few packages',
+			'the daemon-package derivation (locked packages with a bunfig.toml) found too few packages',
 		).toBeGreaterThanOrEqual(3);
 		const enforcing: string[] = [];
 		const reportingOnly: string[] = [];
@@ -1896,8 +1910,9 @@ describe('CI workflow tripwire', () => {
 		for (const { rel, src } of allWorkflows) {
 			for (const value of valuesOfKey(parseWorkflow(src), 'uses')) {
 				seen++;
-				// Local (`./…`) and container (`docker://…`) references are not fetched from
-				// a third-party repo at run time; everything else is `owner/repo@ref`.
+				// Local (`./…`) references are this commit's own files; a container
+				// (`docker://…`) is an IMAGE, pinned by digest under rule 12. Everything else
+				// is `owner/repo@ref`.
 				if (value.startsWith('./') || value.startsWith('docker://')) continue;
 				const at = value.lastIndexOf('@');
 				const pin = at === -1 ? '' : value.slice(at + 1);
@@ -2082,25 +2097,45 @@ describe('CI workflow tripwire', () => {
 	// gitleaks image by hand for exactly this stated reason; this makes the
 	// convention a gate. Binds both tiers, like rule 8.
 	//
-	// The INLINE `container: <ref>` spelling (2026-09-26) is the same image under the
-	// other key GitHub accepts, and the tiers are moving into the CI image: a
-	// `container: ghcr.io/dedalia-org/dedalo-ci:latest` would have passed a scan that
-	// only read `image:` lines. The mapping form (`container:` + `image:` below it) is
-	// already covered by the image: scan.
-	test('every workflow image: (and inline container:) is pinned by digest, never a tag', () => {
-		const imageRefs = (src: string): string[] => [
-			...[...src.matchAll(/^\s*image:\s*(\S+)/gm)].map((m) => m[1] as string),
-			...[...src.matchAll(/^\s*container:[ \t]*([^\s#]+)/gm)].map((m) => m[1] as string),
-		];
-		// Controls: the inline tag is seen, the mapping form defers to its image: line.
-		expect(imageRefs('    container: ghcr.io/x/y:latest\n')).toEqual(['ghcr.io/x/y:latest']);
-		expect(imageRefs(`    container:\n      image: a@sha256:${'0'.repeat(64)}\n`)).toHaveLength(1);
-		const offenders: string[] = [];
-		for (const { rel, src } of allWorkflows) {
-			for (const image of imageRefs(src)) {
-				if (!/@sha256:[0-9a-f]{64}$/.test(image)) offenders.push(`${rel}: image: ${image}`);
-			}
+	// Read from the PARSED workflow (RDA-1224; workflow_yaml.ts `containerImages`): the two
+	// line regexes this replaced saw neither a quoted key, `image :`, a flow mapping nor a
+	// step's `uses: docker://…`, which rule 8 skips — an unpinned container beside the
+	// checkout was judged by no rule at all.
+	test('every image a workflow pulls (container, service, docker:// step, docker run in a script) is pinned by digest, never a tag', () => {
+		const unpinned = (src: string): string[] =>
+			[...containerImages(src), ...scriptImages(src)].filter(
+				(image) => !/@sha256:[0-9a-f]{64}$/.test(image),
+			);
+		const job = (body: string) => `on: push\njobs:\n  a:\n    ${body}\n`;
+		const digest = `@sha256:${'0'.repeat(64)}`;
+		for (const [spelling, tag] of [
+			['container: IMAGE', 'x/y:latest'],
+			['"container": IMAGE', 'postgres:latest'],
+			['container:\n      image: IMAGE', 'x/y:latest'],
+			['services:\n      pg:\n        "image": IMAGE', 'postgres:latest'],
+			['services:\n      pg:\n        image : IMAGE', 'postgres:latest'],
+			['services: {pg: {image: "IMAGE"}}', 'postgres:latest'],
+			['steps:\n      - uses: docker://IMAGE', 'alpine:latest'],
+			['steps: [{"uses": "docker://IMAGE"}]', 'alpine'],
+			['steps: [{run: "docker run --rm -v /a:/b IMAGE sh -c x"}]', 'x/y:1'],
+			['env: {TOOL: IMAGE}\n    steps: [{run: "docker pull \\"$TOOL\\""}]', 'x/y:1'],
+		] as const) {
+			expect(unpinned(job(spelling.replace('IMAGE', tag))), spelling).toEqual([tag]);
+			expect(unpinned(job(spelling.replace('IMAGE', `${tag}${digest}`))), spelling).toEqual([]);
 		}
+		expect(allWorkflows.flatMap(({ src }) => containerImages(src)).length).toBeGreaterThan(0);
+		// An image kept in a shell variable cannot be read here: unpinned, never skipped.
+		expect(unpinned(job('steps: [{run: "T=x/y:1; docker run $T"}]'))).toEqual(['$T']);
+		expect(unpinned(job('steps: [{run: "docker pull x/y:$V"}]'))).toEqual(['x/y:$V']);
+		// RDA-1781: the pin this rule's convention comes from is one a SCRIPT runs — read, and red on a tag.
+		const security = read('.github/workflows/security.yml');
+		expect(scriptImages(security)).toEqual([expect.stringContaining('gitleaks/gitleaks@sha256:')]);
+		expect(
+			unpinned(security.replace(/(gitleaks\/gitleaks)@sha256:[0-9a-f]{64}/, '$1:latest')),
+		).toEqual(['ghcr.io/gitleaks/gitleaks:latest']);
+		const offenders = allWorkflows.flatMap(({ rel, src }) =>
+			unpinned(src).map((image) => `${rel}: image: ${image || '(unreadable)'}`),
+		);
 		expect(
 			offenders,
 			'A workflow image referenced by tag runs whatever its publisher points that tag at TODAY, on the same runner as the checkout. Pin the digest and keep the human-readable version in a trailing comment — the security.yml gitleaks precedent:',
@@ -2115,15 +2150,20 @@ describe('CI workflow tripwire', () => {
 	// it, that PR is red until the workflow pins move in the same PR. Measured on the
 	// digest (the bytes), never the tag spelling; binds both workflow tiers.
 	test('every pgvector image in the workflows equals ci/compose.yml’s digest (one Postgres, two tiers)', () => {
-		const PGVECTOR =
-			/^\s*(?:image|container):\s*pgvector\/pgvector[^\s@#]*@sha256:([0-9a-f]{64})/gm;
-		const digestsIn = (src: string) => [...src.matchAll(PGVECTOR)].map((m) => m[1] as string);
+		const PGVECTOR = /(?:^|\/)pgvector\/pgvector[^\s@]*@sha256:([0-9a-f]{64})$/;
+		const digestsIn = (src: string) =>
+			containerImages(src).flatMap((image) => PGVECTOR.exec(image)?.[1] ?? []);
 		// Controls: both spellings (compose's `name:tag@digest`, the workflows' bare
 		// `name@digest`) yield the digest; an unrelated image yields nothing.
 		const d = 'a'.repeat(64);
 		expect(digestsIn(`    image: pgvector/pgvector:pg18@sha256:${d}\n`)).toEqual([d]);
 		expect(digestsIn(`    image: pgvector/pgvector@sha256:${d} # pg18\n`)).toEqual([d]);
 		expect(digestsIn(`    image: postgres@sha256:${d}\n`)).toEqual([]);
+		expect(
+			digestsIn(
+				`jobs: {a: {services: {pg: {"image": "docker.io/pgvector/pgvector@sha256:${d}"}}}}`,
+			),
+		).toEqual([d]);
 
 		const composeDigests = digestsIn(read('ci/compose.yml'));
 		// Guards the guard: the compose service renamed or re-spelled would leave
@@ -2638,7 +2678,7 @@ describe('CI workflow tripwire', () => {
 			'.github/workflows/db.yml: no services: block — the tier needs its own Postgres; without one the DB gates die at connect and the run is noise, not a gate',
 		).toBe(true);
 		expect(
-			[...src.matchAll(/^\s*image:\s*(\S+)/gm)].length,
+			containerImages(src).length,
 			'.github/workflows/db.yml: the services: block declares no image:, so the digest-pin rule would pass over nothing',
 		).toBeGreaterThan(0);
 	});
@@ -3348,10 +3388,23 @@ describe('CI workflow tripwire', () => {
 	 * asserted is the OUTCOME the skip depends on — does `git diff <base>` see a
 	 * lockfile change made in a non-tip commit — not how the function is spelled.
 	 */
-	test('the dependency audit skips only on a base that covers every pushed commit (rule 18)', () => {
+	test('the dependency audit and the crap ledger judge a base that covers every pushed commit (rule 18)', () => {
 		const hermetic = read('scripts/ci/hermetic.sh');
-		const fn = hermetic.match(/^audit_reference\(\) \{\n[\s\S]*?^\}$/m)?.[0];
-		expect(fn, 'hermetic.sh defines no audit_reference() function').toBeDefined();
+		const fn = [
+			'push_before',
+			'push_commit',
+			'landing_merge_base',
+			'crap_ledger_reference',
+			'ledger_commit',
+			'audit_reference',
+		]
+			.map((name) => {
+				const body = hermetic.match(new RegExp(`^${name}\\(\\) \\{\\n[\\s\\S]*?^\\}$`, 'm'))?.[0];
+				expect(body, `hermetic.sh defines no ${name}() function`).toBeDefined();
+				return body;
+			})
+			.join('\n');
+		expect(hermetic).toMatch(/^CI_REFERENCE="\$\(crap_ledger_reference\)" \|\| CI_REFERENCE=""$/m);
 		expect(hermetic).toMatch(/^AUDIT_REFERENCE="\$\(audit_reference\)" \|\| AUDIT_REFERENCE=""$/m);
 		expect(hermetic).toMatch(
 			/^bun run scripts\/ci\/audit\.ts --changed-since "\$AUDIT_REFERENCE"( |$)/m,
@@ -3380,7 +3433,7 @@ describe('CI workflow tripwire', () => {
 			const tip = commit('src.ts', 'y\n', 'push 3/3');
 			expect(tip).not.toBe(before);
 
-			const resolve = (env: Record<string, string>) => {
+			const run = (call: string, env: Record<string, string>) => {
 				// Only what this leg's event hands the tier: the CI variables of the run
 				// executing THIS gate (a real push on GitHub) are unset first.
 				const exports = Object.entries(env)
@@ -3388,9 +3441,9 @@ describe('CI workflow tripwire', () => {
 					.join('');
 				const script =
 					'set -euo pipefail\n' +
-					'unset GITHUB_BASE_REF CI_MERGE_REQUEST_TARGET_BRANCH_NAME DEDALO_CI_AUDIT_BASE ' +
+					'unset GITHUB_BASE_REF CI_MERGE_REQUEST_TARGET_BRANCH_NAME DEDALO_CI_AUDIT_BASE DEDALO_CI_LEDGER_BASE ' +
 					'GITHUB_EVENT_NAME GITHUB_EVENT_PATH CI_COMMIT_BEFORE_SHA\n' +
-					`${exports}CI_REFERENCE=""\n${fn}\naudit_reference || true\n`;
+					`${exports}CI_REFERENCE=""\n${fn}\nout="$(${call})" || out=""\nprintf '%s\\n' "$out"\n`;
 				const r = Bun.spawnSync(['bash', '-c', script], {
 					cwd: scratch,
 					stdout: 'pipe',
@@ -3398,6 +3451,7 @@ describe('CI workflow tripwire', () => {
 				});
 				return r.stdout.toString().trim();
 			};
+			const resolve = (env: Record<string, string>) => run('audit_reference', env);
 			const event = (payload: unknown) => {
 				const path = join(scratch, `.event-${Math.random().toString(36).slice(2)}.json`);
 				writeFileSync(path, JSON.stringify(payload));
@@ -3423,6 +3477,69 @@ describe('CI workflow tripwire', () => {
 			expect(resolve({ DEDALO_CI_AUDIT_BASE: 'f'.repeat(40) })).toBe(''); // unfetchable
 			// A pull request defers to the one fetched target tip; none → nothing.
 			expect(resolve({ GITHUB_BASE_REF: 'master' })).toBe('');
+
+			// THE CRAP LEDGER'S REFERENCE obeys the same law (RDA-1006): a line rewritten in
+			// push 1/3 is already in HEAD^, so the first parent never shows it.
+			const ledger = (env: Record<string, string>) => run('crap_ledger_reference', env);
+			const names: Record<string, string>[] = [
+				event({ before }),
+				{ CI_COMMIT_BEFORE_SHA: before },
+				{ DEDALO_CI_AUDIT_BASE: before },
+			];
+			for (const env of names) expect(ledger(env)).toBe(before);
+			// a `before` nobody can fetch, or that is no sha: unresolved, so the stage is red
+			expect(ledger({ DEDALO_CI_AUDIT_BASE: 'f'.repeat(40) })).toBe('');
+			expect(ledger({ DEDALO_CI_AUDIT_BASE: 'HEAD^' })).toBe('');
+			// a new branch with no landing branch to be found: unresolved too
+			const created = event({ before: '0'.repeat(40) });
+			expect(ledger(created)).toBe('');
+			// … and with one: every commit since it left that branch
+			git('update-ref', 'refs/remotes/origin/master', before);
+			expect(ledger(created)).toBe(before);
+			expect(ledger(event({}))).toBe(before);
+			// a re-run of the tip already pushed still judges that commit against its parent
+			expect(ledger({ DEDALO_CI_AUDIT_BASE: tip })).toBe(git('rev-parse', 'HEAD^'));
+
+			// THE LOCAL GATE'S CONTAINER (RDF-43): the clone's origin/master IS the pushed sha,
+			// and a push of several refs, or of a new one, names an all-zero audit base.
+			git('update-ref', 'refs/remotes/origin/master', tip);
+			const forced = { DEDALO_CI_AUDIT_BASE: '0'.repeat(40) };
+			// with nothing else to go on: unresolved (red), never the tip's parent
+			expect(ledger(forced)).toBe('');
+			expect(ledger({ ...forced, DEDALO_CI_LEDGER_BASE: 'none' })).toBe('');
+			// the host's answer is taken, one reference per remote tip the push moves
+			const bases = (list: string[]) =>
+				ledger({ ...forced, DEDALO_CI_LEDGER_BASE: list.join(',') }).split('\n');
+			expect(bases([before])).toEqual([before]);
+			const second = git('rev-parse', 'HEAD~2');
+			expect(bases([before, second])).toEqual([before, second]);
+			expect(bases([tip])).toEqual([git('rev-parse', 'HEAD^')]);
+			// one that cannot be read fails the whole answer, whatever the others say
+			expect(bases([before, 'f'.repeat(40)])).toEqual(['']);
+			// … and the audit still runs: the ledger's base never becomes its skip base
+			expect(resolve({ ...forced, DEDALO_CI_LEDGER_BASE: before })).toBe('');
+
+			// The stage itself checks EACH reference, and refuses an empty answer.
+			const stage = hermetic.match(/^cl_rc=0\n[\s\S]*?^done <<<"\$CI_REFERENCE"$/m)?.[0];
+			expect(stage, 'hermetic.sh: no crap ledger loop').toBeDefined();
+			const judged = (reference: string) =>
+				Bun.spawnSync(
+					[
+						'bash',
+						'-c',
+						'set -euo pipefail\nbun() { echo "judged[$5]"; [ "$5" = good ]; }\n' +
+							`CI_REFERENCE="$1"\n${stage}\necho "rc $cl_rc"`,
+						'stage',
+						reference,
+					],
+					{ cwd: scratch, stdout: 'pipe', stderr: 'pipe' },
+				)
+					.stdout.toString()
+					.split('\n')
+					.filter((line) => /^(judged|rc)/.test(line));
+			expect(judged('good\ngood')).toEqual(['judged[good]', 'judged[good]', 'rc 0']);
+			expect(judged('bad\ngood')).toEqual(['judged[bad]', 'judged[good]', 'rc 1']);
+			expect(judged('')).toEqual(['judged[]', 'rc 1']);
 		} finally {
 			rmSync(scratch, { recursive: true, force: true });
 		}
@@ -3838,6 +3955,249 @@ describe('CI workflow tripwire', () => {
 			expect(refused.code).toBe(1);
 			expect(refused.outputs).toContain('state=failed');
 			expect(existsSync(join(runnerTemp, 'gitdedalo-ssh'))).toBe(false);
+		} finally {
+			rmSync(scratch, { recursive: true, force: true });
+		}
+	});
+
+	/** Run a workflow step's own script in `scratch`, the programs of `stubs` first on PATH. */
+	function runStep(
+		scratch: string,
+		script: string,
+		stubs: Record<string, string>,
+		env: Record<string, string>,
+	) {
+		const bin = join(scratch, 'bin');
+		mkdirSync(bin, { recursive: true });
+		for (const [name, body] of Object.entries(stubs))
+			writeFileSync(join(bin, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
+		const run = Bun.spawnSync(['bash', '-c', script], {
+			cwd: scratch,
+			env: { PATH: `${bin}:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin`, ...env },
+			stdout: 'pipe',
+			stderr: 'pipe',
+		});
+		return { code: run.exitCode, said: `${run.stdout}${run.stderr}` };
+	}
+
+	/** The `run:` script of a job's step, by the step's name (YAML-read: as GitHub hands it to bash). */
+	function namedStep(workflow: string, job: string, name: string): string {
+		const steps = (
+			Bun.YAML.parse(read(`.github/workflows/${workflow}`)) as {
+				jobs: Record<string, { steps: { name?: string; run?: string }[] }>;
+			}
+		).jobs[job]?.steps;
+		const run = steps?.find((step) => step.name === name)?.run;
+		if (run === undefined) throw new Error(`${workflow} ${job}: no step named '${name}'`);
+		return run;
+	}
+
+	test('the nightly report: every job not green is reported, and only four greens close the issue (rule 20, RDA-1692)', () => {
+		const script = namedStep('nightly.yml', 'report', 'Open, update or close the ci-nightly issue');
+		const scratch = mkdtempSync(join(tmpdir(), 'dedalo_nightly_report_'));
+		/** What `gh` was asked to do to the open issue 7, over the four jobs' results. */
+		const report = (check: string, pin: string, cosign: string, full: string) => {
+			const log = join(scratch, 'gh.log');
+			writeFileSync(log, '');
+			rmSync(join(scratch, 'issue.md'), { force: true });
+			const stubs = {
+				gh: `printf '%s\\n' "$1 $2 $3" >> '${log}'; [ "$1 $2" = "issue list" ] && echo 7; exit 0`,
+			};
+			const ran = runStep(scratch, script, stubs, {
+				CHECK_RESULT: check,
+				PIN_RESULT: pin,
+				COSIGN_RESULT: cosign,
+				FULL_RESULT: full,
+				FULL_STATE: 'ran',
+				FULL_SHA: 'abc123',
+				FULL_REDS: full === 'failure' ? '["db tier"]' : '',
+				SUMMARY:
+					check === 'cancelled' ? '' : '{"verdict":"green","problems":[],"warnings":[],"notes":[]}',
+				RUN_URL: 'https://ci.example/run',
+				RUNNER_TEMP: scratch,
+			});
+			expect(ran.code, ran.said).toBe(0);
+			const calls = readFileSync(log, 'utf8');
+			const body = join(scratch, 'issue.md');
+			return {
+				closed: calls.includes('issue close 7'),
+				written: calls.includes('issue edit 7') || calls.includes('issue comment 7'),
+				body: existsSync(body) ? readFileSync(body, 'utf8') : '',
+				calls,
+			};
+		};
+		try {
+			const [ok, red, cut] = ['success', 'failure', 'cancelled'];
+			expect(report(ok, ok, ok, ok).closed).toBe(true);
+			// a red full gate is not lost with a check cut at its time cap
+			const lost = report(cut, ok, ok, red);
+			expect(lost.closed).toBe(false);
+			expect(lost.written, lost.calls).toBe(true);
+			expect(lost.body).toContain('abc123');
+			expect(lost.body).toContain('db tier');
+			// each job that never finished keeps the issue open and is named
+			for (const [results, named] of [
+				[[cut, ok, ok, ok], 'audit was NOT MEASURED'],
+				[[ok, cut, ok, ok], 'CI image pin was NOT MEASURED'],
+				[[ok, ok, 'skipped', ok], 'cosign pin was NOT MEASURED'],
+				[[ok, ok, ok, cut], 'FULL GATE'],
+			] as [string[], string][]) {
+				const seen = report(...(results as [string, string, string, string]));
+				expect({ results, closed: seen.closed, written: seen.written }).toEqual({
+					results,
+					closed: false,
+					written: true,
+				});
+				expect(seen.body).toContain(named);
+			}
+			expect(report(cut, cut, cut, cut).calls).toBe('');
+		} finally {
+			rmSync(scratch, { recursive: true, force: true });
+		}
+	});
+
+	test('the docker leg of the stacks is red when it measured nothing (RDA-1514)', () => {
+		const scratch = mkdtempSync(join(tmpdir(), 'dedalo_docker_stack_'));
+		const log = join(scratch, 'calls.log');
+		const run = (totals: string, docker = 0) => {
+			writeFileSync(log, '');
+			const step = "The stack's nginx, in its pinned image (a skip is red)";
+			const run = namedStep('ci.yml', 'docker_stack', step);
+			const script = `cd '${repoRoot}'\n${run}`;
+			const stubs = {
+				docker: `echo "docker $*" >> '${log}'; exit ${docker}`,
+				bun: `echo "bun $*" >> '${log}'
+for a in "$@"; do case "$a" in --reporter-outfile=*) echo '${totals}' > "\${a#*=}" ;; esac; done`,
+			};
+			const ran = runStep(scratch, script, stubs, { TMPDIR: scratch });
+			return { code: ran.code, said: ran.said, calls: readFileSync(log, 'utf8') };
+		};
+		const suites = (tests: number, skipped: number) =>
+			`<testsuites name="bun test" tests="${tests}" assertions="9" failures="0" skipped="${skipped}" time="1">`;
+		try {
+			const whole = run(suites(40, 0));
+			expect(whole.code, whole.said).toBe(0);
+			const pin = read('docker-compose.yml').match(/image: (nginx:\S+)/)?.[1] as string;
+			expect(whole.calls).toContain(`docker pull ${pin}`);
+			// RDA-1580: the image's own base, for the media root's mode.
+			const base = read('Dockerfile').match(/^FROM (\S+)/m)?.[1] as string;
+			expect(whole.calls).toContain(`docker pull ${base}`);
+			expect(whole.calls).toContain(
+				'bun test --timeout=30000 test/unit/install_stack_nginx_native.test.ts test/unit/install_stack_steps_native.test.ts ',
+			);
+			for (const blind of [suites(40, 1), suites(0, 0), '<empty/>']) {
+				const ran = run(blind);
+				expect({ blind, code: ran.code }).toEqual({ blind, code: 1 });
+				expect(ran.said).toContain('NOT MEASURED');
+			}
+			const refused = run(suites(40, 0), 1);
+			expect(refused.code).not.toBe(0);
+			expect(refused.calls).not.toContain('bun test');
+		} finally {
+			rmSync(scratch, { recursive: true, force: true });
+		}
+	});
+
+	test('the CI image is assembled from the digests the PUSH answered, and a refusal shows the registry’s words (RDA-1007)', () => {
+		const scratch = mkdtempSync(join(tmpdir(), 'dedalo_ci_image_steps_'));
+		const pushed = `sha256:${'a'.repeat(64)}`;
+		const moved = `sha256:${'b'.repeat(64)}`;
+		const index = `sha256:${'c'.repeat(64)}`;
+		const output = join(scratch, 'output');
+		const step = (
+			script: string,
+			docker: { push?: string; tag?: string; create?: string; code?: number },
+		) => {
+			writeFileSync(output, '');
+			const code = docker.code ?? 0;
+			return runStep(
+				scratch,
+				script,
+				{
+					docker: `case "$1 $3" in
+"push "*) echo '${docker.push ?? ''}'; exit ${code} ;;
+"buildx inspect") echo '{"digest":"${docker.tag ?? pushed}"}' ;;
+"buildx create") echo '${docker.create ?? ''}' >&2; exit ${code} ;;
+esac`,
+				},
+				{
+					REF: 'ghcr.io/x/ci:fp-1-amd64',
+					ARCH: 'amd64',
+					IMAGE: 'ghcr.io/x/ci',
+					FP: '1',
+					AMD64_DIGEST: pushed,
+					ARM64_DIGEST: moved,
+					GITHUB_OUTPUT: output,
+					GITHUB_STEP_SUMMARY: output,
+				},
+			);
+		};
+		try {
+			const push = namedStep('ci-image.yml', 'build', 'Push the smoke-tested bytes');
+			const line = `fp-1-amd64: digest: ${pushed} size: 1234`;
+			expect(step(push, { push: line }).code).toBe(0);
+			expect(readFileSync(output, 'utf8')).toBe(`amd64_digest=${pushed}\n`);
+			for (const refused of [{ push: line, tag: moved }, { push: 'Pushed' }]) {
+				const run = step(push, refused);
+				expect(run.code, run.said).toBe(1);
+				expect(readFileSync(output, 'utf8')).toBe('');
+			}
+			expect(step(push, { push: 'denied: no token', code: 1 }).said).toContain('denied: no token');
+
+			const merge = namedStep('ci-image.yml', 'merge', 'Publish the multi-arch manifest list');
+			expect(step(merge, { create: `pushing ${index}` }).code).toBe(0);
+			expect(readFileSync(output, 'utf8')).toContain(`ghcr.io/x/ci@${index}`);
+			const failed = step(merge, { create: 'unexpected status: 503', code: 1 });
+			expect(failed.code).not.toBe(0);
+			expect(failed.said).toContain('unexpected status: 503');
+		} finally {
+			rmSync(scratch, { recursive: true, force: true });
+		}
+	});
+
+	test('the secret scan is silenced only by the base branch’s .gitleaks.toml (SEC7-211, RDA-944)', () => {
+		// the tree itself: neither of gitleaks' in-tree switches (spelled in two halves, or
+		// this line would be the marker it looks for)
+		const marker = ['gitleaks', 'allow'].join(':');
+		const grep = Bun.spawnSync(['git', 'grep', '-lI', marker], { cwd: repoRoot });
+		expect(grep.stdout.toString()).toBe('');
+		const listed = Bun.spawnSync(['git', 'ls-files', '*.gitleaksignore'], { cwd: repoRoot });
+		expect(listed.stdout.toString()).toBe('');
+
+		const scratch = mkdtempSync(join(tmpdir(), 'dedalo_secret_scan_'));
+		const log = join(scratch, 'docker.log');
+		writeFileSync(join(scratch, '.gitleaks.toml'), 'from the pull request');
+		const stubs = {
+			git: `[ "$1" = show ] && echo 'from the base branch'; exit 0`,
+			docker: `echo "$*" >> '${log}'
+for a in "$@"; do case "$a" in *:/cfg:ro) cat "\${a%:/cfg:ro}/gitleaks.toml" >> '${log}' ;; esac; done`,
+		};
+		const scan = (name: string, event: string) => {
+			writeFileSync(log, '');
+			const env = { EVENT_NAME: event, BASE_REF: event === 'pull_request' ? 'master' : '' };
+			const run = runStep(scratch, namedStep('security.yml', 'secrets', name), stubs, {
+				...env,
+				GITLEAKS_IMAGE: 'gitleaks',
+				PWD: scratch,
+			});
+			return { code: run.code, asked: readFileSync(log, 'utf8') };
+		};
+		const TREE = 'Working-tree scan (every run)';
+		const HISTORY = 'Full-history scan (scheduled / manual)';
+		try {
+			for (const [name, event] of [
+				[TREE, 'pull_request'],
+				[TREE, 'push'],
+				[HISTORY, 'schedule'],
+			] as const) {
+				const run = scan(name, event);
+				expect({ name, event, code: run.code }).toEqual({ name, event, code: 0 });
+				expect(run.asked, name).toContain('--ignore-gitleaks-allow');
+				if (event === 'pull_request') expect(run.asked).toContain('from the base branch');
+			}
+			writeFileSync(join(scratch, '.gitleaksignore'), 'fingerprint');
+			for (const name of [TREE, HISTORY])
+				expect(scan(name, 'pull_request')).toEqual({ code: 1, asked: '' });
 		} finally {
 			rmSync(scratch, { recursive: true, force: true });
 		}

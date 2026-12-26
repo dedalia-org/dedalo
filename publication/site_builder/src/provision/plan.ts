@@ -63,11 +63,11 @@ import {
   agentStateSiteDir,
   agentUnitNames,
   egressDirForSite,
+  gitconfigDirectives,
   identityGecos,
   isAgentOrdinal,
   legacyTransientUnitGlob,
   STATEFUL_DOORS,
-  gitconfigDirectives,
   TURN_HOME_CARRY,
   TURN_HOME_SKELETON,
   type TurnHomeCarry,
@@ -76,6 +76,9 @@ import {
 } from '../drivers/agent_identity';
 import { DOORS } from '../drivers/network_profile';
 import { floorRefusal, SYSTEMD_FLOOR } from '../drivers/unit_properties';
+import { missingCertificatePaths, type ObservedCertificates, productionCertificate, sitesAwaitingCertificate } from './certificates';
+import { hasDrifted, parseStamp } from './hash';
+import { type AgentLedger, allocateIdentities, type IdentityAllocation, RETIRED_EXPIRE_DAYS } from './identities';
 import type {
   InstanceLayout,
   InstanceManifest,
@@ -84,23 +87,42 @@ import type {
   Surface,
 } from './layout';
 import {
-  INSTANCE_MARKER,
-  MODES,
-  PUBLICATION_API_KEY_KEY,
-  SURFACES,
-  USER_PREFIX,
   credentialSources,
+  INSTANCE_MARKER,
   isStrictlyWithin,
+  MODES,
   markerContent,
+  PUBLICATION_API_KEY_KEY,
   readWritePaths,
+  SURFACES,
+  servedSurfaces,
   tmpfilesWritablePaths,
+  USER_PREFIX,
 } from './layout';
-import { type AgentLedger, allocateIdentities, type IdentityAllocation, RETIRED_EXPIRE_DAYS } from './identities';
+import {
+  CERTIFICATE_HOLDING,
+  CODE_HOLDING,
+  CONSUMERS,
+  type Consumer,
+  CREDENTIAL_HOLDING,
+  type CredentialPrints,
+  desiredReceipt,
+  fileFingerprint,
+  owedNames,
+  parseReceipt,
+  type Receipt,
+  receiptBody,
+  settleReceipt,
+  unreadFingerprint,
+  withLoaded,
+  withoutConsumers,
+} from './loaded';
 import type { Artifact, ArtifactKind, ModeKey, RenderFacts } from './render';
 import { renderAll } from './render';
 import { SHIM_RELATIVE } from './render/agent_units';
 import { SERVICE_TOKEN_KEY } from './render/engine_fragment';
-import { hasDrifted, parseStamp } from './hash';
+import { foreignInodeProofArgv, type RestoredTree, type RestoredTrees, restoredOwnershipArgvs, type SiteTree, siteTrees, type TreeOwners } from './restored_trees';
+import { assertNoStrandedWebspace, type PublishedWebspaces } from './site_moves';
 
 /* ────────────────────────────────────────────────────────────────────────────────────
  * The observation
@@ -147,12 +169,13 @@ export interface PathObservation {
    */
   readonly empty?: boolean;
   /**
-   * Last modification, milliseconds. Consulted for exactly one comparison: a preprod
-   * password file NEWER than the generated htpasswd means the operator rotated the
-   * password and the hash on disk is stale. It is the only signal available that is a
-   * fact about rotation without being a fact about the password.
+   * Last modification (milliseconds), size and inode: which file this is, so a credential the
+   * operator replaced is seen as another one without a byte of it being read (`loaded.ts`,
+   * `fileFingerprint`).
    */
   readonly mtimeMs?: number;
+  readonly size?: number;
+  readonly ino?: number;
 }
 
 /**
@@ -236,6 +259,17 @@ export interface HostState {
    */
   readonly resolvedPaths?: Readonly<Record<string, string>>;
   /**
+   * The digest of the daemon's code on the disk (`daemon_code.ts`): an engine update replaces it
+   * under a running daemon. Absent = not observed: no restart is owed on its account.
+   */
+  readonly daemonCode?: string;
+  /**
+   * The sites' workspaces and release stores whose directory or entries are other accounts' — a
+   * tree restored from another host (`restored_trees.ts`). Absent, or a tree absent from it = none
+   * found, or not looked at.
+   */
+  readonly restoredTrees?: RestoredTrees;
+  /**
    * PID 1's release (`systemctl show -p Version --value`), which decides the keys the agent
    * units carry. `null` = the observer could not read it, and the plan REFUSES; absent = a
    * hand-built state, rendered for the floor (REQUIRED keys only).
@@ -258,6 +292,25 @@ export interface HostState {
    * plan REFUSES; absent = a hand-built state, not refused on it.
    */
   readonly polkitVersion?: number | null;
+  /**
+   * Each certificate and key path a production vhost would name → does it resolve to something
+   * on this host (`certificates.ts`). `false` = it was looked for and is not there; a path
+   * absent from the map (or no map) was not observed, and nothing is decided on it.
+   */
+  readonly certificates?: ObservedCertificates;
+  /** Of those that are there, which file each one is now (`loaded.ts` `fileFingerprint`, links followed). */
+  readonly certificateFiles?: Readonly<Record<string, string>>;
+  /**
+   * Of the webspaces a declared site has now and had in the recorded site table, the ones whose
+   * release store holds something (`site_moves.ts`). Absent = not observed.
+   */
+  readonly publishedWebspaces?: PublishedWebspaces;
+  /**
+   * The links in the ENABLED vhost directory, of this instance's generated names, whose target
+   * does not exist. Such a link is a dangling include: the configuration test of every site on
+   * the host fails on it. It has no stamp to read, so the census takes it by its exact name.
+   */
+  readonly danglingVhostLinks?: readonly string[];
 }
 
 /**
@@ -370,15 +423,18 @@ export interface DirAction extends ActionBase {
  * WHERE A FILE'S BYTES COME FROM — and the reason a plan can be printed.
  *
  * `literal` is the only source whose bytes are IN the plan, and they are always bytes a
- * renderer produced from the declaration (or a marker's instance name). The other three
+ * renderer produced from the declaration (or a marker's instance name). The others
  * are recipes: `random` mints, `htpasswd` hashes passwords read at apply time from files
- * this record only NAMES, and `operator` means the provisioner cannot produce this file at
+ * this record only NAMES (and leaves the lines of the logins in `keep` as they are), `receipt`
+ * is the load receipt of a run that mints a credential (the
+ * minted file's identity is filled in when it is written), and `operator` means the provisioner cannot produce this file at
  * all and is waiting for a human to place it.
  */
 export type FileContent =
   | { readonly source: 'literal'; readonly body: string }
   | { readonly source: 'random'; readonly bytes: number; readonly encoding: 'base64url' }
-  | { readonly source: 'htpasswd'; readonly users: readonly HtpasswdUser[] }
+  | { readonly source: 'htpasswd'; readonly users: readonly HtpasswdUser[]; readonly keep: readonly string[] }
+  | { readonly source: 'receipt'; readonly body: string }
   | { readonly source: 'operator' };
 
 /** One preprod reviewer: a login name, and the root-owned file holding their password. */
@@ -664,6 +720,9 @@ export function webServerUnitFor(layout: Pick<InstanceLayout, 'webServer'>, obse
  *     another museum's live site tree);
  *   - a FILE where a directory must be, or a directory where a served link must be — both
  *     are destructive to repair automatically, and neither is this tool's decision;
+ *   - a site whose declared webspace changed while its releases are still in the old one
+ *     (`assertNoStrandedWebspace`), and a declared certificate or key that is not on the host
+ *     (`assertDeclaredCertificatesExist`) — either would take a published site off the air;
  *   - a plan that came out incoherent (`assertPlanIsCoherent`): a user before its group, a
  *     `useradd` without `--gid`, a deletion, a reload before its configtest, a secret
  *     planned for rewrite.
@@ -675,6 +734,10 @@ export function plan(
 ): Action[] {
   const actions: Action[] = [];
   const agents = agentPlan(layout, host);
+  assertNoStrandedWebspace(layout, host.entries[layout.siteTablePath]?.content, host.publishedWebspaces);
+  assertDeclaredCertificatesExist(layout, host);
+  const rendered = renderAll(layout, manifest, agents.facts);
+  const load = loadState(layout, host, rendered, agents);
 
   actions.push(...identityActions(layout, host, agents));
   actions.push(...treeActions(layout, host, agents));
@@ -684,16 +747,155 @@ export function plan(
   // The artifacts are planned against the host AS THE REBUILDS LEAVE IT: a rebuilt turn HOME
   // holds the skeleton's directories and nothing else, so its `.gitconfig` is written after —
   // whatever the old HOME held there (identical bytes included) went to the archive with it.
-  actions.push(...artifactActions(layout, manifest, afterTurnHomeRebuilds(layout, host, agents), agents));
-  actions.push(...htpasswdActions(layout, host));
-  actions.push(...serviceActions(layout, host, actions, agents));
-  actions.push(...webActions(layout, host, actions));
+  actions.push(...artifactActions(layout, rendered, afterTurnHomeRebuilds(layout, host, agents), agents));
+  actions.push(...htpasswdActions(layout, host, load));
+  actions.push(...serviceActions(layout, host, actions, agents, load));
+  actions.push(...webActions(layout, host, actions, load));
+  actions.push(...certificateNotices(layout, host));
   // LAST: a retirement that fails (a lock, an archive rename) halts only itself — the daemon
   // is already started and the vhosts reloaded, and a re-run retries exactly what is left.
   actions.push(...retireActions(layout, host, agents));
 
+  // FIRST OF ALL, and known only last: the programs whose files this plan changes leave the load
+  // receipt before any of those files is touched (`loaded.ts`, law 2).
+  actions.unshift(...receiptInvalidation(layout, host, changedConsumers(layout, actions), load));
+
   assertPlanIsCoherent(actions, layout);
+  assertEnabledVhostsExist(actions, layout, host);
   return actions.map(action => Object.freeze(action));
+}
+
+/* ────────────────────────────────────────────────────────────────────────────────────
+ * What each program has loaded (RDA-092) — `loaded.ts` states the law
+ * ──────────────────────────────────────────────────────────────────────────────────── */
+
+/** What the programs hold by the host's receipt, and what they must hold for this declaration. */
+interface LoadState {
+  readonly recorded: Receipt;
+  readonly desired: Record<Consumer, Readonly<Record<string, string>>>;
+}
+
+function loadState(layout: InstanceLayout, host: HostState, rendered: readonly Artifact[], agents: AgentPlan): LoadState {
+  const groups = [...agents.allocation.identities.values()].map(k => identityNameOf(layout, k));
+  const recorded = parseReceipt(host.entries[layout.loadReceiptPath]?.content, layout.instance);
+  return {
+    recorded,
+    desired: desiredReceipt(layout, rendered, groups, credentialPrints(layout, host, recorded.reviewers), host.daemonCode, certificateHoldings(layout, host)),
+  };
+}
+
+/**
+ * The certificate and key files an operator replaces in place (`tls.mode: files`, RDA-1499). A letsencrypt
+ * pair is not among them: certbot's own deploy hook reloads the web server at each renewal.
+ */
+function certificateHoldings(layout: InstanceLayout, host: HostState): Record<string, string> {
+  if (layout.serving.prod.tls.mode !== 'files') return {};
+  return Object.fromEntries(Object.entries(host.certificateFiles ?? {}).map(([path, print]) => [`${CERTIFICATE_HOLDING}${path}`, print]));
+}
+
+/** The credential files as they are now: the unit's (`LoadCredential=`) and the reviewers'. */
+function credentialPrints(layout: InstanceLayout, host: HostState, hashedBefore: Receipt['reviewers'] = {}): CredentialPrints {
+  const minted = new Set(credentialFiles(layout).filter(file => file.mintable && !host.entries[file.path]).map(file => file.path));
+  const printOf = (path: string): string | undefined => {
+    if (minted.has(path)) return unreadFingerprint(path);
+    const observed = host.entries[path];
+    return observed && fileFingerprint(observed);
+  };
+  const daemon = Object.entries(credentialSources(layout)).flatMap(([key, path]) => {
+    const print = printOf(path);
+    return print === undefined ? [] : [[`${CREDENTIAL_HOLDING}${key}`, print] as const];
+  });
+  // CLAIMED ONLY WHEN THIS PLAN MAKES THE FILE (RDA-616): a receipt that named a rotated password
+  // file no hash was made from would keep the old password valid for good.
+  const { hashed, kept } = managesHtpasswd(layout, host) ? reviewerLines(layout, host) : { hashed: [], kept: [] };
+  const reviewers = hashed.map(user => [user.name, printOf(user.password_file) as string] as const);
+  // A line that stays was made from the password file on record, if from any: that record stays with it,
+  // and it is what tells a file `apply` wrote from the operator's own (`isOperatorsHtpasswd`).
+  const stays = Object.entries(hashedBefore).filter(([name]) => kept.includes(name));
+  return { daemon: Object.fromEntries(daemon), reviewers: Object.fromEntries([...reviewers, ...stays]) };
+}
+
+/** Does this program hold anything other than what is declared (or nothing on record)? */
+function owes(load: LoadState, consumer: Consumer): boolean {
+  return owedNames(load.recorded, load.desired, consumer).length > 0;
+}
+
+/** The programs that must load again because of what THIS plan changes under them. */
+function changedConsumers(layout: InstanceLayout, planned: readonly Action[]): Consumer[] {
+  const unitDir = layout.unitDir;
+  const changes: Record<Consumer, (action: Action) => boolean> = {
+    systemd: action => 'path' in action && dirname(action.path) === unitDir && changesBytes(action),
+    sockets: action => 'path' in action && dirname(action.path) === unitDir && action.path.endsWith('.socket') && changesBytes(action),
+    daemon: action =>
+      ('path' in action && (action.path === layout.unitPath || action.path === layout.envFile) && changesBytes(action)) ||
+      (action.kind === 'exec' && action.step === 'identity_membership'),
+    web: changesServing,
+    reviewers: action => 'path' in action && action.path === layout.htpasswd && changesBytes(action),
+  };
+  return CONSUMERS.filter(consumer => planned.some(changes[consumer]));
+}
+
+/** Does this action leave other bytes (or none) at its path? A `metadata` action does not. */
+function changesBytes(action: Action): boolean {
+  return action.kind === 'unlink' || (action.kind === 'file' && (action.disposition === 'create' || action.disposition === 'rewrite'));
+}
+
+/** A vhost written or re-moded, or a link that enables one: the web server must read it again. */
+function changesServing(action: Action): boolean {
+  if (action.kind === 'symlink') return action.phase === 'web';
+  if (action.kind !== 'file' || action.disposition === 'awaiting') return false;
+  return action.artifactKind === 'nginx_vhost' || action.artifactKind === 'apache_vhost';
+}
+
+/** The receipt as one file action — root's, like the marker, and with no row in §3 either. */
+function receiptAction(layout: InstanceLayout, host: HostState, phase: Phase, receipt: Receipt, reason: string): FileAction {
+  const body = receiptBody(layout.instance, receipt);
+  const settled = settleReceipt(body, () => null) === body;
+  return {
+    kind: 'file',
+    phase,
+    path: layout.loadReceiptPath,
+    disposition: host.entries[layout.loadReceiptPath] ? 'rewrite' : 'create',
+    content: { source: settled ? 'literal' : 'receipt', body },
+    ...MARKER_MODE,
+    modeKey: null,
+    reason,
+  };
+}
+
+/** Law 2: whatever the receipt still claims for a program about to change is withdrawn first. */
+function receiptInvalidation(layout: InstanceLayout, host: HostState, changed: readonly Consumer[], load: LoadState): Action[] {
+  const claimed = changed.filter(consumer => load.recorded[consumer] !== undefined);
+  if (claimed.length === 0) return [];
+  return [
+    receiptAction(
+      layout,
+      host,
+      'identity',
+      withoutConsumers(load.recorded, claimed),
+      `the files of ${claimed.join(', ')} are about to change; if this run stops before they are loaded, the next one must know`,
+    ),
+  ];
+}
+
+/**
+ * Law 3: these programs have just loaded what is declared. `load.recorded` minus what this plan
+ * withdrew, plus them — so a program whose own load step comes later is not claimed yet.
+ */
+function receiptCommit(
+  layout: InstanceLayout,
+  host: HostState,
+  planned: readonly Action[],
+  load: LoadState,
+  phase: 'service' | 'web',
+): Action[] {
+  const loadedHere: readonly Consumer[] = phase === 'service' ? ['systemd', 'sockets', 'daemon', 'reviewers'] : ['web'];
+  const changed = changedConsumers(layout, planned);
+  if (!loadedHere.some(consumer => changed.includes(consumer) || owes(load, consumer))) return [];
+  // By the web phase the service phase has loaded its own (each step is fatal on failure).
+  const done: readonly Consumer[] = phase === 'service' ? loadedHere : CONSUMERS;
+  const receipt = withLoaded(withoutConsumers(load.recorded, changed), load.desired, done);
+  return [receiptAction(layout, host, phase, receipt, `${loadedHere.join(', ')} loaded what is declared; recorded so a later run can tell`)];
 }
 
 /* ────────────────────────────────────────────────────────────────────────────────────
@@ -883,7 +1085,12 @@ export function agentPlan(layout: InstanceLayout, host: HostState): AgentPlan {
   }
   return Object.freeze({
     allocation,
-    facts: Object.freeze({ agentIdentities: allocation.identities, systemdVersion: version, identityEpoch }),
+    facts: Object.freeze({
+      agentIdentities: allocation.identities,
+      systemdVersion: version,
+      identityEpoch,
+      awaitedCertificates: sitesAwaitingCertificate(layout, host.certificates),
+    }),
     migrating,
     normalise: Object.freeze(normalise),
     homeRebuild: Object.freeze(homeRebuild.sort((a, b) => a - b)),
@@ -1013,6 +1220,8 @@ export function observedPaths(
   const facts: RenderFacts | undefined = identities ? { agentIdentities: identities, systemdVersion: SYSTEMD_FLOOR } : undefined;
   for (const artifact of renderAll(layout, manifest, facts)) paths.add(artifact.path);
   paths.add(layout.htpasswd);
+  // Not an artifact (no renderer makes it): what each program was last told to load.
+  paths.add(layout.loadReceiptPath);
   // The audit FILE, which is not a directory and therefore not in `treeEntries()`. Its
   // absence from this list is the defect this function's own gate caught: an observer that
   // never looked at it reported it missing on every run, and the provisioner re-created a
@@ -1033,10 +1242,22 @@ export interface OrphanedVhost {
   readonly path: string;
   /** True when it is in the ENABLED directory — the museum is still being served from it. */
   readonly enabled: boolean;
+  /**
+   * The slug, when the site is STILL DECLARED and only this surface is not served any more
+   * (`serving.preprod.enabled: false`, RDA-101). Its webspace is then the live one: retiring
+   * the vhost must not touch it.
+   */
+  readonly declaredSite?: string;
+  /** It is the HTTPS copy certbot's Apache installer made of `declaredSite`'s vhost (RDA-626). */
+  readonly copy?: true;
 }
 
 /**
  * THE VHOSTS THIS HOST STILL HOLDS THAT NO DECLARED SITE WOULD PRODUCE.
+ *
+ * Three ways to get one (the third is `installerCopies`): a site leaves `sites[]`, or a declared site's draft surface is turned
+ * off (`serving.preprod.enabled: false`, RDA-101) — `servedSurfaces` is what "declared" means,
+ * the same answer the renderers give.
  *
  * Deleting a site from `sites[]` un-declares it and nothing else. Its two vhosts stay on the
  * host, stay linked into the enabled directory, and stay pointed at a webspace that still
@@ -1069,29 +1290,78 @@ export interface OrphanedVhost {
  */
 /** The two observed facts the orphan census reads — all of `HostState` it needs, so `remove` (RCZ-055)
  * feeds it the same listing and stamps `apply` does without observing a whole host. */
-export type VhostCensus = Pick<HostState, 'vhostDirEntries' | 'vhostStamps'>;
+export type VhostCensus = Pick<HostState, 'vhostDirEntries' | 'vhostStamps' | 'danglingVhostLinks' | 'certificates'>;
 
 export function orphanedVhosts(layout: InstanceLayout, host: VhostCensus): OrphanedVhost[] {
   const listing = host.vhostDirEntries;
   if (!listing) return [];
 
-  const prefix = `${USER_PREFIX}${layout.instance}-`;
-  const ours = new Set<string>();
-  for (const site of layout.sites) {
-    for (const surface of SURFACES) {
-      ours.add(basename(site.vhostPaths[surface]));
-      ours.add(basename(site.vhostEnabledPaths[surface]));
-    }
-  }
+  const served = servedSurfaces(layout);
+  const ours = vhostNames(layout, served);
+  const turnedOff = vhostNames(layout, SURFACES.filter(surface => !served.includes(surface)));
+  const copies = installerCopies(layout, host, ours);
+  const isOrphan = (dir: string, name: string): boolean =>
+    isDanglingLinkOf(turnedOff, host, dir, name) || isOrphanOf(layout, host, dir, name, ours);
+  // A stamp says a provisioner wrote it: then it is somebody's vhost of that name, never a copy.
+  const isCopy = (dir: string, name: string): boolean => copies.has(name) && host.vhostStamps?.[join(dir, name)] === undefined;
 
-  const found: OrphanedVhost[] = [];
-  for (const [dir, names] of Object.entries(listing)) {
-    for (const name of [...names].sort()) {
-      if (!isOrphanOf(layout, host, dir, name, prefix, ours)) continue;
-      found.push(Object.freeze({ path: join(dir, name), enabled: dir === layout.vhostEnabledDir }));
-    }
-  }
-  return found.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  return Object.entries(listing)
+    .flatMap(([dir, names]) => [
+      ...names.filter(name => isOrphan(dir, name)).map(name => orphanAt(layout, dir, name, turnedOff.get(name))),
+      ...names.filter(name => isCopy(dir, name)).map(name => Object.freeze({ ...orphanAt(layout, dir, name, copies.get(name)), copy: true as const })),
+    ])
+    .sort((a, b) => byPath(a.path, b.path));
+}
+
+/** certbot's Apache installer names the HTTPS copy of `<name>.conf` like this, beside it. */
+const INSTALLER_COPY_SUFFIX = '-le-ssl.conf';
+
+/**
+ * THE HTTPS COPIES CERTBOT'S APACHE INSTALLER MAY HAVE LEFT (RDA-626), name → slug. This manual asked
+ * for that installer until the provisioner rendered port 443 itself. Such a copy is frozen at the
+ * day it was made, and Apache reads it BEFORE our file (`-` sorts before `.`), so the public address
+ * is served by it and no apply changes that. Not named while the certificate is awaited: the copy is
+ * then the only HTTPS the site has.
+ */
+function installerCopies(layout: InstanceLayout, host: VhostCensus, ours: ReadonlyMap<string, string>): ReadonlyMap<string, string> {
+  if (layout.webServer !== 'apache') return new Map();
+  const awaited = sitesAwaitingCertificate(layout, host.certificates);
+  const served = layout.sites.filter(site => productionCertificate(layout, site) !== null && !awaited.has(site.slug));
+  return new Map(
+    served
+      .map(site => [basename(site.vhostPaths.prod).replace(/\.conf$/, INSTALLER_COPY_SUFFIX), site.slug] as const)
+      .filter(([name]) => !ours.has(name)),
+  );
+}
+
+function orphanAt(layout: InstanceLayout, dir: string, name: string, declaredSite: string | undefined): OrphanedVhost {
+  return Object.freeze({
+    path: join(dir, name),
+    enabled: dir === layout.vhostEnabledDir,
+    ...(declaredSite !== undefined ? { declaredSite } : {}),
+  });
+}
+
+function byPath(a: string, b: string): number {
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
+}
+
+/** A link left behind for a surface the declaration turned off: its file is gone, the name is ours. */
+function isDanglingLinkOf(turnedOff: ReadonlyMap<string, string>, host: VhostCensus, dir: string, name: string): boolean {
+  return turnedOff.has(name) && (host.danglingVhostLinks ?? []).includes(join(dir, name));
+}
+
+/** The vhost file names of these surfaces, for every declared site → its slug. */
+function vhostNames(layout: InstanceLayout, surfaces: readonly Surface[]): ReadonlyMap<string, string> {
+  return new Map(
+    layout.sites.flatMap(site =>
+      surfaces.flatMap(surface => [
+        [basename(site.vhostPaths[surface]), site.slug] as const,
+        [basename(site.vhostEnabledPaths[surface]), site.slug] as const,
+      ]),
+    ),
+  );
 }
 
 /**
@@ -1102,7 +1372,8 @@ export function orphanedVhosts(layout: InstanceLayout, host: VhostCensus): Orpha
  * reporting them would tell `ab`'s operator to retire a live museum's site by hand. A file with
  * no readable stamp is not provably ours, and is not spoken about.
  */
-function isOrphanOf(layout: InstanceLayout, host: VhostCensus, dir: string, name: string, prefix: string, ours: ReadonlySet<string>): boolean {
+function isOrphanOf(layout: InstanceLayout, host: VhostCensus, dir: string, name: string, ours: ReadonlyMap<string, string>): boolean {
+  const prefix = `${USER_PREFIX}${layout.instance}-`;
   if (!name.startsWith(prefix) || !name.endsWith('.conf') || ours.has(name)) return false;
   return host.vhostStamps?.[join(dir, name)] === layout.instance;
 }
@@ -1344,7 +1615,7 @@ function treeEntries(layout: InstanceLayout): TreeEntry[] {
 }
 
 /** `<webspace>/.releases` — the parent of both surface stores, derived, never spelled. */
-function releaseStore(site: SiteLayout): string {
+export function releaseStore(site: SiteLayout): string {
   return dirname(site.releasesDir('prod'));
 }
 
@@ -1572,7 +1843,10 @@ function linkActions(layout: InstanceLayout, host: HostState): Action[] {
       // An existing link is the daemon's published state and is left exactly as it is,
       // whatever it points at. Re-pointing it would roll a museum's live site back to an
       // empty placeholder, silently, because a declaration was re-applied.
-      if (observed?.type === 'symlink') continue;
+      if (observed?.type === 'symlink') {
+        actions.push(...servedLinkOwner(layout, path, observed));
+        continue;
+      }
 
       if (observed) {
         throw new Error(
@@ -1602,6 +1876,27 @@ function linkActions(layout: InstanceLayout, host: HostState): Action[] {
   return actions;
 }
 
+/**
+ * Its OWNER is not published state: a link that is not the service user's (an adoption that
+ * stopped before handing it over) is refused by `SymLinksIfOwnerMatch`, so the site is a 403 —
+ * and only the owner is put right.
+ */
+function servedLinkOwner(layout: InstanceLayout, path: string, observed: PathObservation): Action[] {
+  const { user, webGroup } = layout.identity;
+  if (observed.owner === user && observed.group === webGroup) return [];
+  return [
+    {
+      kind: 'symlink',
+      phase: 'link',
+      path,
+      target: observed.target ?? '',
+      owner: user,
+      group: webGroup,
+      reason: `the served link must be ${user}:${webGroup}: the web server follows it only when it and its target share an owner; it is not re-pointed`,
+    },
+  ];
+}
+
 /* ────────────────────────────────────────────────────────────────────────────────────
  * Phase 4 — credentials
  * ──────────────────────────────────────────────────────────────────────────────────── */
@@ -1611,7 +1906,13 @@ interface CredentialFile {
   readonly what: string;
   /** Can the provisioner produce this file, or must a human place it? */
   readonly mintable: boolean;
+  /** What does not work until a human places it. */
+  readonly without: string;
 }
+
+const UNIT_WAITS = 'the unit will not start until this file exists';
+const REVIEWER_WAITS = 'that reviewer cannot open the drafts until this file exists';
+const REVIEWER_KEEPS = 'that reviewer’s login stays as it is on the preview password file until this file exists';
 
 /**
  * EVERY CREDENTIAL FILE THIS DECLARATION NAMES — from all three places it can name one.
@@ -1630,10 +1931,10 @@ interface CredentialFile {
 function credentialFiles(layout: InstanceLayout): CredentialFile[] {
   const files: CredentialFile[] = [];
   const seen = new Set<string>();
-  const add = (path: string, what: string, mintable: boolean) => {
+  const add = (path: string, what: string, mintable: boolean, without = UNIT_WAITS) => {
     if (seen.has(path)) return;
     seen.add(path);
-    files.push({ path, what, mintable });
+    files.push({ path, what, mintable, without });
   };
 
   // THE SHARED BEARER. Its path is the same expression `render/engine_fragment.ts` uses —
@@ -1658,7 +1959,7 @@ function credentialFiles(layout: InstanceLayout): CredentialFile[] {
   if (apiKeyFile) add(apiKeyFile, "the Publication API key", false);
 
   for (const user of preprodUsers(layout)) {
-    add(user.password_file, `preprod reviewer '${user.name}'s password`, false);
+    add(user.password_file, `preprod reviewer '${user.name}'s password`, false, REVIEWER_WAITS);
   }
 
   return files;
@@ -1671,6 +1972,8 @@ function preprodUsers(layout: InstanceLayout): readonly ManifestPreprodUser[] {
 function secretActions(layout: InstanceLayout, host: HostState): Action[] {
   const actions: Action[] = [];
   const secretMode = resolveMode(layout, 'secret');
+  const { kept } = reviewerLines(layout, host);
+  const keepsLogin = new Set(preprodUsers(layout).filter(user => kept.includes(user.name)).map(user => user.password_file));
 
   for (const file of credentialFiles(layout)) {
     const observed = host.entries[file.path];
@@ -1702,7 +2005,7 @@ function secretActions(layout: InstanceLayout, host: HostState): Action[] {
           ...secretMode,
           reason:
             `${file.what} must be placed by an operator — the provisioner cannot invent a ` +
-            `credential, and the unit will not start until this file exists`,
+            `credential, and ${keepsLogin.has(file.path) ? REVIEWER_KEEPS : file.without}`,
         });
       }
       continue;
@@ -1775,8 +2078,60 @@ function secretActions(layout: InstanceLayout, host: HostState): Action[] {
 /** `systemctl`'s exit status for a unit that is not loaded (LSB "not installed"): nothing to stop. */
 const SYSTEMCTL_UNIT_NOT_LOADED = 5;
 
+/** The restored trees among this declaration's, each with the uid on its own directory. */
+function treesToReclaim(layout: InstanceLayout, host: HostState): { readonly tree: SiteTree; readonly from: RestoredTree }[] {
+  return siteTrees(layout, releaseStore).flatMap(tree => {
+    const from = host.restoredTrees?.[tree.root];
+    return from === undefined ? [] : [{ tree, from }];
+  });
+}
+
+/** Whose a tree's entries are on this host: `MODES.workspaces` and `MODES.releases` give the group. */
+function treeOwners(layout: InstanceLayout, agents: AgentPlan, tree: SiteTree): TreeOwners {
+  const { owner: user, group } = resolveMode(layout, tree.kind === 'workspace' ? 'workspaces' : 'releases');
+  return { user, group, identity: identityNameOf(layout, agents.allocation.identities.get(tree.slug) as number) };
+}
+
+/** RDA-623: the proof over every restored tree first, then the walks (`restored_trees.ts`). */
+function reclaimActions(layout: InstanceLayout, host: HostState, agents: AgentPlan): Action[] {
+  const trees = treesToReclaim(layout, host);
+  const step = (name: ExecStep, tree: SiteTree, argv: readonly string[], reason: string): Action => ({
+    kind: 'exec',
+    phase: 'quiesce',
+    step: name,
+    argv,
+    in: tree.root,
+    absentOk: tree.root,
+    reason,
+  });
+  const what = (tree: SiteTree): string => `site '${tree.slug}'s ${tree.kind === 'workspace' ? 'workspace' : 'release store'}`;
+  return [
+    ...trees.map(({ tree, from }) =>
+      step(
+        'shared_inode_proof',
+        tree,
+        foreignInodeProofArgv(tree, from, treeOwners(layout, agents, tree)),
+        `no entry of ${what(tree)} that the walks below would re-own may have a second name (a hard link): it is the ` +
+          `same inode as a file elsewhere. One found halts the apply here, named`,
+      ),
+    ),
+    ...trees.flatMap(({ tree, from }) =>
+      restoredOwnershipArgvs(tree, from, treeOwners(layout, agents, tree)).map(argv =>
+        step(
+          'normalise_ownership',
+          tree,
+          argv,
+          `${what(tree)} holds entries of accounts that are not its own (restored from another host, whose numbers ` +
+            `they still carry): the daemon, the site's identity and the web server cannot use them`,
+        ),
+      ),
+    ),
+  ];
+}
+
 function quiesceActions(layout: InstanceLayout, host: HostState, agents: AgentPlan): Action[] {
-  if (agents.normalise.length === 0 && agents.homeRebuild.length === 0) return [];
+  const reclaimed = treesToReclaim(layout, host);
+  if (agents.normalise.length === 0 && agents.homeRebuild.length === 0 && reclaimed.length === 0) return [];
   // UNCONDITIONAL (RCY-285): `is-active` answers no for a Restart=always daemon waiting out its
   // RestartSec after a crash, and systemd would start it again mid-walk. `stop` cancels that
   // pending restart and exits 0 on an inactive unit; 5 is "not loaded" — no unit, nothing to run.
@@ -1788,7 +2143,7 @@ function quiesceActions(layout: InstanceLayout, host: HostState, agents: AgentPl
       argv: ['systemctl', 'stop', layout.unitName],
       succeedsOn: [0, SYSTEMCTL_UNIT_NOT_LOADED],
       reason:
-        agents.normalise.length > 0
+        agents.normalise.length + reclaimed.length > 0
           ? `the workspaces are re-owned to their sites' identities, and a live agent run must not race ` +
             `it; the daemon is started again after the rule, the units and the env are in place`
           : `the sites' turn HOMEs are rebuilt root's, and a live agent run must not race it; the daemon is ` +
@@ -1809,7 +2164,8 @@ function quiesceActions(layout: InstanceLayout, host: HostState, agents: AgentPl
   const rebuilt = agents.homeRebuild.map(k => identityNameOf(layout, k));
   // The SERVICE USER is proved idle too (RCY-285): it is the daemon's uid and owns the
   // workspaces, so it is the writer the stop above must have ended.
-  const owners = [...new Set([...agents.normalise.flatMap(site => site.from), ...rebuilt, layout.identity.user])].sort();
+  const restored = reclaimed.map(({ tree }) => treeOwners(layout, agents, tree).identity);
+  const owners = [...new Set([...agents.normalise.flatMap(site => site.from), ...rebuilt, ...restored, layout.identity.user])].sort();
   for (const owner of owners) {
     actions.push({
       kind: 'exec',
@@ -1822,6 +2178,9 @@ function quiesceActions(layout: InstanceLayout, host: HostState, agents: AgentPl
         `that is halts the apply here, before anything is changed`,
     });
   }
+  // Before the walks below: what a restore left under the old numbers is the service user's, or the
+  // identity's, only after this.
+  actions.push(...reclaimActions(layout, host, agents));
   // EVERY workspace is proved free of shared inodes BEFORE any of them is walked: a refusal
   // in the second site must not leave the first one half normalised.
   for (const site of agents.normalise) {
@@ -1836,8 +2195,9 @@ function quiesceActions(layout: InstanceLayout, host: HostState, agents: AgentPl
       reason:
         `no entry of '${site.slug}' that the walks below would re-own or open may have a second name (a hard ` +
         `link): it is the same inode as a file elsewhere — another site's, the audit trail — and changing it ` +
-        `would change that file too. One found halts the apply here, named; give it back its own inode ` +
-        `(\`cp -p <name> <name>.own && mv <name>.own <name>\`) or remove the link, then apply again`,
+        `would change that file too. One found halts the apply here, named. Look at what each name is; then, ` +
+        `working AS THE ACCOUNT THAT OWNS IT and never as root (an agent writes in this directory, and a name ` +
+        `it planted would redirect a root command), remove the extra name or give it its own copy, and apply again`,
     });
   }
   for (const site of agents.normalise) {
@@ -1978,12 +2338,11 @@ export function sharedInodeProofArgv(earlierOwners: readonly string[], serviceUs
  */
 function artifactActions(
   layout: InstanceLayout,
-  manifest: InstanceManifest,
+  rendered: readonly Artifact[],
   host: HostState,
   agents: AgentPlan,
 ): Action[] {
   const actions: Action[] = [];
-  const rendered = renderAll(layout, manifest, agents.facts);
   const rule = rendered.filter(artifact => artifact.kind === 'agent_authorization');
   const rest = rendered.filter(artifact => artifact.kind !== 'agent_authorization');
   actions.push(...artifactFileActions(layout, host, rule));
@@ -2007,7 +2366,7 @@ export function agentRunGlobs(prefix: string, k: number): string[] {
 /** A removed site's sockets disabled, its runs stopped, its unit files unlinked. */
 function removedSiteUnitActions(layout: InstanceLayout, host: HostState, agents: AgentPlan): Action[] {
   const actions: Action[] = [];
-  const unitDir = dirname(layout.unitPath);
+  const unitDir = layout.unitDir;
   const enabled = host.enabledSockets;
   for (const removed of agents.allocation.removed) {
     const sockets = DOORS.map(door => agentUnitNames(layout.agentUnitPrefix, removed.k, door).socket);
@@ -2132,6 +2491,58 @@ function driftReason(drift: DriftKind): string {
 }
 
 /**
+ * DOES THIS PLAN ANSWER FOR THE PREPROD PASSWORD FILE? While drafts are served behind it — and,
+ * with drafts turned off, for as long as the file is still here: the retired draft vhost keeps
+ * answering until the operator removes it, and it accepts whatever password this file holds
+ * (RDA-616). One that is not here is not created for drafts nobody serves.
+ */
+function managesHtpasswd(layout: InstanceLayout, host: HostState): boolean {
+  const preprod = layout.serving.preprod;
+  if (preprod.auth.mode !== 'htpasswd') return false;
+  return preprod.enabled || (preprodUsers(layout).length > 0 && host.entries[layout.htpasswd] !== undefined);
+}
+
+/** Who the password file is written with: the reviewers to hash, and the logins whose line stays as it is. */
+interface ReviewerLines {
+  readonly hashed: readonly ManifestPreprodUser[];
+  readonly kept: readonly string[];
+}
+
+/**
+ * A declared reviewer whose password file is here is hashed from it. One whose password file is NOT here
+ * keeps the line the file already has: a plaintext an operator moved away after the first apply takes no
+ * login with it (RDF-3). Names that could not be read count as there, and apply refuses rather than lose a
+ * line. A file that does not exist is made only once every password is here.
+ */
+function reviewerLines(layout: InstanceLayout, host: HostState): ReviewerLines {
+  const users = preprodUsers(layout);
+  const hashed = users.filter(user => host.entries[user.password_file]);
+  const missing = users.filter(user => !host.entries[user.password_file]).map(user => user.name);
+  if (host.entries[layout.htpasswd] === undefined) return { hashed: missing.length > 0 ? [] : hashed, kept: [] };
+  return { hashed, kept: missing.filter(name => host.htpasswdUsers?.includes(name) ?? true) };
+}
+
+/**
+ * Is it a password file the declaration PINS elsewhere, with no hash of ours recorded? Then it is still the
+ * operator's own, and it is not emptied while every declared reviewer is awaited (RDF-3).
+ */
+function isOperatorsHtpasswd(layout: InstanceLayout, load: LoadState): boolean {
+  return dirname(layout.htpasswd) !== layout.configDir && Object.keys(load.recorded.reviewers ?? {}).length === 0;
+}
+
+/** Why an existing password file must be written again, or null. */
+function htpasswdDrift(layout: InstanceLayout, host: HostState, load: LoadState, lines: ReviewerLines): string | null {
+  const wanted = [...lines.hashed.map(user => user.name), ...lines.kept].sort();
+  if (wanted.length === 0 && isOperatorsHtpasswd(layout, load)) return null;
+  if (JSON.stringify(wanted) !== JSON.stringify([...(host.htpasswdUsers ?? [])].sort())) {
+    return `the declared reviewers who have a password (${wanted.length > 0 ? wanted.join(', ') : 'none'}) are not the ones on the file`;
+  }
+  return owes(load, 'reviewers')
+    ? `a reviewer's password file is not the one the hash on disk was made from — it was rotated, or never recorded`
+    : null;
+}
+
+/**
  * THE PREPROD PASSWORD FILE — the one generated artifact that is not a rendered one.
  *
  * It cannot be: its content is a bcrypt of a password held in a root-owned 0600 file, plus
@@ -2143,13 +2554,12 @@ function driftReason(drift: DriftKind): string {
  * regenerating produces different bytes every time: an unconditional rewrite would report
  * drift on every run forever and would re-hash a museum's credential nightly. Two
  * secret-free signals decide instead — the SET OF LOGIN NAMES on the file (a name is
- * already in the declaration, so observing one leaks nothing), and whether a password file
- * is NEWER than the htpasswd, which is what an operator rotating a password looks like from
- * the outside.
+ * already in the declaration, so observing one leaks nothing), and whether a password file is
+ * not the one the load receipt says the hash was made from, which is what an operator rotating
+ * a password looks like from the outside (`loaded.ts`).
  */
-function htpasswdActions(layout: InstanceLayout, host: HostState): Action[] {
-  const preprod = layout.serving.preprod;
-  if (!preprod.enabled || preprod.auth.mode !== 'htpasswd') return [];
+function htpasswdActions(layout: InstanceLayout, host: HostState, load: LoadState): Action[] {
+  if (!managesHtpasswd(layout, host)) return [];
 
   const path = layout.htpasswd;
   const observed = host.entries[path];
@@ -2191,18 +2601,19 @@ function htpasswdActions(layout: InstanceLayout, host: HostState): Action[] {
       : [];
   }
 
-  // Every password must be on disk before a hash can be made of it. When one is missing the
-  // `awaiting` action from the credential phase is the plan's statement about it, and no
-  // htpasswd action is emitted: a recipe apply cannot follow is not a plan.
-  const missing = users.filter(user => !host.entries[user.password_file]);
-  if (missing.length > 0) return [];
-
+  // Every password must be on disk before a hash can be made of it: a missing one is stated by the
+  // `awaiting` action of the credential phase. No password file is CREATED until all are there; one
+  // that exists is brought to the declaration now, so a login that was removed or whose password was
+  // rotated stops working whoever else is still awaited (RDA-1759) — and nobody else's does.
+  const lines = reviewerLines(layout, host);
   const recipe: FileContent = {
     source: 'htpasswd',
-    users: users.map(user => ({ name: user.name, passwordFile: user.password_file })),
+    users: lines.hashed.map(user => ({ name: user.name, passwordFile: user.password_file })),
+    keep: lines.kept,
   };
 
   if (!observed) {
+    if (lines.hashed.length < users.length) return [];
     return [
       {
         kind: 'file',
@@ -2216,26 +2627,9 @@ function htpasswdActions(layout: InstanceLayout, host: HostState): Action[] {
     ];
   }
 
-  const declared = users.map(user => user.name).sort();
-  const present = [...(host.htpasswdUsers ?? [])].sort();
-  const namesDiffer =
-    declared.length !== present.length || declared.some((name, index) => name !== present[index]);
-  const rotated = users.some(user => isNewer(host.entries[user.password_file], observed));
-
-  if (namesDiffer || rotated) {
-    return [
-      {
-        kind: 'file',
-        phase: 'artifact',
-        path,
-        disposition: 'rewrite',
-        content: recipe,
-        ...expected,
-        reason: namesDiffer
-          ? `the declared reviewers (${declared.join(', ')}) are not the ones on the file`
-          : `a reviewer's password file is newer than the hash on disk — it was rotated`,
-      },
-    ];
+  const drift = htpasswdDrift(layout, host, load, lines);
+  if (drift !== null) {
+    return [{ kind: 'file', phase: 'artifact', path, disposition: 'rewrite', content: recipe, ...expected, reason: drift }];
   }
 
   return metadataDrift(observed, expected)
@@ -2251,11 +2645,6 @@ function htpasswdActions(layout: InstanceLayout, host: HostState): Action[] {
         },
       ]
     : [];
-}
-
-function isNewer(source: PathObservation | undefined, target: PathObservation): boolean {
-  if (source?.mtimeMs === undefined || target.mtimeMs === undefined) return false;
-  return source.mtimeMs > target.mtimeMs;
 }
 
 /* ────────────────────────────────────────────────────────────────────────────────────
@@ -2276,7 +2665,16 @@ function isNewer(source: PathObservation | undefined, target: PathObservation): 
  */
 function retireActions(layout: InstanceLayout, host: HostState, agents: AgentPlan): Action[] {
   const actions: Action[] = [];
+  // ARCHIVED BEFORE LOCKED (RDA-399): a locked identity is no longer in `removed`, so a run that
+  // locked it and stopped would never plan its archive again.
   for (const removed of agents.allocation.removed) {
+    actions.push({
+      kind: 'archive',
+      phase: 'retire',
+      from: agentStateSiteDir(layout.agentStateRoot, removed.k),
+      to: { dir: layout.retiredDir, stem: `s${removed.k}` },
+      reason: `the removed site '${removed.slug}''s agent state (its turn and build HOMEs), kept aside`,
+    });
     actions.push(lock(removed.name, `site '${removed.slug}' (s${removed.k}) is no longer declared; its ordinal is never reused`));
   }
   if (agents.allocation.legacyActive) {
@@ -2315,15 +2713,6 @@ function retireActions(layout: InstanceLayout, host: HostState, agents: AgentPla
         `into any site's HOME: it was the one directory every site's runs could plant in for every other site`,
     });
   }
-  for (const removed of agents.allocation.removed) {
-    actions.push({
-      kind: 'archive',
-      phase: 'retire',
-      from: agentStateSiteDir(layout.agentStateRoot, removed.k),
-      to: { dir: layout.retiredDir, stem: `s${removed.k}` },
-      reason: `the removed site '${removed.slug}''s agent state (its turn and build HOMEs), kept aside`,
-    });
-  }
   return actions;
 }
 
@@ -2338,180 +2727,202 @@ function lock(name: string, why: string): ExecAction {
   };
 }
 
-function serviceActions(layout: InstanceLayout, host: HostState, planned: Action[], agents: AgentPlan): Action[] {
-  const actions: Action[] = [];
-  const unitWritten = wroteFile(planned, layout.unitPath);
-  const envWritten = wroteFile(planned, layout.envFile);
-  const unitDir = dirname(layout.unitPath);
-  const agentUnitChanged = planned.some(
-    action =>
-      (action.kind === 'unlink' && dirname(action.path) === unitDir) ||
-      (action.kind === 'file' &&
-        action.artifactKind === 'agent_units' &&
-        dirname(action.path) === unitDir &&
-        (action.disposition === 'create' || action.disposition === 'rewrite')),
-  );
-  const stopped = planned.some(action => action.kind === 'exec' && action.step === 'daemon_stop');
-  const membershipChanged = planned.some(action => action.kind === 'exec' && action.step === 'identity_membership');
+/**
+ * EACH STEP IS OWED BY WHAT IS RUNNING, never only by what this plan wrote (RDA-092): the file
+ * may have been written by an earlier run that stopped before the step. `owes` compares the
+ * declaration with the load receipt; the receipt is written last, once every step here has run.
+ */
+function serviceActions(layout: InstanceLayout, host: HostState, planned: Action[], agents: AgentPlan, load: LoadState): Action[] {
+  return [
+    ...unitReload(layout, planned, load),
+    ...egressDirectories(layout, host, planned, agents),
+    ...socketActions(layout, host, planned, agents, load),
+    ...unitEnable(layout, host),
+    ...daemonActions(layout, host, planned, load),
+    ...receiptCommit(layout, host, planned, load, 'service'),
+  ];
+}
 
-  // ONLY WHEN A UNIT ACTUALLY CHANGED. `daemon-reload` re-reads every unit on the host and
-  // is not free; issuing it unconditionally would also make every run of this tool look
-  // like it did something, which is the property that teaches an operator to stop reading
-  // the output.
-  if (unitWritten || agentUnitChanged) {
-    actions.push({
-      kind: 'exec',
-      phase: 'service',
-      step: 'daemon_reload',
-      argv: ['systemctl', 'daemon-reload'],
-      reason: unitWritten
-        ? `'${layout.unitName}' changed on disk and systemd is still holding the old one`
-        : `the agent units changed on disk and systemd is still holding the old ones`,
-    });
-  }
+/** One command of the service phase. */
+function serviceExec(step: ExecAction['step'], argv: readonly string[], reason: string): ExecAction {
+  return { kind: 'exec', phase: 'service', step, argv, reason };
+}
 
-  // THE EGRESS DIRECTORIES, ROOT'S: applied from the rendered tmpfiles.d file when it changed,
-  // or when the host's `/run` does not hold them as declared (a reboot re-creates them; an
-  // apply must not wait for one). Before any socket listens: a proxy door's unit binds its
-  // directory, and a run the daemon opens refuses one that is not root's.
-  const egressDrift = [...agents.allocation.identities.values()].some(k => {
-    const dir = host.entries[egressDirForSite(layout.agentSocketDir, k)];
-    return !dir || dir.type !== 'dir' || dir.owner !== 'root' || dir.group !== identityNameOf(layout, k) || dir.mode !== 0o770;
-  });
-  const egressBase = host.entries[join(layout.agentSocketDir, 'egress')];
-  const baseDrift = !egressBase || egressBase.type !== 'dir' || egressBase.owner !== 'root' || egressBase.group !== 'root' || egressBase.mode !== 0o755;
-  if (wroteFile(planned, layout.agentTmpfilesPath) || egressDrift || baseDrift) {
-    actions.push({
-      kind: 'exec',
-      phase: 'service',
-      step: 'agent_tmpfiles_create',
-      argv: ['systemd-tmpfiles', '--create', layout.agentTmpfilesPath],
-      reason:
-        `each proxy door's egress directory is the source of a bind PID 1 resolves as root, so it is root's ` +
+/** Did this plan run that step? */
+function ran(planned: readonly Action[], step: ExecAction['step']): boolean {
+  return planned.some(action => action.kind === 'exec' && action.step === step);
+}
+
+/** Does this action write or remove a file of the systemd directory that belongs to an agent door? */
+function changesAgentUnit(action: Action, unitDir: string): boolean {
+  if (action.kind === 'unlink') return dirname(action.path) === unitDir;
+  return action.kind === 'file' && action.artifactKind === 'agent_units' && dirname(action.path) === unitDir && changesBytes(action);
+}
+
+/**
+ * ONLY WHEN A UNIT ACTUALLY CHANGED. `daemon-reload` re-reads every unit on the host and
+ * is not free; issuing it unconditionally would also make every run of this tool look
+ * like it did something, which is the property that teaches an operator to stop reading
+ * the output.
+ */
+function unitReload(layout: InstanceLayout, planned: readonly Action[], load: LoadState): Action[] {
+  const unitDir = layout.unitDir;
+  const causes: readonly (readonly [boolean, string])[] = [
+    [wroteFile(planned, layout.unitPath), `'${layout.unitName}' changed on disk and systemd is still holding the old one`],
+    [planned.some(action => changesAgentUnit(action, unitDir)), `the agent units changed on disk and systemd is still holding the old ones`],
+    [owes(load, 'systemd'), `the units on disk were never recorded as loaded (an earlier run stopped, or predates that record)`],
+  ];
+  const cause = causes.find(([holds]) => holds);
+  return cause ? [serviceExec('daemon_reload', ['systemctl', 'daemon-reload'], cause[1])] : [];
+}
+
+/** Is this directory anything but root's, of that group and mode? */
+function isNotRootDir(dir: PathObservation | undefined, group: string, mode: number): boolean {
+  if (dir?.type !== 'dir') return true;
+  return dir.owner !== 'root' || dir.group !== group || dir.mode !== mode;
+}
+
+/**
+ * THE EGRESS DIRECTORIES, ROOT'S: applied from the rendered tmpfiles.d file when it changed,
+ * or when the host's `/run` does not hold them as declared (a reboot re-creates them; an
+ * apply must not wait for one). Before any socket listens: a proxy door's unit binds its
+ * directory, and a run the daemon opens refuses one that is not root's.
+ */
+function egressDirectories(layout: InstanceLayout, host: HostState, planned: readonly Action[], agents: AgentPlan): Action[] {
+  const drifted =
+    isNotRootDir(host.entries[join(layout.agentSocketDir, 'egress')], 'root', 0o755) ||
+    [...agents.allocation.identities.values()].some(k =>
+      isNotRootDir(host.entries[egressDirForSite(layout.agentSocketDir, k)], identityNameOf(layout, k), 0o770),
+    );
+  if (!wroteFile(planned, layout.agentTmpfilesPath) && !drifted) return [];
+  return [
+    serviceExec(
+      'agent_tmpfiles_create',
+      ['systemd-tmpfiles', '--create', layout.agentTmpfilesPath],
+      `each proxy door's egress directory is the source of a bind PID 1 resolves as root, so it is root's ` +
         `(root:<site group> 0770), created from '${layout.agentTmpfilesPath}' now and at every boot`,
-    });
-  }
+    ),
+  ];
+}
 
-  // THE AGENT SOCKETS: every declared (site, door) listens — enabled and started — before
-  // the daemon is started; one whose file was rewritten is restarted so PID 1 re-binds it.
-  const declaredSockets: string[] = [];
-  for (const [, k] of [...agents.allocation.identities.entries()].sort((a, b) => a[1] - b[1])) {
-    for (const door of DOORS) declaredSockets.push(agentUnitNames(layout.agentUnitPrefix, k, door).socket);
-  }
-  const enabled = host.enabledSockets ?? [];
-  const toEnable = declaredSockets.filter(socket => !enabled.includes(socket));
-  if (toEnable.length > 0) {
-    actions.push({
-      kind: 'exec',
-      phase: 'service',
-      step: 'agent_sockets_enable',
-      argv: ['systemctl', 'enable', '--now', ...toEnable],
-      reason: `each declared site's doors must listen — the daemon starts no run, it connects to these`,
-    });
-  }
-  const rewrittenSockets = planned
+/**
+ * THE AGENT SOCKETS: every declared (site, door) listens — enabled and started — before
+ * the daemon is started; one whose file was rewritten is restarted so PID 1 re-binds it.
+ */
+function socketActions(layout: InstanceLayout, host: HostState, planned: readonly Action[], agents: AgentPlan, load: LoadState): Action[] {
+  const declared = [...agents.allocation.identities.values()]
+    .sort((a, b) => a - b)
+    .flatMap(k => DOORS.map(door => agentUnitNames(layout.agentUnitPrefix, k, door).socket));
+  const enabled = declared.filter(socket => host.enabledSockets?.includes(socket));
+  const stale = new Set([...rewrittenAgentUnits(planned), ...owedNames(load.recorded, load.desired, 'sockets')]);
+  const silent = (socket: string): boolean => host.activeSockets !== undefined && !host.activeSockets.includes(socket);
+
+  const systemctl = (step: ExecAction['step'], verb: readonly string[], sockets: readonly string[], reason: string): Action[] =>
+    sockets.length === 0 ? [] : [serviceExec(step, ['systemctl', ...verb, ...sockets], reason)];
+  return [
+    ...systemctl(
+      'agent_sockets_enable',
+      ['enable', '--now'],
+      declared.filter(socket => !enabled.includes(socket)),
+      `each declared site's doors must listen — the daemon starts no run, it connects to these`,
+    ),
+    ...systemctl(
+      'agent_sockets_restart',
+      ['restart'],
+      enabled.filter(socket => stale.has(socket)),
+      `PID 1 re-binds a listening socket only when it is restarted, and these do not listen as their files say`,
+    ),
+    // ENABLED IS NOT LISTENING: a socket that hit its trigger limit is FAILED and stays so, and
+    // one stopped by hand stays stopped — `is-enabled` says yes to both, and every run of that
+    // door would be refused until someone noticed. Started here (neither enabled just now, which
+    // `--now` started, nor restarted above).
+    ...systemctl(
+      'agent_sockets_start',
+      ['start'],
+      enabled.filter(socket => silent(socket) && !stale.has(socket)),
+      `these doors are enabled but not listening (failed on the trigger limit, or stopped): no run reaches them`,
+    ),
+  ];
+}
+
+/** The agent unit files this plan rewrites, by name. */
+function rewrittenAgentUnits(planned: readonly Action[]): string[] {
+  return planned
     .filter(
       (action): action is FileAction =>
         action.kind === 'file' && action.artifactKind === 'agent_units' && action.disposition === 'rewrite',
     )
-    .map(action => basename(action.path))
-    .filter(name => name.endsWith('.socket') && enabled.includes(name));
-  if (rewrittenSockets.length > 0) {
-    actions.push({
-      kind: 'exec',
-      phase: 'service',
-      step: 'agent_sockets_restart',
-      argv: ['systemctl', 'restart', ...rewrittenSockets],
-      reason: `a socket's file changed and PID 1 re-binds a listening socket only when it is restarted`,
-    });
-  }
-  // ENABLED IS NOT LISTENING: a socket that hit its trigger limit is FAILED and stays so, and
-  // one stopped by hand stays stopped — `is-enabled` says yes to both, and every run of that
-  // door would be refused until someone noticed. Started here (neither enabled just now, which
-  // `--now` started, nor restarted above).
-  const active = host.activeSockets;
-  const toStart =
-    active === undefined
-      ? []
-      : declaredSockets.filter(socket => enabled.includes(socket) && !active.includes(socket) && !rewrittenSockets.includes(socket));
-  if (toStart.length > 0) {
-    actions.push({
-      kind: 'exec',
-      phase: 'service',
-      step: 'agent_sockets_start',
-      argv: ['systemctl', 'start', ...toStart],
-      reason: `these doors are enabled but not listening (failed on the trigger limit, or stopped): no run reaches them`,
-    });
-  }
+    .map(action => basename(action.path));
+}
 
-  if (!host.unitEnabled) {
-    actions.push({
-      kind: 'exec',
-      phase: 'service',
-      step: 'unit_enable',
-      argv: ['systemctl', 'enable', layout.unitName],
-      reason: `the museum's daemon must come back after a reboot`,
-    });
-  }
+function unitEnable(layout: InstanceLayout, host: HostState): Action[] {
+  if (host.unitEnabled) return [];
+  return [serviceExec('unit_enable', ['systemctl', 'enable', layout.unitName], `the museum's daemon must come back after a reboot`)];
+}
 
-  if (!host.unitActive || stopped) {
-    // A START-LIMITED DAEMON CANNOT BE STARTED. New code that boots before this apply (a reboot
-    // or crash after an in-app update) refuses the retired env keys and exits; Restart=always
-    // with StartLimitBurst=5 per 300 s puts it at start-limit-hit in ~15 s, and a plain `start`
-    // then fails 'Start request repeated too quickly' — halting this apply before the web reload
-    // and the retire phase, for the rest of the window. Clearing the failed state first is a
-    // no-op on a unit that never failed. Only for a unit that was ENABLED (it existed and may have
-    // looped); a first install's unit has never started.
-    if (!host.unitActive && host.unitEnabled) {
-      actions.push({
-        kind: 'exec',
-        phase: 'service',
-        step: 'unit_reset_failed',
-        argv: ['systemctl', 'reset-failed', layout.unitName],
-        reason: `'${layout.unitName}' is not running and may be start-limited (a crash loop): its failed state is cleared so it can be started`,
-      });
-    }
-    actions.push({
-      kind: 'exec',
-      phase: 'service',
-      step: 'unit_start',
-      argv: ['systemctl', 'start', layout.unitName],
-      reason: stopped ? `the daemon was stopped for the identity migration above` : `'${layout.unitName}' is not running`,
-    });
-  } else if (unitWritten || envWritten || membershipChanged) {
-    // The daemon parses its whole environment ONCE, at import (`src/config.ts`), so a
-    // rewritten env reaches a running process only through a restart. Stated as its own
-    // action, with its own reason, because restarting a museum's daemon interrupts whatever
-    // agent session is open and an operator is entitled to see that in `check` first.
-    actions.push({
-      kind: 'exec',
-      phase: 'service',
-      step: 'unit_restart',
-      argv: ['systemctl', 'restart', layout.unitName],
-      reason: unitWritten
-        ? `the unit changed and the running daemon is still the old one`
-        : envWritten
-          ? `the rendered env changed and the daemon reads it once, at start`
-          : `the daemon joined a site's private group, and a process's groups are read once, at start`,
-    });
-  }
+/** The daemon started when it is not running, restarted when it runs with something else. */
+function daemonActions(layout: InstanceLayout, host: HostState, planned: readonly Action[], load: LoadState): Action[] {
+  const stopped = ran(planned, 'daemon_stop');
+  if (host.unitActive && !stopped) return daemonRestart(layout, planned, load);
+  const start = serviceExec(
+    'unit_start',
+    ['systemctl', 'start', layout.unitName],
+    stopped ? `the daemon was stopped for the identity migration above` : `'${layout.unitName}' is not running`,
+  );
+  // A START-LIMITED DAEMON CANNOT BE STARTED. New code that boots before this apply (a reboot
+  // or crash after an in-app update) refuses the retired env keys and exits; Restart=always
+  // with StartLimitBurst=5 per 300 s puts it at start-limit-hit in ~15 s, and a plain `start`
+  // then fails 'Start request repeated too quickly' — halting this apply before the web reload
+  // and the retire phase, for the rest of the window. Clearing the failed state first is a
+  // no-op on a unit that never failed. Only for a unit that was ENABLED (it existed and may have
+  // looped); a first install's unit has never started.
+  if (host.unitActive || !host.unitEnabled) return [start];
+  return [
+    serviceExec(
+      'unit_reset_failed',
+      ['systemctl', 'reset-failed', layout.unitName],
+      `'${layout.unitName}' is not running and may be start-limited (a crash loop): its failed state is cleared so it can be started`,
+    ),
+    start,
+  ];
+}
 
-  return actions;
+/**
+ * The daemon parses its whole environment ONCE, at import (`src/config.ts`), so a
+ * rewritten env reaches a running process only through a restart. Stated as its own
+ * action, with its own reason, because restarting a museum's daemon interrupts whatever
+ * agent session is open and an operator is entitled to see that in `check` first.
+ */
+function daemonRestart(layout: InstanceLayout, planned: readonly Action[], load: LoadState): Action[] {
+  const owed = owedNames(load.recorded, load.desired, 'daemon');
+  // A host whose receipt predates the credentials owes them all: that is "never recorded", not a rotation.
+  const rotated = owed
+    .filter(name => name.startsWith(CREDENTIAL_HOLDING) && load.recorded.daemon?.[name] !== undefined)
+    .map(name => name.slice(CREDENTIAL_HOLDING.length));
+  const updated = owed.includes(CODE_HOLDING) && load.recorded.daemon?.[CODE_HOLDING] !== undefined;
+  const causes: readonly (readonly [boolean, string])[] = [
+    [wroteFile(planned, layout.unitPath), `the unit changed and the running daemon is still the old one`],
+    [wroteFile(planned, layout.envFile), `the rendered env changed and the daemon reads it once, at start`],
+    [ran(planned, 'identity_membership'), `the daemon joined a site's private group, and a process's groups are read once, at start`],
+    [rotated.length > 0, `the credential file of ${rotated.join(', ')} was replaced, and systemd hands the daemon its credentials once, at start`],
+    [updated, `the daemon's code changed on disk (an engine update) and the running daemon is still the old one`],
+    [
+      owed.length > 0,
+      `the running daemon was never recorded as started with the unit, env, groups, credentials and code on this host (an earlier ` +
+        `run stopped before the restart, or predates that record)`,
+    ],
+  ];
+  const cause = causes.find(([holds]) => holds);
+  return cause ? [serviceExec('unit_restart', ['systemctl', 'restart', layout.unitName], cause[1])] : [];
 }
 
 /* ────────────────────────────────────────────────────────────────────────────────────
  * Phase 7 — the web server
  * ──────────────────────────────────────────────────────────────────────────────────── */
 
-function webActions(layout: InstanceLayout, host: HostState, planned: Action[]): Action[] {
-  const vhostKinds: ArtifactKind[] = ['nginx_vhost', 'apache_vhost'];
-  const changed = planned.some(
-    action =>
-      action.kind === 'file' &&
-      action.artifactKind !== undefined &&
-      vhostKinds.includes(action.artifactKind) &&
-      action.disposition !== 'awaiting',
-  );
+function webActions(layout: InstanceLayout, host: HostState, planned: Action[], load: LoadState): Action[] {
+  const changed = planned.some(changesServing);
+  const owed = owes(load, 'web');
 
   // THE VHOSTS ARE ENABLED HERE, and this is why the phase is `web` and not `link`: the
   // link must be created AFTER the file it names exists (a dangling include is a syntax
@@ -2519,11 +2930,13 @@ function webActions(layout: InstanceLayout, host: HostState, planned: Action[]):
   // else's) and BEFORE the configtest that gates that reload.
   const enabled = enableActions(layout, host);
 
-  // The reload follows either cause. A host whose vhosts are settled but whose enabling
+  // The reload follows any of three causes: a vhost written now, a link made now, or a vhost
+  // the web server was never recorded as having read (an earlier run whose configuration test
+  // failed, or that stopped before the reload). A host whose vhosts are settled but whose enabling
   // links were never made is the exact state this defect left behind, and a run that
   // planned the link and then skipped the reload would leave it unserved until something
   // else happened to change a vhost.
-  if (!changed && enabled.length === 0) return [];
+  if (!changed && !owed && enabled.length === 0) return [];
 
   const unit = webServerUnitFor(layout, host.webServerUnit);
   const configtest: readonly string[] =
@@ -2540,16 +2953,59 @@ function webActions(layout: InstanceLayout, host: HostState, planned: Action[]):
       // every site the web server serves — this museum's and every other museum's on the
       // box. Every exec is fatal, and this one stands immediately before the reload, so an
       // apply that halts on failure cannot reload a configuration that does not parse.
-      reason: `a vhost changed, and one bad file takes down every site on this host`,
+      reason: `vhosts are about to be loaded, and one bad file takes down every site on this host`,
     },
     {
       kind: 'exec',
       phase: 'web',
       step: 'web_reload',
       argv: ['systemctl', 'reload', unit],
-      reason: `the changed vhosts are not being served until '${unit}' re-reads them`,
+      reason: `the vhosts on disk are not being served until '${unit}' re-reads them`,
     },
+    ...receiptCommit(layout, host, [...planned, ...enabled], load, 'web'),
   ];
+}
+
+/**
+ * A DECLARED CERTIFICATE THAT IS NOT ON THE HOST REFUSES THE PLAN (`tls.mode: files`, RDA-111).
+ * Both web servers fail their whole configuration on it, so the vhost would be written, enabled,
+ * and leave every site on the host one reload away from going down. Nothing here can obtain it —
+ * the declaration says the operator places it — so the paths are named before anything changes.
+ */
+function assertDeclaredCertificatesExist(layout: InstanceLayout, host: HostState): void {
+  if (layout.serving.prod.tls.mode !== 'files') return;
+  const missing = new Set(layout.sites.flatMap(site => missingCertificatePaths(layout, site, host.certificates)));
+  if (missing.size === 0) return;
+  throw new Error(
+    `plan(${layout.instance}): serving.prod.tls declares ${[...missing].map(path => `'${path}'`).join(' and ')}, which ` +
+      `${missing.size === 1 ? 'is' : 'are'} not on this host. ${layout.webServer} refuses its whole configuration over a ` +
+      `certificate it cannot open, so every site on this host would fail its next reload. Place the file(s), or correct ` +
+      `the declaration. Nothing was planned.`,
+  );
+}
+
+/**
+ * THE CERTIFICATES STILL TO BE OBTAINED, as notices (RDA-111): the challenge-only vhost is
+ * served, the ACME client is the operator's to run, and until the pair is on the host this
+ * instance is NOT converged — `check` and `apply` say so and exit non-zero.
+ */
+function certificateNotices(layout: InstanceLayout, host: HostState): Action[] {
+  const awaited = sitesAwaitingCertificate(layout, host.certificates);
+  return layout.sites
+    .filter(site => awaited.has(site.slug))
+    .map(site => ({
+      kind: 'file',
+      phase: 'web',
+      path: missingCertificatePaths(layout, site, host.certificates)[0] as string,
+      disposition: 'awaiting',
+      content: { source: 'operator' },
+      ...MARKER_MODE,
+      modeKey: null,
+      reason:
+        `site '${site.slug}' is not served over HTTPS yet: the certificate for '${site.domain}' is not on this host. ` +
+        `Its vhost answers the ACME challenge meanwhile. Once the DNS name points here, obtain the certificate with the ACME ` +
+        `client's web-root method (web root '${site.webspace}') and apply again: that run serves the site over HTTPS`,
+    }));
 }
 
 /**
@@ -2583,7 +3039,9 @@ function enableActions(layout: InstanceLayout, host: HostState): Action[] {
   const actions: Action[] = [];
 
   for (const site of layout.sites) {
-    for (const surface of SURFACES) {
+    // Only the surfaces a vhost is RENDERED for (RDA-102): a link to one nobody writes is a
+    // dangling include that fails the configuration test of the whole host.
+    for (const surface of servedSurfaces(layout)) {
       const path = site.vhostEnabledPaths[surface];
       const target = site.vhostPaths[surface];
       if (path === target) continue;
@@ -2628,6 +3086,30 @@ function enableActions(layout: InstanceLayout, host: HostState): Action[] {
   }
 
   return actions;
+}
+
+/** The vhost file an enabling link names, or null for any other action. */
+function enabledVhost(action: Action): string | null {
+  return action.kind === 'symlink' && action.phase === 'web' ? resolve(dirname(action.path), action.target) : null;
+}
+
+/**
+ * EVERY LINK THIS PLAN ENABLES NAMES A VHOST THAT WILL BE THERE — on the host already, or written
+ * earlier in this same plan. Checked on every plan because the alternative takes down the whole
+ * host, not this instance (RDA-102): the renderers and the plan once disagreed about which
+ * surfaces exist. Separate from `assertPlanIsCoherent`: it needs the host.
+ */
+export function assertEnabledVhostsExist(actions: readonly Action[], layout: InstanceLayout, host: HostState): void {
+  const present = new Set(Object.keys(host.entries).filter(path => host.entries[path]?.type === 'file'));
+  for (const action of actions) {
+    if (action.kind === 'file' && action.disposition !== 'awaiting') present.add(action.path);
+    const target = enabledVhost(action);
+    if (target === null || present.has(target)) continue;
+    throw new Error(
+      `plan(${layout.instance}): this plan would enable '${target}', which is not on this host and is not ` +
+        `written by this plan. A dangling include fails the configuration test of every site here. Nothing was planned.`,
+    );
+  }
 }
 
 function wroteFile(planned: readonly Action[], path: string): boolean {
@@ -2700,11 +3182,15 @@ export function describe(action: Action): string {
 function contentLabel(content: FileContent): string {
   switch (content.source) {
     case 'literal':
+    case 'receipt':
       return `rendered, ${content.body.length} bytes`;
     case 'random':
       return `${content.bytes} random bytes, ${content.encoding}, never printed`;
     case 'htpasswd':
-      return `hashed from ${content.users.map(user => user.passwordFile).join(', ')}`;
+      return [
+        ...(content.users.length > 0 ? [`hashed from ${content.users.map(user => user.passwordFile).join(', ')}`] : []),
+        ...(content.keep.length > 0 ? [`the login of ${content.keep.join(', ')} kept as it is`] : []),
+      ].join('; ');
     case 'operator':
       return `supplied by an operator`;
     default: {
@@ -2827,7 +3313,7 @@ export function assertPlanIsCoherent(actions: readonly Action[], layout: Instanc
 
   // 2c. ONLY GENERATED AGENT UNIT FILES MAY BE UNLINKED, and never before the rule that named
   //     their site is rewritten in this same plan (the narrowing comes first — spec §5).
-  const unitDir = dirname(layout.unitPath);
+  const unitDir = layout.unitDir;
   const agentUnitFile = new RegExp(
     `^${layout.agentUnitPrefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}s[1-9][0-9]{0,2}-(turn|build|git)(\\.socket|\\.target|@\\.service)$`,
   );

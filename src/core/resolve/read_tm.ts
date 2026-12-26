@@ -19,11 +19,11 @@
  * note-navigation keys, which are not properties of any value) and the
  * superuser display name — both named, both small, both enumerable.
  *
- * FILTERS: filter_by_locators and/or conformed sqo.filter columns (the _tm
- * builder twins; the inspector/tool record-history cases —
- * section_tipo/section_id columns, optional tipo/lang narrowing). The
- * deleted-sections listing (sqo.filter with format:'column') is uncovered
- * scope and denies loudly. ORDER: the TM id column only (PHP default).
+ * FILTERS: filter_by_locators (the inspector/tool record-history cases —
+ * section_tipo/section_id columns, optional tipo/lang narrowing) or the
+ * deleted-records clause (`column_name: 'tipo'`), and the conformed sqo.filter
+ * columns (the _tm builder twins) beside either, or alone. Any other
+ * `column_name` clause is refused. ORDER: the TM id column only (PHP default).
  *
  * PERMISSIONS: the dispatch read gates apply per SQO target (the CALLER
  * section, level >= 1). dd15's own columns resolve through the ordinary per-ddo
@@ -42,7 +42,7 @@ import type { EmitRow } from '../concepts/emit_row.ts';
 import type { GoverningDdo } from '../concepts/governing_ddo.ts';
 import { compareLocators, type StoredSectionId } from '../concepts/locator.ts';
 import type { Rqo } from '../concepts/rqo.ts';
-import type { Sqo } from '../concepts/sqo.ts';
+import { type Sqo, tmRecordListClause } from '../concepts/sqo.ts';
 import { MATRIX_JSONB_COLUMNS, type MatrixJsonbColumn, type MatrixRecord } from '../db/matrix.ts';
 import { sql } from '../db/postgres.ts';
 import {
@@ -98,26 +98,17 @@ import {
 	type TmRecordRefusal,
 } from '../tm_record/tm_record.ts';
 import { EmissionContext } from './component_data.ts';
+import { chargeHydration, estimatedJsonBytes } from './emission_budget.ts';
 import { currentDataLang } from './request_lang.ts';
 import type { ContextConfigSource, StructureContextEntry } from './structure_context.ts';
 import {
 	assertNoTmReferencedBy,
+	assertTmColumnClauses,
+	comparesTmValue,
 	conformTmFilter,
 	type ParamSink,
 	secretFreeSnapshotValue,
 } from './tm_filter.ts';
-
-/**
- * The section-record TM list filters by a `tipo` COLUMN filter whose value is the
- * caller SECTION tipo (matrix_time_machine stores one record-level snapshot per
- * save with tipo = section_tipo, plus per-component rows). PHP scopes by it
- * (WHERE tipo = q); extract that value. Returns null when no such filter is set.
- */
-function tipoColumnFilter(sqo: Record<string, unknown>): string | null {
-	const filter = sqo.filter as { $and?: { q?: unknown; column_name?: unknown }[] } | undefined;
-	const clause = filter?.$and?.find((c) => c?.column_name === 'tipo');
-	return clause !== undefined && typeof clause.q === 'string' && clause.q !== '' ? clause.q : null;
-}
 
 /** TM virtual section + the users section (the rest come from tm_record.ts). */
 const TM_SECTION_TIPO = 'dd15';
@@ -229,14 +220,16 @@ function laneClause(param: string): string {
  * but its versions live in their language lanes (Augustus lg-nolan, Αύγουστος
  * lg-ell). Such a locator is read in the request's DATA language — lang IN
  * (data lang, 'lg-nolan'): the base, the frames and the version of the
- * language the curator works in. A COPY of the scope; the caller's SQO is
+ * language the curator works in. An alias is read under its target (underDataTipo).
+ * A COPY of the scope; the caller's SQO is
  * never mutated.
  */
 async function timelineScope(sqo: Record<string, unknown>): Promise<Record<string, unknown>> {
 	if (!Array.isArray(sqo.filter_by_locators)) return sqo;
 	const dataLang = currentDataLang();
 	const locators: unknown[] = [];
-	for (const locator of sqo.filter_by_locators as Record<string, unknown>[]) {
+	for (const named of sqo.filter_by_locators as Record<string, unknown>[]) {
+		const locator = await underDataTipo(named);
 		if (await isUnslicedMainLocator(locator)) {
 			locators.push(withoutLang(locator));
 		} else {
@@ -244,6 +237,18 @@ async function timelineScope(sqo: Record<string, unknown>): Promise<Record<strin
 		}
 	}
 	return { ...sqo, filter_by_locators: locators };
+}
+
+/**
+ * The locator under the tipo its history is recorded under: a save through a
+ * component_alias audits the TARGET (WC-020), so the alias's own tipo matches no row
+ * and its timeline listed empty (RDA-218).
+ */
+async function underDataTipo(locator: Record<string, unknown>): Promise<Record<string, unknown>> {
+	const { tipo } = locator;
+	if (typeof tipo !== 'string' || tipo === '') return locator;
+	const dataTipo = await resolveDataTipo(tipo);
+	return dataTipo === tipo ? locator : { ...locator, tipo: dataTipo };
 }
 
 /**
@@ -322,11 +327,61 @@ function deletedListPredicate(param: string, table: string | null): string {
 }
 
 /**
- * Build the WHERE for a TM query. `filter_by_locators` → per-component history
- * (OR of locator groups). Else a `tipo` column filter → the record-snapshot LIST
- * (WHERE tipo = q, matching PHP, narrowed to the deleted records —
- * deletedListPredicate). Returns whether it is the record-list surface
- * (its rows carry a full-record snapshot whose component columns are the display).
+ * The id of the record's NEWEST visible whole-record Time Machine row in its current
+ * generation, or null when it holds none. For a record that is not live it is the state
+ * the record had when it was deleted — the row the deleted-records list offers
+ * ({@link deletedListPredicate}).
+ */
+export async function newestWholeRecordRowId(
+	sectionTipo: string,
+	sectionId: number,
+): Promise<number | null> {
+	await ensureTmHistoryReady();
+	const rows = (await sql.unsafe(
+		`SELECT max(id) AS id FROM matrix_time_machine
+		  WHERE ${withTmHistory('section_tipo = $1 AND section_id = $2 AND tipo = $1')}`,
+		[sectionTipo, sectionId],
+	)) as { id: number | string | null }[];
+	const id = rows[0]?.id ?? null;
+	return id === null ? null : Number(id);
+}
+
+/** The WHERE of a TM query, its bound values, and which surface it is. */
+interface TmWhere {
+	whereSql: string;
+	params: unknown[];
+	/** The deleted-records list: its rows carry a full-record snapshot whose component columns are the display. */
+	isRecordList: boolean;
+	/** The where carries a RANGE predicate — see ParamSink.rangePredicate and the
+	 * PLANNER BARRIER note in queryTmRows. Only the conformed component filter can
+	 * produce one; locator and tipo scopes are pure equality. */
+	rangeFilter: boolean;
+}
+
+/** One pinned address (`filter_by_locators`): a record, or one component of it, in one lane. */
+function locatorClause(locator: Record<string, unknown>, params: unknown[]): string {
+	const bind = (value: unknown): string => `$${params.push(value)}`;
+	const clauses = [`section_tipo = ${bind(String(locator.section_tipo ?? ''))}`];
+	// The int4 law (RCX-180): a pin the int4 column cannot hold matches NO
+	// row - never a cast (22P02/22003 aborted the read as a 500).
+	const pinned = Number(locator.section_id ?? 0);
+	clauses.push(fitsInt4Id(pinned) ? `section_id = ${bind(pinned)}` : 'false');
+	if (typeof locator.tipo === 'string' && locator.tipo !== '') {
+		clauses.push(`tipo = ${bind(locator.tipo)}`);
+	}
+	if (typeof locator.lang === 'string' && locator.lang !== '') {
+		clauses.push(laneClause(bind(locator.lang)));
+	}
+	return `(${clauses.join(' AND ')})`;
+}
+
+/**
+ * Build the WHERE for a TM query: its SCOPE, and the component conditions of
+ * `sqo.filter` ANDed to it (RDA-661 — a scoped read dropped them). The scope is
+ * `filter_by_locators` → per-component history (OR of locator groups); else the
+ * record-list clause (tmRecordListClause) → the record-snapshot LIST (WHERE tipo = q,
+ * matching PHP, narrowed to the deleted records — deletedListPredicate). A
+ * `column_name` clause neither of them reads is refused (assertTmColumnClauses).
  *
  * NO scope at all — a bare dd15 list (`section_tipo:['dd15']`, no
  * filter_by_locators, no tipo filter), which the client sends when the Time
@@ -335,81 +390,31 @@ function deletedListPredicate(param: string, table: string | null): string {
  * rows (newest-first, paginated), NOT an error and NOT empty. So the where is
  * `true` and it renders as the who/when/where/what history (isRecordList=false).
  */
-async function buildTmWhere(sqo: Record<string, unknown>): Promise<{
-	whereSql: string;
-	params: unknown[];
-	isRecordList: boolean;
-	/** The where carries a RANGE predicate — see ParamSink.rangePredicate and the
-	 * PLANNER BARRIER note in queryTmRows. Only the conformed component filter can
-	 * produce one; locator and tipo scopes are pure equality. */
-	rangeFilter: boolean;
-}> {
-	// Before ANY surface: the locator/tipo surfaces never conform sqo.filter, so a
-	// referenced_by (or references) leaf would be dropped there too
-	// (WC-2026-10-30, WC-2026-12-05-search-references-leaf).
+async function buildTmWhere(sqo: Record<string, unknown>): Promise<TmWhere> {
 	assertNoTmReferencedBy(sqo.filter);
-	const params: unknown[] = [];
-	const locators = Array.isArray(sqo.filter_by_locators)
-		? (sqo.filter_by_locators as Record<string, unknown>[])
-		: [];
+	const sink: ParamSink = { params: [] };
+	const locators = filterLocatorsOf(sqo);
+	const recordList = locators.length > 0 ? null : tmRecordListClause(sqo.filter);
+	assertTmColumnClauses(sqo.filter, recordList);
+	const clauses: string[] = [];
 	if (locators.length > 0) {
-		const groups = locators.map((locator) => {
-			const clauses: string[] = [];
-			params.push(String(locator.section_tipo ?? ''));
-			clauses.push(`section_tipo = $${params.length}`);
-			// The int4 law (RCX-180): a pin the int4 column cannot hold matches NO
-			// row - never a cast (22P02/22003 aborted the read as a 500).
-			const pinned = Number(locator.section_id ?? 0);
-			if (!fitsInt4Id(pinned)) {
-				clauses.push('false');
-			} else {
-				params.push(pinned);
-				clauses.push(`section_id = $${params.length}`);
-			}
-			if (typeof locator.tipo === 'string' && locator.tipo !== '') {
-				params.push(locator.tipo);
-				clauses.push(`tipo = $${params.length}`);
-			}
-			if (typeof locator.lang === 'string' && locator.lang !== '') {
-				params.push(locator.lang);
-				clauses.push(laneClause(`$${params.length}`));
-			}
-			return `(${clauses.join(' AND ')})`;
-		});
-		return {
-			whereSql: `(${groups.join(' OR ')})`,
-			params,
-			isRecordList: false,
-			rangeFilter: false,
-		};
+		const groups = locators.map((locator) => locatorClause(locator, sink.params));
+		clauses.push(`(${groups.join(' OR ')})`);
 	}
-	const tipoFilter = tipoColumnFilter(sqo);
-	if (tipoFilter !== null) {
-		params.push(tipoFilter);
-		const param = `$${params.length}`;
-		const table = await getMatrixTableFromTipo(tipoFilter);
-		return {
-			whereSql: `tipo = ${param} AND ${deletedListPredicate(param, table)}`,
-			params,
-			isRecordList: true,
-			rangeFilter: false,
-		};
+	if (recordList !== null) {
+		const param = `$${sink.params.push(recordList.q)}`;
+		const table = await getMatrixTableFromTipo(recordList.q);
+		clauses.push(`tipo = ${param} AND ${deletedListPredicate(param, table)}`);
 	}
-	// The standalone dd15 list search: conform component clauses to the flat
-	// matrix_time_machine columns (PHP search_tm + the _tm traits). Absent this,
-	// every component filter was silently ignored (the whole list came back).
-	const sink: ParamSink = { params };
-	const componentSql = conformTmFilter(sqo.filter, sink);
-	if (componentSql !== null && componentSql !== '') {
-		return {
-			whereSql: componentSql,
-			params,
-			isRecordList: false,
-			rangeFilter: sink.rangePredicate === true,
-		};
-	}
-	// No scope → the bare dd15 list: ALL TM rows (PHP search_tm empty where).
-	return { whereSql: 'true', params, isRecordList: false, rangeFilter: false };
+	const componentSql = conformTmFilter(sqo.filter, sink) ?? '';
+	// bracketed: a filter that is one bare leaf may be an OR, and must not leave the scope
+	if (componentSql !== '') clauses.push(`(${componentSql})`);
+	return {
+		whereSql: clauses.join(' AND ') || 'true',
+		params: sink.params,
+		isRecordList: recordList !== null,
+		rangeFilter: sink.rangePredicate === true,
+	};
 }
 
 /**
@@ -603,7 +608,6 @@ async function assertTmWhereInOpenedScope(sqo: Record<string, unknown>): Promise
  * uncovered scope and throws loudly. Exported for tm_sort_policy.test.ts.
  */
 export function tmOrderColumnOf(orderCol: unknown): string {
-	if (orderCol === undefined) return 'id';
 	const key = String(orderCol);
 	if (Object.hasOwn(TM_ORDER_COLUMN, key)) return TM_ORDER_COLUMN[key] as string;
 	throw new DedaloError('engine.uncovered_scope', {
@@ -612,9 +616,50 @@ export function tmOrderColumnOf(orderCol: unknown): string {
 	});
 }
 
+/** The flat columns a TM row sorts by, for a path step that names its `column`. */
+const TM_ORDER_FLAT_COLUMNS: ReadonlySet<unknown> = new Set(Object.values(TM_ORDER_COLUMN));
+
 /**
- * The ORDER a TM page query runs: the client's first order entry mapped to its
- * flat column ({@link tmOrderColumnOf}) — unless it is the Value (dd1574) sort
+ * The flat column ONE order entry names: its only path step's `component_tipo` (a dd15
+ * column, or the `id` / `section_id` pseudo-columns — both the TM row's own id, as the
+ * list shows it), else its `column`, the exact table column (`section_id` there is the
+ * snapshotted record's id) — the record search's convention (sql_assembler.ts).
+ */
+function tmOrderColumnOfEntry(entry: unknown): string {
+	const { path } = (entry ?? {}) as { path?: unknown };
+	const steps = Array.isArray(path) ? path : [];
+	const step = (steps[0] ?? {}) as { component_tipo?: unknown; column?: unknown };
+	if (steps.length === 1 && step.component_tipo !== undefined) {
+		return tmOrderColumnOf(step.component_tipo);
+	}
+	if (steps.length === 1 && TM_ORDER_FLAT_COLUMNS.has(step.column)) return String(step.column);
+	refuseTmOrder('An order entry on the Time Machine needs a path of one step that names a column');
+}
+
+function refuseTmOrder(publicMessage: string): never {
+	throw new DedaloError('search.invalid_sqo', {
+		message: `TM read: ${publicMessage}`,
+		publicMessage,
+	});
+}
+
+/**
+ * The flat column a TM read is asked to sort by, `id` when it asks none. ORDERED AS
+ * ASKED OR REFUSED (as the record search, RDA-232): every entry is read, and a TM page
+ * has ONE sort key — another one is refused unless it could change nothing (a repeat, or
+ * anything after `id`, which is unique).
+ */
+function tmOrderColumnAsked(order: readonly unknown[]): string {
+	const [first = 'id', ...rest] = order.map(tmOrderColumnOfEntry);
+	if (first !== 'id' && rest.some((column) => column !== first)) {
+		refuseTmOrder('The Time Machine sorts by one column');
+	}
+	return first;
+}
+
+/**
+ * The ORDER a TM page query runs: the column the client asks
+ * ({@link tmOrderColumnAsked}) — unless it is the Value (dd1574) sort
  * and the reader may not compare every value it would rank
  * ({@link tmValueOrderAdmitted}), when it falls back to the `id` default.
  */
@@ -623,9 +668,8 @@ async function resolveTmOrder(
 	principal: Principal | undefined,
 ): Promise<{ orderColumn: string; direction: 'ASC' | 'DESC' }> {
 	const order = Array.isArray(sqo.order) ? (sqo.order as Record<string, unknown>[]) : [];
-	const orderPath = (order[0]?.path as Record<string, unknown>[] | undefined)?.[0];
 	const direction = String(order[0]?.direction ?? 'DESC').toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
-	const orderColumn = tmOrderColumnOf(orderPath?.component_tipo);
+	const orderColumn = tmOrderColumnAsked(order);
 	if (orderColumn !== 'data' || (await tmValueOrderAdmitted(sqo, principal))) {
 		return { orderColumn, direction };
 	}
@@ -654,11 +698,36 @@ async function tmValueOrderAdmitted(
 	sqo: Record<string, unknown>,
 	principal: Principal | undefined,
 ): Promise<boolean> {
-	if (principal === undefined || principal.isGlobalAdmin) return true;
+	if (principal === undefined || (await everyValueReadable(sqo, principal))) return true;
+	await noteValueOrderRefusal(principal);
+	return false;
+}
+
+/** Whether the read can only reach rows whose recorded value `principal` may read. */
+async function everyValueReadable(
+	sqo: Record<string, unknown>,
+	principal: Principal,
+): Promise<boolean> {
+	if (principal.isGlobalAdmin) return true;
 	const locators = filterLocatorsOf(sqo);
-	const admitted = locators.length > 0 && (await everyLocatorValueReadable(locators, principal));
-	if (!admitted) await noteValueOrderRefusal(principal);
-	return admitted;
+	return locators.length > 0 && (await everyLocatorValueReadable(locators, principal));
+}
+
+/**
+ * The same law on the Value FILTER, now that a scoped read applies it (RDA-661): a match on
+ * a value the reader may not read tells what the cell withholds. Refused, never dropped.
+ */
+async function assertValueFilterAdmitted(
+	sqo: Record<string, unknown>,
+	principal: Principal | undefined,
+): Promise<void> {
+	if (principal === undefined || !comparesTmValue(sqo.filter)) return;
+	if (await everyValueReadable(sqo, principal)) return;
+	throw new DedaloError('perm.denied', {
+		message:
+			'Time machine search: the Value column may be searched only where every row is readable',
+		coordinates: { tipo: TIPO_DATA },
+	});
 }
 
 /** The sqo's `filter_by_locators`, or none. */
@@ -726,11 +795,11 @@ async function queryTmRows(
 	// generation store; ensure it exists first (see record_generation.ts).
 	await ensureTmHistoryReady();
 	await assertTmWhereInOpenedScope(sqo);
+	await assertValueFilterAdmitted(sqo, principal);
 	// TWO scoping surfaces (see buildTmWhere): the per-record component HISTORY
 	// (filter_by_locators) and the section-record LIST (the tool_time_machine
-	// browse: one row per record-level snapshot, tipo = caller section_tipo — PHP
-	// applies the tipo column filter, WHERE tipo = q). A dd578 USER relation filter
-	// is still IGNORED (PHP ignores it; tm_relation_filter_differential pins that).
+	// browse: one row per record-level snapshot, tipo = caller section_tipo).
+	// The component conditions of sqo.filter narrow either one.
 	const {
 		whereSql,
 		params: scopeParams,
@@ -1474,6 +1543,21 @@ async function emitTmRow(
 }
 
 /**
+ * One page of snapshots, charged on the request budget: they stay in memory for
+ * the whole read, like a page of records (RDA-042). Charged AFTER the one bounded
+ * statement: its page order is the query's own, so it cannot go through the
+ * weigh-then-load door.
+ */
+async function loadTmPage(
+	sqo: Record<string, unknown>,
+	principal?: Principal,
+): ReturnType<typeof queryTmRows> {
+	const page = await queryTmRows(sqo, principal);
+	chargeHydration(estimatedJsonBytes(page.rows));
+	return page;
+}
+
+/**
  * The dd15 Time Machine read source (PHP search_tm + the per-row
  * tm_record::get_section_record materialization). Plugged into the generic
  * readSectionRows via section/read_source.ts so dd15 is served as a normal
@@ -1481,7 +1565,7 @@ async function emitTmRow(
  */
 export const tmReadSource: SectionReadSource = {
 	async getRows(sqo: Sqo, principal?: Principal): Promise<SectionRow[]> {
-		const { rows, isRecordList } = await queryTmRows(sqo as Record<string, unknown>, principal);
+		const { rows, isRecordList } = await loadTmPage(sqo as Record<string, unknown>, principal);
 		return rows.map((row) => ({
 			// dd15 addresses each snapshot by the TM row PK (its own `id`).
 			section_tipo: TM_SECTION_TIPO,
@@ -1491,9 +1575,10 @@ export const tmReadSource: SectionReadSource = {
 		}));
 	},
 
-	async count(sqo: Sqo): Promise<number> {
+	async count(sqo: Sqo, principal?: Principal): Promise<number> {
 		const scope = sqo as Record<string, unknown>;
 		await assertTmWhereInOpenedScope(scope);
+		await assertValueFilterAdmitted(scope, principal);
 		const where = await buildTmWhere(await timelineScope(scope));
 		return tmCount(where.whereSql, where.params);
 	},
@@ -1737,7 +1822,7 @@ export async function readTimeMachineData(rqo: Rqo): Promise<TmReadData> {
 	const ddoMap = rqo.show?.ddo_map ?? [];
 	const offset = Number(sqo.offset ?? 0);
 
-	const { rows, isRecordList } = await queryTmRows(sqo);
+	const { rows, isRecordList } = await loadTmPage(sqo);
 
 	// The sections envelope (dd15; section_id = the TM row PK = matrix_id).
 	const data: Record<string, unknown>[] = [
@@ -1776,3 +1861,6 @@ export async function readTimeMachineData(rqo: Rqo): Promise<TmReadData> {
 
 	return { data, unhandled, nodes: emission.nodes };
 }
+
+/** Reached by the gates only. */
+export const __test = { tmOrderColumnAsked };

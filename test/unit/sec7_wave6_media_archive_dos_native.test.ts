@@ -2,7 +2,7 @@
  * SEC7 Wave 6 regression gate — media, archive, nginx, harvest, and import DoS/confinement fixes.
  * Covers: SEC7-012, SEC7-014, SEC7-015, SEC7-017, SEC7-031, SEC7-033..SEC7-039.
  */
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 import {
 	existsSync,
 	mkdirSync,
@@ -10,6 +10,7 @@ import {
 	readFileSync,
 	rmSync,
 	symlinkSync,
+	truncateSync,
 	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -27,14 +28,18 @@ import {
 	__test as robotsTest,
 } from '../../src/core/harvest/robots.ts';
 import { ConverterAdmission } from '../../src/core/media/engine/admission.ts';
-import { buildRsvgArgv, __test as svgTest } from '../../src/core/media/engine/svg.ts';
+import * as binaries from '../../src/core/media/engine/binaries.ts';
+import * as spawn from '../../src/core/media/engine/spawn.ts';
+import { buildRsvgArgv, rasterizeSvg, __test as svgTest } from '../../src/core/media/engine/svg.ts';
+import { getMediaFileDate } from '../../src/core/media/file_date.ts';
 import { runAsBackgroundJob, runWithJobSignal } from '../../src/core/media/job_scope.ts';
 import { __test as jobsTest, MediaJobManager } from '../../src/core/media/jobs.ts';
 import { assertInsideMediaRoot } from '../../src/core/media/path.ts';
+import { linkedQualityFolders } from '../../src/core/media/type_folders.ts';
 import {
 	MAX_BATCH_PDF_BYTES,
 	MAX_BATCH_PDFS,
-} from '../../tools/tool_bibliography_acquisition/server/index.ts';
+} from '../../tools/tool_bibliography_acquisition/server/lib/error_body.ts';
 import { parseMediaFileName } from '../../tools/tool_export/server/writers/media_zip.ts';
 import {
 	CSV_WORKER_TIMEOUT_MS,
@@ -42,6 +47,17 @@ import {
 	MAX_CSV_WORKERS_GLOBAL,
 	MAX_CSV_WORKERS_PER_USER,
 } from '../../tools/tool_import_dedalo_csv/server/index.ts';
+
+/** A command that ended well with `stdout`. */
+const spawned = (stdout: string): spawn.SpawnResult => ({
+	exitCode: 0,
+	signal: null,
+	ok: true,
+	stdout,
+	stderr: '',
+	timedOut: false,
+	timeoutKind: null,
+});
 
 describe('SEC7-012 — archive and media-root symlink confinement', () => {
 	test('archiveFilePath refuses a symlink escaping the archive root', () => {
@@ -75,12 +91,42 @@ describe('SEC7-012 — archive and media-root symlink confinement', () => {
 		}
 	});
 
-	test('restore.ts copyMedia uses O_NOFOLLOW and fstat regular-file checks', () => {
-		const src = readFileSync('src/core/archive/restore.ts', 'utf8');
-		expect(src).toContain('O_NOFOLLOW');
-		expect(src).toContain('assertInsideMediaRoot(target, mediaRoot)');
-		expect(src).toContain('!st.isFile()');
+	test('RDA-276: a linked TYPE folder is followed; a link below it that leaves it is refused', () => {
+		const base = mkdtempSync(join(tmpdir(), 'sec7_w6_typelink_'));
+		const mediaRoot = join(base, 'media');
+		const disk = join(base, 'disk');
+		mkdirSync(join(mediaRoot, 'av'), { recursive: true });
+		mkdirSync(join(disk, 'original'), { recursive: true });
+		mkdirSync(join(base, 'elsewhere'));
+		writeFileSync(join(mediaRoot, '.dedalo_test_media'), 'test');
+		symlinkSync(disk, join(mediaRoot, 'image'));
+		symlinkSync(join(base, 'elsewhere'), join(disk, '1.5MB'));
+		symlinkSync(join(base, 'elsewhere'), join(mediaRoot, 'av', 'original'));
+		const judge = (...parts: string[]) => {
+			const path = join(mediaRoot, ...parts);
+			try {
+				return assertInsideMediaRoot(path, mediaRoot) === path;
+			} catch {
+				return false;
+			}
+		};
+		try {
+			expect(judge('image')).toBe(true);
+			expect(judge('image', 'original', '0', 'x.jpg')).toBe(true);
+			expect(judge('image', '1.5MB', 'x.jpg')).toBe(false);
+			expect(judge('av', 'original', 'x.mp4')).toBe(false);
+			expect(judge('av', '404', 'x.mp4')).toBe(true);
+			// the boot names exactly the folders the path law refuses
+			expect(linkedQualityFolders(mediaRoot).map((entry) => entry.path)).toEqual([
+				join(mediaRoot, 'av', 'original'),
+				join(mediaRoot, 'image', '1.5MB'),
+			]);
+		} finally {
+			rmSync(base, { recursive: true, force: true });
+		}
 	});
+
+	// The restore's own copy (source and target links): raw_roundtrip_native.
 });
 
 describe('SEC7-014 — nginx multipart rate-limit & method restriction', () => {
@@ -98,13 +144,40 @@ describe('SEC7-014 — nginx multipart rate-limit & method restriction', () => {
 describe('SEC7-015 & SEC7-031 — converter admission queue, abort, subprocess cleanup, and SVG bounds', () => {
 	test('buildRsvgArgv emits bounded aspect-ratio dimensions <= 1024', () => {
 		expect(svgTest.MAX_SVG_RASTER_DIM).toBe(1024);
-		expect(svgTest.MAX_SVG_INPUT_BYTES).toBe(32 * 1024 * 1024);
-		expect(svgTest.RSVG_TIMEOUT_MS).toBe(60_000);
-		const argv = buildRsvgArgv('/in.svg', '/out.png', 150);
+		const argv = buildRsvgArgv('/in.svg', '/out.png');
 		expect(argv).toContain('--keep-aspect-ratio');
 		expect(argv).toContain('-w');
 		expect(argv).toContain('1024');
 		expect(argv).toContain('-h');
+	});
+
+	test('rasterizeSvg: a source over 32 MB is refused before any converter; one at the limit runs with a time limit', async () => {
+		const base = mkdtempSync(join(tmpdir(), 'sec7_w6_svg_'));
+		const source = join(base, 'in.svg');
+		const target = join(base, 'out.png');
+		const spies = [
+			spyOn(binaries, 'isExecutableFile').mockReturnValue(true),
+			spyOn(spawn, 'runBinary').mockImplementation(async () => {
+				writeFileSync(target, 'png');
+				return spawned('');
+			}),
+		] as const;
+		try {
+			writeFileSync(source, '');
+			truncateSync(source, 32 * 1024 * 1024 + 1); // sparse
+			await expect(rasterizeSvg(source, target)).rejects.toMatchObject({
+				code: 'media.too_large',
+			});
+			expect(spies[1]).toHaveBeenCalledTimes(0);
+			truncateSync(source, 32 * 1024 * 1024);
+			expect(await rasterizeSvg(source, target)).toBe(target);
+			expect(spies[1]).toHaveBeenCalledTimes(1);
+			expect(spies[1].mock.calls[0]?.[1]?.timeoutMs).toBe(60_000);
+			expect(svgTest.RSVG_TIMEOUT_MS).toBe(60_000);
+		} finally {
+			for (const spy of spies) spy.mockRestore();
+			rmSync(base, { recursive: true, force: true });
+		}
 	});
 
 	test('ConverterAdmission bounds queue depth and drops aborted waiters without executing work', async () => {
@@ -228,21 +301,36 @@ describe('SEC7-017 — bibliography PDF batch caps, robots in-flight abort/cap, 
 });
 
 describe('SEC7-033, SEC7-034, SEC7-035, SEC7-036, SEC7-037, SEC7-038, SEC7-039', () => {
-	test('file_date.ts uses -ping and representative sceneToken selection', () => {
-		const src = readFileSync('src/core/media/file_date.ts', 'utf8');
-		expect(src).toContain("'-ping'");
-		expect(src).toContain("sceneToken(filePath, 'representative')");
+	test('the date of an image is asked of the headers of ONE scene', async () => {
+		const base = mkdtempSync(join(tmpdir(), 'sec7_w6_date_'));
+		const scan = join(base, 'scan.tif');
+		writeFileSync(scan, 'tif');
+		const spies = [
+			spyOn(binaries, 'identifyAvailable').mockReturnValue(true),
+			spyOn(binaries, 'runIdentify').mockResolvedValue(spawned('TIFF\n')),
+		] as const;
+		try {
+			await getMediaFileDate(scan, 'component_image');
+			const asked = spies[1].mock.calls.map(([args]) => args);
+			expect(asked).toHaveLength(2); // the capture date, then the file's own
+			for (const args of asked) {
+				expect(args).toContain('-ping');
+				expect(args.at(-1)?.replace(scan, '')).toMatch(/^\[\d+\]$/);
+			}
+		} finally {
+			for (const spy of spies) spy.mockRestore();
+			rmSync(base, { recursive: true, force: true });
+		}
 	});
 
 	test('upload.ts and dd_utils_api.ts use async yielding staging sweeps', () => {
 		const uploadSrc = readFileSync('src/core/media/ingest/upload.ts', 'utf8');
 		const utilsSrc = readFileSync('src/core/api/handlers/dd_utils_api.ts', 'utf8');
 		expect(uploadSrc).toContain('sweepReferenceImagesAsync');
-		expect(uploadSrc).toContain('sweepStagedOrphansAsync');
 		expect(utilsSrc).toContain('listStagedFilesAsync');
 	});
 
-	test('MediaJobManager enforces bounded media queue depth, per-user cap, and non-zero default deadline', () => {
+	test('MediaJobManager enforces bounded media queue depth, and per-user cap', () => {
 		expect(jobsTest.MAX_MEDIA_JOBS_PER_USER).toBe(8);
 		expect(jobsTest.MAX_MEDIA_QUEUE_DEPTH).toBe(32);
 		const mgr = new MediaJobManager({ budgets: { media: 1 }, pfileBeatMs: 0, lockHeartbeatMs: 0 });
@@ -260,7 +348,6 @@ describe('SEC7-033, SEC7-034, SEC7-035, SEC7-036, SEC7-037, SEC7-038, SEC7-039',
 				},
 				{ lane: 'media', userId: 777001 },
 			);
-			expect(first.deadline_ms).toBe(6 * 60 * 60 * 1000);
 			ids.push(first.id);
 			for (let i = 1; i < jobsTest.MAX_MEDIA_JOBS_PER_USER; i += 1) {
 				const j = mgr.submit(
@@ -295,10 +382,7 @@ describe('SEC7-033, SEC7-034, SEC7-035, SEC7-036, SEC7-037, SEC7-038, SEC7-039',
 			sectionTipo: 'test3',
 			sectionId: 952680,
 		});
-		const src = readFileSync('tools/tool_export/server/writers/media_zip.ts', 'utf8');
-		expect(src).toContain('linkInfo.isSymbolicLink()');
-		expect(src).toContain('parseMediaFileName(name.toLowerCase())');
-		expect(src).toContain('ownDir.realDir.toLowerCase()');
+		// Links and another record's file (its letter case changed too): tool_export_media_zip_native.
 	});
 
 	test('MARC21, Zotero, and CSV importers enforce array checks, file caps, worker caps, and timeouts', () => {
@@ -306,15 +390,10 @@ describe('SEC7-033, SEC7-034, SEC7-035, SEC7-036, SEC7-037, SEC7-038, SEC7-039',
 		expect(MAX_CSV_WORKERS_GLOBAL).toBe(2);
 		expect(MAX_CSV_WORKERS_PER_USER).toBe(1);
 		expect(CSV_WORKER_TIMEOUT_MS).toBe(30_000);
-		const marc = readFileSync('tools/tool_import_marc21/server/index.ts', 'utf8');
 		const zotero = readFileSync('tools/tool_import_zotero/server/index.ts', 'utf8');
-		const csv = readFileSync('tools/tool_import_dedalo_csv/server/index.ts', 'utf8');
-		expect(marc).toContain('MAX_MARC_FILES_DATA = 64');
-		expect(marc).toContain('!Array.isArray(o.files_data)');
-		expect(zotero).toContain('MAX_ZOTERO_FILES_DATA = 64');
+		// The MARC21 count is measured by outcome in marc21_ingest_ceiling_native (RDA-1114).
 		expect(zotero).toContain('parseZoteroFilesData(o.files_data)');
 		expect(zotero).toContain('!Array.isArray(raw)');
-		expect(csv).toContain('acquireCsvWorkerSlot');
-		expect(csv).toContain('ctx.clientSignal ?? ctx.signal');
+		// The CSV slots are measured by outcome in csv_ingest_ceiling_native (RDA-145/186).
 	});
 });

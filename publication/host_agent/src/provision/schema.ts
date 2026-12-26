@@ -21,6 +21,7 @@ import {
   INSTANCE_PATTERN,
   LayoutError,
   listenHostProblem,
+  MEDIA_SEGMENT_PATTERN,
   RELEASES_RETAINED_MAX,
   RELEASES_RETAINED_MIN,
   UNIT_NAME_PATTERN,
@@ -38,6 +39,8 @@ export { canonicalDeclaration, DECLARATION_KEY_ORDER, inferLayout } from './layo
 const absolutePath = z.string().regex(ABSOLUTE_PATH_PATTERN, 'must be an absolute path of [A-Za-z0-9._/-]');
 const unixName = z.string().regex(UNIX_NAME_PATTERN, `must match ${UNIX_NAME_PATTERN.source}`);
 const unitName = z.string().regex(UNIT_NAME_PATTERN, `must match ${UNIT_NAME_PATTERN.source}`);
+/** One folder name of the work system's media URLs (media.url_dir, media.image_folder). */
+const mediaSegment = z.string().regex(MEDIA_SEGMENT_PATTERN, 'must be one folder name of [A-Za-z0-9._-], at most 64 characters, never . or ..');
 const port = z.number().int().min(1).max(65535);
 
 const listenSchema = z.discriminatedUnion('kind', [
@@ -101,6 +104,8 @@ export const declarationSchema = z.strictObject({
   media: z.strictObject({
     mode: z.enum(['shared', 'copy', 'none']),
     root: absolutePath.optional(),
+    url_dir: mediaSegment.optional(),
+    image_folder: mediaSegment.optional(),
     selinux_label: z.literal(true).optional(),
     // One machine, Apache, shared: the work instance's own backend serves the media (layout.ts
     // BACKEND_HTTPD_CANDIDATES). derive() checks every field against the backend's grammar.

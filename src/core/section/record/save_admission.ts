@@ -15,6 +15,7 @@ import type { DataframePairing } from '../../concepts/subdatum.ts';
 import type { MatrixJsonbColumn } from '../../db/matrix.ts';
 import { addressHasTimeMachineHistory } from '../../db/time_machine.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
+import type { PickerConstraintReader } from '../../relations/picker_constraint.ts';
 import type { ModifiedAuditTipo, WriteReceipt } from '../../section_record/index.ts';
 import type { AppendMergeResult } from './append_merge.ts';
 import type { beginSaveHistory } from './bulk_capture.ts';
@@ -74,7 +75,11 @@ export interface SaveUnit {
 	storedValue: unknown[];
 	isDataframeSave: boolean;
 	dataframePairing: DataframePairing | null;
+	/** The save's one constraint reader (RelationInsertContext.constraints). */
+	constraints: PickerConstraintReader;
 	appliedRemoves: AppliedRemove[];
+	/** The ids in `appliedRemoves` (String()-keyed), grown with it: save_delta.ts recordReleases. */
+	releasedIds: Set<string>;
 	items: unknown[];
 	atomicInserts: unknown[];
 	hasRemovals: boolean;
@@ -110,12 +115,13 @@ export interface AdmissionPorts {
 		componentTipo: string,
 		items: readonly unknown[],
 	) => Promise<void>;
-	allocateComponentItemId: (
+	allocateComponentItemIds: (
 		table: string,
 		sectionTipo: string,
 		sectionId: number,
 		componentTipo: string,
-	) => Promise<number>;
+		count: number,
+	) => Promise<number[]>;
 	namedItemsOf: (changedData: readonly ChangedDataItem[]) => unknown[];
 	introducedDuplicateIds: (
 		stored: readonly unknown[],
@@ -336,21 +342,22 @@ function isIdLessItem(item: unknown): boolean {
 	return id === undefined || id === null || id === '';
 }
 
-/** Stamp a fresh per-component counter id onto every id-less object item. */
+/** Stamp a fresh per-component counter id onto every id-less object item, in ONE allocation. */
 export async function stampMissingItemIds(
 	target: { table: string; sectionTipo: string; sectionId: number; componentTipo: string },
 	items: unknown[],
-	allocateComponentItemId: AdmissionPorts['allocateComponentItemId'],
+	allocateComponentItemIds: AdmissionPorts['allocateComponentItemIds'],
 ): Promise<void> {
-	for (const item of items) {
-		if (!isIdLessItem(item)) continue;
-		(item as { id: number }).id = await allocateComponentItemId(
-			target.table,
-			target.sectionTipo,
-			target.sectionId,
-			target.componentTipo,
-		);
-	}
+	// A Set: one object listed twice is one item, and takes one id.
+	const idLess = [...new Set(items.filter(isIdLessItem))] as { id: number }[];
+	const ids = await allocateComponentItemIds(
+		target.table,
+		target.sectionTipo,
+		target.sectionId,
+		target.componentTipo,
+		idLess.length,
+	);
+	for (const [index, item] of idLess.entries()) item.id = ids[index] as number;
 }
 
 /** The per-key write's echo: the value AS STORED, or the given items when none reported. */
@@ -415,6 +422,7 @@ export function createSaveUnit(input: {
 	fullSlotItems: unknown[];
 	subsetItems: unknown[];
 	dataframePairing: DataframePairing | null;
+	constraints: PickerConstraintReader;
 }): SaveUnit {
 	const storedValue = input.isDataframeSave ? input.fullSlotItems : input.subsetItems;
 	return {
@@ -433,7 +441,9 @@ export function createSaveUnit(input: {
 		storedValue,
 		isDataframeSave: input.isDataframeSave,
 		dataframePairing: input.dataframePairing,
+		constraints: input.constraints,
 		appliedRemoves: [],
+		releasedIds: new Set(),
 		items: input.subsetItems,
 		atomicInserts: [],
 		hasRemovals: false,

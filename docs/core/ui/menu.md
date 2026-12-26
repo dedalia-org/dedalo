@@ -60,7 +60,7 @@ into `buildStructureContext()` / `getMenuTreeDatalist()`):
 | field | value |
 | --- | --- |
 | `tipo` | `dd85` (the ontology node of the `menu` model) |
-| `section_tipo` | `dd1` (the ontology root) |
+| `section_tipo` | `dd85`: the menu is its own section. The server ignores a `section_tipo` the client sends |
 | `mode` | `'list'` (the mode `readMenu()` requests for the context stamp) |
 | `lang` | the current application language (`currentApplicationLang()`, request-scoped and set by `change_lang`) |
 
@@ -87,6 +87,12 @@ into `buildStructureContext()` / `getMenuTreeDatalist()`):
   "skip" grouping tipos (`getEffectiveMenuSkipTipos(config.menu.skipTipos)`,
   runtime-editable via the maintenance area) are removed from the visible tree while their children
   are lifted up to the nearest non-skipped ancestor (`getVisibleParent()`).
+- **Place the entries whose parent area is hidden** (`reattachOrphans()`) — an
+  entry the user may open can sit under an area they may not. Under *Ontology*
+  (dd5), *Development* (dd770) or *Maintenance* (dd88), at any depth, it is left
+  out of the menu together with that area. Under any other hidden area it moves
+  to its nearest visible ancestor, or to the top level
+  (`WC-2026-10-28-menu-orphans`).
 - **Resolve special area models** — rewrite `section_tool` areas into a real
   `section` plus a tool context, and the two thesaurus virtual areas into
   `area_thesaurus` with a `swap_tipo` / view-mode config.
@@ -133,7 +139,7 @@ A `tree_datalist` item (one per visible area/section):
 }
 ```
 
-- `parent` is the **re-parented** parent (skip-grouping tipos already removed),
+- `parent` is the **re-parented** parent (skip-grouping tipos and hidden areas already removed),
   so the client builds the tree by grouping items on `parent`.
 - `config` is added only for the special-case rewrites:
     - **`section_tool` area** → `model` becomes `'section'`, `tipo` becomes the
@@ -194,7 +200,7 @@ plain, stateless async function, called directly from the `menu` read action:
 ```ts
 // src/core/api/handlers/dd_core_api/read.ts — readMenu()
 const menuContext = await buildStructureContext({
-	tipo: menuTipo, sectionTipo: source.section_tipo ?? menuTipo,
+	tipo: menuTipo, sectionTipo: menuTipo,
 	mode: 'list', lang, permissions: 2, addRequestConfig: false,
 })
 const { tree_datalist } = await getMenuTreeDatalist({
@@ -240,6 +246,7 @@ const dataItem = {
 | --- | --- | --- |
 | `getMenuTreeDatalist(viewer?)` | `api/handlers/menu.ts` | Build the permission-filtered, re-parented array of menu items (areas + sections), applying the `section_tool` and thesaurus special-case rewrites. `viewer` carries `{userId, isGlobalAdmin, isDeveloper}`; only an admin AND developer skips the authorized-areas intersection, and Maintenance/Ontology keep their own grant rule for every viewer. |
 | `getVisibleParent(node, skipByTipo)` | `api/handlers/menu.ts` (private) | Recursively resolve an item's *visible* parent by hopping over any ancestor whose tipo is a configured skip tipo (`config.menu.skipTipos`, overridable at runtime via `getEffectiveMenuSkipTipos()`). |
+| `reattachOrphans(items, allAreasByTipo, skipped)` | `api/handlers/menu.ts` | The last step of the datalist: drop the entries under a hidden Ontology, Development or Maintenance area, and move every other entry whose parent is hidden to its nearest visible ancestor. |
 | `buildInfoData()` | `resolve/environment.ts` | Assemble the system-info object (Dédalo/runtime/PostgreSQL versions, DB name, entity, server software/IP) for the developer debug bar. |
 | `readMenu(rqo, context, principal)` | `api/handlers/dd_core_api/read.ts` | The `menu` read action: stamps the context via the shared `buildStructureContext()` at a hardcoded permission level of `2`, then packs `tree_datalist` + `info_data` + `show_ontology` + `username` into the single data item. |
 
@@ -283,7 +290,8 @@ const dataItem = {
   `getAreas()` in `resolve/security_access_datalist.ts`.
 - **The `Principal` gates** decide visibility: every user but an admin AND
   developer sees the intersection of all areas with their authorized-areas
-  set; Development also needs `isDeveloper`; Maintenance and Ontology need
+  set, minus what sits under a hidden Ontology, Development or Maintenance
+  area; Development also needs `isDeveloper`; Maintenance and Ontology need
   their profile grant (dd88 level 2 / dd5 level 1) on top of the flag, for
   every viewer but root.
 - **[Tools](../../development/tools/creating_tools.md)** ride in two ways: the menu's own tools
@@ -321,7 +329,7 @@ const { tree_datalist } = await getMenuTreeDatalist({
 
 // the menu context (identity + tools), added to the page context
 const menuContext = await buildStructureContext({
-	tipo: 'dd85', sectionTipo: 'dd1', mode: 'list', lang, permissions: 2, addRequestConfig: false,
+	tipo: 'dd85', sectionTipo: 'dd85', mode: 'list', lang, permissions: 2, addRequestConfig: false,
 })
 ```
 

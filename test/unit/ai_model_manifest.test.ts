@@ -8,9 +8,9 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import {
 	expectedDigest,
 	expectedSize,
@@ -84,8 +84,35 @@ describe('the manifest records completion', () => {
 	});
 
 	test('an unsafe model id or file never escapes the store', () => {
-		recordFileComplete(store, '../escape', 'config.json', 1);
-		expect(existsSync(join(store, '..', 'escape'))).toBe(false);
-		expect(expectedSize(store, MODEL, '../../etc/passwd')).toBeNull();
+		// A REAL directory outside the store: an absent one refuses by itself (RDA-1667).
+		const outside = mkdtempSync(join(dirname(store), 'dedalo_model_outside_'));
+		const outsideId = `../${basename(outside)}`;
+		const planted = join(outside, MANIFEST_FILE);
+		try {
+			recordFileComplete(store, outsideId, 'config.json', 1);
+			expect(existsSync(planted)).toBe(false);
+
+			const bytes = JSON.stringify({ files: { 'config.json': { size: 9 } } });
+			writeFileSync(planted, bytes);
+			expect(readManifest(store, outsideId)).toEqual({ files: {} });
+			expect(expectedSize(store, outsideId, 'config.json')).toBeNull();
+			forgetFile(store, outsideId, 'config.json');
+			expect(readFileSync(planted, 'utf8')).toBe(bytes);
+		} finally {
+			rmSync(outside, { recursive: true, force: true });
+		}
+	});
+
+	test('a manifest that itself holds an unsafe file name answers nothing for it', () => {
+		const planted = 'onnx-community/whisper-planted-TEST';
+		const claim = { size: 5, sha256: 'e'.repeat(64) };
+		mkdirSync(join(store, planted), { recursive: true });
+		writeFileSync(
+			join(store, planted, MANIFEST_FILE),
+			JSON.stringify({ files: { '../../etc/passwd': claim, 'config.json': claim } }),
+		);
+		expect(expectedSize(store, planted, 'config.json')).toBe(5); // CONTROL: it is read
+		expect(expectedSize(store, planted, '../../etc/passwd')).toBeNull();
+		expect(expectedDigest(store, planted, '../../etc/passwd')).toBeNull();
 	});
 });

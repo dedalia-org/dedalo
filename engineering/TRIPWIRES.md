@@ -106,7 +106,7 @@ Do not edit by hand. Source of truth: `engineering/tripwires.json` (validated by
 | test/unit/ci_workflow_tripwire.test.ts | structural | hermetic | CI wiring invariants (engineering/CI.md): ONE CI image on every host: every job running a tier root (GitHub `container:`, GitLab `image:`… |
 | test/unit/local_db_stores_tripwire.test.ts | outcome | hermetic | The client keeps NO state the SERVER owns, and never names an IndexedDB object store the DB does not create (2026-07-13). |
 | test/unit/docs_current_engine_tripwire.test.ts | docs | hermetic | The PRODUCT MANUAL (`docs/`) documents the CURRENT engine, and nothing else (2026-07-12 purge). |
-| test/unit/api_action_docs_tripwire.test.ts | docs | hermetic | The API ACTION INDEX of `docs/api/dedalo_api_v1.md` IS the action registry (2026-12-20, P3-26). |
+| test/unit/api_action_docs_tripwire.test.ts | docs | hermetic | The API ACTION INDEX of `docs/api/dedalo_api_v1.md` IS the action registry (2026-12-20, P3-26). Each class page (`docs/api/classes/`) documents exactly its class's registered actions (RDA-998, RDA-1025). |
 | test/unit/docs_versioning_tripwire.test.ts | docs | hermetic | The manual is published PER MAJOR at a permanent prefix (`dedalo.dev/docs/v7/`, `/docs/v6/`, `/docs/` → latest), and SEVEN separate pieces… |
 | test/unit/docs_manual_install_tripwire.test.ts | docs | hermetic | The HAND INSTALL and the INSTALLER cannot disagree (2026-10-12). |
 | test/unit/docs_locator_shape_tripwire.test.ts | docs | hermetic | The product manual's SHAPES are the ones the engine actually speaks (2026-08-24). |

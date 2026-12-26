@@ -129,9 +129,11 @@ jobs:
 
   report:
     needs: [check, image_pin, cosign_pin, full_gate]
-    # always(): a red `check` is exactly when the issue matters. A cancelled or
-    # skipped `check` reports nothing (handled in the script, not here, so the
-    # condition cannot silently drop a red).
+    # always(): a red job is exactly when the issue matters. A job that ended neither
+    # green nor red (cancelled at its time cap, skipped) measured nothing, and THAT is
+    # reported: it never hides another job's red, and never closes the issue. Only a run
+    # whose four jobs were all cancelled is silent (handled in the script, not here, so
+    # the condition cannot silently drop a red).
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -157,15 +159,24 @@ jobs:
         run: |
           set -euo pipefail
           label="ci-nightly"
-          case "$CHECK_RESULT" in
-            success|failure) ;;
-            *) echo "check was ${CHECK_RESULT}: nothing measured, nothing reported"; exit 0 ;;
-          esac
+          if [ "$CHECK_RESULT $PIN_RESULT $COSIGN_RESULT $FULL_RESULT" = "cancelled cancelled cancelled cancelled" ]; then
+            echo "the whole run was cancelled: nothing measured, nothing reported"
+            exit 0
+          fi
           # NOT `${SUMMARY:-{...}}`: a `}` inside the default terminates the expansion
           # (the trap scripts/ci/hermetic.sh documents for its JSON stubs).
           if [ -z "${SUMMARY:-}" ]; then
             SUMMARY='{"verdict":"red","problems":["the check job produced no summary (it died before the audit step) — read its log"],"warnings":[],"notes":[]}'
           fi
+          # A job that ended neither green nor red did not measure: said, never assumed green.
+          # (full_gate has its own line below: any result but success is a problem there.)
+          not_measured() {
+            case "${2:-unknown}" in success|failure) return 0 ;; esac
+            SUMMARY="$(jq --arg m "$1 was NOT MEASURED: its job ended ${2:-unknown} (a time cap or a cancel) — read the run" '.problems = ((.problems // []) + [$m]) | .verdict = "red"' <<<"$SUMMARY")"
+          }
+          not_measured "the dependency and vendor audit" "$CHECK_RESULT"
+          not_measured "the CI image pin" "$PIN_RESULT"
+          not_measured "the cosign pin" "$COSIGN_RESULT"
           # The CI image pin (image_pin job) is one more time-based check: a red one is a
           # problem in this issue, not only a red scheduled run nobody is notified of.
           if [ "${PIN_RESULT:-}" = "failure" ]; then

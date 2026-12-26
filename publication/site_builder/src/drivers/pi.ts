@@ -11,7 +11,8 @@
 
 import { config } from '../config';
 import { runBinary } from '../util/spawn';
-import type { AgentDriver, DriverInfo, SessionStartOptions, AgentProcess } from './types';
+import { agentRunPath } from './run_path';
+import type { AgentDriver, AgentProcess, DriverInfo, SessionStartOptions } from './types';
 
 const VERSION_PROBE_TIMEOUT_MS = 10_000;
 
@@ -20,7 +21,7 @@ async function detect(): Promise<DriverInfo | null> {
   if (!bin) return null;
   const result = await runBinary([bin, '--version'], {
     timeoutMs: VERSION_PROBE_TIMEOUT_MS,
-    env: { PATH: process.env.PATH ?? '/usr/bin:/bin' },
+    env: { PATH: agentRunPath() },
   });
   if (result.exitCode !== 0) return null;
   const match = result.stdout.match(/(\d+)\.(\d+)\.(\d+)/);

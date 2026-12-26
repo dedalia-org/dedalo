@@ -47,6 +47,7 @@ import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invali
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import { importMappedRecords } from '../../src/core/tools/import_execute.ts';
 import type { ImportFileReport } from '../../src/core/tools/import_wire.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import type { ToolActionContext } from '../../src/core/tools/module.ts';
@@ -1223,6 +1224,75 @@ describe('a multi-language cell on a NON-translatable column', () => {
 		expect(after.map((item) => item.value)).toEqual(['a', 'b', 'c']);
 		expect(new Set(after.map((item) => item.lang))).toEqual(new Set(['lg-nolan']));
 		expect(new Set(after.map((item) => item.id)).size).toBe(3);
+	}, 60000);
+});
+
+// RDA-604: every save of this column lands in ONE slice, so a save per language kept the
+// last one only, and an empty language cleared what the one before it had written.
+describe('a multi-language cell that REPLACES a NON-translatable column', () => {
+	const REPLACE = [KEY, col(MONO_TEXT, 'component_input_text')];
+	const cells = {
+		'a cell keyed by language': langCell({ 'lg-spa': ['Denario'], 'lg-eng': ['Denarius'] }),
+		'a stored list of tagged items': q(
+			JSON.stringify([
+				{ id: 1, value: 'Denario', lang: 'lg-spa' },
+				{ id: 2, value: 'Denarius', lang: 'lg-eng' },
+			]),
+		),
+	};
+
+	for (const [shape, cell] of Object.entries(cells)) {
+		test(`${shape} with different values is refused and listed, by the preflight too`, async () => {
+			const host = await newRecord();
+			const seeded = [{ id: 1, lang: 'lg-nolan', value: 'kept' }];
+			await seed(host, 'string', MONO_TEXT, seeded);
+			const csv = `section_id;${MONO_TEXT}\n${host};${cell}\n`;
+
+			const preview = await validateCsv(csv, REPLACE, 'mono_replace.csv');
+			expect([preview.ok, preview.failed_total]).toEqual([false, 1]);
+			const report = await importCsv(csv, REPLACE);
+			expect(report.failed[0]?.msg).toContain('several languages (lg-spa, lg-eng)');
+			expect(report.updated).toEqual([]);
+			expect(await stored(host, 'string', MONO_TEXT)).toEqual(seeded);
+		}, 60000);
+	}
+
+	test('one filled language, or the same value in several, is written once', async () => {
+		for (const cell of [
+			langCell({ 'lg-spa': ['Denario'], 'lg-eng': [] }),
+			langCell({ 'lg-spa': ['Denario'], 'lg-eng': [''] }),
+			langCell({ 'lg-spa': ['Denario'], 'lg-eng': ['Denario'] }),
+		]) {
+			const host = await newRecord();
+			const report = await importCsv(`section_id;${MONO_TEXT}\n${host};${cell}\n`, REPLACE);
+			expect([report.failed, report.errors]).toEqual([[], []]);
+			expect(await stored(host, 'string', MONO_TEXT)).toEqual([
+				{ id: expect.any(Number), lang: 'lg-nolan', value: 'Denario' },
+			]);
+		}
+	}, 60000);
+
+	test('a mapped field (Zotero, MARC21, the Values form) follows the same rule, over all its values', async () => {
+		const host = await newRecord();
+		await seed(host, 'string', MONO_TEXT, [{ id: 1, lang: 'lg-nolan', value: 'kept' }]);
+		const write = async (values: string[]) => {
+			const report = await importMappedRecords(
+				[{ sectionId: host, fields: [{ component_tipo: MONO_TEXT, values }] }],
+				SECTION,
+				await resolvePrincipal(-1),
+			);
+			if (report.bulkProcessId !== null) bulkProcessIds.push(report.bulkProcessId);
+			return report;
+		};
+		const tagged = (lang: string, value: string) => JSON.stringify([{ value, lang }]);
+		const refused = await write([tagged('lg-spa', 'Denario'), tagged('lg-eng', 'Denarius')]);
+		expect(refused.failed[0]?.msg).toContain('several languages (lg-spa, lg-eng)');
+		expect(refused.updated).toBe(0);
+		expect(await stored(host, 'string', MONO_TEXT)).toMatchObject([{ value: 'kept' }]);
+
+		const same = await write([tagged('lg-spa', 'Denario'), tagged('lg-eng', 'Denario')]);
+		expect(same.failed).toEqual([]);
+		expect(await stored(host, 'string', MONO_TEXT)).toMatchObject([{ value: 'Denario' }]);
 	}, 60000);
 });
 

@@ -3,19 +3,37 @@
  * verify run's scratch root in its environment.
  *
  * WHY A LIB. verify.ts runs on import, so a gate cannot call its stages; the spawn lives here
- * and verify.ts calls it for each daemon package (publication/site_builder,
- * publication/host_agent). The gate (test/unit/verify_bun_test_verdict.test.ts) runs THIS
+ * and verify.ts calls it for each daemon package the change touches ({@link daemonPackages},
+ * DERIVED: a hand list of two left publication/server_api/v2 without a stage, RDA-1116). The gate (test/unit/verify_bun_test_verdict.test.ts) runs THIS
  * function against a scratch package whose suite prints the variable it received — the
  * spawned environment is measured, not the spelling — and a source leg holds verify.ts to
- * calling it for both packages with daemonStageEnv.
+ * calling it for the derived set with daemonStageEnv.
  *
  * The root itself is test/helpers/suite_run_root.ts's: each package's test preload reads
  * SUITE_RUN_ROOT_VAR and takes `<root>/<package>` as its own, so two verify runs in one tree
  * never share a scratch tree.
  */
 
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { $ } from 'bun';
 import { SUITE_RUN_ROOT_VAR } from '../../test/helpers/suite_run_root.ts';
+import { packageRoots } from './production_corpus.ts';
+
+const REPO_ROOT = join(import.meta.dir, '..', '..');
+
+/**
+ * The isolated daemon packages: every locked package other than the root that carries its OWN
+ * bunfig.toml — a Bun program with its own test configuration, gated by its own install + tsc +
+ * suite. The site template (publication/site_builder/templates/basic) locks but has no bunfig:
+ * a vite toolchain copied into generated sites, not a daemon. THE one derivation: verify.ts's
+ * stages and ci_workflow_tripwire (rules 11, 11b, 15: hermetic.sh, Dependabot) read it.
+ */
+export function daemonPackages(): string[] {
+	return packageRoots().filter(
+		(root) => root !== '.' && existsSync(join(REPO_ROOT, root, 'bunfig.toml')),
+	);
+}
 
 export interface DaemonStageRun {
 	readonly exitCode: number;

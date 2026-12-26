@@ -31,6 +31,7 @@ import { getTranslatableByTipo } from '../ontology/resolver.ts';
 import { buildDataItem } from '../resolve/component_data.ts';
 import { ddoIsAuthorized } from '../security/permissions.ts';
 import { currentPrincipal } from '../security/request_context.ts';
+import { externalSourceIri, externalSourceTipo } from './external_source.ts';
 import { scanFilesInfoAsync } from './files_info.ts';
 import { resolveMediaPathOptions } from './ontology_path.ts';
 import { fileVersionTokenAsync } from './url_version.ts';
@@ -86,7 +87,7 @@ export const mediaEmitHook: ComponentEmitHook = {
 				? await softly(null, () => posterframeUrl(context, posterLang))
 				: null;
 			if (hasMedia && model === 'component_av' && ddoMode === 'edit') {
-				const subtitles = await softly(null, () => avSubtitles(context));
+				const subtitles = await softly(null, () => avSubtitles(context, posterLang));
 				if (subtitles !== null) item.subtitles = subtitles;
 			}
 		}
@@ -231,15 +232,19 @@ async function posterframeUrl(
 }
 
 /** AV edit: the subtitles descriptor for the player's <track>. */
-async function avSubtitles(context: EmitHookContext): Promise<Record<string, unknown>> {
+async function avSubtitles(
+	context: EmitHookContext,
+	lang: string | null,
+): Promise<Record<string, unknown>> {
 	const { subtitlesUrl } = await import('./path.ts');
 	const { getLangNameFromCode, getAlpha2FromCode } = await import('../resolve/lang_names.ts');
 	const { currentDataLang } = await import('../resolve/request_lang.ts');
 	const dataLang = currentDataLang();
 	return {
 		// Shared grammar (path.ts subtitlesUrl) — the same builder
-		// tool_transcription build_subtitles_file writes with.
-		subtitles_url: subtitlesUrl(mediaIdentity(context), dataLang),
+		// tool_transcription build_subtitles_file writes with, and the same identity: a
+		// translatable av's files carry its item's language (RDA-689).
+		subtitles_url: subtitlesUrl({ ...mediaIdentity(context), lang }, dataLang),
 		lang_name: await getLangNameFromCode(dataLang),
 		lang: getAlpha2FromCode(dataLang),
 	};
@@ -254,44 +259,20 @@ function mediaIdentity({ ddo, row }: EmitHookContext) {
 	};
 }
 
-/**
- * PHP media_common::get_external_source — the image component's
- * properties.external_source names an IRI component whose stored value on
- * the SAME record (an item with non-empty dataframe AND a non-empty iri)
- * overrides the media URL. Null in every other case (PHP empty() rules:
- * a bare object counts as non-empty; an empty array does not).
- */
+/** The image's external URL, when its record carries one the reader may be given (external_source.ts). */
 async function resolveExternalSource(
 	record: MatrixRecord,
 	imageTipo: string,
 ): Promise<string | null> {
-	const { getNode } = await import('../ontology/resolver.ts');
-	const properties = (await getNode(imageTipo))?.properties as {
-		external_source?: unknown;
-	} | null;
-	const iriTipo =
-		typeof properties?.external_source === 'string' ? properties.external_source : null;
-	if (iriTipo === null) return null;
-	// SEC7-091: gate reading properties.external_source on column grant.
 	const principal = currentPrincipal();
-	if (principal !== undefined) {
-		if (!(await ddoIsAuthorized(principal, record.section_tipo, iriTipo))) return null;
-	}
+	const mayRead =
+		principal === undefined
+			? null
+			: (tipo: string) => ddoIsAuthorized(principal, record.section_tipo, tipo);
+	const iriTipo = await externalSourceTipo(imageTipo, mayRead);
+	if (iriTipo === null) return null;
 	const { readComponentItems } = await import('../resolve/component_data.ts');
-	const first = readComponentItems(record, iriTipo, 'component_iri')?.[0] as
-		| { dataframe?: unknown; iri?: unknown }
-		| undefined;
-	const dataframe = first?.dataframe;
-	const dataframeNonEmpty =
-		dataframe !== undefined &&
-		dataframe !== null &&
-		dataframe !== false &&
-		dataframe !== '' &&
-		!(Array.isArray(dataframe) && dataframe.length === 0);
-	if (dataframeNonEmpty && typeof first?.iri === 'string' && first.iri !== '') {
-		return first.iri;
-	}
-	return null;
+	return externalSourceIri(readComponentItems(record, iriTipo, 'component_iri'));
 }
 
 /**

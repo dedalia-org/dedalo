@@ -12,7 +12,7 @@ generic one day (a one-line move back, when a second TLD needs them).
 | `calculation/mdcat` | `calculate_period` | days → years / months / days buckets |
 | | `calculate_import_major` / `_minor` | grant amount by months; **zero days = no output** (A2) |
 | | `to_euros` | pesetas → euros |
-| | `range_to_days` | date range → days (min 1) |
+| | `range_to_days` | date range → days (min 1; 1 when the start or the end is missing) |
 | | `days_correction_manually` | the manual day count wins |
 | | `subtract` | total − total_period |
 | | `final_total` | manual / major / minor − paid; **the major branch is `MAJOR_GRANT_SECTION`** (A1) |

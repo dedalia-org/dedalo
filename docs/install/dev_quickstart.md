@@ -114,16 +114,16 @@ That is the whole setup. The browser libraries the client loads ship **with the 
 On **macOS**, Homebrew's PostgreSQL already has a superuser named after you:
 
 ```shell
-createdb -E UTF8 -T template0 dedalo_dev
+createdb -E UTF8 --locale-provider=builtin --locale=C.UTF-8 -T template0 dedalo_dev
 ```
 
-The database must be **UTF8**: the installer refuses any other encoding, and so does the server at boot. A plain `createdb` copies the cluster's default encoding, which is `SQL_ASCII` on a cluster initialised under `LANG=C`. `-T template0` is needed because PostgreSQL refuses to give a copy of `template1` a different encoding.
+The database must be **UTF8**: the installer refuses any other encoding, and so does the server at boot. A plain `createdb` copies the cluster's default encoding, which is `SQL_ASCII` on a cluster initialised under `LANG=C`. `-T template0` is needed because PostgreSQL refuses to give a copy of `template1` a different encoding. The locale `C.UTF-8`, PostgreSQL's own, is the one every new Dédalo database gets: with it a search finds `Éfeso` when you type `éfeso`, on any system. The installer refuses a database whose letters do not fold.
 
 On **Linux**, the server has only the `postgres` role at first, so `createdb` answers `role "<you>" does not exist`. Create a role named after your login once, then the database:
 
 ```shell
 sudo -u postgres createuser --superuser "$USER"
-createdb -E UTF8 -T template0 dedalo_dev
+createdb -E UTF8 --locale-provider=builtin --locale=C.UTF-8 -T template0 dedalo_dev
 ```
 
 Your role connects over the local socket with peer authentication: no password exists, and none is asked. The role is a superuser because the install creates PostgreSQL extensions, and `test:db:setup` builds databases. That is fine on a development machine, never on a server.
@@ -132,7 +132,7 @@ If you prefer a role of its own, create it as a superuser and give it the databa
 
 ```sql
 CREATE ROLE dedalo_user LOGIN SUPERUSER PASSWORD 'dev';
-CREATE DATABASE dedalo_dev OWNER dedalo_user ENCODING 'UTF8' TEMPLATE template0;
+CREATE DATABASE dedalo_dev OWNER dedalo_user ENCODING 'UTF8' LOCALE_PROVIDER builtin LOCALE 'C.UTF-8' TEMPLATE template0;
 ```
 
 A role with a password connects over TCP (`localhost`), and you give the installer that password.
@@ -178,7 +178,7 @@ No `--media-path`: the media root defaults to `../private/media` (see step 6). T
 
 The installer writes it to `.env` as `DB_SOCKET`; the engine and the test suite both connect through it. Without `--db-socket`, the installer connects to `localhost` over TCP, which needs a role with a password (step 4).
 
-With no `--hierarchies`, only the thesauri the chosen ontologies declare are installed — no country's toponymy is ever pre-selected; `--hierarchies none` skips even those. The Languages thesaurus is activated with the database either way. With no `--ontologies`, the default domain ontology, Oral history (`oh`), is installed from the copy built into the repo — no network needed; `--ontologies oh,tch` downloads `tch` and what it declares from the update server. The `.env` it writes points `ONTOLOGY_SERVERS` and `CODE_SERVERS` at the official Dédalo update server (add `--no-update-servers` to leave both empty) and lists the installed ontologies in `ACTIVE_ONTOLOGY_TLDS`.
+With no `--hierarchies`, only the thesauri the chosen ontologies declare are installed — no country's toponymy is ever pre-selected; `--hierarchies none` adds nothing beyond them, and `--decline-dependencies <tld>,…` leaves the ones you name out. The built-in `oh` declares eight, created empty. The Languages thesaurus is activated with the database either way. With no `--ontologies`, the default domain ontology, Oral history (`oh`), is installed from the copy built into the repo — no network needed; `--ontologies oh,tch` downloads `tch` and what it declares from the update server. The `.env` it writes points `ONTOLOGY_SERVERS` and `CODE_SERVERS` at the official Dédalo update server (add `--no-update-servers` to leave both empty) and lists the installed ontologies in `ACTIVE_ONTOLOGY_TLDS`.
 
 Its last step proves the install serves before it says so: it starts `bun run dev` once, the way you will, asks the development listener for `/health` (over HTTPS, with the local certificate authority as the only trust anchor), logs in as `root` over it, and stops it again. If that fails, the install is **not** reported complete and the message names the cause: the port taken by another program, a certificate the server cannot read, the database unreachable, a development dependency missing, or another Dédalo server on the same unix socket. Fix it and run `bun run scripts/install.ts --resume`, which runs the check again.
 
@@ -236,7 +236,7 @@ A re-run of the installer keeps the port, address, certificate pair and modes yo
     Never set it to `false` anywhere a real user can reach.
 
 !!! note "One download at first boot"
-    On its first start the server downloads the free DB-IP country database (from `https://download.db-ip.com`) into `../private/geoip/`. The Activity section uses it to show a country flag beside an IP address, and the server refreshes it monthly. Offline, the server starts anyway and shows no flags. To make no download at all, set `DEDALO_GEOIP_AUTO_UPDATE=false` (or `DEDALO_GEOIP_ENABLED=false`).
+    On its first start the server downloads the free DB-IP country database (from `https://download.db-ip.com`) into `../private/geoip/`. The Activity section uses it to show a country flag beside an IP address. The server checks it once a day and replaces it when it is more than 30 days old. Offline, the server starts anyway and shows no flags. To make no download at all, set `DEDALO_GEOIP_AUTO_UPDATE=false` (or `DEDALO_GEOIP_ENABLED=false`).
 
 ## 7. Run it
 

@@ -94,3 +94,19 @@
   it; the command line's dry and execute runs differ and are printed) and the
   client suite `test_legacy_passwords.js` (the first batch sends none; the
   later ones send back the answered id; the next click sends none).
+
+## Addendum 2026-12-23 — root only, and the throttle counts runs (SEC7-059, RDA-192 / RDA-193)
+
+- **`migrate` is the superuser's** (`requireDoorSuperuser`; the door class is
+  superuser-only): any other caller, a global administrator included, is refused
+  `perm.superuser_required`. "Global-admin gated" above holds for
+  `get_widget_value` only. This came with SEC7-059 and was not recorded here.
+- **`get_widget_value`** gains `can_migrate: boolean` — whether this viewer may
+  run it. The client renders the census and a root-only note instead of the form
+  when it is `false`.
+- **Throttle** (`rate.limited`): at most 5 DRY RUNS started in 60 s, one
+  `migrate` in flight at a time. A batch that continues an open run — the
+  `run_id` the server answered, the same two key values (compared by a keyed
+  digest held in memory), an `after` past the run's last one — is not counted.
+  Until now every batch was, so a Check never got past 125 accounts.
+- Gate: `legacy_password_migration` (RDA-192 leg; the panel's exact keys).

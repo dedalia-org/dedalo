@@ -18,12 +18,12 @@
  *      suite green too.
  */
 
-import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { resetInstance, roots } from './fixtures/instance';
 import { audit, readAudit } from '../src/audit';
+import { resetInstance, roots } from './fixtures/instance';
 
 /** Every regular file under `dir`, recursively — the walk both placement checks use. */
 function filesUnder(dir: string): string[] {

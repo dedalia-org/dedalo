@@ -84,10 +84,6 @@ export const PROBE_REDS = Object.freeze({
 		reason:
 			'each refresh leaves a sync_data_* subscription of its preview component, and a step resumed after destroy prepends into a nulled node.',
 	},
-	'tool:tool_sitebuilder': {
-		kinds: ['late_error'],
-		reason: 'a step resumed after destroy appends into a nulled node (stale async).',
-	},
 	'tool:tool_user_admin': {
 		kinds: ['event_manager'],
 		reason:

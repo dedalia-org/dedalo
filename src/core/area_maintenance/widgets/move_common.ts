@@ -1,7 +1,7 @@
 /**
  * Shared machinery of the move_* migration widgets (move_lang / move_locator /
  * move_tld / move_to_portal / move_to_table): the static explanation body
- * (byte-equal to PHP) + the TS-owned definition-file listing + the
+ * (PHP's text, its definitions-directory sentence corrected: definitionsNote) + the TS-owned definition-file listing + the
  * ownership-gated transform EXECUTE (UPDATE_PROCESS Phase 5, WC-025).
  *
  * DRY RUN IS REQUIRED before an execute: the client passes
@@ -22,17 +22,17 @@ import {
 	type WidgetSpec,
 } from './support.ts';
 
+/** Where the engine READS one widget's definition files (transform/definitions.ts definitionsDir). */
+function definitionsNote(widget: string): string {
+	return `Uses the JSON definition files of the ${widget} folder inside the transform definitions directory (the DEDALO_TRANSFORM_DEFINITIONS_DIR setting; unset, transform_definition_files in the private directory). The examples the release ships in client/dedalo/core/base/transform_definition_files/${widget} are not read from there: copy the ones you need.`;
+}
+
 export const MOVE_WIDGET_BODIES: Record<string, string> = {
-	move_lang:
-		'Convert map items (e.g., hierarchy89) between translatable and non-translatable components (or vice-versa).<br>\n\t\t\t\t\t   Uses JSON file definitions located in /dedalo/core/base/transform_definition_files/move_lang.<br>\n\t\t\t\t\t   Note: This process can be very time-consuming, as it iterates through all relevant records in the database.',
-	move_locator:
-		'Move locator defined map items from source (ex. rsc194) to target (ex. rsc197) adding new section_id based in the last section_id of destiny.<br>\n\t\t\t\t\t   Uses JSON file definitions located in /dedalo/core/base/transform_definition_files/move_locator.<br>\n\t\t\t\t\t   Note: this can be a very long process because it has to go through all the records in all the tables.',
-	move_tld:
-		'Move TLD defined map items from source (ex. numisdata279) to target (ex. tchi1).<br>\n\t\t\t\t\t   Uses JSON file definitions located in /dedalo/core/base/transform_definition_files/move_tld.<br>\n\t\t\t\t\t   Note: this can be a very long process because it has to go through all the records in all the tables.',
-	move_to_portal:
-		'Move data from a section to another linked section and link together with a portal (e.g. "Use and function" components behind qdp443 to section rsc1340).<br>\n\t\t\t\t\t   Uses JSON file definitions located in /dedalo/core/base/transform_definition_files/move_to_portal.<br>\n\t\t\t\t\t   Note: this can be a very long process because it has to go through all the records in all the tables.',
-	move_to_table:
-		'Move data from a table to another (e.g. move utoponymy1 to matrix_hierarchy).<br>\n\t\t\t\t\t   Uses JSON file definitions located in /dedalo/core/base/transform_definition_files/move_to_table.<br>',
+	move_lang: `Convert map items (e.g., hierarchy89) between translatable and non-translatable components (or vice-versa).<br>\n\t\t\t\t\t   ${definitionsNote('move_lang')}<br>\n\t\t\t\t\t   Note: This process can be very time-consuming, as it iterates through all relevant records in the database.`,
+	move_locator: `Move locator defined map items from source (ex. rsc194) to target (ex. rsc197) adding new section_id based in the last section_id of destiny.<br>\n\t\t\t\t\t   ${definitionsNote('move_locator')}<br>\n\t\t\t\t\t   Note: this can be a very long process because it has to go through all the records in all the tables.`,
+	move_tld: `Move TLD defined map items from source (ex. numisdata279) to target (ex. tchi1).<br>\n\t\t\t\t\t   ${definitionsNote('move_tld')}<br>\n\t\t\t\t\t   Note: this can be a very long process because it has to go through all the records in all the tables.`,
+	move_to_portal: `Move data from a section to another linked section and link together with a portal (e.g. "Use and function" components behind qdp443 to section rsc1340).<br>\n\t\t\t\t\t   ${definitionsNote('move_to_portal')}<br>\n\t\t\t\t\t   Note: this can be a very long process because it has to go through all the records in all the tables.`,
+	move_to_table: `Move data from a table to another (e.g. move utoponymy1 to matrix_hierarchy).<br>\n\t\t\t\t\t   ${definitionsNote('move_to_table')}<br>`,
 };
 
 /** Resolve one widget's executor (lazy — avoids loading the whole engine per boot). */

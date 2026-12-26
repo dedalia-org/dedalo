@@ -53,7 +53,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { escapeRegExp } from '../test/helpers/regex_escape.ts';
 
 export const REPO_ROOT = resolve(import.meta.dir, '..');
@@ -242,6 +242,12 @@ const PROMPT_RULES: PromptRule[] = [
 	{
 		name: 'source digest',
 		pattern: /will run as root\. Continue\? \[y\/N\]\s*$/,
+		answer: () => 'y',
+	},
+	// `provision uninstall`'s one question (uninstall.ts askAndRun).
+	{
+		name: 'uninstall',
+		pattern: /Remove the publication agent '[a-z0-9_]+' from this server as listed\? \[y\/N\]\s*$/,
 		answer: () => 'y',
 	},
 	{ name: 'apply changes', pattern: /Apply these \d+ changes\? \[y\/N\]\s*$/, answer: () => 'y' },
@@ -828,9 +834,21 @@ export const COPY_MEDIA_ROOT = '/srv/dd_copy_media';
 /** The generic `test` TLD media file the leg publishes: image/1.5MB is a public quality, its key test3_1. */
 export const COPY_MEDIA_PATH = 'image/1.5MB/0/test99_test3_1.jpg';
 export const COPY_MEDIA_KEY = 'test3_1';
+/**
+ * The uninstall leg's second site: the longest instance name whose default accounts are still system
+ * account names (`<instance>_agent`, 32 characters). Its audit timer's name passes 64 characters, the
+ * limit of a DECLARED unit's: `provision uninstall` once left that timer behind.
+ */
+export const LONG_INSTANCE = 'drill_museo_arqueologico_1';
+export const LONG_DOMAIN = 'longname.test';
 /** The policy module and its one type (publication/host_agent/src/provision/selinux_module.ts). */
 const SELINUX_MODULE = 'dedalo_publication_host';
 const SELINUX_MODULE_SOURCE = `/var/lib/dedalo_publication_host/_host/${SELINUX_MODULE}.cil`;
+/** API v2's own places, outside the site's home (layout.ts apis.v2; owner decision 2026-12-23, item 15). */
+export const v2TreeOf = (instance: string): string =>
+	`/var/lib/dedalo_publication_host/_host/api_v2/${instance}`;
+export const v2EnvOf = (instance: string): string =>
+	`/etc/dedalo_publication_host/${instance}/v2.env`;
 const V2_TREE_TYPE = 'dedalo_publication_v2_t';
 /** system-layout-v2's httpd control file: the one AVC denial the drill causes on purpose (no-avc skips it). */
 export const SELINUX_CONTROL_FILE = 'dd_selinux_control.txt';
@@ -907,44 +925,34 @@ export function selinuxControlVerdict(observed: {
 		: `no AVC denial of httpd_t on ${type} for the control:\n${avc.slice(-2000)}`;
 }
 
-/**
- * THE relay probe's own denial: the v2 proxy's connect refused with httpd_can_network_relay off — a
- * `name_connect` on a `tcp_socket`, by the Apache worker (`comm="httpd"`) in `httpd_t`. php-fpm runs in
- * httpd_t too (its comm names it), and a connect of any other process or class is not the probe's: no
- * such line is excused by no-avc, nor counts as the relay OFF measurement. (The drill does not hold the
- * instance's v2 port, so `dest=` is not pinned.)
- */
-export function relayProbeDenial(line: string): boolean {
-	return (
-		/\{ name_connect \}/.test(line) &&
-		/ tclass=tcp_socket\b/.test(line) &&
-		/ comm="httpd" /.test(line) &&
-		/ scontext=\S*:httpd_t:/.test(line)
-	);
+/** The AVC denials of one probe's window (`ausearch -m AVC` raw lines). */
+export function countProbeDenials(window: string): number {
+	return window.split('\n').filter((line) => /denied/.test(line)).length;
 }
 
-/** Counts of one probe window's AVC records (`ausearch -m AVC` raw lines): every denial, and the relay probe's own. */
-export function countProbeDenials(window: string): { avcs: number; relay: number } {
-	const denied = window.split('\n').filter((line) => /denied/.test(line));
-	return { avcs: denied.length, relay: denied.filter(relayProbeDenial).length };
-}
-
-/**
- * One boolean probe: its HTTP status, the AVC denials its own window logged (any), and how many of
- * them are the relay probe's own (relayProbeDenial) — the relay OFF floor counts only those.
- */
+/** One boolean probe: its HTTP status and the AVC denials its own window logged. */
 export interface BooleanProbe {
 	readonly status: number;
 	readonly avcs: number;
-	readonly relay: number;
 }
 
 /**
- * booleans-measured's verdict for one boolean, or null when it measured what its `what` says: ON, the
- * probe logs no AVC (and the v1 probe answers 200); OFF, httpd_can_network_relay's proxy probe MUST log
- * one — a relay probe that logs none with the boolean off measured nothing (its window read nothing, or
- * the boolean does not gate the proxy), and recording that as `denied_without: false` would call an
- * unmeasured property green.
+ * The booleans booleans-measured turns on and off, each with the public path that shows it. No network
+ * boolean: v2 is proxied over a unix socket, which neither httpd_can_network_relay nor _connect governs
+ * (test/unit/publication_host_init_drill_layout.test.ts ties this list to the rendered web include).
+ */
+export const MEASURED_BOOLEANS = [
+	{
+		name: 'httpd_enable_homedirs',
+		neededFor: 'home traversal (the H rule replaces it)',
+		// v1-handler-probe's own .php, under the home's v1 release.
+		probe: '/dedalo/publication/server_api/v1/probe.php',
+	},
+] as const;
+
+/**
+ * booleans-measured's verdict for one boolean, or null when both halves are what its `what` says: ON, the
+ * probe answers 200 and logs no AVC; OFF, it still answers 200. OFF's denials are a measurement, recorded.
  */
 export function booleanProbeVerdict(
 	name: string,
@@ -953,43 +961,23 @@ export function booleanProbeVerdict(
 	off: BooleanProbe,
 ): string | null {
 	if (on.avcs !== 0) return `${name} on: ${probe} still logged ${on.avcs} AVC denial(s)`;
-	if (name === 'httpd_enable_homedirs' && on.status !== 200) {
+	if (on.status !== 200) {
 		return `${name} on: the v1 probe answered ${on.status} (run v1-handler-probe first)`;
 	}
-	if (name === 'httpd_can_network_relay' && off.relay === 0) {
-		return `${name} off: ${probe} logged no name_connect denial of the httpd worker (${off.avcs} other AVC line(s)) — the probe's window read nothing, or the boolean no longer gates the v2 proxy: the measurement proves nothing`;
+	if (off.status !== 200) {
+		return `${name} off: ${probe} answered ${off.status} — the H rule does not replace the boolean`;
 	}
 	return null;
-}
-
-/** booleans-measured's span on the TARGET's clock (epoch seconds, `date +%s` there), both ends inclusive. */
-export interface BooleansWindow {
-	readonly from: number;
-	readonly to: number;
-}
-
-/** The audit record's own time (`msg=audit(<epoch>.<ms>:<serial>)`, ausearch's raw form), whole seconds; null when absent. */
-export function auditSeconds(line: string): number | null {
-	const match = /msg=audit\((\d+)(?:\.\d+)?:\d+\)/.exec(line);
-	return match === null ? null : Number(match[1]);
 }
 
 /**
  * no-avc's verdict over the `ausearch -m AVC,USER_AVC -ts <drill start>` window, or null when clean.
  * The window is FLOORED on the one denial the drill causes on purpose (system-layout-v2's control,
  * `controlDenied` = that leg measured it): a window that does not hold even that read nothing — a wrong
- * -ts, the wrong day, a dead auditd — and a clean read of nothing is no measurement.
- * The booleans leg's relay probe causes the other one (relayProbeDenial: the httpd worker's
- * `name_connect` on a tcp_socket in httpd_t, the boolean off): such a line is excused ONLY when it is
- * that denial AND its own audit time falls inside that leg's span (`booleans`, recorded by
- * the leg on the target's clock). A name_connect anywhere else in the drill — or with no span recorded,
- * or no readable time — is a denial the drill did not ask for, and is reported.
+ * -ts, the wrong day, a dead auditd — and a clean read of nothing is no measurement. Every other denial
+ * is reported, a name_connect too: nothing the drill does asks the web server for a TCP connection.
  */
-export function noAvcVerdict(
-	window: string,
-	controlDenied: boolean,
-	booleans: BooleansWindow | null,
-): string | null {
+export function noAvcVerdict(window: string, controlDenied: boolean): string | null {
 	if (!controlDenied) {
 		return 'system-layout-v2 did not measure its control denial in this drill: the window has no floor, so a clean read would prove nothing (run system-layout-v2)';
 	}
@@ -997,16 +985,70 @@ export function noAvcVerdict(
 	if (!avcLines.some(controlNamed)) {
 		return `the window read nothing: not even system-layout-v2's control denial is in it\n${window.slice(-1000)}`;
 	}
-	const inBooleans = (line: string): boolean => {
-		const at = auditSeconds(line);
-		return booleans !== null && at !== null && at >= booleans.from && at <= booleans.to;
-	};
-	const foreign = avcLines.filter(
-		(line) => !controlNamed(line) && !(relayProbeDenial(line) && inBooleans(line)),
-	);
+	const foreign = avcLines.filter((line) => !controlNamed(line));
 	return foreign.length === 0
 		? null
 		: `AVC denials during the drill:\n${foreign.slice(0, 20).join('\n')}`;
+}
+
+/**
+ * The audit rotation held, and let go: a runtime drop-in with a condition that is never met. Each start
+ * of the agent also starts the rotation; with the instance's fapolicyd rules aside its Bun is denied,
+ * which spends the unit's start limit and leaves AVCs the later legs would report. Never
+ * `systemctl mask --runtime`: the unit file is in /etc, and wins (measured, RHEL 10.3, 2026-12-25).
+ * `release` may run twice: the leg runs it, and its `finally` always does.
+ */
+export function rotationHold(agent: string): { hold: string; release: string } {
+	const unit = `${agent}-audit-rotate.service`;
+	const dir = `/run/systemd/system/${unit}.d`;
+	return {
+		hold: `install -d ${dir} && printf '[Unit]\\nConditionPathExists=/nonexistent/dd-hold\\n' > ${dir}/dd-hold.conf && systemctl daemon-reload`,
+		release: `rm -rf ${dir}; systemctl daemon-reload; systemctl reset-failed ${agent} ${unit} 2>/dev/null || true`,
+	};
+}
+
+/** Waits until v2 answers its health over its unix socket as the release `marker`; else prints what it answers and its journal, and exits 1. */
+export function v2AnswersScript(
+	v2: { readonly v2Socket: string; readonly v2HealthUrl: string; readonly v2Unit: string },
+	marker: string,
+	tries = 60,
+): string {
+	const get = `curl -sS --max-time 5 --unix-socket ${q(v2.v2Socket)} ${q(v2.v2HealthUrl)}`;
+	return `for i in $(seq 1 ${tries}); do ${get} 2>/dev/null | grep -q '"release":"${marker}"' && exit 0; sleep 0.5; done; ${get}; journalctl -u ${v2.v2Unit} -n 10 --no-pager 2>/dev/null; exit 1`;
+}
+
+/** The unit files that carry the instance's stamp, one per line. Folders skipped: systemd keeps its `.wants` and `.d` ones there, and GNU grep exits 2 on them (measured, EL 9 and 10). */
+export function stampedUnitFilesScript(instance: string, dir = '/etc/systemd/system'): string {
+	return `grep -d skip -lsE '^# dedalo-provision: ${instance} ' ${dir}/*`;
+}
+
+/** What a host shows of one instance's units before and after `provision uninstall`. */
+export interface UninstallTraces {
+	/** Paths of the unit files that carried the instance's stamp BEFORE. */
+	readonly before: readonly string[];
+	/** Those of `before` still there. */
+	readonly files: readonly string[];
+	/** Every dangling link under systemd's unit directories. */
+	readonly dangling: readonly string[];
+	/** `systemctl list-units --all` and `list-unit-files`, no legend. */
+	readonly listed: string;
+}
+
+/** The uninstall leg's verdict on one instance, or null when nothing of its units is left. */
+export function uninstallVerdict(traces: UninstallTraces): string | null {
+	const units = traces.before.map((path) => basename(path));
+	if (!units.some((unit) => unit.endsWith('-audit-rotate.timer'))) {
+		return `the units before the uninstall name no audit timer: the leg would prove nothing (${units.join(', ')})`;
+	}
+	// A template has no state of its own: its instances do (`<stem>@<slot>.service`).
+	const ours = (name: string): boolean =>
+		units.some((unit) => name === unit || name.replace(/@[^.]*\./, '@.') === unit);
+	const left = [
+		...traces.files,
+		...traces.dangling.filter((link) => ours(basename(link))),
+		...traces.listed.split('\n').filter((line) => line.split(/\s+/).some(ours)),
+	];
+	return left.length === 0 ? null : `left behind by provision uninstall:\n${left.join('\n')}`;
 }
 
 /**
@@ -1404,10 +1446,10 @@ export const LEGS: readonly Leg[] = Object.freeze([
 			);
 			const meta = await must(
 				ctx,
-				`stat -c '%U:%G %a' ${home}/dedalo/publication_api/v2/shared/v2.env ${home}/dedalo/publication_api/v1/shared/server_config_api.php`,
+				`stat -c '%U:%G %a' ${v2EnvOf(INSTANCE)} ${home}/dedalo/publication_api/v1/shared/server_config_api.php`,
 				'API files',
 			);
-			check(meta.split('\n')[0] === `root:${INSTANCE}_v2 640`, `v2.env metadata ${meta}`);
+			check(meta.split('\n')[0] === 'root:root 600', `v2.env metadata ${meta}`);
 			check(
 				meta.split('\n')[1]?.startsWith(`${INSTANCE}_v1:`) === true &&
 					meta.split('\n')[1]?.endsWith(' 400') === true,
@@ -1488,6 +1530,86 @@ export const LEGS: readonly Leg[] = Object.freeze([
 			} finally {
 				// The next legs expect no v2 of this instance answering.
 				const unit = await instanceUnits(ctx, INSTANCE);
+				await ctx.runner.sh(`systemctl stop ${unit.v2Unit}`, { timeoutMs: 60_000 });
+			}
+		},
+	},
+	{
+		name: 'api-v2-tree-move',
+		family: 'both',
+		required: true,
+		inputs: [
+			'publication/host_agent/src/provision/v2_move.ts',
+			'publication/host_agent/src/provision/v2_move_io.ts',
+		],
+		what: "a host whose API v2 is where v7.0.0-beta.10 kept it (code and v2.env under the state root, in the site's home), v2 running: a re-run of init moves v2.env byte for byte and the release, `current` with it, removes the old tree, v2 restarts from the new place and answers; nothing the v2 unit reads is in the home; a second re-run changes nothing",
+		async run(ctx) {
+			const unit = await instanceUnits(ctx, INSTANCE);
+			const v2 = v2TreeOf(INSTANCE);
+			const env = v2EnvOf(INSTANCE);
+			const old = `${unit.stateRoot}/publication_api/v2`;
+			const home = `/home/${DOMAIN}`;
+			const answers = () =>
+				must(
+					ctx,
+					`for i in $(seq 1 60); do curl -sk --max-time 5 --resolve ${DOMAIN}:443:127.0.0.1 https://${DOMAIN}/dedalo/publication/server_api/v2/health 2>/dev/null | grep -q '"release":"fu1"' && exit 0; sleep 0.5; done; journalctl -u ${unit.v2Unit} -n 20 --no-pager; exit 1`,
+					'v2 answers its /health through the web server',
+				);
+			try {
+				await must(ctx, `systemctl start ${unit.v2Unit}`, 'start v2', 60_000);
+				await answers();
+				const sum = (await must(ctx, `sha256sum < ${q(env)}`, 'v2.env')).trim();
+				// The old places, with the process still running: `current` was in the API's root then.
+				await must(
+					ctx,
+					[
+						`agent=$(stat -c %U ${q(`${v2}/releases`)})`,
+						`test ! -e ${q(old)}`,
+						`install -d -o "$agent" -g "$agent" -m 0755 ${q(old)}`,
+						`mv ${q(`${v2}/releases`)} ${q(`${v2}/staging`)} ${q(old)}/`,
+						`ln -s "releases/$(basename "$(readlink ${q(`${v2}/links/current`)})")" ${q(`${old}/current`)}`,
+						`rm -rf ${q(v2)}`,
+						`install -d -o root -g root -m 0750 ${q(`${old}/shared`)}`,
+						`mv ${q(env)} ${q(`${old}/shared/v2.env`)}`,
+					].join(' && '),
+					'put API v2 back where beta.10 kept it',
+				);
+				const rerun = async () => {
+					const done = await ctx.runner.sh(
+						`${rerunSh(INSTANCE, home, '-- --yes --no-pair')} </dev/null`,
+						{ timeoutMs: 600_000 },
+					);
+					check(done.code === 0, `the re-run exited ${done.code}\n${done.out}${done.err}`);
+				};
+				await rerun();
+				check(
+					(await must(ctx, `sha256sum < ${q(env)}`, 'the moved v2.env')).trim() === sum,
+					'v2.env is not the same bytes after the move',
+				);
+				check(
+					(await must(ctx, `stat -c '%U:%G %a' ${q(env)}`, 'v2.env metadata')).trim() ===
+						'root:root 600',
+					'the moved v2.env is not root:root 600',
+				);
+				await must(ctx, `test ! -e ${q(old)}`, 'the old tree is gone');
+				const shown = await must(ctx, `systemctl cat ${unit.v2Unit}`, 'the v2 unit');
+				check(
+					!/^[A-Z]\w*=.*\/home\//m.test(shown),
+					`the v2 unit still names a path in the home:\n${shown}`,
+				);
+				await must(ctx, `systemctl restart ${unit.v2Unit}`, 'restart v2', 60_000);
+				await answers();
+				const before = (await journalRecords(ctx, INSTANCE)).length;
+				await rerun();
+				const changed = (await journalRecords(ctx, INSTANCE))
+					.slice(before)
+					.filter((record) => record.phase === 'done');
+				check(
+					changed.length === 0,
+					`the second re-run changed ${changed.map((record) => record.item).join(', ')}`,
+				);
+			} finally {
+				// The next legs expect no v2 of this instance answering.
 				await ctx.runner.sh(`systemctl stop ${unit.v2Unit}`, { timeoutMs: 60_000 });
 			}
 		},
@@ -1632,13 +1754,13 @@ export const LEGS: readonly Leg[] = Object.freeze([
 			);
 			const home = `/home/${SECOND_DOMAIN}/dedalo/publication_api`;
 			check(
-				(await ctx.runner.sh(`test -d ${home}/v2/shared`)).code === 0,
-				`the no-terminal run applied nothing (no ${home}/v2/shared):\n${first.out.slice(-3000)}${first.err.slice(-2000)}`,
+				(await ctx.runner.sh(`test -d ${home}/v1/shared`)).code === 0,
+				`the no-terminal run applied nothing (no ${home}/v1/shared):\n${first.out.slice(-3000)}${first.err.slice(-2000)}`,
 			);
 			await must(
 				ctx,
 				[
-					`install -o root -g ${SECOND_INSTANCE}_v2 -m 0640 ${q(join(ctx.source, 'publication/server_api/v2/.env.example'))} ${home}/v2/shared/v2.env`,
+					`install -o root -g root -m 0600 ${q(join(ctx.source, 'publication/server_api/v2/.env.example'))} ${v2EnvOf(SECOND_INSTANCE)}`,
 					`install -o ${SECOND_INSTANCE}_v1 -m 0400 ${q(join(ctx.source, 'publication/server_api/v1/config_api/sample.server_config_api.php'))} ${home}/v1/shared/server_config_api.php`,
 				].join(' && '),
 				'pre-create the API files',
@@ -1720,11 +1842,7 @@ export const LEGS: readonly Leg[] = Object.freeze([
 				!/^Alias |SetHandler|fcgi/m.test(include) && include.includes('ProxyPass'),
 				`the web include is not v2-only:\n${include}`,
 			);
-			await must(
-				ctx,
-				`stat -c '%U:%G %a' ${home}/dedalo/publication_api/v2/shared/v2.env`,
-				'v2.env',
-			);
+			await must(ctx, `stat -c '%U:%G %a' ${v2EnvOf(V2_ONLY_INSTANCE)}`, 'v2.env');
 			await healthOverSocket(ctx, V2_ONLY_INSTANCE);
 			const curl = (path: string, extra = '') =>
 				`curl -s -o /tmp/dd_v2only -w '%{http_code}' --unix-socket /run/dedalo_publication_host/${V2_ONLY_INSTANCE}/agent.sock ` +
@@ -1922,6 +2040,7 @@ export const LEGS: readonly Leg[] = Object.freeze([
 				),
 			) as { outcome?: string };
 			check(result.outcome !== undefined, 'the root renderer wrote no result.json');
+			await declaredFoldersProblems(ctx, map, live);
 		},
 	},
 	{
@@ -2432,14 +2551,12 @@ export const LEGS: readonly Leg[] = Object.freeze([
 		name: 'selinux-labels',
 		family: 'el',
 		required: true,
-		what: `every S9 rule registered (semanage fcontext -l -C), the v2 port typed http_port_t, restorecon -n -v empty on every target; the HOME layout's v2 tree (v2.env included) is ${V2_TREE_TYPE}, the policy module ${SELINUX_MODULE} installed (one v2 type on every layout)`,
+		what: `every S9 rule registered (semanage fcontext -l -C), the v2 port typed http_port_t, restorecon -n -v empty on every target; the HOME layout's v2 tree is ${V2_TREE_TYPE}, the policy module ${SELINUX_MODULE} installed (one v2 type on every layout)`,
 		async run(ctx) {
 			const local = await must(ctx, 'semanage fcontext -l -C', 'semanage fcontext -l -C');
 			const rules = await s9Rules(INSTANCE);
 			// One v2 type on every layout (owner decision 2026-10-09): the home layout's v2 tree too.
-			const v2Rule = rules.find(
-				(rule) => rule.path === `/home/${DOMAIN}/dedalo/publication_api/v2`,
-			);
+			const v2Rule = rules.find((rule) => rule.path === v2TreeOf(INSTANCE));
 			check(
 				v2Rule?.type === V2_TREE_TYPE && v2Rule.recursive,
 				`the home layout's v2 rule is ${JSON.stringify(v2Rule)}, not ${V2_TREE_TYPE}`,
@@ -2453,10 +2570,10 @@ export const LEGS: readonly Leg[] = Object.freeze([
 				/^400 dedalo_publication_host\s+cil\s*$/.test(listed.trim()),
 				`the home-layout install did not install the module: '${listed.trim()}'`,
 			);
-			const v2Home = `/home/${DOMAIN}/dedalo/publication_api/v2`;
+			const v2Home = v2TreeOf(INSTANCE);
 			const v2Labels = await must(
 				ctx,
-				`stat -c '%C %n' ${q(v2Home)} ${q(`${v2Home}/shared`)} ${q(`${v2Home}/shared/v2.env`)}`,
+				`stat -c '%C %n' ${q(v2Home)} ${q(`${v2Home}/releases`)} ${q(`${v2Home}/links`)}`,
 				'the home v2 tree labels',
 			);
 			for (const line of v2Labels.trim().split('\n'))
@@ -2491,6 +2608,11 @@ export const LEGS: readonly Leg[] = Object.freeze([
 		what: "a probe .php and a probe .phtml under the v1 release answer v1.user and fpm-fcgi through httpd: the include's <If> handler beats conf.d/php.conf's (this VM's EL major) — and under mod_php when it is loaded",
 		async run(ctx) {
 			const root = `/home/${DOMAIN}/dedalo/publication_api/v1`;
+			const unit = await instanceUnits(ctx, INSTANCE);
+			check(
+				unit.v1Current === `${root}/links/current` && unit.v1Releases === `${root}/releases`,
+				`${INSTANCE}'s v1 is not where the probe release goes: ${unit.v1Current}, ${unit.v1Releases}`,
+			);
 			// The PROCESS's user: get_current_user()/getmyuid() name the script file's OWNER (root here),
 			// posix_geteuid() needs php-process (not installed by default on EL) and open_basedir hides
 			// /proc — so the probe creates a file in the pool's own sys_temp_dir and reports its owner.
@@ -2504,7 +2626,7 @@ export const LEGS: readonly Leg[] = Object.freeze([
 			);
 			await must(
 				ctx,
-				`install -d ${root}/releases/0.0.0_drill00 && printf '%s' ${q(probe)} > ${root}/releases/0.0.0_drill00/probe.php && cp ${root}/releases/0.0.0_drill00/probe.php ${root}/releases/0.0.0_drill00/probe.phtml && ln -sfn releases/0.0.0_drill00 ${root}/current && restorecon -R ${root}`,
+				`install -d ${root}/releases/0.0.0_drill00 && printf '%s' ${q(probe)} > ${root}/releases/0.0.0_drill00/probe.php && cp ${root}/releases/0.0.0_drill00/probe.php ${root}/releases/0.0.0_drill00/probe.phtml && ln -sfn ../releases/0.0.0_drill00 ${q(unit.v1Current as string)} && restorecon -R ${root}`,
 				'a probe release',
 			);
 			for (const file of ['probe.php', 'probe.phtml']) {
@@ -2607,7 +2729,7 @@ export const LEGS: readonly Leg[] = Object.freeze([
 			const retiredUnit = `dedalo-pubhost-trust-${INSTANCE}.service`;
 			const socket = `/run/dedalo_publication_host/${INSTANCE}/agent.sock`;
 			const conf = '/etc/fapolicyd/fapolicyd.conf';
-			const releases = `${unit.stateRoot}/publication_api/v2/releases`;
+			const releases = `${v2TreeOf(INSTANCE)}/releases`;
 			const runsAs = async (user: string, bin: string): Promise<boolean> =>
 				(await ctx.runner.sh(`runuser -u ${user} -- ${q(bin)} --version`)).code === 0;
 			const untilRuns = (user: string, bin: string, ok: boolean, what: string) =>
@@ -2661,6 +2783,7 @@ export const LEGS: readonly Leg[] = Object.freeze([
 			const probe = '/usr/local/libexec/dd_fapolicyd_probe';
 			const copy = '/usr/local/libexec/dd_untrusted_bun';
 			const aside = '/root/dd_rules.aside';
+			const rotation = rotationHold(unit.agent);
 			try {
 				// 2. allow_filesystem_mark = 1 (without the mark fapolicyd never sees what a sandboxed unit
 				//    opens — measured — and the leg would prove nothing), then start fapolicyd and wait until
@@ -2721,6 +2844,7 @@ export const LEGS: readonly Leg[] = Object.freeze([
 					false,
 					`${unit.bunBin} is denied without the rule file`,
 				);
+				await must(ctx, rotation.hold, 'hold the audit rotation while the rule file is aside');
 				await ctx.runner.sh(`systemctl restart ${unit.agent}`, { timeoutMs: 60_000 });
 				const down = await ctx.runner.sh(
 					`for i in $(seq 1 10); do curl -fsS --max-time 2 --unix-socket ${socket} http://localhost/publication/host_agent/health >/dev/null 2>&1 && exit 1; sleep 0.5; done; exit 0`,
@@ -2729,6 +2853,11 @@ export const LEGS: readonly Leg[] = Object.freeze([
 				check(
 					down.code === 0,
 					`the agent answers /health without its rule file: fapolicyd does not check the sandboxed unit (allow_filesystem_mark?)`,
+				);
+				check(
+					(await ctx.runner.sh(`systemctl is-failed ${unit.agent}-audit-rotate.service`)).code !==
+						0,
+					'the audit rotation ran, and failed, while the rule file was aside: the hold did not hold it',
 				);
 				const gated = await ctx.runner.sh(
 					`${rerunSh(INSTANCE, home, '-- --dry-run --no-pair')} </dev/null`,
@@ -2748,7 +2877,7 @@ export const LEGS: readonly Leg[] = Object.freeze([
 				// 5. The agent under fapolicyd, and init's re-run: host.fapolicyd right, nothing to run by hand.
 				await must(
 					ctx,
-					`systemctl reset-failed ${unit.agent}; systemctl restart ${unit.agent}`,
+					`${rotation.release}; systemctl restart ${unit.agent}`,
 					'restart the agent under fapolicyd',
 					120_000,
 				);
@@ -2772,21 +2901,8 @@ export const LEGS: readonly Leg[] = Object.freeze([
 					`init's host.fapolicyd does not say the rule file is automatic:\n${report.slice(-3000)}`,
 				);
 				// 6. Two v2 releases PUSHED through the agent, then a rollback: no root step, the rule file untouched.
-				const healthUrl = (
-					await must(
-						ctx,
-						`sed -n 's/^V2_HEALTH_URL="\\(.*\\)"$/\\1/p' /etc/dedalo_publication_host/${INSTANCE}/agent.env`,
-						'V2_HEALTH_URL',
-					)
-				).trim();
-				check(/^http:\/\/127\.0\.0\.1:\d+\//.test(healthUrl), `V2_HEALTH_URL is '${healthUrl}'`);
-				const v2Answers = async (marker: string): Promise<void> => {
-					await must(
-						ctx,
-						`for i in $(seq 1 60); do curl -fsS --max-time 5 ${q(healthUrl)} 2>/dev/null | grep -q '"release":"${marker}"' && exit 0; sleep 0.5; done; curl -sS --max-time 5 ${q(healthUrl)}; journalctl -u ${unit.v2Unit} -n 5 --no-pager 2>/dev/null; exit 1`,
-						`v2 answers its /health as ${marker}`,
-					);
-				};
+				const v2Answers = (marker: string): Promise<string> =>
+					must(ctx, v2AnswersScript(unit, marker), `v2 answers its /health as ${marker}`, 180_000);
 				const posted1 = await agentPost(
 					ctx,
 					socket,
@@ -2844,7 +2960,7 @@ export const LEGS: readonly Leg[] = Object.freeze([
 				);
 				const control = '/var/tmp/dd_fapolicyd_control';
 				const ran = await ctx.runner.sh(
-					`rm -rf ${control} && install -d -m 0755 ${control} && install -m 0644 ${q(entry)} ${control}/index.ts && cd /var/tmp && timeout 5 runuser -u ${INSTANCE}_v2 -- env PORT=0 ${q(unit.bunBin)} ${control}/index.ts; r=$?; rm -rf ${control} /tmp/bun-node-*; exit $r`,
+					`rm -rf ${control} && install -d -m 0755 ${control} && install -m 0644 ${q(entry)} ${control}/index.ts && cd /var/tmp && timeout 5 runuser -u ${INSTANCE}_v2 -- env UNIX_SOCKET=${control}.sock ${q(unit.bunBin)} ${control}/index.ts; r=$?; rm -rf ${control} ${control}.sock /tmp/bun-node-*; exit $r`,
 					{ timeoutMs: 30_000 },
 				);
 				check(
@@ -2854,11 +2970,10 @@ export const LEGS: readonly Leg[] = Object.freeze([
 				ctx.facts.fapolicyd = true;
 			} finally {
 				// The legs after this one judge SELinux, not fapolicyd: leave the host as it was found —
-				// v2 stopped too (no release ran before this leg; a v2 that answers lets httpd reuse a pooled
-				// backend connection and hides booleans-measured's proxy denial).
+				// v2 stopped too, and the audit rotation let go whatever happened above.
 				await ctx.runner.sh(`systemctl stop ${unit.v2Unit}`, { timeoutMs: 60_000 });
 				await ctx.runner.sh(
-					`[ -e ${aside} ] && mv ${aside} ${rulesFile}; rm -f ${probe} ${copy}; cat > ${conf} <<'DD_CONF_EOF'\n${original.replace(/\n$/, '')}\nDD_CONF_EOF\nsystemctl disable --now fapolicyd; systemctl reset-failed ${unit.agent} ${unit.v2Unit}; systemctl restart ${unit.agent}`,
+					`[ -e ${aside} ] && mv ${aside} ${rulesFile}; rm -f ${probe} ${copy}; cat > ${conf} <<'DD_CONF_EOF'\n${original.replace(/\n$/, '')}\nDD_CONF_EOF\nsystemctl disable --now fapolicyd; ${rotation.release}; systemctl reset-failed ${unit.v2Unit}; systemctl restart ${unit.agent}`,
 					{ timeoutMs: 120_000 },
 				);
 			}
@@ -2868,32 +2983,24 @@ export const LEGS: readonly Leg[] = Object.freeze([
 		name: 'home-v2-migration',
 		family: 'el',
 		required: true,
-		what: `a home-layout install an earlier provisioner typed data_home_t (its v2 rule and selinux.state record data_home_t, the tree relabelled so — the footprint the code before 2026-10-09 left) is RE-TYPED by init's re-run: the rule is ${V2_TREE_TYPE}, the whole tree (v2.env, the current link, the pushed release) relabelled, restorecon -n empty, selinux.state records the new type, a second re-run changes nothing, v2 restarts and answers its /health; no AVC since the leg started`,
+		what: `a home-layout install an earlier provisioner typed data_home_t (its v2 rule and selinux.state record data_home_t, the tree relabelled so — the footprint the code before 2026-10-09 left) is RE-TYPED by init's re-run: the rule is ${V2_TREE_TYPE}, the whole tree (the current link, the pushed release) relabelled, restorecon -n empty, selinux.state records the new type, a second re-run changes nothing, v2 restarts and answers its /health; no AVC since the leg started`,
 		async run(ctx) {
 			const unit = await instanceUnits(ctx, INSTANCE);
 			const home = `/home/${DOMAIN}`;
-			const v2 = `${unit.stateRoot}/publication_api/v2`;
+			const v2 = v2TreeOf(INSTANCE);
 			const spec = `${escapeRegExp(v2)}(/.*)?`;
 			const stateFile = `/etc/dedalo_publication_host/${INSTANCE}/selinux.state`;
-			const paths = [v2, `${v2}/shared`, `${v2}/shared/v2.env`, `${v2}/current`];
+			const paths = [v2, `${v2}/releases`, `${v2}/links`, `${v2}/links/current`];
 			const typesOf = async (): Promise<string[]> =>
 				(await must(ctx, `stat -c '%C' ${paths.map(q).join(' ')}`, 'the v2 tree labels'))
 					.trim()
 					.split('\n')
 					.map((line) => line.split(':')[2] ?? '');
 			check(
-				(await ctx.runner.sh(`test -L ${q(`${v2}/current`)}`)).code === 0,
-				`${v2}/current is not a link: the leg runs after fapolicyd, which leaves r1 current`,
+				(await ctx.runner.sh(`test -L ${q(`${v2}/links/current`)}`)).code === 0,
+				`${v2}/links/current is not a link: the leg runs after fapolicyd, which leaves r1 current`,
 			);
 			const since = (await must(ctx, 'sleep 1.1; date +%T', 'the leg start')).trim();
-			const healthUrl = (
-				await must(
-					ctx,
-					`sed -n 's/^V2_HEALTH_URL="\\(.*\\)"$/\\1/p' /etc/dedalo_publication_host/${INSTANCE}/agent.env`,
-					'V2_HEALTH_URL',
-				)
-			).trim();
-			check(/^http:\/\/127\.0\.0\.1:\d+\//.test(healthUrl), `V2_HEALTH_URL is '${healthUrl}'`);
 			try {
 				// 1. The legacy footprint: rule, history and labels as the code before 2026-10-09 left them.
 				await must(ctx, `systemctl stop ${unit.v2Unit}`, 'stop v2');
@@ -2931,7 +3038,7 @@ export const LEGS: readonly Leg[] = Object.freeze([
 				const entry = (
 					await must(
 						ctx,
-						`stat -c '%C' ${q(`${v2}/current/src/index.ts`)}`,
+						`stat -c '%C' ${q(`${v2}/links/current/src/index.ts`)}`,
 						'the release entry label',
 					)
 				).trim();
@@ -2964,18 +3071,14 @@ export const LEGS: readonly Leg[] = Object.freeze([
 					changed.length === 0,
 					`the second re-run changed ${changed.map((p) => p.item).join(', ')}`,
 				);
-				// 4. v2 restarts on the re-typed tree (systemd reads v2.env and the links) and answers.
+				// 4. v2 restarts on the re-typed tree (systemd reads the links) and answers.
 				await must(
 					ctx,
 					`systemctl reset-failed ${unit.v2Unit}; systemctl restart ${unit.v2Unit}`,
 					'restart v2',
 					60_000,
 				);
-				await must(
-					ctx,
-					`for i in $(seq 1 60); do curl -fsS --max-time 5 ${q(healthUrl)} 2>/dev/null | grep -q '"release":"r1"' && exit 0; sleep 0.5; done; curl -sS --max-time 5 ${q(healthUrl)}; journalctl -u ${unit.v2Unit} -n 10 --no-pager 2>/dev/null; exit 1`,
-					'v2 answers its /health on the re-typed tree',
-				);
+				await must(ctx, v2AnswersScript(unit, 'r1'), 'v2 answers its /health on the re-typed tree');
 				const avc = await ctx.runner.sh(`sleep 1; ausearch -m AVC,USER_AVC -ts ${since} 2>&1`);
 				const denied = avc.out.split('\n').filter((line) => /avc:/.test(line));
 				check(
@@ -2984,7 +3087,7 @@ export const LEGS: readonly Leg[] = Object.freeze([
 				);
 				ctx.facts.home_v2_migration = { from: 'data_home_t', to: V2_TREE_TYPE };
 			} finally {
-				// As fapolicyd leaves it: v2 stopped (booleans-measured must not reuse a pooled backend).
+				// As fapolicyd leaves it: v2 stopped.
 				await ctx.runner.sh(`systemctl stop ${unit.v2Unit}`, { timeoutMs: 60_000 });
 			}
 		},
@@ -3036,11 +3139,11 @@ export const LEGS: readonly Leg[] = Object.freeze([
 				`d=$(mktemp -d) && cd "$d" && semodule -X 400 -E ${SELINUX_MODULE} 2>/dev/null && cmp ${SELINUX_MODULE}.cil ${SELINUX_MODULE_SOURCE}; r=$?; cd / && rm -rf "$d"; exit $r`,
 				'the installed module is the stamped source, byte for byte',
 			);
-			// 2. The v2 tree carries the module's type (the env file systemd reads included).
-			const v2 = `${unit.stateRoot}/publication_api/v2`;
+			// 2. The v2 tree carries the module's type (the links systemd reads included).
+			const v2 = v2TreeOf(SYSTEM_INSTANCE);
 			const labels = await must(
 				ctx,
-				`stat -c '%C %n' ${q(v2)} ${q(`${v2}/shared`)} ${q(`${v2}/shared/v2.env`)}`,
+				`stat -c '%C %n' ${q(v2)} ${q(`${v2}/releases`)} ${q(`${v2}/links`)}`,
 				'the v2 tree labels',
 			);
 			for (const line of labels.trim().split('\n'))
@@ -3052,13 +3155,13 @@ export const LEGS: readonly Leg[] = Object.freeze([
 			);
 			check(pending.trim() === '', `restorecon would still relabel the v2 tree:\n${pending}`);
 			// 3. The policy: systemd may read it, httpd may not (sesearch -A answers no rule for httpd_t).
-			// Why the module exists: the system layout's default type under /srv (var_t) is not readable to systemd.
+			// The default type the module replaces there (a fact of this policy, recorded, never judged).
 			const defaultType =
 				(
 					await must(
 						ctx,
 						`matchpathcon -n ${q(`${v2}.dd_default_probe`)}`,
-						'the default type under /srv',
+						'the default type beside the v2 tree',
 					)
 				)
 					.trim()
@@ -3093,17 +3196,9 @@ export const LEGS: readonly Leg[] = Object.freeze([
 					).trim() === '',
 					`a rule lets httpd_t read ${V2_TREE_TYPE} ${cls}`,
 				);
-			// 4. A v2 release pushed through the agent starts (systemd reads v2.env and the links) and answers.
+			// 4. A v2 release pushed through the agent starts (systemd reads the links) and answers.
 			const socket = `/run/dedalo_publication_host/${SYSTEM_INSTANCE}/agent.sock`;
 			await healthOverSocket(ctx, SYSTEM_INSTANCE);
-			const healthUrl = (
-				await must(
-					ctx,
-					`sed -n 's/^V2_HEALTH_URL="\\(.*\\)"$/\\1/p' /etc/dedalo_publication_host/${SYSTEM_INSTANCE}/agent.env`,
-					'V2_HEALTH_URL',
-				)
-			).trim();
-			check(/^http:\/\/127\.0\.0\.1:\d+\//.test(healthUrl), `V2_HEALTH_URL is '${healthUrl}'`);
 			const release = await miniV2Release(ctx, 'sys1');
 			try {
 				const posted = await agentPost(
@@ -3119,7 +3214,7 @@ export const LEGS: readonly Leg[] = Object.freeze([
 				);
 				await must(
 					ctx,
-					`for i in $(seq 1 60); do curl -fsS --max-time 5 ${q(healthUrl)} 2>/dev/null | grep -q '"release":"sys1"' && exit 0; sleep 0.5; done; curl -sS --max-time 5 ${q(healthUrl)}; journalctl -u ${unit.v2Unit} -n 10 --no-pager 2>/dev/null; exit 1`,
+					v2AnswersScript(unit, 'sys1'),
 					'v2 answers its /health in the system layout',
 				);
 				const current = (
@@ -3284,60 +3379,40 @@ export const LEGS: readonly Leg[] = Object.freeze([
 		name: 'booleans-measured',
 		family: 'el',
 		required: true,
-		what: "the booleans the default install rests on, measured ON then OFF, each probe's AVCs counted from its own start: httpd_can_network_relay (the v2 proxy: off → an AVC, on → none) and httpd_enable_homedirs (the v1 probe under the home through the H rule: on → 200 without an AVC, off → still 200); restored after",
+		what: "the boolean the default install could rest on, measured ON then OFF, each probe's AVCs counted from its own start: httpd_enable_homedirs (the v1 probe under the home through the H rule: on → 200 without an AVC, off → still 200); restored after. No network boolean: the v2 proxy goes to a unix socket",
 		async run(ctx) {
 			const measured: Record<string, { needed_for: string; denied_without: boolean }> = {};
-			// The span no-avc excuses this leg's relay denial in: the target's clock, epoch seconds.
-			const start = (await must(ctx, 'date +%s', 'the booleans window start')).trim();
-			check(
-				/^\d+$/.test(start),
-				`the booleans window start: the target's clock answered '${start}'`,
-			);
-			const from = Number(start);
 			/** One probe: its status and the AVC denials logged from its own start (whole seconds: a pause first). */
 			const probeOnce = async (path: string): Promise<BooleanProbe> => {
 				const since = (await must(ctx, 'sleep 1.1; date +%T', 'the probe start')).trim();
 				const got = await webCheck(ctx, DOMAIN, path);
-				const avc = await ctx.runner.sh(
-					`sleep 1; ausearch -m AVC -ts ${since} 2>/dev/null || true`,
+				// The window's own floor: a unit of ours started inside it, which ausearch must find.
+				await must(
+					ctx,
+					'systemd-run --quiet --wait --collect --unit dedalo-publication-host-dd-window true',
+					'a unit start inside the window',
 				);
-				return { status: got.status, ...countProbeDenials(avc.out) };
+				const starts = await ctx.runner.sh(`sleep 1; ausearch -m SERVICE_START -ts ${since} 2>&1`);
+				const avc = await ctx.runner.sh(`ausearch -m AVC -ts ${since} 2>&1`);
+				const unread = auditHalfVerdict(starts, avc);
+				check(unread === null, unread ?? '');
+				return { status: got.status, avcs: countProbeDenials(avc.out) };
 			};
-			// The v1 probe is v1-handler-probe's (a .php under the home's v1 release).
-			try {
-				for (const [name, needed, probe] of [
-					['httpd_can_network_relay', 'the v2 proxy', '/dedalo/publication/server_api/v2/'],
-					[
-						'httpd_enable_homedirs',
-						'home traversal (the H rule replaces it)',
-						'/dedalo/publication/server_api/v1/probe.php',
-					],
-				] as const) {
-					const before = (await must(ctx, `getsebool ${name}`, 'getsebool')).trim().endsWith('on');
-					try {
-						await must(ctx, `setsebool ${name} on`, `${name} on`);
-						const on = await probeOnce(probe);
-						await must(ctx, `setsebool ${name} off`, `${name} off`);
-						const off = await probeOnce(probe);
-						const verdict = booleanProbeVerdict(name, probe, on, off);
-						check(verdict === null, verdict ?? '');
-						measured[name] = {
-							needed_for: needed,
-							denied_without:
-								(name === 'httpd_can_network_relay' ? off.relay : off.avcs) > 0 ||
-								off.status !== on.status,
-						};
-					} finally {
-						await ctx.runner.sh(`setsebool ${name} ${before ? 'on' : 'off'}`);
-					}
-				}
-			} finally {
-				// Recorded even when the leg fails (its denials happened inside this span either way), and
-				// never thrown from here (the leg's own failure stays the one reported). No readable end =
-				// no span: no-avc then excuses no name_connect at all.
-				const end = (await ctx.runner.sh('date +%s')).out.trim();
-				if (/^\d+$/.test(end)) {
-					ctx.facts.booleans_window = { from, to: Number(end) } satisfies BooleansWindow;
+			for (const { name, neededFor, probe } of MEASURED_BOOLEANS) {
+				const before = (await must(ctx, `getsebool ${name}`, 'getsebool')).trim().endsWith('on');
+				try {
+					await must(ctx, `setsebool ${name} on`, `${name} on`);
+					const on = await probeOnce(probe);
+					await must(ctx, `setsebool ${name} off`, `${name} off`);
+					const off = await probeOnce(probe);
+					const verdict = booleanProbeVerdict(name, probe, on, off);
+					check(verdict === null, verdict ?? '');
+					measured[name] = {
+						needed_for: neededFor,
+						denied_without: off.avcs > 0 || off.status !== on.status,
+					};
+				} finally {
+					await ctx.runner.sh(`setsebool ${name} ${before ? 'on' : 'off'}`);
 				}
 			}
 			ctx.facts.booleans = measured;
@@ -3423,15 +3498,42 @@ export const LEGS: readonly Leg[] = Object.freeze([
 		name: 'no-avc',
 		family: 'el',
 		required: true,
-		what: "ausearch -m AVC,USER_AVC since the drill started (the target's clock) finds nothing but system-layout-v2's control file and the booleans leg's relay denial (the httpd worker's name_connect on a tcp_socket in httpd_t) INSIDE that leg's span (its audit time) — and finds that control's denial: a window that holds not even it read nothing",
+		what: "ausearch -m AVC,USER_AVC since the drill started (the target's clock) finds nothing but system-layout-v2's control file — and finds that control's denial: a window that holds not even it read nothing",
 		async run(ctx) {
 			const out = await ctx.runner.sh(`ausearch -m AVC,USER_AVC -ts ${ctx.auditStartedAt} 2>&1`);
-			const verdict = noAvcVerdict(
-				out.out,
-				ctx.facts.selinux_control_denied === true,
-				(ctx.facts.booleans_window as BooleansWindow | undefined) ?? null,
-			);
+			const verdict = noAvcVerdict(out.out, ctx.facts.selinux_control_denied === true);
 			check(verdict === null, verdict ?? '');
+		},
+	},
+	{
+		// LAST: it takes the first instance away (after no-avc, so it reads the audit log itself).
+		name: 'uninstall',
+		family: 'el',
+		required: true,
+		inputs: [
+			'publication/host_agent/src/exec.ts',
+			'publication/host_agent/src/provision/uninstall.ts',
+			'publication/host_agent/src/provision/uninstall_plan.ts',
+		],
+		what: `\`provision uninstall\` through root's kept install.sh, its question answered at a terminal, of an instance with an ordinary name (${INSTANCE}, v1 and v2) and of one whose audit timer's name passes 64 characters (${LONG_INSTANCE}): exit 0; none of the unit files that carried its stamp is left, no dangling link to one, nothing of them in systemctl; the web server's configuration is valid, names the instance no more, and it runs; no AVC since the leg started`,
+		async run(ctx) {
+			const since = (await must(ctx, 'sleep 1.1; date +%T', 'the leg start')).trim();
+			await makeSite(ctx, LONG_DOMAIN, 'apache');
+			const draft = draftFor(LONG_INSTANCE, LONG_DOMAIN, { apis: undefined });
+			await guidedInstall(ctx, LONG_INSTANCE, LONG_DOMAIN, '', draft);
+			await healthOverSocket(ctx, LONG_INSTANCE);
+			for (const instance of [INSTANCE, LONG_INSTANCE]) await uninstallInstance(ctx, instance);
+			const starts = await ctx.runner.sh(
+				`sleep 1; ausearch -m SERVICE_START,SERVICE_STOP -ts ${since} 2>&1`,
+			);
+			const avc = await ctx.runner.sh(`ausearch -m AVC,USER_AVC -ts ${since} 2>&1`);
+			const unread = auditHalfVerdict(starts, avc);
+			check(unread === null, unread ?? '');
+			const denied = avc.out.split('\n').filter((line) => /avc:/.test(line));
+			check(
+				denied.length === 0,
+				`AVC denials during the uninstall:\n${denied.slice(0, 20).join('\n')}`,
+			);
 		},
 	},
 	// ── Debian, in place only ──
@@ -3492,6 +3594,52 @@ export const LEGS: readonly Leg[] = Object.freeze([
 	},
 ]);
 
+/** `provision uninstall` of one instance as root runs it, judged by what is left on the host. */
+async function uninstallInstance(ctx: Ctx, instance: string): Promise<void> {
+	const lines = (out: string): string[] => out.split('\n').filter((line) => line.trim() !== '');
+	const before = lines(
+		await must(ctx, stampedUnitFilesScript(instance), `${instance}: its unit files`),
+	);
+	const run = await drivePty(
+		ctx.runner,
+		`sh /var/lib/dedalo_publication_host_init/${instance}/kept/install.sh ${instance} uninstall`,
+		ctx.secrets,
+	);
+	check(
+		run.code === 0 && run.answered.includes('uninstall'),
+		`${instance}: provision uninstall exited ${run.code}; answered ${run.answered.join(', ')}\n${run.transcript.slice(-4000)}`,
+	);
+	const read = (script: string, what: string) => must(ctx, script, `${instance}: ${what}`);
+	const verdict = uninstallVerdict({
+		before,
+		files: lines(
+			await read(
+				`for f in ${before.map(q).join(' ')}; do if [ -e "$f" ] || [ -L "$f" ]; then echo "$f"; fi; done`,
+				'its unit files after',
+			),
+		),
+		dangling: lines(
+			await read(
+				'find /etc/systemd/system /run/systemd/system -type l ! -exec test -e {} \\; -print',
+				'the dangling unit links',
+			),
+		),
+		listed: await read(
+			'systemctl list-units --all --full --plain --no-legend --no-pager && systemctl list-unit-files --full --no-legend --no-pager',
+			"systemd's units",
+		),
+	});
+	check(verdict === null, `${instance}: ${verdict}`);
+	const dump = await read(
+		'systemctl is-active httpd && httpd -t 2>&1 && httpd -t -D DUMP_INCLUDES 2>&1',
+		'the web server after',
+	);
+	check(
+		!dump.includes(`/etc/dedalo_publication_host/${instance}/`),
+		`${instance}: the web server still loads its include`,
+	);
+}
+
 /**
  * The fapolicyd leg's static verdict on an instance's rule file: every `opens` directory must be one
  * the file lets `bun` run and open, as `covers` judges it (the engine's fapolicydRulesCover, through
@@ -3544,43 +3692,45 @@ async function s9Rules(
 	return JSON.parse(done.out) as { spec: string; type: string; path: string; recursive: boolean }[];
 }
 
+/** Where one instance's units, trees and sockets are, by the package's own layout. */
+export interface InstanceFacts {
+	readonly agent: string;
+	readonly bunBin: string;
+	readonly agentDir: string;
+	readonly v2Unit: string;
+	readonly stateRoot: string;
+	readonly audit: string;
+	readonly auditFile: string;
+	/** v2's unix socket, and the URL asked over it. */
+	readonly v2Socket: string;
+	readonly v2HealthUrl: string;
+	/** Null on a v2-only instance. */
+	readonly v1Releases: string | null;
+	readonly v1Current: string | null;
+}
+
 /**
- * One instance's agent unit, Bun and agent tree, from its declaration — read ON THE TARGET (the
- * container or this host), parsed through the agent package in a CHILD here.
+ * An instance's facts from its declaration's text, parsed through the agent package in a CHILD here:
+ * the drill asks the layout for each place and never spells one of its own.
  */
-async function instanceUnits(
-	ctx: Ctx,
-	instance: string,
-): Promise<{
-	agent: string;
-	bunBin: string;
-	agentDir: string;
-	v2Unit: string;
-	stateRoot: string;
-	audit: string;
-	auditFile: string;
-}> {
-	const path = `/etc/dedalo_publication_host/${instance}.json`;
-	const declaration = await must(ctx, `cat ${path}`, `${instance}'s declaration`);
+export async function declarationFacts(declaration: string, path: string): Promise<InstanceFacts> {
 	const probe = [
 		`const { parseDeclaration } = await import(${JSON.stringify(join(AGENT_DIR, 'src/provision/schema.ts'))});`,
 		`const { layout } = parseDeclaration(JSON.parse(await Bun.stdin.text()), ${JSON.stringify(path)});`,
-		'console.log(JSON.stringify({ agent: layout.agentUnitName, bunBin: layout.bunBin, agentDir: layout.agentDir, v2Unit: layout.v2.unit, stateRoot: layout.state.root, audit: layout.state.audit, auditFile: layout.state.auditFile }));',
+		'console.log(JSON.stringify({ agent: layout.agentUnitName, bunBin: layout.bunBin, agentDir: layout.agentDir, v2Unit: layout.v2.unit, stateRoot: layout.state.root, audit: layout.state.audit, auditFile: layout.state.auditFile, v2Socket: layout.v2.sockets.live, v2HealthUrl: layout.v2.healthUrl, v1Releases: layout.v1?.dirs.releases ?? null, v1Current: layout.v1?.dirs.current ?? null }));',
 	].join('\n');
 	const done = await spawnText([process.execPath, '-e', probe], {
 		cwd: AGENT_DIR,
 		stdin: declaration,
 	});
-	if (done.code !== 0) throw new LegFailure(`reading ${instance}'s declaration: ${done.err}`);
-	return JSON.parse(done.out) as {
-		agent: string;
-		bunBin: string;
-		agentDir: string;
-		v2Unit: string;
-		stateRoot: string;
-		audit: string;
-		auditFile: string;
-	};
+	if (done.code !== 0) throw new LegFailure(`reading the declaration ${path}: ${done.err}`);
+	return JSON.parse(done.out) as InstanceFacts;
+}
+
+/** The facts of an instance's declaration, read ON THE TARGET (the container or this host). */
+async function instanceUnits(ctx: Ctx, instance: string): Promise<InstanceFacts> {
+	const path = `/etc/dedalo_publication_host/${instance}.json`;
+	return declarationFacts(await must(ctx, `cat ${path}`, `${instance}'s declaration`), path);
 }
 
 /** One minimal Publication API v2 release the agent accepts (a bundle written in a file on the target). */
@@ -3590,19 +3740,13 @@ interface MiniRelease {
 	readonly file: string;
 }
 
-/**
- * A v2 release the agent ACCEPTS, minimal: `node_modules/` (the agent's D6 check), a package.json
- * and `src/index.ts` — a Bun server on v2's own HOST/PORT whose `/health` answers 200 with the
- * `marker` (also in a DRILL_RELEASE file, so two releases differ in more than their entry); the
- * entry is a %languages type for fapolicyd (text/x-java). Written by THE engine bundle writer in a CHILD (the drill imports
- * no engine module), into the scratch directory the target sees; its id is `<version>_<digest7>` (D9).
- */
-async function miniV2Release(ctx: Ctx, marker: string): Promise<MiniRelease> {
-	const file = join(ctx.scratch, `mini_v2_${marker}.tar.gz`);
+/** The minimal release's `src/index.ts`: told a socket path and nothing else, as the rendered unit starts it. */
+export function miniV2Server(marker: string): string {
 	// An `import` and an exported class: libmagic types it text/x-java, one of fapolicyd's %languages
 	// (measured: a one-line script is text/plain, which fapolicyd never gates — the leg would prove
 	// nothing). `pad` is the byte the tamper step changes and restores in place.
-	const server = [
+	return [
+		"import { chmodSync } from 'node:fs';",
 		"import { serve } from 'bun';",
 		'',
 		'export class Release {',
@@ -3611,8 +3755,7 @@ async function miniV2Release(ctx: Ctx, marker: string): Promise<MiniRelease> {
 		'}',
 		'',
 		'serve({',
-		"\thostname: process.env.HOST ?? '127.0.0.1',",
-		'\tport: Number(process.env.PORT),',
+		'\tunix: process.env.UNIX_SOCKET,',
 		// Every address init's last screen fetches answers with the type it is judged by (the
 		// documentation pages, their files, the OpenAPI description), so a re-run of init after the
 		// push can prove its screen [ok] through the web server.
@@ -3627,8 +3770,22 @@ async function miniV2Release(ctx: Ctx, marker: string): Promise<MiniRelease> {
 		"\t\treturn new Response('not found', { status: 404 });",
 		'\t},',
 		'});',
+		// As the real server does: the socket's group connects (the web server, the agent).
+		'chmodSync(process.env.UNIX_SOCKET, 0o660);',
 		'',
 	].join('\n');
+}
+
+/**
+ * A v2 release the agent ACCEPTS, minimal: `node_modules/` (the agent's D6 check), a package.json
+ * and `src/index.ts` — a Bun server on v2's own UNIX_SOCKET whose `/health` answers 200 with the
+ * `marker` (also in a DRILL_RELEASE file, so two releases differ in more than their entry); the
+ * entry is a %languages type for fapolicyd (text/x-java). Written by THE engine bundle writer in a CHILD (the drill imports
+ * no engine module), into the scratch directory the target sees; its id is `<version>_<digest7>` (D9).
+ */
+async function miniV2Release(ctx: Ctx, marker: string): Promise<MiniRelease> {
+	const file = join(ctx.scratch, `mini_v2_${marker}.tar.gz`);
+	const server = miniV2Server(marker);
 	const entries = [
 		{ path: 'DRILL_RELEASE', type: 'file', mode: 0o644, text: `${marker}\n` },
 		{ path: 'node_modules', type: 'dir', mode: 0o755 },
@@ -3782,6 +3939,42 @@ async function engineMap(): Promise<{ text: string; hash: string }> {
 	});
 	if (done.code !== 0) throw new LegFailure(`the engine's buildNginxMap(): ${done.err}`);
 	return JSON.parse(done.out.trim().split('\n').at(-1) ?? '{}') as { text: string; hash: string };
+}
+
+/**
+ * SEC7-202 on a real host: a map naming a folder the declaration does not is refused and the live map
+ * stays; a declaration that contradicts the recorded binding stops `provision apply` before any write,
+ * naming the key. Both are put back.
+ */
+async function declaredFoldersProblems(
+	ctx: Ctx,
+	map: { text: string; hash: string },
+	live: string,
+): Promise<void> {
+	const livePath = '/var/lib/dedalo_publication_host/_host/nginx_map/dedalo_media_map.nginx.conf';
+	const other = map.text.replaceAll('^/dedalo/media/image/', '^/dedalo/drill_other/image/');
+	check(other !== map.text, 'the engine map names no default media folder to replace');
+	const refused = await pushMap(ctx, NGINX_INSTANCE, { ...map, text: other });
+	check(
+		refused.status === 409 && refused.body.includes('map_envelope_undeclared'),
+		`a map of an undeclared folder answered ${refused.status}: ${refused.body}`,
+	);
+	check((await must(ctx, `cat ${livePath}`, 'the live map')) === live, 'a refused map was loaded');
+	const declaration = `/etc/dedalo_publication_host/${NGINX_INSTANCE}.json`;
+	const declared = await must(ctx, `cat ${declaration}`, 'the declaration');
+	const parsed = JSON.parse(declared) as { media: Record<string, unknown> };
+	const moved = { ...parsed, media: { ...parsed.media, url_dir: 'drill_other' } };
+	await putRootFile(ctx, declaration, `${JSON.stringify(moved, null, 2)}\n`, '0644');
+	const stopped = await ctx.runner.sh(
+		`cd /home/${NGINX_DOMAIN}/host_agent && /home/${NGINX_DOMAIN}/.bun/bin/bun --no-env-file --no-install run src/provision/cli.ts apply ${NGINX_INSTANCE}`,
+	);
+	await putRootFile(ctx, declaration, declared, '0644');
+	check(
+		stopped.code !== 0 && `${stopped.out}${stopped.err}`.includes('media.url_dir'),
+		`apply over a contradicted binding exited ${stopped.code}\n${stopped.out}${stopped.err}`,
+	);
+	const again = await pushMap(ctx, NGINX_INSTANCE, map);
+	check(again.status === 200, `the declared map after the refusals answered ${again.status}`);
 }
 
 /** The mock engine's push: POST /v1/rules/map over the agent's socket with its bearer (read as root). */

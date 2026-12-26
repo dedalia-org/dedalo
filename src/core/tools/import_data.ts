@@ -4,11 +4,12 @@
  *
  * TWO PATHS, and the difference is the whole design:
  *
- *   - a cell that IS json is the STORED DATA coming back (a `dedalo_raw` export
- *     wraps each component's stored slice as {"dedalo_data": <slice>}).
- *     Re-importing it must reproduce it EXACTLY — the round-trip invariant.
- *     This path is mostly
- *     model-agnostic, so it works for every component model, ported or not.
+ *   - a cell that IS json holds items in the component's stored shape (a
+ *     `dedalo_raw` export wraps them as {"dedalo_data": <slice>}, unwrapped
+ *     first). It is conformed like typed input, NOT restored verbatim: a model's
+ *     facet checks and normalizes it (text_area paragraphs are rewritten, a
+ *     geolocation item is rebuilt without its id); a model with no facet takes
+ *     the items as they are. The lossless door is the archive (core/archive).
  *   - a cell that is NOT json is HUMAN input ('12-03-1998', '1.234,56',
  *     '41.38, 2.17', '273,418'). Parsing it is model-specific: each model
  *     declares an `importConform` facet (tools/import_conform.ts) and that facet
@@ -20,8 +21,7 @@
  * destruction of data the CSV never meant to touch. PHP is laxer here (it stores
  * the raw string and corrupts the column); we do not copy that.
  *
- * THE ONE EXCEPTION to "json always round-trips" (2026-08-05): a DERIVED field
- * refuses BOTH cell shapes. See the relation-column check in conformImportData.
+ * A DERIVED field refuses BOTH cell shapes (genericConform, the relation-column check).
  */
 
 import {
@@ -32,8 +32,15 @@ import {
 import { isJsonObject } from '../concepts/guards.ts';
 import type { ErrorCode } from '../errors/index.ts';
 import type { ReportIssue } from '../errors/report_issue.ts';
+import { savesInRequestLang } from '../ontology/resolver.ts';
 import { chargeImport, type ImportCeiling, openImportCeiling } from './import_ceiling.ts';
-import { IMPORT_CONFORM, type ImportConformContext, type JsonCell } from './import_conform.ts';
+import {
+	IMPORT_CONFORM,
+	type ImportConformContext,
+	type JsonCell,
+	severalLangsSentence,
+} from './import_conform.ts';
+import { cutText, REPORT_TEXT_MAX_CHARS } from './run_report.ts';
 
 /**
  * PHP component_common::$components_using_value_property (bare scalar →
@@ -226,6 +233,58 @@ export function groupItemsByLang(result: unknown, componentLang: string): Map<st
 	return groups;
 }
 
+const BLANK_VALUES: ReadonlySet<unknown> = new Set([undefined, null, '']);
+
+/** An item that says nothing: only its id and language, and a blank value. */
+function isBlankItem(item: unknown): boolean {
+	if (!isJsonObject(item)) return BLANK_VALUES.has(item);
+	const { id: _id, lang: _lang, value, ...rest } = item;
+	return Object.keys(rest).length === 0 && BLANK_VALUES.has(value);
+}
+
+/** What a language's items say, whatever their ids and language. */
+function saidBy(items: readonly unknown[]): string {
+	return JSON.stringify(
+		items.map((item) => (isJsonObject(item) ? { ...item, id: undefined, lang: undefined } : item)),
+	);
+}
+
+/**
+ * The language groups a REPLACE of `target` saves, one save each — or why it cannot.
+ *
+ * Every save of a component that keeps no language (resolver.ts savesInRequestLang
+ * false) lands in the ONE slice it has, so a save per group left the last language's
+ * values and dropped the others, reported as an update (RDA-604). Such a component takes
+ * one group: the filled one, or the first of several that say the same; different
+ * values are refused. A RELATION stores a list of links, not a value per language:
+ * its groups are one list. (An append collapses them the same way: appendLangGroups.)
+ */
+export async function replaceLangGroups(
+	groups: Map<string, unknown[]>,
+	target: { tipo: string; model: string },
+): Promise<{ groups: Map<string, unknown[]> } | { failure: string }> {
+	const entries = [...groups];
+	const [first] = entries;
+	if (first === undefined || entries.length === 1) return { groups };
+	if (await savesInRequestLang(target.tipo, target.model)) return { groups };
+	if (getComponentModel(target.model)?.column === 'relation') {
+		return { groups: new Map([[first[0], entries.flatMap(([, items]) => items)]]) };
+	}
+	return onlyFilledGroup(entries, first);
+}
+
+/** The one group that says something, `first` when none does, or the refusal of several that differ. */
+function onlyFilledGroup(
+	entries: readonly [string, unknown[]][],
+	first: [string, unknown[]],
+): { groups: Map<string, unknown[]> } | { failure: string } {
+	const filled = entries.filter(([, items]) => !items.every(isBlankItem));
+	if (new Set(filled.map(([, items]) => saidBy(items))).size > 1) {
+		return { failure: severalLangsSentence(filled.map(([lang]) => lang)) };
+	}
+	return { groups: new Map([filled[0] ?? first]) };
+}
+
 /** A failed/warning report object (the report's ImportRowIssue is built from it). */
 export interface ConformFailure {
 	section_id: number;
@@ -253,8 +312,10 @@ export interface ConformResult {
 	/** The conformed dato: array of v7 items | lang-keyed object | null (clear). */
 	result: unknown;
 	errors: ConformFailure[];
-	/** Accepted, but flagged for a human (today: only component_select_lang). */
+	/** Accepted, but flagged for a human. A SAMPLE (run_report.ts CappedLines): see `warningsOmitted`. */
 	warnings: ConformFailure[];
+	/** How many more warnings the value has than `warnings` lists; absent = it lists them all. */
+	warningsOmitted?: number;
 	msg: string;
 	/**
 	 * Frames the EXECUTOR must derive for items of `result` (T0-12: a
@@ -315,6 +376,18 @@ export interface ConformInput {
 	ceilingLabel?: string;
 }
 
+/**
+ * A key that names no language, in a cell keyed by language ({"lg-eng":[…],"note":…}).
+ * No executor saves it (groupItemsByLang reads the languages only), so the cell is
+ * refused rather than imported without it. A component_json cell is one value: exempt.
+ */
+function strayLangKey(decoded: unknown): string | undefined {
+	if (!isJsonObject(decoded)) return undefined;
+	const keys = Object.keys(decoded);
+	if (keys[0]?.startsWith('lg-') !== true) return undefined;
+	return keys.find((key) => !key.startsWith('lg-'));
+}
+
 /** The decoded cell — a LITERAL value is text and is never JSON-decoded. */
 function cellOf(input: ConformInput): JsonCell {
 	if (input.literal === true) return NOT_JSON;
@@ -360,19 +433,51 @@ function facetContextOf(input: ConformInput): ImportConformContext {
 export async function conformImportData(input: ConformInput): Promise<ConformResult> {
 	const json = cellOf(input);
 	const conformId = getImportConformId(input.model);
-
-	if (conformId !== undefined) {
-		return IMPORT_CONFORM[conformId](input.importValue, json, facetContextOf(input));
+	const strayKey = conformId === 'json' ? undefined : strayLangKey(json.decoded);
+	if (strayKey !== undefined) {
+		return refusedCell(
+			input,
+			`IGNORED: malformed data, '${strayKey}' is not a language in a cell keyed by language`,
+		);
 	}
+	return conformId === undefined
+		? genericConform(input, json)
+		: IMPORT_CONFORM[conformId](input.importValue, json, facetContextOf(input));
+}
 
-	// --- no facet: the generic path -----------------------------------------
+/**
+ * {@link conformImportData} for a cell that REPLACES the component's data: also refused
+ * when its languages do not fit the component ({@link replaceLangGroups}) — at plan time,
+ * so the preflight lists it.
+ */
+export async function conformReplacement(input: ConformInput): Promise<ConformResult> {
+	const conform = await conformImportData(input);
+	if (conform.errors.length > 0) return conform;
+	const groups = groupItemsByLang(conform.result, input.lang ?? 'lg-nolan');
+	const lanes = await replaceLangGroups(groups, { tipo: input.componentTipo, model: input.model });
+	return 'failure' in lanes ? refusedCell(input, lanes.failure) : conform;
+}
+
+/** A cell that is not written, with its reason. */
+function refusedCell(input: ConformInput, msg: string): ConformResult {
+	return {
+		result: null,
+		errors: [
+			{
+				section_id: input.sectionId,
+				data: cutText(input.importValue),
+				component_tipo: input.componentTipo,
+				msg: cutText(msg, REPORT_TEXT_MAX_CHARS),
+			},
+		],
+		warnings: [],
+		msg: 'Error. Request failed',
+	};
+}
+
+/** The path of a model with no facet: the json round-trip, an empty clear, a flat refusal. */
+function genericConform(input: ConformInput, json: ReturnType<typeof cellOf>): ConformResult {
 	const isValueProperty = VALUE_PROPERTY_MODELS.has(input.model);
-	const failure = (msg: string): ConformFailure => ({
-		section_id: input.sectionId,
-		data: input.importValue,
-		component_tipo: input.componentTipo,
-		msg,
-	});
 
 	// A RELATION-column model with no facet is a DERIVED field (2026-08-05:
 	// component_external, whose value lives in a third-party API — every other
@@ -382,16 +487,10 @@ export async function conformImportData(input: ConformInput): Promise<ConformRes
 	// local record has no slot the imported bytes belong in, and writing them
 	// would put a fossil into a column the read path never consults again.
 	if (getComponentModel(input.model)?.column === 'relation') {
-		return {
-			result: null,
-			errors: [
-				failure(
-					`IGNORED: '${input.model}' is a DERIVED field — its value comes from an external service, so it can never be written from an import`,
-				),
-			],
-			warnings: [],
-			msg: 'Error. Request failed',
-		};
+		return refusedCell(
+			input,
+			`IGNORED: '${input.model}' is a DERIVED field — its value comes from an external service, so it can never be written from an import`,
+		);
 	}
 
 	if (json.isJson) {
@@ -436,14 +535,8 @@ export async function conformImportData(input: ConformInput): Promise<ConformRes
 	// A flat cell for a model with no flat form. Writing it would either store a
 	// raw string in a structured column (PHP's behavior — corruption) or flatten
 	// to [] and CLEAR the record's existing value. Refuse, loudly and per-cell.
-	return {
-		result: null,
-		errors: [
-			failure(
-				`IGNORED: '${input.model}' has no flat-value import form — the cell was NOT written, and the existing value was left untouched`,
-			),
-		],
-		warnings: [],
-		msg: 'Error. Request failed',
-	};
+	return refusedCell(
+		input,
+		`IGNORED: '${input.model}' has no flat-value import form — the cell was NOT written, and the existing value was left untouched`,
+	);
 }

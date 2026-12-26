@@ -19,6 +19,8 @@
  * Every leg goes through the HANDLER (utilsApiActions) and measures the OUTCOME
  * on the lock table: a refused cleanup must leave the caller's own lock in place.
  *
+ * component_tipo is OPTIONAL and follows the same grammar when present (RDA-217).
+ *
  * SCRATCH SURFACE: the TS lock table only, synthetic user id 424291 (no
  * matrix_users row), scratch section_ids 990201..990202 on the generic `test3`
  * section; swept fail-loud in afterAll.
@@ -40,6 +42,8 @@ const CALLER_ID = 424291;
 const CALLER: Principal = { userId: CALLER_ID, isGlobalAdmin: false, isDeveloper: false };
 /** A global admin: passes every read gate, so a refusal can only be the grammar. */
 const ADMIN: Principal = { userId: CALLER_ID, isGlobalAdmin: true, isDeveloper: false };
+
+const ROOT: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
 
 /** Values a client can post that are present but NOT a tipo. */
 const MALFORMED: readonly [string, unknown][] = [
@@ -180,6 +184,80 @@ describe('lock handlers: options.section_tipo must be a tipo', () => {
 			expect(error.code).toBe('request.invalid_tipo');
 		});
 	}
+
+	// RDA-217: a component_tipo that is not a string counted as "no component named" at the
+	// gate and as that component in the lock table's bind.
+	for (const [label, value] of [
+		...MALFORMED,
+		['an array holding a real component', [COMPONENT_TIPO]] as [string, unknown],
+	]) {
+		test(`component_tipo: focus and get_lock_status refuse ${label}`, async () => {
+			const options = { section_tipo: SECTION_TIPO, section_id: 990202, component_tipo: value };
+			const focus = await refusal('update_lock_components_state', ADMIN, {
+				...options,
+				action: 'focus',
+			});
+			expect(focus.code).toBe('request.invalid_tipo');
+			expect(await ownLockCount()).toBe(0);
+			expect((await refusal('get_lock_status', ADMIN, options)).code).toBe('request.invalid_tipo');
+		});
+	}
+
+	/** Spellings of 990202 a number coercion accepts, and the gate judged as 990202. */
+	const OTHER_SPELLINGS: readonly [string, unknown][] = [
+		['a leading zero', '0990202'],
+		['hexadecimal', '0xf1bfa'],
+		['surrounding blanks', ' 990202 '],
+		['an exponent', '9.90202e5'],
+		['an array holding it', [990202]],
+	];
+	for (const [label, section_id] of OTHER_SPELLINGS) {
+		test(`section_id has ONE spelling: ${label} never opens a second lock (RDA-627)`, async () => {
+			const options = { section_tipo: SECTION_TIPO, section_id, component_tipo: COMPONENT_TIPO };
+			for (const action of ['focus', 'blur']) {
+				const refused = await refusal('update_lock_components_state', ADMIN, {
+					...options,
+					action,
+				});
+				expect(refused.code).toBe('request.invalid_options');
+			}
+			expect(await ownLockCount()).toBe(0);
+			expect((await refusal('get_lock_status', ADMIN, options)).code).toBe(
+				'request.invalid_options',
+			);
+		});
+	}
+
+	test('section_id as an int or its decimal string is one lock key (RDA-627)', async () => {
+		for (const section_id of [1, '1']) {
+			for (const [action, held] of [
+				['focus', 1],
+				['blur', 0],
+			] as const) {
+				await callHandler('update_lock_components_state', ROOT, {
+					section_tipo: SECTION_TIPO,
+					section_id: action === 'focus' ? section_id : 1,
+					component_tipo: COMPONENT_TIPO,
+					action,
+				});
+				const rows = (await sql.unsafe(
+					`SELECT section_id FROM "${LOCK_TABLE}" WHERE user_id = -1 AND section_tipo = $1`,
+					[SECTION_TIPO],
+				)) as unknown[];
+				expect(rows).toHaveLength(held);
+			}
+		}
+	});
+
+	test('component_tipo absent / null / empty still means: no component named', async () => {
+		for (const component of [{}, { component_tipo: null }, { component_tipo: '' }]) {
+			const answer = await callHandler('get_lock_status', ROOT, {
+				section_tipo: SECTION_TIPO,
+				...component,
+			});
+			expect(answer.status).toBe(200);
+		}
+	});
 
 	test('absent / null / empty section_tipo keeps the required-field contract', async () => {
 		for (const options of [{}, { section_tipo: null }, { section_tipo: '' }]) {

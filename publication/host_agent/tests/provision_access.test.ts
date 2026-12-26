@@ -11,20 +11,20 @@
 import { describe, expect, test } from 'bun:test';
 import type { AccessFacts, Credentials } from '../src/provision/access';
 import {
-  EXECUTE,
-  READ,
-  WRITE,
   accessClass,
   accessLetters,
   accountCredentials,
   chmodFix,
+  EXECUTE,
   missingAccess,
   permits,
+  READ,
   unitCredentials,
+  WRITE,
 } from '../src/provision/access';
 import type { AgentLayout, HostDeclaration } from '../src/provision/layout';
 import { derive } from '../src/provision/layout';
-import { PlanRefused, accessRefusals, engineGroupRefusal, plan } from '../src/provision/plan';
+import { accessRefusals, engineGroupRefusal, PlanRefused, plan } from '../src/provision/plan';
 import type { UnitGroups } from '../src/provision/render/types';
 import { PENDING_FACTS } from '../src/provision/render/types';
 import { agentUnitGroups, agentUnitRenderer } from '../src/provision/render/unit_agent';
@@ -378,6 +378,22 @@ describe("rule 2: engine_group is the work system's group (unix only)", () => {
     host.groups.set('v2own', 1234);
     host.accountGroups.set('dedalo-api-v2', { primary: 1234, all: [1234, 991] });
     expect(refusals(l, host)).toEqual([line('v2own', "the v2 user's group")]);
+  });
+
+  // RDA-1606: init blocks this state; the by-hand route applied it, and the public API held the socket's group.
+  test('an account of this install that is a supplementary MEMBER of it → refused, naming the account; not on tls', () => {
+    const users = ['dedalo-pubhost', 'dedalo-api-v1', 'dedalo-api-v2'];
+    for (const user of users) {
+      const { l, host } = withGroup('dedalo');
+      const gid = host.groups.get('dedalo') as number;
+      const own = host.accountGroups.get(user) as { primary: number; all: readonly number[] };
+      host.accountGroups.set(user, { primary: own.primary, all: [...own.all, gid] });
+      expect(refusals(l, host)).toEqual([
+        `engine_group 'dedalo' has '${user}' as a member — every member can open the agent's socket, so it must hold the account that runs Dédalo and nobody else. Run: gpasswd -d ${user} dedalo, then restart what runs as it (a running program keeps its groups)`,
+      ]);
+      const tls: AgentLayout = { ...l, listen: derive(tlsDeclaration()).listen };
+      expect(engineGroupRefusal(tls, host.state())).toBeNull();
+    }
   });
 
   test("the work system's group → ok", () => {

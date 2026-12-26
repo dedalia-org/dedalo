@@ -165,14 +165,16 @@
 		const section_id = data_parse.section_id
 
 		// Build component html
-		self.build_search_component({
+		const leaf_build = self.build_search_component({
 			parent_div		: wrap_target,
 			path_plain		: path,
 			current_value	: null,
 			q_operator		: null,
 			section_id		: section_id
 		})
-		.then(()=>{
+		// a search or a preset save waits for it, like the rows of a preset (settle_leaf_builds)
+		self.leaf_builds = [...(self.leaf_builds || []), leaf_build]
+		leaf_build.then(()=>{
 			// Update the state and save
 			self.update_state({state : 'changed'})
 		});

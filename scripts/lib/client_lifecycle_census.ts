@@ -45,8 +45,11 @@
  *   paired         the SAME file undoes it through the SAME binding:
  *                  listener (named) → `removeEventListener` on the same global
  *                  target, same type, same handler text; listener (stash) →
- *                  any file removes the same global target and type with a
- *                  handler member of the same property name; interval → `clearInterval(<binding>)`;
+ *                  a file of the same MODULE directory removes the same global
+ *                  target and type with a handler member of the same property
+ *                  name, in ANOTHER function than the one that adds it (a
+ *                  remove-then-add only replaces the previous handler: the last
+ *                  one stays, RDA-1517); interval → `clearInterval(<binding>)`;
  *                  worker → `<binding>.terminate()`; observer →
  *                  `<binding>.disconnect()`. The binding is the variable or
  *                  member the result is assigned to, compared as source text.
@@ -93,7 +96,7 @@
  */
 
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { parse } from '@babel/parser';
 import { type AstNode, walkAst } from '../../test/helpers/ast_walk.ts';
 import { firstPartyClientFiles } from '../../test/helpers/browser_corpus.ts';
@@ -564,17 +567,28 @@ function normalBinding(text: string): string {
 // ── the per-file scan ─────────────────────────────────────────────────────────
 
 interface FileFacts {
-	registrations: Omit<Registration, 'cls'>[];
+	registrations: (Omit<Registration, 'cls'> & { at?: string })[];
 	/** `${target}|${type}|${handlerText}` of every removeEventListener on a global target. */
 	removals: Set<string>;
-	/** `${target}|${type}|${propertyName}` of every removal whose handler is a member (stash pairing). */
-	stashRemovals: Set<string>;
+	/** Every removal whose handler is a member (stash pairing): `${target}|${type}|${propertyName}`, and the function it is in. */
+	stashRemovals: { key: string; at: string }[];
 	/** Bindings passed to clearInterval. */
 	clearedIntervals: Set<string>;
 	/** Bindings `.terminate()`d. */
 	terminated: Set<string>;
 	/** Bindings `.disconnect()`ed. */
 	disconnected: Set<string>;
+}
+
+/** The innermost function a node sits in, as an identity (`<file>:<start offset>`). */
+function enclosingFunctionAt(file: string, ancestors: readonly AstNode[]): string {
+	const fn = [...ancestors].reverse().find((node) => FUNCTION_TYPES.has(node.type));
+	return `${file}:${fn === undefined ? 'top' : String(fn.start)}`;
+}
+
+/** The module a client file belongs to: its directory, `js/` and what is below it dropped. */
+function moduleOf(file: string): string {
+	return dirname(file).replace(/\/js(?:\/.*)?$/, '');
 }
 
 function scanSource(file: string, source: string): FileFacts {
@@ -586,7 +600,7 @@ function scanSource(file: string, source: string): FileFacts {
 	const facts: FileFacts = {
 		registrations: [],
 		removals: new Set(),
-		stashRemovals: new Set(),
+		stashRemovals: [],
 		clearedIntervals: new Set(),
 		terminated: new Set(),
 		disconnected: new Set(),
@@ -615,7 +629,11 @@ function scanSource(file: string, source: string): FileFacts {
 				if (method === 'removeEventListener') {
 					facts.removals.add(`${target}|${type}|${handlerText}`);
 					const property = handler ? memberName(handler) : null;
-					if (property !== null) facts.stashRemovals.add(`${target}|${type}|${property}`);
+					if (property !== null)
+						facts.stashRemovals.push({
+							key: `${target}|${type}|${property}`,
+							at: enclosingFunctionAt(file, ancestors),
+						});
 					return;
 				}
 				const shape: 'anonymous' | 'named' | 'stash' =
@@ -633,12 +651,13 @@ function scanSource(file: string, source: string): FileFacts {
 					detail: `${target}:${type}`,
 					shape,
 					binding: handlerText,
+					at: enclosingFunctionAt(file, ancestors),
 					...(carriesSignal(args[2], ownerContext)
 						? { scopedBySignal: true }
 						: carriesSignal(args[2], ownerContext, anySignal)
 							? { signalled: true }
 							: {}),
-				} as Omit<Registration, 'cls'>);
+				} as Omit<Registration, 'cls'> & { at: string });
 				return;
 			}
 
@@ -712,10 +731,9 @@ export function classify(
 	const perFile = new Map<string, FileFacts>();
 	for (const [file, source] of sources) perFile.set(file, scanSource(file, source));
 
-	const allStashRemovals = new Set<string>();
-	for (const facts of perFile.values()) {
-		for (const key of facts.stashRemovals) allStashRemovals.add(key);
-	}
+	const stashRemovals = [...perFile].flatMap(([file, facts]) =>
+		facts.stashRemovals.map((removal) => ({ ...removal, module: moduleOf(file) })),
+	);
 
 	const out: Registration[] = [];
 	for (const [file, facts] of perFile) {
@@ -724,8 +742,9 @@ export function classify(
 				scopedBySignal?: boolean;
 				scopedByCall?: boolean;
 				signalled?: boolean;
+				at?: string;
 			};
-			const { scopedBySignal, scopedByCall, signalled, ...base } = extra;
+			const { scopedBySignal, scopedByCall, signalled, at, ...base } = extra;
 			let cls: RegistrationClass = 'unowned';
 			if (scopedBySignal === true || scopedByCall === true) {
 				cls = 'scoped';
@@ -735,7 +754,12 @@ export function classify(
 					cls = 'paired';
 				} else if (base.shape === 'stash') {
 					const property = base.binding.split('.').pop() ?? '';
-					if (allStashRemovals.has(`${target}|${type}|${property}`)) cls = 'paired';
+					const key = `${target}|${type}|${property}`;
+					const undone = stashRemovals.some(
+						(removal) =>
+							removal.key === key && removal.module === moduleOf(file) && removal.at !== at,
+					);
+					if (undone) cls = 'paired';
 				}
 			} else if (base.binding !== '') {
 				const undone =

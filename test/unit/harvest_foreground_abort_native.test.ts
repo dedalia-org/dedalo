@@ -60,7 +60,7 @@ const PREVIEWS = [
 	{ tool: 'tool_numisdata_acquisition', url: 'https://www.biddr.com/auctions/zz/browse?a=1' },
 	{
 		tool: 'tool_bibliography_acquisition',
-		url: 'https://zz-abandoned.test/index.php/zz/oai',
+		url: 'https://zz-abandoned.test/index.php/zz/issue/current',
 	},
 ] as const;
 
@@ -112,12 +112,11 @@ describe('RCZ-166 — a foreground preview waits only as long as its caller', ()
 				(error) => (early = error),
 			);
 			const deadline = Date.now() + 10_000;
-			while (originLoad(new URL(url).origin) < 2) {
-				// the holder and this call; one that ends before it queues says why
-				expect(early).toBeUndefined();
-				expect(Date.now()).toBeLessThan(deadline);
-				await Bun.sleep(5);
-			}
+			const queued = () => originLoad(new URL(url).origin) >= 2; // the holder and this call
+			while (!queued() && early === undefined && Date.now() < deadline) await Bun.sleep(5);
+			// one that ends before it queues says why; outside the loop, one run asserts what any does
+			expect(early).toBeUndefined();
+			expect(queued()).toBe(true);
 			client.abort();
 			expect(await settled(call)).toMatchObject({
 				coordinates: { reason: 'aborted', stage: 'queue' },
@@ -314,14 +313,31 @@ describe('RCZ-166 — a person waits at most 30 s for a turn; a background job h
 const REVIEWED_READS: Record<string, { count: number; reason: string }> = {
 	'src/server.ts': { count: 1, reason: 'the request layer: where the signal is born' },
 	'src/core/api/handler_context.ts': { count: 1, reason: 'the request layer: its declaration' },
-	'src/core/api/handlers/dd_tools_api.ts': { count: 1, reason: 'hands it to the tool dispatcher' },
+	'src/core/api/handlers/dd_tools_api.ts': {
+		count: 3,
+		reason: 'hands it to the tool dispatcher, and to the session-bound stream of its answer',
+	},
+	'src/core/api/session_bound_stream.ts': {
+		count: 4,
+		reason: 'ends the STREAM of a tool whose reader left; the run it follows goes on',
+	},
 	'src/core/api/handlers/dd_external_api.ts': {
 		count: 1,
 		reason: 'a read of an external record service',
 	},
-	'src/core/api/handlers/dd_utils_api.ts': {
+	'src/core/api/handlers/dd_component_av_api.ts': {
 		count: 2,
-		reason: 'SEC7-070: get_job_events hands it to the job stream',
+		reason:
+			'import + the clip of a transcription tag: a derivative cut for the reader who waits, rebuilt on the next request',
+	},
+	'src/core/api/handlers/dd_utils_api.ts': {
+		count: 6,
+		reason:
+			'get_job_events and get_process_status hand it to their job streams (SEC7-070, RDA-121); import + the preview of a staged upload, which stores nothing in a record',
+	},
+	'src/core/api/process_status.ts': {
+		count: 2,
+		reason: 'RDA-121: the polled job stream ends with its reader; the job goes on',
 	},
 	'src/core/api/job_stream.ts': {
 		count: 8,
@@ -337,10 +353,14 @@ const REVIEWED_READS: Record<string, { count: number; reason: string }> = {
 		count: 2,
 		reason: 'import + preview_url: fetches and parses a page',
 	},
+	'tools/tool_pdf_extractor/server/index.ts': {
+		count: 2,
+		reason: 'import + the text extraction: reads the PDF and answers its text',
+	},
 	'tools/tool_import_dedalo_csv/server/index.ts': {
-		count: 3,
+		count: 2,
 		reason:
-			'SEC7-039: get_csv_files, validate_files, and import_files readCsvRows abort CSV worker parsing when caller disconnects (read-only parse before any writes)',
+			'SEC7-039: get_csv_files and validate_files stop parsing when the caller leaves; import_files follows the run alone (RDA-186)',
 	},
 };
 

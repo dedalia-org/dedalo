@@ -50,7 +50,7 @@ import type { Sqo } from '../../core/concepts/sqo.ts';
 import type { MatrixRecord } from '../../core/db/matrix.ts';
 import { DedaloError } from '../../core/errors/index.ts';
 import { readComponentItems } from '../../core/resolve/component_data.ts';
-import { getAlpha2FromCode } from '../../core/resolve/lang_names.ts';
+import { langTagFromCode } from '../../core/resolve/lang_names.ts';
 import { runSearch } from '../../core/search/search_statement.ts';
 import { buildSearchSql } from '../../core/search/sql_assembler.ts';
 import type { MetaValueIR } from '../parsers/types.ts';
@@ -63,6 +63,7 @@ import type {
 	SectionPlan,
 } from '../plan/types.ts';
 import { decodeMarkupKeptEntities, publicPublicationValue } from './default_value.ts';
+import { MisconfiguredFieldError } from './misconfigured_field.ts';
 import { phpStripTags } from './php_strip_tags.ts';
 import { plainLiteral, RdfGraph, RdfLiteralError, typedLiteral } from './rdf_graph_ir.ts';
 
@@ -75,6 +76,12 @@ export interface RdfGraphEnv {
 	resolveField(section: SectionPlan, fieldId: string, record: MatrixRecord): Promise<MetaValueIR[]>;
 	loadRecord(sectionTipo: string, sectionId: number | string): Promise<MatrixRecord | null>;
 	isPublishable(record: MatrixRecord): Promise<boolean>;
+	/**
+	 * The locators a relation component holds on `record` — stored, or COMPUTED for a model that
+	 * stores nothing under its tipo (RDA-569: a link over component_relation_children read the
+	 * stored slice only, and every document silently lacked the linked records).
+	 */
+	componentLocators(record: MatrixRecord, tipo: string, model: string): Promise<readonly unknown[]>;
 	/**
 	 * THE DIFF-C FRONTIER for a record an `rdf` link INLINES: may the run's
 	 * principal read it? A linked record reaches the PUBLIC document exactly
@@ -142,7 +149,8 @@ export interface RdfGraphEnv {
 export interface RdfPropertyError {
 	fieldId: string;
 	message: string;
-	cut?: true;
+	/** true = a bound of the data; 'definition' = a MisconfiguredFieldError (the property can never resolve). */
+	cut?: true | 'definition';
 }
 
 export interface RdfRecordGraph {
@@ -444,10 +452,10 @@ function literalTriples(
 	);
 	let produced = false;
 	for (const lang of used) {
-		const alpha2 = getAlpha2FromCode(lang);
-		if (alpha2 === null) {
+		const xmlLang = langTagFromCode(lang);
+		if (xmlLang === null) {
 			throw new RdfBuildError(
-				`${where}: publication lang '${lang}' has no ISO 639-1 code (xml:lang)`,
+				`${where}: publication lang '${lang}' is no language code (xml:lang)`,
 			);
 		}
 		const join = entries.filter((entry) => entry.lang === lang || entry.lang === null);
@@ -472,7 +480,7 @@ function literalTriples(
 		}
 		const text = phpStripTags(value);
 		if (text === '') continue;
-		graph.add(subject, property.predicate, plainLiteral(text, alpha2));
+		graph.add(subject, property.predicate, plainLiteral(text, xmlLang));
 		produced = true;
 	}
 	return produced;
@@ -671,6 +679,7 @@ async function buildProperty(
 		state.errors.push({
 			fieldId: property.nodeTipo,
 			message: rdfReportSentence(error, `rdf property '${property.nodeTipo}'`),
+			...(error instanceof MisconfiguredFieldError ? { cut: 'definition' as const } : {}),
 		});
 		return false;
 	}
@@ -730,8 +739,11 @@ async function buildLinks(
 	if (!(depth < env.maxLinkDepth)) return; // the configured levels: deeper is not inlined
 	const target = env.sectionPlanOfClass(property.classTipo);
 	if (target?.rdfClass === undefined) return; // compile-time guaranteed (rdfLinkErrors)
-	const locators =
-		readComponentItems(record, property.componentTipo, property.componentModel) ?? [];
+	const locators = await env.componentLocators(
+		record,
+		property.componentTipo,
+		property.componentModel,
+	);
 	const scanBudget = env.maxLinkItems + env.linkSkipCeiling;
 	let inlined = 0;
 	for (let position = 0; position < locators.length && inlined < env.maxLinkItems; position++) {

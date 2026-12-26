@@ -8,7 +8,12 @@ import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { join } from 'node:path';
 import { encodeEnvValue, V6_MIGRATION } from '../../src/config/migration_map.ts';
 import { extractDefines } from '../../src/config/php_defines.ts';
-import { readPublicationApiUsers, readPublicationApiV2Url } from '../../src/config/readers.ts';
+import {
+	readList,
+	readPublicationApiUsers,
+	readPublicationApiV2Url,
+	readToolRoots,
+} from '../../src/config/readers.ts';
 
 const ROOT = join(import.meta.dir, '..', '..');
 
@@ -87,6 +92,59 @@ describe('readPublicationApiUsers', () => {
 	test('empty = no users', () => {
 		expect(read('').users).toEqual([]);
 		expect(read('  ').users).toEqual([]);
+	});
+});
+
+describe('readToolRoots (RDA-1309): what it drops, it says', () => {
+	const TOOLS_KEY = 'DEDALO_ADDITIONAL_TOOLS';
+	const savedTools = process.env[TOOLS_KEY];
+	afterEach(() => {
+		if (savedTools === undefined) delete process.env[TOOLS_KEY];
+		else process.env[TOOLS_KEY] = savedTools;
+	});
+	const readRoots = (value: string) => {
+		process.env[TOOLS_KEY] = value;
+		const errors = spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			const roots = readToolRoots(TOOLS_KEY);
+			return { roots, lines: errors.mock.calls.map((call) => String(call[0])) };
+		} finally {
+			errors.mockRestore();
+		}
+	};
+	const GOOD = { path: '/srv/custom_tools', url: '/custom_tools/' };
+	const KEPT = { path: '/srv/custom_tools', url: '/custom_tools' };
+
+	test('a valid list and an empty value are silent', () => {
+		expect(readRoots(JSON.stringify([GOOD]))).toEqual({ roots: [KEPT], lines: [] });
+		expect(readRoots('  ')).toEqual({ roots: [], lines: [] });
+	});
+
+	test('a value that is not JSON, or not an array, names the key', () => {
+		for (const bad of [`${JSON.stringify([GOOD])},{"path":"/x"}`, JSON.stringify(GOOD)]) {
+			const { roots, lines } = readRoots(bad);
+			expect(roots).toHaveLength(0);
+			expect(lines).toHaveLength(1);
+			expect(lines[0]).toContain(TOOLS_KEY);
+		}
+	});
+
+	test('each dropped entry has its line; the good ones stay', () => {
+		const { roots, lines } = readRoots(
+			JSON.stringify([
+				{ path: '/srv/a', url: 'https://museum.example/a' },
+				GOOD,
+				{ path: '/srv/b' },
+				null,
+				{ path: '/srv/c', url: '//museum.example/c' },
+			]),
+		);
+		expect(roots).toEqual([KEPT]);
+		expect(lines).toHaveLength(4);
+		expect(lines.every((line) => line.includes(TOOLS_KEY))).toBe(true);
+		expect(lines[0]).toContain('entry 1');
+		expect(lines[0]).toContain('https://museum.example/a');
+		expect(lines[1]).toContain('entry 3');
 	});
 });
 
@@ -201,4 +259,65 @@ describe('readPublicationApiV2Url', () => {
 			expect(readV2(bad)).toEqual({ url: null, logged: 1 });
 		}
 	});
+});
+
+describe('a list value the engine cannot read as written is said once, and not echoed', () => {
+	const linesOf = (work: () => void): string[] => {
+		const errors = spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			work();
+			return errors.mock.calls.map((call) => String(call[0]));
+		} finally {
+			errors.mockRestore();
+		}
+	};
+
+	test('readList: broken JSON is cut at its commas, with one line per process', () => {
+		const KEY = 'DEDALO_AR_EXCLUDE_COMPONENTS';
+		const saved = process.env[KEY];
+		try {
+			process.env[KEY] = '["test17","test52"]';
+			expect(linesOf(() => expect(readList(KEY)).toEqual(['test17', 'test52']))).toEqual([]);
+			process.env[KEY] = 'test17, test52';
+			expect(linesOf(() => expect(readList(KEY)).toEqual(['test17', 'test52']))).toEqual([]);
+			process.env[KEY] = '["test17","test52"';
+			const lines = linesOf(() => {
+				readList(KEY);
+				readList(KEY);
+			});
+			expect(lines).toHaveLength(1);
+			expect(lines[0]).toContain(KEY);
+			expect(lines[0]).not.toContain('test17');
+		} finally {
+			if (saved === undefined) delete process.env[KEY];
+			else process.env[KEY] = saved;
+		}
+	});
+
+	test('DEDALO_LANG_EQUIVALENCES: each dropped group and value has its line; the good ones stay', () => {
+		const boot = (value: string) => {
+			const child = Bun.spawnSync(
+				[
+					process.execPath,
+					'-e',
+					"const { config } = await import('./src/config/config.ts'); console.log(JSON.stringify(config.lang.equivalences))",
+				],
+				{
+					cwd: join(import.meta.dir, '..', '..'),
+					env: { ...process.env, DEDALO_LANG_EQUIVALENCES: value },
+					stdout: 'pipe',
+					stderr: 'pipe',
+				},
+			);
+			const lines = child.stderr.toString().split('\n');
+			return {
+				groups: JSON.parse(child.stdout.toString()),
+				said: lines.filter((line) => line.includes('DEDALO_LANG_EQUIVALENCES')),
+			};
+		};
+		expect(boot('[["lg-cat","lg-vlca"]]')).toEqual({ groups: [['lg-cat', 'lg-vlca']], said: [] });
+		const { groups, said } = boot('[["lg-spa"],"lg-eng",["lg-cat","lg-vlca","cat"]]');
+		expect(groups).toEqual([['lg-cat', 'lg-vlca']]);
+		expect(said).toHaveLength(3);
+	}, 60_000);
 });

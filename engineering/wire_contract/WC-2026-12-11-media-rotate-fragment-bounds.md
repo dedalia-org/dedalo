@@ -103,3 +103,18 @@
 - **Reason:** a shared name for different content is a cross-request leak.
 - **Gate reconciliation:** `media_fragment_cut_native` "a cut file is named by its content"
   + the real-cut legs assert the name (span-less location / no `_wm` mutants red).
+
+## Addendum 2026-12-23 — refusals keep their code; a watermark needs a picture; a rotation is all or none (RDA-264/266/280)
+
+- **Shape before:** every refusal of `download_fragment` but `rate.limited` reached the client as
+  500 `media.action_failed`, the codes promised above included. A watermarked cut of an audio-only
+  recording spent the cut and then failed the same way. A rotation or crop that could not rewrite
+  one master (a layered PSD, a multi-page TIFF) rewrote the other tiers and reported a line.
+- **Shape after:** a refusal whose code is public on the wire (`media.invalid_timecode`,
+  `media.invalid_quality`, …) keeps it; an audio-only recording with `watermark: true` is refused
+  before the cut with `media.unsupported_operation`; a rotation that cannot rewrite every master
+  changes no file and answers `media.operation_failed` with a sentence naming the file.
+- **Reason:** a caller cannot act on "the server failed" when the tag is wrong; masters that
+  disagree undo the rotation on the next rebuild.
+- **Gate reconciliation:** `av_component_operations_native`, `media_fragment_cut_native`,
+  `media_master_rotation_native`.

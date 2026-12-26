@@ -38,11 +38,12 @@
 
 import { config } from '../../config/config.ts';
 import { envSnapshot } from '../../config/env.ts';
-import { readString } from '../../config/readers.ts';
 import type { ApiResult } from '../../core/api/response.ts';
 import { isValidTipo } from '../../core/concepts/ontology.ts';
 import type { Rqo } from '../../core/concepts/rqo.ts';
+import { recordAddressOf } from '../../core/concepts/section_id.ts';
 import { DedaloError, ok } from '../../core/errors/index.ts';
+import { DATA_NOLAN } from '../../core/ontology/ontology_tipos.ts';
 import {
 	type AiSpendReservation,
 	chargeAiSpend,
@@ -55,7 +56,7 @@ import {
 } from '../../core/security/permissions.ts';
 import { assertToolGranted } from '../../core/tools/security.ts';
 import { isRagEnabled } from '../api/settings.ts';
-import { assertRagQueryBound } from '../bounds.ts';
+import { assertRagBindable, assertRagQueryBound } from '../bounds.ts';
 import { RESTRICTED_MSG, runAsk } from './ask.ts';
 import {
 	askRuntimeConfigFromEnv,
@@ -68,6 +69,7 @@ import {
 } from './ask_config.ts';
 import { RagCharacterizer } from './characterizer.ts';
 import { defaultOntologyPort, RagConfig } from './config.ts';
+import type { RetrievalReport } from './gated_window.ts';
 import { storedThumbUrl } from './image_source.ts';
 import {
 	buildMultimodalProvider,
@@ -79,7 +81,7 @@ import { ObjectRetrieval, type SimilarityMode } from './object_retrieval.ts';
 import { PassThroughReranker } from './reranker.ts';
 import { type RagSearchHit, retrievePassages, semanticSearch, similarTo } from './retrieval.ts';
 import { buildRoleReader } from './role_reader.ts';
-import type { Candidate } from './types.ts';
+import type { Candidate, RecordLocator } from './types.ts';
 
 /** The slice of the request context the RAG handlers read (structural). */
 interface RagApiContext {
@@ -121,12 +123,11 @@ function queryOption(rqo: Rqo): string {
  */
 function optionScope(options: Record<string, unknown> | undefined): string[] | undefined {
 	const value = options?.section_tipo;
-	if (typeof value === 'string' && value !== '') return [value];
-	if (Array.isArray(value)) {
-		const out = value.filter((x): x is string => typeof x === 'string' && x !== '');
-		if (out.length > 0) return out;
-	}
-	return undefined;
+	const scope = (Array.isArray(value) ? value : [value]).filter(
+		(x): x is string => typeof x === 'string' && x !== '',
+	);
+	for (const sectionTipo of scope) assertRagBindable(sectionTipo);
+	return scope.length > 0 ? scope : undefined;
 }
 
 /**
@@ -146,8 +147,15 @@ function optionGroup(options: Record<string, unknown> | undefined): string | und
  * (`ok` | `agent_context` | `no_grounded_context` | RESTRICTED_MSG) — an
  * extension key, never a failure signal (a refusal is a THROW below).
  */
-function envelope(data: unknown, msg: string, context: RagApiContext): ApiResult {
-	return { status: 200, body: ok(data, { requestId: context.requestId, extend: { msg } }) };
+function envelope(
+	data: unknown,
+	msg: string,
+	context: RagApiContext,
+	report?: RetrievalReport,
+): ApiResult {
+	// `partial: true` only when the row ceiling cut the answer short (gated_window.ts).
+	const extend = report?.partial === true ? { msg, partial: true } : { msg };
+	return { status: 200, body: ok(data, { requestId: context.requestId, extend }) };
 }
 
 /**
@@ -179,15 +187,19 @@ async function recordSearch(rqo: Rqo, context: RagApiContext): Promise<ApiResult
 	const principal = await resolveCaller(context);
 	if (principal === null) return noPrincipal();
 	const query = queryOption(rqo);
+	const scope = optionScope(rqo.options);
 	await chargeAiSpend(principal, { door: 'dd_rag_api.semantic_search', embeds: 1 });
+	const report: RetrievalReport = { partial: false };
 	const hits = await semanticSearch(
 		principal,
 		query,
 		clampTopK(rqo.options?.limit),
-		optionScope(rqo.options),
+		scope,
 		optionGroup(rqo.options),
+		undefined,
+		report,
 	);
-	return envelope(hits, 'ok', context);
+	return envelope(hits, 'ok', context, report);
 }
 
 /** retrieve / get_agent_context (shared passage-shape response). */
@@ -201,15 +213,19 @@ async function passageSearch(
 	const principal = await resolveCaller(context);
 	if (principal === null) return noPrincipal();
 	const query = queryOption(rqo);
+	const scope = optionScope(rqo.options);
 	await chargeAiSpend(principal, { door, embeds: 1 });
+	const report: RetrievalReport = { partial: false };
 	const passages = await retrievePassages(
 		principal,
 		query,
 		clampTopK(rqo.options?.limit),
-		optionScope(rqo.options),
+		scope,
 		optionGroup(rqo.options),
+		undefined,
+		report,
 	);
-	return envelope(passages, msg, context);
+	return envelope(passages, msg, context, report);
 }
 
 /**
@@ -235,17 +251,26 @@ async function neighbourScope(
 	return tipos;
 }
 
+/**
+ * The SEED of every seeded action: a tipo and a record address the vector store can bind
+ * (RDA-791). A NUL, or an id no int4 column holds, answered the driver's untyped 500.
+ */
+function readSeed(options: Record<string, unknown> | undefined): RecordLocator {
+	const sectionTipo = optionString(options, 'section_tipo');
+	const sectionId = recordAddressOf(options?.section_id);
+	if (!isValidTipo(sectionTipo) || sectionId === null) {
+		return badRequest('Missing or invalid seed (section_tipo, section_id)');
+	}
+	return { sectionTipo, sectionId };
+}
+
 /** similar_to (records similar to a seed). */
 async function similarToAction(rqo: Rqo, context: RagApiContext): Promise<ApiResult> {
 	if (!isRagEnabled()) return disabled();
 	const principal = await resolveCaller(context);
 	if (principal === null) return noPrincipal();
-	const sectionTipo = optionString(rqo.options, 'section_tipo');
-	const sectionIdRaw = rqo.options?.section_id;
-	const sectionId = typeof sectionIdRaw === 'number' ? sectionIdRaw : Number(sectionIdRaw);
-	if (sectionTipo === '' || !Number.isFinite(sectionId) || sectionId < 1) {
-		return badRequest('Missing or invalid seed (section_tipo, section_id)');
-	}
+	const { sectionTipo, sectionId } = readSeed(rqo.options);
+	const report: RetrievalReport = { partial: false };
 	const hits: RagSearchHit[] = await similarTo(
 		principal,
 		sectionTipo,
@@ -253,8 +278,9 @@ async function similarToAction(rqo: Rqo, context: RagApiContext): Promise<ApiRes
 		clampTopK(rqo.options?.limit),
 		await neighbourScope(rqo.options, sectionTipo),
 		optionGroup(rqo.options),
+		report,
 	);
-	return envelope(hits, 'ok', context);
+	return envelope(hits, 'ok', context, report);
 }
 
 /**
@@ -429,17 +455,6 @@ const mediaDisabled = (): never => {
 	throw new DedaloError('rag.media_disabled');
 };
 
-function readSeed(options: Record<string, unknown> | undefined): {
-	sectionTipo: string;
-	sectionId: number;
-} | null {
-	const sectionTipo = optionString(options, 'section_tipo');
-	const raw = options?.section_id;
-	const sectionId = typeof raw === 'number' ? raw : Number(raw);
-	if (sectionTipo === '' || !Number.isFinite(sectionId) || sectionId < 1) return null;
-	return { sectionTipo, sectionId };
-}
-
 /**
  * Candidate → API object shape (similarity = 1 - distance, view from chunk_meta,
  * thumb DERIVED from the stored identity — image_source.storedThumbUrl).
@@ -482,7 +497,6 @@ async function similarObjectsAction(rqo: Rqo, context: RagApiContext): Promise<A
 	const principal = await resolveCaller(context);
 	if (principal === null) return noPrincipal();
 	const seed = readSeed(rqo.options);
-	if (seed === null) return badRequest('Missing or invalid seed (section_tipo, section_id)');
 
 	const scope = await neighbourScope(rqo.options, seed.sectionTipo);
 	// The request may name a mode; when it does not, the installation's default
@@ -497,15 +511,18 @@ async function similarObjectsAction(rqo: Rqo, context: RagApiContext): Promise<A
 				? 'hybrid'
 				: 'visual';
 	const view = optionString(rqo.options, 'view') || null;
+	if (view !== null) assertRagBindable(view);
 	const nearDup = rqo.options?.near_duplicate === true ? stack.cfg.nearDuplicateSimilarity : null;
+	const report: RetrievalReport = { partial: false };
 	const hits = await stack.objectRetrieval.findSimilarObjects(principal, seed, {
 		sectionTipos: scope,
 		mode,
 		view,
 		topK: clampTopK(rqo.options?.limit),
 		minSimilarity: nearDup,
+		report,
 	});
-	return envelope(hits.map(shapeObject), 'ok', context);
+	return envelope(hits.map(shapeObject), 'ok', context, report);
 }
 
 /** search_by_text_image — a text query into the image space (joint tower). */
@@ -517,11 +534,13 @@ async function searchByTextImageAction(rqo: Rqo, context: RagApiContext): Promis
 	if (principal === null) return noPrincipal();
 	const query = queryOption(rqo);
 	await chargeAiSpend(principal, { door: 'dd_rag_api.search_by_text_image', embeds: 1 });
+	const report: RetrievalReport = { partial: false };
 	const hits = await stack.objectRetrieval.searchByTextImage(principal, query, {
 		sectionTipos: optionScope(rqo.options) ?? [],
 		topK: clampTopK(rqo.options?.limit),
+		report,
 	});
-	return envelope(hits.map(shapeObject), 'ok', context);
+	return envelope(hits.map(shapeObject), 'ok', context, report);
 }
 
 /** characterize_object — neighbour-aggregated typology/period proposals (no LLM). */
@@ -532,7 +551,6 @@ async function characterizeObjectAction(rqo: Rqo, context: RagApiContext): Promi
 	const principal = await resolveCaller(context);
 	if (principal === null) return noPrincipal();
 	const seed = readSeed(rqo.options);
-	if (seed === null) return badRequest('Missing or invalid seed (section_tipo, section_id)');
 
 	// The SAME bug the rsc92 picker fix killed in core/resolve/component_data.ts (2026-07-09):
 	// 'APPLICATION_LANGS' is not a key this engine has — nothing sets it, the installer never
@@ -540,14 +558,13 @@ async function characterizeObjectAction(rqo: Rqo, context: RagApiContext): Promi
 	// DEDALO_APPLICATION_LANGS and it is a JSON MAP, so a CSV split of it produces garbage.
 	// The read therefore ALWAYS fell through to a hardcoded 'lg-spa,lg-cat,lg-eng' literal —
 	// i.e. any install whose languages are not Spanish/Catalan/English was silently indexed
-	// and searched in the wrong ones. These are DATA languages (they pair with DEDALO_DATA_NOLAN), so
+	// and searched in the wrong ones. These are DATA languages (they pair with DATA_NOLAN), so
 	// they come from config, like every other language list (owner rule, 2026-07-09).
 	const langs = config.menu.projectsDefaultLangs;
-	const nolan = readString('DEDALO_DATA_NOLAN');
 	const characterizer = new RagCharacterizer({
 		config: new RagConfig(defaultOntologyPort()),
 		objectRetrieval: stack.objectRetrieval,
-		roleReader: buildRoleReader(langs, nolan),
+		roleReader: buildRoleReader(langs, DATA_NOLAN),
 	});
 	const result = await characterizer.characterize(principal, seed, {
 		topK: stack.cfg.characterizeTopK,

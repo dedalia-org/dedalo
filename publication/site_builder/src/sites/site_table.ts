@@ -47,8 +47,8 @@ import { hasDrifted, parseStamp } from '../provision/hash';
 import {
   DOMAIN_PATTERN,
   INSTANCE_PATTERN,
-  SURFACES,
   isStrictlyWithin,
+  SURFACES,
   type Surface,
   type SurfacePaths,
 } from '../provision/layout';

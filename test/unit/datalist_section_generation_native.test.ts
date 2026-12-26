@@ -397,10 +397,13 @@ describe('RCZ-089: the datalist memo is gated on its own sections', () => {
 		const computed = structuredClone(CANDIDATE_PROPERTIES);
 		const leaf = computed.source.request_config[0]?.sqo.fixed_filter[0]?.value[0] as {
 			q: unknown;
+			q_operator?: string;
 			path: { section_tipo: string; component_tipo: string }[];
 		};
 		leaf.path = [{ section_tipo: H, component_tipo: HX }];
-		leaf.q = [{ section_tipo: A, section_id: '1' }];
+		// an index answers existence only: a value is refused (leaf_law.ts)
+		leaf.q = null;
+		leaf.q_operator = '*';
 		const during = await buildWhile('zzdlgen10a', () => fireSaveEvent(UNRELATED), computed);
 		expect(during.rounds).toBeGreaterThan(1); // FLOOR: writes landed inside the build
 		expect(during.memoized).toBe(false);

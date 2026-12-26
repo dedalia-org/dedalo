@@ -187,7 +187,7 @@ Apache has no such subtlety: an `Alias` maps the URL onto `MEDIA_PATH` directly.
 | response buffering | **off** on the API location | the assistant chat (SSE), diffusion progress and NDJSON exports stall or die |
 | request rate | **`limit_req` per source address** (nginx): 20 requests a second, burst 40, on the API; 100 a second, burst 100, on multipart uploads. Each location counts every request against one zone keyed by the source address, whatever headers it carries. **Apache sites have no request-rate ceiling**: `mod_ratelimit` limits bandwidth, not requests. If you need one on Apache, put a rate limiter in front (a load balancer, or a module such as `mod_qos` that you configure and test yourself) | nothing bounds how fast one source may call the API; the engine's login throttle is per account |
 | max request body | **the engine's caps + headroom, split by request**: an API multipart upload (one chunk) `SERVER_MAX_BODY_BYTES` + headroom (288 MiB with the defaults), everything else `SERVER_MAX_JSON_BODY_AUTH_BYTES` + headroom (9 MiB). The installer derives both from the instance's `private/.env` when it plans the install; the `deploy/` files carry the defaults. The installer records the limits it wrote as `DEDALO_PROXY_BODY_LIMITS`, and the Maintenance **Check config** card reports a mismatch and names the limit to set (the new value + an eighth, at least 1 MiB). A cap raised later on a production instance has ONE path: the installer's `--refresh-units` (as root) re-renders the site, that record and the install record together from `private/.env`, then restart the instance. On the Docker stack, raise the nginx limit and set the record in `.dedalo.env`. On Apache, `LimitRequestBody` is **not** applied to a proxied request: the sites refuse the declared `Content-Length` with mod_rewrite instead | too low: every upload fails with `413` (nginx's default is 1 MB; the client uploads in ~4 MB chunks). Too high: an oversized body reaches the engine, which then has to refuse it itself |
-| `TRUSTED_PROXY_HOPS` | **the number of proxies that append `X-Forwarded-For`** (default `1`) | the login throttle keys on the wrong address |
+| `TRUSTED_PROXY_HOPS` | **the number of proxies that append `X-Forwarded-For`** (default `1`). On nginx, every location that proxies to the engine must write the header, not only the API | the login throttle keys on the wrong address; a location that does not write it lets the client choose the address in the audit records |
 | `open_file_cache` | **off** on the media locations | unpublishing a record does not take effect until the cache expires |
 | socket permissions | the engine sets the socket to `0660`: its own account and the socket's group. `UMask=0007` in the unit; on nginx, the web server's user in the instance group; on Apache, the instance's backend `dedalo-web@<i>` running as `dw_<i>` (the host's Apache account joins **no** instance group). `SERVER_UNIX_SOCKET_GROUP` names another group when the proxy runs in one; it must exist and hold the engine's account, or the server refuses to start | `502` on every request — connecting to a unix socket needs **write** permission on it. On Apache, check `systemctl status dedalo-web@<i>` first; never add the host's account to the group |
 | `TRUSTED_PROXY_TRANSPORT` / `TRUSTED_PROXY_ADDRESSES` | `socket` (default): the engine believes `X-Forwarded-For` only over its unix socket, and only when no other account can open it. `tcp` (a proxy in front of `SERVER_TCP_PORT`): list the proxy's addresses in `TRUSTED_PROXY_ADDRESSES`; the header is believed only from them, and with none listed the server refuses to start | a peer the engine believes can write any address into the header: it escapes the per-address login limit and puts that address in the audit records. The start-up log names a socket whose header is not believed |
@@ -207,9 +207,10 @@ curl --fail https://dedalo.example.org/health
 curl -I https://dedalo.example.org/dedalo/core/page/
 
 # A media file honours Range (206 — proof that nothing is in the byte path). With the gate on,
-# an unpublished file is 404 to an anonymous request: send your session cookie (copy it from
-# the browser after logging in).
-curl -I -H 'Range: bytes=0-99' -H 'Cookie: <your session cookie>' https://dedalo.example.org/dedalo/media/image/thumb/<a-real-file>.jpg
+# an unpublished file is 404 to an anonymous request: send the media cookie. It is not the
+# session cookie. After logging in, copy the value of dedalo_media_auth from the browser's
+# developer tools (Application > Cookies).
+curl -I -H 'Range: bytes=0-99' -H 'Cookie: dedalo_media_auth=<value>' https://dedalo.example.org/dedalo/media/image/thumb/<a-real-file>.jpg
 
 # A name no site declares reaches no instance (nginx's catch-all refuses the handshake; Apache answers 421).
 curl -sk -o /dev/null -w '%{http_code}\n' --resolve unknown.invalid:443:127.0.0.1 https://unknown.invalid/
@@ -226,7 +227,7 @@ A host [installed by hand](manual_install.md) writes the installer's own site fi
 
 `deploy/nginx.conf` is for a **host's** nginx: it includes root's copy of the media rules from `/etc/nginx/dedalo/`, which no container mounts. The [docker stack](docker.md) serves a different file. By default this is `deploy/nginx.docker.conf`, which `scripts/reference_docker_site.ts` generates from the installer's own renderer (gate: `reference_docker_site_tripwire`). The installer writes its own render of it, `deploy/nginx.docker.generated.conf`. Both read only what `docker-compose.yml` mounts: the rules the engine writes into the media volume, and the served pair in `deploy/certs/served/` at `/etc/dedalo/certs`.
 
-Both samples include **root's copy** of the media rules, never the files the engine writes into `MEDIA_PATH` ([The media rules: root's own copy](#the-media-rules-roots-own-copy)). Install `deploy/dedalo-media-rules.sh` as a root-owned file (`/usr/local/sbin/dedalo-media-rules.sh` below), then render the copy before the site's first test, and again after every change of the media access mode (add `--require-source` to every render after the engine's first boot, so a missing generated file is refused instead of replacing the gate with the hardening alone). It renders even before the engine's first boot: with no generated file it writes the hardening alone, which the site can include.
+Both samples include **root's copy** of the media rules, never the files the engine writes into `MEDIA_PATH` ([The media rules: root's own copy](#the-media-rules-roots-own-copy)). Install `deploy/dedalo-media-rules.sh` as a root-owned file (`/usr/local/sbin/dedalo-media-rules.sh` below), then render the copy before the site's first test, and again after every change of the media access mode and after every update, with the new release's script ([Upgrading](upgrading.md#a-host-set-up-by-hand)) (add `--require-source` to every render after the engine's first boot, so a missing generated file is refused instead of replacing the gate with the hardening alone). It renders even before the engine's first boot: with no generated file it writes the hardening alone, which the site can include.
 
 ```shell
 sudo install -d -o root -g root -m 0755 /etc/nginx/dedalo
@@ -258,7 +259,9 @@ limit_req_zone $binary_remote_addr zone=dedalo_upload:10m rate=100r/s;
 server {
 	listen 80;
 	server_name dedalo.example.org;
-	return 301 https://$host$request_uri;
+	# Your own address, never the Host the client sent. An unknown name is the
+	# default site's: see "The catch-all site" above.
+	return 301 https://dedalo.example.org$request_uri;
 }
 
 server {
@@ -291,6 +294,13 @@ server {
 	include /etc/nginx/dedalo/dedalo/media_protection.conf;
 	open_file_cache off;            # a stat() cache delays an unpublish
 
+	# EVERY request to the engine carries the client's real address, written here over
+	# whatever the client sent: the engine records it (a downloaded export, a login). A
+	# location that sets a proxy header of its own inherits none of these — repeat them there.
+	proxy_set_header Host              $host;
+	proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+	proxy_set_header X-Forwarded-Proto $scheme;
+
 	# Liveness probe. The engine serves its health check at the ORIGIN ROOT
 	# `/health`. The watchdog hits it over the unix socket, but the browser-facing
 	# system_info maintenance widget probes it over HTTP too, so it must be
@@ -299,7 +309,6 @@ server {
 	location = /health {
 		proxy_pass http://dedalo_ts;
 		proxy_http_version 1.1;
-		proxy_set_header Host $host;
 	}
 
 	# API + dynamic routes. A regex location outranks every prefix location, so
@@ -358,7 +367,6 @@ server {
 	location ~ "^/dedalo/(?!media/)(?:[^/]+/)*(?:[^/]*\.x?html?)?$" {
 		proxy_pass http://dedalo_ts;
 		proxy_http_version 1.1;
-		proxy_set_header Host $host;
 	}
 
 	# Client static files. Served IN PLACE (not content-hashed) — they must
@@ -399,13 +407,7 @@ server {
     nginx: [emerg] pcre2_compile() failed: missing closing parenthesis in "^/dedalo/media/(?:…"
     ```
 
-    Files generated before 2026-07-12 were written unquoted, and the file is only rewritten when its embedded `# config-hash:` line stops matching the current configuration. If you see this error, wrap that one regex in double quotes; quoting does not change the hash, so the edit survives:
-
-    ```nginx title="fix"
-    location ~ "^/dedalo/media/(?:av/404|…)…$" {
-    ```
-
-    If you copy the rules into a hand-written config, keep the quotes.
+    This release never writes it unquoted, so the error means that nginx reads an old or hand-edited copy. Do not edit the rules: the engine compares each generated file whole and rewrites any difference at its next boot or login. Start the engine once, refresh root's copy with `dedalo-media-rules.sh` ([the command](production.md#changing-the-media-access-mode)), and the script tests and reloads nginx.
 
 ### Apache
 
@@ -419,7 +421,7 @@ Read the backend before you change it: in `mod_proxy` and `mod_alias` the first 
 
 - The proxy secret: the `Include` of the secret file before the first route of the backend, and the host site's `Include` of its own side. Without them any account on the host reaches the instance through its port.
 - `AllowOverride None` on every directory, with the media gate an `Include` of root's copy. A `.htaccess` the instance writes into its media tree is never read, so it can neither open the gate nor switch CGI or symbolic links back on.
-- `Options -Indexes -ExecCGI -FollowSymLinks +SymLinksIfOwnerMatch` on the media and client trees.
+- `Options -Indexes -ExecCGI -FollowSymLinks +SymLinksIfOwnerMatch` on the media and client trees (nginx: `disable_symlinks if_not_owner`). A media folder linked to another disk is served only when the link belongs to the account its target belongs to: a link root made answers 403 ([Backup of media files](../administration/backup.md#backup-of-media-files)).
 - The `ProxyPassMatch` line that sends the app page and every HTML document to the engine, for its `Content-Security-Policy`.
 
 Serving audiovisual fragments by time range needs an extra Apache module; nginx has the equivalent built in. See [H.264 streaming module](install_h264_module.md).

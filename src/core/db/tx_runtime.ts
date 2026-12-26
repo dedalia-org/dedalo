@@ -41,6 +41,7 @@ import {
 	templateText,
 	typedFailure,
 	typedMaintenanceLockWait,
+	unstorableTextFailure,
 	withoutStatementTerminator,
 } from './statement_policy.ts';
 
@@ -464,6 +465,11 @@ const deferredActionStore = new AsyncLocalStorage<DeferredActionQueue>();
 interface CommitActionQueue {
 	preDrain: Array<() => void>;
 	actions: Array<() => void | Promise<void>>;
+	/**
+	 * Run ONCE after every action, whatever the savepoints undid (registerCommitTail):
+	 * each closes over what the actions left, and finds nothing to do when they left nothing.
+	 */
+	tail: Map<symbol, () => void | Promise<void>>;
 	/** True once the queue's fate is decided — late registrations must be run
 	 * by the caller itself (registerCommitAction returns false). */
 	closed: boolean;
@@ -514,6 +520,21 @@ export function registerCommitActionOnce(key: symbol, action: () => void | Promi
 	if (held !== undefined && queue.actions[held.index] === held.action) return true;
 	queue.actions.push(action);
 	memo?.set(key, { action, index: queue.actions.length - 1 } satisfies QueuedOnce);
+	return true;
+}
+
+/**
+ * Queue `action` to run once, after EVERY commit action of the transaction has
+ * run (one per `key`; the first registration stands). It carries no state of its
+ * own: a savepoint rollback does not withdraw it, so it must be a no-op when the
+ * actions before it left nothing — the obligation ledger hands the operation's
+ * deferred recomputes to ONE background job here. False: no transaction, or a
+ * closed lane.
+ */
+export function registerCommitTail(key: symbol, action: () => void | Promise<void>): boolean {
+	const queue = commitActionStore.getStore();
+	if (queue === undefined || queue.closed) return false;
+	if (!queue.tail.has(key)) queue.tail.set(key, action);
 	return true;
 }
 
@@ -683,7 +704,8 @@ function refusedMember(property: PropertyKey): () => never {
  * through the query tap. Inside `withUnboundedStatements` it reserves from the
  * maintenance pool. The reserved lane is caller-owned: session SET is allowed
  * there, and a 57014 on it is never typed (install/db/migrate.ts reads the raw
- * errno to tell a stopped online run).
+ * errno to tell a stopped online run); text the database cannot store is the
+ * typed 400 of every lane (RDA-628: an export's selection runs here).
  *
  * Reserving INSIDE an ambient transaction is refused: a second connection sees
  * none of the transaction's uncommitted writes, so the caller would silently
@@ -734,7 +756,7 @@ function wrapReservedForTap(
 ): SQL {
 	const stale = (error: unknown): never => {
 		noteStaleStatement(error, owner);
-		throw error;
+		throw unstorableTextFailure(error, 'reserved') ?? error;
 	};
 	return new Proxy(reserved, {
 		apply(_target, _thisArg, argumentsList) {
@@ -817,7 +839,7 @@ async function drainCommitActions(commitQueue: CommitActionQueue): Promise<void>
 			reportDegraded('tx_runtime', 'commit_predrain_mark_failed', error);
 		}
 	}
-	for (const action of commitQueue.actions) {
+	for (const action of [...commitQueue.actions, ...commitQueue.tail.values()]) {
 		try {
 			await runOutsideRequestBudget(action);
 		} catch (error) {
@@ -838,7 +860,12 @@ export async function withTransaction<T>(
 	}
 	const lane = currentPoolLane();
 	const queue: DeferredActionQueue = { actions: [], closed: false };
-	const commitQueue: CommitActionQueue = { preDrain: [], actions: [], closed: false };
+	const commitQueue: CommitActionQueue = {
+		preDrain: [],
+		actions: [],
+		tail: new Map(),
+		closed: false,
+	};
 	let handle: TransactionHandle | null = null;
 	// COMMIT means pool.begin RESOLVED (Bun issues the COMMIT before resolving;
 	// a thrown work callback or a failed COMMIT both reject) — the flag decides

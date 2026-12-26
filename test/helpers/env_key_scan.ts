@@ -53,8 +53,8 @@ const KEY_CALL = /([a-zA-Z_]\w*)\s*\(\s*'([A-Z][A-Z0-9_]{2,})'/g;
  */
 const NOT_ENV_KEYS = new Set([
 	'GMT', // date formatting
-	'NFC', // unicode normalization form (media/path.ts foldStem)
-	'NFD', // unicode normalization form
+	'ALLOW', // an action of `ufw status` (src/core/install/host/firewall.ts)
+	'NFD', // unicode normalization form (concepts/file_name_fold.ts)
 	'SIGINT', // signal names
 	'SIGTERM',
 	'SIGKILL',
@@ -73,6 +73,9 @@ const NOT_ENV_KEYS = new Set([
 	// An Activity ACTION name (dd42 'SAVE'), passed as the first argument of
 	// password_reset.ts logResetActivity('SAVE', …). A log row's verb, not a setting.
 	'SAVE',
+	// A TLS failure CODE of the runtime, looked up in a list of an error's codes
+	// (src/core/ontology/master_failure.ts `includes(…)`). Never a setting.
+	'UNSUPPORTED_CONSTRAINT_TYPE',
 ]);
 
 /**

@@ -10,9 +10,8 @@
     "is_media": false,
     "modes": ["edit","list","tm","search"],
     "default_tools" : [
-        "tool_time_machine",
-        "tool_replace_component_data",
-        "tool_add_component_data"
+        "tool_propagate_component_data",
+        "tool_time_machine"
     ],
     "render_views" :[
         {
@@ -28,10 +27,8 @@
             "mode"    : "list"
         }
     ],
-    "data": "object",
-    "sample_data": {
-        "lg-nolan":[5.27]
-    },
+    "data": "array of items",
+    "sample_data": [{"id": 1, "value": 5.27}],
     "value": "array of numbers",
     "sample_value": [4,-25,7.89]
 }
@@ -68,7 +65,7 @@
 **Default precision:** `2` (when `type` is `float`)
 **Decimal separator (storage):** always `.` (a different *input* separator is an import-time concern only; see below)
 
-### Storage shape inside the matrix `data` column
+### Storage shape inside the matrix `number` column
 
 `component_number` writes to the matrix column **`number`** (its descriptor at `src/core/components/component_number/descriptor.ts` declares `column: 'number'`; no `classSupportsTranslation` flag, matching the non-translatable behaviour). Inside that column the value is keyed by the component `tipo`, and each item is a v7 value object `{id, value}` (no `lang` key is added because the component is non-translatable). It resolves through the same generic `src/core/resolve/component_data.ts` every literal component uses; see `src/core/components/component_number/samples/` for the verified wire shapes:
 
@@ -85,7 +82,7 @@
 
 `value` always holds the unformatted numeric literal. The decimal point is `.` and there is **no** thousand separator in storage. Internationalized display (e.g. the Spanish/French `1.234,56` for the stored `1234.56`) is applied only in the render/view layer, never persisted.
 
-When the component is instantiated it reads its data through its section and works only on the `lg-nolan` partition (the only one a number has).
+When the component is instantiated it reads its data through its section. The items carry no language.
 
 !!! info "Legacy lang-keyed export shape"
     Raw exports and ontology prior to the v7 dataframe normalization may present the value as a flat lang-keyed object:
@@ -195,7 +192,7 @@ Notes from the source:
 - `tm` (Time Machine) is rendered with the **same** renderer as `list` (`render_list`), read-only.
 - The CSS (`css/component_number.less`) only defines styling for `view_default` and `view_line`; `mini`/`text`/`print` reuse shared/default rules.
 - Edit views render one `<input type="text">` per value inside `content_value`; input is sanitized live by `clean_value()` (commas → dots, strips non-numeric chars) and finalized by `fix_number_format()` on `change`. The `+` button adds a value; the per-row remove button deletes one.
-- **Search** allows a single input (only one value), preserves the between operator `...`, and does **not** apply `fix_number_format` so range expressions survive.
+- **Search** allows a single input (only one value). It turns commas into dots and drops only the characters that no search operator uses (see below), so ranges with negative sides (`-10...-5`) and comparison signs stay as typed.
 
 ### Search operators
 
@@ -208,10 +205,14 @@ Server-side the filter is turned into SQL by `src/core/search/builders/builder_n
 | `value1...value2` | between (inclusive range), e.g. `10...20`: one single value of the record must lie in the range |
 | `value1...` | open range: the record has a value greater than or equal to `value1`, e.g. `5...` |
 | `...value2` | open range: the record has a value less than or equal to `value2` (negative values included), e.g. `...5` |
-| `...` | with no number on either side: an empty input, no filter is applied |
+| `...` | with nothing on either side: an empty input, no filter is applied |
 | `>=` / `<=` / `>` / `<` | comparison |
 | `!=42` | different: the record has a value and none of its values is `42` (the rest after `!=` reads with the same grammar, so `!=1...5` is "not between"). A record without a value does not match. Before 2026-09-29 this searched `= 0`. |
-| `42` (no operator) | equality |
+| `42`, `=42`, `==42` | equality |
+
+Text that is no number (`roma`, `>=x`, `1.000,5`, a side of a range) is refused with a message that quotes it; it is
+never searched as `0`. The exception is the quick search of a relation field, which sends one text to every field of
+the target: there a number field simply matches nothing and the other fields answer.
 
 ## Import / export model
 
@@ -240,8 +241,8 @@ See the full import definition in [importing_data.md → Numbers](../../using/im
 
 ## Notes
 
-- **Persistence path.** The generic TS save engine (`src/core/section/record/save_component.ts`) writes the component's item array to the section's matrix row; saves are refused in `search`/`tm` modes. Time Machine rows are written after a successful save.
+- **Persistence path.** The generic TS save engine (`src/core/section/record/save_component.ts`) writes the component's item array to the section's matrix row. The client sends no save from a search or Time Machine view; the server does not look at the request's `mode`, so a save that reaches it for a real record is written. Time Machine rows are written after a successful save.
 - **Sortable.** Lists can be ordered by a `component_number` column. `resolveSortable()` (`src/core/resolve/structure_context.ts`) defaults every model to sortable and only a specific set of descriptors opt out (`component_number`'s descriptor is not one of them), so a list can order by the numeric value in the matrix `number` column.
 - **Default tools.** Toolbar tools are supplied as read-only `context` entries. Real instances commonly carry `tool_propagate_component_data` and `tool_time_machine` (see `samples/context.json`); no `tool_lang` (non-translatable).
-- **Observers / observables.** No number-specific observer logic; configured in ontology `properties` like any other component, and driven entirely by the copied client (no TS-server observer dispatch exists).
+- **Observers / observables.** No number-specific observer logic; configured in ontology `properties` like any other component. An observer whose `observe` entry has a `server` block is recomputed by the engine after every write of the number (a save, an import, a tool, a Time Machine restore); one with only a `client` block reacts in the browser. See [Observers](../system/observers.md).
 - **Related components:** [component_input_text](component_input_text.md) (numeric-looking codes/identifiers), [component_date](component_date.md) (years and time), [component_select](component_select.md) / [component_radio_button](component_radio_button.md) (fixed numeric choices), [component_dataframe](component_dataframe.md) (uncertainty/qualifier framing of each value).

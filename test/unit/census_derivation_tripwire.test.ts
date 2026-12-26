@@ -309,8 +309,6 @@ const FLOORLESS_WALK_BASELINE: Readonly<Record<string, string>> = {
 		'DEBT: the recursive `readdirSync` walk is never floored.',
 	'test/unit/diffusion_boundaries.test.ts': 'DEBT: the src/ boundary glob is never floored.',
 	'test/unit/import_scc_tripwire.test.ts': 'DEBT: the src/ + tools/ import walk is never floored.',
-	'test/unit/info_widget_registry_tripwire.test.ts':
-		'DEBT: the two widget-directory walks are never floored (the 11 floor is on the registry).',
 	'test/unit/local_db_stores_tripwire.test.ts':
 		'DEBT: the `readdirSync` store walk is never floored.',
 	'test/unit/media_job_target_tripwire.test.ts':
@@ -323,8 +321,8 @@ const FLOORLESS_WALK_BASELINE: Readonly<Record<string, string>> = {
 		'DEBT: the recursive `readdirSync` walk is never floored (floors are on exemptions).',
 };
 
-/** The floorless baseline's exact size — it only shrinks (28 → 21 → 19 → 18, RCZ-273). */
-const FLOORLESS_WALK_COUNT = 15;
+/** The floorless baseline's exact size — it only shrinks (28 → 21 → 19 → 18, RCZ-273; now 14). */
+const FLOORLESS_WALK_COUNT = 14;
 
 /**
  * GATES THAT CHOOSE A WALK ROOT — by a derivation call of their own, or by the
@@ -359,13 +357,13 @@ const PRIVATE_ROOT_WALKERS: Readonly<Record<string, string>> = {
 	'test/unit/build_context_secret_tripwire.test.ts':
 		'ROOTS: `.` ×3; `deploy` — `git ls-files` over the whole index, the deploy/ tree, and a scratch build-context tree that resolves to no repo directory.',
 	'test/unit/bulk_process_id_tripwire.test.ts':
-		'ROOTS: `src` `tools`; `tools` — the bulk-door walk; the background tools’ server trees.',
+		'ROOTS: `src` `tools`; `src/core/media/ingest`; `tools` — the bulk-door walk; the media ingest’s record writes (RDA-602); the background tools’ server trees.',
 	'test/unit/catalog_behaviour_tripwire.test.ts':
 		'ROOTS: `client` `src` `tools` — PRODUCTION_ROOTS.',
 	'test/unit/census_derivation_tripwire.test.ts':
 		'ROOTS: `.` ×2 — this gate: `git ls-files` for the tracked-directory set every written root is checked against.',
 	'test/unit/ci_workflow_tripwire.test.ts':
-		'ROOTS: `.`; `.github/workflows`; `.github/workflows-selfhosted`; `scripts` `test`; `scripts/ci` — `git ls-files` over the whole index is rule 20 (a gitleaks allowlist path must match <=1 tracked file); `scripts/ci` is the exec-bit leg (`git ls-files -s -- scripts/ci/*.sh`, the index modes).',
+		'ROOTS: `.` ×2; `.github/workflows`; `.github/workflows-selfhosted`; `scripts` `test`; `scripts/ci` — `git ls-files` over the whole index is rule 20 (a gitleaks allowlist path must match <=1 tracked file) and the secret-scan leg (no tracked `.gitleaksignore`); `scripts/ci` is the exec-bit leg (`git ls-files -s -- scripts/ci/*.sh`, the index modes).',
 	'test/unit/client_caller_chain_tripwire.test.ts': 'ROOTS: `client/dedalo/core` `tools`.',
 	'test/unit/client_error_contract_tripwire.test.ts':
 		"ROOTS: `client/dedalo` `tools` ×3; `src` — browser JS: the corpus scan and the `git ls-files` totality check are both fed the census SCAN_ROOTS (whole trees, `**/*.js` — the retired `*/js/**` sub-path left nine tracked tool files outside, GATE-31); the third site is the shared lister's own scan reached through them; `src` is the stray-browser-JS detector.",
@@ -377,7 +375,7 @@ const PRIVATE_ROOT_WALKERS: Readonly<Record<string, string>> = {
 		'NO-ROOT: [opaque: 1] readdirSync lists a scratch media directory the test itself created.',
 	'test/unit/coex_tag_tripwire.test.ts': 'ROOTS: `src` `tools` — one brace glob.',
 	'test/unit/comment_doc_path_tripwire.test.ts':
-		'ROOTS: `client` `scripts` `tools` — the three trees whose comments are scanned; the ROOTS constant there is where a cited path may EXIST, not what is walked.',
+		'ROOTS: `.` `deploy` `install/db`; `client` `scripts` `tools` — the operator files (the compose files and the Dockerfile at the root, deploy/, the SQL of install/db) and the three code trees whose comments are scanned; the ROOTS constant there is where a cited path may EXIST, not what is walked.',
 	'test/unit/component_teardown_tripwire.test.ts':
 		'ROOTS: `client` `tools` — through `git ls-files`, tracked browser JS only.',
 	'test/unit/compose_invocation_tripwire.test.ts': 'ROOTS: `deploy`; `docs/install`.',
@@ -391,7 +389,7 @@ const PRIVATE_ROOT_WALKERS: Readonly<Record<string, string>> = {
 	'test/unit/dependency_integrity_tripwire.test.ts':
 		'ROOTS: `.` — `git ls-files` for every tracked package.json; the committed third-party census is the shared lister scripts/lib/third_party_census.ts (registered below), and the scratch trees the positive controls build resolve to no repo directory.',
 	'test/unit/deploy_env_contract_tripwire.test.ts':
-		'ROOTS: `.`; `deploy` ×2 — the compose stacks at the repo root (leg G, by pattern), the deploy/ units and scripts (legs A-F), and the recursive deploy/** walk leg G reads for mirrors.',
+		'ROOTS: `.`; `deploy` — the compose stacks at the repo root (leg G, by pattern), and the one recursive deploy/** walk every other leg reads.',
 	'test/unit/diffusion_boundaries.test.ts': 'ROOTS: `src`.',
 	'test/unit/diffusion_queue_stream_tripwire.test.ts':
 		'ROOTS: `client/dedalo/core/area_maintenance`; `client/dedalo/core/area_maintenance/widgets` — the area JS, and the widget LESS one level down.',
@@ -423,7 +421,7 @@ const PRIVATE_ROOT_WALKERS: Readonly<Record<string, string>> = {
 		'ROOTS: `src` `tools` `publication` — SCAN_GLOBS: src/**, tools/*/server/**, publication/*/src/** (non-test .ts).',
 	'test/unit/import_scc_tripwire.test.ts': 'ROOTS: `src` `tools` — servers.',
 	'test/unit/info_widget_registry_tripwire.test.ts':
-		'ROOTS: `client/dedalo` `client/dedalo/core/widgets` ×2; `src` `test/parity` `test/unit`.',
+		'ROOTS: `client/dedalo` `client/dedalo/core/widgets` ×2; `src` `src/core/components/component_info/widgets` `test/parity` `test/unit`.',
 	'test/unit/ingest_encoding_tripwire.test.ts':
 		'ROOTS: `client` `src` `src/core/tools` `tools` — src/core/tools is walked on its own beside src/.',
 	'test/unit/install_restart_supervisor_tripwire.test.ts':
@@ -476,7 +474,7 @@ const PRIVATE_ROOT_WALKERS: Readonly<Record<string, string>> = {
 	'test/unit/tier_assignment_tripwire.test.ts': 'ROOTS: `scripts`; `scripts/ci` ×2; `test`.',
 	'test/unit/tier_execution_tripwire.test.ts': 'ROOTS: `scripts/ci`.',
 	'test/unit/tier_wiring_tripwire.test.ts':
-		'ROOTS: `.github/workflows`; `.github/workflows-selfhosted`; `scripts/ci` ×2; `test` ×3.',
+		'ROOTS: `.github/workflows`; `.github/workflows-selfhosted`; `scripts/ci` ×2; `test` ×3; `test/unit` — the last one lists the test files with a Docker case.',
 	'test/unit/tm_epoch_tripwire.test.ts': 'ROOTS: `src` `tools` — CENSUS_ROOTS.',
 	'test/unit/tm_lang_slice_restore_native.test.ts': 'ROOTS: `tools/tool_time_machine/server`.',
 	'test/unit/tm_mode_retired_tripwire.test.ts': 'ROOTS: `client/dedalo` `src` `tools`.',
@@ -556,6 +554,11 @@ const SHARED_LISTERS: Readonly<Record<string, SharedLister>> = {
 		roots: [['changes'], ['changes'], ['engineering/wire_contract']],
 		scope:
 			'the change log sources — changes/ and each release directory under it (two sites: the top level, then every fragment and release.json per directory), and the wire-contract ledger ids read from engineering/wire_contract/ (the release snapshot and the floor check). Read by scripts/changelog.ts and change_log_tripwire.',
+	},
+	'scripts/lib/doc_tipo_census.ts': {
+		roots: [['engineering']],
+		scope:
+			'the engineering specs, whose node examples are judged with the manual pages (those come from scripts/lib/docs_paths.ts). Read by doc_example_tipo_tripwire.',
 	},
 	'scripts/lib/docs_paths.ts': {
 		roots: [['docs']],
@@ -687,6 +690,7 @@ const SHARED_LISTERS: Readonly<Record<string, SharedLister>> = {
 			[
 				'docs',
 				'deploy',
+				'publication',
 				'src',
 				'scripts',
 				'tools',
@@ -752,7 +756,7 @@ const SHARED_LISTERS: Readonly<Record<string, SharedLister>> = {
 	'scripts/lib/predictable_tmp_census.ts': {
 		roots: [['client/dedalo/test', 'publication', 'scripts', 'test']],
 		scope:
-			'the gate/script/probe trees whose temp-path construction predictable_tmp_tripwire measures — PREDICTABLE_TMP_SCAN_GLOBS: test/**, scripts/**, publication/**/tests/** and publication/**/deploy/probes/**, client/dedalo/test/** (deploy/probes/** is globbed too and is absent today), node_modules and fixtures/ excluded',
+			'the gate/script/probe trees whose temp-path construction predictable_tmp_tripwire measures — PREDICTABLE_TMP_SCAN_GLOBS: test/**, scripts/**, publication/**/tests/** and publication/**/deploy/probes/**, client/dedalo/test/** (deploy/probes/** is globbed too and is absent today), node_modules and fixtures/ excluded; plus every tracked shell script, through shell_corpus.ts',
 	},
 	'scripts/lib/tld_census.ts': {
 		roots: [

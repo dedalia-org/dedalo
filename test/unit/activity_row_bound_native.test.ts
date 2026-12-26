@@ -138,11 +138,12 @@ describe('activity row bound (audit 2026-08-26 SEC-21)', () => {
 		expect(payload.result).toBe('deny');
 	}, 60_000);
 
-	test('the THROTTLED denial path writes no row at all', async () => {
+	test('the THROTTLED denial path writes ONE row for its lock, then none', async () => {
 		// Spend the source-global bucket from one address. This is the path the finding
 		// singled out: the throttle refuses the login and used to pay the storage in full.
 		// Since SEC7-066 it pays nothing ("avoid unbounded matrix_activity write
-		// amplification per locked retry"): the flood's rows end at the ceiling.
+		// amplification per locked retry"), but for the lock's first refusal (RDA-138: one
+		// audit row per lock): the flood's rows end one past the ceiling.
 		const ip = '203.0.113.78';
 		const flood = `${PROBE_SUFFIX}_t`;
 		const attempts = LOGIN_SOURCE_MAX_ATTEMPTS + 3;
@@ -154,10 +155,10 @@ describe('activity row bound (audit 2026-08-26 SEC-21)', () => {
 		for (const row of rows) plantedSectionIds.push(row.section_id);
 		// The source-global bucket must actually engage — a username-rotating caller used
 		// to get a fresh bucket at every request and never be refused. Every attempt below
-		// the ceiling is audited, bounded; none past it is.
+		// the ceiling is audited, bounded, and so is the first one refused; no later one is.
 		const audited = rows.map((row) => Number(/_t(\d+)_/.exec(String(row.payload.username))?.[1]));
 		expect(audited.sort((a, b) => a - b)).toEqual(
-			Array.from({ length: LOGIN_SOURCE_MAX_ATTEMPTS }, (_, attempt) => attempt),
+			Array.from({ length: LOGIN_SOURCE_MAX_ATTEMPTS + 1 }, (_, attempt) => attempt),
 		);
 		for (const { payload } of rows) {
 			expect(JSON.stringify(payload).length).toBeLessThan(ACTIVITY_DATA_MAX_BYTES + 1024);
@@ -383,6 +384,13 @@ describe('retention windows actually delete (audit 2026-08-26 PUB-14)', () => {
 			elementTipo: null,
 			action: DIFFUSION_ACTION.unpublishPending,
 		});
+		// The newest 'published' row is the proof of publication and never goes (RDA-1195).
+		const newest = await logDiffusionActivity({
+			sectionTipo: 'zzret1',
+			sectionId: 103,
+			elementTipo: null,
+			action: DIFFUSION_ACTION.published,
+		});
 		expect(Number.isFinite(settled)).toBe(true);
 		expect(Number.isFinite(pending)).toBe(true);
 		await sql.unsafe(`UPDATE "${table}" SET "timestamp" = now() - interval '400 days'`, []);
@@ -398,8 +406,7 @@ describe('retention windows actually delete (audit 2026-08-26 PUB-14)', () => {
 			`SELECT section_id FROM "${table}" ORDER BY section_id`,
 			[],
 		)) as { section_id: number }[];
-		expect(remaining.length).toBe(1);
-		expect(remaining[0]?.section_id).toBe(pending);
+		expect(remaining.map((row) => row.section_id)).toEqual([pending, newest]);
 
 		// A window of 0 means "keep everything": no statement, no deletion.
 		const disabled = await pruneSettledLedgerRows({ windowDays: 0, apply: true });

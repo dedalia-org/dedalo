@@ -270,6 +270,16 @@ describe('RCY-038: a date sort survives any stored time', () => {
 		[FIRST + 3, 'not a time'],
 		[FIRST + 4, '42'],
 	];
+	/** The scratch rows as offsets of FIRST, sorted by one date field. */
+	const sortedBy = async (component_tipo: string, direction: 'ASC' | 'DESC') => {
+		const sorted = await rows({
+			section_tipo: [ZZSCALE_SECTION],
+			limit: 10,
+			filter: scratchFilter,
+			order: [{ direction, path: [{ section_tipo: ZZSCALE_SECTION, component_tipo }] }],
+		});
+		return sorted.map((row) => Number(row.section_id) - FIRST);
+	};
 	const sweepScratch = async () => {
 		for (const [sectionId] of SCRATCH) {
 			await deleteMatrixRecord('matrix_test', ZZSCALE_SECTION, sectionId);
@@ -293,25 +303,33 @@ describe('RCY-038: a date sort survives any stored time', () => {
 					date: { [DATE_COMPONENT]: [{ id: 1, start: { year: 2000, time } }] },
 				});
 			}
-			const sorted = await rows({
-				section_tipo: [ZZSCALE_SECTION],
-				limit: 10,
-				filter: scratchFilter,
-				order: [
-					{
-						direction: 'ASC',
-						path: [{ section_tipo: ZZSCALE_SECTION, component_tipo: DATE_COMPONENT }],
-					},
-				],
-			});
-			expect(sorted.map((row) => Number(row.section_id))).toEqual(
-				[1, 4, 0, 2, 3].map((offset) => FIRST + offset),
-			);
+			expect(await sortedBy(DATE_COMPONENT, 'ASC')).toEqual([1, 4, 0, 2, 3]);
 		} finally {
 			await sweepScratch();
 		}
 		const residue = await sql`SELECT count(*)::int AS n FROM matrix_test
 			WHERE section_tipo = ${ZZSCALE_SECTION} AND section_id BETWEEN ${FIRST} AND ${FIRST + 4}`;
 		expect(residue[0]?.n).toBe(0);
+	});
+
+	test('RDA-680: a duration (date_mode period) sorts by its length', async () => {
+		await assertTestDatabase('search_order_identity_native RDA-680 scratch');
+		await sweepScratch();
+		try {
+			// test173 is test3's period field; the fourth record holds no duration
+			for (const [offset, day] of [45, 3, 400, null, 10].entries()) {
+				const item = { id: 1, period: { day, time: (day ?? 0) * 86400 } };
+				await insertMatrixRecordWithExplicitId(
+					'matrix_test',
+					ZZSCALE_SECTION,
+					FIRST + offset,
+					day === null ? {} : { date: { test173: [item] } },
+				);
+			}
+			expect(await sortedBy('test173', 'ASC')).toEqual([1, 4, 0, 2, 3]);
+			expect(await sortedBy('test173', 'DESC')).toEqual([2, 0, 4, 1, 3]);
+		} finally {
+			await sweepScratch();
+		}
 	});
 });

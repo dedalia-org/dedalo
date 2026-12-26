@@ -21,7 +21,7 @@ Documentation: http://127.0.0.1:3100/publication/server_api/v2/docs
 ```
 
 !!! info "Prerequisites"
-    - [Bun](https://bun.sh/) v1.1+
+    - [Bun](https://bun.sh/) 1.4.5 or later (the version the service is tested with)
     - MariaDB 11+ holding published data (created by the Dédalo diffusion process)
     - A **read-only** MariaDB user. The API never writes; granting only `SELECT` is the simplest way to enforce that at the database layer.
 
@@ -40,7 +40,7 @@ Every variable below is read by `src/config.ts`. The **Default** column is the v
 | `BASE_PATH` | string | `/publication/server_api/v2` | Path prefix the router removes from a request that starts with it, and the prefix of every link the API emits. Set but empty, the API is served from the root (no prefix). A request without it is routed as it is, so a proxy that strips the prefix (as the Apache and nginx examples do) works with any value, and `http://127.0.0.1:<PORT>/health` always answers. |
 | `TRUST_PROXY` | bool | *derived from `DEPLOYMENT_MODE`* — `true` for `apache`/`nginx`, `false` for `standalone` | When on, the client IP for rate limiting is taken from `X-Forwarded-For`, counted from the RIGHT (see `TRUSTED_PROXY_HOPS`); `X-Real-IP` is never believed, because Apache does not set it and a client-supplied one would pass straight through. Leave it unset unless your topology is not what the mode says: an internet-facing server that believes those headers has no rate limit, because every request forges its own bucket. `standalone` + `true` is refused at startup unless `TRUST_PROXY_IN_STANDALONE=true`. |
 | `TRUST_PROXY_IN_STANDALONE` | bool | `false` | The explicit acknowledgement that lets `standalone` trust forwarding headers — for a standalone process that really is behind a proxy someone else operates. |
-| `TRUSTED_PROXY_HOPS` | int (1–10) | `1` | How many `X-Forwarded-For` entries **your own** proxies append. Both shipped configs append rather than overwrite, so the header arrives as `<what the client typed>, <what your proxy saw>` and the caller is the entry at `length - TRUSTED_PROXY_HOPS`. `1` for a single Apache/nginx; `2` when a CDN or load balancer you also operate terminates in front of it. Over-declaring gives one more attacker-supplied entry the identity; a header shorter than the declared chain is not believed at all. |
+| `TRUSTED_PROXY_HOPS` | int (1–10) | `1` | How many `X-Forwarded-For` entries **your own** proxies append. Both shipped configs append rather than overwrite, so the header arrives as `<what the client typed>, <what your proxy saw>` and the caller is the entry at `length - TRUSTED_PROXY_HOPS`. `1` for a single Apache/nginx; `2` when a CDN or load balancer you also operate terminates in front of it. Over-declaring gives one more attacker-supplied entry the identity; a header shorter than the declared chain is not believed at all. An entry may carry a port (`203.0.113.7:51234`); it is ignored. |
 | `NODE_ENV` | enum | `production` | One of `development`, `production`, `test`. |
 
 ### MariaDB connection
@@ -74,11 +74,11 @@ Every variable below is read by `src/config.ts`. The **Default** column is the v
 | Variable | Type | Default | Description |
 | --- | --- | --- | --- |
 | `API_KEYS` | string | _(empty)_ | Comma-separated API keys. **Empty = open access.** When set, requests must present a matching `X-API-Key` (timing-safe comparison); otherwise `401`. |
-| `RATE_LIMIT_RPM` | int | `100` | Token-bucket requests-per-minute per client. Exceeding it returns `429`. |
+| `RATE_LIMIT_RPM` | int | `100` | Token-bucket requests-per-minute per client. Exceeding it returns `429`. Must be ≥ 1: there is no value that turns the limit off. A `/batch` spends one per query, so below `20` a full batch is always refused. |
 | `RATE_LIMIT_IPV6_PREFIX` | int (16–128) | `64` | IPv6 network length counted as ONE client: every address in the same `/64` shares one bucket. Lower it (`56`, `48`) to group harder. IPv4 clients are one bucket per address, including when the socket reports them as `::ffff:a.b.c.d`. |
 | `RATE_LIMIT_MAX_BUCKETS` | int | `100000` | Most clients metered at once (the limiter's memory bound). Beyond it, a client without a bucket takes the slot of a client that has been idle for a full minute; if there is none, it shares one overflow bucket. A client that sends at least one request per minute keeps its bucket. |
 | `CORS_ORIGIN` | string | `*` | Value sent in `Access-Control-Allow-Origin`. |
-| `MAX_BODY_SIZE` | int (bytes) | `65536` | Maximum request body size accepted by the server (`Bun.serve` `maxRequestBodySize`). Caps `POST /batch` payloads. |
+| `MAX_BODY_SIZE` | int (bytes) | `65536` | Maximum body of a `POST` (`/batch`, MCP). A larger one is a `413` `request-too-large`. Must be ≥ 1. |
 
 ### Media
 
@@ -110,7 +110,7 @@ audiovisual table or its transcription column answers `501` `av-not-configured`.
 | `AV_INTERVIEW_MEDIA_COLUMN` | string | `audiovisual` | Relation column on `AV_TABLE` naming its tapes. |
 | `AV_INTERVIEW_SPEAKER_COLUMN` | string | `informant` | Relation column on `AV_TABLE` naming its speakers. |
 | `AV_SPEAKER_TABLE` | string | `informant` | Table holding the speakers (`name`, `surname`). |
-| `AV_THESAURUS_TABLES` | string | *(unset)* | Comma-separated thesaurus tables searched for the terms indexing a locator. Unset: every table carrying `term_id`, `term` and `indexation` (thesaurus table names are per install). |
+| `AV_THESAURUS_TABLES` | string | *(unset)* | Comma-separated thesaurus tables searched for the terms indexing a locator. Unset: every table carrying `term_id`, `term` and `indexation` (thesaurus table names are per install). A listed table that is not published, or lacks one of those columns, is skipped and named once in the log; the others are still searched. |
 
 !!! warning "These are SQL identifiers"
     A table name cannot be sent as a bound parameter, so these values are interpolated into the
@@ -123,7 +123,7 @@ audiovisual table or its transcription column answers `501` `av-not-configured`.
 | --- | --- | --- | --- |
 | `MCP_ENABLED` | bool | `true` | Enables the MCP endpoint for AI agents. |
 | | | | *Booleans accept `true/1/yes/on` and `false/0/no/off`; an unreadable value aborts startup. Before the 2026-08-26 audit they were coerced with `Boolean(<string>)`, so `MCP_ENABLED=false` was TRUE.* |
-| `MCP_PATH` | string | `/mcp` | Path (under `BASE_PATH`) where the MCP endpoint is served. |
+| `MCP_PATH` | string | `/mcp` | Path (under `BASE_PATH`) where the MCP endpoint is served. Starts with `/` and does not end with one; any other value stops the start with a message. |
 
 ### Logging
 
@@ -142,6 +142,8 @@ PORT=3100
 HOST=127.0.0.1
 BASE_PATH=/publication/server_api/v2
 TRUST_PROXY=true
+TRUST_PROXY_IN_STANDALONE=false
+TRUSTED_PROXY_HOPS=1
 NODE_ENV=production
 
 # MariaDB (the diffusion-published database — always a READ-ONLY user)
@@ -232,16 +234,29 @@ TRUST_PROXY=true
 
 ### Mode B — Nginx reverse proxy
 
-Same shape as Apache, fronted by Nginx. Config at `publication/server_api/v2/nginx/dedalo_api.conf`.
+Config at `publication/server_api/v2/nginx/dedalo_api.conf`. It holds only the `location` blocks of the API: they go **inside the `server` block that already answers for the site's name**, so the API is served on that name and with its certificate.
 
-```bash
-sudo cp nginx/dedalo_api.conf /etc/nginx/conf.d/
-sudo nginx -t && sudo nginx -s reload
+1. Copy the file next to the nginx configuration, not into `conf.d/` (nginx refuses a `location` outside a `server` block):
 
-bun run start
-```
+    ```bash
+    sudo cp nginx/dedalo_api.conf /etc/nginx/dedalo_api.conf
+    ```
 
-Set the mode and start the Bun service:
+2. Add this line to the site's `server { … }` block. On a site with TLS that is the block that listens on port 443:
+
+    ```nginx
+    include /etc/nginx/dedalo_api.conf;
+    ```
+
+3. Test the configuration, reload nginx and start the service:
+
+    ```bash
+    sudo nginx -t && sudo nginx -s reload
+
+    bun run start
+    ```
+
+Relevant `.env`:
 
 ```env
 DEPLOYMENT_MODE=nginx
@@ -251,10 +266,10 @@ BASE_PATH=/publication/server_api/v2
 TRUST_PROXY=true
 ```
 
-The supplied config defines an `upstream dedalo_api_v2` (with `keepalive 32`), forwards `Host`, `X-Real-IP`, `X-Forwarded-For` and `X-Forwarded-Proto`, applies the same four security headers, and disables buffering plus extends `proxy_read_timeout` to `3600s` on the `/mcp` SSE block. A commented HTTPS server block is included as a starting point for TLS.
+The supplied config proxies to `http://127.0.0.1:3100/` (change it in the file if `PORT` is another), forwards `Host`, `X-Real-IP`, `X-Forwarded-For` and `X-Forwarded-Proto`, applies the same four security headers, and disables buffering plus extends `proxy_read_timeout` to `3600s` on the `/mcp` SSE block.
 
 !!! tip "Forwarded headers and `TRUST_PROXY`"
-    Both proxy configs pass `X-Forwarded-For`/`X-Real-IP`, and the `apache`/`nginx` modes derive `TRUST_PROXY=true` for exactly that reason, so the rate limiter attributes requests to the real client IP rather than the proxy's. Because both **append**, the trustworthy address is the one your proxy wrote — the rightmost — which is why the caller is read at `length - TRUSTED_PROXY_HOPS` and never as the first hop. Expose Bun directly (`standalone`) and the derivation flips to `false` by itself — you do not have to remember to write it.
+    Both proxies send `X-Forwarded-For`, and the `apache`/`nginx` modes derive `TRUST_PROXY=true` for exactly that reason, so the rate limiter attributes requests to the real client IP rather than the proxy's. Because both **append**, the trustworthy address is the one your proxy wrote — the rightmost — which is why the caller is read at `length - TRUSTED_PROXY_HOPS` and never as the first hop. The nginx config also sends `X-Real-IP`; the API never reads it. Expose Bun directly (`standalone`) and the derivation flips to `false` by itself — you do not have to remember to write it.
 
 ### Mode C — Standalone
 
@@ -272,6 +287,8 @@ Binding port 80 needs root, and root then runs the service's code: run it from a
 ```bash
 sudo bun run --cwd /opt/dedalo/publication_api_v2 start
 ```
+
+If `sudo` answers `bun: command not found`, write the full path of a root-owned Bun in place of `bun`: `sudo` looks only in its own path.
 
 With `BASE_PATH=` the API is served at the root (`GET /`, `GET /databases`, …). There is no trusted proxy here, so `TRUST_PROXY` derives to `false` and forwarding headers are ignored for rate limiting — nothing to set. Forcing it on (`TRUST_PROXY=true`) is refused at startup unless `TRUST_PROXY_IN_STANDALONE=true` states that a proxy you control terminates every request.
 
@@ -294,11 +311,11 @@ with a read-only user.
 The API is designed so that most repeat traffic never touches MariaDB.
 
 - **Connection pool per database.** One pool per `DB_NAMES` entry, capped at `DB_POOL_MAX` connections each (worst case `DB_NAMES.length × DB_POOL_MAX`). Keep-alive is enabled and the pool reuses connections across requests. Pools are closed cleanly on `SIGINT`/`SIGTERM`.
-- **Schema cache (30 s).** Table listings, per-table schema and the inverse-relation map are held in a TTL cache for **30 seconds** (`src/services/schema.service.ts`, `resolve.service.ts`). Introspection (`/{db}/tables`, `/{db}/tables/{table}`) therefore hits the database at most twice per table per 30 s window.
+- **Schema cache (30 s).** Table listings, per-table schema and the inverse-relation map are held in a TTL cache for **30 seconds** (`src/services/schema.service.ts`, `resolve.service.ts`). Introspection (`/{db}/tables`, `/{db}/tables/{table}`) therefore costs a few statements per 30 s window, not per request: two for the table list, and three for one table (its columns, an exact row count and its FULLTEXT indexes).
 - **COUNT only on demand.** Record listing and search skip the extra `COUNT(*)` query unless `count=true` is passed. `pagination.total` is present only when counted; use `limit=0&count=true` for a count-only request.
 - **ETag / 304.** Cacheable JSON responses carry `Cache-Control: public, max-age=N` (from `CACHE_MAX_AGE`; `0` → `no-cache`; `private` instead of `public`, plus `Vary: X-API-Key`, when `API_KEYS` is set) and a weak `ETag`. A matching `If-None-Match` short-circuits to `304 Not Modified` before compression, so unchanged data costs no body transfer.
 - **Gzip ≥ 1 KB.** Responses of at least **1024 bytes** are gzip-compressed when the client sends `Accept-Encoding: gzip` (`src/middleware/compress.ts`). The ETag is computed on the uncompressed body.
-- **Request and statement timeouts.** `REQUEST_TIMEOUT_MS` bounds the whole request, returning `504` on overrun; `DB_STATEMENT_TIMEOUT_MS` bounds each statement. Both reach MariaDB as `max_statement_time`, so a runaway statement is killed and its connection released rather than left running behind the `504`.
+- **Request and statement timeouts.** `REQUEST_TIMEOUT_MS` bounds the whole request, the wait for a free connection included, returning `504` on overrun; `DB_STATEMENT_TIMEOUT_MS` bounds each statement. Both reach MariaDB as `max_statement_time`, so a runaway statement is killed and its connection released rather than left running behind the `504`.
 
 Verify caching from the command line:
 
@@ -319,12 +336,12 @@ Confirm the timing header:
 
 ```bash
 curl -sI "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/interview/records?limit=1" | grep -i x-response-time
-# X-Response-Time: 4.21
+# X-Response-Time: 4.21ms
 ```
 
 ## Health checks
 
-`GET /health` pings every configured database. It returns `200` when all are connected and `503` if any errors, and is **never cached** — suitable for load-balancer and container probes. With `API_KEYS` set, a probe must send `X-API-Key`; the publication host agent's own check on the unix socket [needs none](security.md#optional-api-key).
+`GET /health` pings every configured database. It returns `200` when all are connected and `503` if any errors, and is **never cached** — suitable for load-balancer and container probes. Each database has 3 seconds to answer, or half of what `REQUEST_TIMEOUT_MS` leaves if that is less; one that hangs is reported as `error` in the `503`. With `API_KEYS` set, a probe must send `X-API-Key`; the publication host agent's own check on the unix socket [needs none](security.md#optional-api-key).
 
 ```bash
 curl -s -o /dev/null -w '%{http_code}\n' http://localhost:3100/publication/server_api/v2/health
@@ -344,7 +361,6 @@ All commands run from `publication/server_api/v2/` (scripts defined in `package.
 | `bun run start` | Production server (`bun run src/index.ts`). |
 | `bun run typecheck` | Type-check only (`bunx tsc --noEmit`). |
 | `bun test` | Run the `bun:test` suite (coverage on; 80% line/function threshold configured in `bunfig.toml`). |
-| `bun run lint` | ESLint over `src/`. |
 
 ```bash
 cd publication/server_api/v2
@@ -356,7 +372,7 @@ bun run start
 
 ## Graceful shutdown
 
-The process traps `SIGINT` and `SIGTERM`: it stops accepting connections, halts the rate-limiter cleanup timer, drains and closes every database pool, then exits `0`. Container orchestrators and `systemctl stop` therefore get a clean teardown without leaking MariaDB connections.
+The process traps `SIGINT` and `SIGTERM`: it stops accepting connections, waits for the requests in progress to be answered, closes every database pool, then exits `0`. The wait is at most `REQUEST_TIMEOUT_MS` plus 2 seconds (30 seconds when the timeout is `0`), so give the service manager a longer stop timeout than that (systemd's 90 seconds is enough; `docker stop` allows only 10 unless you pass `-t`). A second signal stops it at once. Container orchestrators and `systemctl stop` therefore get a clean teardown without leaking MariaDB connections.
 
 ## Troubleshooting
 

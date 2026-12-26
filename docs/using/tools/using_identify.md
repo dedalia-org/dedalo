@@ -2,6 +2,9 @@
 
 > See also: [Tools user guide](index.md) · [Developer reference](../../development/tools/reference/tool_identify.md)
 
+!!! warning "Withdrawn until it is redesigned"
+    This tool is not offered in this version. No button opens it, and granting it in a profile has no effect: it stays hidden for everyone, root included, and no setting turns it on. This page describes how it works, for the version that brings it back.
+
 Identify answers one question about the record you have open: **which other records are most likely to be the same type as this one, and why**. It compares the record against the rest of the corpus you are allowed to read, ranks the candidates, and shows the reason for every single one, criterion by criterion.
 
 ## What it's for
@@ -122,10 +125,10 @@ The ranked list answers "what else is like **this** record?". After an import yo
 
 ### Grouping
 
-Press **Group these records**. It compares the records of your current filter (up to the number shown next to the button) and returns the groups inside them. Each group tells you:
+Press **Group these records**. It compares the records of your current filter (up to the number shown next to the button) and returns the groups inside them. When you opened the record by itself — from a link, in a new window, after a reload — there is no filter, and it compares the records of the section. Each group tells you:
 
 - **how many records** are in it, and which signals produced it — *images* (near-identical photographs) or *criteria* (agreement on the profile's fields), or both;
-- **what the members agree on**, criterion by criterion, with the same four honest states as everywhere else — agreed, partial, differs, and *not recorded* (absence, never disagreement);
+- **what the members agree on**, criterion by criterion — a value **every** one of them holds, not one that some share with others (for dates, the years all of them cover; measurements, or dates, that agree only within the tolerance are shown as their spread, lowest to highest) — with the same four honest states as everywhere else — agreed, partial, differs, and *not recorded* (absence, never disagreement);
 - **the shape of the group**: the share of member pairs that are *directly* linked, the longest chain inside it, and the weakest link holding it together;
 - **the links themselves** — the literal list of "A and B, 94%, because their photographs are near-identical".
 

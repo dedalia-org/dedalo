@@ -37,8 +37,11 @@
 #      lists perfectly. Only reading it through catches the truncation.
 #   c. renames into place only then, and syncs. The rename is atomic within the
 #      directory, so an artifact under the real name has always been read back.
-#   d. removes the .part on any failure — an INT/TERM/HUP while pg_dump is still
-#      writing included (systemd's stop, a Ctrl-C) — and exits non-zero.
+#   d. removes the .part when pg_dump failed — an INT/TERM/HUP while it is still
+#      writing included (systemd's stop, a Ctrl-C) — or when the read-back proves
+#      its bytes damaged, and exits non-zero. A read-back that failed on THIS HOST
+#      (pg_restore killed, a disk read error) proves nothing about the bytes: the
+#      .part stays for a later run to read again (RDA-1719), exit non-zero too.
 #
 # LEFTOVERS OF EARLIER FAILED RUNS (RCX-247). A run that dies before d. (SIGKILL,
 # the OOM killer, a power cut) leaves its `.part` under its own run-unique name.
@@ -326,13 +329,19 @@ host_bound() {
 		grep -vq 'could not read from input file: end of file'
 }
 
-# One pg_restore read of an orphan, classified: proven | damaged | undecided.
+# One pg_restore read of a dump, classified: proven | damaged | undecided. Its words
+# on a failure go to stderr. THE MESSAGE LOCALE IS C, as in the engine's
+# pgRestoreEnvironment (RDA-1718): the two lists above are English, and a unit
+# inherits the host's language, under which an NLS build matches neither.
 read_verdict() {
-	err=$("$PG_RESTORE" "$@" 2>&1 >/dev/null)
+	err=$(LC_ALL=C LANGUAGE='' "$PG_RESTORE" "$@" 2>&1 >/dev/null)
 	status=$?
 	if [ "$status" -eq 0 ]; then
 		echo proven
-	elif [ "$status" -gt 128 ] || host_bound "$err"; then
+		return
+	fi
+	printf '%s\n' "${err:-pg_restore exited $status and said nothing}" | head -n 5 >&2
+	if [ "$status" -gt 128 ] || host_bound "$err"; then
 		echo undecided # killed by a signal, or the host could not read
 	elif printf '%s\n' "$err" | grep -Eq "$ARCHIVE_DAMAGE"; then
 		echo damaged
@@ -341,8 +350,10 @@ read_verdict() {
 	fi
 }
 
-# The TOC first (a fast fail), then the full read — the only one that sees a cut.
-orphan_verdict() {
+# The TOC first (a fast fail), then the full read — the only one that sees a cut:
+# --list parses the header and the table of contents, which sit near the front of a
+# custom-format archive; the full read decompresses every data block to EOF.
+archive_verdict() {
 	toc=$(read_verdict --list "$1")
 	if [ "$toc" != proven ]; then
 		echo "$toc"
@@ -421,7 +432,7 @@ kept_aside_of_series() {
 # cannot be read here is left for the next pass (no verdict on its bytes).
 kept_aside_of_series | while IFS= read -r base; do
 	stem=${base%.orphaned*}
-	case "$(orphan_verdict "$DIR/$base")" in
+	case "$(archive_verdict "$DIR/$base")" in
 	damaged)
 		echo "dedalo-db-backup: reclaiming $base — its bytes are damaged, never a restore point (RCX-247)"
 		rm -f -- "$DIR/$base"
@@ -441,7 +452,7 @@ find "$DIR" -maxdepth 1 -name '*.custom.backup.part' -mtime +1 2>/dev/null |
 		orphan_final=${orphan%.part}
 		# Empty: maybe a live dump still waiting on its locks — never touched.
 		[ -s "$orphan" ] || continue
-		verdict=$(orphan_verdict "$orphan")
+		verdict=$(archive_verdict "$orphan")
 		case "$verdict" in
 		proven)
 			if rename_no_clobber "$orphan" "$orphan_final"; then
@@ -471,6 +482,18 @@ echo "dedalo-db-backup: dumping '$DB' from '${HOST:-<local socket>}:$PORT' as '$
 PGPASSWORD=$(resolve_key "$PASSWORD_KEY")
 export PGPASSWORD
 
+# The TLS mode is the ENGINE'S (RDA-872): DB_SSLMODE for every PostgreSQL connection,
+# the vector store's own key before it, and the engine's default when neither is
+# set. Left to libpq, a DB_SSLMODE=verify-full install would dump over `prefer`:
+# unverified, and in clear text when the server offers no TLS.
+PGSSLMODE=''
+case "$DB_KEY" in
+DEDALO_RAG_*) PGSSLMODE=$(value_of DEDALO_RAG_DB_SSLMODE) ;;
+esac
+[ -n "$PGSSLMODE" ] || PGSSLMODE=$(value_of DB_SSLMODE)
+[ -n "$PGSSLMODE" ] || PGSSLMODE=disable
+export PGSSLMODE
+
 set -- --format=custom --blobs --file="$PART"
 [ -n "$HOST" ] && set -- "$@" --host="$HOST"
 [ -n "$PORT" ] && set -- "$@" --port="$PORT"
@@ -499,17 +522,17 @@ if [ ! -s "$PART" ]; then
 	fail "pg_dump exited 0 but produced an empty file"
 fi
 
-# READ IT BACK. --list parses the header and the table of contents; the full read
-# decompresses every data block to EOF, which is the only one of the two that sees
-# a truncated data stream (the TOC sits near the front of a custom-format archive).
-if ! "$PG_RESTORE" --list "$PART" > /dev/null; then
-	rm -f "$PART"
-	fail "the dump's table of contents does not parse — the artifact is NOT a restore point and was deleted"
-fi
-if ! "$PG_RESTORE" --file=/dev/null "$PART"; then
+# READ IT BACK, judged by the rule the leftovers are judged by: ONLY THE BYTES
+# DISPROVE. pg_dump exited 0, so a read this host could not finish leaves what may be
+# the night's complete dump (RDA-1719).
+case "$(archive_verdict "$PART")" in
+proven) ;;
+damaged)
 	rm -f "$PART"
 	fail "the dump could not be read back end to end (truncated or corrupt) — the artifact is NOT a restore point and was deleted"
-fi
+	;;
+*) fail "pg_restore could not read the dump back on this host (it was killed, or the disk or the binary failed: see above). That says nothing about its bytes, so it was kept as $PART. It is not a restore point yet: a run more than a day from now reads it again and puts it in the series if it is complete. Until then it takes its disk space" ;;
+esac
 
 mv "$PART" "$FINAL" || {
 	rm -f "$PART"

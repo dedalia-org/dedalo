@@ -10,7 +10,8 @@
  * parser-chain state machine (apply_parser_chain :873-1070):
  *
  * - chain steps with an `id` consume only the atoms whose ddo handle matches
- *   and park their result in per-id state; id-less steps consume the combined
+ *   and park their result in per-id state — an EMPTY result too: the handle is
+ *   then empty, never its unparsed value again (RDA-1242); id-less steps consume the combined
  *   state (or the last unmapped result) — :896-938;
  * - the DEFAULT COMPLETION collapses array-valued results: column-aware
  *   merge() when every merge column is covered (:1017-1034), else per-lang
@@ -25,13 +26,16 @@
  * read from the matrix, terms already prefetched on chain links.
  */
 
-import { toItems } from '../parsers/item_bridge.ts';
+import { fromItems, toItems } from '../parsers/item_bridge.ts';
+import { asCellValues, asOneSource, langViewsOf } from '../parsers/lang_views.ts';
 import { merge } from '../parsers/parser_helper.ts';
+import { recordSlotKey } from '../parsers/record_slot.ts';
 import { RUNTIME_PARSERS } from '../parsers/registry.ts';
 import type { MetaValueIR, ParserContext, ParserItem, ValueMeta } from '../parsers/types.ts';
 import type { ParserStepConfig } from '../plan/types.ts';
 import type { ColumnLangValues } from '../project/lang_ladder.ts';
 import { NOLAN_KEY } from '../project/lang_ladder.ts';
+import { areComposedRows, mergeComposedRows } from './composed_rows.ts';
 
 /** One merge column: a leaf source component (oracle ctx.columns entry). */
 export interface MergeColumnRef {
@@ -60,11 +64,18 @@ export interface FieldTransformSpec {
 	mergeColumns?: MergeColumnRef[];
 	/** Extra fn table consulted before RUNTIME_PARSERS (rewriters). */
 	extraFns?: ReadonlyMap<string, ExtraStepFn>;
+	/** The column's type holds ONE value (INT, DATE…): a joined text would not fit it. */
+	singleValued?: boolean;
 }
 
 /** Read an atom's provenance bag (stamped by the resolver / replay adapter). */
 function metaOf(value: MetaValueIR): ValueMeta | undefined {
 	return value.meta;
+}
+
+/** A relation atom as the oracle's wire carried it: its value null, its identity in provenance. */
+function withoutValue(atom: MetaValueIR): MetaValueIR {
+	return { kind: 'scalar', value: null, lang: atom.lang, meta: atom.meta } as MetaValueIR;
 }
 
 /** Normalize an atom/item lang to a ladder key (null/'lg-nolan' → nolan). */
@@ -184,6 +195,44 @@ function stepFnOf(fn: string, spec: FieldTransformSpec): ExtraStepFn {
 	throw new Error(`diffusion transform: no implementation for parser fn '${fn}'`);
 }
 
+/** The linked record an atom was read from; undefined when it carries none. */
+function recordKeyOf(atom: MetaValueIR): string | undefined {
+	const meta = metaOf(atom);
+	if (meta?.sectionId == null) return undefined;
+	return recordSlotKey({ section_id: meta.sectionId, section_tipo: meta.sectionTipo ?? null });
+}
+
+/** Each linked record's position: the order its first atom was read in. */
+function readOrderOf(values: readonly MetaValueIR[]): Map<string | undefined, number> {
+	const order = new Map<string | undefined, number>();
+	for (const atom of values) {
+		const key = recordKeyOf(atom);
+		if (key !== undefined && !order.has(key)) order.set(key, order.size);
+	}
+	return order;
+}
+
+/**
+ * The parked per-handle results (their handle stamped back) plus the original atoms whose handle was
+ * never parked — IN THE ORDER THE RECORDS WERE READ. Parked results used to go first, so a parser on
+ * one handle moved every record holding that handle to the front of the column
+ * (WC-2026-12-23-diffusion-handle-parser-record-order). The order inside one record is unchanged,
+ * and an atom of no known record keeps its place at the front.
+ */
+function combineParked(state: Map<string, MetaValueIR[]>, values: MetaValueIR[]): MetaValueIR[] {
+	const combined: MetaValueIR[] = [];
+	for (const [key, parked] of state) {
+		for (const atom of parked) combined.push({ ...atom, meta: { ...atom.meta, sourceId: key } });
+	}
+	for (const atom of values) {
+		const sourceId = metaOf(atom)?.sourceId;
+		if (sourceId != null && !state.has(String(sourceId))) combined.push(atom);
+	}
+	const readOrder = readOrderOf(values);
+	const rank = (atom: MetaValueIR): number => readOrder.get(recordKeyOf(atom)) ?? -1;
+	return combined.sort((a, b) => rank(a) - rank(b));
+}
+
 /**
  * The parser-chain state machine (oracle apply_parser_chain :873-1070) over
  * typed atoms. Returns null for the oracle's "no data" outcome.
@@ -209,22 +258,8 @@ export function runFieldTransform(
 				state.get(step.id) ??
 				values.filter((atom) => String(metaOf(atom)?.sourceId ?? '') === step.id);
 		} else if (state.size > 0) {
-			// Combine parked results (stamping their handle back) plus original
-			// atoms with a handle never parked; null-handle atoms stay out
-			// (oracle :904-934 — they were already visible to every id step).
-			const combined: MetaValueIR[] = [];
-			for (const [key, parked] of state) {
-				for (const atom of parked) {
-					combined.push({ ...atom, meta: { ...atom.meta, sourceId: key } });
-				}
-			}
-			for (const atom of values) {
-				const sourceId = metaOf(atom)?.sourceId;
-				if (sourceId !== null && sourceId !== undefined && !state.has(String(sourceId))) {
-					combined.push(atom);
-				}
-			}
-			input = combined;
+			// null-handle atoms stay out (oracle :904-934 — already visible to every id step)
+			input = combineParked(state, values);
 			state.clear();
 		} else {
 			input = lastUnmapped;
@@ -238,45 +273,62 @@ export function runFieldTransform(
 		// corrupt its slots ('[object Object]' where the oracle emits '').
 		const effectiveInput =
 			step.fn === 'parser_helper::merge'
-				? input.map((atom) =>
-						atom.kind === 'chain'
-							? ({ kind: 'scalar', value: null, lang: atom.lang, meta: atom.meta } as MetaValueIR)
-							: atom,
-					)
+				? input.map((atom) => (atom.kind === 'chain' ? withoutValue(atom) : atom))
 				: input;
-		const result = fn(effectiveInput, injectStepOptions(step, spec, ctx), ctx);
+		const result =
+			MERGE_STEPS.has(step.fn) && areComposedRows(input, values)
+				? mergeComposedRows(input, mergeOptionsOf(step), spec.mergeColumns ?? [], ctx)
+				: fn(effectiveInput, injectStepOptions(step, spec, ctx), ctx);
 
-		if (result.length === 0) {
-			// oracle: null result on an id-less step aborts the whole chain.
-			if (step.id === undefined || step.id === '') return null;
-			continue;
-		}
-		lastOptions = step.options ?? {};
 		if (step.id !== undefined && step.id !== '') {
 			state.set(step.id, result);
-		} else {
-			lastUnmapped = result;
+			if (result.length > 0) lastOptions = step.options ?? {};
+			continue;
 		}
+		// oracle: null result on an id-less step aborts the whole chain.
+		if (result.length === 0) return null;
+		lastOptions = step.options ?? {};
+		lastUnmapped = result;
 	}
 
 	// End of chain with parked state: combine + re-integrate (oracle :971-998).
-	if (state.size > 0) {
-		const combined: MetaValueIR[] = [];
-		for (const [key, parked] of state) {
-			for (const atom of parked) {
-				combined.push({ ...atom, meta: { ...atom.meta, sourceId: key } });
-			}
-		}
-		for (const atom of values) {
-			const sourceId = metaOf(atom)?.sourceId;
-			if (sourceId !== null && sourceId !== undefined && !state.has(String(sourceId))) {
-				combined.push(atom);
-			}
-		}
-		return combined;
-	}
+	if (state.size > 0) return combineParked(state, values);
 
-	return applyDefaultCompletion(lastUnmapped, spec, ctx, lastOptions);
+	return applyDefaultCompletion(
+		lastUnmapped,
+		completionSpecOf(lastUnmapped, values, spec),
+		ctx,
+		lastOptions,
+	);
+}
+
+/** The merge step and its alias. */
+const MERGE_STEPS: ReadonlySet<string> = new Set([
+	'parser_helper::merge',
+	'parser_text::default_join',
+]);
+
+/** A merge step's own options, with the style `default_join` stands for. */
+function mergeOptionsOf(step: ParserStepConfig): Record<string, unknown> {
+	const options = step.options ?? {};
+	return step.fn === 'parser_text::default_join' ? { ...options, merge: 'string' } : options;
+}
+
+/**
+ * Composed rows complete WITHOUT the leaf columns (they belong to none of them, composed_rows.ts):
+ * joined per language by the last step's records_separator. One text row of a one-column field is
+ * that column's value, and keeps the column's completion.
+ */
+function completionSpecOf(
+	current: MetaValueIR[],
+	values: MetaValueIR[],
+	spec: FieldTransformSpec,
+): FieldTransformSpec {
+	if (!areComposedRows(current, values)) return spec;
+	const oneTextEach = toItems(current).every(
+		({ value }) => Array.isArray(value) && value.length === 1 && typeof value[0] === 'string',
+	);
+	return spec.mergeColumns?.length === 1 && oneTextEach ? spec : { ...spec, mergeColumns: [] };
 }
 
 /**
@@ -291,16 +343,23 @@ function applyDefaultCompletion(
 	lastOptions: Record<string, unknown>,
 ): MetaValueIR[] {
 	if (current.length === 0) return current;
-	const items = toItems(current);
-	const hasArrayValues = items.some(
-		(item) =>
-			Array.isArray(item.value) &&
-			item.value.length > 0 &&
-			(typeof item.value[0] === 'string' ||
-				(typeof item.value[0] === 'object' && item.value[0] !== null)),
-	);
-	if (!hasArrayValues) return current;
+	if (!toItems(current).some((item) => isListValue(item.value))) return current;
+	return collapsePerLang(current, spec, ctx, lastOptions);
+}
 
+/** A non-empty list of anything — numbers too: a record address is an INT (RDA-621). */
+function isListValue(value: unknown): boolean {
+	return Array.isArray(value) && value.length > 0 && (value[0] ?? null) !== null;
+}
+
+/** The completion itself: every language's values become ONE value. */
+function collapsePerLang(
+	current: MetaValueIR[],
+	spec: FieldTransformSpec,
+	ctx: ParserContext,
+	lastOptions: Record<string, unknown>,
+): MetaValueIR[] {
+	const items = toItems(current);
 	const columns = spec.mergeColumns;
 	if (columns !== undefined && columns.length > 0 && spec.outputFormat !== 'json') {
 		const outputTipos = new Set(items.map((item) => item.tipo).filter(Boolean));
@@ -314,41 +373,59 @@ function applyDefaultCompletion(
 		}
 	}
 
-	// No columns (or not fully covered): group by lang, flatten array values,
-	// join with the last parser's records_separator (json keeps the array).
-	const langGroups = new Map<string, ParserItem[]>();
-	for (const item of items) {
-		const key = item.lang ?? '__nolan__';
-		const group = langGroups.get(key);
-		if (group === undefined) langGroups.set(key, [item]);
-		else group.push(item);
-	}
+	// No columns (or not fully covered): per language view (lang_views.ts), flatten array
+	// values, join with the last parser's records_separator (json keeps the array).
 	const separator = (lastOptions.records_separator as string | undefined) ?? ' | ';
 	const collapsed: ParserItem[] = [];
-	for (const [key, group] of langGroups) {
+	for (const { lang, items: group } of langViewsOf(asCellValues(items), ctx.mainLang ?? null)) {
 		// Array entries stay RAW (oracle :1050-1053 spreads item.value verbatim):
 		// json output must JSON.stringify locator OBJECTS, not their String()
 		// form — coercing here turned dd_relations into '["[object Object]"]'.
-		// Scalar values keep the oracle's String() coercion (:1055).
-		const flat: unknown[] = [];
-		for (const item of group) {
-			if (Array.isArray(item.value)) {
-				for (const entry of item.value) {
-					if (entry !== null && entry !== undefined && entry !== '') flat.push(entry);
-				}
-			} else if (item.value !== null && item.value !== undefined && item.value !== '') {
-				flat.push(String(item.value));
-			}
-		}
+		// Scalar values BESIDE arrays keep the oracle's String() coercion (:1055);
+		// scalars alone keep their type (two split ids are [1,2], as unsplit).
+		const besideArrays = group.some((item) => Array.isArray(item.value));
+		const flat: unknown[] = group.flatMap((item) => {
+			if (Array.isArray(item.value)) return item.value.filter((entry) => !isEmptyValue(entry));
+			if (isEmptyValue(item.value)) return [];
+			return [besideArrays ? String(item.value) : item.value];
+		});
 		const first = group[0] as ParserItem;
 		const grouped = spec.outputFormat === 'json' ? groupedJsonOrNull(group, separator) : null;
 		collapsed.push({
-			...first,
-			lang: key === '__nolan__' ? null : key,
+			...asOneSource(items[0] as ParserItem, first),
+			lang,
 			value: grouped ?? (spec.outputFormat === 'json' ? flat : flat.join(separator)),
 		});
 	}
 	return itemsToAtoms(collapsed);
+}
+
+function isEmptyValue(value: unknown): boolean {
+	return value === null || value === undefined || value === '';
+}
+
+/**
+ * ONE value per language before the fan-out: a cell holds one, and the fan-out writes by language,
+ * so of several values only the last linked record's was published (RDA-621). Several values are
+ * collapsed by the completion's rule; an empty one beside others is no value. A column that holds
+ * one number or date (`singleValued`, format 'int') keeps the last, as before: it takes no list.
+ * The values of a language are the ones it SHOWS (lang_views.ts): a record without a translation
+ * gives its fallback, it is not left out of that language's list.
+ */
+function oneValuePerLang(
+	values: MetaValueIR[],
+	spec: FieldTransformSpec,
+	ctx: ParserContext,
+): MetaValueIR[] {
+	if (spec.singleValued === true || spec.outputFormat === 'int') return values;
+	const lastOptions = spec.transform.at(-1)?.options ?? {};
+	// each view on its own and in its place: the row projection takes the FIRST one as its last resort
+	const cellValues = asCellValues(toItems(values));
+	return langViewsOf(cellValues, ctx.mainLang ?? null).flatMap(({ lang, items }) => {
+		const filled = items.filter(({ value }) => !isEmptyValue(value));
+		const kept = fromItems((filled.length > 0 ? filled : items).map((item) => ({ ...item, lang })));
+		return filled.length > 1 ? collapsePerLang(kept, spec, ctx, lastOptions) : kept;
+	});
 }
 
 /** Items back to atoms, keeping provenance (item_bridge.fromItems inline twin). */
@@ -403,7 +480,7 @@ export function fieldValuesToColumn(
 	if (spec.transform.length > 0) {
 		const result = runFieldTransform(values, spec, ctx);
 		if (result === null) return langValues;
-		for (const atom of toItems(result)) {
+		for (const atom of toItems(oneValuePerLang(result, spec, ctx))) {
 			setLangValue(atom.lang, formatItemValue(atom.value, spec.outputFormat));
 		}
 		return langValues;
@@ -421,7 +498,8 @@ export function fieldValuesToColumn(
 	if (spec.mergeColumns !== undefined && spec.mergeColumns.length > 0) {
 		if (spec.outputFormat === 'json') {
 			// json + columns: fan out raw values; stringify preserves structure.
-			for (const item of items) {
+			const atoms = values.map((atom) => (atom.kind === 'chain' ? withoutValue(atom) : atom));
+			for (const item of toItems(oneValuePerLang(atoms, spec, ctx))) {
 				if (item.value === null || item.value === undefined) continue;
 				const value = typeof item.value === 'string' ? item.value : JSON.stringify(item.value);
 				langValues.set(langKeyOf(item.lang), value);

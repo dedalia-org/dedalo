@@ -14,13 +14,13 @@
  * `site.api_paths.v2`, a v1+v2 and a v2-only site.
  */
 import { describe, expect, test } from 'bun:test';
-import type { AgentLayout, HostDeclaration } from '../src/provision/layout';
 import { runtimeBun } from '../src/provision/agent_runtime';
+import type { AgentLayout, HostDeclaration } from '../src/provision/layout';
 import { derive } from '../src/provision/layout';
-import { apacheWebInclude, nginxWebInclude, v2MountPath } from '../src/provision/render/web_include';
 import { v2ExecStart, v2ScratchUnitRenderer, v2UnitRenderer } from '../src/provision/render/unit_v2';
-import { FIXTURE_FACTS } from './fixtures/provision_facts';
+import { apacheWebInclude, nginxWebInclude, v2MountPath } from '../src/provision/render/web_include';
 import { tlsDeclaration, unixDeclaration, v2OnlySiteDeclaration } from './fixtures/provision_declaration';
+import { FIXTURE_FACTS } from './fixtures/provision_facts';
 
 function withSite(base: HostDeclaration, server: 'apache' | 'nginx', v2Path?: string): HostDeclaration {
   return {

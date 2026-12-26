@@ -7,7 +7,8 @@
 // imports
 	import {ui} from '../../../core/common/js/ui.js'
 	import {request_failed, response_data} from '../../../core/common/js/api_error.js'
-	import {handle_api_error, handle_api_notice} from '../../../core/common/js/error_dispatch.js'
+	import {handle_api_error} from '../../../core/common/js/error_dispatch.js'
+	import {restore_selected_version} from './restore_version.js'
 	import {register_error_policy} from '../../../core/common/js/error_policy.js'
 
 
@@ -37,8 +38,8 @@ register_error_policy({
 * A toolbar below the panels provides:
 *   - A language selector (hidden when the component is language-neutral,
 *     i.e. lang === 'lg-nolan').
-*   - An "Apply and save" button that calls tool_time_machine.apply_value()
-*     via dd_tools_api to overwrite the live row with the selected snapshot.
+*   - An "Apply and save" button that asks for confirmation and then calls the
+*     tool's apply_value (restore_version.js) to overwrite the live row with the selected snapshot.
 *     The button starts hidden/locked and is revealed only after a row is chosen.
 *   - A "Revert bulk process" button (visible only to global admins) that calls
 *     tool_time_machine.bulk_revert_process() to undo an entire batch operation
@@ -300,52 +301,8 @@ const get_content_data = async function(self) {
 				})
 				self.button_apply.addEventListener('click', async function(){
 
-					// CONFIRM before overwriting (DATA-03). 'Apply and save' writes the
-					// historical snapshot straight onto the live record — it was the ONE
-					// destructive door in this tool tree that fired on a single click,
-					// while the bulk-revert button above it, and every other destructive
-					// action in the tree, asked first. It is also the door with the widest
-					// blast radius per click, because the operator is by definition looking
-					// at an OLD value: the current one is what disappears.
-					//
-					// The message NAMES what is overwritten — the component, the record and
-					// the language — instead of a generic are-you-sure, which teaches
-					// nothing and is clicked through. It states the server's own rule
-					// (tool_time_machine.ts mergeRestoredLangSlice, and bulk_revert.ts
-					// through the same helper) rather than deciding it here: a translatable
-					// component keeps the languages the snapshot does not carry, everything
-					// else is replaced whole. That predicate is the write engine's
-					// (isLangSlicedModel) and must not be re-derived in the client, where it
-					// would drift.
-					//
-					// The sentence is a PROMISE the server keeps in every branch — a NULL or
-					// scalar snapshot on a translatable component clears that one language
-					// and no other, it does not fall back to replacing the key. It was
-					// untrue when written; both holes are closed
-					// (WC-2026-08-27-tm-lang-slice-restore-merge).
-					//
-					// The text is TRANSLATED: `apply_value_confirm_msg` ships in every lang
-					// block of register.json with three positional tokens ({0} component,
-					// {1} language, {2} record), which the translator may reorder. The
-					// English literal below is the fallback for an install whose registered
-					// tool data predates the key, never the normal path.
-					//
-					// The language named is the main's HISTORY lane (history_lang, the
-					// server's lane law): 'lg-nolan' for a main without language lanes —
-					// every relation, whatever its ontology flag — which is replaced whole.
-					const component_label	= self.main_element.label || self.main_element.tipo
-					const record_address	= `${self.main_element.section_tipo}/${self.main_element.section_id}`
-					const history_lang		= self.history_lang()
-					const apply_confirm_msg = self.get_tool_label(
-							'apply_value_confirm_msg',
-							component_label,
-							history_lang,
-							record_address
-						)
-						|| `The current data of "${component_label}" (language ${history_lang}) in record ${record_address} will be OVERWRITTEN with the selected historical version.\n\n`
-						+ `A component with per-language text keeps its other languages: only the one named here is replaced. Any other component (lg-nolan: relations included) is replaced in full, with its dataframes.\n\n`
-						+ `Continue?`
-
+					// Asks first (DATA-03): one click would overwrite the live value with the OLD
+					// one on screen. The sentence is restore_version.js restore_confirm_msg.
 					const apply_options = {
 						section_id		: self.main_element.section_id,
 						section_tipo	: self.main_element.section_tipo,
@@ -353,60 +310,7 @@ const get_content_data = async function(self) {
 						lang			: self.main_element.lang,
 						matrix_id		: self.selected_matrix_id
 					}
-					const show_failure_or_notices = (response) => {
-						if (request_failed(response)) {
-							handle_api_error(response.error, {wrapper: self.node})
-							return true
-						}
-						const notices = Array.isArray(response?.notices) ? response.notices : []
-						for (const notice of notices) {
-							handle_api_notice(notice, {wrapper: self.node})
-						}
-						return notices.length > 0
-					}
-
-					// DRY RUN first (the server's own change law, rolled back): a version equal to
-					// the current value would overwrite nothing, so there is nothing to confirm —
-					// the notice says so instead (WC-2026-11-10-tm-restore-unchanged-notice).
-					// Locked while the probe is in flight: a second click (or another row
-					// picked meanwhile) must not stack probes and confirms.
-					if (self.button_apply.classList.contains('lock')) {
-						return
-					}
-					self.button_apply.classList.add('lock')
-					const probe = await self.apply_value({...apply_options, dry_run: true, notices: 'caller'})
-					self.button_apply.classList.remove('lock')
-					// another row was picked meanwhile: this probe no longer speaks for the selection
-					if (self.selected_matrix_id !== apply_options.matrix_id) {
-						return
-					}
-					if (response_data(probe)?.changed !== true) {
-						if (!show_failure_or_notices(probe)) {
-							console.warn('apply_value dry_run: unexpected response', probe)
-						}
-						return
-					}
-
-					if (!confirm(apply_confirm_msg)) {
-						return
-					}
-
-					self.apply_value({...apply_options, notices: 'caller'})
-					.then(function(response){
-						// envelope v2: apply_value answers `data===true`. A notice (the record
-						// changed to the same value between dry run and apply) keeps the window open.
-						if (show_failure_or_notices(response)) {
-							return
-						}
-						if (response_data(response)===true) {
-							if (window.opener) {
-								// close this window when was opened from another
-								window.close()
-							}
-						}else{
-							console.warn('response:',response);
-						}
-					})
+					await restore_selected_version(self, apply_options)
 				})
 		}//end if (self.caller!=='section')
 

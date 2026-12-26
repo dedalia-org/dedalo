@@ -311,6 +311,10 @@ counted, and the gate holds what it may hold:
   OWN bindings. An imported binding would keep another module's export alive.
 - A test imports it, and EACH member is read by some test (`__test.x`, or
   destructured). A member no test reads is dead code parked inside the object.
+- The module's own code uses each member. One that only a test runs is production code
+  no request reaches, with a green test beside it: delete it and test what production
+  runs. An inspector or a reset of module state is the exception, named with its reason
+  in the census (`TEST_ONLY_MEMBERS`, shrink-only).
 
 A NEW unused export is a regression. Delete it, or move it under `__test` if a
 test genuinely needs it. Moving or renaming an export is a relocation, banked with

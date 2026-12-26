@@ -523,6 +523,8 @@ describe('WC-059 — the flag has one reader and a frozen producer set', () => {
 				'create_source — the SENDER: forwards self.is_temporal onto the RQO source',
 			'client/dedalo/core/component_common/js/component_common.js':
 				'the instance option itself (self.is_temporal = options.is_temporal ?? false)',
+			'client/dedalo/core/component_input_text/js/component_input_text.js':
+				'a READER, not a producer: a temporal instance never asks for hidden duplicates',
 		};
 		const found = [...walk(join(ROOT, 'client')), ...walk(join(ROOT, 'tools'))]
 			.filter((file) => file.endsWith('.js'))

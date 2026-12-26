@@ -8,8 +8,9 @@
 	import {ui} from '../../../../common/js/ui.js'
 	import {dd_request_idle_callback} from '../../../../common/js/events.js'
 	import {request_failed, response_data, response_extension} from '../../../../common/js/api_error.js'
-	import {handle_api_error} from '../../../../common/js/error_dispatch.js'
+	import {render_run_failure} from '../../../js/move_transform.js'
 	import {error_text} from '../../../../common/js/render_api_error.js'
+	import {refresh_keeping_response} from '../../../js/render_area_maintenance.js'
 	import {OPEN_WIDGET_EVENT} from '../../../js/maintenance_events.js'
 	import {config_mode_label} from './mode_view.js'
 
@@ -44,9 +45,12 @@
 *     rules.nginx.served_copy : { kind: 'none' } | { kind: 'checked', up_to_date: boolean,
 *                          paths: Array<string>, refresh_command?: string }  // what nginx serves (RCX-087)
 *     rules.apache.served_copy : same shape  // what Apache serves on an installer instance (RCX-245, RCZ-029)
-*     markers          : { base_exists: boolean, pub_count: number|null, auth_count: number|null }
+*     markers          : { base_exists: boolean, pub_count: number|null, pub_count_capped: boolean,
+*                          auth_count: number|null, auth_count_capped: boolean }
+*                                           // null = folder missing or unreadable; *_capped = the count
+*                                           // stopped there: that many or more (count_text)
 *     engine           : { reachable: boolean, media_index_enabled: boolean|null,
-*                          pub_markers: number|null, databases: Array<string>, msg: string|null }
+*                          pub_markers: number|null, pub_markers_capped: boolean, databases: Array<string>, msg: string|null }
 *     is_root          : boolean            // true when the logged user is DEDALO_SUPERUSER
 *   }
 *
@@ -204,6 +208,25 @@ const get_content_data_edit = async function(self) {
 
 
 /**
+* COUNT_TEXT
+* A marker count as the server gives it: bounded, and null when the folder is missing or
+* could not be listed. Neither is the plain number.
+* @param {number|null|undefined} count
+* @param {boolean|undefined} capped
+* @returns {string}
+*/
+const count_text = function(count, capped) {
+
+	if (typeof count!=='number') {
+		return 'no readable'
+	}
+
+	return capped===true ? `${count} or more` : String(count)
+}//end count_text
+
+
+
+/**
 * BUILD_STATUS_BLOCK
 * Renders a two-column key/value panel showing the complete runtime status of
 * the media access control system.
@@ -307,13 +330,13 @@ const build_status_block = function(value, parent) {
 		add_row('Media path', value.media_path || 'unknown', 'mono')
 		const markers = value.markers || {}
 		add_row('Marker store', markers.base_exists
-			? `OK (${markers.pub_count ?? 0} published record markers, ${markers.auth_count ?? 0} auth markers)`
+			? `OK (${count_text(markers.pub_count, markers.pub_count_capped)} published record markers, ${count_text(markers.auth_count, markers.auth_count_capped)} auth markers)`
 			: 'Not created yet (created at first login / publication)',
 			markers.base_exists ? 'state_ok' : 'state_warning'
 		)
 
-	// The root-owned COPIES of the rules the web server actually serves (installer
-	// instances): the engine's own files can be current while the server serves an old
+	// The root-owned COPIES of the rules the web server actually serves (checked by the
+	// engine on installer instances): the engine's own files can be current while the server serves an old
 	// gate — nginx (RCX-087) and Apache (RCX-245, RCZ-029) alike.
 		const served_row = (server, served_copy) => {
 			if (served_copy?.kind!=='checked') return false
@@ -356,7 +379,7 @@ const build_status_block = function(value, parent) {
 			? 'Unreachable — publication markers are frozen until it is back'
 			: (engine.media_index_enabled!==true
 				? 'Reachable, but DEDALO_MEDIA_PATH is NOT set in its .env — markers are not maintained'
-				: `OK (${engine.pub_markers ?? 0} markers, ${(engine.databases || []).length} publication database dir(s))`)
+				: `OK (${count_text(engine.pub_markers, engine.pub_markers_capped)} markers, ${(engine.databases || []).length} publication database dir(s))`)
 		const engine_class = !engine.reachable
 			? 'state_danger'
 			: (engine.media_index_enabled!==true ? 'state_warning' : 'state_ok')
@@ -432,15 +455,15 @@ const build_publication_hosts_link = function(status_block) {
 * On Apply:
 *   1. A `confirm()` dialog asks the operator to confirm the change.
 *   2. `self.set_media_access_mode(new_value)` is called (media_control.js prototype).
-*   3. On success the widget value is reloaded and the body re-rendered.
-*   4. On failure the ApiError is routed through handle_api_error() (policy + renderer).
+*   3. On success the widget value is reloaded and the body re-rendered; the answer stays.
+*   4. On failure the label and the server's sentence stand in body_response.
 *
 * The `body_response` <pre> element (sibling of this block in content_data) is
 * updated via `.textContent` after every apply (SEC-XSS guard — api_response.msg
 * is server-sourced).
 *
-* (!) Failures NEVER reach alert(): they go through handle_api_error(), the ONE
-* client error model (policy decides toast / inline / relogin).
+* (!) Failures NEVER reach alert(): the page runs the policy (relogin), and the
+* panel shows the failure itself (render_run_failure): this area shows no toast.
 *
 * @param {Object}      self   - the media_control widget instance
 * @param {Object}      value  - the full widget value snapshot (see module header)
@@ -511,7 +534,7 @@ const build_mode_selector = function(self, value, parent) {
 		e.stopPropagation()
 
 		const new_value = select.value
-		if (!confirm(`Change media access mode to '${new_value}'?\nThe engine's media rules are regenerated now; on an installer instance the web server serves root's copy, which must be refreshed (the message after the change says how).`)) {
+		if (!confirm(`Change media access mode to '${new_value}'?\nThe engine's media rules are regenerated now. A web server that serves root's copy of the rules applies the change only when root refreshes that copy (the message after the change says how).`)) {
 			return
 		}
 
@@ -535,19 +558,14 @@ const build_mode_selector = function(self, value, parent) {
 				} catch (error) {
 					console.error(error)
 				}
-				dd_request_idle_callback(
-					() => {
-						self.refresh({
-							build_autoload	: false,
-							destroy			: true
-						})
-					}
-				)
+				// the answer says what root has still to do: it stays in the panel (RDA-1122)
+				refresh_keeping_response(self)
 				// no blocking alert(): the server message is already shown as text in body_response
 			}else{
 				console.error('media_control set_media_access_mode failed:', api_response)
-				// ONE error model: policy + renderer decide the surface
-				await handle_api_error(api_response.error, {wrapper: body_response || selector_block})
+				if (request_failed(api_response)) {
+					body_response?.replaceChildren(render_run_failure(api_response.error))
+				}
 			}
 		} finally {
 			button_apply.classList.remove('button_spinner')
@@ -645,18 +663,13 @@ const build_rebuild_block = function(self, value, parent) {
 				} catch (error) {
 					console.error(error)
 				}
-				dd_request_idle_callback(
-					() => {
-						self.refresh({
-							build_autoload	: false,
-							destroy			: true
-						})
-					}
-				)
+				// the answer says what root has still to do: it stays in the panel (RDA-1122)
+				refresh_keeping_response(self)
 			}else{
 				console.error('media_control rebuild_media_index failed:', api_response)
-				// ONE error model: policy + renderer decide the surface
-				await handle_api_error(api_response.error, {wrapper: body_response || rebuild_block})
+				if (request_failed(api_response)) {
+					body_response?.replaceChildren(render_run_failure(api_response.error))
+				}
 			}
 		} finally {
 			button_rebuild.classList.remove('button_spinner')

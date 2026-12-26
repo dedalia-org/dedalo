@@ -30,7 +30,7 @@ TimeoutStartSec=300
 #
 # ExecStart points at the OUT-OF-TREE install (@ROOT_BIN_DIR@/), like the
 # rollback unit: the probe must keep running while the app tree is mid-swap
-# or gone. Install + refresh after updates (docs/install/manual_host.md):
+# or gone. Install + refresh after updates (docs/install/manual_install.md):
 #   sudo install -m 0755 "$SRC"/deploy/dedalo-ts-watchdog.sh "$ROOT_BIN_DIR"/
 #   ($SRC: a root-owned copy of the release verified against its sha256 — the
 #   installer refreshes these with --refresh-units; never the instance's own tree)

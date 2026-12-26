@@ -5,7 +5,8 @@
 # mounts. Edit this file to change every future generation; edit the generated
 # one for a one-off (it is overwritten on the next install).
 #
-#   @@SERVER_NAME@@   the domain, or `_` for "any name" (local-CA / IP access)
+#   @@SERVER_NAME@@   the address browsers use: the domain, or this server's IP address
+#                     (several, separated by spaces: each keeps its own redirect)
 #   @@SSL_CERT@@      full-chain certificate path, as seen INSIDE the container
 #   @@SSL_KEY@@       private key path, as seen INSIDE the container
 #
@@ -87,7 +88,8 @@ upstream dedalo_ts {
 # The challenge location must stay on plain HTTP and must NOT redirect: that is
 # how Let's Encrypt proves you still control the domain at every renewal. It is
 # harmless in the other TLS modes — the directory is simply always empty.
-# SEC7-209: drop unknown Host headers on port 80 before the canonical redirect.
+# SEC7-209: drop unknown Host headers on port 80, so the redirect below can only name an
+# address of @@SERVER_NAME@@ — the one the visitor typed (RDA-274).
 server {
 	listen 80 default_server;
 	listen [::]:80 default_server;
@@ -106,7 +108,7 @@ server {
 	}
 
 	location / {
-		return 301 https://@@SERVER_NAME@@$request_uri;
+		return 301 https://$host$request_uri;
 	}
 }
 
@@ -159,16 +161,19 @@ server {
 	# Do not edit: this file is overwritten whenever the configuration changes.
 	# config-hash: none — a static copy for the trial stack (scripts/media_rules_templates.ts)
 	#
-	# WIRING (two includes — nginx requires it, a `map` is http{}-only):
-	#   http   { include <media>/dedalo_media_protection_map.nginx.conf; }
-	#   server { include <media>/dedalo_media_protection.nginx.conf;     }
+	# WIRING (two includes of ROOT'S COPIES — nginx requires it, a `map` is http{}-only):
+	#   http   { include /etc/nginx/dedalo/<instance>/media_protection_map.conf; }
+	#   server { include /etc/nginx/dedalo/<instance>/media_protection.conf;     }
 	# Omit the map and nginx REFUSES TO START ("unknown $dedalo_auth_key") — loud,
 	# which is the intent: a half-wired gate must never boot half-open.
 	#
-	# (!) RELOAD REQUIRED. Unlike the Apache .htaccess (read per request), nginx reads
-	# this at reload: after a mode change, run `nginx -t && nginx -s reload` or the OLD
-	# rules keep serving. A new session's cookie VALUE needs no reload — that is exactly
-	# why the cookie NAME is fixed and only its value changes.
+	# (!) REFRESH REQUIRED. The site includes ROOT'S COPY of this file, never this one:
+	# after a mode change, refresh the copy as root with dedalo-media-rules.sh (it tests
+	# and reloads nginx) or the OLD rules keep serving. The command is in
+	# docs/install/production.md, "Changing the media access mode". The nginx container of
+	# the full Docker stack does it by itself. A site that includes this file directly needs
+	# `nginx -t && nginx -s reload`. A new session's cookie VALUE needs none of it: that
+	# is why the cookie NAME is fixed.
 	#
 	# Operational notes:
 	#  - Do NOT enable open_file_cache on these locations (or keep open_file_cache_valid
@@ -232,6 +237,8 @@ server {
 		proxy_pass http://dedalo_ts;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 
 	# --- API + dynamic routes → the Bun socket -------------------------------
@@ -287,26 +294,36 @@ server {
 		proxy_pass http://dedalo_ts;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 	location /dedalo/tools/ {
 		proxy_pass http://dedalo_ts;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 	location /dedalo/core/tools_common/ {
 		proxy_pass http://dedalo_ts;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 	location = /dedalo/core/component_text_area/tag/ {
 		proxy_pass http://dedalo_ts;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 	location /dedalo/install/import/ontology/ {
 		proxy_pass http://dedalo_ts;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 
 	# Code-master release archives — only if this instance is a code master
@@ -317,6 +334,8 @@ server {
 		proxy_pass http://dedalo_ts;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 
 	# Install-seed build downloads (maintenance-area session-gated).
@@ -324,6 +343,8 @@ server {
 		proxy_pass http://dedalo_ts;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 
 	# Hierarchy export downloads (admin-session-gated).
@@ -331,6 +352,8 @@ server {
 		proxy_pass http://dedalo_ts;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 
 	# The local AI model store — ONNX weights the BROWSER fetches from the page
@@ -340,6 +363,8 @@ server {
 		proxy_pass http://dedalo_ts;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 
 	# Staged-upload previews (the browser shows the file it just uploaded, before
@@ -348,6 +373,8 @@ server {
 		proxy_pass http://dedalo_ts;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 
 	# tool_export's built files (csv/xlsx/ods/html/ndjson/media zip) — owner-only,
@@ -357,6 +384,8 @@ server {
 		proxy_pass http://dedalo_ts;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 		proxy_buffering off;
 	}
 
@@ -375,6 +404,8 @@ server {
 		proxy_pass http://dedalo_ts;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 
 	# --- Client static files -------------------------------------------------

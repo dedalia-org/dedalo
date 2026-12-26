@@ -340,7 +340,10 @@ export async function getNode(tipo: string): Promise<ResolvedNode | null> {
 	if (cached !== undefined) {
 		return cached;
 	}
-	if (unknownTipoCache.has(tipo)) return null;
+	// A transaction may have CREATED the node (hierarchy provisioning): the cache drop
+	// waits for its commit, so "unknown" remembered before it is asked again (RDA-244:
+	// the panel's look at a new hierarchy made its first Generate end "incomplete").
+	if (unknownTipoCache.has(tipo) && !isInTransaction()) return null;
 	const generation = currentOntologyGeneration();
 	const node = await selectNode(tipo);
 	if (node !== null && !isInTransaction()) reportRetiredProperties(node);

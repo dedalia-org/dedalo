@@ -193,7 +193,6 @@ dataframe_control.prototype.run_action = async function(options) {
 	const action = options.action
 
 	const api_response = await data_manager.request({
-		use_worker	: true,
 		body		: {
 			dd_api			: 'dd_area_maintenance_api',
 			action			: 'widget_request',

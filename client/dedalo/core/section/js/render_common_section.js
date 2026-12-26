@@ -9,7 +9,9 @@
 	import {create_scope} from '../../common/js/lifecycle.js'
 	import {ui} from '../../common/js/ui.js'
 	import {get_instance} from '../../common/js/instances.js'
-	import {error_text} from '../../common/js/render_api_error.js'
+	import {error_text, render_error_toast} from '../../common/js/render_api_error.js'
+	import {is_api_error} from '../../common/js/api_error.js'
+	import {handle_api_error} from '../../common/js/error_dispatch.js'
 	import {format_label} from '../../common/js/common.js'
 	import {ROW_WINDOW_MAX_ROWS} from '../../common/js/row_window.js'
 
@@ -96,6 +98,39 @@ export const is_non_tools_section = function(self) {
 
 
 /**
+* REGISTRY_SECTION_TIPOS
+* The hierarchy and ontology registries. The server refuses to empty their records
+* (src/core/section/record/delete_door.ts, ONTOLOGY_MAIN_SECTIONS): the vocabulary would
+* stay installed with no name, type or state. They can only be deleted whole.
+*/
+const REGISTRY_SECTION_TIPOS = [
+	'hierarchy1',
+	'ontology35'
+]
+
+
+
+/**
+* RENDER_PUBLISHED_COPY_NOTE
+* The sentence every delete dialog owes the user about the published copy. Until RDA-887 a
+* 'Delete diffusion records' checkbox stood here, which no server code read.
+* @param {HTMLElement} parent
+* @param {Object} [options]
+* @param {boolean} [options.data_only=false] - the note of 'delete data only'
+* @returns {HTMLElement}
+*/
+export const render_published_copy_note = (parent, {data_only=false}={}) => ui.create_dom_element({
+	element_type	: 'div',
+	class_name		: 'published_copy_note',
+	text_content	: data_only
+		? (get_label.delete_data_keeps_published || 'Deleting only the data leaves the published copy as it is until the record is published again.')
+		: (get_label.delete_withdraws_published || 'Deleting a record also withdraws its published copy.'),
+	parent			: parent
+})//end render_published_copy_note
+
+
+
+/**
 * RENDER_DELETE_RECORD_DIALOG
 * Builds and opens a <dd-modal> confirmation dialog for deleting section records.
 *
@@ -116,9 +151,10 @@ export const is_non_tools_section = function(self) {
 * Both modes offer two action buttons:
 *   - "Delete record" (danger): removes both data and the record skeleton.
 *   - "Delete data only" (warning): wipes component data but leaves the record shell.
+*     Not offered for a registry record (REGISTRY_SECTION_TIPOS): the server refuses it.
 *
-* A "Delete diffusion records" checkbox (checked by default) is shown in both modes and
-* forwarded to `section.delete_section` as `delete_diffusion_records`.
+* Both say what happens to the published copy: the record delete withdraws it, the
+* data-only delete leaves it (render_published_copy_note). It is not a choice.
 *
 * After successful deletion the section total is reset to null and the section is
 * refreshed before the modal is closed.
@@ -146,6 +182,7 @@ render_common_section.render_delete_record_dialog = async (options) => {
 		const section_id	= options.section_id
 		const section_tipo	= options.section_tipo
 		const sqo			= options.sqo
+		const can_empty		= !REGISTRY_SECTION_TIPOS.includes(section_tipo)
 
 	// short vars
 		// total. Only BATCH mode (no section_id) needs it, for its summary label.
@@ -159,7 +196,7 @@ render_common_section.render_delete_record_dialog = async (options) => {
 		// with the current total so the user knows how many records are affected.
 		const id_label 		= section_id
 			? section_id
-			: get_label.all_records_found || 'All records found' + ' ('+(total ?? '?')+')'
+			: (get_label.all_records_found || 'All records found') + ' ('+(total ?? '?')+')'
 
 	// header
 		const header = ui.create_dom_element({
@@ -210,25 +247,15 @@ render_common_section.render_delete_record_dialog = async (options) => {
 						text_content	:
 							(get_label.warning || 'Warning') + '. ' +
 							(get_label.delete_found_records || 'All records found will be deleted.') + ' ' +
-							(get_label.total || 'Total') + ': '  + total
+							(get_label.total || 'Total') + ': '  + (total ?? '?')
 					})
 			}
 
-		// delete diffusion records
-		// Checkbox (checked by default) that controls whether the corresponding
-		// diffusion/publication records are also purged by the server-side delete handler.
-			const delete_diffusion_records_label = ui.create_dom_element({
-				element_type	: 'label',
-				class_name		: 'block_label unselectable',
-				inner_html		: get_label.delete_diffusion_records || 'Delete diffusion records',
-				parent			: body
-			})
-			const delete_diffusion_records_checkbox = ui.create_dom_element({
-				element_type	: 'input',
-				type			: 'checkbox'
-			})
-			delete_diffusion_records_checkbox.checked = true
-			delete_diffusion_records_label.prepend(delete_diffusion_records_checkbox)
+		// what happens to the published copy (the server always withdraws it with the record)
+			render_published_copy_note(body)
+			if (can_empty) {
+				render_published_copy_note(body, {data_only : true})
+			}
 
 	// footer
 		const footer = ui.create_dom_element({
@@ -261,9 +288,8 @@ render_common_section.render_delete_record_dialog = async (options) => {
 				footer.classList.add('loading')
 
 				section.delete_section({
-					sqo							: sqo,
-					delete_mode					: 'delete_record',
-					delete_diffusion_records	: delete_diffusion_records_checkbox.checked
+					sqo			: sqo,
+					delete_mode	: 'delete_record'
 				})
 				.then(async () => {
 					// force recalculation of total records
@@ -278,45 +304,46 @@ render_common_section.render_delete_record_dialog = async (options) => {
 
 		// button_delete_data
 		// "Warning" styled button: wipes component data only; the record shell is preserved.
-		// Does NOT forward delete_diffusion_records — diffusion cleanup is skipped for
-		// data-only deletes.
-			const button_delete_data = ui.create_dom_element({
-				element_type	: 'button',
-				class_name		: 'warning remove',
-				text_content	: get_label.delete_data_only || 'delete data',
-				parent			: footer
-			})
-			// event click
-			const click_delete_data_handler = (e) => {
-				e.stopPropagation()
+		// The server does not touch the published copy here (render_published_copy_note).
+			if (can_empty) {
+				const button_delete_data = ui.create_dom_element({
+					element_type	: 'button',
+					class_name		: 'warning remove',
+					text_content	: get_label.delete_data_only || 'delete data',
+					parent			: footer
+				})
+				// event click
+				const click_delete_data_handler = (e) => {
+					e.stopPropagation()
 
-				if (!confirm(get_label.sure)) {
-					return
+					if (!confirm(get_label.sure)) {
+						return
+					}
+
+					// spinner
+					const spinner = ui.create_dom_element({
+						element_type	: 'div',
+						class_name		: 'spinner spinner_modal',
+						parent			: body
+					})
+					body.classList.add('loading')
+					footer.classList.add('loading')
+
+					section.delete_section({
+						sqo			: sqo,
+						delete_mode	: 'delete_data'
+					})
+					.then(async () => {
+						// force recalculation of total records
+						section.invalidate_total()
+						// refresh section
+						await section.refresh()
+						// fire modal on_close
+						modal.on_close()
+					})
 				}
-
-				// spinner
-				const spinner = ui.create_dom_element({
-					element_type	: 'div',
-					class_name		: 'spinner spinner_modal',
-					parent			: body
-				})
-				body.classList.add('loading')
-				footer.classList.add('loading')
-
-				section.delete_section({
-					sqo			: sqo,
-					delete_mode	: 'delete_data'
-				})
-				.then(async () => {
-					// force recalculation of total records
-					section.invalidate_total()
-					// refresh section
-					await section.refresh()
-					// fire modal on_close
-					modal.on_close()
-				})
+				button_delete_data.addEventListener('click', click_delete_data_handler)
 			}
-			button_delete_data.addEventListener('click', click_delete_data_handler)
 
 	// modal
 	// (!) `modal` is captured here and referenced inside click handlers defined above.
@@ -337,6 +364,35 @@ render_common_section.render_delete_record_dialog = async (options) => {
 
 	return modal
 }//end render_delete_record_dialog
+
+
+
+/**
+* RUN_WHILE_LOADING
+* Runs a user's action with the node shown as busy. '.loading' takes no pointer
+* events, so it must end with the action, failed or not (RDA-741): left behind, it
+* disabled the whole tool until it was closed. A failure is told to the user.
+* @param {HTMLElement|null} node - the panel or tool the action belongs to
+* @param {Function} action - async, no arguments
+* @returns {Promise<*>} the action's own answer; false when it failed
+*/
+export const run_while_loading = async function(node, action) {
+
+	node?.classList.add('loading')
+	try {
+		return await action()
+	} catch (error) {
+		console.error('The action failed:', error)
+		if (is_api_error(error)) {
+			await handle_api_error(error)
+		} else {
+			render_error_toast(error)
+		}
+		return false
+	} finally {
+		node?.classList.remove('loading')
+	}
+}//end run_while_loading
 
 
 

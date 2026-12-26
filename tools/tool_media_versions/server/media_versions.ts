@@ -202,8 +202,8 @@ async function logMediaActivity(
  * that writes av tier files synchronously holds the component claim
  * (withAvComponentClaim) for the write AND its files_info write-back, and
  * refuses with `media.build_running` while a build, an upload or another
- * operation holds the component — every model but pdf since RCX-094
- * (holdsComponentClaim). The av builds of a non-thumb tier are jobs that hold the
+ * operation holds the component — every media model since RCZ-032; only a pdf's
+ * live OCR job is not a holder (a new master supersedes it). The av builds of a non-thumb tier are jobs that hold the
  * component themselves (submitAvVersionBuild).
  */
 export async function buildVersion(ctx: ToolActionContext): Promise<ToolResponse> {

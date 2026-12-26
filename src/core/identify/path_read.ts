@@ -213,11 +213,45 @@ function partSeconds(part: DdDate | null | undefined): number | null {
 	return ddDateToSeconds(part);
 }
 
+const SECONDS_PER_DAY = 86400;
+
+/** The parts a dd_date states after its year, in order: seconds one unit spans, lowest stated value. */
+const DATE_UNITS = [
+	['month', 31 * SECONDS_PER_DAY, 1],
+	['day', SECONDS_PER_DAY, 1],
+	['hour', 3600, 0],
+	['minute', 60, 0],
+	['second', 1, 0],
+] as const;
+
+/** Seconds spanned by the last unit the part states: '1850' is a year long, 'May 1860' a month. */
+function statedSpan(part: DdDate): number {
+	let span = 12 * 31 * SECONDS_PER_DAY;
+	for (const [unit, seconds, lowest] of DATE_UNITS) {
+		// 0 (or absent) is how a partial date leaves its month and day unstated
+		if (!((part[unit] ?? -1) >= lowest)) return span;
+		span = seconds;
+	}
+	return span;
+}
+
+/**
+ * The LAST ordinal second of one dd_date part (RDA-810). '1850-1860' runs to the end of
+ * 1860, and 'May 1860' to the end of that May; closed at its first second, a partial date
+ * did not overlap a date inside it. A part known by its `time` stamp alone is that second.
+ */
+function partEndSeconds(part: DdDate | null | undefined): number | null {
+	const from = partSeconds(part);
+	if (from === null || typeof part?.year !== 'number') return from;
+	return from + statedSpan(part) - 1;
+}
+
 /**
  * One stored date item → one ordinal range. Mode detection mirrors
  * media/file_date.ts addTimeToDateItem exactly (period wins, then start[/end],
- * then a bare dd_date at the item root); an item with no end is a POINT, so its
- * start closes it.
+ * then a bare dd_date at the item root). `from` stays the raw start stamp (the
+ * search key); `to` closes at the end of the last STATED unit, so an item with no
+ * end spans its own precision. A period is a duration, not a place in time: a point.
  */
 function dateItemToRange(raw: unknown): { from: number; to: number } | null {
 	if (raw === null || typeof raw !== 'object') return null;
@@ -229,12 +263,12 @@ function dateItemToRange(raw: unknown): { from: number; to: number } | null {
 	if (item.start !== undefined && item.start !== null) {
 		const from = partSeconds(item.start);
 		if (from === null) return null;
-		const to = partSeconds(item.end) ?? from;
+		const to = partEndSeconds(item.end) ?? partEndSeconds(item.start) ?? from;
 		return { from, to: Math.max(from, to) };
 	}
 	// A bare dd_date stored at the item root (the add_time root branch).
 	const bare = partSeconds(raw as DdDate);
-	return bare === null ? null : { from: bare, to: bare };
+	return bare === null ? null : { from: bare, to: partEndSeconds(raw as DdDate) ?? bare };
 }
 
 /** A stored item's numeric value (`{id, value}` — component_number's shape). */
@@ -311,12 +345,23 @@ function visitKey(sectionTipo: string, sectionId: number | string, componentTipo
 	return `${recordKey(sectionTipo, sectionId)}_${componentTipo}`;
 }
 
+/** The refusals that judge what the path NAMES: the same answer on every read. */
+const DEFINITION_REFUSALS: ReadonlySet<string> = new Set([
+	'engine.uncovered_scope',
+	'ontology.invalid_node',
+]);
+
+function isDefinitionRefusal(error: unknown): error is DedaloError {
+	return error instanceof DedaloError && DEFINITION_REFUSALS.has(error.code);
+}
+
 /**
  * Walk `path` from `seed` to its LEAF component and return the leaf's values.
  *
- * Returns null — never throws — when the path cannot be resolved: an empty or
- * over-deep path, a missing record, a hop that is not a relation component, an
- * unknown component tipo, or simply no stored value at the end of the walk.
+ * Returns null when the path cannot be resolved: an empty or over-deep path, a
+ * missing record, a hop that is not a relation component, an unknown component
+ * tipo or a broken node, or simply no stored value at the end of the walk.
+ * THROWS when a read failed or the request budget refused it: that is no value.
  */
 export async function readPathValues(
 	seed: PathReadSeed,
@@ -335,9 +380,12 @@ export async function readPathValues(
 	try {
 		return await walk(seed, path, options);
 	} catch (error) {
-		// A read is never allowed to take the identification run down; the caller
-		// treats null as "this criterion is absent on the seed".
-		warn(`path read failed for ${seed.sectionTipo}/${seed.sectionId}: ${(error as Error).message}`);
+		// Null means "nothing recorded here", so only a refusal of the DEFINITION may say it: a
+		// read that failed, or was refused by the request budget, is unknown (RDA-617). Read as
+		// absent, it made a run compare on fewer criteria and answer ok.
+		if (!isDefinitionRefusal(error)) throw error;
+		// swallow:probe a path that names nothing readable is a typed miss: null, as an absent value
+		warn(`path read failed for ${seed.sectionTipo}/${seed.sectionId}: ${error.message}`);
 		return null;
 	}
 }
@@ -569,67 +617,78 @@ async function resolveLeaf(
 	return { leafComponent, leafModel };
 }
 
+/** What each literal search family compares; a family absent here holds no criterion value. */
+const KIND_OF_FAMILY: Partial<Record<string, CriterionValue['kind']>> = {
+	string: 'text',
+	iri: 'text',
+	number: 'number',
+	date: 'date',
+};
+
 /**
- * Fold the leaf's stored items into the CriterionValue union, de-duplicated.
- * The kind is DESCRIPTOR-DRIVEN (components/registry.ts), never a model list:
- * the 'relation' column is the relation family; component_date is a range; the
- * 'number' searchBuilder family is numeric; everything else is text.
+ * The kind of value a leaf of this model yields, or null when it holds none a criterion
+ * can compare: an image, a map, a JSON document, a record id, and every model that
+ * stores no value of its own (`derived`). DESCRIPTOR-DRIVEN (components/registry.ts),
+ * never a model list, and CLOSED: a new family reads as null until it is named above.
+ * Exported for the profile validation, which refuses such a leaf, and a match mode that
+ * cannot compare this kind (RDA-808, RDA-1703).
  */
+export function leafValueKind(leafModel: string): CriterionValue['kind'] | null {
+	if (getComponentModel(leafModel)?.derived === true) return null;
+	if (getColumnNameByModel(leafModel) === 'relation') return 'locators';
+	return KIND_OF_FAMILY[getSearchBuilderFamily(leafModel) ?? ''] ?? null;
+}
+
+/** Fold the leaf's stored items into the CriterionValue union, de-duplicated ({@link leafValueKind}). */
 function collectLeafValue(
 	rawItems: readonly unknown[],
 	leafModel: string,
 	locatorKeyProperties: readonly string[] = IDENTITY_LOCATOR_PROPERTIES,
 ): CriterionValue | null {
-	const column = getColumnNameByModel(leafModel);
-
-	if (column === 'relation') {
-		const locators: ValueLocator[] = [];
-		const seen = new Set<string>();
-		for (const item of rawItems) {
-			const locator = itemToLocator(item);
-			if (locator === null) continue;
-			const key = buildLocatorLookupKey(locator as Locator, locatorKeyProperties);
-			if (seen.has(key)) continue;
-			seen.add(key);
-			locators.push(locator);
-		}
-		return locators.length === 0 ? null : { kind: 'locators', locators };
+	const kind = leafValueKind(leafModel);
+	if (kind === null) {
+		warn(`leaf model '${leafModel}' holds no value a criterion can compare`);
+		return null;
 	}
 
-	if (getComponentModel(leafModel)?.model === 'component_date' || column === 'date') {
-		const ranges: { from: number; to: number }[] = [];
-		const seen = new Set<string>();
-		for (const item of rawItems) {
-			const range = dateItemToRange(item);
-			if (range === null) continue;
-			const key = `${range.from}:${range.to}`;
-			if (seen.has(key)) continue;
-			seen.add(key);
-			ranges.push(range);
-		}
-		return ranges.length === 0 ? null : { kind: 'date', ranges };
+	if (kind === 'locators') {
+		const locators = distinct(rawItems.map(itemToLocator), (locator) =>
+			buildLocatorLookupKey(locator as Locator, locatorKeyProperties),
+		);
+		return locators.length === 0 ? null : { kind, locators };
 	}
-
-	if (getSearchBuilderFamily(leafModel) === 'number') {
-		const values: number[] = [];
-		const seen = new Set<number>();
-		for (const item of rawItems) {
-			const value = numberItemToValue(item);
-			if (value === null || seen.has(value)) continue;
-			seen.add(value);
-			values.push(value);
-		}
-		return values.length === 0 ? null : { kind: 'number', values };
+	if (kind === 'date') {
+		const ranges = distinct(rawItems.map(dateItemToRange), ({ from, to }) => `${from}:${to}`);
+		return ranges.length === 0 ? null : { kind, ranges };
 	}
+	return collectScalars(rawItems, kind, leafModel);
+}
 
+/** The number or text half of {@link collectLeafValue}. */
+function collectScalars(
+	rawItems: readonly unknown[],
+	kind: 'number' | 'text',
+	leafModel: string,
+): CriterionValue | null {
+	if (kind === 'number') {
+		const values = distinct(rawItems.map(numberItemToValue), (value) => value);
+		return values.length === 0 ? null : { kind, values };
+	}
 	const textField = getSearchBuilderFamily(leafModel) === 'iri' ? 'iri' : 'value';
-	const values: string[] = [];
-	const seen = new Set<string>();
-	for (const item of rawItems) {
-		const value = textItemToValue(item, textField);
-		if (value === null || seen.has(value)) continue;
-		seen.add(value);
-		values.push(value);
+	const values = distinct(
+		rawItems.map((item) => textItemToValue(item, textField)),
+		(value) => value,
+	);
+	return values.length === 0 ? null : { kind, values };
+}
+
+/** The first of each key, in order; an item that holds nothing (null) is left out. */
+function distinct<T>(items: readonly (T | null)[], keyOf: (item: T) => unknown): T[] {
+	const byKey = new Map<unknown, T>();
+	for (const item of items) {
+		if (item === null) continue;
+		const key = keyOf(item);
+		if (!byKey.has(key)) byKey.set(key, item);
 	}
-	return values.length === 0 ? null : { kind: 'text', values };
+	return [...byKey.values()];
 }

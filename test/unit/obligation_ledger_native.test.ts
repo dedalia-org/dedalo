@@ -75,8 +75,8 @@
  *   12  a pure INSERT (the atomic-append entry): mirrored, history written,
  *       indexed exactly like the set_data twin — onto a held key and an empty one.
  *   13  the REMOVAL law at all three removal doors: a stale index planted on a
- *       NON-`_hi` relation key is re-derived by the portal delete, the record
- *       delete's inverse strip and the data wipe.
+ *       NON-`_hi` relation key is dropped by the portal delete, the record
+ *       delete's inverse strip and the data wipe (RDA-233).
  *   14  apply_value of a mirror's history row: the restore lands, and the
  *       mirror converges on the recompute truth after COMMIT (the component
  *       restore requests the slot's recompute), never the phantom.
@@ -141,7 +141,10 @@ import {
 	deleteSectionRecord,
 } from '../../src/core/section/record/delete_record.ts';
 import { duplicateSectionRecord } from '../../src/core/section/record/duplicate_record.ts';
-import { reconcileObserverMirrors } from '../../src/core/section/record/observer_reconcile.ts';
+import {
+	type ReconcileRecord,
+	reconcileObserverMirrors,
+} from '../../src/core/section/record/observer_reconcile.ts';
 import {
 	clearObserverSubscriptionRegistry,
 	getSubscriptionRegistry,
@@ -1820,9 +1823,7 @@ describe('the APPEND entry (a pure insert) and the REMOVAL entry carry their own
 		return holder;
 	}
 
-	const T9_CHAIN = [`${TERM_SECTION}|1`, `${TERM_SECTION}|2`].sort();
-
-	test('13: the REMOVAL law re-indexes EVERY relation key at all three removal doors — the portal delete, the record delete’s inverse strip, the data wipe', async () => {
+	test('13: the REMOVAL law drops the ancestor index of a non-`_hi` relation key (no search reads it) at all three removal doors — the portal delete, the record delete’s inverse strip, the data wipe', async () => {
 		// (a) deletePortalLocator
 		const a = await holderWith([T9, T58]);
 		await plantStaleIndex(a);
@@ -1835,10 +1836,11 @@ describe('the APPEND entry (a pure insert) and the REMOVAL entry carry their own
 			},
 		);
 		expect(removal.removed).toBe(1);
+		expect(await keyOf(DEF_SECTION, a, 'relation', DEF_REL)).toHaveLength(1); // FLOOR: T9 stays
 		expect(
-			ancestorSet(await keyOf(DEF_SECTION, a, 'relation_search', DEF_REL)),
-			'the portal delete left a stale ancestor index on a non-`_hi` relation key — the REMOVAL law (P1-7: every relation key re-indexed) did not apply',
-		).toEqual(T9_CHAIN);
+			await keyOf(DEF_SECTION, a, 'relation_search', DEF_REL),
+			'the portal delete kept, or derived, an ancestor index on a non-`_hi` relation key (RDA-233)',
+		).toBeUndefined();
 
 		// (b) the record delete's inverse-reference strip
 		const victim = await createSectionRecord(TERM_SECTION, USER_ID);
@@ -1849,9 +1851,9 @@ describe('the APPEND entry (a pure insert) and the REMOVAL entry carry their own
 			expect.objectContaining({ section_id: T9 }),
 		]); // FLOOR: the strip rewrote the holder
 		expect(
-			ancestorSet(await keyOf(DEF_SECTION, b, 'relation_search', DEF_REL)),
-			'the inverse strip left a stale ancestor index on a non-`_hi` relation key (the REMOVAL law)',
-		).toEqual(T9_CHAIN);
+			await keyOf(DEF_SECTION, b, 'relation_search', DEF_REL),
+			'the inverse strip kept, or derived, an ancestor index on a non-`_hi` relation key (RDA-233)',
+		).toBeUndefined();
 
 		// (c) the data wipe: the emptied key's index goes with it
 		const c = await holderWith([T9]);
@@ -1860,7 +1862,7 @@ describe('the APPEND entry (a pure insert) and the REMOVAL entry carry their own
 		expect(await keyOf(DEF_SECTION, c, 'relation', DEF_REL)).toBeUndefined(); // FLOOR
 		expect(
 			await keyOf(DEF_SECTION, c, 'relation_search', DEF_REL),
-			'the wipe emptied the relation key but left its ancestor index (the REMOVAL law: an empty derivation removes the key)',
+			'the wipe emptied the relation key but left its ancestor index (the REMOVAL law)',
 		).toBeUndefined();
 	}, 120_000);
 });
@@ -1972,8 +1974,12 @@ describe('CORE-2: the observer recompute indexes an _hi mirror by the save law',
 			'an interactive no-drift recompute walked the mirror’s thesaurus chains under its row lock to repair a legacy index — that sweep is the reconcile’s',
 		).toBeUndefined();
 		const scope = { onlyObserver: HI_OBSERVER, onlySection: HOST_B, onlyId: B1 };
-		const dry = await reconcileObserverMirrors(scope);
+		const records: ReconcileRecord[] = [];
+		const onRecord = (record: ReconcileRecord) => records.push(record);
+		const dry = await reconcileObserverMirrors({ ...scope, onRecord });
 		expect(dry.drifted, 'the value agrees — not a value drift').toBe(0);
+		// RDA-1657: the census names the record it counted
+		expect(records).toMatchObject([{ sectionId: B1, reindexed: true, dropped: 0, added: 0 }]);
 		expect(dry.reindexed, 'the dry run did not see the missing index').toBe(1);
 		expect(
 			await keyOf(HOST_B, B1, 'relation_search', HI_OBSERVER),

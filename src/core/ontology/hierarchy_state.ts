@@ -77,6 +77,7 @@ import { isObjectLike } from '../concepts/guards.ts';
 
 import { compareLocators } from '../concepts/locator.ts';
 import { lockOntologyProjection } from '../db/dd_ontology.ts';
+import { assertMatrixTable, MATRIX_TABLE_ALLOWLIST } from '../db/matrix.ts';
 import { counterTableFor, updateMatrixKeyData } from '../db/matrix_write.ts';
 import {
 	isInTransaction,
@@ -85,7 +86,7 @@ import {
 	withTransaction,
 } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
-import type { ReconcileDefinition } from '../reconcile/registry.ts';
+import { type ReconcileDefinition, unjudgedUnits } from '../reconcile/registry.ts';
 import { getParentTipo } from '../relations/children.ts';
 import { applyAddNewElement } from '../relations/save.ts';
 import { saveComponentData } from '../section/record/save_component.ts';
@@ -95,6 +96,7 @@ import {
 	resolvePrincipal,
 } from '../security/permissions.ts';
 import { type BoundRows, rowScopeFor } from '../security/record_scope.ts';
+import { SUPERUSER_ID } from '../security/superuser.ts';
 import { authorizeRecordAccess } from '../security/write_door.ts';
 import { requireReconcileActor } from './apply_actor.ts';
 import { clearOntologyDerivedCaches } from './cache_invalidation.ts';
@@ -112,6 +114,7 @@ import {
 	HIERARCHY_TERM,
 	HIERARCHY_TLD,
 	HIERARCHY_TYPOLOGY,
+	hierarchyTldEqualsSql,
 	ONTOLOGY_MAIN_SECTION,
 	RELATION_TYPE_CHILDREN,
 	RELATION_TYPE_LINK,
@@ -187,6 +190,12 @@ export interface EnsureOptions {
 	 * it; repair and drift-apply keep the plain root link rule (the operator chooses).
 	 */
 	ambiguousRootFallback?: 'section_id_1';
+	/**
+	 * THE CALLER A DOOR ADMITS (SEC7-022, RDA-244): their right to run ensure is
+	 * judged on the registry row this run LOCKED (judgeRepair) — a refusal is
+	 * `perm.denied` before any write. Unset = an engine caller (installer, drift apply).
+	 */
+	admit?: Principal;
 }
 
 export interface EnsureResult {
@@ -1125,7 +1134,7 @@ async function ontologyCheck(
 }
 
 /** Can "Force to create" run on this hierarchy, and if not, WHY (the client panel reads it). */
-export interface RebuildVerdict {
+interface RebuildVerdict {
 	allowed: boolean;
 	reason: TeardownRefusalReason | null;
 	tld: string | null;
@@ -1184,7 +1193,7 @@ const REBUILD_REFUSAL_PROBES: readonly RefusalProbe[] = [
  * `invalid_source`, never a torn-down hierarchy). rebuildHierarchy re-runs it
  * inside its transaction, under the tld's projection lock.
  */
-export async function classifyHierarchyRebuild(
+async function classifyHierarchyRebuild(
 	sectionId: number,
 	lockedRow?: RegistryRow | null,
 ): Promise<RebuildVerdict> {
@@ -1205,6 +1214,107 @@ export async function classifyHierarchyRebuild(
 		if (refusal !== null) return { allowed: false, tld, ...refusal };
 	}
 	return { allowed: true, reason: null, tld, detail: `'${tld}' is this hierarchy's own` };
+}
+
+/** One button of the tool, as the caller may use it (`reason` null when allowed). */
+export interface HierarchyActionVerdict {
+	allowed: boolean;
+	reason: TeardownRefusalReason | 'requires_admin' | null;
+}
+
+const ADMITTED: HierarchyActionVerdict = { allowed: true, reason: null };
+const REQUIRES_ADMIN: HierarchyActionVerdict = { allowed: false, reason: 'requires_admin' };
+
+/**
+ * Does ANY record table hold a row of this section — whether or not the ontology still
+ * defines it? Deleting a hierarchy removes its ontology and keeps its terms, and without
+ * the node nothing says which table they are in (RDA-1767).
+ */
+async function sectionHasStoredRows(sectionTipo: string): Promise<boolean> {
+	for (const table of MATRIX_TABLE_ALLOWLIST) {
+		assertMatrixTable(table);
+		const rows = (await sql.unsafe(`SELECT 1 FROM "${table}" WHERE section_tipo = $1 LIMIT 1`, [
+			sectionTipo,
+		])) as unknown[];
+		if (rows.length > 0) return true;
+	}
+	return false;
+}
+
+/**
+ * May `principal` write in both sections a tld's provisioning owns? A section with no
+ * ontology node AND no stored record asks nothing: there is nothing in it to protect.
+ */
+async function writesOwnSections(principal: Principal, tld: string): Promise<boolean> {
+	for (const tipo of [`${tld}1`, `${tld}2`]) {
+		if ((await getModelByTipo(tipo)) === null && !(await sectionHasStoredRows(tipo))) continue;
+		if ((await getSectionPermissions(principal, tipo)) < 2) return false;
+	}
+	return true;
+}
+
+/**
+ * MAY THIS CALLER RUN "Activate / repair" HERE (SEC7-022, RDA-244)? ensure links,
+ * mints and names roots as the SYSTEM in `<tld>1`/`<tld>2`, on the strength of
+ * hierarchy6 — an editable literal. A global admin always may. Anybody else:
+ *   - never on a tld the hierarchy does not own (classifyHierarchyRebuild);
+ *   - on a tld whose two sections do not exist and hold no record: yes — this run
+ *     provisions it;
+ *   - otherwise only with write level on the sections themselves: provisioning GRANTS
+ *     the caller's profile level 2 on them, so terms that outlived their ontology
+ *     (RDA-1767) count like a living one. A row declaring the tld is no evidence that
+ *     it was ever provisioned from there.
+ * `invalid_source` is let through: ensure refuses that record itself, before any
+ * write, and names the field to correct.
+ */
+async function judgeRepair(
+	principal: Principal,
+	verdict: RebuildVerdict,
+): Promise<HierarchyActionVerdict> {
+	if (principal.isGlobalAdmin || verdict.reason === 'invalid_source') return ADMITTED;
+	if (!verdict.allowed || verdict.tld === null) return REQUIRES_ADMIN;
+	return (await writesOwnSections(principal, verdict.tld)) ? ADMITTED : REQUIRES_ADMIN;
+}
+
+/** "Force to create" deletes an ontology: a global admin, and only what the hierarchy owns. */
+function judgeRebuild(principal: Principal, verdict: RebuildVerdict): HierarchyActionVerdict {
+	if (!principal.isGlobalAdmin) return REQUIRES_ADMIN;
+	return { allowed: verdict.allowed, reason: verdict.reason };
+}
+
+/**
+ * What THIS caller may do with this hierarchy: the one verdict the panel shows
+ * (inspect_hierarchy) and the write doors enforce (RDA-248).
+ */
+export async function hierarchyActionsFor(
+	principal: Principal,
+	sectionId: number,
+	lockedRow?: RegistryRow | null,
+): Promise<{ rebuild: HierarchyActionVerdict; repair: HierarchyActionVerdict }> {
+	const verdict = await classifyHierarchyRebuild(sectionId, lockedRow);
+	return {
+		rebuild: judgeRebuild(principal, verdict),
+		repair: await judgeRepair(principal, verdict),
+	};
+}
+
+/**
+ * The write door's half, on the LOCKED row. `'settled'`: a caller who may not
+ * repair, on a hierarchy that is already usable (the second press of a double
+ * click on a hierarchy they just created) — nothing to do, so nothing is written.
+ */
+async function admitRepair(
+	principal: Principal,
+	sectionId: number,
+	lockedRow: RegistryRow | null,
+): Promise<'converge' | 'settled'> {
+	const { repair } = await hierarchyActionsFor(principal, sectionId, lockedRow);
+	if (repair.allowed) return 'converge';
+	if ((await inspectHierarchy(sectionId, principal)).usable) return 'settled';
+	throw new DedaloError('perm.denied', {
+		coordinates: { section_tipo: HIERARCHY_SECTION, section_id: sectionId },
+		message: `hierarchy ${sectionId}: activate / repair here requires a global admin — the TLD already has an ontology or stored terms this caller may not write`,
+	});
 }
 
 /* ----------------------------------------------------------------- writes */
@@ -1556,9 +1666,9 @@ async function isVirtualOfDeclaredSource(
  * node's grouper parent is not uniform across installs. So the row owns its TLD
  * only when it is the sole record declaring it; a duplicate declaration (the
  * hijack, or a genuinely doubled registry) falls back to the acting principal's
- * create rule. Residual (documented, not checked): a TLD that has NO hierarchy1
- * row at all (an ontology-only TLD whose `<tld>1` is a virtual section) is
- * "owned" by whichever row declares it first.
+ * create rule. A TLD that has NO hierarchy1 row at all (an ontology-only TLD
+ * whose `<tld>1` is a virtual section) is "owned" by whichever row declares it
+ * first — so the shape alone admits nobody: the tool's door asks judgeRepair.
  */
 async function isOwnProvisionedSection(
 	targetSectionTipo: string,
@@ -1943,6 +2053,39 @@ export async function ensureHierarchy(
 	}
 }
 
+const NOTHING_TO_DO = 'Already consistent — nothing to do';
+
+/** What a provisioning reports. Root is given no grant (RDA-929), so nobody else sees the sections yet. */
+const provisionedLines = (tld: string, userId: number): string[] => [
+	`provisioned the ontology (${tld}0, ${tld}1, ${tld}2)`,
+	...(userId === SUPERUSER_ID
+		? [`no user profile was given access to ${tld}1 and ${tld}2: set it in Profiles`]
+		: []),
+];
+
+/**
+ * The "active in thesaurus" flag: what the caller asked for, else what is stored, else Yes.
+ * Written when it differs or its locator is bare. Returns what changed.
+ */
+async function convergeThesaurusFlag(
+	sectionId: number,
+	row: RegistryRow,
+	asked: boolean | undefined,
+): Promise<string[]> {
+	const stored = locator(row, HIERARCHY_ACTIVE_IN_THESAURUS);
+	const want = asked ?? (stored === null || siNoIsYes(stored, true));
+	const settled =
+		stored !== null && siNoIsYes(stored, want) && stored.from_component_tipo !== undefined;
+	if (settled) return [];
+	await write(
+		sectionId,
+		'relation',
+		HIERARCHY_ACTIVE_IN_THESAURUS,
+		siNoLocator(HIERARCHY_ACTIVE_IN_THESAURUS, want),
+	);
+	return [`active in thesaurus: ${want ? 'Yes' : 'No'}`];
+}
+
 /** ensureHierarchy's body, under the registry row lock; `lockedRow` was read FOR NO KEY UPDATE. */
 async function convergeHierarchy(
 	sectionId: number,
@@ -1963,6 +2106,14 @@ async function convergeHierarchy(
 		applied,
 		warnings,
 	});
+
+	if (options.admit !== undefined) {
+		const admission = await admitRepair(options.admit, sectionId, lockedRow);
+		if (admission === 'settled') {
+			const state = await inspectHierarchy(sectionId, viewer);
+			return { ok: true, msg: NOTHING_TO_DO, errors, state, applied, warnings };
+		}
+	}
 
 	let row = lockedRow;
 	if (row === null) return fail(`hierarchy record ${HIERARCHY_SECTION}/${sectionId} not found`);
@@ -1986,32 +2137,14 @@ async function convergeHierarchy(
 	}
 
 	// 2. the flags. A FULL active locator, or the portals cannot see the hierarchy.
-	const active = activeCheck(row);
-	if (options.activate !== false && !active.ok) {
+	if (options.activate !== false && !activeCheck(row).ok) {
 		await write(sectionId, 'relation', HIERARCHY_ACTIVE, siNoLocator(HIERARCHY_ACTIVE, true));
 		applied.push('flagged active');
 	}
-	const thesaurusLocator = locator(row, HIERARCHY_ACTIVE_IN_THESAURUS);
-	const wantThesaurus =
-		options.activeInThesaurus ??
-		(thesaurusLocator === null ? true : siNoIsYes(thesaurusLocator, true));
-	if (
-		thesaurusLocator === null ||
-		!siNoIsYes(thesaurusLocator, wantThesaurus) ||
-		thesaurusLocator.from_component_tipo === undefined
-	) {
-		await write(
-			sectionId,
-			'relation',
-			HIERARCHY_ACTIVE_IN_THESAURUS,
-			siNoLocator(HIERARCHY_ACTIVE_IN_THESAURUS, wantThesaurus),
-		);
-		applied.push(`active in thesaurus: ${wantThesaurus ? 'Yes' : 'No'}`);
-	}
+	applied.push(...(await convergeThesaurusFlag(sectionId, row, options.activeInThesaurus)));
 
-	// 3. the ontology. generateVirtualSection re-reads the record, so the flags above
-	// must already be visible to it — they are: it joins this transaction, and
-	// updateMatrixKeyData wrote them on the same connection.
+	// 3. the ontology. generateVirtualSection re-reads the record and sees the flags
+	// above: it joins this transaction, on the connection that wrote them.
 	// Asked about the sections the row DECLARES (unset → the `<tld>1`/`<tld>2`
 	// convention, which is what provisioning is about to create anyway). A ROOT-ONLY
 	// (case 2) hierarchy is NEVER provisioned: it has no `<tld>0/1/2` of its own, its
@@ -2026,7 +2159,8 @@ async function convergeHierarchy(
 		if (!provision.ok) {
 			return fail(await provisionFailureMessage(sectionId, tld, ontology.detail, provision));
 		}
-		applied.push(`provisioned the ontology (${tld}0, ${tld}1, ${tld}2)`);
+		applied.push(...provisionedLines(tld, userId));
+		warnings.push(...provision.errors); // the profile grant: non-fatal, never silent (RDA-1602)
 	}
 
 	// 4. the target sections — defaulted when unset, never overwritten (see
@@ -2073,7 +2207,7 @@ async function convergeHierarchy(
 		ok: state.usable && errors.length === 0,
 		msg: state.usable
 			? applied.length === 0
-				? 'Already consistent — nothing to do'
+				? NOTHING_TO_DO
 				: `Hierarchy '${tld}' is ready`
 			: `Hierarchy '${tld}' is still incomplete`,
 		errors,
@@ -2121,8 +2255,8 @@ async function lockTeardownRows(tld: string): Promise<void> {
 	);
 	await sql.unsafe(
 		`SELECT section_id FROM "matrix_ontology_main"
-		 WHERE section_tipo = $1 AND string @> $2::text::jsonb ORDER BY section_id FOR UPDATE`,
-		[ONTOLOGY_MAIN_SECTION, JSON.stringify({ [HIERARCHY_TLD]: [{ value: tld }] })],
+		 WHERE section_tipo = $1 AND ${hierarchyTldEqualsSql('$2')} ORDER BY section_id FOR UPDATE`,
+		[ONTOLOGY_MAIN_SECTION, tld],
 	);
 }
 
@@ -2254,6 +2388,13 @@ export function hierarchyIsDrifted(state: HierarchyState): boolean {
 	return active && !state.usable;
 }
 
+/** The scoped ids that are no hierarchy1 record: nothing was judged for them (RDA-1167). */
+function missingRecords(states: readonly HierarchyState[]): number[] {
+	return states
+		.filter((state) => state.checks.some((check) => check.id === 'registry' && !check.ok))
+		.map((state) => state.section_id);
+}
+
 /**
  * The registry shape (core/reconcile/registry.ts, S-10): the hierarchy1
  * registry versus the provisioning it promises (ontology, root term, targets).
@@ -2270,6 +2411,9 @@ export const HIERARCHY_RECONCILE: ReconcileDefinition = {
 	description:
 		'Check that every ACTIVE hierarchy is provisioned and browsable; apply runs ensure on each broken one (creates the missing root/targets, relinks a dangling root).',
 	scopeLabel: 'hierarchy1 section id',
+	applyInServer: {
+		reason: 'it provisions dd_ontology nodes and hierarchy records, which the ontology caches hold',
+	},
 	schedule: 'operator',
 	sources: ['src/core/ontology/hierarchy_state.ts'],
 	async run({ apply, scope, actorUserId }) {
@@ -2292,10 +2436,15 @@ export const HIERARCHY_RECONCILE: ReconcileDefinition = {
 				if (outcome.ok) applied++;
 			}
 		}
+		const missing = missingRecords(states);
 		return {
 			drift: drifted.length,
 			applied,
-			detail: { inspected: states.length, drifted, ensured },
+			unjudged: unjudgedUnits({ missing }),
+			detail: { inspected: states.length, missing, drifted, ensured },
 		};
 	},
 };
+
+/** For the gates (engineering/CONVENTIONS.md §3). */
+export const __test = { classifyHierarchyRebuild };

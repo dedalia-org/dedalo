@@ -401,6 +401,9 @@ export function updateDecision(
 	return { kind: 'write', next };
 }
 
+/** `bun audit` is one registry request: past this it hangs, and would eat the job's whole time cap. */
+const AUDIT_TIMEOUT_MS = 120_000;
+
 /**
  * Run `bun audit --json` in one package dir.
  *
@@ -413,6 +416,7 @@ async function auditPackage(dir: string): Promise<AuditReport | 'unreachable' | 
 		cwd: join(REPO_ROOT, dir),
 		stdout: 'pipe',
 		stderr: 'pipe',
+		timeout: AUDIT_TIMEOUT_MS,
 	});
 	const [stdout, stderr] = await Promise.all([
 		new Response(proc.stdout).text(),

@@ -209,9 +209,8 @@ export async function collectConsumedReals(
  * skipped only when an alias OF THAT ELEMENT consumes it — a table aliased by
  * a different element still publishes its own section there.
  *
- * `elementKey` is the enclosing element's tipo (walkDiffusionSections) or its
- * real tipo (walkDiffusionTargets); collectConsumedRealsByElement stores the
- * set under BOTH, so either resolves.
+ * `elementKey` is the tipo of the enclosing element AS IT PUBLISHES (an element
+ * alias stays the alias) in both walks, as in the compile's (plan/virtual_tree.ts).
  */
 function isReparentedAway(args: {
 	tipo: string;
@@ -273,8 +272,9 @@ async function walkChildren(
  * the section map, `haveSectionDiffusion('mht72')` returned false and the
  * Difusión tool disappeared for those records, while v6 (which enumerates
  * table + table_alias per element and resolves each one's own section) offers
- * it. Keyed by the element tipo AND its real tipo, so an element alias resolves
- * to the same set.
+ * it. Keyed by the element's own tipo ONLY: an element alias and its real element
+ * (or two aliases of one) have different sets, so an entry under the real tipo
+ * was the last writer's, and a delete addressed a table no run had written (RDA-618).
  */
 export async function collectConsumedRealsByElement(
 	graph: DiffusionGraph,
@@ -286,11 +286,7 @@ export async function collectConsumedRealsByElement(
 		if (depth > 20) return;
 		const model = (await graph.node(tipo))?.model ?? '';
 		if (ELEMENT_MODELS.has(model)) {
-			const set = await aliasConsumedReals(graph, await subtreeOf(graph, tipo));
-			out.set(tipo, set);
-			// an element ALIAS answers under its real tipo too
-			const realTipo = await resolveAliasTarget(graph, tipo); // null unless an alias
-			if (realTipo !== null) out.set(realTipo, set);
+			out.set(tipo, await aliasConsumedReals(graph, await subtreeOf(graph, tipo)));
 		}
 		for (const child of await graph.children(tipo)) await visit(child, depth + 1);
 	};
@@ -300,7 +296,7 @@ export async function collectConsumedRealsByElement(
 
 /**
  * Sections that participate in ANY diffusion output under the domain (the
- * getSectionDiffusionMap keys).
+ * getSectionDiffusionMap keys): a node's FIRST related section, the one it publishes.
  */
 export async function walkDiffusionSections(
 	graph: DiffusionGraph,
@@ -331,7 +327,8 @@ export async function walkDiffusionSections(
 		const realTipo = model.includes('_alias') ? await resolveAliasTarget(graph, tipo) : null;
 
 		if (underElement) {
-			for (const sectionTipo of await relatedSections(graph, tipo, realTipo)) map.add(sectionTipo);
+			const [section] = await relatedSections(graph, tipo, realTipo);
+			if (section !== undefined) map.add(section);
 		}
 
 		for (const child of await walkChildren(graph, tipo, realTipo)) {
@@ -469,7 +466,7 @@ interface TargetHit {
 /**
  * The hit a node under an element contributes: its FIRST related section only
  * (RCX-066) — the section the runner publishes through it (plan/virtual_tree.ts
- * getSectionsForElement takes `relatedSections[0]`). A second related section
+ * publishedSectionOf, the same rule: RDA-553). A second related section
  * was never written there; emitting it made the delete door and the media-index
  * rebuild act on another section's rows under its ids.
  */
@@ -515,13 +512,46 @@ export function markSharedSourceTables(map: ReadonlyMap<string, DiffusionSqlTarg
 	}
 }
 
-/** (database|table) → the sections whose source-table targets name it. */
+/**
+ * The targets a publication run WRITES (RDA-1765): one per (section, element), the first
+ * real table in walk order, else the first alias — plan/virtual_tree.ts
+ * getSectionNodeForElement, the node the compile's own owner check claims by
+ * (plan/source_table_owners.ts). `list` is one section's targets, in walk order.
+ */
+function writtenTargets(list: readonly DiffusionSqlTarget[]): Set<DiffusionSqlTarget> {
+	const byElement = new Map<string, DiffusionSqlTarget>();
+	for (const target of list.filter(isTableTarget)) {
+		const held = byElement.get(target.element_tipo);
+		const realOverAlias = held?.table_is_alias === true && target.table_is_alias !== true;
+		if (held === undefined || realOverAlias) byElement.set(target.element_tipo, target);
+	}
+	return new Set(byElement.values());
+}
+
+/**
+ * Drop a target no run writes when ANOTHER section owns its table (RDA-1765): a second real
+ * table node kept for withdrawal is harmless on a table nobody writes, but a delete by
+ * section_id there — or a media index built from it — would act on the owner's records.
+ */
+function dropForeignOwnedTargets(map: Map<string, DiffusionSqlTarget[]>): void {
+	const owners = sourceTableOwners(map);
+	for (const [section, list] of map) {
+		const written = writtenTargets(list);
+		const kept = list.filter((target) => {
+			const held = owners.get(sourceTableKey(target) ?? '');
+			return held === undefined || written.has(target) || held.has(section);
+		});
+		map.set(section, kept);
+	}
+}
+
+/** (database|table) → the sections whose WRITTEN source-table target names it. */
 function sourceTableOwners(
 	map: ReadonlyMap<string, readonly DiffusionSqlTarget[]>,
 ): Map<string, Set<string>> {
 	const owners = new Map<string, Set<string>>();
 	for (const [section, list] of map) {
-		for (const key of list.map(sourceTableKey)) {
+		for (const key of [...writtenTargets(list)].map(sourceTableKey)) {
 			if (key === null) continue;
 			const set = owners.get(key) ?? new Set<string>();
 			set.add(section);
@@ -605,7 +635,7 @@ export async function walkDiffusionTargets(
 			isReparentedAway({
 				tipo,
 				model,
-				elementKey: element?.realTipo ?? null,
+				elementKey: element?.tipo ?? null,
 				consumed,
 				consumedByElement,
 			})
@@ -639,6 +669,7 @@ export async function walkDiffusionTargets(
 	// section by db|table
 	for (const hit of pending) materializeHit(map, hit);
 	keepWrittenTargets(map);
+	dropForeignOwnedTargets(map);
 	markSharedSourceTables(map);
 	return map;
 }
@@ -662,7 +693,9 @@ function isTableTarget(target: DiffusionSqlTarget): boolean {
  * selection — so an alias node the compile never writes can no longer mark
  * another section's table `shared_with` (which made that section's record
  * deletes terminal) nor be indexed. Real tables are all kept: deleting a row
- * a run never wrote is a no-op, and a withdraw set may be a superset.
+ * a run never wrote is a no-op, and a withdraw set may be a superset — except on a
+ * table another section owns (dropForeignOwnedTargets). WHO owns a table is a narrower
+ * question than what may be withdrawn: only the written node claims it (writtenTargets).
  */
 export function keepWrittenTargets(map: Map<string, DiffusionSqlTarget[]>): void {
 	for (const [section, list] of map) {
@@ -713,7 +746,7 @@ function mergeGlobalTables(target: DiffusionSqlTarget, names: readonly string[])
  * engineering/wire_contract/WC-2026-08-09-media-index-target-selection.md.
  */
 export function selectMediaIndexTargets(
-	bySection: ReadonlyMap<string, DiffusionSqlTarget[]>,
+	bySection: ReadonlyMap<string, readonly DiffusionSqlTarget[]>,
 ): MediaIndexTarget[] {
 	const targets: MediaIndexTarget[] = [];
 	for (const [sectionTipo, list] of bySection) {

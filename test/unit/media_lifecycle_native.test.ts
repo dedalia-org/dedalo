@@ -36,17 +36,30 @@
  * runs everywhere the binary does.
  */
 
-import { afterAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { afterAll, describe, expect, spyOn, test } from 'bun:test';
+import {
+	copyFileSync,
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from 'node:fs';
 import { dirname, join } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { componentAvApiActions } from '../../src/core/api/handlers/dd_component_av_api.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import * as magick from '../../src/core/media/engine/imagemagick.ts';
 import { resolveMagick } from '../../src/core/media/engine/imagemagick.ts';
 import { runBinary } from '../../src/core/media/engine/spawn.ts';
 import {
+	deriveSectionMediaPaths,
+	duplicateSectionMediaFiles,
 	listDeletedVersions,
+	listSectionMediaFiles,
 	removeSectionMediaFiles,
 	restoreDeletedSectionMediaFiles,
 } from '../../src/core/media/file_ops.ts';
@@ -54,7 +67,12 @@ import {
 	resolveMediaPathOptions,
 	flatItemsValue as snapshotFlatValue,
 } from '../../src/core/media/ontology_path.ts';
-import { buildMediaLocation, posterframeLocation } from '../../src/core/media/path.ts';
+import {
+	buildMediaLocation,
+	posterframeLocation,
+	subtitlesPath,
+} from '../../src/core/media/path.ts';
+import { regenerateImage } from '../../src/core/media/processing.ts';
 import {
 	baseSvgUrl,
 	createDefaultSvgFile,
@@ -70,11 +88,13 @@ import {
 	fragmentLocation,
 	watermarkFilePath,
 } from '../../src/core/media/tools/fragment.ts';
+import { deleteAndResyncCore } from '../../src/core/media/tools/versions.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { toolTimeMachineApplyValue } from '../../tools/tool_time_machine/server/tool_time_machine.ts';
+import { mustGet } from '../helpers/assert.ts';
 import { magickTestEnv } from '../helpers/magick_test_env.ts';
 import { resetMediaRoot } from '../helpers/media_scratch_root.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
@@ -246,6 +266,120 @@ describe('section media delete/restore round trip', () => {
 		).toEqual([]);
 	});
 
+	test('a type folder kept on another disk through a link: built, deleted and restored there (RDA-276)', async () => {
+		if (image === null) throw new Error('media specs unavailable');
+		resetMediaRoot(ROOT);
+		const disk = scratchDir('media_lifecycle_other_disk');
+		try {
+			symlinkSync(disk, join(ROOT, 'image'));
+			const master = buildMediaLocation(image, imageIdentity, 'original', 'jpg', pathOpts);
+			const web = buildMediaLocation(image, imageIdentity, image.defaultQuality, 'jpg', pathOpts);
+			plant(master.absolutePath, 'x');
+			const onDisk = join(disk, web.relativePath.replace('/image/', ''));
+			if (HAVE_MAGICK) {
+				await runBinary([resolveMagick(), '-size', '40x20', 'xc:blue', master.absolutePath], {
+					nice: false,
+					env: magickTestEnv(),
+				});
+				const built = await regenerateImage(image, imageIdentity, pathOpts, 'jpg');
+				expect(built.errors).toEqual([]);
+			} else plant(web.absolutePath, 'web');
+			expect(existsSync(onDisk)).toBe(true);
+			const removed = await removeSectionMediaFiles(SECTION_TIPO, SECTION_ID, mediaColumn(), {
+				mediaRoot: ROOT,
+			});
+			expect(removed.errors).toEqual([]);
+			expect(existsSync(onDisk)).toBe(false);
+			const restored = await restoreDeletedSectionMediaFiles(
+				SECTION_TIPO,
+				SECTION_ID,
+				mediaColumn(),
+				{ mediaRoot: ROOT },
+			);
+			expect(restored.errors).toEqual([]);
+			expect(restored.files.length).toBe(removed.files.length);
+			expect(existsSync(onDisk)).toBe(true);
+		} finally {
+			rmSync(join(ROOT, 'image'), { force: true });
+			rmSync(disk, { recursive: true, force: true });
+		}
+	});
+
+	test('RDA-1742: a master whose type left the accepted uploads goes with its record: copy, delete, undelete, archive', async () => {
+		if (image === null) throw new Error('image spec unavailable');
+		resetMediaRoot(ROOT);
+		const retouched = config.media.imageQualityRetouched;
+		expect(image.qualities, 'FLOOR: the retouched tier exists').toContain(retouched);
+		// types no installation accepts = types the administrator took off the list
+		const masters = [
+			[image.originalQuality, 'rawx'],
+			[retouched, 'ZZTIFF'],
+		] as const;
+		const at = (sectionId: number) =>
+			masters.map(
+				([quality, extension]) =>
+					buildMediaLocation(image, { ...imageIdentity, sectionId }, quality, extension, pathOpts)
+						.absolutePath,
+			);
+		for (const path of at(SECTION_ID)) plant(path, 'master');
+		// a stored name is data: one that is no file name names no file, and stops no mover
+		const column = (original: string) => ({
+			test99: [
+				{
+					id: 1,
+					original_normalized_name: original,
+					modified_normalized_name: 'test99_test3_987654.ZZTIFF',
+				},
+			],
+		});
+		const media = column('test99_test3_987654.rawx');
+		const options = { mediaRoot: ROOT };
+
+		const listed = await listSectionMediaFiles(SECTION_TIPO, SECTION_ID, media, options);
+		expect(listed.files.sort()).toEqual(at(SECTION_ID).sort());
+		const derived = await deriveSectionMediaPaths(SECTION_TIPO, SECTION_ID, media, options);
+		expect(derived.files).toEqual(expect.arrayContaining(at(SECTION_ID)));
+
+		// an archive's record is untrusted input: the name it gives never makes a page a media file
+		for (const active of ['php', 'PHTML', 'html', 'svg.xhtml', 'js']) {
+			const forged = await deriveSectionMediaPaths(
+				SECTION_TIPO,
+				SECTION_ID,
+				column(`test99_test3_987654.${active}`),
+				options,
+			);
+			expect(forged.files.filter((path) => path.endsWith(`.${active.split('.').pop()}`))).toEqual(
+				[],
+			);
+		}
+
+		const clone = SECTION_ID + 1;
+		const copied = await duplicateSectionMediaFiles(
+			SECTION_TIPO,
+			SECTION_ID,
+			clone,
+			{ media },
+			options,
+		);
+		expect(copied.perComponent).toEqual([{ tipo: 'test99', sourceFiles: 2, copiedFiles: 2 }]);
+		for (const path of at(clone)) expect(existsSync(path), path).toBe(true);
+
+		const moved = await removeSectionMediaFiles(SECTION_TIPO, SECTION_ID, media, options);
+		expect(moved.files).toHaveLength(2);
+		for (const path of at(SECTION_ID)) expect(existsSync(path), path).toBe(false);
+		await restoreDeletedSectionMediaFiles(SECTION_TIPO, SECTION_ID, media, options);
+		for (const path of at(SECTION_ID)) expect(existsSync(path), path).toBe(true);
+
+		const forged = await removeSectionMediaFiles(
+			SECTION_TIPO,
+			SECTION_ID,
+			column('x./../../escape'),
+			options,
+		);
+		expect(forged.errors).toEqual([]);
+		expect(forged.files).toHaveLength(1);
+	});
+
 	test('restore picks the NEWEST deleted version and leaves the older ones', async () => {
 		if (image === null) throw new Error('image spec unavailable');
 		resetMediaRoot(ROOT);
@@ -274,6 +408,137 @@ describe('section media delete/restore round trip', () => {
 		// the record's whole deletion history.
 		expect(existsSync(`${deletedDir}/test99_test3_987654_deleted_2024-01-01_0900.jpg`)).toBe(true);
 	});
+
+	test('a deleted interview leaves no clip and no subtitles live; the undelete brings the subtitles back (RDA-281/322)', async () => {
+		if (av === null) throw new Error('av spec unavailable');
+		resetMediaRoot(ROOT);
+		const cut = { tcInSeconds: 1, tcOutSeconds: 2.5, watermark: true };
+		const other = { ...avIdentity, sectionId: 98765 };
+		const clips = (identity: typeof avIdentity) =>
+			av.qualities.map(
+				(quality) =>
+					fragmentLocation(av, identity, quality, '4', 'mp4', pathOpts, cut).absolutePath,
+			);
+		const own = [
+			...clips(avIdentity),
+			fragmentLocation(av, avIdentity, av.defaultQuality, '4', 'mp4', pathOpts).absolutePath,
+		];
+		const spanish = subtitlesPath(avIdentity, 'lg-spa', ROOT);
+		const french = subtitlesPath(avIdentity, 'lg-fra', ROOT);
+		const kept = [
+			...clips(other),
+			fragmentLocation(
+				...([
+					av,
+					{ ...avIdentity, lang: 'lg-spa' },
+					av.defaultQuality,
+					'4',
+					'mp4',
+					pathOpts,
+				] as const),
+			).absolutePath,
+			subtitlesPath(other, 'lg-spa', ROOT),
+		];
+		for (const path of [...own, ...kept, spanish, french]) plant(path, path);
+		const column = { test94: [{ id: 1, files_info: [] }] };
+		const removed = await removeSectionMediaFiles(SECTION_TIPO, SECTION_ID, column, {
+			mediaRoot: ROOT,
+		});
+		expect(removed.errors).toEqual([]);
+		const live = (paths: string[]) => paths.map((path) => existsSync(path));
+		const mine = [...own, spanish, french];
+		expect(mine.length).toBeGreaterThan(3);
+		expect(live(mine)).toEqual(mine.map(() => false));
+		expect(live(kept)).toEqual(kept.map(() => true));
+
+		const restored = await restoreDeletedSectionMediaFiles(SECTION_TIPO, SECTION_ID, column, {
+			mediaRoot: ROOT,
+		});
+		expect(restored.files.sort()).toEqual([french, spanish]);
+		expect(readFileSync(spanish, 'utf8')).toBe(spanish);
+	});
+
+	test('the clips of one tier go with it, and with it only (RDA-281)', async () => {
+		if (av === null) throw new Error('av spec unavailable');
+		resetMediaRoot(ROOT);
+		const [deleted, stays] = [av.defaultQuality, '720'].map((quality) => {
+			const clip = fragmentLocation(av, avIdentity, quality, '4', 'mp4', pathOpts).absolutePath;
+			plant(buildMediaLocation(av, avIdentity, quality, 'mp4', pathOpts).absolutePath, quality);
+			return plant(clip, quality);
+		}) as [string, string];
+		const gone = await deleteAndResyncCore(av, avIdentity, pathOpts, av.defaultQuality, 'mp4');
+		expect(gone.moved).toHaveLength(1);
+		expect([existsSync(deleted), existsSync(stays)]).toEqual([false, true]);
+	});
+
+	test('an undelete takes ONE deletion: a file wiped before another format replaced it stays out (RDA-323)', async () => {
+		if (image === null) throw new Error('image spec unavailable');
+		resetMediaRoot(ROOT);
+		const original = (extension: string) =>
+			buildMediaLocation(image, imageIdentity, image.originalQuality, extension, pathOpts)
+				.absolutePath;
+		const column = { test99: [{ id: 1, files_info: [] }] };
+		const sweep = (hour: number) =>
+			removeSectionMediaFiles(SECTION_TIPO, SECTION_ID, column, {
+				mediaRoot: ROOT,
+				now: new Date(2026, 6, 2, hour),
+			});
+		const undelete = () =>
+			restoreDeletedSectionMediaFiles(SECTION_TIPO, SECTION_ID, column, { mediaRoot: ROOT });
+		plant(original('tif'), 'wiped');
+		await sweep(10); // the data wipe
+		plant(original('png'), 'current');
+		await sweep(11); // the record's deletion
+		expect((await undelete()).files).toEqual([original('png')]);
+		expect(existsSync(original('tif'))).toBe(false);
+
+		// Positive control: the wipe undone on its own (a bulk revert) does bring it back.
+		rmSync(original('png'));
+		expect((await undelete()).files).toEqual([original('tif')]);
+	});
+
+	test.if(HAVE_MAGICK)(
+		'a higher tier that failed to rebuild does not come back from its backup (RDA-344)',
+		async () => {
+			if (image === null) throw new Error('image spec unavailable');
+			await synthesizeRaster();
+			const at = (quality: string) =>
+				buildMediaLocation(image, imageIdentity, quality, 'jpg', pathOpts).absolutePath;
+			const higher = mustGet(
+				image.qualities.find(
+					(quality) =>
+						!image.masterQualities.includes(quality) &&
+						![image.defaultQuality, config.media.thumb.quality].includes(quality),
+				),
+				'a higher tier',
+			);
+			plant(at(image.originalQuality), '');
+			copyFileSync(at(image.defaultQuality), at(image.originalQuality));
+			plant(at(higher), 'the previous picture');
+			const real = magick.convertImage;
+			const convert = spyOn(magick, 'convertImage').mockImplementation(
+				(source, target, options) => {
+					if (target.includes(`/${higher}/`)) throw new Error('disk full');
+					return real(source, target, options);
+				},
+			);
+			try {
+				const outcome = await regenerateImage(image, imageIdentity, pathOpts);
+				expect(outcome.errors.join()).toContain(higher);
+			} finally {
+				convert.mockRestore();
+			}
+			const names = readdirSync(`${dirname(at(higher))}/deleted`);
+			expect(names).toHaveLength(1);
+			expect(names[0]).toContain(`_f${SECTION_TIPO}_${SECTION_ID}`); // retired, not a backup
+			const column = { test99: [{ id: 1, files_info: [] }] };
+			await removeSectionMediaFiles(SECTION_TIPO, SECTION_ID, column, { mediaRoot: ROOT });
+			await restoreDeletedSectionMediaFiles(SECTION_TIPO, SECTION_ID, column, { mediaRoot: ROOT });
+			expect(existsSync(at(image.originalQuality))).toBe(true);
+			expect(existsSync(at(higher))).toBe(false);
+		},
+		60_000,
+	);
 
 	test('an empty / absent media column is a silent no-op, and a non-media tipo is reported', async () => {
 		resetMediaRoot(ROOT);

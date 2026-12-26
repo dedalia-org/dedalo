@@ -102,19 +102,27 @@
 }
 
 
-.tool_sitebuilder {
-	display: grid;
-	grid-template-columns: 240px 1fr 1fr;
-	gap: 1px;
+.wrapper_tool.tool_sitebuilder {
+	// header over workspace, together as high as the window
+	flex-flow: column nowrap;
 	height: 100%;
-	min-height: 70vh;
-	// The `gap` shows this background through as the seam between panes:
-	// `--border_strong` is the ramp step the captured #d0d0d0 was reaching for,
-	// and it is the one that stays visible against the pane surface in dark.
-	background: var(--border_strong);
+
+	>.content_data {
+		flex: 1 1 auto;
+		min-height: 70vh;
+		box-sizing: border-box;
+		padding: 0; // the panes touch the edges
+		display: grid;
+		grid-template-columns: 240px 1fr 1fr;
+		gap: 1px;
+		// The `gap` shows this background through as the seam between panes:
+		// `--border_strong` is the ramp step the captured #d0d0d0 was reaching for,
+		// and it is the one that stays visible against the pane surface in dark.
+		background: var(--border_strong);
+	}
 }
 
-.tool_sitebuilder .sb_pane {
+.sb_pane {
 	background: var(--bg_surface);
 	overflow: auto;
 	display: flex;
@@ -158,7 +166,33 @@
 .sb_chat_log { flex: 1 1 auto; overflow: auto; padding: 12px; font-size: 0.9rem; }
 .sb_line { margin: 4px 0; white-space: pre-wrap; word-break: break-word; }
 .sb_user { background: var(--sitebuilder_selected_bg); padding: 6px 8px; border-radius: 6px; }
-.sb_agent { }
+.sb_agent {
+	// rendered markdown: its line breaks are elements (utils/markdown.js), so the
+	// newlines between them are not text, as they are in the other lines
+	white-space: normal;
+
+	.md_paragraph, .md_list { margin: 0 0 0.5rem; }
+	.md_heading { margin: 0.5rem 0 0.3rem; font-size: 1rem; }
+	.md_list { padding-left: 1.5rem; }
+	ol.md_list { list-style: decimal; }
+	ul.md_list { list-style: disc; }
+	// a wide table or a long code line scrolls in its own box
+	.md_table_wrap { margin: 0.4rem 0; overflow-x: auto; }
+	.md_table { border-collapse: collapse; font-size: 0.82rem; }
+	.md_table th, .md_table td {
+		padding: 0.25rem 0.5rem; border: 1px solid var(--border_default);
+		text-align: left; vertical-align: top; word-break: normal;
+	}
+	.md_code_inline, .md_code_block { background: var(--bg_surface_alt); font-family: monospace; font-size: 0.82rem; }
+	// (!) general.less makes every <code> a dark 1.3rem BLOCK, its padding !important:
+	// undone here, or a word of code inside a sentence breaks it in three
+	.md_code_inline { display: inline; padding: 0.05rem 0.3rem !important; border-radius: 4px; color: inherit; line-height: inherit; }
+	.md_code_block {
+		margin: 0.4rem 0; padding: 0.6rem 0.75rem; border-radius: 6px;
+		color: var(--fg_default); line-height: 1.4; white-space: pre; overflow-x: auto;
+	}
+	.md_code_block code { display: inline; padding: 0 !important; background: none; color: inherit; font: inherit; white-space: inherit; }
+}
 .sb_tool { color: var(--fg_muted); font-family: monospace; font-size: 0.82rem; }
 .sb_files { color: var(--color_success); font-size: 0.82rem; }
 .sb_turn { color: var(--fg_muted); text-align: center; font-size: 0.78rem; }
@@ -185,16 +219,16 @@
 .sb_preview_bar { display: flex; gap: 8px; align-items: center; padding: 6px 8px; border-bottom: 1px solid var(--border_default); }
 .sb_preview_bar button, .sb_preview_bar a { padding: 4px 10px; cursor: pointer; text-decoration: none; }
 .sb_publish { margin-left: auto; background: var(--color_success); color: var(--sitebuilder_publish_fg); border: none; border-radius: 4px; }
-// THEME-INVARIANT ON PURPOSE, like tool_print's paper preview. The frame holds
-// the PUBLISHED SITE — another document, with its own palette, which this
-// app's theme cannot and must not reach into. White is the paper the site is
-// authored against, so it is what the preview must show; the ink on it belongs
-// to the site, not to Dédalo. (The retired OS-keyed block agreed: it re-stated
-// #ffffff for dark.)
-.sb_preview_frame { flex: 1 1 auto; width: 100%; border: 0; min-height: 60vh; background: #ffffff; }
+.sb_draft_state { padding: 8px; color: var(--fg_muted); font-size: 0.82rem; }
+.sb_production { padding: 8px; border-top: 1px solid var(--border_default); font-size: 0.82rem; }
+.sb_production_state { word-break: break-word; }
+.sb_production_state a { color: inherit; }
+.sb_rollback { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.sb_rollback select { flex: 1 1 auto; min-width: 0; }
+.sb_rollback button { padding: 4px 10px; cursor: pointer; }
 
 /* --- empty state --- */
-.sb_empty { padding: 40px; text-align: center; color: var(--fg_muted); }
+.sb_empty { grid-area: 1 / 1 / -1 / -1; padding: 40px; text-align: center; color: var(--fg_muted); background: var(--bg_surface); }
 
 // Three panes stop fitting side by side, so they stack. Was a raw `1100px` — a
 // width belonging to no tier, in a sheet that imported nothing (audit M5).
@@ -205,5 +239,16 @@
 // at that width, and it is the reason to snap rather than to keep a private
 // number 76px away from a tier.
 @media screen and (max-width: @width_break_point_0) {
-	.tool_sitebuilder { grid-template-columns: 1fr; grid-template-rows: auto auto auto; }
+	// minmax: a grid track is as wide as its widest word unless told otherwise
+	.wrapper_tool.tool_sitebuilder >.content_data { grid-template: auto auto auto / minmax(0, 1fr); }
+}
+
+// PHONE. What the shared tier (tools_common/css/tool_responsive.less) does not know as
+// targets: a site of the list, the link in the preview bar, a one-glyph button's width.
+@media screen and (max-width: @width_break_point_phone) {
+	.sb_site, .sb_preview_bar a { min-height: 44px; box-sizing: border-box; }
+	.sb_preview_bar a { display: inline-flex; align-items: center; }
+	.sb_create button { min-width: 44px; }
+	// scrolled to (show_error), a line stops under the sticky header, not behind it
+	.sb_line { scroll-margin-top: 8rem; }
 }

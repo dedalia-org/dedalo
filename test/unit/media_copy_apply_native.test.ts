@@ -30,10 +30,12 @@ import {
 import { defaultHostRuntime } from '../../src/core/publication_host/runtime.ts';
 import {
 	type ApplyPlan,
+	agentMarkerPath,
 	applyCopyWith,
 	type CopyDeps,
 	DELETE_FAILED,
 	DELETION_UNVERIFIED,
+	deletionWindows,
 	explicitCopyState,
 	hostTakesCopy,
 	LINKED_QUALITY,
@@ -46,6 +48,7 @@ import {
 	type TakesCopyIo,
 	withdrawNowWith,
 } from '../../src/diffusion/targets/mediastore/media_copy_apply.ts';
+import { PutFailures } from '../../src/diffusion/targets/mediastore/put_failures.ts';
 import {
 	desired,
 	emptyRuntime,
@@ -449,27 +452,43 @@ describe('marks and puts (a put lands only while pub/<key> exists on the agent; 
 		expect(report).toMatchObject({ state: 'ok', put: 1, compensated: 1, pending_deletions: 0 });
 	});
 
-	test('a put that times out is DEFERRED: the files after it still land, the host stays pending', async () => {
-		const world = newWorld();
-		world.local.set(P1, { bytes: 'jpeg', mtimeMs: 1 });
-		world.local.set(P2, { bytes: 'png!', mtimeMs: 1 });
-		world.published.add(K1);
-		world.published.add(K2);
-		const d = worldDeps(world);
-		const slow: CopyDeps = {
-			...d,
-			put: async (host, file, actor) => {
-				if (file.path !== P1) return d.put(host, file, actor);
-				await file.body.cancel();
-				throw new DedaloError('publication_host.timeout', { message: 'slow link (test)' });
-			},
-		};
-		const report = await applyCopyWith(slow, 'pub1', planFrom(world));
-		expect(world.agentFiles.get(P2)).toBe('png!');
-		expect(world.agentFiles.has(P1)).toBe(false);
-		expect(report).toMatchObject({ state: 'pending', error: null, put: 1, deferred: 1 });
-		expect(world.runtime.get('pub1')).toMatchObject({ state: 'pending', pending_puts: 1 });
-	});
+	// The agent gives a silent upload up after 30 s and says so (owner decision 2026-12-23): the same law.
+	test.each([
+		[
+			'times out',
+			() => new DedaloError('publication_host.timeout', { message: 'slow link (test)' }),
+		],
+		[
+			'the agent gives up as stalled',
+			() =>
+				new DedaloError('publication_host.rejected', {
+					coordinates: { agent_reason: 'body_invalid' },
+				}),
+		],
+	])(
+		'a put that %s is DEFERRED: the files after it still land, the host stays pending',
+		async (_, unfinished) => {
+			const world = newWorld();
+			world.local.set(P1, { bytes: 'jpeg', mtimeMs: 1 });
+			world.local.set(P2, { bytes: 'png!', mtimeMs: 1 });
+			world.published.add(K1);
+			world.published.add(K2);
+			const d = worldDeps(world);
+			const slow: CopyDeps = {
+				...d,
+				put: async (host, file, actor) => {
+					if (file.path !== P1) return d.put(host, file, actor);
+					await file.body.cancel();
+					throw unfinished();
+				},
+			};
+			const report = await applyCopyWith(slow, 'pub1', planFrom(world));
+			expect(world.agentFiles.get(P2)).toBe('png!');
+			expect(world.agentFiles.has(P1)).toBe(false);
+			expect(report).toMatchObject({ state: 'pending', error: null, put: 1, deferred: 1 });
+			expect(world.runtime.get('pub1')).toMatchObject({ state: 'pending', pending_puts: 1 });
+		},
+	);
 
 	test('a put that times out while its record is unpublished is compensated (its bytes may have landed)', async () => {
 		const world = newWorld();
@@ -750,6 +769,44 @@ describe('a grant or a landed put drops its own pending entry (no reverify neede
 	});
 });
 
+describe('an immediate withdrawal in several windows clears only what it withdrew itself', () => {
+	test('SEC7-192: a key withdrawn AGAIN while the markers are read back stays pending; its window neighbour is cleared', async () => {
+		const world = newWorld();
+		// enough keys for a second window: only then are the first window's markers read back
+		const many = Array.from({ length: 200_000 }, (_, i) => `test3_${i + 1}`);
+		const firstWindow = deletionWindows(many, [])[0]?.keys.length ?? 0;
+		const keys = many.slice(0, firstWindow + 1);
+		expect(deletionWindows(keys, [])).toHaveLength(2);
+		const d = worldDeps(world);
+		const again = agentMarkerPath(K1);
+		const renewed = new Date(T0 + 5).toISOString();
+		let reads = 0;
+		await withdrawNowWith(
+			{
+				...d,
+				takesCopy: async () => true,
+				markers: async () => {
+					reads += 1;
+					world.clock.t = T0 + 5;
+					await d.updateRuntime('pub1', (cur) => ({
+						...cur,
+						pending_deletions: cur.pending_deletions.map((entry) =>
+							entry.path === again ? { ...entry, since: renewed } : entry,
+						),
+					}));
+					return []; // the agent lists neither: both read as deleted
+				},
+			},
+			'pub1',
+			keys,
+		);
+		expect(reads).toBe(1);
+		const pending = world.runtime.get('pub1')?.pending_deletions ?? [];
+		expect(pending.find((entry) => entry.path === again)).toEqual({ path: again, since: renewed });
+		expect(pending.map((entry) => entry.path)).not.toContain(agentMarkerPath(K2));
+	});
+});
+
 describe('a withdraw-only pass never supersedes a pending FILE deletion (it has no desired set)', () => {
 	test('a locally removed file of a still-published key stays pending through the withdraw-only pass', async () => {
 		const world = newWorld();
@@ -775,6 +832,142 @@ describe('a withdraw-only pass never supersedes a pending FILE deletion (it has 
 });
 
 describe('a quality folder kept as a link is named, never silent (plan.linked)', () => {
+	/** Four published records with one file each, one bucket each. */
+	function fourFiles(): { world: ReturnType<typeof newWorld>; paths: string[] } {
+		const world = newWorld();
+		const paths = [1, 2, 3, 4].map((id) => {
+			const path = `${imageQuality()}/${id}/test99_test3_${id}.jpg`;
+			world.local.set(path, { bytes: 'jpeg', mtimeMs: 1 });
+			world.published.add(`test3_${id}`);
+			return path;
+		});
+		return { world, paths };
+	}
+	const unreadable = () =>
+		Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES', syscall: 'open' });
+
+	test('RDA-554: a file that fails for its own reason is passed over: the files after it land, the round is failed / put_failed', async () => {
+		const pathRefused = () =>
+			new DedaloError('publication_host.rejected', {
+				message: 'refused (test)',
+				coordinates: { agent_reason: 'media_path_refused' },
+			});
+		for (const where of ['sha256', 'open', 'put'] as const) {
+			const { world, paths } = fourFiles();
+			const bad = paths[1] as string;
+			const real = worldDeps(world);
+			const deps = {
+				...real,
+				sha256: async (file: Parameters<typeof real.sha256>[0]) => {
+					if (where === 'sha256' && file.path === bad) throw unreadable();
+					return real.sha256(file);
+				},
+				open: async (path: string) => {
+					if (where === 'open' && path === bad) throw unreadable();
+					return real.open(path);
+				},
+				put: async (...args: Parameters<typeof real.put>) => {
+					if (where === 'put' && args[1].path === bad) throw pathRefused();
+					return real.put(...args);
+				},
+			};
+			const report = await applyCopyWith(deps, 'pub1', planFrom(world));
+			expect([...world.agentFiles.keys()], where).toEqual(paths.filter((path) => path !== bad));
+			expect(report, where).toMatchObject({ state: 'failed', error: 'put_failed', put_failed: 1 });
+		}
+	});
+
+	test('RDA-554 CONTROL: a refusal about the host still stops the round at once', async () => {
+		const { world } = fourFiles();
+		let tried = 0;
+		const auth = new DedaloError('publication_host.auth', { message: 'token (test)' });
+		const report = await applyCopyWith(
+			{
+				...worldDeps(world),
+				put: async () => {
+					tried += 1;
+					throw auth;
+				},
+			},
+			'pub1',
+			planFrom(world),
+		);
+		expect(tried).toBe(1);
+		expect(report.error).toBe('publication_host.auth');
+	});
+
+	test('RDA-554: one bad directory is given up after a few files; directory after directory, the round', () => {
+		const one = new PutFailures('unit-a');
+		for (const n of [1, 2, 3]) expect(one.noteFailure(`image/0/${n}.jpg`)).toBe(false);
+		expect(one.skips('image/0/4.jpg')).toBe(true);
+		expect(one.skips('image/1/4.jpg')).toBe(false);
+		const every = new PutFailures('unit-b');
+		const verdicts = Array.from({ length: 10 }, (_, n) => every.noteFailure(`image/${n}/a.jpg`));
+		expect(verdicts.indexOf(true)).toBe(9);
+		// a file that lands between them says it is not the host
+		const mixed = new PutFailures('unit-c');
+		for (let n = 0; n < 9; n++) mixed.noteFailure(`image/${n}/a.jpg`);
+		mixed.landed('image/8/b.jpg');
+		expect(mixed.noteFailure('image/9/a.jpg')).toBe(false);
+	});
+
+	/** `count` published files, one per record, at `dirOf(n)`; the first `bad` of them are refused. */
+	async function roundsWithBad(
+		host: string,
+		count: number,
+		bad: number,
+		dirOf: (n: number) => string,
+		failure: () => Error,
+	) {
+		const world = newWorld();
+		const paths = Array.from({ length: count }, (_, i) => {
+			const path = `${imageQuality()}/${dirOf(i)}/test99_test3_${1000 + i}.jpg`;
+			world.local.set(path, { bytes: 'jpeg', mtimeMs: 1 });
+			world.published.add(`test3_${1000 + i}`);
+			return path;
+		});
+		const refused = new Set(paths.slice(0, bad));
+		const real = worldDeps(world);
+		const deps: CopyDeps = {
+			...real,
+			put: async (...args) => {
+				if (refused.has(args[1].path)) throw failure();
+				return real.put(...args);
+			},
+		};
+		const landed: number[] = [];
+		const reports: Awaited<ReturnType<typeof applyCopyWith>>[] = [];
+		for (let round = 0; round < 2; round++) {
+			const todo = paths.filter((path) => !world.agentFiles.has(path));
+			const plan = { put: todo.map((path) => desired(world, path)), del: [], mark: [] };
+			reports.push(await applyCopyWith(deps, host, plan));
+			landed.push(world.agentFiles.size);
+		}
+		return { landed, reports };
+	}
+	const refusedPath = () =>
+		new DedaloError('publication_host.rejected', {
+			message: 'refused (test)',
+			coordinates: { agent_reason: 'media_path_refused' },
+		});
+
+	test('RDA-781: the next round tries the files the last one never reached: bad ones never starve the good', async () => {
+		const folder = await roundsWithBad('starve-dir', 9, 3, () => '0', refusedPath);
+		expect(folder.landed).toEqual([0, 6]);
+		const host = await roundsWithBad('starve-host', 16, 10, (n) => String(n), refusedPath);
+		expect(host.landed).toEqual([0, 6]);
+		for (const report of [...folder.reports, ...host.reports]) {
+			expect(report).toMatchObject({ state: 'failed', error: 'put_failed' });
+		}
+		// the round that stopped counts what it left untried
+		expect(host.reports.map((report) => report.put_failed)).toEqual([16, 10]);
+	});
+
+	test('RDA-781: files this machine cannot read say nothing about the host: the rest land in the same round', async () => {
+		expect((await roundsWithBad('local-dir', 9, 5, () => '0', unreadable)).landed).toEqual([4, 4]);
+		expect((await roundsWithBad('local-host', 16, 12, String, unreadable)).landed).toEqual([4, 4]);
+	});
+
 	test('linked files only: the round settles failed / linked_quality; a real failure still wins', async () => {
 		const world = newWorld();
 		world.published.add(K1);
@@ -1260,7 +1453,7 @@ describe('hostTakesCopy (the agent decides; unreachable → the last runtime sta
 			pending_deletions: [],
 			last_verified_at: new Date(T0).toISOString(),
 		});
-		const pending = [{ path: '.publication/pub/test3_1', since: new Date(T0).toISOString() }];
+		const pending = [{ path: `${imageQuality()}/0/a.jpg`, since: new Date(T0).toISOString() }];
 		const cur: MediaCopyRuntime = {
 			...emptyRuntime(),
 			state: 'failed',
@@ -1272,6 +1465,45 @@ describe('hostTakesCopy (the agent decides; unreachable → the last runtime sta
 		expect(withdrawn.pending_deletions).toEqual(pending);
 		// never the agent's "not copy" proof: an unreachable agent then still answers true
 		expect(explicitCopyState(withdrawn)).toBe('failed');
+	});
+	test('RDA-816: a never-verified host owing only a marker holds nothing; an unreadable stamp still owes', () => {
+		const pending = [{ path: '.publication/pub/test3_1', since: new Date(T0).toISOString() }];
+		const fresh: MediaCopyRuntime = { ...emptyRuntime(), pending_deletions: pending };
+		const at = new Date(T0 + 1).toISOString();
+		expect(fresh.last_verified_at).toBeNull();
+		expect(nonCopyRuntime(fresh, at)).toMatchObject({ state: 'n/a', pending_deletions: [] });
+		const damaged = nonCopyRuntime({ ...fresh, last_verified_at: 'not a date' }, at);
+		expect(damaged).toMatchObject({ state: 'failed', error: COPY_MODE_WITHDRAWN });
+	});
+	test('RDA-406: a withdrawal recorded while a proven shared host could not say its mode settles back to n/a', async () => {
+		const world = newWorld();
+		const proven = nonCopyRuntime(emptyRuntime(), new Date(T0).toISOString());
+		world.runtime.set('pub1', proven);
+		// its token is being rotated: the mode cannot be read, the mark is refused
+		const refused = new DedaloError('publication_host.auth', { message: 'token (test)' });
+		world.clock.t = T0 + 60_000;
+		const deps = {
+			...worldDeps(world),
+			mark: () => Promise.reject(refused),
+			takesCopy: (host: string) => hostTakesCopy(host, io(refused, 'n/a').io),
+		};
+		await expect(withdrawNowWith(deps, 'pub1', [K1])).rejects.toMatchObject({
+			code: 'publication_host.auth',
+		});
+		const owed = world.runtime.get('pub1') as MediaCopyRuntime;
+		expect(owed.pending_deletions.map((entry) => entry.path)).toEqual(['.publication/pub/test3_1']); // FLOOR: failing closed still records it
+		// the agent answers `shared` again
+		const healthy = nonCopyRuntime(owed, new Date(T0 + 120_000).toISOString());
+		expect(healthy).toMatchObject({ state: 'n/a', error: null, pending_deletions: [] });
+		// CONTROL: a file owed, or bytes held, is still a red host
+		const since = new Date(T0 + 60_000).toISOString();
+		const fileOwed = { ...owed, pending_deletions: [{ path: P1, since }] };
+		for (const holding of [fileOwed, { ...owed, present: 1 }]) {
+			expect(nonCopyRuntime(holding, new Date(T0 + 120_000).toISOString())).toMatchObject({
+				state: 'failed',
+				error: COPY_MODE_WITHDRAWN,
+			});
+		}
 	});
 	test("'n/a' counts only when the agent said so: a default row (another writer created it) is no answer", () => {
 		expect(explicitCopyState(undefined)).toBeUndefined();

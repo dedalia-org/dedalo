@@ -6,7 +6,7 @@ import {
 	elements
 } from './elements.js'
 import {get_instance} from '../../../core/common/js/instances.js'
-import {response_data} from '../../../core/common/js/api_error.js'
+import {assert_same_items, assert_saved, saved_entries} from './save_outcome.js'
 import {owned_target} from './owned_target.js'
 
 
@@ -125,10 +125,10 @@ describe("COMPONENTS DATA CHANGES", async function() {
 								action	: 'set_data',
 								value	: []
 							})]
-							await old_instance.change_value({
+							assert_saved(await old_instance.change_value({
 								changed_data	: clear_changed_data,
 								refresh			: false
-							})
+							}), 'clear')
 
 						// save
 							let changed_data
@@ -162,19 +162,10 @@ describe("COMPONENTS DATA CHANGES", async function() {
 								changed_data	: changed_data,
 								refresh			: false
 							})
-							// console.log('changed_data:', changed_data);
-							// console.log('--- response:', response);
-							if (!response_data(response)) {
-								console.error('response error:', response);
-							}
-
-						const data = response_data(response)?.data || []
-						const response_value = data.find(el => el.tipo===old_instance.tipo)
+							assert_saved(response, 'save')
 
 						// api_returned_value
-							const entries = response_value && (response_value.entries || response_value.value)
-								? (response_value.entries || response_value.value)
-								: []
+							const entries = saved_entries(response, old_instance.tipo)
 							const component_entries = old_instance.data.entries || []
 
 							let api_returned_value
@@ -214,6 +205,9 @@ describe("COMPONENTS DATA CHANGES", async function() {
 								assert.deepEqual( new_value_without_id, component_value_without_id,
 									`component_data_entries: Not equal values 2 (new_value, component_data_entries): \n\n${JSON.stringify(new_value_without_id)} \n\n${JSON.stringify(component_value_without_id)}\n\n`
 								)
+							}else{
+								assert_same_items(api_returned_value, new_value, 'the server echo')
+								assert_same_items(component_data_entries, new_value, 'the instance data')
 							}
 
 						// destroy instances
@@ -292,6 +286,8 @@ describe("COMPONENTS DATA CHANGES", async function() {
 							compare_value_without_id,
 							`Not equal values 3 (new_value, read_value)\n new_value:\n ${JSON.stringify(new_value_without_id)}, \n read_value:\n ${JSON.stringify(compare_value_without_id)}\n\n`
 						)
+					}else{
+						assert_same_items(compare_value, new_value, 'the stored record')
 					}
 
 					// check type of data is object

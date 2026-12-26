@@ -21,7 +21,7 @@ import { type DdDate, ddDateToSeconds } from '../../core/media/file_date.ts';
 import { getMatrixTableFromTipo, getModelByTipo } from '../../core/ontology/resolver.ts';
 import { resolveComponentValue, shownItems } from '../../core/resolve/component_data.ts';
 import type { RoleReader } from './characterizer.ts';
-import { readComponentText } from './component_text.ts';
+import { readRoleText } from './image_source.ts';
 
 /** A stored component_date item: `{id, start?, end?}` (sparse dd_date parts). */
 interface DateItem {
@@ -112,7 +112,7 @@ export function buildRoleReader(langs: readonly string[], nolan: string): RoleRe
 					lang,
 				});
 			}
-			const text = await readComponentText({
+			const read = await readRoleText({
 				matrixTable,
 				componentTipo,
 				model,
@@ -120,8 +120,8 @@ export function buildRoleReader(langs: readonly string[], nolan: string): RoleRe
 				sectionId: neighbour.sectionId,
 				lang,
 			});
-			if (text === '') return null;
-			return { kind: 'categorical', value: text };
+			if (read.text === '') return null;
+			return { kind: 'categorical', value: read.text, contributor: read.contributor };
 		} catch {
 			return null;
 		}

@@ -10,6 +10,7 @@
 import { createWriteStream, rmSync } from 'node:fs';
 import { config } from '../../config/config.ts';
 import { isSecureUpdateSource } from '../../config/readers.ts';
+import { closeSink } from '../files/gunzip_capped.ts';
 import { assertTlsVerificationOn } from '../ontology/data_io_import.ts';
 import { refuseUpdate, rethrowOrRefuseUpdate } from './refuse.ts';
 
@@ -155,7 +156,9 @@ async function streamReleaseToSink(
 			await reader.cancel().catch(() => {
 				// swallow:cleanup best-effort stream cancel after interrupted download
 			});
-		await new Promise<void>((resolveEnd) => sink.end(() => resolveEnd()));
+		// Until the fd is closed: `end`'s own callback runs before 'error', so a disk that
+		// filled on the last write read as a complete download (RDA-1683's sibling).
+		await closeSink(sink);
 		reader.releaseLock();
 	}
 	return total;
@@ -165,13 +168,6 @@ async function streamReleaseToSink(
  * Stream a release archive from `url` (must sit on `configuredOrigin`) to
  * `targetPath`. Refuses redirects, caps bytes, and guards against a stalled
  * socket. The destination is assumed already confined by the caller.
- */
-/*
- * COVERAGE-EXEMPT (coverage plan §5.2; reason registered in
- * engineering/crap_coverage_exempt.json): an OUTBOUND NETWORK fetch of a release
- * archive. A test never fetches — a gate here would be non-hermetic and would
- * depend on a third party's availability. If the surrounding logic is ever
- * needed, inject at the boundary instead.
  */
 export async function downloadReleaseArchive(options: {
 	url: string;

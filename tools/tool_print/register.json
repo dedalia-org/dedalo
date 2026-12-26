@@ -136,7 +136,7 @@
       {
         "id": 1,
         "lang": "lg-nolan",
-        "value": "1.0.0"
+        "value": "1.0.2"
       }
     ],
     "dd1328": [
@@ -303,6 +303,26 @@
           { "lang": "lg-ita", "name": "template_name",    "value": "Nome del modello" },
           { "lang": "lg-ell", "name": "template_name",    "value": "Όνομα προτύπου" },
           { "lang": "lg-nep", "name": "template_name",    "value": "टेम्प्लेटको नाम" },
+          { "lang": "lg-eng", "name": "public_template",  "value": "Public" },
+          { "lang": "lg-spa", "name": "public_template",  "value": "Pública" },
+          { "lang": "lg-cat", "name": "public_template",  "value": "Pública" },
+          { "lang": "lg-eus", "name": "public_template",  "value": "Publikoa" },
+          { "lang": "lg-fra", "name": "public_template",  "value": "Public" },
+          { "lang": "lg-por", "name": "public_template",  "value": "Público" },
+          { "lang": "lg-deu", "name": "public_template",  "value": "Öffentlich" },
+          { "lang": "lg-ita", "name": "public_template",  "value": "Pubblico" },
+          { "lang": "lg-ell", "name": "public_template",  "value": "Δημόσιο" },
+          { "lang": "lg-nep", "name": "public_template",  "value": "सार्वजनिक" },
+          { "lang": "lg-eng", "name": "too_many_records", "value": "There are more than {max} records to print, the most for one run. Narrow the filter and try again." },
+          { "lang": "lg-spa", "name": "too_many_records", "value": "Hay más de {max} registros que imprimir, el máximo por impresión. Acote el filtro e inténtelo de nuevo." },
+          { "lang": "lg-cat", "name": "too_many_records", "value": "Hi ha més de {max} registres per imprimir, el màxim per impressió. Acoteu el filtre i torneu-ho a provar." },
+          { "lang": "lg-eus", "name": "too_many_records", "value": "{max} erregistro baino gehiago daude inprimatzeko, inprimaketa bakoitzeko gehienekoa. Mugatu iragazkia eta saiatu berriro." },
+          { "lang": "lg-fra", "name": "too_many_records", "value": "Il y a plus de {max} fiches à imprimer, le maximum par impression. Affinez le filtre et réessayez." },
+          { "lang": "lg-por", "name": "too_many_records", "value": "Há mais de {max} registos para imprimir, o máximo por impressão. Restrinja o filtro e tente novamente." },
+          { "lang": "lg-deu", "name": "too_many_records", "value": "Es sind mehr als {max} Datensätze zu drucken, das Maximum pro Druckvorgang. Grenzen Sie den Filter ein und versuchen Sie es erneut." },
+          { "lang": "lg-ita", "name": "too_many_records", "value": "Ci sono più di {max} record da stampare, il massimo per stampa. Restringi il filtro e riprova." },
+          { "lang": "lg-ell", "name": "too_many_records", "value": "Υπάρχουν περισσότερες από {max} εγγραφές για εκτύπωση, το μέγιστο ανά εκτύπωση. Περιορίστε το φίλτρο και δοκιμάστε ξανά." },
+          { "lang": "lg-nep", "name": "too_many_records", "value": "छाप्नका लागि {max} भन्दा बढी अभिलेखहरू छन्, जुन एक पटकको अधिकतम हो। फिल्टर साँघुरो बनाएर फेरि प्रयास गर्नुहोस्।" },
           { "lang": "lg-eng", "name": "actions",          "value": "Actions" },
           { "lang": "lg-spa", "name": "actions",          "value": "Acciones" },
           { "lang": "lg-cat", "name": "actions",          "value": "Accions" },
@@ -342,7 +362,17 @@
           { "lang": "lg-deu", "name": "add_spacer",       "value": "Abstandhalter hinzufügen" },
           { "lang": "lg-ita", "name": "add_spacer",       "value": "Aggiungi spaziatore" },
           { "lang": "lg-ell", "name": "add_spacer",       "value": "Προσθήκη διαχωριστικού" },
-          { "lang": "lg-nep", "name": "add_spacer",       "value": "स्पेसर थप्नुहोस्" }
+          { "lang": "lg-nep", "name": "add_spacer",       "value": "स्पेसर थप्नुहोस्" },
+          { "lang": "lg-cat", "name": "columns_unknown",  "value": "No s’han pogut llegir les columnes d’aquesta taula, així que el camp no s’ha afegit. Obriu Imprimir des d’un registre i torneu-ho a provar." },
+          { "lang": "lg-deu", "name": "columns_unknown",  "value": "Die Spalten dieser Tabelle konnten nicht gelesen werden, daher wurde das Feld nicht hinzugefügt. Öffnen Sie Drucken von einem Datensatz aus und versuchen Sie es erneut." },
+          { "lang": "lg-ell", "name": "columns_unknown",  "value": "Δεν ήταν δυνατή η ανάγνωση των στηλών αυτού του πίνακα, επομένως το πεδίο δεν προστέθηκε. Ανοίξτε την Εκτύπωση από μια εγγραφή και δοκιμάστε ξανά." },
+          { "lang": "lg-eng", "name": "columns_unknown",  "value": "The columns of this table could not be read, so the field was not added. Open Print from a record and try again." },
+          { "lang": "lg-eus", "name": "columns_unknown",  "value": "Ezin izan dira taula honetako zutabeak irakurri, eta eremua ez da gehitu. Ireki Inprimatu erregistro batetik eta saiatu berriro." },
+          { "lang": "lg-fra", "name": "columns_unknown",  "value": "Les colonnes de ce tableau n’ont pas pu être lues : le champ n’a pas été ajouté. Ouvrez Imprimer depuis une fiche et réessayez." },
+          { "lang": "lg-ita", "name": "columns_unknown",  "value": "Non è stato possibile leggere le colonne di questa tabella, quindi il campo non è stato aggiunto. Apri Stampa da un record e riprova." },
+          { "lang": "lg-nep", "name": "columns_unknown",  "value": "यो तालिकाका स्तम्भहरू पढ्न सकिएन, त्यसैले फिल्ड थपिएन। अभिलेखबाट प्रिन्ट खोलेर फेरि प्रयास गर्नुहोस्।" },
+          { "lang": "lg-por", "name": "columns_unknown",  "value": "Não foi possível ler as colunas desta tabela, por isso o campo não foi adicionado. Abra Imprimir a partir de um registo e tente novamente." },
+          { "lang": "lg-spa", "name": "columns_unknown",  "value": "No se han podido leer las columnas de esta tabla, así que el campo no se ha añadido. Abra Imprimir desde un registro e inténtelo de nuevo." }
         ]
       }
     ]

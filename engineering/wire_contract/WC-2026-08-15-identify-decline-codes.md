@@ -101,3 +101,12 @@ request id. A malformed identification profile still declines with its AUTHORED 
 (`ProfileError.verdict`, engine text naming the criterion); its in-answer WARNING and the cluster
 NOTE (still sentences) carry the registered sentence and the request id of a report issue
 instead of the parser's text (WC-2026-12-20-report-issue-entries). No fixture change.
+
+## Addendum 2026-12-23 (RDA-122) — an empty index is told to a global admin only
+
+- **Shape before:** `identify_by_image` with a NAMED section answered `identify.empty_index` (503)
+  when that section held no image vectors, and `ok` with no results when it held some the caller may
+  not see: the difference told a project-scoped user whether hidden records have indexed photographs.
+- **Shape after:** anyone but a global admin gets `ok` with no results in both cases, named scope or
+  not. A global admin still gets `identify.empty_index`.
+- **Gate:** `test/unit/identify_by_image.test.ts`.

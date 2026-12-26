@@ -9,7 +9,7 @@
  * to the artifact's instant; the stores beside it (the media tree, the
  * publication marker store, observer mirror slots, the vector index, the
  * `dd_ontology` projection, the hierarchy provisioning) were NOT rolled back.
- * Every registered reconcile is therefore worth RUNNING — but only two are
+ * Every registered reconcile is therefore worth RUNNING — but only three are
  * safe to APPLY unattended:
  *
  *  - `counters_media` is raise-only and idempotent: the allocator's floor cannot
@@ -17,6 +17,8 @@
  *    "only the disk remembers"), and raising a counter never destroys anything.
  *  - `media_index` is a pure derivation (`pub/` recomputed from `dbs/`), the
  *    same auto-apply the boot scheduler already performs.
+ *  - `media_copy` makes the copy-mode publication hosts follow that `pub/`; it applies
+ *    only once `media_index` did (DEPENDENCIES below).
  *
  * The rest report DRIFT and hold: a `files_info` SHRINK, an observer-mirror
  * recompute, a destructive ontology re-projection, a hierarchy `ensure` are an
@@ -33,7 +35,7 @@
  * DEPENDENCIES (P2-17). An apply step that derives from an earlier step's APPLIED result
  * names it in `dependsOn` (`media_copy` follows the `pub/` that `media_index` re-derives).
  * When the dependency threw, did not run, or left its repair owed (deferred, refused, drift
- * above applied), the dependent runs DRY and is reported in `deferred` and `held`: copying
+ * above applied, something not judged), the dependent runs DRY and is reported in `deferred` and `held`: copying
  * from a `pub/` that was not re-derived would push the pre-restore state to public hosts.
  */
 
@@ -180,7 +182,9 @@ export interface PostRestoreReport {
 	 * Names with drift the operator must still decide on: a dry step's drift, AND ANY
 	 * apply step that left drift unapplied (drift > applied) — counters_media's
 	 * suspect / failed / unjudgeable sections, media_index's deferred fence,
-	 * media_copy's unreachable host. RCX-097 review: owed work must not read clean.
+	 * media_copy's unreachable host — AND ANY step that met something it could not judge
+	 * (`ReconcileReport.unjudged`), whatever its drift. RCX-097 review: owed work must
+	 * not read clean.
 	 */
 	readonly held: readonly string[];
 	/** Names whose step threw. */
@@ -208,7 +212,7 @@ export async function runPostRestore(
 	}
 	return {
 		steps,
-		held: steps.filter((s) => s.deferredBy !== null || leftDrift(s)).map((s) => s.name),
+		held: steps.filter((s) => s.deferredBy !== null || leftOwed(s)).map((s) => s.name),
 		failed: steps.filter((s) => s.error !== null).map((s) => s.name),
 		deferred: steps.filter((s) => s.deferredBy !== null).map((s) => s.name),
 	};
@@ -237,15 +241,19 @@ async function runStep(
 	}
 }
 
-/** Drift the step left for the operator: a dry step's drift, an apply step's unapplied rest. */
-function leftDrift(step: PostRestoreStepResult): boolean {
-	return step.report !== null && step.report.drift > (step.apply ? step.report.applied : 0);
+/**
+ * What the step left for the operator: a dry step's drift, an apply step's unapplied rest, or
+ * anything it could not judge (a drift of 0 says nothing about a store nobody read).
+ */
+function leftOwed({ apply, report }: PostRestoreStepResult): boolean {
+	if (report === null) return false;
+	return report.drift > (apply ? report.applied : 0) || Object.keys(report.unjudged).length > 0;
 }
 
 /**
  * The first of `step`'s dependencies that did not COMPLETE before it: absent from the steps
- * run so far, run dry, thrown, its apply deferred or refused by its owner, or drift left
- * unapplied. null when every one completed.
+ * run so far, run dry, thrown, its apply deferred or refused by its owner, drift left
+ * unapplied, or something left unjudged. null when every one completed.
  */
 function unmetDependency(
 	step: PostRestoreStep,
@@ -262,5 +270,5 @@ function unmetDependency(
 function completed(result: PostRestoreStepResult): boolean {
 	const report = result.report;
 	if (!result.apply || report === null) return false;
-	return report.deferred === undefined && report.refused === undefined && !leftDrift(result);
+	return report.deferred === undefined && report.refused === undefined && !leftOwed(result);
 }

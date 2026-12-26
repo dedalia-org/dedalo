@@ -91,15 +91,14 @@
  */
 
 import { buildLocatorLookupKey, type Locator } from '../../core/concepts/locator.ts';
+import { runWithRecordMemo } from '../../core/db/record_memo.ts';
 import { reportIssue } from '../../core/errors/report_issue.ts';
 import { type ComponentGrant, criterionReadableOn } from '../../core/identify/component_access.ts';
 import {
 	type AccessFilter,
 	type CandidateRecord,
-	compareValues,
 	findMatches,
 	type MatchReport,
-	normalizeText,
 } from '../../core/identify/match.ts';
 import {
 	createPathReadScope,
@@ -121,6 +120,8 @@ import type {
 	MatchResult,
 	ValueLocator,
 } from '../../core/identify/types.ts';
+import { chargeComparison } from '../../core/identify/value_windows.ts';
+import { hydrationBytesLeft } from '../../core/resolve/emission_budget.ts';
 import type { Principal } from '../../core/security/permissions.ts';
 import { scopeRecordHits } from '../../core/security/record_scope.ts';
 import { isRagEnabled } from '../api/settings.ts';
@@ -132,6 +133,7 @@ import {
 	multimodalConfigFromEnv,
 } from '../rag/multimodal_config.ts';
 import { ObjectRetrieval } from '../rag/object_retrieval.ts';
+import { sharedValue } from './consensus.ts';
 import { boundedDiameter } from './graph_diameter.ts';
 
 /* ─────────────────────────────── the vocabulary ─────────────────────────── */
@@ -158,14 +160,19 @@ export interface ClusterConsensus {
 	criterionId: string;
 	label: string;
 	/**
-	 * `agreed`     every member that could be read states a value, and they match;
-	 * `partial`    only some members state it, and those that do match;
-	 * `differs`    at least two members state values that do not match;
+	 * `agreed`     every member that could be read states a value, and all share one;
+	 * `partial`    only some members state it, and those that do all share one;
+	 * `differs`    the members that state it hold no value in common;
 	 * `unrecorded` nobody states it — absence, which is not agreement.
 	 */
 	state: 'agreed' | 'partial' | 'differs' | 'unrecorded';
-	/** How the shared value reads. Empty unless the state is agreed/partial. */
+	/**
+	 * What they ALL share, as it reads; numbers or dates that agree only within the
+	 * tolerance read as their spread. Empty unless the state is agreed/partial.
+	 */
 	value: string;
+	/** The shared links behind `value`, for a panel to name (link criteria only). */
+	locators?: ValueLocator[];
 	/** Members whose value this principal was allowed to read at all. */
 	compared: number;
 	/** Of those, how many actually state a value. */
@@ -606,8 +613,23 @@ function describeCluster(
  * is malformed loses its CRITERIA leg and gains a note, because a batch run over
  * several sections must not be destroyed by one bad descriptor — and the note
  * carries the parser's own message, so the failure still travels loudly.
+ *
+ * A read that FAILED does throw, a passed request budget included (path_read.ts): a run
+ * that stopped comparing half-way must not answer as if the rest had matched nothing.
+ *
+ * ONE ROW, ONE CHARGE, FOR THE WHOLE RUN (RDA-617). Under a request budget the run opens the
+ * row memo each node's findMatches then joins: the nodes of a pool share most candidates, and a
+ * memo per node loaded and charged the same rows once per node. The budget is also what bounds
+ * the memory of that memo; a run without one keeps the memo per node, so it never holds the
+ * whole pool.
  */
-export async function clusterRecords(input: ClusterInput): Promise<ClusterReport> {
+export function clusterRecords(input: ClusterInput): Promise<ClusterReport> {
+	const budgeted = hydrationBytesLeft() !== undefined;
+	return budgeted ? runWithRecordMemo(() => clusterWithinRun(input)) : clusterWithinRun(input);
+}
+
+/** {@link clusterRecords}, inside the row-memo scope of a budgeted run. */
+async function clusterWithinRun(input: ClusterInput): Promise<ClusterReport> {
 	const { principal } = input;
 	const sectionTipos = [...new Set(input.sectionTipos)].filter((tipo) => tipo !== '');
 	// BOUNDED (RCY-084): the pool is clamped here too, not only at the tool door.
@@ -751,33 +773,13 @@ export async function clusterRecords(input: ClusterInput): Promise<ClusterReport
 
 	// 4. THE GROUPS (pure), then what each group agrees on.
 	const grouped = buildClusterGroups(nodes, links, { minClusterSize });
-	const clusters: RecordCluster[] = [];
-	let consensusCounter = 0;
-	for (const cluster of grouped.clusters) {
-		consensusCounter++;
-		publish({
-			phase: 'consensus',
-			counter: consensusCounter,
-			total: grouped.clusters.length,
-			msg: `Reading what cluster ${consensusCounter} of ${grouped.clusters.length} agrees on`,
-		});
-		const profile = profiles.get(cluster.representative.sectionTipo) ?? null;
-		const consensus =
-			profile === null
-				? []
-				: await readConsensus({
-						profile,
-						members: cluster.members,
-						principal,
-						readValues,
-						componentGrant,
-					});
-		clusters.push({
-			...cluster,
-			consensus,
-			agreedOn: consensus.filter((entry) => entry.state === 'agreed').map((entry) => entry.label),
-		});
-	}
+	const clusters = await describeGroups(grouped.clusters, profiles, publish, {
+		principal,
+		readValues,
+		componentGrant,
+		signal: input.signal,
+	});
+	if (input.signal?.aborted === true) stopped = true;
 
 	// The criteria floor(s) this run applied. One distinct value collapses to the
 	// scalar every reader already expects; several do NOT collapse — they become a
@@ -815,6 +817,33 @@ export async function clusterRecords(input: ClusterInput): Promise<ClusterReport
 	};
 }
 
+/** What the members of each group agree on, by the profile of its representative's section. */
+async function describeGroups(
+	groups: ReturnType<typeof buildClusterGroups>['clusters'],
+	profiles: ReadonlyMap<string, IdentificationProfile | null>,
+	publish: NonNullable<ClusterInput['onProgress']>,
+	reader: Omit<Parameters<typeof readConsensus>[0], 'profile' | 'members'>,
+): Promise<RecordCluster[]> {
+	const clusters: RecordCluster[] = [];
+	for (const [index, cluster] of groups.entries()) {
+		publish({
+			phase: 'consensus',
+			counter: index + 1,
+			total: groups.length,
+			msg: `Reading what cluster ${index + 1} of ${groups.length} agrees on`,
+		});
+		const profile = profiles.get(cluster.representative.sectionTipo) ?? null;
+		const consensus =
+			profile === null ? [] : await readConsensus({ profile, members: cluster.members, ...reader });
+		clusters.push({
+			...cluster,
+			consensus,
+			agreedOn: consensus.filter((entry) => entry.state === 'agreed').map((entry) => entry.label),
+		});
+	}
+	return clusters;
+}
+
 /**
  * The run's note for a section whose profile could not be loaded (P2-23). The
  * thrown value — a parser verdict, or whatever the profile read threw — goes to
@@ -836,10 +865,9 @@ function unusableProfileNote(tipo: string, error: unknown): string {
 /**
  * What a cluster's members agree on, criterion by criterion.
  *
- * Every value is compared with the FIRST stated one through the matcher's own
- * `compareValues`, so "agree" means here exactly what it means in a match
- * breakdown — tolerances, normalization and locator identity included. Two
- * comparison rules would be two different claims wearing one word.
+ * "Agree" means one value ALL of them hold (`consensus.ts`, RDA-811), judged with
+ * the matcher's own tolerances, normalization and locator identity, whatever order
+ * the records come in.
  *
  * ABSENCE IS NOT DISAGREEMENT (the rule the whole subsystem is built on): a
  * criterion only some members record is `partial`, not `differs`, and one nobody
@@ -854,11 +882,14 @@ async function readConsensus(input: {
 	principal: Principal;
 	readValues: ClusterValueReader;
 	componentGrant?: ComponentGrant;
+	signal?: AbortSignal;
 }): Promise<ClusterConsensus[]> {
-	const { profile, members, principal, readValues, componentGrant } = input;
+	const { profile, members, principal, readValues, componentGrant, signal } = input;
 	const out: ClusterConsensus[] = [];
 
 	for (const criterion of profile.criteria) {
+		// Cancelled: the lines read so far stand, the run says it stopped.
+		if (signal?.aborted === true) break;
 		if (criterion.role === 'ignored') continue;
 		let compared = 0;
 		const stated: CriterionValue[] = [];
@@ -876,27 +907,20 @@ async function readConsensus(input: {
 			stated: stated.length,
 			members: members.length,
 		};
-		const first = stated[0];
-		if (first === undefined) {
+		if (stated.length === 0) {
 			out.push({ ...base, state: 'unrecorded', value: '' });
 			continue;
 		}
-		let allAgree = true;
-		for (let index = 1; index < stated.length; index++) {
-			const { agreed } = compareValues(criterion, first, stated[index] as CriterionValue);
-			if (agreed === false) {
-				allAgree = false;
-				break;
-			}
-		}
-		if (!allAgree) {
+		chargeComparison(...stated);
+		const shared = sharedValue(criterion, stated);
+		if (shared === null) {
 			out.push({ ...base, state: 'differs', value: '' });
 			continue;
 		}
 		out.push({
 			...base,
 			state: stated.length === compared && compared > 1 ? 'agreed' : 'partial',
-			value: displayValue(first),
+			...shared,
 		});
 	}
 	return out;
@@ -988,22 +1012,6 @@ function matchDetail(result: MatchResult): string {
 	return agreed.length === 0
 		? `criteria agreement ${share}`
 		: `criteria agreement ${share} — agrees on ${agreed.join(', ')}`;
-}
-
-/** How a criterion value reads in a consensus line. */
-function displayValue(value: CriterionValue): string {
-	switch (value.kind) {
-		case 'locators':
-			return value.locators
-				.map((locator) => `${locator.section_tipo}/${locator.section_id}`)
-				.join(', ');
-		case 'text':
-			return value.values.filter((text) => normalizeText(text) !== '').join(', ');
-		case 'number':
-			return value.values.map((number) => String(number)).join(', ');
-		case 'date':
-			return value.ranges.map((range) => `${range.from}…${range.to}`).join(', ');
-	}
 }
 
 /** Locator identity, on the subsystem's ONE property set (path_read/match agree). */

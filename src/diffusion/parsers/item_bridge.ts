@@ -26,6 +26,12 @@ function metaOf(value: ValueIR): ValueMeta | undefined {
 	return (value as MetaValueIR).meta;
 }
 
+const pickedStamp = (meta: ValueMeta | undefined): Pick<ParserItem, 'picked'> =>
+	meta?.picked === true ? { picked: true } : {};
+
+const readPathStamp = (meta: ValueMeta | undefined): Pick<ParserItem, 'readPath'> =>
+	meta?.readPath === undefined ? {} : { readPath: meta.readPath };
+
 /** ValueIR[] → oracle-shaped items the ported parser bodies consume. */
 export function toItems(values: ValueIR[]): ParserItem[] {
 	return values.map((atom) => {
@@ -36,8 +42,12 @@ export function toItems(values: ValueIR[]): ParserItem[] {
 			lang: atom.lang,
 			section_id: meta?.sectionId ?? null,
 			section_tipo: meta?.sectionTipo ?? null,
+			...(meta?.leafRecord !== undefined ? { leafRecord: meta.leafRecord } : {}),
 			...(meta?.chainGroup !== undefined ? { chainGroup: meta.chainGroup } : {}),
+			...(meta?.entryIndex !== undefined ? { entryIndex: meta.entryIndex } : {}),
 			...(meta?.markupSafe === true ? { markupSafe: true as const } : {}),
+			...pickedStamp(meta),
+			...readPathStamp(meta),
 		};
 		if (atom.kind === 'chain') {
 			// Chains arrive fully resolved; project each link down to the oracle
@@ -58,15 +68,22 @@ export function toItems(values: ValueIR[]): ParserItem[] {
 
 /** Build the meta bag from an item's oracle fields; undefined when empty. */
 function metaFromItem(item: ParserItem): ValueMeta | undefined {
-	const meta: ValueMeta = {};
-	if (item.id !== null && item.id !== undefined) meta.sourceId = item.id;
-	if (item.tipo !== null && item.tipo !== undefined) meta.tipo = item.tipo;
-	if (item.section_id !== null && item.section_id !== undefined) meta.sectionId = item.section_id;
-	if (item.section_tipo !== null && item.section_tipo !== undefined) {
-		meta.sectionTipo = item.section_tipo;
-	}
-	if (item.chainGroup !== undefined) meta.chainGroup = item.chainGroup;
-	if (item.markupSafe === true) meta.markupSafe = true;
+	const stamps: ValueMeta = {
+		sourceId: item.id ?? undefined,
+		tipo: item.tipo ?? undefined,
+		sectionId: item.section_id ?? undefined,
+		sectionTipo: item.section_tipo ?? undefined,
+		leafRecord: item.leafRecord,
+		readPath: item.readPath,
+		chainGroup: item.chainGroup,
+		entryIndex: item.entryIndex,
+		markupSafe: item.markupSafe === true ? true : undefined,
+		picked: item.picked,
+	};
+	// a stamp the item lacks is no key at all, never an undefined one
+	const meta = Object.fromEntries(
+		Object.entries(stamps).filter(([, stamp]) => stamp !== undefined),
+	) as ValueMeta;
 	return Object.keys(meta).length > 0 ? meta : undefined;
 }
 

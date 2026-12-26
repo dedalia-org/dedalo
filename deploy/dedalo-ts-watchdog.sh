@@ -207,13 +207,15 @@ update_pending() {
 # …unless the server says no rollback (RCY-079 + S3-48): it is HOLDING — it has not
 # read its data version, so nothing judged the new tree, and a migration run an
 # outage cut may have moved the schema unrecorded: older code on it is the one
-# direction a rollback must never go. A restart (below) is harmless. Decided by
-# the server: /health carries "no_rollback":true (src/core/api/health_payload.ts).
+# direction a rollback must never go. A restart (below) is harmless. Or it runs over
+# a database NEWER than its code (RDA-059): a code restore the operator confirmed —
+# undoing it is not the watchdog's; the needs_human branch below then says so. Decided
+# by the server: /health carries "no_rollback":true (src/core/api/health_payload.ts).
 server_forbids_rollback() {
 	grep -q '"no_rollback"[[:space:]]*:[[:space:]]*true' <<<"$HEALTH_BODY"
 }
 if update_pending && server_forbids_rollback; then
-	echo "== watchdog: /health RED with a pending code update, but the server is HOLDING for its database (no_rollback) — no rollback" >&2
+	echo "== watchdog: /health RED with a pending code update, but the server forbids a rollback (no_rollback: it is waiting for its database, or runs over a newer one) — no rollback" >&2
 elif update_pending; then
 	echo "== watchdog: /health RED with a pending unconfirmed code update — starting rollback" >&2
 	systemctl start "$ROLLBACK_UNIT"

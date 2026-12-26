@@ -9,7 +9,13 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { allComponentModels } from '../../src/core/components/registry.ts';
+import {
+	allComponentModels,
+	getComponentModel,
+	getSearchBuilderFamily,
+} from '../../src/core/components/registry.ts';
+import { getColumnNameByModel } from '../../src/core/ontology/resolver.ts';
+import { __test as elementsContextInternals } from '../../src/core/resolve/section_elements_context.ts';
 import {
 	buildSearchOptionsTitle,
 	CLASSIFIED_SEARCH_OPERATOR_MODELS,
@@ -22,6 +28,30 @@ import {
 const CANONICAL_COMPONENT_MODELS = new Set<string>(
 	allComponentModels().map((descriptor) => descriptor.alias ?? descriptor.model),
 );
+
+// every model whose search box drops characters while the user types
+describe.each([
+	['component_section_id', ['1,2', '1...2']],
+	['component_number', ['-10...-5', '...-5', '!=-1.5', '*', '!*']],
+] as const)('the operators of %s (RDA-649, RDA-1709)', (model, spellings) => {
+	const offered = searchOperatorsInfo(model).map(([operator]) => operator);
+	const signs = offered.filter((operator) => !/[,*]/.test(operator)).map((sign) => `${sign}5`);
+
+	test('the panel offers what the field is searched by, `different` included', () => {
+		expect(offered).toContain('!=');
+	});
+
+	test('the search box keeps every sign the panel offers, and nothing else', async () => {
+		const client = await Bun.file(
+			new URL(`../../client/dedalo/core/${model}/js/render_search_${model}.js`, import.meta.url),
+		).text();
+		const filter = /NOT_SEARCHABLE\s*=\s*\/(.+)\/g/.exec(client)?.[1];
+		if (filter === undefined) throw new Error(`the search box of ${model} has no character filter`);
+		const kept = (text: string) => text.replace(new RegExp(filter, 'g'), '');
+		for (const text of [...signs, ...spellings]) expect(kept(text)).toBe(text);
+		expect(kept('ab !=5 c')).toBe('!=5');
+	});
+});
 
 describe('search_operators drift guard', () => {
 	test('every canonical component model is classified (has-ops OR explicit-empty)', () => {
@@ -37,6 +67,34 @@ describe('search_operators drift guard', () => {
 		for (const model of CLASSIFIED_SEARCH_OPERATOR_MODELS) {
 			expect(CANONICAL_COMPONENT_MODELS.has(model)).toBe(true);
 		}
+	});
+
+	// RDA-1255: a search of a model with no builder is refused whole
+	// (conform.ts, engine.uncovered_scope), the user's other criteria included.
+	test('the search panel leaves out every model the engine cannot search', async () => {
+		const client = await Bun.file(
+			new URL('../../client/dedalo/core/search/js/search.js', import.meta.url),
+		).text();
+		const list = /self\.ar_components_exclude\s*=\s*\[([^\]]*)\]/.exec(client)?.[1];
+		if (list === undefined) throw new Error('the panel sends no exclude list');
+		const excluded = new Set([...list.matchAll(/'(\w+)'/g)].map((match) => match[1] as string));
+
+		const unsearchable = [...CANONICAL_COMPONENT_MODELS].filter((model) => {
+			const column = getColumnNameByModel(model);
+			return (
+				column !== null && column !== 'relation' && getSearchBuilderFamily(model) === undefined
+			);
+		});
+		expect(unsearchable).toContain('component_svg'); // the census sees the media family
+		expect(unsearchable.filter((model) => !excluded.has(model))).toEqual([]);
+		// … nor is one offered to a caller that sends no list of its own (RDA-1308)
+		const byDefault = elementsContextInternals.DEFAULT_EXCLUDE;
+		expect(unsearchable.filter((model) => !byDefault.has(model))).toEqual([]);
+		// the list names real models: a misspelt entry leaves its field offered
+		const unknown = [...excluded].filter(
+			(model) => model.startsWith('component_') && getComponentModel(model) === undefined,
+		);
+		expect(unknown).toEqual([]);
 	});
 
 	test('the empty set actually resolves to no operators', () => {

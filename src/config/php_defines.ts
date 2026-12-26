@@ -21,7 +21,8 @@
  * variable was assigned a literal earlier in the file.
  * What is `runtime` (value unknowable statically, NEVER baked into the .env):
  * anything touching `$_SERVER`, `dirname()`, `php_sapi_name()`, a function call,
- * a ternary, or an unresolved symbol.
+ * a ternary, an unresolved symbol, or a `$var` changed after its assignment
+ * (`$var[] = …`, `$var .= …`, `array_push($var, …)`).
  */
 
 /** A value expression that could not be resolved statically. */
@@ -39,9 +40,9 @@ export interface DefineRecord {
 	readonly file: string;
 	readonly line: number;
 	/**
-	 * The define sits inside a block (`if (!defined(…))`, `switch (DEDALO_ENTITY)`,
-	 * …) rather than at top level, so which branch wins is a RUNTIME fact a static
-	 * parse cannot know. Recorded, and surfaced in the report as ambiguous.
+	 * The define sits inside a branch (`if (!defined(…))` with or without braces,
+	 * `switch (DEDALO_ENTITY)`, `defined(…) || define(…)`, …) rather than at top level,
+	 * so which branch wins is a RUNTIME fact a static parse cannot know. Recorded, and surfaced in the report as ambiguous.
 	 */
 	readonly conditional: boolean;
 }
@@ -70,8 +71,11 @@ interface Token {
 	readonly line: number;
 	readonly start: number;
 	readonly end: number;
-	/** A double-quoted string containing `$` interpolates at runtime — never a literal. */
-	readonly interpolated?: boolean;
+	/**
+	 * A double-quoted string whose value this lexer does not know: it interpolates a
+	 * variable at runtime, or an escape gives a byte that is no text. Never a literal.
+	 */
+	readonly opaque?: boolean;
 }
 
 /** Frozen grammar table — never mutated, so it carries no cross-request state. */
@@ -91,7 +95,98 @@ const PUNCT: ReadonlySet<string> = new Set([
 	':',
 	'-',
 	'!',
+	'~',
+	'<',
+	'+',
+	'*',
+	'/',
+	'%',
+	'&',
+	'|',
+	'^',
 ]);
+
+/** PHP's one-letter escapes of a double-quoted string (`\n`, `\$`, …). Every other `\c` keeps its backslash. */
+const DOUBLE_QUOTED_ESCAPES: Readonly<Record<string, string>> = Object.freeze({
+	n: '\n',
+	t: '\t',
+	r: '\r',
+	v: '\v',
+	e: '\x1b',
+	f: '\f',
+	'\\': '\\',
+	$: '$',
+	'"': '"',
+});
+
+/** PHP's numeric escapes, read at a backslash: octal, `\x` hexadecimal, `\u{…}` code point. */
+const NUMERIC_ESCAPE = /\\(?:([0-7]{1,3})|[xX]([0-9A-Fa-f]{1,2})|u\{([0-9A-Fa-f]{1,8})\})/y;
+
+/** One piece of a string: its value (null = not knowable as text) and the source length it takes. */
+interface StringPiece {
+	readonly text: string | null;
+	readonly length: number;
+}
+
+/** The character of a code point, or null when it is none (past the last one, a surrogate half). */
+function codePointText(code: number): string | null {
+	return code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff) ? null : String.fromCodePoint(code);
+}
+
+/** The numeric escape at `at`, or null when there is none. */
+function numericEscape(src: string, at: number): StringPiece | null {
+	NUMERIC_ESCAPE.lastIndex = at;
+	const match = NUMERIC_ESCAPE.exec(src);
+	if (match === null) return null;
+	const [whole, octal, hex, point] = match;
+	const length = whole.length;
+	if (point !== undefined) return { text: codePointText(Number.parseInt(point, 16)), length };
+	// one BYTE (PHP drops an octal's overflow): below 0x80 it is a character; above, a part of
+	// one, and only the running PHP knows what the bytes around it make
+	const byte = Number.parseInt((octal ?? hex) as string, octal === undefined ? 16 : 8) & 0xff;
+	return { text: byte < 0x80 ? String.fromCharCode(byte) : null, length };
+}
+
+/** The escape at `at` (a backslash) of a double-quoted string, as PHP reads it. */
+function doubleQuotedEscape(src: string, at: number): StringPiece {
+	const next = src[at + 1] ?? '';
+	const simple = Object.hasOwn(DOUBLE_QUOTED_ESCAPES, next) ? DOUBLE_QUOTED_ESCAPES[next] : null;
+	if (typeof simple === 'string') return { text: simple, length: 2 };
+	// `\u{` that is no code point does not compile in PHP: nothing to know
+	return (
+		numericEscape(src, at) ?? { text: src.startsWith('u{', at + 1) ? null : `\\${next}`, length: 2 }
+	);
+}
+
+/** The piece of a single-quoted string at `at`: only `\'` and `\\` are escapes. */
+function singleQuotedPiece(src: string, at: number): StringPiece {
+	const next = src[at + 1] ?? '';
+	if (src[at] !== '\\') return { text: src[at] as string, length: 1 };
+	return { text: next === "'" || next === '\\' ? next : `\\${next}`, length: 2 };
+}
+
+/** The piece of a double-quoted string at `at`: an escape, a `$` that interpolates, or the character. */
+function doubleQuotedPiece(src: string, at: number): StringPiece {
+	if (src[at] === '\\') return doubleQuotedEscape(src, at);
+	const interpolates = src[at] === '$' && /[A-Za-z_{\u0080-\uffff]/.test(src[at + 1] ?? '');
+	return { text: interpolates ? null : (src[at] as string), length: 1 };
+}
+
+/** The string literal opening at `start`: its decoded value — its source, `opaque`, when a piece has none. */
+function readString(src: string, start: number): { text: string; end: number; opaque: boolean } {
+	const quote = src[start] as string;
+	const pieceAt = quote === "'" ? singleQuotedPiece : doubleQuotedPiece;
+	let text = '';
+	let opaque = false;
+	let i = start + 1;
+	while (i < src.length && src[i] !== quote) {
+		const piece = pieceAt(src, i);
+		opaque ||= piece.text === null;
+		text += piece.text ?? '';
+		i += piece.length;
+	}
+	return { text: opaque ? src.slice(start + 1, i) : text, end: i + 1, opaque };
+}
 
 /** Tokenize PHP, dropping comments and whitespace. Comment text is captured separately. */
 function lex(src: string): { tokens: Token[]; comments: string[] } {
@@ -139,42 +234,25 @@ function lex(src: string): { tokens: Token[]; comments: string[] } {
 			continue;
 		}
 		if (c === '?' && src[i + 1] === '>') {
+			// PHP ends the statement here
+			tokens.push({ type: 'punct', text: ';', line, start: i, end: i });
 			i += 2;
 			continue;
 		}
 
 		// strings
 		if (c === "'" || c === '"') {
-			const quote = c;
-			const start = i;
-			const startLine = line;
-			i++;
-			let decoded = '';
-			while (i < n && src[i] !== quote) {
-				if (src[i] === '\\') {
-					const next = src[i + 1] as string;
-					// single-quoted PHP only escapes \' and \\; double-quoted does more.
-					if (quote === "'") {
-						decoded += next === "'" || next === '\\' ? next : `\\${next}`;
-					} else {
-						decoded += next === 'n' ? '\n' : next === 't' ? '\t' : next === 'r' ? '\r' : next;
-					}
-					i += 2;
-					continue;
-				}
-				if (src[i] === '\n') line++;
-				decoded += src[i];
-				i++;
-			}
-			i++; // closing quote
+			const literal = readString(src, i);
 			tokens.push({
 				type: 'str',
-				text: decoded,
-				line: startLine,
-				start,
-				end: i,
-				interpolated: quote === '"' && /\$|\{\$/.test(src.slice(start, i)),
+				text: literal.text,
+				line,
+				start: i,
+				end: literal.end,
+				opaque: literal.opaque,
 			});
+			line += src.slice(i, literal.end).split('\n').length - 1;
+			i = literal.end;
 			continue;
 		}
 
@@ -216,7 +294,7 @@ function lex(src: string): { tokens: Token[]; comments: string[] } {
 			continue;
 		}
 
-		i++; // anything else (operators we don't model) — skipped; the parser sees the gap
+		i++; // anything else (`@`, a stray byte) — skipped
 	}
 
 	return { tokens, comments };
@@ -229,6 +307,19 @@ function lex(src: string): { tokens: Token[]; comments: string[] } {
 interface EvalContext {
 	readonly consts: Map<string, unknown>;
 	readonly vars: Map<string, unknown>;
+}
+
+/** A PHP number literal: a leading 0 is octal; `08` does not compile. */
+function numberLiteral(text: string): number | typeof UNRESOLVED {
+	const digits = text.replace(/_/g, '');
+	const parsed = /^0\d/.test(digits) ? Number(`0o${digits.slice(1)}`) : Number(digits);
+	return Number.isFinite(parsed) ? parsed : UNRESOLVED;
+}
+
+/** A PHP array as a list or a map; one with both kinds of element (`['a', 'k' => 'b']`) fits neither. */
+function arrayValue(list: unknown[], map: Record<string, unknown>): unknown {
+	if (Object.keys(map).length === 0) return list;
+	return list.length === 0 ? map : UNRESOLVED;
 }
 
 /**
@@ -253,13 +344,12 @@ function evalExpr(tokens: Token[], from: number, to: number, ctx: EvalContext): 
 
 		if (t.type === 'str') {
 			pos++;
-			return t.interpolated === true ? UNRESOLVED : t.text;
+			return t.opaque === true ? UNRESOLVED : t.text;
 		}
 
 		if (t.type === 'num') {
 			pos++;
-			const parsed = Number(t.text.replace(/_/g, ''));
-			return Number.isFinite(parsed) ? parsed : UNRESOLVED;
+			return numberLiteral(t.text);
 		}
 
 		// $var — resolvable only if a literal was assigned earlier
@@ -309,14 +399,13 @@ function evalExpr(tokens: Token[], from: number, to: number, ctx: EvalContext): 
 	function parseArrayBody(close: string): unknown {
 		const list: unknown[] = [];
 		const map: Record<string, unknown> = {};
-		let isMap = false;
 
 		while (pos < to) {
 			const t = peek();
 			if (t === undefined) return UNRESOLVED;
 			if (t.type === 'punct' && t.text === close) {
 				pos++;
-				return isMap ? map : list;
+				return arrayValue(list, map);
 			}
 			if (t.type === 'punct' && t.text === ',') {
 				pos++;
@@ -331,11 +420,12 @@ function evalExpr(tokens: Token[], from: number, to: number, ctx: EvalContext): 
 				pos++;
 				const value = parseConcat();
 				if (value === UNRESOLVED) return UNRESOLVED;
-				isMap = true;
 				map[String(first)] = value;
 			} else {
 				list.push(first);
 			}
+			// Anything but the end of the element (`$x['k']`, `60 * 60`) makes it no literal.
+			if (peek()?.text !== ',' && peek()?.text !== close) return UNRESOLVED;
 		}
 		return UNRESOLVED;
 	}
@@ -375,18 +465,201 @@ function evalExpr(tokens: Token[], from: number, to: number, ctx: EvalContext): 
 // Extraction
 // ---------------------------------------------------------------------------
 
-/** Find the index of the ')' matching the '(' at openIdx. */
-function matchParen(tokens: Token[], openIdx: number): number {
+/** Find the index of the `close` matching the `open` at openIdx (a string holding one is text). */
+function matchPair(tokens: Token[], openIdx: number, open: string, close: string): number {
 	let depth = 0;
 	for (let i = openIdx; i < tokens.length; i++) {
-		const text = tokens[i]?.text;
-		if (text === '(') depth++;
-		else if (text === ')') {
+		const token = tokens[i] as Token;
+		if (token.type !== 'punct') continue;
+		if (token.text === open) depth++;
+		else if (token.text === close) {
 			depth--;
 			if (depth === 0) return i;
 		}
 	}
 	return -1;
+}
+
+const matchParen = (tokens: Token[], openIdx: number): number =>
+	matchPair(tokens, openIdx, '(', ')');
+
+/** The statements whose body may be a block written `(…): … end<keyword>;`. */
+const BLOCK_KEYWORDS: ReadonlySet<string> = new Set(['if', 'for', 'foreach', 'while', 'switch']);
+
+/** Does the block keyword at `index` open the `:` form (`if (…):`)? */
+function opensColonBlock(tokens: Token[], index: number): boolean {
+	const token = tokens[index] as Token;
+	if (token.type !== 'id' || !BLOCK_KEYWORDS.has(token.text.toLowerCase())) return false;
+	if (tokens[index + 1]?.text !== '(') return false;
+	const close = matchParen(tokens, index + 1);
+	return close !== -1 && tokens[close + 1]?.text === ':';
+}
+
+/** How a token moves the block depth: into a block, out of one, or not at all. */
+function blockStep(tokens: Token[], index: number): number {
+	const token = tokens[index] as Token;
+	if (token.type === 'punct') return token.text === '{' ? 1 : token.text === '}' ? -1 : 0;
+	if (token.type !== 'id') return 0;
+	if (opensColonBlock(tokens, index)) return 1;
+	const lower = token.text.toLowerCase();
+	return lower.startsWith('end') && BLOCK_KEYWORDS.has(lower.slice(3)) ? -1 : 0;
+}
+
+/**
+ * Per token: may it NOT run when the file does? True inside a block, and for a token that
+ * does not BEGIN its statement — `if (…) define(…)`, `else define(…)`,
+ * `defined('X') || define('X', …)`: what stands before it decides.
+ */
+function conditionalTokens(tokens: Token[]): boolean[] {
+	let depth = 0;
+	let previous = ';';
+	return tokens.map((token, index) => {
+		depth = Math.max(0, depth + blockStep(tokens, index));
+		const begins = previous === ';' || previous === '}';
+		previous = token.type === 'str' ? '' : token.text;
+		return depth > 0 || !begins;
+	});
+}
+
+/** PHP's constructs and functions that write into a variable handed to them. */
+const WRITING_CALLS: ReadonlySet<string> = new Set([
+	...['unset', 'list', 'settype', 'parse_str', 'exec', 'preg_match', 'preg_match_all'],
+	...['array_push', 'array_pop', 'array_shift', 'array_unshift', 'array_splice'],
+	...['array_walk', 'array_walk_recursive', 'array_multisort', 'shuffle'],
+	...['sort', 'rsort', 'usort', 'asort', 'arsort', 'uasort', 'ksort', 'krsort', 'uksort'],
+	...['natsort', 'natcasesort'],
+]);
+
+/** Does the `[` at `index` open what is assigned to: `[$a, $b] = …`, `foreach (… as [$a, $b])`? */
+function opensPattern(tokens: Token[], index: number): boolean {
+	if (isBound(tokens, index)) return true;
+	const before = tokens[index - 1];
+	if (before?.type === 'var' || before?.type === 'id' || before?.text === ']') return false;
+	const close = matchPair(tokens, index, '[', ']');
+	return close !== -1 && assigns(operatorAt(tokens, close + 1));
+}
+
+/**
+ * Per token: does it stand directly in the parentheses of a call that writes into its
+ * arguments, or in the brackets of a list that is assigned to?
+ */
+function writtenArguments(tokens: Token[]): boolean[] {
+	const written: boolean[] = [];
+	return tokens.map((token, index) => {
+		if (token.type !== 'punct') return written.at(-1) === true;
+		if (token.text === '(') {
+			written.push(WRITING_CALLS.has(tokens[index - 1]?.text.toLowerCase() ?? ''));
+		} else if (token.text === '[') {
+			written.push(written.at(-1) === true || opensPattern(tokens, index));
+		} else if (token.text === ')' || token.text === ']') written.pop();
+		return false;
+	});
+}
+
+/** The index after a variable and its `[…]` element accesses. */
+function afterElements(tokens: Token[], index: number): number {
+	let next = index + 1;
+	while (tokens[next]?.text === '[' && tokens[next]?.type === 'punct') {
+		const close = matchPair(tokens, next, '[', ']');
+		if (close === -1) return next;
+		next = close + 1;
+	}
+	return next;
+}
+
+const OPERATOR_CHARS = '=.+-*/%&|^?<>';
+/** The operators that change what a variable holds without replacing it. */
+const CHANGING_OPERATORS: readonly string[] = [
+	...['.=', '+=', '-=', '*=', '**=', '/=', '%=', '&=', '|=', '^=', '<<=', '>>=', '??='],
+	...['++', '--'],
+];
+
+/** The operator characters from `index` on, joined (the lexer gives one token each). */
+function operatorAt(tokens: Token[], index: number): string {
+	let end = index;
+	while (tokens[end]?.type === 'punct' && OPERATOR_CHARS.includes(tokens[end]?.text[0] ?? ' ')) {
+		end++;
+	}
+	const run = tokens.slice(index, end);
+	return run.map((token) => token.text).join('');
+}
+
+/** Is it `=`, whatever sign the value starts with (`=-1`, `=&$y`), and not `==` or `=>`? */
+const assigns = (operator: string): boolean =>
+	operator.startsWith('=') && !operator.startsWith('==') && !operator.startsWith('=>');
+
+/** Is the variable at `index` bound by reference, or by a `foreach (… as …)`? */
+function isBound(tokens: Token[], index: number): boolean {
+	const [third, second, first] = tokens.slice(Math.max(0, index - 3), index).map((t) => t.text);
+	if (first === '&') return second !== '&';
+	return first?.toLowerCase() === 'as' || (first === '=>' && third?.toLowerCase() === 'as');
+}
+
+/** Does `++` or `--` stand before the variable at `index`? */
+function isStepped(tokens: Token[], index: number): boolean {
+	const [first, second] = tokens.slice(Math.max(0, index - 2), index).map((t) => t.text);
+	return first === second && (first === '+' || first === '-');
+}
+
+type VariableEffect = 'assign' | 'change' | 'none';
+
+/**
+ * What the source does to the variable at `index`: a plain `$var = …` gives it a value;
+ * `$var[] = …`, `$var['k'] = …`, `$var .= …`, `array_push($var, …)` change the one it has to
+ * something this reader does not follow (RDF-27); anything else only reads it.
+ */
+function variableEffect(
+	tokens: Token[],
+	index: number,
+	written: readonly boolean[],
+): VariableEffect {
+	if (tokens[index]?.type !== 'var') return 'none';
+	if (written[index] === true) return 'change';
+	if (isBound(tokens, index) || isStepped(tokens, index)) return 'change';
+	const next = afterElements(tokens, index);
+	const operator = operatorAt(tokens, next);
+	if (assigns(operator)) return next === index + 1 ? 'assign' : 'change';
+	return CHANGING_OPERATORS.some((sign) => operator.startsWith(sign)) ? 'change' : 'none';
+}
+
+/** The effect of every token of a file ('none' for all but variables). */
+function variableEffects(tokens: Token[]): VariableEffect[] {
+	const written = writtenArguments(tokens);
+	return tokens.map((_, index) => variableEffect(tokens, index, written));
+}
+
+/** Forget the variable at `index`; `$GLOBALS['x']` is `$x`. */
+function forgetVariable(ctx: EvalContext, tokens: Token[], index: number): void {
+	const name = tokens[index]?.text ?? '';
+	const key = tokens[index + 2];
+	if (name !== '$GLOBALS') ctx.vars.delete(name);
+	else if (key?.type === 'str') ctx.vars.delete(`$${key.text}`);
+	else ctx.vars.clear();
+}
+
+/** Forget what the expression [from, to) writes to: `$a = $b = 1`, `$n = array_push($x, 1)`. */
+function forgetWritten(
+	ctx: EvalContext,
+	tokens: Token[],
+	effects: readonly VariableEffect[],
+	[from, to]: readonly [number, number],
+): void {
+	for (let at = from; at < to; at++) {
+		if (effects[at] !== 'none') forgetVariable(ctx, tokens, at);
+	}
+}
+
+/** The index where the expression from `from` ends: its `;`, or the `)` of what holds it. */
+function expressionEnd(tokens: Token[], from: number): number {
+	let depth = 0;
+	for (let i = from; i < tokens.length; i++) {
+		const token = tokens[i] as Token;
+		if (token.type !== 'punct') continue;
+		if (token.text === ';') return i;
+		if (token.text === '(') depth++;
+		else if (token.text === ')' && --depth < 0) return i;
+	}
+	return tokens.length;
 }
 
 const COMMENTED_DEFINE = /define\s*\(\s*['"]([A-Z_0-9]+)['"]/g;
@@ -433,19 +706,11 @@ export function extractDefines(files: readonly { path: string; content: string }
 			}
 		}
 
-		let depth = 0; // brace depth: a define at depth>0 is inside a branch
+		const conditional = conditionalTokens(tokens);
+		const effects = variableEffects(tokens);
 
 		for (let i = 0; i < tokens.length; i++) {
 			const token = tokens[i] as Token;
-
-			if (token.type === 'punct' && token.text === '{') {
-				depth++;
-				continue;
-			}
-			if (token.type === 'punct' && token.text === '}') {
-				depth = Math.max(0, depth - 1);
-				continue;
-			}
 
 			if (token.type === 'id' && INCLUDE_KEYWORDS.has(token.text.toLowerCase())) {
 				// Seen, deliberately NOT followed: the migration reads <v6>/config/ only.
@@ -464,11 +729,18 @@ export function extractDefines(files: readonly { path: string; content: string }
 				continue;
 			}
 
-			// `$var = <literal>;` — so `define('X', $var)` can resolve (form (j)).
-			if (token.type === 'var' && tokens[i + 1]?.text === '=' && tokens[i + 2]?.text !== '>') {
-				let end = i + 2;
-				while (end < tokens.length && tokens[end]?.text !== ';') end++;
-				const value = evalExpr(tokens, i + 2, end, ctx);
+			// What the variable holds is no longer the literal assigned.
+			if (effects[i] === 'change') {
+				forgetVariable(ctx, tokens, i);
+				continue;
+			}
+
+			// `$var = <literal>;` — so `define('X', $var)` can resolve (form (j)). Assigned in a
+			// branch, its value is as unknown as a branch's define.
+			if (effects[i] === 'assign') {
+				const end = expressionEnd(tokens, i + 2);
+				const value = conditional[i] === true ? UNRESOLVED : evalExpr(tokens, i + 2, end, ctx);
+				forgetWritten(ctx, tokens, effects, [i + 2, end]);
 				if (value !== UNRESOLVED) vars.set(token.text, value);
 				else vars.delete(token.text);
 				// Keep the SOURCE even when the value is runtime-unresolvable.
@@ -500,6 +772,7 @@ export function extractDefines(files: readonly { path: string; content: string }
 			const name = nameToken.text;
 			const valueFrom = open + 3;
 			const value = evalExpr(tokens, valueFrom, close, ctx);
+			forgetWritten(ctx, tokens, effects, [valueFrom, close]);
 			const rawStart = tokens[valueFrom]?.start ?? nameToken.end;
 			const rawEnd = tokens[close - 1]?.end ?? rawStart;
 
@@ -510,7 +783,7 @@ export function extractDefines(files: readonly { path: string; content: string }
 				kind: value === UNRESOLVED ? 'runtime' : 'literal',
 				file: file.path,
 				line: token.line,
-				conditional: depth > 0,
+				conditional: conditional[i] === true,
 			};
 
 			if (records.has(name)) {

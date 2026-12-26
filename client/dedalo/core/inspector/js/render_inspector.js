@@ -566,9 +566,9 @@ render_inspector.prototype.edit = async function(options) {
 	// persisted rail / width state (global keys). Read before first paint so the
 	// container can be sized correctly in view_default_edit_section (no flicker)
 		const [rail_rec, width_rec, data_height_rec] = await Promise.all([
-			data_manager.get_local_db_data(RAIL_STATE_KEY, 'status', true),
-			data_manager.get_local_db_data(WIDTH_KEY, 'status', true),
-			data_manager.get_local_db_data(DATA_HEIGHT_KEY, 'status', true)
+			data_manager.peek_local_db_data(RAIL_STATE_KEY, 'status'),
+			data_manager.peek_local_db_data(WIDTH_KEY, 'status'),
+			data_manager.peek_local_db_data(DATA_HEIGHT_KEY, 'status')
 		])
 		self._rail_collapsed	= rail_rec?.value===true
 		self._saved_width		= width_rec?.value || DEFAULT_WIDTH
@@ -859,22 +859,8 @@ const get_content_data = function(self) {
 					return
 				}
 
-				// set graph view (both flags: render_edit_section reads context.view, create_source reads view)
-				// Both section.view and section.context.view must be updated because different
-				// render paths read from different sources (context is the server-side shape;
-				// view is the live client override).
-				section.view = 'graph'
-				if (section.context) {
-					section.context.view = 'graph'
-				}
-
-				// re-render reusing already-loaded client data (no extra API call)
-				// build_autoload:false prevents re-fetching the section record from the API;
-				// the graph renderer only needs the relation map, not the full record data.
-				await section.refresh({
-					build_autoload	: false,
-					render_level	: 'full'
-				})
+				// what is being written in the form is saved first (section.switch_view)
+				await section.switch_view('graph')
 			}
 			button_graph.addEventListener('click', button_graph_click_handler)
 
@@ -2615,7 +2601,6 @@ const load_time_machine_list_instance = async function(self) {
 					limit		: 10,
 					offset		: 0,
 					order		: [{ direction : 'DESC', path : [{ component_tipo : 'id' }] }],
-					skip_projects_filter : true,
 					filter_by_locators : [{
 						section_tipo	: self.caller.section_tipo,
 						section_id		: self.caller.section_id
@@ -2848,7 +2833,6 @@ const load_component_history_instance = async function(self, component) {
 					limit		: 10,
 					offset		: 0,
 					order		: [{ direction : 'DESC', path : [{ component_tipo : 'id' }] }],
-					skip_projects_filter : true,
 					filter_by_locators : [{
 						section_tipo	: self.caller.section_tipo,
 						section_id		: self.caller.section_id,

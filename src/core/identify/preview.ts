@@ -119,11 +119,10 @@ export async function resolvePreviewThumbs(
 	const model = await port.getModel(previewComponent);
 	if (model === null) return thumbs;
 	const spec = mediaTypeOf(model);
-	// Not a media component, or a media type with no thumb tier (svg). The
-	// profile loader refuses both at parse time; this is the runtime half, and it
+	// Not a media component. The profile loader refuses it at parse time; this is the runtime half, and it
 	// must not throw — a bad descriptor already travelled loudly through the
 	// loader, and re-raising it here would turn the whole answer into a decline.
-	if (spec === null || !spec.hasThumb) return thumbs;
+	if (spec === null) return thumbs;
 
 	// A translatable media component stores one file per language, so the
 	// identifier carries a lang suffix. The data lang is the honest choice for a

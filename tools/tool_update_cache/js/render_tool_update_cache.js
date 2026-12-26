@@ -6,9 +6,9 @@
 
 // imports
 	import {ui} from '../../../core/common/js/ui.js'
-	import {render_stream} from '../../../core/common/js/render_common.js'
+	import {render_run_report, render_stream, render_stream_not_opened, store_process_handle} from '../../../core/common/js/render_common.js'
 	import {data_manager} from '../../../core/common/js/data_manager.js'
-	import {request_failed} from '../../../core/common/js/api_error.js'
+	import {following_lost, request_failed} from '../../../core/common/js/api_error.js'
 	import {handle_api_error} from '../../../core/common/js/error_dispatch.js'
 	import {error_text} from '../../../core/common/js/render_api_error.js'
 
@@ -784,7 +784,7 @@ const render_regenerate_options = function(self, item) {
 *                                          view once built (user submit only).
 * @returns {void}
 */
-const update_process_status = (options) => {
+export const update_process_status = (options) => {
 
 	const pid						= options.pid
 	const pfile						= options.pfile
@@ -810,6 +810,9 @@ const update_process_status = (options) => {
 	while (container.firstChild) {
 		container.removeChild(container.firstChild);
 	}
+
+	// before the stream: a job whose stream never opens is running all the same
+	store_process_handle(local_db_id, pid, pfile)
 
 	// get_process_status from API and returns a SEE stream
 	// The API holds the connection open and emits one JSON object per tick
@@ -841,8 +844,15 @@ const update_process_status = (options) => {
 			ui.reveal(container)
 		}
 
+		// the terminal frame is reported ONCE
+		let final_report_rendered = false
+		// the last frame read: a stream that ends without the job's own end lost the
+		// connection, not the job (following_lost)
+		let last_frame = null
+
 		// on_read event (called on every chunk from stream reader)
 		const on_read = (sse_response) => {
+			last_frame = sse_response
 
 			// fire update_info_node on every reader read chunk
 			// The callback receives `info_node`, the live status DOM node managed
@@ -853,13 +863,21 @@ const update_process_status = (options) => {
 				// before the process has reported its first status).
 				const is_running = sse_response?.is_running ?? true
 
+				// a stream refused for the caller's session is not the end of the job:
+				// it carries no report, and render_stream says the job may be running
+				if (is_running===false && following_lost(sse_response)) {
+					return
+				}
+
 				// On the final chunk (is_running===false), append the compact
 				// summary report immediately so it is visible before on_done fires,
 				// and scroll it into view: it lands below the components list, under
 				// the fold on a long selection.
-				if (is_running===false && sse_response.data) {
+				if (is_running===false && final_report_rendered===false) {
+					final_report_rendered = true
+					const report = render_run_report(container, sse_response)
 					ui.reveal(container.appendChild(
-						render_response_report(self, sse_response.data)
+						render_response_report(self, report)
 					))
 				}
 
@@ -910,7 +928,7 @@ const update_process_status = (options) => {
 		// on_done event (called once at finish or cancel the stream read)
 		const on_done = () => {
 			// is triggered at the reader's closing
-			render_response.done()
+			render_response.done({lost: following_lost(last_frame)})
 			// unlocks the button submit
 			button.classList.remove('loading')
 			button.classList.remove('button_spinner')
@@ -926,12 +944,9 @@ const update_process_status = (options) => {
 		data_manager.read_stream(stream, on_read, on_done)
 	})
 	.catch((error) => {
-		// request_stream REJECTS on a network failure or a non-2xx response (it
-		// used to leave the promise pending forever, which is why this handler did
-		// not exist). Behaviour is unchanged — the stream simply does not start —
-		// but the failure is reported rather than surfacing as an unhandled
-		// rejection.
+		// request_stream REJECTS on a network failure or a non-2xx response.
 		console.error('[tool_update_cache] could not open the status stream:', error)
+		render_stream_not_opened({error, container, lock_items: [button, components_list_container]})
 	})
 }//end update_process_status
 
@@ -939,33 +954,32 @@ const update_process_status = (options) => {
 
 /**
 * RENDER_RESPONSE_REPORT
-* Build a compact summary panel from the final SSE data payload.
+* Build the compact counts line under the run's report (render_run_report).
 *
 * Called once by the `on_read` handler in `update_process_status` when
-* `is_running === false` and `sse_response.data` is present.  The node is
+* `is_running === false`.  The node is
 * appended to `container` (the `response_message` div) directly from that
 * call site.
 *
-* The `api_response` object is the `data` field from the last SSE chunk, as
-* emitted by the PHP `get_process_status` action.  Expected shape:
+* `report` is what the run answered (tools/tool_update_cache/server/index.ts updateCache):
 *   {
-*     msg          : {string}   — final human-readable status message
-*     n_components : {number}   — total number of components processed
-*     counter      : {number}   — total number of records whose cache was updated
+*     regenerated : {Array}    — the components regenerated
+*     processed   : {number}   — how many records the run reached
 *   }
 *
 * Each piece of data is rendered as a separate `span.msg_detail` so the CSS
 * can arrange them as a flex row.  Fields that are falsy (0, null, undefined)
-* are silently omitted except the "Updated" label which is always emitted.
+* are silently omitted; "Updated" is said only when one of them is.
 *
 * @param {Object} self         - The owning `tool_update_cache` instance;
 *                                must expose `get_tool_label` (Function).
-* @param {Object} api_response - Final-chunk data object from the SSE stream.
-* @param {number} [api_response.n_components] - Count of regenerated components.
-* @param {number} [api_response.counter]      - Count of regenerated records.
+* @param {Object} report - The run's report ({} for a run that threw).
 * @returns {HTMLElement} A `span.report_node` containing the summary details.
 */
-const render_response_report = function (self, api_response) {
+const render_response_report = function (self, report) {
+
+	const n_components	= Array.isArray(report.regenerated) ? report.regenerated.length : 0
+	const n_records		= report.processed || 0
 
 	const report_node = ui.create_dom_element({
 		element_type	: 'span',
@@ -973,9 +987,8 @@ const render_response_report = function (self, api_response) {
 	})
 
 	// Updated text
-	// Always emitted as the first detail so the report has a clear heading even
-	// when n_components and counter are both absent.
-	{
+	// The heading of the counts: a run that reached nothing updated nothing.
+	if (n_components || n_records) {
 		const label = (self.get_tool_label('updated') || 'Updated')
 			+ ': '
 		ui.create_dom_element({
@@ -987,11 +1000,10 @@ const render_response_report = function (self, api_response) {
 	}
 
 	// response n_components
-	// Omit when the server did not return a component count (e.g. lightweight runs).
-	if (api_response.n_components) {
+	if (n_components) {
 		const label = (self.get_tool_label('components') || 'Components')
 			+ ': '
-			+ (api_response.n_components || 'Unknown')
+			+ n_components
 		ui.create_dom_element({
 			element_type	: 'span',
 			class_name		: 'msg_detail',
@@ -1002,10 +1014,10 @@ const render_response_report = function (self, api_response) {
 
 	// response counter (n_records)
 	// Omit when no records were processed (e.g. empty section or all skipped).
-	if (api_response.counter) {
+	if (n_records) {
 		const label = (self.get_tool_label('records') || 'Records')
 			+ ': '
-			+ (api_response.counter || 'Unknown')
+			+ n_records
 		ui.create_dom_element({
 			element_type	: 'span',
 			class_name		: 'msg_detail',

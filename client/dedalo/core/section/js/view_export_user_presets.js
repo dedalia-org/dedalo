@@ -37,16 +37,18 @@
 */
 
 // imports
+	import {event_manager} from '../../common/js/event_manager.js'
 	import {ui} from '../../common/js/ui.js'
 	import {dd_request_idle_callback} from '../../common/js/events.js'
 	import {set_element_css} from '../../page/js/css.js'
 	import {
 		edit_user_export_preset,
 		load_export_preset,
-		apply_export_preset
+		apply_export_preset,
+		set_applied_preset
 	} from '../../../tools/tool_export/js/export_user_presets.js'
 	import {get_section_records} from '../../section/js/section.js'
-	import {no_records_node} from '../../section/js/render_common_section.js'
+	import {no_records_node, run_while_loading} from '../../section/js/render_common_section.js'
 
 
 
@@ -226,6 +228,10 @@ const get_content_data = async function(ar_section_record, self) {
 				.then(function(values) {
 					for (let i = 0; i < ar_section_record_length; i++) {
 						const section_record_node = values[i]
+						// the applied preset keeps its mark in every render of the list
+						if (String(ar_section_record[i].section_id)===String(self.caller?.user_preset_section_id)) {
+							section_record_node.classList.add('selected')
+						}
 						fragment.appendChild(section_record_node)
 					}
 				});
@@ -358,19 +364,13 @@ export const render_column_apply_preset = function(options) {
 		const apply_preset_handler = async (e) => {
 			e.stopPropagation()
 
-			// loading
-			self.node?.classList.add('loading')
-
 			// select_preset
-			await select_preset({
+			await run_while_loading(self.node, () => select_preset({
 				self			: self,
 				section_id		: section_id,
 				button_apply	: button_apply,
 				load_preset		: true
-			})
-
-			// loading
-			self.node?.classList.remove('loading')
+			}))
 		}
 		button_apply.addEventListener('click', apply_preset_handler)
 
@@ -404,7 +404,8 @@ export const render_column_apply_preset = function(options) {
 *   when called programmatically (no visual highlight update in that case).
 * @param {boolean}     [options.load_preset=true] - When true, fetches and
 *   applies the preset config blob. When false, only updates selection state.
-* @returns {Promise<boolean>} Resolves to true on completion.
+* @returns {Promise<boolean>} true on completion; false when the preset stores no
+*   configuration, or another selection replaced it: columns and applied preset stay.
 */
 export const select_preset = async function (options) {
 
@@ -421,12 +422,24 @@ export const select_preset = async function (options) {
 			section_id : section_id
 		})
 
+		if (!config) {
+			event_manager.publish('notification', {
+				msg			: get_label.no_data || 'No data',
+				type		: 'warning',
+				remove_time	: 10000
+			})
+			return false
+		}
+
 		// apply the config to the export tool UI
-		await apply_export_preset({
+		const applied = await apply_export_preset({
 			self		: self,
 			config		: config,
 			section_id	: section_id
 		})
+		if (!applied) {
+			return false
+		}
 	}
 
 	// reset all and set current as selected
@@ -439,8 +452,8 @@ export const select_preset = async function (options) {
 		section_record?.classList.add('selected')
 	}
 
-	// fix user_preset_section_id
-	self.user_preset_section_id = section_id
+	// the applied preset (shows its 'Save changes' button: load_preset false too)
+	set_applied_preset(self, section_id)
 
 	return true
 }//end select_preset
@@ -580,14 +593,14 @@ export const render_preset_modal = function (options) {
 *     that should not propagate to publication targets).
 *  3. On success: resets the section offset to 0, clears total to force a
 *     recount, refreshes the list.
-*  4. Also cleans up the tool_export state: hides the save-preset button if
-*     visible, and clears self.user_preset_section_id so no preset is
-*     considered active.
+*  4. When the deleted preset is the applied one, no preset is applied any
+*     more (set_applied_preset null: the 'Save changes' button goes). Deleting
+*     another one leaves the applied preset as it is.
 *
 * @param {Object}        options              - Standard column-callback options.
 * @param {Object}        options.caller       - The section instance (presets list).
 * @param {Object}        [options.caller.caller] - The tool_export instance; used
-*   to clean up button_save_preset and user_preset_section_id after deletion.
+*   to clear the applied preset when it is the deleted one.
 * @param {string|number} options.section_id   - The preset record to delete.
 * @param {string}        options.section_tipo - The preset section tipo (dd1781);
 *   used to build the delete SQO.
@@ -633,9 +646,8 @@ export const render_column_remove = function(options) {
 					limit				: 1
 				}
 				const result = await section.delete_section({
-					sqo							: sqo,
-					delete_mode					: 'delete_record',
-					delete_diffusion_records	: false
+					sqo			: sqo,
+					delete_mode	: 'delete_record'
 				})
 
 				if (result) {
@@ -650,14 +662,9 @@ export const render_column_remove = function(options) {
 
 					// export tool : update buttons and selections
 					const tool_instance = options.caller?.caller
-					if (tool_instance) {
-						// hide save button if is visible
-						const button_save_preset = tool_instance.button_save_preset
-						if (button_save_preset && !button_save_preset.classList.contains('hide')) {
-							button_save_preset.classList.add('hide')
-						}
-						// unset user_preset_section_id selection
-						tool_instance.user_preset_section_id = null
+					// (only when the deleted preset is the applied one)
+					if (tool_instance && String(tool_instance.user_preset_section_id)===String(section_id)) {
+						set_applied_preset(tool_instance, null)
 					}
 				}
 		}

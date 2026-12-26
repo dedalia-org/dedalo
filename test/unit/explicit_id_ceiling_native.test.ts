@@ -16,6 +16,9 @@
  *   G. GAP — assertExplicitIdHeadroom refuses a user id more than
  *      EXPLICIT_ID_MAX_GAP above the counter, passes one at the gap, passes a
  *      confirmed large raise.
+ *   R. RUN — a door that hands its ExplicitIdRun is bounded over the whole run
+ *      (RDA-1727): keys stepping by the gap are refused at the second one; a dense
+ *      file longer than the gap, holes filled later and a row that rolled back pass.
  *
  * Situation: the scratch `zzeic` section (records in matrix_test); its records,
  * history and counter row swept after.
@@ -27,6 +30,7 @@ import {
 	assertExplicitIdHeadroom,
 	currentCounterFloor,
 	EXPLICIT_ID_MAX_GAP,
+	ExplicitIdRun,
 } from '../../src/core/db/explicit_id_guard.ts';
 import { insertMatrixRecordWithExplicitId } from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
@@ -103,6 +107,50 @@ describe('explicit ids and the record counter (RCX-079)', () => {
 		);
 		expect(await createSectionRecord(SECTION, -1)).toBe(EXPLICIT_ID_CEILING + 1);
 	}, 30_000);
+
+	describe('R. one run', () => {
+		const door = 'test.run';
+		/** One import row: asked, then created. */
+		async function row(run: ExplicitIdRun, id: number): Promise<string | null> {
+			const refused = await refusal(() =>
+				assertExplicitIdHeadroom(TABLE, SECTION, id, { door, run }),
+			);
+			if (refused === null) await insertMatrixRecordWithExplicitId(TABLE, SECTION, id, {});
+			return refused;
+		}
+
+		test('keys stepping by the gap: the second is refused and the counter stays', async () => {
+			await createSectionRecord(SECTION, -1);
+			const start = await currentCounterFloor(TABLE, SECTION);
+			const run = new ExplicitIdRun();
+			expect(await row(run, start + EXPLICIT_ID_MAX_GAP)).toBeNull();
+			for (const step of [2, 3])
+				expect(await row(run, start + step * EXPLICIT_ID_MAX_GAP), `step ${step}`).toBe(
+					'request.invalid',
+				);
+			expect(await currentCounterFloor(TABLE, SECTION)).toBe(start + EXPLICIT_ID_MAX_GAP);
+			// the next consecutive key skips nothing
+			expect(await row(run, start + EXPLICIT_ID_MAX_GAP + 1)).toBeNull();
+		});
+
+		test('controls: a dense run past the gap, a filled hole and a rolled-back raise all pass', () => {
+			const dense = new ExplicitIdRun();
+			for (let id = 1; id <= EXPLICIT_ID_MAX_GAP + 5; id++) dense.admit(SECTION, id - 1, id);
+			expect(dense.skipped(SECTION, EXPLICIT_ID_MAX_GAP + 5)).toBe(0);
+
+			const filled = new ExplicitIdRun();
+			filled.admit(SECTION, 0, 4); // 1, 2, 3 skipped
+			expect(filled.skipped(SECTION, 4)).toBe(3);
+			filled.admit(SECTION, 4, 2);
+			expect(filled.skipped(SECTION, 4)).toBe(2);
+
+			const rolledBack = new ExplicitIdRun();
+			rolledBack.admit(SECTION, 0, 9000);
+			expect(rolledBack.skipped(SECTION, 0)).toBe(0); // the counter never moved
+			expect(rolledBack.skipped(SECTION, 9000)).toBe(8999); // it did
+			expect(rolledBack.skipped('zzeic9', 9000)).toBe(0); // another section's run
+		});
+	});
 
 	test('G. the user-input gap: refused past it, passes at it, passes when confirmed', async () => {
 		await createSectionRecord(SECTION, -1);

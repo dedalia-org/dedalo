@@ -136,7 +136,8 @@ never restates.**
 | `engine.bun_bin` | yes | The PINNED bun binary, absolute. The unit's `ExecStart=`. Never a bare `bun`: PATH is shared between instances and a stray `bun upgrade` must not be able to change a museum's production runtime. |
 | `web.server` | no | `nginx` or `apache`: which vhost renderer. Absent means the layout's default. |
 | `web.group` | yes | The web server's runtime group. Sole use: the GROUP OWNER of every webspace and of `preprod.htpasswd`. **Never defaulted** — see below. |
-| `publication_api.url` | yes | THIS museum's read-only Publication API v2. Per instance because each museum publishes its own data; frozen into a site at scaffold time (§10, residual 3). |
+| `publication_api.url` | yes | THIS museum's read-only Publication API v2. Per instance because each museum publishes its own data. The address the DAEMON calls. |
+| `publication_api.public_url` | conditional | The address written into the sites' pages, which the visitor's browser calls; frozen into a site at scaffold time (§10, residual 3). Public, and https beside an https production. Absent, `url` stands for it only where it passes the same rule; otherwise every verb refuses, naming this key. One rule: `src/provision/public_api_url.ts` (RDA-098). |
 | `publication_api.key_path` | no | The ABSOLUTE PATH of a root-owned 0600 file. Never the key. |
 | `identity.user` / `identity.group` | no | An ADOPTED unix identity. Absent is the normal and safer case — see §2.2. |
 | `paths.config_base` / `state_base` / `runtime_base` / `unit_dir` / `vhost_dir` | no | The host's BASES. `state_base` moves the three state roots together. |
@@ -155,8 +156,8 @@ never restates.**
 | `serving.prod.tls.mode` | yes | `letsencrypt`, `files` or `none`. Required including the choice not to terminate here: an absent block would have to mean either "no TLS" or "TLS elsewhere". |
 | `serving.prod.tls.certificate` / `key` | with `files` | Paths. Refused when the mode would ignore them. |
 | `serving.prod.tls.account_email` | with `letsencrypt` | The ACME address that receives expiry warnings. A constrained string (§2.4). |
-| `serving.aliases` | no | Extra hostname → the SLUG that owns it. A map and not a list, because an alias with no target cannot become a vhost. |
-| `agent.driver` | yes | Default driver for this instance's sites. |
+| `serving.aliases` | no | Extra hostname → the SLUG that owns it. A map and not a list, because an alias with no target cannot become a vhost. Rendered as a port-80 redirect only: the declaration states no certificate for an alias. |
+| `agent.driver` | yes | Default driver for this instance's sites. Only one that can run confined (`src/drivers/confinable.ts`; today `claude_code`): every host is rendered `systemd_scope`. |
 | `agent.bins` | yes for the selected driver | Driver → ABSOLUTE path. Never a bare command name: PATH is shared between instances. |
 | `agent.provider_hosts` | for an opencode/pi driver | The model provider's API HOSTNAMES a turn may reach through the egress gate (rendered as `AGENT_PROVIDER_HOSTS`). Claude Code's host is derived. Never an IP literal, `localhost`, a local special-use name or a wildcard: loopback and LAN providers are unreachable by design. |
 | `agent.registry_hosts` | no | The package registry HOSTNAMES a build may reach (`BUILD_REGISTRY_HOSTS`; the daemon's default is `registry.npmjs.org`). Same grammar. |
@@ -268,10 +269,12 @@ Example values are for `instance = museum-a`, `sites[n]` = `{ slug: 'coleccion',
 | Agent authorization (polkit) | `layout.agentPolicyPath` | `/etc/polkit-1/rules.d/49-dedalo-site-museum-a-agent.rules` |
 | The sites' egress directories, root's (systemd-tmpfiles) | `layout.agentTmpfilesPath` | `/etc/tmpfiles.d/dedalo-site-museum-a-agent.conf` |
 | systemd unit name | `layout.unitName` | `dedalo-site-builder@museum-a.service` |
+| systemd unit directory | `layout.unitDir` | `/etc/systemd/system` |
 | Unit file | `layout.unitPath` | `/etc/systemd/system/dedalo-site-builder@museum-a.service` |
 | Declaration dir | `layout.configDir` | `/etc/dedalo_sites/instances/museum-a` |
 | Manifest | `layout.manifestPath` | `…/museum-a/instance.json` |
 | Site table (generated) | `layout.siteTablePath` | `…/museum-a/sites.json` |
+| Load receipt (which bytes each program last loaded — §4) | `layout.loadReceiptPath` | `…/museum-a/loaded.json` |
 | Secrets dir | `layout.secretsDir` | `…/museum-a/secrets` |
 | Secret file | `layout.secretPath('ANTHROPIC_API_KEY')` | `…/museum-a/secrets/ANTHROPIC_API_KEY` |
 | Declared credentials | `layout.secrets` | `{ ANTHROPIC_API_KEY: '…' }` — key → declared file |
@@ -311,7 +314,7 @@ Example values are for `instance = museum-a`, `sites[n]` = `{ slug: 'coleccion',
 | Engine checkout | `layout.daemon.checkoutDir` | the declared `engine.checkout_dir` |
 | Daemon `WorkingDirectory=` | `layout.daemon.workingDirectory` | `…/master_dedalo/publication/site_builder` |
 | Pinned bun (`ExecStart=`) | `layout.daemon.bun` | the declared `engine.bun_bin` |
-| The unit's `ReadWritePaths=` | `readWritePaths(layout)` | the workspaces and audit roots + the runtime dir + EVERY site webspace |
+| The unit's writable set (`ReadWritePaths=`; `BindPaths=` + `ProtectHome=tmpfs` for a path under `/home`, `/root` or `/run/user`) | `readWritePaths(layout)` | the workspaces and audit roots + the runtime dir + EVERY site webspace + the sites' egress base |
 
 **One agent identity per declared SITE, and the units root renders for it (LEAD-1b).**
 Every declared site k runs its agent work — a turn, a build step, a git command — as its own
@@ -589,7 +592,8 @@ Read the design out of five of those rows:
   whose env already binds every site, with the legacy agent retired, is not a migration —
   it stops nothing, re-owns nothing and leaves the resume epoch alone; it retries the
   archive.
-- **`audit/` is root-owned 0750, and the FILE is the daemon's 0640.** Append-only is
+- **`audit/` is root-owned 0750, and the FILE is the daemon's 0600.** Not 0640: every site's
+  agent identity shares the instance group, and a turn could then read the whole trail. Append-only is
   otherwise a convention (`src/audit.ts` says so honestly: "enforced by convention here,
   not by the filesystem"). Unlink and rename are permissions on the DIRECTORY, so a
   root-owned directory holding a service-user-owned file means the daemon can append to
@@ -698,7 +702,7 @@ these WAS in the tree, and the line numbers are the retired files' own:
    `/var/lib/dedalo_sites /var/www/dedalo_sites` under `ProtectSystem=strict` while
    `install.sh` accepted `SITES_ROOT`/`PREPROD_ROOT`/`PROD_ROOT` overrides. Override a root
    and the install SUCCEEDED; the daemon died later, at publish time, on a read-only
-   filesystem. Now: the directive is `readWritePaths(layout)`, one line per entry, and a
+   filesystem. Now: the writable set is `readWritePaths(layout)`, one line per entry, and a
    hand-written list is refused by that renderer's gate.
 3. **`useradd --system --create-home` with no `--user-group`** left group creation to
    distro policy while the unit hard-required `Group=dedalo-sites`. The engine's own unit
@@ -767,7 +771,42 @@ The mechanics:
   unlinks the vhost — a dangling include is a configtest failure for every museum on the
   host. A host whose web server reads its vhost directory directly (RHEL's `conf.d/`) says
   so by declaring the two directories as one, and no link is planned.
-- **A VHOST WHOSE SITE HAS BEEN UNDECLARED IS REPORTED, never removed.** Dropping a site
+- **A WRITTEN FILE IS NOT A LOADED ONE: THE LOAD RECEIPT** (`loaded.json`, root:root 0644 in the
+  declaration's directory, `src/provision/loaded.ts`; RDA-092). A load step (`daemon-reload`, the
+  sockets' restart, the daemon's restart, the web configtest and reload) used to be planned only
+  for a file written in the SAME run, so a run that stopped between the two was followed by
+  "converged" over programs still holding the old bytes. The receipt records what each program
+  loaded, and three rules keep it from ever claiming too much: a program is owed its step while
+  the receipt differs from the declaration (no receipt owes everything); it is taken OUT of the
+  receipt before any file it reads is changed, by `apply` and by `remove`; it goes back only once
+  its step has run. It also names every credential file by inode, size and mtime — never its
+  content — so a replaced key restarts the daemon and a replaced reviewer password writes the
+  htpasswd again (RDA-576). The daemon's CODE is held the same way (`daemon_code.ts`: its sources, lock
+  file and Bun binary), so an engine update owes it a restart (RDA-624). A hand edit of the receipt can only cost a restart or hide one, and only root
+  can make it.
+- **NO VHOST NAMES A CERTIFICATE THAT IS NOT THERE** (RDA-111), because either web server refuses
+  its whole configuration over one. `files` with a missing file refuses the plan. `letsencrypt`
+  renders the port-80 server alone and an awaiting notice (exit 3) until the pair exists, then the
+  full vhost, under either web server.
+- **THE HTTPS VHOST IS ALWAYS OURS** (RDA-626). Under Apache it used to be certbot's one-time copy of the
+  port-80 file, so a moved webspace, an access rule or a new CSP never reached the public address. A copy
+  that is still there (`…-le-ssl.conf`) loads before our file and wins: `orphanedVhosts()` names it, for
+  as long as our certificate pair exists to replace it.
+- **A TREE RESTORED FROM ANOTHER HOST IS RE-OWNED, NOT CALLED CONVERGED** (RDA-623,
+  `restored_trees.ts`). The backup is a copy with numbers in it, and accounts are created after the bytes
+  are back. `check` asks each workspace and release store whether it holds an entry of an account that is
+  not its own; `apply` re-owns them in the quiesce phase. The number on a workspace's own directory
+  says which one the old daemon was; both authors are told apart in ONE walk, because the two hosts'
+  number ranges overlap.
+- **ONLY A SURFACE THAT IS RENDERED IS ENABLED** (RDA-102): `layout.ts` `servedSurfaces` is the one
+  answer the renderers, the links and the census ask, and `assertEnabledVhostsExist` checks every
+  plan for a link to a file nobody writes.
+- **A CHANGED WEBSPACE IS REFUSED WHILE THE RELEASES ARE IN THE OLD ONE** (`site_moves.ts`,
+  RDA-120). The old place is read from the site table this provisioner last wrote, which is
+  root's, never from `site.json`, which an agent can write.
+- **A VHOST WHOSE SITE HAS BEEN UNDECLARED IS REPORTED, never removed.** The draft vhost of a
+  declared site whose drafts were turned off is one too (RDA-101), and its remedy leaves the
+  webspace alone. Dropping a site
   from `sites[]` leaves its vhosts, its enabling links and its webspace exactly where they
   are, so the site stays on the internet while every signal says it is gone. `plan.ts`'s
   `orphanedVhosts()` lists the two vhost directories, matches this instance's own generated
@@ -940,11 +979,11 @@ they sort lexically and rollback is "point the link at a retained id".
 
 A surface is a PAIR — a release store and a served link — and every function of
 `src/build/promote.ts` takes that pair rather than a root and a slug. The pair is derived
-from the site's webspace, and the webspace from the site's DOMAIN, which lives in the
-daemon-owned `site.json` and is required when a site is created. Both ends call the same
-function (`webspaceFor(webspaceBase, domain)`, `src/provision/layout.ts`), so the directory
-the provisioner CREATES and points two vhosts at is the directory the daemon PUBLISHES
-into. Before that phase the daemon wrote to `<PREPROD_ROOT>/<slug>` and `<PROD_ROOT>/<slug>`
+from the site's webspace, and the webspace is READ from the table the provisioner publishes
+(`sites.json`): `derive()` alone places it (`webspaceFor(webspaceBase, domain)`, or the
+declaration's `sites[].webspace`), so the directory the provisioner CREATES and points two
+vhosts at is the directory the daemon PUBLISHES into. Before that phase the daemon wrote to
+`<PREPROD_ROOT>/<slug>` and `<PROD_ROOT>/<slug>`
 — trees no generated vhost has ever served.
 
 Four properties hold the pairing together, because a path is still only a claim — a
@@ -966,10 +1005,8 @@ declared one included:
   web server reads. The daemon does not create webspaces: a document root is the
   provisioner's to make.
 
-The one shape the daemon cannot follow is a per-site `sites[].webspace` OVERRIDE: it derives
-`<webspace_base>/<domain>` and nothing else, so an overridden site is refused with a message
-that says so. The override remains for an adopted host's legacy layout, and its cost is
-stated here rather than discovered on one.
+A per-site `sites[].webspace` OVERRIDE (an adopted host's legacy layout) is followed like any
+other placement: it is the site's row in `sites.json`, so a legacy document root need not move.
 
 **HARD RULE: the WORKSPACE root may never live inside a webspace.** `web`, `pre` and
 `.releases` are servable and may; the workspace may not, ever, under any layout.
@@ -1097,8 +1134,9 @@ earlier self, so a resumed adoption is not refused for colliding with what the f
 wrote), and `assertFleetDisjoint` is asked about it before the serving proof.
 
 **WHAT AN OPERATOR MUST STILL SUPPLY.** A pre-instance install records nothing about the
-engine it is paired with, the web server's group, or how the public vhost terminates TLS:
-those lived in an operator's head and in a hand-copied vhost. Adoption REFUSES and names
+engine it is paired with, the web server's group, how the public vhost terminates TLS, or
+whether the drafts are behind a password (RDA-112: "none" was once inferred, which published
+them): those lived in an operator's head and in a hand-copied vhost. Adoption REFUSES and names
 `--declare <fragment.json>` — one JSON fragment merged over the inference and validated by
 the ordinary `parseManifest`, so a typo in it is refused by name instead of silently
 ignored. That is a deliberate refusal, not a gap: a guessed group is a `0640` htpasswd the
@@ -1135,6 +1173,14 @@ converges. It refuses only when the declaration on disk DIFFERS from the inferen
 that file is what every artifact is generated from and replacing it with an inference,
 silently, is not a thing this command may do.
 
+**WHERE A SURFACE IS NOW IS ASKED OF ITS STORE, never of the old link** (`adopt.ts`
+`resumeSurfaces`, RDA-116). Nothing deletes the old link, so after the move it dangles, and a
+re-run that judged it refused forever. A store gone from the old address and present in the
+webspace is half done: its release is proved there, and only the link is still to be made.
+Retiring the `.env` is two acts, a rename and a revocation, and the second is owed until it is
+seen done. A PREPROD link removed by hand is recorded nowhere: that surface comes back as a
+placeholder.
+
 ## 9. Decommissioning
 
 `provision remove` is the one verb that takes things away, and every part of its design is a
@@ -1154,22 +1200,28 @@ name after it.
    refusal naming each file with the by-hand retirement, never a retirement, and
    `--purge-published` does not get past it.
 2. **It archives; it never deletes.** Every tree with a museum's bytes in it — each site's
-   webspace with both release stores, the workspaces root, the agent's HOME, the audit trail —
-   is RENAMED beside itself as `<path>.retired-<utc>`, one instant for the whole run. A rename
-   is atomic, keeps ownership and modes, and is undone with `mv` by a human. An archive whose
+   webspace with both release stores, the workspaces root, the audit trail (and the retired shared
+   agent HOME, where an unmigrated host still has one) — is RENAMED beside itself as
+   `<path>.retired-<utc>`, one instant for the whole run. A rename is atomic, keeps ownership and modes, and is undone with `mv` by a human. An archive whose
    destination is not in the same directory, or is the original itself, is refused by the
-   plan's own coherence check rather than executed.
+   plan's own coherence check rather than executed. The live agent state root (`<stateDir>/agents`:
+   every site identity's HOME, transcripts included) carries no instance marker, so it is a
+   reported `left` step, moved aside by hand.
 3. **It disables before it deletes, and a failed configtest STOPS it.** Every vhost's
    enabling link is unlinked first (proved ours by its TARGET, since a symlink carries no
    stamp) and only then the vhost itself: the other order leaves a dangling include, and the
    configtest three steps later then fails for every museum on the host. The reload names the
-   unit the host has (`apache2` on Debian, `httpd` on RHEL — `plan.ts` `webServerUnitFor`, the
+   unit the host has, also when this run found every vhost already unlinked (RDA-386: the run that
+   unlinked them may have stopped before its reload) (`apache2` on Debian, `httpd` on RHEL — `plan.ts` `webServerUnitFor`, the
    one answer `plan()` and `removalPlan()` both ask, from the observer `apply` uses; RCZ-204: a
    private `apache2` default halted an httpd decommission half way, and the re-run, finding
    every vhost gone, planned no reload at all). And that configtest
    is fatal rather than "skipped" — every failing command used to be downgraded, which is
    right for `systemctl stop` on an already-stopped unit and catastrophic here: the reload
-   was issued anyway and the run reported "decommissioned" and exited 0.
+   was issued anyway and the run reported "decommissioned" and exited 0. The reload is
+   `systemctl try-reload-or-restart` (RDF-32): a stopped web server is tested and left stopped, where a
+   plain `reload` failed and halted every run before the archives. The coherence check refuses every
+   verb that makes a unit read its configuration again, not only `reload`, without a configtest before it.
 4. **It names every credential it leaves behind.** `secrets/` lives inside the declaration's
    directory, which this verb does not remove, so the museum's bearer and provider keys are
    still on the host afterwards. That is the right default — they are not this command's to
@@ -1233,18 +1285,17 @@ operator-managed secret by the number of sites for a distinction nobody has aske
 one is ever asked for, the file is already per instance and the vhost already renders its
 path from the declaration.
 
-**3. `PUBLICATION_API_URL` is frozen into a site at scaffold time.** `src/sites/template.ts:94-96`
-substitutes `__PUBLICATION_API_URL__` into the scaffolded tree once; from then on the value
-lives in the site's own source, which the agent may edit and the git history keeps. Changing
-the manifest afterwards does not move an existing site. Acceptable because the generated
-site is a standalone static artifact that must keep working with no daemon at all — a
-runtime indirection would make every published site depend on this service being alive —
-and because a museum's publication endpoint changing is an operator event with a
-documented repair (edit the site's source, rebuild, publish). The URL is at least now
-DECLARED rather than hand-written — `publication_api.url` (§2.1) is what the rendered
-env carries — so there is one value to change and one file to change it in. Honest
-limit: nothing currently detects the divergence between that value and what an
-already-scaffolded site froze.
+**3. The public API address is frozen into a site at scaffold time.** `src/sites/template.ts`
+substitutes `__PUBLICATION_API_URL__` into the scaffolded tree once, from the declared
+`publication_api.public_url` (never from an internal `url`: RDA-098, `src/sites/public_api.ts`);
+from then on the value lives in the site's own source, which the agent may edit and the git history
+keeps. Changing the declaration afterwards does not move an existing site. Acceptable because the
+generated site is a standalone static artifact that must keep working with no daemon at all — a
+runtime indirection would make every published site depend on this service being alive — and
+because a museum's publication endpoint changing is an operator event with a documented repair
+(edit the site's source, rebuild, publish). Honest limit: nothing detects the divergence between
+the declared value and what an already-scaffolded site froze, so a site created before the key
+existed keeps the internal address until somebody repairs it.
 
 **4. N complete Dédalo installs on one host is a REQUIREMENT, and the ENGINE's deploy
 surface still has single-global assumptions.** 1:1 pairing means N engines beside N daemons.
@@ -1275,9 +1326,10 @@ the documentation that names it.
 lives at `<SITES_ROOT>/<slug>/site.json` — inside the workspace the driver is spawned with
 as its cwd and that `git add -A` then commits — so a turn may rewrite its `build` block and
 `readManifest` re-reads it at build time. (The site's AGENT DRIVER is NOT read from it: that
-is the daemon's private `.builder/driver.json`, `src/sites/driver_record.ts` — a planted
-`"driver":"opencode"` plus a project plugin was a way around every PLANT closure of the Claude
-Code driver; an absent record falls back to `AGENT_DRIVER`, never to `site.json`.)
+is the daemon's own record, `<SITES_ROOT>/.driver_records/<slug>.json`, outside every workspace,
+`src/sites/driver_record.ts` — a planted `"driver":"opencode"` plus a project plugin was a way
+around every PLANT closure of the Claude Code driver. A site with no record is REFUSED a session
+that names no driver (503); it never falls back to `AGENT_DRIVER` nor to `site.json`.)
 `src/build/builder.ts` used to claim the opposite
 ("an agent cannot edit site.json") and justify its whitespace argv split on that premise;
 the premise was measured false and the header now states what actually holds instead: there
@@ -1302,9 +1354,13 @@ way out is its site's egress directory (§2.3). What that design does NOT cover,
   a service socket placed anywhere else — an engine `SERVER_UNIX_SOCKET` under `/srv`, say —
   stays visible to a site identity if its mode lets that uid connect (`ProtectSystem=strict`
   makes it read-only, which does not stop `connect(2)`). Its mode is then the boundary. Keep
-  service sockets under `/run`. The unit's own `ReadWritePaths=` (its workspace and agent
-  HOME) are re-exposed inside `ProtectHome=` by systemd when they lie under `/home` — only
-  those directories, never what sits beside them. The daemon's OWN runtime directory (its
+  service sockets under `/run`. `ProtectHome=yes` hides `/home` whole: systemd drops every
+  `ReadWritePaths=` or `BindPaths=` nested in an inaccessible path, so `derive()` REFUSES a
+  workspaces root, a state base (the agents' HOMEs) or a config base (the site table) under `/home`,
+  `/root` or `/run/user`: no agent run, or no daemon, could see it. The
+  DAEMON's own unit does reach a webspace there — the default base is `/home/www` — by a
+  `BindPaths=` into `ProtectHome=tmpfs`, and sees nothing beside it.
+  The daemon's OWN runtime directory (its
   socket) and the agent socket directory (`/run/dedalo-sites-agents/<instance>`: the
   control sockets and every site's `egress/`) are not in this residual: a `LISTEN_SOCKET` or
   an `AGENT_SOCKET_DIR` that does not resolve under `/run` is REFUSED (503, naming the key). Nor is
@@ -1322,7 +1378,8 @@ way out is its site's egress directory (§2.3). What that design does NOT cover,
 - (d) **The site builder and its runtime must live outside `/home`, `/root`, `/run`, `/tmp`
   and `/var/tmp`.** The unit's ExecStart is this daemon's bun and the egress shim, and those
   prefixes are masked inside the unit, so a checkout under them (the
-  `docs/install/migrating_from_v6.md` layout under `/home`) is REFUSED rather than started.
+  `docs/install/migrating_from_v6.md` layout under `/home`) is REFUSED rather than started: by
+  `derive()` under a home tree, by the daemon under any of them.
   The daemon also refuses a shim (or a module it imports) or runtime ANY site identity owns,
   can write (the file or a directory above it — a directory an identity OWNS counts as
   writable whatever its mode,
@@ -1510,6 +1567,10 @@ Added by the provisioner (`tests/provision_{cli,adopt,remove,plan}.test.ts`):
 - **The documented exit-code table is the CLI's own closed set**, in both directions
   (`test/unit/operator_commands_tripwire.test.ts`).
 
+- **Stopped anywhere, run again** (`tests/provision_adopt.test.ts`): the real CLI, over a synthetic
+  host whose programs load files only when told to, is stopped at every change in turn, behind
+  nginx and Apache. The next run must end on the host an uninterrupted one makes, with every
+  program holding what is on disk.
 - **Adoption takes the identity VERBATIM** from the installed unit, retires the `.env` by
   renaming it, writes each migrated credential `0600 root:root`, and lets no credential
   VALUE reach a step description. Asserted against the MIGRATION ALONE and not after the

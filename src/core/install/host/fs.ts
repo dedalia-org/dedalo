@@ -14,8 +14,9 @@
  *    swapped-in symlink would redirect root's chown onto another file.
  *  - NO SYMLINK IS FOLLOWED: a path (or any parent under the root) that is a
  *    symbolic link is refused, so a planted link cannot redirect a root write.
- *  - OWNERS BY NAME: resolved from `<root>/etc/passwd` and `<root>/etc/group`
- *    (the instance user is a local one this install created). A scratch root
+ *  - OWNERS BY NAME: resolved from `<root>/etc/passwd` and `<root>/etc/group`,
+ *    then, on a real host, by the name service (`getent`: a service account or
+ *    group kept in LDAP/sssd is in neither file — RDA-1605). A scratch root
  *    records owners in a sidecar (`<marker>/owners.json`) instead of chown —
  *    a gate asserts them there, and a non-root gate run can.
  */
@@ -39,11 +40,12 @@ import {
 	rmdirSync,
 	rmSync,
 	writeFileSync,
-	writeSync,
 } from 'node:fs';
 import { userInfo } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
+import { writeAllSync } from '../../files/durable.ts';
 import { hostRefuse } from './refuse.ts';
+import { runBoundedSync } from './runner.ts';
 
 export interface HostStat {
 	mode: number;
@@ -100,19 +102,52 @@ function idTable(text: string | null): Map<string, number> {
 	return table;
 }
 
-/** The numeric owner of `name` in `file`, or refuse (an unknown name is never guessed). */
-function numericId(fs: HostFs, file: string, name: string): number {
-	const id = idTable(fs.readText(file)).get(name);
-	if (id === undefined) {
-		hostRefuse('install.step_failed', `${name} is not in ${file} — cannot set an owner by name`);
-	}
-	return id as number;
+type AccountDatabase = 'passwd' | 'group';
+
+/** The name service's line for a name or a numeric id ('' when it knows none). */
+export type NameService = (database: AccountDatabase, key: string) => string;
+
+/** `getent` (at one path on every supported system — os_support.ts); macOS has none. */
+const GETENT = '/usr/bin/getent';
+
+const hostNameService: NameService = (database, key) => {
+	if (!existsSync(GETENT)) return '';
+	const run = runBoundedSync([GETENT, database, key], { timeoutMs: 60_000, output: 'pipe' });
+	return run.exitCode === 0 ? run.stdout : '';
+};
+
+/** Where owners are looked up: the host's own files first, then its name service. */
+interface AccountNames {
+	idOf(database: AccountDatabase, name: string): number;
+	nameOf(database: AccountDatabase, id: number): string;
 }
 
-/** The name of numeric `id` in `file` (or the number as text). */
-function nameOf(fs: HostFs, file: string, id: number): string {
-	for (const [name, value] of idTable(fs.readText(file))) if (value === id) return name;
-	return String(id);
+function accountNames(fs: HostFs, nameService: NameService): AccountNames {
+	const local = (database: AccountDatabase) => idTable(fs.readText(`/etc/${database}`));
+	const remote = (database: AccountDatabase, key: string) => [
+		...idTable(nameService(database, key)),
+	];
+	return {
+		// An unknown name is refused, never guessed.
+		idOf: (database, name) => {
+			const id =
+				local(database).get(name) ??
+				remote(database, name).find(([listed]) => listed === name)?.[1];
+			if (id === undefined) {
+				hostRefuse(
+					'install.step_failed',
+					`${name} is not in /etc/${database}, and the name service does not know it — cannot set an owner by name`,
+				);
+			}
+			return id as number;
+		},
+		// An id nobody names is its number.
+		nameOf: (database, id) => {
+			const byId = ([, value]: [string, number]) => value === id;
+			const found = [...local(database)].find(byId) ?? remote(database, String(id)).find(byId);
+			return found?.[0] ?? String(id);
+		},
+	};
 }
 
 /** The owners sidecar of a scratch root. */
@@ -169,10 +204,13 @@ function atomicWrite(real: string, content: string, mode: number, ids: OwnerIds)
 		mode,
 	);
 	try {
-		writeSync(fd, content);
+		writeAllSync(fd, content);
 		fsyncSync(fd);
 		fchmodSync(fd, mode);
 		if (ids !== null) fchownSync(fd, ids.uid, ids.gid);
+	} catch (error) {
+		rmSync(tmp, { force: true });
+		throw error;
 	} finally {
 		closeSync(fd);
 	}
@@ -213,9 +251,14 @@ function readBoundedRegular(path: string, maxBytes: number): string | null {
 
 /**
  * A HostFs over `root` ('' = the real `/`). `ownersFile` given = a scratch
- * root: owners go to that sidecar instead of chown.
+ * root: owners go to that sidecar instead of chown. A root other than `/` never
+ * asks this machine's name service unless one is given.
  */
-export function hostFs(root: string, ownersFile?: string): HostFs {
+export function hostFs(
+	root: string,
+	ownersFile?: string,
+	nameService: NameService = root === '' ? hostNameService : () => '',
+): HostFs {
 	const base = root === '' ? '' : resolve(root);
 	const book = ownersFile === undefined ? null : sidecarOwners(ownersFile);
 	const real = (path: string): string => (base === '' ? path : join(base, path));
@@ -240,18 +283,21 @@ export function hostFs(root: string, ownersFile?: string): HostFs {
 				return null;
 			}
 		},
-		stat: (path) => statOf(fs, book, path),
+		stat: (path) => statOf(fs, book, names, path),
 		write: (path, content, mode, owner, group) => {
 			assertNoSymlink(base, real(path));
+			const ids = ownerIds(names, book, owner, group);
 			mkdirSync(dirname(real(path)), { recursive: true });
-			atomicWrite(real(path), content, mode, ownerIds(fs, book, owner, group));
+			atomicWrite(real(path), content, mode, ids);
 			book?.set(path, owner, group);
 		},
 		mkdir: (path, mode, owner, group) => {
 			assertNoSymlink(base, real(path));
+			// Before the directory exists: an owner nobody knows leaves nothing behind.
+			const ids = ownerIds(names, book, owner, group);
 			const created = !existsSync(real(path));
 			mkdirSync(real(path), { recursive: true, mode });
-			fixDirectory(real(path), mode, ownerIds(fs, book, owner, group));
+			fixDirectory(real(path), mode, ids);
 			book?.set(path, owner, group);
 			return created;
 		},
@@ -285,6 +331,7 @@ export function hostFs(root: string, ownersFile?: string): HostFs {
 			}
 		},
 	};
+	const names = accountNames(fs, nameService);
 	return fs;
 }
 
@@ -294,31 +341,41 @@ export function hostFs(root: string, ownersFile?: string): HostFs {
  * ITSELF: what it creates is already its own, and macOS keeps its accounts in
  * Directory Services, not /etc/passwd — the docker/trial operator on a Mac).
  */
-function ownerIds(fs: HostFs, book: OwnerBook | null, owner: string, group: string): OwnerIds {
+function ownerIds(
+	names: AccountNames,
+	book: OwnerBook | null,
+	owner: string,
+	group: string,
+): OwnerIds {
 	if (book !== null) return null;
 	if (process.getuid?.() !== 0 && owner === userInfo().username) return null;
-	return { uid: numericId(fs, '/etc/passwd', owner), gid: numericId(fs, '/etc/group', group) };
+	return { uid: names.idOf('passwd', owner), gid: names.idOf('group', group) };
 }
 
 /** The owner names of a real path's numeric ids (a scratch root without a record: root). */
 function ownerNames(
-	fs: HostFs,
+	names: AccountNames,
 	book: OwnerBook | null,
 	ids: { uid: number; gid: number },
 ): { owner: string; group: string } {
 	if (book !== null) return { owner: 'root', group: 'root' };
-	return { owner: nameOf(fs, '/etc/passwd', ids.uid), group: nameOf(fs, '/etc/group', ids.gid) };
+	return { owner: names.nameOf('passwd', ids.uid), group: names.nameOf('group', ids.gid) };
 }
 
 /** A path's mode and owner (the sidecar's on a scratch root). */
-function statOf(fs: HostFs, book: OwnerBook | null, path: string): HostStat | null {
+function statOf(
+	fs: HostFs,
+	book: OwnerBook | null,
+	names: AccountNames,
+	path: string,
+): HostStat | null {
 	let stats: ReturnType<typeof lstatSync>;
 	try {
 		stats = lstatSync(fs.real(path));
 	} catch {
 		return null;
 	}
-	const owners = book?.get(path) ?? ownerNames(fs, book, stats);
+	const owners = book?.get(path) ?? ownerNames(names, book, stats);
 	return {
 		mode: stats.mode & 0o7777,
 		owner: owners.owner,

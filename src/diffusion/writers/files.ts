@@ -63,6 +63,9 @@ import { stat, truncate, unlink } from 'node:fs/promises';
 import { basename, dirname } from 'node:path';
 import {
 	diffusionFilesRoot,
+	directoriesOf,
+	type EarlierFiles,
+	listEarlierFiles,
 	MissingDiffusionFilesRootError,
 	publishedRecordFileName,
 	publishedTargetDir,
@@ -70,6 +73,7 @@ import {
 	withdrawRecordFiles,
 } from '../../core/diffusion_bridge/published_files.ts';
 import { DedaloError } from '../../core/errors/index.ts';
+import { reportDegraded } from '../../core/errors/swallow.ts';
 import {
 	DirectoryBarrier,
 	fsyncDirectory,
@@ -79,6 +83,7 @@ import {
 } from '../../core/files/durable.ts';
 import { isTempSibling, tempPathFor } from '../../core/files/temp_path.ts';
 import { openZipStream, type ZipStreamWriter } from '../../core/files/zip.ts';
+import { emit } from '../../core/log/emit.ts';
 import { assertMediaMounted } from '../../core/media/mounted_tree.ts';
 import type { PublicationPlan, SectionPlan } from '../plan/types.ts';
 import {
@@ -508,6 +513,17 @@ export class WriterErrors {
  */
 /** The fixed reason of a per-record file the run could not prove withdrawn (cause LOG-ONLY). */
 export const FILE_NOT_WITHDRAWN_REASON = 'record file not withdrawn (cause in the server log)';
+/** The fixed reason when the unlink stands but its directory refused the fsync (RDA-445). */
+const FILE_WITHDRAWAL_NOT_DURABLE_REASON =
+	'record file removed, but its removal is not confirmed on disk (cause in the server log)';
+
+/** One table's withdrawal of per-record files. */
+interface WithdrawalSpec {
+	type: 'rdf' | 'xml' | 'markdown';
+	section: SectionPlan;
+	sectionIds: readonly (number | string)[];
+	pathOf: (sectionId: number | string) => string;
+}
 
 /**
  * THE per-record file writers' removeRecords (rdf / xml / markdown — RCZ-046,
@@ -520,43 +536,108 @@ export const FILE_NOT_WITHDRAWN_REASON = 'record file not withdrawn (cause in th
  * the runner ledgers it as unpublish_pending debt for the retry drain and the
  * records already withdrawn as 'unpublished' — never a bare throw that loses
  * both. Every record is noted 'removed' (it never enters a merged document
- * again); every touched directory joins the barrier (fsynced at checkpoint()).
+ * again). The directories are made durable BEFORE this answers, once per batch
+ * (RDA-445): the runner ledgers 'unpublished' on the answer, and a checkpoint's
+ * later flush may never run (a sibling write that throws). A directory that
+ * refuses its fsync leaves its records unconfirmed, as the delete door does. The target
+ * directory is listed once per batch, not once per record (RDA-615).
  */
-export function removePerRecordFiles(
+export async function removePerRecordFiles(
 	log: WriterRunLog,
-	spec: {
-		type: 'rdf' | 'xml' | 'markdown';
-		section: SectionPlan;
-		sectionIds: readonly (number | string)[];
-		pathOf: (sectionId: number | string) => string;
-	},
-): WriteBatchResult {
+	spec: WithdrawalSpec,
+): Promise<WriteBatchResult> {
 	let deleted = 0;
-	const failed: (number | string)[] = [];
+	const listings = new Map<string, Promise<EarlierFiles>>();
+	const failed = new Set<number | string>();
+	const touched = new Map<string, (number | string)[]>();
 	for (const sectionId of spec.sectionIds) {
-		const filePath = spec.pathOf(sectionId);
-		const dir = dirname(filePath);
-		try {
-			const files = recordFilesToWithdraw(filePath, spec.type);
-			if (files.length > 0) log.barrier.add(dir); // durable at checkpoint()
-			deleted += withdrawRecordFiles(dir, spec.type, files);
-		} catch (error) {
-			console.error(
-				`[diffusion ${spec.type}] could not withdraw ${spec.section.sectionTipo}_${String(sectionId)} in ${dir} (the unpublish stays pending for the retry queue):`,
-				error,
-			);
-			failed.push(sectionId);
-		}
+		const removed = await withdrawOneRecord(spec, sectionId, touched, listings);
+		if (removed === null) failed.add(sectionId);
+		else deleted += removed;
 		log.note('removed', spec.section.sectionTipo, sectionId);
 	}
+	const fsyncFailed = undurable(touched, spec.type);
+	for (const sectionId of fsyncFailed) failed.add(sectionId);
 	log.countersFor(spec.section.tableName).records_affected += deleted;
-	return failed.length === 0
-		? { written: 0, deleted }
-		: {
-				written: 0,
-				deleted,
-				unconfirmed: { sectionIds: failed, reason: FILE_NOT_WITHDRAWN_REASON },
-			};
+	if (failed.size === 0) return { written: 0, deleted };
+	return {
+		written: 0,
+		deleted,
+		unconfirmed: {
+			sectionIds: [...failed],
+			reason:
+				fsyncFailed.length > 0 ? FILE_WITHDRAWAL_NOT_DURABLE_REASON : FILE_NOT_WITHDRAWN_REASON,
+		},
+	};
+}
+
+/**
+ * Unlink one record's files, noting the directories to flush: how many went, or null when the
+ * withdrawal failed (reported; the unpublish stays pending for the retry queue).
+ */
+async function withdrawOneRecord(
+	spec: WithdrawalSpec,
+	sectionId: number | string,
+	touched: Map<string, (number | string)[]>,
+	listings: Map<string, Promise<EarlierFiles>>,
+): Promise<number | null> {
+	const filePath = spec.pathOf(sectionId);
+	const dir = dirname(filePath);
+	try {
+		const listing = listings.get(dir) ?? listEarlierFiles(dir, spec.type);
+		listings.set(dir, listing);
+		const files = recordFilesToWithdraw(filePath, spec.type, await listing);
+		for (const each of withdrawnDirectories(dir, files)) appendTo(touched, each, sectionId);
+		return withdrawRecordFiles(dir, spec.type, files);
+	} catch (error) {
+		reportDegraded('diffusion', 'withdrawal_failed', error, {
+			type: spec.type,
+			section_tipo: spec.section.sectionTipo,
+			section_id: sectionId,
+			dir,
+		});
+		return null;
+	}
+}
+
+/**
+ * The directories a record's withdrawal must make durable: those of its files, and its own when
+ * nothing was left to unlink — an earlier attempt may have unlinked without its fsync (P3-28).
+ */
+function withdrawnDirectories(dir: string, files: readonly string[]): string[] {
+	if (files.length > 0) return directoriesOf([`${dir}/`, ...files]);
+	return existsSync(dir) ? [dir] : [];
+}
+
+/** Append in place (a copy per append is quadratic over a batch). */
+function appendTo<T>(groups: Map<string, T[]>, key: string, value: T): void {
+	const group = groups.get(key);
+	if (group === undefined) groups.set(key, [value]);
+	else group.push(value);
+}
+
+/** fsync every touched directory, EACH attempted; the records of those that refused. */
+function undurable(
+	touched: ReadonlyMap<string, readonly (number | string)[]>,
+	type: string,
+): (number | string)[] {
+	const failed: (number | string)[] = [];
+	for (const [dir, sectionIds] of touched) {
+		try {
+			fsyncDirectory(dir);
+		} catch (error) {
+			// swallow:probe its records are answered unconfirmed, with their own reason
+			emit({
+				severity: 'error',
+				subsystem: 'diffusion',
+				event: 'withdrawal_not_durable',
+				fields: { type, dir, pending: sectionIds.length },
+				error,
+			});
+			failed.push(...sectionIds);
+		}
+	}
+	return failed;
 }
 
 export class WriterRunLog {
@@ -903,3 +984,6 @@ export async function sweepStaleTemps(
 		}
 	}
 }
+
+/** Reached by the gates only (engineering/CONVENTIONS.md §3). */
+export const __test = { FILE_WITHDRAWAL_NOT_DURABLE_REASON };

@@ -1,15 +1,16 @@
-import { describe, test, expect } from 'bun:test';
-import {
-  handleDocs,
-  handleSwaggerUI,
-  handleScalarUI,
-  handleSwaggerAssets,
-  handleScalarAssets,
-  handleOpenApiSpec,
-} from '../src/routes/docs';
+import { describe, expect, test } from 'bun:test';
+import { join } from 'node:path';
 import { config } from '../src/config';
 import { cacheControlFor } from '../src/middleware/http-cache';
-import { join } from 'node:path';
+import {
+  handleDocs,
+  handleOpenApiSpec,
+  handleScalarAssets,
+  handleScalarUI,
+  handleSwaggerAssets,
+  handleSwaggerUI,
+  packageRootOf,
+} from '../src/routes/docs';
 
 const BASE = `http://localhost:3100${config.BASE_PATH}`;
 
@@ -50,6 +51,37 @@ describe('Docs routes', () => {
     expect(start).toBeGreaterThan(-1);
     const searchOperation = body.slice(start, body.indexOf('\n  /', start + 1));
     expect(searchOperation).toContain("$ref: '#/components/parameters/Lang'");
+  });
+
+  test('every operation declares the answers any route can give (RDA-824)', async () => {
+    const spec = Bun.YAML.parse(await (await handleOpenApiSpec(new Request(`${BASE}/openapi.yaml`))).text()) as {
+      paths: Record<string, Record<string, { responses: Record<string, { $ref?: string }> }>>;
+      components: { responses: Record<string, unknown> };
+    };
+    const operations = Object.entries(spec.paths).flatMap(([path, methods]) => Object.values(methods).map(({ responses }) => ({ path, responses })));
+    expect(operations.length).toBeGreaterThan(10);
+    for (const { path, responses } of operations) {
+      const refs = Object.entries(responses).map(([status, { $ref }]) => [status, $ref?.split('/').pop()]);
+      expect({ path, refs }).toEqual({
+        path,
+        refs: expect.arrayContaining([
+          ['401', 'Unauthorized'],
+          ['429', 'TooManyRequests'],
+          ['500', 'InternalServerError'],
+          ['504', 'GatewayTimeout'],
+        ]),
+      });
+      for (const [, name] of refs) if (name !== undefined) expect(Object.keys(spec.components.responses)).toContain(name);
+      // A route that names a table can refuse the name.
+      if (path.includes('{table}')) expect(Object.keys(responses)).toContain('400');
+    }
+  });
+
+  test('the renderer packages are found under a path a URL encodes (RDA-826)', () => {
+    expect(packageRootOf('file:///srv/D%C3%A9dalo%20web/node_modules/swagger-ui-dist/index.js')).toBe(
+      '/srv/Dédalo web/node_modules/swagger-ui-dist',
+    );
+    expect(packageRootOf('file:///srv/a/node_modules/@scalar/api-reference/dist/index.js')).toBe('/srv/a/node_modules/@scalar/api-reference');
   });
 
   test('Swagger assets are served from node_modules', async () => {

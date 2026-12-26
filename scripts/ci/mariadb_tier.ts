@@ -183,7 +183,8 @@ export const ROW_CONTRACT: ReadonlyMap<string, RowContract> = new Map<string, Ro
 	// Measured 2026-10-21 (l3: +17 inserted, 0 deleted, 0 updated): each leg's table reset
 	// writes its rows; every blocked DELETE/upsert fails on its lock wait, so none moves.
 	['test/unit/diffusion_target_statement_lock_wait_native.test.ts', { rises: ['rows_inserted'] }],
-	// F2 (2026-11-24): the writer's publication_schema row 1, written then REPLACEd.
+	// F2 (2026-11-24): the writer's publication_schema row 1, written then REPLACEd
+	// (+ RDA-439: the declared-format round trip's rows).
 	['test/unit/diffusion_publication_schema_native.test.ts', { rises: ['rows_inserted'] }],
 	// T1-3 (global_table_maps): the global element's publications (source + global
 	// rows), the delete-then-insert refresh, the delete door and the reconcile apply.
@@ -227,10 +228,10 @@ export const ROW_CONTRACT: ReadonlyMap<string, RowContract> = new Map<string, Ro
 		},
 	],
 	[
+		// Rows since 2026-12-23 (+2 measured in ci:local): the every-model value round trip writes
+		// one row; the refused batch beside it moves the counter once before the server rejects it.
 		'test/unit/diffusion_row_size_native.test.ts',
-		{
-			none: "Its live legs calibrate the plan compile's row-width rule against the server: CREATE TABLE at the 65535-byte boundary (one accepted, one refused 1118) and DROP of those scratch tables — DDL only, no row is written",
-		},
+		{ rises: ['rows_inserted'] },
 	],
 	[
 		'test/unit/diffusion_native_delete.test.ts',
@@ -317,6 +318,20 @@ export const ROW_CONTRACT: ReadonlyMap<string, RowContract> = new Map<string, Ro
 		'test/unit/maintenance_widget_secret_state_native.test.ts',
 		{
 			none: 'RCZ-150 walks every widget eager value and get_value; check_config’s panel AUDIT counts langs in each declared target database — read only, measured 0/0/0',
+		},
+	],
+	// Acquirer since 2026-12-25 (measured in ci:local: 4 contacts).
+	[
+		'test/unit/reconcile_apply_policy_native.test.ts',
+		{
+			none: 'P7 runs every scoped reconcile dry with a scope that names nothing: the publication ones open the declared target databases, read only',
+		},
+	],
+	// Acquirer since 2026-12-23 (measured in ci:local: 8 contacts).
+	[
+		'test/unit/maintenance_door_doc_table_native.test.ts',
+		{
+			none: 'RDA-251 asks every panel that has doors for its value as root and as an admin; the diffusion and check_config panels read each declared target database to report — read only',
 		},
 	],
 ]);

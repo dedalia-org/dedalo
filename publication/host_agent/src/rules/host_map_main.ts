@@ -8,7 +8,8 @@
  *
  * ONE RUN (no argument, no environment, `User=root`):
  *   1. take the HOST WEB LOCK (30 s; then outcome `host_busy`; a missing lock file `lock_missing`);
- *   2. read `identities.json` (root-written by `provision apply`: instance → agent uid);
+ *   2. read `identities.json` (root-written by `provision apply`: instance → agent uid and the
+ *      envelope its declaration names);
  *   3. list `contrib/`: lstat every entry (never followed); an entry whose name and owner passed
  *      (host_map.ts ownerProblem) is opened through THE ONE DOOR (HostMapIo.readEntry: O_NOFOLLOW |
  *      O_NONBLOCK, facts from fstat of the opened file) and judged AGAIN on what was opened — an
@@ -35,12 +36,13 @@
  * file this entry reaches; tests/provision_host_map_renderer.test.ts holds the list equal to it.
  */
 
-import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readdirSync, readSync, renameSync, rmSync, writeSync } from 'node:fs';
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readdirSync, readSync, renameSync, rmSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { rendererExec } from '../exec';
 import { flockIo } from '../provision/flock';
 import { HOST_LOCKS_DIR, HOST_MAP_RENDERER_DIR, HOST_NGINX_MAP_DIR } from '../provision/layout';
 import { acquireHostLockAsync, LockBusy, type LockHandle, type LockIo } from '../provision/lock';
+import { writeAllSync } from '../write_all';
 import { isMapRefusal, parseNginxMap, SEED_CONTRIBUTION, stampedHash } from './directives';
 import {
   type ContribEntry,
@@ -50,6 +52,7 @@ import {
   HOST_MAP_FILE,
   HOST_MAP_RESULT_FILE,
   type HostMapEntry,
+  type HostMapIdentities,
   type HostMapOutcome,
   type HostMapRefusal,
   type HostMapResult,
@@ -131,7 +134,7 @@ function loadedHash(deps: HostMapDeps): string | null {
 function writeResult(
   deps: HostMapDeps,
   outcome: HostMapOutcome,
-  fields: { host_hash: string | null; contributions?: readonly HostMapEntry[]; refused?: readonly HostMapRefusal[]; invalid?: number },
+  fields: { host_hash: string | null; contributions?: readonly HostMapEntry[]; refused?: readonly HostMapRefusal[]; invalid?: number; rolled_back?: HostMapResult['rolled_back'] },
 ): HostMapResult {
   const resultPath = join(deps.mapDir, HOST_MAP_RESULT_FILE);
   const previous = parseHostMapResult(readText(deps.io, resultPath, ROOT_RECORD_MAX));
@@ -144,6 +147,7 @@ function writeResult(
     contributions: fields.contributions ?? previous?.contributions ?? [],
     refused: fields.refused ?? [],
     invalid: fields.invalid ?? 0,
+    ...(fields.rolled_back === undefined ? {} : { rolled_back: fields.rolled_back }),
   };
   deps.io.writeAtomic(resultPath, canonicalRecord(result as unknown as Record<string, unknown>), HOST_MAP_FILE_MODE);
   deps.log(`[host-map] seq ${result.seq}: ${outcome} (host ${result.host_hash ?? 'none'}; ${result.contributions.length} kept, ${result.invalid} invalid)`);
@@ -154,7 +158,7 @@ function writeResult(
  * One entry that passed the name/owner judgement on its lstat, read through the one door and
  * judged AGAIN on the opened file's facts (RCY-106): swapped after the lstat, it is what was opened.
  */
-function readJudged(io: HostMapIo, name: string, path: string, identities: Readonly<Record<string, number>>): ContribEntry {
+function readJudged(io: HostMapIo, name: string, path: string, identities: HostMapIdentities): ContribEntry {
   const opened = io.readEntry(path, MAX_CONTRIBUTION_BYTES);
   const entry: ContribEntry = { name, facts: opened?.facts ?? null };
   if (opened === null || ownerProblem(entry, identities) !== null) return entry;
@@ -163,7 +167,7 @@ function readJudged(io: HostMapIo, name: string, path: string, identities: Reado
 
 const MAX_UNDECLARED_ENTRIES = 4096;
 
-function listContributions(deps: HostMapDeps, identities: Readonly<Record<string, number>>): ContribEntry[] {
+function listContributions(deps: HostMapDeps, identities: HostMapIdentities): ContribEntry[] {
   const dir = join(deps.mapDir, HOST_MAP_CONTRIB_DIR);
   const entries: ContribEntry[] = [];
   const rawNames = deps.io.readDir(dir) ?? [];
@@ -245,7 +249,12 @@ async function renderLocked(deps: HostMapDeps): Promise<HostMapResult> {
       `[host-map] nginx was down after a reload that returned 0; ${back.restored}, configtest exit ${back.configtest.code}, ` +
         `restart ${back.restart === null ? 'not attempted' : `exit ${back.restart.code}`}, active ${String(back.active)}:\n${txnOutput(back.restart ?? back.configtest)}`,
     );
-    return writeResult(deps, 'reload_failed', { refused: plan.refused, invalid: plan.invalid, host_hash: back.active ? loadedHash(deps) : null });
+    return writeResult(deps, 'reload_failed', {
+      refused: plan.refused,
+      invalid: plan.invalid,
+      host_hash: back.active ? loadedHash(deps) : null,
+      rolled_back: { restored: back.restored, active: back.active },
+    });
   }
   // From here the rendered file is on disk: its bindings hold, and the seed has done its job.
   if (plan.bindingsChanged) deps.io.writeAtomic(bindingsPath, canonicalRecord(plan.bindings), HOST_MAP_FILE_MODE);
@@ -329,9 +338,7 @@ function writeAtomicNoFollow(path: string, text: string, mode: number): void {
   rmSync(temp, { force: true });
   const fd = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, mode);
   try {
-    const bytes = Buffer.from(text, 'utf8');
-    let offset = 0;
-    while (offset < bytes.length) offset += writeSync(fd, bytes, offset, bytes.length - offset);
+    writeAllSync(fd, text);
     fsyncSync(fd);
   } finally {
     closeSync(fd);

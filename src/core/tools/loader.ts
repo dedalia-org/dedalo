@@ -20,6 +20,7 @@ import { resolve, sep } from 'node:path';
 import { config } from '../../config/config.ts';
 import { DedaloError } from '../errors/index.ts';
 import { reportDegraded } from '../errors/swallow.ts';
+import { registerToolCacheReset } from './cache.ts';
 import {
 	LIFECYCLE_KEYS,
 	TOOL_ROUTE_RESERVED_SEGMENTS,
@@ -200,10 +201,12 @@ function validateReadOnlyDeclaration(
 	}
 }
 
-/** The optional `onBoot` hook and `httpRoutes` facet. */
+/** The optional `onBoot` / `onAccountRevoked` hooks and `httpRoutes` facet. */
 function validateBootAndRoutes(module: ToolServerModule): void {
-	if (module.onBoot !== undefined && typeof module.onBoot !== 'function') {
-		throw invalidToolModule('tool.onBoot must be a function');
+	for (const hook of ['onBoot', 'onAccountRevoked'] as const) {
+		if (module[hook] !== undefined && typeof module[hook] !== 'function') {
+			throw invalidToolModule(`tool.${hook} must be a function`);
+		}
 	}
 	if (module.httpRoutes === undefined) return;
 	if (!Array.isArray(module.httpRoutes)) {
@@ -351,10 +354,14 @@ async function scanRoots(): Promise<Map<string, LoadedTool>> {
 				canonical = realpathSync(serverEntry);
 			} catch (error) {
 				reportDegraded('tools', 'entry_realpath_failed', error);
+				failed.push(name);
 				continue;
 			}
 			if (canonical !== root.path && !canonical.startsWith(root.path + sep)) {
+				// a refused module is a failed load: the tool is UNavailable, never shown with
+				// buttons whose every action fails (toolModuleFailedToLoad, RDA-714)
 				console.warn(`[tools] refused (outside root): ${serverEntry}`);
+				failed.push(name);
 				continue;
 			}
 			const module = await loadToolModule(canonical, name, registry);
@@ -446,6 +453,23 @@ export async function startToolBootHooks(): Promise<(() => void)[]> {
 	return stops;
 }
 
+/**
+ * Run every loaded tool's `onAccountRevoked` (module.ts) and add up what they stopped. Every
+ * tool is asked, whatever became of another; the first failure is thrown after that.
+ */
+export async function stopToolWorkOfAccount(userId: number): Promise<number> {
+	const hooks = [...(await loadToolModules()).values()].flatMap(
+		({ module }) => module.onAccountRevoked ?? [],
+	);
+	const outcomes = await Promise.allSettled(hooks.map(async (stop) => await stop(userId)));
+	let stopped = 0;
+	for (const outcome of outcomes) {
+		if (outcome.status === 'rejected') throw outcome.reason;
+		stopped += outcome.value;
+	}
+	return stopped;
+}
+
 function runToolBootHook(name: string, onBoot: () => unknown): (() => void) | null {
 	try {
 		return bootHandleStop(name, onBoot());
@@ -508,9 +532,10 @@ export async function toolModuleFailedToLoad(name: string): Promise<boolean> {
 }
 
 /** Drop the registry so the next call rescans (tests / after registration). */
-export function resetLoadedTools(): void {
+function resetLoadedTools(): void {
 	loadedTools = null;
 	loadingPromise = null;
 	collisions = [];
 	failedLoads = [];
 }
+registerToolCacheReset(resetLoadedTools);

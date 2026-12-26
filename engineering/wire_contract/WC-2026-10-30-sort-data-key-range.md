@@ -33,3 +33,15 @@
 - **Gate reconciliation:** no parity gate covers an out-of-range key; the frozen capture
   (`portal_drag_client_capture.json`, replayed by `portal_drag_capture_native.test.ts`) holds only
   valid numeric keys and still replays green. No re-harvest needed (none possible).
+
+## Addendum 2026-12-23 (RDA-022) — a reorder moves the stored item, and only a relation has one
+
+- **Shape before:** the client's `value` was spread over the stored item (S2-03), so an `id`, `type`,
+  `lang` or `value` it carried was written past every item law. `id: 2147483647` raised the component's
+  counter to the int4 ceiling and no item could be added again. On a literal component `sort_data`
+  wrote the client's object into the text.
+- **Shape after:** `value` only names the item (the four locator properties, as before); what is stored
+  is the STORED item, moved. `sort_data` on a component that stores no locators is refused
+  `request.invalid_data`. Valid drags store the same value as before.
+- **Gate:** `item_id_law_native` H. The item laws of every action read the client's items through one
+  exhaustive table, `src/core/section/record/change_items.ts`.

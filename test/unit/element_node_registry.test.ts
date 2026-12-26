@@ -62,6 +62,7 @@ import {
 import { ownConfigSectionTipo } from '../../src/core/relations/models/portal.ts';
 import { partitionDeepSelfDdos } from '../../src/core/relations/request_config/self_depth.ts';
 import { EmissionContext } from '../../src/core/resolve/component_data.ts';
+import { assertLinearAsync } from '../helpers/linear_timing.ts';
 
 /** A caller-only resolution: no ontology read (explicit model, no own config). */
 function resolveCallerOnly(
@@ -152,6 +153,43 @@ describe('ElementNodeRegistry scope', () => {
 		expect(other.key).not.toBe(one.key);
 		expect(one.configSource).toBe('root');
 		expect(tipos(one.children)).toEqual(['zzu2']);
+	});
+});
+
+describe('the context pass looks nodes up (RDA-142)', () => {
+	test("N items ask for their node's ancestors in linear time, first resolved node wins", async () => {
+		const nodeOf = (key: string, parentKey: string | null, tipo: string) =>
+			({ key, parentKey, tipo, section_tipo: 'zzu1', mode: 'list', configSource: 'own' }) as never;
+		// a registry per size: a scan costs its OWN node count, or the small run pays the large one's
+		const built = new Map<number, { registry: ElementNodeRegistry; held: ElementNode[] }>();
+		const ofSize = async (size: number) => {
+			let found = built.get(size);
+			if (found === undefined) {
+				const registry = new ElementNodeRegistry();
+				await registry.memo('top', async () => nodeOf('top', null, 'zzu2'));
+				const held: ElementNode[] = [];
+				for (let index = 0; index < size; index += 1) {
+					const key = `n${index}`;
+					held.push(await registry.memo(key, async () => nodeOf(key, 'top', 'zzu3')));
+				}
+				found = { registry, held };
+				built.set(size, found);
+			}
+			return found;
+		};
+		const { registry, held } = await ofSize(4_000);
+		expect(registry.ancestorTipos(held[7] as ElementNode)).toEqual(['zzu2']);
+		expect(registry.findChild('top', 'zzu3', 'zzu1', 'list')).toBe(held[0]);
+		expect(registry.nodeByKey('n5')).toBe(held[5]);
+		for (const size of [1_000, 16_000, 64_000]) await ofSize(size);
+		const passOver = async (size: number) => {
+			const of = await ofSize(size);
+			for (const node of of.held) {
+				of.registry.ancestorTipos(node);
+				of.registry.findChild('top', 'zzu9', 'zzu1', 'list');
+			}
+		};
+		await assertLinearAsync('ancestorTipos + findChild', passOver, 1_000, 1 << 16);
 	});
 });
 

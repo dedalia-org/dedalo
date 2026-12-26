@@ -97,6 +97,33 @@ describe('TOOL_TIME_MACHINE CLIENT TEST', function() {
 		})
 	})
 
+	// RDA-1730: the list of deleted records may be stale. A recover says the record must be
+	// absent, and a record already live again leaves the list; a field restore says nothing.
+	it('a recover never overwrites a live record, and reads the list again when it is refused', async function() {
+		const native_fetch = window.fetch
+		const sent = []
+		const conflict = {ok : false, request_id : 'rq-tm', error : {code : 'resource.conflict', category : 'conflict', message : 'zz', retryable : false}}
+		window.fetch = async (url, options) => {
+			sent.push(JSON.parse(options.body).options)
+			return new Response(JSON.stringify(conflict), {status : 409, headers : {'Content-Type' : 'application/json'}})
+		}
+		const instance = new tool_time_machine()
+		instance.model		= 'tool_time_machine'
+		let refreshed		= 0
+		instance.tm_list	= {refresh : async () => { refreshed++ }}
+		try {
+			const row = {section_id : 1, section_tipo : 'test3', lang : 'lg-nolan', matrix_id : 7, notices : 'caller'}
+			const refusal = await instance.apply_value({...row, tipo : 'test3'})
+			assert.equal(refusal.error.code, 'resource.conflict')
+			assert.equal(refreshed, 1)
+			await instance.apply_value({...row, tipo : 'test52'})
+		} finally {
+			window.fetch = native_fetch
+		}
+		assert.deepEqual(sent.map(el => el.expect_absent), [true, undefined])
+		assert.equal(refreshed, 1)
+	})
+
 	// PREVIEW SWITCHING (get_component). Each TM row's preview is its own
 	// instance (keyed by matrix_id). Switching rows must destroy the superseded
 	// preview DEEP (its section_records / dataframes hold that row's data and

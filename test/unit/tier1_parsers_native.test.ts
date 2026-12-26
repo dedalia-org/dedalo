@@ -69,6 +69,44 @@ describe('parseXml — non-element constructs and truncated markup (§4.1.9)', (
 		expect(a.children[0]).toBe('<x> "\'');
 	});
 
+	test('an entity named after an Object.prototype member is unknown like any other (RDA-1666)', () => {
+		const text = '&constructor; &toString; &valueOf; &hasOwnProperty;';
+		const a = el(parseXml(`<a t="${text}">${text}</a>`).children[0]);
+		expect(a.attrs.t).toBe(text);
+		expect(a.children[0]).toBe(text);
+	});
+
+	test("the DOCTYPE is one unit: its subset's entities are read, nothing of it is content (RDA-1681)", () => {
+		const doctype = `<!DOCTYPE r PUBLIC "-//x[>//" "x.dtd" [
+			<!-- a ']>' in a comment --> <?pi ]> ?> <!ELEMENT r (#PCDATA)>
+			<!ENTITY ns-1 "http://ns.test/a>b#"> <!ENTITY ns-1 'the first declaration holds'>
+			<!ENTITY nested '&ns-1;x&#38;y'> <!ENTITY % param "p"> <!ENTITY ext SYSTEM "file:///etc/x">
+		] >`;
+		const doc = parseXml(`${doctype}<r a="&ns-1;c" b="&nested;">&nested; &ext; &param;</r>`);
+		expect(doc.children).toHaveLength(1);
+		const r = el(doc.children[0]);
+		expect(r.attrs).toEqual({ a: 'http://ns.test/a>b#c', b: 'http://ns.test/a>b#x&y' });
+		expect(r.children).toEqual(['http://ns.test/a>b#x&y &ext; &param;']);
+	});
+
+	test('entities that multiply are refused, never expanded without bound', () => {
+		let subset = `<!ENTITY e0 "${'x'.repeat(1000)}">`;
+		for (let i = 1; i < 12; i += 1) subset += `<!ENTITY e${i} "${`&e${i - 1};`.repeat(10)}">`;
+		expect(() => parseXml(`<!DOCTYPE r [${subset}]><r>&e11;</r>`)).toThrow(
+			expect.objectContaining({
+				code: 'tool.rdf_graph_too_large',
+				coordinates: { bound: 'entities' },
+			}),
+		);
+	});
+
+	test("a '>' in a quoted value does not end the tag; an apostrophe that never closes does not swallow it (RDA-1665)", () => {
+		const a = el(parseXml(`<a><b x="1>2" y='"/>'/><c>z</c></a>`).children[0]);
+		expect(tags(a)).toEqual(['b', 'c']);
+		expect(el(a.children[0]).attrs).toEqual({ x: '1>2', y: '"/>' });
+		expect(tags(el(parseXml("<a ' ><b/></a>").children[0]))).toEqual(['b']);
+	});
+
 	test('attribute grammar: single quotes, colon/dot/dash names, spaces around =', () => {
 		const a = el(parseXml('<rdf:Description rdf:about = \'urn:x\' dc.k-2="v"/>').children[0]);
 		expect(a.tag).toBe('rdf:Description');
@@ -122,11 +160,11 @@ describe('parseMarcRecord — malformed leader/directory families (§4.1.9)', ()
 		);
 	});
 
-	test('a directory entry with a non-numeric tag is SKIPPED, the rest still parses', () => {
+	test('a directory entry whose tag is not three letters or digits is SKIPPED, the rest still parses', () => {
 		const a = `AAA${FT}`;
 		const b = `BBB${FT}`;
 		const record = parseMarcRecord(
-			marc([a, b], [entry('AB1', a.length, 0), entry('001', b.length, a.length)]),
+			marc([a, b], [entry('A-1', a.length, 0), entry('001', b.length, a.length)]),
 		);
 		expect(record.fields.map((f) => f.tag)).toEqual(['001']);
 		expect(record.fields[0]?.value).toBe('BBB');

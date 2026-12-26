@@ -21,7 +21,8 @@ Use it when: someone needs to assemble records from one or more source sections 
 | `ddo_map` `role` | Resolved into | Purpose |
 | --- | --- | --- |
 | `section_to_cataloging` | `section` (forced into the `tool_cataloging_mosaic` view) | The source records, shown as a draggable mosaic in the **left** pane. Loaded directly (not via the generic `tool_common` path, because it may be the caller, which `tool_common` skips). Its `context.css` is taken from the ddo's `properties.css`. |
-| `area_thesaurus` | thesaurus area instance (matched by `tipo`) | The target tree in the **right** pane. The tool sets `area_thesaurus.caller = self` and `area_thesaurus.linker = self.indexing_component`. |
+| `area_thesaurus` | thesaurus area instance (matched by `tipo`) | The target tree in the **right** pane. The tool sets `area_thesaurus.caller = self`. |
+| `indexing_component` *(optional)* | component instance (matched by `tipo`) | The component a term picked in the tree is linked to: it becomes the tree's `linker` (`attach_picker`). Without this role the tree only browses and no term can be picked; dragging records onto it works the same. |
 
 A third config key, `tool_config.set_new_thesaurus_value` (`{tipo, section_tipo}`), names the **portal component** of the newly created term into which the dragged locator is written — it is **required** for drops to persist; if missing, the tool logs an error and aborts the drop.
 
@@ -31,7 +32,7 @@ Mosaic view (`view_tool_cataloging_mosaic.js`): builds the section as a one-colu
 
 Drop flow (the heart of the tool): the **thesaurus** owns the drop target. When a record is dropped on a tree node, the thesaurus creates the new term (its own tree API call) and then publishes the `ts_add_child_tool_cataloging` event with `{new_ts_section, locator, callback}`. `tool_cataloging.js` subscribes on `init` and handles it.
 
-The drop is refused before any term is created when the new term could not hold the link: the section of the node dropped on must be the `section_tipo` of `set_new_thesaurus_value`, or a section of the tree that has that component (the tool asks the server for this when it opens). If the link still cannot be saved, the tool offers to delete the new term, which is empty.
+The drop is refused before any term is created when the new term could not hold the link: the section of the node dropped on must be the `section_tipo` of `set_new_thesaurus_value`, or a section of the tree that has that component (the tool asks the server for this when it opens, and once more at the drop for a section it could not read). A refused drop shows a notice with the reason. If the link still cannot be saved, the tool offers to delete the new term, which is empty.
 
 Steps:
 
@@ -55,7 +56,7 @@ The server-side work the client triggers goes through these **other** endpoints 
 | Endpoint · action | Triggered by | Effect |
 | --- | --- | --- |
 | `dd_ts_api` (tree add-child) | A drop on a thesaurus tree node | Creates the new term (new section record) under the dropped-on node and publishes `ts_add_child_tool_cataloging`. Runs the tree's own transaction / node-lock / cycle-guard machinery. |
-| `component_portal::change_value` → standard component save (`dd_section_api` / data_manager save path) | The `ts_add_child_tool_cataloging` handler in `tool_cataloging.js` | Inserts `{section_id, section_tipo}` of the dragged record into the new term's portal (the `set_new_thesaurus_value` component) and saves. Subject to the section write gate (level 2). |
+| `component_portal::change_value` → standard component save (`dd_core_api` · `save`, through `data_manager.request`) | The `ts_add_child_tool_cataloging` handler in `tool_cataloging.js` | Inserts `{section_id, section_tipo}` of the dragged record into the new term's portal (the `set_new_thesaurus_value` component) and saves. Subject to the section write gate (level 2). |
 
 Client-side `tool_config` keys this tool reads (all resolved from the element's `properties->tool_config`, not from a request envelope):
 
@@ -63,13 +64,14 @@ Client-side `tool_config` keys this tool reads (all resolved from the element's 
 | --- | --- | --- | --- |
 | `ddo_map[]` with `role: 'section_to_cataloging'` | ddo (`mode`, `tipo`, `section_tipo`, `lang`, `section_lang`, `properties`) | `tool_cataloging.js::build` → `load_section` | Source section shown as the left mosaic. |
 | `ddo_map[]` with `role: 'area_thesaurus'` | ddo (`mode:'relation'`, `tipo`, `section_tipo`, `properties.hierarchy_types`) | `tool_cataloging.js::build` | Target thesaurus tree (right pane), optionally filtered by hierarchy types. |
+| `ddo_map[]` with `role: 'indexing_component'` *(optional)* | ddo of a component | `tool_cataloging.js::build` | Component that receives a term picked in the tree. Left out, the tree only browses. |
 | `set_new_thesaurus_value` | `{ tipo, section_tipo }` | `ts_add_child_tool_cataloging` handler | The portal component of each new term that receives the dragged locator. **Required** for drops to persist. |
 
 ## How it is registered & surfaced
 
 `tools/tool_cataloging/register.json` is a **column-keyed dump** (`string`/`relation`/`misc`/… keyed by component tipo — a seeded matrix-row snapshot, not a hand-authored file); `importTools()` passes it through as-is (see [register.json reference](../register_json.md)). Essentials it carries:
 
-- `dd1326` name = `tool_cataloging`; `dd1327` version `2.0.2`; `dd1328` minimum Dédalo version `6.0.0`; `dd1644` developer = "Dédalo team".
+- `dd1326` name = `tool_cataloging`; `dd1327` version and `dd1328` minimum Dédalo version (the current values are in the file); `dd1644` developer = "Dédalo team".
 - `dd799` label = *Cataloging of cultural properties* (localized across project languages); `dd612` description = "Grouping and hierarchization of cultural assets".
 - `dd1335` **properties** = `{ "view": "tool_cataloging_mosaic", "open_as": "window", "windowFeatures": null }` → the tool opens in its own **window** and defaults the source-section view to the mosaic.
 - The affected_models / affected_tipos / show_in_inspector / show_in_component / require_translatable / active flags (`dd1330` / `dd1350` / `dd1331` / `dd1332` / `dd1333` / `dd1354`) are present as **relations** to their ontology records in this v6 dump rather than as inline values, and there are **no** `affected_tipos` literals baked into the file.
@@ -79,7 +81,7 @@ Surfacing (in the section/component tool filter, `getElementTools` in `src/core/
 
 ## Examples
 
-The tool is configured, not called: the element's `properties->tool_config` supplies the two roles and the portal target. A minimal config (paraphrasing the `dd1362` recipe in `register.json`):
+The tool is configured, not called: the element's `properties->tool_config` supplies the two roles and the portal target. A minimal config, without the optional `indexing_component` role (paraphrasing the `dd1362` recipe in `register.json`):
 
 ```json
 {

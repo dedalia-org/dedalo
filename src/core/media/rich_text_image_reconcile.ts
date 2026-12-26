@@ -40,13 +40,20 @@ import { access, copyFile, link, readdir, stat, unlink } from 'node:fs/promises'
 import { join } from 'node:path';
 import { config } from '../../config/config.ts';
 import { MATRIX_TABLE_ALLOWLIST, type MatrixRecord, readMatrixRecord } from '../db/matrix.ts';
-import { sql } from '../db/postgres.ts';
+import { lockMatrixRowsForUpdate } from '../db/matrix_write.ts';
+import { sql, withTransaction } from '../db/postgres.ts';
+import { DedaloError } from '../errors/dedalo_error.ts';
 import { reportDegraded } from '../errors/swallow.ts';
 import { effectiveSaveLang, getMatrixTableFromTipo, getModelByTipo } from '../ontology/resolver.ts';
-import type { ReconcileDefinition, ReconcileReport } from '../reconcile/registry.ts';
+import {
+	type ReconcileDefinition,
+	type ReconcileReport,
+	unjudgedUnits,
+} from '../reconcile/registry.ts';
 import { filterItemsByLang, readComponentItems } from '../resolve/component_data.ts';
 import { decodeHtmlSpecialChars } from '../resolve/html_text.ts';
 import { saveComponentData } from '../section/record/save_component.ts';
+import { isSectionStoredTipo } from '../section/record/stored_members.ts';
 import {
 	claimKeyedWebImage,
 	confinedWebFolderFile,
@@ -304,7 +311,8 @@ interface TextSlice {
 	lang: string;
 	items: unknown[];
 	/**
-	 * Why this slice is never SAVED (reported instead), else null. A `set_data`
+	 * Why this slice is never SAVED (reported instead), else null. A component the section
+	 * does not define is refused by the save door. A `set_data`
 	 * save replaces the EFFECTIVE-lang slice (effectiveSaveLang) and drops the
 	 * component's lang-less items: a slice stored under another lang would gain
 	 * a copy instead of being rewritten, and lang-less items would be lost.
@@ -314,6 +322,9 @@ interface TextSlice {
 
 /** Why a lang-less item set is never SAVED: any save of the component drops it. */
 const LANG_LESS_HELD = 'items without a lang (any save of this component drops them)';
+
+/** Why a text the section no longer defines is never SAVED: the save door refuses it. */
+const NOT_STORED_HELD = 'the section does not define this field (a save of it is refused)';
 
 /** Whether a text item carries a usable `lang`. */
 function hasLang(lang: unknown): lang is string {
@@ -333,6 +344,16 @@ async function saveHeldReason(componentTipo: string, lang: string): Promise<stri
 		: `stored as ${lang} but saved as ${effective} (a save would add a copy, not rewrite it)`;
 }
 
+/** Why no slice of this component can be saved, or null when its langs decide. */
+async function componentHeldReason(
+	sectionTipo: string,
+	componentTipo: string,
+	hasLangLess: boolean,
+): Promise<string | null> {
+	if (!(await isSectionStoredTipo(sectionTipo, componentTipo))) return NOT_STORED_HELD;
+	return hasLangLess ? LANG_LESS_HELD : null;
+}
+
 /** The slices of ONE text_area component: one per lang it stores, plus its lang-less items. */
 async function componentTextSlices(
 	record: MatrixRecord,
@@ -340,7 +361,7 @@ async function componentTextSlices(
 ): Promise<TextSlice[]> {
 	const items = readComponentItems(record, componentTipo, 'component_text_area') ?? [];
 	const langLess = items.filter((item) => !hasLang(langOf(item)));
-	const held = langLess.length === 0 ? null : LANG_LESS_HELD;
+	const held = await componentHeldReason(record.section_tipo, componentTipo, langLess.length > 0);
 	const base = { sectionTipo: record.section_tipo, sectionId: record.section_id, componentTipo };
 	const slices: TextSlice[] = [];
 	for (const lang of [...new Set(items.map(langOf))].filter(hasLang)) {
@@ -381,8 +402,63 @@ function rewriteSlice(slice: TextSlice, map: (src: string) => string | null): un
 	return changed ? items : null;
 }
 
-/** Save one rewritten slice (TM row + the html write gate). */
-async function saveSlice(slice: TextSlice, items: unknown[]): Promise<string | null> {
+/** What rewriting one slice under its row lock did: a refusal, else whether a text was written. */
+type SliceWrite = { failure: string } | { failure: null; written: boolean };
+
+/** Rolls the slice's transaction back; `reason` is the save's own answer. */
+class SliceSaveRefused extends DedaloError {
+	readonly reason: string;
+
+	constructor(reason: string) {
+		super('record.save_failed', { message: `rich-text image rewrite refused: ${reason}` });
+		this.name = 'SliceSaveRefused';
+		this.reason = reason;
+	}
+}
+
+/**
+ * Rewrite one slice AS IT STANDS UNDER THE ROW LOCK (RDA-324). The planned slice was read
+ * without one, before its files were checked and copied: a save of its items put back a
+ * text a curator had replaced meanwhile. So `map` is applied again to the text read here,
+ * and the lock is held until the save commits.
+ *
+ * Any refusal of the save is an answer about THIS text, also one it throws (RDA-1596): the
+ * run lists it and goes on. An untyped error (the database gone) still ends the run.
+ */
+async function rewriteUnderLock(
+	slice: TextSlice,
+	map: (src: string) => string | null,
+): Promise<SliceWrite> {
+	try {
+		return await withTransaction(async () => {
+			const locked = await lockedSlice(slice);
+			const items = locked === null ? null : rewriteSlice(locked, map);
+			if (locked === null || items === null) return { failure: null, written: false };
+			if (locked.held !== null) return { failure: locked.held };
+			await saveSlice(locked, items);
+			return { failure: null, written: true };
+		});
+	} catch (error) {
+		if (error instanceof SliceSaveRefused) return { failure: error.reason };
+		if (error instanceof DedaloError) return { failure: wireReason(error) };
+		throw error;
+	}
+}
+
+/** The same (component, lang) slice read under the record's row lock; null when it is gone. */
+async function lockedSlice(slice: TextSlice): Promise<TextSlice | null> {
+	const { sectionTipo, sectionId, componentTipo, lang } = slice;
+	const table = await getMatrixTableFromTipo(sectionTipo);
+	if (table === null) return null;
+	await lockMatrixRowsForUpdate([{ table, sectionTipo, sectionId }]);
+	const record = await readMatrixRecord(table, sectionTipo, sectionId);
+	if (record === null) return null;
+	const slices = await componentTextSlices(record, componentTipo);
+	return slices.find((candidate) => candidate.lang === lang) ?? null;
+}
+
+/** Save one rewritten slice (TM row + the html write gate); a refusal throws. */
+async function saveSlice(slice: TextSlice, items: unknown[]): Promise<void> {
 	const saved = await saveComponentData({
 		componentTipo: slice.componentTipo,
 		sectionTipo: slice.sectionTipo,
@@ -392,12 +468,7 @@ async function saveSlice(slice: TextSlice, items: unknown[]): Promise<string | n
 		userId: RECONCILE_USER_ID,
 		skipModifiedStamp: true,
 	});
-	return saved.ok ? null : (saved.message ?? 'save failed');
-}
-
-/** Save a plan's rewritten items when planning produced any; nothing when it did not. */
-async function saveItems(slice: TextSlice, items: unknown[] | null): Promise<string | null> {
-	return items === null ? null : await saveSlice(slice, items);
+	if (!saved.ok) throw new SliceSaveRefused(saved.message ?? 'save failed');
 }
 
 async function fileExists(path: string): Promise<boolean> {
@@ -491,6 +562,7 @@ export async function runRichTextImages(options: {
 	return {
 		drift: ctx.drift,
 		applied: ctx.applied,
+		unjudged: unjudgedUnits({ missing: ctx.missing, held: ctx.held, failed: ctx.failed }),
 		detail: {
 			scannedRecords: ctx.scannedRecords,
 			changes: ctx.changes,
@@ -616,13 +688,19 @@ async function planSrc(
 	recordTarget(src, fileName, await copyTarget(fileName, slice, ctx, plan), slice, ctx, plan);
 }
 
-/** Take back the copies planning minted for a slice whose save did not land. */
-async function abandon(plan: SlicePlan, ctx: RunContext, failure: string): Promise<string> {
+/** Take back the copies planning minted for this slice that no saved text uses. */
+async function takeBackUnused(
+	plan: SlicePlan,
+	ctx: RunContext,
+	used: ReadonlySet<string>,
+): Promise<void> {
 	for (const name of plan.created) {
-		await unlink(join(ctx.webDir, name)).catch(() => undefined);
+		if (used.has(storedWebImageSrc(name, ctx.relDir))) continue;
+		await unlink(join(ctx.webDir, name)).catch(() => {
+			// swallow:cleanup a minted copy no text uses; the run's outcome stands without it
+		});
 		for (const [legacy, keyed] of ctx.copies) if (keyed === name) ctx.copies.delete(legacy);
 	}
-	return failure;
 }
 
 /** A held slice's report line, only when it really had drift to rewrite. */
@@ -641,11 +719,57 @@ async function savePlan(slice: TextSlice, plan: SlicePlan, ctx: RunContext): Pro
 		failure: null,
 	};
 	if (!ctx.options.apply || plan.targets.size === 0) return { ...base, failure: plan.failure };
-	const items =
-		plan.failure === null ? rewriteSlice(slice, (src) => plan.targets.get(src) ?? null) : null;
-	const failure = plan.failure ?? (await saveItems(slice, items));
-	if (failure === null) return { ...base, applied: plan.targets.size };
-	return { ...base, failure: await abandon(plan, ctx, failure) };
+	return { ...base, ...(await applyTargets(slice, plan, ctx)) };
+}
+
+/** Save the planned srcs the text still has, each noted in `found`; a failed plan saves nothing. */
+async function writePlan(
+	slice: TextSlice,
+	plan: SlicePlan,
+	found: Map<string, string>,
+): Promise<SliceWrite> {
+	if (plan.failure !== null) return { failure: plan.failure };
+	return rewriteUnderLock(slice, (src) => {
+		const target = plan.targets.get(src);
+		if (target === undefined) return null;
+		found.set(src, target);
+		return target;
+	});
+}
+
+/** Rewrite the planned srcs the text still has; the copies of the others are taken back. */
+async function applyTargets(
+	slice: TextSlice,
+	plan: SlicePlan,
+	ctx: RunContext,
+): Promise<Pick<SliceOutcome, 'applied' | 'held' | 'failure'>> {
+	const found = new Map<string, string>();
+	let landed = false;
+	let write: SliceWrite;
+	try {
+		write = await writePlan(slice, plan, found);
+		landed = write.failure === null && write.written;
+	} finally {
+		// Also when the run ends here: a copy no text uses must not stay public.
+		await takeBackUnused(plan, ctx, new Set(landed ? found.values() : []));
+	}
+	if (write.failure !== null) return { applied: 0, held: null, failure: write.failure };
+	return {
+		applied: landed ? found.size : 0,
+		held: changedMeanwhile(slice, plan, found),
+		failure: null,
+	};
+}
+
+/** The report line of a text a save changed during the run: which planned images it no longer has. */
+function changedMeanwhile(
+	slice: TextSlice,
+	plan: SlicePlan,
+	found: ReadonlyMap<string, string>,
+): string | null {
+	const gone = plan.targets.size - found.size;
+	if (gone === 0) return null;
+	return `${at(slice)}: the text was saved during this run and no longer has ${gone} of its images (its new text was kept); run again to see what is left`;
 }
 
 /** The slice's outcome: what it planned, plus what a save said (a held slice is never saved). */
@@ -736,7 +860,10 @@ async function recordOf(key: WebImageKey): Promise<MatrixRecord | null> {
 	return table === null ? null : await readMatrixRecord(table, key.sectionTipo, key.sectionId);
 }
 
-/** The web folder's plain files, narrowed by `only` (no folder yet ⇒ none). */
+/**
+ * The web folder's plain files, narrowed by `only` (no folder yet ⇒ none). A folder that is
+ * there and cannot be listed THROWS: the web server may still serve it (RDA-733).
+ */
 async function webImageNames(webDir: string, only?: (name: string) => boolean): Promise<string[]> {
 	try {
 		const entries = await readdir(webDir, { withFileTypes: true });
@@ -745,8 +872,10 @@ async function webImageNames(webDir: string, only?: (name: string) => boolean): 
 			.map((entry) => entry.name)
 			.filter((name) => only?.(name) ?? true)
 			.sort();
-	} catch {
-		return [];
+	} catch (error) {
+		// swallow:probe a web folder nobody made yet holds no image
+		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+		throw error;
 	}
 }
 
@@ -813,17 +942,28 @@ export async function runWebImageExposure(options: {
 		now: options.now ?? Date.now(),
 		isPublished: options.isPublished,
 	};
-	const judged = await judgeWebImages(await webImageNames(ctx.webDir, options.only), ctx);
+	let names: string[];
+	let unreadable: string | null = null;
+	try {
+		names = await webImageNames(ctx.webDir, options.only);
+	} catch (error) {
+		// "0 exposed" would tell the operator the clean-up is finished: nothing was judged.
+		names = [];
+		unreadable = wireLine(relDir, error);
+	}
+	const judged = await judgeWebImages(names, ctx);
 	const withdrawn = options.apply
 		? await withdrawExposedFiles(judged.exposed, ctx)
 		: { applied: 0, failed: [] as string[] };
 	return {
-		drift: judged.exposed.length,
+		drift: judged.exposed.length + (unreadable === null ? 0 : 1),
 		applied: withdrawn.applied,
+		unjudged: unjudgedUnits({ recent: judged.recent, failed: withdrawn.failed, unreadable }),
 		detail: {
 			exposed: judged.exposed,
 			recent: judged.recent,
 			failed: withdrawn.failed,
+			unreadable: unreadable === null ? [] : [unreadable],
 			webFolder: relDir,
 			graceHours: EXPOSURE_GRACE_MS / 3_600_000,
 		},
@@ -844,11 +984,60 @@ function stringsIn(value: unknown, out: string[] = []): string[] {
 	return out;
 }
 
-/** Whether ANY string of the record's `string` column has an `<img src>` resolving to `name`. */
+/**
+ * Whether ANY string of the record's `string` column uses `name`: an `<img src>`, or any other
+ * url of the web folder — a link, a single-quoted or unquoted attribute, a bare path. The old
+ * name is deleted when nobody answers here, and a link to it would break unsaid (RDA-1620).
+ */
 function embeds(record: MatrixRecord, relDir: string, name: string): boolean {
-	return stringsIn(record.columns.string).some((html) =>
-		imgSrcs(html).some((src) => parseLegacyWebImageSrc(src, relDir) === name),
+	return stringsIn(record.columns.string).some(
+		(html) =>
+			imgSrcs(html).some((src) => parseLegacyWebImageSrc(src, relDir) === name) ||
+			mentionsUrlOf(html, relDir, name),
 	);
+}
+
+/** What ends a url's last path segment, in any quoting (a `/` also bounds the scan: linear). */
+const URL_SEGMENT_END = /["<>/\n]/g;
+/** What stands before a url: a space, a quote, `=`, a bracket. */
+const URL_START = /[\s"'<>()=]/;
+/** How far back a url's start is looked for (the host and the prefix fit). */
+const URL_PREFIX_WINDOW = 1024;
+
+/** Whether `html` holds a url of THIS install's web folder that names `name`, anywhere. */
+function mentionsUrlOf(html: string, relDir: string, name: string): boolean {
+	const marker = `/${relDir}/`;
+	let at = html.indexOf(marker);
+	while (at !== -1) {
+		const from = at + marker.length;
+		if (
+			segmentNames(html, from, name) &&
+			isOwnPrefix(html.slice(Math.max(0, at - URL_PREFIX_WINDOW), at))
+		)
+			return true;
+		at = html.indexOf(marker, from - 1);
+	}
+	return false;
+}
+
+/**
+ * Whether the path segment at `from` is `name`, in any stored encoding. Read twice — whole,
+ * and cut at the first space or query, because prose after a bare path may not decode — and
+ * compared as a beginning: where a bare url ends is not known, and a wrong yes keeps a file.
+ */
+function segmentNames(html: string, from: number, name: string): boolean {
+	URL_SEGMENT_END.lastIndex = from;
+	const segment = html.slice(from, URL_SEGMENT_END.exec(html)?.index ?? html.length);
+	const cut = segment.search(/[\s?#]/);
+	return [segment, cut === -1 ? segment : segment.slice(0, cut)].some((candidate) =>
+		decodeFileName(decodeHtmlSpecialChars(candidate)).startsWith(name),
+	);
+}
+
+/** Whether the text before the web folder is a prefix of this install, not another host. */
+function isOwnPrefix(before: string): boolean {
+	const prefix = before.split(URL_START).at(-1) ?? '';
+	return belowWebBase(`${prefix}/`, config.media.webBase) !== null;
 }
 
 /** Same bytes on disk: the same inode (a link) or, on a store without links, equal content. */
@@ -926,12 +1115,10 @@ async function repointRecord(
 	relDir: string,
 ): Promise<string | null> {
 	for (const slice of await textSlices(record)) {
-		const items = rewriteSlice(slice, (src) =>
-			parseLegacyWebImageSrc(src, relDir) === name ? target : null,
-		);
-		if (items === null) continue;
+		const repoint = (src: string) => (parseLegacyWebImageSrc(src, relDir) === name ? target : null);
+		if (rewriteSlice(slice, repoint) === null) continue;
 		// Both names stay on any refusal: texts saved before this one already point at `target`.
-		const failure = slice.held ?? (await saveItems(slice, items));
+		const failure = slice.held ?? (await rewriteUnderLock(slice, repoint)).failure;
 		if (failure !== null) return `${at(slice)}: ${failure}`;
 	}
 	return null;
@@ -977,7 +1164,7 @@ async function stillEmbeddedBy(
  * `_lg-xxx` suffix included) and point every text that embeds it at the new
  * name. Link (or, on a store without hardlinks, exclusive copy) first, texts
  * next, unlink last — and only once a re-scan finds NO string left that
- * resolves to the old name (an encoded form, a lang-less item, another
+ * resolves to the old name (a link, an encoded form, a lang-less item, another
  * component): otherwise both names stay (still drift, reported; a re-run
  * reuses the new one). Never a text pointing at nothing.
  */
@@ -997,6 +1184,18 @@ async function withdrawExposed(name: string, ctx: ExposureContext): Promise<stri
 	if (embedder !== null) {
 		return `${embedder} still uses '${name}' outside a rewritable text: both names kept`;
 	}
-	await unlink(join(ctx.webDir, name));
-	return null;
+	return removeOldName(ctx.webDir, name);
 }
+
+/** Delete the name nothing uses any more; a refusal of the file system is this file's line. */
+async function removeOldName(webDir: string, name: string): Promise<string | null> {
+	try {
+		await unlink(join(webDir, name));
+		return null;
+	} catch (error) {
+		return wireLine('the old name could not be removed', error);
+	}
+}
+
+/** Test seam: the url scan, for its linear-time gate. */
+export const __test = { mentionsUrlOf };

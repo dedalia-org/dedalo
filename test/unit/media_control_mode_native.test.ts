@@ -27,20 +27,31 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { unitsRefreshClause, unitsRefreshCommand } from '../../src/config/units_refresh_command.ts';
 import {
 	accessModeNotes,
+	__test as mediaControlInternals,
 	type ServedCopies,
 	servedCopyPayload,
 	widget,
 } from '../../src/core/area_maintenance/widgets/media_control.ts';
 import type { WidgetModule } from '../../src/core/area_maintenance/widgets/support.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
+import { WRITABLE_ROOTS_MANIFEST_FORMAT } from '../../src/core/install/writable_roots.ts';
 import {
 	getStateOverride,
+	MARKER_COUNT_CAP,
 	MEDIA_AUTH_COOKIE,
 	overrideMediaProtectionPathsForTests,
 	resolveModeSource,
@@ -326,7 +337,7 @@ describe('auth markers', () => {
 });
 
 describe('the notes and the mode label in the success message', () => {
-	test("'publication' asks for one media-index rebuild and warns about the nginx reload", async () => {
+	test("'publication' asks for one media-index rebuild and names the refresh of the served copy", async () => {
 		const response = await setAccessMode({ value: 'publication' }, ROOT);
 
 		expect(response.data).toBe(true);
@@ -337,9 +348,8 @@ describe('the notes and the mode label in the success message', () => {
 		expect(response.msg).toContain(
 			'Live sessions were re-keyed; anyone without a media auth cookie receives one on their next request.',
 		);
-		// The nginx conf was just written, so the operator must be told it is inert
-		// until a reload (unlike the per-request .htaccess).
-		expect(response.msg).toContain('nginx: RELOAD REQUIRED');
+		// The rules were just written; what the web server reads is root's copy.
+		expect(response.msg).toContain('dedalo-media-rules.sh --require-source --reload');
 	});
 
 	test("'private' carries the cookie note but NOT the rebuild note", async () => {
@@ -360,7 +370,7 @@ describe('the notes and the mode label in the success message', () => {
 		expect(response.msg).not.toContain('Rebuild media index');
 	});
 
-	test('the nginx reload note is emitted in EVERY mode (the `exists` guard is always true here)', async () => {
+	test('the served-copy note is emitted in EVERY mode (the `exists` guard is always true here)', async () => {
 		// `status.nginx.exists` is read AFTER writeRuleFiles(), which writes the nginx
 		// conf in every mode including 'off' — so on a successful apply the guard can
 		// never be false. Pinned as an observation, not a defect: the note is correct in
@@ -369,7 +379,7 @@ describe('the notes and the mode label in the success message', () => {
 		const response = await setAccessMode({ value: 'off' }, ROOT);
 		expect(existsSync(nginxConf)).toBe(true);
 		expect(response.msg).toContain(
-			'nginx: RELOAD REQUIRED (nginx -t && nginx -s reload). Apache: a site that reads the media .htaccess directly (AllowOverride) applies it on the next request.',
+			"Only a site that reads the engine's own files in the media directory applies the change without it",
 		);
 		// RCZ-029: never the unconditional claim — on an installer instance it is false
 		expect(response.msg).not.toContain('applies immediately');
@@ -408,9 +418,11 @@ describe('RCZ-029 — the served copies: what the web server actually enforces',
 		const text = accessModeNotes('private', status, none, true).join(' ');
 		expect(text).toContain('Docker: the nginx container picks the new rules up by itself');
 		expect(text).toContain('docker compose logs nginx');
-		expect(text).not.toContain('RELOAD REQUIRED');
-		// control: a site reading the engine's files directly still has a reload to run
-		expect(accessModeNotes('private', status, none, false).join(' ')).toContain('RELOAD REQUIRED');
+		expect(text).not.toContain('nginx -s reload');
+		// control: a native host has root's copy to refresh
+		expect(accessModeNotes('private', status, none, false).join(' ')).toContain(
+			'dedalo-media-rules.sh',
+		);
 	});
 
 	test('an nginx installer instance: the refresh, not "nginx -s reload" (which does not apply it)', () => {
@@ -421,10 +433,26 @@ describe('RCZ-029 — the served copies: what the web server actually enforces',
 		const text = accessModeNotes('publication', status, served).join(' ');
 		expect(text).toContain('nginx: STILL SERVING THE PREVIOUS MODE');
 		expect(text).toContain(REFRESH_CLAUSE);
-		expect(text).not.toContain('RELOAD REQUIRED');
+		expect(text).not.toContain('nginx -s reload');
 	});
 
-	test('a current copy needs no refresh note; no installer copy → the direct-read notes', () => {
+	test('RDA-876: a native host with no copy record is told to refresh root’s copy FIRST, never only to reload', () => {
+		const none: ServedCopies = { nginx: NONE, apache: NONE };
+		for (const mode of ['private', 'publication', false] as const) {
+			const notes = accessModeNotes(mode, status, none, false);
+			const refresh = notes.findIndex((note) =>
+				note.includes('dedalo-media-rules.sh --require-source --reload'),
+			);
+			const reload = notes.findIndex((note) => note.includes('nginx -s reload'));
+			expect(refresh).toBeGreaterThanOrEqual(0);
+			expect(notes[refresh]).toContain('a reload alone applies nothing');
+			expect(reload).toBeGreaterThan(refresh);
+			// the reload is stated for one kind of site only
+			expect(notes[reload]).toStartWith("Only a site that reads the engine's own files");
+		}
+	});
+
+	test('a current copy needs no refresh note; no installer copy → the native-host notes', () => {
 		const current: ServedCopies = {
 			nginx: NONE,
 			apache: checked(false, '/etc/httpd/dedalo/zzinst/m.conf'),
@@ -437,7 +465,7 @@ describe('RCZ-029 — the served copies: what the web server actually enforces',
 		expect(accessModeNotes(false, status, bothStale)).toHaveLength(2);
 		expect(accessModeNotes(false, status, current)).toEqual([]);
 		const direct = accessModeNotes(false, status, { nginx: NONE, apache: NONE });
-		expect(direct.join(' ')).toContain('nginx: RELOAD REQUIRED');
+		expect(direct.join(' ')).toContain('dedalo-media-rules.sh');
 	});
 
 	test('the payload: a stale Apache copy carries the refresh command; none stays none', () => {
@@ -450,6 +478,51 @@ describe('RCZ-029 — the served copies: what the web server actually enforces',
 			refresh_command: REFRESH,
 		});
 		expect(servedCopyPayload(NONE)).toEqual({ kind: 'none' });
+	});
+
+	test('RDA-1047: a hand install is never offered the installer refresh verb — the manual’s command is named', () => {
+		const byHand = {
+			...checked(true, '/etc/nginx/dedalo/zzinst/media_protection.conf'),
+			byHand: true,
+		};
+		const payload = String(servedCopyPayload(byHand).refresh_command);
+		const notes = accessModeNotes('private', status, { nginx: byHand, apache: byHand });
+		expect(notes.filter((note) => note.includes('STILL SERVING THE PREVIOUS MODE'))).toHaveLength(
+			2,
+		);
+		for (const text of [payload, notes.join(' ')]) {
+			expect(text).toContain('dedalo-media-rules.sh');
+			expect(text).toContain('Changing the media access mode');
+			expect(text).not.toContain('--refresh-units');
+			expect(text).not.toContain('install.sh');
+		}
+	});
+
+	test('RDA-1047: the manifest’s own stamp says who built the instance', async () => {
+		const { manifestStampedByHand } = mediaControlInternals;
+		const dir = mkdtempSync(join(tmpdir(), 'dedalo_manual_stamp_'));
+		const manifest = (stamp: string): string => {
+			const path = join(dir, `${stamp}.json`);
+			writeFileSync(
+				path,
+				JSON.stringify({
+					format: WRITABLE_ROOTS_MANIFEST_FORMAT,
+					stamp,
+					instance: 'zzinst',
+					read_write_paths: ['/srv/x'],
+					refresh: 'r',
+				}),
+			);
+			return path;
+		};
+		try {
+			expect(await manifestStampedByHand(manifest('manual'))).toBe(true);
+			expect(await manifestStampedByHand(manifest('7.0.0'))).toBe(false);
+			expect(await manifestStampedByHand(join(dir, 'absent.json'))).toBe(false);
+			expect(await manifestStampedByHand('')).toBe(false);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
 	test('get_value reports the Apache served copy beside nginx’s, and a hand-edited override AS STORED', async () => {
@@ -512,4 +585,24 @@ describe('the rule-file write failure — the mode/gate mismatch envelope', () =
 			expect(readFileSync(htaccess, 'utf8')).not.toContain('.publication/pub/$1_$2');
 		},
 	);
+});
+
+describe('the marker counts of the panel', () => {
+	test('RDA-1233: pub/ is counted up to the cap and says so; a missing auth/ is null', async () => {
+		const pub = join(mediaRoot, '.publication', 'pub');
+		mkdirSync(pub, { recursive: true });
+		writeFileSync(join(pub, 'test3_1'), '');
+		const markers = async (): Promise<unknown> => {
+			const answer = await widget.getValue?.({}, ROOT);
+			return (answer?.data as { markers?: unknown } | undefined)?.markers;
+		};
+		const counts = { auth_count: null, auth_count_capped: false };
+		expect(await markers()).toMatchObject({ ...counts, pub_count: 1, pub_count_capped: false });
+		for (let i = 0; i < MARKER_COUNT_CAP + 3; i++) writeFileSync(join(pub, `test3_${i}`), '');
+		expect(await markers()).toMatchObject({
+			...counts,
+			pub_count: MARKER_COUNT_CAP,
+			pub_count_capped: true,
+		});
+	});
 });

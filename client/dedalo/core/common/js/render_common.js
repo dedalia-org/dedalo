@@ -8,9 +8,10 @@
 	import {ui} from '../../common/js/ui.js'
 	import {data_manager} from '../../common/js/data_manager.js'
 	import {event_manager} from '../../common/js/event_manager.js'
-	import {request_failed, normalize_stream_error} from '../../common/js/api_error.js'
+	import {following_lost, request_failed, normalize_stream_error, response_data} from '../../common/js/api_error.js'
 	import {handle_api_error} from '../../common/js/error_dispatch.js'
-	import {render_error_inline} from '../../common/js/render_api_error.js'
+	import {error_text, render_error_inline, report_issue_text} from '../../common/js/render_api_error.js'
+	import {append_text_lines} from '../../common/js/utils/util.js'
 
 
 
@@ -141,8 +142,13 @@ export const render_components_list = function(options) {
 			case element.model==='section': {
 				// section title bar
 				// a chooser level is named by its CHOICE (a group spans several sections,
-				// the representative section's own label would name only one of them)
-				section_label = (current_choice && current_choice.label) || element.label || element.tipo
+				// the representative section's own label would name only one of them).
+				// A choice the server did not name carries its tipo as label
+				// (get_target_choices without groups): the section's own label is better
+				const choice_label = current_choice && current_choice.label!==current_choice.section_tipo
+					? current_choice.label
+					: null
+				section_label = choice_label || element.label || element.tipo
 				// Full navigation path (ancestors + this level). A drilled level REPLACES its
 				// parents on a phone, so this path is the user's only context there.
 				ar_path_labels = ar_section_path.concat([section_label])
@@ -598,6 +604,132 @@ const toggle_section_group_label_siblings = function (e) {
 
 
 /**
+* RENDER_MAY_BE_RUNNING
+* The line every panel shows when it stopped following a job whose end it never saw.
+* @param {HTMLElement} parent
+* @param {string} [class_name]
+* @returns {HTMLElement}
+*/
+export const render_may_be_running = function(parent, class_name='stream_not_opened') {
+
+	return ui.create_dom_element({
+		element_type	: 'div',
+		class_name		: class_name,
+		text_content	: get_label.process_may_be_running || 'The process may still be running on the server. Check its result before you start it again.',
+		parent			: parent
+	})
+}//end render_may_be_running
+
+
+
+/**
+* RENDER_STREAM_NOT_OPENED
+* What a job's panel shows when its progress stream could not be opened: why, that
+* the job may still be running, and the form given back (RDA-745). Without it the
+* panel stayed locked and silent while the server worked.
+* @param {Object} options
+* @param {Object} options.error - What `data_manager.request_stream` rejected with.
+* @param {HTMLElement} options.container - The progress panel; its children are replaced.
+* @param {Array<HTMLElement>} options.lock_items - The nodes locked for the run.
+* @returns {void}
+*/
+export const render_stream_not_opened = function(options) {
+
+	const {error, container, lock_items} = options
+
+	// text_content: the message may carry server text
+	container.replaceChildren()
+	ui.create_dom_element({
+		element_type	: 'div',
+		class_name		: 'stream_not_opened error',
+		text_content	: error_text(error),
+		parent			: container
+	})
+	render_may_be_running(container)
+
+	lock_items.forEach(el => {
+		el.classList.remove('loading', 'button_spinner')
+		el.querySelectorAll('.button_spinner').forEach(button => { button.classList.remove('button_spinner') })
+	})
+}//end render_stream_not_opened
+
+
+
+/**
+* STORE_PROCESS_HANDLE
+* Keep a background job's handle in the browser, so its panel can follow it again after
+* a reload. Called BEFORE the status stream is opened: a job whose stream never opened is
+* running all the same (RDA-779).
+* @param {string} id - Key in the local 'status' table (the panel's own).
+* @param {number|string} pid
+* @param {string} pfile
+* @returns {Promise}
+*/
+export const store_process_handle = function(id, pid, pfile) {
+
+	return data_manager.set_local_db_data(
+		{
+			id		: id, // like 'process_make_backup',
+			value	: {
+				pid		: pid,
+				pfile	: pfile
+			}
+		}, // mixed data
+		'status' // string table
+	)
+}//end store_process_handle
+
+
+
+/**
+* RENDER_RUN_REPORT
+* What a background tool run answered, from the TERMINAL frame of its status stream: the
+* run's sentence, then every failure line (RDA-778).
+*
+* (!) The terminal frame is NOT shaped like a progress frame. A progress frame's `data` is
+* the payload the handler published (msg / counter / total); the terminal one's is the
+* handler's whole ENVELOPE (src/core/tools/background.ts), so the report — `summary`,
+* `errors` — sits one level deeper. A run that threw has no report: the frame's own
+* `errors`, or its typed `error`, say why. Each failure line is a report entry: a sentence,
+* or a REPORT ISSUE printed with its subject and request id (report_issue_text).
+*
+* Text nodes only: record ids and exception detail are server text.
+* @param {HTMLElement} container - The progress panel; the report is appended to it.
+* @param {Object} sse_response - The terminal frame (`is_running:false`).
+* @returns {Object} the report ({} when the run answered none)
+*/
+export const render_run_report = function(container, sse_response) {
+
+	const report		= response_data(sse_response.data) || sse_response.data || {}
+	const as_lines		= (list) => (Array.isArray(list) ? list : [])
+	const error_lines	= [...as_lines(report.errors), ...as_lines(sse_response.errors)]
+		.map(report_issue_text)
+	const api_error		= normalize_stream_error(sse_response)
+	if (api_error && error_lines.length===0) {
+		error_lines.push(error_text(api_error))
+	}
+
+	const append_block = (class_name, lines) => append_text_lines(
+		ui.create_dom_element({
+			element_type	: 'div',
+			class_name		: class_name,
+			parent			: container
+		}),
+		lines
+	)
+	if (typeof report.summary==='string' && report.summary.length>0) {
+		append_block('container summary', report.summary)
+	}
+	if (error_lines.length>0) {
+		append_block('container error', error_lines)
+	}
+
+	return report
+}//end render_run_report
+
+
+
+/**
 * RENDER_STREAM
 * Build a live-updating SSE progress panel and return handle functions so the
 * caller's stream reader can drive it.
@@ -646,7 +778,10 @@ const toggle_section_group_label_siblings = function (e) {
 *   - `{HTMLElement} process_status_node` — root panel node.
 *   - `{Function} update_info_node(sse_response, [callback])` — call on each SSE chunk.
 *     `callback(info_node)` is used for fully custom rendering inside the info area.
-*   - `{Function} done()` — removes the spinner immediately (e.g. on stream abort).
+*     A stream refused for the caller's session (`auth.*`: logged out, maintenance) says
+*     nothing about the job (following_lost): the handle and the Stop button stay, the
+*     panel says the job may still be running, and the relogin overlay opens (RDA-954).
+*   - `{Function} done({lost})` — the stream ended. `lost:true`: without the job's end.
 */
 export const render_stream = function(options) {
 
@@ -745,16 +880,16 @@ export const render_stream = function(options) {
 	// store local info about this process
 	// Persists pid + pfile so the page can resume or inspect the process status
 	// after navigation or refresh (retrieved via data_manager.get_local_db_data).
-		data_manager.set_local_db_data(
-			{
-				id		: id, // like 'process_make_backup',
-				value	: {
-					pid		: pid,
-					pfile	: pfile
-				}
-			}, // mixed data
-			'status' // string table
-		)
+		store_process_handle(id, pid, pfile)
+
+	// say_lost. The panel stopped following a job that may be running: its handle and
+	// the Stop button stay, and the panel says so ONCE, whoever noticed it first (the
+	// refusal frame or the caller's `done`).
+		let lost_node = null
+		const say_lost = () => {
+			spinner.remove()
+			lost_node ??= render_may_be_running(process_status_node, 'stream_not_opened error')
+		}
 
 	// update_info_node function. loop from data_manager.read_stream
 	// Closure over spinner, info_node, button_stop_process, and config options so the
@@ -841,16 +976,11 @@ export const render_stream = function(options) {
 							// the reason, in the user's language, inside the panel the
 							// user is already looking at (text-only)
 							render_error_inline(info_node.msg_node, api_error)
-							// … and the recovery on top of it: a session that died
-							// mid-job must reach the relogin overlay, not a dead line
-							// of text. Every other code is already stated inline, so
-							// the policy's toast would only repeat it.
-							if (api_error.code.startsWith('auth.')) {
-								handle_api_error(api_error)
-							}
 						}
 
-						button_stop_process.classList.add('hide')
+						if (!following_lost(sse_response)) {
+							button_stop_process.classList.add('hide')
+						}
 					}
 				}
 
@@ -873,7 +1003,17 @@ export const render_stream = function(options) {
 			// running state check. If false, delete local DB reference
 			// Finalise the panel: remove the spinner, clean local DB state,
 			// and mark the message node so CSS can style the completion state.
-				if(is_running===false) {
+				if(is_running===false && following_lost(sse_response)) {
+
+					// the FOLLOWING was refused for the session: the job goes on
+					say_lost()
+					// … and the recovery on top of it: a session that died mid-job
+					// must reach the relogin overlay, not a dead line of text, with a
+					// caller's own rendering too. Every other code is already stated
+					// inline, so the policy's toast would only repeat it.
+					handle_api_error(normalize_stream_error(sse_response, {tool}))
+
+				}else if(is_running===false) {
 					spinner.remove()
 
 					if(delete_local_db_data === true){
@@ -897,7 +1037,14 @@ export const render_stream = function(options) {
 	// (e.g. abort, auth failure) without receiving a final is_running===false chunk.
 	// Always clears the local DB entry so a dead/unregistered process cannot lock
 	// the widget in an infinite "Preparing data..." loop on the next page load.
-		const done = () => {
+	// `lost:true` — the stream ended without the job's terminal frame (a dropped
+	// connection, a proxy cut): the job may still be running, so its handle and the
+	// Stop button stay, and the panel says so instead of looking finished (RDA-779).
+		const done = ({lost=false} = {}) => {
+			if (lost || lost_node) {
+				say_lost()
+				return
+			}
 			spinner.remove()
 			if (delete_local_db_data === true) {
 				data_manager.delete_local_db_data(id, 'status')

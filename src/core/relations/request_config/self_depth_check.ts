@@ -319,6 +319,7 @@ async function runDeepSelfCheck({
 	return {
 		drift: findings.length,
 		applied: 0,
+		unjudged: {},
 		detail: {
 			tlds: tlds ?? 'all',
 			scanned,

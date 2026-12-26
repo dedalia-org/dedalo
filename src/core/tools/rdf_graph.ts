@@ -27,12 +27,30 @@
  * the document's, then the rdf/rdfs/xsd/owl defaults — so a document that binds
  * `nm:` and an ontology that says `nmo:` for the same namespace still meet.
  *
+ * The IRIs are held with their common beginnings SHARED (rdf_iri.ts): expanding every
+ * name into a string of its own copied a long namespace or `xml:base` once per name
+ * (RDA-065, RDA-076). A consumer that walks many IRIs takes them as {@link RdfNode}s
+ * (`resourceNodes`, `node`, `hasObjects`…), which cost nothing to hold, compare or
+ * pass back, and builds the text of the ones it uses; the methods that answer strings
+ * build one per answer.
+ *
  * No module state: the index (subject → predicate → objects) lives inside the
  * graph object `parseRdfGraph` returns.
  */
 
 import { config } from '../../config/config.ts';
 import { DedaloError } from '../errors/index.ts';
+import { MAX_URL_LENGTH } from '../harvest/follow.ts';
+import {
+	type IriBase,
+	IriPool,
+	type IriText,
+	innerBase,
+	iriBase,
+	platformBaseLength,
+	type RdfNode,
+	resolveReference,
+} from './rdf_iri.ts';
 import {
 	parseXml,
 	XML_MAX_ATTRIBUTES,
@@ -40,6 +58,9 @@ import {
 	XML_MAX_NODES,
 	type XmlNode,
 } from './rdf_xml.ts';
+
+/** A subject or predicate asked for: its full IRI (or `prefix:name`), or its node. */
+type RdfRef = string | RdfNode;
 
 /** A prefix → namespace map (`{ nmo: 'http://nomisma.org/ontology#' }`). */
 export type XmlnsMap = Readonly<Record<string, string>>;
@@ -66,7 +87,10 @@ export interface RdfTriple {
 export interface RdfLiteral {
 	value: string;
 	lang?: string;
-	datatype?: string;
+	/** Built when read: a document chooses how long a datatype IRI is. */
+	readonly datatype?: string;
+	/** The datatype's node, to compare without building its text (not enumerable). */
+	readonly datatypeNode?: RdfNode;
 }
 
 export interface RdfGraphOptions {
@@ -91,7 +115,7 @@ export interface RdfLiteralQuery {
 }
 
 export interface RdfGraph {
-	/** Every statement, in document order. */
+	/** Every statement, in document order (built on each read). */
 	readonly triples: readonly RdfTriple[];
 	/** The document's prefix declarations (first declaration of a prefix wins). */
 	readonly namespaces: XmlnsMap;
@@ -99,27 +123,36 @@ export interface RdfGraph {
 	subjects(): string[];
 	/** `nmo:hasMint` → full IRI (caller map, document, defaults); anything else unchanged. */
 	expand(name: string, xmlns?: XmlnsMap): string;
+	/** `expand`, as a node: equal names are the same object. */
+	expandNode(name: string, xmlns?: XmlnsMap): RdfNode;
+	/** The node of an IRI the document names, or null. */
+	node(iri: string): RdfNode | null;
+	/** Whether the document says anything about the node. */
+	describes(node: RdfNode): boolean;
 	/** Full IRI → `prefix:local` (caller map, document, defaults); unchanged when no prefix covers it. */
 	shorten(iri: string, xmlns?: XmlnsMap): string;
 	/** All objects of (subject, predicate). */
-	objects(subject: string, predicate: string, xmlns?: XmlnsMap): RdfTerm[];
+	objects(subject: RdfRef, predicate: RdfRef, xmlns?: XmlnsMap): RdfTerm[];
+	/** Whether (subject, predicate) has any object. */
+	hasObjects(subject: RdfRef, predicate: RdfRef, xmlns?: XmlnsMap): boolean;
+	/** The distinct IRI/blank-node objects of (subject, predicate), in document order. */
+	resourceNodes(subject: RdfRef, predicate: RdfRef, xmlns?: XmlnsMap): RdfNode[];
 	/** The subject's rdf:type values, shortened, in document order. */
-	types(subject: string, xmlns?: XmlnsMap): string[];
+	types(subject: RdfRef, xmlns?: XmlnsMap): string[];
 	/** The first type (or the first among `among`, compared as full IRIs), shortened; null when none. */
-	typeOf(subject: string, xmlns?: XmlnsMap, among?: readonly string[]): string | null;
+	typeOf(subject: RdfRef, xmlns?: XmlnsMap, among?: readonly string[]): string | null;
 	/** The first IRI/blank-node object of (subject, predicate), or null. */
-	resource(subject: string, predicate: string, xmlns?: XmlnsMap): string | null;
+	resource(subject: RdfRef, predicate: RdfRef, xmlns?: XmlnsMap): string | null;
 	/** Every IRI/blank-node object of (subject, predicate). */
-	resources(subject: string, predicate: string, xmlns?: XmlnsMap): string[];
+	resources(subject: RdfRef, predicate: RdfRef, xmlns?: XmlnsMap): string[];
 	/** The first literal of (subject, predicate) matching `query.lang`, or null. */
-	literal(subject: string, predicate: string, query?: RdfLiteralQuery): RdfLiteral | null;
+	literal(subject: RdfRef, predicate: RdfRef, query?: RdfLiteralQuery): RdfLiteral | null;
 	/** Every literal of (subject, predicate) matching `query.lang`. */
-	literals(subject: string, predicate: string, query?: RdfLiteralQuery): RdfLiteral[];
+	literals(subject: RdfRef, predicate: RdfRef, query?: RdfLiteralQuery): RdfLiteral[];
 }
 
 export const RDF_NS = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#';
 const XML_NS = 'http://www.w3.org/XML/1998/namespace';
-const RDF_TYPE = `${RDF_NS}type`;
 
 /** The prefixes every query knows, after the caller's map and the document's. */
 export const RDF_DEFAULT_XMLNS: XmlnsMap = Object.freeze({
@@ -162,6 +195,18 @@ const SYNTAX_NAMES = [
 	'bagID',
 ] as const;
 type SyntaxName = (typeof SYNTAX_NAMES)[number];
+/** The other rdf: names the grammar compares or emits. */
+const RDF_NAMES = [
+	'RDF',
+	'Description',
+	'li',
+	'type',
+	'first',
+	'rest',
+	'nil',
+	'XMLLiteral',
+] as const;
+type RdfName = (typeof RDF_NAMES)[number];
 type SyntaxAttrs = Partial<Record<SyntaxName, string>>;
 /** Unprefixed attributes old RDF/XML writers emit, read as their rdf: names. */
 const LEGACY_UNPREFIXED: readonly string[] = [
@@ -172,9 +217,6 @@ const LEGACY_UNPREFIXED: readonly string[] = [
 	'parseType',
 	'datatype',
 ];
-/** An IRI with a scheme — never resolved against a base. */
-const ABSOLUTE_IRI = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
-
 /**
  * The in-scope namespaces as a PERSISTENT chain: each element that declares
  * xmlns adds one link holding ONLY its own declarations over the outer chain.
@@ -194,19 +236,64 @@ interface NamespaceScope {
 	readonly outer: NamespaceScope | null;
 }
 
+/**
+ * A language tag of the document, held ONCE however many elements write or inherit it,
+ * with the two forms a query compares. Folding the tag at each comparison cost its
+ * length per literal: a 5 MB `xml:lang` over 40 000 literals held the server for minutes
+ * per language asked (RDA-593).
+ */
+interface LangTag {
+	readonly text: string;
+	readonly folded: string;
+	/** The primary subtag, folded (`en-GB` → `en`). */
+	readonly primary: string;
+}
+
+function langTag(text: string): LangTag {
+	const folded = text.toLowerCase();
+	const dash = folded.indexOf('-');
+	return { text, folded, primary: dash === -1 ? folded : folded.slice(0, dash) };
+}
+
 interface Scope {
 	readonly ns: NamespaceScope;
-	readonly base: string | null;
-	readonly lang: string | null;
+	readonly base: IriBase | null;
+	readonly lang: LangTag | null;
 }
 
 interface PropertyAttr {
-	readonly iri: string;
+	readonly iri: RdfNode;
 	readonly value: string;
 }
 
+/** An object as the graph holds it. */
+type HeldTerm =
+	| { readonly kind: 'node'; readonly node: RdfNode }
+	| {
+			readonly kind: 'literal';
+			readonly value: string;
+			readonly lang?: LangTag;
+			readonly datatype?: RdfNode;
+	  };
+type HeldLiteral = HeldTerm & { kind: 'literal' };
+
+/** A statement as the graph holds it. */
+interface Statement {
+	readonly subject: RdfNode;
+	readonly predicate: RdfNode;
+	readonly object: HeldTerm;
+}
+
 interface ParseState {
-	readonly triples: RdfTriple[];
+	readonly triples: Statement[];
+	readonly iris: IriPool;
+	/** Each namespace IRI declared, written once (see {@link namespaceText}). */
+	readonly namespaceTexts: Map<string, IriText>;
+	/** Each language tag written, by its text. */
+	readonly langs: Map<string, LangTag>;
+	/** The rdf: names that are syntax, by their node. */
+	readonly syntax: ReadonlyMap<RdfNode, SyntaxName>;
+	readonly rdf: Readonly<Record<RdfName, RdfNode>>;
 	readonly namespaces: Record<string, string>;
 	readonly maxDepth: number;
 	readonly maxTriples: number;
@@ -218,7 +305,7 @@ interface ParseState {
 
 // --- bounds -----------------------------------------------------------------
 
-function tooLarge(bound: 'depth' | 'triples' | 'namespaces', limit: number): DedaloError {
+function tooLarge(bound: 'depth' | 'triples' | 'namespaces' | 'base', limit: number): DedaloError {
 	return new DedaloError('tool.rdf_graph_too_large', {
 		details: { limit },
 		coordinates: { bound },
@@ -229,7 +316,12 @@ function checkDepth(state: ParseState, depth: number): void {
 	if (depth > state.maxDepth) throw tooLarge('depth', state.maxDepth);
 }
 
-function pushTriple(state: ParseState, subject: string, predicate: string, object: RdfTerm): void {
+function pushTriple(
+	state: ParseState,
+	subject: RdfNode,
+	predicate: RdfNode,
+	object: HeldTerm,
+): void {
 	if (state.triples.length >= state.maxTriples) throw tooLarge('triples', state.maxTriples);
 	state.triples.push({ subject, predicate, object });
 }
@@ -240,20 +332,9 @@ function hasOwn(map: Readonly<Record<string, string>>, key: string): boolean {
 	return Object.hasOwn(map, key);
 }
 
-function stripFragment(iri: string): string {
-	const hash = iri.indexOf('#');
-	return hash === -1 ? iri : iri.slice(0, hash);
-}
-
-/** Resolve an IRI reference against the in-scope base (absolute ones verbatim, never normalised). */
-function resolveIri(ref: string, base: string | null): string {
-	if (base === null || ABSOLUTE_IRI.test(ref)) return ref;
-	if (ref === '' || ref.startsWith('#')) return stripFragment(base) + ref;
-	return resolveRelativeIri(ref, base);
-}
-
-function resolveRelativeIri(ref: string, base: string): string {
-	return URL.parse(ref, base)?.href ?? ref;
+/** An IRI reference (`rdf:about`, `rdf:resource`…) resolved against the in-scope base. */
+function referenceNode(reference: string, scope: Scope, state: ParseState): RdfNode {
+	return state.iris.node(resolveReference(reference, scope.base, state.iris));
 }
 
 /** The namespace bound to `prefix` by the innermost declaring element, or undefined. */
@@ -264,43 +345,54 @@ function lookupNamespace(ns: NamespaceScope, prefix: string): string | undefined
 	return undefined;
 }
 
-/** `p:local` (or a bare name in the default namespace) → full IRI; null for an undeclared prefix. */
-function expandQName(qname: string, ns: NamespaceScope): string | null {
+/** A namespace IRI's text, written into the graph once however many names use it. */
+function namespaceText(namespace: string, texts: Map<string, IriText>, iris: IriPool): IriText {
+	const known = texts.get(namespace);
+	if (known !== undefined) return known;
+	const text = iris.write(namespace);
+	texts.set(namespace, text);
+	return text;
+}
+
+/** `p:local` (or a bare name in the default namespace) → its node; null for an undeclared prefix. */
+function expandQName(qname: string, ns: NamespaceScope, state: ParseState): RdfNode | null {
 	const idx = qname.indexOf(':');
 	const prefix = idx === -1 ? '' : qname.slice(0, idx);
 	const namespace = lookupNamespace(ns, prefix);
-	return namespace === undefined ? null : `${namespace}${qname.slice(idx + 1)}`;
+	if (namespace === undefined) return null;
+	const text = namespaceText(namespace, state.namespaceTexts, state.iris);
+	return state.iris.node(state.iris.append(text, qname.slice(idx + 1)));
 }
 
 /** An element's full IRI; an unresolvable name stays as written. */
-function elementIri(el: XmlNode, scope: Scope): string {
-	return expandQName(el.tag, scope.ns) ?? el.tag;
+function elementIri(el: XmlNode, scope: Scope, state: ParseState): RdfNode {
+	return expandQName(el.tag, scope.ns, state) ?? state.iris.nodeOf(el.tag);
 }
 
 /** An attribute's full IRI; null for namespace/xml: attributes and unknown unprefixed ones. */
-function attributeIri(name: string, ns: NamespaceScope): string | null {
+function attributeIri(name: string, ns: NamespaceScope, state: ParseState): RdfNode | null {
 	if (name === 'xmlns' || name.startsWith('xmlns:') || name.startsWith('xml:')) return null;
-	if (!name.includes(':')) return LEGACY_UNPREFIXED.includes(name) ? RDF_NS + name : null;
-	return expandQName(name, ns);
+	if (name.includes(':')) return expandQName(name, ns, state);
+	return LEGACY_UNPREFIXED.includes(name) ? state.iris.nodeOf(RDF_NS + name) : null;
 }
 
-function syntaxName(iri: string): SyntaxName | null {
-	const local = iri.slice(RDF_NS.length) as SyntaxName;
-	return iri.startsWith(RDF_NS) && SYNTAX_NAMES.includes(local) ? local : null;
+/** Whether a node is a blank node's name (`_:…`), not an IRI. */
+export function isBlankNode(node: RdfNode): boolean {
+	return node.start.startsWith('_:');
 }
 
-function termOf(node: string): RdfTerm {
-	return node.startsWith('_:') ? { kind: 'bnode', value: node } : { kind: 'iri', value: node };
+function termOf(node: RdfNode): HeldTerm {
+	return { kind: 'node', node };
 }
 
-function literalTerm(value: string, lang: string | null, datatype?: string): RdfTerm {
+function literalTerm(value: string, lang: LangTag | null, datatype?: RdfNode): HeldTerm {
 	if (datatype !== undefined) return { kind: 'literal', value, datatype };
 	return lang === null ? { kind: 'literal', value } : { kind: 'literal', value, lang };
 }
 
-function newBnode(state: ParseState): string {
+function newBnode(state: ParseState): RdfNode {
 	state.bnodes += 1;
-	return `_:#${state.bnodes}`;
+	return state.iris.nodeOf(`_:#${state.bnodes}`);
 }
 
 // --- scope ------------------------------------------------------------------
@@ -334,9 +426,29 @@ function recordNamespaces(state: ParseState, decls: Record<string, string> | nul
 	}
 }
 
-function inheritedLang(value: string | undefined, outer: string | null): string | null {
+function inheritedLang(
+	value: string | undefined,
+	outer: LangTag | null,
+	langs: Map<string, LangTag>,
+): LangTag | null {
 	if (value === undefined) return outer;
-	return value === '' ? null : value;
+	if (value === '') return null;
+	const tag = langs.get(value) ?? langTag(value);
+	langs.set(value, tag);
+	return tag;
+}
+
+/**
+ * The base an element's `xml:base` opens. One of a scheme whose references only the
+ * platform can resolve (`file:`, `x:`) may be no longer than an address the harvest
+ * reads (MAX_URL_LENGTH): each reference reads it whole again, so 10 MB of it under
+ * 40 000 references held the server for minutes (RDA-594). A web base has no such
+ * bound: its text is shared.
+ */
+function scopeBase(reference: string, outer: IriBase | null, state: ParseState): IriBase {
+	const base = innerBase(reference, outer, state.iris);
+	if (platformBaseLength(base) > MAX_URL_LENGTH) throw tooLarge('base', MAX_URL_LENGTH);
+	return base;
 }
 
 /** The scope an element opens: its namespaces, base and language over the outer ones. */
@@ -346,20 +458,24 @@ function scopeOf(el: XmlNode, outer: Scope, state: ParseState): Scope {
 	const base = el.attrs['xml:base'];
 	return {
 		ns: decls === null ? outer.ns : { declared: decls, outer: outer.ns },
-		base: base === undefined ? outer.base : resolveIri(base, outer.base),
-		lang: inheritedLang(el.attrs['xml:lang'], outer.lang),
+		base: base === undefined ? outer.base : scopeBase(base, outer.base, state),
+		lang: inheritedLang(el.attrs['xml:lang'], outer.lang, state.langs),
 	};
 }
 
 /** Split an element's attributes into rdf: syntax and property attributes. */
-function rdfAttrs(el: XmlNode, scope: Scope): { syntax: SyntaxAttrs; props: PropertyAttr[] } {
+function rdfAttrs(
+	el: XmlNode,
+	scope: Scope,
+	state: ParseState,
+): { syntax: SyntaxAttrs; props: PropertyAttr[] } {
 	const syntax: SyntaxAttrs = {};
 	const props: PropertyAttr[] = [];
 	for (const [name, value] of Object.entries(el.attrs)) {
-		const iri = attributeIri(name, scope.ns);
+		const iri = attributeIri(name, scope.ns, state);
 		if (iri === null) continue;
-		const local = syntaxName(iri);
-		if (local === null) props.push({ iri, value });
+		const local = state.syntax.get(iri);
+		if (local === undefined) props.push({ iri, value });
 		else syntax[local] = value;
 	}
 	return { syntax, props };
@@ -393,34 +509,36 @@ function serializeXml(node: XmlNode | string, state: ParseState, depth: number):
 
 // --- the RDF/XML grammar ----------------------------------------------------
 
-function subjectOf(syntax: SyntaxAttrs, scope: Scope, state: ParseState): string {
-	if (syntax.about !== undefined) return resolveIri(syntax.about, scope.base);
-	if (syntax.ID !== undefined) return resolveIri(`#${syntax.ID}`, scope.base);
-	if (syntax.nodeID !== undefined) return `_:${syntax.nodeID}`;
+function subjectOf(syntax: SyntaxAttrs, scope: Scope, state: ParseState): RdfNode {
+	if (syntax.about !== undefined) return referenceNode(syntax.about, scope, state);
+	if (syntax.ID !== undefined) return referenceNode(`#${syntax.ID}`, scope, state);
+	if (syntax.nodeID !== undefined) return state.iris.nodeOf(`_:${syntax.nodeID}`);
 	return newBnode(state);
 }
 
 function propertyAttributes(
-	subject: string,
+	subject: RdfNode,
 	props: readonly PropertyAttr[],
 	scope: Scope,
 	state: ParseState,
 ): void {
 	for (const { iri, value } of props) {
 		const object =
-			iri === RDF_TYPE ? termOf(resolveIri(value, scope.base)) : literalTerm(value, scope.lang);
+			iri === state.rdf.type
+				? termOf(referenceNode(value, scope, state))
+				: literalTerm(value, scope.lang);
 		pushTriple(state, subject, iri, object);
 	}
 }
 
 /** A node element: its subject, its type, its property attributes and elements. Returns the subject. */
-function nodeElement(el: XmlNode, outer: Scope, state: ParseState, depth: number): string {
+function nodeElement(el: XmlNode, outer: Scope, state: ParseState, depth: number): RdfNode {
 	checkDepth(state, depth);
 	const scope = scopeOf(el, outer, state);
-	const { syntax, props } = rdfAttrs(el, scope);
+	const { syntax, props } = rdfAttrs(el, scope, state);
 	const subject = subjectOf(syntax, scope, state);
-	const name = elementIri(el, scope);
-	if (name !== `${RDF_NS}Description`) pushTriple(state, subject, RDF_TYPE, termOf(name));
+	const name = elementIri(el, scope, state);
+	if (name !== state.rdf.Description) pushTriple(state, subject, state.rdf.type, termOf(name));
 	propertyAttributes(subject, props, scope, state);
 	propertyElements(el, subject, scope, state, depth);
 	return subject;
@@ -429,7 +547,7 @@ function nodeElement(el: XmlNode, outer: Scope, state: ParseState, depth: number
 /** Every child of a node element is a property element (`rdf:li` numbered `rdf:_1`, `rdf:_2`…). */
 function propertyElements(
 	el: XmlNode,
-	subject: string,
+	subject: RdfNode,
 	scope: Scope,
 	state: ParseState,
 	depth: number,
@@ -437,10 +555,10 @@ function propertyElements(
 	let li = 0;
 	for (const child of elementChildren(el)) {
 		const childScope = scopeOf(child, scope, state);
-		let predicate = elementIri(child, childScope);
-		if (predicate === `${RDF_NS}li`) {
+		let predicate = elementIri(child, childScope, state);
+		if (predicate === state.rdf.li) {
 			li += 1;
-			predicate = `${RDF_NS}_${li}`;
+			predicate = state.iris.nodeOf(`${RDF_NS}_${li}`);
 		}
 		const object = propertyObject(child, childScope, state, depth + 1);
 		pushTriple(state, subject, predicate, object);
@@ -448,15 +566,15 @@ function propertyElements(
 }
 
 /** A property element's object. */
-function propertyObject(el: XmlNode, scope: Scope, state: ParseState, depth: number): RdfTerm {
+function propertyObject(el: XmlNode, scope: Scope, state: ParseState, depth: number): HeldTerm {
 	checkDepth(state, depth);
-	const { syntax, props } = rdfAttrs(el, scope);
+	const { syntax, props } = rdfAttrs(el, scope, state);
 	if (syntax.parseType !== undefined)
 		return parseTypeObject(el, syntax.parseType, scope, state, depth);
 	const node = elementChildren(el)[0];
 	if (node !== undefined) return termOf(nodeElement(node, scope, state, depth + 1));
 	if (namesObject(syntax, props)) return emptyPropertyObject(syntax, props, scope, state);
-	return literalObject(el, syntax, scope);
+	return literalObject(el, syntax, scope, state);
 }
 
 /** An empty property element that names (or describes) a node rather than holding a literal. */
@@ -465,9 +583,14 @@ function namesObject(syntax: SyntaxAttrs, props: readonly PropertyAttr[]): boole
 }
 
 /** A literal property element: its text, `xml:lang` in scope, `rdf:datatype` resolved. */
-function literalObject(el: XmlNode, syntax: SyntaxAttrs, scope: Scope): RdfTerm {
+function literalObject(
+	el: XmlNode,
+	syntax: SyntaxAttrs,
+	scope: Scope,
+	state: ParseState,
+): HeldTerm {
 	const datatype =
-		syntax.datatype === undefined ? undefined : resolveIri(syntax.datatype, scope.base);
+		syntax.datatype === undefined ? undefined : referenceNode(syntax.datatype, scope, state);
 	return literalTerm(textOf(el), scope.lang, datatype);
 }
 
@@ -477,12 +600,12 @@ function emptyPropertyObject(
 	props: readonly PropertyAttr[],
 	scope: Scope,
 	state: ParseState,
-): RdfTerm {
+): HeldTerm {
 	const object =
 		syntax.resource !== undefined
-			? resolveIri(syntax.resource, scope.base)
+			? referenceNode(syntax.resource, scope, state)
 			: syntax.nodeID !== undefined
-				? `_:${syntax.nodeID}`
+				? state.iris.nodeOf(`_:${syntax.nodeID}`)
 				: newBnode(state);
 	propertyAttributes(object, props, scope, state);
 	return termOf(object);
@@ -494,7 +617,7 @@ function parseTypeObject(
 	scope: Scope,
 	state: ParseState,
 	depth: number,
-): RdfTerm {
+): HeldTerm {
 	if (parseType === 'Resource') {
 		const object = newBnode(state);
 		propertyElements(el, object, scope, state, depth);
@@ -503,17 +626,17 @@ function parseTypeObject(
 	if (parseType === 'Collection') return collectionObject(el, scope, state, depth);
 	// 'Literal' — and, per the RDF/XML grammar, any other value.
 	const xml = el.children.map((c) => serializeXml(c, state, depth + 1)).join('');
-	return literalTerm(xml, null, `${RDF_NS}XMLLiteral`);
+	return literalTerm(xml.trim(), null, state.rdf.XMLLiteral);
 }
 
 /** rdf:parseType="Collection" → an rdf:first/rdf:rest list of the child node elements. */
-function collectionObject(el: XmlNode, scope: Scope, state: ParseState, depth: number): RdfTerm {
+function collectionObject(el: XmlNode, scope: Scope, state: ParseState, depth: number): HeldTerm {
 	const items = elementChildren(el).map((n) => termOf(nodeElement(n, scope, state, depth + 1)));
-	let rest: RdfTerm = { kind: 'iri', value: `${RDF_NS}nil` };
+	let rest = termOf(state.rdf.nil);
 	for (const item of items.reverse()) {
 		const cell = newBnode(state);
-		pushTriple(state, cell, `${RDF_NS}first`, item);
-		pushTriple(state, cell, `${RDF_NS}rest`, rest);
+		pushTriple(state, cell, state.rdf.first, item);
+		pushTriple(state, cell, state.rdf.rest, rest);
 		rest = termOf(cell);
 	}
 	return rest;
@@ -522,7 +645,7 @@ function collectionObject(el: XmlNode, scope: Scope, state: ParseState, depth: n
 /** The document element: an rdf:RDF wrapper of node elements, or a single node element. */
 function readDocument(top: XmlNode, scope: Scope, state: ParseState): void {
 	const topScope = scopeOf(top, scope, state);
-	if (elementIri(top, topScope) !== `${RDF_NS}RDF`) {
+	if (elementIri(top, topScope, state) !== state.rdf.RDF) {
 		nodeElement(top, scope, state, 1);
 		return;
 	}
@@ -679,45 +802,62 @@ function shortenName(iri: string, indexes: readonly NamespaceIndex[]): string {
 	return iri;
 }
 
-/** Primary subtag of a language tag, lower-cased (`en-GB` → `en`). */
-function primaryTag(tag: string): string {
-	return tag.split('-')[0]?.toLowerCase() ?? '';
+/** Which literals a query's `lang` takes: any (undefined), the untagged (null), or a tag's. */
+function langFilter(wanted: string | null | undefined): (literal: HeldLiteral) => boolean {
+	if (wanted === undefined) return () => true;
+	if (wanted === null) return ({ lang }) => lang === undefined;
+	const tag = langTag(wanted);
+	const bare = !wanted.includes('-');
+	// the same tag, or a regional variant of a bare primary tag
+	return ({ lang }) =>
+		lang !== undefined && (lang.folded === tag.folded || (bare && lang.primary === tag.primary));
 }
 
-/** A tagged literal against a wanted tag: the same tag, or a regional variant of a bare primary tag. */
-function tagMatches(lang: string, wanted: string): boolean {
-	if (lang.toLowerCase() === wanted.toLowerCase()) return true;
-	return !wanted.includes('-') && primaryTag(lang) === primaryTag(wanted);
+/** The literal in the very tag asked for, else the first. */
+function preferredLiteral(
+	literals: readonly HeldLiteral[],
+	wanted: string | null | undefined,
+): HeldLiteral | undefined {
+	if (typeof wanted !== 'string') return literals[0];
+	const folded = wanted.toLowerCase();
+	return literals.find(({ lang }) => lang?.folded === folded) ?? literals[0];
 }
 
-function langMatches(lang: string | undefined, wanted: string | null | undefined): boolean {
-	if (wanted === undefined) return true;
-	if (wanted === null || lang === undefined) return wanted === null && lang === undefined;
-	return tagMatches(lang, wanted);
-}
-
-function isExactLang(literal: RdfLiteral, wanted: string | null | undefined): boolean {
-	return typeof wanted !== 'string' || literal.lang?.toLowerCase() === wanted.toLowerCase();
-}
-
-function toLiteral(
-	term: RdfTerm & { kind: 'literal' },
-	shorten: (iri: string) => string,
-): RdfLiteral {
+function toLiteral(term: HeldLiteral, shorten: (iri: string) => string): RdfLiteral {
 	const literal: RdfLiteral = { value: term.value };
-	if (term.lang !== undefined) literal.lang = term.lang;
-	if (term.datatype !== undefined) literal.datatype = shorten(term.datatype);
-	return literal;
+	if (term.lang !== undefined) literal.lang = term.lang.text;
+	const node = term.datatype;
+	if (node === undefined) return literal;
+	return Object.defineProperties(literal, {
+		datatype: { enumerable: true, get: () => shorten(node.text()) },
+		datatypeNode: { value: node },
+	});
 }
 
-function isLiteral(term: RdfTerm): term is RdfTerm & { kind: 'literal' } {
+function isLiteral(term: HeldTerm): term is HeldLiteral {
 	return term.kind === 'literal';
 }
 
-function indexTriples(triples: readonly RdfTriple[]): Map<string, Map<string, RdfTerm[]>> {
-	const index = new Map<string, Map<string, RdfTerm[]>>();
+/** A held object as the public term. */
+function toTerm(term: HeldTerm): RdfTerm {
+	if (term.kind === 'node') {
+		return { kind: isBlankNode(term.node) ? 'bnode' : 'iri', value: term.node.text() };
+	}
+	const { kind, value, lang, datatype } = term;
+	return {
+		kind,
+		value,
+		...(lang === undefined ? {} : { lang: lang.text }),
+		...(datatype === undefined ? {} : { datatype: datatype.text() }),
+	};
+}
+
+type StatementIndex = Map<RdfNode, Map<RdfNode, HeldTerm[]>>;
+
+function indexTriples(triples: readonly Statement[]): StatementIndex {
+	const index: StatementIndex = new Map();
 	for (const { subject, predicate, object } of triples) {
-		const byPredicate = index.get(subject) ?? new Map<string, RdfTerm[]>();
+		const byPredicate = index.get(subject) ?? new Map<RdfNode, HeldTerm[]>();
 		index.set(subject, byPredicate);
 		const list = byPredicate.get(predicate) ?? [];
 		byPredicate.set(predicate, list);
@@ -745,48 +885,82 @@ function shortenIndexes(namespaces: XmlnsMap): (xmlns?: XmlnsMap) => NamespaceIn
 	};
 }
 
+/** `expandName` as a node: the namespace's text is shared, never copied per name. */
+function expandedNode(name: string, maps: readonly XmlnsMap[], state: ParseState): RdfNode {
+	const idx = name.indexOf(':');
+	const named = idx > 0 && !name.startsWith('//', idx + 1);
+	const ns = named ? namespaceFor(name.slice(0, idx), maps) : undefined;
+	if (ns === undefined) return state.iris.nodeOf(name);
+	const text = namespaceText(ns, state.namespaceTexts, state.iris);
+	return state.iris.node(state.iris.append(text, name.slice(idx + 1)));
+}
+
 function buildGraph(state: ParseState): RdfGraph {
 	const index = indexTriples(state.triples);
 	const namespaces: XmlnsMap = Object.freeze({ ...state.namespaces });
 	const maps = (xmlns?: XmlnsMap): XmlnsMap[] => [xmlns ?? {}, namespaces, RDF_DEFAULT_XMLNS];
 	const indexesFor = shortenIndexes(namespaces);
-	const expand = (name: string, xmlns?: XmlnsMap): string => expandName(name, maps(xmlns));
+	const expandNode = (name: string, xmlns?: XmlnsMap): RdfNode =>
+		expandedNode(name, maps(xmlns), state);
 	const shorten = (iri: string, xmlns?: XmlnsMap): string => shortenName(iri, indexesFor(xmlns));
-	const subjectKey = (s: string, xmlns?: XmlnsMap): string => (index.has(s) ? s : expand(s, xmlns));
-	const objects = (s: string, p: string, xmlns?: XmlnsMap): RdfTerm[] => [
-		...(index.get(subjectKey(s, xmlns))?.get(expand(p, xmlns)) ?? []),
-	];
-	const resources = (s: string, p: string, xmlns?: XmlnsMap): string[] =>
-		objects(s, p, xmlns)
-			.filter((o) => !isLiteral(o))
-			.map((o) => o.value);
-	const typeIris = (s: string, xmlns?: XmlnsMap): string[] =>
-		resources(s, RDF_TYPE, xmlns).filter((t) => !t.startsWith('_:'));
-	const literals = (s: string, p: string, query: RdfLiteralQuery = {}): RdfLiteral[] =>
-		objects(s, p, query.xmlns)
-			.filter(isLiteral)
-			.filter((o) => langMatches(o.lang, query.lang))
-			.map((o) => toLiteral(o, (iri) => shorten(iri, query.xmlns)));
+	const subjectNode = (s: RdfRef, xmlns?: XmlnsMap): RdfNode => {
+		if (typeof s !== 'string') return s;
+		const own = state.iris.find(s);
+		return own !== null && index.has(own) ? own : expandNode(s, xmlns);
+	};
+	const held = (s: RdfRef, p: RdfRef, xmlns?: XmlnsMap): readonly HeldTerm[] => {
+		const predicate = typeof p === 'string' ? expandNode(p, xmlns) : p;
+		return index.get(subjectNode(s, xmlns))?.get(predicate) ?? [];
+	};
+	const nodes = (s: RdfRef, p: RdfRef, xmlns?: XmlnsMap): RdfNode[] =>
+		held(s, p, xmlns).flatMap((term) => (term.kind === 'node' ? [term.node] : []));
+	const typeNodes = (s: RdfRef, xmlns?: XmlnsMap): RdfNode[] =>
+		nodes(s, state.rdf.type, xmlns).filter((type) => !isBlankNode(type));
+	const heldLiterals = (s: RdfRef, p: RdfRef, query: RdfLiteralQuery): HeldLiteral[] =>
+		held(s, p, query.xmlns).filter(isLiteral).filter(langFilter(query.lang));
+	const asLiteral = (term: HeldLiteral, query: RdfLiteralQuery): RdfLiteral =>
+		toLiteral(term, (iri) => shorten(iri, query.xmlns));
 	return {
-		triples: state.triples,
+		get triples() {
+			return state.triples.map(({ subject, predicate, object }) => ({
+				subject: subject.text(),
+				predicate: predicate.text(),
+				object: toTerm(object),
+			}));
+		},
 		namespaces,
-		subjects: () => [...index.keys()],
-		expand,
+		subjects: () => [...index.keys()].map((node) => node.text()),
+		expand: (name, xmlns) => expandName(name, maps(xmlns)),
+		expandNode,
+		node: (iri) => state.iris.find(iri),
+		describes: (node) => index.has(node),
 		shorten,
-		objects,
-		types: (s, xmlns) => typeIris(s, xmlns).map((t) => shorten(t, xmlns)),
+		objects: (s, p, xmlns) => held(s, p, xmlns).map(toTerm),
+		hasObjects: (s, p, xmlns) => held(s, p, xmlns).length > 0,
+		resourceNodes: (s, p, xmlns) => [...new Set(nodes(s, p, xmlns))],
+		types: (s, xmlns) => typeNodes(s, xmlns).map((type) => shorten(type.text(), xmlns)),
 		typeOf: (s, xmlns, among) => {
-			const wanted = among?.map((name) => expand(name, xmlns));
-			const hit = typeIris(s, xmlns).find((t) => wanted === undefined || wanted.includes(t));
-			return hit === undefined ? null : shorten(hit, xmlns);
+			const wanted = among?.map((name) => expandNode(name, xmlns));
+			const hit = typeNodes(s, xmlns).find((t) => wanted === undefined || wanted.includes(t));
+			return hit === undefined ? null : shorten(hit.text(), xmlns);
 		},
-		resource: (s, p, xmlns) => resources(s, p, xmlns)[0] ?? null,
-		resources,
+		resource: (s, p, xmlns) => nodes(s, p, xmlns)[0]?.text() ?? null,
+		resources: (s, p, xmlns) => nodes(s, p, xmlns).map((node) => node.text()),
 		literal: (s, p, query = {}) => {
-			const all = literals(s, p, query);
-			return all.find((l) => isExactLang(l, query.lang)) ?? all[0] ?? null;
+			const found = preferredLiteral(heldLiterals(s, p, query), query.lang);
+			return found === undefined ? null : asLiteral(found, query);
 		},
-		literals,
+		literals: (s, p, query = {}) => heldLiterals(s, p, query).map((term) => asLiteral(term, query)),
+	};
+}
+
+/** The rdf: names the grammar knows, as nodes of this document's pool. */
+function rdfNodes(iris: IriPool): Pick<ParseState, 'rdf' | 'syntax'> {
+	const node = (name: string): RdfNode => iris.nodeOf(RDF_NS + name);
+	const rdf = Object.fromEntries(RDF_NAMES.map((name) => [name, node(name)]));
+	return {
+		rdf: rdf as Record<RdfName, RdfNode>,
+		syntax: new Map(SYNTAX_NAMES.map((name) => [node(name), name])),
 	};
 }
 
@@ -796,8 +970,13 @@ function buildGraph(state: ParseState): RdfGraph {
  * throws `tool.rdf_graph_too_large`.
  */
 export function parseRdfGraph(text: string, options: RdfGraphOptions = {}): RdfGraph {
+	const iris = new IriPool();
 	const state: ParseState = {
 		triples: [],
+		iris,
+		namespaceTexts: new Map(),
+		langs: new Map(),
+		...rdfNodes(iris),
 		namespaces: {},
 		maxDepth: options.maxDepth ?? RDF_GRAPH_MAX_DEPTH,
 		maxTriples: options.maxTriples ?? RDF_GRAPH_MAX_TRIPLES,
@@ -815,7 +994,7 @@ export function parseRdfGraph(text: string, options: RdfGraphOptions = {}): RdfG
 	const top = elementChildren(xml)[0];
 	const scope: Scope = {
 		ns: { declared: { xml: XML_NS }, outer: null },
-		base: options.baseIri ?? null,
+		base: options.baseIri === undefined ? null : iriBase(options.baseIri, iris),
 		lang: null,
 	};
 	if (top !== undefined) readDocument(top, scope, state);

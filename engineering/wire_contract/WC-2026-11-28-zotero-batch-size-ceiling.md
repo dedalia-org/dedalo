@@ -53,3 +53,11 @@ exports in one upload exhausted shared memory before anything was written.
 
 No parity gate covers `tool_import_zotero` `import_files` (TS-native gates only);
 no fixture change, no re-harvest.
+
+## Addendum 2026-12-23 (RDA-173) — one import reads at most 64 EXPORTS; the PDFs do not count
+
+- **Shape after:** `import_files` refuses a list holding more than 64 `.json` exports with
+  `request.invalid_options`, before any file is read; the message says how many it holds and to import
+  in smaller batches. Attachments are bounded by the request's own array bound only. (Between
+  2026-12-18 and this date an unreleased limit counted the PDFs too.)
+- **Gate:** `test/unit/tool_import_zotero.test.ts`.

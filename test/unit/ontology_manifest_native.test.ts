@@ -26,9 +26,10 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { masterFailureReason } from '../../src/core/ontology/master_failure.ts';
 import {
 	assertConfiguredMasterUrl,
 	fetchOntologyManifest,
@@ -36,6 +37,7 @@ import {
 	parseOntologyManifest,
 	readLocalOntologyManifest,
 } from '../../src/core/ontology/ontology_manifest.ts';
+import { fetchBoundedText } from '../../src/core/security/ssrf_guard.ts';
 import {
 	buildOntologyPackage,
 	type FixtureOntologyTld,
@@ -245,6 +247,82 @@ describe('fetchOntologyManifest — a configured master, through the bounded tra
 		expect(reason).toMatch(/^unreachable \(/);
 		for (const text of [reason, 'unreachable (HTTP 418)']) expect(text).not.toContain('127.0.0.1');
 	});
+
+	/**
+	 * VM F7. MEASURED on the real pair: the installer's own generator, and this runtime. The
+	 * refused half is a canary too: the day Bun checks a restriction on an IP address, it fails,
+	 * and the sentence, docs/install/troubleshooting.md and the script's header must go.
+	 */
+	const withLocalAuthority = async (
+		hosts: string[],
+		check: (url: string, tls: { ca: string }) => Promise<void>,
+	): Promise<void> => {
+		const dir = mkdtempSync(join(tmpdir(), 'dedalo_local_ca_'));
+		try {
+			const issued = Bun.spawnSync(
+				[
+					'bash',
+					join(import.meta.dir, '../../deploy/dedalo-tls-rotate.sh'),
+					...['--mode', 'local-ca', '--dir', dir, '--no-reload', '--quiet'],
+					...hosts.flatMap((host) => ['--host', host]),
+				],
+				{ stderr: 'pipe' },
+			);
+			expect(issued.exitCode, issued.stderr.toString()).toBe(0);
+			const pem = (name: string) => readFileSync(join(dir, name), 'utf8');
+			const master = Bun.serve({
+				port: 0,
+				hostname: '127.0.0.1',
+				tls: { key: pem('privkey.pem'), cert: pem('fullchain.pem') },
+				fetch: () => new Response('{}'),
+			});
+			try {
+				await check(`https://localhost:${master.port}/`, { ca: pem('dedalo-local-ca.pem') });
+			} finally {
+				master.stop(true);
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	};
+	const thrownBy = (call: Promise<unknown>): Promise<unknown> =>
+		call.then(
+			() => null,
+			(thrown: unknown) => thrown,
+		);
+
+	test('a master with a Dédalo local authority and names only: read once the authority is trusted, refused before (VM F7)', async () => {
+		await withLocalAuthority(['dedalo.test'], async (url, tls) => {
+			expect(await (await fetch(url, { tls })).text()).toBe('{}');
+			for (const thrown of [
+				await thrownBy(fetch(url)),
+				await thrownBy(fetchBoundedText(url, { timeoutMs: 5000 })),
+			]) {
+				expect(masterFailureReason('zz lan master', thrown)).toContain(
+					"does not trust the authority of the ontology server 'zz lan master': name that authority's file in NODE_EXTRA_CA_CERTS",
+				);
+			}
+		});
+	}, 60_000);
+
+	test('… and one that names an IP address: refused although TRUSTED, and the reason says what it needs (VM F7)', async () => {
+		await withLocalAuthority(['dedalo.test', '127.0.0.1'], async (url, tls) => {
+			// the servers' probe calls fetch itself: the code is on the error, not on a cause
+			const bare = await thrownBy(fetch(url, { tls }));
+			const wrapped = await thrownBy(
+				fetchBoundedText(url, { init: { tls } as RequestInit, timeoutMs: 5000 }),
+			);
+			for (const thrown of [bare, wrapped]) {
+				expect(thrown).not.toBeNull();
+				for (const kind of ['ontology', 'code'] as const) {
+					const reason = masterFailureReason('zz lan master', thrown, kind);
+					expect(reason).toStartWith('unreachable (certificate)');
+					expect(reason).toContain(`the ${kind} server 'zz lan master'`);
+					expect(reason).toContain('names an IP address');
+				}
+			}
+		});
+	}, 60_000);
 
 	test('a body that is not JSON, or not an envelope v2, is a reason, not a throw', async () => {
 		expect(failure(await fetchFrom('garbage'))).toBe(

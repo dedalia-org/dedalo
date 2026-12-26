@@ -132,6 +132,7 @@ import {
 } from './request_config/caller_injection.ts';
 import type { JudgedConfig } from './request_config/client_config.ts';
 import { engineOf, selectLocalConfigItem } from './request_config/engine_select.ts';
+import { fillRecordFilters, resolveOwnRequestConfig } from './request_config/own_config.ts';
 import { isSelfSectionTipoEntry, partitionDeepSelfDdos } from './request_config/self_depth.ts';
 
 /** What one element occurrence is resolved from. */
@@ -557,17 +558,37 @@ function injectedConfig(
 	};
 }
 
+/**
+ * The element's own config. One that reads the owning record is built ONCE per emission
+ * without it (ElementNodeRegistry.sharedConfig), then each record's filters are filled in
+ * (RDA-141): a list of N rows pays one build and N filter expansions, not N builds.
+ */
+async function ownConfigOf(
+	input: ResolveElementInput,
+	model: string,
+	notices: ApiNotice[],
+	recordDependent: boolean,
+): Promise<InjectableConfigItem[]> {
+	const request = { ...ownRequestOf(input, model), notices };
+	// a properties override is one read's own object: it has no shared key
+	if (!recordDependent || input.propertiesOverride !== undefined) {
+		return resolveOwnRequestConfig(request);
+	}
+	const key = JSON.stringify([request.tipo, request.sectionTipo, request.mode, request.lang]);
+	const shared = await input.registry.sharedConfig(key, () =>
+		resolveOwnRequestConfig({ ...request, sectionId: null, deferRecordFilters: true }),
+	);
+	return fillRecordFilters(shared, request.sectionTipo, input.ownerSectionId ?? null);
+}
+
 /** Steps 1-3: stage 1 when the rqo targets the element, else the injected base. */
 async function resolveConfig(
 	input: ResolveElementInput,
 	model: string,
 	notices: ApiNotice[],
+	recordDependent: boolean,
 ): Promise<ResolvedConfig> {
-	const { resolveOwnRequestConfig } = await import('./request_config/own_config.ts');
-	const ownConfig = (await resolveOwnRequestConfig({
-		...ownRequestOf(input, model),
-		notices,
-	})) as unknown as InjectableConfigItem[];
+	const ownConfig = await ownConfigOf(input, model, notices, recordDependent);
 	if (input.useOwnConfig === false) {
 		// A one-level expansion keeps its own sqo / page size, never its own
 		// children (module header, ONE-LEVEL EXPANSIONS) — and is never targeted.
@@ -692,6 +713,7 @@ export async function resolveElement(input: ResolveElementInput): Promise<Elemen
 			input,
 			model,
 			notices,
+			recordDependent,
 		);
 		const dataChildrenInjected = injectedSlots.some((slot) => DATA_SLOTS.includes(slot));
 		registry.addNotices(notices);

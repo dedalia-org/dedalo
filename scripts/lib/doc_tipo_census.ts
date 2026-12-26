@@ -37,13 +37,17 @@
  *                   is neither an ancestor of the node nor a virtual section of
  *                   its own section (a ddo, which carries a `mode`, hangs from
  *                   the element that shows it and is not judged).
+ *   - self_shown  — a node definition whose own request config (inside it, or in the
+ *                   next example of the page) shows or offers that very node: a
+ *                   column is a field of the records LINKED, never the field that
+ *                   links them (RDA-1489).
  * A `model` that is no model name of the release (a tool's own name in an RQO
  * source, the generic 'component') is not a claim about the node.
  * A tipo of a TLD the release does not vendor (an install's own TLD, the
  * repo's `test`/`zz*` fixtures) cannot be verified offline and is skipped.
  */
 
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { publishedPageFiles } from './docs_paths.ts';
 import {
@@ -61,7 +65,8 @@ export type DocTipoProblem =
 	| 'wrong_grouper'
 	| 'wrong_label'
 	| 'wrong_translatable'
-	| 'wrong_parent';
+	| 'wrong_parent'
+	| 'self_shown';
 
 export interface DocTipoFinding {
 	file: string;
@@ -92,6 +97,8 @@ const ONTOLOGY_RECORD_SECTION = /^[a-z]+0$/;
 /** One `{…}` of an example: its own keys, and what `"self"` means where it stands. */
 export interface FencedObject {
 	line: number;
+	/** Which fenced block of the page it stands in, from 0. */
+	fence: number;
 	/** The object's own level: every nested object is `{}`, except its `term`. */
 	text: string;
 	/** The sections the enclosing request config targets; null when it names none literally. */
@@ -105,9 +112,10 @@ export function fencedObjects(markdown: string): FencedObject[] {
 	let inFence = false;
 	let block: string[] = [];
 	let blockStart = 0;
+	let fence = 0;
 	for (const [index, line] of lines.entries()) {
 		if (/^\s*(```|~~~)/.test(line)) {
-			if (inFence) out.push(...blockObjects(block.join('\n'), blockStart));
+			if (inFence) out.push(...blockObjects(block.join('\n'), blockStart, fence++));
 			inFence = !inFence;
 			block = [];
 			blockStart = index + 2;
@@ -158,8 +166,9 @@ function ownText(text: string, span: Span): string {
 	return out + text.slice(from, span.end);
 }
 
-function blockObjects(text: string, firstLine: number): FencedObject[] {
+function blockObjects(text: string, firstLine: number, fence: number): FencedObject[] {
 	return spans(text).map((span) => ({
+		fence,
 		line: firstLine + (text.slice(0, span.start).match(/\n/g)?.length ?? 0),
 		text: ownText(text, span),
 		selfSections: selfSections(text, span),
@@ -418,7 +427,37 @@ function judgeGrouper(
 	];
 }
 
-/** The census over every page under `docs/`. */
+/** The node an object DEFINES (`tipo` + `model` + `parent`; a ddo carries a `mode`), or null. */
+function definedNode(text: string): string | null {
+	const fields = ownFields(text);
+	const defines = fields.has('model') && fields.has('parent') && !/["']?mode["']?\s*:/.test(text);
+	return defines ? (fields.get('tipo') ?? null) : null;
+}
+
+/** The ddos of a page's request configs that show the node the example defines. */
+export function selfShown(objects: readonly FencedObject[]): FencedObject[] {
+	const definitions = objects.flatMap((object) => {
+		const tipo = definedNode(object.text);
+		return tipo === null ? [] : [{ tipo, fence: object.fence }];
+	});
+	return objects.filter((object) => {
+		const fields = ownFields(object.text);
+		if (fields.get('parent') !== 'self' || fields.has('model')) return false;
+		return definitions.some(
+			({ tipo, fence }) =>
+				tipo === fields.get('tipo') && (object.fence === fence || object.fence === fence + 1),
+		);
+	});
+}
+
+/** The engineering specs: their examples are copied into ontologies too (RDA-957). */
+function specFiles(repoRoot: string): string[] {
+	return readdirSync(join(repoRoot, 'engineering'))
+		.filter((name) => name.endsWith('.md'))
+		.map((name) => `engineering/${name}`);
+}
+
+/** The census over every page under `docs/` and every spec of `engineering/`. */
 export function docTipoCensus(repoRoot: string): {
 	findings: DocTipoFinding[];
 	pages: number;
@@ -431,10 +470,15 @@ export function docTipoCensus(repoRoot: string): {
 	const modelNames = new Set<string>();
 	for (const node of nodes.values()) if (node.model !== null) modelNames.add(node.model);
 	const findings: DocTipoFinding[] = [];
-	const pages = publishedPageFiles(repoRoot);
+	const pages = [...publishedPageFiles(repoRoot), ...specFiles(repoRoot)];
 	let objects = 0;
 	for (const file of pages) {
-		for (const object of fencedObjects(readFileSync(join(repoRoot, file), 'utf8'))) {
+		const examples = fencedObjects(readFileSync(join(repoRoot, file), 'utf8'));
+		for (const object of selfShown(examples)) {
+			const detail = `${ownFields(object.text).get('tipo')} is the node the example defines, not a field of the records it links`;
+			findings.push({ file, line: object.line, problem: 'self_shown', detail });
+		}
+		for (const object of examples) {
 			objects += 1;
 			for (const finding of judgeObject(nodes, vendored, modelNames, object)) {
 				findings.push({ file, line: object.line, ...finding });

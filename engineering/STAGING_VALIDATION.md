@@ -25,7 +25,7 @@ Legend: ▢ to run · ✅ pass criterion · ⚠ known limit.
 ✅ Boot echoes the Bun version (S2-36) and the resolved socket path; migrations
 run (see D1); `/health` answers.
 ```
-curl --fail --unix-socket /tmp/dedalo_ts.sock http://localhost/health
+curl --fail --unix-socket /run/dedalo/dedalo_ts.sock http://localhost/health
 # expect: 200 {"result":"ok","db":"ok"}
 ```
 
@@ -33,9 +33,13 @@ curl --fail --unix-socket /tmp/dedalo_ts.sock http://localhost/health
 ▢ `systemctl kill -s SIGKILL dedalo-ts` (simulate a crash), watch the journal.
 ✅ `Restart=always` brings it back within seconds; the watchdog timer's
 `curl --unix-socket … /health` probe passes again on the next 30 s tick.
-✅ Kill Postgres instead (leave the server up): `/health` flips to
-`503 {"db":"down"}` and the watchdog restarts the unit. Bring Postgres back →
-green without a manual restart (A5 covers pool self-heal).
+▢ Wait until the unit has been up for 15 minutes: the shipped watchdog skips a red
+probe during its first 900 s (`--grace 900`), and the SIGKILL above started that
+time again. Then stop Postgres (leave the server up).
+✅ `/health` flips to `503 {"db":"down"}` and the next watchdog tick restarts the
+unit. Bring Postgres back → green without a manual restart (A5 covers pool
+self-heal). To drill it without the wait, run the watchdog unit's `ExecStart=`
+command by hand as root with `--grace 0` in place of `--grace 900`.
 
 **A3. Double-start guard (S2-17).**
 ▢ With the server running, start a second instance on the **same**
@@ -65,7 +69,7 @@ a mid-publish runner keeps going across a server restart and the sweeper heals
 any orphan.
 
 **B3. Socket is released.**
-✅ After exit, `/tmp/dedalo_ts.sock` is gone (unlinked) — the next boot is clean
+✅ After exit, `/run/dedalo/dedalo_ts.sock` (the `SERVER_UNIX_SOCKET` of `../private/.env`) is gone (unlinked) — the next boot is clean
 and A3's guard has nothing stale to probe.
 
 ---
@@ -155,18 +159,33 @@ anonymous): **404** (S2-37 — the endpoint's existence is not advertised).
 
 ## F. Backups (PRODUCTION §6)
 
-**F1. All four stores, and a real restore.**
+**F1. Every store of PRODUCTION §6, and a real restore.**
 ▢ Run `deploy/dedalo-backup.timer` (or the make_backup widget). Then **restore
 into a throwaway DB** and diff a sample.
 ✅ Matrix PG dump is **non-empty** and restores; RAG pgvector dumped
 separately; media `original` quality present; `../private/` (`.env`, session
-store, `ts_state.json`) captured.
-✅ Failure path: make pg_dump fail (bad `DB_PASSWORD`) → the widget surfaces the
+store, `ts_state.json`) captured; on a host that declares a site-builder
+instance, store 5 too: `dedalo-backup-site-builder.service` ended without error
+and `/var/backups/dedalo-site-builder` holds the instance's declaration,
+`secrets/`, workspaces (with their git history), webspaces and audit trail.
+Restore one instance on a test host in the order of PRODUCTION §6.1 step 6;
+`provision check` exits 0 and the §6.2 check passes for each site.
+▢ Failure path: with the server running, change the database role's password in
+PostgreSQL (`ALTER ROLE … PASSWORD …`; needs a login that asks for one), start the
+backup from the widget at once, then set the old password back. A wrong
+`DB_PASSWORD` in `../private/.env` does not work for this: the server reads the
+file once, at start, and with a wrong password it cannot serve the widget.
+✅ pg_dump fails → the widget surfaces the
 pg_dump log tail and **deletes the empty artifact** (no zero-byte "backup"
 survives). This is the one the audit cared about most — a backup nobody
 restore-tested is the classic silent failure.
-⚠ MariaDB diffusion targets are derived data (re-publishable) — no dump; confirm
-a re-publish rebuilds them.
+⚠ MariaDB diffusion targets have no dump: a re-publish rebuilds additions and
+changes, NOT deletions (DIFFUSION_SPEC §8.6). After a restore of the installation's
+matrix a record published after the backup stays public. Run
+`bun scripts/reconcile.ts run public_tier` (dry), read its list, run it again with
+`--apply` to unpublish the ghosts, then re-publish. The restore door reports the dry
+run as `held`. On staging: confirm that a dry run reports no ghost, and that a
+re-publish rebuilds a table you emptied.
 
 ---
 
@@ -304,8 +323,10 @@ restart) is the same script; observe at least one watchdog-triggered run.
 **I4b. Crash window W1 → rollback with NO tree at APP_DIR.**
 ▢ Simulate the worst crash point of the swap: stop the service, move the live
 tree into the backup dir yourself (`mv <instance dir>/master_dedalo
-<backup root>/backup_<stamp>`), write (or keep) a `status:"pending"` sentinel
-naming that backupDir, and leave NOTHING at the app path — then start
+<backup root>/backup_<stamp>`), keep the pipeline's sentinel or write one with
+`status:"pending"`, `rollback_attempted:false`, `stamp` (the same `<stamp>`:
+letters, digits, `.`, `_` and `-`) and that `backupDir` (inside the backup root),
+and leave NOTHING at the app path — then start
 `dedalo-ts-rollback.service`.
 ✅ The rollback runs at all (its script lives in `ROOT_BIN_DIR`, outside
 the vanished tree — an in-tree `ExecStart` fails here with "No such file");
@@ -314,14 +335,17 @@ sentinel reads `status:"rolled_back"`, `rollback_attempted:true`; `/health`
 goes green on the old version.
 
 **I4c. Pre-swap crash → sentinel names a backupDir that never existed.**
-▢ With the service running and healthy, write a `status:"pending"`,
-`rollback_attempted:false` sentinel whose `backupDir` does NOT exist (the
+▢ With the service running and healthy, write a sentinel with `status:"pending"`,
+`rollback_attempted:false`, a `stamp` and a `backupDir` that lies inside the backup
+root but does NOT exist (the
 pipeline writes the sentinel BEFORE the first rename, so a crash there leaves
 exactly this), then start `dedalo-ts-rollback.service`.
 ✅ The journal logs `state 2 — nothing was swapped, nothing to restore`; exit
-0; the live tree is untouched, no restart is issued; the sentinel is marked
-`rollback_attempted:true` so neither the watchdog nor a re-fire acts on it
-again.
+0; the live tree is untouched; the sentinel is marked
+`rollback_attempted:true`; the unit then restarts the service ONCE (its
+`ExecStartPost=`, the same line as after a restore — PRODUCTION §12). A second
+start of the unit is skipped (`ExecCondition=`): no second restart, and the
+watchdog does not act on the sentinel again.
 
 **I4e. A restore that cannot land never blocks the next one (P1-4).**
 ▢ Set up I4 (pending sentinel, failed tree live, backup whole), then make the
@@ -335,18 +359,27 @@ watchdog's next tick (or a manual start of the unit) rolls back for real —
 `state 3`, `rolled_back`, `/health` green on the old version.
 
 **I4d. A backup root the supervisor does not read is refused up front.**
-▢ Set `DEDALO_BACKUP_PATH` in `../private/.env` to a non-default directory
-(no unit edit, no process-env override), restart, and open the update panel.
+▢ Set `DEDALO_BACKUP_PATH` in `../private/.env` to a non-default directory INSIDE
+the instance folder, e.g. `<instance>/backups/code_other` (no unit edit, no
+process-env override), restart, and open the update panel.
 ✅ The panel's *backup root the rollback services read* line is BLOCKED (ready
 false), naming the pinned root, and pressing Update refuses before any
 download with "…is not the one this instance's rollback and watchdog units
 read…" — on an installer instance AND on the single-unit set (RCY-121). An
 update that SWAPS here is a FAIL: the units' `--backup-root` outranks `.env`,
 the sentinel lands where no supervisor looks, and a broken tree stays down.
-▢ Remove the key, restart, mount a scratch volume at
-`<instance>/backups/code`, run one update, and re-run I4.
-✅ The rollback finds the sentinel under the mounted root (journal shows the
-path) and restores the previous tree.
+▢ On an installer instance, set the key to a directory outside the unit's writable
+roots (e.g. `/srv/other_backups`) and restart.
+✅ The server refuses to start: exit 78, one journal line naming
+`DEDALO_BACKUP_PATH` and the fix, and no restart loop.
+▢ Remove the key, restart, and mount a scratch volume at
+`<instance>/backups/code`.
+✅ The panel's *code-backup folder on the same filesystem* line is BLOCKED (ready
+false) and pressing Update refuses before any download (RDA-077: the swap and the
+rollback rename the tree, and a rename cannot cross filesystems).
+▢ Unmount it, run one update, and re-run I4.
+✅ The rollback finds the sentinel under `<instance>/backups/code` (journal shows
+the path) and restores the previous tree.
 
 **I5. Docker channel refuses the swap.**
 ▢ On a containerized staging stack (`docker-compose.simple.yml`), run the

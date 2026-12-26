@@ -145,6 +145,9 @@ describe('tool_update_cache module', () => {
 				{ name: 'delete_normalized_files', type: 'boolean', default: false },
 			]);
 		}
+		// …except av, whose versions no regeneration rebuilds (RDA-087).
+		const interview = components.find((el) => el.model === 'component_av');
+		expect(interview?.regenerate_options ?? null).toBeNull();
 	});
 
 	test('get_component_list passes the DISPATCH gate with the CLIENT request shape', async () => {

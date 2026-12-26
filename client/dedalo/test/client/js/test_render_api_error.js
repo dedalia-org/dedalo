@@ -29,6 +29,8 @@ import {
 	render_error_modal,
 	report_issue_text
 } from '../../../core/common/js/render_api_error.js'
+import {print_response} from '../../../core/area_maintenance/js/render_area_maintenance.js'
+import {dataframe_control} from '../../../core/area_maintenance/widgets/dataframe_control/js/dataframe_control.js'
 import {server_unreachable_title} from '../../../core/area_maintenance/widgets/update_ontology/js/render_update_ontology.js'
 import {_render_msg_lines} from '../../../tools/tool_ontology_parser/js/render_tool_ontology_parser.js'
 import {ApiError, CLIENT_ERROR} from '../../../core/common/js/api_error.js'
@@ -77,8 +79,18 @@ describe('RENDER_API_ERROR — error_text', function() {
 			assert.equal(text, 'Field date: not a date')
 		})
 		await with_label('error_test_client_gate', 'Missing ${nope}', async () => {
-			assert.equal(error_text(new ApiError({code: 'x.y', label_key: 'error_test_client_gate', details: {}})), 'Missing ${nope}', 'unknown placeholders stay visible')
+			assert.equal(error_text(new ApiError({code: 'x.y', label_key: 'error_test_client_gate', details: {}})), 'Missing ${nope}', 'no message to stand in: unknown placeholders stay visible')
 		})
+	})
+
+	it('a core label the details cannot fill gives way to the message (RDA-1177)', async function() {
+		for (const label of ['Over ${max_pages} pages', 'Over %s pages']) {
+			await with_label('error_test_client_gate', label, async () => {
+				const error = (details) => new ApiError({code: 'x.y', label_key: 'error_test_client_gate', message: 'The document has too many pages', details})
+				assert.equal(error_text(error({})), 'The document has too many pages')
+				assert.equal(error_text(error({max_pages: 40})), 'Over 40 pages')
+			})
+		}
 	})
 
 	it('falls back to the English message, then to the code / client fallback', async function() {
@@ -434,6 +446,28 @@ describe('RENDER_API_ERROR — report_issue_text and the surfaces that list repo
 		assert.include(title, 'Error. Request failed — a sentence — matrix_zz backfill: ')
 		assert.include(title, '(request req-p223)')
 		assert.notInclude(title, '[object Object]')
+	})
+
+	it('a maintenance answer lists its issues as text; the eraser works from the keyboard (RDA-1398, RDA-1272)', function() {
+		const target = document.createElement('div')
+		print_response(target, {ok: true, data: true, msg: 'OK', errors: [ISSUE]})
+		assert.include(target.textContent, '(request req-p223)')
+		assert.notInclude(target.textContent, '[object Object]')
+
+		const eraser = target.querySelector('.eraser')
+		assert.equal(eraser.getAttribute('role'), 'button')
+		eraser.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}))
+		assert.equal(target.childNodes.length, 0, 'Enter clears the answer')
+	})
+
+	it('dataframe_control: a report with a coded issue shows its sentence (RDA-1398)', async function() {
+		const self = Object.assign(new dataframe_control(), {
+			id: 'test_dataframe_control', caller: null, events_tokens: [], error: null,
+			value: {counts: {}, tables: [], findings: [], errors: [ISSUE]}
+		})
+		const content = await self.list({render_level: 'content'})
+		assert.include(content.textContent, '(request req-p223)')
+		assert.notInclude(content.textContent, '[object Object]')
 	})
 
 	it('tool_ontology_parser: a message line that is an issue renders as TEXT', function() {

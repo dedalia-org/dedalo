@@ -7,8 +7,8 @@
 // imports
 	import {request_failed, response_data} from '../../common/js/api_error.js'
 	import {data_manager} from '../../common/js/data_manager.js'
-	import {handle_api_error} from '../../common/js/error_dispatch.js'
 	import {ui} from '../../common/js/ui.js'
+	import {render_run_failure} from './move_transform.js'
 
 
 
@@ -58,6 +58,7 @@ export const render_maintenance_prereq = function(parent, on_enabled) {
 
 		button.disabled = true
 		button.classList.add('button_spinner')
+		block.querySelector('.api_response')?.remove()
 		try {
 			const api_response = await data_manager.request({
 				body : {
@@ -69,7 +70,8 @@ export const render_maintenance_prereq = function(parent, on_enabled) {
 			})
 			if (request_failed(api_response) || !response_data(api_response)) {
 				if (request_failed(api_response)) {
-					await handle_api_error(api_response.error, {wrapper: block})
+					// this area shows no toast: the refusal stands beside the button
+					block.appendChild( render_run_failure(api_response.error) )
 				}
 				button.disabled = false
 				return

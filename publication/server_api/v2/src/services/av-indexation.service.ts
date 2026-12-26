@@ -20,16 +20,17 @@
  * and dressing it with terms and media URLs.
  */
 
-import { dbExecute } from '../db/pool';
 import { avSchema, SQL_IDENTIFIER } from '../config';
-import { NotFoundError, ValidationError, isRequestStop } from '../errors';
-import { COLUMNS } from '../constants';
+import { COLUMNS, MAX_RESOLVE_ROWS } from '../constants';
+import { dbExecute } from '../db/pool';
+import type { AvIndexationFragment, DbRow, Locator, Speaker, TableInfo } from '../db/types';
+import { isRequestStop, NotFoundError, ValidationError } from '../errors';
 import { firstMarkMatch, forEachTcMark, stripMarks } from '../utils/timecode';
-import { escapeHtmlText, visibleText } from '../utils/visible-text';
+import { oneLineHtml, visibleTextOnly } from '../utils/visible-text';
+import type { ResolveNotice } from './resolve.service';
+import { raiseTruncated } from './resolve.service';
+import { listTables, quotedColumns, tableExists, tableHasColumn, withTableProjection } from './schema.service';
 import { assertAvConfigured, buildMediaInfo, fetchAvSource, relationIds } from './search.service';
-import { listTables, tableExists, tableHasColumn, withTableProjection, quotedColumns } from './schema.service';
-import type { Locator, AvIndexationFragment, Speaker, TableInfo } from '../db/types';
-import type { DbRow } from '../db/types';
 
 // Every table/column name interpolated below is either an AV_* key (boot-validated as a plain
 // SQL identifier, src/config.ts) proven to exist by the schema lookup first, or a discovered
@@ -39,6 +40,7 @@ export async function getAvIndexationFragment(
   db: string,
   locator: Locator,
   lang?: string,
+  notices: ResolveNotice[] = [],
 ): Promise<AvIndexationFragment> {
   const { section_id, section_tipo, component_tipo, tag_id } = locator;
 
@@ -47,7 +49,7 @@ export async function getAvIndexationFragment(
   const passage = cutPassage(source.transcription, locator);
   const { tcIn: tc_in, tcOut: tc_out } = passage;
 
-  const speakers = await getSpeakers(db, section_id, source.lang);
+  const speakers = await getSpeakers(db, section_id, source.lang, notices);
   // In the language of the transcription served (as the speakers): a thesaurus is published
   // one row per (term, lang), and a lang-less read listed every variant (RCY-266).
   const terms = await getTermsForLocator(db, locator, source.lang);
@@ -123,7 +125,7 @@ export function tagPassage(transcription: string, tagId: number): { text: string
  * order, in the tape's language when the tables have one. Best-effort by contract: [] when
  * any of those tables or columns was not published.
  */
-async function getSpeakers(db: string, avId: number, lang: string | undefined): Promise<Speaker[]> {
+async function getSpeakers(db: string, avId: number, lang: string | undefined, notices: ResolveNotice[]): Promise<Speaker[]> {
   const { table, interviewMediaColumn, interviewSpeakerColumn, speakerTable } = avSchema;
   if (
     !(await tableExists(db, table)) ||
@@ -145,7 +147,9 @@ async function getSpeakers(db: string, avId: number, lang: string | undefined): 
   `;
   const interviewParams = [JSON.stringify(String(avId)), String(avId), ...(interviewLang ? [interviewLang] : [])];
   const interviews = await dbExecute<DbRow[]>(db, interviewSql, interviewParams, { columns: [interviewSpeakerColumn] });
-  const ids = relationIds(interviews[0]?.[interviewSpeakerColumn]);
+  const named = relationIds(interviews[0]?.[interviewSpeakerColumn]);
+  const ids = named.slice(0, MAX_RESOLVE_ROWS);
+  if (named.length > ids.length) raiseTruncated(notices, 'speakers', { records: 1, omitted: named.length - ids.length });
   if (ids.length === 0) return [];
 
   const speakerLang = lang !== undefined && (await tableHasColumn(db, speakerTable, COLUMNS.LANG)) ? lang : undefined;
@@ -225,7 +229,7 @@ export function extractTranscriptionFragment(transcription: string, tcIn: number
  * inline marks go first, then the published markup, and the whitespace their removal leaves behind.
  */
 function stripMarkers(text: string): string {
-  return escapeHtmlText(visibleText(stripMarks(text)).text.replace(/\s+/g, ' ').trim());
+  return oneLineHtml(visibleTextOnly(stripMarks(text)));
 }
 
 /** How many terms a fragment lists (the documented "up to 10"). */
@@ -326,12 +330,25 @@ export function termsForLocatorSql(
 }
 
 /**
- * The thesaurus tables of `db`: AV_THESAURUS_TABLES when set, else every published table that
+ * The thesaurus tables of `db`: those of AV_THESAURUS_TABLES it has when set, else every published table that
  * carries term_id, term and indexation (thesaurus table names are per install — `ts_themes`
  * on one, `antropologia` on another). From the cached schema listing (schema.service).
  */
 async function thesaurusTables(db: string): Promise<string[]> {
-  return avSchema.thesaurusTables ?? thesaurusTablesOf(await listTables(db));
+  const published = thesaurusTablesOf(await listTables(db));
+  const configured = avSchema.thesaurusTables;
+  if (configured === undefined || configured === null) return published;
+  for (const table of configured) if (!published.includes(table)) warnMissingThesaurus(db, table);
+  return configured.filter(table => published.includes(table));
+}
+
+/** One list serves every database, so a table absent from this one is skipped, and said once (RDA-574). */
+const warnedThesauri = new Set<string>();
+function warnMissingThesaurus(db: string, table: string): void {
+  const key = `${db}.${table}`;
+  if (warnedThesauri.has(key)) return;
+  warnedThesauri.add(key);
+  console.warn(`[av-indexation] AV_THESAURUS_TABLES: '${table}' is not a published thesaurus table of ${db}; its terms are not listed`);
 }
 
 /** Each thesaurus table quoted, with whether it has a `lang` column (the cached schema lookup). */

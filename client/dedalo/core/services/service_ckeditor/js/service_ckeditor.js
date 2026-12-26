@@ -749,10 +749,16 @@ export const service_ckeditor = function() {
 	* has been modified since the last save or init).  Delegates the actual
 	* persistence to self.caller.save_value(key, value), which is the
 	* component_text_area method responsible for writing back to the Dédalo
-	* data matrix.  Resets is_dirty to false on success.
+	* data matrix.
 	*
-	* @returns {Promise<boolean>} false when the editor was clean (no save needed),
-	*   true after a successful save
+	* is_dirty is dropped BEFORE the request and raised again when nothing was
+	* stored: text typed while the save is on the wire raises it by itself
+	* (commit_typing, set_dirty), and the answer of the older save must not lower
+	* that (RDA-873). Text typed in the last half second is handed over first, so
+	* a Save right after the first keystroke is not ignored.
+	*
+	* @returns {Promise<boolean>} false when the editor was clean (no save needed)
+	*   or the save was refused, true after a successful save
 	*/
 	this.save = async function() {
 
@@ -761,6 +767,10 @@ export const service_ckeditor = function() {
 		const editor	= self.editor
 		const key		= self.key
 
+		if (self.change_timer) {
+			await self.commit_typing()
+		}
+
 		// // no user interactions case
 		if (self.is_dirty!==true) {
 			return false
@@ -768,16 +778,19 @@ export const service_ckeditor = function() {
 
 		const value = editor.getData();
 
-		const response = await self.caller.save_value(key, value)
-		if (request_failed(response)) {
-			return false // refused: the text is still unsaved, the next save sends it again
+		self.is_dirty = false
+		let stored = false
+		try {
+			const response = await self.caller.save_value(key, value)
+			stored = !request_failed(response)
+		} finally {
+			if (!stored) {
+				self.is_dirty = true // refused: the text is still unsaved, the next save sends it again
+			}
 		}
 
-		// set_set_dirty after save is finish
-		self.is_dirty = false;
 
-
-		return true
+		return stored
 	}//end save
 
 
@@ -790,7 +803,8 @@ export const service_ckeditor = function() {
 	* The debounce delay (waitTime = 500 ms) prevents marking the editor dirty
 	* on every individual keystroke; set_dirty() is only called after the user
 	* pauses typing for half a second.  This avoids excessive save triggers and
-	* UI thrashing in component_text_area.
+	* UI thrashing in component_text_area.  The component is told at the first
+	* change (typing_started), so every unsaved-data guard sees it at once.
 	*
 	* @returns {void}
 	*/
@@ -807,6 +821,12 @@ export const service_ckeditor = function() {
 
 			// Clear timer every time than keyup
 				clearTimeout(self.change_timer);
+
+			// the first change of a pause: the component is unsaved from now on, not
+			// from the end of the timer (a guard asked in between saw nothing)
+				if (!self.change_timer) {
+					self.caller.typing_started?.();
+				}
 
 			// Wait for X ms and then process data and setup dirty
 				self.change_timer = setTimeout(() => {
@@ -2585,8 +2605,11 @@ export const service_ckeditor = function() {
 		// the body listener and the observer go first (P2-24)
 		this.scope.dispose()
 		// a late debounce would read the editor of a render that is gone
-		clearTimeout(this.change_timer);
-		this.change_timer = null;
+		if (this.change_timer) {
+			clearTimeout(this.change_timer);
+			this.change_timer = null;
+			this.caller?.typing_ended?.();
+		}
 		// Check if an editor instance exists
 		if (this.editor) {
 			try {

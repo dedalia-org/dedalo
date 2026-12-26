@@ -57,6 +57,7 @@
  * from the row, which differ from the live value only when something wrote it.
  */
 
+import { isDerivedModel } from '../../../src/core/components/registry.ts';
 import { canonicalJson } from '../../../src/core/concepts/canonical_json.ts';
 import { type MatrixJsonbColumn, readMatrixRecord } from '../../../src/core/db/matrix.ts';
 import {
@@ -109,6 +110,7 @@ import {
 } from '../../../src/core/security/write_door.ts';
 import type { BulkRevertInexactBasis } from './bulk_revert.ts';
 import { planLegacyKey } from './bulk_revert_legacy.ts';
+import { type MediaAfterCommit, planMediaFiles } from './bulk_revert_media.ts';
 import {
 	describeKey,
 	type KeyPlan,
@@ -158,6 +160,8 @@ export interface WrittenKey {
 	key: RevertKey;
 	table: string;
 	inexact: BulkRevertInexactBasis | null;
+	/** A media key whose files move with it, after the COMMIT (bulk_revert_media.ts). */
+	mediaFiles?: MediaAfterCommit | null;
 }
 
 export interface UnitResult {
@@ -334,9 +338,9 @@ export async function exactUnitProduces(
 	return produced;
 }
 
-/** Resolve where a key is stored, or refuse it (`no_column`). */
+/** Resolve where a key is stored, or refuse it (`no_column`): a DERIVED component stores no value (RDA-761). */
 export async function resolveKeyTarget(key: RevertKey): Promise<KeyTarget> {
-	const column = getColumnNameByModel(key.model);
+	const column = isDerivedModel(key.model) ? null : getColumnNameByModel(key.model);
 	const table = await getMatrixTableFromTipo(key.sectionTipo);
 	if (column === null || table === null) {
 		throw new RevertRefusal(
@@ -866,12 +870,15 @@ async function revertKey(
 	for (const tipo of new Set([key.tipo, ...plan.framePlan.map((restore) => restore.slotTipo)])) {
 		await authorizeKeyWrite(key, key.sectionTipo, key.sectionId, tipo, context);
 	}
+	const mediaFiles =
+		target.column === 'media' ? await planMediaFiles(key, live, plan.value, record.columns) : null;
 	await writeRevertedKey(key, target, live, plan, context, deferred);
 	const twinInexact = await rederiveMetadataTwin(key, record, plan.value);
 	return {
 		key,
 		table: target.table,
 		inexact: plan.inexact ?? (twinInexact ? 'metadata_twin' : null),
+		mediaFiles,
 	};
 }
 

@@ -37,6 +37,7 @@
  */
 
 import type { MatrixRecord } from '../../db/matrix.ts';
+import { resolveDataTipo } from '../../ontology/alias.ts';
 import { getNode } from '../../ontology/resolver.ts';
 import { readComponentItems } from '../../resolve/component_data.ts';
 import { getComponentModel } from '../registry.ts';
@@ -101,8 +102,9 @@ export async function iriLabelFrames(
 	iriTipo: string,
 ): Promise<Map<string, IriLabelFrame>> {
 	const frames = new Map<string, IriLabelFrame>();
+	const mainTipo = await resolveDataTipo(iriTipo); // a stored frame names the data tipo (WC-020)
 	for (const frameTipo of getComponentModel('component_iri')?.fixedDataframeTipos ?? []) {
-		for (const [idKey, frame] of await framesOfTipo(record, frameTipo, iriTipo)) {
+		for (const [idKey, frame] of await framesOfTipo(record, frameTipo, mainTipo)) {
 			frames.set(idKey, frame);
 		}
 	}
@@ -191,15 +193,18 @@ function frameLocator(
  * which is v6's behaviour and NOT the same as falling back to `item.title`.
  *
  * Callers place the resulting title in their own field order and never consult
- * the stored `title` themselves.
+ * the stored `title` themselves. `itemIds`: only these items are labelled (a reader
+ * that shows a window of them); absent = every item.
  */
 export async function resolveIriTitles(
 	record: MatrixRecord,
 	iriTipo: string,
 	readLabel: IriLabelReader,
+	itemIds?: ReadonlySet<string>,
 ): Promise<Map<string, string>> {
 	const titles = new Map<string, string>();
 	for (const [idKey, frame] of await iriLabelFrames(record, iriTipo)) {
+		if (itemIds?.has(idKey) === false) continue;
 		const label = await readLabel(frame);
 		// v6's !empty() gate: an empty label is no label.
 		if (label !== null && label !== '') titles.set(idKey, label);

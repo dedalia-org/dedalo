@@ -9,7 +9,7 @@
  *
  * Its law mirrors Rule B's two gaps, never wider:
  *   - every segment below the type folder: never hidden (`.`), never a master tier, never
- *     `deleted` (protection.ts ruleBRefusedAlternation — the SAME case-classed names);
+ *     `deleted` (protection.ts refusedSegmentMatcher — the SAME case-classed names);
  *   - BEFORE the public quality (the initial gap): never a quality-position name
  *     (type_folders.ts qualityPositionNames) nor another public quality name, in any case —
  *     a bucket named like the public tier under a private one is that private tier;
@@ -19,7 +19,7 @@
  * gated by media_protection_tripwire (every GATE_CASES row Rule B serves is in scope).
  */
 
-import { ruleBRefusedAlternation } from '../../../core/media/protection.ts';
+import { refusedSegmentMatcher } from '../../../core/media/protection.ts';
 import { qualityPositionNames } from '../../../core/media/type_folders.ts';
 
 /** A path still in the initial gap (no public quality yet): it may lead to one. */
@@ -67,18 +67,6 @@ function qualityAt(
 
 /** Where a path stands: under a public quality (and where that quality folder ends), in the gap, or out. */
 type Located = { quality: string; folderEnd: number } | typeof IN_INITIAL_GAP | null;
-
-/**
- * A segment no surface serves, at ANY depth (RCZ-271): hidden, a master tier, or `deleted`
- * (the soft-delete and bulk stores — the hardening 404s them everywhere) — Rule B's own
- * case-classed names (protection.ts ruleBRefusedAlternation). THE one compile of them for the
- * copy round (this locator and media_copy.ts's classifier), per judge: the master tiers are
- * config-derived. An anchored literal alternation (ReDoS-exempt with its timing proof).
- */
-export function refusedSegmentMatcher(): (segment: string) => boolean {
-	const refused = new RegExp(`^(?:${ruleBRefusedAlternation()})$`);
-	return (segment) => segment.startsWith('.') || refused.test(segment);
-}
 
 function locator(allowed: readonly string[]): (relpath: string) => Located {
 	const byFolder = folderQualities(allowed);

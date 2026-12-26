@@ -110,6 +110,11 @@ async function main(): Promise<number> {
 			// `states` are read BEFORE the repair: an apply names what it repaired, and what it could not
 			if (drifted.length > 0)
 				console.log(`  ${report.apply ? 'repaired' : 'drifted'} tlds: ${drifted.join(', ')}`);
+			const sourceless = Object.entries(
+				(report.rebuild.detail.sourceless ?? {}) as Record<string, number>,
+			).map(([tld, nodes]) => `${tld} (${nodes})`);
+			if (sourceless.length > 0)
+				console.log(`  nodes with no source record, left as they are: ${sourceless.join(', ')}`);
 			const rebuilt = (report.rebuild.detail.rebuilt ?? {}) as Record<string, { ok?: boolean }>;
 			const failed = Object.entries(rebuilt)
 				.filter(([, outcome]) => outcome.ok === false)

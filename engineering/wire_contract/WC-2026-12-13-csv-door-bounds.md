@@ -37,3 +37,35 @@
 - **Gate reconciliation:** `test/unit/import_csv_door_bounds_native.test.ts` (legs J, V, P, S, H).
   `test/unit/import_data.test.ts`: `unwrapDedaloData` results carry the decoded `cell` (internal,
   not on the wire). No parity fixture records these replies → no fixture change.
+
+## Addendum 2026-12-23 (RDA-578, RDA-609) — what a preview ANSWERS is bounded, not only what it reads
+
+- **Class:** a door that bounds what it reads and then copies the file's own text into its answer.
+  `validate_import` repeated one long cell in a line per value of it; `get_csv_files` returned each
+  header row whole and one 1 Mi sample per file, up to 64 files.
+- **Shape after (existing ceilings, none new):**
+  - `validate_import`, per file: `failed` / `warnings` hold at most 100 lines
+    (`REPORT_LINES_MAX`), `failed_total` / `warnings_total` (new, integers) are the exact counts, as in
+    `import_files`. A line's `data` is at most 256 characters of text (a structured value stays an
+    object up to 1024 characters of json, else cut text) and its `msg` at most 1024;
+  - a value that yields many warnings (numbers rounded, links, language codes) or many date errors
+    lists 100 and counts the rest, in both doors;
+  - `get_csv_files`: a header cell is shown to 256 characters (`REPORT_DATA_MAX_CHARS`), or in a header of
+    more than 4096 columns to its share of 1 Mi characters, never under 64 (`HEADER_CELL_MAX_CHARS`);
+    a cut cell ends in `… (N chars)`, counted in that length (corrected 2026-12-24);
+    the files of one answer SHARE one `SAMPLE_MAX_CHARS` (1 Mi) for their samples, what a small file
+    leaves going to the next ones. The column map is matched by the whole or the shown name;
+  - `validate_import` refuses a request naming more than 64 distinct files
+    (`MAX_CSV_IMPORT_FILES`, the count `get_csv_files` already lists). `import_files` has had the same limit since
+    2026-12-23 (owner decision): refused `request.invalid_options` before any file is read.
+- **Gate reconciliation:** `import_csv_door_bounds_native.test.ts` (legs A1–A5),
+  `import_conform_iri_native.test.ts`, `import_conform.test.ts`. No fixture change.
+
+## Addendum 2026-12-24 (RDA-1094, RDA-1397)
+
+- `process_uploaded_file` reads `file_data.name` (the user's own file name, as the upload endpoint
+  answers it) as the name the file takes in the import folder, NFC-normalised, else `tmp_name`.
+  `file_data.file_name`, which no client sent, is no longer read. A name over 200 UTF-8 bytes is
+  `request.invalid_options`.
+- The 64-file limit refuses a NEW name only; a file already there under that name is replaced.
+- Gate: `tool_import_dedalo_csv.test.ts` (RDA-1094, RDA-1397). Fragment `csv-upload-keeps-its-name`.

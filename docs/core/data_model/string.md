@@ -39,7 +39,7 @@ consolidated v7 value envelope:
 | field | type | meaning |
 | --- | --- | --- |
 | `id` | int | Stable, **server-minted per-item identity**, unique within this component's items in this record and never recycled. The pairing key for [dataframes](../components/component_dataframe.md), Time Machine playback and client edits (edits target the `id`, not the array index). |
-| `lang` | string | `lg-xxx` (e.g. `lg-spa`, `lg-eng`) for translatable strings, or `lg-nolan` (`DEDALO_DATA_NOLAN`) for non-language values. The flat array interleaves all languages. |
+| `lang` | string | `lg-xxx` (e.g. `lg-spa`, `lg-eng`) for translatable strings, or `lg-nolan` for non-language values. The flat array interleaves all languages. |
 | `value` | string | The literal text payload (a scalar string). Empty values (`{"value":""}`) are **deliberately preserved**, not pruned, so multivalue positions and dataframe attachments survive. |
 
 All four string components declare `importValueProperty: true`
@@ -195,9 +195,11 @@ to reordering and pagination:
 { "action": "remove", "id": "1",   "value": null }
 ```
 
-`action` is one of `insert | update | remove | set_data | sort_data |
-sort_by_column | add_new_element | force_save`. An `insert` with `id: null`
-triggers a fresh server-minted id; a `remove` with `id: null` removes all items.
+`action` is one of `insert | update | remove | clear | set_data | sort_data |
+sort_by_column | add_new_element`. An `insert` with `id: null` triggers a fresh
+server-minted id. A `remove` must name the item `id`: without one it is refused
+(`record.remove_without_id`) and nothing is written. To empty the component in every
+language, send `clear`. See [Value item](value_item.md) for every action.
 
 ---
 

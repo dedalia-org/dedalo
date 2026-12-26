@@ -32,6 +32,7 @@ import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { conformImportData, unwrapDedaloData } from '../../src/core/tools/import_data.ts';
 import type { ToolActionContext, ToolResponse } from '../../src/core/tools/module.ts';
 import { toolExportGetExportGrid } from '../../tools/tool_export/server/tool_export.ts';
+import { exportFrontierIdentity } from '../helpers/export_frontier_identity.ts';
 
 const SECTION = 'test3';
 const MAIN = 'test52'; // component_input_text — the framed main
@@ -39,6 +40,7 @@ const FRAME = 'zzdf1'; // the synthetic component_dataframe slot of MAIN
 const FRAME_TLD = 'zzdf';
 const FRAMED_ID = 916000; // the record with a frame
 const FRAMELESS_ID = 916001; // its frameless twin (column-minting pin)
+const SHARED_ID = 916002; // frames of two mains in one slot
 
 let principal!: Principal;
 
@@ -180,6 +182,51 @@ describe('dedalo_raw: the dataframe slot is its own column', () => {
 		// minted, but empty — a column set that depended on the data would make
 		// two runs of the same export produce different files.
 		expect(cellOf(rows, FRAMELESS_ID, frame.i)).toBeUndefined();
+	});
+
+	test('RDA-633: a frame of a main the caller holds no grant on is withheld from the slot', async () => {
+		// test17: a second main of test3 whose frames share the slot
+		const HIDDEN = 'test17';
+		const hiddenFrame = { ...frameItems[0], id: 2, section_id: '28', main_component_tipo: HIDDEN };
+		const identity = exportFrontierIdentity('raw export shared slot', 916100);
+		const readable = [SECTION, MAIN, FRAME].map((tipo) => ({
+			sectionTipo: SECTION,
+			tipo,
+			level: 1,
+		}));
+		await sql.unsafe('DELETE FROM matrix_test WHERE section_tipo = $1 AND section_id = $2', [
+			SECTION,
+			SHARED_ID,
+		]);
+		await identity.install(readable, readable);
+		const system = principal;
+		try {
+			await insertScratchRecord(SHARED_ID, {
+				[FRAME]: [...frameItems, hiddenFrame],
+				test101: [identity.filterLocator('test101', identity.myProject)],
+			});
+			const slot = async (): Promise<unknown> => {
+				const { columns, rows } = await rawExport([SHARED_ID]);
+				const cell = cellOf(rows, SHARED_ID, columnOf(columns, `${SECTION}_${FRAME}`).i);
+				return JSON.parse(cell as string).dedalo_data;
+			};
+			expect(await slot(), 'FLOOR: both are stored').toEqual([...frameItems, hiddenFrame]);
+			principal = identity.scoped;
+			expect(await slot()).toEqual(frameItems);
+			// the grant is what decides
+			await identity.setScopedGrants([
+				...readable,
+				{ sectionTipo: SECTION, tipo: HIDDEN, level: 1 },
+			]);
+			expect(await slot()).toEqual([...frameItems, hiddenFrame]);
+		} finally {
+			principal = system;
+			await identity.remove(false);
+			await sql.unsafe('DELETE FROM matrix_test WHERE section_tipo = $1 AND section_id = $2', [
+				SECTION,
+				SHARED_ID,
+			]);
+		}
 	});
 
 	test('the frame cell RE-IMPORTS: unwrap + conform reproduce the stored locators', async () => {

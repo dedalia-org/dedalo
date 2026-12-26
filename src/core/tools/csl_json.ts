@@ -117,17 +117,57 @@ export function cslScalar(value: unknown): string | null {
 	return null;
 }
 
+/** The text parts of a CSL name, in display order (CSL 1.0.2, names). */
+const CSL_NAME_PARTS = [
+	'given',
+	'dropping-particle',
+	'non-dropping-particle',
+	'family',
+	'suffix',
+] as const;
+/** Every key of a CSL name the reader knows: its texts, and how they are formatted or sorted. */
+const CSL_NAME_KEYS: ReadonlySet<string> = new Set([
+	...CSL_NAME_PARTS,
+	'literal',
+	'comma-suffix',
+	'static-ordering',
+	'parse-names',
+]);
+
+/** One more part of a name: "d'" and "al-" touch what follows, every other part takes a space. */
+function appendNamePart(name: string, part: string): string {
+	if (name === '' || part === '') return name + part;
+	return /['’-]$/.test(name) ? name + part : `${name} ${part}`;
+}
+
 /**
- * ONE CSL name as display text (PHP zotero_name_to_name): `literal` (an
- * institution), else "given family" — trimmed, so a name with one part does not
- * keep PHP's stray space. A name with neither is null (nothing to store).
+ * ONE CSL name as display text: `literal` (an institution), else its parts in
+ * order — "Vincent van Gogh", "Martin Luther King Jr." (", Jr." when the source
+ * says `comma-suffix`). Zotero writes a particle and a suffix apart from the
+ * family name; PHP's zotero_name_to_name read `given` and `family` alone and
+ * stored another name (RDA-910). Each part is trimmed, so a name with one part
+ * keeps no stray space. A name with none is null (nothing to store).
  */
 function cslName(name: unknown): string | null {
 	if (!isJsonObject(name)) return null;
 	const literal = namePart(name.literal);
 	if (literal !== '') return literal;
-	const full = `${namePart(name.given)} ${namePart(name.family)}`.trim();
-	return full === '' ? null : full;
+	const suffix = namePart(name.suffix);
+	const main = CSL_NAME_PARTS.filter((part) => part !== 'suffix')
+		.map((part) => namePart(name[part]))
+		.reduce(appendNamePart, '');
+	if (main === '') return null;
+	if (suffix === '') return main;
+	return name['comma-suffix'] === true ? `${main}, ${suffix}` : `${main} ${suffix}`;
+}
+
+/** The keys of a name list that hold a text the reader does not know: reported, never lost in silence. */
+export function cslUnreadNameParts(value: unknown): string[] {
+	const names = Array.isArray(value) ? value.filter(isJsonObject) : [];
+	const unread = names.flatMap((name) =>
+		Object.keys(name).filter((key) => !CSL_NAME_KEYS.has(key) && namePart(name[key]) !== ''),
+	);
+	return [...new Set(unread)];
 }
 
 /** One name part as trimmed text ('' when absent or not a scalar). */
@@ -170,17 +210,34 @@ function datePart(value: unknown): number | null {
 	return Number.parseInt(text.trim(), 10);
 }
 
-/** `[year, month?, day?]` → a dd_date bound, or null when the year is not an integer. */
-function boundOf(parts: unknown): CslDdDate | null {
-	if (!Array.isArray(parts)) return null;
-	const year = datePart(parts[0]);
-	if (year === null) return null;
-	const bound: CslDdDate = { year };
-	const month = datePart(parts[1]);
-	const day = datePart(parts[2]);
-	if (month !== null) bound.month = month;
-	if (day !== null) bound.day = day;
-	return bound;
+/** Whether a date part says nothing (absent, null or blank) — not a part that cannot be read. */
+function isAbsentPart(value: unknown): boolean {
+	return value === undefined || value === null || cslScalar(value)?.trim() === '';
+}
+
+/**
+ * `[year, month?, day?]` → a dd_date bound, or why not. A month or day that is WRITTEN but is no
+ * integer ("June"), or a day with no month, refuses the date: storing the rest would report a less
+ * exact date as imported.
+ */
+function boundOf(parts: unknown, which: string): CslDdDate | CslRefusal {
+	const [rawYear, rawMonth, rawDay] = Array.isArray(parts) ? parts : [];
+	const year = datePart(rawYear);
+	if (year === null) return { refusal: `${which} has no integer year` };
+	const rest = monthAndDay(rawMonth, rawDay);
+	return rest === null
+		? { refusal: `${which} has a month or a day that is not a number` }
+		: { year, ...rest };
+}
+
+/** The written month and day (absent ones left out), or null when one cannot be read. */
+function monthAndDay(rawMonth: unknown, rawDay: unknown): Omit<CslDdDate, 'year'> | null {
+	if (isAbsentPart(rawDay) && isAbsentPart(rawMonth)) return {};
+	const month = datePart(rawMonth);
+	if (month === null) return null;
+	if (isAbsentPart(rawDay)) return { month };
+	const day = datePart(rawDay);
+	return day === null ? null : { month, day };
 }
 
 /** A clock time `H:MM` / `H:MM:SS` (Zotero's time-of-day re-use of `season`). */
@@ -209,8 +266,8 @@ function applyEnd(
 	rangeAllowed: boolean,
 ): CslRefusal | null {
 	if (parts.length < 2) return null;
-	const end = boundOf(parts[1]);
-	if (end === null) return { refusal: 'the date range end has no integer year' };
+	const end = boundOf(parts[1], 'the date range end');
+	if ('refusal' in end) return end;
 	if (rangeAllowed) outcome.item.end = end;
 	else outcome.notices.push('the date range end was not imported — the target date is not a range');
 	return null;
@@ -242,15 +299,42 @@ function textDateRefusal(value: unknown): CslRefusal {
 	};
 }
 
+/** The keys of a date object that are read; any other says something about the date. */
+const DATE_KEYS_READ: ReadonlySet<string> = new Set(['date-parts', 'season']);
+
+/** Whether a date key says something: `circa: false`, 0 and blanks say nothing. */
+function saysSomething(value: unknown): boolean {
+	if (value === undefined || value === null || value === false) return false;
+	const text = cslScalar(value)?.trim().toLowerCase();
+	return text === undefined || !['', '0', 'false'].includes(text);
+}
+
+/**
+ * One notice per qualifier the date component cannot hold (RDA-1436): `circa` makes the
+ * date approximate, `literal` / `raw` give it in words. The date is stored without it.
+ */
+function unreadDateNotices(value: Record<string, unknown>): string[] {
+	const keys = Object.keys(value).filter(
+		(key) => !DATE_KEYS_READ.has(key) && saysSomething(value[key]),
+	);
+	return keys.map((key) => {
+		if (key === 'circa') {
+			return "the date is approximate ('circa') — it was imported as an exact date";
+		}
+		const text = cslScalar(value[key]);
+		return `the date's '${key}'${text === null ? '' : ` ('${text}')`} was not imported`;
+	});
+}
+
 /** A `date-parts` date: start, season-as-time, end. */
 function datePartsDate(
 	value: Record<string, unknown>,
 	rangeAllowed: boolean,
 ): CslDateOutcome | CslRefusal {
 	const parts = value['date-parts'] as unknown[];
-	const start = boundOf(parts[0]);
-	if (start === null) return { refusal: 'the date has no integer year in "date-parts"' };
-	const outcome: CslDateOutcome = { item: { start }, notices: [] };
+	const start = boundOf(parts[0], 'the date');
+	if ('refusal' in start) return start;
+	const outcome: CslDateOutcome = { item: { start }, notices: unreadDateNotices(value) };
 	const seasonNotice = applySeason(start, value.season);
 	if (seasonNotice !== null) outcome.notices.push(seasonNotice);
 	return applyEnd(outcome, parts, rangeAllowed) ?? outcome;

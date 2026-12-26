@@ -44,12 +44,14 @@
  * are ontology-derived; it imports ONLY the two event channels, so it stays a
  * near-leaf module any cache owner can import without cycles.
  *
- * SINGLE-WRITER SEMANTICS (2026-07-11 cutover, PHP engine retired): all
- * invalidation here is in-process, and this TS engine is the only writer —
- * every ontology/registry/record write flows through the two channels above,
- * so in-process invalidation is COMPLETE. A hypothetical out-of-band DB write
- * (manual psql surgery) still requires a restart, as on any single-process
- * cache. (The coexistence-era DEC-20 restart rule and the tools-registry TTL
+ * SEVERAL PROCESSES, ONE DATABASE. The engine is the one writer, but not always one
+ * process: a stand-alone MCP server, a repo script (scripts/*.ts) and a diffusion
+ * runner each hold their own copy of every cache here. Every invalidation of the two
+ * channels above is also announced to the other processes (db/cache_channel.ts,
+ * Postgres LISTEN/NOTIFY), which replay it through the same channels
+ * (section_record/cache_relay.ts, RDA-1445): a peer is stale for the milliseconds a
+ * notice takes. A (re)connected listener clears everything, because what it missed
+ * is lost. Nothing announces an out-of-band DB write (manual psql): restart. (The coexistence-era DEC-20 restart rule and the tools-registry TTL
  * are deleted; rewrite/COEXISTENCE.md history.)
  */
 
@@ -108,11 +110,22 @@ class BoundedDataCache<K, V> extends Map<K, V> {
  * that must never be evicted does not belong here. createOntologyCache is NOT
  * bounded this way: it hosts such state (observer subscriptions, dedup sets),
  * and its memos are capped at the memo doors.
+ *
+ * The WHOLE cache is dropped when notices of other processes may have been missed
+ * (save_event.ts clearSectionDataCaches); `onReset` is for an owner that keeps a
+ * generation of its own beside the Map (security_cache.ts).
  */
 export function createDataCache<K, V>(
 	onSectionData: (cache: Map<K, V>, sectionTipo: string) => void,
+	onReset?: () => void,
 ): Map<K, V> {
 	const cache: Map<K, V> = new BoundedDataCache<K, V>();
-	registerSectionDataListener((sectionTipo) => onSectionData(cache, sectionTipo));
+	registerSectionDataListener(
+		(sectionTipo) => onSectionData(cache, sectionTipo),
+		() => {
+			cache.clear();
+			onReset?.();
+		},
+	);
 	return cache;
 }

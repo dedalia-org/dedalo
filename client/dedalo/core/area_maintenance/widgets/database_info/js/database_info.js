@@ -203,7 +203,6 @@ database_info.prototype.analyze_db = async function() {
 
 	// API worker call
 	const api_response = await data_manager.request({
-		use_worker	: true,
 		body		: {
 			dd_api			: 'dd_area_maintenance_api',
 			action			: 'widget_request',
@@ -246,7 +245,6 @@ database_info.prototype.analyze_db = async function() {
 database_info.prototype.analyze_statistics = async function() {
 
 	const api_response = await data_manager.request({
-		use_worker	: true,
 		body		: {
 			dd_api			: 'dd_area_maintenance_api',
 			action			: 'widget_request',
@@ -278,8 +276,7 @@ database_info.prototype.analyze_statistics = async function() {
 * (rebuild_db_indexes, rebuild_db_functions, rebuild_db_constraints) when only
 * one asset category needs attention.
 *
-* The operation is routed through a dedicated web worker and carries a 1-hour
-* timeout; it must never be called on the main thread.
+* The request carries a 1-hour timeout.
 *
 * @returns {Promise<Object>} api_response — standard dd_area_maintenance_api response.
 *   api_response.result is truthy on success.
@@ -288,7 +285,6 @@ database_info.prototype.recreate_db_assets = async function() {
 
 	// API worker call
 	const api_response = await data_manager.request({
-		use_worker	: true,
 		body		: {
 			dd_api			: 'dd_area_maintenance_api',
 			action			: 'widget_request',
@@ -319,7 +315,7 @@ database_info.prototype.recreate_db_assets = async function() {
 * first (DDL: store tables, sync functions/triggers, indexes, legacy
 * cleanups), then this. Idempotent; later writes stay in sync via triggers.
 *
-* Routed through a web worker with a 1-hour timeout: the two INSERT…SELECT
+* Sent with a 1-hour timeout: the two INSERT…SELECT
 * sweeps walk every content table (minutes on multi-GB databases).
 *
 * @returns {Promise<Object>} api_response — standard dd_area_maintenance_api response.
@@ -329,7 +325,6 @@ database_info.prototype.backfill_search_stores = async function() {
 
 	// API worker call
 	const api_response = await data_manager.request({
-		use_worker	: true,
 		body		: {
 			dd_api			: 'dd_area_maintenance_api',
 			action			: 'widget_request',
@@ -361,7 +356,7 @@ database_info.prototype.backfill_search_stores = async function() {
 * tables only, which is much faster and carries lower risk for production databases.
 *
 * A 5-hour timeout is used because full index rebuilds on datasets with millions
-* of rows can take hours; the operation is routed through a web worker.
+* of rows can take hours.
 *
 * @param {string|Array} [tables] - Table name or array of table names to scope
 *   the rebuild.  Pass an empty string, null, or undefined to rebuild all indexes.
@@ -383,7 +378,6 @@ database_info.prototype.rebuild_db_indexes = async function( tables ) {
 
 	// API worker call
 	const api_response = await data_manager.request({
-		use_worker	: true,
 		body		: {
 			dd_api			: 'dd_area_maintenance_api',
 			action			: 'widget_request',
@@ -421,7 +415,6 @@ database_info.prototype.rebuild_db_functions = async function() {
 
 	// API worker call
 	const api_response = await data_manager.request({
-		use_worker	: true,
 		body		: {
 			dd_api			: 'dd_area_maintenance_api',
 			action			: 'widget_request',
@@ -460,7 +453,6 @@ database_info.prototype.rebuild_db_constraints = async function() {
 
 	// API worker call
 	const api_response = await data_manager.request({
-		use_worker	: true,
 		body		: {
 			dd_api			: 'dd_area_maintenance_api',
 			action			: 'widget_request',
@@ -504,7 +496,6 @@ database_info.prototype.optimize_tables = async function(tables) {
 
 	// API worker call
 	const api_response = await data_manager.request({
-		use_worker	: true,
 		body		: {
 			dd_api			: 'dd_area_maintenance_api',
 			action			: 'widget_request',
@@ -553,7 +544,6 @@ database_info.prototype.consolidate_tables = async function(tables) {
 
 	// API worker call
 	const api_response = await data_manager.request({
-		use_worker	: true,
 		body		: {
 			dd_api			: 'dd_area_maintenance_api',
 			action			: 'widget_request',
@@ -599,7 +589,6 @@ database_info.prototype.rebuild_user_stats = async function(users) {
 
 	// API worker call
 	const api_response = await data_manager.request({
-		use_worker	: true,
 		body		: {
 			dd_api			: 'dd_area_maintenance_api',
 			action			: 'widget_request',

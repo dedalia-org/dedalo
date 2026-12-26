@@ -151,11 +151,22 @@ describe('nothing switches a check off for everyone', () => {
 		expect(neutral[3]).toBe('  # shellcheck shell=bash');
 		expect(neutral.slice(4, 6)).toEqual(source.split('\n').slice(4, 6));
 		expect(neutral.join('\n')).not.toMatch(/^\s*#\s*shellcheck\s[^#]*disable=/m);
-		// what is banked is what the directives HIDE (neutralised minus real), per code they name
-		expect(suppressedCounts(source, { SC2086: 1 }, { SC2086: 4, SC2034: 1, SC2155: 9 })).toEqual({
+		// what is banked is what the directives HIDE (neutralised minus real), per code FOUND
+		expect(suppressedCounts(source, { SC2086: 1 }, { SC2086: 4, SC2034: 1 })).toEqual({
 			'suppressed:SC2086': 3,
 			'suppressed:SC2034': 1,
 		});
+		// …however the directive spells it: `all`, a range, a bare number (RDA-221)
+		for (const spelled of ['all', 'SC2000-SC2999', '2086', 'sc2086']) {
+			const directive = `# shellcheck disable=${spelled} # the flags are one constant list\necho $1\n`;
+			expect(suppressedCounts(directive, {}, { SC2086: 1 }), spelled).toEqual({
+				'suppressed:SC2086': 1,
+			});
+		}
+		// a script with no directive hides nothing
+		expect(suppressedCounts('echo $1\n', {}, { SC2086: 1 })).not.toHaveProperty([
+			'suppressed:SC2086',
+		]);
 	});
 });
 

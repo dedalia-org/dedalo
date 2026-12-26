@@ -10,15 +10,29 @@
 // The census entry that remains for this file is a FALSE POSITIVE: the token is
 // `libx264`, the ffmpeg H.264 encoder, not a tipo. `libx` is not an install TLD.
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from 'node:fs';
 import { config } from '../../src/config/config.ts';
 import { AUDIO_TR_QUALITY, mediaTypeOf } from '../../src/core/concepts/media.ts';
+import { untouchedPathOf } from '../../src/core/concepts/untouched_path.ts';
 import { updateMatrixKeysData } from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { resolveAvBuildSource } from '../../src/core/media/av_versions.ts';
 import { probeStreams } from '../../src/core/media/engine/ffmpeg.ts';
 import { getDimensions, resolveMagick } from '../../src/core/media/engine/imagemagick.ts';
 import { runBinary } from '../../src/core/media/engine/spawn.ts';
+import {
+	removeSectionMediaFiles,
+	restoreDeletedSectionMediaFiles,
+} from '../../src/core/media/file_ops.ts';
 import { addFile, sanitizeSegment, stagingDir } from '../../src/core/media/ingest/add_file.ts';
 import {
 	fireMediaIngestEvent,
@@ -36,8 +50,18 @@ import {
 	buildMediaLocation,
 	type MediaIdentity,
 	type MediaPathOptions,
+	withCurrentOriginal,
 } from '../../src/core/media/path.ts';
+import { resolveMasterSource } from '../../src/core/media/processing.ts';
+import { resolveMediaToolContext } from '../../src/core/media/tool_support.ts';
+import { fragmentLocation } from '../../src/core/media/tools/fragment.ts';
+import {
+	ensureAudioQuality,
+	ensureTranscribableAudio,
+	transcribableAudioLocation,
+} from '../../src/core/media/tools/transcription.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
+import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
 import { mustGet } from '../helpers/assert.ts';
@@ -981,5 +1005,326 @@ describe('job manager (supervised, capped, cancellable)', () => {
 		expect(mgr.stop(rec.id)).toBe(true);
 		await new Promise((r) => setTimeout(r, 20));
 		expect(mgr.status(rec.id)!.status).toBe('stopped');
+	});
+});
+
+// RDA-081 / RDA-082 — one class: a derivative built from, or left over from, a replaced
+// original. A record holds ONE original; everything is built from it, and nothing built
+// from the previous one stays as a version of it.
+describe('a replaced av original', () => {
+	/** A real clip whose LENGTH tells the recordings apart: 1 s = the old one, 3 s = the new. */
+	async function clip(target: string, seconds: number): Promise<void> {
+		mkdirSync(target.slice(0, target.lastIndexOf('/')), { recursive: true });
+		await runBinary(
+			[
+				config.media.binaries.ffmpeg,
+				...['-y', '-f', 'lavfi', '-i', `testsrc=duration=${seconds}:size=64x48:rate=10`],
+				...['-f', 'lavfi', '-i', 'anullsrc=r=16000:cl=mono', '-t', String(seconds)],
+				...['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', target],
+			],
+			{ nice: false },
+		);
+	}
+	const secondsOf = async (path: string): Promise<number> =>
+		Math.round(Number((await probeStreams(path))?.streams?.[0]?.duration));
+	const at = (id: MediaIdentity, quality: string, extension: string, opts = pathOpts): string =>
+		buildMediaLocation(av, id, quality, extension, opts).absolutePath;
+	async function upload(
+		id: MediaIdentity,
+		extension: string,
+		seconds: number,
+		opts: typeof pathOpts = pathOpts,
+	) {
+		const tmpName = `rda_${id.sectionId}.${extension}`;
+		await clip(`${stagingDir(USER_ID, 'kdav', ROOT)}/${tmpName}`, seconds);
+		return processUploadedFile({
+			spec: av,
+			identity: id,
+			pathOpts: opts,
+			userId: USER_ID,
+			keyDir: 'kdav',
+			tmpName,
+			extension,
+		});
+	}
+
+	test.if(HAVE_FFMPEG)(
+		'a leftover .mp4 beside the current .mov is never the source (records written before)',
+		async () => {
+			const id: MediaIdentity = { ...avIdentity, sectionId: 81 };
+			await clip(at(id, av.originalQuality, 'mp4'), 1);
+			await clip(at(id, av.originalQuality, 'mov'), 3);
+			const current = withCurrentOriginal(pathOpts, { original_normalized_name: 'x_81.mov' });
+			for (const source of [
+				resolveMasterSource(av, id, current),
+				resolveAvBuildSource(av, id, current, '720', null),
+			]) {
+				expect(source).toBe(at(id, av.originalQuality, 'mov'));
+			}
+			await ensureTranscribableAudio(av, id, current);
+			await ensureAudioQuality(av, id, current);
+			expect(await secondsOf(transcribableAudioLocation(av, id, current).absolutePath)).toBe(3);
+			expect(await secondsOf(at(id, 'audio', av.defaultExtension))).toBe(3);
+			// the cue names a file that is gone → the tier's own file is still found
+			rmSync(at(id, av.originalQuality, 'mov'));
+			expect(resolveMasterSource(av, id, current)).toBe(at(id, av.originalQuality, 'mp4'));
+		},
+	);
+
+	test.if(HAVE_FFMPEG)(
+		'the upload names the audio tracks of another language, in the reader’s language (RDA-772)',
+		async () => {
+			const uploadTracks = async (sectionId: number, languages: string[]) => {
+				const tmpName = `tracks_${sectionId}.mov`;
+				const target = `${stagingDir(USER_ID, 'kdav', ROOT)}/${tmpName}`;
+				mkdirSync(target.slice(0, target.lastIndexOf('/')), { recursive: true });
+				const clipMade = await runBinary([
+					config.media.binaries.ffmpeg,
+					...['-y', '-f', 'lavfi', '-i', 'testsrc=duration=1:size=64x48:rate=10'],
+					...['-f', 'lavfi', '-i', 'anullsrc=r=16000:cl=mono', '-t', '1', '-map', '0:v'],
+					...languages.flatMap(() => ['-map', '1:a']),
+					...languages.flatMap((lang, n) => [`-metadata:s:a:${n}`, `language=${lang}`]),
+					...['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', target],
+				]);
+				expect(clipMade.exitCode).toBe(0);
+				const identity: MediaIdentity = { ...avIdentity, sectionId };
+				const staged = { userId: USER_ID, keyDir: 'kdav', tmpName, extension: 'mov' };
+				const result = await processUploadedFile({ spec: av, identity, pathOpts, ...staged });
+				mustGet(result.releaseBuildClaim, 'claim release')(); // the transcode is not started here
+				return result;
+			};
+			await runWithRequestLangs({ applicationLang: 'lg-spa', dataLang: 'lg-spa' }, async () => {
+				const interpreted = await uploadTracks(986, ['spa', 'eng', 'fra']);
+				expect(interpreted.notices).toEqual([
+					'Pistas de audio en un idioma distinto del primero declarado, no mezcladas en las versiones web y conservadas en el archivo original: 2.',
+				]);
+				expect(interpreted.derivativeErrors).toEqual([]);
+				expect((await uploadTracks(987, ['spa', 'und', 'spa'])).notices).toEqual([]);
+				// the first track declares nothing: the two languages after it are still two
+				const untagged = await uploadTracks(988, ['und', 'spa', 'eng']);
+				expect(untagged.notices).toHaveLength(1);
+				expect(untagged.notices?.[0]).toEndWith(': 1.');
+			});
+		},
+	);
+
+	test('one original per record, except where the rendition coexists by rule (pdf)', () => {
+		const pdf = mustGet(mediaTypeOf('component_pdf'), 'component_pdf spec');
+		const survivorsOf = (spec: typeof av, sectionId: number, before: string, next: string) => {
+			const stated = withCurrentOriginal(pathOpts, { original_normalized_name: `x.${before}` });
+			const id: MediaIdentity = { ...avIdentity, sectionId };
+			const place = (extension: string) =>
+				buildMediaLocation(spec, id, spec.originalQuality, extension, pathOpts).absolutePath;
+			mkdirSync(place(before).slice(0, place(before).lastIndexOf('/')), { recursive: true });
+			writeFileSync(place(before), 'previous');
+			const dir = stagingDir(USER_ID, 'kdone', ROOT);
+			mkdirSync(dir, { recursive: true });
+			writeFileSync(`${dir}/one.${next}`, 'new');
+			const staged = { userId: USER_ID, keyDir: 'kdone', tmpName: `one.${next}`, extension: next };
+			addFile({ spec, identity: id, pathOpts: stated, ...staged });
+			return [before, next].filter((extension) => existsSync(place(extension)));
+		};
+		expect(survivorsOf(image, 83, 'tif', 'jpg')).toEqual(['jpg']);
+		expect(survivorsOf(image, 84, 'jpg', 'tif')).toEqual(['tif']);
+		expect(survivorsOf(pdf, 85, 'doc', 'pdf')).toEqual(['doc', 'pdf']);
+		// RDA-1742: a type taken off the accepted uploads, that only the record still names
+		expect(survivorsOf(image, 89, 'rawx', 'jpg')).toEqual(['jpg']);
+	});
+
+	test('the tool context states the current original from the stored record', async () => {
+		const sectionId = await scratchRecord();
+		const table = mustGet(await getMatrixTableFromTipo(CUE_SECTION), 'test3 matrix table');
+		const value = [{ id: 1, original_normalized_name: 'any.mov', files_info: [] }];
+		await updateMatrixKeysData(table, CUE_SECTION, sectionId, [
+			{ column: 'media', key: avIdentity.componentTipo, value },
+		]);
+		const ctx = await resolveMediaToolContext({
+			tipo: avIdentity.componentTipo,
+			section_tipo: CUE_SECTION,
+			section_id: sectionId,
+		});
+		expect(ctx.pathOpts.currentOriginalExtension).toBe('mov');
+	});
+
+	test.if(HAVE_FFMPEG)(
+		'a previous original of a type no longer accepted is replaced like any other (RDA-1742)',
+		async () => {
+			const id: MediaIdentity = { ...avIdentity, sectionId: 8101 };
+			await clip(at(id, '720', av.defaultExtension), 1);
+			const old = at(id, av.originalQuality, 'rawx');
+			mkdirSync(old.slice(0, old.lastIndexOf('/')), { recursive: true });
+			writeFileSync(old, 'previous recording');
+			const untouched = untouchedPathOf(old); // its pre-conform copy, whole
+			writeFileSync(untouched, 'previous recording');
+			const stated = withCurrentOriginal(pathOpts, { original_normalized_name: 'x.rawx' });
+			const result = await upload(id, 'mp4', 1, stated);
+			mustGet(result.releaseBuildClaim, 'claim release')();
+			expect(existsSync(at(id, av.originalQuality, 'mp4'))).toBe(true);
+			expect(existsSync(old)).toBe(false);
+			expect(existsSync(untouched)).toBe(false);
+			expect(existsSync(at(id, '720', av.defaultExtension))).toBe(false);
+			expect(result.notices.join(' ')).toContain('720');
+		},
+	);
+
+	test.if(HAVE_FFMPEG)(
+		'the new original retires the old one and every version built from it',
+		async () => {
+			const id: MediaIdentity = { ...avIdentity, sectionId: 82 };
+			// A FIRST original supersedes nothing: a tier uploaded ahead of it stays.
+			await clip(at(id, '720', av.defaultExtension), 1);
+			const first = await upload(id, 'mp4', 1);
+			mustGet(first.releaseBuildClaim, 'claim release')();
+			expect(existsSync(at(id, '720', av.defaultExtension))).toBe(true);
+			expect(first.notices).toEqual([]);
+			// what the previous recording left behind
+			await clip(at(id, av.defaultQuality, av.defaultExtension), 1);
+			await ensureAudioQuality(av, id, pathOpts);
+			await ensureTranscribableAudio(av, id, pathOpts);
+			const clips = [av.defaultQuality, '720'].map(
+				(quality) => fragmentLocation(av, id, quality, '4', 'mp4', pathOpts).absolutePath,
+			);
+			for (const path of clips) await clip(path, 1);
+
+			const second = await upload(id, 'mov', 3);
+			try {
+				expect(second.derivativeErrors).toEqual([]);
+				expect(existsSync(at(id, av.originalQuality, 'mov'))).toBe(true);
+				for (const gone of [
+					at(id, av.originalQuality, 'mp4'),
+					at(id, '720', av.defaultExtension),
+					at(id, 'audio', av.defaultExtension),
+					transcribableAudioLocation(av, id, pathOpts).absolutePath,
+					...clips, // still served under fragments/ (RDA-281)
+				]) {
+					expect(existsSync(gone), gone).toBe(false);
+				}
+				// Recoverable, and tagged as a file-level retirement: an undelete of the
+				// record never puts the superseded original back beside the current one.
+				const original = at(id, av.originalQuality, 'mp4');
+				const deleted = readdirSync(`${original.slice(0, original.lastIndexOf('/'))}/deleted`);
+				expect(deleted).toHaveLength(1);
+				expect(deleted[0]).toMatch(/_ftest3_82\.mp4$/);
+				// The version nothing rebuilds by itself is named; the playable one stays.
+				expect(second.notices.join(' ')).toContain('720');
+				expect(existsSync(at(id, av.defaultQuality, av.defaultExtension))).toBe(true);
+				expect(second.filesInfo.map((entry) => entry.quality)).not.toContain('audio');
+				// While the upload holds the component no door may extract the audio…
+				await expect(ensureAudioQuality(av, id, pathOpts)).rejects.toMatchObject({
+					code: 'media.build_running',
+				});
+			} finally {
+				mustGet(second.releaseBuildClaim, 'claim release')();
+			}
+			// …and afterwards it is the new recording's.
+			await ensureAudioQuality(av, id, pathOpts);
+			expect(await secondsOf(at(id, 'audio', av.defaultExtension))).toBe(3);
+
+			// Delete the record and undelete it: the CURRENT original comes back, the one it
+			// replaced stays in deleted/ (both moved within one minute).
+			const media = { [id.componentTipo]: [{ id: 1, files_info: [] }] };
+			const scoped = { mediaRoot: ROOT };
+			await removeSectionMediaFiles(id.sectionTipo, id.sectionId, media, scoped);
+			expect(existsSync(at(id, av.originalQuality, 'mov'))).toBe(false);
+			await restoreDeletedSectionMediaFiles(id.sectionTipo, id.sectionId, media, scoped);
+			expect(await secondsOf(at(id, av.originalQuality, 'mov'))).toBe(3);
+			for (const [quality, extension] of [
+				[av.originalQuality, 'mp4'],
+				['720', av.defaultExtension],
+			] as const) {
+				expect(existsSync(at(id, quality, extension)), quality).toBe(false);
+			}
+		},
+		60_000,
+	);
+
+	// Root removes a file from any folder: the case needs an ordinary account.
+	test.if(HAVE_FFMPEG && process.getuid?.() !== 0)(
+		'RDA-1577: a clip that cannot be removed is reported; the new original is indexed and converted',
+		async () => {
+			const id: MediaIdentity = { ...avIdentity, sectionId: 89 };
+			mustGet((await upload(id, 'mp4', 1)).releaseBuildClaim, 'claim release')();
+			const stuck = fragmentLocation(av, id, av.defaultQuality, '4', 'mp4', pathOpts).absolutePath;
+			await clip(stuck, 1);
+			// the folders before and after the stuck one: its refusal must not keep their clips
+			const others = av.qualities
+				.filter((quality) => quality !== av.defaultQuality)
+				.map((quality) => fragmentLocation(av, id, quality, '4', 'mp4', pathOpts).absolutePath);
+			for (const other of others) await clip(other, 1);
+			const folder = stuck.slice(0, stuck.lastIndexOf('/'));
+			chmodSync(folder, 0o500);
+			try {
+				const second = await upload(id, 'mov', 1);
+				mustGet(second.releaseBuildClaim, 'claim release')();
+				expect(second.derivativeErrors).toHaveLength(1);
+				expect(second.derivativeErrors[0]).toContain('removing the clips');
+				expect(existsSync(stuck)).toBe(true); // CONTROL: the folder did refuse
+				expect(others.length).toBeGreaterThan(3);
+				for (const other of others) expect(existsSync(other), other).toBe(false);
+				expect(second.derivativeErrors[0]).not.toContain(ROOT);
+				expect(second.filesInfo.map((entry) => `${entry.quality}.${entry.extension}`)).toContain(
+					`${av.originalQuality}.mov`,
+				);
+				expect(second.startTranscode).not.toBeNull();
+			} finally {
+				chmodSync(folder, 0o700);
+			}
+		},
+		60_000,
+	);
+
+	test.if(HAVE_FFMPEG)(
+		'RDA-1577: audio tracks that cannot be read are reported; the new original is indexed and converted',
+		async () => {
+			const id: MediaIdentity = { ...avIdentity, sectionId: 90 };
+			const realSpawn = Bun.spawn;
+			let refused = 0;
+			const spawn = spyOn(Bun, 'spawn').mockImplementation(((
+				argv: string[],
+				options: Parameters<typeof Bun.spawn>[1],
+			) => {
+				// the first question is the upload's own; the posterframe asks again
+				if (argv.includes('-codecs') && refused === 0) {
+					refused++;
+					throw new Error('spawn refused');
+				}
+				return realSpawn(argv, options);
+			}) as typeof Bun.spawn);
+			try {
+				const uploaded = await upload(id, 'mov', 1);
+				mustGet(uploaded.releaseBuildClaim, 'claim release')();
+				expect(refused).toBe(1); // CONTROL: the step did fail
+				expect(uploaded.derivativeErrors).toHaveLength(1);
+				expect(uploaded.derivativeErrors[0]).toContain('reading the audio tracks');
+				expect(uploaded.filesInfo.map((entry) => `${entry.quality}.${entry.extension}`)).toContain(
+					`${av.originalQuality}.mov`,
+				);
+				expect(uploaded.startTranscode).not.toBeNull();
+			} finally {
+				spawn.mockRestore();
+			}
+		},
+		60_000,
+	);
+
+	test.if(HAVE_FFMPEG)('a deleted record leaves no transcription audio behind', async () => {
+		const sectionId = await scratchRecord();
+		const media = { [avIdentity.componentTipo]: [{ id: 1, files_info: [] }] };
+		const ctx = await resolveMediaToolContext({
+			tipo: avIdentity.componentTipo,
+			section_tipo: CUE_SECTION,
+			section_id: sectionId,
+		});
+		const opts = { ...ctx.pathOpts, mediaRoot: ROOT };
+		await clip(at(ctx.identity, av.originalQuality, 'mp4', opts), 1);
+		await ensureTranscribableAudio(av, ctx.identity, opts);
+		const wav = transcribableAudioLocation(av, ctx.identity, opts).absolutePath;
+		expect(existsSync(wav)).toBe(true);
+		const outcome = await removeSectionMediaFiles(CUE_SECTION, sectionId, media, {
+			mediaRoot: ROOT,
+		});
+		expect(outcome.errors).toEqual([]);
+		expect(outcome.files).toHaveLength(1);
+		expect(existsSync(wav)).toBe(false);
 	});
 });

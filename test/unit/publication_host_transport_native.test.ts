@@ -408,6 +408,41 @@ describe('the unix socket on this machine', () => {
 		expect(state.authorizations.at(-1)).toBe(`Bearer ${BEARER}`);
 	});
 
+	test('RDA-782: an agent silent past Bun’s own idle limit is waited for: the deadline is the only one', async () => {
+		// A child process, because Bun reads that limit once, at start. 1 s there ends a default
+		// fetch in 4 to 8 s; the 5 minutes of a real run end a rules apply that is still going.
+		const path = join(dir, 'silent.sock');
+		const silent = Bun.serve({
+			unix: path,
+			// The agent's own setting (host_agent boot.ts): Bun's 10 s default, coarser on Linux,
+			// would end the wait from the server's side. Cast: the unix options omit the key.
+			idleTimeout: 0 as unknown as undefined,
+			fetch: async () => {
+				await Bun.sleep(9_000);
+				return Response.json({ status: 'late' });
+			},
+		});
+		const dial = `
+			const { dialAgent } = await import(${JSON.stringify(join(import.meta.dir, '../../src/core/publication_host/transport.ts'))});
+			const host = ${JSON.stringify(record({ kind: 'unix', socket: path }))};
+			const res = await dialAgent(host, null, { method: 'GET', path: '/v1/status', timeoutMs: 20000 }, null);
+			console.log('ANSWER ' + res.text);`;
+		try {
+			const child = Bun.spawn([process.execPath, '-e', dial], {
+				env: { ...process.env, BUN_CONFIG_HTTP_IDLE_TIMEOUT: '1' },
+				stdout: 'pipe',
+				stderr: 'pipe',
+			});
+			const [out, err] = await Promise.all([
+				new Response(child.stdout).text(),
+				new Response(child.stderr).text(),
+			]);
+			expect(out, err).toContain('ANSWER {"status":"late"}');
+		} finally {
+			silent.stop(true);
+		}
+	}, 30_000);
+
 	/** A live agent socket at `path`; the dial must be refused socket_perms with no request. */
 	async function refusedAt(path: string): Promise<void> {
 		const squatter = Bun.serve({ unix: path, fetch: agentHandler });

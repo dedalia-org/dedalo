@@ -23,16 +23,17 @@ import type { EmitRow } from '../concepts/emit_row.ts';
 import type { GoverningDdo } from '../concepts/governing_ddo.ts';
 import type { Rqo } from '../concepts/rqo.ts';
 import type { Sqo } from '../concepts/sqo.ts';
-import type { MatrixRecord } from '../db/matrix.ts';
-import { readMatrixRecordBatch } from '../db/matrix.ts';
+import type { MatrixJsonbColumn, MatrixRecord } from '../db/matrix.ts';
 import { memoizedReadMatrixRecord, seedRecordMemo } from '../db/record_memo.ts';
 import { getMatrixTableFromTipo } from '../ontology/resolver.ts';
 import type { ElementNodeRegistry } from '../relations/element_registry.ts';
 import type { EmissionContext } from '../resolve/component_data.ts';
+import { buildDdInfoChain, ddInfoMemoOf, emittedItemHasValue } from '../resolve/dd_info.ts';
 import type { StructureContextEntry } from '../resolve/structure_context.ts';
 import { runSearch, type SearchStatementOptions } from '../search/search_statement.ts';
 import { buildSearchSql } from '../search/sql_assembler.ts';
 import type { Principal } from '../security/permissions.ts';
+import { hydrateRecords } from './record_hydration.ts';
 
 /**
  * One matched row. `section_tipo`/`section_id` are the envelope + record
@@ -101,6 +102,8 @@ export interface SectionReadSource {
 		principal?: Principal,
 		readFloor?: ReadonlySet<string>,
 		statement?: SearchStatementOptions,
+		/** The jsonb columns the page's cells show (page_columns.ts); absent = all. */
+		columns?: readonly MatrixJsonbColumn[],
 	): Promise<SectionRow[]>;
 	count(
 		sqo: Sqo,
@@ -129,41 +132,14 @@ export interface SectionReadSource {
 }
 
 /**
- * Whether one emitted entry carries real content. An entry with a `value` face
- * must have it non-null/non-empty (a 'self' ddo resolved against a section it
- * doesn't belong to yields empty/null values); an entry with no `value` face
- * (locator-shaped) counts as filled. Mirrors the v6 PHP guard shape
- * (`common::get_subdatum` `$is_filled_value`).
- */
-function entryFilled(entry: unknown): boolean {
-	if (entry === null || entry === undefined || entry === '') return false;
-	if (typeof entry === 'object') {
-		const value = (entry as { value?: unknown }).value;
-		if (value === undefined) return true;
-		return value !== null && value !== '';
-	}
-	return true;
-}
-
-/** Whether an emitted data item resolved a REAL value (entries or the
- * lang-fallback face) — the WC-052 ddinfo suppression predicate. */
-function emittedItemHasValue(item: object): boolean {
-	const { entries, fallback_value } = item as {
-		entries?: unknown[];
-		fallback_value?: unknown[];
-	};
-	return (entries ?? []).some(entryFilled) || (fallback_value ?? []).some(entryFilled);
-}
-
-/**
  * The default matrix read source — the ordinary section path (buildSearchSql →
  * rows, readMatrixRecord → record, the standard direct-child ddo emit loop).
  * Behavior-identical to the pre-seam readSectionRows / count code.
  */
 export const matrixReadSource: SectionReadSource = {
-	async getRows(sqo, principal, readFloor, statement) {
-		// idsOnly: the page's records are batch-hydrated below with the FULL
-		// projection (::text twins included, which the search SELECT lacks), so
+	async getRows(sqo, principal, readFloor, statement, columns) {
+		// idsOnly: the page's records are batch-hydrated below, with the columns the
+		// page shows, weighed on the request budget (record_hydration.ts), so
 		// fetching the ten wide jsonb columns here would be paid twice.
 		const built = await buildSearchSql(sqo, {
 			principal,
@@ -185,7 +161,7 @@ export const matrixReadSource: SectionReadSource = {
 		}
 		for (const [sectionTipo, ids] of idsBySection) {
 			const table = (await getMatrixTableFromTipo(sectionTipo)) ?? 'matrix';
-			const records = await readMatrixRecordBatch(table, sectionTipo, ids);
+			const records = await hydrateRecords(table, sectionTipo, ids, columns);
 			for (const row of rows) {
 				if (row.section_tipo === sectionTipo) row.raw = records.get(row.section_id) ?? null;
 			}
@@ -249,11 +225,14 @@ export const matrixReadSource: SectionReadSource = {
 					.slice(emittedStart)
 					.some((item) => emittedItemHasValue(item as object));
 				if (componentHasValue) {
-					const { buildDdInfoChain } = await import('../resolve/dd_info.ts');
 					// withHierarchyLabel=false: the rows breadcrumb ends at the root
 					// TERM (byte-diffed vs the oracle) — the trailing registry label
 					// belongs to the portal-cell ddinfo only.
-					const chain = await buildDdInfoChain(row.section_tipo, row.section_id, lang, false);
+					const chain = await buildDdInfoChain(row.section_tipo, row.section_id, lang, {
+						withHierarchyLabel: false,
+						targetServed: true, // the value above
+						memo: ddInfoMemoOf(emission),
+					});
 					const ddInfoItem = {
 						tipo: 'ddinfo',
 						section_id: row.section_id,

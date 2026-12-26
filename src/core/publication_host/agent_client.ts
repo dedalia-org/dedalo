@@ -57,6 +57,7 @@ import {
 	RegistryError,
 } from './registry.ts';
 import { ANY_RELEASE_ID } from './release_id.ts';
+import { pairingKey } from './same_pairing.ts';
 import { readHostToken, SecretError } from './secrets.ts';
 import {
 	AGENT_QUERY_GRAMMAR,
@@ -88,8 +89,12 @@ export const AGENT_TIMEOUTS_MS = Object.freeze({
 	// gives up on an apply that is still running. Gate: publication_host_timeout_nesting.
 	rules: 730_000,
 	rules_map: 1_430_000,
-	rollback: 120_000,
-	install: 900_000,
+	// The target is tried on the side first, then up to two restarts are proved healthy
+	// (host_agent releases/install.ts INSTALL_TIMING_MS). Gate: the same.
+	rollback: 600_000,
+	// The bundle's whole upload (host_agent util/body.ts BUNDLE_BODY_MS, 15 min), then the work of a
+	// rollback: a deadline equal to the upload's failed a push that then went live (RDA-1603). Gate: the same.
+	install: 1_500_000,
 	media: 60_000,
 });
 
@@ -230,16 +235,12 @@ const SERVERS: ReadonlySet<string> = new Set(['apache', 'nginx']);
 const MEDIA_MODES: ReadonlySet<string> = new Set(['shared', 'copy', 'none']);
 
 /**
- * READ PROOFS: host name → proofKey (registry fingerprint + address) its /health proved.
+ * READ PROOFS: host name → pairingKey (registry fingerprint + address) its /health proved.
  * Process state about a fixed registry entry — no user, session or language. Success only;
  * deleted on transport failure, 401, status-fingerprint mismatch, any failed proof, and
  * forgetPairing. Mutations never consult it.
  */
 const provenPairings = new Map<string, string>();
-
-function proofKey(host: PublicationHostRecord): string {
-	return JSON.stringify([host.fingerprint, host.address]);
-}
 
 interface Command {
 	name: string;
@@ -302,6 +303,15 @@ function assertMapRequest(name: string, req: RulesMapInput, actor: string): void
 	if (req.text.length === 0) throw refuse(name, 'rules.map', 'the map text is empty');
 }
 
+function assertReleaseId(name: string, command: string, releaseId: string): void {
+	if (AGENT_RELEASE_ID.test(releaseId)) return;
+	throw refuse(
+		name,
+		command,
+		'the release id must be <version>_<digest7> or <version>_<digest7>-unreleased',
+	);
+}
+
 function assertInstallRequest(
 	name: string,
 	api: string,
@@ -311,13 +321,7 @@ function assertInstallRequest(
 ): void {
 	assertApi(name, 'release.install', api);
 	assertActor(name, 'release.install', actor);
-	if (!AGENT_RELEASE_ID.test(releaseId)) {
-		throw refuse(
-			name,
-			'release.install',
-			'the release id must be <version>_<digest7> or <version>_<digest7>-unreleased',
-		);
-	}
+	assertReleaseId(name, 'release.install', releaseId);
 	if (!SHA256_HEX.test(sha256))
 		throw refuse(name, 'release.install', 'the bundle sha256 must be 64 lowercase hex');
 }
@@ -463,7 +467,7 @@ async function provePairing(host: PublicationHostRecord): Promise<string> {
 			'the agent at its address published another fingerprint (another instance, another token, or no proof)',
 		);
 	}
-	provenPairings.set(host.name, proofKey(host));
+	provenPairings.set(host.name, pairingKey(host));
 	return token;
 }
 
@@ -474,7 +478,7 @@ export async function proveHostPairing(host: PublicationHostRecord): Promise<voi
 
 /** Whether THIS process holds a read proof for the host's CURRENT fingerprint + address. */
 export function pairingProved(host: PublicationHostRecord): boolean {
-	return provenPairings.get(host.name) === proofKey(host);
+	return provenPairings.get(host.name) === pairingKey(host);
 }
 
 /** Make the next read of `name` re-prove (correctness never depends on calling it). */
@@ -825,14 +829,20 @@ export async function hostRollbackRelease(
 	name: string,
 	api: AgentApi,
 	actor: string,
+	/** The release the operator saw serving: the agent refuses when another one serves now. */
+	from: string | null = null,
 ): Promise<{ from: string; to: string }> {
 	assertApi(name, 'release.rollback', api);
 	assertActor(name, 'release.rollback', actor);
+	if (from !== null) assertReleaseId(name, 'release.rollback', from);
 	const host = requireHost(name);
 	const answer = await mutateCall(
 		host,
 		command('release.rollback', 'POST', `/v1/releases/${api}/rollback`, {
-			headers: { [AGENT_ACTOR_HEADER]: actor },
+			headers: {
+				[AGENT_ACTOR_HEADER]: actor,
+				...(from === null ? {} : { 'x-current-release': from }),
+			},
 			timeoutMs: AGENT_TIMEOUTS_MS.rollback,
 		}),
 	);

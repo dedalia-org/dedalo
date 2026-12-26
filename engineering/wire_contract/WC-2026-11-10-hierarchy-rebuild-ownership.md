@@ -109,3 +109,49 @@ root-only — no own `<tld>0/1/2`, no model root; the control ends `ok` with `er
 verdict text, `error_taxonomy_tripwire` B1/B2 entries for `hierarchy_state.ts` lowered.
 No parity fixture records `generate_virtual_section`, `inspect_hierarchy` or a registry
 delete: no re-harvest.
+
+## Addendum 2026-12-23 — *Activate / repair* has an admission too (SEC7-022, RDA-244/248/347)
+
+- `inspect_hierarchy` also answers `repair: {allowed, reason}`; `rebuild.reason` and `repair.reason` may be
+  `requires_admin`. Both come from `hierarchyActionsFor`, the predicate the write door asks, so the panel
+  and the door give one answer.
+- Rule: a rebuild needs a global administrator. A repair needs one too when the TLD already has an ontology,
+  unless the caller may write `<tld>1` and `<tld>2` (level 2). A TLD with no ontology yet is open to whoever
+  may write the record. Refusal: `perm.denied`, nothing written.
+- The repair is judged on the registry row it LOCKED, never before: a save in flight that changes the TLD
+  decides. A caller who may not repair a hierarchy that is already usable gets `applied: []`.
+- Closes, for non-administrators, the residual "a TLD is claimed by the first row that declares it".
+
+Gate: `sec7_wave2_tm_ontology_acl_native`; client `test_tool_hierarchy` (`paint_repair_policy`).
+
+## Addendum 2026-12-24 — kept terms, root's grant, a failed grant (RDA-1767, RDA-929, RDA-1602)
+
+- **Repair rule, completed.** Deleting a hierarchy removes its ontology and keeps its terms, so "no ontology
+  yet" is not "nothing there". `repair` is allowed to a non-administrator when `<tld>1` and `<tld>2` neither
+  exist in the ontology nor hold a record in any table; otherwise only with level 2 on them. The former rule
+  gave the caller's profile level 2 on the kept terms, over a stored level 0.
+- **Provisioning by root grants no profile.** It used to write level 2 on the new sections to the profile
+  root's user record points at — in a fresh installation the stock *User* profile, shared by ordinary users.
+  Root needs no grant. `applied` carries one more line: `no user profile was given access to <tld>1 and
+  <tld>2: set it in Profiles`. Any other user's grant is unchanged.
+- **A failed grant is reported.** It is still non-fatal (`ok: true`), and `ensureHierarchy` returns it in
+  `warnings`; before, the message was dropped. The installer and *Install hierarchies* print those warnings.
+  `tool_hierarchy.generate_virtual_section` answers them as `data.errors` of the success (the key is absent when
+  there is none), and its panel prints them.
+
+Gate: `sec7_wave2_tm_ontology_acl_native` (RDA-1767), `hierarchy_rebuild_scope_native` G12, G12b and G14.
+
+## Addendum 2026-12-24 (2) — the access root's profile already holds is reported (RDA-929, owner ruling b)
+
+The engine cannot tell a grant that provisioning by root wrote before this version from one an administrator set,
+so it changes none and names them. `add_hierarchy` `get_value` has one more key:
+
+`root_profile_grants: { profile: { section_tipo: 'dd234', section_id, label }, users, hierarchies: [{ tld, label, section_tipos }] } | null`
+
+- `profile`: the profile root's user record names now; `users`: how many other users have it.
+- `hierarchies`: each registered hierarchy (`hierarchy1`, active or not) on whose `<tld>1` or `<tld>2` that profile
+  has a level 2 entry, for the section or an element of it. Levels 1 and 3 are not listed: provisioning wrote 2.
+- `null`: root has no profile, or the read failed (logged `root_profile_grants_read_failed`). `hierarchies: []`: none.
+
+Labels: `root_profile_grants`, `root_profile_grants_info` (`${profile}`, `${users}`).
+Gate: `hierarchy_rebuild_scope_native` G15 (nothing written; levels and foreign sections left out).

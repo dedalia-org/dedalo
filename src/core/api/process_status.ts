@@ -30,21 +30,33 @@
  * tool or import run). Every maintenance-lane job is owner-mandatory (RCX-140);
  * only an UNOWNED media-lane job is open to any session, and its frames carry
  * operational shape only (progress, state), never record data.
+ * THE RIGHT IS ASKED AGAIN BEFORE EVERY FRAME (RDA-121, job_stream.ts
+ * createSessionValidator — the one rule of both job wires): a dead session or a
+ * maintenance mode that began ends the stream on the typed refusal frame, with nothing
+ * of the job. This wire has no `reconnect` hand-over: its clients (common.js
+ * update_process_status and the tools that read it themselves) take the end of the
+ * stream as the end of the job, so it lives as long as job, session and client do.
  */
 
 import type { Rqo } from '../concepts/rqo.ts';
 import { ok } from '../errors/convert.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { reportDegraded } from '../errors/swallow.ts';
 import { type JobStatusFrame, mediaJobs } from '../media/jobs.ts';
 import type { Principal } from '../security/permissions.ts';
 import {
+	createSessionValidator,
 	encodeSseChunk,
 	JOB_ID_PATTERN,
 	mayStreamJob,
+	readerIsBehind,
+	refusalFrame,
 	SSE_HEADERS,
+	type StreamRefusal,
 	terminalStream,
 } from './job_stream.ts';
 import { type ApiResult, streamResult } from './response.ts';
+import { jobStreamSlots } from './stream_slots.ts';
 
 /**
  * Reduce the client-supplied pfile (PHP: a filename relative to the process
@@ -77,64 +89,137 @@ function frameFor(id: string, pfile: string): JobStatusFrame | Record<string, un
 	};
 }
 
+/** One poll stream's inputs. */
+interface PollPlan {
+	readonly id: string;
+	readonly pfile: string;
+	readonly updateRate: number;
+	readonly sessionRefusal: () => StreamRefusal | null;
+	/** The client left: the stream was cancelled or its request aborted. */
+	readonly gone: () => boolean;
+}
+
+/** The frame of one tick: the caller's refusal, or the job's current state. */
+function pollFrame(plan: PollPlan): Record<string, unknown> {
+	const refusal = plan.sessionRefusal();
+	return refusal === null
+		? { ...frameFor(plan.id, plan.pfile) }
+		: { ...refusalFrame(plan.id, refusal), pid: null, pfile: plan.pfile };
+}
+
 /**
- * The dispatch handler body (auth/CSRF already enforced by dispatchRqo).
- * Emits one frame immediately, then every `update_rate` ms until the job is
- * terminal or the client disconnects (stream cancel).
+ * Push a frame per tick until a terminal one, or until the client is gone. A progress
+ * frame is skipped while the client has not taken the last one (readerIsBehind): the
+ * next tick sends the state of then.
  */
-export function getUtilsProcessStatus(rqo: Rqo, principal: Principal): ApiResult {
-	const body = rqo as unknown as { update_rate?: unknown };
-	const options = (rqo.options ?? {}) as { pid?: unknown; pfile?: unknown };
+async function pushFrames(
+	controller: ReadableStreamDefaultController<Uint8Array>,
+	plan: PollPlan,
+): Promise<void> {
+	while (!plan.gone()) {
+		const frame = pollFrame(plan);
+		const last = frame.is_running !== true;
+		try {
+			if (last || !readerIsBehind(controller)) controller.enqueue(encodeSseChunk(frame));
+		} catch {
+			// swallow:cleanup client went away mid-enqueue; stream ends cleanly
+			return;
+		}
+		if (last) return;
+		await Bun.sleep(plan.updateRate);
+	}
+}
+
+/** The one terminal frame of a request that names no job this caller may follow. */
+function errorStream(
+	pfile: string,
+	msg: string,
+	{ errors }: { errors: string[] },
+): { terminal: ApiResult } {
+	return {
+		terminal: terminalStream({
+			pid: null,
+			pfile,
+			is_running: false,
+			data: { msg },
+			errors,
+			total_time: 0,
+		}),
+	};
+}
+
+/** The job a poll asks for, or the terminal frame that refuses it. */
+function polledJob(
+	options: { pid?: unknown; pfile?: unknown },
+	principal: Principal,
+): { id: string; pfile: string } | { terminal: ApiResult } {
 	const pfile = typeof options.pfile === 'string' ? options.pfile : '';
 	if (pfile === '' || options.pid === undefined || options.pid === null) {
 		// PHP: 'Error: pfile and pid are mandatory' — as a terminal SSE frame.
-		return terminalStream({
-			pid: null,
-			pfile,
-			is_running: false,
-			data: { msg: 'Error: pfile and pid are mandatory' },
+		return errorStream(pfile, 'Error: pfile and pid are mandatory', {
 			errors: ['Error: pfile and pid are mandatory'],
-			total_time: 0,
 		});
 	}
 	const id = jobIdFromPfile(pfile);
-	if (id === null) {
-		return terminalStream({
-			pid: null,
-			pfile,
-			is_running: false,
-			data: { msg: 'Error: invalid pfile' },
-			errors: ['invalid pfile'],
-			total_time: 0,
-		});
-	}
+	if (id === null) return errorStream(pfile, 'Error: invalid pfile', { errors: ['invalid pfile'] });
 	// Ownership (fail-closed): refuse BEFORE the first frame, and answer exactly as
 	// a missing job would — no existence oracle for another user's job id.
 	const record = mediaJobs.status(id);
 	if (record !== null && !mayStreamJob(record, principal)) {
-		return terminalStream({
-			pid: null,
-			pfile,
-			is_running: false,
-			data: { msg: `Error: process '${pfile}' not found` },
+		return errorStream(pfile, `Error: process '${pfile}' not found`, {
 			errors: ['process file not found'],
-			total_time: 0,
 		});
 	}
-	const updateRate = clampUpdateRate(body.update_rate);
+	return { id, pfile };
+}
+
+/**
+ * The dispatch handler body (auth/CSRF already enforced by dispatchRqo).
+ * Emits one frame immediately, then every `update_rate` ms until the job is
+ * terminal, the caller loses the right to it, or the client disconnects.
+ */
+export function getUtilsProcessStatus(
+	rqo: Rqo,
+	principal: Principal,
+	caller: PollCaller = {},
+): ApiResult {
+	const options = (rqo.options ?? {}) as { pid?: unknown; pfile?: unknown; snapshot?: unknown };
+	const job = polledJob(options, principal);
+	if ('terminal' in job) return job.terminal;
+	// One frame and no slot: a job that ended (or is unknown), and a client past the cap.
+	const now = frameFor(job.id, job.pfile);
+	if (options.snapshot === true || now.is_running !== true) return terminalStream({ ...now });
+	return pollStream({ ...job, updateRate: clampUpdateRate(rqo.update_rate) }, principal, caller);
+}
+
+/** Whose stream it is: what is asked again before every frame. */
+interface PollCaller {
+	sessionToken?: string | null;
+	clientSignal?: AbortSignal;
+}
+
+/** The stream of an admitted poll. */
+function pollStream(
+	job: Pick<PollPlan, 'id' | 'pfile' | 'updateRate'>,
+	principal: Principal,
+	caller: PollCaller,
+): ApiResult {
+	const release = jobStreamSlots.admit(principal.userId);
 	let cancelled = false;
+	const plan: PollPlan = {
+		...job,
+		sessionRefusal: createSessionValidator(principal, caller.sessionToken ?? null),
+		gone: () => cancelled || caller.clientSignal?.aborted === true,
+	};
 	const stream = new ReadableStream<Uint8Array>({
 		async start(controller) {
 			try {
-				while (!cancelled) {
-					const frame = frameFor(id, pfile);
-					controller.enqueue(encodeSseChunk(frame as unknown as Record<string, unknown>));
-					if ((frame as { is_running: boolean }).is_running !== true) break;
-					await Bun.sleep(updateRate);
-				}
-			} catch {
-				// swallow:cleanup client went away mid-enqueue; stream ends cleanly
+				await pushFrames(controller, plan);
+			} catch (error) {
+				// A check that cannot be made fails closed: no frame, the stream ends.
+				reportDegraded('job_stream', 'session_check_failed', error);
 			}
+			release();
 			try {
 				controller.close();
 			} catch {
@@ -143,6 +228,7 @@ export function getUtilsProcessStatus(rqo: Rqo, principal: Principal): ApiResult
 		},
 		cancel() {
 			cancelled = true;
+			release();
 		},
 	});
 	return streamResult(stream, { ...SSE_HEADERS });

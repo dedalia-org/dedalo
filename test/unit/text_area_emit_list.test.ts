@@ -58,6 +58,21 @@ describe('text_area list emit — tag→img before truncation', () => {
 		expect(value.replace(/<.*?>/g, '').length).toBeLessThanOrEqual(130);
 	});
 
+	test('a pasted picture never hides the words after it, and a cut source says so (RDA-664)', async () => {
+		const picture = `<img src="data:image/png;base64,${'A'.repeat(40_000)}">`;
+		const served = async (value: string) =>
+			((await transform([{ value }])) as { value: string }[])[0]?.value ?? '';
+		const short = await served(`<p>${picture}zz after the picture</p>`);
+		expect(short).toContain('zz after the picture');
+		expect(short.length).toBeLessThan(1_000); // the bytes do not travel in a list row
+		expect(short).not.toContain('...'); // nothing was left out
+		// markup alone passes the cap: the text after it is lost, so the preview is marked
+		const heavy = await served(`<p>zz start${'<b></b>'.repeat(5_000)}zz end</p>`);
+		expect(heavy).toContain('zz start');
+		expect(heavy).not.toContain('zz end');
+		expect(heavy).toContain('...');
+	});
+
 	test('non-list mode and non-string/empty values pass through unchanged', async () => {
 		const items = [{ value: '[geo-n-1--data:[1]:data]' }];
 		expect(await transform(items, 'edit')).toBe(items);

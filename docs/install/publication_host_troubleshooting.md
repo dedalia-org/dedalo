@@ -276,7 +276,8 @@ them, or give them to root by hand.
 *code shared with other instances*. Another install on this server runs the same agent code or
 Bun. Each install's services run root's own copy of that code and Bun, so after the update the
 other install keeps running its copy of the old code until its `provision apply` runs; a
-restart alone does not change it. Let init update them too (it runs each one's `provision
+restart alone does not change it. The question comes again in the next run when a run put a new Bun in
+place and stopped before its restart. Let init update them too (it runs each one's `provision
 apply`, which copies the new code for it and restarts its agent), or do it yourself (the
 default).
 
@@ -297,7 +298,7 @@ dedalo_pubhost`) and rename or remove it yourself.
 
 #### `account.v2_group` {#init-account-v2-group}
 
-*create the group museum_org_api*: the v2 group, which reads `v2.env`
+*create the group museum_org_api*: the v2 account's own group
 ([accounts](publication_host_concepts.md#who-owns-and-runs-what)).
 
 #### `account.agent_user` {#init-account-agent-user}
@@ -436,7 +437,11 @@ when v1 reaches MariaDB over TCP.
 
 #### `selinux.media_access` {#init-selinux-media-access}
 
-The web server reads the media only when they are labelled for it. On a local filesystem the
+The web server reads the media only when they are labelled for it. A directory that already has
+a label the web server reads, such as `httpd_sys_rw_content_t` or `public_content_t` (a tree shared
+with Samba, NFS or FTP), is listed as already right and stays as it is. For a label init does not
+know, it says so, prints the `sesearch` command that answers it, and recommends to leave the label
+alone. On a local filesystem the
 answer labels the media root (it asks you to type `yes`, and init records
 `media.selinux_label: true`); on a network mount the recommended answer is the mount option,
 the alternative a boolean for every mount of that kind
@@ -553,7 +558,9 @@ again.
 
 *enable …*: the Apache modules the include needs (`a2enmod`). On RHEL, Rocky and Alma it
 stops, naming the `LoadModule` line commented out in `/etc/httpd/conf.modules.d/`, or
-`dnf install mod_ssl`: init never edits those files.
+`dnf install mod_ssl`: init never edits those files. When a later step stops the run, the modules
+stay enabled and a new run goes on from there. The list of what to undo then holds the
+`a2dismod` line that disables them.
 
 #### `web.nginx_map` {#init-web-nginx-map}
 
@@ -637,7 +644,9 @@ named …*: a numbered choice; replacing asks for a typed `yes`); without a term
 stops until you answer `--decide pair.engine=replace`. A pairing an earlier run recorded is
 listed as *recorded, not verified by this run*: the work system can remove a host without telling
 it, so if the panel no longer lists the host, answer `--decide pair.engine=replace` to pair it
-again. The same agent registered under another name
+again. When the service token is no longer the one that pairing used, or `--pair-name` gives
+another name, init pairs again, and asks as above when the work system already holds the name.
+The same agent registered under another name
 prints the `remove` and `add` commands. See
 [pairing, done by init](publication_host_one_machine.md#pairing-on-one-machine).
 
@@ -728,8 +737,13 @@ be read or is not a declaration: each problem is named by its field. Correct it 
 
 *an earlier run did not finish*: the journal shows a change that began and did not end (a
 power cut, a `kill`). Run init again with `-- --resume`. When resume itself stops (*matches
-neither the shown nor the written bytes*), the named file was changed in between: compare it
-with the backup the line names, put it right by hand and run init again.
+neither the shown nor the written bytes*), the named file was changed in between. Compare it
+with the backup the line names, then close the stopped run in one of two ways:
+
+- put the file right by hand, run init again with `-- --resume` on a terminal and answer yes to
+  *Is it right as it stands?*. init tests it with the web server, reloads, and keeps your file; or
+- put the backup back with the `cat` command the line prints, run init again with
+  `-- --resume`, and make your change after it.
 
 #### `refused.answer` {#init-refused-answer}
 
@@ -872,7 +886,8 @@ museum_org check` (or `apply`), never `bun run provision` from the agent's code 
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| `systemctl status` says *Start request repeated too quickly* | the service failed 5 times in 300 seconds | read `journalctl -u dedalo-publication-host-museum_org --since -2min -o cat` (or the v2 unit), fix the cause it names, then `systemctl reset-failed` and `systemctl restart` the unit |
+| `systemctl status` says *Start request repeated too quickly* | the service failed 5 times in a short time: 300 seconds for the agent, 40 for the v2 API | read `journalctl -u dedalo-publication-host-museum_org --since -2min -o cat` (or the v2 unit) and fix the cause it names. For the agent, then `systemctl reset-failed` and `systemctl restart` the unit. The v2 API needs no reset: 40 seconds after the first failure a restart is accepted again, also the one the agent makes when you push or roll back a release |
+| `provision apply` says API v2 *has two different environment files* | the host was moved from the old place of `v2.env`, and another `v2.env` was already in the new one | compare both as root, keep the right content in `/etc/dedalo_publication_host/museum_org/v2.env`, remove the old file, and apply again ([the move](publication_host_operations.md#a-host-of-v700-beta10-or-earlier)) |
 | the agent's journal says the audit trail can be opened for writing without `O_APPEND` | the audit log lost its append-only attribute: a restored or copied state root, or a filesystem without it | `lsattr /home/museum.org/dedalo/audit/audit.jsonl` must show `a`; run `provision apply museum_org` again on ext4 or xfs |
 | the agent's journal says `STATE_ROOT` "belongs to another instance" | `state_root` names another instance's tree | give this instance its own state root (step 2) |
 | the agent's journal says its socket or address "is already accepting connections" | another agent already serves this instance or that address | stop the other agent; two instances never share a `listen` port |
@@ -926,17 +941,20 @@ museum_org check` (or `apply`), never `bun run provision` from the agent's code 
 | unreachable, or did not answer in time | the agent is down, the firewall blocks the port, the address changed, or a proxy is in the way | check the agent's service, the firewall and `NO_PROXY`; nothing was applied |
 | <a id="panel-reachable-group"></a>**Reachable** is *BLOCKED* on one machine, and its detail says *this running Dédalo is not in the group … that may open the agent's socket* | init added the account that runs Dédalo to the group of the agent's socket, but the Dédalo that is running was started before that. A process keeps the groups it was started with; so does a shell, or a `tmux` or `screen` session, opened earlier, and everything started from it | restart Dédalo from its service (`systemctl restart dedalo-ts@<instance>`), or, when you start it by hand, stop it, log out and in again, check that `id` names the group, and start it. Without logging in again: `sg <group> -c` followed by your start command in quotes |
 | **Media mount** is *BLOCKED* with `absent` or `pub_unreadable` | the agent's account cannot reach the media directory (`absent`: it is missing, or a directory above it keeps the agent out, for example a home of mode `0750`), or cannot list its publication markers (`pub_unreadable`: the directory `.publication/pub` is there and the agent may not read it). A host nothing was published to yet has no such directory and is not blocked: its row reads *OK* `nothing_published_yet` | on the publication host, run init again: [`account.media_access`](#init-account-media-access) names the directory and prints the `setfacl` lines that grant it. For a network mount that is missing, mount it |
-| **Media mount** is *BLOCKED* with `no_markers_of_<n>:…` or `store_not_seen:…` | shared media: the work system has published `<n>` records (or already has its `.publication` directory) and the publication host sees none of it under its media directory, so every published file answers 404. After the colon: `root_not_a_mount` means nothing is mounted at the media directory, and the agent reads the empty directory the export is mounted on (on one machine, `media.root` is not the work system's media directory); `mount_without_the_store` means something is mounted there and it is not this work system's media; `mount_unknown` means the agent could not tell | on the publication host: `findmnt -T <media directory>` shows what is mounted there. Mount the work system's export (`mount -a`, after checking its `/etc/fstab` line), or correct `media.root` in the draft and run init again. *OK* `nothing_published_yet` is shown only when the work system has published nothing and the host sees nothing |
+| **Media mount** is *BLOCKED* with `no_markers_of_<n>:…` or `store_not_seen:…` | shared media: the work system has published `<n>` records (`1000_or_more` when there are more: it stops counting at 1000; or already has its `.publication` directory) and the publication host sees none of it under its media directory, so every published file answers 404. After the colon: `root_not_a_mount` means nothing is mounted at the media directory, and the agent reads the empty directory the export is mounted on (on one machine, `media.root` is not the work system's media directory); `mount_without_the_store` means something is mounted there and it is not this work system's media; `mount_unknown` means the agent could not tell | on the publication host: `findmnt -T <media directory>` shows what is mounted there. Mount the work system's export (`mount -a`, after checking its `/etc/fstab` line), or correct `media.root` in the draft and run init again. *OK* `nothing_published_yet` is shown only when the work system has published nothing and the host sees nothing |
 | **Media mount** is *UNKNOWN* with `work_store_unreadable` | the work system could not list its own `.publication/pub` directory, so it cannot say whether anything is published | on the work system, check the owner and mode of `<media>/.publication/pub`: the account that runs Dédalo writes it |
 | unreachable, on one machine, with the reason `socket_perms` | the work system refuses the agent's socket before connecting: its directory is writable by group or others, the socket or a directory above it is owned by an account other than root, the Dédalo user or the directory's owner, or it sits under a shared sticky directory such as `/tmp` | keep the socket where the provisioner puts it: the agent's runtime directory under `/run`. Never move it to `/tmp` or loosen a directory's mode |
 | Media rules green, but the site still serves unpublished files | the virtual host does not include the rules file | add the `IncludeOptional` line (step 9) and reload the web server |
+| **Apply media rules** fails with `reload_failed_rules_restored` or `reload_failed_web_server_down` | the web server of the publication host went down when it loaded the new rules, and the host put the rules that stood before back. With `reload_failed_rules_restored` it runs again; with `reload_failed_web_server_down` it does **not** run and the public site is offline | on the publication host, read why it stopped (`journalctl -u nginx`, or `apache2` or `httpd`), correct it and, when it is down, start it (`systemctl start nginx`). Then apply the rules again |
 | **Apply media rules** or **Push API releases** fails with *Interactive authentication required* or *Access denied* | the web server reload or the v2 restart was not authorised: `polkitd` is missing or older than 0.106, so it ignores the agent's rules file (`/etc/polkit-1/rules.d/60-dedalo-publication-host-museum_org.rules`) | install `polkitd` (Ubuntu 24.04 or Debian 12 and newer; see [Before you start](publication_host_manual.md#before-you-start)), check `systemctl is-active polkit`, then try again |
 | busy | another change is running on that host, or, on the work system, the pairing command or another panel action is editing the host list | try again when it finishes |
 | refused | the host refused the request, for example a failed configuration test | the message names the reason; the previous state is still active |
 | applying media rules fails | the web server's configuration test rejected the new include | the previous include is still active and nothing was reloaded; read the error and re-render the rules |
 | the media map is *not managed* (`map_unmanaged`) | the nginx host's declaration has no `"nginx_map": "conf_d"`: the map is placed by hand there | expected on such a host; the rules are applied without the map step. To let the panel push it, re-run `provision init` (or set the field and `apply`) |
 | the media map is refused: *a newer contribution* (`map_contribution_newer`) | this instance runs a newer Dédalo than the host's shared map renderer. Only this instance is refused: its previous map entry keeps being served, and the other instances on the host are not affected | run `provision apply` of this instance on the host: it upgrades the shared renderer |
-| the media map is refused: *rebind* (`map_envelope_rebind`) | this work system's media folder changed since the host first accepted its map | run `provision apply` of this instance on the host, then apply the rules again |
+| the media map is refused: *rebind* (`map_envelope_rebind`) | the host has the media folder it first accepted for this instance, the work system now sends another, and the declaration of the instance was not applied yet | run `provision apply` of this instance on the host. If it stops and names `media.url_dir` or `media.image_folder`, follow [media folders on nginx](publication_host_operations.md#media-folders-on-nginx), then apply the rules again |
+| the media map is refused: *undeclared folders* (`map_envelope_undeclared`) | the work system serves its media under other folders than the instance's declaration names (without the keys: `media` and `image`). The map in force was not changed | set `media.url_dir` (the work system's `DEDALO_MEDIA_DIR`) and `media.image_folder` in the declaration, run `provision apply` of this instance, then apply the rules again: [media folders on nginx](publication_host_operations.md#media-folders-on-nginx) |
+| `provision apply` stops with `media.url_dir: this host's media map is bound …` (or `media.image_folder`) | the host's media map already serves another folder for this instance than its declaration names. Nothing was written | add the key and value the message prints, and apply again. Only if the work system really moved: [media folders on nginx](publication_host_operations.md#media-folders-on-nginx) |
 | the media map is refused: *renderer missing* (`map_renderer_missing`) | the host's map service is not installed | run `provision apply` of this instance on the host |
 | **Host media map** is red with `none` or `drift` | nothing of this work system's map is loaded on that nginx host (`none`: never pushed, or the last push was rolled back), or another version of it is (`drift`) | **Apply media rules** pushes it. If it stays red, read `journalctl -u dedalo-pubhost-map` on the host |
 | **Host media map** is red with `agent_outdated` | that host's agent predates the host-wide map | update the agent's code on the host and `provision apply` |
@@ -955,7 +973,7 @@ museum_org check` (or `apply`), never `bun run provision` from the agent's code 
 | <a id="scratch-database-unreachable"></a>a v2 push fails with `scratch_database_unreachable` (the panel: *could not read a MariaDB database it is configured for*) | a database named for API v2 (`DB_NAMES` in its `v2.env`) does not exist yet on the publication host, or the public APIs' read-only account has no `SELECT` on it. The agent's journal names the database | nothing was switched. On the publication host, as a MariaDB administrator: ``CREATE DATABASE IF NOT EXISTS `web_museum` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;`` and, if the account lacks it, ``GRANT SELECT ON `web\_museum`.* TO 'museum_ro'@'localhost';``. Then press **Push API releases** again. The database starts empty; the work system fills it when it publishes |
 | a v2 install fails with `scratch_health_failed` | the new release did not answer healthy in its scratch copy | nothing was switched: the release that was current still serves. Read `journalctl -u 'dedalo-publication-api-v2-museum_org-scratch@*'` (often `v2.env`) and the agent's own journal, which gives the last answer of the health check; fix it, push again |
 | <a id="scratch-outside-band"></a>the agent's journal says *v2 scratch unit(s) that are no scratch slot of this instance are still listed*; the audit line of an install or rollback carries `scratch_left` | a scratch copy an agent from before the socket ruling started on a port (often one that failed and stays listed). The agent may stop its own four scratch slots only (`…-scratch@0` to `@3`, each on its own socket), so it leaves this one alone; the install goes on | as root, run `provision apply` for the instance: it stops every listed scratch copy of this v2 that is no slot and clears its failed state. By hand: `systemctl stop dedalo-publication-api-v2-museum_org-scratch@41234.service && systemctl reset-failed dedalo-publication-api-v2-museum_org-scratch@41234.service`, with the unit the journal names |
-| a v2 install fails with `scratch_stop_failed` | a scratch copy on one of the instance's own four ports could not be stopped (systemd or polkit refused, or the job hung). The install stops before it removes anything, so no release runs unseen | read the agent's journal for the unit and `systemctl status` of it; check that the polkit rule file is the one `provision apply` installed (`provision check`), then push again |
+| a v2 install fails with `scratch_stop_failed` | one of the instance's own four scratch copies (`…-scratch@0` to `@3`, each on its own socket) could not be stopped (systemd or polkit refused, or the job hung). The install stops before it removes anything, so no release runs unseen | read the agent's journal for the unit and `systemctl status` of it; check that the polkit rule file is the one `provision apply` installed (`provision check`), then push again |
 | a v2 install fails its health check (`health_failed`), with a previous release | the new release did not answer healthy after the switch | the previous release is `current` again and serving; the audit log names both releases |
 | a v2 install fails its health check (`health_failed`), on the first release (*there was no previous release*) | the first release did not answer healthy after the switch, and there was nothing to go back to | `current` was removed and v2 is not serving. Read `journalctl -u dedalo-publication-api-v2-museum_org` (often `v2.env`), fix it, and push again |
 | a v2 install fails with `rollback_unhealthy` | the new release failed its health check, and the previous one, put back, failed too: v2 may be down | read `journalctl -u dedalo-publication-api-v2-museum_org` and fix the service (often `v2.env`) |

@@ -62,6 +62,7 @@ import {
 import { releaseKindOfId } from '../../src/core/publication_host/release_id.ts';
 import { INSTALL_STAMP_PATH } from '../../src/core/update/install_stamp.ts';
 import { writePublicationManifest } from '../../src/core/update/publication_manifest.ts';
+import { answeredWithoutWaiting } from '../helpers/fifo_read.ts';
 
 const REPO = resolve(import.meta.dir, '../..');
 const scratch = mkdtempSync(join(realpathSync(tmpdir()), 'dd_pubhost_unrel_kit_'));
@@ -228,6 +229,48 @@ describe('the kit of an unreleased build', () => {
 			buildPanelKit('museum_org', draft(), seams(installed), ROOT_BUILD),
 		);
 		expect(stamped.reason).toBe('digest_mismatch');
+	});
+
+	// SEC7-050 / RDA-1528: the service runs with UMask=0007; a scratch its group could write let
+	// another process put code in the draft judge.
+	test('while it builds under umask 0007, nothing in the build tree is open to the group or to others', async () => {
+		const open: string[] = [];
+		let judged = 0;
+		const s = seams(tree, {
+			judge: async (agentDir) => {
+				judged++;
+				const build = join(s.backupRoot as string, API_BUILD_DIR);
+				const inside = readdirSync(build, { recursive: true }) as string[];
+				// the walk sees the kit's own source and the draft, or "none open" is blindness
+				expect(inside.some((rel) => rel.endsWith('/src/provision/init/draft_schema.ts'))).toBe(
+					true,
+				);
+				expect(existsSync(join(agentDir, '.kit_draft.json'))).toBe(true);
+				for (const rel of ['.', ...inside]) {
+					if (rel.split('/').includes('node_modules')) continue; // the installer's own modes, inside a 0700 directory
+					if ((statSync(join(build, rel)).mode & 0o077) !== 0) open.push(rel);
+				}
+				return { instance: 'museum_org', servesV1: false };
+			},
+		});
+		const before = process.umask(0o007);
+		try {
+			await buildPanelKit('museum_org', draft(), s, ROOT_BUILD);
+		} finally {
+			process.umask(before);
+		}
+		expect({ judged, open }).toEqual({ judged: 1, open: [] });
+	});
+
+	test('a FIFO in place of the kit sidecar is no cached kit, answered without waiting for a writer', async () => {
+		const s = seams(tree);
+		const kit = await buildPanelKit('museum_org', draft(), s, ROOT_BUILD);
+		const sidecar = join(dirname(kit.file), 'museum_org.json');
+		rmSync(sidecar);
+		expect(Bun.spawnSync(['mkfifo', sidecar]).exitCode).toBe(0);
+		expect(
+			await answeredWithoutWaiting(cachedPanelKit('museum_org', draft(), s), sidecar),
+		).toBeNull();
 	});
 
 	test('THE CALLER RULE: without allowUnreleased nothing is built or created', async () => {

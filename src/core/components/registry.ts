@@ -443,6 +443,53 @@ function mapItemValues(
 	return { items: out, changed };
 }
 
+/**
+ * A JSON item stored as the bare document (`{id, $and:[…]}`, an old search preset) with
+ * the document under `value`, the one place a reader looks and the save door takes
+ * (RDA-1774). An item that names `value`, or holds nothing but its identity, is itself. The
+ * item's identity is an integer `id` and an `lg-…` `lang`; any other is the document's own key.
+ */
+function wrappedJsonItem(item: unknown): unknown {
+	if (!isJsonObject(item) || Object.hasOwn(item, 'value')) return item;
+	const own = Object.entries(item).filter(isItemIdentity);
+	const document = Object.entries(item).filter((entry) => !isItemIdentity(entry));
+	if (document.length === 0) return item;
+	return { ...Object.fromEntries(own), value: Object.fromEntries(document) };
+}
+
+/** Is this key of a stored item its identity (the counter's id, a data language)? */
+function isItemIdentity([key, value]: [string, unknown]): boolean {
+	if (key === 'id') return value === null || isCounterId(value);
+	return key === 'lang' && typeof value === 'string' && value.startsWith('lg-');
+}
+
+/** A positive integer, as a number or spelled in plain decimal. */
+function isCounterId(value: unknown): boolean {
+	const id = Number(value);
+	return Number.isSafeInteger(id) && id > 0 && String(id) === String(value);
+}
+
+/** The regenerate of a JSON component: every document under `value`, a string one decoded. */
+function regenerateJsonItems(items: readonly unknown[]): RegenerateOutcome {
+	const wrapped = items.map(wrappedJsonItem);
+	const outcome = mapItemValues(
+		wrapped,
+		(value) => {
+			try {
+				return { value: JSON.parse(value) as unknown };
+			} catch {
+				// swallow:probe a string that is not JSON is refused by its item below
+				return null;
+			}
+		},
+		(id) =>
+			`item ${String(id ?? '?')} stores a string that is not JSON — not regenerated (check the value by hand)`,
+	);
+	if ('refused' in outcome) return outcome;
+	const changed = outcome.changed || wrapped.some((item, index) => item !== items[index]);
+	return { items: outcome.items, changed };
+}
+
 /** THE implementations of the `regenerate` facet (see RegenerateId). Pure. */
 const REGENERATE_IMPLEMENTATIONS: Readonly<
 	Record<RegenerateId, (items: readonly unknown[]) => RegenerateOutcome>
@@ -453,19 +500,7 @@ const REGENERATE_IMPLEMENTATIONS: Readonly<
 			(value) => ({ value: value.replace(LEGACY_TC, '[TC_$1.000_TC]') }),
 			() => 'unreachable',
 		),
-	json_string_decode: (items) =>
-		mapItemValues(
-			items,
-			(value) => {
-				try {
-					return { value: JSON.parse(value) as unknown };
-				} catch {
-					return null;
-				}
-			},
-			(id) =>
-				`item ${String(id ?? '?')} stores a string that is not JSON — not regenerated (check the value by hand)`,
-		),
+	json_string_decode: regenerateJsonItems,
 };
 
 /** Whether a RegenerateId names an implementation (the completeness gate asks). */

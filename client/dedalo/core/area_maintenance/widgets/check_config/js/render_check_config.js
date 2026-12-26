@@ -26,7 +26,7 @@
 * config files are no longer part of the v7 configuration flow (constants are
 * emitted from .env + state.php + the catalog), so that section was removed.
 *
-* Root-only controls (visible only when `page_globals.is_root === true`)
+* Root-only controls (drawn only when `value.capabilities` allows each action)
 * -----------------------------------------------------------------------
 *   - Maintenance mode  — toggles `DEDALO_MAINTENANCE_MODE`; non-root users are
 *                         kicked out and cannot log in while this is active.
@@ -82,7 +82,9 @@
 	import {dd_request_idle_callback} from '../../../../common/js/events.js'
 	import {set_widget_label_style} from '../../../js/render_area_maintenance.js'
 	import {request_failed, response_data, response_extension} from '../../../../common/js/api_error.js'
-	import {handle_api_error} from '../../../../common/js/error_dispatch.js'
+	import {render_run_failure} from '../../../js/move_transform.js'
+	import {report_issue_text} from '../../../../common/js/render_api_error.js'
+	import {root_only_note} from '../../../js/door_capability.js'
 
 
 
@@ -149,7 +151,7 @@ render_check_config.prototype.list = async function(options) {
 * Builds the top-level content DOM for the check_config widget.
 *
 * Layout:
-*   - Root-only section (guarded by `page_globals.is_root === true`):
+*   - The superuser's section (each control guarded by `self.value.capabilities`):
 *       1. Maintenance mode toggle form
 *       2. Notification banner form
 *   - Config vars status cards (always visible):
@@ -170,18 +172,20 @@ const get_content_data_edit = async function(self) {
 		})
 
 	// maintenance_mode, notification
-	// root only
-		if (page_globals.is_root===true) {
+	// each control only for a user its server door admits (value.capabilities); not before
+	// the value loads
+		if (self.value) {
 
 			// maintenance_mode
-				const maintenance_mode_container = render_maintenance_mode(self)
-				content_data.appendChild(maintenance_mode_container)
+				if (!root_only_note(self.value, 'set_maintenance_mode', content_data, 'Maintenance mode')) {
+					content_data.appendChild( render_maintenance_mode(self) )
+				}
 
 			// notification
-				const notification_container = render_notification(self)
-				content_data.appendChild(notification_container)
-
-		}//end if (page_globals.is_root===true)
+				if (!root_only_note(self.value, 'set_notification', content_data, 'Notification')) {
+					content_data.appendChild( render_notification(self) )
+				}
+		}
 
 	// config vars status
 	// config_vars_status_container
@@ -248,6 +252,71 @@ const add_status_row = function(parent, label, value_text, state_class='') {
 
 
 /**
+* RENDER_FINDINGS
+* @param {Array<string>} findings - the server's sentences, as text
+* @param {HTMLElement} parent
+* @returns {void}
+*/
+const render_findings = function(findings, parent) {
+
+	ui.create_dom_element({
+		element_type	: 'div',
+		class_name		: 'dd_eyebrow',
+		text_content	: 'Findings',
+		parent			: parent
+	})
+	for (const finding of findings) {
+		ui.create_dom_element({
+			element_type	: 'div',
+			class_name		: 'dd_note state_danger check_config_finding',
+			text_content	: report_issue_text(finding),
+			parent			: parent
+		})
+	}
+}//end render_findings
+
+
+
+/**
+* RENDER_DIFFUSION_LANGS
+* The publication language policy against the languages the published tables hold.
+* @param {Object} row - {policy, published, phantom, phantom_rows, complete, unmarked_tables}
+* @param {HTMLElement} parent
+* @returns {void}
+*/
+const render_diffusion_langs = function(row, parent) {
+
+	const list		= (langs) => (langs || []).join(', ') || '—'
+	const phantom	= row.phantom || []
+
+	ui.create_dom_element({
+		element_type	: 'div',
+		class_name		: 'dd_eyebrow',
+		text_content	: 'Published languages',
+		parent			: parent
+	})
+	const readout = ui.create_dom_element({
+		element_type	: 'div',
+		class_name		: 'dd_readout',
+		parent			: parent
+	})
+	add_status_row(readout, 'Policy', list(row.policy), 'mono')
+	add_status_row(readout, 'Published', list(row.published), 'mono')
+	add_status_row(
+		readout,
+		'Outside the policy',
+		phantom.length ? `${list(phantom)} (${row.phantom_rows} rows)` : 'None',
+		phantom.length ? 'state_danger' : 'state_ok'
+	)
+	// an audit that did not look at everything says so: "None" is not proof then
+	if (row.complete===false || row.unmarked_tables>0) {
+		add_status_row(readout, 'Audit', 'Partial' + (row.unmarked_tables>0 ? ` (${row.unmarked_tables} tables not examined)` : ''), 'state_warning')
+	}
+}//end render_diffusion_langs
+
+
+
+/**
 * RENDER_CONFIG_VARS_STATUS
 * Create the necessary DOM nodes to display the v7 config status.
 *
@@ -287,6 +356,15 @@ const render_config_vars_status = function (self) {
 			class_name		: 'status_sections',
 			parent			: fragment
 		})
+
+	// ---- findings: what the audit found, in the server's own sentences ----
+	// `value.findings` (the payload), else the lines the read's envelope carried
+	// beside it. They have no row of their own below (the web server's body limits,
+	// a translatable image named by image_id), so this list is where they are said.
+		const findings = Array.isArray(value.findings) ? value.findings : (self.read_findings || [])
+		if (findings.length) {
+			render_findings(findings, status_sections)
+		}
 
 	// ---- database connection status ----
 		const db_status = value.db_status || {}
@@ -407,6 +485,11 @@ const render_config_vars_status = function (self) {
 			add_status_row(mode_readout, 'Dev mode', runtime_mode.dev_mode ? 'On' : 'Off', runtime_mode.dev_mode ? 'state_warning' : 'mono')
 		}
 
+	// ---- published languages: the policy vs what the published tables hold ----
+		if (value.diffusion_langs?.applicable===true) {
+			render_diffusion_langs(value.diffusion_langs, status_sections)
+		}
+
 	// ---- private config sources (../private) ----
 		const config_sources = value.config_sources || []
 		ui.create_dom_element({
@@ -442,11 +525,11 @@ const render_config_vars_status = function (self) {
 			add_status_row(sources_readout, source.name, state_text, state_class)
 		}
 
-	// Widget label header style: red (danger) when the DB status is not fully OK
-	// or a required private config source is missing/unreadable.
+	// Widget label header style: red (danger) when the DB status is not fully OK,
+	// a required private config source is missing/unreadable, or the audit found anything.
 		const db_ok		= db_status.global_status===true
 		const sources_ok	= config_sources.every(s => s.readable===true || s.required===false)
-		if (!db_ok || !sources_ok) {
+		if (!db_ok || !sources_ok || findings.length) {
 			set_widget_label_style(self, 'danger', 'add',
 				status_sections // reference node to attach in when_in_dom event
 			)
@@ -704,8 +787,8 @@ const render_notification = (self) => {
 						}
 					)
 				}else if (request_failed(api_response)) {
-					// ONE error model: policy + renderer decide the surface
-					await handle_api_error(api_response.error, {wrapper: notification_body_response})
+					// the page ran the policy (relogin); the panel shows the server's sentence
+					notification_body_response.appendChild( render_run_failure(api_response.error) )
 				}else{
 					// server text as TEXT, never an HTML sink
 					const error_txt = response_extension(api_response, 'msg') || 'Error setting notification_value (unknown)'

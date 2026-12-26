@@ -44,7 +44,7 @@ import { type MediaTypeSpec, mediaTypeOf } from '../concepts/media.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { writeAtomicallySync } from './atomic.ts';
 import { withAvComponentClaim } from './av_component_claim.ts';
-import { moveToDeleted } from './file_ops.ts';
+import { moveToDeleted, restoreBackedUp } from './file_ops.ts';
 import { refreshStoredFilesInfo } from './files_info.ts';
 import { resolveMediaPathOptions } from './ontology_path.ts';
 import {
@@ -52,12 +52,15 @@ import {
 	buildMediaLocation,
 	type MediaIdentity,
 	type MediaPathOptions,
+	withCurrentOriginal,
 } from './path.ts';
+import { isReworkedPdf, REWORKED_PDF_REPLACED } from './pdf_rework.ts';
 import {
 	buildAlternateVersions,
 	buildImageVersion,
 	buildMasterNormalizedCopy,
 	buildThumbVersion,
+	companionDisagreesWithMaster,
 	derivedTwinQualities,
 	regenerate3d,
 	regeneratePdf,
@@ -67,6 +70,7 @@ import {
 import {
 	createDefaultSvgFile,
 	defaultRasterUrl,
+	refitStaleEnvelope,
 	retireOverlayIfNoMediaFiles,
 	svgOverlayLocation,
 } from './svg_overlay.ts';
@@ -143,8 +147,8 @@ export async function regenerateMediaDerivatives(input: MediaRegenerateInput): P
 		};
 		// The raw upload extension (e.g. the '.png' behind a normalized '.jpg')
 		// steers resolveMasterSource to the right original file.
-		const rawName = item.original_normalized_name;
-		const rawExtension = typeof rawName === 'string' ? (rawName.split('.').pop() ?? null) : null;
+		const itemPathOpts = withCurrentOriginal(pathOpts, item);
+		const rawExtension = itemPathOpts.currentOriginalExtension ?? null;
 		try {
 			// Non-fatal per-file failures (a twin this host cannot encode) come
 			// back as values; only a fatal one throws. Both land in `errors`.
@@ -153,7 +157,7 @@ export async function regenerateMediaDerivatives(input: MediaRegenerateInput): P
 			// (a build, an upload) is a per-record VALUE here — the sweep goes on.
 			errors.push(
 				...(await withAvComponentClaim(spec, identity, 'regenerate', () =>
-					regenerateMissingDerivatives(model, spec, identity, pathOpts, {
+					regenerateMissingDerivatives(model, spec, identity, itemPathOpts, {
 						rawExtension,
 						deleteNormalized: input.deleteNormalized === true,
 						bulkProcessId: input.bulkProcessId ?? null,
@@ -331,8 +335,9 @@ export async function refreshMediaItems(input: {
  * builders — a fresh original SHOULD re-encode):
  *
  *  1. delete_normalized_files (option, UI default false): move the default
- *     quality's normalized files to `deleted/` first — only when the original
- *     is locally present (our guard; v6 assumed the full media store).
+ *     quality's normalized files to `deleted/` first — only when THIS pass can
+ *     rebuild them (never av), and they are put back when the rebuild left no
+ *     default file; a refusal is a line in the errors (RDA-087).
  *  2. default quality: build ONLY when the file is absent (needs the original).
  *  3. image thumb: re-create ALWAYS, FROM THE DEFAULT-QUALITY FILE — v6
  *     component_image::create_thumb (:393) reads get_media_filepath(default)
@@ -372,7 +377,14 @@ export async function regenerateMissingDerivatives(
 	// The original is needed only by the ORIGINAL-SOURCED steps (default-quality
 	// build, delete_normalized). Thumb + envelope derive from the DEFAULT file —
 	// they must run even when the original is not on this box (v6 create_thumb).
-	const source = resolveMasterSource(spec, identity, pathOpts, options.rawExtension);
+	// `rawExtension` names the ORIGINAL's raw; an image has a second master, so each tier
+	// follows its own stored name instead (masterExtensions, RDA-708).
+	const source = resolveMasterSource(
+		spec,
+		identity,
+		pathOpts,
+		model === 'component_image' ? null : options.rawExtension,
+	);
 
 	const defaultLocation = buildMediaLocation(
 		spec,
@@ -382,29 +394,190 @@ export async function regenerateMissingDerivatives(
 		pathOpts,
 	);
 
-	// 1. delete_normalized_files — move (never unlink) the normalized default-
-	//    quality files to deleted/; the uploaded original itself is never touched.
-	if (options.deleteNormalized && source !== null) {
-		// The NORMALIZED files of the default quality: the type's own file, the twins
-		// beside it, and — for pdf — the COVER, which is built whether or not the
-		// config lists it and would otherwise survive the wipe and be re-served as a
-		// stale picture of a document that has just been rebuilt. NOT the upload
-		// allowlist: a file an operator parked in this tier is theirs, not ours.
-		const extensions = [
-			...new Set([spec.defaultExtension, ...spec.alternateExtensions, ...spec.coverExtensions]),
-		];
-		for (const extension of extensions) {
-			const location = buildMediaLocation(spec, identity, spec.defaultQuality, extension, pathOpts);
-			if (location.absolutePath !== source && existsSync(location.absolutePath)) {
-				moveToDeleted(location.absolutePath, {
-					mediaRoot: pathOpts.mediaRoot ?? undefined,
-					bulkProcessId: options.bulkProcessId !== null ? String(options.bulkProcessId) : undefined,
-					owner: identity,
-				});
-			}
-		}
+	// 1. delete_normalized_files — see retireNormalizedFiles. Undone below, file by file,
+	//    where the pass left nothing in its place: nothing is retired without its replacement.
+	const retired = options.deleteNormalized
+		? retireNormalizedFiles({ model, spec, identity, pathOpts, source, options, errors })
+		: [];
+	try {
+		await buildMissingDerivatives({
+			model,
+			spec,
+			identity,
+			pathOpts,
+			options,
+			source,
+			defaultLocation,
+			errors,
+		});
+	} finally {
+		errors.push(...(await putBackUnreplaced(model, identity, source, retired, defaultLocation)));
 	}
+	errors.push(...(await reworkedPdfNotice(model, identity, source, retired)));
+	if (
+		source !== null &&
+		regenerateRebuildsDefault(model) &&
+		!existsSync(defaultLocation.absolutePath)
+	) {
+		errors.push(
+			`${buildMediaIdentifier(identity)}: the ${spec.defaultQuality} version is still missing after the regeneration`,
+		);
+	}
+	return errors;
+}
 
+/**
+ * Put back every retired file the pass left without a replacement — the default version, a
+ * twin or a PDF cover this host cannot write (RDA-1691: only a missing default was undone,
+ * so a working avif was taken away with an error line that did not say so). The original has
+ * not changed, so the previous file still shows it. The exception: a twin of a tier the
+ * operator had rotated or cropped, once that tier is rebuilt from the original — it would be
+ * a companion of a different picture, so it stays in deleted/, and the line says it. The
+ * proportions decide (companionDisagreesWithMaster): a half turn is not seen, and that
+ * companion is kept.
+ */
+async function putBackUnreplaced(
+	model: string,
+	identity: MediaIdentity,
+	source: string | null,
+	retired: readonly { backup: string; path: string }[],
+	defaultLocation: { readonly absolutePath: string },
+): Promise<string[]> {
+	const rebuilt = existsSync(defaultLocation.absolutePath);
+	const missing = retired.filter(({ path }) => !existsSync(path));
+	if (missing.length === 0) return [];
+	const previous = retired.find(({ path }) => path === defaultLocation.absolutePath);
+	const reworked =
+		rebuilt &&
+		model === 'component_image' &&
+		(await carriesOwnTransform(source, previous?.backup ?? null)) === true;
+	const lines: string[] = [];
+	for (const { backup, path } of missing) {
+		const what = `${buildMediaIdentifier(identity)}: the previous .${path.slice(path.lastIndexOf('.') + 1)} file`;
+		if (reworked) {
+			lines.push(`${what} could not be rebuilt and was removed: it carried a rotation or crop`);
+			continue;
+		}
+		restoreBackedUp(backup, path, 'regenerate');
+		if (rebuilt) lines.push(`${what} could not be rebuilt and was kept`);
+	}
+	return lines;
+}
+
+/** Whether a tier's previous file was rotated or cropped after it was built; null when unknown. */
+async function carriesOwnTransform(
+	source: string | null,
+	previousDefault: string | null,
+): Promise<boolean | null> {
+	if (source === null || previousDefault === null) return null;
+	try {
+		return (await companionDisagreesWithMaster(source, previousDefault)) !== null;
+	} catch {
+		// swallow:probe an unreadable previous file proves no transform: its companion is kept
+		return null;
+	}
+}
+
+/**
+ * The line that says a retired web PDF was more than a copy of its original (pdf_rework.ts,
+ * RDA-706): a whole section of scans lost its OCR text in one Update cache, unsaid. Nothing
+ * when the retired file was put back.
+ */
+async function reworkedPdfNotice(
+	model: string,
+	identity: MediaIdentity,
+	source: string | null,
+	retired: readonly { backup: string; path: string }[],
+): Promise<string[]> {
+	const pdf = retired.find(({ path }) => path.endsWith('.pdf'));
+	if (model !== 'component_pdf' || pdf === undefined || source === null) return [];
+	if (!existsSync(pdf.backup) || !(await isReworkedPdf(pdf.backup, source))) return [];
+	return [`${buildMediaIdentifier(identity)}: ${REWORKED_PDF_REPLACED}`];
+}
+
+/** The inputs one regenerate pass shares between its steps. */
+interface RegeneratePass {
+	readonly model: string;
+	readonly spec: MediaTypeSpec;
+	readonly identity: MediaIdentity;
+	readonly pathOpts: MediaPathOptions;
+	readonly options: { readonly rawExtension: string | null; readonly bulkProcessId: number | null };
+	readonly source: string | null;
+	/** The non-fatal failures, collected for the caller. */
+	readonly errors: string[];
+}
+
+/**
+ * The models whose default version THIS pass rebuilds from the original (the switch of
+ * buildMissingDerivatives). component_av is not one: its web version is an encode of
+ * minutes to hours that a repair pass never starts.
+ */
+const DEFAULT_REBUILT_BY_REGENERATE: ReadonlySet<string> = new Set([
+	'component_image',
+	'component_pdf',
+	'component_svg',
+	'component_3d',
+]);
+
+/** Whether the pass offers `delete_normalized_files` for a model at all (the tools' option list). */
+export function regenerateRebuildsDefault(model: string): boolean {
+	return DEFAULT_REBUILT_BY_REGENERATE.has(model);
+}
+
+/** Why this pass could not rebuild the default version it was asked to delete; null when it can. */
+function rebuildObstacle(pass: RegeneratePass): string | null {
+	if (!regenerateRebuildsDefault(pass.model)) {
+		return 'this kind of media is not rebuilt by a regeneration (build each version from the media versions tool)';
+	}
+	if (pass.source === null) return 'the original file is not on this server';
+	return null;
+}
+
+/**
+ * Move (never unlink) the normalized default-quality files to deleted/, so the pass
+ * rebuilds them; the uploaded original itself is never touched. RDA-087: NOTHING moves
+ * unless this pass can build the replacement — it used to ask only for an original, and
+ * a sweep over an interview archive took every web video away and built none back.
+ *
+ * The NORMALIZED files of the default quality: the type's own file, the twins beside it,
+ * and — for pdf — the COVER, which is built whether or not the config lists it and would
+ * otherwise survive the wipe and be re-served as a stale picture of a document that has
+ * just been rebuilt. NOT the upload allowlist: a file an operator parked in this tier is
+ * theirs, not ours.
+ */
+function retireNormalizedFiles(pass: RegeneratePass): { backup: string; path: string }[] {
+	const { spec, identity, pathOpts, options } = pass;
+	const present = [spec.defaultExtension, ...spec.alternateExtensions, ...spec.coverExtensions]
+		.map(
+			(extension) =>
+				buildMediaLocation(spec, identity, spec.defaultQuality, extension, pathOpts).absolutePath,
+		)
+		.filter(
+			(path, at, all) => all.indexOf(path) === at && path !== pass.source && existsSync(path),
+		);
+	if (present.length === 0) return [];
+	const obstacle = rebuildObstacle(pass);
+	if (obstacle !== null) {
+		pass.errors.push(`${buildMediaIdentifier(identity)}: normalized files kept — ${obstacle}`);
+		return [];
+	}
+	const moved: { backup: string; path: string }[] = [];
+	for (const path of present) {
+		const backup = moveToDeleted(path, {
+			mediaRoot: pathOpts.mediaRoot ?? undefined,
+			bulkProcessId: options.bulkProcessId !== null ? String(options.bulkProcessId) : undefined,
+			owner: identity,
+		});
+		if (backup !== null) moved.push({ backup, path });
+	}
+	return moved;
+}
+
+/** Steps 2–6 of regenerateMissingDerivatives: build what is missing, per model. */
+async function buildMissingDerivatives(
+	pass: RegeneratePass & { readonly defaultLocation: { readonly absolutePath: string } },
+): Promise<void> {
+	const { model, spec, identity, pathOpts, options, source, defaultLocation, errors } = pass;
 	// THE THUMB, FOR EVERY MODEL, IN ONE PLACE — build it when it is MISSING and a
 	// source exists (thumb.ts owns what "a source" means per model, and mints an av
 	// posterframe when that is what is missing).
@@ -447,8 +620,7 @@ export async function regenerateMissingDerivatives(
 			if (!existsSync(defaultLocation.absolutePath) && source !== null) {
 				await buildImageVersion(spec, identity, spec.defaultQuality, source, pathOpts);
 			}
-			// 3. thumb ALWAYS — from the DEFAULT-QUALITY file (v6 create_thumb);
-			//    skip when it is absent (v6 logs + returns false).
+			// 3. thumb ALWAYS — from the DEFAULT-QUALITY file (v6 create_thumb), when there is one.
 			if (existsSync(defaultLocation.absolutePath)) {
 				await buildThumbVersion(spec, identity, defaultLocation.absolutePath, pathOpts);
 				// 4. envelope: create when absent, else fix a drifted raster path
@@ -457,6 +629,7 @@ export async function regenerateMissingDerivatives(
 					await createDefaultSvgFile(spec, identity, pathOpts);
 				} else {
 					fixEnvelopeRasterPath(overlay.absolutePath, spec, identity, pathOpts);
+					await refitStaleEnvelope(spec, identity, pathOpts, defaultLocation.absolutePath);
 				}
 			}
 			// 6. ALTERNATE-EXTENSION TWINS — MISSING ONLY, and deliberately AFTER the
@@ -517,17 +690,14 @@ export async function regenerateMissingDerivatives(
 			}
 			break;
 		case 'component_3d':
-			if (
-				!existsSync(defaultLocation.absolutePath) &&
-				source !== null &&
-				options.rawExtension !== null
-			) {
+			// An item that does not name its original (one minted by a file scan) is rebuilt
+			// too: the master on disk is what is copied (RDA-265).
+			if (!existsSync(defaultLocation.absolutePath) && source !== null) {
 				await regenerate3d(spec, identity, pathOpts, options.rawExtension);
 			}
 			break;
 		// component_av: async transcode — deliberately not enqueued here.
 	}
-	return errors;
 }
 
 /**

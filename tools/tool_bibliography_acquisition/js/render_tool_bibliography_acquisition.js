@@ -3,12 +3,13 @@
 /*eslint no-undef: "error"*/
 
 import {
+	following_lost,
 	normalize_stream_error,
 	request_failed,
 	response_data,
 } from '../../../core/common/js/api_error.js';
 import { data_manager, release_stream_reader } from '../../../core/common/js/data_manager.js';
-import { handle_api_error, outcome_unknown } from '../../../core/common/js/error_dispatch.js';
+import { outcome_unknown } from '../../../core/common/js/error_dispatch.js';
 import { error_text } from '../../../core/common/js/render_api_error.js';
 import { render_stream } from '../../../core/common/js/render_common.js';
 // imports
@@ -23,9 +24,10 @@ import { escape_html } from '../../../core/common/js/utils/render_escape.js';
  * import runs commit_publications and shows the per-record result.
  * @module render_tool_bibliography_acquisition
  */
-export const render_tool_bibliography_acquisition = function () {
+// a constructor: the methods below hang from its prototype, which an arrow function has not
+export function render_tool_bibliography_acquisition() {
 	return true;
-}; //end render_tool_bibliography_acquisition
+} //end render_tool_bibliography_acquisition
 
 /**
  * STATUS_UPDATE_RATE_MS
@@ -49,7 +51,7 @@ let status_idle_limit_ms = 15 * STATUS_UPDATE_RATE_MS;
  * @param {number} ms
  * @returns {Function} restore
  */
-export const set_status_idle_limit_for_test = function (ms) {
+export const set_status_idle_limit_for_test = (ms) => {
 	const previous = status_idle_limit_ms;
 	status_idle_limit_ms = ms;
 	return () => {
@@ -67,7 +69,7 @@ export const set_status_idle_limit_for_test = function (ms) {
  * @param {HTMLElement} button
  * @param {boolean} busy
  */
-const set_busy = function (button, busy) {
+const set_busy = (button, busy) => {
 	button.disabled = busy;
 	button.classList.toggle('loading', busy);
 }; //end set_busy
@@ -94,7 +96,7 @@ const is_busy = (button) => button.classList.contains('loading');
  * @param {string} job_kind
  * @returns {boolean}
  */
-export const job_row_of_kind = function (row, job_kind) {
+export const job_row_of_kind = (row, job_kind) => {
 	if (row?.source !== 'media' || typeof row.job_id !== 'string') {
 		return false;
 	}
@@ -114,9 +116,7 @@ export const job_row_of_kind = function (row, job_kind) {
  * @param {Object} row - one get_activity row (job_row_of_kind true)
  * @returns {{pid: string, pfile: string}}
  */
-export const job_row_follow_handle = function (row) {
-	return { pid: row.job_id, pfile: row.job_id + '.json' };
-}; //end job_row_follow_handle
+export const job_row_follow_handle = (row) => ({ pid: row.job_id, pfile: row.job_id + '.json' }); //end job_row_follow_handle
 
 /**
  * EDIT
@@ -124,16 +124,14 @@ export const job_row_follow_handle = function (row) {
  * @returns {Promise<HTMLElement>}
  */
 render_tool_bibliography_acquisition.prototype.edit = async function (options) {
-	const self = this;
-
 	const render_level = options.render_level || 'full';
 
-	const content_data = get_content_data(self);
+	const content_data = get_content_data(this);
 	if (render_level === 'content') {
 		return content_data;
 	}
 
-	const wrapper = ui.tool.build_wrapper_edit(self, {
+	const wrapper = ui.tool.build_wrapper_edit(this, {
 		content_data: content_data,
 	});
 
@@ -145,10 +143,11 @@ render_tool_bibliography_acquisition.prototype.edit = async function (options) {
  * One review-list row: an include checkbox (checked by default) plus a short
  * label. Returns the row with `.checkbox`/`.publication` attached so the
  * Confirm handler can read back the kept publications directly.
+ * @param {Object} self - the tool instance (its labels)
  * @param {Object} publication - one ExtractedPublication
  * @returns {HTMLElement}
  */
-const build_publication_row = function (publication) {
+const build_publication_row = (self, publication) => {
 	const row = ui.create_dom_element({
 		element_type: 'div',
 		class_name: 'lot_row',
@@ -166,7 +165,10 @@ const build_publication_row = function (publication) {
 		(publication.title || '(untitled)') +
 		(authors ? ' — ' + authors : '') +
 		(publication.publicationDate ? ' (' + publication.publicationDate + ')' : '') +
-		(publication.pages ? ', pp. ' + publication.pages : '');
+		(publication.seriesNumber ? ', vol. ' + publication.seriesNumber : '') +
+		(publication.issueNumber ? ', no. ' + publication.issueNumber : '') +
+		(publication.pages ? ', pp. ' + publication.pages : '') +
+		(publication.citationUnread ? ' [' + (self.get_tool_label('citation_unread') || 'not imported:') + ' ' + publication.citationUnread + ']' : '');
 
 	ui.create_dom_element({
 		element_type: 'label',
@@ -187,7 +189,7 @@ const build_publication_row = function (publication) {
  * @param {Object} self - the tool_bibliography_acquisition instance
  * @returns {HTMLElement}
  */
-const get_content_data = function (self) {
+const get_content_data = (self) => {
 	const fragment = new DocumentFragment();
 
 	const url_row = ui.create_dom_element({
@@ -201,7 +203,7 @@ const get_content_data = function (self) {
 		class_name: 'url_input',
 		placeholder:
 			self.get_tool_label('url_placeholder') ||
-			"Paste a journal's OAI-PMH URL (or a normal OJS article/journal URL)",
+			"Paste the address of an OJS journal, issue or article page",
 		parent: url_row,
 	});
 	const preview_button = ui.create_dom_element({
@@ -221,12 +223,12 @@ const get_content_data = function (self) {
 	// that commit's on_settle (a known outcome, or the operator's explicit
 	// re-enable). While set, Preview is disabled and its handler refuses.
 	let commit_outstanding = false;
-	const set_commit_outstanding = function (value) {
+	const set_commit_outstanding = (value) => {
 		commit_outstanding = value;
 		preview_button.disabled = value || is_busy(preview_button);
 	};
 	// Preview's own job settled: it re-arms, unless a commit is outstanding.
-	const release_preview = function () {
+	const release_preview = () => {
 		set_busy(preview_button, false);
 		preview_button.disabled = commit_outstanding;
 	};
@@ -258,19 +260,30 @@ const get_content_data = function (self) {
 	const html_file_input = ui.create_dom_element({
 		element_type: 'input',
 		type: 'file',
-		accept: '.xml,.html,.htm,text/xml,application/xml,text/html',
+		accept: '.xml,text/xml,application/xml',
 		class_name: 'html_file_input',
 		parent: html_upload_row,
 	});
 	let selected_html = null;
-	html_file_input.addEventListener('change', function () {
+	// Whether the chosen file was already previewed: a URL typed after that is the
+	// next source to read, and the old file must not answer for it (RDA-909).
+	let html_previewed = false;
+	url_input.addEventListener('input', () => {
+		if (!html_previewed) return;
+		selected_html = null;
+		html_previewed = false;
+		html_file_input.value = '';
+	});
+	html_file_input.addEventListener('change', () => {
 		const file = html_file_input.files && html_file_input.files[0];
-		if (!file) {
-			selected_html = null;
-			return;
-		}
+		// never the PREVIOUS file while this one loads
+		selected_html = null;
+		html_previewed = false;
+		if (!file) return;
 		const reader = new FileReader();
 		reader.onload = () => {
+			// a later choice replaced this one while it was read
+			if (html_file_input.files[0] !== file) return;
 			selected_html = typeof reader.result === 'string' ? reader.result : null;
 		};
 		reader.onerror = () => {
@@ -290,20 +303,30 @@ const get_content_data = function (self) {
 	// the translated label via error_text, plus the server's own message when it says
 	// more (e.g. the real OAI-PMH reason behind a generic 'not found' label). Always
 	// rendered as text_content, never markup.
-	const error_body_text = function (body) {
+	const error_body_text = (body) => {
 		if (!body || typeof body !== 'object') {
 			return String(body ?? '');
 		}
 		const label = error_text(body);
+		// a refusal this tool words itself: its own label is the whole sentence
+		const own_label = error_text({ ...body, tool: self.model });
+		if (own_label !== label) {
+			return own_label;
+		}
 		return typeof body.message === 'string' && body.message.length && body.message !== label
 			? label + ': ' + body.message
 			: label;
 	};
 
+	// The failure of one item of a finished batch: the same sentence, then the id that
+	// finds its cause in the server log (a report issue carries one).
+	const item_error_text = (issue) =>
+		error_body_text(issue) + (issue?.request_id ? ` (request ${issue.request_id})` : '');
+
 	// One failure line: the ApiError (or wire body) label-first via error_body_text,
 	// the tool's generic sentence only when there is nothing coded to say.
-	const render_error = function (api_error) {
-		return ui.create_dom_element({
+	const render_error = (api_error) =>
+		ui.create_dom_element({
 			element_type: 'div',
 			class_name: 'error_message',
 			text_content:
@@ -311,7 +334,6 @@ const get_content_data = function (self) {
 				self.get_tool_label('request_failed') ||
 				'The request failed.',
 		});
-	};
 
 	// Drives ONE background job (preview_url or commit_publications) from its initial
 	// {pid, pfile} dispatch to its terminal frame, rendering live progress via
@@ -333,7 +355,7 @@ const get_content_data = function (self) {
 	// automatic. (A job stopped before it started ends with no line: nothing
 	// ran, it settles.) A read-only job (Preview) leaves it off: running it
 	// again changes nothing.
-	const stream_background_job = function (options) {
+	const stream_background_job = (options) => {
 		const dispatch_promise = options.dispatch_promise;
 		const container = options.container;
 		const stream_id = options.stream_id;
@@ -345,7 +367,7 @@ const get_content_data = function (self) {
 		// The job ENDED but said nothing about what it did (see
 		// unknown_on_uncoded_end): its own lines, a way to check, and an
 		// explicit re-enable.
-		const render_ended_unknown = function (lines) {
+		const render_ended_unknown = (lines) => {
 			ui.create_dom_element({
 				element_type: 'div',
 				class_name: 'error_message job_ended_unknown',
@@ -371,7 +393,7 @@ const get_content_data = function (self) {
 				parent: container,
 			});
 			enable_button.type = 'button';
-			enable_button.addEventListener('click', function (e) {
+			enable_button.addEventListener('click', (e) => {
 				e.stopPropagation();
 				enable_button.remove();
 				if (on_settle) on_settle();
@@ -380,7 +402,7 @@ const get_content_data = function (self) {
 
 		// Follows ONE job — by the handle its dispatch answered, or one the
 		// operator picked from their own jobs — to its terminal frame.
-		const track_job = function (pid, pfile) {
+		const track_job = (pid, pfile) => {
 			// The status stream ended BEFORE the job's terminal frame (it was
 			// cut, could not be opened, or went silent past the idle limit): the
 			// server job may still be running. The action button stays disabled —
@@ -390,7 +412,7 @@ const get_content_data = function (self) {
 			// with a terminal frame, including for a vanished or interrupted job
 			// (src/core/api/process_status.ts), so the operator always has a way
 			// out that does not guess.
-			const render_status_lost = function (error, idle) {
+			const render_status_lost = (error, idle) => {
 				ui.create_dom_element({
 					element_type: 'div',
 					class_name: 'error_message job_status_lost',
@@ -421,7 +443,7 @@ const get_content_data = function (self) {
 					parent: container,
 				});
 				check_button.type = 'button';
-				check_button.addEventListener('click', function (e) {
+				check_button.addEventListener('click', (e) => {
 					e.stopPropagation();
 					follow_job();
 				});
@@ -429,7 +451,7 @@ const get_content_data = function (self) {
 
 			// Opens the job's status stream and reads it to its terminal frame
 			// (render_stream resets the container on every opening).
-			const follow_job = function () {
+			const follow_job = () => {
 				const render_response = render_stream({
 					container: container,
 					id: stream_id,
@@ -438,6 +460,9 @@ const get_content_data = function (self) {
 				});
 
 				let final_rendered = false;
+				// the last frame read: it says whether the job ended or only its
+				// following did (a cut stream, one refused for the session)
+				let last_frame = null;
 				// the terminal frame's errors[] lines when it ended without saying
 				// what it did (unknown_on_uncoded_end); null for a known end
 				let ended_unknown = null;
@@ -471,8 +496,16 @@ const get_content_data = function (self) {
 
 				const on_read = (sse_response) => {
 					arm_watchdog();
+					last_frame = sse_response;
 					render_response.update_info_node(sse_response, (info_node) => {
 						const is_running = sse_response?.is_running ?? true;
+
+						// refused for the caller's session: no end of the job, so no
+						// result and no settle. render_stream opens the relogin overlay;
+						// on_done states the loss and offers "Check again".
+						if (is_running === false && following_lost(sse_response)) {
+							return;
+						}
 
 						if (is_running === false && final_rendered === false) {
 							final_rendered = true;
@@ -493,11 +526,6 @@ const get_content_data = function (self) {
 							if (frame_error) {
 								info_node.msg_node.textContent = '';
 								container.appendChild(render_error(frame_error));
-								// a session that died mid-job must reach the relogin
-								// overlay, not a dead line of text (as render_stream does)
-								if (frame_error.code.startsWith('auth.')) {
-									handle_api_error(frame_error);
-								}
 								return;
 							}
 
@@ -541,14 +569,15 @@ const get_content_data = function (self) {
 					});
 				};
 
-				// The stream ended. With the terminal frame read, the job is over:
-				// settle. WITHOUT it (a dropped connection, a proxy cut, an idle
-				// stream the watchdog released) the job may still be running — say
-				// so, not nothing.
+				// The stream ended. With the job's terminal frame read, the job is over:
+				// settle. WITHOUT it (following_lost: a dropped connection, a proxy
+				// cut, an idle stream the watchdog released, a session refused) the
+				// job may still be running — say so, not nothing.
 				const on_done = () => {
 					stop_watchdog();
-					render_response.done();
-					if (final_rendered) {
+					const lost = following_lost(last_frame);
+					render_response.done({ lost });
+					if (!lost) {
 						if (ended_unknown !== null) {
 							render_ended_unknown(ended_unknown);
 							return;
@@ -556,7 +585,7 @@ const get_content_data = function (self) {
 						if (on_settle) on_settle();
 						return;
 					}
-					render_status_lost(null, idle_expired);
+					render_status_lost(normalize_stream_error(last_frame), idle_expired);
 				};
 
 				arm_watchdog();
@@ -573,12 +602,12 @@ const get_content_data = function (self) {
 							},
 						},
 					})
-					.then(function (stream) {
+					.then((stream) => {
 						stream_reader = data_manager.read_stream(stream, on_read, on_done);
 					})
-					.catch(function (error) {
+					.catch((error) => {
 						stop_watchdog();
-						render_response.done();
+						render_response.done({ lost: true });
 						// the watchdog's own abort is the idle loss, not a second error
 						render_status_lost(idle_expired ? null : error, idle_expired);
 					});
@@ -595,7 +624,7 @@ const get_content_data = function (self) {
 		// click mint a NEW idempotency key and start a second job beside the
 		// first. The way out reads the server's facts — the operator's own jobs
 		// of this kind (find_started_jobs) — instead of guessing.
-		const render_dispatch_unknown = function (error, note) {
+		const render_dispatch_unknown = (error, note) => {
 			while (container.firstChild) {
 				container.removeChild(container.firstChild);
 			}
@@ -625,7 +654,7 @@ const get_content_data = function (self) {
 				parent: container,
 			});
 			check_button.type = 'button';
-			check_button.addEventListener('click', function (e) {
+			check_button.addEventListener('click', (e) => {
 				e.stopPropagation();
 				find_started_jobs(error);
 			});
@@ -638,7 +667,7 @@ const get_content_data = function (self) {
 		// offered: following it is the answer. With none listed, an EXPLICIT
 		// re-enable — the operator's decision on the server's facts, never
 		// automatic. A read that fails is not "none": it changes nothing.
-		const find_started_jobs = function (dispatch_error) {
+		const find_started_jobs = (dispatch_error) => {
 			data_manager
 				.request({
 					body: {
@@ -647,7 +676,7 @@ const get_content_data = function (self) {
 						options: {},
 					},
 				})
-				.then(function (response) {
+				.then((response) => {
 					const jobs =
 						!request_failed(response) && Array.isArray(response?.jobs) ? response.jobs : null;
 					if (jobs === null) {
@@ -666,7 +695,7 @@ const get_content_data = function (self) {
 		// A row of the operator's jobs is one of THIS action's (job_row_of_kind).
 		const is_job_of_this_kind = (row) => job_row_of_kind(row, job_kind);
 
-		const render_job_candidates = function (rows) {
+		const render_job_candidates = (rows) => {
 			while (container.firstChild) {
 				container.removeChild(container.firstChild);
 			}
@@ -700,7 +729,7 @@ const get_content_data = function (self) {
 					parent: candidate,
 				});
 				follow_button.type = 'button';
-				follow_button.addEventListener('click', function (e) {
+				follow_button.addEventListener('click', (e) => {
 					e.stopPropagation();
 					const handle = job_row_follow_handle(row);
 					track_job(handle.pid, handle.pfile);
@@ -737,7 +766,7 @@ const get_content_data = function (self) {
 				parent: container,
 			});
 			enable_button.type = 'button';
-			enable_button.addEventListener('click', function (e) {
+			enable_button.addEventListener('click', (e) => {
 				e.stopPropagation();
 				while (container.firstChild) {
 					container.removeChild(container.firstChild);
@@ -746,7 +775,7 @@ const get_content_data = function (self) {
 			});
 		};
 
-		dispatch_promise.then(function (response) {
+		dispatch_promise.then((response) => {
 			// (an auth.* refusal here already reached the relogin overlay: the
 			// transport publishes every failed request's ApiError page-wide)
 			const dispatch_error = request_failed(response) ? response.error : null;
@@ -769,13 +798,14 @@ const get_content_data = function (self) {
 
 	// Builds the series status line, publication checklist, and Confirm button
 	// from one successful preview response.
-	const build_review = function (
+	const build_review = (
 		series,
 		series_status,
 		publications,
 		article_failures,
 		truncated_by,
-	) {
+		next_page_token = null,
+	) => {
 		const review_container = ui.create_dom_element({
 			element_type: 'div',
 			class_name: 'review_container',
@@ -795,6 +825,19 @@ const get_content_data = function (self) {
 			});
 		}
 
+		// An uploaded ListRecords answer that is not the last page of its list.
+		if (next_page_token) {
+			ui.create_dom_element({
+				element_type: 'div',
+				class_name: 'error_message next_page',
+				text_content: (
+					self.get_tool_label('publications_next_page') ||
+					'This file is one page of a longer list. Import these articles, then save the next page (verb=ListRecords&resumptionToken={token}) and upload it here.'
+				).replace('{token}', () => encodeURIComponent(next_page_token)),
+				parent: review_container,
+			});
+		}
+
 		// One {article_id, error} per article whose metadata could not be fetched;
 		// error is the whole wire body (server: ojs_oai/error_summary.ts).
 		if (Array.isArray(article_failures) && article_failures.length) {
@@ -809,12 +852,12 @@ const get_content_data = function (self) {
 					.replace('{count}', publications.length),
 				parent: review_container,
 			});
-			article_failures.forEach(function (failure) {
+			article_failures.forEach((failure) => {
 				ui.create_dom_element({
 					element_type: 'div',
 					text_content: (self.get_tool_label('article_failure') || 'Article {id}: {reason}')
 						.replace('{id}', failure && failure.article_id ? failure.article_id : '?')
-						.replace('{reason}', error_body_text(failure ? failure.error : null)),
+						.replace('{reason}', item_error_text(failure ? failure.error : null)),
 					parent: failures_node,
 				});
 			});
@@ -931,29 +974,29 @@ const get_content_data = function (self) {
 				parent: lot_list,
 			});
 		}
-		const rows = publications.map(function (publication) {
-			const row = build_publication_row(publication);
+		const rows = publications.map((publication) => {
+			const row = build_publication_row(self, publication);
 			lot_list.appendChild(row);
 			return row;
 		});
 
-		const update_selection_count = function () {
+		const update_selection_count = () => {
 			const kept_count = rows.filter((row) => row.checkbox.checked).length;
 			selection_count_node.textContent = kept_count + ' of ' + rows.length + ' selected';
 		};
-		rows.forEach(function (row) {
+		rows.forEach((row) => {
 			row.checkbox.addEventListener('change', update_selection_count);
 		});
 		update_selection_count();
 
-		select_all_button.addEventListener('click', function (e) {
+		select_all_button.addEventListener('click', (e) => {
 			e.stopPropagation();
 			rows.forEach((row) => {
 				row.checkbox.checked = true;
 			});
 			update_selection_count();
 		});
-		deselect_all_button.addEventListener('click', function (e) {
+		deselect_all_button.addEventListener('click', (e) => {
 			e.stopPropagation();
 			rows.forEach((row) => {
 				row.checkbox.checked = false;
@@ -961,14 +1004,14 @@ const get_content_data = function (self) {
 			update_selection_count();
 		});
 
-		const keyword_matches = function (row, keyword) {
+		const keyword_matches = (row, keyword) => {
 			const authors = Array.isArray(row.publication.authors)
 				? row.publication.authors.join(' ')
 				: '';
 			const haystack = ((row.publication.title || '') + ' ' + authors).toLowerCase();
 			return haystack.includes(keyword);
 		};
-		include_keyword_button.addEventListener('click', function (e) {
+		include_keyword_button.addEventListener('click', (e) => {
 			e.stopPropagation();
 			const keyword = keyword_input.value.trim().toLowerCase();
 			if (!keyword) return;
@@ -977,7 +1020,7 @@ const get_content_data = function (self) {
 			});
 			update_selection_count();
 		});
-		exclude_keyword_button.addEventListener('click', function (e) {
+		exclude_keyword_button.addEventListener('click', (e) => {
 			e.stopPropagation();
 			const keyword = keyword_input.value.trim().toLowerCase();
 			if (!keyword) return;
@@ -987,15 +1030,15 @@ const get_content_data = function (self) {
 			update_selection_count();
 		});
 
-		const year_of = function (row) {
+		const year_of = (row) => {
 			const match = (row.publication.publicationDate || '').match(/^\d{4}/);
 			return match ? Number(match[0]) : null;
 		};
-		const in_range = function (row, from, to) {
+		const in_range = (row, from, to) => {
 			const year = year_of(row);
 			return year !== null && year >= from && year <= to;
 		};
-		include_range_button.addEventListener('click', function (e) {
+		include_range_button.addEventListener('click', (e) => {
 			e.stopPropagation();
 			const from = Number(range_from_input.value);
 			const to = Number(range_to_input.value);
@@ -1005,7 +1048,7 @@ const get_content_data = function (self) {
 			});
 			update_selection_count();
 		});
-		exclude_range_button.addEventListener('click', function (e) {
+		exclude_range_button.addEventListener('click', (e) => {
 			e.stopPropagation();
 			const from = Number(range_from_input.value);
 			const to = Number(range_to_input.value);
@@ -1032,7 +1075,7 @@ const get_content_data = function (self) {
 		// One summary line per publication result. Series/Author resolution and
 		// PDF import are all best-effort (server/index.ts) — a failure there is
 		// surfaced here rather than rolling back the record itself.
-		const build_commit_summary = function (data) {
+		const build_commit_summary = (data) => {
 			const summary = ui.create_dom_element({
 				element_type: 'div',
 				class_name: 'success_message',
@@ -1051,12 +1094,12 @@ const get_content_data = function (self) {
 					parent: summary,
 				});
 			}
-			results.forEach(function (result) {
+			results.forEach((result) => {
 				// section_id is null only when the whole publication failed before
 				// anything was created (its own transaction rolled back) - review item C1.
 				// Each *_error is the error system's wire body ({code, message, ...} — see
-				// server/index.ts's toErrorBody(toDedaloError(...)), review item E2), never a
-				// bare string, so every read below goes through error_body_text.
+				// server/lib/error_body.ts, review item E2), never a
+				// bare string, so every read below goes through item_error_text.
 				if (result.section_id === null) {
 					ui.create_dom_element({
 						element_type: 'div',
@@ -1065,17 +1108,27 @@ const get_content_data = function (self) {
 							self.get_tool_label('pub_not_imported') || 'Publication {pub} NOT imported: {reason}'
 						)
 							.replace('{pub}', result.publication_identifier || '?')
-							.replace('{reason}', error_body_text(result.error)),
+							.replace('{reason}', item_error_text(result.error)),
 						parent: summary,
 					});
 					return;
 				}
+				const document_bit = result.document_imported
+					? self.get_tool_label('pub_pdf_imported') || ' — PDF imported'
+					: result.document_error
+						? (
+								self.get_tool_label('pub_pdf_not_imported') || ' — PDF NOT imported: {reason}'
+							).replace('{reason}', item_error_text(result.document_error))
+						: '';
 				if (result.skipped) {
 					ui.create_dom_element({
 						element_type: 'div',
-						text_content: (
-							self.get_tool_label('pub_skipped') || 'Publication #{id} — already imported, skipped'
-						).replace('{id}', result.section_id),
+						// an earlier import left it without its PDF: this one asked for it again
+						text_content:
+							(
+								self.get_tool_label('pub_skipped') ||
+								'Publication #{id} — already imported, skipped'
+							).replace('{id}', result.section_id) + document_bit,
 						parent: summary,
 					});
 					return;
@@ -1092,7 +1145,7 @@ const get_content_data = function (self) {
 					: result.series_error
 						? (
 								self.get_tool_label('pub_series_not_linked') || ' — series NOT linked: {reason}'
-							).replace('{reason}', error_body_text(result.series_error))
+							).replace('{reason}', item_error_text(result.series_error))
 						: '';
 				// Both halves: some authors can be linked while others are not.
 				const authors_linked_bit =
@@ -1106,14 +1159,7 @@ const get_content_data = function (self) {
 					result.author_errors && result.author_errors.length
 						? (
 								self.get_tool_label('pub_authors_not_linked') || ' — authors NOT linked: {reasons}'
-							).replace('{reasons}', result.author_errors.map(error_body_text).join('; '))
-						: '';
-				const document_bit = result.document_imported
-					? self.get_tool_label('pub_pdf_imported') || ' — PDF imported'
-					: result.document_error
-						? (
-								self.get_tool_label('pub_pdf_not_imported') || ' — PDF NOT imported: {reason}'
-							).replace('{reason}', error_body_text(result.document_error))
+							).replace('{reasons}', result.author_errors.map(item_error_text).join('; '))
 						: '';
 				// Abstract variants the server did NOT write (abstract_skipped): a language the
 				// install does not declare, or a second variant for an already-taken slot.
@@ -1126,13 +1172,15 @@ const get_content_data = function (self) {
 						).replace(
 							'{langs}',
 							abstract_skipped
-								.map(function (item) {
+								.map((item) => {
 									const reason =
 										item.reason === 'duplicate_language'
 											? self.get_tool_label('abstract_duplicate_language') ||
 												'language already written'
-											: self.get_tool_label('abstract_language_not_installed') ||
-												'language not installed';
+											: item.reason === 'over_limit'
+												? self.get_tool_label('abstract_over_limit') || 'too many languages'
+												: self.get_tool_label('abstract_language_not_installed') ||
+													'language not installed';
 									return (
 										(item.lang || self.get_tool_label('abstract_untagged') || 'untagged') +
 										' (' +
@@ -1161,7 +1209,7 @@ const get_content_data = function (self) {
 			return summary;
 		};
 
-		confirm_button.addEventListener('click', function (e) {
+		confirm_button.addEventListener('click', (e) => {
 			e.stopPropagation();
 			// its job is in flight (or its outcome is unknown): never a second one.
 			// And never while ANOTHER action is: a commit outstanding from an
@@ -1210,7 +1258,7 @@ const get_content_data = function (self) {
 		return review_container;
 	}; //end build_review
 
-	preview_button.addEventListener('click', function (e) {
+	preview_button.addEventListener('click', (e) => {
 		e.stopPropagation();
 		// its own job is in flight, or a commit's outcome is not known yet (a
 		// new review would replace that commit's disabled Confirm)
@@ -1242,7 +1290,7 @@ const get_content_data = function (self) {
 		if (selected_html) {
 			self
 				.preview_html(url, selected_html)
-				.then(function (response) {
+				.then((response) => {
 					release_preview();
 					while (result_container.firstChild) {
 						result_container.removeChild(result_container.firstChild);
@@ -1251,6 +1299,7 @@ const get_content_data = function (self) {
 						result_container.appendChild(render_error(response.error));
 						return;
 					}
+					html_previewed = true;
 					const data = response_data(response);
 					const publications = Array.isArray(data.publications) ? data.publications : [];
 					result_container.appendChild(
@@ -1260,10 +1309,11 @@ const get_content_data = function (self) {
 							publications,
 							Array.isArray(data.article_failures) ? data.article_failures : [],
 							data.publications_truncated_by || 0,
+							data.next_page_token || null,
 						),
 					);
 				})
-				.catch(function (error) {
+				.catch((error) => {
 					release_preview();
 					console.error('[tool_bibliography_acquisition] preview_html failed:', error);
 				});

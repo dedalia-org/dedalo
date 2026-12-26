@@ -67,7 +67,7 @@ export const PUBLICATION_HOST_ACTIONS = Object.freeze([
  * ACTION_TIMEOUT_MS
  * The client deadline for every action, apply_rules, push_apis and reconcile_media_copy
  * included. A first push of a
- * release can run far longer (v2 deps build, up to 15 min per agent install),
+ * release can run far longer (v2 deps build, up to 25 min per agent install),
  * but the server never holds the request that long: Bun cuts a silent
  * connection at SERVER_IDLE_TIMEOUT_S (at most 255 s), so push_apis answers
  * within min(60 s, half that) — `running: true` when the round goes on
@@ -113,6 +113,8 @@ publication_hosts.prototype.render = widget_common.prototype.render;
 publication_hosts.prototype.refresh = widget_common.prototype.refresh;
 publication_hosts.prototype.destroy = widget_common.prototype.destroy;
 publication_hosts.prototype.get_value = area_maintenance.prototype.get_value;
+// its view draws both itself (a held registry lock is "busy", not a failure)
+publication_hosts.prototype.own_read_states = ['pending', 'failed'];
 // render (one view for both modes)
 publication_hosts.prototype.edit = render_publication_hosts.prototype.list;
 publication_hosts.prototype.list = render_publication_hosts.prototype.list;
@@ -131,7 +133,6 @@ publication_hosts.prototype.widget_request = async function (action, options) {
 	}
 
 	const api_response = await data_manager.request({
-		use_worker: true,
 		body: {
 			dd_api: 'dd_area_maintenance_api',
 			action: 'widget_request',

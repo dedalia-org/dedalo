@@ -36,9 +36,9 @@ the admin flag. The split is:
 
 - **Authenticate** a username/password pair (`login()` in `auth.ts`), running the
   gate: maintenance-mode gate (refuses all but root) → throttle check → user lookup →
-  Argon2id verification → session issuance.
-- **Throttle** brute-force / credential-stuffing attempts, keyed by
-  `namespace|lower(username)|source` (the canonical client address, see
+  Argon2id verification → active-account check → session issuance.
+- **Throttle** brute-force / credential-stuffing attempts, by
+  username and canonical client address (the keys are in
   [Brute-force throttle](#brute-force-throttle-sec-019)), persisted in the sqlite
   store and shared across processes.
 - **Build the authenticated session** (`createSession()`): issue a fresh random
@@ -100,7 +100,9 @@ working day. Set it to `0` to disable it and keep the idle limit only.
     re-derives the enqueuing principal from `owner_user_id` at run time
     (`diffusion/runner.ts`). A **publication run or a massive import therefore
     survives its owner's logout**, and reattaches to the same user after
-    re-login (`listBackgroundJobs` filters by `userId`).
+    re-login (`listBackgroundJobs` filters by `userId`). A **revocation** is
+    another matter: changing the account's password, deactivating or deleting it
+    stops its jobs (`core/security/revocation.ts`).
 
 ### Expiry as the client sees it
 
@@ -158,6 +160,7 @@ There is no bespoke `users` table. A user is a record in the section `dd128`, an
 | --- | --- | --- | --- |
 | Login name | `dd132` | `component_input_text` | `findUserByUsername()` |
 | Password | `dd133` | `component_password` | `login()` (Argon2id verify) |
+| Active account | `dd131` | relation | `login()` (refuses every user but root when it is present and is not *Yes*) |
 | Global-admin flag | `dd244` | relation | `resolvePrincipal()` ([security](security.md)) |
 | Developer flag | `dd515` | relation | `resolvePrincipal()` |
 | Projects (filter master) | `dd170` | `component_filter_master` | `getUserProjects()` |
@@ -197,7 +200,9 @@ value is bound as a parameter (`$3`), never interpolated.
 
 ### Argon2id verification
 
-Verification is `Bun.password.verify(password, hash)`. `auth.ts` refuses any
+Verification is `verifyStoredPassword(password, hash)`
+(`core/security/password_hash.ts`): Argon2id, refusing without running it a stored
+hash that declares a cost above the server's ceiling. `auth.ts` refuses any
 stored value that does **not** start with `$argon2` — there is no fallback
 algorithm and no "try the old scheme" branch.
 
@@ -208,9 +213,10 @@ algorithm and no "try the old scheme" branch.
 
     These accounts do **not** need to choose a new password. Convert them from
     the command line with `bun run dedalo:migrate-passwords`
-    (`scripts/migrate_v6_passwords.ts`), or — when a global administrator can
+    (`scripts/migrate_v6_passwords.ts`), or — when `root` can
     already log in — from **Maintenance → Legacy passwords**, a panel that shows
-    how many accounts are affected and runs the conversion from the server. Both
+    how many accounts are affected and, for `root` only, runs the conversion from
+    the server. Both
     are the same code (`src/core/security/legacy_password_migration.ts`): it
     decrypts each legacy value once, re-hashes it with Argon2id, and writes the
     hash back. There is no upgrade at the next login: the earlier engine's
@@ -228,7 +234,9 @@ algorithm and no "try the old scheme" branch.
 ### Brute-force throttle (SEC-019)
 
 Failed attempts are rows in the sqlite `login_attempts` table, keyed by
-`buildThrottleKey('login', username, ip)` = `namespace|lower(username)|source`.
+`buildThrottleKey('login', username, ip)` = `namespace|pair|username|source`. The
+username is lower-cased, and either part longer than 128 characters is replaced by
+`#` and its SHA-256; a `\` or `|` inside a part takes a backslash before it.
 The source is the client address in canonical form (`throttleSource`,
 `src/core/security/throttle_source.ts`): an IPv4 address as its dotted quad (an
 IPv4-mapped `::ffff:a.b.c.d` and NAT64 `64:ff9b::a.b.c.d` included, a forwarded
@@ -236,7 +244,8 @@ IPv4-mapped `::ffff:a.b.c.d` and NAT64 `64:ff9b::a.b.c.d` included, a forwarded
 (`v6:h:h:h:h::/64`), so rotating the low bits of one site's allocation cannot mint
 a fresh bucket per attempt; any other text verbatim. The account-global
 (`buildAccountThrottleKey`) and source-global (`buildSourceThrottleKey`, same
-canonical source) keys are the other two dimensions.
+canonical source) keys are the other two dimensions: `namespace|acct|username`
+and `namespace|src|source`.
 
 A source-global bucket is keyed on an ADDRESS only (`sourceThrottleKey`). A
 request with no address gets a placeholder instead: `local` on the unix socket
@@ -248,12 +257,18 @@ per-account buckets only. The same rule holds for the password-recovery request
 and verify throttles.
 Defaults (env-overridable via `../private/.env`): `LOGIN_MAX_ATTEMPTS` = 10,
 `LOGIN_ATTEMPT_WINDOW` = 900s, `LOGIN_LOCKOUT_SECONDS` = 900s. `isThrottled()`
-locks the key when the count over the sliding window is reached; a locked login
+locks the key when that many attempts fall inside one window, for the whole
+lockout counted from the attempt that reached the limit; attempts no single window
+holds enough of never lock. A locked login
 returns the same **ambiguous** failure message *before* touching the user
-lookup, so lockout never confirms the account exists. Only genuine
-credential-guess signals feed the counter (wrong password, unknown user, empty
-stored password, legacy hash). A confirmed success clears the counter
-(`clearAttempts()`).
+lookup, so lockout never confirms the account exists.
+
+Every attempt that reaches the user lookup is counted. A login that passes both the
+password and the active-account check clears its two account counters
+(`clearAttempts()`) and gives its own attempt back to the source counter. Every other
+answer keeps the attempt counted: a wrong password, an unknown user, an empty,
+malformed or legacy stored password, and also the **right** password of an account
+that is not active.
 
 !!! note "Shared across processes, per node"
     The throttle state is a single sqlite file, so every worker on a node shares
@@ -307,9 +322,17 @@ outcomes, and the `quit` action appends a `LOG OUT` row before it destroys the
 session. The WHERE tipo is the fixed `dd229`.
 
 A denial records why — `wrong password`, `User does not exist`, `Legacy
-(pre-Argon2) password hash`, `Too many failed attempts (throttled)` or `Server
-under maintenance` — together with the attempted username, under the WHO
+(pre-Argon2) password hash`, `Too many failed attempts (throttled)`, `Server
+under maintenance`, `Account is not active (dd131)`, `Username held by more than one
+account`, `Malformed stored password hash` or `Account revoked during login` — together with the attempted username, under the WHO
 `ANONYMOUS_USER_ID` (`-666`), because no principal exists yet.
+
+A **lock** is one row, not one per refused try: the first login a full bucket
+refuses writes `Too many failed attempts (throttled): … locked`, naming what is
+locked (`account_and_source`, `account` or `source`), and the tries that follow
+while the lock lasts write nothing. Otherwise anyone could keep the table growing
+by retrying. The maintenance refusals follow the same rule at their own ceiling.
+So after a lock row, silence does not mean the attempts stopped.
 
 !!! note "The audit is deliberately more specific than the response"
     The response to a failed login is intentionally **ambiguous** so it never
@@ -365,7 +388,7 @@ and verified against the source.
 
 | function | purpose |
 | --- | --- |
-| `login(username, password, clientIp)` | The credential gate. Runs throttle → `findUserByUsername()` → Argon2id verify (`Bun.password.verify`) → maintenance-mode gate → `createSession()`. Returns `{ ok, message, sessionToken?, userId? }`. Every deny path returns the same ambiguous `LOGIN_FAILED_MESSAGE`; the failing signals feed the throttle. |
+| `login(username, password, clientIp)` | The credential gate. Runs maintenance-mode gate → throttle → `findUserByUsername()` → Argon2id verify (`verifyStoredPassword`) → active-account check → `createSession()`. Returns `{ ok, message, sessionToken?, userId? }`. Every refusal returns the same ambiguous `LOGIN_FAILED_MESSAGE`, except the maintenance one, which says so. |
 | `LOGIN_FAILED_MESSAGE` | The single ambiguous message ("User does not exist or password is invalid") — never reveals whether the account exists. |
 
 ### Sessions & throttle (`session_store.ts`)
@@ -377,7 +400,7 @@ and verified against the source.
 | `destroySession(rawToken)` | Delete the session row (logout). |
 | `verifyCsrf(session, candidate)` | Constant-time CSRF comparison (`crypto.timingSafeEqual`); `false` on empty/length-mismatch. |
 | `setSessionLangs(rawToken, {applicationLang?, dataLang?})` | Persist the user's per-session language choice (the `change_lang` handler). |
-| `buildThrottleKey(namespace, username, ip)` | The `namespace|lower(username)|source` throttle key (SEC-019 shape; source = `throttleSource(ip)`). |
+| `buildThrottleKey(namespace, username, ip)` | The per-account-and-source throttle key; its format is in [Brute-force throttle](#brute-force-throttle-sec-019). |
 | `isThrottled(key)` / `recordFailedAttempt(key)` / `clearAttempts(key)` | The sliding-window throttle: test lockout, record a failure, clear on success. |
 | `pruneExpiredSessions()` | Delete sessions idle past the TTL. |
 | `SESSION_COOKIE` | The cookie name constant, `dedalo_ts_session`. |
@@ -450,9 +473,13 @@ Gates: `test/unit/change_lang.test.ts`.
   `core/login/js/login.js`.
 - **The dispatch gates.** `dispatchRqo()` runs three gates per request:
   (1) the action must be in the `ACTION_REGISTRY` allowlist; (2) a session is
-  required unless the action is in `NO_LOGIN_ACTIONS` (`login`,
-  `get_environment`, `start`, `get_login_context`, `change_lang` — the login
-  panel's own language selector, see below); (3) CSRF is verified
+  required unless the action is in `NO_LOGIN_ACTIONS`: `login`,
+  `get_environment`, `start`, `get_login_context`, `change_lang` (the login
+  panel's own language selector, see below), the password recovery pair
+  `request_password_reset` and `confirm_password_reset`, and the three doors other
+  installations ask, `get_server_ready_status`, `get_ontology_update_info` and
+  `get_code_update_info`, which refuse unless this installation is an ontology
+  server or a code server; (3) CSRF is verified
   (`verifyCsrf`) for every authenticated, non-exempt action — read and count are
   **not** exempt. A CSRF failure (`auth.csrf_failed`) carries the session's
   current token and, beside it, its owner `session_user_id` (every token on the
@@ -467,7 +494,7 @@ Gates: `test/unit/change_lang.test.ts`.
   gate rejects it first, which is the structural "not logged ⇒ 0".
 - **Credentials.** Hashing and the credential lifecycle are owned by
   [`component_password`](../components/component_password.md); verification here
-  is `Bun.password.verify` against the stored Argon2id hash.
+  is `verifyStoredPassword` against the stored Argon2id hash.
 - **Media protection.** A successful login arms the media-auth cookie — see
   [Media protection](media_protection.md).
 
@@ -475,7 +502,7 @@ Gates: `test/unit/change_lang.test.ts`.
 flowchart TB
     JS["client login.js"] -->|"action:'login' {username, auth}"| API["dd_utils_api login handler"]
     API --> L["login() (auth.ts)"]
-    L -->|verify| PW["Bun.password.verify (Argon2id)"]
+    L -->|verify| PW["verifyStoredPassword (Argon2id)"]
     L -->|throttle| TH["session_store: isThrottled / recordFailedAttempt"]
     L -->|admin flag| SEC["security (isGlobalAdmin)"]
     L --> CS["createSession() → sqlite sessions row + CSRF"]
@@ -484,7 +511,7 @@ flowchart TB
 
 **Prose description of the diagram above:** The client posts `action:'login'` to
 the `dd_utils_api` login handler, which calls `login()` in `auth.ts`. That runs
-the throttle check, verifies the password with `Bun.password.verify` (Argon2id),
+the throttle check, verifies the password with `verifyStoredPassword` (Argon2id),
 resolves the admin flag, and calls `createSession()` — inserting a row in the
 sqlite `sessions` store (with a per-session CSRF token) and returning the raw
 token. The HTTP layer sets it as the `HttpOnly; SameSite=Lax` `dedalo_ts_session`

@@ -7,7 +7,8 @@
  *                   same verdict as scripts/update_run_rollback_check.ts)
  *   plan <release>  the dry run: the phases a run to <release> would execute,
  *                   planned from the configured master's manifest — no lock, no write
- *   abort [note]    end the run in flight by a human decision: ABANDONED before
+ *   abort [note]    (the note is plain words: any unknown option is refused, exit 2)
+ *                   end the run in flight by a human decision: ABANDONED before
  *                   the swap, MANUAL after it. Refused while the code phase runs
  *                   (the swap may have landed — the next boot settles it), and
  *                   while any process holds the UPDATE_RUN lock (a live server
@@ -54,6 +55,16 @@ export interface CliResult {
 	json: unknown;
 }
 
+/** An option this CLI does not know, or `--root` without its value; null = none. */
+function optionProblem(argv: readonly string[]): string | null {
+	const rootAt = argv.indexOf('--root');
+	const rootValue = argv[rootAt + 1];
+	if (rootAt !== -1 && (rootValue === undefined || rootValue.startsWith('-')))
+		return '--root needs a directory';
+	const unknown = argv.find((arg) => arg.startsWith('-') && arg !== '--json' && arg !== '--root');
+	return unknown === undefined ? null : `unknown option ${unknown}`;
+}
+
 const USAGE =
 	'usage: bun run update status|check|plan <release>|abort [note] [--json] [--root <runs dir>]';
 
@@ -61,11 +72,12 @@ function result(code: number, json: unknown, lines: string[]): CliResult {
 	return { code, json, lines };
 }
 
-/** The phases run so far (a rerun phase shows twice), then the plan still ahead. */
+/** The phases run so far (a rerun phase shows twice), each with its warning, then the plan still ahead. */
 function phaseLines(journal: RunJournal): string[] {
-	const ran = journal.phases.map(
-		(phase) => `  ${phase.release} ${phase.step.kind} — ${phase.outcome}`,
-	);
+	const ran = journal.phases.flatMap((phase) => [
+		`  ${phase.release} ${phase.step.kind} — ${phase.outcome}`,
+		...(typeof phase.evidence.warning === 'string' ? [`    ${phase.evidence.warning}`] : []),
+	]);
 	const last = journal.phases.at(-1);
 	const ahead = completedPhases(journal) + (last !== undefined && last.outcome !== 'ok' ? 1 : 0);
 	const pending = journal.plan
@@ -179,7 +191,7 @@ async function closePendingRestore(root: string, note: string): Promise<CliResul
 	const closed = closeRestore(pending, `closed by a human: ${note}`);
 	await writeRunJournal(root, closed);
 	return result(0, { run_id: closed.run_id, state: closed.state, restore_closed: true }, [
-		`run ${closed.run_id} (NEEDS_DB_RESTORE) closed. New update runs may start. Maintenance mode is left as it is — switch it off when the install is sound.`,
+		`run ${closed.run_id} (NEEDS_DB_RESTORE) closed. New update runs may start. No migration ran while it was open: RESTART the server now, so that this start applies what is missing and confirms the update. Maintenance mode is left as it is — switch it off after that restart, when the install is sound.`,
 	]);
 }
 
@@ -212,6 +224,10 @@ export async function runUpdateCli(
 	argv: readonly string[],
 	probe: LockProbe = realLockProbe,
 ): Promise<CliResult> {
+	// Before any command: `abort` takes free words as its note, so an option it does
+	// not know (`--help`, `--dry-run`) must never end a run.
+	const problem = optionProblem(argv);
+	if (problem !== null) return result(2, { verdict: 'usage', reason: problem }, [problem, USAGE]);
 	const args = [...argv];
 	const rootAt = args.indexOf('--root');
 	const root = rootAt === -1 ? updateRunsRoot() : (args.splice(rootAt, 2)[1] ?? '');

@@ -66,11 +66,11 @@ The Identity screen asks, right after the instance name, where the instance live
 | Service user | `--service-user` | `ded_<i>` | a new name (the installer creates it) or an **existing** account, used as it is |
 | Service group | `--service-group` | the service user's own group | another group; a new name is created |
 
-**The install folder.** When it does not exist, the installer creates it, owned by the service user (`0750`). Its parent is never changed: it may be root's, even `0555`. An existing folder is used only when it is the service user's and holds no install (`dedalo/`, `private/`, `backups/`), or when it is root's, empty, under root-owned parents and inside `/home`, `/srv`, `/data`, `/mnt` or `/media` (a mount point, say) — then it is handed to the service user, and `--abort` gives it back with its owner and mode. An empty directory of the system (`/var/mail`, `/var/opt`, …) or of another account is never taken over: `chown` it to the service user yourself first. A folder writable by group or others, one reached through a symbolic link, one below a directory another account controls, a system location (`/etc`, `/usr`, `/var/lib` and the like) and a folder that a web site on this host serves are refused. The backups default to `<dir>/backups`; a `--backup-dir` is a normalized absolute path (no `..`, no `//`, no trailing `/`) that does not exist yet — inside the folder too: the installer never re-modes or fills a directory that was already there.
+**The install folder.** When it does not exist, the installer creates it, owned by the service user (`0750`). Its parent is never changed: it may be root's, even `0555`. An existing folder is used only when it is the service user's and holds no install (`dedalo/`, `private/`, `backups/`), or when it is root's, empty, under root-owned parents and inside `/home`, `/srv`, `/data`, `/mnt` or `/media` (a mount point, say) — then it is handed to the service user, whatever its mode (it becomes `0750`), and `--abort` gives it back with its owner and mode. An empty directory of the system (`/var/mail`, `/var/opt`, …) or of another account is never taken over: `chown` it to the service user yourself first. A folder writable by group or others, one reached through a symbolic link, one below a directory another account controls, a system location (`/etc`, `/usr`, `/var/lib` and the like) and a folder that a web site on this host serves are refused. The backups default to `<dir>/backups`; a `--backup-dir` is a normalized absolute path (no `..`, no `//`, no trailing `/`) that does not exist yet — inside the folder too: the installer never re-modes or fills a directory that was already there.
 
 **The service user.** The default is a new system account of its own, which is the recommended choice. An **existing** account — a hosting account such as `my_domain.org` — is used as it is: the installer never creates, changes or deletes it, and `--abort` keeps it. It must be a regular account (uid in the range of `/etc/login.defs`), never root, and in no privileged group (`wheel`, `sudo`, `docker`, `lxd`, or any system group except the common `users`): systemd gives the service every group of the account. The accounts of the packages the installer installs (`postgres`, `www-data`, `nginx`, `apache`) are refused as service user and as service group. An account with a login shell is accepted; the Review says that whoever logs in as it can change the code the service runs. The installer creates only names that `useradd` accepts by default (no dot); an existing account's name may contain a dot.
 
-**The service group.** The account that serves the instance joins it, to reach the socket, the media and the published client: on nginx the web server's user; on Apache the instance's own backend account `dw_<i>`, whose only group it is — the host's Apache account joins no instance group ([One Apache backend per instance](reverse_proxy.md#one-apache-backend-per-instance)). When the service group is an existing account's primary group (by default, or typed), that account can then read whatever that group can read: the Review says so. A group of its own (`--service-group ded_<i>`) is recommended.
+**The service group.** The account that serves the instance joins it, to reach the socket, the media and the published client: on nginx the web server's user; on Apache the instance's own backend account `dw_<i>`, whose only group it is — the host's Apache account joins no instance group ([One Apache backend per instance](reverse_proxy.md#one-apache-backend-per-instance)). When the service group is an existing account's primary group (by default, or typed), that account can then read whatever that group can read: the Review says so. A group of its own (`--service-group ded_<i>`) is recommended. An account kept in a directory service (LDAP, sssd) works too when its uid is in the regular range, but it needs that group of its own: the web server's account cannot be added to a directory group on this host, so the System check refuses one.
 
 **One account, one group, one folder per instance.** The System check refuses a service user or group that another Dédalo instance on this host already uses, an account that is a member of another instance's group, and an install folder that is, contains or lies inside another instance's folder. The other instances are read from the host registry (`/var/lib/dedalo-install/instances/`), the units' drop-ins, the installer's records of unfinished installs, and any hand-installed `dedalo*.service` (with no `Group=` line, its group is its `User=`'s primary group; when that cannot be resolved, the unit is refused). The refusal names the file it read. A name an installed instance already holds (its registry entry or its unit's drop-in) is refused on the System check, right after you type it, naming those files: choose another name — an install never takes over an installed instance, its account, folder or database. An account that did not exist at the System check but exists when `host_identity` runs (a package created it) is refused, never taken for the installer's own.
 
@@ -90,7 +90,7 @@ The Identity screen asks, right after the instance name, where the instance live
 
 Apache needs the modules `ssl headers http2 rewrite proxy proxy_http`. Enabling modules is your job: the installer checks them and never enables one. On the RHEL family the `httpd`, `mod_ssl` and `mod_http2` packages load them all. On Debian and Ubuntu the `apache2` package enables none of them, so the Review's *To do* list prints the command, `a2enmod ssl headers http2 rewrite proxy proxy_http && systemctl restart apache2`. When the installer installs Apache itself, the run stops at the web step until you run it, then `--resume` continues. To avoid that stop, install `apache2` and enable the modules before you start.
 
-**The firewall.** The site needs ports 80 and 443 (or your `--http-port` and `--https-port`) open to the browsers that will use it. The installer never changes the firewall. It reads firewalld's default zone or ufw's rules and shows the result on the System check and the Review. When a port is closed, the Review's *To do* list and the closing *To do on this host* list print the command that opens it, for example `firewall-cmd --permanent --add-service=http --add-service=https && firewall-cmd --reload` or `ufw allow 80,443/tcp`. Its last probe connects from the server itself, so it passes even when the firewall blocks everyone else: check from another machine too.
+**The firewall.** The site needs ports 80 and 443 (or your `--http-port` and `--https-port`) open to the browsers that will use it. The installer never changes the firewall. It reads firewalld's default zone or ufw's rules and shows the result on the System check and the Review. When a port is closed, the Review's *To do* list and the closing *To do on this host* list print the command that opens it, for example `firewall-cmd --permanent --add-service=http --add-service=https && firewall-cmd --reload` or `ufw allow 80,443/tcp`. A port that ufw opens to one network, on one interface (`lo`, a VPN) or over IPv6 only counts as closed and is named with that limit, and `ufw prepend allow` is printed when an earlier rule refuses the port (ufw applies the first rule that matches). Its last probe connects from the server itself, so it passes even when the firewall blocks everyone else: check from another machine too.
 
 **The database.** By default (`--db-mode create`) the installer creates the role and the database on this host's PostgreSQL 18. With `--db-mode existing` it uses a database you created, which must be empty.
 
@@ -153,7 +153,7 @@ Every flag, the answers file and `--plan` (a dry run that changes nothing) are i
 
 Nothing has changed on the host until you type `yes` at the Review. It shows the answers, the ontologies in install order, the thesauri, the `.env` key names, and **every command each host step will run, exactly as it will run** — the run executes this same list, and a resume refuses a step whose commands have changed since. Read it: it is the whole change to the host.
 
-Before the steps comes a **To do** list, when there is anything on it: what you must do yourself, because the installer checks it but never does it. It lists the firewall's closed ports with the command that opens them, the Apache modules to enable, and an institution certificate that expires within 30 days or that this server does not trust. A directory a step would create that already exists, such as `/srv/dedalo` or `/opt/dedalo` on a host with other instances, is marked *exists, not created* next to its step and on its own `mkdir` line: the step does not create it, and sets the mode and owner the line shows.
+Before the steps comes a **To do** list, when there is anything on it: what you must do yourself, because the installer checks it but never does it. It lists the firewall's closed ports with the command that opens them, the Apache modules to enable, and an institution certificate that expires within 30 days or that this server does not trust. A directory a step would create that already exists, such as `/srv/dedalo` or `/opt/dedalo` on a host with other instances, is marked *exists, not created* next to its step and on its own `mkdir` line: the step does not create it. A shared directory of the instances is also marked *used as it is, never re-moded*; for any other one the step sets the mode and owner the line shows.
 
 `write <path>` (or **w** on the full screen) saves your answers as an answers file, with no secret in it, instead of installing.
 
@@ -273,7 +273,7 @@ Writes the shared template units from `deploy/systemd/` into `/etc/systemd/syste
 | Unit | What it does |
 | --- | --- |
 | `dedalo-ts@<i>.service` | the server: `RuntimeDirectory=dedalo-<i>`, `UMask=0007`, `Restart=always`, `SuccessExitStatus=75`, `RestartPreventExitStatus=78`, `Environment="DEDALO_SUPERVISED=true"` |
-| `dedalo-ts-watchdog@<i>.timer` + `.service` | every 30 s, `/health` over the socket; on failure it restarts the server, or rolls back a code update that has not been confirmed yet. A red `/health` that carries `"needs_human": true` (a failed boot migration, or a data version ahead of the code or never migrated) is neither restarted nor rolled back: a restart reads the same database. One that carries `"no_rollback": true` (the server is still waiting for its database at start) may be restarted but is never rolled back: nothing has tested the new code yet |
+| `dedalo-ts-watchdog@<i>.timer` + `.service` | every 30 s, `/health` over the socket; on failure it restarts the server, or rolls back a code update that has not been confirmed yet. A red `/health` that carries `"needs_human": true` (a failed boot migration, or a data version ahead of the code or never migrated) is neither restarted nor rolled back: a restart reads the same database. One that carries `"no_rollback": true` is never rolled back: the server is still waiting for its database at start (nothing has tested the new code yet; it may be restarted), or it runs over a data version ahead of its code, which is what a confirmed restore of older code looks like |
 | `dedalo-ts-restart@<i>.service` | the restart helper the watchdog fires |
 | `dedalo-ts-rollback@<i>.service` | rolls a failed code update back to the previous tree; does nothing when no update is pending |
 | `dedalo-backup@<i>.service` + `.timer` | the nightly backup set, run as the instance |
@@ -315,13 +315,13 @@ It then loads one host-wide policy module, `dedalo_engine` (`deploy/selinux/deda
 
 By hand: [Install by hand › `host_first_boot`](manual_install.md#manual-host_first_boot).
 
-Starts `dedalo-ts@<i>` and waits, with progress, for `/health` on the socket to answer `200` **and** for every database migration to be recorded. Under SELinux it also reads the running engine's domain and refuses a first boot whose engine is not in `dedalo_engine_t` (it would answer on its socket, but never through the site).
+Starts `dedalo-ts@<i>` and waits, with progress, for `/health` on the socket to answer `200` **and** for every database migration to be recorded. Under SELinux it also reads the running engine's domain and refuses a first boot whose engine is not in `dedalo_engine_t` (it would answer on its socket, but never through the site). When the server fails and systemd stops restarting it, the step ends at once, with systemd's result and the `journalctl` command to read: correct the cause, then `--resume`.
 
 - **Verify:**
 
     ```shell
     systemctl status dedalo-ts@<i> --no-pager      # active (running), not activating (auto-restart)
-    sudo ls -l /run/dedalo-<i>/dedalo_ts.sock     # srw-rw-rw- <service user> <service group>
+    sudo ls -l /run/dedalo-<i>/dedalo_ts.sock     # srw-rw---- <service user> <service group>
     ls -ld /run/dedalo-<i>                        # drwxr-x--- <service user> <service group> — what guards the socket
     sudo -u <service user> curl --fail --unix-socket /run/dedalo-<i>/dedalo_ts.sock http://localhost/health
     # {"result":"ok","entity":"<entity>","db":"ok",…}
@@ -380,7 +380,7 @@ On nginx the media rules the engine generates are not included from the media tr
 
 On nginx, the first instance on ports 80 and 443 also writes the host-wide [catch-all site](reverse_proxy.md#the-catch-all-site), `/etc/nginx/conf.d/dedalo-00-default.conf`. It answers every name no site declares, so `https://<another name of this server>/` never reaches an instance. It is the default by order, never with `default_server`, so a `default_server` of yours (Debian's own `default` site on port 80) stays the default for its port. Later instances use it as it is, except one that claims an IP address, which rewrites it with its claim ([Reaching an instance by IP address](reverse_proxy.md#reaching-an-instance-by-ip-address)); `--abort` removes it with the last instance. On Apache, each site's virtual hosts refuse any `Host` but their own with `421` instead.
 
-- **Verify:** `sudo nginx -t` (or `sudo apachectl -t`); `curl --fail https://<address>/health`; `curl -sk -o /dev/null -w '%{http_code}' --resolve other.invalid:443:127.0.0.1 https://other.invalid/` does not answer `200` (nginx refuses the handshake, Apache answers `421`).
+- **Verify:** `sudo nginx -t` (or `sudo apachectl -t`); `curl --fail https://<address>/health` (with a local CA, add `--cacert /opt/dedalo/instances/<i>/tls/dedalo-local-ca.pem`); `curl -sk -o /dev/null -w '%{http_code}' --resolve other.invalid:443:127.0.0.1 https://other.invalid/` does not answer `200` (nginx refuses the handshake, Apache answers `421`).
 - **Repair:** `--resume`. `--abort` removes the site file, the rule copies and the web user's group membership.
 
 ### `host_public_probe` — the instance through its public address
@@ -416,6 +416,10 @@ With a **local CA**, the *To do on this host* list names the authority's file, `
 | Firefox (its own store, every system) | *Settings* → *Privacy & Security* → *Certificates* → *View Certificates* → *Authorities* → *Import*, then tick *Trust this CA to identify websites* (it is off by default) |
 
 Check from a staff computer: `curl --cacert dedalo-local-ca.pem https://<address>/health` answers `200`. The certificate renews itself; the authority lasts ten years. To replace it (a compromised server, an authority near its end), rotate it with the same script, as root: `/opt/dedalo/instances/<i>/bin/dedalo-tls-rotate.sh --mode local-ca --dir /opt/dedalo/instances/<i>/tls --reload systemd --unit <nginx|apache2|httpd> --host <address> [--host …]` — then each staff computer trusts the new authority and deletes the old one. Give exactly the addresses in `/opt/dedalo/instances/<i>/tls/dedalo-local-ca.names`, in its order (the address first): an address left out is no longer certified, and a `--resume` refuses an authority whose list differs from the install's. On nginx, an instance that claims an IP address keeps its site key readable by the web server's group through the rotation: the script reads the group from `tls/dedalo-key-group` ([Reaching an instance by IP address](reverse_proxy.md#reaching-an-instance-by-ip-address)).
+
+A local CA is made for **browsers**. Another Dédalo server can call this one through it only when the site has names and no IP address, and when that server trusts the authority (`NODE_EXTRA_CA_CERTS`). For an installation that serves code or an ontology to others, a certificate from another authority is simpler ([Troubleshooting](troubleshooting.md#local-ca-server-to-server)).
+
+To change to a certificate your institution issues, run the same script as root: `/opt/dedalo/instances/<i>/bin/dedalo-tls-rotate.sh --mode existing --cert <fullchain.pem> --key <privkey.pem> --dir /opt/dedalo/instances/<i>/tls --reload systemd --unit <nginx|apache2|httpd>`. The daily renewal then finds nothing to do and says until when the certificate is valid: install the next one with the same command before that date.
 
 A rotation does not add an address. The web site answers only to the addresses it was installed with (its site file names them; another name meets the host's catch-all, or Apache's `421`), and an installed instance cannot change its addresses yet — the installer does not run over a completed install. Choose every address staff will type before you install.
 
@@ -457,7 +461,7 @@ DEDALO_SLOW_REQUEST_MS=5000
 
 ### Changing the media access mode
 
-Set `DEDALO_MEDIA_ACCESS_MODE` in `.env` and restart the engine, which regenerates the rule files in `MEDIA_PATH`. The web server never reads those files: the site includes root's own copy of them, so refresh it as root (the installer prints this command on Done):
+Set `DEDALO_MEDIA_ACCESS_MODE` in `.env` and restart the engine, which regenerates the rule files in `MEDIA_PATH`. **A mode chosen in the maintenance panel wins over `.env`**: if one was ever set there, first put the selector of the *media control* panel back to *Use config file value*, or this change does nothing ([the order of precedence](../administration/configuration/media_protection.md#dedalo_media_access_mode)). The web server never reads those files: the site includes root's own copy of them, so refresh it as root (the installer prints this command on Done):
 
 ```shell
 # nginx
@@ -470,6 +474,12 @@ sudo /opt/dedalo/instances/<i>/bin/dedalo-media-rules.sh --source /srv/dedalo/<i
 ```
 
 On Apache the copy is served by the instance's own web backend, `dedalo-web@<i>.service`: the script tests that backend's configuration (`--config`) and reloads it, and the host's Apache is not touched. When the backend is not running, the script neither tests nor reloads it: the configuration names the unit's runtime directory, which exists only while the unit runs. The unit tests the new copy itself at its next start (`systemctl start dedalo-web@<i>.service`), and a failed test fails that start.
+
+Then check the result. The *media control* panel shows the mode in force and where it comes from. With the gate on, a file of an unpublished record answers `404` to a request without cookies:
+
+```shell
+curl -s -o /dev/null -w '%{http_code}\n' https://<address>/dedalo/media/image/thumb/<a-real-file>.jpg
+```
 
 The script accepts a rule file only if it is this release's rules with only the values the engine fills in changed, and a copy that fails the configuration test is put back. With `--require-source`, a missing rule file is refused and the current copy stays: the engine writes its rule files in every mode once it has started, so a missing one means the media tree is not mounted. The site itself does not change with the mode: with the gate off, the copy holds only the hardening (no access gate), so turning the gate on later is this refresh, never a new site.
 
@@ -509,7 +519,7 @@ A missing or ungranted target database is a loud configuration error, not someth
 Walk the whole path once, in order. Each line is a real failure mode if it does not pass.
 
 - [ ] `sudo -u <service user> curl --fail --unix-socket /run/dedalo-<i>/dedalo_ts.sock http://localhost/health` → `200` with `"db":"ok"`.
-- [ ] `curl --fail https://<address>/health` → the same `200`, **through the web server**.
+- [ ] `curl --fail https://<address>/health` → the same `200`, **through the web server** (with a local CA, add `--cacert /opt/dedalo/instances/<i>/tls/dedalo-local-ca.pem`).
 - [ ] `https://<address>/dedalo/core/page/` serves the login form over TLS.
 - [ ] Log in as the admin user. The menu renders.
 - [ ] Create a record in a section, save it, reload — the value persists.
@@ -525,7 +535,7 @@ These are the installed defaults. Check that nothing has changed them, because e
 | `SERVER_TCP_PORT` | **unset** | the TCP listener is a development convenience; production is socket-only |
 | `DEDALO_DEV_MODE` | `false` | dev mode exposes the browser test harness and unminified client libraries |
 | `DEDALO_DEBUG_API_ERRORS` | `false` | otherwise exception text is echoed to the client |
-| `MEDIA_DEV_ROUTE_ENABLED` | **unset** | setting it to `true` forces the engine's development media route on for every listener, the socket included — serving media with **no per-record access control** |
+| `MEDIA_DEV_ROUTE_ENABLED` | **unset** | where media protection is switched off (`DEDALO_MEDIA_ACCESS_MODE=false`), `true` opens the engine's development media route on every listener, the socket included — serving media with **no per-record access control** |
 | `SESSION_COOKIE_SECURE` | `true` (the default) | requires TLS — a browser drops a `Secure` cookie over plain HTTP |
 | `<dir>/private/.env` | `0600`, owned by the service user | it holds every secret |
 | `<dir>/private/` | `0700` | it holds the session store and the media-auth store |

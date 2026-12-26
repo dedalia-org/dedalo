@@ -86,6 +86,7 @@ const DATE_OPERATORS: readonly SearchOperatorPair[] = [
 const NUMBER_OPERATORS: readonly SearchOperatorPair[] = [
 	['*', 'no_empty'],
 	['!*', 'empty'],
+	['!=', 'different_from'],
 	['...', 'between'],
 	['>=', 'greater_than_or_equal'],
 	['<=', 'less_than_or_equal'],
@@ -97,6 +98,7 @@ const NUMBER_OPERATORS: readonly SearchOperatorPair[] = [
 const SECTION_ID_OPERATORS: readonly SearchOperatorPair[] = [
 	['...', 'between'],
 	[',', 'sequence'],
+	['!=', 'different_from'],
 	['>=', 'greater_than_or_equal'],
 	['<=', 'less_than_or_equal'],
 	['>', 'greater_than'],

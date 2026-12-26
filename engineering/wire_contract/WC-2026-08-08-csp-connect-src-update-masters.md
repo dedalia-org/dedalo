@@ -1,5 +1,7 @@
 # WC-2026-08-08-csp-connect-src-update-masters — the app CSP admits the update masters it is configured to pull from
 
+- **RETIRED 2026-12-23** (owner decision): see the addendum at the end. `connect-src` names no
+  update master any more; the text below is history.
 - **Date:** 2026-08-08 (found on a LAN client pointed at a separate ontology
   master, immediately after the master's own CORS was opened — the client's
   browser refused the call at the *other* end).
@@ -108,3 +110,15 @@ on an install that configures a master.
 The policy is built at boot from config. A client that adds or changes
 `ONTOLOGY_SERVERS` must **restart** before the panel can reach the new master —
 `bun --watch` reloads on a source edit, not on a `.env` edit.
+
+## Addendum 2026-12-23 — retired (owner decision)
+
+- **Shape after:** `connect-src 'self' blob: [MEDIA_CSP_ORIGIN]`. The derivation and its constant
+  `UPDATE_MASTER_CSP_ORIGINS` are gone from `static_asset.ts`.
+- **Why:** since WC-2026-12-22-update-manifest-through-engine both panels ask their own engine, and
+  the engine asks the master. Checked in the client the same day: both manifest calls go to
+  `dd_area_maintenance_api:widget_request` with no `url` of their own, and no `fetch`,
+  `XMLHttpRequest` or `sendBeacon` of the client or the tools takes a master's address.
+- **Effect:** a page can no longer send data to a master's origin. A page opened before the update
+  keeps the policy it was served with. The masters' own CORS list is unchanged (older clients).
+- **Gate:** `xss_csp_tripwire` (the exact `connect-src` list; a master is one of the refused hosts).

@@ -30,13 +30,16 @@ import { noteScopeConsulted } from '../../core/security/scope_ledger.ts';
 import {
 	assertRagQueryBound,
 	mapBounded,
+	RAG_VISIBILITY_BATCH,
 	SIMILAR_SCAN_CONCURRENCY,
 	similarSeedLimit,
 } from '../bounds.ts';
 import { CLOSED_EGRESS_POLICY, egressDecision } from '../egress_decision.ts';
 import { RAG_GROUP_PREFIX } from './config.ts';
 import { getEmbeddingProvider } from './embedding_provider.ts';
-import { collapseToRecords, fuse } from './fusion.ts';
+import { fuse } from './fusion.ts';
+import { type CandidateWindow, gatedWindow, type RetrievalReport } from './gated_window.ts';
+import { activeMultimodalModel } from './multimodal_config.ts';
 import type { Candidate, RecordLocator } from './types.ts';
 import {
 	denseSearch,
@@ -73,7 +76,7 @@ function groupStorageTipo(group: string | undefined): string | undefined {
  * The distinct section tipos that CONTRIBUTED text to a group chunk (from
  * chunk_meta.contributors, written by the indexer). Empty for pre-group chunks.
  */
-export function contributorSectionTipos(chunkMeta: Record<string, unknown> | null): string[] {
+function contributorSectionTipos(chunkMeta: Record<string, unknown> | null): string[] {
 	const raw = chunkMeta?.contributors;
 	if (!Array.isArray(raw)) return [];
 	const out = new Set<string>();
@@ -92,6 +95,20 @@ export function contributorSectionTipos(chunkMeta: Record<string, unknown> | nul
 				if (typeof sectionTipo === 'string' && sectionTipo !== '') out.add(sectionTipo);
 			}
 		}
+	}
+	return [...out];
+}
+
+/**
+ * {@link contributorSectionTipos} plus the sections whose terms a component printed as its
+ * own text (`resolvedFrom`): what an EGRESS decision judges, never the ACL.
+ */
+export function contributorEgressSections(chunkMeta: Record<string, unknown> | null): string[] {
+	const out = new Set(contributorSectionTipos(chunkMeta));
+	const raw = Array.isArray(chunkMeta?.contributors) ? chunkMeta.contributors : [];
+	for (const entry of raw) {
+		const from = (entry as { resolvedFrom?: unknown } | null)?.resolvedFrom;
+		for (const tipo of Array.isArray(from) ? from : []) out.add(String(tipo));
 	}
 	return [...out];
 }
@@ -176,7 +193,25 @@ function contributorTargetRecords(
 	return targets;
 }
 
-export interface RagSearchHit {
+/** Where a chunk stands in its source: the spoken moment, or the document page. */
+export interface ChunkPosition {
+	/** `HH:MM:SS(.mmm)` of the first / after the last word; absent on untimed text. */
+	tc_in?: string;
+	tc_out?: string;
+	/** The physical page of a PDF text; absent on unpaged text. */
+	page?: number;
+}
+
+/** The position a chunk's meta records, only the parts it has. */
+function chunkPosition(meta: Record<string, unknown> | null): ChunkPosition {
+	const out: ChunkPosition = {};
+	if (typeof meta?.tcIn === 'string') out.tc_in = meta.tcIn;
+	if (typeof meta?.tcOut === 'string') out.tc_out = meta.tcOut;
+	if (typeof meta?.page === 'number') out.page = meta.page;
+	return out;
+}
+
+export interface RagSearchHit extends ChunkPosition {
 	section_tipo: string;
 	section_id: number;
 	component_tipo: string;
@@ -299,14 +334,21 @@ async function targetRecordsAdmit(
 	return true;
 }
 
+/** One request's memoised gate decisions (shared by every window it reads). */
+interface GateCaches {
+	schemaLevel: Map<string, number>;
+	recordVisible: Map<string, boolean>;
+	nestedDecisions: Map<string, boolean>;
+}
+
+function newGateCaches(): GateCaches {
+	return { schemaLevel: new Map(), recordVisible: new Map(), nestedDecisions: new Map() };
+}
+
 async function candidateAdmitted(
 	principal: Principal,
 	candidate: Candidate,
-	caches: {
-		schemaLevel: Map<string, number>;
-		recordVisible: Map<string, boolean>;
-		nestedDecisions: Map<string, boolean>;
-	},
+	caches: GateCaches,
 	extraFilter?: (candidate: Candidate) => Promise<boolean>,
 ): Promise<boolean> {
 	// 1. Schema ACL (RAG-01) + section read grant (P1-3 / SEC-11).
@@ -317,14 +359,9 @@ async function candidateAdmitted(
 	}
 	// 1b. Declared nested ddos + emitted own-config pairs (RCY-087 / SEC7-028).
 	if (!(await nestedPairsAdmit(principal, candidate, caches.nestedDecisions))) return false;
-	// 1c. Every contributing section of a group chunk must be readable (SEC7-005).
-	const isGroupChunk = candidate.componentTipo.startsWith(RAG_GROUP_PREFIX);
-	if (
-		isGroupChunk &&
-		!(await contributingSectionsAdmit(principal, candidate, caches.schemaLevel))
-	) {
-		return false;
-	}
+	// 1c. Every contributing section must be readable (SEC7-005): a group chunk's, and
+	//     an image row's whose context holds a linked term (RDA-518).
+	if (!(await contributingSectionsAdmit(principal, candidate, caches.schemaLevel))) return false;
 	// 2. Per-record projects ACL — principal-scoped existence check.
 	if (
 		!(await isMemoizedRecordVisible(
@@ -337,37 +374,77 @@ async function candidateAdmitted(
 		return false;
 	}
 	// 2b. Deep-resolved non-host target records (SEC7-026/028).
-	if (isGroupChunk && !(await targetRecordsAdmit(principal, candidate, caches.recordVisible))) {
-		return false;
-	}
+	if (!(await targetRecordsAdmit(principal, candidate, caches.recordVisible))) return false;
 	// 3. Caller-supplied pre-limit filter (SEC7-027: external-egress filtering
 	//    runs BEFORE limit truncation so restricted hits never consume slots).
 	return extraFilter === undefined || (await extraFilter(candidate));
 }
 
+/** What one gate run asks for beside the principal and the candidates. */
+interface GateRequest {
+	limit: number;
+	scope?: string[] | undefined;
+	extraFilter?: ((candidate: Candidate) => Promise<boolean>) | undefined;
+	/**
+	 * One hit per RECORD: the first ADMITTED chunk of each, in rank order. The collapse is
+	 * part of the gate because doing it first dropped a record whose best chunk the caller
+	 * may not read although they may read another one (RDA-500).
+	 */
+	perRecord?: boolean;
+	/** Decisions already made for this request (a wider window repeats its rows). */
+	caches?: GateCaches;
+}
+
 async function aclGate(
 	principal: Principal,
 	candidates: Candidate[],
-	limit: number,
-	scope?: string[],
-	extraFilter?: (candidate: Candidate) => Promise<boolean>,
+	request: GateRequest,
 ): Promise<Candidate[]> {
+	const { limit, scope, extraFilter } = request;
 	// THE RAG doors' record-scope decision (security/scope_ledger.ts): every
 	// candidate passes the section + component grants and the record predicate.
 	noteScopeConsulted();
 	const scopeSet = scope && scope.length > 0 ? new Set(scope) : null;
 	const out: Candidate[] = [];
-	const caches = {
-		schemaLevel: new Map<string, number>(),
-		recordVisible: new Map<string, boolean>(),
-		nestedDecisions: new Map<string, boolean>(),
-	};
-	for (const candidate of candidates) {
+	const caches = request.caches ?? newGateCaches();
+	const admittedRecords = new Set<string>();
+	const inScope = candidates.filter((c) => scopeSet === null || scopeSet.has(c.sectionTipo));
+	for (const [index, candidate] of inScope.entries()) {
 		if (out.length >= limit) break;
-		if (scopeSet !== null && !scopeSet.has(candidate.sectionTipo)) continue;
-		if (await candidateAdmitted(principal, candidate, caches, extraFilter)) out.push(candidate);
+		const recordKey = `${candidate.sectionTipo}|${candidate.sectionId}`;
+		if (request.perRecord === true && admittedRecords.has(recordKey)) continue;
+		if (!caches.recordVisible.has(recordKey)) {
+			await judgeRecordsAhead(principal, inScope.slice(index), caches.recordVisible);
+		}
+		if (!(await candidateAdmitted(principal, candidate, caches, extraFilter))) continue;
+		admittedRecords.add(recordKey);
+		out.push(candidate);
 	}
 	return out;
+}
+
+/**
+ * Judge the next RAG_VISIBILITY_BATCH unjudged records of the ranking in ONE query per
+ * section, so a wide window costs a few statements, not one per record.
+ */
+async function judgeRecordsAhead(
+	principal: Principal,
+	ahead: readonly Candidate[],
+	recordVisible: Map<string, boolean>,
+): Promise<void> {
+	const bySection = new Map<string, Set<number>>();
+	let taken = 0;
+	for (const { sectionTipo, sectionId } of ahead) {
+		if (taken >= RAG_VISIBILITY_BATCH) break;
+		const ids = bySection.get(sectionTipo) ?? new Set<number>();
+		if (recordVisible.has(`${sectionTipo}|${sectionId}`) || ids.has(sectionId)) continue;
+		bySection.set(sectionTipo, ids.add(sectionId));
+		taken++;
+	}
+	for (const [sectionTipo, ids] of bySection) {
+		const visible = await visibleRecordIds(principal, sectionTipo, [...ids]);
+		for (const id of ids) recordVisible.set(`${sectionTipo}|${id}`, visible.has(id));
+	}
 }
 
 /**
@@ -400,16 +477,17 @@ function chunkGateTipos(candidate: Candidate): string[] | null {
 /**
  * Every declared nested pair of a GROUP chunk passes ddoIsAuthorized (all or
  * nothing, like the host components); a group row without the record fails
- * closed. A per-component chunk has no declared nested ddos: admitted here.
+ * closed. A per-component chunk that records none has none: admitted here.
  */
 async function nestedPairsAdmit(
 	principal: Principal,
 	candidate: Candidate,
 	decisions: Map<string, boolean>,
 ): Promise<boolean> {
-	if (!candidate.componentTipo.startsWith(RAG_GROUP_PREFIX)) return true;
 	const pairs = contributorGatedPairs(candidate.chunkMeta);
-	if (pairs === null) return false;
+	// Only a group chunk must carry the record; an image row's literal roles have no
+	// nested ddo, and one resolved through a link records its pairs like a group's.
+	if (pairs === null) return !candidate.componentTipo.startsWith(RAG_GROUP_PREFIX);
 	for (const { sectionTipo, componentTipo } of pairs) {
 		const key = `${sectionTipo}|${componentTipo}`;
 		let admitted = decisions.get(key);
@@ -442,7 +520,7 @@ export async function aclFilterCandidates(
 	candidates: Candidate[],
 	scope?: string[],
 ): Promise<Candidate[]> {
-	return aclGate(principal, candidates, candidates.length, scope);
+	return aclGate(principal, candidates, { limit: candidates.length, scope });
 }
 
 /**
@@ -494,16 +572,25 @@ async function recordVisibleToPrincipal(
 	sectionTipo: string,
 	sectionId: number,
 ): Promise<boolean> {
+	return (await visibleRecordIds(principal, sectionTipo, [sectionId])).has(sectionId);
+}
+
+/** Which of `ids` the principal's project scope reaches, in one search. */
+async function visibleRecordIds(
+	principal: Principal,
+	sectionTipo: string,
+	ids: readonly number[],
+): Promise<Set<number>> {
 	const scopeSqo = sanitizeClientSqo({
 		section_tipo: [sectionTipo],
-		filter_by_locators: [{ section_tipo: sectionTipo, section_id: sectionId }],
-		limit: 1,
+		filter_by_locators: ids.map((id) => ({ section_tipo: sectionTipo, section_id: id })),
+		limit: ids.length,
 	});
 	// The principal for EVERY caller (RCY-163 review fold): a global admin is scoped by
 	// their own dd478 allow-list only — the assembler's one admin clause.
 	const scopeQuery = await buildSearchSql(scopeSqo, { principal });
-	const rows = (await runSearch(scopeQuery)) as unknown[];
-	return rows.length > 0;
+	const rows = (await runSearch(scopeQuery)) as { section_id: number }[];
+	return new Set(rows.map((row) => Number(row.section_id)));
 }
 
 function toSearchHit(candidate: Candidate): RagSearchHit {
@@ -514,7 +601,8 @@ function toSearchHit(candidate: Candidate): RagSearchHit {
 		lang: candidate.lang,
 		snippet: candidate.sourceText,
 		score: candidate.rrfScore ?? candidate.score ?? 0,
-		contributors: contributorSectionTipos(candidate.chunkMeta),
+		contributors: contributorEgressSections(candidate.chunkMeta),
+		...chunkPosition(candidate.chunkMeta),
 	};
 }
 
@@ -576,17 +664,16 @@ export function assertQueryVector(vectors: number[][], expectedDimension: number
 	return vector as number[];
 }
 
-/** Run the hybrid (dense+lexical) legs and fuse them into ranked candidates.
+/** Prepare the hybrid (dense+lexical) legs: the query is embedded ONCE, each window reads them wider.
  * `group` narrows both legs to one facet's chunks (`rag:<group>`); `scope` is
  * PUSHED DOWN into both store legs (2026-07-22) — as a post-filter only, a
  * dominant section starved scoped searches into false-empty results. The
  * aclGate still re-applies scope (harmless) and the full ACL. */
-async function hybridCandidates(
+async function hybridWindows(
 	query: string,
-	overFetch: number,
 	group?: string,
 	scope?: string[],
-): Promise<Candidate[]> {
+): Promise<(window: number) => Promise<CandidateWindow>> {
 	assertRagQueryBound(query);
 	const provider = getEmbeddingProvider();
 	// THE EGRESS DECISION (Q5.4, audit P1-1): the query is the USER's own words, so
@@ -606,16 +693,28 @@ async function hybridCandidates(
 	const embedded = await provider.embed([query]);
 	const queryEmbedding = assertQueryVector(embedded, provider.dimension);
 	const facetTipo = groupStorageTipo(group);
-	const [dense, lexical] = await Promise.all([
-		denseSearch(provider.model, queryEmbedding, overFetch, facetTipo, scope),
-		lexicalSearch(query, overFetch, facetTipo, scope, provider.model),
-	]);
-	return fuse([dense.map(hitToCandidate), lexical.map(hitToCandidate)]);
+	const models = { text: provider.model, image: activeMultimodalModel() };
+	return async (window) => {
+		const [dense, lexical] = await Promise.all([
+			denseSearch(provider.model, queryEmbedding, window, facetTipo, scope),
+			lexicalSearch(query, window, facetTipo, scope, models),
+		]);
+		return {
+			candidates: fuse([dense.map(hitToCandidate), lexical.map(hitToCandidate)]),
+			exhausted: dense.length < window && lexical.length < window,
+		};
+	};
+}
+
+/** The rows per leg a retrieval of `limit` hits starts with. */
+function firstWindow(limit: number): number {
+	return Math.max(limit * 4, 20);
 }
 
 /**
- * Hybrid semantic search, ACL-gated, returning the best RECORD per hit. `limit`
- * caps the returned records; both retrievers over-fetch to survive the ACL filter.
+ * Hybrid semantic search, ACL-gated, returning each record's best READABLE chunk.
+ * `limit` caps the returned records; the window grows past what the ACL drops
+ * (gated_window.ts), and `report.partial` says when its ceiling cut the answer short.
  * `group` scopes the search to one embed facet ("only transcriptions").
  */
 export async function semanticSearch(
@@ -625,10 +724,17 @@ export async function semanticSearch(
 	scope?: string[],
 	group?: string,
 	extraFilter?: (candidate: Candidate) => Promise<boolean>,
+	report?: RetrievalReport,
 ): Promise<RagSearchHit[]> {
-	const fused = await hybridCandidates(query, Math.max(limit * 4, 20), group, scope);
-	const records = collapseToRecords(fused, 'rrfScore');
-	const gated = await aclGate(principal, records, limit, scope, extraFilter);
+	const caches = newGateCaches();
+	const gated = await gatedWindow({
+		firstWindow: firstWindow(limit),
+		readWindow: await hybridWindows(query, group, scope),
+		gate: (candidates) =>
+			aclGate(principal, candidates, { limit, scope, extraFilter, perRecord: true, caches }),
+		limit,
+		...(report === undefined ? {} : { report }),
+	});
 	return gated.map(toSearchHit);
 }
 
@@ -643,9 +749,16 @@ export async function retrievePassages(
 	scope?: string[],
 	group?: string,
 	extraFilter?: (candidate: Candidate) => Promise<boolean>,
+	report?: RetrievalReport,
 ): Promise<RagPassageHit[]> {
-	const fused = await hybridCandidates(query, Math.max(limit * 4, 20), group, scope);
-	const gated = await aclGate(principal, fused, limit, scope, extraFilter);
+	const caches = newGateCaches();
+	const gated = await gatedWindow({
+		firstWindow: firstWindow(limit),
+		readWindow: await hybridWindows(query, group, scope),
+		gate: (candidates) => aclGate(principal, candidates, { limit, scope, extraFilter, caches }),
+		limit,
+		...(report === undefined ? {} : { report }),
+	});
 	return gated.map((candidate) => ({
 		...toSearchHit(candidate), // carries contributors
 		chunk_index: candidate.chunkIndex,
@@ -654,7 +767,7 @@ export async function retrievePassages(
 
 /**
  * Records visually/semantically similar to a SEED record: fetch the seed's stored
- * vectors, ANN each (excluding the seed), fuse, collapse to records, ACL-gate.
+ * vectors, ANN each (excluding the seed), fuse, ACL-gate, one hit per record.
  * No re-embedding — uses the stored vectors. `group` narrows BOTH the seed's
  * vectors and the neighbours to one facet ("similar by profession").
  */
@@ -665,6 +778,7 @@ export async function similarTo(
 	limit = 10,
 	scope?: string[],
 	group?: string,
+	report?: RetrievalReport,
 ): Promise<RagSearchHit[]> {
 	const provider = getEmbeddingProvider();
 	const facetTipo = groupStorageTipo(group);
@@ -694,25 +808,32 @@ export async function similarTo(
 	// which is the same answer as an unindexed record: empty.
 	const usableSeeds = seedVectors.filter((vector) => isUsableVector(vector.embedding));
 	if (usableSeeds.length === 0) return [];
-	const overFetch = Math.max(limit * 4, 20);
 	// scope pushdown (devil #5): without it the neighbours are the GLOBAL
 	// nearest and a dominant section starves the scoped ones out of the top-K.
 	// BOUNDED (RCX-033): the seeds are capped at the door (getRecordVectors(limit),
 	// similarSeedLimit) and scanned SIMILAR_SCAN_CONCURRENCY at a time — never a
 	// seed-sized Promise.all on the small RAG pool.
-	const perVector = await mapBounded(usableSeeds, SIMILAR_SCAN_CONCURRENCY, (vector) =>
-		denseSearch(provider.model, vector.embedding, overFetch + 1, facetTipo, scope),
-	);
-	const lists = perVector.map((hits) =>
-		hits
-			.map(hitToCandidate)
-			// exclude the seed record itself
-			.filter((c) => !(c.sectionTipo === sectionTipo && c.sectionId === sectionId)),
-	);
-	const fused = fuse(lists);
-	const records = collapseToRecords(fused, 'rrfScore');
-	const gated = await aclGate(principal, records, limit, scope);
+	const readWindow = async (window: number): Promise<CandidateWindow> => {
+		const perVector = await mapBounded(usableSeeds, SIMILAR_SCAN_CONCURRENCY, (vector) =>
+			denseSearch(provider.model, vector.embedding, window, facetTipo, scope),
+		);
+		const lists = perVector.map((hits) =>
+			hits
+				.map(hitToCandidate)
+				// exclude the seed record itself
+				.filter((c) => !(c.sectionTipo === sectionTipo && c.sectionId === sectionId)),
+		);
+		return { candidates: fuse(lists), exhausted: perVector.every((hits) => hits.length < window) };
+	};
+	const caches = newGateCaches();
+	const gated = await gatedWindow({
+		firstWindow: firstWindow(limit) + 1,
+		readWindow,
+		gate: (candidates) => aclGate(principal, candidates, { limit, scope, perRecord: true, caches }),
+		limit,
+		...(report === undefined ? {} : { report }),
+	});
 	return gated.map(toSearchHit);
 }
 
-export const __test = { contributorTargetRecords };
+export const __test = { contributorSectionTipos, contributorTargetRecords };

@@ -5,6 +5,8 @@
  * (Enter takes the shown default). Plus typedMarkProblems, the gate the producers' marks must pass.
  */
 import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { classifyDecision, OWNER_CHANGE_ITEM, TYPED_ACTION_KINDS, typedMarkProblems } from '../src/provision/init/decision_class';
 import type { Item, ItemOption } from '../src/provision/init/types';
 
@@ -109,5 +111,11 @@ describe('typedMarkProblems', () => {
 
   test('the typed action kinds: the three operator-file edits and the removal of the pairing package (a secret)', () => {
     expect([...TYPED_ACTION_KINDS].sort()).toEqual(['nginx_map_seed', 'pair_package_remove', 'vhost_manual_removal', 'vhost_reference']);
+  });
+
+  test('the spec lists exactly the kinds of TYPED_ACTION_KINDS (RDA-1435)', () => {
+    const spec = readFileSync(join(import.meta.dir, '../../../engineering/PUBLICATION_HOST_SPEC.md'), 'utf8');
+    const listed = /`TYPED_ACTION_KINDS` \(([^)]*)\)/.exec(spec)?.[1] ?? '';
+    expect([...listed.matchAll(/`(\w+)`/g)].map(match => match[1] ?? '').sort()).toEqual([...TYPED_ACTION_KINDS].sort());
   });
 });

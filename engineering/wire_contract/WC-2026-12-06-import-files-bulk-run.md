@@ -312,3 +312,20 @@ tried" holds on both paths. Gates: R16b (a split whose outputs are BOTH unstaged
 output, no "produced no importable output" line, imported 0), R16c (two no-portal outputs on an
 existing host, the first unstaged: its line, the second ingested). Mutants red: the extra line
 restored (`else`, R16b), the rehearsed loop stopping at a failure (R16c).
+
+## Addendum 2026-12-23 (RDA-602) — the ingest's own record writes join the run
+
+- **Before:** `ingestAndPersist` passed the run to the files_info write-back only. The writes the ingest
+  makes itself — the declared companions (`target_filename`, `target_duration`) and the PDF
+  transcription — carried `bulk_process_id` null. A run's revert left them, and answered
+  `created_record_kept` for the records it bore.
+- **After:** the door hands its run to the ingest (`IngestInput.bulkProcessId`, same contract: an id, null
+  or lazy), and every record write of it carries it. A LAZY run is asked once the file is in place, before
+  the first of those writes: a refused ingest still mints none. Applies to every door inside a run:
+  tool_import_files, tool_import_zotero, tool_bibliography_acquisition, tool_numisdata_acquisition.
+- **Not in a run, by construction:** the OCR job's later overwrite. Only tool_upload asks for OCR, and it
+  has no run.
+- **Data already written:** a run made before this has null on those rows; its revert behaves as it did.
+- **Gate:** `media_ingest_properties_native` and `pdf_transcription_native` (RDA-602 legs: existing values,
+  import, revert → the values are back), `bulk_process_id_tripwire` (every record write of
+  `src/core/media/ingest` names the run).

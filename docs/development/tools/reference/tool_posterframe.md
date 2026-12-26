@@ -63,7 +63,7 @@ The **ontology property that drives everything** is `identifying_image`, set on 
 `tools/tool_posterframe/register.json` is a **column-keyed dump** (`string`/`relation`/`misc`/… keyed by component tipo — a seeded matrix-row snapshot, not a hand-authored file); `importTools()` passes it through as-is (see [register.json reference](../register_json.md)). Essentials decoded from its ontology tipos:
 
 - `dd1326` name → `tool_posterframe`; `dd799` label → "Posterframe" (cat/spa/nep/…); `dd612` description → "Manages video posterframe images".
-- `dd1327` version → `2.0.3`; `dd1328` `dedalo_version_min` → `6.0.0`; `dd1644` developer → "Dédalo team".
+- `dd1327` version and `dd1328` minimum Dédalo version (the current values are in the file); `dd1644` developer → "Dédalo team".
 - `dd1330` (affected_models) relations point at AV/3D component models; `dd1331` (show_in_inspector) and `dd1332` (show_in_component) carry the surfacing flags; `dd1354` active → on.
 
 Surfacing is element-driven in `getElementTools` (`src/core/tools/registry.ts`). The tool attaches to **AV (and 3D) components** — it appears inline on the component and/or in the inspector per the `show_in_component` / `show_in_inspector` flags. It is not a section- or area-level tool. The client further guards on `this.ar_allowed` (`component_av`, `component_3d`), and the **Create identifying image** block only renders when the host model is `component_av`. Note that the identifying-image flow additionally requires a related section whose portal carries the `identifying_image` ontology property — without it, `get_ar_identifying_image` returns an empty list and the selector is empty.

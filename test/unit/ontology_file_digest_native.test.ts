@@ -23,7 +23,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -45,6 +45,8 @@ const sha = (bytes: Uint8Array | string) => createHash('sha256').update(bytes).d
 /** One valid COPY row (MATRIX_COPY_COLUMNS arity), gzipped — passes the stager's shape check. */
 const COPY_GZ = gzipSync(`${Array.from(MATRIX_COPY_COLUMNS, () => '\\N').join('\t')}\n`);
 const COPY_SHA = sha(COPY_GZ);
+/** Bytes that arrive as ONE chunk and overflow a 1 KiB file limit: the only write is the last. */
+const BIG_GZ = gzipSync(randomBytes(6_000));
 const OTHER_SHA = sha('not the exported bytes');
 
 const roots: string[] = [];
@@ -61,7 +63,7 @@ beforeAll(() => {
 	server = Bun.serve({
 		hostname: '127.0.0.1',
 		port: 0,
-		fetch: () => new Response(COPY_GZ),
+		fetch: (request) => new Response(request.url.includes('zzbig') ? BIG_GZ : COPY_GZ),
 	});
 	origin = `http://127.0.0.1:${server.port}`;
 });
@@ -88,6 +90,42 @@ describe('U-41 download leg — verified before it is reported ok', () => {
 		const result = await download(dir, COPY_SHA);
 		expect(result.ok).toBe(true);
 		expect(await fileSha256(join(dir, 'zzdig.copy.gz'))).toBe(COPY_SHA);
+	});
+
+	test('a disk full on the LAST write is a failed download, never ok with a cut file', async () => {
+		const dir = scratch();
+		const module = join(import.meta.dir, '../../src/core/ontology/data_io_import.ts');
+		const script = join(dir, 'child.ts');
+		writeFileSync(
+			script,
+			`import { downloadRemoteOntologyFile } from ${JSON.stringify(module)};
+const result = await downloadRemoteOntologyFile({
+	url: ${JSON.stringify(`${origin}/zzbig.copy.gz`)},
+	configuredOrigin: ${JSON.stringify(origin)},
+	expectedBasename: 'zzbig.copy.gz',
+	targetDir: ${JSON.stringify(dir)},
+	allowHttp: false,
+});
+console.log('OK=' + result.ok);
+`,
+		);
+		const run = async (blocks: string): Promise<string> => {
+			const child = Bun.spawn(
+				[
+					'/bin/sh',
+					'-c',
+					`trap '' XFSZ; ulimit -f ${blocks}; exec "$0" "$1"`,
+					process.execPath,
+					script,
+				],
+				{ cwd: dir, env: { ...process.env }, stdout: 'pipe', stderr: 'ignore' },
+			);
+			return (await new Response(child.stdout).text()).trim();
+		};
+		// the control: with room, the same child keeps the whole file
+		expect(await run('unlimited')).toBe('OK=true');
+		rmSync(join(dir, 'zzbig.copy.gz'));
+		expect(await run('1')).toBe('OK=false');
 	});
 
 	test('a mismatching digest is REFUSED and the file removed', async () => {

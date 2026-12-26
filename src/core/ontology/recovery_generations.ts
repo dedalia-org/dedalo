@@ -124,7 +124,7 @@ export function unreadableManifestLine(
 	acceptShrink: boolean,
 ): string | null {
 	if (previous.unreadable === null || acceptShrink) return null;
-	return `the previous counts manifest cannot be read (${previous.unreadable}) — the shrink guard cannot judge this build (accept_shrink to rebuild anyway)`;
+	return `the previous counts manifest cannot be read (${previous.unreadable}) — the shrink guard cannot judge this build`;
 }
 
 /** One TLD's verdict against its previous count, or null when it may be replaced. */
@@ -137,7 +137,7 @@ function tldShrinkLine(
 	if (before <= 0) return null;
 	if (now === 0) return `the ${tld} TLD has no rows (the previous recovery file held ${before})`;
 	if (acceptShrink || now >= before * RECOVERY_SHRINK_FLOOR) return null;
-	return `the ${tld} TLD shrank from ${before} to ${now} rows (accept_shrink to rebuild anyway)`;
+	return `the ${tld} TLD shrank from ${before} to ${now} rows`;
 }
 
 /** The lines judging the slice on its own: left-out rows, an empty `dd`. */

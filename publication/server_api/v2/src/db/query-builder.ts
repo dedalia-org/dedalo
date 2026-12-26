@@ -21,14 +21,14 @@
  * the check must live at the point of concatenation, not merely upstream of it.
  */
 
-import { dbExecute } from './pool';
+import { COLUMNS } from '../constants';
 import { ValidationError } from '../errors';
-import { buildWhere, buildOrder } from '../utils/query-params';
 import type { FilterCondition, OrderClause } from '../utils/query-params';
-import { parseJsonStrings } from '../utils/parse-json';
+import { buildOrder, buildWhere } from '../utils/query-params';
 import { clampLimit, clampOffset } from '../validators';
-import type { TableRow } from './types';
-import type { DbRow } from './types';
+import { decodeRows } from './column-formats';
+import { dbExecute } from './pool';
+import type { DbRow, TableRow } from './types';
 
 // Deliberately narrower than MariaDB's own identifier grammar (which allows
 // almost anything inside back-ticks): published tables and columns are generated
@@ -94,6 +94,20 @@ export interface QueryOptions {
   tableColumns: readonly string[];
   /** Which of them are DATE/DATETIME/TIMESTAMP — projected as their stored text (TODO-106). */
   temporalColumns?: ReadonlySet<string>;
+  /** Column → DATA_TYPE: how a filter value is read (utils/filter-operands.ts). */
+  columnTypes?: ReadonlyMap<string, string>;
+}
+
+/**
+ * The order of a PAGED statement: the caller's clauses, then the record key — `section_id`,
+ * `lang` — for every part the table has and the caller did not name (RDA-510). MariaDB leaves the
+ * order of tied rows undefined and picks a different sort per LIMIT/OFFSET, so a page walk over
+ * ties repeated some rows and never returned others. A table without the key keeps its order.
+ */
+export function pageOrder(order: readonly OrderClause[], tableColumns: readonly string[]): OrderClause[] {
+  const named = new Set(order.map(clause => clause.field));
+  const key = [COLUMNS.SECTION_ID, COLUMNS.LANG].filter(column => tableColumns.includes(column) && !named.has(column));
+  return [...order, ...key.map((field): OrderClause => ({ field, direction: 'ASC' }))];
 }
 
 /**
@@ -112,7 +126,7 @@ export interface QueryOptions {
 export async function executeQuery<T extends TableRow = TableRow>(
   options: QueryOptions,
 ): Promise<{ rows: T[]; total?: number }> {
-  const { db, table, fields, conditions = [], order = [], limit, offset, withTotal = false, tableColumns, temporalColumns } = options;
+  const { db, table, fields, conditions = [], order = [], limit, offset, withTotal = false, tableColumns, temporalColumns, columnTypes } = options;
 
   validateTableName(table);
 
@@ -125,10 +139,12 @@ export async function executeQuery<T extends TableRow = TableRow>(
   for (const column of projection) validateColumnName(column);
   const selectFields = projection.map(column => projectedColumn(column, temporalColumns)).join(', ');
 
-  const { sql: whereSql, params: whereParams } = buildWhere(conditions);
+  const { sql: whereSql, params: whereParams } = buildWhere(conditions, columnTypes);
   // Table-qualified: a bare name would bind to the select ALIAS, i.e. the CAST text of a
   // temporal column (same order, but no index) — the stored column orders.
-  const orderSql = buildOrder(order, table);
+  // A PAGE ends in the record key (pageOrder): without it, rows tied on the caller's sort come
+  // back in whatever order each page's own statement leaves them.
+  const orderSql = buildOrder(limit === undefined ? order : pageOrder(order, tableColumns), table);
 
   let sql = `SELECT ${selectFields} FROM \`${table}\``;
   const params: (string | number | null)[] = [];
@@ -182,5 +198,5 @@ export async function executeQuery<T extends TableRow = TableRow>(
 
   // Published columns hold JSON inside TEXT, which the driver hands back as
   // strings; every read path in the API goes through this one decode step.
-  return { rows: parseJsonStrings(rows as unknown as T[]), total };
+  return { rows: await decodeRows(db, table, rows as unknown as T[]), total };
 }

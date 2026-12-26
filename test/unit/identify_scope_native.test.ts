@@ -21,7 +21,8 @@
  *   - identify_by_image: `filterAccessible: aclFilterCandidates` on the hits and
  *     `scopeRecords: scopeRecordHits` on the Type records the answer quotes;
  *   - get_proposals: `proposeElements` with its default access filter on the
- *     voting neighbours, and (RCZ-290) the multi-hop target's `open_records`
+ *     voting neighbours, `proposeFromVision` with its own on the seed whose photograph
+ *     is sent (RDA-1747), and (RCZ-290) the multi-hop target's `open_records`
  *     through `scopeRecords: scopeRecordHits`;
  *   - resolve_type_link (RCZ-290): `defaultTypeLinkDeps` whole but the profile and
  *     the label component — the typed-id check (`check_type_id`), the member
@@ -37,8 +38,11 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import type { AgentLlmProvider } from '../../src/ai/agent/llm_provider.ts';
+import type { CatalogModel } from '../../src/ai/agent/model_catalog.ts';
 import { endpointEgress } from '../../src/ai/egress_decision.ts';
 import { proposeElements } from '../../src/ai/identify/propose.ts';
+import { proposeFromVision } from '../../src/ai/identify/vision.ts';
 import type { MultimodalEmbeddingProvider } from '../../src/ai/rag/multimodal_embedding_provider.ts';
 import type { Candidate } from '../../src/ai/rag/types.ts';
 import type { ApiRequestContext } from '../../src/core/api/dispatch.ts';
@@ -52,14 +56,19 @@ import {
 	defaultIdentifyProposalsDeps,
 	defaultTypeLinkDeps,
 } from '../../src/core/api/handlers/dd_identify_api.ts';
+import { addTimeToDateItem } from '../../src/core/concepts/dd_date_time.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
+import { sql } from '../../src/core/db/postgres.ts';
 import { findMatches, IdentifyAccessError } from '../../src/core/identify/match.ts';
 import { createPathReadScope, readPathValues } from '../../src/core/identify/path_read.ts';
 import type { Criterion, IdentificationProfile } from '../../src/core/identify/types.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
+import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import {
+	ACL_NON_ADMIN_PROFILE_ID,
 	ACL_NON_ADMIN_USER_ID,
 	ACL_PROJECT_ID,
+	clearAclIdentityCaches,
 	installAclIdentityFixture,
 	removeAclIdentityFixture,
 } from '../helpers/acl_identity_fixture.ts';
@@ -119,7 +128,54 @@ const MH_LINK_IN = 946814;
 const MH_LINK_OUT = 946815;
 const MH_VOTE = { section_tipo: 'dd64', section_id: '946816' };
 
+/**
+ * SEC7-129: the pool's window filled by a section the reader may not read. More `test2`
+ * records than the cap's window (cap + 2) share a value with the seed, and sort before the
+ * one readable match. The reader's profile grants the COMPONENT there and not the section
+ * (`withComponentGrantOnly`): the search keys each filter leaf on the component grant, so
+ * only the pool's own list of sections keeps those records out of the window.
+ */
+const CROWD_CAP = 1;
+const CROWD_NONCE = { section_tipo: 'dd64', section_id: '946798' };
+const CROWD_HIDDEN = [946821, 946822, 946823, 946824];
+const CROWD_SEED = 946825;
+const CROWD_IN = 946826;
+
+/**
+ * RDA-1654: one `test3` date component per date_mode, a value of it, and one that does not
+ * agree. The seed and the candidate hold the first, `DATE_APART` the second.
+ */
+const DATE_SEED = 946831;
+const DATE_SAME = 946832;
+const DATE_APART = 946833;
+const DATE_CASES = [
+	{
+		mode: 'date',
+		tipo: 'test145',
+		same: { start: { year: 1628 } },
+		apart: { start: { year: 1700 } },
+	},
+	{
+		mode: 'range',
+		tipo: 'test172',
+		same: { start: { year: 1628 }, end: { year: 1630 } },
+		apart: { start: { year: 1700 }, end: { year: 1710 } },
+	},
+	{
+		mode: 'period',
+		tipo: 'test173',
+		same: { period: { year: 5, month: 3 } },
+		apart: { period: { year: 9 } },
+	},
+	{ mode: 'time', tipo: 'test174', same: { start: { hour: 14 } }, apart: { start: { hour: 16 } } },
+] as const;
+
 const ALL_IDS = [
+	CROWD_SEED,
+	CROWD_IN,
+	DATE_SEED,
+	DATE_SAME,
+	DATE_APART,
 	TL_MEMBER_OUT,
 	TL_TYPE_VIA_OUT,
 	MH_SEED,
@@ -224,6 +280,35 @@ beforeAll(async () => {
 				[LINK]: links([MATCH_NONCE]),
 			},
 		});
+		for (const id of CROWD_HIDDEN) {
+			await cleanScratchRecord(OTHER_SECTION, id);
+			await createScratchRecord(OTHER_SECTION, id, {
+				relation: {
+					[OTHER_FILTER]: projectFilter(ACL_PROJECT_ID, OTHER_FILTER),
+					[LINK]: links([CROWD_NONCE]),
+				},
+			});
+		}
+		await record(CROWD_SEED, ACL_PROJECT_ID, [CROWD_NONCE]);
+		await record(CROWD_IN, ACL_PROJECT_ID, [CROWD_NONCE]);
+		const dated = (which: 'same' | 'apart', range?: object) => ({
+			date: Object.fromEntries(
+				DATE_CASES.map((one) => {
+					const value = one.mode === 'range' && range !== undefined ? range : one[which];
+					const item = structuredClone({ id: 1, ...value });
+					addTimeToDateItem(item); // the stamp every save writes
+					return [one.tipo, [item]];
+				}),
+			),
+		});
+		await createScratchRecord(SECTION, DATE_SEED, dated('same'));
+		// its span holds the seed's and starts long before it: an overlap all the same
+		await createScratchRecord(
+			SECTION,
+			DATE_SAME,
+			dated('same', { start: { year: 1500 }, end: { year: 1650 } }),
+		);
+		await createScratchRecord(SECTION, DATE_APART, dated('apart'));
 		await record(MATCH_SEED, ACL_PROJECT_ID, [MATCH_NONCE]);
 		await record(MATCH_IN, ACL_PROJECT_ID, [MATCH_NONCE]);
 		await record(MATCH_OUT, FOREIGN_PROJECT, [MATCH_NONCE]);
@@ -246,6 +331,7 @@ afterAll(async () => {
 	if (DB_READY) {
 		for (const id of ALL_IDS) await cleanScratchRecord(SECTION, id);
 		await cleanScratchRecord(OTHER_SECTION, MATCH_UNGRANTED);
+		for (const id of CROWD_HIDDEN) await cleanScratchRecord(OTHER_SECTION, id);
 		await removeAclIdentityFixture();
 	}
 }, 60_000);
@@ -349,6 +435,62 @@ const getProposalsAs = (principal: Principal) =>
 			}),
 	})(rqo({ section_tipo: SECTION, section_id: PROPOSE_SEED }), ctx(principal));
 
+/** One vision proposal, over a fake model and photograph: `reached` says what was asked of them. */
+async function visionProposalAs(principal: Principal, sectionId: number) {
+	const reached: string[] = [];
+	const provider: AgentLlmProvider = {
+		name: 'fake',
+		createTurn: async () => {
+			reached.push('model');
+			return { text: '[]', tool_uses: [], stop_reason: 'end_turn' };
+		},
+	};
+	const model: CatalogModel = {
+		id: 'house-vision',
+		label: 'House vision model',
+		provider: 'openai_compatible',
+		model: 'm',
+		endpoint: 'http://127.0.0.1:1/v1',
+		egress: 'local',
+		vision: true,
+	};
+	const outcome = await buildGetProposals({
+		...defaultIdentifyProposalsDeps(),
+		loadProfile: async () => ({ ...PROPOSE_PROFILE, previewComponent: LINK }),
+		requireToolGrant: async () => {},
+		chargeVision: async () => {},
+		// The model and the photograph are handed in; the record gate before them is
+		// proposeFromVision's own default filter — the seam under test.
+		runVision: (input) =>
+			proposeFromVision({
+				...input,
+				resolveModel: async () => ({ ok: true, model, provider }),
+				resolveVocabulary: async () => [
+					{ key: 'one', label: 'one', value: { kind: 'locators', locators: [VOTE_IN] } },
+				],
+				extractImage: async () => {
+					reached.push('photograph');
+					return {
+						base64: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 74, 70, 73, 70]).toString('base64'),
+						quality: 'default',
+						thumbPath: '/thumb/1.jpg',
+						thumbUrl: 'media/thumb/1.jpg',
+						width: 8,
+						height: 6,
+						bytesHash: 'hash',
+					};
+				},
+			}),
+	})(
+		rqo({ section_tipo: SECTION, section_id: sectionId, source: 'vision_model' }),
+		ctx(principal),
+	).then(
+		() => 'answered',
+		(error: { code?: string }) => error.code,
+	);
+	return { outcome, reached };
+}
+
 /* ── resolve_type_link (RCZ-290) ──────────────────────────────────────────── */
 
 const resolveTypeLinkAs = (principal: Principal, options: Record<string, unknown>) =>
@@ -383,6 +525,7 @@ const multiHopProposalsAs = (principal: Principal) =>
 					label: 'deep',
 					role: 'identifying',
 					votes: 1,
+					voters: 1,
 					evidence: [],
 					confidence: 1,
 					kind: 'categorical',
@@ -394,6 +537,31 @@ const multiHopProposalsAs = (principal: Principal) =>
 			skipped: [],
 		}),
 	})(rqo({ section_tipo: SECTION, section_id: MH_SEED }), ctx(principal));
+
+/** Run `work` while the reader's profile also grants `test2.test92`, without `test2` itself. */
+async function withComponentGrantOnly<T>(work: () => Promise<T>): Promise<T> {
+	await assertTestDatabase('identify_scope_native withComponentGrantOnly');
+	const profileRow = "section_tipo = 'dd234' AND section_id = $1";
+	const [before] = (await sql.unsafe(
+		`SELECT misc::text AS misc FROM matrix_profiles WHERE ${profileRow}`,
+		[ACL_NON_ADMIN_PROFILE_ID],
+	)) as { misc: string }[];
+	const setMisc = async (misc: string) => {
+		await sql.unsafe(`UPDATE matrix_profiles SET misc = $2::text::jsonb WHERE ${profileRow}`, [
+			ACL_NON_ADMIN_PROFILE_ID,
+			misc,
+		]);
+		clearAclIdentityCaches();
+	};
+	const misc = JSON.parse(before?.misc ?? '{}') as { dd774: object[] };
+	const grant = { id: 99, tipo: LINK, section_tipo: OTHER_SECTION, value: 1 };
+	await setMisc(JSON.stringify({ ...misc, dd774: [...misc.dd774, grant] }));
+	try {
+		return await work();
+	} finally {
+		await setMisc(before?.misc ?? '{}');
+	}
+}
 
 describe.if(DB_READY)('identify doors: the production record scope (RCY-428)', () => {
 	test('find_matches: an out-of-project candidate and one in an ungranted section are absent for the reader; root sees both', async () => {
@@ -408,6 +576,44 @@ describe.if(DB_READY)('identify doors: the production record scope (RCY-428)', (
 			expect(body).not.toContain(String(hidden));
 		}
 	}, 30_000);
+
+	test('find_matches: an ungranted section never fills the pool window of the readable one (SEC7-129)', async () => {
+		const crowd = (principal: Principal) =>
+			findMatches({
+				profile: MATCH_PROFILE,
+				seed: { sectionTipo: SECTION, sectionId: CROWD_SEED },
+				principal,
+				poolCap: CROWD_CAP,
+			});
+		// the control: for a caller who reads both sections the hidden ones do fill the window
+		const root = await crowd(ROOT);
+		expect(root.results.map((row) => row.sectionTipo)).toEqual([OTHER_SECTION]);
+		expect(root.moreAvailable).toBe(true);
+		const reader = await withComponentGrantOnly(() => crowd(READER));
+		expect(reader.results.map((row) => row.sectionId)).toEqual([CROWD_IN]);
+		expect(reader.moreAvailable).toBe(false);
+	}, 30_000);
+
+	for (const { mode, tipo } of DATE_CASES) {
+		for (const required of [false, true]) {
+			test(`find_matches: a ${required ? 'required ' : ''}date_overlap criterion on a '${mode}' date finds its match (RDA-1654)`, async () => {
+				const report = await findMatches({
+					profile: profile('dates', [
+						{
+							...linkCriterion('dated', [{ section_tipo: SECTION, component_tipo: tipo }]),
+							mode: 'date_overlap',
+							required,
+						},
+					]),
+					seed: { sectionTipo: SECTION, sectionId: DATE_SEED },
+					principal: ROOT,
+				});
+				const agreeing = report.results.filter((row) => row.outcomes[0]?.agreed === true);
+				expect(agreeing.map((row) => row.sectionId)).toContain(DATE_SAME);
+				expect(agreeing.map((row) => row.sectionId)).not.toContain(DATE_APART);
+			}, 30_000);
+		}
+	}
 
 	test('identify_by_image: neither an out-of-project hit nor an out-of-project Type is quoted', async () => {
 		const reader = dataOf(await identifyByImageAs(READER));
@@ -478,6 +684,22 @@ describe.if(DB_READY)('identify doors: the production record scope (RCY-428)', (
 		expect(JSON.stringify(dataOf(await multiHopProposalsAs(READER)))).not.toContain(
 			String(MH_LINK_OUT),
 		);
+	}, 30_000);
+
+	test('get_proposals: the photograph of an out-of-project record reaches no vision model; root’s does (RDA-1747)', async () => {
+		const asked = ['photograph', 'model'];
+		expect(await visionProposalAs(READER, MH_LINK_OUT)).toEqual({
+			outcome: 'perm.denied',
+			reached: [],
+		});
+		expect(await visionProposalAs(ROOT, MH_LINK_OUT)).toEqual({
+			outcome: 'answered',
+			reached: asked,
+		});
+		expect(await visionProposalAs(READER, MH_LINK_IN)).toEqual({
+			outcome: 'answered',
+			reached: asked,
+		});
 	}, 30_000);
 
 	test('get_proposals: an out-of-project neighbour casts no vote; root counts it', async () => {

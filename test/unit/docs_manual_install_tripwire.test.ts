@@ -69,11 +69,13 @@ import {
 	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import type { HostPlanCtx } from '../../src/core/install/host/contract.ts';
+import { basename, join } from 'node:path';
+import type { ExecCommand, HostPlanCtx } from '../../src/core/install/host/contract.ts';
 import { instancePaths } from '../../src/core/install/host/layout.ts';
 import { OS_ROWS, osRowById } from '../../src/core/install/host/os_support.ts';
+import { localCaCertificate } from '../../src/core/install/host/production/address_claims.ts';
 import { webServerClash } from '../../src/core/install/host/production/preflight.ts';
+import { publicProbes } from '../../src/core/install/host/production/public_probe.ts';
 import {
 	modulePath,
 	selinuxCommands,
@@ -103,18 +105,21 @@ import { DEFAULT_BODY_CAPS } from '../../src/core/install/host/web/body_limits.t
 import { renderNginxCatchAll } from '../../src/core/install/host/web/catch_all.ts';
 import {
 	mapInclude,
+	NGINX_MAP_INCLUDE,
 	productionMediaRules,
 	renderNginxSite,
 } from '../../src/core/install/host/web/nginx.ts';
 import type { SiteInput } from '../../src/core/install/host/web/site.ts';
 import {
+	answersFromCliArgs,
+	buildInstallPlan,
 	type InstallAnswers,
 	PRODUCTION_HOST_STEP_IDS,
 } from '../../src/core/install/install_plan.ts';
 import { readReleaseIdentityOf } from '../../src/core/update/build_stamp.ts';
 import { DEDALO_DATA_VERSION } from '../../src/core/update/version.ts';
 import { docsPages } from '../helpers/docs_corpus.ts';
-import { productionPlanCtx } from '../helpers/install_host_scratch.ts';
+import { INSTANCE, productionPlanCtx } from '../helpers/install_host_scratch.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 const MANUAL = readFileSync(join(REPO_ROOT, 'docs/install/manual_install.md'), 'utf8');
@@ -401,6 +406,36 @@ function renderApacheBackendFor(name: string): string {
 	).replaceAll(`127.0.0.1:${PAGE_PORT}`, '127.0.0.1:@@BACKEND_PORT@@');
 }
 
+/** One of the page's "Two variations of these files" bullets, by its bold title. */
+function variation(title: string): string {
+	const bullet = MANUAL.split('\n').find((line) => line.startsWith(`- **${title}**`));
+	if (bullet === undefined) throw new Error(`no variation '${title}'`);
+	return bullet;
+}
+
+/** The two Apache sites for other answers, in the page's form. */
+function apachePageSites(overrides: Partial<InstallAnswers>, acme: boolean): string[] {
+	const answers = placeholderAnswers(overrides);
+	const cert = { fullchain: '<fullchain>', key: '<key>' };
+	return [null, cert].map((stage) =>
+		apachePageForm(
+			renderApacheSite(
+				{
+					paths: instancePaths(answers, '@@PIN@@', '@@GROUP@@'),
+					answers,
+					stamp: MANUAL_STAMP,
+					cert: stage,
+					acme,
+					logDir: '@@LOG_DIR@@',
+					mediaRules: PAGE_APACHE_RULES,
+					bodyCaps: DEFAULT_BODY_CAPS,
+				},
+				PAGE_BACKEND,
+			),
+		),
+	);
+}
+
 /** The page form of an Apache render over the placeholders: the name guard carries `@@SERVER_NAME_RE@@` (leg 4 proves it), the backend port `@@BACKEND_PORT@@`. */
 function apachePageForm(text: string): string {
 	return text
@@ -580,6 +615,75 @@ describe('manual_install.md: every file it prints is the installer render (2)', 
 			expect(new Set(sites).size).toBe(1);
 		}
 		expect(MANUAL).not.toMatch(/MEDIA ACCESS CONTROL IS OFF|Without the media gate/);
+	});
+
+	test('Apache on other ports: the page names every change the render makes (RDA-1494)', () => {
+		const said = variation('Ports other than 80 and 443.');
+		// [as printed, as the bullet writes it, as the render has it for 8080 and 8443]
+		const changes = [
+			['*:80>', '`<VirtualHost>` ports', '*:8080>'],
+			['*:443>', '`<VirtualHost>` ports', '*:8443>'],
+			['(:80)?$', '`(:80)?` becomes `(:8080)?`', '(:8080)?$'],
+			['(:443)?$', '`(:443)?` becomes `(:8443)?`', '(:8443)?$'],
+			[
+				'https://%1%{REQUEST_URI}',
+				'`https://%1:8443%{REQUEST_URI}`',
+				'https://%1:8443%{REQUEST_URI}',
+			],
+		] as const;
+		const applied = (site: string): string =>
+			changes
+				.filter(([, words]) => said.includes(words))
+				.reduce((text, [printed, , chosen]) => text.replaceAll(printed, chosen), site);
+		const printed = apachePageSites({}, true);
+		const rendered = apachePageSites({ http_port: '8080', https_port: '8443' }, true);
+		// … but for the installer's own comment about the `Listen` lines, which the bullet says.
+		expect(said).toContain('`Listen` line');
+		expect(printed.map(applied)).toEqual(
+			rendered.map((site) => site.replace(/^# Listen 8080 \/ 8443: .*\n/m, '')),
+		);
+	});
+
+	test("Apache with the institution's certificate: the page names exactly the lines the render drops (RDA-1494)", () => {
+		const said = variation("Your institution's certificate.");
+		const condition = /`(RewriteCond [^`]*)`/.exec(said)?.[1] ?? '';
+		expect(condition).not.toBe('');
+		const [printed, rendered] = [true, false].map((acme) => apachePageSites({}, acme)[1] as string);
+		const dropped = (printed as string)
+			.replace(/^\tAlias \/\.well-known\/.*\n/m, '')
+			.replace(/^\t<Directory .*>\n\t\tRequire all granted\n\t<\/Directory>\n/m, '')
+			.split('\n')
+			.filter((line) => line.trim() !== condition)
+			.join('\n');
+		expect(dropped).toBe(rendered as string);
+	});
+
+	test("with a local CA the page's curl trusts what the installer's probe trusts (RDA-1495)", () => {
+		const trustOf = (tls: 'local_ca' | 'letsencrypt'): string[] => {
+			const { argv } = (
+				publicProbes(productionPlanCtx({ os: 'debian13', web: 'nginx', tls }), null)[0] as {
+					command: ExecCommand;
+				}
+			).command;
+			const at = argv.indexOf('--cacert');
+			return at === -1 ? [] : argv.slice(at, at + 2);
+		};
+		const line = /^CACERT=.*$/m.exec(MANUAL)?.[0] ?? '';
+		const page = Bun.spawnSync(
+			['sh', '-c', `TLS=/opt/dedalo/instances/${INSTANCE}/tls\n${line}\nprintf '%s\\n' $CACERT`],
+			{ stdout: 'pipe' },
+		);
+		expect(page.stdout.toString().trim().split('\n')).toEqual(trustOf('local_ca'));
+		// Let's Encrypt and the institution's files: nothing, as the page's empty variable.
+		expect(trustOf('letsencrypt')).toEqual([]);
+		// every verified request of the page to the site carries it
+		const requests = [
+			...MANUAL.matchAll(/^.*curl (?:--fail|-sS)[^\n]*(?:\\\n[^\n]*)?https:\/\/\$NAME.*$/gm),
+		]
+			.map(([text]) => text)
+			.filter((text) => !text.includes('from another machine: `curl'));
+		expect(requests).toHaveLength(2);
+		expect(requests.filter((text) => !text.includes('$CACERT'))).toEqual([]);
 	});
 
 	test("4. the page's own render of its Apache sites, for a DOTTED name, is the installer's render", () => {
@@ -864,6 +968,60 @@ describe("multi_instance.md › Removing an instance: the hand list matches the 
 		for (const unit of units) expect(body).toContain(`\`${unit}\``);
 		expect(body).toContain('/var/lib/systemd/timers/stamp-dedalo-*@<i>.timer');
 	});
+
+	// RDA-890 / RDA-895: the two files every instance shares. The page's own commands run on
+	// what the installer renders for two instances, and must leave its render for the one that stays.
+	test("nginx: the page's commands leave the shared files as the installer renders them for the instance that stays", () => {
+		const dir = mkdtempSync(join(tmpdir(), 'dedalo_manual_removal_'));
+		try {
+			const claim = (instance: string, address: string) => ({
+				address,
+				instance,
+				...localCaCertificate({ tlsDir: `/opt/dedalo/instances/${instance}/tls` }),
+			});
+			const [goes, stays] = [claim('zzleaves', '192.0.2.1'), claim('zzkept', '192.0.2.2')];
+			const shared = {
+				[basename(NGINX_MAP_INCLUDE)]: [mapInclude('zzleaves'), mapInclude('zzkept')],
+				'dedalo-00-default.conf': [
+					renderNginxCatchAll([goes, stays], '/var/log/nginx'),
+					renderNginxCatchAll([stays], '/var/log/nginx'),
+				],
+			} as const;
+			for (const [name, [before]] of Object.entries(shared)) writeFileSync(join(dir, name), before);
+			const commands = [...(removal?.body ?? '').matchAll(/^\s+sudo (sed -i .*)$/gm)].map((m) =>
+				(m[1] as string)
+					// BSD sed wants a suffix; the paths become the scratch copies
+					.replace('sed -i', 'sed -i.bak')
+					.replaceAll('/etc/nginx/conf.d/', `${dir}/`)
+					.replaceAll('<i>', 'zzleaves')
+					.replaceAll('<other>', 'zzkept'),
+			);
+			expect(commands).toHaveLength(2);
+			for (const command of commands) {
+				const run = Bun.spawnSync(['sh', '-c', command]);
+				expect(run.exitCode, run.stderr.toString()).toBe(0);
+			}
+			for (const [name, [, after]] of Object.entries(shared))
+				expect(readFileSync(join(dir, name), 'utf8'), name).toBe(after);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test('Apache: both sites are disabled, and the configuration is tested, before the certificates go', () => {
+		const body = removal?.body ?? '';
+		const certificatesGo = body.indexOf('\n7. ');
+		expect(certificatesGo).toBeGreaterThan(-1);
+		for (const command of [
+			'sudo a2dissite dedalo-<i>',
+			'sudo a2dissite dedalo-00-default',
+			'sudo nginx -t && sudo systemctl reload nginx',
+			'sudo apachectl configtest && sudo systemctl reload apache2',
+		]) {
+			expect(body, command).toContain(command);
+			expect(body.indexOf(command), command).toBeLessThan(certificatesGo);
+		}
+	});
 });
 
 // ── 8. the "One web server" check says what the preflight refuses (campaign 3b review) ──
@@ -981,6 +1139,45 @@ describe('manual_install.md: the unit loop never writes an empty template (7, ca
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
+	});
+});
+
+describe("manual_install.md › host_engine: the page's own command names the instance by its address (VM F10)", () => {
+	/** The page's `scripts/install.ts` command, its variables filled, as an argv after the script. */
+	const pageArgv = (): string[] => {
+		const command = /scripts\/install\.ts" \\\n((?:.*\\\n)*.*)\n```/.exec(MANUAL)?.[1] ?? '';
+		const run = Bun.spawnSync(
+			['bash', '-c', `args() { printf '%s\\0' "$@"; }\nargs \\\n${command}`],
+			{
+				env: {
+					I: 'prado',
+					U: 'ded_prado',
+					PGBIN: '/usr/lib/postgresql/18/bin',
+					BACKUP_DIR: '/home/ded_prado/backups',
+					NAME: 'dedalo.example.org',
+				},
+			},
+		);
+		return run.stdout.toString().split('\0').slice(0, -1);
+	};
+	/** What the plan writes in `.env` for `argv`. */
+	const envOf = (argv: string[]): Record<string, string> => {
+		const invocation = answersFromCliArgs(argv);
+		expect(invocation.errors).toEqual([]);
+		const plan = buildInstallPlan(invocation.raw);
+		expect(plan.errors).toEqual([]);
+		return Object.fromEntries(
+			plan.env.flatMap((section) => section.entries.map(({ key, value }) => [key, value])),
+		);
+	};
+
+	test('DEDALO_HOST and DEDALO_PROTOCOL are written, never left to `http://localhost`', () => {
+		const argv = pageArgv();
+		expect(argv).toContain('--engine-only');
+		const env = envOf(argv);
+		expect(env.DEDALO_HOST).toBe('dedalo.example.org');
+		expect(env.DEDALO_PROTOCOL).toBe('https://');
+		expect(envOf([...argv, '--https-port', '8443']).DEDALO_HOST).toBe('dedalo.example.org:8443');
 	});
 });
 

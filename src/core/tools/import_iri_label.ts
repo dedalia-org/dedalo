@@ -42,7 +42,7 @@ import { DATAFRAME_RELATION_TYPE } from '../concepts/subdatum.ts';
 import { foldMatchTexts, readExistingSectionIds } from '../db/matrix.ts';
 import {
 	absorbComponentItemIds,
-	allocateComponentItemId,
+	allocateComponentItemIds,
 	readMatrixKeyForUpdate,
 } from '../db/matrix_write.ts';
 import { acquireNodeLock, isInTransaction } from '../db/postgres.ts';
@@ -55,6 +55,7 @@ import { authorizeSectionTarget } from '../security/write_door.ts';
 import { findSectionIdsByFoldedText } from './import_code_lookup.ts';
 import type { IriLabelIntent } from './import_data.ts';
 import { isFieldWriteRefusal } from './import_field_refusal.ts';
+import { assertRecordLocks } from './import_lock_bound.ts';
 
 /** The fixed label slot of component_iri (a component_dataframe, data_limit 1). */
 /** The one model whose import conform emits label intents (`derivedFrames`). */
@@ -144,7 +145,9 @@ export type LabelLocks = ReadonlyMap<string, string>;
 export async function lockLabelTexts(labelled: readonly LabelledIriItem[]): Promise<LabelLocks> {
 	const texts = labelled.flatMap(({ target }) => ('label' in target ? [target.label] : []));
 	const foldOf = await foldMatchTexts(texts);
-	for (const folded of [...new Set(foldOf.values())].sort()) {
+	const folds = [...new Set(foldOf.values())].sort();
+	assertRecordLocks(folds.length, 'link labels');
+	for (const folded of folds) {
 		await acquireNodeLock(LABEL_SECTION, `label:${folded}`);
 	}
 	return foldOf;
@@ -407,8 +410,18 @@ export async function preallocateLabelledIds(
 	run.stored = new StoredLiteralIndex(stored, 'iri');
 	const incoming = [...groups.values()].flat();
 	await absorbComponentItemIds(table, sectionTipo, sectionId, dataTipo, [...stored, ...incoming]);
+	const claimed = [...groups].map(
+		([lang, items]) => [lang, claimLangGroupIds(run, lang, items)] as const,
+	);
+	// One counter statement for the whole column, not one rewrite of the row per item.
+	const missing = claimed.flatMap(([, ids]) => ids).filter((id) => id === 'fresh').length;
+	const fresh = (
+		await allocateComponentItemIds(table, sectionTipo, sectionId, dataTipo, missing)
+	).values();
 	const out = new Map<string, unknown[]>();
-	for (const [lang, items] of groups) out.set(lang, await prepareLangGroup(run, lang, items));
+	for (const [lang, ids] of claimed) {
+		out.set(lang, prepareLangGroup(run, groups.get(lang) ?? [], ids, fresh));
+	}
 	return { groups: out, idOf: run.idOf };
 }
 
@@ -420,26 +433,42 @@ interface PreallocationRun {
 	address: IriItemAddress;
 }
 
-/** One lang group with each labelled item cloned under its final id. */
-async function prepareLangGroup(
+/** An item's claim: its final id, `fresh` = one from the counter, null = not a labelled item. */
+type ItemIdClaim = number | 'fresh' | null;
+
+/**
+ * The claim of every item of one lang group, by position. A fresh id cannot be one a
+ * later item claims: the counter was raised past every stored and incoming id first.
+ */
+function claimLangGroupIds(
 	run: PreallocationRun,
 	lang: string,
 	items: readonly unknown[],
-): Promise<unknown[]> {
+): ItemIdClaim[] {
 	const used = new Set(items.filter(isJsonObject).map((item) => String(item.id ?? '')));
 	const unclaimed = new Map<DuplicateIds, Iterator<string>>();
-	const prepared: unknown[] = [];
-	for (const item of items) {
-		if (!isJsonObject(item) || !run.labelledItems.has(item)) {
-			prepared.push(item);
-			continue;
-		}
-		const id = await labelledItemId(run, item, lang, { used, unclaimed });
+	return items.map((item) => {
+		if (!isJsonObject(item) || !run.labelledItems.has(item)) return null;
+		const id = labelledItemId(run, item, lang, { used, unclaimed });
 		used.add(String(id));
-		run.idOf.set(item, id);
-		prepared.push({ ...item, id });
-	}
-	return prepared;
+		return id;
+	});
+}
+
+/** One lang group with each labelled item cloned under its final id. */
+function prepareLangGroup(
+	run: PreallocationRun,
+	items: readonly unknown[],
+	claims: readonly ItemIdClaim[],
+	fresh: Iterator<number>,
+): unknown[] {
+	return items.map((item, index) => {
+		const claim = claims[index] ?? null;
+		if (claim === null) return item;
+		const id = claim === 'fresh' ? (fresh.next().value as number) : claim;
+		run.idOf.set(item as object, id);
+		return { ...(item as object), id };
+	});
 }
 
 /** The ids one lang group has claimed, and how far each duplicate list was walked. */
@@ -449,19 +478,15 @@ interface IdClaims {
 	unclaimed: Map<DuplicateIds, Iterator<string>>;
 }
 
-/** A labelled item's final id: its file id, else a stored duplicate's, else a fresh counter id. */
-async function labelledItemId(
+/** A labelled item's final id: its file id, else a stored duplicate's, else `fresh`. */
+function labelledItemId(
 	run: PreallocationRun,
 	item: Record<string, unknown>,
 	lang: string,
 	claims: IdClaims,
-): Promise<number> {
-	const { table, sectionTipo, sectionId, dataTipo } = run.address;
-	if (hasFileId(item)) return fileItemId(item.id, dataTipo);
-	return (
-		storedDuplicateId(run.stored.duplicatesOf(item, lang), claims) ??
-		(await allocateComponentItemId(table, sectionTipo, sectionId, dataTipo))
-	);
+): number | 'fresh' {
+	if (hasFileId(item)) return fileItemId(item.id, run.address.dataTipo);
+	return storedDuplicateId(run.stored.duplicatesOf(item, lang), claims) ?? 'fresh';
 }
 
 function hasFileId(item: Record<string, unknown>): boolean {

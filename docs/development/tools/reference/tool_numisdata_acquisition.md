@@ -1,7 +1,7 @@
 # tool_numisdata_acquisition
 
 Imports coin-auction lots from a pasted public URL (jesusvico.com, biddr.com, aureo.com,
-numisbids.com, sixbid.com) into Numismatic Object (`numisdata4`) records, with an operator review
+numisbids.com) into Numismatic Object (`numisdata4`) records, with an operator review
 step before anything is written, Auction/Type resolution, and obverse/reverse image import.
 
 ## What it does / why & when to use it
@@ -13,7 +13,7 @@ HTML the operator's own browser already fetched, for a source that blocks automa
 (`numisdata224`) and Type (`numisdata3`), and importing its photo via the shared `cropCoinPair`
 obverse/reverse splitter.
 
-Use it to bulk-catalogue lots from a live or past auction at one of the five supported houses,
+Use it to bulk-catalogue lots from a live or past auction at one of the four supported houses (the adapters without a `cannotImport` sentence, which the refusal of any other URL lists),
 reviewed and curated before any record is created. For bibliographic data from a journal instead of
 numismatic auction lots, the sibling tool is [tool_bibliography_acquisition](tool_bibliography_acquisition.md)
 — same shape, different domain, no shared code.
@@ -27,7 +27,7 @@ Key behaviours to know:
   `numisdata275` URI field) where its source adapter can rebuild one from the lot's own identity —
   each under its own advisory lock before creating it. The URL key covers the lots the first one cannot: search-batch
   lots, a lot whose auction did not resolve, a lot with no number. Re-committing the same batch
-  reports the pre-existing `section_id` with `skipped: true` and attempts nothing else for it.
+  reports the pre-existing `section_id` with `skipped: true` and attempts nothing else for it but its images, when it had none.
 - **The Type link only ever points to an EXISTING `numisdata3` record** — a shared scholarly
   classification (Mint/Denomination cross-links, weight/diameter averages computed across every
   linked object). A catalog citation parsed from the description is matched against the Catalogues
@@ -62,30 +62,48 @@ Key behaviours to know:
 1. **`preview_url(context)`.** Reads `options.url`, picks the matching `SourceAdapter` by
    `matchesUrl` (refusing with `request.invalid_options` if none matches), and calls
    `adapter.acquire(url, onProgress)` — a multi-page fetch for sources that allow automated
-   retrieval, reporting page-by-page progress via `context.publishProgress`. The first page is
+   retrieval, reporting page-by-page progress via `context.publishProgress`. The listings numbered by a
+   query parameter (jesusvico `page`, biddr `p`) share one walker (`lib/acquisition/listing_walk.ts`): the
+   pasted URL loses the parameter, so page 1 is read first and each page once. The first page is
    parsed with `adapter.parseAuction`; every page's lots are parsed with `adapter.parseLots` and
    capped at `MAX_LOTS` (3000), reporting how many were truncated. A read-only
    `checkExistingAuctionStatus` then looks up the auction (by exact-name Entity match, then exact
    (Entity, Code) match) so the review screen can show "will link" vs "will create" before the
-   operator commits to anything. Returns `{auction, lots, auction_status, lots_truncated_by}`.
+   operator commits to anything. The Auction code is one rule for the preview and the commit: the
+   source's own auction number, else the identifier the source gives the **sale** (numisbids, biddr and
+   sixbid state no number; one inside the sale's title is never used) — the same for the listing and for each of its lots, so all of them link to one Auction.
+   Returns `{auction, lots, auction_status, lots_truncated_by, pages_left_out}`: `auction_status.number`
+   is the code used, and `pages_left_out` counts the listing pages beyond an adapter's 50-page cap
+   (0 = every page was read; for aureo.com, which does not always state its total, at least that many).
 2. **`preview_html(context)`.** The fallback for a source whose own defenses block automated
    retrieval outright (confirmed live for numisbids.com: HTTP 403 from multiple independent
    networks) or that serves a bot-challenge page instead of the real one. Takes `options.url` **and**
    `options.html` — HTML the operator's own browser already retrieved, parsed in memory and never
    written to disk. Single-page only (no live fetch here to drive a pagination walk — a multi-page
-   auction needs one call per page). Still validates the URL is `https://` even though nothing is
+   auction needs one call per page): `pages_left_out` is how many OTHER pages the page itself states
+   (`SourceAdapter.otherPages`; 0 when it states none, and for a lot's page). The sale is read from
+   `url` and the house, title and lots from the page, so the two must agree
+   (`server/lib/acquisition/page_sale.ts`): a page whose own address (canonical link, `og:url`) is
+   another source's, another sale's or another lot's, or whose lots all name another sale, is refused
+   (`request.invalid_options`); a page that names no sale is read. For aureo the sale is the auction
+   number: `0466` and `466`, and the sessions `0200-1` and `0200-2`, are one. Still validates the URL is `https://` even though nothing is
    fetched, and runs the same `checkExistingAuctionStatus` lookup as `preview_url`.
 3. **`commit_lots(context)`.** Reads `options.lots` (the curated array from a preview response,
    `MAX_LOTS`-capped, refusing a larger batch outright rather than silently trimming a write action),
    `options.auction` (the batch's `ExtractedAuction`, unmodified from preview), and
    `options.company_selection` (the operator's picker choice — `{section_id}` for an existing Entity
    or `{create: true, name}` for a new one; a missing/malformed selection falls back to an automatic
-   exact-name match-or-create). For each kept lot, `commitOneLot`:
+   exact-name match-or-create). A lot whose own URL names another sale than `auction.sourceUrl` is
+   refused before anything of it is written (its `results[].error`); the rest of the batch goes on.
+   For each other kept lot, `commitOneLot`:
    - resolves the lot's **effective** auction info — the batch's own auction, UNLESS the lot carries
      its own `category` field shaped `"<House>, <Auction title>"` (Biddr/sixbid search-batch results
      only, detected by the sentinel `auctionHouse === 'Multiple auction houses'` the two search
      parsers stamp) — in which case the lot resolves against **its own** auction instead, since a
-     search batch has no single real auction at all;
+     search batch has no single real auction at all. That auction's number is the sale id inside the
+     lot's own URL (`saleOfLotUrl`, `lib/acquisition/keys.ts`), the identifier the same sale has when
+     it is imported from its page; the title is stored as text. A lot whose URL names no sale is
+     saved with no Auction;
    - resolves/creates the Auction (`findOrCreateAuction`, cached per batch by `(house, number)`) —
      one transaction per new Auction, locked on `numisdata224:<entityId>:` + the number (advisory
      lock, folded in SQL — see below) and re-checked under the lock before creating, so two concurrent
@@ -100,10 +118,9 @@ Key behaviours to know:
      commits never deadlock — re-checks `findExistingLot` (exact match on the Auction relation + the
      Inventory number component) and `findExistingLotByUrl` (exact `==` match on `numisdata275`),
      and either returns the pre-existing record (`skipped: true`) or creates the new `numisdata4`
-     record and writes its scalar fields (weight/diameter parsed from `"6.75g"`-style strings,
+     record and writes its scalar fields (`lotFieldValues`: weight in grams and diameter in millimetres,
      inventory number, date text, obverse/reverse design split from a jesusvico-style
-     `"A/... R/..."` description, falling back to a general Public remark field when no such split is
-     found) plus the URL key itself into `numisdata275`, then links the resolved Auction
+     `"A/... R/..."` description, and the whole description in the Public remark, always) plus the URL key itself into `numisdata275`, then links the resolved Auction
      (`linkAuction`, `numisdata147`) and the matched Type (`linkType`, `numisdata161`) — all in that
      same transaction, so there is no post-commit window in which a link write could replace a
      curator's edit of the just-born record. A link failure rolls the whole lot back (reported in the
@@ -137,22 +154,39 @@ Key behaviours to know:
      (`[tool_numisdata_acquisition] image record cleanup failed` / `… refused`, with
      `section_tipo`/`section_id`) and its id is reported in the lot's `images_orphaned`, so the
      summary says which record may remain without media.
+     **A lot already imported** is skipped but for its images (`missingLotImages`): when neither face
+     holds one, the step runs again for the existing record, through the write door
+     (`authorizeRecordAccess`) and under the re-run's own bulk id; the `skipped` line then carries
+     `images_created` / `images_error`. Each face is created under the lot's row lock and refused when
+     it holds an image (`createFaceRecord`), so two commits never give one lot two pairs.
+
+   `readGrams` / `readMillimetres` (`lib/extraction/parser-utils.ts`) read a printed measure: both
+   separators (the last is the decimal mark), several groups, a lone period (decimal) and `kg` (only the labelled `Weight:` form: the bare-weight scan of jesusvico and aureo reads grams). A lone comma
+   before exactly three digits can be read two ways and is not read: the field stays empty and the printed
+   text is in the lot's `fields_unread`. A citation (`findCatalogueCode`) is the whole code: `207b` and
+   `44/5a` are looked up as such, any longer form (a range, a third part, a part in brackets) is reported as printed and never
+   looked up. What a lot staged (the photo, and the halves of a pair that failed) is removed when its image
+   step ends, however it ends.
 
    Auction resolution, the Type lookup and the image import are each best-effort: their own error
-   is captured into the per-lot result (`auction_error`/`type_error`/`images_error`, each the error
-   system's wire body, `toErrorBody(toDedaloError(error))`, never a raw exception's text) and the
+   is captured into the per-lot result (`auction_error`/`type_error`/`images_error`, each a report
+   issue, `reportIssue(error, …)`: the thrown value goes to the server log, the line carries the
+   registered body and the request id of that log line, never a raw exception's text) and the
    lot is created without that link (or without images) rather than failed. `fields_written` and `images_created`
    carry display labels (the ontology term in the request's application language, `labelByTipo`),
    never raw tipos. The per-lot loop itself checks
    `context.signal?.aborted` at its top and breaks (setting `stopped: true`) rather than throwing, so
    a cancelled batch reports a partial summary instead of running to completion. Returns
-   `{results, stopped, lots_total}`.
+   `{results, stopped, lots_total, bulk_process_id}`.
 
 Shared helpers worth knowing: `writeField`/`writeField(..., lang)` is a thin wrapper over
 `saveComponentData` for a bare `{id, value}` scalar write, throwing `record.save_failed` (never
 silently discarding a refusal) when the save itself fails; a handful of translatable fields
 (date text, obverse/reverse design, public remark) pass `currentDataLang()` explicitly rather than
-the default `NO_LANG`. `acquireDedupLock(scope, term)` (`server/lib/acquisition/lock.ts`) is a
+the default `NO_LANG`. The lot's texts are plain text, and the designs and the public remark are
+`component_text_area` (they store HTML): `writeLotFields` writes each through `textAsStored`
+(`src/core/tools/import_code_lookup.ts` — escaped, one paragraph per line, in a component that
+stores HTML; the text itself in any other). `acquireDedupLock(scope, term)` (`server/lib/acquisition/lock.ts`) is a
 transaction-scoped `pg_advisory_xact_lock(hashtext(scope || lower(f_unaccent(term))))`, both values
 bound — the same primitive as the engine's own node lock, just keyed on a find-or-create dedup key
 since the record doesn't exist yet when the race happens; it must run inside `withTransaction`,
@@ -178,7 +212,8 @@ a separate window like the import tools).
 `get_content_data` (`render_tool_numisdata_acquisition.js`) builds a URL input + Preview button, an
 HTML-file upload fallback (read client-side via `FileReader`, never written to disk; it also tries to
 auto-detect the saved page's own URL from `<link rel="canonical">`, `og:url`, or `<base href>` and
-fills the URL field when it's still empty), and a result container. Clicking **Preview**:
+fills the URL field when it is empty or still holds the URL of the file chosen before — never over one
+the operator typed; typing a URL after a file was previewed drops that file), and a result container. Clicking **Preview**:
 
 - with no uploaded file, dispatches `preview_url` as a background job and drives it through
   `stream_background_job` — `data_manager.request_stream` + `render_stream` against
@@ -226,9 +261,9 @@ media budget downloading/cropping images). `isAvailable` scopes the tool to
 
 | Action | Permission gate | Key options it reads | Returns |
 | --- | --- | --- | --- |
-| `preview_url` | declarative `permission: 'targets', minLevel: 1` on the fixed target `{section_tipo: 'numisdata4'}` (never the client's own `options.section_tipo`) | `url` (required) | `{auction, lots, auction_status, lots_truncated_by}` |
+| `preview_url` | declarative `permission: 'targets', minLevel: 1` on the fixed target `{section_tipo: 'numisdata4'}` (never the client's own `options.section_tipo`) | `url` (required) | `{auction, lots, auction_status, lots_truncated_by, pages_left_out}` |
 | `preview_html` | same fixed-target gate, `minLevel: 1` | `url`, `html` (both required) | same shape as `preview_url` |
-| `commit_lots` | declarative `permission: 'targets', minLevel: 2` on `numisdata4` + every component it writes (weight/diameter/inventory number/date/obverse+reverse design/public remark/Auction relation/Type relation/image portals) + `numisdata224` (Auction) + its Company/Number-title/Code components + `rsc106` (Entity) + its Name component + `rsc170` (Image) + its image component | `lots` (required, `MAX_LOTS`-capped), `auction`, `company_selection` | `{results: CommitOneLotResult[], stopped, lots_total}` |
+| `commit_lots` | declarative `permission: 'targets', minLevel: 2` on `numisdata4` + every component it writes (weight/diameter/inventory number/date/obverse+reverse design/public remark/Auction relation/Type relation/image portals) + `numisdata224` (Auction) + its Company/Number-title/Code components + `rsc106` (Entity) + its Name component + `rsc170` (Image) + its image component | `lots` (required, `MAX_LOTS`-capped), `auction`, `company_selection` | `{results: CommitOneLotResult[], stopped, lots_total, bulk_process_id}` |
 
 **`CommitOneLotResult`** (one entry per lot in `commit_lots`' `results`):
 
@@ -236,13 +271,15 @@ media budget downloading/cropping images). `isAvailable` scopes the tool to
 | --- | --- |
 | `lot_identifier` | The source's own lot identifier, echoed back for the client's summary line. |
 | `section_id` | `null` only when the whole lot failed before anything was created (its transaction rolled back); `error` names why. |
-| `skipped` | `true` when a `numisdata4` record for this (Auction, Inventory number) already existed — nothing else was attempted. |
-| `fields_written` | Component tipos actually written on the record. |
+| `skipped` | `true` when a `numisdata4` record for this (Auction, Inventory number) already existed, or one with the lot's canonical URL — nothing else was attempted but its images, when it had none. |
+| `fields_written` | Labels of the components written on the record, in the request's application language (the tipo only when the ontology has no term for it). |
+| `fields_unread` | `"<field label>: <printed text>"` of a weight or diameter that can be read two ways: its field is empty. |
 | `auction_section_id` / `auction_created` / `auction_error` | The resolved Auction, whether it was newly created, or why linking it failed. |
 | `type_section_id` / `type_citation` / `type_error` | The matched Type (never created, only linked); a non-null citation with a null `type_section_id` means a citation was found but nothing in the catalog matched it. |
-| `images_created` / `images_error` | The `rsc170` image records created (as `"<portal tipo>→rsc170#<id>"` strings), or why the image import failed. |
+| `images_created` / `images_error` | The `rsc170` image records created (one `"<portal label> #<id>"` per face; `null` when none was), or why the image import failed. |
+| `images_orphaned` | Ids of `rsc170` records a failed image import created and could not delete again: they may have no media and need removing by hand. Empty otherwise. |
 
-Each `*_error` field is the error system's wire body (`toErrorBody(toDedaloError(error))`) — never a
+Each `*_error` field is a report issue (`reportIssue(error, …)`: a registered body plus `request_id`) — never a
 raw exception's own text, which could carry tipos, ids and driver text to the client.
 
 ## How it is registered & surfaced
@@ -250,13 +287,13 @@ raw exception's own text, which could carry tipos, ids and driver text to the cl
 `tools/tool_numisdata_acquisition/register.json` is a hand-authored flat registration (not a
 column-keyed matrix dump like the older in-repo tools):
 
-- `name`: `tool_numisdata_acquisition`, `version`: `1.0.0`, `label`: "Import from auction URL"
+- `name`: `tool_numisdata_acquisition`, `version`: `1.0.1`, `label`: "Import from auction URL"
   (`lg-eng`).
 - `affected_models`: `["section"]`, `show_in_component`: `true`, `active`: `true`.
 - `properties`: `{"open_as": "modal"}` — opens inline as a modal, not a separate window.
 - `labels`: every UI string the client reads via `get_tool_label(...)` — the URL placeholder, the
   HTML-upload fallback copy, the Company-picker strings, the selection-toolbar strings, and a set of
-  **per-lot commit-summary labels** (`lot_imported`, `lot_skipped`, `lot_not_imported`,
+  **per-lot commit-summary labels** (`lot_imported`, `lot_fields_unread`, `lot_skipped`, `lot_not_imported`,
   `lot_auction_linked`/`lot_auction_not_linked`, `lot_type_linked`/`lot_type_not_found`/
   `lot_type_not_linked`, `lot_images_created`/`lot_images_not_imported`, plus the shared
   `created`/`reused` status words) — added specifically so every line of the commit summary is
@@ -281,7 +318,7 @@ directory key, prefixed per source so two sources' numbering spaces can't collid
 | `biddrAdapter` (biddr.com) | Full auction catalogue; single lot (`?a=...&l=...`); `biddr.com/search?...` (spans multiple auctions) | Yes |
 | `aureoAdapter` (aureo.com) | Full auction listing only (`/en/subasta/{id}`) — no separate lot-detail fetch, since the listing card already carries the full description and a directly-constructible full-resolution image URL | Yes — respects robots.txt |
 | `numisbidsAdapter` (numisbids.com) | Full sale page (`/sale/{id}`); single lot (`/sale/{id}/lot/{n}`) | **No** — `acquire` always throws `tool.unsupported_target`; robots.txt blocks every agent (confirmed live, HTTP 403). `preview_html` is the only path in. |
-| `sixbidAdapter` (sixbid.com) | Full auction; single lot (`/{company}/{auction}/{category}/{lotId}/{slug}`); site-wide search (`/lots/page/{p}/perPage/{n}?term=...`, spans multiple auctions) | **No** — same refusal as numisbids; `lots.sixbid.com`'s robots.txt is a blanket `Disallow: /`. `preview_html` is the only path in. |
+| `sixbidAdapter` (sixbid.com) | Full auction; single lot (`/{company}/{auction}/{category}/{lotId}/{slug}`); site-wide search (`/lots/page/{p}/perPage/{n}?term=...`, spans multiple auctions) | **No** — same refusal as numisbids; `lots.sixbid.com`'s robots.txt is a blanket `Disallow: /`. **Nor from a saved page:** the parsers read the lots API's JSON, and `preview_html` answers `tool.unsupported_target` for an HTML page (`sixbidJson`). The source cannot be imported until a reader of its saved page exists. |
 
 Every page-fetch function across the three automated adapters (jesusvico, biddr, aureo) routes
 through `looksBlocked` (`server/lib/acquisition/block-signals.ts`) on the fetched HTML: a small set
@@ -326,11 +363,12 @@ The terminal frame's unwrapped `data`, as `build_review` consumes it:
 ``` json
 {
   "auction": { "auctionHouse": "Aureo & Calicó", "auctionNumber": "470", "title": "Subasta 470" },
-  "auction_status": { "exists": false, "section_id": null },
+  "auction_status": { "exists": false, "section_id": null, "number": "470" },
   "lots": [
     { "lotIdentifier": "470-12", "lotNumber": "12", "weight": "6.75g", "diameter": "29.6mm", "description": "A/ ... R/ ..." }
   ],
-  "lots_truncated_by": 0
+  "lots_truncated_by": 0,
+  "pages_left_out": 0
 }
 ```
 
@@ -343,15 +381,16 @@ The terminal frame's unwrapped `data`, as `build_review` consumes it:
   "section_id": 8421,
   "error": null,
   "skipped": false,
-  "fields_written": ["numisdata133", "numisdata135", "numisdata151", "numisdata147"],
+  "fields_written": ["Weight", "Diameter", "Inventory number", "Public remark"],
   "auction_section_id": 612,
   "auction_created": true,
   "auction_error": null,
   "type_section_id": null,
   "type_citation": "ACIP-1759",
   "type_error": null,
-  "images_created": ["numisdata164→rsc170#9901", "numisdata165→rsc170#9902"],
-  "images_error": null
+  "images_created": ["Obverse #9901", "Reverse #9902"],
+  "images_error": null,
+  "images_orphaned": []
 }
 ```
 

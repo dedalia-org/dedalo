@@ -137,6 +137,7 @@ import {
 	type ElementFate,
 	exceedsMarkupLimit,
 	firstValues,
+	openTailStart,
 	REWRITER_MARKUP_LIMIT,
 	type RewriteRules,
 	rewriteByScan,
@@ -461,20 +462,26 @@ export function dataStateBoundaries(html: string): number[] {
 /**
  * Rule 5: make `html` end in the data state, in a bounded number of passes.
  *   1. Already in the data state → kept whole.
- *   2. The EXACT walk: an open tail always begins at a `<`, and every `<`
+ *   2. The SCANNED cut: html_scan.ts reads the value once and says where its open
+ *      tail starts; ONE pass verifies that everything before it ends in the data
+ *      state. This is the answer of the exact walk, for the price of two passes:
+ *      walking back cost one pass of the whole value per `<` of the tail, in each
+ *      of the fixed point's passes, ~1 s per MB of a crafted value (RDA-583).
+ *      3–5 run only if the scan and the tokenizer disagree.
+ *   3. The EXACT walk: an open tail always begins at a `<`, and every `<`
  *      inside it has a prefix that is itself still open — so the LAST `<`
  *      whose prefix ends in the data state is where the tail starts. At most
  *      CLOSE_EXACT_PROBES `<` are probed; within that the cut is exact.
- *   3. Beyond it: ONE boundary pass ({@link dataStateBoundaries}), then at most
+ *   4. Beyond it: ONE boundary pass ({@link dataStateBoundaries}), then at most
  *      CLOSE_VERIFY_LIMIT candidates verified from the last. The first verified
  *      one is the cut (it may sit before invisible markup the exact walk kept:
  *      stray end tags, comments, a doctype, CDATA — never text or an element).
- *   4. Nothing verified → the value is ESCAPED whole: kept as visible text,
+ *   5. Nothing verified → the value is ESCAPED whole: kept as visible text,
  *      never markup, never silently dropped.
  * The tail is dropped (a browser drops an EOF-in-tag as well). A final raw `<`
  * is escaped: harmless alone, it would open a tag with whatever bytes follow.
- * Passes: 1 + 16 + 1 + 4 = 22 at most (23 with the rewriter pass of the same
- * rule-6 iteration), independent of the tail's length.
+ * Passes: 1 + 1 scan + 1 (the tokenizer agreeing); 24 at most if it never does.
+ * Independent of the tail's length either way.
  */
 export function closeAtDataState(
 	html: string,
@@ -482,12 +489,24 @@ export function closeAtDataState(
 ): string {
 	let out = html;
 	if (!endsInDataState(out)) {
-		out = exactCut(html) ?? boundedCut(html, boundariesOf(html)) ?? escapeHtml(html);
+		out =
+			scannedCut(html) ??
+			exactCut(html) ??
+			boundedCut(html, boundariesOf(html)) ??
+			escapeHtml(html);
 	}
 	return out.endsWith('<') ? `${out.slice(0, -1)}&lt;` : out;
 }
 
-/** Step 2 of {@link closeAtDataState}: the exact backward walk, or null past its probe budget. */
+/** Step 2 of {@link closeAtDataState}: the prefix before the scan's open tail, or null when it does not verify. */
+function scannedCut(html: string): string | null {
+	const start = openTailStart(html);
+	if (start === -1) return null;
+	const prefix = html.slice(0, start);
+	return endsInDataState(prefix) ? prefix : null;
+}
+
+/** Step 3 of {@link closeAtDataState}: the exact backward walk, or null past its probe budget. */
 function exactCut(html: string): string | null {
 	let cut = html.lastIndexOf('<');
 	for (let probes = 0; cut > 0; probes++) {
@@ -500,7 +519,7 @@ function exactCut(html: string): string | null {
 }
 
 /**
- * Step 3 of {@link closeAtDataState}: the last of `boundaries` that verifies,
+ * Step 4 of {@link closeAtDataState}: the last of `boundaries` that verifies,
  * trying at most CLOSE_VERIFY_LIMIT of them (one pass each) — or null. The list
  * is a PARAMETER so the gate can hand it candidates that all fail verification:
  * the boundary pass never proposes one in practice (G3), so without that seam

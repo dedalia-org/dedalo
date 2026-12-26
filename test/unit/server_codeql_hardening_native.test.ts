@@ -25,7 +25,7 @@ import * as fs from 'node:fs';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
-import { htmlToPlainText } from '../../src/ai/rag/component_text.ts';
+import { __test as componentText } from '../../src/ai/rag/component_text.ts';
 import { handleTagRequest } from '../../src/core/components/component_text_area/tag_endpoint.ts';
 import { safeDecodeTagId } from '../../src/core/components/component_text_area/tag_grammar.ts';
 import { readStagedDisplayName } from '../../src/core/media/ingest/staged_name_record.ts';
@@ -161,7 +161,8 @@ describe('#7958 linear tag strip (identical output, linear time)', () => {
 		// …and still do their job.
 		expect(
 			cleanTextForSubtitles('<p>a<br />b <strong>c</strong> <em>d</em><span>e</span></p>'),
-		).toBe('a b <b>c</b> <i>d</i>e');
+			// the paragraph's own tags are line breaks: one space each (RDA-1685)
+		).toBe(' a b <b>c</b> <i>d</i>e ');
 		expect(sanitizeMarkup('<p onclick="x">a<script>bad()</script><!-- c --><b>b</b></p>')).toBe(
 			'<p>a<b>b</b></p>',
 		);
@@ -233,8 +234,8 @@ describe('#7934/#7935/#7936 single-pass entity decode', () => {
 	});
 
 	test('RAG plain text keeps &amp;lt; literal and survives an out-of-range reference (#7934)', () => {
-		expect(htmlToPlainText('<p>&amp;lt;x&amp;gt;</p>')).toBe('&lt;x&gt;');
-		expect(() => htmlToPlainText('&#99999999;')).not.toThrow();
+		expect(componentText.htmlToPlainText('<p>&amp;lt;x&amp;gt;</p>')).toBe('&lt;x&gt;');
+		expect(() => componentText.htmlToPlainText('&#99999999;')).not.toThrow();
 	});
 });
 

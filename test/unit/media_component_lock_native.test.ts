@@ -73,6 +73,7 @@ import { moveToDeleted } from '../../src/core/media/file_ops.ts';
 import { assertJobHold } from '../../src/core/media/job_scope.ts';
 import { type JobTarget, MediaJobManager } from '../../src/core/media/jobs.ts';
 import { MOUNT_REVERIFY_MS } from '../../src/core/media/processes_mount.ts';
+import { wireReason } from '../../src/core/media/wire_line.ts';
 import { mustGet } from '../helpers/assert.ts';
 import { markMediaRoot, markProcessesDir } from '../helpers/media_scratch_root.ts';
 import { refusalOf, refusalOfSync } from '../helpers/refusal.ts';
@@ -637,6 +638,96 @@ describe('what cannot be read is busy (F1)', () => {
 		}
 		expect(lockOwner(51).token).toBe('far-mute');
 		unplant(51, 'far-mute');
+	});
+
+	test('a dead lock this user may not take over is logged as that, not as unreadable (RDA-394)', () => {
+		plant(57, { ...FAR, token: 'far-dead' });
+		const time = clock();
+		const ctx = context(time.now);
+		expect(quietErrors(() => acquireComponentLock(keyOf(57), 'claim_x', ctx))).toBeNull();
+		time.advance(10 * BOUND);
+		const real = fs.linkSync;
+		const link = spyOn(fs, 'linkSync').mockImplementation((from, to) => {
+			// what Linux answers for another user's file that is not group-writable
+			if (String(from) === lockPath(57))
+				throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+			return real(from, to);
+		});
+		const errors = spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			expect(acquireComponentLock(keyOf(57), 'claim_x', ctx)).toBeNull();
+			const log = errors.mock.calls.flat().join(' ');
+			expect(log).toContain('this user may not take it over');
+			expect(log).not.toContain('cannot be read');
+		} finally {
+			link.mockRestore();
+			errors.mockRestore();
+		}
+		unplant(57, 'far-dead');
+	});
+
+	test('a locks folder without hard links refuses with that reason, not with an errno', () => {
+		const filesOf = (sectionId: number): string[] =>
+			readdirSync(LOCKS).filter((name) => name.startsWith(componentLockFileName(keyOf(sectionId))));
+		let during = 0;
+		const link = spyOn(fs, 'linkSync').mockImplementation(() => {
+			during = filesOf(58).length;
+			throw Object.assign(new Error('EOPNOTSUPP: operation not supported'), { code: 'EOPNOTSUPP' });
+		});
+		let refused: unknown = null;
+		try {
+			acquireComponentLock(
+				keyOf(58),
+				'claim_x',
+				context(() => 0),
+			);
+		} catch (error) {
+			refused = error;
+		} finally {
+			link.mockRestore();
+		}
+		expect(refused).toMatchObject({ code: 'media.operation_failed' });
+		// the operator's line names the folder; the user's sentence the reason, never a path or an errno
+		expect(String((refused as Error).message)).toContain(LOCKS);
+		const wire = wireReason(refused);
+		expect(wire).toContain('without hard links');
+		expect(wire).not.toContain(LOCKS);
+		expect(wire).not.toContain('EOPNOTSUPP');
+		// nothing of the failed hold is left: the component is free once links work
+		expect([during, filesOf(58).length]).toEqual([2, 0]); // its heartbeat and its staged lock WERE there
+		releaseComponentLock(
+			mustGet(
+				acquireComponentLock(
+					keyOf(58),
+					'claim_y',
+					context(() => 0),
+				),
+				'free again',
+			),
+		);
+	});
+
+	test('exFAT on Linux refuses the setgid of the new locks folder too: the reason is still the links', () => {
+		const eperm = (): never => {
+			throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+		};
+		const dir = join(ROOT, 'exfat', 'component_locks'); // its first lock: both folders are made
+		const real = fs.chmodSync;
+		const chmod = spyOn(fs, 'chmodSync').mockImplementation((path, mode) =>
+			(Number(mode) & 0o7000) === 0 ? real(path, mode) : eperm(),
+		);
+		const link = spyOn(fs, 'linkSync').mockImplementation(eperm);
+		let refused: unknown = null;
+		try {
+			quietErrors(() => acquireComponentLock(keyOf(59), 'claim_x', { ...context(() => 0), dir }));
+		} catch (error) {
+			refused = error;
+		} finally {
+			chmod.mockRestore();
+			link.mockRestore();
+		}
+		expect(wireReason(refused)).toContain('without hard links');
+		expect(existsSync(dir)).toBe(true);
 	});
 
 	test("a TRANSIENT read error of the holder's own lock is retried, not a loss", () => {

@@ -156,6 +156,13 @@ describe('mergeCallerEntries — the last gate before the column is written', ()
 		),
 	];
 
+	test('two frames that differ only in the target SECTION are both kept (RDA-1660)', async () => {
+		const { mergeCallerEntries } = await import('../../src/core/relations/dataframe.ts');
+		const frames = ['test3', 'test2'].map((section_tipo) => ({ section_id: 4, section_tipo }));
+		const merged = mergeCallerEntries([], frames, caller, SLOT);
+		expect(merged?.map((frame) => frame.section_tipo)).toEqual(['test3', 'test2']);
+	});
+
 	test('an invalid pairing leaves the slot EXACTLY as it was (no clobber, no garbage)', async () => {
 		// Pre-fix this branch passed the incoming entries through UNTOUCHED and
 		// wrote them — the no-pairing hole. Writing them would either clobber
@@ -235,7 +242,17 @@ describe('dataframeEntriesEqual — frame IDENTITY', () => {
 	});
 
 	test('every identity property is load-bearing', () => {
-		for (const property of subdatumTest.DATAFRAME_TEST_EQUAL_PROPERTIES) {
+		// stated here, not read from the product: a property dropped there must red (RDA-1660)
+		const identity = [
+			'type',
+			'section_id',
+			'section_tipo',
+			'from_component_tipo',
+			'id_key',
+			'main_component_tipo',
+		];
+		expect([...subdatumTest.DATAFRAME_TEST_EQUAL_PROPERTIES].sort()).toEqual(identity.sort());
+		for (const property of identity) {
 			if (property === 'id_key') continue; // covered above with a real value
 			expect(dataframeEntriesEqual(base, { ...base, [property]: 'CHANGED' })).toBe(false);
 		}

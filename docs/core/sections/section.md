@@ -45,8 +45,8 @@ is performed by the relating component's own write path, not by a generic
 ## Responsibilities
 
 - **Context.** Stamp the section-only context extras — `matrix_table`,
-  `config.relation_list_tipo`, `section_map`, `buttons`, admin-path `tools` —
-  onto a structure-context entry (`stampSectionContext`,
+  `config.relation_list_tipo`, `config.time_machine_list`, `section_map`,
+  `buttons`, `tools` — onto a structure-context entry (`stampSectionContext`,
   `src/core/section/context.ts`).
 - **Ontology / children.** Walk the section node's recursive children and
   filter them by model (components, buttons, list-definitions, groupers),
@@ -68,25 +68,36 @@ via `stampSectionContext` whenever the resolved model is `'section'`:
 ```ts
 // resolve/structure_context.ts (essence)
 if (core.model === 'section') {
-  await stampSectionContext(entry, { tipo, permissions, properties, principal });
+  await stampSectionContext(entry, { tipo, mode, permissions, properties, principal, simple });
 }
 ```
 
 ```ts
-// section/context.ts
+// section/context.ts (essence)
 export async function stampSectionContext(
   entry: StructureContextEntry,
   params: SectionStampParams,
 ): Promise<void> {
+  const principal = params.principal ?? currentPrincipal();
   entry.matrix_table = await getMatrixTableFromTipo(params.tipo);
-  entry.config = { relation_list_tipo: await sectionRelationListTipo(params.tipo) };
+  entry.config = {
+    relation_list_tipo: await grantedRelationListTipo(params.tipo, principal),
+    time_machine_list: await grantedTimeMachineListTipo(params.tipo, principal),
+  };
   entry.section_map = await getSectionMap(params.tipo);
-  entry.buttons = await buildSectionButtons(params.tipo, params.permissions, params.principal);
-  if (params.permissions >= 3) {
-    entry.tools = (await getSectionTools(params.tipo, toolConfigKeys)).tools;
+  entry.buttons = await buildSectionButtons(params.tipo, params.permissions, principal);
+  if (params.simple !== true) {
+    entry.tools = /* getSectionTools(…), each with its tool_config */;
   }
 }
 ```
+
+- `config.relation_list_tipo` (the Relations block) and `config.time_machine_list`
+  (the history blocks) are `null` when the user has no grant on that list, and the
+  client then shows no block.
+- `tools` is sent to **every** user, whatever their level on the section: it holds the
+  tools their own profile allows, and it is empty on the Activity and Time Machine
+  sections. Only a simple context (the start menu, the search panel) carries no `tools`.
 
 There is no per-tipo instance cache to reason about: a request builds what it
 needs and discards it when the request ends.

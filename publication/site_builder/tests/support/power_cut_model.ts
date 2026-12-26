@@ -30,8 +30,8 @@
 
 import { spyOn } from 'bun:test';
 import { constants as FS, lstatSync, readdirSync, statSync } from 'node:fs';
-import * as fsp from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
+import * as fsp from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 
 export interface PowerCutModel {

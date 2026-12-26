@@ -262,9 +262,13 @@ export function spawnRunner(capMs: number, deadline: number): Runner {
 export class Refusal extends Error {}
 
 function must(result: CommandResult, what: string): string {
+	return succeeded(result, what).stdout;
+}
+
+function succeeded(result: CommandResult, what: string): CommandResult {
 	if (result.code !== 0)
 		throw new Refusal(`${what} failed (exit ${result.code}): ${result.stderr.trim()}`);
-	return result.stdout;
+	return result;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -769,17 +773,13 @@ export type Immutability =
 /**
  * Step 4, pure. A release tag (stable or prerelease — both immutable) held anywhere IS
  * the release: every holder must agree on one digest, which the missing targets then
- * receive; disagreement or an unreadable target refuses before anything is signed.
+ * receive; disagreement or an unreadable target refuses before anything is signed. A
+ * registry this run skips counts as a holder; unreadable, it refuses only a fresh release.
  * (The dev channel publishes no image, so no dev tag reaches this verdict.)
  */
-export function immutabilityVerdict(
-	existing: readonly { repository: string; state: ManifestState }[],
-): Immutability {
-	const unreadable = existing.find((item) => item.state.state === 'error');
-	if (unreadable !== undefined)
-		throw new Refusal(
-			`cannot read ${unreadable.repository}: ${(unreadable.state as { detail: string }).detail}`,
-		);
+export function immutabilityVerdict(existing: readonly HeldTag[]): Immutability {
+	const unreadable = existing.filter((item) => item.state.state === 'error');
+	refuseUnreadable(unreadable.find((item) => item.skipped !== true));
 	const holders = existing.filter((item) => item.state.state === 'present');
 	const digests = new Set(holders.map((item) => (item.state as { digest: string }).digest));
 	if (digests.size > 1)
@@ -787,12 +787,21 @@ export function immutabilityVerdict(
 			`the release is published INCONSISTENTLY: ${holders.map((item) => `${item.repository}=${(item.state as { digest: string }).digest}`).join(', ')} — fix by hand; nothing was changed`,
 		);
 	const first = holders[0];
-	if (first === undefined) return { kind: 'fresh', overwrite: false };
+	if (first === undefined) {
+		// a skipped registry that cannot be read may hold the release: nothing fresh is minted
+		refuseUnreadable(unreadable[0]);
+		return { kind: 'fresh', overwrite: false };
+	}
 	return {
 		kind: 'existing',
 		digest: (first.state as { digest: string }).digest,
 		holder: first.repository,
 	};
+}
+
+function refuseUnreadable(held: HeldTag | undefined): void {
+	if (held?.state.state === 'error')
+		throw new Refusal(`cannot read ${held.repository}: ${held.state.detail}`);
 }
 
 export interface RegistryRecord {
@@ -896,67 +905,132 @@ export function smokedDigests(env: Env): string[] {
 	});
 }
 
-/** Step 3: the multi-arch index, assembled once in staging from the smoke-tested digests → D. */
-function assembleIndex(ctx: PublishContext): string {
-	const { staging, tag, run_id: runId } = ctx.plan;
-	const index = `${staging}:${tag}-run-${runId}`;
-	const expected = smokedDigests(ctx.env);
-	const sources = expected.map((digest) => `${staging}@${digest}`);
-	// SEC7-213: capture the created index digest from imagetools create output and verify
-	// its child manifest digests exactly match smokedDigests() before signing or copying.
-	const created = must(
-		ctx.run(['docker', 'buildx', 'imagetools', 'create', '-t', index, ...sources]),
-		'assembling the multi-arch index',
-	);
-	const outDigest = created.match(/sha256:[0-9a-f]{64}/g)?.at(-1);
-	const inspected = inspectDigest(ctx.run, outDigest ? `${staging}@${outDigest}` : index);
-	if (inspected.state !== 'present')
-		throw new Refusal(`the assembled index ${index} has no readable digest`);
-	const finalDigest = outDigest ?? inspected.digest;
-	if (outDigest && inspected.digest !== outDigest) {
-		throw new Refusal(
-			`the assembled index digest ${inspected.digest} does not match created digest ${outDigest}`,
-		);
-	}
-	const manifestRes = ctx.run([
+/** One entry of an OCI index, as `imagetools inspect` prints it. */
+interface IndexEntry {
+	digest: string;
+	/** `linux/amd64`; `unknown/unknown` = an attestation (provenance, SBOM); null = unstated. */
+	platform: string | null;
+}
+
+/** The platform an attestation manifest is listed under. */
+const ATTESTATION_PLATFORM = 'unknown/unknown';
+
+function indexEntryOf(ref: string, raw: unknown): IndexEntry {
+	const { digest, platform } = (raw ?? {}) as {
+		digest?: unknown;
+		platform?: { os?: unknown; architecture?: unknown };
+	};
+	if (typeof digest !== 'string' || !DIGEST_RE.test(digest))
+		throw new Refusal(`an entry of the image index ${ref} has no sha256 digest`);
+	return { digest, platform: platform ? `${platform.os}/${platform.architecture}` : null };
+}
+
+/**
+ * The entries of the index at `ref` (a digest reference), null when it is one plain
+ * manifest. Unreadable or malformed = a refusal: what cannot be read is never assumed.
+ */
+function readIndexEntries(run: Runner, ref: string): IndexEntry[] | null {
+	const result = run([
 		'docker',
 		'buildx',
 		'imagetools',
 		'inspect',
-		`${staging}@${finalDigest}`,
+		ref,
 		'--format',
-		'{{ json .Manifest }}',
+		'{{json .Manifest}}',
 	]);
-	// SEC7-213: fail closed on inspect/parse/shape errors — never skip child-manifest digest verification.
-	if (manifestRes.code !== 0 || !manifestRes.stdout.trim()) {
+	if (result.code !== 0)
 		throw new Refusal(
-			`could not inspect assembled index ${staging}@${finalDigest} to verify child manifest digests (exit ${manifestRes.code})`,
+			`cannot read the manifest of ${ref} (exit ${result.code}): ${result.stderr.trim()}`,
 		);
-	}
-	let parsed: { manifests?: { digest?: string }[] };
+	let manifest: { manifests?: unknown } | null;
 	try {
-		parsed = JSON.parse(manifestRes.stdout) as { manifests?: { digest?: string }[] };
-	} catch (error) {
-		throw new Refusal(
-			`assembled index ${staging}@${finalDigest} manifest inspection returned invalid JSON: ${error instanceof Error ? error.message : String(error)}`,
-		);
+		manifest = JSON.parse(result.stdout) as { manifests?: unknown } | null;
+	} catch {
+		throw new Refusal(`the manifest of ${ref} is not JSON`);
 	}
-	if (!Array.isArray(parsed.manifests)) {
-		throw new Refusal(
-			`assembled index ${staging}@${finalDigest} manifest inspection omitted manifests array`,
+	const entries = manifest?.manifests;
+	if (entries === undefined || entries === null) return null;
+	if (!Array.isArray(entries)) throw new Refusal(`the manifest list of ${ref} is not a list`);
+	return entries.map((entry) => indexEntryOf(ref, entry));
+}
+
+/**
+ * The manifests the assembled index must hold. A build leg pushes with provenance and an
+ * SBOM, so its digest is an INDEX (the image + its attestation), and `imagetools create`
+ * takes the ENTRIES of an index source, never the source itself: neither smoked digest
+ * is a child of the result. A plain manifest source is its own child. Each image is
+ * expected under the platform of the leg that built and smoke-tested it (`sources` in
+ * RELEASE_ARCHES order), whatever its index says.
+ */
+function expectedChildren(run: Runner, sources: readonly string[]): string[] {
+	return sources.flatMap((source, leg) => {
+		const own = `linux/${RELEASE_ARCHES[leg]}`;
+		const entries = readIndexEntries(run, source);
+		if (entries === null) return [child(source.slice(source.indexOf('@') + 1), own)];
+		return entries.map(({ digest, platform }) =>
+			child(digest, platform === ATTESTATION_PLATFORM ? platform : own),
 		);
-	}
-	const actual = parsed.manifests
-		.map((m) => m.digest)
-		.filter((d): d is string => typeof d === 'string')
-		.sort();
-	const want = [...expected].sort();
-	if (JSON.stringify(actual) !== JSON.stringify(want)) {
+	});
+}
+
+/** One child as it is compared: a digest under another platform is another child (RDA-1225). */
+const child = (digest: string, platform: string | null): string =>
+	`${platform ?? 'unstated'} ${digest}`;
+
+const sortedUnique = (values: readonly string[]): string => [...new Set(values)].sort().join(', ');
+
+/**
+ * SEC7-213: before anything is signed or copied, the assembled index holds exactly the
+ * smoke-tested manifests, and exactly one image per release architecture.
+ */
+function checkAssembledIndex(run: Runner, ref: string, expected: readonly string[]): void {
+	const entries = readIndexEntries(run, ref);
+	if (entries === null) throw new Refusal(`the assembled index ${ref} is not an image index`);
+	const actual = sortedUnique(entries.map((entry) => child(entry.digest, entry.platform)));
+	const want = sortedUnique(expected);
+	if (actual !== want)
 		throw new Refusal(
-			`assembled index child digests [${actual.join(', ')}] do not match smoked digests [${want.join(', ')}]`,
+			`the assembled index holds [${actual}], which do not match the smoke-tested manifests [${want}]`,
 		);
-	}
-	return finalDigest;
+	const images = entries.filter((entry) => entry.platform !== ATTESTATION_PLATFORM);
+	const platforms = images.map((entry) => entry.platform ?? 'unstated').sort();
+	const release = RELEASE_ARCHES.map((arch) => `linux/${arch}`).sort();
+	if (platforms.join(', ') !== release.join(', '))
+		throw new Refusal(
+			`the assembled index holds the platforms [${platforms.join(', ')}], a release holds [${release.join(', ')}]`,
+		);
+}
+
+/**
+ * The digest `imagetools create` says it pushed: `pushing <digest> to <ref>`, a progress
+ * line, so on stderr (RDA-1225). Its `copying <digest> …` lines name the children.
+ */
+function pushedDigest(created: CommandResult): string | null {
+	const lines = `${created.stdout}\n${created.stderr}`;
+	return [...lines.matchAll(/\bpushing (sha256:[0-9a-f]{64}) to /g)].at(-1)?.[1] ?? null;
+}
+
+/** Step 3: the multi-arch index, assembled once in staging from the smoke-tested digests → D. */
+function assembleIndex(ctx: PublishContext): string {
+	const { staging, tag, run_id: runId } = ctx.plan;
+	const index = `${staging}:${tag}-run-${runId}`;
+	const sources = smokedDigests(ctx.env).map((digest) => `${staging}@${digest}`);
+	const expected = expectedChildren(ctx.run, sources);
+	const created = succeeded(
+		ctx.run(['docker', 'buildx', 'imagetools', 'create', '-t', index, ...sources]),
+		'assembling the multi-arch index',
+	);
+	const digest = pushedDigest(created);
+	if (digest === null)
+		throw new Refusal(
+			`imagetools create did not say which digest it pushed to ${index}: the tag can be moved, so it is not read instead — nothing was signed`,
+		);
+	const inspected = inspectDigest(ctx.run, `${staging}@${digest}`);
+	if (inspected.state !== 'present' || inspected.digest !== digest)
+		throw new Refusal(`the assembled index ${staging}@${digest} cannot be read back`);
+	checkAssembledIndex(ctx.run, `${staging}@${digest}`, expected);
+	return digest;
 }
 
 /** The operator's verify: the list's shared identity regexp (every release tag + master). */
@@ -1004,16 +1078,32 @@ interface PublishSource {
 	holders: ReadonlyMap<string, { signed: boolean }>;
 }
 
+/** What one registry says about the release tag, and whether this run may write there. */
+interface HeldTag {
+	repository: string;
+	state: ManifestState;
+	/** A provisioned registry this run cannot publish to (its secret is missing). */
+	skipped?: boolean;
+}
+
+/**
+ * The release tag at EVERY provisioned registry, one this run skips included (RDA-1678):
+ * reading it needs no push secret, and a release it holds is the release.
+ */
+function heldTag(ctx: PublishContext, verdict: TargetVerdict): HeldTag[] {
+	const { repository, provisioned } = verdict.entry;
+	if (!provisioned || repository === null) return [];
+	const state = inspectDigest(ctx.run, `${repository}:${ctx.plan.tag}`);
+	return [{ repository, state, skipped: !verdict.publish }];
+}
+
 /** Steps 4+5: a freshly signed D, or the release that already exists (immutability). */
 function chooseSource(
 	ctx: PublishContext,
-	targets: readonly PublishTarget[],
+	verdicts: readonly TargetVerdict[],
 	built: string,
 ): PublishSource {
-	const existing = targets.map((target) => ({
-		repository: target.repository,
-		state: inspectDigest(ctx.run, `${target.repository}:${ctx.plan.tag}`),
-	}));
+	const existing = verdicts.flatMap((verdict) => heldTag(ctx, verdict));
 	const verdict = immutabilityVerdict(existing);
 	if (verdict.kind === 'existing') return existingRelease(ctx, existing, verdict.digest);
 	const refFault = freshReleaseRefFault(ctx);
@@ -1439,7 +1529,7 @@ function publishPlanned(
 	if (targets.length === 0)
 		throw new Refusal('no provisioned registry can be published to — every target was skipped');
 	loginAll(ctx, verdicts);
-	const chosen = chooseSource(ctx, targets, assembleIndex(ctx));
+	const chosen = chooseSource(ctx, verdicts, assembleIndex(ctx));
 	progress.digest = chosen.digest;
 	// Step 6 for EVERY target, then step 7 for every target: a verify never runs while a
 	// copy or a signature is still pending, so the verified set is the final state.

@@ -123,6 +123,8 @@ import {
 	nginxIncludes,
 	nginxSites,
 	type SiteTuple,
+	serverNameClash,
+	withApacheFile,
 } from '../../src/core/install/host/web/clash.ts';
 import { buildInstallPlan } from '../../src/core/install/install_plan.ts';
 import { containerApacheBackend, containerBackendFiles } from '../helpers/apache_backend_drill.ts';
@@ -695,6 +697,91 @@ describe('B2. an operator site BOUND to the claimed address — parsed, then ref
 		]);
 	});
 
+	// RDA-262, on the words of httpd 2.4.66: a port's ONLY vhost is printed without its aliases
+	// (they are read from its block), and a pattern as `wild alias`.
+	test('apache: a name held by a ServerAlias — of a lone vhost, or by a pattern — is a clash', () => {
+		const conf = [
+			'# <VirtualHost *:443>',
+			'<VirtualHost *:80>',
+			'\tServerName other.example',
+			'\tServerAlias unrelated.example',
+			'</VirtualHost>',
+			'<VirtualHost *:443>',
+			'\tServerName https://museo.example:443',
+			'\tServerAlias dedalo.museo.example "www.museo.example" \\',
+			'\t\tarchivo.museo.example',
+			'\tserveralias *.wild.example h?st.example',
+			'\tDocumentRoot /srv/museo',
+			'</VirtualHost>',
+		].join('\n');
+		const file = '/etc/apache2/sites-enabled/museo.conf';
+		const lone = apacheSites(`*:443                  museo.example (${file}:6)`).map((site) =>
+			withApacheFile(site, conf),
+		);
+		const clash = (sites: readonly SiteTuple[], name: string) =>
+			serverNameClash(sites, name, ['443'], '/etc/apache2/sites-enabled/dedalo-x.conf')?.file ??
+			null;
+		for (const held of [
+			'museo.example',
+			'dedalo.museo.example',
+			'www.museo.example',
+			'archivo.museo.example',
+			'x.y.wild.example',
+			'host.example',
+		])
+			expect([held, clash(lone, held)]).toEqual([held, file]);
+		for (const free of ['unrelated.example', 'wild.example', 'hoost.example', 'dedalo.example'])
+			expect([free, clash(lone, free)]).toEqual([free, null]);
+		expect(lone[0]?.roots).toEqual(['/srv/museo']);
+
+		const group = apacheSites(
+			[
+				'*:443                  is a NameVirtualHost',
+				'         default server a.example (/etc/apache2/a.conf:1)',
+				'         port 443 namevhost a.example (/etc/apache2/a.conf:1)',
+				'                 alias www.a.example',
+				'                 wild alias *.A.example',
+				'         port 443 namevhost b.example (/etc/apache2/b.conf:9)',
+			].join('\n'),
+		);
+		expect(group.map((site) => [site.names, site.patterns ?? [], site.line])).toEqual([
+			[['a.example', 'www.a.example'], ['*.A.example'], 1],
+			[['b.example'], [], 9],
+		]);
+		expect(clash(group, 'x.a.example')).toBe('/etc/apache2/a.conf');
+	});
+
+	test('nginx: another site with a wildcard name is no clash — an exact name always wins there', () => {
+		const sites = nginxSites(
+			'# configuration file /etc/nginx/sites-enabled/w:\nserver {\n\tlisten 443 ssl;\n\tserver_name *.museo.example;\n}\n',
+		);
+		expect(serverNameClash(sites, 'dedalo.museo.example', ['443'], '/x')).toBeNull();
+	});
+
+	test('nginx: `.name` holds the exact name, a quoted name is the name (RDA-703)', () => {
+		const held = (serverName: string): string | undefined =>
+			serverNameClash(
+				nginxSites(
+					`# configuration file /etc/nginx/sites-enabled/other:\nserver {\n\tlisten 443 ssl;\n\tserver_name ${serverName};\n}\n`,
+				),
+				'museo.example',
+				['443'],
+				'/x',
+			)?.file;
+		for (const name of [
+			'.museo.example',
+			'"museo.example"',
+			"'museo.example'",
+			'a.example ".Museo.example"',
+		]) {
+			expect(held(name), name).toBe('/etc/nginx/sites-enabled/other');
+		}
+		// CONTROL: nothing here is the exact name (an exact name wins over all of these).
+		for (const name of ['*.museo.example', '""', '.dedalo.museo.example', '"~^museo\\.example$"']) {
+			expect(held(name), name).toBeUndefined();
+		}
+	});
+
 	test('a site bound to the claimed address on 443 or 80 is refused, naming the file — on both servers, wherever the file sorts', () => {
 		const loaded = catchAllPath(claimCtx(apache).row.web.apache).replace(
 			'/sites-available/',
@@ -908,11 +995,11 @@ describe('C2. resume — host_web_site verify reads the catch-all (a step stoppe
 		catchAll: string | null,
 		enabled = true,
 		runner: CommandRunner = okRunner,
+		plan = claimCtx(variant),
 	) {
 		const root = mkdtempSync(join(tmpdir(), 'dedalo_ip_resume_'));
 		roots.push(root);
 		const fs = hostFs(root, join(root, '.owners.json'));
-		const plan = claimCtx(variant);
 		const ctx = { ...plan, fs, runner, secrets: {} } as unknown as HostCtx;
 		const flavor = plan.row.web[variant.web];
 		const site = flavor.sitePath.replace('<i>', plan.paths.instance);
@@ -938,6 +1025,25 @@ describe('C2. resume — host_web_site verify reads the catch-all (a step stoppe
 			write(path.replace('/sites-available/', '/sites-enabled/'), catchAll);
 		return { ctx, path };
 	}
+
+	test('RDA-726: an instance with no claim, recorded as using the catch-all: NOT adopted without the installer’s file', async () => {
+		const variant = NGINX[0] as HostVariant;
+		const verdict = async (catchAll: string | null, used = true) => {
+			const plan = claimCtx(variant, { tls_extra_names: 'demo.lan' });
+			const { ctx } = stopped(variant, catchAll, true, okRunner, plan);
+			ctx.fs.mkdir(ctx.paths.registryDir, 0o755, 'root', 'root');
+			updateEntry(ctx.fs, ctx.paths, { catch_all: used });
+			return host_web_site.verify?.(ctx);
+		};
+		for (const text of [null, 'server {}\n']) {
+			const refused = await verdict(text);
+			expect(refused?.ok, String(text)).toBe(false);
+			expect(refused?.detail).toContain("is missing or not the installer's");
+		}
+		expect((await verdict(renderNginxCatchAll([])))?.ok).toBe(true);
+		// one that never used it (the operator's own file there) is adopted as before
+		expect((await verdict('server {}\n', false))?.ok).toBe(true);
+	});
 
 	for (const variant of [
 		NGINX[0] as HostVariant,

@@ -17,7 +17,8 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { resetBreakerForOrigin } from '../../src/external/breaker.ts';
+import { assertPublicUrl } from '../../src/core/security/ssrf_guard.ts';
+import { breakerSnapshot, resetBreakerForOrigin } from '../../src/external/breaker.ts';
 import type { ExternalServiceError } from '../../src/external/errors.ts';
 import { zenon } from '../../src/external/services/zenon.ts';
 import { overrideExternalSettingsForTests } from '../../src/external/settings.ts';
@@ -115,6 +116,40 @@ describe('the external door: one deadline from the lookup to the last body byte'
 		);
 		expect(outcome).not.toBe('STILL RUNNING');
 		expect((outcome as ExternalServiceError).kind).toBe('timeout');
+	});
+
+	test('a name that does not resolve is `transport`, retried and counted; a refused address is `blocked_host` (RDA-932)', async () => {
+		const lookups = {
+			failed: async () => {
+				throw new Error('getaddrinfo EAI_AGAIN');
+			},
+			empty: async () => [],
+			private: async () => [{ address: '10.1.2.3', family: 4 }],
+		};
+		const kinds: Record<string, string> = {};
+		const failures: Record<string, number> = {};
+		for (const [name, lookup] of Object.entries(lookups)) {
+			resetBreakerForOrigin(zenon.service, new URL(request.url).origin);
+			const outcome = await settledWithin(
+				fetchExternalJson({
+					model: zenon,
+					request,
+					deps: {
+						assertPublicUrlImpl: (url) => assertPublicUrl(url, { lookup }),
+						fetchImpl: async () => {
+							throw new Error('no socket may be opened');
+						},
+					},
+				}),
+			);
+			kinds[name] = (outcome as ExternalServiceError).kind;
+			failures[name] = breakerSnapshot()
+				.filter((entry) => entry.key.includes(new URL(request.url).host))
+				.reduce((sum, entry) => sum + entry.failures, 0);
+		}
+		resetBreakerForOrigin(zenon.service, new URL(request.url).origin);
+		expect(kinds).toEqual({ failed: 'transport', empty: 'transport', private: 'blocked_host' });
+		expect(failures).toEqual({ failed: 1, empty: 1, private: 0 });
 	});
 
 	test('D3 control: a guard refusal within the deadline is still `blocked_host`', async () => {

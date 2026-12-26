@@ -11,8 +11,8 @@
 * thesaurus term. The dialog surface includes:
 *   - A relation-list panel (collapsed by default) so the operator can review
 *     incoming links to the node before committing the delete.
-*   - A "Delete diffusion records" checkbox that propagates the intent to the
-*     diffusion layer via self.delete_diffusion_records (read by delete_term).
+*   - The sentence that says the published copy goes with the term
+*     (render_published_copy_note). It is not a choice.
 *   - A hard block when the node still has descriptor children, preventing
 *     orphaned sub-trees.
 *
@@ -20,14 +20,15 @@
 *   - ui.js              — DOM helpers and the <dd-modal> Web Component wrapper.
 *   - events.js          — when_in_viewport / dd_request_idle_callback for
 *                          deferred focus management after paint.
-*   - render_common_section.js — render_relation_list for the relation panel.
+*   - render_common_section.js — render_relation_list for the relation panel, and the note
+*                          about the published copy.
 *   - ts_object.js (caller) — provides self.delete_term() and self.caller.
 */
 
 // imports
 	import {ui} from '../../common/js/ui.js'
 	import {when_in_viewport, dd_request_idle_callback} from '../../common/js/events.js'
-	import {render_relation_list} from '../../section/js/render_common_section.js'
+	import {render_published_copy_note, render_relation_list} from '../../section/js/render_common_section.js'
 
 
 
@@ -40,22 +41,18 @@
 *      no modal is built.
 *   2. Node has descriptor children — footer shows a warning message and no
 *      delete button; the operator must remove all children first.
-*   3. Node is deletable — footer shows the "Delete resource and all links" button
-*      plus a "Delete diffusion records" checkbox.
+*   3. Node is deletable — footer shows the "Delete resource and all links" button;
+*      the body says that the published copy is withdrawn with the record.
 *
 * Deletion flow (state 3):
 *   a. A browser confirm() dialog asks for a second acknowledgement.
-*   b. self.delete_diffusion_records is written from the checkbox state before
-*      the call so that ts_object.prototype.delete_term can read it.
-*   c. delete_term() creates a transient section instance, calls section.delete_section(),
+*   b. delete_term() creates a transient section instance, calls section.delete_section(),
 *      destroys the ts_object instance and reclaims its DOM node, then returns a
 *      boolean indicating success.
-*   d. On success the captured caller.refresh() is triggered (local, no network
+*   c. On success the captured caller.refresh() is triggered (local, no network
 *      re-fetch) and the modal is closed.
 *
 * Side-effects:
-*   - Writes self.delete_diffusion_records on the ts_object instance. This flag is
-*     consumed by ts_object.prototype.delete_term and is reset on every dialog open.
 *   - Calls modal.close() via closure over the const modal declared after the
 *     conditional block. The click handler captures modal via JS closure — this is
 *     intentional; the reference is only needed after modal construction completes.
@@ -147,6 +144,9 @@ export const render_delete_record_dialog = function (options) {
 
 	}else{
 
+		// what happens to the published copy (the server always withdraws it with the record)
+			render_published_copy_note(body)
+
 		// button_delete (Deletes real target record)
 			// button_delete
 			// The 'danger remove' CSS classes apply the red destructive-action style
@@ -183,16 +183,20 @@ export const render_delete_record_dialog = function (options) {
 					footer.classList.add('loading')
 
 					// capture caller before delete: delete_term destroys self
-					// (nulls self.caller in the process)
-					const caller = self.caller
+					// (nulls self.caller in the process). A ROOT's caller is the area:
+					// the node goes with its instance, there is no parent term to redraw
+					const caller = self.is_root_node===true ? null : self.caller
 
 					// delete the record and pointers to it
-					const deleted = await self.delete_term({
-						section_tipo	: section_tipo,
-						section_id		: section_id
-					})
-
-					footer.classList.remove('loading')
+					let deleted = false
+					try {
+						deleted = await self.delete_term({
+							section_tipo	: section_tipo,
+							section_id		: section_id
+						})
+					} finally {
+						footer.classList.remove('loading')
+					}
 
 					if (!deleted) {
 						return
@@ -214,33 +218,6 @@ export const render_delete_record_dialog = function (options) {
 					modal.close()
 				}
 				button_delete.addEventListener('click', fn_click_unlink_and_delete)
-
-			// delete diffusion records checkbox
-			// When checked (default), delete_term will also remove any published
-			// copies of this node from the diffusion (MariaDB/RDF) targets.
-			// Setting self.delete_diffusion_records here ensures the flag is visible
-			// to ts_object.prototype.delete_term even if the user never interacts
-			// with the checkbox.
-			const delete_diffusion_records_label = ui.create_dom_element({
-				element_type	: 'label',
-				class_name		: 'block_label unselectable',
-				inner_html		: get_label.delete_diffusion_records || 'Delete diffusion records',
-				parent			: footer
-			})
-			const delete_diffusion_records_checkbox = ui.create_dom_element({
-				element_type	: 'input',
-				type			: 'checkbox'
-			})
-			// default value is true
-			delete_diffusion_records_checkbox.checked	= true
-			self.delete_diffusion_records				= true
-			// change event
-			delete_diffusion_records_checkbox.addEventListener('change', (e) => {
-				self.delete_diffusion_records = delete_diffusion_records_checkbox.checked
-			})
-			// append node
-			delete_diffusion_records_label.prepend(delete_diffusion_records_checkbox)
-			delete_diffusion_records_label.style = 'float:left'
 
 		// focus button
 		// Keyboard accessibility: once the button enters the viewport, move focus

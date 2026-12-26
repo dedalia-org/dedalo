@@ -4,7 +4,7 @@
  * Replace with the visualization your data deserves.
  */
 
-import { Chart, BarController, BarElement, CategoryScale, LinearScale, Tooltip } from 'chart.js';
+import { BarController, BarElement, CategoryScale, Chart, LinearScale, Tooltip } from 'chart.js';
 import { listRecords } from '../lib/dedalo';
 
 Chart.register(BarController, BarElement, CategoryScale, LinearScale, Tooltip);

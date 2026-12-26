@@ -56,13 +56,20 @@ function headerLines(indent: string): string[] {
 	);
 }
 
-/** A proxied location to this instance's upstream. */
+/**
+ * A proxied location to this instance's upstream. EVERY one writes the client's address
+ * over whatever the client sent (RDA-067): the engine believes the header on its socket
+ * whatever the route, and nginx forwards a client's own header unchanged — the artifact
+ * route's DOWNLOAD audit row recorded an address the client chose.
+ */
 function proxied(name: string, path: string, extra: readonly string[] = []): string[] {
 	return [
 		`\tlocation ${path} {`,
 		`\t\tproxy_pass http://dedalo_${name};`,
 		'\t\tproxy_http_version 1.1;',
 		'\t\tproxy_set_header Host $host;',
+		'\t\tproxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;',
+		'\t\tproxy_set_header X-Forwarded-Proto $scheme;',
 		...extra.map((line) => `\t\t${line}`),
 		'\t}',
 	];
@@ -134,8 +141,6 @@ export function nginxRateZoneLines(name: string): string[] {
 function apiProxyLines(zone: string): string[] {
 	return [
 		zone,
-		'proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;',
-		'proxy_set_header X-Forwarded-Proto $scheme;',
 		'proxy_read_timeout 300s;',
 		'proxy_send_timeout 300s;',
 		'proxy_buffering off;',
@@ -255,6 +260,10 @@ function mediaLines(input: SiteInput): string[] {
 function httpsServer(input: SiteInput, cert: { fullchain: string; key: string }): string[] {
 	const { answers, paths } = input;
 	const name = paths.instance;
+	const logs = input.logs ?? {
+		access: `${input.logDir}/dedalo-${name}.access.log`,
+		error: `${input.logDir}/dedalo-${name}.error.log`,
+	};
 	return [
 		'server {',
 		`\tlisten ${answers.https_port} ssl;`,
@@ -265,8 +274,8 @@ function httpsServer(input: SiteInput, cert: { fullchain: string; key: string })
 		`\tssl_certificate     ${cert.fullchain};`,
 		`\tssl_certificate_key ${cert.key};`,
 		'\tssl_protocols       TLSv1.2 TLSv1.3;',
-		`\taccess_log ${input.logDir}/dedalo-${name}.access.log;`,
-		`\terror_log  ${input.logDir}/dedalo-${name}.error.log;`,
+		`\taccess_log ${logs.access};`,
+		`\terror_log  ${logs.error};`,
 		'\t# THE ROOT RULE: root + /dedalo/<media dir>/… == MEDIA_PATH/…',
 		`\troot ${paths.webRoot};`,
 		`\t${NGINX_SYMLINK_POLICY}`,
@@ -329,11 +338,13 @@ export function sameMapRules(theirs: string | null, ours: string | null): boolea
 /**
  * The SVG envelope prefix a map copy serves (`<media dir>/<image folder>`), or
  * null. Host-wide: every instance's SVGs are judged by the ONE included map, so
- * the refresh holds the owner's prefix to every sibling's (RCY-194).
+ * the refresh holds the owner's prefix to every sibling's (RCY-194). Reads the key
+ * of both generators: `"~*^` (this release) and `"~^` (up to 7.0.0-beta.10), because a
+ * sibling's root copy stays as its last refresh wrote it (RDA-596).
  */
 export function mapEnvelopePrefix(text: string | null): string | null {
 	return (
-		/"~\^\/dedalo\/([A-Za-z0-9_/-]+)\/\(\?:\[\^\/\]\+\/\)\*svg\//.exec(text ?? '')?.[1] ?? null
+		/"~\*?\^\/dedalo\/([A-Za-z0-9_/-]+)\/\(\?:\[\^\/\]\+\/\)\*svg\//.exec(text ?? '')?.[1] ?? null
 	);
 }
 

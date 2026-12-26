@@ -8,12 +8,15 @@
 -- calls before its first upsert. Apply it to the vector database, never to the
 -- matrix database:
 --
---     createdb dedalo7_rag
+--     createdb -E UTF8 --locale-provider=builtin --locale=C.UTF-8 -T template0 dedalo7_rag
 --     psql -d dedalo7_rag -f install/db/rag_embeddings.sql
+--
+-- The database must be UTF8: ensureRagSchema refuses any other encoding (a plain
+-- `createdb` copies the cluster's, which is SQL_ASCII under LANG=C).
 --
 -- WHY IT IS VENDORED HERE (2026-08-30, audit 2026-08-26 P1-16). Until now this
 -- DDL existed only as a fenced block a human was told to copy out of
--- docs/core/ai/rag_cookbook.md. That was survivable while provisioning was a
+-- docs/administration/ai/rag_cookbook.md. That was survivable while provisioning was a
 -- once-per-install manual step; it stopped being survivable the moment the
 -- SUITE needed its own vector database, because `bun run test:db:setup` has to
 -- BUILD one on every rebuild and a build step cannot read prose. The cookbook
@@ -28,7 +31,7 @@
 -- (install/db/migrate.ts runs it at boot against `config.db`); this database is
 -- a different server credential and is optional in an install that never
 -- enables RAG, so it is not in that runner. Applying this file is the
--- provisioning step; docs/core/ai/rag.md names it. It is ALSO the upgrade path
+-- provisioning step; docs/administration/ai/rag.md names it. It is ALSO the upgrade path
 -- (2026-12-20, audit P3-22): the store's write doors (src/ai/rag/vector_store.ts
 -- ensureRagSchema) re-apply it whenever the sha256 a vector database stamped
 -- (`rag_schema_meta.sha256`) is not this file's — so an existing install gains a
@@ -86,6 +89,28 @@ CREATE INDEX IF NOT EXISTS rag_embeddings_component_idx
 -- exactly (retrieval uses to_tsvector('simple', f_unaccent(...))) or it won't hit.
 CREATE INDEX IF NOT EXISTS rag_embeddings_lexical_idx
     ON rag_embeddings USING gin (to_tsvector('simple', f_unaccent(coalesce(source_text, ''))));
+
+-- The records a row was resolved THROUGH (chunk_meta.depends_on): a write to one of
+-- them re-indexes the row's own record (vector_store.ts listDependentRecords).
+CREATE INDEX IF NOT EXISTS rag_embeddings_depends_on_idx
+    ON rag_embeddings USING gin ((chunk_meta -> 'depends_on') jsonb_path_ops);
+
+-- 3b. Records whose finished TEXT pass (of one model) left a document with nothing to
+--     store: no text in any declared component, or withheld by the egress policy. Without
+--     it the presence reconcile reads such a record as "never indexed" on every run.
+CREATE TABLE IF NOT EXISTS rag_record_empty (
+    section_tipo varchar(64)  NOT NULL,
+    section_id   integer      NOT NULL,
+    model        varchar(128) NOT NULL,
+    updated_at   timestamptz  NOT NULL DEFAULT now(),
+    PRIMARY KEY (section_tipo, section_id, model)
+);
+--     The records those unstored documents were read through (a linked record with no text
+--     yet): no row holds them, and a write to one must re-index this record (RDA-832).
+ALTER TABLE rag_record_empty
+    ADD COLUMN IF NOT EXISTS depends_on jsonb NOT NULL DEFAULT '[]'::jsonb;
+CREATE INDEX IF NOT EXISTS rag_record_empty_depends_on_idx
+    ON rag_record_empty USING gin (depends_on jsonb_path_ops);
 
 -- 4. The model → partition REGISTRY (audit P3-22, 2026-12-20). A partition's
 --    name used to be a slug of the model id (`[^a-z0-9_]+` → `_`): two models
@@ -267,6 +292,7 @@ BEGIN
         RAISE EXCEPTION 'rag: model % has no partition', p_model;
     END IF;
     EXECUTE format('DROP TABLE IF EXISTS %I', v_partition);
+    DELETE FROM rag_record_empty WHERE model = p_model;
     DELETE FROM rag_model_partition WHERE model = p_model;
 END;
 $function$;

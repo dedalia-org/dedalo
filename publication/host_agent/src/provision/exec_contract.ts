@@ -202,6 +202,19 @@ export interface ProvisionExec {
 }
 
 /**
+ * `provision uninstall`'s closed set (3 commands; owner ruling 2026-12-24): what takes away again. Its only
+ * caller is uninstall.ts, after the operator confirmed the list; no other command of root's reaches it.
+ */
+export interface UninstallExec {
+  /** A bare unit name (`x` = x.service, `x.timer`): stopped, then disabled, then its failed state forgotten. */
+  stopAndDisable(unit: string): ExecResult; //           ['systemctl','stop',u] + ['systemctl','disable',u] + ['systemctl','reset-failed',u]
+  /** Never root, never a web server's or everybody's account. No home and no file is removed (never `-r`). */
+  userRemove(name: string): ExecResult; //               ['/usr/sbin/userdel',name]
+  /** Never root's group, a web server's, or the group every publication host shares. */
+  groupRemove(name: string): ExecResult; //              ['/usr/sbin/groupdel',name]
+}
+
+/**
  * An instance of a v2 scratch TEMPLATE (`<v2 unit>-scratch@<port>.service`, layout.ts
  * V2_SCRATCH_TEMPLATE_SUFFIX): the only name `clearScratchInstance` admits. The port is the polkit
  * rule's shape (1-5 digits, no leading zero); the unit stem UNIT_NAME_PATTERN's alphabet.

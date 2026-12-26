@@ -20,10 +20,16 @@
  * INSTANCE (RCY-258): that instance is refused (`map_contribution_newer`) and its PREVIOUS entry
  * keeps being served (never dropped: dropping would take a newer instance's envelope off the host
  * file), while every sibling still renders — one instance's contribution can never freeze the
- * others' (a fabricated pin id is no different from a newer one). Each instance is BOUND to the
- * envelope it first contributed (`bindings.json`); a different envelope is refused
- * (`map_envelope_rebind`) and the bound one keeps being served, until that instance's
- * `provision apply` clears the binding.
+ * others' (a fabricated pin id is no different from a newer one).
+ *
+ * WHO OWNS AN ENVELOPE (SEC7-202, owner decision 17): root's word, never the contribution's.
+ * `identities.json` carries, beside the uid, the ONE envelope the instance's declaration names
+ * (`media.url_dir`, `media.image_folder`); any other is refused (`map_envelope_undeclared`) and what
+ * was served goes on. Two instances may declare the same one. An entry with the uid alone (an apply
+ * older than the declaration, or a declaration that contradicts the binding) declares nothing: the
+ * envelope the instance is BOUND to (`bindings.json`, its first accepted one) goes on, any other is
+ * refused. A binding that differs from the declaration is refused as `map_envelope_rebind`, the
+ * bound one served: `provision apply` stops on it (plan.ts bindingRefusal) and never clears it.
  *
  * WHAT ROOT RECORDS (RCY-264): a refusal names an instance only when the entry is exactly
  * `<instance>.json` (or `_seed.json`) — any other name is counted `invalid`, never recorded, so no
@@ -39,6 +45,7 @@
 import { createHash } from 'node:crypto';
 import {
   CONTRIBUTION_INSTANCE,
+  envelopeProblem,
   judgeContribution,
   MAP_AUTH_COOKIE,
   MAP_AUTH_INVALID,
@@ -143,6 +150,7 @@ export type HostMapRefusalReason =
   | 'map_contribution_foreign'
   | 'map_refused'
   | 'map_envelope_rebind'
+  | 'map_envelope_undeclared'
   | 'map_contribution_newer'
   | 'undeclared';
 
@@ -188,6 +196,8 @@ export interface HostMapResult {
   readonly contributions: readonly HostMapEntry[];
   readonly refused: readonly HostMapRefusal[];
   readonly invalid: number;
+  /** reload_failed only: nginx died at the reload and the map was rolled back (RDA-411); `active`: nginx is up again on it. */
+  readonly rolled_back?: { readonly restored: 'previous' | 'removed'; readonly active: boolean };
 }
 
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -230,8 +240,26 @@ export function parseHostMapResult(text: string | null): HostMapResult | null {
   return value as unknown as HostMapResult;
 }
 
-/** `identities.json` (root 0644, provision apply): `{<instance>: <agent uid>}` of every nginx conf_d declaration. */
-export function parseIdentities(text: string | null): Readonly<Record<string, number>> | null {
+/** What root declares of one instance: its agent's uid, and the one envelope it may contribute (null: not declared). */
+export interface HostMapIdentity {
+  readonly uid: number;
+  readonly envelope: string | null;
+}
+export type HostMapIdentities = Readonly<Record<string, HostMapIdentity>>;
+
+function isUid(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+/** One entry: `{uid, envelope}`, or the uid alone (no envelope declared: see the header). */
+function parseIdentity(value: unknown): HostMapIdentity | null {
+  if (isUid(value)) return { uid: value, envelope: null };
+  if (!isRecord(value) || !isUid(value.uid) || typeof value.envelope !== 'string') return null;
+  return envelopeProblem(value.envelope) === null ? { uid: value.uid, envelope: value.envelope } : null;
+}
+
+/** `identities.json` (root 0644, provision apply): every nginx conf_d declaration's HostMapIdentity. */
+export function parseIdentities(text: string | null): HostMapIdentities | null {
   if (text === null) return null;
   let value: unknown;
   try {
@@ -240,10 +268,11 @@ export function parseIdentities(text: string | null): Readonly<Record<string, nu
     return null;
   }
   if (!isRecord(value)) return null;
-  const out: Record<string, number> = {};
-  for (const [instance, uid] of Object.entries(value)) {
-    if (!CONTRIBUTION_INSTANCE.test(instance) || !Number.isSafeInteger(uid) || (uid as number) < 0) return null;
-    out[instance] = uid as number;
+  const out: Record<string, HostMapIdentity> = {};
+  for (const [instance, entry] of Object.entries(value)) {
+    const identity = parseIdentity(entry);
+    if (!CONTRIBUTION_INSTANCE.test(instance) || identity === null) return null;
+    out[instance] = identity;
   }
   return Object.freeze(out);
 }
@@ -265,15 +294,13 @@ export function parseBindings(text: string | null): Record<string, string> {
 }
 
 /**
- * `bindings.json` without `instance`'s binding — what that instance's `provision apply` writes
- * (the ONLY way a binding is cleared, spec §13.5), so its next contribution binds afresh.
- * Null when there was nothing to clear (no write needed).
+ * `bindings.json` without the bindings of `instances` — what `provision apply` writes under the host
+ * web lock for names no declaration carries any more (spec §13.5; provision/plan.ts mapUnbind). Null when there was nothing to clear (no write needed).
  */
-export function withoutBinding(text: string | null, instance: string): string | null {
+export function withoutBindings(text: string | null, instances: readonly string[]): string | null {
   const bindings = parseBindings(text);
-  if (!Object.hasOwn(bindings, instance)) return null;
-  delete bindings[instance];
-  return canonicalRecord(bindings);
+  const kept = Object.entries(bindings).filter(([name]) => !instances.includes(name));
+  return kept.length === Object.keys(bindings).length ? null : canonicalRecord(Object.fromEntries(kept));
 }
 
 /** Canonical JSON for the root-written records: sorted keys at the top level, trailing newline. */
@@ -313,9 +340,9 @@ export function contributionStem(name: string): string | null {
 }
 
 /** The uid that may own `stem`'s contribution (root for the seed); undefined = not declared. */
-function ownerUid(stem: string, identities: Readonly<Record<string, number>>): number | undefined {
+function ownerUid(stem: string, identities: HostMapIdentities): number | undefined {
   if (stem === SEED_CONTRIBUTION) return 0;
-  return Object.hasOwn(identities, stem) ? identities[stem] : undefined;
+  return Object.hasOwn(identities, stem) ? identities[stem]?.uid : undefined;
 }
 
 /**
@@ -325,7 +352,7 @@ function ownerUid(stem: string, identities: Readonly<Record<string, number>>): n
  */
 export function ownerProblem(
   entry: ContribEntry,
-  identities: Readonly<Record<string, number>>,
+  identities: HostMapIdentities,
 ): HostMapRefusalReason | 'skip' | 'invalid' | null {
   if (entry.name.startsWith('.')) return 'skip'; // an agent's own `.<instance>.json.<random>.tmp` mid-write
   const stem = contributionStem(entry.name);
@@ -367,7 +394,7 @@ function entryOf(contribution: MapContribution): HostMapEntry {
 }
 
 /**
- * The bound envelope's entry when `instance` is refused for a rebind: its entry from the
+ * The bound envelope's entry when `instance` is refused another one: its entry from the
  * previous result when that one carried the bound envelope, else the bound envelope under the
  * refused contribution's hash and pins (the binding outlived the result that recorded it).
  */
@@ -408,7 +435,7 @@ class Ledger {
 }
 
 /** Steps 1–2 of planHostMap: judge each entry by name/owner, then (capped) by its JSON. */
-function judgeEntries(entries: readonly ContribEntry[], identities: Readonly<Record<string, number>>, ledger: Ledger) {
+function judgeEntries(entries: readonly ContribEntry[], identities: HostMapIdentities, ledger: Ledger) {
   const judged: Judged[] = [];
   let seed: MapContribution | null = null;
   // RCX-265: the cap bounds the contributions READ, so it counts only entries that passed the
@@ -446,7 +473,7 @@ function judgeRead(entry: ContribEntry, stem: string, ledger: Ledger, judged: Ju
 /** Root's decision over one directory listing (pure: every fact is an input). */
 export function planHostMap(input: {
   readonly entries: readonly ContribEntry[];
-  readonly identities: Readonly<Record<string, number>>;
+  readonly identities: HostMapIdentities;
   readonly bindings: Readonly<Record<string, string>>;
   readonly previous: HostMapResult | null;
 }): HostMapPlan {
@@ -468,27 +495,41 @@ export function planHostMap(input: {
 /** The entries the host file serves, in instance order (an accepted contribution, or a newer one's held entry). */
 function keptEntries(
   judged: readonly Judged[],
-  input: { readonly bindings: Readonly<Record<string, string>>; readonly previous: HostMapResult | null },
+  input: { readonly identities: HostMapIdentities; readonly bindings: Readonly<Record<string, string>>; readonly previous: HostMapResult | null },
   bindings: Record<string, string>,
   ledger: Ledger,
 ): HostMapEntry[] {
   const kept: HostMapEntry[] = [];
   for (const item of judged) {
-    const entry = item.kind === 'held' ? heldEntry(item.instance, input.bindings, input.previous) : keptEntry(item.contribution, bindings, ledger, input.previous);
+    const entry = item.kind === 'held' ? heldEntry(item.instance, input.bindings, input.previous) : keptEntry(item.contribution, input, bindings, ledger);
     if (entry !== null) kept.push(entry);
   }
   return kept;
 }
 
-/** An accepted contribution against its binding: bound at first acceptance, the bound envelope kept on a rebind. */
-function keptEntry(contribution: MapContribution, bindings: Record<string, string>, ledger: Ledger, previous: HostMapResult | null): HostMapEntry | null {
-  const bound = Object.hasOwn(bindings, contribution.instance) ? bindings[contribution.instance] : undefined;
-  // SEC7-202 binds an instance to its FIRST envelope. Another instance bound to the SAME one is the normal case
-  // (the default media folder) and renders the same line once: it can relax nothing the first did not.
-  if (bound === undefined) bindings[contribution.instance] = contribution.envelope;
-  if (bound === undefined || bound === contribution.envelope) return entryOf(contribution);
-  ledger.refused.push({ instance: contribution.instance, reason: 'map_envelope_rebind' });
-  return boundEntry(contribution.instance, bound, contribution, previous);
+/** Why `envelope` may not be `instance`'s, or null: root's declaration first, then the binding (the header's WHO OWNS). */
+function envelopeRefusal(envelope: string, declared: string | null, bound: string | undefined): HostMapRefusalReason | null {
+  if (declared !== null && envelope !== declared) return 'map_envelope_undeclared';
+  if (bound !== undefined) return envelope === bound ? null : 'map_envelope_rebind';
+  return declared === null ? 'map_envelope_undeclared' : null;
+}
+
+/** A well-formed contribution against root's declaration and its binding; refused, what the instance was served goes on. */
+function keptEntry(
+  contribution: MapContribution,
+  input: { readonly identities: HostMapIdentities; readonly previous: HostMapResult | null },
+  bindings: Record<string, string>,
+  ledger: Ledger,
+): HostMapEntry | null {
+  const { instance, envelope } = contribution;
+  const bound = Object.hasOwn(bindings, instance) ? bindings[instance] : undefined;
+  const reason = envelopeRefusal(envelope, input.identities[instance]?.envelope ?? null, bound);
+  if (reason === null) {
+    bindings[instance] = envelope;
+    return entryOf(contribution);
+  }
+  ledger.refused.push({ instance, reason });
+  return bound === undefined ? heldEntry(instance, bindings, input.previous) : boundEntry(instance, bound, contribution, input.previous);
 }
 
 /** renderHostMap over plan entries. */

@@ -253,11 +253,7 @@ describe('G. call-site shape', () => {
 		);
 		expect(fn).toContain('register_uncommitted_input');
 		expect(fn).toContain('deregister_uncommitted_input');
-		// the portal lookup box sits inside the EDIT wrapper; typing a query must not arm the guard
-		expect(
-			fn,
-			'autocomplete search typing would raise a false "Discard unsaved changes?"',
-		).toContain("closest('.wrapper_service_autocomplete')");
+		// which fields it guards, and what releases them: component_settle_native, 'the unsaved-field rule'
 	});
 
 	test('the beforeunload handler blurs the active element before reading the flag', () => {

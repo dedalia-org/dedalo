@@ -136,6 +136,7 @@ export function parseInitArgs(argv: readonly string[]): InitArgs | { readonly er
     dryRun,
     questions,
     pairName,
+    pairNameGiven: values.has('--pair-name'),
     noPair,
     abort,
   });

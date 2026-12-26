@@ -45,3 +45,15 @@
   `install_state_boot` (legacy manifest names the re-render; with `planned` it does not),
   `update_run_state_machine_native` (readHostUnitsState legacy manifest → `manifest_predates_plan`;
   the predicate offers it).
+- **Addendum (2026-12-24, RDA-897):** the media tree is judged where its links lead. `MEDIA_PATH`
+  and each entry directly under it that is a symbolic link to a directory are resolved, and a target
+  outside the roots (as written and as resolved) is refused like any other path, a fifth class,
+  **linked**: the line names `MEDIA_PATH/<type> (a symbolic link to <target>)` and the remedy
+  `replace the link with a mount of that volume at <media>/<type>`. Before, the start was accepted and
+  every write into that folder failed. Gate: `install_state_boot` (RDA-897 case).
+- **Addendum (2026-12-24, RDA wave 4):** an instance installed by hand (`stamp: "manual"`) has no
+  install record, so the verb refuses it: where a sentence above names the re-render, its refusal
+  says instead to write the server drop-in and the manifest again from the manual page
+  (`docs/install/manual_install.md#manual-host_units`). A manifest that cannot be read or parsed
+  hides which kind it is: both remedies are named. Every "re-render" sentence now reads
+  `re-render the units as root — <refresh>`. Gate: `install_state_boot`.

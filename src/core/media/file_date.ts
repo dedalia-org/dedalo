@@ -34,7 +34,7 @@
 import { existsSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { config } from '../../config/config.ts';
-import { identifyAvailable, runIdentify } from './engine/binaries.ts';
+import { identifyAvailable, isExecutableFile, runIdentify } from './engine/binaries.ts';
 import { probeFormat } from './engine/ffmpeg.ts';
 import { sceneToken } from './engine/scene.ts';
 import { runBinary } from './engine/spawn.ts';
@@ -146,6 +146,8 @@ export function parseIdentifyDateTimeOriginal(raw: string): DdDate | null {
 	const groups = scanDateTimeOriginal(raw.trim());
 	if (groups === null) return null;
 	const match = [raw, ...groups];
+	// Year, month or day 0 is how a camera with an unset clock writes "no date" (RDA-729).
+	if (groups.slice(0, 3).some((part) => part !== undefined && Number(part) === 0)) return null;
 	return sparseDate(
 		{
 			year: match[1],
@@ -262,7 +264,8 @@ async function imageDate(filePath: string): Promise<DdDate | null> {
 			await runIdentify(['-quiet', '-format', '%[EXIF:DateTimeOriginal]', target], scratch)
 		).stdout.trim();
 	}
-	if (exif !== '') return parseIdentifyDateTimeOriginal(exif);
+	const captured = exif === '' ? null : parseIdentifyDateTimeOriginal(exif);
+	if (captured !== null) return captured;
 	const modify = (
 		await runIdentify(['-ping', '-quiet', '-format', '%[date:modify]', target], scratch)
 	).stdout.trim();
@@ -271,7 +274,7 @@ async function imageDate(filePath: string): Promise<DdDate | null> {
 
 /** component_av: ffprobe container creation_time (PHP Ffmpeg::get_date_time_original). */
 async function avDate(filePath: string): Promise<DdDate | null> {
-	if (!existsSync(config.media.binaries.ffprobe)) return null;
+	if (!isExecutableFile(config.media.binaries.ffprobe)) return null;
 	const attributes = (await probeFormat(filePath)) as {
 		format?: { tags?: { creation_time?: unknown } };
 	} | null;
@@ -283,7 +286,7 @@ async function avDate(filePath: string): Promise<DdDate | null> {
 /** component_pdf: pdfinfo -rawdates CreationDate (PHP get_media_file_date pdf case). */
 async function pdfDate(filePath: string): Promise<DdDate | null> {
 	const pdfinfo = config.media.binaries.pdfinfo;
-	if (!existsSync(pdfinfo)) return null;
+	if (!isExecutableFile(pdfinfo)) return null;
 	const result = await runBinary([pdfinfo, '-rawdates', filePath], { nice: false });
 	// PHP merges stderr into stdout (2>&1) and aborts on a failed exec whose
 	// output carries 'ERROR:' (stripos); otherwise it parses whatever came back.

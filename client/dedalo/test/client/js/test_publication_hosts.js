@@ -44,7 +44,10 @@
  * headless renderer) and no get_value round-trip.
  */
 
-import { OPEN_WIDGET_EVENT } from '../../../core/area_maintenance/js/maintenance_events.js';
+import {
+	OPEN_WIDGET_EVENT,
+	WIDGET_ACTION_DONE_EVENT,
+} from '../../../core/area_maintenance/js/maintenance_events.js';
 import { build_map_view } from '../../../core/area_maintenance/js/render_area_maintenance.js';
 import { media_control } from '../../../core/area_maintenance/widgets/media_control/js/media_control.js';
 import { publication_hosts } from '../../../core/area_maintenance/widgets/publication_hosts/js/publication_hosts.js';
@@ -909,7 +912,7 @@ describe('PUBLICATION_HOSTS WIDGET', function () {
 
 			assert.strictEqual(self.confirms.length, 1);
 			assert.deepEqual(self.calls, [
-				{ action: 'rollback_api', options: { name: 'www', api: 'v1' } },
+				{ action: 'rollback_api', options: { name: 'www', api: 'v1', from: '7.0.1_abcdef0' } },
 			]);
 			assert.strictEqual(self.reloads, 1);
 		});
@@ -1438,6 +1441,47 @@ describe('SYSTEM MAP panel opens its widget whatever the accordion state (C5 F6)
 	});
 });
 
+describe('SYSTEM MAP health follows what the panel does (RDA-1221)', function () {
+	this.timeout(10000);
+
+	it('a node is read again when its panel finishes an action, and an alarm goes when the panel takes it off', async function () {
+		const original = data_manager.request;
+		let pending = 2;
+		data_manager.request = async () => ({
+			ok: true,
+			data: { scheduler: { paused: false, running: 0, queued: 0 }, pending: pending },
+		});
+		const map = build_map_view(
+			{ id: 'area_maintenance_test' },
+			[{ id: 'diffusion_server_control', label: 'Diffusion', category: 'publication' }],
+			{ saved_sel: { node: 'pub', tool: 'diffusion_server_control' } },
+		);
+		container.appendChild(map.node);
+		const state = () => map.node.querySelector('.ctx_head .map_dot').classList;
+		try {
+			map.on_show();
+			assert.ok(await until(() => state().contains('warn')), 'pending deletions: a warning');
+
+			// the panel publishes the pending deletions, and says its action has ended
+			pending = 0;
+			const card = await until(() => map.node.querySelector('.widget_container.loaded'));
+			card.firstElementChild.dispatchEvent(
+				new CustomEvent(WIDGET_ACTION_DONE_EVENT, { bubbles: true }),
+			);
+			assert.ok(await until(() => state().contains('ok')), 'nothing pending: the warning goes');
+
+			card.classList.add('danger');
+			assert.ok(await until(() => state().contains('bad')), "the panel's alarm is the node's");
+			card.classList.remove('danger');
+			assert.ok(await until(() => state().contains('ok')), 'and goes with it');
+		} finally {
+			data_manager.request = original;
+			map.destroy();
+			map.node.remove();
+		}
+	});
+});
+
 describe('MEDIA_CONTROL link line', function () {
 	this.timeout(10000);
 
@@ -1527,6 +1571,42 @@ describe('MEDIA_CONTROL link line', function () {
 		} finally {
 			content.remove();
 		}
+	});
+
+	it('a marker count the server stopped is "that many or more", an unreadable one is no number', async function () {
+		const badges = async (markers, engine) => {
+			const self = new media_control();
+			self.id = 'media_control';
+			self.caller = null;
+			self.events_tokens = [];
+			self.value = {
+				mode: 'publication',
+				markers: { base_exists: true, ...markers },
+				htaccess: { exists: true, up_to_date: true },
+				engine: { reachable: true, media_index_enabled: true, databases: [], ...engine },
+			};
+			const content = await self.list({ render_level: 'content' });
+			const badge_of = (label) =>
+				[...content.querySelectorAll('.dd_row')]
+					.find((row) => row.querySelector('.dd_k')?.textContent === label)
+					.querySelector('.dd_badge').textContent;
+			return [badge_of('Marker store'), badge_of('Diffusion engine')];
+		};
+		const capped = await badges(
+			{ pub_count: 5000, pub_count_capped: true, auth_count: 5000, auth_count_capped: true },
+			{ pub_markers: 5000, pub_markers_capped: true },
+		);
+		assert.include(capped[0], '5000 or more published');
+		assert.include(capped[0], '5000 or more auth');
+		assert.include(capped[1], '5000 or more markers');
+
+		const exact = await badges(
+			{ pub_count: 3, pub_count_capped: false, auth_count: null, auth_count_capped: false },
+			{ pub_markers: 3, pub_markers_capped: false },
+		);
+		assert.include(exact[0], '(3 published');
+		assert.notInclude(exact[0], '0 auth', 'a folder nobody could list is not an empty one');
+		assert.include(exact[1], '(3 markers');
 	});
 
 	it('a site with no installer copy keeps the direct .htaccess row and no override warning', async function () {

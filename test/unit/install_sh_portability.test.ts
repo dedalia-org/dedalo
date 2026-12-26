@@ -132,9 +132,11 @@ describe('install.sh is a POSIX bootstrap (b)', () => {
 	});
 
 	test('it drives no docker and asks no install question: the TypeScript installer does both', () => {
-		expect(code(INSTALL_SH).filter((line) => /\bdocker\b|\bread\s+-r?\s*\w/.test(line))).toEqual(
-			[],
-		);
+		// The one `read` is no question: the owner's install reading its environment from its standard
+		// input, a here-document (RDA-1076).
+		expect(code(INSTALL_SH).filter((line) => /\bdocker\b|\bread\s+-r?\s*\w/.test(line))).toEqual([
+			`while IFS= read -r _line; do [ -z "$_line" ] || export "$_line"; done; exec "$@" </dev/null`,
+		]);
 		// The hand-over is the script's last line: start_installer execs the TypeScript installer (or,
 		// holding the fapolicyd rule file, runs it as its foreground child — install_bootstrap_fapolicyd).
 		expect(INSTALL_SH.trimEnd().split('\n').at(-1)).toMatch(

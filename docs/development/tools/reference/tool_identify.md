@@ -1,5 +1,8 @@
 # tool_identify
 
+!!! warning "Withdrawn until it is redesigned"
+    This tool is not offered in this version. No button opens it, and granting it in a profile has no effect: it stays hidden for everyone, root included, and no setting turns it on. The switch is the constant `identify: false` in `src/ai/api/capabilities.ts`; the engine and the read actions of `dd_identify_api` that need no grant keep working.
+
 Curator-facing front end of the object-identification engine: from an object record, it asks which records are most likely to be the same type, and renders the per-criterion reason for every candidate. Its API surface is the already-registered `dd_identify_api` class, called directly; the tool's own `server/index.ts` holds a single action, `cluster`, and exists only because the background tier is reachable only from a tool action.
 
 ## What it does / why & when to use it
@@ -8,7 +11,7 @@ Curator-facing front end of the object-identification engine: from an object rec
 
 The tool is deliberately thin. All the reasoning (pool query, scoring, access control, thumbnail resolution) happens in the engine's identification subsystem; this tool is a request, a render and a set of honest failure messages.
 
-It **owns no write path**. It does write — an accepted proposal, and the Type link of a promoted group — but every write is `get_instance` + `change_value` on the target record's own component, the same call the record's edit form makes, on the precedent of [tool_cataloging](tool_cataloging.md). No tool-side write endpoint exists, and `dd_identify_api` is four READ actions.
+It **owns no write path**. It does write — an accepted proposal, and the Type link of a promoted group — but every write is `get_instance` + `change_value` on the target record's own component, the same call the record's edit form makes, on the precedent of [tool_cataloging](tool_cataloging.md). Every try gets an instance of its own, read from the server now and ended with the try (`write_fresh`): a failed try leaves nothing behind that a second one could send again or mistake for stored. A save whose answer was lost is asked of the server's ledger before a text or number is written again (`write_literal`); `accept_proposal` answers `null` while nobody knows. No tool-side write endpoint exists, and `dd_identify_api` is four READ actions.
 
 Use it as the reference implementation for a tool that consumes an **existing engine API class** instead of re-wrapping it in tool-local actions — its own server module is one background-only action, not an API surface.
 
@@ -45,7 +48,7 @@ This tool declares **one** API action of its own:
 | --- | --- | --- |
 | `cluster` | `section_list`, minLevel 1 on every target section | Group a pool of records (`{section_tipo, sqo?, records?, cap, min_cluster_size, lang?, …}`). READ level, because clustering only reads — the write half is the ordinary component save from the client. Also `backgroundRunnable`. `lang` is the data language the criteria are compared in: omitted, the request's data language; sent, it must be a language code. Either way it must be one of the installation's data languages (`DEDALO_PROJECTS_DEFAULT_LANGS`, `DEDALO_DATA_LANG_DEFAULT`, their equivalences, `lg-nolan`) — the same rule `change_lang` applies to the session's data language — or the run is refused with `request.invalid_options` before anything is read. The check is the action's `admit` hook, so a background run is refused at submit, before a job exists. |
 
-It calls the engine's own class directly, through `data_manager.request` (`use_worker: false`, `prevent_lock: true`):
+It calls the engine's own class directly, through `data_manager.request` (`prevent_lock: true`):
 
 | Endpoint · action | Request | Answer |
 | --- | --- | --- |
@@ -128,7 +131,7 @@ It also **surveys** the members it is given (`records`, capped at 300) and repor
 | Name it | `get_instance` + `change_value` on the Type section's label component — only when the server reported it writable and literal |
 | Attach each member | `get_instance` + `change_value` on that member's link component, with `from_component_tipo` in the locator (the server partitions a record's locators per component with it) |
 
-`attach_members` returns **one outcome per member** — `attached` / `already` (it was linked before we arrived; nothing written) / `failed` with the server's message — and one member's failure never stops the rest. The view renders every outcome, counts the three, and offers a retry that re-runs **only** the failures. Confirmation is a separate step that states the target, the component and the number of records before anything is written.
+`attach_members` returns **one outcome per member** — `attached` / `already` (it was linked before we arrived; nothing written) / `failed` with the server's message — and one member's failure never stops the rest. The view renders every outcome, counts the three, and offers a retry that re-runs **only** the failures, each read again from the server. Confirmation is a separate step that states the target, the component and the number of records before anything is written.
 
 ## The profile descriptor it depends on
 
@@ -156,8 +159,8 @@ The tool renders whatever the profile decides; it has no configuration of its ow
 What matters to a tool developer:
 
 - **A criterion is a search path.** `path` is an SQO `path` — its steps are snake_case because they reach the search engine unmodified — so a criterion can cross records (*Coin → Type → Obverse legend*), and the field picker that produces one is the search panel's own recursive component list.
-- **The descriptor is refused loudly, never degraded.** An unknown key, a dangling path hop, a component declared under a section that does not hold it, thresholds that can never be satisfied — all throw, and the message reaches the panel as `invalid_profile`. A criterion that quietly stopped contributing would still produce a confident score from fewer features than were configured, and ranked output hides that completely.
-- **`previewComponent`** names the media component whose *thumb* derivative illustrates a record. It is what makes the thumbnails possible: the candidate's section is arbitrary, so the client cannot know which media component stands for the object, and only the profile can say. It is validated at parse time to exist, to be a media component, to have a thumb tier (so `component_svg` is refused) and to belong to one of the profile's sections. The example declares none because the coin section `numisdata4` holds no media component of its own (in ontology release 7.0 its photographs are Image records reached through a portal), so every `thumb_url` it answers is `null`; a section that does hold one names it — in the Image section `rsc170` that is `rsc29`, a `component_image`.
+- **The descriptor is refused loudly, never degraded.** An unknown key, a dangling path hop, a component declared under a section that does not hold it, a path that starts outside the profile's sections or whose relation does not lead to the next step's section, a field that stores no value to compare (an image, a map, a JSON document, a record id, a computed relation), a `mode` that cannot compare what the component holds (`same_locator`, the default, on a text field) or `image_similarity`, which nothing compares yet, thresholds that can never be satisfied — all throw, and the message reaches the panel as `invalid_profile`. A criterion that quietly stopped contributing would still produce a confident score from fewer features than were configured, and ranked output hides that completely.
+- **`previewComponent`** names the media component whose *thumb* derivative illustrates a record. It is what makes the thumbnails possible: the candidate's section is arbitrary, so the client cannot know which media component stands for the object, and only the profile can say. It is validated at parse time to exist, to be a media component (any of them, `component_svg` included: every media component has a thumb) and to belong to one of the profile's sections. The example declares none because the coin section `numisdata4` holds no media component of its own (in ontology release 7.0 its photographs are Image records reached through a portal), so every `thumb_url` it answers is `null`; a section that does hold one names it — in the Image section `rsc170` that is `rsc29`, a `component_image`.
 - **Absent is not malformed.** A section with no `properties.identify` yields `no_profile`, which the tool renders as information.
 
 Resolved profiles are cached per section and dropped on any ontology write, so a curator's fix takes effect on the next request.
@@ -178,7 +181,7 @@ Resolved profiles are cached per section and dropped on any ontology write, so a
 ```json
 {
     "name": "tool_identify",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "label": { "lg-eng": "Identify", "lg-spa": "Identificar" },
     "developer": "Dédalo team",
     "affected_models": ["section"],
@@ -211,7 +214,6 @@ The whole server contract of this tool, from `tool_identify.js`:
 
 ```js
 const api_response = await data_manager.request({
-    use_worker : false,
     body       : {
         dd_api       : 'dd_identify_api',
         action       : 'find_matches',

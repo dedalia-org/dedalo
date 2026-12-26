@@ -172,6 +172,7 @@ import {
 	type SeamKind,
 	writerRootFiles,
 } from '../helpers/marker_law_census.ts';
+import { withScratchAlias } from '../helpers/scratch_component_alias.ts';
 import { sweepOrphanScratchDatabases } from '../helpers/scratch_database.ts';
 import { stripComments } from '../helpers/strip_comments.ts';
 import {
@@ -358,6 +359,8 @@ const DECLARATION_EXEMPT: Readonly<Record<string, string>> = {
 		"A READ through the real API door (its callers, hostSectionReadItems included, are cut here too): it dispatches an EDIT-mode `read` RQO as the principal (the screen an export is compared with). dispatchRqo is a writer-closure member because the door ROUTES write actions too; this helper sends only `action: 'read'`. Its one write is the session it opens — the per-run scratch session store (test/preload/session_db.ts), swept by registerSessionCleanup — never the suite database.",
 	'test/helpers/scratch_database.ts#sweepOrphanScratchDatabases':
 		"DROPS ONLY CLUSTER SCRATCH DATABASES, never the suite's: names matching `<prefix><pid>` (a caller's own throwaway restore/install targets) whose pid is DEAD, by the anchored grammar the function enforces before interpolating. The suite database carries no such name; those scratch databases never carry a marker (they are restored seeds and installs).",
+	'test/helpers/served_tool_client.ts#serveToolClient':
+		"Writes ONLY its own fresh directory (mkdtemp under the system temporary folder): copies of a tool's browser modules and their stand-ins. Every path is joined to that root; no media file, no database.",
 	'test/helpers/test_rag_database.ts#ensureSuiteRagDatabase':
 		"The suite's VECTOR database (`<suite db>_rag`), a different database with its OWN marker (`dedalo_test_rag_marker`, src/ai/rag/test_rag_db.ts): it refuses one that exists without that marker and DROPs only on the explicit rebuild of one it built. Its law is rule 4's marker-guarded vector pool (assertTestRagDatabase), not this one.",
 	'test/helpers/test_rag_database.ts#dropSuiteRagDatabase':
@@ -365,7 +368,7 @@ const DECLARATION_EXEMPT: Readonly<Record<string, string>> = {
 };
 
 /** PINNED, EXACT (RCY-398's rule): a row added or removed edits this literal in the same commit. */
-const DECLARATION_EXEMPT_COUNT = 4;
+const DECLARATION_EXEMPT_COUNT = 5;
 
 /** The census, once (the write-path analyser over src/, tools/, scripts/ and the writer roots). */
 const census = markerLawCensus(EXEMPT_FILE_KINDS, new Set(Object.keys(DECLARATION_EXEMPT)));
@@ -877,6 +880,12 @@ const DOORS: readonly { name: string; run: () => Promise<unknown> }[] = [
 			}),
 	},
 	{
+		// The scratch alias node (test/helpers/scratch_component_alias.ts): an ontology
+		// write and a TLD delete — refused before either, on an unmarked database.
+		name: 'withScratchAlias',
+		run: () => withScratchAlias('test52', async () => undefined),
+	},
+	{
 		// The AI spend ledger sweep (test/helpers/ai_spend_ledger.ts): a DELETE of
 		// every ledger row — refused, writing nothing, on an unmarked database.
 		name: 'sweepAiSpendLedger',
@@ -1179,6 +1188,14 @@ const DOORS: readonly { name: string; run: () => Promise<unknown> }[] = [
 		name: 'removeTagsInfoDoorFixture',
 		run: async () =>
 			(await import('../helpers/tags_info_door_fixture.ts')).removeTagsInfoDoorFixture(),
+	},
+	{
+		name: 'installUniqueDoorFixture',
+		run: async () => (await import('../helpers/unique_door_fixture.ts')).installUniqueDoorFixture(),
+	},
+	{
+		name: 'removeUniqueDoorFixture',
+		run: async () => (await import('../helpers/unique_door_fixture.ts')).removeUniqueDoorFixture(),
 	},
 	{
 		name: 'installAuthzDoorFixture',

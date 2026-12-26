@@ -50,12 +50,20 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { pickUnambiguous, resolveFieldCandidates } from '../../src/ai/mcp/label_resolution.ts';
 import { getToolSpec, runTool, TOOL_REGISTRY } from '../../src/ai/mcp/registry.ts';
-import { RequestBudget, runWithRequestBudget } from '../../src/core/api/request_budget.ts';
+import { utilsApiActions } from '../../src/core/api/handlers/dd_utils_api.ts';
+import { readRaw } from '../../src/core/api/handlers/read_raw.ts';
+import {
+	REQUEST_CONFIG_BUILD_UNITS,
+	RequestBudget,
+	runWithRequestBudget,
+} from '../../src/core/api/request_budget.ts';
 import {
 	boundedInverseEntries,
 	INVERSE_SCAN_UNITS,
 } from '../../src/core/components/component_inverse/emit.ts';
+import * as matrixModule from '../../src/core/db/matrix.ts';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
+import { memoizedReadMatrixRecord, runWithRecordMemo } from '../../src/core/db/record_memo.ts';
 import { getOrderedSubtree } from '../../src/core/ontology/resolver.ts';
 import {
 	type ChildRef,
@@ -69,11 +77,11 @@ import {
 	buildRequestConfigFromRqo,
 	buildTargetSectionShowMapFromRqo,
 	newStageOneTargetsScope,
-	REQUEST_CONFIG_BUILD_UNITS,
 	type RqoElement,
 } from '../../src/core/relations/request_config/from_rqo.ts';
 import * as ownConfig from '../../src/core/relations/request_config/own_config.ts';
 import { adoptStoredLocatorIds, validateRelationInserts } from '../../src/core/relations/save.ts';
+import { EmissionContext } from '../../src/core/resolve/component_data.ts';
 import {
 	emissionBytesPerUnit,
 	estimatedJsonBytes,
@@ -81,6 +89,7 @@ import {
 import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
 import { normalizeDateQ } from '../../src/core/search/builders/builder_date.ts';
 import * as componentKey from '../../src/core/search/component_key.ts';
+import { combineSectionConditions } from '../../src/core/search/conform.ts';
 import {
 	MAX_STATEMENT_PARAMS,
 	NamedTokenCollector,
@@ -89,7 +98,9 @@ import {
 } from '../../src/core/search/params.ts';
 import * as searchRelated from '../../src/core/search/search_related.ts';
 import { readSection } from '../../src/core/section/read.ts';
+import { routeSectionRead } from '../../src/core/section/read_facade.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
+import { assertItemLaneTargets } from '../../src/core/section/record/item_lanes.ts';
 import type { AppliedRemove, SaveUnit } from '../../src/core/section/record/save_admission.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import {
@@ -98,6 +109,7 @@ import {
 	releasedByReplace,
 } from '../../src/core/section/record/save_delta.ts';
 import { cascadeAppliedRemoves } from '../../src/core/section/record/save_frames.ts';
+import { prefetchRecords, recordLoaderCacheSize } from '../../src/core/section/record_loader.ts';
 import { addedRelationLocators } from '../../src/core/security/added_relation_locators.ts';
 import {
 	currentFrontierRefusals,
@@ -106,6 +118,11 @@ import {
 import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
 import * as recordScope from '../../src/core/security/record_scope.ts';
 import { runWithRequestContext } from '../../src/core/security/request_context.ts';
+import {
+	dropSituation,
+	ensureSituation,
+	situation,
+} from '../../src/core/test_data/situations/situation.ts';
 import {
 	ACL_GRANTED_COMPONENT,
 	ACL_GRANTED_SECTION,
@@ -431,7 +448,7 @@ describe('RCZ-007 — placeholder substitution is linear and capped', () => {
 		const readable = spyOn(componentKey, 'searchComponentReadable').mockImplementation(
 			async (_scope, _section, tipo) => tipo !== hidden,
 		);
-		const paramsFor = async (locators: number) => {
+		const paramsFor = async (locators: number, repeat = 1) => {
 			const sqo = {
 				section_tipo: [SECTION],
 				limit: 10,
@@ -440,7 +457,10 @@ describe('RCZ-007 — placeholder substitution is linear and capped', () => {
 						{
 							format: 'relation',
 							path: [{ section_tipo: SECTION, component_tipo: PORTAL }],
-							q: Array.from({ length: locators }, () => ({ section_tipo: 'test65' })),
+							q: Array.from({ length: locators * repeat }, (_, index) => ({
+								section_tipo: 'test65',
+								section_id: 1 + (index % locators),
+							})),
 						},
 					],
 				},
@@ -455,11 +475,61 @@ describe('RCZ-007 — placeholder substitution is linear and capped', () => {
 			const hundred = await paramsFor(100);
 			// control: the key applies — the leaf carries the granted IN list
 			expect(ten.sql).toContain('from_component_tipo IN (');
-			// one token per locator field; the IN list's K tokens once: +90 locators → +90 params
-			expect(hundred.params.length - ten.params.length).toBe(90);
+			// one token per locator field; the IN list's K tokens once: +90 locators → +180 params
+			expect(hundred.params.length - ten.params.length).toBe(180);
+			// RDA-136: and its TEXT once — it was written into every locator's condition,
+			// so the statement grew by K names per locator with no bound parameter to count
+			expect(hundred.sql.split('from_component_tipo IN (').length).toBe(2);
+			// a locator sent four times is one condition
+			const repeated = await paramsFor(100, 4);
+			expect(repeated.sql).toBe(hundred.sql);
 		} finally {
 			readable.mockRestore();
 		}
+	});
+
+	test('a referenced_by source section sent N times is authorized, keyed and written ONCE (RDA-200)', async () => {
+		const readable = spyOn(componentKey, 'searchComponentReadable').mockResolvedValue(true);
+		const build = async (sections: string[]) => {
+			const budget = new RequestBudget();
+			const leaf = { referenced_by: { section_tipo: sections } };
+			const sqo = { section_tipo: [SECTION], limit: 10, filter: { $and: [leaf] } };
+			const built = await runWithRequestBudget(budget, () =>
+				withLangs(() => buildSearchSql(sqo as never, { principal: nonAdmin })),
+			);
+			return { ...built, spent: budget.spent };
+		};
+		try {
+			const once = await build([SECTION]);
+			expect(once.sql).toContain('from_component_tipo IN (');
+			const many = await build(Array.from({ length: 1000 }, () => SECTION));
+			expect(many.sql).toBe(once.sql);
+			expect(many.params).toEqual(once.params);
+			// the granted list is weighed, not the section alone
+			expect(once.spent).toBeGreaterThan(5);
+			expect(many.spent).toBe(once.spent);
+		} finally {
+			readable.mockRestore();
+		}
+	});
+
+	test('sections sharing one component condition share ONE branch (RDA-200)', () => {
+		let minted = 0;
+		const sink = { tokenValues: {}, nextToken: () => `_Qf${++minted}_` };
+		const shared = 'r.from_component_tipo IN (_K_::text)';
+		const condition = combineSectionConditions(
+			[
+				['test3', shared],
+				['test65', shared],
+				['test2', ''],
+				['test38', null],
+			],
+			sink,
+		);
+		expect(condition).toBe(
+			`((r.section_tipo IN (_Qf1_::text, _Qf2_::text) AND ${shared}) OR (r.section_tipo = _Qf3_::text))`,
+		);
+		expect(sink.tokenValues).toEqual({ _Qf1_: 'test3', _Qf2_: 'test65', _Qf3_: 'test2' });
 	});
 });
 
@@ -491,6 +561,32 @@ describe('RCZ-004 — one relation set_data and one children change list are lin
 			expect(outcomes.filter((outcome) => outcome.code === 'duplicate')).toHaveLength(n);
 		};
 		await assertLinearAsync('validateRelationInserts', judge, 1000);
+	});
+
+	test('the item-language check of N named media items over N stored ones is O(N) (RDA-639)', () => {
+		const law = { model: 'component_image', translatable: true, lane: 'lg-spa' };
+		const at = { section_tipo: SECTION, section_id: 1, tipo: 'test26' };
+		const make = (n: number) => {
+			const items = Array.from({ length: n }, (_, index) => ({ id: index + 1, lang: 'lg-spa' }));
+			return { items, changes: [{ action: 'set_data', value: items }] };
+		};
+		const { items, changes } = make(3);
+		// the law still judges: another lane's item is refused
+		expect(() =>
+			assertItemLaneTargets(
+				law,
+				[...items, { id: 9, lang: 'lg-eng' }],
+				[{ action: 'update', id: 9 }],
+				at,
+			),
+		).toThrow(/lg-eng/);
+		assertItemLaneTargets(law, items, changes, at);
+		assertLinear(
+			'assertItemLaneTargets',
+			make,
+			(input) => assertItemLaneTargets(law, input.items, input.changes, at),
+			1000,
+		);
 	});
 
 	test('adoptStoredLocatorIds pairs N id-less locators with their stored twins in O(N)', () => {
@@ -546,37 +642,76 @@ describe('RCZ-004 — one relation set_data and one children change list are lin
 	test('a slot replace releases what the new list does not address, in O(N)', () => {
 		const at = (ids: unknown[]) =>
 			ids.map((section_id) => ({ section_tipo: 'test65', section_id }));
-		expect(releasedByReplace(at([1, 2, 3]), at(['02', 4]), true, [])).toEqual([
+		expect(releasedByReplace(at([1, 2, 3]), at(['02', 4]), true, new Set())).toEqual([
 			{ targetId: 'replace', removedEntries: at([1, 3]) },
 		]);
 		assertLinear(
 			'releasedByReplace(slot)',
 			(n) => ({ before: locators(n), after: locators(2 * n).slice(n) }),
-			(input) => releasedByReplace(input.before, input.after, true, []),
+			(input) => releasedByReplace(input.before, input.after, true, new Set()),
 			1000,
 		);
 	});
 
+	/** The real change loop over `items`, with inert lane ports. */
+	const runLoop = async (changedData: unknown[], items: unknown[], model?: string) => {
+		const unit = {
+			request: { componentTipo: 'x', sectionTipo: SECTION, sectionId: 1 },
+			model,
+			changedData,
+			lane: {},
+			items,
+			appliedRemoves: [] as AppliedRemove[],
+			releasedIds: new Set<string>(),
+		};
+		await applyDeltaLoop(
+			unit as unknown as SaveUnit,
+			{
+				assertItemLaneTargets: () => {},
+				untaggedScope: () => ({
+					begin: (_action: string, list: unknown[]) => list,
+					end: (list: unknown[]) => list,
+				}),
+			} as unknown as DeltaPorts,
+		);
+		return unit;
+	};
+
+	test('a main batch releases each id once, and a change pays for its own items only (RDA-865)', async () => {
+		const ids = (from: number, count: number) =>
+			Array.from({ length: count }, (_, i) => ({ id: from + i }));
+		const setData = (value: unknown[]) => ({ action: 'set_data', value });
+		const clear = { action: 'clear' };
+		const small = await runLoop(
+			[setData(ids(2, 2)), { action: 'remove', id: 3 }, setData(ids(1, 3)), clear, clear],
+			ids(1, 2),
+			'component_number',
+		);
+		// 1 by the first set_data, 3 by the remove, 2 by the clear; none twice
+		expect(small.appliedRemoves.map((release) => release.targetId)).toEqual([1, 3, 2]);
+		const shapes: Record<string, (n: number) => unknown[]> = {
+			// the cost of each clear was everything released before it, charged as 0
+			'one set_data, then clears': (n) => [setData(ids(1, n)), ...Array(n).fill(clear)],
+			'alternating set_data': (n) =>
+				Array.from({ length: n }, (_, i) => setData(ids(1 + 10 * i, 10))),
+		};
+		for (const [name, changesOf] of Object.entries(shapes)) {
+			await assertLinearAsync(
+				`main releases, ${name}`,
+				async (n) => {
+					const unit = await runLoop(changesOf(n), [], 'component_number');
+					expect(unit.appliedRemoves.length).toBeGreaterThanOrEqual(n);
+				},
+				250,
+				32_000,
+			);
+		}
+	}, 60_000);
+
 	test('a remove over N items is O(N) and hands on the entries it dropped', async () => {
 		const run = async (n: number) => {
 			const items = frames(n);
-			const unit = {
-				request: { componentTipo: 'x', sectionTipo: SECTION, sectionId: 1 },
-				changedData: [{ action: 'remove', id: 1 }],
-				lane: {},
-				items: [...items],
-				appliedRemoves: [] as AppliedRemove[],
-			};
-			await applyDeltaLoop(
-				unit as unknown as SaveUnit,
-				{
-					assertItemLaneTargets: () => {},
-					untaggedScope: () => ({
-						begin: (_action: string, list: unknown[]) => list,
-						end: (list: unknown[]) => list,
-					}),
-				} as unknown as DeltaPorts,
-			);
+			const unit = await runLoop([{ action: 'remove', id: 1 }], [...items]);
 			expect(unit.items.length).toBe(n - 1);
 			expect(unit.appliedRemoves).toEqual([{ targetId: 1, removedEntries: [items[0]] }]);
 		};
@@ -878,6 +1013,22 @@ describe('RCZ-100 — picker text that is no date drops the date clause', () => 
 		await sql.unsafe(built.sql, built.params as never);
 	});
 
+	test('the picker’s wildcard "*casa" searches the text field; a date and a record id do not refuse it', async () => {
+		const leaf = (tipo: string) => ({
+			q: '*casa',
+			path: [{ section_tipo: SECTION, component_tipo: tipo }],
+		});
+		for (const group of ['$or', '$and']) {
+			const filter = { [group]: [leaf('test52'), leaf(DATE), leaf('section_id')] };
+			const built = await withLangs(() =>
+				buildSearchSql({ section_tipo: [SECTION], limit: 5, filter } as never, {}),
+			);
+			expect(built.sql).toContain('test52');
+			expect(built.sql).not.toContain(DATE);
+			await sql.unsafe(built.sql, built.params as never);
+		}
+	});
+
 	test('under $and the dropped date clause WIDENS — the group keeps only its text leaf (WC addendum 2026-12-17)', async () => {
 		const leaf = (tipo: string) => ({
 			q: '#12',
@@ -930,6 +1081,29 @@ describe('RCZ-101 — a relation_index leaf needs no declared section', () => {
 
 describe('RCZ-091 — a repeated refusal is noted once; a hop’s targets are built once, charged', () => {
 	const HIDDEN = 'test52';
+	/** An index component that declares where its pointers come from. */
+	const CONFIGURED_INDEX = situation({
+		name: 'configured index in a filter',
+		tld: 'zzrifc',
+		nodes: [
+			{
+				tipo: 'zzrifc1',
+				parent: 'test45',
+				model: 'component_relation_index',
+				order_number: 991,
+				properties: {
+					source: {
+						request_config: [
+							{
+								sqo: { section_tipo: [{ value: [SECTION], source: 'section' }] },
+								show: { ddo_map: [] },
+							},
+						],
+					},
+				},
+			},
+		],
+	});
 	const leaves = (count: number, path: (index: number) => unknown[]) => ({
 		section_tipo: [SECTION],
 		limit: 5,
@@ -995,6 +1169,27 @@ describe('RCZ-091 — a repeated refusal is noted once; a hop’s targets are bu
 		expect(out.refusals).toBeGreaterThanOrEqual(1); // control: the hop did refuse
 		expect(out.refusals).toBeLessThanOrEqual(2); // the leaf's own key + the hop target
 		expect(out.spent).toBeGreaterThanOrEqual(1000); // the build is charged at its weight
+	});
+
+	test('200 leaves on an index component with its own request_config: one target build (RDA-1786)', async () => {
+		await ensureSituation(CONFIGURED_INDEX);
+		try {
+			const out = await inOneRequest({
+				section_tipo: [SECTION],
+				limit: 5,
+				filter: {
+					$and: Array.from({ length: 200 }, () => ({
+						q: null,
+						q_operator: '*',
+						path: [{ section_tipo: SECTION, component_tipo: 'zzrifc1' }],
+					})),
+				},
+			});
+			expect(out.targetBuilds).toBe(1);
+			expect(out.spent).toBeGreaterThanOrEqual(REQUEST_CONFIG_BUILD_UNITS);
+		} finally {
+			expect(await dropSituation(CONFIGURED_INDEX)).toBe(0);
+		}
 	});
 });
 
@@ -1076,6 +1271,12 @@ describe('RCZ-001/005 — every emitted item is charged by its weight', () => {
 			})),
 		},
 	});
+	/** The same record through ONE light column: what it costs is the record's load. */
+	const lightRead = () => {
+		const rqo = editRead(1);
+		for (const ddo of rqo.show.ddo_map) ddo.tipo = 'test162';
+		return rqo;
+	};
 	const read = async (rqo: unknown, units?: number) => {
 		const budget = units === undefined ? new RequestBudget() : new RequestBudget(units);
 		const outcome = await runWithRequestBudget(budget, () =>
@@ -1093,6 +1294,41 @@ describe('RCZ-001/005 — every emitted item is charged by its weight', () => {
 		);
 		return { ...outcome, spent: budget.spent };
 	};
+
+	test('the SQO console charges the stored rows it hands out, before it loads them (RDA-652)', async () => {
+		const run = (units: number) => {
+			const budget = new RequestBudget(units);
+			const handler = utilsApiActions.convert_search_object_to_sql_query;
+			if (handler === undefined) throw new Error('the console door is gone');
+			return runWithRequestBudget(budget, () =>
+				handler(
+					{ options: { section_tipo: ['test3'], limit: 5 } } as never,
+					{
+						requestId: 'zz-console',
+						clientIp: '127.0.0.1',
+						session: null,
+						principal: root,
+					} as never,
+				).then(
+					(answer) => ({
+						rows:
+							((answer.body as { data: { db_data: unknown[] } }).data.db_data as unknown[]) ?? [],
+						spent: budget.spent,
+						site: null as unknown,
+					}),
+					(error: Error) => ({ rows: [], spent: budget.spent, site: error.message }),
+				),
+			);
+		};
+		const served = await run(10_000_000);
+		expect(served.rows.length).toBeGreaterThan(0);
+		const weight = estimatedJsonBytes(served.rows) / emissionBytesPerUnit();
+		// loaded AND emitted
+		expect(served.spent).toBeGreaterThanOrEqual(Math.floor(weight * 1.5));
+		const refused = await run(1);
+		expect(refused.rows).toEqual([]);
+		expect(refused.site).toContain('at hydration.weight');
+	});
 
 	test('the estimate is the JSON size of an ASCII item (within 2%)', () => {
 		const item = {
@@ -1112,21 +1348,190 @@ describe('RCZ-001/005 — every emitted item is charged by its weight', () => {
 		const out = await read(editRead(4));
 		expect(out.code).toBe('ok');
 		expect(out.spent).toBeGreaterThanOrEqual((4 * HEAVY.length) / emissionBytesPerUnit());
-		// control: one heavy column costs about a quarter of that
+		// control: past the record's own load (the same for both), one heavy column
+		// costs about a quarter of that
+		const load = (await read(lightRead())).spent;
 		const one = await read(editRead(1));
-		expect(one.spent).toBeLessThan(out.spent / 2);
+		expect(one.spent - load).toBeLessThan((out.spent - load) / 2);
 	});
 
 	test('a budget the heavy columns pass is refused DURING emission, at the weight site', async () => {
 		const full = await read(editRead(4));
-		// room for the first two heavy columns, not the four
-		const refused = await read(editRead(4), Math.floor(full.spent / 2));
+		// room for the record's load and the first two heavy columns, not the four
+		const load = (await read(lightRead())).spent;
+		const half = load + Math.floor((full.spent - load) / 2);
+		const refused = await read(editRead(4), half);
 		expect(refused.code).toBe('request.budget_exceeded');
 		expect(refused.message).toContain('emission.weight');
 		// refused AS the items enter: the third heavy column crosses the half budget, so at most
 		// three of four were weighed — a weigh after the build would have charged all four
 		expect(refused.spent).toBeLessThan(full.spent * 0.9);
-		expect((await read(editRead(1), Math.floor(full.spent / 2))).code).toBe('ok'); // control
+		expect((await read(editRead(1), half)).code).toBe('ok'); // control
+	});
+
+	test('RDA-042: a page is charged the bytes it LOADS, before they load, however light its column', async () => {
+		const loadedUnits = (TEXTS.length * HEAVY.length) / emissionBytesPerUnit();
+		const batch = spyOn(matrixModule, 'readMatrixRecordBatchWithin');
+		try {
+			const served = await read(lightRead());
+			expect(served.code).toBe('ok');
+			expect(served.spent).toBeGreaterThanOrEqual(loadedUnits);
+			batch.mockClear();
+			const refused = await read(lightRead(), Math.floor(loadedUnits / 2));
+			expect(refused.code).toBe('request.budget_exceeded');
+			expect(refused.message).toContain('hydration.weight');
+			// weighed in the database: not one record of the page was brought over
+			const answers = await Promise.all(batch.mock.results.map((call) => call.value));
+			expect(answers.length).toBeGreaterThan(0);
+			expect(
+				answers.map((answer) => (answer as { records: Map<number, unknown> }).records.size),
+			).toEqual(answers.map(() => 0));
+		} finally {
+			batch.mockRestore();
+		}
+	});
+
+	test('RDA-042: a record read alone and kept for the read is charged the same', async () => {
+		const budget = new RequestBudget();
+		const record = await runWithRequestBudget(budget, () =>
+			runWithRecordMemo(async () => {
+				await memoizedReadMatrixRecord('matrix_test', SECTION, scratch);
+				return memoizedReadMatrixRecord('matrix_test', SECTION, scratch);
+			}),
+		);
+		expect(JSON.stringify(record?.columns)).toContain(HEAVY.slice(0, 100));
+		const once = (TEXTS.length * HEAVY.length) / emissionBytesPerUnit();
+		expect(budget.spent).toBeGreaterThanOrEqual(once);
+		expect(budget.spent).toBeLessThan(once * 1.5); // read and charged once
+	});
+
+	test('RDA-042: a prefetch the budget cannot buy is skipped, never the reason of a refusal', async () => {
+		const budget = new RequestBudget(100);
+		const emission = new EmissionContext([]);
+		await runWithRequestBudget(budget, () =>
+			prefetchRecords(emission, [{ section_tipo: SECTION, section_id: scratch }]),
+		);
+		expect(budget.spent).toBe(0);
+		expect(recordLoaderCacheSize(emission)).toBe(0);
+		const rich = new RequestBudget();
+		await runWithRequestBudget(rich, () =>
+			prefetchRecords(emission, [{ section_tipo: SECTION, section_id: scratch }]),
+		);
+		expect(recordLoaderCacheSize(emission)).toBe(1); // control
+	});
+
+	describe('RDA-579: the doors that read no section page charge what they load too', () => {
+		const PORTAL = 'test80'; // component_portal → test3
+		const loadedUnits = (TEXTS.length * HEAVY.length) / emissionBytesPerUnit();
+		let host = 0;
+		const linkTo = (sectionId: number) => ({
+			type: 'dd151',
+			section_tipo: SECTION,
+			section_id: sectionId,
+			from_component_tipo: PORTAL,
+		});
+		beforeAll(async () => {
+			host = await createSectionRecord(SECTION, -1);
+			// host → the heavy record (get_data), and the heavy record → host (related_search)
+			for (const [from, to] of [
+				[host, scratch],
+				[scratch, host],
+			] as const) {
+				const saved = await saveComponentData({
+					componentTipo: PORTAL,
+					sectionTipo: SECTION,
+					sectionId: from,
+					lang: 'lg-nolan',
+					changedData: [{ action: 'insert', id: null, value: linkTo(to) }],
+					userId: -1,
+				} as never);
+				if (saved.ok !== true) throw new Error(`link seed failed: ${saved.message}`);
+			}
+		}, 60000);
+		afterAll(async () => {
+			if (host > 0) await cleanScratchRecord(SECTION, host);
+		});
+
+		const portalSource = { tipo: PORTAL, section_tipo: SECTION, model: 'component_portal' };
+		const doors = {
+			get_data: () => ({
+				source: { ...portalSource, action: 'get_data', section_id: host, mode: 'edit' },
+				sqo: { section_tipo: [SECTION], limit: 1000, offset: 0 },
+			}),
+			resolve_data: () => ({
+				source: {
+					...portalSource,
+					action: 'resolve_data',
+					mode: 'search',
+					value: [linkTo(scratch)],
+				},
+			}),
+			related_search: () => ({
+				source: { tipo: SECTION, section_tipo: SECTION, action: 'related_search' },
+				sqo: {
+					section_tipo: [SECTION],
+					mode: 'related',
+					limit: 1000,
+					offset: 0,
+					filter_by_locators: [{ section_tipo: SECTION, section_id: host }],
+				},
+			}),
+		};
+		/** What one request charged at the hydration site, in units. */
+		class LoadBudget extends RequestBudget {
+			loaded = 0;
+			override charge(units: number, site: string): void {
+				if (site === 'hydration.weight') this.loaded += units;
+				super.charge(units, site);
+			}
+		}
+		const ask = async (door: keyof typeof doors, units?: number) => {
+			const budget = new LoadBudget(units);
+			const message = await runWithRequestBudget(budget, () =>
+				withLangs(() => routeSectionRead(doors[door]() as never, root)),
+			).then(
+				() => 'served',
+				(error: { message: string }) => error.message,
+			);
+			return { message, loaded: budget.loaded };
+		};
+
+		for (const door of Object.keys(doors) as (keyof typeof doors)[]) {
+			test(`${door}: the heavy record is charged, once; past the budget the read is refused`, async () => {
+				const served = await ask(door);
+				expect(served.message).toBe('served');
+				expect(served.loaded).toBeGreaterThanOrEqual(loadedUnits);
+				expect(served.loaded).toBeLessThan(loadedUnits * 1.5);
+				expect((await ask(door, Math.floor(loadedUnits / 2))).message).toContain(
+					'hydration.weight',
+				);
+			});
+		}
+	});
+
+	test('RDA-044: read_raw charges every row it answers, whatever its type', async () => {
+		const raw = async (options: { tipo: string; type: string }, units?: number) => {
+			const budget = units === undefined ? new RequestBudget() : new RequestBudget(units);
+			const outcome = await runWithRequestBudget(budget, () =>
+				readRaw({ sectionTipo: SECTION, ...options, sqo: editRead(1).sqo as never }, root),
+			).then(
+				(answer) => ({ code: 'ok', rows: answer.result.length }),
+				(error: { code?: string }) => ({ code: error.code, rows: 0 }),
+			);
+			return { ...outcome, spent: budget.spent };
+		};
+		const oneText = HEAVY.length / emissionBytesPerUnit();
+		const component = { tipo: TEXTS[0] as string, type: 'component' };
+		expect((await raw(component)).spent).toBeGreaterThanOrEqual(oneText);
+		expect((await raw(component, oneText / 2)).code).toBe('request.budget_exceeded');
+		const section = { tipo: SECTION, type: 'section' };
+		expect((await raw(section)).spent).toBeGreaterThanOrEqual(oneText * TEXTS.length);
+		expect((await raw(section, oneText * 2)).code).toBe('request.budget_exceeded');
+		expect((await raw(component, oneText * 2)).code).toBe('ok'); // control
+		// the harvest: the record's own audit locators (created by → the Users section)
+		const harvest = await raw({ tipo: 'dd128', type: 'target_section' });
+		expect(harvest.rows).toBeGreaterThan(0);
+		expect(harvest.spent).toBeGreaterThanOrEqual(harvest.rows);
 	});
 
 	test('a backlink scan is charged BEFORE it runs', async () => {

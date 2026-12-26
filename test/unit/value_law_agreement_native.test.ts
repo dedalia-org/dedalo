@@ -106,10 +106,16 @@ const B_RELATION_LIST = 'zzvl33';
 /** Virtual of B — same shape, matrix_table first. */
 const VIRTUAL_B = 'zzvl40';
 
+/** The single-choice relation models: one option of REAL_B is held at a time (RDA-938). */
+const SINGLE_CHOICE = [
+	{ tipo: 'zzvl51', model: 'component_radio_button' },
+	{ tipo: 'zzvl52', model: 'component_relation_model' },
+	{ tipo: 'zzvl53', model: 'component_select' },
+];
+
 const MONOVALUE_RECORD = 900920;
 const BLANK_SLOT_RECORD = 900921;
 const TRIGGER_RECORD = 900922;
-const BLANK_SLOT_COUNTER = 7;
 /** A section tipo that stands for an external service's section (the trigger reads none of the ontology). */
 const EXTERNAL_LIKE = 'zzvlx1';
 
@@ -210,6 +216,21 @@ const SITUATION = situation({
 			term: { 'lg-spa': 'B relation_list' },
 			relations: [{ tipo: INPUT_TEXT }],
 		},
+		...SINGLE_CHOICE.map((node) => ({
+			...node,
+			parent: REAL_A,
+			term: { 'lg-spa': node.model },
+			properties: {
+				source: {
+					request_config: [
+						{
+							sqo: { section_tipo: [{ value: [REAL_B], source: 'section' }] },
+							show: { ddo_map: [{ tipo: INPUT_TEXT, parent: 'self', section_tipo: REAL_B }] },
+						},
+					],
+				},
+			},
+		})),
 		{
 			tipo: VIRTUAL_B,
 			parent: 'test1',
@@ -368,6 +389,37 @@ describe('DATA-14 — an insert on a MONOVALUE model REPLACES (PHP :4128-4131)',
 		expect(items.find((item) => item.lang === 'lg-eng')?.value).toBe('b');
 	});
 
+	test.each(SINGLE_CHOICE)(
+		'$model holds ONE option: an insert replaces, a propagated Add is refused (RDA-938)',
+		async ({ tipo }) => {
+			const option = (section_id: number) => ({ section_tipo: REAL_B, section_id });
+			await insert(tipo, 'lg-nolan', option(1));
+			await insert(tipo, 'lg-nolan', option(2));
+			const stored = (await slot('relation', tipo)).map((item) => item.section_id);
+			expect(stored).toEqual([2]);
+			const { tool } = await import('../../tools/tool_propagate_component_data/server/index.ts');
+			const add = tool.apiActions.propagate_component_data?.handler({
+				principal: { userId: -1, isGlobalAdmin: true, isDeveloper: true },
+				userId: -1,
+				options: {
+					section_tipo: REAL_A,
+					component_tipo: tipo,
+					action: 'add',
+					lang: 'lg-nolan',
+					total: 1,
+					propagate_data_value: [option(1)],
+					sqo: {
+						section_tipo: [REAL_A],
+						filter_by_locators: [{ section_tipo: REAL_A, section_id: MONOVALUE_RECORD }],
+					},
+				},
+				background: false,
+			} as never);
+			await expect(add).rejects.toMatchObject({ code: 'request.invalid_options' });
+			expect((await slot('relation', tipo)).map((item) => item.section_id)).toEqual([2]);
+		},
+	);
+
 	test('CONTROL — a multi-value model (component_input_text) still APPENDS', async () => {
 		await insert(INPUT_TEXT, 'lg-spa', { value: 'x' });
 		await insert(INPUT_TEXT, 'lg-spa', { value: 'y' });
@@ -421,41 +473,38 @@ async function readFrameItems(): Promise<Record<string, unknown>[]> {
 }
 
 describe('DATA-27 — the blank dataframe slot pairs at counter+1, the id the client derives', () => {
-	test('empty slice with counter 7 → the frame emits id_key 8; a stored item keeps its own id', async () => {
+	test('an item saved then removed leaves its id burnt: the blank frame pairs at the NEXT one (RDA-674)', async () => {
 		await cleanScratchRecord(REAL_A, BLANK_SLOT_RECORD, TABLE);
 		await createScratchRecord(
 			REAL_A,
 			BLANK_SLOT_RECORD,
-			{
-				data: {
-					section_id: BLANK_SLOT_RECORD,
-					section_tipo: REAL_A,
-					counters: { [DF_MAIN]: BLANK_SLOT_COUNTER },
-				},
-			},
+			{ data: { section_id: BLANK_SLOT_RECORD, section_tipo: REAL_A } },
 			{ table: TABLE },
 		);
-		const blank = await readFrameItems();
-		expect(blank.length).toBe(1);
-		expect(blank[0]?.id_key).toBe(BLANK_SLOT_COUNTER + 1);
-		expect(blank[0]?.main_component_tipo).toBe(DF_MAIN);
-
-		// CONTROL: a stored item pairs at ITS id, never at the provisional one
-		await createScratchRecord(
-			REAL_A,
-			BLANK_SLOT_RECORD,
-			{
-				data: {
-					section_id: BLANK_SLOT_RECORD,
-					section_tipo: REAL_A,
-					counters: { [DF_MAIN]: BLANK_SLOT_COUNTER },
-				},
-				string: { [DF_MAIN]: [{ id: 3, lang: 'lg-spa', value: 'stored' }] },
-			},
-			{ table: TABLE },
-		);
-		const stored = await readFrameItems();
-		expect(stored.map((item) => item.id_key)).toEqual([3]);
+		const save = async (lang: string, change: Record<string, unknown>) => {
+			const result = await saveComponentData({
+				componentTipo: DF_MAIN,
+				sectionTipo: REAL_A,
+				sectionId: BLANK_SLOT_RECORD,
+				lang,
+				changedData: [change] as never,
+				userId: -1,
+			});
+			expect(result.ok, JSON.stringify(result)).toBe(true);
+		};
+		const pairedAt = async () => {
+			const frames = await readFrameItems();
+			expect(frames.every((item) => item.main_component_tipo === DF_MAIN)).toBe(true);
+			return frames.map((item) => item.id_key);
+		};
+		expect(await pairedAt()).toEqual([1]); // never written: the first id
+		await save('lg-spa', { action: 'insert', key: null, value: { value: 'stored' } });
+		expect(await pairedAt()).toEqual([1]); // CONTROL: a stored item pairs at ITS id
+		await save('lg-spa', { action: 'remove', key: 0, id: 1, value: null });
+		expect(await pairedAt()).toEqual([2]);
+		// an item of ANOTHER language took id 2: the empty lg-spa slice pairs past it
+		await save('lg-eng', { action: 'insert', key: null, value: { value: 'english' } });
+		expect((await pairedAt()).at(-1)).toBe(3);
 	});
 });
 

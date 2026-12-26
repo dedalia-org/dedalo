@@ -22,7 +22,7 @@
 import { encodeForJsonb } from '../../db/json_codec.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { getRelatedParentTipo } from '../../relations/children.ts';
-import { decodeRelationQString, isLocatorObject } from './builder_relation.ts';
+import { decodeRelationQString, isLocatorObject, relationOperator } from './builder_relation.ts';
 import { type BuilderContext, type BuilderResult, type Classified, fragment } from './types.ts';
 
 /**
@@ -127,9 +127,11 @@ export function classifyRelationChildren(
 	rawQ: unknown,
 	qOperator: string | null,
 ): Classified<RelationChildrenOp> {
-	if (qOperator === '!*') return { kind: 'neg', op: 'empty', twin: { q: null, qOperator: '*' } };
-	if (qOperator === '*') return { kind: 'pos', op: 'notEmpty' };
-	if (qOperator === '!=') {
+	// the family's one vocabulary: an operator it does not have is refused (RDA-650)
+	const operator = relationOperator(qOperator);
+	if (operator === '!*') return { kind: 'neg', op: 'empty', twin: { q: null, qOperator: '*' } };
+	if (operator === '*') return { kind: 'pos', op: 'notEmpty' };
+	if (operator === '!=') {
 		return {
 			kind: 'neq',
 			op: 'different',
@@ -137,7 +139,7 @@ export function classifyRelationChildren(
 			twin: { q: rawQ, qOperator: null },
 		};
 	}
-	if (qOperator === '!==') {
+	if (operator === '!==') {
 		return { kind: 'neg', op: 'strictDifferent', twin: { q: rawQ, qOperator: null } };
 	}
 	return { kind: 'pos', op: 'references' };

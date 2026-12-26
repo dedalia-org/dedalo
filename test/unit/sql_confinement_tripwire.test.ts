@@ -485,9 +485,14 @@ const T2_DML_OUTSIDE_WRITER: Readonly<Record<string, { writes: number; reason: s
 			'move_lang: an in-SQL jsonb relabel of ONE component’s v7 items (`${table}`), keyset-paged and locked FOR NO KEY UPDATE in the statement itself, and the matrix_time_machine relabel bound to the addresses that page returned (RCX-149, W9 review); each moved row then runs the record chokepoint’s afterRecordWrite (cache, RAG, observer obligations). No JS read-modify-write.',
 	},
 	'src/core/update/transform/locators.ts': {
-		writes: 3,
+		writes: 2,
 		reason:
-			"locator move: the section's own rows moved by keyset-paged in-SQL UPDATEs (each moved row then a death + birth through afterRecordWrite), then the referencing locators rebased over keyset pages read FOR NO KEY UPDATE (W9 review S2-1: it runs on the serving engine) and written back per row (each a keys write through afterRecordWrite), in the file's transaction; the counter INSERT is the counter gate's.",
+			"locator move: the section's own rows (and their history) moved by keyset-paged in-SQL UPDATEs (each moved row then a death + birth through afterRecordWrite), in the file's transaction; the referencing values are reference_walk.ts's; the counter INSERT is the counter gate's.",
+	},
+	'src/core/update/transform/reference_walk.ts': {
+		writes: 1,
+		reason:
+			"THE reference walk of the three address movers (moved out of locators.ts and tipos.ts, 2026-12-23): every value that names a moved address, read over keyset pages FOR NO KEY UPDATE (W9 review S2-1: it runs on the serving engine) and written back per row, in the file's transaction — each record row a keys write through afterRecordWrite; matrix_time_machine rows are history, no record hook.",
 	},
 	'src/core/update/transform/portalize.ts': {
 		writes: 1,
@@ -500,9 +505,9 @@ const T2_DML_OUTSIDE_WRITER: Readonly<Record<string, { writes: number; reason: s
 			'move_to_table, ON THE SERVING ENGINE (a maintenance job; RCZ-128): INSERT … SELECT + DELETE between two record tables, whole rows relocated verbatim in one transaction — address and content unchanged, so the one obligation owed is the section-data fan-out (fireSaveEvent, after COMMIT); plus a no-op `SET section_tipo = section_tipo` on the moved rows, which re-derives the address-keyed trigger stores (matrix_relation_index, matrix_string_search) the source DELETE took away (review of RCZ-128).',
 	},
 	'src/core/update/transform/tipos.ts': {
-		writes: 4,
+		writes: 2,
 		reason:
-			"move_tld tipo rename, ON THE SERVING ENGINE (a maintenance job; RCZ-128): the section_tipo rename and the embedded-tipo rewrite of the record tables run as keyset-paged UPDATEs, each page locked in its own SELECT, and every written row then goes through afterRecordWrite (a death + birth per renamed row, a keys write per rewritten row — locators.ts dischargeAddressMove/dischargeRebase); the matrix_time_machine section_tipo/tipo rename and payload rewrite are history rows, no record hook; the counter pair is the counter gate's.",
+			"move_tld tipo rename, ON THE SERVING ENGINE (a maintenance job; RCZ-128): the section_tipo rename of the record tables runs as keyset-paged UPDATEs, each page locked in its own SELECT, and every renamed row then goes through afterRecordWrite (a death + birth — locators.ts dischargeAddressMove); the matrix_time_machine section_tipo/tipo rename is history rows, no record hook; the embedded tipos are reference_walk.ts's; the counter pair is the counter gate's.",
 	},
 	// --- migrations (install/db, run by the boot / online migration runner) --
 	'install/db/id_widening.ts': {
@@ -1217,7 +1222,6 @@ const DD_ONTOLOGY_DIRECT_READ_RATCHET = new Set<string>([
 	// environment.ts: its model='label' dd_ontology rebuild died with the
 	// labels-to-repo-catalog migration (WC-033) — entry retired 2026-07-16.
 	'src/core/api/handlers/login_context.ts',
-	'src/core/api/handlers/menu.ts',
 	// ontology_delete.ts re-homed into src/core/ontology/ (WS-C S2-22) — that
 	// directory IS the exempt canonical home, so its ratchet entry is retired.
 	// relation_index.ts: its private relation_list lookup now goes through
@@ -1699,19 +1703,19 @@ const UNBRANDED_TABLE_HOLES_BANK: Readonly<Record<string, number>> = {
 	'src/core/ontology/hierarchy_provision.ts': 3,
 	'src/core/ontology/hierarchy_state.ts': 2,
 	'src/core/ontology/model_section.ts': 1,
-	'src/core/ontology/ontology_update.ts': 3,
+	'src/core/ontology/ontology_update.ts': 2,
 	'src/core/ontology/ontology_write.ts': 1,
 	'src/core/relations/dataframe_slots.ts': 2,
 	'src/core/relations/declared_order_reconcile.ts': 1,
 	'src/core/relations/save.ts': 2,
 	'src/core/resolve/read_tm.ts': 1,
 	'src/core/resolve/tm_filter.ts': 1,
-	'src/core/search/builders/builder_json.ts': 1,
 	'src/core/search/builders/builder_relation_children.ts': 1,
-	'src/core/search/builders/builder_string.ts': 1,
+	// the '!!' aggregate, shared by the string and IRI builders (was builder_string.ts)
+	'src/core/search/builders/types.ts': 1,
 	'src/core/search/deep_path.ts': 5,
 	'src/core/search/search_related.ts': 2,
-	'src/core/search/sql_assembler.ts': 5,
+	'src/core/search/sql_assembler.ts': 3,
 	'src/core/section/indexation_grid.ts': 1,
 	'src/core/section/record/create_record.ts': 1,
 	'src/core/section/record/delete_record.ts': 2,
@@ -1732,11 +1736,11 @@ const UNBRANDED_TABLE_HOLES_BANK: Readonly<Record<string, number>> = {
 	'src/core/test_data/test_database_marker.ts': 3,
 	'src/core/update/transform/lang.ts': 6,
 	'src/core/update/transform/link_cycle_check.ts': 2,
-	'src/core/update/transform/locators.ts': 13,
+	'src/core/update/transform/locators.ts': 11,
 	'src/core/update/transform/move_identification.ts': 2,
 	'src/core/update/transform/portalize.ts': 2,
 	'src/core/update/transform/tables.ts': 5,
-	'src/core/update/transform/tipos.ts': 13,
+	'src/core/update/transform/tipos.ts': 9,
 	'src/diffusion/export/selection_cursor.ts': 1,
 	'src/diffusion/jobs/queue.ts': 27,
 	'src/diffusion/jobs/run_ledger.ts': 9,

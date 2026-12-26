@@ -40,31 +40,77 @@
  * Both walks are keyset-paged and lock their page in its own SELECT (the
  * move_locator shape, RCX-303/RCY-077), so a page's obligations never hold a
  * whole table. Time Machine rows are history, not records: rewritten, no hook.
+ *
+ * EVERY CARRIER (2026-12-23, RDA-020/036/070/083/084): what a rename must carry is the
+ * shared list address_carriers.ts, answered in {@link TIPO_CARRIERS} — media files, text
+ * marks, profile grants and per-user record lists included. The file is refused first
+ * when two values or records would meet at one address (collisions.ts), and a renamed
+ * section is fenced and must be left empty, as move_locator's is (RCY-077).
  */
 
+import { isJsonObject } from '../../concepts/guards.ts';
 import { BULK_WRITABLE_MATRIX_TABLES, MATRIX_JSONB_COLUMNS } from '../../db/matrix.ts';
 import { sql } from '../../db/postgres.ts';
 import { ensureRecordGenerationTable } from '../../db/record_generation.ts';
+import { DedaloError } from '../../errors/dedalo_error.ts';
 import { requiredOntologyTld } from '../../ontology/tld.ts';
-import type { KeyChange } from '../../section_record/obligation_ledger.ts';
 import {
 	carryPendingTaskAddresses,
 	PENDING_TASK_TABLE,
 	type PendingTaskAddressMove,
 } from '../../section_record/pending_task_store.ts';
+import { type AccessMove, carryAccessStores, namesAccessStore } from './access_rewrite.ts';
 import { transformActorUserId } from './actor.ts';
+import {
+	type CarrierPlan,
+	carryAddresses,
+	MOVE_CARRIERS,
+	type MoveCarrier,
+} from './address_carriers.ts';
+import { AddressMap, type TipoStep } from './address_map.ts';
+import { assertNoCollisions, foldRenamedKeys } from './collisions.ts';
 import type { TipoMoveItem } from './definitions.ts';
 import { assertRowLinksAcyclic } from './link_cycle_check.ts';
 import {
+	assertSectionVacated,
 	dischargeAddressMove,
-	dischargeRebase,
+	fenceSourceCounters,
 	type MovedPrimaryRow,
-	REBASE_PAGE_SIZE,
 } from './locators.ts';
+import { beginMediaCarry, carryMedia } from './media_carry.ts';
+import {
+	type LinkMerge,
+	MERGE_LINKS,
+	MERGED_COLUMNS,
+	mergeLinkColumns,
+	withoutFramesOf,
+} from './merge_links.ts';
+import {
+	changedText,
+	REBASE_PAGE_SIZE,
+	type ReferenceWalk,
+	type RewrittenValue,
+	type ValuePlace,
+	valueText,
+	walkReferences,
+} from './reference_walk.ts';
 import type { TransformRecorder } from './report.ts';
 import { scalarCount } from './sql_util.ts';
+import { mapMarkPayloads, renameTipoInPayload } from './text_marks.ts';
+import { reportOwedUnpublishes } from './unpublish_moved.ts';
 
 const TIPO_RE = /^[a-z]+[0-9]+$/;
+
+/**
+ * The words an entry's `perform` may say. `replace_tipo` and `update_dataframe` are the v6
+ * files' and need no answer (the rename and its frames are what the tool does);
+ * `merge_links` declares that the entry's links join the target's (merge_links.ts).
+ */
+const TIPO_PERFORMS: ReadonlySet<unknown> = new Set([
+	'replace_tipo',
+	'update_dataframe',
+	MERGE_LINKS,
+]);
 
 /** Tables that carry section_tipo + jsonb columns to rewrite (counter/TM handled apart). */
 function rewritableTables(): string[] {
@@ -86,10 +132,63 @@ export async function executeChangesInTipos(
 	recorder: TransformRecorder,
 ): Promise<void> {
 	const safeMap = safeEntriesOf(rawItems, recorder);
+	assertPerforms(safeMap);
 	const tables = rewritableTables();
 	// an executing run is attributed to its operator (refused without one); a dry run writes nothing
 	const actor = recorder.dryRun || safeMap.length === 0 ? null : transformActorUserId('move_tld');
-	for (const entry of safeMap) await applyTipoEntry(entry, tables, actor, recorder);
+	const steps = safeMap.filter((entry) => entry.old !== entry.new).map(tipoStep);
+	if (steps.length === 0) return;
+	await assertNoCollisions(steps, recorder);
+	const map = new AddressMap();
+	const media = await beginMediaCarry(movedTipos(steps), map, recorder, actor);
+	for (const step of steps) {
+		await applyTipoStep(step, tables, actor, recorder);
+		map.steps.push(step);
+	}
+	await carryMedia(media, 'move_tld');
+}
+
+/** One entry as the step every carrier reads: a rename shifts no id. */
+function tipoStep(entry: TipoMoveItem): TipoStep {
+	const { old: oldTipo, new: newTipo } = entry;
+	return entry.type === 'section'
+		? { kind: 'section', oldTipo, newTipo, offset: 0 }
+		: { kind: 'component', oldTipo, newTipo, mergeLinks: declaresMerge(entry) };
+}
+
+function declaresMerge(entry: TipoMoveItem): boolean {
+	return Array.isArray(entry.perform) && entry.perform.includes(MERGE_LINKS);
+}
+
+/** Refuse the file when an entry asks for something this tool does not do. */
+function assertPerforms(entries: readonly TipoMoveItem[]): void {
+	for (const entry of entries) {
+		const why = performRefusal(entry);
+		if (why === null) continue;
+		throw new DedaloError('update.refused', {
+			message: `changes_in_tipos: ${entry.old} → ${entry.new}: ${why} — the definition file is refused, nothing was written`,
+			coordinates: { rule: 'move_tld_perform' },
+		});
+	}
+}
+
+/** Why an entry's `perform` cannot be done, or null. */
+function performRefusal(entry: TipoMoveItem): string | null {
+	const perform: unknown = entry.perform ?? [];
+	if (!Array.isArray(perform)) return '"perform" is not a list';
+	const unknown = perform.find((word) => !TIPO_PERFORMS.has(word));
+	if (unknown !== undefined)
+		return `"perform" says ${JSON.stringify(unknown)}, which is none of ${[...TIPO_PERFORMS].join(', ')}`;
+	return perform.includes(MERGE_LINKS) && entry.type !== 'component'
+		? `"${MERGE_LINKS}" is for a component entry`
+		: null;
+}
+
+/** Every tipo a row may be found under before the first rename. */
+function movedTipos(steps: readonly TipoStep[]): { sections: string[]; components: string[] } {
+	const named = (kind: TipoStep['kind']) =>
+		steps.filter((step) => step.kind === kind).flatMap((step) => [step.oldTipo, step.newTipo]);
+	return { sections: named('section'), components: named('component') };
 }
 
 /** The definition file's entries this tool may run; every other one is recorded as an error. */
@@ -127,55 +226,147 @@ function safeEntriesOf(rawItems: unknown, recorder: TransformRecorder): TipoMove
 	return map.filter((item) => !governed.includes(item));
 }
 
-/** One entry of the file: steps 0–3b, in order. */
-async function applyTipoEntry(
-	entry: TipoMoveItem,
+/** What one entry's steps share. */
+interface TipoRun {
+	step: TipoStep;
+	rename: TipoRename;
+	tables: readonly string[];
+	recorder: TransformRecorder;
+	/** The records this entry touched, by table (ONT-5 check). */
+	touched: TouchedRows;
+}
+
+/** move_tld's answer for every address carrier (address_carriers.ts), in that list's order. */
+const TIPO_CARRIERS: CarrierPlan<MoveCarrier, TipoRun> = {
+	pending_tasks: ({ rename: { oldTipo, newTipo }, recorder }) =>
+		carryPendingTasks({ kind: 'tipo', oldTipo, newTipo }, oldTipo, recorder),
+	record_rows: async (run) => {
+		if (run.step.kind !== 'section') return;
+		// RCY-077's fence, here too (RDA-036): no record is born in the section while its
+		// rows are renamed, and none is left behind — every reference is rewritten by tipo
+		if (run.rename.actor !== null) await fenceSourceCounters(run.rename.oldTipo);
+		await renameSectionRows(run.tables, run.rename, run.recorder, run.touched);
+		if (run.rename.actor !== null)
+			await assertSectionVacated(run.rename.oldTipo, 'changes_in_tipos');
+	},
+	time_machine_rows: async ({ step, rename: { oldTipo, newTipo, actor }, recorder }) => {
+		if (mergeOf(step) !== null) await partHistoryFrames({ oldTipo, newTipo }, actor, recorder);
+		if (step.kind === 'section')
+			await renameColumn('matrix_time_machine', 'section_tipo', oldTipo, newTipo, recorder);
+		// both section and component tipos are TM tipos
+		await renameColumn('matrix_time_machine', 'tipo', oldTipo, newTipo, recorder);
+	},
+	// The GENERATION store fences a reborn record from a dead one's history at the
+	// same address (P0-14). Re-keying the TM rows without re-keying the epoch leaves
+	// the fence pointing at a tipo that no longer exists — the reborn record's panel
+	// silently lists the dead record's snapshots again, and the restore gate reads
+	// epoch 0.
+	record_generation: async ({ step, rename: { oldTipo, newTipo }, recorder }) => {
+		if (step.kind === 'section') await carryGenerationEpochs(oldTipo, newTipo, recorder);
+	},
+	// The section keeps its records — and their ids — under the new tipo, so it must
+	// keep its high-water mark too: CARRY the counter, then drop the old row (P0-14).
+	counters: async ({ step, rename: { oldTipo, newTipo }, recorder }) => {
+		if (step.kind === 'section') await carryCounter(oldTipo, newTipo, recorder);
+	},
+	record_values: async (run) => {
+		for (const table of run.tables) await rewriteTable(table, MATRIX_JSONB_COLUMNS, run);
+	},
+	text_marks: { with: 'record_values' },
+	profile_grants: { with: 'record_values' },
+	record_filters: { with: 'record_values' },
+	time_machine_values: rewriteHistory,
+};
+
+/** The merge an entry declares, or null. */
+function mergeOf(step: TipoStep): LinkMerge | null {
+	return step.kind === 'component' && step.mergeLinks === true ? step : null;
+}
+
+/**
+ * The history rows of the two fields about to be one, each without the other's frames
+ * (merge_links.ts withoutFramesOf) — before the rename, while their names still differ.
+ */
+async function partHistoryFrames(
+	{ oldTipo, newTipo }: LinkMerge,
+	actor: number | null,
+	recorder: TransformRecorder,
+): Promise<void> {
+	let rows = 0;
+	for (const [own, other] of [
+		[oldTipo, newTipo],
+		[newTipo, oldTipo],
+	] as const) {
+		const walk: ReferenceWalk = {
+			door: 'move_tld',
+			tipos: [other],
+			where: {
+				text: 'tipo = $2 AND data @> $3::text::jsonb',
+				params: [own, JSON.stringify([{ main_component_tipo: other }])],
+			},
+			columns: ['data'],
+			rewrite: (text) => ({
+				text: changedText(text, withoutFramesOf(JSON.parse(text), other)),
+			}),
+			actor,
+		};
+		await walkReferences('matrix_time_machine', walk, recorder, {
+			onRow: () => {
+				rows += 1;
+			},
+		});
+	}
+	if (rows > 0)
+		recorder.record({
+			op: 'update',
+			table: 'matrix_time_machine',
+			target: newTipo,
+			detail: `history rows without the other field's frames (${rows})`,
+		});
+}
+
+/** A row's columns with the two declared link fields made one (a history row's: its snapshot's). */
+function mergedRow(
+	table: string,
+	row: Readonly<Record<string, string | null>>,
+	merge: LinkMerge,
+): Readonly<Record<string, string | null>> {
+	const decode = (text: string | null | undefined): unknown => {
+		const value: unknown = JSON.parse(text ?? 'null');
+		return value;
+	};
+	if (table === 'matrix_time_machine') {
+		const snapshot = decode(row.data);
+		if (!isJsonObject(snapshot)) return row;
+		const merged = mergeLinkColumns(snapshot, merge);
+		return merged === snapshot ? row : { ...row, data: valueText(merged) };
+	}
+	const columns = Object.fromEntries(MERGED_COLUMNS.map((column) => [column, decode(row[column])]));
+	const merged = mergeLinkColumns(columns, merge);
+	if (merged === columns) return row;
+	const texts = MERGED_COLUMNS.map((column) => [
+		column,
+		merged[column] === null ? null : valueText(merged[column]),
+	]);
+	return { ...row, ...Object.fromEntries(texts) };
+}
+
+/** The history keeps naming what the records name. */
+function rewriteHistory(run: Parameters<typeof rewriteTable>[2]): ReturnType<typeof rewriteTable> {
+	return rewriteTable('matrix_time_machine', ['data'], run);
+}
+
+/** One entry of the file: every carrier, then the cycle check. */
+async function applyTipoStep(
+	step: TipoStep,
 	tables: readonly string[],
 	actor: number | null,
 	recorder: TransformRecorder,
 ): Promise<void> {
-	const { old: oldTipo, new: newTipo, type } = entry;
-	// An IDENTITY entry (a hand-maintained map listing a tipo that does not move)
-	// renames nothing: no row is written, so no record dies or is born (RCZ-128 —
-	// a death and a birth at the same address would be a fabricated write), and
-	// the counter it would "carry" stays standing (carryCounter's P0-14 rule).
-	if (oldTipo === newTipo) return;
-	/** The records this entry touched, by table (ONT-5 check, step 3b). */
+	const rename = { oldTipo: step.oldTipo, newTipo: step.newTipo, actor };
 	const touched: TouchedRows = new Map();
-
-	// 0. the Pending tasks: their store carries them (the walks below cannot).
-	//    FIRST, before this rename enqueues obligations of its own (RCZ-128):
-	//    those are already about the right addresses — a death at the OLD one —
-	//    and a carry after them would re-address them onto the new record
-	//    (the move_locator order, locators.ts step 0).
-	await carryPendingTasks({ kind: 'tipo', oldTipo, newTipo }, oldTipo, recorder);
-
-	// 1. section_tipo column rename (section-type entries only)
-	if (type === 'section') {
-		await renameSectionRows(tables, { oldTipo, newTipo, actor }, recorder, touched);
-		// matrix_time_machine also keys sections by section_tipo.
-		await renameColumn('matrix_time_machine', 'section_tipo', oldTipo, newTipo, recorder);
-		// ...and so does the GENERATION store, which fences a reborn record from
-		// a dead one's history at the same address (P0-14). Re-keying the TM
-		// rows without re-keying the epoch leaves the fence pointing at a tipo
-		// that no longer exists — the reborn record's panel silently lists the
-		// dead record's snapshots again, and the restore gate reads epoch 0.
-		await carryGenerationEpochs(oldTipo, newTipo, recorder);
-		// The section keeps its records — and their ids — under the new tipo,
-		// so it must keep its high-water mark too: CARRY the counter, then drop
-		// the old row (P0-14).
-		await carryCounter(oldTipo, newTipo, recorder);
-	}
-
-	// 2. TM `tipo` column rename (both section + component tipos are TM tipos)
-	await renameColumn('matrix_time_machine', 'tipo', oldTipo, newTipo, recorder);
-
-	// 3. embedded-tipo string rewrite across every jsonb column (PHP replace_tm_data,
-	//    generalized): a quoted "<old>" becomes "<new>" inside locators/keys.
-	await rewriteEmbeddedEverywhere(tables, { oldTipo, newTipo, actor }, recorder, touched);
-	// TM payload column too (history: rewritten, no record hook).
-	await rewriteEmbeddedTipo('matrix_time_machine', 'data', oldTipo, newTipo, recorder);
-	// 3b. ONT-5: no edge the rename changed or brought alive closes a loop.
+	await carryAddresses(MOVE_CARRIERS, TIPO_CARRIERS, { step, rename, tables, recorder, touched });
+	// ONT-5: no edge the rename changed or brought alive closes a loop.
 	for (const [table, ids] of touched) await assertRowLinksAcyclic(table, ids);
 }
 
@@ -200,6 +391,7 @@ async function renameSectionRows(
 	recorder: TransformRecorder,
 	touched: TouchedRows,
 ): Promise<void> {
+	let records = 0;
 	for (const table of tables) {
 		const count =
 			rename.actor === null
@@ -209,6 +401,7 @@ async function renameSectionRows(
 					)
 				: await renameSectionRowsIn(table, rename, rename.actor, touched);
 		if (count === 0) continue;
+		records += count;
 		recorder.record({
 			op: 'update',
 			table,
@@ -216,6 +409,7 @@ async function renameSectionRows(
 			detail: `section_tipo→${rename.newTipo} (${count} rows)`,
 		});
 	}
+	await reportOwedUnpublishes(rename.oldTipo, records, recorder);
 }
 
 /**
@@ -252,110 +446,63 @@ async function renameSectionRowsIn(
 	}
 }
 
-/** Step 3: the embedded-tipo rewrite in every jsonb column; `relation` rewrites → `touched`. */
-async function rewriteEmbeddedEverywhere(
-	tables: readonly string[],
-	rename: TipoRename,
-	recorder: TransformRecorder,
-	touched: TouchedRows,
-): Promise<void> {
-	for (const table of tables) {
-		for (const column of MATRIX_JSONB_COLUMNS) {
-			const ids =
-				rename.actor === null
-					? await rewriteEmbeddedTipo(table, column, rename.oldTipo, rename.newTipo, recorder)
-					: await rewriteRecordColumn(table, column, rename, rename.actor, recorder);
-			// parent links live in `relation` only (relations/parent.ts lockedKey)
-			if (column === 'relation') addTouched(touched, table, ids);
-		}
-	}
-}
-
-/** A rewritten record row: its address and the column's text before and after. */
-type RewrittenRow = {
-	id: number | string;
-	section_tipo: string;
-	/** The driver's raw int column — read through Number() (dischargeRebase); never a union type. */
-	section_id: unknown;
-	before: string;
-	after: string;
-};
-
 /**
- * The embedded-tipo rewrite of one RECORD table's column, executing (RCZ-128):
- * keyset-paged, each page locked in its own SELECT — `FOR NO KEY UPDATE`: the write
- * changes no key, so it never conflicts with a save's `FOR KEY SHARE` pre-lock (T1-19,
- * locators.ts rebaseReferencingLocators) — and every rewritten row a
- * keys write through the chokepoint (locators.ts dischargeRebase) with each
- * changed key's before/after. Answers the rewritten row ids.
+ * The embedded-tipo rewrite of one table (PHP replace_tm_data, generalized): a quoted
+ * `"<old>"` becomes `"<new>"` in every walked column, and every rewritten record row is a
+ * keys write (RCZ-128). Rows whose `relation` changed → `touched` (parent links live there
+ * only, relations/parent.ts lockedKey).
  */
-async function rewriteRecordColumn(
+async function rewriteTable(
 	table: string,
-	column: string,
-	rename: TipoRename,
-	actor: number,
-	recorder: TransformRecorder,
-): Promise<number[]> {
-	const needle = `"${rename.oldTipo}"`;
-	const replacement = `"${rename.newTipo}"`;
-	const ids: number[] = [];
-	let after = 0;
-	for (;;) {
-		const rows = (await sql.unsafe(
-			`WITH page AS (SELECT id, "${column}"::text AS before FROM "${table}"
-			                WHERE "${column}" IS NOT NULL AND "${column}"::text LIKE $3 AND id > $4
-			                ORDER BY id LIMIT ${REBASE_PAGE_SIZE} FOR NO KEY UPDATE)
-			 UPDATE "${table}" t SET "${column}" = replace(t."${column}"::text, $1::text, $2::text)::jsonb
-			   FROM page WHERE t.id = page.id
-			 RETURNING t.id, t.section_tipo, t.section_id, page.before, t."${column}"::text AS after`,
-			[needle, replacement, `%${needle}%`, after],
-		)) as RewrittenRow[];
-		if (rows.length === 0) break;
-		for (const row of rows) {
-			after = Math.max(after, Number(row.id));
-			ids.push(Number(row.id));
-			const changes = renamedKeyChanges(column, JSON.parse(row.before), JSON.parse(row.after));
-			await dischargeRebase(table, row, changes, actor, 'move_tld');
-		}
-	}
-	if (ids.length > 0)
-		recorder.record({
+	columns: readonly string[],
+	run: TipoRun,
+): Promise<void> {
+	const { oldTipo, newTipo, actor } = run.rename;
+	const access: AccessMove = { kind: run.step.kind, oldTipo, newTipo, offset: 0 };
+	const merge = mergeOf(run.step);
+	const walk: ReferenceWalk = {
+		door: 'move_tld',
+		tipos: [oldTipo],
+		columns,
+		...(merge === null ? {} : { prepare: (row) => mergedRow(table, row, merge) }),
+		rewrite: (text, place) => renamedValue(text, access, place),
+		actor,
+	};
+	const rows = new Map<string, number>();
+	const related: number[] = [];
+	await walkReferences(table, walk, run.recorder, {
+		onRow: (id, changed) => {
+			for (const column of changed) rows.set(column, (rows.get(column) ?? 0) + 1);
+			if (actor !== null && changed.includes('relation')) related.push(Number(id));
+		},
+	});
+	addTouched(run.touched, table, related);
+	for (const [column, count] of rows)
+		run.recorder.record({
 			op: 'rewrite_locator',
 			table,
 			target: column,
-			detail: `${needle}→${replacement} (${ids.length} rows)`,
+			detail: `"${oldTipo}"→"${newTipo}" (${count} rows)`,
 		});
-	return ids;
 }
 
-/** A keyed column's plain object, or none. */
-function keyedObject(value: unknown): Record<string, unknown> {
-	return value !== null && typeof value === 'object' && !Array.isArray(value)
-		? (value as Record<string, unknown>)
-		: {};
+/** One value with the tipo renamed: keys, values, text marks and the access stores. */
+function renamedValue(text: string, move: AccessMove, place: ValuePlace): RewrittenValue | null {
+	const { oldTipo, newTipo } = move;
+	const renamed = mapMarkPayloads(
+		foldedText(text, oldTipo, newTipo).replaceAll(`"${oldTipo}"`, `"${newTipo}"`),
+		(payload) => renameTipoInPayload(payload, oldTipo, newTipo),
+	);
+	if (!namesAccessStore(text, place.tmTipo)) return renamed === text ? null : { text: renamed };
+	const carried = carryAccessStores(JSON.parse(text), JSON.parse(renamed), move, place.tmTipo);
+	return { text: changedText(text, carried.value), keptGrants: carried.kept };
 }
 
-/** A jsonb value as an item array (a non-array holds none). */
-function itemArray(value: unknown): unknown[] {
-	return Array.isArray(value) ? value : [];
-}
-
-/**
- * Every key of a keyed column the rewrite changed, before/after — over the UNION
- * of the keys: a renamed component key is its old key emptied AND its new key
- * filled (locators' rebase changes values only, never keys).
- */
-export function renamedKeyChanges(column: string, before: unknown, after: unknown): KeyChange[] {
-	const previous = keyedObject(before);
-	const next = keyedObject(after);
-	return [...new Set([...Object.keys(previous), ...Object.keys(next)])]
-		.filter((tipo) => JSON.stringify(previous[tipo]) !== JSON.stringify(next[tipo]))
-		.map((tipo) => ({
-			column,
-			tipo,
-			before: itemArray(previous[tipo]),
-			after: itemArray(next[tipo]),
-		}));
+/** The text with the two keys already one, when it names both (collisions.ts). */
+function foldedText(text: string, oldTipo: string, newTipo: string): string {
+	const names = (tipo: string) => text.includes(`"${tipo}":`);
+	if (!names(oldTipo) || !names(newTipo)) return text;
+	return valueText(foldRenamedKeys(JSON.parse(text), oldTipo, newTipo));
 }
 
 /**
@@ -551,46 +698,5 @@ async function carryCounter(
 	}
 }
 
-/**
- * String-level embedded-tipo rewrite in one jsonb column (PHP replace_tm_data
- * generalized): `replace(col::text, '"old"', '"new"')::jsonb` where the column
- * text contains the quoted old tipo. Matched on the double-quoted token so a
- * substring (qdp1 inside qdp100) never false-matches.
- */
-async function rewriteEmbeddedTipo(
-	table: string,
-	column: string,
-	oldTipo: string,
-	newTipo: string,
-	recorder: TransformRecorder,
-): Promise<number[]> {
-	const needle = `"${oldTipo}"`;
-	const replacement = `"${newTipo}"`;
-	if (recorder.dryRun) {
-		const count = await scalarCount(
-			`SELECT count(*)::int AS count FROM "${table}" WHERE "${column}" IS NOT NULL AND "${column}"::text LIKE $1`,
-			[`%${needle}%`],
-		);
-		if (count > 0)
-			recorder.record({
-				op: 'rewrite_locator',
-				table,
-				target: `${column}`,
-				detail: `${needle}→${replacement} (${count} rows)`,
-			});
-		return [];
-	}
-	const rows = (await sql.unsafe(
-		`UPDATE "${table}" SET "${column}" = replace("${column}"::text, $1::text, $2::text)::jsonb
-		 WHERE "${column}" IS NOT NULL AND "${column}"::text LIKE $3 RETURNING id`,
-		[needle, replacement, `%${needle}%`],
-	)) as { id: number }[];
-	if (rows.length > 0)
-		recorder.record({
-			op: 'rewrite_locator',
-			table,
-			target: `${column}`,
-			detail: `${needle}→${replacement} (${rows.length} rows)`,
-		});
-	return rows.map((row) => Number(row.id));
-}
+/** For the gates (engineering/CONVENTIONS.md §3). */
+export const __test = { TIPO_CARRIERS, performRefusal };

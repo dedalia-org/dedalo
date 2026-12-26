@@ -29,10 +29,11 @@
 // test212's component_info widget source). The pairing holds because the descriptor names the component
 // explicitly with `section_tipo: 'self'` — it is a reuse, not a parentage.
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { RAG_QUERY_MAX_BYTES } from '../../src/ai/bounds.ts';
 import { ragApiActions } from '../../src/ai/rag/api.ts';
 import { type AskDeps, fitTokenBudget, RESTRICTED_MSG, runAsk } from '../../src/ai/rag/ask.ts';
+import { askRuntimeConfigFromEnv, defaultRagEnv } from '../../src/ai/rag/ask_config.ts';
 import { defaultOntologyPort, type OntologyPort, RagConfig } from '../../src/ai/rag/config.ts';
 import { resolveEmbedDocs } from '../../src/ai/rag/embed_source.ts';
 import {
@@ -48,7 +49,8 @@ import {
 } from '../../src/ai/rag/llm_provider.ts';
 import { PassThroughReranker } from '../../src/ai/rag/reranker.ts';
 import type { RagPassageHit } from '../../src/ai/rag/retrieval.ts';
-import { deleteRecordChunks } from '../../src/ai/rag/vector_store.ts';
+import { deleteRecordChunks, upsertEmbeddingRows } from '../../src/ai/rag/vector_store.ts';
+import { CONFIG_CATALOG } from '../../src/config/catalog/index.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import { readAiSpend } from '../../src/core/security/ai_spend.ts';
@@ -155,6 +157,7 @@ const baseDeps = (llm: AskDeps['llm']): AskDeps => ({
 	llm,
 	reranker: new PassThroughReranker(),
 	egress: async () => 'restricted' as const,
+	contributorEgress: async () => 'public' as const,
 	systemPrompt: async () => 'system prompt',
 	reserveGeneration: async (ceiling) => {
 		reservedCeilings.push(ceiling);
@@ -340,6 +343,30 @@ describe('runAsk egress gate', () => {
 		expect(result.provenance.length).toBeGreaterThan(0); // sources still surfaced
 	});
 
+	test('a group passage with a restricted or unnamed contributor blocks an external provider (SEC7-123, RDA-1557)', async () => {
+		const ask = async (contributors: string[]) => {
+			const external = new StubLlmProvider();
+			const result = await runAsk(
+				{ principal: SUPERUSER, query: 'moneda de bronce', sectionTipos: [SECTION_TIPO], topK: 5 },
+				{
+					...baseDeps(external),
+					llmIsExternal: true,
+					egress: async () => 'public' as const,
+					contributorEgress: async (tipo) => (tipo === 'test65' ? 'restricted' : 'public'),
+					// the last stage before the provider: it hands on what it is given
+					reranker: {
+						rerank: async () => [passage({ component_tipo: 'rag:card', contributors })],
+					} as unknown as AskDeps['reranker'],
+				},
+			);
+			return { sent: external.calls.length, restricted: result.restricted === true };
+		};
+		expect(await ask([])).toEqual({ sent: 0, restricted: true });
+		expect(await ask([SECTION_TIPO, 'test65'])).toEqual({ sent: 0, restricted: true });
+		expect(await ask([SECTION_TIPO, 'test3'])).toEqual({ sent: 1, restricted: false });
+		expect(await ask([SECTION_TIPO])).toEqual({ sent: 1, restricted: false }); // the control
+	});
+
 	test('a restricted passage falls back to the injected local provider', async () => {
 		const external = new StubLlmProvider({ model: 'external' });
 		const local = new StubLlmProvider({ model: 'local' });
@@ -459,6 +486,81 @@ describe('dd_rag_api ask', () => {
 });
 
 /**
+ * RDA-1557: the door hands runAsk the contributor policy. One public host record, one
+ * passage: with a forbidden section's text in it nothing is sent, without it the model is
+ * called. The endpoint is off premises, so the transport is a recorder, never a socket.
+ */
+describe('dd_rag_api ask: a forbidden CONTRIBUTING section', () => {
+	const QUERY = 'dracma con caballo alado y leyenda griega';
+	const keys = {
+		DEDALO_RAG_LLM_ENDPOINT: 'http://203.0.113.9:1/v1/chat/completions',
+		DEDALO_RAG_ALLOW_EXTERNAL_PROVIDER_DEFAULT: 'true',
+		DEDALO_RAG_EXTERNAL_PROVIDER_FORBIDDEN_SECTIONS: '["test65"]',
+	};
+
+	test('its text in a public record is never sent (RDA-1557)', async () => {
+		const [embedding] = await getEmbeddingProvider().embed([QUERY]);
+		const plant = ([contributor, component]: readonly [string, string]) =>
+			upsertEmbeddingRows([
+				{
+					sectionTipo: SECTION_TIPO,
+					sectionId: COIN_ID,
+					componentTipo: `rag:${EMBED_GROUP}`,
+					lang: DOC_LANG,
+					chunkIndex: 0,
+					provider: 'deterministic',
+					model: 'det-hash-v1',
+					dimension: (embedding as number[]).length,
+					embedding: embedding as number[],
+					sourceHash: contributor,
+					sourceText: QUERY,
+					tokenCount: 8,
+					modality: 'text',
+					sourceKind: 'component',
+					egressClass: 'public',
+					parentKey: null,
+					chunkMeta: {
+						contributors: [
+							{
+								componentTipo: TEXT_COMPONENT,
+								sectionTipos: [SECTION_TIPO, contributor],
+								targetRecords: [],
+								gated: [{ sectionTipo: contributor, componentTipo: component }],
+							},
+						],
+					},
+				},
+			]);
+		const prior = Object.fromEntries(Object.keys(keys).map((key) => [key, process.env[key]]));
+		const sent = spyOn(globalThis, 'fetch').mockImplementation((async () =>
+			Response.json({
+				choices: [{ message: { content: 'una dracma [source_0]' } }],
+			})) as unknown as typeof fetch);
+		const ask = async (contributor: readonly [string, string]) => {
+			await plant(contributor);
+			sent.mockClear();
+			const res = await ragApiActions.ask(askRqo({ query: QUERY, limit: 1 }), {
+				principal: SUPERUSER,
+			} as Ctx);
+			return { sent: sent.mock.calls.length, msg: res.body.msg };
+		};
+		Object.assign(process.env, keys);
+		try {
+			expect(await ask(['test65', 'test159'])).toEqual({ sent: 0, msg: RESTRICTED_MSG });
+			expect(await ask(['test3', 'test52'])).toEqual({ sent: 1, msg: 'ok' });
+		} finally {
+			sent.mockRestore();
+			for (const [key, value] of Object.entries(prior)) {
+				if (value === undefined) delete process.env[key];
+				else process.env[key] = value;
+			}
+			await deleteRecordChunks(SECTION_TIPO, COIN_ID);
+			await offlineIndexer().indexRecord({ sectionTipo: SECTION_TIPO, sectionId: COIN_ID });
+		}
+	});
+});
+
+/**
  * RCY-086 / RCY-088 (RC delta re-audit 2026-12-11): what an ask reserves is an
  * UPPER BOUND of what it sends. Before, the door reserved a fixed
  * context-budget + output figure while (a) the query was sent whole whatever
@@ -554,6 +656,80 @@ describe('ask spend: reserve what is sent (RCY-086 / RCY-088)', () => {
 			expect({ action, code }).toEqual({ action, code: 'request.invalid_options' });
 		}
 		expect(await readAiSpend(SUPERUSER)).toEqual({ runs: 0, tokens: 0, embeds: 0, vision: 0 });
+	});
+
+	test('the doors refuse a NUL in the query or the scope before anything is charged (RDA-219)', async () => {
+		await sweepAiSpendLedger([SUPERUSER.userId]);
+		for (const action of ['ask', 'semantic_search', 'retrieve', 'get_agent_context'] as const) {
+			const code = await errorCodeOf(
+				ragApiActions[action](askRqo({ query: 'moneda\u0000', limit: 5 }), {
+					principal: SUPERUSER,
+				} as Ctx),
+			);
+			expect({ action, code }).toEqual({ action, code: 'request.invalid' });
+		}
+		for (const action of ['semantic_search', 'retrieve'] as const) {
+			const rqo = askRqo({ query: 'moneda', section_tipo: ['test3\u0000'], limit: 5 });
+			const code = await errorCodeOf(ragApiActions[action](rqo, { principal: SUPERUSER } as Ctx));
+			expect({ action, code }).toEqual({ action, code: 'request.invalid' });
+		}
+		expect(await readAiSpend(SUPERUSER)).toEqual({ runs: 0, tokens: 0, embeds: 0, vision: 0 });
+	});
+
+	test('a seed or a view the vector store cannot bind is a typed refusal, on every seeded action (RDA-791)', async () => {
+		const answerOf = async (
+			action: 'similar_to' | 'similar_objects' | 'characterize_object',
+			options: Record<string, unknown>,
+		) => errorCodeOf(ragApiActions[action](askRqo(options), { principal: SUPERUSER } as Ctx));
+		const prior = process.env.DEDALO_RAG_MEDIA_ENABLED;
+		process.env.DEDALO_RAG_MEDIA_ENABLED = 'true';
+		try {
+			for (const action of ['similar_to', 'similar_objects', 'characterize_object'] as const) {
+				for (const seed of [
+					{ section_tipo: 'test3\u0000', section_id: 1 },
+					{ section_tipo: 'not a tipo', section_id: 1 },
+					{ section_tipo: 'test3', section_id: 99_999_999_999 },
+					{ section_tipo: 'test3', section_id: '99999999999' },
+					{ section_tipo: 'test3', section_id: 1.5 },
+					{ section_tipo: 'test3', section_id: true },
+				]) {
+					const code = await answerOf(action, seed);
+					expect({ action, seed, code }).toEqual({ action, seed, code: 'request.invalid_options' });
+				}
+			}
+			const seed = { section_tipo: 'test3', section_id: 1 };
+			expect(await answerOf('similar_objects', { ...seed, view: 'obverse\u0000x' })).toBe(
+				'request.invalid',
+			);
+		} finally {
+			if (prior === undefined) delete process.env.DEDALO_RAG_MEDIA_ENABLED;
+			else process.env.DEDALO_RAG_MEDIA_ENABLED = prior;
+		}
+	});
+
+	test('an answer runs with the limits the settings reference states as defaults (OQ-1)', () => {
+		const stated = (key: string) => CONFIG_CATALOG[key]?.default;
+		const running = askRuntimeConfigFromEnv({});
+		expect(running.contextTokenBudget).toBe(stated('DEDALO_RAG_CONTEXT_TOKEN_BUDGET') as number);
+		expect(running.maxOutputTokens).toBe(stated('DEDALO_RAG_LLM_MAX_OUTPUT_TOKENS') as number);
+	});
+
+	test('a number key that is not a plain number reads as its default, never as its first digits (OQ-1)', () => {
+		// The log line is said once per process: config_number_reader_native holds it.
+		const KEY = 'DEDALO_RAG_CONTEXT_TOKEN_BUDGET';
+		const saved = process.env[KEY];
+		const errors = spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			process.env[KEY] = '7 thousand';
+			const budget = askRuntimeConfigFromEnv(defaultRagEnv()).contextTokenBudget;
+			expect(budget).toBe(CONFIG_CATALOG[KEY]?.default as number);
+			process.env[KEY] = '7000';
+			expect(askRuntimeConfigFromEnv(defaultRagEnv()).contextTokenBudget).toBe(7000);
+		} finally {
+			errors.mockRestore();
+			if (saved === undefined) delete process.env[KEY];
+			else process.env[KEY] = saved;
+		}
 	});
 
 	test('a grounded ask settles the ledger to the reported usage (base + top-up net out)', async () => {

@@ -252,6 +252,16 @@ export function oaiSeriesIdentifier(rawUrl: string): string | null {
 	return deriveOaiBaseUrl(rawUrl);
 }
 
+/** Refuse a bare OAI-PMH address: it answers a protocol, no page with article links (RDA-767). */
+function assertListingUrl(rawUrl: string): void {
+	if (!/\/oai$/i.test(trimEndChars(new URL(rawUrl).pathname, '/'))) return;
+	throw new DedaloError('request.invalid_options', {
+		message: `preview_url: a bare OAI-PMH address lists no articles (${rawUrl}).`,
+		publicMessage:
+			"This is the journal's OAI-PMH address: it lists no articles to choose from. Paste the journal's homepage, an issue page or one article page.",
+	});
+}
+
 /** The numeric article id when `rawUrl` is itself a single-article page, else null. */
 function singleArticleId(rawUrl: string): string | null {
 	return articleIdOfUrl(rawUrl);
@@ -306,6 +316,7 @@ export async function acquireArticleSet(
 	if (singleId !== null) {
 		articleIds = [singleId];
 	} else {
+		assertListingUrl(rawUrl);
 		const listing = await fetchOaiPage(rawUrl, onWait);
 		const found = extractArticleIds(listing.html);
 		if (found.length === 0) {
@@ -323,7 +334,7 @@ export async function acquireArticleSet(
 	const pages: RawSource[] = [];
 	// One article's metadata failing to resolve doesn't sink the whole bounded batch - same
 	// reasoning as the coin tool's per-lot best-effort steps. But the reason is kept (never a
-	// silent count): each failure carries its whole error wire body (toDedaloError/toErrorBody),
+	// silent count): each failure carries its whole error wire body (failureBody),
 	// same as a per-item result elsewhere, so the operator can tell a transient refusal from a
 	// real idDoesNotExist for a SPECIFIC article instead of just seeing "3 failed".
 	const failures: ArticleFailure[] = [];
@@ -347,7 +358,8 @@ export async function acquireArticleSet(
 			}
 			pages.push(raw);
 		} catch (error) {
-			failures.push({ article_id: articleIds[i] ?? '', error: failureBody(error) });
+			const article_id = articleIds[i] ?? '';
+			failures.push({ article_id, error: failureBody(error, article_id) });
 		}
 		onProgress?.(i + 1, articleIds.length);
 	}

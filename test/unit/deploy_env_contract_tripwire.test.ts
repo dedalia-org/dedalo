@@ -83,7 +83,8 @@
  * ── CENSUS: TOTAL over deploy/, DERIVED on both sides ───────────────────────
  *
  * The referenced side is read off every `*.sh`, `*.service` and `*.timer` in
- * `deploy/` (listed with readdirSync — never enumerated here). The provided
+ * `deploy/`, at any depth (listed with readdirSync — never enumerated here); the drop-ins the
+ * installer renders over the templates are held by install_host_render_tripwire, leg (c). The provided
  * side is the install plan's key list (`install_plan.ts`, every option on), imported from `CONFIG_CATALOG` and
  * `RUNTIME_PATH_BOOTSTRAP_KEYS`, and read off the units' own `Environment=`
  * lines. Nothing on either side is typed out by hand.
@@ -129,6 +130,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { CONFIG_CATALOG } from '../../src/config/catalog/index.ts';
 import { PHP_KEY_ALIASES } from '../../src/config/env.ts';
+import { UNIT_TEMPLATES } from '../../src/core/install/host/systemd/render.ts';
 import { buildInstallPlan } from '../../src/core/install/install_plan.ts';
 import { RUNTIME_PATH_BOOTSTRAP_KEYS } from '../../src/core/install/runtime_paths.ts';
 
@@ -141,6 +143,10 @@ const DEPLOY = join(ROOT, 'deploy');
  * refuses a stale entry, so removing the last reference removes the exemption.
  */
 const EXTERNAL_VARIABLES: ReadonlyMap<string, string> = new Map([
+	[
+		'MAINPID',
+		'systemd sets it for every Exec line but ExecStart while the main process runs; dedalo-web@.service signals it in ExecReload',
+	],
 	[
 		'TMPDIR',
 		'POSIX environment, read by dedalo-tls-rotate.sh as `${TMPDIR:-/tmp}` for a mktemp -d staging directory that lives for one run',
@@ -250,16 +256,51 @@ function scan(text: string, file: string, isUnit: boolean): ScanResult {
 	return { references, assigned, provides };
 }
 
-/** `*.sh`, `*.service`, `*.timer` under deploy/ — LISTED, never enumerated. */
-const DEPLOY_FILES = readdirSync(DEPLOY)
+/** A script that sources another one of deploy/ (`. deploy/x.sh`, `. "$(…)/x.sh"`). */
+const SOURCES_RE = /^\s*(?:\.|source)\s+.*?\b(dedalo-[a-z0-9-]+\.sh)"?\s*$/gm;
+/** A top-level assignment: what a file that sources this one is given. */
+const TOP_LEVEL_ASSIGN_RE = /^([A-Za-z_][A-Za-z0-9_]*)=/gm;
+
+/**
+ * The names a script is given by the deploy/ scripts it sources: a constant of the shared
+ * library is not an environment read. Only TOP-LEVEL assignments count — a name the library
+ * sets inside a function (a `local`) proves nothing about the script that sources it.
+ */
+function givenBySourced(text: string, textOf: (file: string) => string): Set<string> {
+	const given = new Set<string>();
+	for (const [, sourced] of text.matchAll(SOURCES_RE)) {
+		for (const [, name] of textOf(sourced as string).matchAll(TOP_LEVEL_ASSIGN_RE))
+			given.add(name as string);
+	}
+	return given;
+}
+
+/** Every file under a folder, at any depth. */
+function walk(dir: string): string[] {
+	return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+		const path = join(dir, entry.name);
+		return entry.isDirectory() ? walk(path) : [path];
+	});
+}
+
+/**
+ * `*.sh`, `*.service`, `*.timer` under deploy/ at ANY depth — LISTED, never enumerated. The
+ * installer's instance templates live in deploy/systemd/: a flat listing judged only the units
+ * of the manual install, never the ones a production host runs (RDA-1684).
+ */
+const DEPLOY_FILES = walk(DEPLOY)
+	.map((path) => path.slice(DEPLOY.length + 1))
 	.filter((f) => /\.(sh|service|timer)$/.test(f))
 	.sort();
 
-const SCANS = DEPLOY_FILES.map((f) => ({
-	file: f,
-	isUnit: /\.(service|timer)$/.test(f),
-	...scan(readFileSync(join(DEPLOY, f), 'utf8'), f, /\.(service|timer)$/.test(f)),
-}));
+const deployText = (file: string): string => readFileSync(join(DEPLOY, file), 'utf8');
+
+const SCANS = DEPLOY_FILES.map((f) => {
+	const isUnit = /\.(service|timer)$/.test(f);
+	const scanned = scan(deployText(f), f, isUnit);
+	const given = isUnit ? [] : givenBySourced(deployText(f), deployText);
+	return { file: f, isUnit, ...scanned, assigned: new Set([...scanned.assigned, ...given]) };
+});
 
 /** Every reference whose name the SAME file does not assign itself. */
 const EXTERNAL_REFERENCES: readonly Reference[] = SCANS.flatMap((s) =>
@@ -339,12 +380,6 @@ function unguardedUnprovided(scanned: {
  * stack's backup loop is a copy of the systemd job in another syntax, and a
  * mirror hiding in a .tpl or a .ts helper would still be a mirror.
  */
-function walk(dir: string): string[] {
-	return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-		const path = join(dir, entry.name);
-		return entry.isDirectory() ? walk(path) : [path];
-	});
-}
 const RETENTION_FILES: readonly string[] = [
 	...walk(DEPLOY),
 	...readdirSync(ROOT)
@@ -515,6 +550,9 @@ describe('deploy_env_contract_tripwire', () => {
 		expect(DEPLOY_FILES.length).toBeGreaterThanOrEqual(15);
 		expect(DEPLOY_FILES.filter((f) => f.endsWith('.sh')).length).toBeGreaterThanOrEqual(8);
 		expect(DEPLOY_FILES.filter((f) => f.endsWith('.service')).length).toBeGreaterThanOrEqual(4);
+		// The units a production host RUNS: the installer's own list of templates, each one scanned.
+		const templates = UNIT_TEMPLATES.map((name) => `systemd/${name}`);
+		expect(templates.filter((name) => !DEPLOY_FILES.includes(name))).toEqual([]);
 		expect(SCANS.flatMap((s) => s.references).length).toBeGreaterThanOrEqual(300);
 		expect(new Set(EXTERNAL_REFERENCES.map((r) => r.name)).size).toBeGreaterThanOrEqual(6);
 	});
@@ -567,6 +605,31 @@ describe('deploy_env_contract_tripwire', () => {
 		expect(unguardedUnprovided(fixed)).toEqual([]);
 	});
 
+	test('C. R1 positive control — an unprovided name in an installer template is caught', () => {
+		const name = 'systemd/dedalo-backup@.service';
+		const planted = deployText(name).replace(
+			'[Service]\n',
+			'[Service]\nExecStartPre=/usr/bin/test -d $MEDIA_PATH\n',
+		);
+		expect(unguardedUnprovided(scan(planted, name, true))).toEqual(['MEDIA_PATH']);
+		expect(unguardedUnprovided(scan(deployText(name), name, true))).toEqual([]);
+	});
+
+	test('C. a sourced deploy/ library gives its top-level names, and nothing else', () => {
+		const library = "LIB_CONSTANT='x'\nf() {\n\tlocal INNER='y'\n}\n";
+		const textOf = (file: string): string => {
+			expect(file).toBe('dedalo-image-lib.sh');
+			return library;
+		};
+		for (const line of [
+			'\t. deploy/dedalo-image-lib.sh',
+			'. "$(cd "$(dirname "$0")" && pwd)/dedalo-image-lib.sh"',
+		])
+			expect([...givenBySourced(line, textOf)], line).toEqual(['LIB_CONSTANT']);
+		// named, not sourced: it gives nothing
+		expect([...givenBySourced('bash deploy/dedalo-image-lib.sh', textOf)]).toEqual([]);
+	});
+
 	test('D. R2 — every reference is documented somewhere or exempted with a reason', () => {
 		const undeclared = new Map<string, string>();
 		for (const r of EXTERNAL_REFERENCES) {
@@ -587,8 +650,9 @@ describe('deploy_env_contract_tripwire', () => {
 			expect(reason.length, `${name} needs a substantive reason`).toBeGreaterThan(60);
 		}
 		// Small, and it stays small — held EXACT (RCY-398): a new entry raises this with it,
-		// a retired one lowers it. 6 → 4 on 2026-12-13 (two retired while the gate read `≤`).
-		expect(EXTERNAL_VARIABLES.size).toBe(4);
+		// a retired one lowers it. 6 → 4 on 2026-12-13 (two retired while the gate read `≤`),
+		// 4 → 5 on 2026-12-24 (MAINPID: the gate now reads deploy/ recursively, RDA-1684).
+		expect(EXTERNAL_VARIABLES.size).toBe(5);
 	});
 
 	test('F. the provided sets really parsed something', () => {

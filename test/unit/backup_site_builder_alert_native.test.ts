@@ -395,14 +395,14 @@ describe('RCY-200: every backup alarm unit honours the ONE mail setting', () => 
 
 	test('a mail file the service user could write is ignored, loudly; none = no mail, no noise', () => {
 		const [label, alarm] = ALARMS[1] as [string, () => Map<string, string[]>];
-		const writable = alarmWithConf(
-			label,
-			alarm(),
-			'DEDALO_BACKUP_MAILTO=evil@example.test\n',
-			0o666,
-		);
-		expect(writable.mail).toBe('');
-		expect(writable.stderr).toContain('IGNORED');
+		// Group-writable alone, other-writable alone, both: each clause of the rule holds by itself.
+		for (const mode of [0o664, 0o646, 0o666]) {
+			const on = `${label} ${mode.toString(8)}`;
+			const conf = 'DEDALO_BACKUP_MAILTO=evil@example.test\n';
+			const writable = alarmWithConf(on, alarm(), conf, mode);
+			expect(writable.mail, on).toBe('');
+			expect(writable.stderr, on).toContain('IGNORED');
+		}
 		const none = alarmWithConf(`${label} none`, alarm(), null);
 		expect({ mail: none.mail, stderr: none.stderr }).toEqual({ mail: '', stderr: '' });
 	});

@@ -21,8 +21,18 @@
  */
 
 import { area_maintenance } from '../../../core/area_maintenance/js/area_maintenance.js';
+import { render_maintenance_prereq } from '../../../core/area_maintenance/js/maintenance_mode.js';
+import { build_form } from '../../../core/area_maintenance/js/render_area_maintenance.js';
+import { counters_status } from '../../../core/area_maintenance/widgets/counters_status/js/counters_status.js';
+import { diffusion_server_control } from '../../../core/area_maintenance/widgets/diffusion_server_control/js/diffusion_server_control.js';
+import { media_control } from '../../../core/area_maintenance/widgets/media_control/js/media_control.js';
+import { reconcile_status } from '../../../core/area_maintenance/widgets/reconcile_status/js/reconcile_status.js';
 import { serve_code } from '../../../core/area_maintenance/widgets/serve_code/js/serve_code.js';
+import { serve_ontology } from '../../../core/area_maintenance/widgets/serve_ontology/js/serve_ontology.js';
+import { system_info } from '../../../core/area_maintenance/widgets/system_info/js/system_info.js';
 import {
+	confirm_update_note,
+	delete_restore_point,
 	render_info_modal,
 	render_restore_modal,
 	track_process,
@@ -47,6 +57,7 @@ import {
 	tld_catalog_rows,
 	update_progress_share,
 } from '../../../core/area_maintenance/widgets/update_ontology/js/render_update_ontology.js';
+import { ApiError } from '../../../core/common/js/api_error.js';
 import { data_manager } from '../../../core/common/js/data_manager.js';
 import { event_manager } from '../../../core/common/js/event_manager.js';
 import { ui } from '../../../core/common/js/ui.js';
@@ -471,9 +482,104 @@ describe('UPDATE_CODE WIDGET', function () {
 			}
 		});
 
-		it('the ticked box is what the wire body carries', async () => {
-			// The model layer is the wire: a checkbox the server never hears
-			// about is decoration. Both states, through the real method.
+		// The modal itself, from the box to the request (RDA-1615). `fresh_state` is
+		// what the re-check of the submit reads from the server.
+		const open_submittable = (backup_state) => {
+			const self = build_self(backup_state, '73');
+			self.fresh_state = backup_state;
+			self.get_value = async () => {
+				const value = structuredClone(self.value);
+				value.consumer.checks.find((el) => el.id === 'backup_fresh').state = self.fresh_state;
+				return value;
+			};
+			self.sent = [];
+			// refused, so the modal stays open for the next click
+			self.update_code = async (options) => {
+				self.sent.push(options);
+				return {
+					ok: false,
+					request_id: 't',
+					error: { code: 'internal.unexpected', status: 500, message: 'the test stops here' },
+				};
+			};
+			const opened = open_modal(self);
+			opened.self = self;
+			const radio = opened.modal.querySelector('input[type="radio"]');
+			radio.checked = true;
+			radio.dispatchEvent(new Event('change'));
+			opened.button = opened.modal.querySelector('.update_gate').parentElement.querySelector('button.success');
+			return opened;
+		};
+		const until = async (test, what) => {
+			const end = Date.now() + 5000;
+			while (!test() && Date.now() < end) {
+				await new Promise((resolve) => setTimeout(resolve, 20));
+			}
+			assert.isOk(test(), what);
+		};
+
+		it('Update sends the STATE of the box: untouched false, ticked true', async () => {
+			const original_confirm = ui.confirm;
+			const notes = [];
+			ui.confirm = async (options) => {
+				notes.push(options.note);
+				return true;
+			};
+			const opened = open_submittable('warn');
+			try {
+				const box = opened.modal.querySelector('.waive_backup_row input.waive_backup_check');
+				assert.ok(box, 'a stale backup offers the box');
+
+				opened.button.click();
+				await until(() => opened.self.sent.length === 1, 'the first request');
+				assert.strictEqual(opened.self.sent[0].waive_backup, false, 'an untouched box waives nothing');
+
+				await until(() => !opened.button.classList.contains('hide'), 'Update offered again');
+				box.checked = true;
+				opened.button.click();
+				await until(() => opened.self.sent.length === 2, 'the second request');
+				assert.strictEqual(opened.self.sent[1].waive_backup, true, 'a ticked box travels as true');
+				assert.strictEqual(opened.self.sent[1].file_active, versions_info.files[0], 'with the chosen version');
+
+				// the last gate restates the waiver, and only the waiver
+				const restated =
+					get_label.update_code_waive_backup_confirm || 'without a recent database backup';
+				assert.notInclude(notes[0], restated);
+				assert.include(notes[1], restated);
+			} finally {
+				ui.confirm = original_confirm;
+				close(opened);
+			}
+		});
+
+		it('a backup that goes stale while the modal is open stops the SUBMIT and offers the waiver', async () => {
+			const original_confirm = ui.confirm;
+			let confirmed = 0;
+			ui.confirm = async () => {
+				confirmed++;
+				return true;
+			};
+			const opened = open_submittable('ok');
+			try {
+				assert.strictEqual(opened.modal.querySelector('.waive_backup_row'), null, 'fresh: no waiver');
+				opened.self.fresh_state = 'warn'; // the deadline falls
+				opened.button.click();
+				await until(() => opened.modal.querySelector('.waive_backup_row'), 'the waiver is mounted');
+				await new Promise((resolve) => setTimeout(resolve, 0));
+				assert.strictEqual(opened.self.sent.length, 0, 'nothing the server can only refuse was sent');
+				assert.strictEqual(confirmed, 0, 'no confirm for a submit that stopped');
+
+				opened.modal.querySelector('.waive_backup_check').checked = true;
+				opened.button.click();
+				await until(() => opened.self.sent.length === 1, 'the request after the waiver');
+				assert.strictEqual(opened.self.sent[0].waive_backup, true);
+			} finally {
+				ui.confirm = original_confirm;
+				close(opened);
+			}
+		});
+
+		it('the model sends waive_backup as true or false, never absent', async () => {
 			const self = build_self('warn', '73');
 			const sent = [];
 			const original = window.fetch;
@@ -495,11 +601,11 @@ describe('UPDATE_CODE WIDGET', function () {
 				});
 				await self.update_code({ info: versions_info.info, file_active: versions_info.files[0] });
 				assert.isAtLeast(sent.length, 2, 'both calls reached the transport');
-				assert.strictEqual(sent[0].options.waive_backup, true, 'a ticked box travels as true');
+				assert.strictEqual(sent[0].options.waive_backup, true, 'a given waiver travels as true');
 				assert.strictEqual(
 					sent[sent.length - 1].options.waive_backup,
 					false,
-					'an untouched box travels as false, never absent',
+					'no waiver travels as false, never absent',
 				);
 			} finally {
 				window.fetch = original;
@@ -1248,6 +1354,29 @@ describe('UPDATE_CODE WIDGET', function () {
 			return wrapper;
 		};
 
+		it('an update that needs a restore says so, in words, with what to do and where the code is (RDA-1415)', () => {
+			const status = consumer('needs_restore');
+			status.last_update.backupDir = '/zz/backups/code_1';
+			const wrapper = render(status);
+			try {
+				const block = wrapper.querySelector('details.fold_last_update');
+				assert.isTrue(block.open, 'in view');
+				assert.notInclude(block.textContent, 'needs_restore', 'never the raw id');
+				assert.ok(block.querySelector('.pill_danger'), 'not the chip of a pending update');
+				assert.ok(block.querySelector('.sentinel_needs_restore').textContent.length > 0);
+				assert.include(block.textContent, '/zz/backups/code_1');
+			} finally {
+				wrapper.remove();
+			}
+			const pending = render(consumer('pending'));
+			try {
+				assert.isNull(pending.querySelector('.sentinel_needs_restore'));
+				assert.ok(pending.querySelector('details.fold_last_update .pill_warning'));
+			} finally {
+				pending.remove();
+			}
+		});
+
 		it('only what needs attention stays unfolded; the complete list is folded with counts', () => {
 			const wrapper = render(consumer('confirmed'));
 			try {
@@ -1546,6 +1675,28 @@ describe('UPDATE_CODE WIDGET', function () {
 			}
 		});
 
+		it('a green update that still owes its ancillary phase is a warning with the command that runs it; a clean one is not', () => {
+			for (const [detail, owes] of [
+				['ancillary_failed', true],
+				['healthy', false],
+			]) {
+				const wrapper = ui.create_dom_element({ element_type: 'div', parent: container });
+				try {
+					const image = image_block('alive');
+					image.last_outcome = { ...image.last_outcome, status: 'green', detail };
+					render_consumer_status(wrapper, consumer(image), null, null, {});
+					const row = wrapper.querySelector('.image_outcome_green');
+					assert.strictEqual(
+						row.textContent.includes('./deploy/dedalo-image-update.sh --ancillary'),
+						owes,
+					);
+					assert.strictEqual(row.querySelector('.image_outcome_owes') !== null, owes);
+				} finally {
+					wrapper.remove();
+				}
+			}
+		});
+
 		it('a claimed request has no Cancel; an absent host updater says how to run updates', () => {
 			const wrapper = ui.create_dom_element({ element_type: 'div', parent: container });
 			try {
@@ -1653,6 +1804,53 @@ describe('UPDATE_CODE WIDGET', function () {
 				);
 			} finally {
 				close(pending);
+			}
+		});
+
+		it('a red engine that answers after a failed rollback: the recorded outcome is shown (RDA-1690)', async () => {
+			const real = { fetch: window.fetch, setTimeout: window.setTimeout };
+			const self = build_self(image_block('alive'));
+			const request = { ...PENDING, id: 'zz_follow_1' };
+			const failed = image_block('alive');
+			failed.last_outcome = {
+				...failed.last_outcome,
+				request_id: request.id,
+				status: 'rollback_failed',
+				detail: 'zz manual intervention',
+			};
+			self.request_image_update = async () => ({ ok: true, data: { request } });
+			let reads = 0;
+			// the container is being recreated at the first read, and answers after it
+			self.get_value = async () => (++reads === 1 ? null : { consumer: consumer(failed) });
+			self.refresh_consumer = async () => {};
+			window.setTimeout = (fn, ms, ...args) =>
+				real.setTimeout.call(window, fn, ms >= 3000 && ms <= 10000 ? 5 : ms, ...args);
+			let probes = 0;
+			window.fetch = (url, ...args) => {
+				if (String(url) !== '/health') return real.fetch.call(window, url, ...args);
+				probes++;
+				// a proxy's page, a server that waits for its database, then the red engine
+				if (probes === 1) return Promise.resolve(new Response('<html>', { status: 503 }));
+				const boot_schema = probes === 2 ? 'waiting' : 'failed';
+				return Promise.resolve(
+					new Response(JSON.stringify({ version: '7.0.0', boot_schema }), { status: 503 }),
+				);
+			};
+			const opened = open_modal(self);
+			try {
+				opened.modal.querySelector('.button_request_image_update').click();
+				let note = null;
+				for (let i = 0; i < 100 && note === null; i++) {
+					await new Promise((resolve) => real.setTimeout.call(window, resolve, 10));
+					note = opened.body_response.querySelector('.image_follow_note.state_danger');
+				}
+				assert.ok(note, 'the failure is shown');
+				assert.include(note.textContent, 'zz manual intervention');
+				assert.strictEqual(probes, 3, 'neither a proxy page nor a waiting server is an engine back');
+			} finally {
+				window.fetch = real.fetch;
+				window.setTimeout = real.setTimeout;
+				close(opened);
 			}
 		});
 
@@ -2077,7 +2275,11 @@ describe('UPDATE_ONTOLOGY waive-backup control', () => {
 			events_tokens: [],
 			value: {
 				current_ontology: {},
-				active_ontology_tlds: ['zza'],
+				active_ontology_tlds: ['zza', 'zzw'],
+				// an ontology server: `zzw` is written here, no provider lists it (RDA-1090)
+				default_ontology_tlds: ['zza'],
+				default_from_providers: true,
+				installed_tlds: [],
 				backup: { id: 'backup_fresh', state: backup_state, detail: '73' },
 				servers: [
 					{
@@ -2184,6 +2386,7 @@ describe('UPDATE_ONTOLOGY waive-backup control', () => {
 		const original_confirm = ui.confirm;
 		const native_confirms = [];
 		const confirms = [];
+		window.localStorage.removeItem('dedalo.update_ontology.selection');
 		window.fetch = manifest_fetch;
 		window.confirm = (text) => {
 			native_confirms.push(text);
@@ -2202,6 +2405,12 @@ describe('UPDATE_ONTOLOGY waive-backup control', () => {
 			await render_update_ontology.prototype.list.call(self, { render_level: 'content' });
 			assert.ok(self.form, 'the real form rendered');
 			const tlds_input = self.form.querySelector('input[name="active_ontology_tlds"]');
+			assert.strictEqual(tlds_input.value, 'zza', 'the panel opens with the served default');
+			const default_button = self.form.querySelector('.tld_default');
+			tlds_input.value = '';
+			default_button.dispatchEvent(new Event('click'));
+			assert.strictEqual(tlds_input.value, 'zza', 'the button restores the served default');
+			window.localStorage.removeItem('dedalo.update_ontology.selection');
 			tlds_input.value = 'matrix_dd,zza';
 			self.value.servers[0].active = true;
 			await run(self, confirms);
@@ -2340,6 +2549,57 @@ describe('UPDATE_ONTOLOGY waive-backup control', () => {
 				get_label.update_ontology_job_lost || 'Lost contact with the update',
 				'it says the update may still be running',
 			);
+		});
+	});
+
+	it('a stream refused for the session is not the update’s failure (RDA-1016)', async () => {
+		await with_panel('ok', async (self) => {
+			data_manager.read_stream = (_stream, on_read, on_done) => {
+				on_read({ is_running: false, stream_final: true, error: { code: 'auth.not_logged' } });
+				on_done();
+			};
+			await submit_into_modal(self, async () => {});
+			const content = self.form.closest('.update_ontology_content');
+			const line = await wait_for(
+				() => content.querySelector('.body_response .error'),
+				'the lost line',
+			);
+			assert.include(
+				line.textContent,
+				get_label.update_ontology_job_lost || 'Lost contact with the update',
+			);
+		});
+	});
+
+	it('the list was not read, the submit was: the modal still names the untracked ontology (RDA-1365)', async () => {
+		await with_panel('ok', async (self) => {
+			self.value.installed_tlds.push('zza', 'zzl');
+			const files = ['matrix_dd', 'zza', 'zzl'].map((tld) => ({ tld, url: tld + '.copy.gz' }));
+			let asked = 0;
+			window.fetch = async () => {
+				asked++;
+				return new Response(
+					JSON.stringify(
+						asked === 1
+							? { ok: false, error: { code: 'internal.unexpected', message: 'zz timeout' } }
+							: { ok: true, data: { files, info: { version: '7.0.0', active_ontologies: [] } } },
+					),
+					{
+						status: asked === 1 ? 500 : 200,
+						headers: { 'Content-Type': 'application/json' },
+					},
+				);
+			};
+			event_manager.publish('ontology_server_select_change', null);
+			const content = self.form.closest('.update_ontology_content');
+			await wait_for(() => content.querySelector('.tld_catalog .error'), 'the failed list');
+			self.form.querySelector('input[name="active_ontology_tlds"]').value = 'matrix_dd,zza,zzl';
+			await submit_into_modal(self, async (modal) => {
+				const warning = modal.querySelector('.state_warning');
+				assert.ok(warning, 'the warning is drawn');
+				assert.include(warning.textContent, 'zzl');
+				assert.notInclude(warning.textContent, 'zza', 'a tracked one is not named');
+			});
 		});
 	});
 
@@ -2490,6 +2750,42 @@ describe('UPDATE_CODE the poll of /health after the restart', () => {
 		return body_response;
 	};
 
+	it('a stream refused for the session before the swap is a lost connection, not a failed update (RDA-1016)', async () => {
+		health = answer(503, null, null);
+		data_manager.request_stream = async () =>
+			new Response(
+				'data:\n' +
+					JSON.stringify({ is_running: false, stream_final: true, error: { code: 'auth.not_logged' } }) +
+					'\n\n',
+			).body;
+		const body = start();
+		try {
+			const note = await until(() => body.querySelector('.connection_lost'));
+			assert.ok(note, 'the panel says it lost the connection');
+			assert.isNull(body.querySelector('.state_danger'), 'and claims no failure');
+		} finally {
+			body.remove();
+		}
+	});
+
+	it('a server that waits for its database for more than two minutes has not gone (RDA-1485)', async () => {
+		health = { status: 503, body: { version: '7.0.1', boot_schema: 'waiting' } };
+		const body = start();
+		try {
+			const note = await until(() => body.querySelector('.update_run_phase'));
+			assert.ok(note, 'the wait is announced');
+			for (let i = 0; i < 5; i++) {
+				now += 100000;
+				await new Promise((resolve) => real.setTimeout.call(window, resolve, 60));
+			}
+			assert.isNull(body.querySelector('.state_danger'), 'no "the server did not come back"');
+			health = answer(200, '7.0.1', 'CONFIRMED');
+			assert.ok(await until(() => body.querySelector('.update_done')), 'and it ends done');
+		} finally {
+			body.remove();
+		}
+	});
+
 	it('says the previous version is being put back, keeps watching, and reports it when it answers', async () => {
 		health = answer(503, '7.0.1', 'ROLLED_BACK_CODE');
 		const body = start();
@@ -2565,6 +2861,277 @@ describe('UPDATE_CODE the poll of /health after the restart', () => {
 		} finally {
 			body.remove();
 		}
+	});
+});
+
+/**
+ * WHAT A PANEL SAYS AFTER AN ACTION. The maintenance area shows no toast: a sentence that
+ * is not in the panel is not said at all. Backend-free: data_manager.request answers from
+ * a queue, the widgets run their own render and refresh.
+ */
+describe('MAINTENANCE PANELS say what an action answered', function () {
+	this.timeout(10000);
+
+	const request = data_manager.request;
+	const native_confirm = window.confirm;
+	const ui_confirm = ui.confirm;
+	let answers = {};
+	let panel = null;
+
+	const until = async (read) => {
+		for (let i = 0; i < 150; i++) {
+			const found = read();
+			if (found) return found;
+			await new Promise((resolve) => setTimeout(resolve, 20));
+		}
+		return null;
+	};
+
+	beforeEach(() => {
+		window.confirm = () => true;
+		ui.confirm = async () => true;
+		data_manager.request = async (options) => {
+			const { action, source } = options.body;
+			const key = action === 'widget_request' ? source.action : action;
+			const next = answers[key];
+			return typeof next === 'function' ? next(options.body) : next;
+		};
+	});
+	afterEach(() => {
+		window.confirm = native_confirm;
+		ui.confirm = ui_confirm;
+		data_manager.request = request;
+		answers = {};
+		panel?.host.remove();
+		panel = null;
+	});
+
+	// a widget mounted as the dashboard mounts it: in its card, with its own refresh
+	const mount = async (Widget, model, value) => {
+		const self = new Widget();
+		Object.assign(self, {
+			id: `test_${model}`,
+			model: model,
+			mode: 'list',
+			type: 'widget',
+			caller: { init_form: build_form },
+			value: value,
+			status: 'built',
+			events_tokens: [],
+			ar_instances: [],
+		});
+		const card = ui.create_dom_element({
+			element_type: 'div',
+			class_name: 'widget_container',
+			parent: container,
+		});
+		const body = ui.create_dom_element({ element_type: 'div', parent: card });
+		body.appendChild(await self.render({ render_level: 'full', render_mode: 'list' }));
+		panel = { self, host: card, first: self.node.content_data };
+		return panel;
+	};
+	const redrawn = () => until(() => panel.self.node.content_data !== panel.first);
+	const said = () => panel.self.node.content_data.querySelector('.body_response');
+
+	const refusal = (code, message) => ({
+		ok: false,
+		error: new ApiError({
+			code: code,
+			label_key: 'error_maintenance_action_refused',
+			message: message,
+			request_id: 'req-zz1',
+		}),
+	});
+
+	it('counters_status: the report stays after the redraw it causes (RDA-1477)', async () => {
+		const { self } = await mount(counters_status, 'counters_status', { datalist: [], errors: [] });
+		answers.repair_all_counters = {
+			ok: true,
+			data: true,
+			msg: 'OK. zztest3 raised to 41',
+			datalist: [],
+		};
+		await self.repair_all_counters({ body_response: said() });
+		assert.ok(await redrawn(), 'the panel is drawn again');
+		assert.ok(await until(() => said().textContent.includes('zztest3 raised to 41')));
+	});
+
+	it('reconcile_status: the report stays after the redraw', async () => {
+		const { self } = await mount(reconcile_status, 'reconcile_status', { reconciles: [] });
+		answers.run_reconcile = {
+			ok: true,
+			data: true,
+			msg: 'OK. 2 zz drifts repaired',
+			reconciles: [],
+		};
+		await self.run_reconcile({ body_response: said(), name: 'zz', apply: true });
+		assert.ok(await redrawn(), 'the panel is drawn again');
+		assert.ok(await until(() => said().textContent.includes('2 zz drifts repaired')));
+	});
+
+	it('media_control: what root has still to do stays after the mode is changed (RDA-1122)', async () => {
+		const value = {
+			mode: 'private',
+			mode_source: 'DEDALO_MEDIA_ACCESS_MODE',
+			markers: { base_exists: true, pub_count: 0, auth_count: 0 },
+			htaccess: { exists: true, up_to_date: true },
+			engine: { reachable: true, media_index_enabled: true, pub_markers: 0, databases: [] },
+			is_root: true,
+		};
+		await mount(media_control, 'media_control', value);
+		answers.set_media_access_mode = {
+			ok: true,
+			data: true,
+			msg: 'OK. Run as root: zz-refresh-rules',
+		};
+		answers.get_widget_value = { ok: true, data: value };
+		panel.first.querySelector('.selector_block button, .mode_selector button, button.button_apply').click();
+		assert.ok(await redrawn(), 'the panel is drawn again');
+		assert.ok(await until(() => said().textContent.includes('zz-refresh-rules')));
+	});
+
+	it('the answer of an action done stays also when the panel cannot be read again', async () => {
+		const value = {
+			mode: 'private',
+			markers: { base_exists: true, pub_count: 0, auth_count: 0 },
+			htaccess: { exists: true, up_to_date: true },
+			engine: { reachable: true, media_index_enabled: true, pub_markers: 0, databases: [] },
+			is_root: true,
+		};
+		await mount(media_control, 'media_control', value);
+		answers.set_media_access_mode = {
+			ok: true,
+			data: true,
+			msg: 'OK. Run as root: zz-refresh-rules',
+		};
+		answers.get_widget_value = refusal('maintenance.action_failed', 'zz value not read');
+		panel.first.querySelector('button.button_apply').click();
+		assert.ok(await redrawn(), 'the panel is drawn again');
+		assert.ok(await until(() => said()?.textContent.includes('zz-refresh-rules')));
+		assert.include(panel.self.node.content_data.textContent, 'zz value not read');
+	});
+
+	it('maintenance mode refused: the reason stands beside the button (RDA-1368)', async () => {
+		answers.set_maintenance_mode = refusal('maintenance.action_refused', 'zz key is pinned');
+		const parent = ui.create_dom_element({ element_type: 'div', parent: container });
+		try {
+			const block = render_maintenance_prereq(parent, () => {});
+			block.querySelector('button').click();
+			assert.ok(await until(() => block.textContent.includes('zz key is pinned')));
+			assert.isFalse(block.querySelector('button').disabled, 'and it can be tried again');
+		} finally {
+			parent.remove();
+		}
+	});
+
+	it('diffusion_server_control: a drain that did nothing says so, in the warning colour, after the redraw (RDA-1264)', async () => {
+		const value = {
+			is_admin: true,
+			engine: {},
+			scheduler: { running: 0, queued: 0, max_runners: 1, paused: false },
+			jobs: [],
+			pending: 3,
+			config: {},
+		};
+		await mount(diffusion_server_control, 'diffusion_server_control', value);
+		answers.get_widget_value = { ok: true, data: value };
+		answers.retry_pending_deletions = {
+			ok: true,
+			data: { busy: true, pending: 3 },
+			msg: 'Another drain holds the zz queue: nothing was done',
+		};
+		panel.first.querySelector('.button_retry').click();
+		assert.ok(await redrawn(), 'the panel is drawn again');
+		assert.ok(await until(() => said().textContent.includes('Another drain holds the zz queue')));
+		assert.isTrue(said().classList.contains('state_warning'));
+		assert.notStrictEqual(
+			getComputedStyle(said()).borderLeftWidth,
+			'0px',
+			'and the state is seen',
+		);
+	});
+
+	it("delete restore point: the refusal stands in the panel, with the server's sentence and its request (RDA-1368)", async () => {
+		const sentence = 'The restore point zz was NOT fully deleted: /srv/zz/mount could not be removed';
+		const self = new update_code();
+		Object.assign(self, { id: 'test_delete_point', caller: null, events_tokens: [] });
+		self.delete_restore_point = async () => refusal('update.failed', sentence);
+		self.refresh_consumer = async () => {};
+		const body = ui.create_dom_element({ element_type: 'div', parent: container });
+		try {
+			await delete_restore_point(self, { name: 'zz' }, body);
+			assert.include(body.textContent, sentence);
+			assert.include(body.textContent, 'req-zz1');
+		} finally {
+			body.remove();
+		}
+	});
+
+	it('the update question names the release the row names, never the bare version of a prerelease (RDA-1416)', () => {
+		const note = confirm_update_note(
+			{ version: '7.0.1', release: '7.0.1-beta.2', channel: 'prerelease' },
+			'zz-code.example.test',
+		);
+		assert.include(note, '7.0.1-beta.2');
+		assert.include(note, get_label.update_code_channel_prerelease || 'prerelease');
+		assert.include(note, 'zz-code.example.test');
+		assert.include(
+			confirm_update_note({ version: '7.0.2', channel: 'dev' }, 'zz'),
+			get_label.update_code_channel_dev || 'developer',
+		);
+		assert.notInclude(confirm_update_note({ version: '7.0.2', channel: 'master' }, 'zz'), '(');
+	});
+
+	it('serve_code: a build that ended while the list cannot be read again is not "building" (RDA-1370)', async () => {
+		const readout = {
+			is_a_code_server: true,
+			capabilities: { build_release: true },
+			code_server: {
+				ready: true,
+				checks: [],
+				source: {
+					release_ref: 'v9.9.9',
+					release_version: '9.9.9',
+					dev_ref: 'master',
+					dev_version: '9.9.10',
+					branch: 'master',
+				},
+				releases: [
+					{ channel: 'master', version: '9.9.9', file: '9.9.9.zip', bytes: 1024, stamp: 1 },
+				],
+				advertises: { for_version: '9.9.9', files: [], rungs: [] },
+			},
+		};
+		const { self, first } = await mount(serve_code, 'serve_code', readout);
+		answers.build_version_from_git_master = refusal('maintenance.action_failed', 'zz build cut');
+		answers.get_widget_value = refusal('maintenance.action_failed', 'zz list not read');
+		first.querySelector('.build_button').click();
+		const note = await until(() => first.querySelector('.readout_stale'));
+		assert.ok(note, 'the panel says the list was not read again');
+		assert.include(note.textContent, 'zz list not read', 'and why');
+		assert.isNull(first.querySelector('.building, .build_verdict'), 'nothing is being built');
+		assert.ok(self.read_error);
+	});
+
+	it('serve_ontology: enabled with an access code IS ready; CORS is only for older clients (RDA-1038)', async () => {
+		const { first } = await mount(serve_ontology, 'serve_ontology', {
+			enabled: true,
+			has_server_code: true,
+			cors_enabled: false,
+			url: 'https://zz.example.test/',
+		});
+		assert.isTrue(first.querySelector('.serve_state .dd_badge').classList.contains('pill_ok'));
+		assert.notInclude(first.querySelector('.env_sample').textContent, 'CORS');
+	});
+
+	it('system_info: a health check that fails, or never answers, reddens the panel (RDA-1369)', async () => {
+		answers.get_environment = () => Promise.reject(new Error('zz'));
+		const { host } = await mount(system_info, 'system_info', {
+			system_list: [],
+			requeriments_list: [],
+			errors: [],
+		});
+		assert.ok(await until(() => host.classList.contains('danger')));
 	});
 });
 

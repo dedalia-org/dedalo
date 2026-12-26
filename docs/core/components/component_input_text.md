@@ -55,7 +55,7 @@
 
 - Free short text the cataloguer types directly: *Title*, *Object name*, *Alternative name*, *Inventory number*, *Author note*.
 - Codes and identifiers that are literal strings rather than relations: *Signature*, *Old catalogue code*, numismatic *Legend* (`[Ac]` style bracketed text is accepted).
-- Values that need light client-side input shaping (regex `validation`), duplicate detection across the section (`unique`), or a colour value (`colorpicker` view).
+- Values that need light client-side input shaping (regex `validation`), duplicate detection in the section (`unique`), or a colour value (`colorpicker` view).
 
 **When not to use it.**
 
@@ -69,7 +69,7 @@
 
 **Value:** `array` of `strings`, or `null`.
 
-**Storage shape.** A component never touches the database; it reads and writes through its section, which stores the component data in its matrix `data` column. For `component_input_text` the persisted value is an **array of value items**, one per data entry. `value` carries the literal string and `id` is the per-item counter id; `lang` is present on every item only when the component is translatable.
+**Storage shape.** A component never touches the database; it reads and writes through its section, which stores the component data in the matrix `string` column, under the component's `tipo`. For `component_input_text` the persisted value is an **array of value items**, one per data entry. `value` carries the literal string and `id` is the per-item counter id; `lang` is the item's language, `lg-nolan` when the component is not translatable.
 
 Translatable variant (one item per language version, ids paired across languages):
 
@@ -151,8 +151,14 @@ All properties are optional and live in the ontology node `properties` JSON. Ver
 
 ### unique
 
-- **Values:** `true` | `false` (default `false`).
-- **Effect:** on input the client calls `find_equal()` — a search over the same `section_tipo` excluding the current record — and, if a duplicate value is found, shows an inline alert with a link to the matching record. It is a soft warning (cached, debounced, re-checked on activation), not a hard save block.
+- **Values:** `true` | `false` (default `false`). The shipped ontologies also write it as an object, `{"check": true, …}`; any object turns the check on and its keys are not read.
+- **Effect:** while the user types, the client looks for the same value in the other records of the section and shows an inline alert when it finds one. It is a soft warning (cached, debounced, repeated when the field is activated): it never stops a save.
+- **Two warnings:**
+    - **A record the user can open:** `find_equal()` searches the section as that user. The alert names the record and links to it.
+    - **A record the user cannot open** (a project the user does not belong to): `find_hidden_equal()` asks the server, which looks in the whole section. The alert says "Already used in a record you cannot open" and nothing else: not which record, its project or how many there are. Who may ask, and what is answered: [`check_hidden_duplicate`](../../api/classes/dd_component_input_text_api.md).
+- **What counts as the same:** the whole value, in any language. Accents are ignored; upper and lower case are not.
+- **What it means for privacy:** a user who can edit the field can find out that a value exists in a record outside their projects. Do not set `unique` on a field whose values must stay unknown to them.
+- **What it does not do:** imports and saves by other means are not checked. Do not rely on `unique` alone for a number that must not repeat.
 
 ### mandatory
 
@@ -213,13 +219,13 @@ Modes:
 
 - **edit** — read/write a real record; supports add/remove of items, `unique` and `mandatory` UI, transliteration. Opening a record in edit never writes a value: a `dato_default` is written once, when the record is created (see [Ontology authoring](../ontology/authoring.md#dato_default-a-default-is-written-when-the-record-is-created)).
 - **list / tm** — read-only listing; `tm` (Time Machine) reuses the list render. The listed value has one special case: in `tm` mode, on the users section, the root user (`section_id = -1`) resolves to `Root`.
-- **search** — builds an SQO filter input; one text input per filter, with a language-behaviour checkbox for translatable components, and the `ontology7` TLD-split special case (a pasted/typed `rsc170` splits into `rsc` + `170`). Saves are blocked in search mode. Server-side the filter is turned into SQL by `src/core/search/builders/builder_string.ts` (shared by `component_input_text`, `component_text_area` and `component_email`), dispatched from `src/core/search/conform.ts`.
+- **search** — builds an SQO filter input; one text input per filter, with a language-behaviour checkbox for translatable components, and the `ontology7` TLD-split special case (a pasted/typed `rsc170` splits into `rsc` + `170`). Nothing is saved in search mode. Server-side the filter is turned into SQL by `src/core/search/builders/builder_string.ts` (shared by `component_input_text`, `component_text_area` and `component_email`), dispatched from `src/core/search/conform.ts`.
 
 DOM (edit / default): `wrapper_component component_input_text <tipo> <mode>` -> `label`, `buttons`, `content_data` -> one or more `content_value` -> `input.input_value`.
 
 ## Import / export model
 
-**Import.** The default import format is the multi-language JSON object (lang keys -> array of strings). The TS import engine (`src/core/tools/import_data.ts`, `conformImportData()` + `VALUE_PROPERTY_MODELS`, the model-agnostic engine every literal component's import conforms through) accepts:
+**Import.** The default import format is the multi-language JSON object (lang keys -> array of strings). The import (`conformInputText` in `src/core/tools/import_conform.ts`) accepts:
 
 ```json
 {
@@ -228,14 +234,14 @@ DOM (edit / default): `wrapper_component component_input_text <tipo> <mode>` -> 
 }
 ```
 
-It also accepts a v7 item array (`[{"value":"x"}]`), a single object item (`{"value":"x"}` — wrapped automatically, `component_input_text` is a `VALUE_PROPERTY_MODELS` member), and a plain string (auto-wrapped). A cell that looks like JSON but fails to parse is rejected and reported as `IGNORED: JSON decode failed` rather than stored. Bracketed literals such as `[Ac]` (not valid JSON) are accepted as plain text. See [importing data](../../using/importing_data.md#alternative-formats-to-import-text).
+It also accepts a v7 item array (`[{"value":"x"}]`), a single object item (`{"value":"x"}` — wrapped automatically), and a plain string (auto-wrapped). A cell that opens like Dédalo data (`{"`, `[{`, `["`) or ends in `"]` but does not parse is refused and reported as `IGNORED: malformed data <cell>`; the record keeps its value. Text in brackets is plain text, brackets kept: `[Ac]`, and also a cell of bare numbers such as `[1987]` or `[12, 14]`. To import a list, quote its texts: `["1987"]`. See [importing data](../../using/importing_data.md#alternative-formats-to-import-text).
 
 **Export.** Flat display values (grid/export atoms) are produced by the generic cell resolver `resolveCellValue()` (`src/core/resolve/relation_list.ts`), consumed by `tools/tool_export/server/tool_export.ts`; it emits one leaf value per data item in the current language, falling back to `fallback_value` when the current language is empty. The exact atom-per-item / `cell_type` contract — one export atom per value item, `records_separator` as the leaf join — has not been independently verified for full parity in the TS export path; verify against `tool_export.ts` before relying on column-level details. See [exporting data](../../using/exporting_data.md).
 
 ## Notes
 
-- **Observers / observables.** `events_subscription.js` ships with no active subscriptions for this component (the handlers are commented-out examples). Observer/observable wiring, when needed, is configured in the ontology `properties` like any other component (see the index page *Observers and observables* section); the copied client, not the TS server, drives observer dispatch.
+- **Observers / observables.** `events_subscription.js` ships with no active subscriptions for this component (the handlers are commented-out examples). Observer/observable wiring, when needed, is configured in the ontology `properties` like any other component (see the index page *Observers and observables* section). An observer whose `observe` entry has a `server` block is recomputed by the engine after every write; one with only a `client` block reacts in the browser. See [Observers](../system/observers.md).
 - **Default tools.** A translatable instance exposes `tool_lang`, `tool_lang_multi`, `tool_propagate_component_data` and `tool_time_machine` in `context.tools`; the set narrows for non-translatable instances. Tools are read-only context.
-- **Security.** Saves are refused in `search` / `tm` modes and short-circuited when `save_to_database === false` (`src/core/section/record/save_component.ts`). `component_input_text` stores plain strings and is not rendered as HTML, which limits stored-XSS exposure.
+- **Security.** A save needs write permission on the component and a real record (`section_id`). The server does not look at the request's `mode`, and no key makes a save a dry run: a save sent with `mode: "tm"` or `"search"` is written. The client sends none from a search or Time Machine view. `component_input_text` stores plain strings and is not rendered as HTML, which limits stored-XSS exposure.
 - **Permissions.** Resolved via `getPermissions()` (`src/core/security/permissions.ts`; same 0 none / 1 read / 2 read+write / 3 admin scale). Read users (level 1) get the read-only `content_value`; defaults and saves require level >= 2.
 - **Related components:** [component_text_area](component_text_area.md), [component_email](component_email.md), [component_number](component_number.md), [component_date](component_date.md), [component_iri](component_iri.md), [component_dataframe](component_dataframe.md), [component_select](component_select.md), [component_portal](component_portal.md).

@@ -91,3 +91,27 @@ current caller sends.
   responses and none of them carries `children_recursive`, so no fixture's bytes
   change; the flag was inert before this change, so no gate was pinning the old
   answer.
+
+## Addendum 2026-12-23 — the expanded set is addressed by section AND id (RDA-590)
+
+Replaces "Inherited oracle behaviour" above. It was not limited to a multi-section sqo: the walk crosses
+sections (a branch of thesaurus B under a term of A), and in a search over A alone the descendant B/33
+selected the unrelated A/33. The list and its count showed it, and the multi-delete and
+`tool_propagate_component_data`, which run the same search, acted on it.
+
+**Now:** the second pass is `fixed_children_filter`, run within the roots + descendants by
+(`section_tipo`, `section_id`) (`SearchOptions.withinRecords`, server-only; one id array per section). A
+descendant outside `sqo.section_tipo` selects nothing; name its section to get it. A tree that lives in one
+section answers as before.
+
+**Gate:** `search_children_recursive_native` ("a descendant of another section": list, two sections, count,
+multi-delete).
+
+**Fixture interaction (DEC-14b):** none; no fixture carries the flag.
+
+## Addendum 2026-12-24 — a childless root answers to `fixed_children_filter` (RDA-1387)
+
+**Before:** when no matched root had a descendant, the plain search ran and the clause was dropped: a picker limited to
+terms usable in indexing listed a leaf term that is not. **After:** the clause narrows the roots as it does beside
+descendants, with the caller's pagination and `full_count`. Without the clause nothing changes. Gate:
+`search_children_recursive_native`.

@@ -44,7 +44,9 @@
  * table-level override decides before the flag (RCY-093), so without it a
  * record the plan publishes would read as a ghost — the target is listed in
  * `detail.unjudgeable`, neither its ghosts nor its missing side compared, and
- * the apply's re-check removes nothing from it.
+ * the apply's re-check removes nothing from it. A section the ontology stores
+ * in a table this version does not hold is listed there too, none of its
+ * records judged, and the rest of the scan completes (RDF-2).
  *
  * `scope` = section tipos: only records of those sections are examined
  * (markers/files keyed by them, targets that publish them). Schedule is
@@ -53,12 +55,15 @@
 
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { sql } from '../../../core/db/postgres.ts';
+import { sql, withSavepoint } from '../../../core/db/postgres.ts';
 import {
 	activityTable,
+	DECIDED_BY_RECONCILE,
+	ledgerConfirmedWithdrawals,
 	owedUnpublishClause,
 	RETRY_STAMP_KEY,
 	serviceNameOf,
+	unknownPublicationsSentence,
 } from '../../../core/diffusion_bridge/diffusion_delete.ts';
 import type { DiffusionSqlTarget } from '../../../core/diffusion_bridge/diffusion_map.ts';
 import {
@@ -71,14 +76,21 @@ import {
 	parseGlobalRowKey,
 } from '../../../core/diffusion_bridge/global_tables.ts';
 import {
+	canonicalNameOfLegacyFile,
 	diffusionFilesRoot,
+	directoriesOf,
+	type EarlierFiles,
+	legacyFlatDir,
+	listEarlierFiles,
 	MissingDiffusionFilesRootError,
 	PER_RECORD_FILE_FORMATS,
 	parsePublishedRecordFileName,
+	recordFilesToWithdraw,
 	withdrawRecordFiles,
 } from '../../../core/diffusion_bridge/published_files.ts';
 import {
 	type MatrixVerdict,
+	recordExists,
 	recordPublicationVerdicts,
 } from '../../../core/diffusion_bridge/record_verdict.ts';
 import {
@@ -90,9 +102,10 @@ import {
 } from '../../../core/diffusion_bridge/target_lock.ts';
 import { DedaloError, isDedaloError } from '../../../core/errors/index.ts';
 import { syncPathAsync } from '../../../core/files/durable_async.ts';
+import { emit } from '../../../core/log/emit.ts';
 import { assertMediaMounted } from '../../../core/media/mounted_tree.ts';
-import { getMatrixTableFromTipo } from '../../../core/ontology/resolver.ts';
-import type { ReconcileReport } from '../../../core/reconcile/registry.ts';
+import { findRecordTable, getSectionTableVerdict } from '../../../core/ontology/resolver.ts';
+import { type ReconcileReport, unjudgedUnits } from '../../../core/reconcile/registry.ts';
 import { planSectionOverride } from '../../api/publication_override.ts';
 import { getCompiledPlan } from '../../plan/cache.ts';
 import { escapeSqlIdentifier } from '../../plan/identifier.ts';
@@ -173,8 +186,11 @@ export interface PublicTierScan {
 	shared_tables: string[];
 	/**
 	 * RCZ-178: store targets whose writing element's plan does not compile (`<store>
-	 * <target> <section>: element <tipo> does not compile`) — not compared: without the
-	 * plan's override a record it publishes would read as a ghost. Fix the element.
+	 * <target> <section>: element <tipo> does not compile`) — its EXISTING records are not
+	 * compared: without the plan's override one it publishes would read as a ghost. Fix the
+	 * element. A record that does not exist is reported all the same (RDA-402).
+	 * RDF-2: also a target of a section whose declared table this version does not hold —
+	 * none of its records is compared, whatever store they are in. Fix the section's node.
 	 */
 	unjudgeable: string[];
 	/** dd1758 unpublish_pending rows still retryable. */
@@ -187,7 +203,7 @@ export interface PublicTierScan {
 
 /** Every publishable record id of one section under a plan override (the MISSING side's ground truth). */
 async function publishableIds(sectionTipo: string, override?: boolean): Promise<number[]> {
-	const table = await getMatrixTableFromTipo(sectionTipo);
+	const table = await findRecordTable(sectionTipo);
 	if (table === null) return [];
 	const rows = (await sql.unsafe(
 		`SELECT section_id FROM "${table}" WHERE section_tipo = $1 ORDER BY section_id`,
@@ -206,14 +222,47 @@ type TargetMatch = (target: DiffusionSqlTarget) => boolean | Promise<boolean>;
  * runner's gate decides by FIRST, for the targets of a section that write one
  * store target. Several elements may write it: any `true` wins (a record some
  * plan publishes there is not a ghost), all-`false` → false, otherwise none.
- * An element that does not compile makes the target UNJUDGEABLE (RCZ-178) —
- * unless another element's compiled `true` already publishes the record there.
+ * An element that does not compile makes the target UNJUDGEABLE (RCZ-178: no
+ * existing record of it is judged; an absent one still is, RDA-402) — unless another element's compiled `true` already publishes the record there.
  */
 export type OverrideLookup = (sectionTipo: string, match: TargetMatch) => Promise<OverrideVerdict>;
 
 /** RCZ-178: the writing element (tipo) whose plan does not compile — no verdict may be read. */
 export interface Unjudgeable {
 	unjudgeable: string;
+	/** The reason when it is not that element's compile error. */
+	why?: string;
+	/** The matrix cannot say which of the section's records exist: not even an absent one is judged. */
+	recordsUnreadable?: true;
+}
+
+/**
+ * RDA-523: a map that names no section (the diffusion domain is unset or matches no node, or
+ * declares nothing) knows no override: a marker of an existing record is not judged by it.
+ */
+const NO_DIFFUSION_MAP: Unjudgeable = {
+	unjudgeable: '',
+	why: 'the diffusion domain declares no published section (check DEDALO_DIFFUSION_DOMAIN)',
+};
+
+/**
+ * RDF-2: a section the ontology stores in a table outside this version's set. The scan walks
+ * every section the tier holds, so such a one is NAMED and skipped — the refusing record door
+ * (getMatrixTableFromTipo, inside recordPublicationVerdicts) would end the whole run on it.
+ */
+async function misdeclaredSection(sectionTipo: string): Promise<Unjudgeable | null> {
+	const verdict = await getSectionTableVerdict(sectionTipo);
+	if (verdict.kind === 'table') return null;
+	return {
+		unjudgeable: '',
+		why: `the section stores its records in '${verdict.name}', which is not a record table in this version (repoint or retire the section in the ontology)`,
+		recordsUnreadable: true,
+	};
+}
+
+/** Why a target is not judged, as the report says it. */
+function unjudgeableReason(verdict: Unjudgeable): string {
+	return verdict.why ?? `element ${verdict.unjudgeable} does not compile`;
 }
 
 /** The override a target is judged by, or why it cannot be judged. */
@@ -228,6 +277,9 @@ export function overrideLookup(
 	planOf: ElementPlanLookup,
 ): OverrideLookup {
 	return async (sectionTipo, match) => {
+		const misdeclared = await misdeclaredSection(sectionTipo);
+		if (misdeclared !== null) return misdeclared;
+		if (targetsBySection.size === 0) return NO_DIFFUSION_MAP;
 		const matched: DiffusionSqlTarget[] = [];
 		for (const target of targetsBySection.get(sectionTipo) ?? []) {
 			if (await match(target)) matched.push(target);
@@ -253,9 +305,21 @@ async function judgeOverrides(
 	return unjudgeable ?? combineOverrides(overrides);
 }
 
+/** The scan's override lookup: a target (`what`) it cannot judge is noted as it is answered. */
+function notedOverrides(
+	scan: PublicTierScan,
+	overrideOf: OverrideLookup,
+): (what: string, sectionTipo: string, match: TargetMatch) => Promise<OverrideVerdict> {
+	return async (what, sectionTipo, match) => {
+		const override = await overrideOf(sectionTipo, match);
+		if (isUnjudgeable(override)) noteUnjudgeable(scan, `${what} ${sectionTipo}`, override);
+		return override;
+	};
+}
+
 /** Note a target the scan did not judge (RCZ-178), once per line. */
 function noteUnjudgeable(scan: PublicTierScan, what: string, verdict: Unjudgeable): void {
-	const line = `${what}: element ${verdict.unjudgeable} does not compile`;
+	const line = `${what}: ${unjudgeableReason(verdict)}`;
 	if (!scan.unjudgeable.includes(line)) scan.unjudgeable.push(line);
 }
 
@@ -299,6 +363,32 @@ async function readdirQuiet(dir: string): Promise<string[]> {
 		if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return [];
 		throw error;
 	}
+}
+
+/** One per-record file of a target directory. */
+interface PublishedFile {
+	id: number;
+	sectionTipo: string;
+	path: string;
+	/** Written by an earlier engine, under its own name. */
+	legacy: boolean;
+}
+
+/** The per-record files of `dir` (the canonical ones and earlier engines'), record by record. */
+async function publishedFilesIn(dir: string | null, type: string): Promise<PublishedFile[]> {
+	if (dir === null) return [];
+	const files: PublishedFile[] = [];
+	for (const name of await readdirQuiet(dir)) {
+		const parsed = parsePublishedRecordFileName(type, name);
+		if (parsed === null) continue;
+		files.push({
+			id: parsed.sectionId,
+			sectionTipo: parsed.sectionTipo,
+			path: `${dir}/${name}`,
+			legacy: canonicalNameOfLegacyFile(type, name) !== null,
+		});
+	}
+	return files;
 }
 
 /**
@@ -391,9 +481,21 @@ function ghostReason(verdict: MatrixVerdict | undefined): PublicTierGhost['reaso
 			return 'unpublishable';
 		case 'unknown_section':
 			return 'unknown_section';
-		default:
+		case 'absent':
 			return 'record_absent';
+		default:
+			return null; // no verdict: nothing is removed on a guess
 	}
+}
+
+/**
+ * The verdicts of a target whose override cannot be read (RDA-402): a record that does not
+ * exist is a ghost under any plan; an existing one gets NO verdict — neither ghost nor held.
+ */
+async function absentOnly(
+	verdicts: Promise<Map<number, MatrixVerdict>>,
+): Promise<Map<number, MatrixVerdict>> {
+	return new Map([...(await verdicts)].filter(([, verdict]) => !recordExists(verdict)));
 }
 
 /** The dd1758 debt counts (pending retryable / terminal), scoped when asked. */
@@ -462,10 +564,18 @@ function skipSharedSource(
 function verdictMemo(): (
 	sectionTipo: string,
 	ids: number[],
-	override?: boolean,
+	override?: OverrideVerdict,
 ) => Promise<Map<number, MatrixVerdict>> {
 	const cache = new Map<string, Map<number, MatrixVerdict>>();
-	return async (sectionTipo, ids, override) => {
+	const read = async (
+		sectionTipo: string,
+		ids: number[],
+		override: OverrideVerdict,
+	): Promise<Map<number, MatrixVerdict>> => {
+		if (isUnjudgeable(override)) {
+			if (override.recordsUnreadable) return new Map();
+			return absentOnly(read(sectionTipo, ids, undefined));
+		}
 		const cacheKey = `${sectionTipo}|${String(override)}`;
 		const cached = cache.get(cacheKey) ?? new Map<number, MatrixVerdict>();
 		const unknown = ids.filter((id) => !cached.has(id));
@@ -476,6 +586,7 @@ function verdictMemo(): (
 		cache.set(cacheKey, cached);
 		return cached;
 	};
+	return read;
 }
 
 /** The section's publishable ids, read once per override. */
@@ -539,7 +650,10 @@ export async function scanPublicTier(
 	const verdictOf = verdictMemo();
 	const targetsBySection = await getAllSectionDiffusionTargets();
 	const planOf = options.planOf ?? elementPlanLookup();
-	const overrideOf = overrideLookup(targetsBySection, planOf);
+	const overrideOf = notedOverrides(scan, overrideLookup(targetsBySection, planOf));
+	const unknown = await unknownPublicationsSentence();
+	if (unknown !== null)
+		noteUnjudgeable(scan, 'every MariaDB and file target', { ...NO_DIFFUSION_MAP, why: unknown });
 
 	// (a) the marker store — every dbs/<db>/<table>/<key>, whatever the ontology says now.
 	const base = volumeStore(scan, 'media marker store', () => {
@@ -562,11 +676,11 @@ export async function scanPublicTier(
 					appendToGroup(byTipo, sectionTipo, Number(match[2]));
 				}
 				for (const [sectionTipo, ids] of byTipo) {
-					const override = await overrideOf(sectionTipo, writesTable(dbName, tableName));
-					if (isUnjudgeable(override)) {
-						noteUnjudgeable(scan, `marker ${dbName}|${tableName} ${sectionTipo}`, override);
-						continue;
-					}
+					const override = await overrideOf(
+						`marker ${dbName}|${tableName}`,
+						sectionTipo,
+						writesTable(dbName, tableName),
+					);
 					const verdicts = await verdictOf(sectionTipo, ids, override);
 					for (const id of ids) {
 						const reason = ghostReason(verdicts.get(id));
@@ -588,7 +702,7 @@ export async function scanPublicTier(
 	// (b) + (c) + MISSING: per section, per target the ontology declares.
 	const filesRoot = volumeStore(scan, 'published files', diffusionFilesRoot);
 	const probedDatabases = new Map<string, boolean>();
-	const scannedFileDirs = new Set<string>();
+	const shared = { inScope, readDirs: new Set<string>(), overrideOf, verdictOf };
 	for (const [sectionTipo, targets] of targetsBySection) {
 		if (inScope !== null && !inScope.has(sectionTipo)) continue;
 		const publishableOf = publishableMemo(sectionTipo);
@@ -599,89 +713,38 @@ export async function scanPublicTier(
 				const written = globalWrittenProbe(planOf, target, sectionTipo);
 				for (const table of scannableTablesOf(scan, target, sectionTipo)) {
 					const override = await overrideOf(
+						`mariadb ${target.database_name}|${table.name}`,
 						sectionTipo,
 						writesTable(target.database_name, table.name),
 					);
-					if (isUnjudgeable(override)) {
-						noteUnjudgeable(
-							scan,
-							`mariadb ${target.database_name}|${table.name} ${sectionTipo}`,
-							override,
-						);
-						continue;
-					}
+					const unjudged = isUnjudgeable(override);
 					await scanSqlTable(scan, {
 						database: target.database_name,
 						table: table.name,
 						sectionTipo,
 						global: table.global,
-						reportMissing: !table.global || (await written(table.name)),
+						reportMissing: !unjudged && (!table.global || (await written(table.name))),
 						probedDatabases,
 						poolOf,
 						verdictOf: (tipo, ids) => verdictOf(tipo, ids, override),
-						publishableOf: () => publishableOf(override),
+						publishableOf: () => (unjudged ? Promise.resolve([]) : publishableOf(override)),
 					});
 				}
 				continue;
 			}
 			if (!PER_RECORD_FILE_FORMATS.has(target.type) || filesRoot === null) continue;
-			const service = await elementServiceName(target.element_tipo);
-			if (service === null) continue; // never published (terminal on the ledger)
-			const dir = `${filesRoot}/${target.type}/${service}`;
-			const key = `${target.type}:${service}`;
-			const held = new Set<number>();
-			if (!scannedFileDirs.has(dir)) {
-				scannedFileDirs.add(dir);
-				const byTipo = new Map<string, { id: number; name: string }[]>();
-				for (const name of await readdirQuiet(dir)) {
-					const parsed = parsePublishedRecordFileName(target.type, name);
-					if (parsed === null) continue;
-					if (inScope !== null && !inScope.has(parsed.sectionTipo)) continue;
-					scan.examined.files++;
-					appendToGroup(byTipo, parsed.sectionTipo, { id: parsed.sectionId, name });
-				}
-				for (const [fileTipo, entries] of byTipo) {
-					const override = await overrideOf(fileTipo, writesFileDir(target.type, service));
-					if (isUnjudgeable(override)) {
-						noteUnjudgeable(scan, `file ${key} ${fileTipo}`, override);
-						continue;
-					}
-					const verdicts = await verdictOf(
-						fileTipo,
-						entries.map((entry) => entry.id),
-						override,
-					);
-					for (const entry of entries) {
-						if (fileTipo === sectionTipo) held.add(entry.id);
-						const reason = ghostReason(verdicts.get(entry.id));
-						if (reason === null) continue;
-						scan.ghosts.push({
-							store: 'file',
-							target: key,
-							section_tipo: fileTipo,
-							section_id: entry.id,
-							reason,
-							path: `${dir}/${entry.name}`,
-						});
-					}
-				}
-			} else {
-				for (const name of await readdirQuiet(dir)) {
-					const parsed = parsePublishedRecordFileName(target.type, name);
-					if (parsed !== null && parsed.sectionTipo === sectionTipo) held.add(parsed.sectionId);
-				}
-			}
-			const fileOverride = await overrideOf(sectionTipo, writesFileDir(target.type, service));
-			if (isUnjudgeable(fileOverride)) {
-				noteUnjudgeable(scan, `file ${key} ${sectionTipo}`, fileOverride);
-				continue;
-			}
-			for (const id of await publishableOf(fileOverride)) {
-				if (!held.has(id))
-					scan.missing.push({ target: key, section_tipo: sectionTipo, section_id: id });
-			}
+			await scanFileTarget(scan, {
+				...shared,
+				filesRoot,
+				target,
+				sectionTipo,
+				publishableOf,
+			});
 		}
 	}
+
+	// v6's files of a section no element publishes any more (RDA-1237).
+	await scanLeftoverFiles(scan, targetsBySection, { ...shared, filesRoot });
 
 	const debt = await debtCounts(inScope);
 	scan.pending_debt = debt.pending;
@@ -694,6 +757,157 @@ export async function scanPublicTier(
 			a.section_id - b.section_id,
 	);
 	return scan;
+}
+
+/** What every file target of a scan shares. */
+interface FileScan {
+	filesRoot: string;
+	inScope: ReadonlySet<string> | null;
+	/** What this scan already judged: a service directory once, v6's flat one once per section
+	 * of a service, then once for the sections no service publishes. */
+	readDirs: Set<string>;
+	overrideOf: ReturnType<typeof notedOverrides>;
+	verdictOf: ReturnType<typeof verdictMemo>;
+}
+
+/** What one file target of a section is compared with. */
+interface FileTargetScan extends FileScan {
+	target: DiffusionSqlTarget;
+	sectionTipo: string;
+	publishableOf: ReturnType<typeof publishableMemo>;
+}
+
+/** One file target of a section compared against the matrix (ghosts + missing). */
+async function scanFileTarget(scan: PublicTierScan, input: FileTargetScan): Promise<void> {
+	const { target, sectionTipo } = input;
+	const service = await elementServiceName(target.element_tipo);
+	if (service === null) return; // never published (terminal on the ledger)
+	const key = `${target.type}:${service}`;
+	const dir = `${input.filesRoot}/${target.type}/${service}`;
+	const inDir = await publishedFilesIn(dir, target.type);
+	const judged = [
+		...(firstRead(input.readDirs, dir) ? inDir : []),
+		...(await legacyFilesToJudge(input, dir)),
+	];
+	await judgePublishedFiles(scan, input, target.type, service, judged);
+
+	const override = await input.overrideOf(
+		`file ${key}`,
+		sectionTipo,
+		writesFileDir(target.type, service),
+	);
+	if (isUnjudgeable(override)) return;
+	// an earlier engine's copy is not the publication this run owes
+	const held = new Set(
+		inDir.filter((file) => file.sectionTipo === sectionTipo && !file.legacy).map((file) => file.id),
+	);
+	for (const id of await input.publishableOf(override)) {
+		if (!held.has(id))
+			scan.missing.push({ target: key, section_tipo: sectionTipo, section_id: id });
+	}
+}
+
+/** Is this the scan's first read of `key`? */
+function firstRead(readDirs: Set<string>, key: string): boolean {
+	if (readDirs.has(key)) return false;
+	readDirs.add(key);
+	return true;
+}
+
+/**
+ * v6 wrote its xml files in the directory above the service one, every element's together: the
+ * files of THIS section. Asked for each section the element publishes: once per service directory
+ * looked at the first of them only, and a withdrawn record of the others stayed public in a clean
+ * report (RDA-792).
+ */
+async function legacyFilesToJudge(input: FileTargetScan, dir: string): Promise<PublishedFile[]> {
+	const flat = legacyFlatDir(input.target.type, dir);
+	if (flat === null || !firstRead(input.readDirs, `${dir}|${input.sectionTipo}`)) return [];
+	input.readDirs.add(flatSectionKey(flat, input.sectionTipo));
+	const files = await publishedFilesIn(flat, input.target.type);
+	return files.filter((file) => file.sectionTipo === input.sectionTipo);
+}
+
+/** A section's v6 files in the flat directory were judged (by any element that publishes it). */
+function flatSectionKey(flat: string, sectionTipo: string): string {
+	return `${flat}#${sectionTipo}`;
+}
+
+/**
+ * The files no target of an examined section leads to (RDA-1237): v6's flat directory holds every
+ * section's, so those of a section no element publishes any more belong to none of the targets
+ * above; and a run scoped to such a section visits no target at all. Read through every file target
+ * the domain declares — a flat file is a ghost of the first element that shares its directory.
+ */
+async function scanLeftoverFiles(
+	scan: PublicTierScan,
+	targetsBySection: ReadonlyMap<string, readonly DiffusionSqlTarget[]>,
+	{ filesRoot, ...shared }: Omit<FileScan, 'filesRoot'> & { filesRoot: string | null },
+): Promise<void> {
+	if (filesRoot === null) return; // no files root: listed as not compared already
+	const input: FileScan = { ...shared, filesRoot };
+	for (const { type, element_tipo } of [...targetsBySection.values()].flat()) {
+		if (!PER_RECORD_FILE_FORMATS.has(type)) continue;
+		const service = await elementServiceName(element_tipo);
+		if (service === null) continue;
+		const dir = `${filesRoot}/${type}/${service}`;
+		const inDir = firstRead(input.readDirs, dir) ? await publishedFilesIn(dir, type) : [];
+		const left = [...inDir, ...(await legacyLeftovers(input, type, dir))];
+		await judgePublishedFiles(scan, input, type, service, left);
+	}
+}
+
+/** v6's flat files above `dir` whose section no target of this scan judged; read once per scan. */
+async function legacyLeftovers(
+	{ readDirs }: FileScan,
+	type: string,
+	dir: string,
+): Promise<PublishedFile[]> {
+	const flat = legacyFlatDir(type, dir);
+	if (flat === null || !firstRead(readDirs, flat)) return [];
+	const files = await publishedFilesIn(flat, type);
+	return files.filter((file) => !readDirs.has(flatSectionKey(flat, file.sectionTipo)));
+}
+
+/** The files the matrix does not back, as ghosts of the file target `<type>:<service>`. */
+async function judgePublishedFiles(
+	scan: PublicTierScan,
+	input: FileScan,
+	type: string,
+	service: string,
+	files: readonly PublishedFile[],
+): Promise<void> {
+	const key = `${type}:${service}`;
+	const bySection = new Map<string, PublishedFile[]>();
+	for (const file of files) {
+		if (input.inScope !== null && !input.inScope.has(file.sectionTipo)) continue;
+		scan.examined.files++;
+		appendToGroup(bySection, file.sectionTipo, file);
+	}
+	for (const [sectionTipo, entries] of bySection) {
+		const override = await input.overrideOf(
+			`file ${key}`,
+			sectionTipo,
+			writesFileDir(type, service),
+		);
+		const verdicts = await input.verdictOf(
+			sectionTipo,
+			entries.map((entry) => entry.id),
+			override,
+		);
+		for (const { id, path: file } of entries) {
+			const reason = ghostReason(verdicts.get(id));
+			if (reason === null) continue;
+			scan.ghosts.push({
+				store: 'file',
+				target: key,
+				section_tipo: sectionTipo,
+				section_id: id,
+				reason,
+				path: file,
+			});
+		}
+	}
 }
 
 /** A sql target's tables to compare: its own, then every global table it writes. */
@@ -867,13 +1081,19 @@ export async function unpublishGhosts(
 	const deadline = Date.now() + (options.boundMs ?? OPERATOR_FENCE_BOUND_MS);
 	const byTarget = new Map<string, PublicTierGhost[]>();
 	for (const ghost of ghosts) appendToGroup(byTarget, ghostLockKey(ghost), ghost);
-	const recheck = options.recheck ?? ghostRecheck(await getAllSectionDiffusionTargets());
+	const targetsBySection = await getAllSectionDiffusionTargets();
+	const recheck = options.recheck ?? ghostRecheck(targetsBySection);
 	for (const lockKey of [...byTarget.keys()].sort()) {
 		const group = byTarget.get(lockKey) as PublicTierGhost[];
 		// SHARED (a delete-only door): excludes a writing runner, not a record delete.
 		const fenced = await withTargetLock(
 			lockKey,
-			async () => unpublishTargetGhosts(await stillGhosts(group, recheck, outcome), outcome),
+			async () =>
+				unpublishTargetGhosts(
+					await stillGhosts(group, recheck, outcome),
+					outcome,
+					targetsBySection,
+				),
 			{
 				mode: remainingFenceBudget(deadline),
 				shared: true,
@@ -915,17 +1135,31 @@ export function ghostRecheck(
 	return async (sectionTipo, ids, ghost) => {
 		const override = await overrideOf(sectionTipo, ghostTargetMatch(ghost));
 		if (isUnjudgeable(override)) {
-			// fail closed (RCZ-178): stillGhosts reports the group in `failed`, removes nothing.
-			// An engine-authored sentence naming the element: the public message of a public
-			// code, so the report line (reportFailureText) carries it.
-			const sentence = `element ${override.unjudgeable} does not compile — its table-level override cannot be read`;
-			throw new DedaloError('diffusion.plan_compile_failed', {
-				message: sentence,
-				publicMessage: sentence,
-			});
+			// Records that do not exist are ghosts under any plan (RDA-402) — unless the matrix
+			// cannot say which exist (RDF-2).
+			if (override.recordsUnreadable) throw recheckRefusal(override);
+			const absent = await absentOnly(recordPublicationVerdicts(sectionTipo, ids));
+			if (ids.every((id) => absent.has(id))) return absent;
+			throw recheckRefusal(override);
 		}
 		return recordPublicationVerdicts(sectionTipo, ids, override);
 	};
+}
+
+/**
+ * The re-check's fail-closed answer (RCZ-178): stillGhosts reports the group in `failed` and
+ * removes nothing. An engine-authored sentence naming the element, or the section's table: the
+ * public message of a public code, so the report line (reportFailureText) carries it.
+ */
+function recheckRefusal(verdict: Unjudgeable): DedaloError {
+	const why = unjudgeableReason(verdict);
+	const sentence = verdict.recordsUnreadable
+		? why
+		: `${why} — the table-level override cannot be read`;
+	return new DedaloError('diffusion.plan_compile_failed', {
+		message: sentence,
+		publicMessage: sentence,
+	});
 }
 
 /** The store target a ghost lives in, as a target matcher. */
@@ -982,24 +1216,54 @@ function ghostLockKey(ghost: PublicTierGhost): string {
 	return sqlTargetLockKey(ghost.target.split('|')[0] as string);
 }
 
+/** What one apply answers: how many ghosts left the tier, and a line per one that did not. */
+interface ApplyOutcome {
+	removed: number;
+	failed: string[];
+}
+
 /** One target's ghosts (inside its fence). */
 async function unpublishTargetGhosts(
 	ghosts: readonly PublicTierGhost[],
-	outcome: { removed: number; failed: string[] },
+	outcome: ApplyOutcome,
+	targetsBySection: ReadonlyMap<string, readonly DiffusionSqlTarget[]>,
 ): Promise<void> {
-	// MariaDB rows: one executor call per (db|table, section), the record
-	// delete's own executor — it chunks the ids (any count: RCD-14) in one
-	// transaction and also drops the markers of the ids it removes
-	// (its own fence is re-entrant: this unit already holds the database).
-	const rowsByTarget = new Map<string, { target: PublicTierGhost; ids: number[] }>();
-	for (const ghost of ghosts) {
-		if (ghost.store !== 'mariadb') continue;
-		const key = `${ghost.target}#${ghost.section_tipo}#${ghost.global === true ? 'g' : 's'}`;
-		const entry = rowsByTarget.get(key) ?? { target: ghost, ids: [] };
-		entry.ids.push(ghost.section_id);
-		rowsByTarget.set(key, entry);
-	}
-	for (const { target, ids } of rowsByTarget.values()) {
+	const left = new Set<PublicTierGhost>(); // the ghosts whose removal is not proven
+	await removeRowGhosts(ghosts, outcome, left);
+	await removeMarkerGhosts(ghosts, outcome, left);
+	await removeFileGhosts(ghosts, outcome, left);
+	await ledgerWithdrawnGhosts(ghosts, left, targetsBySection, outcome);
+}
+
+/** The ghosts of one store, grouped by `keyOf`. */
+function ghostGroups(
+	ghosts: readonly PublicTierGhost[],
+	store: PublicTierGhost['store'],
+	keyOf: (ghost: PublicTierGhost) => string,
+): PublicTierGhost[][] {
+	const groups = new Map<string, PublicTierGhost[]>();
+	for (const ghost of ghosts) if (ghost.store === store) appendToGroup(groups, keyOf(ghost), ghost);
+	return [...groups.values()];
+}
+
+/**
+ * MariaDB rows: one executor call per (db|table, section), the record delete's own executor —
+ * it chunks the ids (any count: RCD-14) in one transaction and also drops the markers of the
+ * ids it removes (its own fence is re-entrant: this unit already holds the database).
+ */
+async function removeRowGhosts(
+	ghosts: readonly PublicTierGhost[],
+	outcome: ApplyOutcome,
+	left: Set<PublicTierGhost>,
+): Promise<void> {
+	const groups = ghostGroups(
+		ghosts,
+		'mariadb',
+		(ghost) => `${ghost.target}#${ghost.section_tipo}#${ghost.global === true ? 'g' : 's'}`,
+	);
+	for (const group of groups) {
+		const target = group[0] as PublicTierGhost;
+		const ids = group.map((ghost) => ghost.section_id);
 		const [database_name, table_name] = target.target.split('|') as [string, string];
 		// A global row is keyed `<section_tipo>_<section_id>` and carries no
 		// media markers (its source table holds them).
@@ -1013,76 +1277,166 @@ async function unpublishTargetGhosts(
 				: { database_name, table_name, section_ids: ids, section_tipo: target.section_tipo },
 		]);
 		if (result.deleted.includes(target.target)) outcome.removed += ids.length;
-		else outcome.failed.push(...result.errors);
-	}
-	// file ghosts' directories: durable ONCE per directory, after the loop (review of
-	// RCZ-046: a synchronous fsync per ghost stalled the server's one event loop)
-	const dirs = new Set<string>();
-	try {
-		for (const ghost of ghosts) await unpublishOneGhost(ghost, outcome, dirs);
-	} finally {
-		await flushGhostDirectories(dirs, outcome);
-	}
-}
-
-/** One ghost's removal (marker or file); a failure is the ghost's, never the batch's. */
-async function unpublishOneGhost(
-	ghost: PublicTierGhost,
-	outcome: { removed: number; failed: string[] },
-	dirs: Set<string>,
-): Promise<void> {
-	try {
-		if (ghost.store === 'marker') await unpublishMarkerGhost(ghost, outcome);
-		else if (ghost.store === 'file' && ghost.path !== undefined) {
-			withdrawFileGhost(ghost, ghost.path, dirs);
-			outcome.removed++;
+		else {
+			outcome.failed.push(...result.errors);
+			for (const ghost of group) left.add(ghost);
 		}
-	} catch (error) {
-		// fs/driver text (paths) goes to the log; the line carries the registered sentence (P2-23).
-		const failure = reportFailureText(error, {
-			subsystem: 'public_tier',
-			coordinates: {
-				target: ghost.target,
-				section_tipo: ghost.section_tipo,
-				section_id: ghost.section_id,
-				stage: 'unpublish_ghost',
-			},
-		});
-		outcome.failed.push(
-			`${ghost.store} ${ghost.target} ${ghost.section_tipo}_${ghost.section_id}: ${failure}`,
-		);
 	}
 }
 
-async function unpublishMarkerGhost(
-	ghost: PublicTierGhost,
-	outcome: { removed: number; failed: string[] },
+/**
+ * Marker ghosts: ONE store call per (db|table, section) — one durable flush and one union-lock
+ * window for them all, not one per marker (RDA-407). A group that fails is tried again marker
+ * by marker, so the failure stays the one ghost's.
+ */
+async function removeMarkerGhosts(
+	ghosts: readonly PublicTierGhost[],
+	outcome: ApplyOutcome,
+	left: Set<PublicTierGhost>,
 ): Promise<void> {
-	const [database_name, table_name] = ghost.target.split('|') as [string, string];
-	const applied = await applyTableState(
-		database_name,
-		table_name,
-		ghost.section_tipo,
-		[],
-		[ghost.section_id],
-	);
-	if (applied.applied === 1) outcome.removed++;
-	else
+	for (const group of ghostGroups(ghosts, 'marker', (g) => `${g.target}#${g.section_tipo}`)) {
+		if ((await withdrawMarkers(group)) === group.length) {
+			outcome.removed += group.length;
+			continue;
+		}
+		for (const ghost of group) await removeOneMarkerGhost(ghost, outcome, left);
+	}
+}
+
+/** Withdraw one group's markers: how many the store applied, null when the call failed. */
+async function withdrawMarkers(group: readonly PublicTierGhost[]): Promise<number | null> {
+	try {
+		return await applyMarkerGhosts(group);
+	} catch (error) {
+		// swallow:probe the group is retried one by one, each failure its own report line
+		emit({
+			severity: 'error',
+			subsystem: 'public_tier',
+			event: 'marker_group_not_withdrawn',
+			error,
+		});
+		return null;
+	}
+}
+
+/** The store call: how many of the group's markers it applied. */
+async function applyMarkerGhosts(group: readonly PublicTierGhost[]): Promise<number> {
+	const { target, section_tipo } = group[0] as PublicTierGhost;
+	const [database_name, table_name] = target.split('|') as [string, string];
+	const ids = group.map((ghost) => ghost.section_id);
+	return (await applyTableState(database_name, table_name, section_tipo, [], ids)).applied;
+}
+
+async function removeOneMarkerGhost(
+	ghost: PublicTierGhost,
+	outcome: ApplyOutcome,
+	left: Set<PublicTierGhost>,
+): Promise<void> {
+	const removed = await attemptGhost(ghost, outcome, async () => {
+		if ((await applyMarkerGhosts([ghost])) === 1) outcome.removed++;
+		else {
+			outcome.failed.push(`${ghostName(ghost)}: not applied`);
+			left.add(ghost);
+		}
+	});
+	if (!removed) left.add(ghost);
+}
+
+/** `<store> <target> <section>_<id>`, as a report line names a ghost. */
+function ghostName(ghost: PublicTierGhost): string {
+	return `${ghost.store} ${ghost.target} ${ghost.section_tipo}_${ghost.section_id}`;
+}
+
+/**
+ * One step of the apply: false when it failed, its line then in `outcome.failed` — one step's
+ * failure never stops the others. fs/driver text (paths) goes to the log; the line carries the
+ * registered sentence (P2-23).
+ */
+async function attempt(
+	outcome: ApplyOutcome,
+	coordinates: Record<string, string | number>,
+	lineOf: (failure: string) => string,
+	step: () => void | Promise<void>,
+): Promise<boolean> {
+	try {
+		await step();
+		return true;
+	} catch (error) {
 		outcome.failed.push(
-			`marker ${ghost.target} ${ghost.section_tipo}_${ghost.section_id}: not applied`,
+			lineOf(reportFailureText(error, { subsystem: 'public_tier', coordinates })),
 		);
+		return false;
+	}
+}
+
+/** One ghost's removal, as a step of the apply. */
+function attemptGhost(
+	ghost: PublicTierGhost,
+	outcome: ApplyOutcome,
+	step: () => void | Promise<void>,
+): Promise<boolean> {
+	const { target, section_tipo, section_id } = ghost;
+	return attempt(
+		outcome,
+		{ target, section_tipo, section_id, stage: 'unpublish_ghost' },
+		(failure) => `${ghostName(ghost)}: ${failure}`,
+		step,
+	);
+}
+
+/**
+ * File ghosts. Their directories are made durable ONCE each, after the loop (review of
+ * RCZ-046: a synchronous fsync per ghost stalled the server's one event loop). For the same
+ * reason each target directory is LISTED once for all its ghosts, and the loop gives the event
+ * loop a turn after each ghost: unlinks are synchronous, and an apply can remove tens of
+ * thousands (RDA-615).
+ */
+async function removeFileGhosts(
+	ghosts: readonly PublicTierGhost[],
+	outcome: ApplyOutcome,
+	left: Set<PublicTierGhost>,
+): Promise<void> {
+	const touched = new Map<string, PublicTierGhost[]>();
+	const listings = new Map<string, Promise<EarlierFiles>>();
+	try {
+		for (const ghost of ghosts) {
+			const filePath = ghost.path;
+			if (ghost.store !== 'file' || filePath === undefined) continue;
+			const removed = await attemptGhost(ghost, outcome, async () => {
+				const dirs = await withdrawFileGhost(ghost, filePath, listings);
+				for (const dir of dirs) appendToGroup(touched, dir, ghost);
+				outcome.removed++;
+			});
+			if (!removed) left.add(ghost);
+			await new Promise<void>((turn) => setImmediate(turn));
+		}
+	} finally {
+		await flushGhostDirectories(touched, outcome, left);
+	}
 }
 
 /**
  * RCY-090 / RCZ-046: THE file-record withdrawal rule — the directory's merged document +
  * zip still carry the record, so they go FIRST (a failure keeps the record file, so the
- * next apply repeats both); the next run re-renders them. Its directory joins `dirs`,
- * fsynced once after the loop (flushGhostDirectories).
+ * next apply repeats both); the next run re-renders them. EVERY file of the record goes, an
+ * earlier engine's too (recordFilesToWithdraw, RDA-488). Answers the directories to fsync.
  */
-function withdrawFileGhost(ghost: PublicTierGhost, filePath: string, dirs: Set<string>): void {
-	const dir = path.dirname(filePath);
-	withdrawRecordFiles(dir, ghost.target.slice(0, ghost.target.indexOf(':')), [filePath]);
-	dirs.add(dir);
+async function withdrawFileGhost(
+	ghost: PublicTierGhost,
+	filePath: string,
+	listings: Map<string, Promise<EarlierFiles>>,
+): Promise<string[]> {
+	const [type, service] = ghost.target.split(':') as [string, string];
+	const legacy = canonicalNameOfLegacyFile(type, path.basename(filePath));
+	// a v6 xml file lies in the directory above its service's
+	const parent = path.dirname(filePath);
+	const dir = type === 'xml' && legacy !== null ? path.join(parent, service) : parent;
+	const listing = listings.get(`${type}:${dir}`) ?? listEarlierFiles(dir, type);
+	listings.set(`${type}:${dir}`, listing);
+	const name = legacy ?? path.basename(filePath);
+	const files = recordFilesToWithdraw(path.join(dir, name), type, await listing);
+	withdrawRecordFiles(dir, type, files.length > 0 ? files : [filePath]);
+	return directoriesOf([filePath, ...files]);
 }
 
 /**
@@ -1091,21 +1445,82 @@ function withdrawFileGhost(ghost: PublicTierGhost, filePath: string, dirs: Set<s
  * assured) and never stops the others (review 2 of RCZ-046).
  */
 async function flushGhostDirectories(
-	dirs: ReadonlySet<string>,
-	outcome: { removed: number; failed: string[] },
+	touched: ReadonlyMap<string, readonly PublicTierGhost[]>,
+	outcome: ApplyOutcome,
+	left: Set<PublicTierGhost>,
 ): Promise<void> {
-	for (const dir of [...dirs].sort()) {
-		try {
-			await syncPathAsync(dir, true);
-		} catch (error) {
-			// The fs text goes to the log; the line names the directory and the registered sentence (P2-23).
-			const failure = reportFailureText(error, {
-				subsystem: 'public_tier',
-				coordinates: { dir, stage: 'directory_fsync' },
-			});
-			outcome.failed.push(`file ghosts: directory fsync ${dir}: ${failure}`);
-		}
+	for (const dir of [...touched.keys()].sort()) {
+		const durable = await attempt(
+			outcome,
+			{ dir, stage: 'directory_fsync' },
+			(failure) => `file ghosts: directory fsync ${dir}: ${failure}`,
+			() => syncPathAsync(dir, true),
+		);
+		if (durable) continue;
+		for (const ghost of touched.get(dir) ?? []) left.add(ghost);
 	}
+}
+
+/**
+ * RDA-522: a record this apply withdrew says so — one 'unpublished' dd1758 row per element
+ * that published it there, so the inspector stops showing it as published. Proven only by the
+ * element's own row or file: a marker or a global row alone is not the publication, and a
+ * record with any ghost left in this target is not withdrawn. Its failure is a report line:
+ * the removal stands.
+ */
+async function ledgerWithdrawnGhosts(
+	ghosts: readonly PublicTierGhost[],
+	left: ReadonlySet<PublicTierGhost>,
+	targetsBySection: ReadonlyMap<string, readonly DiffusionSqlTarget[]>,
+	outcome: ApplyOutcome,
+): Promise<void> {
+	const recordKey = (ghost: PublicTierGhost) => `${ghost.section_tipo}_${ghost.section_id}`;
+	const held = new Set([...left].map(recordKey));
+	const proven = ghosts.filter(
+		(ghost) => ghost.store !== 'marker' && ghost.global !== true && !held.has(recordKey(ghost)),
+	);
+	const groups = new Map<string, PublicTierGhost[]>();
+	for (const ghost of proven) appendToGroup(groups, `${ghost.target}#${ghost.section_tipo}`, ghost);
+	for (const group of groups.values()) {
+		const first = group[0] as PublicTierGhost;
+		await attempt(
+			outcome,
+			{ target: first.target, section_tipo: first.section_tipo, stage: 'ledger' },
+			(failure) =>
+				`${first.store} ${first.target} ${first.section_tipo}: ${group.length} withdrawal(s) not written to the publication history (${failure})`,
+			() => withSavepoint(() => ledgerGhostGroup(group, targetsBySection)),
+		);
+	}
+}
+
+/** The 'unpublished' rows of one (target, section) group, for every element publishing it there. */
+async function ledgerGhostGroup(
+	group: readonly PublicTierGhost[],
+	targetsBySection: ReadonlyMap<string, readonly DiffusionSqlTarget[]>,
+): Promise<void> {
+	const ghost = group[0] as PublicTierGhost;
+	const publishes = publishesInto(ghost);
+	const elements = new Set<string>();
+	for (const target of targetsBySection.get(ghost.section_tipo) ?? []) {
+		if (await publishes(target)) elements.add(target.element_tipo);
+	}
+	const sectionIds = [...new Set(group.map((one) => one.section_id))];
+	for (const elementTipo of elements) {
+		await ledgerConfirmedWithdrawals({
+			sectionTipo: ghost.section_tipo,
+			sectionIds,
+			elementTipo,
+			decidedBy: DECIDED_BY_RECONCILE,
+		});
+	}
+}
+
+/** The targets whose OWN table or directory the ghost lay in (never one that only shares a global). */
+function publishesInto(ghost: PublicTierGhost): TargetMatch {
+	const match = ghostTargetMatch(ghost);
+	if (ghost.store === 'file') return match;
+	return async (target) =>
+		(await match(target)) && target.table_name === ghost.target.split('|')[1];
 }
 
 /**
@@ -1132,11 +1547,14 @@ export function runPublicTierReconcile(options: {
 	return serializedOperatorRun(async () => {
 		const scan = await scanPublicTier(options.scope);
 		const drift = scan.ghosts.length + scan.missing.length;
-		if (!options.apply) return { drift, applied: 0, detail: { ...scan } };
+		const { unreachable, shared_tables, unjudgeable, missing } = scan;
+		const unjudged = unjudgedUnits({ missing, unreachable, unjudgeable, shared_tables });
+		if (!options.apply) return { drift, applied: 0, unjudged, detail: { ...scan } };
 		const applied = await unpublishGhosts(scan.ghosts);
 		return {
 			drift,
 			applied: applied.removed,
+			unjudged: { ...unjudged, ...unjudgedUnits({ failed: applied.failed }) },
 			detail: { ...scan, apply: applied },
 		};
 	});

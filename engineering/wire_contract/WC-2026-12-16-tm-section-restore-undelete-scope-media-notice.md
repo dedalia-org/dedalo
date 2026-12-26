@@ -57,6 +57,74 @@ the four audit stamps excepted), AFTER the scope verdict (out_of_scope first,
 SEC-16) and in the restore's transaction: a refusal rolls the row back and the
 record stays deleted. Wire: a non-admin undelete whose image carries a field the
 caller cannot write answers that door's `perm.*` refusal (it answered `ok:true`).
-Bulk revert's undelete is unchanged (`global_admin`). Gate:
+Bulk revert's undelete: addendum 2026-12-23 (RDA-252 / RDA-284). Gate:
 `tm_apply_value_section_write_door_native` → "an undelete asks the COMPONENT door
 for every key its image writes" (mutant: door skipped on the birth → red).
+
+## Addendum 2026-12-23 (RDA-057) — the section-info stamps are asked of nobody
+
+`bornComponentKeys` excepted only the four audit stamps, so an undelete asked write permission on the
+publication stamps of the section-info group (dd196: dd271, dd1223, dd1224, dd1225). No section owns
+them and no profile can grant them: a record that had been published was refused to everyone but root.
+The whole group is now excepted, in the single restore, the bulk revert and the restore that finds the
+record gone. Every other key is asked as before. Gates: `tm_apply_value_section_write_door_native` ("a
+PUBLISHED record is recovered…", an editor and a global administrator),
+`bulk_revert_cascade_target_scope_native` ("a published record is undeleted by the bulk revert").
+
+## Addendum 2026-12-23 — over a live record too (coordinator ruling)
+
+The same group is excepted when the whole-record restore runs over a LIVE row: a published record whose
+stamps differ from the image was refused to its own editor, while the undelete of the same record was
+accepted. One filter serves both (`record_write.ts askedComponentKeys`). Gate:
+`tm_apply_value_section_write_door_native` ("…over its live row by its editor").
+
+## Addendum 2026-12-23 (RDA-163) — the undelete reaches the handler that judges it
+
+The action's declarative gate (`apply_value`, permission `tipo`) searched the target in the caller's scope
+before the handler ran. A deleted record is in nobody's search, so every non-administrator was still
+refused `perm.out_of_scope`, and the deferral above only ever served administrators. The action now
+declares `undelete` (`tools/module.ts`): for a whole-record target (`tipo` = `section_tipo`) with no live
+row the gate asks the section level alone, and the handler judges the scope on the restored row, in its
+transaction. A live record and every component target keep the whole gate. A TM row that is missing, or is
+not this record's, answers a caller who could not see the record `perm.out_of_scope`, not that the record
+is gone; the media hold (`media.busy`) is likewise taken after the scope verdict. Gate:
+`tm_apply_value_section_write_door_native`, now driven through the action's gate and its handler.
+
+## Addendum 2026-12-23 (RDA-160) — an undelete never lowers an item counter
+
+An undelete may restore ANY whole-record row, not only the newest. Its `meta` counters are now floored at the
+highest ones the record's current-generation rows hold, so an item id retired after that image is never
+minted again (it paired the retired item's frames with the new item). Gate: `tm_section_restore` (RDA-160).
+
+## Addendum 2026-12-23 (RDA-252 / RDA-284) — the bulk revert's undelete asks the component door too
+
+The record a bulk revert undeletes is judged as the single recover's: its scope, then the write door for
+every component its image writes (level 2; the audit and section-info stamps asked of nobody), on the
+restored row, in its transaction. An administrator is asked as well: `global_admin` opens the action, the
+profile still says which fields they write. A refusal of either half is ONE entry `{ reason:
+'out_of_scope' }` — no code, no coordinates — and the record stays deleted; a unit that re-links it is
+refused with it, the same way. It was answered `failed` with the record's address and the `perm.*` code.
+`failed` is kept for a refusal of the image itself, once both halves passed. Gate:
+`bulk_revert_cascade_target_scope_native` ("a component of the image the caller may not write…").
+
+## Addendum 2026-12-23 (RDA-603) — an undelete is judged on the state the record was deleted in too
+
+Any whole-record row may be restored, and the scope was judged on the project filter inside the row the
+caller named. An editor of project A could name a row from when the record was in A and take back a
+record that had since moved to project B and been deleted there. For a caller who is not a global
+administrator, a named row that is not the record's newest one now has the newest image judged first, in
+the same transaction, and rolled back: out of scope → `perm.out_of_scope`, the record stays deleted. The
+named row is then judged as before, so both states must be in the caller's scope. Naming the newest row,
+what the deleted-records list offers, is unchanged. Gate: `tm_apply_value_section_write_door_native`
+(RDA-603).
+
+## Addendum 2026-12-23 (RDA-715, RDA-761) — what is not restorable is refused before anything is read
+
+- `apply_value` with `dry_run` on a whole record: `request.invalid_options` as before, but now before the
+  record and the row are read. For a deleted record the scope is judged inside the restore, so the refusal
+  came after the row check and told an out-of-scope caller whether a `matrix_id` was that record's.
+- `apply_value` on a component that stores no value (the registry's `derived` facet: children, index, inverse,
+  external, info) is `request.invalid_model`. It wrote the row's old locators into the live `relation` column,
+  where the inverse searches count them. `bulk_revert_process` skips such a key as `no_column`, and the tool
+  is offered on none of those components (it was hidden on `component_relation_children` alone).
+- Gate: `tm_apply_value_section_write_door_native` (RDA-715, RDA-761).

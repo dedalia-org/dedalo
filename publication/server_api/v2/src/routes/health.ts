@@ -13,10 +13,20 @@
  */
 
 import { dbNames } from '../config';
+import { HEALTH_PROBE_TIMEOUT_MS, API_VERSION as VERSION } from '../constants';
 import { dbExecute } from '../db/pool';
-import { json } from '../utils/response';
 import type { HealthResponse } from '../db/types';
-import { API_VERSION as VERSION } from '../constants';
+import { remainingRequestMs, withinShorterDeadline } from '../security/request-deadline';
+import { json } from '../utils/response';
+
+/**
+ * A database that HANGS (its host drops packets) must become `error` in the 503 map: left to the
+ * request deadline, the response race answered a 504 that names no database (RDA-541).
+ */
+function probeLimitMs(): number {
+  const remaining = remainingRequestMs();
+  return remaining === null ? HEALTH_PROBE_TIMEOUT_MS : Math.min(HEALTH_PROBE_TIMEOUT_MS, remaining / 2);
+}
 
 /** `SELECT 1` on every configured database. */
 async function probeDatabases(): Promise<{ databases: HealthResponse['databases']; allConnected: boolean }> {
@@ -29,7 +39,7 @@ async function probeDatabases(): Promise<{ databases: HealthResponse['databases'
   // operator needs to know WHICH database is down.
   await Promise.all(dbNames.map(async (db) => {
     try {
-      await dbExecute(db, 'SELECT 1', [], 'bounded');
+      await withinShorterDeadline(probeLimitMs(), () => dbExecute(db, 'SELECT 1', [], 'bounded'));
       databases[db] = 'connected';
     } catch {
       databases[db] = 'error';

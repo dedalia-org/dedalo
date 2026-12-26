@@ -20,12 +20,14 @@
  */
 
 import { existsSync, renameSync, rmSync, statSync } from 'node:fs';
-import { basename, dirname, extname } from 'node:path';
+import { basename } from 'node:path';
 import { config } from '../../../config/config.ts';
+import { untouchedPathOf } from '../../concepts/untouched_path.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { reportDegraded } from '../../errors/swallow.ts';
+import { emit } from '../../log/emit.ts';
 import { withTempSibling, writeAtomically } from '../atomic.ts';
-import { assertJobHold } from '../job_scope.ts';
+import { assertJobHold, currentJobSignal } from '../job_scope.ts';
 import { withAvSlot } from './admission.ts';
 import { resolveFaststart } from './binaries.ts';
 import { type FfmpegProfile, getFfmpegProfile } from './ffmpeg_profiles.ts';
@@ -109,8 +111,11 @@ async function runProducer(
 	// INLINE in an API handler and belongs to no lane, and for every other inline
 	// caller written after that reason was written. A permit at the door bounds
 	// all of them; a job takes its lane AND this permit, which is correct.
-	return withAvSlot('ffmpeg', () =>
-		runBinary(progress ? withProgress(argv) : argv, producerSpawnOptions(spawnOptions)),
+	return withAvSlot('ffmpeg', (signal) =>
+		runBinary(
+			progress ? withProgress(argv) : argv,
+			producerSpawnOptions({ signal, ...spawnOptions }),
+		),
 	);
 }
 
@@ -140,13 +145,23 @@ export function videoFilterArgv(profile: FfmpegProfile): string[] {
 }
 
 /**
+ * The pixel format of every video derivative: 8-bit 4:2:0, the one H.264 format every
+ * browser decodes. Without it libx264 keeps the master's — a ProRes or MPEG-2 4:2:2, or a
+ * 10-bit HEVC master, became H.264 High 4:2:2 / High 10, which a decoder limited to 8-bit
+ * 4:2:0 does not play, and the job still reported done (RDA-606). Not in PHP's recipe. In
+ * both passes: pass 2 reads pass 1's statistics.
+ */
+const DERIVATIVE_PIXEL_FORMAT = 'yuv420p';
+
+/**
  * Two-pass libx264 video encode — PASS 1 argv (PHP :766).
- * `<ffmpeg> -i <src> -an -pass 1 -vcodec .. -vb .. -s .. -g .. -vf yadif,<gamma> -f .. -loglevel error -passlogfile <log> -y /dev/null`
+ * `<ffmpeg> -i <src> -an -pass 1 -vcodec .. -vb .. -s .. -g .. -vf yadif,<gamma> -pix_fmt .. -f .. -loglevel error -passlogfile <log> -y /dev/null`
  */
 export function buildTranscodePass1Argv(
 	profile: FfmpegProfile,
 	source: string,
 	passLog: string,
+	tracks: readonly number[] = [],
 ): string[] {
 	if (profile.videoCodec === null)
 		throw new Error(`Profile ${profile.name} is audio-only, no video pass`);
@@ -154,6 +169,7 @@ export function buildTranscodePass1Argv(
 		ffmpeg(),
 		'-i',
 		source,
+		...pictureMapArgv(tracks),
 		'-an',
 		'-pass',
 		'1',
@@ -166,6 +182,8 @@ export function buildTranscodePass1Argv(
 		'-g',
 		String(profile.gop ?? 0),
 		...videoFilterArgv(profile),
+		'-pix_fmt',
+		DERIVATIVE_PIXEL_FORMAT,
 		'-f',
 		profile.force,
 		'-loglevel',
@@ -179,7 +197,8 @@ export function buildTranscodePass1Argv(
 
 /**
  * Two-pass libx264 video encode — PASS 2 argv (PHP :773-775): adds the audio
- * track and writes the temp output.
+ * track and writes the temp output. `silent`: no track of the source can be decoded, so
+ * the version is the picture alone (owner ruling M-1).
  */
 export function buildTranscodePass2Argv(
 	profile: FfmpegProfile,
@@ -187,6 +206,7 @@ export function buildTranscodePass2Argv(
 	passLog: string,
 	tempTarget: string,
 	audioCodec: string,
+	tracks: readonly number[] | 'silent' = [],
 ): string[] {
 	if (profile.videoCodec === null)
 		throw new Error(`Profile ${profile.name} is audio-only, no video pass`);
@@ -205,18 +225,13 @@ export function buildTranscodePass2Argv(
 		'-g',
 		String(profile.gop ?? 0),
 		...videoFilterArgv(profile),
+		'-pix_fmt',
+		DERIVATIVE_PIXEL_FORMAT,
 		'-f',
 		profile.force,
 		'-passlogfile',
 		passLog,
-		'-acodec',
-		audioCodec,
-		'-ar',
-		String(profile.audioRate ?? 44100),
-		'-ab',
-		profile.audioBitrate ?? '128k',
-		'-ac',
-		String(profile.audioChannels ?? 2),
+		...(tracks === 'silent' ? ['-an'] : videoAudioArgv(profile, audioCodec, tracks)),
 		// Not in PHP's recipe. Logging only — the encoded bytes are identical — but a
 		// failing pass 2 then reports its ERROR line instead of a stderr tail of
 		// banner, stream dump and per-frame stats (the pass 1 twin above).
@@ -227,13 +242,67 @@ export function buildTranscodePass2Argv(
 	];
 }
 
+/** The audio half of pass 2, the picture's mapping before it. */
+function videoAudioArgv(
+	profile: FfmpegProfile,
+	audioCodec: string,
+	tracks: readonly number[],
+): string[] {
+	return [
+		...pictureMapArgv(tracks),
+		...audioMixArgv(tracks),
+		'-acodec',
+		audioCodec,
+		'-ar',
+		String(profile.audioRate ?? 44100),
+		'-ab',
+		profile.audioBitrate ?? '128k',
+		'-ac',
+		String(profile.audioChannels ?? 2),
+	];
+}
+
+/** Keeps the sum of several tracks below full scale without touching the level of the rest. */
+const MIX_LIMITER = 'alimiter=limit=0.95:level=disabled';
+
+/**
+ * The audio of a derivative, as argv. ffmpeg picks ONE audio track by itself, so an
+ * interview filmed with a microphone per mono track lost every voice but the first, in what
+ * people hear and in what is transcribed (RDA-772): several `tracks` are mixed into one, at
+ * their own levels. `filter` is the rest of the audio chain. One track is the chosen one of
+ * several, named so the automatic pick cannot take another; none leaves the pick to ffmpeg.
+ */
+function audioMixArgv(tracks: readonly number[], filter = ''): string[] {
+	if (tracks.length < 2) {
+		const chosen = tracks.length === 0 ? [] : ['-map', `0:a:${tracks[0]}`];
+		return filter === '' ? chosen : [...chosen, '-af', filter];
+	}
+	const inputs = tracks.map((track) => `[0:a:${track}]`).join('');
+	const mix = `${inputs}amix=inputs=${tracks.length}:duration=longest:normalize=0,${MIX_LIMITER}`;
+	return ['-filter_complex', `${filter === '' ? mix : `${mix},${filter}`}[mix]`, '-map', '[mix]'];
+}
+
+/**
+ * The picture, mapped by hand when the audio is (a mapped output has no automatic pick), in
+ * BOTH passes and before the audio: the statistics file is named by the stream's position.
+ */
+function pictureMapArgv(tracks: readonly number[]): string[] {
+	return tracks.length === 0 ? [] : ['-map', '0:V:0'];
+}
+
 /** Audio-only extraction argv (PHP :710): -vn -acodec .. -ar 44100 -ab 128k -ac 2 -loglevel error. */
-export function buildAudioArgv(source: string, target: string, audioCodec: string): string[] {
+export function buildAudioArgv(
+	source: string,
+	target: string,
+	audioCodec: string,
+	tracks: readonly number[] = [],
+): string[] {
 	return [
 		ffmpeg(),
 		'-i',
 		source,
 		'-vn',
+		...audioMixArgv(tracks),
 		'-acodec',
 		audioCodec,
 		'-ar',
@@ -265,14 +334,17 @@ export function buildAudioArgv(source: string, target: string, audioCodec: strin
  * Safe to change: audio_tr is a throwaway derivative, rebuilt on demand and deleted
  * after each transcription — no stored data depends on its bytes.
  */
-export function buildAudioTrArgv(source: string, target: string): string[] {
+export function buildAudioTrArgv(
+	source: string,
+	target: string,
+	tracks: readonly number[] = [],
+): string[] {
 	return [
 		ffmpeg(),
 		'-i',
 		source,
 		'-vn',
-		'-af',
-		'highpass=f=80,loudnorm=I=-16:TP=-1.5:LRA=11',
+		...audioMixArgv(tracks, 'highpass=f=80,loudnorm=I=-16:TP=-1.5:LRA=11'),
 		'-ar',
 		'16000',
 		'-ac',
@@ -283,6 +355,27 @@ export function buildAudioTrArgv(source: string, target: string): string[] {
 		target,
 	];
 }
+
+/**
+ * The streams a remux carries: every picture, sound and subtitle track, never ffmpeg's
+ * automatic pick of ONE video and ONE audio — that dropped a bilingual interview's second
+ * language track (RCX-101, RDA-396). Data tracks are not mapped: an MP4's timecode track
+ * (`tmcd`) cannot be stream-copied into MP4 — `-map 0` fails the whole remux — and the
+ * muxer writes it again from the timecode metadata the copy keeps (RDA-370). A GoPro-like
+ * telemetry track has no such metadata: it stays in the original, which no remux touches.
+ */
+const REMUX_STREAMS: readonly string[] = [
+	'-map',
+	'0:v?',
+	'-map',
+	'0:a?',
+	'-map',
+	'0:s?',
+	'-c',
+	'copy',
+	'-map_metadata',
+	'0',
+];
 
 /** qt-faststart argv (moov-atom relocation): <qt-faststart> <src> <dst>. */
 export function buildFaststartArgv(binary: string, source: string, target: string): string[] {
@@ -305,8 +398,7 @@ export function buildMovflagsFaststartArgv(
 		'-y',
 		'-i',
 		source,
-		'-c',
-		'copy',
+		...REMUX_STREAMS,
 		'-movflags',
 		'+faststart',
 		...(format === undefined ? [] : ['-f', format]),
@@ -317,15 +409,15 @@ export function buildMovflagsFaststartArgv(
 }
 
 /**
- * Posterframe extraction argv (PHP create_posterframe :1153):
- * `<ffmpeg> -ss <tc> -i <src> -y -vframes 1 -f rawvideo -an -vcodec mjpeg -s WxH <dst>`.
+ * Posterframe extraction argv (PHP create_posterframe :1153, minus its `-s WxH`):
+ * `<ffmpeg> -ss <tc> -i <src> -y -vframes 1 -f rawvideo -an -vcodec mjpeg -vf <square> <dst>`.
+ *
+ * The frame is written at the size it is SHOWN (RDA-371). `-s` with the stored width and
+ * height stretched every upright phone video: ffmpeg has already turned the frame by the
+ * file's rotation flag when it scales. The filter also makes the pixels square, because a
+ * browser ignores a JPEG's pixel aspect (an anamorphic DV tape came out squeezed).
  */
-export function buildPosterframeArgv(
-	source: string,
-	timecode: string,
-	target: string,
-	size: { width: number; height: number },
-): string[] {
+export function buildPosterframeArgv(source: string, timecode: string, target: string): string[] {
 	// number_format(x,3) parity: 3 decimal places.
 	const tc = Number(timecode);
 	const formatted = Number.isFinite(tc) ? tc.toFixed(3) : '0.000';
@@ -343,8 +435,8 @@ export function buildPosterframeArgv(
 		'-an',
 		'-vcodec',
 		'mjpeg',
-		'-s',
-		`${size.width}x${size.height}`,
+		'-vf',
+		'scale=iw*sar:ih,setsar=1',
 		// Logging only (bytes unchanged): no metadata banner on stderr (RCY-019).
 		'-loglevel',
 		'error',
@@ -353,28 +445,11 @@ export function buildPosterframeArgv(
 }
 
 /**
- * conform_header remux argv (PHP :1374 was `-c:v copy -c:a copy`). EVERY stream
- * is kept (`-map 0 -c copy`) with the container metadata (`-map_metadata 0`):
- * without `-map 0` ffmpeg's automatic selection keeps ONE video and ONE audio
- * stream, so a bilingual interview lost its second language track and its
- * timecode track to a header fix (RCX-101). A stream the container cannot carry
- * fails the remux loudly — never a silent narrowing.
+ * conform_header remux argv (PHP :1374 was `-c:v copy -c:a copy`): every picture, sound
+ * and subtitle track plus the container metadata ({@link REMUX_STREAMS}).
  */
 export function buildConformHeaderArgv(source: string, tempTarget: string): string[] {
-	return [
-		ffmpeg(),
-		'-i',
-		source,
-		'-map',
-		'0',
-		'-c',
-		'copy',
-		'-map_metadata',
-		'0',
-		'-loglevel',
-		'error',
-		tempTarget,
-	];
+	return [ffmpeg(), '-i', source, ...REMUX_STREAMS, '-loglevel', 'error', tempTarget];
 }
 
 /** build_fragment (no watermark) argv (PHP :1281): -ss in -i src -t dur -vcodec copy -acodec copy -y dst. */
@@ -414,7 +489,7 @@ export function buildFragmentArgv(
  */
 export const PROBE_FORMAT_ENTRIES = 'format=duration:format_tags=creation_time';
 export const PROBE_STREAM_ENTRIES =
-	'stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,display_aspect_ratio,duration,channels,sample_rate:stream_disposition=attached_pic';
+	'stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,display_aspect_ratio,duration,channels,sample_rate:stream_tags=language:stream_disposition=attached_pic:stream_side_data=rotation';
 
 /** ffprobe format facts (duration, creation_time tag) as parsed JSON (PHP get_media_attributes :1585). */
 export async function probeFormat(source: string): Promise<unknown> {
@@ -460,6 +535,137 @@ export async function probeStreams(source: string): Promise<{ streams: MediaStre
 	}
 }
 
+/**
+ * The audio tracks a derivative names, as positions among the source's audio tracks: none
+ * when the source has a single one (nothing to choose, ffmpeg's own pick is that track).
+ * `silent` when it has sound and none of it can be decoded.
+ */
+async function derivativeAudioTracks(source: string): Promise<number[] | 'silent'> {
+	const split = await audioTracksOf(source);
+	const { tracks, left, language, undecodable } = split;
+	const file = basename(source);
+	if (left > 0) {
+		emit({
+			severity: 'warn',
+			subsystem: 'media',
+			event: 'audio_tracks_left_in_original',
+			fields: { file, tracks: left, other_language_than: language },
+		});
+	}
+	if (undecodable > 0) {
+		emit({
+			severity: 'warn',
+			subsystem: 'media',
+			event: 'audio_tracks_without_decoder',
+			fields: { file, tracks: undecodable, effect: 'left in the original' },
+		});
+	}
+	if (isSoundUndecodable(split)) return 'silent';
+	return tracks.length + left + undecodable > 1 ? tracks : [];
+}
+
+/** What {@link audioTracksOf} answers of a source's audio tracks. */
+export interface AudioTrackSplit {
+	/** The tracks its derivatives carry, as positions among its audio tracks. */
+	tracks: number[];
+	/** How many are left out for their language: what the upload tells the curator. */
+	left: number;
+	/** The main language: the first one a usable track declares (empty when none does). */
+	language: string;
+	/** How many this ffmpeg cannot decode. */
+	undecodable: number;
+}
+
+/** Does the source have sound, all of it out of this ffmpeg's reach? */
+export function isSoundUndecodable(split: AudioTrackSplit): boolean {
+	return split.undecodable > 0 && split.tracks.length === 0;
+}
+
+/**
+ * THE ONE RULE for the audio of a derivative: every track — the microphones of one
+ * conversation — except
+ *  - those this ffmpeg cannot decode (a phone's spatial-audio track beside its stereo one):
+ *    a track named in a filter must be decodable, or the whole encode fails (RDA-920);
+ *  - those that declare another language than the first usable track that declares one: an
+ *    interpretation of the same words, mixed in, leaves neither of them intelligible
+ *    (RDA-772). A track that declares none is always carried, first or not (RDA-1754).
+ * What is left out stays in the original.
+ */
+export async function audioTracksOf(source: string): Promise<AudioTrackSplit> {
+	return splitAudioTracks((await probeStreams(source))?.streams ?? []);
+}
+
+/** {@link audioTracksOf}, of a source already probed. */
+export async function splitAudioTracks(streams: readonly MediaStream[]): Promise<AudioTrackSplit> {
+	const audio = streams.filter((stream) => stream.codec_type === 'audio');
+	const canDecode = await audioDecoderCheck(audio);
+	const usable = audio.flatMap((stream, track) =>
+		canDecode(stream) ? [{ track, language: declaredLanguage(stream) }] : [],
+	);
+	const main = usable.find(({ language }) => language !== '')?.language ?? '';
+	const tracks = usable
+		.filter(({ language }) => language === '' || language === main)
+		.map(({ track }) => track);
+	return {
+		tracks,
+		left: usable.length - tracks.length,
+		language: main,
+		undecodable: audio.length - usable.length,
+	};
+}
+
+/** The language a stream declares, empty when it declares none. */
+function declaredLanguage(stream: MediaStream): string {
+	const declared = stream.tags?.language ?? 'und';
+	return declared === 'und' ? '' : declared;
+}
+
+/** ffprobe could not name the codec of this stream: no field, or `unknown`. */
+function isUnnamedCodec(stream: MediaStream): boolean {
+	return ['', 'none', 'unknown'].includes(stream.codec_name ?? '');
+}
+
+/**
+ * Can this ffmpeg decode a track? A codec ffprobe cannot name, never; a named one, by the
+ * binary's own table (asked only when the source has sound), or yes when that table could
+ * not be read.
+ */
+async function audioDecoderCheck(
+	audio: readonly MediaStream[],
+): Promise<(stream: MediaStream) => boolean> {
+	const undecodable = audio.length > 0 ? await undecodableCodecs() : new Set<string>();
+	return (stream) => !isUnnamedCodec(stream) && !undecodable.has(stream.codec_name ?? '');
+}
+
+/**
+ * The codecs this ffmpeg knows by name and has no decoder for (`mpegh_3d_audio`), from
+ * `ffmpeg -codecs`: one codec per line, `<6 flags> <name>`, the first flag `D` = decodable.
+ */
+async function undecodableCodecs(): Promise<Set<string>> {
+	const result = await runBinary([ffmpeg(), '-hide_banner', '-codecs'], { nice: false });
+	return new Set(
+		[...result.stdout.matchAll(/^ \.[A-Z.]{5} (\w+)/gm)].map((match) => match[1] as string),
+	);
+}
+
+/**
+ * Only QuickTime carries a track whose codec ffmpeg cannot name; copied to any other
+ * container the remux fails on it. Said before the work starts, not as an ffmpeg error.
+ */
+async function assertRemuxCarries(source: string): Promise<void> {
+	if (source.toLowerCase().endsWith('.mov')) return;
+	const streams = (await probeStreams(source))?.streams ?? [];
+	const lost = streams.find(
+		(stream) => ['audio', 'subtitle'].includes(stream.codec_type ?? '') && isUnnamedCodec(stream),
+	);
+	if (lost === undefined) return;
+	throw new DedaloError('media.unsupported_operation', {
+		message: `conform_header: ${basename(source)} has a track of an unknown codec (${lost.codec_type})`,
+		publicMessage:
+			'The headers of this file cannot be conformed: it has a sound or subtitle track in a format this server does not know, and conforming would lose it. The file was not changed.',
+	});
+}
+
 /** The stream fields the engine reads (a subset of ffprobe's stream object). */
 export interface MediaStream {
 	codec_type?: string;
@@ -473,7 +679,19 @@ export interface MediaStream {
 	duration?: string;
 	channels?: number;
 	sample_rate?: string;
+	/** The language a track declares (ISO 639-2; `und` = none). */
+	tags?: { language?: string };
 	disposition?: { attached_pic?: number };
+	/** Present only when the file carries a display matrix; degrees, any sign. */
+	side_data_list?: { rotation?: number }[];
+}
+
+/** Is the picture shown turned a quarter (a phone held upright)? Its stored W and H then swap. */
+export function isQuarterTurned(stream: Pick<MediaStream, 'side_data_list'>): boolean {
+	return (stream.side_data_list ?? []).some((entry) => {
+		const turn = Math.abs(Number(entry.rotation ?? 0)) % 180;
+		return turn > 45 && turn < 135;
+	});
 }
 
 /**
@@ -598,7 +816,6 @@ export async function createPosterframe(
 	source: string,
 	timecode: string,
 	target: string,
-	size: { width: number; height: number },
 	spawnOptions: SpawnOptions = {},
 ): Promise<boolean> {
 	// Single probe: video presence + duration (avoids a second hasVideoStream probe).
@@ -615,7 +832,7 @@ export async function createPosterframe(
 	// video's duration the timecode is unchanged.
 	const effectiveTimecode = clampTimecodeToDuration(timecode, video.duration);
 	const result = await runProducer(
-		buildPosterframeArgv(source, effectiveTimecode, target, size),
+		buildPosterframeArgv(source, effectiveTimecode, target),
 		spawnOptions,
 	);
 	assertSpawnOk(result, 'ffmpeg posterframe failed');
@@ -738,6 +955,9 @@ async function relocateThrough(
 		});
 		return true;
 	} catch (error) {
+		// A stopped job is not a failed route: tried on, it published a file with its index
+		// at the end (RDA-773).
+		currentJobSignal()?.throwIfAborted();
 		// the route rides the event tag; its cause (paths, stderr) is the log's (P2-23)
 		reportDegraded('media', route, error);
 		return undefined;
@@ -760,17 +980,18 @@ async function relocateThrough(
  * A faststart that cannot run at all is a HARD failure here (unlike a derivative
  * encode, where it degrades): relocating the atom is the entire point of the
  * operator's request, and nothing has been touched yet.
+ *
+ * `retireUntouched` takes an EARLIER `_untouched` out of the way (tools/versions.ts moves
+ * it to deleted/). It runs only once the new file is ready: called first, a remux that
+ * then failed had already moved the preserved copy (RDA-370).
  */
-export function untouchedPathOf(source: string): string {
-	const ext = extname(source); // includes the leading dot, or ''
-	return `${dirname(source)}/${basename(source, ext)}_untouched${ext}`;
-}
-
 export async function conformHeader(
 	source: string,
+	retireUntouched: (untouched: string) => void = () => {},
 	spawnOptions: SpawnOptions = {},
 ): Promise<void> {
 	const untouched = untouchedPathOf(source);
+	await assertRemuxCarries(source);
 
 	// The scratch is atomic.ts's — unique per call and extension-preserving — and
 	// its `finally` removes it whatever happens, so no failure path has to
@@ -793,8 +1014,8 @@ export async function conformHeader(
 		assertJobHold();
 		// NEVER over an earlier `_untouched` (RCX-101): rename(2) replaces its target,
 		// and that file may be the ONLY copy of the pre-conform bytes. The caller
-		// (tools/versions.ts conformHeadersCore) moves an earlier one to deleted/
-		// first; one that appeared since is refused, not overwritten.
+		// moves an earlier one away here; one that is still there is refused, not overwritten.
+		retireUntouched(untouched);
 		if (existsSync(untouched)) {
 			throw new DedaloError('media.operation_failed', {
 				message: `conform_header: ${basename(untouched)} already exists — refusing to overwrite the preserved original`,
@@ -802,6 +1023,15 @@ export async function conformHeader(
 		}
 		renameSync(source, untouched);
 		renameSync(temp, source);
+	});
+}
+
+/** The refusal of an audio-only file that could carry nothing. */
+function soundUndecodable(source: string): DedaloError {
+	return new DedaloError('media.unsupported_operation', {
+		message: `audio extraction: no audio track of ${basename(source)} can be decoded`,
+		publicMessage:
+			'The sound of this file is in a format this server cannot decode, so no audio can be made from it. The original file was not changed.',
 	});
 }
 
@@ -814,6 +1044,9 @@ export async function conformHeader(
  * in place left a truncated WAV that was then cached permanently and fed to the
  * recogniser as if it were the whole interview. A producer owns the atomicity of
  * its own output; a caller cannot be asked to remember it.
+ *
+ * A source whose sound this ffmpeg cannot decode is refused with that reason: a file of
+ * sound has nothing else to carry.
  */
 export async function extractAudio(
 	source: string,
@@ -822,11 +1055,13 @@ export async function extractAudio(
 	spawnOptions: SpawnOptions = {},
 ): Promise<void> {
 	const audioCodec = kind === 'audio_tr' ? null : await getAudioCodec();
+	const tracks = await derivativeAudioTracks(source);
+	if (tracks === 'silent') throw soundUndecodable(source);
 	await writeAtomically(target, async (temp) => {
 		const argv =
 			audioCodec === null
-				? buildAudioTrArgv(source, temp)
-				: buildAudioArgv(source, temp, audioCodec);
+				? buildAudioTrArgv(source, temp, tracks)
+				: buildAudioArgv(source, temp, audioCodec, tracks);
 		const result = await runProducer(argv, spawnOptions);
 		assertSpawnOk(result, `ffmpeg ${kind} extraction failed`);
 		assertProducedFile(temp, `ffmpeg ${kind} extraction`);
@@ -861,6 +1096,7 @@ export async function transcodeTwoPass(
 	const profile = getFfmpegProfile(settingName);
 	if (profile === null) throw new Error(`Unknown ffmpeg profile '${settingName}'`);
 	const audioCodec = await getAudioCodec();
+	const tracks = await derivativeAudioTracks(source);
 	const passLog = `${tempTarget}.passlog`;
 	// A two-pass encode is TWO full walks of the source, so each pass owns half the
 	// bar. Reporting each pass as 0..100 would run the bar to full, snap to zero,
@@ -869,12 +1105,12 @@ export async function transcodeTwoPass(
 		withProgressReader(spawnOptions, progress, index * 0.5, 0.5);
 	try {
 		const pass1 = await runProducer(
-			buildTranscodePass1Argv(profile, source, passLog),
+			buildTranscodePass1Argv(profile, source, passLog, tracks === 'silent' ? [] : tracks),
 			passOptions(0),
 		);
 		assertSpawnOk(pass1, `ffmpeg pass 1 failed (${settingName})`);
 		const pass2 = await runProducer(
-			buildTranscodePass2Argv(profile, source, passLog, tempTarget, audioCodec),
+			buildTranscodePass2Argv(profile, source, passLog, tempTarget, audioCodec, tracks),
 			passOptions(1),
 		);
 		assertSpawnOk(pass2, `ffmpeg pass 2 failed (${settingName})`);

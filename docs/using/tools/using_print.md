@@ -22,7 +22,7 @@ When *not* to use it:
 
 ## Where to find it
 
-Print is a **section toolbar** button, next to Export. It opens a full-page **document editor**. In **edit** mode it fills the template with the record you are editing; in **list** mode it prints the records matching your current filter, respecting the list's limit and offset.
+Print is a **section toolbar** button, next to Export. It opens a full-page **document editor**. In **edit** mode it fills the template with the record you are editing; in **list** mode it prints the records you have selected, or else every record of your current filter, from the first one, whatever page the list shows. One run prints at most 100 records: with more, Print says so and prints nothing, and you narrow the filter.
 
 ## Using it, step by step
 
@@ -30,7 +30,7 @@ The layout is a top-to-bottom stack of **rows**. Each row is a horizontal grid o
 
 1. Open a record (edit mode) or filter the section list (list mode), then press **Print**.
 2. From the left **palette** — the section's component list — drag a component **into a cell** to fill it. Drop a component **onto the page** to append a new row, or **onto a table cell** to add that field as a **column** of the table.
-3. For a relation, drill into it in the palette (a breadcrumb lets you step back) to reach the related fields you want to place.
+3. For a relation, drill into it in the palette (a breadcrumb lets you step back) to reach the related fields you want to place. When the relation points to several kinds of record, choose which one in the header of the list; the choice is remembered for that relation while the tool is open. Dropped into a cell or onto the page, a related field brings its relation: a table of the related records with that field as its column. This also holds for the fields of a project, reached through *Projects*, and for those of a dataframe slot; dropped as they are, *Projects* and a slot print their own value. A field picked in one kind of record prints for the rows of every other kind that has it.
 4. Use the row controls to reorder rows (▲▼), add a cell (＋), or remove a row (✕). Use the insert bar to add a new row or a spacer.
 5. Select a cell or row to open the **inspector** on the right: cell width, row gap, font, alignment, text colour, border, show-label, show-table-header, and a per-table column manager (reorder, width, rename or hide headers).
 6. Name the template and press **Guardar** (Save), or **Guardar como…** to save a copy.
@@ -40,13 +40,17 @@ The layout is a top-to-bottom stack of **rows**. Each row is a horizontal grid o
 
 | Control | What it does |
 | --- | --- |
-| Template picker + name | Load, name, save, save-as or delete a template. Templates are per user, with a public flag to share them. |
-| Page defaults | Page size (A4 / A3 / Letter), orientation and margins. |
+| Template picker + name | Load, name, save, save-as or delete a template. The list shows your own templates and the public ones. |
+| Public | Shares the template with every user who opens Print on the section. Press Save to apply it. Only the author, or a global administrator, can change, unshare or delete a shared template; anyone else can save a copy of it. A copy is always private until you share it. |
+| Page defaults | Page size (A4 / A3 / Letter), orientation and margins of the template that is loaded. **Link**, ticked when the four margins are equal, keeps them equal; untick it to change one side alone. |
 | Cell width | The fraction of the content column a cell occupies within its row. |
 | Row gap / spacer | Vertical space after a row, or a dedicated whitespace row. |
 | Style | Font family and size, alignment, text colour and border for the selected row or cell. |
 | Show label / show table header | Whether a component's label, or a table's header row, is printed. |
 | Column manager | For a table cell: reorder columns, set widths, rename or hide headers. |
+
+!!! note "Permissions"
+    To save a template, your profile needs write permission on the layout templates section (`dd25`) and on its fields for the layout (`dd625`) and the owner (`dd654`). To share it, it also needs write permission on **Public** (`dd640`). Without them, Save answers with an error and nothing is stored.
 
 ## Tips and gotchas
 
@@ -54,7 +58,13 @@ The layout is a top-to-bottom stack of **rows**. Each row is a horizontal grid o
     Design the template once against a representative record, then let every other record fill it. Because the editor and the printed output share one layout engine, the paper matches the on-screen preview page for page.
 
 !!! tip
-    A full-width table or a long transcription is simply a one-cell row. It splits across pages at its own row boundaries — tables repeat their header on each page — and everything after it reflows with no gaps.
+    A full-width table or a long transcription is simply a one-cell row. It splits across pages at its own row boundaries — tables repeat their header on each page — and everything after it reflows with no gaps. A row with several cells moves to the next page whole; when it is taller than a page, it goes on in the following ones with its cells side by side. A paragraph, a table row or an image taller than a page goes on in the same way.
+
+!!! note "Long tables"
+    A relation with very many rows is printed whole. If a column that crosses several relations prevents it, the table ends with a line that says how many rows it shows, such as `⚠ 1000 / 2400`.
+
+!!! note "A relation that could not be read"
+    When the server does not answer for a relation, the preview and the printed page show `⚠` and the name of the field where its table would be. It is not an empty relation: print the sheet again.
 
 !!! note
     Long `component_text_area` values render in edit mode inside the layout so the **full** text prints (list mode truncates text areas). The printed page is white, so component values use fixed colours rather than the interface theme.

@@ -34,16 +34,16 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { DEFAULT_PATHS, MODES, derive, type InstanceLayout, type InstanceManifest } from '../src/provision/layout';
-import { parseManifest } from '../src/provision/schema';
 import { bodyHash, hasDrifted, parseStamp } from '../src/provision/hash';
+import { DEFAULT_PATHS, derive, type InstanceLayout, type InstanceManifest, MODES } from '../src/provision/layout';
 import {
   ENGINE_FRAGMENT_KEYS,
   ENGINE_KEYS,
+  engineFragmentRenderer,
   SERVICE_TOKEN_KEY,
   TOKEN_PLACEHOLDER,
-  engineFragmentRenderer,
 } from '../src/provision/render/engine_fragment';
+import { parseManifest } from '../src/provision/schema';
 
 /* ────────────────────────────────────────────────────────────────────────────────────
  * Fixtures
@@ -255,6 +255,30 @@ describe('no secret value reaches this file', () => {
     // …and it appears only inside a comment. Nothing assigns it.
     const received = parseAsEngineWould(body);
     for (const value of Object.values(received)) expect(value).not.toBe(tokenFile);
+  });
+
+  test('the header pairs with ONE command: root reads the token, the engine user appends (RDA-871)', () => {
+    const manifest = exampleManifest({
+      engine: {
+        private_dir: '/srv/other/private',
+        group: 'dedalo-other',
+        checkout_dir: "/srv/it's here/master_dedalo",
+        bun_bin: '/srv/other/.bun/bin/bun',
+      },
+    });
+    const layout = derive(manifest);
+    const token = layout.secretPath(SERVICE_TOKEN_KEY);
+    const commands = renderFragment(manifest, layout)
+      .body.split('\n')
+      .map(line => line.replace(/^#\s*/, ''))
+      .filter(line => line.startsWith('sudo '));
+
+    expect(commands).toEqual([
+      `sudo cat ${token} | sudo -u <engine user> /srv/other/.bun/bin/bun run --cwd ` +
+        `'/srv/it'\\''s here/master_dedalo' scripts/site_builder_pair.ts ${layout.engineFragment} --token-stdin`,
+      // alone on its line: scripts/site_builder_pair.ts reads the credential's path from it
+      `sudo cat ${token}`,
+    ]);
   });
 
   test('falls back to the provisioner-owned credential path when none is declared', () => {

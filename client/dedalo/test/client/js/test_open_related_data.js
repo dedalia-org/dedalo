@@ -213,7 +213,7 @@ import {
 		radio.dispatchEvent(new Event('change', {bubbles:true}))
 	}
 	const press_open = (modal) => {
-		modal.querySelector('button.success').dispatchEvent(new MouseEvent('mouseup', {bubbles:true}))
+		modal.querySelector('button.success').click()
 	}
 
 // cleanup_modals — the dialog closes itself, but a failed assertion can leave
@@ -699,7 +699,7 @@ describe(`OPEN_RELATED_DATA`, async () => {
 					superseded_node	= modal.querySelector('.target_sections_empty.superseded')
 					error_node		= modal.querySelector('.target_sections_empty.error')
 					modal.querySelector('button.button_reload_targets')
-						.dispatchEvent(new MouseEvent('mouseup', {bubbles:true}))
+						.click()
 					await tick()
 					after_reload = modal.querySelectorAll('input[name=target_section]').length
 				}

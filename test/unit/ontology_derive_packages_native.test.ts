@@ -69,7 +69,7 @@
 
 import { afterAll, afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { deleteTldNodesExcept, readDdOntologyRow } from '../../src/core/db/dd_ontology.ts';
-import { currentCounterFloor } from '../../src/core/db/explicit_id_guard.ts';
+import { currentCounterFloor, EXPLICIT_ID_MAX_GAP } from '../../src/core/db/explicit_id_guard.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
 import { inspectOntology, rebuildOntology } from '../../src/core/ontology/ontology_state.ts';
@@ -493,6 +493,30 @@ describe('G1h: installation-made grouper records survive a grouper package updat
 		expect(parent).toBe(SCRATCH_HIERARCHY_GROUPER);
 		expect(await readDdOntologyRow(parent)).not.toBeNull();
 		expect(kinds(await inspectOntology(HIERARCHY_TYPE_TLD), 'missing')).toEqual([]);
+	});
+
+	test('RDA-1531: one far grouper reference is an error line; the other groupers and every tld are derived', async () => {
+		await thesaurusOfScratchTypology();
+		const floor = await currentCounterFloor('matrix_ontology', 'hierarchytype0');
+		const far = floor + EXPLICIT_ID_MAX_GAP + 1_000_000;
+		await seed(2, OWN, 'mistyped parent', {
+			ontology15: [{ section_tipo: 'hierarchytype0', section_id: String(far) }],
+		});
+
+		const outcome = await deriveOntologyPackages(
+			[
+				{ tld: HIERARCHY_TYPE_TLD, sectionTipo: 'hierarchytype0' } as StagedFile,
+				{ tld: OWN, sectionTipo: OWN_SECTION } as StagedFile,
+			],
+			USER_ID,
+		);
+		expect(outcome.errors).toHaveLength(1);
+		expect(outcome.errors[0]).toContain(`hierarchytype0/${far} was not made`);
+		expect(outcome.errors[0]).toContain(`${OWN_SECTION}/2`);
+		// the grouper beside it is re-made, both tlds derived, the counter where it stood
+		expect(await grouperRecordCount(HIERARCHY_TYPE_TLD, SCRATCH_HIERARCHY_TYPOLOGY)).toBe(1);
+		expect((await readDdOntologyRow(`${OWN}2`))?.term).toEqual({ 'lg-spa': 'mistyped parent' });
+		expect(await currentCounterFloor('matrix_ontology', 'hierarchytype0')).toBe(floor);
 	});
 
 	test('a root parent (ontologytype): a <tld>0 under a wiped typology keeps its grouper', async () => {

@@ -5,24 +5,21 @@
  *
  * Behavior contract (must match PHP byte-for-byte on real data):
  * - if the PLAIN text (tags stripped) fits in `length`, return input unchanged;
- * - scan tag/text pairs; tags are appended uncounted; void elements ignored
+ * - scan tag/text pairs (a tag as HTML defines it); tags are appended uncounted; void elements ignored
  *   for the open-tag stack; comments passed through;
  * - text length counts HTML entities as ONE character;
- * - cut at the last word boundary (space) unless `exact`;
+ * - cut at the last word boundary (space);
  * - append `ending` ('...') and close all still-open tags in stack order.
  *
- * DOS-01 (2026-07-28 audit): the tag patterns use `<[^>]*>`, NOT `<.+?>`/`<.*?>`.
- * The lazy dot forms backtrack catastrophically on a long run of unclosed `<`
- * (a stored CKEditor value is attacker-controllable) — a 200 KB value froze the
- * event loop ~19 s. `<[^>]*>` stops at the first `>` exactly like the lazy form
- * for well-formed markup and never backtracks — but it is still O(n²) on a run
- * of unclosed `<` (each attempt scans to the end; CodeQL #7958, 2026-10-25). So
- * the plain-length strips use the linear `stripTags` (html_text.ts) and the pair
- * scan below stays bounded by MAX_SCAN_CHARS.
+ * SAFETY (RDA-045): the pair scanner reads tags as HTML does and never hands out a
+ * tag the input ends inside, so a cut cannot fall in an attribute. The SERVED value
+ * is guaranteed by the caller, not here: component_text_area/emit.ts
+ * servedTextPreview passes it through the one sanitizer.
+ *
+ * DOS-01 (2026-07-28 audit): one forward scan, linear, over at most MAX_SCAN_CHARS.
  */
 
 import { isRegexWhitespace, trimEndRegexWhitespace } from '../../config/linear_text.ts';
-import { stripTags } from './html_text.ts';
 
 // ---------------------------------------------------------------------------
 // Tag classification without backtracking (W3 ReDoS lint, the G2 class).
@@ -30,7 +27,7 @@ import { stripTags } from './html_text.ts';
 // The PHP-ported patterns this replaces — VOID_ELEMENT_PATTERN
 // `^<(\s*.+?\/\s*|\s*(area|…|menuitem)(\s.+?)?)>$` (is), the opening-tag
 // `^<\s*([^\s>!]+).*?>$` (s) and the stack-rebuild scan
-// `<([^\s>/]+)(?:\s[^>]*)?>|<\/([^\s>]+)>` (gs) — were each quadratic on a
+// (gone: one scanner decides) — were each quadratic on a
 // run of whitespace / `<` / `<<\t` inside a stored CKEditor value, which is
 // attacker-controllable. Each function below decides the SAME match (and the
 // same captures) reading every character a bounded number of times; the
@@ -140,316 +137,177 @@ function isAngleWrapped(tag: string): boolean {
 	return tag.length >= 2 && tag.startsWith('<') && tag.endsWith('>');
 }
 
-/** One match of the stack-rebuild scan: the whole tag and the opening OR closing name. */
-export interface StackTagMatch {
-	readonly tag: string;
-	readonly openName: string | undefined;
-	readonly closeName: string | undefined;
+/** Does HTML open markup with `<` + `next`? A letter, `/`, `!` or `?`; any other `<` is text. */
+function opensMarkup(next: string): boolean {
+	return /^[a-z/!?]$/i.test(next);
+}
+
+/** The first `<` at or after `from` that opens markup (the text's end when none does). */
+function nextMarkup(text: string, from: number): number {
+	let open = text.indexOf('<', from);
+	while (open !== -1 && !opensMarkup(text.charAt(open + 1))) open = text.indexOf('<', open + 1);
+	return open === -1 ? text.length : open;
+}
+
+/** One past the last character of `end` at or after `from`, or -1. */
+function endAfter(text: string, end: string, from: number): number {
+	const at = text.indexOf(end, from);
+	return at === -1 ? -1 : at + end.length;
+}
+
+/** End of the comment at `open` (`<!--`): its own `-->`, whatever quotes or `>` it holds. */
+function commentEnd(text: string, open: number): number {
+	for (const empty of ['<!-->', '<!--->']) {
+		if (text.startsWith(empty, open)) return open + empty.length;
+	}
+	return endAfter(text, '-->', open + 4);
 }
 
 /**
- * End of a maximal run of `inRun` characters starting at `from`, memoised:
- * every start inside the last computed run ends where that run ends, so a long
- * run of `<` (each one a scan start) is walked once, not once per `<`.
+ * End of the element tag at `open`, or -1: its first `>` outside an attribute's
+ * quoted value (SEC7-040). A quote opens a value only after `=`, as in HTML — in
+ * `<p l'anvers>` it is part of a name.
  */
-function runEndCache(text: string, inRun: (char: string) => boolean): (from: number) => number {
-	let runStart = -1;
-	let runEnd = -1;
-	return (from) => {
-		if (from >= runStart && from <= runEnd) return runEnd;
-		runStart = from;
-		runEnd = from;
-		while (runEnd < text.length && inRun(text.charAt(runEnd))) runEnd += 1;
-		return runEnd;
-	};
-}
-
-/**
- * Find the unquoted closing `>` starting at `from`, memoised forward (a missing
- * `>` stays missing). Quote-aware so a `>` inside `'...'` or `"..."` attribute
- * values never terminates a tag early (SEC7-040).
- */
-function findTagClose(text: string, from: number): number {
-	let quote = '';
-	for (let i = from; i < text.length; i += 1) {
-		const ch = text.charAt(i);
-		if (quote !== '') {
-			if (ch === quote) quote = '';
-			continue;
-		}
-		if (ch === '"' || ch === "'") {
-			quote = ch;
-			continue;
-		}
-		if (ch === '>') return i;
+function elementTagEnd(text: string, open: number): number {
+	let last = '';
+	for (let at = open + 1; at < text.length; at += 1) {
+		const char = text.charAt(at);
+		if (char === '>') return at + 1;
+		if (last === '=') at = quotedValueEnd(text, at);
+		last = isRegexWhitespace(char) ? last : char;
 	}
 	return -1;
 }
 
-function nextGreaterThanCache(text: string): (from: number) => number {
-	let found = -2;
-	let searchedFrom = -1;
-	return (from) => {
-		if (found === -1 && from >= searchedFrom) return -1;
-		if (found >= from && found !== -2 && from >= searchedFrom) return found;
-		searchedFrom = from;
-		found = findTagClose(text, from);
-		return found;
-	};
+/** The closing quote of the value starting at `at` (the text's end when never closed); `at` itself when unquoted. */
+function quotedValueEnd(text: string, at: number): number {
+	const quote = text.charAt(at);
+	if (quote !== '"' && quote !== "'") return at;
+	const close = text.indexOf(quote, at + 1);
+	return close === -1 ? text.length : close;
 }
 
-/** Scanner state for {@link stackTagMatches}: the memoised runs over one text. */
-interface StackScan {
-	readonly text: string;
-	readonly openRunEnd: (from: number) => number;
-	readonly closeRunEnd: (from: number) => number;
-	readonly nextGreaterThan: (from: number) => number;
-}
-
-/** Alternative 1 at `open`: `<([^\s>/]+)(?:\s[^>]*)?>` — the match end, or -1. */
-function openingMatchEnd(scan: StackScan, open: number): number {
-	const nameEnd = scan.openRunEnd(open + 1);
-	if (nameEnd === open + 1) return -1;
-	const after = scan.text.charAt(nameEnd);
-	if (after === '>') return nameEnd + 1;
-	if (!isRegexWhitespace(after)) return -1;
-	const close = scan.nextGreaterThan(nameEnd + 1);
-	return close === -1 ? -1 : close + 1;
-}
-
-/** Alternative 2 at `open`: `<\/([^\s>]+)>` — the match end, or -1. */
-function closingMatchEnd(scan: StackScan, open: number): number {
-	if (scan.text.charAt(open + 1) !== '/') return -1;
-	const nameEnd = scan.closeRunEnd(open + 2);
-	return nameEnd > open + 2 && scan.text.charAt(nameEnd) === '>' ? nameEnd + 1 : -1;
-}
-
-/** The match at `open` (alternative 1 first, as the regex), or null. */
-function stackTagAt(scan: StackScan, open: number): StackTagMatch | null {
-	const openingEnd = openingMatchEnd(scan, open);
-	if (openingEnd !== -1) {
-		const nameEnd = scan.openRunEnd(open + 1);
-		return {
-			tag: scan.text.slice(open, openingEnd),
-			openName: scan.text.slice(open + 1, nameEnd),
-			closeName: undefined,
-		};
-	}
-	const closingEnd = closingMatchEnd(scan, open);
-	if (closingEnd === -1) return null;
-	return {
-		tag: scan.text.slice(open, closingEnd),
-		openName: undefined,
-		closeName: scan.text.slice(open + 2, closingEnd - 1),
-	};
-}
-
-/** Can `char` be part of a text run between tags (`[^<>]`)? */
-function isTextChar(char: string): boolean {
-	return char !== '<' && char !== '>';
-}
-
-/** End of the `[^<>]*` run starting at `from`. */
-function textRunEnd(text: string, from: number): number {
-	let end = from;
-	while (end < text.length && isTextChar(text.charAt(end))) end += 1;
-	return end;
+/** End of the markup at `open`, or -1 when the text ends inside it. */
+function markupEnd(text: string, open: number): number {
+	if (text.startsWith('<!--', open)) return commentEnd(text, open);
+	if (/^<\/?[a-z]/i.test(text.slice(open, open + 3))) return elementTagEnd(text, open);
+	return endAfter(text, '>', open); // `<!…>`, `<?…>`, `</ …>`: to the first `>`
 }
 
 /**
- * The (tag?, text) pairs of the retired `[...text.matchAll(/(<[^>]*>)?([^<>]*)/g)]`
- * — entry [1] the tag (undefined when absent), [2] the text run — in linear time.
- * The regex retried `[^>]*>` from every `<` of an unclosed run, each attempt
- * reading to the end: O(n²) (html_text tripwire + W3 ReDoS lint). Here the next
- * `>` is memoised. An empty match (a `<` with no `>` after it, a stray `>`)
- * still yields one empty pair and steps one character, as matchAll does.
+ * The text as (tag?, text) pairs: entry [0] the tag (undefined before the first
+ * one), [1] the text up to the next tag. A tag starts and ends where HTML starts
+ * and ends it (RDA-045): the PHP pattern `(<.+?>)?([^<>]*)` took ANY `<` for a tag,
+ * so a raw `< b '` opened a quote no browser opens and the cut fell inside the next
+ * real attribute. Joined, the pairs ARE the text — less a tag the text ends inside,
+ * which is no content: so any prefix of pairs ends in the data state. Linear: an
+ * unclosed tag ends the scan.
  */
 export function tagTextPairs(text: string): Array<[string | undefined, string]> {
+	const first = nextMarkup(text, 0);
 	const pairs: Array<[string | undefined, string]> = [];
-	const nextGreaterThan = nextGreaterThanCache(text);
-	let at = 0;
-	while (at <= text.length) {
-		const close = text.charAt(at) === '<' ? nextGreaterThan(at + 1) : -1;
-		const textStart = close === -1 ? at : close + 1;
-		const textEnd = textRunEnd(text, textStart);
-		pairs.push([
-			close === -1 ? undefined : text.slice(at, close + 1),
-			text.slice(textStart, textEnd),
-		]);
-		at = textEnd === at ? at + 1 : textEnd;
+	if (first > 0) pairs.push([undefined, text.slice(0, first)]);
+	let open = first;
+	while (open < text.length) {
+		const end = markupEnd(text, open);
+		if (end === -1) break;
+		const next = nextMarkup(text, end);
+		pairs.push([text.slice(open, end), text.slice(end, next)]);
+		open = next;
 	}
 	return pairs;
 }
 
-/**
- * Every match of the retired `/<([^\s>/]+)(?:\s[^>]*)?>|<\/([^\s>]+)>/gs`,
- * left to right, non-overlapping, in linear time.
- */
-export function* stackTagMatches(text: string): Generator<StackTagMatch> {
-	const scan: StackScan = {
-		text,
-		openRunEnd: runEndCache(
-			text,
-			(char) => char !== '>' && char !== '/' && !isRegexWhitespace(char),
-		),
-		closeRunEnd: runEndCache(text, (char) => char !== '>' && !isRegexWhitespace(char)),
-		nextGreaterThan: nextGreaterThanCache(text),
-	};
-	let open = text.indexOf('<');
-	while (open !== -1) {
-		const match = stackTagAt(scan, open);
-		if (match === null) {
-			open = text.indexOf('<', open + 1);
-			continue;
-		}
-		yield match;
-		open = text.indexOf('<', open + match.tag.length);
-	}
-}
 const ENTITY_PATTERN = /&[0-9a-z]{2,8};|&#[0-9]{1,7};|&#x[0-9a-f]{1,6};/gi;
 
-/** Map a plain-text space position back to the HTML string (quote-aware, SEC7-040). */
-function htmlSpacePosition(truncate: string, spacePosition: number): number {
-	let charCount = 0;
-	let inTag = false;
-	let quote = '';
-	for (let index = 0; index < truncate.length; index++) {
-		const char = truncate[index];
-		if (inTag) {
-			if (quote !== '') {
-				if (char === quote) quote = '';
-			} else if (char === '"' || char === "'") {
-				quote = char;
-			} else if (char === '>') {
-				inTag = false;
-			}
-			continue;
-		}
-		if (char === '<') {
-			inTag = true;
-			continue;
-		}
-		if (charCount === spacePosition) return index;
-		charCount++;
+/** What one tag does to the open-tag stack (innermost first). */
+function trackTag(openTags: string[], tag: string): void {
+	if (/^<[!?]/.test(tag) || isVoidElementTag(tag)) return;
+	const closing = /^<\/([^\s>]+)/.exec(tag)?.[1];
+	if (closing !== undefined) {
+		dropFirst(openTags, closing.toLowerCase());
+		return;
 	}
-	return 0;
+	const openingName = openingTagName(tag);
+	if (openingName !== null) openTags.unshift(openingName.toLowerCase());
 }
 
-/** Rebuild the open-tags stack from a shortened HTML prefix. */
-function rebuildOpenTags(truncate: string): string[] {
+function dropFirst(names: string[], name: string): void {
+	const position = names.indexOf(name);
+	if (position !== -1) names.splice(position, 1);
+}
+
+/** The first `left` characters of a text run, an entity counting as ONE. */
+function visiblePrefix(content: string, left: number): string {
+	let room = left;
+	let entitiesLength = 0;
+	for (const entity of content.matchAll(ENTITY_PATTERN)) {
+		if (entity.index + 1 - entitiesLength > room) break;
+		room--;
+		entitiesLength += entity[0].length;
+	}
+	return content.slice(0, Math.max(0, room + entitiesLength));
+}
+
+/** The cut text and the tags still open at the cut (innermost first). */
+interface HtmlCut {
+	html: string;
+	openTags: string[];
+}
+
+/** The first `room` visible characters of the pairs, cut at their last space when they have one. */
+function cutPairs(pairs: ReadonlyArray<[string | undefined, string]>, room: number): HtmlCut {
 	const openTags: string[] = [];
-	for (const match of stackTagMatches(truncate)) {
-		const fullTag = match.tag;
-		if (isVoidElementTag(fullTag) || fullTag.startsWith('<!--')) continue;
-		if (match.openName !== undefined) {
-			openTags.unshift(match.openName.toLowerCase());
-		} else if (match.closeName !== undefined) {
-			const position = openTags.indexOf(match.closeName.toLowerCase());
-			if (position !== -1) openTags.splice(position, 1);
-		}
+	let html = '';
+	let atSpace: HtmlCut | null = null;
+	let used = 0;
+	for (const [tag = '', content] of pairs) {
+		if (tag !== '') trackTag(openTags, tag);
+		const shown = visiblePrefix(content, room - used);
+		html += tag;
+		const space = shown.lastIndexOf(' ');
+		if (space !== -1) atSpace = { html: html + shown.slice(0, space), openTags: [...openTags] };
+		html += shown;
+		used += content.replace(ENTITY_PATTERN, ' ').length;
+		if (used >= room) break;
 	}
-	return openTags;
+	return atSpace?.html ? atSpace : { html, openTags };
 }
 
+/** Every pair, uncut, and the tags left open at its end (innermost first). */
+function wholePairs(pairs: ReadonlyArray<[string | undefined, string]>): HtmlCut {
+	const openTags: string[] = [];
+	let html = '';
+	for (const [tag = '', content] of pairs) {
+		if (tag !== '') trackTag(openTags, tag);
+		html += tag + content;
+	}
+	return { html, openTags };
+}
+
+/**
+ * DOS-01 (2026-07-28 audit): this produces a PREVIEW of at most `length` (≤220)
+ * plain characters, so the scan sees at most 16 KiB of the input — thousands of
+ * plain characters for any real markup ratio.
+ */
+const MAX_SCAN_CHARS = 16 * 1024;
+
+/**
+ * The preview of `text`. `sourceCut`: the caller already dropped the end of the source,
+ * so the preview is marked as cut even when everything left of it fits (RDA-664).
+ */
 export function truncateHtml(
 	length: number,
 	text: string,
-	considerHtml = true,
 	ending = '...',
-	exact = false,
+	sourceCut = false,
 ): string {
-	let truncate = '';
-	let openTags: string[] = [];
-
-	// DOS-01 (2026-07-28 audit): matching `<…>` against a long run of UNCLOSED
-	// `<` is O(n²) at EVERY position regardless of the tag pattern (each `<` scans
-	// forward for a `>` that never comes) — a 200 KB stored CKEditor value froze
-	// the event loop ~19 s. This produces a LIST PREVIEW of at most `length` (≤200)
-	// plain chars, so any input far larger carries no preview value: cap the raw
-	// input the scan sees. 16 KiB holds thousands of plain chars — vastly more
-	// than `length` — for any non-adversarial markup ratio, so a real preview is
-	// unchanged while the worst case is bounded to a few hundred ms.
-	const MAX_SCAN_CHARS = 16 * 1024;
-	if (text.length > MAX_SCAN_CHARS) {
-		// biome-ignore lint/style/noParameterAssign: a deliberate input clamp — every later read must see the bounded text, and a shadow variable invites using the unbounded one
-		text = text.slice(0, MAX_SCAN_CHARS);
-	}
-
-	if (considerHtml) {
-		// Whole text fits? (plain length, tags stripped)
-		if (stripTags(text).length <= length) {
-			return text;
-		}
-		// Split into (tag?, text) pairs — PHP preg_match_all('/(<.+?>)?([^<>]*)/s').
-		const lines = tagTextPairs(text);
-		let totalLength = ending.length;
-
-		for (const [tag, content] of lines) {
-			if (tag !== undefined && tag !== '') {
-				if (/^<!--.*?-->$/s.test(tag)) {
-					truncate += tag; // comments pass through
-				} else if (isVoidElementTag(tag)) {
-					truncate += tag; // void element: no stack effect
-				} else {
-					const closing = /^<\s*\/([^\s]+?)\s*>$/s.exec(tag);
-					if (closing !== null) {
-						const position = openTags.indexOf((closing[1] as string).toLowerCase());
-						if (position !== -1) openTags.splice(position, 1);
-						truncate += tag;
-					} else {
-						const openingName = openingTagName(tag);
-						if (openingName !== null) openTags.unshift(openingName.toLowerCase());
-						truncate += tag;
-					}
-				}
-			}
-			// Plain-length of this text chunk; entities count as one char.
-			const contentLength = content.replace(ENTITY_PATTERN, ' ').length;
-			if (totalLength + contentLength > length) {
-				let left = length - totalLength;
-				let entitiesLength = 0;
-				for (const entity of content.matchAll(ENTITY_PATTERN)) {
-					if ((entity.index as number) + 1 - entitiesLength <= left) {
-						left--;
-						entitiesLength += entity[0].length;
-					} else {
-						break;
-					}
-				}
-				truncate += content.slice(0, left + entitiesLength);
-				break;
-			}
-			truncate += content;
-			totalLength += contentLength;
-			if (totalLength >= length) break;
-		}
-	} else {
-		if (text.length <= length) return text;
-		truncate = text.slice(0, length - ending.length);
-	}
-
-	// Word-boundary cut.
-	if (!exact) {
-		const plainTruncate = considerHtml ? stripTags(truncate) : truncate;
-		const spacePosition = plainTruncate.lastIndexOf(' ');
-		if (spacePosition !== -1) {
-			if (considerHtml) {
-				const htmlPosition = htmlSpacePosition(truncate, spacePosition);
-				if (htmlPosition > 0) {
-					truncate = truncate.slice(0, htmlPosition);
-					openTags = rebuildOpenTags(truncate);
-				}
-			} else {
-				truncate = truncate.slice(0, spacePosition);
-			}
-		}
-	}
-
-	truncate += ending;
-	if (considerHtml) {
-		for (const tag of openTags) {
-			truncate += `</${tag}>`;
-		}
-	}
-	return truncate;
+	const pairs = tagTextPairs(text.slice(0, MAX_SCAN_CHARS));
+	const plainLength = pairs.reduce((sum, [, content]) => sum + content.length, 0);
+	const cut = sourceCut || text.length > MAX_SCAN_CHARS;
+	// The whole text fits: unchanged — less a tag it ends inside, never served open.
+	if (plainLength <= length && !cut) return wholePairs(pairs).html;
+	const { html, openTags } =
+		plainLength <= length ? wholePairs(pairs) : cutPairs(pairs, length - ending.length);
+	return html + ending + openTags.map((tag) => `</${tag}>`).join('');
 }

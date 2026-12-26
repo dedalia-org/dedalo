@@ -22,7 +22,7 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { readMatrixRecord } from '../../src/core/db/matrix.ts';
-import { sql } from '../../src/core/db/postgres.ts';
+import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { stagingDir } from '../../src/core/media/ingest/add_file.ts';
 import { cropCoinPair } from '../../src/core/media/tools/crop_coin_pair.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
@@ -38,6 +38,12 @@ import {
 	registerFileProcessor,
 } from '../../src/core/tools/import_files_match.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
+import {
+	type ImportFileOps,
+	type ImportRunConfig,
+	type ImportRunState,
+	planImportHost,
+} from '../../tools/tool_import_files/server/import_files_plan.ts';
 import {
 	buildMultiMatchCopyPlan,
 	destinationSectionIdFor,
@@ -228,6 +234,48 @@ describe('ddo_map pure logic (no DB)', () => {
 		]);
 		expect(buildMultiMatchCopyPlan([], 'a.jpg', 'a.jpg')).toEqual([]);
 	});
+});
+
+describe('the filename addresses the host record, whatever the format (RDA-943)', () => {
+	const ID = 987673;
+	const plan = async (nameMode: string, names: string[]) => {
+		const addressed: number[] = [];
+		const created: (number | undefined)[] = [];
+		const ops = {
+			assertRecord: async (_section: string, id: number) => void addressed.push(id),
+			assertHeadroom: async (_section: string, id: number) => void addressed.push(id),
+			createHost: async (_section: string, id: number | undefined) => {
+				created.push(id);
+				return ID;
+			},
+		} as unknown as ImportFileOps;
+		const cfg = {
+			sectionTipo: 'test3',
+			ddoMap: [],
+			importMode: 'section',
+			nameMode,
+		} as unknown as ImportRunConfig;
+		const state = { errors: [], namedGroups: new Map() } as unknown as ImportRunState;
+		for (const name of names) {
+			const host = await planImportHost(cfg, state, ops, name, undefined);
+			if (host?.kind === 'planned') {
+				const id = await withTransaction(() => host.create(null, () => {}));
+				host.committed(id);
+			}
+		}
+		return { addressed: [...new Set(addressed)], created };
+	};
+
+	for (const extension of ['mov', 'mp4', 'mp3']) {
+		test(`.${extension}: the id prefix names the record; one base name is one record`, async () => {
+			expect(await plan('enumerate', [`${ID}-interview.${extension}`])).toEqual({
+				addressed: [ID],
+				created: [ID],
+			});
+			const named = await plan('named', [`talk-A.${extension}`, `talk-B.${extension}`]);
+			expect(named).toEqual({ addressed: [ID], created: [undefined] });
+		});
+	}
 });
 
 describe('tool_import_files module', () => {

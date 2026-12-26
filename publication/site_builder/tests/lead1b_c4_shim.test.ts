@@ -18,10 +18,10 @@
 
 import { afterEach, describe, expect, test } from 'bun:test';
 import { chmodSync, existsSync, realpathSync } from 'node:fs';
-import { createServer, type Socket, connect as netConnect } from 'node:net';
+import { createServer, connect as netConnect, type Socket } from 'node:net';
 import { join } from 'node:path';
 import { contractModule, shortScratch, sweepScratch } from './support/lead1b_contract';
-import { frame, json, WireReader, type WireFrame } from './support/lead1b_host';
+import { frame, json, type WireFrame, WireReader } from './support/lead1b_host';
 
 afterEach(sweepScratch);
 
@@ -136,6 +136,17 @@ describe('G7 — the shim relays, and cannot be lied to', () => {
       x: 3,
       code: 3,
     });
+  });
+
+  test('a program that is not there is said to the daemon, as output before the exit', async () => {
+    const run = await startShim(shortScratch('wd'));
+    await waitForFrames(run, 1);
+    run.daemon.write(frame('S', specFor(['zz-no-such-program'])));
+    const code = await run.exit;
+    await run.closed.catch(() => {});
+    const said = Buffer.concat(run.frames.filter(each => each.type === 'E').map(each => each.payload)).toString('utf8');
+    expect({ code, types: run.frames.map(each => each.type) }).toEqual({ code: 127, types: ['H', 'E', 'X'] });
+    expect(said).toContain("cannot run 'zz-no-such-program'");
   });
 
   for (const [what, patch, door, own, expected] of [
@@ -291,7 +302,11 @@ describe('G7 — the X frame survives the shim’s own exit, over a REAL socket 
         },
         stdio: [fd as number, fd as number, 'ignore'],
       });
-      const code = await new Promise<number | null>(resolveExit => child.once('close', exitCode => resolveExit(exitCode)));
+      // the signal or the spawn error, when there is no code: a shim killed before its first line says by what
+      let spawnError: unknown = null;
+      child.once('error', error => { spawnError = error; });
+      const code = await new Promise<number | string | null>(resolveExit =>
+        child.once('close', (exitCode, signal) => resolveExit(exitCode ?? `${signal ?? 'no signal'} ${String(spawnError ?? '')}`)));
       // Only the shim held the unit's end from here: dropping this process's copy is its EOF.
       unitEnd.destroy();
       await Promise.race([closed, new Promise(resolveLate => setTimeout(resolveLate, 5_000))]);

@@ -1,5 +1,5 @@
 // @license magnet:?xt=urn:btih:0b31508aeb0634b347b8270c7bee4d411b5d4109&dn=agpl-3.0.txt AGPL-3.0
-/*global it, describe, assert */
+/*global it, describe, assert, page_globals */
 /*eslint no-undef: "error"*/
 'use strict';
 
@@ -20,7 +20,7 @@
  * plus the result pane (`render_rdf_payload`), driven with payload literals.
  */
 
-import {render_component_dato, render_rdf_payload} from '../../../tools/tool_import_rdf/js/render_tool_import_rdf.js'
+import {render_component_dato, render_default_lang, render_rdf_payload} from '../../../tools/tool_import_rdf/js/render_tool_import_rdf.js'
 import {tool_import_rdf} from '../../../tools/tool_import_rdf/js/tool_import_rdf.js'
 
 
@@ -61,6 +61,40 @@ describe('TOOL_IMPORT_RDF CLIENT TEST', function() {
 		assert.equal(typeof tool_import_rdf.prototype.init, 'function', 'expected init defined')
 		assert.equal(typeof tool_import_rdf.prototype.build, 'function', 'expected build defined')
 		assert.equal(typeof tool_import_rdf.prototype.get_rdf_data, 'function', 'expected get_rdf_data defined')
+	})
+
+	it('the language selector shows the DATA language, out of the data languages (RDA-916)', function() {
+		const names = ['dedalo_data_lang', 'dedalo_data_langs', 'dedalo_application_lang']
+		const before = names.map((name) => page_globals[name])
+		page_globals.dedalo_application_lang = 'lg-eng'
+		page_globals.dedalo_data_lang = 'lg-spa'
+		page_globals.dedalo_data_langs = [{value : 'lg-eng', label : 'English'}, {value : 'lg-spa', label : 'Spanish'}, {value : 'lg-lat', label : 'Latin'}]
+		try {
+			const select = render_default_lang({get_tool_label : () => null}, document.createElement('div'))
+			assert.equal(select.value, 'lg-spa', 'the language the server would write untagged texts in')
+			assert.deepEqual([...select.options].map((option) => option.value), ['lg-eng', 'lg-spa', 'lg-lat'])
+		} finally {
+			names.forEach((name, i) => { page_globals[name] = before[i] })
+		}
+	})
+
+	it('get_rdf_data posts the language the form shows (RDA-916)', async function() {
+		const original_fetch = window.fetch
+		let posted = null
+		window.fetch = async (url, init) => {
+			posted = JSON.parse(init.body)
+			return new Response(JSON.stringify({ok : true, request_id : 'zz-req', data : {}}), {status : 200, headers : {'content-type' : 'application/json'}})
+		}
+		try {
+			const instance = new tool_import_rdf()
+			instance.model = 'tool_import_rdf'
+			instance.caller = {section_tipo : 'test3', section_id : 1}
+			instance.main_element = {tipo : 'test140'}
+			await instance.get_rdf_data('test1', ['https://ld.test/id/lang'], 'lg-spa')
+		} finally {
+			window.fetch = original_fetch
+		}
+		assert.equal(posted.options.data_lang, 'lg-spa')
 	})
 
 	// The result pane, driven with the payload shapes get_rdf_data answers

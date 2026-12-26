@@ -58,8 +58,8 @@ import { updateMatrixRecord } from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
 import {
-	addBabelNotransTags,
 	BABEL_INVALID_RESPONSES,
+	__test as babel,
 	decodeBabelEntities,
 	sanitizeBabelResult,
 } from '../../src/core/tools/babel.ts';
@@ -155,6 +155,8 @@ const MARKS = {
 	referenceIn: '[reference-n-5-ref-data:{"section_tipo":"test370"}:data]',
 	referenceOut: '[/reference-n-5-ref-data:{"section_tipo":"test370"}:data]',
 } as const;
+
+const { addBabelNotransTags } = babel;
 
 describe('addBabelNotransTags (PHP TR::addBabelTagsOnTheFly)', () => {
 	for (const [name, mark] of Object.entries(MARKS)) {
@@ -300,6 +302,83 @@ describe('sanitizeBabelResult (PHP strip_tags allowlist)', () => {
 	});
 });
 
+describe('a literal `<` survives the round trip, in both text formats (RDA-905)', () => {
+	/** Services differ in how they encode their answer; none of it may reach the value. */
+	const SERVICES: Record<string, (posted: string) => string> = {
+		'returns the text as sent': (posted) => posted,
+		'encodes its answer again': toEntities,
+		'encodes its answer again, tags included': (posted) =>
+			toEntities(posted).replace(/</g, '&lt;').replace(/>/g, '&gt;'),
+		'encodes accents as named entities': (posted) => posted.replaceAll('ñ', '&ntilde;'),
+	};
+	const VALUES: { format: 'html' | 'text'; text: string }[] = [
+		{ format: 'html', text: '<p>Coin of weight &lt;5 g, very worn.</p><p>Found in 1932.</p>' },
+		{ format: 'html', text: '<p>&lt;unknown mint&gt; &amp; a &lt;b&gt; mark, España</p>' },
+		{ format: 'html', text: `<p>${MARKS.tc} dated &lt;1900 ${MARKS.person}</p>` },
+		{ format: 'html', text: 'weight &lt;5 g' },
+		{ format: 'text', text: 'Silver coin, weight <5 g, very worn. Found in 1932.' },
+		{ format: 'text', text: 'Coin <unknown mint> & <b> "1932", l\'any, España' },
+		{ format: 'text', text: 'IMP C<AES>AR <!-- x --> a < b' },
+	];
+	for (const [service, respond] of Object.entries(SERVICES)) {
+		for (const { format, text } of VALUES) {
+			test(`${format}, a service that ${service}: ${text.slice(0, 40)}`, async () => {
+				stubBabel(respond);
+				const out = await babelProvider({
+					uri: URI,
+					key: 'k',
+					sourceLang: 'lg-spa',
+					targetLang: 'lg-eng',
+					text,
+					format,
+				});
+				expect(out).toMatchObject({ ok: true, text });
+			});
+		}
+	}
+
+	test('a service that decodes its answer: plain characters stay characters', async () => {
+		const decoded = (posted: string): string =>
+			posted.replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
+		stubBabel(decoded);
+		const text = 'weight <5 g <b> <unknown mint>';
+		const request = { uri: URI, key: 'k', sourceLang: 'lg-spa', targetLang: 'lg-eng' };
+		expect(await babelProvider({ ...request, text, format: 'text' })).toMatchObject({ text });
+		const html = '<p>weight &lt;5 g &lt;b> &lt;unknown mint></p>';
+		expect(await babelProvider({ ...request, text: html })).toMatchObject({ text: html });
+	});
+
+	test('the Word markup of an old record is removed, never stored as visible text', async () => {
+		stubBabel((posted) => posted);
+		const request = { uri: URI, key: 'k', sourceLang: 'lg-spa', targetLang: 'lg-eng' };
+		const text =
+			'<!--[if gte mso 9]><xml><w:View>Normal</w:View></xml><![endif]--><?xml:namespace prefix = o ns = "x" />' +
+			'<p><![if !supportLists]>1.<![endif]> <st1:place w:st="on">Roma</st1:place> &lt;5 g<o:p></o:p></p>';
+		expect(await babelProvider({ ...request, text })).toMatchObject({
+			ok: true,
+			text: '<p>1. Roma &lt;5 g</p>',
+		});
+	});
+
+	test('a service that drops the wrappers: escaped characters stay as the curator typed them', async () => {
+		stubBabel((posted) => posted.replace(/<\/?apertium-notrans>/g, ''));
+		const request = { uri: URI, key: 'k', sourceLang: 'lg-spa', targetLang: 'lg-eng' };
+		const text = `${MARKS.tc} a literal &nbsp; and <5 g`;
+		expect(await babelProvider({ ...request, text, format: 'text' })).toMatchObject({ text });
+		const html = `${MARKS.tc} a literal &amp;nbsp; and &lt;5 g`;
+		expect(await babelProvider({ ...request, text: html })).toMatchObject({ text: html });
+	});
+
+	test('an element the engine invented is still removed, a very long run of `<` is linear', () => {
+		expect(sanitizeBabelResult('uno <span class="x">dos</span>', 'text')).toBe('uno dos');
+		const run = '<'.repeat(200_000);
+		const start = performance.now();
+		expect(sanitizeBabelResult(run, 'text')).toBe(run);
+		expect(sanitizeBabelResult(`${run}>`, 'text')).toBe(`${run}>`);
+		expect(performance.now() - start).toBeLessThan(400);
+	});
+});
+
 describe('babelProvider — the round trip', () => {
 	test('POSTs every Dédalo mark wrapped, never bare', async () => {
 		stubBabel(fakeApertium);
@@ -432,6 +511,27 @@ describe('translateAndWrite — a provider error is NEVER persisted', () => {
 		expect(outcome.msg).toContain('Error: Mode');
 		expect(await storedItems(ERROR_ID)).toEqual([{ id: 1, lang: 'lg-eng', value: 'the retreat' }]);
 		expect(await timeMachineRows(ERROR_ID)).toBe(0);
+	});
+});
+
+describe('translateAndWrite — a plain-text model keeps its characters (RDA-905)', () => {
+	test('`<5 g`, `&` and `<unknown mint>` are stored as typed', async () => {
+		const value = 'weight <5 g & <unknown mint>, worn';
+		await seed(ERROR_ID, [{ id: 1, lang: 'lg-eng', value }]);
+		stubBabel((posted) => posted);
+		const outcome = await translateAndWrite(
+			await superuserTranslationGrant(SECTION_TIPO, COMPONENT_TIPO, ERROR_ID),
+			{
+				model: MODEL,
+				sourceLang: 'lg-eng',
+				targetLang: 'lg-spa',
+				provider: babelProvider,
+				uri: URI,
+				key: 'k',
+			},
+		);
+		expect(outcome.ok).toBe(true);
+		expect(await storedItems(ERROR_ID)).toContainEqual({ id: 1, lang: 'lg-spa', value });
 	});
 });
 

@@ -1,5 +1,5 @@
 // @license magnet:?xt=urn:btih:0b31508aeb0634b347b8270c7bee4d411b5d4109&dn=agpl-3.0.txt AGPL-3.0
-/*global SHOW_DEBUG */
+/*global SHOW_DEBUG, get_label */
 /*eslint no-undef: "error"*/
 
 
@@ -40,9 +40,11 @@
 *   fetch_section_terms   — batch-resolve display terms via the API
 *   apply_section_terms   — apply server-returned terms to graph node labels
 *   fetch_node_relations  — lazily expand a node's outgoing edges
+*   fetch_more_relations  — next page of a relation field ("N more" node)
 *   upgrade_fallback_labels — upgrade provisional node labels in bulk
 *   parse_relation_list_response — parse relation_list API response into graph objects
 *   fetch_inverse_relations — fetch records that point *to* the root record
+*   next_inverse_page     — what is loaded, the total and whether more may exist
 */
 
 // imports
@@ -342,6 +344,36 @@ export const is_fallback_label = function(label, section_tipo) {
 
 
 /**
+* RELATION_ITEMS
+* The data items of a record that hold relations, each with its model and label.
+*
+* @param {Object} datum - Dédalo datum `{ context, data }`
+* @param {string} section_tipo - section of the record
+* @param {string|number} section_id - the record
+* @param {Object} model_map - from build_model_map(datum)
+* @returns {Array} `[{ item, model, label }]`
+*/
+const relation_items = function(datum, section_tipo, section_id, model_map) {
+
+	const items = []
+	for (const item of datum?.data || []) {
+		// only components belonging to the record itself
+		if (item.section_tipo!==section_tipo || String(item.section_id)!==String(section_id)) {
+			continue
+		}
+		const ctx	= model_map[item.section_tipo + '_' + item.tipo]
+		const model	= ctx?.model || item.debug_model || ''
+		if (RELATION_MODELS.includes(model)) {
+			items.push({ item, model, label : ctx?.label || item.debug_label || item.tipo })
+		}
+	}
+
+	return items
+}//end relation_items
+
+
+
+/**
 * EXTRACT_RELATIONS
 * Collect every outgoing relation declared by the relation components of a
 * given record inside the provided datum.
@@ -365,20 +397,8 @@ export const is_fallback_label = function(label, section_tipo) {
 export const extract_relations = function(datum, root_section_tipo, root_section_id, model_map) {
 
 	const relations	= []
-	const data		= datum?.data || []
-	const data_length = data.length
 
-	for (let i = 0; i < data_length; i++) {
-		const item = data[i]
-		// only components belonging to the root record itself
-		if (item.section_tipo!==root_section_tipo || String(item.section_id)!==String(root_section_id)) {
-			continue
-		}
-		const ctx	= model_map[item.section_tipo + '_' + item.tipo]
-		const model	= ctx?.model || item.debug_model || ''
-		if (!RELATION_MODELS.includes(model)) {
-			continue
-		}
+	for (const {item, label} of relation_items(datum, root_section_tipo, root_section_id, model_map)) {
 		const entries = Array.isArray(item.entries) ? item.entries : []
 		const entries_length = entries.length
 		for (let j = 0; j < entries_length; j++) {
@@ -392,7 +412,7 @@ export const extract_relations = function(datum, root_section_tipo, root_section
 					section_id		: String(loc.section_id)
 				},
 				relation_tipo	: item.tipo,
-				relation_label	: ctx?.label || item.debug_label || item.tipo
+				relation_label	: label
 			})
 		}
 	}
@@ -437,6 +457,107 @@ const build_node = function(options) {
 
 
 /**
+* RELATIONS_BATCH
+* Relations of one field read by one click on its "N more" node.
+*/
+const RELATIONS_BATCH = 50
+
+
+
+/**
+* BUILD_MORE_NODE
+* The marker of a relation field whose data is ONE PAGE of its relations (the read
+* answers a page and says so: `pagination {total, limit, offset}`): a node that states
+* how many are missing and loads the next ones on click. null when nothing is missing.
+*
+* The page may start anywhere (the form's own paginator turned it), so the ones
+* before it are read last: `next` wraps around the total.
+*
+* @param {Object} owner - graph node the field belongs to
+* @param {Object} item - the field's data item `{ tipo, entries, pagination }`
+* @param {Object} field - `{ model, label, seen }`: seen = entries read before this page
+* @returns {Object|null} graph node with `more: {tipo, model, label, seen, next, total}`
+*/
+const build_more_node = function(owner, item, field) {
+
+	const page	= Array.isArray(item.entries) ? item.entries.length : 0
+	const total	= Number(item.pagination?.total) || 0
+	const seen	= field.seen + page
+	if (page===0 || seen >= total) {
+		return null
+	}
+
+	return {
+		id			: owner.id + '__' + item.tipo + '__more',
+		label		: `+ ${total - seen} ${get_label.more || 'more'}`,
+		is_root		: false,
+		expanded	: false,
+		loaded		: false,
+		more		: {
+			tipo	: item.tipo,
+			model	: field.model,
+			label	: field.label,
+			seen	: seen,
+			next	: ((Number(item.pagination.offset) || 0) + page) % total,
+			total	: total
+		}
+	}
+}//end build_more_node
+
+
+
+/**
+* RELATIONS_TO_GRAPH
+* The outgoing relations a datum holds for a record, as candidate nodes and links,
+* each target once, plus one "N more" node per field that is not whole.
+*
+* @param {Object} datum - Dédalo datum `{ context, data }`
+* @param {Object} owner - graph node of the record
+* @param {Object} model_map - from build_model_map(datum)
+* @param {Object} section_maps - section_map accumulator (labels)
+* @param {Object|null} [page=null] - the `more` of the marker this datum answers
+* @returns {Object} `{ nodes, links }`
+*/
+const relations_to_graph = function(datum, owner, model_map, section_maps, page=null) {
+
+	const nodes	= new Map()
+	const links	= []
+	const add	= (node, relation_tipo, relation_label) => {
+		if (!nodes.has(node.id)) {
+			nodes.set(node.id, node)
+		}
+		links.push({
+			source			: owner.id,
+			target			: node.id,
+			parent_id		: owner.id,
+			relation_tipo	: relation_tipo,
+			relation_label	: relation_label
+		})
+	}
+
+	for (const {locator, relation_tipo, relation_label} of extract_relations(datum, owner.section_tipo, owner.section_id, model_map)) {
+		if (locator.section_tipo + '_' + locator.section_id===owner.id) {
+			continue // skip self reference
+		}
+		add(build_node({
+			...locator,
+			label : resolve_label(datum, locator.section_tipo, locator.section_id, model_map, section_maps)
+		}), relation_tipo, relation_label)
+	}
+
+	for (const {item, model, label} of relation_items(datum, owner.section_tipo, owner.section_id, model_map)) {
+		const more_node = build_more_node(owner, item, {model, label, seen : page?.seen ?? 0})
+		if (more_node) {
+			add(more_node, item.tipo, label)
+		}
+	}
+
+	return { nodes: [...nodes.values()], links }
+}//end relations_to_graph
+
+
+
+/**
 * DATUM_TO_GRAPH
 * Build the initial graph (central record + its direct relations) reusing the
 * data already loaded in the edit client — no additional API call is made.
@@ -471,7 +592,6 @@ export const datum_to_graph = function(self) {
 	}
 	const root_tipo		= self.section_tipo
 	const root_id_value	= String(self.section_id)
-	const root_id		= root_tipo + '_' + root_id_value
 
 	// root node
 		const root_label = resolve_label(datum, root_tipo, root_id_value, model_map, section_maps)
@@ -485,32 +605,9 @@ export const datum_to_graph = function(self) {
 		]
 
 	// direct relations
-		const links			= []
-		const relations		= extract_relations(datum, root_tipo, root_id_value, model_map)
-		const relations_len	= relations.length
-		for (let i = 0; i < relations_len; i++) {
-			const rel = relations[i]
-			const tid = rel.locator.section_tipo + '_' + rel.locator.section_id
-			if (tid===root_id) {
-				continue // skip self reference
-			}
-			if (!nodes.find(n => n.id===tid)) {
-				nodes.push(build_node({
-					section_tipo	: rel.locator.section_tipo,
-					section_id		: rel.locator.section_id,
-					label			: resolve_label(datum, rel.locator.section_tipo, rel.locator.section_id, model_map, section_maps)
-				}))
-			}
-			links.push({
-				source			: root_id,
-				target			: tid,
-				parent_id		: root_id,
-				relation_tipo	: rel.relation_tipo,
-				relation_label	: rel.relation_label
-			})
-		}
+		const relations = relations_to_graph(datum, nodes[0], model_map, section_maps)
 
-	return { nodes, links, section_maps }
+	return { nodes: [...nodes, ...relations.nodes], links: relations.links, section_maps }
 }//end datum_to_graph
 
 
@@ -774,32 +871,54 @@ export const fetch_node_relations = async function(self, node, section_maps) {
 			}
 		}
 
-	const nodes		= []
-	const links		= []
-	const relations	= extract_relations(datum, node.section_tipo, node.section_id, model_map)
-	const relations_len = relations.length
-	for (let i = 0; i < relations_len; i++) {
-		const rel = relations[i]
-		const tid = rel.locator.section_tipo + '_' + rel.locator.section_id
-		if (tid===node.id) {
-			continue // skip self reference
+	return relations_to_graph(datum, node, model_map, section_maps)
+}//end fetch_node_relations
+
+
+
+/**
+* FETCH_MORE_RELATIONS
+* The next page of ONE relation field, asked as its own paginator asks it (the
+* component's get_data), as candidate nodes and links — with a new "N more" node while
+* the field is still not whole.
+*
+* @param {Object} owner - graph node of the record
+* @param {Object} more - the clicked node's `more` (build_more_node)
+* @param {Object} section_maps - section_map accumulator (labels)
+* @returns {Promise<Object|null>} `{ nodes, links }`, or null when the read failed
+*/
+export const fetch_more_relations = async function(owner, more, section_maps) {
+
+	const api_response = await data_manager.request({
+		body : {
+			action			: 'read',
+			prevent_lock	: true,
+			source			: {
+				typo			: 'source',
+				type			: 'component',
+				action			: 'get_data',
+				model			: more.model,
+				tipo			: more.tipo,
+				section_tipo	: owner.section_tipo,
+				section_id		: owner.section_id,
+				mode			: 'edit'
+			},
+			sqo				: {
+				limit	: Math.min(RELATIONS_BATCH, more.total - Math.max(more.seen, more.next)),
+				offset	: more.next
+			}
 		}
-		nodes.push(build_node({
-			section_tipo	: rel.locator.section_tipo,
-			section_id		: rel.locator.section_id,
-			label			: resolve_label(datum, rel.locator.section_tipo, rel.locator.section_id, model_map, section_maps)
-		}))
-		links.push({
-			source			: node.id,
-			target			: tid,
-			parent_id		: node.id,
-			relation_tipo	: rel.relation_tipo,
-			relation_label	: rel.relation_label
-		})
+	})
+	const datum = response_data(api_response)
+	if (request_failed(api_response) || !datum) {
+		return null
 	}
 
-	return { nodes, links }
-}//end fetch_node_relations
+	return relations_to_graph(datum, owner, {
+		...build_model_map(datum),
+		[owner.section_tipo + '_' + more.tipo] : { model: more.model, label: more.label }
+	}, section_maps, more)
+}//end fetch_more_relations
 
 
 
@@ -1116,9 +1235,9 @@ export const parse_relation_list_response = function(result, root_section_tipo, 
 * @returns {Promise<Object>} `{ nodes, links, total, loaded }` where:
 *   - `nodes` — candidate graph nodes for the referencing records
 *   - `links` — inverse links (`is_inverse: true`)
-*   - `total` — full count of referencing records (for pagination)
-*   - `loaded` — number of nodes actually returned in this batch
-*   Returns `{ nodes: [], links: [], total: 0, loaded: 0 }` on failure, when
+*   - `total` — full count of referencing records; null when the count was refused
+*   - `loaded` — records in this page; null when the page was not read
+*   Returns `{ nodes: [], links: [], total: 0, loaded: 0 }` when
 *   `relation_list_tipo` is not stamped, or with no root_section_id.
 */
 export const fetch_inverse_relations = async function(self, root_section_tipo, root_section_id, options={}) {
@@ -1165,7 +1284,10 @@ export const fetch_inverse_relations = async function(self, root_section_tipo, r
 			body : count_rqo
 		})
 
-		const total = response_data(count_response)?.total ?? 0
+		// a refused count is UNKNOWN, never 0 (next_inverse_page)
+		const total = request_failed(count_response)
+			? null
+			: (response_data(count_response)?.total ?? null)
 
 		// data request
 		const rqo = {
@@ -1192,7 +1314,7 @@ export const fetch_inverse_relations = async function(self, root_section_tipo, r
 
 		// relation_list returns an object { context, data } directly
 		if (!result || (!result.context && !result.data)) {
-			return { nodes: [], links: [], total, loaded: 0 }
+			return { nodes: [], links: [], total, loaded: null }
 		}
 
 		const parsed = parse_relation_list_response(result, root_section_tipo, root_section_id)
@@ -1201,14 +1323,38 @@ export const fetch_inverse_relations = async function(self, root_section_tipo, r
 			nodes	: parsed.nodes,
 			links	: parsed.links,
 			total	: total,
-			loaded	: parsed.nodes.length
+			loaded	: result.data?.filter(el => el?.component_tipo==='id').length ?? 0
 		}
 
 	} catch (error) {
 		console.error('[build_graph_data.fetch_inverse_relations] error:', error)
-		return { nodes: [], links: [], total: 0, loaded: 0 }
+		return { nodes: [], links: [], total: null, loaded: null }
 	}
 }//end fetch_inverse_relations
+
+
+
+/**
+* NEXT_INVERSE_PAGE
+* The state of the inverse relations after a page: an unknown total keeps the one known
+* before; with none, a full page means there may be more. A page that was not read
+* (`loaded` null) moves nothing and can be asked again.
+*
+* @param {Object} state - `{ loaded, total }` before the page (total null = unknown)
+* @param {Object} result - fetch_inverse_relations answer
+* @param {number} limit - page size asked
+* @returns {Object} `{ loaded, total, more }`
+*/
+export const next_inverse_page = function(state, result, limit) {
+
+	const loaded	= state.loaded + (result.loaded ?? 0)
+	const total		= result.total ?? state.total
+	const more		= total===null
+		? result.loaded===null || result.loaded >= limit
+		: loaded < total
+
+	return { loaded, total, more }
+}//end next_inverse_page
 
 
 

@@ -3,7 +3,8 @@
  *
  * Install takes the bundle as the raw request body (application/gzip) and its metadata as
  * headers: X-Release-Id, X-Bundle-Sha256, and the X-Dedalo-Actor (requireActor — the one
- * actor convention on every mutation). Rollback takes the actor header and no body. No route
+ * actor convention on every mutation). Rollback takes the actor header, X-Current-Release (optional:
+ * the release the engine saw serving) and no body. No route
  * takes a path; the api is fixed per row in router.ts ROUTES, so an unknown api is the
  * router's 404. Validation of the id and sha lives in installRelease (one rule for every caller),
  * and so does "a bundle is required": a promote of a release the host already holds (D9) carries
@@ -41,6 +42,6 @@ export function releaseInstallRoute(api: ApiName) {
 export function releaseRollbackRoute(api: ApiName) {
   return async (req: Request): Promise<Response> => {
     const actor = requireActor(req);
-    return json(await rollbackRelease(api, actor));
+    return json(await rollbackRelease(api, actor, req.headers.get('x-current-release')));
   };
 }

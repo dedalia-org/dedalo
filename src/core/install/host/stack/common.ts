@@ -6,7 +6,7 @@
 
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
-import type { ExecCommand, HostCommand, HostCtx, HostPlanCtx } from '../contract.ts';
+import type { ExecCommand, HostCtx, HostPlanCtx, MkdirCommand } from '../contract.ts';
 import { requestOf, succeeded } from '../execute.ts';
 import { remember } from '../production/common.ts';
 import type { RunRequest, RunResult } from '../runner.ts';
@@ -45,7 +45,7 @@ export function inCheckout(ctx: HostPlanCtx, relative: string): string {
  * pair, published by deploy/dedalo-tls-rotate.sh; compose would create a missing bind
  * source as root).
  */
-export function certDirCommands(ctx: HostPlanCtx): HostCommand[] {
+export function certDirCommands(ctx: HostPlanCtx): MkdirCommand[] {
 	const facts = stackFactsOf(ctx);
 	return [
 		{
@@ -67,12 +67,16 @@ export function certDirCommands(ctx: HostPlanCtx): HostCommand[] {
 	];
 }
 
-/** Record the volumes of `names` that did not exist before this install (the facts say which did). */
+/**
+ * Record the volumes of `names` that did not exist before this install (the facts say which
+ * did). Not listed (null): none is recorded — --abort removes only what is proven ours (RDA-263).
+ */
 export function rememberNewVolumes(
 	ctx: HostCtx,
 	names: readonly string[],
-	existed: readonly string[],
+	existed: readonly string[] | null,
 ): void {
+	if (existed === null) return;
 	for (const name of names) if (!existed.includes(name)) remember(stackCreated(ctx).volumes, name);
 }
 

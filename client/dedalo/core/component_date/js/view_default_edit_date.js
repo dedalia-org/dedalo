@@ -5,6 +5,7 @@
 
 
 // imports
+	import {a11y} from '../../common/js/a11y.js'
 	import {ui} from '../../common/js/ui.js'
 	import {attach_item_dataframe} from '../../component_common/js/component_common.js'
 	import {
@@ -316,7 +317,7 @@ const get_buttons = (self) => {
 				parent			: fragment
 			})
 			// event to insert new input
-			button_add_input.addEventListener('mouseup', function(e) {
+			const button_add_input_handler = function(e) {
 				e.stopPropagation()
 
 				const changed_data = [Object.freeze({
@@ -329,7 +330,8 @@ const get_buttons = (self) => {
 					changed_data	: changed_data,
 					refresh			: true
 				})
-			})
+			}
+			a11y.make_activable(button_add_input, {on_activate : button_add_input_handler})
 		}
 
 	// buttons tools

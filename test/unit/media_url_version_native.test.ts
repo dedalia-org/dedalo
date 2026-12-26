@@ -9,17 +9,18 @@
  * `base_svg_url` too (test99 = image in test3) — layer saves rewrite the envelope without touching
  * files_info, so only the stat can version it.
  */
-import { afterAll, expect, test } from 'bun:test';
+import { afterAll, expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import type { MatrixRecord } from '../../src/core/db/matrix.ts';
 import { mediaEmitHook } from '../../src/core/media/component_emit.ts';
+import * as filesInfo from '../../src/core/media/files_info.ts';
 import { resolveMediaPathOptions } from '../../src/core/media/ontology_path.ts';
 import { posterframeLocation } from '../../src/core/media/path.ts';
 import { baseSvgUrl, svgOverlayLocation } from '../../src/core/media/svg_overlay.ts';
-import { versionedMediaUrl } from '../../src/core/media/url_version.ts';
+import { versionedMediaUrl, versionedMediaUrlAsync } from '../../src/core/media/url_version.ts';
 import { EmissionContext } from '../../src/core/resolve/component_data.ts';
 
 const SECTION_TIPO = 'test3';
@@ -46,7 +47,7 @@ async function location() {
 	return loc;
 }
 
-async function emitPosterframeUrl(): Promise<unknown> {
+async function emitAvItem(): Promise<Record<string, unknown>> {
 	const emission = new EmissionContext();
 	const record = {
 		section_tipo: SECTION_TIPO,
@@ -67,8 +68,17 @@ async function emitPosterframeUrl(): Promise<unknown> {
 		door: 'read',
 		principal: undefined,
 	});
-	return (emission.items[0] as { posterframe_url?: unknown }).posterframe_url;
+	return emission.items[0] as Record<string, unknown>;
 }
+
+/** The answer of each door that stamps a media web URL, sync then async. */
+const bothDoors = async (url: string): Promise<string[]> => [
+	versionedMediaUrl(url),
+	await versionedMediaUrlAsync(url),
+];
+const twice = (url: string): string[] => [url, url];
+
+const emitPosterframeUrl = async () => (await emitAvItem()).posterframe_url;
 
 test('posterframe_url carries ?dv=<mtime ms>-<size> and changes when the file does', async () => {
 	const loc = await location();
@@ -96,18 +106,21 @@ test('posterframe_url carries ?dv=<mtime ms>-<size> and changes when the file do
 	utimesSync(planted, t1, t1);
 	expect(await emitPosterframeUrl()).not.toBe(second);
 
-	// the indexation grid's media cell: same token on the PHP-grammar path
+	// Both doors: the indexation grid's media cell (async) and the user's picture (sync) —
+	// same token on the PHP-grammar path.
 	const cell = `${config.media.webBase}${loc.relativePath}`;
 	const { mtimeMs: m, size: z } = statSync(planted);
-	expect(versionedMediaUrl(cell)).toBe(`${cell}?dv=${Math.trunc(m)}-${z}`);
+	expect(await bothDoors(cell)).toEqual(twice(`${cell}?dv=${Math.trunc(m)}-${z}`));
 
 	rmSync(planted);
 	expect(await emitPosterframeUrl()).toBeNull();
-	expect(versionedMediaUrl(cell)).toBe(cell); // no file → bare, as before
-	expect(versionedMediaUrl(`${config.media.webBase}/../../etc/hosts`)).toBe(
-		`${config.media.webBase}/../../etc/hosts`,
-	); // escapes the root → bare, never statted
-	expect(versionedMediaUrl('https://example.org/x.jpg')).toBe('https://example.org/x.jpg');
+	for (const bare of [
+		cell, // no file → bare, as before
+		`${config.media.webBase}/../../etc/hosts`, // escapes the root → never statted
+		'https://example.org/x.jpg',
+	]) {
+		expect(await bothDoors(bare)).toEqual(twice(bare));
+	}
 });
 
 test('a stat ERROR (ENOTDIR) is "no posterframe", not a failed read', async () => {
@@ -120,9 +133,8 @@ test('a stat ERROR (ENOTDIR) is "no posterframe", not a failed read', async () =
 	writeFileSync(createdDir, 'not-a-directory');
 	try {
 		expect(await emitPosterframeUrl()).toBeNull();
-		expect(versionedMediaUrl(`${config.media.webBase}${loc.relativePath}`)).toBe(
-			`${config.media.webBase}${loc.relativePath}`,
-		);
+		const url = `${config.media.webBase}${loc.relativePath}`;
+		expect(await bothDoors(url)).toEqual(twice(url));
 	} finally {
 		rmSync(createdDir, { force: true });
 	}
@@ -160,5 +172,20 @@ test('image base_svg_url carries ?dv=<mtime ms>-<size> and changes when the enve
 	} finally {
 		rmSync(loc.absolutePath, { force: true });
 		if (svgCreatedDir !== null) rmSync(svgCreatedDir, { recursive: true, force: true });
+	}
+});
+
+test('a read re-scans an av record off the event loop: the async scan alone (SEC7-133)', async () => {
+	// A list page scans the disk once per item: the synchronous scan holds every other
+	// request of the process while a slow media volume answers.
+	const held = spyOn(filesInfo, 'scanFilesInfo');
+	const yielding = spyOn(filesInfo, 'scanFilesInfoAsync');
+	try {
+		await emitAvItem();
+		expect(yielding.mock.calls.map((call) => call[1].sectionId)).toEqual([SECTION_ID]);
+		expect(held).not.toHaveBeenCalled();
+	} finally {
+		held.mockRestore();
+		yielding.mockRestore();
 	}
 });

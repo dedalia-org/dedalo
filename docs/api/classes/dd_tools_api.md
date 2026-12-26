@@ -26,7 +26,7 @@ Return the tools the authenticated user is allowed to open — the toolbar's lis
 
 `data` is an array of tool descriptors, each `{ typo: "ddo", type: "tool", name, label, model, section_tipo, mode: "edit", icon, css: { url }, show_in_inspector, show_in_component, properties? }`. `properties` is present only when the tool declares view / open_as properties.
 
-A global admin receives every **active** tool; everyone else receives the set their profile grants plus the tools marked always-active.
+Only the superuser receives every **active** tool. Every other user, global administrators included, receives the set their profile grants plus the tools marked always-active.
 
 ### Example request
 

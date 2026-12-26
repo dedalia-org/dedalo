@@ -16,7 +16,7 @@
 * from the whole spool (tools/tool_export/server/writers/).
 *
 * The page wire (data of get_export_preview):
-*   cols : [{t:'col', i, key, group, path, label, ar_labels, cell_type, model, after}]
+*   cols : [{t:'col', i, key, group, path, label, ar_labels, cell_type, model, after, fields_separator?}]
 *          ALREADY IN DISPLAY ORDER (the final 'end' order once the job ended,
 *          the live-insert order known so far while it runs — `final_order`),
 *          and ONE COLUMN WINDOW of it (server PREVIEW_COLUMN_BUDGET; the rows
@@ -233,8 +233,8 @@ flat_table.prototype.render_elided_row = function(count) {
 /**
 * _BUILD_CELL
 * One <td>, by the column's cell_type:
-* - 'img' / 'av': lazy <img> thumbnails (' | '-joined URLs);
-* - 'iri': a link (first IRI as href, full value as text);
+* - 'img': lazy <img> thumbnails (' | '-joined URLs);
+* - 'av' / 'iri': one link per ' | '-joined item (a video or a 3D file is no <img>);
 * - anything else: text.
 * Text only through textContent / attributes — never an HTML-parsing sink.
 * @param {Object|null} col
@@ -251,8 +251,7 @@ flat_table.prototype._build_cell = function(col, value) {
 
 	switch (col ? col.cell_type : 'text') {
 
-		case 'img':
-		case 'av': {
+		case 'img': {
 			for (const url of String(value).split(' | ')) {
 				const resolved = resolve_media_url(url)
 				if (!resolved) continue
@@ -266,19 +265,12 @@ flat_table.prototype._build_cell = function(col, value) {
 			break
 		}
 
+		case 'av':
 		case 'iri': {
-			const href = String(value).split(', ')[0]
-			// only http(s) links become anchors: a javascript: IRI stays text
-			if (/^https?:\/\//i.test(href)) {
-				const a = document.createElement('a')
-				a.href			= href
-				a.target		= '_blank'
-				a.rel			= 'noopener noreferrer'
-				a.textContent	= String(value)
-				td.appendChild(a)
-			}else{
-				td.textContent = String(value)
-			}
+			cell_links(col, value).forEach((link, i) => {
+				if (i > 0) td.appendChild(document.createTextNode(' | '))
+				td.appendChild(build_link(link))
+			})
 			break
 		}
 
@@ -289,6 +281,148 @@ flat_table.prototype._build_cell = function(col, value) {
 
 	return td
 }//end _build_cell
+
+
+
+/**
+* CELL_LINKS
+* The items of an 'iri' or 'av' cell, in order: '<iri>' or '<iri><glue><title>', or a file URL.
+* Only an http(s) address is a link: a javascript: or scheme-less one stays text.
+* (server twin: server/writers/cells.ts cellLinks)
+* @param {Object} col
+* @param {*} value
+* @returns {Array<Object>} [{href: string|null, text: string}]
+*/
+const cell_links = function(col, value) {
+
+	if (col.cell_type==='iri') {
+		const glue = String(col.fields_separator ?? '')
+		return iri_items(String(value), glue).map(text => ({ href : iri_href(text, glue), text : text }))
+	}
+	return String(value)
+		.split(' | ')
+		.map(resolve_media_url)
+		.filter(url => url!=='')
+		.map(url => ({ href : /^https?:\/\//i.test(url) ? url : null, text : url }))
+}//end cell_links
+
+
+
+/**
+* IRI_HREF
+* The http(s) address an iri item starts with, or null: it ends at the first space or
+* '|', which no address holds, or at the column's glue before that (RDA-1468). An export
+* written before the column said its glue ('' here) loses a last ',', ';' or ':'.
+* (server twin: server/writers/cells.ts iriHref, as are the two below)
+* @param {string} text
+* @param {string} glue the column's fields_separator
+* @returns {string|null}
+*/
+const iri_href = function(text, glue) {
+
+	const run = /^https?:\/\/[^\s|]+/i.exec(text)?.[0] ?? null
+	if (run===null || run.length===text.length) {
+		return run===null ? null : before_glue(run, glue)
+	}
+
+	return glue==='' ? run.replace(/[,;:]$/, '') : before_title(text, run, glue)
+}//end iri_href
+
+
+
+/**
+* BEFORE_GLUE
+* An item with no space: a glue no address may hold (' — ', '»') still ends the address. One
+* an address may hold ('-') does not: the item is as likely an address without a title.
+* @param {string} run
+* @param {string} glue
+* @returns {string}
+*/
+const before_glue = function(run, glue) {
+
+	const at = IN_ADDRESS.test(glue) ? -1 : run.indexOf(glue)
+
+	return at>0 ? run.slice(0, at) : run
+}//end before_glue
+
+
+
+/**
+* BEFORE_TITLE
+* An item that goes on after its address: the glue stands before the title. One an
+* address may hold too ('-') is the last one before the first space.
+* @param {string} text
+* @param {string} run the item up to its first space or '|'
+* @param {string} glue
+* @returns {string}
+*/
+const before_title = function(text, run, glue) {
+
+	if (!IN_ADDRESS.test(glue)) {
+		const end = text.indexOf(glue)
+		return end>0 && end<=run.length ? text.slice(0, end) : run
+	}
+	// ' | ' right after it: the next piece may be another item, and this address without a title
+	if (text.startsWith(' | ', run.length)) {
+		return run
+	}
+	const last = run.lastIndexOf(glue)
+
+	return last>'https://'.length ? run.slice(0, last) : run
+}//end before_title
+
+
+
+// a glue an address may hold itself ('-', ',', '/'); '' too: it says nothing
+const IN_ADDRESS = /^[\w\-.~:/?#[\]@!$&'()*+,;=%]*$/
+
+
+
+/**
+* IRI_ITEMS
+* The items of an iri cell. A piece after a link that does not begin as an address
+* belongs to that link's title, which may hold ' | ' itself (RDA-1468).
+* @param {string} value
+* @param {string} glue
+* @returns {Array<string>}
+*/
+const iri_items = function(value, glue) {
+
+	const items = []
+	for (const piece of value.split(' | ')) {
+		const in_title = items.length>0
+			&& iri_href(items[items.length-1], glue)!==null
+			&& !/\w[:./]\w|:\/\//.test(piece.split(/[\s,]/, 1)[0])
+		if (in_title) {
+			items[items.length-1] += ' | ' + piece
+		}else{
+			items.push(piece)
+		}
+	}
+
+	return items
+}//end iri_items
+
+
+
+/**
+* BUILD_LINK
+* @param {Object} link {href, text}
+* @returns {Node} an anchor, or a text node when the item has no http(s) address
+*/
+const build_link = function(link) {
+
+	if (link.href===null) {
+		return document.createTextNode(link.text)
+	}
+	const a = document.createElement('a')
+	a.href			= link.href
+	a.target		= '_blank'
+	a.rel			= 'noopener noreferrer'
+	a.textContent	= link.text
+
+	return a
+}//end build_link
 
 
 

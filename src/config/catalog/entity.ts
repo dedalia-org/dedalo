@@ -13,7 +13,14 @@ export const ENTITY_KEYS = {
 		default: 0,
 		heading: 'Entity id',
 		typeLabel: 'int',
-		doc: `This parameter defines the normalized id for the entity. The id of the entity could be used to create a locator to obtain information between Dédalo installations, the id will be added to the locator with the key: "entity_id" when the locator point to external resource.
+		doc: `The record id of this institution in the **Entities** section (\`dd1000\`): the number shown as *Id* in the institution's own record.
+
+Two things use it:
+
+* **RDF publication.** The base addresses of the published resources are read from the publication services (\`dd1010\`) of the entity this key names. With the default \`0\`, or with an id whose entity has no publication services, a record that needs a base address is not published, and the run report says that there is no base IRI for that entity.
+* **Identification.** The id is sent to the interface and written into the manifests that this installation offers to others as a code or ontology server.
+
+It is not added to locators. An installation that does not publish RDF can leave it at \`0\`.
 
 \`\`\`bash
 DEDALO_ENTITY_ID=0

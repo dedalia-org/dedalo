@@ -406,4 +406,119 @@ describe('P2-10 the temporal scratch read-modify-write', () => {
 		// pre-fix: the consume deleted the base, the save re-inserted base + pick — [1, 2] back
 		expect(await stored()).toBeNull();
 	}, 30_000);
+
+	test('R11 two removes sent from one view remove the two records they named (RDA-225)', async () => {
+		await seed(2, 3, 4, 5);
+		type Entry = { id: number; section_id: unknown };
+		const entriesOf = (response: { body: unknown }) =>
+			(
+				(
+					response.body as { data: { data: { tipo?: string; entries?: Entry[] }[] } }
+				).data.data.find((item) => item.tipo === PORTAL)?.entries ?? []
+			).map((entry): [number, number] => [Number(entry.section_id), entry.id]);
+		const view = async () => {
+			const response = await dispatchRqo(
+				{
+					action: 'read',
+					dd_api: 'dd_core_api',
+					source: { ...portal(), action: 'get_data' },
+				} as unknown as Rqo,
+				tsContext as never,
+			);
+			expect(response.status, JSON.stringify(response.body)).toBe(200);
+			return entriesOf(response);
+		};
+		const save = async (change: Record<string, unknown>) => {
+			const response = await dispatchRqo(
+				{
+					action: 'save',
+					dd_api: 'dd_core_api',
+					source: portal(),
+					data: { changed_data: [change], entries: [] },
+				} as unknown as Rqo,
+				tsContext as never,
+			);
+			expect(response.status, JSON.stringify(response.body)).toBe(200);
+			return entriesOf(response);
+		};
+		const opened = await view();
+		expect(opened.map(([record]) => record)).toEqual([2, 3, 4, 5]);
+		const idOf = new Map(opened);
+		await save({ action: 'remove', id: idOf.get(2), value: null });
+		// the second tab still shows the first view
+		const echo = await save({ action: 'remove', id: idOf.get(4), value: null });
+		expect(await stored()).toEqual([3, 5]);
+		const survivors: [number, number][] = [
+			[3, idOf.get(3) as number],
+			[5, idOf.get(5) as number],
+		];
+		expect(echo, 'the echo names the items as the store does').toEqual(survivors);
+		expect(await view()).toEqual(survivors);
+		// a new pick takes a free id, and one claimed twice stays with its holder
+		await save({ action: 'insert', id: null, value: { ...pick(6), id: idOf.get(5) } });
+		const after = await view();
+		expect(after.slice(0, 2)).toEqual(survivors);
+		expect(new Set(after.map(([, id]) => id)).size).toBe(3);
+	}, 30_000);
+
+	for (const [model, tipo] of [
+		['component_select', 'test91'],
+		['component_radio_button', 'test87'],
+	] as const) {
+		test(`R10 ${model}: the SECOND choice of a staging form is the one stored, echoed and read back (RDA-046)`, async () => {
+			const address = { ...PORTAL_ADDRESS, componentTipo: tipo };
+			const choice = source({ model, tipo });
+			const itemsOf = (response: { body: unknown }) =>
+				(
+					(response.body as { data?: { data?: { tipo?: string; entries?: unknown[] }[] } }).data
+						?.data ?? []
+				).find((item) => item.tipo === tipo)?.entries ?? [];
+			const targets = (items: unknown) =>
+				(items as { section_id: unknown }[]).map((item) => Number(item.section_id));
+			const readBack = () =>
+				dispatchRqo(
+					{
+						action: 'read',
+						dd_api: 'dd_core_api',
+						source: { ...choice, action: 'get_data' },
+					} as unknown as Rqo,
+					tsContext as never,
+				);
+			// What the client sends: an `update` carrying the option, id = the held item's.
+			const choose = (option: Record<string, unknown>, id: unknown, entries: unknown[]) =>
+				dispatchRqo(
+					{
+						action: 'save',
+						dd_api: 'dd_core_api',
+						source: choice,
+						data: { changed_data: [{ action: 'update', id, value: option }], entries },
+					} as unknown as Rqo,
+					tsContext as never,
+				);
+			const datalist = (
+				(await readBack()).body as {
+					data: { data: { tipo?: string; datalist?: { value: Record<string, unknown> }[] }[] };
+				}
+			).data.data.find((item) => item.tipo === tipo)?.datalist;
+			const [first, second] = (datalist ?? []).map((option) => ({
+				type: 'dd151',
+				from_component_tipo: tipo,
+				...option.value,
+			}));
+			if (first === undefined || second === undefined) throw new Error('two options needed');
+
+			const picked = await choose(first, null, []);
+			expect(picked.status, JSON.stringify(picked.body)).toBe(200);
+			const held = itemsOf(picked) as { id?: unknown }[];
+			expect(targets(held)).toEqual(targets([first]));
+
+			const changed = await choose(second, held[0]?.id ?? null, held);
+			expect(changed.status, JSON.stringify(changed.body)).toBe(200);
+			expect(targets(itemsOf(changed)), 'echo').toEqual(targets([second]));
+			expect(targets(await store.readTemporalScratch(USER, address)), 'stored').toEqual(
+				targets([second]),
+			);
+			expect(targets(itemsOf(await readBack())), 'read back').toEqual(targets([second]));
+		}, 30_000);
+	}
 });

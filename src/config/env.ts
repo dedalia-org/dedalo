@@ -137,7 +137,8 @@ function isAmbiguousEnvValue(value: string): boolean {
  * `parseEnvFile(`K=${formatEnvValue(v)}`).K === v` for every value a `.env` line can hold.
  * It is DEFINED by that round trip, so it cannot drift from the reader: a value the
  * parser reads back verbatim is written verbatim (a JSON list stays a readable plain
- * line); otherwise it is single-quoted (literal inside — the remedy the refusal message
+ * line) unless it holds a backslash, which systemd's EnvironmentFile= — the nightly
+ * backup's reader of the same file — drops from an unquoted value (RDA-747); otherwise it is single-quoted (literal inside — the remedy the refusal message
  * names for a value holding ` #`); a value that itself holds a `'` is double-quoted with
  * each `"` escaped. Empty is written `""`. A CR, LF or NUL cannot live on one line — a
  * newline would START A NEW `KEY=` LINE (key injection, OPS-02) — so it is refused, never
@@ -147,7 +148,7 @@ function isAmbiguousEnvValue(value: string): boolean {
 export function formatEnvValue(value: string): string {
 	if (/[\r\n\0]/.test(value)) throw new EnvValueRefusal();
 	if (value === '') return '""';
-	if (readsBackAs(value, value)) return value;
+	if (!value.includes('\\') && readsBackAs(value, value)) return value;
 	if (!value.includes("'")) return `'${value}'`;
 	return `"${value.replace(/"/g, '\\"')}"`;
 }
@@ -276,13 +277,38 @@ export const RETIRED_ENV_KEYS: Readonly<Record<string, string>> = Object.freeze(
 	// naming — its siblings are DEDALO_DATA_LANG_SELECTOR / _DEFAULT, and v6 named
 	// it DEDALO_DATA_LANG_SYNC (which was an ALIAS of it until now).
 	DATA_LANG_SYNC: 'DEDALO_DATA_LANG_SYNC',
-	// renamed 2026-11-22 (owner ruling, same reason): the four other un-prefixed
+	// renamed 2026-11-22 (owner ruling, same reason): the other un-prefixed
 	// language keys take their DEDALO_ (v6) names; each was an ALIAS of the v6
 	// spelling until now.
 	APPLICATION_LANG: 'DEDALO_APPLICATION_LANG',
 	DATA_LANG: 'DEDALO_DATA_LANG',
-	DATA_NOLAN: 'DEDALO_DATA_NOLAN',
 	PROJECTS_DEFAULT_LANGS: 'DEDALO_PROJECTS_DEFAULT_LANGS',
+});
+
+/** Both spellings of one retired key: the early v7 one and the v6 one. */
+const NOLAN_RETIRED = 'data without language is always stored under the code lg-nolan';
+
+/**
+ * Keys RETIRED WITHOUT A REPLACEMENT, each with what the engine does instead. A line that
+ * still sets one configures nothing and never stops the boot: the server's boot log says it
+ * is ignored (core/boot/phases/preflight.ts `warnRetiredIgnoredKeys`) and the v6 migration
+ * drops it with the same sentence (migration_map.ts). Owner rulings J-2 to J-4 and OQ-2 to OQ-5
+ * (2026-12-24).
+ */
+export const RETIRED_IGNORED_KEYS: Readonly<Record<string, string>> = Object.freeze({
+	DEDALO_SESSION_CACHE_EXPIRE:
+		'it was only shown, and no upload expired by it; an abandoned upload is removed after 24 hours without a change',
+	DEDALO_SECTION_USERS_TIPO: 'the user accounts are always kept in the section dd128',
+	DEDALO_NOTIFICATIONS:
+		'nothing read it; the notice that somebody else is editing a field belongs to DEDALO_LOCK_COMPONENTS',
+	DEDALO_DATA_NOLAN: NOLAN_RETIRED,
+	DATA_NOLAN: NOLAN_RETIRED,
+	DEDALO_RAG_CHUNK_STRATEGY:
+		'nothing applied it; every text is cut by its own structure (DEDALO_RAG_CHUNK_TOKENS sets the size)',
+	DEDALO_RAG_SEMANTIC_BREAKPOINT_THRESHOLD: 'nothing applied it; no text is cut by meaning',
+	DEDALO_FILE_BIN_PATH: 'nothing ran it; an upload is checked by the engine itself',
+	DEDALO_AI_MODEL_ALLOW_HUB:
+		'the browser always reads the models from the local store (DEDALO_AI_MODEL_STORE)',
 });
 
 /**

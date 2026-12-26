@@ -21,7 +21,8 @@
  */
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import * as fs from 'node:fs';
-import { mkdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import * as fsAsync from 'node:fs/promises';
 import { join } from 'node:path';
 import {
 	HOST_ID,
@@ -79,6 +80,83 @@ describe('the processes tree is group-writable (RCY-352)', () => {
 		expect(PROCESSES_DIR_MODE & 0o2070).toBe(0o2070);
 	});
 
+	/** The kernel's answer under a unit's RestrictSUIDSGID=yes: EPERM to a mode that names the bit. */
+	function underTheUnitFilter<T>(body: () => T): T {
+		const realMkdir = fs.mkdirSync;
+		const realChmod = fs.chmodSync;
+		const refuse = (mode: unknown): void => {
+			if ((Number(mode ?? 0) & 0o6000) !== 0)
+				throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+		};
+		const mkdir = spyOn(fs, 'mkdirSync').mockImplementation(((
+			path: string,
+			options?: { mode?: number },
+		) => {
+			refuse(options?.mode);
+			return realMkdir(path, options);
+		}) as never);
+		const chmod = spyOn(fs, 'chmodSync').mockImplementation(((path: string, mode: number) => {
+			refuse(mode);
+			realChmod(path, mode);
+		}) as never);
+		try {
+			return body();
+		} finally {
+			mkdir.mockRestore();
+			chmod.mockRestore();
+		}
+	}
+
+	test('under a systemd unit that refuses setgid the tree is still made, open to the group', () => {
+		const top = join(ROOT, 'under_unit');
+		underTheUnitFilter(() => {
+			// the filter really is in the way: naming the bit is refused
+			expect(() => fs.mkdirSync(join(ROOT, 'named'), { mode: PROCESSES_DIR_MODE })).toThrow(
+				'EPERM',
+			);
+			makeProcessesTreeDir(join(top, 'component_locks'), true);
+			makeProcessesTreeDir(join(top, 'component_locks', 'share'), false);
+		});
+		for (const dir of [top, join(top, 'component_locks'), join(top, 'component_locks', 'share')])
+			expect(statSync(dir).mode & 0o777, dir).toBe(0o770);
+	});
+
+	test('a folder that took the setgid bit from its parent keeps it when the filter refuses the chmod', () => {
+		const shared = join(ROOT, 'operator_shared');
+		mkdirSync(shared);
+		fs.chmodSync(shared, 0o2770);
+		underTheUnitFilter(() => makeProcessesTreeDir(join(shared, 'locks'), true));
+		if (process.platform === 'linux')
+			expect(statSync(join(shared, 'locks')).mode & 0o2000).toBe(0o2000);
+		expect(statSync(shared).mode & 0o777).toBe(0o770);
+	});
+
+	test('no other engine file names a setuid or setgid mode: the units refuse every such mkdir and chmod', () => {
+		const root = join(import.meta.dir, '../..');
+		const naming = (text: string): boolean => /\b0o[2-7][0-7]{3}\b/.test(text);
+		expect([naming('0o2770'), naming('0o4755'), naming('0o770'), naming('0o7777')]).toEqual([
+			true,
+			true,
+			false,
+			true,
+		]);
+		// `& 0o7777` READS a mode, setgid included: allowed in the files that only compare it
+		const readers = ['src/core/install/host/fs.ts', 'src/core/publication_host/engine_group.ts'];
+		const unmask = (file: string, line: string): string =>
+			readers.includes(file) ? line.replace(/& 0o7777\b/g, '') : line;
+		const files = ['src/**/*.ts', 'tools/*/server/**/*.ts'].flatMap((glob) => [
+			...new Bun.Glob(glob).scanSync({ cwd: root }),
+		]);
+		expect(files.length).toBeGreaterThan(1500);
+		const named = files.filter((file) =>
+			fs
+				.readFileSync(join(root, file), 'utf8')
+				.split('\n')
+				.some((line) => naming(unmask(file, line.replace(/^\s*(\*|\/\/).*/, '')))),
+		);
+		expect(named).toEqual(['src/core/media/component_lock.ts']);
+	});
+
 	test('the lock door creates component_locks group-writable', () => {
 		const manager = new MediaJobManager({ instanceId: 'tree-a', lockHeartbeatMs: 0 });
 		const target: JobTarget = {
@@ -92,6 +170,29 @@ describe('the processes tree is group-writable (RCY-352)', () => {
 		const claim = manager.claimTarget(target);
 		expect(claim).not.toBeNull();
 		expectSharedGroupDir(join(PROCESSES, 'component_locks'));
+		claim?.release();
+	});
+
+	test("a lock's files are group-writable too: another user of the group may take a dead one over (RDA-394)", () => {
+		const manager = new MediaJobManager({ instanceId: 'tree-b', lockHeartbeatMs: 0 });
+		const target: JobTarget = {
+			section_tipo: 'test3',
+			section_id: 2,
+			component_tipo: 'test94',
+			lang: 'lg-spa',
+			quality: '404',
+			scope: 'component',
+		};
+		const claim = manager.claimTarget(target);
+		expect(claim).not.toBeNull();
+		const locks = join(PROCESSES, 'component_locks');
+		const files = readdirSync(locks, { recursive: true, withFileTypes: true }).filter((entry) =>
+			entry.isFile(),
+		);
+		// the lock and its heartbeat at least
+		expect(files.length).toBeGreaterThanOrEqual(2);
+		for (const file of files)
+			expect(statSync(join(file.parentPath, file.name)).mode & 0o777, file.name).toBe(0o660);
 		claim?.release();
 	});
 });
@@ -210,7 +311,7 @@ test('a submit ARMS the beat: a live pfile is refreshed with no hand tick', asyn
 });
 
 describe('activity reads are bounded by owner and recency; terminal pfiles pruned at runtime (RCY-294)', () => {
-	test('N foreign-owner and stale legacy pfiles cost ZERO parses for a user read', () => {
+	test('N foreign-owner and stale legacy pfiles cost ZERO parses for a user read', async () => {
 		const planted: string[] = [];
 		for (let n = 0; n < 40; n += 1) {
 			planted.push(plantPfile(`test_kind_u999_other_${n + 1}`, { user_id: 999 }, 1000));
@@ -218,9 +319,9 @@ describe('activity reads are bounded by owner and recency; terminal pfiles prune
 		}
 		const mine = plantPfile('test_kind_u7_mine_1', { user_id: 7 }, 1000);
 		const m = new MediaJobManager({ instanceId: 'reader', lockHeartbeatMs: 0, pfileBeatMs: 0 });
-		const reads = spyOn(fs, 'readFileSync');
+		const reads = spyOn(fsAsync, 'readFile');
 		try {
-			const jobs = m.jobsForUser(7, Date.now() - 5 * 60_000);
+			const jobs = await m.jobsForUserAsync(7, Date.now() - 5 * 60_000);
 			const pfileReads = reads.mock.calls.filter(([path]) => String(path).startsWith(PROCESSES));
 			const readPaths = pfileReads.map(([path]) => String(path));
 			// none of the 80 other-owner / stale legacy pfiles was opened; the user's was
@@ -252,12 +353,14 @@ describe('activity reads are bounded by owner and recency; terminal pfiles prune
 		// past the 1 s directory-listing memo, so the planted pfiles are listed
 		await new Promise((resolve) => setTimeout(resolve, 1100));
 		const m = new MediaJobManager({ instanceId: 'rec', lockHeartbeatMs: 0, pfileBeatMs: 0 });
-		expect(m.jobsForRecord('test3', 1).map((job) => job.id)).toEqual(['test_kind_u999_mine_1']);
-		const reads = spyOn(fs, 'readFileSync');
+		expect((await m.jobsForRecordAsync('test3', 1)).map((job) => job.id)).toEqual([
+			'test_kind_u999_mine_1',
+		]);
+		const reads = spyOn(fsAsync, 'readFile');
 		try {
 			// a component_av edit render's recheck, and another record's
-			const again = m.jobsForRecord('test3', 1);
-			const other = m.jobsForRecord('test3', 1005);
+			const again = await m.jobsForRecordAsync('test3', 1);
+			const other = await m.jobsForRecordAsync('test3', 1005);
 			const readPaths = reads.mock.calls
 				.map(([path]) => String(path))
 				.filter((path) => path.startsWith(PROCESSES));

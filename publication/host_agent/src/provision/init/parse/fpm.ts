@@ -19,7 +19,7 @@
  */
 import { dirname } from 'node:path';
 import type { FpmFlavor } from '../../layout';
-import { FPM_BIN_PATTERN, PHP_CLI_PATTERN, fpmLayout } from '../../layout';
+import { FPM_BIN_PATTERN, fpmLayout, PHP_CLI_PATTERN } from '../../layout';
 import type { FpmPool } from '../types';
 
 /* ── `-tt` ───────────────────────────────────────────────────────────────────────── */

@@ -313,7 +313,7 @@ describe('relation q contract — operators in q_operator, a bad q is REFUSED', 
 	test("no q ('', null, 'only_operator') is operator-only, not an error", () => {
 		for (const q of [null, undefined, '', 'only_operator']) {
 			expect(render(buildRelationFragment(q, '!*', relationContext)).sql).toBe(
-				'NOT (te3.relation ? $1)',
+				'(te3.relation IS NULL OR NOT (te3.relation ? $1))',
 			);
 			expect(render(buildRelationFragment(q, '*', relationContext)).sql).toBe(
 				'(te3.relation ? $1)',

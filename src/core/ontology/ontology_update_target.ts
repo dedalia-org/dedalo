@@ -103,6 +103,24 @@ export function pullServers<Entry extends { readonly tlds?: readonly string[] }>
 		: catalog.servers;
 }
 
+/**
+ * The TLDs the Update ontology panel opens with ticked: the tracked set and the shared value
+ * lists. On an ontology server with a provider, only those a provider lists — what the
+ * unattended run takes: the server writes the others itself, and a tick replaces them. They
+ * stay tickable. Owner ruling 2026-12-24 (RDA-1090).
+ */
+export function panelDefaultTlds(
+	catalog: Pick<OntologyUpdateCatalog, 'servers' | 'isOntologyServer'>,
+	tracked: readonly string[],
+): { tlds: string[]; fromProviders: boolean } {
+	const selection = [...new Set([...tracked, 'matrix_dd'])];
+	const listed = catalog.isOntologyServer
+		? new Set(pullServers(catalog).flatMap((entry) => entry.tlds ?? []))
+		: new Set<string>();
+	if (listed.size === 0) return { tlds: selection, fromProviders: false };
+	return { tlds: selection.filter((tld) => listed.has(tld)), fromProviders: true };
+}
+
 export interface UpdateTarget {
 	isLocal: boolean;
 	/** The download pin: every file must come from this origin. */

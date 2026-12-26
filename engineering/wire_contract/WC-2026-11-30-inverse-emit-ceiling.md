@@ -175,3 +175,19 @@
   negative, fractional or unsafe offset is still refused at the door. A page past the end reports
   the cap, never the offset, as its lower bound. Gate `relation_index_hub_bounded_native` legs W,
   D, M, P, G.
+
+## Addendum 2026-12-23 — the index total counts LOCATORS (RDA-037; supersedes every "owner total" above)
+
+- **Before:** `findInverseReferenceWindowBounded` paged locators and reported owners. A term cited by
+  12 tags of one interview: 10 entries, `pagination.total: 1`, no paginator, two citations nobody
+  could reach. Contradicted WC-2026-11-11-relation-index-related-list-context (the total carries
+  every pointing locator, readable or not).
+- **After:** the total is in locators in both branches. Under the owner cap: the page's end when it
+  came back short, else `countInverseReferenceLocators`. Above it: the count the page's own index
+  statement already makes, so the hub total is EXACT and no longer grows while paging; only a page
+  past the end, with no row to carry it, reports the cap as a lower bound. `sections` stay the
+  distinct owner sections. This closes the OPEN of a wire flag for the paginator's lower bound.
+- **Gate:** `relation_index_hub_bounded_native` O (3 owners × 4 locators, both branches, four page
+  sizes: a paginator that stops at the total sees all 12), O2 (the item), W, N, P, R. Red on the
+  previous search_related.ts.
+- **Gate reconciliation:** no frozen fixture holds an index with two locators of one owner past a page.

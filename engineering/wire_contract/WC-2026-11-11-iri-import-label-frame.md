@@ -55,7 +55,10 @@ read `iri` + `label_id`.
   dedup and a transaction-scoped advisory lock per label (`label:<fold>`). The locks of the WHOLE
   row (CSV) or record (mapped) are taken ONCE, in sorted fold order, before any other lock or write
   of it (`lockLabelTexts`); a text not pre-locked is an `internal.invariant` — per-column locking
-  deadlocked across crossed column order.
+  deadlocked across crossed column order. Bound (2026-12-24, RDA-1731): a row or record naming more
+  than `IMPORT_MAX_RECORD_LOCKS` (1024) distinct labels is refused whole before its first lock, with
+  a public sentence (`request.invalid`); the same bound holds for a mapped record's link names and
+  identifier spellings, and is the RDF importer's. Each lock is a slot of the server's shared table.
 - **Created label:** none found → `createSectionRecord('dd1706')` (the importer's birth default
   project) + dd1715 `[{value, lang:'lg-nolan'}]`, under the run's bulk process — after ONE write-door
   question as the importer (`authorizeSectionTarget` dd1706/dd1715, level 2). DIVERGENCE: PHP

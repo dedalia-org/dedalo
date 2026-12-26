@@ -135,10 +135,22 @@ describe('resolveExternalLaw — closed refusals (no law falls back to another)'
 		);
 	});
 
+	test('source_overwrite with a malformed component_to_search → refused: it threw per drain and wiped the copy (RDA-662)', () => {
+		for (const pointer of [['zzxlcptr 1'], 'ZZXLCPTR1', ['1004']]) {
+			expect(
+				refusalOf({
+					source_overwrite: { data_from_field: 'zzxlcsrc1' },
+					component_to_search: pointer,
+				}).reason,
+			).toBe('source_overwrite_malformed');
+		}
+	});
+
 	test('source_overwrite with a non-string data_from_field → source_overwrite_malformed', () => {
 		for (const overwrite of [
 			{ data_from_field: ['zzxlcsrc1'] },
 			{ data_from_field: '' },
+			{ data_from_field: 'zzxlcsrc 1' },
 			'zzxlcsrc1',
 			null,
 		]) {

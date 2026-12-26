@@ -495,12 +495,6 @@ const LEGACY_ENVELOPE_ALLOWED: readonly { file: string; line: string; reason: st
 			"`result` is the sample's LOCAL variable holding readSection's in-process answer {context, data} — no wire envelope",
 	},
 	{
-		file: 'docs/diffusion/publication_api/v2/mcp.md',
-		line: 'const payload = JSON.parse(result.content[0].text);',
-		reason:
-			"an MCP tools/call result (the MCP protocol's own `content[]` shape on the publication API), not the engine envelope",
-	},
-	{
 		file: 'docs/development/errors_cookbook.md',
 		line: '| Reading `api_response.result` / `.msg` on the client |',
 		reason:
@@ -564,6 +558,51 @@ const NAMED_FILES_ABSENT: Readonly<Record<string, string>> = {
 	'client/dedalo/core/common/js/utils/lzstring.js': 'history: where the copy lived before vendor/',
 };
 
+/** Client events whose name is not a literal at the publish: heading → the literal, and its file. */
+const COMPUTED_EVENTS: Readonly<Record<string, { literal: string; file: string }>> = {
+	editor_tag_: {
+		literal: "'editor_tag_'",
+		file: 'client/dedalo/core/component_text_area/js/component_text_area.js',
+	},
+	link_terms_: {
+		literal: "'link_terms_'",
+		file: 'client/dedalo/core/area_thesaurus/js/thesaurus_picker.js',
+	},
+	login_failed: { literal: "'login_failed'", file: 'client/dedalo/core/login/js/login.js' },
+	login_successful: {
+		literal: "'login_successful'",
+		file: 'client/dedalo/core/login/js/login.js',
+	},
+};
+
+function withoutComments(source: string): string {
+	return source
+		.replace(/\/\*[\s\S]*?\*\//g, '')
+		.replace(/^[ \t]*\/\/.*$/gm, '')
+		.replace(/[ \t]\/\/[ \t].*$/gm, '');
+}
+
+/** The literal names (or name prefixes) a client source publishes. */
+function publishedEvents(source: string): string[] {
+	return [...withoutComments(source).matchAll(/\bpublish\(\s*['`](\w+)/g)].map(
+		(match) => match[1] as string,
+	);
+}
+
+/** Headings that name no published event, and published events with no heading. */
+function eventDrift(page: string, published: ReadonlySet<string>): string[] {
+	// `key_up_esc` + '_' + id is the page's `key_up_esc`: the joint is not the name
+	const bare = (name: string) => name.replace(/_$/, '');
+	const active = page.slice(page.indexOf('\n## Active events'));
+	const headings = [...active.matchAll(/^### (\S+)$/gm)].map((match) => match[1] as string);
+	const documented = new Set(headings.map(bare));
+	const live = new Set([...published, ...Object.keys(COMPUTED_EVENTS)].map(bare));
+	return [
+		...headings.filter((name) => !live.has(bare(name))).map((name) => `dead: ${name}`),
+		...[...live].filter((name) => !documented.has(name)).map((name) => `undocumented: ${name}`),
+	].sort();
+}
+
 describe('docs current-engine tripwire', () => {
 	test('the corpus is the SHIPPED manual — exclude_docs is subtracted, and cannot swallow it', () => {
 		// Anti-vacuity for the subtraction itself: a pattern that matched the manual would
@@ -588,6 +627,32 @@ describe('docs current-engine tripwire', () => {
 			offenders.push(...hits(file, PHP_SUBSTRING));
 		}
 		expect(offenders, `${WHY_NO_PHP}\n${offenders.join('\n')}`).toEqual([]);
+	});
+
+	// RDA-1008: the page listed channels nobody publishes any more; a subscriber copied from
+	// it never runs and nothing says so.
+	test('docs/core/events.md lists exactly the events the client publishes', () => {
+		const sources = trackedPaths(REPO_ROOT).filter(
+			(path) =>
+				/^(client\/dedalo\/core|tools)\/.*\.js$/.test(path) &&
+				!path.includes('/lib/') &&
+				existsSync(join(REPO_ROOT, path)),
+		);
+		const published = new Set(
+			sources.flatMap((path) => publishedEvents(readFileSync(join(REPO_ROOT, path), 'utf8'))),
+		);
+		expect(published.size).toBeGreaterThan(60); // anti-vacuity
+		for (const [name, { literal, file }] of Object.entries(COMPUTED_EVENTS)) {
+			expect(withoutComments(readFileSync(join(REPO_ROOT, file), 'utf8')), name).toContain(literal);
+		}
+		const page = readFileSync(join(DOCS_DIR, 'core/events.md'), 'utf8');
+		expect(eventDrift(page, published)).toEqual([]);
+
+		// self-test: both directions, and a publish in a comment is no publish
+		const planted = new Set([...published, 'zz_new_event']);
+		planted.delete('window_blur_');
+		expect(eventDrift(page, planted)).toEqual(['dead: window_blur_', 'undocumented: zz_new_event']);
+		expect(publishedEvents("// publish('zz_a')\npublish(\n\t'zz_b_' + id)")).toEqual(['zz_b_']);
 	});
 
 	test('no dead `rewrite/` path token in docs/ — rewrite/ is gitignored', () => {

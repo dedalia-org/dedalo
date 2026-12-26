@@ -24,19 +24,18 @@
  * A repo-side tripwire renders all of this WITHOUT the daemon's node_modules.
  */
 
-import type { InstanceLayout, InstanceManifest } from '../layout';
 import { hasDrifted, parseStamp } from '../hash';
-import type { Artifact, ArtifactKind, Renderer, RenderFacts } from './types';
-import { ARTIFACT_KINDS } from './types';
-
-import { unitRenderer } from './unit';
-import { agentUnitsRenderer } from './agent_units';
+import type { InstanceLayout, InstanceManifest } from '../layout';
 import { agentAuthorizationRenderer } from './agent_authorization';
-import { envRenderer } from './env';
-import { nginxRenderer } from './nginx';
+import { agentUnitsRenderer } from './agent_units';
 import { apacheRenderer } from './apache';
 import { engineFragmentRenderer } from './engine_fragment';
+import { envRenderer } from './env';
+import { nginxRenderer } from './nginx';
 import { sitesRenderer } from './sites';
+import type { Artifact, ArtifactKind, Renderer, RenderFacts } from './types';
+import { ARTIFACT_KINDS } from './types';
+import { unitRenderer } from './unit';
 
 export type { Artifact, ArtifactInput, ArtifactKind, ModeKey, Renderer, RenderFacts } from './types';
 export { ARTIFACT_KINDS, artifact } from './types';

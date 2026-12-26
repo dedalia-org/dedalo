@@ -246,7 +246,7 @@ function sectionTipos(grouped: Map<string, Set<string>>, section: string): Set<s
 }
 
 /**
- * THE STATIC HALF: refuse the whole request (`request.invalid_data`, the
+ * THE STATIC HALF: refuse the whole request (`request.invalid`, the
  * membership sentence) when any pair it names is foreign — before any file is
  * read and any record is created.
  */

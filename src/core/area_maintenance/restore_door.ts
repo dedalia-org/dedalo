@@ -102,7 +102,6 @@
  */
 
 import { dirname, join } from 'node:path';
-import { envSnapshot } from '../../config/env.ts';
 import { pgIdent, pgLiteral } from '../db/pg_quote.ts';
 import { toDedaloError, wireMessage } from '../errors/convert.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
@@ -112,6 +111,7 @@ import {
 	connArgs,
 	connFromConfig,
 	type DbConnDescriptor,
+	pgClientEnv,
 	runPsqlScript,
 } from '../install/pg_exec.ts';
 import { type PostRestoreReport, runPostRestore } from '../reconcile/post_restore.ts';
@@ -128,6 +128,7 @@ import {
 	createSidecarStatement,
 	type DatabaseIdentity,
 	expectedAcl,
+	freshSidecarFoldingProblem,
 	identityMismatch,
 	readDatabaseIdentity,
 } from './restore_sidecar_identity.ts';
@@ -262,7 +263,10 @@ export interface ForeignBackend {
  * own workers (an autovacuum worker analysing a freshly restored table, a
  * parallel worker) are not writers of ours: `ALTER DATABASE … RENAME` itself
  * signals them away and waits (CountOtherDBBackends), while a client session
- * makes it fail — so a client is what the door refuses on.
+ * makes it fail — so a client is what the door refuses on. PostgreSQL hides
+ * `backend_type` (NULL) of another role's session from a role without
+ * pg_read_all_stats — the service role's normal state — so a hidden type counts
+ * too when the backend has a user: Postgres's own workers have none (RDA-701).
  */
 export async function foreignBackends(
 	admin: DbConnDescriptor,
@@ -271,7 +275,7 @@ export async function foreignBackends(
 ): Promise<ForeignBackend[]> {
 	const listed = await runPsqlScript(
 		admin,
-		`SELECT pid, coalesce(application_name, ''), coalesce(usename, '') FROM pg_stat_activity WHERE datname = ${pgLiteral(database)} AND pid <> pg_backend_pid() AND backend_type = 'client backend'`,
+		`SELECT pid, coalesce(application_name, ''), coalesce(usename, '') FROM pg_stat_activity WHERE datname = ${pgLiteral(database)} AND pid <> pg_backend_pid() AND (backend_type = 'client backend' OR (backend_type IS NULL AND usesysid IS NOT NULL))`,
 		{ flags: ['-tA'], database: maintenanceDatabase },
 	);
 	if (listed.exitCode !== 0) {
@@ -325,7 +329,8 @@ async function admin(
 /**
  * Run pg_restore INTO a database. Unlike backup.ts's verification runs this one
  * opens a connection, so it carries the credential the way pg_exec does:
- * PGPASSWORD in the child's environment, never argv.
+ * PGPASSWORD in the child's environment, never argv, and the engine's
+ * PGSSLMODE (RDA-872).
  */
 async function pgRestoreInto(
 	bin: string,
@@ -348,10 +353,7 @@ async function pgRestoreInto(
 		stdin: 'ignore',
 		stdout: 'ignore',
 		stderr: 'pipe',
-		env: {
-			...(envSnapshot() as Record<string, string>),
-			...(conn.password !== '' ? { PGPASSWORD: conn.password } : {}),
-		},
+		env: pgClientEnv(conn),
 	});
 	const [exitCode, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
 	return { exitCode, stderr: stderr.trim().slice(-2000), args, durationMs: Date.now() - startedAt };
@@ -448,7 +450,7 @@ async function restoreIntoSidecar(
 	);
 	if (!created.ok) {
 		throw new DedaloError('recovery.restore_failed', {
-			message: `restore door: cannot create the sidecar '${ctx.names.sidecar}' (the role needs CREATEDB; the sidecar takes the target's locale with ENCODING 'UTF8'): ${created.stderr}`,
+			message: `restore door: cannot create the sidecar '${ctx.names.sidecar}' (the role needs CREATEDB; the sidecar takes the target's locale, or C.UTF-8 when there is no target, with ENCODING 'UTF8'): ${created.stderr}`,
 			coordinates: { phase: 'restore', sidecar: ctx.names.sidecar },
 		});
 	}
@@ -471,7 +473,7 @@ async function restoreIntoSidecar(
 
 /**
  * The sidecar carries the target's ACL (or, with no target, the installer's
- * isolation) and UTF8 — read back and compared, or dropped and refused before
+ * isolation), UTF8 and, with no target, folding letters (RDA-1733) — read back and compared, or dropped and refused before
  * pg_restore writes into it (restore_sidecar_identity.ts).
  */
 async function twinSidecar(ctx: DoorContext, target: DatabaseIdentity | null): Promise<void> {
@@ -479,7 +481,8 @@ async function twinSidecar(ctx: DoorContext, target: DatabaseIdentity | null): P
 	const expected = expectedAcl(target, owner);
 	const granted = await ctx.admin(aclStatements(ctx.names.sidecar, expected));
 	const why = granted.ok
-		? await sidecarMismatch(ctx, expected)
+		? ((await sidecarMismatch(ctx, expected)) ??
+			(target === null ? await freshSidecarFoldingProblem(ctx, ctx.names.sidecar) : null))
 		: `its ACL could not be set: ${granted.stderr}`;
 	if (why === null) return;
 	const dropped = await dropSidecarReported(ctx);

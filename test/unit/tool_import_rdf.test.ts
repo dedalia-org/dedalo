@@ -15,7 +15,7 @@
 // Migrated to the generic `test` TLD 2026-08-19: the sectionTipos extractor is pure, so
 // its ontology tipo and locator are opaque — they now name generic `test` nodes.
 
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { readMatrixRecord } from '../../src/core/db/matrix.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { DedaloError, toErrorBody } from '../../src/core/errors/index.ts';
@@ -23,9 +23,14 @@ import type { HarvestDeps } from '../../src/core/harvest/harvest.ts';
 import { clearPacingForTests } from '../../src/core/harvest/pacing.ts';
 import { clearRobotsCache } from '../../src/core/harvest/robots.ts';
 import { currentJobSignal } from '../../src/core/media/job_scope.ts';
+import * as ontologyResolver from '../../src/core/ontology/resolver.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
+import { currentDataLang, isChoosableDataLang } from '../../src/core/resolve/request_lang.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
-import { saveComponentData } from '../../src/core/section/record/save_component.ts';
+import {
+	installedDataLangs,
+	saveComponentData,
+} from '../../src/core/section/record/save_component.ts';
 import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
 import type {
 	AddressLookup,
@@ -53,6 +58,7 @@ import {
 	type RdfOutcome,
 	rdfFileUrl,
 } from '../../tools/tool_import_rdf/server/index.ts';
+import { equivalentsOf } from '../../tools/tool_import_rdf/server/rdf_import_equivalents.ts';
 import {
 	executeRdfImport,
 	findTermRecord,
@@ -65,10 +71,10 @@ import {
 	loadRdfImportOntology,
 	type RdfFindOrCreateOp,
 	type RdfImportOp,
+	type RdfLinkOp,
 } from '../../tools/tool_import_rdf/server/rdf_import_plan.ts';
 import { withoutKey } from '../../tools/tool_import_rdf/server/rdf_import_prune.ts';
 import {
-	equivalentsOf,
 	importsInto,
 	RDF_LINKED_MIN_MS,
 	RDF_MAX_LINKED_FETCHES,
@@ -84,8 +90,11 @@ import { toolTimeMachineBulkRevert } from '../../tools/tool_time_machine/server/
 import { countActivityRows, sweepActivityRows, sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 import {
+	AUTHZ_PROJECT_P,
 	type AuthzIdentities,
 	assertAuthzDoorContrast,
+	createDoorRecord,
+	dropDoorRecords,
 	installAuthzDoorFixture,
 	removeAuthzDoorFixture,
 	resolveAuthzIdentities,
@@ -709,31 +718,32 @@ describe('tool_import_rdf: dereferencing an IRI through the harvesting door', ()
 	});
 });
 
-/** Run `body` with the operator's debug ladder on (status coordinates on the wire). */
-async function withDebugErrors<T>(body: () => Promise<T>): Promise<T> {
-	const previous = process.env.DEDALO_DEBUG_API_ERRORS;
-	process.env.DEDALO_DEBUG_API_ERRORS = 'true';
+/** Run `body`; its answer and the server log lines this tool wrote meanwhile. */
+async function withLog<T>(body: () => Promise<T>): Promise<{ answer: T; lines: string[] }> {
+	const lines: string[] = [];
+	const sinks = (['error', 'warn', 'info'] as const).map((level) =>
+		spyOn(console, level).mockImplementation((...args: unknown[]) => {
+			lines.push(args.map(String).join(' '));
+		}),
+	);
 	try {
-		return await body();
+		const answer = await body();
+		return { answer, lines: lines.filter((line) => line.startsWith('[tool_import_rdf]')) };
 	} finally {
-		if (previous === undefined) Reflect.deleteProperty(process.env, 'DEDALO_DEBUG_API_ERRORS');
-		else process.env.DEDALO_DEBUG_API_ERRORS = previous;
+		for (const sink of sinks) sink.mockRestore();
 	}
-}
-
-/** The log-only HTTP status a failed outcome carries (debug ladder on). */
-function statusOf(outcome: RdfOutcome): unknown {
-	if (outcome.kind !== 'failed') throw new Error('expected a failure, it loaded');
-	const debug = (outcome.failure.error as { debug?: { coordinates?: { status?: unknown } } }).debug;
-	return debug?.coordinates?.status;
 }
 
 describe('tool_import_rdf: which failures end the attempt, and which one is told', () => {
 	test('between two error statuses the IRI’s own is told (410 over the guess’s 404)', async () => {
 		const site = linkedDataSite({ 'https://ld.test/id/rome': { status: 410 } });
-		const outcome = await withDebugErrors(() => loadRdf('https://ld.test/id/rome', [], site.deps));
-		expect(codeOf(outcome)).toBe('security.outbound_failed');
-		expect(statusOf(outcome)).toBe(410);
+		const { answer, lines } = await withLog(() =>
+			loadRdf('https://ld.test/id/rome', [], site.deps),
+		);
+		expect(codeOf(answer)).toBe('security.outbound_failed');
+		// …and logged once, with the IRI it is of (RDA-1257)
+		expect(lines).toEqual([expect.stringContaining('status=410')]);
+		expect(lines[0]).toContain('iri=https://ld.test');
 		expect(documentsAsked(site)).toEqual([
 			'https://ld.test/id/rome',
 			'https://ld.test/id/rome.rdf',
@@ -1179,6 +1189,7 @@ describe.if(DB_READY)('tool_import_rdf: the import (graph → ontology → recor
 		await sweepActivityRows(W_VIRTUAL);
 		expect(await countActivityRows(W_VIRTUAL)).toBe(0);
 		await sweepBulkRuns(wBulk);
+		await dropDoorRecords();
 		await removeAuthzDoorFixture();
 		expect(await dropSituation(WIRE_SITUATION)).toBe(0);
 		await sweepActivityRows(SECTION, [...wRecords]);
@@ -1204,6 +1215,50 @@ describe.if(DB_READY)('tool_import_rdf: the import (graph → ontology → recor
 			options,
 		});
 	}
+
+	test('an untagged text is written in the language the form names, not the session’s (RDA-916)', async () => {
+		const doc = coinDoc('coinU', []).replaceAll(/ xml:lang="[^"]*"/g, '');
+		const ontologyTipo = W_ROOT;
+		const importAs = async (untaggedLang: string | null) => {
+			const id = await wRecord();
+			const site = linkedDataSite({ [wIri('coinU')]: rdfAnswer(doc) });
+			track(
+				await importRdfBatch(
+					{
+						uris: [wIri('coinU')],
+						ontologyTipo,
+						untaggedLang,
+						caller: { section_tipo: SECTION, section_id: id },
+						principal: ROOT_PRINCIPAL,
+					},
+					site.deps,
+				),
+			);
+			return (await wItems(id, 'string', TITLE)).map((item) => item.lang);
+		};
+		const session = currentDataLang();
+		const other = installedDataLangs().find(
+			(lang) => lang !== session && isChoosableDataLang(lang),
+		) as string;
+		expect(other).toBeString();
+		expect(await importAs(other)).toEqual([other]);
+		expect(await importAs(null)).toEqual([session]);
+	});
+
+	test('a data_lang nobody may work in is refused before any fetch', async () => {
+		const id = await wRecord();
+		for (const data_lang of ['lg-nolan', 'lg-zzz', 7]) {
+			const refusal = await refusalOf(
+				handler({
+					ontology_tipo: W_ROOT,
+					ar_values: ['http://169.254.169.254/latest/meta-data'],
+					locator: { section_tipo: SECTION, section_id: id },
+					data_lang,
+				}),
+			);
+			expect(refusal.code, String(data_lang)).toBe('request.invalid_options');
+		}
+	});
 
 	test('an unsafe URI is reported per-value, never dereferenced, nothing written', async () => {
 		const id = await wRecord();
@@ -1268,6 +1323,24 @@ describe.if(DB_READY)('tool_import_rdf: the import (graph → ontology → recor
 			expect(refusal.code, JSON.stringify(locator)).toBe('request.invalid_options');
 			expect(refusal.publicMessage).toContain('locator');
 		}
+	});
+
+	// SEC7-152 / RDA-1511. The refusal is of the CALL: no IRI was judged, so none was asked for.
+	test('a record outside the user’s projects is refused before any IRI is looked at', async () => {
+		await assertAuthzDoorContrast(ids);
+		const options = {
+			ontology_tipo: W_ROOT,
+			ar_values: ['http://169.254.169.254/x'],
+			locator: {
+				section_tipo: SECTION,
+				section_id: await createDoorRecord(SECTION, AUTHZ_PROJECT_P),
+			},
+		};
+		const refusal = await refusalOf(handler(options, ids.outOfScope));
+		expect(refusal.code).toBe('perm.out_of_scope');
+		// control: a user of the project gets as far as the IRI
+		const data = (await handler(options, ids.control)).data as RdfImportResult;
+		expect(data.errors.map((entry) => entry.error.code)).toEqual(['security.ssrf_blocked']);
 	});
 
 	test('the handler itself refuses a user without WRITE on the record’s section (behind the declarative gate)', async () => {
@@ -1373,6 +1446,31 @@ describe.if(DB_READY)('tool_import_rdf: the import (graph → ontology → recor
 		expect(await linkedIds(caller)).toEqual([mint, known]);
 	});
 
+	test('a label that cannot be read after the commit is null; the report stands (RDA-1699)', async () => {
+		const caller = await wRecord();
+		const site = linkedDataSite({ [wIri('coinL')]: rdfAnswer(coinDoc('coinL', [])) });
+		const spy = spyOn(ontologyResolver, 'getTermByTipo').mockRejectedValue(
+			new DedaloError('db.unreachable', { message: 'zz connection lost' }),
+		);
+		let result: RdfImportResult;
+		try {
+			const call = {
+				uris: [wIri('coinL')],
+				ontologyTipo: W_ROOT,
+				caller: { section_tipo: SECTION, section_id: caller },
+				principal: ROOT_PRINCIPAL,
+			};
+			result = track(await importRdfBatch(call, site.deps));
+		} finally {
+			spy.mockRestore();
+		}
+		expect(result.errors).toEqual([]);
+		expect(result.bulk_process_id).toBeGreaterThan(0);
+		expect(result.report[0]?.written.map((w) => [w.component_tipo, w.component_label])).toEqual([
+			[TITLE, null],
+		]);
+	});
+
 	test('an unmapped type is a per-URI tool.rdf_class_unmapped: dumped, nothing written, no dd800', async () => {
 		const caller = await wRecord();
 		const site = linkedDataSite({
@@ -1457,15 +1555,17 @@ describe.if(DB_READY)('tool_import_rdf: the import (graph → ontology → recor
 		const statement =
 			'<rdf:Description rdf:about="https://s.test/x"><p:v>v</p:v></rdf:Description>';
 		const wide = `${RDF_OPEN}${statement.repeat(RDF_GRAPH_MAX_TRIPLES + 1)}</rdf:RDF>`;
-		// each leg proves ITS bound (debug coordinates): with the reader bound off,
+		// each leg proves ITS bound (the log line's coordinates): with the reader bound off,
 		// the flat document would still be refused — by the graph's triple bound
 		for (const [doc, bound] of [
 			[flat, 'nodes'],
 			[wide, 'triples'],
 		] as const) {
-			const result = await withDebugErrors(() => run(runBase(caller, { [wIri('coinBig')]: doc })));
+			const { answer: result, lines } = await withLog(() =>
+				run(runBase(caller, { [wIri('coinBig')]: doc })),
+			);
 			expect(result.errors.map((entry) => entry.error.code)).toEqual(['tool.rdf_graph_too_large']);
-			expect(result.errors[0]?.error.debug?.coordinates?.bound).toBe(bound);
+			expect(lines).toEqual([expect.stringContaining(`bound=${bound}`)]);
 			expect(result.rdf).toHaveLength(0);
 		}
 		const readable = await run(runBase(caller, { [wIri('coinOk')]: coinDoc('coinOk', []) }));
@@ -1742,6 +1842,29 @@ describe.if(DB_READY)('tool_import_rdf: the import (graph → ontology → recor
 			[SELECT, reason, 'relation.insert_refused'],
 		]);
 		expect(await linkedIds(caller)).toEqual([report?.created[0]?.section_id as number]);
+	});
+
+	test('a FETCHED term’s refused op leaves its valid links alone (RDA-931)', async () => {
+		const caller = await wRecord();
+		const mint = `<?xml version="1.0"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:skos="${SKOS}" xmlns:ex="${EX}">
+  <ex:Mint rdf:about="${wIri('mintR')}"><skos:prefLabel xml:lang="en">Mint mintR</skos:prefLabel><ex:bad rdf:resource="${wIri('farR')}"/><ex:sibling rdf:resource="${wIri('nearR')}"/></ex:Mint>
+</rdf:RDF>`;
+		const result = await run(
+			runBase(caller, {
+				[wIri('coinR')]: coinDoc('coinR', ['mintR']),
+				[wIri('mintR')]: mint,
+				[wIri('nearR')]: mintDoc('nearR'),
+			}),
+		);
+		expect(result.errors).toEqual([]);
+		const [report] = result.report;
+		expect(report?.created.map((c) => c.label)).toEqual([wIri('mintR'), wIri('nearR')]);
+		expect(report?.skipped.map((s) => [s.component_tipo, s.code])).toEqual([
+			[SELECT, 'relation.insert_refused'],
+		]);
+		const [mintId, nearId] = report?.created.map((c) => c.section_id) as [number, number];
+		expect(await linkedIds(mintId)).toEqual([nearId]);
 	});
 
 	test('a link the ontology maps OFF TARGET is skipped before any lookup or fetch; the rest of the IRI is written', async () => {
@@ -2136,6 +2259,7 @@ describe.if(DB_READY)('tool_import_rdf: the import (graph → ontology → recor
 			key: 'mint',
 			section_tipo: SECTION,
 			match_component_tipo: IRI,
+			match_model: 'component_iri',
 			match_value: wIri('eqG'),
 		} as unknown as RdfFindOrCreateOp;
 		const identity = (key: string, iri: string, component = IRI) =>
@@ -2504,13 +2628,15 @@ describe.if(DB_READY)('tool_import_rdf: the import (graph → ontology → recor
 			{ ...base, op: 'skip', target: ref('a'), component_tipo: null, reason: 'blank_node' },
 		];
 		const { kept, removed } = withoutKey(ops, 'a');
-		expect(kept.map((op) => op.op)).toEqual(['find_or_create', 'set']);
-		expect(removed.map((op) => op.op)).toEqual([
+		// b too: only the intermediate under a led to it (RDA-743)
+		expect(kept).toEqual([]);
+		expect(removed).toHaveLength(ops.length);
+		// linked by the caller as well, b stays
+		const linkB = { ...(ops[2] as RdfLinkOp), to: ref('b') };
+		expect(withoutKey([...ops, linkB], 'a').kept.map((op) => op.op)).toEqual([
 			'find_or_create',
+			'set',
 			'link',
-			'intermediate',
-			'link',
-			'skip',
 		]);
 	});
 
@@ -2571,9 +2697,9 @@ describe.if(DB_READY)('tool_import_rdf: the import (graph → ontology → recor
 		// The role dropped: the intermediates stay (their path still leads to p).
 		expect(keysOf(withoutKey(ops, 'R').kept)).toEqual(['I', 'J', 'P', 'link>P']);
 		// The person dropped: both intermediates go — they could never be found again.
-		// The role's own record is not under them: it stays (only the links from J go).
-		expect(keysOf(withoutKey(ops, ['P']).removed)).toEqual(['I', 'J', 'P', 'link>P', 'link>R']);
-		expect(keysOf(withoutKey(ops, ['P']).kept)).toEqual(['R']);
+		// The role goes too: only J led to it (RDA-743).
+		expect(keysOf(withoutKey(ops, ['P']).removed)).toEqual(keysOf(ops));
+		expect(withoutKey(ops, ['P']).kept).toEqual([]);
 	});
 
 	test('the subject: the IRI, its `.rdf`-less form, or the other http scheme', () => {

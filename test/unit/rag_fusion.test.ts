@@ -116,3 +116,27 @@ describe('tagScore — single-leg uniform score', () => {
 		expect(tagged[0]!.score).toBeCloseTo(0.5, 9);
 	});
 });
+
+describe('a fused row keeps its best distance (RDA-530)', () => {
+	test('fuse: the smallest distance of any list, whatever list came first', () => {
+		const far = cand({ sectionId: 1, distance: 0.8 });
+		const near = cand({ sectionId: 1, distance: 0.1 });
+		const unmeasured = cand({ sectionId: 1 });
+		expect(fuse([[far], [near], [unmeasured]])[0]?.distance).toBe(0.1);
+		expect(fuse([[unmeasured], [far]])[0]?.distance).toBe(0.8);
+	});
+
+	test('collapseToRecords: the smallest distance of any of the record chunks', () => {
+		const winner = cand({ sectionId: 1, chunkIndex: 0, distance: 0.6 });
+		const other = cand({ sectionId: 1, chunkIndex: 1, distance: 0.2 });
+		winner.rrfScore = 2;
+		other.rrfScore = 1;
+		for (const order of [
+			[winner, other],
+			[other, winner],
+		]) {
+			const [record] = collapseToRecords(order, 'rrfScore');
+			expect([record?.chunkIndex, record?.distance]).toEqual([0, 0.2]);
+		}
+	});
+});

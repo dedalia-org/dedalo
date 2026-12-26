@@ -34,7 +34,15 @@
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { type MatrixRecord, readMatrixRecord } from './matrix.ts';
+import { chargeHydration, hydrationBytesLeft } from '../resolve/emission_budget.ts';
+import {
+	MATRIX_JSONB_COLUMNS,
+	type MatrixJsonbColumn,
+	type MatrixRecord,
+	readMatrixRecord,
+	readMatrixRecordBatchWithin,
+} from './matrix.ts';
+import { fillColumns, unloadedColumnsOf } from './partial_record.ts';
 
 type RecordMemo = Map<string, Promise<MatrixRecord | null>>;
 
@@ -79,18 +87,87 @@ export function memoizedReadMatrixRecord(
 	tableName: string,
 	sectionTipo: string,
 	sectionId: number,
+	/** What the caller reads of it: a row held with these columns is not completed. */
+	needs: readonly MatrixJsonbColumn[] = MATRIX_JSONB_COLUMNS,
 ): Promise<MatrixRecord | null> {
 	const memo = recordMemoStore.getStore();
 	if (memo === undefined) return readMatrixRecord(tableName, sectionTipo, sectionId);
 
 	const key = `${tableName}|${sectionTipo}|${sectionId}`;
 	const pending = memo.get(key);
-	if (pending !== undefined) return pending;
+	if (pending !== undefined) return holding(memo, key, pending, tableName, needs);
 
-	const started = readMatrixRecord(tableName, sectionTipo, sectionId);
+	const started = readKeptRecord(tableName, sectionTipo, sectionId);
 	if (memo.size >= RECORD_MEMO_LIMIT) memo.clear();
 	memo.set(key, started);
 	return started;
+}
+
+/**
+ * A held row with the columns the caller needs. A page row may be held with only the
+ * columns its cells show (db/partial_record.ts): the first caller that needs another
+ * one loads the rest — charged then, once — and every holder of the row sees them.
+ */
+async function holding(
+	memo: RecordMemo,
+	key: string,
+	pending: Promise<MatrixRecord | null>,
+	tableName: string,
+	needs: readonly MatrixJsonbColumn[],
+): Promise<MatrixRecord | null> {
+	const record = await pending;
+	if (record === null) return null;
+	const missing = unloadedColumnsOf(record);
+	if (!missing.some((column) => needs.includes(column))) return record;
+	const current = memo.get(key);
+	// another caller is completing it already (or the memo was cleared: complete alone)
+	if (current !== undefined && current !== pending) {
+		return holding(memo, key, current, tableName, needs);
+	}
+	const completed = completeRecord(record, tableName, missing);
+	memo.set(key, completed);
+	return completed;
+}
+
+/** Load a held row's missing columns; null when the record is gone meanwhile. */
+async function completeRecord(
+	record: MatrixRecord,
+	tableName: string,
+	missing: readonly MatrixJsonbColumn[],
+): Promise<MatrixRecord | null> {
+	const { section_tipo: sectionTipo, section_id: sectionId } = record;
+	const left = hydrationBytesLeft() ?? Number.MAX_SAFE_INTEGER;
+	const { records, bytes } = await readMatrixRecordBatchWithin(
+		tableName,
+		sectionTipo,
+		[sectionId],
+		left,
+		missing,
+	);
+	chargeHydration(bytes); // throws when bytes > left
+	const rest = records.get(sectionId);
+	if (rest === undefined) return null;
+	fillColumns(record, rest);
+	return record;
+}
+
+/**
+ * One record the memo is about to KEEP for the whole read: charged by the bytes it
+ * holds (RDA-042), then kept without its `::text` twins (no reader of a memoized
+ * record uses them; they double its memory). A batch's rows are charged by the
+ * batch (section/record_hydration.ts), so {@link seedRecordMemo} charges nothing.
+ */
+async function readKeptRecord(
+	tableName: string,
+	sectionTipo: string,
+	sectionId: number,
+): Promise<MatrixRecord | null> {
+	const record = await readMatrixRecord(tableName, sectionTipo, sectionId);
+	if (record === null || hydrationBytesLeft() === undefined) return record;
+	let bytes = 0;
+	for (const text of Object.values(record.rawText)) bytes += Buffer.byteLength(text ?? '', 'utf8');
+	chargeHydration(bytes);
+	return { ...record, rawText: {} };
 }
 
 /**

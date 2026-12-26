@@ -22,7 +22,10 @@ import {
 	has_pending_edit,
 	switch_component_lang,
 } from '../../../core/component_common/js/component_common.js';
-import { change_component_lang } from '../../../tools/tool_lang/js/render_tool_lang.js';
+import {
+	change_component_lang,
+	update_target_lock,
+} from '../../../tools/tool_lang/js/render_tool_lang.js';
 import { change_component_lang as tc_change_component_lang } from '../../../tools/tool_tc/js/render_tool_tc.js';
 import { render_text_process_options } from '../../../tools/tool_tr_print/js/render_tool_tr_print.js';
 import { tool_tr_print } from '../../../tools/tool_tr_print/js/tool_tr_print.js';
@@ -316,13 +319,48 @@ describe('COMPONENT LANGUAGE SWITCH (test17)', function () {
 		on_read = () => refused();
 		// the source language as target would be read-only
 		const switched = await change_component_lang({
-			self: { source_lang: LANG_B },
+			self: { main_element: { lang: LANG_B } },
 			component: component,
 			lang: LANG_B,
 		});
 		assert.isFalse(switched);
 		assert.equal(component.lang, LANG_A);
 		assert.isFalse(component.show_interface.read_only, 'the language shown is editable');
+	});
+
+	it('tool_lang: the target lock follows the language the source shows (RDA-337)', async () => {
+		const source = await build_component(LANG_B);
+		source.show_interface.read_only = true;
+		host.appendChild(await source.render());
+		const self = { main_element: source, target_component: component };
+		component.show_interface.read_only = false;
+		await update_target_lock(self);
+		assert.isFalse(component.show_interface.read_only, 'two languages: editable');
+
+		// what was typed is kept when the source comes to show the target's language
+		await type_text(' escrito');
+		assert.isTrue(await switch_component_lang(source, LANG_A));
+		await update_target_lock(self);
+		assert.isTrue(component.show_interface.read_only, 'one language on both panels: locked');
+		assert.include(await stored(LANG_A), 'escrito');
+
+		assert.isTrue(await switch_component_lang(source, LANG_B));
+		await update_target_lock(self);
+		assert.isFalse(component.show_interface.read_only, 'the source moved away: open again');
+	});
+
+	it('what the owner set on show_interface survives a refresh, and can be undone', async () => {
+		component.show_interface.read_only = true;
+		component.show_interface.tools = false;
+		for (const round of [1, 2]) {
+			await component.refresh();
+			assert.isTrue(component.show_interface.read_only, `refresh ${round}: still locked`);
+			assert.isFalse(component.show_interface.tools, `refresh ${round}: still without tools`);
+		}
+		component.show_interface.read_only = false;
+		await component.refresh();
+		assert.isFalse(component.show_interface.read_only, 'opened by its owner: stays open');
+		assert.isTrue(component.show_interface.save_animation, 'an untouched flag follows the context');
 	});
 
 	it('tool_tc: the preview says the language it shows, loaded or not', async () => {

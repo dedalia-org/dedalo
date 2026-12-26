@@ -50,6 +50,15 @@ export function writePathSourceFiles(): string[] {
 	return files.sort();
 }
 
+/**
+ * The tool server modules: a request loads them through a COMPUTED specifier
+ * (src/core/tools/loader.ts) the walker of request_path_closure.ts cannot follow, so a gate that means "every
+ * module a request can run" passes them as roots beside its REQUEST_PATH_ROOTS.
+ */
+export function toolServerRoots(): string[] {
+	return writePathSourceFiles().filter((file) => /^tools\/[^/]+\/server\/.+\.ts$/.test(file));
+}
+
 /** The file a gate plants its offender in, to prove that its rule reaches `install/`. */
 export const INSTALL_PLANT = 'install/db/migrate.ts';
 

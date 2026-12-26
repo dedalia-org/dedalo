@@ -251,6 +251,10 @@ class HtmlScan {
 	private readonly namespaces = new NamespaceStack();
 	private at = 0;
 	private textStart = 0;
+	/** Where the text element whose content is being read opened, or -1. */
+	private textElement = -1;
+	/** Where the construct the input ends inside began, or -1: the input ends in the data state. */
+	unclosed = -1;
 
 	constructor(
 		private readonly html: string,
@@ -295,6 +299,7 @@ class HtmlScan {
 
 	/** `end` is -1 when the comment never closes: at the end of the input it is a comment all the same. */
 	private comment(start: number, end: number): void {
+		if (end === -1) this.unclosed = start;
 		this.emit('comment', start, end === -1 ? this.html.length : end);
 	}
 
@@ -316,7 +321,10 @@ class HtmlScan {
 	private endTagOrBogus(open: number): boolean {
 		const next = this.html.charAt(open + 2);
 		if (/[a-zA-Z]/.test(next)) return this.tag(open, open + 2, 'end');
-		if (next === '') return false;
+		if (next === '') {
+			this.unclosed = open;
+			return false;
+		}
 		// `</>` is no token at all; the rewriter re-emits its bytes
 		if (next === '>') this.emit('verbatim', open, open + 3);
 		else this.bogus(open);
@@ -342,8 +350,14 @@ class HtmlScan {
 
 	private doctype(open: number): void {
 		const end = endOfNext(/>/g, this.html, open + 9);
-		if (end === -1) this.emit('tail', open, this.html.length);
+		if (end === -1) this.tail(open);
 		else this.emit('verbatim', open, end);
+	}
+
+	/** A tag or doctype open to the end. The end tag of a text element is still inside that element. */
+	private tail(open: number): void {
+		this.unclosed = this.textElement === -1 ? open : this.textElement;
+		this.emit('tail', open, this.html.length);
 	}
 
 	/** CDATA content is text the rewriter never touches; its delimiters are not text. */
@@ -351,8 +365,10 @@ class HtmlScan {
 		const { html } = this;
 		this.emit('verbatim', open, open + 9);
 		const end = endOfNext(/\]\]>/g, html, open + 9);
-		if (end === -1) this.at = html.length;
-		else this.emit('verbatim', end - 3, end);
+		if (end === -1) {
+			this.unclosed = open;
+			this.at = html.length;
+		} else this.emit('verbatim', end - 3, end);
 		return true;
 	}
 
@@ -361,7 +377,7 @@ class HtmlScan {
 		const nameEnd = endOfNext(/[^\t\n\f\r />]+/y, html, nameStart);
 		const body = scanTagBody(html, nameEnd);
 		if (body === null) {
-			this.emit('tail', open, html.length);
+			this.tail(open);
 			return true;
 		}
 		const name = asciiLower(html.slice(nameStart, nameEnd));
@@ -379,18 +395,21 @@ class HtmlScan {
 		const opens = !(foreign ? selfClosing : VOID_ELEMENTS.has(name));
 		this.sink({ kind: 'start', start: open, end, name, attributes, selfClosing, opens });
 		this.advance(end);
-		if (readsText) this.textContent(name);
+		if (readsText) this.textContent(open, name);
 	}
 
 	private endTag(open: number, name: string, body: TagBody): void {
+		this.textElement = -1;
 		this.namespaces.onEnd(name);
 		this.sink({ kind: 'end', start: open, name, opens: false, ...body });
 		this.advance(body.end);
 	}
 
 	/** Everything up to the closing tag of a text element is ONE text token. */
-	private textContent(name: string): void {
+	private textContent(open: number, name: string): void {
+		this.textElement = open;
 		const close = closingTextTag(this.html, this.at, name);
+		if (close === -1) this.unclosed = open;
 		this.at = close === -1 ? this.html.length : close;
 		this.flushText(this.at);
 	}
@@ -399,6 +418,16 @@ class HtmlScan {
 /** Hand every token of `html`, in order, to `sink`. */
 function scanHtml(html: string, sink: Sink): void {
 	new HtmlScan(html, sink).run();
+}
+
+/**
+ * Where the tag, comment, doctype, CDATA or text element that `html` ends INSIDE of begins;
+ * -1 when it ends in the data state. PROPOSED only, like every offset here.
+ */
+export function openTailStart(html: string): number {
+	const scan = new HtmlScan(html, () => {});
+	scan.run();
+	return scan.unclosed;
 }
 
 /**

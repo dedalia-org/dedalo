@@ -121,6 +121,35 @@ describe('check_config diffusion_langs — phantomLangCardErrors', () => {
 		expect(phantomLangCardErrors(clean)).toEqual([]);
 	});
 
+	test('nothing audited because the targets cannot be known → its reason is on the card (RDA-815)', () => {
+		const reason = 'DEDALO_DIFFUSION_DOMAIN matches no diffusion domain';
+		expect(
+			phantomLangCardErrors({ ...clean, applicable: false, complete: false, errors: [reason] }),
+		).toEqual([reason]);
+		expect(phantomLangCardErrors({ ...clean, applicable: false, errors: [] })).toEqual([]);
+	});
+
+	test('an audit that could not read a target is never clean on the card (RDA-1732)', () => {
+		const unread = 'web: connect ECONNREFUSED';
+		const down = phantomLangCardErrors({ ...clean, complete: false, errors: [unread] });
+		expect(down[0]).toBe(unread);
+		expect(down[1]).toContain('not complete');
+		// the table budget ran out: no error text of its own, still said
+		expect(phantomLangCardErrors({ ...clean, complete: false })).toEqual([down[1] as string]);
+		// an invalid label beside a valid database, and errors together with a phantom
+		expect(phantomLangCardErrors({ ...clean, errors: [unread] })).toEqual([unread]);
+		const both = phantomLangCardErrors({
+			...clean,
+			complete: false,
+			errors: [unread],
+			phantom: ['lg-xxx'],
+			phantom_rows: 2,
+		});
+		expect(both.slice(0, 2)).toEqual(down);
+		expect(both).toHaveLength(3);
+		expect(both[2]).toContain('lg-xxx');
+	});
+
 	test('a phantom lang colours the card and names both the langs and the row count', () => {
 		const lines = phantomLangCardErrors({
 			...clean,

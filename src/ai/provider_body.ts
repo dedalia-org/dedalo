@@ -92,6 +92,8 @@ export function providerIdleTimeout(idleMs: number): DedaloError {
  * The deadline is PER ATTEMPT: an SDK that retries a failed request (a stall
  * before the headers is a connection failure to it) calls this again with a
  * fresh clock — its caller bounds the attempts (`maxRetries`).
+ * A redirect is never followed: the body was judged for THIS address only
+ * (egress_decision, plan Q5.4), so the SDK gets the 3xx itself, which fails its call.
  * `inner` is the test seam (absent: the global fetch — this IS the outbound
  * site, censused in outbound_fetch_tripwire).
  */
@@ -121,7 +123,7 @@ export function boundedTransport(
 		try {
 			// The guard's one race primitive: the stop wins, listeners released.
 			response = await untilAborted(
-				(inner ?? fetch)(input, { ...init, signal: controller.signal }),
+				(inner ?? fetch)(input, { ...init, signal: controller.signal, redirect: 'manual' }),
 				controller.signal,
 			);
 		} catch (error) {

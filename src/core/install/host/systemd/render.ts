@@ -291,7 +291,9 @@ export function backupStores(paths: InstancePaths, row: OsRow): StoreLine[] {
 				`${bin}/dedalo-tree-backup.sh`,
 				...['--label', 'private', '--source', `${paths.privateDir}/`],
 				...['--dest', `${paths.backupDir}/private`, '--keep', '14'],
-				...['--exclude', 'backups', '--exclude', '/export_artifacts'],
+				// anchored and by name: a bare `backups` drops that name at every depth (RDA-1629)
+				...['--exclude', '/backups/db', '--exclude', '/backups/rag'],
+				...['--exclude', '/export_artifacts'],
 			],
 		},
 	];

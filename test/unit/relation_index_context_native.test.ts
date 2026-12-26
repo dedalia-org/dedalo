@@ -998,6 +998,22 @@ describe('section LIST read: one shared node for every row', () => {
 		expect(rowCells(TEST3_COLUMN, TEST3_ONLY_HOST_ID).length).toBeGreaterThan(0);
 		expect(rowCells(SECOND_COLUMN, TEST3_ONLY_HOST_ID)).toEqual([]);
 	});
+
+	test('rows pointed at from the SAME section each carry their own cells (RDA-587)', async () => {
+		const hostIds = [MAIN_HOST_ID, TEST3_ONLY_HOST_ID, LANG_HOST_ID];
+		const answer = await sectionListWithIndex(hostIds);
+		for (const hostId of hostIds) {
+			const own = answer.data.find(
+				(item) => item.tipo === INDEX && Number(item.section_id) === hostId,
+			) as { entries?: { section_tipo: string; section_id: number }[] } | undefined;
+			const pointer = own?.entries?.[0];
+			expect(pointer?.section_tipo, `host ${hostId}`).toBe(HOST_SECTION);
+			const cells = cellItems(answer, TEST3_COLUMN).filter(
+				(cell) => cell.row_section_id === hostId && Number(cell.section_id) === pointer?.section_id,
+			);
+			expect(cells.length, `host ${hostId}: its pointer's cell, once`).toBe(1);
+		}
+	});
 });
 
 describe('translatable related_list columns resolve in the DATA lang (never the nolan slice)', () => {

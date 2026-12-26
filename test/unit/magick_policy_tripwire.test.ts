@@ -192,7 +192,7 @@ const NON_IMAGEMAGICK_SPAWNS: Record<string, string> = {
 	'tools/fragment.ts:runFfmpeg':
 		'ffmpeg — bounded by the spawn layer instead: a producer runs under the idle-timeout policy, and the AV lane of media/jobs.ts caps how many run at once',
 	'engine/svg.ts:rasterizeSvg':
-		'rsvg-convert — librsvg, a dedicated SVG renderer with no coder dispatch; its raster size is the DEDALO_SVG_THUMB_DPI the engine chooses, not one the file declares',
+		'rsvg-convert — librsvg, a dedicated SVG renderer with no coder dispatch; its raster fits the 1024 px box the engine chooses, never a size the file declares',
 	'engine/pdf.ts:extractText': 'pdftotext — text extraction, no rasterization and no pixel cache',
 	'pdf_ocr.ts:ocrIntoDefaultTier':
 		'ocrmypdf (T0-11) — not ImageMagick: it drives Ghostscript + Tesseract itself, so `-limit` argv cannot reach it. Bounded by an INACTIVITY cap (a wedge) and, in number, by the media JOB lane: the function is module-private and its only caller is the submitPdfOcr job worker, so no request awaits it inline',
@@ -209,6 +209,8 @@ const NON_IMAGEMAGICK_SPAWNS: Record<string, string> = {
 	'engine/ffmpeg.ts:probeStreams': 'ffprobe — a container/stream header read, it decodes no frame',
 	'engine/ffmpeg.ts:probeAudioCodec':
 		'ffmpeg -encoders — the encoder-capability probe of the binary itself; it opens no file at all',
+	'engine/ffmpeg.ts:undecodableCodecs':
+		'ffmpeg -codecs — the decoder table of the binary itself; it opens no file at all',
 };
 
 // --- half 1: the shipped policy ---------------------------------------------
@@ -694,7 +696,6 @@ describe('magick policy: ImageMagick may not fork Ghostscript', () => {
  */
 const NO_PERMIT_SPAWNS: Record<string, string> = {
 	'file_date.ts:pdfDate': 'pdfinfo — a metadata read of the PDF trailer; decodes nothing',
-	'engine/pdf.ts:extractText': 'pdftotext — text extraction, no rasterization',
 	'pdf_ocr.ts:ocrIntoDefaultTier':
 		'ocrmypdf (T0-11) — a minutes-long OCR pass, reached ONLY from the submitPdfOcr media JOB (module-private; the job lane caps how many run). Deliberately outside the converter pool: a permit held for minutes would push every upload thumbnail queued behind it past DEDALO_MEDIA_CONVERT_QUEUE_SECONDS into a 429',
 	'engine/pdf.ts:getPageCount': 'pdfinfo — a metadata read, no rasterization',
@@ -706,6 +707,8 @@ const NO_PERMIT_SPAWNS: Record<string, string> = {
 	'engine/ffmpeg.ts:probeStreams': 'ffprobe — a container/stream header read, it decodes no frame',
 	'engine/ffmpeg.ts:probeAudioCodec':
 		'ffmpeg -encoders — the encoder-capability probe of the binary itself; it opens no file at all',
+	'engine/ffmpeg.ts:undecodableCodecs':
+		'ffmpeg -codecs — the decoder table of the binary itself; it opens no file at all',
 };
 
 /** The doors that MUST hold a permit — named so the exemption list can never grow to cover them. */
@@ -721,6 +724,8 @@ const PERMITTED_DOORS: readonly string[] = [
 	'engine/binaries.ts:runIdentify',
 	'engine/ghostscript.ts:rasterizePdfPage',
 	'engine/svg.ts:rasterizeSvg',
+	// pdftotext rasterizes nothing, but holds up to its whole text ceiling in memory (SEC7-140).
+	'engine/pdf.ts:extractText',
 ];
 
 /**
@@ -809,6 +814,13 @@ describe('magick policy: how MANY conversions may run at once', () => {
 		).toEqual([]);
 		for (const [key, reason] of Object.entries(NO_PERMIT_SPAWNS)) {
 			expect(reason.length, `exemption ${key} carries no reason`).toBeGreaterThan(30);
+			// A row for a gone spawn, or for one that holds a permit, excuses its loss (RDA-1737).
+			const live = admissionSites().filter((s) => s.key === key);
+			expect(live.length, `exemption ${key} names no spawn site any more`).toBeGreaterThan(0);
+			expect(
+				live.some((s) => !s.permitted),
+				`exemption ${key} names a spawn that already holds a permit: remove the row`,
+			).toBe(true);
 		}
 	});
 
@@ -884,7 +896,8 @@ describe('magick policy: how MANY conversions may run at once', () => {
 		);
 		expect(code.length).toBeGreaterThan(1000);
 		expect(
-			/error\.code === 'rate\.limited'\) throw error/.test(code),
+			/if \(isFragmentRefusal\(error\)\) throw error/.test(code) &&
+				/function isFragmentRefusal[^}]*error\.code === 'rate\.limited'/.test(code),
 			'downloadFragmentAction folds an AV admission refusal into media.action_failed — a 429 the client could retry becomes an opaque failure',
 		).toBe(true);
 	});
@@ -1040,9 +1053,18 @@ describe('magick policy: the pixel-cache spill has a chosen filesystem', () => {
 	test('the ImageMagick runner spills next to the file it is writing', () => {
 		const code = stripComments(readFileSync(join(MEDIA_DIR, 'engine', 'imagemagick.ts'), 'utf8'));
 		expect(
-			/magickPolicyEnv\(dirname\(expectedOutput\)\)/.test(code),
+			/withSpillDir\(dirname\(expectedOutput\), \(spillDir\) =>[\s\S]*?magickPolicyEnv\(spillDir\)/.test(
+				code,
+			),
 			'runMagickTo does not point the pixel cache at the directory it is writing into (inside the media root) — the twin of the TMPDIR the PDF rasterizer hands Ghostscript',
 		).toBe(true);
+	});
+
+	test('the PDF rasterizer spills the same way', () => {
+		const code = stripComments(readFileSync(join(MEDIA_DIR, 'engine', 'ghostscript.ts'), 'utf8'));
+		expect(code).toMatch(
+			/withSpillDir\(dirname\(target\), \(spillDir\) =>[\s\S]*?TMPDIR: spillDir[\s\S]*?scratchDir: spillDir/,
+		);
 	});
 
 	test('the ImageMagick runner runs under the CONFIGURED time budget, not the default one', () => {

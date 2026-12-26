@@ -23,7 +23,13 @@
  *      action-shaped word (a code-span name, or a bare `snake_case` word — the actions live in
  *      the generated index it links to); its `dd_core_api` section documents exactly the
  *      registered `dd_core_api` actions, both ways, once each, and states no session/CSRF rule
- *      (that is the index's); a table row neither reader can read is red, never skipped.
+ *      (that is the index's); a table row neither reader can read is red, never skipped;
+ *   6. the CLASS PAGES (`docs/api/classes/<dd_api>.md`, RDA-998/RDA-1025: they had lost
+ *      `count_pending_deletions`, `create_tm_note` and `get_record_info`): every registered
+ *      class has its page; the page's `## <action>` sections are exactly the class's
+ *      registered actions, both ways, once each; and its "Registered actions" line, where it
+ *      has one, lists exactly them too (a line the reader cannot read throws). What a section
+ *      SAYS is not judged.
  *
  * THE CELLS READ THE DISPATCHER: the session cell is `NO_LOGIN_ACTIONS` (gate 2's set); the
  * CSRF cell is `runsWithoutCsrfToken` asked for both kinds of caller — the predicate gate 0
@@ -35,20 +41,24 @@
  * action, logged in without a token, is refused exactly where the predicate checks, and every
  * one of them, anonymous with a form body, is refused at gate 0.
  *
- * HERMETIC: imports the dispatcher module (no request, no DB query) and reads two pages.
+ * HERMETIC: imports the dispatcher module (no request, no DB query) and reads the two pages
+ * and the class pages.
  */
 
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
 	API_ACTION_DOCS_PAGE,
 	API_ACTIONS_BEGIN,
 	API_ACTIONS_END,
+	API_CLASS_PAGES_DIR,
 	actionShapedSpans,
+	classPageSections,
 	documentedPairs,
 	generatedRegion,
 	keyedRows,
+	listedClassActions,
 	pairsMissingFrom,
 	proseOutsideRegion,
 	registryClaimLines,
@@ -180,6 +190,32 @@ describe(`${SYSTEM_API_PAGE} names the registry, never a copy of its action list
 	});
 });
 
+describe(`${API_CLASS_PAGES_DIR}: each class page documents its class's registered actions`, () => {
+	const registeredClasses = [...new Set(REGISTERED.map((pair) => pair.apiClass))];
+	const pagePath = (apiClass: string) => join(REPO_ROOT, API_CLASS_PAGES_DIR, `${apiClass}.md`);
+	const registeredOf = (apiClass: string) =>
+		REGISTERED.filter((pair) => pair.apiClass === apiClass)
+			.map((pair) => pair.action)
+			.sort();
+
+	test('every registered class has its page', () => {
+		expect(registeredClasses.length).toBeGreaterThan(10);
+		expect(registeredClasses.filter((apiClass) => !existsSync(pagePath(apiClass)))).toEqual([]);
+	});
+
+	for (const apiClass of registeredClasses) {
+		test(`${apiClass}: its sections and its list are the registry, both ways, once each`, () => {
+			const page = readFileSync(pagePath(apiClass), 'utf8');
+			const registered = registeredOf(apiClass);
+			expect(classPageSections(page).sort()).toEqual(registered);
+			const listed = listedClassActions(page);
+			// dd_core_api keeps no list (its sections are the list); every other page has one.
+			expect(listed === null).toBe(apiClass === 'dd_core_api');
+			expect([...(listed ?? registered)].sort()).toEqual(registered);
+		});
+	}
+});
+
 describe('controls (the renderer and the reader are not blind)', () => {
 	const exempt = new Set(['c:open_exempt', 'c:exempt_only']);
 	const noLogin = new Set(['c:open', 'c:open_exempt']);
@@ -307,6 +343,25 @@ describe('controls (the renderer and the reader are not blind)', () => {
 		expect(statesGateRule('Not logged in → the login element context')).toBe(false);
 		expect(coreActionsDocumented(page)).toEqual(['start', 'read']);
 		expect(sectionBody(page, '## Missing')).toBe('');
+	});
+
+	test('the class-page readers: the list, its absence, an unreadable one, and the sections', () => {
+		const page = [
+			'# dd_x_api',
+			'Registered actions (`src/x.ts`): `read`, `get_3d`. They delegate to `src/core/y.ts`.',
+			'## How to call',
+			'## read',
+			'### ghost',
+			'## upload — handled elsewhere',
+			'## get_3d',
+		].join('\n');
+		expect(listedClassActions(page)).toEqual(['read', 'get_3d']);
+		expect(listedClassActions('Registered action (`src/x.ts`): `search`.')).toEqual(['search']);
+		expect(listedClassActions('# no list')).toBeNull();
+		expect(() => listedClassActions('Registered actions: read and get_3d.')).toThrow(
+			'unreadable action list',
+		);
+		expect(classPageSections(page)).toEqual(['read', 'get_3d']);
 	});
 
 	test('the both-ways reader names a missing row and an invented one', () => {

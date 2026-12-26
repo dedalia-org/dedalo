@@ -20,14 +20,15 @@
 
 import { chmodSync, existsSync, unlinkSync } from 'node:fs';
 import { bootSequence, daemonBootSteps, daemonShutdownSteps, shutdownSequence } from './boot';
+import { sweepUnfinishedPromotes } from './build/publish';
 import { config } from './config';
 import { bootProbeClaudeCli } from './drivers/claude_code';
 import { policyFromConfig } from './drivers/confinement';
 import { type ListenTarget, listenTargetHeld } from './instance/listen_target';
 import { bootPreflight } from './instance/roots';
 import { routeRequest } from './router';
-import { problem } from './util/response';
 import { interruptLiveTurns, sweepOnBoot } from './sessions/manager';
+import { problem } from './util/response';
 
 /** Everything about serving that does not depend on WHERE we listen. */
 const serveBehaviour = {
@@ -122,6 +123,8 @@ await bootSequence(
     // interrupted, their work committed as a recovery point, before the first request so a
     // reconnecting client sees honest state.
     sweepOnBoot,
+    // What a stopped publish left half copied in a served webspace.
+    sweepUnfinishedPromotes,
     listen,
   }),
 );

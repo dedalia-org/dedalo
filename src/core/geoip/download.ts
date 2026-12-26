@@ -24,10 +24,9 @@
  * `validate → fetch → assert → pump` composition inside `streamToFile` (4 lines,
  * each step separately gated) — a real network fetch is never made in a test.
  *
- * `gunzipWithCaps` here is deliberately a SECOND implementation, not a re-export
- * of src/core/ontology/data_io_import.ts's: different ceilings, different message
- * text, and importing the ontology one would drag the ontology / DB / install
- * graph into the lean geoip subsystem (see the paragraph above).
+ * `gunzipWithCaps` here is this module's ceilings over the ONE capped gunzip
+ * (`core/files/gunzip_capped.ts`, a node-only leaf: no ontology / DB / install graph
+ * enters the lean geoip subsystem with it).
  *
  * REST INTEGRITY (2026-09-04, P1-25). DB-IP publishes no checksum and rotates the
  * file monthly, so there is NO upstream pin to verify a download against — that
@@ -54,9 +53,10 @@ import {
 } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve, sep } from 'node:path';
-import { createGunzip } from 'node:zlib';
 import { readEnv } from '../../config/env.ts';
+import { closeSink, gunzipCapped } from '../files/gunzip_capped.ts';
 import { quarantineFile, SHA256_HEX, sha256File } from '../files/integrity.ts';
+import { assertCountryDatabase } from './reader.ts';
 
 const DOWNLOAD_TIMEOUT_MS = 600_000; // total per-file deadline
 const DOWNLOAD_STALL_TIMEOUT_MS = 60_000; // per-read idle guard
@@ -381,19 +381,6 @@ async function writeWithBackpressure(
 	await Promise.race([new Promise<void>((drain) => sink.once('drain', () => drain())), failure]);
 }
 
-/**
- * End (or, after a failure, settle) a file write stream and wait until its fd is
- * closed — also when it already closed, where a bare `once('close')` would wait forever.
- */
-async function closeSink(sink: ReturnType<typeof createWriteStream>): Promise<void> {
-	if (sink.closed) return;
-	await new Promise<void>((closed) => {
-		sink.once('close', () => closed());
-		// An ended or destroyed stream closes on its own; only a live one is ended.
-		if (!sink.destroyed && !sink.writableEnded) sink.end();
-	});
-}
-
 /** Ceilings for `gunzipWithCaps`; each defaults to this module's constant. */
 export interface GunzipCaps {
 	maxBytes?: number;
@@ -407,51 +394,11 @@ export async function gunzipWithCaps(
 	destPath: string,
 	caps: GunzipCaps = {},
 ): Promise<number> {
-	const maxBytes = caps.maxBytes ?? MAX_DECOMPRESSED_BYTES;
-	const maxRatio = caps.maxRatio ?? MAX_DECOMPRESSION_RATIO;
-	const ratioFloorBytes = caps.ratioFloorBytes ?? 1024 * 1024;
-	const compressedSize = statSync(srcPath).size;
-	const gunzip = createGunzip();
-	const sink = createWriteStream(destPath);
-	let out = 0;
-	try {
-		await new Promise<void>((resolveDone, reject) => {
-			gunzip.on('data', (chunk: Buffer) => {
-				out += chunk.byteLength;
-				if (out > maxBytes) {
-					gunzip.destroy(new Error(`decompressed output exceeds ${maxBytes} bytes`));
-					return;
-				}
-				if (compressedSize > ratioFloorBytes && out / compressedSize > maxRatio) {
-					gunzip.destroy(new Error(`decompression ratio exceeds ${maxRatio}x`));
-					return;
-				}
-				if (!sink.write(chunk)) {
-					gunzip.pause();
-					sink.once('drain', () => gunzip.resume());
-				}
-			});
-			gunzip.on('error', reject);
-			// Without a listener a sink failure is an uncaught exception (see pumpToFile).
-			sink.on('error', (error) => {
-				gunzip.destroy();
-				reject(error);
-			});
-			gunzip.on('end', () => sink.end(() => resolveDone()));
-			gunzip.end(readFileSync(srcPath));
-		});
-		return out;
-	} catch (error) {
-		// `createWriteStream` opens the fd ASYNCHRONOUSLY. On a fast failure (a
-		// non-gzip body errors on the first chunk) that open is still pending here,
-		// so a bare rmSync deletes nothing and the open then RE-CREATES the file —
-		// measured at 27-45% of failures. Wait for 'close', which fires only after
-		// the pending open has resolved, so the unlink is deterministic.
-		sink.destroy();
-		await closeSink(sink);
-		rmSync(destPath, { force: true });
-		throw error;
-	}
+	return gunzipCapped(srcPath, destPath, {
+		maxBytes: caps.maxBytes ?? MAX_DECOMPRESSED_BYTES,
+		maxRatio: caps.maxRatio ?? MAX_DECOMPRESSION_RATIO,
+		ratioFloorBytes: caps.ratioFloorBytes ?? 1024 * 1024,
+	});
 }
 
 /**
@@ -525,6 +472,9 @@ async function attemptCandidate(
 	try {
 		await fetchFile(url, gzPath, pinToDbip);
 		await decompress(gzPath, partPath);
+		// Judged BEFORE it replaces the working copy: a file that is no country database (a
+		// mirror's CSV edition) would be published as fresh, and block the next download.
+		assertCountryDatabase(partPath);
 		await publishDownload(paths);
 		safeRemove(gzPath);
 		return { ok: true };

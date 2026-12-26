@@ -395,7 +395,7 @@
       {
         "id": 1,
         "lang": "lg-nolan",
-        "value": "2.0.4"
+        "value": "2.0.5"
       }
     ],
     "dd1328": [
@@ -1131,6 +1131,8 @@
               "component_pdf",
               "component_publication",
               "component_model",
+              "component_radio_button",
+              "component_relation_model",
               "component_section_id",
               "component_security_access",
               "component_select",

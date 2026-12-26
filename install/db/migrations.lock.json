@@ -105,6 +105,16 @@
 			"sha256": "c8650a77adcdfc1c9d57071a4dc507395b7029a786325ff25c8c31228bf203b7",
 			"class": "incompatible",
 			"release": "7.0.0"
+		},
+		"0022_media_name_fold_index_online.sql": {
+			"sha256": "2db2d70c165f75806d09b062c82e3d1f7587e94b193900f3840279b33a4bbe07",
+			"class": "compatible",
+			"release": "7.0.0"
+		},
+		"0023_media_name_case_fold_index_online.sql": {
+			"sha256": "293efb65c79a8483ffc634a269fcb3929e9d71a4516c79b0c286a4afdf40fb57",
+			"class": "compatible",
+			"release": "7.0.0"
 		}
 	}
 }

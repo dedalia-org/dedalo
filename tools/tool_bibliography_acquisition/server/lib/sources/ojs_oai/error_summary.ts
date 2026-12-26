@@ -8,12 +8,9 @@
  * must honor (ssrf_one_guard_tripwire, docs/development/tools/security.md item 7).
  */
 
-import {
-	type ApiErrorBody,
-	toDedaloError,
-	toErrorBody,
-} from '../../../../../../src/core/errors/index.ts';
+import type { ReportIssue } from '../../../../../../src/core/errors/report_issue.ts';
+import { errorBody } from '../../error_body.ts';
 
-export function failureBody(error: unknown): ApiErrorBody {
-	return toErrorBody(toDedaloError(error));
+export function failureBody(error: unknown, articleId: string): ReportIssue {
+	return errorBody(error, { step: 'article', article_id: articleId });
 }

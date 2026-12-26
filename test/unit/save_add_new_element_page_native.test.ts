@@ -198,4 +198,44 @@ describe('save echo lands on the LAST page after add_new_element (paginated port
 		const { body } = await dispatchRqo(rqo as unknown as Rqo, ctx);
 		expect(createdSectionIdOf(body)).toBeUndefined();
 	}, 60000);
+
+	// RDA-1480: the echo IS the portal's next data, so a page it does not keep is a page the user loses.
+	test('an unlink and a move keep the page the user is on; past the end it is the last page', async () => {
+		const save = async (offset: number, changed: Record<string, unknown>) => {
+			const rqo = addRqo(2, 5) as unknown as {
+				data: { pagination: { offset: number }; changed_data: Record<string, unknown>[] };
+			};
+			rqo.data.pagination.offset = offset;
+			rqo.data.changed_data = [changed];
+			const { body } = await dispatchRqo(rqo as unknown as Rqo, ctx);
+			const item = mainItemOf(body);
+			return [item?.pagination, item?.entries?.map((entry) => (entry as { id?: number }).id)];
+		};
+		await cleanScratchRecord(SECTION, HOST_ID);
+		await createScratchRecord(SECTION, HOST_ID, {
+			relation: {
+				[PORTAL]: [1, 2, 3, 4, 5].map((id) => locator(TARGET_IDS[id % 2] as number, id)),
+			},
+		});
+		const stored = (await storedLocators()) as Record<string, unknown>[];
+		expect(
+			await save(2, {
+				action: 'sort_data',
+				id: 4,
+				value: stored[3],
+				source_key: 3,
+				target_key: 2,
+			}),
+		).toEqual([{ total: 5, limit: 2, offset: 2 }, [4, 3]]);
+		expect(await save(2, { action: 'remove', id: 4, value: null })).toEqual([
+			{ total: 4, limit: 2, offset: 2 },
+			[3, 5],
+		]);
+		await save(2, { action: 'remove', id: 5, value: null });
+		// the only row of its page
+		expect(await save(2, { action: 'remove', id: 3, value: null })).toEqual([
+			{ total: 2, limit: 2, offset: 0 },
+			[1, 2],
+		]);
+	}, 60000);
 });

@@ -13489,6 +13489,35 @@ dd-modal .find_and_replace .options_container .check input[type="checkbox"]:chec
   line-height: 1rem;
   opacity: 0.85;
 }
+.wrapper_tool > .msg_container.import_outcome {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  z-index: 2;
+  transform: translate(-50%, -50%);
+  box-sizing: border-box;
+  width: min(60rem, 92%);
+  max-height: 80%;
+  overflow: auto;
+  padding: 1.5rem;
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-2);
+  background-color: var(--bg_surface);
+  overflow-wrap: anywhere;
+}
+.wrapper_tool > .msg_container.import_outcome > .import_headline {
+  font-size: 1.5rem;
+  line-height: 1.3;
+  margin-bottom: 1rem;
+}
+.wrapper_tool > .msg_container.import_outcome ul {
+  margin: 0.75rem 0;
+  padding-left: 1.25rem;
+  list-style: disc;
+}
+.wrapper_tool > .msg_container.import_outcome > .button_reload {
+  margin-top: 1rem;
+}
 /**
 * TOOL_RESPONSIVE — the PHONE tier shared by every tool surface.
 *
@@ -14745,6 +14774,12 @@ dd-modal .find_and_replace .options_container .check input[type="checkbox"]:chec
 .area_dashboard .area_dashboard_activity .area_dashboard_activity_range_select:focus {
   outline: 2px solid var(--color_primary);
   outline-offset: 1px;
+}
+.area_dashboard .area_dashboard_activity .area_dashboard_activity_error {
+  text-align: center;
+  padding: 4rem 0;
+  color: var(--color_danger);
+  font-size: 0.875rem;
 }
 .area_dashboard .area_dashboard_activity .area_dashboard_activity_loading {
   text-align: center;
@@ -16922,6 +16957,20 @@ dd-modal .find_and_replace .options_container .check input[type="checkbox"]:chec
 .wrapper_widget.add_hierarchy .hierarchy_field_help.recommended_declined[hidden] {
   display: none;
 }
+.wrapper_widget.add_hierarchy .root_profile_grants {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+.wrapper_widget.add_hierarchy .root_profile_grants_list {
+  margin: 0;
+  padding-left: 1.2rem;
+  max-height: 14rem;
+  overflow-y: auto;
+  align-self: stretch;
+  font-size: 0.85rem;
+}
 .wrapper_widget.add_hierarchy .body_response {
   padding: 0.7rem 0.85rem;
   font-family: Menlo, Monaco, Consolas, 'Courier New', monospace;
@@ -17896,6 +17945,9 @@ dd-modal .find_and_replace .options_container .check input[type="checkbox"]:chec
 }
 .wrapper_widget.diffusion_server_control .body_response:empty {
   display: none;
+}
+.wrapper_widget.diffusion_server_control .body_response.state_warning {
+  border-left: 3px solid color-mix(in srgb, var(--color_orange_dark) 40%, transparent);
 }
 /**
 * legacy_passwords
@@ -25564,6 +25616,10 @@ body.inspector_resizing {
   background-color: var(--bg_input);
   border-color: var(--color_primary);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--color_primary) 22%, transparent);
+}
+.component_filter_records.edit > .content_data > .content_value > .input_value[aria-invalid] {
+  color: var(--color_danger);
+  border-color: var(--color_danger);
 }
 .component_filter_records.view_line {
   display: inline-block;

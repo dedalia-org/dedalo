@@ -19,7 +19,7 @@
  * folder literal: an install that renames a type folder gets its folder.
  */
 
-import { statSync } from 'node:fs';
+import { lstatSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { config } from '../../config/config.ts';
 import { trimChars } from '../../config/linear_text.ts';
@@ -31,6 +31,7 @@ import {
 	SVG_ENVELOPE_SEGMENT,
 	thumbQuality,
 } from '../concepts/media.ts';
+import { resolveInside } from '../security/path_confinement.ts';
 
 const MEDIA_MODELS: readonly MediaModel[] = [
 	'component_3d',
@@ -153,6 +154,63 @@ export function bareMediaRootReason(root: string): string | null {
 		.join(', ')}); ${device}`;
 }
 
+/** The real path of an existing file or directory, or null. */
+function realpathOf(path: string): string | null {
+	try {
+		return realpathSync(path);
+	} catch {
+		// swallow:probe a folder that is not there leads nowhere
+		return null;
+	}
+}
+
+/**
+ * The quality folders of `root` that lead OUT of their type folder through a symbolic
+ * link, with where they lead. The path law (path.ts assertInsideMediaRoot) refuses every
+ * file below one; the boot names them, so the cause is not read from one refusal per file
+ * (RDA-276). A linked TYPE folder is allowed, and is not one of these.
+ */
+export function linkedQualityFolders(root: string): { path: string; target: string }[] {
+	return mediaTypeFolderNames().flatMap((folder) => {
+		const absolute = join(resolve(root), folder);
+		return qualityPositionNames(folder).flatMap((name) => {
+			const path = join(absolute, name);
+			const target = realpathOf(path);
+			const leaves = resolveInside(absolute, name, { realpath: true }) === null;
+			return target !== null && leaves ? [{ path, target }] : [];
+		});
+	});
+}
+
+/** Whether `path` is a symbolic link whose own owner is not its target's; null = no such link. */
+function linkOwnerMismatch(path: string): { linkUid: number; targetUid: number } | null {
+	try {
+		const link = lstatSync(path);
+		if (!link.isSymbolicLink()) return null;
+		const targetUid = statSync(path).uid;
+		return link.uid === targetUid ? null : { linkUid: link.uid, targetUid };
+	} catch {
+		// swallow:probe a missing folder or a dangling link is the provisioner's report
+		return null;
+	}
+}
+
+/**
+ * The TYPE folders of `root` linked to another place by an account that does not own that
+ * place. The engine follows such a link, but the web server's rules follow a link only when
+ * it and its target have ONE owner (nginx `disable_symlinks if_not_owner`, Apache
+ * `SymLinksIfOwnerMatch`): every file of that type answers 403 while the records look
+ * right. The boot names them (RDA-1753).
+ */
+export function foreignOwnedTypeFolderLinks(
+	root: string,
+): { path: string; linkUid: number; targetUid: number }[] {
+	return mediaTypeFolders(resolve(root)).flatMap((path) => {
+		const mismatch = linkOwnerMismatch(path);
+		return mismatch === null ? [] : [{ path, ...mismatch }];
+	});
+}
+
 /**
  * THE JUDGE of "is the media volume there?", for one file's place in the tree, or null
  * when it is. `folder` is the type folder the file belongs to (`image`…), or null for a
@@ -163,6 +221,8 @@ export function bareMediaRootReason(root: string): string | null {
  *
  * LIMIT: a boot during the outage of a type folder's OWN volume fills that mount point
  * (the root is an installed tree, and boot repairs those); nothing here can see it after.
+ * The nightly media backup can: a type folder with no FILE in it is refused there while a
+ * kept generation holds one (deploy/dedalo-tree-backup.sh).
  */
 export function unmountedMediaReason(root: string, folder: string | null): string | null {
 	const bare = bareMediaRootReason(root);

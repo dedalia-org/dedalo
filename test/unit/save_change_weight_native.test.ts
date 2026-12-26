@@ -154,9 +154,9 @@ describe('RCY-012: the echo chip merge is linear', () => {
 			{ action: 'insert', value: chip(900) }, // duplicate insert → once
 			{ action: 'insert', value: { ...chip(5), section_id: 5 } }, // 5 vs '5' → same key
 		] as ChangedDataItem[];
-		expect(mergeRelationChips(current, changes)).toEqual(oldMerge(current, changes));
+		expect(mergeRelationChips(current, changes, false)).toEqual(oldMerge(current, changes));
 		const cleared = [{ action: 'clear' }, ...changes] as ChangedDataItem[];
-		expect(mergeRelationChips(current, cleared)).toEqual(oldMerge(current, cleared));
+		expect(mergeRelationChips(current, cleared, false)).toEqual(oldMerge(current, cleared));
 
 		assertLinear(
 			'mergeRelationChips',
@@ -167,7 +167,7 @@ describe('RCY-012: the echo chip merge is linear', () => {
 					value: chip(i, 'x'),
 				})) as ChangedDataItem[],
 			}),
-			({ current: chips, changes: delta }) => mergeRelationChips(chips, delta),
+			({ current: chips, changes: delta }) => mergeRelationChips(chips, delta, false),
 			256,
 			1 << 16,
 		);

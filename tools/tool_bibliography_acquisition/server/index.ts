@@ -8,30 +8,26 @@
 import { NO_LANG } from '../../../src/config/data_langs.ts';
 import { sanitizeClientSqo } from '../../../src/core/concepts/sqo.ts';
 import { sql, withTransaction } from '../../../src/core/db/postgres.ts';
-import { DedaloError } from '../../../src/core/errors/dedalo_error.ts';
-import {
-	type ApiErrorBody,
-	ok,
-	toDedaloError,
-	toErrorBody,
-} from '../../../src/core/errors/index.ts';
+import { DedaloError, isDedaloError } from '../../../src/core/errors/dedalo_error.ts';
+import { ok } from '../../../src/core/errors/index.ts';
+import type { ReportIssue } from '../../../src/core/errors/report_issue.ts';
 import { HARVEST_DEFAULT_MAX_BYTES, harvestFetch } from '../../../src/core/harvest/harvest.ts';
 import { ingestAndPersist } from '../../../src/core/media/ingest/ingest_and_persist.ts';
 import { requireMediaSpec } from '../../../src/core/media/ingest/process_uploaded_file.ts';
+import { deleteStagedFile } from '../../../src/core/media/ingest/staged_files.ts';
 import { receiveUpload } from '../../../src/core/media/ingest/upload.ts';
 import { resolveMediaToolContext } from '../../../src/core/media/tool_support.ts';
 import { nameKeysForQuality } from '../../../src/core/media/tools/files_info_persist.ts';
 import { getColumnNameByModel, getModelByTipo } from '../../../src/core/ontology/resolver.ts';
-import { getAlpha2FromCode } from '../../../src/core/resolve/lang_names.ts';
 import { currentDataLang } from '../../../src/core/resolve/request_lang.ts';
 import { runSearch } from '../../../src/core/search/search_statement.ts';
 import { buildSearchSql } from '../../../src/core/search/sql_assembler.ts';
 import { createSectionRecord } from '../../../src/core/section/record/create_record.ts';
-import {
-	installedDataLangs,
-	saveComponentData,
-} from '../../../src/core/section/record/save_component.ts';
+import { saveComponentData } from '../../../src/core/section/record/save_component.ts';
+import { readStoredComponentItems } from '../../../src/core/section_record/component_items.ts';
+import { authorizeRecordAccess } from '../../../src/core/security/write_door.ts';
 import { withRunMintedOnFirstWrite } from '../../../src/core/tools/bulk_run_registry.ts';
+import { dataLangTags } from '../../../src/core/tools/data_lang_tags.ts';
 import { textAsParagraph } from '../../../src/core/tools/import_code_lookup.ts';
 import { createBulkProcessRecord } from '../../../src/core/tools/import_execute.ts';
 import {
@@ -43,14 +39,19 @@ import {
 } from '../../../src/core/tools/module.ts';
 import {
 	type AbstractLangs,
+	type AbstractPlan,
 	type AbstractSkip,
+	type AbstractVariant,
 	planAbstractLangs,
 } from './lib/domain/abstract_langs.ts';
 import type { ExtractedPublication } from './lib/domain/publication.ts';
 import { claimPublicationCode, claimSeriesName } from './lib/domain/publication_claim.ts';
 import { bibliographyHarvestDeps, bibliographyTargets as T } from './lib/domain/targets.ts';
-import { parseDcDate, splitAuthorName } from './lib/extraction/parser-utils.ts';
+import { errorBody, MAX_BATCH_PDF_BYTES, MAX_BATCH_PDFS, REASON_KEYS } from './lib/error_body.ts';
+import { type ParsedDcDate, parseDcDate, splitAuthorName } from './lib/extraction/parser-utils.ts';
+import { isOaiPmhDocument } from './lib/sources/ojs_oai/acquisition.ts';
 import { ojsOaiAdapter } from './lib/sources/ojs_oai/adapter.ts';
+import { parseResumptionToken } from './lib/sources/ojs_oai/parser.ts';
 import type { RawSource } from './lib/sources/types.ts';
 
 // Every section/component tipo lives in ONE object (lib/domain/targets.ts — a gate rebinds it to a
@@ -75,13 +76,9 @@ const ADAPTERS = [ojsOaiAdapter];
 // tool_numisdata_acquisition.
 export const MAX_PUBLICATIONS = 200;
 
-/** Cumulative PDF download caps per commit_publications batch (SEC7-017). */
-export const MAX_BATCH_PDFS = 50;
-export const MAX_BATCH_PDF_BYTES = 200 * 1024 * 1024;
-/** Per-publication caps (SEC7-144) and batch wall-clock deadline (SEC7-145). */
+/** Per-publication caps (SEC7-144). */
 export const MAX_AUTHORS_PER_PUBLICATION = 100;
 export const MAX_ABSTRACT_VARIANTS = 20;
-export const MAX_COMMIT_BATCH_MS = 10 * 60_000;
 
 function isOjsArticlePdfUrl(rawUrl: string): boolean {
 	if (!URL.canParse(rawUrl)) return false;
@@ -209,11 +206,29 @@ async function previewUrl(context: CommitContext): Promise<ToolResponse> {
 	);
 }
 
+/** Refuse a page this tool reads no record from: said, never an empty list (RDA-767). */
+function assertOaiDocument(html: string): void {
+	if (!isOaiPmhDocument(html, null)) {
+		throw new DedaloError('request.invalid_options', {
+			message: 'preview_html: the document is not an OAI-PMH response.',
+			publicMessage:
+				"This file is not an OAI-PMH response. Save the XML answer of the journal's OAI-PMH address (…/oai?verb=GetRecord&metadataPrefix=oai_dc&identifier=…, or verb=ListRecords), not an HTML page.",
+		});
+	}
+}
+
+/** `next_page_token` when the document is one page of a longer list: how to ask for the next one. */
+function nextPageOf(html: string): { next_page_token?: string } {
+	const token = parseResumptionToken(html);
+	return token === null ? {} : { next_page_token: token };
+}
+
 /**
  * Parses a page the OPERATOR's own browser already fetched, instead of this tool fetching it live -
  * the fallback for a source that blocks automated retrieval (confirmed live for OJS journal landing
  * pages: a Cloudflare challenge, HTTP 200, not a 403 our code can detect by status code alone).
- * Single-page only - no live fetch here to drive resumptionToken pagination.
+ * Single-page only - no live fetch here to drive resumptionToken pagination: a page that is not the
+ * last one answers `next_page_token`, and the review screen says how to save the next (RDA-1095).
  */
 async function previewHtml(context: CommitContext): Promise<ToolResponse> {
 	const url = assertUrlOption(context.options);
@@ -237,6 +252,7 @@ async function previewHtml(context: CommitContext): Promise<ToolResponse> {
 		});
 	}
 
+	assertOaiDocument(html);
 	const page: RawSource = { html, finalUrl: url, httpStatus: 200, contentType: 'text/xml' };
 	const series = adapter.parseSeries(page, url);
 	const { publications, truncatedBy } = previewSlice(adapter.parsePublications(page, url), 0);
@@ -254,36 +270,47 @@ async function previewHtml(context: CommitContext): Promise<ToolResponse> {
 				section_id: existingSeriesSectionId,
 			},
 			publications_truncated_by: truncatedBy,
+			...nextPageOf(html),
 		},
 		{ requestId: toolRequestId(context) },
 	);
 }
 
-/** The install's data languages for abstract planning: every installed data lang that has an ISO
- * 639-1 code through the engine's own map, plus the request data lang - the same `{data, current}`
+/** The install's data languages for abstract planning: every installed data lang with the tag its
+ * texts carry (data_lang_tags.ts), plus the request data lang - the same `{data, current}`
  * tool_import_rdf's engineRdfPlanLangs builds (rdf_import_plan.ts). Never a private code table: a
  * write in a language the install does not declare is refused by save_component.ts, which would
  * roll the whole publication's transaction back. */
 function abstractLangs(): AbstractLangs {
-	const data = installedDataLangs()
-		.map((code) => ({ code, alpha2: getAlpha2FromCode(code) }))
-		.filter((lang): lang is { code: string; alpha2: string } => lang.alpha2 !== null);
-	return { data, current: currentDataLang() };
+	return { data: dataLangTags(), current: currentDataLang() };
 }
 
 /** The parsed `abstractVariants` from one previewed publication (plain JSON off the wire, so every
  * shape is checked at runtime) - each pairs an `xml:lang` with its own abstract text. */
-function readAbstractVariants(p: Record<string, unknown>): { lang: string | null; text: string }[] {
+function readAbstractVariants(p: Record<string, unknown>): AbstractVariant[] {
 	if (!Array.isArray(p.abstractVariants)) return [];
-	const out: { lang: string | null; text: string }[] = [];
+	const out: AbstractVariant[] = [];
 	for (const entry of p.abstractVariants) {
-		if (out.length >= MAX_ABSTRACT_VARIANTS) break;
 		if (entry === null || typeof entry !== 'object') continue;
 		const e = entry as Record<string, unknown>;
 		if (typeof e.text !== 'string' || e.text.trim() === '') continue;
 		out.push({ lang: typeof e.lang === 'string' ? e.lang : null, text: e.text });
 	}
 	return out;
+}
+
+/** The abstract writes of one publication: at most MAX_ABSTRACT_VARIANTS are planned, and each
+ * variant past them is reported in `skipped` like any other one left out (RDA-389). */
+function abstractPlanOf(p: Record<string, unknown>): AbstractPlan {
+	let variants = readAbstractVariants(p);
+	if (variants.length === 0 && typeof p.abstract === 'string' && p.abstract.trim() !== '') {
+		variants = [{ lang: null, text: p.abstract }];
+	}
+	const plan = planAbstractLangs(variants.slice(0, MAX_ABSTRACT_VARIANTS), abstractLangs());
+	const overLimit = variants
+		.slice(MAX_ABSTRACT_VARIANTS)
+		.map(({ lang }) => ({ lang, reason: 'over_limit' as const }));
+	return { writes: plan.writes, skipped: [...plan.skipped, ...overLimit] };
 }
 
 /** Who a commit write is attributed to: the actor, and the run's dd800 id (RCX-146). */
@@ -397,7 +424,7 @@ async function writeDateField(
 	sectionId: number,
 	sectionTipo: string,
 	componentTipo: string,
-	date: { year: number; month: number; day: number },
+	date: ParsedDcDate,
 	writer: Writer,
 ): Promise<void> {
 	const save = await saveComponentData({
@@ -410,7 +437,7 @@ async function writeDateField(
 		changedData: [
 			{
 				action: 'set_data',
-				value: [{ id: 1, start: { year: date.year, month: date.month, day: date.day } }],
+				value: [{ id: 1, start: { ...date } }],
 			},
 		],
 	});
@@ -782,7 +809,7 @@ async function linkAuthors(
  */
 async function resolvePublicationPdfUrl(
 	publication: Record<string, unknown>,
-): Promise<{ url: string | null; error: ApiErrorBody | null }> {
+): Promise<{ url: string | null; error: ReportIssue | null }> {
 	const landingPageUrl = publication.landingPageUrl;
 	if (typeof landingPageUrl !== 'string' || landingPageUrl === '')
 		return { url: null, error: null };
@@ -797,7 +824,7 @@ async function resolvePublicationPdfUrl(
 		// "this publication simply has no PDF link" (review item: "swallowed PDF refusals"), so the
 		// cataloguer could never tell the two apart. Reported structurally now, same as every other
 		// per-item error in this file.
-		return { url: null, error: toErrorBody(toDedaloError(error)) };
+		return { url: null, error: errorBody(error, { step: 'pdf_url', landingPageUrl }) };
 	}
 }
 
@@ -819,7 +846,7 @@ function tryUrlOrigin(raw: string): string | null {
 
 async function pdfUrlForPublication(
 	publication: Record<string, unknown>,
-): Promise<{ url: string | null; error: ApiErrorBody | null }> {
+): Promise<{ url: string | null; error: ReportIssue | null }> {
 	const existingPdfUrl = publication.pdfUrl;
 	if (typeof existingPdfUrl === 'string' && existingPdfUrl !== '') {
 		// SEC7-145: require client-supplied pdfUrl to pass isOjsArticlePdfUrl AND match landingPageUrl origin.
@@ -827,12 +854,10 @@ async function pdfUrlForPublication(
 		if (!isOjsArticlePdfUrl(existingPdfUrl)) {
 			return {
 				url: null,
-				error: toErrorBody(
-					toDedaloError(
-						new DedaloError('request.invalid_options', {
-							publicMessage: 'Rejected pdfUrl: not a valid HTTPS OJS article PDF URL',
-						}),
-					),
+				error: errorBody(
+					new DedaloError('request.invalid_options', {
+						publicMessage: 'Rejected pdfUrl: not a valid HTTPS OJS article PDF URL',
+					}),
 				),
 			};
 		}
@@ -842,24 +867,20 @@ async function pdfUrlForPublication(
 			if (landingOrigin === null) {
 				return {
 					url: null,
-					error: toErrorBody(
-						toDedaloError(
-							new DedaloError('request.invalid_options', {
-								publicMessage: 'Rejected pdfUrl: malformed landingPageUrl',
-							}),
-						),
+					error: errorBody(
+						new DedaloError('request.invalid_options', {
+							publicMessage: 'Rejected pdfUrl: malformed landingPageUrl',
+						}),
 					),
 				};
 			}
 			if (pdfOrigin === null || pdfOrigin !== landingOrigin) {
 				return {
 					url: null,
-					error: toErrorBody(
-						toDedaloError(
-							new DedaloError('request.invalid_options', {
-								publicMessage: 'Rejected pdfUrl: origin does not match landingPageUrl',
-							}),
-						),
+					error: errorBody(
+						new DedaloError('request.invalid_options', {
+							publicMessage: 'Rejected pdfUrl: origin does not match landingPageUrl',
+						}),
 					),
 				};
 			}
@@ -867,6 +888,176 @@ async function pdfUrlForPublication(
 		return { url: existingPdfUrl, error: null };
 	}
 	return resolvePublicationPdfUrl(publication);
+}
+
+/** The refusal of a PDF past the batch's budget, or null while it lasts. A re-run fetches it
+ * (missingDocument), and the sentence says so. */
+function pdfBudgetError(context: CommitContext): ReportIssue | null {
+	const budget = context.pdfBudget;
+	if (budget === undefined) return null;
+	if (budget.count < MAX_BATCH_PDFS && budget.bytes < MAX_BATCH_PDF_BYTES) return null;
+	return errorBody(
+		new DedaloError('tool.unsupported_target', {
+			message: `commit_publications PDF batch budget exhausted (${budget.count}/${MAX_BATCH_PDFS} files, ${budget.bytes}/${MAX_BATCH_PDF_BYTES} bytes)`,
+			details: { reason_key: 'pdf_budget_spent' },
+			coordinates: { pdf_count: budget.count, pdf_bytes: budget.bytes },
+		}),
+	);
+}
+
+function pdfNotReachedError(): ReportIssue {
+	return errorBody(
+		new DedaloError('tool.unsupported_target', { details: { reason_key: 'pdf_not_reached' } }),
+	);
+}
+
+/** What one publication's PDF step came to, as its result line carries it. */
+type DocumentOutcome = Pick<CommitOnePublicationResult, 'document_imported' | 'document_error'>;
+
+/** Import the PDF at an already-resolved URL; a failure is the line's, never the publication's. */
+async function documentOutcome(
+	context: CommitContext,
+	pdf: { url: string | null; error: ReportIssue | null },
+	sectionId: number,
+): Promise<DocumentOutcome> {
+	if (pdf.url === null) return { document_imported: false, document_error: pdf.error };
+	try {
+		const outcome = await importDocumentForPublication(context, pdf.url, sectionId);
+		return { document_imported: outcome.documentImported, document_error: outcome.documentError };
+	} catch (error) {
+		return {
+			document_imported: false,
+			document_error: errorBody(error, { step: 'document', section_id: sectionId }),
+		};
+	}
+}
+
+/**
+ * The PDF of a publication imported BEFORE without it (past the batch's budget, or its site did
+ * not answer — RDA-237): a re-run picks up what is left. Only while the record's document is
+ * empty, and through the write door: the record is not this batch's own. `ended` = the batch was
+ * stopped: nothing is asked for, and the line says the PDF is still missing.
+ */
+async function missingDocument(
+	context: CommitContext,
+	publication: Record<string, unknown>,
+	sectionId: number,
+	ended: boolean,
+): Promise<DocumentOutcome> {
+	const address = {
+		sectionTipo: T().publication,
+		sectionId,
+		componentTipo: T().document,
+	};
+	const stored = await readStoredComponentItems(address);
+	if (stored === null || stored.length > 0) {
+		return { document_imported: false, document_error: null };
+	}
+	// before the landing page is asked for anything
+	const exhausted = ended ? pdfNotReachedError() : pdfBudgetError(context);
+	if (exhausted !== null) return { document_imported: false, document_error: exhausted };
+	try {
+		await authorizeRecordAccess(
+			context.principal,
+			{ section_tipo: T().publication, component_tipo: T().document, section_id: sectionId },
+			{
+				mode: 'write',
+				level: 2,
+				sectionFloor: 1,
+				door: 'tool_bibliography_acquisition.commit_publications',
+			},
+		);
+	} catch (error) {
+		return {
+			document_imported: false,
+			document_error: errorBody(error, { step: 'document', section_id: sectionId }),
+		};
+	}
+	return documentOutcome(context, await pdfUrlForPublication(publication), sectionId);
+}
+
+/** Refuse when the record holds a document: a curator may have added one during the download (RDA-684). */
+async function assertNoDocument(sectionId: number): Promise<void> {
+	const stored = await readStoredComponentItems({
+		sectionTipo: T().publication,
+		sectionId,
+		componentTipo: T().document,
+	});
+	if (stored === null || stored.length === 0) return;
+	throw new DedaloError('resource.conflict', {
+		publicMessage: 'The publication already has a document: the downloaded PDF was not used.',
+		coordinates: { component_tipo: T().document, section_id: sectionId },
+	});
+}
+
+/** The staged PDF, stored as the record's document unless it holds one by now. */
+async function ingestDocument(
+	context: CommitContext,
+	sectionId: number,
+	fileName: string,
+	tmpName: string,
+): Promise<void> {
+	const spec = requireMediaSpec('component_pdf');
+	const { identity, pathOpts } = await resolveMediaToolContext({
+		component_tipo: T().document,
+		section_tipo: T().publication,
+		section_id: sectionId,
+	});
+	// THE ingest door: ingest, persist, then the deferred jobs (ingest_and_persist.ts).
+	const ingest = ingestAndPersist(
+		{
+			spec,
+			identity,
+			pathOpts,
+			userId: context.userId,
+			keyDir: IMPORT_KEY_DIR,
+			tmpName,
+			extension: 'pdf',
+			beforeMove: () => assertNoDocument(sectionId),
+		},
+		{
+			originalFileName: fileName,
+			nameKeys: nameKeysForQuality(spec, undefined),
+			// the commit's run: its revert undoes the document's write-back too
+			bulkProcessId: context.bulkProcessId ?? null,
+		},
+	);
+	// a refused copy is of no use to anybody: a re-run downloads it again
+	await ingest.catch((error) => {
+		deleteStagedFile(context.userId, IMPORT_KEY_DIR, tmpName);
+		throw error;
+	});
+}
+
+/** Largest PDF one publication may bring. */
+const MAX_PDF_BYTES = 50 * 1024 * 1024;
+
+/**
+ * Fetch one PDF, never past what the batch has left. A PDF larger than that — but not than one
+ * PDF may be — spends the budget: null, so its line says to import it again (RDA-1626); it used to
+ * say that the file is too large, and so did every later one.
+ */
+async function fetchBatchPdf(url: string, budget: CommitContext['pdfBudget']) {
+	const left = MAX_BATCH_PDF_BYTES - (budget?.bytes ?? 0);
+	const maxBytes = Math.min(MAX_PDF_BYTES, left);
+	const clamped = maxBytes < MAX_PDF_BYTES;
+	try {
+		return await harvestFetch(
+			{
+				url,
+				hosts: 'public',
+				requireHttps: true,
+				expectContentType: ['application/pdf'],
+				maxBytes,
+			},
+			bibliographyHarvestDeps(),
+		);
+	} catch (error) {
+		const tooLarge = isDedaloError(error) && error.code === 'harvest.too_large';
+		if (!clamped || !tooLarge) throw error;
+		// swallow:probe identified: the batch has no room for it, and the caller's line says so
+		return null;
+	}
 }
 
 /**
@@ -881,52 +1072,31 @@ async function importDocumentForPublication(
 	sectionId: number,
 ): Promise<{
 	documentImported: boolean;
-	documentError: ApiErrorBody | null;
+	documentError: ReportIssue | null;
 }> {
 	const adapter = ADAPTERS.find((candidate) => candidate.matchesUrl(pdfUrl));
 	if (!adapter || !isOjsArticlePdfUrl(pdfUrl)) {
 		return {
 			documentImported: false,
-			documentError: toErrorBody(
+			documentError: errorBody(
 				new DedaloError('external.not_registered', { coordinates: { pdfUrl } }),
 			),
 		};
 	}
 
 	const budget = context.pdfBudget;
-	if (
-		budget !== undefined &&
-		(budget.count >= MAX_BATCH_PDFS || budget.bytes >= MAX_BATCH_PDF_BYTES)
-	) {
-		return {
-			documentImported: false,
-			documentError: toErrorBody(
-				new DedaloError('rate.limited', {
-					message: `commit_publications PDF batch budget exhausted (${budget.count}/${MAX_BATCH_PDFS} files, ${budget.bytes}/${MAX_BATCH_PDF_BYTES} bytes)`,
-					coordinates: { pdf_count: budget.count, pdf_bytes: budget.bytes },
-				}),
-			),
-		};
-	}
+	const exhausted = pdfBudgetError(context);
+	if (exhausted !== null) return { documentImported: false, documentError: exhausted };
 
-	const maxPdfBytes =
-		budget !== undefined
-			? Math.min(50 * 1024 * 1024, Math.max(1, MAX_BATCH_PDF_BYTES - budget.bytes))
-			: 50 * 1024 * 1024;
-	const pdfResponse = await harvestFetch(
-		{
-			url: pdfUrl,
-			hosts: 'public',
-			requireHttps: true,
-			expectContentType: ['application/pdf'],
-			maxBytes: maxPdfBytes,
-		},
-		bibliographyHarvestDeps(),
-	);
+	const pdfResponse = await fetchBatchPdf(pdfUrl, budget);
+	if (pdfResponse === null) {
+		if (budget !== undefined) budget.bytes = MAX_BATCH_PDF_BYTES;
+		return { documentImported: false, documentError: pdfBudgetError(context) };
+	}
 	if (!pdfResponse.ok) {
 		return {
 			documentImported: false,
-			documentError: toErrorBody(
+			documentError: errorBody(
 				new DedaloError('external.http_status', {
 					coordinates: { source: 'pdf', url: pdfUrl, status: pdfResponse.status },
 				}),
@@ -934,6 +1104,8 @@ async function importDocumentForPublication(
 		};
 	}
 	const bytes = pdfResponse.bytes;
+	// From here the record is written: a batch that only skipped so far mints its run now.
+	await context.ensureRun?.();
 	if (budget !== undefined) {
 		budget.count += 1;
 		budget.bytes += bytes.byteLength;
@@ -956,36 +1128,13 @@ async function importDocumentForPublication(
 	if (staged.tmpName === undefined) {
 		return {
 			documentImported: false,
-			documentError: toErrorBody(
+			documentError: errorBody(
 				new DedaloError('tool.action_failed', { message: 'PDF upload did not stage a file.' }),
 			),
 		};
 	}
 
-	const spec = requireMediaSpec('component_pdf');
-	const { identity, pathOpts } = await resolveMediaToolContext({
-		component_tipo: T().document,
-		section_tipo: T().publication,
-		section_id: sectionId,
-	});
-	// THE ingest door: ingest, persist, then the deferred jobs (ingest_and_persist.ts).
-	await ingestAndPersist(
-		{
-			spec,
-			identity,
-			pathOpts,
-			userId: context.userId,
-			keyDir: IMPORT_KEY_DIR,
-			tmpName: staged.tmpName,
-			extension: 'pdf',
-		},
-		{
-			originalFileName: fileName,
-			nameKeys: nameKeysForQuality(spec, undefined),
-			// the commit's run: its revert undoes the document's write-back too
-			bulkProcessId: context.bulkProcessId ?? null,
-		},
-	);
+	await ingestDocument(context, sectionId, fileName, staged.tmpName);
 	return { documentImported: true, documentError: null };
 }
 
@@ -1053,8 +1202,8 @@ function shortPublicationCode(identifier: string, landingPageUrl: string | null)
 	return `${new URL(landingPageUrl).hostname}/${localId}`;
 }
 
-/** One publication's outcome from commitPublications. Every `*_error` is the error system's wire
- * body (toErrorBody(toDedaloError(...))), never a raw exception's own text property - review item
+/** One publication's outcome from commitPublications. Every `*_error` is a report
+ * issue (errorBody(...): the registered body plus the id its log line carries), never a raw exception's own text property - review item
  * E2: that raw text can carry tipos, ids and SQL driver text to the client. */
 interface CommitOnePublicationResult {
 	publication_identifier: unknown;
@@ -1063,22 +1212,28 @@ interface CommitOnePublicationResult {
 	// write rolled back before creating anything) - `error` names why. A
 	// partial record is never left behind: review item C1.
 	section_id: number | null;
-	error: ApiErrorBody | null;
+	error: ReportIssue | null;
 	/** True when an rsc205 record with this Code already existed - nothing else in this result was
-	 * attempted, section_id names the pre-existing record. */
+	 * attempted but its PDF, when it had none (missingDocument); section_id names the pre-existing
+	 * record. */
 	skipped: boolean;
 	fields_written: string[];
 	/** Abstract variants NOT written, each with its source `xml:lang` and why: the install does not
-	 * declare that language (`language_not_installed`) or an earlier variant already took the slot
-	 * (`duplicate_language`). The publication itself is still committed. */
+	 * declare that language (`language_not_installed`), an earlier variant already took the slot
+	 * (`duplicate_language`), or it is past MAX_ABSTRACT_VARIANTS (`over_limit`). The publication itself is still committed. */
 	abstract_skipped: AbstractSkip[];
 	series_section_id: number | null;
 	series_created: boolean | null;
-	series_error: ApiErrorBody | null;
+	series_error: ReportIssue | null;
 	author_section_ids: number[];
-	author_errors: ApiErrorBody[];
+	author_errors: ReportIssue[];
 	document_imported: boolean;
-	document_error: ApiErrorBody | null;
+	document_error: ReportIssue | null;
+}
+
+/** Which publication, and which step of it, a failure's log line is of (log-only). */
+function itemOf(publication: Record<string, unknown>, step: string): Record<string, string> {
+	return { step, publication: String(publication.publicationIdentifier ?? '?') };
 }
 
 /** The publication's Series, found or created BEFORE its birth transaction (its own locked
@@ -1088,13 +1243,13 @@ async function resolveSeriesForPublication(
 	context: CommitContext,
 	publication: Record<string, unknown>,
 	seriesCache: Map<string, ResolvedSeries>,
-): Promise<{ series: ResolvedSeries | null; error: ApiErrorBody | null }> {
+): Promise<{ series: ResolvedSeries | null; error: ReportIssue | null }> {
 	const name = publication.seriesName;
 	if (typeof name !== 'string' || name.trim() === '') return { series: null, error: null };
 	try {
 		return { series: await resolveSeriesCached(context, seriesCache, name.trim()), error: null };
 	} catch (error) {
-		return { series: null, error: toErrorBody(toDedaloError(error)) };
+		return { series: null, error: errorBody(error, itemOf(publication, 'series')) };
 	}
 }
 
@@ -1112,10 +1267,10 @@ function uniqueAuthorNames(raw: unknown): string[] {
 
 /** The report of the authors past the Person-lookup cap: they stay in the record's name text and
  * are NOT linked - said in `author_errors`, never a silent cut (G2-R1-import-2). */
-function unlinkedAuthorsError(count: number): ApiErrorBody[] {
+function unlinkedAuthorsError(count: number): ReportIssue[] {
 	if (count <= MAX_AUTHORS_PER_PUBLICATION) return [];
 	const details = { count, limit: MAX_AUTHORS_PER_PUBLICATION };
-	return [toErrorBody(new DedaloError('tool.too_many_items', { details }))];
+	return [errorBody(new DedaloError('tool.too_many_items', { details }))];
 }
 
 /** Each author's Person, found or created BEFORE the publication's birth transaction (each in its
@@ -1127,7 +1282,7 @@ async function resolveAuthorsForPublication(
 	context: CommitContext,
 	authors: string[],
 	personCache: Map<string, ResolvedPerson>,
-): Promise<{ sectionIds: number[]; errors: ApiErrorBody[] } | null> {
+): Promise<{ sectionIds: number[]; errors: ReportIssue[] } | null> {
 	const sectionIds: number[] = [];
 	const errors = unlinkedAuthorsError(authors.length);
 	for (const author of authors.slice(0, MAX_AUTHORS_PER_PUBLICATION)) {
@@ -1139,12 +1294,13 @@ async function resolveAuthorsForPublication(
 			const resolved = await resolvePersonCached(context, personCache, surname, givenName);
 			sectionIds.push(resolved.sectionId);
 		} catch (error) {
-			errors.push(toErrorBody(toDedaloError(error)));
+			errors.push(errorBody(error, { step: 'author' }));
 		}
 	}
 	return { sectionIds, errors };
 }
 
+/** A publication that already exists; its missing PDF is asked for once the batch is written. */
 function skippedPublicationResult(
 	publicationIdentifier: unknown,
 	sectionId: number,
@@ -1270,14 +1426,7 @@ async function commitOnePublication(
 		// language the install lacks, or a second variant for an already-taken slot, is SKIPPED and
 		// reported in `abstract_skipped` - never written (save_component would refuse it and roll
 		// this whole publication back), never a silent last-wins overwrite.
-		const abstractVariants = readAbstractVariants(p);
-		const effectiveVariants =
-			abstractVariants.length > 0
-				? abstractVariants
-				: typeof p.abstract === 'string' && p.abstract.trim() !== ''
-					? [{ lang: null, text: p.abstract }]
-					: [];
-		const abstractPlan = planAbstractLangs(effectiveVariants, abstractLangs());
+		const abstractPlan = abstractPlanOf(p);
 		let abstractWritten = false;
 		for (const variant of abstractPlan.writes) {
 			await writeField(
@@ -1291,25 +1440,14 @@ async function commitOnePublication(
 			abstractWritten = true;
 		}
 		if (abstractWritten) written.push(T().abstract);
-		if (typeof p.publisher === 'string' && p.publisher.trim() !== '') {
-			await writeField(
-				newSectionId,
-				T().publication,
-				T().publisher,
-				p.publisher,
-				writerOf(context),
-			);
-			written.push(T().publisher);
-		}
-		if (typeof p.seriesNumber === 'string' && p.seriesNumber.trim() !== '') {
-			await writeField(
-				newSectionId,
-				T().publication,
-				T().seriesNumber,
-				p.seriesNumber,
-				writerOf(context),
-			);
-			written.push(T().seriesNumber);
+		for (const [tipo, value] of [
+			[T().publisher, p.publisher],
+			[T().seriesNumber, p.seriesNumber],
+			[T().issueNumber, p.issueNumber],
+		] as const) {
+			if (typeof value !== 'string' || value.trim() === '') continue;
+			await writeField(newSectionId, T().publication, tipo, value, writerOf(context));
+			written.push(tipo);
 		}
 		if (typeof p.landingPageUrl === 'string' && p.landingPageUrl.trim() !== '') {
 			await writeIriField(
@@ -1409,17 +1547,7 @@ async function commitOnePublication(
 	const { sectionId, fieldsWritten, abstractSkipped } = coreResult;
 
 	// The ONLY post-commit step: the PDF media ingest writes files a rollback could not undo.
-	let documentImported = false;
-	let documentError: ApiErrorBody | null = pdfResolution.error;
-	if (pdfResolution.url !== null) {
-		try {
-			const outcome = await importDocumentForPublication(context, pdfResolution.url, sectionId);
-			documentImported = outcome.documentImported;
-			documentError = outcome.documentError;
-		} catch (error) {
-			documentError = toErrorBody(toDedaloError(error));
-		}
-	}
+	const document = await documentOutcome(context, pdfResolution, sectionId);
 
 	return {
 		publication_identifier: p.publicationIdentifier,
@@ -1434,8 +1562,7 @@ async function commitOnePublication(
 		series_error: seriesResolution.error,
 		author_section_ids: authorResolution.sectionIds,
 		author_errors: authorResolution.errors,
-		document_imported: documentImported,
-		document_error: documentError,
+		...document,
 	};
 }
 
@@ -1463,6 +1590,8 @@ async function commitPublications(context: CommitContext): Promise<ToolResponse>
 	const seriesCache = new Map<string, ResolvedSeries>();
 	const personCache = new Map<string, ResolvedPerson>();
 	const results: CommitOnePublicationResult[] = [];
+	const existing: { publication: Record<string, unknown>; result: CommitOnePublicationResult }[] =
+		[];
 	let counter = 0;
 	let stopped = false;
 	// RCX-146: the batch is ONE bulk run — every create / save of every publication (and its
@@ -1483,17 +1612,15 @@ async function commitPublications(context: CommitContext): Promise<ToolResponse>
 			run.ensureRun = async () => {
 				run.bulkProcessId = await firstWrite.ensure();
 			};
-			const batchDeadline = Date.now() + MAX_COMMIT_BATCH_MS;
 			for (const publication of publications) {
 				// Checked at the loop boundary, same idiom as tool_import_files: a publication is committed
 				// whole or not at all (C1's own transaction already guarantees that per record), so stopping
 				// HERE never leaves a half-written record - it just leaves the REST of the batch uncommitted,
 				// reported back as a partial summary rather than running to completion regardless of Stop.
-				// SEC7-145: enforce batch wall-clock deadline alongside caller abort signal.
-				if (context.signal?.aborted || Date.now() > batchDeadline) {
-					stopped = true;
-					break;
-				}
+				// No time limit of its own (owner decision 2026-12-23, reversing SEC7-145): a whole batch
+				// of MAX_PUBLICATIONS runs to its end, at the pace its journal asks for.
+				stopped = context.signal?.aborted === true;
+				if (stopped) break;
 				if (publication === null || typeof publication !== 'object') continue;
 				counter += 1;
 				const p = publication as Record<string, unknown>;
@@ -1514,12 +1641,13 @@ async function commitPublications(context: CommitContext): Promise<ToolResponse>
 						break;
 					}
 					results.push(result);
+					if (result.skipped) existing.push({ publication: p, result });
 				} catch (error) {
 					results.push({
 						publication_identifier: p.publicationIdentifier,
 						section_tipo: T().publication,
 						section_id: null,
-						error: toErrorBody(toDedaloError(error)),
+						error: errorBody(error, itemOf(p, 'publication')),
 						skipped: false,
 						fields_written: [],
 						abstract_skipped: [],
@@ -1532,6 +1660,15 @@ async function commitPublications(context: CommitContext): Promise<ToolResponse>
 						document_error: null,
 					});
 				}
+			}
+			// The PDFs still missing from publications imported earlier: LAST, so that asking their
+			// sites again never spends the time the not yet imported ones need.
+			for (const { publication, result } of existing) {
+				const ended = stopped || context.signal?.aborted === true;
+				Object.assign(
+					result,
+					await missingDocument(run, publication, result.section_id as number, ended),
+				);
 			}
 		},
 	);
@@ -1549,6 +1686,7 @@ async function commitPublications(context: CommitContext): Promise<ToolResponse>
 
 export const tool: ToolServerModule = {
 	name: 'tool_bibliography_acquisition',
+	reasonKeys: REASON_KEYS,
 	apiActions: {
 		// 'targets' (not 'section'): previewUrl's own `options.section_tipo`, if the client sends
 		// one at all, is NEVER what actually gets touched - the handler always fetches/parses
@@ -1588,6 +1726,7 @@ export const tool: ToolServerModule = {
 				{ section_tipo: T().publication, tipo: T().abstract },
 				{ section_tipo: T().publication, tipo: T().publisher },
 				{ section_tipo: T().publication, tipo: T().seriesNumber },
+				{ section_tipo: T().publication, tipo: T().issueNumber },
 				{ section_tipo: T().publication, tipo: T().url },
 				{ section_tipo: T().publication, tipo: T().personalName },
 				{ section_tipo: T().publication, tipo: T().publicationDate },

@@ -23,8 +23,11 @@
  * stores UTF-8 and nothing else), the target's locale provider and locale, and
  * the target's ACL re-granted entry by entry (aclexplode over the explicit ACL
  * or, when it is NULL, `acldefault` — the defaults the target really had).
- * With no target (a first restore) the installer's pair applies: PUBLIC
- * revoked, the role granted. Then the sidecar is READ BACK and compared — its
+ * With no target (a first restore) the database is a NEW one, so the installer's
+ * rules apply: PUBLIC revoked, and the letters of a new database (RDA-1733:
+ * CREATE_DATABASE_ENCODING_CLAUSE, C.UTF-8 — the cluster's own locale may be plain C,
+ * where a search misses Greek and Cyrillic capitals), measured as the installer
+ * measures them. An existing target keeps its locale, whatever it is. Then the sidecar is READ BACK and compared — its
  * encoding is UTF8 and its ACL equals the target's (each database's own
  * owner entry aside: the owner holds every privilege implicitly) — or the
  * sidecar is refused before a byte is restored into it.
@@ -34,6 +37,11 @@
 
 import { pgIdent, pgLiteral } from '../db/pg_quote.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import {
+	ACCENTED_CASE_FOLDS_SQL,
+	CREATE_DATABASE_ENCODING_CLAUSE,
+	databaseCaseFoldingProblem,
+} from '../install/database_encoding.ts';
 import { type DbConnDescriptor, runPsqlScript } from '../install/pg_exec.ts';
 
 /** One exploded ACL entry; `grantee` is quote_ident'ed, or PUBLIC. */
@@ -115,14 +123,17 @@ function localeClause(identity: DatabaseIdentity): string {
 	return libc;
 }
 
-/** CREATE DATABASE for the sidecar: UTF8 always, the target's locale when there is one. */
+/** CREATE DATABASE for the sidecar: UTF8 always, the target's locale, or a new database's (RDA-1733). */
 export function createSidecarStatement(
 	sidecar: string,
 	ownerIdentifier: string,
 	target: DatabaseIdentity | null,
 ): string {
-	const locale = target === null ? '' : ` ${localeClause(target)}`;
-	return `CREATE DATABASE ${pgIdent(sidecar)} TEMPLATE template0 OWNER ${ownerIdentifier} ENCODING 'UTF8'${locale}`;
+	const clause =
+		target === null
+			? CREATE_DATABASE_ENCODING_CLAUSE
+			: `TEMPLATE template0 ENCODING 'UTF8' ${localeClause(target)}`;
+	return `CREATE DATABASE ${pgIdent(sidecar)} OWNER ${ownerIdentifier} ${clause}`;
 }
 
 /** The ACL the sidecar must carry, minus the sidecar owner's own (implicit) entries. */
@@ -165,4 +176,17 @@ export function identityMismatch(
 		return `its ACL [${have.join(', ')}] is not the target's [${want.join(', ')}]`;
 	}
 	return null;
+}
+
+/** Why a sidecar created with no target does not fold letters as a new database must, or null. */
+export async function freshSidecarFoldingProblem(
+	ctx: IdentityContext,
+	sidecar: string,
+): Promise<string | null> {
+	const run = await runPsqlScript(ctx.conn, ACCENTED_CASE_FOLDS_SQL, {
+		flags: ['-tA'],
+		database: sidecar,
+	});
+	const folds = run.exitCode === 0 ? run.stdout.trim() === 't' : null;
+	return databaseCaseFoldingProblem(sidecar, folds);
 }

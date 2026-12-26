@@ -14,7 +14,6 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
-import { derive, HOST_MAP_RENDERER_DIR, type HostDeclaration, SYSTEMD_FLOOR } from '../src/provision/layout';
 import {
   IDENTITIES_FILE,
   MAP_GRAMMAR,
@@ -30,10 +29,12 @@ import {
   renderIdentities,
   renderRendererVersion,
 } from '../src/provision/host_map_renderer';
+import { derive, HOST_MAP_RENDERER_DIR, type HostDeclaration, SYSTEMD_FLOOR } from '../src/provision/layout';
 import { hostMapUnitBody, hostMapUnitPath, hostMapUnitRenderer } from '../src/provision/render/host_map_unit';
 import { floorRow } from '../src/provision/render/systemd_floors';
 import { PENDING_FACTS } from '../src/provision/render/types';
-import { MAP_GRAMMAR as DIRECTIVES_GRAMMAR } from '../src/rules/directives';
+import { MAP_GRAMMAR as DIRECTIVES_GRAMMAR, envelopePcre } from '../src/rules/directives';
+import { parseIdentities } from '../src/rules/host_map';
 import { tlsDeclaration, unixDeclaration } from './fixtures/provision_declaration';
 
 const PACKAGE = join(import.meta.dir, '..');
@@ -124,24 +125,37 @@ describe('the renderer closure', () => {
     return run.stdout.toString();
   };
 
+  /**
+   * The one collision there is: a branch merged as 077169813e carried a revision 11 of its own, and the
+   * merge kept the mainline's 11 and went on from there. Those bytes were never published. Named commit by
+   * commit: the walk reads EVERY parent, because a published line often arrives as a merge's second one
+   * (5f94368fae), and `--first-parent` never read it (RDA-1575).
+   */
+  const UNPUBLISHED = new Set(['0abcd02271', '77d52c5fc4', '9bdb162e62']);
+
   test('every COMMITTED MAP_RENDERER_HISTORY is a prefix of today\'s (append-only, never an entry edited)', () => {
     const today = MAP_RENDERER_HISTORY.map(entry => `${entry.revision}:${entry.digest}`);
     expect(historyIn(readFileSync(join(PACKAGE, SOURCE), 'utf8'))).toEqual(today); // the parse reads the real list
     // second review (S3 #6/#12/#13): a shallow clone shows only the tip, which equals today: the
     // gate would judge one commit and pass whatever was rewritten before it. Refuse to run blind.
     expect(git('rev-parse', '--is-shallow-repository').trim(), 'a shallow clone cannot judge the history').toBe('false');
-    // --first-parent judges the linear mainline history so merged feature branches whose pre-merge
-    // revision numbers overlapped mainline's do not falsely fail; any in-place mainline edit is still caught.
-    const shas = git('log', '--first-parent', '--format=%H', '--', SOURCE).split('\n').filter(Boolean);
+    // --full-history: a side whose list the merge dropped is exactly the one git's own simplification leaves out.
+    const shas = git('log', '--full-history', '--format=%H', '--', SOURCE).split('\n').filter(Boolean);
     expect(shas.length, 'no committed version visible').toBeGreaterThan(0);
     let judged = 0;
+    const collided = new Set<string>();
     for (const sha of shas) {
       const committed = historyIn(git('show', `${sha}:publication/host_agent/${SOURCE}`));
       if (committed.length === 0) continue; // before RCY-267: no history yet
       judged += 1;
+      if (UNPUBLISHED.has(sha.slice(0, 10))) {
+        if (today.slice(0, committed.length).join() !== committed.join()) collided.add(sha.slice(0, 10));
+        continue;
+      }
       expect(today.slice(0, committed.length), `${sha.slice(0, 10)}'s history was edited, not appended to`).toEqual(committed);
     }
     expect(judged).toBeGreaterThan(0);
+    expect(collided, 'an exemption that exempts nothing').toEqual(UNPUBLISHED);
   });
 
   test('src/config.ts and every package import stay outside it', () => {
@@ -217,9 +231,15 @@ describe('rendererInstallDecision (never downgrade)', () => {
 
   test('identities.json: sorted, canonical; a bad name or uid refuses', () => {
     expect(IDENTITIES_FILE).toBe('identities.json');
-    expect(renderIdentities({ beta: 1002, alpha: 1001 })).toBe('{\n  "alpha": 1001,\n  "beta": 1002\n}\n');
-    expect(() => renderIdentities({ Alpha: 1 })).toThrow(/instance name/);
-    expect(() => renderIdentities({ alpha: -1 })).toThrow(/not a uid/);
+    const envelope = envelopePcre('media_mib', 'image');
+    const text = renderIdentities({ beta: { uid: 1002, envelope: null }, alpha: { uid: 1001, envelope } });
+    expect(JSON.parse(text)).toEqual({ alpha: { uid: 1001, envelope }, beta: 1002 });
+    expect(text.indexOf('alpha')).toBeLessThan(text.indexOf('beta'));
+    // what root's renderer reads back is what apply declared, a uid-only entry included
+    expect(parseIdentities(text)).toEqual({ alpha: { uid: 1001, envelope }, beta: { uid: 1002, envelope: null } });
+    expect(() => renderIdentities({ Alpha: { uid: 1, envelope: null } })).toThrow(/instance name/);
+    expect(() => renderIdentities({ alpha: { uid: -1, envelope: null } })).toThrow(/not a uid/);
+    expect(() => renderIdentities({ alpha: { uid: 1, envelope: '^/' } })).toThrow(/envelope/);
   });
 });
 

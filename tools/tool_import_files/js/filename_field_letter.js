@@ -20,8 +20,8 @@
  * @returns {string} the letter(s), '' when the name selects no field
  */
 export const filename_field_letter = function (file_name) {
-	const ext_match = /^(.*)\.([a-zA-Z]{3,4})$/.exec(String(file_name ?? ''));
-	if (ext_match === null) {
+	const ext_match = /^(.*)\.([a-zA-Z0-9]{2,8})$/.exec(String(file_name ?? ''));
+	if (ext_match === null || !/[a-zA-Z]/.test(ext_match[2])) {
 		return '';
 	}
 	const stem = ext_match[1] ?? '';

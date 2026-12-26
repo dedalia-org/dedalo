@@ -122,7 +122,7 @@ A related search (`sqo.mode: "related"` — the References panel, its graph, the
   "data": {
     "context": [ /* structure contexts */ ],
     "data": [
-      { "section_id": 528, "section_tipo": "rsc167", "tipo": "rsc36", "value": ["Sample transcription"] }
+      { "section_id": 528, "section_tipo": "rsc167", "tipo": "rsc36", "entries": [ { "id": 1, "lang": "lg-eng", "value": "Sample transcription" } ] }
     ]
   }
 }
@@ -328,8 +328,8 @@ Delete a record or section data.
 - `source`: object (required)
   - `section_tipo`: string (required; `tipo` is accepted as a fallback)
   - `section_id`: int (required unless `sqo` is present)
-  - `delete_mode`: string (optional, default `"delete_data"`) — `"delete_data"` empties every component and keeps the row; `"delete_record"` removes the row (a Time Machine snapshot is taken first).
-- `sqo`: object (optional) — bulk delete by search. **Global-admin only**, and constrained to the gated section.
+  - `delete_mode`: string (optional, default `"delete_data"`) — `"delete_data"` empties every component and keeps the row; `"delete_record"` removes the row (a Time Machine snapshot is taken first). Sent in `options` it is refused (`request.invalid_options`).
+- `sqo`: object (optional) — bulk delete by search. **Global-admin only** (a single pinned record is one record, for any writer), and constrained to the gated section. It must state `section_tipo` and `limit` (`null`, `0` or `"all"` = every record found).
 
 ### Returns
 
@@ -350,7 +350,7 @@ Parents whose children refused to go are **not** a failure: what was deleted rea
 
 ### Usage
 
-Requires level ≥ 2 on the section (`perm.denied`), and a non-admin must have the record in their projects scope (`perm.out_of_scope`). Ontology-main sections cascade (uninstall the TLD) under `delete_record`, global-admin only. Deleting a user or profile record also drops the affected security caches, so access reflects the deletion on the next request.
+Requires level ≥ 2 on the section (`perm.denied`), and a non-admin must have the record in their projects scope (`perm.out_of_scope`). Ontology-main sections (`hierarchy1`, `ontology35`) cascade (uninstall the TLD) under `delete_record`, global-admin only, and refuse `delete_data` — the default, so `delete_mode` must be sent there: `request.invalid_options` for a global administrator, `perm.denied` for anyone else. Deleting a user or profile record also drops the affected security caches, so access reflects the deletion on the next request.
 
 ### Example Request
 

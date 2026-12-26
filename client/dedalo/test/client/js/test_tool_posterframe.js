@@ -1,5 +1,5 @@
 // @license magnet:?xt=urn:btih:0b31508aeb0634b347b8270c7bee4d411b5d4109&dn=agpl-3.0.txt AGPL-3.0
-/*global it, describe, assert */
+/*global it, describe, assert, page_globals */
 /*eslint no-undef: "error"*/
 'use strict';
 
@@ -62,6 +62,56 @@ describe('TOOL_POSTERFRAME CLIENT TEST', function() {
 		assert.equal(typeof tool_posterframe.prototype.delete_posterframe, 'function', 'expected delete_posterframe defined')
 		assert.equal(typeof tool_posterframe.prototype.get_ar_identifying_image, 'function', 'expected get_ar_identifying_image defined')
 		assert.equal(typeof tool_posterframe.prototype.create_identifying_image, 'function', 'expected create_identifying_image defined')
+	})
+
+	it('a capture that did not happen leaves the posterframe preview as it is (RDA-310)', async function() {
+		const tool = new tool_posterframe()
+		tool.main_element = {model: 'component_3d', data: {posterframe_url: '/zz/still.jpg'}}
+		tool.get_ar_identifying_image = async () => []
+		tool.get_tool_label = () => null
+		const content_data	= await tool.edit({render_level: 'content'})
+		tool.node			= {content_data}
+		const image		= content_data.querySelector('.image_posterframe')
+		const button	= content_data.querySelector('.create_posterframe')
+		const press		= async (result) => {
+			tool.create_posterframe = async () => result
+			button.click()
+			await new Promise(resolve => setTimeout(resolve, 0))
+		}
+
+		const before = image.src
+		await press(false)
+		assert.equal(image.src, before, 'cancelled or failed: the same still')
+		await press(true)
+		assert.notEqual(image.src, before, 'replaced: the new still is asked for')
+		assert.ok(image.src.includes('/zz/still.jpg'), 'never the placeholder')
+	})
+
+	it('an identifying image without a player says so and leaves the panel usable (RDA-737)', async function() {
+		const tool = new tool_posterframe()
+		tool.main_element = {model: 'component_av', data: {posterframe_url: '/zz/still.jpg'}}
+		tool.get_ar_identifying_image = async () => [{section_id: 1, label: 'zz'}]
+		tool.get_tool_label = () => null
+		const asked = []
+		tool.create_identifying_image = async (item, time) => asked.push(time)
+		const content_data	= await tool.edit({render_level: 'content'})
+		tool.node			= {content_data}
+		await new Promise(resolve => setTimeout(resolve, 0))
+		const press = async () => {
+			content_data.querySelector('.create_identifying_image').click()
+			await new Promise(resolve => setTimeout(resolve, 0))
+		}
+		const messages		= []
+		const real_alert	= window.alert
+		window.alert		= (text) => messages.push(text)
+		try {
+			await press()
+			assert.equal(messages.length, 1, 'the operator is told')
+			assert.deepEqual(asked, [], 'nothing is sent')
+			assert.equal(content_data.classList.contains('loading'), false, 'no player: not locked')
+		} finally {
+			window.alert = real_alert
+		}
 	})
 
 })

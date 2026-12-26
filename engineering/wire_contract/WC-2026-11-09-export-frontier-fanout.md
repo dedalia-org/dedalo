@@ -75,3 +75,27 @@ reader; an unreadable section shows name + id* (the seam gives the address only;
 name + id); *G6* (a hidden target reached only through the caller map still crosses the frontier,
 the strict media walk under the caller map refuses by the column, a hidden calculated target under
 `#references` refuses by the column).
+
+## Addendum 2026-12-23 — D8 covers the relation children, the address column and the raw walk
+
+- **`component_relation_children` too (RDA-350).** D8 names `component_relation_index`; the
+  children column answers the same way: a child whose section or record the requester may not read
+  exports its ADDRESS (`<section name> <section_id>`), never blank and never a refusal.
+- **`grid_value` with the address column requested (RDA-363).** The id sub-column of such a pointer
+  carries the section name + id, as the `value` cell does. It exported the bare id.
+- **`dedalo_raw` with media capture (RDA-364).** The strict / media-only walks SKIP an
+  existence-only pointer (`resolveRecordAtoms(…, 'skip')`): there is nothing to read behind an
+  address. A raw export of an index column with one unreadable pointer used to be refused whole
+  (`perm.export_column_out_of_scope`).
+- **One question per section (RDA-365).** The verdict of a cell's pointers is asked in one batch
+  (`config_children.ts existenceOnlyPointers`) and kept for the run; it was asked once per pointer.
+- **Cell type (RDA-256).** A column's `cell_type` is its leaf model's, its first value being empty
+  or not; an image or link column whose first record was blank used to be declared `text`.
+- **A streamed export is not cut by the request budget (RDA-267).** The stream's walk runs outside
+  the request's time budget, like the background job's; it stays bounded by the record, cell and
+  output ceilings.
+- **`request.invalid_options`** answers a column list with an entry that is not an object, or with no
+  usable column, before any job is made (RDA-235).
+
+Gates: `tool_export_inverse_native`, `tool_export_value_relation_native`, `tool_export_native`,
+`export_record_tally_native` (J2, L), `tool_export_job_native` (E2).

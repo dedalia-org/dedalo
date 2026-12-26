@@ -36,11 +36,13 @@
  * section preset's user, a section owner's step-11 grant) — no module state.
  */
 
+import { chargeRequestBudget } from '../../api/request_budget.ts';
 import type { ApiNotice } from '../../errors/schema.ts';
 import { getModelByTipo, getNode } from '../../ontology/resolver.ts';
 import { buildRequestConfigForElement, findSectionListChild } from './build.ts';
 import type { JudgedConfig } from './client_config.ts';
 import type { ParsedRequestConfigItem } from './explicit.ts';
+import { expandFixedFilter, readsOwningRecord } from './filters.ts';
 import { childrenViewOf } from './implicit.ts';
 
 /** What the one resolver needs to know about the element. */
@@ -67,6 +69,8 @@ export interface OwnConfigRequest {
 	 * the builder skips the ddo either way). Absent = one log line per map.
 	 */
 	readonly notices?: ApiNotice[];
+	/** Leave the filters that read the owning record unexpanded (fillRecordFilters expands them). */
+	readonly deferRecordFilters?: boolean;
 }
 
 /**
@@ -144,35 +148,69 @@ export async function resolveOwnRequestConfig(
 		...(request.sectionId !== undefined ? { ownerSectionId: request.sectionId } : {}),
 		...(request.lang !== undefined ? { lang: request.lang } : {}),
 		...(request.notices !== undefined ? { notices: request.notices } : {}),
+		deferRecordFilters: request.deferRecordFilters === true,
 	});
 }
 
-/** Whether any request_config item of `properties` carries an sqo `fixed_filter`. */
-function declaresFixedFilter(properties: unknown): boolean {
+/** What expanding one record's own filters costs the request budget (a walk of its data). */
+const RECORD_FILTER_UNITS = 10;
+
+/**
+ * A deferred config with ONE owning record's filters expanded (RDA-141). Only the
+ * `component_data` descriptors are left to expand; every other part is the shared
+ * build's, and an item is copied before its filter is set.
+ */
+export async function fillRecordFilters(
+	config: readonly ParsedRequestConfigItem[],
+	sectionTipo: string,
+	sectionId: number | string | null,
+): Promise<ParsedRequestConfigItem[]> {
+	chargeRequestBudget(RECORD_FILTER_UNITS, 'request_config.record_filter');
+	const filled: ParsedRequestConfigItem[] = [];
+	for (const item of config) {
+		const filters = item.sqo.fixed_filter;
+		if (!Array.isArray(filters) || !filters.some(readsOwningRecord)) {
+			filled.push(item);
+			continue;
+		}
+		const groups: unknown[] = [];
+		for (const filter of filters) {
+			groups.push(
+				...(readsOwningRecord(filter)
+					? await expandFixedFilter([filter], sectionTipo, sectionId)
+					: [filter]),
+			);
+		}
+		filled.push({ ...item, sqo: { ...item.sqo, fixed_filter: groups } });
+	}
+	return filled;
+}
+
+/** Whether any request_config item of `properties` carries a filter that reads the owning record. */
+export function declaresRecordFilter(properties: unknown): boolean {
 	const items = (properties as { source?: { request_config?: unknown } } | null)?.source
 		?.request_config;
 	if (!Array.isArray(items)) return false;
-	return items.some(
-		(item) =>
-			item !== null &&
-			typeof item === 'object' &&
-			(item as { sqo?: { fixed_filter?: unknown } }).sqo?.fixed_filter !== undefined,
-	);
+	return items.some((item) => {
+		const filters = (item as { sqo?: { fixed_filter?: unknown } } | null)?.sqo?.fixed_filter;
+		return Array.isArray(filters) && filters.some(readsOwningRecord);
+	});
 }
 
 /**
  * Whether the element's own config can differ PER RECORD — today exactly when
- * a config it resolves through declares an sqo `fixed_filter` (its
- * `component_data` entries read the owning record: explicit.ts
- * expandFixedFilter with ownerSectionId). Every other config is a pure
+ * a config it resolves through declares a `component_data` fixed_filter (it
+ * reads the owning record: filters.ts readsOwningRecord; a `fixed_dato` or
+ * `hierarchy_terms` one does not — RDA-141). Every other config is a pure
  * function of (tipo, section, mode), so ONE node serves every row of a read;
- * a record-dependent one gets a node per owning record (element_node.ts key).
+ * a record-dependent one gets a node per owning record (element_node.ts key),
+ * built from one shared config (fillRecordFilters).
  * Both the element's own properties and, in a list-like mode, its
  * section_list child's are consulted — either may be the one that builds.
  */
 export async function ownConfigDependsOnRecord(request: OwnConfigRequest): Promise<boolean> {
-	if (declaresFixedFilter(await basePropertiesOf(request))) return true;
-	return declaresFixedFilter(await sectionListPropertiesOf(request));
+	if (declaresRecordFilter(await basePropertiesOf(request))) return true;
+	return declaresRecordFilter(await sectionListPropertiesOf(request));
 }
 
 /** The element's section_list(_thesaurus) child's properties in a list-like mode, else null. */
@@ -183,3 +221,6 @@ async function sectionListPropertiesOf(request: OwnConfigRequest): Promise<unkno
 	if (childTipo === null) return null;
 	return (await getNode(childTipo))?.properties ?? null;
 }
+
+/** Reached by the gates only. */
+export const __test = { RECORD_FILTER_UNITS };

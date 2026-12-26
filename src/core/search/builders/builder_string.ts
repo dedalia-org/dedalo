@@ -7,7 +7,8 @@
  *
  * Operator dispatch (PHP precedence): '!*' empty, '*' not-empty, '!=' different,
  * '==' exact, '-' not-contain, wildcard/literal shapes, default contains.
- * All text matching is case- and accent-insensitive via f_unaccent(...) ~*.
+ * All text matching is case- and accent-insensitive via f_unaccent(...) ~*; a leaf
+ * sent with `unaccent: false` compares accents as typed (types.ts folded).
  *
  * NOT YET COVERED (logged, plan §9 no-silent-narrowing): the
  * matrix_time_machine (_tm) builder twin. It throws.
@@ -16,17 +17,23 @@
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import type { BuilderContext, BuilderOpts, BuilderResult, Classified, Fragment } from './types.ts';
 import {
-	aggAclClause,
-	aggregateTableOf,
 	anchoredRegexOperand,
 	compound,
+	containsTerm,
+	duplicatedSetSql,
 	effectiveOf,
 	extractNormalizedQ,
+	folded,
 	fragment,
+	isAnchored,
+	isExact,
 	isLiteralQ,
 	likeContainsPattern,
 	regexOperand,
-	splitSearchTerms,
+	splitLeafUnits,
+	unquoted,
+	wildcardMatch,
+	wildcardTerm,
 } from './types.ts';
 
 /** The lang-scoped jsonpath used by @? existence envelopes. */
@@ -34,6 +41,13 @@ function buildJsonPath(context: BuilderContext): string {
 	return context.lang === 'all'
 		? `$.${context.tipo}[*]`
 		: `$.${context.tipo}[*] ? (@.lang == "${context.lang}")`;
+}
+
+/** Some entry of the language holds something: `*`, the complement of `!*`, and the "has a value" half of `!=`. */
+function valuePath(context: BuilderContext): string {
+	return context.lang === 'all'
+		? `$.${context.tipo}[*].value ? (@ != "" && @ != null)`
+		: `$.${context.tipo}[*] ? (@.lang == "${context.lang}" && @.value != "" && @.value != null)`;
 }
 
 /** The standard envelope: record has matching entries AND EXISTS(match). */
@@ -133,19 +147,7 @@ function buildDuplicatedFragment(context: BuilderContext, opts?: BuilderOpts): F
 	const dupLang = duplicateLang(context);
 	const jsonPath =
 		dupLang === 'all' ? `$.${context.tipo}[*]` : `$.${context.tipo}[*] ? (@.lang == "${dupLang}")`;
-	const duplicatedSet = `(${context.alias}.section_tipo, ${context.alias}.section_id) IN (
-  SELECT dup.section_tipo, dup_id
-  FROM (
-    SELECT dv.section_tipo AS section_tipo, array_agg(DISTINCT dv.section_id) AS ids
-    FROM (SELECT m2.section_tipo AS section_tipo, m2.section_id AS section_id,
-                 f_unaccent(m2_elem->>'value') AS val
-          FROM ${aggregateTableOf(context, opts)} AS m2,
-               jsonb_path_query(m2.${context.column}, '${jsonPath}') AS m2_elem
-          WHERE m2_elem->>'value' IS NOT NULL${aggAclClause(context, opts)}) dv
-    GROUP BY dv.section_tipo, dv.val
-    HAVING count(DISTINCT dv.section_id) > 1
-  ) dup, unnest(dup.ids) AS dup_id
- )`;
+	const duplicatedSet = duplicatedSetSql(context, opts, jsonPath, 'value');
 	if (context.searchStoreCovered === true && dupLang === 'all') {
 		// Store SUPERSET (lang-blind comparison only): every record whose value
 		// duplicates another's is in a store group of >1 distinct section_id —
@@ -177,7 +179,6 @@ export type StringOp =
 	| 'wildcard'
 	| 'contains'
 	| 'containsRaw'
-	| 'hasEntries'
 	| 'differentTwin';
 
 /**
@@ -187,7 +188,7 @@ export type StringOp =
  * polarity can never read the operator differently.
  *
  * Polarity: '!*' neg(twin '*'), '-x' neg(twin containsRaw x, lang kept),
- * '!=x' neq(has hasEntries, twin differentTwin x); everything else pos.
+ * '!=x' neq(has '*', twin differentTwin x); everything else pos.
  * q_split is NOT decided here — a split q is classified per token by the
  * caller (positive tokens share one semi-join, negative ones get their own).
  */
@@ -196,11 +197,7 @@ export function classifyString(
 	qOperator: string | null,
 	opts?: BuilderOpts,
 ): Classified<StringOp> {
-	if (
-		opts?.mode === 'containsRaw' ||
-		opts?.mode === 'hasEntries' ||
-		opts?.mode === 'differentTwin'
-	) {
+	if (opts?.mode === 'containsRaw' || opts?.mode === 'differentTwin') {
 		return { kind: 'pos', op: opts.mode };
 	}
 	if (opts?.mode !== undefined) {
@@ -219,12 +216,16 @@ export function classifyString(
 		return {
 			kind: 'neq',
 			op: 'different',
-			has: { q: '', qOperator: null, opts: { mode: 'hasEntries' } },
+			has: { q: '*', qOperator: null },
 			twin: { q: effective.slice(2), qOperator: null, opts: { mode: 'differentTwin' } },
 		};
 	}
-	if (effective.startsWith('==')) return { kind: 'pos', op: 'exact' };
-	if (effective.startsWith('=')) return { kind: 'pos', op: 'equal' };
+	if (isExact(effective, qOperator)) return { kind: 'pos', op: 'exact' };
+	// `=x*` IS the wildcard `x*`, as on an IRI or a json field, and as `!=x*` reads it
+	// (RDA-1590); a quoted star (`='x*'`) is its text.
+	if (effective.startsWith('=')) {
+		return { kind: 'pos', op: isAnchored(equalsText(effective)) ? 'wildcard' : 'equal' };
+	}
 	if (effective.startsWith('-')) {
 		return {
 			kind: 'neg',
@@ -237,18 +238,38 @@ export function classifyString(
 	return { kind: 'pos', op: 'contains' };
 }
 
+/** The text after a leading `=`; a text without one as it is. */
+function equalsText(effective: string): string {
+	return effective.startsWith('=') ? effective.slice(1).trim() : effective;
+}
+
+/** What `String.trim` drops, as `btrim`'s character list. */
+const EDGE_SPACES =
+	"E'\\t\\n\\x0B\\f\\r \\u00A0\\u1680\\u2000\\u2001\\u2002\\u2003\\u2004\\u2005\\u2006\\u2007\\u2008\\u2009\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF'";
+
+/**
+ * Whole-value equality, for `=` and for the `!=` that is its complement: blanks at
+ * the edges say nothing, so a stored "REF-1 " IS "REF-1" — an import that read them
+ * as two made a second record of the first (RDA-776). `==` compares them as stored.
+ */
+function equalsTerm(context: BuilderContext): string {
+	const side = (operand: string) =>
+		`lower(${folded(context, `btrim(${operand}, ${EDGE_SPACES})`)})`;
+	return `${side("elem->>'value'")} = ${side('_Q1_')}`;
+}
+
 /** The '!=' match logic over the term after '!=' (wildcards read as anchors). */
-function differentMatchLogic(rest: string): string {
+function differentMatchLogic(context: BuilderContext, rest: string): string {
 	const hasLead = rest.startsWith('*');
 	const hasTrail = rest.endsWith('*');
 	return hasLead && hasTrail
-		? `f_unaccent(elem->>'value') ~* ${regexOperand('_Q1_')}`
+		? `${folded(context, "elem->>'value'")} ~* ${regexOperand('_Q1_', context)}`
 		: hasLead
-			? `f_unaccent(elem->>'value') ~* ${anchoredRegexOperand('_Q1_', 'ends')}`
+			? `${folded(context, "elem->>'value'")} ~* ${anchoredRegexOperand('_Q1_', 'ends', context)}`
 			: hasTrail
-				? `f_unaccent(elem->>'value') ~* ${anchoredRegexOperand('_Q1_', 'begins')}`
+				? `${folded(context, "elem->>'value'")} ~* ${anchoredRegexOperand('_Q1_', 'begins', context)}`
 				: // case-insensitive like the wildcard arms: '!=' is the complement of '=' (WC-014)
-					`lower(f_unaccent(elem->>'value')) = lower(f_unaccent(_Q1_))`;
+					equalsTerm(context);
 }
 
 /** The '-' match body (raw term, lang as bound _Q2_, no lang in the path). */
@@ -258,9 +279,28 @@ function notContainsBody(context: BuilderContext, qClean: string): Fragment {
 		context.lang !== 'all' ? { _Q1_: qClean, _Q2_: context.lang } : { _Q1_: qClean };
 	return fragment(
 		`SELECT 1 FROM jsonb_path_query(${context.alias}.${context.column}, '$.${context.tipo}[*]') AS elem ` +
-			`WHERE elem->>'value' IS NOT NULL AND f_unaccent(elem->>'value') ~* ${regexOperand('_Q1_')}${langFilter}`,
+			`WHERE elem->>'value' IS NOT NULL AND ${folded(context, "elem->>'value'")} ~* ${regexOperand('_Q1_', context)}${langFilter}`,
 		tokenValues,
 	);
+}
+
+/**
+ * q_split: each unit (a free word, or a whole-value operator with its whole term —
+ * splitSearchUnits) is an independent leaf, AND-joined.
+ */
+function buildSplitFragment(
+	q: string,
+	qOperator: string | null,
+	context: BuilderContext,
+	opts: BuilderOpts | undefined,
+): BuilderResult {
+	const units = splitLeafUnits(q, qOperator).map((unit) =>
+		// opts ride every unit: a '!!' unit's aggregate keeps its record ACL (RCY-034)
+		buildStringFragment(unit, qOperator, false, context, opts),
+	);
+	const [only] = units;
+	if (only === undefined) return buildStringFragment(q, qOperator, false, context, opts);
+	return units.length === 1 ? only : compound('$and', units);
 }
 
 export function buildStringFragment(
@@ -270,28 +310,21 @@ export function buildStringFragment(
 	context: BuilderContext,
 	opts?: BuilderOpts,
 ): BuilderResult {
+	const stored = folded(context, "elem->>'value'");
 	const q = extractNormalizedQ(rawQ) ?? '';
 	const operator = qOperator ?? '';
 	if (opts?.mode === undefined && q === '' && operator === '') {
 		return false;
 	}
 
-	// q_split: fan each word out as an independent leaf, AND-joined.
 	if (opts?.mode === undefined && qSplit && q !== '') {
-		const tokens = splitSearchTerms(q);
-		if (tokens.length > 1) {
-			return compound(
-				'$and',
-				// opts ride every token: a '!!' token's aggregate keeps its record ACL (RCY-034)
-				tokens.map((token) => buildStringFragment(token, qOperator, false, context, opts)),
-			);
-		}
+		return buildSplitFragment(q, qOperator, context, opts);
 	}
 
 	// Operator prefixes may arrive glued to q (e.g. '!=word') — PHP dispatches
 	// on the leading characters of q when q_operator is not set. The ONE parse
 	// is classifyString's.
-	const effective = operator !== '' ? operator + q : q;
+	const effective = effectiveOf(rawQ, qOperator);
 	const { op } = classifyString(rawQ, qOperator, opts);
 
 	switch (op) {
@@ -301,33 +334,25 @@ export function buildStringFragment(
 			const body = notContainsBody(context, q);
 			return fragment(`EXISTS (${body.sentence})`, body.tokenValues);
 		}
-		case 'hasEntries':
-			return fragment(`(${context.alias}.${context.column} @? '${buildJsonPath(context)}')`);
 		case 'differentTwin': {
 			const jsonPath = buildJsonPath(context);
 			return fragment(
 				`EXISTS (SELECT 1 FROM jsonb_path_query(${context.alias}.${context.column}, '${jsonPath}') AS elem ` +
-					`WHERE ${differentMatchLogic(q)})`,
-				{ _Q1_: q.replaceAll('*', '') },
+					`WHERE ${differentMatchLogic(context, q)})`,
+				{ _Q1_: wildcardTerm(q) },
 			);
 		}
 		case 'empty': {
 			// '!*' — empty (no value for this lang, or column NULL)
-			const path =
-				context.lang === 'all'
-					? `$.${context.tipo}[*].value ? (@ != "" && @ != null)`
-					: `$.${context.tipo}[*] ? (@.lang == "${context.lang}" && @.value != "" && @.value != null)`;
 			return fragment(
 				`(${context.alias}.${context.column} IS NULL OR NOT (${context.alias}.${context.column} @? (_Q1_)::jsonpath))`,
-				{ _Q1_: path },
+				{ _Q1_: valuePath(context) },
 			);
 		}
 		case 'notEmpty': {
-			const path =
-				context.lang === 'all'
-					? `$.${context.tipo}[*].value ? (@ != "" && @ != null)`
-					: `$.${context.tipo}[*] ? (@.lang == "${context.lang}" && @.value != "" && @.value != null)`;
-			return fragment(`${context.alias}.${context.column} @? (_Q1_)::jsonpath`, { _Q1_: path });
+			return fragment(`${context.alias}.${context.column} @? (_Q1_)::jsonpath`, {
+				_Q1_: valuePath(context),
+			});
 		}
 		// '!!' — DUPLICATED values: rows whose value (this lang) also appears on
 		// ANOTHER record of the same section, unaccent-compared (PHP
@@ -361,17 +386,17 @@ export function buildStringFragment(
 		case 'duplicated':
 			return buildDuplicatedFragment(context, opts);
 		case 'different': {
-			// '!=' — has data for the lang AND no entry matches. The term travels
+			// '!=' — has a value for the lang AND no entry matches. The term travels
 			// RAW in every arm: the wildcard arms make it literal in SQL
 			// (`regexOperand`, after f_unaccent), the plain arm compares with '='
 			// and must keep it raw (DATA-34 boundary).
 			const rest = effective.slice(2);
 			const jsonPath = buildJsonPath(context);
 			return fragment(
-				`(${context.alias}.${context.column} @? '${jsonPath}') AND NOT EXISTS (` +
+				`(${context.alias}.${context.column} @? '${valuePath(context)}') AND NOT EXISTS (` +
 					`SELECT 1 FROM jsonb_path_query(${context.alias}.${context.column}, '${jsonPath}') AS elem ` +
-					`WHERE ${differentMatchLogic(rest)})`,
-				{ _Q1_: rest.replaceAll('*', '') },
+					`WHERE ${differentMatchLogic(context, rest)})`,
+				{ _Q1_: wildcardTerm(rest) },
 			);
 		}
 		case 'exact': {
@@ -380,7 +405,7 @@ export function buildStringFragment(
 			const qClean = effective.slice(2);
 			return withStorePrefilter(
 				context,
-				existsEnvelope(context, `f_unaccent(elem->>'value') = f_unaccent(_Q1_)`),
+				existsEnvelope(context, `${stored} = ${folded(context, '_Q1_')}`),
 				{ _Q1_: qClean },
 				qClean,
 			);
@@ -390,16 +415,16 @@ export function buildStringFragment(
 			// owner-directed 2026-07-09: PHP has no single '=' operator — it
 			// silently STRIPS the '=' and runs contains, so short names like
 			// 'Ea'/'Ye'/'Ibi' drowned in 1000+ contains-matches and could never be
-			// picked. The splitSearchTerms tokenizer already glued '=' to its word;
-			// q_split multi-word input fans out per-word, each exact). Quoted
-			// literals ('Ea') keep working as before on both engines.
-			const qClean = effective.slice(1).replaceAll("'", '');
+			// picked). The whole term, whatever q_split says (RDA-021). Only the
+			// quotes AROUND a literal ('Ea') are dropped: an apostrophe inside the
+			// term is text, as '!=' (its complement) reads it.
+			const qClean = unquoted(effective.slice(1)).trim();
 			if (qClean === '') return false;
 			// accent- AND case-insensitive (WC-014): '=vic' finds 'Vic'. Unlike '==',
 			// which stays case-sensitive for programmatic exact lookups.
 			return withStorePrefilter(
 				context,
-				existsEnvelope(context, `lower(f_unaccent(elem->>'value')) = lower(f_unaccent(_Q1_))`),
+				existsEnvelope(context, equalsTerm(context)),
 				{ _Q1_: qClean },
 				qClean,
 			);
@@ -414,22 +439,16 @@ export function buildStringFragment(
 			const qClean = effective.slice(1, -1);
 			return withStorePrefilter(
 				context,
-				existsEnvelope(context, `f_unaccent(elem->>'value') = f_unaccent(_Q1_)`),
+				existsEnvelope(context, `${stored} = ${folded(context, '_Q1_')}`),
 				{ _Q1_: qClean },
 				qClean,
 			);
 		}
 		case 'wildcard': {
 			// Wildcard anchoring: leading '*' = ends-with, trailing '*' = begins-with.
-			const hasLead = effective.startsWith('*');
-			const hasTrail = effective.endsWith('*');
-			const qClean = effective.replaceAll('*', '').replaceAll("'", '');
-			const matchLogic =
-				hasLead && hasTrail
-					? `f_unaccent(elem->>'value') ~* ${regexOperand('_Q1_')}`
-					: hasLead
-						? `f_unaccent(elem->>'value') ~* ${anchoredRegexOperand('_Q1_', 'ends')}`
-						: `f_unaccent(elem->>'value') ~* ${anchoredRegexOperand('_Q1_', 'begins')}`;
+			const term = equalsText(effective);
+			const qClean = wildcardTerm(term);
+			const matchLogic = wildcardMatch(context, 'value', term);
 			// Anchored variants still pre-filter on the plain (unanchored) RAW q —
 			// a value matching '^q'/'q$' contains q, so the superset holds.
 			return withStorePrefilter(
@@ -440,14 +459,14 @@ export function buildStringFragment(
 			);
 		}
 		case 'contains': {
-			// Default: contains (regex, accent/case-insensitive). Strip '+ * ='.
-			const qClean = effective.replace(/[+*=]/g, '');
+			// Default: contains (regex, accent/case-insensitive); one leading operator removed.
+			const qClean = containsTerm(effective);
 			if (qClean === '') {
 				return false;
 			}
 			return withStorePrefilter(
 				context,
-				existsEnvelope(context, `f_unaccent(elem->>'value') ~* ${regexOperand('_Q1_')}`),
+				existsEnvelope(context, `${stored} ~* ${regexOperand('_Q1_', context)}`),
 				{ _Q1_: qClean },
 				qClean,
 			);

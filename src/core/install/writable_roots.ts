@@ -21,7 +21,10 @@
  * place the units predate; a planned key moved in `.env` (MEDIA_PATH,
  * DEDALO_BACKUP_DIR, SERVER_UNIX_SOCKET — the manifest's `planned` map) is put
  * back (other storage is mounted at the planned place), any other path is moved
- * under a listed root. A manifest that is named but unreadable or malformed refuses too
+ * under a listed root. A path is judged as written, and the media root and its
+ * type folders by their REAL place too (RDA-897): ProtectSystem= judges the
+ * resolved path, so `<media>/av` linked to another volume passes the first
+ * judgement and fails at its first write; the remedy is a mount there. A manifest that is named but unreadable or malformed refuses too
  * (fail closed: the unit SAYS there is one). Unset: no check — every installation
  * that is not a production systemd instance (docker, trial, developer).
  *
@@ -31,9 +34,9 @@
  * Gate: test/unit/install_state_boot.test.ts (writable roots; RCX-186 census legs).
  */
 
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { projectRoot, readEnv } from '../../config/env.ts';
 import { NOT_INSTALLED_EXIT_CODE } from '../../config/install_state.ts';
 import { unitsRefreshClause } from '../../config/units_refresh_command.ts';
@@ -44,6 +47,13 @@ import { RUNTIME_PATH_CENSUS } from './runtime_paths.ts';
 /** The `--instance` of a refusal that cannot tell the instance (the manifest unreadable): the operator's to give. */
 const UNNAMED = '<i>';
 
+/** The stamp of an instance built by hand, in its manifest and its drop-ins (docs/install/manual_install.md › host_units). */
+export const MANUAL_STAMP = 'manual';
+
+/** Where a hand-built instance's units come from: no install record exists, so the installer's verb refuses it. */
+const MANUAL_REWRITE =
+	'write its server drop-in and this manifest again from the Install by hand page of the release this instance runs (docs/install/manual_install.md#manual-host_units), then `systemctl daemon-reload`';
+
 /**
  * The re-render clause for this manifest's instance — DERIVED, never the
  * manifest's own `refresh` (RCD-04): one rendered before 2026-11-28 names a
@@ -52,6 +62,16 @@ const UNNAMED = '<i>';
 function refreshOf(manifest: Pick<WritableRootsManifest, 'instance'>): string {
 	return unitsRefreshClause(INSTANCE_PATTERN.test(manifest.instance) ? manifest.instance : UNNAMED);
 }
+
+/** How root puts this manifest's units right, as one clause: the verb, or the manual page for a hand-built instance. */
+function unitsRemedy(manifest: Pick<WritableRootsManifest, 'instance' | 'stamp'>): string {
+	return manifest.stamp === MANUAL_STAMP
+		? `this instance was installed by hand: as root, ${MANUAL_REWRITE}`
+		: `re-render the units as root — ${refreshOf(manifest)}`;
+}
+
+/** The same clause when the manifest cannot be read: both kinds of instance, the operator knows which. */
+const REFRESH_UNKNOWN = `re-render the units as root from the install's plan — ${unitsRefreshClause(UNNAMED)}; an instance installed by hand has no plan: ${MANUAL_REWRITE}`;
 
 export const WRITABLE_ROOTS_MANIFEST_FORMAT = 1;
 
@@ -96,6 +116,8 @@ export interface ConfiguredWritablePath {
 	/** The .env key when it is a planned one (PLANNED_KEYS), with its configured value, absolute. */
 	key?: string;
 	value?: string;
+	/** The place, when `path` is where the symbolic link at that place leads (RDA-897). */
+	linkedAt?: string;
 }
 
 /** Is `path` equal to `root` or below it? (`/` covers everything.) The installer's twin: render.ts pathUnderRoot. */
@@ -213,10 +235,64 @@ export function configuredWritablePaths(): ConfiguredWritablePath[] {
 	return paths;
 }
 
-/** Why one path outside the roots is outside, by remedy (RCD-33: a re-render renders the PLAN, not .env). */
-type ViolationClass = 'moved' | 'unrendered' | 'unplanned';
+/** Where a path really is (every symbolic link resolved), or null when nothing answers there. */
+function realPlace(path: string): string | null {
+	try {
+		return realpathSync(path);
+	} catch {
+		// swallow:probe nothing exists there yet, or it cannot be read: its own writer reports that
+		return null;
+	}
+}
+
+/** The entries directly under `directory` that are symbolic links to a directory; null when it cannot be listed. */
+function linkedDirectories(directory: string): string[] | null {
+	try {
+		return readdirSync(directory, { withFileTypes: true })
+			.filter((entry) => entry.isSymbolicLink())
+			.map((entry) => join(directory, entry.name))
+			.filter((path) => statSync(path, { throwIfNoEntry: false })?.isDirectory() === true);
+	} catch {
+		// swallow:probe no media tree yet, or one this account cannot list: no link to judge
+		return null;
+	}
+}
 
 /**
+ * The real places of the media root and of its linked type folders, where they
+ * differ from the configured ones (RDA-897). Other links are not followed: the
+ * manual names this layout only, and the walk must stay one directory long.
+ */
+function linkedMediaPlaces(paths: readonly ConfiguredWritablePath[]): ConfiguredWritablePath[] {
+	const root = paths.find(({ label }) => label === 'MEDIA_PATH')?.path;
+	if (root === undefined) return [];
+	return [root, ...(linkedDirectories(root) ?? [])].flatMap((place) => {
+		const target = realPlace(place);
+		if (target === null || target === place) return [];
+		const name = place === root ? 'MEDIA_PATH' : `MEDIA_PATH/${basename(place)}`;
+		return [{ label: `${name} (a symbolic link to ${target})`, path: target, linkedAt: place }];
+	});
+}
+
+/**
+ * Every judged path outside the roots: as written, then the media places a link
+ * takes out of them (a media root already outside as written is not judged twice).
+ */
+function everyPathOutside(
+	roots: readonly string[],
+	configured: readonly ConfiguredWritablePath[],
+): ConfiguredWritablePath[] {
+	const outside = outsideEveryRoot(roots, configured);
+	const under = configured.filter((entry) => !outside.includes(entry));
+	const realRoots = roots.map(realPlace).filter((root): root is string => root !== null);
+	return [...outside, ...outsideEveryRoot([...roots, ...realRoots], linkedMediaPlaces(under))];
+}
+
+/** Why one path outside the roots is outside, by remedy (RCD-33: a re-render renders the PLAN, not .env). */
+type ViolationClass = 'linked' | 'moved' | 'unrendered' | 'unplanned';
+
+/**
+ * - `linked`: a media place under a root whose symbolic link leads out of them.
  * - `moved`: a planned key whose value is not the plan's — put it back (a
  *   re-render renders the plan's place again; the web server and the backup
  *   units serve that place too).
@@ -231,6 +307,7 @@ export function violationClass(
 	entry: ConfiguredWritablePath,
 	planned: Readonly<Record<string, string>>,
 ): ViolationClass {
+	if (entry.linkedAt !== undefined) return 'linked';
 	if (entry.key === undefined) return 'unplanned';
 	const plannedValue = planned[entry.key];
 	// a manifest older than `planned`: the key is still an install answer, its value unknown here
@@ -245,11 +322,12 @@ function remedySentence(
 	manifest: WritableRootsManifest,
 ): string | null {
 	if (entries.length === 0) return null;
+	if (kind === 'linked') return entries.map(linkedSentence).join('; ');
 	if (kind === 'moved') return entries.map((entry) => movedSentence(entry, manifest)).join('; ');
 	const named = entries.map(({ label }) => label).join(', ');
 	if (kind === 'unrendered') {
 		const [is, it] = entries.length === 1 ? ['is', 'it'] : ['are', 'them'];
-		return `${named} ${is} where the install's plan puts ${it}, but the units predate the roots that cover ${it}: re-render them as root — ${refreshOf(manifest)}`;
+		return `${named} ${is} where the install's plan puts ${it}, but the units predate the roots that cover ${it}: ${unitsRemedy(manifest)}`;
 	}
 	return `move ${named} back under a listed root in .env (or mount the other storage under one): the units' roots are rendered from the install's plan, not from .env, so a re-render cannot open a new place`;
 }
@@ -278,7 +356,12 @@ function movedSentence(entry: ConfiguredWritablePath, manifest: WritableRootsMan
 	// RCD-33 review: a manifest older than `planned` cannot say the value — the
 	// re-render writes the plan's places into it (it opens nothing new: the next
 	// start still refuses, now naming the value to set back)
-	return `${sentence} (this manifest predates the plan's places, so it cannot name that value: re-render the units as root — ${refreshOf(manifest)} — and the next start names it)`;
+	return `${sentence} (this manifest predates the plan's places, so it cannot name that value: ${unitsRemedy(manifest)} — and the next start names it)`;
+}
+
+/** The remedy of one linked media place: the volume is MOUNTED there; .env and the units stay as they are. */
+function linkedSentence(entry: ConfiguredWritablePath): string {
+	return `replace the link with a mount of that volume at ${entry.linkedAt} (a bind mount of ${entry.path} works): the service unit judges where a link leads, not where it is`;
 }
 
 /** The refusal of the configured paths outside every root, each class with the remedy that fixes it. */
@@ -287,7 +370,7 @@ function outsideRefusal(
 	outside: readonly ConfiguredWritablePath[],
 ): string {
 	const named = outside.map(({ label, path }) => `${label} ${path}`).join('; ');
-	const classes: ViolationClass[] = ['moved', 'unrendered', 'unplanned'];
+	const classes: ViolationClass[] = ['linked', 'moved', 'unrendered', 'unplanned'];
 	const remedies = classes
 		.map((kind) =>
 			remedySentence(
@@ -317,14 +400,14 @@ export function writableRootsRefusal(
 	try {
 		text = readFileSync(manifestPath, 'utf8');
 	} catch (error) {
-		return `writable-roots manifest ${manifestPath} (DEDALO_WRITABLE_ROOTS_MANIFEST) cannot be read (${(error as { code?: string }).code ?? 'error'}): the service unit runs under ProtectSystem=strict and this engine cannot tell which paths it may write. Re-render the units as root from the install's plan — ${unitsRefreshClause(UNNAMED)} — then start it again`;
+		return `writable-roots manifest ${manifestPath} (DEDALO_WRITABLE_ROOTS_MANIFEST) cannot be read (${(error as { code?: string }).code ?? 'error'}): the service unit runs under ProtectSystem=strict and this engine cannot tell which paths it may write. To repair it, ${REFRESH_UNKNOWN} — then start it again`;
 	}
 	const manifest = parseWritableRootsManifest(text);
 	if (typeof manifest === 'string') {
-		return `writable-roots manifest ${manifestPath} is malformed (${manifest}): re-render the units as root from the install's plan — ${unitsRefreshClause(UNNAMED)} — then start it again`;
+		return `writable-roots manifest ${manifestPath} is malformed (${manifest}): ${REFRESH_UNKNOWN} — then start it again`;
 	}
 	const configured = typeof paths === 'function' ? paths() : paths;
-	const outside = outsideEveryRoot(manifest.read_write_paths, configured);
+	const outside = everyPathOutside(manifest.read_write_paths, configured);
 	if (outside.length === 0) return null;
 	return outsideRefusal(manifest, outside);
 }

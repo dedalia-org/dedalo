@@ -22,8 +22,13 @@
  * through the portal reaches it there too (component_key.ts hop floor).
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { config } from '../../src/config/config.ts';
+import {
+	REQUEST_CONFIG_BUILD_UNITS,
+	RequestBudget,
+	runWithRequestBudget,
+} from '../../src/core/api/request_budget.ts';
 import { sanitizeClientSqo } from '../../src/core/concepts/sqo.ts';
 import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
 import { sql } from '../../src/core/db/postgres.ts';
@@ -36,6 +41,7 @@ import {
 	type Principal,
 	resolvePrincipal,
 } from '../../src/core/security/permissions.ts';
+import * as readFloor from '../../src/core/security/read_floor.ts';
 import {
 	dropSituation,
 	ensureSituation,
@@ -343,6 +349,51 @@ describe.if(DB_READY)(
 			expect(await hostsFor(A, 'zzreal visible', TEXT)).toEqual([hostToReal]);
 			expect(await hostsFor(A, 'zzreal secret', TEXT)).toEqual([hostToVirt]);
 			expect(await hostsFor(A, 'zzreal nomatch', TEXT)).toEqual([]);
+		});
+
+		test('RDA-034: many leaves through one floored hop build its floor once, and pay for it', async () => {
+			await setGrantsOfA([]);
+			A = await resolvePrincipal(sb.userA);
+			const floorBuilds = spyOn(readFloor, 'searchHopFloor');
+			/** What `leaves` conditions through the hop cost: floor builds, and units charged. */
+			const cost = async (leaves: number) => {
+				floorBuilds.mockClear();
+				const budget = new RequestBudget();
+				const filter = {
+					$or: Array.from({ length: leaves }, (_, index) => ({
+						q: `zzreal ${index}`,
+						path: [
+							{ section_tipo: HOST, component_tipo: HOP },
+							{ section_tipo: REAL, component_tipo: TEXT },
+						],
+					})),
+				};
+				await runWithRequestBudget(budget, () =>
+					buildSearchSql(sanitizeClientSqo({ section_tipo: [HOST], limit: 5, filter } as never), {
+						principal: A,
+					}),
+				);
+				return { builds: floorBuilds.mock.calls.length, spent: budget.spent };
+			};
+			try {
+				const one = await cost(1);
+				const many = await cost(12);
+				expect(one.builds).toBe(1);
+				expect(many.builds).toBe(1);
+				// the targets' build and the floor's build are both charged, once
+				expect(one.spent).toBeGreaterThanOrEqual(2 * REQUEST_CONFIG_BUILD_UNITS);
+				expect(many.spent - one.spent).toBeLessThan(REQUEST_CONFIG_BUILD_UNITS);
+				// charged BEFORE it is built: a request that cannot pay builds nothing
+				floorBuilds.mockClear();
+				const refused = await runWithRequestBudget(
+					new RequestBudget(REQUEST_CONFIG_BUILD_UNITS - 1),
+					() => hostsFor(A, 'zzreal visible', TEXT),
+				).catch((error: Error & { code?: string }) => `${error.code} ${error.message}`);
+				expect(refused).toMatch(/^request\.budget_exceeded .*search\.hop_floor/);
+				expect(floorBuilds).not.toHaveBeenCalled();
+			} finally {
+				floorBuilds.mockRestore();
+			}
 		});
 	},
 );

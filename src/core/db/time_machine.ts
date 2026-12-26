@@ -55,6 +55,7 @@
 import { canonicalJson } from '../concepts/canonical_json.ts';
 import { keyImage } from '../concepts/lang_region.ts';
 import { TIME_MACHINE_SECTION_TIPO, TM_EXCLUDED_SECTIONS } from '../concepts/section.ts';
+import { fitsInt4Id } from '../search/int4_id.ts';
 import { assertNotReadOnlyRequest } from '../security/read_only_scope.ts';
 import { dbTimestamp } from './db_timestamp.ts';
 import { encodeForJsonb } from './json_codec.ts';
@@ -240,20 +241,44 @@ export async function readTimeMachineHistory(
  * bookkeeping rows included (deliberately NOT `withTmHistory`: the question is
  * "did a record ever live here", not "what is the living record's history").
  * The save door's refusal sentence for an absent row (WC-2026-11-10-save-never-creates):
- * history at an address with no live row means the record was deleted. One
- * indexed EXISTS over (section_tipo, section_id); asked on the refusal path only.
+ * history at an address with no live row means the record was deleted.
  */
 export async function addressHasTimeMachineHistory(
 	sectionTipo: string,
 	sectionId: number,
 ): Promise<boolean> {
+	return (await firstAddressWithTimeMachineHistory([{ sectionTipo, sectionId }])) !== null;
+}
+
+/**
+ * The first of `addresses` a record ever lived at (the question of
+ * {@link addressHasTimeMachineHistory}), or null. ONE statement, one indexed EXISTS
+ * per address: a save may add thousands of links to records that are not imported
+ * yet, and asks under its owner's row lock (RDA-204).
+ */
+export async function firstAddressWithTimeMachineHistory<
+	T extends { sectionTipo: string; sectionId: number },
+>(addresses: readonly T[]): Promise<T | null> {
+	// No record lives past int4, and casting such an id would abort the whole statement.
+	const asked = addresses.filter((address) => fitsInt4Id(address.sectionId));
+	if (asked.length === 0) return null;
 	const rows = (await sql.unsafe(
-		`SELECT EXISTS (
-			SELECT 1 FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2
-		 ) AS present`,
-		[sectionTipo, sectionId],
-	)) as { present: boolean }[];
-	return rows[0]?.present === true;
+		`SELECT asked.position::int AS position
+		   FROM unnest(string_to_array($1, ','), string_to_array($2, ',')::int[])
+		        WITH ORDINALITY AS asked(section_tipo, section_id, position)
+		  WHERE EXISTS (
+			SELECT 1 FROM matrix_time_machine AS tm
+			 WHERE tm.section_tipo = asked.section_tipo AND tm.section_id = asked.section_id
+		  )
+		  ORDER BY asked.position
+		  LIMIT 1`,
+		[
+			asked.map((address) => address.sectionTipo).join(','),
+			asked.map((address) => address.sectionId).join(','),
+		],
+	)) as { position: number }[];
+	const [found] = rows;
+	return found === undefined ? null : (asked[Number(found.position) - 1] ?? null);
 }
 
 /**
@@ -337,6 +362,17 @@ export async function hasVisibleLaneHistory(
 	return rows.length > 0;
 }
 
+/** The budget a history read is charged to (`remaining` null = unbounded). */
+export interface HistoryWeight {
+	remaining(): number | null;
+	charge(rowsRead: number): void;
+}
+
+/** One row past what may be read — the row whose charge refuses — or null, no limit. */
+function rowLimitOf(remaining: number | null): number | null {
+	return remaining === null ? null : Math.floor(remaining) + 1;
+}
+
 /** One other-language main item a visible history row recorded. */
 interface HistoryItem {
 	rowId: number;
@@ -376,7 +412,7 @@ export async function readOtherLangItemIds(
 	exceptLangs: readonly string[],
 	restoredRowId: number | null = null,
 	unsliced = false,
-	weigh?: (rowsRead: number) => void,
+	weight?: HistoryWeight,
 ): Promise<Set<string>> {
 	await ensureTmHistoryReady();
 	// An item's LANE: its own `lang` — or, `unsliced` (an UNSLICED main:
@@ -407,13 +443,22 @@ export async function readOtherLangItemIds(
 				 AND matrix_time_machine.section_id = $2
 				 AND matrix_time_machine.tipo = $3`,
 			)}
-		 ORDER BY matrix_time_machine.id DESC`,
-		[coords.sectionTipo, coords.sectionId, coords.componentTipo, exceptLangs.join(','), unsliced],
+		 ORDER BY matrix_time_machine.id DESC
+		 LIMIT $6::bigint`,
+		[
+			coords.sectionTipo,
+			coords.sectionId,
+			coords.componentTipo,
+			exceptLangs.join(','),
+			unsliced,
+			weight === undefined ? null : rowLimitOf(weight.remaining()),
+		],
 	)) as { row_id: number; row_lang: string | null; id: string | null; lang: string | null }[];
 	// The history is unbounded (every visible row x item of the key): a caller
-	// serving one request weighs it against that request's budget BEFORE the
-	// in-memory pass (RCZ-045 — apply_value's rowFrameSlice).
-	weigh?.(rows.length);
+	// serving one request reads at most ONE row past that request's budget, and
+	// charging that row refuses it (RCZ-045, RDA-286 — apply_value's rowFrameSlice):
+	// a cut answer never reaches the pass below.
+	weight?.charge(rows.length);
 	const items: HistoryItem[] = [];
 	for (const row of rows) {
 		if (row.id !== null && row.lang !== null)

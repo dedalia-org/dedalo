@@ -164,9 +164,6 @@
 			// repo can act on, and formatting them would fight their upstream.
 			"!**/node_modules",
 			"!**/vendor",
-			"!**/tools/tool_lang/translators/browser_transformer",
-			"!**/tools/tool_transcription/transcribers/browser_whisper",
-			"!**/tools/**/*/transcribers/lib/**/*.js",
 
 			// TOOLING AND EDITOR STATE, not source: agent config (.agents, with
 			// .claude its committed symlink alias), editor settings, the local

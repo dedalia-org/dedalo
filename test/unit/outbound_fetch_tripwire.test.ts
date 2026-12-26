@@ -74,7 +74,7 @@ const BOUNDED_BY: Record<string, { sites: number; how: string }> = {
 	},
 	'src/core/update/status.ts': {
 		sites: 1,
-		how: 'advertisedUrlReachableCheck: a Range 0-0 probe, AbortSignal.timeout at the call; a refusal body is read whole and sliced to 2 KiB — TIME-bounded, not byte-capped',
+		how: 'advertisedUrlReachableCheck: a Range 0-0 probe, AbortSignal.timeout at the call; a refusal body is read by readBytesCapped, cut at 2 KiB — time- AND byte-bounded (RDA-1561)',
 	},
 	'src/ai/agent/openai_compat_provider.ts': {
 		sites: 1,
@@ -98,11 +98,11 @@ const BOUNDED_BY: Record<string, { sites: number; how: string }> = {
 	},
 	'src/core/area_maintenance/widgets/site_builder_status.ts': {
 		sites: 1,
-		how: 'small JSON status payload from the local daemon',
+		how: 'the status and audit JSON of the configured daemon (it may be a remote host): AbortSignal.timeout + readBytesCapped at 1 MiB (RDA-1561)',
 	},
 	'src/core/ontology/data_io_import.ts': {
 		sites: 2,
-		how: 'ontology archive streamed to disk under a declared size',
+		how: 'the readiness probe: a 5 s deadline + readBytesCapped at 1 MiB (RDA-1561); an ontology archive: streamed to disk under a declared size and MAX_DOWNLOAD_BYTES, idle-guarded',
 	},
 	'tools/tool_sitebuilder/server/daemon_client.ts': {
 		sites: 3,
@@ -664,6 +664,50 @@ describe('no outbound fetch is unbounded', () => {
 			}
 		}
 		expect(problems).toEqual([]);
+	});
+
+	/** A Response body read whole: `x.text()` and its siblings, whatever `x` is called. */
+	const WHOLE_BODY = new Set(['text', 'json', 'arrayBuffer', 'blob', 'bytes', 'formData']);
+
+	/** `new Response(pipe)` (a child's own output) or `Bun.file(path)`: no peer's bytes. */
+	function isLocalSource(receiver: AstNode): boolean {
+		if (receiver.type === 'NewExpression')
+			return calleeName(receiver.callee as AstNode) === 'Response';
+		if (receiver.type !== 'CallExpression') return false;
+		const callee = receiver.callee as AstNode;
+		return calleeName(callee) === 'file' && (callee.object as AstNode | undefined)?.name === 'Bun';
+	}
+
+	/** Lines where a module reads an answer whole, with no ceiling of its own. */
+	function wholeBodyReads(program: unknown): number[] {
+		const lines: number[] = [];
+		visitAst(program, (node) => {
+			if (!/^(Optional)?CallExpression$/.test(node.type)) return;
+			if ((node.arguments as unknown[]).length !== 0) return;
+			const callee = node.callee as AstNode;
+			if (!WHOLE_BODY.has(calleeName(callee) ?? '') || isLocalSource(callee.object as AstNode))
+				return;
+			lines.push((node.loc as { start: { line: number } }).start.line);
+		});
+		return lines;
+	}
+
+	test('RDA-1561: no fetching file reads an answer whole — readBytesCapped, or a stream it counts', () => {
+		// A row's `how` is prose: the readiness probe sat under "streamed to disk under a
+		// declared size" while it awaited `response.text()` with no ceiling at all.
+		const planted = (source: string) =>
+			wholeBodyReads(parse(source, { sourceType: 'module', plugins: ['typescript'] }).program);
+		expect(planted('const r = await fetch(u); await r.text();')).toEqual([1]);
+		expect(planted('return_((await fetch(u)).json());\nr?.arrayBuffer();')).toEqual([1, 2]);
+		expect(planted('new Response(child.stderr).text(); Bun.file(p).json(); z.text(1);')).toEqual(
+			[],
+		);
+		const files = Object.keys(BOUNDED_BY);
+		expect(files.length).toBeGreaterThan(8);
+		const whole = files.flatMap((file) =>
+			wholeBodyReads(parseModule(file)).map((line) => `${file}:${line}`),
+		);
+		expect(whole, 'an answer of any length is held in memory whole').toEqual([]);
 	});
 
 	test('the declarations describe files that still fetch', () => {

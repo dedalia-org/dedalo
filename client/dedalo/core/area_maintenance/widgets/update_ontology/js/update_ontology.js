@@ -61,7 +61,7 @@
 *                                     `get_value`; shape defined by the server-side
 *                                     `update_ontology.ts` getValue:
 *                                     { servers, current_ontology, active_ontology_tlds,
-*                                       body, confirm_text }.
+*                                       default_ontology_tlds, body, confirm_text }.
 * @property {HTMLElement} node      - Root DOM node of this widget after render.
 * @property {Array}   events_tokens - Subscriptions registered via event_manager;
 *                                     drained on destroy to avoid listener leaks.
@@ -189,7 +189,6 @@ update_ontology.prototype.update_ontology = async (options) => {
 
 	const api_response = await data_manager.request({
 		credentials : 'same-origin',
-		use_worker	: true,
 		body		: {
 			dd_api	: 'dd_area_maintenance_api',
 			action	: 'widget_request',

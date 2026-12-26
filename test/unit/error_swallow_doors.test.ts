@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getCounters } from '../../src/core/api/counter_store.ts';
 import { ignoreRejection, reportDegraded } from '../../src/core/errors/swallow.ts';
+import { engineTreeFiles } from '../helpers/door_census.ts';
 
 function counter(name: string): number {
 	return getCounters()[name] ?? 0;
@@ -52,6 +53,23 @@ describe('reportDegraded', () => {
 		reportDegraded('rag', 'x'.repeat(49), new Error('e'));
 		expect(counter('degraded_rag_invalid_tag')).toBe(invalid + 3);
 		expect(getCounters()).not.toHaveProperty('degraded_rag_enqueue_test3');
+	});
+
+	// RDA-1444: a caller's fixed tag the grammar refuses is logged and counted as 'invalid_tag'
+	test('every literal tag the engine reports under is one the grammar takes', () => {
+		const calls = engineTreeFiles().flatMap(({ file, source }) =>
+			[...source.matchAll(/\breportDegraded\(\s*'([^']*)',\s*'([^']*)'/g)].map((match) => ({
+				file,
+				subsystem: match[1] as string,
+				event: match[2] as string,
+			})),
+		);
+		expect(calls.length).toBeGreaterThan(100);
+		for (const { file, subsystem, event } of calls) {
+			warn.mockClear();
+			reportDegraded(subsystem, event, new Error('e'));
+			expect(warn.mock.calls[0]?.[0], file).toBe(`[${subsystem}] degraded what=${event}`);
+		}
 	});
 });
 

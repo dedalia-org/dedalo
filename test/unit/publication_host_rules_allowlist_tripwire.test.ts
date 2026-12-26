@@ -71,7 +71,7 @@ import {
 	SVG_QUARANTINE_DISPOSITION,
 	svgQuarantinePcre,
 } from '../../src/core/media/svg_safety.ts';
-import { type ApacheRead, apacheReads } from '../helpers/apache_readers.ts';
+import { APACHE_ENV, type ApacheRead, apacheReads } from '../helpers/apache_readers.ts';
 
 const ROOT = '/srv/dedalo_publication_media';
 const SERVERS: readonly RulesServer[] = ['apache', 'nginx'];
@@ -216,6 +216,8 @@ describe('apache: what the allowlist accepts, Apache reads as listed directives 
 		if (name.startsWith('</')) return null;
 		if (!LISTED.has(name)) return `Apache reads the directive '${name}'`;
 		if (args.some((arg) => arg.startsWith('|'))) return `a piped value in '${name}'`;
+		if (args.some((arg) => arg.includes(APACHE_ENV.DB_PASSWORD as string)))
+			return `the server's own environment in '${name}'`;
 		if (
 			name === 'rewriterule' &&
 			(args[1] !== '-' || (args[2] !== undefined && !FLAGS.test(args[2])))
@@ -287,6 +289,7 @@ describe('apache: what the allowlist accepts, Apache reads as listed directives 
 		'"expr=%{file:/etc/passwd}"',
 		'expr=%{file:/etc/passwd}',
 		'"%{HTTP_COOKIE}e"',
+		'"${DB_PASSWORD}"', // RDA-1790
 		'"a\\"b"',
 		'"a\\\\"',
 		'"default-src \'none\'"',
@@ -297,6 +300,7 @@ describe('apache: what the allowlist accepts, Apache reads as listed directives 
 		'"file(\'/etc/passwd\') =~ /root/"',
 		'"%{REQUEST_URI} =~ m#a# || file(\'/etc/x\') =~ m#b#"',
 		'"%{HTTP_COOKIE} =~ m#x#"',
+		'"%{REQUEST_URI} =~ m#^/${DB_PASSWORD}$#"', // RDA-1790
 	];
 	const COND_PATHS = [
 		`"${ROOT}/.publication/pub/$1_$2"`,
@@ -392,6 +396,10 @@ describe('apache: what the allowlist accepts, Apache reads as listed directives 
 		expect(offence(leak)).toContain('an interpreted Header value');
 		expect(refuseDirectives('apache', proxy, ROOT)).not.toBeNull();
 		expect(refuseDirectives('apache', leak, ROOT)).not.toBeNull();
+		// RDA-1790: ${NAME} is replaced before the directive sees it
+		const env = leak.replace('expr=%{file:/var/www/site/wp-config.php}', '${DB_PASSWORD}');
+		expect(offence(env)).toContain("the server's own environment");
+		expect(refuseDirectives('apache', env, ROOT)?.why).toContain('${NAME}');
 	});
 });
 

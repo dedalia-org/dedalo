@@ -22,12 +22,18 @@
  *      of the same save names: the save's own ids are absorbed before the first
  *      allocation. Red before: the id-less insert took counter+1, the next
  *      insert named counter+1, and leg B refused the whole save.
+ *   H. (RDA-022) sort_data names the item to move; its value is never written.
+ *   I. (RDA-039) The id-less items of a save take their ids in one statement.
+ *   J. (RDA-204) The absent targets a save links are asked of the history in one statement.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readMatrixRecord } from '../../src/core/db/matrix.ts';
-import { allocateComponentItemId } from '../../src/core/db/matrix_write.ts';
+import { allocateComponentItemId, updateMatrixKeyData } from '../../src/core/db/matrix_write.ts';
+import { runWithQueryTap } from '../../src/core/db/query_tap.ts';
 import { isDedaloError } from '../../src/core/errors/dedalo_error.ts';
+import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
+import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
 import { cloneItemCounters } from '../../src/core/section/record/duplicate_record.ts';
 import { ITEM_ID_MAX } from '../../src/core/section/record/item_id_law.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
@@ -86,6 +92,11 @@ async function seedHost(): Promise<void> {
 		},
 		meta: { [PORTAL]: [{ count: 5 }], [TEXT]: [{ count: 2 }] },
 	});
+}
+
+/** Replace the host's stored links (the seed holds one). */
+async function createLinks(links: unknown[]): Promise<void> {
+	await updateMatrixKeyData(TABLE, SECTION, HOST, 'relation', PORTAL, links);
 }
 
 const save = (tipo: string, lang: string, changedData: unknown[]) =>
@@ -299,4 +310,102 @@ describe('the item-id law', () => {
 		expect(new Set(ids).size).toBe(ids.length);
 		expect(written.find((item) => (item as { value?: string }).value === 'first')?.id).toBe(7);
 	});
+
+	test('H. a reorder moves the STORED item: nothing the client wrote on it is kept (RDA-022)', async () => {
+		await seedHost();
+		await createLinks([linkTo(1, TARGET), linkTo(2, OTHER_TARGET)]);
+		const before = await stored(PORTAL, 'relation');
+		const outcome = await save(PORTAL, 'lg-nolan', [
+			{
+				action: 'sort_data',
+				source_key: 0,
+				target_key: 1,
+				value: { ...linkTo(2147483647, TARGET), type: 'dd48', lang: 'lg-spa', value: 'planted' },
+			},
+		]);
+		expect(outcome.ok, outcome.message).toBe(true);
+		const after = await stored(PORTAL, 'relation');
+		expect(after.items).toEqual([before.items[1], before.items[0]] as never);
+		expect(after.count).toBe(5); // 2147483647 raised it to the int4 ceiling
+		// …and the component can still mint an item.
+		expect(
+			(
+				await save(PORTAL, 'lg-nolan', [
+					{ action: 'insert', value: { ...linkTo(1, HOST), id: undefined } },
+				])
+			).ok,
+		).toBe(true);
+		// A literal has no reorder: the arm wrote the client's object into it.
+		await seedHost();
+		const texts = await stored(TEXT, 'string');
+		expect(
+			await refusal(
+				save(TEXT, 'lg-spa', [
+					{ action: 'sort_data', source_key: 0, target_key: 1, value: { id: 2147483647 } },
+				]),
+			),
+		).toBe('request.invalid_data');
+		expect(await stored(TEXT, 'string')).toEqual(texts);
+	});
+
+	test('I. the ids of one save cost ONE statement, however many items need one (RDA-039)', async () => {
+		const statements = async (changedData: unknown[]) => {
+			await seedHost();
+			const { result, report } = await runWithQueryTap('rda039', () =>
+				save(TEXT, 'lg-eng', changedData),
+			);
+			expect(result.ok, result.message).toBe(true);
+			return report.count;
+		};
+		const texts = (count: number) =>
+			Array.from({ length: count }, (_, index) => ({ value: `t${index}` }));
+		const shapes: Record<string, (count: number) => unknown[]> = {
+			set_data: (count) => [{ action: 'set_data', value: texts(count) }],
+			insert: (count) => texts(count).map((value) => ({ action: 'insert', value })),
+		};
+		for (const [shape, changes] of Object.entries(shapes)) {
+			await statements(changes(3)); // warm the caches
+			const few = await statements(changes(3)); // more than the two Spanish texts: one mints
+			expect(await statements(changes(60)), shape).toBe(few);
+			// FLOOR: the 60 items were stored: a set_data names the first two as their Spanish
+			// texts are (RDF-34); every other item has its own id past the counter.
+			const shared = shape === 'set_data' ? 2 : 0;
+			const { items, count } = await stored(TEXT, 'string');
+			const minted = items.filter((item) => item.lang === 'lg-eng').map((item) => item.id);
+			expect(minted).toEqual(Array.from({ length: 60 }, (_, index) => 3 - shared + index));
+			expect(count).toBe(62 - shared);
+		}
+	});
+
+	test('J. links to records that do not exist yet are asked of the history in ONE statement (RDA-204)', async () => {
+		const FIRST = 940_000_000;
+		const dangling = (count: number) =>
+			Array.from({ length: count }, (_, index) => linkTo(index + 1, FIRST + index));
+		const historyReads = async (count: number) => {
+			await seedHost();
+			const { result, report } = await runWithQueryTap(`rda204 ${count}`, () =>
+				save(PORTAL, 'lg-nolan', [{ action: 'set_data', value: dangling(count) }]),
+			);
+			expect(result.ok, result.message).toBe(true);
+			expect((await stored(PORTAL, 'relation')).items).toHaveLength(count); // allowed, all stored
+			return report.callers
+				.filter((caller) => caller.frames.includes('assertAddedLocatorTargetsLive'))
+				.reduce((sum, caller) => sum + caller.count, 0);
+		};
+		const few = await historyReads(2);
+		expect(few).toBeGreaterThan(0); // FLOOR: the filter finds the check
+		expect(await historyReads(60)).toBe(few);
+
+		// One DELETED record among them still refuses the save, wherever it sits.
+		await seedHost();
+		const gone = await createSectionRecord(SECTION, -1);
+		await deleteSectionRecord(SECTION, gone, -1);
+		created.push(gone);
+		const links = dangling(5);
+		links.splice(3, 0, linkTo(9, gone));
+		expect(await refusal(save(PORTAL, 'lg-nolan', [{ action: 'set_data', value: links }]))).toBe(
+			'relation.target_deleted',
+		);
+		expect((await stored(PORTAL, 'relation')).items).toHaveLength(1); // the seed's
+	}, 60_000);
 });

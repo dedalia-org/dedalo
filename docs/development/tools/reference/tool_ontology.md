@@ -4,13 +4,13 @@ Developer-only tool that parses ontology section records and synchronises them i
 
 ## What it does / why & when to use it
 
-Dédalo's data model is *ontology-driven*: every section and component is described by ontology records (in the `area_ontology` / `area_thesaurus` sections, with tipos such as `ontology16`…`ontology35` and the per-project TLD roots like `dmm0`). At runtime, however, the resolver does not read those editorial records directly — it reads a flattened, denormalised projection of them held in the **`dd_ontology`** table. That projection is what the ontology resolver (`src/core/ontology/resolver.ts`) and the thesaurus/tree builder consult to answer "what is the model of this tipo, what is its label, what are its children". When a developer edits the ontology, the editorial record changes but the `dd_ontology` projection does **not** update automatically — it must be re-parsed and re-written.
+Dédalo's data model is *ontology-driven*: every section and component is described by ontology records (one section per TLD, such as `dmm0`, and the list of TLDs, `ontology35`). At runtime, however, the resolver does not read those editorial records directly — it reads a flattened, denormalised projection of them held in the **`dd_ontology`** table. That projection is what the ontology resolver (`src/core/ontology/resolver.ts`) and the thesaurus/tree builder consult to answer "what is the model of this tipo, what is its label, what are its children". When a developer edits the ontology, the editorial record changes but the `dd_ontology` projection does **not** update automatically — it must be re-parsed and re-written.
 
-`tool_ontology` is the operator-facing button that performs exactly that re-parse and re-write. It takes the ontology record(s) the developer is looking at (one record in edit mode, or the records the current list matches in list mode), feeds them through `setRecordsInDdOntology()`, and upserts the resulting node definitions into `dd_ontology`. After a successful run it also clears the `active_elements` session cache used by the thesaurus tree API, so the change is visible immediately.
+`tool_ontology` is the operator-facing button that performs exactly that re-parse and re-write. It takes the ontology record(s) the developer is looking at (one record in edit mode, or the records the current list matches in list mode), feeds them through `setRecordsInDdOntology()`, and upserts the resulting node definitions into `dd_ontology`. A run then invalidates the ontology caches, so the change is visible at once, except for records it reports as held until the ontology is refreshed.
 
 Because it rewrites the rows that drive the live data model, the tool is **strictly developer/superuser only** — both the server method and the surfacing are gated to developers. It is not a cataloguing aid for end users; it is an ontology-maintenance control.
 
-Concrete heritage scenario: a numismatics project (`dmm`) ontology engineer adds a new component to the *Coin* section in the ontology editor — say a new "countermark position" select. They save the editorial record. The new component is still invisible to the running application because no `dd_ontology` row describes it yet. The engineer opens `tool_ontology` on that ontology record, presses **Process** (or hits Ctrl+S), and the tool calls `set_records_in_dd_ontology` for that single record: a new `dd_ontology` node is inserted, the active-elements cache is dropped, and the component immediately appears in the *Coin* edit form and in the thesaurus tree. To rebuild a whole branch after a larger refactor, the engineer instead filters the ontology list to the affected records and runs the tool from the inspector in **list mode**, which re-syncs every matched record in one batch with partial-success reporting.
+Concrete heritage scenario: a numismatics project (`dmm`) ontology engineer adds a new component to the *Coin* section in the ontology editor — say a new "countermark position" select. They save the editorial record. The new component is still invisible to the running application because no `dd_ontology` row describes it yet. The engineer opens `tool_ontology` on that ontology record, presses **Process** (or hits Ctrl+S), and the tool calls `set_records_in_dd_ontology` for that single record: a new `dd_ontology` node is inserted, the ontology caches are invalidated, and the component immediately appears in the *Coin* edit form and in the thesaurus tree. To rebuild a whole branch after a larger refactor, the engineer instead filters the ontology list to the affected records and runs the tool from the inspector in **list mode**, which re-syncs every matched record in one batch with partial-success reporting.
 
 Use it when: you have edited ontology records (single or in bulk) and need the `dd_ontology` runtime projection to reflect them — typically right after an ontology editor save, or to repair/regenerate a TLD branch. Use `tool_ontology_parser` instead when you want to *export* the ontology as files (per-TLD COPY dumps plus `ontology.json`) or rebuild whole TLDs from `matrix_ontology`.
 
@@ -51,7 +51,7 @@ Two operating modes of the single action:
 | Mode | Triggered when | SQO built | Effect |
 | --- | --- | --- | --- |
 | **Edit** | `section_id` is present | none — the id is the scope | Re-syncs that one ontology record into `dd_ontology` (or, for `ontology35`, its TLD's activation). |
-| **List / batch** | `section_id` is absent | the caller's live list sqo (required), pagination stripped | Re-syncs every matched record of the section; a failing record is skipped without losing the others (partial success). An sqo with `children_recursive: true` (the search panel's recursive-children option) is refused with `request.invalid_options`: the search would hand the action records of this section that share an id with the descendants, not the descendants themselves. |
+| **List / batch** | `section_id` is absent | the caller's live list sqo (required), pagination stripped | Re-syncs every matched record of the section; a failing record is skipped without losing the others (partial success). An sqo with `children_recursive: true` (the search panel's recursive-children option) is refused with `request.invalid_options`: the search answers the descendants of this section only, so those in other sections would be left out without a word. |
 
 > Lifecycle hooks: `tool_ontology`'s module does **not** declare `isAvailable`, `onRegister` or `onRemove` — surfacing is governed by `affected_models` / `affected_tipos` and the developer-only authorization, not by an availability hook. (As always, these hooks must never appear inside `apiActions`.)
 
@@ -59,7 +59,7 @@ Two operating modes of the single action:
 
 `tools/tool_ontology/register.json` is a **column-keyed record dump** for the registry section (dd1340), carrying the registry component tipos directly (see `tool_ontology_map` constants — never hardcode these). The essentials:
 
-- `dd1326` name = `tool_ontology`; `dd1327` version = `1.0.4`; `dd1328` minimum Dédalo version = `7.0.0`; `dd1644` developer = `Dédalo team`; `dd612` description (*Handles Ontology transformation to 'jer_dd' records*).
+- `dd1326` name = `tool_ontology`; `dd1327` version and `dd1328` minimum Dédalo version (the current values are in the file); `dd1644` developer = `Dédalo team`; `dd612` description (*Handles Ontology transformation to 'jer_dd' records*).
 - `dd799` label = *Ontology* (localized across all project languages).
 - `dd1330` **affected_models** — the models the button attaches to (the ontology/registry record models, related from dd1342).
 - `dd1350` **affected_tipos** — `["ontology35", "/^(?!localontology0)[a-z]+0$/", "/^ontology[0-9]+$/"]`. The middle regex matches every per-project **TLD root tipo** (e.g. `dmm0`, `oh0`) except the local-override section, so the tool surfaces on any project's ontology root. (This is the `affected_tipos`-restriction path in `getElementTools`: only matching tipos pass.) The server's admission is narrower: an `ontology<N>` section surfaces the button but is refused by the action.
@@ -82,7 +82,7 @@ const rqo = {
     action  : 'tool_request',
     source  : source,                       // { model:'tool_ontology', action:'set_records_in_dd_ontology', … }
     options : {
-        section_tipo : self.caller.section_tipo,   // e.g. 'dmm0' (ontology TLD root) or 'ontology16'
+        section_tipo : self.caller.section_tipo,   // 'dmm0' (a TLD's node section) or 'ontology35'
         section_id   : self.caller.section_id,     // present → edit mode (single record)
         mode         : self.caller.mode
     }

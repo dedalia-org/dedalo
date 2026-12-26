@@ -55,6 +55,10 @@ const ZERO_DEP = [
   // The host-wide nginx map grammar and merge (spec §13.3): root's renderer copy loads them bare.
   '../rules/directives.ts',
   '../rules/host_map.ts',
+  // The transaction's companion file names (plan.ts mediaRulesPaths): node builtins only.
+  '../rules/txn.ts',
+  // The move of API v2 out of the state root: its plan (the doors, v2_move_io.ts, import the agent's write_all).
+  'v2_move.ts',
   // init's pure modules (spec §2.1): discovery parsers, draft/compare/diff, the journal line
   // format, the API-config renderers, the Bun asset checks, the pairing plan, the vhost edits,
   // and the report.
@@ -70,6 +74,7 @@ const ZERO_DEP = [
   'init/pair.ts',
   'init/web_edit.ts',
   'init/report.ts',
+  'init/operator_lines.ts',
   // How a decision is asked (P2): report.ts and tty.ts read it.
   'init/decision_class.ts',
   'init/item_rules.ts',

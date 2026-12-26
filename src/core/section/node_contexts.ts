@@ -126,6 +126,8 @@ export class NodeContextSet {
 	readonly entries: StructureContextEntry[];
 	readonly #byKey = new Map<string, Occurrence[]>();
 	readonly #fingerprints = new WeakMap<ElementNode, string>();
+	/** Each node's parent chain, resolved once: every item of the node asks for it (RDA-142). */
+	readonly #chains = new WeakMap<ElementNode, string>();
 	/** Chains deduped by identical config into another chain's occurrence, per key (absorb). */
 	readonly #absorbed = new Map<string, AbsorbedChain[]>();
 	/** The node an entry is placed by in PHP traversal order (orderByTraversal). */
@@ -172,7 +174,12 @@ export class NodeContextSet {
 
 	/** A node's parent-occurrence chain (module header): its ancestor tipos joined by '>'. */
 	chainOf(node: ElementNode): string {
-		return this.#registry.ancestorTipos(node).join('>');
+		let chain = this.#chains.get(node);
+		if (chain === undefined) {
+			chain = this.#registry.ancestorTipos(node).join('>');
+			this.#chains.set(node, chain);
+		}
+		return chain;
 	}
 
 	/**

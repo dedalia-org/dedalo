@@ -211,8 +211,8 @@ const persist_config: InstallStepDefinition = {
 	},
 };
 
-/** A sqlite store's companion files (removed with it). */
-const SQLITE_SIDE_FILES = ['', '-wal', '-shm', '-journal'] as const;
+/** What sits beside a runtime file and goes with it: a sqlite store's companions, the state file's lock. */
+const RUNTIME_SIDE_FILES = ['', '-wal', '-shm', '-journal', '.lock'] as const;
 
 /**
  * The server's runtime files this install CREATED — the state file, the
@@ -241,7 +241,7 @@ async function removeCreatedRuntimeFiles(
 				existsSync(path),
 		);
 	for (const path of created) {
-		for (const side of SQLITE_SIDE_FILES) removeFileDurably(`${path}${side}`, barrier);
+		for (const side of RUNTIME_SIDE_FILES) removeFileDurably(`${path}${side}`, barrier);
 	}
 	return created.length === 0 ? '' : `; removed ${created.join(', ')}`;
 }
@@ -314,14 +314,17 @@ interface DirectoryRow {
 	path: string;
 	exists: boolean;
 	writable: boolean;
+	warning?: string;
 }
 
-/** `ok  Private config  /path` / `missing  …` / `not writable  …` — one per directory. */
+/** `ok  Private config  /path` / `missing  …` / `not writable  …` / `warn  Media  <what>` — one per directory. */
 export function directoryDetails(outcome: StepRawOutcome): string[] {
 	const dirs = (Array.isArray(outcome.dirs) ? outcome.dirs : []) as DirectoryRow[];
 	return dirs.map((dir) => {
 		const state = !dir.exists ? 'missing' : dir.writable ? 'ok' : 'not writable';
-		return `${state}  ${dir.label}  ${dir.path}`;
+		return dir.warning === undefined
+			? `${state}  ${dir.label}  ${dir.path}`
+			: `warn  ${dir.label}  ${dir.warning}`;
 	});
 }
 

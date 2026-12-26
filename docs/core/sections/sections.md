@@ -73,11 +73,11 @@ API's single delete entry point, for both one record and an SQO-matched set:
 ```ts
 // the 'delete' action (essence)
 const sectionTipo = source.section_tipo ?? source.tipo;
-const deleteMode = source.delete_mode ?? 'delete_data'; // the default
+const deleteMode = requestedDeleteMode(source.delete_mode, rqo.options); // 'delete_data' when unsaid; refused in options
 // ... permission gate, area-write refusal ...
-const targets = source.section_id !== undefined
-  ? [Number(source.section_id)]
-  : /* SQO-matched ids, global-admin only */ matchedIds;
+const targets = recordId !== null // source.section_id, or the SQO's single pin
+  ? [await authorizedRecord(principal, sectionTipo, recordId, deleteMode)]
+  : /* SQO-matched ids, global-admin only */ await authorizedSelection(principal, sectionTipo, rqo.sqo);
 for (const targetId of targets) {
   const outcome = deleteMode === 'delete_record'
     ? await deleteSectionRecord(sectionTipo, targetId, principal.userId)
@@ -89,13 +89,14 @@ Its guarantees, in the order they are enforced:
 
 - **Permissions.** Requires `getSectionPermissions(principal, sectionTipo) >= 2`
   (`src/core/api/handlers/dd_core_api/delete.ts`); refused otherwise.
-- **Per-record scope gate.** A non-global-admin deleting an explicit
-  `section_id` must have that record inside their projects filter
+- **Per-record scope gate.** A non-global-admin deleting one record — an explicit
+  `section_id`, or an SQO that says nothing but one `filter_by_locators` pin of the
+  section, as the list row and the preset panels send it — must have that record inside their projects filter
   (`isRecordInScope()`, `src/core/security/record_scope.ts`). Without this, a
   level-2 user could delete a record they can never see — a cross-project IDOR.
   Global admins are unscoped.
-- **Multiple-delete guard.** An SQO-based (rather than explicit-id) delete
-  requires `principal.isGlobalAdmin`, and fails closed.
+- **Multiple-delete guard.** Any other SQO-based delete (a filter, several pins,
+  all records found) requires `principal.isGlobalAdmin`, and fails closed.
 - **Cross-section leak guard.** When deleting from an SQO, matched rows are
   filtered back down to the gated `sectionTipo` before any delete runs.
 - **Ontology cascade.** Deleting a `hierarchy1`/`ontology35` registry record
@@ -107,7 +108,10 @@ Its guarantees, in the order they are enforced:
 - **`delete_mode`** chooses the per-record operation: `delete_record` calls
   `deleteSectionRecord()` (full removal, Time-Machine-backed — see
   [`section_record`](section_record.md)); `delete_data` (the default) calls
-  `deleteSectionData()` (clears the data, keeps the row).
+  `deleteSectionData()` (clears the data, keeps the row). A
+  `hierarchy1`/`ontology35` registry record refuses `delete_data`: emptying it
+  would leave a TLD installed with no record of it
+  (`request.invalid_options`; `perm.denied` for a non-administrator).
 
 !!! warning "A parent with children is skipped, not orphaned"
     A `delete_record` on a tree/thesaurus record that still has
@@ -168,12 +172,13 @@ const result = await readSection(
 ### Bulk delete a set of records
 
 ```ts
-// via the API 'delete' action — sqo-matched deletes require a global-admin
-// principal; a single explicit section_id does not.
+// via the API 'delete' action — an sqo that selects records requires a global-admin
+// principal; one record (an explicit section_id, or a single pin like this) does not.
 const rqo = {
   action: 'delete',
   source: { section_tipo: 'oh1', delete_mode: 'delete_record' },
-  sqo: { section_tipo: ['oh1'], filter_by_locators: [{ section_tipo: 'oh1', section_id: 127 }] },
+  // the limit is mandatory on a selection: a number, or null for every record found
+  sqo: { section_tipo: ['oh1'], filter_by_locators: [{ section_tipo: 'oh1', section_id: 127 }], limit: 1 },
 };
 // → { ok: true, request_id: '…', data: [127] } (parents refused for their children ride in notices: record.delete_children_refused)
 ```

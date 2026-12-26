@@ -24,8 +24,9 @@
  *     configuration TEST — as root while the unit RUNS (its runtime dir, which
  *     the configuration names, exists only then — RCZ-037), else by the unit
  *     itself (ExecStartPre) at the start — enable, then a graceful reload — a
- *     restart when it was not running or its unit moved. Nothing moved and the unit running:
- *     nothing at all. A failure puts every backend file back as it was, stops a
+ *     restart when it was not running or its unit moved. Nothing moved, the unit running
+ *     and no reload owed by a refresh that stopped half-way (registry.ts reload_owed,
+ *     RDA-342): nothing at all. A failure puts every backend file back as it was, stops a
  *     backend this refresh started, and refuses — the host's site is not
  *     touched yet, so the instance keeps serving as before;
  *  5. the site door (body_caps_refresh.ts: the host vhost now proxies);
@@ -41,8 +42,8 @@ import type { HostFs } from '../fs.ts';
 import { INSTALL_STATE_ROOT } from '../layout.ts';
 import { binaryOf } from '../os_support.ts';
 import { hostRefuse } from '../refuse.ts';
-import { otherBackendPorts } from '../registry.ts';
-import type { HostCreated } from '../state_types.ts';
+import { type OwedReload, otherBackendPorts, oweReload, reloadsDone } from '../registry.ts';
+import type { HostCreated, HostPreflight } from '../state_types.ts';
 import { renderTemplate, SYSTEMD_DIR } from '../systemd/render.ts';
 import {
 	allocateBackendPort,
@@ -54,6 +55,7 @@ import {
 } from '../web/apache_backend.ts';
 import { listeningPorts } from '../web/clash.ts';
 import { webFlavor } from './common.ts';
+import { setRecordedFacts } from './record_facts.ts';
 import { selinuxApplies } from './selinux.ts';
 import type { TemplateUpgradeDecision } from './units.ts';
 import { certificatePaths, ruleCopyFiles, siteInputOf } from './web.ts';
@@ -86,7 +88,7 @@ function recordDir(fs: HostFs, instance: string): string {
 function updateRecord(
 	fs: HostFs,
 	instance: string,
-	change: (host: { facts: HostPlanCtx['facts'] }, created: HostCreated | undefined) => void,
+	change: (host: HostPreflight, created: HostCreated | undefined) => void,
 ): void {
 	const dir = recordDir(fs, instance);
 	const state = readStateFile(dir);
@@ -186,10 +188,10 @@ function recordIntent(ctx: HostPlanCtx, deps: BackendRefreshDeps) {
 	const { ports, fcontexts } = listings(ctx, deps);
 	const labels = backendSelinuxCommands(ctx, ports, fcontexts);
 	updateRecord(deps.fs, ctx.paths.instance, (host, created) => {
-		host.facts = {
+		setRecordedFacts(host, ctx, {
 			...host.facts,
 			web: { ...host.facts.web, backendPort: ctx.facts.web.backendPort },
-		};
+		});
 		if (created === undefined) return;
 		if (createUser) created.web_backend_user = true;
 		for (const command of labels) {
@@ -218,6 +220,7 @@ function ensureTemplate(
 	const verdict = decision.verdicts.find((item) => item.path === path);
 	if (verdict?.verdict === 'current') return false;
 	if (decision.write.some((item) => item.path === path)) {
+		oweReload(deps.fs, ctx.paths, 'backend_unit');
 		deps.fs.write(
 			path,
 			renderTemplate('dedalo-web@.service', ctx.row, ctx.source),
@@ -252,13 +255,17 @@ function ownershipOf(ctx: HostPlanCtx, path: string): [number, string, string] {
  * their bytes BEFORE the verb's hook rendered them — review E4 #3/#4: the
  * script ran without its own test, so nothing else puts them back); stop a
  * backend this refresh made; a backend that was running is restarted on the
- * restored configuration (review E4 #12: a failed restart left it down).
+ * restored configuration (review E4 #12: a failed restart left it down) — but
+ * only when this refresh had reached it (`reached`, RDA-770): one never
+ * signalled still serves the configuration just restored, and a restart would
+ * drop its requests in flight for nothing.
  */
 function restore(
 	ctx: HostPlanCtx,
 	deps: BackendRefreshDeps,
 	before: readonly Before[],
 	wasRunning: boolean,
+	reached: boolean,
 ): void {
 	for (const { path, text } of before) {
 		if (text === null) deps.fs.remove(path);
@@ -267,13 +274,20 @@ function restore(
 	const unit = backendUnit(ctx.paths.instance);
 	if (before[0]?.text === null) {
 		deps.runRoot([binaryOf(ctx.row, 'systemctl'), 'disable', '--now', unit]);
-	} else if (wasRunning) restartRestored(ctx, deps, unit);
+	} else if (wasRunning) settleRestored(ctx, deps, unit, reached);
 }
 
-/** The restored backend started again (best effort: the refusal that called this is what the operator reads). */
-function restartRestored(ctx: HostPlanCtx, deps: BackendRefreshDeps, unit: string): void {
+/** systemd reads the restored unit; a backend this refresh reached is started again (best effort: the refusal that called this is what the operator reads). */
+function settleRestored(
+	ctx: HostPlanCtx,
+	deps: BackendRefreshDeps,
+	unit: string,
+	reached: boolean,
+): void {
 	const systemctl = binaryOf(ctx.row, 'systemctl');
 	deps.runRoot([systemctl, 'daemon-reload']);
+	if (!reached) return;
+	deps.runRoot([systemctl, 'reset-failed', unit]);
 	deps.runRoot([systemctl, 'restart', unit]);
 }
 
@@ -300,10 +314,17 @@ function writeBackendFiles(
 	deps: BackendRefreshDeps,
 ): { secret: boolean; moved: WriteCommand[] } {
 	const secret = !backendSecretAgrees(ctx, deps.fs);
-	if (secret) writeBackendSecret(ctx, deps.fs);
+	if (secret) {
+		// Both sides read it: the backend below, and the HOST's Apache, whose site only
+		// includes it — byte-equal, so nothing else would reload it (RDA-275).
+		oweReload(deps.fs, ctx.paths, 'web');
+		writeBackendSecret(ctx, deps.fs);
+	}
 	const moved = backendRefreshWrites(ctx).filter(
 		(write) => deps.fs.readText(write.path) !== write.content,
 	);
+	if (moved.some((write) => write.path === backendDropinPath(ctx)))
+		oweReload(deps.fs, ctx.paths, 'backend_unit');
 	for (const write of moved) {
 		deps.fs.mkdir(write.path.slice(0, write.path.lastIndexOf('/')), 0o755, 'root', 'root');
 		deps.fs.write(write.path, write.content, write.mode, write.owner, write.group);
@@ -312,8 +333,9 @@ function writeBackendFiles(
 }
 
 /**
- * Steps 2–4 up to the start: the account, the labels, the
- * template, the files. `due`: something moved (or the rule copies did — the
+ * Steps 2–4 up to the start: the account, the module (`loadModule` — once the
+ * account and the listings are judged, before a label names its type: RDA-298),
+ * the labels, the template, the files. `due`: something moved (or the rule copies did — the
  * backend reads them); `restart`: the unit itself moved (template or drop-in),
  * so systemd reloads and the unit restarts instead of a graceful reload.
  */
@@ -323,8 +345,10 @@ function convergeBackend(
 	decision: TemplateUpgradeDecision,
 	intent: ReturnType<typeof recordIntent>,
 	copiesMoved: boolean,
+	loadModule: () => void,
 ): { due: boolean; restart: boolean } {
 	const { createUser, labels } = intent;
+	loadModule();
 	if (createUser)
 		mustRun(deps, backendUserCommand(ctx).argv, `creating ${backendUser(ctx.paths.instance)}`);
 	for (const command of labels) mustRun(deps, command.argv, command.label);
@@ -347,12 +371,17 @@ function startBackend(
 	deps: BackendRefreshDeps,
 	restart: boolean,
 	running: boolean,
+	reaching: () => void,
 ): void {
 	const unit = backendUnit(ctx.paths.instance);
 	if (restart) deps.systemctl(['daemon-reload']);
 	if (running) mustRun(deps, backendConfigTest(ctx).argv, "the web backend's configuration test");
 	deps.systemctl(['enable', unit]);
-	deps.systemctl([running && !restart ? 'reload' : 'restart', unit]);
+	reaching();
+	const reload = running && !restart;
+	// Earlier failed starts count against StartLimitBurst (resetFailed, common.ts); best effort.
+	if (!reload) deps.runRoot([binaryOf(ctx.row, 'systemctl'), 'reset-failed', unit]);
+	deps.systemctl([reload ? 'reload' : 'restart', unit]);
 }
 
 /**
@@ -362,16 +391,22 @@ function startBackend(
  * reload the backend (it reads them). Nothing moved and the unit running:
  * nothing is done (null). The unit is RESTARTED only when it was not running
  * or its unit moved; otherwise reloaded gracefully (in-flight requests
- * finish). Any failure puts the backend's files and the copies back, stops a
- * backend this refresh made, restarts one that was running.
+ * finish). `owed`: the reloads an earlier refresh left undone — done now although
+ * nothing moved. Any failure puts the backend's files and the copies back, stops a
+ * backend this refresh made, restarts one that was running and that it reached.
  */
 export function refreshBackend(
 	ctx: HostPlanCtx,
 	deps: BackendRefreshDeps,
 	decision: TemplateUpgradeDecision,
 	copiesBefore: readonly (string | null)[],
+	owed: readonly OwedReload[],
+	loadModule: () => void,
 ): string | null {
-	if (!hasBackend(ctx)) return null;
+	if (!hasBackend(ctx)) {
+		loadModule();
+		return null;
+	}
 	const copies = ruleCopyFiles(ctx);
 	const copiesMoved = copies.some((path, index) => deps.fs.readText(path) !== copiesBefore[index]);
 	// the snapshot FIRST: a refusal of step 1 (the account, a listing, the claim) puts the
@@ -381,13 +416,21 @@ export function refreshBackend(
 		...copies.map((path, index) => ({ path, text: copiesBefore[index] ?? null })),
 	];
 	const wasRunning = backendActive(ctx, deps);
+	let reached = false;
 	try {
 		const intent = recordIntent(ctx, deps);
-		const { due, restart } = convergeBackend(ctx, deps, decision, intent, copiesMoved);
-		if (!due && wasRunning) return null;
-		startBackend(ctx, deps, restart, wasRunning);
+		const moved = convergeBackend(ctx, deps, decision, intent, copiesMoved, loadModule);
+		const restart = moved.restart || owed.includes('backend_unit');
+		if (wasRunning && ![moved.due, restart, owed.includes('backend')].includes(true)) {
+			reloadsDone(deps.fs, ctx.paths, 'backend');
+			return null;
+		}
+		startBackend(ctx, deps, restart, wasRunning, () => {
+			reached = true;
+		});
+		reloadsDone(deps.fs, ctx.paths, 'backend', 'backend_unit');
 	} catch (error) {
-		restore(ctx, deps, before, wasRunning);
+		restore(ctx, deps, before, wasRunning, reached);
 		throw error;
 	}
 	return `${backendUnit(ctx.paths.instance)} serves the instance on 127.0.0.1:${ctx.facts.web.backendPort}`;
@@ -418,16 +461,19 @@ export function leaveInstanceGroup(ctx: HostPlanCtx, deps: BackendRefreshDeps): 
 		ours = created?.web_group_member === true;
 	});
 	if (!ours) return foreignMembership(ctx, deps, user);
+	// running workers took their groups when forked: only a reload AFTER the removal
+	// leaves no worker holding the instance group (second review pass #6)
+	oweReload(deps.fs, ctx.paths, 'web');
 	// gpasswd: 0 removed, 3 not a member (already out).
 	const run = deps.runRoot([binaryOf(ctx.row, 'gpasswd'), '-d', user, ctx.paths.group]);
 	if (run.exitCode !== 0 && run.exitCode !== 3) {
+		reloadsDone(deps.fs, ctx.paths, 'web');
 		return `${user} could NOT leave ${ctx.paths.group} (gpasswd exited ${run.exitCode}) — run: gpasswd -d ${user} ${ctx.paths.group}`;
 	}
 	updateRecord(deps.fs, ctx.paths.instance, (_host, created) => {
 		if (created !== undefined) created.web_group_member = false;
 	});
-	// running workers took their groups when forked: only a reload AFTER the removal
-	// leaves no worker holding the instance group (second review pass #6)
 	if (run.exitCode === 0) deps.systemctl(['reload', webFlavor(ctx).service]);
+	reloadsDone(deps.fs, ctx.paths, 'web');
 	return `${user} left ${ctx.paths.group} (it reads no instance file any more)`;
 }

@@ -160,10 +160,13 @@ function blurbBullets(doc: string): string[] {
 	if (first === -1 || !(paras[first] as string).trim().endsWith(':')) return [];
 	const next = (paras[first + 1] ?? '').trim();
 	if (!/^[-*] /.test(next)) return [];
-	return next
-		.split('\n')
-		.filter((line) => /^\s*[-*] /.test(line))
-		.map((line) => plain(line.replace(/^\s*[-*] /, '')));
+	// A line that opens no bullet of its own continues the one above it (a wrapped sentence).
+	const bullets: string[] = [];
+	for (const line of next.split('\n')) {
+		if (/^\s*[-*] /.test(line)) bullets.push(line.replace(/^\s*[-*] /, ''));
+		else bullets.push(`${bullets.pop() ?? ''} ${line}`);
+	}
+	return bullets.map(plain);
 }
 
 /**
@@ -181,12 +184,20 @@ function exampleLines(key: string, doc: string): string[] {
 	return [];
 }
 
-/** Hard-wrap at `width`, prefixing every line with `# `. */
+/** The paragraphs of a domain's intro as comment lines, a bare `#` between two of them. */
+function introComment(intro: string): string[] {
+	return intro
+		.split('\n\n')
+		.map(plain)
+		.filter((para) => para !== '')
+		.flatMap((para, index) => (index === 0 ? comment(para) : ['#', ...comment(para)]));
+}
+
+/** Hard-wrap at `width`, prefixing every line with `# ` (a line break in `text` is one more space). */
 function comment(text: string, width = 76): string[] {
-	if (text === '') return [];
 	const out: string[] = [];
 	let line = '';
-	for (const word of text.split(' ')) {
+	for (const word of text.split(/\s+/).filter((part) => part !== '')) {
 		if (line !== '' && `${line} ${word}`.length > width) {
 			out.push(`# ${line}`);
 			line = word;
@@ -248,7 +259,7 @@ export function renderSampleEnv(): string {
 		out.push('');
 		out.push(`# ${BAR}`);
 		out.push(`#  [${domain.id}]  ${domain.title.replace(/\*\*/g, '')}`);
-		if (domain.intro !== '') out.push(...comment(domain.intro));
+		out.push(...introComment(domain.intro));
 		out.push(`# ${BAR}`);
 
 		for (const key of keys) {

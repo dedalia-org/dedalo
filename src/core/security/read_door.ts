@@ -76,6 +76,7 @@
 import { isJsonObject } from '../concepts/guards.ts';
 import { EDGE_HTTP_READ_DOORS, type EdgeReadDoor } from '../edge/read_doors.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { readableSlice } from '../relations/dataframe.ts';
 import {
 	frontierRefusalNotice,
 	noteFrontierRefusal,
@@ -259,9 +260,29 @@ async function projectComponentMap(
 			componentTipo,
 			sectionId: record.sectionId,
 		});
-		if (allowed) kept[componentTipo] = slice;
+		if (allowed)
+			kept[componentTipo] = await readableStoredSlice(scope, record, componentTipo, slice);
 	}
 	return kept;
+}
+
+/**
+ * The stored value of ONE component the caller holds the grant on, as a raw door may serve
+ * it: a dataframe slot's frames are their MAIN's, so those of a main the caller may not read
+ * are withheld (RDA-183; relations/dataframe.ts, the rule of every other read).
+ */
+export async function readableStoredSlice(
+	scope: ReadDoorScope,
+	record: { sectionTipo: string; sectionId: number | string },
+	componentTipo: string,
+	slice: unknown,
+): Promise<unknown> {
+	if (!Array.isArray(slice) || scope.principal === undefined) return slice;
+	return readableSlice(
+		slice,
+		{ section: record.sectionTipo, slotTipo: componentTipo, recordId: record.sectionId },
+		scope.principal,
+	);
 }
 
 /**
@@ -492,6 +513,15 @@ export const READ_DOOR_POSTURE: ReadonlyMap<string, ReadDoorPosture> = new Map<
 	],
 	// ── component families ───────────────────────────────────────────────────
 	['dd_component_portal_api:delete_locator', { posture: 'mutating', reason: 'removes a locator.' }],
+	[
+		'dd_component_input_text_api:check_hidden_duplicate',
+		{
+			posture: 'component',
+			gate: READ_DOOR_GATE,
+			reason:
+				'one boolean: a record of the section the caller cannot read holds the typed value (owner ruling 2026-12-25, WC-2026-12-25-unique-hidden-duplicate). Asked behind the WRITE grant on the component (write_door.authorizeRecordAccess, level 2) and the section read grant, only for a component whose ontology says unique; the second search runs with no principal and nothing of the record it finds leaves the server.',
+		},
+	],
 	[
 		'dd_component_text_area_api:get_tags_info',
 		{
@@ -819,7 +849,7 @@ export const READ_DOOR_POSTURE: ReadonlyMap<string, ReadDoorPosture> = new Map<
  * Derived from `core/edge/read_doors.ts` (the zero-import leaf shared with
  * `EDGE_ROUTES` — importing `edge/routes.ts` directly would pull 35 modules
  * into the core lazy SCC knot). The tripwire asserts bidirectional equality
- * between `EDGE_ROUTES` entries carrying `readDoor`, this list, and the
+ * between the `EDGE_ROUTES` entries that name a read door, this list, and the
  * `http:` keys in `READ_DOOR_POSTURE`, plus that each file exists. (A TOOL's
  * HTTP route is the third source and classifies ITSELF — ToolHttpRoute.readPosture,
  * required by the loader, never `open`; the tripwire reads the loaded registry —

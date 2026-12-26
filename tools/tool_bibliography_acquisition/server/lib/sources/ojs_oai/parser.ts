@@ -6,7 +6,12 @@ import {
 } from '../../../../../../src/core/harvest/html_selection.ts';
 import type { ExtractedPublication } from '../../domain/publication.ts';
 import type { ExtractedSeries } from '../../domain/series.ts';
-import { cleanText, isIssn, parseDcSourceCitation } from '../../extraction/parser-utils.ts';
+import {
+	cleanText,
+	isIssn,
+	type ParsedCitation,
+	parseDcSourceCitation,
+} from '../../extraction/parser-utils.ts';
 
 interface OaiRecord {
 	identifier: string;
@@ -120,6 +125,15 @@ function parseOaiRecords(xml: string): OaiRecord[] {
 	return records;
 }
 
+/**
+ * The `resumptionToken` of a ListRecords answer that is not the last page, or null. The last page
+ * of a list carries the element EMPTY (OAI-PMH 3.5), so only a text counts.
+ */
+export function parseResumptionToken(xml: string): string | null {
+	const token = loadXml(xml)('resumptionToken').first().text().trim();
+	return token === '' ? null : token;
+}
+
 /** The first non-ISSN `dc:source` value is the packed "<journal>; Vol...; pages" citation string. */
 function firstCitation(sourceValues: string[]) {
 	for (const value of sourceValues) {
@@ -193,9 +207,17 @@ export function extractDownloadUrl(html: string, baseUrl: string): string | null
 	return absoluteUrl($('a[href*="/article/download/"]').first().attr('href'), baseUrl);
 }
 
+const NO_CITATION: ParsedCitation = Object.freeze({
+	seriesName: null,
+	seriesNumber: null,
+	issueNumber: null,
+	pages: null,
+	unread: null,
+});
+
 export function parseOaiPublications(xml: string): ExtractedPublication[] {
 	return parseOaiRecords(xml).map((record) => {
-		const citation = firstCitation(record.sourceValues);
+		const citation = firstCitation(record.sourceValues) ?? NO_CITATION;
 		return {
 			sourceUrl: record.landingPageUrl,
 			publicationIdentifier: record.identifier,
@@ -206,9 +228,11 @@ export function parseOaiPublications(xml: string): ExtractedPublication[] {
 			publisher: record.publisher,
 			types: record.types,
 			issn: record.sourceValues.find((v) => isIssn(v)) ?? null,
-			seriesName: citation?.seriesName ?? null,
-			seriesNumber: citation?.seriesNumber ?? null,
-			pages: citation?.pages ?? null,
+			seriesName: citation.seriesName,
+			seriesNumber: citation.seriesNumber,
+			issueNumber: citation.issueNumber,
+			pages: citation.pages,
+			citationUnread: citation.unread,
 			publicationDate: record.date,
 			landingPageUrl: record.landingPageUrl,
 			pdfUrl: null,

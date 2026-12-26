@@ -231,14 +231,13 @@ export function tcpPortTypes(rows: readonly PortRange[]): Map<number, string> {
   return out;
 }
 
-/** The single-port local definitions (`semanage port -l -C -n`), HostFacts.selinux.localPorts. */
+/**
+ * The single-port local definitions (`semanage port -l -C -n`), HostFacts.selinux.localPorts. The list
+ * is the WHOLE HOST's: a range is another service's rule — ours were single ports — so it is left out,
+ * never refused (RDA-620: one refused every init, check and apply on that host).
+ */
 export function singlePorts(rows: readonly PortRange[]): { readonly type: string; readonly proto: string; readonly port: number }[] {
-  const out: { type: string; proto: string; port: number }[] = [];
-  for (const entry of rows) {
-    if (entry.from !== entry.to) fail('a local port rule is a range (ours are single ports)', `${entry.type} ${entry.proto} ${entry.from}-${entry.to}`);
-    out.push(Object.freeze({ type: entry.type, proto: entry.proto, port: entry.from }));
-  }
-  return out;
+  return rows.filter(entry => entry.from === entry.to).map(entry => Object.freeze({ type: entry.type, proto: entry.proto, port: entry.from }));
 }
 
 /* ── booleans (`getsebool <name>`) ───────────────────────────────────────────────── */
@@ -297,8 +296,9 @@ export interface PendingRelabel {
 export function parseRestoreconDryRun(text: string): PendingRelabel[] {
   const out: PendingRelabel[] = [];
   for (const line of lines(text)) {
-    const modern = /^Would relabel (\/\S*) from (\S+) to (\S+)$/.exec(line.trim());
-    const legacy = /^restorecon reset (\/\S*) context (\S+)->(\S+)$/.exec(line.trim());
+    // The path is whatever stands before the two contexts: a file name may hold blanks, even ' from ' (RDA-855).
+    const modern = /^Would relabel (\/.*) from (\S+) to (\S+)$/.exec(line.trim());
+    const legacy = /^restorecon reset (\/.*) context (\S+)->(\S+)$/.exec(line.trim());
     const match = modern ?? legacy;
     if (!match) fail('restorecon line is not a pending relabel', line);
     out.push(

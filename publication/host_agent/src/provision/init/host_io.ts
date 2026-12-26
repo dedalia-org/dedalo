@@ -21,7 +21,7 @@
  * paths of a CLOSED allowlist (PROC_ALLOWLIST). Not every /proc read of init goes through it:
  * observe.ts reads /proc/cpuinfo with readRootFile, and the provisioner's own media check
  * (apply.ts) reads /proc/self/mountinfo through its own reader. The directory fsync after a
- * rename is apply.ts `fsyncDir`, and every write is apply.ts `writeAllSync` (a short write
+ * rename is apply.ts `fsyncDir`, and every write is write_all.ts `writeAllSync` (a short write
  * continued, never dropped) — the copies both doors share.
  *
  * The scratch-root seam (spec §2.2, non-root real-fs gates on macOS): `trustRoot` narrows the
@@ -29,6 +29,7 @@
  * test's own) — the same seam hostIo's gate uses. Production: '/' and the host's root uid.
  */
 import { createHash } from 'node:crypto';
+import type { Stats } from 'node:fs';
 import {
   closeSync,
   constants as FS,
@@ -43,17 +44,18 @@ import {
   renameSync,
   rmdirSync,
   rmSync,
+  statSync,
   unlinkSync,
 } from 'node:fs';
-import type { Stats } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
+import { writeAllSync } from '../../write_all';
+import { fsyncDir, hostIo, pinnedParentOf, returnDirOf, withPinnedDir } from '../apply';
 import type { ProvisionExec } from '../exec_contract';
-import { fsyncDir, hostIo, pinnedParentOf, withPinnedDir, writeAllSync } from '../apply';
 import type { PathFacts, PinExpectation } from '../plan';
 import { ancestorsBelow, trustProblem } from '../plan';
-import type { BackwardRead, InitIo, OperatorFile, StageRead } from './types';
-import { BINARY_READ_CAP_BYTES } from './types';
 import { takeInitHandover, writeRuleKept } from './handover';
+import type { BackwardRead, FoundFile, InitIo, OperatorFile, StageRead } from './types';
+import { BINARY_READ_CAP_BYTES } from './types';
 
 /** S_ISVTX (node's fs.constants does not carry it): in a directory, only an entry's owner (or the directory's) may rename or unlink it. */
 const STICKY_BIT = 0o1000;
@@ -302,6 +304,34 @@ export function readStageFileAt(dir: string, name: string, capBytes: number, sea
   }
 }
 
+/**
+ * `fn` with the working directory held on `dir`, whoever owns it: the operator's kit is where the operator
+ * copied it, a home of an account more often than not (RDA-415: judging the owner refused every home, and
+ * the removal init offers never worked there). The names `fn` uses are names of THIS directory, so a
+ * directory or an ancestor swapped meanwhile changes nothing: at worst its owner loses an entry of their own.
+ */
+function inOperatorDir(dir: string, refuse: (why: string) => never, fn: () => void): void {
+  let fd: number;
+  try {
+    fd = openSync(dir, FS.O_RDONLY | FS.O_DIRECTORY | FS.O_NOFOLLOW | FS.O_NONBLOCK);
+  } catch (error) {
+    return refuse(`its directory cannot be opened without following a link (${errno(error)})`);
+  }
+  const before = returnDirOf();
+  let moved = false;
+  try {
+    process.chdir(dir);
+    moved = true;
+    const pinned = fstatSync(fd);
+    const here = statSync('.');
+    if (here.dev !== pinned.dev || here.ino !== pinned.ino) refuse('its directory was replaced while it was being opened');
+    fn();
+  } finally {
+    if (moved) process.chdir(before);
+    closeSync(fd);
+  }
+}
+
 export function initHostIo(exec: ProvisionExec, options: InitHostIoOptions = {}): InitIo {
   const trustRoot = options.trustRoot ?? '/';
   const rootUid = options.rootUid ?? exec.userId('root') ?? 0;
@@ -331,9 +361,9 @@ export function initHostIo(exec: ProvisionExec, options: InitHostIoOptions = {})
 
   /**
    * Rule 1's one exception (apply.ts pinnedParentOf / withPinnedDir), writeBytesAtomic only: the
-   * state tree's `publication_api/<api>/` is the AGENT's and `shared/` in it root's, so the API files
-   * init writes there (`v2/shared/v2.env`, `v1/shared/server_config_api.php`) have an untrusted
-   * grandparent — rule 1 alone refused them (measured: the Debian drill's api_config.v2_env). The
+   * state tree's `publication_api/v1/` was the AGENT's and `shared/` in it root's, so the API file
+   * init writes there (`server_config_api.php`) had an untrusted grandparent — rule 1 alone refused
+   * it (measured: the Debian drill's api_config.v2_env, then in the same tree). The
    * write is pinned to the root parent and done by name relative to it — and only when the caller
    * states what that parent must be (`pin`: the MODES row of `shared/`, review S3-1); without one,
    * or naming another directory, the write is refused.
@@ -624,6 +654,14 @@ export function initHostIo(exec: ProvisionExec, options: InitHostIoOptions = {})
         return Object.freeze({ bytes, uid: stats.uid, gid: stats.gid, mode: stats.mode & 0o7777, sha: sha256(bytes) });
       });
     },
+    readFoundFile(path: string): FoundFile {
+      cleanAbsolute(path, 'path');
+      return openNoFollow(path, FS.O_RDONLY, (fd, stats) => {
+        if (!stats.isFile()) throw new Error(`init io: refusing '${path}': not a regular file`);
+        const bytes = readAll(fd, stats.size, path);
+        return Object.freeze({ bytes, uid: stats.uid, gid: stats.gid, mode: stats.mode & 0o7777, sha: sha256(bytes), links: stats.nlink });
+      });
+    },
     readRootFile(path: string, pin?: PinExpectation): string | null {
       const read = readRootFileOrWhy(path, pin);
       return 'text' in read ? read.text : null;
@@ -660,46 +698,22 @@ export function initHostIo(exec: ProvisionExec, options: InitHostIoOptions = {})
       }
     },
     removeOperatorFile(path: string, expected: string): void {
-      // SEC7-173: verify parent and every ancestor up to '/' is a real directory,
-      // not writable by non-root (or sticky if shared like /tmp), and record their
-      // (dev, ino) so none can be swapped for a symlink between digest check and unlinkSync.
-      const parent = dirname(path);
-      const callerUid = typeof process.getuid === 'function' ? process.getuid() : 0;
-      const checkDir = (dir: string, label: string) => {
-        const st = lstatSync(dir);
-        if (st.isSymbolicLink() || !st.isDirectory()) {
-          throw new Error(`init io: refusing to remove '${path}': ${label} '${dir}' is not a real directory`);
-        }
-        if ((st.mode & 0o022) !== 0 && (st.mode & 0o1000) === 0) {
-          throw new Error(`init io: refusing to remove '${path}': ${label} '${dir}' is group/other-writable without sticky bit`);
-        }
-        if (st.uid !== 0 && st.uid !== callerUid) {
-          throw new Error(`init io: refusing to remove '${path}': ${label} '${dir}' is not owned by root`);
-        }
-        return { dir, dev: st.dev, ino: st.ino };
+      const refuse = (why: string): never => {
+        throw new Error(`init io: refusing to remove '${path}': ${why}`);
       };
-      const verifiedDirs = [checkDir(parent, 'parent')];
-      for (let at = dirname(parent); ; at = dirname(at)) {
-        verifiedDirs.push(checkDir(at, 'ancestor'));
-        if (at === '/' || at === dirname(at)) break;
-      }
-      const inode = openNoFollow(path, FS.O_RDONLY, (fd, stats) => {
-        regularFile(path, stats);
-        const got = sha256(readAll(fd, stats.size, path, BINARY_READ_CAP_BYTES));
-        if (got !== expected) throw new Error(`init io: refusing to remove '${path}': its sha256 is ${got}, not the ${expected} confirmed — it is not the file you gave`);
-        return { dev: stats.dev, ino: stats.ino };
+      inOperatorDir(dirname(path), refuse, () => {
+        const name = basename(path);
+        const inode = openNoFollow(name, FS.O_RDONLY, (fd, stats) => {
+          regularFile(path, stats);
+          const got = sha256(readAll(fd, stats.size, path, BINARY_READ_CAP_BYTES));
+          if (got !== expected) refuse(`its sha256 is ${got}, not the ${expected} confirmed — it is not the file you gave`);
+          return { dev: stats.dev, ino: stats.ino };
+        });
+        options.onPinned?.(dirname(path));
+        const now = lstatSync(name);
+        if (!now.isFile() || now.dev !== inode.dev || now.ino !== inode.ino) refuse('it was replaced while it was checked');
+        unlinkSync(name);
       });
-      for (const entry of verifiedDirs) {
-        const nowDir = lstatSync(entry.dir);
-        if (nowDir.isSymbolicLink() || !nowDir.isDirectory() || nowDir.dev !== entry.dev || nowDir.ino !== entry.ino) {
-          throw new Error(`init io: refusing to remove '${path}': directory '${entry.dir}' was replaced while it was checked`);
-        }
-      }
-      const now = lstatSync(path);
-      if (!now.isFile() || now.dev !== inode.dev || now.ino !== inode.ino) {
-        throw new Error(`init io: refusing to remove '${path}': it was replaced while it was checked`);
-      }
-      unlinkSync(path);
     },
     readProcFile(path: string): string | null {
       if (!procPathAllowed(path)) throw new Error(`init io: refusing to read '${path}': not on the /proc allowlist`);

@@ -50,6 +50,7 @@ import { readEnv } from '../src/config/env.ts';
 import { PLAIN_HTTP_DEV_LISTENER_ENV } from '../src/config/tcp_listener.ts';
 import { verifiedPrivateDir } from '../test/helpers/private_tmp_dir.ts';
 import { suiteMariadbEnvironment, suiteSocketPresent } from '../test/helpers/suite_mariadb_env.ts';
+import { acquireSuiteRunLock } from '../test/helpers/suite_run_lock.ts';
 import { applicationDatabaseName, testDatabaseName } from '../test/helpers/test_database.ts';
 import { ensureTestMediaRoot } from '../test/helpers/test_media_root.ts';
 import { suiteRagDatabaseName } from '../test/helpers/test_rag_database.ts';
@@ -97,6 +98,17 @@ export function resolveSuiteDatabase(appDbOverride?: string): { suiteDb: string;
 		);
 	}
 	return { suiteDb, appDb };
+}
+
+/**
+ * The suite database, HELD for this run (test/helpers/suite_run_lock.ts): what a drill or a runner
+ * that writes to it calls, before anything else. A `test:db:setup` beside a drill that held nothing
+ * swept the drill's media root and dropped its database (RDA-1632).
+ */
+export function claimSuiteDatabase(holder: string): string {
+	const { suiteDb } = resolveSuiteDatabase();
+	acquireSuiteRunLock(suiteDb, holder);
+	return suiteDb;
 }
 
 /**

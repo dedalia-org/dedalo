@@ -594,6 +594,28 @@ const get_buttons = function(self) {
 
 
 /**
+* GRAPH_TARGET_TIPO
+* The section a row's graph button opens: the first entry of the row's configured
+* field. A data item carries its payload in `entries` (never `value`).
+*
+* @param {Array} data - self.datum.data
+* @param {Object} field - `{ tipo, section_tipo, section_id }`
+* @returns {string} '' when the record names none
+*/
+export const graph_target_tipo = function(data, field) {
+
+	const item = data.find(el =>
+		same_section_id(el.section_id, field.section_id) &&
+		el.section_tipo	=== field.section_tipo &&
+		el.tipo			=== field.tipo
+	)
+
+	return extract_text(item?.entries?.slice(0, 1))
+}//end graph_target_tipo
+
+
+
+/**
 * RENDER_COLUMN_GRAPH
 * Column callback that renders a "graph" navigation button for a single row.
 *
@@ -641,9 +663,9 @@ const render_column_graph = function(options) {
 		class_name		: 'button graph',
 		parent			: fragment
 	})
-	// mouseup event
+	// activation: pointer click, Enter or Space
 	let is_processing = false
-	const mouseup_handler = async (e) => {
+	const activate_handler = async (e) => {
 		e.stopPropagation()
 
 		// Prevent multiple simultaneous executions
@@ -662,19 +684,17 @@ const render_column_graph = function(options) {
 				return;
 			}
 
-			// Find target section data
-			const target_section_data	= self.datum.data.find(el =>
-				same_section_id(el.section_id, section_id) &&
-				el.section_tipo	=== section_tipo &&
-				el.tipo			=== target_section_value
-			)
-
-			// Extract target section type
-			// value is an array; take first element as the section tipo string.
-			const target_section_tipo = target_section_data?.value?.[0];
+			const target_section_tipo = graph_target_tipo(self.datum.data, {
+				tipo : target_section_value, section_tipo, section_id
+			})
 
 			if (!target_section_tipo) {
-				console.warn('render_column_graph: Empty target_section_data value:', target_section_data);
+				// the record names no section to open: say so, a dead button says nothing
+				event_manager.publish('notification', {
+					msg			: get_label.no_data || 'No data',
+					type		: 'warning',
+					remove_time	: 7000
+				})
 				return;
 			}
 
@@ -734,12 +754,12 @@ const render_column_graph = function(options) {
 				url		: url
 			})
 		} catch (error) {
-			console.error('render_column_graph: Error in mouseup handler:', error);
+			console.error('render_column_graph: Error in activation handler:', error);
 		} finally {
 			is_processing = false;
 		}
 	}
-	graph_button.addEventListener('mouseup', mouseup_handler)
+	a11y.make_activable(graph_button, {on_activate : activate_handler})
 
 
 	return fragment

@@ -5,9 +5,9 @@
  * Split out of update_ontology (2026-09-28): that panel is the CONSUMER side (pull
  * a snapshot, overwrite the local ontology) and carried this readout as a collapsed
  * aside, so a master installation found its primary concern buried under a
- * destructive action it never runs. The answer is spread over three unrelated .env
- * keys (IS_AN_ONTOLOGY_SERVER, ONTOLOGY_SERVERS codes, DEDALO_CORS_ALLOWED_ORIGINS);
- * the panel reports each one plus the endpoint clients register.
+ * destructive action it never runs. The answer is spread over two unrelated .env
+ * keys (IS_AN_ONTOLOGY_SERVER, ONTOLOGY_SERVERS codes), and a third one serves only the
+ * clients that still ask from the browser (DEDALO_CORS_ALLOWED_ORIGINS); the panel reports each one plus the endpoint clients register.
  *
  * DISPLAY-ONLY: no apiActions — nothing new is reachable from the wire, and
  * update_ownership_tripwire has nothing to classify. Nothing here is a secret: the

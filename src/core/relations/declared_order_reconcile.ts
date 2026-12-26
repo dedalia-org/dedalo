@@ -79,6 +79,7 @@ import { getEffectivePropertiesByTipo } from '../ontology/alias.ts';
 import { requireReconcileActor } from '../ontology/apply_actor.ts';
 import {
 	findRecordTable,
+	getAncestorSectionTipo,
 	getColumnNameByModel,
 	getModelByTipo,
 	getNodesWithProperty,
@@ -90,6 +91,7 @@ import {
 	type ReconcileRunOptions,
 	registerReconcile,
 	runReconcile,
+	unjudgedUnits,
 } from '../reconcile/registry.ts';
 import { sectionDeclaresComponent } from '../section/record/external_laws/resolvers.ts';
 import { saveComponentData } from '../section/record/save_component.ts';
@@ -100,6 +102,7 @@ import {
 	aliasOwnDeclaredOrder,
 	hasDeclaredColumnOrder,
 	isAliasNode,
+	judgedDeclaredColumns,
 	sortByDeclaredOrder,
 } from './order_locators.ts';
 
@@ -236,9 +239,28 @@ async function isDeclaredOrderPortal(
 		noteAlias(tipo, await aliasOwnDeclaredOrder(tipo), skipped, named);
 		return false;
 	}
-	if (hasDeclaredColumnOrder(await getEffectivePropertiesByTipo(tipo))) return true;
+	const properties = await getEffectivePropertiesByTipo(tipo);
+	if (hasDeclaredColumnOrder(properties)) {
+		await noteUnsortableColumns(tipo, properties, skipped);
+		return true;
+	}
 	if (named) skipped.push({ tipo, reason: 'declares no per-ddo order (nothing to reconcile)' });
 	return false;
+}
+
+/** Name the ordered columns no search can sort on: they order nothing (judgedDeclaredColumns). */
+async function noteUnsortableColumns(
+	tipo: string,
+	properties: unknown,
+	skipped: DeclaredOrderReconcileSummary['skipped'],
+): Promise<void> {
+	const host = (await getAncestorSectionTipo(tipo)) ?? '';
+	for (const { componentTipo } of (await judgedDeclaredColumns(properties, tipo, host)).dropped) {
+		skipped.push({
+			tipo,
+			reason: `its column '${componentTipo}' declares an order but cannot be sorted by (no scalar value): ignored`,
+		});
+	}
 }
 
 /** Every component tipo that declares a per-ddo `order` (each node isolated: resolveIsolated). */
@@ -645,6 +667,7 @@ async function runDeclaredOrder(options: ReconcileRunOptions): Promise<Reconcile
 	return {
 		drift: summary.drift,
 		applied: summary.applied,
+		unjudged: unjudgedUnits({ skipped: summary.skipped, failed: summary.failed }),
 		detail: summary as unknown as Record<string, unknown>,
 	};
 }

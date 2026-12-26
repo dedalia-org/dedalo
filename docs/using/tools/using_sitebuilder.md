@@ -6,9 +6,9 @@ Build a public website over your published data by talking to a coding agent, pr
 
 ## What it's for
 
-The site builder lets you create a public website — maps, charts, interactive analysis, a landing page — on top of the data your installation already publishes, without hand-writing code. You describe what you want to a coding agent in a chat, watch a live preview take shape, and publish it live when you are happy. The generated site reads only from the read-only publication data, so it can never reach your private work-system records.
+The site builder lets you create a public website — maps, charts, interactive analysis, a landing page — on top of the data your installation already publishes, without hand-writing code. You describe what you want to a coding agent in a chat, open each draft at its preview address, and publish it live when you are happy. The generated site reads only from the read-only publication data, so it can never reach your private work-system records.
 
-Concrete scenario: an oral-history archive wants a public page with a map of every interview location and a timeline. A user opens the site builder, creates a site, asks the agent to build the map and timeline, refines it over a few messages while watching the preview, and then a developer or administrator publishes it to the public address.
+Concrete scenario: an oral-history archive wants a public page with a map of every interview location and a timeline. A user opens the site builder, creates a site, asks the agent to build the map and timeline, refines it over a few messages while checking the draft, and then publishes it to the public address.
 
 !!! info "Optional add-on"
     The site builder only appears when an administrator has provisioned its daemon for this museum and paired this engine with it. Until then it is completely hidden — the tool is not in your toolbar and its actions refuse.
@@ -18,11 +18,11 @@ Concrete scenario: an oral-history archive wants a public page with a map of eve
 - You want a public website built over your published data and are happy to guide it by conversation.
 - You want to preview a site on a pre-production address before anything goes live.
 
-The people who *build and preview* sites need the tool granted to them; the final step of *publishing to production* is restricted to developers and administrators.
+Building, previewing and publishing all need the same two things: the tool granted through your profile, **and** the *developer* or *global administrator* flag on your user. Without the flag every action is refused, not only the publish.
 
 ## Where to find it
 
-The launcher appears in **Area maintenance**, under the **Publication** subsystem, as the **Site builder** panel — open it there. It opens in its own window as a workspace with a site list, a chat with the agent, a live preview, and (for those permitted) a publish action. Administrators have the tool automatically; other users need it granted through their profile.
+The launcher appears in **Area maintenance**, under the **Publication** subsystem, as the **Site builder** panel — open it there. It opens in its own window as a workspace with a site list, a chat with the agent, a pane with the link that opens the draft in its own tab, and a production pane. The production pane lists the versions the public site keeps, says which one is live, and can put an earlier one back (**Go back to this release**).
 
 ## Using it
 

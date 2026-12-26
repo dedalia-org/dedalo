@@ -13,8 +13,8 @@ import { setInstallSeamsForTests } from '../src/releases/install';
 import { apiLayout, currentRelease } from '../src/releases/store';
 import { routeRequest } from '../src/router';
 import { ACTOR_HEADER } from '../src/security/auth';
-import { FAST_TIMING, fakeReleaseHost, makeBundle, prepareReleaseRoots, sha256Hex, V1_TREE } from './fixtures/release_host';
 import { resetInstance } from './fixtures/instance';
+import { FAST_TIMING, fakeReleaseHost, makeBundle, prepareReleaseRoots, sha256Hex, V1_TREE } from './fixtures/release_host';
 
 const BASE = '/publication/host_agent';
 const A = '7.0.3_aaaaaaa';

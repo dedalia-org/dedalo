@@ -15,10 +15,20 @@
 import { afterAll, describe, expect, mock, test } from 'bun:test';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { BULK_WRITABLE_MATRIX_TABLES } from '../../src/core/db/matrix.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import {
+	MOVE_CARRIERS,
+	type MoveCarrier,
+} from '../../src/core/update/transform/address_carriers.ts';
 import { rebaseLocatorsInValue } from '../../src/core/update/transform/locator_rewrite.ts';
+import { __test as locatorsTest } from '../../src/core/update/transform/locators.ts';
+import { __test as portalizeTest } from '../../src/core/update/transform/portalize.ts';
 import { TransformRecorder } from '../../src/core/update/transform/report.ts';
-import { executeChangesInTipos as executeChangesInTiposUnscoped } from '../../src/core/update/transform/tipos.ts';
+import {
+	executeChangesInTipos as executeChangesInTiposUnscoped,
+	__test as tiposTest,
+} from '../../src/core/update/transform/tipos.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
 import { asTransformOperator } from '../helpers/transform_operator.ts';
 
@@ -70,6 +80,26 @@ describe('rebaseLocatorsInValue', () => {
 		expect(rebaseLocatorsInValue({ a: 1 }, { oldTipo: 'x1', newTipo: 'y1', baseCounter: 5 })).toBe(
 			false,
 		);
+	});
+
+	test('RDA-610: an indexation whose top record moved follows it, though its own section stays', () => {
+		const spec = { oldTipo: 'zzlr1', newTipo: 'zzlr2', baseCounter: 100 };
+		const index = {
+			type: 'dd96',
+			tag_id: '58',
+			section_tipo: 'zzlr3',
+			section_id: 1024,
+			section_top_tipo: 'zzlr1',
+			section_top_id: '1',
+		};
+		const other = { ...index, section_top_tipo: 'zzlr4' };
+		const untouched = structuredClone(other);
+		const value = [structuredClone(index), other];
+		expect(rebaseLocatorsInValue(value, spec)).toBe(true);
+		expect(value).toEqual([
+			{ ...index, section_top_tipo: 'zzlr2', section_top_id: '101' },
+			untouched,
+		]);
 	});
 
 	// C8 review round 2 (RCY-400 class): `Number(null|'')` is 0, and 0 + base is the
@@ -147,6 +177,49 @@ describe('definition files (confined loading)', () => {
 			mock.restore();
 		}
 	});
+
+	test('RDA-374: every SHIPPED move_lang and move_to_table file runs — its items are read, none refused', async () => {
+		const shipped = join(
+			import.meta.dir,
+			'../../client/dedalo/core/base/transform_definition_files',
+		);
+		const realConfig = { ...(await import('../../src/config/config.ts')) };
+		mock.module('../../src/config/config.ts', () => ({
+			...realConfig,
+			config: {
+				...realConfig.config,
+				ops: { ...realConfig.config.ops, transformDefinitionsDir: shipped },
+			},
+		}));
+		try {
+			const { listDefinitionFiles, loadDefinitionFile } = await import(
+				'../../src/core/update/transform/definitions.ts'
+			);
+			const { executeMoveLang } = await import('../../src/core/update/transform/lang.ts');
+			const { executeMoveToTable } = await import('../../src/core/update/transform/tables.ts');
+			for (const [widget, execute] of [
+				['move_lang', executeMoveLang],
+				['move_to_table', executeMoveToTable],
+			] as const) {
+				const files = listDefinitionFiles(widget);
+				expect(files.length, `FLOOR: ${widget} ships files`).toBeGreaterThan(0);
+				for (const { file_name: name } of files) {
+					const recorder = new TransformRecorder(true);
+					await execute(loadDefinitionFile(widget, name), recorder);
+					expect(recorder.errors, name).toEqual([]);
+				}
+			}
+			// what the shipped verb means to the executor: the default lang to no lang
+			const [item] = loadDefinitionFile('move_lang', 'change_component_iri_to_nolan.json') as {
+				component_tipo: string;
+				to_nolan: boolean;
+			}[];
+			expect(item).toMatchObject({ component_tipo: 'hierarchy89', to_nolan: true });
+		} finally {
+			mock.module('../../src/config/config.ts', () => realConfig);
+			mock.restore();
+		}
+	}, 120_000);
 });
 
 // ---------------------------------------------------------------------------
@@ -363,4 +436,97 @@ describe('changes_in_tipos EXECUTE on matrix_test (scratch tipos)', () => {
 		// warns "a very long process… all the records in all the tables"); the
 		// generous budget reflects a real migration on the dev DB volume.
 	}, 300000);
+});
+
+// ---------------------------------------------------------------------------
+// The address carriers: one list, every mover, every table
+// ---------------------------------------------------------------------------
+
+/**
+ * The TABLES outside the record contract that hold an address, by the carrier that
+ * moves them. (Every record table is `record_rows` + `record_values`.)
+ */
+const ADDRESS_TABLES: Readonly<Record<string, MoveCarrier>> = Object.freeze({
+	matrix_pending_task: 'pending_tasks',
+	matrix_time_machine: 'time_machine_rows',
+	dedalo_ts_record_generation: 'record_generation',
+	matrix_counter: 'counters',
+	matrix_counter_dd: 'counters',
+});
+
+/** The tables that hold an address NO mover carries, each with its reason. */
+const UNMOVED_ADDRESS_TABLES: Readonly<Record<string, string>> = Object.freeze({
+	dd_ontology:
+		'the ontology itself: a tipo there is a DEFINITION, moved by the master ontology and its import',
+	dd_ontology_recovery: 'a copy of dd_ontology (see it)',
+	matrix_relation_index:
+		'derived by a trigger from the record rows, which re-derives it when they move',
+	matrix_string_search:
+		'derived by a trigger from the record rows, which re-derives it when they move',
+	rag_index_queue:
+		'derived: the move of each record queues the old address for removal and the new one for indexing',
+	dedalo_ts_component_locks:
+		'an open editor’s lock: it expires, and maintenance mode closed the editors',
+	dedalo_ts_temporal_scratch:
+		'a user’s unsaved form (a search panel, a tool dialog), never a record value',
+	dedalo_ts_diffusion_jobs_ledger: 'the ledger of publication runs: what each one did, then',
+	dedalo_ts_error_reports: 'what a browser reported about a page as it was then',
+	matrix_structurations: 'a v6 leftover no v7 door reads',
+});
+
+describe('address carriers (RDA-020/036/069/070/083/084)', () => {
+	const ADDRESS_COLUMNS = ['section_tipo', 'section_id', 'tipo'];
+
+	/** Every table of the database with a column that holds an address. */
+	const addressTables = async (): Promise<string[]> => {
+		const rows = (await sql.unsafe(
+			`SELECT DISTINCT table_name FROM information_schema.columns
+			  WHERE table_schema = 'public' AND column_name = ANY(string_to_array($1, ','))`,
+			[ADDRESS_COLUMNS.join(',')],
+		)) as { table_name: string }[];
+		// a suite seam table (`dedalo_ts_test[_client|_ci]_<name>`) is judged as the one it stands for
+		return rows.map((row) =>
+			row.table_name
+				.replace(/^dedalo_ts_test_((client|ci)_)?activity_/, 'matrix_activity_')
+				.replace(/^dedalo_ts_test_((client|ci)_)?/, 'dedalo_ts_'),
+		);
+	};
+	const unknownTables = (tables: readonly string[]): string[] => {
+		const records = new Set<string>(BULK_WRITABLE_MATRIX_TABLES);
+		return tables.filter(
+			(table) =>
+				!records.has(table) && !(table in ADDRESS_TABLES) && !(table in UNMOVED_ADDRESS_TABLES),
+		);
+	};
+
+	test('every table that stores an address is moved by a carrier, or named with why not', async () => {
+		const tables = await addressTables();
+		expect(tables.length, 'FLOOR: the schema was read').toBeGreaterThan(20);
+		for (const table of Object.keys(ADDRESS_TABLES)) expect(tables).toContain(table);
+		expect(
+			unknownTables(tables),
+			'a new store of addresses: give it a carrier in address_carriers.ts (every mover then has to answer it) and name it in ADDRESS_TABLES, or name in UNMOVED_ADDRESS_TABLES why no move touches it',
+		).toEqual([]);
+		// planted: a table on neither list is seen
+		expect(unknownTables([...tables, 'zz_new_store'])).toEqual(['zz_new_store']);
+	});
+
+	test('every mover answers every carrier: a step that runs, one that is named, or a reason', () => {
+		for (const [mover, plan] of Object.entries({
+			TIPO_CARRIERS: tiposTest.TIPO_CARRIERS,
+			LOCATOR_CARRIERS: locatorsTest.LOCATOR_CARRIERS,
+			PORTAL_CARRIERS: portalizeTest.PORTAL_CARRIERS,
+		})) {
+			expect(Object.keys(plan).sort(), mover).toEqual([...MOVE_CARRIERS].sort());
+			for (const [carrier, step] of Object.entries(plan)) {
+				const answer = `${mover}.${carrier}`;
+				if (typeof step === 'function') continue;
+				if ('with' in step)
+					expect(typeof plan[step.with as MoveCarrier], `${answer} rides a step that runs`).toBe(
+						'function',
+					);
+				else expect(step.not_moved.length, answer).toBeGreaterThan(20);
+			}
+		}
+	});
 });

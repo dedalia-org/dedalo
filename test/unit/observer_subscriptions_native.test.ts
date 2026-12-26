@@ -57,7 +57,7 @@
 // built situation (src/core/test_data/situations) or the generic `test` TLD, then
 // regenerate the baseline (`bun run scripts/generic_tld_baseline.ts`).
 
-import { afterAll, describe, expect, test } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
@@ -78,6 +78,11 @@ import {
 	validateSubscriptionContract,
 } from '../../src/core/section/record/observer_subscriptions.ts';
 import { propagateToObservers } from '../../src/core/section/record/observers.ts';
+import {
+	dropSituation,
+	ensureSituation,
+	situation,
+} from '../../src/core/test_data/situations/situation.ts';
 import cloneMapJson from '../../src/core/test_data/test_tld_tipo_map.json';
 import installCensusJson from './fixtures/observer_subscriptions/install_census.json';
 
@@ -771,6 +776,10 @@ describe('order-derived edges (pass 4)', () => {
 		expect(
 			orderDataSourceSections(portal([{ source: 'field_value', value: ['h9'] }]), 'host5'),
 		).toEqual(['host5']);
+		// a source named like an Object.prototype member is no source (SEC7-108)
+		for (const source of ['constructor', 'toString', '__proto__']) {
+			expect(orderDataSourceSections(portal([{ source }]), 'h1')).toEqual([]);
+		}
 		// a static source reads no record: nothing to listen to
 		expect(
 			orderDataSourceSections(portal([{ source: 'section', value: ['test3'] }, 'test3']), 'h1'),
@@ -964,7 +973,6 @@ const INSTALL_CENSUS = installCensusJson as {
 		hosts: string[];
 		not_host: string;
 	};
-	runtime_dispatch_install: { observed: string; host_section: string; observer: string };
 	virtual_real_pair_install: {
 		observed: string;
 		observers: string[];
@@ -1034,19 +1042,24 @@ const KNOWN_REVERSE_ONLY_TEST_TLD = [
 	'test7311->test7340',
 ];
 
-/** Scratch id for the end-to-end reverse-only recompute (oh1 record that does
- * not exist — the same-record recompute writes ONE TM row, swept below). */
-const SCRATCH_OH1_ID = 999_999_955;
-
-afterAll(async () => {
-	await sql.unsafe(
-		`DELETE FROM matrix_time_machine WHERE section_tipo = $2 AND section_id = $1 AND tipo = ($3::text)`,
-		[
-			SCRATCH_OH1_ID,
-			INSTALL_CENSUS.runtime_dispatch_install.host_section,
-			INSTALL_CENSUS.runtime_dispatch_install.observer,
-		],
-	);
+/** The runtime leg's own reverse-only pair: the observed text declares NO forward observers. */
+const RUNTIME_SECTION = 'zzosr1';
+const RUNTIME_OBSERVED = 'zzosr2';
+const RUNTIME_OBSERVER = 'zzosr3';
+const RUNTIME_SITUATION = situation({
+	name: 'zzosr reverse-only runtime dispatch',
+	tld: 'zzosr',
+	nodes: [
+		{ tipo: RUNTIME_SECTION, model: 'section', parent: 'dd14' },
+		{ tipo: RUNTIME_OBSERVED, model: 'component_input_text', parent: RUNTIME_SECTION },
+		{
+			tipo: RUNTIME_OBSERVER,
+			model: 'component_state',
+			parent: RUNTIME_SECTION,
+			properties: { observe: [{ component_tipo: RUNTIME_OBSERVED, server: { filter: false } }] },
+		},
+	],
+	records: [{ section_tipo: RUNTIME_SECTION, section_id: 1, columns: { relation: {} } }],
 });
 
 describe('live-ontology gates (suite DB)', () => {
@@ -1268,50 +1281,38 @@ describe('live-ontology gates (suite DB)', () => {
 		// reverse-only with server:{filter:false} (component_state = component_info
 		// alias → the same-record recompute). Under forward-only discovery this
 		// edge was invisible; under the ontology-decided rule the save response
-		// carries the recomputed widget item and ONE TM row is written (scratch id,
-		// swept in afterAll).
-		//
-		// Driven on the INSTALL edge when that ontology is present, and SKIPPED —
-		// loudly, never silently — when it is not: the generic twin of this pair
-		// has no records section of its own to save into, so there is nothing to
-		// dispatch on. The registry-level twin is asserted by the
-		// SINGLE-DECLARATION case above; what is install-only here is the runtime
-		// leg.
-		const install = INSTALL_CENSUS.runtime_dispatch_install;
-		const registry = await getSubscriptionRegistry();
-		const declared = (registry.byObserved.get(install.observed) ?? []).some(
-			(candidate) => candidate.observerTipo === install.observer,
-		);
-		if (!declared) {
-			console.warn(
-				`observer_subscriptions_native: runtime dispatch NOT RUN — this database declares no '${install.observed}' → '${install.observer}' edge (a different installation).`,
+		// carries the recomputed widget item and ONE TM row is written.
+		await dropSituation(RUNTIME_SITUATION);
+		await ensureSituation(RUNTIME_SITUATION);
+		try {
+			const registry = await getSubscriptionRegistry();
+			expect(
+				(registry.byObserved.get(RUNTIME_OBSERVED) ?? []).map((edge) => edge.observerTipo),
+			).toEqual([RUNTIME_OBSERVER]);
+			const result = await propagateToObservers(
+				RUNTIME_OBSERVED,
+				RUNTIME_SECTION,
+				1,
+				{ saved: [], removed: [], origin: 'keys' },
+				-1,
 			);
-			return;
+			expect(result).toHaveLength(1);
+			// WC-2026-08-10-section-id-int-canonical: the recomputed item's address
+			// is emitted int (observers.ts canonicalizeStoredSectionId).
+			expect(result[0]).toMatchObject({
+				tipo: RUNTIME_OBSERVER,
+				section_tipo: RUNTIME_SECTION,
+				section_id: 1,
+			});
+			const tmRows = (await sql.unsafe(
+				'SELECT 1 FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = 1 AND tipo = $2',
+				[RUNTIME_SECTION, RUNTIME_OBSERVER],
+			)) as unknown[];
+			expect(tmRows.length).toBe(1);
+		} finally {
+			await dropSituation(RUNTIME_SITUATION);
 		}
-		const result = await propagateToObservers(
-			install.observed,
-			install.host_section,
-			SCRATCH_OH1_ID,
-			{ saved: [], removed: [], origin: 'keys' },
-			-1,
-		);
-		expect(result).toHaveLength(1);
-		const item = result[0] as {
-			tipo?: string;
-			section_tipo?: string;
-			section_id?: string | number;
-		};
-		expect(item.tipo).toBe(install.observer);
-		expect(item.section_tipo).toBe(install.host_section);
-		// WC-2026-08-10-section-id-int-canonical: the recomputed item's address
-		// is emitted int (observers.ts canonicalizeStoredSectionId).
-		expect(item.section_id).toBe(SCRATCH_OH1_ID);
-		const tmRows = (await sql.unsafe(
-			`SELECT 1 FROM matrix_time_machine WHERE section_tipo = $2 AND section_id = $1 AND tipo = ($3::text)`,
-			[SCRATCH_OH1_ID, install.host_section, install.observer],
-		)) as unknown[];
-		expect(tmRows.length).toBeGreaterThan(0);
-	});
+	}, 60_000);
 
 	test('runtime: the hi-family reverse-only filter:false edges dispatch into the terminal no-op (nothing written)', async () => {
 		// The hi-family pair (autocomplete_hi, filter:false): dispatch

@@ -155,6 +155,13 @@ export interface InstallerMap {
   readonly inEffect?: string;
 }
 
+/** A vhost whose ServerName is not the draft's domain: only what tells whose directory it serves from. */
+export interface OtherSite {
+  readonly serverName: string;
+  readonly file: string;
+  readonly documentRoot: string;
+}
+
 /**
  * ONE ROW PER VHOST AND PORT, never per listen address: a block on several addresses of one port
  * (Apache `<VirtualHost 192.0.2.1:443 [2001:db8::1]:443>`, nginx `listen 443; listen [::]:443;`)
@@ -346,7 +353,10 @@ export interface HostFacts {
     readonly foreignMaps: readonly MapDef[];
     /** nginx: the work system's own media maps, placed by Dédalo's installer (never moved); empty on apache. */
     readonly installerMaps: readonly InstallerMap[];
+    /** The vhosts that claim the draft's domain, by ServerName, alias, wildcard or regex (Vhost.matchedBy). */
     readonly vhosts: readonly Vhost[];
+    /** Where every OTHER site of the server is served from (RDA-1748: a home that holds one is not this site's alone). */
+    readonly otherSites: readonly OtherSite[];
     /**
      * The web server package's own log rotation (parse/logrotate.ts): the file read and the path
      * patterns of its stanzas. Null/absent: no such file — nothing but this install's own stanza
@@ -464,6 +474,11 @@ export interface DeclaredFacts {
    * account owns them — root never removes, renames or runs such a tree (compare: code.install).
    */
   readonly agentTreeStrangers: readonly { readonly path: string; readonly uid: number }[];
+  /**
+   * `<agent_dir>.dedalo-init.prev` stands, and is root's: an earlier run swapped the code in and stopped
+   * before a restart confirmed it (RDA-508). The restart is still owed, and settles it.
+   */
+  readonly agentTreeUnconfirmed: boolean;
   readonly bunVersion: string | null;
   readonly siblings: readonly Sibling[];
   readonly stateRoot: 'absent' | 'ours' | 'foreign';
@@ -563,6 +578,8 @@ export interface InitArgs {
   /** `--questions`: list what would be asked (questions.ts); always a dry run. */
   readonly questions: boolean;
   readonly pairName: string;
+  /** `--pair-name` was typed: without it, a host already paired keeps the name it was paired under (run.ts pairedArgs). */
+  readonly pairNameGiven: boolean;
   readonly noPair: boolean;
   /** `--abort`: forget the answers a run that did not converge kept (answers_pending.ts); nothing else is done. */
   readonly abort: boolean;
@@ -589,6 +606,8 @@ export interface CompareCtx {
   readonly args: InitArgs;
   /** Journal records of an unfinished run (`begin` without a terminal record). */
   readonly journalOpen: readonly JournalRecord[];
+  /** An earlier run replaced the Bun and stopped before a restart (journal_format.ts bunUnconfirmed); absent: no. */
+  readonly bunUnconfirmed?: boolean;
   readonly lock: LockState;
   /**
    * Root's kept install.sh when it exists BEFORE this run (run.ts keptInstallOf), else
@@ -739,6 +758,8 @@ export type InitAction =
        * source, its units restarted by that apply (owner ruling 2026-12-17). Absent = none.
        */
       readonly applyFirst?: readonly string[];
+      /** The agent_dir whose previous tree an earlier run left (DeclaredFacts.agentTreeUnconfirmed): removed once the units are up. */
+      readonly settles?: string;
     }
   /**
    * The agent's socket group on one machine (owner decision 2026-11-29): create `group` when it is
@@ -893,6 +914,11 @@ export interface OperatorFile {
   readonly sha: string;
 }
 
+/** A file discovery read and may only report: its hard links are a fact, not a refusal (InitIo.readFoundFile). */
+export interface FoundFile extends OperatorFile {
+  readonly links: number;
+}
+
 /** The provisioner's doors plus init's own, on the same O_NOFOLLOW + assertSafeParent rules. */
 /** How far back init reads the agent's audit trail for a work host's contact: the newest this many bytes (pair.ts trailContact). */
 export const AUDIT_SCAN_BUDGET_BYTES = 8 * 1024 * 1024;
@@ -930,6 +956,13 @@ export interface InitIo extends ProvisionIo {
   appendSync(path: string, text: string): void;
   /** Bytes + owner + mode + sha, one descriptor; capped at READ_CAP_BYTES unless `capBytes` raises it (≤ BINARY_READ_CAP_BYTES: the Bun archive and binary). */
   readOperatorFile(path: string, capBytes?: number): OperatorFile;
+  /**
+   * DISCOVERY ONLY (RDA-819): a file the web server loads, wherever its site keeps it. O_NOFOLLOW, a
+   * regular file and the text cap as above; who could swap it (ancestors, hard links) is the caller's
+   * to report, never a refusal here. Nothing is ever written from these bytes: the edit re-reads the
+   * file through readOperatorFile, under the lock.
+   */
+  readFoundFile(path: string): FoundFile;
   /**
    * A root-only file's text, or null (absent or unreadable). A file whose GRANDPARENT is untrusted
    * (the API files in the agent's `publication_api/<api>/shared/`) is read only through its pinned

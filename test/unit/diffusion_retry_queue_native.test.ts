@@ -132,6 +132,8 @@ afterAll(async () => {
 	expect(await countZzdOntology()).toBe(0);
 	// Call-time resolution means the pin would otherwise bleed into every later
 	// file in this process — hand the preload's table back.
+	await sql.unsafe(`DROP TABLE IF EXISTS "${SCRATCH_ACTIVITY_TABLE}"`);
+	await sql.unsafe(`DROP SEQUENCE IF EXISTS "${SCRATCH_ACTIVITY_TABLE}_section_id_seq"`);
 	if (PRELOAD_ACTIVITY_TABLE === undefined) delete process.env.DIFFUSION_ACTIVITY_TABLE;
 	else process.env.DIFFUSION_ACTIVITY_TABLE = PRELOAD_ACTIVITY_TABLE;
 });

@@ -78,8 +78,10 @@
  *   - the BACKUP: RUN 1/2 take the production waiver path (journaled); RUN 3
  *     names a scratch file so the restore report's backup + loss window are
  *     asserted.
- *   - no ANCILLARY step is declared (its reconcilers write the suite's real
- *     registry, search stores and media rules) — update_run_ancillary_native.
+ *   - the ANCILLARY phase every code swap owes (plan.ts CODE_SWAP_OWES) is
+ *     driven and journaled, but its body is a stand-in: the reconcilers write the
+ *     suite's real registry, search stores and media rules —
+ *     update_run_ancillary_native covers them.
  * Everything else — executor, journal, plan, lock, preflight, maintenance,
  * rollback predicate, restore report, resume, /health facts — is production
  * code with no seam.
@@ -709,8 +711,8 @@ function drillEffects(e: Engine, world: World, options: ProcessOptions): RunEffe
 			},
 			data: () => drillDataPhase(e, world, options.pauseInData === true),
 			ancillary: async () => ({
-				outcome: 'failed',
-				evidence: { summary: 'the drill declares no ancillary step' },
+				outcome: 'ok',
+				evidence: { summary: 'drill stand-in: no reconciler run' },
 			}),
 		},
 		verify: async (journal) => {
@@ -723,6 +725,8 @@ function drillEffects(e: Engine, world: World, options: ProcessOptions): RunEffe
 				recordedHashes: async () => recordedMigrations(e),
 				ledger: async () => ledger ?? { format: 1, migrations: {} },
 				installedDataVersion: () => readDrillDataVersion(e),
+				// the stand-in tree works on the data version its run targets
+				engineDataVersion: () => journal.to.data.split('.').map(Number),
 				// the drill's scratch instance has no systemd unit (C33): nothing to judge
 				hostUnits: async () => ({ kind: 'not_systemd' as const }),
 				// the tree THIS child plays (RCY-080: VERIFIED only on the run's target)
@@ -994,6 +998,7 @@ const PRE_EXPECTED_PLAN_710 = [
 	`${V.next} ontology`,
 	`${V.next} schema`,
 	`${V.next} data`,
+	`${V.next} ancillary`,
 ];
 
 function planFor(c: Context, installedRelease: string, installedData: number[], target: string) {
@@ -1239,6 +1244,7 @@ async function legWalkKillResume(c: Context): Promise<RunJournal> {
 			`${V.next} schema ok`,
 			...(c.children ? [`${V.next} data failed`] : []),
 			`${V.next} data ok`,
+			`${V.next} ancillary ok`,
 		],
 		c.children
 			? 'RUN 2: the interrupted rung is closed failed and runs again'
@@ -1323,7 +1329,12 @@ async function legNeedsDbRestore(c: Context): Promise<void> {
 	if (planned.ok) {
 		equal(
 			planned.plan.map((entry) => `${entry.release} ${entry.step.kind}`),
-			[`${V.incompat} code`, `${V.incompat} schema`, `${V.incompat} data`],
+			[
+				`${V.incompat} code`,
+				`${V.incompat} schema`,
+				`${V.incompat} data`,
+				`${V.incompat} ancillary`,
+			],
 			'RUN 3 plan',
 		);
 	}
@@ -1347,7 +1358,7 @@ async function legNeedsDbRestore(c: Context): Promise<void> {
 	equal(
 		phaseLine(journal),
 		[`${V.incompat} code ok`, `${V.incompat} schema failed`],
-		'RUN 3: the schema phase failed; the data rung never ran',
+		'RUN 3: the schema phase failed; no later phase ran',
 	);
 	equal(
 		await idsOf(e, T.s3),
@@ -1528,8 +1539,8 @@ async function main(): Promise<void> {
 	}, TOTAL_DEADLINE_MS);
 	// Point THIS process (and every child, which inherits the environment) at
 	// the suite database BEFORE any engine import.
-	const { resolveSuiteDatabase } = await import('./client_test_server.ts');
-	const { suiteDb } = resolveSuiteDatabase();
+	const { claimSuiteDatabase } = await import('./client_test_server.ts');
+	const suiteDb = claimSuiteDatabase('test:update:full');
 	process.env.DB_NAME = suiteDb;
 	process.env.DEDALO_DATABASE_CONN = suiteDb;
 	let code = 0;

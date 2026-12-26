@@ -28,13 +28,13 @@ import {
 	declaredSectionComponents,
 } from '../section/record/declared_components.ts';
 
-/** A sibling component a section's component_image(s) name their files by. */
+/** A sibling component a section's media component(s) name their files — or their folder — by. */
 export interface ImageIdSibling {
 	/** The sibling's tipo (the `image_id` value). */
 	tipo: string;
 	/** The matrix column the sibling stores in (its model's). */
 	column: MatrixJsonbColumn;
-	/** Every component_image of the section declaring `image_id: <tipo>`. */
+	/** The components of the section declaring it: `image_id` images, or the media components of a bucket. */
 	imageTipos: string[];
 }
 
@@ -63,57 +63,26 @@ export async function imageIdSiblingsOf(sectionTipo: string): Promise<Map<string
 }
 
 /**
- * Every BUCKET sibling of a section's image_id images (RCD-37 review): the
- * component an image_id component_image names its named folder by
- * (`properties.additional_path`). Part of the file's ADDRESS as surely as the
- * stem is, so a write of it is judged too (stem_rules.ts). Keyed by the bucket
- * sibling's tipo; `imageTipos` = the image_id images naming it. An image without
- * `image_id` names its files by the record's identifier (section in it), so its
- * bucket can never collide across sections and is not enrolled.
+ * Every BUCKET sibling of a section: the component a media component — av, 3d, pdf, svg
+ * and image alike — names its files' folder by (`properties.additional_path`), keyed by its
+ * tipo; `imageTipos` = the media components naming it. Part of the files' ADDRESS as surely
+ * as the stem is, so a write of it is judged (stem_rules.ts): the path law at the save door
+ * (assertMediaBucketValues), the file lock everywhere (RDA-686), and for the images that
+ * name their files by an `image_id` the claim of the stem at the new address (RCD-37).
  */
-export async function imageIdBucketSiblingsOf(
+export async function mediaBucketSiblingsOf(
 	sectionTipo: string,
-): Promise<Map<string, ImageIdSibling>> {
+): Promise<ReadonlyMap<string, ImageIdSibling>> {
 	const cached = BUCKETS_BY_SECTION.get(sectionTipo);
 	if (cached !== undefined) return cached;
 	const generation = currentOntologyGeneration();
 	const buckets = new Map<string, ImageIdSibling>();
 	for (const component of await declaredSectionComponents(sectionTipo)) {
-		if ((await declaredImageIdOf(component)) === null) continue;
+		if (!isMediaModel(component.model)) continue;
 		const bucketTipo = await declaredAdditionalPathOf(component.tipo);
 		if (bucketTipo !== null) await enrolSibling(buckets, bucketTipo, component.tipo);
 	}
 	await memoizeAtGeneration(BUCKETS_BY_SECTION, sectionTipo, buckets, generation, sectionTipo);
-	return buckets;
-}
-
-/** section tipo → every media component's `additional_path` sibling tipo (cleared on every ontology write). */
-const MEDIA_BUCKETS_BY_SECTION = createOntologyCache<string, ReadonlySet<string>>();
-
-/**
- * The `additional_path` sibling of EVERY media component a section declares (RCZ-124
- * residual) — av, 3d, pdf, svg and image alike: the value names a folder of the file's
- * path, and one the path law refuses made every read of the record fail. The save door
- * judges a write of any of them (stem_rules.ts assertMediaBucketValues); the image_id
- * images' buckets are ALSO address-ruled ({@link imageIdBucketSiblingsOf}).
- */
-export async function mediaBucketSiblingsOf(sectionTipo: string): Promise<ReadonlySet<string>> {
-	const cached = MEDIA_BUCKETS_BY_SECTION.get(sectionTipo);
-	if (cached !== undefined) return cached;
-	const generation = currentOntologyGeneration();
-	const buckets = new Set<string>();
-	for (const component of await declaredSectionComponents(sectionTipo)) {
-		if (!isMediaModel(component.model)) continue;
-		const bucketTipo = await declaredAdditionalPathOf(component.tipo);
-		if (bucketTipo !== null) buckets.add(bucketTipo);
-	}
-	await memoizeAtGeneration(
-		MEDIA_BUCKETS_BY_SECTION,
-		sectionTipo,
-		buckets,
-		generation,
-		sectionTipo,
-	);
 	return buckets;
 }
 

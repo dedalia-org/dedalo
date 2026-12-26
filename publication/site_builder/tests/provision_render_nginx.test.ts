@@ -38,21 +38,21 @@
 
 import { describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { hasDrifted, parseStamp } from '../src/provision/hash';
 import {
-  SURFACES,
   derive,
-  isWritablePath,
   type InstanceLayout,
   type InstanceManifest,
+  isWritablePath,
+  SURFACES,
   type Surface,
 } from '../src/provision/layout';
-import { parseManifest } from '../src/provision/schema';
-import { parseStamp, hasDrifted } from '../src/provision/hash';
 import { nginxRenderer } from '../src/provision/render/nginx';
 import type { Artifact } from '../src/provision/render/types';
+import { parseManifest } from '../src/provision/schema';
 
 /* ────────────────────────────────────────────────────────────────────────────────────
  * Fixtures
@@ -76,7 +76,7 @@ function baseManifest(patch: Record<string, any> = {}): InstanceManifest {
       bun_bin: '/srv/dedalo/gate/.bun/bin/bun',
     },
     web: { server: 'nginx', group: 'www-data' },
-    publication_api: { url: 'http://127.0.0.1:3100/publication/server_api/v2' },
+    publication_api: { url: 'http://127.0.0.1:3100/publication/server_api/v2', public_url: 'https://data.example.org/publication/server_api/v2' },
     sites: [
       { slug: 'one', domain: 'one.example.org' },
       { slug: 'two', domain: 'two.example.net' },
@@ -494,6 +494,7 @@ describe('a vhost names paths and never values', () => {
       secrets: { ANTHROPIC_API_KEY: '/etc/dedalo_sites/instances/gate/secrets/ANTHROPIC_API_KEY' },
       publication_api: {
         url: 'http://127.0.0.1:3100/publication/server_api/v2',
+        public_url: 'https://data.example.org/publication/server_api/v2',
         key_path: '/etc/dedalo_sites/instances/gate/secrets/PUBLICATION_API_KEY',
       },
       serving: {
@@ -940,6 +941,10 @@ describe.if(NGINX !== null && OPENSSL !== null)('real nginx accepts the rendered
             }
           }
         }
+        // Both only SIGNAL it. nginx removes its pid file as it exits; deleting the directory
+        // before that let the dying master write error.log again and leave the folder behind.
+        const gone = Date.now() + 5000;
+        while (existsSync(join(dir, 'nginx.pid')) && Date.now() < gone) execFileSync('sleep', ['0.05']);
       }
       rmSync(dir, { recursive: true, force: true });
     }
@@ -1035,8 +1040,14 @@ describe('the content security policy', () => {
   });
 
   test('the data classes name the DECLARED Publication API origin, never the path', () => {
-    const layout = layoutOf({ publication_api: { url: 'https://api.museum.example:8443/publication/server_api/v2' } });
+    const layout = layoutOf({
+      publication_api: {
+        url: 'http://127.0.0.1:3100/publication/server_api/v2',
+        public_url: 'https://api.museum.example:8443/publication/server_api/v2',
+      },
+    });
     const [policy] = policies(vhost(layout, 'one', 'prod'));
+    expect(policy).not.toContain('127.0.0.1');
     expect(policy).toContain('connect-src \'self\' https://api.museum.example:8443 https:');
     expect(policy).not.toContain('/publication/server_api');
   });

@@ -252,8 +252,7 @@ or by the portal client alias):
       target section(s) and which child component(s) supply the visible value. With
       `section_tipo: [{"source":"self"}]` the children may span several section tipos.
     - `config_relation` — when present, `config_relation.relation_type` overrides the
-      default relation type and `config_relation.relation_type_rel` sets directionality;
-      both are read on instantiation.
+      default relation type. `config_relation.relation_type_rel` has no effect here.
 - **Effect:** drives the value resolution and the datalist of selectable target
   records. See the *dedalo-datalist-resolution* skill.
 
@@ -316,24 +315,18 @@ DOM (edit / default), from the portal client alias:
 
 ## Import / export model
 
-**Import.** Handled by the shared related-component import path.
-The default format is a JSON array of locators; a bare `section_id` (or comma list)
-is also accepted when a single target section can be resolved. The column name may be
-the bare component tipo (`test201`) or a `tipo_targetsection` form (`test201_test3`):
-
-```json
-[{"section_tipo":"test3","section_id":2,"from_component_tipo":"test201"}]
-```
-
-Because this component is calculated, importing a children link ultimately writes the
-corresponding **parent** locator on the child record. An empty cell clears the
-relation. See [importing data](../../using/importing_data.md#related-data).
+**Import.** Refused. The children are calculated from each child's own Parent field, so
+there is nothing to store here: the import tool does not offer the component, and a CSV
+column mapped to it refuses the file, in *Replace* and in *Append* mode. To build a
+hierarchy, import a [component_relation_parent](component_relation_parent.md) column on
+the **child** records. See [importing data](../../using/importing_data.md#related-data).
 
 **Export.** Handled by the shared relation export path (the export atoms path,
 `src/diffusion/export/atoms.ts`): it iterates the resolved child locators and, per the
 `ddo_map`, resolves the named child component(s) against each `section_id`/`section_tipo`
 to produce the sub-columns; `records_separator` (default `" | "`) joins multiple children
-for flat output. See [exporting data](../../using/exporting_data.md).
+for flat output. A child the requester may not read (its section, its projects) exports
+as its address only, `<section name> <section_id>`. See [exporting data](../../using/exporting_data.md).
 
 ## Notes
 
@@ -356,7 +349,7 @@ for flat output. See [exporting data](../../using/exporting_data.md).
   sibling-ordered. The `dd_ts_api` save-order action is documented in the
   *dedalo-tree-ts* skill.
 - **One order rule, one batched read.** The per-parent order value is selected by
-  `pickOrderValueForParent()` (`src/core/ts_object/node_repository.ts`) — id-keyed
+  `pickOrderValueForParent()` (`src/core/concepts/parent_order.ts`) — id-keyed
   entry, then a legacy `section_tipo_key`/`section_id_key` entry, then a legacy
   unkeyed (v6 positional) entry, else the first — and the SAME function serves
   the thesaurus tree (`ts_object/node_repository.ts` `fetchNodeInfo`). The

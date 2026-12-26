@@ -267,13 +267,29 @@ function assertMapPrefix(deps: RefreshUnitsVerbDeps, ctx: HostPlanCtx, argv: str
 	}
 }
 
-/** Refuses when sibling `other`'s root map copy serves another SVG prefix than `ours`. */
+/** A map whose SVG prefix cannot be read is never "another prefix", nor the same one (RDA-596). */
+function refuseUnreadablePrefix(what: string): never {
+	return hostRefuse(
+		'install.state_conflict',
+		`the SVG prefix of ${what} cannot be read — nginx includes ONE map for every instance on this host, so it must be known that they serve one media URL; nothing was re-rendered`,
+	);
+}
+
+/**
+ * Refuses when sibling `other`'s root map copy serves another SVG prefix than `ours`, or
+ * when either one cannot be read. No copy at all: `other` has none to disagree with.
+ */
 function assertSamePrefix(deps: RefreshUnitsVerbDeps, ours: string | null, other: string): void {
-	const theirs = mapEnvelopePrefix(deps.fs.readText(nginxRuleCopies(other).map));
-	if (theirs === null || theirs === ours) return;
+	const copy = nginxRuleCopies(other).map;
+	const text = deps.fs.readText(copy);
+	if (text === null) return;
+	const theirs = mapEnvelopePrefix(text);
+	if (theirs === null) refuseUnreadablePrefix(`instance ${other}'s media map (${copy})`);
+	if (ours === null) refuseUnreadablePrefix("the media map this instance's engine generates");
+	if (theirs === ours) return;
 	hostRefuse(
 		'install.state_conflict',
-		`the media map this instance's engine generates serves the SVG prefix /dedalo/${ours ?? '(none)'}/, instance ${other}'s /dedalo/${theirs}/ — nginx includes ONE map for every instance on this host, so they must serve one media URL (DEDALO_MEDIA_DIR, DEDALO_IMAGE_FOLDER); nothing was re-rendered`,
+		`the media map this instance's engine generates serves the SVG prefix /dedalo/${ours}/, instance ${other}'s /dedalo/${theirs}/ — nginx includes ONE map for every instance on this host, so they must serve one media URL (DEDALO_MEDIA_DIR, DEDALO_IMAGE_FOLDER); nothing was re-rendered`,
 	);
 }
 

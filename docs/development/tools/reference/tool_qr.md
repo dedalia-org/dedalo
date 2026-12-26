@@ -50,7 +50,7 @@ What the **client** reads instead of action options:
 
 `tools/tool_qr/register.json` is a **column-keyed dump** (`string`/`relation`/`misc`/… keyed by component tipo — a seeded matrix-row snapshot, not a hand-authored file); `importTools()` passes it through as-is (see [register.json reference](../register_json.md)). The essentials it carries:
 
-- `dd1326` name = `tool_qr`; `dd1327` version (`1.0.1`); `dd1328` minimum Dédalo version (`6.2.8`); `dd1644` developer = *Dédalo team*; `dd799` label = `QR`.
+- `dd1326` name = `tool_qr`; `dd1327` version and `dd1328` minimum Dédalo version (the current values are in the file); `dd1644` developer = *Dédalo team*; `dd799` label = `QR`.
 - `dd1335` properties = `{ "open_as": "window", "windowFeatures": null }` → opens in its own window.
 - `dd612` description and `dd1362` implementation notes (the implementation field documents the `tool_config` / `ddo_map` button-trigger pattern in detail).
 

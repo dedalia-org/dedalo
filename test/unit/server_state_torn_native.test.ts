@@ -19,6 +19,13 @@
  *     keeps the OLD bytes (an in-place truncate would change them), no temp
  *     sibling is left, and the file is 0600 whatever it was (SEC7-227).
  *
+ *  T5 a file the engine may not READ (left to root by a restore) is not torn: a save
+ *     is refused and its settings stay; root writes it as the service's (RDA-188).
+ *
+ *  T6 media access answers `private` while the file is damaged or unreadable (RDA-319).
+ *
+ *  T7 a writer killed while it saved blocks nobody (RDA-1553).
+ *
  * The file is the per-run scratch state the preload points the process at
  * (DEDALO_TS_STATE_PATH) — never the installation's; restored after.
  */
@@ -34,9 +41,16 @@ import {
 	statSync,
 	writeFileSync,
 } from 'node:fs';
-import { basename, dirname } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { readEnv } from '../../src/config/env.ts';
-import { getServerState, setServerState } from '../../src/core/resolve/server_state.ts';
+import type { DedaloError } from '../../src/core/errors/dedalo_error.ts';
+import { writeFileDurably } from '../../src/core/files/durable.ts';
+import { resolveMediaAccessModeDetail } from '../../src/core/media/protection.ts';
+import {
+	getServerState,
+	__test as serverStateTest,
+	setServerState,
+} from '../../src/core/resolve/server_state.ts';
 import { SUPERUSER_ID } from '../../src/core/security/permissions.ts';
 import { refusedUnderMaintenance } from '../../src/core/security/session_gate.ts';
 
@@ -108,6 +122,34 @@ describe('T1 a torn state file fails CLOSED', () => {
 	});
 });
 
+describe('T6 media fails closed with it (RDA-319)', () => {
+	const detail = () => capturedErrors(() => resolveMediaAccessModeDetail()).result;
+
+	test('every damage, and a file that cannot be read: private, whatever the configuration says', () => {
+		for (const [name, content] of Object.entries(TORN)) {
+			writeFileSync(STATE_PATH, content);
+			expect({ name, ...detail() }).toEqual({ name, mode: 'private', source: 'state' });
+		}
+		if (process.getuid?.() === 0) return; // root reads a 0000 file
+		writeFileSync(STATE_PATH, '{"media_access_mode": "private"}\n');
+		chmodSync(STATE_PATH, 0o000);
+		expect(detail()).toEqual({ mode: 'private', source: 'state' });
+	});
+
+	test('a save over a damaged file does not open media: private stays until root chooses', () => {
+		writeFileSync(STATE_PATH, '{"media_access_mode": "priv');
+		capturedErrors(() => setServerState({ maintenance_mode: false }));
+		expect(detail()).toEqual({ mode: 'private', source: 'state' });
+	});
+
+	test('control: no file, or one with no override, leaves the mode to the configuration', () => {
+		rmSync(STATE_PATH, { force: true });
+		expect(detail().source).not.toBe('state');
+		writeFileSync(STATE_PATH, '{"maintenance_mode": false}\n');
+		expect(detail().source).not.toBe('state');
+	});
+});
+
 describe('T2 no file is the first state, not damage', () => {
 	test('the defaults, maintenance off, nothing logged', () => {
 		rmSync(STATE_PATH, { force: true });
@@ -131,6 +173,39 @@ describe('T3 the way out', () => {
 	});
 });
 
+describe('T5 a file the engine may not read keeps its settings (RDA-188)', () => {
+	test.skipIf(process.getuid?.() === 0)('a save over it is refused and changes nothing', () => {
+		const stored = '{"media_access_mode": "private"}\n';
+		writeFileSync(STATE_PATH, stored);
+		chmodSync(STATE_PATH, 0o000);
+		expect(() => capturedErrors(() => setServerState({ maintenance_mode: false }))).toThrow(
+			/cannot be read by the engine/,
+		);
+		chmodSync(STATE_PATH, 0o600);
+		expect(readFileSync(STATE_PATH, 'utf8')).toBe(stored);
+	});
+
+	test('root writes the file as the service’s; anyone else as their own', () => {
+		writeFileSync(STATE_PATH, '{}\n');
+		const { uid, gid } = statSync(STATE_PATH);
+		expect(serverStateTest.stateFileOwner(STATE_PATH, 0)).toEqual({ uid, gid });
+		// no file yet: the private directory's owner
+		const directory = statSync(dirname(STATE_PATH));
+		expect(serverStateTest.stateFileOwner(`${STATE_PATH}.absent`, 0)).toEqual({
+			uid: directory.uid,
+			gid: directory.gid,
+		});
+		expect(serverStateTest.stateFileOwner(STATE_PATH, 501)).toBeUndefined();
+	});
+
+	test.skipIf(process.getuid?.() === 0)('the owner is set BEFORE the file is in place', () => {
+		// not root: giving a file away is refused, and the target was never replaced
+		writeFileSync(STATE_PATH, 'kept');
+		expect(() => writeFileDurably(STATE_PATH, 'new', { owner: { uid: 0, gid: 0 } })).toThrow();
+		expect(readFileSync(STATE_PATH, 'utf8')).toBe('kept');
+	});
+});
+
 describe('T4 the writer cannot tear the file', () => {
 	test('replaced by rename: a hard link taken before keeps the old bytes; no temp left; mode 0600', () => {
 		const before = '{"maintenance_mode": false, "notification": "old"}\n';
@@ -147,8 +222,59 @@ describe('T4 the writer cannot tear the file', () => {
 		// SEC7-227: the state holds secrets — a wider mode is tightened, never kept
 		expect(statSync(STATE_PATH).mode & 0o777).toBe(0o600);
 		const siblings = readdirSync(dirname(STATE_PATH)).filter(
-			(name) => name.startsWith(basename(STATE_PATH)) && name !== basename(STATE_PATH),
+			(name) =>
+				name.startsWith(basename(STATE_PATH)) &&
+				// the kernel lock's file stays: it is held or free, never stale
+				![basename(STATE_PATH), `${basename(STATE_PATH)}.lock`].includes(name),
 		);
 		expect(siblings).toEqual([basename(LINK)]);
 	});
+});
+
+describe('T7 a writer killed while it saved blocks nobody (RDA-1553)', () => {
+	const LOCK = `${STATE_PATH}.lock`;
+	afterAll(() => rmSync(LOCK, { force: true }));
+
+	/** A process that takes the state lock, says so, and never lets go. */
+	const HOLDER = `
+import { withJsonFileLock } from ${JSON.stringify(join(import.meta.dir, '../../src/core/files/atomic_json.ts'))};
+withJsonFileLock(${JSON.stringify(STATE_PATH)}, () => {
+	require('node:fs').writeSync(1, 'held');
+	Bun.sleepSync(60_000);
+});`;
+
+	const refusal = (): DedaloError | null => {
+		try {
+			setServerState({ maintenance_mode: false });
+			return null;
+		} catch (error) {
+			return error as DedaloError;
+		}
+	};
+
+	test('a lock file left behind, just now, is no lock', () => {
+		writeFileSync(LOCK, '');
+		const began = performance.now();
+		setServerState({ notification: 'saved' });
+		expect(performance.now() - began).toBeLessThan(400);
+		expect(getServerState().notification).toBe('saved');
+	});
+
+	test('a live writer is waited for briefly and named; killed, the next save goes through', async () => {
+		const child = Bun.spawn([process.execPath, '-e', HOLDER], { stdout: 'pipe', stderr: 'ignore' });
+		try {
+			const { value } = await child.stdout.getReader().read();
+			expect(new TextDecoder().decode(value)).toBe('held');
+			const began = performance.now();
+			const error = refusal();
+			expect(error?.code).toBe('resource.conflict');
+			expect(error?.publicMessage).toMatch(/nothing was saved, try again/);
+			// the whole server waits with it: bounded well under the 5 s it was
+			expect(performance.now() - began).toBeLessThan(2_000);
+		} finally {
+			child.kill('SIGKILL');
+			await child.exited;
+		}
+		expect(refusal()).toBeNull();
+	}, 30_000);
 });

@@ -85,6 +85,11 @@ const CENSUS: readonly CensusEntry[] = [
 		why: 'prose only: notes which date_mode handlers the criterion resolver relies on',
 	},
 	{
+		file: 'src/core/identify/match.ts',
+		role: 'search',
+		why: "each date_overlap criterion's own date_mode picks the container its interval is read from; compares intervals, never renders a value",
+	},
+	{
 		file: 'src/core/components/types.ts',
 		role: 'documentation',
 		why: 'the flatValue family doc names date_mode to point readers at the canonical formatter; it is a type file with no runtime path',
@@ -230,7 +235,7 @@ describe('the flat date value has exactly one implementation', () => {
 			expect(entry.why.length, `census entry ${entry.file} has no reason`).toBeGreaterThan(20);
 		}
 		// A census that grew to cover everything would silently disarm the gate.
-		expect(CENSUS.length).toBe(14);
+		expect(CENSUS.length).toBe(15);
 	});
 
 	test('the d-m-Y shape the audit found can never come back', () => {

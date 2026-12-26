@@ -327,6 +327,104 @@ describe('3. the remaining legs, through seams', () => {
 		await release();
 	});
 
+	test('RDA-379: maintenance mode is not turned OFF under a run in flight or a destructive operation; ON always is', async () => {
+		const SWITCH = 'check_config.set_maintenance_mode';
+		const lock = lockSpy();
+		const at = (runsRoot: string, acquire: typeof lock.acquire = lock.acquire) => ({
+			runsRoot,
+			requireBackup: async () => {},
+			acquire,
+			imageRequestOutstanding: NO_IMAGE,
+		});
+		const endpoint = { release: '7.0.0', data: '7.0.0', model: '7.0.0' };
+		const planned = createRunJournal({ from: endpoint, to: endpoint, plan: [] });
+		const running = scratchRoot();
+		await writeRunJournal(running, transition(planned, 'PREFLIGHT_OK'));
+		// a torn journal beside it hides nothing
+		writeFileSync(join(running, '20991030T000000Z_torn.json'), '{"format":1,"run_');
+		expect(await codeOf(enterDoor(SWITCH, SUPERUSER, { value: false }, at(running)))).toBe(
+			'update.refused',
+		);
+		await (await enterDoor(SWITCH, SUPERUSER, { value: true }, at(running)))();
+		// the lock held by another operation
+		expect(
+			await codeOf(
+				enterDoor(
+					SWITCH,
+					SUPERUSER,
+					{ value: false },
+					at(scratchRoot(), async () => null),
+				),
+			),
+		).toBe('update.refused');
+		// CONTROL: a finished run, a free lock — the switch turns, and the lock is given back
+		const finished = scratchRoot();
+		await writeRunJournal(finished, transition(planned, 'REFUSED'));
+		for (let turn = 0; turn < 2; turn++)
+			await (await enterDoor(SWITCH, SUPERUSER, { value: false }, at(finished)))();
+	});
+
+	test('RDA-1543: the lock is held until the switch is written — no destructive door starts in between', async () => {
+		setServerState({ maintenance_mode: true });
+		const lock = lockSpy();
+		const deps = {
+			runsRoot: scratchRoot(),
+			requireBackup: async () => {},
+			acquire: lock.acquire,
+			imageRequestOutstanding: NO_IMAGE,
+		};
+		const destructiveDoor = () => enterDoor('add_hierarchy.reset_hierarchies', SUPERUSER, {}, deps);
+		const SWITCH = 'check_config.set_maintenance_mode';
+		const release = await enterDoor(SWITCH, SUPERUSER, { value: false }, deps);
+		const refusal: unknown = await destructiveDoor().catch((error: unknown) => error);
+		expect(refusal).toMatchObject({ code: 'update.refused', coordinates: { rule: 'run_locked' } });
+		// what runAtDoor does: the handler writes the switch, then the door is released
+		setServerState({ maintenance_mode: false });
+		await release();
+		expect(await codeOf(destructiveDoor())).toBe('maintenance.mode_required');
+		// a run journaled between the fast check and the lock is seen under it
+		const planned = createRunJournal({
+			from: { release: '7.0.0', data: '7.0.0', model: '7.0.0' },
+			to: { release: '7.0.0', data: '7.0.0', model: '7.0.0' },
+			plan: [],
+		});
+		const acquire = async () => {
+			await writeRunJournal(deps.runsRoot, transition(planned, 'PREFLIGHT_OK'));
+			return lock.acquire();
+		};
+		expect(
+			await enterDoor(SWITCH, SUPERUSER, { value: false }, { ...deps, acquire }).catch(
+				(error: unknown) => error,
+			),
+		).toMatchObject({ coordinates: { rule: 'run_in_flight' } });
+		expect(lock.state.held).toBe(false);
+	});
+
+	test('RDA-1197: maintenance mode is not turned OFF while an image update is requested or claimed; ON always is, and a closed request gives the switch back', async () => {
+		const SWITCH = 'check_config.set_maintenance_mode';
+		const channel = scratchRoot();
+		const lock = lockSpy();
+		const deps = {
+			runsRoot: scratchRoot(),
+			requireBackup: async () => {},
+			acquire: lock.acquire,
+			imageRequestOutstanding: () => requestOutstanding(channel),
+		};
+		const turn = (value: boolean) => enterDoor(SWITCH, SUPERUSER, { value }, deps);
+		for (const file of [REQUEST_FILE, INFLIGHT_FILE]) {
+			writeFileSync(join(channel, file), '{}');
+			const refusal: unknown = await turn(false).catch((error: unknown) => error);
+			expect(refusal, file).toMatchObject({
+				code: 'update.refused',
+				coordinates: { rule: 'image_update_outstanding' },
+			});
+			expect(lock.state.held, file).toBe(false);
+			await (await turn(true))();
+			rmSync(join(channel, file));
+			await (await turn(false))();
+		}
+	});
+
 	test('the lock: held while a door runs, refused to a second door, released after; a job door leaves it to its job', async () => {
 		setServerState({ maintenance_mode: true });
 		const root = scratchRoot();

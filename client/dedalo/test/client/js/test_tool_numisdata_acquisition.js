@@ -50,6 +50,7 @@ import {
 	mount_acquisition_tool,
 	running_frame,
 	running_payload,
+	session_refused_frame,
 	status_line,
 	stopped_frame,
 	success_frame,
@@ -197,6 +198,95 @@ describe('TOOL_NUMISDATA_ACQUISITION CLIENT TEST', function () {
 		});
 	});
 
+	describe('preview_html (a saved page): the page read is the page chosen (RDA-909)', () => {
+		const SALE = (sale) => 'https://www.numisbids.com/sale/' + sale;
+		const choose_page = async (m, sale, head) => {
+			const input = m.content_data.querySelector('.html_file_input');
+			const html =
+				'<html><head>' +
+				(head ?? '<link rel="canonical" href="' + SALE(sale) + '">') +
+				'</head>' +
+				'<body>sale ' +
+				sale +
+				'</body></html>';
+			const transfer = new DataTransfer();
+			transfer.items.add(new File([html], sale + '.html', { type: 'text/html' }));
+			input.files = transfer.files;
+			input.dispatchEvent(new Event('change'));
+			await new Promise((resolve) => setTimeout(resolve, 100));
+		};
+		const click_preview = async (m) => {
+			preview_button_of(m.content_data).click();
+			await new Promise((resolve) => setTimeout(resolve, 150));
+		};
+		const type_url = (m, value) => {
+			const input = url_input_of(m.content_data);
+			input.value = value;
+			input.dispatchEvent(new Event('input'));
+		};
+		const pages_sent = (m) =>
+			tool_requests(m.sent, 'preview_html').map(({ options }) => [
+				options.url,
+				(/sale (\d+)</.exec(options.html) ?? [])[1],
+			]);
+		const server = (extra = {}) => ({
+			dispatch: {
+				preview_html: {
+					ok: true,
+					request_id: 'zz-req',
+					data: { ...preview_envelope().data, pages_left_out: 20 },
+				},
+				preview_url: dispatched,
+			},
+			frames: { preview_url: [success_frame(preview_envelope())] },
+			...extra,
+		});
+
+		it('a second page brings its own URL; the first one does not stay', async () => {
+			const m = await mount(server());
+			for (const sale of ['1', '2']) {
+				await choose_page(m, sale);
+				await click_preview(m);
+			}
+			assert.deepEqual(pages_sent(m), [
+				[SALE('1'), '1'],
+				[SALE('2'), '2'],
+			]);
+			await choose_page(m, '3', '');
+			assert.strictEqual(
+				url_input_of(m.content_data).value,
+				'',
+				'a page that gives no URL leaves none',
+			);
+		});
+
+		it('a URL the operator typed is never changed', async () => {
+			const m = await mount(server());
+			type_url(m, SALE('7'));
+			await choose_page(m, '8');
+			assert.strictEqual(url_input_of(m.content_data).value, SALE('7'));
+		});
+
+		it('a URL typed after a preview is fetched: the old page does not answer for it', async () => {
+			const m = await mount(server());
+			await choose_page(m, '1');
+			await click_preview(m);
+			type_url(m, URL_OK);
+			await m.run_action(preview_button_of(m.content_data), 'preview');
+			assert.strictEqual(pages_sent(m).length, 1);
+			assert.strictEqual(tool_requests(m.sent, 'preview_url')[0].options.url, URL_OK);
+		});
+
+		it('one page of a longer listing says so (RDA-1420)', async () => {
+			const m = await mount(server());
+			await choose_page(m, '1');
+			await click_preview(m);
+			const notice = result_of(m.content_data).querySelector('.review_container .error_message');
+			assert.isNotNull(notice);
+			assert.include(notice.textContent, '20');
+		});
+	});
+
 	describe('preview_url (background job)', () => {
 		it('sends a background preview_url with the url and the section, and streams that job', async () => {
 			const m = await mount({
@@ -263,27 +353,36 @@ describe('TOOL_NUMISDATA_ACQUISITION CLIENT TEST', function () {
 			assert.strictEqual(relogin_opened, 0);
 		});
 
-		it('an auth.* failure on the frame reaches the relogin overlay', async () => {
+		it('a status stream REFUSED for the session is a lost status, not the end of the job (RDA-1016)', async () => {
 			const m = await mount({
 				dispatch: { preview_url: dispatched },
 				frames: {
-					preview_url: [
-						failed_frame(running_payload(MODEL, 'preview_url'), {
-							code: 'auth.not_logged',
-							category: 'auth',
-							message: 'Authentication required',
-							label_key: 'error_auth_not_logged',
-							retryable: false,
-						}),
-					],
+					preview_url: (open_index) =>
+						open_index === 0 ? [session_refused_frame()] : [success_frame(preview_envelope())],
 				},
 			});
-			await preview(m);
-			assert.isNotNull(
-				result_of(m.content_data).querySelector('.error_message'),
-				'stated inline too',
+			const button = preview_button_of(m.content_data);
+			url_input_of(m.content_data).value = URL_OK;
+			button.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+			const result = result_of(m.content_data);
+			await m.wait_until(
+				() => result.querySelector('.job_status_lost') !== null,
+				'the lost-status line',
 			);
-			assert.strictEqual(relogin_opened, 1, 'the session loss opens the relogin overlay');
+			assert.isTrue(
+				button.classList.contains('loading'),
+				'Preview stays disabled: the job may still run',
+			);
+			assert.isNotNull(
+				result.querySelector('.error_message:not(.job_status_lost)'),
+				'the refusal is stated inline too',
+			);
+			assert.strictEqual(relogin_opened, 1, 'the session loss opens the relogin overlay once');
+			result
+				.querySelector('.button_check_job')
+				.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+			await m.wait_until(() => !button.classList.contains('loading'), 'the reopened job settled');
+			assert.isNotNull(result.querySelector('.review_container'), 'its result is delivered');
 		});
 
 		it('a STOPPED job (no error, no result) is not reported as done', async () => {

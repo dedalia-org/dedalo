@@ -25,8 +25,11 @@
  * (build_legacy_ddo_map).
  */
 
-import { configOwnerOf, type EmitRow } from '../../concepts/emit_row.ts';
+import { configOwnerOf, type EmitRow, type EmitRowAddress } from '../../concepts/emit_row.ts';
 import type { GoverningDdo } from '../../concepts/governing_ddo.ts';
+import type { MatrixRecord } from '../../db/matrix.ts';
+import { currentPrincipal } from '../../security/request_context.ts';
+import { withReadableFrames } from '../dataframe.ts';
 import type { RelationEmitContext, RelationModelResolver } from '../registry.ts';
 import { expandPortal } from '../relation_core.ts';
 
@@ -198,7 +201,7 @@ export const portalResolver: RelationModelResolver = {
 		// ddo's own `limit` still wins inside expandPortal.
 		const cellLimit = ddoMode === 'list' ? listCellLimit(ddo, nodeListPageLimit(node)) : null;
 		await expandPortal(
-			record,
+			model === 'component_dataframe' ? await slotAsColumn(record, ddo.tipo, owner) : record,
 			ddo,
 			model,
 			children,
@@ -230,6 +233,23 @@ export const portalResolver: RelationModelResolver = {
 		);
 	},
 };
+
+/**
+ * A dataframe slot read as a COLUMN (of a section or a Time Machine list) shows the
+ * frames of the mains the reader may read, as its direct get_data does (RDA-135/226;
+ * dataframe.ts). A main's own frame cells do not come through here.
+ */
+async function slotAsColumn(
+	record: MatrixRecord,
+	slotTipo: string,
+	owner: EmitRowAddress,
+): Promise<MatrixRecord> {
+	return withReadableFrames(
+		record,
+		{ section: owner.section_tipo, slotTipo, recordId: owner.section_id },
+		currentPrincipal(),
+	);
+}
 
 /** A LIST cell's page: a TM subject cell pages wider (read_tm.ts subjectCellLimit, WC-2026-11-10-tm-subject-cell-page), else the node's list page. */
 function listCellLimit(ddo: unknown, nodePage: number | null): number | null {

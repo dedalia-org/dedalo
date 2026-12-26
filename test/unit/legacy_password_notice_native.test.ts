@@ -340,6 +340,52 @@ describe('/health follows the condition without a restart', () => {
 		expect(back.join('\n')).toContain(COMMAND);
 	});
 
+	// RDA-1581: an operator's exclusive lock on matrix_users holds the recount while the
+	// engine is healthy; an unbounded wait reads as a dead engine to every watchdog.
+	test('a recount that never answers: /health is green inside the probe bound, with the recorded notice', async () => {
+		let release: (count: number) => void = () => {};
+		let calls = 0;
+		const counter = (): Promise<number> => {
+			calls += 1;
+			if (calls === 1) return Promise.resolve(2);
+			return new Promise<number>((resolve) => {
+				release = resolve;
+			});
+		};
+		const lines = await captured(async () => {
+			await refreshLegacyPasswordNotice(counter, Date.now() - LEGACY_PASSWORD_RECOUNT_MS - 1);
+			const startedAt = performance.now();
+			const answers = await Promise.all([healthNotices(), healthNotices()]);
+			// Below the shortest watchdog budget (curl --max-time 8), ping included.
+			expect(performance.now() - startedAt).toBeLessThan(5_000);
+			expect(answers).toEqual([['legacy_password_accounts'], ['legacy_password_accounts']]);
+			expect(calls).toBe(2);
+			// The recount was not lost: once it lands, the next probe serves it at no query.
+			release(0);
+			await Bun.sleep(0);
+			expect(await healthNotices()).toBeUndefined();
+			expect(calls).toBe(2);
+		});
+		expect(lines.filter((line) => line.includes('none left'))).toHaveLength(1);
+	}, 15_000);
+
+	test('a recount that outlasts the window opens a NEW window when it lands, not when it began', async () => {
+		let calls = 0;
+		await captured(async () => {
+			await refreshLegacyPasswordNotice(async () => {
+				calls += 1;
+				if (calls > 1) await Bun.sleep(300);
+				return 2;
+			}, 1_000);
+			const past = 1_000 + LEGACY_PASSWORD_RECOUNT_MS;
+			await currentLegacyPasswordAccounts(past);
+			expect(calls).toBe(2);
+			// 250 ms after the window counted from the START would have expired.
+			await currentLegacyPasswordAccounts(past + LEGACY_PASSWORD_RECOUNT_MS + 250);
+			expect(calls).toBe(2);
+		});
+	});
+
 	test('a recount that fails is said and served as not counted; a process whose boot never counted asks nothing', async () => {
 		let fail = false;
 		const lines = await captured(async () => {

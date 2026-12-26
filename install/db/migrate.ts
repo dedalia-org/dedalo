@@ -95,7 +95,8 @@
  * ONLINE CLASS (2026-09-27, install/db/online_migration.ts): a file tagged
  * `-- ONLINE MIGRATION:` is NOT run by the boot runner (it is not a hole —
  * later boot files still apply) but by `runOnlineMigrations`, in the
- * background AFTER the listener binds. Four statement kinds (RCZ-153, RCZ-080):
+ * background AFTER the listener binds. Its statement kinds (RCZ-153, RCZ-080;
+ * `DROP INDEX CONCURRENTLY` of a superseded index family, RDA-640):
  * `CREATE INDEX CONCURRENTLY` (outside any transaction; the file is recorded
  * once every index it names is VALID), `ANALYZE`, and the `widen_id` directive
  * (install/db/id_widening.ts — it WRITES every row of a log table once, in
@@ -168,7 +169,7 @@ export interface MigrationRunResult {
 	skipped: number;
 	/** Pending ONLINE files left for runOnlineMigrations (boot run only). */
 	deferred?: string[];
-	/** Pending boot files RECORDED without running — their ONLINE twin does the work (SUPERSEDED_BY_ONLINE). */
+	/** Pending files RECORDED without running — their ONLINE successor does the work (SUPERSEDED_BY_ONLINE). */
 	superseded?: string[];
 }
 
@@ -181,10 +182,16 @@ export interface MigrationRunResult {
  * applied) WITHOUT running it, and the twin — the same indexes, same names,
  * CONCURRENTLY — builds them post-listen. An install that already ran the file
  * is untouched; the twin's IF NOT EXISTS statements are no-ops there.
+ *
+ * AN ONLINE FILE MAY BE SUPERSEDED TOO (RDA-640, coordinator ruling 2026-12-23): the
+ * online run records it the same way, and its successor builds and drops what it must.
+ * 0022's index never shipped in a release: an install that has not run it would build 21
+ * indexes only for 0023 to drop them.
  * Gate: test/unit/migration_online_twin_native.test.ts.
  */
 export const SUPERSEDED_BY_ONLINE: Readonly<Record<string, string>> = Object.freeze({
 	'0006_declared_indexes.sql': '0017_declared_indexes_online.sql',
+	'0022_media_name_fold_index_online.sql': '0023_media_name_case_fold_index_online.sql',
 });
 
 /** What the boot run does with one file. */
@@ -200,8 +207,13 @@ function bootLaneOf(
 	if (alreadyApplied.has(file)) return 'skip';
 	// Post-listen (runOnlineMigrations) — never a pre-listen heap scan.
 	if (isOnlineMigration(content)) return 'defer';
-	const twin = SUPERSEDED_BY_ONLINE[file];
-	return twin !== undefined && files.includes(twin) ? 'supersede' : 'apply';
+	return isSuperseded(file, files) ? 'supersede' : 'apply';
+}
+
+/** Whether `file`'s successor ships beside it: a pending `file` is then recorded, never run. */
+function isSuperseded(file: string, files: readonly string[]): boolean {
+	const successor = SUPERSEDED_BY_ONLINE[file];
+	return successor !== undefined && files.includes(successor);
 }
 
 /**
@@ -608,19 +620,21 @@ async function runOnlineMigrationsAs(
 	const recorded = await recordedVersions(versionTable);
 	const ledger = await ledgerFor(dir, options?.ledger);
 	const pending: { record: MigrationRecord; statements: OnlineStatement[] }[] = [];
-	for (const file of migrationFiles(dir)) {
+	const files = migrationFiles(dir);
+	for (const file of files) {
 		if (recorded.has(file)) continue;
 		const { content, sha256 } = await verifiedMigration(dir, file, recorded, ledger, versionTable);
 		if (isOnlineMigration(content)) {
 			const release = ledger?.migrations[file]?.release ?? null;
 			pending.push({
 				record: { file, sha256, release },
-				statements: parseOnlineMigration(file, content),
+				statements: isSuperseded(file, files) ? [] : parseOnlineMigration(file, content),
 			});
 		}
 	}
-	if (pending.length === 0) return { applied: [], skipped: recorded.size };
+	if (pending.length === 0) return { applied: [], skipped: recorded.size, superseded: [] };
 	const applied: string[] = [];
+	const superseded: string[] = [];
 	// A DEDICATED session, never a lane reservation (review of a9c88e7ffa): the
 	// widening recycles the lane pools mid-run, and a lane reservation held for
 	// the whole run would pin the retired generation's idle connections open
@@ -644,7 +658,7 @@ async function runOnlineMigrationsAs(
 				await reserved.unsafe('SET lock_timeout = 0', []);
 				for (const { record, statements } of pending) {
 					await applyOnlineMigration(reserved, record, statements, versionTable, run);
-					applied.push(record.file);
+					(statements.length > 0 ? applied : superseded).push(record.file);
 				}
 			} finally {
 				await resetOnlineSession(reserved);
@@ -652,10 +666,10 @@ async function runOnlineMigrationsAs(
 			return true;
 		},
 	);
-	return { applied, skipped: recorded.size };
+	return { applied, skipped: recorded.size, superseded };
 }
 
-/** One pending online migration: every statement, then its version row. */
+/** One pending online migration: every statement (none when superseded), then its version row. */
 async function applyOnlineMigration(
 	reserved: typeof sql,
 	record: MigrationRecord,
@@ -673,7 +687,11 @@ async function applyOnlineMigration(
 		`INSERT INTO "${versionTable}" (version, sha256, release) VALUES ($1, $2, $3) ON CONFLICT (version) DO NOTHING`,
 		[file, record.sha256, record.release],
 	);
-	console.log(`[migrations] applied ${file} (online)`);
+	console.log(
+		statements.length > 0
+			? `[migrations] applied ${file} (online)`
+			: `[migrations] recorded ${file} without running it — superseded by ${SUPERSEDED_BY_ONLINE[file]}`,
+	);
 }
 
 /** One online statement; an index build is checked VALID after it runs. */
@@ -683,7 +701,7 @@ async function runOnlineStatement(
 	statement: OnlineStatement,
 	run: OnlineRun,
 ): Promise<void> {
-	if (statement.kind === 'analyze') {
+	if (statement.kind === 'analyze' || statement.kind === 'drop_index') {
 		await reserved.unsafe(statement.sql, []);
 		return;
 	}

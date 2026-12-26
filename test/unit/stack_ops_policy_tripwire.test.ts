@@ -58,14 +58,27 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { readFileSync, statSync } from 'node:fs';
+import {
+	chmodSync,
+	cpSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, relative, resolve, sep } from 'node:path';
+import { CONFIG_CATALOG } from '../../src/config/catalog/index.ts';
+import { __test as preflight } from '../../src/core/install/host/stack/preflight.ts';
 import {
 	productImageServices,
 	shippedComposeStacks,
 	trackedComposeFiles,
 	trackedRepoFiles,
 } from '../helpers/deploy_artifact_corpus.ts';
+import { scratchRunEntries } from '../helpers/scratch_run_entries.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 const read = (rel: string): string => readFileSync(join(REPO_ROOT, rel), 'utf8');
@@ -73,6 +86,13 @@ const read = (rel: string): string => readFileSync(join(REPO_ROOT, rel), 'utf8')
 const STACKS = shippedComposeStacks();
 
 const WATCHDOG = 'scripts/ops/container_watchdog.sh';
+
+type ComposeServices = Record<string, { logging?: { options?: Record<string, string> } }>;
+
+/** Every service of a compose file, its anchors resolved. */
+function composeServices(stack: string): ComposeServices {
+	return (Bun.YAML.parse(read(stack)) as { services: ComposeServices }).services;
+}
 
 /** The `dedalo` service block of a compose file. */
 function dedaloService(stack: string): string {
@@ -156,20 +176,37 @@ describe('the shipped stacks keep the rules the engine states', () => {
 		).toEqual([]);
 	});
 
-	test('an access-logged stack caps its log driver', () => {
+	test('every service of a stack caps its container log (RDA-724 749)', () => {
 		for (const stack of STACKS) {
-			const source = read(stack);
-			if (!/DEDALO_ACCESS_LOG:\s*"true"/.test(source)) continue;
-			const service = dedaloService(stack);
+			const services = composeServices(stack);
+			expect(Object.keys(services)).toEqual(expect.arrayContaining(['dedalo', 'nginx']));
+			const uncapped = Object.entries(services)
+				.filter(([, { logging }]) => {
+					const options = logging?.options;
+					return options?.['max-size'] === undefined || options['max-file'] === undefined;
+				})
+				.map(([name]) => name);
 			expect(
-				service,
-				`${stack}: DEDALO_ACCESS_LOG is on and the log driver is uncapped. Docker's ` +
-					'json-file default is UNBOUNDED and writes under /var/lib/docker — the same ' +
-					'volume as the database.',
-			).toMatch(/logging:/);
-			expect(service).toMatch(/max-size:/);
-			expect(service).toMatch(/max-file:/);
+				uncapped,
+				`${stack}: no log cap. Docker's json-file default is UNBOUNDED and writes under ` +
+					'/var/lib/docker — the same volume as the database.',
+			).toEqual([]);
 		}
+	});
+
+	test('the container site logs only to the names the nginx image links to stdout/stderr (RDA-724)', () => {
+		// Any other path is a file in the container's writable layer: no rotation, no cap.
+		const linked = ['/var/log/nginx/access.log', '/var/log/nginx/error.log'];
+		for (const site of ['deploy/nginx.docker.conf', 'deploy/nginx.simple.conf']) {
+			const logs = [...read(site).matchAll(/^\s*(?:access|error)_log\s+([^;\s]+)/gm)].map(
+				(m) => m[1],
+			);
+			expect(
+				logs.filter((path) => path !== 'off' && !linked.includes(path as string)),
+				site,
+			).toEqual([]);
+		}
+		expect(read('deploy/nginx.docker.conf')).toContain('access_log /var/log/nginx/access.log;');
 	});
 
 	test("every shipped stack's engine probes /health, and the probe ACTS", () => {
@@ -406,6 +443,160 @@ describe('the shipped stacks keep the rules the engine states', () => {
 			).toMatch(/export DEDALO_BACKUP_EXPECTED_STORES="[^"]+"/);
 		}
 		expect(services, 'anti-vacuity: no stack backup service was found').toBeGreaterThan(1);
+	});
+
+	/**
+	 * RDA-1487. The loop and the probe of a stack's own backup service, RUN over a
+	 * scratch /backups and deploy/: what `docker compose ps` would say after one day.
+	 * The stub clock ends the loop at its second sleep, as a stop does.
+	 */
+	function backupServiceAfterOneRun(stack: string, step: 'real' | 'unreadable' | 'missing') {
+		const root = mkdtempSync(join(tmpdir(), 'dedalo_stack_backup_'));
+		try {
+			const backups = join(root, 'backups');
+			const [deploy, bin] = ['deploy', 'bin'].map((name) => join(root, name));
+			for (const dir of [deploy, backups, bin]) mkdirSync(dir as string);
+			const script = (path: string, body: string) =>
+				writeFileSync(path, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+			if (step !== 'missing')
+				cpSync(
+					join(REPO_ROOT, 'deploy/dedalo-backup-step.sh'),
+					join(deploy as string, 'dedalo-backup-step.sh'),
+				);
+			if (step === 'unreadable') chmodSync(join(deploy as string, 'dedalo-backup-step.sh'), 0);
+			for (const name of ['dedalo-db-backup.sh', 'dedalo-tree-backup.sh'])
+				script(join(deploy as string, name), 'exit 0');
+			script(
+				join(bin as string, 'sleep'),
+				`[ -e '${root}/slept' ] && kill -TERM "$PPID"; : > '${root}/slept'`,
+			);
+			const service = (
+				Bun.YAML.parse(read(stack)) as {
+					services: { backup: { entrypoint: string[]; healthcheck: { test: string[] } } };
+				}
+			).services.backup;
+			const here = (text: string | undefined) =>
+				(text ?? '')
+					.replaceAll('$$', '$')
+					.replaceAll('/opt/dedalo/master_dedalo/deploy', deploy as string)
+					.replaceAll('/tmp/dedalo-backup-status', join(root, 'status'))
+					.replaceAll('/backups', backups);
+			const env = {
+				PATH: `${bin}:/usr/bin:/bin`,
+				DEDALO_BACKUP_KEEP: '3',
+				DEDALO_BACKUP_STATE_DIR: backups,
+			};
+			const loop = Bun.spawnSync(['/bin/sh', '-c', here(service.entrypoint.at(-1))], {
+				env,
+				timeout: 20_000,
+			});
+			const probe = Bun.spawnSync(['/bin/sh', '-c', here(service.healthcheck.test.at(-1))], {
+				env,
+			});
+			return {
+				ended: loop.exitCode,
+				healthy: probe.exitCode === 0,
+				files: scratchRunEntries(backups),
+				said: loop.stderr.toString(),
+			};
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	}
+
+	test('a backup service whose scripts cannot start is UNHEALTHY and says why; one that ran is healthy (RDA-1487)', () => {
+		for (const stack of STACKS) {
+			const ran = backupServiceAfterOneRun(stack, 'real');
+			expect({ stack, ended: ran.ended, healthy: ran.healthy, files: ran.files }).toEqual({
+				stack,
+				ended: 0,
+				healthy: true,
+				files: ['LAST_OK'],
+			});
+			for (const step of ['unreadable', 'missing'] as const) {
+				const blind = backupServiceAfterOneRun(stack, step);
+				expect({ stack, step, healthy: blind.healthy, files: blind.files }).toEqual({
+					stack,
+					step,
+					healthy: false,
+					files: ['BACKUP_FAILED'],
+				});
+				expect(blind.said).toContain('cannot run deploy/dedalo-backup-step.sh');
+			}
+		}
+	});
+
+	test('the installer refuses a checkout whose backup scripts the container could not run (RDA-1487)', () => {
+		const { BACKUP_SCRIPTS, backupScriptProblems } = preflight;
+		// the census: the scripts each stack mounts into its backup service
+		for (const stack of STACKS) {
+			const mounted = [
+				...(serviceBlock(stack, 'backup') ?? '').matchAll(/- \.\/deploy\/([^:]+):/g),
+			];
+			expect({ stack, scripts: mounted.map((m) => m[1]).sort() }).toEqual({
+				stack,
+				scripts: [...BACKUP_SCRIPTS].sort(),
+			});
+		}
+		const checkout = mkdtempSync(join(tmpdir(), 'dedalo_stack_checkout_'));
+		try {
+			mkdirSync(join(checkout, 'deploy'));
+			const paths = BACKUP_SCRIPTS.map((name) => join(checkout, 'deploy', name));
+			for (const path of paths) writeFileSync(path, '');
+			const at = (mode: number) => {
+				for (const path of paths) chmodSync(path, mode);
+				return backupScriptProblems(checkout).join('\n');
+			};
+			expect(at(0o755)).toBe('');
+			for (const mode of [0o600, 0o644]) expect(at(mode)).toContain(`chmod a+rx ${paths[0]}`);
+			// 0700: open only when the checkout is the image account's own
+			expect(at(0o700) === '').toBe(process.getuid?.() === 1000);
+		} finally {
+			rmSync(checkout, { recursive: true, force: true });
+		}
+	});
+
+	test('the optional databases: the engine’s own database name, and a manual that names each password (RDA-1419)', () => {
+		const services = composeServices('docker-compose.yml') as unknown;
+		const { pgvector, postgres } = services as Record<
+			string,
+			{ environment: Record<string, string> }
+		>;
+		expect(pgvector?.environment.POSTGRES_DB).toBe(
+			`\${DEDALO_RAG_DB_NAME:-${CONFIG_CATALOG.RAG_DB_NAME?.default}}`,
+		);
+		expect(pgvector?.environment.POSTGRES_INITDB_ARGS).toBe(
+			postgres?.environment.POSTGRES_INITDB_ARGS,
+		);
+		// a variable that defaults to EMPTY has no working default: the operator must be told
+		const manual = read('docs/install/docker.md');
+		const compose = ['mariadb', 'pgvector'].map((name) => serviceBlock('docker-compose.yml', name));
+		const empty = [...compose.join('\n').matchAll(/\$\{(\w+):-\}/g)].map((m) => m[1] as string);
+		expect(empty.length).toBeGreaterThanOrEqual(2);
+		for (const key of empty) expect(manual, key).toMatch(new RegExp(`^${key}=`, 'm'));
+		// …and the service itself refuses a first start without it, naming the key (never
+		// `:?`: compose interpolates the services of inactive profiles too).
+		for (const name of ['mariadb', 'pgvector']) {
+			const service = services as Record<string, { entrypoint: string[] }>;
+			// a first start: no data directory (the CI image has a MariaDB of its own there)
+			const script = (service[name]?.entrypoint.at(-1) ?? '')
+				.replaceAll('$$', '$')
+				.replaceAll('/var/lib/mysql/', '/nonexistent/');
+			const start = Bun.spawnSync(['/bin/sh', '-c', script], {
+				env: { PATH: '/usr/bin:/bin', PGDATA: '/nonexistent' },
+			});
+			const said = start.stderr.toString();
+			expect({
+				name,
+				exit: start.exitCode,
+				named: empty.some((key) => said.includes(key)),
+			}).toEqual({
+				name,
+				exit: 1,
+				named: true,
+			});
+			expect(said).toContain('.dedalo.env');
+		}
 	});
 
 	test('census floor: the walk really found the shipped stacks', () => {

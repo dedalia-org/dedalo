@@ -1,6 +1,6 @@
 # tool_bibliography_acquisition
 
-Harvests journal article metadata from any OAI-PMH/OJS source via a pasted URL into Publication
+Harvests journal article metadata from an OJS journal, over OAI-PMH, via a pasted URL into Publication
 (`rsc205`) records, with an operator review step before anything is written, Series/Author
 resolution, a per-language abstract, and best-effort PDF import.
 
@@ -13,8 +13,8 @@ source that blocks automated retrieval; `commit_publications` creates one `rsc20
 publication, resolving/linking its Series (`rsc212`) and Authors (`rsc197`), and importing its PDF
 when one can be found.
 
-Use it to bulk-ingest a journal's articles — typically one issue's worth per run — from any source
-that speaks OAI-PMH (OJS journals, Persée, and similar repositories), reviewed and curated before any
+Use it to bulk-ingest a journal's articles — typically one issue's worth per run — from an OJS
+journal (the article ids are built in the OJS form), reviewed and curated before any
 record is created. For numismatic auction lots instead of journal articles, the sibling tool is
 [tool_numisdata_acquisition](tool_numisdata_acquisition.md) — same shape, different domain, no
 shared code.
@@ -26,7 +26,7 @@ Key behaviours to know:
 - **A publication already imported is skipped, not duplicated.** `commit_publications` matches each
   publication by a short, host-qualified form of its OAI identifier under a per-key advisory lock
   before creating it; re-committing the same batch reports the pre-existing `section_id` with
-  `skipped: true` and attempts nothing else for it.
+  `skipped: true` and attempts nothing else for it but its PDF, when it had none.
 - **This is one bounded set of articles per run, never a whole journal's history.** The pasted URL
   either names a single article, or is scanned for the real article links it carries (capped at 200
   found; `commit_publications` separately caps at 200 kept per batch) — the same "one auction's
@@ -56,7 +56,8 @@ Key behaviours to know:
 1. **`preview_url(context)`.** Reads `options.url`, matches it against the registered `ojs-oai`
    adapter (refusing with `request.invalid_options` if it isn't an OAI-PMH-capable URL), and calls
    `adapter.acquire(url, onProgress)` — `acquireArticleSet` either resolves a single article
-   directly or scans a listing page for real `article/view/<id>` links (capped at `MAX_ARTICLES`,
+   directly or scans a listing page for real `article/view/<id>` links (a bare `/oai` address, which
+   holds none, is refused by name; capped at `MAX_ARTICLES`,
    200, reporting the rest as `truncatedBy`), then fetches each article's own OAI-PMH `GetRecord`
    individually (reporting one `{article_id, error}` per failed article into `failures` — `error` is
    the whole error wire body, never a flattened message — rather than sinking the whole batch: one
@@ -71,9 +72,10 @@ Key behaviours to know:
 2. **`preview_html(context)`.** The fallback for a source that blocks automated retrieval (confirmed
    live: some OJS journal landing pages sit behind a Cloudflare challenge that returns a plain HTTP
    200, not a status code this tool's own fetch logic can key off). Takes `options.url` **and**
-   `options.html` — content the operator's own browser already retrieved (an OAI-PMH response, or
-   HTML), parsed in memory and never written to disk. Single-page only (no live fetch here to drive
-   `resumptionToken` pagination). Still validates the URL is `https://` even though nothing is
+   `options.html` — content the operator's own browser already retrieved: an OAI-PMH response
+   (`isOaiPmhDocument`; anything else, an HTML page included, is refused by name), parsed in memory and never written to disk. Single-page only (no live fetch here to drive
+   `resumptionToken` pagination): when the document's `resumptionToken` has text, the answer carries
+   it as `next_page_token` and the review screen tells the operator how to save the next page. Still validates the URL is `https://` even though nothing is
    fetched, and runs the same `findExistingSeries` lookup as `preview_url`. Bounded like the coin
    tool's: an `html` over `MAX_PREVIEW_HTML_BYTES` (20 MiB, UTF-8 — what `preview_url` would fetch
    at most) is refused with `request.invalid_options` before any parsing; the page is then
@@ -93,9 +95,10 @@ Key behaviours to know:
      their identifiers) and re-checks under it
      before creating — so two concurrent commits of the same article, or a commit and a concurrent
      import that carries the same Code, can't both miss the lookup and both create it;
-   - on create, writes the record's scalar fields (Code, Title, Pages, Publisher, Series number,
-     landing-page URL as a `component_iri` `{id, iri, title}` tuple, a semicolon-joined author-name
-     text field, the publication date as a `component_date` `start`-only write), links the
+   - on create, writes the record's scalar fields (Code, Title, Pages, Publisher, Series number
+     and issue, both read by `parseDcSourceCitation` from whole-word labels, landing-page URL as a `component_iri` `{id, iri, title}` tuple, a semicolon-joined author-name
+     text field, the publication date as a `component_date` `start`-only write holding only the
+     parts the source gives), links the
      Bibliographic-typology and Standard-number-type fields to **fixed, pre-known thesaurus terms**
      (never a dynamic lookup — "journal article" and "ISSN" are the only ones this tool ever
      recognizes) when the source's `dc:type`/ISSN values match, and writes the **Abstract** once per
@@ -115,18 +118,26 @@ Key behaviours to know:
      publication back and is reported as the item's `error`;
    - after commit, the only remaining step: best-effort imports the PDF bytes
      (`importDocumentForPublication` — see below), a media ingest that writes files a rollback
-     could not undo.
+     could not undo. One batch downloads at most `MAX_BATCH_PDFS` (50) files or
+     `MAX_BATCH_PDF_BYTES` (200 MB); past that the line's `document_error` is
+     `tool.unsupported_target` with `details.reason_key` `pdf_budget_spent`, or `pdf_not_reached` in a
+     run stopped before it. **A publication already imported** is skipped but for
+     its PDF (`missingDocument`): while the record's document is empty, a re-run fetches it, through
+     the write door and under the re-run's own bulk id. Those are asked for last, after every
+     publication of the batch is written.
 
    The Series/Author resolution and the PDF steps are independently best-effort: each error is
    captured into the per-publication result (`series_error`/`author_errors`/`document_error`, each
-   the error system's wire body, `toErrorBody(toDedaloError(error))`, never a raw exception's text)
+   a report issue, `errorBody(error)`: a registered body plus the `request_id` of its log line, never a raw exception's text)
    and the record is born without that link. A Series or Person created for a publication whose
    birth transaction then rolls back stays — a complete find-or-create record the next import
    reuses. The per-publication loop
    checks `context.signal?.aborted` at its top and breaks (setting `stopped: true`) rather than
    throwing. A Stop while a publication's authors are being resolved also ends the batch, **before**
    that publication's birth transaction: it is not in `results`, no record or Code is left, and the
-   next import commits it whole. Returns `{results, stopped, publications_total}`.
+   next import commits it whole. The loop has no time limit: a full
+   batch of `MAX_PUBLICATIONS` runs to its end, one publication at a time at the journal's own pace.
+   Returns `{results, stopped, publications_total, bulk_process_id}`.
 
 **The Abstract field (`rsc221`, a `component_text_area` — stores HTML).** Writing plain scraped text
 into it would make e.g. `"p < 0.05 &"` invalid markup the moment the record is opened, so every
@@ -136,8 +147,8 @@ variant the source carries (`abstractVariants`, one `{lang, text}` per `xml:lang
 `dc:description`) is written into **its own** data-lang slot rather than merged into whichever
 variant happened to be English-preferred. `planAbstractLangs`
 (`server/lib/domain/abstract_langs.ts`, pure) plans the slots against the install's own data
-languages — `installedDataLangs()` paired with the engine's ISO 639-1 map (`getAlpha2FromCode`,
-`src/core/resolve/lang_names.ts`), the same `{data, current}` shape `tool_import_rdf` plans with. A
+languages — `dataLangTags()` (`src/core/tools/data_lang_tags.ts`): each installed language with its
+ISO 639-1 code, or its three-letter code when it has none — the same `{data, current}` shape `tool_import_rdf` plans with. A
 region tag (`es-ES`, `en_US`) is normalised to its primary subtag; a 3-letter ISO 639-2/T code
 (`spa`) matches the installed `lg-<code>` directly. A variant whose language is unmappable or not
 installed is **skipped** (`language_not_installed`), and a second variant for an already-taken slot
@@ -232,9 +243,9 @@ possibly-resolved real tipo).
 
 | Action | Permission gate | Key options it reads | Returns |
 | --- | --- | --- | --- |
-| `preview_url` | declarative `permission: 'targets', minLevel: 1` on the fixed target `{section_tipo: 'rsc205'}` (never the client's own `options.section_tipo`) | `url` (required) | `{series, publications, series_status, partial_error, publications_truncated_by}` |
-| `preview_html` | same fixed-target gate, `minLevel: 1` | `url`, `html` (both required) | same shape as `preview_url` |
-| `commit_publications` | declarative `permission: 'targets', minLevel: 2` on `rsc205` + every component it writes (Code/Title/Pages/Abstract/Publisher/Series number/URL/author-name text/date/typology relation/standard-number fields/Series relation/Authorship relation/PDF URI/document) + `rsc197` (People) + its Surname/Given-name components + `rsc212` (Series) + its Name component | `publications` (required, `MAX_PUBLICATIONS`-capped) | `{results: CommitOnePublicationResult[], stopped, publications_total}` |
+| `preview_url` | declarative `permission: 'targets', minLevel: 1` on the fixed target `{section_tipo: 'rsc205'}` (never the client's own `options.section_tipo`) | `url` (required) | `{series, publications, series_status, article_failures, publications_truncated_by}` |
+| `preview_html` | same fixed-target gate, `minLevel: 1` | `url`, `html` (both required) | same shape as `preview_url` without `article_failures`; plus `next_page_token` when the file is one page of a longer list |
+| `commit_publications` | declarative `permission: 'targets', minLevel: 2` on `rsc205` + every component it writes (Code/Title/Pages/Abstract/Publisher/Series number/Issue/URL/author-name text/date/typology relation/standard-number fields/Series relation/Authorship relation/PDF URI/document) + `rsc197` (People) + its Surname/Given-name components + `rsc212` (Series) + its Name component | `publications` (required, `MAX_PUBLICATIONS`-capped) | `{results: CommitOnePublicationResult[], stopped, publications_total, bulk_process_id}` |
 
 **`CommitOnePublicationResult`** (one entry per publication in `commit_publications`' `results`):
 
@@ -242,14 +253,14 @@ possibly-resolved real tipo).
 | --- | --- |
 | `publication_identifier` | The source's own OAI identifier, echoed back for the client's summary line. |
 | `section_id` | `null` only when the whole publication failed before anything was created (its transaction rolled back); `error` names why. |
-| `skipped` | `true` when an `rsc205` record with this Code already existed — nothing else was attempted. |
+| `skipped` | `true` when an `rsc205` record with this Code already existed — nothing else was attempted but its PDF, when it had none. |
 | `fields_written` | Component tipos actually written on the record. |
-| `abstract_skipped` | Abstract variants NOT written, each `{lang, reason}`: `language_not_installed` (unmappable or not a declared data language) or `duplicate_language` (an earlier variant already took the slot). |
+| `abstract_skipped` | Abstract variants NOT written, each `{lang, reason}`: `language_not_installed` (unmappable or not a declared data language), `duplicate_language` (an earlier variant already took the slot) or `over_limit` (past the 20 variants planned per publication, `MAX_ABSTRACT_VARIANTS`). |
 | `series_section_id` / `series_created` / `series_error` | The resolved Series, whether it was newly created, or why linking it failed. |
 | `author_section_ids` / `author_errors` | The resolved Person records linked as authors, and why the others were not. At most 100 authors of one publication are looked up and linked (`MAX_AUTHORS_PER_PUBLICATION`): past that, every name still goes into the author-name text and one `tool.too_many_items` entry gives `details.count` and `details.limit`. |
-| `document_imported` / `document_error` | Whether the PDF was imported, or why it wasn't. |
+| `document_imported` / `document_error` | Whether the PDF was imported, or why it wasn't. `resource.conflict`: the record held a document by the time the download ended (asked under the component claim, `IngestInput.beforeMove`), and that one is kept. |
 
-Each `*_error` field is the error system's wire body (`toErrorBody(toDedaloError(error))`) — never a
+Each `*_error` field is a report issue (`toolErrorBody`: a registered body plus `request_id`) — never a
 raw exception's own text, which could carry tipos, ids and driver text to the client.
 
 ## How it is registered & surfaced
@@ -257,7 +268,7 @@ raw exception's own text, which could carry tipos, ids and driver text to the cl
 `tools/tool_bibliography_acquisition/register.json` is a hand-authored flat registration (not a
 column-keyed matrix dump like the older in-repo tools):
 
-- `name`: `tool_bibliography_acquisition`, `version`: `1.0.0`, `label`: "Import from journal URL"
+- `name`: `tool_bibliography_acquisition`, `version`: `1.0.1`, `label`: "Import from journal URL"
   (`lg-eng`).
 - `affected_models`: `["section"]`, `show_in_component`: `true`, `active`: `true`.
 - `properties`: `{"open_as": "modal"}` — opens inline as a modal, not a separate window.

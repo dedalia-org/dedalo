@@ -28,6 +28,7 @@
  *      mark sessions a dead process left 'running' as interrupted and commit their owed
  *      work as a recovery point (sessions/manager.ts sweepOnBoot). AFTER the reconciliation:
  *      the recovery commit runs git as the site's identity, which must be proved idle first.
+ *      Then remove the copies a stopped promote left in a webspace (build/publish.ts).
  *   4. LISTEN — only now may a request start anything.
  *
  * It exists as its own module because `index.ts` is the process entry (top-level await, a
@@ -70,6 +71,8 @@ export interface DaemonBootDeps {
   readonly policy: () => ConfinementPolicy;
   readonly preflight: () => void | Promise<void>;
   readonly sweepOnBoot: () => Promise<void>;
+  /** The copies a stopped promote left (build/publish.ts); absent in a gate that does not state it. */
+  readonly sweepUnfinishedPromotes?: () => Promise<void>;
   readonly listen: () => void | Promise<void>;
   /** Where `listen` will bind — the claim asks whether something already answers there. */
   readonly listenTarget: () => ListenTarget;
@@ -183,6 +186,11 @@ export function daemonBootSteps(deps: DaemonBootDeps): BootSteps {
         await deps.sweepOnBoot();
       } catch (error) {
         report('[boot] session sweep failed:', error);
+      }
+      try {
+        await deps.sweepUnfinishedPromotes?.();
+      } catch (error) {
+        report('[boot] the sweep of unfinished publishes failed:', error);
       }
     },
     listen: deps.listen,

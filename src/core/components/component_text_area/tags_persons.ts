@@ -38,7 +38,7 @@ import { canonicalizeStoredSectionId } from '../../concepts/section_id.ts';
 import type { MatrixRecord } from '../../db/matrix.ts';
 import { readMatrixRecord } from '../../db/matrix.ts';
 import { termByTipo } from '../../ontology/labels.ts';
-import { getMatrixTableFromTipo, getModelByTipo } from '../../ontology/resolver.ts';
+import { findRecordTable, getModelByTipo } from '../../ontology/resolver.ts';
 import { readComponentItems } from '../../resolve/component_data.ts';
 import { currentApplicationLang, currentDataLang } from '../../resolve/request_lang.ts';
 import { doorComponentAllowed, type ReadDoorScope } from '../../security/read_door.ts';
@@ -169,7 +169,7 @@ export async function getTagPersonLabel(locator: {
 		// Legacy pair (see module doc) — name first, like PHP composed it.
 		let name = '';
 		let surname = '';
-		const table = await getMatrixTableFromTipo(locator.section_tipo);
+		const table = await findRecordTable(locator.section_tipo);
 		if (table !== null) {
 			const record = await readMatrixRecord(
 				table,
@@ -363,7 +363,7 @@ async function ownerRecord(
 	hostRecord: MatrixRecord | null,
 ): Promise<MatrixRecord | null> {
 	if (hostRecord !== null && addressKey(owner) === hostKey) return hostRecord;
-	const table = await getMatrixTableFromTipo(owner.section_tipo);
+	const table = await findRecordTable(owner.section_tipo);
 	if (table === null) return null;
 	return readMatrixRecord(table, owner.section_tipo, Number(owner.section_id));
 }

@@ -9,7 +9,9 @@
  */
 
 import { ddDateToUnixSeconds } from '../../core/concepts/dd_date_time.ts';
-import type { ItemParserFn, ParserItem } from './types.ts';
+import { slotKeyOf } from './lang_views.ts';
+import { sharedReadPath } from './record_rows.ts';
+import type { ItemParserFn, ParserContext, ParserItem, PeriodWords } from './types.ts';
 
 /** One date component bag as stored inside a dd_date value. */
 interface DdDatePart {
@@ -19,6 +21,86 @@ interface DdDatePart {
 	hour?: number;
 	minute?: number;
 	second?: number;
+}
+
+// ---------------------------------------------------------------------------
+// positions — what `keys` counts
+// ---------------------------------------------------------------------------
+
+/** One component's dates in one record: `positions[n]` holds the values of its n-th date. */
+interface DateList {
+	item: ParserItem;
+	positions: unknown[][];
+	/** `entryIndex` of the last date taken. */
+	last: number;
+}
+
+const asList = (value: unknown): unknown[] => (Array.isArray(value) ? value : [value]);
+
+/** The list a stamped date continues: one of the same source whose last date was stored before it. */
+function continuedBy(open: DateList | undefined, entryIndex: number): DateList | null {
+	return open !== undefined && open.last < entryIndex ? open : null;
+}
+
+/**
+ * The items as date lists. The resolver emits ONE item per stored date, stamped with its stored
+ * position (`entryIndex`): the stamps of one source (component, record, language) rise, and one that
+ * does not rise opens another list. An item without a stamp is a list itself, its elements the dates.
+ *
+ * The stamp only ORDERS the dates. A date's position is its place among the dates that are LEFT, so
+ * no step that drops one (select_properties, get_first, get_tail) has to renumber the others: read
+ * as the position itself, a record whose first date had no start published nothing (RDF-36). Read
+ * inside one item alone, every date had position 0 (RDA-880).
+ */
+function dateListsOf(items: readonly ParserItem[]): DateList[] {
+	const lists: DateList[] = [];
+	const openBySource = new Map<string, DateList>();
+	for (const item of items) {
+		const { entryIndex } = item;
+		if (entryIndex === undefined) {
+			lists.push({ item, positions: asList(item.value).map((value) => [value]), last: 0 });
+			continue;
+		}
+		const source = `${slotKeyOf(item)}\u0000${item.lang ?? ''}`;
+		let list = continuedBy(openBySource.get(source), entryIndex);
+		if (list === null) {
+			list = { item, positions: [], last: entryIndex };
+			lists.push(list);
+			openBySource.set(source, list);
+		}
+		list.positions.push(asList(item.value));
+		list.last = entryIndex;
+	}
+	return lists;
+}
+
+/** One item per list, holding the values at the wanted positions. */
+function pickPositions(items: readonly ParserItem[], keys: readonly number[]): ParserItem[] {
+	return dateListsOf(items).flatMap(({ item, positions }) => {
+		const value = keys.flatMap((key) => positions[key] ?? []).filter((v) => v !== undefined);
+		const { entryIndex: _picked, ...rest } = item;
+		return value.length > 0 ? [{ ...rest, value }] : [];
+	});
+}
+
+/** A selected date part with its missing month/day as 0 (SQL shape); the input is never mutated. */
+function zeroPadded(part: unknown): unknown {
+	if (!part || typeof part !== 'object') return part;
+	const { month, day } = part as DdDatePart;
+	return { ...part, month: month ?? 0, day: day ?? 0 };
+}
+
+const padAll = (items: ParserItem[]): ParserItem[] =>
+	items.map((item) => ({ ...item, value: asList(item.value).map(zeroPadded) }));
+
+/** Whole dates at the wanted positions → their selected parts, padded (string_date, unix_timestamp). */
+function selectStoredParts(
+	items: readonly ParserItem[],
+	options: Record<string, unknown>,
+	ctx: ParserContext,
+): ParserItem[] {
+	const picked = pickPositions(items, (options.keys as number[]) ?? [0]);
+	return padAll(selectProperties(picked, options, ctx) ?? []);
 }
 
 // ---------------------------------------------------------------------------
@@ -60,40 +142,14 @@ export const selectProperties: ItemParserFn = (items, options) => {
 // ---------------------------------------------------------------------------
 
 /**
- * Picks array elements by index (default [0]) and pads missing month/day
- * with 0 for SQL date compatibility. Copies each part before padding —
- * unlike the oracle, the input IR is never mutated.
+ * Picks a component's dates by position (default [0]), counted among the dates the
+ * steps before left, and pads missing month/day with 0 for SQL date compatibility.
+ * Copies each part before padding — unlike the oracle, the input IR is never mutated.
  */
 export const selectKeys: ItemParserFn = (items, options) => {
 	if (!items || items.length === 0) return null;
 
-	const keys = (options.keys as number[]) ?? [0];
-	const result: ParserItem[] = [];
-
-	for (const item of items) {
-		const val = item.value;
-		const values = Array.isArray(val) ? val : [val];
-
-		const selected: unknown[] = [];
-		for (const keyIndex of keys) {
-			if (keyIndex >= values.length || values[keyIndex] === undefined) continue;
-			const datePart = values[keyIndex];
-
-			if (datePart && typeof datePart === 'object') {
-				const padded = { ...(datePart as DdDatePart) };
-				if (padded.month === undefined || padded.month === null) padded.month = 0;
-				if (padded.day === undefined || padded.day === null) padded.day = 0;
-				selected.push(padded);
-			} else {
-				selected.push(datePart);
-			}
-		}
-
-		if (selected.length > 0) {
-			result.push({ ...item, value: selected });
-		}
-	}
-
+	const result = padAll(pickPositions(items, (options.keys as number[]) ?? [0]));
 	return result.length > 0 ? result : null;
 };
 
@@ -142,14 +198,14 @@ export const formatStringDate: ItemParserFn = (items, options) => {
 	if (result.length > 1) {
 		const first = result[0] as ParserItem;
 		const combined = result.map((r) => r.value).join(recordsSeparator);
-		return [{ ...first, value: combined }];
+		return [{ ...first, ...sharedReadPath(result), value: combined }];
 	}
 
 	return result.length > 0 ? result : null;
 };
 
 // ---------------------------------------------------------------------------
-// string_date — select_properties → select_keys → format_string_date
+// string_date — the stored dates `keys` names, their `select` parts, formatted
 // ---------------------------------------------------------------------------
 
 /** The chained convenience parser with oracle defaults merged in. */
@@ -165,15 +221,11 @@ export const stringDate: ItemParserFn = (items, options, ctx) => {
 		...options,
 	};
 
-	let result = selectProperties(items, mergedOptions, ctx);
-	result = result === null ? null : selectKeys(result, mergedOptions, ctx);
-	result = result === null ? null : formatStringDate(result, mergedOptions, ctx);
-
-	return result;
+	return formatStringDate(selectStoredParts(items, mergedOptions, ctx), mergedOptions, ctx);
 };
 
 // ---------------------------------------------------------------------------
-// unix_timestamp — select_properties → select_keys → epoch seconds
+// unix_timestamp — the stored dates `keys` names, their `select` parts, as epoch seconds
 // ---------------------------------------------------------------------------
 
 /** Converts the selected dd_date part to a Unix timestamp (int seconds). */
@@ -186,12 +238,8 @@ export const unixTimestamp: ItemParserFn = (items, options, ctx) => {
 		...options,
 	};
 
-	let result = selectProperties(items, mergedOptions, ctx);
-	result = result === null ? null : selectKeys(result, mergedOptions, ctx);
-	if (!result || result.length === 0) return null;
-
 	const finalResult: ParserItem[] = [];
-	for (const item of result) {
+	for (const item of selectStoredParts(items, mergedOptions, ctx)) {
 		const val = item.value;
 		const values = Array.isArray(val) ? val : [val];
 		for (const datePart of values) {
@@ -258,13 +306,11 @@ export const dateDefault: ItemParserFn = (items, options, ctx) => {
 
 					// One item per configured output lang (localized unit labels)
 					for (const targetLang of ctx.langs) {
+						const words = periodWords(targetLang, ctx);
 						const parts: string[] = [];
-						if (period.year !== undefined)
-							parts.push(`${period.year} ${getLabel('years', targetLang)}`);
-						if (period.month !== undefined)
-							parts.push(`${period.month} ${getLabel('months', targetLang)}`);
-						if (period.day !== undefined)
-							parts.push(`${period.day} ${getLabel('days', targetLang)}`);
+						if (period.year !== undefined) parts.push(`${period.year} ${words.years}`);
+						if (period.month !== undefined) parts.push(`${period.month} ${words.months}`);
+						if (period.day !== undefined) parts.push(`${period.day} ${words.days}`);
 						if (parts.length > 0) {
 							arPeriodItems.push({ ...item, lang: targetLang, value: [parts.join(' ')] });
 						}
@@ -290,61 +336,23 @@ export const dateDefault: ItemParserFn = (items, options, ctx) => {
 // Helpers
 // ---------------------------------------------------------------------------
 
-/** Localized period unit labels (oracle mirror of PHP label::get_label). */
-function getLabel(key: 'years' | 'months' | 'days', lang: string): string {
-	const langCodeMap: Record<string, string> = {
-		'lg-eng': 'en',
-		'lg-spa': 'es',
-		'lg-cat': 'ca',
-		'lg-fra': 'fr',
-		'lg-deu': 'de',
-		'lg-por': 'pt',
-		'lg-ita': 'it',
-		'lg-nob': 'no',
-		'lg-swe': 'sv',
-		'lg-nld': 'nl',
-	};
-	const short = langCodeMap[lang] ?? lang;
+/**
+ * Period words for the languages that ship NO label catalog (src/core/labels/catalog/) — the
+ * catalogs answer first (ctx.periodWords), so this list only shrinks: a language that gains a
+ * catalog leaves it (gate: diffusion_parsers › period words). `lg-eng` is the last fallback.
+ */
+const UNCATALOGUED_PERIOD_WORDS: Readonly<Record<string, PeriodWords>> = {
+	'lg-glg': { years: 'anos', months: 'meses', days: 'días' },
+	'lg-nld': { years: 'jaar', months: 'maanden', days: 'dagen' },
+	'lg-nob': { years: 'år', months: 'mnd', days: 'dager' },
+	'lg-swe': { years: 'år', months: 'mån', days: 'dagar' },
+};
 
-	const labels: Record<string, Record<string, string>> = {
-		years: {
-			en: 'years',
-			es: 'años',
-			ca: 'anys',
-			fr: 'ans',
-			de: 'Jahre',
-			pt: 'anos',
-			it: 'anni',
-			no: 'år',
-			sv: 'år',
-			nl: 'jaar',
-		},
-		months: {
-			en: 'months',
-			es: 'meses',
-			ca: 'mesos',
-			fr: 'mois',
-			de: 'Monate',
-			pt: 'meses',
-			it: 'mesi',
-			no: 'mnd',
-			sv: 'mån',
-			nl: 'maanden',
-		},
-		days: {
-			en: 'days',
-			es: 'días',
-			ca: 'dies',
-			fr: 'jours',
-			de: 'Tage',
-			pt: 'dias',
-			it: 'giorni',
-			no: 'dager',
-			sv: 'dagar',
-			nl: 'dagen',
-		},
-	};
-	return labels[key]?.[short] ?? labels[key]?.en ?? key;
+const ENGLISH_PERIOD_WORDS: PeriodWords = { years: 'years', months: 'months', days: 'days' };
+
+/** One language's period words (oracle: label::get_label). */
+function periodWords(lang: string, ctx: ParserContext): PeriodWords {
+	return ctx.periodWords?.get(lang) ?? UNCATALOGUED_PERIOD_WORDS[lang] ?? ENGLISH_PERIOD_WORDS;
 }
 
 /**
@@ -386,3 +394,6 @@ export function formatDdDate(datePart: DdDatePart, pattern: string): string {
 export function ddDateToUnix(datePart: DdDatePart): number {
 	return ddDateToUnixSeconds(datePart);
 }
+
+/** Reached by the gates only (engineering/CONVENTIONS.md §3). */
+export const __test = { UNCATALOGUED_PERIOD_WORDS };

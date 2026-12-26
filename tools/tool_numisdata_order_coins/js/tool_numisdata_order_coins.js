@@ -43,6 +43,7 @@
 	import {event_manager} from '../../../core/common/js/event_manager.js'
 	import {get_instance} from '../../../core/common/js/instances.js'
 	import {tool_common} from '../../../core/tools_common/js/tool_common.js'
+	import {coin_inputs, keep_coin_status, set_coin_tick} from './coin_ticks.js'
 	import {bind_ordered_coins_drop, render_tool_numisdata_order_coins } from './render_tool_numisdata_order_coins.js'
 
 
@@ -281,8 +282,8 @@ tool_numisdata_order_coins.prototype.assign_element = function(options){
 * the equivalence (copy) relations on the originals.
 *
 * This method is triggered by the "Set Original / Copy" header button.  It receives
-* two arrays of checked radio-button DOM nodes from the left-panel mosaic and writes
-* the correct discard-status values to the numisdata157 component of each affected
+* the coins ticked in the left-panel mosaic (coin_ticks.js ticked_coins: a tile the row
+* window has released is ticked all the same, RDA-1065) and writes the correct discard-status values to the numisdata157 component of each affected
 * coin section.  It also wires up the numisdata55 (equivalents) relation on every
 * original so that the system knows which copies correspond to which originals.
 *
@@ -290,26 +291,27 @@ tool_numisdata_order_coins.prototype.assign_element = function(options){
 *   - numisdata157 (discard/status component): 'update' action; value =
 *       {section_id: '1', section_tipo: 'numisdata341'}
 *       (section_id '1' in numisdata341 = "original" code value)
-*   - numisdata55 (component_relation_related, equivalents): 'set_data' action; value =
-*       array of {section_id, section_tipo} locators for every copy in `ar_copies`.
+*   - numisdata55 (component_relation_related, equivalents): one 'insert' per copy in
+*       `ar_copies`, value = its {section_id, section_tipo} locator. The links already
+*       stored stay; with no copy ticked nothing is written here.
 *
 * Data written per COPY coin:
 *   - numisdata157: 'update' action; value =
 *       {section_id: '2', section_tipo: 'numisdata341'}
 *       (section_id '2' in numisdata341 = "copy" code value)
 *
-* After writing, the radio node is unchecked and its sibling label shows EXACTLY
-* the stored status ('label_original' or 'label_copy', the other one removed —
-* mark_coin_status, RCY-307) for visual feedback.
+* After writing, the coin is ticked no more and a stored status is kept in the portal's
+* datum, which every tile built later reads (a sort showed the old status again,
+* RDA-1184); the tile on screen shows EXACTLY that status ('label_original' or
+* 'label_copy', the other one removed — mark_coin_status, RCY-307).
 *
 * (!) `discard_context` is read once from `self.coins.datum.context`; each coin's
 *     instance is built WITH its data (autoload) and every write is awaited.
 *
 * @param {Object} options
-* @param {Array}  options.ar_original - Checked input[type=radio].input_original nodes
-*     from the left-panel mosaic; each must carry a `.section_id` property.
-* @param {Array}  options.ar_copies   - Checked input[type=radio].input_copy nodes
-*     from the left-panel mosaic; each must carry a `.section_id` property.
+* @param {Array}  options.ar_original - the coins to store as originals, [{section_id}]
+*     (a radio of the mosaic is one too: its own tile then shows the result).
+* @param {Array}  options.ar_copies   - the coins to store as copies, [{section_id}].
 * @returns {Promise<{ok:boolean, failed:Array}>} ok false when any coin's write was
 *     refused or failed; `failed` lists those coins' section_id (RCX-172).
 */
@@ -359,49 +361,69 @@ tool_numisdata_order_coins.prototype.set_original_copy = async function(options)
 			failed.push(section_id)
 			return false
 		}
+		keep_coin_status(self.coins, section_id, discard_context, {section_id: status, section_tipo: ORDER_COINS_TIPOS.discard_list})
 		return true
+	}
+
+	/**
+	* RESET_TILE
+	* The coin is ticked no more; the tile it has now shows the status, when it was stored.
+	*/
+	const reset_tile = (coin, status, stored) => {
+		set_coin_tick(self.coins, coin.section_id, null)
+		const inputs = coin_inputs(self.coins, coin.section_id) ?? coin.status_inputs
+		if (!inputs) {
+			return
+		}
+		inputs[status].checked = false
+		if (stored) {
+			mark_coin_status(inputs[status], status)
+		}
+	}
+
+	/**
+	* LINK_COPIES
+	* Adds the ticked copies to the equivalents of one original, one 'insert' per copy.
+	* ADDED, never a replace: the mosaic does not show the stored links, so a 'set_data'
+	* of the ticked ones erased links the curator could not see (RDA-875). The save door
+	* leaves out a copy already linked.
+	* @param {string|number} section_id - the original coin
+	* @returns {Promise<boolean>} false when the write was refused or skipped
+	*/
+	const link_copies = async (section_id) => {
+		const equivalents_instance = await get_instance({
+			model			: 'component_relation_related',
+			mode			: 'edit',
+			tipo			: ORDER_COINS_TIPOS.equivalents,
+			section_tipo	: discard_context.section_tipo,
+			section_id		: section_id,
+			lang			: 'lg-nolan',
+			section_lang	: discard_context.section_lang,
+			type			: discard_context.type
+		})
+		await equivalents_instance.build(true)
+		const response = await equivalents_instance.change_value({
+			changed_data	: ar_copies.map((el) => ({
+				action	: 'insert',
+				value	: {section_id: el.section_id, section_tipo: discard_context.section_tipo}
+			})),
+			refresh			: false
+		})
+		return !request_failed(response) && !request_skipped(response)
 	}
 
 	const ar_original_len	= ar_original.length
 	for (let i = ar_original_len - 1; i >= 0; i--) {
-		const original_node		= ar_original[i]
-		const section_id		= original_node.section_id
+		const section_id = ar_original[i].section_id
 
 		// discard
 			const stored = await set_discard(section_id, '1')
 
-		// reset node
-			original_node.checked = false
-			if (stored) {
-				mark_coin_status(original_node, 'original')
-			}
+		// reset tile
+			reset_tile(ar_original[i], 'original', stored)
 
-		// equivalents
-			const equivalents_instance	= await get_instance({
-				model			: 'component_relation_related',
-				mode			: 'edit',
-				tipo			: ORDER_COINS_TIPOS.equivalents,
-				section_tipo	: discard_context.section_tipo,
-				section_id		: section_id,
-				lang			: 'lg-nolan',
-				section_lang	: discard_context.section_lang,
-				type			: discard_context.type,
-
-			})
-			await equivalents_instance.build(true)
-			// build copy locators from the copy-node array using the coins section_tipo
-			const copy_values = ar_copies.map((el) =>
-				({section_id:el.section_id, section_tipo: discard_context.section_tipo})
-			)
-			// change_value (save data)
-			const equivalents_response = await equivalents_instance.change_value({
-				changed_data	: [{
-					action	: 'set_data',
-					value	: copy_values
-				}],
-				refresh			: false
-			})
-			if (request_failed(equivalents_response) || request_skipped(equivalents_response)) {
+		// equivalents. No copy ticked: only the status is asked for, the links stay
+			if (ar_copies.length>0 && !(await link_copies(section_id))) {
 				failed.push(section_id)
 			}
 	}//end for (let i = ar_original_len - 1; i >= 0; i--)
@@ -409,17 +431,11 @@ tool_numisdata_order_coins.prototype.set_original_copy = async function(options)
 
 	const ar_copies_len	= ar_copies.length
 	for (let i = ar_copies_len - 1; i >= 0; i--) {
-		const copy_node		= ar_copies[i]
-		const section_id	= copy_node.section_id
-
 		// discard
-			const stored = await set_discard(section_id, '2')
+			const stored = await set_discard(ar_copies[i].section_id, '2')
 
-		// reset node
-			copy_node.checked = false
-			if (stored) {
-				mark_coin_status(copy_node, 'copy')
-			}
+		// reset tile
+			reset_tile(ar_copies[i], 'copy', stored)
 	}//end for (let i = ar_copies_len - 1; i >= 0; i--)
 
 	return {

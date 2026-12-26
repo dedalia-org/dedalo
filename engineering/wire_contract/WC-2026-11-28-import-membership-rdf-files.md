@@ -42,3 +42,6 @@
   in-memory external ontology, is red under either prune reverted to the target check alone). `rdf_import_execute_native` scratch portals `zzrdfcap1-3` moved from orphans to
   box-parked under `test34` (members, outside test3's edit form). No parity fixture reads these
   doors; no fixture change, no re-harvest.
+- **Addendum 2026-12-24 (WC-2026-12-20-import-refusals-public):** the `import_files` refusal of a
+  whole request is thrown as `request.invalid`, not `request.invalid_data`. The RDF report line keeps
+  `request.invalid_data`.

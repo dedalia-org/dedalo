@@ -14,7 +14,15 @@
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parse } from '@babel/parser';
@@ -235,6 +243,48 @@ describe("the writable roots: a configured path outside the unit's roots refuses
 		).toEqual(['HOME /home/ded_zzisb2']);
 	});
 
+	test('a media folder linked to a volume outside the roots refuses the boot; one linked inside them does not (RDA-897)', () => {
+		const at = join(realpathSync(SCRATCH), 'rda897');
+		const [home, volume] = [join(at, 'home'), join(at, 'volume')];
+		const media = join(home, 'media');
+		for (const dir of [join(media, 'image'), join(home, 'spare/av'), join(volume, 'av')])
+			mkdirSync(dir, { recursive: true });
+		writeFileSync(join(volume, 'note.txt'), '');
+		const roots = (list: string[]) =>
+			file('rda897.json', manifest({ read_write_paths: list, planned: { MEDIA_PATH: media } }));
+		const refusal = (root = media, list = [home]) =>
+			writableRootsRefusal(roots(list), [
+				{ label: 'MEDIA_PATH', path: root, key: 'MEDIA_PATH', value: root },
+			]);
+
+		// inside the roots, dangling, and a link to a file: nothing the unit would refuse as a folder
+		symlinkSync(join(home, 'spare/av'), join(media, 'av'));
+		symlinkSync(join(volume, 'gone'), join(media, 'dangling'));
+		symlinkSync(join(volume, 'note.txt'), join(media, 'note.txt'));
+		expect(refusal()).toBeNull();
+		// a root that is itself reached through a link: the unit opens its real place
+		symlinkSync(home, join(at, 'home_link'));
+		expect(refusal(join(at, 'home_link/media'), [join(at, 'home_link')])).toBeNull();
+
+		// outside: named with its target and the one remedy that works
+		rmSync(join(media, 'av'));
+		symlinkSync(join(volume, 'av'), join(media, 'av'));
+		const linked = refusal();
+		expect(linked).toContain(`MEDIA_PATH/av (a symbolic link to ${join(volume, 'av')})`);
+		expect(linked).toContain(
+			`Replace the link with a mount of that volume at ${join(media, 'av')}`,
+		);
+		expect(linked).not.toContain('in .env');
+		expect(linked).not.toContain('--refresh-units');
+		expect(linked).not.toContain('note.txt');
+
+		// the media root itself
+		symlinkSync(volume, join(home, 'media_link'));
+		expect(refusal(join(home, 'media_link'))).toContain(
+			`MEDIA_PATH (a symbolic link to ${volume})`,
+		);
+	});
+
 	test('a manifest that is named but missing, not JSON, or malformed → refused (fail closed), naming the re-render script', () => {
 		const missing = writableRootsRefusal(join(SCRATCH, 'no_such_manifest.json'), inside);
 		expect(missing).toMatch(/cannot be read \(ENOENT\)/);
@@ -359,8 +409,34 @@ describe('RCD-33: the writable-roots refusal names a remedy that fixes the cause
 			[...base, media(PLANNED.MEDIA_PATH)],
 		) as string;
 		expect(refusal).toContain(`MEDIA_PATH ${PLANNED.MEDIA_PATH} lies outside`);
-		expect(refusal).toContain(`re-render them as root — ${OFFERED}`);
+		expect(refusal).toContain(`re-render the units as root — ${OFFERED}`);
 		expect(refusal).not.toContain('in .env again');
+	});
+
+	test('an instance installed by hand is sent to the manual page, never to the verb that refuses it', () => {
+		const uncovered = { read_write_paths: ['/home/ded_rcdi33', '/run/dedalo-rcdi33', '/tmp'] };
+		const { planned: _dropped, ...legacy } = JSON.parse(
+			manifestText({ stamp: 'manual' }),
+		) as Record<string, unknown>;
+		const refusals = [
+			writableRootsRefusal(
+				file('manual_stale.json', manifestText({ stamp: 'manual', ...uncovered })),
+				[...base, media(PLANNED.MEDIA_PATH)],
+			),
+			writableRootsRefusal(file('manual_legacy.json', JSON.stringify(legacy)), [
+				...base,
+				media('/data/m'),
+			]),
+		];
+		for (const refusal of refusals) {
+			expect(refusal).toContain('docs/install/manual_install.md#manual-host_units');
+			expect(refusal).toContain('`systemctl daemon-reload`');
+			expect(refusal).not.toContain('--refresh-units');
+		}
+		// a manifest nobody can read hides which kind it is: both remedies are named
+		const unreadable = writableRootsRefusal(file('manual_bad.json', '{'), base);
+		expect(unreadable).toContain('--refresh-units');
+		expect(unreadable).toContain('docs/install/manual_install.md#manual-host_units');
 	});
 
 	test('an unplanned path (an export dir moved): move it under a listed root; the re-render is said NOT to open it', () => {

@@ -360,7 +360,7 @@ describe('a 3D viewer does not outlive its record', () => {
 			/new Promise\(\s*async/,
 		);
 		expect(reset).toMatch(/const reset_instance = async function/);
-		expect(reset).toMatch(/Promise\.all\(ar_promises\)/);
+		expect(reset).toMatch(/await Promise\.all\(.*\.map\(reset_instance\)\)/);
 	});
 });
 

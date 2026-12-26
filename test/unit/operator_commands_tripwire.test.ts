@@ -84,13 +84,15 @@ import {
 	UNIT_TEMPLATES,
 } from '../../src/core/install/host/systemd/render.ts';
 import { DEFAULT_BODY_CAPS } from '../../src/core/install/host/web/body_limits.ts';
-import { buildInstallPlan } from '../../src/core/install/install_plan.ts';
+import { buildInstallPlan, INSTALL_CLI_FLAGS } from '../../src/core/install/install_plan.ts';
 import { systemdUnitNames } from '../helpers/deploy_artifact_corpus.ts';
+import { engineServerFiles, parseProgram, scriptTreeFiles } from '../helpers/door_census.ts';
 import {
 	mergedUnit,
 	productionPlanCtx,
 	systemdWords,
 	unitEnvironment,
+	unitRunsAsRoot,
 } from '../helpers/install_host_scratch.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
@@ -411,9 +413,6 @@ describe('every daemon environment key an operator page names is one the daemon 
 	 * is as much a lie as a missing one.
 	 */
 	const NOT_A_DAEMON_KEY: Readonly<Record<string, string>> = Object.freeze({
-		OPENAI_API_KEY:
-			"a THIRD-PARTY variable, forwarded to the OpenCode child inside OPENCODE_ENV's contents; the daemon never reads it",
-		OPENAI_BASE_URL: 'the same — the endpoint a local model answers on, forwarded, not read',
 		CREDENTIALS_DIRECTORY:
 			"systemd's own variable, set by the unit's LoadCredential=; the daemon reads FROM it and does not declare it",
 		TOKEN:
@@ -461,6 +460,7 @@ describe('every daemon environment key an operator page names is one the daemon 
 		// allowlist, opencode_argv.ts isOpencodeCredentialKey) — child keys, never daemon config.
 		OPENCODE_API_KEY:
 			'a CHILD environment key: an opencode credential OPENCODE_ENV may carry (its allowlist) — never a daemon config key',
+		PATH: "the POSIX command search path, named in the internals page as what a build's commands run with (src/drivers/run_path.ts) — never a daemon config key",
 		OPENCODE_AUTH_CONTENT:
 			"the same — opencode's own credential store, inline, an allowlisted OPENCODE_ENV key",
 		// 2026-10-21: Claude Code's off-plan traffic switches, CHILD environment keys every
@@ -653,20 +653,39 @@ describe('the backup set PRODUCTION.md §6 names is the one the nightly unit cop
 		expect(items.length).toBe(stores.length);
 	});
 
-	test('every documented store is actually copied by the unit', () => {
-		const unit = readUnits();
-		const offenders = documentedStores()
-			.filter((store) => !unit.includes(store.token))
-			.map(
-				(store) =>
-					`store ${store.number} (${store.store}): nothing in ${UNIT} contains \`${store.token}\``,
-			);
+	/** The step name of a line: the token right after `run` (or `run --last`). */
+	const stepOf = (line: string): string =>
+		/dedalo-backup-step\.sh"?\s+run\s+(?:--last\s+)?([a-z0-9_]+)/.exec(line)?.[1] ?? line;
+
+	/** The stores a host may not have: shipped as a commented-out step the operator enables. */
+	const OPTIONAL_STORES: Readonly<Record<string, string>> = {
+		rag_db: 'the semantic index is a second database only an install with DEDALO_RAG_* has',
+	};
+
+	/**
+	 * The documented stores NO ACTIVE step of `units` copies: each by its commented-out step's
+	 * name, or by its token when the units do not hold it at all (RDA-1714: a comment is no copy).
+	 */
+	function storesNotCopied(units: string): string[] {
+		const lines = units.split('\n').filter((line) => /^#?ExecStart=/.test(line.trim()));
+		return documentedStores().flatMap(({ token }) => {
+			const step = lines.find((line) => line.includes(token));
+			if (step === undefined) return [token];
+			return step.trim().startsWith('#') ? [stepOf(step)] : [];
+		});
+	}
+
+	test('every documented store is actually copied by the unit: an ACTIVE step, the optional ones aside', () => {
 		expect(
-			offenders,
-			'A store documented in the backup set and copied by nothing is a store discovered ' +
-				'missing at restore time.\n  ' +
-				offenders.join('\n  '),
-		).toEqual([]);
+			storesNotCopied(readUnits()),
+			`A store engineering/PRODUCTION.md §6 documents and no active step of ${UNIT} copies is a ` +
+				'store discovered missing at restore time.',
+		).toEqual(Object.keys(OPTIONAL_STORES));
+		// Positive control: the media step commented out, its name dropped from the promised list.
+		const disabled = readUnits()
+			.replace(/^(ExecStart=.* run media )/m, '#$1')
+			.replace('matrix_db media private', 'matrix_db private');
+		expect(storesNotCopied(disabled)).toEqual(['rag_db', 'media']);
 	});
 
 	test('the unit DECLARES which stores it promises, and the list equals its ACTIVE steps', () => {
@@ -695,11 +714,9 @@ describe('the backup set PRODUCTION.md §6 names is the one the nightly unit cop
 			).toBeDefined();
 			const promised = (declared ?? '').trim().split(/\s+/).filter(Boolean).sort();
 
-			// The store name is the token right after `run` (or `run --last`).
 			const active = execStarts(UNIT)
 				.filter((line) => !line.trim().startsWith('#'))
-				.map((line) => /dedalo-backup-step\.sh\s+run\s+(?:--last\s+)?([a-z0-9_]+)/.exec(line)?.[1])
-				.filter((name): name is string => name !== undefined)
+				.map(stepOf)
 				.sort();
 			expect(active.length).toBeGreaterThan(0); // anti-vacuity
 
@@ -756,19 +773,64 @@ describe('the backup set PRODUCTION.md §6 names is the one the nightly unit cop
 			`the engine service does not mount anything at /${mountRoot}, so ${readsFrom} ` +
 				'does not exist in its container.',
 		).toBe(true);
-
-		// The compose loop declares its stores too (same rule as the systemd unit).
-		expect(compose).toContain('DEDALO_BACKUP_EXPECTED_STORES=');
 	});
 
-	test('the step runner FAILS a run whose expected store never recorded', () => {
-		// The behavioural half: the declaration must actually be enforced.
-		const runner = read('deploy/dedalo-backup-step.sh');
-		expect(runner).toContain('DEDALO_BACKUP_EXPECTED_STORES');
-		expect(runner).toContain('MISSING (never ran)');
-		// ...and an older unit that predates the variable is WARNED, not silently
-		// treated as complete.
-		expect(runner).toContain('cannot tell a store that SUCCEEDED from one that never ran');
+	test('each compose stack runs exactly the stores it promises, the three every install has among them', () => {
+		// Same rule as the systemd unit (RDA-1714); a commented-out step is not a step.
+		for (const file of ['docker-compose.yml', 'docker-compose.simple.yml']) {
+			const code = read(file)
+				.split('\n')
+				.filter((line) => !line.trim().startsWith('#'));
+			const ran = code.filter((line) => /dedalo-backup-step\.sh"? run /.test(line)).map(stepOf);
+			const promised = code
+				.map((line) => /export DEDALO_BACKUP_EXPECTED_STORES="([^"]*)"/.exec(line)?.[1])
+				.filter((list) => list !== undefined);
+			expect(promised, file).toEqual([ran.join(' ')]);
+			for (const required of ['matrix_db', 'media', 'private'])
+				expect(ran, file).toContain(required);
+			expect(code.filter((line) => / run --last /.test(line)).length, file).toBe(1);
+		}
+	});
+
+	test('the step runner FAILS a run whose expected store never recorded, and warns when none is declared', () => {
+		// The behavioural half, RUN (RDA-1695): the declaration must actually be enforced.
+		const root = mkdtempSync(join(tmpdir(), 'dedalo-opcmd-missing-store-'));
+		try {
+			const state = join(root, 'state');
+			const nightly = (expected: string | undefined, stores: string[]) => {
+				rmSync(join(root, 'status'), { recursive: true, force: true });
+				rmSync(state, { recursive: true, force: true });
+				const env = {
+					...process.env,
+					DEDALO_BACKUP_STATUS_DIR: join(root, 'status'),
+					DEDALO_BACKUP_STATE_DIR: state,
+					DEDALO_BACKUP_EXPECTED_STORES: expected,
+				};
+				let last = { status: null as number | null, stderr: '' };
+				for (const [at, store] of stores.entries()) {
+					const flag = at === stores.length - 1 ? ['--last'] : [];
+					const argv = [join(REPO_ROOT, 'deploy/dedalo-backup-step.sh'), 'run', ...flag, store];
+					last = spawnSync('sh', [...argv, 'true'], { encoding: 'utf8', env });
+				}
+				const has = (name: string) => existsSync(join(state, name));
+				return { ...last, ok: has('LAST_OK'), failed: has('BACKUP_FAILED') };
+			};
+			const partial = nightly('store_one store_two', ['store_two']);
+			expect(partial.status).not.toBe(0);
+			expect({ ok: partial.ok, failed: partial.failed }).toEqual({ ok: false, failed: true });
+			const marker = readFileSync(join(state, 'BACKUP_FAILED'), 'utf8');
+			expect(marker).toMatch(/MISSING \(never ran\): store_one\s*$/m);
+			// Control: both ran — green, and nothing is said about completeness.
+			const whole = nightly('store_one store_two', ['store_one', 'store_two']);
+			expect(whole).toMatchObject({ status: 0, ok: true, failed: false });
+			expect(whole.stderr).not.toContain('WARNING');
+			// An older unit that predates the variable is WARNED, never silently complete.
+			const undeclared = nightly(undefined, ['store_two']);
+			expect(undeclared).toMatchObject({ status: 0, ok: true, failed: false });
+			expect(undeclared.stderr).toContain('DEDALO_BACKUP_EXPECTED_STORES is unset');
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
 	});
 
 	test('every ExecStart in the unit is a documented store', () => {
@@ -787,9 +849,7 @@ describe('the backup set PRODUCTION.md §6 names is the one the nightly unit cop
 		// Terminal installer phase 4: a production install gets its stores from the
 		// rendered drop-in (src/core/install/host/systemd/render.ts), not this unit. Its
 		// stores are the SAME steps, by name — never a store §6 does not document.
-		const named = execStarts()
-			.map((line) => /dedalo-backup-step\.sh\s+run\s+(?:--last\s+)?([a-z0-9_]+)/.exec(line)?.[1])
-			.filter((name): name is string => name !== undefined);
+		const named = execStarts().map(stepOf);
 		expect(named.length).toBe(documentedStores().length);
 		for (const siteBuilder of [false, true]) {
 			const ctx = productionPlanCtx(
@@ -1159,6 +1219,26 @@ describe('the site-builder backup script actually copies what it claims to', () 
 		}
 	});
 
+	test('RDA-601: an unmounted webspace never empties the one copy of it', () => {
+		const root = mkdtempSync(join(tmpdir(), 'dedalo-opcmd-backup-unmounted-'));
+		try {
+			const webspace = join(root, 'srv', 'www', 'www.museum-t.example');
+			const { configDir, dest } = buildHost(root);
+			const run = () => spawnSync('sh', [SCRIPT, dest, configDir], { encoding: 'utf8' });
+			expect(run().status).toBe(0);
+			rmSync(webspace, { recursive: true });
+			mkdirSync(webspace);
+			const outage = run();
+			expect(outage.status).not.toBe(0);
+			expect(outage.stderr).toContain('not mounted');
+			expect(
+				existsSync(join(backupOf(dest, webspace), '.releases', 'web', 'r1', 'index.html')),
+			).toBe(true);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	test('a destination named twice is REFUSED and non-zero — never overwritten', () => {
 		// The guard behind the naming: a site table that names one webspace twice would still
 		// map onto one destination, and overwriting there is a museum's bytes lost inside a
@@ -1375,14 +1455,13 @@ function roleLayoutOf(layout: ManualLayout): RoleLayout {
 /** A root-owned system binary a root line may run directly (systemctl). */
 const SYSTEM_BINARY = /^\/usr\/s?bin\/[a-z][a-z0-9_.-]*$/;
 
-/** The command lines of a unit and whether each runs as root (no User=, or a `+` prefix). */
+/** The command lines of a unit and those that run as root (unitRunsAsRoot, or a `+` prefix). */
 function rootLines(text: string): { unit: Map<string, string[]>; root: string[] } {
 	const unit = mergedUnit(text.replace(/\\\n\s*/g, ' '), []);
-	const unitIsRoot = unit.get('Service.User') === undefined;
 	const lines = [...unit.entries()]
 		.filter(([key]) => /^Service\.Exec(Start|Stop|Reload|Condition)/.test(key))
 		.flatMap(([, values]) => values);
-	return { unit, root: lines.filter((line) => unitIsRoot || /^[-@:!]*\+/.test(line)) };
+	return { unit, root: lines.filter((line) => unitRunsAsRoot(unit) || /^[-@:!]*\+/.test(line)) };
 }
 
 /**
@@ -1593,6 +1672,19 @@ describe('no reference unit runs as root on anything DEDALO_USER can write (E2)'
 		expect(problems).toContain(
 			'dedalo-backup-site-builder.service: root executes /home/x/bin/dedalo-backup-step.sh, inside a tree DEDALO_USER owns',
 		);
+	});
+
+	test('positive control: a unit whose User= NAMES root is judged as one with no User= (RDA-1750)', () => {
+		const backup = read('deploy/dedalo-backup.service');
+		const problemsAs = (user: string) =>
+			rootUnitProblems('backup', backup.replace(/^User=.*$/m, user));
+		expect(problemsAs('User=DEDALO_USER')).toEqual([]);
+		const bare = problemsAs('# no user');
+		expect(bare).toContain(
+			'backup: a root line beside an EnvironmentFile (it applies to root lines too)',
+		);
+		for (const user of ['User=root', 'User=0', 'User='])
+			expect(problemsAs(user), user).toEqual(bare);
 	});
 
 	test('positive control: the store-5 line as it shipped before 2026-10-12 is caught', () => {
@@ -2205,5 +2297,91 @@ describe('the nightly backup unit reads keys that exist and reports the failures
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}
+	});
+});
+
+/* ─────────────────────────────────────────────────────────────────────────────
+ * I. The engine's own messages (RDA-338, RDA-339): a command or a key a message
+ *    tells the operator to use must exist, exactly as one in a page must.
+ * ───────────────────────────────────────────────────────────────────────────── */
+
+describe('I. what a message tells the operator to run or set exists', () => {
+	/** Every string of a module's CODE (literals and template texts), never its comments. */
+	const stringsOf = (file: string, source: string): string[] => {
+		const found: string[] = [];
+		const walk = (node: unknown): void => {
+			if (Array.isArray(node)) {
+				for (const item of node) walk(item);
+				return;
+			}
+			if (node === null || typeof node !== 'object') return;
+			const { type, value } = node as { type?: string; value?: unknown };
+			if (type === 'StringLiteral') found.push(value as string);
+			if (type === 'TemplateElement') found.push((value as { cooked: string }).cooked);
+			for (const [key, child] of Object.entries(node)) if (key !== 'loc') walk(child);
+		};
+		walk(parseProgram(file, source));
+		return found;
+	};
+	const SCRIPTS = Object.keys(
+		(JSON.parse(read('package.json')) as { scripts: Record<string, string> }).scripts,
+	);
+
+	/** `bun run <name>`s of a text that name no package script (a path is not a name). */
+	const unknownScripts = (text: string): string[] =>
+		[...text.matchAll(/\bbun run ([a-z][a-z0-9]*(?::[a-z0-9-]+)*)(?![\w/:-]|\.\w)/g)]
+			.map((match) => match[1] as string)
+			.filter((name) => !SCRIPTS.includes(name));
+	/** `dedalo:install` flags of a text the installer's own parser refuses as unknown. */
+	const unknownInstallFlags = (text: string): string[] =>
+		[...text.matchAll(/\bdedalo:install((?: --[a-z][a-z-]*(?:[= ][^-\s`]\S*)?)+)/g)]
+			.flatMap((match) => (match[1] as string).match(/--[a-z][a-z-]*/g) ?? [])
+			.filter((flag) => !INSTALL_CLI_FLAGS.some((known) => known.flag === flag));
+	/** Keys a text names without the DEDALO_ prefix their catalog entry has. */
+	const unprefixedKeys = (text: string): string[] =>
+		[...text.matchAll(/(?<![A-Z0-9_$@<])[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+(?![A-Z0-9_@>])/g)]
+			.map((match) => match[0])
+			.filter((name) => !(name in CONFIG_CATALOG) && `DEDALO_${name}` in CONFIG_CATALOG);
+
+	/** Strings that name such a thing without telling an operator to use it. */
+	const NOT_MESSAGES: Readonly<Record<string, string>> = {
+		'scripts/lib/source_census.ts': "a gate's exemption register, read by reviewers",
+		'src/config/env.ts': 'the alias table itself: old name → new name',
+		'src/config/catalog/langs.ts': 'the "Renamed — was X" notes: they name the retired key',
+	};
+	const files = [...engineServerFiles(), ...scriptTreeFiles()];
+	const corpus = files
+		.filter(({ file }) => !(file in NOT_MESSAGES))
+		.map(({ file, source }) => ({
+			file,
+			strings: stringsOf(file, source),
+		}));
+	const offenders = (find: (text: string) => string[]) =>
+		corpus.flatMap(({ file, strings }) =>
+			strings.flatMap((text) => find(text).map((name) => `${file}: ${name}`)),
+		);
+
+	test('the corpus is read, and each finder sees the message it was written for', () => {
+		expect(corpus.length).toBeGreaterThan(500);
+		expect(files.length - corpus.length).toBe(Object.keys(NOT_MESSAGES).length);
+		expect(corpus.flatMap(({ strings }) => strings).join('\n')).toContain('bun run root:password');
+		expect(unknownScripts('run `bun run dedalo:instal --x`, or bun run root:password.')).toEqual([
+			'dedalo:instal',
+		]);
+		expect(unknownInstallFlags('bun run dedalo:install --root-pw --instance foo')).toEqual([
+			'--root-pw',
+		]);
+		expect(unprefixedKeys('point PG_BIN_PATH (or DEDALO_PG_BIN_PATH) at it')).toEqual([
+			'PG_BIN_PATH',
+		]);
+	});
+
+	test('every `bun run <name>` is a package script, and every installer flag is one it takes', () => {
+		expect(offenders(unknownScripts)).toEqual([]);
+		expect(offenders(unknownInstallFlags)).toEqual([]);
+	});
+
+	test('no message names a key without its DEDALO_ prefix', () => {
+		expect(offenders(unprefixedKeys)).toEqual([]);
 	});
 });

@@ -10,7 +10,8 @@
  *  A. THE AUTHORITY CAN ONLY CERTIFY THIS INSTALL'S NAMES. The authority
  *     workstations trust and the issuing authority whose key stays on the
  *     server both carry a critical nameConstraints extension listing exactly
- *     the requested names + localhost/127.0.0.1. The leaked-key scenario is
+ *     the requested names + localhost/127.0.0.1 (the certificate names 127.0.0.1 only when
+ *     asked). The leaked-key scenario is
  *     played for real: the gate signs rogue leaves WITH THE SERVER'S ISSUING
  *     KEY and `openssl verify` must REFUSE every one outside the list (another
  *     domain, a look-alike suffix, another IPv4, an IPv6 address — a type left
@@ -33,6 +34,8 @@
  *     obligation is REMEMBERED: the next run, though it has nothing to renew,
  *     retries the reload and stays exit 3 until it works; arguments that would
  *     half-work are refused before anything changes.
+ *  F. THE AUTHORITY ON DISK IS THE ONE THAT SIGNED WHAT IS SERVED (RDA-378), whatever a
+ *     rotation was cut short by; a renewal never signs over another issuer's leaf.
  *  E. THE SERVED PAIR IS ONE GENERATION BEHIND ONE LINK (P3-18): the key and the
  *     certificate live in `served/gen-*`, reached through the relative link
  *     `served/current`, and only ONE rename changes what is served. Drilled with
@@ -68,11 +71,14 @@ import {
 	writeFileSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { tlsRenewDropin } from '../../src/core/install/host/systemd/render.ts';
+import { productionPlanCtx } from '../helpers/install_host_scratch.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
 import {
 	enospc,
 	expectOldOrNewSet,
 	failNth,
+	type Injection,
 	killAfter,
 	ShellDrill,
 	snapshotSet,
@@ -119,17 +125,29 @@ DRILL.stub(
 	`#!/bin/sh\necho "docker $*" >> '${STUB_LOG}'\n[ ! -f '${STUBS}/docker-fails' ]\n`,
 );
 
+/** `ps`: the real one, unless a case armed `ps-race`: then the holder asked about is dead, and
+ * another run takes the lock right after the script learned it. */
+DRILL.stub(
+	'ps',
+	`#!/bin/sh\nrace='${STUBS}/ps-race'\n[ -s "$race" ] || exec ${Bun.which('ps')} "$@"\nlock=$(cat "$race"); rm "$race" "$lock"; ln -s ${process.pid} "$lock"; exit 1\n`,
+);
+/** flock(1): the host's own where it has one, else its `flock -n FD` over perl's flock(2). */
+const FLOCK_SHIM = `#!/bin/sh\nexec perl -e 'use Fcntl qw(:flock); open(my $fh, "<&=", $ARGV[0]) or exit 1; flock($fh, LOCK_EX | LOCK_NB) or exit 1' "$2"\n`;
+const HOST_FLOCK = Bun.which('flock', { PATH: '/usr/bin:/bin' });
+
 type Run = { code: number | null; out: string; err: string };
 
 function lane(openssl: string) {
 	const env = { ...process.env, PATH: `${dirname(openssl)}:/usr/bin:/bin` };
-	const rotate = (args: string[], withStubs = false): Run => {
+	const rotate = (args: string[], withStubs = false, hostStore?: string): Run => {
 		// The drill's bin is shared by every lane and comes first on PATH with stubs: an
 		// `openssl` another lane's E legs wrapped would answer here. Each stubbed run pins
 		// this lane's own (a re-wrap rewrites the wrapper only — armed injections stay).
 		if (withStubs) DRILL.wrap('openssl', openssl);
 		const run = DRILL.run(args, {
 			inheritEnv: true,
+			// the host's own CA directory (what an operator's `update-ca-certificates` fills)
+			...(hostStore === undefined ? {} : { env: { SSL_CERT_DIR: hostStore } }),
 			stubs: withStubs,
 			pathTail: [dirname(openssl), '/usr/bin', '/bin'],
 		});
@@ -434,15 +452,17 @@ for (const openssl of OPENSSLS) {
 				'IP Address:192.168.1.20',
 				'DNS:lan.museo',
 				'DNS:localhost',
-				'IP Address:127.0.0.1',
 			]) {
 				expect({ san, present: text.includes(san) }).toEqual({ san, present: true });
 			}
+			// not asked for, so not named: an IP address shuts other Dédalo servers out (VM F7)
+			expect(text).not.toContain('IP Address:127.0.0.1');
 			const dates = ssl(['x509', '-in', leaf, '-noout', '-startdate', '-enddate']).out.split('\n');
 			const days = (certDate(dates[1] as string) - certDate(dates[0] as string)) / 86_400_000;
 			expect(days).toBeGreaterThan(390);
 			expect(days).toBeLessThanOrEqual(397);
-		});
+			// two RSA-4096 keys: seconds each on a busy host, and every later leg reads this issue
+		}, 60_000);
 
 		test('A. the issuing key REFUSES to certify any name outside the list (openssl verify)', () => {
 			const refused: Record<string, number | null> = {};
@@ -926,6 +946,10 @@ for (const openssl of OPENSSLS) {
 			expect(octal(join(dir, 'served/privkey.pem'))).toBe('640');
 			// Back to root-only for the legs after this one.
 			rmSync(join(dir, 'dedalo-key-group'));
+			// Nothing to re-issue, and the group cannot be remembered: the run fails, never a silent 0.
+			mkdirSync(join(dir, 'dedalo-key-group'));
+			expect(renew('--no-reload', '--key-group', 'dedalo').code).not.toBe(0);
+			rmSync(join(dir, 'dedalo-key-group'), { recursive: true });
 			expect(renew('--force', '--no-reload').code).toBe(0);
 			expect(octal(join(dir, 'served/privkey.pem'))).toBe('600');
 		});
@@ -1094,13 +1118,340 @@ for (const openssl of OPENSSLS) {
 			expect(readdirSync(flat)).not.toContain('.dedalo-tls-lock');
 		});
 
-		test("E. a flat pair whose key is not the certificate's is refused — nothing moved", () => {
-			const bad = flatInstall('flat_mismatch', join(dir, 'dedalo-issuing-ca.key'));
-			const before = snapshot(bad);
-			const run = rotate(['--mode', 'renew', '--dir', bad, '--no-reload'], true);
-			expect(run.code).toBe(1);
-			expect(run.err).toContain('is not the key of');
-			expect(snapshot(bad)).toEqual(before);
+		// RDA-1223: two runs read the same dead holder; the second must not remove the lock
+		// the first one took meanwhile.
+		test('E. a dead lock another run took over meanwhile is refused and left alone; so is one being taken over', () => {
+			const flat = flatInstall('lock_race', join(dir, 'privkey.pem'));
+			const lock = join(flat, '.dedalo-tls-lock');
+			const force = ['--mode', 'renew', '--force', '--dir', flat, '--no-reload'];
+			symlinkSync(String(Bun.spawnSync(['/bin/sh', '-c', 'exit 0']).pid), lock);
+			writeFileSync(join(STUBS, 'ps-race'), lock);
+			const second = rotate(force, true);
+			expect(existsSync(join(STUBS, 'ps-race'))).toBe(false);
+			expect({ code: second.code, lock: readlinkSync(lock) }).toEqual({
+				code: 1,
+				lock: String(process.pid),
+			});
+			rmSync(lock);
+			symlinkSync('999999999', lock);
+			mkdirSync(`${lock}.takeover`);
+			const third = rotate(force, true);
+			expect(third.code).toBe(1);
+			expect(third.err).toContain(`${lock}.takeover`);
+			rmSync(`${lock}.takeover`, { recursive: true });
+			expect(rotate(force, true).code).toBe(0);
+			expect(readdirSync(flat).filter((name) => name.includes('lock'))).toEqual([]);
 		});
+
+		// RDA-1223: after a power loss the lock's pid belongs to another program.
+		test('E. flock: a killed run leaves a lock no reused pid can hold; a running one still refuses', async () => {
+			if (HOST_FLOCK === null) DRILL.stub('flock', FLOCK_SHIM);
+			DRILL.wrap('mv');
+			try {
+				const flat = flatInstall('flock', join(dir, 'privkey.pem'));
+				const lock = join(flat, '.dedalo-tls-lock');
+				const force = ['--mode', 'renew', '--force', '--dir', flat, '--no-reload'];
+				const id = `kill_locked_${lane}`;
+				DRILL.inject(killAfter('mv', { id, match: { lastArg: '*/served/gen-*' } }));
+				rotate(force, true);
+				expect(DRILL.fired(id)).toBe(true);
+				// the same lock, its pid now this live process's
+				const reused = readlinkSync(lock).replace(/^\d+/, String(process.pid));
+				rmSync(lock);
+				symlinkSync(reused, lock);
+				expect(rotate(['--mode', 'migrate', '--check', '--dir', flat], true).code).toBe(0);
+				expect(rotate(force, true)).toMatchObject({ code: 0 });
+				expect(readdirSync(flat)).not.toContain('.dedalo-tls-lock');
+
+				// a live run: it holds the flock, whatever the lock says
+				const hold = Bun.spawn(
+					[
+						'/bin/bash',
+						'-c',
+						`exec 9<'${flat}'; ${HOST_FLOCK ?? join(DRILL.bin, 'flock')} -n 9 && echo held; read -r _`,
+					],
+					{ stdin: 'pipe', stdout: 'pipe' },
+				);
+				const held = hold.stdout.getReader();
+				await held.read();
+				symlinkSync('999999999-flock', lock);
+				const refused = rotate(force, true);
+				expect(refused.code).toBe(1);
+				expect(refused.err).toContain('is changing');
+				expect(refused.err).toContain(`delete ${lock}`);
+				hold.stdin.end();
+				await hold.exited;
+				expect(rotate(force, true).code).toBe(0);
+			} finally {
+				if (HOST_FLOCK === null) rmSync(join(DRILL.bin, 'flock'));
+			}
+		});
+
+		/** The public key of a certificate / of a key: what a handshake needs equal. */
+		const certKeyOf = (path: string) => ssl(['x509', '-in', path, '-noout', '-pubkey']).out;
+		const keyOf = (path: string) => ssl(['pkey', '-in', path, '-pubout']).out;
+		/** The pair a web server reads matches, and the authority on disk signed it. */
+		const servedByItsAuthority = (at: string) => ({
+			pair: certKeyOf(join(at, 'fullchain.pem')) === keyOf(join(at, 'served/privkey.pem')),
+			chain: verify(
+				join(at, 'served/fullchain.pem'),
+				join(at, 'dedalo-local-ca.pem'),
+				join(at, 'dedalo-issuing-ca.pem'),
+			),
+		});
+		/** A self-signed pair, as an institution would hand over. */
+		const institutionPair = (name: string): { cert: string; key: string } => {
+			const work = join(SCRATCH, `${name}_${lane}`);
+			mkdirSync(work, { recursive: true });
+			const [key, cert] = [join(work, 'key.pem'), join(work, 'cert.pem')];
+			const minted = ssl([
+				...['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', cert],
+				...['-days', '90', '-subj', '/CN=dedalo.test'],
+			]);
+			expect(minted.code, minted.err).toBe(0);
+			return { cert, key };
+		};
+		// RDA-1650: the timer of a local-CA install goes on after the switch to an outside issuer.
+		test('E. local CA, then the institution’s certificate: the renewal timer’s own command says so and changes nothing', () => {
+			const at = join(SCRATCH, `supplied_${lane}`);
+			const issue = ['--mode', 'local-ca', '--host', 'dedalo.test', '--dir', at, '--no-reload'];
+			expect(rotate(issue, true).code).toBe(0);
+			// the unit's own arguments (the reload aside: no systemd here)
+			const { paths } = productionPlanCtx({ os: 'debian13', web: 'nginx', tls: 'local_ca' });
+			const exec = tlsRenewDropin(paths, 'nginx', '# stamp')
+				.split('\n')
+				.filter((line) => line.startsWith('ExecStart=/'))
+				.at(-1);
+			expect(exec).toContain(`--mode renew --dir ${paths.tlsDir} --reload systemd`);
+			const timer = ['--mode', 'renew', '--dir', at, '--no-reload'];
+
+			const { cert, key } = institutionPair('supplied_pair');
+			const change = ['--mode', 'existing', '--cert', cert, '--key', key, '--dir', at];
+			const switched = rotate([...change, '--no-reload'], true);
+			expect({ code: switched.code, err: switched.err }).toEqual({ code: 0, err: '' });
+			expect(switched.out).toContain('not renewed by --mode renew');
+			const before = snapshot(at);
+			const renewed = rotate(timer, true);
+			expect({ code: renewed.code, err: renewed.err }).toEqual({ code: 0, err: '' });
+			expect(renewed.out).toContain('was supplied with --mode existing');
+			expect(renewed.out).not.toContain('local-ca');
+			expect(snapshot(at)).toEqual(before);
+			// asked by hand to re-issue: refused, never a new authority
+			const forced = rotate([...timer, '--force'], true);
+			expect(forced.code).toBe(1);
+			expect(forced.err).toContain('Ask its issuer');
+			expect(snapshot(at)).toEqual(before);
+
+			// the record is of ONE certificate: another one with no local CA is still a failure
+			const other = institutionPair('supplied_other');
+			const served = join(at, 'served/current');
+			for (const [from, to] of [
+				[other.cert, 'fullchain.pem'],
+				[other.key, 'privkey.pem'],
+			] as const)
+				writeFileSync(join(served, to), readFileSync(from));
+			const unknown = rotate(timer, true);
+			expect(unknown.code).toBe(1);
+			expect(unknown.err).toContain('No local CA in');
+			// …whose first remedy is the certificate already there (a switch older than the record)
+			expect(unknown.err).toContain('run --mode existing');
+			expect(rotate([...change, '--no-reload'], true).code).toBe(0);
+			expect(rotate(timer, true).code).toBe(0);
+
+			// back to a local CA: renewed from it again
+			expect(rotate(issue, true).code).toBe(0);
+			expect(readdirSync(at)).not.toContain('dedalo-certificate-supplied');
+			expect(rotate([...timer, '--force'], true).code).toBe(0);
+			expect(servedByItsAuthority(at)).toEqual({ pair: true, chain: 0 });
+		}, 60_000);
+
+		const archives = (at: string) => readdirSync(at).filter((name) => name.startsWith('rotated-'));
+
+		// RDA-269: an old renewal killed between its two renames leaves this state. Only
+		// `migrate` has nothing to publish; the modes its refusal names must run.
+		test("E. a flat pair whose key is not the certificate's: migrate refuses it, every mode it names publishes over it", () => {
+			const wrongKey = join(dir, 'dedalo-issuing-ca.key');
+			const bad = flatInstall('flat_mismatch', wrongKey);
+			const before = snapshot(bad);
+			for (const args of [['--check'], []]) {
+				const refused = rotate(['--mode', 'migrate', ...args, '--dir', bad, '--no-reload'], true);
+				expect({ args, code: refused.code }).toEqual({ args, code: 1 });
+				expect(refused.err).toContain('is not the key of');
+				for (const mode of ['existing', 'renew', 'local-ca'])
+					expect(refused.err).toContain(`--mode ${mode}`);
+				expect(snapshot(bad)).toEqual(before);
+			}
+			const { cert, key } = institutionPair('mismatch_remedy');
+			const remedies = {
+				renew: ['--mode', 'renew'],
+				existing: ['--mode', 'existing', '--cert', cert, '--key', key],
+				'local-ca': ['--mode', 'local-ca', '--host', 'dedalo.test'],
+			};
+			for (const [mode, args] of Object.entries(remedies)) {
+				const flat = flatInstall(`flat_mismatch_${mode}`, wrongKey);
+				const chain = readFileSync(join(flat, 'fullchain.pem'), 'latin1');
+				const run = rotate([...args, '--dir', flat, '--no-reload'], true);
+				expect({ mode, code: run.code, err: run.err }).toEqual({ mode, code: 0, err: '' });
+				if (mode === 'existing')
+					expect(readFileSync(join(flat, 'served/fullchain.pem'), 'latin1')).toBe(
+						readFileSync(cert, 'latin1'),
+					);
+				else
+					expect({ mode, ...servedByItsAuthority(flat) }).toEqual({ mode, pair: true, chain: 0 });
+				expect(certKeyOf(join(flat, 'fullchain.pem'))).toBe(keyOf(join(flat, 'privkey.pem')));
+				// what was there is not lost
+				const [archive] = archives(flat);
+				expect(readFileSync(join(flat, archive as string, 'fullchain.pem'), 'latin1')).toBe(chain);
+				expect(octal(join(flat, archive as string, 'privkey.pem'))).toBe('600');
+			}
+		}, 60_000);
+
+		test('E. migrate --check accepts a flat pair that matches, and changes nothing', () => {
+			const flat = flatInstall('flat_check', join(dir, 'privkey.pem'));
+			const before = snapshot(flat);
+			const run = rotate(['--mode', 'migrate', '--check', '--dir', flat, '--no-reload'], true);
+			expect({ code: run.code, err: run.err }).toEqual({ code: 0, err: '' });
+			expect(snapshot(flat)).toEqual(before);
+			expect(rotate(['--mode', 'renew', '--check', '--dir', flat, '--no-reload'], true).code).toBe(
+				1,
+			);
+			expect(snapshot(flat)).toEqual(before);
+		}, 60_000);
+
+		// ── F. THE AUTHORITY GOES WITH THE PAIR IT SIGNED (RDA-378) ───────────────────
+		/** A served install of its own, migrated from this lane's authority. */
+		const servedInstall = (name: string): string => {
+			const at = flatInstall(name, join(dir, 'privkey.pem'));
+			expect(rotate(['--mode', 'migrate', '--dir', at, '--no-reload'], true).code).toBe(0);
+			return at;
+		};
+		const caOf = (at: string) => readFileSync(join(at, 'dedalo-local-ca.pem'), 'latin1');
+		const newCa = (at: string) =>
+			rotate(['--mode', 'local-ca', '--host', 'dedalo.test', '--dir', at, '--no-reload'], true);
+		const AUTHORITY = [
+			'dedalo-local-ca.pem',
+			'dedalo-issuing-ca.pem',
+			'dedalo-issuing-ca.key',
+			'dedalo-issuing-ca.srl',
+			'dedalo-local-ca.names',
+		];
+
+		test('F. a full disk while the new pair is published: the authority on disk is still the one that signed what is served', () => {
+			DRILL.wrap('cp');
+			const at = servedInstall('ca_enospc');
+			const before = snapshotSet(at, [...SERVED_NAMES, ...AUTHORITY]);
+			const id = `ca_enospc_${lane}`;
+			DRILL.inject(enospc('cp', { id, match: { lastArg: '*.partial/fullchain.pem' } }));
+			const run = newCa(at);
+			expect(DRILL.fired(id)).toBe(true);
+			expect(run.code).toBe(1);
+			expect(snapshotSet(at, [...SERVED_NAMES, ...AUTHORITY])).toEqual(before);
+			expect(readdirSync(at).filter((name) => name.includes('next'))).toEqual([]);
+			expect(rotate(['--mode', 'renew', '--force', '--dir', at, '--no-reload'], true).code).toBe(0);
+			expect(servedByItsAuthority(at)).toEqual({ pair: true, chain: 0 });
+			expect(caOf(at)).toBe(before['dedalo-local-ca.pem'] as string);
+		}, 60_000);
+
+		test('F. killed at each step of a new authority: the next run leaves the served pair and its own authority, and says which', () => {
+			DRILL.wrap('mv');
+			const steps: [string, Injection['match'], 'old' | 'new'][] = [
+				[
+					'the authority set aside, nothing served yet',
+					{ lastArg: '*/.dedalo-next-authority' },
+					'old',
+				],
+				['the new pair just served', { lastArg: '*/served/current' }, 'new'],
+				['one file of the authority in place', { argv: '\\.dedalo-local-ca\\.pem\\.next' }, 'new'],
+			];
+			for (const [index, [step, match, outcome]] of steps.entries()) {
+				const at = servedInstall(`ca_kill_${index}`);
+				const old = caOf(at);
+				const id = `ca_kill_${index}_${lane}`;
+				DRILL.inject(killAfter('mv', { id, match }));
+				newCa(at);
+				expect({ step, fired: DRILL.fired(id) }).toEqual({ step, fired: true });
+				const next = rotate(['--mode', 'renew', '--dir', at, '--no-reload'], true);
+				expect({ step, code: next.code }).toEqual({ step, code: 0 });
+				expect({ step, ...servedByItsAuthority(at) }).toEqual({ step, pair: true, chain: 0 });
+				expect({ step, ca: caOf(at) === old ? 'old' : 'new' }).toEqual({ step, ca: outcome });
+				expect(next.err).toContain(
+					outcome === 'new' ? 'a NEW local CA' : 'A rotation cut short was undone',
+				);
+				expect(octal(join(at, 'dedalo-issuing-ca.key'))).toBe('600');
+				expect(readdirSync(at).filter((name) => name.includes('next'))).toEqual([]);
+			}
+		}, 60_000);
+
+		test('F. a renewal never replaces a certificate the local CA there did not sign, however close its expiry', () => {
+			const at = servedInstall('foreign_leaf');
+			const { cert, key } = institutionPair('foreign');
+			copyFileSync(cert, join(at, 'served/current/fullchain.pem'));
+			copyFileSync(key, join(at, 'served/current/privkey.pem'));
+			const before = snapshot(at);
+			// RDA-725: the host itself trusts that issuer — still not this local CA's.
+			const store = join(SCRATCH, `host_store_${lane}`);
+			mkdirSync(store);
+			copyFileSync(
+				cert,
+				join(store, `${ssl(['x509', '-in', cert, '-noout', '-hash']).out.trim()}.0`),
+			);
+			for (const trusted of [undefined, store]) {
+				for (const extra of [[], ['--force']]) {
+					const run = rotate(
+						['--mode', 'renew', ...extra, '--dir', at, '--no-reload'],
+						true,
+						trusted,
+					);
+					expect({ trusted, extra, code: run.code }).toEqual({ trusted, extra, code: 1 });
+					expect(run.err).toContain('was not issued by the local CA');
+					expect(snapshot(at)).toEqual(before);
+				}
+			}
+		}, 60_000);
+
+		test('F. an EXPIRED leaf is still its authority’s: the renewal replaces it', () => {
+			const at = servedInstall('expired_leaf');
+			const work = join(SCRATCH, `expired_${lane}`);
+			mkdirSync(work, { recursive: true });
+			const [key, csr, crt] = ['k.pem', 'r.csr', 'c.pem'].map((name) => join(work, name)) as [
+				string,
+				string,
+				string,
+			];
+			const config = join(work, 'x.cnf');
+			writeFileSync(join(work, 'index.txt'), '');
+			writeFileSync(join(work, 'serial'), '01\n');
+			// `openssl ca`: the one signer of both implementations that takes past dates
+			writeFileSync(
+				config,
+				`[ req ]\ndistinguished_name = dn\n[ dn ]\n[ x ]\nsubjectAltName = DNS:localhost\n[ ca ]\ndefault_ca = d\n[ d ]\ndatabase = ${join(work, 'index.txt')}\nserial = ${join(work, 'serial')}\nnew_certs_dir = ${work}\ndefault_md = sha256\npolicy = p\n[ p ]\norganizationName = optional\n`,
+			);
+			for (const args of [
+				[
+					...['req', '-new', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', csr],
+					...['-subj', '/O=expired', '-config', config],
+				],
+				[
+					...['ca', '-batch', '-notext', '-config', config, '-extensions', 'x', '-in', csr],
+					...['-out', crt, '-cert', issuing, '-keyfile', issuingKey],
+					...['-startdate', '20250101000000Z', '-enddate', '20250201000000Z'],
+				],
+			]) {
+				const run = ssl(args);
+				expect(run.code, run.err).toBe(0);
+			}
+			expect(ssl(['x509', '-in', crt, '-noout', '-checkend', '0']).code).toBe(1);
+			copyFileSync(crt, join(at, 'served/current/fullchain.pem'));
+			copyFileSync(key, join(at, 'served/current/privkey.pem'));
+			const run = rotate(['--mode', 'renew', '--dir', at, '--no-reload'], true);
+			expect({ code: run.code, err: run.err }).toEqual({ code: 0, err: '' });
+			expect(servedByItsAuthority(at)).toEqual({ pair: true, chain: 0 });
+			// An institution's, expired: this script has no next one, so the timer goes red (RDA-1650).
+			const supplied = ['--mode', 'existing', '--cert', crt, '--key', key, '--dir', at];
+			expect(rotate([...supplied, '--no-reload'], true).code).toBe(0);
+			const late = rotate(['--mode', 'renew', '--dir', at, '--no-reload'], true);
+			expect(late.code).toBe(1);
+			expect(late.err).toContain('EXPIRED on');
+		}, 60_000);
 	});
 }

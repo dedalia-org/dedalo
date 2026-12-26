@@ -81,6 +81,10 @@ function scratchTrees(root: string): { media: string; publish: string; foreign: 
 	writeFileSync(join(media, 'image', 'real.jpg'), 'REAL-MEDIA');
 	const foreign = foreignTarget();
 	symlinkSync(foreign, join(media, 'image', 'foreign.jpg'));
+	// A whole type folder on another disk, as the manual allows it (RDA-1753).
+	mkdirSync(join(root, 'big_disk', 'av'), { recursive: true });
+	writeFileSync(join(root, 'big_disk', 'av', 'linked.jpg'), 'LINKED-MEDIA');
+	symlinkSync(join(root, 'big_disk', 'av'), join(media, 'av'));
 	symlinkSync('/etc', join(media, 'etcdir'));
 	const publish = join(root, 'client');
 	const release = join(publish, 'releases', 'r1', 'dedalo');
@@ -177,7 +181,7 @@ async function waitTls(
 	throw new Error(`nothing answered TLS on 127.0.0.1:${port}: ${said.slice(-2000)}`);
 }
 
-/** The four legs, against a server already up on `port`. */
+/** The five legs, against a server already up on `port`. */
 async function legs(port: number, foreign: string): Promise<void> {
 	// (a) the engine's own files and its one-owner release link still serve
 	expect(await get(port, '/dedalo/media/image/real.jpg')).toEqual({
@@ -195,6 +199,12 @@ async function legs(port: number, foreign: string): Promise<void> {
 	// (d) a planted link inside the client release is refused
 	const client = await get(port, '/dedalo/core/foreign.txt');
 	expect(client.status).not.toBe(200);
+	// (e) a type folder linked to another disk serves while link and target have ONE owner;
+	// `etcdir` in (c) is the same shape with two, the link `sudo ln -s` makes (RDA-1753)
+	expect(await get(port, '/dedalo/media/av/linked.jpg')).toEqual({
+		status: 200,
+		body: 'LINKED-MEDIA',
+	});
 	// the target really is readable: a refusal above is the policy, not a permission error
 	expect(statSync(foreign).size).toBeGreaterThan(0);
 }

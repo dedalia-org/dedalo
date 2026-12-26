@@ -27,19 +27,24 @@
  * which is not a quality and which neither PHP-side caller could reach through
  * files_info either.
  *
- * Datestamp note: PHP has TWO formats, per call-site.
- * `move_deleted_file` (:1929 — the soft-delete every record-level and tier-level
- * delete goes through, INCLUDING the section delete) uses `Y-m-d_Hi`;
- * `rename_old_files` (:1226 — the pre-overwrite backup on upload) uses
- * `Y-m-d_Gis`. Do NOT unify: time-machine scanners and humans read both.
+ * Datestamp note: this engine WRITES one stamp, `Y-m-d_Hi` (`deletedStampHi`), with a
+ * `-1`, `-2`… ladder for a second move in one minute. PHP's pre-overwrite backup
+ * (`rename_old_files` :1226) wrote `Y-m-d_Gis`, so the `deleted/` readers read BOTH.
  */
 
 import { existsSync, linkSync, readdirSync, renameSync, statSync, unlinkSync } from 'node:fs';
-import { copyFile, rename, rm } from 'node:fs/promises';
+import { copyFile, readdir, rename, rm } from 'node:fs/promises';
 import { basename, dirname } from 'node:path';
 import { config } from '../../config/config.ts';
-import { isMediaModel, type MediaTypeSpec, mediaTypeOf } from '../concepts/media.ts';
+import {
+	AUDIO_TR_QUALITY,
+	isMediaModel,
+	type MediaTypeSpec,
+	mediaTypeOf,
+} from '../concepts/media.ts';
+import { untouchedPathOf } from '../concepts/untouched_path.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { isNoHardLinkError } from '../files/durable.ts';
 import { getModelByTipo } from '../ontology/resolver.ts';
 import { tempSibling } from './atomic.ts';
 import { AvRecordHold } from './av_component_claim.ts';
@@ -48,12 +53,22 @@ import { ensureMediaDir } from './mounted_tree.ts';
 import { recordFromColumns, resolveMediaPathOptions } from './ontology_path.ts';
 import {
 	assertInsideMediaRoot,
+	buildMediaIdentifier,
 	buildMediaLocation,
+	isMediaExtension,
+	isMediaLang,
 	type MediaIdentity,
+	type MediaLocation,
 	type MediaPathOptions,
+	mediaItemOfLang,
 	posterframeLocation,
+	subtitlesDir,
+	subtitlesPath,
+	withCurrentOriginal,
 } from './path.ts';
+import { MEDIA_SCRIPT_DENY_PATTERN } from './protection.ts';
 import { svgOverlayLocation } from './svg_location.ts';
+import { MEDIA_ACTIVE_DOCUMENT_EXTENSIONS } from './svg_safety.ts';
 import { wireLine } from './wire_line.ts';
 
 /**
@@ -228,15 +243,13 @@ function claimName(source: string, target: string): 'linked' | 'taken' | 'no-lin
 		linkSync(source, target);
 		return 'linked';
 	} catch (error) {
+		// swallow:probe the errno names the outcome: taken, or no hard links here
 		const code = (error as NodeJS.ErrnoException).code;
 		if (code === 'EEXIST') return 'taken';
-		if (!NO_HARD_LINK_CODES.has(String(code))) throw error;
+		if (!isNoHardLinkError(error)) throw error;
 		return existsSync(target) ? 'taken' : 'no-links';
 	}
 }
-
-/** The link errors that mean "this filesystem gives no hard link here", not a failure. */
-const NO_HARD_LINK_CODES: ReadonlySet<string> = new Set(['EPERM', 'ENOTSUP', 'EXDEV', 'EMLINK']);
 
 /**
  * Back up any existing file at `absolutePath` into deleted/ BEFORE it is
@@ -290,44 +303,87 @@ export async function duplicateMediaFiles(
 	target: MediaIdentity,
 	pathOpts: { source: MediaPathOptions; target: MediaPathOptions },
 ): Promise<string[]> {
+	const at = (identity: MediaIdentity, opts: MediaPathOptions): string[] =>
+		managedFileSlots(spec, pathOpts.source).map(
+			([quality, extension]) =>
+				buildMediaLocation(spec, identity, quality, extension, opts).absolutePath,
+		);
+	return copyPresentFiles(source, target, at(source, pathOpts.source), at(target, pathOpts.target));
+}
+
+/**
+ * Copy what a media component keeps beside its quality files: the posterframe (av, 3d)
+ * and the subtitles (av). Neither is a quality, so no slot walk reaches them, and the
+ * duplicate lost a still a curator had chosen without a word (RDA-171); a 3d one is
+ * captured in the browser and nothing here can rebuild it. The image SVG envelope is not
+ * copied: it names the record's own image, so the duplicate writes the clone its own.
+ */
+async function duplicateSideFiles(
+	spec: MediaTypeSpec,
+	source: MediaIdentity,
+	target: MediaIdentity,
+	pathOpts: { source: MediaPathOptions; target: MediaPathOptions },
+): Promise<void> {
+	const langs = await subtitleLangs(spec, source, pathOpts.source);
+	const at = (identity: MediaIdentity, opts: MediaPathOptions): string[] => [
+		...[posterframeLocation(spec, identity, opts)?.absolutePath ?? []].flat(),
+		...langs.map((lang) => subtitlesPath(identity, lang, opts.mediaRoot)),
+	];
+	await copyPresentFiles(source, target, at(source, pathOpts.source), at(target, pathOpts.target));
+}
+
+/** Copy each file of `from` that is on disk to the path at its place in `to`. */
+async function copyPresentFiles(
+	source: MediaIdentity,
+	target: MediaIdentity,
+	from: readonly string[],
+	to: readonly string[],
+): Promise<string[]> {
 	const created: string[] = [];
-	for (const [quality, extension] of managedFileSlots(spec)) {
-		const from = buildMediaLocation(spec, source, quality, extension, pathOpts.source).absolutePath;
-		if (!existsSync(from)) continue;
-		const to = buildMediaLocation(spec, target, quality, extension, pathOpts.target).absolutePath;
-		if (to === from) {
-			// NEVER COPY A FILE ONTO ITSELF — an INVARIANT since T1-10 OD-1 was ruled
-			// (2026-11-13): the duplicate CLEARS the clone's `properties.image_id`
-			// sibling before the insert (duplicate_record.ts, stem_rules.ts
-			// stripImageIdSiblings), so the clone's files land under its identifier,
-			// and the stem rules refuse a stem two records would share. Two identities
-			// resolving to ONE path means one of those doors was bypassed: stop loudly,
-			// write nothing (the duplicate reports the component as incomplete, 'copy').
-			throw new DedaloError('internal.invariant', {
-				message: `duplicateMediaFiles: the copy of ${spec.model} '${target.componentTipo}' resolves to the source's own file (${basename(from)}) — the clone's image_id sibling was not cleared, or two records share a stem the stem rules refuse; nothing was copied`,
-				coordinates: {
-					section_tipo: target.sectionTipo,
-					component_tipo: target.componentTipo,
-					source_id: source.sectionId,
-					target_id: target.sectionId,
-				},
-			});
-		}
-		ensureMediaDir(dirname(to), { mode: 0o775 });
-		// SEC7-138: copy via temp sibling + atomic rename so live target paths never hold partial bytes.
-		const tmp = tempSibling(to);
-		try {
-			await copyFile(from, tmp);
-			await rename(tmp, to);
-		} catch (error) {
-			await rm(tmp, { force: true }).catch(() => {
-				// swallow:cleanup best-effort temp file removal after failed duplicate
-			});
-			throw error;
-		}
-		created.push(to);
+	for (const [index, path] of from.entries()) {
+		if (existsSync(path))
+			created.push(await copyToClone(source, target, path, to[index] as string));
 	}
 	return created;
+}
+
+async function copyToClone(
+	source: MediaIdentity,
+	target: MediaIdentity,
+	from: string,
+	to: string,
+): Promise<string> {
+	if (to === from) {
+		// NEVER COPY A FILE ONTO ITSELF — an INVARIANT since T1-10 OD-1 was ruled
+		// (2026-11-13): the duplicate CLEARS the clone's `properties.image_id`
+		// sibling before the insert (duplicate_record.ts, stem_rules.ts
+		// stripImageIdSiblings), so the clone's files land under its identifier,
+		// and the stem rules refuse a stem two records would share. Two identities
+		// resolving to ONE path means one of those doors was bypassed: stop loudly,
+		// write nothing (the duplicate reports the component as incomplete, 'copy').
+		throw new DedaloError('internal.invariant', {
+			message: `duplicateMediaFiles: the copy of '${target.componentTipo}' resolves to the source's own file (${basename(from)}) — the clone's image_id sibling was not cleared, or two records share a stem the stem rules refuse; nothing was copied`,
+			coordinates: {
+				section_tipo: target.sectionTipo,
+				component_tipo: target.componentTipo,
+				source_id: source.sectionId,
+				target_id: target.sectionId,
+			},
+		});
+	}
+	ensureMediaDir(dirname(to), { mode: 0o775 });
+	// SEC7-138: copy via temp sibling + atomic rename so live target paths never hold partial bytes.
+	const tmp = tempSibling(to);
+	try {
+		await copyFile(from, tmp);
+		await rename(tmp, to);
+	} catch (error) {
+		await rm(tmp, { force: true }).catch(() => {
+			// swallow:cleanup best-effort temp file removal after failed duplicate
+		});
+		throw error;
+	}
+	return to;
 }
 
 /**
@@ -342,11 +398,20 @@ export async function duplicateMediaFiles(
  * on a delete would leave a live file behind under a deleted record's name. See
  * MediaTypeSpec.managedExtensions for the measurement.
  *
+ * A MASTER WHOSE TYPE LEFT THE ACCEPTED UPLOADS IS STILL THE RECORD'S (RDA-1742). The
+ * managed list is today's config, and an administrator may narrow it: the original is
+ * then named only by the record (`original_normalized_name`, `modified_normalized_name`,
+ * which `files_info` reads). `masters` brings those extensions (path.ts
+ * withCurrentOriginal), so no mover leaves behind a file the record still lists.
+ *
  * The thumb tier is the one exception: `files_info` scans it with
  * `config.media.thumb.extension` alone, so any other file there could never be
  * indexed and is not this record's.
  */
-export function managedFileSlots(spec: MediaTypeSpec): [string, string][] {
+export function managedFileSlots(
+	spec: MediaTypeSpec,
+	masters: Pick<MediaPathOptions, 'currentOriginalExtension' | 'currentModifiedExtension'>,
+): [string, string][] {
 	const thumbQuality = config.media.thumb.quality;
 	const qualities = [...spec.qualities];
 	if (spec.hasThumb && !qualities.includes(thumbQuality)) qualities.push(thumbQuality);
@@ -356,7 +421,37 @@ export function managedFileSlots(spec: MediaTypeSpec): [string, string][] {
 			quality === thumbQuality ? [config.media.thumb.extension] : spec.managedExtensions;
 		for (const extension of extensions) slots.push([quality, extension]);
 	}
+	slots.push(...unlistedMasterSlots(spec, spec.originalQuality, masters.currentOriginalExtension));
+	const retouched = config.media.imageQualityRetouched;
+	slots.push(...unlistedMasterSlots(spec, retouched, masters.currentModifiedExtension));
 	return slots;
+}
+
+/** Names no media type ever had: a script the web server denies, or a page a browser runs. */
+const SCRIPT_EXTENSION = new RegExp(`^(?:${MEDIA_SCRIPT_DENY_PATTERN})$`, 'i');
+const ACTIVE_EXTENSIONS: ReadonlySet<string> = new Set([
+	...MEDIA_ACTIVE_DOCUMENT_EXTENSIONS,
+	'js',
+	'mjs',
+]);
+
+function isActiveExtension(extension: string): boolean {
+	return SCRIPT_EXTENSION.test(extension) || ACTIVE_EXTENSIONS.has(extension.toLowerCase());
+}
+
+/**
+ * The slot of a master the record names in a type the managed list no longer holds: one, or
+ * none. The name is DATA, and an archive's is untrusted input (archive/restore.ts
+ * refuseUnderivedMediaPaths): it never makes a script or a page a file of the record.
+ */
+function unlistedMasterSlots(
+	spec: MediaTypeSpec,
+	quality: string,
+	extension: string | null | undefined,
+): [string, string][] {
+	if (extension == null || !isMediaExtension(extension) || isActiveExtension(extension)) return [];
+	if (!spec.qualities.includes(quality) || spec.managedExtensions.includes(extension)) return [];
+	return [[quality, extension]];
 }
 
 /**
@@ -412,6 +507,22 @@ function deletedVersionName(stem: string, extension: string): { test(name: strin
 const DELETED_VERSION_STAMP = new RegExp(
 	`^([0-9]{4}-[0-9]{2}-[0-9]{2})_([0-9]{3,6})(?:_([rf])(${OWNER_TIPO_SOURCE})_([0-9]{1,16}))?(?:-([0-9]{1,4}))?$`,
 );
+
+/**
+ * The record a file of a deleted/ folder was retired from, read from its owner tag; null
+ * for an ownerless name and for any name that is not a deleted version. The same reading an
+ * undelete trusts (ownVersion).
+ */
+export function deletedVersionOwner(fileName: string): MediaOwner | null {
+	const at = fileName.lastIndexOf(DELETED_MARK);
+	if (at < 0) return null;
+	const tail = fileName.slice(at + DELETED_MARK.length);
+	const dot = tail.lastIndexOf('.');
+	return parseDeletedVersion('', dot < 0 ? tail : tail.slice(0, dot), 0).owner;
+}
+
+/** Between a retired file's stem and its stamp. */
+const DELETED_MARK = '_deleted_';
 
 /**
  * The ORDER of deleted versions (RCX-249): by the TIME the stamp names, never by
@@ -701,7 +812,7 @@ async function walkSectionMedia(
 				...(explicit === undefined ? {} : { additionalPathOverride: explicit }),
 				mediaRoot,
 			};
-			const items = Array.isArray(rawItems) ? rawItems : [];
+			const items = Array.isArray(rawItems) ? (rawItems as { lang?: string | null }[]) : [];
 			const langs = new Set<string | null>();
 			for (const item of items) {
 				langs.add((item as { lang?: string } | null)?.lang ?? null);
@@ -709,7 +820,8 @@ async function walkSectionMedia(
 			if (langs.size === 0) langs.add(null);
 			for (const lang of langs) {
 				const identity: MediaIdentity = { componentTipo, sectionTipo, sectionId, lang };
-				outcome.files.push(...(await handle(spec, identity, pathOpts)));
+				const ofItem = withCurrentOriginal(pathOpts, mediaItemOfLang(items, lang));
+				outcome.files.push(...(await handle(spec, identity, ofItem)));
 			}
 			outcome.components.push({ tipo: componentTipo, model });
 		} catch (error) {
@@ -740,41 +852,201 @@ export async function removeSectionMediaFiles(
 ): Promise<SectionMediaFilesOutcome> {
 	const now = options.now ?? new Date();
 	return withMoverAvHold(sectionTipo, sectionId, options, (hold) =>
-		walkSectionMedia(sectionTipo, sectionId, mediaColumn, options, (spec, identity, pathOpts) => {
-			requireMoverSlot(hold, identity);
-			const moved: string[] = [];
-			for (const path of recordMediaPaths(spec, identity, pathOpts)) {
-				const target = moveToDeleted(path, {
-					now,
-					mediaRoot: pathOpts.mediaRoot,
-					bulkProcessId: options.bulkProcessId,
-					owner: identity,
-					ofRecordDeletion: true,
-				});
-				if (target !== null) moved.push(target);
-			}
-			return moved;
-		}),
+		walkSectionMedia(
+			sectionTipo,
+			sectionId,
+			mediaColumn,
+			options,
+			async (spec, identity, pathOpts) => {
+				requireMoverSlot(hold, identity);
+				const moved: string[] = [];
+				const owned = [
+					...recordMediaPaths(spec, identity, pathOpts),
+					...(await subtitlePaths(spec, identity, pathOpts)),
+				];
+				for (const path of owned) {
+					const target = moveToDeleted(path, {
+						now,
+						mediaRoot: pathOpts.mediaRoot,
+						bulkProcessId: options.bulkProcessId,
+						owner: identity,
+						ofRecordDeletion: true,
+					});
+					if (target !== null) moved.push(target);
+				}
+				dropTranscribableAudio(spec, identity, pathOpts);
+				await dropFragments(spec, identity, pathOpts);
+				return moved;
+			},
+		),
 	);
 }
 
 /**
+ * Unlink the `audio_tr` WAV of a recording — the speech-recognition extract, the one av
+ * file that is a THROWAWAY (rebuilt on demand, never listed, never archived), so it is
+ * dropped and not moved to deleted/. Returns whether there was one. Every door that ends
+ * the recording it was extracted from calls this: the transcription tool's own delete, a
+ * replaced original, a deleted record (RDA-082: it outlived all but the first).
+ */
+export function dropTranscribableAudio(
+	spec: MediaTypeSpec,
+	identity: MediaIdentity,
+	pathOpts: MediaPathOptions,
+): boolean {
+	if (spec.model !== 'component_av') return false;
+	const { absolutePath } = transcribableAudioLocation(spec, identity, pathOpts);
+	if (!existsSync(absolutePath)) return false;
+	assertJobHold();
+	unlinkSync(absolutePath);
+	return true;
+}
+
+/** The names in a folder, [] when it is not there. Async: subtitles/ holds a file per recording. */
+async function namesIn(dir: string): Promise<string[]> {
+	return existsSync(dir) ? readdir(dir) : [];
+}
+
+/**
+ * The rest of a clip's name after `fragment_<identifier>_` (tools/fragment.ts
+ * fragmentFileName): the tag, then the span and the watermark mark. Exact, so the clips of
+ * another language of the component (`…_lg-xxx_<tag>`) are never taken for this one's.
+ */
+const FRAGMENT_TAIL = /^[0-9]{1,18}(?:_[0-9]+-[0-9]+(?:_wm)?)?\.[A-Za-z0-9]+$/;
+
+/**
+ * Unlink the clips cut from a recording — of the `qualities` given, or of every tier. A
+ * clip is a throwaway like the WAV above (re-cut on its next download), and `fragments/`
+ * is SERVED: a deleted interview's excerpts stayed playable at their address (RDA-281),
+ * and a replaced one's showed the previous recording. Every door that ends the file they
+ * were cut from calls this: a deleted record, a wiped one, a deleted or rebuilt tier, a
+ * replaced original. Returns how many went.
+ */
+async function dropFragments(
+	spec: MediaTypeSpec,
+	identity: MediaIdentity,
+	pathOpts: MediaPathOptions,
+	qualities: readonly string[] = spec.qualities,
+): Promise<number> {
+	if (spec.model !== 'component_av') return 0;
+	const prefix = `fragment_${buildMediaIdentifier(identity)}_`;
+	const isOwn = (name: string): boolean =>
+		name.startsWith(prefix) && FRAGMENT_TAIL.test(name.slice(prefix.length));
+	let dropped = 0;
+	for (const quality of qualities) {
+		const tier = buildMediaLocation(spec, identity, quality, spec.defaultExtension, pathOpts);
+		const dir = `${dirname(tier.absolutePath)}/fragments`;
+		for (const name of (await namesIn(dir)).filter(isOwn)) {
+			assertJobHold();
+			await rm(`${dir}/${name}`, { force: true });
+			dropped += 1;
+		}
+	}
+	return dropped;
+}
+
+/** The pre-conform copies (concepts/untouched_path.ts) the tiers of a recording may keep. */
+function untouchedPaths(
+	spec: MediaTypeSpec,
+	identity: MediaIdentity,
+	pathOpts: MediaPathOptions,
+	qualities: readonly string[] = spec.qualities,
+): string[] {
+	if (spec.model !== 'component_av') return [];
+	return managedFileSlots(spec, pathOpts)
+		.filter(([quality]) => qualities.includes(quality))
+		.map(([quality, extension]) =>
+			untouchedPathOf(
+				buildMediaLocation(spec, identity, quality, extension, pathOpts).absolutePath,
+			),
+		);
+}
+
+/**
+ * What a tier's file leaves behind when it is deleted, rebuilt or replaced: the clips cut
+ * from it are dropped (dropFragments), and the pre-conform copy goes to deleted/ — it is
+ * the previous recording, whole (RDA-688).
+ */
+export async function retireTierCompanions(
+	spec: MediaTypeSpec,
+	identity: MediaIdentity,
+	pathOpts: MediaPathOptions,
+	qualities: readonly string[],
+): Promise<void> {
+	for (const path of untouchedPaths(spec, identity, pathOpts, qualities)) {
+		moveToDeleted(path, { mediaRoot: pathOpts.mediaRoot, owner: identity });
+	}
+	await dropFragments(spec, identity, pathOpts, qualities);
+}
+
+/**
+ * The LIVE path of every subtitles file an av component has — on disk now, or moved to
+ * deleted/ (for the undelete). One file per language, and which languages exist only the
+ * folder knows: a project language may have been switched off since. RDA-322: no mover
+ * knew them, so a deleted interview left its complete timed transcript at a live address.
+ * Not in recordMediaPaths: the archive's lists leave subtitles out by its own scope rule
+ * (they are written from the transcription, which it holds).
+ */
+async function subtitlePaths(
+	spec: MediaTypeSpec,
+	identity: MediaIdentity,
+	pathOpts: MediaPathOptions,
+): Promise<string[]> {
+	const langs = await subtitleLangs(spec, identity, pathOpts);
+	return langs.map((lang) => subtitlesPath(identity, lang, pathOpts.mediaRoot));
+}
+
+/** The languages an av component has a subtitles file in, live or in deleted/. */
+async function subtitleLangs(
+	spec: MediaTypeSpec,
+	identity: MediaIdentity,
+	pathOpts: MediaPathOptions,
+): Promise<string[]> {
+	if (spec.model !== 'component_av') return [];
+	const dir = subtitlesDir(pathOpts.mediaRoot);
+	const prefix = `${buildMediaIdentifier(identity)}_`;
+	const suffix = `.${config.media.avExtras.subtitlesExtension}`;
+	const langs = new Set<string>();
+	for (const folder of [dir, `${dir}/deleted`]) {
+		for (const name of await namesIn(folder)) {
+			if (!name.startsWith(prefix) || !name.endsWith(suffix)) continue;
+			const lang = name.slice(prefix.length, -suffix.length).split('_deleted_')[0] ?? '';
+			if (isMediaLang(lang)) langs.add(lang);
+		}
+	}
+	return [...langs];
+}
+
+/** The on-disk + relative location of the audio_tr WAV for a component instance. */
+export function transcribableAudioLocation(
+	spec: MediaTypeSpec,
+	identity: MediaIdentity,
+	pathOpts: MediaPathOptions,
+): MediaLocation {
+	return buildMediaLocation(spec, identity, AUDIO_TR_QUALITY, 'wav', pathOpts);
+}
+
+/**
  * Every live path a record's media component owns: each managed quality × extension,
- * then the posterframe and the SVG envelope when the model has them. THE POSTERFRAME IS
+ * the pre-conform copy a tier may keep beside it (RDA-688: a deleted interview's stayed
+ * playable), then the posterframe and the SVG envelope when the model has them. THE POSTERFRAME IS
  * NOT A QUALITY, and no quality walk can reach it: PHP overrides the whole method on
  * component_av for exactly this file; the TS delete path once moved it in neither shape,
  * so a deleted interview left its still frame in a live folder — the one image of the
- * record every list view shows. Delete and undelete walk this ONE list.
+ * record every list view shows. Delete, undelete and the archive's two walks (list and
+ * derive) read this ONE list: the archive kept its own copy, without the envelope, so a
+ * restored image lost the drawing a curator had made over it (RDA-068).
  */
-function recordMediaPaths(
+export function recordMediaPaths(
 	spec: MediaTypeSpec,
 	identity: MediaIdentity,
 	pathOpts: MediaPathOptions,
 ): string[] {
-	const paths = managedFileSlots(spec).map(
+	const paths = managedFileSlots(spec, pathOpts).map(
 		([quality, extension]) =>
 			buildMediaLocation(spec, identity, quality, extension, pathOpts).absolutePath,
 	);
+	paths.push(...untouchedPaths(spec, identity, pathOpts));
 	const posterframe = posterframeLocation(spec, identity, pathOpts)?.absolutePath ?? null;
 	for (const extra of [posterframe, envelopePathOf(spec, identity, pathOpts)]) {
 		if (extra !== null) paths.push(extra);
@@ -811,25 +1083,130 @@ export async function restoreDeletedSectionMediaFiles(
 ): Promise<SectionMediaFilesOutcome> {
 	const unattributed = new Set<string>();
 	const outcome = await withMoverAvHold(sectionTipo, sectionId, options, (hold) =>
-		walkSectionMedia(sectionTipo, sectionId, mediaColumn, options, (spec, identity, pathOpts) => {
-			requireMoverSlot(hold, identity);
-			// An identifier stem names ONE record, so its ownerless versions are its own;
-			// an `image_id` stem (T1-10) is free text another record may have held.
-			const legacyIsOwn = typeof pathOpts.fileIdOverride !== 'string';
-			const restored: string[] = [];
-			for (const live of recordMediaPaths(spec, identity, pathOpts)) {
-				const { dir, stem, extension } = splitPath(live);
-				const pick = ownVersion(deletedVersionsIn(dir, stem, extension), identity, legacyIsOwn);
-				if (pick.unattributed) unattributed.add(unattributedLine(identity, extension));
-				const target =
-					pick.path === null ? null : restoreNewest(pick.path, live, pathOpts.mediaRoot);
-				if (target !== null) restored.push(target);
-			}
-			return restored;
-		}),
+		walkSectionMedia(
+			sectionTipo,
+			sectionId,
+			mediaColumn,
+			options,
+			async (spec, identity, pathOpts) => {
+				requireMoverSlot(hold, identity);
+				const restored: string[] = [];
+				for (const { live, extension, path, unattributed: unclear } of await restorePicks(
+					spec,
+					identity,
+					pathOpts,
+				)) {
+					if (unclear) unattributed.add(unattributedLine(identity, extension));
+					const target = path === null ? null : restoreNewest(path, live, pathOpts.mediaRoot);
+					if (target !== null) restored.push(target);
+				}
+				return restored;
+			},
+		),
 	);
 	outcome.errors.push(...unattributed);
 	return outcome;
+}
+
+/** The deleted version a restore of this component takes for each of its live paths. */
+async function restorePicks(
+	spec: MediaTypeSpec,
+	identity: MediaIdentity,
+	pathOpts: MediaPathOptions,
+): Promise<{ live: string; extension: string; path: string | null; unattributed: boolean }[]> {
+	// An identifier stem names ONE record, so its ownerless versions are its own;
+	// an `image_id` stem (T1-10) is free text another record may have held.
+	const legacyIsOwn = typeof pathOpts.fileIdOverride !== 'string';
+	const slots = [
+		...recordMediaPaths(spec, identity, pathOpts),
+		...(await subtitlePaths(spec, identity, pathOpts)),
+	].map((live) => {
+		const { dir, stem, extension } = splitPath(live);
+		return { live, extension, versions: deletedVersionsIn(dir, stem, extension) };
+	});
+	const deletion = lastDeletionOf(
+		slots.flatMap(({ versions }) => versions),
+		identity,
+	);
+	return slots.map(({ live, extension, versions }) => ({
+		live,
+		extension,
+		...ownVersion(versions, identity, legacyIsOwn, deletion),
+	}));
+}
+
+/** One file as `files_info` names it. */
+interface TierFile {
+	quality: string;
+	extension: string;
+	file_size: number;
+}
+
+/**
+ * The tier files `mediaColumn` would have AFTER {@link restoreDeletedSectionMediaFiles} —
+ * the live one where there is one, else the version it would take — for a caller that must
+ * know, before it writes, whose files they are (RDA-1607). Moves nothing.
+ */
+export async function tierFilesAfterRestore(
+	sectionTipo: string,
+	sectionId: number,
+	mediaColumn: Record<string, unknown[]>,
+	options: SectionMediaFilesOptions = {},
+): Promise<TierFile[]> {
+	const files: TierFile[] = [];
+	await walkSectionMedia(
+		sectionTipo,
+		sectionId,
+		mediaColumn,
+		options,
+		async (spec, identity, pathOpts) => {
+			const picks = new Map(
+				(await restorePicks(spec, identity, pathOpts)).map(({ live, path }) => [live, path]),
+			);
+			for (const [quality, extension] of managedFileSlots(spec, pathOpts)) {
+				const live = buildMediaLocation(spec, identity, quality, extension, pathOpts).absolutePath;
+				const size = fileSizeOf(live) ?? fileSizeOf(picks.get(live) ?? null);
+				if (size !== null) files.push({ quality, extension, file_size: size });
+			}
+			return [];
+		},
+	);
+	return files;
+}
+
+function fileSizeOf(path: string | null): number | null {
+	return path === null ? null : (statSync(path, { throwIfNoEntry: false })?.size ?? null);
+}
+
+/** Whether a deleted version names `owner` as its record (RCZ-015). */
+function isOwnedBy(version: DeletedVersion, owner: MediaOwner): boolean {
+	return (
+		version.owner !== null &&
+		version.owner.sectionTipo === owner.sectionTipo &&
+		version.owner.sectionId === owner.sectionId
+	);
+}
+
+/** Whether two versions carry the stamp of one pass (a deletion stamps every file alike). */
+function sameStamp(a: DeletedVersion, b: DeletedVersion): boolean {
+	return a.date === b.date && a.seconds === b.seconds;
+}
+
+/**
+ * A version of the component's LAST deletion, whatever its file: the newest `_r` over all
+ * its files; null when none names one (deleted before the tag existed). A data wipe lays
+ * `_r` too — a bulk revert puts its files back through this same door.
+ */
+function lastDeletionOf(
+	versions: readonly DeletedVersion[],
+	owner: MediaOwner,
+): DeletedVersion | null {
+	return (
+		versions
+			.filter((version) => version.ofRecordDeletion && isOwnedBy(version, owner))
+			.sort(deletedVersionOrder)
+			.at(-1) ?? null
+	);
 }
 
 /**
@@ -841,6 +1218,10 @@ export async function restoreDeletedSectionMediaFiles(
  * record outlived that file (a deleted quality, a retired stale twin), and an older
  * backup or an earlier deletion behind it must not come back either. Another record's
  * version is never taken.
+ * AND ONLY FROM ONE DELETION (`deletion`, lastDeletionOf): each file used to be decided by
+ * itself, so a .tif wiped BEFORE a .png replaced it came back beside the .png (RDA-323), and
+ * a version whose rebuild had failed came back from its backup, showing the previous master
+ * (RDA-344). Two passes of one minute share a stamp and are not told apart across files.
  * `unattributed` — nothing was taken while an ownerless version of a shared (`image_id`)
  * stem is NEWER than anything of the record's own: the record's bytes may be among them,
  * a human must say which.
@@ -849,17 +1230,18 @@ function ownVersion(
 	versions: DeletedVersion[],
 	owner: MediaOwner,
 	legacyIsOwn: boolean,
+	deletion: DeletedVersion | null,
 ): { path: string | null; unattributed: boolean } {
-	const isOwn = (version: DeletedVersion): boolean =>
-		version.owner !== null &&
-		version.owner.sectionTipo === owner.sectionTipo &&
-		version.owner.sectionId === owner.sectionId;
+	const isOwn = (version: DeletedVersion): boolean => isOwnedBy(version, owner);
 	const history = versions.filter(
 		(version) => isOwn(version) || (legacyIsOwn && version.owner === null),
 	);
 	const newest = history.at(-1);
-	const path =
-		newest !== undefined && (newest.owner === null || newest.ofRecordDeletion) ? newest.path : null;
+	const belongs = (version: DeletedVersion): boolean =>
+		deletion === null
+			? version.owner === null
+			: version.ofRecordDeletion && sameStamp(version, deletion);
+	const path = newest !== undefined && belongs(newest) ? newest.path : null;
 	const lastIndexOf = (match: (version: DeletedVersion) => boolean): number => {
 		for (let at = versions.length - 1; at >= 0; at--) {
 			const version = versions[at];
@@ -903,7 +1285,7 @@ function restoreNewest(newest: string, live: string, mediaRoot?: string): string
 		// swallow:probe linkSync errno maps EEXIST/EXDEV to fallback or null
 		const code = (error as NodeJS.ErrnoException).code;
 		if (code === 'EEXIST') return null;
-		if (code === 'EXDEV' || code === 'EPERM' || code === 'ENOSYS' || code === 'ENOTSUP') {
+		if (isNoHardLinkError(error)) {
 			if (existsSync(target)) return null;
 			renameSync(src, target);
 			return target;
@@ -917,10 +1299,62 @@ export interface ComponentMediaCopy {
 	tipo: string;
 	/** The source's managed files found on disk (every quality × managed extension). */
 	sourceFiles: number;
-	/** Files copied to the target identity. */
+	/**
+	 * Those copied to the target identity. The posterframe and the subtitles are in NEITHER
+	 * count: the verdict compares this one with what files_info claims, which never lists
+	 * them, and a copied posterframe would stand in for a missing quality file. One that
+	 * cannot be copied stops the component (`error`).
+	 */
 	copiedFiles: number;
 	/** Why the component's copy stopped (a refused bucket, a failed copy) — absent when it ran. */
 	error?: string;
+}
+
+/** Options of {@link duplicateSectionMediaFiles}. */
+export interface DuplicateMediaFilesOptions {
+	mediaRoot?: string;
+	/**
+	 * The holds the caller already has on the source record and on the clone (the record
+	 * duplicate takes both before the clone exists). Re-checked per component; without one,
+	 * the copy takes its own.
+	 */
+	sourceHold?: AvRecordHold;
+	targetHold?: AvRecordHold;
+}
+
+/**
+ * Run a copy while the source's AND the clone's component are held, whole, taken before a
+ * file is listed: an upload or a build on either refuses it (`media.build_running`, nothing
+ * copied) and cannot start until it ends. Every media model (RCZ-122). The two holds were
+ * created and never took a claim, so a duplicate could mix two originals (RDA-170).
+ */
+async function underBothHolds<T>(
+	source: MediaIdentity,
+	target: MediaIdentity,
+	options: DuplicateMediaFilesOptions,
+	work: () => Promise<T>,
+): Promise<T> {
+	const held = (
+		identity: MediaIdentity,
+		avHold: AvRecordHold | undefined,
+		inner: () => Promise<T>,
+	): Promise<T> =>
+		withMoverAvHold(identity.sectionTipo, Number(identity.sectionId), { avHold }, (hold) => {
+			requireMoverSlot(hold, identity);
+			return inner();
+		});
+	return held(source, options.sourceHold, () => held(target, options.targetHold, work));
+}
+
+/** How many of a component's quality files are on disk. */
+function presentSlots(
+	spec: MediaTypeSpec,
+	identity: MediaIdentity,
+	pathOpts: MediaPathOptions,
+): number {
+	return managedFileSlots(spec, pathOpts).filter(([quality, extension]) =>
+		existsSync(buildMediaLocation(spec, identity, quality, extension, pathOpts).absolutePath),
+	).length;
 }
 
 /**
@@ -946,7 +1380,7 @@ export async function duplicateSectionMediaFiles(
 	sourceSectionId: number,
 	targetSectionId: number,
 	sourceColumns: Record<string, unknown>,
-	options: { mediaRoot?: string } = {},
+	options: DuplicateMediaFilesOptions = {},
 ): Promise<{ perComponent: ComponentMediaCopy[] }> {
 	const mediaColumn = sourceColumns.media as Record<string, unknown[]> | null | undefined;
 	const perComponent: ComponentMediaCopy[] = [];
@@ -962,43 +1396,23 @@ export async function duplicateSectionMediaFiles(
 			{ mediaRoot: options.mediaRoot, snapshot: sourceColumns },
 			async (spec, identity, pathOpts) => {
 				const target: MediaIdentity = { ...identity, sectionId: targetSectionId };
-				for (const [quality, extension] of managedFileSlots(spec)) {
-					const from = buildMediaLocation(
-						spec,
-						identity,
-						quality,
-						extension,
-						pathOpts,
-					).absolutePath;
-					if (existsSync(from)) copy.sourceFiles++;
-				}
-				// The clone's own record-scoped options (see the header): its row is
-				// inserted by now, its image_id sibling cleared.
-				const targetOpts = {
-					...(await resolveMediaPathOptions(identity.componentTipo, sectionTipo, targetSectionId)),
-					mediaRoot: pathOpts.mediaRoot,
-				};
-				const doCopy = async (): Promise<string[]> =>
-					duplicateMediaFiles(spec, identity, target, {
-						source: pathOpts,
-						target: targetOpts,
-					});
-				// SEC7-138: hold AV component locks on source and target during duplicate so transcodes cannot interleave.
-				const created =
-					spec.model === 'component_av'
-						? await withMoverAvHold(
-								identity.sectionTipo,
-								sourceSectionId,
-								{ mediaRoot: options.mediaRoot },
-								async () =>
-									withMoverAvHold(
-										identity.sectionTipo,
-										targetSectionId,
-										{ mediaRoot: options.mediaRoot },
-										doCopy,
-									),
-							)
-						: await doCopy();
+				const created = await underBothHolds(identity, target, options, async () => {
+					copy.sourceFiles += presentSlots(spec, identity, pathOpts);
+					// The clone's own record-scoped options (see the header): its row is
+					// inserted by now, its image_id sibling cleared.
+					const targetOpts = {
+						...(await resolveMediaPathOptions(
+							identity.componentTipo,
+							sectionTipo,
+							targetSectionId,
+						)),
+						mediaRoot: pathOpts.mediaRoot,
+					};
+					const both = { source: pathOpts, target: targetOpts };
+					const files = await duplicateMediaFiles(spec, identity, target, both);
+					await duplicateSideFiles(spec, identity, target, both);
+					return files;
+				});
 				copy.copiedFiles += created.length;
 				return created;
 			},
@@ -1011,8 +1425,7 @@ export async function duplicateSectionMediaFiles(
 
 /**
  * DERIVE a record's media paths — every path the engine's own grammar assigns
- * the record's media components (every quality × managed extension, plus the AV
- * posterframe), WHETHER OR NOT a file is there. The same walk and slot census
+ * the record's media components ({@link recordMediaPaths}), WHETHER OR NOT a file is there. The same walk and slot census
  * as {@link listSectionMediaFiles} (which keeps only the present ones), so the
  * set it answers is a superset of what an extraction can have listed. For the
  * archive restore's ownership check (RCX-185): a manifest's media path must be
@@ -1026,35 +1439,21 @@ export async function deriveSectionMediaPaths(
 	mediaColumn: Record<string, unknown[]> | null | undefined,
 	options: SectionMediaFilesOptions = {},
 ): Promise<SectionMediaFilesOutcome> {
-	return walkSectionMedia(
-		sectionTipo,
-		sectionId,
-		mediaColumn,
-		options,
-		(spec, identity, pathOpts) => {
-			const paths: string[] = [];
-			for (const [quality, extension] of managedFileSlots(spec)) {
-				paths.push(buildMediaLocation(spec, identity, quality, extension, pathOpts).absolutePath);
-			}
-			const posterframe = posterframeLocation(spec, identity, pathOpts);
-			if (posterframe !== null) paths.push(posterframe.absolutePath);
-			return paths;
-		},
-	);
+	return walkSectionMedia(sectionTipo, sectionId, mediaColumn, options, recordMediaPaths);
 }
 
 /**
  * ENUMERATE a record's media files as they exist on disk RIGHT NOW — the
  * read-only third direction of the walk, for the archive extraction
- * (core/archive/extract.ts). Same census as the two movers: every quality ×
- * managed extension plus the AV posterframe, `files_info` never consulted (it is
+ * (core/archive/extract.ts). Same census as the two movers ({@link
+ * recordMediaPaths}: qualities, posterframe, SVG envelope), `files_info` never consulted (it is
  * a cache, and an archive built from a stale cache would be an archive with
  * holes). Absent files are simply not listed; nothing is touched.
  *
  * NOT listed, and stated so the archive can say the same: the `deleted/`
  * versions (history, not state — the archive's own scope rule) and the AV
- * subtitles, whose grammar lives on component_av alone (`path.ts subtitlesPath`)
- * and is not a quality slot of any type.
+ * subtitles (written from the transcription the archive holds; the movers DO move
+ * them, see subtitlePaths).
  */
 export async function listSectionMediaFiles(
 	sectionTipo: string,
@@ -1067,17 +1466,9 @@ export async function listSectionMediaFiles(
 		sectionId,
 		mediaColumn,
 		options,
-		(spec, identity, pathOpts) => {
-			const present: string[] = [];
-			for (const [quality, extension] of managedFileSlots(spec)) {
-				const path = buildMediaLocation(spec, identity, quality, extension, pathOpts).absolutePath;
-				if (existsSync(path) && statSync(path).isFile()) present.push(path);
-			}
-			const posterframe = posterframeLocation(spec, identity, pathOpts);
-			if (posterframe !== null && existsSync(posterframe.absolutePath)) {
-				present.push(posterframe.absolutePath);
-			}
-			return present;
-		},
+		(spec, identity, pathOpts) =>
+			recordMediaPaths(spec, identity, pathOpts).filter(
+				(path) => existsSync(path) && statSync(path).isFile(),
+			),
 	);
 }

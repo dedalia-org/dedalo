@@ -26,13 +26,13 @@ import { metaCharset } from '../../src/core/harvest/meta_charset.ts';
 import { isSequenceSibling } from '../../src/core/media/engine/imagemagick.ts';
 import { scanDateTimeOriginal } from '../../src/core/media/file_date.ts';
 import { isFramedBy } from '../../src/core/media/file_ops.ts';
+import { refusedSegmentMatcher } from '../../src/core/media/protection.ts';
 import { stackFrames } from '../../src/core/ontology/cache_origins.ts';
 import { decodeLegacyClientEntities, stripTagsExcept } from '../../src/core/resolve/html_text.ts';
 import { markShape, scanMarks } from '../../src/core/resolve/tr_mark_scan.ts';
 import {
 	isVoidElementTag,
 	openingTagName,
-	stackTagMatches,
 	tagTextPairs,
 } from '../../src/core/resolve/truncate_html.ts';
 import { containsDedaloTag } from '../../src/core/section/record/append_merge.ts';
@@ -44,10 +44,7 @@ import {
 	withoutTrailingSeparator,
 } from '../../src/diffusion/parsers/parser_helper.ts';
 import { columnAtRow } from '../../src/diffusion/targets/mariadb/db.ts';
-import {
-	qualityFolderJudge,
-	refusedSegmentMatcher,
-} from '../../src/diffusion/targets/mediastore/copy_scope.ts';
+import { qualityFolderJudge } from '../../src/diffusion/targets/mediastore/copy_scope.ts';
 import { publicFileClassifier } from '../../src/diffusion/targets/mediastore/media_copy.ts';
 import { sanitizeMdValue } from '../../src/diffusion/writers/markdown.ts';
 import { xmlRootElement } from '../../src/diffusion/writers/xml.ts';
@@ -167,20 +164,16 @@ describe('truncate_html.ts — tag classifiers = their retired regexes', () => {
 		expect(disagreements(tags, openingTagName, oracle)).toEqual([]);
 	});
 
-	test('stackTagMatches = matchAll(/<([^\\s>/]+)(?:\\s[^>]*)?>|<\\/([^\\s>]+)>/gs)', () => {
-		const inputs = draws(['<', '>', '/', '<<', '</', 'a', 'b', '!', '-', ...WS], 24, 103);
-		const oracle = (s: string) =>
-			[...s.matchAll(/<([^\s>/]+)(?:\s[^>]*)?>|<\/([^\s>]+)>/gs)].map((m) => [m[0], m[1], m[2]]);
-		const rewritten = (s: string) =>
-			[...stackTagMatches(s)].map((m) => [m.tag, m.openName, m.closeName]);
-		expect(matchCount(inputs, (s) => oracle(s).length > 0)).toBeGreaterThan(500);
-		expect(disagreements(inputs, rewritten, oracle)).toEqual([]);
-	});
-
-	test('tagTextPairs = [...matchAll(/(<[^>]*>)?([^<>]*)/g)]', () => {
+	test('tagTextPairs: a tag starts where HTML starts it, and the pairs are the text (RDA-045)', () => {
 		const inputs = draws(['<', '>', '<a>', 'a', 'b', ' ', '\n', '/'], 16, 104);
-		const oracle = (s: string) => [...s.matchAll(/(<[^>]*>)?([^<>]*)/g)].map((m) => [m[1], m[2]]);
-		expect(disagreements(inputs, tagTextPairs, oracle)).toEqual([]);
+		// no quotes or comments in the alphabet: a tag is `<` + a letter or `/`, to the first `>`
+		const oracle = (s: string) =>
+			[...s.matchAll(/(<[a-z/][^>]*>)?((?:[^<]|<(?![a-z/]))*)/g)]
+				.filter((m) => m[0] !== '')
+				.map((m) => [m[1], m[2]]);
+		const closed = inputs.filter((s) => s.lastIndexOf('>') >= s.search(/<[a-z/][^>]*$/));
+		expect(closed.length).toBeGreaterThan(500);
+		expect(disagreements(closed, tagTextPairs, oracle)).toEqual([]);
 	});
 
 	test('linear on the inputs the retired regexes choked on', () => {
@@ -199,30 +192,10 @@ describe('truncate_html.ts — tag classifiers = their retired regexes', () => {
 			20_000,
 		);
 		assertLinear('openingTagName < run', (n) => `<\u0000${'<'.repeat(n)}<`, openingTagName, 20_000);
-		assertLinear(
-			'stackTagMatches <<\\t',
-			(n) => '<<\t'.repeat(n),
-			(s) => [...stackTagMatches(s)].length,
-			5_000,
-		);
-		assertLinear(
-			'stackTagMatches < run',
-			(n) => '<'.repeat(n),
-			(s) => [...stackTagMatches(s)].length,
-			20_000,
-		);
-		assertLinear(
-			'stackTagMatches </ run',
-			(n) => '</'.repeat(n),
-			(s) => [...stackTagMatches(s)].length,
-			10_000,
-		);
-		assertLinear(
-			'stackTagMatches whole',
-			(n) => '<a x>b</a>'.repeat(n),
-			(s) => [...stackTagMatches(s)].length,
-			2_000,
-		);
+		assertLinear('tagTextPairs </ run', (n) => '</'.repeat(n), tagTextPairs, 10_000);
+		assertLinear('tagTextPairs <a run', (n) => '<a '.repeat(n), tagTextPairs, 10_000);
+		assertLinear('tagTextPairs <!-- run', (n) => '<!--'.repeat(n), tagTextPairs, 10_000);
+		assertLinear('tagTextPairs quote run', (n) => `<a b=${"'".repeat(n)}`, tagTextPairs, 10_000);
 	});
 });
 
@@ -1077,7 +1050,7 @@ describe('ReDoS timing proofs — core / diffusion', () => {
 		);
 	});
 
-	test('copy_scope.ts: the refused-segment matcher and the quality locator scale linearly', () => {
+	test('protection.ts: the refused-segment matcher and the copy_scope quality locator scale linearly', () => {
 		// `^(?:<case-classed master tiers | deleted>)$` — an anchored literal alternation.
 		const isRefused = refusedSegmentMatcher();
 		assertLinear('refused near-miss', (n) => `${'deleted'.repeat(n)}`, isRefused, 5_000);

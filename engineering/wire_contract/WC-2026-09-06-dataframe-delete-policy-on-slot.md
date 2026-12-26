@@ -131,3 +131,30 @@ now resolve to `unlink`. `delete_target` is the only destructive value, and it
 never removes the row. The "Consequence on live installs" section above no
 longer holds, and `hard_delete` is back in `RETIRED_PROPERTY_KEYS`. See
 `WC-2026-09-29-dataframe-hard-delete-retired`.
+
+## Addendum 2026-12-23 — an `update` that re-points a frame releases the old target (RDA-139, RDA-216)
+
+`delete_target` was applied when a frame was removed, not when an `update` gave the frame another target:
+the old target record stayed. The save now computes what it RELEASED (`save_delta.ts`): a target the frame
+no longer names is deleted under the policy, as on removal. An item removed and put back under the same id
+in one `changed_data` batch is not released: its frames stay. Gate: `dataframe_delete_policy_native`.
+
+## Addendum 2026-12-23 — a target a kept frame still links is not released (RDA-140)
+
+`delete_target` emptied the target of a removed frame also when another item's frame of the same slot
+pointed to it: that frame then showed a blank record. The target keeps its data until the last frame of
+the slot that links it is removed, whether the frame goes by itself (`save_delta.ts` `settledReleases`)
+or with its main item (`relations/save.ts` `removeDataframeDataById`). Gate:
+`dataframe_delete_policy_native`.
+
+## Addendum 2026-12-24 — replacing the one item of a field is a removal too (RDA-1504)
+
+A single-value field whose item is replaced by an `insert` or by `add_new_element` releases that item's frames as a
+remove does (RCZ-092): this policy decides what happens to their targets. Gate: `dataframe_delete_policy_native`,
+the two RCZ-092 legs.
+
+## Addendum 2026-12-24 — "delete data" obeys the kept-frame rule too (RDA-1694)
+
+The RDA-140 rule held for a removed frame and a removed main item, not for the wipe of a virtual section: a frame of
+the hidden main stayed while its target, shared with a wiped frame, was emptied. `applyOwnFramePolicies` now receives
+the frames each slot keeps and releases only what none of them links. Gate: `delete_data_virtual_exclude_native`.

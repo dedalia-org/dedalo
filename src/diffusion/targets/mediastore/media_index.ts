@@ -102,10 +102,15 @@ import {
 } from '../../../core/diffusion_bridge/target_lock.ts';
 import { DedaloError } from '../../../core/errors/index.ts';
 import { holdFileLock } from '../../../core/files/atomic_json.ts';
-import { DirectoryBarrier, syncCreatedLevels } from '../../../core/files/durable.ts';
+import {
+	DirectoryBarrier,
+	isNoHardLinkError,
+	syncCreatedLevels,
+} from '../../../core/files/durable.ts';
 import { syncPathAsync } from '../../../core/files/durable_async.ts';
 import { isTempSibling, tempPathFor } from '../../../core/files/temp_path.ts';
 import { assertMediaMounted } from '../../../core/media/mounted_tree.ts';
+import { countRegularFilesBounded, MARKER_COUNT_CAP } from '../../../core/media/protection.ts';
 import { assertTestMediaRoot } from '../../../core/media/test_media_root.ts';
 import { escapeSqlIdentifier } from '../../plan/identifier.ts';
 import { reportFailureText } from '../../report_line.ts';
@@ -232,7 +237,6 @@ const UNION_LOCK_POLL_MAX_MS = 50;
  */
 async function withUnionLock<T>(base: string, work: () => Promise<T>): Promise<T> {
 	await makeStoreDir(base);
-	await ensureMarkerStoreIdentity(base);
 	const lockPath = path.join(base, UNION_LOCK_FILE);
 	const boundMs = unionLockBoundOverrideForTests ?? MEDIA_INDEX_UNION_LOCK_BOUND_MS;
 	const deadline = Date.now() + boundMs;
@@ -240,6 +244,7 @@ async function withUnionLock<T>(base: string, work: () => Promise<T>): Promise<T
 		const held = holdFileLock(lockPath);
 		if (held !== null) {
 			try {
+				await ensureMarkerStoreIdentity(base);
 				return await work();
 			} finally {
 				held.release();
@@ -305,19 +310,31 @@ async function stagedIdentity(base: string, identity: MarkerStoreIdentity): Prom
 }
 
 /**
- * Stamp the store's identity when it has none — origin `writer`, EXCLUSIVE (a hard link
- * of a complete temp file: two writers racing leave the first, never a torn file).
+ * Stamp the store's identity when it has none — origin `writer`, never a torn file: a complete
+ * temp file, hard-linked into place, EXCLUSIVE (EEXIST = another writer was first). A media
+ * volume with no hard links (exFAT, some network shares) checks and renames instead — safe
+ * because every writer runs this UNDER THE UNION LOCK (withUnionLock).
  */
 async function ensureMarkerStoreIdentity(base: string): Promise<void> {
 	if (existsSync(path.join(base, MARKER_STORE_ID_FILE))) return;
 	const tmp = await stagedIdentity(base, { id: crypto.randomUUID(), origin: 'writer' });
 	try {
-		await fs.link(tmp, path.join(base, MARKER_STORE_ID_FILE));
+		await placeIdentity(tmp, path.join(base, MARKER_STORE_ID_FILE));
 		await syncPathAsync(base, true);
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException | null)?.code !== 'EEXIST') throw error;
 	} finally {
 		await fs.rm(tmp, { force: true });
+	}
+}
+
+/** `tmp` as `target` unless something is there already. */
+async function placeIdentity(tmp: string, target: string): Promise<void> {
+	try {
+		await fs.link(tmp, target);
+	} catch (error) {
+		// swallow:probe EEXIST is the answer: an identity is already there and stands
+		if ((error as NodeJS.ErrnoException | null)?.code === 'EEXIST') return;
+		if (!isNoHardLinkError(error)) throw error;
+		if (!existsSync(target)) await fs.rename(tmp, target);
 	}
 }
 
@@ -776,30 +793,53 @@ export async function reconcileMediaIndex(
 
 /**
  * getMediaIndexStatus (oracle get_status): lightweight inspection of the
- * marker store for the maintenance UI (media_control widget). Read-only.
+ * marker store for the maintenance UI (media_control widget). Read-only. The two marker
+ * counts stop at MARKER_COUNT_CAP and say so (`…_capped`: "the cap or more", RDA-1233):
+ * `pub/` holds one file per published record.
  */
 export async function getMediaIndexStatus(): Promise<{
 	enabled: boolean;
 	base: string | null;
 	pub_markers: number;
+	pub_markers_capped: boolean;
 	auth_markers: number;
+	auth_markers_capped: boolean;
 	databases: string[];
 }> {
 	const base = markerStoreBase();
 	if (base === null) {
-		return { enabled: false, base: null, pub_markers: 0, auth_markers: 0, databases: [] };
+		return {
+			enabled: false,
+			base: null,
+			pub_markers: 0,
+			pub_markers_capped: false,
+			auth_markers: 0,
+			auth_markers_capped: false,
+			databases: [],
+		};
 	}
 
-	const countDir = async (dir: string): Promise<number> => (await readdirOrEmpty(dir)).length;
+	const pub = await countMarkers(path.join(base, 'pub'));
+	const auth = await countMarkers(path.join(base, 'auth'));
 	const databases = await readdirOrEmpty(path.join(base, 'dbs'));
 
 	return {
 		enabled: true,
 		base,
-		pub_markers: await countDir(path.join(base, 'pub')),
-		auth_markers: await countDir(path.join(base, 'auth')),
+		pub_markers: pub.count,
+		pub_markers_capped: pub.capped,
+		auth_markers: auth.count,
+		auth_markers_capped: auth.capped,
 		databases,
 	};
+}
+
+/** The markers of `dir`, bounded: absent → 0; one that cannot be listed THROWS (never "empty"). */
+async function countMarkers(dir: string): Promise<{ count: number; capped: boolean }> {
+	const counted = countRegularFilesBounded(dir, MARKER_COUNT_CAP);
+	if (typeof counted !== 'string') return counted;
+	// the full listing is the error's own voice: an absent folder is empty, any other errno throws
+	return { count: (await readdirOrEmpty(dir)).length, capped: false };
 }
 
 export interface RebuildTarget {

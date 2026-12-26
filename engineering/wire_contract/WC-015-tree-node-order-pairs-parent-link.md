@@ -12,7 +12,7 @@
   Verified live 2026-07-10: PHP `get_children_data` dd0/207 returns dd15
   `order: 2`; the client sorts children by `order` (ts_object.js:667), so the
   saved reorder visually reverts on reload.
-- **Shape after (TS):** `node_repository.ts pickOrderValueForParent` step 1
+- **Shape after (TS):** `parent_order.ts pickOrderValueForParent` step 1
   pairs on `item.id_key ?? item.id` (the field actually written by both
   engines; `id_key` honoured first for any row carrying the name PHP
   expected), and the unkeyed scan requires NO pairing key of any generation.

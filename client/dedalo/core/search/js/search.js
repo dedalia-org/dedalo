@@ -59,7 +59,8 @@
 	import {is_empty} from '../../component_common/js/component_common.js'
 	import {dd_request_idle_callback} from '../../common/js/events.js'
 	import {data_manager} from '../../common/js/data_manager.js'
-	import {common, snapshot_read_state} from '../../common/js/common.js'
+	import {common} from '../../common/js/common.js'
+	import {clone} from '../../common/js/utils/index.js'
 	import {ui} from '../../common/js/ui.js'
 	import {get_instance} from '../../common/js/instances.js'
 	import {
@@ -77,8 +78,8 @@
 		load_search_preset,
 		save_temp_preset
 	} from './search_user_presets.js'
-	import {is_filter_empty} from './search_utils.js'
-	import {response_data} from '../../common/js/api_error.js'
+	import {is_filter_empty, preset_filter_value, settle_leaf_builds} from './search_utils.js'
+	import {response_data, response_extension} from '../../common/js/api_error.js'
 	import {has_embed_groups, is_semantic_enabled} from './render_semantic.js'
 	export {is_filter_empty} from './search_utils.js'
 
@@ -119,6 +120,7 @@ export const search = function() {
 	search.prototype.list							= render_search.prototype.list
 	search.prototype.edit							= render_search.prototype.list
 	search.prototype.render_base					= render_search.prototype.render_base
+	search.prototype.activate_created_preset		= render_search.prototype.activate_created_preset
 	search.prototype.render_components_list			= render_search.prototype.render_components_list
 	search.prototype.render_search_buttons			= render_search.prototype.render_search_buttons
 	search.prototype.render_filter					= render_search.prototype.render_filter
@@ -201,8 +203,10 @@ search.prototype.init = async function(options) {
 		// not the area itself).
 		self.target_section_tipo	= self.sqo.section_tipo // can be different to section_tipo like area_thesaurus
 		// limit: records per page; prefers the SQO value, then mode-specific defaults,
-		// then the persisted local-DB value restored in build().
+		// then the persisted local-DB value restored in build(). Read it through
+		// page_limit(): the caller's own page size counts until Max is changed here.
 		self.limit					= self.sqo.limit ?? (self.caller.mode==='edit' ? 1 : 10)
+		self.limit_changed			= false
 		self.search_layout_state	= null
 		self.search_panel_is_open	= false
 
@@ -261,11 +265,15 @@ search.prototype.init = async function(options) {
 		self.panels_status_id					= 'search'
 
 		// ar_components_exclude. Custom list of elements to exclude in the left list (section fields)
+		// A model the engine cannot search must be here: offered, it makes the server refuse
+		// the WHOLE search (engine.uncovered_scope). Gate: test/unit/search_operators.test.ts
 		self.ar_components_exclude = [
 			'component_3d',
 			'component_av',
 			'component_image',
 			'component_pdf',
+			'component_svg',
+			'component_filter_records',
 			'component_password',
 			'component_security_access',
 			'component_geolocation',
@@ -382,7 +390,7 @@ search.prototype.build = async function() {
 				if (json_filter && typeof json_filter === 'object' && Object.keys(json_filter).length > 0) {
 					self.json_filter = json_filter;
 					// semantic (RAG): the temp preset stores the live NL query
-					// inside the filter value — restore it into instance state
+					// inside the filter value (preset_filter_value took it out of its entry) — restore it into instance state
 					// (state only; the user's Apply re-runs it live).
 					if (json_filter.semantic && typeof json_filter.semantic.q === 'string') {
 						self.semantic.q		= json_filter.semantic.q
@@ -417,10 +425,13 @@ search.prototype.build = async function() {
 		// pagination data. Get limit from local DB
 		ar_promises.push( new Promise(function(resolve){
 
-			data_manager.get_local_db_data(self.pagination_id, 'pagination')
+			data_manager.peek_local_db_data(self.pagination_id, 'pagination')
 			.then(function(local_data){
 				if (local_data?.value?.limit) {
 					self.limit = local_data.value.limit
+					// a section applies its stored page size itself; an area does not, so what
+					// was stored from this panel counts as Max, or a reload would lose it
+					self.limit_changed = self.limit_changed || self.caller?.model!=='section'
 				}
 				resolve(self.limit)
 			})
@@ -1155,6 +1166,7 @@ search.prototype.get_component_instance = async function(options) {
 * @param {Object}           options
 * @param {string}           options.mode              - Serialisation mode: 'search' or 'default'.
 * @param {string|undefined} [options.save_arguments]  - String 'true'/'false'; controls value inclusion.
+* @param {Object}           [options.filter_model]    - The model to serialise; the live one by default.
 * @returns {Object} `json_query_obj` shape: `{ id, filter, [children_recursive] }`.
 */
 search.prototype.parse_dom_to_json_filter = function(options) {
@@ -1172,7 +1184,7 @@ search.prototype.parse_dom_to_json_filter = function(options) {
 		}
 
 	// First level. Canonical model root (no longer derived by walking the DOM)
-		const root_node = self.filter_model
+		const root_node = options.filter_model ?? self.filter_model
 
 	// Add arguments. Used to exclude search arguments on save preset in this mode
 		const add_arguments = typeof save_arguments!=='undefined' && (save_arguments==='true' || save_arguments==='false')
@@ -1181,15 +1193,10 @@ search.prototype.parse_dom_to_json_filter = function(options) {
 
 	// Serialize the model tree to the json filter group object. With NO model
 	// built (panel never opened — e.g. the semantic quick input firing first),
-	// fall back to the RESTORED json_filter instead of an empty tree: an empty
-	// serialization here would silently DESTROY a session/preset filter the
-	// user can see acting on the list (exec_search) or overwrite the stored
-	// temp preset server-side (autosave) — devil-review #4, 2026-07-22.
+	// an empty serialization would silently DESTROY a filter: see unbuilt_filter.
 		const filter_obj = root_node
 			? self.serialize_filter_model(root_node, add_arguments, mode)
-			: (self.json_filter && Array.isArray(self.json_filter.$and)
-				? self.json_filter
-				: {"$and": []})
+			: unbuilt_filter(self, mode)
 		if(SHOW_DEBUG===true) {
 			console.warn("[parse_dom_to_json_filter] filter_obj: ", filter_obj);
 		}
@@ -1198,6 +1205,9 @@ search.prototype.parse_dom_to_json_filter = function(options) {
 		if (self.search_children_recursive_node) {
 			const children_recursive_node = self.search_children_recursive_node
 			json_query_obj.children_recursive = children_recursive_node.checked===true
+		}else if (!root_node && mode==='search') {
+			// part of the search the list shows, like its filter
+			json_query_obj.children_recursive = self.caller?.rqo?.sqo?.children_recursive ?? false
 		}
 
 	// Add object with groups to filter array
@@ -1220,6 +1230,32 @@ search.prototype.parse_dom_to_json_filter = function(options) {
 
 	return json_query_obj
 }//end parse_dom_to_json_filter
+
+
+
+/**
+* UNBUILT_FILTER
+* The filter of a search instance whose panel was never opened (no model).
+*  - 'search': what the LIST shows now, the caller's own active filter. A meaning
+*    search composes with it (RDA-1070); the restored preset may differ from it.
+*  - any other mode (preset saves): the restored preset filter. The caller's filter
+*    is never frozen into a preset. Its `semantic` key is left out: the live state
+*    (self.semantic) is the one attached.
+* Always a copy: the answer is changed by its reader.
+* @param {Object} self - search instance
+* @param {string} mode
+* @returns {Object}
+*/
+const unbuilt_filter = function(self, mode) {
+
+	const source = mode==='search'
+		? self.caller?.rqo?.sqo?.filter
+		: preset_filter_value(self.json_filter)
+
+	const { semantic: _semantic, ...filter } = clone(source || {'$and': []})
+
+	return filter
+}//end unbuilt_filter
 
 
 
@@ -1374,14 +1410,13 @@ search.prototype.serialize_filter_model = function(group_node, add_arguments, mo
 			// Normalize q to always work with arrays for consistency
 			const q_array = Array.isArray(q) ? q : [q];
 
-			// Check for valid query content
-			const has_valid_query = (
-				q_array.length > 0 &&
-				q_array[0] !== null &&
-				q_array[0] !== undefined &&
-				q_array[0] !== '' &&
-				q_array[0] !== false
-			) || q === 0;
+			// Check for valid query content: ANY entry, a blank first box may precede a filled one
+			const has_valid_query = q_array.some(entry =>
+				entry !== null &&
+				entry !== undefined &&
+				entry !== '' &&
+				entry !== false
+			);
 
 			// Check for valid operator
 			const has_valid_operator = q_operator && q_operator.length > 0;
@@ -1602,14 +1637,9 @@ search.prototype.update_state = async function(options) {
 				return false
 			}
 
-			// source search_action (after caller check to avoid mutation on null caller)
-			self.source.search_action = 'search'
-
-			// Delete caller search_tipos (Ontology feature).
-			// This allow to re-create the RQO clean on build the caller again ignoring the URL search_tipos value.
-			if (caller.search_tipos) {
-				caller.search_tipos = null
-			}
+			// a row still loading has no value yet: without the wait its condition is
+			// left out and the list shows more records than asked for (RDA-1215)
+			await settle_leaf_builds(self)
 
 			// json_query_obj. Recalculate json_query_obj from DOM in default mode (include components with empty values)
 			const json_query_obj = self.parse_dom_to_json_filter({
@@ -1624,65 +1654,30 @@ search.prototype.update_state = async function(options) {
 				json_query_obj.offset = 0
 			}
 
-		// semantic resolution (RAG, 2026-07-22): resolve-once-then-pin. The ranked
-		// hits become filter_by_locators pins + the locator_position order mode, so
-		// the normal list renders/pages them in score order and the pins COMPOSE
-		// (AND) with the structured filter above.
-			// CAPABILITY FIRST (cached probe, the same one the toolbar input's reveal
-			// gate makes, asked of the WHOLE scope). The input is hidden where no
-			// target section is semantic-searchable, but a SAVED PRESET can still
-			// carry a semantic query into an install that never implemented RAG.
-			// That is a dead field, not a failure: drop it silently — no request
-			// (which would decline and paint a red toast nobody asked for), no
-			// status flag, no chip. A stale flag from an earlier failure is also
-			// cleared here: this search supersedes it.
-			if (self.semantic.q && self.semantic.q.trim()!=='') {
-				if (self.caller?.model==='section') {
-					self.caller.semantic_status = null
-				}
-				// no embedding model on this install (ai_capabilities.semantic not true):
-				// the query is a dead field. Drop it WITHOUT sending the embed_groups
-				// probe — nothing to ask, nothing to report.
-				if (!is_semantic_enabled() || !(await has_embed_groups(self.target_section_tipo))) {
-					self.semantic.q = ''
-				}
-			}
-
-			let filter_by_locators = null
-			if (self.semantic.q && self.semantic.q.trim()!=='') {
-				const hits = await self.resolve_semantic_hits()
-				if (Array.isArray(hits) && hits.length>0) {
-					filter_by_locators = hits.map(hit => ({
-						section_tipo	: hit.section_tipo,
-						section_id		: hit.section_id
-					}))
-					json_query_obj.order = [{ mode : 'locator_position' }]
-					self.semantic.pinned = true
-				} else if (Array.isArray(hits)) {
-					// zero hits: an EMPTY array means NO pin server-side → sentinel
-					// pin yields an honest empty list (no record has id < 1)
-					filter_by_locators = [{
-						section_tipo	: self.target_section_tipo[0] || self.target_section_tipo,
-						section_id		: -1
-					}]
-					self.semantic.pinned = true
-				} else {
-					// API error/RAG unavailable → proceed unpinned, flag visibly
-					console.warn('[exec_search] semantic search unavailable — searching without it');
-					self.semantic.pinned = false
-					if (self.caller?.model==='section') {
-						self.caller.semantic_status = 'unavailable'
-					}
-				}
-			} else {
-				self.semantic.pinned = false
+			// semantic resolution (RAG). The pins COMPOSE (AND) with the filter above
+			const semantic = await resolve_semantic_pins(self)
+			if (semantic.order) {
+				json_query_obj.order = semantic.order
 			}
 
 			const js_promise = await update_caller(
 				caller,
 				json_query_obj,
-				filter_by_locators,
-				self
+				semantic.filter_by_locators,
+				self,
+				() => {
+					// source search_action
+					self.source.search_action = 'search'
+					// Delete caller search_tipos (Ontology feature).
+					// This allow to re-create the RQO clean on build the caller again ignoring the URL search_tipos value.
+					if (caller.search_tipos) {
+						caller.search_tipos = null
+					}
+					self.semantic.pinned = semantic.pinned
+					if (semantic.asked && caller.model==='section') {
+						caller.semantic_status = semantic.status
+					}
+				}
 			)
 
 			return js_promise
@@ -1702,9 +1697,79 @@ search.prototype.update_state = async function(options) {
 
 
 	/**
+	* RESOLVE_SEMANTIC_PINS
+	* Resolve-once-then-pin: the ranked hits of the instance's meaning query become
+	* filter_by_locators pins + the locator_position order mode, so the normal list
+	* renders and pages them in score order.
+	*
+	* CAPABILITY FIRST (cached probe, the same one the toolbar input's reveal gate
+	* makes, asked of the WHOLE scope). The input is hidden where no target section
+	* is semantic-searchable, but a SAVED PRESET can still carry a semantic query
+	* into an install that never implemented RAG. That is a dead field, not a
+	* failure: it is dropped silently — no request (which would decline and paint a
+	* red toast nobody asked for), no status flag, no chip.
+	*
+	* @param {Object} self - search instance
+	* @returns {Promise<Object>} {asked, pinned, status, filter_by_locators, order}
+	*   `asked`: there was a query, so a status flag of an earlier search is superseded
+	*   `status`: 'unavailable' (the call failed), 'partial' (the server stopped at its
+	*   row ceiling: more matches may exist, RDA-1375) or null; the list chip says it
+	*/
+	const resolve_semantic_pins = async function(self) {
+
+		const none		= { asked: false, pinned: false, status: null, filter_by_locators: null, order: null }
+		const has_query	= () => (self.semantic.q || '').trim()!==''
+
+		if (!has_query()) {
+			return none
+		}
+
+		// no embedding model on this install (ai_capabilities.semantic not true):
+		// the query is a dead field. Drop it WITHOUT sending the embed_groups
+		// probe — nothing to ask, nothing to report.
+		if (!is_semantic_enabled() || !(await has_embed_groups(self.target_section_tipo))) {
+			self.semantic.q = ''
+			return { ...none, asked: true }
+		}
+
+		const answer = await self.resolve_semantic_hits()
+		if (!answer) {
+			// API error/RAG unavailable → proceed unpinned, flag visibly
+			console.warn('[exec_search] semantic search unavailable — searching without it');
+			return { ...none, asked: true, status: 'unavailable' }
+		}
+		const { hits, partial } = answer
+		const status = partial ? 'partial' : null
+		if (hits.length===0) {
+			// zero hits: an EMPTY array means NO pin server-side → sentinel
+			// pin yields an honest empty list (no record has id < 1)
+			return { ...none, asked: true, pinned: true, status, filter_by_locators: [{
+				section_tipo	: self.target_section_tipo[0] || self.target_section_tipo,
+				section_id		: -1
+			}] }
+		}
+
+		return {
+			...none,
+			asked				: true,
+			pinned				: true,
+			status				: status,
+			filter_by_locators	: hits.map(hit => ({
+				section_tipo	: hit.section_tipo,
+				section_id		: hit.section_id
+			})),
+			order				: [{ mode : 'locator_position' }]
+		}
+	}//end resolve_semantic_pins
+
+
+
+	/**
 	* RESOLVE_SEMANTIC_HITS
 	* Calls dd_rag_api semantic_search with the instance's semantic state and the
-	* searched section as scope. Returns the ranked hits array, or false on any
+	* searched section as scope. Returns the ranked hits and whether the server cut the
+	* answer at its row ceiling (extension key `partial`,
+	* WC-2026-12-23-rag-answers-position-and-partial), or false on any
 	* API/transport error (the caller proceeds unpinned and flags the status).
 	* Results are ACL-gated server-side; limit is clamped server-side to [1,50].
 	*
@@ -1712,7 +1777,7 @@ search.prototype.update_state = async function(options) {
 	* semantic search" case never reaches this function: exec_search asks the
 	* capability probe first (has_embed_groups) and drops the query instead.
 	*
-	* @returns {Promise<Array|false>}
+	* @returns {Promise<{hits:Array, partial:boolean}|false>}
 	*/
 	search.prototype.resolve_semantic_hits = async function() {
 
@@ -1730,7 +1795,6 @@ search.prototype.update_state = async function(options) {
 				options.group = self.semantic.group
 			}
 			const api_response = await data_manager.request({
-				use_worker	: false,
 				body		: {
 					dd_api			: 'dd_rag_api',
 					action			: 'semantic_search',
@@ -1740,7 +1804,7 @@ search.prototype.update_state = async function(options) {
 			})
 			const hits = response_data(api_response)
 			return Array.isArray(hits)
-				? hits
+				? { hits: hits, partial: response_extension(api_response, 'partial')===true }
 				: false
 		} catch (error) {
 			console.error('Error on resolve_semantic_hits:', error);
@@ -1789,13 +1853,6 @@ search.prototype.update_state = async function(options) {
 
 		button_node.classList.add('loading')
 
-		// semantic reset — show_all also unpins any semantic result set
-		self.semantic.q			= ''
-		self.semantic.pinned	= false
-
-		// source search_action
-		self.source.search_action = 'show_all'
-
 		// json_query_obj
 		const json_query_obj = {
 			filter	: {$and:[]}, // reset filter
@@ -1812,7 +1869,17 @@ search.prototype.update_state = async function(options) {
 			self.caller, // section_instance || area_thesaurus_instance,
 			json_query_obj, // json_query_obj
 			null, // filter_by_locators,
-			self
+			self,
+			() => {
+				// semantic reset — show_all also unpins any semantic result set
+				self.semantic.q			= ''
+				self.semantic.pinned	= false
+				if (self.caller.model==='section') {
+					self.caller.semantic_status = null
+				}
+				// source search_action
+				self.source.search_action = 'show_all'
+			}
 		)
 
 		button_node.classList.remove('loading')
@@ -1828,7 +1895,11 @@ search.prototype.update_state = async function(options) {
 	* Modifies the caller instance's SQO (Search Query Object) and triggers
 	* navigation to execute the search.
 	*
-	* This is the final step in the search dispatch pipeline.  It:
+	* This is the final step in the search dispatch pipeline.  Every change runs in
+	* the navigate() CALLBACK: a navigation that is refused (a row kept locked, the
+	* 'Discard unsaved changes?' prompt cancelled) keeps the old rows on screen, so the
+	* sqo must go on describing them — Delete, propagate and export read it (RDA-1360).
+	* It:
 	*  1. Writes all SQO fields (limit, offset, filter, order, filter_by_locators,
 	*     children_recursive, section_tipo) back to `caller_instance.rqo.sqo`
 	*     and mirrors limit/offset into `caller_instance.request_config_object.sqo`
@@ -1840,6 +1911,12 @@ search.prototype.update_state = async function(options) {
 	*     - `area_thesaurus` / `area_ontology`: `navigation_history:false`, `action:'search'`.
 	*     - `section`: `navigation_history:true`, `action:'search'` (adds a browser history entry).
 	*
+	* A refresh the server refused AFTER that callback (an embedded list keeps its rows)
+	* puts the caller's sqo back; what this panel holds goes back too, so a Max the user
+	* changed still counts in the next search (RDA-1361).
+	* The history entry carries the search it shows: without its sqo, browser Back
+	* re-opens the list with the LAST stored search instead (RDA-1412).
+	*
 	* The function is module-private (not assigned to the prototype) because it is
 	* a pure utility for `exec_search` and `show_all`; callers outside this module
 	* should never call it directly.
@@ -1848,106 +1925,198 @@ search.prototype.update_state = async function(options) {
 	* @param {Object}     json_query_obj        - The search configuration object from `parse_dom_to_json_filter`.
 	* @param {Array|null} filter_by_locators    - Optional locator-based filter; null to clear.
 	* @param {Object}     self                  - The owning `search` instance (for context/state).
+	* @param {Function}   on_apply              - The search's own state changes, run with the sqo's.
 	* @returns {Promise<*>} Resolves with the return value of `caller_instance.navigate()`,
-	*   or `Promise.resolve(false)` for unknown caller models.
+	*   or `false` for unknown caller models and when no section is selected to search.
 	*/
-	const update_caller = async function(caller_instance, json_query_obj, filter_by_locators, self) {
+	const update_caller = async function(caller_instance, json_query_obj, filter_by_locators, self, on_apply) {
 
-		// short vars with fallback values
-			const limit = json_query_obj.limit || (self.limit && self.limit>0 ? self.limit : 10)
-			const offset = json_query_obj.offset || 0
-			const order = json_query_obj.order || []
-			const filter = json_query_obj.filter || null
-			const children_recursive = json_query_obj.children_recursive ?? false
+		// check valid sections. Before anything is changed; the select may be in a
+		// closed panel, so the user is told (RDA-1108)
+			if (!self.target_section_tipo || !self.target_section_tipo.length) {
+				console.error('Empty target_section_tipo. Unable to update caller:', self.target_section_tipo);
+				event_manager.publish('notification', {
+					msg			: get_label.select_search_section || 'Select a search section',
+					type		: 'warning',
+					remove_time	: 7000
+				})
+				return false
+			}
 
-		// read_state. The caller's read state BEFORE this search changes it: a
-		// section whose refresh is refused but keeps its old rows (embedded:
-		// build_autoload live_refresh) puts it back (section navigate)
-			const read_state = snapshot_read_state(caller_instance)
+		const is_section = caller_instance.model==='section'
+		if (!is_section && caller_instance.model!=='area_thesaurus' && caller_instance.model!=='area_ontology') {
+			return false
+		}
 
-		// rqo.sqo update
-			// a section drops its total and any count in course; an area has no counted total
+		// paginator_node (could exist or not --area_thesaurus case--)
+			const paginator_node = is_section ? (caller_instance.paginator?.node || null) : null
+			paginator_node?.classList.add('loading')
+
+		// refresh the current section or area using navigation. A section adds a history entry
+			const panel_state		= snapshot_panel_state(caller_instance, self)
+			const navigate_options	= {
+				callback			: async () => {
+					on_apply()
+					write_caller_sqo(caller_instance, json_query_obj, filter_by_locators, self)
+					panel_state.applied()
+					// read by navigate after the callback (the history entry)
+					navigate_options.sqo = clone(caller_instance.rqo.sqo)
+					if (is_section) {
+						await reset_opposite_offset(caller_instance, self)
+					}
+				},
+				navigation_history	: is_section,
+				action				: 'search'
+			}
+			try {
+				const navigated = await caller_instance.navigate(navigate_options)
+				if (navigated===false) {
+					panel_state.put_back()
+				}
+				return navigated
+			} finally {
+				// loading css remove
+				paginator_node?.classList.remove('loading')
+			}
+	}//end update_caller
+
+
+
+	/**
+	* SNAPSHOT_PANEL_STATE
+	* What a search changes outside the caller's sqo (update_caller): the panel's page
+	* size, its meaning-search state and the caller's semantic status.
+	* Two calls: `applied()` right after the changes, `put_back()` on a refusal. A Max or a
+	* meaning query the user changed between the two stays: a search queued meanwhile runs it.
+	* @param {Object} caller_instance
+	* @param {Object} self - search instance
+	* @returns {Object} {applied, put_back}
+	*/
+	const snapshot_panel_state = function(caller_instance, self) {
+
+		const read_max	= () => ({
+			limit			: self.limit,
+			limit_changed	: self.limit_changed,
+			max_value		: self.max_input?.value
+		})
+		const same_max	= (a, b) => Object.keys(a).every(key => a[key]===b[key])
+
+		const max				= read_max()
+		const semantic			= { ...self.semantic }
+		const semantic_status	= caller_instance.semantic_status
+		let after				= null // null: nothing was changed
+
+		return {
+			applied		: () => {
+				after = { max: read_max(), q: self.semantic.q }
+			},
+			put_back	: () => {
+				if (!after) {
+					return
+				}
+				if (same_max(after.max, read_max())) {
+					self.limit			= max.limit
+					self.limit_changed	= max.limit_changed
+					if (self.max_input) {
+						self.max_input.value = max.max_value ?? self.max_input.value
+					}
+				}
+				if (self.semantic.q===after.q) {
+					self.semantic.q = semantic.q
+				}
+				self.semantic.pinned			= semantic.pinned
+				caller_instance.semantic_status	= semantic_status
+			}
+		}
+	}//end snapshot_panel_state
+
+
+
+	/**
+	* WRITE_CALLER_SQO
+	* The search written into the caller's sqo, request_config_object.sqo and total.
+	* @param {Object} caller_instance
+	* @param {Object} json_query_obj
+	* @param {Array|null} filter_by_locators
+	* @param {Object} self - search instance
+	* @returns {void}
+	*/
+	const write_caller_sqo = function(caller_instance, json_query_obj, filter_by_locators, self) {
+
+		// a section drops its total and any count in course; an area has no counted total
 			if (typeof caller_instance.invalidate_total==='function') {
 				caller_instance.invalidate_total()
 			}else{
 				caller_instance.total = null
 			}
-			caller_instance.rqo.sqo.limit				= limit
-			caller_instance.rqo.sqo.offset				= offset
-			caller_instance.rqo.sqo.filter				= filter
-			caller_instance.rqo.sqo.order				= order
-			caller_instance.rqo.sqo.filter_by_locators	= filter_by_locators
-			caller_instance.rqo.sqo.children_recursive	= children_recursive
-			caller_instance.rqo.sqo.section_tipo		= self.target_section_tipo
 
-		// check valid sections
-			if (!self.target_section_tipo || !self.target_section_tipo.length) {
-				console.error('Empty target_section_tipo. Unable to update caller:', self.target_section_tipo);
-				return
+		// page size. The caller's own, unless Max was changed in this panel
+			const limit = json_query_obj.limit || self.page_limit()
+			self.limit			= limit
+			self.limit_changed	= false
+			if (self.max_input) {
+				self.max_input.value = limit
 			}
+
+		// rqo.sqo update
+			const sqo = caller_instance.rqo.sqo
+			sqo.limit				= limit
+			sqo.offset				= json_query_obj.offset || 0
+			sqo.filter				= json_query_obj.filter || null
+			sqo.order				= json_query_obj.order || []
+			sqo.filter_by_locators	= filter_by_locators
+			sqo.children_recursive	= json_query_obj.children_recursive ?? false
+			sqo.section_tipo		= self.target_section_tipo
 
 		// request_config_object.sqo update. Copy rqo.sqo pagination values to request_config_object
-			caller_instance.request_config_object.sqo.limit		= caller_instance.rqo.sqo.limit
-			caller_instance.request_config_object.sqo.offset	= caller_instance.rqo.sqo.offset
+			caller_instance.request_config_object.sqo.limit		= sqo.limit
+			caller_instance.request_config_object.sqo.offset	= sqo.offset
+	}//end write_caller_sqo
 
-		switch (caller_instance.model) {
-			case 'area_thesaurus':
-			case 'area_ontology': {
 
-				// area. refresh current area using navigation
-				const area_ts_promise = caller_instance.navigate({
-					callback			: null,
-					navigation_history	: false,
-					action				: 'search'
-				})
 
-				return area_ts_promise
-			}
+	/**
+	* RESET_OPPOSITE_OFFSET
+	* The opposite mode (list / edit) stored its own offset; it belongs to the search
+	* just replaced, so the next navigation in that mode starts at page 0.
+	* @param {Object} caller_instance - section
+	* @param {Object} self - search instance
+	* @returns {Promise<void>}
+	*/
+	const reset_opposite_offset = async function(caller_instance, self) {
 
-			case 'section': {
-
-				// paginator_node (could exist or not --area_thesaurus case--)
-				const paginator_node = caller_instance?.paginator?.node || null
-				if (paginator_node) {
-					paginator_node.classList.add('loading')
-				}
-
-				// pagination. Reset opposite-mode local DB offset values so stale offsets are not reused
-				const opposite_mode = caller_instance.mode === 'edit' ? 'list' : 'edit'
-				const opposite_pagination_id = `${self.section_tipo}_${opposite_mode}`
-				const saved_pagination = await data_manager.get_local_db_data(
-					opposite_pagination_id,
-					'pagination'
-				);
-				if (saved_pagination?.value) {
-					// reset offset so next navigation for that mode starts at page 0
-					saved_pagination.value.offset = 0
-					saved_pagination.id = saved_pagination.id || opposite_pagination_id
-					await data_manager.set_local_db_data(saved_pagination, 'pagination')
-				}
-
-				// section. refresh current section and set history navigation
-				const section_promise = caller_instance.navigate({
-					callback			: null,
-					navigation_history	: true,
-					action				: 'search',
-					read_state			: read_state
-				})
-				section_promise.finally(()=>{
-					// loading css remove
-					if (paginator_node) {
-						paginator_node.classList.remove('loading')
-					}
-				})
-
-				return section_promise
-			}
-
-			default:
-
-				return Promise.resolve(false)
+		const opposite_mode = caller_instance.mode === 'edit' ? 'list' : 'edit'
+		const opposite_pagination_id = `${self.section_tipo}_${opposite_mode}`
+		const saved_pagination = await data_manager.peek_local_db_data(
+			opposite_pagination_id,
+			'pagination'
+		);
+		if (saved_pagination?.value) {
+			saved_pagination.value.offset = 0
+			saved_pagination.id = saved_pagination.id || opposite_pagination_id
+			await data_manager.set_local_db_data(saved_pagination, 'pagination')
 		}
-	}//end update_caller
+	}//end reset_opposite_offset
+
+
+
+/**
+* PAGE_LIMIT
+* The records per page of the next search: Max when the user changed it in this
+* panel, else the page size the caller shows. The instance may never have been
+* built (Show all, a meaning search from the toolbar), so its own `limit` can still
+* be the default 10: applied, it replaced the user's page size and was stored (RDA-1361).
+* @returns {number}
+*/
+search.prototype.page_limit = function() {
+
+	const self = this
+
+	const own		= self.limit > 0 ? self.limit : null
+	const caller	= self.caller?.rqo?.sqo?.limit || null
+
+	return (self.limit_changed===true ? own ?? caller : caller ?? own) ?? 10
+}//end page_limit
 
 
 
@@ -2011,16 +2180,17 @@ search.prototype.track_show_panel = async function(options) {
 *
 * Returns the full record value so the caller can inspect individual panel states
 * (e.g. `panels_status.value['search_panel'].is_open`).  Returns `undefined` if
-* no record exists yet (first session, or cleared storage).
+* no record exists yet (first session, or cleared storage), `false` when this browser
+* has no local DB or its read failed.
 *
-* @returns {Promise<Object|undefined>} The local DB record, or undefined if not found.
+* @returns {Promise<Object|undefined|false>} The local DB record, if there is one.
 */
 search.prototype.get_panels_status = async function() {
 
 	const self = this
 
 	// local_db_data. get value if exists
-		const panels_status = await data_manager.get_local_db_data(
+		const panels_status = await data_manager.peek_local_db_data(
 			self.panels_status_id,
 			'context'
 		)
@@ -2089,9 +2259,10 @@ search.prototype.get_panels_status = async function() {
 * RESET
 * Clears all search component values in the current filter and re-renders them.
 *
-* Iterates `self.ar_instances` in reverse so that any instance that removes
-* itself from the array during its `refresh()` call does not disturb the
-* remaining indices (defensive iteration order).
+* Walks the filter model — the same tree `serialize_filter_model` reads — once every
+* row still loading has settled. A condition whose build failed holds a data-only
+* stand-in there: it is emptied too, or the next Apply would filter by a value that is
+* shown nowhere (RDA-1267). It has nothing to refresh.
 *
 * For each instance:
 *  - `data.entries` is cleared to `[]` — this is THE search value store:
@@ -2134,6 +2305,9 @@ search.prototype.reset = async function () {
 		instance.data.entries		= []
 		instance.data.q_operator	= null
 		instance.data.q_lang		= null
+		if (typeof instance.refresh!=='function') {
+			return instance // stand-in of a failed build: data only
+		}
 		// refresh component without load DB data
 		await instance.refresh({
 			build_autoload : false
@@ -2146,12 +2320,9 @@ search.prototype.reset = async function () {
 		return instance
 	}
 
-	const ar_promises			= []
-	const ar_instances_length	= self.ar_instances.length
-	for (let i = ar_instances_length - 1; i >= 0; i--) {
-		ar_promises.push(reset_instance(self.ar_instances[i]))
-	}
-	await Promise.all(ar_promises)
+	await settle_leaf_builds(self)
+	const instances = new Set([...self.ar_instances, ...model_instances(self.filter_model)])
+	await Promise.all([...instances].map(reset_instance))
 
 	// save_temp_preset. Temp preset section_id and section_tipo are solved and fixed on the first load
 	const saved = await save_temp_preset(self)
@@ -2159,15 +2330,29 @@ search.prototype.reset = async function () {
 	// json_filter. Re-sync the in-memory filter with what was just persisted.
 	// save_preset re-serialises live from the model (structure kept, values now
 	// empty) and caches the stored entry in component_json_data.entries[0], so
-	// reuse THAT — it already carries the {id, value} entry shape render_filter
-	// expects (it reads editing_preset.value). Skipping this would let a panel
-	// re-render rebuild the cleared components with their old values.
+	// reuse THAT. Skipping this would let a panel re-render rebuild the cleared
+	// components with their old values.
 	if (saved && self.component_json_data?.entries?.[0]) {
-		self.json_filter = self.component_json_data.entries[0]
+		self.json_filter = preset_filter_value(self.component_json_data.entries[0])
 	}
 
 	return true
 }//end reset
+
+
+
+/**
+* MODEL_INSTANCES
+* The instances (stand-ins included) bound to the component nodes under a group node.
+* @param {Object|null} group_node
+* @returns {Object[]}
+*/
+const model_instances = function(group_node) {
+	return (group_node?.children || []).flatMap(child => child.node_type==='group'
+		? model_instances(child)
+		: child.instance || []
+	)
+}//end model_instances
 
 
 

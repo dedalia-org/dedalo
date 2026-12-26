@@ -117,6 +117,12 @@ export const RECORD_SCOPE_POSTURE: ReadonlyMap<string, RecordScopePosture> = new
 	['dd_diffusion_api:validate', { records: 'admin_only', via: ADMIN }],
 	// ── component APIs ───────────────────────────────────────────────────────
 	['dd_component_portal_api:delete_locator', write('removes a locator')],
+	[
+		'dd_component_input_text_api:check_hidden_duplicate',
+		scoped(
+			`${ASSEMBLER} for the readable half; the unscoped half answers one boolean, never a record (owner ruling 2026-12-25)`,
+		),
+	],
 	['dd_component_text_area_api:get_tags_info', scoped(RECORD_GATE)],
 	['dd_component_text_area_api:delete_tag', write('removes a tag')],
 	['dd_component_text_area_api:create_tm_note', write('creates a TM note')],
@@ -158,7 +164,7 @@ export const RECORD_SCOPE_POSTURE: ReadonlyMap<string, RecordScopePosture> = new
 	['dd_utils_api:get_login_context', none('the login form')],
 	[
 		'dd_utils_api:list_uploaded_files',
-		{ records: 'own', via: 'listStagedFiles(principal.userId)' },
+		{ records: 'own', via: 'listStagedFilesAsync(principal.userId)' },
 	],
 	['dd_utils_api:delete_uploaded_file', write('removes a staged file')],
 	['dd_utils_api:login', write('session creation')],
@@ -233,6 +239,14 @@ export const OPTION_EMITTER_POSTURE: ReadonlyMap<string, OptionEmitterPosture> =
 	string,
 	OptionEmitterPosture
 >([
+	[
+		'src/ai/identify/cluster.ts#ClusterConsensus',
+		{
+			kind: 'exempt',
+			reason:
+				"the label is the criterion's own name; the links are those stored by group members the caller may read (criterionReadableOn), as addresses with no name of the linked record",
+		},
+	],
 	[
 		'src/core/relations/filter_projects.ts#AuthorizedProject',
 		{ kind: 'checked', emitter: 'filter_projects.authorized_projects' },
@@ -335,9 +349,9 @@ export const OPTION_EMITTER_POSTURE: ReadonlyMap<string, OptionEmitterPosture> =
 	[
 		'src/core/components/component_info/widgets/numisdata/get_coins_by_period.ts#HierarchyEntry',
 		{
-			kind: 'open',
+			kind: 'exempt',
 			reason:
-				'the period widget loads the thesaurus target sections WHOLE and emits every term (address + label) with no principal and no emitter check — the dd478 class P2-4 closed for the projects picker; the thesaurus tree door judges the same terms (ts_object.buildNodeData). Reported 2026-12-20 (Q5.9 census) for its own row',
+				'a component_info widget shows its whole set to whoever may read the component_info (owner ruling E-1, WC-2026-12-24-info-widgets-show-everything); a publication is bounded in the widget (publishedAs)',
 		},
 	],
 ]);

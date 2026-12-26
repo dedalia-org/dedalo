@@ -54,8 +54,7 @@ Each value is one IRI item object. The stored value is an **array** of them.
 | `lang` | `string` | optional | The language marker of the item. Present because `component_iri` keeps per-language versions; the default/main value is `lg-nolan`. |
 
 A fifth field, `label_id`, is documented as an **import-only** carrier that is
-never persisted — see the import gap note in
-[Import / interop](#import-interop).
+never persisted — see [Import / interop](#import-interop).
 
 ### Language versions (`with_lang_versions`)
 
@@ -197,8 +196,8 @@ The matching `meta` counter that minted those item `id`s (see
 
 ## Import / interop
 
-`conformImportData()` (`src/core/tools/import_data.ts`) is a generic,
-model-agnostic import path, and it covers `component_iri`'s two JSON shapes:
+A CSV cell is read by `component_iri`'s own parser (`conformIri` in
+`src/core/tools/import_conform.ts`). It accepts two JSON shapes:
 
 - the **array of objects** (one per value, `iri` mandatory):
   `[{ "iri": "https://dedalo.dev", "title": "Dédalo website" }]`;
@@ -209,12 +208,14 @@ model-agnostic import path, and it covers `component_iri`'s two JSON shapes:
 `id` may be set explicitly on import; it is preserved as part of the JSON
 object.
 
-!!! warning "Plain-text CSV import: TS gap"
-    Splitting a plain-text cell into a label + URL pair, joining several
-    values on a records separator, and building the paired title-dataframe
-    locator from an imported `label_id` token are **not implemented** in the
-    TS import path today. Only the JSON shapes above import correctly for
-    `component_iri`; a plain-text URL/label cell does not.
+It also accepts plain text: an address (`https://dedalo.dev`), or an address and its
+label in either order (`Dédalo, https://dedalo.dev`). Several values are separated by
+` | `. Both separators can be changed in the component's `properties`
+(`fields_separator`, `records_separator`). A label written as a number, and the
+`label_id` of a JSON item, name an existing record of the label list (`dd1706`); a
+label written as text is looked up there and created when it is missing. The import
+saves the label as the item's `dd560` frame, never in the value. See
+[importing data](../../using/importing_data.md#uri).
 
 For export, export atoms (`src/diffusion/export/atoms.ts`) tag a
 `component_iri` cell as `cell_type: 'iri'`; the flat value joins `iri` and

@@ -31,7 +31,7 @@
 # the server to sign renewals) both carry
 #   nameConstraints = critical, permitted;DNS:<each name>, permitted;IP:<each ip>/32,
 #                     excluded;DNS:.<each name>   (exact names — see EXACT NAMES)
-# (plus localhost / 127.0.0.1, which every leaf names) and
+# (plus localhost and 127.0.0.1; a leaf names 127.0.0.1 only when it was asked for) and
 #   extendedKeyUsage = serverAuth
 # (the name types the constraint does not list — e-mail, the subject DN — would
 # otherwise stay open: see write_config). A leaked key on the server can then
@@ -86,6 +86,17 @@
 # (`museo.lan` + `dedalo.museo.lan`): the exclusion would refuse the second —
 # normalise_names refuses that list, and so does the installer's validator.
 #
+# AN IP ADDRESS SHUTS OTHER DÉDALO SERVERS OUT (measured 2026-12-25, Bun 1.4.5). BoringSSL, the TLS
+# library of the runtime every Dédalo server calls others with, supports no name
+# constraint on an IP address: when an authority of the chain carries one AND the
+# certificate names an IP address, it refuses the chain (UNSUPPORTED_CONSTRAINT_TYPE),
+# trusted or not. A certificate of DNS names only is accepted. So 127.0.0.1 is in the
+# authority's list (without an IP entry every IP address would be allowed) but in the
+# certificate only when asked for with --host (owner 2026-12-25); one issued before that
+# loses it at its next renewal. The browsers' verifiers above and curl are not affected. A
+# server that others call (code, ontology) at an IP address needs a certificate from another
+# authority (--mode existing): docs/install/troubleshooting.md.
+#
 # Existing (pre-2026-10-16) single-tier, UNCONSTRAINED authorities keep
 # working: `--mode renew` re-issues their leaf from `dedalo-local-ca.key` as
 # before. The next `--mode local-ca` rotation replaces them with a constrained
@@ -95,7 +106,10 @@
 #   deploy/dedalo-tls-rotate.sh --mode local-ca --host dedalo.local [--host 192.168.1.20 …]
 #   deploy/dedalo-tls-rotate.sh --mode renew [--force] [--renew-days 30]
 #   deploy/dedalo-tls-rotate.sh --mode existing --cert /path/fullchain.pem --key /path/privkey.pem
+#   deploy/dedalo-tls-rotate.sh --mode migrate [--check]
 #
+#   --check                migrate: only say whether it would be accepted (exit 0) or
+#                          refused (exit 1, the same sentence); nothing is changed
 #   --host <name|ipv4>     an address staff type in the browser; repeatable
 #                          (--address is the same option). The first one is the
 #                          certificate's subject; every one is in the SAN list
@@ -124,8 +138,11 @@
 #                          delete that file to go back to 0600. Never given
 #                          nor remembered: 0600, as always.
 #
-# EXIT: 0 done (or renew had nothing to do); 1 refused / failed, nothing
-# changed; 3 the new certificate is in place but the web server could not be
+# EXIT: 0 done (or renew had nothing to do); 1 refused / failed: the pair served
+# before is still served, with the authority that signed it (only a run stopped AFTER
+# the new pair was switched in, a full disk for example, ends otherwise: the new pair and
+# its new authority are then both in place, or the next run puts them there, and says
+# so); 3 the new certificate is in place but the web server could not be
 # reloaded (a renewal timer or cron job must show that as a failure) — with
 # --reload docker or systemd. The obligation is remembered: every later run,
 # even one with nothing to renew, retries the reload and exits 3 until it works.
@@ -142,7 +159,7 @@
 set -euo pipefail
 
 MODE='' CERT_IN='' KEY_IN='' QUIET='false' RELOAD='docker' UNIT='' FORCE='false'
-RENEW_DAYS='30' CERT_DIR='' COMPOSE_FILE='docker-compose.simple.yml' KEY_GROUP=''
+CHECK='false' RENEW_DAYS='30' CERT_DIR='' COMPOSE_FILE='docker-compose.simple.yml' KEY_GROUP=''
 NAMES=()
 
 # Lifetimes. 397 days: the leaf lifetime every current client accepts (Apple's
@@ -165,9 +182,11 @@ say()  { [ "$QUIET" = 'true' ] || printf '%s\n' "$*"; }
 CLEANUP=()
 cleanup() {
 	local path
+	# A rotation that ends early leaves the authority of the pair that is served.
+	if [ "${LOCKED:-false}" = 'true' ] && [ -d "$NEXT_AUTHORITY" ]; then (settle_authority) || true; fi
 	for path in ${CLEANUP[@]+"${CLEANUP[@]}"}; do rm -rf "$path"; done
 	# Only this run's own lock (taken once the directory exists, below).
-	if [ "${LOCKED:-false}" = 'true' ] && [ "$(readlink "$LOCK" 2>/dev/null)" = "$$" ]; then rm -f "$LOCK"; fi
+	if [ "${LOCKED:-false}" = 'true' ] && [ "$(readlink "$LOCK" 2>/dev/null)" = "$LOCK_ID" ]; then rm -f "$LOCK"; fi
 }
 trap cleanup EXIT
 
@@ -184,6 +203,7 @@ while [ $# -gt 0 ]; do
 		--no-reload) RELOAD='none'; shift ;;
 		--renew-days) RENEW_DAYS="${2-}"; shift 2 ;;
 		--force) FORCE='true'; shift ;;
+		--check) CHECK='true'; shift ;;
 		--quiet) QUIET='true'; shift ;;
 		--key-group) KEY_GROUP="${2-}"; shift 2 ;;
 		*) fail "unknown argument: $1" ;;
@@ -210,6 +230,8 @@ case "$RELOAD" in
 	*) fail '--reload is docker | systemd | none.' ;;
 esac
 [ -n "$CERT_DIR" ] || CERT_DIR="$REPO_ROOT/deploy/certs"
+
+[ "$CHECK" != 'true' ] || [ "$MODE" = 'migrate' ] || fail '--check goes with --mode migrate only.'
 
 # A group NAME (useradd's default pattern): it reaches chgrp, run as root by
 # the renewal timer — never a free string.
@@ -325,6 +347,10 @@ LEGACY_CA_SRL="$CERT_DIR/dedalo-local-ca.srl"
 ISSUING_KEY="$CERT_DIR/dedalo-issuing-ca.key"
 ISSUING_CRT="$CERT_DIR/dedalo-issuing-ca.pem"
 ISSUING_SRL="$CERT_DIR/dedalo-issuing-ca.srl"
+# A new authority between "made" and "in use" (settle_authority): the five files above and
+# below, whole, waiting for the pair they signed to be served.
+NEXT_AUTHORITY="$CERT_DIR/.dedalo-next-authority"
+AUTHORITY_FILES='dedalo-local-ca.pem dedalo-issuing-ca.pem dedalo-issuing-ca.key dedalo-issuing-ca.srl dedalo-local-ca.names'
 # The names the authority was constrained to — what a renewal re-issues for.
 NAMES_FILE="$CERT_DIR/dedalo-local-ca.names"
 # THE SERVED PAIR IS ONE GENERATION BEHIND ONE LINK (P3-18, 2026-12-20). The key and the
@@ -350,6 +376,7 @@ PREVIOUS="$SERVED/previous"
 # put the key back to 0600 would leave nginx's workers unable to load it — the
 # claimed IP address refused until the next timer run. Validated like the flag.
 KEY_GROUP_FILE="$CERT_DIR/dedalo-key-group"
+SUPPLIED_FILE="$CERT_DIR/dedalo-certificate-supplied" # serves_supplied_certificate
 if [ -z "$KEY_GROUP" ] && [ -s "$KEY_GROUP_FILE" ]; then
 	KEY_GROUP="$(head -n 1 "$KEY_GROUP_FILE")"
 	[[ "$KEY_GROUP" =~ $KEY_GROUP_PATTERN ]] || fail "$KEY_GROUP_FILE does not hold a group name — fix or delete it."
@@ -361,28 +388,78 @@ fi
 # FILES carry the protection (600, below), which is what matters; a new
 # directory is created under the caller's umask. A renewal never creates it:
 # no directory means no authority, and that is a refusal, not an empty dir.
-if [ "$MODE" != 'renew' ]; then mkdir -p "$CERT_DIR"; fi
+if [ "$MODE" != 'renew' ] && [ "$CHECK" != 'true' ]; then mkdir -p "$CERT_DIR"; fi
 
 # ONE RUN AT A TIME PER DIRECTORY. Two overlapping runs (the renewal timer and an
 # operator's rotation) would each switch `current`, and each one's verify would see the
 # other's generation and switch back — to a generation the other already removed. The
 # lock is a symbolic link whose target is the holder's pid: created in one step (`ln -s`
-# fails when it exists) and read without a race. A lock whose pid no longer runs (a
-# SIGKILL, a power loss) is taken over; a live holder is a refusal that names it. `ps -p`,
-# not `kill -0`: a holder of another account must read as alive, never as dead.
+# fails when it exists) and read without a race. The protocol is the one of
+# dedalo-tree-backup.sh and dedalo-image-lib.sh (RDA-1223), written out here because this
+# script is installed alone:
+#  - flock(1), where the host has it, is taken FIRST, on the certificate directory itself
+#    (nothing is created for it), and the lock then reads `<pid>-flock`. Under the flock such
+#    a lock is stale by construction: its run would still hold the flock. So a pid that a
+#    power loss left behind and another program has since been given blocks no renewal.
+#  - Any other lock is judged by its pid. `ps -p`, not `kill -0`: a holder of another
+#    account must read as alive, never as dead.
+#  - A dead lock is taken over by ONE run: whoever creates `<lock>.takeover` reads the lock
+#    again and replaces it only when it still names the same dead run.
+#  - docker runs with the descriptor closed (as in dedalo-image-lib.sh): a child that
+#    outlived the run would hold the flock with nobody behind it.
+docker() { (exec 9<&- && exec docker "$@"); }
 LOCK="$CERT_DIR/.dedalo-tls-lock"
+LOCK_ID="$$"
 LOCKED='false'
+
+lock_holder() { readlink "$LOCK" 2>/dev/null || true; }
+
+# take_flock — status 1 only when another run holds the flock. No flock here, or a directory
+# this account cannot open: status 0, and the pid decides.
+take_flock() {
+	command -v flock >/dev/null 2>&1 && [ -r "$CERT_DIR" ] || return 0
+	exec 9<"$CERT_DIR" || return 0
+	flock -n 9 || { exec 9<&-; return 1; }
+	LOCK_ID="$$-flock"
+}
+
+# lock_alive <holder> — is the run a lock names still there?
+lock_alive() {
+	case "$1" in
+		'') return 1 ;;
+		*-flock) [ "$LOCK_ID" = "$$" ] || return 1 ;;
+	esac
+	ps -p "${1%-flock}" >/dev/null 2>&1
+}
+
+lock_refused() {
+	fail "Another run (pid ${1%-flock}) is changing $CERT_DIR — nothing was done. Run again once it has finished. If no such run exists (after a power loss another program can have that number: ps -p ${1%-flock}), delete $LOCK and run again."
+}
+
+# take_over_lock <holder> — the dead run's lock replaced, by exactly one taker.
+take_over_lock() {
+	local mutex="$LOCK.takeover" taken='false'
+	if [ "$LOCK_ID" != "$$" ] && [ -n "$(find "$mutex" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then
+		rmdir "$mutex" 2>/dev/null || true # its taker was killed: under the flock none is alive
+	fi
+	mkdir "$mutex" 2>/dev/null \
+		|| fail "Another run is taking over the lock $LOCK of a run that ended — nothing was done. Run again. If $mutex is still there after a minute, delete it."
+	if [ "$(lock_holder)" = "$1" ]; then
+		rm -f "$LOCK"
+		if ln -s "$LOCK_ID" "$LOCK" 2>/dev/null; then taken='true'; fi
+	fi
+	rmdir "$mutex" 2>/dev/null || true
+	[ "$taken" = 'true' ] || fail "Another run took the lock on $CERT_DIR at the same moment — nothing was done. Run again."
+}
+
 take_lock() {
 	local holder
 	[ -d "$CERT_DIR" ] || return 0
-	if ln -s "$$" "$LOCK" 2>/dev/null; then LOCKED='true'; return 0; fi
-	holder="$(readlink "$LOCK" 2>/dev/null || true)"
-	if [ -n "$holder" ] && ps -p "$holder" >/dev/null 2>&1; then
-		fail "Another run (pid $holder) is changing $CERT_DIR — nothing was done. Run again once it has finished."
-	fi
-	rm -f "$LOCK"
-	ln -s "$$" "$LOCK" 2>/dev/null \
-		|| fail "Another run took the lock on $CERT_DIR at the same moment — nothing was done. Run again."
+	take_flock || lock_refused "$(lock_holder)"
+	holder="$(lock_holder)"
+	if lock_alive "$holder"; then lock_refused "$holder"; fi
+	if [ "$CHECK" = 'true' ]; then exec 9<&-; return 0; fi
+	ln -s "$LOCK_ID" "$LOCK" 2>/dev/null || take_over_lock "$holder"
 	LOCKED='true'
 }
 take_lock
@@ -408,7 +485,7 @@ mark_reload_pending() {
 # Only directories older than ten minutes: a younger one may be a concurrent
 # run's live staging (an issue takes seconds), and removing it mid-run could
 # leave a key and a certificate that do not match (gate: tls_local_ca_native C).
-if [ -d "$CERT_DIR" ]; then
+if [ -d "$CERT_DIR" ] && [ "$CHECK" != 'true' ]; then
 	while IFS= read -r stale; do
 		[ -n "$stale" ] || continue
 		rm -rf "$stale"
@@ -578,39 +655,145 @@ publish_pair() {
 		fi
 		fail "The new key and certificate did not verify through $SERVED after the switch — the previous pair is served again${old:+ ($old)}. Nothing else in the served pair changed."
 	fi
+	link_site_names
+	sweep_generations all
+}
+
+# The two top-level names, links to the served ones.
+link_site_names() {
 	LINKED=0
 	ensure_link served/privkey.pem "$SITE_KEY"
 	ensure_link served/fullchain.pem "$SITE_CRT"
 	if [ "$LINKED" -gt 0 ]; then flush "$CERT_DIR"; fi
-	sweep_generations all
+}
+
+# --- The authority goes with the pair it signed -------------------------------
+# Clients trust the authority on disk, and the renewal signs with it: it must always be the
+# one that signed what is SERVED (RDA-378). The served link is one rename, the authority is
+# five files, so they cannot switch in one step. The new authority therefore waits, whole,
+# in NEXT_AUTHORITY while the pair is published, and settle_authority decides by the
+# outcome: its certificate is served, so its files take their names; or it is not, so it is
+# discarded and the authority in use was never touched. Every run asks first, and so does
+# the exit of the run that made it: a run killed at any point is finished by the next.
+
+# `openssl verify` trusting ONLY the -CAfile it is given (RDA-725). OpenSSL adds the host's
+# own CA directory and store to it, and an operator is told to put the institution's root
+# there: that institution's certificate then read as "signed by the local CA", and the
+# renewal replaced it. Both defaults are found through SSL_CERT_DIR.
+verify_only() {
+	SSL_CERT_DIR=/nonexistent/dedalo SSL_CERT_FILE=/dev/null openssl verify "$@"
+}
+
+# Did <ca> sign <chain>'s certificate (through <untrusted>, when not empty)? Whatever its
+# dates: an expired leaf is still its authority's, and "expired" (error 10) is then the only
+# error `openssl verify` lists — it goes on past that one (OpenSSL and LibreSSL).
+signed_by() {
+	local ca="$1" chain="$2" untrusted="$3" args said
+	args=(-CAfile "$ca")
+	[ -z "$untrusted" ] || args+=(-untrusted "$untrusted")
+	said="$(verify_only "${args[@]}" "$chain" 2>&1)" && return 0
+	[ "$(grep -Eo 'error [0-9]+ at' <<<"$said" | sort -u)" = 'error 10 at' ]
+}
+
+# The waiting authority's files at their names — each a whole file in one rename, the copy
+# removed last, so a run cut short here is simply done again. Status 1: not finished.
+adopt_authority() {
+	local name
+	for name in $AUTHORITY_FILES; do
+		cp -p "$NEXT_AUTHORITY/$name" "$CERT_DIR/.$name.next" || return 1
+		mv -f "$CERT_DIR/.$name.next" "$CERT_DIR/$name" || return 1
+	done
+	rm -f "$LEGACY_CA_KEY" "$LEGACY_CA_SRL" "$SUPPLIED_FILE"
+	link_site_names || return 1
+	flush "$CERT_DIR" || return 1
+	rm -rf "$NEXT_AUTHORITY"
+}
+
+settle_authority() {
+	[ -d "$NEXT_AUTHORITY" ] || return 0
+	command -v openssl >/dev/null 2>&1 \
+		|| fail "openssl is required to finish the rotation an earlier run began ($NEXT_AUTHORITY)."
+	if [ -s "$SERVED/fullchain.pem" ] && signed_by "$NEXT_AUTHORITY/dedalo-local-ca.pem" \
+		"$SERVED/fullchain.pem" "$NEXT_AUTHORITY/dedalo-issuing-ca.pem"; then
+		adopt_authority \
+			|| fail "The new certificate is served, but the files of its authority could not be put in $CERT_DIR. They are kept in $NEXT_AUTHORITY: free some space and run any mode of this script again."
+		printf 'A rotation cut short is finished: the site is served with a certificate of a NEW local CA, %s. Install it on every computer that uses Dédalo, or they will refuse the site.\n' "$CA_CRT" >&2
+	else
+		rm -rf "$NEXT_AUTHORITY"
+		printf 'A rotation cut short was undone: the certificate and the local CA are the ones from before it.\n' >&2
+	fi
+}
+
+# --- The archive of what a run replaces -----------------------------------------
+# NEVER overwrite key material in place: a rotation must leave the operator
+# able to put the working certificate back, and the OLD CA CERTIFICATE is
+# what identifies the entry to delete from every trust store. The archive
+# stays inside the certificate directory — gitignored, outside the build
+# context and outside every release archive. Everything is archived by COPY: what is
+# served, and the authority that signed it, stay in place until the new pair is served.
+ARCHIVE=''
+archive_dir() {
+	local attempt=2
+	if [ -z "$ARCHIVE" ]; then
+		# The stamp has one-second resolution. Two rotations inside the same
+		# second would land in the SAME directory and the second copy would
+		# overwrite the first archive's files — losing key material silently,
+		# which is the one thing this script must never do.
+		ARCHIVE="$CERT_DIR/rotated-$STAMP"
+		while [ -e "$ARCHIVE" ]; do
+			ARCHIVE="$CERT_DIR/rotated-$STAMP-$attempt"
+			attempt=$((attempt + 1))
+		done
+		mkdir -p "$ARCHIVE"
+		chmod 700 "$ARCHIVE"
+	fi
+}
+archive_files() {
+	local path
+	for path in "$@"; do
+		[ -f "$path" ] || continue
+		archive_dir
+		(umask 077 && cp -L "$path" "$ARCHIVE/${path##*/}")
+	done
 }
 
 # A FLAT INSTALL (before 2026-12-20): privkey.pem and fullchain.pem as FILES in the
 # certificate directory. Their pair becomes a generation of its own, and only then is each
 # name renamed into a link to the same bytes: every step serves the same pair, a run killed
 # at any point is finished by the next one (this is idempotent), and a flat file is gone
-# only once the served names verified to deliver its bytes. A pair that does not match is
-# refused, never served as a generation.
+# only once the served names verified to deliver its bytes. A pair that does not match (a
+# renewal of before 2026-12-20 killed between its two renames, one file replaced by hand) is
+# never served as a generation: `migrate` has nothing else to give and refuses it; every
+# other mode publishes a pair of its own over it, archiving what was there (RDA-269).
+FLAT_MISMATCH='false'
+# <sentence> — a flat pair nothing can serve, as `migrate` refuses it.
+flat_refusal() {
+	printf '%s' "$SITE_KEY is not the key of $SITE_CRT — the pair cannot be served from $SERVED. Replace it: --mode existing --cert <file> --key <file> (your institution's certificate), --mode renew (when the local CA in that directory issued it), or --mode local-ca --host <name>. The pair there now is archived first."
+}
+flat_pair() {
+	{ [ -f "$SITE_KEY" ] && [ ! -L "$SITE_KEY" ]; } || { [ -f "$SITE_CRT" ] && [ ! -L "$SITE_CRT" ]; }
+}
+flat_already_served() {
+	cmp -s "$SITE_KEY" "$SERVED/privkey.pem" && cmp -s "$SITE_CRT" "$SERVED/fullchain.pem"
+}
 migrate_flat() {
-	local flat='false'
-	if [ -f "$SITE_KEY" ] && [ ! -L "$SITE_KEY" ]; then flat='true'; fi
-	if [ -f "$SITE_CRT" ] && [ ! -L "$SITE_CRT" ]; then flat='true'; fi
-	[ "$flat" = 'true' ] || return 0
-	if cmp -s "$SITE_KEY" "$SERVED/privkey.pem" && cmp -s "$SITE_CRT" "$SERVED/fullchain.pem"; then
+	flat_pair || return 0
+	if flat_already_served; then
 		# Already a generation (a run killed while renaming the names): only the names remain.
-		LINKED=0
-		ensure_link served/privkey.pem "$SITE_KEY"
-		ensure_link served/fullchain.pem "$SITE_CRT"
-		if [ "$LINKED" -gt 0 ]; then flush "$CERT_DIR"; fi
+		[ "$CHECK" = 'true' ] || link_site_names
 	else
 		command -v openssl >/dev/null 2>&1 || fail 'openssl is required to move a flat key and certificate into a generation.'
-		key_matches "$SITE_CRT" "$SITE_KEY" \
-			|| fail "$SITE_KEY is not the key of $SITE_CRT — the pair cannot be served from $SERVED. Install a matching pair: --mode existing --cert <file> --key <file>."
+		if ! key_matches "$SITE_CRT" "$SITE_KEY"; then
+			[ "$MODE" != 'migrate' ] || fail "$(flat_refusal)"
+			FLAT_MISMATCH='true'
+			return 0
+		fi
+		[ "$CHECK" != 'true' ] || return 0
 		# A pair dropped over the served names replaces what is served: reload. The first
 		# migration moves the bytes already served: nothing to reload.
 		if [ -L "$CURRENT" ]; then publish_pair "$SITE_KEY" "$SITE_CRT" reload; else publish_pair "$SITE_KEY" "$SITE_CRT" keep; fi
 	fi
-	say "The served key and certificate are now one generation in $SERVED."
+	[ "$CHECK" = 'true' ] || say "The served key and certificate are now one generation in $SERVED."
 }
 
 # The site key's access: root 0600, or root:<KEY_GROUP> 0640 (--key-group).
@@ -634,19 +817,20 @@ remember_key_group() {
 	fi
 }
 
-# The SAN list: every requested name + localhost + the loopback address.
+# The SAN list: every requested name + localhost. 127.0.0.1 only when requested: an IP
+# address in the certificate shuts other Dédalo servers out (header).
 # Browsers have ignored the legacy CN for years — a name missing from the SAN
 # is rejected outright.
 san_list() {
 	local name out=''
-	for name in "$@" localhost 127.0.0.1; do
+	for name in "$@" localhost; do
 		case ",$out," in *",DNS:$name,"*|*",IP:$name,"*) continue ;; esac
 		if is_ipv4 "$name"; then out="$out${out:+,}IP:$name"; else out="$out${out:+,}DNS:$name"; fi
 	done
 	printf '%s' "$out"
 }
 
-# The authority's permitted subtrees: the same list. localhost and 127.0.0.1
+# The authority's permitted subtrees: the same list and 127.0.0.1. localhost and 127.0.0.1
 # are ALWAYS present, so the DNS and the IP type are both constrained — a type
 # with no permitted entry would be UNCONSTRAINED (RFC 5280 §4.2.1.10), and an
 # IPv4 /32 also refuses every IPv6 address (address length mismatch).
@@ -718,15 +902,22 @@ issue_leaf() {
 # certificate. And the key must be the certificate's.
 verify_chain() {
 	local chain="$1" key="$2" untrusted="$3" ca="${4:-$CA_CRT}" args
-	args=(verify -purpose sslserver -CAfile "$ca")
+	args=(-purpose sslserver -CAfile "$ca")
 	[ -z "$untrusted" ] || args+=(-untrusted "$untrusted")
-	openssl "${args[@]}" "$chain" >/dev/null 2>&1 || return 1
+	verify_only "${args[@]}" "$chain" >/dev/null 2>&1 || return 1
 	[ "$(openssl x509 -in "$chain" -noout -pubkey 2>/dev/null)" = "$(openssl pkey -in "$key" -pubout 2>/dev/null)" ]
 }
 
 # Every run, first: the leftovers of a killed run, then a flat install moved to the
 # generation layout — whatever the mode, and before the renewal reads the served leaf.
+# First of all the rotation a killed run left half done (its pair may be the one served).
+if [ "$CHECK" = 'true' ]; then
+	migrate_flat
+	say "The key and certificate in $CERT_DIR can be served from $SERVED."
+	exit 0
+fi
 if [ -d "$CERT_DIR" ]; then
+	settle_authority
 	sweep_generations unserved
 	migrate_flat
 fi
@@ -739,13 +930,49 @@ if [ "$MODE" = 'migrate' ]; then
 	exit 0
 fi
 
+# THE CERTIFICATE OF AN OUTSIDE ISSUER (RDA-1650). `--mode existing` leaves a directory
+# with no local CA, and the renewal timer of a local-CA install goes on calling
+# `--mode renew` on it: a failure every day, whose remedy was a new local CA over the
+# institution's certificate. So the switch records the certificate it published, and a
+# renewal that finds exactly that one served has nothing to do. Anything else without a
+# local CA is still a failure.
+fingerprint_of() { openssl x509 -in "$1" -noout -fingerprint -sha256 2>/dev/null; }
+serves_supplied_certificate() {
+	local served
+	[ -s "$SUPPLIED_FILE" ] && [ -s "$SITE_CRT" ] || return 1
+	served="$(fingerprint_of "$SITE_CRT")" || return 1
+	[ "$served" = "$(cat "$SUPPLIED_FILE")" ]
+}
+
+# Nothing to re-issue. The key's access is still this run's to keep (--key-group: an
+# install that claims an IP address after the issue), and so is a reload an earlier run
+# could not do: then it returns and the run goes on to it; else the run ends here. Never
+# call it before `||`: set -e would be off inside, and a failed chmod would pass unseen.
+nothing_to_issue() {
+	if [ -n "$KEY_GROUP" ] && [ -f "$SITE_KEY" ]; then key_access "$SITE_KEY"; remember_key_group; fi
+	if [ "$RELOAD" != 'none' ] && [ -f "$RELOAD_PENDING" ]; then
+		say "The certificate in $SITE_CRT is current, but an earlier run could not reload the web server — reloading now."
+		return 0
+	fi
+	say "$1"
+	exit 0
+}
+
 # --- 1. Renew: a new leaf from the SAME authority ---------------------------
 # Workstations never re-trust: the authority they trust is untouched. No
 # archive — the replaced leaf has no value once its successor verifies, and a
 # timer that archived a key a year would accumulate key material for nothing.
 renew() {
-	local ca_key srl untrusted='' stage config
-	[ -s "$CA_CRT" ] || fail "No local CA in $CERT_DIR ($CA_CRT is missing) — there is nothing to renew from. Issue one with --mode local-ca."
+	local ca_key srl untrusted='' stage config expires
+	if serves_supplied_certificate; then
+		expires="$(openssl x509 -in "$SITE_CRT" -noout -enddate | sed 's/^notAfter=//')"
+		openssl x509 -in "$SITE_CRT" -noout -checkend 0 >/dev/null 2>&1 \
+			|| fail "The certificate in $SITE_CRT was supplied with --mode existing and EXPIRED on $expires. It is not renewed here: ask its issuer for the next one, then --mode existing --cert <file> --key <file>."
+		[ "$FORCE" != 'true' ] || fail "The certificate in $SITE_CRT was supplied with --mode existing (valid until $expires): this script cannot renew it. Ask its issuer for the next one, then --mode existing --cert <file> --key <file>."
+		nothing_to_issue "The certificate in $SITE_CRT was supplied with --mode existing and is not renewed here. It is valid until $expires: install the next one with --mode existing before then."
+		return 0
+	fi
+	[ -s "$CA_CRT" ] || fail "No local CA in $CERT_DIR ($CA_CRT is missing) — there is nothing to renew from. If your institution issued the certificate served here, run --mode existing --cert <file> --key <file> with it once more: that records it, and a renewal then leaves it alone. A new local CA: --mode local-ca --host <name> (every workstation then trusts the new one)."
 	if [ -s "$ISSUING_KEY" ] && [ -s "$ISSUING_CRT" ]; then
 		ca_key="$ISSUING_KEY"; srl="$ISSUING_SRL"; untrusted="$ISSUING_CRT"
 	elif [ -s "$LEGACY_CA_KEY" ]; then
@@ -756,19 +983,19 @@ renew() {
 	fi
 	local signer="${untrusted:-$CA_CRT}"
 
+	# "The SAME authority" is what a renewal promises. A certificate the local CA here did
+	# not sign (your institution's, or one of an authority replaced since) is not this
+	# mode's to replace: every workstation that trusts its issuer would refuse the new one.
+	if [ -s "$SITE_CRT" ] && ! signed_by "$CA_CRT" "$SITE_CRT" "$untrusted"; then
+		fail "The certificate in $SITE_CRT was not issued by the local CA in $CERT_DIR ($CA_CRT), so it cannot be renewed from it. Nothing was replaced. Your institution's certificate: --mode existing --cert <file> --key <file>. A new local CA: --mode local-ca --host <name> (every workstation then trusts the new one)."
+	fi
+	# A flat pair whose key and certificate do not match: re-issued now, whatever its dates.
+	if [ "$FLAT_MISMATCH" = 'true' ]; then FORCE='true'; fi
+
 	if [ "$FORCE" != 'true' ] && [ -s "$SITE_CRT" ] \
 		&& openssl x509 -in "$SITE_CRT" -noout -checkend "$((RENEW_DAYS * 86400))" >/dev/null 2>&1; then
-		# Nothing to re-issue — the key's access is still this run's to keep
-		# (--key-group: an install that claims an IP address after the issue).
-		if [ -n "$KEY_GROUP" ] && [ -f "$SITE_KEY" ]; then key_access "$SITE_KEY"; remember_key_group; fi
-		if [ "$RELOAD" != 'none' ] && [ -f "$RELOAD_PENDING" ]; then
-			# Nothing to re-issue, but an earlier run put this certificate on disk
-			# and could not reload: the web server may still serve the old one.
-			say "The certificate in $SITE_CRT is current, but an earlier run could not reload the web server — reloading now."
-			return 0
-		fi
-		say "The certificate in $SITE_CRT is valid for more than $RENEW_DAYS days — nothing to do."
-		exit 0
+		nothing_to_issue "The certificate in $SITE_CRT is valid for more than $RENEW_DAYS days — nothing to do."
+		return 0
 	fi
 
 	# The authority must outlive the leaf it signs; past that it cannot renew,
@@ -802,6 +1029,10 @@ renew() {
 	chmod 600 "$stage/serial.srl" "$ca_key"
 	# The serial first: a run killed before the pair is published has only advanced it.
 	mv -f "$stage/serial.srl" "$srl"
+	if [ "$FLAT_MISMATCH" = 'true' ]; then
+		archive_files "$SITE_KEY" "$SITE_CRT"
+		say "The key and certificate there did not match: they are kept in $ARCHIVE."
+	fi
 	publish_pair "$stage/privkey.pem" "$stage/fullchain.pem" reload
 	say "Renewed $SITE_CRT for: ${NAMES[*]} (same authority — nothing to do on the workstations)."
 }
@@ -858,8 +1089,7 @@ else
 	else
 		# THE INPUT MAY BE THE DESTINATION. Re-running with
 		# `--cert deploy/certs/fullchain.pem` is a natural thing to do, and the
-		# archive step below MOVES the destination out of the way — which would
-		# delete the source before it is read. Stage the inputs first.
+		# publication below replaces it. Stage the inputs first.
 		STAGED="$(mktemp -d "${TMPDIR:-/tmp}/dedalo-tls-rotate.XXXXXX")"
 		CLEANUP+=("$STAGED")
 		cp "$CERT_IN" "$STAGED/fullchain.pem" || fail "Could not read $CERT_IN."
@@ -868,53 +1098,33 @@ else
 			|| fail "$KEY_IN is not the key of $CERT_IN — nothing was replaced."
 	fi
 
-	# --- Archive whatever is there -----------------------------------------
-	# NEVER overwrite key material in place: a rotation must leave the operator
-	# able to put the working certificate back, and the OLD CA CERTIFICATE is
-	# what identifies the entry to delete from every trust store. The archive
-	# stays inside the certificate directory — gitignored, outside the build
-	# context and outside every release archive. The SERVED PAIR is archived by copy: its
-	# generation stays served until the new one is switched in.
-	ARCHIVE=''
-	archive_dir() {
-		if [ -z "$ARCHIVE" ]; then
-			# The stamp has one-second resolution. Two rotations inside the same
-			# second would land in the SAME directory and the second `mv` would
-			# overwrite the first archive's files — losing key material silently,
-			# which is the one thing this script must never do.
-			ARCHIVE="$CERT_DIR/rotated-$STAMP"
-			attempt=2
-			while [ -e "$ARCHIVE" ]; do
-				ARCHIVE="$CERT_DIR/rotated-$STAMP-$attempt"
-				attempt=$((attempt + 1))
-			done
-			mkdir -p "$ARCHIVE"
-			chmod 700 "$ARCHIVE"
-		fi
-	}
-	for existing in "$LEGACY_CA_KEY" "$CA_CRT" "$LEGACY_CA_SRL" "$ISSUING_KEY" "$ISSUING_CRT" \
-		"$ISSUING_SRL" "$NAMES_FILE"; do
-		[ -f "$existing" ] || continue
-		archive_dir
-		mv "$existing" "$ARCHIVE/"
-	done
-	if [ -f "$SITE_KEY" ] && [ -f "$SITE_CRT" ]; then
-		archive_dir
-		(umask 077 && cp -L "$SITE_KEY" "$ARCHIVE/privkey.pem")
-		cp -L "$SITE_CRT" "$ARCHIVE/fullchain.pem"
-	fi
-	[ -z "$ARCHIVE" ] || say "Previous material moved to $ARCHIVE (delete it once the new CA is distributed)."
+	# --- Archive whatever is there (archive_dir) ------------------------------
+	archive_files "$LEGACY_CA_KEY" "$CA_CRT" "$LEGACY_CA_SRL" "$ISSUING_KEY" "$ISSUING_CRT" \
+		"$ISSUING_SRL" "$NAMES_FILE" "$SITE_KEY" "$SITE_CRT"
+	[ -z "$ARCHIVE" ] || say "Previous material kept in $ARCHIVE (delete it once the new CA is distributed)."
 
 	if [ "$MODE" = 'local-ca' ]; then
-		for name in dedalo-local-ca.pem dedalo-issuing-ca.key dedalo-issuing-ca.pem dedalo-issuing-ca.srl \
-			dedalo-local-ca.names; do
-			mv "$ISSUED/$name" "$CERT_DIR/$name"
-		done
+		# The new authority waits, whole and durable, for its pair to be served
+		# (settle_authority) — then takes its names. publish_pair is the commit.
+		mkdir -m 700 "$ISSUED/authority"
+		for name in $AUTHORITY_FILES; do mv "$ISSUED/$name" "$ISSUED/authority/$name"; done
+		chmod 600 "$ISSUED/authority/"*.key "$ISSUED/authority/"*.srl
+		chmod 644 "$ISSUED/authority/"*.pem "$ISSUED/authority/"*.names
+		for name in $AUTHORITY_FILES; do flush "$ISSUED/authority/$name"; done
+		mv "$ISSUED/authority" "$NEXT_AUTHORITY"
+		flush "$NEXT_AUTHORITY" "$CERT_DIR"
 		publish_pair "$ISSUED/privkey.pem" "$ISSUED/fullchain.pem" reload
+		adopt_authority \
+			|| fail "The new certificate is served, but the files of its authority could not be put in $CERT_DIR. They are kept in $NEXT_AUTHORITY: free some space and run any mode of this script again."
 	else
 		# Copied in (into a generation) rather than referenced, so a later start cannot
 		# break on a path that moved.
 		publish_pair "$STAGED/privkey.pem" "$STAGED/fullchain.pem" reload
+		fingerprint_of "$SITE_CRT" >"$SUPPLIED_FILE"
+		# The local CA of before signed nothing that is served now: it is only in the
+		# archive. (A run cut short here leaves it, and a renewal refuses to use it.)
+		rm -f "$LEGACY_CA_KEY" "$CA_CRT" "$LEGACY_CA_SRL" "$ISSUING_KEY" "$ISSUING_CRT" \
+			"$ISSUING_SRL" "$NAMES_FILE"
 	fi
 fi
 
@@ -927,7 +1137,7 @@ remember_key_group
 for secret in "$ISSUING_KEY" "$LEGACY_CA_KEY" "$ISSUING_SRL" "$LEGACY_CA_SRL"; do
 	if [ -f "$secret" ]; then chmod 600 "$secret"; fi
 done
-for public in "$CA_CRT" "$ISSUING_CRT" "$NAMES_FILE"; do
+for public in "$CA_CRT" "$ISSUING_CRT" "$NAMES_FILE" "$SUPPLIED_FILE"; do
 	if [ -f "$public" ]; then chmod 644 "$public"; fi
 done
 
@@ -997,6 +1207,8 @@ if [ "$QUIET" != 'true' ] && [ "$MODE" != 'renew' ]; then
 		printf 'Check from any computer: curl --cacert dedalo-local-ca.pem https://%s/\n' "${NAMES[0]}"
 	else
 		echo "Installed $SITE_CRT + $SITE_KEY."
+		echo 'It is not renewed by --mode renew, nor by a timer or cron job that calls it:'
+		echo 'before it expires, install the next one with --mode existing.'
 		echo 'Revoke the previous certificate with the authority that issued it — a key'
 		echo 'that travelled inside an image is compromised whether or not it is in use.'
 	fi

@@ -15,6 +15,8 @@
  *     says the update landed and nothing was rolled back;
  *   - not landed (CONTROL) → the snapshot is restored, byte for byte.
  *
+ * That updateOntology itself SETS the flag is ontology_update_shell_native's (RDA-1547).
+ *
  * Scratch: matrix_ontology rows of the `zzult` section_tipo only (swept and
  * asserted gone) and a mkdtemp() directory for the snapshot.
  */

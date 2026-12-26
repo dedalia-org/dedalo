@@ -18,6 +18,7 @@ export const component_relation_model: ComponentModel = {
 		refuse:
 			'single-choice: only one value is ever read, a second one cannot be added — use replace',
 	},
+	monovalue: true, // the same law on every other write (RDA-938; not in PHP's list)
 	defaultRelationType: 'dd98',
 	resolveData: 'select_family',
 	flatValue: 'datalist',

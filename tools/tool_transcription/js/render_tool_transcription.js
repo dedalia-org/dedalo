@@ -36,20 +36,22 @@
 	import { when_in_viewport } from '../../../core/common/js/events.js'
 	import { ui } from '../../../core/common/js/ui.js'
 	import { ua } from '../../../core/common/js/ua.js'
+	import { broadcast_record_save } from '../../../core/common/js/utils/index.js'
 	import { keyboard_codes } from '../../../core/common/js/utils/keyboard.js'
 	import { render_node_info, prepend_bubble } from '../../../core/common/js/utils/notifications.js'
-	import { switch_component_lang } from '../../../core/component_common/js/component_common.js'
+	import { has_pending_edit, switch_component_lang } from '../../../core/component_common/js/component_common.js'
 	import { open_tool } from '../../../core/tools_common/js/tool_common.js'
 	import {
 		get_current_lang_info,
 		get_lang_label,
 		partial_id,
 		read_partials,
+		recording_id,
 		resume_seconds_of
 	} from './tool_transcription.js'
 	import { seconds_to_tc } from '../transcribers/lib/paragraphs.js'
 	import { action_label, create_status_panel } from './render_transcription_status.js'
-	import { installed_answer, MODEL_STATES, model_state_of, server_answered } from './transcription_report.js'
+	import { installed_answer, MODEL_STATES, model_state_of, models_of_engine, server_answered, verify_outcome } from './transcription_report.js'
 	import Split from '../../../lib/split/dist/split.es.js'
 
 // localStorage key holding the user's last pane ratio. @see activate_split
@@ -1131,8 +1133,12 @@ const render_activity_info = async function(self) {
 *
 * FINISHED IS NOT SAVED (RCZ-230): the codes above are the transcriber's. The text is
 * written by the server's own background job, which may refuse (the language is no
-* longer empty, the grant was revoked), so once the transcriber has ended, that job's
-* outcome is what is reported (saved_by_server_job).
+* longer empty, the grant was revoked) or end first (its deadline), so that job is asked on
+* EVERY poll and its outcome is what is reported (saved_by_server_job, RDA-874).
+*
+* The stored handle is one row for every window of this user on the record: the window that
+* sees the end removes it. Another one then asks the job it was following itself, so it is
+* not left on 'Processing' (RDA-950).
 *
 * The poll is initiated once at call time via `check_current_server_status()`. If the
 * local DB holds no entry for this process (no job was ever started or it was already
@@ -1154,6 +1160,48 @@ const get_server_status = function (options) {
 
 	const server_process_id = get_server_process_id(self)
 
+	// the run this window follows, as last read
+	let followed = null
+
+	// the run goes on: said, and asked again
+	const keep_polling = function() {
+		setTimeout(check_current_server_status, 4000)
+		nodes.status_panel.progress( self.get_tool_label('processing') || 'Processing' )
+		// A run found ALREADY in flight (a reload, or another window): the button
+		// has to look busy even though this page never pressed it.
+		set_run_button(nodes, true)
+	}
+
+	// the run is over: its handle goes, the button comes back
+	const release_run = function() {
+		data_manager.delete_local_db_data(
+			server_process_id,
+			'status'
+		)
+		set_run_button(nodes, false)
+	}
+
+	// what the job that SAVES says of the run: still at it, or how it ended
+	const follow_save_job = async function( server_process ) {
+		const outcome = await saved_by_server_job(self, server_process)
+		if (outcome.running) {
+			keep_polling()
+			return
+		}
+		release_run()
+		nodes.status_panel.report(server_outcome_report(self, outcome))
+	}
+
+	// another window saw the end and removed the handle
+	const end_seen_elsewhere = async function() {
+		if (followed.background_job_id) {
+			return follow_save_job(followed)
+		}
+		set_run_button(nodes, false)
+		nodes.status_panel.progress( self.get_tool_label('inactive') || 'Inactive' )
+		await refresh_after_server_run(self, followed.lang)
+	}
+
 	// Status server cases:
 	// 1 - the pid and the file do not exist and nothing can do
 	// 2 - the pid is active, the process is working, try call later
@@ -1165,8 +1213,12 @@ const get_server_status = function (options) {
 			'status'
 		)
 		if(!server_process){
+			if (followed) {
+				await end_seen_elsewhere()
+			}
 			return null;
 		}
+		followed = server_process
 
 		const pid = server_process.pid
 
@@ -1210,67 +1262,34 @@ const get_server_status = function (options) {
 			? status_result.status
 			: null
 
-		// the transcriber has ended: what matters now is whether the text was saved
-		if (status!==2 && server_process.background_job_id) {
-			const outcome = await saved_by_server_job(self, server_process)
-			if (outcome.running) {
-				setTimeout(check_current_server_status, 4000)
-				nodes.status_panel.progress( self.get_tool_label('processing') || 'Processing' )
-				return
-			}
-			data_manager.delete_local_db_data(
-				server_process_id,
-				'status'
-			)
-			nodes.button_automatic_transcription.classList.remove('disable');
-			ui.set_button_busy( nodes.button_automatic_transcription, false )
-			nodes.status_panel.report(server_outcome_report(self, outcome))
+		// what matters is whether the text was SAVED, whatever the transcriber says
+		if (server_process.background_job_id) {
+			await follow_save_job(server_process)
 			return
 		}
 
 		switch (status) {
 			case 1:
 				// any process is active, transcriber pid is obsolete, delete it
-				data_manager.delete_local_db_data(
-					server_process_id,
-					'status'
-				)
+				release_run()
 				// SEC-XSS-006: status labels are plain text
 				nodes.status_panel.progress( self.get_tool_label('inactive') || 'Inactive' )
-				nodes.button_automatic_transcription.classList.remove('disable');
-				ui.set_button_busy( nodes.button_automatic_transcription, false )
 				break;
 
 			case 2:
 				// Processing, the transcriber server is working
-				setTimeout(function(){
-					check_current_server_status()
-				}, 4000)
-
-				nodes.status_panel.progress( self.get_tool_label('processing') || 'Processing' )
-				nodes.button_automatic_transcription.classList.add('disable');
-				// A server-engine run found ALREADY in flight (a reload, or another
-				// window): the button has to look busy even though this page never
-				// pressed it.
-				ui.set_button_busy( nodes.button_automatic_transcription, true )
-				nodes.button_automatic_transcription.active = false
-
+				keep_polling()
 				break;
 
 			case 3:
 			default:
 				// finished, the transcriber pid is finished, delete it and reload the component
-				data_manager.delete_local_db_data(
-					server_process_id,
-					'status'
-				)
+				release_run()
 				nodes.status_panel.report({
 					phase		: 'done',
 					severity	: 'success',
 					message		: self.get_tool_label('finished') || 'Process done'
 				})
-				nodes.button_automatic_transcription.classList.remove('disable');
-				ui.set_button_busy( nodes.button_automatic_transcription, false )
 
 				// KEPT (not the change_value refresh workaround): this path never
 				// saves from the client — the transcriber ran server-side and wrote
@@ -1278,7 +1297,7 @@ const get_server_status = function (options) {
 				// The delay covers the gap between "pid finished" and the result
 				// being stored.
 				setTimeout(function(){
-					self.transcription_component.refresh()
+					refresh_after_server_run(self, server_process.lang)
 				}, 4000)
 
 				break;
@@ -1289,6 +1308,56 @@ const get_server_status = function (options) {
 	check_current_server_status()
 
 }//end get_server_status
+
+
+
+/**
+* SET_RUN_BUTTON
+* THE state of the trigger, whole: pressed and busy, or free to press again. Its one
+* writer for a server run (a second flag beside the class stayed set after the run, and
+* the button looked free and did nothing: RDA-950).
+* @param {object} nodes - render_automatic_transcription's
+* @param {boolean} running
+* @returns {void}
+*/
+const set_run_button = function(nodes, running) {
+
+	const button = nodes.button_automatic_transcription
+	button.classList[running ? 'add' : 'remove']('disable')
+	ui.set_button_busy( button, running )
+}//end set_run_button
+
+
+
+/**
+* REFRESH_AFTER_SERVER_RUN
+* THE door by which work that ended in the background shows its text in the editor. A
+* refresh rebuilds the editor and drops what was typed and not saved, so it is asked only
+* when nothing is pending (RDA-868); and only when the editor shows the run's language —
+* there is nothing of the run to show in another one. An edit is never saved from here
+* either: it would go over the text just written.
+* @param {object} self - tool_transcription instance
+* @param {string} [lang] - the language of the run
+* @returns {Promise<string>} 'refreshed' | 'failed' | 'other_language' | 'kept_edit'
+*/
+export const refresh_after_server_run = async function(self, lang) {
+
+	const component = self.transcription_component
+	// the server wrote the text: the page that opened this window shows it too
+	broadcast_record_save('saved', component)
+	if (lang && component.lang!==lang) {
+		return 'other_language'
+	}
+	// what was typed a moment ago is not handed over yet (the editor waits for a pause)
+	if (typeof component.commit_typing==='function') {
+		await component.commit_typing()
+	}
+	if (has_pending_edit(component)) {
+		return 'kept_edit'
+	}
+
+	return (await component.refresh())===false ? 'failed' : 'refreshed'
+}//end refresh_after_server_run
 
 
 
@@ -1309,11 +1378,19 @@ const get_server_process_id = (self) =>
 * The ended server run, as the status panel says it. An unknown outcome is said as
 * such, with the server's reason: neither done nor "not saved".
 * @param {object} self - tool_transcription instance
-* @param {{saved:(boolean|null), cause:string}} outcome - saved_by_server_job's
+* @param {{saved:(boolean|null), kept_edit?:boolean, cause:string}} outcome - saved_by_server_job's
 * @returns {object} status_panel.report options
 */
 const server_outcome_report = function(self, outcome) {
 
+	if (outcome.saved===true && outcome.kept_edit===true) {
+		return {
+			phase		: 'done',
+			severity	: 'warning',
+			message		: self.get_tool_label('server_saved_edit_kept')
+				|| 'The transcription was saved, but this editor holds changes of yours that are not saved, so it still shows your text. If you save them they can replace the transcription; Time Machine keeps it.'
+		}
+	}
 	if (outcome.saved===true) {
 		return {
 			phase		: 'done',
@@ -1349,9 +1426,10 @@ const server_outcome_report = function(self, outcome) {
 * about the job: it is asked again.
 * A result kept from an earlier declined browser run is retired only here, once the
 * newer text IS written: before, the submit alone discarded it (RCZ-230).
+* `kept_edit`: the editor holds changes not saved yet and was left as it is.
 * @param {object} self - tool_transcription instance
 * @param {{background_job_id:string, lang:string}} server_process - the stored submit
-* @returns {Promise<{running:boolean, saved:(boolean|null), cause:string}>}
+* @returns {Promise<{running:boolean, saved:(boolean|null), kept_edit?:boolean, cause:string}>}
 */
 export const saved_by_server_job = async function(self, server_process) {
 
@@ -1362,13 +1440,13 @@ export const saved_by_server_job = async function(self, server_process) {
 	if (job?.status==='running' || (!job && !unknown)) {
 		return { running : true, saved : false, cause : '' }
 	}
-	const refreshed = await self.transcription_component.refresh()
+	const shown_now = await refresh_after_server_run(self, server_process.lang)
 
 	let saved = job?.status==='done'
 	if (unknown) {
 		const shown = self.shown_transcription()
-		saved = (refreshed!==false && shown.settled && shown.lang===server_process.lang)
-			? shown.value!==''
+		saved = (shown_now==='refreshed' && shown.settled && shown.lang===server_process.lang)
+			? self.holds_transcription()
 			: null
 	}
 	if (saved) {
@@ -1376,9 +1454,10 @@ export const saved_by_server_job = async function(self, server_process) {
 	}
 
 	return {
-		running	: false,
-		saved	: saved,
-		cause	: saved ? '' : (failure ? error_text(failure) : (job?.error || ''))
+		running		: false,
+		saved		: saved,
+		...(shown_now==='kept_edit' ? { kept_edit : true } : {}),
+		cause		: saved ? '' : (failure ? error_text(failure) : (job?.error || ''))
 	}
 }//end saved_by_server_job
 
@@ -1452,6 +1531,12 @@ export const render_automatic_transcription = function (options) {
 	// storage of the nodes to be used for check and change status.
 		const nodes = {}
 
+	// the engine chosen in the settings
+		const selected_engine	= () => transcriber_engine
+			.find(el => el.name===nodes.transcriber_engine_select.value)
+		// only a browser engine uses this server's models, the device and the drafts
+		const is_browser_engine	= () => (selected_engine()?.type || 'browser')==='browser'
+
 	// container
 		const automatic_transcription_container = ui.create_dom_element({
 			element_type	: 'div',
@@ -1484,8 +1569,12 @@ export const render_automatic_transcription = function (options) {
 
 		button_cancel_transcription.addEventListener('click', function(e){
 			e.stopPropagation()
-			button_cancel_transcription.classList.add('disable')
-			self.abort_transcription()
+			// taken at any point of the run, but it ends at its next step (the audio
+			// being prepared, the window being recognised): said meanwhile
+			if (self.abort_transcription()===true) {
+				button_cancel_transcription.classList.add('disable')
+				nodes.status_panel.progress( self.get_tool_label('cancelling') || 'Cancelling...' )
+			}
 		})
 
 		const button_automatic_transcription_click_handler = async function(e){
@@ -1500,21 +1589,20 @@ export const render_automatic_transcription = function (options) {
 			// RCX-037: the click decision (active, engine, the replace question)
 			// is ONE tested function; the engine this run uses comes from it
 			const engine = await begin_transcription_run(self, {
-				active			: button_automatic_transcription.active,
+				active			: !button_automatic_transcription.classList.contains('disable'),
 				engines			: transcriber_engine,
 				engine_name		: nodes.transcriber_engine_select.value
 			})
 			if(!engine){
 				return
 			}
-			button_automatic_transcription.classList.add('disable')
 			// The spinner runs for the WHOLE job, which on a long interview is
 			// minutes to hours. That is the honest signal: `disable` alone makes a
 			// pressed button look merely dead, which is the reading that sent an
 			// archivist to the console in the first place. The panel below carries
 			// the detail (phase, percentage, live words); the button carries the
 			// one bit of "this is still yours and still running".
-			ui.set_button_busy( button_automatic_transcription, true )
+			set_run_button(nodes, true)
 			button_automatic_transcription.blur()
 
 			// lang updated value form select lang selector at top
@@ -1592,8 +1680,7 @@ export const render_automatic_transcription = function (options) {
 						// a rejected server run left the trigger dead and spinning with
 						// no way to try again short of reopening the tool.
 						if(submit_failed){
-							button_automatic_transcription.classList.remove('disable')
-							ui.set_button_busy( button_automatic_transcription, false )
+							set_run_button(nodes, false)
 						}
 
 						if(!submit_failed){
@@ -1623,8 +1710,7 @@ export const render_automatic_transcription = function (options) {
 						// it too never reaches the poll. Give the button back and say
 						// what happened, rather than spin forever.
 						console.error('[tool_transcription] the transcription server request failed:', error);
-						button_automatic_transcription.classList.remove('disable')
-						ui.set_button_busy( button_automatic_transcription, false )
+						set_run_button(nodes, false)
 						nodes.status_panel.fail(
 							(error && error.message) ? error.message : String(error),
 							{ phase: 'transcribe' }
@@ -1653,13 +1739,11 @@ export const render_automatic_transcription = function (options) {
 						// run that fell back to the CPU or lost speaker detection
 						// must still say so next to "completed" (which is why this
 						// is progress('') and not clear()).
-						nodes.status_panel.progress('')
-						nodes.status_panel.report({
-							phase		: 'done',
-							severity	: 'success',
-							message		: self.get_tool_label('transcription_completed')
-								|| 'Transcription completed.'
-						})
+						// "Completed" waits for the save (report_saved_run): said here it
+						// stayed in green over a refused one (RDA-1019)
+						nodes.status_panel.progress(
+							self.get_tool_label('saving_transcription') || 'Saving the transcription...'
+						)
 						persons_snapshot = (self.transcription_component
 							&& self.transcription_component.data
 							&& Array.isArray(self.transcription_component.data.tags_persons))
@@ -1669,8 +1753,7 @@ export const render_automatic_transcription = function (options) {
 					.then(({ html, saved })=>{
 
 						button_cancel_transcription.classList.add('hide')
-						button_automatic_transcription.classList.remove('disable')
-						ui.set_button_busy( button_automatic_transcription, false )
+						set_run_button(nodes, false)
 
 						// A failed or cancelled-to-nothing run already reported itself
 						// in the status area; there is no value to write.
@@ -1680,40 +1763,7 @@ export const render_automatic_transcription = function (options) {
 						// Persist as THE transcription: item id 1 of the run's lang,
 						// replaced — never appended (see save_transcription). The save
 						// carries `refresh: true`; nothing extra is refreshed here.
-						// The catch means what it says: only a failed SAVE (or a lang
-						// the editor no longer shows) reaches it.
-						// settles true only when the result WAS written
-						const save_promise = saved
-							.then(function(){
-								return true
-							}, function(error){
-								// The run produced a transcript and it could NOT be
-								// written (or the archivist kept their own edits over
-								// it, RCY-112). Never leave that looking like a success.
-								console.error('[tool_transcription] the transcription could not be saved:', error);
-								// declined over the archivist's edits: the run's result is
-								// KEPT and offered, never discarded (RCY-112 review)
-								const kept_run = (error && error.kept_edits===true && error.run_result)
-									? error.run_result
-									: null
-								self.declined_run = kept_run
-								nodes.status_panel.report({
-									phase		: 'done',
-									severity	: (error && error.kept_edits===true) ? 'warning' : 'error',
-									// Only an EXISTING label key: a new one with no
-									// register.json entry renders English forever.
-									message		: self.get_tool_label('transcription_error')
-										|| 'Transcription error',
-									detail		: (error && error.message) ? error.message : String(error),
-									...(kept_run
-										? {
-											action		: action_label(self, 'action_apply_run_result'),
-											action_key	: 'action_apply_run_result'
-										}
-										: {})
-								})
-								return false
-							})
+						const save_promise = report_saved_run(self, nodes.status_panel, saved)
 
 						// Speaker detection saved PLACEHOLDER tags (P1, P2 … empty
 						// data payloads)? Offer the identity binding right away —
@@ -1739,8 +1789,7 @@ export const render_automatic_transcription = function (options) {
 						// give the trigger back and say what happened
 						console.error('[tool_transcription] the browser transcription failed:', error);
 						button_cancel_transcription.classList.add('hide')
-						button_automatic_transcription.classList.remove('disable')
-						ui.set_button_busy( button_automatic_transcription, false )
+						set_run_button(nodes, false)
 						nodes.status_panel.fail(
 							(error && error.message) ? error.message : String(error),
 							{ phase: 'transcribe' }
@@ -1817,6 +1866,7 @@ export const render_automatic_transcription = function (options) {
 							id		: engine_id,
 							value	: transcriber_engine_select.value
 						}, 'status')
+						nodes.apply_engine_models?.()
 					})
 
 					data_manager.get_local_db_data(
@@ -1825,6 +1875,8 @@ export const render_automatic_transcription = function (options) {
 					).then(function( quality_saved ){
 						if(quality_saved){
 							transcriber_engine_select.value = quality_saved.value
+							nodes.apply_engine_models?.()
+							refresh_readiness()
 						}
 					})
 
@@ -2067,6 +2119,41 @@ export const render_automatic_transcription = function (options) {
 				let last_sources = null
 				let model_entries = []
 
+				// The model asked for (saved, or picked), kept while the chosen engine
+				// does not list it: going back to that engine finds it again.
+				let wanted_model = null
+
+				/**
+				* APPLY_ENGINE_MODELS
+				* List the models the chosen engine can be given, and no others.
+				*/
+				const apply_engine_models = function() {
+
+					const listed	= models_of_engine( transcriber_quality.value, selected_engine() )
+					const chosen	= listed.find(el => el.name===wanted_model)
+						|| listed.find(el => el.label===transcriber_quality.default)
+						|| listed[0]
+
+					transcriber_engine_quality.replaceChildren()
+					for (const quality of listed) {
+						const option = ui.create_dom_element({
+							element_type	: 'option',
+							value			: quality.name,
+							text_content	: self.get_tool_label(quality.label) || quality.label,
+							parent			: transcriber_engine_quality
+						})
+						// The option's OWN words, kept apart from the state suffix: a
+						// suffix appended to a suffix is how "medium — damaged" became
+						// "medium — damaged — not installed" on the second refresh.
+						option.dataset.base_text = option.text
+					}
+					transcriber_engine_quality.value = chosen ? chosen.name : ''
+
+					nodes.apply_device_limits()
+					apply_installed_models()
+				}
+				nodes.apply_engine_models = apply_engine_models
+
 				/** The suffix a state adds to an option's own label; '' when it runs. */
 				const state_suffix = function( state ) {
 					const info = state ? MODEL_STATES[state] : null
@@ -2090,7 +2177,9 @@ export const render_automatic_transcription = function (options) {
 						model_entries = models
 					}
 
-					for (let i = 0; i < transcriber_engine_quality.options.length; i++) {
+					// The store answers for the models of a browser engine alone.
+					const in_store = is_browser_engine()
+					for (let i = 0; in_store && i < transcriber_engine_quality.options.length; i++) {
 						const option	= transcriber_engine_quality.options[i]
 						const base		= option.dataset.base_text || option.text
 						// The state the SERVER reports; `installed` is the fallback for a
@@ -2117,15 +2206,16 @@ export const render_automatic_transcription = function (options) {
 				/**
 				* UPDATE_MODEL_ACTION_BUTTON
 				* Offer the SELECTED model's own remedy: Download when it is missing,
-				* Repair when it is on disk and broken, nothing when it runs.
+				* Repair when it is on disk and broken, nothing when it runs — and, for a
+				* global administrator, the check of files nobody has checked yet.
 				*
 				* One button, whose key comes from MODEL_STATES — because the state is
 				* what decides which remedy exists, and a Download offered for a damaged
 				* model is a dead end the server refuses.
 				*
-				* The server gates both actions (global admin only), so showing the
-				* button to everyone leaks nothing — a non-admin who clicks it gets the
-				* refusal that tells them who to ask.
+				* The server gates every action (global admin only). Download and Repair are
+				* shown to everyone: a non-admin who clicks gets the refusal that tells them
+				* who to ask. The check is not: that model runs, so there is nothing to ask.
 				*/
 				const update_model_action_button = function() {
 
@@ -2135,13 +2225,16 @@ export const render_automatic_transcription = function (options) {
 
 					// No state yet (or a state we cannot read): fall back to the coarse
 					// `installed` answer, which can still tell missing from usable.
-					const action_key = info
+					const remedy = info
 						? info.action_key
 						: (installed_answer( last_sources, selected )==='no'
 							? 'action_download_model'
 							: null)
+					const action_key = is_browser_engine() ? remedy : null
 
-					const offered = action_key==='action_download_model' || action_key==='action_repair_model'
+					const offered = action_key==='action_verify_model'
+						? page_globals.is_global_admin===true
+						: action_key!==null
 					button_model_action.classList.toggle('hide', !offered)
 					button_model_action.classList.remove('disable')
 					if (offered) {
@@ -2162,31 +2255,11 @@ export const render_automatic_transcription = function (options) {
 					}
 				})
 
-				const quality_value = transcriber_quality.value
-				for (let i = 0; i < quality_value.length; i++) {
-
-					const quality	= quality_value[i]
-					const label		= self.get_tool_label(quality.label) || quality.label
-
-					const option = ui.create_dom_element({
-						element_type	: 'option',
-						value			: quality.name,
-						text_content	: label,
-						parent			: transcriber_engine_quality
-					})
-					// The option's OWN words, kept apart from the state suffix: a
-					// suffix appended to a suffix is how "medium — damaged" became
-					// "medium — damaged — not installed" on the second refresh.
-					option.dataset.base_text = option.text
-
-					if (transcriber_quality.default===quality.label) {
-						option.selected = true
-					}
-				}
 				// local_db
 					const quality_id = 'transcriber_engine_quality'
 
 					transcriber_engine_quality.addEventListener('change', function(){
+						wanted_model = transcriber_engine_quality.value
 						data_manager.set_local_db_data({
 							id		: quality_id,
 							value	: transcriber_engine_quality.value
@@ -2215,17 +2288,18 @@ export const render_automatic_transcription = function (options) {
 					button_model_action.classList.add('disable')
 					run_model_remedy( action_key, transcriber_engine_quality.value )
 				})
+				apply_engine_models()
 
 					data_manager.get_local_db_data(
 						quality_id,
 						'status'
 					).then(async function( quality_saved ){
+						// A SAVED choice may be a model of another engine, one the current
+						// device cannot run, or one that is no longer installed.
 						if(quality_saved && quality_saved.value){
-							transcriber_engine_quality.value = quality_saved.value
+							wanted_model = quality_saved.value
 						}
-						// Re-apply both restrictions: a SAVED choice may be a model the
-						// current device cannot run, or one that is no longer installed.
-						apply_device_limits()
+						apply_engine_models()
 						const sources		= await self.get_model_sources()
 						const sources_data	= response_data(sources)
 						if (sources_data) {
@@ -2269,6 +2343,23 @@ export const render_automatic_transcription = function (options) {
 				class_name		: 'light button_download_speaker_model hide',
 				inner_html		: self.get_tool_label('download_speaker_model') || 'Download speaker model',
 				parent			: speakers_label
+			})
+			// the halves nobody has checked yet, for a global administrator (the server's rule)
+			const button_verify_speaker_model = ui.create_dom_element({
+				element_type	: 'button',
+				class_name		: 'light button_verify_speaker_model hide',
+				text_content	: action_label( self, 'action_verify_model' ),
+				parent			: speakers_label
+			})
+			const unverified_speaker_models = () => speaker_parts( nodes.diarization_info )
+				.filter(part => part.state==='unverified' && part.name)
+				.map(part => part.name)
+			button_verify_speaker_model.addEventListener('click', function(e){
+				e.stopPropagation()
+				button_verify_speaker_model.classList.add('disable')
+				for (const model of unverified_speaker_models()) {
+					run_model_remedy( 'action_verify_model', model )
+				}
 			})
 
 			// The server's answer (get_model_sources → result.diarization) drives
@@ -2333,6 +2424,11 @@ export const render_automatic_transcription = function (options) {
 				// the half that is actually broken.
 				const any_missing = parts.some(part => part.state==='missing')
 				button_download_speaker_model.classList.toggle('hide', !any_missing)
+				button_verify_speaker_model.classList.remove('disable')
+				button_verify_speaker_model.classList.toggle(
+					'hide',
+					page_globals.is_global_admin!==true || unverified_speaker_models().length===0
+				)
 
 				if (!runnable) {
 					detect_speakers_checkbox.checked = false
@@ -2381,29 +2477,11 @@ export const render_automatic_transcription = function (options) {
 					button_download_speaker_model.classList.remove('disable')
 					return
 				}
-				Promise.all( wanted.map(name => self.download_model(name)) ).then(function(responses){
+				download_speaker_models(self, wanted, {
+					status_panel	: nodes.status_panel,
+					watch			: watch_model_job
+				}).then(function(){
 					button_download_speaker_model.classList.remove('disable')
-					const failed = responses.find(r => !r || request_failed(r))
-					if (failed!==undefined) {
-						nodes.status_panel.report({
-							phase		: 'model',
-							severity	: 'error',
-							message		: (failed && request_failed(failed) ? error_text(failed.error) : '')
-								|| self.get_tool_label('download_failed')
-								|| 'The model could not be downloaded'
-						})
-						return
-					}
-					nodes.status_panel.progress(
-						self.get_tool_label('downloading_model')
-						|| 'Downloading the model… this can take several minutes.'
-					)
-					// ONE watcher, the same one every other remedy uses: it reports a
-					// job that FAILED instead of leaving the line standing forever.
-					watch_model_job(
-						wanted[wanted.length-1],
-						responses[responses.length-1]
-					)
 				})
 			})
 
@@ -2503,10 +2581,6 @@ export const render_automatic_transcription = function (options) {
 				if (!target) break;
 				self.verify_model( target ).then(function(response){
 					if (!response || request_failed(response)) {
-						// The server allows only a global administrator to verify. The
-						// button is offered to everyone on purpose — the refusal is the
-						// only thing that tells a cataloguer who to ask, and hiding it
-						// would leave the one person who CAN verify never told they can.
 						status_panel.report({
 							phase		: 'model',
 							severity	: 'error',
@@ -2515,8 +2589,21 @@ export const render_automatic_transcription = function (options) {
 								|| 'The model could not be verified',
 							detail		: `model: ${target}`
 						})
+					}else{
+						const found		= response_data(response)
+						const outcome	= verify_outcome( found )
+						status_panel.report({
+							phase		: 'model',
+							severity	: outcome.severity,
+							message		: self.get_tool_label(outcome.message_key) || outcome.message,
+							action_key	: outcome.action_key,
+							action		: outcome.action_key ? action_label( self, outcome.action_key ) : '',
+							action_model: target,
+							detail		: [`model: ${target}`, ...outcome.files, found?.note].filter(Boolean).join('\n')
+						})
 					}
-					refresh_readiness()
+					// every place that shows a state, buttons included
+					self.get_model_sources().then(answer => settle_model_state( response_data(answer) ))
 				})
 				break;
 
@@ -2631,7 +2718,7 @@ export const render_automatic_transcription = function (options) {
 	* renders.
 	*
 	* It costs one get_model_sources request, so it is wired ONLY to the events that
-	* can change its answer: the model picker, the device picker, the language
+	* can change its answer: the engine, model and device pickers, the language
 	* picker (the language line, and the interrupted run is per language —
 	* RCY-303), and the completion of a download/repair/verification.
 	*
@@ -2644,6 +2731,27 @@ export const render_automatic_transcription = function (options) {
 			const lines		= []
 			const sources	= await self.get_model_sources()
 			const result	= response_data(sources) || null
+			const language_line = () => ({
+				severity	: 'info',
+				text		: `${self.get_tool_label('readiness_language') || 'Language'}: ${get_lang_label(self.transcription_component.lang)}`,
+				title		: get_current_lang_info(self.transcription_component.lang)
+			})
+
+			// A server engine has its own models: this server's store, the device and
+			// the drafts of a browser run say nothing about it.
+			if (!is_browser_engine()) {
+				if (nodes.transcriber_engine_quality?.options.length===0) {
+					lines.push({
+						severity	: 'error',
+						text		: self.get_tool_label('no_model_for_engine')
+							|| 'This engine has no models in the tool configuration. An administrator adds them.'
+					})
+				}
+				lines.push( language_line() )
+				status_panel.readiness( lines )
+				return
+			}
+
 			// ABSENT IS NOT EMPTY. A server that could not read its catalog omits
 			// `models` entirely; an empty array would be the real answer "nothing is
 			// installed". Absent means only that this server cannot tell — and a
@@ -2716,8 +2824,8 @@ export const render_automatic_transcription = function (options) {
 					// seeded before the manifest existed, so a button on it would
 					// badger every archivist, on every open, about nothing — and
 					// `verify_model` is global-admin-only, so for almost all of them
-					// it could not work anyway. Verification belongs to the
-					// administrator: the ai_models maintenance widget offers it there.
+					// it could not work anyway. An administrator has it in the settings,
+					// beside the model (update_model_action_button).
 					action_key		: state_info.usable ? null : state_info.action_key,
 					// The remedy is for THIS model, not for whatever is selected when
 					// the button is finally pressed.
@@ -2812,11 +2920,7 @@ export const render_automatic_transcription = function (options) {
 			// pressing the button. The codes are the administrator's (and they
 			// could render `| undefined` for any lang with no ISO 639-1 code), so
 			// they moved to the row's title.
-			lines.push({
-				severity	: 'info',
-				text		: `${self.get_tool_label('readiness_language') || 'Language'}: ${get_lang_label(self.transcription_component.lang)}`,
-				title		: get_current_lang_info(self.transcription_component.lang)
-			})
+			lines.push( language_line() )
 
 			/**
 			* THE INTERRUPTED RUN.
@@ -2836,7 +2940,8 @@ export const render_automatic_transcription = function (options) {
 			// and the line names it — another language's interrupted run is that
 			// language's, offered when the editor shows it
 			const partials	= read_partials(
-				await data_manager.get_local_db_data( partial_id(self), 'status' )
+				await data_manager.get_local_db_data( partial_id(self), 'status' ),
+				recording_id(self.media_component)
 			)
 			const reached	= function( entry ) {
 				// the tool's own timecode, without the milliseconds a person
@@ -2942,8 +3047,11 @@ export const render_automatic_transcription = function (options) {
 	*
 	* @param {string} model - the model the job is for
 	* @param {Object} [start_response] - the action's response, for its job handle
+	* @param {function(boolean)} [on_end] - called once with whether the model is usable; it
+	*   then says the success itself (one of several downloads). A failure is always said here.
 	*/
-		const watch_model_job = function( model, start_response ) {
+		let watched_jobs = 0
+		const watch_model_job = function( model, start_response, on_end=null ) {
 
 			const job_id = start_response
 				? (start_response.background_job_id || start_response.job_id || null)
@@ -2953,9 +3061,15 @@ export const render_automatic_transcription = function (options) {
 			// destroy ends it, and an answer that lands after that touches nothing
 			const pass = render_scope_of(self, event_manager)
 			let release_poll = null
+			watched_jobs++
+			let ended = false
 			const stop = function() {
+				ended = true
 				release_poll()
-				status_panel.progress('')
+				watched_jobs--
+				if (watched_jobs===0) {
+					status_panel.progress('') // the line of the last one
+				}
 			}
 
 			let polls = 0
@@ -2973,13 +3087,14 @@ export const render_automatic_transcription = function (options) {
 					const late = await self.get_model_sources()
 					if (!pass.is_current()) return
 					settle_model_state( response_data(late) )
+					on_end?.(false)
 					return
 				}
 
 				// 1) The job's own verdict, when we hold a handle for it.
 				if (job_id) {
 					const status	= await self.get_background_job_status( job_id )
-					if (!pass.is_current()) return
+					if (!pass.is_current() || ended) return // a slower tick may end it first
 					const job		= (status && status.job) ? status.job : null
 					const failed	= job && (
 						job.status==='error'
@@ -3001,19 +3116,24 @@ export const render_automatic_transcription = function (options) {
 						const after = await self.get_model_sources()
 						if (!pass.is_current()) return
 						settle_model_state( response_data(after) )
+						on_end?.(false)
 						return
 					}
 				}
 
 				// 2) Is it runnable yet?
 				const sources	= await self.get_model_sources()
-				if (!pass.is_current()) return
+				if (!pass.is_current() || ended) return // a slower tick may end it first
 				const result	= response_data(sources) || null
 				const state		= model_state_in( result, model )
 				const info		= state ? MODEL_STATES[state] : null
 				if (info && info.usable===true) {
 					stop()
 					settle_model_state( result )
+					if (on_end) {
+						on_end(true)
+						return
+					}
 					status_panel.report({
 						phase		: 'model',
 						severity	: 'success',
@@ -3034,6 +3154,7 @@ export const render_automatic_transcription = function (options) {
 		if (nodes.transcriber_device_select) {
 			nodes.transcriber_device_select.addEventListener('change', refresh_readiness)
 		}
+		nodes.transcriber_engine_select.addEventListener('change', refresh_readiness)
 
 	// get and check the server status
 	// it change the button and display the status into the nodes.
@@ -3181,7 +3302,8 @@ export const run_browser_transcription = async function(self, run_options, lang,
 		before_save(response)
 	}
 	const html	= response[0] || ''
-	const saved	= self.edited_since(started_from)
+	const edited = await self.edited_since(started_from)
+	const saved	= edited
 		? confirm_replace_edited(self, lang).then(function(accepted){
 			if (accepted!==true) {
 				const kept = new Error(
@@ -3201,6 +3323,114 @@ export const run_browser_transcription = async function(self, run_options, lang,
 
 	return { response, html, saved }
 }//end run_browser_transcription
+
+
+
+/**
+* REPORT_SAVED_RUN
+* How the browser run ENDED, once its save has settled: the only place that says it
+* completed (RDA-1019). A run whose text could not be written, or was declined over the
+* archivist's own edits (RCY-112), never looks like a success; a declined result is KEPT
+* and offered, never discarded.
+* @param {object} self - tool_transcription instance
+* @param {object} status_panel - create_status_panel's
+* @param {Promise} saved - run_browser_transcription's
+* @returns {Promise<boolean>} true only when the result WAS written
+*/
+export const report_saved_run = async function(self, status_panel, saved) {
+
+	try {
+		await saved
+	} catch (error) {
+		console.error('[tool_transcription] the transcription could not be saved:', error);
+		self.declined_run = (error?.kept_edits===true && error.run_result) || null
+		status_panel.progress('')
+		status_panel.report(unsaved_run_report(self, error))
+		return false
+	}
+	status_panel.progress('')
+	status_panel.report({
+		phase		: 'done',
+		severity	: 'success',
+		message		: self.get_tool_label('transcription_completed') || 'Transcription completed.'
+	})
+
+	return true
+}//end report_saved_run
+
+
+
+/**
+* UNSAVED_RUN_REPORT
+* A run that ended without its text written, as the status panel says it.
+* @param {object} self - tool_transcription instance; `declined_run` offers its result
+* @param {Error} error - why it was not written
+* @returns {object} status_panel.report options
+*/
+const unsaved_run_report = function(self, error) {
+
+	const report = {
+		phase		: 'done',
+		severity	: error?.kept_edits===true ? 'warning' : 'error',
+		message		: self.get_tool_label('transcription_error') || 'Transcription error',
+		detail		: error?.message || String(error)
+	}
+	if (self.declined_run) {
+		report.action		= action_label(self, 'action_apply_run_result')
+		report.action_key	= 'action_apply_run_result'
+	}
+
+	return report
+}//end unsaved_run_report
+
+
+
+/**
+* DOWNLOAD_SPEAKER_MODELS
+* Start one download per missing speaker model and follow EVERY one to its end: each
+* failure is said with the model it is of, and 'installed' only when all of them are
+* (RDA-1418). The server answers a start, never an end: a failed download exists on its
+* job alone.
+* @param {object} self - tool_transcription instance
+* @param {string[]} wanted - the missing models
+* @param {object} options - {status_panel, watch}: watch(model, response, on_end) follows a
+*   job, says its failure, and calls on_end(ready) once
+* @returns {Promise<void>} once every download has ended
+*/
+export const download_speaker_models = async function(self, wanted, options) {
+
+	const {status_panel, watch} = options
+
+	const responses	= await Promise.all( wanted.map(name => self.download_model(name)) )
+	const ends		= responses.map(function(response, i) {
+		if (response && !request_failed(response)) {
+			return new Promise(resolve => watch(wanted[i], response, resolve))
+		}
+		status_panel.report({
+			phase		: 'model',
+			severity	: 'error',
+			message		: (response && error_text(response.error))
+				|| self.get_tool_label('download_failed')
+				|| 'The model could not be downloaded',
+			detail		: `model: ${wanted[i]}`
+		})
+		return false
+	})
+	if (ends.some(end => end!==false)) {
+		status_panel.progress(
+			self.get_tool_label('downloading_model')
+			|| 'Downloading the model… this can take several minutes.'
+		)
+	}
+	const ready = await Promise.all( ends )
+	if (ready.every(Boolean)) {
+		status_panel.report({
+			phase		: 'model',
+			severity	: 'success',
+			message		: self.get_tool_label('model_ready') || 'Model installed.'
+		})
+	}
+}//end download_speaker_models
 
 
 

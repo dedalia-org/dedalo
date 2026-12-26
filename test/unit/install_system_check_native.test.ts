@@ -42,7 +42,11 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { processEnvValue, seedProcessEnv, unsetProcessEnv } from '../../src/config/env.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
-import { type FirewallFacts, parseUfwStatus } from '../../src/core/install/host/firewall.ts';
+import {
+	type FirewallFacts,
+	parseUfwStatus,
+	type UfwRule,
+} from '../../src/core/install/host/firewall.ts';
 import { unsupportedOsSentence } from '../../src/core/install/host/os_support.ts';
 import { pendingStackFacts, type StackFacts } from '../../src/core/install/host/stack/facts.ts';
 import { STACK_MACHINE_CHECKS } from '../../src/core/install/host/stack/preflight.ts';
@@ -398,11 +402,16 @@ describe('System check — the firewall row: a warning with the command, never a
 	});
 
 	test('ufw: active without the ports WARNs with `ufw allow 80,443/tcp`; inactive or allowing: ok; none: ok, said so', () => {
-		const closed = firewallRow({ tool: 'ufw', active: true, allowed: ['22/tcp'] });
+		const allowing = (target: string): UfwRule[] => [
+			{ target, allows: true, source: 'Anywhere', device: null, v6: false },
+		];
+		const closed = firewallRow({ tool: 'ufw', active: true, rules: allowing('22/tcp') });
 		expect(closed.state).toBe('warn');
 		expect(closed.detail).toContain('ufw allow 80,443/tcp');
-		expect(firewallRow({ tool: 'ufw', active: true, allowed: ['Apache Full'] }).state).toBe('ok');
-		expect(firewallRow({ tool: 'ufw', active: false, allowed: [] }).state).toBe('ok');
+		expect(firewallRow({ tool: 'ufw', active: true, rules: allowing('Apache Full') }).state).toBe(
+			'ok',
+		);
+		expect(firewallRow({ tool: 'ufw', active: false, rules: [] }).state).toBe('ok');
 		const none = firewallRow({ tool: 'none' });
 		expect(none.state).toBe('ok');
 		expect(none.detail).toContain('no firewalld or ufw found');
@@ -421,11 +430,58 @@ describe('System check — the firewall row: a warning with the command, never a
 		]);
 	});
 
-	test('ufw status as ufw prints it parses to its ALLOW targets', () => {
+	test('ufw status as ufw prints it parses to its inbound rules, in order', () => {
 		const parsed = parseUfwStatus(
 			'Status: active\n\nTo                         Action      From\n--                         ------      ----\n22/tcp                     ALLOW       Anywhere\nNginx Full                 ALLOW       Anywhere\n80/tcp                     DENY        Anywhere\n22/tcp (v6)                ALLOW       Anywhere (v6)\n',
 		);
-		expect(parsed).toEqual({ active: true, allowed: ['22/tcp', 'Nginx Full'] });
+		const row = (target: string, allows = true, v6 = false) => ({
+			target,
+			allows,
+			source: 'Anywhere',
+			device: null,
+			v6,
+		});
+		expect(parsed).toEqual({
+			active: true,
+			rules: [row('22/tcp'), row('Nginx Full'), row('80/tcp', false), row('22/tcp', true, true)],
+		});
+	});
+
+	test('RDA-1583: an ALLOW for one interface or for IPv6 alone does not open the site, and is named', () => {
+		const judged = (...rows: [string, string, string][]) => {
+			const { active, rules } = parseUfwStatus(
+				['Status: active', '', ...rows.map((cols) => cols.join('      '))].join('\n'),
+			);
+			return firewallRow({ tool: 'ufw', active, rules });
+		};
+		const ssh: [string, string, string] = ['22/tcp', 'ALLOW', 'Anywhere'];
+		const cases: [string, [string, string, string][]][] = [
+			['only on lo', [['Anywhere on lo', 'ALLOW', 'Anywhere']]],
+			[
+				'only on tailscale0',
+				[
+					['Anywhere on tailscale0', 'ALLOW IN', 'Anywhere'],
+					['Anywhere (v6) on tailscale0', 'ALLOW IN', 'Anywhere (v6)'],
+				],
+			],
+			[
+				'only on lo',
+				[
+					['80/tcp on lo', 'ALLOW', 'Anywhere'],
+					['443/tcp on lo', 'ALLOW', 'Anywhere'],
+				],
+			],
+			['only over IPv6', [['80,443/tcp (v6)', 'ALLOW', 'Anywhere (v6)']]],
+			['only from 10.0.0.0/8 on eth1', [['80,443/tcp on eth1', 'ALLOW', '10.0.0.0/8']]],
+		];
+		for (const [only, rows] of cases) {
+			const row = judged(ssh, ...rows);
+			expect(row.state, only).toBe('warn');
+			expect(row.detail).toContain(only);
+			expect(row.detail).toContain('ufw allow 80,443/tcp');
+			// The control: the same rows and one rule for everybody.
+			expect(judged(ssh, ...rows, ['80,443/tcp', 'ALLOW', 'Anywhere']).state, only).toBe('ok');
+		}
 	});
 });
 

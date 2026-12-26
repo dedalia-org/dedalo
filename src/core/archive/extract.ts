@@ -47,7 +47,6 @@ import {
 	mkdirSync,
 	openSync,
 	writeFileSync,
-	writeSync,
 } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import { type DdOntologyRow, readDdOntologyRow } from '../db/dd_ontology.ts';
@@ -60,6 +59,7 @@ import {
 	readSectionIdsOfSection,
 } from '../db/matrix.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { writeAllSync } from '../files/durable.ts';
 import { listSectionMediaFiles } from '../media/file_ops.ts';
 import { requireMediaRoot } from '../media/path.ts';
 import {
@@ -67,6 +67,7 @@ import {
 	getSectionDefinitionTipos,
 	getSectionRealTipo,
 } from '../ontology/resolver.ts';
+import { DEDALO_ENGINE_VERSION } from '../update/build_stamp.ts';
 import { DEDALO_DATA_VERSION, formatVersion } from '../update/version.ts';
 import {
 	ARCHIVE_FORMAT,
@@ -195,6 +196,12 @@ interface AddressCensus {
 	 * copied in its own batch (RCY-308: a media column is never kept past it).
 	 */
 	mediaFiles: ArchiveMediaFile[];
+	/**
+	 * Each source file's first entry. Two records may own ONE file (a PHP-era pair
+	 * under one image_id stem, WC-2026-11-12): it is copied once and listed once
+	 * per owner (RDA-900).
+	 */
+	mediaCopies: Map<string, ArchiveMediaFile>;
 }
 
 /** The NDJSON line of one record: section_id + all eleven columns as raw text. */
@@ -238,7 +245,7 @@ async function extractSectionRecords(
 			const rows = await readMatrixRecordBatch(table, tipo, batch);
 			const text = await extractBatch(tipo, batch, rows, options, census);
 			hash.update(text);
-			writeSync(fd, text);
+			writeAllSync(fd, text);
 		}
 	} finally {
 		closeSync(fd);
@@ -332,10 +339,16 @@ async function writeOntologyFile(
 	return { subtreeRows, referenced, text };
 }
 
+/** The manifest's media order; the owners of one path stay in extraction order. */
+function byPath(a: ArchiveMediaFile, b: ArchiveMediaFile): number {
+	if (a.path === b.path) return 0;
+	return a.path < b.path ? -1 : 1;
+}
+
 /** Copy one owned media file under media/<root-relative>; returns its manifest entry. */
 function copyMediaFile(
 	absolutePath: string,
-	owner: { sectionTipo: string; sectionId: number },
+	owner: Pick<ArchiveMediaFile, 'section_tipo' | 'section_id'>,
 	roots: { mediaRoot: string; outDir: string },
 ): ArchiveMediaFile {
 	const rootRelative = `/${relative(roots.mediaRoot, absolutePath).split(sep).join('/')}`;
@@ -347,14 +360,13 @@ function copyMediaFile(
 		path: rootRelative,
 		sha256: sha256File(target),
 		bytes: Bun.file(target).size,
-		section_tipo: owner.sectionTipo,
-		section_id: owner.sectionId,
+		...owner,
 	};
 }
 
 /**
  * Every file ONE record owns as the engine's own path grammar resolves it
- * (every quality × extension + the AV posterframe; files_info never
+ * (every quality × extension, the posterframe, the SVG envelope; files_info never
  * consulted), copied now — while its batch is in hand.
  */
 async function copyRecordMedia(
@@ -364,26 +376,39 @@ async function copyRecordMedia(
 	options: { outDir: string; mediaRoot: string | undefined },
 	census: AddressCensus,
 ): Promise<void> {
+	const owner = { section_tipo: sectionTipo, section_id: sectionId };
+	const files = await recordMediaFiles(owner, row, options.mediaRoot);
+	if (files.size === 0) return;
+	const roots = { mediaRoot: requireMediaRoot(options.mediaRoot), outDir: options.outDir };
+	for (const absolutePath of files) {
+		const copied =
+			census.mediaCopies.get(absolutePath) ?? copyMediaFile(absolutePath, owner, roots);
+		census.mediaCopies.set(absolutePath, copied);
+		census.mediaFiles.push({ ...copied, ...owner });
+	}
+}
+
+/** The files one record owns, each once; a record whose media cannot be listed is refused. */
+async function recordMediaFiles(
+	owner: { section_tipo: string; section_id: number },
+	row: MatrixRecord,
+	mediaRoot: string | undefined,
+): Promise<Set<string>> {
 	const media = row.columns.media;
-	if (media === null || media === undefined || typeof media !== 'object') return;
+	if (media === null || media === undefined || typeof media !== 'object') return new Set();
 	const outcome = await listSectionMediaFiles(
-		sectionTipo,
-		sectionId,
+		owner.section_tipo,
+		owner.section_id,
 		media as Record<string, unknown[]>,
-		{
-			mediaRoot: options.mediaRoot,
-		},
+		{ mediaRoot },
 	);
 	if (outcome.errors.length > 0) {
 		refuse(
-			`media of ${sectionTipo}/${sectionId} could not be enumerated: ${outcome.errors.join('; ')}`,
-			{ section_tipo: sectionTipo, section_id: sectionId },
+			`media of ${owner.section_tipo}/${owner.section_id} could not be enumerated: ${outcome.errors.join('; ')}`,
+			owner,
 		);
 	}
-	const roots = { mediaRoot: requireMediaRoot(options.mediaRoot), outDir: options.outDir };
-	for (const absolutePath of outcome.files) {
-		census.mediaFiles.push(copyMediaFile(absolutePath, { sectionTipo, sectionId }, roots));
-	}
+	return new Set(outcome.files);
 }
 
 /**
@@ -422,7 +447,7 @@ export async function extractArchive(options: ExtractOptions): Promise<ExtractOu
 	const { subtree, realOf } = await readSubtree(sectionTipos);
 	const referencedTipos = referencedBySubtree(subtree);
 
-	const census: AddressCensus = { holders: new Map(), mediaFiles: [] };
+	const census: AddressCensus = { holders: new Map(), mediaFiles: [], mediaCopies: new Map() };
 	const archivedIds = new Map<string, Set<number>>();
 	const sections: ArchiveSection[] = [];
 	const batch = {
@@ -443,13 +468,14 @@ export async function extractArchive(options: ExtractOptions): Promise<ExtractOu
 	for (const reference of references.external) referencedTipos.add(reference.section_tipo);
 
 	const ontology = await writeOntologyFile(options.outDir, subtree, referencedTipos);
-	const mediaFiles = census.mediaFiles.sort((a, b) => (a.path < b.path ? -1 : 1));
+	const mediaFiles = census.mediaFiles.sort(byPath);
 
 	const manifest: ArchiveManifest = {
 		format: ARCHIVE_FORMAT,
 		format_version: ARCHIVE_FORMAT_VERSION,
 		created_at: new Date().toISOString(),
 		engine_version: formatVersion(DEDALO_DATA_VERSION),
+		engine_release: DEDALO_ENGINE_VERSION,
 		ontology: {
 			file: ONTOLOGY_FILE,
 			sha256: sha256Hex(ontology.text),

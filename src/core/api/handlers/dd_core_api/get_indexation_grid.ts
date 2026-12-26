@@ -211,20 +211,17 @@ export const getIndexationGridAction: ActionHandler = async (rqo, context) => {
 	// in the owned `withheld_rows` key (always present, 0 = nothing
 	// withheld). Rows of AUTHZ-05 out-of-scope groups are never counted.
 	const report = { withheldRows: 0 };
-	const grid = await buildIndexationGrid(
-		{
-			sectionTipo: sectionTipo as string,
-			sectionId: gridSectionId,
-			tipo: source.tipo,
-			sqo: gridSqo,
-		},
-		principal,
-		report,
-	);
+	const gridArgs = {
+		sectionTipo: sectionTipo as string,
+		sectionId: gridSectionId,
+		tipo: source.tipo,
+		sqo: gridSqo,
+	};
+	const grid = await buildIndexationGrid(gridArgs, principal, report);
 	// indexationRowsPast applies the same quote key to the tail.
 	const owesNotice =
 		page.bounded === 'clamped' ||
-		(page.bounded === 'defaulted' && (await indexationRowsPast(gridSqo, page, principal)));
+		(page.bounded === 'defaulted' && (await indexationRowsPast(gridArgs, page, principal)));
 	const { readDoorNotices } = await import('../../../security/read_door.ts');
 	const notices = [
 		...(owesNotice

@@ -12,6 +12,7 @@
 
 // --- Ontology definition components (read off a matrix_ontology record) ---
 /** ontology3 — properties.publication flag (DEDALO_ONTOLOGY_PUBLICATION_TIPO). */
+import { NO_LANG } from '../../config/data_langs.ts';
 import { HIERARCHY_TLD_LETTERS_SOURCE } from './tld.ts';
 
 export const ONTOLOGY_PUBLICATION = 'ontology3';
@@ -213,5 +214,8 @@ export const USERS_SECTION = 'dd128';
  * DATA_NOLAN). Each site states which one it means.
  */
 export const REGISTRY_LANG = 'lg-spa';
-/** lg-nolan — the no-language marker (nolan values). */
-export const DATA_NOLAN = 'lg-nolan';
+/**
+ * lg-nolan — the code of data without language: a constant, never a setting. Spelled once, in
+ * config/data_langs.ts (src/config may not import src/core).
+ */
+export const DATA_NOLAN = NO_LANG;

@@ -55,6 +55,9 @@
  * PROJECTS: the real section carries a component_filter (`zzsord7`, borrowed by
  * the virtuals); X/Y/W are in project IN (947521), Z in OUT (947522). BOTH holds
  * IN + OUT, SCOPED holds IN only.
+ *   K  a child added beside slots 2 and 3 takes 4; L  legacy order entries are slots.
+ *      Mutants: nextChildOrder answering the count + 1 → K; readChildOrderSlot reading
+ *      only the id-keyed entry → L.
  */
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
@@ -65,6 +68,7 @@ import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { toErrorBody } from '../../src/core/errors/convert.ts';
 import { DedaloError } from '../../src/core/errors/index.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
+import { getChildren } from '../../src/core/relations/children.ts';
 import { addParent } from '../../src/core/relations/parent.ts';
 import {
 	clearPermissionsCache,
@@ -716,5 +720,55 @@ describe('save_order under a partial view — the scoped expected set (P3-5)', (
 		expect(await orderValue(V_WRITE, CHILD_W)).toBe(1);
 		expect(await orderValue(V_READ, CHILD_Z)).toBe(2);
 		expect(await orderValue(V_READ, CHILD_Y)).toBe(3);
+	});
+
+	/** The scoped editor puts W before Y; Z (hidden) must keep its stored items. */
+	async function scopedSwap(): Promise<void> {
+		const beforeZ = await numberKey(V_READ, CHILD_Z, ORDER);
+		await saveOrder(
+			request(V_READ, [
+				[V_WRITE, CHILD_W],
+				[V_READ, CHILD_Y],
+			]),
+			scoped,
+		);
+		expect(await numberKey(V_READ, CHILD_Z, ORDER)).toEqual(beforeZ as OrderItem[]);
+	}
+
+	test('K: a child added after a sibling left takes a free slot, so the branch stays sortable (RDA-167)', async () => {
+		await linkUnderX(V_READ, CHILD_Z);
+		await linkUnderX(V_READ, CHILD_Y);
+		await plantOrder(V_READ, CHILD_Y, 3); // what is left of 1, 2, 3 once the second is deleted
+		await plantOrder(V_READ, CHILD_Z, 2);
+		await linkUnderX(V_WRITE, CHILD_W); // two children, slots 2 and 3: a count gives 3 again
+		expect(await orderValue(V_WRITE, CHILD_W)).toBe(4);
+		await scopedSwap();
+		expect(await orderValue(V_WRITE, CHILD_W)).toBe(3);
+		expect(await orderValue(V_READ, CHILD_Y)).toBe(4);
+	});
+
+	test('L: the slots are the order the tree shows, legacy entries included (RDA-178)', async () => {
+		await linkUnderX(V_READ, CHILD_Y);
+		await linkUnderX(V_READ, CHILD_Z);
+		await linkUnderX(V_WRITE, CHILD_W);
+		// Y: the flat single value v6 stored; W: the section-coords pairing
+		for (const [tipo, id, item] of [
+			[V_READ, CHILD_Y, { value: 1 }],
+			[V_WRITE, CHILD_W, { value: 3, section_tipo_key: V_READ, section_id_key: PARENT_X }],
+		] as const) {
+			await sql.unsafe(
+				`UPDATE "${await tableOf(tipo)}" SET number = jsonb_set(number, ARRAY[$3], $4::text::jsonb)
+				  WHERE section_tipo = $1 AND section_id = $2`,
+				[tipo, id, ORDER, encodeForJsonb([item])],
+			);
+		}
+		const shown = async () =>
+			(await getChildren(PARENT_X, V_READ)).map(
+				(child) => `${child.section_tipo}/${child.section_id}`,
+			);
+		const [y, z, w] = [`${V_READ}/${CHILD_Y}`, `${V_READ}/${CHILD_Z}`, `${V_WRITE}/${CHILD_W}`];
+		expect(await shown()).toEqual([y, z, w]);
+		await scopedSwap();
+		expect(await shown()).toEqual([w, z, y]);
 	});
 });

@@ -14,8 +14,18 @@
 // which keeps it out of the install-TLD census's `<tld><digits>` token grammar.
 
 import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { rqoSchema } from '../../src/core/concepts/rqo.ts';
-import { CLIENT_MAX_LIMIT, sanitizeClientSqo, sqoSchema } from '../../src/core/concepts/sqo.ts';
+import {
+	CLIENT_MAX_LIMIT,
+	SERVER_ONLY_SQO_KEYS,
+	sanitizeClientSqo,
+	sqoFilterLeafSchema,
+	sqoSchema,
+} from '../../src/core/concepts/sqo.ts';
+import { firstPartyClientFiles } from '../helpers/browser_corpus.ts';
+import { buildSearchSql } from '../helpers/search_sql.ts';
 
 // The exact filtered-search RQO the client emits (Id = 5 over testmint1).
 const CLIENT_SEARCH_RQO = {
@@ -124,6 +134,62 @@ describe('SQO wire contract: malformed shapes are REJECTED', () => {
 		).toBe(false);
 	});
 
+	// RDA-231: 'AND' was accepted by the schema and answered as OR — a related read,
+	// a related count and a list search all served every record citing EITHER pin.
+	test("filter_by_locators_op: only 'OR' crosses any door that takes pins", async () => {
+		const pins = [1, 2].map((section_id) => ({ section_tipo: 'test65', section_id }));
+		const body = (action: string, sourceAction: string, mode: string | null, op: unknown) => ({
+			dd_api: 'dd_core_api',
+			action,
+			source: { action: sourceAction, model: 'section', tipo: 'test3', section_tipo: 'test3' },
+			sqo: {
+				section_tipo: ['test3'],
+				...(mode === null ? {} : { mode }),
+				filter_by_locators: pins,
+				filter_by_locators_op: op,
+			},
+		});
+		for (const [action, sourceAction, mode] of [
+			['read', 'related_search', 'related'],
+			['count', 'related_search', 'related'],
+			['read', 'search', null],
+		] as const) {
+			const door = (op: unknown) =>
+				rqoSchema.safeParse(body(action, sourceAction, mode, op)).success;
+			expect([door('OR'), door(null), door('AND')], `${action}/${sourceAction}`).toEqual([
+				true,
+				true,
+				false,
+			]);
+		}
+		// a server-built SQO crosses no schema: the assembler refuses it too
+		await expect(
+			buildSearchSql({
+				section_tipo: ['test3'],
+				filter_by_locators: pins,
+				filter_by_locators_op: 'AND',
+			} as never),
+		).rejects.toMatchObject({ code: 'search.invalid_sqo' });
+	});
+
+	// RDA-143: `unaccent: false` was declared, documented and read by nothing. Its
+	// outcome is measured in search_deep_semantics_native; this keeps the next key honest.
+	test('every key a filter leaf declares is read by the search, or named inert', async () => {
+		const INERT: Readonly<Record<string, string>> = {
+			type: "accepted from old saved searches; the field's model decides how it is stored",
+		};
+		const keys = Object.keys(sqoFilterLeafSchema.shape);
+		expect(keys.length).toBeGreaterThan(8);
+		const sources = await Promise.all(
+			['conform.ts', 'leaf_law.ts'].map((name) =>
+				Bun.file(new URL(`../../src/core/search/${name}`, import.meta.url)).text(),
+			),
+		);
+		const read = (key: string) =>
+			new RegExp(`\\b(?:leaf|filter)\\.${key}\\b`).test(sources.join('\n'));
+		expect(keys.filter((key) => !read(key))).toEqual(Object.keys(INERT));
+	});
+
 	test('sanitizeClientSqo pins the numeric coercions (INJ-06)', () => {
 		const clean = sanitizeClientSqo({
 			section_tipo: ['testmint1'],
@@ -169,4 +235,20 @@ describe('SQO wire contract: malformed shapes are REJECTED', () => {
 			/node count/i,
 		);
 	});
+});
+
+test('no client code sends a key the server strips without a word (RDA-1497)', () => {
+	// find_equal sent `skip_projects_filter` and its header promised a search of the whole
+	// installation; sanitizeClientSqo had always dropped it. Only the keys that are no
+	// ordinary word can be judged by name.
+	const keys = SERVER_ONLY_SQO_KEYS.filter((key) => key.includes('_'));
+	expect(keys).toContain('skip_projects_filter');
+	const files = firstPartyClientFiles();
+	expect(files.length).toBeGreaterThan(500);
+	const root = join(import.meta.dir, '../..');
+	const senders = files.filter((file) => {
+		const source = readFileSync(join(root, file), 'utf8');
+		return keys.some((key) => source.includes(key));
+	});
+	expect(senders).toEqual([]);
 });

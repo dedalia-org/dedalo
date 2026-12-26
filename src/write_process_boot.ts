@@ -11,7 +11,9 @@
  *
  * THE ONE LIST for every write process: the web server (`src/server.ts`
  * startServer, awaited before serving — C2, 2026-12-13: its inline twins are
- * gone) and the stdio MCP entry (`src/ai/mcp/server.ts` `prepareStdioMcp`). The
+ * gone), the stdio MCP entry (`src/ai/mcp/server.ts` `prepareStdioMcp`) and every
+ * command that writes records (`scripts/lib/cli_write_hooks.ts`: archive restore, the
+ * observer sweep's apply…; the gate derives them from their code, RDA-1594). The
  * gate below DERIVES the write-side slots from their shape (a module binding an
  * exported door fills, booted from inside a function), requires both entry
  * functions to reach every one, and proves startServer reaches them THROUGH this
@@ -23,13 +25,43 @@
  */
 
 import { isRagEnabled } from './ai/api/settings.ts';
+import type { CacheDelivery } from './core/db/postgres.ts';
+import { registerAccountRunCanceller } from './core/diffusion_bridge/account_runs.ts';
+import { startCacheRelay } from './core/section_record/cache_relay.ts';
+import { registerAccountWorkStopper } from './core/tools/account_work.ts';
 
-/** Register every write-side hook this process's writes fire into. */
-export async function registerWriteProcessHooks(): Promise<void> {
+/**
+ * Register every write-side hook this process's writes fire into, and listen for the
+ * other processes' cache notices (RDA-1445). A command passes `awaited`: it ends with
+ * process.exit, so its last notices cannot wait for a timer (db/cache_channel.ts).
+ */
+export async function registerWriteProcessHooks(
+	cacheDelivery: CacheDelivery = 'background',
+): Promise<void> {
+	await startCacheRelay(cacheDelivery);
 	// RAG save/delete/ingest → index-queue hooks (left empty when RAG is off).
 	await registerRagHooks();
 	await registerDiffusionDelete();
 	await registerMediaIndex();
+	registerAccountRunStop();
+}
+
+/**
+ * A revoked account's publication runs are cancelled, and what it left running in a tool's
+ * own service is stopped (security/revocation.ts, RDA-915).
+ * Exported for `bun run root:password`, which revokes root without serving anything.
+ */
+export function registerAccountRunStop(): void {
+	registerAccountRunCanceller(async (userId) => {
+		// lazy:boundary core reaches the diffusion facade only lazily, never its internals
+		const { cancelRunsOfOwner } = await import('./diffusion/api/owned_runs.ts');
+		return await cancelRunsOfOwner(userId);
+	});
+	registerAccountWorkStopper(async (userId) => {
+		// lazy:boundary the tool modules load only when an access is revoked
+		const { stopToolWorkOfAccount } = await import('./core/tools/loader.ts');
+		return await stopToolWorkOfAccount(userId);
+	});
 }
 
 /**

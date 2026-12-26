@@ -89,12 +89,8 @@ export function reportIssue(error: unknown, site: ReportIssueSite): ReportIssue 
 		requestId: requestId === '' ? undefined : requestId,
 		fields: siteFields(site),
 	});
-	// The converter's `debug` block (DEDALO_DEBUG_API_ERRORS) holds the exception and its
-	// stack: an issue is DATA — kept in job results and stored reports that outlive the
-	// switch — so it never carries one. The raw text is in the log line above.
-	const { debug, ...body } = toErrorBody(typed);
 	return {
-		...body,
+		...toErrorBody(typed),
 		request_id: requestId,
 		...(site.subject === undefined ? {} : { subject: site.subject }),
 	};

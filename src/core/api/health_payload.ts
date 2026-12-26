@@ -13,6 +13,7 @@
  * Leaf module: no config, no DB, no fs (type-only imports).
  */
 
+import type { CacheChannelState } from '../db/postgres.ts';
 import type {
 	BootSchemaStateName,
 	DataVersionState,
@@ -85,7 +86,10 @@ export interface HealthPayload {
 	 */
 	update_run?: UpdateRunFacts;
 	/**
-	 * Things an operator should act on that do NOT make the probe red. Today one:
+	 * Things an operator should act on that do NOT make the probe red. Two:
+	 * `cache_notices_undelivered` — this process does not hear the changes other
+	 * processes make (db/cache_channel.ts: a pooler in transaction mode, a lost
+	 * connection), so its caches can be stale until a restart; and
 	 * `legacy_password_accounts` — some accounts still hold a v6 password value
 	 * and cannot log in until `bun run dedalo:migrate-passwords` ran (T2 D08-a).
 	 * A closed list of names, never a number: the probe answers anyone, and the
@@ -109,12 +113,18 @@ export interface HealthPayload {
 	 * schema, the one direction a rollback must never go; a restart is harmless (it
 	 * re-reads the configuration and holds again). The supervisor's watchdog reads
 	 * THIS key (deploy/dedalo-ts-watchdog.sh) and never starts a rollback on it.
+	 *
+	 * Also while `data_version` is `ahead` (RDA-059): a code restore the operator
+	 * confirmed over a newer database boots exactly so, and confirms nothing — its
+	 * sentinel stays pending, and undoing it is the human's decision, never the
+	 * watchdog's. Not `unreachable`: that tree moved nothing in a database it cannot
+	 * read, so the previous code still fits it. Nor when the run itself ordered the rollback.
 	 */
 	no_rollback?: true;
 }
 
 /** The closed vocabulary of {@link HealthPayload.notices}. */
-export type HealthNotice = 'legacy_password_accounts';
+export type HealthNotice = 'legacy_password_accounts' | 'cache_notices_undelivered';
 
 /** Red on a fact a restart re-reads unchanged ({@link HealthPayload.needs_human}). */
 export function restartCannotHeal(
@@ -168,9 +178,11 @@ export function buildHealthPayload(options: {
 	updateRun?: UpdateRunFacts | null;
 	/** Accounts on a non-Argon2 stored password (boot_state.ts); null/undefined = not counted. */
 	legacyPasswordAccounts?: number | null;
+	/** db/cache_channel.ts cacheChannelState; undefined = not asked. */
+	cacheChannel?: CacheChannelState;
 }): HealthPayload {
 	const healthy = isHealthy(options);
-	const notices = healthNotices(options.legacyPasswordAccounts);
+	const notices = healthNotices(options.legacyPasswordAccounts, options.cacheChannel);
 	return {
 		result: healthy ? 'ok' : 'error',
 		entity: options.entity,
@@ -186,7 +198,7 @@ export function buildHealthPayload(options: {
 		...optional('update_run', options.updateRun ?? undefined),
 		...optional('notices', notices),
 		...needsHumanFlag(options.bootSchema, options.dataVersion),
-		...noRollbackFlag(options.bootSchema),
+		...noRollbackFlag(options),
 	};
 }
 
@@ -198,18 +210,26 @@ function needsHumanFlag(
 	return restartCannotHeal(bootSchema, dataVersion) ? { needs_human: true } : {};
 }
 
-/** RCY-079 + S3-48: `no_rollback: true` while the boot holds (`waiting`); else the key is omitted. */
-function noRollbackFlag(bootSchema: BootSchemaStateName | undefined): { no_rollback?: true } {
-	return bootSchema === 'waiting' ? { no_rollback: true } : {};
+/** `no_rollback: true` while the boot holds (RCY-079 + S3-48) or stands on a newer database (RDA-059). */
+function noRollbackFlag(facts: {
+	bootSchema?: BootSchemaStateName;
+	dataVersion?: DataVersionState | null;
+	updateRun?: UpdateRunFacts | null;
+}): { no_rollback?: true } {
+	const overNewerDatabase =
+		facts.dataVersion?.state === 'ahead' && !rollbackOrdered(facts.updateRun);
+	return facts.bootSchema === 'waiting' || overNewerDatabase ? { no_rollback: true } : {};
 }
 
 /** The notices to serve, or undefined when there is nothing to say (the key is then omitted). */
 function healthNotices(
 	legacyPasswordAccounts: number | null | undefined,
+	cacheChannel: CacheChannelState | undefined,
 ): HealthNotice[] | undefined {
-	return typeof legacyPasswordAccounts === 'number' && legacyPasswordAccounts > 0
-		? ['legacy_password_accounts']
-		: undefined;
+	const notices: HealthNotice[] = [];
+	if ((legacyPasswordAccounts ?? 0) > 0) notices.push('legacy_password_accounts');
+	if (cacheChannel === 'undelivered') notices.push('cache_notices_undelivered');
+	return notices.length === 0 ? undefined : notices;
 }
 
 /**

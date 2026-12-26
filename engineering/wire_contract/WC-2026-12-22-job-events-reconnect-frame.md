@@ -43,3 +43,33 @@ IMPORT TO THE END*).
 ## Fixture interaction
 
 None: no frozen fixture carries a job event stream.
+
+## Addendum 2026-12-23 (RDA-121) — the polled job stream asks the right again too
+
+- **Shape before:** `get_process_status` authorized once, at the start: after a logout, a revoked
+  session or the start of maintenance it kept pushing the job's `data` until the job ended.
+- **Shape after:** the right is asked before every frame, by the rule of `get_job_events`. Lost, the
+  stream ends on the typed refusal frame (`is_running: false`, `error.code` `auth.not_logged` or
+  `auth.maintenance`, `pid: null`, the caller's own `pfile`), with nothing of the job. A client that
+  left ends it without a frame. There is still NO `reconnect` hand-over on this wire: its clients read
+  the end of the stream as the end of the job.
+- **Gate:** `test/unit/utils_process_status.test.ts`.
+
+## Addendum 2026-12-23 (RDA-591) — a reader that falls behind skips progress frames
+
+- **Shape before:** `get_job_events` and `get_process_status` queued every progress frame in memory for a client that
+  keeps the connection open and does not read it.
+- **Shape after:** while the reader is behind, progress frames are not queued. Each frame carries the whole state of
+  the job, so the next one it reads is the current one. The last frame (job ended, `reconnect` or a refusal) is
+  always sent.
+- **Gates:** `test/unit/job_stream.test.ts`, `test/unit/utils_process_status.test.ts`.
+
+## Addendum 2026-12-24 — the last frame of an ended job says how it ended
+
+- **Shape before:** `is_running: false`, with a typed `error` only for a job that failed. A stopped job, one past its
+  deadline and one a shutdown interrupted looked like a finished one: the activity tray asked `get_activity`.
+- **Shape after (additive):** the terminal frame of `get_job_events` also carries `status`, in the words of
+  `get_activity`: `done`, `error`, `cancelled` or `interrupted`. No other frame carries it: not a progress frame, not
+  the `reconnect` hand-over, not a refusal, not "job not found". `get_process_status` is unchanged.
+- **Client:** `job_tray.js` shows that outcome; it asks `get_activity` only for a frame without `status`.
+- **Gates:** `test/unit/job_stream.test.ts`, `test/unit/component_settle_native.test.ts` (Y4, Y5).

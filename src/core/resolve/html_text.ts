@@ -6,8 +6,8 @@
  * ENFORCED, not claimed: `html_text_tripwire` refuses, in src/, tools/<tool>/server
  * and publication/<pkg>/src, any unanchored regex that matches a tag up to its first `>`
  * (`<…[^>]*>`) and any CHAINED decode step of `&amp;`, outside this file — each
- * survivor carries a named reason in the gate. (`babel.ts stripTagsAllowing` is
- * the PHP `strip_tags` state machine: a different function, already linear.)
+ * survivor carries a named reason in the gate. (`babel.ts sanitizeBabelResult` removes
+ * only known elements and keeps any other `<`: a different function, also linear.)
  *
  * WHY A LOOP, NOT `/<[^>]*>/g`. That regex is the right MEANING (a tag ends at
  * the first `>`), but a regex engine retries it at every `<`: on a run of

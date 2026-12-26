@@ -26,9 +26,11 @@ import { chargeRequestBudget } from '../../../src/core/api/request_budget.ts';
 import { getImportAppendPolicy, isDerivedModel } from '../../../src/core/components/registry.ts';
 import type { ImportAppendPolicy } from '../../../src/core/components/types.ts';
 import { AUDIT_TIPOS, BULK_PROCESS_TIPOS } from '../../../src/core/concepts/section.ts';
+import { ExplicitIdRun } from '../../../src/core/db/explicit_id_guard.ts';
 import { withTransaction } from '../../../src/core/db/postgres.ts';
 import { DedaloError, ok } from '../../../src/core/errors/index.ts';
 import { type ReportIssue, reportIssue } from '../../../src/core/errors/report_issue.ts';
+import { emit } from '../../../src/core/log/emit.ts';
 import { sanitizeSegment } from '../../../src/core/media/ingest/add_file.ts';
 import { assertMediaMounted, ensureMediaDir } from '../../../src/core/media/mounted_tree.ts';
 import { assertTestMediaRoot } from '../../../src/core/media/test_media_root.ts';
@@ -52,10 +54,16 @@ import {
 	type CsvParseResult,
 	type CsvPlanCeiling,
 	csvPlanSource,
+	HEADER_CELL_MAX_CHARS,
 	type ImportMode,
+	type PlannedRecord,
 	planCsvImport,
+	rowChars,
+	SAMPLE_MAX_CHARS,
+	shownHeader,
 } from '../../../src/core/tools/import_csv.ts';
 import {
+	CsvIssues,
 	csvPlanFrameTipos,
 	executeCsvImport,
 	type FrameNames,
@@ -65,11 +73,7 @@ import {
 	foreignComponentTipos,
 	importSectionComponents,
 } from '../../../src/core/tools/import_section_members.ts';
-import type {
-	ImportFileReport,
-	ImportProgressFrame,
-	ImportRowIssue,
-} from '../../../src/core/tools/import_wire.ts';
+import type { ImportFileReport, ImportProgressFrame } from '../../../src/core/tools/import_wire.ts';
 import {
 	oversizedIngestSentence,
 	readIngestTextFile,
@@ -84,6 +88,8 @@ import {
 	type ToolServerModule,
 	toolRequestId,
 } from '../../../src/core/tools/module.ts';
+import { CappedLines, cutText, reportedLines } from '../../../src/core/tools/run_report.ts';
+import { CsvWorkerSlots, type SlotRequest } from './worker_slots.ts';
 
 /**
  * A caller fault. `message` AND `publicMessage`: import_files is
@@ -163,31 +169,11 @@ export const MAX_CSV_WORKERS_PER_USER = 1;
 /** Per-worker parse/analysis wall-clock timeout (SEC7-039). */
 export const CSV_WORKER_TIMEOUT_MS = 30_000;
 
-let activeCsvWorkersGlobal = 0;
-const activeCsvWorkersByUser = new Map<number, number>();
+/** Every read of a staged CSV takes its turn here (worker_slots.ts). */
+const csvSlots = new CsvWorkerSlots(MAX_CSV_WORKERS_GLOBAL, MAX_CSV_WORKERS_PER_USER);
 
-type ReleaseCsvWorkerSlot = () => void;
-
-function acquireCsvWorkerSlot(userId: number): ReleaseCsvWorkerSlot {
-	const userActive = activeCsvWorkersByUser.get(userId) ?? 0;
-	if (userActive >= MAX_CSV_WORKERS_PER_USER || activeCsvWorkersGlobal >= MAX_CSV_WORKERS_GLOBAL) {
-		throw new DedaloError('rate.limited', {
-			message: `tool_import_dedalo_csv: CSV worker concurrency limit reached (global ${activeCsvWorkersGlobal}/${MAX_CSV_WORKERS_GLOBAL}, user ${userActive}/${MAX_CSV_WORKERS_PER_USER})`,
-			coordinates: { tool: TOOL_NAME, user_id: userId },
-		});
-	}
-	activeCsvWorkersGlobal += 1;
-	activeCsvWorkersByUser.set(userId, userActive + 1);
-	let released = false;
-	return () => {
-		if (released) return;
-		released = true;
-		activeCsvWorkersGlobal = Math.max(0, activeCsvWorkersGlobal - 1);
-		const cur = (activeCsvWorkersByUser.get(userId) ?? 1) - 1;
-		if (cur <= 0) activeCsvWorkersByUser.delete(userId);
-		else activeCsvWorkersByUser.set(userId, cur);
-	};
-}
+/** An interactive request waits, over all its files, no longer than one whole worker's limit. */
+const interactivePatience = () => ({ leftMs: CSV_WORKER_TIMEOUT_MS });
 
 function runCsvWorker<T>(
 	message: {
@@ -196,10 +182,10 @@ function runCsvWorker<T>(
 		analyze?: boolean;
 		label: string;
 		keepRows?: number;
+		sampleRoom?: number;
 	},
 	pick: (reply: CsvWorkerReply<T>) => T,
 	signal?: AbortSignal,
-	userId?: number,
 ): Promise<T> {
 	if (signal?.aborted) {
 		return Promise.reject(
@@ -209,7 +195,6 @@ function runCsvWorker<T>(
 			}),
 		);
 	}
-	const releaseSlot = userId !== undefined ? acquireCsvWorkerSlot(userId) : () => {};
 	const worker = newCsvWorker();
 	let settled = false;
 	let timer: ReturnType<typeof setTimeout> | undefined;
@@ -257,7 +242,6 @@ function runCsvWorker<T>(
 	}).finally(() => {
 		if (timer !== undefined) clearTimeout(timer);
 		if (abortHandler !== undefined) signal?.removeEventListener('abort', abortHandler);
-		releaseSlot();
 		worker.terminate();
 	});
 }
@@ -277,13 +261,11 @@ function parseCsvOffLoop(
 	label: string,
 	keepRows?: number,
 	signal?: AbortSignal,
-	userId?: number,
 ): Promise<CsvParseResult> {
 	return runCsvWorker<CsvParseResult>(
 		{ text, label, keepRows },
 		(reply) => reply.result ?? { rows: [], unterminatedEnclosureRow: null },
 		signal,
-		userId,
 	);
 }
 
@@ -295,15 +277,13 @@ function parseCsvOffLoop(
 function analyzeCsvOffLoop(
 	text: string,
 	label: string,
-	delimiter?: string,
+	sampleRoom: number,
 	signal?: AbortSignal,
-	userId?: number,
 ): Promise<CsvAnalysis | null> {
 	return runCsvWorker<CsvAnalysis | null>(
-		{ text, delimiter, analyze: true, label },
+		{ text, analyze: true, label, sampleRoom },
 		(reply) => reply.analysis ?? null,
 		signal,
-		userId,
 	);
 }
 
@@ -373,7 +353,7 @@ async function foreignColumnErrors(
 		.filter((column) => foreign.has(column.tipo))
 		.map(
 			(column) =>
-				`Column '${column.columnName}' maps to '${column.tipo}', which is not a component of section '${sectionTipo}'`,
+				`Column '${cutText(column.columnName)}' maps to '${column.tipo}', which is not a component of section '${sectionTipo}'`,
 		);
 }
 
@@ -452,10 +432,15 @@ async function foreignFrameErrors(
 			break;
 		}
 	}
-	return foreign.map(
-		(tipo) =>
-			`A dataframe frame names '${tipo}', which is not a component of section '${sectionTipo}'`,
-	);
+	// the names are the file's: one cell may hold a million frames, each naming its own
+	const sentences = new CappedLines();
+	for (const tipo of foreign) {
+		sentences.addBuilt(
+			() =>
+				`A dataframe frame names '${cutText(tipo)}', which is not a component of section '${sectionTipo}'`,
+		);
+	}
+	return reportedLines([['foreign frame names', sentences]]);
 }
 
 /**
@@ -622,9 +607,6 @@ async function getSectionComponentsList(ctx: ToolActionContext): Promise<ToolRes
 	return ok({ components, label }, { requestId: toolRequestId(ctx) });
 }
 
-/** The longest header cell the column mapper looks up (a tipo plus its suffix is a few dozen characters). */
-const HEADER_CELL_MAX_CHARS = 64;
-
 /**
  * The SHAPE of a mappable header cell: a tipo (PHP safe_tipo, `[a-z]+[0-9]+`),
  * optionally followed by the documented `_<suffix>` parts — the date order
@@ -686,6 +668,12 @@ async function resolveHeaderColumnMaps(
 	return header.map((cell) => resolved.get(cell) ?? null);
 }
 
+/** The characters an analysis took of the answer's sample room (its larger sample). */
+function sampledChars(analysis: CsvAnalysis): number {
+	const chars = (rows: string[][]): number => rows.reduce((sum, row) => sum + rowChars(row), 0);
+	return Math.max(chars(analysis.sample_data), chars(analysis.sample_data_errors));
+}
+
 /**
  * get_csv_files: list the user's CSVs, each with the column analysis the client
  * renders (PHP get_csv_files): name/dir, n_records/n_columns, file_info (header),
@@ -708,17 +696,28 @@ async function getCsvFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 		);
 	}
 	const signal = ctx.clientSignal ?? ctx.signal;
-	for (const name of allCsvNames.slice(0, MAX_CSV_IMPORT_FILES)) {
+	const turn: SlotRequest = { userId: ctx.userId, signal, patience: interactivePatience() };
+	const names = allCsvNames.slice(0, MAX_CSV_IMPORT_FILES);
+	// ONE SAMPLE_MAX_CHARS for the whole answer (RDA-609): each file may use an even part
+	// of what is left, so what a small file does not need goes to the files after it.
+	let sampleLeft = SAMPLE_MAX_CHARS;
+	for (const [index, name] of names.entries()) {
 		if (signal?.aborted) break;
+		const sampleRoom = Math.floor(sampleLeft / (names.length - index));
 		try {
 			// DATA-09: decode DELIBERATELY (convert or refuse), never `Bun.file().text()`
 			// — that is a fatal:false UTF-8 decode, and every byte it cannot read becomes
 			// an irreversible U+FFFD in the preview the operator maps their columns from.
 			// T1-S18: bounded in BYTES before a byte is buffered — the same ceiling as
 			// validate_import / import_files, so what previews here will import.
-			const decoded = await readIngestTextFile(resolve(dir, name), name, CSV_INGEST_MAX_BYTES);
+			const { decoded, analysis } = await csvSlots.run(turn, async () => {
+				const read = await readIngestTextFile(resolve(dir, name), name, CSV_INGEST_MAX_BYTES);
+				return {
+					decoded: read,
+					analysis: await analyzeCsvOffLoop(read.text, name, sampleRoom, signal),
+				};
+			});
 			if (decoded.notice !== null) notices.push(decoded.notice);
-			const analysis = await analyzeCsvOffLoop(decoded.text, name, undefined, signal, ctx.userId);
 			if (analysis === null) {
 				errors.push(`error reading file: ${name}`);
 				// SEC7-151: return media-root-relative dir, never absolute MEDIA_PATH.
@@ -729,6 +728,7 @@ async function getCsvFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 				});
 				continue;
 			}
+			sampleLeft -= sampledChars(analysis);
 			const arColumnsMap = await resolveHeaderColumnMaps(analysis.header, name);
 			filesInfo.push({
 				dir: `import/files/${ctx.userId}`,
@@ -741,13 +741,23 @@ async function getCsvFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 				sample_data_errors: analysis.sample_data_errors,
 			});
 		} catch (error) {
-			if (error instanceof DedaloError && error.code === 'rate.limited') throw error;
 			// The read refusals (readIngestTextFile) are DedaloErrors carrying a vetted
 			// public sentence (oversized, not text, damaged); anything else is a raw
 			// filesystem message — LOGGED (it embeds absolute paths, SEC-17), never on
 			// the wire: the operator reads a deliberate sentence.
 			let sentence: string;
-			if (error instanceof DedaloError && error.publicMessage !== undefined) {
+			if (error instanceof DedaloError && error.code === 'rate.limited') {
+				// No turn in time, or a parse past its limit: THIS file is not analysed, and the
+				// rest of the listing stands (RDA-145).
+				sentence = 'the server is busy reading other CSV files; open the tool again to read it';
+				emit({
+					severity: 'warn',
+					subsystem: 'tool_import_dedalo_csv',
+					event: 'csv_not_analysed',
+					fields: { file: name },
+					error,
+				});
+			} else if (error instanceof DedaloError && error.publicMessage !== undefined) {
 				sentence = error.publicMessage;
 			} else {
 				console.warn(
@@ -806,11 +816,39 @@ function assertStagedCsvSize(staged: string, fileName: string): void {
 	throw new DedaloError('media.too_large', { message: sentence, publicMessage: sentence });
 }
 
+/** The longest file name (UTF-8 bytes) staged: the disk holds 255, and a deleted file gains a prefix. */
+const IMPORT_FILE_NAME_MAX_BYTES = 200;
+
+/**
+ * The name an upload takes in the import folder: the user's own (`name`, what the upload
+ * endpoint answers), so two names that differ only in their letters stay two files. The staged
+ * `tmp_name` is ASCII only: `Αθήνα-x.csv` and `Πάτρα-x.csv` were both `_____-x.csv`, and the
+ * second replaced the first (RDA-1094). NFC: the same name typed on another system is the same file.
+ */
+function importFileName(name: unknown, tmpName: string): string {
+	const chosen = typeof name === 'string' && name !== '' ? name.normalize('NFC') : tmpName;
+	if (Buffer.byteLength(chosen, 'utf8') > IMPORT_FILE_NAME_MAX_BYTES) {
+		throw invalidRequest('The file name is too long. Shorten it and upload the file again.');
+	}
+	return chosen;
+}
+
+/** Refuse a NEW file past the folder's limit; one that replaces a staged file adds none (RDA-1397). */
+function assertRoomForCsv(dir: string, target: string): void {
+	if (existsSync(target)) return;
+	const staged = readdirSync(dir).filter((n) => n.toLowerCase().endsWith('.csv')).length;
+	if (staged < MAX_CSV_IMPORT_FILES) return;
+	throw new DedaloError('request.invalid', {
+		message: `tool_import_dedalo_csv: import dir reached max ${MAX_CSV_IMPORT_FILES} CSV files`,
+		publicMessage: `Too many CSV files in your import folder (max ${MAX_CSV_IMPORT_FILES}). Delete processed files first.`,
+	});
+}
+
 async function processUploadedFile(ctx: ToolActionContext): Promise<ToolResponse> {
 	const fileData = (ctx.options.file_data ?? {}) as {
 		key_dir?: string;
 		tmp_name?: string;
-		file_name?: string;
+		name?: unknown;
 	};
 	const rawKeyDir = String(fileData.key_dir ?? '');
 	const rawTmpName = String(fileData.tmp_name ?? '');
@@ -823,7 +861,7 @@ async function processUploadedFile(ctx: ToolActionContext): Promise<ToolResponse
 	// optional: empty means "no sub-dir", any non-empty value must sanitize.
 	const keyDir = rawKeyDir === '' ? '' : sanitizeSegment(rawKeyDir);
 	const tmpName = sanitizeSegment(rawTmpName);
-	const fileName = String(fileData.file_name ?? tmpName);
+	const fileName = importFileName(fileData.name, tmpName);
 	const configuredRoot = config.media.rootPath;
 	if (configuredRoot === null) throw mediaRootMissing();
 	const root = assertTestMediaRoot(configuredRoot, 'tool_import_dedalo_csv.stagedFile');
@@ -842,14 +880,9 @@ async function processUploadedFile(ctx: ToolActionContext): Promise<ToolResponse
 	}
 	assertStagedCsvSize(staged, fileName);
 	const dir = importDir(ctx.userId);
-	const existingCsvCount = readdirSync(dir).filter((n) => n.toLowerCase().endsWith('.csv')).length;
-	if (existingCsvCount >= MAX_CSV_IMPORT_FILES) {
-		throw new DedaloError('request.invalid', {
-			message: `tool_import_dedalo_csv: import dir reached max ${MAX_CSV_IMPORT_FILES} CSV files`,
-			publicMessage: `Too many CSV files in your import folder (max ${MAX_CSV_IMPORT_FILES}). Delete processed files first.`,
-		});
-	}
-	renameSync(staged, safeImportFile(dir, fileName));
+	const target = safeImportFile(dir, fileName);
+	assertRoomForCsv(dir, target);
+	renameSync(staged, target);
 	return ok({ file_name: fileName }, { requestId: toolRequestId(ctx) });
 }
 
@@ -949,6 +982,12 @@ function repeatedFileNotice(file: DistinctImportFile, done: 'validated' | 'impor
 	];
 }
 
+/** Was this map entry built for the column? By the header cell itself, or by its shown form. */
+function namesColumn(entry: CsvColumnMapEntry, headerCell: string, shown: string): boolean {
+	const named = String(entry.tipo ?? '');
+	return named === headerCell || named === shown;
+}
+
 /** The section targets of an import batch — the 'section_list' gate reads these. */
 function batchSectionTipos(options: Record<string, unknown>): unknown[] {
 	const files = Array.isArray(options.files) ? (options.files as CsvImportFile[]) : [];
@@ -980,9 +1019,12 @@ async function resolveMappedColumns(
 	const columns: (CsvColumn | null)[] = [];
 	const modes: ColumnModeReport[] = [];
 	const refusals: string[] = [];
+	const shown = shownHeader(header);
 	for (let i = 0; i < header.length; i++) {
 		const entry = columnsMap[i] ?? null;
-		const headerCell = header[i] ?? '';
+		// the name as the client was shown it: what the map carries, and all a report quotes
+		const headerCell = shown[i] ?? '';
+		const rawCell = header[i] ?? '';
 		if (entry === null || typeof entry !== 'object') {
 			columns.push(null);
 			continue;
@@ -1020,16 +1062,18 @@ async function resolveMappedColumns(
 			columns.push(null);
 			continue;
 		}
-		if (String(entry.tipo ?? '') !== headerCell) {
+		if (!namesColumn(entry, rawCell, headerCell)) {
 			errors.push(
-				`Ignored column ${i} ('${headerCell}'): the column map was built for '${String(entry.tipo ?? '')}'`,
+				`Ignored column ${i} ('${headerCell}'): the column map was built for '${cutText(String(entry.tipo ?? ''))}'`,
 			);
 			columns.push(null);
 			continue;
 		}
 		const model = await getModelByTipo(mapTo);
 		if (model === null) {
-			errors.push(`Ignored column ${i} ('${headerCell}'): unknown target component '${mapTo}'`);
+			errors.push(
+				`Ignored column ${i} ('${headerCell}'): unknown target component '${cutText(mapTo)}'`,
+			);
 			columns.push(null);
 			continue;
 		}
@@ -1058,7 +1102,7 @@ async function resolveMappedColumns(
 			tipo: mapTo,
 			model,
 			...(dataTipo !== mapTo ? { dataTipo } : {}),
-			columnName: headerCell,
+			columnName: rawCell,
 			// THE REQUEST's data language (audit DATA-01), never the static
 			// DEDALO_DATA_LANG: the write is lang-sliced, so the install default
 			// REPLACED the operator's actual working language and an empty cell
@@ -1123,11 +1167,11 @@ async function createBulkProcessRecord(
  * itself — the caller folds them into the file's report.
  */
 async function readCsvRows(
-	userId: number,
+	/** The caller's turn on the CSV slots; its signal also ends the parse. */
+	turn: SlotRequest,
 	fileName: string,
 	/** Keep only this many rows (the header included); absent = all. */
 	keepRows?: number,
-	signal?: AbortSignal,
 ): Promise<{
 	rows: string[][];
 	notices: string[];
@@ -1135,7 +1179,7 @@ async function readCsvRows(
 	/** The file's ceiling as its parse left it — the plan charges on from here (RCZ-008). */
 	planCeiling: CsvPlanCeiling;
 }> {
-	const target = safeImportFile(importDir(userId), fileName);
+	const target = safeImportFile(importDir(turn.userId), fileName);
 	if (!existsSync(target)) {
 		throw new DedaloError('tool.target_not_found', {
 			coordinates: { tool: 'tool_import_dedalo_csv' },
@@ -1145,8 +1189,13 @@ async function readCsvRows(
 	// T1-S18: the ceiling holds HERE, before the read — this door parses the
 	// whole file and clones the rows it keeps back to this thread (all of them for
 	// import_files; validate_import keeps its sample — keepRows).
-	const decoded = await readIngestTextFile(target, fileName, CSV_INGEST_MAX_BYTES);
-	const parsed = await parseCsvOffLoop(decoded.text, fileName, keepRows, signal, userId);
+	const { decoded, parsed } = await csvSlots.run(turn, async () => {
+		const read = await readIngestTextFile(target, fileName, CSV_INGEST_MAX_BYTES);
+		return {
+			decoded: read,
+			parsed: await parseCsvOffLoop(read.text, fileName, keepRows, turn.signal),
+		};
+	});
 	assertCsvHeaderWidth(parsed.rows[0] ?? [], fileName);
 	assertCsvStructure(parsed, fileName);
 	const rows = parsed.rows;
@@ -1156,7 +1205,7 @@ async function readCsvRows(
 		rows,
 		notices: decoded.notice === null ? [] : [decoded.notice],
 		rowsTotal,
-		planCeiling: { label: fileName, parsedUnits: parsed.units ?? 0 },
+		planCeiling: { label: fileName, parsedUnits: parsed.units ?? 0, signal: turn.signal },
 	};
 }
 
@@ -1214,47 +1263,58 @@ function failedValidateReport(
 		errors: [fileIssue(error, fileName)],
 		notices: repeatedFileNotice(distinct, 'validated'),
 		failed: [],
+		failed_total: 0,
 		warnings: [],
+		warnings_total: 0,
 		columns: [],
 	};
 }
 
-/** Collect truncated sample conform errors and row-key issues from a validation plan. */
-function collectValidationIssues(plan: Awaited<ReturnType<typeof planCsvImport>>): {
-	failed: ImportRowIssue[];
-	warnings: unknown[];
-} {
-	const issues = plan.flatMap((record) =>
-		record.columns.flatMap((column) =>
-			column.conform.errors.map((error) => ({
-				...error,
-				msg:
-					typeof error.msg === 'string' && error.msg.length > 256
-						? `${error.msg.slice(0, 253)}...`
-						: error.msg,
-				data:
-					typeof error.data === 'string' && error.data.length > 256
-						? `${error.data.slice(0, 253)}...`
-						: error.data,
-				row: record.row,
-			})),
-		),
-	);
-	const warnings = plan.flatMap((record) =>
-		record.columns.flatMap((column) =>
-			column.conform.warnings.map((warning) => ({ ...warning, row: record.row })),
-		),
-	);
-	const keyIssues: ImportRowIssue[] = plan
-		.filter((record) => record.keyError !== null)
-		.map((record) => ({
+/**
+ * What the sample's plan would report, through the import run's own door (CsvIssues):
+ * the same line sizes, the same cap, every issue counted. A cell can hold two million
+ * numbers and each may earn a warning, so the lists of a preview are a sample too
+ * (RDA-578).
+ */
+function collectValidationIssues(plan: readonly PlannedRecord[]): CsvIssues {
+	const issues = new CsvIssues();
+	for (const record of plan) {
+		for (const column of record.columns) issues.conformed(column.conform, record.row);
+		if (record.keyError === null) continue;
+		issues.rowFailed({
 			section_id: 0,
 			component_tipo: '',
 			msg: `the row would be SKIPPED — ${record.keyError}`,
 			data: null,
 			row: record.row,
-		}));
-	return { failed: [...issues, ...keyIssues], warnings };
+		});
+	}
+	return issues;
+}
+
+/**
+ * The batch of a preflight or of a run: no more distinct files than an import folder may
+ * hold. The whole answer is built in memory, so its size is bounded by the files it names.
+ */
+function importBatch(files: readonly CsvImportFile[]): DistinctImportFile[] {
+	const batch = distinctImportFiles(files);
+	if (batch.length <= MAX_CSV_IMPORT_FILES) return batch;
+	throw invalidRequest(
+		`${batch.length} files in one request — at most ${MAX_CSV_IMPORT_FILES} are read at once`,
+	);
+}
+
+/** Refuse a file the caller was stopped before: nothing of it is written, no run is filed. */
+function assertNotStopped(
+	signal: AbortSignal | undefined,
+	sentence = 'Not opened: the import was stopped',
+): void {
+	if (signal?.aborted === true) throw invalidRequest(sentence);
+}
+
+/** 1 for a file a stop ended before its run was filed, else 0. */
+function notOpenedByStop(signal: AbortSignal | undefined, bulkProcessId: number | null): number {
+	return bulkProcessId === null && signal?.aborted === true ? 1 : 0;
 }
 
 async function validateImport(ctx: ToolActionContext): Promise<ToolResponse> {
@@ -1263,7 +1323,12 @@ async function validateImport(ctx: ToolActionContext): Promise<ToolResponse> {
 	importDir(ctx.userId); // no import folder (an unmounted volume) refuses the request, not each file
 
 	const result: Record<string, unknown>[] = [];
-	for (const distinct of distinctImportFiles(files)) {
+	const turn: SlotRequest = {
+		userId: ctx.userId,
+		signal: ctx.clientSignal ?? ctx.signal,
+		patience: interactivePatience(),
+	};
+	for (const distinct of importBatch(files)) {
 		const current = distinct.entry;
 		const fileName = String(current.file ?? '');
 		const sectionTipo = String(current.section_tipo ?? '');
@@ -1271,10 +1336,9 @@ async function validateImport(ctx: ToolActionContext): Promise<ToolResponse> {
 			if (fileName === '' || sectionTipo === '')
 				throw invalidRequest('Missing file or section_tipo');
 			const { rows, notices, rowsTotal, planCeiling } = await readCsvRows(
-				ctx.userId,
+				turn,
 				fileName,
 				1 + VALIDATE_SAMPLE_ROWS,
-				ctx.clientSignal ?? ctx.signal,
 			);
 			notices.push(...repeatedFileNotice(distinct, 'validated'));
 			const header = rows[0] as string[];
@@ -1300,19 +1364,23 @@ async function validateImport(ctx: ToolActionContext): Promise<ToolResponse> {
 				column !== null && foreign.has(column.tipo) ? null : column,
 			);
 			const plan = await planCsvImport(sample, planColumns, sectionTipo, 2, planCeiling);
+			// A stopped plan is partial: it would read as a clean sample.
+			assertNotStopped(turn.signal, 'Not checked: the request ended');
 			errors.push(...(await foreignFrameErrors(frameNamedTipos(plan), sectionTipo, ctx.principal)));
-			const { failed, warnings } = collectValidationIssues(plan);
+			const issues = collectValidationIssues(plan);
 
 			result.push({
-				ok: errors.length === 0 && failed.length === 0,
+				ok: errors.length === 0 && issues.failedTotal === 0,
 				file: fileName,
 				section_tipo: sectionTipo,
 				rows_total: rowsTotal,
 				rows_sampled: sample.length,
 				errors,
 				notices,
-				failed,
-				warnings,
+				failed: issues.failedLines(),
+				failed_total: issues.failedTotal,
+				warnings: issues.warningLines(),
+				warnings_total: issues.warningsTotal,
 				columns: modes,
 			});
 		} catch (error) {
@@ -1348,11 +1416,43 @@ function failedCsvFileReport(
 		created: [],
 		updated: [],
 		failed: [],
+		failed_total: 0,
 		warnings: [],
+		warnings_total: 0,
 		errors: [fileIssue(error, fileName)],
 		notices: repeatedFileNotice(distinct, 'imported'),
 		rows_total: 0,
+		rows_not_reached: 0,
 		ms: 0,
+	};
+}
+
+/** The progress frame of a file that is being read: no row yet. */
+function readingFrame(file: string, fileIndex: number, filesTotal: number): ImportProgressFrame {
+	return {
+		phase: 'reading',
+		file,
+		file_index: fileIndex,
+		files_total: filesTotal,
+		row: 0,
+		rows_total: 0,
+		section_id: null,
+		component_label: null,
+		created: 0,
+		updated: 0,
+		failed: 0,
+		warnings: 0,
+	};
+}
+
+/** What one request says of the ids its files choose: the confirmation, and ONE run's gap (RDA-1727). */
+function explicitIdRulesOf(ctx: ToolActionContext) {
+	return {
+		largeRaiseConfirmed: largeRaiseConfirmed(
+			ctx.principal,
+			ctx.options[CONFIRM_LARGE_RAISE_OPTION],
+		),
+		explicitIds: new ExplicitIdRun(),
 	};
 }
 
@@ -1379,7 +1479,9 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 	const publish = ctx.publishProgress ?? ((): void => {});
 
 	const report: ImportFileReport[] = [];
-	const batch = distinctImportFiles(files);
+	const batch = importBatch(files);
+	const explicitIdRules = explicitIdRulesOf(ctx);
+	let unopened = 0;
 	for (const [index, distinct] of batch.entries()) {
 		const current = distinct.entry;
 		const fileName = String(current.file ?? '');
@@ -1390,29 +1492,17 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 		// honestly answers null (gate C of csv_ingest_ceiling_native counts it).
 		let bulkProcessId: number | null = null;
 		try {
+			assertNotStopped(ctx.signal);
 			if (fileName === '' || sectionTipo === '')
 				throw invalidRequest('Missing file or section_tipo');
 
-			publish({
-				phase: 'reading',
-				file: fileName,
-				file_index: index + 1,
-				files_total: batch.length,
-				row: 0,
-				rows_total: 0,
-				section_id: null,
-				component_label: null,
-				created: 0,
-				updated: 0,
-				failed: 0,
-				warnings: 0,
-			} satisfies ImportProgressFrame);
+			publish(readingFrame(fileName, index + 1, batch.length));
 
+			// The RUN's stop alone, never clientSignal: a client that leaves does not cut a batch
+			// that began writing (RDA-186). No patience: a file waits its turn, it is not failed.
 			const { rows, notices, planCeiling } = await readCsvRows(
-				ctx.userId,
+				{ userId: ctx.userId, signal: ctx.signal },
 				fileName,
-				undefined,
-				ctx.clientSignal ?? ctx.signal,
 			);
 			notices.push(...repeatedFileNotice(distinct, 'imported'));
 			const header = rows[0] as string[];
@@ -1439,7 +1529,10 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 			//   2. the WRITE pass (executeCsvImport) — each chunk planned, written,
 			//      dropped. Rows commit one by one, as they always did.
 			const plan = csvPlanSource(rows, columns, sectionTipo, planCeiling);
-			await assertFrameMembers(await csvPlanFrameTipos(plan), sectionTipo, ctx.principal);
+			const frames = await csvPlanFrameTipos(plan);
+			// The walk ends at a stop (RDA-760): its names are partial, and no run is filed.
+			assertNotStopped(ctx.signal);
+			await assertFrameMembers(frames, sectionTipo, ctx.principal);
 
 			bulkProcessId = await createBulkProcessRecord(
 				fileName,
@@ -1456,12 +1549,10 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 					sectionTipo,
 					principal: ctx.principal,
 					bulkProcessId: runId,
-					largeRaiseConfirmed: largeRaiseConfirmed(
-						ctx.principal,
-						ctx.options[CONFIRM_LARGE_RAISE_OPTION],
-					),
+					...explicitIdRules,
 					errors,
 					notices,
+					signal: ctx.signal,
 					progress: {
 						file: fileName,
 						fileIndex: index + 1,
@@ -1473,19 +1564,23 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 			);
 			report.push(fileReport);
 		} catch (error) {
+			unopened += notOpenedByStop(ctx.signal, bulkProcessId);
 			report.push(failedCsvFileReport(fileName, sectionTipo, bulkProcessId, error, distinct));
 		}
 	}
 
 	const created = report.reduce((sum, file) => sum + file.created.length, 0);
 	const updated = report.reduce((sum, file) => sum + file.updated.length, 0);
-	const failed = report.reduce((sum, file) => sum + file.failed.length, 0);
+	const failed = report.reduce((sum, file) => sum + file.failed_total, 0);
+	const stopped = unopened > 0 || report.some((file) => file.rows_not_reached > 0);
+	const outcome = stopped ? 'Import stopped before its end.' : 'Import done.';
 	// Per-file failures are PAYLOAD (`files[].errors`): a batch where one file
 	// failed still imported the others, and the panel renders the whole report.
 	return ok(
 		{
 			files: report,
-			summary: `Import done. Created ${created}, updated ${updated}, failed ${failed}.`,
+			summary: `${outcome} Created ${created}, updated ${updated}, failed ${failed}.`,
+			stopped,
 			created,
 			updated,
 			failed,

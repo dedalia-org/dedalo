@@ -23,6 +23,7 @@
 */
 
 import {create_sse_frame_parser, data_manager, release_stream_reader} from '../../../core/common/js/data_manager.js'
+import {event_manager} from '../../../core/common/js/event_manager.js'
 import {ApiError, CLIENT_ERROR, is_api_error, normalize_stream_error} from '../../../core/common/js/api_error.js'
 import {create_live_controller} from '../../../core/area_maintenance/widgets/diffusion_server_control/js/live_diffusion_server_control.js'
 
@@ -210,6 +211,74 @@ describe('ERROR_STREAM — read_stream frames', function() {
 // frame, and a final '\n' arriving alone never closed the terminal frame — a
 // FINISHED job was reported as a failure, its return value lost. Frames are
 // the server's real framing (job_stream.ts encodeSseChunk: padded to 16 KiB).
+describe('ERROR_STREAM — a job stream refused past the per-user limit asks for single frames', function() {
+
+	const refusal = () => new Response(JSON.stringify({
+		ok			: false,
+		request_id	: 'r1',
+		data		: null,
+		error		: {code: 'request.too_many_streams', category: 'limit', message: 'x', label_key: 'error_request_too_many_streams', retryable: true, details: {limit: 4}}
+	}), {status: 429, headers: {'Content-Type': 'application/json'}})
+
+	const open = () => data_manager.request_stream({
+		snapshot_rate_ms	: 5,
+		body				: {dd_api: 'dd_utils_api', action: 'get_job_events', options: {job_id: 'j1'}}
+	})
+
+	it('the caller reads the same frames, to the end of the job, and no error is published', async function() {
+		const sent		= []
+		const frames	= [{is_running: true, data: 1}, {is_running: true, data: 2}, {is_running: false, data: 'report'}]
+		let published	= 0
+		const token		= event_manager.subscribe('api_error', () => { published++ })
+		try {
+			await with_stubbed_fetch(async (url, init) => {
+				const body = JSON.parse(init.body)
+				sent.push(body.options)
+				return body.options.snapshot===true
+					? new Response(sse_stream([JSON.stringify(frames[sent.length-2])]), {status: 200})
+					: refusal()
+			}, async () => {
+				const read = await read_all(await open())
+				// read_stream greets with its own 'Preparing data...' frame
+				assert.deepEqual(read.slice(1), frames)
+			})
+		} finally {
+			event_manager.unsubscribe(token)
+		}
+		assert.deepEqual(sent[0], {job_id: 'j1'})
+		assert.deepEqual(sent.slice(1), frames.map(() => ({job_id: 'j1', snapshot: true})))
+		assert.equal(published, 0)
+	})
+
+	it('a cancelled stand-in stops asking', async function() {
+		let asked = 0
+		await with_stubbed_fetch(async (url, init) => {
+			if (JSON.parse(init.body).options.snapshot!==true) {
+				return refusal()
+			}
+			asked++
+			return new Response(sse_stream([JSON.stringify({is_running: true})]), {status: 200})
+		}, async () => {
+			const reader = (await open()).getReader()
+			await reader.read()
+			await reader.cancel()
+			const at_cancel = asked
+			assert.isAbove(at_cancel, 0)
+			await new Promise(resolve => setTimeout(resolve, 60))
+			assert.equal(asked, at_cancel)
+		})
+	})
+
+	it('any other refusal still rejects', async function() {
+		await with_stubbed_fetch(async () => new Response('', {status: 503}), async () => {
+			const reason = await expect_rejection(open())
+			assert.equal(reason.code, CLIENT_ERROR.HTTP_STATUS)
+		})
+	})
+})
+
+
+
 describe('ERROR_STREAM — read_stream reassembles frames across ANY chunk boundary', function() {
 
 	const PAD = 16384

@@ -98,9 +98,6 @@ const SRC_DIR = join(import.meta.dir, '..', '..', 'src');
 const ALLOWLISTED_MODULE_LET = new Set<string>([
 	// SEC7-059: single-flight guard for legacy_passwords.migrate (cleared in finally).
 	'core/area_maintenance/widgets/legacy_passwords.ts:legacyMigrateInFlight',
-	// SEC7-039: global live CSV parser worker count (max 2), incremented on worker start and
-	// decremented in finally — process-wide resource cap, no request identity.
-	'tools/tool_import_dedalo_csv/server/index.ts:activeCsvWorkersGlobal',
 	// Lazy RAG pgvector pool (Q2.4, 2026-12-21): constructed on first RAG access via ragPool(),
 	// holds connections only — no principal, no language, no record; cleared and closed by
 	// closeRagPool().
@@ -189,11 +186,6 @@ const ALLOWLISTED_MODULE_LET = new Set<string>([
 	// restart (code update / restore) drains like a SIGTERM (core/update must not
 	// import the process root). Boot-stable process wiring — no request identity.
 	'core/update/restart.ts:gracefulShutdown',
-	// "Is curl on PATH" memo for the AI-model downloader: a fact about the HOST
-	// (boot-stable, request-independent), probed once per process on first
-	// download. Never cleared — the binary set does not change under a running
-	// server, and a wrong stale value only changes WHICH transport fetches.
-	'core/model_store/model_fetch.ts:curlChecked',
 	// Registry-pairing cache GENERATION counter (2026-08-14): bumped by every
 	// invalidation of the hierarchy53→hierarchy58 map so a build that began
 	// before the bump refuses to install its stale snapshot (the populate/
@@ -349,13 +341,18 @@ const ALLOWLISTED_MODULE_LET = new Set<string>([
 	// executor above): boot-registered marker-store ops functions, never
 	// request identity.
 	'core/diffusion_bridge/diffusion_delete.ts:nativeMediaIndexOps',
+	// The canceller of a revoked account's publication runs (RDA-915, same pattern):
+	// boot-registered function, never request identity.
+	'core/diffusion_bridge/account_runs.ts:canceller',
+	// The same, for what a revoked account runs in a tool's own service (RDA-915).
+	'core/tools/account_work.ts:stopper',
 	// Scheduler pause switch (admin flow control via the diffusion_server_control
 	// widget) — process-wide operational state, no request identity.
 	'diffusion/jobs/scheduler.ts:paused',
 	// Drain latch (the same widget's quiesce action) — makes drainAndResume
 	// idempotent across two admins and lets resumeScheduler abort an in-flight
 	// wait. Process-wide operational state, no request identity.
-	'diffusion/jobs/scheduler.ts:draining',
+	'diffusion/jobs/scheduler.ts:drain',
 	// Reconcile registry + scheduler (audit 2026-08-26 S-10): the gauge
 	// registration latch and the scheduler's armed schedule (its pending timers,
 	// retired on SIGTERM) — process-wide wiring like diffusion/jobs/scheduler.ts
@@ -489,18 +486,28 @@ const ALLOWLISTED_MODULE_LET = new Set<string>([
  * list.
  */
 const ALLOWLISTED_MODULE_MAPSET = new Set<string>([
+	// The tools cache resets, registered once by each owning module as it loads (code
+	// references, never data). Bounded by the number of owners; lives for the process.
+	'core/tools/cache.ts:toolCacheResets',
+	// RDA-405: the published-language audits RUNNING NOW, per wiring and budget (single-flight).
+	// Cleared by the audit itself: its entry goes when its promise settles, so nothing is ever
+	// served from here after the scan. Holds no request identity (the policy is config).
+	'diffusion/targets/mariadb/lang_sweep.ts:auditsInFlight',
+	// RDA-229: address → position of a BUILT option list, keyed by the list array itself (WeakMap):
+	// a pure function of its key, dropped with it, so an evicted list takes its index along.
+	'core/relations/datalist.ts:positionsByList',
 	// SEC7-015: live media subprocess handles tracked from spawn to finally/exit so
 	// shutdownGracefully kills orphaned children; no request identity.
 	'core/media/engine/spawn.ts:activeMediaSubprocesses',
 	// SEC7-034: per-(userId, keyDir) timestamp throttle (bounded LRU <= 1024 entries)
 	// preventing repeated request-path staging sweeps; cleared on resetRequestSweepThrottleForTests.
 	'core/media/ingest/staging_gc.ts:lastRequestSweepAt',
+	// RDA-1619: the running request sweep per (userId, keyDir), so parts refused together wait for
+	// the ONE sweep; deleted when it settles (finally) — never outlives the sweep, holds no answer.
+	'core/media/ingest/staging_gc.ts:requestSweepsInFlight',
 	// SEC7-017: active in-flight robots.txt loads (capped at ROBOTS_MAX_INFLIGHT=64), deleted on
 	// settlement/abort so evicted origins still coalesce; cleared by clearRobotsCache.
 	'core/harvest/robots.ts:inFlightRobots',
-	// SEC7-039: per-user live CSV parser worker counter (max 1), decremented and deleted at 0
-	// in finally — concurrency cap only, no request identity.
-	'tools/tool_import_dedalo_csv/server/index.ts:activeCsvWorkersByUser',
 	// THE LOG SINK'S saved console (Q1.5, src/core/log/sink.ts): the console methods as they
 	// were when the first sink went in, so the last restore puts back exactly those. A fact of
 	// the PROCESS (one stdout / stderr), set by an entry point, never per request — no user,
@@ -515,6 +522,10 @@ const ALLOWLISTED_MODULE_MAPSET = new Set<string>([
 	// written by the admission that took the slot, decremented by the stream's close (once, any
 	// way it ends) and DELETED at zero — never read as ambient identity.
 	'diffusion/api/follow_stream_slots.ts:followStreamHolders',
+	// The same counter for the two job wires of dd_utils_api (RDA-591).
+	'core/api/stream_slots.ts:jobStreamHolders',
+	// And for the site builder's session streams (RDA-1702).
+	'tools/tool_sitebuilder/server/session_stream_slots.ts:sessionStreamHolders',
 	// WHERE EVERY INVALIDATED CACHE WAS BUILT (W4 reviews 2 #4, 3 #7): keyed by
 	// the registered listener/clearer, one origin per LIVE invalidation-channel
 	// registration (unregister forgets it), BOUNDED by MAX_CACHE_ORIGINS — both
@@ -537,10 +548,10 @@ const ALLOWLISTED_MODULE_MAPSET = new Set<string>([
 	// verify options), deleted when the walk settles — the panel's bounded wait
 	// and the pipeline's settled ask share one walk. No request identity.
 	'core/area_maintenance/backup.ts:scanInFlight',
-	// Number-typed config keys already reported as non-numeric (RCX-053): one
-	// loud line per key per process, never the value. Process config, not
-	// request identity; bounded by the catalog's key count, never cleared.
-	'config/readers.ts:reportedNonNumeric',
+	// Lines already said about a config key's unusable value (RCX-053): one loud
+	// line per key per process, never the value. Process config, not request
+	// identity; bounded by the catalog's key count, never cleared.
+	'config/readers.ts:reportedValues',
 	// The update PANEL's code-tree size measurements (`du`): in flight or settled
 	// for 10 min, keyed on the tree path + preserved set — one walk shared by every
 	// asker, the pipeline never reads it. No request identity.
@@ -572,10 +583,14 @@ const ALLOWLISTED_MODULE_MAPSET = new Set<string>([
 	// keyed on the registry host name, never request identity; an entry is deleted
 	// when its own probe settles, so at most one queued lane per changing host.
 	'core/publication_host/probe.ts:probeLanes',
-	// The last apply_rules round of each publication host (still running, or how it ended):
-	// keyed on the registry host name, never request identity; the panel polls it after the
+	// The last apply_rules and rollback_api round of each publication host (running, or how it
+	// ended): keyed on kind + registry host name, never request identity; the panel polls it after the
 	// bounded answer. One entry per host, replaced by the next apply, dropped with the host.
-	'core/publication_host/rules_round.ts:rounds',
+	'core/publication_host/host_rounds.ts:rounds',
+	// The files whose last put to a publication host failed (RDA-781), so the next copy round
+	// tries the others first: keyed on the registry host name, never request identity. A path
+	// leaves when it lands or leaves the plan; a restart clears it.
+	'diffusion/targets/mediastore/put_failures.ts:failedBefore',
 	// Bootstrap memo for matrix_time_machine.tm_role (ensureTmRoleColumn — the
 	// self-heal when migration 0010 did not land at boot): the TABLES verified
 	// to carry the column. No request identity; set only on success, cleared by
@@ -597,6 +612,9 @@ const ALLOWLISTED_MODULE_MAPSET = new Set<string>([
 	// observer-obligation drains running now, so a graceful shutdown waits for
 	// them before closing the pool. Each promise removes itself in its `finally`.
 	'core/section_record/obligation_ledger.ts:inFlightDrains',
+	// Same class (RDA-629): the obligation groups this process left undrained, by their
+	// server-minted ids, until its own sweep replays them. No request identity.
+	'core/section_record/obligation_ledger.ts:leftGroups',
 	// --- invalidation/registration infrastructure (the channels the factory
 	// registers into; registration-only, grow with module loads, never cleared
 	// by design) --------------------------------------------------------------
@@ -955,6 +973,10 @@ const ALLOWLISTED_LIMITER_SITE = new Set<string>([
 	'core/harvest/interactive_limits.ts:acrossStored',
 	'core/harvest/interactive_limits.ts:perHolder',
 	'core/harvest/interactive_limits.ts:perHolderAtOrigin',
+	// RDA-408: each person's places in one origin's harvesting queue, and their own line for it.
+	// SELF-DRAINING: a key (origin + opaque user id) lives only while that person holds or awaits
+	// a place there; it counts, and shares nothing between people. clearPacingForTests empties it.
+	'core/harvest/pacing.ts:perPersonAtOrigin',
 	// The geo services' per-provider limiters (OUTBOUND_SPEC.md §2): pacing for the closed table
 	// of Nominatim, DARE, Catastro, IGN and open-elevation, one limiter per origin id built from
 	// that origin's row (calls in flight, spacing between starts, queue, wait ceiling). Not a
@@ -1140,8 +1162,9 @@ function limiterSites(file: string, source: string): string[] {
  * may ever land in it.
  */
 const ALLOWLISTED_MODULE_CONST = new Set<string>([
-	// SEC7-059: bounded sliding-window timestamps (max 5 in 60s) for legacy_passwords.migrate dry-runs.
-	'core/area_maintenance/widgets/legacy_passwords.ts:legacyDryRunAttempts',
+	// SEC7-059 / RDA-192: the open legacy_passwords.migrate dry RUNS (max 5 in 60 s), dropped when a
+	// window passes without a batch — a root-only throttle; a keyed digest, never the key.
+	'core/area_maintenance/widgets/legacy_passwords.ts:legacyDryRuns',
 	// THE LOG SINK STACK (Q1.5, src/core/log/sink.ts): the sinks an entry point installed (the
 	// MCP stdio server, the installer's redaction and UI ring, the install probe) — where the
 	// PROCESS's log output goes, never per request; no user, session or lang. Emptied by the
@@ -1565,7 +1588,7 @@ describe('runDetachedFromTransaction — frozen caller set', () => {
 		'src/core/db/postgres.ts',
 	]);
 
-	test('only the job manager imports the transaction-ALS escape hatch', () => {
+	test('only the frozen callers import the transaction-ALS escape hatch', () => {
 		const glob = new Glob('**/*.ts');
 		const importers: string[] = [];
 		// src/ AND tools/: a tool handler imports postgres.ts directly (e.g.
@@ -1586,12 +1609,22 @@ describe('runDetachedFromTransaction — frozen caller set', () => {
 		const unexpected = importers.filter((rel) => !ALLOWED_IMPORTERS.has(rel));
 		if (unexpected.length > 0) {
 			throw new Error(
-				`runDetachedFromTransaction used outside the job-manager submit path:\n  ${unexpected.join('\n  ')}\nDetaching hides a write from the ambient transaction: it cannot be rolled back and cannot read the transaction's own uncommitted rows. Only work that OUTLIVES the request (a supervised background job) may detach. See engineering/REQUEST_ISOLATION.md.`,
+				`runDetachedFromTransaction used outside its frozen callers:\n  ${unexpected.join('\n  ')}\nDetaching hides a write from the ambient transaction: it cannot be rolled back and cannot read the transaction's own uncommitted rows. Only work that OUTLIVES the request (a supervised background job) may detach. See engineering/REQUEST_ISOLATION.md.`,
 			);
 		}
 		expect(unexpected).toEqual([]);
 		// Allowlist stays honest — a stale entry means the rule guards nothing.
 		expect([...ALLOWED_IMPORTERS].filter((rel) => !importers.includes(rel))).toEqual([]);
+	});
+
+	test('the contract names every legal caller, and the home of the hatch (RDA-1041)', () => {
+		const contract = readFileSync(
+			join(SRC_DIR, '..', 'engineering', 'REQUEST_ISOLATION.md'),
+			'utf8',
+		);
+		for (const path of [...ALLOWED_IMPORTERS, 'core/db/tx_runtime.ts']) {
+			expect(contract.includes(path), path).toBe(true);
+		}
 	});
 });
 

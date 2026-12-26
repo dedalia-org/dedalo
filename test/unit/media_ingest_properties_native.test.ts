@@ -52,10 +52,11 @@ import {
 	readCompanionTargets,
 	resolveMediaCompanionTargets,
 } from '../../src/core/media/ingest/companion_writes.ts';
+import { ingestAndPersistDeferred } from '../../src/core/media/ingest/ingest_and_persist.ts';
 import { processUploadedFile } from '../../src/core/media/ingest/process_uploaded_file.ts';
 import {
 	deleteStagedFile,
-	__test as stagedFilesTest,
+	listStagedFilesAsync,
 } from '../../src/core/media/ingest/staged_files.ts';
 import {
 	readStagedDisplayName,
@@ -63,7 +64,7 @@ import {
 } from '../../src/core/media/ingest/staged_name_record.ts';
 import {
 	STAGING_ORPHAN_TTL_MS,
-	sweepStagedOrphans,
+	__test as stagingGcTest,
 } from '../../src/core/media/ingest/staging_gc.ts';
 import {
 	displayFileName,
@@ -83,13 +84,19 @@ import { readComponentItems } from '../../src/core/resolve/component_data.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
+import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { createSession, getSession } from '../../src/core/security/session_store.ts';
 import {
 	dropSituation,
 	ensureSituation,
 	situation,
 } from '../../src/core/test_data/situations/situation.ts';
+import { createBulkProcessRecord } from '../../src/core/tools/import_execute.ts';
+import type { ToolActionContext } from '../../src/core/tools/module.ts';
 import { handleRequest } from '../../src/server.ts';
+import { toolTimeMachineBulkRevert } from '../../tools/tool_time_machine/server/bulk_revert.ts';
+import { sweepBulkRuns } from '../helpers/activity_rows.ts';
+import { mustGet } from '../helpers/assert.ts';
 import { markMediaRoot } from '../helpers/media_scratch_root.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
 
@@ -226,6 +233,7 @@ const ONTOLOGY = situation({
 });
 
 /** Records this file creates, torn down (row + TM snapshot) in afterAll. */
+const runs: number[] = [];
 const scratch: { sectionTipo: string; sectionId: number }[] = [];
 async function scratchRecord(sectionTipo: string): Promise<number> {
 	const sectionId = await createSectionRecord(sectionTipo, USER_ID);
@@ -367,6 +375,7 @@ afterAll(async () => {
 			failures.push(`${sectionTipo}/${sectionId}: ${(error as Error).message}`);
 		}
 	}
+	await sweepBulkRuns(runs);
 	rmSync(ROOT, { recursive: true, force: true });
 	// The situation's own sweep is asserted, not trusted: 0 = no node and no record
 	// of this gate survives it.
@@ -396,6 +405,8 @@ describe('additional_path: PHP get_additional_path normalisation', () => {
 
 	test('a multi-segment value is KEPT (PHP capability), an escaping one is refused', () => {
 		expect(normalizeAdditionalPath('oh/cession')).toBe('/oh/cession');
+		// ONE spelling per folder: empty segments name nothing (RDA-597).
+		expect(normalizeAdditionalPath('//oh///cession//')).toBe('/oh/cession');
 		expect(() => normalizeAdditionalPath('../../etc')).toThrow(/escapes/);
 		expect(() => normalizeAdditionalPath('a/../b')).toThrow(/escapes/);
 		expect(() => normalizeAdditionalPath('a\0b')).toThrow(/NUL/);
@@ -640,6 +651,59 @@ describe('an AV ingest populates the ontology-declared companions', () => {
 			const duration = await storedValue(AV_SECTION, sectionId, AV_DURATION_TARGET);
 			expect(duration).toMatch(/^00:00:0[01]\.\d{3}$/);
 			expect(duration).not.toBe('00:00:00.000');
+		},
+		120_000,
+	);
+
+	/** Ingest one staged video through the door, in `run`. */
+	async function ingestInRun(sectionId: number, tmpName: string, run: number): Promise<void> {
+		await stageVideo('kd_av_run', tmpName);
+		const pathOpts = await resolveMediaPathOptions(AV_COMPONENT, AV_SECTION, sectionId);
+		const ingested = await ingestAndPersistDeferred(
+			{
+				spec: mustGet(mediaTypeOf('component_av'), 'component_av spec'),
+				identity: {
+					componentTipo: AV_COMPONENT,
+					sectionTipo: AV_SECTION,
+					sectionId,
+					lang: null,
+				},
+				pathOpts: { ...pathOpts, mediaRoot: ROOT },
+				userId: USER_ID,
+				keyDir: 'kd_av_run',
+				tmpName,
+				extension: 'mp4',
+				originalFileName: 'run upload.mp4',
+			},
+			// a LAZY run, the shape tool_import_files passes
+			{ bulkProcessId: async () => run },
+		);
+		ingested.transcode.release();
+	}
+
+	test.if(HAVE_FFMPEG)(
+		'RDA-602: inside a run the companions join it — the revert restores what they replaced',
+		async () => {
+			const sectionId = await scratchRecord(AV_SECTION);
+			await setValue(AV_SECTION, sectionId, AV_FILENAME_TARGET, 'curated name.mp4');
+			await setValue(AV_SECTION, sectionId, AV_DURATION_TARGET, '01:02:03.000');
+			const run = await createBulkProcessRecord(AV_SECTION, USER_ID, { bulkLabel: 'RDA-602' });
+			runs.push(run);
+
+			await ingestInRun(sectionId, 'run_upload.mp4', run);
+			expect(await storedValue(AV_SECTION, sectionId, AV_FILENAME_TARGET)).toBe('run upload.mp4');
+			expect(await storedValue(AV_SECTION, sectionId, AV_DURATION_TARGET)).not.toBe('01:02:03.000');
+
+			const reverted = await toolTimeMachineBulkRevert({
+				principal: await resolvePrincipal(USER_ID),
+				userId: USER_ID,
+				options: { bulk_process_id: run },
+				background: false,
+			} as ToolActionContext);
+			expect(reverted.ok, JSON.stringify(reverted)).toBe(true);
+			runs.push(Number((reverted.data as { bulk_process_id: number }).bulk_process_id));
+			expect(await storedValue(AV_SECTION, sectionId, AV_FILENAME_TARGET)).toBe('curated name.mp4');
+			expect(await storedValue(AV_SECTION, sectionId, AV_DURATION_TARGET)).toBe('01:02:03.000');
 		},
 		120_000,
 	);
@@ -965,9 +1029,9 @@ describe('the ingest recovers the curator file name with NO caller cooperation',
 		// Recorded while the file is staged...
 		expect(readStagedDisplayName(dir, tmpName)).toBe('María Piñón.jpg');
 		// ...and never offered to the client as a file of its own.
-		const listed = stagedFilesTest
-			.listStagedFiles(USER_ID, 'kd_residue', ROOT)
-			.map((entry) => entry.name);
+		const listed = (await listStagedFilesAsync(USER_ID, 'kd_residue', ROOT)).map(
+			(entry) => entry.name,
+		);
 		expect(listed).toEqual([tmpName]);
 
 		await ingestAsToolUploadDoes(sectionId, 'kd_residue', tmpName);
@@ -995,14 +1059,14 @@ describe('the ingest recovers the curator file name with NO caller cooperation',
 		// would stay green with the sweeper's call to it removed.
 		//
 		// Live: the staged file is there, so no age makes its record collectable.
-		expect(sweepStagedOrphans(USER_ID, 'kd_sweep', ROOT, future)).toBe(0);
+		expect(await stagingGcTest.sweepStagedOrphans(USER_ID, 'kd_sweep', ROOT, future)).toBe(0);
 		expect(readStagedDisplayName(dir, tmpName)).toBe('María Piñón.jpg');
 		// Orphaned but YOUNG: still kept (a record can precede its own file).
 		rmSync(`${dir}/${tmpName}`, { force: true });
-		expect(sweepStagedOrphans(USER_ID, 'kd_sweep', ROOT, Date.now())).toBe(0);
+		expect(await stagingGcTest.sweepStagedOrphans(USER_ID, 'kd_sweep', ROOT, Date.now())).toBe(0);
 		expect(readStagedDisplayName(dir, tmpName)).toBe('María Piñón.jpg');
 		// Orphaned and past the retention window: collected.
-		expect(sweepStagedOrphans(USER_ID, 'kd_sweep', ROOT, future)).toBe(1);
+		expect(await stagingGcTest.sweepStagedOrphans(USER_ID, 'kd_sweep', ROOT, future)).toBe(1);
 		expect(readStagedDisplayName(dir, tmpName)).toBeNull();
 	});
 

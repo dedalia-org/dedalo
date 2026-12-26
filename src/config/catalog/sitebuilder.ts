@@ -102,6 +102,7 @@ DEDALO_SITE_BUILDER_TOKEN="..."
 	},
 	DEDALO_SITE_BUILDER_TIMEOUT_MS: {
 		type: 'number',
+		timerUnit: 'ms',
 		scope: 'operator',
 		default: 10000,
 		heading: 'Defining the site builder request timeout',

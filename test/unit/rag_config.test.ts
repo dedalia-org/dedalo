@@ -266,3 +266,30 @@ describe('RagConfig.getContext (properties.rag.context — unchanged surface)', 
 		expect(reads).toBe(1);
 	});
 });
+
+describe('a failed read is never cached as "not opted in" (RDA-400)', () => {
+	test('each opt-in question throws, and answers right once the ontology is back', async () => {
+		let down = true;
+		const answering = fakeOntology({
+			sectionMapRag: { dd_sec: { embed: [CARD_GROUP] } },
+			properties: { dd_sec: { rag: { context: { images: ['test99'] } } } },
+		});
+		const guard = <A extends unknown[], R>(read: (...args: A) => Promise<R>) => {
+			return async (...args: A): Promise<R> => {
+				if (down) throw new Error('Connection closed');
+				return read(...args);
+			};
+		};
+		const cfg = new RagConfig({
+			getProperties: guard(answering.getProperties),
+			getModelByTipo: guard(answering.getModelByTipo),
+			getTranslatable: guard(answering.getTranslatable),
+			getSectionMapRag: guard(answering.getSectionMapRag),
+		});
+		await expect(cfg.getEmbedGroups('dd_sec')).rejects.toThrow('Connection closed');
+		await expect(cfg.getContextImages('dd_sec')).rejects.toThrow('Connection closed');
+		down = false;
+		expect((await cfg.getEmbedGroups('dd_sec')).map((group) => group.id)).toEqual(['card']);
+		expect((await cfg.getContextImages('dd_sec')).map((image) => image.tipo)).toEqual(['test99']);
+	});
+});

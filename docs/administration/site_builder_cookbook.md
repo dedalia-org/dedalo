@@ -30,7 +30,10 @@ The full procedure — every field, the credential rules, the dry run — is in
     "bun_bin": "/srv/dedalo/museum-d/.bun/bin/bun"
   },
   "web": { "server": "nginx", "group": "www-data" },
-  "publication_api": { "url": "http://127.0.0.1:3104/publication/server_api/v2" },
+  "publication_api": {
+    "url": "http://127.0.0.1:3104/publication/server_api/v2",
+    "public_url": "https://data.museum-d.example/publication/server_api/v2"
+  },
   "sites": [ { "slug": "coleccion", "domain": "www.museum-d.example" } ],
   "serving": {
     "preprod": { "enabled": true, "auth": { "mode": "htpasswd", "users": [
@@ -45,6 +48,10 @@ The full procedure — every field, the credential rules, the dry run — is in
 }
 ```
 
+`public_url` is where the visitors' browsers read the data; `url` is where the daemon does. If the
+API asks for a key, the proxy that answers at `public_url` must add it: the key never goes to the
+browser ([details](site_builder.md#1-write-the-declaration)).
+
 Note what is *not* in there: no credential values, only the paths of root-owned `0600` files
 (a pasted secret is refused by name), and no roots — they are derived unless you state them.
 
@@ -55,15 +62,19 @@ sudo bun run --cwd /opt/dedalo/provision/site_builder provision check --instance
 sudo bun run --cwd /opt/dedalo/provision/site_builder provision apply --instance museum-d
 ```
 
+If `sudo` answers `bun: command not found`, write `/opt/dedalo/bun/<pin>/bun` in place of `bun`, here and
+in every other command of this page ([why](site_builder.md#the-commands)).
+
 `apply` mints the shared bearer into `secrets/SERVICE_TOKEN` itself. You never type it, and
 re-running the provisioner never rewrites it.
 
-**3. Pair the engine** from the rendered fragment, on the engine's host:
+**3. Pair the engine** from the rendered fragment, on the engine's host. The script runs as the
+engine's service user, never as root; root only reads the credential:
 
 ```bash
-bun run scripts/site_builder_pair.ts \
-  /etc/dedalo_sites/instances/museum-d/engine.env.fragment \
-  --token-file /etc/dedalo_sites/instances/museum-d/secrets/SERVICE_TOKEN
+sudo cat /etc/dedalo_sites/instances/museum-d/secrets/SERVICE_TOKEN \
+  | sudo -u dedalo-museum-d /srv/dedalo/museum-d/.bun/bin/bun run --cwd /srv/dedalo/museum-d/master_dedalo \
+    scripts/site_builder_pair.ts /etc/dedalo_sites/instances/museum-d/engine.env.fragment --token-stdin
 ```
 
 That appends `DEDALO_SITE_BUILDER_INSTANCE`, `DEDALO_SITE_BUILDER_SOCKET` and
@@ -72,35 +83,32 @@ overwriting a key that is already there with a different value, and printing no 
 key is in the [settings reference](configuration/config.md#sitebuilder). Restart the engine, then
 register the tool with the *Register tools* maintenance widget.
 
-### Using a local model instead of Claude
+### Using another model provider instead of Claude
 
-The daemon is driver-agnostic. To drive the agent with an OpenAI-compatible endpoint (for
-example a local model) through the OpenCode driver, change the declaration's `agent` block
-and the credential it names, then `apply`:
+It is not possible today. Claude Code is the only agent that runs on a provisioned host.
 
-```json
-"agent": { "driver": "opencode", "bins": { "opencode": "/usr/local/bin/opencode" } },
-"secrets": { "OPENCODE_ENV": "/etc/dedalo_sites/instances/museum-d/secrets/OPENCODE_ENV" }
-```
+Every provisioned host confines its agents, and the OpenCode and Pi drivers cannot run confined
+yet. A declaration whose `agent.driver` is `opencode` or `pi` is refused by `plan`, `apply` and
+`check`, with a message that says why. Keep `"driver": "claude_code"`.
 
-`OPENCODE_ENV` is a credential file, not a declared value: its contents are the variables
-forwarded to the OpenCode child, for example
-`OPENAI_API_KEY=…,OPENAI_BASE_URL=http://127.0.0.1:11434/v1`. Agent binaries are absolute
+Agent binaries are absolute
 paths, never bare command names — on a host running several museums a bare name is resolved
 through the shared search path, which is another instance's chance to choose which binary
 runs as this museum's user.
-
-Nothing else changes — the workspace, build, and publish flow are identical.
 
 ---
 
 ## Recipe 2 — Decide who can build and who can publish
 
-- **Build a site** — any user granted the `tool_sitebuilder` tool through their profile.
-  Grant it the same way you grant any tool. Administrators have it automatically.
-- **Publish to production** — developers and global administrators only. This is enforced by
-  the engine, not by trust: a non-developer never gets a Publish button, and a hand-crafted
-  request is refused.
+Building and publishing need the same two things:
+
+- the `tool_sitebuilder` tool, granted through the user's profile as you grant any tool
+  (administrators included; only the root user has every tool without a grant);
+- the **developer** or **global administrator** flag on the user.
+
+A curator with the tool and without the flag can open nothing in it: the engine refuses every
+request, not only the publish. Conversations belong to the user who started them; a global
+administrator can watch and stop anyone's.
 
 The launcher lives in **Area maintenance → Publication → Site builder** (it opens the
 workspace in its own window). Because Area maintenance is admin/developer-gated, that is who
@@ -112,12 +120,15 @@ reaches the launcher.
 
 1. Open **Area maintenance**, find the **Site builder** panel (Publication subsystem), and
    click **Open site builder**.
-2. In the left pane, type a slug (lowercase letters, digits, hyphens — e.g. `photo-archive`)
-   and a name, then create the site. The daemon scaffolds a starter project and points its
+2. In the left pane, type the site's slug, a name and its domain, then create the site. The
+   slug and the domain are not free: they must be exactly one pair of `sites[]` in the
+   instance's declaration, already applied ([Recipe 9](#recipe-9-multiple-sites-and-a-custom-domain)).
+   Ask your administrator for them. With the declaration of Recipe 1 they are `coleccion` and
+   its domain. The daemon scaffolds a starter project and points its
    data helpers at your publication API.
 3. In the chat, describe what you want. Work in stages rather than one big prompt (Recipe 4).
-4. When the agent stops, click **Build**. On success the preview reloads.
-5. Review the preview. When it is right, **Publish** (if you may).
+4. When the agent stops, click **Build**.
+5. Click **Open ↗** to review the draft in its own tab. When it is right, **Publish**.
 
 A good first prompt sets the goal and lets the agent discover the data:
 
@@ -228,7 +239,9 @@ Copy a prompt, replace the bracketed parts with your table and column names (ask
 
 ## Recipe 6 — Iterate with follow-up prompts
 
-The agent keeps the session context, so follow-ups are short and refer to what is on screen:
+The agent keeps the session context, so follow-ups are short and refer to what is on screen. When
+you come back to a site later, your last conversation is there and the next message continues it;
+**New conversation** starts another:
 
 > Make the cards bigger and show two per row on desktop, one on mobile.
 
@@ -253,19 +266,20 @@ yet expose a visual rollback of agent turns.
 ## Recipe 7 — Build, preview, and publish
 
 - **Build** runs the site's install and build commands and promotes the static output to the
-  pre-production address. The preview iframe reloads with a cache-busting parameter, so you
-  always see the fresh build.
+  pre-production address. **Open ↗** shows that draft in its own tab. It is not shown inside the
+  tool: a draft refuses to be framed by any page.
 - **Preview** is served behind HTTP basic auth by default, on the site's own domain with the
   preview prefix (`pre.www.museum-d.example`). The reviewer name is declared in
   `serving.preprod.auth.users[]` and its password is the root-owned file that entry names;
   share that credential with anyone reviewing a draft.
 - **Publish** copies the exact bytes you previewed to the production address — it does not
   rebuild, so what goes live is what you approved. You are asked to confirm, and the action
-  names the public URL.
+  names the public URL. A large site takes a while to copy; the tool says when it is public. If a colleague rebuilt the site after you opened the preview, nothing
+  is published: the new draft is loaded, for you to review and publish.
 
 A typical review-to-launch sequence:
 
-1. Build → check the preview.
+1. Build → open the draft and check it.
 2. A couple of follow-up prompts → Build again → re-check.
 3. Publish → confirm → the site is live on its own domain (`www.museum-d.example`).
 
@@ -273,10 +287,23 @@ A typical review-to-launch sequence:
 
 ## Recipe 8 — Roll back a production site
 
-Every publish keeps the previous releases. If a launch has a problem, roll back to the last
-good release from the workspace's release history — production swaps back atomically, with no
-rebuild. Because production is an independent copy of each release, a rollback never depends
-on the workspace still existing.
+Every publish keeps the previous releases, as many as `limits.releases_retained`. If a launch has
+a problem:
+
+1. Select the site. Under the draft, the right-hand pane shows the public address and the release
+   it serves now.
+2. Choose the last good release in the list beside it and click **Go back to this release**.
+3. Confirm. Production changes at once, with no rebuild. The draft is not touched.
+
+This also works for a site marked ⚠ (its `site.json` is damaged, or it was deleted while its
+public pages stayed online).
+
+### Deleting a site
+
+**Delete site** removes the workspace, its conversations and the draft. The public site is a
+separate question: the tool says at which address it stays online and asks whether to take it
+offline too. If you leave it online, the site stays in the list, marked ⚠, so that you can take it
+offline later.
 
 ---
 
@@ -295,7 +322,8 @@ host to write and no document root to point anywhere.
 
 - Each entry in `sites[]` gets a production vhost and a pre-production vhost, generated.
 - `serving.aliases` maps an *extra* hostname onto a declared slug — the target must be a
-  slug you declared, and it must not already be another site's canonical domain.
+  slug you declared, and it must not already be another site's canonical domain. It redirects
+  `http://` only: `https://` links to that name need a server and a certificate of your own.
 - `sites[].webspace` overrides where the site's directory lives, for a museum whose site is
   already served from somewhere the host's convention does not cover.
 
@@ -313,9 +341,11 @@ as many sites as the declaration's `limits.max_sites` allows.
 | The panel shows "Configured, but not reachable" | The daemon is down, or the socket is not readable by the engine's group | `systemctl status dedalo-site-builder@<instance>`, then `sudo bun run --cwd /opt/dedalo/provision/site_builder provision check --instance <instance>` — a wrong `engine.group` in the declaration is exactly this symptom. |
 | Everything answers, but every call is refused as an instance mismatch | This engine's `.env` names a different instance or a different token than the daemon it is talking to | The two must be one pairing. Re-read the daemon's fragment; a `.env` copied from another museum's server is the case this refusal exists to catch. |
 | The host stops matching what you think you configured | Somebody edited a generated file | `sudo bun run --cwd /opt/dedalo/provision/site_builder provision check --instance <instance>` names every drifted artifact; `apply` restores them. Change the declaration, never the generated file. |
-| The launcher is missing entirely | You are not an admin/developer, or the tool is not granted | The launcher lives in Area maintenance (admin/developer). For build access, grant `tool_sitebuilder` in the user's profile. |
+| The launcher is missing entirely, or every action is refused | You are not an admin/developer, or the tool is not granted | Both are needed: the flag on the user and `tool_sitebuilder` in their profile (Recipe 2). |
+| Creating a site is refused: the server does not state the public address | The declaration has no `publication_api.public_url`, and `url` is not an address visitors can reach | Declare it and run `apply`. |
+| Creating a site is refused: the domain is taken, or the site's web space is not ready | The slug and domain typed are not one pair of `sites[]`, the declaration was not applied, or another site already has that domain | Type the declared pair (Recipe 9). For a new one, add it to `sites[]` and run `apply`. |
 | A build fails | The agent's code does not build | Read the build log in the chat; ask the agent to fix the specific error it reports. |
-| The preview is blank | The site fetched no data, or a runtime error | Ask the agent to handle empty results and check the browser console; confirm the table and column names with `get_schema`. |
+| The draft shows no data | The site's page could not read the API, or a runtime error | Check that `publication_api.public_url` answers from your own browser. A site keeps the address it was created with: if it changed, ask the agent to correct it in the site's source, then build again. Otherwise, ask the agent to handle empty results and check the browser console; confirm the table and column names with `get_schema`. |
 | "No agents available" | No coding-agent binary is installed at the absolute path the declaration names | Install the CLI, correct `agent.bins` in `instance.json`, place the provider key in the `secrets/` file the declaration names, and `apply`. |
 
 ---

@@ -10,11 +10,36 @@ import {
 	currentOntologyGeneration,
 	memoizeAtGeneration,
 } from '../../../ontology/cache_invalidation.ts';
-import { getMatrixTableFromTipo, getModelByTipo, getNode } from '../../../ontology/resolver.ts';
+import { findRecordTable, getModelByTipo, getNode } from '../../../ontology/resolver.ts';
 import { resolveComponentValue } from '../../../resolve/component_data.ts';
 import { currentApplicationLang } from '../../../resolve/request_lang.ts';
+import { storedTargetInScope } from '../../../security/record_scope.ts';
 import { getComponentModel, getRenderClass } from '../../registry.ts';
-import { readWidgetComponentData } from './widget_common.ts';
+import { readWidgetComponentData, type WidgetContext } from './widget_common.ts';
+
+/**
+ * THE ONLY RECORD FILTER OF AN INFO WIDGET (owner ruling E-1, 2026-12-24,
+ * WC-2026-12-24-info-widgets-show-everything).
+ *
+ * A widget is a statement about the WHOLE set it reads. Whoever may read the
+ * component_info is shown all of it — linked records, their terms, every total —
+ * whatever their own projects and section grants are: the grant on the
+ * component_info is the one question a READER is asked, and its door asked it.
+ *
+ * A PUBLICATION is not a reader: what it may make public is bounded by the records
+ * the account it runs as may reach (`WidgetContext.publishedAs`). It leaves the
+ * others out, with no mark. A widget asks here, and never judges `principal`.
+ *
+ * True always, but for a publication.
+ */
+export async function linkedRecordShown(
+	context: Pick<WidgetContext, 'publishedAs'>,
+	sectionTipo: string,
+	sectionId: number | string,
+): Promise<boolean> {
+	if (context.publishedAs === undefined) return true;
+	return storedTargetInScope(context.publishedAs, sectionTipo, sectionId);
+}
 
 /** dd_grid_cell_object serializes EVERY property, nulls included, in this order. */
 export function ddGridCell(overrides: Record<string, unknown>): Record<string, unknown> {
@@ -148,6 +173,38 @@ export async function resolveGridColumns(
 	return columns;
 }
 
+/** One row of a relation component's grid: the target its locator names. */
+interface GridTarget {
+	targetSection: string;
+	targetId: number;
+}
+
+/**
+ * The rows of {@link buildPortalGridValue}: every target, whoever reads. Only a
+ * publication leaves out a host or a target beyond its frontier (linkedRecordShown).
+ */
+async function gridTargets(
+	componentTipo: string,
+	hostSectionTipo: string,
+	hostSectionId: number | string,
+	context: Pick<WidgetContext, 'publishedAs'>,
+): Promise<GridTarget[]> {
+	if (!(await linkedRecordShown(context, hostSectionTipo, hostSectionId))) return [];
+	const locators = (await readWidgetComponentData(
+		hostSectionTipo,
+		hostSectionId,
+		componentTipo,
+	)) as { section_tipo?: unknown; section_id?: unknown }[];
+	const targets: GridTarget[] = [];
+	for (const locator of locators) {
+		const targetSection = String(locator.section_tipo ?? '');
+		const targetId = Number(locator.section_id ?? 0);
+		if (!(await linkedRecordShown(context, targetSection, targetId))) continue;
+		targets.push({ targetSection, targetId });
+	}
+	return targets;
+}
+
 /**
  * PHP component get_grid_value for ONE relation-component instance: a
  * dd_grid_cell_object 'column' whose value is one 'row' per stored locator,
@@ -161,26 +218,18 @@ export async function buildPortalGridValue(
 	hostSectionTipo: string,
 	hostSectionId: number | string,
 	lang: string,
+	context: Pick<WidgetContext, 'publishedAs'>,
 ): Promise<{ grid: Record<string, unknown>; rows: unknown[] }> {
 	const { termByTipo } = await import('../../../ontology/labels.ts');
 	const columns = await resolveGridColumns(componentTipo, hostSectionTipo);
-	const locators = (await readWidgetComponentData(
-		hostSectionTipo,
-		hostSectionId,
-		componentTipo,
-	)) as {
-		section_tipo?: unknown;
-		section_id?: unknown;
-	}[];
+	const targets = await gridTargets(componentTipo, hostSectionTipo, hostSectionId, context);
 
 	const outerColumnsObj: { id: string; group: string }[] = [];
 	const seenColumnIds = new Set<string>();
 	const rows: unknown[] = [];
-	for (const locator of locators) {
-		const targetSection = String(locator.section_tipo ?? '');
-		const targetId = Number(locator.section_id ?? 0);
+	for (const { targetSection, targetId } of targets) {
 		const group = `${hostSectionTipo}_${componentTipo}_${targetSection}`;
-		const targetTable = await getMatrixTableFromTipo(targetSection);
+		const targetTable = await findRecordTable(targetSection);
 		const targetRecord =
 			targetTable === null ? null : await readMatrixRecord(targetTable, targetSection, targetId);
 

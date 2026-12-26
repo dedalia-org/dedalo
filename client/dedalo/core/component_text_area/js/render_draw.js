@@ -5,10 +5,13 @@
 
 
 // imports
+	import {a11y} from '../../common/js/a11y.js'
 	import {ui} from '../../common/js/ui.js'
 	import {render_value} from '../../common/js/utils/render_escape.js'
 	import {get_instance, find_instances} from '../../common/js/instances.js'
-	import {clone, same_section_id} from '../../common/js/utils/index.js'
+	import {clone} from '../../common/js/utils/index.js'
+	import {get_reuse_values} from './tag_reuse_values.js'
+	import {set_tag_locator} from './tag_actions.js'
 	import {render_layer_selector} from './render_edit_component_text_area.js'
 
 
@@ -31,9 +34,8 @@
 *       - Body    : (a) new-tag search portal, (b) reuse-from-history list,
 *                   (c) layer selector (delegates to render_layer_selector).
 *       - Footer  : "Delete" (unlinks the locator) and "Apply" (saves the locator).
-*  5. On "Apply" the chosen locator is injected into component_tags_draw via
-*     add_value(), the editor tag is re-created with the new layer, and the modal
-*     is closed.
+*  5. On "Apply" the chosen locator replaces the tag's previous ones in
+*     component_tags_draw (set_tag_locator), and the modal is closed.
 *  6. On modal close, the temporary reference component is cleared and destroyed
 *     so it does not pollute the instance registry.
 *
@@ -116,28 +118,8 @@ export const render_draw = async function(options) {
 		// alias used in apply (locator name is shadowed there)
 		const current_tag_locators = locator
 
-		// Build existing_values: deduplicated list of previously used locators across all
-		// draw tags in this record, enriched with fallback_value for display.
-		// Iterating in reverse so the most-recently added entries appear first.
-		const existing_values = []
-		for (let i = all_tag_data.length - 1; i >= 0; i--) {
-			const current_locator = all_tag_data[i]
-
-			// Look up the matching datum entry to get fallback_value (human-readable label).
-			// The match is on from_component_tipo + section_tipo + section_id because a
-			// locator entry may point to the same concept from different contexts.
-			const found = component_tags_draw.datum.data.find(el =>
-				el.from_component_tipo === current_locator.from_component_tipo &&
-				el.section_tipo === current_locator.section_tipo &&
-				same_section_id(el.section_id, current_locator.section_id)
-			)
-
-			if(found){
-				const used_locator = clone(current_locator)
-				used_locator.fallback_value = found.fallback_value
-				existing_values.push(used_locator)
-			}
-		}
+		// the locators the user can reuse, each with its display_value
+		const existing_values = get_reuse_values(component_tags_draw, all_tag_data)
 
 	// get the reference portal
 	// used as temporal portal to search into thesaurus and get the locator to be assigned to the tag
@@ -286,7 +268,7 @@ export const render_draw = async function(options) {
 				const existing_value_node = ui.create_dom_element({
 					element_type	: 'span',
 					class_name		: 'value',
-					inner_html		: render_value(current_value.fallback_value, 'text').join(' | '),
+					inner_html		: render_value(current_value.display_value || `${current_value.section_tipo} ${current_value.section_id}`, 'text'),
 					parent			: existing_tags_container
 				})
 				// existing_value_node.data = current_value
@@ -296,7 +278,7 @@ export const render_draw = async function(options) {
 				existing_value_node.activated = false
 				existing_value_node.key = i
 				ar_existing_value_node.push(existing_value_node)
-				existing_value_node.addEventListener("mouseup", function(e) {
+				const existing_value_node_handler = function(e) {
 					e.stopPropagation()
 					// remove all selected node classes when user click in one of them
 					// Deselect every other node before toggling the clicked one so the
@@ -321,7 +303,8 @@ export const render_draw = async function(options) {
 						selected_tag.reuse = true
 						selected_tag.data = current_value
 					}
-				})
+				}
+				a11y.make_activable(existing_value_node, {on_activate : existing_value_node_handler})
 			}
 
 	// assign layer to tag
@@ -394,9 +377,8 @@ export const render_draw = async function(options) {
 
 					if(locator.length > 0){
 
-						// if the locator is not empty, remove it of the component.
-						// unlink_record signals component_tags_draw to remove the locator
-						// from its entries array and persist the change to the server.
+						// if the locator is not empty, remove it of the component: ALL the
+						// locators of the tag in one save, older data can hold several.
 						// Its ANSWER is READ: on a refusal the locator is still stored, so
 						// removing the modal would play the grammar of a deletion that did
 						// not happen. Keep the modal open and leave the tag alone.
@@ -404,7 +386,7 @@ export const render_draw = async function(options) {
 						// data_manager.request, which published its ApiError, and
 						// error_dispatch's deduped_toast rendered it ONCE. A direct
 						// render_error_toast would double-notice the same failure.
-						const removed = await component_tags_draw.unlink_record(locator[0]);
+						const removed = await component_tags_draw.unlink_record(locator);
 						if (removed!==true) {
 							return
 						}
@@ -417,14 +399,14 @@ export const render_draw = async function(options) {
 
 		// button Apply reference
 		// Persists the selected locator (from the search portal or the reuse list) to
-		// component_tags_draw via link_records(), then closes the modal.
+		// component_tags_draw via set_tag_locator(), then closes the modal.
 			const button_apply = ui.create_dom_element({
 				element_type	: 'button',
 				class_name		: 'success apply check',
 				text_content	: get_label.apply || 'Apply',
 				parent			: footer
 			})
-			button_apply.addEventListener('mouseup', async function(evt) {
+			const button_apply_handler = async function(evt) {
 
 				// save the locator when is a new tag_id
 				// if a reuse is active, the locator already exist into the portal
@@ -449,13 +431,13 @@ export const render_draw = async function(options) {
 				// (!) The 'type' property (relation type) is deliberately left out here.
 				// The server derives the correct relation type from the ontology node properties
 				// of the target concept, so a client-supplied value would conflict.
-				// Also left out: the reuse chip's client-only `fallback_value`, and the stored
+				// Also left out: the reuse chip's client-only `display_value`, and the stored
 				// item `id` / `paginated_key` of the OTHER tag entry (the server mints a fresh id,
 				// as link_records' own restore does). Destructured out, not deleted: same
 				// absence on the wire, without the delete operator.
 				const {
 					type			: _type,
-					fallback_value	: _fallback_value,
+					display_value	: _display_value,
 					id				: _id,
 					paginated_key	: _paginated_key,
 					...new_locator
@@ -463,28 +445,15 @@ export const render_draw = async function(options) {
 				new_locator.tag_id		= view_tag.tag_id
 				new_locator.tag_type	= 'draw'
 
-				// unchanged. The tag already has this locator: nothing to save
-				const unchanged = current_tag_locators.some(el =>
-					el.section_tipo===new_locator.section_tipo && same_section_id(el.section_id, new_locator.section_id)
-				)
-				if (!unchanged) {
-					// Persist through `link_records`, the v7 relation verb: the v6 `add_value` this
-					// code shipped with never existed in the v7 client, so Apply threw here.
-					// THE OUTCOME IS READ: on a refusal the modal stays open (nothing was saved).
-					// `duplicate` is benign (the locator is already linked to this tag).
-					// (!) No toast here: a server refusal was already noticed by error_dispatch,
-					// and a client data_limit refusal raised its own alert.
-					const link_outcome	= await component_tags_draw.link_records([new_locator])
-					const already_linked	= link_outcome.refused.some(el => el.reason==='duplicate')
-					if (link_outcome.linked.length!==1 && already_linked===false) {
-						console.error('(!) [render_draw] draw locator NOT saved: link refused', link_outcome.refused);
-						return
-					}
+				// THE OUTCOME IS READ: on a refusal the modal stays open (nothing was saved)
+				if (await set_tag_locator(component_tags_draw, current_tag_locators, new_locator)!==true) {
+					return
 				}
 
 				// remove the modal
 					modal.remove()
-			})
+			}
+			a11y.make_activable(button_apply, {on_activate : button_apply_handler})
 
 	// save editor changes to prevent conflicts with modal components changes
 		// text_editor.save()

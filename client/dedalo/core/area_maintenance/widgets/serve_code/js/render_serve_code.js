@@ -3,6 +3,7 @@
 /*eslint no-undef: "error"*/
 
 // imports
+import { error_lines } from '../../../../common/js/render_api_error.js';
 import { ui } from '../../../../common/js/ui.js';
 import {
 	CHANNELS,
@@ -139,6 +140,7 @@ const get_content_data_edit = (self) => {
 		try {
 			const fresh = await self.get_value();
 			if (!fresh || !fresh.code_server) {
+				mark_readout_stale(content_data_body, self.read_error);
 				return;
 			}
 			// keep the instance coherent too: the next render reads self.value
@@ -148,6 +150,7 @@ const get_content_data_edit = (self) => {
 			// a failed refresh must never take the panel down: the build
 			// already reported its own outcome in body_response
 			console.error('serve_code: could not refresh the code-server readout', error);
+			mark_readout_stale(content_data_body, error);
 		}
 	};
 	render_code_server_half(value.code_server);
@@ -687,5 +690,31 @@ const make_builder_mounter = (self, body_response, code_server, on_built) => {
 		}
 	};
 }; //end make_builder_mounter
+
+/**
+ * MARK_READOUT_STALE
+ * The re-read after a build brought nothing: the build has ended, so no row says it is
+ * building, and the file, size and date shown are the ones from before it (RDA-1370).
+ * @param {HTMLElement} readout
+ * @param {Object|null} read_error - why the read failed, when it is known
+ * @returns {void}
+ */
+const mark_readout_stale = (readout, read_error) => {
+	for (const cell of readout.querySelectorAll('.building')) {
+		cell.classList.remove('building');
+		cell.querySelector('.build_verdict')?.remove();
+	}
+	readout.querySelector('.readout_stale')?.remove();
+	const reason = read_error ? `\n${error_lines(read_error).join('\n')}` : '';
+	ui.create_dom_element({
+		element_type: 'div',
+		class_name: 'dd_note state_warning readout_stale',
+		text_content:
+			(get_label.serve_code_list_not_read ||
+				'The list could not be read again after the build: the files shown may not be the current ones. Reload the panel.') +
+			reason,
+		parent: readout,
+	});
+}; //end mark_readout_stale
 
 // @license-end

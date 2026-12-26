@@ -12,17 +12,43 @@
 import { existsSync } from 'node:fs';
 import { $ } from 'bun';
 
+/**
+ * The roots the tests of `test/` import from (RDA-1116: `src/` alone left a change in a tool's
+ * server, an installer script or a repo script with no gate, and verify green). `src` and
+ * `test` paths are named without their root (`test/unit/x` writes `../helpers/y.ts`), the
+ * others whole.
+ */
+const NAMED_WITHOUT_ROOT = /^(?:src|test)\//;
+const IMPORTED_ROOTS = /^(?:src|test|tools|install|scripts|publication)\//;
+
 /** A changed source file's import-tail — the substring test files import it by,
  *  e.g. src/core/section/record/save_component.ts → core/section/record/save_component */
 export function importTail(file: string): string | null {
-	const m = file.match(/^src\/(.+)\.ts$/);
-	return m?.[1] ?? null;
+	if (!IMPORTED_ROOTS.test(file) || !/\.ts$/.test(file) || /\.(?:test|d)\.ts$/.test(file))
+		return null;
+	// A tool's server is loaded by name at run time, so its gates name its folder.
+	const toolServer = /^tools\/[^/]+\/server(?=\/)/.exec(file);
+	if (toolServer !== null) return toolServer[0];
+	return file.replace(NAMED_WITHOUT_ROOT, '').slice(0, -'.ts'.length);
 }
 
-/** Test files (unit + parity) that import any changed src file, plus changed
- *  test files themselves. Targeted — never the whole suite. */
-export async function neighbourTests(changed: string[]): Promise<string[]> {
+export interface NeighbourSelection {
+	/** The test files to run. */
+	readonly files: string[];
+	/** Changed source files no test names, outside every daemon package (whose own suite runs for
+	 *  them): nothing ran for them, and verify says so. */
+	readonly uncovered: string[];
+}
+
+/** Test files (unit + parity) that import any changed source file, plus changed
+ *  test files themselves. Targeted — never the whole suite. `ownStage`: the packages whose
+ *  own tsc + suite the caller runs (daemon_stage.ts), so a file there is never uncovered. */
+export async function neighbourTests(
+	changed: string[],
+	ownStage: readonly string[] = [],
+): Promise<NeighbourSelection> {
 	const out = new Set<string>();
+	const uncovered: string[] = [];
 
 	// A changed test file is its own neighbour — IF IT STILL EXISTS. `git diff
 	// --name-only` lists deleted files and a rename's old path; a deleted test
@@ -33,9 +59,10 @@ export async function neighbourTests(changed: string[]): Promise<string[]> {
 		if (f.startsWith('test/') && f.endsWith('.test.ts') && existsSync(f)) out.add(f);
 	}
 
-	// Src files: find every test that imports their module tail.
-	const tails = changed.map(importTail).filter((t): t is string => t !== null);
-	for (const tail of tails) {
+	// Source files: find every test that imports their module tail.
+	for (const file of changed) {
+		const tail = importTail(file);
+		if (tail === null) continue;
 		// grep the test tree for the import tail.
 		//
 		// THE GLOB IS QUOTED ON PURPOSE. Unquoted, Bun's shell expands
@@ -57,11 +84,10 @@ export async function neighbourTests(changed: string[]): Promise<string[]> {
 					`${found.stderr.toString().trim() || 'no stderr'}`,
 			);
 		}
-		const hits = found.stdout.toString();
-		for (const line of hits.split('\n')) {
-			const f = line.trim();
-			if (f) out.add(f);
-		}
+		const hits = found.stdout.toString().split('\n').filter(Boolean);
+		const staged = ownStage.some((dir) => file.startsWith(`${dir}/`));
+		if (hits.length === 0 && existsSync(file) && !staged) uncovered.push(file);
+		for (const hit of hits) out.add(hit);
 	}
-	return [...out];
+	return { files: [...out], uncovered };
 }

@@ -1,5 +1,5 @@
 {
-	"_doc": "WC-034 label cleanup map (engineering/wire_contract/ WC-034). Consumed by test/parity/environment_differential.test.ts: an oracle get_label key must be present with the oracle value, OR renamed here (new key asserted present), OR listed as removed/migrated.",
+	"_doc": "WC-034 label cleanup map (engineering/wire_contract/ WC-034). Consumed by test/parity/environment_differential.test.ts: an oracle get_label key must be present with the oracle value, OR renamed here (new key asserted present), OR listed as removed/migrated, OR reworded here (still served, with other words than the oracle's).",
 	"renames": {
 		"informacion": "information",
 		"anyo": "year",
@@ -154,6 +154,7 @@
 		"crear_nuevo_fragmento",
 		"creating",
 		"delete_component_tipo_of_section_tipo",
+		"delete_diffusion_records",
 		"desbloquear_todos_los_componentes",
 		"descarga",
 		"descriptores",
@@ -356,5 +357,14 @@
 		"verifique_datos_de_instalacion",
 		"view_pdf",
 		"volver"
-	]
+	],
+	"rewordings": {
+		"component_alternative": "2026-12-24: the double negative (\"Do not use unless … not normalized\") read as its opposite; reworded in the master and the catalogs",
+		"indexations_info": "2026-12-24: English text in the Spanish catalog",
+		"language": "2026-12-24: capital letter, as the labels beside it",
+		"yes": "2026-12-24: missing accent (si → sí)",
+		"all_records_found": "2026-12-24: words out of order",
+		"tool_lang": "2026-12-24: Lenguaje → Idioma, a language and not a way of speaking",
+		"error_invalid_date_format": "2026-12-24: missing accent"
+	}
 }

@@ -24,18 +24,29 @@
  *     walk at the next record, not after its already-fetched page;
  *  J. RCZ-027 — every relation fan-out (locator × child) visit charges the
  *     tally, so a fan-out of empty leaves is refused at the bound;
- *  K. RCZ-129 — a captured media address charges the tally once (kept or
- *     dropped value); A/B also pin RCZ-042's per-leaf path weight.
+ *  J2. RDA-234 — the run's signal ends the walk INSIDE a record (the queued
+ *     admission has no lifetime timer, so the cursor alone never said it);
+ *  K. RCZ-129 — a captured media address charges the tally (kept value, or
+ *     dropped for want of an export base); K2: a repeated read once, in O(1); A/B also pin RCZ-042's per-leaf path weight.
  *
  * Built situation only (the zzbib chain, the test3 playground read-only).
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { config } from '../../src/config/config.ts';
+import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test';
+import * as configModule from '../../src/config/config.ts';
+import {
+	chargeRequestBudget,
+	RequestBudget,
+	runWithRequestBudget,
+} from '../../src/core/api/request_budget.ts';
 import { isDedaloError } from '../../src/core/errors/index.ts';
 import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { dropSituation, ensureSituation } from '../../src/core/test_data/situations/situation.ts';
-import { collectGridAtoms, createExportRun } from '../../src/diffusion/export/atoms.ts';
+import {
+	__test as atomsTest,
+	collectGridAtoms,
+	createExportRun,
+} from '../../src/diffusion/export/atoms.ts';
 import { compileExportPlan } from '../../src/diffusion/export/compile_columns.ts';
 import {
 	drainBufferedGrid,
@@ -43,7 +54,12 @@ import {
 	openExportGrid,
 } from '../../src/diffusion/export/grid.ts';
 import { atomCharsBound } from '../../src/diffusion/export/join_atoms.ts';
-import { openRecordTally, PATH_NODE_CHARS } from '../../src/diffusion/export/record_bound.ts';
+import { ndjsonStream } from '../../src/diffusion/export/ndjson_stream.ts';
+import {
+	openRecordTally,
+	PATH_NODE_CHARS,
+	WALK_CHECKPOINT_EVERY,
+} from '../../src/diffusion/export/record_bound.ts';
 import { exportSelectionSlots } from '../../src/diffusion/export/selection_cursor.ts';
 import { resolveRecordAtoms } from '../../src/diffusion/resolve/resolver.ts';
 import { manifestOptions } from '../../tools/tool_export/server/export_job.ts';
@@ -63,6 +79,10 @@ import {
 	ZZBIB_SITUATION,
 	ZZBIB_TITLE,
 } from '../helpers/zzbib_export_chain.ts';
+
+const { config } = configModule;
+/** The real module, kept to put back after the leg that takes its export base away. */
+const REAL_CONFIG_MODULE = { ...configModule };
 
 const step = (section_tipo: string, component_tipo: string, model: string) => ({
 	section_tipo,
@@ -228,7 +248,37 @@ describe('RCY-047: the walk and its atoms charge the record tally before they ar
 		expect(isDedaloError(refusal) && refusal.code).toBe('export.record_too_large');
 	});
 
-	test('K RCZ-129 a captured media read is charged, kept or dropped; a repeat read is not', async () => {
+	test('J2 RDA-234 a stop is seen inside a record, by a queued run too', async () => {
+		// a fan-out longer than one checkpoint interval: the title column repeated, each
+		// copy its own column (a distinct label), so ONE record walks past WALK_CHECKPOINT_EVERY nodes
+		const copies = Math.ceil(WALK_CHECKPOINT_EVERY / 7) * 4;
+		const ddos = Array.from({ length: copies }, (_, i) => ({ ...TITLE_DDO, label: `c${i}` }));
+		const controller = new AbortController();
+		const grid = await openExportGrid(
+			{
+				principal,
+				options: exportOptions('value', ddos),
+				applicationLang: config.menu.applicationLang,
+			},
+			{ signal: controller.signal, selectionAdmission: 'queue' },
+		);
+		expect((await grid.lines.next()).value?.t).toBe('meta');
+		// the stop lands right AFTER the producer's last look before the record: the batch
+		// boundary is the first, the record's own the second
+		let looks = 0;
+		let stopped = false;
+		Object.defineProperty(controller.signal, 'aborted', {
+			get: () => {
+				looks++;
+				if (looks === 2) queueMicrotask(() => (stopped = true));
+				return stopped;
+			},
+		});
+		const walk = await grid.lines.next();
+		expect(walk).toEqual({ done: true, value: undefined });
+	});
+
+	test('K RCZ-129 a captured media read is charged, kept or dropped', async () => {
 		const plan = await compileExportPlan(
 			[{ path: [step(ZZBIB_MEDIA_SECTION, ZZBIB_IMAGE, 'component_image')] }],
 			ZZBIB_MEDIA_SECTION,
@@ -254,13 +304,62 @@ describe('RCY-047: the walk and its atoms charge the record tally before they ar
 				(sum, atom) => sum + atomCharsBound(atom) + PATH_NODE_CHARS,
 				0,
 			);
-			return tally.chars - 2 * PATH_NODE_CHARS - atomCharges;
+			return [atoms.length, tally.chars - 2 * PATH_NODE_CHARS - atomCharges];
 		};
 		// without capture nothing but the node, its path and its atoms
-		expect(await charged(false)).toBe(0);
+		expect(await charged(false)).toEqual([1, 0]);
 		// a capturing walk: the one distinct address read is charged once
-		expect(await charged(true)).toBe(PATH_NODE_CHARS);
-		expect(await charged(true, [])).toBe(PATH_NODE_CHARS);
+		expect(await charged(true)).toEqual([1, PATH_NODE_CHARS]);
+
+		// DROPPED: with no export base (the default installation) the leaf has no URL and
+		// keeps no atom; what it read is still charged and still reported (RDA-1661)
+		const dropped: unknown[] = [];
+		mock.module('../../src/config/config.ts', () => ({
+			...REAL_CONFIG_MODULE,
+			config: { ...config, media: { ...config.media, exportBase: undefined } },
+		}));
+		try {
+			expect(await charged(true, dropped)).toEqual([0, PATH_NODE_CHARS]);
+		} finally {
+			mock.module('../../src/config/config.ts', () => REAL_CONFIG_MODULE);
+		}
+		expect(dropped).toEqual([
+			{
+				sectionTipo: ZZBIB_MEDIA_SECTION,
+				sectionId: ZZBIB_MEDIA_ID,
+				componentTipo: ZZBIB_IMAGE,
+			},
+		]);
+	});
+
+	test('K2 RCZ-129 a repeated media read is charged once, and finding it does not cost the list', () => {
+		/** `count` distinct addresses, each read twice; every look at an address is counted. */
+		const captureOf = (count: number) => {
+			let looks = 0;
+			const run = createExportRun();
+			run.captureMedia = true;
+			const tally = openRecordTally('1', 1_000_000_000);
+			run.atoms.recordTally = tally;
+			const capture = atomsTest.mediaCapture(run, {});
+			if (capture === null) throw new Error('the run does not capture');
+			for (const id of [...Array(count).keys(), ...Array(count).keys()]) {
+				capture.opts.onMediaRead?.({
+					get sectionTipo() {
+						looks++;
+						return ZZBIB_MEDIA_SECTION;
+					},
+					sectionId: id,
+					componentTipo: ZZBIB_IMAGE,
+				});
+			}
+			expect(capture.media).toHaveLength(count);
+			expect(tally.chars).toBe(count * PATH_NODE_CHARS);
+			return looks;
+		};
+		const looks = captureOf(100);
+		expect(looks).toBeGreaterThan(0);
+		// four times the addresses, four times the looks (a scan of the list: sixteen)
+		expect(captureOf(400)).toBe(looks * 4);
 	});
 });
 
@@ -429,6 +528,65 @@ describe('RCY-049: the run shape is read once, and only that is recorded', () =>
 		const lines = await linesOf(exportOptions('grid_value', [TITLE_DDO], { fill_the_gaps: null }));
 		if (!Array.isArray(lines)) throw new Error(`unexpected refusal ${JSON.stringify(lines)}`);
 		expect(lines[0]?.fill_the_gaps).toBe(true);
+	});
+});
+
+describe('RDA-267: a streamed export is not cut by the request work budget', () => {
+	test('L the lines are produced outside it; the opening is charged to it', async () => {
+		const budget = new RequestBudget(200);
+		const stream = await runWithRequestBudget(budget, async () => {
+			const grid = await openExportGrid(
+				{
+					principal,
+					options: exportOptions('value', [TITLE_DDO]),
+					applicationLang: config.menu.applicationLang,
+				},
+				{},
+			);
+			async function* charging(): AsyncGenerator<Record<string, unknown>> {
+				for await (const line of grid.lines) {
+					// what one record of a references column costs, many times over
+					chargeRequestBudget(1_000, 'related.inverse_hop');
+					yield line;
+				}
+			}
+			return ndjsonStream(charging());
+		});
+		const body = await runWithRequestBudget(budget, () => new Response(stream).text());
+		const lines = body.trim().split('\n');
+		expect(JSON.parse(lines.at(-1) as string).t).toBe('end');
+		expect(budget.spent, 'FLOOR: the opening was charged').toBeGreaterThan(0);
+	});
+});
+
+describe('RDA-683: a consumer that leaves stops the walk it asked for', () => {
+	test('M an abort inside a heavy record ends it there, and the slot goes back only then', async () => {
+		const copies = Math.ceil(WALK_CHECKPOINT_EVERY / 7) * 4;
+		const ddos = Array.from({ length: copies }, (_, i) => ({ ...TITLE_DDO, label: `c${i}` }));
+		const before = exportSelectionSlots().inUse;
+		const grid = await openExportGrid({
+			principal,
+			options: exportOptions('value', ddos),
+			applicationLang: config.menu.applicationLang,
+		});
+		expect((await grid.lines.next()).value?.t).toBe('meta');
+		let walking = true;
+		const pull = grid.lines.next().finally(() => {
+			walking = false;
+		});
+		const left = grid.lines.return(undefined);
+		const held: number[] = [];
+		while (walking) {
+			held.push(exportSelectionSlots().inUse - before);
+			await new Promise((resolve) => setImmediate(resolve));
+		}
+		// no row of the abandoned record is built ...
+		expect(await pull).toEqual({ done: true, value: undefined });
+		// ... and while it was still being walked, it was still counted
+		expect(held.length, 'FLOOR: the walk was observed').toBeGreaterThan(0);
+		expect(new Set(held)).toEqual(new Set([1]));
+		await left;
+		expect(exportSelectionSlots().inUse).toBe(before);
 	});
 });
 

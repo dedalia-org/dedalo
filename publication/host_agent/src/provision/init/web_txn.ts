@@ -32,7 +32,10 @@
  */
 import { createHash } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
+import { contributionOf, isMapRefusal, parseNginxMap, SEED_CONTRIBUTION } from '../../rules/directives';
+import { canonicalRecord, HOST_MAP_FILE, renderHostMap } from '../../rules/host_map';
 import type { ExecResult } from '../exec_contract';
+import { APACHE_MODULES } from '../exec_contract';
 import type { AgentLayout, WebServer } from '../layout';
 import { MODES } from '../layout';
 import type { LockHandle, LockIo } from '../lock';
@@ -41,10 +44,9 @@ import type { HostLockRef, PathFacts } from '../plan';
 import { judgeAncestors, trustProblem } from '../plan';
 import { nginxMapIncludeRenderer } from '../render/nginx_map_include';
 import { PENDING_FACTS } from '../render/types';
-import { SEED_CONTRIBUTION, contributionOf, isMapRefusal, parseNginxMap } from '../../rules/directives';
-import { HOST_MAP_FILE, canonicalRecord, renderHostMap } from '../../rules/host_map';
 import { INIT_TEMP_SUFFIX } from './host_io';
 import type { InitIo } from './types';
+import { operatorFileText } from './web_edit';
 
 /** act.ts OperatorEditRequest. */
 export interface OperatorEditRequest {
@@ -119,6 +121,8 @@ export interface WebTxnPorts {
   readonly debian: boolean;
   /** The reload poll's wait (production Bun.sleepSync). */
   readonly sleepSync: (ms: number) => void;
+  /** `provision uninstall`: a web server that is stopped is neither reloaded nor started; it reads the file at its next start. */
+  readonly leaveStopped?: boolean;
   /** The instance's layout (nginx_map_seed: the host paths and the provisioned include's bytes). */
   readonly layout: AgentLayout;
 }
@@ -162,6 +166,23 @@ function staysActive(ports: WebTxnPorts): boolean {
   return ports.exec.unitState(ports.web.unit).active;
 }
 
+/**
+ * The modules in the order a2dismod takes them: a module others need (proxy) goes after them, the
+ * reverse of APACHE_MODULES' order. In a2enmod's order Debian refuses it and leaves it enabled.
+ */
+export function modulesToDisable(mods: readonly string[]): string[] {
+  const rank = (mod: string) => (APACHE_MODULES as readonly string[]).indexOf(mod);
+  return [...mods].sort((a, b) => rank(b) - rank(a));
+}
+
+/** Disables again the modules this run enabled (absent before it). Null, or what stayed as it was: a2dismod's exit is never assumed. */
+export function disableModulesAgain(exec: Pick<WebTxnExec, 'disableApacheModules'>, mods: readonly string[]): string | null {
+  if (mods.length === 0) return null;
+  const order = modulesToDisable(mods);
+  const { code } = exec.disableApacheModules(order);
+  return code === 0 ? null : `a2dismod exited ${code}: some of ${order.join(', ')} may still be enabled`;
+}
+
 /** Removes a file this transaction created, through init's one removal door (rename to its init temp). */
 function removeCreated(io: InitIo, path: string): void {
   const temp = join(dirname(path), `.${basename(path)}${INIT_TEMP_SUFFIX}`);
@@ -189,27 +210,28 @@ export function configtestLines(result: { readonly stdout: string; readonly stde
  * relabels); it runs on a failing configtest (then configtest again) and on a unit that dies at the
  * reload (then configtest, restart, confirm). Never throws: the outcome says what happened.
  */
-function testAndReload(ports: WebTxnPorts, restore: () => void, extra: Partial<TxnResult> = {}, onFail: () => void = () => {}): TxnResult {
+function testAndReload(ports: WebTxnPorts, restore: () => void, extra: Partial<TxnResult> = {}, onFail: () => string | null = () => null): TxnResult {
   const first = ports.exec.webConfigtest(ports.web.bin, ports.web.server);
   if (first.code !== 0) {
     restore();
-    onFail();
+    const left = onFail();
     const again = ports.exec.webConfigtest(ports.web.bin, ports.web.server);
     // Failing again with the previous file: the error is not in init's lines (another file, C9 S4 F6).
-    const before = again.code === 0 ? '' : '. The configuration was already broken before this change: the configtest fails with the previous file too, so the error below is not in the lines init added — fix it, then run init again';
+    const before = again.code === 0 ? '' : '. The configuration was already broken before this change: the configtest fails with the previous file too, so the error below is not in the lines Dédalo changed — fix it, then run the same command again';
     return {
       ...extra,
       outcome: 'rolled_back',
-      reason: `the configtest failed with the new file (exit ${first.code}); the previous file was restored (configtest after the restore: exit ${again.code}); nothing was reloaded${before}`,
+      reason: `the configtest failed with the new file (exit ${first.code}); the previous file was restored (configtest after the restore: exit ${again.code}); nothing was reloaded${before}${left === null ? '' : `. ${left}`}`,
       configtestSaid: configtestLines(first),
       exit1: first.code,
       exit2: again.code,
     };
   }
+  if (ports.leaveStopped === true && !ports.exec.unitState(ports.web.unit).active) return { ...extra, outcome: 'done' };
   const reload = ports.exec.reloadUnit(ports.web.unit);
   if (reload.code === 0 && staysActive(ports)) return { ...extra, outcome: 'done' };
   restore();
-  onFail();
+  const left = onFail();
   const test = ports.exec.webConfigtest(ports.web.bin, ports.web.server);
   const restart = ports.exec.restartUnit(ports.web.unit);
   const back = restart.code === 0 && ports.exec.unitState(ports.web.unit).active;
@@ -219,7 +241,7 @@ function testAndReload(ports: WebTxnPorts, restore: () => void, extra: Partial<T
     reason:
       `rolled_back{reload}: ${ports.web.unit} ${reload.code === 0 ? 'was not active after the reload' : `reload exited ${reload.code}`}; ` +
       `the previous file was restored, configtest exited ${test.code}, restart exited ${restart.code}, ` +
-      `${ports.web.unit} is ${back ? 'active again' : 'STILL NOT ACTIVE'}`,
+      `${ports.web.unit} is ${back ? 'active again' : 'STILL NOT ACTIVE'}${left === null ? '' : `; ${left}`}`,
     exit1: reload.code,
     exit2: test.code,
   };
@@ -251,23 +273,24 @@ export function editOperatorFile(request: OperatorEditRequest, ports: WebTxnPort
     let modsEnabled: readonly string[] = [];
     if (request.mods.length > 0) {
       const enabled = ports.exec.enableApacheModules(request.mods);
-      if (enabled.code !== 0) return { outcome: 'failed', reason: `a2enmod exited ${enabled.code}; nothing was written` };
+      if (enabled.code !== 0) {
+        const left = disableModulesAgain(ports.exec, request.mods); // a2enmod takes them one by one: some may be on
+        return { outcome: 'failed', reason: `a2enmod exited ${enabled.code}; nothing was written${left === null ? '' : `; ${left}`}` };
+      }
       modsEnabled = [...request.mods];
     }
     const restore = (): void => {
       ports.io.writeBytesAtomic(request.target, before.bytes, before.mode, before.uid, before.gid);
       relabel(ports, [request.target]);
     };
-    const dismod = (): void => {
-      if (modsEnabled.length > 0) ports.exec.disableApacheModules(modsEnabled);
-    };
+    const dismod = (): string | null => disableModulesAgain(ports.exec, modsEnabled);
     try {
       ports.io.writeBytesAtomic(request.target, request.after, before.mode, before.uid, before.gid);
       relabel(ports, [request.target]);
     } catch (error) {
       restore();
-      dismod();
-      return { outcome: 'failed', reason: `the write failed (${error instanceof Error ? error.message.split('\n')[0] : String(error)}); the previous file was restored` };
+      const left = dismod();
+      return { outcome: 'failed', reason: `the write failed (${error instanceof Error ? error.message.split('\n')[0] : String(error)}); the previous file was restored${left === null ? '' : `; ${left}`}` };
     }
     const result = testAndReload(ports, restore, { modsEnabled }, dismod);
     return result.outcome === 'done' ? result : { ...result, modsEnabled: [] };
@@ -313,29 +336,30 @@ export function hostMapSeedFiles(host: { readonly nginxMapDir: string; readonly 
 }
 
 /**
- * What the hand-map file (`target`, its decoded `text`) holds once seeded — ONE spelling for act
+ * What the hand-map file (`target`, its `before` bytes) holds once seeded — ONE spelling for act
  * (journaled as afterSha, RCZ-184) and the transaction (written): a stand-alone file goes (null)
  * unless it sat at the provisioned include's path (then the include's body); a mixed file keeps
- * every line but the hand map's (handMapLines).
+ * every line but the hand map's (handMapLines), byte for byte (operatorFileText).
  */
-export function seedAfter(text: string, target: string, standalone: boolean, layout: AgentLayout): { text: string | null } | { why: string } {
+export function seedAfter(before: Uint8Array, target: string, standalone: boolean, layout: AgentLayout): { bytes: Uint8Array | null } | { why: string } {
   const include = layout.host.nginxMapInclude;
   if (standalone) {
-    if (target !== include) return { text: null };
+    if (target !== include) return { bytes: null };
     const artifact = nginxMapIncludeRenderer.render(layout, PENDING_FACTS)[0];
-    return artifact === undefined ? { why: 'the provisioned include could not be rendered' } : { text: artifact.body };
+    return artifact === undefined ? { why: 'the provisioned include could not be rendered' } : { bytes: new TextEncoder().encode(artifact.body) };
   }
+  const { text, encode } = operatorFileText(before);
   const found = handMapLines(text);
   if ('why' in found) return { why: `the hand map was not recognised: ${found.why}` };
   const drop = new Set(found.lines);
-  return { text: text.split('\n').filter((_, index) => !drop.has(index)).join('\n') };
+  return { bytes: encode(text.split('\n').filter((_, index) => !drop.has(index)).join('\n')) };
 }
 
 /** seedAfter's sha (null: the file goes), or why the file cannot be seeded. */
-export function seedAfterSha(text: string, target: string, standalone: boolean, layout: AgentLayout): { sha: string | null } | { why: string } {
-  const after = seedAfter(text, target, standalone, layout);
+export function seedAfterSha(before: Uint8Array, target: string, standalone: boolean, layout: AgentLayout): { sha: string | null } | { why: string } {
+  const after = seedAfter(before, target, standalone, layout);
   if ('why' in after) return after;
-  return { sha: after.text === null ? null : sha256(after.text) };
+  return { sha: after.bytes === null ? null : sha256(after.bytes) };
 }
 
 /**
@@ -365,7 +389,7 @@ export function seedNginxMap(request: MapSeedRequest, ports: WebTxnPorts): TxnRe
     if (present.length > 0) return { outcome: 'failed', reason: `the host map is already there (${present.join(', ')}): it is never seeded over; take the hand map out by hand, then re-run` };
     const before = ports.io.readOperatorFile(request.target);
     if (before.sha !== request.beforeSha) return { outcome: 'failed', reason: 'changed since shown; re-run' };
-    const text = new TextDecoder().decode(before.bytes);
+    const { text } = operatorFileText(before.bytes);
     const found = handMapLines(text);
     if ('why' in found) return { outcome: 'failed', reason: `the hand map was not recognised: ${found.why}` };
     const all = text.split('\n');
@@ -379,9 +403,9 @@ export function seedNginxMap(request: MapSeedRequest, ports: WebTxnPorts): TxnRe
     const includeArtifact = nginxMapIncludeRenderer.render(ports.layout, PENDING_FACTS)[0];
     if (includeArtifact === undefined) return { outcome: 'failed', reason: 'the provisioned include could not be rendered' };
     const encoder = new TextEncoder();
-    const after = seedAfter(text, request.target, request.standalone, ports.layout);
+    const after = seedAfter(before.bytes, request.target, request.standalone, ports.layout);
     if ('why' in after) return { outcome: 'failed', reason: after.why };
-    if (request.afterSha !== undefined && (after.text === null ? null : sha256(after.text)) !== request.afterSha) {
+    if (request.afterSha !== undefined && (after.bytes === null ? null : sha256(after.bytes)) !== request.afterSha) {
       return { outcome: 'failed', reason: 'the bytes to write are not the ones journaled; nothing was written, re-run' };
     }
 
@@ -406,8 +430,8 @@ export function seedNginxMap(request: MapSeedRequest, ports: WebTxnPorts): TxnRe
       // The hand map goes: a stand-alone file entirely, a mixed one only its blocks.
       if (request.standalone) {
         if (request.target !== include) removeCreated(ports.io, request.target);
-      } else if (after.text !== null) {
-        ports.io.writeBytesAtomic(request.target, encoder.encode(after.text), before.mode, before.uid, before.gid);
+      } else if (after.bytes !== null) {
+        ports.io.writeBytesAtomic(request.target, after.bytes, before.mode, before.uid, before.gid);
       }
       // The provisioned include, when absent now (or when the hand map sat at its very path).
       if (request.seeded.includes(include) || request.target === include) {

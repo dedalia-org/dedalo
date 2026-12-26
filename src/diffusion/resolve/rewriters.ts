@@ -26,7 +26,9 @@
  */
 
 import { DedaloError } from '../../core/errors/index.ts';
-import type { MetaValueIR } from '../parsers/types.ts';
+import { toItems } from '../parsers/item_bridge.ts';
+import { sharedReadPath } from '../parsers/record_rows.ts';
+import type { MetaValueIR, ValueMeta } from '../parsers/types.ts';
 import type { ResolvedLink, ValueIR } from './record_ir.ts';
 import type { ExtraStepFn } from './transform.ts';
 
@@ -64,6 +66,12 @@ function termIdOfLink(link: ResolvedLink): string | null {
 /** The chain links of an atom (non-chain atoms carry none). */
 function linksOf(atom: MetaValueIR): ResolvedLink[] {
 	return atom.kind === 'chain' ? atom.links : [];
+}
+
+/** The provenance of ONE value composed from several: the first one's, read where they all were. */
+function composedMetaOf(values: MetaValueIR[]): ValueMeta | undefined {
+	const meta = values[0]?.meta;
+	return meta === undefined ? undefined : { ...meta, ...sharedReadPath(toItems(values)) };
 }
 
 /** Rebuild a chain atom with transformed links, dropping emptied atoms. */
@@ -115,7 +123,9 @@ function spliceChain(links: ResolvedLink[], args: number[]): ResolvedLink[] {
 	if (links.length === 0) return links;
 	const self = links[0] as ResolvedLink;
 	const parents = links.slice(1);
-	const start = args[0] ?? 0;
+	const offset = args[0] ?? 0;
+	// a negative offset counts from the end (PHP) — resolved before the length is measured from it
+	const start = offset < 0 ? Math.max(parents.length + offset, 0) : offset;
 	if (args.length === 1) {
 		parents.splice(start);
 	} else {
@@ -126,19 +136,25 @@ function spliceChain(links: ResolvedLink[], args: number[]): ResolvedLink[] {
 	return [self, ...parents];
 }
 
-/** PHP array_slice semantics (oracle slice_array :866-878). */
-function sliceArray(links: ResolvedLink[], args: number[]): ResolvedLink[] {
-	const startArg = args[0] ?? 0;
-	const lengthArg = args.length > 1 ? args[1] : undefined;
-	const start = startArg < 0 ? Math.max(links.length + startArg, 0) : startArg;
-	let end = links.length;
-	if (lengthArg !== undefined && lengthArg !== null) {
-		end = lengthArg < 0 ? links.length + lengthArg : start + lengthArg;
+/**
+ * PHP array_slice — THE one reading of an ontology-written (offset, length) pair: a parents parser's
+ * slice (oracle slice_array :866-878) and a ddo's `data_slice` (RDA-434: the ddo path had its own,
+ * where a negative length, or a negative offset with a length, selected nothing).
+ */
+export function phpArraySlice<T>(list: readonly T[], offset: number, length?: number | null): T[] {
+	const start = offset < 0 ? Math.max(list.length + offset, 0) : offset;
+	let end = list.length;
+	if (length !== undefined && length !== null) {
+		end = length < 0 ? list.length + length : start + length;
 	}
-	return links.slice(start, Math.max(start, end));
+	return list.slice(start, Math.max(start, end));
 }
 
-/** The unified filter pass the parents fn applies per chain (oracle order). */
+function sliceArray(links: ResolvedLink[], args: number[]): ResolvedLink[] {
+	return phpArraySlice(links, args[0] ?? 0, args[1]);
+}
+
+/** The unified filter pass the parents fn applies per chain (oracle order). Exported for its gate. */
 function applyChainFilters(
 	links: ResolvedLink[],
 	options: Record<string, unknown>,
@@ -304,7 +320,7 @@ function parentsFn(env: RewriterEnv): ExtraStepFn {
 			}
 		}
 
-		const first = values[0] as MetaValueIR;
+		const meta = composedMetaOf(values);
 		const result: MetaValueIR[] = [];
 		for (const [lang, chains] of langNodes) {
 			const chainStrings = chains
@@ -327,7 +343,7 @@ function parentsFn(env: RewriterEnv): ExtraStepFn {
 				typeof finalValue === 'string'
 					? { kind: 'scalar', value: finalValue, lang: atomLang }
 					: { kind: 'json', value: finalValue, lang: atomLang };
-			if (first.meta) atom.meta = first.meta;
+			if (meta) atom.meta = meta;
 			result.push(atom);
 		}
 		return result;
@@ -355,6 +371,88 @@ type LinkExtras = Pick<
 	| 'fromComponentTopTipo'
 >;
 
+/** Set `key` only when the link carries it: an absent member stays out of the locator. */
+function putPresent(locator: Record<string, unknown>, key: string, value: unknown): void {
+	if (value != null) locator[key] = value;
+}
+
+/** v6 published ids and tags in the DB driver's string form; an absent one stays absent. */
+function textOrAbsent(value: unknown): string | null {
+	return value == null ? null : String(value);
+}
+
+/**
+ * component_common::get_dato through diffusion_sql::resolve_component_value: the STORED
+ * locator, republished as-is. v6 key order, `id` dropped (a v7 per-item counter that never
+ * existed in the v6 payload) and section_id back to its published STRING form
+ * (WC-2026-08-10 made it int-canonical in storage only). Emitting only the address half
+ * published `[null]`.
+ */
+function storedLocator(link: ResolvedLink & LinkExtras): Record<string, unknown> {
+	// Gated on the edge extras actually being present, so a PLAIN stored locator — the
+	// text_area reference lists (abstract_references, body_references) that share this
+	// projection and already match — keeps its shorter shape and key order untouched.
+	const isIndexEdge =
+		link.componentTipo != null ||
+		link.sectionTopId != null ||
+		link.sectionTopTipo != null ||
+		link.fromComponentTopTipo != null;
+	if (isIndexEdge) return storedIndexEdge(link);
+	const locator: Record<string, unknown> = {};
+	putPresent(locator, 'type', link.type);
+	putPresent(locator, 'tag_id', textOrAbsent(link.tagId));
+	putPresent(locator, 'tag_type', link.tagType);
+	locator.section_id = String(link.sectionId);
+	locator.section_tipo = String(link.sectionTipo);
+	putPresent(locator, 'from_component_tipo', link.fromComponentTipo);
+	return locator;
+}
+
+/**
+ * A dd96 INDEX EDGE stored on a relation_index component carries the whole edge, and
+ * get_dato() republishes all nine keys in the order they were STORED — which is NOT the
+ * index_meta construction order (indexMetaLocator): section_tipo precedes section_id,
+ * tag_id follows component_tipo, and the two from_* keys are reversed. Emitting only the
+ * address half dropped component_tipo, section_top_id, section_top_tipo and
+ * from_component_top_tipo from games.indexations_related on every populated row.
+ */
+function storedIndexEdge(link: ResolvedLink & LinkExtras): Record<string, unknown> {
+	const locator: Record<string, unknown> = {};
+	putPresent(locator, 'type', link.type);
+	locator.section_tipo = String(link.sectionTipo);
+	locator.section_id = String(link.sectionId);
+	putPresent(locator, 'component_tipo', link.componentTipo);
+	putPresent(locator, 'tag_id', textOrAbsent(link.tagId));
+	putPresent(locator, 'section_top_id', textOrAbsent(link.sectionTopId));
+	putPresent(locator, 'section_top_tipo', link.sectionTopTipo);
+	putPresent(locator, 'from_component_top_tipo', link.fromComponentTopTipo);
+	putPresent(locator, 'from_component_tipo', link.fromComponentTipo);
+	return locator;
+}
+
+/**
+ * v6 component_relation_index key order preserved exactly: type, tag_id, section_id,
+ * section_tipo, component_tipo, section_top_id, section_top_tipo, from_component_tipo,
+ * from_component_top_tipo. Scalars stay STRINGS: v6 published the DB-driver string form
+ * and already-published consumers read them as strings.
+ */
+function indexMetaLocator(
+	link: ResolvedLink & LinkExtras,
+	indexFromComponentTipo: string | null,
+): Record<string, unknown> {
+	const locator: Record<string, unknown> = {};
+	putPresent(locator, 'type', link.type);
+	putPresent(locator, 'tag_id', textOrAbsent(link.tagId));
+	locator.section_id = String(link.sectionId);
+	locator.section_tipo = String(link.sectionTipo);
+	putPresent(locator, 'component_tipo', link.componentTipo);
+	putPresent(locator, 'section_top_id', textOrAbsent(link.sectionTopId));
+	putPresent(locator, 'section_top_tipo', link.sectionTopTipo);
+	putPresent(locator, 'from_component_tipo', link.fromComponentTipo ?? indexFromComponentTipo);
+	putPresent(locator, 'from_component_top_tipo', link.fromComponentTopTipo);
+	return locator;
+}
+
 function getLocatorFn(): ExtraStepFn {
 	return (values, options) => {
 		// EMPTY DECLARED LABEL LIST — an OPTION, not a new fn: the registry is
@@ -374,87 +472,8 @@ function getLocatorFn(): ExtraStepFn {
 				.filter((link) => link.sectionTipo != null || link.sectionId != null)
 				.map((link) => {
 					const extras = link as ResolvedLink & LinkExtras;
-					if (options.v6_raw_dato === true) {
-						// component_common::get_dato through diffusion_sql::resolve_component_value:
-						// the STORED locator, republished as-is. v6 key order, `id` dropped (a v7
-						// per-item counter that never existed in the v6 payload) and section_id back
-						// to its published STRING form (WC-2026-08-10 made it int-canonical in
-						// storage only). Emitting only the address half published `[null]`.
-						const locator: Record<string, unknown> = {};
-						// A dd96 INDEX EDGE stored on a relation_index component carries the
-						// whole edge, and get_dato() republishes all nine keys in the order
-						// they were STORED — which is NOT the index_meta construction order
-						// below (section_tipo precedes section_id, tag_id follows
-						// component_tipo, and the two from_* keys are reversed). Emitting
-						// only the address half dropped component_tipo, section_top_id,
-						// section_top_tipo and from_component_top_tipo from
-						// games.indexations_related on every populated row.
-						//
-						// Gated on the edge extras actually being present, so a PLAIN stored
-						// locator — the text_area reference lists (abstract_references,
-						// body_references) that share this projection and already match —
-						// keeps its shorter shape and key order untouched.
-						const isIndexEdge =
-							extras.componentTipo != null ||
-							extras.sectionTopId != null ||
-							extras.sectionTopTipo != null ||
-							extras.fromComponentTopTipo != null;
-						if (isIndexEdge) {
-							if (extras.type != null) locator.type = extras.type;
-							locator.section_tipo = String(link.sectionTipo);
-							locator.section_id = String(link.sectionId);
-							if (extras.componentTipo != null) locator.component_tipo = extras.componentTipo;
-							if (extras.tagId != null) locator.tag_id = String(extras.tagId);
-							if (extras.sectionTopId != null) {
-								locator.section_top_id = String(extras.sectionTopId);
-							}
-							if (extras.sectionTopTipo != null) {
-								locator.section_top_tipo = extras.sectionTopTipo;
-							}
-							if (extras.fromComponentTopTipo != null) {
-								locator.from_component_top_tipo = extras.fromComponentTopTipo;
-							}
-							if (link.fromComponentTipo != null) {
-								locator.from_component_tipo = link.fromComponentTipo;
-							}
-							return locator;
-						}
-						if (extras.type != null) locator.type = extras.type;
-						if (extras.tagId != null) locator.tag_id = String(extras.tagId);
-						if (extras.tagType != null) locator.tag_type = extras.tagType;
-						locator.section_id = String(link.sectionId);
-						locator.section_tipo = String(link.sectionTipo);
-						if (link.fromComponentTipo != null) {
-							locator.from_component_tipo = link.fromComponentTipo;
-						}
-						return locator;
-					}
-					if (indexMeta) {
-						// v6 component_relation_index key order preserved exactly:
-						// type, tag_id, section_id, section_tipo, component_tipo,
-						// section_top_id, section_top_tipo, from_component_tipo,
-						// from_component_top_tipo. Scalars stay STRINGS: v6 published
-						// the DB-driver string form and already-published consumers
-						// read them as strings.
-						const locator: Record<string, unknown> = {};
-						if (extras.type != null) locator.type = extras.type;
-						if (extras.tagId != null) locator.tag_id = String(extras.tagId);
-						locator.section_id = String(link.sectionId);
-						locator.section_tipo = String(link.sectionTipo);
-						if (extras.componentTipo != null) locator.component_tipo = extras.componentTipo;
-						if (extras.sectionTopId != null) {
-							locator.section_top_id = String(extras.sectionTopId);
-						}
-						if (extras.sectionTopTipo != null) {
-							locator.section_top_tipo = extras.sectionTopTipo;
-						}
-						const fromTipo = link.fromComponentTipo ?? indexFromComponentTipo;
-						if (fromTipo != null) locator.from_component_tipo = fromTipo;
-						if (extras.fromComponentTopTipo != null) {
-							locator.from_component_top_tipo = extras.fromComponentTopTipo;
-						}
-						return locator;
-					}
+					if (options.v6_raw_dato === true) return storedLocator(extras);
+					if (indexMeta) return indexMetaLocator(extras, indexFromComponentTipo);
 					const locator: Record<string, unknown> = {
 						section_tipo: String(link.sectionTipo),
 						section_id: String(link.sectionId),
@@ -559,7 +578,7 @@ function emptyLabelJoin(values: MetaValueIR[], options: Record<string, unknown>)
 		const joined = new Array(count).fill('').join(separator);
 		// '' (a single locator) is v6's empty_value → the column publishes NULL.
 		if (joined === '') return [];
-		return [{ kind: 'scalar', value: joined, lang: null, meta: values[0]?.meta ?? {} }];
+		return [{ kind: 'scalar', value: joined, lang: null, meta: composedMetaOf(values) ?? {} }];
 	}
 }
 
@@ -616,3 +635,6 @@ export function buildRewriterFns(env: RewriterEnv): ReadonlyMap<string, ExtraSte
 		],
 	]);
 }
+
+/** Reached by the gates only (engineering/CONVENTIONS.md §3). */
+export const __test = { applyChainFilters };

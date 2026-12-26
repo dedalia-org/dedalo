@@ -110,6 +110,13 @@ import {
 	hostEngineGroupPorts,
 } from '../../publication_host/engine_group.ts';
 import {
+	forgetHostRounds,
+	type HostRound,
+	type HostRoundKind,
+	hostRoundOf,
+	runHostRound,
+} from '../../publication_host/host_rounds.ts';
+import {
 	attachProbe,
 	type HostPanelRow,
 	type HostStatusInput,
@@ -149,13 +156,8 @@ import type {
 	ExpectedRulesOutcome,
 	NginxMapPanel,
 } from '../../publication_host/rules.ts';
-import {
-	forgetRulesRound,
-	type RulesRound,
-	rulesRoundOf,
-	runRulesRound,
-} from '../../publication_host/rules_round.ts';
 import type { HostRuntime } from '../../publication_host/runtime.ts';
+import { pairingKey } from '../../publication_host/same_pairing.ts';
 // BY NAME, never a namespace: publication_host_door_tripwire allows only the door to load
 // the TLS material (readHostTls); a namespace / whole-module import() would count as one.
 import {
@@ -195,7 +197,9 @@ export type ServedHostRow = Omit<HostPanelRow, 'address_label'> & {
 	qualities?: string[] | null;
 	probe?: ProbePaths;
 	/** Root only: the last apply_rules of this process, still running or ended (null: none since boot). */
-	rules_apply?: RulesRound | null;
+	rules_apply?: HostRound | null;
+	/** Root only: the last rollback_api of this process, read the same way. */
+	rollback?: HostRound | null;
 };
 
 /** A row's public API addresses, and where their paths come from. */
@@ -228,6 +232,7 @@ export interface PublicationHostsDeps {
 		name: string,
 		api: ApiName,
 		actor: string,
+		from: string | null,
 	): Promise<{ from: string; to: string }>;
 	/** rules.map: this instance's contribution to the host-wide nginx http{} map. */
 	hostApplyRulesMap(name: string, req: RulesMapInput, actor: string): Promise<RulesMapApplied>;
@@ -252,7 +257,9 @@ export interface PublicationHostsDeps {
 	 */
 	workMarkerStore(): Promise<WorkMarkerStore>;
 	/** THE one runtime read of a get_value (phase 4): a corrupt file → runtime_invalid. */
-	loadPanelRuntime(): Promise<PanelRuntime>;
+	loadPanelRuntime(names: readonly string[]): Promise<PanelRuntime>;
+	/** Drop what was observed of a host just removed: null, or the sentence naming the file left. */
+	forgetHostRuntime(name: string): Promise<string | null>;
 	/** The last round's lockstep verdict vs each row — never hashes the tree. */
 	buildApiLockstepPanel(
 		rows: readonly Pick<HostPanelRow, 'name' | 'pairing_proved' | 'apis' | 'served_apis'>[],
@@ -302,6 +309,8 @@ export async function loadDefaultDeps(): Promise<PublicationHostsDeps> {
 	const { DEDALO_DATA_VERSION, formatVersion } = await import('../../update/version.ts');
 	const lockstep = await import('../../publication_host/api_reconcile.ts');
 	const { loadPanelRuntime } = await import('../../publication_host/panel_runtime.ts');
+	// lazy:cold loaded when an operator opens the hosts panel, never at boot
+	const { forgetHostRuntime, loadRuntime } = await import('../../publication_host/runtime.ts');
 	const { config } = await import('../../../config/config.ts');
 	// This widget reads the pin through code_restore.ts `bunPinOf` (the update panel's
 	// restore-point reader), never its own parse. Other `.bun-version` readers exist
@@ -333,7 +342,8 @@ export async function loadDefaultDeps(): Promise<PublicationHostsDeps> {
 		engineVersion: () => formatVersion(DEDALO_DATA_VERSION),
 		bunPin: () => bunPinOf(projectRoot),
 		workMarkerStore: () => protection.markerStoreFacts(),
-		loadPanelRuntime: () => loadPanelRuntime(),
+		loadPanelRuntime: (names) => loadPanelRuntime(() => loadRuntime(names)),
+		forgetHostRuntime,
 		buildApiLockstepPanel: lockstep.buildApiLockstepPanel,
 		reconcilePublicationApis: (opts) => lockstep.reconcilePublicationApis(opts),
 		pushAnswerWithinMs: () => pushAnswerWithinMs(config.ops.idleTimeoutSeconds),
@@ -379,7 +389,7 @@ export const PUSH_ANSWER_CAP_MS = 60_000;
 /**
  * push_apis's bounded wait: half the server's idle timeout (SERVER_IDLE_TIMEOUT_S, at most
  * 255 s — Bun cuts a silent connection there), never above PUSH_ANSWER_CAP_MS. A first push
- * of a release can build the v2 deps (up to 10 min) and stream to every host (up to 15 min
+ * of a release can build the v2 deps (up to 10 min) and stream to every host (up to 25 min
  * per install): that round outlives any request, so it is answered `running` and finishes
  * detached — its outcome lands in the runtime file each row's last push reads.
  */
@@ -579,7 +589,8 @@ function servedRow(
 			public_api: publicApi,
 			qualities: record.qualities,
 			probe: record.probe,
-			rules_apply: rulesRoundOf(record.name),
+			rules_apply: hostRoundOf('apply_rules', record),
+			rollback: hostRoundOf('rollback_api', record),
 		};
 	const { address_label: _topology, ...reduced } = row;
 	return { ...reduced, nginx_map: reducedMap(nginxMap), public_api: publicApi };
@@ -684,7 +695,9 @@ export async function publicationHostsValue(
 	// `runtime_invalid`, never a 500. Fixed decorator order for phases 5/6:
 	// rows → withMediaCopyCheck → attachProbe, each taking panelRuntime.runtime; then
 	// api_lockstep from the final rows (the last round's verdict — never a tree hash).
-	const panelRuntime = await deps.loadPanelRuntime();
+	const panelRuntime = await deps.loadPanelRuntime(
+		read.ok ? read.file.hosts.map((host) => host.name) : [],
+	);
 	const common = {
 		registry_path: isRoot ? deps.registryPath() : null,
 		engine_qualities: deps.engineQualities(),
@@ -1030,27 +1043,61 @@ async function pushMap(
  * same profile over their media root (rules.ts rulesRootFor). A reported hash other
  * than the one sent is a failure, never an OK. BOUNDED ANSWER like push_apis: root's oneshots
  * may take minutes on a busy host, so a round still going after `pushAnswerWithinMs` answers
- * `running` and finishes detached; its outcome is the row's `rules_apply` (rules_round.ts).
+ * `running` and finishes detached; its outcome is the row's `rules_apply` (host_rounds.ts).
  */
 const applyRulesAction: BoundAction = async (options, principal, loadDeps) => {
 	requireDoorSuperuser('publication_hosts.apply_rules', principal);
 	const name = hostName(options);
 	const deps = await loadDeps();
 	const record = requireHost(deps, name);
-	const round = runRulesRound(name, () => applyRulesRound(deps, record, principal));
+	return answerWithin(deps, 'apply_rules', record, principal, () =>
+		applyRulesRound(deps, record, principal),
+	);
+};
+
+/** What `running` says of each round: what it waits for, and what a second one meets. */
+const ROUND_RUNNING: Readonly<Record<HostRoundKind, (name: string, waited: string) => string>> = {
+	apply_rules: (name, waited) =>
+		`Applying the media rules on '${name}' is still running after ${waited}: the host waits for its web server. This panel shows the outcome when it ends. A second apply is refused until then.`,
+	rollback_api: (name, waited) =>
+		`The API rollback on '${name}' is still running after ${waited}: the host tries the previous release on the side, then restarts the API and checks it. This panel shows the outcome when it ends. A second rollback is refused until then.`,
+};
+
+/** Run one host round; past `pushAnswerWithinMs` answer `running` and let it finish detached. */
+async function answerWithin(
+	deps: PublicationHostsDeps,
+	kind: HostRoundKind,
+	record: PublicationHostRecord,
+	principal: Principal,
+	work: () => Promise<WidgetResponse>,
+): Promise<WidgetResponse> {
+	const name = record.name;
+	const round = runHostRound(kind, record, work);
 	const waitMs = deps.pushAnswerWithinMs();
 	const answer = await settledWithin(round, waitMs);
 	if (answer !== STILL_RUNNING) return answer;
 	void round.catch((error) =>
-		reportDegraded('publication_hosts', 'apply_rules_detached', error, { host: name }),
+		reportDegraded('publication_hosts', `${kind}_detached`, error, { host: name }),
 	);
-	logMutation('apply_rules', name, principal, 'running');
+	logMutation(kind, name, principal, 'running');
 	return {
 		data: null,
-		msg: `Applying the media rules on '${name}' is still running after ${Math.round(waitMs / 1000)} s: the host waits for its web server. This panel shows the outcome when it ends. A second apply is refused until then.`,
-		extend: { probe: null, running: true },
+		msg: ROUND_RUNNING[kind](name, `${Math.round(waitMs / 1000)} s`),
+		extend: { ...(kind === 'apply_rules' ? { probe: null } : {}), running: true },
 	};
-};
+}
+
+/**
+ * The host still holds the pairing this round read its facts from. Rules rendered from one
+ * machine's status are never sent to another paired under its name meanwhile (RDA-836).
+ */
+function assertStillPaired(deps: PublicationHostsDeps, record: PublicationHostRecord): void {
+	if (pairingKey(requireHost(deps, record.name)) === pairingKey(record)) return;
+	refuseAction(
+		`Error. Host '${record.name}' was paired with another agent while this ran, so nothing more was sent. Reload the panel and run it again.`,
+		{ host: record.name },
+	);
+}
 
 /** The apply itself, whatever it takes: every refusal and failure below ends the round. */
 async function applyRulesRound(
@@ -1067,9 +1114,11 @@ async function applyRulesRound(
 		);
 	}
 	const rules = renderRules(deps, record, status);
+	assertStillPaired(deps, record);
 	const map = await applyMapStep(deps, name, status, actorFor(principal));
 	if (map.state === 'pushed') logMutation('apply_rules_map', name, principal, `hash=${map.hash}`);
 	const request = { server: rules.server, text: rules.text, hash: rules.hash };
+	assertStillPaired(deps, record);
 	const applied = await deps.hostApplyRules(name, request, actorFor(principal));
 	if (applied.hash !== rules.hash) {
 		// agent prose is log-only (E7): the raw value goes to the log, never into the sentence
@@ -1243,27 +1292,55 @@ const probeAction: BoundAction = async (options, principal, loadDeps) => {
 	};
 };
 
-/** rollback_api: swap the API's `current` back on the agent. */
+/**
+ * rollback_api: swap the API's `current` back on the agent. `from` is the release the panel showed
+ * as current: a swap is a toggle, so a retry of one that did succeed is refused by the agent
+ * instead of putting back the release just left (RDA-838). BOUNDED ANSWER like apply_rules.
+ */
 const rollbackApiAction: BoundAction = async (options, principal, loadDeps) => {
 	requireDoorSuperuser('publication_hosts.rollback_api', principal);
 	const name = hostName(options);
 	const api = apiName(options);
+	const seen = seenRelease(options);
 	const deps = await loadDeps();
-	requireHost(deps, name);
-	const swap = await deps.hostRollbackRelease(name, api, actorFor(principal));
+	const record = requireHost(deps, name);
+	return answerWithin(deps, 'rollback_api', record, principal, () =>
+		rollbackRound(deps, name, api, seen, principal),
+	);
+};
+
+/** The release the operator saw serving, or null from a caller that names none. */
+function seenRelease(options: Record<string, unknown>): string | null {
+	const from = options.from ?? null;
+	if (from === null || (typeof from === 'string' && AGENT_RELEASE_ID.test(from))) return from;
+	return refuseAction('Error. Invalid from: it must be a release id');
+}
+
+async function rollbackRound(
+	deps: PublicationHostsDeps,
+	name: string,
+	api: ApiName,
+	seen: string | null,
+	principal: Principal,
+): Promise<WidgetResponse> {
+	const swap = await deps.hostRollbackRelease(name, api, actorFor(principal), seen);
 	const from = releaseIdOrMalformed(swap.from);
 	const to = releaseIdOrMalformed(swap.to);
 	logMutation('rollback_api', name, principal, `api=${api} ${from} -> ${to}`);
 	if (from === 'malformed' || to === 'malformed') {
-		console.warn(
-			`[publication_hosts] rollback_api host=${name} malformed release id from=${JSON.stringify(swap.from)} to=${JSON.stringify(swap.to)}`,
-		);
+		emit({
+			severity: 'warn',
+			subsystem: 'publication_hosts',
+			event: 'rollback_api.malformed_release_id',
+			fields: { host: name, from: JSON.stringify(swap.from), to: JSON.stringify(swap.to) },
+		});
 	}
 	return {
 		data: { host: name, api, from, to },
 		msg: `OK. API ${api} on '${name}' rolled back: ${from} → ${to}.`,
+		extend: { running: false },
 	};
-};
+}
 
 /**
  * set_host_fields: the three operator-editable fields, validated whole before the locked
@@ -1293,7 +1370,8 @@ const setHostFieldsAction: BoundAction = async (options, principal, loadDeps) =>
  * forgetPairing). Secrets before the entry: a failure between them leaves a VISIBLE entry
  * whose `secrets` check is red and which the operator can remove again; the other order
  * would leave an invisible credential on disk that no panel lists. A secrets failure throws
- * inside the lock, so the registry is not written.
+ * inside the lock, so the registry is not written. Last, what was observed of it (the runtime
+ * file, RDA-489): the next host under that name must not inherit it.
  */
 const removeHostAction: BoundAction = async (options, principal, loadDeps) => {
 	requireDoorSuperuser('publication_hosts.remove_host', principal);
@@ -1313,11 +1391,12 @@ const removeHostAction: BoundAction = async (options, principal, loadDeps) => {
 		return next;
 	});
 	deps.forgetPairing(name);
-	forgetRulesRound(name);
+	forgetHostRounds(name);
+	const kept = await deps.forgetHostRuntime(name);
 	logMutation('remove_host', name, principal, 'removed');
 	return {
 		data: { host: name, removed: true },
-		msg: `OK. Host '${name}' removed from this engine (registry entry and credentials). The agent on the publication host is untouched.`,
+		msg: `OK. Host '${name}' removed from this engine (registry entry and credentials). The agent on the publication host is untouched.${kept === null ? '' : ` Note: ${kept}`}`,
 	};
 };
 

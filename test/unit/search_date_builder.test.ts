@@ -338,3 +338,33 @@ describe('builder_date — timestamp bounds: padded, in the date domain, no 19xx
 		).toBe('5874897-01-01');
 	});
 });
+
+// RDA-202: the manual said `range`, `period`, `time` and `date_time` could not be
+// searched, and hid the one mode that cannot.
+describe('the manual names exactly the date modes whose value cannot be searched', () => {
+	test('every documented date_mode is searched by value, but the ones the page excepts', async () => {
+		const page = await Bun.file(
+			new URL('../../docs/core/components/component_date.md', import.meta.url),
+		).text();
+		const options = /^Options: (.+)$/m.exec(page)?.[1] ?? '';
+		const modes = [...options.matchAll(/`([a-z_]+)`/g)].map((match) => match[1] as string);
+		expect(modes.length).toBe(6);
+		const refused = modes.filter((dateMode) => {
+			const value =
+				dateMode === 'period'
+					? { period: { year: 2 } }
+					: { start: { year: 1936, month: 5, day: 2, hour: 10 } };
+			const context = ctx({ table: 'matrix_test', dateMode });
+			try {
+				return buildDateFragment([value], '=', context) === false;
+			} catch (error) {
+				expect(error).toMatchObject({ code: 'engine.uncovered_scope' });
+				return true;
+			}
+		});
+		const excepted = [
+			...page.matchAll(/`([a-z_]+)` is the one mode whose value cannot be searched/g),
+		];
+		expect(excepted.map((match) => match[1] as string)).toEqual(refused);
+	});
+});

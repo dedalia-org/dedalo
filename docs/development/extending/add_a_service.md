@@ -32,14 +32,13 @@ There is **no scaffolder** for services (the CLI generator, `scripts/create_tool
 
 - `core/services/service_upload/` — single-file upload, factory **and** standalone-function consumption, full `init`/`build`/`render` lifecycle.
 - `core/services/service_tmp_section/` — in-memory ephemeral section (`ddo_map` in, collected values out).
-- `core/services/service_time_machine/` — read-only list driven from the caller's record.
 
 The file nomenclature mirrors [components](../../core/components/index.md), and lives in the client tree:
 
 ``` text
 client/dedalo/core/services/
 └── service_myhelper/
-    ├── css/service_myhelper.less     # bundled into page.css
+    ├── css/service_myhelper.less     # imported by core/page/css/main.less
     ├── img/icon.svg                  # optional, square SVG artboard
     └── js/
         ├── service_myhelper.js       # the class: named export `service_myhelper`
@@ -106,7 +105,7 @@ The class delegates DOM construction to `render_*_<service>.js` (and any `view_*
 
 ## 4. Add styles
 
-`core/services/service_myhelper/css/service_myhelper.less`, compiled to `.css` like every other module. Keep the basename equal to the service name. See [CSS / styling guidelines](../../core/system/common.md) and the project LESS conventions.
+`core/services/service_myhelper/css/service_myhelper.less`, not compiled on its own: add its `@import` to `client/dedalo/core/page/css/main.less`, next to the other services, then run `bun run css:build` and commit the compiled CSS with it. Keep the basename equal to the service name. See [CSS architecture](../../core/ui/css_architecture.md).
 
 ## 5. Wire consumption from the caller
 

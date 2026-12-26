@@ -174,6 +174,14 @@ export interface GatedToolActionSpec {
 	/** dd774 level required on the target (1=read, 2=write, 3=admin). Default 2. */
 	minLevel?: number;
 	/**
+	 * Only for 'tipo' (RDA-163): the action may UNDELETE. A whole-record target
+	 * (tipo = section_tipo) whose record has no live row is gated on the section level
+	 * alone — a scope search cannot find a deleted record, so it refused every non-admin —
+	 * and the HANDLER judges the scope on the restored row, in the restore's transaction.
+	 * A live record, and any component target, keep the full gate.
+	 */
+	undelete?: true;
+	/**
 	 * REQUIRED for 'section_list': extract the batch's section targets from the
 	 * request options. Every returned value is gated at `minLevel`; an empty list
 	 * or any invalid entry is a denial (fail-closed). It lives on the spec — not
@@ -376,7 +384,8 @@ export interface ToolServerModule {
 	 * `internal.invariant` (loud), never a silently dropped detail and never a string
 	 * an upstream wrote. A refusal the tool EMBEDS in a payload (a batch's per-item
 	 * error) is not thrown, so it is built with `toolErrorBody(tool, action, error)`
-	 * — never a body builder directly. Absent = the tool declares none. Gate:
+	 * — never a body builder directly, which would log nothing. Absent = the tool
+	 * declares none (it may use `reportIssue`). Gate:
 	 * test/unit/tool_reason_keys_tripwire.test.ts (literals, labels, dead labels,
 	 * declaration, embedder, placeholders, and the real registry). Canon:
 	 * engineering/ERRORS_SPEC.md §9.1.
@@ -448,6 +457,14 @@ export interface ToolServerModule {
 	 * never fatal — a tool never stops the archive from serving.
 	 */
 	onBoot?: () => ToolBootHandle | undefined;
+	/**
+	 * An account lost its access (security/revocation.ts, RDA-915) — framework-called, after
+	 * the write committed: stop what the account left running in a service of the TOOL'S OWN
+	 * (tool_sitebuilder's agent turns) and answer how many. A background job of the engine is
+	 * NOT it: the revocation stops those itself. Called in every process that writes, so it
+	 * may not rely on `onBoot`. A throw is reported and marks the revocation `failed`.
+	 */
+	onAccountRevoked?: (userId: number) => Promise<number>;
 }
 
 /** One tool-served HTTP GET route (see `ToolServerModule.httpRoutes`). */
@@ -502,5 +519,6 @@ export const LIFECYCLE_KEYS: readonly string[] = [
 	'onRegister',
 	'onRemove',
 	'onBoot',
+	'onAccountRevoked',
 	'httpRoutes',
 ];

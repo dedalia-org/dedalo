@@ -46,6 +46,7 @@ import { getComponentModel, getFlatValueFamily } from '../../core/components/reg
 import { mediaTypeOf } from '../../core/concepts/media.ts';
 import type { MatrixRecord } from '../../core/db/matrix.ts';
 import { DedaloError } from '../../core/errors/index.ts';
+import { hasDrawnFeatures } from '../../core/geo/drawn_features.ts';
 import { withoutUnpublishedGeoKeys } from '../../core/geo/geo_entry_keys.ts';
 import { getColumnNameByModel } from '../../core/ontology/resolver.ts';
 import { readComponentItems } from '../../core/resolve/component_data.ts';
@@ -103,19 +104,14 @@ function rawToAtom(raw: unknown, lang: string | null, meta: ValueMeta): MetaValu
 	return atom;
 }
 
-/**
- * Does the item carry hand-drawn geometry? A lib_data layer with at least one
- * feature. An empty lib_data (or layers with no feature) is editor state, not
- * geometry — same predicate as parser_misc.ts geoGeojson (`hasFeatures`).
- */
-function hasDrawnGeometry(stored: Record<string, unknown>): boolean {
-	const libData = stored.lib_data;
-	if (!Array.isArray(libData)) return false;
-	return libData.some((layer) => {
-		const features = (layer as { layer_data?: { features?: unknown } } | null)?.layer_data
-			?.features;
-		return Array.isArray(features) && features.length > 0;
-	});
+/** A stored date; `entryIndex` is the stored position, the order parser_date's `keys` counts in (RDA-880). */
+function dateAtom(item: { value?: unknown }, entryIndex: number, meta: ValueMeta): MetaValueIR {
+	return {
+		kind: 'date',
+		value: item.value ?? item,
+		lang: null,
+		meta: { ...meta, entryIndex },
+	} as MetaValueIR;
 }
 
 /** A usable coordinate pair (0 included; ''/null/absent/unparseable are not). */
@@ -558,7 +554,7 @@ export function defaultPublicationValue(
 				const fabricated =
 					hasPoint(stored) && isStudioDefault(toCoordinate(stored.lat), toCoordinate(stored.lon));
 				if (fabricated) {
-					if (!hasDrawnGeometry(stored)) continue;
+					if (!hasDrawnFeatures(stored.lib_data)) continue;
 					const { lat: _lat, lon: _lon, ...withoutFabricatedView } = value;
 					atoms.push({
 						kind: 'geo',
@@ -568,16 +564,14 @@ export function defaultPublicationValue(
 					} as MetaValueIR);
 					continue;
 				}
-				if (!hasPoint(stored) && !hasDrawnGeometry(stored)) continue;
+				if (!hasPoint(stored) && !hasDrawnFeatures(stored.lib_data)) continue;
 				atoms.push({ kind: 'geo', value, lang: null, meta } as MetaValueIR);
 			}
 			return atoms;
 		}
 
 		case 'component_date': {
-			return items.map(
-				(item) => ({ kind: 'date', value: item.value ?? item, lang: null, meta }) as MetaValueIR,
-			);
+			return items.map((item, entryIndex) => dateAtom(item, entryIndex, meta));
 		}
 
 		case 'component_text_area': {

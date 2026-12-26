@@ -21,11 +21,13 @@
  * asserts what a FRESH resolution produces from sources it wrote itself.
  */
 
-import { describe, test, expect, afterEach } from 'bun:test';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { afterEach, describe, expect, test } from 'bun:test';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { type ConfigSources, parseEnvFile, readCredentials, resolveConfig } from '../src/config';
+import { confinedDriverProblem } from '../src/drivers/confinable';
+import type { DriverId } from '../src/drivers/types';
 import { SCRATCH_ROOT } from './fixtures/instance';
-import { resolveConfig, parseEnvFile, readCredentials, type ConfigSources } from '../src/config';
 
 /** This gate's own scratch corner. Outside every root, so no reset walks over it. */
 const GATE_DIR = join(SCRATCH_ROOT, 'config_gate');
@@ -33,6 +35,35 @@ const ENV_FILE = join(GATE_DIR, 'env');
 const CREDS_DIR = join(GATE_DIR, 'credentials');
 
 afterEach(() => rmSync(GATE_DIR, { recursive: true, force: true }));
+
+/** `fn`'s answer, or null where the configuration was refused. */
+function attempt<T>(fn: () => T): T | null {
+  try {
+    return fn();
+  } catch {
+    return null; // swallow:probe a refusal IS the answer: the value took no effect
+  }
+}
+
+/** A value the daemon takes, for each key whose own default is empty or no text. */
+const SAMPLES: Readonly<Record<string, string>> = {
+  AGENT_IDENTITIES: '{"zzsite":1}',
+  AGENT_PROVIDER_HOSTS: 'provider.example.org',
+  AGENT_SOCKET_DIR: './sockets',
+  AGENT_UNIT_PREFIX: 'zz-agent',
+  ANTHROPIC_API_KEY: 'zz-key',
+  CLAUDE_CODE_BIN: '/usr/bin/true',
+  LISTEN_SOCKET: '/run/zz/site_builder.sock',
+  OPENCODE_BIN: '/usr/bin/true',
+  OPENCODE_ENV: 'OPENAI_API_KEY=zz-key',
+  PI_BIN: '/usr/bin/true',
+  PI_ENV: 'OPENAI_API_KEY=zz-key',
+  PUBLICATION_API_KEY: 'zz-key',
+  PUBLICATION_API_KEY_FILE: ENV_FILE,
+  PUBLICATION_API_PUBLIC_URL: 'https://api.example.org',
+};
+/** Keys that refuse any value, wherever it comes from. */
+const RETIRED_KEYS = ['AGENT_EGRESS_ALLOW', 'AGENT_HOME', 'AGENT_USER', 'SYSTEMD_RUN_BIN'];
 
 /** The smallest env file that resolves — every required key, no credential. */
 function baseEnv(overrides: Record<string, string> = {}): Record<string, string> {
@@ -248,31 +279,34 @@ describe('the ambient environment is an allowlist, not a source', () => {
    * ambiently, alone, with the env file silent about it, and the set that actually takes
    * effect is compared against the three. No list of keys is written in this test — the
    * subject is which of the daemon's OWN keys the daemon honours.
+   *
+   * WHAT IS OFFERED MUST BE SOMETHING (RDA-1751). The reader skips an empty value, and a provider
+   * credential resolves to '' here, so the resolved value alone never offered one. A key without a
+   * usable value of its own has a sample below; each value is first proved good from the env file.
    */
   test('exactly three keys can come from the ambient environment, and they are these', () => {
     writeEnvFile(baseEnv());
     const { config: baseline } = resolveConfig(sources());
 
     const honoured: string[] = [];
+    const unproved: string[] = [];
     for (const key of Object.keys(baseline).sort()) {
-      // The env file says nothing about this key, so the ambient layer is free to fill it.
+      const resolved = (baseline as Record<string, unknown>)[key];
+      const value = SAMPLES[key] ?? (typeof resolved === 'object' ? '' : String(resolved ?? ''));
+      // Offered by the env file it is a value the daemon takes; otherwise the leg below proves nothing.
+      writeEnvFile(baseEnv({ [key]: value }));
+      const fromFile = value === '' ? null : attempt(() => resolveConfig(sources()).report.origin[key]);
+      if (fromFile !== 'env-file') unproved.push(key);
+
+      // The env file says nothing about this key, so the ambient layer is free to fill it. A required
+      // key nothing filled is a refusal: not honoured.
       const values = baseEnv();
       delete values[key];
       writeEnvFile(values);
-
-      // A value that is certain to parse: the one the daemon itself resolved.
-      const ambient = { [key]: String((baseline as Record<string, unknown>)[key]) };
-      try {
-        const { report } = resolveConfig(sources({ ambient }));
-        if (report.origin[key] === 'ambient') honoured.push(key);
-      } catch {
-        // A refusal means the ambient value was NOT used to fill a required key — the key
-        // is not on the allowlist. (An ambient value that WAS consulted and disagreed
-        // would have been a different message, and that case cannot arise here: the file
-        // is silent about the key.)
-      }
+      if (attempt(() => resolveConfig(sources({ ambient: { [key]: value } })).report.origin[key]) === 'ambient') honoured.push(key);
     }
 
+    expect(unproved).toEqual(RETIRED_KEYS);
     expect(honoured).toEqual(['DEDALO_SITE_INSTANCE', 'LOG_LEVEL', 'NODE_ENV']);
   });
 });
@@ -410,4 +444,24 @@ describe('what a provisioned host actually supplies is enough to boot', () => {
     expect(resolved.PUBLICATION_API_KEY).toBe('api-key-from-the-store');
     expect(report.origin.PUBLICATION_API_KEY).toBe('credential');
   });
+});
+
+test('RDA-861: the daemon refuses a wall clock past what a timer holds, and takes the longest one', () => {
+  for (const key of ['SESSION_TURN_TIMEOUT_MS', 'INSTALL_TIMEOUT_MS', 'BUILD_TIMEOUT_MS', 'GIT_TIMEOUT_MS'] as const) {
+    writeEnvFile(baseEnv({ [key]: '2147483648' }));
+    expect(() => resolveConfig(sources())).toThrow('2147483647 ms');
+    writeEnvFile(baseEnv({ [key]: '2147483647' }));
+    expect(resolveConfig(sources()).config[key]).toBe(2_147_483_647);
+  }
+});
+
+/* ────────────────────────────────────────────────────────────────────────────────────
+ * The manual declares only an agent a provisioned host can run
+ * ──────────────────────────────────────────────────────────────────────────────────── */
+
+test('every declaration the cookbook shows names a driver whose turns a provisioned host accepts (RDA-625)', () => {
+  const manual = readFileSync(join(import.meta.dir, '../../../docs/administration/site_builder_cookbook.md'), 'utf8');
+  const shown = [...manual.matchAll(/"driver":\s*"([^"]+)"/g)].map(match => match[1] as DriverId);
+  expect(shown.length).toBeGreaterThan(0);
+  expect(shown.filter(driver => confinedDriverProblem(driver) !== null)).toEqual([]);
 });

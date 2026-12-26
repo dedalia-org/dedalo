@@ -107,7 +107,7 @@ Locator fields:
 - `section_tipo` / `section_id` — point at the target record.
 - `from_component_tipo` — names the component that owns the locator. When the relations engine normalises a locator on save it **forces** this to the owning portal's own `tipo` (cloning the incoming locator first, so observers still see the value they were handed), which is how the section-wide relations bag is partitioned per component.
 - `id` — per-item counter id used for ordering and dataframe pairing.
-- `type_rel` *(optional)* — directionality (uni / bi / multidirectional); see [Directionality](../locator.md#directionality-type_rel).
+- `type_rel` *(optional)* — directionality; the engine writes it only on [component_relation_related](component_relation_related.md) links, never on a portal's. See [Directionality](../locator.md#directionality-type_rel).
 - `tag_id` *(optional)* — present for indexation locators.
 
 `component_portal` is **non-translatable** (`could_be_translatable: false`), so its locators have no `lang`; an instance is built in `lg-nolan`. The *resolved value* is still shown in the application/data language because the target component is instantiated in that language at resolution time.
@@ -142,7 +142,7 @@ Node definition (shape):
 }
 ```
 
-The behaviour of a portal is driven almost entirely by its `properties.source` block, which carries the **request_config** that defines the target section(s) and the columns to `show` / `choose` / `search`. A realistic `properties` block for a "Birth town" portal pointing at one geographic section and showing the term with its ancestor chain:
+The behaviour of a portal is driven almost entirely by its `properties.source` block, which carries the **request_config** that defines the target section(s) and the columns to `show` / `choose` / `search`. The released `properties` of this "Birth town" portal: it links terms of the place thesauri (hierarchy type 2), shows each one's *Term* (`hierarchy25`) with its ancestor chain, and also offers its *Model* (`hierarchy27`) in the picker:
 
 ```json
 {
@@ -150,11 +150,11 @@ The behaviour of a portal is driven almost entirely by its `properties.source` b
         "mode": "autocomplete",
         "request_config": [{
             "sqo": {
-                "section_tipo": [{ "value": ["rsc197"], "source": "section" }]
+                "section_tipo": [{ "value": [2], "source": "hierarchy_types" }]
             },
             "show": {
                 "ddo_map": [{
-                    "tipo": "rsc91",
+                    "tipo": "hierarchy25",
                     "parent": "self",
                     "section_tipo": "self",
                     "value_with_parents": true
@@ -163,10 +163,14 @@ The behaviour of a portal is driven almost entirely by its `properties.source` b
             },
             "choose": {
                 "ddo_map": [{
-                    "tipo": "rsc91",
+                    "tipo": "hierarchy25",
                     "parent": "self",
                     "section_tipo": "self",
                     "value_with_parents": true
+                }, {
+                    "tipo": "hierarchy27",
+                    "parent": "self",
+                    "section_tipo": "self"
                 }],
                 "sqo_config": { "limit": 30 },
                 "fields_separator": " | "
@@ -196,7 +200,7 @@ All properties are optional and live in the ontology node `properties` JSON. Ver
 ### config_relation
 
 - **Values:** an object `{relation_type, relation_type_rel}`.
-- **Effect:** read on instantiation. `relation_type` overrides the locator `type` (default `dd151`); `relation_type_rel` sets directionality (locator `type_rel`). See [Directionality](../locator.md#directionality-type_rel). Also carries `tag_id` config for indexation portals.
+- **Effect:** read on instantiation. `relation_type` overrides the locator `type` (default `dd151`); `relation_type_rel` has no effect on a portal: directionality belongs to [component_relation_related](component_relation_related.md#config_relation). Also carries `tag_id` config for indexation portals.
 
 ### Column order: `sort_by_column` and `order` (per-ddo)
 
@@ -222,7 +226,7 @@ The tipos are real `rsc` nodes of the *People* section (`rsc197`): `rsc85` *Name
 
 - Client: `ui.allow_column_order` → `component_portal.set_view_order`. Server: `orderLocatorsByViewOrder` (`src/core/relations/order_locators.ts`), applied inside `expandPortal` (`src/core/relations/relation_core.ts`). The persisted save is the `sort_by_column` save action, `applySortByColumn` (`src/core/relations/save.ts`), which gates on the resolved column ddo's `sort_by_column === true` and writes the re-ordered array (a Time Machine data change).
 
-**`order: "asc"|"desc"`** (`true` = asc) — the stored array of a portal declaring `order` is **sorted at write time**: the record-write chokepoint applies the key save rules (`applyKeySaveRules`, `src/core/section_record/record_write.ts`) to every write of the key, through the one ordering function `sortByDeclaredOrder` (`order_locators.ts`). **Priority follows the ddo_map declaration order** (first ordered column = primary sort, next = tie-break). Unresolvable (deleted) targets fall to the end, keeping their relative order. The read serves the stored array as stored.
+**`order: "asc"|"desc"`** (`true` = asc) — the stored array of a portal declaring `order` is **sorted at write time**: the record-write chokepoint applies the key save rules (`applyKeySaveRules`, `src/core/section_record/record_write.ts`) to every write of the key, through the one ordering function `sortByDeclaredOrder` (`order_locators.ts`). **Priority follows the ddo_map declaration order** (first ordered column = primary sort, next = tie-break). Unresolvable (deleted) targets fall to the end, keeping their relative order. A translatable column is compared in the installation's main data language (`DEDALO_DATA_LANG_DEFAULT`); a target with no value there is placed by the first other language that has one, so the stored order never depends on who saved. The column must be `sortable`: an `order` on an IRI, a media or information field, or on a portal whose first column is one, is ignored, and the *Reconcile* report names it. The read serves the stored array as stored.
 
 - The declared order is read from the component's resolved edit config (its first `request_config` item); for a `component_alias` it is its target's. The context carries it to the client as `context.declared_order` (`[{tipo, direction}]`, absent when none).
 
@@ -333,7 +337,7 @@ Two consequences follow, and they are the whole contract of the view:
     This removes locators only. The `[index-…]` marks stay in the transcription exactly as they were, orphaned or not. Deleting a tag for real — the marks in every language *plus* its locator — is the text component's job, driven from the editor, not from this list. Say so in any UI you build on top of it.
 
 !!! note "search mode"
-    `search` mode reuses the edit/list render pipeline via `render_search_component_portal.js`: the portal becomes an SQO filter input (autocomplete over the target section, `action: 'resolve_data'`), and the picked locators are carried as the filter source value. Saves are blocked in search mode.
+    `search` mode reuses the edit/list render pipeline via `render_search_component_portal.js`: the portal becomes an SQO filter input (autocomplete over the target section, `action: 'resolve_data'`), and the picked locators are carried as the filter source value. Nothing is saved in search mode.
 
 Modes:
 
@@ -343,7 +347,7 @@ Modes:
 **Full screen.** The tools' full-screen button (`ui.enter_fullscreen`) turns the portal into a full-page panel in every active style, also when it is nested in a table cell: the label on top, the tools as the orange pill beside the exit button (its own full-screen button hidden), and the search box in flow under the rows, its results capped and scrolled. Escape or the exit button restores the portal in place.
 
 **Search results** are a list to choose from: the result columns render read-only even when the caller's `ddo_map` pins a column to `edit` (see [request_config best practices](../request_config.md#best-practices)), and every column of a result starts on the same line. Typing a query is not a data change: it never arms the [unsaved-work guard](../ui/page.md#unsaved-work-guard).
-- **search** — builds the SQO filter input; saves blocked.
+- **search** — builds the SQO filter input; nothing is saved.
 
 ## Rows, drag and drop, and order
 
@@ -543,11 +547,11 @@ With multiple possible target sections, disambiguate by naming the target in the
 
 ## Notes
 
-- **Directionality.** `config_relation.relation_type_rel` (locator `type_rel`) records uni / bi / multidirectional relations. Unidirectional stores the locator only on the originating side; bidirectional / multidirectional also write the inverse locator into the target record so the relation is queryable from both records. A plain link portal leaves `type_rel` unset.
+- **Directionality.** A portal link is stored once, on the record that holds the portal; nothing is written into the target record. The records that point at a target are found on read: [component_inverse](component_inverse.md), the relation list of the inspector. `config_relation.relation_type_rel` is read only by [component_relation_related](component_relation_related.md), where a bidirectional or multidirectional link is also stored once and its inverse is computed; on a portal it changes nothing.
 - **Add semantics (the New button).** `add_new_element` creates a record in the target section (inheriting the host's projects filter, or the default project), appends the link locator, and opens the new record in a modal. Two things in the save response make "the new record" unambiguous: the echoed datum is paged to the **last page** — where the appended locator lives, which is also the page the paginator lands on — and `data.created_section_id` (read with `response_data(api_response).created_section_id`) carries the created `section_id` outright. The client opens that address and only falls back to the last echoed entry when no address arrives. Both are ledgered as WC-081; a page-one echo made a paginated portal (e.g. one configured `sqo.limit: 1`) open the *first* linked record instead.
 - **Remove semantics.** The remove dialog offers two separate operations. **Unlink** (`unlink_record` in `component_portal.js`) saves the portal without the row's locator; the target record stays. **Delete resource and all links** (`delete_linked_record`) deletes the **target** record: it is an ordinary section delete of that record (`delete_mode: 'delete_record'`), so it needs delete permission on the *target* section — permission on the host record is not sufficient — and the server removes the links that pointed at it. No request parameter chooses between the two. Bulk partial-locator removal is `deletePortalLocator` (`src/core/relations/save.ts`, the `dd_component_portal_api.delete_locator` action).
 - **Observers / observables.** Portals are a common observer target: e.g. a numismatic *coins* portal observes a *type* field and recomputes its own data from its external source on change. Wiring lives in the ontology `properties` (`observe` / `observers`), not in the component — see the *Observers and observables* section of the [components index](index.md).
 - **Default tools.** The verified model sample exposes `tool_propagate_component_data` and `tool_time_machine`; the toolbar is assembled from the model + ontology, not hardcoded, and narrows further for `external` portals (tools off).
 - **Permissions.** Resolved by the permissions engine (`getPermissions()`, `src/core/security/permissions.ts`; 0 none / 1 read / 2 read+write / 3 admin). Read users (level 1) get the read-only list and may still sort it temporarily by a header; add / link / remove / reorder / move and saving a header order require level >= 2.
-- **Behaviour that comes from the shared relations engine.** A portal owns almost none of its own machinery. Locator normalisation and validation on save, de-duplication (locators are compared on a fixed key set by `compareLocators()`, `src/core/concepts/locator.ts`), adding and removing a locator with the dataframe cascade (`src/core/relations/save.ts`), grid/export/diffusion resolution, parent-reference cleanup when a record is deleted, and the relation search builders all live in the shared engine under `src/core/relations/` and are used identically by every relation-column model.
+- **Behaviour that comes from the shared relations engine.** A portal owns almost none of its own machinery. Locator normalisation and validation on save, de-duplication (two links are the same when their target, `type` and `tag_id` match, and `lang` on a translatable relation: `sameRelationLink()`, `src/core/relations/save.ts`), adding and removing a locator with the dataframe cascade (`src/core/relations/save.ts`), grid/export/diffusion resolution, parent-reference cleanup when a record is deleted, and the relation search builders all live in the shared engine under `src/core/relations/` and are used identically by every relation-column model.
 - **Related components:** [component_check_box](component_check_box.md), [component_dataframe](component_dataframe.md), [component_inverse](component_inverse.md), `component_select`, `component_radio_button`, `component_relation_parent`, `component_relation_children`, `component_relation_related`, `component_publication`, [component_input_text](component_input_text.md) (the literal counterpart for non-relational fields).

@@ -50,32 +50,37 @@
 
 import { isAbsolute } from 'node:path';
 import { z } from 'zod';
-import { SLUG_PATTERN } from '../util/slug';
+import { confinedDriverProblem } from '../drivers/confinable';
 import { hostProblem } from '../drivers/network_profile';
 import type { DriverId } from '../drivers/types';
+import { SLUG_PATTERN } from '../util/slug';
+import type { InstanceManifest } from './layout';
 import {
   API_URL_PATTERN,
   CPU_QUOTA_PATTERN,
   DESCRIPTION_PATTERN,
   DOMAIN_PATTERN,
+  DOOR_TIMEOUT_MAX_MESSAGE,
+  DOOR_TIMEOUT_MAX_MS,
   DRIVER_IDS,
   EMAIL_PATTERN,
   HOST_LABEL_PATTERN,
   INSTANCE_PATTERN,
+  isStrictlyWithin,
   LIMIT_ENV,
   LOGIN_NAME_PATTERN,
   MAX_INSTANCE_LENGTH,
   MAX_USERNAME_LENGTH,
+  pathsOverlap,
+  prodUrlScheme,
   REALM_PATTERN,
   SECRET_KEY_PATTERN,
   SYSTEMD_SIZE_PATTERN,
+  tidyPath,
   UNIX_NAME_PATTERN,
   USER_PREFIX,
-  isStrictlyWithin,
-  pathsOverlap,
-  tidyPath,
 } from './layout';
-import type { InstanceManifest } from './layout';
+import { PUBLIC_API_URL_FIELD, publicApiUrl } from './public_api_url';
 
 /**
  * The manifest type is layout's, re-exported so a consumer that only needs the parser does
@@ -375,16 +380,25 @@ const agentSchema = z.strictObject({
  * root-owned 0600 file (the credential law again — never the key itself), and the rendered
  * env carries the PATH under `PUBLICATION_API_KEY_FILE`, never a value.
  */
-const publicationApiSchema = z.strictObject({
-  url: z
+const apiUrlSchema = (field: string) =>
+  z
     .string()
     .trim()
     .regex(
       API_URL_PATTERN,
-      "publication_api.url must be a plain http(s) BASE url — scheme, host, optional port and path, nothing else. It is rendered into the instance's env and substituted into every scaffolded site's source, so a query, a fragment or an embedded credential would be baked into published bytes.",
-    ),
+      `${field} must be a plain http(s) BASE url — scheme, host, optional port and path, nothing else. It is rendered into the instance's env, and the public one is substituted into every scaffolded site's source, so a query, a fragment or an embedded credential would be baked into published bytes.`,
+    );
+
+const publicationApiSchema = z.strictObject({
+  /** The address the DAEMON calls. Usually loopback; never written into a page. */
+  url: apiUrlSchema('publication_api.url'),
+  /** The address a visitor's browser calls — what a site's pages carry (`public_api_url.ts`). */
+  public_url: apiUrlSchema('publication_api.public_url').optional(),
   key_path: absolutePathSchema('publication_api.key_path').optional(),
 });
+
+/** One door's wall clock: `src/config.ts` holds the same range. */
+const doorTimeoutSchema = z.number().int().min(1000).max(DOOR_TIMEOUT_MAX_MS, DOOR_TIMEOUT_MAX_MESSAGE).optional();
 
 /**
  * The per-museum caps. These are the SAME quantities as src/config.ts's MAX_SITES,
@@ -404,17 +418,18 @@ const limitsSchema = z
   .strictObject({
     max_sites: z.number().int().min(1).optional(),
     max_concurrent_sessions: z.number().int().min(1).optional(),
-    session_turn_timeout_ms: z.number().int().min(1000).optional(),
-    install_timeout_ms: z.number().int().min(1000).optional(),
-    build_timeout_ms: z.number().int().min(1000).optional(),
-    git_timeout_ms: z.number().int().min(1000).optional(),
+    session_turn_timeout_ms: doorTimeoutSchema,
+    install_timeout_ms: doorTimeoutSchema,
+    build_timeout_ms: doorTimeoutSchema,
+    git_timeout_ms: doorTimeoutSchema,
     site_disk_quota_mb: z.number().int().min(1).optional(),
     releases_retained: z.number().int().min(1).optional(),
   })
   .optional();
 
 /**
- * The kernel-enforced share of the host, rendered into the instance's systemd unit. Every
+ * What the DAEMON's own unit may use, enforced by the kernel. Agent runs and builds are units of
+ * their own, each under `AGENT_RUN_CAPS` and outside this one (RDA-860). Every
  * field is optional and an absent one means "the host's default", which is a truthful
  * absence: inventing a MemoryMax for a museum nobody sized would turn an unstated policy
  * into a silent OOM kill mid-build.
@@ -678,6 +693,12 @@ function collectInlinedCredentials(node: unknown, path: string, into: ManifestIs
   }
 }
 
+/** The address the public pages carry must be one a visitor can reach (`public_api_url.ts`). */
+function publicApiIssues(manifest: z.infer<typeof instanceManifestSchema>): { path: string; message: string }[] {
+  const answer = publicApiUrl(manifest.publication_api, prodUrlScheme(manifest.serving.prod.tls.mode));
+  return 'problem' in answer ? [{ path: PUBLIC_API_URL_FIELD, message: answer.problem }] : [];
+}
+
 /**
  * The checks that need the WHOLE parsed document — uniqueness, containment, and the pairs
  * of fields that must agree. They run only once the shape is valid (they read fields a
@@ -837,6 +858,16 @@ function collectSemanticIssues(manifest: z.infer<typeof instanceManifestSchema>)
     });
   }
 
+  // --- And it must be one a provisioned host can run: every host is rendered confined, so a
+  // driver that cannot be confined would provision as converged and refuse every session.
+  const unconfinable = confinedDriverProblem(manifest.agent.driver);
+  if (unconfinable) {
+    issues.push({
+      path: 'agent.driver',
+      message: `'${manifest.agent.driver}' cannot run on a provisioned host: ${unconfinable}. Every session would be refused — declare 'claude_code'`,
+    });
+  }
+
   // --- Field pairs that must agree, so the file cannot describe a host it did not produce.
   const auth = manifest.serving.preprod.auth;
   if (manifest.serving.preprod.enabled && auth.mode === 'htpasswd' && auth.users.length === 0 && !auth.htpasswd) {
@@ -853,6 +884,7 @@ function collectSemanticIssues(manifest: z.infer<typeof instanceManifestSchema>)
   }
 
   const tls = manifest.serving.prod.tls;
+  issues.push(...publicApiIssues(manifest));
   if (tls.mode === 'files' && (!tls.certificate || !tls.key)) {
     issues.push({
       path: 'serving.prod.tls',

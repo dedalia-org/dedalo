@@ -3,9 +3,9 @@
  * WC-2026-09-28-maintenance-serve-ontology-widget).
  *
  * Split out of update_ontology (2026-09-28). The answer to "can OTHER
- * installations pull their ontology from here?" is spread over three unrelated
- * .env keys (IS_AN_ONTOLOGY_SERVER, the ONTOLOGY_SERVERS codes,
- * DEDALO_CORS_ALLOWED_ORIGINS); the client renders one checklist row per key, so
+ * installations pull their ontology from here?" is spread over two unrelated
+ * .env keys (IS_AN_ONTOLOGY_SERVER, the ONTOLOGY_SERVERS codes) and one that only older
+ * clients need (DEDALO_CORS_ALLOWED_ORIGINS); the client renders one checklist row per key, so
  * the contract gated here is:
  *
  *   1. registration + display-only surface (no apiActions);
@@ -145,7 +145,9 @@ describe('serve_ontology widget — serving readout', () => {
 			"const { dispatchGetWidgetValue } = await import('./src/core/area_maintenance/widgets/registry.ts');" +
 			'const ADMIN = { userId: -1, isGlobalAdmin: true, isDeveloper: true };' +
 			"const pull = await dispatchGetWidgetValue(ADMIN, { model: 'update_ontology' });" +
-			'console.log(JSON.stringify({ urls: (pull.data.servers ?? []).map((s) => s.url) }));';
+			'const codes = (pull.data.servers ?? []).map((s) => s.code ?? null);' +
+			"const leaks = ['zzprovcode', 'zzclientcode'].filter((c) => JSON.stringify(pull).includes(c));" +
+			'console.log(JSON.stringify({ urls: (pull.data.servers ?? []).map((s) => s.url), codes, leaks }));';
 		const child = Bun.spawnSync(['bun', '-e', script], {
 			cwd: ROOT,
 			env: {
@@ -162,7 +164,16 @@ describe('serve_ontology widget — serving readout', () => {
 		});
 		expect(child.exitCode).toBe(0);
 		const last = (child.stdout.toString().trim().split('\n').pop() ?? '').trim();
-		const urls = (JSON.parse(last) as { urls: string[] }).urls;
+		const { urls, codes, leaks } = JSON.parse(last) as {
+			urls: string[];
+			codes: (string | null)[];
+			leaks: string[];
+		};
+		// SEC7-225: a provider's shared secret never leaves the engine; the public
+		// 'localhost' pseudo-code does (the control: the row's `code` is really read)
+		expect(leaks).toEqual([]);
+		expect(codes[urls.indexOf(PROVIDER)]).toBeNull();
+		expect(codes).toContain('localhost');
 		expect(urls).toContain(PROVIDER);
 		expect(urls).not.toContain(CODE_ONLY);
 		// the built-in Local files source is still there on an ontology server

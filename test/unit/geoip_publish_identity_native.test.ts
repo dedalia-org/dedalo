@@ -42,6 +42,7 @@ import {
 	sidecarPath,
 	sweepStaleScratch,
 } from '../../src/core/geoip/download.ts';
+import { MMDB_BYTES } from '../helpers/mmdb_fixture.ts';
 
 const SCRATCH = fs.mkdtempSync(join(tmpdir(), 'dd-geoip-identity-'));
 const TOKEN = 'identity-token';
@@ -58,12 +59,12 @@ afterAll(() => {
 
 const spies: { mockRestore(): void }[] = [];
 
-function sha256(text: string): string {
+function sha256(text: string | Uint8Array): string {
 	return createHash('sha256').update(text).digest('hex');
 }
 
 /** The module's seams: a fetch that writes a stub `.gz`, a decompress that writes `bytes`. */
-function stubbedDownload(bytes: string) {
+function stubbedDownload(bytes: Uint8Array) {
 	return {
 		scratchToken: TOKEN,
 		streamToFile: async (_url: string, dest: string) => {
@@ -97,7 +98,7 @@ describe('P2-16 — a download publishes and removes only its own files', () => 
 		const result = await downloadCountryDb(
 			dir,
 			'https://mirror.test/db.gz',
-			stubbedDownload('OUR-DB'),
+			stubbedDownload(MMDB_BYTES),
 		);
 		// The floor: our database WAS published (a run that never reached the shared name
 		// would pass the survival check vacuously).
@@ -111,12 +112,12 @@ describe('P2-16 — a download publishes and removes only its own files', () => 
 		const result = await downloadCountryDb(
 			dir,
 			'https://mirror.test/db.gz',
-			stubbedDownload('OUR-DB'),
+			stubbedDownload(MMDB_BYTES),
 		);
 		expect(result).toEqual({ ok: true, mmdbPath: join(dir, DB_BASENAME) });
 		const mmdb = join(dir, DB_BASENAME);
 		expect(fs.readFileSync(sidecarPath(mmdb), 'utf8')).toBe(
-			`${sha256('OUR-DB')}  ${DB_BASENAME}\n`,
+			`${sha256(MMDB_BYTES)}  ${DB_BASENAME}\n`,
 		);
 		expect(fs.readdirSync(dir).sort()).toEqual([DB_BASENAME, `${DB_BASENAME}.sha256`]);
 	});

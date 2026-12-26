@@ -4,7 +4,7 @@
 
 ```json
 {
-    "could_be_translatable" : false,
+    "could_be_translatable" : true,
     "is_literal"            : true,
     "is_related"            : false,
     "is_media"              : true,
@@ -98,7 +98,7 @@
 
 **Value:** `string` (the default-quality file URL) or `null`. As with every component the stored unit is an array; the displayable value is derived from it.
 
-**Storage shape.** A component never touches the database directly; it reads and writes through its section, which stores the component data in the section matrix `media` column (`src/core/section/read.ts`, `src/core/section/record/save_component.ts`). For `component_3d` the persisted item describes the **source filenames**, not the renderable files — the renderable picture (`files_info`) is reconstructed at read time by `scanFilesInfo()` (`src/core/media/files_info.ts`), which scans disk per quality and extension. Because 3D is non-translatable, the single item lives in the `lg-nolan` slot.
+**Storage shape.** A component never touches the database directly; it reads and writes through its section, which stores the component data in the section matrix `media` column (`src/core/section/read.ts`, `src/core/section/record/save_component.ts`). For `component_3d` the persisted item holds the **source filenames** and the list of the renderable files (`files_info`), served as stored. `scanFilesInfo()` (`src/core/media/files_info.ts`) scans the disk per quality and extension; the list is written when a file is uploaded, a version is built or the record's media is updated, and in bulk by the repair script `scripts/media_repair_files_info.ts`. On a node that is not translatable the single item lives in the `lg-nolan` slot.
 
 Stored item (on disk, before files_info is recomputed — see `src/core/components/component_3d/samples/data.json`):
 
@@ -125,7 +125,7 @@ API datum (surfaced under `data.entries` — see `src/core/components/component_
 
 ## Ontology instantiation
 
-A `component_3d` is created as an ontology node whose `model` is `component_3d`. Its `parent` is the section (or grouper) it belongs to, and its `section_tipo` wires it into that section. The node declares its label through the standard `lg-*` terms; it is non-translatable, so `translatable` is `false` (and may be omitted, since media is non-translatable by default).
+A `component_3d` is created as an ontology node whose `model` is `component_3d`. Its `parent` is the section (or grouper) it belongs to, and its `section_tipo` wires it into that section. The node declares its label through the standard `lg-*` terms; `translatable` is normally `false` (and may be omitted). On a translatable node each language has its own item and its own files (`_<lang>` at the end of the file name).
 
 Node definition (shape):
 
@@ -167,7 +167,8 @@ All properties are optional and live in the ontology node `properties` JSON. Ver
 ### additional_path
 
 - **Values:** a component `tipo` (e.g. an `component_input_text` column in the same section).
-- **Effect:** when present, this property is meant to source the subfolder from that sibling component's current value for the record (normalised to a leading slash, no trailing slash), taking precedence over `max_items_folder`. `buildMediaLocation()` (`src/core/media/path.ts`) already accepts a pre-resolved `additionalPathOverride`, but `resolveMediaPathOptions()` (`src/core/media/ontology_path.ts`) does **not yet** read a sibling component's value into it — today the path builder only honours the `max_items_folder` numeric bucket for `component_3d`. A component configured with `additional_path` instead of (or ahead of) `max_items_folder` will resolve to the wrong bucket until this ontology lookup is wired. Ledgered gap.
+- **Effect:** appends a path segment **after** the quality folder, read from the value of the referenced component on the record (trimmed, leading slash added, trailing slash removed), taking precedence over the `max_items_folder` bucket. An empty value falls back to that bucket. Resolved per record by `resolveMediaPathOptions()` (`src/core/media/ontology_path.ts`, field `additionalPathOverride`). A value with a `.`/`..` segment, a backslash, a control character or one of `"`, `<`, `>`, `&`, `#`, `?`, `%` is refused.
+- **Locked while files exist:** files are never moved to follow the value, so the referenced component cannot be changed or cleared while this component has files in the current folder: the save is refused with `media.stem_locked`, naming the files. Delete the media first, then change the value.
 
 ### initial_media_path
 
@@ -182,7 +183,7 @@ All properties are optional and live in the ontology node `properties` JSON. Ver
 ### target_filename
 
 - **Values:** a component `tipo` (e.g. a `component_input_text` "Original file name").
-- **Effect:** when the stored item has no `original_file_name`, this property is meant to name a sibling component whose value populates `original_file_name` / `original_normalized_name` / `original_upload_date`. The ingest orchestrator (`processUploadedFile()`, `src/core/media/ingest/process_uploaded_file.ts`) records the upload's own filename/date but does **not yet** read or write a `target_filename` sibling component on upload; `target_filename` is honoured today only by the bulk `tool_import_files` matcher (`src/core/tools/import_files_match.ts`). Ledgered gap for the interactive-upload path.
+- **Effect:** every upload writes the user's original file name into the named [component_input_text](component_input_text.md) of the same record, **replacing** what it held. Done by the ingest itself for every upload door, the bulk import included (`src/core/media/ingest/companion_writes.ts`, called from `processUploadedFile()`).
 
 !!! note "Standard context properties"
     Like every component, `component_3d` also honours the generic ontology context blocks carried into the datum `context`: `css` (style stamped on `.wrapper_component`), `request_config` (RQO) and `view` (the render view to use). These are not component-specific options. Any other custom key seen in production should be verified in the ontology.
@@ -196,18 +197,18 @@ Views are selected from `context.view` (default `default`) and dispatched by the
 
 | View | edit | list / tm | search | Notes |
 | --- | :---: | :---: | :---: | --- |
-| `default` | yes | yes | yes | edit: full interactive three.js viewer (`view_default_edit_3d`) with quality selector, control buttons and posterframe fallback; list: poster/thumb `<img>` (`view_default_list_3d`); search: a text `input` filter (`render_search_component_3d`). |
+| `default` | yes | yes | yes | edit: full interactive three.js viewer (`view_default_edit_3d`) with quality selector, control buttons and posterframe fallback (a user with read access gets the viewer without the buttons); list: poster/thumb `<img>` (`view_default_list_3d`); search: a text `input` filter (`render_search_component_3d`). |
 | `line` | yes | — | — | Compact edit variant; the label node is suppressed, otherwise renders the default edit view. |
 | `column` | — | yes | — | Falls through to the `default` list view. |
 | `mini` | — | yes | — | Minimal `<img>` thumbnail (`view_mini_list_3d`), `component_3d_mini`. |
 | `text` | — | yes | — | Small inline `<img>` (`view_text_list_3d`). |
-| `print` | yes | — | — | Reuses the edit render but forces read-only (`permissions = 1`). |
+| `print` | yes | — | — | The still image (posterframe) only; no viewer. |
 
 Modes:
 
 - **edit** — read/write. Loads the three.js viewer to display the `web`-quality model interactively; a quality selector lists the existing `glb` files; the posterframe image is the fallback/preview. `tool_upload` binds a new model; `tool_posterframe` **and the media-versions panel's thumb gear** both capture a still the same way (the client renders the current view to a JPG, uploads it and calls the `dd_component_3d_api` action `move_file_to_dir`, which also builds the thumb and persists `files_info`). Both wait for the viewer to finish mounting — `component_3d.ensure_viewer()` — because the scene loads lazily. A new model upload retires the previous posterframe and thumb: nothing here can re-render a mesh, so the record shows its placeholder until the browser captures the new scene.
 - **list / tm** — read-only. `tm` (Time Machine) reuses the list render. Both show the still image (thumb, falling back to posterframe), never the heavy model.
-- **search** — builds a simple text filter input; one `input` per filter, publishing `change_search_element`.
+- **search** — a simple text input per filter, publishing `change_search_element`. **Not searchable:** the engine has no search for media fields, so the search panel does not offer this field, and a search that names it is refused whole (`engine.uncovered_scope`, HTTP 503; `src/core/search/conform.ts`).
 
 DOM (edit / default): `wrapper_component component_3d <tipo> edit media_wrapper` → `label`, `buttons`, `content_data.media_content_data` → `content_value` (canvas viewer + `posterframe` + control buttons).
 
@@ -246,14 +247,14 @@ The DRACO geometry and KTX2 texture decoders are fetched from the same registry 
 
 See [importing data](../../using/importing_data.md).
 
-**Export.** The export path (`src/diffusion/export/atoms.ts`) emits a **single export atom** carrying the 3D model URL with `cell_type` `img`. In `edit` mode it is the default-quality (`web`) model URL; otherwise it is the **posterframe** URL. URL absoluteness comes from the `export_context` (`absolute_urls`). When the media is external (`external_source`), diffusion/export surface the external URI instead. See [exporting data](../../using/exporting_data.md).
+**Export.** The export path (`src/diffusion/export/atoms.ts`) emits a **single export atom** carrying the 3D model URL with `cell_type` `av` (shown as a link). In every mode the value is the absolute URL of the stored default-quality file (`web`): its path under `DEDALO_MEDIA_EXPORT_BASE`. When that key is not set, the cell is empty and the export reports the model as unresolved; the external address of `external_source` is not exported (a publication does use it). See [exporting data](../../using/exporting_data.md).
 
 ## Notes
 
 - **Conversion pipeline (current state).** 3D formats are not transcoded: `regenerate3d()` (`src/core/media/processing.ts`) copies the original file to the `web` quality via `copyToQuality()` — a no-op conversion. Config still defines converter paths for a future implementation — `DEDALO_3D_GLTFPACK_PATH` (`.obj`/`.gltf` → `.glb`/`.gltf`), `DEDALO_3D_FBX2GLTF_PATH` (`.fbx`), `DEDALO_3D_COLLADA2GLTF_PATH` (`.dae`) — that are never invoked. Only a `.glb` original feeds the `web` copy (`DERIVATIVE_SOURCE_BY_MODEL`, `src/core/concepts/media.ts`): when an administrator adds another type to `DEDALO_3D_EXTENSIONS_SUPPORTED`, such an upload is stored as an original and nothing is rebuilt from it — the `web` copy, posterframe and thumb stay as they were, and the upload answers a notice naming the `.glb` that still drives the viewer, or saying there is none. The posterframe is generated client-side from the three.js viewer and bound server-side (see below); no server-side 3D screenshot/metadata extraction exists. Because the capture happens in the browser, it depends on the viewer having loaded the model — see *The WebGL viewer* above for what that means when it does not.
 - **Posterframe & thumb.** The posterframe is a JPG still kept in a `posterframe` quality folder. `buildThumb()` (`src/core/media/engine/imagemagick.ts`) rasterises it via ImageMagick into the `thumb` quality used by list/mini/text views. Deleting a whole record soft-moves its media (posterframe included) into `deleted/` (`src/core/section/record/delete_record.ts`); a component-level restore for 3D specifically is covered by the shared `file_ops.ts` primitives (`moveToDeleted`, `listDeletedVersions`) but is not yet wired into the Time Machine restore path for a single component.
-- **API actions.** The server registers two `dd_component_3d_api` actions (`src/core/api/dispatch.ts`): `move_file_to_dir` (binds a client-rendered posterframe snapshot staged upload to the component, write permission ≥ 2 required, then rebuilds derivatives via `moveUploadedToMediaDir()`, `src/core/media/tools/posterframe.ts`) and `delete_posterframe` (`deletePosterframe()`, a true unlink). The model upload itself goes through the shared multipart upload endpoint (`src/core/media/ingest/upload_endpoint.ts`) → `tool_upload.process_uploaded_file` (`tools/tool_upload/server/index.ts`) → `processUploadedFile()` (`src/core/media/ingest/process_uploaded_file.ts`).
-- **Access control.** Media file access is enforced natively: `src/core/media/protection.ts` maintains a per-session `dedalo_media_auth` auth-marker store for logged-in users (each marker removed when its session ends) (a cookie whose value must exist as a marker file under `<media>/.publication/auth/`) and consumes `.publication/pub/{section_tipo}_{section_id}` markers — written by the diffusion media index (`src/diffusion/targets/mediastore/media_index.ts`) — for anonymous publication reads. Both rules are enforced by the web server itself via generated Apache/nginx rule files (one `stat()` per request), never by the Bun process, and fail closed as 404. Separately, an optional dev-only session-gated fallback route exists for local development (`src/server.ts`, gated behind `MEDIA_DEV_ROUTE_ENABLED`); it applies no per-record ACL and must never be enabled in a shared or production environment.
+- **API actions.** The server registers two `dd_component_3d_api` actions (`src/core/api/dispatch.ts`): `move_file_to_dir` (binds a client-rendered posterframe snapshot staged upload to the component, write permission ≥ 2 required, then rebuilds derivatives via `moveUploadedToMediaDir()`, `src/core/media/tools/posterframe.ts`) and `delete_posterframe` (`deletePosterframe()`: the posterframe and the thumb made from it move to the `deleted/` folder of their quality, from where an administrator can recover them). The model upload itself goes through the shared multipart upload endpoint (`src/core/media/ingest/upload_endpoint.ts`) → `tool_upload.process_uploaded_file` (`tools/tool_upload/server/index.ts`) → `processUploadedFile()` (`src/core/media/ingest/process_uploaded_file.ts`).
+- **Access control.** Media file access is enforced natively: `src/core/media/protection.ts` maintains a per-session `dedalo_media_auth` auth-marker store for logged-in users (each marker removed when its session ends) (a cookie whose value must exist as a marker file under `<media>/.publication/auth/`) and consumes `.publication/pub/{section_tipo}_{section_id}` markers — written by the diffusion media index (`src/diffusion/targets/mediastore/media_index.ts`) — for anonymous publication reads. Both rules are enforced by the web server itself via generated Apache/nginx rule files (one `stat()` per request), never by the Bun process, and fail closed as 404. Separately, the engine serves media itself, session-gated and with no per-record ACL, on the TCP development listener while no media access mode is chosen; `MEDIA_DEV_ROUTE_ENABLED` overrides that and must never be `true` in a shared or production environment (see [media protection](../../administration/configuration/media_protection.md)).
 - **Default tools.** A 3D instance exposes `tool_media_versions`, `tool_posterframe`, `tool_time_machine` and `tool_upload` in `context.tools`. Tools are read-only context.
 - **Permissions.** Resolved via `getPermissions()` (`src/core/security/permissions.ts`; 0 none / 1 read / 2 read+write / 3 admin). Read users (level 1) get a read-only render; uploads, posterframe writes, deletes and saves require level ≥ 2 — enforced per-action by the tool registry's `minLevel` gate.
 - **Related components:** [component_svg](component_svg.md), `component_image`, `component_av`, `component_pdf` (the other media components — all driven by the same shared media engine under `src/core/media/`); [component_iri](component_iri.md) (used as `external_source` / `target_filename`), [component_input_text](component_input_text.md).

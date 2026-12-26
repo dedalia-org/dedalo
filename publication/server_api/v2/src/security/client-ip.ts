@@ -26,12 +26,20 @@ function normalizeIpToken(raw: string): string | null {
     const code = raw.charCodeAt(i);
     if (code < 0x21 || code >= 0x7f) return null;
   }
-  if (raw.startsWith('[') && raw.endsWith(']')) {
-    const inner = raw.slice(1, -1);
-    return isIP(inner) === 6 ? inner : null;
-  }
-  return isIP(raw) !== 0 ? raw : null;
+  const bracketed = BRACKETED_V6.exec(raw);
+  if (bracketed) return isIP(bracketed[1]) === 6 ? bracketed[1] : null;
+  const address = raw.replace(V4_PORT, '$1');
+  return isIP(address) !== 0 ? address : null;
 }
+
+/** `[v6]` or `[v6]:port`. */
+const BRACKETED_V6 = /^\[([^\]]*)\](?::\d{1,5})?$/;
+/**
+ * `v4:port`: some load balancers forward the caller's source port with its address (RDA-575).
+ * Dropped, so that the port neither voids the entry (every visitor then shared the proxy's
+ * bucket) nor makes a new bucket per connection. A bare IPv6 address has more than one colon.
+ */
+const V4_PORT = /^([\d.]+):\d{1,5}$/;
 
 const socketIps = new WeakMap<Request, string>();
 

@@ -13,6 +13,7 @@
 
 import { DedaloError } from '../errors/index.ts';
 import { type ReportIssue, reportIssue } from '../errors/report_issue.ts';
+import { isValidName } from '../security/name_grammar.ts';
 
 const FIELD_TERMINATOR = 0x1e;
 const SUBFIELD_DELIMITER = 0x1f;
@@ -35,22 +36,37 @@ export interface MarcField {
 export interface MarcRecord {
 	leader: string;
 	fields: MarcField[];
+	/** Directory entries that address no field (a corrupt number, a range outside the record). Absent: none. */
+	unreadEntries?: number;
+}
+
+/** What tools put BETWEEN records: line breaks, NUL padding, the DOS end-of-file mark. */
+const RECORD_FILLER: ReadonlySet<number> = new Set([0x00, 0x0a, 0x0d, 0x1a]);
+
+/** The first byte from `start` that is not filler. */
+function skipFiller(bytes: Uint8Array, start: number): number {
+	let at = start;
+	while (at < bytes.length && RECORD_FILLER.has(bytes[at] as number)) at += 1;
+	return at;
 }
 
 /**
- * The records of a raw MARC21 stream, ONE AT A TIME (record terminator; a
- * fragment of 24 bytes or less is no record). A generator, so a caller that
+ * The records of a raw MARC21 stream, ONE AT A TIME (record terminator). Filler
+ * between records is skipped: read as the next record's first bytes, a line break
+ * shifted its leader and refused it with a false reason. Any OTHER bytes are a
+ * record, however short: the parser refuses it and the report says so — a
+ * truncated record is never dropped unsaid. A generator, so a caller that
  * charges each record before parsing it (the import ceiling) never holds a view
  * per record of a file it is about to refuse.
  */
 export function* iterateMarcRecords(bytes: Uint8Array): Generator<Uint8Array> {
-	let start = 0;
-	for (let i = 0; i < bytes.length; i++) {
-		if (bytes[i] !== RECORD_TERMINATOR) continue;
-		if (i + 1 - start > 24) yield bytes.subarray(start, i + 1);
-		start = i + 1;
+	let start = skipFiller(bytes, 0);
+	for (let i = start; i < bytes.length; i++) {
+		if (bytes[i] !== RECORD_TERMINATOR || i < start) continue;
+		yield bytes.subarray(start, i + 1);
+		start = skipFiller(bytes, i + 1);
 	}
-	if (bytes.length - start > 24) yield bytes.subarray(start);
+	if (start < bytes.length) yield bytes.subarray(start);
 }
 
 /** Split a raw MARC21 stream into individual record byte-strings (record terminator). */
@@ -195,7 +211,7 @@ function baseAddressOf(leader: string, recordLength: number): number {
 	return baseAddress;
 }
 
-/** One directory entry, resolved to its byte range; null for a corrupt / out-of-record entry (skipped). */
+/** One directory entry, resolved to its byte range; null for a corrupt / out-of-record entry (counted). */
 interface DirectoryEntry {
 	readonly tag: string;
 	readonly from: number;
@@ -203,13 +219,12 @@ interface DirectoryEntry {
 }
 
 /**
- * A directory number that can address the data area. RCX-006: `parseInt`
- * reads '-999' as -999 — a negative start points back into the directory, and
- * a negative length would REFUND the decode budget. Such an entry is corrupt,
- * so it is skipped like any other.
+ * A directory number that can address the data area, or null: digits only. RCX-006:
+ * `parseInt` reads '-999' as -999 — a negative start points back into the directory,
+ * and a negative length would REFUND the decode budget — and '12x4' as 12.
  */
-function isEntryNumber(value: number): boolean {
-	return Number.isFinite(value) && value >= 0;
+function entryNumber(text: string): number | null {
+	return /^ *\d+$/.test(text) ? Number.parseInt(text, 10) : null;
 }
 
 function readDirectoryEntry(
@@ -218,12 +233,12 @@ function readDirectoryEntry(
 	baseAddress: number,
 ): DirectoryEntry | null {
 	// The directory is structural ASCII (tag + two numbers); read it with the
-	// total single-byte decoder so a corrupt entry is SKIPPED, not thrown.
+	// total single-byte decoder so a corrupt entry is COUNTED, not thrown.
 	const entry = leaderDecoder.decode(entryBytes);
 	const tag = entry.slice(0, 3);
-	const length = Number.parseInt(entry.slice(3, 7), 10);
-	const startPos = Number.parseInt(entry.slice(7, 12), 10);
-	if (!/^\d{3}$/.test(tag) || !isEntryNumber(length) || !isEntryNumber(startPos)) return null;
+	const length = entryNumber(entry.slice(3, 7));
+	const startPos = entryNumber(entry.slice(7, 12));
+	if (!isValidName('marcFieldTag', tag) || length === null || startPos === null) return null;
 	const from = baseAddress + startPos;
 	const to = from + length;
 	return to > bytes.length ? null : { tag, from, to };
@@ -261,24 +276,30 @@ export function parseMarcRecord(bytes: Uint8Array): MarcRecord {
 	// Directory: 24 .. baseAddress-1, 12 bytes per entry, ends at a field terminator.
 	const directoryBytes = bytes.subarray(24, baseAddress - 1);
 	const fields: MarcField[] = [];
+	// Bytes left over after the last whole entry are an entry too, and an unread one.
+	let unreadEntries = directoryBytes.length % 12 === 0 ? 0 : 1;
 	for (let offset = 0; offset + 12 <= directoryBytes.length; offset += 12) {
 		const entry = readDirectoryEntry(
 			bytes,
 			directoryBytes.subarray(offset, offset + 12),
 			baseAddress,
 		);
-		if (entry === null) continue;
+		if (entry === null) {
+			unreadEntries += 1;
+			continue;
+		}
 		// Charged BEFORE the decode: an overlapping directory is refused having
 		// decoded at most one data area's worth of bytes.
 		chargeBytes(budget, entry.to - entry.from);
-		// Drop the trailing field terminator.
-		let fieldBytes = bytes.subarray(entry.from, entry.to);
-		if (fieldBytes.length > 0 && fieldBytes[fieldBytes.length - 1] === FIELD_TERMINATOR) {
-			fieldBytes = fieldBytes.subarray(0, fieldBytes.length - 1);
-		}
+		const fieldBytes = withoutTerminator(bytes.subarray(entry.from, entry.to));
 		fields.push(parseField(entry.tag, fieldBytes, decode, budget));
 	}
-	return { leader, fields };
+	return { leader, fields, ...(unreadEntries === 0 ? {} : { unreadEntries }) };
+}
+
+/** A field's bytes without its trailing field terminator. */
+function withoutTerminator(field: Uint8Array): Uint8Array {
+	return field.at(-1) === FIELD_TERMINATOR ? field.subarray(0, field.length - 1) : field;
 }
 
 function parseField(
@@ -470,32 +491,84 @@ export function extractMarcValue(record: MarcRecord, spec: MarcValueSpec): strin
  * What a map entry's transforms made of the extracted text:
  *  - `literal` — TEXT for the component, conformed as text and never parsed as
  *    a CSV/JSON cell (a MARC '[1987]' is a bracketed inferred date, not JSON);
- *  - `structured` — stored data as JSON (a dd_date, the dd_data_map locators);
+ *  - `structured` — stored data as JSON (a dd_date, the dd_data_map locators), with a
+ *    `warning` when the text says more than what is stored;
  *  - `refused` — the transform could not produce a value; the field is reported
  *    and NOT written (no silent narrowing).
  */
 export type MarcTransformed =
 	| { kind: 'literal'; text: string }
-	| { kind: 'structured'; json: string }
+	| { kind: 'structured'; json: string; warning?: string }
 	| { kind: 'refused'; reason: string };
 
-/** PHP `(int)$string`: the leading integer, 0 when there is none. */
-function leadingInt(text: string): number {
-	const match = /^\s*[+-]?\d+/.exec(text);
-	return match === null ? 0 : Number.parseInt(match[0], 10);
-}
-
-/** PHP partial_left_content (:643): the first run of digits as an int, 0 when none. */
-function firstDigits(text: string): string {
+/**
+ * partial_left_content: the first run of digits as a number, or null when the text has none or
+ * the number cannot be held exactly. PHP answered 0 for a text without digits ('s.d.'), and a
+ * changed number for a long code: both were stored and reported as imported (RDA-1768).
+ */
+function firstDigits(text: string): string | null {
 	const match = /\d+/.exec(text);
-	return String(match === null ? 0 : Number.parseInt(match[0], 10));
+	const value = match === null ? Number.NaN : Number(match[0]);
+	return Number.isSafeInteger(value) ? String(value) : null;
 }
 
-/** `date_format:'year'` (PHP :655): a year > 0 or a refusal (PHP stored an empty date). */
-function yearDate(text: string): MarcTransformed {
-	const year = leadingInt(text);
-	if (year <= 0) return { kind: 'refused', reason: `no year in '${text}'` };
-	return { kind: 'structured', json: JSON.stringify([{ start: { year } }]) };
+/**
+ * Digits that are not the whole year: a first run of at most three, with anything but
+ * closing brackets, spaces or `,:;` after it ('19--', '19 uu', '199[8]', '19[98]',
+ * '18..'). Judged by what may FOLLOW a short year, never by a list of placeholders:
+ * each spelling the list missed was stored as the year 199 or 19 (RDA-605).
+ */
+function isPartialYear(source: string): boolean {
+	const run = /\d+/.exec(source);
+	if (run === null || run[0].length > 3) return false;
+	return !/^[\s\])>},:;]*$/.test(source.slice(run.index + run[0].length));
+}
+
+/** What a cataloguer writes before a year without changing it: brackets, copyright, legal deposit, printing. */
+const YEAR_PREFIX = /^(?:c|cop|copyright|©|p|℗|d\.\s?l|dl|imp|impr)?[.:]?$/i;
+
+/** What closes a year without adding to it. */
+const YEAR_CLOSE = /^[\s\])>},.:;]*$/;
+
+/** The full stop and dash ISBD writes between two areas ('1987.-'); without the stop it is an open span. */
+const ISBD_AREA_END = /\.\s?[-–—]$/;
+
+/**
+ * Whether `source` says more than its first year: a span ('1990-2000', '1990-'), a doubt
+ * ('1987?', '[between 1906 and 1912]') or a correction ('1987 [i.e. 1978]'). Judged by what is
+ * ALLOWED around the year, so a form nobody listed is a line of the report, never silence.
+ */
+function saysMoreThanYear(source: string): boolean {
+	const run = /\d+/.exec(source);
+	if (run === null) return false;
+	const before = source.slice(0, run.index).replace(/[\s[(<{+]/g, '');
+	const after = source
+		.slice(run.index + run[0].length)
+		.trimEnd()
+		.replace(ISBD_AREA_END, '');
+	return !YEAR_PREFIX.test(before) || !YEAR_CLOSE.test(after);
+}
+
+/**
+ * `date_format:'year'` (PHP :655): a WHOLE year > 0 or a refusal. PHP cast the text, so
+ * '19--' was stored as the year 19 and '1990-2000' as 1990, and both were reported as
+ * imported; what is not one exact year is refused with its text. `text` is `source`
+ * after the entry's other transforms: when the rule asks for the first digits
+ * (`partial_left_content`), the first year is stored and a text that says more than that
+ * year is a warning that quotes it (RDA-1390).
+ */
+function yearDate(source: string, text: string): MarcTransformed {
+	const year = /^\+?\d{1,4}$/.test(text) ? Number(text) : 0;
+	if (year <= 0 || isPartialYear(source)) {
+		return { kind: 'refused', reason: `no exact year in '${source}'` };
+	}
+	const json = JSON.stringify([{ start: { year } }]);
+	if (!saysMoreThanYear(source)) return { kind: 'structured', json };
+	return {
+		kind: 'structured',
+		json,
+		warning: `the date '${source}' was stored as the year ${year} only`,
+	};
 }
 
 /** `dd_data_map` (PHP :668): the mapped data, or a refusal on a miss (PHP wrote the raw code). */
@@ -525,14 +598,25 @@ function stripTrailingPunctuation(text: string): string {
 }
 
 /**
+ * The text an entry reads: trimmed, its trailing punctuation cut (never on the `id` entry), and only
+ * its first digits under `partial_left_content` — null when it has none. A date rule answers for
+ * its own text: there no digits is '', no year.
+ */
+function entryText(raw: string, entry: MarcMapEntry): string | null {
+	const text = entry.is_id === true ? raw.trim() : stripTrailingPunctuation(raw.trim());
+	if (entry.partial_left_content === undefined) return text;
+	return firstDigits(text) ?? (entry.date_format === undefined ? null : '');
+}
+
+/**
  * PHP transform_marc21_value (:610), in its order: trim; strip trailing
  * ` \t,:.` (never on the `id` entry); partial_left_content; date_format;
  * dd_data_map. `raw` is the extracted, already-trimmed text.
  */
 export function transformMarcValue(raw: string, entry: MarcMapEntry): MarcTransformed {
-	let text = entry.is_id === true ? raw.trim() : stripTrailingPunctuation(raw.trim());
-	if (entry.partial_left_content !== undefined) text = firstDigits(text);
-	if (entry.date_format === 'year') return yearDate(text);
+	const text = entryText(raw, entry);
+	if (text === null) return { kind: 'refused', reason: `no exact number in '${raw.trim()}'` };
+	if (entry.date_format === 'year') return yearDate(raw.trim(), text);
 	if (entry.dd_data_map !== undefined) return mappedData(text, entry.dd_data_map);
 	return { kind: 'literal', text };
 }
@@ -545,15 +629,23 @@ export interface MarcMappedField {
 	literal?: boolean;
 	/** A transform refusal: reported by the executor, never written. */
 	refusal?: string;
+	/** What the text says and the stored value does not: reported once it is written. */
+	warning?: string;
 }
 
 type MarcYield = Exclude<MarcTransformed, { kind: 'refused' }>;
 
 /** The entry's own field: literal TEXT, or structured JSON. */
 function ownField(entry: MarcMapEntry, transformed: MarcYield): MarcMappedField {
-	return transformed.kind === 'literal'
-		? { component_tipo: entry.component_tipo, values: [transformed.text], literal: true }
-		: { component_tipo: entry.component_tipo, values: [transformed.json] };
+	if (transformed.kind === 'literal') {
+		return { component_tipo: entry.component_tipo, values: [transformed.text], literal: true };
+	}
+	const field: MarcMappedField = {
+		component_tipo: entry.component_tipo,
+		values: [transformed.json],
+	};
+	if (transformed.warning !== undefined) field.warning = transformed.warning;
+	return field;
 }
 
 /** PHP `!empty($value)`: an empty text, a structured clear ('[]', a dd_data_map 'und') yielded nothing. */
@@ -692,6 +784,7 @@ export function parseMarc(bytes: Uint8Array): { records: MarcRecord[]; errors: R
  * (P2-23): `label` is its subject; a malformed record's refusal is PUBLIC
  * (`request.invalid`), so its engine-authored sentence is the issue's message
  * (WC-2026-12-20-import-refusals-public), while a fault's text goes to the server log only.
+ * A record read WITHOUT some of its fields (corrupt directory entries) is kept, and noted.
  */
 export function parseMarcRecordOrNote(
 	raw: Uint8Array,
@@ -699,7 +792,16 @@ export function parseMarcRecordOrNote(
 	errors: (string | ReportIssue)[],
 ): MarcRecord | null {
 	try {
-		return parseMarcRecord(raw);
+		const record = parseMarcRecord(raw);
+		if (record.unreadEntries !== undefined) {
+			const sentence = `${record.unreadEntries} field(s) of this record could not be read: their directory entry is corrupt. The rest of the record was read.`;
+			const unread = new DedaloError('request.invalid', {
+				message: sentence,
+				publicMessage: sentence,
+			});
+			errors.push(reportIssue(unread, { subsystem: 'marc21', subject: label }));
+		}
+		return record;
 	} catch (error) {
 		errors.push(reportIssue(error, { subsystem: 'marc21', subject: label }));
 		return null;

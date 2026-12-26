@@ -15,6 +15,9 @@
  *     encoding, and freshTargetProblems (the run's refusal and the Database
  *     screen's probe — one function) refuses it — while the suite database
  *     (UTF8) draws no encoding problem (the control);
+ *  B2. THE LETTERS (RDA-187, owner ruling 2026-12-23): the same door measures
+ *     `lower('É') = 'é'` on a UTF8 database of the plain C locale and refuses it; a
+ *     database created exactly as the installer creates or prints it passes;
  *  C. the BOOT door: a child process running the real boot check
  *     (database_encoding_boot.ts refuseBootOnNonUtf8Database, the engine pool,
  *     DB_NAME pointed at the scratch database) exits 78 naming SQL_ASCII; the
@@ -38,6 +41,8 @@ import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Glob } from 'bun';
+import { CONFIG_CATALOG } from '../../src/config/catalog/index.ts';
 import { config } from '../../src/config/config.ts';
 import { liveProcessEnv } from '../../src/config/env.ts';
 import {
@@ -60,10 +65,14 @@ import { NOTICE_TEXT } from '../../src/core/install/screen_text.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import type { DataVersionState } from '../../src/core/update/boot_state.ts';
 import { type BootSchemaSeams, runBootSchemaPreamble } from '../../src/core/update/run/boot.ts';
+import { emptyTarget } from '../helpers/install_fake_executor.ts';
 import { stripComments } from '../helpers/strip_comments.ts';
 
 const ROOT = join(import.meta.dir, '..', '..');
 const SCRATCH_DB = `${config.db.database}_enc_scratch`;
+const FOLD_DB = `${config.db.database}_fold_scratch`;
+/** An empty, ownable UTF8 target: only its letters are in question. */
+const EMPTY_UTF8: TargetDatabaseState = emptyTarget();
 
 const admin: DbConnDescriptor = {
 	database: 'postgres',
@@ -106,8 +115,31 @@ describe('A. the encoding policy (pure)', () => {
 	});
 
 	test('the Database screen tells the operator to create the database UTF8 from template0', () => {
-		expect(CREATE_DATABASE_ENCODING_CLAUSE).toBe("ENCODING 'UTF8' TEMPLATE template0");
+		expect(CREATE_DATABASE_ENCODING_CLAUSE).toBe(
+			"ENCODING 'UTF8' LOCALE_PROVIDER builtin LOCALE 'C.UTF-8' TEMPLATE template0",
+		);
 		expect(NOTICE_TEXT.databasePrerequisite).toContain(CREATE_DATABASE_ENCODING_CLAUSE);
+	});
+
+	test('every `createdb` of the manual makes such a database, the vector one included (RDA-1745)', () => {
+		const root = join(import.meta.dir, '../..');
+		// The v6 page rehearses a restore on the v6 host, whose PostgreSQL may have no
+		// builtin locale provider: a throw-away database, never a Dédalo v7 one.
+		const pages = [...new Glob('docs/**/*.md').scanSync({ cwd: root })].filter(
+			(page) => page !== 'docs/install/migrating_from_v6.md',
+		);
+		const commands = pages.flatMap((page) =>
+			readFileSync(join(root, page), 'utf8')
+				.split('\n')
+				.filter((line) => /^\s*(sudo -u \S+ )?createdb\s/.test(line))
+				.map((line) => `${page}: ${line.trim()}`),
+		);
+		const clause = /createdb -E UTF8 --locale-provider=builtin --locale=C\.UTF-8 -T template0 /;
+		expect(commands.length).toBeGreaterThan(1);
+		expect(commands.filter((line) => !clause.test(line))).toEqual([]);
+		expect(commands.some((line) => line.endsWith(` ${CONFIG_CATALOG.RAG_DB_NAME?.default}`))).toBe(
+			true,
+		);
 	});
 });
 
@@ -130,6 +162,7 @@ describe('A2. the remedy fits the target (pure, RCY-122 review)', () => {
 		installStamp: null,
 		canStamp: true,
 		encoding: 'SQL_ASCII',
+		foldsAccentedCase: false,
 	};
 	test('a POPULATED non-UTF8 target is refused first as not empty, and nothing tells the operator to drop it', () => {
 		const populated = {
@@ -173,6 +206,72 @@ describe('B. the install door refuses a SQL_ASCII target', () => {
 		expect(target.encoding).toBe('UTF8');
 		expect(encodingSentence(suite.database, target)).toBeUndefined();
 	}, 30000);
+});
+
+describe('B2. the install door asks whether accented capitals fold (RDA-187)', () => {
+	const build = async (clause: string): Promise<TargetDatabaseState> => {
+		const drop = ['-c', `DROP DATABASE IF EXISTS "${FOLD_DB}" WITH (FORCE)`];
+		await runPsql(admin, drop);
+		try {
+			const made = await runPsql(admin, ['-c', `CREATE DATABASE "${FOLD_DB}" ${clause}`]);
+			expect(made.exitCode, made.stderr).toBe(0);
+			return await inspectTargetDatabase({ ...admin, database: FOLD_DB });
+		} finally {
+			await runPsql(admin, drop);
+		}
+	};
+
+	test('a UTF8 database of the plain C locale is refused, explained, with the CREATE DATABASE that fixes it', async () => {
+		const target = await build(
+			"ENCODING 'UTF8' LOCALE_PROVIDER libc LOCALE 'C' TEMPLATE template0",
+		);
+		expect({ encoding: target.encoding, folds: target.foldsAccentedCase }).toEqual({
+			encoding: 'UTF8',
+			folds: false,
+		});
+		const problems = freshTargetProblems(FOLD_DB, target);
+		expect(problems).toHaveLength(1);
+		expect(problems[0]).toContain("lower('É') does not give 'é'");
+		expect(problems[0]).toContain(`drop it and create it again: CREATE DATABASE ${FOLD_DB}`);
+		expect(problems[0]).toContain(CREATE_DATABASE_ENCODING_CLAUSE);
+	}, 60000);
+
+	test('the database the installer creates, and tells an operator to create, folds and is accepted', async () => {
+		const target = await build(CREATE_DATABASE_ENCODING_CLAUSE);
+		expect(target.foldsAccentedCase).toBe(true);
+		expect(freshTargetProblems(FOLD_DB, target)).toEqual([]);
+	}, 60000);
+
+	test('the shipped stacks initialise their cluster with the same encoding and locale', () => {
+		const [, encoding, provider, locale] =
+			/^ENCODING '(\S+)' LOCALE_PROVIDER (\S+) LOCALE '(\S+)' TEMPLATE template0$/.exec(
+				CREATE_DATABASE_ENCODING_CLAUSE,
+			) as RegExpExecArray;
+		for (const file of ['docker-compose.yml', 'docker-compose.simple.yml']) {
+			const stack = Bun.YAML.parse(readFileSync(join(ROOT, file), 'utf8')) as {
+				services: { postgres: { environment: Record<string, string> } };
+			};
+			expect(stack.services.postgres.environment.POSTGRES_INITDB_ARGS, file).toBe(
+				`--encoding=${encoding} --locale-provider=${provider} --locale=${locale}`,
+			);
+		}
+	});
+
+	test('unread is no reason to drop anything; a populated one is told to move its data', () => {
+		const base = { ...EMPTY_UTF8, foldsAccentedCase: null };
+		const [unread] = freshTargetProblems('museum', base);
+		expect(unread).toContain('could not be read');
+		expect(unread).not.toContain('drop it');
+		const populated = freshTargetProblems('museum', {
+			...base,
+			foldsAccentedCase: false,
+			emptyForInstall: false,
+			userObjectCount: 1,
+			userObjects: ['a'],
+		});
+		expect(populated[0]).toContain('is not empty');
+		expect(populated.join(' ')).not.toContain('drop it');
+	});
 });
 
 /** Run the real boot check in a child whose engine pool points at `database`. */

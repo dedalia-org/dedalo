@@ -24,6 +24,8 @@
  *      and the first chunk's row (a real change of a real record) is not written;
  *   D. the report is bounded — CSV_REPORT_ROW_LINES_MAX SKIPPED lines, then ONE
  *      count line; blank rows are not SKIPPED lines but one notice.
+ *   E. a stop (tray Cancel, lane deadline) ends the import at the row being written:
+ *      later rows and files are not written, and the report says so (RDA-293).
  *
  * Generic `test` TLD; the record of C is minted here and swept after, with the
  * dd800 run D mints. No row of A/B is written (every row is keyless → skipped).
@@ -92,21 +94,63 @@ afterAll(async () => {
 
 /** Run the tool's real import_files over `csv` (one file, test3, the given map). */
 async function importCsv(csv: string, columnsMap: unknown[]): Promise<ImportFileReport> {
-	writeFileSync(resolve(userDir, FILE), csv);
+	return (await importCsvFiles(csv, columnsMap)).files[0] as ImportFileReport;
+}
+
+/** The whole answer of import_files over `csv`, staged once per name, as the job runs it. */
+async function importCsvFiles(
+	csv: string,
+	columnsMap: unknown[],
+	names: readonly string[] = [FILE],
+	job: { signal?: AbortSignal; publishProgress?: (frame: object) => void } = {},
+): Promise<{ files: ImportFileReport[]; stopped: boolean; summary: string }> {
+	for (const name of names) writeFileSync(resolve(userDir, name), csv);
 	const loaded = await getLoadedTool('tool_import_dedalo_csv');
 	const res = await mustGet(loaded?.module.apiActions.import_files, 'import_files').handler({
 		principal: root,
 		userId: SCRATCH_USER,
 		background: false,
 		options: {
-			files: [
-				{ file: FILE, section_tipo: SECTION, bulk_process_label: FILE, ar_columns_map: columnsMap },
-			],
+			files: names.map((file) => ({
+				file,
+				section_tipo: SECTION,
+				bulk_process_label: FILE,
+				ar_columns_map: columnsMap,
+			})),
 		},
+		...job,
 	});
-	const report = (res.data as { files: ImportFileReport[] }).files[0] as ImportFileReport;
-	if (report.bulk_process_id !== null) bulkProcessIds.push(report.bulk_process_id);
-	return report;
+	const batch = res.data as { files: ImportFileReport[]; stopped: boolean; summary: string };
+	for (const { bulk_process_id } of batch.files) {
+		if (bulk_process_id !== null) bulkProcessIds.push(bulk_process_id);
+	}
+	return batch;
+}
+
+/** A new test3 record whose text is 'seeded'. */
+async function seededRecord(): Promise<number> {
+	const record = await insertMatrixRecordWithCounter(TABLE, SECTION, {});
+	minted.push(record);
+	const seeded = await saveComponentData({
+		componentTipo: TEXT,
+		sectionTipo: SECTION,
+		sectionId: record,
+		lang: 'lg-nolan',
+		changedData: [{ action: 'set_data', id: null, value: [{ value: 'seeded' }] }],
+		userId: -1,
+	});
+	expect(seeded.ok).toBe(true);
+	return record;
+}
+
+/** Whether each record holds the file's text, in the order given. */
+async function changedOf(records: readonly number[]): Promise<unknown[]> {
+	const rows = (await sql.unsafe(
+		`SELECT section_id, string -> $2 @> '[{"value":"changed"}]' AS changed FROM ${TABLE}
+		  WHERE section_tipo = $1 AND section_id = ANY($3::int[])`,
+		[SECTION, TEXT, `{${records.join(',')}}`],
+	)) as { section_id: number; changed: boolean }[];
+	return records.map((id) => rows.find((row) => Number(row.section_id) === id)?.changed);
 }
 
 /** The parsed shape of a header + `count` keyless rows that carry a value. */
@@ -156,6 +200,18 @@ async function heapChild(rows: number): Promise<CsvPlanHeapReport> {
 	return JSON.parse(stdout.trim().split('\n').at(-1) ?? '') as CsvPlanHeapReport;
 }
 
+/**
+ * Four runs, lowest peak first. A peak lands on a STEP, not on a line: one ~4.5 MB chunk more or
+ * less is live when a collection scans the stack conservatively (test/helpers/live_heap.ts).
+ * Measured 2026-12-23 in the CI image, 32 runs of 200k rows: 9.6 MB in 4, 14.1 in 23, 20.5 in 5;
+ * the same steps at 50k and 400k. So the LOWEST large run is held to the HIGHEST small one:
+ * what grows with the rows is in every large run, and no step can stand for it.
+ */
+async function peaksOf(rows: number): Promise<CsvPlanHeapReport[]> {
+	const runs = await Promise.all(Array.from({ length: 4 }, () => heapChild(rows)));
+	return runs.sort((a, b) => a.peakGrowth - b.peakGrowth);
+}
+
 describe('RCY-018: the CSV import plan is held one chunk at a time', () => {
 	test(
 		'A the plan walks hold a bounded heap: 4× the rows add (almost) nothing to the peak',
@@ -164,8 +220,8 @@ describe('RCY-018: the CSV import plan is held one chunk at a time', () => {
 			// of ~4 chunks live before the peak flattens — measured 2026-12-14: 25k rows
 			// 11.8 MB, 50k 14.08, 100k 14.09, 200k 14.10 (macOS flat from 25k). A pair
 			// starting at 25k measured the warm-up (2.2 MB), not growth with the rows.
-			const small = await heapChild(50_000);
-			const large = await heapChild(200_000);
+			const small = (await peaksOf(50_000)).at(-1) as CsvPlanHeapReport;
+			const large = (await peaksOf(200_000))[0] as CsvPlanHeapReport;
 			// the probe really sampled the walks (two passes, a sample every 2 000 row reads)
 			expect(small.samples).toBeGreaterThanOrEqual(50);
 			expect(large.samples).toBeGreaterThanOrEqual(200);
@@ -215,17 +271,7 @@ describe('RCY-018: the CSV import plan is held one chunk at a time', () => {
 	test(
 		'C a foreign frame in the SECOND chunk refuses the file whole: no dd800, the first chunk unwritten',
 		async () => {
-			const record = await insertMatrixRecordWithCounter(TABLE, SECTION, {});
-			minted.push(record);
-			const seeded = await saveComponentData({
-				componentTipo: TEXT,
-				sectionTipo: SECTION,
-				sectionId: record,
-				lang: 'lg-nolan',
-				changedData: [{ action: 'set_data', id: null, value: [{ value: 'seeded' }] }],
-				userId: -1,
-			});
-			expect(seeded.ok).toBe(true);
+			const record = await seededRecord();
 
 			const envelope = JSON.stringify({
 				dedalo_data: {
@@ -302,6 +348,58 @@ describe('RCY-018: the CSV import plan is held one chunk at a time', () => {
 			expect(report.errors.at(-1)).toContain(`${keyless - CSV_REPORT_ROW_LINES_MAX} more rows`);
 			// blank rows: never planned, never a SKIPPED line — one notice with the count
 			expect(report.notices).toEqual([`${blanks} blank rows (no cell holds a value) were skipped`]);
+		},
+		SLOW,
+	);
+
+	test(
+		'E a stop ends the import at the row being written; the rest is said, never written',
+		async () => {
+			const rows = [await seededRecord(), await seededRecord(), await seededRecord()];
+			const job = new AbortController();
+			const batch = await importCsvFiles(
+				`section_id;${TEXT}\n${rows.map((id) => `${id};changed\n`).join('')}`,
+				[KEY_COLUMN, TEXT_COLUMN],
+				[FILE, `second_${FILE}`],
+				{
+					signal: job.signal,
+					// the first `importing` frame is published while row 1 is being written
+					publishProgress: (frame) => {
+						if ((frame as { phase?: string }).phase === 'importing') job.abort();
+					},
+				},
+			);
+			const [first, second] = batch.files as [ImportFileReport, ImportFileReport];
+			expect(first.updated).toEqual([rows[0] as number]);
+			expect(first.rows_not_reached).toBe(2);
+			expect(String(first.errors[0])).toContain('2 rows were not imported');
+			expect(await changedOf(rows)).toEqual([true, false, false]);
+			expect(second.ok).toBe(false);
+			expect(second.bulk_process_id).toBeNull();
+			expect(batch.stopped).toBe(true);
+			expect(batch.summary).toStartWith('Import stopped');
+		},
+		SLOW,
+	);
+
+	test(
+		'F a stop during the checking pass ends it: nothing written, no run record filed (RDA-760)',
+		async () => {
+			const record = await seededRecord();
+			const job = new AbortController();
+			let asked = 0;
+			// The parse asks a few times; a 400-row walk asks once per row.
+			Object.defineProperty(job.signal, 'aborted', { get: () => asked++ > 50 });
+			const batch = await importCsvFiles(
+				`section_id;${TEXT}\n${`${record};changed\n`.repeat(400)}`,
+				[KEY_COLUMN, TEXT_COLUMN],
+				[FILE],
+				{ signal: job.signal },
+			);
+			expect(asked).toBeLessThan(100);
+			expect(batch.files[0]).toMatchObject({ ok: false, bulk_process_id: null, updated: [] });
+			expect(batch.stopped).toBe(true);
+			expect(await changedOf([record])).toEqual([false]);
 		},
 		SLOW,
 	);

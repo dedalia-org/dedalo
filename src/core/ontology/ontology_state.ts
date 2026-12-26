@@ -92,13 +92,23 @@
  * section/record/record_defaults.ts, the save refusal in section/record/save_component.ts, and
  * the post-COPY normalization in ontology/data_io_import.ts.
  *
+ * NODES WITHOUT A SOURCE (`sourcelessNodes`, RDA-611). A tld may hold nodes and not ONE source
+ * record: an archive restore brings the definitions of a tld this installation never had
+ * (archive/restore.ts). "Not produced by the parse" then says nothing about those rows — there
+ * is no source to derive from — so they are not `orphaned` drift, and rebuild REFUSES
+ * (`noSource`) and deletes nothing: it would wipe the only copy of the definitions. The tld is
+ * not in sync either (a release must not ship it). Removing it is the tld teardown's
+ * (retractOntology). `localontology` is not such a tld: it projects to its main node only.
+ * Gate: archive_restore_projection_native P6.
+ *
  * INVALID REFERENCES (`invalidReferenceRecords`, SURF-1) — the same warning-channel shape. A
  * record whose parent / model / connected-to locator composes into a non-tipo (section_id
  * `'1 OR'` → `zzgs1 OR`), or whose properties.alias_of breaks the tipo grammar, still parses:
  * the defective reference is DROPPED from the node (parser.ts OntologyNodeDefect) and named
  * here by its source record. Not a drift kind: the projection agrees with what the source
  * parses to. And never a refusal of the tld — one bad record must not block every ontology
- * update of its tld (with the dd_ontology CHECK constraints live, projecting the value would
+ * update of its tld. An ORDER past the column (`order_number`, numeric(4,0)) takes the same
+ * channel: projected as NULL, the record named (with the dd_ontology CHECK constraints live, projecting the value would
  * roll the whole rebuild back).
  *
  * MODEL-RULE VIOLATIONS (`modelRuleViolations`, 2026-11-11) — the same warning-channel shape.
@@ -150,6 +160,7 @@
  * ontology_derive_packages_native / ontology_update_shell_native.
  */
 
+import { isAliasWiredTargetModel } from '../components/alias_wiring.ts';
 import {
 	alignDdOntologyIdSequence,
 	type DdOntologyNode,
@@ -167,14 +178,13 @@ import {
 } from '../db/dd_ontology.ts';
 import { sql, withTransaction } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
-import type { ReconcileDefinition } from '../reconcile/registry.ts';
+import { type ReconcileDefinition, unjudgedUnits } from '../reconcile/registry.ts';
 import { changedDeclaredOrderTipos, declaredOrderSignature } from '../relations/order_locators.ts';
 import {
 	defectKindList,
 	nodeHoldDefects,
 	projectionGuardArmed,
 } from '../section_record/ontology_projection.ts';
-import { isAliasWiredTargetModel } from './alias.ts';
 import { requireReconcileActor } from './apply_actor.ts';
 import { loggedFailureSentence } from './failure_sentence.ts';
 import {
@@ -263,6 +273,11 @@ export interface OntologyState {
 	 * drift: see the emission in inspectOntology for why they are kept out of it.
 	 */
 	tldlessRecords: string[];
+	/**
+	 * Count of stored nodes of a tld with no source record at all (module header, NODES
+	 * WITHOUT A SOURCE); 0 for every tld that has one. Not drift: no apply may clear it.
+	 */
+	sourcelessNodes: number;
 	/** Count of own nodes that dropped at least one invalid reference (SURF-1; a warning channel). */
 	invalidReferenceNodes: number;
 	/** Every dropped reference, by SOURCE record (see the module header, INVALID REFERENCES). */
@@ -329,6 +344,8 @@ export interface OntologyWriteResult {
 	 * nothing was written (RebuildOntologyOptions.onlyIfProjected). Never set otherwise.
 	 */
 	notProjected?: true;
+	/** Set only by a rebuild refused because the tld has no source record: nothing was written. */
+	noSource?: true;
 	/**
 	 * The HELD tipos whose rows a `reclaimIds` rebuild named but KEPT — decided under the
 	 * projection lock (reclaimRows). Set only when non-empty.
@@ -898,7 +915,7 @@ function invalidReferenceNote(state: OntologyState): string {
 		)
 		.join(', ');
 	const rest = records.length - TLDLESS_NAMED_LIMIT;
-	return ` — ${state.invalidReferenceNodes} node(s) dropped a reference that is not a valid identifier (fix the source record): ${named}${rest > 0 ? ` (+${rest} more)` : ''}`;
+	return ` — ${state.invalidReferenceNodes} node(s) dropped a value the ontology cannot hold: a reference that is not a valid identifier, or an order_number outside -9999..9999 (fix the source record): ${named}${rest > 0 ? ` (+${rest} more)` : ''}`;
 }
 
 /**
@@ -1132,21 +1149,67 @@ async function mainNodeParentDrift(
 	return [{ tipo: main.tipo, kind: 'stale', diffColumns: ['parent'] }];
 }
 
+/** The `missing` and `stale` drift: every parsed node with no stored row, or another one. */
+function parsedDrift(
+	stored: ReadonlyMap<string, DdOntologyRow>,
+	parsed: ReadonlyMap<string, DdOntologyNode>,
+): OntologyDriftItem[] {
+	const drift: OntologyDriftItem[] = [];
+	for (const [tipo, node] of parsed) {
+		const row = stored.get(tipo);
+		if (row === undefined) {
+			drift.push({ tipo, kind: 'missing', diffColumns: [] });
+			continue;
+		}
+		const diffColumns = nodeDiffColumns(node, row);
+		if (diffColumns.length > 0) drift.push({ tipo, kind: 'stale', diffColumns });
+	}
+	return drift;
+}
+
 /**
  * The `orphaned` drift: every stored row the parse does not produce. Never the main node
  * (bootstrap-created, not parsed) and never a HELD node's last good row — kept on purpose
- * (module header, HELD NODES).
+ * (module header, HELD NODES). None in a tld with `sourceless` nodes (NODES WITHOUT A SOURCE).
  */
 function orphanDrift(
 	stored: ReadonlyMap<string, DdOntologyRow>,
 	parsed: ReadonlyMap<string, DdOntologyNode>,
 	held: ReadonlyMap<string, HeldNode>,
 	mainTipo: string,
+	sourceless: number,
 ): OntologyDriftItem[] {
+	if (sourceless > 0) return [];
 	const kept = (tipo: string): boolean => tipo === mainTipo || held.has(tipo) || parsed.has(tipo);
 	return [...stored.keys()]
 		.filter((tipo) => !kept(tipo))
 		.map((tipo) => ({ tipo, kind: 'orphaned', diffColumns: [] }));
+}
+
+/** The state of a name that is no tld: nothing to compare. */
+function stateOfNoTld(): OntologyState {
+	return {
+		tld: null,
+		matrixNodes: 0,
+		storedNodes: 0,
+		mainNodeOk: false,
+		foreignNodes: 0,
+		tldlessNodes: 0,
+		tldlessRecords: [],
+		sourcelessNodes: 0,
+		invalidReferenceNodes: 0,
+		invalidReferenceRecords: [],
+		machineNameDefectNodes: 0,
+		machineNameDefects: [],
+		machineNameLegacyRungs: emptyRungTally(),
+		modelRuleViolationNodes: 0,
+		modelRuleViolations: [],
+		aliasTargetDefectNodes: 0,
+		aliasTargetDefects: [],
+		held: [],
+		drift: [],
+		inSync: false,
+	};
 }
 
 /**
@@ -1154,29 +1217,7 @@ function orphanDrift(
  */
 export async function inspectOntology(rawTld: string): Promise<OntologyState> {
 	const tld = safeTld(rawTld.trim().toLowerCase());
-	if (tld === null) {
-		return {
-			tld: null,
-			matrixNodes: 0,
-			storedNodes: 0,
-			mainNodeOk: false,
-			foreignNodes: 0,
-			tldlessNodes: 0,
-			tldlessRecords: [],
-			invalidReferenceNodes: 0,
-			invalidReferenceRecords: [],
-			machineNameDefectNodes: 0,
-			machineNameDefects: [],
-			machineNameLegacyRungs: emptyRungTally(),
-			modelRuleViolationNodes: 0,
-			modelRuleViolations: [],
-			aliasTargetDefectNodes: 0,
-			aliasTargetDefects: [],
-			held: [],
-			drift: [],
-			inSync: false,
-		};
-	}
+	if (tld === null) return stateOfNoTld();
 	const {
 		own: parsed,
 		foreign,
@@ -1192,17 +1233,9 @@ export async function inspectOntology(rawTld: string): Promise<OntologyState> {
 	const mainTipo = `${tld}0`;
 	const mainNodeOk = (stored.get(mainTipo)?.is_main ?? false) === true;
 
-	const drift: OntologyDriftItem[] = [];
-	for (const [tipo, node] of parsed) {
-		const row = stored.get(tipo);
-		if (row === undefined) {
-			drift.push({ tipo, kind: 'missing', diffColumns: [] });
-		} else {
-			const diffColumns = nodeDiffColumns(node, row);
-			if (diffColumns.length > 0) drift.push({ tipo, kind: 'stale', diffColumns });
-		}
-	}
-	drift.push(...orphanDrift(stored, parsed, held, mainTipo));
+	const drift = parsedDrift(stored, parsed);
+	const sourceless = await sourcelessNodeCount(tld);
+	drift.push(...orphanDrift(stored, parsed, held, mainTipo, sourceless));
 	drift.push(...(await mainNodeParentDrift(tld, stored.get(mainTipo))));
 	// Misfiled source records: real drift (the tld cannot be a faithful projection while one
 	// exists) that no writer can clear — only editing the record's ontology7 does.
@@ -1240,6 +1273,7 @@ export async function inspectOntology(rawTld: string): Promise<OntologyState> {
 		foreignNodes: foreign.length,
 		tldlessNodes: tldless.length,
 		tldlessRecords: tldless.map((item) => item.source),
+		sourcelessNodes: sourceless,
 		invalidReferenceNodes: new Set(invalidReferences.map((item) => item.tipo)).size,
 		invalidReferenceRecords: invalidReferences,
 		machineNameDefectNodes: new Set(machineNameDefects.map((item) => item.tipo)).size,
@@ -1251,7 +1285,7 @@ export async function inspectOntology(rawTld: string): Promise<OntologyState> {
 		aliasTargetDefects,
 		held: heldRecords(held),
 		drift,
-		inSync: drift.length === 0 && mainNodeOk,
+		inSync: drift.length === 0 && mainNodeOk && sourceless === 0,
 	};
 }
 
@@ -1535,20 +1569,12 @@ export async function rebuildOntology(
 	options: RebuildOntologyOptions = {},
 ): Promise<OntologyWriteResult> {
 	const tld = safeTld(rawTld.trim().toLowerCase());
-	if (tld === null) {
-		const state = await inspectOntology(rawTld);
-		return {
-			ok: false,
-			msg: `'${rawTld}' is not a valid TLD`,
-			errors: [`invalid tld '${rawTld}'`],
-			state,
-			applied: [],
-		};
-	}
+	if (tld === null) return invalidTldRebuild(rawTld);
 
 	const applied: string[] = [];
 	const errors: string[] = [];
 	let notProjected = false;
+	let noSource = 0;
 	let keptHeldReclaims: string[] = [];
 	try {
 		// Heal a lagging id sequence FIRST, in its OWN short transaction (no ambient one here
@@ -1571,6 +1597,9 @@ export async function rebuildOntology(
 			}
 			// Parse BEFORE any delete: a bad record aborts the tx with the live data intact.
 			const { own: parsed, foreign, held } = await parseMatrixNodes(tld);
+			// Nothing to re-derive from: the deletes below would wipe the only copy.
+			noSource = await sourcelessNodeCount(tld);
+			if (noSource > 0) return;
 			// The portal order model's ontology-change trigger: the tld's declared portal orders
 			// BEFORE this rebuild rewrites them (read under the projection lock).
 			const ordersBefore = await declaredOrdersOfTld(tld);
@@ -1578,7 +1607,7 @@ export async function rebuildOntology(
 			// tld, so writing a foreign node would plant a row this rebuild could never take
 			// back. A misfiled record does not block the tld's own rebuild — it only keeps the
 			// outcome honest (ok=false while the source stays wrong).
-			for (const item of foreign) errors.push(foreignError(item, tld));
+			errors.push(...foreign.map((item) => foreignError(item, tld)));
 			// Orphans out; every row about to be upserted (and the main node) keeps its id, and
 			// a HELD node's last good row stays as it is (module header, HELD NODES).
 			const removed = await deleteTldNodesExcept(tld, keptTipos(tld, parsed, held));
@@ -1617,19 +1646,51 @@ export async function rebuildOntology(
 			notProjected: true,
 		};
 	}
-	const converged = rebuildConverged(state);
+	const refused = noSourceRefusal(tld, noSource);
+	errors.push(...refused.errors);
+	const converged = rebuildConverged(state) && noSource === 0;
 	return {
 		...keptHeldField(keptHeldReclaims),
 		ok: converged,
-		msg: converged
-			? `Ontology '${tld}' rebuilt${heldNote(state)}${tldlessNote(state)}${invalidReferenceNote(state)}${machineNameNote(state)}${modelRuleNote(state)}${aliasTargetNote(state)}`
-			: state.foreignNodes > 0
-				? `Ontology '${tld}' rebuilt; ${state.foreignNodes} source record(s) declare another tld and were skipped`
-				: `Ontology '${tld}' rebuilt with drift`,
+		msg: rebuildMessage(tld, state, converged),
 		errors,
 		state,
 		applied,
+		...refused.answer,
 	};
+}
+
+/** The refusal of a rebuild whose name is no tld: nothing was read or written. */
+function invalidTldRebuild(rawTld: string): OntologyWriteResult {
+	return {
+		ok: false,
+		msg: `'${rawTld}' is not a valid TLD`,
+		errors: [`invalid tld '${rawTld}'`],
+		state: stateOfNoTld(),
+		applied: [],
+	};
+}
+
+/** The sentence of a rebuild that ran: converged, foreign records skipped, or still drifted. */
+function rebuildMessage(tld: string, state: OntologyState, converged: boolean): string {
+	return converged
+		? `Ontology '${tld}' rebuilt${heldNote(state)}${tldlessNote(state)}${invalidReferenceNote(state)}${machineNameNote(state)}${modelRuleNote(state)}${aliasTargetNote(state)}`
+		: state.foreignNodes > 0
+			? `Ontology '${tld}' rebuilt; ${state.foreignNodes} source record(s) declare another tld and were skipped`
+			: `Ontology '${tld}' rebuilt with drift`;
+}
+
+/**
+ * What a rebuild says of a tld with `nodes` nodes and no source record (0 = not one: nothing
+ * to say): the sentence as its error and its message, and the `noSource` mark.
+ */
+function noSourceRefusal(
+	tld: string,
+	nodes: number,
+): { errors: string[]; answer: Pick<OntologyWriteResult, 'noSource'> & { msg?: string } } {
+	if (nodes === 0) return { errors: [], answer: {} };
+	const msg = `Ontology '${tld}' has ${nodes} node(s) and no source record in ${tld}0; not rebuilt, nothing deleted`;
+	return { errors: [msg], answer: { msg, noSource: true } };
 }
 
 /**
@@ -1715,7 +1776,10 @@ async function activateRegistryRecord(sectionId: number, userId: number): Promis
 		if (!(await tldHoldsNodes(tld))) return 'inactive';
 		// `inSync` excludes HELD nodes (module header): a tld whose only finding is a held
 		// node is settled, never re-derived on every activation.
-		if (!(await inspectOntology(tld)).inSync) return 'drifted';
+		// A tld with nodes and no source record cannot be re-derived (module header, NODES
+		// WITHOUT A SOURCE): its root alone is re-planted, like a tld in sync.
+		const state = await inspectOntology(tld);
+		if (!state.inSync && state.sourcelessNodes === 0) return 'drifted';
 		await settleMainNode(tld, userId, 'existing');
 		return 'settled';
 	});
@@ -1802,6 +1866,21 @@ export async function tldHasSourceRecords(rawTld: string): Promise<boolean> {
 		sectionTipo,
 	])) as unknown[];
 	return rows.length > 0;
+}
+
+/**
+ * How many nodes `tld` holds besides its root when its section has NO source record (module
+ * header, NODES WITHOUT A SOURCE); 0 when it has one, and for `localontology`, whose records
+ * are never nodes. The rebuild asks it under the tld's projection lock.
+ */
+async function sourcelessNodeCount(tld: string): Promise<number> {
+	if (mapTldToTargetSectionTipo(tld) === LOCAL_ONTOLOGY_SECTION) return 0;
+	if (await tldHasSourceRecords(tld)) return 0;
+	const rows = (await sql.unsafe(
+		'SELECT count(*)::int AS nodes FROM dd_ontology WHERE tld = $1 AND tipo <> $2',
+		[tld, `${tld}0`],
+	)) as { nodes: number }[];
+	return rows[0]?.nodes ?? 0;
 }
 
 /* ------------------------------------------------- machine-name columns */
@@ -1922,7 +2001,9 @@ export async function listProjectedTlds(): Promise<string[]> {
  */
 export function ontologyDriftUnits(state: OntologyState): number {
 	// HELD nodes are not drift (module header): no apply can clear them — only completing
-	// the record does — so they never count here and never loop the apply.
+	// the record does — so they never count here and never loop the apply. Nor is anything
+	// of a tld with no source record (NODES WITHOUT A SOURCE): rebuild refuses it.
+	if (state.sourcelessNodes > 0) return 0;
 	const provisioned = state.matrixNodes > 0 || state.storedNodes > 0;
 	return state.drift.length + (provisioned && !state.mainNodeOk ? 1 : 0);
 }
@@ -1988,6 +2069,11 @@ function heldTally(tld: string, state: OntologyState): Record<string, number> {
 	return state.held.length === 0 ? {} : { [tld]: state.held.length };
 }
 
+/** The ONTOLOGY reconcile's line of a tld with nodes and no source record: `{tld: count}`. */
+function sourcelessTally(tld: string, state: OntologyState): Record<string, number> {
+	return state.sourcelessNodes === 0 ? {} : { [tld]: state.sourcelessNodes };
+}
+
 /**
  * The registry shape (core/reconcile/registry.ts, S-10): dd_ontology versus
  * the source records it is derived from. Apply = `rebuildOntology` of each
@@ -1998,9 +2084,10 @@ export const ONTOLOGY_RECONCILE: ReconcileDefinition = {
 	name: 'ontology',
 	stores: ['ontology source records (<tld>0 sections)', 'dd_ontology (the parsed projection)'],
 	description:
-		"Compare each TLD's dd_ontology projection with the records it is parsed from (missing / stale / orphaned / misfiled nodes); apply re-derives every drifted TLD from its source.",
+		"Compare each TLD's dd_ontology projection with the records it is parsed from (missing / stale / orphaned / misfiled nodes); apply re-derives every drifted TLD from its source. A TLD with nodes and no source record is reported and never touched.",
 	scopeLabel: 'tld',
 	schedule: 'operator',
+	applyInServer: { reason: 'it rewrites dd_ontology, which every ontology cache holds' },
 	sources: ['src/core/ontology/ontology_state.ts'],
 	async run({ apply, scope, actorUserId }) {
 		// An operator-only apply (schedule 'operator'): its main-node writes are the
@@ -2011,12 +2098,15 @@ export const ONTOLOGY_RECONCILE: ReconcileDefinition = {
 		const rebuilt: Record<string, OntologyWriteResult> = {};
 		// HELD nodes are REPORTED here (per tld), never applied (ontologyDriftUnits).
 		const held: Record<string, number> = {};
+		// Reported here too, never applied (ontologyDriftUnits, NODES WITHOUT A SOURCE).
+		const sourceless: Record<string, number> = {};
 		let drift = 0;
 		let applied = 0;
 		for (const tld of tlds) {
 			const state = await inspectOntology(tld);
 			states[tld] = state;
 			Object.assign(held, heldTally(tld, state));
+			Object.assign(sourceless, sourcelessTally(tld, state));
 			const units = ontologyDriftUnits(state);
 			drift += units;
 			if (actor !== undefined && units > 0) {
@@ -2025,6 +2115,13 @@ export const ONTOLOGY_RECONCILE: ReconcileDefinition = {
 				if (outcome.ok) applied += units;
 			}
 		}
-		return { drift, applied, detail: { tlds, states, rebuilt, held } };
+		const nodesOf = (tally: Record<string, number>) =>
+			Object.values(tally).reduce((sum, count) => sum + count, 0);
+		return {
+			drift,
+			applied,
+			unjudged: unjudgedUnits({ held: nodesOf(held), sourceless: nodesOf(sourceless) }),
+			detail: { tlds, states, rebuilt, held, sourceless },
+		};
 	},
 };

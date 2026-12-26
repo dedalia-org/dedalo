@@ -9,11 +9,22 @@
  * release, and one surface's pruning cannot reach the other's store.
  */
 
-import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
-import { existsSync } from 'node:fs';
-import { readlink, readdir, rm, symlink, mkdir, writeFile } from 'node:fs/promises';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { existsSync, readlinkSync, statSync } from 'node:fs';
+import { chmod, mkdir, readdir, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
+import {
+  activateRelease,
+  clearUnfinishedPromotes,
+  currentRelease,
+  deleteRelease,
+  listReleases,
+  newReleaseId,
+  promoteRelease,
+  pruneReleases,
+} from '../src/build/promote';
 import { config } from '../src/config';
+import { runBinary } from '../src/util/spawn';
 import {
   makeSourceDir,
   provisionSite,
@@ -24,16 +35,6 @@ import {
   servedPath,
   surfaceOf,
 } from './fixtures/instance';
-import {
-  promoteRelease,
-  activateRelease,
-  listReleases,
-  currentRelease,
-  pruneReleases,
-  newReleaseId,
-  deleteRelease,
-} from '../src/build/promote';
-import { runBinary } from '../src/util/spawn';
 
 const SLUG = 'demo';
 const SRC = SCRATCH_SOURCE;
@@ -71,7 +72,7 @@ describe('promoteRelease', () => {
     expect(await currentRelease(preprod())).toBe(release);
   });
 
-  test('a second promote swaps the link atomically to the new release', async () => {
+  test('a second promote points the link at the new release and keeps the old one', async () => {
     await makeSource('<h1>v1</h1>');
     const r1 = await promoteRelease(preprod(), SRC);
     await makeSource('<h1>v2</h1>');
@@ -93,6 +94,31 @@ describe('promoteRelease', () => {
     await activateRelease(preprod(), r1);
     expect(await readServed('preprod', SLUG, 'index.html')).toBe('<h1>v1</h1>');
     expect(await currentRelease(preprod())).toBe(r1);
+  });
+
+  /** RDA-1778: read WHILE it is swapped. A delete-then-create ends in the same state and serves a 404 meanwhile. */
+  test('the swap is atomic: a reader never finds the served link missing', async () => {
+    await makeSource('<h1>v1</h1>');
+    const r1 = await promoteRelease(preprod(), SRC);
+    await makeSource('<h1>v2</h1>');
+    const r2 = await promoteRelease(preprod(), SRC);
+    const link = servedPath('preprod', SLUG);
+    const seen = new Set<string>();
+    let swapping = true;
+    const visitor = (async () => {
+      while (swapping) {
+        try {
+          seen.add(readlinkSync(link).split('/').at(-1) ?? '');
+        } catch (error) {
+          seen.add((error as NodeJS.ErrnoException).code ?? 'error');
+        }
+        await new Promise(resolve => setImmediate(resolve));
+      }
+    })();
+    for (let round = 0; round < 200; round++) await activateRelease(preprod(), round % 2 === 0 ? r1 : r2);
+    swapping = false;
+    await visitor;
+    expect([...seen].sort()).toEqual([r1, r2].sort());
   });
 
   test('activateRelease throws for an unknown release', async () => {
@@ -277,6 +303,44 @@ describe('promoteRelease', () => {
     // refusing everything, which is how a guard passes a test by being broken.
     await deleteRelease(preprod(), real);
     expect(existsSync(releaseStorePath('preprod', SLUG, real))).toBe(false);
+  });
+
+  test('RDA-789: a release whose delete stopped half way is no release any more', async () => {
+    await makeSource('<h1>old</h1>');
+    const doomed = await promoteRelease(preprod(), SRC);
+    await new Promise(r => setTimeout(r, 2));
+    const served = await promoteRelease(preprod(), SRC);
+    // A directory nothing can be unlinked from: the rm fails part way, as a stopped one ends.
+    const stuck = join(releaseStorePath('preprod', SLUG, doomed), 'stuck');
+    await mkdir(stuck);
+    await writeFile(join(stuck, 'page.html'), 'x', 'utf8');
+    await chmod(stuck, 0o500);
+    try {
+      await deleteRelease(preprod(), doomed);
+      expect(await listReleases(preprod())).toEqual([served]);
+      await expect(activateRelease(preprod(), doomed)).rejects.toThrow();
+    } finally {
+      for (const name of [`.staging-${doomed}`, doomed]) {
+        await chmod(join(preprod().storeDir, name, 'stuck'), 0o700).catch(() => {});
+      }
+    }
+    // the boot finishes it
+    await clearUnfinishedPromotes(preprod());
+    expect(await readdir(preprod().storeDir)).toEqual([served]);
+  });
+
+  test('RDA-827: a release takes the modes of its store, never those the build left', async () => {
+    const modes = { 'a.html': 0o660, 'b.html': 0o600, 'c.sh': 0o755 };
+    await makeSourceDir(Object.fromEntries(Object.keys(modes).map(name => [name, 'x'])));
+    for (const [name, mode] of Object.entries(modes)) await chmod(join(SRC, name), mode);
+    await mkdir(join(SRC, 'sub'));
+    await chmod(join(SRC, 'sub'), 0o777);
+    const dir = releaseStorePath('preprod', SLUG, await promoteRelease(preprod(), SRC));
+    const made = Object.keys(modes).map(name => statSync(join(dir, name)).mode & 0o777);
+    expect(made).toEqual([0o640, 0o640, 0o640]);
+    // never group-writable; the umask may take more
+    expect(statSync(dir).mode & 0o027).toBe(0);
+    expect(statSync(join(dir, 'sub')).mode & 0o027).toBe(0);
   });
 
   test('listReleases returns newest first', async () => {

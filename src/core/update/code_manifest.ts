@@ -23,7 +23,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import { projectRoot } from '../../config/env.ts';
 import { isValidName } from '../security/name_grammar.ts';
-import { UPDATE_CATALOG } from './catalog.ts';
+import { nightlyLagsItsPrereleases, UPDATE_CATALOG } from './catalog.ts';
 import type { InstallChannel } from './install_stamp.ts';
 import {
 	compareReleaseIdentities,
@@ -234,7 +234,9 @@ export interface CodeUpdateInfoOptions {
  * (audit U-06; {@link codeLadderTargets}).
  */
 export function buildCodeUpdateInfo(options: CodeUpdateInfoOptions): CodeUpdateInfo {
-	const targets = codeLadderTargets(askerIdentity(options), options.catalog ?? UPDATE_CATALOG);
+	const identity = askerIdentity(options);
+	const asker = parseReleaseVersion(identity);
+	const targets = codeLadderTargets(identity, options.catalog ?? UPDATE_CATALOG);
 	const exposure = channelExposure(options);
 	return {
 		info: {
@@ -243,7 +245,7 @@ export function buildCodeUpdateInfo(options: CodeUpdateInfoOptions): CodeUpdateI
 			channels: honouredChannels(exposure),
 		},
 		files: manifestFiles(options, targets, exposure),
-		plans: wirePlansAbove(parseReleaseVersion(askerIdentity(options))?.triple ?? []),
+		plans: wirePlansAbove(asker?.triple ?? [], undefined, undefined, asker?.dev),
 	};
 }
 
@@ -295,7 +297,14 @@ function manifestFiles(
 ): CodeReleaseItem[] {
 	if (options.codeFilesDir === undefined || !existsSync(options.codeFilesDir)) return [];
 	const running = askerIdentity(options);
-	const dev = exposure.dev ? devItemsFor(options.codeFilesDir, options.publicBaseUrl, running) : [];
+	const dev = exposure.dev
+		? devItemsFor(
+				options.codeFilesDir,
+				options.publicBaseUrl,
+				running,
+				options.catalog ?? UPDATE_CATALOG,
+			)
+		: [];
 	// One archive, one row: the same-triple list (the asker's identity triple)
 	// and the rung list (the rungs ABOVE that triple) are disjoint by
 	// construction since the ladder walks from the identity (U-06); the dedupe
@@ -576,21 +585,36 @@ export function codeReleaseUrl(base: string, version: string, fileName: string):
  * accept are one answer, never two. The candidate triples are the asker's own
  * and the rung above each of them (the walk admits a developer build of the
  * next triple, and nothing further), read from the identity so that the catalog's
- * data triples never gate a developer build.
+ * data triples never gate a developer build — with one exception (RDA-1735): an asker on
+ * a prerelease whose data step the nightly of the same release does not carry.
  */
 function devItemsFor(
 	codeFilesDir: string,
 	publicBaseUrl: string,
 	running: string,
+	catalog: typeof UPDATE_CATALOG,
 ): CodeReleaseItem[] {
+	const own = identityTripleOf(running);
+	// the asker's own triple leads the candidates
+	const from = ownNightlyIsBehind(running, own, catalog) ? 1 : 0;
 	const items: CodeReleaseItem[] = [];
-	for (const triple of devCandidateTriples(identityTripleOf(running))) {
+	for (const triple of devCandidateTriples(own).slice(from)) {
 		const item = releaseItemFor(codeFilesDir, publicBaseUrl, triple, 'dev');
 		if (item === null) continue;
 		const admitted = identityWalkRefusal(running, `${triple.join('.')}-dev`, 'dev') === null;
 		if (admitted) items.push(item);
 	}
 	return items;
+}
+
+/** Is the asker a prerelease whose data step the nightly of the same release does not carry? */
+function ownNightlyIsBehind(
+	running: string,
+	own: readonly number[],
+	catalog: typeof UPDATE_CATALOG,
+): boolean {
+	const dataRan = (parseReleaseVersion(running)?.prerelease ?? null) !== null;
+	return dataRan && nightlyLagsItsPrereleases(catalog, own);
 }
 
 /**

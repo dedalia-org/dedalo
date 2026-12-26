@@ -16,11 +16,9 @@
  * module global would hand job B the signal of job A (the isolation law,
  * engineering/REQUEST_ISOLATION.md).
  *
- * LIMIT, stated rather than discovered: this reaches AWAITED JavaScript work.
- * Child processes (`Bun.spawn` — ffmpeg, pg_dump, the transcriber) do not
- * observe it; their kill path is their own subprocess handle, and wiring it is
- * a separate change with its own gate (named, not silently absent — see the
- * `job.deadline` note in media/jobs.ts).
+ * LIMIT: a child process stops with the job only where its spawn passes this signal on. The
+ * ffmpeg runs that encode or cut do; which others do not is listed in one place, the header
+ * of media/jobs.ts (WHICH CHILD PROCESSES AN ABORT REACHES).
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -63,9 +61,9 @@ export function currentJobSignal(): AbortSignal | undefined {
 /**
  * THE RUNNING JOB'S HOLD CHECK (A1-01 review M1). A component-scoped job holds
  * its av component through a cross-process lock that can be LOST — reclaimed
- * by another instance after this one stalled past the bound. ffmpeg does not
- * observe the job's abort, so an encode can run to its end after the loss; what
- * must not happen is its PUBLICATION. The job manager enters this scope with a
+ * by another instance after this one stalled past the bound. The abort that follows
+ * reaches an encode late (or not at all, for the children that do not subscribe), so work
+ * can end after the loss; what must not happen is its PUBLICATION. The job manager enters this scope with a
  * check that throws when the hold is gone, and the two publication steps ask
  * it immediately before they act: the atomic rename (media/atomic.ts
  * writeAtomically), the files_info write-back (av_versions.ts), conform

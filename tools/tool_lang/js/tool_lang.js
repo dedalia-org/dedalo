@@ -5,24 +5,24 @@
 
 
 // import
-	import {clone, dd_console, get_json_langs} from '../../../core/common/js/utils/index.js'
+	import {clone, dd_console, get_json_langs, report_record_write} from '../../../core/common/js/utils/index.js'
 	import {data_manager} from '../../../core/common/js/data_manager.js'
 	import {event_manager} from '../../../core/common/js/event_manager.js'
 	import {instance_scope} from '../../../core/common/js/lifecycle.js'
 	import {request_failed} from '../../../core/common/js/api_error.js'
-	import {error_text} from '../../../core/common/js/render_api_error.js'
 	import {common, create_source, rebuild_component_in_lang} from '../../../core/common/js/common.js'
 	import {ui} from '../../../core/common/js/ui.js'
 	import {tool_common, load_component} from '../../../core/tools_common/js/tool_common.js'
 	import {render_tool_lang} from './render_tool_lang.js'
 	import {translate_component_browser} from './browser_translation.js'
+	import {server_translation_message} from './translator_engine_select.js'
 
 
 
 /**
 * TOOL_LANG
 * Tool to translate the content of a single text component from one Dédalo language
-* to another, supporting both server-side (Babel/Google Translate) and fully
+* to another, supporting both server-side (Babel) and fully
 * client-side (a browser model — the one the operator picks among those the installation
 * offers, Qwen3 by default — via a WebGPU/WASM Web Worker) translation modes.
 *
@@ -394,24 +394,20 @@ tool_lang.prototype.automatic_translation_server = async function(translator, so
 	// call to the API, fetch data and get response
 		return new Promise(function(resolve){
 
-			data_manager.request({
+			// the server writes the translation: the page that opened this window shows it
+			report_record_write(self.main_element, () => data_manager.request({
 				body : rqo,
 				retries : 5, // one try only
 				timeout : 3600 * 1000 // 3600 secs waiting response
-			})
+			}))
 			.then(function(response){
 				if(SHOW_DEVELOPER===true) {
 					dd_console("-> automatic_translation API response:",'DEBUG',response);
 				}
 
-				// user messages. Envelope v2: a failure carries the coded, translated
-				// error (`error_text`); a success carries no prose on the wire, so the
-				// tool's own label speaks.
-					if (request_failed(response)) {
-						ui.show_message(buttons_container, error_text(response.error), 'error')
-					}else{
-						ui.show_message(buttons_container, self.get_tool_label('translation_completed') || 'Translation completed.', 'ok')
-					}
+				// user message (server_translation_message, shared with tool_lang_multi)
+					const message = server_translation_message(response, (key) => self.get_tool_label(key))
+					ui.show_message(buttons_container, message.text, message.type)
 
 				// reload target lang (only when the translation actually landed)
 					const target_component = request_failed(response)

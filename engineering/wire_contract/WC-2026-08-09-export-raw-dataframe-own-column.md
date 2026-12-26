@@ -151,3 +151,13 @@ of the main in a slot they hold no grant on — the same answer a declared slot 
 records hold. What the refusal discloses is that such frames exist somewhere in the section;
 the slot tipo itself is ontology, not data.
 
+
+## Addendum 2026-12-23 — a slot cell holds the frames the caller may read (RDA-633)
+
+"LOSSLESS" was wider than the grant: a slot is shared by the frames of every main that uses it, and
+the run asks a grant on the slot and on the exported main only. The raw cell (the slot column and a
+slot chosen as a column) now passes `readableSlice` (`src/core/relations/dataframe.ts`), the rule the
+record read applies: frames of a main at level 0 for the caller, and frames that name no main, are
+left out. An administrator's cell is unchanged. A whole-slot write that would drop the withheld
+frames is refused by the save door (`assertSlotChangeMains`, `perm.denied`), so re-importing such a
+file does not delete them silently. Gate: `tool_export_raw_dataframe_native` "RDA-633".

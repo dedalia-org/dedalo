@@ -41,8 +41,14 @@ import {
 	mark_config_invalid,
 } from '../../../core/ts_object/js/render_ts_line.js';
 
+import { ApiError, client_skipped } from '../../../core/common/js/api_error.js';
 import { data_manager } from '../../../core/common/js/data_manager.js';
 import { event_manager } from '../../../core/common/js/event_manager.js';
+import {
+	deregister_unsaved_instance,
+	get_unsaved_instances,
+	register_unsaved_instance,
+} from '../../../core/common/js/events.js';
 import { ui } from '../../../core/common/js/ui.js';
 
 describe('TS_OBJECT CONFIG MARKER : ', () => {
@@ -320,6 +326,106 @@ describe('TS_OBJECT CONFIG MARKER : ', () => {
 				assert.equal(term_node().classList.contains('config_invalid'), false);
 				assert.equal(icons().length, 0);
 			} finally {
+				event_manager.unsubscribe(token);
+			}
+		});
+
+		it('RDA-1484: a term held by a portal: the re-read brings the text, and the editor closes after the portal drew', async () => {
+			await instance.refresh_element(false);
+			const label = instance.term_text.textContent;
+			const destroyed = [];
+			// what a standalone portal holds when its save is published: the linked
+			// record's fields as they were BEFORE it, payload key `entries`
+			const portal = {
+				id: 'zz_cfg_marker_portal',
+				id_base: 'zz_cfg_marker_portal_base',
+				model: 'component_portal',
+				tipo: 'test0_term',
+				data: { entries: [{ section_tipo: 'test3', section_id: '1' }] },
+				datum: {
+					data: [
+						{ tipo: 'test0_term', entries: [{ section_tipo: 'test3', section_id: '1' }] },
+						{ tipo: 'test52', entries: [{ value: 'the replaced record' }] },
+					],
+				},
+				destroy: async () => destroyed.push('portal'),
+			};
+			const components = [portal];
+			const token = instance.subscribe_term_save(portal, components);
+			try {
+				const calls_before = get_node_data_calls;
+				event_manager.publish('save_' + portal.id_base, {});
+				assert.equal(instance.term_text.textContent, label, 'no text the browser made up');
+				await node_read_after(calls_before);
+				assert.equal(get_node_data_calls, calls_before + 1, 'the node is read again');
+				await new Promise((resolve) => setTimeout(resolve, 150));
+				assert.deepEqual(destroyed, [], 'the portal has not refreshed itself yet');
+
+				event_manager.publish('render_' + portal.id, null);
+				await new Promise((resolve) => setTimeout(resolve, 150));
+				assert.deepEqual(destroyed, ['portal'], 'drawn: the editor closes');
+				assert.equal(components.length, 0);
+			} finally {
+				event_manager.unsubscribe(token);
+			}
+		});
+
+		it('RDA-918: a save that was not stored leaves the label, the editor and its edit', async () => {
+			await instance.refresh_element(false);
+			const label = instance.term_text.textContent;
+			const destroyed = [];
+			const component = fake_component('zz_cfg_marker_term_f', 'Typed, never stored');
+			component.destroy = async () => destroyed.push('main');
+			const second = fake_component('zz_cfg_marker_term_g', 'other field');
+			second.destroy = async () => destroyed.push('second');
+			const components = [component, second];
+			const token = instance.subscribe_term_save(component, components);
+			register_unsaved_instance(component);
+			const publish = async (api_response) => {
+				event_manager.publish('save_' + component.id_base, { instance: component, api_response });
+				await new Promise((resolve) => setTimeout(resolve, 150));
+			};
+			try {
+				const calls_before = get_node_data_calls;
+				const failed = {
+					ok: false,
+					error: new ApiError({ code: 'client.network', message: 'zz connection lost' }),
+				};
+				for (const envelope of [failed, client_skipped('zz')]) {
+					await publish(envelope);
+					assert.equal(instance.term_text.textContent, label);
+					assert.deepEqual(destroyed, []);
+					assert.lengthOf(components, 2);
+				}
+				assert.equal(get_node_data_calls, calls_before, 'nothing to re-read');
+				assert.include(get_unsaved_instances(), component, 'the leave-page guard stays');
+
+				// one field stored, another still holding an edit: the editor stays for it
+				deregister_unsaved_instance(component);
+				register_unsaved_instance(second);
+				second.db_data = { entries: [{ value: 'stored field' }] };
+				const editor = document.createElement('div');
+				editor.instance = second;
+				instance.data_container.appendChild(editor);
+				const labels = [];
+				instance.apply_term_save = (value) => {
+					labels.push(value);
+					return ts_object.prototype.apply_term_save.call(instance, value);
+				};
+				await publish({ ok: true, data: {} });
+				assert.deepEqual(destroyed, []);
+				assert.isTrue(instance.node.contains(editor), 'on screen after the node refresh');
+				assert.deepEqual(labels, ['Typed, never stored stored field'], 'no unsaved text');
+
+				// control: everything stored closes the editor
+				deregister_unsaved_instance(second);
+				await publish({ ok: true, data: {} });
+				assert.deepEqual(destroyed, ['main', 'second']);
+				assert.isFalse(instance.node.contains(editor));
+			} finally {
+				deregister_unsaved_instance(component);
+				deregister_unsaved_instance(second);
+				Reflect.deleteProperty(instance, 'apply_term_save'); // the prototype method again
 				event_manager.unsubscribe(token);
 			}
 		});

@@ -391,8 +391,7 @@ tool_import_files.prototype.import_files = async function(options) {
 				// [A-Za-z0-9_.-] to '_', so 'DSC 001.jpg' / 'María.jpg' /
 				// 'photo (1).jpg' are staged under a different name. Stripping these
 				// forced the server to re-derive them and mis-locate the file.
-				// `extension` also matters on its own: the server's name-grammar
-				// fallback is alpha-only and loses .mp4 / .mp3 / .jp2.
+				// `extension` is the staged file's; the name's own is only a fallback.
 				tmp_name			: el.tmp_name || null,
 				key_dir				: el.key_dir || null,
 				extension			: el.extension || null

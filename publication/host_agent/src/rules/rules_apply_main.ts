@@ -10,6 +10,8 @@
  *   - Acquires host `web.lock`, applies via `runTxn` into root-owned `liveDir`.
  *   - In media-backend mode (`backendConfig !== null`), executes configtest dropped to
  *     `backendUid`/`backendGid` — NEVER uid 0.
+ *   - A live include or a `.prev` root did not write (the agent wrote its own before root's applier existed),
+ *     or that fails root's own check, counts as absent: never `unchanged`, never restored (RDA-455).
  *   - Atomically writes `result.json` (0644) into root-owned `resultDir` (never into `stagingDir`).
  *
  * ZERO-DEPENDENCY CLOSURE: `src/provision/rules_applier.ts` `RULES_APPLIER_FILES`.
@@ -26,14 +28,14 @@ import {
   readSync,
   renameSync,
   rmSync,
-  writeSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { rulesApplierExec } from '../exec';
 import { flockIo } from '../provision/flock';
 import { acquireHostLockAsync, LockBusy, type LockHandle, type LockIo } from '../provision/lock';
+import { writeAllSync } from '../write_all';
 import { refuseDirectives, stampedHash } from './directives';
-import { configtestLine, runTxn, type TxnExec, type TxnOutcome, type TxnPaths, txnOutput, txnPaths } from './txn';
+import { configtestLine, runTxn, type TxnExec, type TxnOutcome, type TxnPaths, type TxnRollback, txnOutput, txnPaths } from './txn';
 
 export const RULES_FILE_PREFIX = 'dedalo_media_publication';
 export const RULES_RESULT_FILE = 'result.json';
@@ -86,6 +88,8 @@ export interface RulesApplyResult {
    * is pending). The media backend's directory is closed to the agent, so this is where it reads it.
    */
   readonly loaded?: string | null;
+  /** The directory `loaded` is about: a later provision may give the instance another one (RDA-796). */
+  readonly live_dir?: string;
   readonly reason: string | null;
   readonly detail: string | null;
   readonly replaced?: boolean;
@@ -94,12 +98,19 @@ export interface RulesApplyResult {
   readonly configtest_after_restore?: { readonly code: number };
   readonly reload?: { readonly code: number };
   readonly active?: boolean | null;
+  /**
+   * The web server died at the reload and the include was ROLLED BACK (txn.ts): what stands now —
+   * `active`, the server is up again on the restored state. `restored` says which state that is.
+   */
+  readonly rollback?: { readonly configtest: number; readonly restart: number | null; readonly active: boolean };
 }
 
 export interface RulesApplierDeps {
   readonly config: RulesApplierConfig;
   readonly lockIo: LockIo;
   readonly exec: TxnExec;
+  /** Who writes the live include: root (0). The gates, which are not root, name their own uid. */
+  readonly rootUid?: number;
   now(): Date;
   log(line: string): void;
 }
@@ -145,11 +156,7 @@ function writeAtomic(path: string, text: string, mode: number, gid?: number | nu
   rmSync(tmp, { force: true });
   const fd = openSync(tmp, FS.O_WRONLY | FS.O_CREAT | FS.O_EXCL | FS.O_NOFOLLOW, mode);
   try {
-    const data = Buffer.from(text, 'utf8');
-    let written = 0;
-    while (written < data.length) {
-      written += writeSync(fd, data, written, data.length - written);
-    }
+    writeAllSync(fd, text);
     if (gid !== undefined && gid !== null) fchownSync(fd, 0, gid);
     fsyncSync(fd);
   } catch (error) {
@@ -181,17 +188,18 @@ function readRequestNonce(cfg: RulesApplierConfig): string | undefined {
 }
 
 function writeResult(
-  cfg: RulesApplierConfig,
-  now: () => Date,
+  deps: RulesApplierDeps,
   result: Finding,
   nonce?: string,
 ): RulesApplyResult {
+  const cfg = deps.config;
   const full: RulesApplyResult = {
     v: 1,
-    at: now().toISOString(),
+    at: deps.now().toISOString(),
     ...(nonce === undefined ? {} : { nonce }),
     ...result,
-    loaded: loadedRulesHash(livePaths(cfg)),
+    loaded: loadedRulesHash(livePaths(cfg), trustsOf(deps)),
+    live_dir: cfg.liveDir,
   };
   writeAtomic(join(cfg.resultDir ?? cfg.liveDir, RULES_RESULT_FILE), `${JSON.stringify(full, null, 2)}\n`, 0o644);
   return full;
@@ -205,17 +213,34 @@ export function liveRulesPath(liveDir: string, server: 'apache' | 'nginx'): stri
   return join(liveDir, `${RULES_FILE_PREFIX}.${server}.conf`);
 }
 
-/** The `# config-hash:` of the include the web server has LOADED, or null (none, or a reload is pending). */
-export function loadedRulesHash(paths: TxnPaths): string | null {
+/**
+ * The `# config-hash:` of the include the web server has LOADED, or null (none, a reload is pending, or
+ * the file there is not one `trusts` accepts: whatever it holds, root never loaded it as the rules).
+ */
+export function loadedRulesHash(paths: TxnPaths, trusts: (uid: number, bytes: Buffer) => boolean): string | null {
   if (existsSync(paths.pending)) return null;
+  let fd: number;
   try {
-    return stampedHash(readFileSync(paths.live, 'utf8'));
+    fd = openSync(paths.live, FS.O_RDONLY | FS.O_NOFOLLOW | FS.O_NONBLOCK);
   } catch {
     return null;
   }
+  try {
+    const st = fstatSync(fd);
+    const bytes = st.isFile() ? readFileSync(fd) : null;
+    return bytes !== null && trusts(st.uid, bytes) ? stampedHash(bytes.toString('utf8')) : null;
+  } finally {
+    closeSync(fd);
+  }
 }
 
-type Finding = Omit<RulesApplyResult, 'v' | 'at' | 'nonce' | 'loaded'>;
+/** Root's own file, passing root's own check: the only include this applier keeps, reports or puts back. */
+function trustsOf(deps: RulesApplierDeps): (uid: number, bytes: Buffer) => boolean {
+  const { server, mediaRoot } = deps.config;
+  return (uid, bytes) => uid === (deps.rootUid ?? 0) && refuseDirectives(server, bytes.toString('utf8'), mediaRoot) === null;
+}
+
+type Finding = Omit<RulesApplyResult, 'v' | 'at' | 'nonce' | 'loaded' | 'live_dir'>;
 
 function refused(reason: string, detail: string, hash: string | null = null): { readonly finding: Finding } {
   return { finding: { outcome: 'refused', hash, reason, detail } };
@@ -234,6 +259,31 @@ function judgeCandidate(cfg: RulesApplierConfig): { readonly text: string; reado
   const directive = refuseDirectives(cfg.server, text, cfg.mediaRoot);
   if (directive !== null) return refused('directive_refused', `line ${directive.line}: '${directive.directive}' — ${directive.why}`, hash);
   return { text, hash };
+}
+
+type ReloadFailed = Extract<TxnOutcome, { result: 'reload_failed' }>;
+
+/** RDA-411: the reload killed the web server and root undid the change — the answer and the journal say so. */
+function rolledBackFinding(cfg: RulesApplierConfig, hash: string, outcome: ReloadFailed, back: TxnRollback, log: RulesApplierDeps['log']): Finding {
+  const restart = back.restart === null ? null : back.restart.code;
+  const state = back.restored === 'previous' ? 'the previous include was put back' : 'the include was removed';
+  log(
+    `[rules-apply] ${cfg.webUnit} was down after a reload that returned 0; ${state}, configtest exit ${back.configtest.code}, ` +
+      `restart ${restart === null ? 'not attempted' : `exit ${restart}`}, active ${String(back.active)}:\n${txnOutput(back.restart ?? back.configtest)}`,
+  );
+  return {
+    outcome: 'reload_failed',
+    hash,
+    reason: 'reload_failed',
+    detail: `${cfg.webUnit} went down when it reloaded the include; ${state} and ${
+      back.active ? `${cfg.webUnit} was restarted: it runs again, without the new include` : `${cfg.webUnit} is STILL DOWN: an operator must start it`
+    }`,
+    restored: back.restored,
+    configtest: { code: outcome.configtest.code, line: null },
+    reload: { code: outcome.reload.code },
+    active: back.active,
+    rollback: { configtest: back.configtest.code, restart, active: back.active },
+  };
 }
 
 /** What a finished transaction says, as the result's fields; its output goes to the journal. */
@@ -256,6 +306,7 @@ function findingOf(cfg: RulesApplierConfig, live: string, hash: string, outcome:
       configtest_after_restore: { code: outcome.after.code },
     };
   }
+  if (outcome.rollback !== undefined) return rolledBackFinding(cfg, hash, outcome, outcome.rollback, log);
   log(`[rules-apply] reload ${cfg.webUnit} failed (exit ${outcome.reload.code}, active ${String(outcome.active)}):\n${txnOutput(outcome.reload)}`);
   return {
     outcome: 'reload_failed',
@@ -279,7 +330,7 @@ async function transact(deps: RulesApplierDeps, text: string, hash: string): Pro
   const cfg = deps.config;
   const paths = livePaths(cfg);
   try {
-    const outcome = await runTxn(paths, Buffer.from(text, 'utf8'), deps.exec, { fileMode: cfg.fileMode, marker: hash });
+    const outcome = await runTxn(paths, Buffer.from(text, 'utf8'), deps.exec, { fileMode: cfg.fileMode, marker: hash, trusts: trustsOf(deps) });
     return findingOf(cfg, paths.live, hash, outcome, deps.log);
   } catch (error) {
     const why = error instanceof Error ? error.message : String(error);
@@ -297,7 +348,7 @@ export async function runRulesApply(deps: RulesApplierDeps): Promise<RulesApplyR
   const cfg = deps.config;
   const nonce = readRequestNonce(cfg);
   const candidate = judgeCandidate(cfg);
-  if ('finding' in candidate) return writeResult(cfg, deps.now, candidate.finding, nonce);
+  if ('finding' in candidate) return writeResult(deps, candidate.finding, nonce);
 
   let lock: LockHandle;
   try {
@@ -305,7 +356,7 @@ export async function runRulesApply(deps: RulesApplierDeps): Promise<RulesApplyR
   } catch (error) {
     const busy = error instanceof LockBusy;
     deps.log(`[rules-apply] ${error instanceof Error ? error.message : String(error)}`);
-    return writeResult(cfg, deps.now, {
+    return writeResult(deps, {
       outcome: busy ? 'host_busy' : 'lock_missing',
       hash: candidate.hash,
       reason: busy ? 'host_busy' : 'host_lock_missing',
@@ -313,7 +364,7 @@ export async function runRulesApply(deps: RulesApplierDeps): Promise<RulesApplyR
     }, nonce);
   }
   try {
-    return writeResult(cfg, deps.now, await transact(deps, candidate.text, candidate.hash), nonce);
+    return writeResult(deps, await transact(deps, candidate.text, candidate.hash), nonce);
   } finally {
     lock.release();
   }
@@ -349,6 +400,19 @@ export function isValidConfig(value: unknown): value is RulesApplierConfig {
   );
 }
 
+/** The entry's config: a regular file `trustedUid` wrote (root's, in production), whole JSON, every field known. */
+export function readApplierConfig(path: string, trustedUid: number): { ok: true; config: RulesApplierConfig } | { ok: false; why: string } {
+  const raw = readRegularFile(path, CONFIG_MAX_BYTES, trustedUid);
+  if (!raw.ok) return raw;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw.text);
+  } catch {
+    return { ok: false, why: 'malformed JSON' };
+  }
+  return isValidConfig(parsed) ? { ok: true, config: parsed } : { ok: false, why: 'schema check failed' };
+}
+
 if (import.meta.main) {
   const args = process.argv.slice(2);
   const idx = args.indexOf('--config');
@@ -357,23 +421,12 @@ if (import.meta.main) {
     console.error('[rules-apply] usage: rules_apply_main.ts --config <path>');
     process.exit(2);
   }
-  const raw = readRegularFile(configPath, CONFIG_MAX_BYTES, 0);
-  if (!raw.ok) {
-    console.error(`[rules-apply] invalid config: ${raw.why}`);
+  const read = readApplierConfig(configPath, 0);
+  if (!read.ok) {
+    console.error(`[rules-apply] invalid config: ${read.why}`);
     process.exit(2);
   }
-  let parsedCfg: unknown;
-  try {
-    parsedCfg = JSON.parse(raw.text);
-  } catch {
-    console.error('[rules-apply] invalid config: malformed JSON');
-    process.exit(2);
-  }
-  if (!isValidConfig(parsedCfg)) {
-    console.error('[rules-apply] invalid config: schema check failed');
-    process.exit(2);
-  }
-  const cfg = parsedCfg;
+  const cfg = read.config;
   const exec = rulesApplierExec({
     server: cfg.server,
     webUnit: `${cfg.webUnit}.service`,

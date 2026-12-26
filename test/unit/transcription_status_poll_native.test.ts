@@ -156,6 +156,57 @@ describe('pollTranscriptionCompletion — the provider follows the ENGINE', () =
 	});
 });
 
+describe('pollTranscriptionCompletion — a stopped job stops polling', () => {
+	const job = {
+		status: { ...BASE, engine: LOCAL_ASR_ENGINE },
+		lang: 'lg-spa',
+		transcriptionDdo: { component_tipo: 'test17', section_tipo: 'test3', section_id: 1 },
+		userId: 16,
+	};
+
+	test('a stop during the wait ends the poll at once: no further poll, nothing saved', async () => {
+		const stop = new AbortController();
+		let polls = 0;
+		const started = performance.now();
+		const code = await pollTranscriptionCompletion(job, {
+			provider: async () => {
+				polls++;
+				setTimeout(() => stop.abort(), 20);
+				return { status: 2 };
+			},
+			intervalMs: 5000,
+			signal: stop.signal,
+			save: NEVER_SAVE,
+		}).then(
+			() => 'ended',
+			(error: { code?: string }) => error.code,
+		);
+		expect(code).toBe('tool.action_failed');
+		expect(polls).toBe(1);
+		expect(performance.now() - started).toBeLessThan(4000);
+	});
+
+	test('a result already fetched when the stop arrives is saved (the transcriber dropped its copy)', async () => {
+		const stop = new AbortController();
+		let saved = 0;
+		const outcome = await pollTranscriptionCompletion(job, {
+			provider: async () => {
+				stop.abort();
+				return {
+					status: 3,
+					transcription_data: { segments: [{ text: 'the interview', start: 0, end: 1 }] },
+				};
+			},
+			signal: stop.signal,
+			save: async () => {
+				saved++;
+				return { saved: true, msg: 'ok' };
+			},
+		});
+		expect([outcome.ok, saved]).toEqual([true, 1]);
+	});
+});
+
 describe('babelTranscriberStatusProvider — a caller error is not a transcriber failure', () => {
 	test('a missing av_url THROWS out of the provider, never a {result:false} envelope', async () => {
 		globalThis.fetch = (async () => {

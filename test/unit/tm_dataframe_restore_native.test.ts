@@ -1017,8 +1017,11 @@ describe('apply_value bounds its history read (RCZ-045)', () => {
 			[],
 			Number(newest[0]?.id),
 			false,
-			(rowsRead) => {
-				weighed += rowsRead;
+			{
+				remaining: () => null,
+				charge: (rowsRead) => {
+					weighed += rowsRead;
+				},
 			},
 		);
 		// The OUTCOME: the eng items are known (the newest eng row holds them).
@@ -1060,6 +1063,9 @@ describe('apply_value bounds its history read (RCZ-045)', () => {
 			runWithRequestBudget(tight, async () => toolTimeMachineApplyValue(await context(options))),
 		);
 		expect(refusal.code).toBe('request.budget_exceeded');
+		// NOT READ, either: the charge is what the statement returned, and it stops at
+		// the first row the budget does not cover (RDA-286).
+		expect(tight.spent).toBe(tight.units + 1);
 	});
 
 	test('a restore with NO frame plan reads no history (its weight never charged)', async () => {

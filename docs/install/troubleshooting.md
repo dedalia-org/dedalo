@@ -20,6 +20,7 @@ The socket's directory is the instance's own (`0750`): `curl` reaches it as root
 | Docker, Compose, disk or image refusals | [Docker and trial refusals](#docker-and-trial-refusals) |
 | Let's Encrypt fails | [Let's Encrypt fails](#lets-encrypt-fails) |
 | `… which this machine does not trust`, or the last check fails with `the certificate chain is not trusted by this host` | [A certificate from your own CA](#a-certificate-from-your-own-certificate-authority) |
+| An update panel says `unreachable (certificate)`, or a log says `UNSUPPORTED_CONSTRAINT_TYPE` | [A Dédalo server cannot read this one, or itself](#local-ca-server-to-server) |
 | The install completed, but the site cannot be reached from other machines | [The firewall](#the-firewall-closes-the-sites-ports) |
 | `database '…' is not empty` | [Installing](#installing) |
 | The install stopped part-way | [Resuming and undoing an install](#resuming-and-undoing-an-install) |
@@ -45,6 +46,7 @@ The socket's directory is the instance's own (`0750`): `curl` reaches it as root
 | `no Bun build for CPU '…'` | neither x86_64 nor aarch64 | use a supported CPU |
 | `--release-sha256 takes the 64 hex digits of the release's sha256, not '<value>'` | the address of the `.sha256` file (or a file name) was given instead of the digest | pass the digits: `curl -fsSL <archive url>.sha256 \| cut -c1-64` — see [Get Dédalo](index.md#get-dedalo) |
 | a `--release` whose sha256 does not match `--release-sha256` | the archive is not the one you meant, or it was damaged in transit | fetch it again and compare the sha256 against the one the release publishes; there is no "accept anyway" |
+| `download failed: <url> timed out (…)` | the server, or a proxy on the way, accepted the connection and then sent nothing, or the link is very slow | run it again (nothing of a broken download is kept), or bring the file yourself: `--release <file>`, `--offline-bun <zip>` |
 | the Bun zip does not match the release's hash table, or Bun's `SHASUMS256.txt` disagrees | a damaged or substituted download | remove the cached zip (under `/var/lib/dedalo-install/bun/` as root, `~/.cache/dedalo-install/bun/` otherwise) and run again; behind a proxy, `--offline-bun <zip> [<SHASUMS256.txt>]` or `--mirror <https base url>` |
 
 ### An unsupported system
@@ -68,7 +70,9 @@ The socket's directory is the instance's own (`0750`): `curl` reaches it as root
 | `service user <u> is already the service user of instance <j> (<file>) — …`, the same for the group | one account and one group per instance: choose another, or remove the stale `<file>` |
 | `install folder <d> overlaps instance <j>'s folder <dj> (…) — …` | choose a folder of its own (`--install-dir`) |
 | `install folder <d> is not empty and is not owned by <u> — …`, `… already holds dedalo — …` | the installer uses an existing folder only when it is empty, or the service user's and holds no install: empty it, `chown` it, or choose another |
-| `install folder <d> is writable by group or others (mode …)`, `<a> (a parent of the install folder) is writable by an account other than root or <u>` | `chmod go-w` it, or fix the parent's owner |
+| `install folder <d> is writable by group or others (mode …)`, `<a> (a parent of the install folder) is writable by an account other than root or <u>` | `chmod go-w` it, or fix the parent's owner (the same for a parent of the backup folder) |
+| `the groups of account <u> could not be read (id -G <u>) — …` | an existing account's groups are looked up before it is accepted: make `id -G <u>` answer on this host (the directory service — sssd, LDAP — is down?), or choose another account |
+| `group <g> is not in /etc/group (a directory service's group) — …` | the account comes from a directory service (sssd, LDAP) and so does its group, which no local command can add the web server's account to: run again with a group of the instance's own, `--service-group ded_<i>` |
 | `account <u> is a member of <group> (gid <n>) — …` | the service would hold that group's rights (`sudo`, `docker`, a system group — `users` is accepted): choose an account without it |
 | `account <u> is a member of <g>, the service group of instance <j> (<file>) — …` | one group per instance: the service would read that instance's files — choose an account without that membership |
 | `service user <u> is an account of the installer's packages …`, `group <g> is a group of the installer's packages …` | `postgres`, `www-data`, `nginx` and `apache` are never the service account: choose another |
@@ -120,6 +124,34 @@ sudo cp /path/to/<your CA>.crt /etc/pki/ca-trust/source/anchors/ && sudo update-
 
 Every computer that opens the site needs the same CA, or its browser warns.
 
+### A Dédalo server cannot read this one, or itself: `unsupported name constraint type` {#local-ca-server-to-server}
+
+**Cause.** This site uses a certificate of the installer's **local certificate authority** that names an IP address, and the *other* Dédalo server calls it: to ask for a release (`CODE_SERVERS`) or an ontology (`ONTOLOGY_SERVERS`), for example. An ontology server that updates from its own *Local files* calls itself at its own address, so it fails in the same way. Browsers and `curl` accept the certificate once they trust the authority. A Dédalo server does not, even with the authority in `NODE_EXTRA_CA_CERTS`: its log says `UNSUPPORTED_CONSTRAINT_TYPE`, and its panel shows the server as unreachable, with the reason when you hold the pointer over it.
+
+The authority is restricted to the addresses it was made for, IP addresses included, so that a stolen key is of no use elsewhere. The runtime Dédalo runs on (Bun) cannot check a restriction on IP addresses, and refuses every certificate that names one. That is a site installed with an IP address among its **Other addresses**, or one whose certificate was issued before 7.0.0: those all named the server itself, `127.0.0.1`.
+
+**Fix.** When the server that is called was installed with **names only**, renew its certificate: the new one has no IP address, and the staff computers trust nothing again. On Production, first update the instance to this release or a later one; then bring root's copy of the script up to date with [`--refresh-units`](multi_instance.md#re-rendering-the-units), then, as root:
+
+```shell
+/opt/dedalo/instances/<i>/bin/dedalo-tls-rotate.sh --mode renew --force --dir /opt/dedalo/instances/<i>/tls --reload systemd --unit nginx
+```
+
+(`--unit apache2` or `--unit httpd` on Apache.) On the stack routes: `deploy/dedalo-tls-rotate.sh --mode renew --force`, from the checkout.
+
+The server that calls must also **trust the authority**; until then its panel says so. A server that calls itself needs this too. Copy the other server's `dedalo-local-ca.pem` to a file its service user can read, and name that file in `NODE_EXTRA_CA_CERTS`. In `private/.env` the variable has no effect: it belongs to the service's environment. On Production, create `/etc/systemd/system/dedalo-ts@<i>.service.d/20-ca.conf`:
+
+```ini
+[Service]
+Environment=NODE_EXTRA_CA_CERTS=/etc/ssl/dedalo-other-authorities.pem
+```
+
+Then run `sudo systemctl daemon-reload` and `sudo systemctl restart dedalo-ts@<i>`. Later updates keep this file. The variable takes one file only: to trust several authorities, join them in it (`cat a.pem b.pem > dedalo-other-authorities.pem`).
+
+When the server is called **at an IP address**, give it a certificate from another authority:
+
+- **Let's Encrypt**, when its name is public; or
+- a certificate your institution issues, for its **DNS name**, installed with `dedalo-tls-rotate.sh --mode existing` ([Production › Done](production.md#done)). On the server that calls, name your institution's authority in `NODE_EXTRA_CA_CERTS`. If that authority is itself restricted to IP addresses, the certificate must name none.
+
 ### `Apache lacks the modules … — enabling modules is the system administrator's`
 
 **Cause.** The installer checks Apache's modules (`ssl headers http2 rewrite proxy proxy_http`) and never enables one.
@@ -148,7 +180,9 @@ sudo nginx -t                                                                   
 curl --fail --resolve <address>:443:127.0.0.1 https://<address>/health                 # the site, locally
 ```
 
-The probe's own sentence says what curl met: `the certificate chain is not trusted by this host` (curl's error 60) is [a certificate from your own CA](#a-certificate-from-your-own-certificate-authority). An answer of `421` (Apache) means the request named a `Host` the site does not declare: each virtual host answers only its own address, and every other name — an IP address, another name of this machine — gets `421`. Use the address you gave the installer.
+With a local certificate authority, add `--cacert /opt/dedalo/instances/<i>/tls/dedalo-local-ca.pem` to the last line: the authority is not in this host's own trust store, and the installer's probe names the file in the same way.
+
+The probe's own sentence says what curl met: `the certificate chain is not trusted by this host` (curl's error 60) is [a certificate from your own CA](#a-certificate-from-your-own-certificate-authority). An answer of `421` (Apache) means the request named a `Host` the site does not declare: each virtual host answers only its own address, and every other name — an IP address, another name of this machine — gets `421`. Use the address you gave the installer. On a site written by hand for other ports than 80 and 443, it also means that the name guards still carry the old ports ([Install by hand](manual_install.md#manual-host_web_site)).
 
 A green socket and a red site means the web server cannot reach the socket (its user must be in the service group, `ded_<i>` by default; on the RHEL family the engine must run in `dedalo_engine_t`: `ps -o label= -p $(systemctl show -p MainPID --value dedalo-ts@<i>)`). A media answer other than `404` means the gate is not loaded — see [Media](#media). Then `--resume`.
 
@@ -169,6 +203,7 @@ A green socket and a red site means the web server cannot reach the socket (its 
 | `Docker Compose 2.24.4 or newer is required … — this machine has <v>` | install or update the `docker compose` plugin: the installer's `compose.override.yaml` uses the `!override` tag, which older Compose versions refuse |
 | `only <n> GiB free under <docker root>` | free space (`docker system prune -af`) or move Docker's root to a bigger disk |
 | `this machine already has a Dédalo instance (volume dedalo_private)` | keep that instance, or destroy it first (`… down -v` — it deletes its data) |
+| `this machine still holds the database of an earlier Dédalo instance (volume dedalo_pgdata)` | an earlier install was taken away without its database. Keep the volume, or delete that database with `docker volume rm dedalo_pgdata` if nobody needs it |
 | `.dedalo.env` or `compose.override.yaml` already exists | files of an earlier install: remove them if that install is gone |
 | `image version <v> is not this installer's` | leave **Image version** empty, or use the installer of the matching release (a development build has no image at all: build one, or use a registry of your own). The Image screen refuses the value itself |
 | `port <n> is already in use by <program>` | stop that program, or choose another HTTP / HTTPS port (Containers screen, `--http-port` / `--https-port`). Measured with `ss`; where `ss` is missing (macOS) `stack_up` names the port instead: `failed to bind host port … address already in use` |
@@ -256,10 +291,16 @@ sudo -u postgres psql -c 'SHOW server_version;'
 
 ```sql
 DROP DATABASE <db>;
-CREATE DATABASE <db> OWNER <db user> ENCODING 'UTF8' TEMPLATE template0;
+CREATE DATABASE <db> OWNER <db user> ENCODING 'UTF8' LOCALE_PROVIDER builtin LOCALE 'C.UTF-8' TEMPLATE template0;
 ```
 
-From the shell: `createdb -E UTF8 -T template0 -O <db user> <db>`. On the Production route with `--db-mode create`, the installer creates the database UTF8 itself.
+From the shell: `createdb -E UTF8 --locale-provider=builtin --locale=C.UTF-8 -T template0 -O <db user> <db>`. On the Production route with `--db-mode create`, the installer creates the database UTF8 itself.
+
+### `database '<db>' does not tell capital from small letters beyond A-Z`
+
+**Cause.** The database is UTF8, but it was created with the plain `C` locale, which is what a cluster initialised under `LANG=C` gives. There `lower('É')` stays `É`: a search, which ignores letter case, would miss values written with accented, Greek or Cyrillic capitals. The installer asks the database exactly that and refuses it before it writes anything.
+
+**Fix.** Drop the empty database and create it again with the statement of the entry above: `LOCALE_PROVIDER builtin LOCALE 'C.UTF-8'` is what the installer itself uses. Any other locale that folds letters (`en_US.UTF-8`, for example) passes too. An installation that already runs on such a database is neither converted nor refused; to move it, dump it and restore it into a new one, as for [a database that is not UTF8](#the-database-is-not-utf8-at-boot).
 
 ### `the install role does not own database '<db>'`
 
@@ -283,14 +324,14 @@ Any failure after the install recorded its plan prints how to continue:
   Or undo this install:        sudo sh install.sh --route production --instance <i> --abort --confirm-database dedalo_<i>  (deletes the database this install created)
 ```
 
-(`sh install.sh --route docker …` on the stack routes; `bun run scripts/install.ts --resume` on the Developer route.) Once the instance has **served** — production once its unit has run (`host_first_boot` started it), docker and trial once `stack_up` started the `dedalo` container (or `--abort` measures that it ever started) — the last line reads `Or partly undo it: … --abort  (the instance has served: …)` instead: an abort then keeps the instance. A resume runs in plain line mode and asks again only for the secrets a remaining step still needs. The rules are in the [installer reference](installer_reference.md#resuming-an-install-resume). On the docker, trial and production routes the engine steps run in a child, and its refusal is quoted in the host's line (`✖ install failed at step [stack_engine]: the engine steps failed: <the engine's reason> — …`, or `the engine child refused its --abort: <the engine's reason> — nothing before it was undone`); the refusals you can meet:
+(`sh install.sh --route docker …` on the stack routes; `bun run scripts/install.ts --resume` on the Developer route.) After an install made with `--release`, the lines also carry `--release "$URL" --release-sha256 <sha256>`: set `URL` to the archive you started with (its address, or the path of the file), because the downloaded `install.sh` has no release beside it. Once the instance has **served** — production once its unit has run (`host_first_boot` started it), docker and trial once `stack_up` started the `dedalo` container (or `--abort` measures that it ever started) — the last line reads `Or partly undo it: … --abort  (the instance has served: …)` instead: an abort then keeps the instance. A resume runs in plain line mode and asks again only for the secrets a remaining step still needs. The rules are in the [installer reference](installer_reference.md#resuming-an-install-resume). On the docker, trial and production routes the engine steps run in a child, and its refusal is quoted in the host's line (`✖ install failed at step [stack_engine]: the engine steps failed: <the engine's reason> — …`, or `the engine child refused its --abort: <the engine's reason> — nothing before it was undone`); the refusals you can meet:
 
 | Refusal | Cause | Fix |
 | --- | --- | --- |
 | `an install record exists at … — resume it (--resume) or undo it (--abort --confirm-database <db>)` | a fresh run found an earlier install's record | resume or abort it. On the Developer route, if the private directory is being reused deliberately, remove its `install/` directory |
 | `answers differ from the saved plan: <keys>` | a resume was given answers other than the saved ones | drop the flags (a resume takes the saved answers), or abort and start again |
-| `step <id> was recorded done but its outcome is missing (<detail>) — something changed it outside the installer: put that back, then --resume; or undo the install with --abort and start again — that DELETES the database this install created …` | something the install did was undone by hand since | put it back (the detail names it), then `--resume`; or abort and start again. A step that only **starts** something — `stack_database`, `stack_up`, `host_first_boot` — is never refused this way: a resume finds it stopped and starts it again (`done in an earlier run, but … — started again`) |
-| `the commands of <step> are not the ones this install showed (the installer's own files changed since) — put the installer's files back (the same release), then --resume; …` | a resume from another release recomputed different host commands | resume with the release the install started with; or abort and start again with one release |
+| `step <id> was recorded done but its outcome is missing (<detail>) — something changed it outside the installer: put that back, then --resume; or undo the install with --abort and start again — that DELETES the database this install created …` | something the install did was undone by hand since | put it back (the detail names it), then `--resume`; or abort and start again. When the detail says that the image updater moved the stack, never put an older `DEDALO_VERSION` back: use the `up -d` command it names. A step that only **starts** something — `stack_database`, `stack_up`, `host_first_boot` — is never refused this way: a resume finds it stopped and starts it again (`done in an earlier run, but … — started again`) |
+| `the commands of <step> are not the ones this install showed (the installer's own files changed since) — put the installer's files back (the same release), then --resume; …` | a resume from another release recomputed different host commands | resume with the release the install started with, or with the one `--refresh-units` last ran from; or abort and start again with one release |
 | `the engine steps of an earlier run are still running (pid <n>…, since <time>) — wait for them to end (or stop that process), then --resume` | an interrupted run's engine child still holds the install (production); on docker and trial, its `dedalo-install-engine` container still runs | wait for it, or stop it (`kill <n>`, or `docker stop dedalo-install-engine`), then resume |
 | `a seed restore into '<db>' is still running (backend pid <n>)` | a restore that is not this install's — another install's, or one started outside the installer — is working on the database (this install's own leftover restore is ended by the resume or abort itself, which says `⚠ ended the seed restore an interrupted run left on …`) | wait for it to end; if you know its installer is gone, end it as the database owner (`SELECT pg_terminate_backend(<n>)`), then resume |
 | `another installer session is still active on '<db>' (backend pid <n>) — wait for it to end` | a session of another installer process is connected to the database | wait for it to end (an installer session whose client vanished is dropped by the server within about a minute), then resume |
@@ -300,6 +341,7 @@ Any failure after the install recorded its plan prints how to continue:
 | `user <u> KEPT: it still owns <path> (a removed uid would be reused by the next account) — remove what remains, then remove the user (userdel <u>)` | an abort removed what the install created, but files of the service user remain (yours, or a backup) | remove them if you no longer need them, then `userdel <u>` |
 | `--abort resets and drops the database <db> this install set up: confirm with --confirm-database <db> — nothing was undone` | the abort would touch the database | repeat it with `--confirm-database <db>` once you are sure |
 | `database '<db>' is not stamped by this install … — refusing to reset it` | the database was not seeded by this install | nothing to reset; it is not this install's |
+| `docker did not remove the volume …` / `the stack's containers are still there (…)` | on the Docker and Trial routes, a container still uses what `--abort` has to remove. The record and `.dedalo.env` are kept: remove the container the message helps you find, then run the same `--abort` again |
 | `Database reset failed (rolled back; SQLSTATE <code>, <n> attempts) …` | the abort's reset of the database failed and was rolled back — nothing was dropped. Before each attempt the abort ends every other session on that database (and only that one); `40P01` (deadlock) and `55P03` (lock timeout) are tried again, up to four times. A line `(sessions it may not end: …)` names sessions the installer's database role is not allowed to end (another role's, a superuser's) | end those sessions, or stop what keeps connecting to the database, as its owner or a superuser (`SELECT pg_terminate_backend(<pid>)`), then repeat the `--abort` |
 | `the session(s) ended on '<db>' before the reset did not go within 15 s …` | a session the abort ended was still on the server 15 s later — nothing was reset | look the pid up in `pg_stat_activity`, end it as a superuser, then repeat the `--abort` |
 
@@ -356,11 +398,11 @@ restarted by Docker (about once a minute) and prints the same line each time.
 
 ```shell
 pg_dump -Fc -f <db>.dump <db>
-createdb -E UTF8 -T template0 -O <db user> <new db>
+createdb -E UTF8 --locale-provider=builtin --locale=C.UTF-8 -T template0 -O <db user> <new db>
 pg_restore -d <new db> <db>.dump
 ```
 
-The SQL form of the second line is `CREATE DATABASE <new db> OWNER <db user> ENCODING 'UTF8' TEMPLATE template0`. If the restore reports `invalid byte sequence for encoding "UTF8"`, the old database holds bytes that are not UTF8, and those rows must be converted before the restore succeeds. Set `DB_NAME=<new db>` in `../private/.env` and start the server. The systemd units do not restart a server that exits `78`: start it once the fix is in.
+The SQL form of the second line is `CREATE DATABASE <new db> OWNER <db user> ENCODING 'UTF8' LOCALE_PROVIDER builtin LOCALE 'C.UTF-8' TEMPLATE template0`. If the restore reports `invalid byte sequence for encoding "UTF8"`, the old database holds bytes that are not UTF8, and those rows must be converted before the restore succeeds. Set `DB_NAME=<new db>` in `../private/.env` and start the server. The systemd units do not restart a server that exits `78`: start it once the fix is in.
 
 ### `Config keys RETIRED and not renamed: …`
 
@@ -564,10 +606,10 @@ report it.
 
 **Cause.** The web server cannot connect to the unix socket. Connecting to a
 unix socket needs **write** permission on the socket file. The server makes the
-socket `srw-rw-rw-` itself; what guards it is its directory, `/run/dedalo-<i>/`,
-which the unit creates `drwxr-x---` (service user, service group). On nginx the
+socket `srw-rw----` itself (service user, service group), inside `/run/dedalo-<i>/`,
+which the unit creates `drwxr-x---` for the same two. On nginx the
 installer adds the web server's user (`www-data` or `nginx`) to the service group
-so that it can enter that directory; on Apache the connecting process is the
+so that it can enter that directory and open the socket; on Apache the connecting process is the
 instance's own backend, `dedalo-web@<i>`, whose account `dw_<i>` has the service
 group as its only group ([One Apache backend per instance](reverse_proxy.md#one-apache-backend-per-instance)).
 A web server started before that membership, a unit edited by hand, or the RHEL
@@ -576,7 +618,7 @@ family with the engine outside its SELinux domain all break it.
 **Fix.**
 
 ```shell
-ls -l /run/dedalo-<i>/dedalo_ts.sock     # → srw-rw-rw- ded_<i> ded_<i>
+ls -l /run/dedalo-<i>/dedalo_ts.sock     # → srw-rw---- ded_<i> ded_<i>
 ls -ld /run/dedalo-<i>                   # → drwxr-x--- ded_<i> ded_<i>
 id www-data                              # nginx (www-data or nginx) — must list ded_<i>
 systemctl restart nginx                  # group membership is read when a process starts
@@ -706,27 +748,36 @@ publication host, `provision check <instance>` shows whether the host-wide map i
 publication host:
 
 ```nginx
-include /srv/dedalo/media/dedalo_media_protection_map.nginx.conf;   # http{} scope
-include /srv/dedalo/media/dedalo_media_protection.nginx.conf;       # server{} scope
+# root's copies, made by deploy/dedalo-media-rules.sh — never the engine's own files
+include /etc/nginx/dedalo/<instance>/media_protection_map.conf;   # http{} scope
+include /etc/nginx/dedalo/<instance>/media_protection.conf;       # server{} scope
 ```
 
 ### nginx: `pcre2_compile() failed: missing closing parenthesis`
 
-**Cause.** A known defect in the generated `publication`-mode rules: the rule-B
-`location` regex is emitted **unquoted** and contains `{2,12}`, which nginx's
-configuration lexer reads as a block delimiter.
+**Cause.** nginx reads an old or hand-edited copy of the media rules. The rule-B
+`location` regex contains `{2,12}`, and nginx accepts it only between double
+quotes. This release always writes them; files generated before 2026-07-12 had none.
 
-**Fix.** Quote that one regex. See
-[The web server site](reverse_proxy.md).
+**Fix.** Do not edit the rules by hand: the engine rewrites its files at every
+boot. Start the engine once, then refresh root's copy with
+`dedalo-media-rules.sh`
+([Production › Changing the media access mode](production.md#changing-the-media-access-mode)).
 
 ### nginx: `open() … dedalo_media_protection.nginx.conf failed`
 
-**Cause.** The engine has not written the rule files yet. It writes them at boot
-— but only when a media access mode is configured.
+**Cause.** The site includes the engine's own file, and the engine has not
+written it yet. A site must include **root's copy**
+(`/etc/nginx/dedalo/<instance>/media_protection.conf`), never a file in
+`MEDIA_PATH`, which the instance can write.
 
-**Fix.** Set `DEDALO_MEDIA_ACCESS_MODE`, start the engine once, then reload
-nginx. Bring the proxy up with the two `include` lines commented out if you need
-the site before then.
+**Fix.** Make the copy with `dedalo-media-rules.sh`
+([Production › Changing the media access mode](production.md#changing-the-media-access-mode))
+and include it, with its map, as shown in the entry above. Before the engine's
+first start, run it without `--require-source`: it writes a copy with the
+hardening alone, so the site can start. Start the engine once (it writes its
+rules in every mode), then run it again with `--require-source`. Do not start the
+site with the `include` lines commented out: it would have no media rules.
 
 ### A large export or a long tool action dies after about a minute
 
@@ -929,6 +980,16 @@ walks from there. A `pid=0` while the site answers means a hand-started process
 owns the socket, and `sudo ss -xlp | grep dedalo` names it. After any drop-in
 edit, `sudo systemctl daemon-reload` comes before the restart.
 
+### An update from `7.0.0-beta.10` was rolled back and only root can log in
+
+The update failed after the restart and the supervisor put `7.0.0-beta.10` back.
+That version does not return maintenance mode to its earlier state, so it stays on.
+Check that `bun run update status` shows the run as `ROLLED_BACK_CODE`, then log in
+as root and press **Deactivate maintenance mode** in Maintenance → Check config
+([maintenance mode](../administration/maintenance_status.md#changing-to-maintenance-mode)).
+If the run shows `NEEDS_DB_RESTORE` instead, leave maintenance mode on and follow
+[the steps the run names](../administration/updates/index.md#when-a-phase-fails).
+
 ## Using it
 
 ### Nobody can log in, and there is no error message
@@ -999,7 +1060,7 @@ SESSION_WARNING_SECONDS=300
 ```
 
 Users should be **warned** before this happens: `SESSION_WARNING_SECONDS`
-(default `300`) puts a notice on screen that many minutes ahead. If nobody is
+(default `300`) puts a notice on screen that many **seconds** ahead (`300` is 5 minutes). If nobody is
 seeing it, check it is not set to `0`, and that the browser is not running a
 stale cached copy of the client (a hard reload settles it).
 
@@ -1019,11 +1080,12 @@ readable only by the engine's group (gid `1000`) — and nginx's workers are not
 it. The shipped compose files add the `nginx` user to that group in the nginx
 service's `command:`; a stack whose command was replaced, or one relying on
 `group_add` (which never reaches the workers), loses it. Restore the two
-`addgroup` calls and recreate the service:
+`addgroup` calls and recreate the service (`ddc` is the shell function of
+[Day-to-day operation](docker.md#day-to-day-operation)):
 
 ```bash
-docker compose up -d --no-deps --force-recreate nginx
-docker compose exec nginx sh -c 'grep Groups /proc/$(pgrep -f "worker process" | head -1)/status'   # must list 1000
+ddc up -d --no-deps --force-recreate nginx
+ddc exec nginx sh -c 'grep Groups /proc/$(pgrep -f "worker process" | head -1)/status'   # must list 1000
 ```
 
 Do not `chmod -R o+r` the media tree: it makes media world-readable, and the next
@@ -1065,7 +1127,7 @@ markers it never matches, so Rule A is the only door for unpublished media.
 
     ```shell
     curl -s -o /dev/null -w '%{http_code}\n' \
-      -H "Cookie: dedalo_media_auth=<today's value>" \
+      -H "Cookie: dedalo_media_auth=<value from the browser>" \
       https://example.org/dedalo/media/image/thumb/0/<a real file>.jpg
     ```
 

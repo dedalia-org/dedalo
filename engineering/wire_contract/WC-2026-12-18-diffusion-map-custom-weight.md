@@ -36,6 +36,18 @@ ceiling stops the multiplication: it is not an exact fit check. A value between 
 limit and the ceiling is refused by MariaDB at write time, as before. Gate row: a 20-character ASCII
 value under a VARCHAR(10) ceiling (40 bytes) is NOT refused by the parser.
 
+**Amended 2026-12-23 (RDA-403, RDA-504):** the same tally (`parsers/field_output_charge.ts`) now charges
+`parser_text::text_format` (each formatted row, both modes) and the reference inliner
+`get_diffusion_v5_references_html` (each inlined tag); both multiply one stored value. Same ceiling, same
+refusal. Gates: `diffusion_map_custom_weight_native`, `diffusion_reference_inline`.
+
+**Amended 2026-12-23 (RDA-613):** those two charge PER LANGUAGE (`fieldOutputCharges`). Each language is its own
+cell with its own limit; one tally over all of them refused a translated text that fits in each. The custom
+map emits one cell, so its tally is unchanged.
+
+**Amended 2026-12-24 (RDA-888, RDA-1680, WC-2026-12-24-diffusion-composed-cells):** the custom map now emits one
+value per language and charges each on its own. Grouped `text_format` charges the separators its text holds.
+
 ## Gates
 
 `test/unit/diffusion_map_custom_weight_native.test.ts`:

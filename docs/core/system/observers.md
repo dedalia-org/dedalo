@@ -456,8 +456,8 @@ back to another.
 > The observer's value becomes every record referencing the target record — **or
 > any equivalent of the target** — through `source.component_to_search`, limited
 > to `source.section_to_search`. Existing entries keep their stored order; new
-> references are appended with the next item id. The search is uncapped and
-> ordered by `section_tipo`, `section_id`.
+> references are appended with the next item id. The search ignores any
+> declared limit (see [the freeze](#the-2000-reference-freeze)) and is ordered by `section_tipo`, `section_id`.
 
 The running example is **numisdata77** (`component_portal` — *Coins*, in section
 `numisdata3`, *Type*): "which coins are of this type". Its
@@ -560,15 +560,16 @@ seed to the stored bag — loudly, and counted as
     referencing you", and the merge removes by omission. Measured: `numisdata250`
     on record 162 of section `tchi1` stores 1,023 locators against its own
     declared limit of 200 — honouring the cap would destroy 823 of them at the
-    next save on that record. The recompute always searches
-    uncapped, and a finite non-zero limit is refused outright and counted as
+    next save on that record. The recompute never applies that
+    limit (its only bound is the freeze below), and a finite non-zero limit is refused outright and counted as
     `observers_references_limit_refused`, never applied. The divergence is
     recorded in the wire-contract ledger under `engineering/wire_contract/`.
 
 ### The 2,000-reference freeze
 
-A recompute whose search returns more than 2,000 referencing records computes
-the diff for honest reporting but **refuses to persist it**, logged and counted
+A recompute whose search finds more than 2,000 referencing records **writes
+nothing**: during a save the search stops at 2,001 results, no value is built and
+the stored one stays. It is logged and counted
 as `observers_big_result_refused` — a retained safeguard against very expensive
 saves. It is reachable here: the widest real case holds 4,547 referencers.
 
@@ -713,16 +714,21 @@ The rules:
   alphabetically. Within one text, **the order the tags appear in**. A locator
   already listed is not listed again. The result does not depend on who saved
   the text, or in which language they were working.
+- **Which sections.** Only tags that point at a section the mirror declares as a
+  target. Any other tag is left out, and a locator of that kind already stored in
+  the mirror is removed at the next recompute. The log names the mirror and the
+  section, and `observers_observed_data_off_target` counts it. A mirror that
+  declares no target keeps every tag.
 - **Deleted records.** A tag that points at a record that no longer exists
   adds nothing. Deleting a coin removes it from the legend's mirror, and it
   stays removed when the text is saved again, even though the tag is still in
-  the text. A tag pointing at a section that has no table means the mirror
-  cannot be answered (see below).
+  the text. A tag pointing at a declared target section that has no table means the
+  mirror cannot be answered (see below).
 - **No function.** An entry with no `perform` copies the named component's
   value as it is — allowed only when that component stores locators. No shipped
   node uses it.
 - **Cannot be answered.** The text's ontology node is missing, it stores the
-  wrong kind of data, or a tag points at a section that has no table → drops withheld, counted
+  wrong kind of data, or a tag points at a declared target section that has no table → drops withheld, counted
   `observers_observed_data_unanswerable`. An empty text simply gives an empty
   mirror.
 
@@ -859,6 +865,16 @@ corrected, the mirror of the mirror is **recomputed again** in the same
 operation and counted as `observers_cascade_regenerated`. Only a correction
 made by a recompute triggers the second pass; an ordinary save never does, so
 the cost of a plain save is unchanged.
+
+One operation does at most `OBSERVER_INLINE_TARGETS_MAX` of these steps itself,
+whatever their kind (a mirror recompute, an info recompute, a relay, a
+`refresh_data` clear) and however deep in the cascade; a record already
+recomputed is not counted again. An edge that would pass the limit is left whole
+to a background job, as Pending tasks. The job continues the chain where the
+save left it, so a cycle and the 8-hop budget are still refused there. A
+background recompute that changes nothing emits no hop. A task left by a
+process that stopped (a save made through the stand-alone MCP server, for
+instance) is picked up within about a minute by a running server, or when one starts.
 
 Which branches emit a hop is not uniform, and the asymmetry is deliberate:
 
@@ -1041,11 +1057,14 @@ Work the list top-down.
    refusals:
    `observers_shrink_refused_degraded_seed`, `observers_big_result_refused`,
    `observers_references_limit_refused`,
-   `observers_observed_data_unanswerable`, the `observers_source_overwrite_*`
+   `observers_observed_data_unanswerable`, `observers_observed_data_off_target` (a
+   text tag into a section the mirror does not target), the `observers_source_overwrite_*`
    family and the `observers_cascade_*` family. The update button:
    `observers_external_refresh_done`, `…_withheld`, `…_refused`, `…_failed`,
    `…_busy`.
    Volume signals: `observers_removed_targets_visited`,
+   `observers_info_target_gone` (an information field whose record was deleted
+   before its recompute: no history row is written),
    `observers_equivalence_class_wide`, `observers_equivalence_class_moved` (an
    equivalence class changed while a save was recomputing it; that save's
    mirrors were recomputed a second time), `observers_recompute_deferred`
@@ -1072,11 +1091,18 @@ Work the list top-down.
    defects) so drop volume can be reviewed by cause; `--budget` compares the
    run against `engineering/observer_shrink_budget.json` and exits non-zero if
    the install wants to delete more than the declared ceiling. Always run the
-   census before `--apply`. A mirror with more than 2,000 referencing records is
+   census before `--apply`; with `--apply --budget` the script runs it itself
+   first and writes nothing when the ceiling is passed, or when a record could not
+   be judged. With `--json` that command prints the records of both sweeps, each
+   with a `pass` field (`census`, then `apply`). An unknown option, or one
+   with no value, stops the script with exit code 2 and changes nothing. A mirror whose
+   value comes only through an equivalent record is reached too. A mirror with more than 2,000 referencing records is
    reported as drifted with the `big_result` refusal in both modes: it is never
    written, so it is never counted as repaired. A record whose recompute fails is
    named in the server log, in the closing summary and, with `--json`, as a
    record of its own with the refusal `recompute_failed`; the script then exits
-   non-zero. The script repairs the mirror values only. It does not run the
+   non-zero. The closing summary also counts the records whose ancestor search
+   index is missing or old although their value is right, and the values stored on
+   sections that do not declare the observer, which are never changed. The script repairs the mirror values only. It does not run the
    changes that a mirror's own observers would make, such as clearing a
    dependent field or re-sorting a list.

@@ -27,9 +27,9 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { connect, createServer, type Server, type Socket } from 'node:net';
-import { connect as tlsConnect } from 'node:tls';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { connect as tlsConnect } from 'node:tls';
 
 type Lookup = (host: string) => Promise<readonly { address: string; family: number }[]>;
 type Dial = (address: string, port: number) => Promise<Socket>;
@@ -497,6 +497,27 @@ describe('proxy.sock: the tunnel carries TLS to the CONNECT host, and nothing el
     const notHello = Buffer.from(good);
     notHello[5] = 2;
     expect(parseClientHello(notHello).kind).toBe('refused');
+  });
+
+  test('RDA-845: a first flight cut into one-byte records and small writes costs its size, not its square', async () => {
+    // 60 KB announced, so no part of it is ever a whole hello
+    const message = Buffer.concat([Buffer.from([1, 0, 0xea, 0x60]), Buffer.alloc(10_000)]);
+    const { ClientHelloReader } = await import('../src/egress/gate');
+    const reader = new ClientHelloReader();
+    const flight = Buffer.concat([...message].map(byte => Buffer.from([0x16, 3, 1, 0, 1, byte])));
+    const started = performance.now();
+    for (let at = 0; at < flight.length; at += 6) {
+      expect(reader.push(flight.subarray(at, at + 6)).kind).toBe('more');
+    }
+    // about 20 ms; read again from the start at every write it took over ten seconds
+    expect(performance.now() - started).toBeLessThan(2_000);
+    expect(reader.bytes.equals(flight)).toBe(true);
+    // and the same reader's verdict on a real hello cut that way
+    const hello = helloBytes('registry.npmjs.org');
+    const cut = new ClientHelloReader();
+    const verdicts = [...hello].map(byte => cut.push(Uint8Array.of(byte)).kind);
+    expect(verdicts.pop()).toBe('ok');
+    expect(new Set(verdicts)).toEqual(new Set(['more']));
   });
 });
 

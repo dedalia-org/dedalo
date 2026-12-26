@@ -184,14 +184,41 @@ describe('DATA-14 — the `monovalue` facet IS the PHP registry, and the only co
 		expect(descriptors.length).toBe(descriptorFiles.length);
 	});
 
-	test('registry-derived monovalue set == frozen PHP list minus the measured non-registered names', () => {
+	/** The single-choice models PHP's list left out (RDA-938, addendum of WC-2026-09-03). */
+	const SINGLE_CHOICE_BEYOND_PHP = ['component_radio_button', 'component_relation_model'];
+
+	test('a model that refuses an import append as single-choice is monovalue on every write (RDA-938)', () => {
+		const singleChoice = descriptors.filter((descriptor) =>
+			(descriptor.importAppend as { refuse?: string } | undefined)?.refuse?.startsWith(
+				'single-choice',
+			),
+		);
+		expect(singleChoice.length).toBeGreaterThanOrEqual(5);
+		const appending = singleChoice.filter((descriptor) => !isMonovalueModel(descriptor.model));
+		expect(appending.map((descriptor) => descriptor.model)).toEqual([]);
+	});
+
+	test('the propagate tool hides Add on every monovalue model: its register list names each one (RDA-938)', () => {
+		const register = JSON.parse(
+			readFileSync(resolve(ROOT, 'tools/tool_propagate_component_data/register.json'), 'utf8'),
+		);
+		const hidden: unknown = register.misc.dd1633[0].value.components_monovalue.value;
+		const missing = descriptors
+			.map((descriptor) => descriptor.model)
+			.filter((model) => isMonovalueModel(model) && !getComponentModel(model)?.alias)
+			.filter((model) => !(hidden as string[]).includes(model));
+		expect(missing).toEqual([]);
+	});
+
+	test('registry-derived monovalue set == frozen PHP list minus the measured non-registered names, plus the two it left out', () => {
 		const derived = descriptors
 			.filter((descriptor) => descriptor.monovalue === true)
 			.map((descriptor) => descriptor.model)
 			.sort();
-		const expected = PHP_COMPONENTS_MONOVALUE.filter(
-			(name) => PHP_NAMES_NOT_REGISTERED[name] === undefined,
-		).sort();
+		const expected = [
+			...PHP_COMPONENTS_MONOVALUE.filter((name) => PHP_NAMES_NOT_REGISTERED[name] === undefined),
+			...SINGLE_CHOICE_BEYOND_PHP,
+		].sort();
 		expect(derived).toEqual(expected);
 		for (const [name, reason] of Object.entries(PHP_NAMES_NOT_REGISTERED)) {
 			expect(reason.length).toBeGreaterThan(30);
@@ -243,6 +270,19 @@ describe('DATA-14 — the `monovalue` facet IS the PHP registry, and the only co
 				expect(code('src/core/section/record/save_component.ts')).toMatch(
 					/\bisMonovalueModel\b[\s\S]*?DELTA_PORTS|DELTA_PORTS[\s\S]*?\bisMonovalueModel\b/,
 				);
+				continue;
+			}
+			if (rel === 'src/core/section/record/resolve_echo.ts') {
+				// The chip merge takes the verdict as an argument: every caller asks the accessor.
+				const callers = ENGINE_FILES.filter(
+					(file) => file !== rel && /\bmergeRelationChips\(/.test(code(file)),
+				);
+				expect(callers.length).toBeGreaterThanOrEqual(2);
+				for (const caller of callers) {
+					expect(code(caller), caller).toMatch(
+						/\bmergeRelationChips\([\s\S]*?\bisMonovalueModel\(\w+(?:\.\w+)?\),?\s*\)/,
+					);
+				}
 				continue;
 			}
 			expect(code(rel), `${rel} decides monovalue without isMonovalueModel`).toMatch(
@@ -312,7 +352,7 @@ describe('DATA-33 — getSectionRealTipo is the ONE virtual→real law', () => {
 			// the ONE virtual-aware relation_list node lookup)
 			// the record wipe AND the covered-slot recompute share ONE section census
 			'src/core/section/record/declared_components.ts',
-			'src/core/identify/profile.ts',
+			// (identify/profile.ts LEFT this list: its ontology reads moved to profile_source.ts)
 			'src/core/identify/profile_source.ts',
 			// (implicit.ts LEFT this list with T1-23: the virtual edit scope moved to
 			// ontology/virtual_scope.ts — listed here — the ONE exclude_elements law
@@ -327,7 +367,8 @@ describe('DATA-33 — getSectionRealTipo is the ONE virtual→real law', () => {
 			// flag lookup now DELEGATES to diffusion_bridge/publication_flag.ts — the ONE
 			// virtual-aware publication-flag rule, read by the runner and the delete door alike)
 			'src/core/diffusion_bridge/publication_flag.ts',
-			'src/ai/mcp/tools/discovery.ts',
+			// (ai/mcp/tools/discovery.ts LEFT this list with 2cd09ec5b9: a section's fields now come
+			// from editScopeComponents, ontology/virtual_scope.ts — listed above)
 		]) {
 			expect(borrowers, `${rel} no longer resolves through getSectionRealTipo`).toContain(rel);
 		}

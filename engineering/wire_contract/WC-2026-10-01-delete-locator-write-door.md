@@ -74,3 +74,14 @@ after the write door (an unauthorized caller learns nothing about the model), be
   `request.invalid_model` while the row is locked elsewhere: refused before the lock),
   l (the mirror → `record.derived_slot`, locator kept), m (an unauthorized caller on the
   literal → `perm.denied`: the door first).
+
+## Addendum 2026-12-23 (RDA-638, RDA-668, RDA-679)
+
+- **A frame removed at this door follows its slot's `delete_policy`** (RDA-638): the door unlinked it and
+  left a `delete_target` record filled. Same law as the save's `remove` on the slot (WC-2026-09-06).
+- **`options.ar_properties` is a closed list** (RDA-668): locator property names, at least one present in
+  `options.locator` (`type` always is). Anything else is `request.invalid_options`; it matched every
+  stored link (an absent property is skipped by the compare) and removed them all. Omitted or `[]`: unchanged.
+- **A stored link with no `type`** is found with the type its component gives it (RDA-679), and a replace, an
+  insert and an append recognise it as the same link: its id and its frames stay.
+- **Gates:** `dataframe_delete_policy_native`, `frame_sibling_scope_native`, `portal_locator_door_native`.

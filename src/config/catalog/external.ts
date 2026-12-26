@@ -83,6 +83,7 @@ DEDALO_EXTERNAL_ALLOWED_HOSTS=zenon.dainst.org
 	},
 	DEDALO_EXTERNAL_TIMEOUT_MS: {
 		type: 'number',
+		timerUnit: 'ms',
 		scope: 'operator',
 		default: 4000,
 		clamp: { min: 1 },
@@ -290,6 +291,11 @@ It exists because the credential PATH must exist before it is needed: a service 
 asking for a key, or a second service added beside this one, must not require a code change to
 be authenticated. It is a secret — keep it in \`../private/.env\`, never in a repository, and
 never in the ontology, which is editable data.
+
+Once it is set, the server sends it over **https on port 443 only**. If the service's
+\`api_url\` is an \`http://\` address or names another port, every lookup is refused and the
+service shows as misconfigured, although its host is allowed: change the address, or leave this
+key unset.
 
 \`\`\`bash
 DEDALO_EXTERNAL_ZENON_API_KEY="•••••"

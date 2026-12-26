@@ -313,7 +313,8 @@ function resolveTarget(rawExpr: string, source: string, depth = 0, at = source.l
 	// `new URL(<rel>, <this document / module>)`.
 	const url = /^new\s+URL\s*\((.*)\)$/s.exec(expr);
 	if (url !== null) {
-		const args = splitTopLevel(url[1] as string, ',') ?? [url[1] as string];
+		const list = (url[1] as string).trimEnd().replace(/,$/, ''); // a trailing comma
+		const args = splitTopLevel(list, ',') ?? [list];
 		const target = resolveTarget(args[0] as string, source, depth + 1, at);
 		const base = (args[1] ?? '').trim();
 		if (target === 'remote') return 'remote';
@@ -407,6 +408,17 @@ function worst(a: Verdict, b: Verdict): Verdict {
 	if (a === 'remote' || b === 'remote') return 'remote';
 	if (a === 'undecided' || b === 'undecided') return 'undecided';
 	return 'same-origin';
+}
+
+/** Every value `code` (comments stripped) assigns to `wasmPaths`: at least one, all of this origin. */
+function pinsWasmLocally(code: string): boolean {
+	const values = [...code.matchAll(/\bwasmPaths\b(?:['"]\])?\s*=(?!=)([^;]+)/g)];
+	return (
+		values.length > 0 &&
+		values.every(
+			(match) => resolveTarget(match[1] as string, code, 0, match.index) === 'same-origin',
+		)
+	);
 }
 
 /** One site the resolver found. */
@@ -524,8 +536,7 @@ const ALLOWLIST: readonly AllowlistEntry[] = [
 		verify: [
 			{
 				file: 'src/config/readers.ts',
-				must_contain:
-					"if (!url.startsWith('/') || url.startsWith('//')) continue; // same-origin only",
+				must_contain: "if (!url.startsWith('/') || url.startsWith('//')) {",
 			},
 			{
 				file: 'src/core/resolve/environment.ts',
@@ -650,7 +661,7 @@ const ALLOWLIST: readonly AllowlistEntry[] = [
 /** Shrink-only cap on the allowlist — 13 on 2026-09-04. */
 const ALLOWLIST_CAP = 13;
 
-/** `path`/`module_path` REGISTRY values across the client: every one must be a relative path. */
+/** `path` REGISTRY values across the client: every one must be a relative path. */
 function registryPathOffenders(files: string[]): string[] {
 	const offenders: string[] = [];
 	for (const file of files) {
@@ -663,17 +674,52 @@ function registryPathOffenders(files: string[]): string[] {
 				offenders.push(`${rel}: registry path ${match[1]}`);
 			}
 		}
-		for (const match of source.matchAll(
-			/\bload_script\s*\(\s*([^()]*(?:\([^()]*\)[^()]*)*?)\s*\)/g,
-		)) {
-			const target = ((splitTopLevel(match[1] as string, ',') ?? [match[1]])[0] as string).trim();
-			if (target === '' || target === 'src') continue; // the definition itself
-			if (resolveTarget(target, source) !== 'same-origin') {
-				offenders.push(`${rel}: load_script(${target.slice(0, 80)}) does not resolve same-origin`);
-			}
-		}
 	}
 	return offenders;
+}
+
+/** The two trees whose browser code can import the shared `load_script` (RDA-1634). */
+const LOAD_SCRIPT_ROOTS = ['client/dedalo/', 'tools/'];
+
+/**
+ * The callers of one file of util.js's `load_script(src)`: the argument must resolve
+ * same-origin. An alias is an offence of its own: the scan could not follow it.
+ */
+function loadScriptCalls(rel: string, text: string): { offenders: string[]; seen: number } {
+	const offenders: string[] = [];
+	let seen = 0;
+	const source = stripComments(text);
+	for (const match of source.matchAll(/\bload_script\s+as\s+(?!load_script\b)\w+/g)) {
+		offenders.push(`${rel}: ${match[0]} — an alias hides its calls from this scan`);
+	}
+	for (const match of source.matchAll(
+		/\bload_script\s*\(\s*([^()]*(?:\([^()]*\)[^()]*)*?)\s*\)/g,
+	)) {
+		const target = ((splitTopLevel(match[1] as string, ',') ?? [match[1]])[0] as string).trim();
+		if (target === '' || target === 'src') continue; // the definition itself
+		seen++;
+		if (resolveTarget(target, source) !== 'same-origin') {
+			offenders.push(`${rel}: load_script(${target.slice(0, 80)}) does not resolve same-origin`);
+		}
+	}
+	return { offenders, seen };
+}
+
+/** `loadScriptCalls` over every file of both trees, with how many files of each were read. */
+function loadScriptOffenders(files: string[]) {
+	const offenders: string[] = [];
+	const read: Record<string, number> = {};
+	let seen = 0;
+	for (const file of files) {
+		const rel = relative(REPO_ROOT, file);
+		const root = LOAD_SCRIPT_ROOTS.find((prefix) => rel.startsWith(prefix));
+		if (root === undefined) continue;
+		read[root] = (read[root] ?? 0) + 1;
+		const found = loadScriptCalls(rel, readFileSync(file, 'utf8'));
+		offenders.push(...found.offenders);
+		seen += found.seen;
+	}
+	return { offenders, seen, read };
 }
 
 /** Every `module_path:` the server emits must be a relative path — the dd_grid allowlist's other half. */
@@ -828,6 +874,13 @@ describe('no remote code: the client and tools load code only from this install'
 		() => {
 			const files = scanFiles();
 			expect(registryPathOffenders(files)).toEqual([]);
+			const callers = loadScriptOffenders(files);
+			expect(callers.offenders).toEqual([]);
+			// Floors: seven call sites on 2026-12-24, all in the client; both trees were read.
+			expect(callers.seen).toBeGreaterThan(4);
+			for (const tree of ['client/dedalo/', 'tools/']) {
+				expect(callers.read[tree] ?? 0, tree).toBeGreaterThan(40);
+			}
 			const emitters = emitterOffenders(files);
 			// Floor: the server DOES emit module_path (5 sites in indexation_grid.ts on
 			// 2026-09-04); zero means the scan lost the emitter, not that it went away.
@@ -858,16 +911,17 @@ describe('no remote code: the client and tools load code only from this install'
 					/\bimport\b[^;]*\bfrom\s*['"`][^'"`]*transformers(\.min)?\.js['"`]/.test(source);
 				if (!importsTransformers) continue;
 				importers++;
-				if (!/wasmPaths\s*=/.test(source)) {
+				const code = stripComments(source);
+				if (!pinsWasmLocally(code)) {
 					offenders.push(
-						`${rel}: imports transformers.js but never sets env.backends.onnx.wasm.wasmPaths → onnxruntime WASM falls back to the CDN`,
+						`${rel}: imports transformers.js but does not set env.backends.onnx.wasm.wasmPaths to a path of this origin → onnxruntime WASM comes from a CDN`,
 					);
 				}
 				// And the MODEL comes from the install's model store: without remoteHost
 				// transformers.js fetches huggingface.co; pointed anywhere else (the
 				// tools tree's `./models/`, until P2-5-residue 2026-09-04) the weights
 				// live outside the store's digest/pin/session door.
-				if (!MODEL_STORE_HOST.test(source)) {
+				if (!MODEL_STORE_HOST.test(code)) {
 					offenders.push(
 						`${rel}: imports transformers.js but env.remoteHost is not the install's model store (${'/dedalo/ai_models/'})`,
 					);
@@ -880,6 +934,28 @@ describe('no remote code: the client and tools load code only from this install'
 		},
 		SCAN_TIMEOUT_MS,
 	);
+
+	test('POSITIVE CONTROL — leg 3: the onnxruntime address is judged by its value (RDA-1635)', () => {
+		const pins = (code: string): boolean => pinsWasmLocally(stripComments(code));
+		const local =
+			"wasm.wasmPaths = new URL('/dedalo/lib/onnxruntime/dist/', self.location.origin).href;";
+		const cdn = "'https://cdn.jsdelivr.net/npm/onnxruntime-web/dist/'";
+		expect(pins(local)).toBe(true);
+		expect(pins(`const dir = '/dedalo/lib/onnxruntime/dist/';\nwasm.wasmPaths = dir;`)).toBe(true);
+		for (const remote of [
+			'env.allowLocalModels = false;', // never set: the library's own default is the CDN
+			`wasm.wasmPaths = ${cdn};`,
+			`const dir = ${cdn};\nwasm.wasmPaths = dir;`,
+			`wasm.wasmPaths = new URL(${cdn}, self.location.origin).href;`,
+			`wasm.wasmPaths = { wasm: ${cdn} };`,
+			'wasm.wasmPaths = options.wasm_path;', // an address nobody can read here
+			`// ${local}`,
+			`${local}\nwasm.wasmPaths = ${cdn};`, // the last one wins
+			`${local}\nwasm['wasmPaths'] = ${cdn};`,
+		]) {
+			expect(pins(remote), remote).toBe(false);
+		}
+	});
 
 	test('POSITIVE CONTROL — leg 3: the model-store spelling is the one the three runtimes use, and the tools-tree one is not', () => {
 		expect(
@@ -921,6 +997,23 @@ describe('no remote code: the client and tools load code only from this install'
 		// would leave this passing over nothing.
 		expect(/export\s+const\s+environments\s*=/.test(source)).toBe(true);
 		expect((source.match(/\bid\s*:/g) ?? []).length).toBeGreaterThan(1);
+	});
+
+	test('POSITIVE CONTROL — leg 2: a load_script caller in a tool is judged by its argument (RDA-1634)', () => {
+		const planted = join(REPO_ROOT, 'tools/tool_zz/js/tool_zz.js');
+		const judged = (text: string) => loadScriptCalls(relative(REPO_ROOT, planted), text);
+		const remote = [
+			"await load_script('https://cdn.example.com/lib.js')",
+			"const CDN = 'https://cdn.example.com/lib.js';\nawait load_script(CDN)",
+			'await load_script(options.lib_url)', // an address nobody can read here
+			"import {load_script as fetch_lib} from '../../utils/index.js'\nfetch_lib(url)",
+		];
+		for (const text of remote) expect(judged(text).offenders.length, text).toBe(1);
+		const local = "await load_script('/dedalo/lib/turf/turf.min.js')";
+		expect(judged(`// load_script('https://cdn.example.com/x.js')\n${local}`)).toEqual({
+			offenders: [],
+			seen: 1,
+		});
 	});
 
 	test('POSITIVE CONTROL — leg 1: the literal patterns catch what they claim to', () => {

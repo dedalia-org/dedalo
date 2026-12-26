@@ -14,7 +14,11 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { join } from 'node:path';
+import langList from '../../client/dedalo/core/common/js/lang.json';
+import { INSTALL_LANG_CODES } from '../../src/core/install/lang_catalog.ts';
 import { type LogRecord, setLogSink } from '../../src/core/log/sink.ts';
+import { getAlpha2FromCode } from '../../src/core/resolve/lang_names.ts';
 import { packIpv6 } from '../../src/core/security/ip_address.ts';
 import {
 	nat64DiscoveryState,
@@ -26,6 +30,10 @@ import {
 	localAsrStatusProvider,
 	privateTranscriberHostsAllowed,
 } from '../../src/core/tools/transcription_local_asr.ts';
+import {
+	MODEL_LANGUAGES,
+	speech_language,
+} from '../../tools/tool_transcription/transcribers/lib/speech_language.js';
 
 /**
  * The exemption is read through the config chain. "Unset" is PINNED to '' — never
@@ -310,6 +318,105 @@ describe('localAsrProvider', () => {
 	});
 });
 
+describe('a transcriber named by HOST NAME (RDA-249, RDA-307)', () => {
+	const request = (uri: string, addresses: string[]) => ({
+		uri,
+		key: '',
+		engine: 'local_whisper',
+		quality: 'large-v3',
+		audioUrl: '',
+		audioPath: '/media/av/audio_tr/x.wav',
+		langTld2: 'es',
+		userId: 7,
+		entityName: 'myentity',
+		readFile: async () => new Blob(['audio']),
+		lookup: async () => addresses.map((address) => ({ address })),
+	});
+
+	test('a sidecar on IPv4 only answers although the name resolves to ::1 first; one POST arrives', async () => {
+		setExemption('true');
+		let posts = 0;
+		const sidecar = Bun.serve({
+			hostname: '127.0.0.1',
+			port: 0,
+			fetch: async (req) => {
+				posts += 1;
+				const audio = (await req.formData()).get('audio') as Blob;
+				return Response.json({ id: `job-${await audio.text()}` });
+			},
+		});
+		try {
+			const uri = `http://asr.zz-museum.test:${sidecar.port}`;
+			expect(await localAsrProvider(request(uri, ['::1', '127.0.0.1']))).toMatchObject({
+				ok: true,
+				pid: 'job-audio',
+			});
+			expect(posts).toBe(1);
+		} finally {
+			await sidecar.stop(true);
+		}
+	});
+
+	test('a name that resolves to a private address, exemption off: the key is named, on submit and on poll', async () => {
+		const uri = 'http://asr.zz-museum.test:9000';
+		const submitted = await localAsrProvider(request(uri, ['192.168.1.20']));
+		expect(submitted.ok).toBe(false);
+		expect(submitted.msg).toContain('DEDALO_TRANSCRIBER_ALLOW_PRIVATE_HOSTS=true');
+		const polled = await localAsrStatusProvider({
+			uri,
+			key: '',
+			avUrl: '',
+			engine: 'local_whisper',
+			userId: 7,
+			entityName: 'myentity',
+			pid: 'job-42',
+			deleteResult: true,
+			lookup: async () => [{ address: '192.168.1.20' }],
+		} as Parameters<typeof localAsrStatusProvider>[0]);
+		// no numeric status: the poll ends instead of waiting out its ceiling
+		expect(polled).toEqual({ ok: false, msg: submitted.msg });
+	});
+
+	test('a name that resolves to an IPv6 carrying an IPv4 is judged as that IPv4 (RDA-1075)', async () => {
+		const refusalFor = async (address: string) =>
+			(await localAsrProvider(request('http://asr.zz-museum.test:9', [address]))).msg;
+		// the policy's own refusal, whatever the exemption says
+		setExemption('true');
+		const forbidden = await refusalFor('169.254.169.254');
+		const reached = await refusalFor('127.0.0.1');
+		expect(forbidden).not.toBe(reached);
+		for (const address of [
+			'::ffff:169.254.169.254',
+			'::FFFF:a9fe:a9fe',
+			'64:ff9b::a9fe:a9fe',
+			'64:ff9b::169.254.170.2',
+			'::ffff:100.100.100.200',
+		]) {
+			expect({ address, msg: await refusalFor(address) }).toEqual({ address, msg: forbidden });
+		}
+		// the exemption still opens a private carrier: refused by the closed port, not by the policy
+		expect(await refusalFor('::ffff:127.0.0.1')).toBe(reached);
+		setExemption('false');
+		expect(await refusalFor('::ffff:192.168.1.20')).toBe(await refusalFor('192.168.1.20'));
+	});
+
+	test('a name that resolves to nothing right now is a hiccup on a poll, not a refusal', async () => {
+		expect(
+			await localAsrStatusProvider({
+				uri: 'http://asr.zz-museum.test:9000',
+				key: '',
+				avUrl: '',
+				engine: 'local_whisper',
+				userId: 7,
+				entityName: 'myentity',
+				pid: 'job-42',
+				deleteResult: true,
+				lookup: async () => [],
+			} as Parameters<typeof localAsrStatusProvider>[0]),
+		).toMatchObject({ status: 2, unreachable: true });
+	});
+});
+
 describe('localAsrStatusProvider', () => {
 	const request = {
 		uri: 'http://192.168.1.20:9000',
@@ -415,5 +522,56 @@ describe('localAsrStatusProvider', () => {
 		} finally {
 			restore();
 		}
+	});
+});
+
+/**
+ * RDA-1417. The code a recogniser is given. The vendored runtime hears a run without a code as
+ * English and throws on one it does not know, so the tool's table must be the runtime's own.
+ */
+describe('the language a recogniser is told', () => {
+	test('the codes the tool takes are the ones the vendored runtime knows', async () => {
+		const runtime = await Bun.file(
+			join(import.meta.dir, '../../vendor/transformers/dist/transformers.js'),
+		).text();
+		const table = runtime.match(/var WHISPER_LANGUAGES = \[([\s\S]*?)\n\];/)?.[1] ?? '';
+		const codes = [...table.matchAll(/\["([a-z]+)", "/g)].map((match) => match[1] as string);
+		expect(codes.length, 'the runtime table was not found').toBeGreaterThan(90);
+		expect([...MODEL_LANGUAGES].sort()).toEqual(codes.sort());
+	});
+
+	test('every language the engine has a two-letter code for keeps it', () => {
+		const engine = Object.fromEntries(
+			langList.map(({ dd_lang }) => [dd_lang, getAlpha2FromCode(dd_lang)]),
+		);
+		// the recogniser knows fewer languages than ISO 639-1 has codes for
+		const known = Object.entries(engine).filter(
+			([, code]) => code !== null && [...MODEL_LANGUAGES].includes(code),
+		);
+		expect(known.length).toBeGreaterThan(15);
+		for (const [lang, code] of known) {
+			expect(speech_language(langList, lang), lang).toBe(code);
+		}
+	});
+
+	test('every language the installer offers can be transcribed', () => {
+		// the installer stores Chinese as lg-chi; lg-zho is the same language
+		for (const lang of INSTALL_LANG_CODES) {
+			expect(speech_language(langList, lang), lang).not.toBeNull();
+		}
+		expect(speech_language(langList, 'lg-chi')).toBe('zh');
+		expect(speech_language(langList, 'lg-zho')).toBe('zh');
+	});
+
+	test('languages lang.json lacks or spells otherwise, and the ones no model knows', () => {
+		expect(speech_language(langList, 'lg-yor')).toBe('yo');
+		expect(speech_language(langList, 'lg-swa')).toBe('sw');
+		expect(speech_language(langList, 'lg-nob')).toBe('no'); // lang.json: nb
+		expect(speech_language(langList, 'lg-jav')).toBe('jw'); // lang.json: jv
+		expect(speech_language(langList, 'lg-hun')).toBe('hu'); // the server submit sent '' for it
+		// known to lang.json, not to a model: null, never a substitute
+		expect(speech_language(langList, 'lg-aar')).toBeNull();
+		expect(speech_language(langList, 'lg-nolan')).toBeNull();
+		expect(speech_language(null, 'lg-spa')).toBeNull();
 	});
 });

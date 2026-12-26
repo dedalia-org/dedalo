@@ -1,6 +1,7 @@
-import { describe, test, expect } from 'bun:test';
-import { parseFilterParams, parseSort, buildWhere, buildOrder } from '../src/utils/query-params';
+import { describe, expect, test } from 'bun:test';
+import { MAX_FILTERS } from '../src/constants';
 import { ValidationError } from '../src/errors';
+import { buildOrder, buildWhere, parseFilterParams, parseSort } from '../src/utils/query-params';
 
 const params = (qs: string) => new URLSearchParams(qs);
 
@@ -116,7 +117,7 @@ describe('buildWhere', () => {
       { field: 'i', operator: 'not_in', values: ['9'] },
       { field: 'j', operator: 'is_null', values: [] },
       { field: 'k', operator: 'is_not_null', values: [] },
-    ]);
+    ], new Map(['c', 'd', 'e', 'f'].map(name => [name, 'int'])));
     expect(sql).toBe(
       '`a` = ? AND `b` != ? AND `c` > ? AND `d` >= ? AND `e` < ? AND `f` <= ? AND `g` LIKE ? AND `h` IN (?,?) AND `i` NOT IN (?) AND `j` IS NULL AND `k` IS NOT NULL',
     );
@@ -132,6 +133,66 @@ describe('buildWhere', () => {
     expect(bound('99999999999999999999')).toBe('99999999999999999999');
     // equality keeps text: '0012' must not match '12'
     expect(buildWhere([{ field: 'd', operator: 'eq', values: ['0012'] }]).params[0]).toBe('0012');
+  });
+
+  /** One predicate over a column of `type`. */
+  const on = (type: string | undefined, operator: string, ...values: string[]) =>
+    buildWhere([{ field: 'd', operator, values }], new Map(type === undefined ? [] : [['d', type]]));
+
+  // RDA-440: MariaDB reads a cell with no number as 0, so it matched every range that holds 0.
+  test('a numeric range on a text column admits only cells that begin with a number', () => {
+    const { sql, params: p } = on('text', 'gte', '-150');
+    expect(sql).toBe("(`d` REGEXP '^[[:space:]]*[-+]?[.]?[0-9]' AND `d` >= ?)");
+    expect(p).toEqual([-150]);
+    expect(on('text', 'gte', '1936-05-01').sql).toBe('`d` >= ?'); // a text comparison: no guard
+    expect(on('int', 'gte', '-150').sql).toBe('`d` >= ?');
+  });
+
+  // RDA-440: 'true' against a TINYINT was 0, i.e. the FALSE rows.
+  test.each(['eq', 'ne', 'in', 'not_in', 'gt', 'gte', 'lt', 'lte'])('a numeric column takes true/false as 1/0 and refuses other text (%s)', (operator) => {
+    expect(on('tinyint', operator, 'true').params).toEqual([1]);
+    expect(on('tinyint', operator, 'FALSE').params).toEqual([0]);
+    for (const bad of ['yes', '', '12 coins']) {
+      expect(() => on('int', operator, bad)).toThrow('Filter on "d": the column is numeric (int) and the value is not a number');
+    }
+    expect(Number(on('decimal', operator, '-2.5').params[0])).toBe(-2.5);
+    expect(on('varchar', 'eq', 'true').params).toEqual(['true']); // text is text
+  });
+
+  // RDA-559: a year bound as the number 1936 matched no DATE at all.
+  test.each([
+    ['date', 'gte', '1936', '1936-00-00'],
+    ['date', 'lt', '1936', '1936-00-00'],
+    ['date', 'lte', '1939', '1939-12-31'],
+    ['date', 'gt', '1939', '1939-12-31'],
+    ['date', 'gte', '1936-02', '1936-02-00'],
+    ['date', 'lte', '1936-02', '1936-02-29'],
+    ['date', 'lte', '1935-02', '1935-02-28'],
+    ['date', 'lte', '150', '0150-12-31'],
+    ['date', 'lte', '1936-05-01', '1936-05-01'],
+    ['date', 'lte', '1936-00-00', '1936-00-00'],
+    ['datetime', 'lte', '1939', '1939-12-31 23:59:59.999999'],
+    ['datetime', 'lte', '1939-05-01', '1939-05-01 23:59:59.999999'],
+    ['datetime', 'gte', '1939-05-01', '1939-05-01'],
+    ['timestamp', 'gt', '2020-05-06T07:08:09', '2020-05-06 07:08:09'],
+    ['date', 'eq', '1936-05-01', '1936-05-01'],
+    ['date', 'in', '1936-00-00', '1936-00-00'],
+  ])('a %s column: %s %s compares with %s', (type, operator, value, bound) => {
+    expect(on(type, operator, value).params).toEqual([bound]);
+  });
+
+  test('a temporal column refuses what is no date, naming the form it expects', () => {
+    for (const bad of ['-150', 'abc', '1936-13', '1936-02-30', '19360501', '1936-05-01 25:00']) {
+      expect(() => on('date', 'gte', bad)).toThrow('expected YYYY, YYYY-MM or YYYY-MM-DD');
+    }
+    expect(() => on('date', 'eq', '1936')).toThrow('expected YYYY-MM-DD'); // an equality needs a whole date
+  });
+
+  // RDA-495: the caller's 25 are counted at the doors; the server's own predicates come on top.
+  test('the backstop leaves room for the predicates the server adds, and no more', () => {
+    const many = (count: number) => Array.from({ length: count }, (_, i) => ({ field: `f${i}`, operator: 'eq', values: ['1'] }));
+    expect(() => buildWhere(many(MAX_FILTERS + 2))).not.toThrow();
+    expect(() => buildWhere(many(MAX_FILTERS + 3))).toThrow('Too many filter conditions (max 25)');
   });
 
   test('empty conditions produce empty sql', () => {

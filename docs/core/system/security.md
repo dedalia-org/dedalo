@@ -27,7 +27,8 @@ It sits at the bottom of the authorization stack:
 | layer | who calls it | what it decides |
 | --- | --- | --- |
 | **API handlers** (`ACTION_REGISTRY` in `src/core/api/dispatch.ts`) | the request router | gate the action with an inline `getPermissions()` check before reading/writing |
-| **`getPermissions(principal, parent_tipo, tipo)`** | dispatch handlers, section/menu resolvers | the *only* entry point to resolve a permission level (0–3) |
+| **`getPermissions(principal, parent_tipo, tipo)`** | section-level gates, section/menu resolvers | the level (0–3) the **profile** gives on a `(section, element)` pair, with no record in view |
+| **`getRecordComponentPermission(principal, section_tipo, tipo, section_id)`** | every door that names a record: `authorizeRecordAccess()`, component reads and the context stamp | the level on one component of **one record**: the profile level after the [record rules](#one-component-of-one-record) |
 | **`getPermissionsTable(userId)`** *(private, in `permissions.ts`)* | `getPermissions()` | flatten the profile's `component_security_access` grants into the fast lookup map |
 | **`component_security_access`** (`dd774`) | the profile record in `matrix_profiles` | the stored per-profile permission matrix (the data) |
 
@@ -38,7 +39,7 @@ It sits at the bottom of the authorization stack:
     which is what makes concurrent request handling safe here by construction.
 
 !!! note "One function, one decision list"
-    `getPermissions()` is the single resolver. It is an ordered, first-match-wins
+    `getPermissions()` is the single resolver of the **profile** level. It is an ordered, first-match-wins
     decision list: the Time-Machine clamp and the empty-tipo `0` come first, then
     the special cases, then the matrix lookup.
 
@@ -255,8 +256,36 @@ Grouped by concern. All functions listed below are exported from
 | `getSectionPermissions(principal, sectionTipo)` | The section-level ACL: `getPermissions(sectionTipo, sectionTipo)`, capped at read (`1`) for consultation-only sections (Activity, Time Machine) — the value the section's own context entry carries. |
 | `ddoIsAuthorized(principal, sectionTipo, componentTipo)` | The per-component READ gate: `true` when the level is ≥ 1. An `undefined` principal (internal resolutions, harnesses) applies no filter; there is **no global-admin bypass**. Used to drop denied elements from the read response — context *and* data. |
 | `inheritSubdatumPermission(childLevel, callerLevel)` | Subdatum inheritance for children expanded *through* an authorized component (portal/autocomplete targets): a child below read is **floored to `1`** (the caller must see the resolved values), and a writable child under a read-only caller is **capped at `1`**. Applies only to derived children — top-level elements at `0` are dropped, never floored. |
-| `resolveComponentContextPermission(principal, sectionTipo, tipo, sectionId, mode)` | The context-stamp level for one component (the `get_data`/`resolve_data` paths). In `search` mode, grants `2` to every logged user on the thesaurus template section, the metadata components (`dd197`/`dd199`/`dd200`/`dd201`) and synthetic `search_<n>` ids; otherwise resolves the matrix. |
+| `resolveComponentContextPermission(principal, sectionTipo, tipo, sectionId, mode)` | The context-stamp level for one component (the `get_data`/`resolve_data` paths). In `search` mode, grants `2` to every logged user on the thesaurus template section, the metadata components (`dd197`/`dd199`/`dd200`/`dd201`) and synthetic `search_<n>` ids, and the profile level (`getPermissions()`) everywhere else; in every other mode answers `getRecordComponentPermission()`. |
+| `getRecordComponentPermission(principal, sectionTipo, componentTipo, sectionId)` | The level on one component of one record — see [One component of one record](#one-component-of-one-record). |
 | `resolvePrincipal(userId)` | Build the `Principal`: superuser is always admin+developer; otherwise reads the `dd244` (admin) and `dd515` (developer) flag components (first locator target `section_id === 1` ⇒ yes). |
+
+### One component of one record
+
+A door that names a record never asks `getPermissions()` for a component: on some
+records the profile level is not the answer, and it can be too high as well as too
+low. `getRecordComponentPermission()` applies these rules, in this order. A
+`component_alias` is first replaced by its target.
+
+1. **The user's own record** (`dd128`, the caller's id). Name, email, password, image
+   and interface preferences are writable, and the user activity readable, whatever the
+   profile says. The global-admin flag, the record allow-list and the AI spend limits are
+   read-only for everyone, global admins included; the profile, developer flag, username and
+   section id are read-only for anyone who is not a global admin. Root's own password is read-only.
+2. **A Time Machine note** (`rsc832`): the higher of the profile level and what the
+   caller may do with the annotated change. The author edits the text; whoever can see
+   the change reads it.
+3. **A fixed dataframe slot** (`dd560`, the label of an IRI): `2`, limited by the
+   level of the component it belongs to.
+4. **Everything else**: the profile level, **capped at `1`** on the credential and authority
+   fields of an account that outranks the caller — see
+   [users and permissions](../../administration/users_and_permissions.md).
+
+`authorizeRecordAccess()` (`src/core/security/write_door.ts`) is the door built on it. It
+checks, in order, that the record address is valid, the section level, the component level
+above, the record's project scope and that the section stores the component, and
+returns the grant the caller writes with. A new door that reads or writes a component of a
+named record calls it, or `getRecordComponentPermission()`; never `getPermissions()` alone.
 
 ### Permission table
 
@@ -296,7 +325,8 @@ writes, so it is judged as a write). A row with no owner is **not** public by
 that alone: only `dd640` makes it readable to others, and only a global admin
 (or its creator) may change it. The editing preset (`dd655`) never has a public
 side: it is each user's working copy of a search. A global admin reaches every
-row.
+row. The search panel opens with the user's own preset marked *Default*
+(`dd641`); another user's public default opens only when the user has none.
 
 ## How permissions are enforced
 
@@ -333,11 +363,13 @@ catch builds the envelope (no handler builds a failure body):
    There is **no global-admin bypass** anywhere in this filtering: admin-flagged
    users see exactly their matrix (only the superuser resolves `3` everywhere).
 
-3. **API entry (create / write).** `create`, `save`, `duplicate` and `delete`
-   check `getPermissions(principal, section_tipo, …) < 2` and refuse with a
-   thrown `perm.denied`.
+3. **API entry (create / write).** `create`, `duplicate` and `delete` need level `2`
+   on the section, and refuse with a thrown `perm.denied`. `save` goes through
+   `authorizeRecordAccess()`: level `2` on the **component of that record**
+   ([the record rules](#one-component-of-one-record)).
 
-4. **Per-record scope on writes.** `duplicate` and sqo-less `delete` re-run a
+4. **Per-record scope on writes.** `save`, `duplicate` and the `delete` of one record
+   (named by `section_id`, or by an sqo with a single pin and no filter) re-run a
    principal-scoped existence search (the same `buildProjectsFilter` clause) and
    refuse a record outside the caller's project scope. Multi-record sqo deletes
    are a global-admin-only operation (fail closed).

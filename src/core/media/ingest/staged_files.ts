@@ -20,7 +20,7 @@
  * the single confinement chokepoint for it.
  */
 
-import { existsSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { readdir, stat } from 'node:fs/promises';
 import { resolve, sep } from 'node:path';
 import { DedaloError } from '../../errors/dedalo_error.ts';
@@ -28,12 +28,7 @@ import { reportDegraded } from '../../errors/swallow.ts';
 import { isFramedBy } from '../file_ops.ts';
 import { sanitizeSegment, stagingDir } from './add_file.ts';
 import { forgetStagedDisplayName } from './staged_name_record.ts';
-import {
-	cancelStagedUpload,
-	sweepStagedOrphans,
-	sweepStagedOrphansAsync,
-	UPLOAD_DIR_PREFIX,
-} from './staging_gc.ts';
+import { cancelStagedUpload, sweepStagedOrphansAsync, UPLOAD_DIR_PREFIX } from './staging_gc.ts';
 import { stagedTmpName } from './upload.ts';
 
 /**
@@ -90,55 +85,11 @@ export interface StagedFile {
  * Returns `[]` for a not-yet-created staging dir (the ordinary first-visit
  * state) — but a malformed `keyDir` still throws out of `stagingDir`, because a
  * bad segment is a caller bug, not an empty result.
- */
-function listStagedFiles(userId: number, keyDir: string, mediaRoot?: string): StagedFile[] {
-	const dir = stagingDir(userId, keyDir, mediaRoot);
-	if (!existsSync(dir)) return [];
-
-	// GC hook for abandoned transfers (staging_gc.ts). The queue renderer calls
-	// the listing on every render, so this is the once-per-key_dir, low-frequency
-	// place to collect them; it only ever removes in-flight artifacts untouched
-	// for the retention window, never a completed file. Best effort: a GC failure
-	// must not turn into a failed render.
-	try {
-		sweepStagedOrphans(userId, keyDir, mediaRoot);
-	} catch (error) {
-		console.warn('[staged_files] staging sweep failed:', (error as Error).message);
-	}
-	// Every OTHER user's and key_dir's abandoned transfers are collected by the
-	// background install-wide sweep (staging_gc.ts startStagingSweeper) — no longer
-	// from here: a walk of the whole install inside one listing stalled every
-	// request of the process (RCZ-031).
-
-	const out: StagedFile[] = [];
-	for (const name of readdirSync(dir)) {
-		if (name.startsWith('.') || isPartialArtifact(name)) continue;
-		const full = resolve(dir, name);
-		let stat: ReturnType<typeof statSync>;
-		try {
-			stat = statSync(full);
-		} catch {
-			continue; // raced with a delete — not an error, just gone
-		}
-		if (!stat.isFile()) continue; // skips the `thumbnail/` subdir
-		const thumbPath = resolve(dir, STAGED_THUMB_DIR, `${name}.jpg`);
-		out.push({
-			name,
-			url: stagedFileUrl(keyDir, name),
-			size: stat.size,
-			thumbnail_url: existsSync(thumbPath) ? stagedThumbnailUrl(keyDir, name) : null,
-		});
-	}
-	// Stable order so a reload reproduces the previous row order.
-	out.sort((a, b) => a.name.localeCompare(b.name));
-	return out;
-}
-
-export const __test = { listStagedFiles };
-
-/**
- * Async, yielding, throttled variant of {@link listStagedFiles} for HTTP request paths
- * (SEC7-034): prevents large staging dirs from stalling the single-process Bun loop.
+ *
+ * It runs on the request path: throttled sweep, yielding walk (SEC7-034), so a large
+ * staging dir never stalls the process. The sweep collects THIS dir's abandoned
+ * transfers only; every other user's and key_dir's wait for the background
+ * install-wide sweep (staging_gc.ts startStagingSweeper, RCZ-031).
  */
 export async function listStagedFilesAsync(
 	userId: number,

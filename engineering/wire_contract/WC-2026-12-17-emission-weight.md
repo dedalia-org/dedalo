@@ -62,3 +62,64 @@ weight charge → 2 red; no scan pre-charge → 1 red; estimator ignoring string
 walk stopped at 0 bytes → 2 red.
 
 **Fixture interaction (DEC-14b):** none. Every frozen read is far under the budget; no re-harvest.
+
+## Addendum 2026-12-23 — what a read LOADS, and the builders outside EmissionContext (RDA-028, RDA-042, RDA-044)
+
+Same budget, same rate, no new limit or key.
+
+- **Loaded records are charged** (site `hydration.weight`, `resolve/emission_budget.ts`): the page's
+  own rows (`section/read_source.ts`), the relation targets a page prefetches
+  (`section/record_loader.ts`), the hits of a relation-list grid, the exact pairs of the indexation
+  grid, and every record read alone and kept for the read (`db/record_memo.ts`). A batch is weighed
+  in the database and loaded in one statement (`db/weighed_rows.ts`): past the budget its jsonb
+  columns come back NULL, so a refused page is never in memory. A batch the read NEEDS refuses
+  (`request.budget_exceeded`); a prefetch, which is a guess, is skipped and its records are read
+  when a cell asks for them. A Time Machine page is charged right AFTER its one bounded statement.
+- **Every row a response builder pushes is weighed** (`pushWeighed`): `read_raw` (its three types),
+  `get_indexation_grid` (head and rows), the relation-list grid and the related-sections rows.
+- **Indexation grid**: a tagged fragment is cut and sanitized once per (text, tag) and shared by the
+  rows quoting it. Same bytes on the wire.
+- **Consequence:** loaded and emitted bytes share the ~128 MB. A 1000-row page whose records average
+  more than ~128 KB each is now refused even through one light column.
+- **Outside a request** (diffusion, background export, embedding jobs): nothing is weighed.
+- **Gates:** `request_inner_fanout_native` (light column over heavy records: charged, refused with no
+  record brought over; memo charged once; prefetch skipped; read_raw's three types),
+  `indexation_grid_av_native` (30 nested tags over 100 KB: charged, refused while built),
+  `indexation_grid_text_prepared_native` 2b, `related_feed_bounded_native` B, `tm_emit_hooks_native`.
+  Red on the previous source of each file.
+
+## Addendum 2026-12-23 (2) — a page loads only the columns its cells show; index scans are charged
+
+- **Columns.** The page's own rows load, and pay for, the jsonb columns of the direct cells plus `relation` and `data`
+  (`section/page_columns.ts`). A page with a media, info or external cell, or a breadcrumb of its rows, loads whole
+  records, because those cells may read any component. A column not loaded is never read as empty: it throws
+  (`db/partial_record.ts`), and the read memo loads it for who needs it, charged then.
+- The jsonb column is the unit. A list that shows a title still loads the transcriptions kept in the same column
+  (`string`), so the addendum above still holds for those lists.
+- **Index scans.** A `component_relation_index` window is charged `INVERSE_SCAN_UNITS` before it runs: a cell or an edit
+  page at `relation_index.scan`, a flat grid cell at `relation_index.cell_scan`. An export is not charged there.
+- **Children.** `component_relation_children` is charged 1 unit per 64 siblings at `children.sibling_set`: a page needs
+  the order of the whole set (RDA-168).
+- **Measured** on the suite database, lists of up to 1000 rows, units of 1,000,000 (records loaded / whole read):
+
+| Section | Rows | Before | After |
+|---|---|---|---|
+| rsc0 | 1000 | 35,968 / 85,257 | 26,637 / 75,926 |
+| dd0 | 1000 | 35,362 / 82,084 | 26,078 / 72,800 |
+| es1 | 1000 | 33,780 / 76,757 | unchanged (whole records) |
+| lg1 | 1000 | 11,977 / 25,105 | 8,337 / 21,465 |
+| dd1324 | 40 | 6,624 / 7,682 | 1,274 / 2,332 |
+
+- **Gates:** `prefetch_bounds_native` (columns, guard, memo), `relation_index_hub_bounded_native` C,
+  `ts_node_children_affordance_bound_native`, `request_budget_native` (site census).
+
+## Addendum 2026-12-23 (3) — the doors that read no section page are charged too (RDA-579)
+
+- **What:** `get_data`, `resolve_data`, the echo of a save, the component reads of an export and the related records
+  (`related_search`) loaded whole records without charging them: only a section page opened the read memo that
+  charges. Each now opens it, so a record is charged once at `hydration.weight`, and the rows of a related-records
+  page are weighed in the database before they are loaded.
+- **Refusal:** `request.budget_exceeded`, as on a page. The echo of a save never refuses: the save is done, and an
+  echo that fails is left out as before.
+- **Not charged:** a record read outside a read memo (a write re-reading its own record).
+- **Gate:** `request_inner_fanout_native` ('the doors that read no section page charge what they load too').

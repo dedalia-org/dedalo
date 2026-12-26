@@ -51,10 +51,11 @@ import {
 	isMonovalueModel,
 } from '../../components/registry.ts';
 import { isOtherLangItem } from '../../concepts/lang_region.ts';
+import { dataframePairingOf } from '../../concepts/rqo.ts';
 import { isConsultationOnlySection } from '../../concepts/section.ts';
 import { dataframeEntryMatches } from '../../concepts/subdatum.ts';
 import { MATRIX_JSONB_COLUMNS, type MatrixJsonbColumn } from '../../db/matrix.ts';
-import { absorbComponentItemIds, allocateComponentItemId } from '../../db/matrix_write.ts';
+import { absorbComponentItemIds, allocateComponentItemIds } from '../../db/matrix_write.ts';
 import { deferPostTransaction, sql, withTransaction } from '../../db/postgres.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { isImageIdSibling } from '../../media/stem_rules.ts';
@@ -80,23 +81,25 @@ import { componentDeclaresOrder } from '../../relations/order_locators.ts';
 import type { PendingParentItems } from '../../relations/parent.ts';
 import { assertAddedParentLinksAllowed } from '../../relations/parent_link_rule.ts';
 import {
+	type PickerConstraintReader,
+	pickerConstraintReader,
+} from '../../relations/picker_constraint.ts';
+import {
 	adoptStoredLocatorIds,
 	applyAddNewElement,
 	applySortByColumn,
 	applySortData,
 	assertNoDeclaredOrder,
+	assertSlotChangeMains,
 	assertSortDataKeys,
+	linksWithType,
 	removeDataframeDataById,
 	type ToolAddNewElementAccess,
 	validateRelationAppendVerdicts,
 	validateRelationInsert,
 	validateRelationInsertsInOrder,
 } from '../../relations/save.ts';
-import {
-	dataItemEmptinessOf,
-	isEmptyComponentData,
-	isFieldlessValueItem,
-} from '../../resolve/data_item_emptiness.ts';
+import { isEmptyComponentData } from '../../resolve/data_item_emptiness.ts';
 import {
 	assertAddedLocatorTargetsLive,
 	lockLocatorTargets,
@@ -117,6 +120,7 @@ import {
 } from './append_merge.ts';
 import { beginSaveHistory, finishSaveHistory } from './bulk_capture.ts';
 import { iriLabelIdRefusal } from './iri_label_guard.ts';
+import { contentRefusal } from './item_content_law.ts';
 import { applyItemGate } from './item_gates.ts';
 import { clientItemIdRefusal, introducedDuplicateIds, namedItemsOf } from './item_id_law.ts';
 import {
@@ -155,11 +159,13 @@ import {
 	isAppendImport,
 	mergeAppendForSave,
 } from './save_append.ts';
+import { dataTipoRequest } from './save_data_tipo.ts';
 import {
 	applyDeltaLoop,
 	type CollapseResult,
 	type DeltaPorts,
 	finalizeDeltaState,
+	settledReleases,
 } from './save_delta.ts';
 import {
 	applyFrameItems,
@@ -850,40 +856,49 @@ export function normalizeItemId(id: unknown): unknown {
 	return typeof id === 'string' && /^\d+$/.test(id) ? Number.parseInt(id, 10) : id;
 }
 
-/**
- * PHP component_common::get_id_from_key (:1432-1486) — resolve the SHARED item
- * id for an array position from the sibling languages. Groups the full stored
- * array by lang (skipping `skipLangs`, i.e. the language being written), takes
- * the entry at position `key` in each group, and returns the first valid
- * positive numeric id found. Null when nothing resolves (a fresh id is minted).
- */
-export function getIdFromKey(
-	items: unknown[],
-	key: number,
+/** The stored items of each language, in stored order, without `skipLangs`. */
+function itemsByLang(
+	items: readonly unknown[],
 	skipLangs: readonly string[],
-): number | null {
+): Map<string, { id?: unknown }[]> {
 	const grouped = new Map<string, { id?: unknown }[]>();
 	for (const item of items) {
 		if (item === null || typeof item !== 'object') continue;
 		const itemLang = (item as { lang?: string }).lang ?? null;
 		if (itemLang === null || skipLangs.includes(itemLang)) continue;
 		const group = grouped.get(itemLang);
-		if (group === undefined) {
-			grouped.set(itemLang, [item as { id?: unknown }]);
-		} else {
-			group.push(item as { id?: unknown });
+		if (group === undefined) grouped.set(itemLang, [item as { id?: unknown }]);
+		else group.push(item as { id?: unknown });
+	}
+	return grouped;
+}
+
+/** An item id as a positive integer (a number, or the text of one), else null. */
+function positiveItemId(id: unknown): number | null {
+	const numeric = typeof id === 'number' ? id : typeof id === 'string' ? Number(id) : Number.NaN;
+	return Number.isFinite(numeric) && Math.trunc(numeric) > 0 ? Math.trunc(numeric) : null;
+}
+
+/**
+ * The shared item id of EVERY array position, read off the sibling languages in
+ * one pass (PHP component_common::get_id_from_key :1432-1486): the full stored
+ * array is grouped by lang (without `skipLangs`, i.e. the language being
+ * written) and a position takes the first valid positive numeric id the groups
+ * hold there. Null when nothing resolves (a fresh id is minted). An append asks
+ * once per new value, so a scan per question was new × stored (RDA-864).
+ */
+function siblingIdsByPosition(
+	items: readonly unknown[],
+	skipLangs: readonly string[],
+): (position: number) => number | null {
+	const ids = new Map<number, number>();
+	for (const entries of itemsByLang(items, skipLangs).values()) {
+		for (const [position, entry] of entries.entries()) {
+			const id = positiveItemId(entry.id);
+			if (id !== null && !ids.has(position)) ids.set(position, id);
 		}
 	}
-	for (const entries of grouped.values()) {
-		const candidate = entries[key];
-		if (candidate === undefined) continue;
-		const id = candidate.id ?? null;
-		const numeric = typeof id === 'number' ? id : typeof id === 'string' ? Number(id) : Number.NaN;
-		if (Number.isFinite(numeric) && Math.trunc(numeric) > 0) {
-			return Math.trunc(numeric);
-		}
-	}
-	return null;
+	return (position) => ids.get(position) ?? null;
 }
 
 /**
@@ -903,34 +918,6 @@ export function getIdFromKey(
  * every slice item, so the same object reference is never stored at two array
  * positions.
  */
-/** The items a change CARRIES: `insert` / `update` one, `set_data` its array, any other none. */
-function carriedItems(change: ChangedDataItem): unknown[] {
-	if (change.action === 'insert' || change.action === 'update') return [change.value];
-	if (change.action === 'set_data' && Array.isArray(change.value)) return change.value as unknown[];
-	return [];
-}
-
-/**
- * THE NO-FIELD REFUSAL (B3 review M2, owner ruling 2026-11-21): a value-carrying
- * change to a lang-sliced literal whose item holds its content in NONE of the
- * model's value fields (data_item_emptiness.ts isFieldlessValueItem) is refused,
- * never collapsed.
- */
-function fieldlessValueRefusal(
-	model: string | null,
-	changedData: readonly ChangedDataItem[],
-): string | null {
-	if (model === null || !isLangSlicedModel(model)) return null;
-	const rule = dataItemEmptinessOf(model);
-	for (const [index, change] of changedData.entries()) {
-		const position = carriedItems(change).findIndex((item) => isFieldlessValueItem(rule, item));
-		if (position !== -1) {
-			return `changed_data[${index}] (${change.action}) item ${position}: holds no field ${model} stores its value in`;
-		}
-	}
-	return null;
-}
-
 /**
  * THE ID-LESS UPDATE THAT NAMES A STORED ITEM (item-id law, RCX-155 follow-up):
  * an `update` with no target id whose VALUE carries the id of an item already
@@ -1030,7 +1017,7 @@ export function applyUpdate(
 	// (item_lanes.ts — a media item's id is its own, unique across languages;
 	// inheriting a sibling's put two languages under one id).
 	if (!itemLane && targetId === null && change.key !== undefined && change.key !== null) {
-		const resolved = getIdFromKey(items, Number(change.key), [sliceLang]);
+		const resolved = siblingIdsByPosition(items, [sliceLang])(Number(change.key));
 		if (resolved !== null) {
 			targetId = resolved;
 			inheritId(resolved);
@@ -1145,10 +1132,8 @@ export async function saveComponentData(givenRequest: SaveRequest): Promise<Save
 	// data never contains the alias tipo; item ids stay unique across doors
 	// and engines). The wire keeps the alias (the dispatch handler logs and
 	// echoes the rqo's tipo).
-	const { resolveDataTipo } = await import('../../ontology/alias.ts');
-	const dataTipo = await resolveDataTipo(request.componentTipo);
-	const effectiveRequest =
-		dataTipo === request.componentTipo ? request : { ...request, componentTipo: dataTipo };
+	const effectiveRequest = await dataTipoRequest(request);
+	const dataTipo = effectiveRequest.componentTipo;
 	// THE WRITE LANGUAGE (P0-7): the caller's lang is stamped verbatim onto every
 	// stored item, so it is checked against the install's declared data languages
 	// before anything is written. AFTER the alias hop and on the effective
@@ -1244,14 +1229,14 @@ export async function saveComponentData(givenRequest: SaveRequest): Promise<Save
 	// it. Same pre-transaction reasoning: a property of the incoming changes alone.
 	assertClientItemIds(effectiveRequest, dataModel);
 
-	// THE NO-FIELD REFUSAL (fieldlessValueRefusal above; B3 review M2). Same
-	// pre-transaction reasoning, AFTER the shape law (items are objects by then):
-	// nothing written, no counter raised, no Time Machine row.
-	const fieldless = fieldlessValueRefusal(dataModel, effectiveRequest.changedData);
-	if (fieldless !== null) {
+	// THE COMPUTED-VALUE, NO-FIELD AND ALLOW-LIST REFUSALS (item_content_law.ts;
+	// RDA-1715, B3 review M2, RDA-1379). Same pre-transaction reasoning, AFTER the shape law (items are
+	// objects by then): nothing written, no counter raised, no Time Machine row.
+	const unread = contentRefusal(dataModel, effectiveRequest.changedData);
+	if (unread !== null) {
 		throw new DedaloError('request.invalid_data', {
-			message: `saveComponentData: no value field for ${dataModel ?? 'unknown model'} '${effectiveRequest.componentTipo}' — ${fieldless}`,
-			publicMessage: fieldless,
+			message: `saveComponentData: no usable value for ${dataModel ?? 'unknown model'} '${effectiveRequest.componentTipo}' — ${unread}`,
+			publicMessage: unread,
 			coordinates: {
 				tipo: effectiveRequest.componentTipo,
 				model: dataModel ?? 'unknown',
@@ -1434,6 +1419,11 @@ function isMatrixJsonbColumn(col: string): col is MatrixJsonbColumn {
 	return MATRIX_JSONB_COLUMNS.includes(col as MatrixJsonbColumn);
 }
 
+/** The ONE constraint reader of a save: its cap and targets are read once, however often judged. */
+function saveConstraints(request: SaveRequest): PickerConstraintReader {
+	return pickerConstraintReader(request.componentTipo, request.sectionTipo, request.sectionId);
+}
+
 function appendPortsFor(
 	context: AppendSaveContext,
 ): Pick<
@@ -1462,6 +1452,7 @@ function appendPortsFor(
 				pairing: context.dataframePairing,
 				principal: request.principal,
 				attributedUserId: request.userId,
+				constraints: context.constraints,
 			}),
 	};
 }
@@ -1484,7 +1475,7 @@ const ADMISSION_PORTS: AdmissionPorts = {
 	assertFrameMainsInSection,
 	filterCallerEntries: (items, caller, tipo) => filterCallerEntries(items, caller, tipo),
 	absorbComponentItemIds,
-	allocateComponentItemId,
+	allocateComponentItemIds,
 	namedItemsOf,
 	introducedDuplicateIds,
 	removedLocators,
@@ -1499,6 +1490,7 @@ const DELTA_PORTS: Omit<DeltaPorts, 'applyAddNewElementStep'> = {
 	componentDeclaresOrder,
 	assertAddedParentLinksAllowed,
 	adoptStoredLocatorIds,
+	linksWithType,
 	applySortByColumn,
 	applySortData,
 	assertNoDeclaredOrder,
@@ -1508,9 +1500,8 @@ const DELTA_PORTS: Omit<DeltaPorts, 'applyAddNewElementStep'> = {
 	applyItemGate,
 	assertItemLaneTargets,
 	untaggedScope,
-	allocateComponentItemId,
 	applyUpdate,
-	resolveSiblingId: getIdFromKey,
+	resolveSiblingId: siblingIdsByPosition,
 	appendPortsFor,
 };
 
@@ -1526,9 +1517,10 @@ const FRAME_PORTS: FramePorts = {
 	dataframeEntryMatches,
 	mergeCallerEntries: (full, subset, caller, tipo) =>
 		mergeCallerEntries(full, subset, caller, tipo),
-	allocateComponentItemId,
+	allocateComponentItemIds,
 	validateRelationInsertsInOrder,
 	adoptStoredLocatorIds,
+	linksWithType,
 	appendPortsFor,
 };
 
@@ -1555,7 +1547,8 @@ export async function judgeRelationAppend(
 		langSliced: lane.langSliced,
 		translatable: lane.translatable,
 		dataframePairing: null,
-		resolveSiblingId: getIdFromKey,
+		resolveSiblingId: siblingIdsByPosition,
+		constraints: saveConstraints(request),
 	};
 	await preLockLinkTargets('relation', changedData, lockLocatorTargets);
 	const outcome = await mergeAppendForSave(
@@ -1643,7 +1636,8 @@ export async function judgeIriAppend(
 		langSliced: lane.langSliced,
 		translatable: lane.translatable,
 		dataframePairing: null,
-		resolveSiblingId: getIdFromKey,
+		resolveSiblingId: siblingIdsByPosition,
+		constraints: saveConstraints(request),
 	};
 	const outcome = await mergeAppendForSave(
 		context,
@@ -1787,6 +1781,7 @@ async function admitSaveUnit(
 		fullSlotItems: df.fullSlotItems,
 		subsetItems: df.subsetItems,
 		dataframePairing: df.dataframePairing,
+		constraints: saveConstraints(request),
 	});
 	await absorbSaveItemIds(
 		meta.table,
@@ -1844,7 +1839,7 @@ async function prepareSaveWrite(
 				componentTipo: request.componentTipo,
 			},
 			unit.items,
-			allocateComponentItemId,
+			allocateComponentItemIds,
 		);
 	}
 	const idAlone = isItemLaneKey(model, unit.lane.translatable);
@@ -1878,6 +1873,31 @@ async function prepareSaveWrite(
 		return { kind: 'append', items: unit.atomicInserts };
 	}
 	return { kind: 'none' };
+}
+
+/**
+ * A dataframe save writes only frames of mains its actor may read (RDA-646;
+ * relations/save.ts assertSlotChangeMains). A paired save's `items` are its main's
+ * frames alone, so the pairing's main is what it is judged by.
+ */
+async function assertSlotSaveMains(
+	model: string,
+	request: SaveRequest,
+	stored: unknown,
+	items: unknown,
+): Promise<void> {
+	if (model !== 'component_dataframe') return;
+	const { componentTipo: tipo, sectionTipo, sectionId } = request;
+	const callerMain =
+		dataframePairingOf(request.callerDataframe ?? null)?.main_component_tipo ?? null;
+	const change = callerMain === null ? { stored, items } : { stored: [], items: [] };
+	await assertSlotChangeMains(
+		request.principal ?? currentPrincipal(),
+		{ tipo, sectionTipo, sectionId },
+		callerMain,
+		change.stored,
+		change.items,
+	);
 }
 
 /**
@@ -1926,6 +1946,7 @@ async function applySaveComponentData(
 	const stop = await applyDeltaLoop(admitted, deltaPorts);
 	if (stop !== null) return stop;
 	const { collapse, hasUpdates } = await finalizeDeltaState(admitted, deltaPorts);
+	await assertSlotSaveMains(admitted.model, request, admitted.storedValue, admitted.items);
 	const plan = await prepareSaveWrite(admitted, collapse, hasUpdates);
 	const writeTarget = {
 		table: admitted.table,
@@ -1966,7 +1987,7 @@ async function applySaveComponentData(
 			sectionId: request.sectionId,
 			componentTipo: request.componentTipo,
 			userId: request.userId,
-			removes: admitted.appliedRemoves,
+			removes: settledReleases(admitted.model, admitted.appliedRemoves, admitted.items),
 			bulkId: admitted.history.bulkId,
 		},
 		FRAME_PORTS,
@@ -2033,8 +2054,15 @@ async function applyFrameBatch(request: SaveRequest, receipt: WriteReceipt): Pro
 		isAppendImport(request),
 		ADMISSION_PORTS,
 	);
-	const ctx: FrameBatchContext = { request, batch, lane, resolveSiblingId: getIdFromKey };
+	const ctx: FrameBatchContext = {
+		request,
+		batch,
+		lane,
+		resolveSiblingId: siblingIdsByPosition,
+		constraints: saveConstraints(request),
+	};
 	const applied = await applyFrameItems(ctx, stored, changedData, FRAME_PORTS);
+	await assertSlotSaveMains(batch.model, request, stored, applied.slot);
 	const result: SaveResult = {
 		ok: true,
 		message: 'ok',
@@ -2051,7 +2079,7 @@ async function applyFrameBatch(request: SaveRequest, receipt: WriteReceipt): Pro
 			sectionId,
 			componentTipo,
 			userId,
-			removes: applied.removes,
+			removes: settledReleases(batch.model, applied.removes, applied.slot),
 			bulkId: history.bulkId,
 		},
 		FRAME_PORTS,
@@ -2085,3 +2113,6 @@ async function writeFrameBatch(
 		slot,
 	);
 }
+
+/** For the gates only. */
+export const __test = { siblingIdsByPosition };

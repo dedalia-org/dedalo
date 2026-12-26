@@ -535,8 +535,12 @@ describe('request weight budget — E2', () => {
 				'request_config.parent_targets: a parent’s configured targets, ontology-derived (no record write changes them); key = parent tipo + section, principal-independent (the grant is judged before the memo is read)',
 			'src/core/relations/request_config/from_rqo.ts memoizedInRequest request_config.declared_modes':
 				'request_config.declared_modes: the modes an owner’s OWN config declares per ddo tipo (RCZ-006), ontology-derived (no record write changes them); key = owner tipo + section + mode + kind; one request = one principal',
-			'src/core/search/hop_scope.ts memoizedInRequest search.hop_targets':
-				'search.hop_targets: a hop component’s configured targets at one source section (RCZ-091), ontology-derived (no record write changes them); key = hop component + source section, principal-independent (each target’s grant is judged after the memo is read)',
+			'src/core/relations/request_config/target_memo.ts memoizedInRequest relations.target_sections':
+				'relations.target_sections: a component’s configured targets at one source section (RCZ-091, RDA-1786), ontology-derived (no record write changes them); key = component + source section, principal-independent (each target’s grant is judged after the memo is read)',
+			'src/core/search/component_key.ts memoizedForOwner search.hop_floor':
+				'search.hop_floor: the pairs a hop’s subdatum floor admits (RDA-034; ontology + profile derived, no record write changes them); owner = the search scope (one principal, one search), key = the whole hop chain and each hop’s sources',
+			'src/core/relations/datalist.ts memoizedForOwner datalist.listing':
+				'datalist.listing: what names one option list per READ EMISSION (RDA-229): its request_config sources and its search statement, ontology + profile derived; owner = the emission (one read, one principal), key = component + owner section + lang, plus the owning record when a component_data filter reads it (that record is loaded once per read, so its value does not move inside one emission); the list itself keeps its own generations, captured with it',
 			'src/core/relations/datalist.ts memoizedForOwner datalist.build':
 				'datalist.build: one option list per READ EMISSION (RCZ-089) — owner = the emission (one read, one principal), key = the global cache key (component, owner section, lang, label/hide ddos, the enumeration statements the assembler renders for this caller); every row of one read shows the list its first row built, even when a concurrent write kept it out of the global memo',
 			'src/core/search/conform.ts memoizedForOwner root':
@@ -594,6 +598,11 @@ describe('request weight budget — E2', () => {
 			'src/core/section/record/temporal.ts temporal.literal_mint',
 			// WC-059 addendum 2026-12-22: the origin record's stored items, before they are indexed
 			'src/core/section/record/temporal_origin.ts temporal.origin_baseline',
+			// RCZ-001 follow-up: an index window is a backlink scan (item page / flat cell)
+			'src/core/relations/models/relation_index.ts relation_index.scan',
+			'src/core/relations/locator_source.ts relation_index.cell_scan',
+			// RDA-168: a children page costs its whole sibling set
+			'src/core/relations/children.ts children.sibling_set',
 			'src/core/relations/request_config/explicit.ts request_config.get_ddo_map',
 			'src/core/relations/request_config/from_rqo.ts request_config.ddo_map',
 			'src/core/relations/request_config/from_rqo.ts request_config.parent_targets',
@@ -604,12 +613,19 @@ describe('request weight budget — E2', () => {
 			'src/ai/mcp/label_resolution.ts mcp.label_scan',
 			'src/ai/mcp/save_weight.ts mcp.save_weight',
 			'src/core/search/hop_scope.ts search.hop_scope',
-			'src/core/search/hop_scope.ts search.hop_targets',
+			'src/core/relations/request_config/target_memo.ts relations.target_sections',
+			// RDA-034: the subdatum floor's own build of the same config
+			'src/core/search/component_key.ts search.hop_floor',
 			// RCZ-001/005 remainder (owner ruling 2026-12-17): the emission weight + the inverse scan
 			'src/core/resolve/emission_budget.ts emission.weight',
+			// RDA-042: the bytes of the records a read loads and keeps
+			'src/core/resolve/emission_budget.ts hydration.weight',
 			'src/core/components/component_inverse/emit.ts inverse.scan',
 			'src/core/search/conform.ts search.root_key',
 			'src/core/search/conform.ts search.relation_leaf',
+			// RDA-136/200: a granted component list, and the source sections it is written for
+			'src/core/search/conform.ts search.relation_component_list',
+			'src/core/search/builders/builder_referenced_by.ts search.referenced_by_sections',
 			'src/core/search/conform.ts search.duplicate_aggregate',
 			'src/core/search/builders/builder_references.ts search.references_hosts',
 			// C1 RCY-130 (19ec81a9c1): the related-reads family's paged note marks + cells
@@ -629,18 +645,33 @@ describe('request weight budget — E2', () => {
 			'tools/tool_import_dedalo_csv/server/index.ts tool_import_dedalo_csv.column_map',
 			'src/diffusion/export/grid.ts export.ar_ddo_to_export',
 			'tools/tool_import_rdf/server/rdf_import_run.ts tool_import_rdf.linked_lookup',
+			// RDA-862: a propagated value weighs its items before the run is admitted
+			'tools/tool_propagate_component_data/server/index.ts tool_propagate_component_data.value',
 			'tools/tool_import_rdf/server/rdf_import_execute.ts tool_import_rdf.execute_ops',
 			// Z4 RCZ-045: a component restore weighs the key's history before its pass
 			'tools/tool_time_machine/server/tool_time_machine.ts tool_time_machine.apply_value.history',
 			// Z10 RCZ-009: import_files weighs its files_data before the per-file loop
 			'tools/tool_import_files/server/index.ts tool_import_files.files_data',
+			'tools/tool_import_marc21/server/index.ts ${TOOL_NAME}.files_data',
 			// Z2 RCZ-016: identify_by_image weighs its compare scope before the grant loop
 			'src/core/api/handlers/dd_identify_api.ts identify.scope',
+			// RDA-935: the value lists of two records, before they are compared
+			'src/core/identify/value_windows.ts identify.compare',
 			// Z2 RCZ-073: a stored locator list's read-time scope, per distinct record
 			'src/core/security/record_scope.ts record_scope.locators',
 			// Z1 RCZ-013/014/021: the related graph's queries, its in-memory reach work
 			// and the references page + labels, each before its work
 			'src/core/relations/related.ts related.inverse_hop',
+			// S3 fix lane (2026-12-23): a list cell's picks, a record's own filters, a breadcrumb node
+			'src/core/relations/datalist.ts datalist.picks',
+			'src/core/relations/request_config/own_config.ts request_config.record_filter',
+			'src/core/resolve/dd_info.ts dd_info.node',
+			// one ancestor level is read in chunks: one unit per record asked
+			'src/core/resolve/dd_info.ts dd_info.ancestor_index',
+			// the links a children write drops and adds, one unit each
+			'src/core/relations/children_write.ts relation_children.write',
+			// one unit per file the import names
+			'tools/tool_import_zotero/server/index.ts ${TOOL_NAME}.files_data',
 			// Z1, owner 2026-12-18: a complete (bidirectional) hop is charged by its rows
 			'src/core/relations/related.ts related.inverse_rows',
 			'src/core/relations/related.ts related.stored_hop',
@@ -661,6 +692,8 @@ describe('request weight budget — E2', () => {
 			'src/core/components/component_info/widgets/numisdata/get_coins_by_period.ts get_coins_by_period.term_labels',
 			// Z8 RCZ-141: a tree node's link_children affordance probe, 64 child addresses = 1 unit
 			'src/core/ts_object/ts_object.ts ts_object.link_children',
+			// RDA-676: the subtree a recursive indexation badge counts
+			'src/core/ts_object/ts_object.ts ts_object.index_count',
 		]);
 		const root = join(import.meta.dir, '..', '..');
 		const found = new Set<string>();

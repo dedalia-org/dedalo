@@ -14,12 +14,12 @@ import {
   openPairingPackage,
   openPairingPackageAsync,
   PACKAGE_MAGIC,
-  PairingPackageRefused,
   PASSPHRASE_ALPHABET,
-  packageHeaderProblem,
+  PairingPackageRefused,
   PLAINTEXT_FORMAT,
-  sealPairingPackage,
+  packageHeaderProblem,
   SCRYPT_MAXMEM,
+  sealPairingPackage,
   TAG_BYTES,
 } from '../src/provision/pairing_package';
 

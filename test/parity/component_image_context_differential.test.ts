@@ -140,8 +140,14 @@ describe.if(hasPhpCredentials())('component_image differential (edit read)', () 
 		expect(tsContext).toBeDefined();
 		// The whole features object is the contract — allowed_extensions and
 		// alternative_extensions come from the install's DEDALO_IMAGE_* overrides,
-		// not the sample defaults.
-		expect(tsContext?.features).toEqual(phpContext?.features);
+		// not the sample defaults. DELIBERATE divergence: `raw`, which no content check
+		// admits, is configured and not offered (WC-2026-12-24-upload-offers-checkable-formats).
+		const frozen = phpContext?.features as { allowed_extensions: string[] };
+		expect(frozen.allowed_extensions).toContain('raw');
+		expect(tsContext?.features).toEqual({
+			...frozen,
+			allowed_extensions: frozen.allowed_extensions.filter((extension) => extension !== 'raw'),
+		});
 	});
 
 	test('legacy_model is the raw stored model name (emitted unconditionally)', () => {

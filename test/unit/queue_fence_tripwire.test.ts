@@ -66,17 +66,17 @@ const STATEMENT_FLOOR = 10;
  * unfenced statement fails this gate.
  */
 const EXEMPTIONS: Readonly<Record<string, string>> = {
-	enqueueDiffusionJob:
-		'INSERT: the row does not exist yet, so no lease can exist either; the target-uniqueness index is its guard.',
+	insertAdmitted:
+		'The enqueue INSERT: the row does not exist yet, so no lease can exist either; the admission lock and the target-uniqueness index are its guards.',
 	claimNextQueuedJob:
 		'The epoch ISSUER: this statement is what increments attempt. Its guard is state = queued under FOR UPDATE SKIP LOCKED plus the admission advisory lock.',
 	sweepStaleJobs:
 		'The epoch REVOKER: it takes the row back from a lost runner. Guarded by state = running plus a stale heartbeat, taken FOR UPDATE SKIP LOCKED so a runner inside a fenced batch (its row held FOR KEY SHARE, DIFF-2) is skipped, never revoked mid-batch. It deliberately does NOT check runner.pid — a runner on another host has no pid here — because the epoch fence, not pid liveness, is what stops the loser writing.',
 	finalizeQueuedJob:
 		'Terminal transition of a row that was never claimed (the owner-scoped cancel of a QUEUED job). No runner ever owned it, so there is no lease; the guard is state = queued.',
-	requestCancel:
+	cancelActive:
 		'Server-side control plane: sets the cancel FLAG on the caller own active job (owner-scoped, state in queued|running). It never writes run state or progress — the runner honours the flag under its own lease.',
-	requeueTerminalJob:
+	requeueRow:
 		'Admin revive of a TERMINAL row (failed|cancelled|interrupted); the state guard is what proves no live lease is being disturbed. It grants the retry budget FORWARD (max_attempts = attempt + n) and may never rewind the epoch — the monotonicity leg below is what holds it to that.',
 	purgeTerminalJobs:
 		'Housekeeping DELETE of aged terminal rows (state terminal + finished_at past the cutoff): there is nothing running to fence.',
@@ -321,8 +321,8 @@ describe('the epoch is monotonic — nothing in the tree rewinds `attempt`', () 
 	});
 
 	test('the budget column is the one that may be reset, and it is not the epoch', () => {
-		const requeue = STATEMENTS.find((statement) => statement.fn === 'requeueTerminalJob');
-		expect(requeue, 'requeueTerminalJob holds no job-row DML — was it renamed?').toBeDefined();
+		const requeue = STATEMENTS.find((statement) => statement.fn === 'requeueRow');
+		expect(requeue, 'requeueRow holds no job-row DML — was it renamed?').toBeDefined();
 		expect(setClause(requeue?.sql ?? '')).toContain('max_attempts');
 		expect(requeue?.epochAssignments ?? []).toEqual([]);
 	});

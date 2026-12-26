@@ -11,7 +11,12 @@ export interface TransformDelta {
 	 * 'update' | 'insert' | 'delete' | 'null_component' | 'link_portal' |
 	 * 'rewrite_locator' | 'advance_counter' (move_locator raises the destination
 	 * matrix_counter — D1) | 'refuse_collision' (move_lang leaves a row whose
-	 * target lang is already populated untouched — D5).
+	 * target lang is already populated untouched — D5; move_tld names each record that
+	 * would hold two values at one address, and refuses the file) |
+	 * 'rename_media_file' | 'rewrite_media_names' (the files of a moved record and the
+	 * names it stores) | 'grant_not_carried' (a profile already grants the destination) |
+	 * 'merge_links' (move_tld: the records whose two link fields become one, per table) |
+	 * 'unpublish_old_address' (the public copies of the moved records at their old address).
 	 */
 	op: string;
 	table: string;

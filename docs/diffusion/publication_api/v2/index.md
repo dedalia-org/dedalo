@@ -49,10 +49,10 @@ Dédalo back-end ──(diffusion process)──▶ publication MariaDB database
                             websites · integrations · AI agents
 ```
 
-Requests pass through a middleware chain (defined in `src/index.ts`) before reaching the router:
+Requests pass through a middleware chain (defined in `src/app.ts`) before reaching the router:
 
 ```text
-compression → timing → request-id → http-cache → CORS / timeout → router
+HEAD → deadline → compression → timing → request-id → http-cache → CORS → router
 ```
 
 - **Runtime:** [Bun](https://bun.sh/) (`Bun.serve`), TypeScript, MariaDB via Bun's native `Bun.sql` (`mariadb` adapter) — no third-party database client.
@@ -73,7 +73,7 @@ compression → timing → request-id → http-cache → CORS / timeout → rout
 
 ### Prerequisites
 
-- [Bun](https://bun.sh/) v1.1+
+- [Bun](https://bun.sh/) 1.4.5 or later (the version the service is tested with)
 - MariaDB 11+ with published data (created by the Dédalo diffusion process)
 
 ### Install
@@ -111,7 +111,7 @@ Edit `.env`. The most important variables (all read from the process environment
 | `RATE_LIMIT_IPV6_PREFIX` | `64` | IPv6 network length counted as one client |
 | `RATE_LIMIT_MAX_BUCKETS` | `100000` | Most clients metered at once; the rest share one overflow bucket |
 | `CORS_ORIGIN` | `*` | Allowed CORS origin |
-| `MAX_BODY_SIZE` | `65536` | Max request body size in bytes |
+| `MAX_BODY_SIZE` | `65536` | Max request body size in bytes; a larger one is a `413` |
 | `MEDIA_BASE_URL` | `/dedalo/media` | Prefix for a media value stored as a bare file name; stored paths (`/dedalo/media/…`) and URLs are returned as stored |
 | `MCP_ENABLED` | `true` | Enable the Model Context Protocol endpoint |
 | `MCP_PATH` | `/mcp` | MCP endpoint path |
@@ -202,7 +202,8 @@ curl -i http://localhost:3100/publication/server_api/v2/health
 ```text
 publication/server_api/v2/
 ├── src/
-│   ├── index.ts        # Entry point: Bun.serve + middleware chain
+│   ├── index.ts        # Entry point: Bun.serve, signals, shutdown
+│   ├── app.ts          # The middleware chain around the router
 │   ├── config.ts       # Env config (Zod-validated) + derived lists (dbNames, apiKeys)
 │   ├── constants.ts    # API_VERSION = "2.2.0"
 │   ├── router.ts       # Path-parameter router; static routes first, then /:db/...
@@ -227,7 +228,6 @@ bun run dev        # development (hot reload)
 bun run start      # production
 bun run typecheck  # tsc --noEmit
 bun test           # test suite
-bun run lint       # eslint src/
 ```
 
 ## Where to next

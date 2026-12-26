@@ -23,8 +23,8 @@
  *   - lg-vlca (Valencian) → cat — PHP process_ocr_file's one exception; it shares
  *     the Catalan model, as it shares the Catalan alpha-2 (resolve/lang_names.ts).
  *   - Chinese: Tesseract has no `zho`/`cmn`/`chi` model, only the script models;
- *     Simplified is the model (`lg-chi` is the code the installer's language
- *     catalog offers — install/lang_catalog.ts — `lg-zho` the one lang.json uses).
+ *     Simplified is the model of both Dédalo codes (`lg-chi`, the one the installer's
+ *     language catalog offers — install/lang_catalog.ts — and `lg-zho`).
  */
 
 /**

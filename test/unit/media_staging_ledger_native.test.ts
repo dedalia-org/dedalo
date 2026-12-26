@@ -769,10 +769,12 @@ describe('RCZ-031 the background staging sweeper', () => {
 		let control = 0;
 		let foreign = -1;
 		try {
+			const session = { userId: user, csrfToken: 'csrf-z5' } as Session;
 			const response = await handleMediaUpload(
 				new Request('http://localhost/api/v1/upload', { method: 'POST', body: form }),
-				{ userId: user, csrfToken: 'csrf-z5' } as Session,
+				session,
 				null,
+				() => session,
 			);
 			status = response.status;
 			const answered = performance.now();

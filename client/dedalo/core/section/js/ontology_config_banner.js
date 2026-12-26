@@ -3,7 +3,7 @@
 /*eslint no-undef: "error"*/
 
 import { event_manager } from '../../common/js/event_manager.js';
-import { render_scope_of } from '../../common/js/lifecycle.js';
+import { instance_scope } from '../../common/js/lifecycle.js';
 
 /**
  * ONTOLOGY_CONFIG_BANNER
@@ -591,7 +591,9 @@ const watch_component_marks = (self, wrapper) => {
 	// (!) applied straight in the callback (one pass per mutation batch): the
 	// pass is idempotent, so its own hint insertion triggers at most one more
 	// batch that changes nothing — the observer settles by itself
-	const observer = render_scope_of(self, event_manager).observer(
+	// (!) the INSTANCE scope: the wrapper outlives a content render, whose new
+	// components are swapped in after this pass — only a live observer marks them
+	const observer = instance_scope(self, event_manager).observer(
 		new MutationObserver(() => {
 			apply_component_marks(self, wrapper);
 		}),

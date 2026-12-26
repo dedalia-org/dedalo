@@ -8,7 +8,7 @@ A specialist workbench for transcribing the epigraphy of coins and other numisma
 
 Coin inscriptions are hard to transcribe. Legends run along the rim in ancient or non-Latin scripts, and the exact glyphs — ligatures, retrograde letters, monograms, control marks — rarely exist on a keyboard. This tool lays out every epigraphic facet of a coin record side by side with an epigraphy thesaurus that supplies the glyphs, so you build the transcription by picking characters rather than fighting an input method.
 
-Concrete scenario: cataloguing a Roman provincial bronze, a numismatist opens the tool on the coin record. The left column is the epigraphy thesaurus glyph picker; the right column exposes the coin's facets — obverse and reverse legends, designs, symbols and marks, plus the edge design and edge legend — each with a read-only text read-out mirroring its saved value and a "Used in" badge showing how many records reference it. They select the obverse legend, pick glyphs from the thesaurus into its Unicode text, then move on to the countermark.
+Concrete scenario: cataloguing a Roman provincial bronze, a numismatist opens the tool on the coin record. The left column is the epigraphy thesaurus glyph picker; the right column exposes the coin's facets — obverse and reverse legends, designs, symbols and marks, plus the edge design and edge legend — each with the text of its linked records and a "Used in" badge showing how many records reference it. They select the obverse legend, pick glyphs from the thesaurus into its Unicode text, then move on to the countermark.
 
 ## When to use it
 

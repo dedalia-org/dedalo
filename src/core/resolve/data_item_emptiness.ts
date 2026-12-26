@@ -87,15 +87,26 @@ const ITEM_IDENTITY_KEYS: ReadonlySet<string> = new Set(['id', 'lang']);
  * input_text / text_area, a `{value}` item sent to a component_iri. The rule
  * above judges such an item empty — so a save of it would collapse to absent
  * and answer ok with nothing written; the save door REFUSES it instead
- * (save_component.ts fieldlessValueRefusal). "Carries something" = a
+ * (item_content_law.ts fieldlessValueRefusal). "Carries something" = a
  * non-scalar-blank field beyond the item's identity (`id`, `lang`), or a
  * non-blank bare scalar. An item that names a value field — even null / '' —
  * or carries only its identity is a genuine empty and is NOT this.
  */
 export function isFieldlessValueItem(rule: DataItemEmptinessRule, item: unknown): boolean {
+	return holdsNoneOf(RULE_VALUE_FIELDS[rule], item);
+}
+
+/** Where a date item holds its value (concepts/dd_date_time.ts addTimeToDateItem; a bare `hour` is the time mode). */
+export const DATE_ITEM_FIELDS = ['start', 'end', 'period', 'hour'] as const;
+
+/**
+ * The same question over a named field list, for a model that is not
+ * class-translatable and so declares no rule (number, date — RDA-899).
+ */
+export function holdsNoneOf(fields: readonly string[], item: unknown): boolean {
 	if (item === null || item === undefined) return false;
 	if (typeof item !== 'object' || Array.isArray(item)) return !isBlankScalar(item);
-	if (RULE_VALUE_FIELDS[rule].some((field) => Object.hasOwn(item, field))) return false;
+	if (fields.some((field) => Object.hasOwn(item, field))) return false;
 	return Object.entries(item).some(
 		([key, value]) => !ITEM_IDENTITY_KEYS.has(key) && !isBlankScalar(value),
 	);

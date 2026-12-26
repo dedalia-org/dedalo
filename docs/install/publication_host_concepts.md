@@ -37,9 +37,9 @@ every step still says which role the command plays.
 | publication host | `museum_org_agent` | runs the agent service; holds the token, the TLS server key and the polkit grant | it never runs code the work system pushed. It only **reads** its own code, never owns it |
 | publication host | `museum_org_v1` **(v1 only)** | runs the v1 API in its own PHP-FPM pool (`v1.user`); owns the v1 configuration | it is the only account that can read the v1 configuration, which holds the site's database credentials. Never the web server's user, never the website's own pool: a flaw in the website's PHP cannot read it |
 | publication host | `museum_site` | the website: owns `httpdocs/` and runs the website's own pool, as before | Dédalo changes nothing about it |
-| publication host | `museum_org_api` (user and group) | runs the v2 service and the scratch copy that tests each new v2 release | pushed v2 code runs here, never as the agent. Its group reads `v2.env` |
+| publication host | `museum_org_api` (user and group) | runs the v2 service and the scratch copy that tests each new v2 release | pushed v2 code runs here, never as the agent. It reads neither its configuration file `v2.env` (systemd does, as root) nor the agent's token |
 | publication host | `www-data` | the web server's user and group, shared by every site's pool (`apache` or `nginx` on RHEL) | because every pool shares it, a group permission on a secret would let every site read it |
-| publication host | `dedalo_pubhost` (group) | every agent of the host, through its service | the host-wide locks and, on nginx, the shared media map's contributions: no account is ever added to it |
+| publication host | `dedalo_pubhost` (group) | every agent of the host, through its service | on nginx, the shared media map's contributions (the host-wide locks are root's alone): no account is ever added to it |
 | work host | `dedalo` | runs Dédalo, owns its private directory, runs the pairing command | the work system stores the host's token and certificates as its own private files |
 
 On one machine, the agent's service runs as `User=museum_org_agent` with `Group=` the
@@ -52,20 +52,22 @@ server's account in it. So the account gets a second group only for this, named 
 `dedalo_pubagent` for the account `dedalo`. The panel proposes that name, and `provision init`
 asks before it creates the group, adds `dedalo` to it and restarts Dédalo (a program that was
 already running does not get a new group until it is started again). No other account and no
-other group changes; the web server's account stays where it is. The agent
-also gets `museum_org_api` as a supplementary group, so that it can check that `v2.env`
-exists.
+other group changes; the web server's account stays where it is.
 
 `check` (step 4) refuses an `engine_group` that is certainly wrong: the agent's own group,
-`museum_org_v1`'s or `museum_org_api`'s primary group, or the v2 group itself. It cannot prove
+`museum_org_v1`'s or `museum_org_api`'s primary group, the v2 group itself, or a group one of
+those three accounts is a member of. It cannot prove
 the right one, because the declaration never names the work system's account: step 7's
 request through the socket, made as `dedalo`, is that proof.
 
 **The directories.** The agent runs as `museum_org_agent`, never as root, so it must be able
-to traverse `/home/museum.org` and read `host_agent/` and `.bun/`. It owns none of them,
-because code it could rewrite would run as root at the next `apply`. `museum_org_api` runs
-the same Bun, and all three service accounts must traverse every directory above the state
-root. `check` (step 4) tests each of these with the groups each service actually runs with,
+to traverse `/home/museum.org`, down to its state root. `host_agent/` and `.bun/` are only the
+**sources**: root reads them, and `apply` copies them into a directory of root's outside the
+home. The agent and `museum_org_api` run that copy, never the sources, so a `host_agent/` that
+only root can read is fine, and a new Bun or new agent code runs only after the next `apply`.
+All three service accounts must traverse every directory above the state root, the agent and
+`museum_org_api` also every directory above root's copy, and the agent must read and execute
+PHP **(v1 only)**. `check` (step 4) tests each of these with the groups each service actually runs with,
 and refuses the plan when one is missing, naming the account, the path and the `chmod` that
 fixes it, instead of letting a service fail later with *Permission denied*.
 
@@ -78,14 +80,16 @@ fixes it, instead of letting a service fail later with *Permission denied*.
 | `/etc/dedalo_publication_host/museum_org/engine_bundle/` | `root:root 0700` | `apply` | two machines: the work system's client certificate and key |
 | `/home/museum.org` | `root:root 0755` (`0751` at least) | you (step 0) | the agent must traverse it; Ubuntu creates homes `0750` |
 | `/home/museum.org/httpdocs` | `museum_site:www-data 0750` | you (step 0) | the website, as before |
-| `/home/museum.org/.bun/bin/bun` | `root:root 0755` | you (step 1) | the site's own Bun: it runs the agent |
-| `/home/museum.org/host_agent/` | `root:root`, `u=rwX,go=rX` | you (step 1) | the agent's code: root runs `provision` from it |
-| `/home/museum.org/dedalo/` (the state root) | `root:root 0755` | `apply` | the API releases, the media rules and the audit log |
+| `/home/museum.org/.bun/bin/bun` | `root:root 0755` | you (step 1) | the site's own Bun: `provision` runs with it, and `apply` copies it for the agent and the v2 API |
+| `/home/museum.org/host_agent/` | `root:root`, `u=rwX,go=rX` | you (step 1) | the agent's code: root runs `provision` from it, and `apply` copies it for the agent |
+| `/var/lib/dedalo_publication_host/_host/runtime/museum_org/` | `root:root 0755` | `apply` | root's copy of that code and that Bun, and what the agent and the v2 API really run |
+| `/home/museum.org/dedalo/` (the state root) | `root:root 0755` | `apply` | the API v1 releases, the media rules and the audit log |
 | `…/dedalo/publication_api/v1/shared/` **(v1 only)** | `root:root 0711` | `apply` | `museum_org_v1` reaches its file by name but cannot list or change the directory |
 | `/var/lib/dedalo_publication_host/museum_org/v1/` **(v1 only)** | `root:root 0711`; its `tmp/` and `log/` `museum_org_v1 0700` | `apply` | the v1 pool's temporary files and error log, outside the state root |
 | `/etc/dedalo_publication_host/museum_org/web.apache.conf` | `root:root 0644` | `apply` | the site's Dédalo lines (media rules, v2 and, when declared, v1): the vhost includes it (step 9) |
 | `/etc/php/8.3/fpm/pool.d/dedalo_museum_org_v1.conf` **(v1 only)** | `root:root 0644` | `apply` | the v1 API's own PHP-FPM pool |
-| `…/dedalo/publication_api/v2/shared/` | `root:museum_org_api 0750` | `apply` | `v2.env` is readable by the v2 group only |
+| `/etc/dedalo_publication_host/museum_org/v2.env` | `root:root 0600` | you or the guided install | the settings of the v2 API, outside the home: systemd reads them for the v2 service, no other account can. The agent only sees that the file exists |
+| `/var/lib/dedalo_publication_host/_host/api_v2/museum_org/` | `root:root 0755`; its `releases/`, `staging/` and `links/` the agent's | `apply` | the v2 API releases, outside the home: the v2 service is always restarted, so the site's account must not be able to replace what it runs |
 | `/var/log/apache2/museum.org/` | `root:root 0755` | `apply` (home layout) | the site's web server logs, **outside the home**: the web server opens them as root. RHEL: `/var/log/httpd/museum.org/`; nginx: `/var/log/nginx/museum.org/` |
 | `/etc/logrotate.d/dedalo_museum_org_web` | `root:root 0644` | `apply` (home layout) | rotates that directory: the distribution's own logrotate files reach only `/var/log/apache2/*.log`, one level |
 | `/etc/logrotate.d/dedalo_museum_org_v1` **(v1 only)** | `root:root 0644` | `apply` (every site with v1) | rotates the v1 pool's own error log in `/var/lib/dedalo_publication_host/museum_org/v1/log/`, as `museum_org_v1` (the directory is that account's) |
@@ -101,7 +105,7 @@ request that names a file outside the agent's own directories and the copy media
 | --- | --- |
 | status | reports the agent and API versions, which APIs the host serves (v2, and v1 when declared), the installed releases, the applied media-rule hash, the media mount and free disk |
 | media probe | checks that the media mount is present, read-only and readable |
-| apply media rules | hands the include to a root service (`dedalo-pubhost-rules-<instance>`), which checks it again, installs it, runs the web server's configuration test and reloads; if the test fails, the previous include is put back and nothing is reloaded |
+| apply media rules | hands the include to a root service (`dedalo-pubhost-rules-<instance>`), which checks it again, installs it, runs the web server's configuration test and reloads; if the test fails, the previous include is put back and nothing is reloaded. If the web server stops at the reload although the test passed, the previous include is put back and the service restarts the web server, with every site it serves |
 | install an API release | unpacks a release of Publication API v1 or v2, checks it, switches to it. **v2:** tested in a scratch copy of the v2 service first, then switched; if it is unhealthy after the switch, the previous release is put back. **v1:** every PHP file is linted (`php -l`) and the shared configuration linked, then switched; v1 has no health check. A v2-only host refuses a v1 release (`api_not_served`) without reading it |
 | roll back an API release | switches back to the previous release |
 | copy media: put, delete, mark, list | copy mode only: the path is relative and confined under the copy media root |
@@ -201,12 +205,14 @@ finds it by itself: when the draft names no home, it takes the directory that ho
 the first install only, and only when that directory is clearly the site's own: inside `/home`,
 `/srv` or `/var/www`, not a directory that holds many sites (`/var/www/html`, `/var/www/vhosts`,
 `/srv/www`), and with no other site's `DocumentRoot` inside it. A `DocumentRoot` in a system
-directory (`/usr/share/nginx/html`, `/usr/local/apache2/htdocs`) says nothing of a home. In
+directory (`/usr/share/nginx/html`, `/usr/local/apache2/htdocs`) says nothing of a home. A
+virtual host that serves the same directory under another name is the same site, not another. In
 every other case `/home/<domain>` is used and nothing is asked. Once the site is installed, its
 home never changes by itself: a later run keeps the home of the existing declaration, wherever
 the virtual host serves from. To install somewhere else, set `site.home` in the
 declaration, or fill **Site home** in the panel's draft form. It applies to the `home` layout
-only; with `system` it is refused.
+only; with `system` it is refused. On a first install, init stops when another site is served from
+the home you set, and names that site and its file.
 
 Root runs the Bun and the agent code from beneath the home, so the home must belong to root.
 A home that does not exist yet is created root's. A home that exists and belongs to another

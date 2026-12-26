@@ -27,7 +27,7 @@ import { refuseUpdate } from '../refuse.ts';
 import { parseReleaseVersion } from '../release_identity.ts';
 import type { ReadWirePlans } from '../release_plans_wire.ts';
 import { formatVersion } from '../version.ts';
-import { type DriveOutcome, startPlannedRun, startUpdateRun } from './executor.ts';
+import { type DriveOutcome, isCutShort, startPlannedRun, startUpdateRun } from './executor.ts';
 import type { RunJournal } from './journal.ts';
 import { ontologyOnlyPlan, planRun, type RunPlan } from './plan.ts';
 import { productionRunEffects } from './production.ts';
@@ -142,17 +142,35 @@ function refusedRun(journal: RunJournal): boolean {
 /**
  * A run that ENDED short of a confirm is a failed job, never a quiet success:
  * the panel shows its note (the vetted sentence — journal.ts failureSentence).
- * A run that is restarting, or ended CONFIRMED, answers its journal.
+ * A run that is restarting, or ended CONFIRMED, answers its journal. A run that
+ * LOST ITS LOCK, or could not be verified, is neither (RDA-075, RDA-1762): it was cut off, maintenance is still on, and
+ * only the next boot resumes it — said as the failure it is.
  */
 export function outcomeOrThrow(outcome: DriveOutcome): DriveOutcome {
-	const { state, note, run_id } = outcome.journal;
+	if (isCutShort(outcome)) throw interruptedRun(outcome.journal, outcome.why);
+	const { state } = outcome.journal;
 	const restartingOn = outcome.state === 'restarting' && state !== 'ROLLED_BACK_CODE';
 	if (restartingOn || state === 'CONFIRMED') return outcome;
+	throw endedShort(outcome.journal);
+}
+
+/** The failure of a run that ended without its confirm, in its own words (the note). */
+function endedShort(journal: RunJournal): DedaloError {
+	const { state, note, run_id } = journal;
 	const said = note ?? 'The update did not complete';
-	throw new DedaloError(refusedRun(outcome.journal) ? 'update.refused' : 'update.failed', {
+	return new DedaloError(refusedRun(journal) ? 'update.refused' : 'update.failed', {
 		message: `update run ${run_id} ended ${state}: ${said}`,
 		publicMessage: `${said} (update run ${run_id}: ${state})`,
 		coordinates: { rule: state.toLowerCase() },
+	});
+}
+
+/** The failure of a run this process could not carry to its end (RDA-075). */
+function interruptedRun(journal: RunJournal, why: string): DedaloError {
+	return new DedaloError('update.failed', {
+		message: `update run ${journal.run_id} interrupted at ${journal.state}: ${why}`,
+		publicMessage: `The update was interrupted: ${why}. It is not finished and maintenance mode is still on — restart the server to resume it (update run ${journal.run_id}: ${journal.state})`,
+		coordinates: { rule: 'run_interrupted' },
 	});
 }
 
@@ -160,13 +178,17 @@ export function outcomeOrThrow(outcome: DriveOutcome): DriveOutcome {
  * The update_code JOB's terminal data: the swap's own envelope (`ok({version,
  * release})` — what the panel's resolve_final_frame reads to hand over to the
  * /health poll), with the run's id and state beside it. A run that never reached
- * its swap has no envelope; outcomeOrThrow already failed it.
+ * its swap has no envelope: outcomeOrThrow failed it, and this refuses it too — an
+ * update that installed nothing is never answered `ok` (RDA-075).
  */
 export function codeRunAnswer(journal: RunJournal): Record<string, unknown> {
 	const swap = [...journal.phases].reverse().find((phase) => phase.step.kind === 'code');
 	const response = swap?.evidence.response as { data?: Record<string, unknown> } | undefined;
 	const run = { run_id: journal.run_id, state: journal.state };
-	if (response === undefined || typeof response !== 'object') return { ok: true, data: run };
+	if (response === undefined || response === null || typeof response !== 'object') {
+		if (journal.state === 'CONFIRMED') return { ok: true, data: run };
+		throw interruptedRun(journal, 'the new version was not installed');
+	}
 	return { ...response, data: { ...(response.data ?? {}), ...run } };
 }
 
@@ -284,7 +306,8 @@ async function planFromManifest(
  */
 export async function startOntologyUpdateRun(
 	principal: Principal,
-	options: { waiveBackup: boolean; scope?: string[]; source?: string },
+	/** `signal`: the running job's — a stop before the import starts ends the run (RDA-398). */
+	options: { waiveBackup: boolean; scope?: string[]; source?: string; signal?: AbortSignal },
 ): Promise<DriveOutcome> {
 	const plan = ontologyOnlyPlan({
 		installedRelease: DEDALO_ENGINE_VERSION,
@@ -296,6 +319,7 @@ export async function startOntologyUpdateRun(
 		principal,
 		codeRequest: null,
 		waiveBackup: options.waiveBackup,
+		...(options.signal === undefined ? {} : { signal: options.signal }),
 	});
 	return outcomeOrThrow(await startPlannedRun(plan, effects));
 }

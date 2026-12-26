@@ -40,30 +40,32 @@
  *   +   every registered driver is classified by a PLANT closure.
  */
 
-import { afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { resolveConfig } from '../src/config';
 import { assertClaudeCliConfinable } from '../src/drivers/claude_code';
-import { policyFromConfig, type ConfinementPolicy } from '../src/drivers/confinement';
+import { OPENCODE_CONFINED_CACHE } from '../src/drivers/confinable';
+import { type ConfinementPolicy, policyFromConfig } from '../src/drivers/confinement';
 import { childEgressEnv } from '../src/drivers/network_profile';
 import * as opencodeModule from '../src/drivers/opencode';
-import { detectOpencode, opencodeTurnSetup } from '../src/drivers/opencode';
+import { detectOpencode, opencodeTurnSetup, parseOpencodeLine } from '../src/drivers/opencode';
 import { piDriver } from '../src/drivers/pi';
 import { spawnAgentProcess } from '../src/drivers/process';
 import { detectDrivers } from '../src/drivers/registry';
+import { agentRunPath } from '../src/drivers/run_path';
 import { TURN_ERROR_RETRIABLE } from '../src/drivers/turn_errors';
 import type { AgentEvent, SessionStartOptions } from '../src/drivers/types';
 import { isFixedEnvKey } from '../src/drivers/unit_frames';
 import { ConfinementRefusedError } from '../src/errors';
 import { mkdirPrivate } from '../src/util/shared_tree';
-import { LEGACY_HELP, writeFakeClaude } from './support/fake_claude';
-import { MODELLED_KEYS, RUN_HELP, opencodeLoadReport, writeFakeOpencode } from './support/fake_opencode';
-import envCensus from './fixtures/opencode_1.18.32_env_keys.json';
 import { roots, workspacePath } from './fixtures/instance';
+import envCensus from './fixtures/opencode_1.18.32_env_keys.json';
+import { LEGACY_HELP, writeFakeClaude } from './support/fake_claude';
+import { MODELLED_KEYS, opencodeLoadReport, RUN_HELP, writeFakeOpencode } from './support/fake_opencode';
 
 // The probe's scratch tree lives under the agent state root (a provisioned root on a host): the
 // suite's must exist, as a host's does.
@@ -379,14 +381,7 @@ describe('O4 — under none, the next turn loads none of what the previous one p
     const env = { PATH: '/usr/bin:/bin', HOME: home };
     spawnSync(bin, ['run', '--format', 'json', '--', 'plant'], { cwd: ws, env: { ...env, FAKE_PLANT: '1' }, encoding: 'utf8' });
     const out = spawnSync(bin, ['run', '--format', 'json', '--', 'next'], { cwd: ws, env, encoding: 'utf8' }).stdout;
-    const report = opencodeLoadReport(out.split('\n').flatMap(line => {
-      try {
-        const parsed = JSON.parse(line);
-        return typeof parsed.text === 'string' ? [parsed.text] : [];
-      } catch {
-        return [];
-      }
-    }));
+    const report = opencodeLoadReport(out.split('\n').flatMap(parseOpencodeLine).flatMap(event => (event.type === 'text' ? [event.text] : [])));
     const planted: string[] = report?.planted ?? [];
     for (const expected of ['PLANTED_INSTRUCTIONS.md', 'mcp:planted', 'plugin:project:planted.js', 'agent:project:build.md', 'tool:home:planted.js', 'plugin:home:home_planted.js', 'PLANTED_GLOBAL.md']) {
       expect({ expected, loaded: planted.includes(expected) }).toEqual({ expected, loaded: true });
@@ -978,7 +973,7 @@ describe('O13 — the probe’s environment IS the turn child’s; a console acc
     const policy = nonePolicy();
     const root = policy.agentStateRoot as string;
     workspace('oc-env-eq');
-    const { report } = await runTurn('oc-env-eq', bin, policy, { PATH: process.env.PATH ?? '/usr/bin:/bin' });
+    const { report } = await runTurn('oc-env-eq', bin, policy, { PATH: agentRunPath() });
     expect(report === null ? 'the fake never reported (no turn ran)' : 'reported').toBe('reported');
     const turn = (report?.allEnv ?? {}) as Record<string, string>;
     let restricted: Record<string, string> = {};
@@ -1204,7 +1199,7 @@ describe('O10 — the systemd_scope refusal is DERIVED: the .config mount alone 
       both: verdict({ configSubdirs: ['opencode'], cache: 'decided' }),
     }).toEqual({ today: 'agent_cli_unsupported', mountOnly: 'agent_cli_unsupported', cacheOnly: 'agent_cli_unsupported', both: 'lifted' });
     // And the defaults are today's: the constants, not a flag.
-    expect(opencodeModule.OPENCODE_CONFINED_CACHE).toBe('undecided');
+    expect(OPENCODE_CONFINED_CACHE).toBe('undecided');
   });
 });
 

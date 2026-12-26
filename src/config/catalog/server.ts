@@ -183,8 +183,11 @@ error when they differ from this record: a cap raised after the site was written
 web server refuses, with a bare 413, bodies the engine would accept. Raise the web server's
 limit to the value the error names, then this record with it — on a production instance both
 at once with the installer's \`--refresh-units\` (the site, this drop-in record and the install
-record re-rendered from \`private/.env\`; then restart the instance), on a container stack
-\`DEDALO_PROXY_BODY_LIMITS\` in its \`.dedalo.env\`. A host set up by hand carries it in
+record re-rendered from \`private/.env\`; then restart the instance), on the full Docker stack
+by setting \`DEDALO_PROXY_BODY_LIMITS\` in \`.dedalo.env\` and running
+\`./deploy/dedalo-image-update.sh --site\`, which renders the nginx site again with those limits
+and restarts it. On a container stack that serves its own nginx file, set the same limits in that
+file and in \`.dedalo.env\`, then recreate the stack. A host set up by hand carries it in
 the server drop-in its Install by hand page writes (the defaults, like that page's site): raise
 the site's limit and this line together, then \`systemctl daemon-reload\` and restart. A value
 not in the \`api=<bytes>,upload=<bytes>\` form is reported too. Unset (an engine with no web
@@ -240,6 +243,7 @@ certificate-authority bundle.`,
 	},
 	SERVER_IDLE_TIMEOUT_S: {
 		type: 'number',
+		timerUnit: 's',
 		scope: 'operator',
 		default: 255,
 		clamp: { min: 1, max: 255 },
@@ -287,7 +291,9 @@ re-renders the site, the server drop-in's \`DEDALO_PROXY_BODY_LIMITS\` and the i
 together from this \`private/.env\`, then restart the instance. A \`deploy/\` file or the Docker
 stack's nginx site carries the default: the Maintenance **Check config** card then reports the
 mismatch (\`DEDALO_PROXY_BODY_LIMITS\`) and names the web server limit to set — the new value
-plus headroom (an eighth, at least 1 MiB, rounded up to whole MiB).
+plus headroom (an eighth, at least 1 MiB, rounded up to whole MiB). On the full Docker stack, set
+both limits in \`DEDALO_PROXY_BODY_LIMITS\` in \`.dedalo.env\` and run
+\`./deploy/dedalo-image-update.sh --site\`, which renders the nginx site again and restarts it.
 
 \`\`\`bash
 SERVER_MAX_BODY_BYTES=268435456
@@ -335,7 +341,9 @@ re-renders the site, the server drop-in's \`DEDALO_PROXY_BODY_LIMITS\` and the i
 together from this \`private/.env\`, then restart the instance. A \`deploy/\` file or the Docker
 stack's nginx site carries the default: the Maintenance **Check config** card then reports the
 mismatch (\`DEDALO_PROXY_BODY_LIMITS\`) and names the web server limit to set — the new value
-plus headroom (an eighth, at least 1 MiB, rounded up to whole MiB).
+plus headroom (an eighth, at least 1 MiB, rounded up to whole MiB). On the full Docker stack, set
+both limits in \`DEDALO_PROXY_BODY_LIMITS\` in \`.dedalo.env\` and run
+\`./deploy/dedalo-image-update.sh --site\`, which renders the nginx site again and restarts it.
 
 \`\`\`bash
 SERVER_MAX_JSON_BODY_AUTH_BYTES=8388608
@@ -343,6 +351,7 @@ SERVER_MAX_JSON_BODY_AUTH_BYTES=8388608
 	},
 	SERVER_JSON_BODY_READ_TIMEOUT_MS: {
 		type: 'number',
+		timerUnit: 'ms',
 		scope: 'operator',
 		default: 120_000,
 		// max: one hour, inside setTimeout's 2^31-1 ms range (a larger delay fires at once).
@@ -491,12 +500,19 @@ as it enters the response. So the data of one response weighs at most
 with \`request.budget_exceeded\` while it is being built, never after the whole response exists
 in memory. The refusal names \`SERVER_REQUEST_WORK_UNITS\`.
 
+The records a read loads to build its response are charged the same way, at the same rate, before
+they are loaded. A list loads only the kinds of data its columns show (texts, dates, links, media…),
+and all the texts of a record count together: a list that shows a title also pays for the
+transcriptions, one that shows only dates does not. The history of Time Machine is the exception: its
+page is charged right after it is loaded.
+
 The weight is the UTF-8 size of the values and their keys. The bytes on the wire can be larger:
 escaped characters (quotes, line breaks inside a text), the field descriptions and the envelope
 are not counted, so plan proxy buffers for some headroom above this ceiling.
 
 Default \`128\` (owner ruling 2026-12-17): with the default work budget of 1,000,000 units, the
-data of a response weighs at most about 128 MB. Measured on a copy of a real installation:
+data of a response, together with the records loaded for it, weighs at most about 128 MB. The
+weight of the responses alone, measured on a copy of a real installation:
 
 | Read | Weight | Units at 128 | Share of the default budget |
 |---|---|---|---|
@@ -516,6 +532,7 @@ SERVER_REQUEST_EMIT_BYTES_PER_UNIT=128
 	},
 	SERVER_SHUTDOWN_GRACE_MS: {
 		type: 'number',
+		timerUnit: 'ms',
 		scope: 'operator',
 		default: 10000,
 		clamp: { min: 0 },

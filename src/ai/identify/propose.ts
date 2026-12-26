@@ -38,7 +38,7 @@
  * Two adaptations happen at that boundary, deliberately:
  *  1. The aggregators vote over STRINGS. A criterion value is a locator, a
  *     number or a date range, so each neighbour value is projected to a VOTE KEY
- *     (a locator's identity key, a normalized text, a tolerance bucket) and the
+ *     (a locator's identity key, a normalized text, the leading number of a group) and the
  *     winning key is mapped back to the structured value a curator can accept.
  *     The proposal therefore carries both: a display string and the
  *     `CriterionValue` the confirm flow will save.
@@ -121,6 +121,7 @@ import {
 } from '../rag/multimodal_config.ts';
 import { ObjectRetrieval } from '../rag/object_retrieval.ts';
 import type { Candidate } from '../rag/types.ts';
+import { leadingNumbers } from './number_votes.ts';
 
 /**
  * Seconds in one virtual Dédalo year (dd_date's 372-day calendar). Mirrors
@@ -176,6 +177,8 @@ export type { ComponentGrant };
 export interface ProposalDistributionEntry {
 	/** Curator-facing spelling of the value. */
 	value: string;
+	/** The linked record behind `value`, for a panel to name (link criteria only). */
+	locator?: ValueLocator;
 	/** Share of the total vote weight, in [0,1]. */
 	share: number;
 }
@@ -184,8 +187,15 @@ interface ProposalCommon {
 	criterionId: string;
 	label: string;
 	role: Criterion['role'];
-	/** How many neighbours contributed a value to this criterion's vote. */
+	/**
+	 * How many neighbour RECORDS hold the proposed value — the attestation a curator
+	 * accepts on (RDA-829). A number counts the records holding that very number, not the
+	 * ones that hold another within the tolerance (RDA-1704): those give `confidence`, and
+	 * `evidence` quotes what each holds. For a date range, how many were summarised into it.
+	 */
 	votes: number;
+	/** How many neighbour records hold ANY value here: what `votes` is out of. */
+	voters: number;
 	/** The neighbours that support the proposal — locator, weight and thumb. */
 	evidence: Evidence[];
 	confidence: number;
@@ -392,6 +402,8 @@ interface VoteItem {
 	display: string;
 	/** The structured value an accepted proposal would save. */
 	value: CriterionValue;
+	/** This vote's own number is the one its group is proposed as (numbers only). */
+	leads?: boolean;
 	weight: number;
 	sectionTipo: string;
 	sectionId: number;
@@ -417,7 +429,7 @@ async function proposeForCriterion(input: {
 	componentGrant: ComponentGrant;
 }): Promise<ElementProposal | null> {
 	const { criterion, voters, principal, readValues, componentGrant } = input;
-	const votes: VoteItem[] = [];
+	const cast: VoteItem[] = [];
 	const dateVotes: DateVoteItem[] = [];
 	let contributors = 0;
 
@@ -450,31 +462,15 @@ async function proposeForCriterion(input: {
 			continue;
 		}
 
-		const items = voteItemsOf(value, criterion, neighbour);
+		const items = voteItemsOf(value, neighbour);
 		if (items.length > 0) contributors++;
-		votes.push(...items);
+		cast.push(...items);
 	}
 
-	if (dateVotes.length > 0) {
-		// The aggregator reports LABELS; the ordinal span is recomputed here from
-		// the same items so an accepted proposal has an exact value to save.
-		const summary = summarizeDates(dateVotes);
-		const from = Math.min(...dateVotes.map((item) => item.from));
-		const to = Math.max(...dateVotes.map((item) => item.to));
-		return {
-			kind: 'date_range',
-			criterionId: criterion.id,
-			label: criterion.label,
-			role: criterion.role,
-			votes: contributors,
-			confidence: summary.confidence,
-			display: summary.proposal,
-			value: { kind: 'date', ranges: [{ from, to }] },
-			evidence: summary.evidence,
-		};
-	}
+	if (dateVotes.length > 0) return dateProposal(criterion, dateVotes, contributors);
 
-	if (votes.length === 0) return null;
+	if (cast.length === 0) return null;
+	const votes = withNumbersGrouped(cast, criterion);
 
 	// THE VOTE ITSELF is the characterizer's, unmodified: winner = highest total
 	// weight, confidence = its share, distribution = every value's share.
@@ -488,10 +484,9 @@ async function proposeForCriterion(input: {
 		})),
 	);
 
-	// Map the winning KEY back to what it means: the first spelling seen for it
-	// (displays) and the structured value the confirm flow will save.
-	const byKey = new Map<string, VoteItem>();
-	for (const item of votes) if (!byKey.has(item.key)) byKey.set(item.key, item);
+	// Map the winning KEY back to what it means: the first spelling seen for it, or the
+	// number that leads it (displays), and the structured value the confirm flow will save.
+	const byKey = representatives(votes);
 	const winner = byKey.get(aggregated.proposal);
 	if (winner === undefined) return null;
 
@@ -500,17 +495,97 @@ async function proposeForCriterion(input: {
 		criterionId: criterion.id,
 		label: criterion.label,
 		role: criterion.role,
-		votes: contributors,
+		votes: new Set(votes.filter((item) => holdsSameValue(item, winner)).map(recordKey)).size,
+		voters: contributors,
 		confidence: aggregated.confidence,
 		display: winner.display,
 		value: winner.value,
 		distribution: aggregated.distribution.map((entry) => ({
 			value: byKey.get(entry.value)?.display ?? entry.value,
 			share: entry.share,
+			...linkOf(byKey.get(entry.value)),
 		})),
-		// The aggregator's evidence quotes the VOTE KEY; a curator reads the
-		// display spelling. Same records, same weights, legible value.
-		evidence: aggregated.evidence.map((item) => ({ ...item, value: winner.display })),
+		evidence: withOwnSpelling(aggregated.evidence, votes, winner.key),
+	};
+}
+
+/** The number votes re-keyed by the number that leads their group (number_votes.ts). */
+function withNumbersGrouped(votes: VoteItem[], criterion: Criterion): VoteItem[] {
+	const numberOf = ({ value }: VoteItem) => (value.kind === 'number' ? value.values[0] : undefined);
+	const numbers = votes.flatMap((item) => {
+		const value = numberOf(item);
+		return value === undefined ? [] : [{ value, weight: item.weight }];
+	});
+	if (numbers.length === 0) return votes;
+	const leads = leadingNumbers(numbers, criterion);
+	return votes.map((item) => {
+		const value = numberOf(item);
+		const lead = value === undefined ? undefined : leads.get(value);
+		return lead === undefined ? item : { ...item, key: String(lead), leads: value === lead };
+	});
+}
+
+/** What each vote key is shown and saved as: its leading number, else the first item seen. */
+function representatives(votes: readonly VoteItem[]): Map<string, VoteItem> {
+	const byKey = new Map<string, VoteItem>();
+	for (const item of votes) {
+		const known = byKey.get(item.key);
+		if (known === undefined || (item.leads === true && known.leads !== true)) {
+			byKey.set(item.key, item);
+		}
+	}
+	return byKey;
+}
+
+/** Does this vote hold the proposed value itself (a number near it is not that number)? */
+function holdsSameValue(item: VoteItem, winner: VoteItem): boolean {
+	if (item.key !== winner.key) return false;
+	return winner.value.kind !== 'number' || item.display === winner.display;
+}
+
+/**
+ * The aggregator's evidence quotes the VOTE KEY; a curator reads what each cited record
+ * holds, as it holds it. Same records, same weights, legible value.
+ */
+function withOwnSpelling(
+	evidence: Evidence[],
+	votes: readonly VoteItem[],
+	key: string,
+): Evidence[] {
+	const spellings = new Map<string, string[]>();
+	for (const item of votes) {
+		if (item.key !== key) continue;
+		const record = recordKey(item);
+		spellings.set(record, [...(spellings.get(record) ?? []), item.display]);
+	}
+	return evidence.map((item) => ({
+		...item,
+		value: spellings.get(recordKey(item))?.shift() ?? item.value,
+	}));
+}
+
+/** The range the neighbours' dates span: each of them is summarised into it. */
+function dateProposal(
+	criterion: Criterion,
+	dateVotes: DateVoteItem[],
+	contributors: number,
+): ElementProposal {
+	// The aggregator reports LABELS; the ordinal span is recomputed here from
+	// the same items so an accepted proposal has an exact value to save.
+	const summary = summarizeDates(dateVotes);
+	const from = Math.min(...dateVotes.map((item) => item.from));
+	const to = Math.max(...dateVotes.map((item) => item.to));
+	return {
+		kind: 'date_range',
+		criterionId: criterion.id,
+		label: criterion.label,
+		role: criterion.role,
+		votes: contributors,
+		voters: contributors,
+		confidence: summary.confidence,
+		display: summary.proposal,
+		value: { kind: 'date', ranges: [{ from, to }] },
+		evidence: summary.evidence,
 	};
 }
 
@@ -519,11 +594,7 @@ async function proposeForCriterion(input: {
  * component votes for each of its values with the neighbour's full weight —
  * a coin linking two deities genuinely attests both.
  */
-function voteItemsOf(
-	value: CriterionValue,
-	criterion: Criterion,
-	neighbour: ProposalNeighbour,
-): VoteItem[] {
+function voteItemsOf(value: CriterionValue, neighbour: ProposalNeighbour): VoteItem[] {
 	const base = {
 		weight: Math.max(0, neighbour.weight),
 		sectionTipo: neighbour.sectionTipo,
@@ -551,12 +622,11 @@ function voteItemsOf(
 					value: { kind: 'text', values: [text] } as CriterionValue,
 				}));
 		case 'number':
-			// Bucketed by the criterion's own tolerance, so 9.1 g and 9.15 g are one
-			// candidate value rather than two singleton votes. Bucket EDGES can still
-			// split a near-pair; the distribution shows that rather than hiding it.
+			// Grouped once every vote is in (withNumbersGrouped): 9.1 g and 9.15 g are one
+			// candidate at a 0.1 g tolerance, and which one it is depends on all of them.
 			return value.values.map((number) => ({
 				...base,
-				key: numberBucketKey(number, criterion.tolerance),
+				key: String(number),
 				display: String(number),
 				value: { kind: 'number', values: [number] } as CriterionValue,
 			}));
@@ -717,10 +787,10 @@ function locatorKey(locator: ValueLocator): string {
 	return buildLocatorLookupKey(locator as Locator, IDENTITY_LOCATOR_PROPERTIES);
 }
 
-/** A number's vote bucket: exact when no tolerance is configured. */
-function numberBucketKey(value: number, tolerance: number | undefined): string {
-	if (tolerance === undefined || !(tolerance > 0)) return String(value);
-	return String(Math.round(value / tolerance));
+/** The one link a vote stands for, when it is a vote for a link. */
+function linkOf(vote: VoteItem | undefined): { locator?: ValueLocator } {
+	const locator = vote?.value.kind === 'locators' ? vote.value.locators[0] : undefined;
+	return locator === undefined ? {} : { locator };
 }
 
 /** Virtual-calendar seconds → the whole year they fall in. */

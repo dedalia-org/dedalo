@@ -20,6 +20,10 @@
  *      that does not exist FAILS in both — never a silent fallback to TCP
  *      localhost (Bun.sql's own behaviour for a missing `path`, measured).
  *
+ *   D. the failing statement's SQLSTATE is read by its code, whatever language the
+ *      server writes the severity in (RDA-1717: a lock timeout was retried only
+ *      when the server said ERROR).
+ *
  * No DB writes: every statement is a SELECT. Scratch namespace: zzpgt.
  */
 
@@ -39,7 +43,7 @@ import {
 import { testDbConnection } from '../../src/core/install/db_probe.ts';
 import { pgConnFromOptions } from '../../src/core/install/db_probe_plan.ts';
 import { buildInstallPlan, cliBootEnv } from '../../src/core/install/install_plan.ts';
-import { connArgs, runPsql } from '../../src/core/install/pg_exec.ts';
+import { connArgs, failedSqlState, runPsql } from '../../src/core/install/pg_exec.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 /** A host name that resolves nowhere (RFC 6761 `.invalid`). */
@@ -319,4 +323,25 @@ describe('C. probe and engine take ONE route (real suite socket)', () => {
 		},
 		30_000,
 	);
+});
+
+describe('D. failedSqlState — psql stderr under VERBOSITY=verbose', () => {
+	const cases: [string, string, string][] = [
+		['English', 'ERROR:  55P03: canceling statement due to lock timeout', '55P03'],
+		['French', 'ERREUR:  55P03: annulation de la requête', '55P03'],
+		['German', 'psql:<stdin>:12: FEHLER:  40P01: Verklemmung entdeckt', '40P01'],
+		['Russian', 'psql:/tmp/a:b.sql:3: ОШИБКА:  40P01: обнаружена взаимоблокировка', '40P01'],
+		[
+			'after a notice and a warning',
+			'HINWEIS:  00000: Tabelle existiert\nLOCATION:  f, a.c:1\nWARNUNG:  01000: x\nFEHLER:  55P03: y',
+			'55P03',
+		],
+		['a notice alone', 'NOTICE:  00000: relation exists, skipping', ''],
+		['the code inside a message', 'DETAIL:  the text said ERROR:  55P03: once', ''],
+		['nothing', '', ''],
+	];
+	for (const [name, stderr, state] of cases)
+		test(name, () => {
+			expect(failedSqlState(stderr)).toBe(state);
+		});
 });

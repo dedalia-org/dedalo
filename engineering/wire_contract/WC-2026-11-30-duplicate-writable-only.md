@@ -64,3 +64,22 @@ swept, and adopted by a later authorized upload's rescan. The walk now receives
 the source columns with `media` narrowed to the carried components
 (`duplicate_record.ts carriedMediaColumns`). Gate:
 `test/unit/duplicate_record_media_verdict_native.test.ts` W.
+
+## Addendum 2026-12-23 (RDA-041) — a withheld project filter is seeded, not left empty
+
+- **Shape before:** an author with READ on `component_filter` got a clone with no project, which no
+  non-administrator could open, its author included.
+- **Shape after:** when step 1e withholds the section's project filter, the clone is born with the
+  projects a new record of that author gets (`record_defaults.ts resolveDefaultFilterData`: their first
+  project). Never the source's projects.
+- **Gate:** `duplicate_writable_only_native` V. **Response shape:** unchanged.
+
+## Addendum 2026-12-23 (RDA-196) — a value that is not an item list is left out, and named
+
+- **Shape before:** since SEC7-105 a component stored as an object or a scalar (PHP-era, archive-restored)
+  was dropped from the clone without a word; before it, the value was copied outside the grant check, the
+  touched keys and the Time Machine row.
+- **Shape after:** still not copied. The server log names the components (`[duplicate_record] the clone of
+  <record> does not carry <tipos>: their stored value is not a list of items`), as step 1e does for the
+  withheld ones. **Response shape:** unchanged.
+- **Gate:** `duplicate_writable_only_native` L.

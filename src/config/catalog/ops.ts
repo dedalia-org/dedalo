@@ -82,6 +82,8 @@ the way back: it proves the artifact by a full read, restores it in one transact
 current database and swaps the two by name. Each run writes its report to a \`restores/\`
 directory inside this one.
 
+The service account needs write permission in the directory. When it also owns it, Dédalo tightens its mode to \`0700\`; on a directory of another account, or a volume that keeps no modes, the dump is written all the same (its files are \`0600\`) and the server log says that the mode was not tightened.
+
 \`\`\`bash
 DEDALO_BACKUP_DIR="/srv/backups/dedalo/db"
 \`\`\``,
@@ -107,8 +109,9 @@ would find its restore point. That includes a value set only in this file: the
 engine accepts a relocated root only when \`DEDALO_BACKUP_PATH\` is declared in the
 server's PROCESS environment (a unit's \`Environment=\`, compose's \`environment:\`), and
 whoever declares it there must change \`--backup-root\` in every rollback and watchdog
-unit to match. To keep code backups on other storage, mount that storage at the pinned
-directory instead.
+unit to match. The directory must also be on the same filesystem as the code tree: an
+update and its rollback rename the tree between the two, so other storage mounted there
+is refused. To have the code backups on other storage too, copy them there.
 
 \`\`\`bash
 DEDALO_BACKUP_PATH="/srv/dedalo/backups/code"
@@ -671,6 +674,7 @@ DEDALO_PUBLICATION_MEDIA_MANIFEST_MAX_CHARS=536870912
 	},
 	DEDALO_JOB_DEADLINE_EXPORT_S: {
 		type: 'number',
+		timerUnit: 's',
 		scope: 'operator',
 		default: 0,
 		heading: 'Defining the export job deadline',
@@ -690,6 +694,7 @@ DEDALO_JOB_DEADLINE_EXPORT_S=0
 	},
 	DEDALO_JOB_DEADLINE_EXPORT_FILE_S: {
 		type: 'number',
+		timerUnit: 's',
 		scope: 'operator',
 		default: 0,
 		heading: 'Defining the export file job deadline',
@@ -706,17 +711,23 @@ DEDALO_JOB_DEADLINE_EXPORT_FILE_S=0
 	},
 	DEDALO_JOB_DEADLINE_MAINTENANCE_S: {
 		type: 'number',
+		timerUnit: 's',
 		scope: 'operator',
 		default: 21600,
 		heading: 'Defining the maintenance job deadline',
 		typeLabel: 'int',
 		doc: `This parameter defines how long, in seconds, a maintenance job may run before Dédalo cancels it.
 
-Maintenance jobs are the work an administrator starts: a code or data update, a cache rebuild, a
-bulk import, a value propagated across records. Six hours by default, which is generous for a
-full cache rebuild of a large collection and far more than any update needs. A job that passes
-its deadline is asked to stop and its record is marked stopped, so the lane is not held for ever
-by work that will never finish.
+Maintenance jobs are work done over many records or a whole installation: a cache rebuild, a bulk
+import, a value propagated across records. Six hours by default, which is generous for a full
+cache rebuild of a large collection. A job that passes its deadline is asked to stop and its
+record is marked stopped, so the lane is not held for ever by work that will never finish.
+
+Three kinds of maintenance job have **no deadline**, whatever this value is: the data version
+update, a database backup and the transforms that move data (*Move to portal*, *Move to table*
+and the others). Each is one unit of work: stopping it near the end would throw all of it away.
+They end when they finish, when an administrator presses *Stop*, or when the server stops (a
+database dump already being written may still finish).
 
 Set it to \`0\` to switch the deadline off, on an installation whose imports legitimately run
 longer than the default. Raise it rather than switching it off if you can name the ceiling: a
@@ -728,6 +739,7 @@ DEDALO_JOB_DEADLINE_MAINTENANCE_S=21600
 	},
 	DEDALO_JOB_DEADLINE_MEDIA_S: {
 		type: 'number',
+		timerUnit: 's',
 		scope: 'operator',
 		default: 0,
 		heading: 'Defining the media job deadline',
@@ -739,9 +751,11 @@ legitimately hours of work, and a deadline that killed it would be the fault, no
 
 Set it on an installation that knows its own ceiling — if nothing you hold should ever take more
 than two hours to convert, \`7200\` turns a stuck conversion into a reported one instead of a lane
-that stays busy for ever. Note that the cancellation reaches the job itself; a conversion program
-already running as a separate process finishes its own work, and the fact that it is still
-holding its lane is reported in the counters.
+that stays busy for ever. **An audio or video conversion that reaches the deadline is stopped at
+once**: nothing of it is published, the previous version stays, and starting it again gives it
+the same time. A value shorter than your longest master needs means that master never gets its
+web version. The other programs a media job starts (the image converters, the text recognition)
+run to their own end; while one does, its lane stays busy, and the counters say so.
 
 \`\`\`bash
 DEDALO_JOB_DEADLINE_MEDIA_S=0
@@ -749,6 +763,7 @@ DEDALO_JOB_DEADLINE_MEDIA_S=0
 	},
 	DEDALO_JOB_DEADLINE_RAG_S: {
 		type: 'number',
+		timerUnit: 's',
 		scope: 'operator',
 		default: 3600,
 		heading: 'Defining the index job deadline',
@@ -769,6 +784,7 @@ DEDALO_JOB_DEADLINE_RAG_S=3600
 	},
 	DEDALO_JOB_DEADLINE_TRANSCRIPTION_S: {
 		type: 'number',
+		timerUnit: 's',
 		scope: 'operator',
 		default: 14400,
 		heading: 'Defining the transcription job deadline',
@@ -974,6 +990,13 @@ that has decided otherwise can say so, and so that the deletion is performed by 
 (the retention scheduler, or \`bun scripts/reconcile.ts\`-style operator surfaces) rather than
 by hand-written SQL against the matrix.
 
+A day is removed only once each user's statistics of that day are saved
+(\`DEDALO_USER_STATS_SCHEDULER_ENABLED\`): they are computed from these rows, and they are what
+the user activity panel shows afterwards. The deletion stops at the first day still to be saved,
+the server log says which one (\`store_held\`), and the next daily pass goes on from there. On an
+installation that sets a window here and turns that scheduler off, the unsaved days are therefore
+never removed.
+
 \`\`\`bash
 DEDALO_ACTIVITY_RETENTION_DAYS=1095
 \`\`\``,
@@ -989,7 +1012,8 @@ appends one row per record per publish run — republishing the same catalogue w
 again — so it grows linearly with how often you publish, not with how much you hold.
 
 PENDING rows (an unpublish still owed to a public target) are NEVER pruned, whatever this is
-set to: they are outstanding debt, not history.
+set to: they are outstanding debt, not history. The newest \`published\` row is never pruned
+either: it is the proof that this installation has published.
 
 The default is \`0\`: keep everything. Set a window if your publication history does not need
 to be permanent — but the inspector's *Published (first/last)* row reads this ledger, so with a
@@ -1027,9 +1051,10 @@ DEDALO_RETENTION_SCHEDULER_ENABLED=false
 		heading: 'User activity statistics scheduler',
 		typeLabel: 'bool',
 		doc: `Whether **this** server saves each user's daily activity statistics by itself: every night
-at 03:00 in the installation's time zone (\`DEDALO_TIMEZONE\`, the clock activity is recorded in),
-and once shortly after it starts, a background job adds the
-days each user has worked since their statistics were last saved, up to yesterday. These saved
+at 03:00 in the installation's time zone (\`DEDALO_TIMEZONE\`), and once shortly after it starts, a
+background job adds the days each user has worked since their statistics were last saved, up to
+yesterday. A day here is a day of the **database server's** clock, which is the clock that stamps
+the activity log. These saved
 days are what the user activity panel of a user record shows as the user's whole history; without
 them it shows only the last year, and it gets slower to open as the unsaved days pile up.
 
@@ -1037,7 +1062,8 @@ The job runs on the maintenance lane, one at a time, owned by the root user; it 
 like any other job, and the next one continues where it stopped.
 
 Set it to \`false\` on an instance that shares a database with the live installation — a
-maintenance or smoke-test copy — where it would write the live installation's statistics.
+maintenance or smoke-test copy — where it would write the live installation's statistics. With
+it off, \`DEDALO_ACTIVITY_RETENTION_DAYS\` removes no day whose statistics are not saved.
 
 \`\`\`bash
 DEDALO_USER_STATS_SCHEDULER_ENABLED=false

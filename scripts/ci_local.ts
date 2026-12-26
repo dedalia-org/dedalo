@@ -45,9 +45,8 @@
  * WHAT --docker RUNS. By default the WORKING TREE: HEAD plus every tracked change and
  * every untracked, not-ignored file, made into ONE commit on top of HEAD inside the
  * container — the tree as it would be if you committed everything now. That shape is
- * load-bearing: the crap ledger compares against HEAD^ on a push, so the uncommitted
- * work must BE the tip, or the ledger would compare your edits against the commit before
- * the one you are standing on. `--ref <rev>` runs that commit EXACTLY instead (no
+ * load-bearing: the crap ledger judges what HEAD holds against the push's base (`--ledger-base`,
+ * or HEAD^ when nothing is ahead of it), so the uncommitted work must BE the tip. `--ref <rev>` runs that commit EXACTLY instead (no
  * overlay) — the pre-push hook passes the sha being pushed, because a push sends
  * commits, not a working tree. The host repo is mounted read-only and never written.
  *
@@ -80,6 +79,9 @@
  *                                 # is resolved from THIS repo's local branch of that name)
  *       [--audit-base <sha>]      # the push's `before`: what the remote had (the pre-push
  *                                 # hook passes its remote sha; default: host upstream)
+ *       [--ledger-base <sha>[,<sha>…]]  # what the crap ledger is compared with, each one
+ *                                 # (the hook passes every remote tip the push moves;
+ *                                 # default: --audit-base, else the remotes' master)
  *   Any mode: [--summary <file.json>]
  *   bun run ci:local --docker --record-unit-baseline [--allow-regression --reason "<why>"]
  *                                 # RECORD engineering/unit_baseline.json in the CI image
@@ -223,6 +225,7 @@ const VALUE_FLAGS = new Set([
 	'--ref',
 	'--base',
 	'--audit-base',
+	'--ledger-base',
 	'--reason',
 	'--new',
 	'--unit-bins',
@@ -469,6 +472,8 @@ export interface DockerRunFacts {
 	readonly branch: string;
 	readonly base: string | undefined;
 	readonly auditBase: string;
+	/** {@link resolveLedgerBases}; '' on a pull request, whose target tip is the reference. */
+	readonly ledgerBase: string;
 	readonly overlay: boolean;
 	readonly args: Pick<Args, 'flags'> & { values?: ReadonlyMap<string, string> };
 	/** The source mounts ({@link containerMounts} — resolved by the caller: it inspects the repo). */
@@ -483,7 +488,7 @@ export interface DockerRunFacts {
  * tier log dir, the record mode), not a spelling.
  */
 export function dockerComposeEnv(facts: DockerRunFacts): Record<string, string | undefined> {
-	const { image, inputs, outputs, sha, branch, base, auditBase, overlay, args, mounts, vm } = facts;
+	const { image, inputs, outputs, sha, branch, base, overlay, args, mounts, vm } = facts;
 	return {
 		...gitScrubbedEnv(),
 		DEDALO_CI_IMAGE_REF: image,
@@ -500,7 +505,8 @@ export function dockerComposeEnv(facts: DockerRunFacts): Record<string, string |
 		DEDALO_CI_GITHUB_REF: base === undefined ? `refs/heads/${branch}` : 'refs/pull/0/merge',
 		DEDALO_CI_EVENT: base === undefined ? 'push' : 'pull_request',
 		DEDALO_CI_BASE_REF: base ?? '',
-		DEDALO_CI_AUDIT_BASE: auditBase,
+		DEDALO_CI_AUDIT_BASE: facts.auditBase,
+		DEDALO_CI_LEDGER_BASE: facts.ledgerBase,
 		DEDALO_CI_OVERLAY: overlay ? '1' : '0',
 		DEDALO_CI_LOG_DIR: CONTAINER_LOG_DIR,
 		...recordEnv(args, CONTAINER_OUT),
@@ -936,7 +942,7 @@ function fixHint(stage: Stage): string {
 	if (name.includes('typecheck') || name.includes('lint'))
 		return 'bunx tsc --noEmit; bun run lint; bun run lint:browser (a browser-lint budget that FELL: bun run baselines:bank)';
 	if (name.includes('crap ledger'))
-		return `bun run scripts/crap_baseline.ts --check --reference HEAD^ ; counts that fell: ${bank}`;
+		return `bun run scripts/crap_baseline.ts --check --reference "$(git merge-base HEAD @{upstream})" ; counts that fell: ${bank}`;
 	if (name.includes('audit'))
 		return 'bun run scripts/ci/audit.ts --force (time-based inputs: a new upstream advisory or an expired vendor window — see .github/workflows/nightly.yml)';
 	if (name.includes('daemon'))
@@ -1254,8 +1260,7 @@ async function runOnHost(args: Args, tiers: readonly Tier[]): Promise<TierResult
  * As uid 1001: clone the host's COMMON git dir (mounted read-only at CONTAINER_GIT) SHARING
  * its object store — full history, nothing copied — check out the requested sha on the branch name a push checkout has, and, in
  * working-tree mode, lay the host's changes over it and COMMIT them, so HEAD is the tree
- * under test and HEAD^ is the commit you are standing on (see the header: the crap
- * ledger's push reference). Then exec the tier script, exactly as the workflow step does.
+ * under test and HEAD^ is the commit you are standing on. Then exec the tier script, exactly as the workflow step does.
  */
 const IN_CONTAINER_DRIVER = `#!/usr/bin/env bash
 set -euo pipefail
@@ -1472,7 +1477,8 @@ function git(args: string[], cwd: string = REPO_ROOT): string {
 
 /**
  * The push's `before` — GitHub's `event.before`, the ref's tip on the remote before this
- * push — which hermetic.sh's dependency audit diffs against (its `--changed-since`). It
+ * push — which hermetic.sh's dependency audit diffs against (its `--changed-since`); the
+ * crap ledger's own references are {@link resolveLedgerBases}. It
  * must cover EVERY commit being pushed, or a lockfile bump in any commit but the tip is
  * SKIPPED here while GitHub audits it: the container cannot know it (its clone of the
  * host repo sees the pushed sha as its own upstream), so it is resolved HERE and passed
@@ -1515,6 +1521,45 @@ function resolveAuditBase(explicit: string | undefined, sha: string): string {
 		stderr: 'pipe',
 	});
 	return mergeBase.exitCode === 0 ? mergeBase.stdout.toString().trim() : '';
+}
+
+/** A read-only git query in `cwd`: its trimmed stdout, or '' when git says no. */
+function gitQuery(cwd: string, args: readonly string[]): string {
+	const proc = Bun.spawnSync(['git', ...args], {
+		cwd,
+		env: gitScrubbedEnv(),
+		stdout: 'pipe',
+		stderr: 'pipe',
+	});
+	return proc.exitCode === 0 ? proc.stdout.toString().trim() : '';
+}
+
+/**
+ * What hermetic.sh's crap ledger is compared with (DEDALO_CI_LEDGER_BASE, comma-separated;
+ * every one is judged). Resolved HERE for the reason resolveAuditBase is: the container's
+ * `origin/master` is this repository's LOCAL master, usually the pushed sha itself. Unlike
+ * the audit, "no base" is never safe — the ledger needs a commit — so an all-zero or empty
+ * audit base falls to the newest commit HEAD shares with any remote's master.
+ *   explicit  `--ledger-base <sha>[,<sha>…]` — the pre-push hook's remote tips. One this
+ *             clone does not hold passes through, and hermetic.sh reports the stage red.
+ *   default   the audit base when it names a commit, else that merge-base.
+ *   neither   `none`: hermetic.sh reports the stage red, never a guess at HEAD^.
+ */
+export function resolveLedgerBases(
+	explicit: string | undefined,
+	auditBase: string,
+	sha: string,
+	cwd: string = REPO_ROOT,
+): string {
+	if (explicit !== undefined)
+		return explicit
+			.split(',')
+			.map((rev) => gitQuery(cwd, ['rev-parse', '--verify', '--quiet', `${rev}^{commit}`]) || rev)
+			.join(',');
+	if (/[1-9a-f]/.test(auditBase)) return auditBase;
+	const landings = gitQuery(cwd, ['for-each-ref', '--format=%(refname)', 'refs/remotes/*/master']);
+	if (landings === '') return 'none';
+	return gitQuery(cwd, ['merge-base', sha, ...landings.split('\n')]) || 'none';
 }
 
 /**
@@ -1620,8 +1665,11 @@ async function runInDocker(args: Args, tiers: readonly Tier[]): Promise<TierResu
 	const base = args.values.get('--base');
 	const auditBase =
 		base === undefined ? resolveAuditBase(args.values.get('--audit-base'), sha) : '';
-	if (base !== undefined && args.values.has('--audit-base'))
-		fail('--audit-base is a push fact; with --base the audit diffs against the PR target');
+	const ledgerBase =
+		base === undefined ? resolveLedgerBases(args.values.get('--ledger-base'), auditBase, sha) : '';
+	for (const flag of ['--audit-base', '--ledger-base'])
+		if (base !== undefined && args.values.has(flag))
+			fail(`${flag} is a push fact; with --base the run diffs against the PR target`);
 
 	// The run's inputs, mounted read-only at /ci-in. Under the OS temp dir, which Docker
 	// Desktop shares by default (/var/folders, /tmp) — never inside the repo.
@@ -1666,10 +1714,14 @@ async function runInDocker(args: Args, tiers: readonly Tier[]): Promise<TierResu
 		`== ci:local: tiers ${tiers.map((tier) => tier.id).join(', ')} (docker, ${process.arch})`,
 	);
 	if (base !== undefined) console.log(`== ci:local: as a pull_request against ${base}`);
-	else
+	else {
 		console.log(
 			`== ci:local: audit base (push \`before\`) ${auditBase === '' ? '<none — the audit runs>' : auditBase.slice(0, 12)}`,
 		);
+		console.log(
+			`== ci:local: crap ledger base ${ledgerBase === 'none' ? "<none — the stage will be red: fetch a remote's master, or pass --ledger-base>" : ledgerBase}`,
+		);
+	}
 
 	const schedule = tierSchedule(args, tiers.length);
 	console.log(
@@ -1690,6 +1742,7 @@ async function runInDocker(args: Args, tiers: readonly Tier[]): Promise<TierResu
 		branch,
 		base,
 		auditBase,
+		ledgerBase,
 		overlay,
 		args,
 		mounts: containerMounts(),
@@ -1887,7 +1940,7 @@ async function main(): Promise<void> {
 	if (args.flags.has('--help') || args.flags.has('-h')) {
 		console.log(
 			'bun run ci:local [--hermetic] [--db] [--instance] [--keep] [--fail-fast] [--unit-bins <n>] [--instance-lanes 1|3] [--summary <file>]\n' +
-				'bun run ci:local --docker [--hermetic] [--db] [--instance] [--ref <rev>] [--audit-base <sha>] [--build] [--base <branch>] [--fail-fast] [--serial-tiers] [--unit-bins <n>] [--instance-lanes 1|3] [--summary <file>]\n' +
+				'bun run ci:local --docker [--hermetic] [--db] [--instance] [--ref <rev>] [--audit-base <sha>] [--ledger-base <sha>[,<sha>…]] [--build] [--base <branch>] [--fail-fast] [--serial-tiers] [--unit-bins <n>] [--instance-lanes 1|3] [--summary <file>]\n' +
 				'bun run ci:local --docker --record-unit-baseline [--ref HEAD] [--allow-regression --reason "<why>" | --new <file>[,<file>…]]\n' +
 				'bun run ci:local --docker --record-parity-baseline [--record-unit-baseline --new <file>] [--allow-regression --reason "<why>"]\n\n' +
 				'Runs the CI tiers with the environment a RUNNER has: no ../private/.env, every\n' +
@@ -1910,7 +1963,7 @@ async function main(): Promise<void> {
 	const lanesFault = instanceLanesFault(args);
 	if (lanesFault !== null) fail(lanesFault);
 	if (!args.flags.has('--docker')) {
-		for (const flag of ['--ref', '--base', '--audit-base'])
+		for (const flag of ['--ref', '--base', '--audit-base', '--ledger-base'])
 			if (args.values.has(flag))
 				fail(`${flag} needs --docker (host mode runs this checkout in place)`);
 		if (args.flags.has('--build')) fail('--build needs --docker');

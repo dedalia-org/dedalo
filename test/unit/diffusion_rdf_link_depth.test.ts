@@ -10,6 +10,7 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { CONFIG_CATALOG } from '../../src/config/catalog/index.ts';
 import type { MatrixRecord } from '../../src/core/db/matrix.ts';
 import type { SectionPlan } from '../../src/diffusion/plan/types.ts';
+import { MisconfiguredFieldError } from '../../src/diffusion/resolve/misconfigured_field.ts';
 import { buildRdfRecordGraph, type RdfGraphEnv } from '../../src/diffusion/resolve/rdf_graph.ts';
 import { rdfRecordOutcome } from '../../src/diffusion/resolve/resolver.ts';
 import { childDriver, repoModule } from '../helpers/child_driver.ts';
@@ -74,6 +75,8 @@ function envOf(
 			env.loads++;
 			return load(Number(id));
 		},
+		componentLocators: async (record: MatrixRecord, tipo: string) =>
+			(record.columns.relation as Record<string, unknown[]> | undefined)?.[tipo] ?? [],
 		isPublishable: async () => true,
 		linkAllowed: async () => true,
 		textLinkAllowed: async () => true,
@@ -234,27 +237,34 @@ describe('rdf document outcome: a cut publishes, a failure holds back', () => {
 				},
 			},
 		} as unknown as SectionPlan;
-		const primary = recordOf(1, [2, 3]);
-		const env = envOf((n) => (n === 2 ? recordOf(2, []) : n === 3 ? recordOf(3, []) : null), {
-			items: 5,
-			depth: 1,
-		});
-		env.sectionPlanOfClass = () => withVar;
-		// The subject of record 2 cannot be built; 1 and 3 can.
-		const realLoad = env.loadRecord;
-		env.loadRecord = async (tipo, id) => {
-			const loaded = await realLoad(tipo, id);
-			if (loaded !== null && Number(id) === 2) {
-				(loaded as { section_id: unknown }).section_id = '';
-			}
-			return loaded;
-		};
-		const built = await buildRdfRecordGraph(env, withVar, primary);
-		const outcome = rdfRecordOutcome(primary, built, null, columnOf);
-		expect(built.errors.length).toBeGreaterThan(0);
-		expect(built.errors.every((report) => report.cut === true)).toBe(true);
-		expect(outcome.skipped).toBeUndefined();
-		expect(outcome.graph).not.toBeNull();
+		// The subject of record 2 cannot be built; 1, 3 and 4 can — wherever 2 stands.
+		for (const links of [
+			[2, 3, 4],
+			[3, 2, 4],
+			[3, 4, 2],
+		]) {
+			const primary = recordOf(1, links);
+			const env = envOf((n) => recordOf(n, []), { items: 5, depth: 1 });
+			env.sectionPlanOfClass = () => withVar;
+			const realLoad = env.loadRecord;
+			env.loadRecord = async (tipo, id) => {
+				const loaded = await realLoad(tipo, id);
+				if (loaded !== null && Number(id) === 2) {
+					(loaded as { section_id: unknown }).section_id = '';
+				}
+				return loaded;
+			};
+			const built = await buildRdfRecordGraph(env, withVar, primary);
+			const outcome = rdfRecordOutcome(primary, built, null, columnOf);
+			expect(built.errors.map((report) => [report.fieldId, report.cut])).toEqual([
+				['zzrdl2', true],
+			]);
+			expect(outcome.skipped).toBeUndefined();
+			expect(outcome.graph).toBe(built.graph);
+			expect(subjectsOf(built.graph).sort(), `links ${links}`).toEqual(
+				[1, 3, 4].map((id) => `${BASE}${id}`),
+			);
+		}
 	});
 
 	test('a linked record whose build THREW for a non-subject reason is a FAILURE, not a cut: held back', async () => {
@@ -286,6 +296,26 @@ describe('rdf document outcome: a cut publishes, a failure holds back', () => {
 		expect(outcome.skipped?.reason).toContain('col_zzrdl2');
 	});
 
+	test('a property whose DEFINITION can never resolve publishes the document without it, reported (RDA-118)', async () => {
+		const primary = recordOf(1, []);
+		const failWith = async (error: Error) => {
+			const env = envOf(() => null, { items: 1, depth: 1 });
+			env.componentLocators = async () => {
+				throw error;
+			};
+			const built = await buildRdfRecordGraph(env, section, primary);
+			return rdfRecordOutcome(primary, built, null, columnOf);
+		};
+		const misconfigured = await failWith(
+			new MisconfiguredFieldError('diffusion.plan_compile_failed', { message: 'names nothing' }),
+		);
+		expect(misconfigured.skipped).toBeUndefined();
+		expect(misconfigured.graph).not.toBeNull();
+		expect(misconfigured.errors[0]?.message).toContain('published with this field EMPTY');
+		// CONTROL: any other throw at the same place holds it back
+		expect((await failWith(new Error('timeout'))).graph).toBeNull();
+	});
+
 	test('a linked class with NO dd1010 base is a definition error, not a cut: held back', async () => {
 		// The linked class's base resolves to nothing (memoized null): every linked
 		// record fails its subject for a DEFINITION reason, not its own data — the
@@ -309,6 +339,42 @@ describe('rdf document outcome: a cut publishes, a failure holds back', () => {
 		const outcome = rdfRecordOutcome(primary, built, null, columnOf);
 		expect(outcome.graph).toBeNull();
 		expect(outcome.skipped?.reason).toContain('col_zzrdl2');
+	});
+
+	test('a publication language with no two-letter code is tagged with its three letters; the record publishes (RDA-921)', async () => {
+		const withLiteral = {
+			...section,
+			rdfClass: {
+				...section.rdfClass,
+				properties: [
+					{
+						kind: 'literal',
+						nodeTipo: 'zzrdl3',
+						fieldId: 'zzrdl3',
+						predicate: 'http://example.test/ns#name',
+						endDdos: [],
+					},
+				],
+			},
+		} as unknown as SectionPlan;
+		const primary = recordOf(1, []);
+		const build = async (langs: string[]) => {
+			const env = envOf(() => null, { items: 2, depth: 1 });
+			env.plan.langPolicy = { langs, mainLang: 'lg-eng' };
+			env.resolveField = async () =>
+				langs.map((lang) => ({ kind: 'scalar', value: `name ${lang}`, lang })) as never;
+			return await buildRdfRecordGraph(env, withLiteral, primary);
+		};
+		// Asturian and Ladino have no ISO 639-1 code; Korean has one
+		const built = await build(['lg-eng', 'lg-ast', 'lg-lad', 'lg-kor']);
+		expect(built.errors).toEqual([]);
+		const literals = (
+			built.graph.properties(`${BASE}1`).get('http://example.test/ns#name') ?? []
+		).map((term) => (term.kind === 'literal' ? term.lang : term.kind));
+		expect(literals.sort()).toEqual(['ast', 'en', 'ko', 'lad']);
+		// a code that is no language code is still refused, by name
+		const refused = await build(['lg-eng', 'lg-nolan']);
+		expect(refused.errors.map((error) => error.message).join()).toContain("'lg-nolan'");
 	});
 
 	test('a property whose resolution THREW holds the record back: no graph, skipped names the column', async () => {

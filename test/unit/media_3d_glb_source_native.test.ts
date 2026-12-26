@@ -25,7 +25,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { type MediaTypeSpec, mediaTypeOf } from '../../src/core/concepts/media.ts';
 import { sql } from '../../src/core/db/postgres.ts';
@@ -39,6 +39,7 @@ import {
 	posterframeLocation,
 } from '../../src/core/media/path.ts';
 import { regenerate3d, resolveMasterSource } from '../../src/core/media/processing.ts';
+import { regenerateMissingDerivatives } from '../../src/core/media/repair.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
@@ -193,6 +194,24 @@ describe('component_3d: only a glb original feeds the served model (RCY-313)', (
 		const rebuilt = await regenerate3d(spec, identityOf(id), pathOpts, 'obj');
 		expect(rebuilt).toHaveLength(1);
 		expect(rebuilt[0]).toBe(web);
+		expect(same(web, GLB_BYTES)).toBe(true);
+	}, 60_000);
+
+	// RDA-265: the items of a file scan name no original; delete_normalized_files took the
+	// web copy away, nothing was built back and the run said nothing.
+	test('5 — a regeneration rebuilds the web copy of an item that names no original', async () => {
+		const id = await newRecord();
+		const { web } = glbRecord(id);
+		const regenerate = (deleteNormalized: boolean) =>
+			regenerateMissingDerivatives('component_3d', spec, identityOf(id), pathOpts, {
+				...{ rawExtension: null, deleteNormalized, bulkProcessId: null },
+			});
+		expect({ errors: await regenerate(true) }).toEqual({ errors: [] });
+		expect(same(web, GLB_BYTES)).toBe(true);
+		expect(readdirSync(join(web, '..', 'deleted'))).toHaveLength(1); // replaced, not kept
+
+		rmSync(web);
+		expect({ errors: await regenerate(false) }).toEqual({ errors: [] });
 		expect(same(web, GLB_BYTES)).toBe(true);
 	}, 60_000);
 

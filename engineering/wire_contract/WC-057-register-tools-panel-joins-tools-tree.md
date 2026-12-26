@@ -69,3 +69,13 @@ file declaration, keeps the record valid, is idempotent, creates a missing
 relation column).
 
 ## Addendum 2026-10-12 — superseded by WC-2026-10-12-install-surface-removed (its install-wizard per-tool report half: the wizard is gone; the panel half stands)
+
+## Addendum 2026-12-24 — a tool absent from `tools_active` keeps its stored state (RDA-1269)
+
+`register_tools.register_tools` no longer gives a registered tool that `tools_active` does not name the `active`
+of its register.json: it keeps the value stored in the registry, read under the row's lock. A tool that is not
+registered yet still takes its declaration. Before, an empty or missing map (a panel whose read had failed) switched every
+deactivated tool back on. The sentence above on "any other caller" now holds for the callers of `importTools` that
+pass no `keepStoredActive`; the installer is one of them.
+
+Gate: `register_tools_widget`, `tools_register_write` ("keepStoredActive + overrides"); two mutants red.

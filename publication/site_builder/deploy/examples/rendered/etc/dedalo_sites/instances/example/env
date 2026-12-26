@@ -1,4 +1,4 @@
-# dedalo-provision: example env ef2768d5ff3621f79281750f408a1fc3e8ac33471318142ca1d1a76bccb99a93
+# dedalo-provision: example env 105d59318d639fb6fdd5f0872916cdd3f0054588e60d49e9b4723a5991e84965
 # GENERATED FILE — do not edit.
 #
 # The environment of the Dédalo site-builder daemon for instance 'example'.
@@ -44,6 +44,7 @@ MAX_SITES="8"
 PREPROD_HOST_PREFIX="pre"
 PROD_URL_SCHEME="https"
 PUBLICATION_API_KEY_FILE="/etc/dedalo_sites/instances/example/secrets/PUBLICATION_API_KEY"
+PUBLICATION_API_PUBLIC_URL="https://data.example.org/publication/server_api/v2"
 PUBLICATION_API_URL="http://127.0.0.1:3100/publication/server_api/v2"
 RELEASES_RETAINED="10"
 SITES_ROOT="/var/lib/dedalo_sites/example/workspaces"

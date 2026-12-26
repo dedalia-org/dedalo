@@ -133,7 +133,7 @@ item envelope is:
 | Property | Meaning |
 | --- | --- |
 | **`id`** | A stable, **server-minted per-item identity** (integer). Unique within the component's items in this record, never recycled. It is the pairing key for [dataframes](../components/component_dataframe.md) and Time Machine, and the addressing key for client-driven edits. |
-| **`lang`** | `lg-xxx` (`lg-spa`, `lg-eng`, …) for translatable components, or `lg-nolan` (`DEDALO_DATA_NOLAN`) for non-language values. The flat array interleaves all languages. |
+| **`lang`** | `lg-xxx` (`lg-spa`, `lg-eng`, …) for translatable components, or `lg-nolan` for non-language values. The flat array interleaves all languages. |
 | **`value`** | The payload. A scalar string/number for the value-property components. Structural components (date, iri, geo, media) **flatten their payload fields directly onto the item** instead of using a `value` wrapper. Empty values are **deliberately preserved** (not pruned). |
 
 !!! note "Empty is not nothing"
@@ -298,12 +298,13 @@ on demand rather than stored separately.
 
 The client receives data inside **`datum.data`** (paired with `context`), as
 arrays of the same `{id, lang?, value|locator}` envelopes the server stores.
-Edits are sent back as a **`changed_data`** object processed by
-`update_data_value()` (called by `dd_core_api` on save):
+Edits are sent back as a **`changed_data`** object, applied by
+`saveComponentData()` (`src/core/section/record/save_component.ts`, called by
+the `save` action of `dd_core_api`):
 
 | Field | Meaning |
 | --- | --- |
-| `action` | `insert` · `update` · `remove` · `set_data` · `sort_data` · `sort_by_column` · `add_new_element` · `force_save` |
+| `action` | `insert` · `update` · `remove` · `clear` · `set_data` · `sort_data` · `sort_by_column` · `add_new_element` |
 | `id` | the stable item id targeted (`null` for `insert` → new id minted; `null` for `remove` → remove all) |
 | `value` | the payload: a single item object, an array for `set_data`, or `null` |
 
@@ -322,27 +323,27 @@ Edits are sent back as a **`changed_data`** object processed by
 { "action": "sort_data", "source_key": 0, "target_key": 2 }
 ```
 
-On save, `set_data` snapshots the prior state into `$db_data` (a JSON clone) so
-the diff against the new data drives **Time Machine** versioning.
-`get_time_machine_data_to_save()` merges the component's language slice with all
-its [dataframe](../components/component_dataframe.md) items under the main tipo
-(reverse-split on TM playback). Targeting by **`id`**, not array index, is what
+The save locks the record's row, applies the changes to the stored items and hands
+the result to the one record write (`src/core/section_record/record_write.ts`),
+which stores the column and appends the new state to the **Time Machine** in the
+same transaction. Targeting by **`id`**, not array index, is what
 makes these edits robust to reordering and pagination.
 
 ```mermaid
 flowchart LR
-    DB[("matrix row<br/>JSONB columns")] -->|get_component_data| RAW["raw value items<br/>[{id,lang,value|locator}]"]
-    RAW -->|get_value / atoms| VAL["resolved value (string)"]
-    RAW -->|get_subdatum| SUB["datum = {context, data}"]
+    DB[("matrix row<br/>JSONB columns")] -->|section read| RAW["raw value items<br/>[{id,lang,value|locator}]"]
+    RAW -->|resolveCellValue / atoms| VAL["resolved value (string)"]
+    RAW -->|data + context| SUB["datum = {context, data}"]
     SUB -->|JSON API| CLIENT["browser model"]
-    CLIENT -->|changed_data {action,id,value}| UDV["update_data_value()"]
-    UDV -->|set_data + id minting| DB
+    CLIENT -->|changed_data {action,id,value}| UDV["saveComponentData()"]
+    UDV -->|id minting + record write| DB
 ```
 
-**Diagram — the round trip.** Raw value items leave the typed columns; the atoms
-path resolves them for display; `get_subdatum` pairs them with structure context
-for the client; the client returns `changed_data` keyed by stable `id`;
-`update_data_value()` applies it, mints any missing ids, and writes back.
+**Diagram — the round trip.** Raw value items leave the typed columns;
+`resolveCellValue()` (`src/core/resolve/relation_list.ts`) resolves them to the text
+a grid or an export shows; the section read pairs them
+with structure context for the client; the client returns `changed_data` keyed by stable `id`;
+`saveComponentData()` applies it, mints any missing ids, and writes back.
 
 ---
 
@@ -355,14 +356,15 @@ everything else now builds on:
 - **One envelope for everything.** Every component, literal or relational, reads
   and writes the same `{id, lang?, value|locator}` array. No bespoke per-field
   shapes.
-- **`value` made explicit.** Value-bearing models declare themselves in
-  `$components_using_value_property`; relations carry locators. The shape is
-  discoverable from a registry, not guessed.
+- **`value` made explicit.** Literal models keep their payload under `value`;
+  relations carry locators. What a model is and stores is declared in its
+  descriptor (`src/core/components/component_<model>/descriptor.ts`), not guessed.
 - **Stable, server-minted ids.** Identity is decoupled from array position,
   which is what made [dataframes](../components/component_dataframe.md) and a
   reliable Time Machine possible.
-- **Column routing by registry.** `$column_map` resolves storage centrally;
-  adding a component does not touch the storage layer.
+- **Column routing by registry.** Each descriptor names its `column` and
+  `getColumnNameByModel()` (`src/core/ontology/resolver.ts`) resolves it; adding a
+  component does not touch the storage layer.
 - **Empties preserved.** Multivalue positions and dataframe attachments survive
   blank values.
 - **`data` (not `dato`).** v7 settled the vocabulary: raw `data`, resolved
@@ -391,7 +393,7 @@ server class, client model, examples, and a v7 consolidation note).
 | **[Media](media.md)** | `media` | media descriptor | `component_3d`, `component_av`, `component_image`, `component_pdf`, `component_svg` |
 | **[Relation (locator)](../locator.md)** | `relation` | `{section_tipo, section_id, type, from_component_tipo, lang?, id?}` | `component_select`, `component_portal`, `component_check_box`, `component_relation_*`, `component_dataframe`, `component_filter`, … |
 | **[Misc / direct object](misc.md)** | `misc` | direct `stdClass` | `component_json`, `component_security_access`, `component_info`, `component_inverse`, `component_filter_records` |
-| **[Meta (id counters)](misc.md#the-meta-column)** | `meta` | `{count: int}` per tipo | the id-minting machinery (`allocate_component_ids`) |
+| **[Meta (id counters)](misc.md#the-meta-column)** | `meta` | `{count: int}` per tipo | the id-minting machinery (`allocateComponentItemId()`) |
 | **[Section metadata](#2-the-matrix-typed-columns)** | `data` | section-level object (not keyed by tipo) | the `section` node |
 
 ---

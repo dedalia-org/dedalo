@@ -65,26 +65,32 @@
  * (session_store.ts createSessionAtEpoch; auth.ts mintLoginSession re-reads the account
  * and retries once on a moved epoch).
  *
- * A LONG-RUNNING BACKGROUND JOB IS THE SAME ANSWER WITH A LONGER WINDOW, and it is the
- * honest residual. A detached tool run (tool_propagate_component_data, the importers, a
- * diffusion job) carries the Principal it was launched with for its whole life; revoking
- * its owner mid-run does not stop it, and nothing in this seam pretends otherwise. What
- * DOES stop it is the cooperative cancel every backgroundRunnable action already honours
- * (`ctx.signal`, driven by dd_utils_api::stop_process from the processes panel). So the
- * operator procedure for a compromised account is TWO steps — deactivate the account,
- * then stop that account's running jobs — and it is written down here and in
- * `engineering/wire_contract/WC-2026-08-28-login-active-account.md` rather than left to
- * be discovered.
+ * A BACKGROUND JOB IS STOPPED (RDA-915, owner ruling 2026-12-24). It carries the Principal
+ * it was launched with for its whole life, so a bulk change of a revoked account went on
+ * with its authority. The revocation now stops EVERY queued or running job of the account
+ * through the jobs' own cooperative cancel: the job manager (media/jobs.ts stopJobsOfUser —
+ * tools, importers, transcodes, exports, maintenance), the publication queue
+ * (diffusion_bridge/account_runs.ts) and what a tool runs in a service of its own, the agent
+ * turns of the site builder (tools/account_work.ts → ToolServerModule.onAccountRevoked). A person's OWN password change does the same, although
+ * their acting session is kept, and a job that itself writes its owner's account stops too.
+ * What a job committed stays; it ends at its next checkpoint, not mid-write. A job running
+ * in ANOTHER process sharing the processes dir stops at that process's next beat (a minute).
+ * One thing is left (engineering/PRODUCTION.md §14): a request already past the boundary
+ * that submits its job AFTER the stop.
  *
  * Gates: test/unit/account_revocation_native.test.ts (transitions × survivals, the lane,
- * the order), test/unit/dd128_write_census_tripwire.test.ts (the REACH census: every
+ * the order), test/unit/revocation_activity_native.test.ts (one leg per job family), test/unit/dd128_write_census_tripwire.test.ts (the REACH census: every
  * record-write door either reaches this seam or carries an enumerated PENDING row).
  */
 
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { deferPostTransaction, registerCommitAction } from '../db/postgres.ts';
+import { cancelAccountRuns } from '../diffusion_bridge/account_runs.ts';
 import { reportDegraded } from '../errors/swallow.ts';
+import { emit } from '../log/emit.ts';
+import { mediaJobs } from '../media/jobs.ts';
+import { stopAccountToolWork } from '../tools/account_work.ts';
 import { currentPrincipal, currentRequestContext, currentSession } from './request_context.ts';
+import { accountRevocationSuppressedBy } from './revocation_scope.ts';
 import { endUserSessionsDetail } from './session_media.ts';
 import { bumpRevocationEpoch, deleteUserPasswordResets } from './session_store.ts';
 
@@ -142,40 +148,6 @@ export const ACCOUNT_TRANSITION_COMPONENTS: ReadonlySet<string> = new Set([
 	'dd244',
 ]);
 
-/**
- * Suppression scope for a write that is NOT an account transition.
- *
- * ONE caller exists and one must ever exist: the login-time password COST UPGRADE
- * (auth.ts rehashStoredPassword). It rewrites dd133 with the SAME plaintext the user
- * just proved they know, moments before — and on the login path, so without this scope
- * the upgrade would race `createSession` and destroy the session the login is in the
- * middle of issuing. That is a login that intermittently fails after a correct password.
- *
- * ALS, not a module flag: a flag would leak across concurrent requests in this
- * long-lived process (engineering/REQUEST_ISOLATION.md). The scope is read at SCHEDULE
- * time — inside the awaited save, where it is unambiguously in effect — and not only
- * when the queued action runs, so a commit-lane action draining at the edge of the scope
- * cannot escape it.
- */
-const revocationSuppression = new AsyncLocalStorage<string>();
-
-/**
- * The reason the ONE sanctioned caller runs under (auth.ts rehashStoredPassword). Named,
- * because root_password_guard.ts admits root's dd133 write under THIS scope only — a
- * second suppression scope, whatever its purpose, does not open root's password.
- */
-export const LOGIN_COST_UPGRADE_SCOPE = 'login password cost upgrade';
-
-/** Run `fn` with the revocation seam suppressed; `reason` is logged if it fires. */
-export function runWithoutAccountRevocation<T>(reason: string, fn: () => T): T {
-	return revocationSuppression.run(reason, fn);
-}
-
-/** The reason the current scope suppresses revocation, or undefined. */
-export function accountRevocationSuppressedBy(): string | undefined {
-	return revocationSuppression.getStore();
-}
-
 /** What one revocation actually took away — logged, and asserted by the gate. */
 export interface AccountRevocation {
 	userId: number;
@@ -183,6 +155,11 @@ export interface AccountRevocation {
 	sessions: number;
 	/** Pending password-reset rows deleted. */
 	resets: number;
+	/**
+	 * Background jobs of the account told to stop (RDA-915): settles once every job family
+	 * has answered, and never rejects — a family that threw sets `failed`.
+	 */
+	jobs: Promise<number>;
 	/** The token hash kept alive, when the actor revoked their own account. */
 	keptTokenHash: string | null;
 	/**
@@ -193,9 +170,10 @@ export interface AccountRevocation {
 	 */
 	failed: boolean;
 	/**
-	 * The Activity 'LOG OUT' row this revocation writes (auditRevocation) — absent when
-	 * nothing was taken, or the caller writes its own row (`callerAudits`). Awaitable
-	 * by a gate; the seam itself never waits on it.
+	 * Settles when the Activity 'LOG OUT' row of this revocation is written, or when it is
+	 * known that nothing was taken and there is none (auditRevocation). Absent when the
+	 * caller writes its own row (`callerAudits`) or no account was addressed. Awaitable by a
+	 * gate; the seam itself never waits on it.
 	 */
 	activity?: Promise<void>;
 }
@@ -241,14 +219,71 @@ export function revokeAccountAccess(
 		userId,
 		sessions: 0,
 		resets: 0,
+		jobs: NO_JOBS,
 		keptTokenHash: null,
 		failed: false,
 	};
+	// A non-integer id addresses no account. The seam is reached from write doors
+	// that receive `Number(request.sectionId)`, and the temporal / search-preset
+	// doors carry client sentinels that coerce to NaN — a NaN would go straight into
+	// a sqlite bind. Refuse it here rather than at every call site.
+	if (!Number.isInteger(userId)) return outcome;
+	if (accountRevocationSuppressedBy() !== undefined) return outcome;
 	if (executeAccountRevocation(userId, reason, options, outcome) === null) {
 		outcome.failed = true;
 	}
+	// AFTER the credentials, and whatever became of them: a session store that failed is
+	// no reason to let the account's jobs go on.
+	outcome.jobs = stopAccountJobs(userId, reason, outcome);
 	if (options.callerAudits !== true) scheduleRevocationAudit(reason, outcome, options);
 	return outcome;
+}
+
+/** The answer of a revocation that addressed no account. */
+const NO_JOBS: Promise<number> = Promise.resolve(0);
+
+/**
+ * Stop every background job of the account, one family after the other; the families are
+ * the stores a job can live in. The job manager answers in this same step; a publication
+ * run is cancelled in the database; a tool's own service is asked last, over its transport.
+ */
+async function stopAccountJobs(
+	userId: number,
+	reason: string,
+	outcome: AccountRevocation,
+): Promise<number> {
+	let stopped = 0;
+	for (const stop of [
+		() => mediaJobs.stopJobsOfUser(userId),
+		() => cancelAccountRuns(userId),
+		() => stopAccountToolWork(userId),
+	]) {
+		const count = await stopJobFamily(userId, stop);
+		if (count === null) outcome.failed = true;
+		stopped += count ?? 0;
+	}
+	if (stopped > 0) {
+		emit({
+			severity: 'warn',
+			subsystem: 'revocation',
+			event: 'account_jobs_stopped',
+			fields: { user_id: userId, jobs: stopped, reason },
+		});
+	}
+	return stopped;
+}
+
+/** How many jobs one store stopped; null when it could not be asked (reported). */
+async function stopJobFamily(
+	userId: number,
+	stop: () => number | Promise<number>,
+): Promise<number | null> {
+	try {
+		return await stop();
+	} catch (error) {
+		reportDegraded('revocation', 'account_jobs_stop_failed', error, { user_id: userId });
+		return null;
+	}
 }
 
 function executeAccountRevocation(
@@ -258,12 +293,6 @@ function executeAccountRevocation(
 	outcome: AccountRevocation,
 ): true | null {
 	try {
-		// A non-integer id addresses no account. The seam is reached from write doors
-		// that receive `Number(request.sectionId)`, and the temporal / search-preset
-		// doors carry client sentinels that coerce to NaN — a NaN would go straight into
-		// a sqlite bind. Refuse it here rather than at every call site.
-		if (!Number.isInteger(userId)) return true;
-		if (accountRevocationSuppressedBy() !== undefined) return true;
 		const keepTokenHash = resolveKeptTokenHash(userId, options);
 		// EPOCH FIRST (RCX-050): a login that read this account before now mints no
 		// session after this point (session_store.ts createSessionAtEpoch).
@@ -295,7 +324,6 @@ function scheduleRevocationAudit(
 	outcome: AccountRevocation,
 	options: RevokeOptions,
 ): void {
-	if (outcome.sessions === 0 && outcome.resets === 0 && !outcome.failed) return;
 	// Who and from where are read NOW, while the request scope is live.
 	const by = revocationActor(options);
 	const clientIp = currentRequestContext()?.clientIp;
@@ -320,6 +348,8 @@ async function auditRevocation(
 	by: number | null,
 	clientIp: string | undefined,
 ): Promise<void> {
+	const jobs = await outcome.jobs;
+	if (outcome.sessions + outcome.resets + jobs === 0 && !outcome.failed) return;
 	const { logActivity, hostFromClientIp } = await import('../api/handlers/activity_log.ts');
 	const { LOGIN_ACTIVITY_TIPO } = await import('./auth.ts');
 	await logActivity({
@@ -335,6 +365,7 @@ async function auditRevocation(
 			by,
 			sessions_ended: outcome.sessions,
 			resets_dropped: outcome.resets,
+			jobs_stopped: jobs,
 			acting_session_kept: outcome.keptTokenHash !== null,
 			failed: outcome.failed,
 		},

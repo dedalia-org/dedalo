@@ -22,7 +22,7 @@ There is no browser installer: a server on a box that is not installed refuses t
     The CLI, the interactive installer and an answers file all build the **same install plan**
     (`src/core/install/install_plan.ts`): the same defaults, the same list of
     `.env` keys, the same ordered steps. A given set of answers produces the same
-    `.env` (apart from the generated secret) through every front end — a gate
+    `.env` through every front end — a gate
     (`install_plan_parity_tripwire`) holds them to it. The defaults below are
     therefore THE defaults, not the CLI's.
 
@@ -180,7 +180,7 @@ give falls back to. It never changes the steps, and a flag you give always wins.
 | install folder (`--install-dir`) | — | `/home/ded_<i>` | — |
 | service user / group | — | `ded_<i>` / its own group | — |
 | database user | — (required) | the service user — its PEER role (no password at rest; `--db-mode create`) | `dedalo` |
-| database socket | — | `/var/run/postgresql` | — |
+| database socket | — | `/var/run/postgresql` with `--db-mode create`; none (TCP) with `existing` | — |
 | media root (`MEDIA_PATH`) | not written | `/srv/dedalo/<i>/dedalo/media` (the web root rule: the site's `root` is `/srv/dedalo/<i>`, so `/dedalo/media/…` is `MEDIA_PATH/…`; a production `MEDIA_PATH` must end in `/dedalo/media`) | `/srv/dedalo/media` |
 | backups | — | `<install folder>/backups` | the `backups` volume |
 | certificate (`--tls`) | `local_ca` (the development listener's) | `letsencrypt` | `letsencrypt` (`trial`: none) |
@@ -296,7 +296,10 @@ installer's own affordances.
    given, otherwise the default `<private dir>/media` (a legacy in-tree
    `<repo>/media` that already holds files is kept instead). It then provisions
    the media tree under that root. Writability is proven by writing and deleting a probe file, not by
-   reading permission bits — a network mount can lie about the bits.
+   reading permission bits — a network mount can lie about the bits. The media
+   root is also asked for a hard link, which Dédalo requires: when its file system
+   has none (exFAT, FAT, some network shares), the step prints a `warn` line with
+   the folder and what to do, and the install goes on.
 11. **`stage_ontologies`** — fetches (update server) or copies (built-in `oh`,
    `--ontology-source`) every chosen domain ontology file, dependencies first,
    into the staging directory, and verifies each one **before the database is
@@ -546,10 +549,12 @@ both. Each one is **mandatory** or **optional**.
   out dependencies on its own:
   `the ontology source declares no dependencies for 'tch' (an older ontology server) — 'tch' is installed alone; anything it references in other ontologies stays unresolved`.
   Name the ontologies it needs yourself (for example `--ontologies tch,tchi`),
-  or install them later from the update panel. The built-in `oh` of this release declares
-  none yet either, so a default install warns
-  `the built-in ontology.json declares no dependencies for 'oh' (a release that predates them) — …`
-  and installs `oh` alone.
+  or install them later from the update panel.
+
+The built-in `oh` of this release declares eight thesauri (`dc`, `on`, `ts`,
+`rolejob`, `rolepos`, `ds`, `roleusr` and `special`), so a default install adds
+them: ticked in the plan, and created empty. `--hierarchies none` does not leave
+them out; `--decline-dependencies` followed by their codes does.
 
 **After the import, the installer checks the references.** For every node of
 the installed ontologies it follows the parent, the model and the related nodes.
@@ -592,7 +597,7 @@ bun run scripts/install.ts --list-ontologies --no-update-servers
 ```
 
 ```json
-{"source":{"kind":"none"},"default":["oh"],"core":["dd","rsc","ontology","ontologytype","hierarchy","lg"],"entries":[{"tld":"oh","name":"Oral History | oh","typology_id":"8","typology_name":"Catalog","origin":"vendored","is_default":true,"note_key":"installation_ontology_note_oh","dependencies":null,"also_installs":[],"hierarchy_dependencies":[]}],"warnings":[],"errors":[]}
+{"source":{"kind":"none"},"default":["oh"],"core":["dd","rsc","ontology","ontologytype","hierarchy","lg"],"entries":[{"tld":"oh","name":"Oral History | oh","typology_id":8,"typology_name":"Catalog","origin":"vendored","is_default":true,"note_key":"installation_ontology_note_oh","dependencies":[{"tld":"dc","main":"hierarchy1","mandatory":true},{"tld":"on","main":"hierarchy1","mandatory":true},{"tld":"ts","main":"hierarchy1","mandatory":true},{"tld":"rolejob","main":"hierarchy1","mandatory":true},{"tld":"rolepos","main":"hierarchy1","mandatory":true},{"tld":"ds","main":"hierarchy1","mandatory":true},{"tld":"roleusr","main":"hierarchy1","mandatory":true},{"tld":"special","main":"hierarchy1","mandatory":true}],"also_installs":[],"hierarchy_dependencies":[{"tld":"dc","mandatory":true,"dependants":["oh"]},{"tld":"on","mandatory":true,"dependants":["oh"]},{"tld":"ts","mandatory":true,"dependants":["oh"]},{"tld":"rolejob","mandatory":true,"dependants":["oh"]},{"tld":"rolepos","mandatory":true,"dependants":["oh"]},{"tld":"ds","mandatory":true,"dependants":["oh"]},{"tld":"roleusr","mandatory":true,"dependants":["oh"]},{"tld":"special","mandatory":true,"dependants":["oh"]}]}],"warnings":[],"errors":[]}
 ```
 
 Each entry carries its `origin` (`vendored`, `local` or `server`), its declared
@@ -1008,6 +1013,8 @@ It is refused, before anything is written, when:
 
 - the envelope is wrong — `answers file: schema must be dedalo.install.answers/1`;
 - a key is unknown — `answers file: unknown key 'x'` (a typo is never ignored);
+- a switch is not a JSON boolean — `answers file: 'diffusion' must be true or false
+  (a JSON boolean, without quotes)`;
 - a key is a **secret** (`db_password`, `mysql_password`, `smtp_pass`) —
   `answers file: '<key>' is a secret and is not accepted in a file — use
   DEDALO_INSTALL_* or --secrets-stdin`. Answer files get copied, mailed and
@@ -1079,7 +1086,7 @@ come from flags, an answers file or the interactive screens:
 | `db_port`; `mysql_port` (with `--diffusion`); `smtp_port` (with `--mailer`) | an integer 1–65535 | `db_port '<v>' must be an integer 1-65535` |
 | database and MariaDB host, name, user | no leading `-`, no control character | `db_database: looks like a command-line option` |
 | `db_socket` | an absolute directory | `db_socket: …` |
-| `media_path`, `unix_socket`, `mysql_socket` (with `--diffusion`) | absolute, when given | `media_path must be an absolute path` |
+| `media_path`, `unix_socket`, `mysql_socket` (with `--diffusion`) | when given, a normalized absolute path of two levels or more, plain segments (letters, digits, `.`, `_`, `-`; no space, no trailing `/`): a volume whose name has a space, or one mounted at `/media1`, needs a folder of its own whose path has that shape | `media_path must be an absolute path`, `media_path '<v>' must be a normalized absolute path of at least two levels …` |
 | `smtp_host` (with `--mailer`) | present | `mailer requires smtp_host` |
 | `smtp_secure` (with `--mailer`) | `tls`, `ssl` or `none` | `smtp_secure must be tls\|ssl\|none` |
 | `mysql_username` (with `--diffusion`) | present (the database the connection check opens has a default: `web_dedalo`, `web_<instance>` on production; each publication names its own target database) | `diffusion requires mysql_username` |
@@ -1399,7 +1406,9 @@ instance record exists, the engine refuses a sealed private directory, and
   `--abort` undoes only the host steps after `host_engine` — the units' start,
   SELinux, the watchdog, the site, the certificate, the backup timer — and keeps
   the instance, its user, database and code; `--resume` puts the undone steps
-  back, and a second `--abort` says *nothing was undone*. Before it served, even
+  back, and a second `--abort` says *nothing was undone*. After a
+  `--refresh-units`, run the `--resume` with the release that verb ran from: the
+  steps are held to what it rendered. Before it served, even
   after the engine completed, `--abort` undoes everything this install created,
   its database included. A served instance is removed by hand:
   [Removing an instance](multi_instance.md#removing-an-instance).
@@ -1584,7 +1593,9 @@ address of the `.sha256` file (see [Get Dédalo](index.md#get-dedalo); there is
 no "confirm on the terminal" instead); Bun at the release's pin, its zip checked against the release's
 committed `.bun-sha256` and Bun's own `SHASUMS256.txt` (both must agree), cached
 and re-hashed on every reuse (`--offline-bun <zip>` brings it instead of a
-download — given empty, it is refused, never replaced by a download); the
+download — given empty, it is refused, never replaced by a download; every
+download is bounded: 30 seconds to connect, then 2 hours for a release archive and
+30 minutes for Bun, and one that breaks off is never kept); the
 installer's dependencies — `bun install --frozen-lockfile --production` on
 every run, so a `node_modules` that an interrupted install left half-filled is
 completed and a whole one is left as it is (Bun checks it against the lockfile;
@@ -1595,7 +1606,11 @@ itself: an unsupported kernel or CPU, a musl libc, a release whose sha256 does
 not match, or a Bun zip that does not match the release's hash table.
 
 The bootstrap's cache is `/var/lib/dedalo-install` when run as root, otherwise
-`${XDG_CACHE_HOME:-~/.cache}/dedalo-install`. Production needs root.
+`${XDG_CACHE_HOME:-~/.cache}/dedalo-install`. Production needs root. Each run
+extracts the release and unpacks Bun into directories of its own there, so a second
+run — another instance of the same release, or a `--plan` — never disturbs an
+installer that is still running; a later run removes what ended runs left, except a
+release tree that a Docker or trial install was made from.
 
 Under `sudo` the bootstrap keeps root out of your files:
 
@@ -1610,8 +1625,9 @@ Under `sudo` the bootstrap keeps root out of your files:
   when they are set — `LANG`, `LC_ALL`, `NO_COLOR`, `FORCE_COLOR`, the proxy
   variables (`http_proxy`, `https_proxy`, `no_proxy` and their upper-case
   forms) and a CA bundle (`SSL_CERT_FILE`, `SSL_CERT_DIR`,
-  `NODE_EXTRA_CA_CERTS`). Anything else the registry needs belongs in the
-  owner's own Bun configuration.
+  `NODE_EXTRA_CA_CERTS`). Their values never appear on a command line, so a password
+  in a proxy URL is not shown to the host's other accounts. Anything else the
+  registry needs belongs in the owner's own Bun configuration.
 - In root's own tree (a staged `--release`), Bun's package cache goes to
   `/var/lib/dedalo-install/bun-install-cache`, never `/root/.bun`.
 
@@ -1639,10 +1655,9 @@ owns are these:
 | Database | `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_PORT`, `DB_SOCKET` |
 | Entity / locale | `ENTITY`, `DEDALO_ENTITY_LABEL`, `DEDALO_TIMEZONE`, `DEDALO_LOCALE` |
 | Languages | `DEDALO_APPLICATION_LANGS`, `DEDALO_PROJECTS_DEFAULT_LANGS`, `DEDALO_APPLICATION_LANGS_DEFAULT`, `DEDALO_DATA_LANG_DEFAULT`, `DEDALO_APPLICATION_LANG`, `DEDALO_DATA_LANG`, `DEDALO_STRUCTURE_LANG` |
-| Secret | one generated secret, printed once |
-| Update servers | `ONTOLOGY_SERVERS`, `CODE_SERVERS` — the official master by default, `[]` with `--no-update-servers` |
+| Update servers | `ONTOLOGY_SERVERS`, `CODE_SERVERS` — the official master by default, `[]` with `--no-update-servers`; `DEDALO_GEOIP_AUTO_UPDATE` — `false` with `--no-update-servers` (no request to other servers), otherwise written only to undo that `false` |
 | Ontologies | `ACTIVE_ONTOLOGY_TLDS` — the core, the chosen domain ontologies and the ontologies they declare (minus declined optional ones), in install order; rewritten on every run |
-| Serving / media *(each only when it has a value: on production, docker and trial the [route defaults](#route-defaults) give `MEDIA_PATH` and `SERVER_UNIX_SOCKET` one; on developer only `--media-path` / `--socket` do)* | `MEDIA_PATH`, `SERVER_UNIX_SOCKET`, `DEDALO_MEDIA_ACCESS_MODE`, `DEDALO_PG_BIN_PATH`, `DEDALO_BACKUP_DIR` (production: `<backup dir>/db`, the directory the backup units write) |
+| Serving / media *(each only when it has a value: on production, docker and trial the [route defaults](#route-defaults) give `MEDIA_PATH` and `SERVER_UNIX_SOCKET` one; on developer `SERVER_UNIX_SOCKET` always has one, and a socket the file already names is kept, while `MEDIA_PATH` needs `--media-path`)* | `MEDIA_PATH`, `SERVER_UNIX_SOCKET`, `DEDALO_MEDIA_ACCESS_MODE`, `DEDALO_PG_BIN_PATH`, `DEDALO_BACKUP_DIR` (production: `<backup dir>/db`, the directory the backup units write) |
 | Diffusion *(only with `--diffusion`)* | `DEDALO_DIFFUSION_NATIVE`, `DEDALO_DIFFUSION_DB_*` |
 | Outbound email *(only with `--mailer`, or the installer's optional *Mail* screen)* | `DEDALO_SMTP_HOST`, `DEDALO_SMTP_PORT`, `DEDALO_SMTP_SECURE`, `DEDALO_SMTP_USER`, `DEDALO_SMTP_PASS`, `DEDALO_SMTP_FROM`, `DEDALO_SMTP_FROM_NAME` |
 | Public address *(only when a host is given or derived — see [The public address](#the-public-address))* | `DEDALO_HOST`, `DEDALO_PROTOCOL` |
@@ -1663,17 +1678,20 @@ the [code update panel](../administration/updates/updating_code.md) looks for re
 update-server question) writes both as `[]` — an air-gapped install that is never
 offered an update. To change your mind later, replace the `[]` values of
 `ONTOLOGY_SERVERS` and `CODE_SERVERS` in `.env` with a server list, then restart
-the server: the list, and the browser's `connect-src` that lets the update panels
-reach a master, are built at boot.
+the server, which reads the list at boot.
 
 The server makes one other request to the internet on its own: on its first
-start, and monthly after that, it downloads the free DB-IP country database
+start, and again when its copy is more than 30 days old (it checks at start and once a
+day), it downloads the free DB-IP country database
 (`https://download.db-ip.com`) into `<private>/geoip/`, which the Activity
 section uses to show a country flag beside an IP address. Offline, it starts
 anyway and shows no flags. The air-gapped answer also writes
 `DEDALO_GEOIP_AUTO_UPDATE=false`, so an air-gapped install never tries (a later run that answers the official servers over that `.env` writes it back to `true`); to have
-flags there, copy a `dbip-country-lite-*.mmdb` file into `<private>/geoip/`
-yourself ([`DEDALO_GEOIP_*`](../administration/configuration/config.md#enable-local-ip-to-country-resolution)). With the
+flags there, copy the database to `<private>/geoip/dbip-country-lite.mmdb`
+yourself, under exactly that name (the published file carries its month: rename
+it). When you replace an earlier copy, delete
+`dbip-country-lite.mmdb.sha256` beside it, or the server sets your file aside as
+damaged. Then restart the server ([`DEDALO_GEOIP_*`](../administration/configuration/config.md#enable-local-ip-to-country-resolution)). With the
 official servers, set `DEDALO_GEOIP_AUTO_UPDATE=false` yourself to make no
 download.
 

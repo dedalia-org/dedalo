@@ -44,6 +44,7 @@
  */
 
 import { sql } from '../src/core/db/postgres.ts';
+import { registerCliWriteHooks } from './lib/cli_write_hooks.ts';
 
 const ONTOLOGY_SECTION = 'numisdata0';
 const TOOL_NAME = 'tool_numisdata_epigraphy';
@@ -329,6 +330,7 @@ if (!execute) {
 await Bun.write(preImagePath, JSON.stringify(preImage, null, '\t'));
 console.log(`pre-image written: ${preImagePath}`);
 
+await registerCliWriteHooks();
 const { saveComponentData } = await import('../src/core/section/record/save_component.ts');
 const { setRecordsInDdOntology } = await import('../src/core/ontology/ontology_write.ts');
 

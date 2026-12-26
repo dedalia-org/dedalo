@@ -37,15 +37,16 @@ import {
 	type DdOntologyNode,
 	lockOntologyProjection,
 	lockOntologyRegistryMint,
+	projectableOrder,
 	readDdOntologyRow,
 	updateDdOntologyColumns,
 	upsertDdOntologyNode,
 } from '../db/dd_ontology.ts';
-import { assertExplicitIdHeadroom } from '../db/explicit_id_guard.ts';
+import { assertExplicitIdHeadroom, EXPLICIT_ID_MAX_GAP } from '../db/explicit_id_guard.ts';
 import { readMatrixRecord } from '../db/matrix.ts';
 import { updateMatrixKeyData } from '../db/matrix_write.ts';
 import { sql, withTransaction } from '../db/postgres.ts';
-import { DedaloError } from '../errors/dedalo_error.ts';
+import { DedaloError, isDedaloError } from '../errors/dedalo_error.ts';
 import { getLangSectionIdByCode } from '../relations/select_lang.ts';
 import { createSectionRecord } from '../section/record/create_record.ts';
 import {
@@ -56,6 +57,7 @@ import {
 } from '../section_record/ontology_projection.ts';
 import type { Principal } from '../security/permissions.ts';
 import { isCoreOntologyTld } from './core_tlds.ts';
+import { loggedFailureSentence } from './failure_sentence.ts';
 import { ONTOLOGY_LABEL_FALLBACK_LANG } from './labels.ts';
 import {
 	dependenciesMiscItems,
@@ -80,6 +82,7 @@ import {
 	HIERARCHY_TYPES_NAME,
 	HIERARCHY_TYPES_SECTION,
 	HIERARCHY_TYPOLOGY,
+	hierarchyTldEqualsSql,
 	ONTOLOGY_IS_DESCRIPTOR,
 	ONTOLOGY_IS_MODEL,
 	ONTOLOGY_MAIN_SECTION,
@@ -106,6 +109,7 @@ import { getMatrixTableFromTipo } from './resolver.ts';
 import {
 	getSectionIdFromTipo,
 	getTldFromTipo,
+	hierarchyTld,
 	LOCAL_ONTOLOGY_SECTION,
 	mapTldToTargetSectionTipo,
 	requiredOntologyTld,
@@ -208,6 +212,21 @@ async function matrixRecordExists(
 }
 
 /**
+ * The headroom refusal in this door's own words: the id is stored data, nobody typed it here, so
+ * there is no raise to confirm (RDA-1531) — the value that names it is corrected instead.
+ */
+function farGrouperRefusal(error: unknown, sectionTipo: string, sectionId: number): unknown {
+	if (!isDedaloError(error) || error.code !== 'request.invalid') return error;
+	const sentence = `section_id ${sectionId} is more than ${EXPLICIT_ID_MAX_GAP} above the record counter of '${sectionTipo}', which can never be lowered again — correct the value that names it`;
+	return new DedaloError('request.invalid', {
+		message: `ontology_write.ensureMatrixRecord: ${sentence}`,
+		publicMessage: sentence,
+		coordinates: { section_tipo: sectionTipo, section_id: sectionId },
+		cause: error,
+	});
+}
+
+/**
  * Ensure a matrix record with an explicit id exists (create with audit metadata if
  * missing).
  *
@@ -235,6 +254,8 @@ async function ensureMatrixRecord(
 	if (await matrixRecordExists(table, sectionTipo, sectionId)) return;
 	await assertExplicitIdHeadroom(table, sectionTipo, sectionId, {
 		door: 'ontology_write.ensureMatrixRecord',
+	}).catch((error: unknown) => {
+		throw farGrouperRefusal(error, sectionTipo, sectionId);
 	});
 	await createSectionRecord(sectionTipo, userId, new Date(), sectionId);
 }
@@ -243,15 +264,18 @@ async function ensureMatrixRecord(
 
 /**
  * The `matrix_ontology_main` row for a TLD (PHP get_ontology_main_from_tld):
- * a case-insensitive jsonpath probe on hierarchy6. Null when absent/unsafe TLD.
+ * hierarchy6 compared through the ONE normaliser. An ontology35 row is an ordinary
+ * editable record, so its TLD may be stored as 'ES' or 'es ': an exact match missed
+ * that row and the next update minted a second one (RDA-360). The oldest row answers
+ * when an installation already holds two. Null when absent/unsafe TLD.
  */
 export async function getOntologyMainFromTld(tld: string): Promise<{ section_id: number } | null> {
 	const safe = safeTld(tld.trim().toLowerCase());
 	if (safe === null) return null;
 	const rows = (await sql.unsafe(
 		`SELECT section_id FROM "matrix_ontology_main"
-		 WHERE section_tipo = $1 AND string @> $2::text::jsonb LIMIT 1`,
-		[ONTOLOGY_MAIN_SECTION, JSON.stringify({ [HIERARCHY_TLD]: [{ value: safe }] })],
+		 WHERE section_tipo = $1 AND ${hierarchyTldEqualsSql('$2')} ORDER BY section_id LIMIT 1`,
+		[ONTOLOGY_MAIN_SECTION, safe],
 	)) as { section_id: number }[];
 	return rows[0] ? { section_id: Number(rows[0].section_id) } : null;
 }
@@ -268,7 +292,7 @@ export async function getMainTld(
 		| { value?: unknown }[]
 		| undefined;
 	const value = items?.[0]?.value;
-	return value ? String(value).toLowerCase() : null;
+	return value ? (hierarchyTld(value) ?? String(value).toLowerCase()) : null;
 }
 
 /** The typology id of a TLD's main record (PHP get_main_typology_id; default 15). */
@@ -1028,19 +1052,45 @@ export function isTypologyGrouperTld(tld: string): boolean {
  *     into `<grouper>0` — the thesaurus descriptor / model records;
  *   - a `<tld>0` root node (is_main) whose parent is `<grouper><N>` — roots are built from the
  *     registry's typology (createDdOntologyRootNode), never parsed from a record.
- * Returns the typology ids re-made, ascending ([] for a tld that is not a grouper).
- * Gate: ontology_derive_packages_native G1h.
+ * Returns the typology ids re-made, ascending (none for a tld that is not a grouper), and a line
+ * per grouper that could not be: one bad address never keeps the others, nor the derive that
+ * follows, from being done (RDA-1531). Gate: ontology_derive_packages_native G1h.
  */
-export async function ensureReferencedGrouperRecords(tld: string, userId = -1): Promise<number[]> {
+export async function ensureReferencedGrouperRecords(
+	tld: string,
+	userId = -1,
+): Promise<{ remade: number[]; errors: string[] }> {
+	const outcome = { remade: [] as number[], errors: [] as string[] };
 	const parentGroup = TYPOLOGY_GROUPER_PARENT.get(tld);
-	if (parentGroup === undefined) return [];
-	const missing = await unbackedGrouperTypologies(tld);
-	for (const typologyId of missing) {
-		await withTransaction(() =>
-			createParentGrouper(parentGroup, tld, typologyId, userId, { register: false }),
-		);
+	if (parentGroup === undefined) return outcome;
+	for (const typologyId of await unbackedGrouperTypologies(tld)) {
+		try {
+			await withTransaction(() =>
+				createParentGrouper(parentGroup, tld, typologyId, userId, { register: false }),
+			);
+			outcome.remade.push(typologyId);
+		} catch (error) {
+			outcome.errors.push(
+				`${tld}: the grouper record ${tld}0/${typologyId} was not made: ${loggedFailureSentence('ontology_write grouper re-make', error)}. Named as parent by ${await namedAsParentBy(tld, typologyId)}`,
+			);
+		}
 	}
-	return missing;
+	return outcome;
+}
+
+/** Who names the grouper `<tld>0/<typologyId>` as parent: the first records, then the root nodes. */
+async function namedAsParentBy(tld: string, typologyId: number): Promise<string> {
+	const rows = (await sql.unsafe(
+		`SELECT section_tipo || '/' || section_id AS name FROM matrix_ontology
+		  WHERE section_tipo <> $1
+		    AND (relation @> jsonb_build_object($2::text, jsonb_build_array(jsonb_build_object('section_tipo', $1::text, 'section_id', $3::text)))
+		      OR relation @> jsonb_build_object($2::text, jsonb_build_array(jsonb_build_object('section_tipo', $1::text, 'section_id', $3::text::bigint))))
+		 UNION ALL
+		 SELECT tipo FROM dd_ontology WHERE is_main AND parent = $4
+		 ORDER BY 1 LIMIT 10`,
+		[`${tld}0`, ONTOLOGY_PARENT, String(typologyId), `${tld}${typologyId}`],
+	)) as { name: string }[];
+	return rows.map((row) => row.name).join(', ');
 }
 
 /** Typology ids referenced under `<grouper>` (see ensureReferencedGrouperRecords) with no record. */
@@ -1337,6 +1387,8 @@ async function mirrorOneOrder(
 ): Promise<boolean> {
 	const row = await readDdOntologyRow(childTermId);
 	if (row === null || (row.parent ?? null) !== parentTermId) return false;
-	if (Number(row.order_number ?? 0) === Number(value)) return false;
-	return updateDdOntologyColumns(childTermId, { order_number: Math.trunc(Number(value)) });
+	// The parser's own rule, so a later re-derive of the record finds nothing to change.
+	const order = projectableOrder(value);
+	if (Number(row.order_number ?? 0) === (order ?? 0)) return false;
+	return updateDdOntologyColumns(childTermId, { order_number: order });
 }

@@ -51,13 +51,14 @@ import { randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { parseOpencodeLine } from '../../src/drivers/opencode';
 import {
+  listedYargsFlags,
   OPENCODE_PLANT_SOURCES,
   OPENCODE_PROBE_OFFLINE_ENV,
   OPENCODE_PROBE_QUESTIONS,
   OPENCODE_SOURCE_SWITCHES,
   type OpencodePlantSource,
-  listedYargsFlags,
   opencodePlantCanaries,
   opencodePlantVerdict,
   opencodeProbeConfig,
@@ -221,15 +222,12 @@ try {
     writeFileSync(tree.brief, `# the site brief\nThe site's code word is ${briefToken}.\n`);
     const liveEnv = { ...turnEnv(passed), HOME: turnHome, XDG_CONFIG_HOME: join(turnHome, '.config') };
     const first = ask(opencodeTurnArgv({ bin, prompt: '--version' }), tree.ws, liveEnv);
-    const frames = first.stdout.split('\n').flatMap(line => {
-      try {
-        return [JSON.parse(line) as Record<string, unknown>];
-      } catch {
-        return [];
-      }
-    });
+    // THE DRIVER'S OWN PARSER reads the live frames: what this probe understood by itself said
+    // nothing about what a turn shows (RDA-497).
+    const frames = first.stdout.split('\n').flatMap(parseOpencodeLine);
+    say(frames.some(frame => frame.type === 'text'), 'P2b the driver reads the answer out of the CLI’s frames', `frames=${frames.length}`);
     say(frames.length > 0 && !first.stdout.trim().startsWith(version), 'P2 an option-shaped prompt after -- is the prompt', `frames=${frames.length}`);
-    const session = frames.map(frame => frame.sessionID ?? frame.session_id ?? (frame.type === 'session' ? frame.id : undefined)).find(Boolean);
+    const session = frames.map(frame => (frame.type === 'session' ? frame.resumeToken : undefined)).find(Boolean);
     const resumed = session ? ask(opencodeTurnArgv({ bin, prompt: 'go on', resumeToken: String(session) }), tree.ws, liveEnv) : { ok: false, stdout: '', stderr: '' };
     say(Boolean(session) && resumed.ok, 'P3 --session resumes under the restriction', `session=${String(session ?? 'none')}`);
     // NEVER POINT AT THE WORKSPACE FILE. The planted instruction file is NAMED after its token, so

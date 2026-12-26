@@ -46,6 +46,8 @@ import { countActivityRows, sweepActivityRows } from '../helpers/activity_rows.t
 
 const SECTION = 'zztclu1';
 const TEXT = 'zztclu2';
+/** A component_alias of TEXT: its data is TEXT's. */
+const ALIAS = 'zztclu3';
 const TABLE = 'matrix_test';
 const USER_ID = -1;
 
@@ -55,6 +57,7 @@ const SITUATION = situation({
 	nodes: [
 		{ tipo: SECTION, model: 'section', parent: 'dd14' },
 		{ tipo: TEXT, model: 'component_text_area', parent: SECTION, is_translatable: true },
+		{ tipo: ALIAS, model: 'component_alias', parent: SECTION, properties: { alias_of: TEXT } },
 	],
 });
 
@@ -99,7 +102,7 @@ async function tmCount(sectionId: number): Promise<number> {
 const itemValue = (items: Item[] | null, id: number): string | undefined =>
 	items?.find((item) => item.id === id)?.value;
 
-async function drive(sectionId: number): Promise<ToolResponse> {
+async function drive(sectionId: number, componentTipo = TEXT): Promise<ToolResponse> {
 	const loaded = await getLoadedTool('tool_tc');
 	const action = loaded?.module.apiActions.change_all_timecodes;
 	if (action === undefined) throw new Error('tool_tc.change_all_timecodes is not registered');
@@ -108,7 +111,7 @@ async function drive(sectionId: number): Promise<ToolResponse> {
 		userId: USER_ID,
 		background: false,
 		options: {
-			component_tipo: TEXT,
+			component_tipo: componentTipo,
 			section_tipo: SECTION,
 			section_id: sectionId,
 			lang: 'lg-spa',
@@ -267,5 +270,14 @@ describe('RCD-40 — tool_tc rewrites the slice from the row as it stands under 
 		const items = await storedItems(id);
 		expect(itemValue(items, 1)).toBe('EN edited');
 		expect(itemValue(items, 2)).toBe('ES-A [TC_00:01:05.000_TC]');
+	}, 30_000);
+
+	test('L6 a component_alias offsets the text it stands for (RDA-085; was: ok, changed 0)', async () => {
+		const id = await seededRecord();
+		const response = await drive(id, ALIAS);
+		expect((response as { data?: { changed?: number } }).data?.changed).toBe(2);
+		const items = await storedItems(id);
+		expect(itemValue(items, 2)).toBe('ES-A [TC_00:01:05.000_TC]');
+		expect(itemValue(items, 1)).toBe('EN [TC_00:00:10.000_TC]');
 	}, 30_000);
 });

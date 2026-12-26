@@ -9,10 +9,10 @@
  */
 
 import { config } from '../config';
-import type { AgentDriver, DriverId, DriverInfo } from './types';
 import { claudeCodeDriver } from './claude_code';
 import { opencodeDriver } from './opencode';
 import { piDriver } from './pi';
+import type { AgentDriver, DriverId, DriverInfo } from './types';
 
 const DRIVERS: Record<DriverId, AgentDriver> = {
   claude_code: claudeCodeDriver,

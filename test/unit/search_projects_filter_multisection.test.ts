@@ -41,6 +41,8 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { sql as db } from '../../src/core/db/postgres.ts';
 import { getComponentFilterTipo } from '../../src/core/ontology/resolver.ts';
+import { searchStatementText } from '../../src/core/search/search_statement.ts';
+import { buildSearchSql as buildSearchStatement } from '../../src/core/search/sql_assembler.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import {
 	ACL_NON_ADMIN_USER_ID,
@@ -58,6 +60,7 @@ const GATED_A_FILTER = 'test6107';
 const GATED_B = 'testmint1'; // filter tipo testmint1013
 const GATED_B_FILTER = 'testmint1013';
 const UNGATED = 'test6369';
+const UNGATED_B = 'test6370';
 
 /** The seed's VIRTUAL image section and the real section whose filter gates it. */
 const VIRTUAL_SECTION = seed('rsc', 170);
@@ -145,6 +148,23 @@ describe('multi-section projects filter (non-admin, per-section ACL)', () => {
 			principal: NON_ADMIN,
 		});
 		expect(params).toContain(projectsParam(GATED_A_FILTER));
+	});
+
+	test('EXECUTED: several UNGATED sections answer rows and count (RDA-585)', async () => {
+		expect(dbReady).toBe(true);
+		// Two sections of a non-exempt table with no component_filter: nothing is
+		// restricted, so nothing may stay bound either.
+		expect(await getComponentFilterTipo(UNGATED_B)).toBeNull();
+		for (const full_count of [false, true]) {
+			const statement = searchStatementText(
+				await buildSearchStatement(
+					{ section_tipo: [UNGATED, UNGATED_B], limit: 10, full_count } as never,
+					{ principal: NON_ADMIN, idsOnly: true },
+				),
+			);
+			const rows = await db.unsafe(statement.sql, [...statement.params] as never);
+			expect(Array.isArray(rows)).toBe(true);
+		}
 	});
 
 	test('global admin bypasses the filter entirely', async () => {

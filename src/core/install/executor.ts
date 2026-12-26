@@ -60,8 +60,7 @@ import { existsSync, readdirSync, rmdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { processEnvValue } from '../../config/env.ts';
 import { isDedaloError } from '../errors/index.ts';
-import { DirectoryBarrier, removeFileDurably } from '../files/durable.ts';
-import { emit as logEvent } from '../log/emit.ts';
+import { removeFileDurably } from '../files/durable.ts';
 import { divertRetiredPropertyNotices } from '../ontology/retired_property_notice.ts';
 import { getServerState } from '../resolve/server_state.ts';
 import { DEDALO_DATA_VERSION, formatVersion } from '../update/version.ts';
@@ -80,7 +79,7 @@ import { engineRecordSentence, recordDatabase, SEALED_PRIVATE_DIR } from './inst
 import type { OntologyCatalog } from './ontology_choice.ts';
 import { devTlsDir, installPrivateDir } from './paths.ts';
 import { trackPsqlChildren } from './pg_exec.ts';
-import { refuseInstall } from './refuse.ts';
+import { refuseInstall, runFailureSentence } from './refuse.ts';
 import type { RunIo } from './run_events.ts';
 import {
 	acquireRunLock,
@@ -952,10 +951,12 @@ async function abortRun(ctx: RunContext): Promise<void> {
 	state.outcome = 'aborted';
 	// The record's removal IS the reported "aborted": made power-cut durable before it is
 	// reported, or a cut brings back a plan + state that resume would take for a live run.
-	const barrier = new DirectoryBarrier();
-	removeFileDurably(join(installRunDir(), PLAN_FILE), barrier);
-	removeFileDurably(join(installRunDir(), STATE_FILE), barrier);
-	barrier.flush();
+	// The STATE goes first, its absence durable before the plan is touched: a cut between
+	// the two then leaves a plan alone, which blocks nothing (assertNoRecord reads the
+	// state; a fresh run rewrites the plan). The other way round, a state without a plan
+	// is a record that a fresh run, --resume and --abort all refuse (RDA-685).
+	removeFileDurably(join(installRunDir(), STATE_FILE));
+	removeFileDurably(join(installRunDir(), PLAN_FILE));
 	ctx.state = null;
 }
 
@@ -1047,16 +1048,9 @@ function hintFor(ctx: RunContext): string[] {
 	return resumeHint(plan, state, secretsNeeded(plan, state));
 }
 
-/**
- * The operator's sentence for a run that threw: a refusal's AUTHORED sentence (every
- * `refuseInstall` / `hostRefuse` carries one), else its registered one; an unexpected
- * fault is LOGGED whole (the run's sink redacts it to stderr) and the outcome — screen
- * line, state file, transcript — says where it is, never what it said (P2-23).
- */
+/** The operator's sentence for a run that threw (refuse.ts runFailureSentence: the ONE rule). */
 function failureMessage(error: unknown): string {
-	if (isDedaloError(error)) return error.publicMessage ?? `${error.spec.message} (${error.code})`;
-	logEvent({ severity: 'error', subsystem: 'install', event: 'run.failed', error });
-	return 'the run stopped on an unexpected error — the full error is on stderr';
+	return runFailureSentence(error, 'run.failed', 'the run stopped on an unexpected error');
 }
 
 /** The outcome of a run that threw. */

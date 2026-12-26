@@ -67,7 +67,7 @@
 	import {ui} from '../../../core/common/js/ui.js'
 	// the tool's own shared render helpers: ONE decline renderer for the whole
 	// tool (the codes overlap) and ONE record-title resolver.
-	import {render_decline, record_title} from './render_tool_identify.js'
+	import {render_decline, record_title, run_alone} from './render_tool_identify.js'
 	// lock_flow_controls: a run freezes the WHOLE promote block, not two buttons
 	// (see its header — the review button detaches the node the outcomes are
 	// written into, and the promote toggle closes the form under a live run).
@@ -138,7 +138,7 @@ export const build_clusters_panel = function(self, container) {
 
 	button_cluster.addEventListener('click', function(e) {
 		e.stopPropagation()
-		run_clusters(self, nodes).catch(error => console.error(error))
+		run_alone(button_cluster, () => run_clusters(self, nodes))
 	})
 
 
@@ -206,6 +206,12 @@ const run_clusters = async function(self, nodes) {
 					const members = Array.isArray(clusters[i].members) ? clusters[i].members : []
 					for (let j = 0; j < members.length; j++) {
 						add(members[j])
+					}
+					// the terms the members share, named in the consensus list
+					const consensus = Array.isArray(clusters[i].consensus) ? clusters[i].consensus : []
+					for (let j = 0; j < consensus.length; j++) {
+						const shared = Array.isArray(consensus[j].locators) ? consensus[j].locators : []
+						shared.forEach(add)
 					}
 				}
 				const singletons = Array.isArray(report.singletons) ? report.singletons : []
@@ -369,8 +375,11 @@ const render_clusters = function(self, report, promotion) {
 		ui.create_dom_element({
 			element_type	: 'div',
 			class_name		: 'identify_notice decline',
-			text_content	: self.get_tool_label('identify_no_clusters')
-				|| 'Nothing grouped: no two records in this batch were similar enough to link.',
+			text_content	: report.records_considered<2
+				? (self.get_tool_label('identify_cluster_too_few')
+					|| 'There was nothing to compare: a group needs at least two records, and your current filter holds fewer.')
+				: (self.get_tool_label('identify_no_clusters')
+					|| 'Nothing grouped: no two records in this batch were similar enough to link.'),
 			parent			: node
 		})
 	}
@@ -540,7 +549,9 @@ const render_cluster = function(self, cluster, promotion) {
 					ui.create_dom_element({
 						element_type	: 'span',
 						class_name		: 'identify_consensus_value',
-						text_content	: entry.value,
+						text_content	: Array.isArray(entry.locators)
+							? entry.locators.map(el => record_title(self, el)).join(', ')
+							: entry.value,
 						parent			: row
 					})
 				}

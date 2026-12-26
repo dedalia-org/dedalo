@@ -111,6 +111,10 @@ describe.if(hasPhpCredentials())(
 						// column — its WC entry): the per-column references checkbox
 						'value_with_references',
 						'references_not_in_raw',
+						// 2026-12-23 addendum: a derived-value option the field no longer
+						// offers, marked on the export's column
+						'derived_not_applicable',
+						'derived_not_applicable_short',
 					]);
 					type LabelRow = { name?: unknown };
 					const tsLabels = tsContext.labels as LabelRow[];
@@ -129,7 +133,8 @@ describe.if(hasPhpCredentials())(
 				if (toolName === 'tool_time_machine') {
 					// Labels the register grew after the final harvest. Additive only,
 					// EXACT set, same law as tool_export above: each name is ledgered —
-					//   apply_value_confirm_msg: WC-2026-08-29-tm-apply-value-confirm-label
+					//   apply_value_confirm_msg, apply_frames_confirm_msg:
+					//     WC-2026-08-29-tm-apply-value-confirm-label
 					//   bulk_revert_summary, bulk_revert_not_exact,
 					//   bulk_revert_skipped_heading, bulk_revert_inexact_heading:
 					//     WC-2026-09-27-bulk-revert-undo-log (§ Client summary)
@@ -137,6 +142,7 @@ describe.if(hasPhpCredentials())(
 					// until they are registered again (bun run test:db:setup).
 					const ADDED = new Set([
 						'apply_value_confirm_msg',
+						'apply_frames_confirm_msg',
 						'bulk_revert_summary',
 						'bulk_revert_not_exact',
 						'bulk_revert_skipped_heading',
@@ -157,7 +163,9 @@ describe.if(hasPhpCredentials())(
 					// the frozen list predates the contract. Assert the frozen side IS
 					// the pre-change shape and the TS side IS the WC shape (engine
 					// name/type order pinned; `models` is per-install config, absent
-					// from the register default), then compare the rest.
+					// from the register default), then compare the rest. google_translation
+					// left the default list on 2026-12-24 (owner ruling, the entry's
+					// addendum): the engine always refused it.
 					type Engine = { name?: unknown; type?: unknown; label?: unknown; models?: unknown };
 					const slot = (ctx: Record<string, unknown>): { value: Engine[] } =>
 						(ctx.config as { translator_engine: { value: Engine[] } }).translator_engine;
@@ -169,8 +177,14 @@ describe.if(hasPhpCredentials())(
 					] as Engine[]);
 					expect(tsEngines.map((e) => [e.name, e.type])).toEqual([
 						['babel', 'server'],
-						['google_translation', 'server'],
 						['browser_transformer', 'browser'],
+					]);
+					// Babel keeps the frozen label; every browser model says which languages
+					// it covers (RDA-1228: 'all' offered pairs the model cannot do).
+					expect(tsEngines[0]?.label).toBe(phpEngines[0]?.label);
+					const models = (tsEngines[1]?.models ?? []) as { langs?: unknown }[];
+					expect(models.filter((m) => !Array.isArray(m.langs)).map((m) => m.langs)).toEqual([
+						'pairs',
 					]);
 					for (const engine of tsEngines) {
 						expect(typeof engine.label).toBe('string');
@@ -194,6 +208,7 @@ describe.if(hasPhpCredentials())(
 						'translation_review_needed',
 						'translation_saved_with_warnings',
 						'translation_degenerate',
+						'source_empty',
 						'marks_unplaced',
 						'marks_invented',
 						'marks_repositioned',
@@ -222,6 +237,8 @@ describe.if(hasPhpCredentials())(
 						'model_quality_q4',
 						'model_quality_q8',
 						'requires_webgpu_hint',
+						// 2026-12-23 addendum: the target language changed during the run
+						'translation_target_changed',
 					]);
 					type LabelRow = { name?: unknown };
 					const tsLabels = tsContext.labels as LabelRow[];

@@ -24,6 +24,7 @@ import {
 	widget,
 } from '../../src/core/area_maintenance/widgets/site_builder_status.ts';
 import { instanceFingerprint } from '../../src/core/site_builder/pairing.ts';
+import { ENDLESS_BYTES, endlessBody } from '../helpers/endless_body.ts';
 
 /**
  * A CONFIGURED install, as of the pairing pass (2026-08-29): a transport, a token AND the
@@ -117,6 +118,58 @@ describe('buildSiteBuilderPanel', () => {
 		expect(panel.reachable).toBe(true);
 		expect(panel.drivers).toEqual([]);
 		expect(panel.url_host).toBe(null);
+	});
+});
+
+/** The panel's OWN reader (no `fetchJson` stub), against a stand-in daemon on loopback. */
+describe('the panel reads the daemon itself', () => {
+	const panelFrom = async (answer: (origin: string) => Response) => {
+		let origin = '';
+		const daemon = Bun.serve({
+			port: 0,
+			fetch: (request) =>
+				new URL(request.url).pathname === '/health' ? answer(origin) : Response.json({ data: [] }),
+		});
+		origin = `http://127.0.0.1:${daemon.port}`;
+		try {
+			return await buildSiteBuilderStatus({
+				siteBuilder: { url: origin, token: 'tok', instance: 'example' },
+			});
+		} finally {
+			daemon.stop(true);
+		}
+	};
+	const paired = () => Response.json(healthOf({ drivers: ['local'] }));
+
+	test('a paired daemon is reachable (the control of the two below)', async () => {
+		expect(await panelFrom(paired)).toMatchObject({ reachable: true, drivers: ['local'] });
+	});
+
+	test('RDA-1561: an answer that does not end is cut at the ceiling', async () => {
+		const answer = endlessBody();
+		expect(await panelFrom(() => new Response(answer.body))).toMatchObject({ reachable: false });
+		expect(answer.sentBytes()).toBeGreaterThan(0);
+		expect(answer.sentBytes()).toBeLessThan(ENDLESS_BYTES);
+	});
+
+	test('RDA-1518: a redirect to an origin that would prove the pairing is not followed', async () => {
+		let hits = 0;
+		const other = Bun.serve({
+			port: 0,
+			fetch: () => {
+				hits += 1;
+				return paired();
+			},
+		});
+		try {
+			const panel = await panelFrom(() =>
+				Response.redirect(`http://127.0.0.1:${other.port}/health`, 302),
+			);
+			expect(panel).toMatchObject({ reachable: false });
+			expect(hits).toBe(0);
+		} finally {
+			other.stop(true);
+		}
 	});
 });
 

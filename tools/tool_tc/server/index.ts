@@ -39,22 +39,19 @@
  * changed nothing. Gated by the "moves nothing returns the MAP, not false" test.
  */
 
-import { type MatrixJsonbColumn, readMatrixRecord } from '../../../src/core/db/matrix.ts';
-import { readMatrixKeyForUpdate } from '../../../src/core/db/matrix_write.ts';
 import { withTransaction } from '../../../src/core/db/postgres.ts';
 import { DedaloError, ok } from '../../../src/core/errors/index.ts';
 import { replaceTimecodes } from '../../../src/core/media/tools/timecode.ts';
-import {
-	effectiveSaveLang,
-	getColumnNameByModel,
-	getMatrixTableFromTipo,
-	getModelByTipo,
-} from '../../../src/core/ontology/resolver.ts';
-import { filterItemsByLang, readComponentItems } from '../../../src/core/resolve/component_data.ts';
+import { effectiveSaveLang, getModelByTipo } from '../../../src/core/ontology/resolver.ts';
+import { filterItemsByLang } from '../../../src/core/resolve/component_data.ts';
 import {
 	isLangSlicedModel,
 	saveComponentData,
 } from '../../../src/core/section/record/save_component.ts';
+import {
+	type ComponentAddress,
+	readLockedComponentItems,
+} from '../../../src/core/section_record/component_items.ts';
 import { authorizeRecordAccess } from '../../../src/core/security/write_door.ts';
 import {
 	type ToolActionContext,
@@ -121,26 +118,13 @@ function assertTimecodeRequest(request: TimecodeRequest): void {
 	}
 }
 
-/** Where the component lives: model, matrix table and jsonb column. */
-interface ComponentStorage {
-	model: string;
-	table: string;
-	column: MatrixJsonbColumn;
-}
-
-async function resolveStorage(
-	componentTipo: string,
-	sectionTipo: string,
-): Promise<ComponentStorage> {
+/** The component's model, or `request.invalid_tipo` when there is no such component. */
+async function modelOf(componentTipo: string, sectionTipo: string): Promise<string> {
 	const model = await getModelByTipo(componentTipo);
-	const table = await getMatrixTableFromTipo(sectionTipo);
-	const column = model === null ? null : getColumnNameByModel(model);
-	if (model === null || table === null || column === null) {
-		throw new DedaloError('request.invalid_tipo', {
-			coordinates: { tipo: componentTipo, section_tipo: sectionTipo },
-		});
-	}
-	return { model, table, column: column as MatrixJsonbColumn };
+	if (model !== null) return model;
+	throw new DedaloError('request.invalid_tipo', {
+		coordinates: { tipo: componentTipo, section_tipo: sectionTipo },
+	});
 }
 
 type StoredItem = { id?: number | string; lang?: string; value?: unknown };
@@ -150,32 +134,18 @@ type StoredItem = { id?: number | string; lang?: string; value?: unknown };
  * slice WHOLE, so the slice it is computed from must be the row as it stands
  * NOW, held to COMMIT: an unlocked read let a transcription autosave committed
  * in between be silently reverted (the save's own lock only made the stale
- * write wait). `readMatrixKeyForUpdate` refuses outside a transaction, so the
- * lock cannot be silently lost; the items are then decoded through the read
- * chokepoint (`readComponentItems`, legacy shapes included) on the same
- * connection, after the lock — exactly the version the lock is held on.
+ * write wait). `readLockedComponentItems` takes the lock and decodes the
+ * version it is held on — an alias component's under its target's key (RDA-085).
  */
-async function readLockedItems(
-	storage: ComponentStorage,
-	grant: { sectionTipo: string; sectionId: number; componentTipo: string },
-): Promise<StoredItem[]> {
-	const { table, column, model } = storage;
-	const locked = await readMatrixKeyForUpdate(
-		table,
-		grant.sectionTipo,
-		grant.sectionId,
-		column,
-		grant.componentTipo,
-	);
-	const record =
-		locked === null ? null : await readMatrixRecord(table, grant.sectionTipo, grant.sectionId);
-	if (record === null) {
+async function readLockedItems(grant: ComponentAddress): Promise<StoredItem[]> {
+	const items = await readLockedComponentItems(grant);
+	if (items === null) {
 		throw new DedaloError('tool.target_not_found', {
 			coordinates: { section_tipo: grant.sectionTipo, section_id: grant.sectionId },
 			message: 'record not found',
 		});
 	}
-	return (readComponentItems(record, grant.componentTipo, model) ?? []) as StoredItem[];
+	return items as StoredItem[];
 }
 
 /** The offset applied to a slice: the rebuilt slice + the per-key audit map. */
@@ -233,20 +203,20 @@ async function changeAllTimecodes(ctx: ToolActionContext): Promise<ToolResponse>
 		},
 		{ mode: 'write', level: 2, sectionFloor: 1, door: 'tool_tc.change_all_timecodes' },
 	);
-	const storage = await resolveStorage(request.componentTipo, request.sectionTipo);
+	const model = await modelOf(request.componentTipo, request.sectionTipo);
 	// PHP get_data_lang (:1297-1333): supports_translation === false returns the
 	// FULL array; otherwise the lang slice, RE-INDEXED by array_values. The slice
 	// predicate is the WRITE engine's own (isLangSlicedModel + the effective-lang
 	// rule) rather than a second copy: read and write must address the same slice,
 	// or the save would relocate the items it just read.
-	const langSliced = isLangSlicedModel(storage.model);
-	const effectiveLang = await effectiveSaveLang(request.componentTipo, storage.model, request.lang);
+	const langSliced = isLangSlicedModel(model);
+	const effectiveLang = await effectiveSaveLang(request.componentTipo, model, request.lang);
 
 	// ONE transaction from the locked read to the save (RCD-40): saveComponentData
 	// JOINS it, so the data write + TM row commit with the lock that made the
 	// slice current — and a refused save rolls the whole request back.
 	const offset = await withTransaction(async () => {
-		const storedItems = await readLockedItems(storage, grant);
+		const storedItems = await readLockedItems(grant);
 		const slice = langSliced
 			? (filterItemsByLang(storedItems, effectiveLang) as StoredItem[])
 			: storedItems;

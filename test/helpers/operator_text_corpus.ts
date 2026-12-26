@@ -58,7 +58,10 @@ function textsOf(paths: readonly string[]): OperatorText[] {
  * The operator corpus: every text file of the manual (`docs/**`, the generated
  * changelog excepted), every shipped deploy file (`deploy/**`), and the two
  * engineering pages that tell an operator what to run as root
- * (engineering/PRODUCTION.md, engineering/TRIPWIRES.md).
+ * (engineering/PRODUCTION.md, engineering/TRIPWIRES.md), and every page a publication
+ * package ships (`publication/**` `.md`: its README is what an operator deploying that
+ * package alone reads — RDA-556), with every file under its deploy/: rendered fragments and
+ * units an operator copies from (RDA-1571).
  */
 export function operatorTexts(): OperatorText[] {
 	return textsOf([
@@ -66,7 +69,17 @@ export function operatorTexts(): OperatorText[] {
 		...filesUnder(join(REPO_ROOT, 'deploy'), () => true),
 		join(REPO_ROOT, 'engineering/PRODUCTION.md'),
 		join(REPO_ROOT, 'engineering/TRIPWIRES.md'),
+		...publicationFiles(
+			(path) => path.endsWith('.md') || (path.includes('/deploy/') && !path.endsWith('.sh')),
+		),
 	]);
+}
+
+/** The files the publication packages ship that `keep` takes (absolute path): no test, no dependency. */
+function publicationFiles(keep: (path: string) => boolean): string[] {
+	return filesUnder(join(REPO_ROOT, 'publication'), () => true).filter(
+		(path) => !/\/(?:tests|vendor|\.test-tmp)\//.test(path) && keep(path),
+	);
 }
 
 /** The engine's source trees that may EMIT a `sudo` line to an operator. */
@@ -74,11 +87,16 @@ const EMITTER_ROOTS = ['src', 'scripts', 'tools', 'client/dedalo/core'];
 /** A `sudo ` at a command position: line start, whitespace, a quote, a paren, a backtick, or a control operator (`|` `;` `&`). */
 const SUDO_AT = /(?:^|[\s`'"(|;&])sudo\s/;
 
-/** Every `.ts` / `.js` / `.sh` under the emitter roots whose text holds a `sudo `, absolute, sorted. */
+/**
+ * Every `.ts` / `.js` / `.sh` under the emitter roots, and of the publication packages (whose
+ * provisioners print and render commands too: RDA-1571), whose text holds a `sudo `, absolute, sorted.
+ */
 export function sudoEmitterFiles(): string[] {
-	return EMITTER_ROOTS.flatMap((root) =>
-		filesUnder(join(REPO_ROOT, root), (name) => /\.(ts|js|sh)$/.test(name)),
-	)
+	const code = (path: string) => /\.(ts|js|sh)$/.test(path);
+	return [
+		...EMITTER_ROOTS.flatMap((root) => filesUnder(join(REPO_ROOT, root), code)),
+		...publicationFiles(code),
+	]
 		.filter((path) => SUDO_AT.test(readFileSync(path, 'utf8')))
 		.sort();
 }

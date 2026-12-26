@@ -18,6 +18,8 @@
 
 import { afterAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { getToolSpec, runTool, TOOL_REGISTRY } from '../../src/ai/mcp/registry.ts';
+import { describeSection, resolveFieldReference } from '../../src/ai/mcp/tools/discovery.ts';
 import {
 	findOrCreate,
 	portalLink,
@@ -29,6 +31,7 @@ import { sql } from '../../src/core/db/postgres.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { runWithRequestContext } from '../../src/core/security/request_context.ts';
+import { mustGet } from '../helpers/assert.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
 import { cleanScratchRecord } from '../helpers/test_data.ts';
 
@@ -61,6 +64,14 @@ async function createScratchRecord(): Promise<number> {
 	const { createSectionRecord } = await import('../../src/core/section/record/create_record.ts');
 	const id = await createSectionRecord(SCRATCH_SECTION, SUPERUSER.userId);
 	createdScratch.push(id);
+	return id;
+}
+
+/** A record of `section`, swept with the host records. */
+async function createScratchRecordOf(section: string): Promise<number> {
+	const { createSectionRecord } = await import('../../src/core/section/record/create_record.ts');
+	const id = await createSectionRecord(section, SUPERUSER.userId);
+	createdHosts.push(id);
 	return id;
 }
 
@@ -116,6 +127,162 @@ describe('dedalo_set_field (scratch section)', () => {
 	});
 });
 
+describe('dedalo_set_field replace: the whole language, never its first value (RDA-486)', () => {
+	test('three English values become one, in ONE Time Machine row; the Spanish one stays', async () => {
+		const id = await createScratchRecord();
+		const address = { section_tipo: SCRATCH_SECTION, section_id: id, field: TEXT_FIELD };
+		for (const value of ['A', 'B', 'C'])
+			await setField(SUPERUSER, { ...address, value, lang: 'lg-eng' });
+		await setField(SUPERUSER, { ...address, value: 'es', lang: 'lg-spa' });
+		const stored = () => storedItems(SCRATCH_TABLE, SCRATCH_SECTION, id, 'string', TEXT_FIELD);
+		const history = async () =>
+			(
+				(await sql.unsafe(
+					'SELECT count(*)::int AS n FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2 AND tipo = $3',
+					[SCRATCH_SECTION, id, TEXT_FIELD],
+				)) as { n: number }[]
+			)[0]?.n ?? 0;
+		const firstId = (await stored()).find((item) => item.value === 'A')?.id;
+		const before = await history();
+		await setField(SUPERUSER, { ...address, value: 'X', lang: 'lg-eng', mode: 'replace' });
+		const items = await stored();
+		expect(items.filter((item) => item.lang === 'lg-eng')).toEqual([
+			{ id: firstId as number, lang: 'lg-eng', value: 'X' },
+		]);
+		expect(items.filter((item) => item.lang === 'lg-spa').map((item) => item.value)).toEqual([
+			'es',
+		]);
+		expect(await history()).toBe(before + 1);
+	});
+});
+
+describe('dedalo_set_field stores what the field reads (RDA-1774, 1696, 1715)', () => {
+	const host = async () => {
+		const id = await createScratchRecordOf(HOST_SECTION);
+		return {
+			at: (field: string) => ({ section_tipo: HOST_SECTION, section_id: id, field }),
+			stored: (column: string, tipo: string) =>
+				storedItems(HOST_TABLE, HOST_SECTION, id, column, tipo),
+		};
+	};
+
+	test('a JSON field keeps the whole document under `value`, whatever its shape', async () => {
+		const { at, stored } = await host();
+		const JSON_FIELD = 'test18';
+		const documents: [unknown, unknown][] = [
+			[{ config: { a: 1 } }, { config: { a: 1 } }],
+			[['Madrid'], ['Madrid']],
+			[
+				{ value: 1, unit: 'g' },
+				{ value: 1, unit: 'g' },
+			], // a document with a `value` of its own
+			[{ value: { b: 2 } }, { b: 2 }], // the item dedalo_read_record shows
+		];
+		for (const [value, document] of documents) {
+			for (const mode of ['append', 'replace'] as const) {
+				await setField(SUPERUSER, { ...at(JSON_FIELD), value, mode });
+				expect((await stored('misc', JSON_FIELD)).map((item) => item.value)).toEqual([document]);
+			}
+		}
+	});
+
+	test('a list, or an object that names no value of the field, is refused; what was stored stays', async () => {
+		const { at, stored } = await host();
+		const NUMBER = 'test22';
+		const DATE = 'test145';
+		await setField(SUPERUSER, { ...at(NUMBER), value: 5 });
+		await setField(SUPERUSER, { ...at(DATE), value: '1936' });
+		const before = [await stored('number', NUMBER), await stored('date', DATE)];
+		for (const [field, value] of [
+			[NUMBER, [1.28]],
+			[NUMBER, { amount: 1 }],
+			[DATE, ['1936']],
+			[DATE, { year: 1936 }],
+			[TEXT_FIELD, ['a']],
+			['test100', [41.4, 2.2]], // a map: no law of the save door reads its item
+		] as const) {
+			for (const mode of ['append', 'replace'] as const) {
+				await expect(setField(SUPERUSER, { ...at(field), value, mode })).rejects.toMatchObject({
+					code: expect.stringMatching(/^request\.invalid/),
+				});
+			}
+		}
+		expect([await stored('number', NUMBER), await stored('date', DATE)]).toEqual(before);
+		expect(before.flat()).toHaveLength(2);
+	});
+
+	test('a link is made only in a field that stores links: a literal and a computed field refuse it', async () => {
+		const { at, stored } = await host();
+		const target = { section_tipo: HOST_SECTION, section_id: 1 };
+		const INDEX = 'test25';
+		await setField(SUPERUSER, { ...at('test18'), value: { kept: true } });
+		await setField(SUPERUSER, { ...at('test22'), value: 5 });
+		const before = [await stored('misc', 'test18'), await stored('number', 'test22')];
+		for (const field of ['test18', 'test22', 'test145', TEXT_FIELD, INDEX, 'test215']) {
+			for (const act of [portalLink, portalUnlink]) {
+				await expect(act(SUPERUSER, { ...at(field), target })).rejects.toMatchObject({
+					code: 'request.invalid',
+					publicMessage: expect.stringContaining(field),
+				});
+			}
+		}
+		for (const mode of ['append', 'replace'] as const) {
+			await expect(
+				setField(SUPERUSER, { ...at(INDEX), value: target, mode }),
+			).rejects.toMatchObject({ code: 'request.invalid' });
+		}
+		// a computed literal owns no stored value either
+		await expect(setField(SUPERUSER, { ...at('test212'), value: 'x' })).rejects.toMatchObject({
+			code: 'request.invalid',
+		});
+		// ... nor does the raw save tool store one there; it can still empty the field
+		const saveTool = mustGet(getToolSpec('dedalo_save_component'), 'dedalo_save_component');
+		const save = async (tipo: string, change: Record<string, unknown>) => {
+			const { field: _field, ...record } = at(tipo);
+			const answer = await runTool(
+				saveTool,
+				SUPERUSER,
+				{ ...record, tipo, ...change },
+				{ allowWrite: true },
+			);
+			return answer.ok ? 'ok' : answer.error.code;
+		};
+		for (const action of ['insert', 'update']) {
+			expect(await save('test212', { action, item_id: 1, value: { value: 'x' } })).toBe(
+				'request.invalid',
+			);
+			expect(await save(INDEX, { action, item_id: 1, value: target })).toBe('request.invalid');
+		}
+		expect(await save(INDEX, { action: 'clear' })).toBe('ok');
+		expect([await stored('misc', 'test18'), await stored('number', 'test22')]).toEqual(before);
+		expect(await stored('relation', INDEX)).toEqual([]);
+		expect(await stored('misc', 'test212')).toEqual([]);
+	});
+});
+
+describe('a read names one record, by an integer id (RDA-1587)', () => {
+	test('7.9 is no record 7, for every read tool that takes a section_id', async () => {
+		const readers = TOOL_REGISTRY.filter((spec) => !spec.write && 'section_id' in spec.inputShape);
+		expect(readers.map((spec) => spec.name).sort()).toEqual([
+			'dedalo_get_media_info',
+			'dedalo_read_record',
+		]);
+		for (const spec of readers) {
+			const ask = async (section_id: number) => {
+				const field = 'field' in spec.inputShape ? { field: 'test99' } : {};
+				const args = { section_tipo: HOST_SECTION, section_id, ...field };
+				const answer = await runTool(spec, SUPERUSER, args);
+				return answer.ok ? 'answered' : answer.error.code;
+			};
+			expect([spec.name, await ask(1), await ask(1.9)]).toEqual([
+				spec.name,
+				'answered',
+				'request.invalid',
+			]);
+		}
+	});
+});
+
 describe('dedalo_portal_link / dedalo_portal_unlink (scratch host)', () => {
 	test('link writes the canonical locator; unlink removes exactly it', async () => {
 		const { createSectionRecord } = await import('../../src/core/section/record/create_record.ts');
@@ -153,6 +320,62 @@ describe('dedalo_portal_link / dedalo_portal_unlink (scratch host)', () => {
 		expect(
 			locators.some((item) => Number((item as { section_id?: unknown }).section_id) === targetId),
 		).toBe(false);
+	});
+});
+
+describe('dedalo_portal_unlink names ONE link (RDA-847)', () => {
+	test('several links to one record: refused with the candidates, then removed by item id', async () => {
+		const { createSectionRecord } = await import('../../src/core/section/record/create_record.ts');
+		const [hostId, targetId] = [
+			await createSectionRecord(HOST_SECTION, SUPERUSER.userId),
+			await createSectionRecord(HOST_SECTION, SUPERUSER.userId),
+		];
+		createdHosts.push(hostId, targetId);
+		const link = (id: number, tag_id: string) => ({
+			id,
+			type: 'dd151',
+			section_tipo: HOST_SECTION,
+			section_id: targetId,
+			from_component_tipo: PORTAL_FIELD,
+			tag_id,
+		});
+		await sql.unsafe(
+			`UPDATE ${HOST_TABLE} SET relation = $3::text::jsonb WHERE section_tipo = $1 AND section_id = $2`,
+			[HOST_SECTION, hostId, JSON.stringify({ [PORTAL_FIELD]: [link(1, '1'), link(2, '2')] })],
+		);
+		const tags = async () =>
+			(await storedItems(HOST_TABLE, HOST_SECTION, hostId, 'relation', PORTAL_FIELD)).map(
+				(item) => (item as { tag_id?: string }).tag_id,
+			);
+		const unlink = (target: object) =>
+			portalUnlink(SUPERUSER, {
+				section_tipo: HOST_SECTION,
+				section_id: hostId,
+				field: PORTAL_FIELD,
+				target: { section_tipo: HOST_SECTION, section_id: targetId, ...target },
+			});
+		await expect(unlink({})).rejects.toMatchObject({
+			code: 'request.invalid',
+			extend: {
+				candidates: [
+					{ item_id: 1, type: 'dd151', tag_id: '1' },
+					{ item_id: 2, type: 'dd151', tag_id: '2' },
+				],
+			},
+		});
+		await expect(unlink({ item_id: 9 })).rejects.toMatchObject({ code: 'resource.not_found' });
+		// an id is an integer: 7.9 is no record 7
+		await expect(unlink({ section_id: targetId + 0.9 })).rejects.toMatchObject({
+			code: 'request.invalid',
+		});
+		expect(await tags()).toEqual(['1', '2']);
+		expect(await unlink({ item_id: 2 })).toMatchObject({ unlinked: true, remaining: 1 });
+		expect(await tags()).toEqual(['1']);
+		expect(await unlink({})).toMatchObject({ unlinked: true, remaining: 0 });
+		expect(await tags()).toEqual([]);
+		// a repeated call can meet another link: the hint must not promise otherwise
+		const spec = TOOL_REGISTRY.find((tool) => tool.name === 'dedalo_portal_unlink');
+		expect(spec?.annotations.idempotentHint).toBe(false);
 	});
 });
 
@@ -232,6 +455,35 @@ describe('write gate chain (denied user is denied everywhere)', () => {
 				match: [{ field: TEXT_FIELD, value: `never-${process.pid}`, lang: 'lg-spa' }],
 			}),
 		).rejects.toMatchObject({ code: 'perm.denied' });
+	});
+
+	test('every tool taking `field` answers an ungranted caller the same, whatever the label matches (RDA-401)', async () => {
+		const fields = (await describeSection(SUPERUSER, { section: HOST_SECTION })).fields;
+		const matching = fields.find((field) => field.tipo === PORTAL_FIELD)?.label ?? '';
+		expect(matching).not.toBe('');
+		await expect(resolveFieldReference(SUPERUSER, HOST_SECTION, 'a')).rejects.toMatchObject({
+			code: 'mcp.label_ambiguous',
+		});
+		const tools = TOOL_REGISTRY.filter((spec) => 'field' in spec.inputShape);
+		expect(tools.length).toBeGreaterThanOrEqual(5);
+		for (const spec of tools) {
+			for (const field of [matching, 'a', 'no such label', PORTAL_FIELD]) {
+				const args = {
+					section_tipo: HOST_SECTION,
+					section_id: 1,
+					field,
+					value: 'x',
+					target: { section_tipo: HOST_SECTION, section_id: 1 },
+					source: { kind: 'base64', data: 'eA==', filename: 'x.jpg' },
+				};
+				const taken = Object.entries(args).filter(([key]) => key in spec.inputShape);
+				const answer = await runTool(spec, NO_ACCESS, Object.fromEntries(taken), {
+					allowWrite: true,
+				});
+				const code = answer.ok ? 'ok' : answer.error.code;
+				expect([spec.name, field, code]).toEqual([spec.name, field, 'perm.denied']);
+			}
+		}
 	});
 
 	test('injection-shaped identifiers die at the chokepoint', async () => {

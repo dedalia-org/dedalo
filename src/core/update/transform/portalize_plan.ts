@@ -23,6 +23,10 @@
  * Relation-like columns (`relation`, `relation_search`) additionally repoint
  * `from_component_tipo` on every object element of an array value to the target
  * tipo; non-array payloads and null array elements pass through untouched.
+ *
+ * A DATAFRAME SLOT IS SHARED (RDA-598): it holds the frames of every main of the
+ * record, and a move takes only the frames of the mains that move. The rest are
+ * the move's `kept`, written back to the source key instead of null.
  */
 
 import type { Locator } from '../../concepts/locator.ts';
@@ -38,6 +42,8 @@ export interface PortalizeMove {
 	sourceTipo: string;
 	targetTipo: string;
 	value: unknown;
+	/** What the source key keeps of a slot that is split; absent: nothing, it is nulled. */
+	kept?: unknown;
 }
 
 /**
@@ -57,31 +63,135 @@ export function collectPortalizeMoves(
 	rowColumnsText: Readonly<Partial<Record<MatrixJsonbColumn, string | null>>>,
 	components: readonly { source_tipo: string; target_tipo: string }[],
 ): PortalizeMove[] {
-	const moves: PortalizeMove[] = [];
-	for (const component of components) {
+	const stored = storedValues(rowColumnsText, components);
+	const mains = movingMains(stored, components);
+	const stays = (entry: unknown): boolean => staysWithItsMain(entry, mains);
+	return stored.flatMap((move) => {
+		const slot = stored.find(
+			(one) => one.column === 'relation' && one.sourceTipo === move.sourceTipo,
+		);
+		const frames = Array.isArray(slot?.value) ? slot.value : [];
+		if (!frames.some(stays)) return [{ ...move, value: movedValue(move, mains, () => false) }];
+		// a slot with no frame of a main that moves is not this move's
+		if (frames.every(stays)) return [];
+		return [{ ...move, value: movedValue(move, mains, stays), kept: keptValue(move, stays) }];
+	});
+}
+
+/** The row's mapped values as stored, in plan order. */
+function storedValues(
+	rowColumnsText: Readonly<Partial<Record<MatrixJsonbColumn, string | null>>>,
+	components: readonly { source_tipo: string; target_tipo: string }[],
+): PortalizeMove[] {
+	const stored: PortalizeMove[] = [];
+	for (const { source_tipo: sourceTipo, target_tipo: targetTipo } of components) {
 		for (const column of MATRIX_JSONB_COLUMNS) {
-			const text = rowColumnsText[column];
-			if (text === null || text === undefined) continue;
-			const decoded = JSON.parse(text) as Record<string, unknown>;
-			if (decoded[component.source_tipo] === undefined) continue;
-			let value = decoded[component.source_tipo];
-			// relation locators carry from_component_tipo — repoint to the target.
-			if (RELATION_LIKE.has(column) && Array.isArray(value)) {
-				value = value.map((loc) =>
-					loc !== null && typeof loc === 'object'
-						? { ...(loc as Record<string, unknown>), from_component_tipo: component.target_tipo }
-						: loc,
-				);
-			}
-			moves.push({
-				column: column as MatrixJsonbColumn,
-				sourceTipo: component.source_tipo,
-				targetTipo: component.target_tipo,
-				value,
-			});
+			const value = decodeColumnText(rowColumnsText[column])[sourceTipo];
+			if (value !== undefined) stored.push({ column, sourceTipo, targetTipo, value });
 		}
 	}
-	return moves;
+	return stored;
+}
+
+/**
+ * The mapped components whose value leaves the record, each under its new tipo. A
+ * collision's loser stays on the source (planPortalizeWrites), so its frames stay too.
+ */
+function movingMains(
+	stored: readonly PortalizeMove[],
+	components: readonly { source_tipo: string; target_tipo: string }[],
+): ReadonlyMap<string, string> {
+	const mains = new Map(components.map((c) => [c.source_tipo, c.target_tipo]));
+	const values = stored.filter((move) => !COMPANION_COLUMNS.has(move.column));
+	const landed = new Set(planPortalizeWrites(values).sourceNulls.map((write) => write.key));
+	for (const { sourceTipo } of values) if (!landed.has(sourceTipo)) mains.delete(sourceTipo);
+	return mains;
+}
+
+/** Is this entry a frame of a main that stays on the source record? One naming no main is not. */
+function staysWithItsMain(entry: unknown, mains: ReadonlyMap<string, string>): boolean {
+	if (entry === null || typeof entry !== 'object') return false;
+	const main = String((entry as Record<string, unknown>).main_component_tipo ?? '');
+	return main !== '' && !mains.has(main);
+}
+
+/** The value as the target stores it: relation locators name their new component. */
+function movedValue(
+	{ column, targetTipo, value }: PortalizeMove,
+	mains: ReadonlyMap<string, string>,
+	stays: (entry: unknown) => boolean,
+): unknown {
+	if (!RELATION_LIKE.has(column) || !Array.isArray(value)) return value;
+	return value
+		.filter((entry) => !stays(entry))
+		.map((loc) =>
+			loc !== null && typeof loc === 'object'
+				? {
+						...onMovedMain(loc as Record<string, unknown>, mains),
+						from_component_tipo: targetTipo,
+					}
+				: loc,
+		);
+}
+
+/** What the source key keeps of a split slot: the staying frames, and the slot's own item counter. */
+function keptValue({ column, value }: PortalizeMove, stays: (entry: unknown) => boolean): unknown {
+	return RELATION_LIKE.has(column) && Array.isArray(value) ? value.filter(stays) : value;
+}
+
+/** A frame whose main component moves too is paired with it under its new tipo. */
+function onMovedMain(
+	locator: Record<string, unknown>,
+	tipos: ReadonlyMap<string, string>,
+): Record<string, unknown> {
+	const main = tipos.get(String(locator.main_component_tipo ?? ''));
+	return main === undefined ? locator : { ...locator, main_component_tipo: main };
+}
+
+/**
+ * Columns that only accompany a value: the item counter in `meta` outlives the value it
+ * counted, and `relation_search` is derived from `relation`.
+ */
+const COMPANION_COLUMNS: ReadonlySet<string> = new Set(['meta', 'relation_search']);
+
+/** Nothing stored: null, `[]`, `{}` (0, '' and false are values). */
+function storesNothing(value: unknown): boolean {
+	if (value === null || value === undefined) return true;
+	return typeof value === 'object' && Object.keys(value).length === 0;
+}
+
+/**
+ * The source tipos of a row that hold a value (RDA-333). None: there is nothing to put
+ * in a new record — a component filled once and emptied keeps its counter, and that
+ * counter alone used to mint an empty target record with a portal link to it.
+ */
+export function valuedSourceTipos(moves: readonly PortalizeMove[]): Set<string> {
+	return new Set(
+		moves
+			.filter((move) => !COMPANION_COLUMNS.has(move.column) && !storesNothing(move.value))
+			.map((move) => move.sourceTipo),
+	);
+}
+
+/**
+ * The dataframe slots of a row whose frames qualify a value that moves, and that the
+ * definition does not map (RDA-362): the value would leave and its frames stay behind,
+ * paired with a component that is now empty.
+ */
+export function unmappedFrameSlots(
+	relation: Readonly<Record<string, unknown>>,
+	components: readonly { source_tipo: string }[],
+	valued: ReadonlySet<string>,
+): string[] {
+	const mapped = new Set(components.map((component) => component.source_tipo));
+	const pairsWithMoved = (entry: unknown): boolean =>
+		entry !== null &&
+		typeof entry === 'object' &&
+		valued.has(String((entry as Record<string, unknown>).main_component_tipo ?? ''));
+	return Object.entries(relation)
+		.filter(([slot, entries]) => !mapped.has(slot) && Array.isArray(entries))
+		.filter(([, entries]) => (entries as unknown[]).some(pairsWithMoved))
+		.map(([slot]) => slot);
 }
 
 /** One `{column, key, value}` unit for `updateMatrixKeysData` (structural, no import cycle). */
@@ -103,7 +213,8 @@ export interface PortalizeCollision {
 export interface PortalizeWritePlan {
 	/** flat component values to write into the NEW target record. */
 	targetWrites: PortalizeKeyWrite[];
-	/** source keys to NULL — only those whose value actually landed on the target. */
+	/** source keys to NULL — only those whose value actually landed on the target. A split
+	 * slot's key is written with what stays instead (PortalizeMove.kept). */
 	sourceNulls: PortalizeKeyWrite[];
 	collisions: PortalizeCollision[];
 }
@@ -149,7 +260,7 @@ export function planPortalizeWrites(moves: readonly PortalizeMove[]): PortalizeW
 		const nullKey = `${move.column} ${move.sourceTipo}`;
 		if (!nulled.has(nullKey)) {
 			nulled.add(nullKey);
-			sourceNulls.push({ column: move.column, key: move.sourceTipo, value: null });
+			sourceNulls.push({ column: move.column, key: move.sourceTipo, value: move.kept ?? null });
 		}
 	}
 	return { targetWrites, sourceNulls, collisions };
@@ -159,17 +270,24 @@ export function planPortalizeWrites(moves: readonly PortalizeMove[]): PortalizeW
  * Which mapped components keep their Time Machine relocation (D6, 2026-08-09).
  * Every mapped component relocates, as before — EXCEPT a collision loser whose
  * value was refused everywhere: its data never left the source record, so its
- * history must not leave either.
+ * history must not leave either; and a SPLIT slot (RDA-598): a history row of the slot
+ * itself holds the frames of every main, and one of them is still on the source record.
+ * A slot NONE of whose mains move is in no list of the plan: `relation`, the row's stored
+ * relations, tells it from an emptied component, whose history does move (RDA-925).
  */
 export function planTmRelocations<T extends { source_tipo: string; target_tipo: string }>(
 	components: readonly T[],
 	plan: PortalizeWritePlan,
+	relation: Readonly<Record<string, unknown>>,
 ): T[] {
-	if (plan.collisions.length === 0) return [...components];
+	const split = new Set(
+		plan.sourceNulls.filter((write) => write.value !== null).map((write) => write.key),
+	);
 	const moved = new Set(plan.sourceNulls.map((write) => write.key));
 	const dropped = new Set(plan.collisions.map((collision) => collision.droppedSourceTipo));
+	const stayed = (tipo: string): boolean => dropped.has(tipo) || relation[tipo] !== undefined;
 	return components.filter(
-		(component) => !dropped.has(component.source_tipo) || moved.has(component.source_tipo),
+		({ source_tipo: tipo }) => !split.has(tipo) && (moved.has(tipo) || !stayed(tipo)),
 	);
 }
 

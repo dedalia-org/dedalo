@@ -7,7 +7,7 @@
  * The fake host stands in for everything exec.ts would run:
  *   - php -l: fails exactly the files containing SYNTAX_ERROR.
  *   - v2 scratch boot: FIRST runs Task 3's REAL `createExec(config, spawner).v2ScratchBoot`
- *     (its confinement — a direct child of v2/releases/ — and its shared/v2.env check), with a
+ *     (its confinement — a direct child of v2/releases/ — and its v2.env check), with a
  *     recording spawner instead of systemctl. An install that hands the scratch boot any
  *     other directory is refused here exactly as in production. Then, like systemd's
  *     RuntimeDirectory=, the slot's directory is created and a real Bun.serve on the slot's unix
@@ -31,8 +31,8 @@ import { HostActionFailedError } from '../../src/errors';
 import { createExec, type Exec, type ExecResult, type Spawner } from '../../src/exec';
 import { derive, v2ScratchSocket } from '../../src/provision/layout';
 import { polkitRenderer } from '../../src/provision/render/polkit';
-import type { InstallTiming } from '../../src/releases/install';
 import { apiLayout, BUNDLE_SHA_FILE, currentRelease } from '../../src/releases/store';
+import type { InstallTiming } from '../../src/releases/timing';
 import { decide, MANAGE_UNITS } from '../support/polkit_decide';
 import { unixDeclaration } from './provision_declaration';
 import { FIXTURE_FACTS } from './provision_facts';
@@ -81,6 +81,8 @@ export const FAST_TIMING: InstallTiming = {
   restartHealthMs: 1_500,
   pollIntervalMs: 50,
   probeTimeoutMs: 500,
+  bodyMs: 10_000,
+  bodyIdleMs: 10_000,
 };
 
 /** The per-API dirs plus the operator's shared config, as a provisioned host has them. */

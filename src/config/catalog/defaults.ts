@@ -146,22 +146,6 @@ The default is 1000. Raise it if your own interface legitimately pages in bigger
 DEDALO_SEARCH_CLIENT_MAX_LIMIT=1000
 \`\`\``,
 	},
-	DEDALO_SECTION_USERS_TIPO: {
-		type: 'string',
-		scope: 'operator',
-		default: 'dd128',
-		heading: 'Defining the users section tipo',
-		typeLabel: 'string',
-		doc: `This parameter defines the section of the ontology that holds the USER records — the login names, the password hashes, the profile and the projects each user may reach.
-
-Dédalo needs to know which section that is, because the section is treated differently everywhere it appears: the root user is never returned by a search, not even to an administrator, and the raw view of a record refuses to open it, so a password hash cannot be read through the interface.
-
-The default is \`dd128\` and an installation should keep it. It is a parameter rather than a fixed value only so that an installation whose ontology places the users section elsewhere keeps those protections instead of quietly losing them.
-
-\`\`\`bash
-DEDALO_SECTION_USERS_TIPO="dd128"
-\`\`\``,
-	},
 	MAIN_SECTION: {
 		type: 'string',
 		scope: 'operator',

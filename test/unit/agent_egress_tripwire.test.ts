@@ -1,8 +1,7 @@
 /**
  * TRIPWIRE: every READ tool the agent loop can execute is EGRESS-CLASSIFIED —
  * either gated by the addressed section (record content), exempt WITH A
- * REASON (ontology structure only), or a LOOP-LOCAL tool covered by the
- * post-execution per-hit filter. This is MECHANICAL — it iterates
+ * REASON (ontology structure only), or a LOOP-LOCAL tool whose hits are judged one by one. This is MECHANICAL — it iterates
  * **AGENT_TOOLS** (the loop's ACTUAL tool surface: registry read tools PLUS
  * every loop-local tool), so a NEW tool of either kind that nobody classified
  * fails here, not by silently shipping record content to an external model
@@ -13,9 +12,10 @@
  * Method (mirrors mcp_write_scope_tripwire): for each gated tool, a
  * restrict-all policy must refuse the call BEFORE any handler runs; the
  * exemption map requires a reason string, so a future content tool cannot
- * quietly join it. Loop-local RAG tools are covered by filterEgressHits —
- * asserted here on shape INCLUDING the contributor rule (a `rag:` group
- * chunk's snippet carries deep-resolved text from OTHER sections).
+ * quietly join it. The loop-local RAG tools judge each hit with hitIsPublic
+ * before the limit: its rule is asserted here, INCLUDING the contributors (a `rag:`
+ * group chunk's snippet carries deep-resolved text from OTHER sections); that the loop
+ * applies it is agent_loop.test.ts, 'what leaves for a provider is judged before the search'.
  */
 // Migrated to the generic `test` TLD 2026-08-20 (AGENTS.md hard rules): the hits are FABRICATED (no DB): the host section and its component are the phase-2 `test` clones, and the forbidden contributor is a second `test` section — the filter still sees two distinct tipos with opposite policies.
 
@@ -23,8 +23,8 @@ import { describe, expect, test } from 'bun:test';
 import {
 	EGRESS_GATED_READ_TOOLS,
 	EGRESS_STRUCTURE_EXEMPT,
-	__test as egressTest,
 	gateAgentToolCall,
+	hitIsPublic,
 } from '../../src/ai/agent/egress.ts';
 import { AGENT_TOOLS } from '../../src/ai/agent/loop.ts';
 import { TOOL_REGISTRY } from '../../src/ai/mcp/registry.ts';
@@ -33,8 +33,8 @@ const RESTRICT_ALL = { external: true, policy: async () => 'restricted' as const
 
 /**
  * Loop-local tools (in AGENT_TOOLS but not the registry) whose egress cover is
- * the post-execution per-hit/per-passage filter. Adding a loop-local tool
- * means classifying it HERE (its results must flow through filterEgressHits)
+ * the per-hit filter handed to the search. Adding a loop-local tool
+ * means classifying it HERE (its search must take the loop's egress filter)
  * or in the egress sets — never nowhere.
  */
 const LOOP_LOCAL_HIT_FILTERED = new Set(['dedalo_semantic_search', 'dedalo_retrieve_passages']);
@@ -51,7 +51,7 @@ describe('agent egress tripwire (mechanical classification of every read tool)',
 			const buckets = [gated, exempt, hitFiltered].filter(Boolean).length;
 			if (buckets === 0) {
 				throw new Error(
-					`Unclassified agent tool "${name}": add it to EGRESS_GATED_READ_TOOLS, EGRESS_STRUCTURE_EXEMPT (with a reason), or LOOP_LOCAL_HIT_FILTERED (in this tripwire, with filterEgressHits wired in loop.ts)`,
+					`Unclassified agent tool "${name}": add it to EGRESS_GATED_READ_TOOLS, EGRESS_STRUCTURE_EXEMPT (with a reason), or LOOP_LOCAL_HIT_FILTERED (in this tripwire, with buildExternalEgressFilter wired in loop.ts)`,
 				);
 			}
 			if (buckets > 1) {
@@ -94,20 +94,31 @@ describe('agent egress tripwire (mechanical classification of every read tool)',
 		}
 	});
 
-	test('the loop-local RAG tools are covered by the per-hit filter', async () => {
-		const { allowed, removed } = await egressTest.filterEgressHits(RESTRICT_ALL, [
+	/** The ids of the hits that may leave. */
+	async function publicIds(
+		policy: (sectionTipo: string) => Promise<'public' | 'restricted'>,
+		hits: Parameters<typeof hitIsPublic>[1][],
+	): Promise<number[]> {
+		const ids: number[] = [];
+		for (const hit of hits) {
+			if (await hitIsPublic({ external: true, policy }, hit)) ids.push(hit.section_id);
+		}
+		return ids;
+	}
+
+	test('a hit of a restricted record never leaves', async () => {
+		const hits = [
 			{ section_tipo: 'test6813', section_id: 1 },
-		]);
-		expect(allowed).toEqual([]);
-		expect(removed).toBe(1);
+			{ section_tipo: 'test6099', section_id: 2 },
+		];
+		expect(await publicIds(async () => 'restricted', hits)).toEqual([]);
+		const second = async (tipo: string) => (tipo === 'test6099' ? 'restricted' : 'public');
+		expect(await publicIds(second, hits)).toEqual([1]);
 	});
 
 	test('CONTRIBUTOR rule: a public host leaking a forbidden contributor is dropped', async () => {
-		// policy: host section public, contributor section restricted
-		const policy = async (sectionTipo: string) =>
-			sectionTipo === 'test6813' ? ('public' as const) : ('restricted' as const);
-		const egress = { external: true, policy };
-		const { allowed, removed } = await egressTest.filterEgressHits(egress, [
+		const policy = async (tipo: string) => (tipo === 'test6813' ? 'public' : 'restricted');
+		const hits = [
 			// group chunk whose deep-resolved text came from the forbidden test6099
 			{
 				section_tipo: 'test6813',
@@ -122,19 +133,16 @@ describe('agent egress tripwire (mechanical classification of every read tool)',
 				component_tipo: 'rag:card',
 				contributors: ['test6813'],
 			},
-		]);
-		expect(allowed.map((h) => h.section_id)).toEqual([2]);
-		expect(removed).toBe(1);
+		];
+		expect(await publicIds(policy, hits)).toEqual([2]);
 	});
 
 	test('FAIL-CLOSED: a rag: group chunk with NO contributor metadata is dropped', async () => {
-		const egress = { external: true, policy: async () => 'public' as const };
-		const { allowed, removed } = await egressTest.filterEgressHits(egress, [
+		const hits = [
 			{ section_tipo: 'test6813', section_id: 1, component_tipo: 'rag:card', contributors: [] },
 			// non-group chunk (image path / pre-group) with no contributors passes on host alone
 			{ section_tipo: 'test6813', section_id: 2, component_tipo: 'test6835' },
-		]);
-		expect(allowed.map((h) => h.section_id)).toEqual([2]);
-		expect(removed).toBe(1);
+		];
+		expect(await publicIds(async () => 'public', hits)).toEqual([2]);
 	});
 });

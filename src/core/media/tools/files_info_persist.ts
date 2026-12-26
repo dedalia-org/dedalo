@@ -45,7 +45,7 @@ import type { MediaTypeSpec } from '../../concepts/media.ts';
 import type { MatrixJsonbColumn } from '../../db/matrix.ts';
 import {
 	absorbComponentItemIds,
-	allocateComponentItemId,
+	allocateComponentItemIds,
 	readMatrixKeyForUpdate,
 	updateMatrixKeysData,
 } from '../../db/matrix_write.ts';
@@ -306,7 +306,7 @@ export async function transformStoredMediaItems(
  * THE ITEM-ID LAW at the media door (RCX-309): an item the transform INTRODUCES —
  * an id that no locked item carries (an upload's first item of a language, a
  * reconcile creating the item of an empty key) — is numbered from the component's
- * item COUNTER (allocateComponentItemId, the save path's door), never from the ids
+ * item COUNTER (allocateComponentItemIds, the save path's door), never from the ids
  * that happen to survive: `max(stored) + 1` handed a retired id (an item deleted,
  * its frames or its Time Machine history still naming it) to new content. Where a
  * record's counter lags its data (an upload before this door, a TM restore that
@@ -322,7 +322,8 @@ async function mintIntroducedItemIds(
 	write: readonly StoredMediaItem[],
 ): Promise<StoredMediaItem[]> {
 	const known = new Set(locked.map((item) => item.id).filter(isItemId));
-	if (write.some((item) => !(isItemId(item.id) && known.has(item.id)))) {
+	const introduced = write.filter((item) => !(isItemId(item.id) && known.has(item.id)));
+	if (introduced.length > 0) {
 		await absorbComponentItemIds(
 			table,
 			target.sectionTipo,
@@ -331,21 +332,18 @@ async function mintIntroducedItemIds(
 			locked,
 		);
 	}
-	const out: StoredMediaItem[] = [];
-	for (const item of write) {
-		if (isItemId(item.id) && known.has(item.id)) {
-			out.push(item);
-			continue;
-		}
-		const id = await allocateComponentItemId(
-			table,
-			target.sectionTipo,
-			target.sectionId,
-			target.componentTipo,
-		);
-		out.push({ ...item, id });
-	}
-	return out;
+	const ids = await allocateComponentItemIds(
+		table,
+		target.sectionTipo,
+		target.sectionId,
+		target.componentTipo,
+		introduced.length,
+	);
+	const minted = new Map(introduced.map((item, index) => [item, ids[index] as number]));
+	return write.map((item) => {
+		const id = minted.get(item);
+		return id === undefined ? item : { ...item, id };
+	});
 }
 
 function isItemId(id: unknown): id is number {

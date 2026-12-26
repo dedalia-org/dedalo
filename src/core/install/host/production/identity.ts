@@ -50,6 +50,7 @@ import type {
 	MkdirCommand,
 } from '../contract.ts';
 import { executeCommands, runExec } from '../execute.ts';
+import type { HostFs } from '../fs.ts';
 import { hostRefuse } from '../refuse.ts';
 import { dropEntry, updateEntry } from '../registry.ts';
 import { exec, probe, probeOk, probeText, ran, remember, verdictOf, webFlavor } from './common.ts';
@@ -249,6 +250,16 @@ export function identityCommands(ctx: HostPlanCtx): HostCommand[] {
 /** Was the directory there before this install (a shared root one: used as it is)? */
 function preexisting(ctx: HostCtx, spec: { path: string; owner: string }): boolean {
 	return spec.owner === 'root' && !ctx.created.dirs.includes(spec.path) && ctx.fs.exists(spec.path);
+}
+
+/**
+ * The shared root directories a run on this host would use as they are — never created nor
+ * re-moded (runCommands drops them): what the Review says of their lines (RDA-1145).
+ */
+export function dirsUsedAsIs(ctx: HostPlanCtx, fs: Pick<HostFs, 'exists'>): string[] {
+	return instanceDirs(ctx)
+		.filter((spec) => spec.owner === 'root' && fs.exists(spec.path))
+		.map((spec) => spec.path);
 }
 
 /** One directory at its mode and owner (a pre-existing SHARED one: traversable root's). */

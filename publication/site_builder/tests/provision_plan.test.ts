@@ -31,16 +31,17 @@
  */
 
 import { describe, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
-import type { InstanceLayout, InstanceManifest } from '../src/provision/layout';
-import { type FakeAccount, fakeLedger, useraddAccount, usermodAccount } from './support/fake_accounts';
-import { simulatedTurnHomeListings } from './support/turn_home_listing';
-import { INSTANCE_MARKER, MODES, SURFACES, derive, isStrictlyWithin, markerContent, readWritePaths } from '../src/provision/layout';
-import { parseManifest } from '../src/provision/schema';
-import { artifact, renderAll } from '../src/provision/render';
-import type { ModeKey } from '../src/provision/render';
-import { SERVICE_TOKEN_KEY } from '../src/provision/render/engine_fragment';
+import { restoredTreesOf } from '../src/provision/apply';
 import { parseStamp, stamp } from '../src/provision/hash';
+import type { AgentLedger } from '../src/provision/identities';
+import { ledgerOrdinals } from '../src/provision/identities';
+import type { InstanceLayout, InstanceManifest } from '../src/provision/layout';
+import { credentialSources, derive, INSTANCE_MARKER, isStrictlyWithin, MODES, markerContent, readWritePaths, SURFACES } from '../src/provision/layout';
+import { settleReceipt } from '../src/provision/loaded';
 import type {
   Action,
   ExecAction,
@@ -49,17 +50,26 @@ import type {
   PathObservation,
   UserAction,
 } from '../src/provision/plan';
-import { ledgerOrdinals } from '../src/provision/identities';
 import {
-  PHASES,
   agentPlan,
   assertPlanIsCoherent,
   changesTheHost,
   describe as describeAction,
   observedPaths,
   orphanedVhosts,
+  PHASES,
   plan,
+  releaseStore,
 } from '../src/provision/plan';
+import type { ModeKey } from '../src/provision/render';
+import { artifact, renderAll } from '../src/provision/render';
+import { SERVICE_TOKEN_KEY } from '../src/provision/render/engine_fragment';
+import { HAND_EDIT_LINES } from '../src/provision/render/types';
+import type { RestoredTree, SiteTree, TreeOwners } from '../src/provision/restored_trees';
+import { foreignInodeProofArgv, restoredOwnershipArgvs, restoredTree } from '../src/provision/restored_trees';
+import { parseManifest } from '../src/provision/schema';
+import { type FakeAccount, fakeLedger, useraddAccount, usermodAccount } from './support/fake_accounts';
+import { simulatedTurnHomeListings } from './support/turn_home_listing';
 
 /* ────────────────────────────────────────────────────────────────────────────────────
  * Declarations
@@ -76,7 +86,7 @@ function baseDoc(): Record<string, any> {
       bun_bin: '/srv/dedalo/gate/.bun/bin/bun',
     },
     web: { server: 'nginx', group: 'www-data' },
-    publication_api: { url: 'http://127.0.0.1:3100/publication/server_api/v2' },
+    publication_api: { url: 'http://127.0.0.1:3100/publication/server_api/v2', public_url: 'https://data.example.org/publication/server_api/v2' },
     sites: [{ slug: 'one', domain: 'one.example.org' }],
     serving: {
       preprod: {
@@ -208,11 +218,11 @@ function simulate(host: HostState, actions: readonly Action[], layout: InstanceL
         // The opaque sources are opaque here too: the simulator never invents a credential,
         // which is what keeps this fixture honest about what a HostState may hold.
         const content =
-          action.content.source === 'literal'
-            ? action.content.body
+          action.content.source === 'literal' || action.content.source === 'receipt'
+            ? settleReceipt(action.content.body, path => entries[path])
             : (previous?.content ?? '(opaque, never observed)');
         if (action.content.source === 'htpasswd') {
-          htpasswdUsers = action.content.users.map(user => user.name);
+          htpasswdUsers = [...action.content.users.map(user => user.name), ...action.content.keep];
         }
         entries[action.path] = {
           type: 'file',
@@ -842,6 +852,21 @@ describe('rendered artifacts', () => {
     expect(action?.reason).toMatch(/REVERTED/);
   });
 
+  test('RDA-1500: an edited virtual host is planned as a revert, and its own header says that, not a refusal', () => {
+    for (const server of ['nginx', 'apache']) {
+      const decl = declare(docWith({ web: { server, group: 'www-data' } }));
+      const { host } = settle(decl);
+      const vhosts = Object.entries(host.entries).filter(([path]) => /\/(nginx|apache2)\/.*dedalo-site-.*\.conf$/.test(path) && host.entries[path]?.type === 'file');
+      expect(vhosts.length).toBeGreaterThan(1);
+      for (const [path, entry] of vhosts) {
+        const edited = withEntries(host, { [path]: { ...entry, content: `${entry.content}\n# somebody's local fix\n` } });
+        expect(fileAt(planFor(decl, edited), path)).toMatchObject({ disposition: 'rewrite', drift: 'hand_edited' });
+        for (const line of HAND_EDIT_LINES) expect(entry.content).toContain(line);
+        expect(entry.content).not.toMatch(/refuse[ds]? (to touch|as a hand edit)/);
+      }
+    }
+  });
+
   test('an artifact stamped for ANOTHER instance is reported as foreign, not as stale', () => {
     const decl = declare();
     const { host } = settle(decl);
@@ -908,6 +933,7 @@ describe('the preprod password file', () => {
     expect(action?.content).toEqual({
       source: 'htpasswd',
       users: [{ name: 'preview', passwordFile: '/etc/creds/PREPROD_PASSWORD' }],
+      keep: [],
     });
     expect(action?.group).toBe(decl.layout.identity.webGroup);
     expect(action?.mode).toBe(MODES.htpasswd.mode);
@@ -959,6 +985,122 @@ describe('the preprod password file', () => {
     const action = fileAt(planFor(decl, rotated), decl.layout.htpasswd);
     expect(action?.disposition).toBe('rewrite');
     expect(action?.reason).toMatch(/rotated/);
+  });
+
+  /**
+   * RDA-576: the file moved into place is OLDER than the hash made from the one it replaces
+   * (`mv`, `cp -p`, a restore), so no comparison of dates sees it.
+   */
+  test('a password file replaced by an OLDER one rewrites it too, once', () => {
+    const decl = declare();
+    const { host } = settle(decl);
+    const old = host.entries['/etc/creds/PREPROD_PASSWORD']!;
+    const moved = withEntries(host, { '/etc/creds/PREPROD_PASSWORD': { ...old, ino: 4242, mtimeMs: EARLIER - 60_000 } });
+    const actions = planFor(decl, moved);
+    expect(fileAt(actions, decl.layout.htpasswd)?.disposition).toBe('rewrite');
+    // The daemon does not read a reviewer's password: it is not restarted for one.
+    expect(actions.filter(action => action.kind === 'exec')).toEqual([]);
+    expect(planFor(decl, simulate(moved, actions, decl.layout))).toEqual([]);
+  });
+
+  /**
+   * RDA-616: with the drafts off the plan made no hash, and the receipt still recorded the new
+   * password file as the one it was made from — so the old password was valid for good.
+   */
+  test('a password rotated while the drafts are off reaches the hash, then or when they come back', () => {
+    const decl = declare();
+    const base = baseDoc();
+    const off = declare(docWith({ serving: { ...base.serving, preprod: { ...base.serving.preprod, enabled: false } } }));
+    const passwordFile = '/etc/creds/PREPROD_PASSWORD';
+    const settledOff = settle(off, settle(decl).host).host;
+    const rotated = withEntries(settledOff, { [passwordFile]: { ...settledOff.entries[passwordFile]!, ino: 4242 } });
+
+    // The retired draft vhost still reads the file, so the rotation reaches it now, once.
+    const actions = planFor(off, rotated);
+    expect(fileAt(actions, off.layout.htpasswd)?.disposition).toBe('rewrite');
+    const applied = simulate(rotated, actions, off.layout);
+    expect(planFor(off, applied)).toEqual([]);
+    expect(fileAt(planFor(decl, applied), decl.layout.htpasswd)).toBeUndefined();
+
+    // With no file to rewrite, nothing is made — and nothing is claimed: a file put back from
+    // before the rotation is made again.
+    const htpasswd = rotated.entries[decl.layout.htpasswd]!;
+    const { [decl.layout.htpasswd]: _gone, ...without } = rotated.entries;
+    const removed = settle(off, { ...rotated, entries: { ...without, [off.layout.unitPath]: { ...without[off.layout.unitPath]!, content: '' } } }).host;
+    expect(removed.entries[decl.layout.htpasswd]).toBeUndefined();
+    const back = withEntries(removed, { [decl.layout.htpasswd]: htpasswd });
+    expect(fileAt(planFor(decl, back), decl.layout.htpasswd)?.disposition).toBe('rewrite');
+  });
+
+  /** RDA-1759: the login that must stop working does, whoever else's password is still awaited. */
+  test('a removed reviewer and a rotated password leave the file while a NEW reviewer has no password yet', () => {
+    const reviewers = (...names: string[]) => {
+      const base = baseDoc();
+      const users = names.map(name => ({ name, password_file: `/etc/creds/${name}` }));
+      return declare(docWith({ serving: { ...base.serving, preprod: { ...base.serving.preprod, enabled: true, auth: { mode: 'htpasswd', users } } } }));
+    };
+    const { host } = settle(reviewers('external_a', 'curator'));
+    expect([...(host.htpasswdUsers ?? [])].sort()).toEqual(['curator', 'external_a']);
+    const names = (action: FileAction | undefined) => (action?.content.source === 'htpasswd' ? action.content.users.map(user => user.name) : null);
+
+    const replaced = reviewers('curator', 'curator_b');
+    const actions = planFor(replaced, host);
+    expect(names(fileAt(actions, replaced.layout.htpasswd))).toEqual(['curator']);
+    expect(fileAt(actions, '/etc/creds/curator_b')?.reason).toContain('that reviewer cannot open the drafts');
+    // Applied, only the awaited file is left to say; and the new reviewer gets in once it is there.
+    const applied = simulate(host, actions, replaced.layout);
+    expect(files(planFor(replaced, applied)).map(action => action.disposition)).toEqual(['awaiting']);
+    const placed = placeOperatorFiles(applied, planFor(replaced, applied));
+    expect(names(fileAt(planFor(replaced, placed), replaced.layout.htpasswd))).toEqual(['curator', 'curator_b']);
+
+    const grown = reviewers('external_a', 'curator', 'curator_b');
+    const rotated = withEntries(host, { '/etc/creds/curator': { ...host.entries['/etc/creds/curator']!, ino: 4242 } });
+    expect(names(fileAt(planFor(grown, rotated), grown.layout.htpasswd))).toEqual(['external_a', 'curator']);
+
+    const nobody = reviewers('curator_b');
+    expect(names(fileAt(planFor(nobody, host), nobody.layout.htpasswd))).toEqual([]);
+  });
+
+  test('a rotated daemon credential restarts the daemon, once, and says which', () => {
+    const decl = declare();
+    const { host } = settle(decl);
+    for (const [key, path] of Object.entries(credentialSources(decl.layout))) {
+      const old = host.entries[path]!;
+      const moved = withEntries(host, { [path]: { ...old, ino: 4242 } });
+      const actions = planFor(decl, moved);
+      const execs = actions.filter(action => action.kind === 'exec');
+      expect(execs.map(action => action.step)).toEqual(['unit_restart']);
+      expect(execs[0]?.reason).toContain(key);
+      // The credential itself is the museum's: nothing writes it.
+      expect(fileAt(actions, path)).toBeUndefined();
+      expect(planFor(decl, simulate(moved, actions, decl.layout))).toEqual([]);
+    }
+  });
+
+  /** RDA-1499: the web server reads a certificate at a reload only, and its path does not change at a renewal. */
+  test('a certificate replaced at the same path reloads the web server, once', () => {
+    const base = baseDoc();
+    const pair = { certificate: '/etc/ssl/zz.crt', key: '/etc/ssl/zz.key' };
+    const decl = declare(docWith({ serving: { ...base.serving, prod: { tls: { mode: 'files', ...pair } } } }));
+    const seen = (print: string) => ({ certificates: { [pair.certificate]: true, [pair.key]: true }, certificateFiles: { [pair.certificate]: print, [pair.key]: 'file:2' } });
+    const first = settle(decl, { ...bareHost(), ...seen('file:1') }).host;
+    const renewed = { ...first, ...seen('file:9') };
+    const actions = planFor(decl, renewed);
+    expect(execSteps(actions)).toEqual(['web_configtest', 'web_reload']);
+    expect(planFor(decl, { ...simulate(renewed, actions, decl.layout), ...seen('file:9') })).toEqual([]);
+  });
+
+  /** RDA-624: an engine update replaces the daemon's code and changes no file the provisioner writes. */
+  test('new daemon code restarts the daemon, once, and says so; code nobody could read decides nothing', () => {
+    const decl = declare();
+    const first = settle(decl, { ...bareHost(), daemonCode: 'code-a' }).host;
+    const updated = { ...first, daemonCode: 'code-b' };
+    const actions = planFor(decl, updated);
+    const execs = actions.filter(action => action.kind === 'exec');
+    expect(execs.map(action => action.step)).toEqual(['unit_restart']);
+    expect(execs[0]?.reason).toContain('code changed on disk');
+    expect(planFor(decl, simulate(updated, actions, decl.layout))).toEqual([]);
+    expect(planFor(decl, { ...first, daemonCode: undefined })).toEqual([]);
   });
 
   test('preprod turned off plans no password file at all', () => {
@@ -1548,7 +1690,8 @@ describe('laws that hold over every plan', () => {
   test('the plan itself carries no credential value — only paths and recipes', () => {
     for (const { decl, host } of matrix()) {
       for (const action of files(planFor(decl, host))) {
-        if (action.content.source === 'literal') continue; // rendered bytes, secret-free by law
+        // Rendered bytes, secret-free by law; the receipt of a run that mints names files, never bytes.
+        if (action.content.source === 'literal' || action.content.source === 'receipt') continue;
         expect(JSON.stringify(action.content)).not.toContain('opaque');
         expect(Object.keys(action.content)).not.toContain('body');
       }
@@ -1756,3 +1899,183 @@ function refusal(run: () => unknown): string {
   }
   throw new Error('expected a refusal, got none');
 }
+
+/* ────────────────────────────────────────────────────────────────────────────────────
+ * A tree restored from another host (RDA-623)
+ *
+ * No gate can change a uid without being root: the walks are read through a small evaluator of
+ * find(1)'s expression, over hosts whose numbers OVERLAP (system ids are handed out in a row), and
+ * the real find(1) runs them on a real tree with a recording `chown`.
+ * ──────────────────────────────────────────────────────────────────────────────────── */
+
+/** One entry of a tree, by number; a name resolves through `NAMES` as it would on the new host. */
+interface Entry {
+  uid: number;
+  gid: number;
+  readonly links?: number;
+  readonly dir?: boolean;
+}
+const NAMES: Readonly<Record<string, number>> = { svc: 997, id: 996, grp: 990, web: 33 };
+const idOf = (value: string): number => NAMES[value] ?? Number(value);
+
+/** Evaluate one find expression on one entry; returns what the matched `chown -h` was handed. */
+function evaluate(tokens: readonly string[], entry: Entry): { readonly truth: boolean; readonly given?: string } {
+  let at = 0;
+  let given: string | undefined;
+  const primary = (live: boolean): boolean => {
+    const token = tokens[at++];
+    if (token === '!') return !primary(live);
+    if (token === '(') {
+      const value = either(live);
+      at++;
+      return value;
+    }
+    if (token === '-execdir') {
+      const end = tokens.indexOf('+', at);
+      if (live) given = tokens[at + 2];
+      at = end + 1;
+      return true;
+    }
+    const operand = tokens[at++] as string;
+    if (token === '-uid' || token === '-user') return entry.uid === idOf(operand);
+    if (token === '-gid' || token === '-group') return entry.gid === idOf(operand);
+    if (token === '-type') return (operand === 'd') === (entry.dir === true);
+    if (token === '-links') return operand.startsWith('+') ? (entry.links ?? 1) > Number(operand) : (entry.links ?? 1) === Number(operand);
+    throw new Error(`the gate does not read '${token}'`);
+  };
+  const both = (live: boolean): boolean => {
+    let value = primary(live);
+    while (at < tokens.length && tokens[at] !== '-o' && tokens[at] !== ')') value = primary(live && value) && value;
+    return value;
+  };
+  const either = (live: boolean): boolean => {
+    let value = both(live);
+    while (tokens[at] === '-o') {
+      at++;
+      value = both(live && !value) || value;
+    }
+    return value;
+  };
+  return { truth: either(true), given };
+}
+
+function walk(argv: readonly string[], entries: readonly Entry[]): void {
+  const from = argv.indexOf('-xdev') + 1;
+  if (from === 0) return; // the tree's own directory
+  const given = entries.map(entry => evaluate(argv.slice(from), entry).given);
+  entries.forEach((entry, index) => {
+    const [user, group] = (given[index] ?? '').split(':');
+    if (user) entry.uid = idOf(user);
+    if (group) entry.gid = idOf(group);
+  });
+}
+
+const OWNERS: TreeOwners = { user: 'svc', identity: 'id', group: 'grp' };
+const WORKSPACE: SiteTree = { slug: 'one', kind: 'workspace', root: '/w/one' };
+const from = (uid: number, gid: number): RestoredTree => restoredTree({ uid, gid }, { uid: NAMES.svc, gid: NAMES.grp }, true) as RestoredTree;
+
+describe('the walks (RDA-623)', () => {
+  // old daemon, old identity, old group → the new host's are 997, 996, 990
+  const hosts: readonly (readonly [string, number, number, number])[] = [
+    ['no number in common', 501, 502, 503],
+    ['the old identity is the new daemon', 998, 997, 991],
+    ['the two are swapped', 996, 997, 991],
+    ['the same group, the old identity is the new daemon', 998, 997, 990],
+    ['only the identity moved', 997, 998, 990],
+  ];
+  test.each(hosts)('%s: the daemon keeps its files and the agent its own', (_what, daemon, identity, gid) => {
+    const entries: Entry[] = [{ uid: daemon, gid }, { uid: identity, gid }, { uid: identity, gid, dir: true, links: 3 }, { uid: 0, gid: 0 }];
+    for (const argv of restoredOwnershipArgvs(WORKSPACE, from(daemon, gid), OWNERS)) walk(argv, entries);
+    expect(entries.map(entry => [entry.uid, entry.gid])).toEqual([[997, 990], [996, 990], [996, 990], [0, 0]]);
+  });
+
+  test('a run that stopped in the middle is finished by the next one, not undone', () => {
+    const entries: Entry[] = [{ uid: 997, gid: 990 }, { uid: 998, gid: 991 }, { uid: 997, gid: 991 }];
+    for (const argv of restoredOwnershipArgvs(WORKSPACE, from(998, 991), OWNERS)) walk(argv, entries);
+    expect(entries.map(entry => entry.uid)).toEqual([997, 997, 996]);
+  });
+
+  test('a release store is all the daemon’s, in the web server’s group', () => {
+    const entries: Entry[] = [{ uid: 996, gid: 33 }, { uid: 997, gid: 12 }, { uid: 55, gid: 55, dir: true, links: 2 }];
+    const store: SiteTree = { slug: 'one', kind: 'releases', root: '/r/one' };
+    for (const argv of restoredOwnershipArgvs(store, from(997, 33), { ...OWNERS, group: 'web' })) walk(argv, entries);
+    expect(entries.map(entry => [entry.uid, entry.gid])).toEqual([[997, 33], [997, 33], [997, 33]]);
+  });
+});
+
+describe('the observer and the real find(1) (RDA-623)', () => {
+  const uid = process.getuid?.() ?? 0;
+  const nameOf = (flag: string) => spawnSync('id', [flag], { encoding: 'utf8' }).stdout.trim();
+
+  function restoredSite() {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'site-builder-restored-')));
+    const { layout } = declare(docWith({ roots: { workspaces: join(root, 'workspaces') } }));
+    const site = join(layout.roots.workspaces, 'one');
+    mkdirSync(join(site, 'src'), { recursive: true });
+    writeFileSync(join(site, 'src', 'page.html'), 'x');
+    return { root, layout, site, gid: statSync(site).gid };
+  }
+  const ledger = (layout: InstanceLayout, svcUid: number, gid: number): AgentLedger => ({
+    accounts: [{ name: layout.identity.user, uid: svcUid, gid, gecos: '', retired: false }],
+    groups: [{ name: layout.identity.group, gid, members: [] }],
+  });
+
+  test('a tree of its own accounts is left alone; one of another number is found', () => {
+    const { root, layout, site, gid } = restoredSite();
+    try {
+      const seen = (svcUid: number, group: number) => restoredTreesOf(layout, ledger(layout, svcUid, group), new Map())[site];
+      expect(seen(uid, gid)).toBeUndefined();
+      expect(seen(uid + 1, gid)).toEqual({ uid, moved: true, groupMoved: false });
+      expect(seen(uid, gid + 1)).toEqual({ uid, moved: true, groupMoved: true });
+      expect(restoredTreesOf(layout, { accounts: [], groups: [] }, new Map())[site]).toEqual({ uid, moved: true, groupMoved: false });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('find(1) accepts every argv, hands chown bare names, and the proof names a second name', () => {
+    const { root, site } = restoredSite();
+    try {
+      const log = join(root, 'log');
+      mkdirSync(join(root, 'bin'));
+      writeFileSync(join(root, 'bin', 'chown'), `#!/bin/sh\necho "$@" >> '${log}'\n`);
+      chmodSync(join(root, 'bin', 'chown'), 0o755);
+      const owners: TreeOwners = { user: nameOf('-un'), identity: nameOf('-un'), group: nameOf('-gn') };
+      const old: RestoredTree = { uid: uid + 1, moved: true, groupMoved: false };
+      const run = (argv: readonly string[]) =>
+        spawnSync(argv[0] as string, argv.slice(1), { cwd: site, encoding: 'utf8', env: { PATH: `${join(root, 'bin')}:/usr/bin:/bin` } });
+      for (const argv of restoredOwnershipArgvs(WORKSPACE, old, owners)) expect([run(argv).status, run(argv).stderr]).toEqual([0, '']);
+      const handed = readFileSync(log, 'utf8');
+      expect(handed).toContain('page.html');
+      expect(handed).not.toContain('src/page.html');
+      expect(run(foreignInodeProofArgv(WORKSPACE, old, owners)).status).toBe(0);
+      linkSync(join(site, 'src', 'page.html'), join(root, 'elsewhere.html'));
+      const refused = run(foreignInodeProofArgv(WORKSPACE, old, owners));
+      expect(refused.status).not.toBe(0);
+      expect(refused.stdout).toContain('./src/page.html');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('the plan (RDA-623)', () => {
+  test('a restored tree is drift: everything stopped and proved idle, both trees proved, then re-owned, then started', () => {
+    const decl = declare();
+    const { host } = settle(decl);
+    expect(planFor(decl, host)).toEqual([]);
+    const store = releaseStore(decl.layout.sites[0]!);
+    const workspace = join(decl.layout.roots.workspaces, 'one');
+    const old: RestoredTree = { uid: 998, moved: true, groupMoved: true };
+    const rows = planFor(decl, { ...host, restoredTrees: { [workspace]: old, [store]: old } }).flatMap(action =>
+      action.kind === 'exec' ? [{ step: action.step, in: action.in }] : [],
+    );
+    const names = rows.map(row => row.step);
+    expect([...new Set(names)]).toEqual(['daemon_stop', 'quiesce_proof', 'shared_inode_proof', 'normalise_ownership', 'unit_start']);
+    expect(names.lastIndexOf('normalise_ownership')).toBeLessThan(names.indexOf('unit_start'));
+    expect(names.lastIndexOf('shared_inode_proof')).toBeLessThan(names.indexOf('normalise_ownership'));
+    for (const step of ['shared_inode_proof', 'normalise_ownership']) {
+      expect([...new Set(rows.filter(row => row.step === step).map(row => row.in))]).toEqual([workspace, store]);
+    }
+  });
+});

@@ -36,6 +36,34 @@
 # written while the host's clock ran ahead. Counted, such names would push out every
 # genuine generation, the one just made included, so they are left alone and NAMED.
 #
+# A SOURCE THAT WENT MISSING IS A FAILED RUN, NEVER AN EMPTY GENERATION (RDA-601). An
+# unmounted volume leaves its bare mount point, which is a directory like any other: the
+# run copied nothing, said "complete", spent a retention slot, and made the next good run
+# link against nothing (a full second copy). So a source that holds nothing while a kept
+# generation holds something is refused. For the media store (--source-key MEDIA_PATH) the
+# same is asked of every media type folder, because each may be a volume of its own — and
+# there only a FILE counts (RDA-937): the engine's boot fills the bare mount point of a type
+# folder with empty quality directories, and counting those let every night succeed without
+# the images until retention had removed the last generation that held them. LIMIT: one file
+# written to that bare mount point during the outage (an upload) makes the folder count.
+#
+# THE PUBLICATION MARKERS ARE NOT COPIED (RDA-902). `/.publication` in the media store says
+# which records' files anyone may open NOW. It is derived (Maintenance → Rebuild media
+# index); a copy put back would open again the media of a record unpublished since.
+#
+# A LINKED MEDIA FOLDER IS COPIED AS WHAT IT HOLDS (RDA-600). The manual lets a media type
+# folder be a symbolic link to a directory on another volume. rsync --archive copies a link
+# as a link, so the generation held no original at all. In the media store every first-level
+# link that leads to a directory outside the media root is copied as a real directory; one
+# that leads nowhere, or to an empty directory, is a refusal. Links deeper in the tree stay
+# links: the engine refuses to read or write behind them.
+#
+# THE BACKUP FOLDER MAY LIE INSIDE WHAT IS COPIED (RDF-15, RDF-16), e.g. <private>/backups.
+# Copied, each generation held all the earlier ones as full copies and the disk use doubled
+# every night. So a destination inside its source is always left out, with the set's other
+# stores beside it (db, rag, media, private, state — those that hold backups). They are found
+# by their real path and anchored: any other folder, whatever its name, is copied (RDA-1629).
+#
 # HARD LINKS ARE A LOAD-BEARING PROPERTY OF THE COPY, NOT OF THE DATA. Editing a
 # file in a generation in place would silently edit it in every generation that
 # shares the inode. Restore by COPYING OUT of a generation; never work inside one.
@@ -131,6 +159,11 @@ esac
 command -v rsync >/dev/null 2>&1 || fail "rsync is not installed; refusing to half-copy a museum's data"
 
 mkdir -p "$DEST" || fail "cannot create the destination '$DEST'"
+# The physical path of a directory; empty when there is none.
+real_path() { (CDPATH='' cd "$1" 2>/dev/null && pwd -P); }
+DEST_REAL=$(real_path "$DEST")
+[ -n "$DEST_REAL" ] || fail "cannot enter the destination '$DEST'"
+[ "$DEST_REAL" != "$(real_path "$SOURCE")" ] || fail "the destination '$DEST' is the source itself — NOTHING was copied"
 
 # ONE RUN PER DESTINATION (W8 review2 #6/#7). The nightly unit and a by-hand run
 # against the same --dest would otherwise interleave: the stale-tree sweep below
@@ -237,11 +270,29 @@ generations() { ls -1 "$DEST" 2>/dev/null | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}
 generations_until_now() { generations | LC_ALL=C awk -v now="$STAMP" '($0 "") <= (now "")'; }
 generations_after_now() { generations | LC_ALL=C awk -v now="$STAMP" '($0 "") > (now "")'; }
 
+# Does this directory hold anything? (A fresh ext volume's own lost+found is nothing.)
+holds() { [ -n "$(find "$1/" -mindepth 1 -maxdepth 1 ! -name 'lost+found' 2>/dev/null | head -n 1)" ]; }
+
+# Does it hold a FILE, at any depth? The question for a media type folder (header, RDA-937).
+holds_file() { [ -n "$(find "$1/" -type f ! -path '*/lost+found/*' 2>/dev/null | head -n 1)" ]; }
+
+# The newest genuine generation in which <path> is a real directory that <test> (holds,
+# or holds_file) says yes to.
+newest_holding() {
+	generations_until_now | LC_ALL=C sort -r | while IFS= read -r stamp; do
+		if [ ! -L "$DEST/$stamp/$1" ] && "${2:-holds}" "$DEST/$stamp/$1"; then
+			echo "$stamp"
+			break
+		fi
+	done
+}
+
 # The newest genuine generation, by name — the names are timestamps, so the
 # lexical order IS the chronological one. It becomes --link-dest, and it is read
 # before anything is written so a failed run cannot change what the next one links
-# against.
-previous=$(generations_until_now | tail -n 1)
+# against. An EMPTY one (an outage recorded before RDA-601) is passed over: linking
+# against it is a full copy.
+previous=$(newest_holding .)
 
 # Stamped later than this run: named BEFORE the copy, so a copy that runs out of
 # space still says which generations hold it.
@@ -256,6 +307,68 @@ if [ -n "$future" ]; then
 	# whole tree again. A link source takes no retention slot, and rsync compares
 	# every file with the source either way.
 	[ -n "$previous" ] || previous=$(printf '%s\n' "$future" | tail -n 1)
+fi
+
+not_mounted() {
+	fail "$1. If it is a volume of its own, it is NOT MOUNTED: mount it and re-run. NOTHING was copied, and the earlier generations are untouched. If it was emptied on purpose, move the generations that still hold it out of '$DEST'"
+}
+if [ -n "$previous" ] && ! holds "$SOURCE"; then
+	not_mounted "the source '$SOURCE' holds nothing, but generation $previous does"
+fi
+
+# The media type folders: the env key that names each and its default, held equal to
+# the engine's (mediaTypeFolderNames) by test/unit/tree_backup_retention_native.test.ts.
+media_type_folders() {
+	for pair in DEDALO_IMAGE_FOLDER:image DEDALO_AV_FOLDER:av DEDALO_PDF_FOLDER:pdf \
+		DEDALO_SVG_FOLDER:svg DEDALO_3D_FOLDER:3d; do
+		configured=$(value_of "${pair%%:*}")
+		printf '%s\n' "${configured:-${pair#*:}}" | sed -e 's|^/*||' -e 's|/*$||'
+	done
+}
+# The type folders a kept generation holds and the source does not.
+lost_type_folders() {
+	media_type_folders | while IFS= read -r folder; do
+		[ -n "$folder" ] && ! holds_file "$SOURCE/$folder" && [ -n "$(newest_holding "$folder" holds_file)" ] && echo "$folder"
+	done
+}
+first_level_links() { find "$1/" -mindepth 1 -maxdepth 1 -type l 2>/dev/null | sed 's|.*/||'; }
+# The name of what a store writes, as a pattern: a generation, or a dump of that night.
+STAMPED='[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]_[0-9][0-9][0-9][0-9][0-9][0-9]*'
+# Is what this link leads to already inside the source (an alias of a copied folder), or is it
+# the destination or a generation in it (copied, a generation would hold the earlier ones)?
+# Any other folder in there is somebody's data, with no other copy: it is copied.
+leads_inside() {
+	# The second pattern is STAMPED, written out: shellcheck refuses a variable there.
+	case "$(real_path "$SOURCE/$1")/" in
+	"$DEST_REAL"/ | "$DEST_REAL"/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]_[0-9][0-9][0-9][0-9][0-9][0-9]* | "$DEST_REAL"/.incomplete_*) return 0 ;;
+	"$DEST_REAL"/*) return 1 ;;
+	"$(real_path "$SOURCE")"/*) return 0 ;;
+	esac
+	return 1
+}
+linked_outside() {
+	first_level_links "$SOURCE" | while IFS= read -r entry; do
+		[ -f "$SOURCE/$entry" ] || leads_inside "$entry" || echo "$entry"
+	done
+}
+links=''
+if [ "$SOURCE_KEY" = MEDIA_PATH ]; then
+	lost=$(lost_type_folders)
+	[ -z "$lost" ] || not_mounted "the media folder(s) $(echo "$lost" | tr '\n' ' ')of '$SOURCE' are missing or hold no file, but an earlier generation holds files of them"
+	links=$(linked_outside)
+	bare=$(printf '%s\n' "$links" | while IFS= read -r entry; do [ -z "$entry" ] || holds "$SOURCE/$entry" || echo "$entry"; done)
+	[ -z "$bare" ] || not_mounted "the link(s) $(echo "$bare" | tr '\n' ' ')in '$SOURCE' lead nowhere or to an empty directory"
+fi
+
+# A folder the previous generation holds as a bare LINK (a run before RDA-600) and the
+# source as a real directory: rsync would look for unchanged files THROUGH that link, and
+# could hard link the generation to the live files behind it. That run copies in full.
+base=$previous
+if [ -n "$base" ]; then
+	stale_links=$(first_level_links "$DEST/$base" | while IFS= read -r entry; do
+		[ -d "$SOURCE/$entry" ] && [ ! -L "$SOURCE/$entry" ] && echo "$entry"
+	done)
+	[ -z "$stale_links" ] || base=''
 fi
 
 TARGET="$DEST/$STAMP"
@@ -277,25 +390,110 @@ for stale in "$DEST"/.incomplete_*; do
 	[ -d "$stale" ] && rm -rf "$stale"
 done
 
-set -- --archive --delete --delete-excluded
-for pattern in $EXCLUDES; do
-	set -- "$@" --exclude="$pattern"
-done
-if [ -n "$previous" ]; then
-	# Unchanged files become hard links into the previous generation instead of
-	# copies. If the destination filesystem or the rsync build does not support it,
-	# rsync still produces a COMPLETE generation — it just costs a full copy.
-	set -- "$@" --link-dest="$DEST/$previous"
-fi
+# RDA-769: rsync answers 24 when files left the source between its listing and their copy
+# (a finished upload, a temporary file renamed, a logout's marker): everything else IS
+# copied. One more pass takes what changed meanwhile, and 24 again is a complete copy
+# too. But a volume unmounted mid-copy answers 24 as well, so after one the source must
+# still hold every folder the copy holds. Never `--delete` in the second pass: what the
+# first one copied is not removed because the source lost it.
+emptied_meanwhile() {
+	holds "$SOURCE" || echo "$SOURCE"
+	[ "$SOURCE_KEY" = MEDIA_PATH ] || return 0
+	lost_type_folders
+	media_type_folders | while IFS= read -r folder; do
+		[ -n "$folder" ] && ! holds_file "$SOURCE/$folder" && holds_file "$WORK/$folder" && echo "$folder"
+	done
+}
+second_pass() {
+	echo "dedalo-tree-backup${LABEL:+ [$LABEL]}: some files left the source during the copy (rsync 24) — one more pass"
+	rsync "$@"
+	code=$?
+	[ "$code" -ne 24 ] || code=0
+	emptied=$(emptied_meanwhile | sort -u | tr '\n' ' ')
+	[ -z "$emptied" ] || fail "'$SOURCE' was emptied or unmounted DURING the copy (now empty or missing: $emptied) — '$WORK' was not promoted to a generation"
+}
 
-echo "dedalo-tree-backup${LABEL:+ [$LABEL]}: $SOURCE -> $TARGET${previous:+ (linked against $previous)}"
-rsync "$@" "$SOURCE/" "$WORK/"
-code=$?
-if [ "$code" -ne 0 ]; then
-	# The incomplete tree is kept, under its .incomplete_ name: it is evidence, and
-	# it is never mistaken for a generation. The next run removes it.
-	fail "rsync exited $code — '$WORK' is INCOMPLETE and was not promoted to a generation"
-fi
+# Does this directory hold what a store of the backup set writes: generations, dumps, or
+# the state files? A folder that only has the name of a store is not one.
+is_store() {
+	[ -n "$(find "$1/" -mindepth 1 -maxdepth 1 \( -name "$STAMPED" -o -name '.incomplete_*' \
+		-o -name LAST_OK -o -name BACKUP_FAILED \) 2>/dev/null | head -n 1)" ]
+}
+# The destination, and the other stores of the set beside it: beside its real path, and beside
+# the path given, which is another folder when the destination is itself a link.
+backup_stores() {
+	printf '%s\n' "$DEST_REAL"
+	for parent in "${DEST_REAL%/*}" "$(real_path "$DEST/..")"; do
+		for name in db rag media private state; do
+			beside=$(real_path "$parent/$name")
+			[ -n "$beside" ] && is_store "$beside" && printf '%s\n' "$beside"
+		done
+	done
+}
+# Those of them inside <directory>, as rsync patterns anchored there, one per line. rsync
+# reads a backslash as an escape only in a pattern that has a wildcard.
+stores_inside() {
+	inside_of=$(real_path "$1")
+	backup_stores | sort -u | while IFS= read -r store; do
+		case "$store" in
+		"${inside_of%/}"/*) printf '%s\n' "${store#"${inside_of%/}"}" | sed '/[[*?]/s/[][*?\\]/\\&/g' ;;
+		esac
+	done
+}
+
+# copy_into <folder of the tree, '' for the whole> <generation to link against, or ''>
+copy_into() {
+	into=$1
+	against=$2
+	set -- --archive
+	own=$(stores_inside "$SOURCE/$into")
+	if [ -n "$own" ]; then
+		echo "dedalo-tree-backup${LABEL:+ [$LABEL]}: the backup folder lies inside '${SOURCE%/}${into:+/$into}' — left out: $(printf '%s\n' "$own" | tr '\n' ' ')"
+		while IFS= read -r pattern; do
+			set -- "$@" --exclude="$pattern"
+		done <<EOF
+$own
+EOF
+	fi
+	markers=''
+	[ "$SOURCE_KEY" != MEDIA_PATH ] || markers=/.publication # RDA-902: never copied (header)
+	for pattern in $markers $EXCLUDES; do
+		# A pattern anchored at the source's root, seen from inside one of its folders.
+		case "$into:$pattern" in
+		:*) ;;
+		"$into:/$into/"?*) pattern=${pattern#"/$into"} ;;
+		"$into:/"*) continue ;;
+		esac
+		set -- "$@" --exclude="$pattern"
+	done
+	if [ -n "$against" ]; then
+		# Unchanged files become hard links into the previous generation instead of
+		# copies. If the destination filesystem or the rsync build does not support it,
+		# rsync still produces a COMPLETE generation — it just costs a full copy.
+		set -- "$@" --link-dest="$DEST/$against${into:+/$into}"
+	fi
+	rsync --delete --delete-excluded "$@" "$SOURCE/${into:+$into/}" "$WORK/${into:+$into/}"
+	code=$?
+	[ "$code" -ne 24 ] || second_pass "$@" "$SOURCE/${into:+$into/}" "$WORK/${into:+$into/}"
+	if [ "$code" -ne 0 ]; then
+		# The incomplete tree is kept, under its .incomplete_ name: it is evidence, and
+		# it is never mistaken for a generation. The next run removes it.
+		where=''
+		[ -z "$into" ] || where=" on the linked folder '$into'"
+		fail "rsync exited $code$where — '$WORK' is INCOMPLETE and was not promoted to a generation"
+	fi
+}
+
+echo "dedalo-tree-backup${LABEL:+ [$LABEL]}: $SOURCE -> $TARGET${base:+ (linked against $base)}"
+copy_into '' "$base"
+# The run above copied each linked folder as a link: put what it holds in its place. One
+# that is not there was excluded. `|| exit`: a pipe's loop runs in a subshell.
+printf '%s\n' "$links" | while IFS= read -r entry; do
+	[ -n "$entry" ] || continue
+	[ -L "$WORK/$entry" ] || continue
+	rm "$WORK/$entry" || fail "could not replace the link '$WORK/$entry' with what it holds"
+	copy_into "$entry" "$(newest_holding "$entry")"
+done || exit 1
 
 mv "$WORK" "$TARGET" || fail "could not promote '$WORK' to '$TARGET'"
 

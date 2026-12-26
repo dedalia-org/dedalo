@@ -52,6 +52,7 @@
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { getEffectivePropertiesByTipo, resolveDataTipo } from '../ontology/alias.ts';
 import { getAncestorSectionTipo, getNode } from '../ontology/resolver.ts';
+import { buildOrderPath, orderPathIsSortable } from '../search/order_path.ts';
 import { ddoIsAuthorized, type Principal } from '../security/permissions.ts';
 import { currentPrincipal } from '../security/request_context.ts';
 
@@ -60,7 +61,7 @@ import { currentPrincipal } from '../security/request_context.ts';
  * built by `buildOrderPath`), plus the direction. */
 export interface PortalOrderEntry {
 	direction: 'ASC' | 'DESC';
-	path: { section_tipo?: string; component_tipo?: string }[];
+	path: { section_tipo?: string; component_tipo?: string; model?: string | null }[];
 }
 
 /** One declared order column: which component, ascending or descending. */
@@ -176,7 +177,6 @@ export async function buildOrderEntries(
 	targetSectionTipo: string,
 ): Promise<PortalOrderEntry[]> {
 	if (targetSectionTipo === '') return [];
-	const { buildOrderPath } = await import('../search/order_path.ts');
 	const order: PortalOrderEntry[] = [];
 	for (const column of ordered) {
 		const path = await buildOrderPath(column.componentTipo, targetSectionTipo);
@@ -208,6 +208,8 @@ export async function rankLocatorsByColumns(
 	items: unknown[],
 	targets: string[],
 	order: PortalOrderEntry[],
+	/** The order will be STORED: it must not depend on the caller's language (RDA-1758). */
+	declared = false,
 ): Promise<unknown[]> {
 	const locatorItems = items as { section_id?: unknown; section_tipo?: unknown }[];
 	if (locatorItems.length < 2) return [...items];
@@ -217,31 +219,34 @@ export async function rankLocatorsByColumns(
 	const ids = [...new Set(locatorItems.map((item) => Number(item?.section_id ?? 0)))];
 	const { buildSearchSql } = await import('../search/sql_assembler.ts');
 	const { runSearch } = await import('../search/search_statement.ts');
-	const rankSearch = await buildSearchSql({
-		section_tipo: targets,
-		// 'all', NOT 0: the assembler renders `limit: 0` as a literal `LIMIT 0`
-		// (zero rows) — only 'all'/null means unbounded. Every linked record must
-		// be ranked, so the rank search is unbounded.
-		limit: 'all',
-		offset: 0,
-		filter: {
-			$or: [
-				{
-					q: ids.join(','),
-					q_operator: null,
-					path: [
-						{
-							section_tipo: firstTarget,
-							component_tipo: 'section_id',
-							model: 'component_section_id',
-							name: 'Id',
-						},
-					],
-				},
-			],
-		},
-		order,
-	} as never);
+	const rankSearch = await buildSearchSql(
+		{
+			section_tipo: targets,
+			// 'all', NOT 0: the assembler renders `limit: 0` as a literal `LIMIT 0`
+			// (zero rows) — only 'all'/null means unbounded. Every linked record must
+			// be ranked, so the rank search is unbounded.
+			limit: 'all',
+			offset: 0,
+			filter: {
+				$or: [
+					{
+						q: ids.join(','),
+						q_operator: null,
+						path: [
+							{
+								section_tipo: firstTarget,
+								component_tipo: 'section_id',
+								model: 'component_section_id',
+								name: 'Id',
+							},
+						],
+					},
+				],
+			},
+			order,
+		} as never,
+		{ callerIndependentOrder: declared },
+	);
 	const rows = await runSearch<{ section_tipo: string; section_id: number }>(rankSearch);
 	const rank = new Map<string, number>();
 	rows.forEach((row, index) => {
@@ -285,8 +290,39 @@ export async function resolveDeclaredColumns(
 	sectionTipo: string,
 ): Promise<OrderedColumn[]> {
 	if (!hasDeclaredColumnOrder(properties)) return [];
-	const config = await editConfigColumns(properties, componentTipo, sectionTipo);
-	return orderedColumnsFromDdoMap(config);
+	return (await judgedDeclaredColumns(properties, componentTipo, sectionTipo)).kept;
+}
+
+/**
+ * The declared order columns of the edit config, split by whether a search can sort on
+ * them in ANY target section (search/order_path.ts orderPathIsSortable). A column it
+ * cannot sort on (an IRI, an image, a portal showing one first) is NO declared order
+ * anywhere — the ranking would refuse, and with it every write of the portal, the delete
+ * of a linked record included (RDA-1779). The reconcile names the `dropped` ones.
+ */
+export async function judgedDeclaredColumns(
+	properties: unknown,
+	componentTipo: string,
+	sectionTipo: string,
+): Promise<{ kept: OrderedColumn[]; dropped: OrderedColumn[] }> {
+	const { columns, targets } = await editConfig(properties, componentTipo, sectionTipo);
+	const out = { kept: [] as OrderedColumn[], dropped: [] as OrderedColumn[] };
+	for (const column of orderedColumnsFromDdoMap(columns)) {
+		const sortable = await sortsInSomeSection(column.componentTipo, targets);
+		(sortable ? out.kept : out.dropped).push(column);
+	}
+	return out;
+}
+
+/** Can a search over one of `targets` sort by `columnTipo`? No target resolved = nothing to judge: yes. */
+async function sortsInSomeSection(
+	columnTipo: string,
+	targets: readonly string[],
+): Promise<boolean> {
+	for (const target of targets) {
+		if (orderPathIsSortable(await buildOrderPath(columnTipo, target))) return true;
+	}
+	return targets.length === 0;
 }
 
 /**
@@ -316,19 +352,12 @@ export async function editConfig(
 	};
 }
 
-/** The `show.ddo_map` columns of the component's effective EDIT config (config[0]). */
-async function editConfigColumns(
-	properties: unknown,
-	componentTipo: string,
-	sectionTipo: string,
-): Promise<ConfigColumn[]> {
-	return (await editConfig(properties, componentTipo, sectionTipo)).columns;
-}
-
 /** Rank `items` by `ordered` columns over their TARGET section(s); null = keep stored order. */
 async function rankByColumns(
 	items: unknown[],
 	ordered: OrderedColumn[],
+	/** A declared order (stored), not a view order: see rankLocatorsByColumns. */
+	declared = false,
 ): Promise<unknown[] | null> {
 	if (items.length < 2 || ordered.length === 0) return null;
 	// The ranking scope is the TARGET section(s) — where the linked records
@@ -339,9 +368,11 @@ async function rankByColumns(
 	if (firstTarget === undefined) return null;
 	// Per-model order paths (relation columns join to the linked leaf), anchored
 	// on the target section; search over EVERY distinct target section.
-	const order = await buildOrderEntries(ordered, firstTarget);
+	const entries = await buildOrderEntries(ordered, firstTarget);
+	// A write never dies on a column that cannot sort HERE (another target section's could).
+	const order = declared ? entries.filter((entry) => orderPathIsSortable(entry.path)) : entries;
 	if (order.length === 0) return null;
-	return rankLocatorsByColumns(items, targets, order);
+	return rankLocatorsByColumns(items, targets, order, declared);
 }
 
 /**
@@ -360,7 +391,7 @@ export async function orderLocatorsByDeclaredColumns(
 	if ((items as unknown[]).length < 2) return null;
 	if (!hasDeclaredColumnOrder(properties)) return null;
 	const ordered = await resolveDeclaredColumns(properties, componentTipo, sectionTipo);
-	return rankByColumns(items, ordered);
+	return rankByColumns(items, ordered, true);
 }
 
 /**
@@ -571,10 +602,6 @@ async function unreadableOrderStep(
 	if (!(await ddoIsAuthorized(principal, section, columnTipo))) {
 		return { section, component: columnTipo };
 	}
-	// CONVENTIONS §2 rationale 3 (rarely hit): only a request carrying a
-	// view_order loads the order-path module here — the same lazy edge
-	// buildOrderEntries takes.
-	const { buildOrderPath } = await import('../search/order_path.ts');
 	const hops = (await buildOrderPath(columnTipo, section)).slice(1);
 	for (const hop of hops) {
 		const hopSection = hop.section_tipo || section;

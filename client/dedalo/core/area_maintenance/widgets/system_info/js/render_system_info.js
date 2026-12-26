@@ -297,7 +297,7 @@ const render_datalist = (self, datalist_container) => {
 *     independent fetches rather than caching the first result.
 *
 * @param {Object} self - The `system_info` widget instance (used for
-*     `set_widget_label_style` calls via the failed_list guard).
+*     `set_widget_label_style` call when a probe fails).
 * @param {HTMLElement} datalist_container - The container node used as the
 *     positional anchor for `set_widget_label_style`.
 * @returns {DocumentFragment} Fragment containing the header row and one row per
@@ -327,8 +327,8 @@ const render_health_list = function (self, datalist_container) {
 		})
 	}
 
-	// failed_list
-		const failed_list = []
+	// the probes, each answering whether it passed
+		const probes = []
 
 	// header
 		// info_item
@@ -405,7 +405,7 @@ const render_health_list = function (self, datalist_container) {
 		switch (check_name) {
 
 			case 'check_server_health':
-				check_server_health()
+				probes.push(check_server_health()
 				.then(function(result){
 
 					// SEC-XSS-010: all values are plain text; textContent avoids HTML parsing.
@@ -428,8 +428,6 @@ const render_health_list = function (self, datalist_container) {
 							class_name		: 'button icon cancel error',
 							parent			: value_node
 						})
-
-						failed_list.push('Health API check ', i+1)
 					}
 
 					info_column.textContent = `The API health endpoint (${api_health_url}) check takes ${total_time.toFixed(2)}ms.`
@@ -439,11 +437,13 @@ const render_health_list = function (self, datalist_container) {
 					if (total_time > 150) {
 						info_column.classList.add('warning')
 					}
-				})
+
+					return Boolean(result)
+				}))
 				break;
 
 			case 'get_environment':
-				get_environment()
+				probes.push(get_environment()
 				.then(function(response){
 
 					// SEC-XSS-010
@@ -467,8 +467,6 @@ const render_health_list = function (self, datalist_container) {
 							class_name		: 'button icon cancel error',
 							parent			: value_node
 						})
-
-						failed_list.push('Environment API check ', i+1)
 					}
 
 					info_column.textContent = `The API environment check takes ${total_time.toFixed(2)}ms.`
@@ -477,23 +475,27 @@ const render_health_list = function (self, datalist_container) {
 					if (total_time > 300) {
 						info_column.classList.add('warning')
 					}
-				})
+
+					return reachable
+				}))
 				break;
 		}//end switch (check_name)
 	}//end for (let i = 0; i < total_tries; i++)
 
-	// failed list
-	// `datalist_container` is received as a parameter (mirroring
-	// `render_requeriments_list`) so this guard can apply the danger style.
-	// Note: the health probes above resolve asynchronously, so this synchronous
-	// guard runs before they settle; failed_list is typically empty at this point.
-	if (failed_list.length>0) {
-		dd_request_idle_callback(
-			() => {
+	// the panel's own verdict, as each probe ends: they are asynchronous, one may take
+	// long, and one that rejects has failed as surely as one that answers false
+	probes.forEach(async (probe) => {
+		const passed = await probe.catch((error) => {
+			console.error('system_info: a health check did not answer', error)
+			return false
+		})
+		if (!passed) {
+			// queued as the requirements verdict is (render_datalist), so it lands after it
+			dd_request_idle_callback(() => {
 				set_widget_label_style(self, 'danger', 'add', datalist_container)
-			}
-		)
-	}
+			})
+		}
+	})
 
 
 	return fragment

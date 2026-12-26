@@ -39,6 +39,7 @@ function descriptor(overrides: Record<string, unknown> = {}): Record<string, unk
 				path: [{ section_tipo: 'test3', component_tipo: 'test52' }],
 				role: 'identifying',
 				weight: 2,
+				mode: 'normalized_text',
 			},
 		],
 		...overrides,

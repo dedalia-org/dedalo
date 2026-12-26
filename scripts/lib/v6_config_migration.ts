@@ -19,7 +19,6 @@ import {
 	readFileSync,
 	renameSync,
 	rmSync,
-	writeSync,
 } from 'node:fs';
 import { dirname } from 'node:path';
 import {
@@ -34,6 +33,8 @@ import {
 	V6_MIGRATION,
 } from '../../src/config/migration_map.ts';
 import type { DefineRecord } from '../../src/config/php_defines.ts';
+import { updateServerNotices } from '../../src/config/update_hosts.ts';
+import { writeAllSync } from '../../src/core/files/durable.ts';
 
 /** One key the migration writes: the v7 key, its VALUE (unquoted — the writer quotes), where it came from. */
 export interface PlannedKey {
@@ -121,7 +122,8 @@ export function planV6Migration(records: ReadonlyMap<string, DefineRecord>): V6M
 			continue;
 		}
 		const value = encodeEnvValue(rule.transform ? rule.transform(record.value) : record.value);
-		if (value === null) {
+		// an empty boot-critical value sets nothing: left out, so the verdict names the key
+		if (value === null || !setsBootCritical(rule.target as string, value)) {
 			skippedNull.push(name);
 			continue;
 		}
@@ -148,6 +150,7 @@ export function planV6Migration(records: ReadonlyMap<string, DefineRecord>): V6M
 	const notices: string[] = [];
 	const mediaNotice = legacyMediaProtectionNotice(records);
 	if (mediaNotice !== null) notices.push(mediaNotice);
+	notices.push(...updateServerNotices(records));
 
 	return {
 		planned,
@@ -190,6 +193,82 @@ function presentSpelling(existing: Readonly<Record<string, string>>, key: string
 	return spellingsOf(key).find((spelling) => spelling in existing) ?? null;
 }
 
+/** A value a required STRING key accepts (readers.ts requireString: any but the empty one). */
+const holdsText = (value: string): boolean => value.trim() !== '';
+
+/** The entries a JSON value holds, and whether it is a list; null for anything else. */
+function entriesOf(value: string): { list: boolean; count: number } | null {
+	try {
+		const parsed: unknown = JSON.parse(value);
+		if (typeof parsed !== 'object' || parsed === null) return null;
+		return { list: Array.isArray(parsed), count: Object.keys(parsed).length };
+	} catch {
+		// swallow:probe not JSON: the engine refuses the value too
+		return null;
+	}
+}
+
+/** A value a required language LIST key accepts (readers.ts requireList: a non-empty array). */
+function holdsList(value: string): boolean {
+	const entries = entriesOf(value);
+	return entries?.list === true && entries.count > 0;
+}
+
+/** A value a required language MAP key accepts (readers.ts requireMap: a non-empty object). */
+function holdsMap(value: string): boolean {
+	const entries = entriesOf(value);
+	return entries !== null && !entries.list && entries.count > 0;
+}
+
+/**
+ * Without these a CONFIGURED install crash-loops on boot (config.ts's required set + the
+ * language block), each with the values the engine's own reader accepts. Named by their v7
+ * spelling.
+ */
+const BOOT_CRITICAL: Readonly<Record<string, (value: string) => boolean>> = {
+	ENTITY: holdsText,
+	DB_NAME: holdsText,
+	DB_HOST: holdsText,
+	DB_USER: holdsText,
+	DEDALO_APPLICATION_LANGS: holdsMap,
+	DEDALO_APPLICATION_LANGS_DEFAULT: holdsText,
+	DEDALO_DATA_LANG_DEFAULT: holdsText,
+	DEDALO_PROJECTS_DEFAULT_LANGS: holdsList,
+};
+
+/** False when `key` is boot-critical and the engine would refuse `value` for it (RDA-1720). */
+function setsBootCritical(key: string, value: string): boolean {
+	return BOOT_CRITICAL[key]?.(value) ?? true;
+}
+
+/** The variables a `.env` file defines (none when it does not exist). */
+function definedIn(target: string): Record<string, string> {
+	return existsSync(target) ? parseEnvFile(readFileSync(target, 'utf8')) : {};
+}
+
+/**
+ * The boot-critical keys that would stay unset once `planned` is merged into `target`:
+ * neither planned nor defined there by hand, under any spelling the engine reads. Judged on
+ * the plan alone, a value v6 computes at runtime (or holds as null) refused every run, the
+ * key set by hand as this tool asks included (RDA-197). A value the engine refuses (empty,
+ * an empty language list) sets nothing, planned or present (RDA-1720).
+ */
+export function unresolvedBootCriticalKeys(
+	planned: readonly Pick<PlannedKey, 'key' | 'value'>[],
+	target: string,
+): string[] {
+	const willSet = new Set(
+		planned.filter((p) => setsBootCritical(p.key, p.value)).map((p) => p.key),
+	);
+	const existing = definedIn(target);
+	return Object.keys(BOOT_CRITICAL).filter((key) => {
+		const presentAs = presentSpelling(existing, key);
+		// merged, a key the target defines is never written: its line decides
+		if (presentAs !== null) return !setsBootCritical(key, existing[presentAs] ?? '');
+		return !willSet.has(key);
+	});
+}
+
 export interface MergeResult {
 	/** Keys appended. */
 	readonly fresh: readonly PlannedKey[];
@@ -203,7 +282,7 @@ export interface MergeResult {
 function writeDurably(path: string, body: string): void {
 	const fd = openSync(path, 'w', 0o600);
 	try {
-		writeSync(fd, body);
+		writeAllSync(fd, body);
 		fsyncSync(fd);
 	} finally {
 		closeSync(fd);

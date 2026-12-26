@@ -8,9 +8,8 @@ The **user-activity audit trail**: one structured row per state-changing action,
 appended to `matrix_activity`. It is what answers "who changed what, and when".
 
 `src/core/api/handlers/activity_log.ts` is the whole subsystem — one function, one
-sink. There is no logging facade, no severity scale and no pluggable-backend
-registry: diagnostic output is plain `console` logging, and the audit trail is a
-matrix write.
+sink: a matrix write. It is not the service log: what the engine prints about its own
+errors goes through another module (see [Diagnostics](#diagnostics)).
 
 ## Role
 
@@ -29,8 +28,8 @@ An activity record is an **ordinary matrix record**, not a parallel storage path
   section itself (see [the self-log guard](#the-self-log-guard)).
 - **History-free sections** — refuse to audit an action on a section that keeps
   no Time Machine history (see [the self-log guard](#the-self-log-guard)).
-- **Never break the action** — the write is wrapped in `try`/`catch` and swallows
-  its own errors to `console.error`. An audit write must never fail the user's
+- **Never break the action** — the write is wrapped in `try`/`catch`; a failure is
+  counted and written to the service log (see [Diagnostics](#diagnostics)). An audit write must never fail the user's
   save.
 
 !!! warning "A silent skip is a real outcome"
@@ -101,11 +100,11 @@ is no deferred queue and no shutdown flush.
 
 | action | emitted from |
 | --- | --- |
-| `LOG IN` | `src/core/security/auth.ts` — `login()`, on **both** outcomes |
-| `LOG IN` (password reset) | `src/core/security/password_reset.ts` — every **request** for a recovery code, whatever happened (`result: 'reset_requested'`, the `cause` — `code_issued`, `no_single_active_account`, `throttled`… — and the identifier as typed; `user_id` when a code was issued), and every **refused confirm** (`result: 'reset_denied'`, the refusal code). Actor −666: nobody is logged in. The request row is written off the response path, so the answer and its timing stay identical whether an account matched or not |
+| `LOG IN` | `src/core/security/auth.ts` — `login()`, on **both** outcomes; the logins a throttle lock refuses write one row per lock, at the first one ([login](login.md#every-attempt-is-audited)) |
+| `LOG IN` (password reset) | `src/core/security/password_reset.ts` — every **request** for a recovery code, whatever happened (`result: 'reset_requested'`, the `cause` — `code_issued`, `no_single_active_account`, `throttled`… — and the identifier as typed; `user_id` when a code was issued), and every **refused confirm** (`result: 'reset_denied'`, the refusal code). The exception is a lock: requests refused because their source is locked write **one** row per lock (`throttled_source`), and so do throttled confirms (`throttled: true`, `locked`). Actor −666: nobody is logged in. The request row is written off the response path, so the answer and its timing stay identical whether an account matched or not |
 | `SAVE` (password reset) | `src/core/security/password_reset.ts` — a **confirmed** reset: WHERE `dd133`, actor = the account itself, `action: 'password_reset'`. Never the code, never the password |
 | `LOG OUT` | `src/core/api/handlers/dd_utils_api.ts` — the `quit` action, before the session is destroyed |
-| `LOG OUT` (revocation) | `src/core/security/revocation.ts` — whenever an account's access is taken away (deactivated, deleted, password changed, admin demoted, password reset) **and** something was still open or the revocation failed: actor = the account that lost access, `by` = who caused it (absent for a reset or a background job), `reason`, `sessions_ended`, `resets_dropped`, `acting_session_kept`, `failed`. Nothing open → no entry. The root operator command line writes its own entry instead |
+| `LOG OUT` (revocation) | `src/core/security/revocation.ts` — whenever an account's access is taken away (deactivated, deleted, password changed, admin demoted, password reset) **and** something was still open, a background job was still running or the revocation failed: actor = the account that lost access, `by` = who caused it (absent for a reset or a background job), `reason`, `sessions_ended`, `resets_dropped`, `jobs_stopped`, `acting_session_kept`, `failed`. Nothing open → no entry. The root operator command line writes its own entry instead |
 | `NEW` | `src/core/section/record/create_record.ts` and `duplicate_record.ts` — the record's birth (the `create` and `duplicate` actions, and every other door that births a record) |
 | `SAVE` | `src/core/api/handlers/dd_core_api/save.ts` — after a component save |
 | `SAVE` (on the maintenance area, `dd88`) | `src/core/security/legacy_password_migration.ts` — one entry per run of the v6 password conversion, dry or executed, from the **Legacy passwords** panel and from `bun run dedalo:migrate-passwords`: `action: 'legacy_passwords.migrate'`, `via` (`panel` / `cli`), `execute` (`false` for a dry run), the converted user `section_id`s and the counts. The panel works through the accounts 25 at a time and each batch is its own entry; every entry of one run (one panel click, one command-line invocation) carries the same `run_id`, which links them. The command line prints it. Never a credential value, a hash or the v6 key values. A run that converts more than 200 accounts is split over several entries (`part` / `parts`). Like every activity entry it is best-effort: a failed write is reported in the server log and the conversion stands |
@@ -117,12 +116,16 @@ is no deferred queue and no shutdown flush.
 | `DELETE FILE` | `tools/tool_media_versions/server/media_versions.ts` (`delete_quality`, `delete_version`) and the posterframe deletes in `dd_component_av_api.ts` / `dd_component_3d_api.ts` |
 | `RECOVER SECTION` / `RECOVER COMPONENT` | `tools/tool_time_machine/server/` — `apply_value`, and one row per reverted component in `bulk_revert.ts` |
 
-Emitters live at the **door** — the API handler or tool action — not inside the
-engine that does the work. A door knows both the acting user and the client
-host; `createSectionRecord`, `deletePosterframe` and their peers know neither,
-and several of them are reached from more than one door.
+Where an emitter lives depends on how many doors reach the work:
 
-The password conversion is the one emitter that takes its actor as an argument:
+- A record's **birth** (`NEW`) and **deletion** (`DELETE`) are written by the engine, once,
+  whatever the door: `create_record.ts`, `duplicate_record.ts` and `delete_door.ts` get the
+  acting user from their caller; the client address comes from the request. A door that creates, duplicates or
+  deletes records must **not** write its own entry: there would be two.
+- Most of the others are written at the **door**, the API handler or tool action, which knows
+  the acting user and the client host (the table names each emitter). `deletePosterframe` and its peers know neither.
+
+The password conversion also takes its actor as an argument:
 its door has two callers — a maintenance panel and a command line — and a caller
 cannot run it without naming who it is. The command line has no session, so its
 entry names `root` from host `cli` and adds the operating-system account
@@ -217,12 +220,24 @@ The activity rows are read back by two consumers:
 
 ## Diagnostics
 
-Diagnostic output is plain `console` logging. There is no severity scale, no
-verbosity threshold and no per-user debug gate.
+The service log has one structured writer, `emit()` (`src/core/log/emit.ts`). Each line
+has a severity, a subsystem, an event and fields; every value a request can influence is
+escaped, so one event is always one line.
+[`DEDALO_LOG_FORMAT`](../../administration/configuration/config.md#choosing-the-log-line-format)
+chooses `text` or `json`. Each event is also counted (`/api/v1/counters`). There is no
+verbosity threshold and no per-user debug gate. `engineering/PRODUCTION.md` covers the log
+in operation.
+
+An audit entry that cannot be written goes through `reportDegraded()`
+(`src/core/errors/swallow.ts`):
 
 ```ts
-console.error('activity log write failed (swallowed):', error);
+reportDegraded('activity', 'log_write_failed', error);
 ```
+
+The log then shows `[activity] degraded what=log_write_failed` with the error, and the
+counters `degraded_total` and `degraded_activity_log_write_failed` rise. Watch the second
+one: each unit is an action with no audit entry.
 
 ## Example
 

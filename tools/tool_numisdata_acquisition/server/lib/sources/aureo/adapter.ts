@@ -1,6 +1,11 @@
 import type { SourceAdapter } from '../types.ts';
 import { urlHostname } from '../types.ts';
-import { acquireAureoAuction, parseAureoAuctionId } from './acquisition.ts';
+import {
+	acquireAureoAuction,
+	aureoOtherPages,
+	aureoSaleOfUrl,
+	parseAureoAuctionId,
+} from './acquisition.ts';
 import { parseAureoAuction, parseAureoLots } from './parser.ts';
 
 const AUREO_HOST_PATTERN = /(^|\.)aureo\.com$/i;
@@ -26,6 +31,9 @@ export const aureoAdapter: SourceAdapter = {
 	parseAuctionIdentifier(rawUrl) {
 		return parseAureoAuctionId(rawUrl);
 	},
+
+	saleOfUrl: aureoSaleOfUrl,
+	otherPages: (page, lotCount) => aureoOtherPages(page.html, lotCount),
 
 	acquire: (rawUrl, onProgress) => acquireAureoAuction(rawUrl, onProgress),
 

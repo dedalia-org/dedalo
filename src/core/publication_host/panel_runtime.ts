@@ -1,6 +1,7 @@
 /**
  * THE PANEL'S ONE RUNTIME READ (publication host phases 4–6). The publication_hosts
- * get_value reads `<private>/publication_hosts_runtime/` (one file per host) ONCE, here, and hands
+ * get_value reads `<private>/publication_hosts_runtime/` (one file per host; the REGISTERED
+ * hosts' only) ONCE, here, and hands
  * the same map to every decorator in this fixed order:
  * rows → withMediaCopyCheck (phase 5) → attachProbe (phase 6), then api_lockstep (phase 4).
  *

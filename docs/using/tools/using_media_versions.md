@@ -29,7 +29,7 @@ Media versions surfaces as a button on the media components themselves — `comp
 2. The modal opens with three areas: a read-only preview of the media at the top, a sync/regenerate area in the middle, and a grid of the individual qualities below.
 3. Read the sync area. It compares the qualities the record expects with the qualities actually on disk. If they differ, it tells you the file information is out of sync.
 4. In the versions grid, each row is one quality, showing its file name, size and whether it exists. Use the per-quality buttons to open, rebuild, rotate, delete, or (for audiovisual) conform the headers of that quality.
-5. To rebuild the whole set from the master, use the regenerate control in the sync area. Optionally tick **Delete normalized files** first so stale derivatives are cleared before rebuilding. Press **Regenerate**.
+5. To rebuild the whole set from the master, use the regenerate control in the sync area. For images, PDF, SVG and 3D models you can tick **Delete normalized files** first so stale derivatives are cleared before rebuilding. Press **Regenerate**.
 6. Long operations (rebuilds, transcodes) can take minutes. The tool waits and confirms before running the destructive ones.
 
 ## While something is being built
@@ -71,7 +71,10 @@ and pressed from the keyboard (Enter or Space), and a screen reader announces wh
 greyed one is unavailable.
 If a build fails, or the
 server is restarted while it runs, the column says so with the reason and
-offers the rebuild again — it does not go back to looking empty.
+offers the rebuild again — it does not go back to looking empty. If the
+connection is lost, or your session ends, while it runs, the column says that the
+work may still be running and does not offer the rebuild: open the tool again to
+see how it stands.
 
 !!! note "When there is no percentage"
     Some source files do not declare how long they are, and for those the
@@ -84,13 +87,13 @@ offers the rebuild again — it does not go back to looking empty.
 | Control | What it does |
 | --- | --- |
 | Show data | Reveals the comparison between the qualities recorded in the database and those found on disk, so you can see exactly what is missing or extra. |
-| Rebuild (per quality) | Regenerates one quality from the preserved master. |
+| Rebuild (per quality) | Regenerates one quality from the preserved master: for an image, the retouched version (`modified`) while there is one, otherwise the `original`. |
 | Rebuild `thumb` (audio/video) | Builds the thumbnail from the record's posterframe. If the record has no posterframe yet, one is taken from the video automatically, so the button always produces a picture — use [Posterframe](using_posterframe.md) when you want to choose the frame yourself. |
 | Rebuild `thumb` (3D models) | Captures the model as it is framed in the preview above and stores that picture as the record's posterframe, then derives the thumbnail from it. Orbit and zoom the preview to the view you want before you press it — that is the view lists will show. |
 | Rotate (images only) | Rotates the files of the selected image quality. |
-| Conform headers (audiovisual only) | Rewrites an audiovisual file's headers so it seeks/plays correctly in the browser. |
+| Conform headers (audiovisual only) | Rewrites an audiovisual file's headers so it seeks/plays correctly in the browser. Refused, with the file left as it was, when the rewrite would lose a sound or subtitle track in a format the server does not know. |
 | Delete quality / Delete version | Removes a whole quality, or one specific file of a quality. |
-| Delete normalized files | When ticked before regenerating, clears the existing derived files first, so they are rebuilt from the preserved master rather than kept. Your uploaded original is never touched. |
+| Delete normalized files | When ticked before regenerating, clears the existing derived files first, so they are rebuilt from the preserved master rather than kept. Your uploaded original is never touched. The box is off again after each regeneration. Nothing is cleared unless it can be rebuilt at once: files are kept, and the tool says why, when the original is not on this server; one format that cannot be built again is put back, and the tool says so, unless it carried a rotation or crop that the rebuilt file no longer has. A half turn (180°) cannot be detected: if the image had been turned upside down, check the file that was put back. The option is not offered for audiovisual files, whose versions are built one by one with the rebuild button of each quality. |
 | Regenerate | Rebuilds the derived files that are MISSING — the web-sized versions, the thumbnail, the alternative formats — and then writes correct file information back to the record. Files that are already there are never re-encoded, so pressing it twice is harmless. Anything it could not rebuild (a format this server has no encoder for, a record whose master is not on this machine) is reported instead of passing in silence. For a PDF, it also fills the linked transcription field from the PDF's text when that field is empty in your data language; a transcription that already holds text is kept, never overwritten, and no OCR runs. |
 
 ## Tips and gotchas
@@ -116,7 +119,7 @@ offers the rebuild again — it does not go back to looking empty.
     rebuilding the thumbnail from the posterframe already stored.
 
 !!! warning
-    Deleting a quality or a version removes a real file from disk, and rebuilds and audiovisual transcodes can take several minutes and write across the quality set. These actions ask you to confirm first. The preserved master (the `original` quality) is never overwritten by rotate or rebuild, so you can always regenerate the derivatives from it.
+    Deleting a quality or a version removes a real file from disk, and rebuilds and audiovisual transcodes can take several minutes and write across the quality set. These actions ask you to confirm first. The uploaded file (the `original` quality) is never overwritten by rotate or rebuild, so the derivatives can be regenerated from it. An image with a retouched version (`modified`) is rebuilt from that version, and a rotation in [Image rotation](using_image_rotation.md) changes it too: delete it first to go back to the original.
 
 ## Related
 

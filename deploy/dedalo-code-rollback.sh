@@ -427,9 +427,11 @@ if ! $RESTART; then
 	exit 0
 fi
 
-# The start limit is what fired us — clear it or `start` is refused.
+# The start limit may be what fired us — clear it or the restart is refused. Restart, never
+# start: on the watchdog's trigger the failed process still runs, and a start of an active
+# unit does nothing (RDA-608).
 systemctl reset-failed "$SERVICE" || true
-systemctl start "$SERVICE"
+systemctl restart "$SERVICE"
 
 if ! health_wait; then
 	echo "== rollback: RED — restored tree never went green on /health — manual intervention required (failed tree: $FAILED_DIR)" >&2

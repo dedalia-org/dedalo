@@ -273,8 +273,8 @@ export const resolve_final_frame = function(state, frame) {
 *   server never came back before the deadline
 * @param {string|null} [health_digest] - `install_digest` from /health
 * @param {string|null} [boot_schema] - `boot_schema` from /health (ok|failed|skipped|waiting;
-*   absent on an older server). `waiting` (the server holds for its database) is a 503
-*   like any not-yet-ready answer: the poll keeps going
+*   absent on an older server). `waiting` (the server holds for its database) never
+*   gets here: read_health_body answers it with no version, and the poll keeps going
 * @param {boolean|null} [boot_schema_moved] - `boot_schema_moved` from /health
 *   (present only when boot_schema is failed; null = unknown, read as moved)
 * @returns {{outcome:string, message:(string|null)}}
@@ -323,10 +323,15 @@ export const resolve_health_outcome = function(state, health_version, health_dig
 * 'ROLLED_BACK_CODE' (`rollback_ordered`) — a phase of the run failed, the server
 * answers, and it stays red until the supervisor puts the previous tree back
 * (RCZ-243). Read as "no answer" it ended as "the server did not come back".
+* A fifth is a server that answers and has nothing to decide yet: `boot_schema`
+* 'waiting' (`waiting`) — it holds for its database and goes on by itself, so the
+* wait has no deadline (health_poll_step, RDA-1485).
+* `answers` is only that an ENGINE wrote the body, whatever its colour: the follower of
+* an image request goes back to the panel for the recorded outcome (RDA-1690).
 *
 * @param {number} status - the HTTP status
 * @param {Object|null} body - the parsed body (null when there is none)
-* @returns {{version:(string|null), digest:(string|null), boot_schema:(string|null), boot_schema_moved:(boolean|null), data_ahead:boolean, data_unreachable:boolean, rollback_ordered:boolean, run:(Object|null)}}
+* @returns {{version:(string|null), digest:(string|null), boot_schema:(string|null), boot_schema_moved:(boolean|null), data_ahead:boolean, data_unreachable:boolean, rollback_ordered:boolean, waiting:boolean, answers:boolean, run:(Object|null)}}
 */
 export const read_health_body = function(status, body) {
 	const boot_schema		= body?.boot_schema ?? null
@@ -344,6 +349,8 @@ export const read_health_body = function(status, body) {
 		data_ahead			: data_ahead,
 		data_unreachable	: data_unreachable,
 		rollback_ordered	: status===503 && run_progress(body?.update_run ?? null)==='rolling_back',
+		waiting				: status===503 && boot_schema==='waiting',
+		answers				: typeof body?.version==='string',
 		// the update run this boot belongs to (core/update/run/), or null
 		run					: body?.update_run ?? null
 	}
@@ -599,11 +606,12 @@ export const initial_health_poll = function(now) {
 * every value health_tick_verdict needs across ticks is threaded HERE — the
 * RCY-300 bug class was a value (the first schema_failed sighting) the closure
 * forgot to pass, which left the panel re-arming forever (C8 → C11 review).
-*  - deadline: the verdict's (a new run state moves it);
+*  - deadline: the verdict's (a new run state moves it, and so does every answer of a
+*    server that waits for its database: it is not gone);
 *  - run_state: the running run's last state, when the verdict stepped it;
 *  - schema_failed_since / rollback_ordered_since: the FIRST such answer's time, kept.
 * @param {Object} poll - initial_health_poll() or the previous step's `poll`
-* @param {Object|null} observed - {version, digest, boot_schema, boot_schema_moved, rollback_ordered, run}
+* @param {Object|null} observed - {version, digest, boot_schema, boot_schema_moved, rollback_ordered, waiting, run}
 * @param {number} now
 * @param {Object} state - the phase state (expected version/digest)
 * @returns {{verdict:{action:string, step:(Object|null), ending:(Object|null), deadline:number}, poll:{deadline:number, run_state:(string|null), schema_failed_since:(number|null), rollback_ordered_since:(number|null)}}}
@@ -616,7 +624,7 @@ export const health_poll_step = function(poll, observed, now, state) {
 		progress			: run_progress(run),
 		run,
 		run_state			: poll.run_state,
-		deadline			: poll.deadline,
+		deadline			: observed?.waiting ? now + SERVER_GONE_MS : poll.deadline,
 		now,
 		state,
 		digest				: observed?.digest ?? null,

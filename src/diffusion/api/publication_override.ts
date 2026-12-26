@@ -19,8 +19,9 @@ import type { PublicationPlan } from '../plan/types.ts';
 /**
  * The element's compiled override for one section: true / false, or undefined
  * when the element's plan declares none for it. Throws when the element does
- * not compile — the caller decides how to degrade (the settle falls back to the
- * per-record flag, logged).
+ * not compile: the caller must then judge no EXISTING record of it (RCZ-178) —
+ * the settle keeps the row pending, the public_tier reconcile lists the target
+ * unjudgeable. A record that does not exist owes its unpublish under any plan.
  */
 export async function sectionPublishableOverride(
 	elementTipo: string,

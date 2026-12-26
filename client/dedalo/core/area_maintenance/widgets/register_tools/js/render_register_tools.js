@@ -98,11 +98,12 @@
 
 // imports
 	import {ui} from '../../../../common/js/ui.js'
+	import {a11y} from '../../../../common/js/a11y.js'
 	import {render_tree_data, format_label} from '../../../../common/js/common.js'
 	import {set_widget_label_style} from '../../../js/render_area_maintenance.js'
 	import {append_text_lines} from '../../../../common/js/utils/index.js'
 	import {response_data, response_extension, request_failed} from '../../../../common/js/api_error.js'
-	import {error_text, report_issue_text} from '../../../../common/js/render_api_error.js'
+	import {error_lines, report_issue_text} from '../../../../common/js/render_api_error.js'
 
 
 
@@ -351,7 +352,10 @@ const render_content_data = async function(self) {
 		// The trigger dispatches to `dd_area_maintenance_api` → `widget_request` →
 		// `register_tools::register_tools()` (server-side), which calls
 		// `tools_register::import_tools()` to write or update all tool records.
-		if (self.caller?.init_form) {
+		// No registry read, no form: the submit writes the ACTIVE state the checkboxes
+		// hold (`tools_active`), and there is none to show. A tool the map does not name
+		// keeps its stored state on the server.
+		if (self.caller?.init_form && Array.isArray(value.datalist)) {
 			const form_container = self.caller.init_form({
 				submit_label	: get_label.register_tools || self.name,
 				confirm_text	: get_label.sure || 'Sure?',
@@ -380,7 +384,20 @@ const render_content_data = async function(self) {
 				on_done : async () => {
 
 					// get and update value
-					self.value = await self.get_value()
+					const fresh = await self.get_value()
+					if (!fresh) {
+						// not re-read: the table keeps the state just submitted, and says so
+						append_text_lines(
+							ui.create_dom_element({
+								element_type	: 'div',
+								class_name		: 'api_response error',
+								parent			: body_response
+							}),
+							error_lines(self.read_error)
+						)
+						return
+					}
+					self.value = fresh
 
 					// render datalist again
 					// Re-seeds every checkbox from the registry, so what the panel shows
@@ -914,10 +931,13 @@ const render_report = (container, api_response) => {
 			class_name		: 'button reset eraser',
 			parent			: container
 		})
-		button_eraser.addEventListener('mouseup', function(e){
-			e.stopPropagation()
-			while (container.firstChild) {
-				container.removeChild(container.firstChild)
+		a11y.make_activable(button_eraser, {
+			label		: get_label.clean || 'Clean',
+			on_activate	: (e) => {
+				e.stopPropagation()
+				while (container.firstChild) {
+					container.removeChild(container.firstChild)
+				}
 			}
 		})
 
@@ -945,9 +965,9 @@ const render_report = (container, api_response) => {
 				message_node,
 				api_errors.length
 					? api_errors.map(report_issue_text)
-					: [request_failed(api_response)
-						? error_text(api_response.error)
-						: (response_extension(api_response, 'msg') || 'Unknown API response error')]
+					: request_failed(api_response)
+						? error_lines(api_response.error)
+						: [response_extension(api_response, 'msg') || 'Unknown API response error']
 			)
 			render_raw(report_node, api_response)
 			return container

@@ -43,12 +43,15 @@ import {
 	chmodSync,
 	existsSync,
 	mkdirSync,
+	readdirSync,
 	readFileSync,
 	rmSync,
 	statSync,
+	utimesSync,
 	writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { CONFIG_CATALOG } from '../../src/config/catalog/index.ts';
 import { config } from '../../src/config/config.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import {
@@ -61,6 +64,10 @@ import {
 import { magickPolicyEnv, resolveMagick } from '../../src/core/media/engine/binaries.ts';
 import { createPosterframe } from '../../src/core/media/engine/ffmpeg.ts';
 import { probeImageSource } from '../../src/core/media/engine/probe.ts';
+import { killActiveMediaSubprocesses, runBinary } from '../../src/core/media/engine/spawn.ts';
+import { withSpillDir } from '../../src/core/media/engine/spill_dir.ts';
+import { runWithJobSignal } from '../../src/core/media/job_scope.ts';
+import { mustGet } from '../helpers/assert.ts';
 import { magickTestEnv } from '../helpers/magick_test_env.ts';
 import { scratchMediaRoot } from '../helpers/media_scratch_root.ts';
 
@@ -306,6 +313,51 @@ describe.if(HAVE_MAGICK)('converter admission: the pixel-cache spill is redirect
 	}, 120_000);
 });
 
+describe('a killed converter leaves nothing beside the pictures (RDA-754)', () => {
+	const folder = join(ROOT, 'spill_owner');
+	const spills = () => readdirSync(folder).filter((name) => name.startsWith('.converter_spill.'));
+	/** A converter that has spilled and hangs — the state every SIGKILL meets. */
+	const spilling = (spillDir: string, timeoutMs: number) =>
+		runBinary(['/bin/sh', '-c', 'echo pixels > "$MAGICK_TMPDIR/magick-x"; exec sleep 60'], {
+			nice: false,
+			timeoutMs,
+			scratchDir: spillDir,
+			env: { MAGICK_TMPDIR: spillDir },
+		});
+
+	test('killed at its cap: the spill goes with the run', async () => {
+		mkdirSync(folder, { recursive: true });
+		const result = await withSpillDir(folder, async (spillDir) => {
+			const run = await spilling(spillDir, 1_000);
+			expect(readdirSync(spillDir)).toEqual(['magick-x']); // it had spilled
+			return run;
+		});
+		expect(result.timedOut).toBe(true);
+		expect(spills()).toEqual([]);
+	});
+
+	test('killed at shutdown: gone before the process exits, with no turn of the loop', async () => {
+		mkdirSync(folder, { recursive: true });
+		const run = withSpillDir(folder, (spillDir) => spilling(spillDir, 60_000));
+		const spilled = () => spills().some((name) => existsSync(join(folder, name, 'magick-x')));
+		for (let i = 0; i < 200 && !spilled(); i++) await Bun.sleep(10);
+		expect(spilled()).toBe(true);
+		expect(killActiveMediaSubprocesses()).toBeGreaterThan(0);
+		expect(spills()).toEqual([]);
+		await run;
+	});
+
+	test('left by a crash: the next conversion of the folder removes it, never a recent one', async () => {
+		const [dead, live] = ['.converter_spill.1.dead', '.converter_spill.1.live'];
+		for (const name of [dead, live]) mkdirSync(join(folder, name), { recursive: true });
+		const longAgo = Date.now() / 1000 - 3 * config.media.magickLimits.time;
+		utimesSync(join(folder, dead), longAgo, longAgo);
+		await withSpillDir(folder, async () => {});
+		expect(spills()).toEqual([live]);
+		rmSync(folder, { recursive: true, force: true });
+	});
+});
+
 // --- effect: the header read is bounded, and holds a permit like everything else
 
 /**
@@ -525,6 +577,36 @@ describe('AV admission: ffmpeg is bounded too, by its own pool', () => {
 		expect((refusal as DedaloError).message).not.toContain('DEDALO_MEDIA_CONVERT_CONCURRENCY');
 	}, 20_000);
 
+	// RDA-357: the doors took a signal no caller passed, so an abandoned request kept its
+	// place in the queue and its converter ran for nobody.
+	test('a caller that goes away leaves the queue of either door, and its work never runs', async () => {
+		const doors = [
+			{ pool: avAdmission(), door: withAvSlot },
+			{ pool: converterAdmission(), door: withConverterSlot },
+		];
+		for (const { pool, door } of doors) {
+			const held = gate();
+			const holders = Array.from({ length: pool.concurrency }, () =>
+				door('holder', () => held.promise),
+			);
+			const before = pool.queued;
+			const client = new AbortController();
+			let ran = false;
+			const abandoned = runWithJobSignal(client.signal, () =>
+				door('abandoned', async () => {
+					ran = true;
+				}),
+			).catch((error: unknown) => error);
+			expect(pool.queued).toBe(before + 1);
+			client.abort();
+			expect(await abandoned).toBeInstanceOf(Error);
+			expect(pool.queued).toBe(before);
+			held.open();
+			await Promise.all(holders);
+			expect(ran).toBe(false);
+		}
+	}, 20_000);
+
 	test('withAvSlot runs its work inside the process-wide AV pool', async () => {
 		const before = avAdmission().active;
 		let seen = -1;
@@ -572,10 +654,7 @@ describe.if(HAVE_FFMPEG)('AV admission: the REAL producer takes a permit', () =>
 		try {
 			const results = await Promise.all(
 				Array.from({ length: 8 }, (_unused, index) =>
-					createPosterframe(source, '1', join(ROOT, `poster_${String(index)}.jpg`), {
-						width: 80,
-						height: 60,
-					}),
+					createPosterframe(source, '1', join(ROOT, `poster_${String(index)}.jpg`)),
 				),
 			);
 			produced = results.filter((made) => made === true).length;
@@ -592,6 +671,33 @@ describe.if(HAVE_FFMPEG)('AV admission: the REAL producer takes a permit', () =>
 			`${String(observed)} ffmpeg processes ran at once against a ceiling of ${String(pool.concurrency)}`,
 		).toBeLessThanOrEqual(pool.concurrency);
 	}, 120_000);
+});
+
+describe('RDA-302 the manual states the refusal a full queue gives', () => {
+	/** How many callers a default pool of `limit` lanes lets wait. */
+	async function waitersAdmitted(limit: number): Promise<number> {
+		const pool = new ConverterAdmission(limit, 60);
+		let open: () => void = () => {};
+		const gate = new Promise<void>((resolve) => {
+			open = resolve;
+		});
+		const runs = Array.from({ length: 200 }, () => pool.run('hold', () => gate));
+		const settled = Promise.allSettled(runs);
+		const waiting = pool.queued;
+		open();
+		await settled;
+		return waiting;
+	}
+
+	test('8 waiters per lane, never fewer than 16, in the engine and in both pools’ parameters', async () => {
+		expect([await waitersAdmitted(1), await waitersAdmitted(3)]).toEqual([16, 24]);
+		for (const pool of ['CONVERT', 'AV'] as const) {
+			for (const half of ['CONCURRENCY', 'QUEUE_SECONDS'] as const) {
+				const { doc } = mustGet(CONFIG_CATALOG[`DEDALO_MEDIA_${pool}_${half}`], half);
+				expect(doc, `${pool}_${half}`).toMatch(/8 conversions per lane, and never fewer than 16/);
+			}
+		}
+	});
 });
 
 test.if(!HAVE_FFMPEG)(

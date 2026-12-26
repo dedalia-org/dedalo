@@ -12,8 +12,8 @@ import {
   chmodSync,
   existsSync,
   mkdirSync,
-  readFileSync,
   readdirSync,
+  readFileSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -25,28 +25,29 @@ import { readAudit } from '../src/audit';
 import { ApiError } from '../src/errors';
 import {
   type CopyTarget,
-  INCOMING_DIR,
-  MANIFEST_MAX_LIMIT,
-  MAX_DELETE_PATHS,
   decodeCursor,
   deleteMediaFiles,
   encodeCursor,
+  INCOMING_DIR,
+  MANIFEST_MAX_LIMIT,
+  MAX_DELETE_PATHS,
+  markerScansForTests,
   markKey,
   mediaManifest,
-  markerScansForTests,
   mediaMarkers,
+  misnamedEntries,
   putMediaFile,
-  UNADDRESSABLE_SAMPLE_MAX,
   requireCopyRoot,
+  UNADDRESSABLE_SAMPLE_MAX,
   withKeyLock,
 } from '../src/media/copy';
 import { setOwnershipForTests } from '../src/media/fs_modes';
 import { PUB_DIR } from '../src/media/probe';
 import {
   COPY_STATE_DIR,
-  SHA_INDEX_FILE,
   lookupSha,
   resetShaIndexForTests,
+  SHA_INDEX_FILE,
   shaIndexEntries,
 } from '../src/media/sha_index';
 import { resetInstance, roots, scratchPath } from './fixtures/instance';
@@ -100,12 +101,14 @@ function reasonOf(error: ApiError): unknown {
 function put(
   path: string,
   bytes: Uint8Array,
-  over: { sha256?: string; size?: number; body?: ReadableStream<Uint8Array> | null } = {},
+  over: { sha256?: string; size?: number; body?: ReadableStream<Uint8Array> | null; bodyMs?: number; bodyIdleMs?: number } = {},
 ) {
   return putMediaFile(COPY, {
     path,
     sha256: over.sha256 ?? sha(bytes),
     size: over.size ?? bytes.byteLength,
+    bodyMs: over.bodyMs,
+    bodyIdleMs: over.bodyIdleMs,
     actor: ACTOR,
     body: over.body === undefined ? streamOf(bytes) : over.body,
   });
@@ -213,6 +216,25 @@ describe('media.put', () => {
     }
     expect(existsSync(join(ROOT, P1))).toBe(false);
     expect(incomingEntries()).toEqual([]);
+  });
+
+  test('a body that stops arriving without closing is refused at its bound; the next put of the record is served (RDA-435)', async () => {
+    await markKey(COPY, K1, true, ACTOR);
+    const silent = new ReadableStream<Uint8Array>({ start: controller => controller.enqueue(bytesOf('jp')) });
+    const error = await caught(put(P1, bytesOf('jpeg'), { body: silent, bodyMs: 100 }));
+    expect([error.status, reasonOf(error)]).toEqual([400, 'body_invalid']);
+    expect(incomingEntries()).toEqual([]);
+    expect(await put(P1, bytesOf('jpeg'))).toMatchObject({ replaced: false, unchanged: false });
+  });
+
+  test('a file that stalls after its first chunk is refused at the idle limit; the next put of the record is served', async () => {
+    await markKey(COPY, K1, true, ACTOR);
+    const stalled = new ReadableStream<Uint8Array>({ start: controller => controller.enqueue(bytesOf('jp')) });
+    const error = await caught(put(P1, bytesOf('jpeg'), { body: stalled, bodyIdleMs: 150 }));
+    expect([error.status, reasonOf(error)]).toEqual([400, 'body_invalid']);
+    expect(error.message).toContain('no byte for 150 ms');
+    expect(incomingEntries()).toEqual([]);
+    expect(await put(P1, bytesOf('jpeg'))).toMatchObject({ replaced: false, unchanged: false });
   });
 
   test('a malformed X-Sha256 or X-Size is a 400 before any work, not audited', async () => {
@@ -583,6 +605,37 @@ describe('media.manifest', () => {
       expect(entries).toEqual(regular);
       expect(irregular).toEqual([]);
       expect(unaddressable.sort()).toEqual([...bad].sort());
+    }
+  });
+
+  // RDA-786: such a file was listed under a name that opens nothing, read as gone, and dropped; a directory read as empty.
+  test('a name that is not valid UTF-8 is counted as unaddressable, a directory with all below it as one', async () => {
+    const bytes = (...parts: (string | number)[]) => Buffer.concat(parts.map(part => (typeof part === 'string' ? Buffer.from(part) : Buffer.from([part]))));
+    // The decision, which every system can run: a real U+FFFD is a name like any other, once.
+    expect(misnamedEntries(['ok.jpg', 'a\uFFFD.jpg', 'a\uFFFD.jpg', 'b\uFFFD'], [bytes('ok.jpg'), bytes('a', 0xe9, '.jpg'), bytes('a\uFFFD.jpg'), bytes('b', 0xff)])).toEqual([false, false, true, true]);
+    plant('image/0/a_test3_1.jpg', 'regular');
+    plant('image/0/real\uFFFD.jpg', 'regular');
+    let planted = true;
+    try {
+      writeFileSync(bytes(join(ROOT, 'image/0/m'), 0xe9, '.jpg'), 'foreign');
+      mkdirSync(bytes(join(ROOT, 'image/0/z'), 0xff));
+      writeFileSync(bytes(join(ROOT, 'image/0/z'), 0xff, '/below.jpg'), 'foreign');
+    } catch (error) {
+      if (process.platform === 'linux') throw error;
+      planted = false; // APFS refuses the bytes: only Linux can hold the situation
+    }
+    for (const limit of [1, 100]) {
+      const entries: string[] = [];
+      let counted = 0;
+      let cursor: string | null = null;
+      do {
+        const page = await mediaManifest(COPY, cursor, limit);
+        entries.push(...page.entries.map(entry => entry.path));
+        counted += page.unaddressable.count;
+        cursor = page.next;
+      } while (cursor !== null);
+      expect(entries).toEqual(['image/0/a_test3_1.jpg', 'image/0/real\uFFFD.jpg']);
+      expect(counted).toBe(planted ? 2 : 0);
     }
   });
 

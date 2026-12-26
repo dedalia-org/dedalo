@@ -80,7 +80,7 @@
 	import {tr} from '../../../core/common/js/tr.js'
 	import {emphasis_tags_of, html_to_markdown, markdown_to_html, marks_in_text_nodes, segment_markdown, text_node_matches} from './markdown_utils.js'
 	import {extract_placeholders, has_token_shaped_text, make_placeholder, normalize_placeholders, placeholder_re} from './placeholders.js'
-	import {BLOCK_ERROR_CODES} from './block_runner.js'
+	import {BLOCK_ERROR_CODES, is_too_long, script_length} from './block_runner.js'
 
 
 
@@ -183,13 +183,45 @@ const terminate_slot = function(slot) {
 
 
 /**
-* Set by cancel_browser_translation, cleared when a run starts. The worker checks its own
-* flag before every block and again before 'end'; this one covers the last gap — an 'end'
-* the worker posted just before the cancel reached it is treated as a cancellation, never
-* saved.
-* @type {boolean}
+* The operator's cancels so far (cancel_browser_translation). A run remembers the count it
+* was asked under; a higher one means "stopped", whether it is running or still waiting its
+* turn. It covers the last gap too: an 'end' the worker posted just before the cancel
+* reached it is a cancellation, never saved.
+* @type {number}
 */
-let cancel_requested = false
+let cancel_count = 0
+
+/**
+* The last id given to a worker run. Every message carries its run's id both ways (RDA-919):
+* the worker is shared, so an answer is accepted only by the run that asked for it.
+* @type {number}
+*/
+let last_run_id = 0
+
+/**
+* The end of the newest run's turn. ONE run at a time talks to the shared worker: a run asked
+* for while another is going waits for this, then puts its own end here (take_turn).
+* @type {Promise<void>}
+*/
+let turn_tail = Promise.resolve()
+
+
+
+/**
+* TAKE_TURN
+* Queue behind every run already asked for.
+* @returns {{ready: Promise<void>, done: Function}} `ready` settles when the turn comes;
+*   `done()` hands it on, and must be called however the run ends (also while waiting).
+*/
+const take_turn = function() {
+
+	const ready	= turn_tail
+	let done	= () => {}
+	const ended	= new Promise((resolve) => { done = resolve })
+	turn_tail	= ready.then(() => ended)
+
+	return { ready, done }
+}//end take_turn
 
 
 
@@ -239,8 +271,7 @@ export const get_browser_worker = function(scope) {
 /**
 * DISPOSE_BROWSER_WORKER
 * Terminate the shared worker NOW, freeing the ONNX model — after a fatal 'error' status
-* from the worker (translate_component_browser calls this in that branch), or a test
-* resetting it. The holders keep their hold: the next get_browser_worker() builds a fresh
+* from the worker, or a test resetting it. The holders keep their hold: the next get_browser_worker() builds a fresh
 * worker and reloads the model. A tool's close does not call this — its instance scope
 * releases its hold, and the last release terminates the worker (P2-24).
 *
@@ -249,6 +280,8 @@ export const get_browser_worker = function(scope) {
 */
 export const dispose_browser_worker = function() {
 	terminate_slot(live_slot)
+	// a run of the terminated worker never answers: the next one does not wait for it
+	turn_tail = Promise.resolve()
 	return true
 }//end dispose_browser_worker
 
@@ -256,9 +289,10 @@ export const dispose_browser_worker = function() {
 
 /**
 * CANCEL_BROWSER_TRANSLATION
-* Ask the worker to abort the in-progress translation between blocks.
+* Ask the worker to abort the in-progress translation between blocks, and give up the runs
+* still waiting their turn.
 *
-* Sends `{ cancel: true }` to the worker via postMessage. The worker checks
+* Sends `{ cancel: true, run_id }` to the worker via postMessage. The worker checks
 * this flag between block translations and responds with a 'cancelled' status
 * message before stopping. The Promise returned by translate_component_browser
 * resolves (not rejects) with `{ result: false, msg: 'Translation cancelled' }`
@@ -273,16 +307,17 @@ export const dispose_browser_worker = function() {
 * streamed into the target component's live data by 'on_chunk', and the
 * 'cancelled' handler puts the component's own value back before resolving. A
 * cancel during the LAST block is still a cancellation: the worker re-checks before
-* 'end', and an 'end' already in flight is not saved (cancel_requested).
+* 'end', and an 'end' already in flight is not saved (cancel_count).
 * @returns {boolean} Always true (the signal is fire-and-forget).
 */
 export const cancel_browser_translation = function() {
 
-	cancel_requested = true
+	cancel_count++
 
 	const worker = live_slot ? live_slot.worker : null
 	if (worker) {
-		worker.postMessage({ cancel : true })
+		// one run at a time is posted: the last id is the one going
+		worker.postMessage({ cancel : true, run_id : last_run_id })
 	}
 
 	return true
@@ -1129,22 +1164,13 @@ const count_emphasis_lost = function(source_text, restored_text) {
 
 
 /**
-* A translation is roughly as long as its source; past this multiple of the source's
-* plain-text length it is not a translation (v6; block_runner.js applies the same ratio per
-* block).
-* @type {number}
-*/
-const MAX_LENGTH_RATIO = 2.5
-
-
-
-/**
 * IS_DEGENERATE
 * Has the model produced a repetition loop rather than a translation? (v6 55c816b41c)
 *
 * The last line of defence, and the only one that does not depend on a heuristic having
 * fired upstream: arithmetic on the plain text (markup and Dédalo marks removed, so a long
-* index mark does not distort the ratio). Sources under 20 characters are not judged.
+* index mark does not distort the ratio), the ratio and the measure of a script's characters
+* being the worker's own (block_runner.js is_too_long). Sources under 20 are not judged.
 * @param {string} source_text   - The original HTML value.
 * @param {string} restored_text - The translated HTML value.
 * @returns {boolean}
@@ -1157,12 +1183,12 @@ const is_degenerate = function(source_text, restored_text) {
 		.replace(/\s+/g, ' ')
 		.trim()
 
-	const source_length = plain(source_text).length
-	if (source_length < 20) {
+	const source_plain = plain(source_text)
+	if (script_length(source_plain) < 20) {
 		return false
 	}
 
-	return plain(restored_text).length > source_length * MAX_LENGTH_RATIO
+	return is_too_long(plain(restored_text), source_plain)
 }//end is_degenerate
 
 
@@ -1349,6 +1375,45 @@ export const tags_crossed = function(html, descriptors) {
 
 
 /**
+* The render classes this engine reads and writes: 'html' (component_text_area) and 'text'
+* (component_input_text), whose value is plain characters.
+* @type {string[]}
+*/
+const TRANSLATABLE_CLASSES = ['html', 'text']
+
+
+
+/**
+* PLAIN_TO_HTML / HTML_TO_PLAIN
+* A plain-text value as the HTML the pipeline works on, and back (RDA-892). Parsed as HTML
+* unescaped, 'C<AES>AR' was an element and '&' came back as '&amp;', stored in a field that
+* shows its characters as they are. A line break is a <br>, the only element such a value
+* ever holds. The way back is ONE pass: '&amp;lt;' is the text '&lt;', never '<'.
+* @param {string} text
+* @returns {string}
+*/
+const plain_to_html = (text) => text
+	.replaceAll('&', '&amp;')
+	.replaceAll('<', '&lt;')
+	.replaceAll('>', '&gt;')
+	.replace(/\r\n|\r|\n/g, '<br>')
+
+const PLAIN_CHARACTERS = {
+	'<br>'		: '\n',
+	'&lt;'		: '<',
+	'&gt;'		: '>',
+	'&quot;'	: '"',
+	'&nbsp;'	: '\u00a0',
+	'&amp;'		: '&'
+}
+const html_to_plain = (html) => html.replace(
+	/<br>|&(?:lt|gt|quot|nbsp|amp);/g,
+	(match) => PLAIN_CHARACTERS[match]
+)//end html_to_plain
+
+
+
+/**
 * PREPARE_TRANSLATION
 * The source HTML as the blocks the worker translates — the pre-run half of the one
 * pipeline (finish_translation is the other; the identity round-trip gate runs both):
@@ -1358,13 +1423,22 @@ export const tags_crossed = function(html, descriptors) {
 *   '10&nbsp;km' (A1-02 re-review); in the raw text of a <xmp> or <noembed> it is six
 *   characters, restored as they were (re-review 5 — a string-wide decode turned them into
 *   U+00A0, and changed a Dédalo mark that carried one).
-* @param {string} source_text - The source HTML, marks intact.
-* @returns {Object} { refused: 'token_collision' } or { clean_source_text, md, placeholders,
+* @param {string} source_text - The source value, marks intact.
+* @param {string} [render_class='html'] - the component's: 'text' for a plain-text value,
+*   which finish_translation then gives back as plain text.
+* @returns {Object} { refused: 'token_collision' } or { is_plain, edges, clean_source_text, md, placeholders,
 *   descriptors, block_tokens, block_kinds, segments, blocks, to_html }
 */
-export const prepare_translation = function(source_text) {
+export const prepare_translation = function(source_text, render_class='html') {
 
-	const clean_source_text = String(source_text)
+	const is_plain = render_class==='text'
+
+	// the spaces at the ends of a plain value are not the model's: put back by to_stored_form
+	const edges = is_plain ? [/^\s*/, /\s*$/].map(edge => String(source_text).match(edge)[0]) : ['', '']
+
+	const clean_source_text = is_plain
+		? plain_to_html(String(source_text).trim())
+		: String(source_text)
 
 	// the source's own text must not look like a token (it would be read back as one)
 	if (source_has_token_shaped_text(clean_source_text)) {
@@ -1393,14 +1467,28 @@ export const prepare_translation = function(source_text) {
 	// and '**' / '*' as the source's own tag names
 	const to_html = (markdown) => markdown_to_html(markdown, { block_tokens, emphasis_tags })
 
-	return { clean_source_text, md, placeholders, descriptors, block_tokens, block_kinds, emphasis_tags, segments, blocks, to_html }
+	return { is_plain, edges, clean_source_text, md, placeholders, descriptors, block_tokens, block_kinds, emphasis_tags, segments, blocks, to_html }
 }//end prepare_translation
 
 
 
 /**
+* TO_STORED_FORM
+* The pipeline's HTML in the form the component stores.
+* @param {Object} prepared - prepare_translation() output.
+* @param {string} html
+* @returns {string}
+*/
+const to_stored_form = (prepared, html) => prepared.is_plain && html!==''
+	? prepared.edges[0] + html_to_plain(html) + prepared.edges[1]
+	: html
+
+
+
+/**
 * FINISH_TRANSLATION
-* The worker's accumulated Markdown as the HTML to save, and the report that decides
+* The worker's accumulated Markdown as the value to save (HTML, or the plain text of a
+* 'text' component), and the report that decides
 * whether it may be saved — the post-run half of the one pipeline:
 *   shielded tag pairs the translation reversed go back in order (tokens); Markdown → HTML
 *   (every character the model wrote escaped); nesting checked (tags_crossed); marks and
@@ -1452,7 +1540,7 @@ export const finish_translation = function(prepared, translated_md, repair_stats
 		outside_text	: Math.max(0, outside_count(restored_text) - outside_count(clean_source_text))
 	})
 
-	return { restored_text, report }
+	return { restored_text : to_stored_form(prepared, restored_text), report }
 }//end finish_translation
 
 
@@ -1601,8 +1689,32 @@ export const mark_report_lines = function(report, get_label) {
 
 
 /**
-* GET_SOURCE_TEXT
-* Extract the first source HTML string and its entry object from a component instance.
+* MERGE_REPORTS
+* One report for a run of several values (validate_translation's, one per value): lists
+* joined, counts added, a flag up when any value raised it.
+* @param {Object[]} reports - at least one
+* @returns {Object}
+*/
+const merge_reports = function(reports) {
+
+	const merge_values = (a, b) => {
+		if (Array.isArray(a)) {
+			return [...a, ...b]
+		}
+		return typeof a==='boolean' ? (a || b) : a + b
+	}
+
+	return reports.reduce((merged, report) => Object.fromEntries(
+		Object.keys(merged).map(key => [key, merge_values(merged[key], report[key])])
+	))
+}//end merge_reports
+
+
+
+/**
+* GET_SOURCE_VALUES
+* Every value of the source component that has text, in order (RDA-1227: only the first was
+* read, and the run said 'completed').
 *
 * Dédalo component data can be shaped in two ways depending on the component type
 * and the server response version:
@@ -1612,36 +1724,54 @@ export const mark_report_lines = function(report, get_label) {
 * This function normalises both shapes: it looks for `entries` first, then falls
 * back to `value`. A scalar (non-array) value is also accepted and wrapped in
 * an array, which handles components that return a bare string.
-*
-* `first_entry` is returned alongside `source_text` so that the caller can
-* extract the `id` field for constructing the target entry object (id must be
-* preserved across the source→target language pair to maintain the shared-id
-* contract used by the v7 data model).
 * @param {Object} source_component - A fully initialised component instance with a
 *                                    `data` property (entries[] or value[]).
-* @returns {{ source_text: string, first_entry: Object|string|null }}
-*   source_text  — First entry value as a string, or '' if data is empty.
-*   first_entry  — The raw first array element (may be an object or a string),
-*                  or null if the data array was empty.
+* @returns {Array<{text: string, id: (number|string|null), key: number, ids: Array}>} `id` is
+*   the item's, shared by its versions in every language; `key` its place in the source;
+*   `ids` those of the whole source, blank items included.
 */
-const get_source_text = function(source_component) {
+const get_source_values = function(source_component) {
 
 	const raw_value = source_component.data.entries || source_component.data.value
 	const source_entries = Array.isArray(raw_value)
 		? raw_value
 		: (raw_value ? [raw_value] : [])
 
-	if (source_entries.length<1) {
-		return { source_text : '', first_entry : null }
+	return source_entries
+		.map((entry, key) => ({
+			text	: typeof entry==='string' ? entry : String(entry?.value ?? ''),
+			id		: entry?.id ?? null,
+			key		: key,
+			ids		: source_entries.map(item => item?.id ?? null)
+		}))
+		.filter(item => item.text.trim()!=='')
+}//end get_source_values
+
+
+
+/**
+* TARGET_ENTRY_ID
+* The id the translation of one source value is stored under. Item N in another language IS
+* item N: the target's entry of the same id. Failing that, the target's entry in the same
+* place when its id belongs to no source item, a blank one included (data from before the ids were shared).
+* Failing both, the source's own id: a new version of that item.
+* @param {Object} source_value - one get_source_values() item
+* @param {Array} target_entries - the target component's stored entries
+* @returns {number|string|null}
+*/
+const target_entry_id = function(source_value, target_entries) {
+
+	const same = (a, b) => a!==null && a!==undefined && String(a)===String(b)
+
+	if (target_entries.some(entry => same(entry?.id, source_value.id))) {
+		return source_value.id
 	}
+	const in_place = target_entries[source_value.key]?.id
+	const is_free = in_place!==undefined && in_place!==null
+		&& !source_value.ids.some(id => same(id, in_place))
 
-	const first_entry = source_entries[0]
-	const source_text = (typeof first_entry==='string')
-		? first_entry
-		: (first_entry?.value || '')
-
-	return { source_text, first_entry }
-}//end get_source_text
+	return is_free ? in_place : source_value.id
+}//end target_entry_id
 
 
 
@@ -1703,8 +1833,11 @@ const SOFT_ERROR_CODES = ['no_model', 'unsupported_lang', 'unsupported_pair', 'n
 * async pipeline in a single Promise so callers can await or chain it.
 *
 * Worker communication (see browser_transformer.js for the full protocol):
-*   Main → Worker: { options: { blocks[], sourceLangCode, targetLangCode, device, dtype, engine, model } }
-*   Worker → Main: 'init' | 'on_chunk' | 'end' | 'on_block_error' | 'cancelled' | 'error'
+*   Main → Worker: { run_id, options: { blocks[], sourceLangCode, targetLangCode, device, dtype, engine, model } }
+*   Worker → Main: 'init' | 'on_chunk' | 'end' | 'on_block_error' | 'cancelled' | 'error', each
+*   with the run_id it answers; any other id is ignored (RDA-919)
+* A component with several values is translated one value per worker run and saved once, when
+* every value passed. Runs wait their turn: one at a time on the shared worker.
 *
 * Before the worker starts, a run with no model definition (`model` null: none offered) or a
 * source/target language with no locale code resolves {result:false, code:'no_model' |
@@ -1717,8 +1850,7 @@ const SOFT_ERROR_CODES = ['no_model', 'unsupported_lang', 'unsupported_pair', 'n
 *
 * Data-model update on 'end' — ONLY for a run that passed every check:
 *   Both `target_component.data.value[]` (legacy) and `target_component.data.entries[]`
-*   (v7) are updated before save(). The entry `id` is preserved from the existing target
-*   entry when it exists, otherwise it falls back to the source entry id.
+*   (v7) are updated before save(). Each value keeps its item's shared id (target_entry_id).
 *
 * Refusals on 'end' (nothing saved, the target's own data put back, the reason named in
 * the status area, the Promise REJECTS):
@@ -1795,6 +1927,9 @@ export const translate_component_browser = async function(options) {
 			? options.get_label
 			: (key) => key // identity fallback: show raw key when no label map is provided
 
+	// what a run resolves with when the tool that asked for it closed
+		const owner_ended = () => ({result: false, msg: 'Translation cancelled', code: 'owner_ended'})
+
 	// refuse_before_run. Nothing has been touched yet: name the reason and reject.
 		const refuse_before_run = function(lines) {
 			if (status_container) {
@@ -1818,10 +1953,13 @@ export const translate_component_browser = async function(options) {
 			}
 		}
 
-	// source text
-		const { source_text, first_entry } = get_source_text(source_component)
-		if (!source_text) {
-			return Promise.reject('Empty source text')
+	// what the value is: markup or plain characters. Guessing one for a class this engine
+	// does not know would rewrite the text (RDA-892)
+		const render_class = target_component.context?.render_class ?? source_component.context?.render_class ?? 'html'
+		if (!TRANSLATABLE_CLASSES.includes(render_class)) {
+			return refuse_before_run([
+				`This engine does not translate a component of class '${render_class}'.`
+			])
 		}
 
 	// refuse_soft_before_run. The choice cannot run here (no model offered, a language the
@@ -1867,25 +2005,64 @@ export const translate_component_browser = async function(options) {
 
 	// source → tokens + Markdown → segments → blocks (prepare_translation); a source whose
 	// own text looks like a token is refused before the model starts
-		const prepared = prepare_translation(source_text)
-		if (prepared.refused) {
+	// every value of the field, less the ones with nothing to translate
+		const source_values = get_source_values(source_component)
+			.map(item => ({ ...item, prepared : prepare_translation(item.text, render_class) }))
+			.filter(item => item.prepared.refused || item.prepared.blocks.length>0)
+		const prepared_values = source_values.map(item => item.prepared)
+		if (source_values.length<1) {
+			return refuse_before_run([
+				get_label('source_empty') || 'The source language has no text to translate',
+				get_label('nothing_saved') || 'Nothing was saved. The existing text in the target language is unchanged.'
+			])
+		}
+		if (prepared_values.some(prepared => prepared.refused)) {
 			return refuse_before_run([
 				get_label('translation_token_collision')
 					|| 'Translation refused: the text contains [[[n]]]-like sequences that the translation markers would be confused with',
 				get_label('nothing_saved') || 'Nothing was saved. The existing text in the target language is unchanged.'
 			])
 		}
-		const { blocks } = prepared
+		// blocks of the values before each one, and of all: the run counts as one text
+		const block_offsets	= prepared_values.map((item, i) =>
+			prepared_values.slice(0, i).reduce((sum, previous) => sum + previous.blocks.length, 0)
+		)
+		const total_blocks	= prepared_values.reduce((sum, item) => sum + item.blocks.length, 0)
 
-	// reusable worker (model cached across calls), held by the calling tool (P2-24)
-		const translate_worker = get_browser_worker(owner_scope)
-		if (!translate_worker) {
+	// held from now on (P2-24), so the model outlives a tool that closes while this waits
+		if (!get_browser_worker(owner_scope)) {
 			// the tool was closed before the run could start: nothing to translate into
-			return {result: false, msg: 'Translation cancelled', code: 'owner_ended'}
+			return owner_ended()
 		}
 
 	// a cancel requested from now on wins over an 'end' already on its way
-		cancel_requested = false
+		const cancels_before	= cancel_count
+		const cancel_requested	= () => cancel_count!==cancels_before
+
+	// one run at a time on the shared worker (RDA-919): wait for the ones asked for before,
+	// or for this tool's close
+		const { ready, done : end_turn } = take_turn()
+		let stop_waiting = () => {}
+		await Promise.race([
+			ready,
+			new Promise((resolve) => { stop_waiting = owner_scope.add(resolve) })
+		])
+		stop_waiting()
+
+	// reusable worker (model cached across calls); null when the tool closed meanwhile
+		let translate_worker = null
+		try {
+			translate_worker = get_browser_worker(owner_scope)
+		} catch (error) {
+			end_turn()
+			throw error
+		}
+		if (!translate_worker || cancel_requested()) {
+			end_turn()
+			return translate_worker
+				? {result: false, msg: 'Translation cancelled'}
+				: owner_ended()
+		}
 
 	// the run belongs to its tool (P2-24): forgotten when the run settles, run by the
 	// tool's close while it is still going (see run_handler below)
@@ -1893,7 +2070,17 @@ export const translate_component_browser = async function(options) {
 	let settled		= false
 
 	// wrap in a Promise to allow the caller to await completion
-	const run = new Promise(function(resolve, reject){
+	const run = new Promise(function(resolve_run, reject_run){
+
+		// settled at once, not when the caller's await comes round: a late message of a
+		// finished run writes nothing
+		const resolve	= (value) => { settled = true; resolve_run(value) }
+		const reject	= (error) => { settled = true; reject_run(error) }
+
+		// the value being translated, the finished ones, and the id its messages carry
+		let current		= 0
+		const finished	= []
+		let run_id		= null
 
 		if (status_container) {
 			status_container.classList.remove('hide')
@@ -1914,10 +2101,11 @@ export const translate_component_browser = async function(options) {
 		// are merged by block number and 'end' refuses while either is non-empty.
 			const failed_blocks = []
 			const add_failed_block = function(item) {
-				if (!failed_blocks.some(failed => failed.block===item.block)) {
+				const block = item.block + block_offsets[current]
+				if (!failed_blocks.some(failed => failed.block===block)) {
 					failed_blocks.push({
-						block	: item.block,
-						total	: item.total,
+						block	: block,
+						total	: total_blocks,
 						message	: item.message,
 						code	: item.code ?? null,
 						detail	: item.detail ?? ''
@@ -1927,7 +2115,7 @@ export const translate_component_browser = async function(options) {
 
 		// target_data_snapshot. The target component's data as it was BEFORE any
 		// partial result was streamed into it: 'on_chunk' writes the in-progress
-		// translation straight into target_component.data.value[0], so a refused run
+		// translation straight into target_component.data.value, so a refused run
 		// must put this back or the truncated text stays on screen looking saved.
 		// has_value / has_entries keep the "key was absent" case distinct from
 		// "key was present and empty" — a component that had no value must keep
@@ -1938,6 +2126,16 @@ export const translate_component_browser = async function(options) {
 				has_entries	: Object.hasOwn(target_component.data, 'entries'),
 				entries		: clone(target_component.data.entries ?? null)
 			}
+
+		/**
+		* TARGET_MOVED
+		* Whether the target component left the language of this run (its language select was
+		* used meanwhile). Its data is then another language's: never read, written or saved.
+		* @return {boolean}
+		*/
+		const target_moved = function() {
+			return target_component.lang!==undefined && target_component.lang!==target_lang
+		}
 
 		/**
 		* RESTORE_TARGET_DATA
@@ -1951,6 +2149,11 @@ export const translate_component_browser = async function(options) {
 		* @return void
 		*/
 		const restore_target_data = function() {
+
+			// it shows another language's data now: the snapshot is not that language's
+				if (target_moved()) {
+					return
+				}
 
 			// restore the pre-run data (delete the key when there was none)
 				if (target_data_snapshot.has_value) {
@@ -2032,13 +2235,18 @@ export const translate_component_browser = async function(options) {
 
 		/**
 		* PREVIEW_HTML
-		* The accumulated translation with its marks and tags put back — for display only;
+		* The accumulated translation of the current value with its marks and tags put back, in
+		* its stored form — for display only;
 		* the decision on them is taken at 'end'.
 		* @param {string} accumulated - document-wide-token Markdown
 		* @return {string}
 		*/
 		const preview_html = function(accumulated) {
-			return restore_placeholders(prepared.to_html(accumulated), prepared.placeholders).text
+			const prepared = prepared_values[current]
+			return to_stored_form(
+				prepared,
+				restore_placeholders(prepared.to_html(accumulated), prepared.placeholders).text
+			)
 		}
 
 		/**
@@ -2053,13 +2261,24 @@ export const translate_component_browser = async function(options) {
 		const on_end = function(data) {
 
 			// the operator stopped the run: an 'end' already on its way does not save
-			if (cancel_requested) {
+			if (cancel_requested()) {
 				on_cancelled()
 				return
 			}
 
 			for (const item of (data.failed_blocks || [])) {
 				add_failed_block(item)
+			}
+
+			// REFUSAL 0 — the target panel shows another language: the save would replace
+			// THAT language's text with this one.
+			if (target_moved()) {
+				refuse_run([
+					get_label('translation_target_changed') || 'Translation refused: the target language was changed during the run',
+					get_label('nothing_saved') || 'Nothing was saved. The existing text in the target language is unchanged.',
+					get_label('translation_retry') || 'Run the translation again to retry.'
+				])
+				return
 			}
 
 			// REFUSAL 1 — blocks were lost.
@@ -2070,7 +2289,6 @@ export const translate_component_browser = async function(options) {
 			if (failed_blocks.length > 0) {
 
 				const MAX_LISTED	= 10
-				const total_blocks	= failed_blocks[0].total
 				const block_label	= get_label('block_error') || 'Block error'
 
 				const lines = [
@@ -2097,7 +2315,7 @@ export const translate_component_browser = async function(options) {
 
 			// tokens back in order, Markdown → HTML, marks and tags restored, validated
 			// (finish_translation — the one chain, the identity round-trip gate runs it too)
-			const { restored_text, report } = finish_translation(prepared, translated_md, data.repair_stats)
+			const { restored_text, report } = finish_translation(prepared_values[current], translated_md, data.repair_stats)
 
 			// REFUSAL 2 — the run produced no text at all.
 			// The source was checked non-empty before the worker was started, so an
@@ -2116,65 +2334,76 @@ export const translate_component_browser = async function(options) {
 			// text, the structure moved or crossed, or the result is a loop (report, from
 			// finish_translation: the marks are counted against the source directly;
 			// repair_stats alone is not trusted).
-			const mark_lines = mark_report_lines(report, get_label)
 			if (report.refused) {
 				refuse_run([
 					get_label('translation_review_needed') || 'Translation needs review before saving',
-					...mark_lines,
+					...mark_report_lines(report, get_label),
 					get_label('nothing_saved') || 'Nothing was saved. The existing text in the target language is unchanged.',
 					get_label('translation_retry') || 'Run the translation again to retry.'
 				])
 				return
 			}
 
-			// the result passed every check.
+			// this value passed every check. The next one, or — with every value in hand —
+			// the save: a run that refuses any value has written none
+			finished.push({ restored_text, report })
+			if (finished.length < prepared_values.length) {
+				current++
+				post_value()
+				return
+			}
+			save_run()
+		}//end on_end
+
+		/**
+		* SAVE_RUN
+		* Every value translated and accepted: store them in ONE save.
+		* @return void
+		*/
+		const save_run = function() {
+
 			// (!) NOT 'completed' yet: that is only true once the save has
 			// answered that the value is stored (see save_landed below).
 			hide_overlay()
 
-			// shared cross-language id from source entry
-			const source_id = (typeof first_entry==='object' && first_entry!==null)
-				? (first_entry.id ?? null)
-				: null
+			const report		= merge_reports(finished.map(item => item.report))
+			const mark_lines	= mark_report_lines(report, get_label)
 
-			// use target's own id if it exists, else fall back to source id
-			// Preserving the target's own id is critical when a previous translation
-			// already created a server-side record — overwriting with the source id
-			// would create a duplicate entry.
-			const target_entries = target_component.data.entries || []
-			const existing_target_id = target_entries.length > 0 && target_entries[0]?.id !== undefined
-				? target_entries[0].id
-				: null
-			const entry_id = existing_target_id ?? source_id
-
-			// build v7 entry object
-			// (!) entry_id may be null for brand-new components with no prior data;
+			// v7 entry objects, each under its item's shared id (target_entry_id)
+			// (!) the id may be null for brand-new components with no prior data;
 			// in that case the server assigns an id on save and returns it in the response.
-			const entry = (entry_id !== null)
-				? { id: entry_id, value: restored_text }
-				: { value: restored_text }
+			const target_entries	= target_component.data.entries || []
+			const entries			= finished.map((item, i) => {
+				const id = target_entry_id(source_values[i], target_entries)
+				return id!==null
+					? { id : id, value : item.restored_text }
+					: { value : item.restored_text }
+			})
 
-			// update legacy value array
-				if (!target_component.data.value) {
-					target_component.data.value = []
+			// update the live data: entries (v7 data model) and the legacy value array
+				const place_of = (entry, i) => {
+					const at = entry.id===undefined
+						? source_values[i].key
+						: target_entries.findIndex(item => String(item?.id)===String(entry.id))
+					return at>=0 && at<target_entries.length ? at : -1
 				}
-				target_component.data.value[0] = restored_text
+				const places = entries.map(place_of)
+				target_component.data.entries = target_entries
+				entries.forEach((entry, i) => {
+					if (places[i]===-1) {
+						target_entries.push(entry)
+					}else{
+						target_entries[places[i]] = entry
+					}
+				})
+				target_component.data.value = target_entries.map(item => item?.value ?? item)
 
-			// update entries array (v7 data model)
-				if (!target_component.data.entries) {
-					target_component.data.entries = []
-				}
-				if (target_component.data.entries.length === 0) {
-					target_component.data.entries.push(entry)
-				} else {
-					target_component.data.entries[0] = entry
-				}
-
-			const save_item = {
+			const save_items = entries.map((entry, i) => ({
 				action	: 'update',
-				id		: entry_id,
-				value	: entry
-			}
+				id		: entry.id ?? null,
+				value	: entry,
+				...(entries.length>1 ? { key : source_values[i].key } : {})
+			}))
 			// THE OUTCOME IS WHAT THE SAVE ANSWERED (T1-P01). component_common's
 			// save() never rejects: a failed save RESOLVES its failure envelope, a
 			// pre-wire refusal resolves `client.refused`, a skip resolves the skip
@@ -2182,10 +2411,10 @@ export const translate_component_browser = async function(options) {
 			// here: save() already registered it as unsaved data.
 			Promise.resolve()
 			.then(function(){
-				return target_component.save([save_item])
+				return target_component.save(save_items)
 			})
 			.then(function(save_response){
-				if (!save_landed(target_component, save_response, entry)) {
+				if (!entries.every(entry => save_landed(target_component, save_response, entry))) {
 					const lines = [
 						get_label('translation_save_failed') || 'Translation not saved: the save failed'
 					]
@@ -2234,7 +2463,7 @@ export const translate_component_browser = async function(options) {
 					get_label('translation_retry') || 'Run the translation again to retry.'
 				].filter(Boolean))
 			})
-		}//end on_end
+		}//end save_run
 
 		/**
 		* ON_CANCELLED
@@ -2303,16 +2532,19 @@ export const translate_component_browser = async function(options) {
 						status_container.classList.remove('loading_status')
 						const procesing_label = get_label('procesing') || 'Procesing'
 						const remaining_label = get_label('remaining') || 'remaining'
-						status_container.innerText = `${procesing_label} (${data.remaining} ${remaining_label})`
+						const remaining = data.remaining + total_blocks - block_offsets[current] - prepared_values[current].blocks.length
+						status_container.innerText = `${procesing_label} (${remaining} ${remaining_label})`
 					}
 
 					// the accumulated translation, marks restored, into the component's live
 					// data (put back by restore_target_data on every run that does not save)
 					const html_accumulated = preview_html(data.accumulated_text)
-					if (!target_component.data.value) {
-						target_component.data.value = []
+					if (!target_moved()) {
+						if (!target_component.data.value) {
+							target_component.data.value = []
+						}
+						target_component.data.value[source_values[current].key] = html_accumulated
 					}
-					target_component.data.value[0] = html_accumulated
 					if (streaming_overlay_content) {
 						// Machine translation of record text: rendered by the TARGET
 						// component's server class (text_area 'html' passes, anything
@@ -2338,7 +2570,7 @@ export const translate_component_browser = async function(options) {
 						const block_warn_label = get_label('block_error') || 'Block error'
 						// the RUNNING COUNT, not only the last failure
 						status_container.replaceChildren(status_lines_node('warning', [
-							`${block_warn_label}: ${data.block}/${data.total} (${failed_blocks.length})`
+							`${block_warn_label}: ${data.block + block_offsets[current]}/${total_blocks} (${failed_blocks.length})`
 						]))
 					}
 					if (data.accumulated_text && streaming_overlay_content) {
@@ -2370,7 +2602,7 @@ export const translate_component_browser = async function(options) {
 					// fatal worker error; dispose worker and reject. Whatever had already
 					// been streamed into the target component is a fragment of a run that
 					// died — put the target's own value back.
-					dispose_browser_worker()
+					terminate_slot(live_slot)
 					hide_overlay()
 					restore_target_data()
 					if (status_container) {
@@ -2394,12 +2626,17 @@ export const translate_component_browser = async function(options) {
 		// stop, this run stops listening, the target's own value is put back, the
 		// overlay comes down and the Promise REJECTS (A1-02 review).
 		const run_handler = function(e) {
+			// an answer to another run, or to this one after it ended (RDA-919): the worker
+			// is shared, and its text is in the other run's language
+			if (settled || e.data?.run_id!==run_id) {
+				return
+			}
 			try {
 				handle_message(e.data?.status, e.data?.data)
 			} catch (handler_error) {
 				console.error('Translation message handler failed:', handler_error)
 				translate_worker.onmessage = null
-				translate_worker.postMessage({ cancel : true })
+				translate_worker.postMessage({ cancel : true, run_id })
 				hide_overlay()
 				restore_target_data()
 				if (status_container) {
@@ -2425,9 +2662,9 @@ export const translate_component_browser = async function(options) {
 			if (translate_worker.onmessage===run_handler) {
 				translate_worker.onmessage	= null
 				translate_worker.onerror	= null
-				translate_worker.postMessage({ cancel : true })
+				translate_worker.postMessage({ cancel : true, run_id })
 			}
-			resolve({result: false, msg: 'Translation cancelled', code: 'owner_ended'})
+			resolve(owner_ended())
 		})
 
 		// handle uncaught runtime errors from the worker
@@ -2437,7 +2674,7 @@ export const translate_component_browser = async function(options) {
 		translate_worker.onerror = function(e) {
 			const msg = e.message || e.filename || 'Unknown worker error'
 			console.error('Worker error [browser_transformer]:', msg, e)
-			dispose_browser_worker()
+			terminate_slot(live_slot)
 			hide_overlay()
 			// same as the fatal 'error' case: nothing was saved, so nothing partial
 			// may be left in the component's live data
@@ -2450,28 +2687,37 @@ export const translate_component_browser = async function(options) {
 			reject(e)
 		}
 
-		// init the worker for translation
-		// camelCase property names (sourceLangCode / targetLangCode) are required by
-		// the browser_transformer worker's message-handling contract.
-		translate_worker.postMessage({
-			options : {
-				blocks			: blocks,
-				mark_patterns	: mark_pattern_sources(),
-				sourceLangCode	: source_lang_code,
-				targetLangCode	: target_lang_code,
-				device			: device,
-				dtype			: dtype,
-				engine			: engine,
-				model			: model,
-				alternatives	: alternatives
-			}
-		})
+		/**
+		* POST_VALUE
+		* Hand the current value's blocks to the worker, as a run of its own id.
+		* camelCase property names (sourceLangCode / targetLangCode) are required by
+		* the browser_transformer worker's message-handling contract.
+		* @return void
+		*/
+		const post_value = function() {
+			run_id = ++last_run_id
+			translate_worker.postMessage({
+				run_id	: run_id,
+				options	: {
+					blocks			: prepared_values[current].blocks,
+					mark_patterns	: mark_pattern_sources(),
+					sourceLangCode	: source_lang_code,
+					targetLangCode	: target_lang_code,
+					device			: device,
+					dtype			: dtype,
+					engine			: engine,
+					model			: model,
+					alternatives	: alternatives
+				}
+			})
+		}//end post_value
+		post_value()
 	})
 
 	// a settled run lets go of its tool (one registration per run, not per tool life)
 	return run.finally(() => {
-		settled = true
 		release_run()
+		end_turn()
 	})
 }//end translate_component_browser
 

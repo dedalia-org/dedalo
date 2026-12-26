@@ -63,6 +63,7 @@ import {
 	type RegistryFile,
 	updateRegistry,
 } from './registry.ts';
+import { forgetHostRuntime } from './runtime.ts';
 // BY NAME, never a namespace: publication_host_door_tripwire allows only the door to load the
 // TLS material (readHostTls); a namespace import would count as one.
 import {
@@ -722,10 +723,12 @@ export function commit(
 				existing,
 				proved.public_url,
 			);
-			// SEC7-189: mark wroteSecrets only after writeHostSecrets succeeds so pre-write
-			// SecretErrors (bad_mode/bad_owner/bad_token/bad_bundle) do not delete existing evidence.
-			writeHostSecrets(proved.name, token, bundlePem);
-			wroteSecrets = true;
+			// SEC7-189 / RDA-409: the flag turns at the first file CHANGED. A refusal before it
+			// (bad_mode/bad_owner/bad_token/bad_bundle) deletes no existing evidence; a failure
+			// after it (the token landed, the bundle did not) is cleaned up or said below.
+			writeHostSecrets(proved.name, token, bundlePem, () => {
+				wroteSecrets = true;
+			});
 			return {
 				version: 1,
 				hosts: [...current.hosts.filter((host) => host.name !== proved.name), record],
@@ -747,6 +750,31 @@ export function commit(
 			'partial_write',
 		);
 	}
+}
+
+/**
+ * What the engine observed under this NAME belongs to the pairing it observed (RDA-489). A name
+ * now held by another agent — a new host on a name whose runtime file was left behind, or a
+ * `replace` whose token or address changed — starts from nothing observed: the old machine's
+ * copy counts, probe and API verdicts would be read as the new one's. Everything dropped is
+ * derived again by the next rounds; the same agent paired again keeps its record.
+ * After the commit: a round still running against the old machine is refused its write from then
+ * on (same_pairing.ts updateRuntimeOfPairing), and what it wrote before is deleted here. A failure never
+ * undoes a pairing that is done: it is said, with the file to delete.
+ */
+async function dropOtherPairingsRuntime(
+	previous: PublicationHostRecord | null,
+	record: PublicationHostRecord,
+	notes: string[],
+	tag: string,
+): Promise<void> {
+	const sameAgent =
+		previous !== null &&
+		previous.fingerprint === record.fingerprint &&
+		sameAddress(previous.address, record.address);
+	if (sameAgent) return;
+	const kept = await forgetHostRuntime(record.name);
+	if (kept !== null) notes.push(`${tag} note: ${kept}`);
 }
 
 // ------------------------------------------------------------------------------- the path
@@ -816,6 +844,9 @@ export async function pairWith(request: PairRequest, inputs: PairInputs): Promis
 	);
 	await proveStaged(record, token, bundlePem, request.dryRun, notes, request.tag);
 	request.onProved?.(record);
-	if (!request.dryRun) commit(request.command, record, token, bundlePem);
+	if (!request.dryRun) {
+		commit(request.command, record, token, bundlePem);
+		await dropOtherPairingsRuntime(existing, record, notes, request.tag);
+	}
 	return { record, withBundle: bundlePem !== null, notes };
 }

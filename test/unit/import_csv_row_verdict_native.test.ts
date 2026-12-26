@@ -353,6 +353,132 @@ describe('RCX-232: a row nothing of which was written is not "updated"', () => {
 	);
 });
 
+describe('RDA-328: the target of a scalar cell is judged where the locator form is — the save door', () => {
+	/** A portal whose one declared target is test3 (asserted below). */
+	const PORTAL = 'test80';
+	const OFF_TARGET = 'test65';
+	/** A thesaurus picker: its targets are the virtual hierarchies over hierarchy20. */
+	const PICKER = 'test9';
+
+	/** The two forms of one link: the section in the column head, and the locator. */
+	const scalarColumn = (tipo: string, target: string, model: string) => ({
+		tipo: `${tipo}_${target}`,
+		model,
+		checked: true,
+		map_to: tipo,
+	});
+	const locatorColumn = (tipo: string, model: string) => ({
+		tipo,
+		model,
+		checked: true,
+		map_to: tipo,
+	});
+	const locatorCell = (target: string, id: number) =>
+		`"${JSON.stringify([{ section_tipo: target, section_id: id }]).replace(/"/g, '""')}"`;
+
+	/** Import the same link in both forms into two records; each form's verdict. */
+	async function bothForms(tipo: string, model: string, target: string, records: number[]) {
+		const [scalarRecord, locatorRecord] = records as [number, number];
+		const scalar = await importCsv(
+			`section_id;${tipo}_${target}\n${scalarRecord};1\n`,
+			[KEY, scalarColumn(tipo, target, model)],
+			root,
+		);
+		const locator = await importCsv(
+			`section_id;${tipo}\n${locatorRecord};${locatorCell(target, 1)}\n`,
+			[KEY, locatorColumn(tipo, model)],
+			root,
+		);
+		const verdict = (report: ImportFileReport) => ({
+			updated: report.updated.length,
+			failed: report.failed.length > 0,
+		});
+		return { scalar: verdict(scalar), locator: verdict(locator) };
+	}
+
+	async function linksOf(record: number, tipo: string): Promise<unknown[]> {
+		const rows = (await sql.unsafe(
+			`SELECT relation -> $3 AS links FROM ${TABLE} WHERE section_tipo = $1 AND section_id = $2`,
+			[SECTION, record, tipo],
+		)) as { links: { section_tipo: string; section_id: number }[] | null }[];
+		return (rows[0]?.links ?? []).map(({ section_tipo, section_id }) => [section_tipo, section_id]);
+	}
+
+	test(
+		'the real section behind declared virtual targets is accepted, in both forms',
+		async () => {
+			const { resolveCallerTargets } = await import(
+				'../../src/core/relations/picker_constraint.ts'
+			);
+			const targets = await resolveCallerTargets(PICKER, SECTION);
+			expect(targets, 'FLOOR: a virtual target, its real section undeclared').toContain('es1');
+			expect(targets).not.toContain('hierarchy20');
+			const records = [
+				await mintInProject(CRAWL_PROJECT_A, -1),
+				await mintInProject(CRAWL_PROJECT_A, -1),
+			];
+			const verdicts = await bothForms(PICKER, 'component_autocomplete_hi', 'hierarchy20', records);
+			expect(verdicts.scalar).toEqual(verdicts.locator);
+			expect(verdicts.scalar).toEqual({ updated: 1, failed: false });
+			expect(await linksOf(records[0] as number, PICKER)).toEqual([['hierarchy20', 1]]);
+		},
+		SLOW,
+	);
+
+	test(
+		'a new off-target link is refused in both forms; one already stored is written back in both',
+		async () => {
+			const records = [
+				await mintInProject(CRAWL_PROJECT_A, -1),
+				await mintInProject(CRAWL_PROJECT_A, -1),
+			];
+			const fresh = await bothForms(PORTAL, 'component_portal', OFF_TARGET, records);
+			expect(fresh.scalar).toEqual(fresh.locator);
+			expect(fresh.scalar).toEqual({ updated: 0, failed: true });
+			expect(await linksOf(records[0] as number, PORTAL)).toEqual([]);
+			// stored under a declaration that has since changed
+			const stored = JSON.stringify([
+				{
+					type: 'dd151',
+					section_tipo: OFF_TARGET,
+					section_id: 1,
+					from_component_tipo: PORTAL,
+				},
+			]);
+			for (const record of records) {
+				await sql.unsafe(
+					`UPDATE ${TABLE} SET relation = jsonb_set(relation, ARRAY[$3], $4::text::jsonb)
+					  WHERE section_tipo = $1 AND section_id = $2`,
+					[SECTION, record, PORTAL, stored],
+				);
+			}
+			const again = await bothForms(PORTAL, 'component_portal', OFF_TARGET, records);
+			expect(again.scalar).toEqual(again.locator);
+			expect(again.scalar).toEqual({ updated: 1, failed: false });
+			expect(await linksOf(records[0] as number, PORTAL)).toEqual([[OFF_TARGET, 1]]);
+		},
+		SLOW,
+	);
+});
+
+describe('RDA-283: a malformed cell is quoted, never repeated whole', () => {
+	test(
+		'a very long malformed cell answers a bounded sentence',
+		async () => {
+			const record = await mintInProject(CRAWL_PROJECT_A, -1);
+			const cell = 'x'.repeat(200_000);
+			const report = await importCsv(
+				`section_id;${MODIFIED_DATE}_dmy\n${record};${cell}\n`,
+				[KEY, modifiedDateColumn],
+				root,
+			);
+			expect(report.failed.length).toBeGreaterThan(0);
+			expect(JSON.stringify(report.failed).length).toBeLessThan(10_000);
+		},
+		SLOW,
+	);
+});
+
 describe('RCX-235: frames may name only this section’s slots and mains', () => {
 	test('precondition: the foreign slot is foreign to test3, test60 is a member', async () => {
 		expect(await foreignComponentTipos([FOREIGN_SLOT, DATAFRAME], SECTION, root)).toEqual([

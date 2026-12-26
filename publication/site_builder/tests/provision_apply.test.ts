@@ -49,8 +49,8 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
-  readFileSync,
   readdirSync,
+  readFileSync,
   readlinkSync,
   renameSync,
   rmSync,
@@ -63,39 +63,39 @@ import { dirname, join } from 'node:path';
 import {
   apply,
   check,
+  type ExecResult,
+  listRealDirectory,
   observeHost,
   observeWebServer,
-  type ExecResult,
   type PathFacts,
   type ProvisionIo,
-  listRealDirectory,
   readRegularFileNoFollow,
   turnHomeListings,
 } from '../src/provision/apply';
-import {
-  INSTANCE_MARKER,
-  derive,
-  markerContent,
-  type InstanceLayout,
-  type InstanceManifest,
-} from '../src/provision/layout';
-import {
-  agentPlan,
-  changesTheHost,
-  observedPaths,
-  orphanedVhosts,
-  plan,
-  plannedTurnHomeProblems,
-  type Action,
-  type EntryType,
-  type HostState,
-  type PathObservation,
-} from '../src/provision/plan';
-import { renderAll, type Artifact } from '../src/provision/render';
 import { orphanRemedyLines } from '../src/provision/cli';
 import { ledgerOrdinals } from '../src/provision/identities';
-import { type FakeAccount, fakeLedger, useraddAccount, usermodAccount } from './support/fake_accounts';
+import {
+  derive,
+  INSTANCE_MARKER,
+  type InstanceLayout,
+  type InstanceManifest,
+  markerContent,
+} from '../src/provision/layout';
+import {
+  type Action,
+  agentPlan,
+  changesTheHost,
+  type EntryType,
+  type HostState,
+  observedPaths,
+  orphanedVhosts,
+  type PathObservation,
+  plan,
+  plannedTurnHomeProblems,
+} from '../src/provision/plan';
+import { type Artifact, renderAll } from '../src/provision/render';
 import { parseManifest } from '../src/provision/schema';
+import { type FakeAccount, fakeLedger, useraddAccount, usermodAccount } from './support/fake_accounts';
 
 /** The one committed declaration. The gate provisions THAT, not a manifest of its own. */
 const EXAMPLE = join(import.meta.dir, '..', 'deploy', 'examples', 'instance.example.json');
@@ -325,6 +325,9 @@ function makeIo(
         mode: recorded?.mode ?? real.mode & 0o7777,
         owner: recorded?.owner ?? 'root',
         group: recorded?.group ?? 'root',
+        ino: real.ino,
+        size: real.size,
+        mtimeMs: real.mtimeMs,
       };
     },
     readFile(path: string): string | null {
@@ -469,6 +472,7 @@ function observe(instance: Instance, io: RecordingIo): HostState {
       layout.roots.audit,
       ...layout.sites.map(site => site.webspace),
     ].map(root => join(root, INSTANCE_MARKER)),
+    layout.loadReceiptPath,
   ]);
   const agentLedger = fakeLedger(layout, instance.host.accounts.values(), instance.host.ledgerGroups.values());
 
@@ -485,7 +489,9 @@ function observe(instance: Instance, io: RecordingIo): HostState {
       ...(contentful.has(path) ? { content: readFileSync(real, 'utf8') } : {}),
       ...(facts.type === 'symlink' ? { target: readlinkSync(real) } : {}),
       ...(facts.type === 'dir' ? { empty: readdirSync(real).length === 0 } : {}),
-      mtimeMs: lstatSync(real).mtimeMs,
+      ino: facts.ino,
+      size: facts.size,
+      mtimeMs: facts.mtimeMs,
     };
   }
 
@@ -645,6 +651,179 @@ describe('a full apply against a synthetic host', () => {
   });
 });
 
+/**
+ * RDA-499: `crypt(3)` reads 72 bytes of a password and ignores the rest, and the hash this package
+ * makes of a longer one is of another kind: the login it was written for could never work.
+ */
+describe('a reviewer password a web server could not check, or need not', () => {
+  const applyWith = (password: string) => {
+    const instance = makeInstance();
+    const io = makeIo(instance);
+    placeCredentials(instance, io);
+    const file = instance.layout.serving.preprod.auth!.users![0]!.password_file;
+    plant(io, file, `${password}\n`, 'root', 'root', 0o600);
+    return { file, layout: instance.layout, report: provision(instance, io).report };
+  };
+
+  test('73 bytes are refused, naming the file and the limit and never the password; 72 are taken', () => {
+    // Bytes, not letters: 24 of these are 72 bytes.
+    const exact = '€'.repeat(24);
+    const { report: taken, layout } = applyWith(exact);
+    expect(taken.outcomes.filter(outcome => outcome.status === 'failed')).toEqual([]);
+    expect(readFileSync(layout.htpasswd, 'utf8')).toContain(HASH_PREFIX);
+
+    const { report, file, layout: refused } = applyWith(`${exact}x`);
+    const failed = report.outcomes.filter(outcome => outcome.status === 'failed');
+    expect(failed.length).toBe(1);
+    expect(failed[0]?.detail).toContain(file);
+    expect(failed[0]?.detail).toContain('72 bytes');
+    expect(failed[0]?.detail).not.toContain(exact);
+    expect(existsSync(refused.htpasswd)).toBe(false);
+  });
+
+  // RDA-1780: one more line break, an inner one, a tab, a byte-order mark: hashed, the password as typed never matched.
+  test.each(['pw\n', 'pw\r\n', 'a\nb', 'p\tw', '\ufeffpw'])('%j holds what nobody can type: refused, naming the file and never the password', (written) => {
+    const { report, file, layout } = applyWith(written);
+    const failed = report.outcomes.filter(outcome => outcome.status === 'failed');
+    expect(failed.length).toBe(1);
+    expect(failed[0]?.detail).toContain(`'${file}'`);
+    expect(failed[0]?.detail).toContain('nobody can type');
+    expect(failed[0]?.detail).not.toContain(JSON.stringify(written).slice(1, -1));
+    expect(existsSync(layout.htpasswd)).toBe(false);
+  });
+
+  test('the hash written is the one of the password as typed: blanks around it are its own, the file’s one line break is not', () => {
+    for (const typed of [' two words ', 'contraseña']) {
+      const instance = makeInstance();
+      const hashed: string[] = [];
+      const io = makeIo(instance);
+      placeCredentials(instance, io);
+      plant(io, instance.layout.serving.preprod.auth!.users![0]!.password_file, `${typed}\r\n`, 'root', 'root', 0o600);
+      provision(instance, { ...io, hashPassword: password => (hashed.push(password), io.hashPassword(password)) });
+      expect(hashed).toContain(typed);
+    }
+  });
+
+  test('an empty password file is refused, never hashed: no reviewer login without a password', () => {
+    // As written (`applyWith` adds the newline): nothing, blanks, a second line break.
+    for (const nothing of ['', '  ', '\n', '\r']) {
+      const { report, file, layout } = applyWith(nothing);
+      const failed = report.outcomes.filter(outcome => outcome.status === 'failed');
+      expect({ nothing, failed: failed.length }).toEqual({ nothing, failed: 1 });
+      expect(failed[0]?.detail).toContain(`'${file}'`);
+      expect(failed[0]?.detail).toContain('holds no password');
+      expect(existsSync(layout.htpasswd)).toBe(false);
+    }
+  });
+});
+
+/** RDF-3: the plaintext is needed once, to make the hash; what is judged is the password file itself. */
+describe('a reviewer whose password file is not there', () => {
+  const OWN = '$apr1$zz$made-by-the-operator';
+  const file = (instance: Instance) => instance.layout.htpasswd;
+  const passwordFile = (instance: Instance, name: string) => join(instance.layout.secretsDir, `zz_${name}`);
+  /** The same host with these reviewers declared, their password files as they are. */
+  const declare = (instance: Instance, names: readonly string[], htpasswd?: string): Instance => {
+    const document: InstanceManifest = structuredClone(instance.manifest);
+    Object.assign(document.serving.preprod.auth, {
+      users: names.map(name => ({ name, password_file: passwordFile(instance, name) })),
+      ...(htpasswd ? { htpasswd } : {}),
+    });
+    const manifest = parseManifest(document, { source: 'the reviewer gate' });
+    return { ...instance, manifest, layout: derive(manifest) };
+  };
+  /** A host where these reviewers were applied with their password files present. */
+  const applied = (...names: string[]) => {
+    const instance = declare(makeInstance(), names);
+    const io = makeIo(instance);
+    placeCredentials(instance, io);
+    provision(instance, io);
+    expect(logins(instance)).toEqual([...names].sort());
+    return { instance, io };
+  };
+  const text = (instance: Instance) => readFileSync(file(instance), 'utf8');
+  const lineOf = (instance: Instance, name: string) => text(instance).split('\n').find(line => line.startsWith(`${name}:`));
+  const logins = (instance: Instance) => text(instance).split('\n').filter(Boolean).map(line => line.slice(0, line.indexOf(':'))).sort();
+  const failures = (report: ReturnType<typeof apply>) => report.outcomes.filter(outcome => outcome.status === 'failed').map(outcome => outcome.detail);
+
+  test('keeps the login it has: with one password file gone, with all of them gone, and when another reviewer comes or goes', () => {
+    const { instance, io } = applied('ana', 'berta');
+    const before = text(instance);
+    rmSync(passwordFile(instance, 'ana'));
+    const waiting = provision(instance, io);
+    expect(text(instance)).toBe(before);
+    expect(waiting.report.awaiting).toEqual([passwordFile(instance, 'ana')]);
+    expect(JSON.stringify(waiting.report)).toContain('login stays as it is');
+    rmSync(passwordFile(instance, 'berta'));
+    provision(instance, io);
+    expect(text(instance)).toBe(before);
+
+    // Another one is declared, with a password; then one is taken out. Nobody else's line moves.
+    const grown = declare(instance, ['ana', 'berta', 'carla']);
+    plant(io, passwordFile(instance, 'carla'), `${PASSWORD_VALUE}\n`, 'root', 'root', 0o600);
+    expect(failures(provision(grown, io).report)).toEqual([]);
+    expect(logins(grown)).toEqual(['ana', 'berta', 'carla']);
+    for (const name of ['ana', 'berta']) expect(before).toContain(`${lineOf(grown, name)}\n`);
+    const fewer = declare(instance, ['berta']);
+    expect(failures(provision(fewer, io).report)).toEqual([]);
+    expect(text(fewer)).toBe(`${before.split('\n').find(line => line.startsWith('berta:'))}\n`);
+  });
+
+  test('a file the operator pinned keeps their hash for a declared login, and is not emptied for reviewers only awaited', () => {
+    const instance = makeInstance();
+    const legacy = (of: Instance) => join(of.prefix, 'etc/legacy.htpasswd');
+    const pinned = legacy(instance);
+    const io = makeIo(instance);
+    const own = `old_login:${OWN}\n`;
+    const adopted = declare(instance, ['ana'], pinned);
+    plant(io, pinned, own, 'root', instance.layout.identity.webGroup, 0o640);
+    provision(adopted, io);
+    expect(text(adopted)).toBe(own);
+    // Placed, the declaration is what the file holds.
+    plant(io, passwordFile(instance, 'ana'), `${PASSWORD_VALUE}\n`, 'root', 'root', 0o600);
+    provision(adopted, io);
+    expect(logins(adopted)).toEqual(['ana']);
+
+    const fresh = makeInstance();
+    const both = declare(fresh, ['old_login', 'ana'], legacy(fresh));
+    const second = makeIo(both);
+    plant(second, legacy(fresh), own, 'root', both.layout.identity.webGroup, 0o640);
+    plant(second, passwordFile(both, 'ana'), `${PASSWORD_VALUE}\n`, 'root', 'root', 0o600);
+    provision(both, second);
+    expect(logins(both)).toEqual(['ana', 'old_login']);
+    expect(lineOf(both, 'old_login')).toBe(`old_login:${OWN}`);
+  });
+
+  test('a pinned file apply has written stays under the declaration: a login kept there and then removed goes, whoever is awaited', () => {
+    const instance = makeInstance();
+    const pinned = join(instance.prefix, 'etc/legacy.htpasswd');
+    const io = makeIo(instance);
+    const both = declare(instance, ['ana', 'berta'], pinned);
+    plant(io, pinned, `old_login:${OWN}\n`, 'root', instance.layout.identity.webGroup, 0o640);
+    for (const name of ['ana', 'berta']) plant(io, passwordFile(instance, name), `${PASSWORD_VALUE}\n`, 'root', 'root', 0o600);
+    provision(both, io);
+    for (const name of ['ana', 'berta']) rmSync(passwordFile(instance, name));
+    const one = declare(instance, ['ana'], pinned);
+    provision(one, io);
+    expect(logins(one)).toEqual(['ana']);
+    // Nothing hashed in that run: the file is still the one apply made, not the operator's own.
+    const replaced = declare(instance, ['carla'], pinned);
+    provision(replaced, io);
+    expect(logins(replaced)).toEqual([]);
+  });
+
+  test('a login that must stay and cannot be read refuses the write: the file is left as it was', () => {
+    const { instance, io } = applied('ana', 'berta');
+    const before = text(instance);
+    rmSync(passwordFile(instance, 'ana'));
+    const declared = declare(instance, ['ana']);
+    const actions = plan(declared.layout, declared.manifest, observe(declared, io));
+    const report = apply(actions, { ...io, readFile: path => (path === file(instance) ? null : io.readFile(path)) });
+    expect(failures(report)[0]).toContain("the login of reviewer 'ana'");
+    expect(text(instance)).toBe(before);
+  });
+});
+
 /* ────────────────────────────────────────────────────────────────────────────────────
  * 2. A second apply does nothing — counted, not reported
  * ──────────────────────────────────────────────────────────────────────────────────── */
@@ -719,8 +898,9 @@ describe('a hand edit in exactly one artifact', () => {
   const actions = plan(instance.layout, instance.manifest, observe(instance, io));
 
   test('exactly one file is planned for rewriting, and it is that one', () => {
+    // The load receipt is not a museum's file: it is rewritten around every change (`loaded.ts`).
     const writes = actions.filter(
-      action => action.kind === 'file' && action.disposition === 'rewrite',
+      action => action.kind === 'file' && action.disposition === 'rewrite' && action.path !== instance.layout.loadReceiptPath,
     );
     expect(writes.length).toBe(1);
     expect((writes[0] as { path: string }).path).toBe(edited.path);
@@ -741,8 +921,10 @@ describe('a hand edit in exactly one artifact', () => {
     const before = { ...io.calls };
     const report = apply(actions, io);
 
-    expect(io.calls.writeFile - before.writeFile).toBe(1);
-    expect(report.written).toEqual([edited.path]);
+    // The file itself, between the receipt withdrawn before it and committed after the restart.
+    const receipt = instance.layout.loadReceiptPath;
+    expect(io.calls.writeFile - before.writeFile).toBe(3);
+    expect(report.written).toEqual([receipt, edited.path, receipt]);
     expect(readFileSync(edited.path, 'utf8')).toBe(edited.body);
 
     const outcome = report.outcomes.find(
@@ -896,6 +1078,42 @@ describe('observeHost', () => {
     }
   });
 
+  test('the daemon code is read from the checkout: a changed module or Bun is other code, a test or a new date is not (RDA-624)', () => {
+    const host = makeInstance();
+    const root = host.layout.daemon.workingDirectory;
+    const put = (name: string, body: string) => {
+      mkdirSync(dirname(join(root, name)), { recursive: true });
+      writeFileSync(join(root, name), body);
+    };
+    const code = () => observeHost(host.layout, host.manifest).daemonCode;
+    rmSync(join(root, 'src'), { recursive: true, force: true });
+    expect(code()).toBeUndefined();
+    put('src/index.ts', 'one');
+    put('src/util/deep.ts', 'two');
+    const first = code();
+    expect(first).toMatch(/^[0-9a-f]{64}$/);
+    put('src/util/deep.ts', 'two');
+    put('tests/any.test.ts', 'x');
+    expect(code()).toBe(first as string);
+    put('src/util/deep.ts', 'fixed');
+    const fixed = code();
+    expect(fixed).not.toBe(first);
+    put('bun.lock', 'another zod');
+    const locked = code();
+    expect(locked).not.toBe(fixed);
+    mkdirSync(dirname(host.layout.daemon.bun), { recursive: true });
+    writeFileSync(host.layout.daemon.bun, 'another bun');
+    expect(code()).not.toBe(locked);
+  });
+
+  test('a site tree of accounts this host does not have is observed (RDA-623)', () => {
+    const host = makeInstance();
+    const workspace = join(host.layout.roots.workspaces, host.layout.sites[0]!.slug);
+    expect(observeHost(host.layout, host.manifest).restoredTrees?.[workspace]).toBeUndefined();
+    mkdirSync(workspace, { recursive: true });
+    expect(observeHost(host.layout, host.manifest).restoredTrees?.[workspace]).toMatchObject({ uid: lstatSync(workspace).uid, moved: true });
+  });
+
   test('an artifact path that is a LINK is observed as a link with NO content — never read through (S3-HOME)', () => {
     // Since S3-HOME an artifact (a pre-S3 turn HOME's `.gitconfig`) can sit in a directory an
     // identity wrote: a planted link there must not have root read whatever it names into state.
@@ -903,7 +1121,9 @@ describe('observeHost', () => {
     const linkedIo = makeIo(linked);
     placeCredentials(linked, linkedIo);
     provision(linked, linkedIo);
-    const secret = join(mkdtempSync(join(tmpdir(), 'observe-secret-')), 'root-only');
+    const secretDir = mkdtempSync(join(tmpdir(), 'observe-secret-'));
+    temporaryPrefixes.push(secretDir);
+    const secret = join(secretDir, 'root-only');
     writeFileSync(secret, 'ROOT_ONLY_BYTES_5e1');
     const unit = linked.layout.unitPath;
     rmSync(unit);
@@ -1099,7 +1319,7 @@ describe('RCZ-174: the by-hand retirement of a dropped site converges on a real 
     const census = (): string[] => orphanedVhosts(layout, observeWebServer(layout)).map(o => o.path);
     expect(census()).toEqual([file, link].sort());
     // The printed remedy, step by step (`orphanRemedyLines`): 1. the enabled link …
-    const remedy = orphanRemedyLines(layout, undefined).join('\n');
+    const remedy = orphanRemedyLines(layout, undefined, []).join('\n');
     expect([remedy.includes(`remove its enabled link from ${layout.vhostEnabledDir}`), remedy.includes(`move the vhost FILE out of ${layout.vhostDir}`)]).toEqual([true, true]);
     unlinkSync(link);
     expect(census()).toEqual([file]); // where the old remedy stopped: an orphan forever
@@ -1124,7 +1344,7 @@ describe('RCZ-174: docs/administration/site_builder.md teaches the printed remed
   test('the four steps, in order, carry the same acts', () => {
     const instance = makeInstance();
     const layout: InstanceLayout = { ...instance.layout, vhostEnabledDir: join(instance.prefix, 'etc/nginx/sites-enabled') };
-    const printed = orphanRemedyLines(layout, undefined).filter(line => /^ {2}[1-4]\. /.test(line));
+    const printed = orphanRemedyLines(layout, undefined, [{ path: '/x', enabled: true }]).filter(line => /^ {2}[1-4]\. /.test(line));
     const docs = readFileSync(join(import.meta.dir, '../../../docs/administration/site_builder.md'), 'utf8');
     const list = docs.slice(docs.indexOf('prints the same steps'));
     const steps = [...list.matchAll(/^([1-4])\. ([\s\S]*?)(?=^\d\. |^\s*$)/gm)].slice(0, 4).map(m => m[2]!);

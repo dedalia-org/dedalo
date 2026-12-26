@@ -38,6 +38,15 @@ measured 2026-08-23: the register default had drifted to TWO engines
 (`google_translation` missing) while the install-config slot and this entry
 both carry three — the default was reconciled back to the pinned three.
 
+Amendment 2026-12-24 (owner rulings, RDA-1231 and RDA-1228). (1) `google_translation` LEAVES both
+shipped lists (dd999, dd1633): no provider serves it, so choosing it was always refused. An
+installation that names it in its own tool configuration has it listed, and the server still refuses
+it until a provider exists. The default is now two engines: `babel` and `browser_transformer`.
+(2) In `models`, `langs` is a list of ISO codes per model, or `"pairs"`. It was `"all"`, which the
+browser read as the 11 interface languages. A stored `"all"` is read as the list of the model of
+that name. Gates: `tool_lang.test.ts` (every shipped server engine resolves to a provider),
+`tool_lang_placeholder_repair.test.ts`, `tool_lang_identity_roundtrip.test.ts`.
+
 `type: 'server'` engines are dispatched to `tool_lang`'s server action;
 `type: 'browser'` engines run entirely in the client (no round trip). The
 client keys its behaviour on `type`, so a config item without it is treated as

@@ -26,6 +26,7 @@
  */
 
 import { config as dedaloConfig } from '../../config/config.ts';
+import { isAliasWiredTargetModel } from '../components/alias_wiring.ts';
 import { type EmitHookContext, getEmitHook } from '../components/emit_hooks.ts';
 import { getComponentModel, getGetDataReadId } from '../components/registry.ts';
 import type { GetDataReadId } from '../components/types.ts';
@@ -40,29 +41,34 @@ import {
 	sourceAddressesRecord,
 } from '../concepts/rqo.ts';
 import { isConsultationOnlySection, TIME_MACHINE_SECTION_TIPO } from '../concepts/section.ts';
-import { canonicalizeStoredSectionId, classifyWireSectionId } from '../concepts/section_id.ts';
+import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
 import {
 	CLIENT_MAX_LOCATOR_PINS,
 	isSingleRecordPin,
 	mergeSessionSqo,
+	type Sqo,
 	sanitizeClientSqo,
 } from '../concepts/sqo.ts';
+import { classifyWireSectionId } from '../concepts/wire_section_id.ts';
 import type { MatrixRecord } from '../db/matrix.ts';
 import { memoizedReadMatrixRecord, runWithRecordMemo } from '../db/record_memo.ts';
 import type { TmCoords } from '../db/time_machine.ts';
 import { DedaloError, isErrorInDomain } from '../errors/dedalo_error.ts';
 import type { ApiNotice } from '../errors/schema.ts';
+import { getEffectivePropertiesByTipo, resolveDataTipo } from '../ontology/alias.ts';
 import {
 	getAncestorSectionTipo,
 	getColumnNameByModel,
 	getMatrixTableFromTipo,
 	getModelByTipo,
+	getTranslatableByTipo,
 	tipoBelongsToSection,
 } from '../ontology/resolver.ts';
 import type { ChildLocator } from '../relations/children.ts';
+import { filterCallerEntries, withReadableFrames } from '../relations/dataframe.ts';
 import type { SlotTarget } from '../relations/dataframe_slots.ts';
 import type { ResolveElementInput } from '../relations/element_node.ts';
-import { MAX_DDO_DEPTH } from '../relations/element_node.ts';
+import { MAX_DDO_DEPTH, occurrenceKey, resolveElement } from '../relations/element_node.ts';
 import {
 	type ElementNode,
 	ElementNodeRegistry,
@@ -85,7 +91,7 @@ import {
 	buildDataItem,
 	type DataItem,
 	EmissionContext,
-	readComponentItems,
+	itemCounterOf,
 	resolveComponentValue,
 	type SectionsEnvelope,
 	type TmAsOf,
@@ -96,6 +102,7 @@ import {
 	type ContextConfigSource,
 	type StructureContextEntry,
 } from '../resolve/structure_context.ts';
+import { injectComponentData, makeVirtualRecord } from '../section_record/index.ts';
 import { type NodeConfigStamp, recordConfigStamp } from '../section_record/machine_name_save.ts';
 import {
 	ddoIsAuthorized,
@@ -109,6 +116,7 @@ import {
 	type Principal,
 	resolveComponentContextPermission,
 } from '../security/permissions.ts';
+import { filterLocatorsInScope } from '../security/record_scope.ts';
 import { currentPrincipal } from '../security/request_context.ts';
 import { assertEmissionScoped } from '../security/scope_ledger.ts';
 import { sourceComponentLevel } from '../security/write_door.ts';
@@ -129,6 +137,7 @@ import {
 	withListPageLimit,
 } from './node_contexts.ts';
 import { type NodeLevelPolicy, NodePermissionLevels } from './node_permissions.ts';
+import { pageColumnsOf } from './page_columns.ts';
 import { pickReadSource } from './read_source.ts';
 import { pagePrefetchLocators, prefetchRecords } from './record_loader.ts';
 
@@ -256,19 +265,23 @@ function sessionSqoForMerge(
 	clientSqo: Rqo['sqo'],
 	storedSqo: unknown,
 	principal: Principal | undefined,
+	mode: string,
 ): unknown {
 	const sqo = clientSqo as { mode?: unknown } | undefined;
-	if (sqo?.mode !== 'tm' || isUnscopedAdminTmBrowse(principal)) return storedSqo;
-	return withoutTmScopeKeys(storedSqo);
+	// An EDIT read shows one record unless its own request says otherwise: a stored
+	// list page never becomes its limit, after its columns were chosen (RDA-666).
+	const inheritable = mode === 'edit' ? withoutSqoKeys(storedSqo, ['limit']) : storedSqo;
+	if (sqo?.mode !== 'tm' || isUnscopedAdminTmBrowse(principal)) return inheritable;
+	return withoutSqoKeys(inheritable, TM_SCOPE_SQO_KEYS);
 }
 
-/** A copy of the stored SQO minus its scope-bearing keys (a non-object passes through). */
-function withoutTmScopeKeys(storedSqo: unknown): unknown {
+/** A copy of the stored SQO minus `keys` (a non-object passes through). */
+function withoutSqoKeys(storedSqo: unknown, keys: readonly string[]): unknown {
 	if (storedSqo === null || typeof storedSqo !== 'object' || Array.isArray(storedSqo)) {
 		return storedSqo;
 	}
 	const inheritable = { ...(storedSqo as Record<string, unknown>) };
-	for (const key of TM_SCOPE_SQO_KEYS) delete inheritable[key];
+	for (const key of keys) delete inheritable[key];
 	return inheritable;
 }
 
@@ -1986,10 +1999,12 @@ async function resolveTmPreview(
 	if (source.data_source !== 'tm' || source.matrix_id === null || source.matrix_id === undefined) {
 		return { served: true, graft: null, asOf: null, siblingSlot: false };
 	}
-	const storedRow = await readAdmittedTmRow(Number(source.matrix_id), model, tipo);
+	// history keys the DATA tipo: an alias's rows are its target's (WC-020)
+	const dataTipo = await resolveDataTipo(tipo);
+	const storedRow = await readAdmittedTmRow(Number(source.matrix_id), model, dataTipo);
 	if (storedRow === null) return TM_PREVIEW_NOT_SERVED;
-	const tmRow = shapedPreviewRow(storedRow, model, tipo, refusal);
-	if (await tmRowServable(tmRow, sectionTipo, sectionId, model, tipo)) {
+	const tmRow = shapedPreviewRow(storedRow, model, dataTipo, refusal);
+	if (await tmRowServable(tmRow, sectionTipo, sectionId, model, dataTipo)) {
 		const graft = await tmPreviewGraft(
 			tmRow,
 			model,
@@ -2006,16 +2021,16 @@ async function resolveTmPreview(
 	return TM_PREVIEW_NOT_SERVED;
 }
 
-/** TM row `matrixId` when it exists AND tmPreviewAdmitted admits it; else null. */
+/** TM row `matrixId` when it exists AND tmPreviewAdmitted admits it for the DATA tipo; else null. */
 async function readAdmittedTmRow(
 	matrixId: number,
 	model: string,
-	tipo: string,
+	dataTipo: string,
 ): Promise<Awaited<ReturnType<typeof import('../db/time_machine.ts').readTimeMachineRow>>> {
 	const { readTimeMachineRow } = await import('../db/time_machine.ts');
 	const row = await readTimeMachineRow(matrixId);
 	if (row === null) return null;
-	return (await tmPreviewAdmitted(row, model, tipo)) ? row : null;
+	return (await tmPreviewAdmitted(row, model, dataTipo)) ? row : null;
 }
 
 /**
@@ -2035,12 +2050,9 @@ async function readAdmittedTmRow(
 async function tmPreviewAdmitted(
 	row: { readonly tipo: string; readonly section_tipo: string },
 	model: string,
-	tipo: string,
+	dataTipo: string,
 ): Promise<boolean> {
-	if (model !== 'component_dataframe') {
-		const { resolveDataTipo } = await import('../ontology/alias.ts');
-		if (row.tipo !== (await resolveDataTipo(tipo))) return false;
-	}
+	if (model !== 'component_dataframe' && row.tipo !== dataTipo) return false;
 	const principal = currentPrincipal();
 	if (principal === undefined) return true;
 	const history = await import('./list_definitions/time_machine_list.ts');
@@ -2164,7 +2176,8 @@ async function siblingSlotServable(
 	if (model !== 'component_dataframe' || tmRow.tipo === tipo) return false;
 	if (tmRow.section_tipo === sectionTipo || tmRow.section_id !== sectionId) return false;
 	const pairing = callerDataframePairing(source);
-	if (pairing === null || pairing.main_component_tipo !== tmRow.tipo) return false;
+	if (pairing === null) return false;
+	if ((await resolveDataTipo(pairing.main_component_tipo)) !== tmRow.tipo) return false;
 	const { resolveOwnConfigMap } = await import('./list_definitions/section_list.ts');
 	const declared = ((await resolveOwnConfigMap(tmRow.tipo)).rawDdos ?? []).some((ddo) => {
 		const declaredSection = Array.isArray(ddo.section_tipo)
@@ -2310,8 +2323,11 @@ async function applyTmGraft(
 	const grafted = cloneRecord(record);
 	if (graft.value !== null) {
 		const { state, asOf } = graft.value;
-		const value = previewLaneValue(liveKeyOf(grafted, tipo, model), state, asOf, graft.law);
-		injectComponentData(grafted, tipo, model, value ?? emptyKeyOf(graft.law));
+		// the readers look an alias's value up under its target (WC-020): a graft under the
+		// alias tipo is read by nothing, and the live value shows as the past one (RDA-218)
+		const dataTipo = await resolveDataTipo(tipo);
+		const value = previewLaneValue(liveKeyOf(grafted, dataTipo, model), state, asOf, graft.law);
+		injectComponentData(grafted, dataTipo, model, value ?? emptyKeyOf(graft.law));
 	}
 	for (const [slot, frames] of graft.slots ?? []) {
 		const others = liveFramesOfOtherMains(grafted, slot, graft.mainTipo);
@@ -2429,8 +2445,15 @@ export async function readComponentData(rqo: Rqo): Promise<DataItem[]> {
  * A component get_data — items AND nodes (ProducedData). The doors that build a
  * context or owe notices call this one; readComponentData is the items-only
  * convenience.
+ *
+ * ONE READ, ONE RECORD MEMO, like a section read: an expansion keeps every target it
+ * loads until it ends, so it runs where they are charged (db/record_memo.ts, RDA-579).
  */
-export async function readComponentDataEmission(rqo: Rqo): Promise<ProducedData> {
+export function readComponentDataEmission(rqo: Rqo): Promise<ProducedData> {
+	return runWithRecordMemo(() => emitComponentData(rqo));
+}
+
+async function emitComponentData(rqo: Rqo): Promise<ProducedData> {
 	const refusal: TmPreviewRefusal = { reason: null };
 	const produced = await readComponentDataUnflagged(rqo, refusal);
 	echoTemporalSentinel(produced.items, rqo.source ?? {});
@@ -2541,6 +2564,23 @@ function getDataSourceOf(
 	return { source, tipo, sectionTipo, sectionId };
 }
 
+/**
+ * THE component_alias SCOPE GUARD (WC-020 v1), and the data tipo it admits: an alias
+ * whose target model is not alias-wired (components/alias_wiring.ts isAliasWiredTargetModel —
+ * THE law, also asked by the ontology health report and the release gate) would read
+ * data by its own tipo — an EMPTY slot, or a whole frame slot unfiltered (RDA-645):
+ * refused loudly. Asked by the emission door and by every get_data strategy.
+ */
+async function wiredDataTipoOf(tipo: string, model: string): Promise<string> {
+	const dataTipo = await resolveDataTipo(tipo);
+	if (dataTipo === tipo) return tipo;
+	if (await isAliasWiredTargetModel(model)) return dataTipo;
+	throw new DedaloError('engine.uncovered_scope', {
+		message: `component_alias '${tipo}': target model '${model}' is not alias-wired yet (WC-020 v1)`,
+		coordinates: { tipo, model },
+	});
+}
+
 /** readComponentData's body; a refused TM preview row is recorded in `refusal`. */
 async function readComponentDataUnflagged(
 	rqo: Rqo,
@@ -2557,6 +2597,7 @@ async function readComponentDataUnflagged(
 	// Request-scoped data lang, never a hardcoded install default (S2-28): an
 	// RQO that omits lang resolves the session's active data language.
 	const lang = source.lang ?? currentDataLang();
+	await wiredDataTipoOf(tipo, model);
 	const scratchEntries = await getDataScratchEntries(source, model);
 	const addressed = await getDataAddressOf(source, sectionTipo, sectionId);
 
@@ -3110,26 +3151,12 @@ async function readPairedFrameGetData(read: GetDataRead): Promise<ProducedData> 
 	const { cloneRecord, injectComponentData } = await import('../section_record/index.ts');
 	const pairing = getDataPairingOf(source);
 	if (pairing === null) {
-		// SEC7-095: unpaired non-fixed dataframe direct reads only emit frames
-		// whose main component the principal holds read grant >= 1 on.
-		const principal = currentPrincipal();
-		if (principal !== undefined) {
-			const rawEntries = readComponentItems(record, tipo, model) ?? [];
-			const allowedEntries: unknown[] = [];
-			const mainCache = new Map<string, boolean>();
-			for (const entry of rawEntries) {
-				const mainTipo = (entry as { main_component_tipo?: unknown } | null)?.main_component_tipo;
-				if (typeof mainTipo !== 'string' || mainTipo === '') continue;
-				let ok = mainCache.get(mainTipo);
-				if (ok === undefined) {
-					ok = await ddoIsAuthorized(principal, read.sectionTipo, mainTipo);
-					mainCache.set(mainTipo, ok);
-				}
-				if (ok) allowedEntries.push(entry);
-			}
-			record = cloneRecord(record);
-			injectComponentData(record, tipo, model, allowedEntries);
-		}
+		// SEC7-095: a whole-slot read serves the frames of the mains the reader may read
+		record = await withReadableFrames(
+			record,
+			{ section: read.sectionTipo, slotTipo: tipo, recordId: read.sectionId },
+			currentPrincipal(),
+		);
 		return expandGetDataPortal(read, record, page);
 	}
 	const paired = await pairedFrameEntries(record, tipo, pairing);
@@ -3185,16 +3212,17 @@ async function pairedFrameEntries(
 	tipo: string,
 	pairing: { main_component_tipo: string; id_key: number | string },
 ): Promise<Record<string, unknown>[]> {
-	const { filterCallerEntries } = await import('../relations/dataframe.ts');
-	const { resolveDataTipo } = await import('../ontology/alias.ts');
 	const frameDataTipo = await resolveDataTipo(tipo);
 	const relation = record.columns.relation as Record<string, unknown[]> | null;
 	const slotBag = (relation?.[frameDataTipo] as Record<string, unknown>[] | undefined) ?? [];
-	return filterCallerEntries(
+	const mainTipo = pairing.main_component_tipo;
+	const paired = filterCallerEntries(
 		slotBag,
-		{ main_component_tipo: pairing.main_component_tipo, id_key: pairing.id_key },
+		{ main_component_tipo: await resolveDataTipo(mainTipo), id_key: pairing.id_key },
 		tipo,
 	);
+	// The client pairs by the main it asked with — the alias (relation_core emitDataframeItem).
+	return paired.map((entry) => ({ ...entry, main_component_tipo: mainTipo }));
 }
 
 /** PAGED PORTAL: the stored locators paged by the client sqo and expanded through the child ddos. */
@@ -3427,10 +3455,24 @@ export async function resolveSearchData(rqo: Rqo, principal?: Principal): Promis
  * relation_index locator filters, select_family/relation_related item builders)
  * assume a record; widening it is a contract change of its own, so the
  * expansion below is the one place the null row enters, by a named cast.
+ *
+ * `keepItemIds`: the engine's own caller holds items with minted ids (a staged set,
+ * record/temporal.ts) and they are emitted; otherwise an id is a position, 1..n.
+ *
+ * Under a record memo, like readComponentDataEmission: every target loaded is charged.
  */
-export async function resolveSearchDataEmission(
+export function resolveSearchDataEmission(
 	rqo: Rqo,
 	principal?: Principal,
+	options: { keepItemIds?: boolean } = {},
+): Promise<ProducedData> {
+	return runWithRecordMemo(() => emitSearchData(rqo, principal, options));
+}
+
+async function emitSearchData(
+	rqo: Rqo,
+	principal: Principal | undefined,
+	{ keepItemIds = false }: { keepItemIds?: boolean },
 ): Promise<ProducedData> {
 	const source = rqo.source ?? {};
 	const tipo = source.tipo;
@@ -3478,7 +3520,6 @@ export async function resolveSearchDataEmission(
 	// they did: the scratch store shipped without this filter and was a live
 	// cross-tenant read until 2026-07-30.
 	if (injected.length > 0) {
-		const { filterLocatorsInScope } = await import('../security/record_scope.ts');
 		injected = await filterLocatorsInScope(injected, principal, dedaloConfig.usersSectionTipo);
 	}
 
@@ -3510,10 +3551,6 @@ export async function resolveSearchDataEmission(
 	// reported 2026-07-17), or stage 1 when the rqo carries a show. Its
 	// children are show + hide of that config, like every other door (PHP
 	// get_subdatum full_ddo_map) — they were show-only here.
-	const { getTranslatableByTipo, getModelByTipo: modelOf } = await import(
-		'../ontology/resolver.ts'
-	);
-	const { occurrenceKey, resolveElement } = await import('../relations/element_node.ts');
 	const searchEmission = new EmissionContext();
 	const data = searchEmission.items;
 	const node = await resolveElement({
@@ -3532,7 +3569,7 @@ export async function resolveSearchDataEmission(
 	const dataframeDdos: GoverningDdo[] = [];
 	const childDdos: GoverningDdo[] = [];
 	for (const child of node.children) {
-		if ((await modelOf(child.tipo)) === 'component_dataframe') {
+		if ((await getModelByTipo(child.tipo)) === 'component_dataframe') {
 			dataframeDdos.push(child);
 			continue;
 		}
@@ -3544,9 +3581,9 @@ export async function resolveSearchDataEmission(
 
 	// Synthetic record carrying ONLY the injected locators (via the substitution
 	// API — the model routes to its column and the byte twin is voided).
-	const { makeVirtualRecord, injectComponentData } = await import('../section_record/index.ts');
 	const syntheticRecord = makeVirtualRecord(sectionTipo, 0);
-	injectComponentData(syntheticRecord, tipo, model, injected);
+	// under the DATA tipo, where expandPortal looks it up (WC-020, as graftScratch)
+	injectComponentData(syntheticRecord, await resolveDataTipo(tipo), model, injected);
 
 	await expandPortal(
 		syntheticRecord,
@@ -3575,11 +3612,13 @@ export async function resolveSearchDataEmission(
 		},
 	);
 
+	const itemIdAt = (index: number): number =>
+		keepItemIds ? Number(injected[index]?.id) : index + 1;
 	// Main-item fixups (PHP set_data on the element): injected entries are
-	// id-stamped 1..n, WITHOUT the paginated_key of the stored-value path.
+	// id-stamped, WITHOUT the paginated_key of the stored-value path.
 	const mainItem = data.find((item) => (item as DataItem).tipo === tipo) as DataItem | undefined;
 	if (mainItem !== undefined) {
-		mainItem.entries = injected.map((locator, index) => ({ ...locator, id: index + 1 }));
+		mainItem.entries = injected.map((locator, index) => ({ ...locator, id: itemIdAt(index) }));
 		mainItem.pagination = { total: injected.length, limit: echoedLimit, offset: echoedOffset };
 		(mainItem as Record<string, unknown>).row_section_id = undefined;
 	}
@@ -3606,7 +3645,7 @@ export async function resolveSearchDataEmission(
 			model: 'component_dataframe',
 		});
 		for (let index = 0; index < injected.length; index++) {
-			const idKey = index + 1;
+			const idKey = itemIdAt(index);
 			const frameItem: DataItem = {
 				section_id: null,
 				section_tipo: sectionTipo,
@@ -3670,13 +3709,13 @@ async function literalDeclaredFrames(
 	tipo: string,
 	model: string,
 ): Promise<{ slots: string[]; open: boolean } | null> {
-	const { getNode } = await import('../ontology/resolver.ts');
-	const flagged =
-		((await getNode(tipo))?.properties as { has_dataframe?: boolean } | null)?.has_dataframe ===
-		true;
-	if (flagged) {
+	const properties = (await getEffectivePropertiesByTipo(tipo)) as {
+		has_dataframe?: boolean;
+	} | null;
+	if (properties?.has_dataframe === true) {
+		// an alias's frames sit in its TARGET's slots, paired by the target's tipo (WC-020)
 		const { resolveDataframeSlotTipos } = await import('../relations/dataframe_slots.ts');
-		return { slots: await resolveDataframeSlotTipos(tipo), open: true };
+		return { slots: await resolveDataframeSlotTipos(await resolveDataTipo(tipo)), open: true };
 	}
 	const fixed = getComponentModel(model)?.fixedDataframeTipos ?? [];
 	return fixed.length > 0 ? { slots: [...fixed], open: false } : null;
@@ -4246,6 +4285,16 @@ export async function readSectionRows(
 	return (await readSectionRowsEmission(rqo, principal)).items;
 }
 
+/**
+ * A read answers ROWS (RDA-1433): `full_count` turns a search into its count
+ * statement, one row with no record in it, so a client that sent it got a page
+ * with no records. The total is the `count` action's, which sets the flag itself.
+ */
+function rowReadSqo(sqo: Sqo): Sqo {
+	if (sqo.full_count === true) sqo.full_count = false;
+	return sqo;
+}
+
 /** What a section read's DATA half produced (readSectionRowsEmission). */
 export interface SectionRowsEmission {
 	readonly items: (SectionsEnvelope | DataItem)[];
@@ -4365,8 +4414,8 @@ export async function readSectionRowsEmission(
 	}
 	if (rqo.sqo === undefined) {
 		throw new DedaloError('request.invalid_rqo', {
-			message:
-				'readSectionRows: rqo.sqo is required (PHP "non received case" dd_core_api :2201-2251 uncovered)',
+			message: 'readSectionRows: rqo.sqo is required (no default is built for its absence)',
+			details: { issue_paths: 'sqo' },
 		});
 	}
 
@@ -4389,7 +4438,7 @@ export async function readSectionRowsEmission(
 		if (storedSqo !== undefined) {
 			mergeSessionSqo(
 				rqo.sqo as Record<string, unknown>,
-				sessionSqoForMerge(rqo.sqo, storedSqo, principal),
+				sessionSqoForMerge(rqo.sqo, storedSqo, principal, mode),
 			);
 		}
 	}
@@ -4436,7 +4485,7 @@ export async function readSectionRowsEmission(
 				configNotices,
 			)
 		: {};
-	const sqo = sanitizeClientSqo(structuredClone(rqo.sqo) as Record<string, unknown>);
+	const sqo = rowReadSqo(sanitizeClientSqo(structuredClone(rqo.sqo) as Record<string, unknown>));
 	if (mode === 'edit') {
 		if (clientLimitMissing) {
 			// Mode default: one record (client section.js:827 defers to the server).
@@ -4488,7 +4537,7 @@ export async function readSectionRowsEmission(
 		(mode === 'list' || mode === 'edit' || mode === 'list_thesaurus') &&
 		!isSingleRecordPin(sqo)
 	) {
-		const callerModel = source.model ?? (await getModelByTipo(callerTipo));
+		const callerModel = (await getModelByTipo(callerTipo)) ?? source.model;
 		if (callerModel === 'section') {
 			const { currentRequestContext } = await import('../security/request_context.ts');
 			const requestSession = currentRequestContext()?.session ?? null;
@@ -4507,14 +4556,14 @@ export async function readSectionRowsEmission(
 	const readSource = await pickReadSource((sqo as { mode?: string }).mode);
 	// The subdatum READ FLOOR (closure Step 3, SEC-1): a portal / autocomplete
 	// search may filter its target section by the components its VERIFIED
-	// source's request_config names, although the profile holds 0 on them (PHP
-	// get_subdatum's floor). Computed from the ontology, re-verified against the
-	// principal — never read from the client payload.
+	// source's request_config names, although the profile holds 0 on them (PHP get_subdatum's
+	// floor). From the ontology, re-verified against the principal, never from the payload.
 	const { subdatumReadFloor, withScopedPairs } = await import('../security/read_floor.ts');
 	// A scoped target search (owner decision (h)) may also FILTER by what its
 	// writer component shows / searches on the sections it opened.
 	const readFloor = withScopedPairs(await subdatumReadFloor(principal, source), targetSearchScope);
-	const rows = await readSource.getRows(sqo, principal, readFloor);
+	const columns = await pageColumnsOf(ddoMap, callerTipo);
+	const rows = await readSource.getRows(sqo, principal, readFloor, undefined, columns);
 
 	// --- envelope (PHP sections_json.php :136) ------------------------------
 	// Each entry is {section_tipo, section_id, paginated_key} plus any
@@ -4783,6 +4832,14 @@ function literalFrameDdo(
 	return frameDdo;
 }
 
+function ddoMapTooDeep(tipo: string, callerTipo: string, row: EmitRow): DedaloError {
+	return new DedaloError('request.invalid_rqo', {
+		message: `emitDdoData: ddo_map recursion exceeded ${MAX_DDO_DEPTH} levels at '${tipo}' (parent '${callerTipo}') — the map is cyclic or pathologically deep`,
+		details: { issue_paths: 'ddo_map' },
+		coordinates: { tipo, section_tipo: row.section_tipo, section_id: row.section_id },
+	});
+}
+
 /** emitDdoData's body (the per-model emission), before the item → node binding. */
 async function emitDdoDataUnbound(
 	ddo: GoverningDdo,
@@ -4797,12 +4854,7 @@ async function emitDdoDataUnbound(
 	depth: number,
 	scope?: EmitScope,
 ): Promise<void> {
-	if (depth > MAX_DDO_DEPTH) {
-		throw new DedaloError('request.invalid_rqo', {
-			message: `emitDdoData: ddo_map recursion exceeded ${MAX_DDO_DEPTH} levels at '${ddo.tipo}' (parent '${callerTipo}') — the map is cyclic or pathologically deep`,
-			coordinates: { tipo: ddo.tipo, section_tipo: row.section_tipo, section_id: row.section_id },
-		});
-	}
+	if (depth > MAX_DDO_DEPTH) throw ddoMapTooDeep(ddo.tipo, callerTipo, row);
 	const model = await getModelByTipo(ddo.tipo);
 	if (model === null) {
 		throw new DedaloError('request.invalid_tipo', {
@@ -4866,19 +4918,7 @@ async function emitDdoDataUnbound(
 	// value/decoration hooks ride the generic literal path below.
 	const emitHook = getEmitHook(model);
 
-	// component_alias scope guard (WC-020 v1): an alias whose target model is
-	// not alias-wired (ontology/alias.ts isAliasWiredTargetModel — THE law,
-	// also asked by the ontology health report and the release gate) would
-	// read data by the ddo's own tipo and silently serve the alias's EMPTY
-	// slot: refuse loudly instead (rewrite/LEDGER.md known-open gaps).
-	const { resolveDataTipo, isAliasWiredTargetModel } = await import('../ontology/alias.ts');
-	const dataTipo = await resolveDataTipo(ddo.tipo);
-	if (dataTipo !== ddo.tipo && !(await isAliasWiredTargetModel(model))) {
-		throw new DedaloError('engine.uncovered_scope', {
-			message: `component_alias '${ddo.tipo}': target model '${model}' is not alias-wired yet (WC-020 v1)`,
-			coordinates: { tipo: ddo.tipo, model },
-		});
-	}
+	const dataTipo = await wiredDataTipoOf(ddo.tipo, model);
 	const hookContext: EmitHookContext = {
 		ddo,
 		record,
@@ -5009,11 +5049,8 @@ async function emitDdoDataUnbound(
 				...(scope !== undefined ? { scope } : {}),
 			});
 			const frameTipos = await literalFrameSlots(declaredFrames, literalNode);
-			// has_dataframe literals carry the frame item-id counter (PHP
-			// get_counter — data.counters[tipo], 0 when never assigned).
-			const counters = (record.columns.data as { counters?: Record<string, number> } | null)
-				?.counters;
-			const frameCounter = Number(counters?.[ddo.tipo] ?? 0);
+			// The frame item-id counter (PHP get_counter), under the DATA tipo.
+			const frameCounter = itemCounterOf(record, dataTipo);
 			if (frameTipos.length > 0) item.counter = frameCounter;
 			const storedIds = (Array.isArray(value) ? value : [])
 				.map((valueItem) => (valueItem as { id?: number | string } | null)?.id)

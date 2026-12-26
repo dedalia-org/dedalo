@@ -94,8 +94,8 @@ A **date** item (`component_date`, stored in the `date` column — always
 
 ```json
 {
-  "start": { "year": 2012, "month": 11, "day": 7, "time": 64638475292 },
-  "end":   { "year": 2012, "month": 12, "day": 8, "time": 64641254135 }
+  "start": { "year": 2012, "month": 11, "day": 7, "time": 64694592000 },
+  "end":   { "year": 2012, "month": 12, "day": 8, "time": 64697356800 }
 }
 ```
 
@@ -116,8 +116,8 @@ A **media** item (`component_image` and the other media models, `media` column)
 carries `id`, a `quality` map and file metadata directly on the item.
 
 !!! warning "Structural payloads are not under `value`"
-    Only the eight `components_using_value_property` models wrap their payload
-    in a `value` key. `component_date`, `component_iri`,
+    Only the eight models whose descriptor declares `importValueProperty: true`
+    wrap their payload in a `value` key. `component_date`, `component_iri`,
     `component_geolocation` and the media components flatten their payload
     fields directly onto the item object. Do not assume
     `item.value` exists for those types.
@@ -184,13 +184,12 @@ pairings and Time Machine references stay valid across edits and reorderings.
 
 ## 4. The `lang` dimension
 
-Translation is governed by the component flag
-`component_common::$supports_translation` (independent of the ontology
-`$translatable` flag).
+Translation is governed by the model's `classSupportsTranslation` flag, declared in
+its descriptor (independent of the ontology's own `translatable` flag).
 
-- **Non-translatable** (`supports_translation === false`): language methods
-  collapse to the full-data path, and the single item uses `lg-nolan`
-  (`DEDALO_DATA_NOLAN`). `component_date` and `component_geolocation`, for
+- **Non-translatable** (no `classSupportsTranslation`): language methods
+  collapse to the full-data path, and the single item uses `lg-nolan`.
+  `component_date` and `component_geolocation`, for
   example, always store `lg-nolan`.
 - **Translatable**: the array holds one logical position **per language**, all
   interleaved in the same flat array. `filterItemsByLang(items, lang)`
@@ -214,7 +213,12 @@ component's items.
 !!! note "Same `id`, different `lang`"
     The three rows above are the *same* logical value in three languages, so
     they share `id: 1`. Inserting a translation for an existing value reuses
-    that value's `id` — the update targets the existing item, not a new one.
+    that value's `id` — the update targets the existing item, not a new one. A
+    `set_data` that names no ids follows the same rule: a value the language already
+    holds keeps its `id`, a changed one keeps the `id` of the item it replaces at its
+    position when a translation shares that `id`, and any other takes the `id` the other
+    languages hold at that position. With no translation there, it is a new value with a
+    new `id`: name the `id` to edit an item in place.
 
 ---
 
@@ -338,7 +342,7 @@ two properties, `context` (the structure/ontology) and `data` (the value). See
     "section_tipo": "rsc197",
     "tipo": "rsc85",
     "lang": "lg-spa",
-    "value": [
+    "entries": [
       { "id": 1, "lang": "lg-spa", "value": "Alicia" }
     ],
     "changed_data": []
@@ -346,9 +350,9 @@ two properties, `context` (the structure/ontology) and `data` (the value). See
 }
 ```
 
-`datum.data.value` is the **array of value items** — the same `{id, lang?,
-value|locator}` envelopes the server stores. In the JS component instance this
-array becomes `self.data.entries`
+`datum.data.entries` is the **array of value items** — the same `{id, lang?,
+value|locator}` envelopes the server stores. In the JS component instance it is
+`self.data.entries`
 (`client/dedalo/core/component_common/js/component_common.js`): the getter
 returns `this.data.entries`, and applying a change resolves the item to edit
 by matching `entry.id === changed_id` — id-keyed, never index-keyed:
@@ -409,10 +413,9 @@ A change object carries:
 { "action": "sort_data", "source_key": 0, "target_key": 2 }
 ```
 
-On save, `set_data()` snapshots the prior state into `$db_data` (a JSON clone) so
-the diff against the new data drives **Time Machine** versioning;
-`get_time_machine_data_to_save()` merges the component's language slice with all
-its dataframe items under the main tipo (reverse-split on TM playback).
+On save, `saveComponentData()` (`src/core/section/record/save_component.ts`) applies
+the changes to the stored items under the record's row lock, and the record write
+appends the new state to the **Time Machine** in the same transaction.
 Targeting items by `id` (not array index) is what keeps these edits correct
 across reordering and pagination.
 
@@ -426,18 +429,18 @@ across reordering and pagination.
 ## 10. v7 consolidation / evolution
 
 - **One envelope for everything.** v7 consolidated the per-component data shapes
-  onto a single `{id, lang?, payload}` item. The `value`-key form is now a
-  registry (`components_using_value_property`) rather than ad-hoc per-component
-  logic; structural and relation items flatten their payload instead.
-- **Server-minted, never-recycled ids.** The atomic, advisory-locked counter in
-  the `meta` column replaced fragile index/position addressing. This is the
+  onto a single `{id, lang?, payload}` item. The `value`-key form is
+  declared by the model's descriptor (`importValueProperty`) rather than by ad-hoc
+  per-component logic; structural and relation items flatten their payload instead.
+- **Server-minted, never-recycled ids.** The counter in the `meta`
+  column, raised by one atomic `UPDATE`, replaced fragile index/position addressing. This is the
   backbone of the unified dataframe `id_key` contract and Time Machine.
-- **`data` not `dato`.** The raw value is `data` (`get_data()`); the v6 `dato` /
-  `get_dato()` naming is retired (a few header comments still say "dato").
-- **Raw vs. resolved split via the atoms contract.** `get_value()` and
-  `get_grid_value()` both route through `get_export_value()`, so display
-  resolution (locator dereferencing, media URLs) is one parity-tested path,
-  separate from raw `get_data()`.
+- **`data` not `dato`.** The raw value is `data`; the v6 `dato` naming is retired
+  (a few header comments still say "dato").
+- **Raw vs. resolved split via the atoms contract.** Display resolution (locator
+  dereferencing, media URLs) belongs to `resolveCellValue()`
+  (`src/core/resolve/relation_list.ts`) and the export atoms
+  (`src/diffusion/export/atoms.ts`), separate from the raw stored items.
 - **Empty values preserved.** v7 deliberately keeps `{"value":""}` /
   `{"value":null}` so multivalue positions and dataframe attachments survive.
 

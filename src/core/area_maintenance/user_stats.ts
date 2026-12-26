@@ -12,12 +12,13 @@
  * gate uses a SYNTHETIC user so real aggregates are never touched.
  */
 
-import { config } from '../../config/config.ts';
 import { USER_ACTIVITY_SECTION_TIPO } from '../concepts/section.ts';
+import { sessionWallClockCutoff } from '../db/db_timestamp.ts';
 import { encodeForJsonb } from '../db/json_codec.ts';
 import { acquireNodeLock, sql, withTransaction } from '../db/postgres.ts';
 import { SUPERUSER_ID } from '../security/permissions.ts';
 import { resolveUserName, USERS_SECTION } from '../security/user_identity.ts';
+import { activityToday } from './activity_clock.ts';
 
 /** dd1521 record components (PHP USER_ACTIVITY_* constants). */
 const UA_SECTION = USER_ACTIVITY_SECTION_TIPO; // dd1521
@@ -463,12 +464,12 @@ export async function updateUserActivityStats(
 		errors: [],
 	};
 
-	// today/yesterday on the clock matrix_activity is STAMPED in (statsToday: the
-	// DEDALO_TIMEZONE wall clock, the widget's own activityWindow clock) — never the
-	// process-local one, which on a host ahead of DEDALO_TIMEZONE saved a day still in
-	// progress and lost its rest for good (the D5 divergence, closed by RCZ-143's review,
-	// WC-2026-08-12 addendum 2026-12-18; gate user_stats_catchup_native leg 1).
-	const window = catchUpWindow(await lastSavedStatsDay(userId), statsToday());
+	// today/yesterday on the clock matrix_activity is STAMPED in (activity_clock.ts: the
+	// database session's) — never this process's nor DEDALO_TIMEZONE's: a clock ahead of
+	// the stamping one saves a day still in progress and loses its rest for good, because
+	// saveDayUnlessPresent never revisits a saved day (RDA-1789; WC-2026-08-12 addendum
+	// 2026-12-24; gate user_stats_catchup_native legs 1 and 5).
+	const window = catchUpWindow(await lastSavedStatsDay(userId), await activityToday());
 	if (window === null) {
 		response.ok = true;
 		response.value = 0;
@@ -534,7 +535,7 @@ async function lastSavedStatsDay(userId: number): Promise<string | null> {
 
 /**
  * A civil date as `YYYY-MM-DD` — the stats' machine DAY KEY (sortable, compared with
- * statsToday, bound as a SQL date), never a displayed value. Out-of-range parts roll
+ * activityToday, bound as a SQL date), never a displayed value. Out-of-range parts roll
  * over (day 0 = the previous month's last day), which is what addDays relies on.
  * Serialized by the platform (toISOString of UTC midnight), not assembled by hand;
  * setUTCFullYear, not Date.UTC, which maps years 0–99 onto 1900–1999.
@@ -552,30 +553,13 @@ function addDays(day: string, days: number): string {
 }
 
 /**
- * TODAY FOR THE STATS, `YYYY-MM-DD`: the calendar day of `now` on the clock that
- * STAMPS matrix_activity — DEDALO_TIMEZONE's wall clock (db_timestamp.ts dbTimestamp)
- * — which is also the widget's "today" (user_activity.ts activityWindow). Never the
- * process-local day: a host ahead of DEDALO_TIMEZONE would call a day over while its
- * rows are still being written, save it, and lose the rest of it for good
- * (saveDayUnlessPresent never revisits a saved day).
- */
-export function statsToday(now: Date = new Date(), timeZone: string = config.timezone): string {
-	return new Intl.DateTimeFormat('en-CA', {
-		timeZone,
-		year: 'numeric',
-		month: '2-digit',
-		day: '2-digit',
-	}).format(now);
-}
-
-/**
  * The days one user's incremental fill would aggregate: `[from, until)` — from the
  * day after their last saved day (or the beginning) up to `today` exclusive, so the
  * last day saved is yesterday (today is never saved: it is not over). Null when they
  * are already caught up (their last saved day is yesterday or later). The ONE window
  * of updateUserActivityStats and of the nightly catch-up's selection, so the users
  * the catch-up picks are exactly the users the fill has work for. `today` is
- * statsToday — the stamping clock.
+ * activityToday — the stamping clock.
  */
 function catchUpWindow(
 	lastDay: string | null,
@@ -583,6 +567,48 @@ function catchUpWindow(
 ): { from: string | null; until: string } | null {
 	if (lastDay !== null && lastDay >= addDays(today, -1)) return null;
 	return { from: lastDay === null ? null : addDays(lastDay, 1), until: today };
+}
+
+/** Every user record's id, in id order. */
+async function allUserIds(): Promise<number[]> {
+	const users = (await sql.unsafe(
+		'SELECT section_id FROM matrix_users WHERE section_tipo = $1 ORDER BY section_id',
+		[USERS_SECTION],
+	)) as { section_id: number }[];
+	return users.map((user) => user.section_id);
+}
+
+/** One user's oldest activity day before the instant `beforeIso` that no saved day covers, or null. */
+async function unsavedDayOf(userId: number, beforeIso: string): Promise<string | null> {
+	const last = await lastSavedStatsDay(userId);
+	const params: unknown[] = [];
+	const scope = [whoScope(userId, params)];
+	params.push(beforeIso);
+	scope.push(`a."timestamp" < ${sessionWallClockCutoff(`$${params.length}`)}`);
+	if (last !== null) {
+		params.push(addDays(last, 1));
+		scope.push(`a."timestamp" >= date($${params.length})`);
+	}
+	const rows = (await sql.unsafe(
+		`SELECT to_char(min(a."timestamp"), 'YYYY-MM-DD') AS day FROM matrix_activity a WHERE ${scope.join(' AND ')}`,
+		params,
+	)) as { day: string | null }[];
+	return rows[0]?.day ?? null;
+}
+
+/**
+ * The oldest day (`YYYY-MM-DD`, the stamping clock's) older than the instant `beforeIso`
+ * whose activity is not in the saved statistics of a user that still exists, or null.
+ * THE ACTIVITY PRUNE'S HOLD (RDA-1259, core/retention/prune.ts): a saved day can only be
+ * computed from its log rows, so a row pruned before its day is saved is history lost.
+ */
+export async function oldestUnsavedActivityDay(beforeIso: string): Promise<string | null> {
+	let oldest: string | null = null;
+	for (const userId of await allUserIds()) {
+		const day = await unsavedDayOf(userId, beforeIso);
+		if (day !== null && (oldest === null || day < oldest)) oldest = day;
+	}
+	return oldest;
 }
 
 /** Whether one user has at least one activity row in `[from, until)` — an index probe (whoScope), never a scan. */
@@ -610,16 +636,12 @@ async function hasActivityIn(userId: number, from: string | null, until: string)
  */
 export async function usersWithActivityToAggregate(
 	now: Date = new Date(),
-	/** The stamping clock's zone — production: DEDALO_TIMEZONE; a gate names one. */
-	timeZone: string = config.timezone,
+	/** A gate's seam; production takes the stamping clock's own zone (activityToday). */
+	timeZone: string | null = null,
 ): Promise<number[]> {
-	const today = statsToday(now, timeZone);
-	const users = (await sql.unsafe(
-		'SELECT section_id FROM matrix_users WHERE section_tipo = $1 ORDER BY section_id',
-		[USERS_SECTION],
-	)) as { section_id: number }[];
+	const today = await activityToday(now, timeZone);
 	const pending: number[] = [];
-	for (const { section_id: userId } of users) {
+	for (const userId of await allUserIds()) {
 		const window = catchUpWindow(await lastSavedStatsDay(userId), today);
 		if (window !== null && (await hasActivityIn(userId, window.from, window.until))) {
 			pending.push(userId);
@@ -772,8 +794,9 @@ export async function rebuildUserActivityStats(
 	/** Aggregation page size — a TEST SEAM only (see updateUserActivityStats). */
 	pageRows: number = AGGREGATE_PAGE_ROWS,
 ): Promise<UpdateStatsResponse> {
-	// Up to yesterday on the stamping clock (statsToday) — today is never saved.
-	const { tallies, rows: rowCount } = await aggregateActivity(userId, null, statsToday(), pageRows);
+	// Up to yesterday on the stamping clock (activityToday) — today is never saved.
+	const until = await activityToday();
+	const { tallies, rows: rowCount } = await aggregateActivity(userId, null, until, pageRows);
 	const dayGroups = groupTalliesByDay(tallies);
 	const planned: { day: string; totals: Record<string, unknown>[] }[] = [];
 	for (const day of [...dayGroups.keys()].sort()) {

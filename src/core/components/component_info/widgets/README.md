@@ -14,7 +14,7 @@ tripwire binds it to the client module that renders the widget.
 
 Enforced invariants (test/unit/info_widget_registry_tripwire.test.ts — the
 authoritative list; this README only points at it):
-client-tree path binding · gate coverage per ported widget · ledger row per
+client-tree path binding · gate coverage per ported widget · a reason per
 unported stub · single dispatch home · DB census over declared widget_names.
 
 ## Files
@@ -30,10 +30,9 @@ unported stub · single dispatch home · DB census over declared widget_names.
 
 ## Add a widget (the honest checklist)
 
-1. **Read the PHP oracle class** `core/widgets/<tld>/<name>/class.<name>.php`
-   and the client twin `client/dedalo/core/widgets/<tld>/<name>/js/` — the
-   client render's matching keys (`widget_id` vs `id`) and the `is_async()`
-   flag are part of the contract.
+1. Start from the reference pair: `widgets/test/test_info.ts` and its client
+   module `client/dedalo/core/widgets/test/test_info/js/`. The keys the client
+   render matches on (`widget_id`, `id`) are part of the contract: emit both.
 2. Create `widgets/<tld>/<name>.ts` exporting `export const <name>:
    InfoWidgetDescriptor = { name, path, computeData, … }`. `name` must equal
    the ontology `widget_name` AND the client JS class/file name; `path` must
@@ -42,10 +41,10 @@ unported stub · single dispatch home · DB census over declared widget_names.
    `get_data_parsed` — grid/export/diffusion), `computeDataList` (PHP
    `get_data_list` — edit datalist).
 3. Register it in `registry.ts` (`INFO_WIDGETS` array).
-4. Add a differential gate case naming the widget in its `test()` title
-   (`test/parity/info_widget_differential.test.ts` pattern: scratch-twin
-   fixtures, byte-compare vs the live PHP oracle — read the ORACLE TRAP note
-   in AGENTS.md first).
+4. Add a unit test whose `test()` title contains the widget's name (the
+   tripwire looks for it in `test/unit/` and `test/parity/`). It builds its own
+   situation on the generic `test` TLD, or a `zz…` scratch TLD, and asserts the
+   emitted items: `test/unit/calculation_widget_native.test.ts` is the pattern.
 5. Calculation process fns: a GENERIC one (ontology `file:
    "/calculation/formulas.ts"`) goes in `calculation/functions.ts`
    `CALCULATION_FUNCTIONS`; one an ontology files under a TLD (`file:
@@ -54,10 +53,9 @@ unported stub · single dispatch home · DB census over declared widget_names.
    the block must declare `engine: "ts"` and a `.ts` file — a PHP-era block
    is refused (ontology.invalid_node), never aliased. A TLD fn may not reuse
    a generic name. Never load ontology-named files.
-6. Not portable yet? Register an `unported` stub (`{name, path, unported:
-   {reason}}`) AND add the rewrite/LEDGER.md known-open row — the tripwire
-   fails on either half missing. Compute then throws `WidgetUnportedError`
-   (never silent []).
+6. Not implemented yet? Register an `unported` stub (`{name, path, unported:
+   {reason}}`) with a reason of at least 20 characters: the tripwire refuses a
+   shorter one. Compute then throws `WidgetUnportedError` (never silent []).
 
 `bun test test/unit/info_widget_registry_tripwire.test.ts` tells you what is
 missing at every step.

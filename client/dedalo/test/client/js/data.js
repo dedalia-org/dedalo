@@ -286,8 +286,8 @@ export const random_email_value = function() {
 		// wrote a malformed entry into the shared record — which is why the
 		// lifecycle suite's `data structure` case had to skip itself.
 
-		// randomly generated N = 40 length array 0 <= A[N] <= 39
-		const value = Array.from({length: 40}, () => Math.floor(Math.random() * 40));
+		// 40 random record ids, 1 to 40: the save refuses an id that is not positive
+		const value = Array.from({length: 40}, () => 1 + Math.floor(Math.random() * 40));
 
 		const data_element = {
 			id : 1,

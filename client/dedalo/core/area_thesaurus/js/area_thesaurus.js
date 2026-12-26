@@ -75,6 +75,7 @@
 	import {toggle_search_panel} from '../../search/js/render_search.js'
 	import {render_area_thesaurus} from './render_area_thesaurus.js'
 	import {response_data} from '../../common/js/api_error.js'
+	import {has_ended} from '../../common/js/lifecycle.js'
 
 
 
@@ -173,6 +174,9 @@ export const area_thesaurus = function() {
 	/** @var {Function|null} keydown_handler_show_models - Document keydown listener (Ctrl+M) installed by init(); removed by destroy(). */
 	this.keydown_handler_show_models = null
 
+	/** @var {Function|null} keydown_handler - Document keydown listener (Ctrl+S, id swap) installed by the list render; removed by destroy(). */
+	this.keydown_handler = null
+
 	// // model_value_is_hide : bool default false. Used to store the Ontology model_value hidden status
 	// // An event to keydown Ctr + m fires the changes in this property and is read by ts_object when render
 	// // the ts_line (list_thesaurus_element model_value div node)
@@ -222,8 +226,8 @@ export const area_thesaurus = function() {
 
 /**
 * DESTROY
-* Lifecycle teardown. Releases the document-level Ctrl+M listener this instance installed
-* in init() and then delegates to the shared common implementation (dependency cascade,
+* Lifecycle teardown. Releases the document-level listeners this instance installed (Ctrl+M
+* in init(), Ctrl+S in the list render) and then delegates to the shared common implementation (dependency cascade,
 * self removal, DOM removal).
 *
 * The listener is the instance's own: init() adds it to `document`, so nothing else can
@@ -248,6 +252,12 @@ area_thesaurus.prototype.destroy = async function(delete_self=true, delete_depen
 		if (delete_self===true && self.keydown_handler_show_models) {
 			document.removeEventListener('keydown', self.keydown_handler_show_models)
 			self.keydown_handler_show_models = null
+		}
+
+	// keydown listener (Ctrl+S, id swap) installed by the list render
+		if (delete_self===true && self.keydown_handler) {
+			document.removeEventListener('keydown', self.keydown_handler)
+			self.keydown_handler = null
 		}
 
 	return common.prototype.destroy.call(self, delete_self, delete_dependencies, remove_dom)
@@ -365,12 +375,11 @@ area_thesaurus.prototype.init = async function(options) {
 				// The status key is 'open_search_panel_<tipo>_<mode>' in the local DB 'status' table.
 				const status_id			= `open_search_panel_${self.tipo}_${self.mode}`
 				const collapsed_table	= 'status'
-				data_manager.get_local_db_data(status_id, collapsed_table, true)
+				data_manager.peek_local_db_data(status_id, collapsed_table)
 				.then(async function(ui_status){
-					// (!) Note that ui_status only exists when element is open
-					const is_open = typeof ui_status==='undefined' || ui_status.value===false
-						? false
-						: true
+					// (!) ui_status only exists when the element is open; `false` is a browser
+					// without local DB, or a failed read (RDA-1359): nothing to open
+					const is_open = !!ui_status && ui_status.value!==false
 					if (is_open===true && self.search_container.children.length===0) {
 						// add_to_container(self.search_container, self.filter)
 						await ui.load_item_with_spinner({
@@ -406,7 +415,7 @@ area_thesaurus.prototype.init = async function(options) {
 						)
 						localStorage.removeItem('show_models')
 					}
-					const show_models_status = await data_manager.get_local_db_data('show_models', 'status')
+					const show_models_status = await data_manager.peek_local_db_data('show_models', 'status')
 					// Fall back to the in-memory flag if the DB has no entry yet (first load).
 					window.page_globals.show_models = show_models_status?.value===true
 						? true
@@ -747,6 +756,10 @@ area_thesaurus.prototype.build = async function(autoload=true) {
 						true, // bool delete_dependencies
 						false // bool remove_dom
 					)
+					// destroyed during that teardown: nothing left to fill
+					if (has_ended(self)) {
+						return false
+					}
 				}
 
 			// set the result to the datum
@@ -797,6 +810,9 @@ area_thesaurus.prototype.build = async function(autoload=true) {
 			// Second pass: context is now available so request_config_object and
 			// build_options are re-applied with the correct values.
 				await generate_rqo()
+				if (has_ended(self)) {
+					return false
+				}
 				if(SHOW_DEBUG===true) {
 					console.log("AREA self.rqo after load:", clone(self.rqo));
 				}
@@ -829,7 +845,7 @@ area_thesaurus.prototype.build = async function(autoload=true) {
 		if (!self.filter) {
 			// keyed, registered instance. id_variant separates this area search
 			// from a section search sharing section_tipo/mode/lang.
-			self.filter = await get_instance({
+			const filter = await get_instance({
 				model			: 'search',
 				section_tipo	: self.section_tipo,
 				mode			: self.mode,
@@ -840,6 +856,12 @@ area_thesaurus.prototype.build = async function(autoload=true) {
 				id_variant		: [self.model, self.picker_caller ? 'picker' : null, self.tree_scope].filter(Boolean).join('_'),
 				caller			: self
 			})
+			// the area ended while its filter was made: nobody else would destroy it
+			if (has_ended(self)) {
+				await filter.destroy(true, true, true)
+				return false
+			}
+			self.filter = filter
 		}
 
 	// show_models. Thesaurus default is false, but Ontology default is true.
@@ -849,7 +871,11 @@ area_thesaurus.prototype.build = async function(autoload=true) {
 	// or the search that triggered it dies with it.
 		const show_models_status = self.model==='area_ontology'
 			? null
-			: await data_manager.get_local_db_data('show_models', 'status').catch(() => null)
+			: await data_manager.peek_local_db_data('show_models', 'status')
+		// 'built' written on an ended area would bring it back to be rendered (RDA-1705)
+		if (has_ended(self)) {
+			return false
+		}
 		// (!) Legacy localStorage.getItem('show_models') check is intentionally kept
 		// for one-release backward compatibility; it is cleaned up in init()'s migration.
 		window.page_globals.show_models = (self.model==='area_ontology'
@@ -988,12 +1014,17 @@ area_thesaurus.prototype.navigate = function(options) {
 * The body of navigate, run serially (see navigate).
 * @param {Object} self - area instance
 * @param {Object} options - navigate options
-* @returns {Promise<boolean>}
+* @returns {Promise<boolean>} true; false when the area had already ended
 */
 const navigate_run = async function(self, options) {
 
 	// options
 		const callback = options.callback
+
+	// a queued navigation whose area was destroyed meanwhile
+		if (has_ended(self)) {
+			return false
+		}
 
 	// loading
 		self.node.content_data.classList.add('loading')
@@ -1034,7 +1065,8 @@ const navigate_run = async function(self, options) {
 			self._rendering_params = null
 		}
 		// always remove loading class
-		self.node.content_data.classList.remove('loading')
+		// (the area may have been destroyed meanwhile: it has no node)
+		self.node?.content_data?.classList.remove('loading')
 	}
 
 

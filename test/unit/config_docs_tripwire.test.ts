@@ -29,6 +29,7 @@ import { CONFIG_CATALOG, DOMAINS, isOperatorFacing } from '../../src/config/cata
 import type { CatalogEntry } from '../../src/config/catalog_types.ts';
 import { REQUIRED_CONFIG_KEYS } from '../../src/config/install_state.ts';
 import { renderReferencePage, renderSampleEnv, spliceGenerated } from '../../src/config/render.ts';
+import { RUNTIME_PATH_KEY_EXEMPTIONS } from '../../src/core/install/runtime_paths.ts';
 import { envKeysReadInSrc } from '../helpers/env_key_scan.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
@@ -102,6 +103,19 @@ describe('config docs: the catalog is the single source of truth', () => {
 		expect(exampleless.sort()).toEqual([]);
 	});
 
+	test('the example of a key that holds an executable names a program, never a directory (RDA-1060)', () => {
+		const binaries = Object.entries(RUNTIME_PATH_KEY_EXEMPTIONS)
+			.filter(([, reason]) => reason === RUNTIME_PATH_KEY_EXEMPTIONS.DEDALO_MAGICK_PATH)
+			.map(([key]) => key);
+		expect(binaries.length).toBeGreaterThan(5);
+		const directories = binaries.filter((key) => {
+			const doc = entries().find(([name]) => name === key)?.[1].doc ?? '';
+			const example = new RegExp(`^${key}="?([^"\\n]*)"?$`, 'm').exec(doc)?.[1] ?? '';
+			return !/^\/.*[^/]$/.test(example) || example.endsWith('/bin');
+		});
+		expect(directories).toEqual([]);
+	});
+
 	test('catalog prose is PHP-FREE (docs_current_engine_tripwire would fail on it)', () => {
 		// The `doc` of an operator-facing key is rendered STRAIGHT into docs/administration/configuration/config.md,
 		// where docs_current_engine_tripwire bans /php/i outside a set-equality allowlist that
@@ -147,6 +161,28 @@ describe('config docs: the catalog is the single source of truth', () => {
 	test('install/sample.env is exactly what the catalog renders', () => {
 		const onDisk = readFileSync(join(REPO_ROOT, 'install/sample.env'), 'utf8');
 		expect(onDisk).toBe(renderSampleEnv());
+	});
+
+	test('install/sample.env: every line is blank, a comment or a KEY= line; no explanation is cut (RDA-1026)', () => {
+		const lines = renderSampleEnv().split('\n');
+		expect(lines.filter((line) => !/^$|^#|^[A-Z][A-Z0-9_]*=/.test(line))).toEqual([]);
+		// Every wrapped bullet under a "…:" opening paragraph is there to its last word.
+		const text = lines.map((line) => line.replace(/^#\s*/, '')).join(' ');
+		const wrapped = entries().flatMap(([key, entry]) => {
+			const paras = entry.doc.split('\n\n');
+			const list = paras[1] ?? '';
+			if (!(paras[0] ?? '').trim().endsWith(':') || !/^[-*] /.test(list.trim())) return [];
+			return list
+				.trim()
+				.split(/\n(?=\s*[-*] )/)
+				.filter((bullet) => bullet.includes('\n'))
+				.map((bullet) => ({
+					key,
+					end: bullet.replace(/[`*]/g, '').split(/\s+/).slice(-3).join(' '),
+				}));
+		});
+		expect(wrapped.length, 'the catalog has wrapped bullets').toBeGreaterThan(0);
+		expect(wrapped.filter(({ end }) => !text.includes(end))).toEqual([]);
 	});
 
 	for (const page of ['config', 'config_db'] as const) {

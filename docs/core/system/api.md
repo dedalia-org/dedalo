@@ -134,6 +134,7 @@ which is generated from the registry. Both lists are gated against it
 | `dd_area_maintenance_api` | The maintenance widgets — admin-gated inside the dispatcher. |
 | `dd_diffusion_api` | The diffusion engine: publish, validate, process status and cancellation, engine information, pending deletions, the media index. |
 | `dd_component_portal_api` | Bulk locator removal. |
+| `dd_component_input_text_api` | The duplicate warning of a text that must be unique, for a record the user cannot open. |
 | `dd_component_text_area_api` | Transcription tags: resolving a text's marks into the records they point at, removing one tag's marks from every language of the text, and Time Machine notes. |
 | `dd_component_av_api` | Posterframes and media streams. |
 | `dd_component_3d_api` | 3D file moves and posterframes. |
@@ -152,24 +153,30 @@ flowchart TD
     DEC --> CTX["build ApiRequestContext<br/>(session from cookie, csrfCandidate, clientIp)"]
     CTX --> DISP["dispatchRqo(rqo, context)"]
     DISP --> G1{"(dd_api, action)<br/>registered?"}
-    G1 -->|no| ERR["denied(400)"]
+    G1 -->|no| ERR["request.unknown_action (400)"]
     G1 -->|yes| G2{"session?<br/>(or NO_LOGIN_ACTIONS)"}
-    G2 -->|no| ERR2["denied(401)"]
+    G2 -->|no| ERR2["auth.not_logged (401)"]
     G2 -->|yes| G3{"CSRF ok?<br/>(or CSRF_EXEMPT_ACTIONS)"}
     G3 -->|no| ERR3["403 + csrf_failed + fresh token"]
     G3 -->|yes| LANG["runWithRequestLangs(session langs)"]
     LANG --> EXE["handler(rqo, context)<br/>+ getPermissions + sanitizeClientSqo"]
     EXE --> RES["ApiResult {status, body}"]
-    RES --> STAMP["append csrf_token (authed)"]
+    RES --> STAMP["append csrf_token (authed: success, auth.csrf_failed)"]
     STAMP --> OUT["server.ts: Set-Cookie (login/logout)<br/>+ JSON.stringify / NDJSON stream"]
 ```
 
 A JSON POST reaches `src/server.ts` on the unix socket. The server matches the API
 path, parses the body, validates it into one `Rqo`, resolves the session from the
-cookie, and builds an `ApiRequestContext` (request id, client IP from
-`X-Forwarded-For`, the session, the raw session token, and the CSRF candidate —
+cookie, and builds an `ApiRequestContext` (request id, client IP, the session, the raw session token, and the CSRF candidate —
 the `X-Dedalo-Csrf-Token` header, falling back to the RQO's own `csrf_token` key).
 It then calls `dispatchRqo()`.
+
+The client IP comes from `clientIpFromRequest()`. `X-Forwarded-For` is a header, so
+anyone can write it: it is read only on a connection where a proxy is declared
+(`TRUSTED_PROXY_TRANSPORT`), and the entry taken is the one `TRUSTED_PROXY_HOPS`
+places from the **right**, the one the outermost trusted proxy wrote. The leftmost
+entry is the caller's own text. Without a trusted proxy the answer is the address of
+the connection.
 
 Inside the dispatcher the RQO passes the gates **in order** — the `(dd_api,
 action)` registry allowlist, the login check (with a small `NO_LOGIN_ACTIONS`
@@ -212,7 +219,7 @@ The *policy* — who may call what — lives one layer down, in `dispatch.ts`.
 
 | symbol | purpose |
 | --- | --- |
-| `dispatchRqo(rqo, context)` | The central router: registry allowlist → login check → CSRF check, open the request-scoped language context, run the handler, catch any throwable into a uniform error envelope through the single converter, append the session `csrf_token`, and emit the access-log line (which carries `error_code` / `error_category` on a failure). Returns an `ApiResult`. |
+| `dispatchRqo(rqo, context)` | The central router: registry allowlist → login check → CSRF check, open the request-scoped language context, run the handler, catch any throwable into a uniform error envelope through the single converter, append the session `csrf_token` (to a success and to `auth.csrf_failed`), and emit the access-log line (which carries `error_code` / `error_category` on a failure). Returns an `ApiResult`. |
 | `NO_LOGIN_ACTIONS` | The actions runnable without a session, keyed on the `${dd_api}:${action}` **pair**. |
 | `CSRF_EXEMPT_ACTIONS` | The bootstrap and machine-to-machine actions exempt from CSRF, keyed on the same pair. They must arrive with `Content-Type: application/json`: any other body type is one a cross-site form can send, and is refused as `auth.csrf_failed`. |
 | `ApiRequestContext` | The per-request state the HTTP layer threads explicitly: `requestId`, `clientIp`, `session`, `sessionToken`, `csrfCandidate`, and the lazily-resolved `principal`. |
@@ -305,7 +312,7 @@ if (!parsedRqo.success) return edgeFailureResponse(                    // → th
 
 const apiContext: ApiRequestContext = {
     requestId: context.requestId,
-    clientIp: request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ?? 'local',
+    clientIp: clientIpFromRequest(request, context), // never the leftmost X-Forwarded-For entry
     session: sessionToken !== undefined ? getSession(sessionToken) : null,
     sessionToken: sessionToken ?? null,
     csrfCandidate: request.headers.get('x-dedalo-csrf-token') ?? parsedRqo.data.csrf_token ?? null,
@@ -349,8 +356,7 @@ The same read refused for want of a permission:
     "request_id" : "…",
     "error"      : { "code": "perm.denied", "category": "permission",
                      "message": "Insufficient permissions",
-                     "label_key": "no_access_page", "retryable": false },
-    "csrf_token" : "…"
+                     "label_key": "no_access_page", "retryable": false }
 }
 ```
 
@@ -371,8 +377,8 @@ const ACTION_REGISTRY: Record<string, Record<string, ActionHandler>> = {
 };
 ```
 
-Without the registry entry, `dispatchRqo()` rejects the call with
-`denied(400, 'Undefined or unauthorized method (action)')`.
+Without the registry entry, `dispatchRqo()` refuses the call with
+`request.unknown_action` (HTTP 400).
 
 ## Related
 

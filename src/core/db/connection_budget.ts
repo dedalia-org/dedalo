@@ -41,6 +41,12 @@ export const LIVENESS_LEASE_CONNECTIONS = 1;
  */
 export const DEDICATED_SESSION_CONNECTIONS = 1;
 
+/**
+ * THE CACHE CHANNEL (RDA-1445, cache_channel.ts): one LISTENing connection held for the
+ * process lifetime, so a write in another process clears this one's caches.
+ */
+const CACHE_CHANNEL_CONNECTIONS = 1;
+
 /** Physical backends the maintenance lane may hold: BOTH of its pools. */
 export function maintenanceConnectionsPerProcess(maintenancePoolMax: number): number {
 	return 2 * Math.max(1, maintenancePoolMax);
@@ -48,8 +54,8 @@ export function maintenanceConnectionsPerProcess(maintenancePoolMax: number): nu
 
 /**
  * Physical matrix-database backends ONE process may hold: the request pool,
- * both maintenance pools, the dedicated connections, the dedicated session and
- * the liveness lease.
+ * both maintenance pools, the dedicated connections, the dedicated session, the
+ * liveness lease and the cache channel.
  */
 export function connectionsPerProcess(poolMax: number, maintenancePoolMax: number): number {
 	return (
@@ -57,6 +63,7 @@ export function connectionsPerProcess(poolMax: number, maintenancePoolMax: numbe
 		maintenanceConnectionsPerProcess(maintenancePoolMax) +
 		DEDICATED_CONNECTIONS_MAX +
 		DEDICATED_SESSION_CONNECTIONS +
-		LIVENESS_LEASE_CONNECTIONS
+		LIVENESS_LEASE_CONNECTIONS +
+		CACHE_CHANNEL_CONNECTIONS
 	);
 }

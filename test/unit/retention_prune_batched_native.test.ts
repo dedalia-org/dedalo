@@ -304,9 +304,10 @@ describe('retention prunes run in committed keyset batches (T1-24 / S17)', () =>
 		const leg = value('keyset_exact');
 		const dry = leg.dry as LedgerReport;
 		const applied = leg.applied as LedgerReport;
-		expect(dry.candidates).toBe(7);
-		expect(applied.deleted).toBe(7);
-		expect((leg.left as Counts).total).toBe(0);
+		// 7 planted, all 'published': the newest one is the proof of publication and stays (RDA-1195).
+		expect(dry.candidates).toBe(6);
+		expect(applied.deleted).toBe(6);
+		expect((leg.left as Counts).total).toBe(1);
 	});
 
 	test('an abort stops between batches: what committed stands, the rest is intact', () => {

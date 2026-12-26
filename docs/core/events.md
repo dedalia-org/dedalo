@@ -126,6 +126,16 @@ diagnose an observer that did not fire — is on its own page:
 
 ## Active events
 
+### 3d_quality_change_
+
+```js
+event_manager.publish('3d_quality_change_'+self.id, file_url)
+```
+
+**Emitted by:**
+
+- render_edit_component_3d.js
+
 ### activate_component
 
 ```js
@@ -158,16 +168,52 @@ event_manager.publish('add_row_'+ self.id)
 
 **Emitted by:**
 
-- render_edit_component_portal.js
-  
-### built_
+- buttons.js
+
+### api_error
 
 ```js
-event_manager.publish('built_' + self.id)
+event_manager.publish('api_error', api_error)
+```
+
+Every failed request, as ONE `ApiError` ([errors](system/errors.md)). `page.js` acts on its code (login again, no access). A failure that the caller declared its own (`silent_error`) is not published.
+
+**Emitted by:**
+
+- data_manager.js
+
+### api_notices
+
+```js
+event_manager.publish('api_notices', {notices: json.notices, api_response: json})
+```
+
+The notices of an answer that succeeded. `page.js` shows them. Nothing is published when the caller asked for them itself (`notices: 'caller'`).
+
+**Emitted by:**
+
+- data_manager.js
+
+### build_tag_
+
+```js
+event_manager.publish('build_tag_'+ self.id_base, {caller: self, text_editor: text_editor})
 ```
 
 **Emitted by:**
 
+- view_default_edit_text_area.js
+
+### built_
+
+```js
+event_manager.publish('built_' + self.id, self)
+```
+
+**Emitted by:**
+
+- common.js
+- component_common.js
 - paginator.js
 
 ### button_edit_click
@@ -178,18 +224,29 @@ event_manager.publish('button_edit_click', this)
 
 **Emitted by:**
 
-- component_info.js
-- render_edit_component_portal.js
+- component_portal.js
+
+### change_lang
+
+```js
+event_manager.publish('change_lang', lang_value)
+```
+
+Published only after the server stored the new language.
+
+**Emitted by:**
+
+- menu.js
 
 ### change_publication_value_
 
 ```js
-event_manager.publish('change_publication_value_'+self.id_base, changed_value)
+event_manager.publish('change_publication_value_'+self.id_base, value)
 ```
 
 **Emitted by:**
 
-- render_edit_component_publication.js
+- component_publication.js
 
 ### change_search_element
 
@@ -200,20 +257,24 @@ event_manager.publish('change_search_element', self)
 **Emitted by:**
 
 - component_filter.js
+- component_filter_records.js
 - component_portal.js
+- component_publication.js
+- render_common.js
 - render_edit_component_date.js
 - render_search_component_3d.js
 - render_search_component_av.js
 - render_search_component_check_box.js
 - render_search_component_date.js
 - render_search_component_email.js
-- render_search_component_filter_records.js
+- render_search_component_external.js
 - render_search_component_filter.js
 - render_search_component_image.js
 - render_search_component_input_text.js
 - render_search_component_iri.js
 - render_search_component_json.js
 - render_search_component_number.js
+- render_search_component_pdf.js
 - render_search_component_portal.js
 - render_search_component_publication.js
 - render_search_component_radio_button.js
@@ -239,16 +300,6 @@ event_manager.publish('click_' + current_button.model)
 
 ```js
 event_manager.publish('click_no_tag_'+ self.id_base, {caller: self})
-```
-
-**Emitted by:**
-
-- view_default_edit_text_area.js
-  
-### click_reference_
-
-```js
-event_manager.publish('click_reference_'+ self.id_base, {tag: tag_obj, caller: self, text_editor: text_editor})
 ```
 
 **Emitted by:**
@@ -283,6 +334,7 @@ event_manager.publish('click_tag_index_'+ id_base, {tag: tag})
 
 **Emitted by:**
 
+- component_text_area.js
 - view_default_edit_text_area.js
 - view_indexation_edit_portal.js
 
@@ -325,6 +377,17 @@ event_manager.publish('click_tag_person_'+ self.id_base, {tag: tag_obj, caller: 
 **Emitted by:**
 
 - view_default_edit_text_area.js
+
+### click_tag_reference_
+
+```js
+event_manager.publish('click_tag_reference_'+ self.id_base, {tag: tag_obj})
+```
+
+**Emitted by:**
+
+- view_default_edit_text_area.js
+- view_indexation_edit_portal.js
 
 ### click_tag_tc_
 
@@ -375,7 +438,7 @@ event_manager.publish('create_note_tag_'+ self.id_base + '_' + i, {
 **Emitted by:**
 
 - view_default_edit_text_area.js
-  
+
 ### create_reference_
 
 ```js
@@ -398,6 +461,10 @@ event_manager.publish('deactivate_component', component)
 **Emitted by:**
 
 - ui.js
+
+**Subscribed by:**
+
+- page.js (`lock_release_handler`): releases the component's edit lock on the server, whichever way the field was left (a click outside, Escape, Tab). It waits for an idle tick: when the field active by then is on the same record, that field's own lock request replaces this one and nothing is sent.
 
 ### dedalo_notification
 
@@ -440,6 +507,30 @@ event_manager.publish('destroy_'+self.id)
 **Emitted by:**
 
 - common.js
+
+### drop_zone_addedfile
+
+```js
+event_manager.publish('drop_zone_addedfile', {file: entry})
+```
+
+Every row added to an upload queue: a local file, or one already on the server (`entry.status` `'staged'`).
+
+**Emitted by:**
+
+- render_edit_service_upload_queue.js
+
+### drop_zone_success
+
+```js
+event_manager.publish('drop_zone_success', {file: entry, api_response: api_response})
+```
+
+One file of the queue finished uploading.
+
+**Emitted by:**
+
+- render_edit_service_upload_queue.js
 
 ### duplicate_section_
 
@@ -520,6 +611,7 @@ event_manager.publish('key_up_f2' +'_'+ self.id_base, evt.code)
 
 **Emitted by:**
 
+- component_text_area.js
 - view_default_edit_text_area.js
 
 ### key_up_persons
@@ -532,19 +624,19 @@ event_manager.publish('key_up_persons' +'_'+ self.id_base, key_person_number)
 
 - view_default_edit_text_area.js
 
-### link_term_
+### link_terms_
 
 ```js
-window_base.event_manager.publish('link_term_' + linker_id, {
-    section_tipo    : children_data.section_tipo,
-    section_id      : children_data.section_id,
-    label           : current_label_term ? current_label_term.value : ''
-})
+window_base.event_manager.publish('link_terms_' + linker.id, [
+    {section_tipo, section_id, label}
+])
 ```
+
+The terms picked in a thesaurus tree, for the component that is waiting for them (`linker`). The payload is ALWAYS an array, with one item for a single pick. `window_base` is the window that opened this one when the tree runs in a window of its own. The name comes from the constant `PICKER_LINK_CHANNEL_PREFIX`.
 
 **Emitted by:**
 
-- render_ts_object.js
+- thesaurus_picker.js — `publish_link_terms`, the one publisher
 
 ### login_failed
 
@@ -571,46 +663,18 @@ A notification, published **before** the re-login identity decision
 work: a subscriber that retries a save on it would replay the page user's edit
 under whoever just logged in. Nothing in the client subscribes to it.
 
-### modal_close
+### menu_config_changed
 
 ```js
-event_manager.publish('modal_close', event)
+event_manager.publish('menu_config_changed', {source: 'config_areas'})
 ```
+
+The configuration of the menu was saved: the menu is read again.
 
 **Emitted by:**
 
-- ui.js
-
-### mosaic_hover_
-
-```js
-event_manager.publish(`mosaic_hover_${section_record.id_base}_${section_record.caller.section_tipo}_${section_record.caller.section_id}`, this)
-```
-
-**Emitted by:**
-
-- view_coins_mosaic_portal.js
-- view_tool_cataloging_mosaic.js
-
-### mosaic_mouseleave_
-
-```js
-event_manager.publish(`mosaic_mouseleave_${section_record.id_base}_${section_record.caller.section_tipo}_${section_record.caller.section_id}`, this)
-```
-
-**Emitted by:**
-
-- view_coins_mosaic_portal.js
-
-### mosaic_show_
-
-```js
-event_manager.publish(`mosaic_show_${hover_section_record.id_base}_${hover_section_record.caller.section_tipo}_${hover_section_record.caller.section_id}`, this)
-```
-
-**Emitted by:**
-
-- view_indexation_edit_portal.js
+- config_areas.js
+- menu_skip_tipos.js
 
 ### new_section_
 
@@ -625,6 +689,28 @@ event_manager.publish('new_section_' + self.id)
 - render_inspector.js
 - view_default_list_section.js
 - view_graph_list_section.js
+
+### notification
+
+```js
+event_manager.publish('notification', {msg: 'Text', type: 'warning', remove_time: 10000})
+```
+
+A message for the user: `page.js` shows it as a bubble. Any component or tool may publish it. Do not confuse it with [`dedalo_notification`](#dedalo_notification), the operator's banner.
+
+**Emitted by:**
+
+- data_manager.js, render_api_error.js, component_portal.js, ts_object.js, search.js and many others
+
+### ontology_server_select_change
+
+```js
+event_manager.publish('ontology_server_select_change', server ? (server.tld || null) : null)
+```
+
+**Emitted by:**
+
+- render_update_ontology.js
 
 ### paginator_goto_
 
@@ -646,6 +732,16 @@ event_manager.publish('paginator_show_all_' + self.id)
 
 - paginator.js
 
+### process_done
+
+```js
+event_manager.publish('process_done', {pid: pid})
+```
+
+**Emitted by:**
+
+- render_tool_propagate_component_data.js
+
 ### process_uploaded_file_done_
 
 ```js
@@ -655,6 +751,18 @@ event_manager.publish('process_uploaded_file_done_' + self.id, api_response)
 **Emitted by:**
 
 - tool_upload.js
+
+### quit
+
+```js
+event_manager.publish('quit', self)
+```
+
+The user leaves the session.
+
+**Emitted by:**
+
+- login.js
 
 ### relation_list_paginator_
 
@@ -669,13 +777,12 @@ event_manager.publish('relation_list_paginator_' + self.section_tipo, self)
 ### remove_element_
 
 ```js
-event_manager.publish('remove_element_'+self.id, row_key)
+event_manager.publish('remove_element_'+self.id, ar_locators[i].id)
 ```
 
 **Emitted by:**
 
-- component_info.js
-- view_tree_edit_portal.js
+- component_portal.js
 
 ### render_
 
@@ -686,6 +793,7 @@ event_manager.publish('render_'+self.id, result_node)
 **Emitted by:**
 
 - common.js
+- view_default_autocomplete.js
 
 ### render_component_filter_
 
@@ -706,7 +814,6 @@ event_manager.publish('render_instance', self)
 **Emitted by:**
 
 - area.js
-- area_development.js
 - area_graph.js
 - area_maintenance.js
 - area_thesaurus.js
@@ -722,6 +829,18 @@ event_manager.publish('render_page')
 
 - render_page.js
 
+### request_activity
+
+```js
+event_manager.publish('request_activity', {level, pending})
+```
+
+How long the page has been waiting for the server. Published only when the level changes.
+
+**Emitted by:**
+
+- data_manager.js
+
 ### reset_paginator_
 
 ```js
@@ -731,7 +850,7 @@ event_manager.publish('reset_paginator_' + self.id, limit)
 **Emitted by:**
 
 - paginator.js
-  
+
 ### save
 
 ```js
@@ -760,6 +879,34 @@ event_manager.publish('save_'+ self.id_base,
 **Emitted by:**
 
 - component_common.js
+
+### section_deleted
+
+```js
+event_manager.publish('section_deleted', {
+    section_tipo    : self.section_tipo,
+    deleted         : deleted, // ids
+    delete_mode     : delete_mode
+})
+```
+
+With `delete_mode` `'delete_data'` the records still exist, empty.
+
+**Emitted by:**
+
+- section.js
+
+### session_activity
+
+```js
+event_manager.publish('session_activity')
+```
+
+An answer arrived, so the server's session is alive. It restarts the client's idle clock (`session_expiry.js`).
+
+**Emitted by:**
+
+- data_manager.js
 
 ### set_lang_value_
 
@@ -815,6 +962,16 @@ event_manager.publish('text_selection_'+ self.id, {selection: selection, caller:
 
 - view_default_edit_text_area.js
 
+### theme_changed
+
+```js
+event_manager.publish('theme_changed', t)
+```
+
+**Emitted by:**
+
+- theme.js
+
 ### tm_edit_record
 
 ```js
@@ -823,7 +980,7 @@ event_manager.publish('tm_edit_record', data)
 
 **Emitted by:**
 
-- view_tool_time_machine_list.js
+- view_tm_list_section.js
 
 ### toggle_search_panel_
 
@@ -841,6 +998,7 @@ event_manager.publish('toggle_search_panel_'+self.id)
 - view_default_list_section.js
 - view_graph_list_section.js
 - view_graph_solved_section.js
+- view_thesaurus_list_section.js
 - view_tool_cataloging_mosaic.js
 
 ### ts_add_child_
@@ -858,7 +1016,7 @@ event_manager.publish('ts_add_child_' + data_obj.caller, {
 
 **Emitted by:**
 
-- ts_object.js
+- drag_and_drop.js
 
 ### update_area_radio_
 
@@ -880,6 +1038,7 @@ event_manager.publish('update_item_value_' + self.id + '_' + item.tipo + '_' + i
 **Emitted by:**
 
 - component_security_access.js
+- view_default_edit_security_access.js
 
 ### update_sections_list_
 
@@ -901,7 +1060,8 @@ event_manager.publish('update_value_'+id_base, {
 
 **Emitted by:**
 
-- common.js
+- component_common.js
+- component_portal.js
 
 ### update_widget_value_
 
@@ -974,10 +1134,12 @@ event_manager.publish('user_navigation', user_navigation_rqo)
 
 **Emitted by:**
 
+- dashboard.js
 - page.js
 - render_list_section.js
 - render_menu_mobile.js
 - render_menu_tree.js
+- render_user_activity.js
 - section.js
 - view_mini_section_record.js
 
@@ -991,13 +1153,14 @@ event_manager.publish('viewer_ready_'+self.id, viewer_3d)
 
 - view_default_edit_3d.js
 
-### window_bur_
+### window_blur_
 
 ```js
-event_manager.publish('window_bur_'+self.id, self)
+event_manager.publish('window_blur_'+self.id, self)
 ```
+
+The window opened to edit a linked record was left, and the component was read again.
 
 **Emitted by:**
 
-- component_info.js
-- render_edit_component_portal.js
+- component_portal.js

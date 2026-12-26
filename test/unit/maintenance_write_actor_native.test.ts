@@ -15,11 +15,14 @@
  *   B. database_info.rebuild_user_stats — the rebuild receives the pressing
  *      admin as the aggregate's author; no principal → refused, nothing rebuilt.
  *   C. reconcile apply with no actor → refused before any write, for every
- *      operator-only definition that writes (hierarchy, ontology).
+ *      registered definition a non-root operator may apply, DERIVED from the
+ *      registry (RDA-926: a hand list missed observer_mirrors); one that writes no
+ *      curated record, or that the system applies too, is NAMED with its reason.
  *   D. CENSUS (the class, not the instance): no widget module and no
  *      ReconcileDefinition body names the superuser as a write ACTOR
  *      (`userId: -1|SUPERUSER_ID`, a trailing `-1|SUPERUSER_ID` call argument,
- *      `actorUserId: -1`). A comparison (`userId === SUPERUSER_ID`, the root-only
+ *      `actorUserId: -1`) — nor through a module constant equal to -1, whatever
+ *      its name and argument position (RDA-926: `SYSTEM_USER_ID`). A comparison (`userId === SUPERUSER_ID`, the root-only
  *      door checks) is not an actor. Exemptions are exact and must still match
  *      (a stale one is red too).
  *
@@ -52,11 +55,9 @@ import {
 import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
-import { HIERARCHY_RECONCILE } from '../../src/core/ontology/hierarchy_state.ts';
-import { ONTOLOGY_RECONCILE } from '../../src/core/ontology/ontology_state.ts';
+import { registerAllReconciles } from '../../src/core/reconcile/catalog.ts';
 import { POST_RESTORE_PLAN } from '../../src/core/reconcile/post_restore.ts';
-import { PORTAL_DECLARED_ORDER_RECONCILE } from '../../src/core/relations/declared_order_reconcile.ts';
-import { WIPED_FILTER_PROJECTS_RECONCILE } from '../../src/core/section/record/wiped_filter_reconcile.ts';
+import { applyPolicyOf } from '../../src/core/reconcile/registry.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 
@@ -268,13 +269,43 @@ describe('B. database_info.rebuild_user_stats is authored by the pressing admin'
 	});
 });
 
+/**
+ * Operator-applicable definitions (policy 'admin') that need no actor, each with why.
+ * Everything else a non-root operator may apply must refuse an apply without one.
+ */
+const NO_ACTOR_NEEDED: Readonly<Record<string, string>> = {
+	counters_media: 'raises section counters; writes no record',
+	files_info: 'rewrites the files_info index of a media item; no history row, no modified stamp',
+	media_index: 'rebuilds the pub/ marker files; writes no record',
+	rag_index: 'queues vector index events; writes no record',
+	public_tier: 'the publication copy, not the curated record',
+	publication_probe: 'records the last verdict of a host probe; writes no record',
+	ontology_identifiers: 'the system applies it too: applyActorOrSystem names the person or -1',
+	ontology_machine_names:
+		'boot autoApply: the system converts, an operator is named (ontology_reconcile_actor_native M/S)',
+};
+
+const OPERATOR_APPLICABLE = (await registerAllReconciles()).filter(
+	(definition) => applyPolicyOf(definition) === 'admin',
+);
+const OPERATOR_WRITERS = OPERATOR_APPLICABLE.filter(
+	(definition) => NO_ACTOR_NEEDED[definition.name] === undefined,
+);
+
 describe('C. an operator-only writing reconcile refuses an apply with no actor', () => {
-	for (const definition of [
-		HIERARCHY_RECONCILE,
-		ONTOLOGY_RECONCILE,
-		WIPED_FILTER_PROJECTS_RECONCILE,
-		PORTAL_DECLARED_ORDER_RECONCILE,
-	]) {
+	test('the writers are derived: every operator-applicable definition is one, or is named', () => {
+		const names = OPERATOR_APPLICABLE.map((definition) => definition.name);
+		expect(OPERATOR_WRITERS.map((definition) => definition.name).sort()).toEqual([
+			'hierarchy',
+			'observer_mirrors',
+			'ontology',
+			'portal_declared_order',
+			'wiped_filter_projects',
+		]);
+		expect(Object.keys(NO_ACTOR_NEEDED).filter((name) => !names.includes(name))).toEqual([]);
+	});
+
+	for (const definition of OPERATOR_WRITERS) {
 		test(`${definition.name}: apply without actorUserId → internal.invariant`, async () => {
 			// An unresolvable scope: a refusal that came AFTER the work would still be a
 			// write as the superuser — the refusal must come first, so no row is read.
@@ -330,6 +361,20 @@ function passesSuperuserArgument(line: string): boolean {
 	return false;
 }
 
+/** Module constants of a file equal to the superuser id, whatever they are called. */
+function superuserAliases(text: string): string[] {
+	const declared = /^(?:export )?const (\w+)(?:: \w+)? = (?:-1|SUPERUSER_ID);/gm;
+	return [...text.matchAll(declared)].map((match) => match[1] as string);
+}
+
+/**
+ * Whether a line hands one of `names` on as a WHOLE value: a call argument in any
+ * position (alone on its line included) or a property. A comparison is neither.
+ */
+function handsOn(line: string, names: readonly string[]): boolean {
+	return names.some((name) => new RegExp(`(?:^|[(,:]\\s*)${name}\\s*(?:[,)}]|$)`).test(line));
+}
+
 /**
  * Exact exemptions: `file` + the trimmed line. Each must still match (shrink-only).
  * make_backup's `userId: -1` stamps a backup FILE NAME (backupFileName), it writes
@@ -352,6 +397,11 @@ const EXEMPT: readonly { file: string; line: string; reason: string }[] = [
 		line: '{ actor: SUPERUSER_ID },',
 		reason:
 			'the package IMPORT rewrite (persistImportedUnit) — the import door, no reconcile apply',
+	},
+	{
+		file: 'src/core/media/rich_text_image_reconcile.ts',
+		line: 'userId: RECONCILE_USER_ID,',
+		reason: 'applyRootOnly: the superuser is the only principal that may apply it',
 	},
 	{
 		file: 'src/core/relations/declared_order_reconcile.ts',
@@ -384,6 +434,7 @@ const APPLY_HELPERS: readonly string[] = [
 const ACTORLESS_REBUILD = /\brebuildOntology\(\s*\w+\s*(?:\)|,\s*(?:-1|SUPERUSER_ID)\b)/;
 
 function actorLines(file: string, text: string): { file: string; line: string }[] {
+	const aliases = superuserAliases(text);
 	return text
 		.split('\n')
 		.map((line) => line.trim())
@@ -391,6 +442,7 @@ function actorLines(file: string, text: string): { file: string; line: string }[
 		.filter(
 			(line) =>
 				ACTOR_PATTERNS.some((pattern) => pattern.test(line)) ||
+				handsOn(line, aliases) ||
 				passesSuperuserArgument(line) ||
 				ACTORLESS_REBUILD.test(line),
 		)
@@ -484,6 +536,22 @@ describe('D. census — no human-pressed maintenance door names the superuser as
 		for (const callee of Object.keys(OFFSET_CALLEES)) {
 			expect(sources.some((text) => new RegExp(`function ${callee}\\(`).test(text))).toBe(true);
 		}
+	});
+
+	test('the alias matcher: a constant equal to -1 is an actor in any argument position, compared it is not', () => {
+		const planted =
+			'const SYSTEM_USER_ID = -1;\nconst LIMIT = 10;\nexport const ROOT: number = SUPERUSER_ID;';
+		const aliases = superuserAliases(planted);
+		expect(aliases).toEqual(['SYSTEM_USER_ID', 'ROOT']);
+		for (const line of [
+			'SYSTEM_USER_ID,',
+			'await run(tipo, ROOT, now);',
+			'userId: ROOT,',
+			'f(ROOT)',
+		])
+			expect(handsOn(line, aliases), line).toBe(true);
+		for (const line of ['if (userId === ROOT) return;', 'f(LIMIT, NOT_ROOT)', 'ROOT !== id'])
+			expect(handsOn(line, aliases), line).toBe(false);
 	});
 
 	test('every exemption still matches (shrink-only)', () => {
@@ -640,6 +708,7 @@ describe('E. census — every caller of an actor-requiring reconcile names the a
 	test('the census sees the operator-only definitions (non-vacuous)', () => {
 		expect(definitions.map((definition) => definition.name).sort()).toEqual([
 			'hierarchy',
+			'observer_mirrors',
 			'ontology',
 			'portal_declared_order',
 			'wiped_filter_projects',
@@ -695,12 +764,7 @@ describe('E. census — every caller of an actor-requiring reconcile names the a
 	});
 
 	test("the exemptions' own invariants hold", () => {
-		for (const definition of [
-			HIERARCHY_RECONCILE,
-			ONTOLOGY_RECONCILE,
-			WIPED_FILTER_PROJECTS_RECONCILE,
-			PORTAL_DECLARED_ORDER_RECONCILE,
-		]) {
+		for (const definition of OPERATOR_WRITERS) {
 			expect(definition.autoApply).toBeUndefined();
 		}
 		for (const { name } of definitions) {

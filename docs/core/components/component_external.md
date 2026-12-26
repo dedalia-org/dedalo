@@ -48,10 +48,11 @@
       `DEDALO_EXTERNAL_ALLOWED_HOSTS` line in the install's environment, every
       request is refused and each component reports `misconfigured`. Turning it
       on is an operator action.
-    - **server-side external SEARCH is not implemented.** The component's
-      `search` face throws deliberately: there is no SQL surface to search, so
-      it must go through the service adapter's search request, which is not
-      built yet.
+    - **the component has no SQL search.** Its `search` face throws
+      deliberately: the values are not in the database. A search of the service
+      itself (what the autocomplete does) goes through
+      `dd_external_api::search`: see
+      [Searching a service](../system/external_services.md#searching-a-service).
 
 ## Definition
 
@@ -164,9 +165,27 @@ extra `source_status` object naming what happened:
 ```
 
 `state` is one of `stale`, `unavailable`, `timeout`, `not_found`,
-`circuit_open`, `disabled`, `misconfigured` (a clean success emits no field at
-all), and `label_key` is a key into the UI label catalog — the client
-localizes it. There is deliberately **no silent blank**: an empty external
+`circuit_open`, `disabled`, `misconfigured`, or `ok` when the service answered well but
+some values were left out (a clean success emits no field at all), and `label_key` is a key into the UI label catalog — the client
+localizes it.
+
+Values left out are counted, in any state: `dropped_over_count` (more values than
+`DEDALO_EXTERNAL_MAX_ENTRIES`), `dropped_over_length` (a value longer than
+`DEDALO_EXTERNAL_MAX_ENTRY_CHARS`, left out whole) and `dropped_unrenderable` (a value
+that is not text, mapped without a `format` that can write it). With `state: "ok"` they
+are the message, and the values that did arrive are real:
+
+```json
+"source_status": {
+    "service"           : "zenon",
+    "state"             : "ok",
+    "label_key"         : "external_source_truncated",
+    "retryable"         : false,
+    "dropped_over_count": 12
+}
+```
+
+There is deliberately **no silent blank**: an empty external
 field always says why it is empty.
 
 **Saving:** there is nothing to save. The component has no edit input and no
@@ -338,9 +357,10 @@ all external components in that section:
   server will call it. It may carry no query string and no fragment (the
   adapter builds the query; a key pasted into the URL is a credential in
   cataloguing data): a URL with `?…` or `#…` refuses the whole binding.
-- `api_url_search` *(optional)* — the service's search endpoint, when it has
-  one. Server-side external search is not implemented yet (see the status note
-  above), so nothing in the engine calls it today.
+- `api_url_search` — the service's search endpoint. **Required to search the
+  service** from an autocomplete: without it the record fields still show their
+  values, but every search is refused as misconfigured. Leave it out only when
+  nobody searches the service from Dédalo.
 - `ui_base_url` *(optional)* — the human-facing record page, opened by the
   **browser**; it must be an `http`/`https` address.
 - `response_map` — maps remote response keys to local roles. The entry with

@@ -349,6 +349,8 @@ function fakeStore(): { store: RagStore; calls: StoreCalls } {
 		},
 		deleteRecord: async () => {},
 		listSectionIds: async () => [],
+		listIndexedTextIds: async () => [],
+		setRecordEmpty: async () => {},
 	};
 	return { store, calls };
 }
@@ -453,7 +455,7 @@ function imageIndexer(vectors: number[][], store: RagStore) {
 			height: 600,
 			bytesHash: `hash:${componentTipo}`,
 		}),
-		contextSummary: async () => ({ text: 'typology: Amphora', contributors: [] }),
+		contextSummary: async () => ({ text: 'typology: Amphora', contributors: [], dependsOn: [] }),
 		maxPx: 512,
 		egressPolicy: CLOSED_EGRESS_POLICY,
 	};
@@ -925,6 +927,30 @@ describe('RCY-086 — the RETRIEVAL layer bounds the query for every caller (the
 			}
 		});
 	}
+
+	test('a query carrying a NUL is refused as the request it is, before any work (RDA-219)', async () => {
+		const query = 'amphora\u0000';
+		const embed = spyOn(embeddingModule, 'getEmbeddingProvider');
+		try {
+			for (const call of [
+				() => semanticSearch(SUPERUSER, query, 5),
+				() => retrievePassages(SUPERUSER, query, 5),
+				() =>
+					new ObjectRetrieval(stubMultimodal([[0.1, 0.2, 0.3]])).searchByTextImage(
+						SUPERUSER,
+						query,
+						{},
+					),
+			]) {
+				const outcome = await outcomeOf(call());
+				if (outcome.ok) throw new Error('a query with a NUL returned a result');
+				expect((outcome.error as InstanceType<typeof DedaloError>).code).toBe('request.invalid');
+			}
+			expect(embed).not.toHaveBeenCalled();
+		} finally {
+			embed.mockRestore();
+		}
+	});
 
 	test('searchByTextImage: refused before the image encoder is asked', async () => {
 		let asked = 0;

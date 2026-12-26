@@ -10,8 +10,6 @@
  * `compareCtx()` a source-mode run. Instance `demo`, domain `example.org` (RFC 2606).
  */
 import { basename, dirname } from 'node:path';
-import type { AgentLayout } from '../../src/provision/layout';
-import { NO_EQUIVALENCES } from '../../src/provision/selinux';
 import type { DraftDeclaration } from '../../src/provision/init/draft';
 import type {
   CompareCtx,
@@ -24,6 +22,8 @@ import type {
   Vhost,
   WorkUnit,
 } from '../../src/provision/init/types';
+import type { AgentLayout } from '../../src/provision/layout';
+import { NO_EQUIVALENCES } from '../../src/provision/selinux';
 
 export const INSTANCE = 'demo';
 export const DOMAIN = 'example.org';
@@ -233,6 +233,7 @@ export function debianHost(): HostFacts {
       foreignMaps: [],
       installerMaps: [],
       vhosts: [vhost()],
+      otherSites: [],
     },
     fpm: [debianFpm()],
     ports: [22, 80, 443, 3306],
@@ -349,13 +350,11 @@ const dir = (uid = 0, mode = 0o755): PathFacts => ({ type: 'dir', uid, gid: uid,
 /** The second pass on a fresh host: the home is the site user's 0700 home, nothing of ours exists. */
 export function declaredFresh(overrides: Partial<DeclaredFacts> = {}): DeclaredFacts {
   return {
-    paths: new Map([
-      ['/', dir()],
-      ['/home', dir()],
-    ]),
+    paths: new Map(), // a write path that is there; never a parent of the home (observe.ts declaredWritePaths)
     ancestorProblems: new Map(),
     agentTreeDigest: null,
     agentTreeStrangers: [],
+    agentTreeUnconfirmed: false,
     bunVersion: null,
     siblings: [],
     stateRoot: 'absent',
@@ -421,6 +420,7 @@ export function args(overrides: Partial<InitArgs> = {}): InitArgs {
     dryRun: false,
     questions: false,
     pairName: INSTANCE,
+    pairNameGiven: false,
     noPair: false,
     abort: false,
     ...overrides,

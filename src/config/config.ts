@@ -43,6 +43,7 @@ import { trimEndChars } from './linear_text.ts';
 import {
 	assertBooleanConfigValues,
 	assertChoiceConfigValues,
+	assertTimerConfigValues,
 	readBool,
 	readJsonArray,
 	readList,
@@ -57,6 +58,7 @@ import {
 	readServerList,
 	readString,
 	readToolRoots,
+	reportConfigValue,
 	requireList,
 	requireMap,
 	requireString,
@@ -354,7 +356,6 @@ export interface MediaBinariesConfig {
 	 * (engine/ghostscript.ts). The hardened policy denies that delegate.
 	 */
 	readonly ghostscript: string;
-	readonly file: string; // libmagic CLI fallback for ambiguous MIME sniffs
 	/**
 	 * librsvg's CLI (DEDALO_RSVG_CONVERT_PATH) — the ONLY SVG rasterizer in the
 	 * engine. ImageMagick cannot be used for this: the hardened policy disables
@@ -378,8 +379,6 @@ export interface MediaUploadConfig {
 	 * no such ini, so it is an explicit setting (DEDALO_UPLOAD_MAX_SIZE_BYTES).
 	 */
 	readonly maxSizeBytes: number;
-	/** Session cache expiry in minutes, reported verbatim by get_system_info (DEDALO_SESSION_CACHE_EXPIRE). */
-	readonly sessionCacheExpire: number;
 	/**
 	 * Bytes one user may hold staged at once, in-flight parts included
 	 * (DEDALO_UPLOAD_STAGING_QUOTA_BYTES, RCY-115); 0 = no quota. Never below
@@ -460,8 +459,6 @@ export interface MediaConfig {
 	};
 	/** Image print DPI (DEDALO_IMAGE_PRINT_DPI). */
 	readonly imagePrintDpi: number;
-	/** Rasterization resolution for the SVG thumb (DEDALO_SVG_THUMB_DPI). */
-	readonly svgThumbDpi: number;
 	/**
 	 * The resource bound every ImageMagick process runs under (DEDALO_MAGICK_LIMIT_*,
 	 * audit MEDIA-01). Spliced as `-limit` argv by `magickResourceLimitArgs()`
@@ -547,6 +544,8 @@ export interface MediaConfig {
 	 */
 	readonly htaccessAddons: readonly string[];
 	readonly binaries: MediaBinariesConfig;
+	/** Pages one ocrmypdf run recognises at once (DEDALO_PDF_OCR_WORKERS). */
+	readonly pdfOcrWorkers: number;
 	readonly upload: MediaUploadConfig;
 }
 
@@ -608,8 +607,6 @@ export interface LangConfig {
 export interface FeaturesConfig {
 	/** Enable component locking while users edit fields (PHP DEDALO_LOCK_COMPONENTS). */
 	readonly lockComponents: boolean;
-	/** Send browser notifications, e.g. current locks (PHP DEDALO_NOTIFICATIONS). */
-	readonly notifications: boolean;
 	/**
 	 * One active session per user (DEDALO_SINGLE_SESSION, default false). When
 	 * true, login evicts the user's OTHER sessions (AUTHZ-04) — a new login
@@ -844,6 +841,9 @@ export interface DiffusionConfig {
 	 */
 	readonly rdfLinkSkipCeiling: number;
 	readonly rdfDocumentRecordCeiling: number;
+	/** Queued + running publication jobs, >= 1: of one user / of everybody (RDA-466, DEDALO_DIFFUSION_ACTIVE_JOBS_*). */
+	readonly activeJobsPerUser: number;
+	readonly activeJobsTotal: number;
 }
 
 export interface DedaloConfig {
@@ -858,9 +858,10 @@ export interface DedaloConfig {
 	 */
 	readonly mediaDir: string;
 	/**
-	 * Ontology tipo of the users section (PHP DEDALO_SECTION_USERS_TIPO, default
-	 * 'dd128'). Holds user records incl. password hashes — the raw-view endpoint
-	 * denies raw reads of it. Config-driven so a reconfigured install stays covered.
+	 * Ontology tipo of the users section: the constant dd128, never configured (its key
+	 * was retired 2026-12-24, owner ruling J-3 — another value took the protections away
+	 * from the accounts, which stay in dd128). Holds user records incl. password hashes:
+	 * the raw-view endpoint denies raw reads of it.
 	 */
 	readonly usersSectionTipo: string;
 	/**
@@ -1018,7 +1019,6 @@ function buildMediaConfig(): MediaConfig {
 			subtitlesExtension: readString('DEDALO_AV_SUBTITLES_EXTENSION'),
 		}),
 		imagePrintDpi: readNumber('DEDALO_IMAGE_PRINT_DPI'),
-		svgThumbDpi: readNumber('DEDALO_SVG_THUMB_DPI'),
 		magickLimits: Object.freeze({
 			memory: readString('DEDALO_MAGICK_LIMIT_MEMORY'),
 			map: readString('DEDALO_MAGICK_LIMIT_MAP'),
@@ -1066,15 +1066,14 @@ function buildMediaConfig(): MediaConfig {
 			ocrmypdf: readString('PDF_OCR_ENGINE'),
 			tesseract: readString('DEDALO_TESSERACT_PATH'),
 			ghostscript: readString('DEDALO_GS_PATH'),
-			file: readString('DEDALO_FILE_BIN_PATH'),
 			rsvgConvert: readString('DEDALO_RSVG_CONVERT_PATH'),
 		}),
+		pdfOcrWorkers: Math.trunc(readNumber('DEDALO_PDF_OCR_WORKERS')),
 		upload: Object.freeze({
 			chunkFilesMb: readNumber('DEDALO_UPLOAD_SERVICE_CHUNK_FILES'),
 			maxConcurrent: readNumber('DEDALO_UPLOAD_SERVICE_MAX_CONCURRENT'),
 			tmpSubdir: readString('DEDALO_UPLOAD_TMP_SUBDIR'),
 			maxSizeBytes: readNumber('DEDALO_UPLOAD_MAX_SIZE_BYTES'),
-			sessionCacheExpire: readNumber('DEDALO_SESSION_CACHE_EXPIRE'),
 			stagingQuotaBytes: readNumber('DEDALO_UPLOAD_STAGING_QUOTA_BYTES'),
 			stagingMaxTransfers: readNumber('DEDALO_UPLOAD_STAGING_MAX_TRANSFERS'),
 			stagingMaxEntries: readNumber('DEDALO_UPLOAD_STAGING_MAX_ENTRIES'),
@@ -1097,6 +1096,7 @@ if (retiredKeyRefusal !== null) throw new Error(retiredKeyRefusal);
 // and off in another. Any other spelling refuses the boot, naming the key.
 assertBooleanConfigValues();
 assertChoiceConfigValues();
+assertTimerConfigValues();
 
 /**
  * Build the config once at import time and freeze it. A boot failure here is a
@@ -1105,35 +1105,49 @@ assertChoiceConfigValues();
  * sentinels so `config` stays importable — and the server refuses to start there
  * anyway, with its own exit code.
  */
+/** A group's lg-* codes, or null when the entry is no group of at least two. */
+function langGroupOf(group: unknown): readonly string[] | null {
+	if (!Array.isArray(group)) return null;
+	const codes = group.filter(
+		(code): code is string => typeof code === 'string' && code.startsWith('lg-'),
+	);
+	return codes.length > 1 ? Object.freeze(codes) : null;
+}
+
+/** What {@link langGroupOf} left out of the declared groups, one sentence per entry. */
+function droppedLangGroups(declared: readonly unknown[]): string[] {
+	return declared.flatMap((group, index) => {
+		const kept = langGroupOf(group);
+		if (kept === null) {
+			return [`entry ${index + 1} was DROPPED: it is not a list of two or more lg-* codes.`];
+		}
+		const lost = (group as readonly unknown[]).length - kept.length;
+		return lost === 0 ? [] : [`entry ${index + 1} lost ${lost} value(s) that are not lg-* codes.`];
+	});
+}
+
 /**
  * Parse DEDALO_LANG_EQUIVALENCES: a JSON array of arrays of lg-* codes, e.g.
  * [["lg-cat","lg-vlca"]]. Groups keep their declared order (first member = the
- * canonical translation source); singleton or malformed groups are dropped, and
- * an unparseable value logs and yields no equivalences at all.
+ * canonical translation source); a singleton or malformed group is dropped and
+ * an unparseable value yields no equivalences at all, each with a line in the log.
  */
 function parseLangEquivalences(configured: string | undefined): readonly (readonly string[])[] {
 	if (configured === undefined || configured.trim() === '') return Object.freeze([]);
 	try {
 		const parsed: unknown = JSON.parse(configured.trim());
 		if (Array.isArray(parsed)) {
-			return Object.freeze(
-				parsed
-					.filter((group): group is unknown[] => Array.isArray(group))
-					.map((group) =>
-						Object.freeze(
-							group.filter(
-								(code): code is string => typeof code === 'string' && code.startsWith('lg-'),
-							),
-						),
-					)
-					.filter((group) => group.length > 1),
-			);
+			for (const problem of droppedLangGroups(parsed)) {
+				reportConfigValue('DEDALO_LANG_EQUIVALENCES', problem);
+			}
+			return Object.freeze(parsed.map(langGroupOf).filter((group) => group !== null));
 		}
 	} catch {
-		/* fall through to the loud refusal */
+		// swallow:probe the line below says it
 	}
-	console.error(
-		'[config] DEDALO_LANG_EQUIVALENCES must be a JSON array of arrays of lg-* codes — ignoring the value.',
+	reportConfigValue(
+		'DEDALO_LANG_EQUIVALENCES',
+		'must be a JSON array of arrays of lg-* codes — ignoring the value.',
 	);
 	return Object.freeze([]);
 }
@@ -1290,6 +1304,8 @@ warnRetiredOntologyServerCode(
 	readEnv('ONTOLOGY_SERVER_CODE'),
 );
 
+const USERS_SECTION_TIPO = 'dd128';
+
 export const config: DedaloConfig = Object.freeze({
 	entity: requireString('ENTITY'),
 	mainSection: readString('MAIN_SECTION'),
@@ -1300,7 +1316,7 @@ export const config: DedaloConfig = Object.freeze({
 		zoom: readNumber('DEDALO_GEO_DEFAULT_ZOOM'),
 	}),
 	timezone: readString('DEDALO_TIMEZONE'),
-	usersSectionTipo: readString('DEDALO_SECTION_USERS_TIPO'),
+	usersSectionTipo: USERS_SECTION_TIPO,
 	db: Object.freeze({
 		database: requireString('DB_NAME'),
 		host: requireString('DB_HOST'),
@@ -1354,7 +1370,6 @@ export const config: DedaloConfig = Object.freeze({
 	}),
 	features: Object.freeze({
 		lockComponents: readString('DEDALO_LOCK_COMPONENTS') === 'true',
-		notifications: readString('DEDALO_NOTIFICATIONS') === 'true',
 		singleSession: readString('DEDALO_SINGLE_SESSION') === 'true',
 		searchClientMaxLimit: Math.max(1, readNumber('DEDALO_SEARCH_CLIENT_MAX_LIMIT')),
 		arExcludeComponents: readList('DEDALO_AR_EXCLUDE_COMPONENTS'),
@@ -1375,6 +1390,8 @@ export const config: DedaloConfig = Object.freeze({
 		publicationApiV2Url: readPublicationApiV2Url('DEDALO_PUBLICATION_API_V2_URL'),
 		rdfLinkSkipCeiling: readNumber('DEDALO_DIFFUSION_RDF_LINK_SKIP_CEILING'),
 		rdfDocumentRecordCeiling: readNumber('DEDALO_DIFFUSION_RDF_DOCUMENT_RECORD_CEILING'),
+		activeJobsPerUser: readNumber('DEDALO_DIFFUSION_ACTIVE_JOBS_PER_USER'),
+		activeJobsTotal: readNumber('DEDALO_DIFFUSION_ACTIVE_JOBS_TOTAL'),
 	}),
 	geoip: Object.freeze({
 		enabled: readBool('DEDALO_GEOIP_ENABLED'),

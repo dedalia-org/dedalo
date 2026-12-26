@@ -561,12 +561,34 @@ describe('detect_repetition / strip_fences', () => {
 	});
 
 	test.each([
-		['<<<Hola mundo>>>', 'Hola mundo'],
-		['「Hola mundo」', 'Hola mundo'],
-		['Here is the translation: Hola mundo', 'Hola mundo'],
-		['Hola mundo', 'Hola mundo'],
-	])('strip_fences(%p)', (raw, expected) => {
-		expect(strip_fences(raw)).toBe(expected);
+		['<<<Hola mundo>>>', 'Hello world', 'Hola mundo'],
+		['<<<Hola mundo', 'Hello world', 'Hola mundo'],
+		['「Hola mundo」', 'Hello world', 'Hola mundo'],
+		['Hola mundo」', 'Hello world', 'Hola mundo'],
+		['Here is the translation: Hola mundo', 'Hello world', 'Hola mundo'],
+		['Translation: 「Hola mundo」', 'Hello world', 'Hola mundo'],
+		['Translation: Vista a las 10.30', 'View at 10:30', 'Vista a las 10.30'],
+		['Translation: Author: Ann', 'Autora: Ann', 'Author: Ann'],
+		['「He said 「yes」 to 「A」」', '「はい」と「A」', 'He said 「yes」 to 「A」'],
+		['Hola mundo', 'Hello world', 'Hola mundo'],
+	])('strip_fences(%p) of %p', (raw, source, expected) => {
+		expect(strip_fences(raw, source)).toBe(expected);
+	});
+
+	test.each([
+		['Traducción: María Pérez', 'Translation: María Pérez'],
+		['Translation: John Smith, 1950.', 'Traducción: John Smith, 1950.'],
+		['Traducción: Nota: x', 'Translation: Note: x'],
+		['「A」と「B」', '「A」 and 「B」'],
+		['《罗马》与《希腊》', '《Rome》 and 《Greece》'],
+		['《罗马》是一本书。', '《Rome》 is a book.'],
+		['书名是《罗马》', '《Rome》 is its title'],
+		['「羅生門」', '「Rashomon」'],
+		['A y 「B」', '「B」 and A'],
+		['<<<A>>> y B', '<<<A>>> and B'],
+	])('the record’s own label, quotes or fences stay: %p (RDA-1374)', async (source, faithful) => {
+		const block = { text: source, placeholders: [], restore_map: {}, sep: '' };
+		expect((await process_block(async () => faithful, block)).text).toBe(faithful);
 	});
 });
 
@@ -1115,6 +1137,39 @@ describe('browser_models.js — the one code copy of the register.json model cat
 		const engines = register.misc[column]?.[0]?.value.translator_engine?.value ?? [];
 		const browser = engines.find((engine) => engine.name === 'browser_transformer');
 		expect(browser?.models).toEqual(structuredClone([...BROWSER_MODELS]));
+	});
+
+	test('every model names its languages: codes a Dédalo language has, and the interface ones among them (RDA-1228)', () => {
+		const rows = JSON.parse(
+			readFileSync(
+				resolve(import.meta.dir, '../../client/dedalo/core/common/js/lang.json'),
+				'utf8',
+			),
+		) as { locale: string }[];
+		const emitted = new Set(rows.map((row) => row.locale.split('-')[0]));
+		const listed = BROWSER_MODELS.filter((model) => model.langs !== 'pairs');
+		expect(listed.length).toBe(4);
+		for (const model of listed) {
+			const langs = model.langs as string[];
+			expect(Array.isArray(langs), model.name).toBe(true);
+			expect(langs.filter((code) => !emitted.has(code))).toEqual([]);
+			for (const code of [
+				'en',
+				'es',
+				'fr',
+				'it',
+				'pt',
+				'ca',
+				'de',
+				'ne',
+				'ar',
+				'el',
+				'eu',
+				'zh',
+				'ja',
+			])
+				expect(langs, model.name).toContain(code);
+		}
 	});
 
 	test('offered_by_default is a STRICT boolean: absent or true offers, anything else does not', () => {

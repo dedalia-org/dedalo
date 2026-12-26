@@ -62,6 +62,7 @@
 	import {common, declared_properties_of} from '../../../common/js/common.js'
 	import {ui} from '../../../common/js/ui.js'
 	import {response_data} from '../../../common/js/api_error.js'
+	import {error_lines} from '../../../common/js/render_api_error.js'
 
 
 
@@ -83,7 +84,8 @@ export const widget_common = function(){
 *   destroy  — unsubscribes all event tokens in this.events_tokens, optionally
 *              removes the DOM node, and marks status as 'destroyed'.
 *   refresh  — tears down per-render dependencies, re-calls build() then render().
-*   render   — dispatches to this.edit() or this.list() based on this.mode.
+*   render   — dispatches to this.edit() or this.list() based on this.mode, unless
+*              the widget's value was never read (render_read_state, below).
 *
 * Concrete widget constructors (calculation, state, etc.) assign widget_common
 * methods onto their own prototypes in the same way, so every widget in the
@@ -93,7 +95,28 @@ export const widget_common = function(){
 	// lifecycle
 	widget_common.prototype.destroy	= common.prototype.destroy
 	widget_common.prototype.refresh	= common.prototype.refresh
-	widget_common.prototype.render	= common.prototype.render
+
+	/**
+	* RENDER
+	* common.render, except that a widget whose value was never read shows THAT and
+	* not its own content: an empty value painted as a real state said "no areas
+	* denied" or "data format is updated", with a live Save beside it (RDA-1119,
+	* RDA-1181, RDA-1269). A widget that draws one of these states itself names it in
+	* its prototype's `own_read_states` ('pending' | 'failed').
+	* @param {Object} [options] - see common.prototype.render
+	* @returns {Promise<HTMLElement>}
+	*/
+	widget_common.prototype.render = function(options={}) {
+
+		const read_state = read_state_of(this)
+		if (read_state===null || this.own_read_states?.includes(read_state)) {
+			return common.prototype.render.call(this, options)
+		}
+		// common.render calls the method its render_mode names
+		this.render_read_state = render_read_state
+
+		return common.prototype.render.call(this, {...options, render_mode : 'render_read_state'})
+	}//end render
 
 
 
@@ -304,10 +327,129 @@ widget_common.prototype.build = async function(autoload=false) {
 
 
 /**
+* READ_STATE_OF
+* Whether the widget's value is one the server gave.
+* @param {Object} self - widget instance
+* @returns {string|null} 'failed' (the last read failed and nothing is held),
+*   'pending' (not read yet), or null: draw the content.
+*/
+const read_state_of = function(self) {
+
+	// a value held (read, or inlined by the server) is drawn; a widget that reads
+	// nothing has nothing to wait for
+	if (typeof self.get_value!=='function' || (self.value!==null && self.value!==undefined)) {
+		return null
+	}
+	if (self.read_error) {
+		return 'failed'
+	}
+
+	// 'loaded' with no value: the server answered, and that is its answer
+	return self._load_state==='loaded' ? null : 'pending'
+}//end read_state_of
+
+
+
+/**
+* RENDER_READ_STATE
+* The body of a widget with no value: empty while the read is pending (load adds
+* its spinner there); the error and a Retry when it failed. Never a control of the
+* widget. Same nodes as every widget's own list(): wrapper > content_data.
+* @param {Object} options - {render_level}
+* @returns {Promise<HTMLElement>}
+*/
+const render_read_state = async function(options) {
+
+	const self = this
+
+	const content_data = ui.create_dom_element({
+		element_type	: 'div',
+		class_name		: 'content_data'
+	})
+	if (read_state_of(self)==='failed') {
+		content_data.appendChild( render_read_failure(self) )
+	}
+	if (options?.render_level==='content') {
+		return content_data
+	}
+
+	const wrapper = ui.widget.build_wrapper_edit(self, {
+		content_data : content_data
+	})
+	wrapper.content_data = content_data
+
+
+	return wrapper
+}//end render_read_state
+
+
+
+/**
+* RENDER_READ_FAILURE
+* @param {Object} self - widget instance, with read_error
+* @returns {HTMLElement} the error lines (as text) and the Retry button
+*/
+const render_read_failure = function(self) {
+
+	const node = ui.create_dom_element({
+		element_type	: 'div',
+		class_name		: 'api_response error widget_read_failure'
+	})
+	for (const line of error_lines(self.read_error)) {
+		ui.create_dom_element({
+			element_type	: 'div',
+			text_content	: line,
+			parent			: node
+		})
+	}
+	const button_retry = ui.create_dom_element({
+		element_type	: 'button',
+		class_name		: 'light reload',
+		text_content	: get_label.reload || 'Reload',
+		parent			: node
+	})
+	button_retry.addEventListener('click', (e) => {
+		e.stopPropagation()
+		button_retry.disabled = true
+		self._load_state = null
+		const loader = typeof self.load==='function' ? self.load : widget_common.prototype.load
+		loader.call(self)
+	})
+
+
+	return node
+}//end render_read_failure
+
+
+
+/**
+* READ_VALUE
+* One value read. A widget's get_value answers nothing and leaves its ApiError on
+* `read_error` (area_maintenance.get_value), or throws: both end as `read_error`.
+* @param {Object} self - widget instance
+* @returns {Promise<void>}
+*/
+const read_value = async function(self) {
+
+	try {
+		self.read_error	= null
+		self.value		= await self.get_value()
+	} catch (error) {
+		console.error('[widget load] ' + self.id + ':', error)
+		self.value		= null
+		self.read_error	= error
+	}
+}//end read_value
+
+
+
+/**
 * LOAD
 * Unified lazy data loader for maintenance widgets. Fetches the widget value
 * exactly once (guarded), then repaints the body content by re-rendering at
 * render_level 'content' (common.render swaps node.content_data in place).
+* A failed read is painted as such, with a Retry, and is not 'loaded': the next
+* open reads again.
 *
 * The host (render_area_maintenance) calls this on widget "expose" (open) and,
 * for declared background widgets, at idle priority while still collapsed.
@@ -315,7 +457,8 @@ widget_common.prototype.build = async function(autoload=false) {
 * Widgets that load something other than a get_value payload (e.g. an iframe or
 * JSON editor) override this method.
 *
-* @return {Promise<boolean>} true when loaded / already loaded / not applicable
+* @return {Promise<boolean>} true when loaded / already loaded / not applicable;
+*   false when the read or the repaint failed
 */
 widget_common.prototype.load = async function() {
 
@@ -333,48 +476,65 @@ widget_common.prototype.load = async function() {
 
 	self._load_state = 'loading'
 
-	// loading feedback inside the current content node: after the node the
-	// widget marked `.widget_load_slot` (where the loaded content will land),
-	// else at the end
-		const content_node = self.node ? self.node.content_data : null
-		let spinner = null
-		if (content_node) {
-			spinner = ui.create_dom_element({
-				element_type	: 'div',
-				class_name		: 'spinner medium widget_load_spinner'
-			})
-			const slot = content_node.querySelector('.widget_load_slot')
-			if (slot) {
-				slot.after(spinner)
-			} else {
-				content_node.appendChild(spinner)
-			}
-		}
+	const spinner = add_load_spinner(self)
+
+	await read_value(self)
+
+	const loaded = !self.read_error
+	self._load_state = loaded ? 'loaded' : null // null: read again on the next open
 
 	try {
 
-		self.error = null
-		self.value = await self.get_value()
-
 		// repaint content (spinner lives in the old content node, replaced here)
 		if (self.node) {
+			// a second load (Retry, reopen) repaints a node already rendered at this level
+			if (self.status==='rendered') {
+				self.status = 'built'
+			}
 			await self.render({ render_level : 'content' })
 		}
 
-		self._load_state = 'loaded'
-
 	} catch (error) {
-		self.error = error
-		self._load_state = null // allow retry on next open
-		if (spinner) {
-			spinner.remove()
-		}
+		self._load_state	= null
+		self.status			= 'built' // a throw leaves it 'rendering': the next render would wait for ever
+		spinner?.remove()
 		console.error('[widget load] ' + self.id + ':', error)
+		return false
 	}
 
 
-	return true
+	return loaded
 }//end load
+
+
+
+/**
+* ADD_LOAD_SPINNER
+* Loading feedback inside the current content node: after the node the widget
+* marked `.widget_load_slot` (where the loaded content will land), else at the end.
+* @param {Object} self - widget instance
+* @returns {HTMLElement|null}
+*/
+const add_load_spinner = function(self) {
+
+	const content_node = self.node ? self.node.content_data : null
+	if (!content_node) {
+		return null
+	}
+	const spinner = ui.create_dom_element({
+		element_type	: 'div',
+		class_name		: 'spinner medium widget_load_spinner'
+	})
+	const slot = content_node.querySelector('.widget_load_slot')
+	if (slot) {
+		slot.after(spinner)
+	} else {
+		content_node.appendChild(spinner)
+	}
+
+
+	return spinner
+}//end add_load_spinner
 
 
 

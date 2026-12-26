@@ -163,7 +163,11 @@ function abortableSleep(delayMs: number, signal: AbortSignal | undefined): Promi
  */
 const UNSTORABLE_TEXT_STATES: ReadonlySet<string> = new Set(['22021', '22P05']);
 
-function unstorableTextFailure(error: unknown, lane: 'pooled' | 'transaction'): DedaloError | null {
+/** Exported for the reserved lane (tx_runtime.ts), which types nothing else (RDA-628). */
+export function unstorableTextFailure(
+	error: unknown,
+	lane: 'pooled' | 'transaction' | 'reserved',
+): DedaloError | null {
 	const state = sqlStateOf(error);
 	if (state === undefined || !UNSTORABLE_TEXT_STATES.has(state)) return null;
 	return new DedaloError('request.invalid_data', {

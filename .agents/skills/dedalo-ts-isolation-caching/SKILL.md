@@ -70,7 +70,7 @@ A cache is invalidation-wired **by construction** — the module cannot forget t
 - **What breaks without it:** you edit a record / ontology node, but reads keep returning the pre-edit value until the process restarts.
 - A cache that is BOTH ontology- and data-derived (e.g. datalist option lists — shape from ontology, values from target records) is made with `createOntologyCache` and *additionally* wires its own `registerSectionDataListener` (pattern: `relations/datalist.ts`).
 - Keep exporting your named `clearXxxCache` too — deliberate redundancy; it's the module's public invalidation API. Double-clearing a Map is free.
-- Invalidation is COMPLETE in-process because this engine is the sole writer: every ontology/registry/record write flows through the two channels. Only an out-of-band DB write (manual psql surgery) needs a server restart (`cache_factory.ts` header, "SINGLE-WRITER SEMANTICS").
+- Every ontology/registry/record write flows through the two channels, and each also reaches the OTHER processes of the database (stand-alone MCP server, runner, commands) over the cache channel (`src/core/db/cache_channel.ts`, LISTEN/NOTIFY; canon `engineering/REQUEST_ISOLATION.md` "Several processes, one database"). A direct `registerSectionDataListener` passes its whole clear as `reset` unless the hub clears that cache too. Only an out-of-band DB write (manual psql surgery) needs a server restart.
 
 ---
 

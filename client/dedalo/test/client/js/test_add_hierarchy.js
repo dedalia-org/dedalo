@@ -91,7 +91,7 @@ import {data_manager} from '../../../core/common/js/data_manager.js'
 		input.value = text
 		input.dispatchEvent(new Event('input'))
 	}
-	const mouseup = (node) => node.dispatchEvent(new MouseEvent('mouseup'))
+	const press = (node) => node.click()
 	const tick_once = () => new Promise(resolve => setTimeout(resolve, 0))
 
 
@@ -129,6 +129,48 @@ describe('ADD_HIERARCHY WIDGET', function() {
 			return answer
 		}
 	}
+
+
+	it('names the hierarchies the profile of root may write, and says nothing when there is no list (RDA-929)', async function() {
+
+		for (const nothing of [undefined, null, {profile : {section_tipo : 'dd234', section_id : 2, label : 'User'}, users : 3, hierarchies : []}]) {
+			const host = await mount_widget({...build_value(), root_profile_grants : nothing})
+			hosts.push(host)
+			assert.isNull(host.querySelector('.root_profile_grants'), 'not read, or nothing given: no block')
+		}
+
+		const host = await mount_widget({
+			...build_value(),
+			root_profile_grants : {
+				profile		: {section_tipo : 'dd234', section_id : 2, label : '<b>U$&r</b>'},
+				users		: 7,
+				hierarchies	: [
+					{tld : 'es', label : 'Spain', section_tipos : ['es1', 'es2']},
+					{tld : 'fr', label : null, section_tipos : ['fr1']}
+				]
+			}
+		})
+		hosts.push(host)
+		const node = host.querySelector('.root_profile_grants')
+		const text = node.querySelector('.dd_note').textContent
+		assert.include(text, '<b>U$&r</b>', 'the stored name, as text')
+		assert.include(text, '7')
+		assert.notInclude(text, '${', 'both facts are filled in')
+		const rows = [...node.querySelectorAll('li')].map(el => el.textContent)
+		assert.deepEqual(rows, ['Spain [es]: es1, es2', 'fr [fr]: fr1'])
+
+		const native_open = window.open
+		const opened = []
+		window.open = (url) => { opened.push(String(url)); return null }
+		try {
+			node.querySelector('.button_open_profile').click()
+		} finally {
+			window.open = native_open
+		}
+		assert.include(opened[0], 'tipo=dd234')
+		assert.include(opened[0], 'id=2')
+	})
+
 
 
 	it('renders one checkbox per importable hierarchy, grouped by typology; installed rows are marked, not ticked', async function() {
@@ -221,7 +263,7 @@ describe('ADD_HIERARCHY WIDGET', function() {
 		assert.isFalse(checkbox_of(host, 'material').checked, 'the installed dependency stays as it is')
 		assert.isTrue(row_of(host, 'material').querySelector('.recommended_declined').hidden, 'no "not installed" warning on an installed row')
 
-		mouseup(host.querySelector('.import_hierarchies_button'))
+		press(host.querySelector('.import_hierarchies_button'))
 		await tick_once()
 		assert.isNull(reimport_dialog(), 'no re-import warning: nothing installed was ticked')
 		assert.strictEqual(captured.length, 1, 'one request: the new thesaurus only')
@@ -238,7 +280,7 @@ describe('ADD_HIERARCHY WIDGET', function() {
 
 		tick(host, 'fr')
 		tick(host, 'technique') // + material, through its declaration
-		mouseup(host.querySelector('.import_hierarchies_button'))
+		press(host.querySelector('.import_hierarchies_button'))
 		await tick_once()
 
 		assert.strictEqual(captured.length, 1, 'one request')
@@ -270,7 +312,7 @@ describe('ADD_HIERARCHY WIDGET', function() {
 		fake_request({ok : true, data : true, msg : 'imported', errors : [], warnings : [warning]})
 
 		tick(host, 'fr')
-		mouseup(host.querySelector('.import_hierarchies_button'))
+		press(host.querySelector('.import_hierarchies_button'))
 		await tick_once()
 
 		const status = host.querySelector('.msg')
@@ -293,7 +335,7 @@ describe('ADD_HIERARCHY WIDGET', function() {
 		fake_request({ok : true, data : false, errors : ['fr: data file missing']})
 
 		tick(host, 'fr')
-		mouseup(host.querySelector('.import_hierarchies_button'))
+		press(host.querySelector('.import_hierarchies_button'))
 		await tick_once()
 
 		const status = host.querySelector('.msg')
@@ -324,7 +366,7 @@ describe('ADD_HIERARCHY WIDGET', function() {
 
 		tick(host, 'es')
 		tick(host, 'fr')
-		mouseup(host.querySelector('.import_hierarchies_button'))
+		press(host.querySelector('.import_hierarchies_button'))
 		await tick_once()
 
 		// the destructive dialog names the installed TLD only; accept locked until acknowledged
@@ -365,7 +407,7 @@ describe('ADD_HIERARCHY WIDGET', function() {
 		fake_request({ok : true, data : true, msg : 'done', errors : []})
 
 		tick(host, 'es')
-		mouseup(host.querySelector('.import_hierarchies_button'))
+		press(host.querySelector('.import_hierarchies_button'))
 		await tick_once()
 
 		const dialog = reimport_dialog()
@@ -395,7 +437,7 @@ describe('ADD_HIERARCHY WIDGET', function() {
 
 		tick(host, 'es')
 		tick(host, 'fr')
-		mouseup(host.querySelector('.import_hierarchies_button'))
+		press(host.querySelector('.import_hierarchies_button'))
 		await tick_once()
 
 		const dialog = reimport_dialog()
@@ -414,6 +456,62 @@ describe('ADD_HIERARCHY WIDGET', function() {
 	})
 
 
+	it('a re-import with warnings keeps them when the plain import that follows answers (RDA-1068)', async function() {
+
+		const host = await mount_widget()
+		hosts.push(host)
+		// a warning is not an error: the re-import succeeded, so the import follows it
+		data_manager.request = async (options) => options.body.source.action==='reset_hierarchies'
+			? {ok : true, data : true, msg : 'done', errors : [], warnings : ['zz review the parent of ES']}
+			: {ok : true, data : true, msg : 'zz import done', errors : []}
+
+		tick(host, 'es')
+		tick(host, 'fr')
+		press(host.querySelector('.import_hierarchies_button'))
+		await tick_once()
+		const dialog = reimport_dialog()
+		dialog.ack.checked = true
+		dialog.ack.dispatchEvent(new Event('change'))
+		dialog.accept.click()
+		await tick_once()
+		await tick_once()
+
+		const said = host.querySelector('.hierarchy_import_warning')
+		assert.include(document.body.textContent, 'zz import done', 'the import that follows did run')
+		assert.include(said?.textContent, 'zz review the parent of ES')
+	})
+
+
+	it('Reload reads the value again: what was just imported shows as installed (RDA-1069)', async function() {
+
+		const self = new add_hierarchy()
+		Object.assign(self, {
+			id : 'test_add_hierarchy_reload', model : 'add_hierarchy', type : 'widget', mode : 'list',
+			value : build_value(), status : 'built', events_tokens : [], ar_instances : [], caller : null
+		})
+		const host = document.createElement('div')
+		container.appendChild(host)
+		hosts.push(host)
+		host.appendChild(await self.render({render_level : 'full', render_mode : 'list'}))
+		data_manager.request = async (options) => {
+			if (options.body.action!=='get_widget_value') {
+				return {ok : true, data : true, msg : 'done', errors : []}
+			}
+			const value = build_value()
+			value.installed_hierarchies.push({tld : 'FR'})
+			return {ok : true, data : value}
+		}
+		tick(host, 'fr')
+		press(host.querySelector('.import_hierarchies_button'))
+		await tick_once()
+		press(host.querySelector('.button_refresh'))
+		for (let i = 0; i < 100 && !row_of(host, 'fr').querySelector('.installed_hierarchy'); i++) {
+			await new Promise(resolve => setTimeout(resolve, 20))
+		}
+		assert.ok(row_of(host, 'fr').querySelector('.installed_hierarchy'), 'fr is installed now')
+	})
+
+
 	it('cancelling the re-import warning sends nothing', async function() {
 
 		const host = await mount_widget()
@@ -421,7 +519,7 @@ describe('ADD_HIERARCHY WIDGET', function() {
 		fake_request({ok : true, data : true})
 
 		tick(host, 'es')
-		mouseup(host.querySelector('.import_hierarchies_button'))
+		press(host.querySelector('.import_hierarchies_button'))
 		await tick_once()
 
 		reimport_dialog().cancel.click()
@@ -459,7 +557,7 @@ describe('ADD_HIERARCHY WIDGET', function() {
 		}
 
 		tick(host, 'fr')
-		mouseup(host.querySelector('.import_hierarchies_button'))
+		press(host.querySelector('.import_hierarchies_button'))
 		await tick_once()
 
 		const spinner = host.querySelector('.msg.loading .hierarchy_import_spinner')

@@ -1,5 +1,6 @@
 /**
- * FFMPEG ENCODE PROFILES — the 37 PHP settings files as ONE typed data table.
+ * FFMPEG ENCODE PROFILES — the 37 PHP settings files as ONE typed data table, plus
+ * the 7 combinations PHP never had a file for and the upright and square shapes.
  *
  * PHP `require`s core/media_engine/lib/ffmpeg_settings/<setting_name>.php to
  * inject flat variables ($vb,$s,$g,$vcodec,$progresivo,$gammma,$force,$ar,$ab,
@@ -12,6 +13,14 @@
  * DEDALO_AV_AR_QUALITY ladder (1080/720/576/404/240/audio) are reachable via
  * get_setting_name; the extra files (288/480/1080i/1080p) are ported for
  * fidelity but never selected by the standard ladder.
+ *
+ * THE LADDER IS TOTAL (RDA-080): every ladder quality has a profile for every
+ * standard × aspect a source can resolve to. PHP lacked 4x3 for 1080 and 720, and
+ * for 576 and 404 in ntsc (a 4:3 source at 30 fps got no web version), and 576 ntsc
+ * with no aspect. They take their tier's bitrates and height, with the 4:3 width.
+ * PHP knew only landscape: an upright or square video was squeezed into the 4:3 frame. Its
+ * shapes (1x1, 3x4, 9x16) take their tier's settings with the tier's number as the SHORT
+ * side, so an upright 404 is 404x720 — the 16:9 frame turned.
  *
  * The `gammma` lutyuv string uses the shared coefficients (y=0.97,u=1.01,v=0.98)
  * — the PHP `$gammma` triple-m typo lives only in PHP.
@@ -94,11 +103,13 @@ function videoProfile(
 	};
 }
 
-const PROFILE_LIST: FfmpegProfile[] = [
+const LANDSCAPE_PROFILES: readonly FfmpegProfile[] = [
 	// 1080 (progressive, standard ladder tier)
 	videoProfile('1080_ntsc_16x9', '6656k', '1920x1080', 30, 44100, '160k', 2, '1080'),
+	videoProfile('1080_ntsc_4x3', '6656k', '1440x1080', 30, 44100, '160k', 2, '1080'),
 	videoProfile('1080_ntsc', '6656k', '1920x1080', 30, 44100, '160k', 2, '1080'),
 	videoProfile('1080_pal_16x9', '6656k', '1920x1080', 25, 44100, '160k', 2, '1080'),
+	videoProfile('1080_pal_4x3', '6656k', '1440x1080', 25, 44100, '160k', 2, '1080'),
 	videoProfile('1080_pal', '6656k', '1920x1080', 25, 44100, '160k', 2, '1080'),
 	// 1080i (interlaced — no deinterlace fragment) / 1080p — extra tiers, not in the ladder
 	videoProfile('1080i_ntsc_16x9', '10496k', '1920x1080', 30, 44100, '256k', 2, '1080_full', false),
@@ -133,6 +144,7 @@ const PROFILE_LIST: FfmpegProfile[] = [
 	},
 	// 404 (standard web default)
 	videoProfile('404_ntsc_16x9', '1280k', '720x404', 30, 44100, '64k', 1, '404'),
+	videoProfile('404_ntsc_4x3', '1280k', '540x404', 30, 44100, '64k', 1, '404'),
 	videoProfile('404_ntsc', '1280k', '720x404', 30, 44100, '64k', 1, '404'),
 	videoProfile('404_pal_16x9', '1024k', '720x404', 25, 44100, '64k', 1, '404'),
 	videoProfile('404_pal_4x3', '1024k', '540x404', 25, 44100, '64k', 1, '404'),
@@ -143,13 +155,17 @@ const PROFILE_LIST: FfmpegProfile[] = [
 	videoProfile('480_ntsc', '1024k', '854x480', 30, 44100, '128k', 2, '480'),
 	// 576
 	videoProfile('576_ntsc_16x9', '1280k', '1024x576', 30, 44100, '128k', 2, '576'),
+	videoProfile('576_ntsc_4x3', '1280k', '720x576', 30, 44100, '128k', 2, '576'),
+	videoProfile('576_ntsc', '1280k', '1024x576', 30, 44100, '128k', 2, '576'),
 	videoProfile('576_pal_16x9', '1536k', '1024x576', 25, 44100, '128k', 2, '576'),
 	videoProfile('576_pal_4x3', '1536k', '720x576', 25, 44100, '128k', 2, '576'),
 	videoProfile('576_pal', '1536k', '1024x576', 25, 44100, '128k', 2, '576'),
 	// 720
 	videoProfile('720_ntsc_16x9', '2968k', '1280x720', 30, 44100, '128k', 2, '720'),
+	videoProfile('720_ntsc_4x3', '2968k', '960x720', 30, 44100, '128k', 2, '720'),
 	videoProfile('720_ntsc', '2968k', '1280x720', 30, 44100, '128k', 2, '720'),
 	videoProfile('720_pal_16x9', '2968k', '1280x720', 25, 44100, '128k', 2, '720'),
+	videoProfile('720_pal_4x3', '2968k', '960x720', 25, 44100, '128k', 2, '720'),
 	videoProfile('720_pal', '2968k', '1280x720', 25, 44100, '128k', 2, '720'),
 	// audio-only tiers (video vars null; the audio branch hardcodes -ar/-ab/-ac)
 	{
@@ -182,6 +198,42 @@ const PROFILE_LIST: FfmpegProfile[] = [
 	},
 ];
 
+/** The shape of the shown picture, as a setting_name token. */
+export type AvAspect = '16x9' | '4x3' | '1x1' | '3x4' | '9x16';
+
+/** The upright and square shapes as [token, long side ÷ short side]. */
+const UPRIGHT_SHAPES: readonly (readonly [AvAspect, number])[] = [
+	['1x1', 1],
+	['3x4', 4 / 3],
+	['9x16', 16 / 9],
+];
+
+/** The upright and square twins of a ladder tier's 16:9 profile. */
+function uprightTwins(wide: FfmpegProfile): FfmpegProfile[] {
+	const [longSide, shortSide] = (wide.scale as string).split('x').map(Number) as [number, number];
+	return UPRIGHT_SHAPES.map(([aspect, ratio]) => {
+		// 9:16 is the 16:9 frame turned — its own long side; x264 needs an even one.
+		const height = aspect === '9x16' ? longSide : 2 * Math.round((shortSide * ratio) / 2);
+		return {
+			...wide,
+			name: wide.name.replace(/16x9$/, aspect),
+			scale: `${String(shortSide)}x${String(height)}`,
+		};
+	});
+}
+
+/** The tiers a source can be encoded to (the DEDALO_AV_AR_QUALITY video ladder). */
+const LADDER_TIERS: ReadonlySet<string> = new Set(['1080', '720', '576', '404', '240']);
+
+function isLadderWide({ name }: FfmpegProfile): boolean {
+	return name.endsWith('_16x9') && LADDER_TIERS.has(name.split('_')[0] as string);
+}
+
+const PROFILE_LIST: readonly FfmpegProfile[] = [
+	...LANDSCAPE_PROFILES,
+	...LANDSCAPE_PROFILES.filter(isLadderWide).flatMap(uprightTwins),
+];
+
 const PROFILES: ReadonlyMap<string, FfmpegProfile> = new Map(PROFILE_LIST.map((p) => [p.name, p]));
 
 /** Look up a profile by setting_name. Returns null when absent. */
@@ -197,12 +249,12 @@ export function ffmpegProfileNames(): string[] {
 /**
  * Compute the setting_name for a quality + source characteristics
  * (PHP Ffmpeg::get_setting_name :274). Audio tiers ignore standard/aspect.
- * standard = 'pal' | 'ntsc'; aspect = '16x9' | '4x3' | null.
+ * standard = 'pal' | 'ntsc'; aspect = the shown picture's shape, null when unknown.
  */
 export function settingName(
 	quality: string,
 	standard: 'pal' | 'ntsc',
-	aspect: '16x9' | '4x3' | null,
+	aspect: AvAspect | null,
 ): string {
 	if (quality === 'audio' || quality === 'audio_tr') return quality;
 	const parts = [quality, standard];

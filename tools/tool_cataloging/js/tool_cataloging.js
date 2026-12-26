@@ -103,6 +103,7 @@ export const tool_cataloging = function () {
 
 	this.section_to_cataloging	= null // main section to be cataloging
 	this.link_sections			= new Set() // sections whose terms can hold a dropped record (get_link_sections)
+	this.link_sections_unread	= new Set() // sections the server did not answer for (refuse_drop asks again)
 	this.components_list		= [] // common.get_section_elements_context
 	this.area_thesaurus			= null
 	this.indexing_component		= null // component that receives a term picked in the thesaurus panel
@@ -295,8 +296,12 @@ tool_cataloging.prototype.init = async function(options) {
 		// node dropped on, which must hold the link component (RCZ-228). Released in destroy.
 		self.release_link_guard = register_term_link_guard('tool_cataloging', function({target}) {
 			const link = self.tool_config && self.tool_config.set_new_thesaurus_value
-			return !!link && typeof link.tipo==='string' && link.tipo.length>0
+			const can_link = !!link && typeof link.tipo==='string' && link.tipo.length>0
 				&& (target?.section_tipo===link.section_tipo || self.link_sections.has(target?.section_tipo))
+			if (!can_link) {
+				refuse_drop(self, target?.section_tipo)
+			}
+			return can_link
 		})
 
 
@@ -398,25 +403,77 @@ tool_cataloging.prototype.build = async function(autoload=false) {
 * GET_LINK_SECTIONS
 * The sections of the thesaurus panel that hold the link component
 * (set_new_thesaurus_value.tipo), as the server lists their elements: the panel shows
-* every hierarchy of a typology, and only some may store the link (RCZ-228).
+* every hierarchy of a typology, and only some may store the link (RCZ-228). The ones
+* the server did not answer for go to `self.link_sections_unread`.
 * @param {Object} self - tool_cataloging instance
 * @returns {Promise<Set<string>>}
 */
 export const get_link_sections = async function(self) {
 
+	const section_tipos	= get_catalog_target_tipos(self.area_thesaurus)
+	const holds			= await Promise.all(section_tipos.map(section_tipo => section_holds_link(self, section_tipo)))
+	self.link_sections_unread = new Set(section_tipos.filter((el, i) => holds[i]===null))
+
+	return new Set(section_tipos.filter((el, i) => holds[i]===true))
+}//end get_link_sections
+
+
+
+/**
+* SECTION_HOLDS_LINK
+* @param {Object} self - tool_cataloging instance
+* @param {string} section_tipo
+* @returns {Promise<boolean|null>} null: the server did not answer, which says nothing
+*   about the section (RDA-1454)
+*/
+const section_holds_link = async function(self, section_tipo) {
+
 	const link = self.tool_config?.set_new_thesaurus_value
-	const found = await Promise.all(get_catalog_target_tipos(self.area_thesaurus).map(async (section_tipo) => {
+	try {
 		const elements = await self.get_section_elements_context({
 			section_tipo			: section_tipo,
 			ar_components_exclude	: []
 		})
-		return Array.isArray(elements) && elements.some(el => el.tipo===link?.tipo)
-			? section_tipo
+		return Array.isArray(elements)
+			? elements.some(el => el.tipo===link?.tipo)
 			: null
-	}))
+	} catch (error) {
+		console.error('[tool_cataloging] the elements of a section could not be read:', section_tipo, error)
+		return null
+	}
+}//end section_holds_link
 
-	return new Set(found.filter(el => el!==null))
-}//end get_link_sections
+
+
+/**
+* REFUSE_DROP
+* Say why a dropped record made no term. A section the server did not answer for when the
+* tool opened is asked for again here, so the next drop is judged on a real answer.
+* @param {Object} self - tool_cataloging instance
+* @param {string|undefined} section_tipo - the section of the term dropped on
+* @returns {Promise<void>}
+*/
+const refuse_drop = async function(self, section_tipo) {
+
+	let holds = false
+	if (self.link_sections_unread.has(section_tipo)) {
+		holds = await section_holds_link(self, section_tipo)
+		if (holds!==null) {
+			self.link_sections_unread.delete(section_tipo)
+		}
+		if (holds===true) {
+			self.link_sections.add(section_tipo)
+		}
+	}
+
+	event_manager.publish('notification', {
+		msg			: holds===false
+			? (get_label.drop_link_impossible || 'This hierarchy cannot store the link to the record, so no term was created.')
+			: (get_label.drop_link_unread || 'The server did not say whether this hierarchy can store the link, so no term was created. Drop the record again.'),
+		type		: 'warning',
+		remove_time	: 10000
+	})
+}//end refuse_drop
 
 
 

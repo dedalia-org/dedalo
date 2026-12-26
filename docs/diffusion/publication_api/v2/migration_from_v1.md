@@ -18,7 +18,7 @@ In short, v2 gives a client:
 - **A safe, explicit filter DSL** — `filter[field][op]=value` with bound values, instead of raw SQL fragments.
 - **Standard HTTP** — RFC 9457 errors with real status codes, weak `ETag` / `304`, RFC 8288 `Link` pagination, gzip.
 - **Multi-database in one server** — every route is scoped by a `{db}` path segment drawn from the `DB_NAMES` allowlist.
-- **Batch and MCP** — `POST /batch` (up to 20 parallel GETs) and a Model Context Protocol endpoint for AI agents.
+- **Batch and MCP** — `POST /batch` (up to 20 GETs in one request) and a Model Context Protocol endpoint for AI agents.
 
 ## Endpoint mapping
 
@@ -32,8 +32,9 @@ Every v1 action maps to a v2 route (or a v2 query parameter). Discovery/schema a
 | `text_fragment` | `GET /{db}/tables/{table}/records/{id}/fragments` |
 | `reel_terms`, `reel_fragments_of_type`, `full_reel`, `full_interview` | `GET /{db}/tables/{table}/records/{id}/av-fragments` |
 | `fragment_from_index_locator`, `thesaurus_indexation_node`, `thesaurus_video_view_data` | `GET /{db}/av-indexation-fragment` (locator → AV fragment) |
-| `thesaurus_term`, `thesaurus_children`, `thesaurus_parents`, `thesaurus_root_list`, `thesaurus_search`, `thesaurus_random_term`, `thesaurus_autocomplete` | `GET /{db}/tables/ts_*/records` (+ `resolve_inverse_relations` for the hierarchy) |
-| `resolve_portal` / `resolve_portals_custom` (options of `records`) | `resolve_relations` / `resolve_inverse_relations` query params |
+| `thesaurus_term`, `thesaurus_children`, `thesaurus_parents`, `thesaurus_root_list`, `thesaurus_search`, `thesaurus_random_term`, `thesaurus_autocomplete` | `GET /{db}/tables/ts_*/records?lang=lg-xxx` (filter on `parent` for the children of a term) |
+| `resolve_portal` / `resolve_portals_custom` (options of `records`) | `resolve_relations`, with the columns and tables written out |
+| `resolve_dd_relations` (option of `records`) | `resolve_inverse_relations` |
 | `bibliography_rows`, `image_data`, `menu_tree_plain` | `GET /{db}/tables/{table}/records` (generic record reads) |
 | `combi` (`ar_calls`) | `POST /batch` (`queries[]` with `path` + `params`, max 20) |
 | _n/a_ | `GET /databases`, `GET /health`, `GET /docs`, `GET /openapi.yaml`, `POST /mcp` |
@@ -41,7 +42,7 @@ Every v1 action maps to a v2 route (or a v2 query parameter). Discovery/schema a
 See the full route catalogue, with parameters and response shapes, in [endpoints](endpoints.md).
 
 !!! note "Thesaurus reads are plain table reads in v2"
-    v1 had a dedicated verb per thesaurus operation (`thesaurus_term`, `thesaurus_children`, …). In v2 the thesaurus tables (`ts_*`) are ordinary tables: list and filter them through `GET /{db}/tables/ts_*/records`, and use `resolve_inverse_relations` to walk the parent/children hierarchy. There is no separate "thesaurus" endpoint family.
+    v1 had a dedicated verb per thesaurus operation (`thesaurus_term`, `thesaurus_children`, …). In v2 the thesaurus tables (`ts_*`) are ordinary tables, with one row per term **and language**: list and filter them through `GET /{db}/tables/ts_*/records?lang=lg-xxx` (without `lang` every term comes back once per language), and walk the hierarchy with the `parent` column: `filter[parent][in]=["ts1_23"]|ts1_23` lists the children of the term `ts1_23` (the column holds the parent as a JSON list, or as the bare term in older publications), and a term's own `parent` value names the one above it. There is no separate "thesaurus" endpoint family.
 
 ## Behavioural differences
 
@@ -85,7 +86,7 @@ What changes for the caller:
 - The server processing time is in the `X-Response-Time` header.
 - **No more double-parsing** — values are real JSON types, not nested strings.
 
-Pagination moves from v1's flat `offset` / `count` query vars to v2's `limit` (default `100`, max `1000`) / `offset`, with an RFC 8288 `Link` header carrying `rel="next"` / `rel="prev"`. See [querying](querying.md#pagination).
+Pagination moves from v1's flat `offset` / `count` query vars to v2's `limit` (default `100`, max `1000`) / `offset` (max `100000`), with an RFC 8288 `Link` header carrying `rel="next"` / `rel="prev"`. No `next` is given past the `offset` maximum, although more rows exist: a longer list is walked by `section_id` range. See [querying](querying.md#pagination).
 
 ### Errors: ad-hoc strings + `die()` → RFC 9457 Problem Details
 
@@ -101,14 +102,14 @@ v1 echoed ad-hoc JSON strings (e.g. `"Error. Invalid user code"`) and `die()`d, 
 }
 ```
 
-Statuses: `400` validation (with a per-field `errors` array), `401` missing/invalid API key, `404` unknown db/table/record/route, `405` wrong method (with an `Allow` header), `413` response too large, `429` rate-limited, `500` internal, `504` timeout. Switch error handling from string-matching v1's messages to branching on `status`. Full error contract in [HTTP semantics](http_semantics.md#errors-rfc-9457-problem-details).
+Statuses: `400` validation (with a per-field `errors` array), `401` missing/invalid API key, `404` unknown db/table/record/route, `405` wrong method (with an `Allow` header), `413` response or request body too large, `422` a search or fragment request on a table with no FULLTEXT column, `429` rate-limited, `500` internal, `501` an audiovisual request on a publication without audiovisual tables, `504` timeout. Switch error handling from string-matching v1's messages to branching on `status`. Full error contract in [HTTP semantics](http_semantics.md#errors-rfc-9457-problem-details).
 
-### Relation resolution: `resolve_portal` / `resolve_portals_custom` → `resolve_relations` / `resolve_inverse_relations`
+### Relation resolution: `resolve_portal` / `resolve_portals_custom` → `resolve_relations`
 
-v1 expanded relations with `resolve_portal` (using the ontology `publication_schema` map) or `resolve_portals_custom` (a caller-supplied `{column:table}` map, including `{"link":"auto"}`). v2 keeps the same two ideas as query parameters:
+v1 expanded relations with `resolve_portal` (using the ontology `publication_schema` map) or `resolve_portals_custom` (a caller-supplied `{column:table}` map, including `{"link":"auto"}`). Both go **forward**: they replace the ids in a record's own column with the records they point to. The records that point **at** this one, held in `dd_relations`, were a separate option, `resolve_dd_relations`. In v2:
 
-- **`resolve_relations`** — a JSON map of column → target table for **forward** resolution, e.g. `{"image":"image"}`; dot notation resolves nested relations (`{"eventos.documentos":"image"}`); `"auto"` resolves link columns dynamically (the v2 successor to `resolve_portals_custom`'s `{"link":"auto"}`).
-- **`resolve_inverse_relations`** — resolves the inbound `dd_relations` column; pass `true` to use the `publication_schema` mapping (the v2 successor to `resolve_portal`), or a JSON object like `{"rsc170":"interview"}`.
+- **`resolve_relations`** — a JSON map of column → target table for **forward** resolution, e.g. `{"image":"image"}`; dot notation resolves nested relations (`{"eventos.documentos":"image"}`); `{"link":"auto"}` resolves link columns dynamically. It replaces both `resolve_portal` and `resolve_portals_custom`. There is no `true` here: v2 does not read the column list from `publication_schema`, so write out the columns v1 resolved for you, for example `{"audiovisual":"audiovisual","informant":"informant"}`. Your v1 `publication_schema` action lists them.
+- **`resolve_inverse_relations`** — resolves the inbound `dd_relations` column; it replaces `resolve_dd_relations`. Pass `true` to use the mapping in `publication_schema`, or a JSON object like `{"rsc170":"interview"}`.
 
 Details and bounds (depth `3`, ≤50 ids per column) in [querying](querying.md#forward-relation-resolution).
 
@@ -123,7 +124,11 @@ v1 configuration lived in constants and globals in the legacy server's config fi
 | `DEFAULT_LANG` | _none_ | Language is a per-request `lang` param (`lg-xxx`); there is no server-wide default variant. |
 | `API_WEB_USER_CODE` | `API_KEYS` | Optional, timing-safe `X-API-Key`. Empty = open access. |
 | `ACCESS_CONTROL_ALLOW_ORIGIN` | `CORS_ORIGIN` | |
+| `TERM_ID_RESTRICTED`, `AR_RESTRICTED_TERMS` | _none_ | **Not applied by v2**: the passages v1 blanks are served. See the warning below. |
 | _none_ | `RATE_LIMIT_RPM`, `CACHE_MAX_AGE`, `REQUEST_TIMEOUT_MS`, `DEPLOYMENT_MODE` | New v2 controls (rate limit, caching, timeouts, apache/nginx/standalone). |
+
+!!! warning "Restricted passages are served by v2"
+    v1 removes from a transcription the passages indexed with a restricted term. v2 does not: records, search, fragments and audiovisual fragments return the published text whole. If your v1 configuration sets `TERM_ID_RESTRICTED` or `AR_RESTRICTED_TERMS`, do not list that database in `DB_NAMES` until the restricted text is no longer published in it.
 
 The most important shift is **`DEFAULT_DDBB` → `DB_NAMES`**: v1 served one configured database; v2 serves every database in `DB_NAMES`, selected by the `{db}` path segment. The full v2 env table is in the [v2 overview](index.md#configure).
 
@@ -133,7 +138,7 @@ v1 required an `code` query param on every call (a single shared secret, bypassa
 
 ### `combi` → `POST /batch`
 
-v1's `combi` action posted `ar_calls=[{ id, options: { dedalo_get, … } }]` and merged the results. v2's `POST /batch` posts `{ queries: [ { id, path, params } ] }`, runs up to **20** GET data routes in **parallel**, and returns each result with its own `status` plus either `data` or a `problem` — so one failing query never breaks the batch.
+v1's `combi` action posted `ar_calls=[{ id, options: { dedalo_get, … } }]` and merged the results. v2's `POST /batch` posts `{ queries: [ { id, path, params } ] }`, runs up to **20** GET data routes, at most two at a time and under one deadline, and returns each result with its own `status` plus either `data` or a `problem` — so one failing query never breaks the batch.
 
 ```jsonc
 // v1 combi
@@ -164,8 +169,8 @@ v1's `combi` action posted `ar_calls=[{ id, options: { dedalo_get, … } }]` and
 | Pagination | `offset` / `count` vars | `limit` / `offset` + RFC 8288 `Link` header |
 | Caching | none | `Cache-Control`, weak `ETag` / `304`, gzip |
 | Auth | shared `?code=` (bypassable) | optional `X-API-Key` + per-IP rate limit |
-| Relations | `resolve_portal` / `resolve_portals_custom` | `resolve_relations` / `resolve_inverse_relations` |
-| Batch | `combi` (`ar_calls`) | `POST /batch` (`queries[]`, ≤20, parallel) |
+| Relations | `resolve_portal` / `resolve_portals_custom`, `resolve_dd_relations` | `resolve_relations`, `resolve_inverse_relations` |
+| Batch | `combi` (`ar_calls`) | `POST /batch` (`queries[]`, ≤20, two at a time) |
 | Config | Legacy constants | `.env` (Zod-validated) |
 
 ## How to migrate a client
@@ -213,8 +218,8 @@ curl -H "X-API-Key: XXXX" \
 
 - **Drop the second parse.** v2 values are real JSON; read `response.data` directly — no per-field `JSON.parse()`.
 - **Read from the envelope.** Records are under `data`; the applied window is in `pagination`; request `count=true` if you need `pagination.total`.
-- **Follow `Link` for paging** (RFC 8288 `rel="next"` / `rel="prev"`) instead of computing offsets from a v1 `total`.
-- **Branch on `status`.** Replace string-matching of v1 error messages with checks on the Problem Details `status` (`400` / `401` / `404` / `429` / `500` / `504`) and read `detail` / `errors` for specifics.
+- **Follow `Link` for paging** (RFC 8288 `rel="next"` / `rel="prev"`) instead of computing offsets from a v1 `total`. **A missing `next` is not proof that a long list has ended**: none is given past `offset` `100000` (a table holds one row per record and language, so a large catalogue passes it). To harvest a whole table, walk it by [`section_id` range](querying.md#pagination): `sort=section_id`, one `lang`, and `filter[section_id][gt]=` the last id received, until a page comes back empty.
+- **Branch on `status`.** Replace string-matching of v1 error messages with checks on the Problem Details `status` (`400` / `401` / `404` / `405` / `413` / `422` / `429` / `500` / `501` / `504`) and read `detail` / `errors` for specifics.
 
 ### 5. Port `combi` to `/batch`
 
@@ -223,7 +228,7 @@ Convert each `ar_calls` entry into a `queries[]` entry: keep the `id`, set `path
 ### 6. Adopt caching and resolution where useful
 
 - Send `If-None-Match` with the weak `ETag` you received to get cheap `304`s; honour `Cache-Control: max-age`.
-- Replace `resolve_portal` with `resolve_inverse_relations` and `resolve_portals_custom` (`{"link":"auto"}`) with `resolve_relations` (`"auto"` / explicit maps). See [querying](querying.md#forward-relation-resolution).
+- Replace `resolve_portal=true` with `resolve_relations` and an explicit map, `resolve_portals_custom` with the same map in `resolve_relations` (`{"link":"auto"}` included), and `resolve_dd_relations` with `resolve_inverse_relations`. See [querying](querying.md#forward-relation-resolution).
 
 ### 7. Verify, cut over, retire later
 

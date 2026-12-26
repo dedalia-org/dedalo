@@ -1,7 +1,18 @@
-import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync, statSync } from 'node:fs';
-import { mkdir, rm, symlink, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { chmod, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { BuildLog, type BuildLogRefusedError, MAX_BUILD_LOG_MB } from '../src/build/build_log';
+import { getBuild, getBuildLog, LOG_ANSWER_BYTES, latestBuild, startBuild } from '../src/build/builder';
+import { currentRelease } from '../src/build/promote';
+import { policyFromConfig } from '../src/drivers/confinement';
+import { ConfinementUnavailableError, NotFoundError } from '../src/errors';
+import { handleGetBuild } from '../src/routes/builds';
+import { readManifest, writeManifest } from '../src/sites/manifest';
+import { allSiteStatuses } from '../src/sites/store';
+import { createSite } from '../src/sites/workspace';
+import { mkdirPrivate } from '../src/util/shared_tree';
+import { holdsReservation } from '../src/workspace_activity';
 import {
   provisionSite,
   resetInstance,
@@ -10,15 +21,6 @@ import {
   surfaceOf,
   workspacePath,
 } from './fixtures/instance';
-import { createSite } from '../src/sites/workspace';
-import { readManifest, writeManifest } from '../src/sites/manifest';
-import { holdsReservation } from '../src/workspace_activity';
-import { startBuild, getBuild, getBuildLog, latestBuild } from '../src/build/builder';
-import { currentRelease } from '../src/build/promote';
-import { handleGetBuild } from '../src/routes/builds';
-import { NotFoundError } from '../src/errors';
-import { policyFromConfig } from '../src/drivers/confinement';
-import { ConfinementUnavailableError } from '../src/errors';
 
 const ACTOR = { user_id: 3, username: 'builder-tester' };
 
@@ -45,6 +47,28 @@ async function useTrivialBuild(slug: string, output: string, buildOk: boolean): 
   const manifest = await readManifest(slug);
   manifest.build = { install: 'true', build: buildOk ? 'true' : 'false', output };
   await writeManifest(manifest);
+}
+
+/** Rewrites a site's build into one shell script of the site's own (agent-authored, as it is). */
+async function useBuildScript(slug: string, script: string): Promise<void> {
+  await writeFile(workspacePath(slug, 'build.sh'), script, 'utf8');
+  const manifest = await readManifest(slug);
+  manifest.build = { install: 'true', build: 'sh build.sh', output: 'src' };
+  await writeManifest(manifest);
+}
+
+/** What a build does to the PROCESS while `fn` runs: a rejection nobody handled ends the daemon. */
+async function unhandledDuring(fn: () => Promise<void>): Promise<string[]> {
+  const seen: string[] = [];
+  const onRejection = (error: unknown) => void seen.push(String(error));
+  process.on('unhandledRejection', onRejection);
+  try {
+    await fn();
+    await Bun.sleep(50);
+  } finally {
+    process.off('unhandledRejection', onRejection);
+  }
+  return seen;
 }
 
 beforeEach(resetInstance);
@@ -85,6 +109,48 @@ describe('build runner', () => {
     expect(statSync(builder).mode & 0o7777).toBe(0o710);
     expect(statSync(join(builder, 'builds')).mode & 0o7777).toBe(0o700);
     expect(statSync(join(builder, 'builds', `${build_id}.json`)).mode & 0o7777).toBe(0o600);
+  });
+
+  test("a site's `bun` is the daemon's own, on a host whose PATH holds none", async () => {
+    await makeSite('hostbun', 'Host bun');
+    const manifest = await readManifest('hostbun');
+    manifest.build = { install: 'bun --version', build: 'true', output: 'src' };
+    await writeManifest(manifest);
+    const path = process.env.PATH;
+    process.env.PATH = '/usr/bin:/bin';
+    try {
+      const { build_id } = await startBuild('hostbun');
+      await waitForBuild('hostbun', build_id);
+      const record = await getBuild('hostbun', build_id);
+      expect({ outcome: record?.outcome, version: (await getBuildLog('hostbun', build_id))?.includes(Bun.version) }).toEqual({ outcome: 'success', version: true });
+    } finally {
+      process.env.PATH = path;
+    }
+  });
+
+  /** RDA-805: one uid cannot be two; 0000 gives the daemon the EACCES a site identity's 0700 does. */
+  test('an output with a directory only its owner can read is opened, measured and promoted', async () => {
+    await makeSite('closedout', 'Closed output');
+    await useBuildScript('closedout', 'mkdir -p src/cache && echo x > src/cache/a.txt && chmod 0 src/cache\n');
+    try {
+      const { build_id } = await startBuild('closedout');
+      await waitForBuild('closedout', build_id);
+      expect(await getBuild('closedout', build_id)).toMatchObject({ outcome: 'success', error: null });
+    } finally {
+      await chmod(workspacePath('closedout', 'src', 'cache'), 0o700); // else no reset could remove it
+    }
+  });
+
+  test('a size that could not be checked is not called a full disk', async () => {
+    await makeSite('unmeasured', 'Unmeasured');
+    // no opening helps: a file where the store should be, from the middle of the build on
+    const { storeDir } = surfaceOf('unmeasured', 'preprod');
+    await useBuildScript('unmeasured', `mkdir -p '${dirname(storeDir)}' && touch '${storeDir}'\n`);
+    const { build_id } = await startBuild('unmeasured');
+    await waitForBuild('unmeasured', build_id);
+    const record = await getBuild('unmeasured', build_id);
+    expect(record?.outcome).toBe('failed');
+    expect(record?.error).toBe('the size of the site could not be measured');
   });
 
   test('a failing build is recorded as failed and nothing is promoted', async () => {
@@ -162,7 +228,7 @@ describe('build runner', () => {
 
   test('a build whose output resolves outside the workspace through a link is refused', async () => {
     // The same trick one level up: the output directory itself is real, but it is reached
-    // through a symlinked ancestor. The lexical check approves; the realpath does not.
+    // through a symlinked ancestor. The lexical check approves; the walk does not.
     await makeSite('via-link', 'Via Link');
     await useTrivialBuild('via-link', 'through/dist', true);
 
@@ -176,9 +242,54 @@ describe('build runner', () => {
 
     const record = await getBuild('via-link', build_id);
     expect(record?.outcome).toBe('failed');
-    expect(record?.error).toContain('outside the workspace');
+    expect(record?.error).toContain('symbolic link');
     expect(await currentRelease(surfaceOf('via-link', 'preprod'))).toBeNull();
   });
+
+  // RDA-424: the link stays INSIDE the workspace, so no "is it outside" question catches it, and
+  // the declared name spells no dot. What it reaches is the repository (deleted files included) and
+  // the daemon's transcripts.
+  for (const [target, output] of [['.git', 'a/objects'], ['.builder', 'a/sessions']] as const) {
+    test(`an output reached through a link to ${target} publishes nothing of it`, async () => {
+      await makeSite('inside', 'Inside');
+      await mkdir(workspacePath('inside', target, output.slice(2)), { recursive: true });
+      await writeFile(workspacePath('inside', target, output.slice(2), 'secret.txt'), 'NOT SERVED', 'utf8');
+      await symlink(target, workspacePath('inside', 'a'));
+      await useTrivialBuild('inside', output, true);
+      const { build_id } = await startBuild('inside');
+      await waitForBuild('inside', build_id);
+      expect((await getBuild('inside', build_id))?.outcome).toBe('failed');
+      expect(await currentRelease(surfaceOf('inside', 'preprod'))).toBeNull();
+      expect(existsSync(servedPath('preprod', 'inside', 'secret.txt'))).toBe(false);
+    });
+  }
+
+  // RDA-427: what a turn writes as the output is judged by the build that uses it. Refused at the
+  // READ, it took the whole site with it: unlisted, unpublishable, undeletable, unrepairable.
+  for (const output of ['.output', '../outside', '/etc', 'dist/../.git', '']) {
+    test(`a site whose site.json names the output '${output}' stays listed; its build says why`, async () => {
+      await makeSite('odd', 'Odd');
+      await useTrivialBuild('odd', output, true);
+      expect((await allSiteStatuses()).map(site => site.manifest?.slug)).toEqual(['odd']);
+      const { build_id } = await startBuild('odd');
+      await waitForBuild('odd', build_id);
+      const record = await getBuild('odd', build_id);
+      expect({ outcome: record?.outcome, named: record?.error?.includes('is not permitted') }).toEqual({
+        outcome: 'failed',
+        named: true,
+      });
+    });
+  }
+
+  for (const output of ['./src', 'src/', './src/']) {
+    test(`the output spelled '${output}' is the directory src`, async () => {
+      await makeSite('spelled', 'Spelled');
+      await useTrivialBuild('spelled', output, true);
+      const { build_id } = await startBuild('spelled');
+      await waitForBuild('spelled', build_id);
+      expect((await getBuild('spelled', build_id))?.outcome).toBe('success');
+    });
+  }
 
   /**
    * PUB-10. The build id arrives from a URL segment the router `decodeURIComponent`s, so it
@@ -228,5 +339,125 @@ describe('build runner', () => {
     const record = await getBuild('nodir', build_id);
     expect(record?.outcome).toBe('failed');
     expect(record?.error).toContain('nonexistent-out');
+  });
+});
+
+/**
+ * A BUILD'S OUTPUT IS THE AGENT'S, AND SO IS WHAT IT DOES TO ITS LOG. The append was handed to the
+ * run as a sink nobody awaited: one refused append was an unhandled rejection, which ends the
+ * daemon — every live turn and build of every site.
+ */
+describe('a build whose log cannot take what it prints', () => {
+  test('a build that moves .builder away while it prints ends FAILED; the daemon lives on', async () => {
+    await makeSite('mover', 'Mover');
+    await useBuildScript('mover', 'mv .builder .x; for i in 1 2 3 4 5; do echo "line $i"; sleep 0.05; done\n');
+    let id = '';
+    const unhandled = await unhandledDuring(async () => {
+      ({ build_id: id } = await startBuild('mover'));
+      await waitForBuild('mover', id);
+    });
+    const record = await getBuild('mover', id);
+    expect({ unhandled, outcome: record?.outcome, error: record?.error }).toEqual({
+      unhandled: [],
+      outcome: 'failed',
+      error: 'the build log could not be written',
+    });
+    expect(await currentRelease(surfaceOf('mover', 'preprod'))).toBeNull();
+    // The site is not held: its next build runs.
+    await useTrivialBuild('mover', 'src', true);
+    const next = await startBuild('mover');
+    await waitForBuild('mover', next.build_id);
+    expect((await getBuild('mover', next.build_id))?.outcome).toBe('success');
+  }, 30_000);
+
+  test('a build that prints without end is stopped at the site quota, and leaves no log of that size', async () => {
+    await makeSite('chatty', 'Chatty');
+    await useBuildScript('chatty', 'exec yes "a line of a looping logger"\n');
+    const { build_id } = await startBuild('chatty');
+    const start = Date.now();
+    while ((await getBuild('chatty', build_id))?.outcome === 'running' && Date.now() - start < 25_000) await Bun.sleep(50);
+    const record = await getBuild('chatty', build_id);
+    expect({ outcome: record?.outcome, error: record?.error }).toEqual({ outcome: 'failed', error: 'over disk quota' });
+    const log = await readFile(workspacePath('chatty', '.builder', 'builds', `${build_id}.log`), 'utf8');
+    expect(log.length).toBeLessThan(1024 * 1024);
+    expect(log).toContain('# refused:');
+    expect(log).toContain('a line of a looping logger');
+  }, 30_000);
+
+  test('a log past 16 MB ends the build with its own reason and keeps its last output; a smaller quota still bounds it', async () => {
+    await makeSite('verbose', 'Verbose');
+    await mkdirPrivate(roots.sitesRoot, 'verbose/.builder/builds');
+    const line = 'x'.repeat(1023);
+    for (const [quotaMb, reason, mostMb] of [
+      [2048, 'the build printed more than 16 MB', 16],
+      [MAX_BUILD_LOG_MB, 'the build printed more than 16 MB', 16],
+      [3, 'over disk quota', 3],
+    ] as const) {
+      const relative = `verbose/.builder/builds/q${quotaMb}.log`;
+      const log = new BuildLog(relative, quotaMb);
+      let written = 0;
+      let refused: unknown = null;
+      while (refused === null && written < 20) {
+        await log.append(`${`${line}\n`.repeat(1023)}chunk ${written}\n`).then(() => void written++, error => void (refused = error));
+      }
+      expect({ quotaMb, reason: (refused as BuildLogRefusedError | null)?.reason, written }).toEqual({ quotaMb, reason, written: mostMb });
+      const kept = await readFile(workspacePath(relative), 'utf8');
+      expect(kept.length).toBeLessThan(300 * 1024);
+      expect(kept).toStartWith('# refused: ');
+      expect(kept.trimEnd()).toEndWith(`chunk ${written}`);
+    }
+  }, 30_000);
+
+  test('two streams are logged in whole chunks, in the order they were taken', async () => {
+    await makeSite('ordered', 'Ordered');
+    await useBuildScript('ordered', 'i=0; while [ $i -lt 400 ]; do echo "out $i"; echo "err $i" >&2; i=$((i+1)); done\n');
+    const { build_id } = await startBuild('ordered');
+    await waitForBuild('ordered', build_id);
+    const log = (await getBuildLog('ordered', build_id)) ?? '';
+    const numbers = (stream: string) => [...log.matchAll(new RegExp(`^${stream} (\\d+)$`, 'gm'))].map(match => Number(match[1]));
+    const expected = Array.from({ length: 400 }, (_, i) => i);
+    expect(numbers('out')).toEqual(expected);
+    expect(numbers('err')).toEqual(expected);
+  }, 30_000);
+
+  test('the answer for a build still running carries no log; the ended one does', async () => {
+    await makeSite('polled', 'Polled');
+    await useBuildScript('polled', 'echo "A LINE"; sleep 1\n');
+    const { build_id } = await startBuild('polled');
+    const ask = async () =>
+      (await (
+        await handleGetBuild(new Request('http://daemon.invalid/'), { slug: 'polled', id: build_id })
+      ).json()) as { outcome: string; log: string };
+    const logFile = workspacePath('polled', '.builder', 'builds', `${build_id}.log`);
+    while (!(await readFile(logFile, 'utf8')).includes('A LINE')) await Bun.sleep(20);
+    expect(await ask()).toMatchObject({ outcome: 'running', log: '' });
+    await waitForBuild('polled', build_id);
+    expect((await ask()).log).toContain('A LINE');
+  }, 30_000);
+
+  test('the polled answer carries the END of a long log, never the whole of it', async () => {
+    await makeSite('long-log', 'Long Log');
+    await useBuildScript('long-log', 'yes "filler line" | head -n 40000; echo "THE LAST LINE"\n');
+    const { build_id } = await startBuild('long-log');
+    await waitForBuild('long-log', build_id);
+    const answer = (await (
+      await handleGetBuild(new Request('http://daemon.invalid/'), { slug: 'long-log', id: build_id })
+    ).json()) as { outcome: string; log: string };
+    expect(answer.outcome).toBe('success');
+    expect(answer.log.length).toBeLessThan(LOG_ANSWER_BYTES + 200);
+    expect(answer.log).toContain('earlier bytes are not shown');
+    expect(answer.log).toContain('THE LAST LINE');
+  }, 30_000);
+
+  test("a record left 'running' by a daemon that died is answered failed, so nobody polls it for ever", async () => {
+    await makeSite('died', 'Died');
+    await useTrivialBuild('died', 'src', true);
+    const { build_id } = await startBuild('died');
+    await waitForBuild('died', build_id);
+    const path = workspacePath('died', '.builder', 'builds', `${build_id}.json`);
+    const record = JSON.parse(await readFile(path, 'utf8'));
+    await writeFile(path, JSON.stringify({ ...record, outcome: 'running', finished_at: null, release: null }), 'utf8');
+    expect((await getBuild('died', build_id))?.outcome).toBe('failed');
+    expect((await latestBuild('died'))?.outcome).toBe('failed');
   });
 });

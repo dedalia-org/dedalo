@@ -54,3 +54,9 @@
 - **Gates:** `publication/host_agent/tests/media_probe_pub_count.test.ts` (the reuse rule as a
   pure function: settled vs racy, small vs large, same store only; the real-fs legs: a change
   seen at once, a large store not re-read per poll, a lost grant still EACCES).
+
+## Addendum 2026-12-24 — a capped count says so (RDA-1252)
+
+The work system stops counting its markers at 1000 (`markers_capped`, RCY-257). `<n>` read 1000
+for any larger store; it is now `1000_or_more` (`no_markers_of_1000_or_more:<cause>`). A smaller
+store is unchanged. Gate: `test/unit/publication_host_host_status_native.test.ts`.

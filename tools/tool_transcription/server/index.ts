@@ -54,9 +54,9 @@
 import { existsSync, rmSync, statSync, unlinkSync } from 'node:fs';
 import { rename, rm, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
+import langList from '../../../client/dedalo/core/common/js/lang.json';
 import { config } from '../../../src/config/config.ts';
 import type { MediaTypeSpec } from '../../../src/core/concepts/media.ts';
-import { readMatrixRecord } from '../../../src/core/db/matrix.ts';
 import { DedaloError, ok } from '../../../src/core/errors/index.ts';
 import { reportDegraded } from '../../../src/core/errors/swallow.ts';
 import { emit } from '../../../src/core/log/emit.ts';
@@ -88,9 +88,10 @@ import {
 	DIARIZATION_COMMON_FILES,
 	type DownloadReport,
 	downloadModel,
+	judgeBytes,
 	OPTIONAL_FILES,
 } from '../../../src/core/model_store/model_fetch.ts';
-import { quarantineFile, verifiedDigest } from '../../../src/core/model_store/model_integrity.ts';
+import { quarantineFile } from '../../../src/core/model_store/model_integrity.ts';
 import { forgetFile, recordFileComplete } from '../../../src/core/model_store/model_manifest.ts';
 import {
 	isSafeModelSegment,
@@ -104,18 +105,13 @@ import {
 	type ModelKind,
 	type ModelState,
 	type ModelStateReport,
-	modelHubAllowed,
 	modelState,
 	modelStoreAvailable,
 	modelStoreRoot,
 } from '../../../src/core/model_store/model_store.ts';
-import {
-	getMatrixTableFromTipo,
-	getModelByTipo,
-	relatedTipoByModel,
-} from '../../../src/core/ontology/resolver.ts';
-import { filterItemsByLang, readComponentItems } from '../../../src/core/resolve/component_data.ts';
-import { getAlpha2FromCode } from '../../../src/core/resolve/lang_names.ts';
+import { getModelByTipo, relatedTipoByModel } from '../../../src/core/ontology/resolver.ts';
+import { filterItemsByLang } from '../../../src/core/resolve/component_data.ts';
+import { readStoredComponentItems } from '../../../src/core/section_record/component_items.ts';
 import { resolveLivePrincipal } from '../../../src/core/security/live_principal.ts';
 import {
 	authorizeRecordAccess,
@@ -143,6 +139,7 @@ import {
 	type TranscriberProvider,
 	type TranscriberStatusProvider,
 } from '../../../src/core/tools/transcription_asr.ts';
+import { speech_language } from '../transcribers/lib/speech_language.js';
 import { bindingMatches, issuePollHandle, readPollHandle } from './poll_handle.ts';
 
 export interface MediaDdo {
@@ -555,7 +552,7 @@ export async function automaticTranscription(
 			quality,
 			audioUrl,
 			audioPath,
-			langTld2: getAlpha2FromCode(sourceLang) ?? '',
+			langTld2: speech_language(langList, sourceLang) ?? '', // '': the box detects it (RDA-1417)
 			userId: ctx.userId,
 			entityName: config.entity,
 		});
@@ -648,8 +645,8 @@ function isBackgroundSaveRefusal(error: unknown): error is DedaloError {
  * check_background_transcriber_status). Runs under the background executor;
  * reads its whole world from the options captured at enqueue time.
  *
- * THE SAVE RE-GATES (closure Step 3, TOOLS-3). The poll runs for up to half an
- * hour after the enqueue; the grant that admitted the enqueue may be revoked in
+ * THE SAVE RE-GATES (closure Step 3, TOOLS-3). The poll runs for as long as the lane's
+ * deadline allows (hours); the grant that admitted the enqueue may be revoked in
  * between. So the save seam resolves the principal AFRESH and re-runs the write
  * door on the transcription target immediately before the write — a refusal is
  * the job's terminal state (nothing written), never a silent pass.
@@ -688,6 +685,7 @@ export async function backgroundTranscriberPoll(
 			...(seams.statusProvider === undefined ? {} : { provider: seams.statusProvider }),
 			...(seams.maxAttempts === undefined ? {} : { maxAttempts: seams.maxAttempts }),
 			...(seams.intervalMs === undefined ? {} : { intervalMs: seams.intervalMs }),
+			signal: ctx.signal,
 			// THE SAVE RE-GATES: the principal resolved NOW (not the one captured at
 			// enqueue), and only for a LIVE account — a deactivated (dd131 = No) or
 			// deleted user writes nothing even while their profile still grants the
@@ -1069,9 +1067,7 @@ async function buildSubtitlesFile(ctx: ToolActionContext): Promise<ToolResponse>
 	if (model === null) {
 		throw new DedaloError('request.invalid_tipo', { coordinates: { tipo: componentTipo } });
 	}
-	const table = await getMatrixTableFromTipo(sectionTipo);
-	const record = table !== null ? await readMatrixRecord(table, sectionTipo, sectionId) : null;
-	const items = record !== null ? (readComponentItems(record, componentTipo, model) ?? []) : [];
+	const items = (await readStoredComponentItems({ sectionTipo, sectionId, componentTipo })) ?? [];
 	const langItems = filterItemsByLang(items, lang);
 	const rawValue = (langItems[key] as { value?: unknown } | undefined)?.value;
 	const sourceText = String(rawValue ?? '').trim();
@@ -1119,12 +1115,9 @@ async function buildSubtitlesFile(ctx: ToolActionContext): Promise<ToolResponse>
  * get_model_sources — where the BROWSER engine may load its model from.
  *
  * The browser cannot read the install's configuration, so without this the
- * operator switches (`DEDALO_AI_MODEL_STORE`, `DEDALO_AI_MODEL_ALLOW_HUB`) would
- * be inert and the worker would be guessing. It answers three facts:
+ * operator's `DEDALO_AI_MODEL_STORE` would be inert and the worker would be
+ * guessing. It answers two facts:
  *   model_host  — the store URL to load weights from (this install's own);
- *   allow_hub   — whether falling back to a public model hub is permitted
- *                 (default NO: the recordings are personal data, and an
- *                 air-gapped archive must work);
  *   store_ready — whether the store actually has anything in it, so the tool can
  *                 say "ask your administrator to seed the model store" instead of
  *                 failing with a 404 from inside the ONNX runtime.
@@ -1137,7 +1130,6 @@ async function getModelSources(ctx: ToolActionContext): Promise<ToolResponse> {
 	// filesystem, never from the database.
 	const base = {
 		model_host: AI_MODEL_URL_PREFIX,
-		allow_hub: modelHubAllowed(),
 		store_ready: modelStoreAvailable(),
 	};
 
@@ -1155,7 +1147,7 @@ async function getModelSources(ctx: ToolActionContext): Promise<ToolResponse> {
  */
 export function buildModelSourcesPayload(
 	catalog: TranscriberCatalog,
-	base: { model_host: string; allow_hub: boolean; store_ready: boolean },
+	base: { model_host: string; store_ready: boolean },
 ): Record<string, unknown> {
 	if (!catalog.readable) {
 		// THE DEGRADED ANSWER. `installed` and `models` are OMITTED — not empty.
@@ -1312,9 +1304,9 @@ const BACKGROUND_DOWNLOAD_ACTION = 'background_download_model';
  * The download runs as a DETACHED background job (it can take many minutes;
  * identity captured at enqueue time), and the client polls `get_model_sources`
  * until the model turns up in `installed`. Note the deliberate asymmetry with
- * DEDALO_AI_MODEL_ALLOW_HUB: that flag governs the BROWSER streaming weights at
- * inference time (a per-recording privacy leak); this is the server seeding its
- * own store once, on an explicit admin request.
+ * the BROWSER, which never streams weights from the hub at inference time (a
+ * per-recording privacy leak); this is the server seeding its own store once, on
+ * an explicit admin request.
  */
 async function downloadModelAction(ctx: ToolActionContext): Promise<ToolResponse> {
 	if (ctx.principal?.isGlobalAdmin !== true) {
@@ -1438,27 +1430,72 @@ const BACKGROUND_REPAIR_ACTION = 'background_repair_model';
 /**
  * The LOCAL verdict on one present file of a PINNED model: hash it against the
  * repo's pin (no network — an air-gapped install can now verify), record the
- * digest on a match, QUARANTINE on a mismatch. Returns what happened so the
- * action can count it. Null = this file has no pin (fall back to the hub HEAD).
+ * digest on a match, QUARANTINE on a mismatch, leave a file whose read failed as
+ * it is (RDA-746: no evidence of bad bytes). Returns what happened so the action
+ * can count it. Null = this file has no pin (fall back to the hub HEAD).
  */
 async function verifyPinnedFile(
 	store: string,
 	model: string,
 	file: string,
 	revision: string,
-): Promise<'verified' | 'quarantined' | null> {
+): Promise<'verified' | 'quarantined' | 'unreadable' | null> {
 	const pin = pinFor(model, file);
 	if (pin === null) return null;
 	const target = resolveStoreTarget(model, file, store);
 	if (target === null) return 'quarantined'; // an unsafe name cannot be verified, so it cannot be served
-	const actual = await verifiedDigest(target);
-	if (actual === pin.sha256 && statSync(target).size === pin.size) {
+	const verdict = await judgeBytes(target, statSync(target).size, pin);
+	if (verdict === 'unreadable') return 'unreadable';
+	if (verdict === 'match') {
 		recordFileComplete(store, model, file, pin.size, { sha256: pin.sha256, revision });
 		return 'verified';
 	}
 	quarantineFile(store, `${model}/${file}`);
 	forgetFile(store, model, file);
 	return 'quarantined';
+}
+
+/** What verify_model found, file by file. */
+interface VerifyReport {
+	checked: number;
+	/** No pin: nobody can vouch for these bytes. */
+	unverifiable: string[];
+	quarantined: string[];
+	/** The read failed: judged nothing, left in place. */
+	unreadable: string[];
+}
+
+/** Every PRESENT file of a model, judged against its pin. */
+async function verifyPresentFiles(
+	store: string,
+	model: string,
+	files: readonly { file: string; present: boolean }[],
+): Promise<VerifyReport> {
+	const revision = pinnedRevision(model);
+	const found: VerifyReport = { checked: 0, unverifiable: [], quarantined: [], unreadable: [] };
+	for (const { file } of files.filter((item) => item.present)) {
+		const verdict = revision === null ? null : await verifyPinnedFile(store, model, file, revision);
+		if (verdict === 'verified') found.checked++;
+		// null: no pin for this model or file. The engine does not vouch for bytes
+		// it cannot verify — the file stays `unverified`, and is NAMED, never
+		// silently counted as fine (CONVENTIONS §1).
+		else found[verdict ?? 'unverifiable'].push(file);
+	}
+	return found;
+}
+
+/** What was left unjudged, in one sentence ('' = nothing). */
+function unjudgedNote(found: VerifyReport): string {
+	return [
+		found.unreadable.length > 0
+			? `${found.unreadable.length} file(s) could not be read and were left in place: ${found.unreadable.join(', ')}`
+			: '',
+		found.unverifiable.length > 0
+			? `${found.unverifiable.length} file(s) have no digest pin and remain unverified`
+			: '',
+	]
+		.filter((part) => part !== '')
+		.join('; ');
 }
 
 /**
@@ -1469,7 +1506,8 @@ async function verifyPinnedFile(
  * present file is sha256-hashed against its pin — no hub, so an air-gapped
  * install gets a real verdict — and a file whose bytes disagree is quarantined
  * and reported `damaged` (the remedy is `repair_model`, which re-fetches it at
- * the pinned revision). An UNPINNED file (an operator's own model, a variant
+ * the pinned revision). A file whose read FAILED is named in `unreadable` and
+ * left where it is (RDA-746). An UNPINNED file (an operator's own model, a variant
  * outside the pin) cannot be verified by anyone and is NAMED as such — the
  * engine does not vouch for bytes it cannot check, and it no longer asks the
  * hub for a length either: a length from a mutable head is not a verdict, and
@@ -1494,23 +1532,9 @@ async function verifyModelAction(ctx: ToolActionContext): Promise<ToolResponse> 
 
 	const store = modelStoreRoot();
 	const report = modelState(entry.name, entry.dtype, entry.kind);
-	const revision = pinnedRevision(entry.name);
-	let checked = 0;
-	const unverifiable: string[] = [];
-	const quarantined: string[] = [];
-	for (const file of report.files) {
-		if (!file.present) continue;
-		const verdict =
-			revision === null ? null : await verifyPinnedFile(store, entry.name, file.file, revision);
-		if (verdict === 'verified') checked++;
-		else if (verdict === 'quarantined') quarantined.push(file.file);
-		// null: no pin for this model or file. The engine does not vouch for bytes
-		// it cannot verify — the file stays `unverified`, and is NAMED, never
-		// silently counted as fine (CONVENTIONS §1).
-		else unverifiable.push(file.file);
-	}
+	const found = await verifyPresentFiles(store, entry.name, report.files);
+	const { quarantined } = found;
 
-	const after = modelState(entry.name, entry.dtype, entry.kind);
 	// A quarantined file is now ABSENT from the store, so the disk verdict reads
 	// `incomplete`; the truth is stronger and names the remedy (repair): the
 	// bytes were the WRONG bytes. Same state the header-plausibility check uses —
@@ -1519,21 +1543,13 @@ async function verifyModelAction(ctx: ToolActionContext): Promise<ToolResponse> 
 		console.error(
 			`[tool_transcription] verify '${model}': ${quarantined.length} file(s) failed the pinned sha256 and were quarantined: ${quarantined.join(', ')}`,
 		);
-		return ok(
-			{ state: 'damaged' satisfies ModelState, checked, unverifiable, quarantined },
-			{ requestId: toolRequestId(ctx) },
-		);
 	}
-	if (unverifiable.length > 0) {
-		const note = `${unverifiable.length} file(s) have no digest pin and remain unverified`;
-		console.warn(`[tool_transcription] verify '${model}': ${note}`);
-		return ok(
-			{ state: after.state, checked, unverifiable, quarantined, note },
-			{ requestId: toolRequestId(ctx) },
-		);
-	}
+	const note = unjudgedNote(found);
+	if (note !== '') console.warn(`[tool_transcription] verify '${model}': ${note}`);
+	const state: ModelState =
+		quarantined.length > 0 ? 'damaged' : modelState(entry.name, entry.dtype, entry.kind).state;
 	return ok(
-		{ state: after.state, checked, unverifiable, quarantined },
+		{ state, ...found, ...(note === '' ? {} : { note }) },
 		{ requestId: toolRequestId(ctx) },
 	);
 }
@@ -1909,7 +1925,9 @@ async function runModelRepair(
 	const dtype = (options.dtype ?? undefined) as Record<string, string> | undefined;
 	const kind = modelKindOf(options.kind);
 	const store = modelStoreRoot();
-	const { common, optional } = commonFilesFor(kind);
+	const { common, optional: mayLack } = commonFilesFor(kind);
+	// A pinned file is one the repository publishes: absent, it is missing (RDA-340).
+	const optional = mayLack.filter((file) => pinFor(model, file) === null);
 	const plan = planRepair(store, model, modelState(model, dtype, kind), common, optional);
 
 	if (plan.refused.length > 0) {
@@ -1976,7 +1994,7 @@ export const tool: ToolServerModule = {
 		get_model_sources: {
 			permission: null,
 			gatedInHandler:
-				'UNGATED — no authorization check: the answer is install configuration (AI_MODEL_URL_PREFIX, modelHubAllowed(), modelStoreAvailable()) plus the catalog and the model store on disk. No record is addressed and nothing is written; reachable by any authenticated user granted tool_transcription.',
+				'UNGATED — no authorization check: the answer is install configuration (AI_MODEL_URL_PREFIX, modelStoreAvailable()) plus the catalog and the model store on disk. No record is addressed and nothing is written; reachable by any authenticated user granted tool_transcription.',
 			handler: getModelSources,
 		},
 		download_model: {
@@ -2044,3 +2062,6 @@ export const tool: ToolServerModule = {
 		[BACKGROUND_REPAIR_ACTION]: 'transcription',
 	},
 };
+
+/** Read by the gates only. */
+export const __test = { discardFile };

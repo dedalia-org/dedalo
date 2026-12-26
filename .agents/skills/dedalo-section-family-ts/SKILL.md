@@ -22,7 +22,7 @@ src/core/section/
   buttons.ts       buildSectionButtons (per-button ACL), sectionRelationListTipo (virtual-aware)
   read.ts          readSection / readSectionRows / deriveSectionDdoMap + the sections envelope
                    (the shared emitDdoData lives here; relations re-enters via callback)
-  locks.ts         component edit locks (TS-native) + forceUnlockAllComponents (read-path unlock hook)
+  locks.ts         component edit locks (TS-native) + forceUnlockAllComponents (the maintenance unlock)
   record/          create_record / duplicate_record / delete_record / save_component / observers
   list_definitions/
     node_find.ts             findSectionChildByModel(sectionTipo, model) — VIRTUAL-AWARE lookup
@@ -95,7 +95,7 @@ The sites disagree on purpose — e.g. a tm-mode section emits its OWN css while
 - **Per-button ACL** (`buttons.ts`): gate each button by `getPermissions(principal, sectionTipo, buttonTipo) >= 2` when a principal is threaded (PHP `get_buttons_context`) — not the caller-level cap.
 - **section_map** is stamped onto the section entry = the section_map child node's `properties`.
 - **Groupers already work** via the implicit edit config + the context loop — the read.ts "groupers contribute context only" skip is correct (groupers have no DATA); only their `type` needed fixing.
-- **Read-path unlock hook**: `forceUnlockAllComponents(userId)` fires on the section list read (`section/read_facade.ts`; PHP `dd_core_api::read`).
+- **No read releases an edit lock** (WC-2026-12-24-reads-release-no-lock; PHP's list read did): leaving the field or the 150 s expiry frees it; `forceUnlockAllComponents(userId)` is the maintenance widget's.
 - **`prevent_lock`** is accepted on the wire but INERT (PHP session_write_close has no Bun equivalent; NOT the component locks).
 - **List-definitions**: `indexation_list` (config only — this install's tag data is orphaned), `time_machine_list` (inspector-TM access gate, no editor), `section_list_thesaurus` (element-list resolver; the ts_object tree consumer is a separate subsystem).
 

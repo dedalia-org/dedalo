@@ -71,7 +71,7 @@
 	import {object_to_url_vars, open_window, get_caller_by_model, same_section_id} from '../../common/js/utils/index.js'
 	import {ui} from '../../common/js/ui.js'
 	import {render_value} from '../../common/js/utils/render_escape.js'
-	import {render_relation_list, render_print_notice} from '../../section/js/render_common_section.js'
+	import {render_print_notice, render_published_copy_note, render_relation_list} from '../../section/js/render_common_section.js'
 	import {view_default_edit_portal} from './view_default_edit_portal.js'
 	import {view_line_edit_portal} from './view_line_edit_portal.js'
 	import {view_tree_edit_portal} from './view_tree_edit_portal.js'
@@ -896,12 +896,10 @@ export const render_column_component_info = function(options) {
 *    through the inverse-reference cleanup and cascades the paired dataframe rows with
 *    it (single-writer rule — no client `delete_dataframe()` call, since 2026-09-21).
 *    Requires two consecutive `confirm()` dialogs to prevent accidental
-*    deletion of shared authority records.  Optionally also deletes diffusion records when
-*    the `delete_diffusion_records` checkbox is checked (default: true).
+*    deletion of shared authority records.  The record's published copy is withdrawn with it.
 *
-* Pagination guard: when the deleted row is the first item on a non-first page (`key===0`
-* and `offset>0`), the offset is decremented by one `limit` so the API returns the
-* correct page after the refresh.
+* Page: after an unlink the server answers the page the portal shows, or the last one
+* that is left when the removed row was the only one of its page.
 *
 * @param {Object} options - Options bag from the view module.
 * @param {Object} options.caller - The `component_portal` instance (`self`).
@@ -916,7 +914,6 @@ export const render_column_remove = function(options) {
 
 	// options
 		const self			= options.caller
-		const row_key		= options.row_key
 		const section_id	= options.section_id
 		const section_tipo	= options.section_tipo
 
@@ -1044,27 +1041,8 @@ export const render_column_remove = function(options) {
 							button_unlink_and_delete.addEventListener('click', unlink_and_delete_handler)
 							button_unlink_and_delete.style = 'float:left'
 
-						// delete diffusion records checkbox
-							const delete_diffusion_records_label = ui.create_dom_element({
-								element_type	: 'label',
-								class_name		: 'block_label unselectable',
-								inner_html		: get_label.delete_diffusion_records || 'Delete diffusion records',
-								parent			: footer
-							})
-							const delete_diffusion_records_checkbox = ui.create_dom_element({
-								element_type	: 'input',
-								type			: 'checkbox'
-							})
-							// default value is true
-							delete_diffusion_records_checkbox.checked	= true
-							self.delete_diffusion_records				= true
-							// change event
-							delete_diffusion_records_checkbox.addEventListener('change', (_e) => {
-								self.delete_diffusion_records = delete_diffusion_records_checkbox.checked
-							})
-							// append node
-							delete_diffusion_records_label.prepend(delete_diffusion_records_checkbox)
-							delete_diffusion_records_label.style = 'float:left'
+						// deleting the record withdraws its published copy
+							render_published_copy_note(body)
 					}
 
 				// button_unlink_record (Only delete the locator)
@@ -1138,16 +1116,6 @@ export const render_column_remove = function(options) {
 					}
 					// when the modal will be ready in DOM fire the function to attach the event
 					when_in_dom(button_unlink_record, focus_the_button)
-
-				// data pagination offset. Check and update self data to allow save API request return the proper paginated data
-					const key = parseInt(row_key, 10)
-					if (key===0 && self.data.pagination?.offset>0) {
-						const next_offset = (self.data.pagination.offset - self.data.pagination.limit)
-						// set before exec API request on Save
-						self.data.pagination.offset = next_offset>0
-							? next_offset
-							: 0
-					}
 			})
 			// icon delete
 			ui.create_dom_element({

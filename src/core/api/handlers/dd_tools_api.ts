@@ -6,6 +6,8 @@
 import { ok } from '../../errors/convert.ts';
 import type { Session } from '../../security/session_store.ts';
 import { type ActionHandler, requirePrincipal } from '../handler_context.ts';
+import { createSessionValidator } from '../job_stream.ts';
+import { sessionBoundStream } from '../session_bound_stream.ts';
 
 /** True for a plain object whose every value is a string (a header map). */
 function isStringRecord(value: unknown): value is Record<string, string> {
@@ -17,12 +19,19 @@ function isStringRecord(value: unknown): value is Record<string, string> {
 	);
 }
 
+/** The content type a streaming tool declares, or the NDJSON default. */
+function streamContentTypeOf(body: Record<string, unknown>): string {
+	return typeof body.streamContentType === 'string'
+		? body.streamContentType
+		: 'application/x-ndjson; charset=utf-8';
+}
+
 /** dd_tools_api action handlers, keyed by action (registered in dispatch.ts). */
 export const toolsApiActions: Record<string, ActionHandler> = {
 	user_tools: async (rqo, context) => {
 		// The toolbar's authorized-tools list (PHP dd_tools_api::user_tools):
-		// admins receive every active tool; non-admins the profile-granted
-		// set (dd1067) plus always_active tools.
+		// the superuser holds every active tool; everyone else, global admins
+		// included, the profile-granted set (dd1067) plus always_active tools.
 		const principal = requirePrincipal(context);
 		const options = (rqo.options ?? {}) as { ar_requested_tools?: string[] | null };
 
@@ -59,17 +68,17 @@ export const toolsApiActions: Record<string, ActionHandler> = {
 			// declared streamContentType (or the ndjson default), and the tool's own
 			// streamHeaders are merged over it.
 			const extraHeaders = isStringRecord(body.streamHeaders) ? body.streamHeaders : {};
+			const contentType = streamContentTypeOf(body);
 			return {
 				status: 200,
 				body: rest,
-				stream: stream as ReadableStream<Uint8Array>,
-				streamHeaders: {
-					'Content-Type':
-						typeof body.streamContentType === 'string'
-							? body.streamContentType
-							: 'application/x-ndjson; charset=utf-8',
-					...extraHeaders,
-				},
+				// Served only while the caller's session is (RDA-692): the tool's gates ran once.
+				stream: sessionBoundStream(stream as ReadableStream<Uint8Array>, {
+					sessionRefusal: createSessionValidator(principal, context.sessionToken ?? null),
+					eventStream: contentType.startsWith('text/event-stream'),
+					clientSignal: context.clientSignal,
+				}),
+				streamHeaders: { 'Content-Type': contentType, ...extraHeaders },
 			};
 		}
 		return { status: 200, body };

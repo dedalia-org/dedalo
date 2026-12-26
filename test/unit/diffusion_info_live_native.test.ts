@@ -44,8 +44,9 @@
  * publishes its raw items unchanged.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { getCounters } from '../../src/core/api/counter_store.ts';
+import * as widgets from '../../src/core/components/component_info/widgets/registry.ts';
 import { type MatrixRecord, readMatrixRecord } from '../../src/core/db/matrix.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { isDedaloError } from '../../src/core/errors/index.ts';
@@ -57,6 +58,7 @@ import {
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import type { FieldPlan, PublicationPlan } from '../../src/diffusion/plan/types.ts';
 import { defaultPublicationValue } from '../../src/diffusion/resolve/default_value.ts';
+import { liveInfoItems } from '../../src/diffusion/resolve/info_value.ts';
 import type { ResolvedBatch } from '../../src/diffusion/resolve/resolver.ts';
 import { resolvePublication } from '../../src/diffusion/resolve/resolver.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
@@ -231,6 +233,29 @@ describe.if(DB_READY)('diffusion publishes component_info from the LIVE widget c
 		expect(columns[String(R_EMPTY)]?.val).toBe(
 			`test_info widget value for section ${SECTION_TIPO} - ${R_EMPTY}`,
 		);
+	});
+
+	test('a run computes for ITS principal, which no ambient scope names (RDA-124)', async () => {
+		const runPrincipal = { userId: 931399, isGlobalAdmin: false, isDeveloper: false };
+		const compute = spyOn(widgets, 'computeInfoWidgetsParsed').mockResolvedValue([]);
+		try {
+			await liveInfoItems(
+				{
+					lang: 'lg-eng',
+					principal: runPrincipal,
+					readMemo: () => undefined,
+					writeMemo: () => {},
+				} as unknown as Parameters<typeof liveInfoItems>[0],
+				{ section_tipo: SECTION_TIPO, section_id: R_FRESH },
+				'test212',
+			);
+			// …and its record scope bounds what is made public (widgets/grid.ts linkedRecordShown)
+			const contexts = compute.mock.calls.map((call) => call[1]);
+			expect(contexts.map((context) => context.principal)).toEqual([runPrincipal]);
+			expect(contexts.map((context) => context.publishedAs)).toEqual([runPrincipal]);
+		} finally {
+			compute.mockRestore();
+		}
 	});
 
 	test('two fields over one info component: both published, ONE compute per record', async () => {

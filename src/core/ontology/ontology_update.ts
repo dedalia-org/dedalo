@@ -63,7 +63,7 @@ import { MATRIX_TABLE_ALLOWLIST } from '../db/matrix.ts';
 import { MATRIX_COPY_COLUMNS } from '../db/matrix_write.ts';
 import { pgIdent, pgLiteral, psqlCopyFile } from '../db/pg_quote.ts';
 import { DedaloError } from '../errors/index.ts';
-import { type ReportEntry, reportEntryText } from '../errors/report_issue.ts';
+import { type ReportEntry, reportEntryText, reportIssue } from '../errors/report_issue.ts';
 import { connFromConfig, type DbConnDescriptor, runPsqlScript } from '../install/pg_exec.ts';
 import { engineOwnsInstall } from '../update/ownership.ts';
 import { clearOntologyDerivedCaches } from './cache_invalidation.ts';
@@ -74,6 +74,7 @@ import {
 	confinedPath,
 	consolidateSectionCounter,
 	countRecordsBySectionTipo,
+	filePathRefusal,
 	importFromCopyFile,
 	MAX_MANIFEST_FILES,
 	normalizeOntologyTld,
@@ -168,6 +169,11 @@ export async function importOntologyPackage(
 	} = {},
 ): Promise<OntologyPackageImport> {
 	const outcome: OntologyPackageImport = { messages: [], errors: [], fatal: null };
+	// Judged BEFORE the registry write (RDA-734): the row import refuses it anyway.
+	const refused = filePathRefusal(file.stagedPath);
+	if (refused !== null) {
+		return { messages: [refused.msg], errors: [refused.error], fatal: 'import' };
+	}
 	// `provision: false` — the rows only: the registry record and root node need
 	// an ontology that can resolve its own sections (ontology35's matrix table is
 	// read from dd_ontology), which an EMPTY database does not have yet. The seed
@@ -255,7 +261,8 @@ export async function importOntologyPackage(
  * Pass 0 — a staged GROUPER package (ontologytype / hierarchytype / hierarchymtype) wiped
  * the installation-made grouper records its scoped import does not carry; every typology
  * still referenced is re-made BEFORE the sweep could delete its node
- * (ontology_write.ensureReferencedGrouperRecords), and named in `messages`.
+ * (ontology_write.ensureReferencedGrouperRecords), and named in `messages`; one that cannot be
+ * re-made is an `errors` line naming the records that point at it.
  */
 export async function deriveOntologyPackages(
 	staged: readonly StagedFile[],
@@ -274,25 +281,31 @@ export async function deriveOntologyPackages(
 		if (outcomes.size > 1) await rederiveStaleModels(outcomes, userId);
 	});
 	const report = deriveReport(outcomes);
-	report.messages.unshift(...regrouped);
+	report.messages.unshift(...regrouped.messages);
+	report.errors.unshift(...regrouped.errors);
 	return report;
 }
 
-/** Pass 0 (see deriveOntologyPackages): one message per staged grouper tld that re-made records. */
+/**
+ * Pass 0 (see deriveOntologyPackages): one message per staged grouper tld that re-made records,
+ * one error per grouper that could not be re-made — the derive goes on without it (RDA-1531).
+ */
 async function ensureStagedGrouperRecords(
 	staged: readonly StagedFile[],
 	userId: number,
-): Promise<string[]> {
+): Promise<{ messages: string[]; errors: string[] }> {
 	const messages: string[] = [];
+	const errors: string[] = [];
 	for (const file of staged.filter((item) => isTypologyGrouperTld(item.tld))) {
-		const remade = await ensureReferencedGrouperRecords(file.tld, userId);
+		const { remade, errors: refused } = await ensureReferencedGrouperRecords(file.tld, userId);
+		errors.push(...refused);
 		if (remade.length > 0) {
 			messages.push(
 				`${file.tld}: re-made grouper record(s) ${remade.join(', ')} — referenced by this installation, absent from the package`,
 			);
 		}
 	}
-	return messages;
+	return { messages, errors };
 }
 
 /**
@@ -527,16 +540,28 @@ export async function snapshotTableRows(
 async function optimizeTables(
 	tables: readonly string[],
 	conn: DbConnDescriptor,
-): Promise<string[]> {
-	const errors: string[] = [];
+): Promise<ReportEntry[]> {
+	const issues: ReportEntry[] = [];
 	for (const table of tables) {
 		if (!/^[a-zA-Z0-9_.]+$/.test(table)) continue;
-		const reindex = await runPsqlScript(conn, `REINDEX TABLE CONCURRENTLY ${table};`);
-		if (reindex.exitCode !== 0) errors.push(`REINDEX ${table}: ${reindex.stderr.trim()}`);
-		const vacuum = await runPsqlScript(conn, `VACUUM ANALYZE ${table};`);
-		if (vacuum.exitCode !== 0) errors.push(`VACUUM ${table}: ${vacuum.stderr.trim()}`);
+		for (const [verb, statement] of [
+			['REINDEX', `REINDEX TABLE CONCURRENTLY ${table};`],
+			['VACUUM', `VACUUM ANALYZE ${table};`],
+		] as const) {
+			const run = await runPsqlScript(conn, statement);
+			if (run.exitCode !== 0) issues.push(optimizeIssue(`${verb} ${table}`, run.stderr));
+		}
 	}
-	return errors;
+	return issues;
+}
+
+/** psql's own text goes to the log; the report names the statement and the code (RDA-327). */
+function optimizeIssue(subject: string, stderr: string): ReportEntry {
+	return reportIssue(new Error(stderr.trim()), {
+		subsystem: 'ontology_update',
+		subject,
+		code: 'maintenance.action_failed',
+	});
 }
 
 /**
@@ -564,6 +589,11 @@ export interface UpdateOntologyDeps extends OntologySourceDeps {
 	 * `catalog`, so a gate injects it to take the same branch on every machine.
 	 */
 	activeTlds?: readonly string[];
+	/**
+	 * The running job's signal (RDA-398). Asked once, after the packages are staged and
+	 * before the first destructive statement: the last point where a stop changes nothing.
+	 */
+	signal?: AbortSignal;
 }
 
 /**
@@ -610,6 +640,13 @@ async function identifierGrammarLines(): Promise<string[]> {
 			'dd_ontology identifier-grammar validation failed (see the server log) — run reconcile ontology_identifiers',
 		];
 	}
+}
+
+/** The root_info read-back: the dd1 term and properties as they stand after the import. */
+async function readRootInfo(): Promise<NonNullable<OntologyIoResponse['root_info']>> {
+	const rootRow = await readDdOntologyRow(DEDALO_ROOT_TIPO);
+	const term = await termByTipo(DEDALO_ROOT_TIPO, ONTOLOGY_LABEL_FALLBACK_LANG);
+	return { term, properties: (rootRow as { properties?: unknown } | null)?.properties ?? null };
 }
 
 /**
@@ -716,6 +753,13 @@ export async function updateOntology(
 		// two sides were always identical: the artifact was permanently `[]`.
 		const oldSchema = await getSimpleSchemaOfSections();
 
+		if (deps.signal?.aborted === true) {
+			response.msg =
+				'Error. The ontology update was stopped before the import: nothing was changed';
+			response.errors.push('stopped before the import');
+			return response;
+		}
+
 		// Phases B + C + the dd_ontology re-derive: the SHARED LOWER LAYER (the
 		// installer's ontology door drives the same function).
 		const imported = await importStagedOntologyFiles(staged, { conn, userId, recoveryDir });
@@ -743,8 +787,7 @@ export async function updateOntology(
 		// them with the reconcile.
 		response.errors.push(...(await identifierGrammarLines()));
 
-		const optimizeErrors = await optimizeTables(OPTIMIZE_TABLES, conn);
-		response.errors.push(...optimizeErrors);
+		response.errors.push(...(await optimizeTables(OPTIMIZE_TABLES, conn)));
 
 		// TS analog of the PHP session wipe + dd_cache purge: the in-process
 		// ontology-derived caches. (UI labels are repo catalogs since WC-033 —
@@ -766,13 +809,7 @@ export async function updateOntology(
 			`OK. Saved a new simple schema changes file: ${basename(schemaSaved.filepath as string)}`,
 		);
 
-		// root_info read-back (dd1 term + properties)
-		const rootRow = await readDdOntologyRow(DEDALO_ROOT_TIPO);
-		const rootTerm = await termByTipo(DEDALO_ROOT_TIPO, ONTOLOGY_LABEL_FALLBACK_LANG);
-		response.root_info = {
-			term: rootTerm,
-			properties: (rootRow as { properties?: unknown } | null)?.properties ?? null,
-		};
+		response.root_info = await readRootInfo();
 
 		response.ok = true;
 		response.msg = `${response.errors.length === 0 ? 'OK. Request done successfully' : 'Warning! Request done with errors'} ${messages.join('\n')}`;

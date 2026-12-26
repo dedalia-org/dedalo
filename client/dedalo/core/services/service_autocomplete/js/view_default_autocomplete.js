@@ -24,10 +24,12 @@
 */
 
 // imports
+	import {a11y} from '../../../common/js/a11y.js'
 	import {ui} from '../../../common/js/ui.js'
 	import {data_manager} from '../../../common/js/data_manager.js'
 	import {event_manager} from '../../../common/js/event_manager.js'
 	import {create_scope} from '../../../common/js/lifecycle.js'
+	import {is_ticked, remember_tick} from './filter_ticks.js'
 	import {clone, same_section_id, append_text_lines} from '../../../common/js/utils/index.js'
 	import {get_instance} from '../../../common/js/instances.js'
 	import {get_section_records} from '../../../section/js/section.js'
@@ -234,9 +236,10 @@ const get_content_data = function(self) {
 			parent			: fragment
 		})
 		// add listener to the select
-		button_options.addEventListener('mouseup', function() {
+		const button_options_handler = function() {
 			options_container.classList.toggle('visible');
-		})
+		}
+		a11y.make_activable(button_options, {label : get_label.options || 'Options', on_activate : button_options_handler})
 
 	// datalist_node
 		const datalist_node = ui.create_dom_element({
@@ -449,12 +452,10 @@ export const next_search_signal = function(self) {
 * Create the text input element that drives the autocomplete search.
 *
 * Behaviour:
-*  - 'keyup' fires input_handler on every keystroke; navigation keys
-*    (Escape, Arrows, Ctrl, Meta, Alt, Shift, CapsLock, Enter) are ignored.
-*  - 'paste' fires input_handler immediately and sets is_searching to true to
-*    prevent a duplicate search from the subsequent keyup event.
+*  - 'input' fires input_handler on every change of the text (typed, pasted, cut),
+*    one search per change; a key that changes nothing searches nothing.
 *  - input_handler debounces the API call: SEARCH_DEBOUNCE_MS by default,
-*    collapsed to 1 ms when the query is already cached (self.search_cache.has(q)).
+*    collapsed to 1 ms for a paste or a query already cached (self.search_cache.has(q)).
 *  - A spinner `<div>` is inserted after the input while the request is in
 *    flight and removed on completion or error.
 *  - The PREVIOUS results stay while the next search runs, marked `.loading`
@@ -464,8 +465,8 @@ export const next_search_signal = function(self) {
 *  - self.split_q() is called to distribute multi-field queries across
 *    self.filter_free_nodes when a separator is detected.
 *  - Results are cached in self.search_cache keyed by the raw query string q.
-*  - The is_searching flag prevents overlapping concurrent requests; it is
-*    reset in every exit path of the setTimeout callback.
+*  - Nothing locks the input while a search runs: the newest text is always searched
+*    and self._search_seq discards a late answer.
 *
 * (!) The scroll-into-view focus listener is commented out (lines ~152-155) —
 *     left as dead code for future reference.
@@ -489,7 +490,6 @@ export const render_search_input = function(self) {
 
 		// Init a timeout variable to be used below
 			let timeout = null
-			let is_searching = false
 			// monotonic request sequence: guards against out-of-order autocomplete
 			// responses (a slower older request overwriting a newer one).
 			if (typeof self._search_seq !== 'number') {
@@ -499,44 +499,6 @@ export const render_search_input = function(self) {
 		// input_handler
 			const input_handler = async function(e) {
 				e.stopPropagation();
-				e.preventDefault();
-
-				// is_searching. Search is locked until request finish
-					if (is_searching === true) {
-						return
-					}
-
-				// ignore keys
-					const ignore_keys = [
-						'Escape',
-						'ArrowLeft',
-						'ArrowRight',
-						'ArrowUp',
-						'ArrowDown',
-						'Control',
-						'Meta',
-						'Alt',
-						'Shift',
-						'CapsLock',
-						'Enter'
-					]
-					if (e.key && ignore_keys.includes(e.key)) {
-						return
-					}
-
-				// is_paste
-					const is_paste = (e.type && e.type==='paste')
-
-				// paste case. Note that clipboard event trigger keyup event too. Because this,
-				// lock search immediately after paste event to prevent search overlap
-					if (is_paste) {
-						// lock search until finish to prevent double search
-						is_searching = true
-						// Get pasted data via clipboard API (set e.preventDefault() before !)
-						const clipboardData	= e.clipboardData || window.clipboardData;
-						const pastedData	= clipboardData.getData('Text');
-						search_input.value	= pastedData
-					}
 
 				// loading styles. class searching (remove icon magnifying glass)
 					search_input.classList.add('searching')
@@ -613,7 +575,7 @@ export const render_search_input = function(self) {
 
 				// search fire is delayed to enable multiple simultaneous selections
 				// get final value (input events are fired one by one)
-					const ms = self.search_cache.has(q) || is_paste===true
+					const ms = self.search_cache.has(q) || e.inputType==='insertFromPaste'
 						? 1
 						: SEARCH_DEBOUNCE_MS
 					timeout = setTimeout(async()=>{
@@ -622,25 +584,22 @@ export const render_search_input = function(self) {
 						// overwrite the results of a newer keystroke's request.
 						const my_seq = ++self._search_seq
 
-						try {
-							await execute_search_render(self, {
-								q				: q,
-								my_seq			: my_seq,
-								loading_label	: loading_label,
-								spinner			: spinner,
-								search_input	: search_input
-							})
-						} finally {
-							is_searching = false
-						}
+						await execute_search_render(self, {
+							q				: q,
+							my_seq			: my_seq,
+							loading_label	: loading_label,
+							spinner			: spinner,
+							search_input	: search_input
+						})
 					}, ms)
 			}//end input_handler
 
 		// event input. changes the input value fire the search
-			search_input.addEventListener('keyup', input_handler);
+		// ('input': typed, pasted, cut or dropped text; the browser puts it at the caret)
+			search_input.addEventListener('input', input_handler);
 
-		// event paste
-			search_input.addEventListener('paste', input_handler);
+		// event keyup. A key typed here is no shortcut of the elements around
+			search_input.addEventListener('keyup', (e) => e.stopPropagation());
 
 
 	return search_input
@@ -672,7 +631,8 @@ export const render_search_input = function(self) {
 * 'There was a network error' string built at the XHR site.
 *
 * The `state_<state>` class is what makes the neutral case (nothing typed) look
-* unlike the failures; the title carries the untranslated diagnostics — the
+* unlike the failures; a REFUSED query (`search.invalid_sqo`: text on a number field)
+* says the server's own reason, since only the curator can mend it; the title carries the untranslated diagnostics — the
 * service name and the engine's error tokens ('external_blocked_host',
 * 'external_circuit_open', …) — which name the finer grain the closed state set
 * folds together and are what an operator quotes in a bug report.
@@ -757,13 +717,31 @@ export const render_search_notice = function(self, api_response) {
 			// selectable rows, and a notice must never be arrow-key selectable.
 			element_type	: 'div',
 			class_name		: 'search_notice state_' + (status.state || 'unknown'),
-			text_content	: source_status_label(status),
+			text_content	: (!is_external && search_refusal_reason(api_response)) || source_status_label(status),
 			title			: title_parts.join(' · '),
 			parent			: datalist
 		})
 
 	return notice
 }//end render_search_notice
+
+
+
+/**
+* SEARCH_REFUSAL_REASON
+* Why the engine refused what was typed: the public sentence of `search.invalid_sqo`.
+* null for any other answer (a failure the curator cannot mend by typing).
+* @param {Object|null} api_response
+* @returns {string|null}
+*/
+const search_refusal_reason = function(api_response) {
+
+	const error = api_response ? api_response.error : null
+
+	return error && error.code==='search.invalid_sqo' && error.message
+		? String(error.message)
+		: null
+}//end search_refusal_reason
 
 
 
@@ -936,10 +914,8 @@ export const run_search = async function(self) {
 *     leaf whose q is a partial locator (from_component_tipo + section_tipo +
 *     section_id) resolved server-side on matrix_relation_index.
 *
-* Checkbox state is persisted to localStorage under the key
-* `service_autocomplete_${self.id_base}` as a JSON array of active IDs.
-* On first render the full set of IDs is written; subsequent renders read
-* existing state.
+* The browser remembers the boxes the user unticked (filter_ticks.js); every other box,
+* one that did not exist last time included, comes up ticked.
 *
 * Side-effects: sets self.filters_container pointer.
 *
@@ -950,8 +926,6 @@ export const run_search = async function(self) {
 * @returns {HTMLElement} The populated filters_container div
 */
 export const render_filters_selector = function(self) {
-
-	const ar_id = []
 
 	// container. Filters container
 		const filters_container = ui.create_dom_element({
@@ -1003,8 +977,6 @@ export const render_filters_selector = function(self) {
 					}
 				}
 				filter_items.push(datalist_item)
-
-				ar_id.push(section_tipo) // add to global array of id
 			}
 
 			const filter_id		= self.list_name
@@ -1089,21 +1061,12 @@ export const render_filters_selector = function(self) {
 					// idempotent, so seeding cannot invert the checkbox logic). A full
 					// selection is dropped by the engine's is_full_list_selection fast
 					// path, so the default all-checked state still searches unfiltered.
-
-					ar_id.push(id) // add to global array of id
 				}
 				const filter_id		= 'filter_by_list_' + component_tipo + '_' + i
 				const filter_node	= build_filter(self, filter_items, filter_label,  filter_id)
 				filters_container.appendChild(filter_node)
 			}
 		}
-
-	// localStorage
-		if (!localStorage.getItem(`service_autocomplete_${self.id_base}`)) {
-			// add full the first time
-			localStorage.setItem(`service_autocomplete_${self.id_base}`, JSON.stringify(ar_id) )
-		}
-
 
 	return filters_container
 }//end render_filters_selector
@@ -1195,42 +1158,17 @@ const build_filter = function(self, filter_items, filter_name, filter_id) {
 
 
 /**
-* SAFE_JSON_PARSE
-* Parses JSON from localStorage with error handling.
-* Returns null instead of throwing when the stored value is absent or malformed.
-*
-* @param {string} key - localStorage key to read and parse
-* @returns {*} Parsed value, or null on parse error / missing key
-*/
-const safe_json_parse = function(key) {
-	try {
-		return JSON.parse(localStorage.getItem(key))
-	} catch (e) {
-		return null
-	}
-}//end safe_json_parse
-
-
-
-/**
 * RENDER_OPTION_CHECKBOX
 * Build a single `<li>` containing a labeled checkbox for one filter option.
 *
-* Checkbox initial state defaults to checked (true); the state is then
-* reconciled against the localStorage array via safe_json_parse() — if the id
-* is present in the stored array the checkbox is checked, otherwise unchecked.
-* The datalist_item.change callback is invoked immediately during init when the
-* state needs to change, so the parent arrays (ar_sections / ar_filter_by_list)
+* The box comes up ticked unless the user unticked it in this browser (is_ticked).
+* The datalist_item.change callback is invoked immediately during init, so the parent arrays (ar_sections / ar_filter_by_list)
 * stay consistent without a DOM event.
 *
 * On subsequent user interaction ('change' event):
 *  1. Calls datalist_item.change(this) to update the parent tracking array.
-*  2. Calls update_local_storage_ar_id() to sync localStorage.
+*  2. Calls remember_tick() to keep the box's state in the browser.
 *  3. Fires self.autocomplete_search() and refreshes the datalist.
-*
-* The inner update_local_storage_ar_id closure reads the localStorage array,
-* splices/pushes the id, and re-serialises it. Returns the found index (or -1),
-* or false when the localStorage key is absent.
 *
 * @param {Object} self          - The service_autocomplete instance
 * @param {Object} datalist_item - Filter item descriptor with id, value, label, change
@@ -1265,14 +1203,8 @@ const render_option_checkbox = function(self, datalist_item) {
 			id				: id
 
 		})
-		input_checkbox.checked	= true; // default value is true
+		input_checkbox.checked	= is_ticked(self, id) // ticked unless the user unticked it
 		input_checkbox.dd_value	= value
-
-		// local storage check. If exists, use it to update checked status
-			const local_storage_ar_id = safe_json_parse(`service_autocomplete_${self.id_base}`)
-		if (local_storage_ar_id) {
-			input_checkbox.checked = local_storage_ar_id.includes(id)
-		}
 
 		// seed the caller's state from the INITIAL checked value (the change
 		// callback is idempotent): the filter list must mirror the checked
@@ -1287,43 +1219,12 @@ const render_option_checkbox = function(self, datalist_item) {
 
 				change(this) // caller callback function
 
-				update_local_storage_ar_id(this)
+				remember_tick(self, id, this.checked)
 
 				// force re-search with new options (sequenced to avoid out-of-order renders)
 					await run_search(self)
 			}
 			input_checkbox.addEventListener('change', change_handler);
-
-		// local_storage update
-			const update_local_storage_ar_id = function(element) {
-
-				const id			= element.id
-				const current_state	= element.checked
-
-				const local_storage_ar_id = safe_json_parse(`service_autocomplete_${self.id_base}`)
-				if (local_storage_ar_id) {
-					// State-idempotent sync (same defect as the ar_filter_by_list
-					// callback, 2026-07-09): the stored list MIRRORS the checked
-					// boxes. The old transition logic spliced key -1 (= last id) on
-					// an uncheck of an untracked box and REMOVED a stored id on a
-					// redundant 'checked' event (the master "All" toggle emits
-					// them in bulk), scrambling the persisted checkbox state.
-					const key = local_storage_ar_id.indexOf(id)
-					if (current_state===true) {
-						if (key===-1) {
-							local_storage_ar_id.push(id)
-						}
-					}else if (key!==-1) {
-						local_storage_ar_id.splice(key, 1);
-					}
-					// save updated array
-					localStorage.setItem(`service_autocomplete_${self.id_base}`, JSON.stringify(local_storage_ar_id) )
-
-					return key
-				}
-
-				return false
-			}
 
 		// prepend
 		section_label.prepend(input_checkbox)
@@ -1359,12 +1260,15 @@ const FILTER_INPUT_DEBOUNCE_MS = 320
 *    the main search input's input_handler can also update the q values via
 *    self.filter_free_nodes.
 *
-* Side-effect: pushes each component_input into self.filter_free_nodes.
+* Side-effect: self.filter_free_nodes holds these inputs, and only these.
 *
 * @param {Object} self - The service_autocomplete instance
 * @returns {HTMLElement} The `.inputs_list` div containing all field inputs
 */
 const render_inputs_list = function(self) {
+
+	// a source change renders the inputs again: the old source's ones are gone
+	self.filter_free_nodes = []
 
 	const inputs_list = ui.create_dom_element({
 		element_type	: 'div',
@@ -2473,7 +2377,7 @@ view_default_autocomplete.render_grid_choose = async function( self, section_rec
 *  4. Overrides sqo to pin the query to the selected section_record via
 *     filter_by_locators and limits section_tipo to that record's type.
 *  5. Raises the default limit to 200 to allow enough grid rows.
-*  6. Sends the request via data_manager with use_worker:true.
+*  6. Sends the request via data_manager.
 *  7. Returns a grid_choose_data object with rqo_search, data[], and context[].
 *
 * Returns null (not undefined) for all failure branches after the initial
@@ -2525,8 +2429,7 @@ const get_grid_choose_data = async function(self, section_record, params) {
 
 	// API read request
 		const api_response = await data_manager.request({
-			body		: rqo_search,
-			use_worker	: true
+			body : rqo_search
 		})
 
 	// guard api_response

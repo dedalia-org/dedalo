@@ -81,9 +81,10 @@ it never narrows into a plausible-looking default.
 when the two disagree (`400 read: source.model '…' does not match tipo '…'`). An
 unvalidated client string must not be able to choose a server code path.
 
-`area_ontology` carries an additional, deliberate hard gate: it is
-**superuser-only and fail-closed** — a non-superuser read is refused with `403`
-before the ontology is touched at all.
+`area_ontology` carries an additional, deliberate hard gate, **fail-closed**: it
+opens for the superuser, or for a global admin whose profile grants the area.
+Any other read is refused with `403` before the ontology is touched at all (see
+[area_ontology](area_ontology.md)).
 
 ## The menu roster
 
@@ -186,8 +187,9 @@ A dashboard-behavior area serves an aggregate view over the sections inside it.
   instances — grouping by day, section and user over a rolling 30-day window, and
   filling empty days so a chart is continuous. The component tipos it reads are
   `dd543` (who — the user) and `dd546` (where — the target section tipo). Its day
-  window is derived in `DEDALO_TIMEZONE` wall-clock, not the host timezone, so a
-  runner in another zone cannot shift the window by a day.
+  window ends on the last full day of the **database's** clock, the one that dates
+  every activity row (`activityToday()`), whatever `DEDALO_TIMEZONE` or the host's
+  own clock says.
 - `recent_7d` is derived from the already-computed `activity_30d` payload (no
   extra SQL) and attached to each section item.
 - `color` is `dashboardColor(section_tipo)` (`src/core/area/color.ts`): a CRC-32

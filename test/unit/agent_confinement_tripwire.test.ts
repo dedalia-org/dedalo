@@ -479,13 +479,20 @@ const EXEMPT: Readonly<
 	Record<string, { readonly refs: number; readonly imports: number; readonly reason: string }>
 > = Object.freeze({
 	'provision/apply.ts': {
-		refs: 11,
+		refs: 12,
 		imports: 1,
 		reason:
 			'the PROVISIONER, not the daemon: an operator-run root process reading the host (id, ' +
-			'getent, systemctl) and setting ownership (chown). It never executes agent-authored ' +
+			'getent, systemctl, a printing `find` over a restored site tree) and setting ownership (chown). It never executes agent-authored ' +
 			'text, and confining it under the agent uid would be a root tool asking permission to ' +
 			'do the thing it exists to do.',
+	},
+	'provision/daemon_up.ts': {
+		refs: 1,
+		imports: 0,
+		reason:
+			'the same PROVISIONER, after an apply: one `systemctl show` of the unit it just started, through ' +
+			'the exec of provision/apply.ts (ProvisionIo). It reads two facts of PID 1 and runs no file.',
 	},
 	'drivers/confinement.ts': {
 		refs: 4,
@@ -593,7 +600,7 @@ describe('every process the site-builder daemon starts is accounted for', () => 
 			.split('\n')
 			.map((line) => line.replace(/^\s*(\/\/|\*|\/\*).*$/, ''))
 			.join('\n');
-		expect(supervisor).toContain('confined = await confineTurn(');
+		expect(supervisor).toContain('return await confineTurn(');
 		expect(supervisor).not.toContain('plan.argv, {');
 	});
 
@@ -1679,8 +1686,8 @@ const RAW_FS_EXEMPT: Readonly<Record<string, string>> = Object.freeze({
 	'build/promote.ts':
 		'The release store and the served surface, which are PROVISIONED webspace under ' +
 		'`WEBSPACE_BASE` — outside `SITES_ROOT`, never a directory an agent turn can write, ' +
-		'and moded by the provisioner rather than by this module. Its deletes (a failed ' +
-		'staging copy, a pruned release, the link swap’s own temporary) are names under that ' +
+		'and moded by the provisioner rather than by this module. Its deletes (a failed or ' +
+		'stopped staging copy, a pruned release, the link swap’s own temporary) are names under that ' +
 		'store, confined (`confinedPath`) before anything is unlinked.',
 	'sites/webspace.ts':
 		'The per-build write probe (written, then unlinked), inside the PROVISIONED webspace ' +
@@ -1831,12 +1838,17 @@ const RAW_FS_CALLS: Readonly<Record<string, readonly string[]>> = Object.freeze(
 	'context/agents_md.ts': ['rm(claudePath, {…})', 'symlink("AGENTS.md", claudePath)'],
 	'sites/template.ts': ['cp(src, dest, {…})'],
 	'build/promote.ts': [
+		// the daemon's own copies, in the release store no site identity can write
+		'chmod(destination, RELEASE_FILE_MODE)',
+		'chmod(file, RELEASE_FILE_MODE)',
 		'copyFile(source, destination)',
 		'mkdir(surface.storeDir, {…})',
 		'mkdir(to, {…})',
+		'rename(path, doomed)',
 		'rename(staging, target)',
 		'rename(tmp, surface.linkPath)',
-		'rm(path, {…})',
+		'rm(doomed, {…})',
+		'rm(leftover, {…})',
 		'rm(staging, {…})',
 		'rm(tmp, {…})',
 		'symlink(relativeTarget, tmp)',
@@ -1863,7 +1875,7 @@ const RAW_FS_CALLS: Readonly<Record<string, readonly string[]>> = Object.freeze(
 	],
 	'drivers/opencode.ts': ['rm(join(stateRoot, marker), {…})', 'rm(root, {…})'],
 	'sites/workspace.ts': [
-		'rm(dir, {…})',
+		'rm(join(dir, name), {…})',
 		'rm(paths.linkPath, {…})',
 		'rm(paths.storeDir, {…})',
 		'rm(workspaceDir(slug), {…})',
@@ -1956,11 +1968,12 @@ describe('a site workspace is CREATED shared, not created and hoped over', () =>
 			// writes: a record or a log written with a plain writeFile is a path the turn can
 			// replace with a link (see the O_NOFOLLOW leg below).
 			['build/builder.ts', 'writeFilePrivate'],
-			['build/builder.ts', 'appendFilePrivate'],
+			['build/build_log.ts', 'appendFilePrivate'],
+			['build/build_log.ts', 'writeFilePrivate'],
 			// The build record and the session meta are ATOMIC (tmp + rename, through the same
 			// O_NOFOLLOW/hard-link/owner door): both are polled by a concurrent reader while
 			// they are rewritten, and a truncate-in-place answers that poll with an empty file.
-			['build/builder.ts', 'writeFilePrivateAtomic'],
+			['build/job_records.ts', 'writeFilePrivateAtomic'],
 			['sessions/store.ts', 'writeFilePrivateAtomic'],
 			// THE FOUR THE FIRST REPAIR MISSED, each measured writing through a planted link
 			// as the daemon before it was routed here (the behaviour is in the package gate):
@@ -2411,11 +2424,12 @@ describe('what the daemon reads back out of an agent-writable tree is proved, no
 		// Each of these was measured serving a planted link's target before it was routed
 		// here; the behaviour is `publication/site_builder/tests/agent_confinement.test.ts`.
 		for (const [file, helper] of [
-			['build/builder.ts', 'readFilePrivate'], // the build record AND the build log
+			['build/job_records.ts', 'readFilePrivate'], // the build and publish records
+			['build/builder.ts', 'readFilePrivateTail'], // the build log
 			['build/builder.ts', 'readdirShared'], // latestBuild's listing of `.builder/builds`
 			['sessions/store.ts', 'readFilePrivate'], // the transcript and the meta sidecar
 			['sessions/store.ts', 'readdirShared'], // the session index
-			['sites/manifest.ts', 'readFileShared'], // site.json, which the agent may rewrite
+			['sites/manifest.ts', 'readFileSharedBounded'], // site.json, which the agent may rewrite
 			['sites/template.ts', 'readFileShared'], // the placeholder rewrite, inside the workspace
 		] as const) {
 			const source = readFileSync(join(SOURCE_ROOT, file), 'utf8');

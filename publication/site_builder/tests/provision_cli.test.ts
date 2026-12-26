@@ -38,35 +38,40 @@
 
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
-
-import { derive, DEFAULT_PATHS, type InstanceManifest } from '../src/provision/layout';
+import { dirname, join } from 'node:path';
+import { agentIdentityName, agentUnitNames, identityGecos } from '../src/drivers/agent_identity';
+import { DOORS } from '../src/drivers/network_profile';
 import type { AdoptIo, MigrationReport, MigrationStep, PreInstance } from '../src/provision/adopt';
 import { describeMigration } from '../src/provision/adopt';
-import type { ServingReport, SurfaceExpectation } from '../src/provision/verify';
-import {
-  changesTheHost as removalChangesTheHost,
-  describeRemoval,
-  removalPlan,
-  type RemovalIo,
-  type RemovalReport,
-  type RemovalStep,
-} from '../src/provision/remove';
-import { parseManifest } from '../src/provision/schema';
-import { orphanedVhosts, type Action, type OrphanedVhost } from '../src/provision/plan';
 import type { ActionOutcome, ApplyReport, CheckReport, ProvisionIo, WebServerObservation } from '../src/provision/apply';
-import type { Fleet, FleetMember, FleetRefusal } from '../src/provision/fleet';
 import {
   EXIT,
-  VERBS,
   hostDeps,
+  type ProvisionDeps,
   parseArgs,
   run,
   secretShapedAssignment,
   usageLines,
+  VERBS,
   worse,
-  type ProvisionDeps,
 } from '../src/provision/cli';
+import type { Fleet, FleetMember, FleetRefusal } from '../src/provision/fleet';
+import { stamp } from '../src/provision/hash';
+import { DEFAULT_PATHS, derive, type InstanceManifest } from '../src/provision/layout';
+import type { LegacyVhost } from '../src/provision/legacy_vhosts';
+import { type Action, type OrphanedVhost, orphanedVhosts } from '../src/provision/plan';
+import {
+  describeRemoval,
+  observeForRemoval,
+  type RemovalIo,
+  type RemovalReport,
+  type RemovalStep,
+  changesTheHost as removalChangesTheHost,
+  removalPlan,
+} from '../src/provision/remove';
+import type { Artifact } from '../src/provision/render';
+import { parseManifest } from '../src/provision/schema';
+import type { ServingReport, SurfaceExpectation } from '../src/provision/verify';
 
 /* ────────────────────────────────────────────────────────────────────────────────────
  * The fixture: the committed declaration, parsed and derived for real
@@ -251,6 +256,10 @@ interface FakeOptions {
   readonly expectations?: readonly SurfaceExpectation[];
   /** One report per `verifyServing` call, in order. Missing entries read as OK. */
   readonly serving?: readonly boolean[];
+  /** Why the started daemon is not up (RDA-859). Default: it stays up. */
+  readonly daemonDown?: string;
+  /** Hand-written vhosts still enabled (RDA-806). */
+  readonly legacy?: readonly LegacyVhost[];
 
   /* ── removal ── */
   readonly published?: readonly { slug: string; domain: string; release: string }[];
@@ -324,6 +333,12 @@ function fakeDeps(fleet: Fleet, options: FakeOptions = {}): { deps: ProvisionDep
     hostIo() {
       return IO_SENTINEL;
     },
+    daemonDownReason() {
+      return options.daemonDown ?? null;
+    },
+    legacyVhosts() {
+      return [...(options.legacy ?? [])];
+    },
 
     adoptIo() {
       return STUB_IO;
@@ -361,7 +376,7 @@ function fakeDeps(fleet: Fleet, options: FakeOptions = {}): { deps: ProvisionDep
       return base as RemovalIo;
     },
     observeWebServer() {
-      return options.web ?? { vhostDirEntries: {}, vhostStamps: {} };
+      return options.web ?? { vhostDirEntries: {}, vhostStamps: {}, danglingVhostLinks: [] };
     },
     publishedSites() {
       return [...(options.published ?? [])];
@@ -1204,6 +1219,7 @@ describe('remove (P6)', () => {
     const census = (dirs: Record<string, string[]>): WebServerObservation => ({
       vhostDirEntries: dirs,
       vhostStamps: Object.fromEntries(Object.entries(dirs).flatMap(([dir, names]) => names.map(entry => [join(dir, entry), layout.instance]))),
+      danglingVhostLinks: [],
     });
     const steps: RemovalStep[] = [{ kind: 'exec', what: 'stop it', argv: ['systemctl', 'stop', layout.unitName], onFailure: 'tolerate' }];
     const removeWith = (web: WebServerObservation, argv: string[]) => {
@@ -1247,7 +1263,7 @@ describe('remove (P6)', () => {
    * private `apache2` default (on RHEL it is `httpd`: the guessed reload failed, the run halted
    * half way, and its re-run reported "decommissioned" with no reload at all).
    */
-  test('RCZ-204: an apache host whose observed unit is httpd plans `systemctl reload httpd` — the unit apply observes, not a guess', () => {
+  test('RCZ-204: an apache host whose observed unit is httpd plans the reload of httpd — the unit apply observes, not a guess', () => {
     const raw: Record<string, unknown> = structuredClone(EXAMPLE_RAW);
     raw.web = { ...(raw.web as Record<string, unknown>), server: 'apache' };
     const manifest = parseManifest(raw);
@@ -1258,18 +1274,48 @@ describe('remove (P6)', () => {
       // Every generated artifact present and stamped (its own rendered bytes), so the vhosts are
       // unlinked and the removal reloads; the REAL removal plan decides the argv.
       deps.observeForRemoval = (_layout, artifacts) => ({
-        artifactBodies: Object.fromEntries(artifacts.map(artifact => [artifact.path, artifact.body])),
+        artifactBodies: Object.fromEntries(artifacts.map(artifact => [artifact.path, (artifact as Artifact).body])),
         present: {},
         links: {},
         claims: {},
       });
       deps.removalPlan = removalPlan;
       expect(invoke(['remove', '--instance', layout.instance], { deps }).code).toBe(EXIT.OK);
-      return (calls.removal[0] ?? []).flatMap(step => (step.kind === 'exec' && step.argv[1] === 'reload' ? [step.argv.join(' ')] : []));
+      return (calls.removal[0] ?? []).flatMap(step => (step.kind === 'exec' && step.argv[1] === 'try-reload-or-restart' ? [step.argv.join(' ')] : []));
     };
-    expect(reloadFor({ webServerUnit: 'httpd', vhostDirEntries: {}, vhostStamps: {} })).toEqual(['systemctl reload httpd']);
+    expect(reloadFor({ webServerUnit: 'httpd', vhostDirEntries: {}, vhostStamps: {}, danglingVhostLinks: [] })).toEqual(['systemctl try-reload-or-restart httpd']);
     // CONTROL: nothing answered — the ONE default (`webServerUnitFor`), the same as apply's.
-    expect(reloadFor({ vhostDirEntries: {}, vhostStamps: {} })).toEqual(['systemctl reload apache2']);
+    expect(reloadFor({ vhostDirEntries: {}, vhostStamps: {}, danglingVhostLinks: [] })).toEqual(['systemctl try-reload-or-restart apache2']);
+  });
+
+  /**
+   * RDA-498: a site dropped from the declaration without an `apply` still has its nine unit files,
+   * its sockets enabled. Its identity is in the host's ledger, so the removal takes them down.
+   */
+  test("a dropped site's agent units go with the instance: sockets disabled, runs stopped, files unlinked", () => {
+    const layout = EXAMPLE.layout;
+    const k = 99;
+    const names = DOORS.map(door => agentUnitNames(layout.agentUnitPrefix, k, door));
+    const paths = names.flatMap(unit => [unit.socket, unit.target, unit.template]).map(name => join(dirname(layout.unitPath), name));
+    const account = { name: agentIdentityName(layout.instance, k), uid: 990, gid: 990, gecos: identityGecos('dropped'), retired: false };
+    const removeFrom = (files: ReadonlyMap<string, string>): RemovalStep[] => {
+      const { deps, calls } = fakeDeps(fleetOf([EXAMPLE]));
+      const base = deps.adoptIo();
+      deps.adoptIo = () => ({ ...base, readFile: (path: string) => files.get(path) ?? null, stat: () => null, readLink: () => null });
+      deps.observeAgentLedger = () => ({ accounts: [account], groups: [] });
+      deps.observeForRemoval = observeForRemoval;
+      deps.removalPlan = removalPlan;
+      expect(invoke(['remove', '--instance', layout.instance], { deps }).code).toBe(EXIT.OK);
+      return [...(calls.removal[0] ?? [])];
+    };
+    const steps = removeFrom(new Map(paths.map(path => [path, stamp('agent_units', layout.instance, '[Unit]\n')])));
+    const argvOf = (verb: string) => steps.flatMap(step => (step.kind === 'exec' && step.argv[1] === verb ? step.argv : []));
+    for (const unit of names) expect(argvOf('disable')).toContain(unit.socket);
+    expect(argvOf('stop')).toContain(`${names[0]!.instanceStem}*.service`);
+    expect(steps.flatMap(step => (step.kind === 'unlink' ? [step.path] : [])).sort()).toEqual([...paths].sort());
+    // Another museum's file at one of those names is left, and what is already gone is not spoken of.
+    const foreign = removeFrom(new Map([[paths[0]!, stamp('agent_units', 'other', '[Unit]\n')]]));
+    expect(foreign.filter(step => 'path' in step && paths.includes(step.path)).map(step => step.kind)).toEqual(['left']);
   });
 
   test('a declared but REFUSED instance is not removed either', () => {
@@ -1327,7 +1373,7 @@ describe('adopt', () => {
     expect(calls.verify).toBe(2);
     const text = joined(result.out);
     expect(text).toContain('verified before anything was written');
-    expect(text).toContain('still serve exactly what they served before');
+    expect(text).toContain('still hold the release they held before');
     expect(text).toContain('retired at');
   });
 
@@ -1500,7 +1546,7 @@ describe('the real wiring', () => {
       'adoptIo', 'observePreInstance', 'inferManifest', 'derive', 'migrationSteps',
       'describeMigration', 'applyMigration', 'expectationsFor', 'verifyServing',
       'removalIo', 'observeWebServer', 'publishedSites', 'observeForRemoval', 'removalPlan', 'describeRemoval',
-      'removalChangesTheHost', 'applyRemoval',
+      'removalChangesTheHost', 'applyRemoval', 'daemonDownReason', 'legacyVhosts',
     ] as const) {
       expect(typeof deps[name]).toBe('function');
     }

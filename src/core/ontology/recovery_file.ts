@@ -39,7 +39,6 @@ import { basename, dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createGzip } from 'node:zlib';
-import { envSnapshot } from '../../config/env.ts';
 import {
 	createRecoverySlice,
 	dropRecoverySlice,
@@ -51,10 +50,17 @@ import { type ReportIssue, reportIssue } from '../errors/report_issue.ts';
 import { fsyncDirectory, fsyncFile } from '../files/durable.ts';
 import { isTempSibling, tempPathFor } from '../files/temp_path.ts';
 import { resolvePgBinary } from '../install/pg_bin.ts';
-import { connArgs, connFromConfig, type DbConnDescriptor, runPsql } from '../install/pg_exec.ts';
+import {
+	connArgs,
+	connFromConfig,
+	type DbConnDescriptor,
+	pgClientEnv,
+	runPsql,
+} from '../install/pg_exec.ts';
 import { recoveryFileWritePath, resolveRecoveryFilePath } from '../install/runtime_paths.ts';
 import { gunzipWithCaps } from './data_io_import.ts';
 import {
+	type PreviousCounts,
 	previousCounts,
 	publishRecoveryFile,
 	type RecoveryCounts,
@@ -126,6 +132,11 @@ export interface RecoveryFileResponse {
 	/** Fixed sentences, and the ReportIssue of a caught failure (P2-23 — never raw text). */
 	errors: (string | ReportIssue)[];
 	file_size?: string;
+	/**
+	 * Build only: why it was refused, when an accepted shrink (`acceptShrink`) would let
+	 * this same slice through (RDA-1399). Absent for a refusal the waiver does not lift.
+	 */
+	shrink?: string[];
 	/** restoreAndSwapRecoverySlice only: what the swap replaced. */
 	swap?: RecoverySliceSwap;
 }
@@ -262,6 +273,20 @@ export function buildRecoveryVersionFile(
 	);
 }
 
+/** Every reason this slice may not replace the file (empty = it may). */
+function buildRefusal(
+	counts: RecoveryCounts,
+	previous: PreviousCounts,
+	skipped: number,
+	acceptShrink: boolean,
+): string[] {
+	const unreadable = unreadableManifestLine(previous, acceptShrink);
+	return [
+		...(unreadable === null ? [] : [unreadable]),
+		...sliceRefusalLines(counts, previous.counts, skipped, acceptShrink),
+	];
+}
+
 /**
  * Materialize the slice and judge it (RCX-296, recovery_generations.ts): its
  * rows per TLD, or null when it failed or may NOT replace the recovery file —
@@ -277,12 +302,10 @@ async function judgedSlice(
 		response.errors.push(...skippedSliceLines(slice.skipped));
 		const counts = await sliceCounts();
 		const previous = await previousCounts(outFile);
-		const unreadable = unreadableManifestLine(previous, acceptShrink);
-		const refusal = [
-			...(unreadable === null ? [] : [unreadable]),
-			...sliceRefusalLines(counts, previous.counts, slice.skipped.length, acceptShrink),
-		];
+		const skipped = slice.skipped.length;
+		const refusal = buildRefusal(counts, previous, skipped, acceptShrink);
 		if (refusal.length === 0) return counts;
+		if (buildRefusal(counts, previous, skipped, true).length === 0) response.shrink = refusal;
 		response.errors.push(...refusal.map((line) => `dd_ontology_recovery: ${line}`));
 		response.msg = 'Error. The recovery file was NOT rebuilt: the current ontology looks degraded';
 		return null;
@@ -332,10 +355,7 @@ async function buildUnderLock(
 		const child = Bun.spawn([resolvePgBinary('pg_dump'), ...args], {
 			stdout: 'pipe',
 			stderr: 'pipe',
-			env: {
-				...(envSnapshot() as Record<string, string>),
-				...(conn.password !== '' ? { PGPASSWORD: conn.password } : {}),
-			},
+			env: pgClientEnv(conn),
 		});
 		const expired = killAfter(child, deadlineMs);
 		// A compressor failure rejects (and cancels the child's stdout: pg_dump
@@ -390,6 +410,13 @@ export async function restoreDdOntologyRecoveryFromFile(
 	return withRecoveryLock(() => restoreUnderLock(conn, inFile, deadlineMs));
 }
 
+/**
+ * The file's table REPLACES the one that stands — a restore leaves it, the install seed ships it,
+ * and the plain dump's CREATE TABLE fails on it (RDA-1353). Drop and load are ONE transaction: a
+ * file that does not load leaves the old table as it was.
+ */
+const DROP_SLICE = 'DROP TABLE IF EXISTS "dd_ontology_recovery" CASCADE;';
+
 /** The restore, under the single-flight lock. */
 async function restoreUnderLock(
 	conn: DbConnDescriptor,
@@ -406,9 +433,12 @@ async function restoreUnderLock(
 		await gunzipWithCaps(inFile, plainPath);
 		// The deadline (module header): runPsql SIGKILLs its child when the signal fires.
 		const deadline = AbortSignal.timeout(deadlineMs);
-		const run = await runPsql(conn, ['-v', 'ON_ERROR_STOP=1', '-f', plainPath], {
-			signal: deadline,
-		});
+		// Two scripts in order, one transaction: the drop on stdin, then the dump.
+		const run = await runPsql(
+			conn,
+			['-X', '-v', 'ON_ERROR_STOP=1', '--single-transaction', '-f', '-', '-f', plainPath],
+			{ stdin: DROP_SLICE, signal: deadline },
+		);
 		if (deadline.aborted && run.exitCode !== 0) {
 			response.errors.push(deadlineLine('psql', deadlineMs));
 			response.msg = 'Error. Request failed [restore_dd_ontology_recovery_from_file]';
@@ -436,9 +466,8 @@ async function restoreUnderLock(
 /**
  * Restore the recovery file AND swap it into dd_ontology (ontology/ontology_recover.ts)
  * under ONE hold of the single-flight lock: no build or restore of another process can
- * re-create the slice from the live (damaged) dd_ontology between the two. A leftover
- * slice (a crashed or rolled-back earlier run — the plain dump's CREATE TABLE would
- * fail on it) is dropped first; a failed swap drops it again, so a rerun is never stuck.
+ * re-create the slice from the live (damaged) dd_ontology between the two. The restore
+ * replaces a leftover slice (REPLACE_SLICE); a failed swap drops it, so nothing is left behind.
  */
 export async function restoreAndSwapRecoverySlice(
 	conn: DbConnDescriptor = connFromConfig(),
@@ -447,7 +476,6 @@ export async function restoreAndSwapRecoverySlice(
 ): Promise<RecoveryFileResponse> {
 	const deadlineMs = deadlineOf(options);
 	return withRecoveryLock(async () => {
-		await dropRecoverySlice();
 		const restored = await restoreUnderLock(conn, inFile, deadlineMs);
 		try {
 			if (restored.ok) restored.swap = await swapRecoverySliceIntoDdOntology();

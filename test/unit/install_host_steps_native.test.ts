@@ -91,7 +91,7 @@ import {
 	hostPlanRefusals,
 	hostResumeSecrets,
 } from '../../src/core/install/host/host_executor.ts';
-import { hostReview, hostTable } from '../../src/core/install/host/host_table.ts';
+import { hostReview, hostTable, stepDigest } from '../../src/core/install/host/host_table.ts';
 import { instancePaths } from '../../src/core/install/host/layout.ts';
 import { osRowById, supportedOsList } from '../../src/core/install/host/os_support.ts';
 import { sitePath } from '../../src/core/install/host/production/common.ts';
@@ -123,6 +123,7 @@ import {
 	EXISTS_NOT_CREATED,
 	REVIEW_TODO_STEP,
 	reviewHostCommands,
+	__test as reviewTest,
 	reviewTodo,
 } from '../../src/core/install/host/review.ts';
 import {
@@ -148,6 +149,7 @@ import {
 import { chainTrustVerdict } from '../../src/core/install/host/tls_trust.ts';
 import { BACKEND_PORT_FIRST } from '../../src/core/install/host/web/apache_backend.ts';
 import { DEFAULT_BODY_CAPS } from '../../src/core/install/host/web/body_limits.ts';
+import { CATCH_ALL_STAMP } from '../../src/core/install/host/web/catch_all.ts';
 import { mapInclude, NGINX_MAP_INCLUDE } from '../../src/core/install/host/web/nginx.ts';
 import {
 	ANSWERS_FILE_SCHEMA,
@@ -173,6 +175,7 @@ import { type LogRecord, setLogSink } from '../../src/core/log/sink.ts';
 import { BUILD_INFO_PATH } from '../../src/core/update/release_identity.ts';
 import {
 	asService,
+	asServiceHome,
 	asServiceHomeDying,
 	BUN_PIN,
 	CERT_PATHS,
@@ -414,6 +417,31 @@ describe('RCZ-284/302: the superuser SQL is shown, frozen and checked', () => {
 			commandsDigest([first], ctx.row, ctx.paths),
 		);
 	});
+	test('a resume from the same release, staged in another directory, runs the commands the run showed (RDA-1722)', () => {
+		// install.sh stage_release: each run extracts the release into tree/run.<pid>.<random>.
+		const root = mkdtempSync(join(tmpdir(), 'dedalo_resume_stage_'));
+		try {
+			const frozen = (sha: string, run: string) => {
+				const tree = join(root, 'release', sha.repeat(64), 'tree');
+				mkdirSync(tree, { recursive: true });
+				symlinkSync(REPO_ROOT, join(tree, run));
+				const staged = productionPlanCtx(UBUNTU_NGINX_LE, join(tree, run));
+				const { host_runtime } = hostTable(() => ({ ...staged, bunPin: BUN_PIN }));
+				expect(
+					host_runtime
+						.commands(staged)
+						.map((command) => commandText(command, staged.row, staged.paths))
+						.join('\n'),
+				).toContain(`/tree/${run} `);
+				return stepDigest(host_runtime, staged);
+			};
+			const shown = frozen('a', 'run.812.Xy12Zq');
+			expect(frozen('a', 'run.99013.bbbbbb')).toBe(shown);
+			expect(frozen('b', 'run.812.Xy12Zq'), 'another release is another command').not.toBe(shown);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
 	test("the read-only allow-list excuses no statement but the probes' own", () => {
 		const psqlSuper = `/usr/sbin/runuser -u postgres -- ${PG}/psql`;
 		const disguised = [
@@ -558,6 +586,7 @@ describe('the Review shown before the run lists the commands the run executes (a
 			const normalize = (line: string) =>
 				line
 					.replace(EXISTS_NOT_CREATED, '')
+					.replace(reviewTest.USED_AS_IS, '')
 					.split(host.source)
 					.join('<source>')
 					.split(REPO_ROOT)
@@ -631,7 +660,7 @@ function stdinSql(host: ScratchHost, argv: string): string[] {
 
 /** The statements host_database runs as postgres, by name (production/database.ts). */
 const CREATE_ROLE = `CREATE ROLE ${pgIdent(`ded_${INSTANCE}`)} LOGIN;\n`;
-const CREATE_DATABASE = `CREATE DATABASE ${pgIdent(DB)} OWNER ${pgIdent(`ded_${INSTANCE}`)} ENCODING 'UTF8' TEMPLATE template0;\n`;
+const CREATE_DATABASE = `CREATE DATABASE ${pgIdent(DB)} OWNER ${pgIdent(`ded_${INSTANCE}`)} ENCODING 'UTF8' LOCALE_PROVIDER builtin LOCALE 'C.UTF-8' TEMPLATE template0;\n`;
 const CONNECT_ONLY = `REVOKE CONNECT, TEMPORARY ON DATABASE ${pgIdent(DB)} FROM PUBLIC;\nGRANT CONNECT, TEMPORARY ON DATABASE ${pgIdent(DB)} TO ${pgIdent(`ded_${INSTANCE}`)};\n`;
 const DROP_DATABASE = `DROP DATABASE ${pgIdent(DB)};\n`;
 const DROP_ROLE = `DROP ROLE ${pgIdent(`ded_${INSTANCE}`)};\n`;
@@ -790,6 +819,23 @@ describe('an abort keeps only the packages the host HAS (campaign 3b N17)', () =
 		const text = aborted.transcript.lines.join('\n');
 		expect(text).not.toContain('apache2');
 		expect(text).toContain('no package was added');
+	});
+
+	test('RDA-1146: on EL the optional packages it installed are named too (ocrmypdf, the Tesseract packs)', async () => {
+		const el = HOST_VARIANTS.find((variant) => variant.os === 'el10') as HostVariant;
+		const { host, plan, outcome } = await freshOn(el, {
+			responses: [{ match: '/usr/sbin/useradd', exit: 1, stderr: 'useradd: failure' }],
+		});
+		// The step after the packages failed: the abort speaks of what is on the host by now.
+		expect(outcome.failedStep).toBe('host_identity');
+		const ran = loggedCommands(host.root).filter((line) => line.startsWith('/usr/bin/dnf install'));
+		expect(ran).toContain('/usr/bin/dnf install -y ocrmypdf');
+		const packs = ran.flatMap((line) => /tesseract-\S+$/.exec(line) ?? []);
+		expect(packs.length).toBeGreaterThan(0);
+		const aborted = await runHost(host, laterRequest('abort', plan, DB));
+		const kept =
+			aborted.transcript.lines.find((line) => line.includes('kept (shared host state')) ?? '';
+		for (const name of ['ocrmypdf', ...packs]) expect(kept).toContain(name);
 	});
 });
 
@@ -1314,6 +1360,30 @@ describe('the web steps never leave the host half-configured (review)', () => {
 		expect(loggedCommands(host.root)).toContain(`/usr/bin/gpasswd -d www-data ded_${INSTANCE}`);
 	});
 
+	// RDA-381: the files go first, then the test and the reload. An --abort that stopped there
+	// left the server serving the site from memory, and the next one saw nothing to do.
+	test('an --abort whose configuration test fails is finished by the next one: tested and reloaded with no file left', async () => {
+		const { host, plan, outcome } = await freshOn(UBUNTU_NGINX_LE);
+		expect(outcome.result).toBe('complete');
+		const site = join(host.root, `/etc/nginx/conf.d/dedalo-${INSTANCE}.conf`);
+		replaceResponses(host, UBUNTU_NGINX_LE, [
+			{ match: '/usr/sbin/nginx -t', exit: 1, stderr: 'nginx: [emerg] in another-site.conf' },
+		]);
+		const stopped = await runHost(host, laterRequest('abort', plan));
+		expect(stopped.outcome.message).toContain('another-site.conf');
+		expect(existsSync(site)).toBe(false);
+		replaceResponses(host, UBUNTU_NGINX_LE, []);
+		const before = loggedCommands(host.root).length;
+		const finished = await runHost(host, laterRequest('abort', plan));
+		expect(finished.outcome.result).toBe('aborted');
+		const ran = loggedCommands(host.root).slice(before);
+		const tested = ran.indexOf('/usr/sbin/nginx -t');
+		expect(tested).toBeGreaterThan(-1);
+		expect(ran.indexOf('/usr/bin/systemctl reload nginx')).toBeGreaterThan(tested);
+		// once, not at every web step's undo
+		expect(ran.filter((line) => line === '/usr/bin/systemctl reload nginx')).toHaveLength(1);
+	});
+
 	test("Apache: a failed module listing is refused as what it is — never read as 'modules missing'", async () => {
 		const { outcome } = await freshOn(DEBIAN_APACHE_LE, {
 			responses: [{ match: '/usr/sbin/apache2ctl -M', exit: 1, stderr: 'AH00526: Syntax error' }],
@@ -1543,7 +1613,36 @@ describe('what the operator must do is on the Review BEFORE the install (campaig
 			UBUNTU_NGINX_LE,
 			UFW('80,443/tcp                 DENY        Anywhere\n'),
 		);
-		expect(denied.todo.join('\n')).toContain('ufw allow 80,443/tcp');
+		expect(denied.todo.join('\n')).toContain('ufw prepend allow 80,443/tcp');
+	});
+
+	test('RDA-705: an outbound rule, one source’s ALLOW and an ALLOW behind a DENY do not open the site', async () => {
+		const told = async (rules: string): Promise<string> =>
+			(await todoOn(UBUNTU_NGINX_LE, UFW(rules))).todo.join('\n');
+		for (const outbound of ['ALLOW OUT', 'ALLOW FWD']) {
+			expect(await told(`80,443/tcp                 ${outbound}   Anywhere\n`)).toContain(
+				'ufw (active) does not allow port 80 and 443',
+			);
+		}
+		expect(await told('80,443/tcp                 ALLOW       10.0.0.0/8\n')).toContain(
+			'ufw (active) allows port 80 and 443 only from 10.0.0.0/8',
+		);
+		// First match decides, and a plain `ufw allow` would be appended behind the DENY.
+		for (const target of ['80,443/tcp', 'Anywhere  ']) {
+			const behind = await told(
+				`${target}                 DENY        Anywhere\n80,443/tcp                 ALLOW       Anywhere\n`,
+			);
+			expect(behind).toContain('ufw prepend allow 80,443/tcp');
+		}
+		// CONTROL: one source refused, one interface refused, or the verbose `ALLOW IN`: open.
+		for (const open of [
+			'80,443/tcp                 DENY        203.0.113.9\n80,443/tcp                 ALLOW       Anywhere\n',
+			'80,443/tcp on eth1         DENY        Anywhere\n80,443/tcp                 ALLOW       Anywhere\n',
+			'80,443/tcp                 ALLOW IN    Anywhere                   # web\n',
+			'80,443/tcp                 ALLOW       10.0.0.0/8\n80,443/tcp                 ALLOW       Anywhere\n',
+		]) {
+			expect(await told(open), open).toBe('');
+		}
 	});
 
 	test('Debian, Apache chosen and not installed yet: the a2enmod line is on the Review and told by the preflight (C3-34)', async () => {
@@ -1629,7 +1728,10 @@ describe('what the operator must do is on the Review BEFORE the install (campaig
 		const lines = (review: typeof blocks): string[] => review.flatMap((block) => block.commands);
 		const bare = (review: typeof blocks, path: string): string[] =>
 			lines(review).filter(
-				(line) => line.startsWith(`mkdir ${path} (`) && !line.endsWith(EXISTS_NOT_CREATED),
+				(line) =>
+					line.startsWith(`mkdir ${path} (`) &&
+					!line.endsWith(EXISTS_NOT_CREATED) &&
+					!line.endsWith(reviewTest.USED_AS_IS),
 			);
 		expect(lines(blocks).filter((line) => line.startsWith('mkdir /srv/dedalo (')).length).toBe(1);
 		expect(bare(blocks, '/srv/dedalo')).toEqual([]);
@@ -1640,6 +1742,29 @@ describe('what the operator must do is on the Review BEFORE the install (campaig
 		expect(bare(fresh, cache)).toEqual([]);
 		// a directory that does not exist keeps its plain mkdir line (not vacuous)
 		expect(bare(fresh, '/srv/dedalo')).toHaveLength(1);
+	});
+
+	test('RDA-1145: what the Review says of an existing directory is what the run does to it', async () => {
+		const existing = ['/srv/dedalo', '/opt/dedalo', `/var/lib/dedalo-install/bun/${BUN_PIN}`];
+		const host = scratchHost(UBUNTU_NGINX_LE, {
+			files: new Map(existing.map((path) => [`${path}/`, ''])),
+			modes: existing.map((path) => [path, 0o711] as const),
+		});
+		const { plan, planFile } = productionPlan(UBUNTU_NGINX_LE);
+		const lines = (await reviewOn(host, plan)).flatMap((block) => block.commands);
+		expect((await runHost(host, freshRequest(planFile))).outcome.result).toBe('complete');
+		const said = existing.map((path) => {
+			const line = lines.find((text) => text.startsWith(`mkdir ${path} (`)) ?? '';
+			const mode = statSync(join(host.root, path)).mode & 0o7777;
+			const shown = Number.parseInt(/\((\d+) /.exec(line)?.[1] ?? '', 8);
+			if (line.endsWith(reviewTest.USED_AS_IS)) return [path, 'kept', mode === 0o711];
+			return [path, 'set as shown', line.endsWith(EXISTS_NOT_CREATED) && mode === shown];
+		});
+		expect(said).toEqual([
+			['/srv/dedalo', 'kept', true],
+			['/opt/dedalo', 'kept', true],
+			[`/var/lib/dedalo-install/bun/${BUN_PIN}`, 'set as shown', true],
+		]);
 	});
 });
 
@@ -1818,7 +1943,7 @@ describe("a Let's Encrypt STAGING install completes (the probe cannot verify a t
 	});
 });
 
-describe('a unit that REFUSED to boot stops the first-boot wait at once (phase 5)', () => {
+describe('a unit that REFUSED to boot, or that systemd gave up on, stops the first-boot wait at once (phase 5, VM F5)', () => {
 	const SOCKET_HEALTH = '/usr/bin/curl -s -o /dev/null -w %{http_code} --max-time 10 --unix-socket';
 	const show = (property: string) =>
 		`/usr/bin/systemctl show -p ${property} --value dedalo-ts@${INSTANCE}.service`;
@@ -1858,13 +1983,87 @@ describe('a unit that REFUSED to boot stops the first-boot wait at once (phase 5
 		);
 	});
 
-	test('another failure exit is NOT read as a refusal: the wait runs to its bound (the check is not vacuous)', async () => {
+	/** Run an install over `responses`, five seconds a clock read: its outcome and how often each wait polled. */
+	const waited = async (responses: RecordedResponse[], variant: HostVariant = UBUNTU_NGINX_LE) => {
+		let clock = Date.now();
+		const { host, outcome } = await freshOn(variant, { responses }, {}, () => {
+			clock += 5_000;
+			return clock;
+		});
+		const log = loggedCommands(host.root);
+		return {
+			outcome,
+			healthPolls: log.filter((line) => line.startsWith(SOCKET_HEALTH)).length,
+			migrationPolls: log.filter((line) => line.includes('scripts/ops/boot_status.ts')).length,
+			publicPolls: log.filter((line) => line === PUBLIC_HEALTH).length,
+		};
+	};
+	const BOOT_STATUS = `${asServiceHome()} /opt/dedalo/bun/${BUN_PIN}/bun run scripts/ops/boot_status.ts --json`;
+	const GIVEN_UP = `dedalo-ts@${INSTANCE}.service failed and systemd will not start it again (Result=exit-code)`;
+	const gaveUp: RecordedResponse[] = [
+		{ match: show('ActiveState'), stdout: 'failed\n' },
+		{ match: show('Result'), stdout: 'exit-code\n' },
+		{ match: show('ExecMainStatus'), stdout: '1\n' },
+	];
+
+	test('the /health wait: a `failed` unit is refused on the first poll, naming the result and the journal', async () => {
+		const { outcome, healthPolls } = await waited([
+			{ match: SOCKET_HEALTH, exit: 7, stdout: '000' },
+			...gaveUp,
+		]);
+		expect(outcome.failedStep).toBe('host_first_boot');
+		expect(outcome.message).toContain(GIVEN_UP);
+		expect(outcome.message).toContain(`journalctl -u dedalo-ts@${INSTANCE}.service`);
+		expect(outcome.message).not.toContain('refused to boot');
+		expect(healthPolls).toBe(1);
+	});
+
+	test('each start forgets the failed ones before it, so a resume after the cause was corrected is not refused by StartLimitBurst', async () => {
+		const { host } = await freshOn(DEBIAN_APACHE_LE);
+		const log = loggedCommands(host.root);
+		for (const [verb, unit] of [
+			['start', `dedalo-ts@${INSTANCE}.service`],
+			['restart', `dedalo-web@${INSTANCE}.service`],
+		]) {
+			const at = log.indexOf(`/usr/bin/systemctl ${verb} ${unit}`);
+			expect(at).toBeGreaterThan(0);
+			expect(log[at - 1]).toBe(`/usr/bin/systemctl reset-failed ${unit}`);
+		}
+	});
+
+	test('the migrations wait: a unit that fails after it answered is refused on the first poll too', async () => {
+		const { outcome, migrationPolls } = await waited([
+			{ match: BOOT_STATUS, stdout: '{"pending":["0001_x.sql"]}\n' },
+			...gaveUp,
+		]);
+		expect(outcome.failedStep).toBe('host_first_boot');
+		expect(outcome.message).toContain(GIVEN_UP);
+		expect(migrationPolls).toBe(1);
+	});
+
+	test('the public address: a serving unit systemd gave up on ends the retries, the probe failure still said', async () => {
+		const web = '/usr/bin/systemctl show -p';
+		const { outcome, publicPolls } = await waited([
+			{ match: PUBLIC_HEALTH, stdout: '000' },
+			{ match: `${web} ActiveState --value nginx.service`, stdout: 'failed\n' },
+			{ match: `${web} Result --value nginx.service`, stdout: 'signal\n' },
+		]);
+		expect(outcome.failedStep).toBe('host_public_probe');
+		expect(outcome.message).toContain('/health through the public address: expected 200, got 000');
+		expect(outcome.message).toContain(
+			'nginx.service failed and systemd will not start it again (Result=signal) — see journalctl -u nginx.service',
+		);
+		expect(publicPolls).toBe(1);
+	});
+
+	test('a unit between two automatic restarts (`activating`) is waited for: the wait runs to its bound (the check is not vacuous)', async () => {
 		let clock = Date.now();
 		const { host, outcome } = await freshOn(
 			UBUNTU_NGINX_LE,
 			{
 				responses: [
 					{ match: SOCKET_HEALTH, exit: 7, stdout: '000' },
+					{ match: show('ActiveState'), stdout: 'activating\n' },
 					{ match: show('Result'), stdout: 'exit-code\n' },
 					{ match: show('ExecMainStatus'), stdout: '1\n' },
 				],
@@ -2760,7 +2959,7 @@ describe('a local ontology source the service user cannot read is refused before
 	// The plan reads the catalog for real (as root would); the System check judges the
 	// SCRATCH host's copy of the same absolute path — planted, its home moded per case.
 	const release = join(REPO_ROOT, 'install/import/ontology/7.0');
-	const realHome = join(mkdtempSync(join(tmpdir(), 'dedalo_onto_src_')), 'home', 'op');
+	const realHome = join(scratchBase, 'onto_src', 'home', 'op');
 	const source = join(realHome, '7.0');
 	mkdirSync(source, { recursive: true });
 	const manifest = readFileSync(join(release, 'ontology.json'), 'utf8');
@@ -2943,6 +3142,36 @@ describe("the engine child's own refusal reaches the host's ✖ block (campaign 
 		);
 		for (const message of [resumed, aborted].map((r) => r.outcome.message ?? ''))
 			expect(message).not.toContain('see above');
+	});
+});
+
+describe('RDA-320: "the full error is on stderr" is true of the HOST run too', () => {
+	test("a failed engine child's stderr reaches this process's, without the progress chatter", async () => {
+		const sentence = 'the run stopped on an unexpected error — the full error is on stderr';
+		const logged: string[] = [];
+		const restore = setLogSink(() => (record: LogRecord) => {
+			if (record.kind === 'event' && record.severity === 'error')
+				logged.push(record.line, String(record.error));
+		});
+		try {
+			const { outcome } = await freshOn(UBUNTU_NGINX_LE, {
+				responses: [
+					{
+						match: `${ENGINE_DYING} --request-stdin`,
+						exit: 1,
+						stdout: `{"event":"outcome","exitCode":1,"result":"failed","message":"${sentence}","failedStep":"register_tools","hint":[]}\n`,
+						stderr:
+							'[install] run.failed PostgresError: planted relation missing\nSession terminated, killing shell... ...killed.\n',
+					},
+					...engineFails(),
+				],
+			});
+			expect(outcome.message).toContain(sentence);
+		} finally {
+			restore();
+		}
+		expect(logged.join('\n')).toContain('planted relation missing');
+		expect(logged.join('\n')).not.toContain('Session terminated');
 	});
 });
 
@@ -3444,6 +3673,7 @@ describe('review C7a: host_web_site — web lock, map ownership, rule-copy resto
 	const MEDIA_RULES = `/opt/dedalo/instances/${INSTANCE}/bin/dedalo-media-rules.sh`;
 	const LOCK = `${WEB_LOCK_DIR}/install.lock`;
 	const OTHER_MAP = '/etc/nginx/dedalo/other/media_protection_map.conf';
+	const CATCH_ALL = '/etc/nginx/conf.d/dedalo-00-default.conf';
 	const lockText = (pid: number) =>
 		`${JSON.stringify({ pid, host: hostname(), started_at: 'x', mode: 'fresh' })}\n`;
 
@@ -3533,6 +3763,32 @@ describe('review C7a: host_web_site — web lock, map ownership, rule-copy resto
 			expect(run.outcome.message).toBeNull();
 			expect(run.outcome.result).toBe('complete');
 			expect(run.ticks()).toBeGreaterThanOrEqual(60);
+		} finally {
+			holder.kill();
+		}
+	});
+
+	test("RDA-726: the catch-all another install's --abort removed while the step waited for the lock is written again", async () => {
+		const holder = Bun.spawn(['/bin/sleep', '60']);
+		try {
+			const files = decoys(UBUNTU_NGINX_LE);
+			files.set(CATCH_ALL, `${CATCH_ALL_STAMP}\n`);
+			files.set('/usr/sbin/nginx', '');
+			files.set(LOCK, lockText(holder.pid));
+			const host = scratchHost(UBUNTU_NGINX_LE, { files });
+			const run = await clockedRun(host, (ticks) => {
+				if (ticks === 5) {
+					rmSync(join(host.root, CATCH_ALL));
+					rmSync(join(host.root, LOCK), { force: true });
+				}
+			});
+			expect(run.outcome.message).toBeNull();
+			expect(run.outcome.result).toBe('complete');
+			expect(frozenContext(host).facts.web.catchAll).toBe('ours');
+			const text = readFileSync(join(host.root, CATCH_ALL), 'utf8');
+			expect(text.startsWith(`${CATCH_ALL_STAMP}\n`)).toBe(true);
+			expect(text).toContain('ssl_reject_handshake on;');
+			expect(registryEntryOf(host, INSTANCE)).toMatchObject({ catch_all: true });
 		} finally {
 			holder.kill();
 		}

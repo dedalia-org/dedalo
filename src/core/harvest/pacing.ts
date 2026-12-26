@@ -36,13 +36,30 @@
  * `rate.limited`, and its place is given back in order with no request sent. Everything
  * that is not a background job's work is a person's; a background job has no limit. Each
  * hop's wait is judged on its own, and the request itself is never in it.
+ *
+ * TWO MORE LIMITS ARE A PERSON'S ONLY (SEC7-116), refused `rate.limited` at once: past
+ * `MAX_QUEUE_PER_ORIGIN` PEOPLE queued on one origin, and past `MAX_TRACKED_ORIGINS`
+ * origins paced at once. They bound what callers nobody admits can pile up; background
+ * jobs are bounded by the job lanes, so a job always joins and waits its turn — refused
+ * in mid-run it would leave its records without their images for good.
+ *
+ * ONE PERSON IS AT MOST `MAX_PLACES_PER_PERSON` PLACES DEEP in an origin's queue (RDA-408,
+ * owner decision 2026-12-23) — the interactive profile's fair share (`interactive_limits.ts`),
+ * derived from this queue's own numbers. It is served in order, one start per
+ * `MIN_INTERVAL_MS`, and a person leaves it after `MAX_FOREGROUND_WAIT_MS`: at best ten starts
+ * fall inside one wait, so whoever holds ten places holds the queue, however many it admits. A
+ * person has HALF of those, so a newcomer behind one busy colleague is still served inside
+ * their own wait at our floor pace. The rest of a person's requests wait in their OWN line,
+ * holding no place; the 30 s count from there. The person is the request's principal; work
+ * with none is one person.
  */
 
 import { DedaloError } from '../errors/index.ts';
 import { currentJobSignal, inBackgroundJob } from '../media/job_scope.ts';
+import { currentPrincipal } from '../security/request_context.ts';
 import { untilAborted } from '../security/ssrf_guard.ts';
 import { jobStoppedError, untilJobStopped } from './abort.ts';
-import { realTimer } from './origin_limiter.ts';
+import { createOriginLimiter, type LimiterSlot, realTimer } from './origin_limiter.ts';
 
 /** Our own floor between two requests to one origin. */
 export const MIN_INTERVAL_MS = 3_000;
@@ -70,18 +87,44 @@ interface OriginPace {
 	nextAt: number;
 	/** Callers queued, waiting, or holding the turn on this origin. */
 	waiting: number;
+	/** Those of them who are people, not background jobs: what the queue limit counts. */
+	people: number;
 	/** Earliest scheduled idle-drain timer (0: none armed), coalesced per origin (SEC7-017). */
 	drainDueAt: number;
 	/** Whether a drain timer is currently armed (coalesces zero-delay drains too). */
 	drainArmed: boolean;
 }
 
-/** Maximum origins tracked simultaneously in `originPaces` (SEC7-017 / SEC7-116). */
+/** Origins paced at once past which a person's NEW origin is refused (SEC7-017 / SEC7-116). */
 const MAX_TRACKED_ORIGINS = 512;
-/** Maximum queued waiters per origin before refusing with rate.limited (SEC7-116). */
+/** People on one origin past which the next one is refused `rate.limited` (SEC7-116). */
 const MAX_QUEUE_PER_ORIGIN = 128;
 
-export const __test = { MAX_TRACKED_ORIGINS, MAX_QUEUE_PER_ORIGIN };
+/** The places ONE person has at once in one origin's queue: half the starts one wait can hold. */
+const MAX_PLACES_PER_PERSON = Math.floor(MAX_FOREGROUND_WAIT_MS / MIN_INTERVAL_MS / 2);
+
+export const __test = {
+	MAX_TRACKED_ORIGINS,
+	MAX_QUEUE_PER_ORIGIN,
+	MAX_PLACES_PER_PERSON,
+	personLoad,
+};
+
+/**
+ * Each person's share of one origin's queue, and their own line for it. Keys: origin + the
+ * opaque user name, held only while that person waits or is served (self-draining). The line
+ * is as long as the queue: a person's own, it crowds out nobody.
+ */
+const perPersonAtOrigin = createOriginLimiter({
+	maxConcurrent: MAX_PLACES_PER_PERSON,
+	maxQueue: MAX_QUEUE_PER_ORIGIN,
+	maxWaitMs: MAX_FOREGROUND_WAIT_MS,
+});
+
+/** An origin holds no space, so two (origin, person) pairs never share a key. */
+function personAtOrigin(origin: string): string {
+	return `${origin} user:${currentPrincipal()?.userId ?? 'none'}`;
+}
 
 /**
  * Per-origin queue state. NOT a content cache — a serialization primitive (the
@@ -123,6 +166,8 @@ interface QueuePlace {
 	readonly queued: boolean;
 	/** The latest this caller may start, on the `now` clock; Infinity for a background job. */
 	readonly latestStart: number;
+	/** A person's place, not a background job's: the share it is counted under. */
+	readonly share: LimiterSlot | null;
 }
 
 /**
@@ -168,11 +213,7 @@ export async function acquireTurn(
 ): Promise<TurnDone> {
 	const now = deps.now ?? Date.now;
 	const signal = currentJobSignal();
-	const place = joinQueue(
-		origin,
-		inBackgroundJob() ? Infinity : now() + MAX_FOREGROUND_WAIT_MS,
-		now(),
-	);
+	const place = await takePlace(origin, intervalMs, deps, onWait);
 	if (place.queued) notifyWait(onWait, intervalMs, origin);
 	await waitInQueue(place, signal, deps);
 	await waitForInterval(place, signal, deps, onWait);
@@ -202,21 +243,59 @@ function evictIdleOrigins(nowMs: number): void {
 	}
 }
 
-/** Take the next place in `origin`'s queue (creating the queue if idle). */
-function joinQueue(origin: string, latestStart: number, nowMs: number = Date.now()): QueuePlace {
-	let pace = originPaces.get(origin);
-	if (pace === undefined) {
-		evictIdleOrigins(nowMs);
-		if (originPaces.size >= MAX_TRACKED_ORIGINS) {
-			throw new DedaloError('rate.limited', {
-				message: `harvest: origin tracker full (${MAX_TRACKED_ORIGINS} active origins)`,
-				coordinates: { reason: 'origin_limit' },
-			});
-		}
-		pace = { tail: Promise.resolve(), nextAt: 0, waiting: 0, drainDueAt: 0, drainArmed: false };
-		originPaces.set(origin, pace);
+/** The origin's queue, created if idle. A person's new origin is refused when the tracker is full. */
+function paceOf(origin: string, person: boolean, nowMs: number): OriginPace {
+	const known = originPaces.get(origin);
+	if (known !== undefined) return known;
+	evictIdleOrigins(nowMs);
+	if (person && originPaces.size >= MAX_TRACKED_ORIGINS) {
+		throw new DedaloError('rate.limited', {
+			message: `harvest: origin tracker full (${MAX_TRACKED_ORIGINS} active origins)`,
+			coordinates: { reason: 'origin_limit' },
+		});
 	}
-	if (pace.waiting >= MAX_QUEUE_PER_ORIGIN) {
+	const pace: OriginPace = {
+		tail: Promise.resolve(),
+		nextAt: 0,
+		waiting: 0,
+		people: 0,
+		drainDueAt: 0,
+		drainArmed: false,
+	};
+	originPaces.set(origin, pace);
+	return pace;
+}
+
+/** A job joins at once; a person first waits for one of their own few places (see the header). */
+async function takePlace(
+	origin: string,
+	intervalMs: number,
+	deps: PacingDeps,
+	onWait: WaitObserver | undefined,
+): Promise<QueuePlace> {
+	const nowMs = (deps.now ?? Date.now)();
+	if (inBackgroundJob()) return joinQueue(origin, null, nowMs);
+	const person = personAtOrigin(origin);
+	if (perPersonAtOrigin.inFlight(person) >= MAX_PLACES_PER_PERSON) {
+		notifyWait(onWait, intervalMs, origin);
+	}
+	const share = await perPersonAtOrigin.acquireSlot(person, deps);
+	try {
+		return joinQueue(origin, share, nowMs);
+	} catch (error) {
+		share.release();
+		throw error;
+	}
+}
+
+/**
+ * Take the next place in `origin`'s queue. Only a person (`share`) is ever refused one (see
+ * the header); `sinceMs` is when they began to wait.
+ */
+function joinQueue(origin: string, share: LimiterSlot | null, sinceMs: number): QueuePlace {
+	const person = share !== null;
+	const pace = paceOf(origin, person, sinceMs);
+	if (person && pace.people >= MAX_QUEUE_PER_ORIGIN) {
 		throw new DedaloError('rate.limited', {
 			message: `harvest: queue for ${origin} is full (${MAX_QUEUE_PER_ORIGIN} waiters)`,
 			coordinates: { reason: 'queue_limit' },
@@ -230,7 +309,9 @@ function joinQueue(origin: string, latestStart: number, nowMs: number = Date.now
 	const previous = pace.tail;
 	pace.tail = mine;
 	pace.waiting++;
-	return { origin, pace, previous, release, queued, latestStart };
+	if (person) pace.people++;
+	const latestStart = person ? sinceMs + MAX_FOREGROUND_WAIT_MS : Infinity;
+	return { origin, pace, previous, release, queued, latestStart, share };
 }
 
 /** The refusal of a person's wait past the limit; `retryAfterMs` when the start is known. */
@@ -316,6 +397,8 @@ function turnRelease(
 /** Give up a place in the queue: count it out, wake the next caller, maybe drain. */
 function finishTurn(place: QueuePlace, deps: PacingDeps): void {
 	place.pace.waiting--;
+	if (place.share !== null) place.pace.people--;
+	place.share?.release();
 	place.release();
 	scheduleDrain(place.origin, place.pace, deps);
 }
@@ -357,6 +440,15 @@ export function trackedOrigins(): number {
 	return originPaces.size;
 }
 
+/** Where the current person stands at one origin: places held, and requests in their own line. */
+function personLoad(origin: string): { places: number; ownLine: number } {
+	const person = personAtOrigin(origin);
+	return {
+		places: perPersonAtOrigin.inFlight(person),
+		ownLine: perPersonAtOrigin.waiting(person),
+	};
+}
+
 /** Callers queued, waiting or holding the turn on one origin — observability for the gates. */
 export function originLoad(origin: string): number {
 	return originPaces.get(origin)?.waiting ?? 0;
@@ -368,4 +460,5 @@ export function originLoad(origin: string): number {
  */
 export function clearPacingForTests(): void {
 	originPaces.clear();
+	perPersonAtOrigin.clear();
 }

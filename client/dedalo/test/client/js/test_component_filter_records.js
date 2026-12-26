@@ -389,7 +389,9 @@ describe(`COMPONENT_FILTER_RECORDS DATA OPERATIONS`, function() {
 		assert.deepEqual(labels, [...labels].sort(cmp), 'rows expected in label asc order')
 
 		// value asc: DOM-only values (never dispatched → never saved); empty rows sink last
-		if (total >= 3) {
+		// (a stored entry on a section outside the user's profile is a read-only row: no input)
+		const editable = () => rows().filter(el => el.querySelector('.input_value'))
+		if (total >= 3 && editable().length===total) {
 			const all = rows()
 			const saved = all.map(el => el.querySelector('.input_value')?.value)
 			all[0].querySelector('.input_value').value = '120'

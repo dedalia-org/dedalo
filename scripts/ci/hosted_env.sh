@@ -139,12 +139,14 @@ fi
 : "${DIFFUSION_JOBS_TABLE:=dedalo_ts_test_ci_diffusion_jobs}"
 : "${DIFFUSION_ACTIVITY_TABLE:=dedalo_ts_test_ci_activity_diffusion}"
 # SEC7-215: use a per-run private 0700 mktemp dir instead of predictable fixed /tmp paths.
-if [ -z "${DEDALO_SESSION_DB_PATH:-}" ] || [ -z "${DEDALO_TS_STATE_PATH:-}" ]; then
-	_dedalo_ci_run_tmp="$(mktemp -d "${TMPDIR:-/tmp}/dedalo_ci_XXXXXX")"
-	chmod 700 "$_dedalo_ci_run_tmp"
-	: "${DEDALO_SESSION_DB_PATH:=$_dedalo_ci_run_tmp/sessions.sqlite}"
-	: "${DEDALO_TS_STATE_PATH:=$_dedalo_ci_run_tmp/ts_state.json}"
-fi
+# Removed at the caller's exit. A later EXIT trap in the caller REPLACES this one, so it
+# must chain drop_ci_run_tmp (tier_wiring_tripwire leg J runs each tier and looks).
+_dedalo_ci_run_tmp="$(mktemp -d "${TMPDIR:-/tmp}/dedalo_ci_XXXXXX")"
+chmod 700 "$_dedalo_ci_run_tmp"
+: "${DEDALO_SESSION_DB_PATH:=$_dedalo_ci_run_tmp/sessions.sqlite}"
+: "${DEDALO_TS_STATE_PATH:=$_dedalo_ci_run_tmp/ts_state.json}"
+drop_ci_run_tmp() { rm -rf "$_dedalo_ci_run_tmp"; }
+trap drop_ci_run_tmp EXIT
 
 export ENTITY DB_HOST DB_PORT DB_USER DB_PASSWORD DB_NAME
 export DEDALO_DEV_MODE DEDALO_DIFFUSION_NATIVE DEDALO_DIFFUSION_DOMAIN DEDALO_ENTITY_ID

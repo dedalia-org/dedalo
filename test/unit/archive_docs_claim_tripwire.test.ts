@@ -72,6 +72,16 @@ const FORBIDDEN_CLAIMS: readonly ForbiddenClaim[] = [
 		reason: 'empty cells clear, locators are shape-checked, media bytes are absent',
 	},
 	{
+		phrase: /re-?imports? unchanged/i,
+		where: null,
+		reason: 'each cell is conformed like typed input, a raw export included (RDA-1755)',
+	},
+	{
+		phrase: /reproduces? it exactly/i,
+		where: /import/i,
+		reason: 'a model’s importConform parser normalizes a JSON cell too (RDA-1755)',
+	},
+	{
 		phrase: /byte-for-byte/i,
 		where: /csv|dedalo_raw|raw\)|re-?import/i,
 		reason: 'byte identity is the archive door’s property (raw_roundtrip_native), never the CSV’s',
@@ -124,9 +134,11 @@ describe('archive docs claim tripwire', () => {
 			'the CSV import tool can read it back byte-for-byte',
 			're-importing it unchanged reproduces the data exactly',
 			'Use dedalo_raw to move data between installations.',
+			'a cell wrapped as dedalo_data re-imports unchanged',
+			'and re-importing must reproduce it exactly',
 		].join('\n');
 		const control = claimsIn('planted.md', planted);
-		expect(control.map((h) => h.line)).toEqual([1, 2, 3, 4, 5]);
+		expect(control.map((h) => h.line)).toEqual([1, 2, 3, 4, 5, 6, 7]);
 		// …and the negated, true sentence of the core page is NOT a hit.
 		expect(
 			claimsIn('ok.md', 'The raw CSV is **not** a way to move data between installations.'),

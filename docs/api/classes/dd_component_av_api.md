@@ -29,6 +29,8 @@ Every action resolves the same media context first, and refuses in the same orde
 | `perm.denied` | section permission below the action's level. |
 | `request.invalid_model` | `source.tipo` is not a `component_av`. |
 | `request.invalid_tipo` | `source.tipo` is not a component of `source.section_tipo` (a section's own components only — a section that grants every component, such as a user's presets, cannot carry another section's media component). |
+| `request.invalid_options` | the component is translatable and the request names a language (`source.lang`, or `options.lang`) that is not one of the installation's project languages. |
+| `media.build_running` | `create_posterframe` / `delete_posterframe` only (HTTP 409): an upload, a version build or another operation holds the component. Nothing was changed. `retryable` is `false` — the client does not repeat it by itself; send the request again when the running operation ends ([`get_record_jobs`](dd_utils_api.md#get_record_jobs) lists a build; a short operation, such as another posterframe, is not a job and is not listed). |
 | `media.action_failed` | the media operation failed (ffprobe/ffmpeg, missing spec, fragment build). The engine's own reason names filesystem paths, so it stays on the log line and the `cause` chain — never on the wire. |
 
 !!! note
@@ -155,7 +157,9 @@ Cut the clip an AV index entry points at and answer its URL — the *Download fr
 - `source`: object (required) — `tipo`, `section_tipo`, `section_id`, plus `tag_id` (the index entry, digits) and `lang` (the data language the grid row is shown in).
 - `options.quality`: string (optional) — the source quality; the component default when absent. A master tier (`original`, `modified`) is refused (`media.invalid_quality`): a fragment is cut from a served tier.
 - The cut window is **not** a request option. The server finds `tag_id` in the record's transcription of this AV (the `component_text_area` whose ontology `relations` name the `component_av`), in the text the indexation grid shows for `source.lang` (that language, then the installation's default data language, then `lg-nolan`, then the project languages), and cuts the span between the time codes around the tag, exactly as the grid row shows it. Only a transcription the caller may read is consulted. A tag that is not there, or that two transcriptions place at different spans, is refused (`media.invalid_timecode`). The window ends at the source's end at most; an in-point at or past the end is refused.
-- `options.watermark`: boolean (optional).
+- `options.watermark`: boolean (optional). Refused (`media.unsupported_operation`) on a recording with no picture: there is nothing to mark.
+
+Each refusal above keeps its own code and its sentence. `rate.limited` means that every audio/video lane is busy and the request can be repeated; any other failure is `media.action_failed`.
 
 ### Returns
 
@@ -164,7 +168,7 @@ Cut the clip an AV index entry points at and answer its URL — the *Download fr
 !!! note
     The gate is section **read** (level ≥ 1) even though the action writes a file. The output is a derivative of bytes the caller may already stream in the player, and the button lives on every index row a consultation user can open — raising the bar would silently remove the capability from the users it exists for. A long clip really can take an hour, so the handler imposes no budget of its own; the producer's inactivity cap is what distinguishes slow from wedged.
 
-    The cut files are a bounded cache: a quality folder's `fragments/` holds at most `DEDALO_AV_FRAGMENT_CACHE_BYTES` (2 GiB by default) and 64 cuts; the oldest go first, and are cut again on their next download.
+    Every request cuts the file again, also when the same cut is still there. The folder is bounded: a quality folder's `fragments/` holds at most `DEDALO_AV_FRAGMENT_CACHE_BYTES` (2 GiB by default) and 64 cuts; the oldest are deleted first.
 
 ### Example request
 

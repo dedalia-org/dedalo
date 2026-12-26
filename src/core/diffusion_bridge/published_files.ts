@@ -32,6 +32,7 @@
  */
 
 import { existsSync, readdirSync, unlinkSync } from 'node:fs';
+import { readdir } from 'node:fs/promises';
 import { config } from '../../config/config.ts';
 import { readEnv } from '../../config/env.ts';
 import { trimChars, trimEndChars, trimStartChars } from '../../config/linear_text.ts';
@@ -109,27 +110,112 @@ export const CONSOLIDATED_ARTIFACT_NAMES: Readonly<Record<string, readonly strin
 
 /**
  * The files ONE record's withdrawal unlinks, those that exist: its canonical
- * per-record file plus, for rdf, the legacy `{base}_*.rdf` variants (PHP
- * delete_record_file legacy glob). Shared by the delete door, the reconcile
- * file-ghost apply and the writers' own removeRecords — one listing.
+ * per-record file plus every file an earlier engine published for it (RDA-488):
+ *  - rdf: the sanitised `{base}_*.rdf` variants, and v6's own names, which it
+ *    never sanitised (`nmo:TypeSeriesItem_test3_5_1_2024-03-01 12_30_00.rdf`);
+ *  - xml: v6 wrote `<st>_<id>_<user>_<Y-m-d>.xml` straight under `<root>/xml/`,
+ *    the directory ABOVE the service one ({@link legacyFlatDir}).
+ * Shared by the delete door, the reconcile file-ghost apply and the writers' own
+ * removeRecords — one listing. The files may lie in two directories: a caller
+ * fsyncs each ({@link directoriesOf}).
  * THROWS on an unmounted media volume, asked HERE and not only when the root was resolved:
  * a run or a lock wait can outlive the mount, and "no file" on the bare mount point would
  * settle a withdrawal that never happened.
+ * A caller withdrawing MANY records passes the target's listing (`earlier`, one
+ * {@link listEarlierFiles} for all of them): without it each record reads the whole directory.
  */
-export function recordFilesToWithdraw(filePath: string, type: string): string[] {
+export function recordFilesToWithdraw(
+	filePath: string,
+	type: string,
+	earlier?: EarlierFiles,
+): string[] {
 	const slash = filePath.lastIndexOf('/');
 	const dir = filePath.slice(0, slash);
+	const name = filePath.slice(slash + 1);
 	assertMediaMounted(dir);
 	const files = existsSync(filePath) ? [filePath] : [];
-	if (type !== 'rdf' || !existsSync(dir)) return files;
-	return [...files, ...rdfLegacyVariants(dir, filePath.slice(slash + 1).replace(/\.rdf$/, ''))];
+	if (earlier !== undefined) return [...files, ...(earlier.get(name) ?? [])];
+	return [
+		...files,
+		...earlierFilesOf(dir, type, name),
+		...earlierFilesOf(legacyFlatDir(type, dir), type, name),
+	];
 }
 
-/** The legacy `{base}_*.rdf` variants of one rdf record file in `dir`. */
-function rdfLegacyVariants(dir: string, base: string): string[] {
+/** The directory v6 published this format into when it is not the service one (xml), else null. */
+export function legacyFlatDir(type: string, serviceDir: string): string | null {
+	return type === 'xml' ? serviceDir.slice(0, serviceDir.lastIndexOf('/')) : null;
+}
+
+/** One target's earlier-engine files, by the canonical name of the record they belong to. */
+export type EarlierFiles = ReadonlyMap<string, readonly string[]>;
+
+/** Every earlier-engine file of a target (its service directory, and v6's flat one), read once. */
+export async function listEarlierFiles(serviceDir: string, type: string): Promise<EarlierFiles> {
+	const byRecord = new Map<string, string[]>();
+	if (LEGACY_FILE_NAME[type] === undefined) return byRecord;
+	const dirs = [serviceDir, legacyFlatDir(type, serviceDir)].filter((dir) => dir !== null);
+	for (const dir of dirs.filter((each) => existsSync(each))) {
+		for (const entry of await readdir(dir)) noteEarlierFile(byRecord, type, dir, entry);
+	}
+	return byRecord;
+}
+
+function noteEarlierFile(
+	byRecord: Map<string, string[]>,
+	type: string,
+	dir: string,
+	entry: string,
+): void {
+	const name = canonicalNameOfLegacyFile(type, entry);
+	if (name === null) return;
+	const files = byRecord.get(name) ?? [];
+	files.push(`${dir}/${entry}`);
+	byRecord.set(name, files);
+}
+
+/** The files of `dir` an earlier engine wrote for the record whose canonical name is `name`. */
+function earlierFilesOf(dir: string | null, type: string, name: string): string[] {
+	if (dir === null || LEGACY_FILE_NAME[type] === undefined || !existsSync(dir)) return [];
 	return readdirSync(dir)
-		.filter((name) => name.startsWith(`${base}_`) && name.endsWith('.rdf'))
-		.map((name) => `${dir}/${name}`);
+		.filter((entry) => canonicalNameOfLegacyFile(type, entry) === name)
+		.map((entry) => `${dir}/${entry}`);
+}
+
+/**
+ * The names earlier engines gave a per-record file. rdf: `<class>_<st>_<id>_<user>_<Y-m-d H_i_s>`
+ * (v6 class.diffusion_rdf.php update_record; root's user id is -1). xml:
+ * `<st>_<id>_<user>_<Y-m-d>` (v6 class.diffusion_xml.php write_file).
+ */
+const LEGACY_FILE_NAME: Readonly<Record<string, RegExp>> = {
+	rdf: /_([a-z0-9]+)_([0-9]+)_-?[0-9]*_[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}_[0-9]{2}_[0-9]{2}\.rdf$/,
+	xml: /^([a-z0-9]+)_([0-9]+)_-?[0-9]*_[0-9]{4}-[0-9]{2}-[0-9]{2}\.xml$/,
+};
+
+/**
+ * The canonical (v7) name of the record a file an EARLIER engine wrote belongs to; null for
+ * a canonical name and for anything else (merged documents, zips, temp files).
+ */
+export function canonicalNameOfLegacyFile(type: string, name: string): string | null {
+	const match = LEGACY_FILE_NAME[type]?.exec(name) ?? null;
+	if (match !== null) {
+		const rdfClass = name.slice(0, match.index);
+		return publishedRecordFileName(type, match[1] as string, match[2] as string, rdfClass);
+	}
+	return type === 'rdf' && name.endsWith('.rdf') ? canonicalOfRdfVariant(name) : null;
+}
+
+/** A sanitised name holds no '_': `{base}_<anything>.rdf` is a variant of `{base}.rdf`. */
+function canonicalOfRdfVariant(name: string): string | null {
+	const cut = name.indexOf('_');
+	return cut > 0 && /-[a-z0-9]+-[0-9]+$/.test(name.slice(0, cut))
+		? `${name.slice(0, cut)}.rdf`
+		: null;
+}
+
+/** The distinct directories of `files`, sorted: what a withdrawal makes durable. */
+export function directoriesOf(files: readonly string[]): string[] {
+	return [...new Set(files.map((file) => file.slice(0, file.lastIndexOf('/'))))].sort();
 }
 
 /**
@@ -265,7 +351,8 @@ export function publishedRecordFilePath(spec: {
  * file in a per-record target directory belongs to. rdf names end in
  * `-<st>-<id>` after sanitization (tipos are lowercase alphanumerics, so the
  * sanitizer leaves them intact); xml/md are `<st>_<id>`. Null for anything else
- * (merged documents, zips, temp files).
+ * (merged documents, zips, temp files). A file an earlier engine wrote answers for
+ * its record too (RDA-488).
  */
 export function parsePublishedRecordFileName(
 	type: string,
@@ -273,7 +360,15 @@ export function parsePublishedRecordFileName(
 ): { sectionTipo: string; sectionId: number } | null {
 	const extension = perRecordFileExtension(type);
 	if (extension === null || !name.endsWith(`.${extension}`)) return null;
-	const stem = name.slice(0, -(extension.length + 1));
+	const canonical = canonicalNameOfLegacyFile(type, name) ?? name;
+	return recordOfStem(type, canonical.slice(0, -(extension.length + 1)));
+}
+
+/** The record a canonical name (without its extension) carries, or null. */
+function recordOfStem(
+	type: string,
+	stem: string,
+): { sectionTipo: string; sectionId: number } | null {
 	const match =
 		type === 'rdf' ? /-([a-z0-9]+)-([0-9]+)$/.exec(stem) : /^([a-z0-9]+)_([0-9]+)$/.exec(stem);
 	if (match === null) return null;

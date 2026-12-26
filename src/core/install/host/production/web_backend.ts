@@ -55,7 +55,16 @@ import {
 	UNPRIVILEGED_PORT_START_PATH,
 } from '../web/apache_backend.ts';
 import type { SiteInput } from '../web/site.ts';
-import { exec, probe, probeOk, probeText, stampOf, systemctl, webFlavor } from './common.ts';
+import {
+	exec,
+	probe,
+	probeOk,
+	probeText,
+	resetFailed,
+	stampOf,
+	systemctl,
+	webFlavor,
+} from './common.ts';
 import { canonicalSpelling, fcontextEscape, selinuxApplies } from './selinux.ts';
 
 /** The SELinux type of a backend port (deploy/selinux/dedalo_engine.cil.tpl). */
@@ -184,6 +193,7 @@ export function backendStartCommands(ctx: HostPlanCtx): HostCommand[] {
 	return [
 		systemctl(ctx, 'daemon-reload', [], 'reload systemd'),
 		systemctl(ctx, 'enable', [unit], `enable ${unit}`),
+		resetFailed(ctx, unit),
 		systemctl(
 			ctx,
 			'restart',

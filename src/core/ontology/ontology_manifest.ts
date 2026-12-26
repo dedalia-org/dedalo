@@ -46,7 +46,7 @@
 import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 import { DedaloError } from '../errors/index.ts';
-import { fetchBoundedText, outboundFailureReason } from '../security/ssrf_guard.ts';
+import { fetchBoundedText } from '../security/ssrf_guard.ts';
 import { DEDALO_DATA_VERSION, formatVersion } from '../update/version.ts';
 import { isTestFixtureTld } from './core_tlds.ts';
 import {
@@ -55,6 +55,7 @@ import {
 	type ManifestFileItem,
 	manifestFileItemSchema,
 } from './data_io_import.ts';
+import { masterFailureReason } from './master_failure.ts';
 import { normalizeOntologyDependencies, type OntologyDependency } from './ontology_dependencies.ts';
 import { filesSha256Schema } from './ontology_file_digests.ts';
 
@@ -268,25 +269,6 @@ export function assertConfiguredMasterUrl(url: string, allowed: readonly { url: 
 			message: 'ontology manifest: the URL is not a configured ontology server',
 		});
 	}
-}
-
-/**
- * A thrown transport failure, in words that never echo an address. `kind` names the
- * master's role: the code panel (update_code.ts) words its failures here too.
- */
-export function masterFailureReason(
-	serverName: string,
-	error: unknown,
-	kind: 'ontology' | 'code' = 'ontology',
-): string {
-	const coordinates = (error as { coordinates?: { status?: unknown; reason?: unknown } })
-		.coordinates;
-	const status = coordinates?.status;
-	if (status === 403) {
-		return `HTTP 403 — the ${kind} server '${serverName}' refused this request (access code or Dédalo version not accepted)`;
-	}
-	if (typeof status === 'number') return `unreachable (HTTP ${status})`;
-	return `unreachable (${outboundFailureReason(coordinates) ?? 'transport'})`;
 }
 
 /** The envelope's failure message, when it carries a usable one. */

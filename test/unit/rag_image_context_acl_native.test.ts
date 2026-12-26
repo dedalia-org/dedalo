@@ -40,7 +40,9 @@ import { aclFilterCandidates, semanticSearch } from '../../src/ai/rag/retrieval.
 import type { Candidate } from '../../src/ai/rag/types.ts';
 import {
 	deleteRecordChunks,
+	lexicalQuery,
 	queryDense,
+	upsertEmbeddingRows,
 	__test as vectorStoreTest,
 } from '../../src/ai/rag/vector_store.ts';
 
@@ -132,6 +134,11 @@ async function storedMeta(sectionId: number): Promise<Record<string, unknown>> {
 	)) as { chunk_meta: unknown }[];
 	const raw = rows[0]?.chunk_meta;
 	return (typeof raw === 'string' ? JSON.parse(raw) : raw) as Record<string, unknown>;
+}
+
+/** The context text stored with one record's image row. */
+async function storedText(sectionId: number): Promise<string | null | undefined> {
+	return (await allImageCandidates()).find((row) => row.sectionId === sectionId)?.sourceText;
 }
 
 beforeAll(async () => {
@@ -303,12 +310,102 @@ describe('RCD-08 — image context is gated per contributing role component', ()
 		expect(leaks(hits.map((hit) => hit.sourceText))).toBe(false);
 	});
 
+	// The lexical leg reads the image rows of the ACTIVE image model only (RDA-464), so these
+	// tests name this fixture's model as the configured one.
+	const withImageModel = async <T>(model: string | null, run: () => Promise<T>): Promise<T> => {
+		const wanted: Record<string, string> = {
+			DEDALO_RAG_MEDIA_ENABLED: model === null ? 'false' : 'true',
+			DEDALO_RAG_MULTIMODAL_MODEL: model ?? '',
+			DEDALO_RAG_MULTIMODAL_ENDPOINT: 'http://127.0.0.1:9/never-called',
+		};
+		const prior = Object.keys(wanted).map((key) => [key, process.env[key]] as const);
+		Object.assign(process.env, wanted);
+		try {
+			return await run();
+		} finally {
+			for (const [key, value] of prior) {
+				if (value === undefined) delete process.env[key];
+				else process.env[key] = value;
+			}
+		}
+	};
+
+	test('a RETIRED image model and a switched-off image layer are not searched (RDA-464)', async () => {
+		const search = () => semanticSearch(SUPERUSER, GLYPH, 10, [SECTION]);
+		// Floor: the same query finds the row while its model is the active one.
+		expect((await withImageModel(IMAGE_MODEL, search)).length).toBeGreaterThan(0);
+		expect(await withImageModel('zzctxacl-newer', search)).toEqual([]);
+		expect(await withImageModel(null, search)).toEqual([]);
+	});
+
+	test('similar objects: the context leg searches the active image model alone (SEC7-122, RDA-1523)', async () => {
+		const STALE = 946735; // indexed under the retired model only
+		const RETIRED = 'zzctxacl-old';
+		const retired = new DeterministicMultimodalProvider({ model: RETIRED, dimension: 64 });
+		const [embedding] = await retired.embedImage(['cmNkMDg=']);
+		const context = (await storedText(OPEN)) ?? '';
+		expect(context).toContain('amphora');
+		await createScratchRecord(SECTION, STALE);
+		try {
+			await upsertEmbeddingRows(
+				[OPEN, STALE].map((sectionId) => ({
+					sectionTipo: SECTION,
+					sectionId,
+					componentTipo: IMAGE_COMPONENT,
+					lang: 'lg-nolan',
+					chunkIndex: 0,
+					provider: 'local',
+					model: RETIRED,
+					dimension: 64,
+					embedding: embedding as number[],
+					sourceHash: `rda1523-${sectionId}`,
+					sourceText: context,
+					tokenCount: 4,
+					modality: 'image' as const,
+					sourceKind: 'image_visual' as const,
+					parentKey: null,
+					chunkMeta: {
+						media_tipo: IMAGE_COMPONENT,
+						contributors: [{ componentTipo: OPEN_ROLE, sectionTipos: [SECTION], gated: [] }],
+					},
+				})),
+			);
+			const lexical = async (model: string) =>
+				ids(
+					await lexicalQuery('amphora', 20, { sectionTipos: [SECTION], modality: 'image', model }),
+				).sort();
+			expect(await lexical(IMAGE_MODEL)).toEqual(ALL_IDS);
+			expect(await lexical(RETIRED)).toEqual([OPEN, STALE]);
+			const hybrid = async (engine: ObjectRetrieval) =>
+				ids(
+					await engine.findSimilarObjects(
+						SUPERUSER,
+						{ sectionTipo: SECTION, sectionId: OPEN },
+						{ sectionTipos: [SECTION], mode: 'hybrid', topK: 10 },
+					),
+				);
+			const active = await hybrid(objectRetrieval);
+			expect(active).toContain(SHOWN);
+			expect(active).not.toContain(STALE);
+			// the control: with the other model active, the same row is the only answer
+			expect(await hybrid(new ObjectRetrieval(retired))).toEqual([STALE]);
+		} finally {
+			await deleteRecordChunks(SECTION, STALE);
+			await cleanScratchRecord(SECTION, STALE);
+			await dropScratchModelPartition(RETIRED);
+		}
+	});
+
 	test('text search lexical leg: the hidden value is no probe (superuser finds it, CONTROL nothing)', async () => {
-		const found = await semanticSearch(SUPERUSER, GLYPH, 10, [SECTION]);
+		const found = await withImageModel(IMAGE_MODEL, () =>
+			semanticSearch(SUPERUSER, GLYPH, 10, [SECTION]),
+		);
 		expect(found.map((hit) => hit.section_id)).toContain(DENIED);
 		// Floor for CONTROL's `[]` below: the same query over the same corpus is NOT empty.
 		expect(found.length).toBeGreaterThan(0);
-		const probed = await semanticSearch(control, GLYPH, 10, [SECTION]);
+		const probed = await withImageModel(IMAGE_MODEL, () =>
+			semanticSearch(control, GLYPH, 10, [SECTION]),
+		);
 		expect(probed).toEqual([]);
 	});
 });

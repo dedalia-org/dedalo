@@ -29,7 +29,9 @@
  * mounts no certificate (C3-22). --abort removes only what this install wrote.
  */
 
+import { createHash } from 'node:crypto';
 import type { InstallAnswers } from '../../install_plan.ts';
+import type { VerifyResult } from '../../step_loop.ts';
 import type {
 	HostCommand,
 	HostCtx,
@@ -54,7 +56,6 @@ import {
 } from './common.ts';
 import { stackFactsOf } from './facts.ts';
 import {
-	CERT_DIR,
 	CERT_MOUNT,
 	CONTAINER,
 	CONTAINER_MEDIA_RULES,
@@ -71,6 +72,7 @@ import {
 	stackFileOf,
 	TRIAL_NGINX_VOLUMES,
 } from './layout.ts';
+import { runningImageCtx, updatedStackNote, updatedVersion } from './running_image.ts';
 
 /** What the Review shows (and the digest hashes) in place of the generated password. */
 export const PASSWORD_PLACEHOLDER = '@@GENERATED_AT_INSTALL_NEVER_SHOWN@@';
@@ -197,14 +199,29 @@ export function renderOverride(ctx: HostPlanCtx): string {
 /** The redirect the renderer writes (to https on the container's 443). */
 const REDIRECT = 'return 301 https://$host$request_uri;';
 
-/** The full stack's site: the production renderer, for the container's places. */
-export function renderStackNginx(ctx: HostPlanCtx): string {
-	return renderDockerSite(ctx.answers, ctx.paths, stampOf(ctx), [
-		stampOf(ctx),
-		"# The full stack's nginx site — WRITTEN BY THE INSTALLER (scripts/install.ts, docker route),",
-		'# mounted by docker-compose.yml through DEDALO_NGINX_CONF in .dedalo.env. Change the answers and',
-		'# re-run the installer rather than editing it: a resume compares it with its own render.',
-	]);
+/**
+ * The full stack's site: the production renderer, for the container's places. Its second
+ * line is the sha256 of everything below it: the stamp says which install the file belongs
+ * to, this line that nobody edited it since — so an image update never replaces an edited
+ * one (deploy/dedalo-image-update.sh site_origin, RDA-883).
+ */
+export function renderStackNginx(ctx: HostPlanCtx, bodyCaps = DEFAULT_BODY_CAPS): string {
+	const stamp = stampOf(ctx);
+	const body = renderDockerSite(
+		ctx.answers,
+		ctx.paths,
+		stamp,
+		[
+			"# The full stack's nginx site — WRITTEN BY THE INSTALLER (scripts/install.ts, docker route),",
+			'# mounted by docker-compose.yml through DEDALO_NGINX_CONF in .dedalo.env. Do not edit it: an',
+			'# image update renders it again, and keeps an edited one as it is, out of date. The request-body',
+			'# limits are DEDALO_PROXY_BODY_LIMITS in .dedalo.env; ./deploy/dedalo-image-update.sh --site',
+			'# renders the site with them.',
+		],
+		bodyCaps,
+	);
+	const digest = createHash('sha256').update(body).digest('hex');
+	return `${stamp}\n# render sha256 ${digest}\n${body}`;
 }
 
 /**
@@ -217,6 +234,7 @@ export function renderDockerSite(
 	paths: InstancePaths,
 	stamp: string,
 	header: readonly string[],
+	bodyCaps = DEFAULT_BODY_CAPS,
 ): string {
 	const site = renderNginxSite({
 		paths: {
@@ -234,6 +252,9 @@ export function renderDockerSite(
 		cert: certPathsOf(answers),
 		acme: answers.tls_mode === 'letsencrypt',
 		logDir: '/var/log/nginx',
+		// The two names the nginx image links to stdout and stderr (RDA-724): any other file is
+		// written inside the container, where nothing rotates it and no log cap reaches.
+		logs: { access: '/var/log/nginx/access.log', error: '/var/log/nginx/error.log' },
 		// Validated, root-owned copies rendered by deploy/dedalo-media-rules.sh into
 		// the nginx-only `nginx_rules` volume (/etc/nginx/dedalo/docker) — never the
 		// engine-writable media volume directly (SEC7-009 / SEC7-056). Included in
@@ -248,13 +269,16 @@ export function renderDockerSite(
 			],
 		},
 		// The engine's .env is inside the private volume, which this installer does not
-		// read: the catalog defaults (body_limits.ts NAMED GAP).
-		bodyCaps: DEFAULT_BODY_CAPS,
+		// read: the catalog defaults, or the limits .dedalo.env records (site_rerender.ts).
+		bodyCaps,
 	});
 	return withDefaultPort80Drop(
 		withMapInclude(withHeader(header, site), CONTAINER_MEDIA_RULES.map).replace(
 			REDIRECT,
-			`return 301 https://${answers.server_name}${answers.https_port === '443' ? '' : `:${answers.https_port}`}$request_uri;`,
+			// `$host` stays (RDA-274): this server block lists every declared address (a local
+			// CA's extra ones too) and the 444 default below takes any other Host, so it can
+			// only be one of them — the one the visitor can reach.
+			`return 301 https://$host${answers.https_port === '443' ? '' : `:${answers.https_port}`}$request_uri;`,
 		),
 	);
 }
@@ -401,7 +425,7 @@ async function runFiles(ctx: HostCtx) {
 	);
 }
 
-/** The env file holds the render with ITS password, at 0600. */
+/** The env file holds the render with ITS password (and the version the stack runs — RDA-090), at 0600. */
 function envChecks(ctx: HostCtx): [boolean, string][] {
 	const path = inCheckout(ctx, ENV_FILE);
 	const text = ctx.fs.readText(path);
@@ -413,22 +437,42 @@ function envChecks(ctx: HostCtx): [boolean, string][] {
 	];
 }
 
-/** Every other write in place, byte-equal. */
+/**
+ * Is a file this step wrote still the installer's? Byte-equal to the render — or, on a
+ * stack the image updater moved, the nginx site under this install's own stamp: the new
+ * image rendered it (site_rerender.ts), with code this checkout does not have.
+ */
+function inPlace(ctx: HostCtx, write: WriteCommand): boolean {
+	const text = ctx.fs.readText(write.path);
+	if (text === write.content) return true;
+	const siteOfUpdate =
+		updatedVersion(ctx) !== null && write.path === inCheckout(ctx, `deploy/${GENERATED_CONF}`);
+	return siteOfUpdate && text?.split('\n', 1)[0] === stampOf(ctx);
+}
+
+/** Every other write in place (inPlace). */
 function writeChecks(ctx: HostCtx): [boolean, string][] {
 	return otherCommands(ctx)
 		.filter((command): command is WriteCommand => command.kind === 'write')
-		.map((write) => [
-			ctx.fs.readText(write.path) === write.content,
-			`${write.path} differs from the installer's render`,
-		]);
+		.map((write) => [inPlace(ctx, write), `${write.path} differs from the installer's render`]);
+}
+
+/** The files in place — judged by the version the stack runs. */
+function verifyFiles(ctx: HostCtx): VerifyResult {
+	const verdict = verdictOf(
+		[...envChecks(runningImageCtx(ctx)), ...writeChecks(ctx)],
+		'the stack files are in place',
+	);
+	return verdict.ok ? verdict : { ...verdict, detail: verdict.detail + updatedStackNote(ctx) };
 }
 
 function filesIntent(ctx: HostCtx): void {
 	const created = stackCreated(ctx);
 	created.env_file ||= !ctx.fs.exists(inCheckout(ctx, ENV_FILE));
 	created.override ||= !ctx.fs.exists(inCheckout(ctx, OVERRIDE_FILE));
-	if (makesCertDir(ctx) && !ctx.fs.exists(inCheckout(ctx, CERT_DIR))) {
-		remember(created.certs, inCheckout(ctx, CERT_DIR));
+	if (makesCertDir(ctx)) {
+		for (const { path } of certDirCommands(ctx))
+			if (!ctx.fs.exists(path)) remember(created.certs, path);
 	}
 	if (ctx.answers.route !== 'docker') return;
 	created.generated_conf ||= !ctx.fs.exists(inCheckout(ctx, `deploy/${GENERATED_CONF}`));
@@ -449,9 +493,10 @@ async function undoFiles(ctx: HostCtx): Promise<string> {
 	const created = stackCreated(ctx);
 	const removed = writtenFiles(ctx);
 	for (const relative of removed) ctx.fs.remove(inCheckout(ctx, relative));
-	const certDir = inCheckout(ctx, CERT_DIR);
-	if (created.certs.includes(certDir) && ctx.fs.rmdirIfEmpty(certDir)) {
-		created.certs = created.certs.filter((path) => path !== certDir);
+	// served/ before its parent (RDA-299), each only when this install made it and it is empty.
+	for (const { path } of certDirCommands(ctx).reverse()) {
+		if (created.certs.includes(path) && ctx.fs.rmdirIfEmpty(path))
+			created.certs = created.certs.filter((made) => made !== path);
 	}
 	return removed.length === 0 ? 'nothing was written' : `removed ${removed.join(', ')}`;
 }
@@ -464,8 +509,7 @@ export const stack_files: HostStepDefinition = {
 	label: (plan) =>
 		`${ENV_FILE}, ${OVERRIDE_FILE}${plan.answers.route === 'docker' ? `, deploy/${GENERATED_CONF}` : ''}`,
 	commands: filesCommands,
-	verify: async (ctx) =>
-		verdictOf([...envChecks(ctx), ...writeChecks(ctx)], 'the stack files are in place'),
+	verify: async (ctx) => verifyFiles(ctx),
 	run: runFiles,
 	intent: filesIntent,
 	undo: undoFiles,

@@ -188,6 +188,10 @@ export const OUTCOME_DETAILS = [
 	// a stack's key and certificate kept as plain files in deploy/certs could not be moved
 	// into deploy/certs/served, which nginx mounts — refused before anything changed (P3-18)
 	'cert_migration_failed',
+	// green: the new version is up and healthy, but the ancillary phase that follows an image
+	// update (tools registry, search stores, media rules) did not finish — nothing is rolled
+	// back; `./deploy/dedalo-image-update.sh --ancillary` runs it again (RDA-261)
+	'ancillary_failed',
 ] as const;
 
 /**
@@ -531,6 +535,13 @@ export interface PendingRequestView extends Omit<ImageUpdateRequest, 'schema'> {
 	state: 'requested' | 'claimed';
 	claimed_at: string | null;
 }
+
+/** The one refusal of a door that may not run beside an image update (door_class.ts, run/executor.ts). */
+export const IMAGE_UPDATE_OUTSTANDING = Object.freeze({
+	rule: 'image_update_outstanding',
+	sentence:
+		'An image update is requested or running on the host — cancel the pending request from the Update panel, or let the host finish it, first. If the host updater is switched off, run ./deploy/dedalo-image-updater.sh run once on the host: it closes a request nobody finished',
+});
 
 /** Is any request pending or in flight (files present, valid or not)? */
 export function requestOutstanding(dir: string = imageUpdateDir()): boolean {

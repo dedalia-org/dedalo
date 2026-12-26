@@ -11,7 +11,7 @@
  * (dedalo_seed_build_marker), dropped by the oid captured at CREATE:
  *   1. a cluster-wide advisory lock (one compile per cluster), held by a psql
  *      session for the whole run; marked orphans of earlier runs are swept;
- *   2. schema.sql, then every migration file, into `dedalo_seed_build_<pid>`,
+ *   2. schema.sql, then every migration file, into `dedalo_seed_build_<pid><random>`,
  *      then the parser scaffold (seed_sources.ts SEED_SCAFFOLD_PATH);
  *      EVERY matrix COPY source (langs, registry, ontology packages, matrix_dd)
  *      is staged INT-CLEAN: its PHP-era string record addresses converted by
@@ -46,6 +46,7 @@
  * install_seed_manifest_tripwire (committed seed ↔ manifest ↔ sources).
  */
 
+import { randomInt } from 'node:crypto';
 import {
 	createReadStream,
 	mkdirSync,
@@ -67,6 +68,7 @@ import { encodeForJsonb } from '../db/json_codec.ts';
 import { MATRIX_COPY_COLUMNS } from '../db/matrix_write.ts';
 import { pgIdent, pgLiteral, psqlCopyFile } from '../db/pg_quote.ts';
 import { DedaloError, isDedaloError } from '../errors/index.ts';
+import { reportDegraded } from '../errors/swallow.ts';
 import { copySanityCheck, gunzipWithCaps } from '../ontology/data_io_import.ts';
 import {
 	provisionBlocker,
@@ -490,10 +492,30 @@ export interface Scratch {
 	oid: string;
 }
 
+/**
+ * A scratch name of this run: the pid AND random digits. The pid alone is the same
+ * at every start of a container, so one leftover database blocked every later build
+ * (RDA-702). Digits only — the orphan sweep lists `<prefix><digits>`.
+ */
+function scratchName(prefix: string): string {
+	return `${prefix}${process.pid}${randomInt(100_000, 1_000_000)}`;
+}
+
+/** The command an operator runs for a scratch database this run could not drop. */
+function dropByHand(name: string): string {
+	return `DROP DATABASE ${pgIdent(name)} WITH (FORCE)`;
+}
+
+/**
+ * Create one scratch database, or leave none: a failure after the CREATE (the oid
+ * read, the marker) drops the database this call created — nobody else knows it yet,
+ * and the sweep never drops an unmarked one. `mark` is a gate's seam.
+ */
 export async function createScratch(
 	conn: DbConnDescriptor,
 	name: string,
 	purpose: string,
+	mark: typeof markScratch = markScratch,
 ): Promise<Scratch> {
 	if (!IDENTIFIER.test(name)) fail(`refusing scratch database name '${name}'`);
 	await psqlSqlOk(
@@ -502,6 +524,26 @@ export async function createScratch(
 		`CREATE DATABASE ${pgIdent(name)} TEMPLATE template0 ENCODING 'UTF8'`,
 		'create a scratch database (the database user needs CREATEDB)',
 	);
+	try {
+		return await mark(conn, name, purpose);
+	} catch (error) {
+		await dropDatabaseIfPresent(conn, name, 'drop the half-made scratch database').catch(
+			(dropError: unknown) =>
+				reportDegraded('seed_build', 'scratch_drop', dropError, {
+					database: name,
+					drop_it_by_hand: dropByHand(name),
+				}),
+		);
+		throw error;
+	}
+}
+
+/** Read the new scratch database's oid and plant its marker. */
+async function markScratch(
+	conn: DbConnDescriptor,
+	name: string,
+	purpose: string,
+): Promise<Scratch> {
 	const [oid = ''] = await psqlColumn(
 		conn,
 		'postgres',
@@ -580,11 +622,11 @@ export async function sweepOrphan(
 	const verdict = await orphanVerdict(conn, name, probe);
 	if (verdict === 'gone') return;
 	if (verdict === 'drop') {
-		const byHand = `if it stays, drop it by hand as a superuser: DROP DATABASE ${pgIdent(name)} WITH (FORCE)`;
+		const byHand = `if it stays, drop it by hand as a superuser: ${dropByHand(name)}`;
 		return dropDatabaseIfPresent(conn, name, `drop orphan '${name}' (${byHand})`);
 	}
 	findings.push(
-		`left alone: database '${name}' has the scratch naming but no ${SEED_BUILD_MARKER_TABLE}`,
+		`left alone: database '${name}' has the scratch naming but no ${SEED_BUILD_MARKER_TABLE} — if it is a leftover of an interrupted build, drop it by hand: ${dropByHand(name)}`,
 	);
 }
 
@@ -1355,7 +1397,7 @@ async function compileOntology(
 
 /** Steps 2–5: sources → compiled scratch database → `.part`. */
 async function compile(build: SeedBuild, release: OntologyRelease): Promise<void> {
-	const scratch = await createScratch(build.conn, `dedalo_seed_build_${process.pid}`, 'compile');
+	const scratch = await createScratch(build.conn, scratchName('dedalo_seed_build_'), 'compile');
 	build.scratches.push(scratch);
 	const migrations = await applySchema(build.conn, scratch.name);
 	build.step(`schema.sql + ${migrations} migrations into '${scratch.name}'`);
@@ -1430,7 +1472,7 @@ async function compile(build: SeedBuild, release: OntologyRelease): Promise<void
 
 /** Step 6: the `.part` proves itself by a real fresh install. */
 async function verifyByInstall(build: SeedBuild): Promise<string[]> {
-	const scratch = await createScratch(build.conn, `dedalo_seed_verify_${process.pid}`, 'verify');
+	const scratch = await createScratch(build.conn, scratchName('dedalo_seed_verify_'), 'verify');
 	build.scratches.push(scratch);
 	const verified = await runChild(
 		build.conn,

@@ -120,10 +120,7 @@ export class OpenAiCompatProvider implements AgentLlmProvider {
 	): Promise<AgentAssistantTurn> {
 		const reader = body.getReader();
 		const decoder = new TextDecoder();
-		const acc = new ToolCallAccumulator();
-		let text = '';
-		let finishReason: string | null = null;
-		let usage: AgentTurnUsage | undefined;
+		const turn = new StreamedTurn(onDelta);
 		let buffer = '';
 		let received = 0;
 
@@ -134,57 +131,96 @@ export class OpenAiCompatProvider implements AgentLlmProvider {
 			// The stream's bytes count against the one provider ceiling (RCY-238).
 			try {
 				received = chargeStreamBytes(received, value, providerBodyTooLarge);
+				buffer += decoder.decode(value, { stream: true });
+				// SSE records are separated by a blank line; process complete lines.
+				const lines = buffer.split('\n');
+				buffer = lines.pop() ?? '';
+				for (const line of lines) turn.addLine(line);
 			} catch (error) {
 				await reader.cancel().catch(() => {});
 				throw error;
 			}
-			buffer += decoder.decode(value, { stream: true });
-			// SSE records are separated by a blank line; process complete lines.
-			const lines = buffer.split('\n');
-			buffer = lines.pop() ?? '';
-			for (const rawLine of lines) {
-				const line = rawLine.trim();
-				if (!line.startsWith('data:')) continue;
-				const data = line.slice(5).trim();
-				if (data === '' || data === '[DONE]') continue;
-				let chunk: unknown;
-				try {
-					chunk = JSON.parse(data);
-				} catch {
-					continue; // tolerate partial/garbage frames from lax servers
-				}
-				if (!isObjectLike(chunk)) continue;
-				const choice = firstChoice(chunk);
-				if (choice !== null) {
-					const delta = isObjectLike(choice.delta) ? choice.delta : undefined;
-					if (delta !== undefined) {
-						if (typeof delta.content === 'string' && delta.content !== '') {
-							text += delta.content;
-							onDelta({ type: 'text_delta', text: delta.content });
-						}
-						if (Array.isArray(delta.tool_calls)) {
-							acc.addFragments(delta.tool_calls, (name) =>
-								onDelta({ type: 'tool_input_start', name }),
-							);
-						}
-					}
-					if (typeof choice.finish_reason === 'string') {
-						finishReason = choice.finish_reason;
-					}
-				}
-				const chunkUsage = extractUsage(chunk);
-				if (chunkUsage !== undefined) usage = chunkUsage;
-			}
 		}
+		turn.addLine(buffer + decoder.decode()); // a last line with no newline
+		return turn.finish();
+	}
+}
 
-		const toolUses = acc.finish();
+/**
+ * One streamed turn, line by line. It is COMPLETE only when the server said so (a
+ * finish_reason, or `[DONE]`): an error frame, or a body that just ends, is a failed
+ * turn, never a finished answer (RDA-501).
+ */
+class StreamedTurn {
+	private readonly toolCalls = new ToolCallAccumulator();
+	private text = '';
+	private finishReason: string | null = null;
+	private completed = false;
+	private usage: AgentTurnUsage | undefined;
+
+	constructor(private readonly onDelta: (delta: AgentTurnDelta) => void) {}
+
+	addLine(rawLine: string): void {
+		const line = rawLine.trim();
+		if (!line.startsWith('data:')) return;
+		const data = line.slice(5).trim();
+		if (data === '[DONE]') this.completed = true;
+		const chunk = parseFrame(data);
+		if (chunk === null) return;
+		if (chunk.error !== undefined && chunk.error !== null) throw streamedFailure(chunk.error);
+		const choice = firstChoice(chunk);
+		if (choice !== null) this.addChoice(choice);
+		this.usage = extractUsage(chunk) ?? this.usage;
+	}
+
+	private addChoice(choice: Record<string, unknown>): void {
+		if (isObjectLike(choice.delta)) this.addDelta(choice.delta);
+		if (typeof choice.finish_reason !== 'string') return;
+		this.finishReason = choice.finish_reason;
+		this.completed = true;
+	}
+
+	private addDelta(delta: Record<string, unknown>): void {
+		if (typeof delta.content === 'string' && delta.content !== '') {
+			this.text += delta.content;
+			this.onDelta({ type: 'text_delta', text: delta.content });
+		}
+		if (Array.isArray(delta.tool_calls)) {
+			this.toolCalls.addFragments(delta.tool_calls, (name) =>
+				this.onDelta({ type: 'tool_input_start', name }),
+			);
+		}
+	}
+
+	finish(): AgentAssistantTurn {
+		if (!this.completed) throw badAgentResponse();
+		const toolUses = this.toolCalls.finish();
 		return {
-			text,
+			text: this.text,
 			tool_uses: toolUses,
-			stop_reason: mapFinishReason(finishReason, toolUses.length > 0),
-			...(usage !== undefined ? { usage } : {}),
+			stop_reason: mapFinishReason(this.finishReason, toolUses.length > 0),
+			...(this.usage !== undefined ? { usage: this.usage } : {}),
 		};
 	}
+}
+
+/** One SSE frame's JSON object; null for `[DONE]`, garbage or a partial frame of a lax server. */
+function parseFrame(data: string): Record<string, unknown> | null {
+	if (data === '' || data === '[DONE]') return null;
+	try {
+		const parsed: unknown = JSON.parse(data);
+		return isObjectLike(parsed) ? parsed : null;
+	} catch {
+		// swallow:probe a frame that is not JSON is skipped; a stream that never completes throws
+		return null;
+	}
+}
+
+/** A failure the server reported INSIDE its stream; its words stay log-only. */
+function streamedFailure(error: unknown): DedaloError {
+	return new DedaloError('ai.provider_failed', {
+		message: `agent_llm_stream_error: ${JSON.stringify(error).slice(0, 300)}`,
+	});
 }
 
 /** Pure request builder — exported for the offline wire-shape gate. */
@@ -276,9 +312,11 @@ function mapFinishReason(
 	finishReason: string | null,
 	hasToolCalls: boolean,
 ): AgentAssistantTurn['stop_reason'] {
+	// Cut by the output limit, maybe in the middle of a tool call's arguments: never a
+	// finished call, whatever arrived (RDA-1770; the Anthropic provider answers the same).
+	if (finishReason === 'length') return 'max_tokens';
 	if (hasToolCalls) return 'tool_use'; // some servers say "stop" despite tool calls
 	if (finishReason === 'tool_calls') return 'tool_use';
-	if (finishReason === 'length') return 'max_tokens';
 	return 'end_turn';
 }
 

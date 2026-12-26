@@ -29,7 +29,6 @@ import { recordFileComplete } from '../../src/core/model_store/model_manifest.ts
 import {
 	AI_MODEL_URL_PREFIX,
 	modelFiles,
-	modelHubAllowed,
 	modelInstalled,
 	modelState,
 	modelStoreAvailable,
@@ -106,6 +105,19 @@ describe('the model store resolves what the browser needs', () => {
 		// anonymous door the session gate closed. Only the browser may keep a copy.
 		expect(cacheControl.split(',').map((part) => part.trim())).toContain('private');
 		expect(cacheControl).not.toMatch(/\bpublic\b/);
+
+		// SEC7-072: the answer "unchanged" replaces the stored headers, so it says the same
+		const unchanged = await handleRequest(
+			new Request(`http://localhost${AI_MODEL_URL_PREFIX}${MODEL}/onnx/encoder_model.onnx`, {
+				headers: {
+					cookie: sessionCookie,
+					'If-None-Match': response.headers.get('ETag') ?? 'no ETag was sent',
+				},
+			}),
+			context,
+		);
+		expect(unchanged.status).toBe(304);
+		expect(unchanged.headers.get('Cache-Control')).toBe(cacheControl);
 	});
 });
 
@@ -203,22 +215,6 @@ describe('the model store is fail-closed', () => {
 			context,
 		);
 		expect(response.status).toBe(404);
-	});
-});
-
-describe('the public hub is opt-in', () => {
-	test('downloads from a public hub are OFF unless the operator says otherwise', () => {
-		expect(modelHubAllowed()).toBe(false);
-	});
-
-	test('and can be turned on deliberately', () => {
-		process.env.DEDALO_AI_MODEL_ALLOW_HUB = 'true';
-		try {
-			expect(modelHubAllowed()).toBe(true);
-		} finally {
-			// unsetting an env var is the point
-			delete process.env.DEDALO_AI_MODEL_ALLOW_HUB;
-		}
 	});
 });
 

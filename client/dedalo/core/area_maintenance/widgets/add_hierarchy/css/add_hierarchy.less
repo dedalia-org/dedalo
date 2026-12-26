@@ -231,6 +231,22 @@
 		&[hidden] { display: none; }
 	}
 
+	// the access list of the profile of root (render_root_profile_grants)
+	.root_profile_grants {
+		display: flex;
+		flex-direction: column;
+		align-items: flex-start;
+		gap: 0.5rem;
+	}
+	.root_profile_grants_list {
+		margin: 0;
+		padding-left: 1.2rem;
+		max-height: 14rem;
+		overflow-y: auto;
+		align-self: stretch;
+		font-size: 0.85rem;
+	}
+
 	// post-import feedback, as a console block (kit)
 	.body_response {
 		.dd_console();

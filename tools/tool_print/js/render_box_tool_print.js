@@ -25,11 +25,11 @@
 * Exported symbols consumed by canvas_tool_print.js and render_tool_print.js:
 *  - render_box_content   — main entry point
 *  - render_component_value
-*  - get_related_section_tipo
 *  - get_default_columns
 *  - column_key
 *  - load_all_entries
 *  - is_relation_model
+*  - is_table_block
 *  - full_value_mode
 */
 
@@ -38,6 +38,7 @@ import {ui} from '../../../core/common/js/ui.js'
 import {clone} from '../../../core/common/js/utils/index.js'
 import {data_manager} from '../../../core/common/js/data_manager.js'
 import {response_data} from '../../../core/common/js/api_error.js'
+import {column_covers, entries_by_section, related_columns, related_sections} from './column_sections.js'
 
 
 
@@ -60,6 +61,18 @@ import {response_data} from '../../../core/common/js/api_error.js'
 	// Relations render via the table path (edit mode, exposes the full column grid
 	// of related records); literals render in list mode (flat value).
 	export const is_relation_model = (model) => RELATION_MODELS.has(model)
+
+	// STORED_RELATION_MODELS: relations printed as their own flat value (the project
+	// names, the frame's value). Their records are taken from the stored relation: the
+	// list read of Projects answers labels, and that of a slot inside another relation
+	// answers the frames paired with that relation, not the related record's own.
+	const STORED_RELATION_MODELS = new Set(['component_filter', 'component_dataframe'])
+
+	// IS_TABLE_BLOCK: does this component block print a table of related records? Every
+	// relation does; Projects and a dataframe slot do when the block shows fields of
+	// their records (a drilled field, RDF-26) — without columns they print their value.
+	export const is_table_block = (box) => is_relation_model(box.component_ref?.model)
+		|| (STORED_RELATION_MODELS.has(box.component_ref?.model) && box.table_columns?.length>0)
 
 	// FULL_VALUE_MODELS: component models that must render in edit mode even for
 	// the print path, because their list-mode response is server-side truncated
@@ -169,50 +182,22 @@ export const render_component_value = async function(component, model, options={
 
 
 /**
-* GET_RELATED_SECTION_TIPO
-* Returns the section_tipo of the first related record in the portal's entries
-* (i.e. the section to which the related records belong). Used by
-* get_default_columns to filter ddo_map entries that belong to the related
-* section (skipping parent-paired / dataframe columns), and by render_relation_table
-* to set block.related_section_tipo for the inspector's column-picker.
-* Returns null when the portal has no entries.
-* @param {Object} component - a fully built portal/relation component instance
-* @returns {string|null} section_tipo string or null when entries is empty
-*/
-export const get_related_section_tipo = function(component) {
-	const entries = (component.data && Array.isArray(component.data.entries)) ? component.data.entries : []
-	return entries.length ? entries[0].section_tipo : null
-}//end get_related_section_tipo
-
-
-
-/**
 * GET_DEFAULT_COLUMNS
 * Builds the default column set for a portal/relation table: always an 'id'
-* column (prints the related record's section_id), followed by every entry from
-* context.request_config[0].show.ddo_map whose section_tipo matches the
-* related section. Columns whose section_tipo differs are parent-paired
-* (e.g. dataframe qualifier columns on the parent record) and cannot be
-* rendered per related record, so they are excluded.
+* column (prints the related record's section_id), followed by every entry of
+* context.request_config[0].show.ddo_map that serves one of the sections the
+* portal points at, each with its full section list (column_sections.js).
 * @param {Object} component - a fully built portal/relation component instance
 * @returns {Array<Object>} column descriptors [{type, label, tipo?, section_tipo?, model?}]
 */
 export const get_default_columns = function(component) {
 
-	const rc		= component.context && component.context.request_config
-	const ddo_map	= (rc && rc[0] && rc[0].show && Array.isArray(rc[0].show.ddo_map)) ? rc[0].show.ddo_map : []
-	const related	= get_related_section_tipo(component)
+	const ddo_map = component.context?.request_config?.[0]?.show?.ddo_map
 
-	const cols = [{ type:'id', label:'Id' }]
-	for (let i = 0; i < ddo_map.length; i++) {
-		const d = ddo_map[i]
-		if (!d || !d.tipo || !d.label) continue
-		const st = Array.isArray(d.section_tipo) ? d.section_tipo[0] : d.section_tipo
-		if (related && st !== related) continue
-		cols.push({ type:'component', label:d.label, tipo:d.tipo, section_tipo:st, model:d.model })
-	}
-
-	return cols
+	return [
+		{ type:'id', label:'Id' },
+		...related_columns(Array.isArray(ddo_map) ? ddo_map : [], related_sections(component))
+	]
 }//end get_default_columns
 
 
@@ -374,8 +359,8 @@ const assemble_table_dom = function(cols, entries, matrix, opts) {
 * State lives in box._table_render = { key, entries, matrix }:
 *  - key = `${preview_id}|${tipo}|${lang}` — rebuilt when the viewed record
 *    or language changes; stale on navigation.
-*  - entries = [{section_id, section_tipo}] for all related records (loaded via
-*    load_all_entries so pagination is bypassed).
+*  - entries = [{section_id, section_tipo}] for all related records, each in its
+*    own section (loaded via load_all_entries so pagination is bypassed).
 *  - matrix = { [column_key]: HTMLElement[] } — per-column cell cache. Only
 *    newly added columns (not in matrix) trigger an API round-trip; column
 *    removes/reorders/resizes reuse the cache.
@@ -384,7 +369,7 @@ const assemble_table_dom = function(cols, entries, matrix, opts) {
 * Returns null (→ build_relation_node fallback) when the portal has no entries.
 * @param {Object} self - tool_print instance
 * @param {Object} box - the box descriptor (mutated: sets _table_render, available_columns,
-*   related_section_tipo)
+*   related_section_tipos)
 * @param {Object} ref - box.component_ref {model, tipo, section_tipo, view}
 * @param {string} lang - BCP-47 language code
 * @param {string|number} preview_id - the section_id of the record being previewed
@@ -399,37 +384,33 @@ const render_relation_table = async function(self, box, ref, lang, preview_id) {
 
 		let entries			= null
 		let portal_datum	= undefined
-		const related_st	= box.related_section_tipo
 		const have_cols		= (Array.isArray(box.table_columns) && box.table_columns.length)
 			|| (Array.isArray(box.available_columns) && box.available_columns.length)
 
 		// FAST PATH: the single read (self._print_datum) already carries this
-		// portal's FULL relation grid (list mode + limit:0) + its column subdatum —
-		// use it directly, NO extra reads. Only when the datum also has the COLUMNS
-		// (i.e. build_print_ddo_map knew them); otherwise fall through so columns get
-		// resolved (read_raw + a batched related read, or a build that discovers them).
-		const pdatum = self._print_datum
+		// portal's FULL relation grid (list mode + limit:0): the rows are those, NO
+		// extra read. When it also carries the COLUMNS (build_print_ddo_map knew
+		// them) the cells render from it too; otherwise they are read below.
+		// (not Projects or a dataframe slot: STORED_RELATION_MODELS)
+		const pdatum = is_relation_model(ref.model) ? self._print_datum : null
 		const pentry = pdatum ? get_datum_entry(pdatum, { tipo: ref.tipo, section_tipo: ref.section_tipo, section_id: preview_id, mode: 'list' }) : null
-		if (pentry && Array.isArray(pentry.entries) && pentry.entries.length) {
-			const known_cols = (Array.isArray(box.table_columns) && box.table_columns.length) ? box.table_columns : box.available_columns
-			const first_col = Array.isArray(known_cols) ? known_cols.find(c => c && c.type==='component' && c.tipo) : null
-			const sample = pentry.entries[0]
-			const col_st = first_col ? (Array.isArray(first_col.section_tipo) ? first_col.section_tipo[0] : first_col.section_tipo) : null
-			const have_col_subdatum = !first_col || !!get_datum_entry(pdatum, { tipo: first_col.tipo, section_tipo: col_st || sample.section_tipo, section_id: sample.section_id, mode: 'list' })
-			if (have_col_subdatum) {
-				entries = pentry.entries.map(e => ({ section_id: e.section_id, section_tipo: e.section_tipo }))
+		const known_cols = (Array.isArray(box.table_columns) && box.table_columns.length) ? box.table_columns : box.available_columns
+		let total = relation_total(pentry)
+		if (pentry && Array.isArray(pentry.entries) && pentry.entries.length && !must_read_the_rest(pentry, known_cols)) {
+			entries = pentry.entries.map(e => ({ section_id: e.section_id, section_tipo: e.section_tipo }))
+			if (datum_has_columns(pdatum, known_cols, entries)) {
 				portal_datum = pdatum   // cells render from the same datum (build(false))
 			}
 		}
 
-		// when the related section + columns are already known but no print datum,
-		// read the relation LOCATORS directly via read_raw (~40ms).
-		if (entries === null && related_st && have_cols) {
-			entries = await fetch_relation_locators(self, ref.section_tipo, ref.tipo, preview_id, related_st)
+		// when the columns are already known but no print datum, read the relation
+		// LOCATORS directly via read_raw (~40ms).
+		if (entries === null && have_cols) {
+			entries = await fetch_relation_locators(ref.section_tipo, ref.tipo, preview_id)
 		}
 
 		// FALLBACK / FIRST TIME: build the portal (also resolves available columns +
-		// the related section_tipo that the fast path needs on subsequent records).
+		// the sections it points at, for the subsequent records).
 		if (entries === null) {
 			let component = await get_instance({
 				model			: ref.model,
@@ -443,23 +424,26 @@ const render_relation_table = async function(self, box, ref, lang, preview_id) {
 				id_variant		: 'tool_print_' + box.id,
 				caller			: self
 			})
-			await component.build(true)
+			if (!await read_portal_meta(box, component)) {
+				// neither its columns nor its rows are known: the cell shows the error, not an
+				// empty relation, and nothing is kept, so the next render asks again
+				try { component.destroy(true, true, true) } catch (e) { /* noop */ }
+				throw new Error('tool_print: the relation could not be read: ' + ref.tipo)
+			}
 			component = await load_all_entries(self, component, {
 				model: ref.model, tipo: ref.tipo, section_tipo: ref.section_tipo,
 				section_id: preview_id, lang, view: ref.view, box_id: box.id
 			})
 
-			box.available_columns		= get_default_columns(component)
-			box.related_section_tipo	= get_related_section_tipo(component)
-
 			entries = (component.data && Array.isArray(component.data.entries))
 				? component.data.entries.map(e => ({ section_id: e.section_id, section_tipo: e.section_tipo }))
 				: []
+			total = relation_total(component.data)
 
 			try { component.destroy(true, true, true) } catch (e) { /* noop */ }
 		}
 
-		box._table_render = { key: cache_key, entries, matrix: {}, portal_datum }
+		box._table_render = { key: cache_key, entries, total, matrix: {}, portal_datum }
 	}
 
 	const entries	= box._table_render.entries
@@ -468,26 +452,28 @@ const render_relation_table = async function(self, box, ref, lang, preview_id) {
 
 	// a portal with no user-configured columns falls back to its default column set
 	// (available_columns). The datum fast path skips the build that resolves it, so
-	// resolve it here on demand; the trailing `|| []` keeps cols always iterable.
+	// resolve it here on demand.
 	if (!(Array.isArray(box.table_columns) && box.table_columns.length) && !Array.isArray(box.available_columns)) {
 		await ensure_portal_meta(self, box)
 	}
 	const cols = (Array.isArray(box.table_columns) && box.table_columns.length)
 		? box.table_columns
-		: (box.available_columns || [])
+		: (box.available_columns || [{ type:'id', label:'Id' }]) // not readable: the rows are still listed
 
-	// PERFORMANCE: ONE bulk read of the related section for ALL related records ×
+	// PERFORMANCE: ONE bulk read per related section for ALL its related records ×
 	// columns, so each cell builds with build(false) (no per-cell API). Replaces
 	// up to entries×cols individual reads — the dominant cost on large portals
 	// (e.g. a 22-row bibliography). Cached for the box's render lifetime.
 	if (box._table_render.portal_datum === undefined) {
-		box._table_render.portal_datum = await fetch_related_datum(self, box.related_section_tipo, entries, cols, lang)
+		box._table_render.portal_datum = await fetch_related_datum(self, entries, cols)
 	}
 	const portal_datum = box._table_render.portal_datum
 
 	// fetch ONLY the columns whose cells are not cached yet (e.g. a just-added one).
 	// DEEP columns (col.path) traverse the chain through the print datum; they need
-	// the full single-read datum (self._print_datum), which carries the chain.
+	// the full single-read datum (self._print_datum), which carries the chain — except
+	// that of Projects or a dataframe slot, walked in the stored relations.
+	const chain_datum = is_relation_model(ref.model) ? self._print_datum : null
 	for (let c = 0; c < cols.length; c++) {
 		const col = cols[c]
 		if (col.type==='id') continue
@@ -497,21 +483,75 @@ const render_relation_table = async function(self, box, ref, lang, preview_id) {
 			const is_deep = Array.isArray(col.path) && col.path.length > 1
 			for (let r = 0; r < entries.length; r++) {
 				matrix[ck].push(is_deep
-					? await render_deep_cell_value(self, col, entries[r].section_id, entries[r].section_tipo, lang, self._print_datum)
+					? await render_deep_cell_value(self, col, entries[r].section_id, entries[r].section_tipo, lang, chain_datum)
 					: await render_cell_value(self, col, entries[r].section_id, entries[r].section_tipo, lang, portal_datum))
 			}
 		}
 	}
 
-	return assemble_table_dom(cols, entries, matrix, { show_header: box.show_table_header !== false })
+	const table = assemble_table_dom(cols, entries, matrix, { show_header: box.show_table_header !== false })
+	add_cut_row(table, entries.length, box._table_render.total)
+
+	return table
 }//end render_relation_table
+
+
+
+/** The rows a relation HAS, whatever part of them an answer carries (0: not told). */
+const relation_total = (data) => Number(data?.pagination?.total) || 0
+
+/**
+* MUST_READ_THE_REST
+* The print read is cut at the server's client ceiling (RDA-735). The rest is read
+* from the stored relation, unless a DEEP column is shown: its values live in the
+* print read only, so those rows would print blank — the table then ends with its
+* 'n / total' line (add_cut_row).
+* @param {Object} entry - the portal's item of the print read
+* @param {Array<Object>|null} cols
+* @returns {boolean}
+*/
+const must_read_the_rest = (entry, cols) => relation_total(entry) > entry.entries.length
+	&& !(cols || []).some(col => Array.isArray(col.path) && col.path.length > 1)
+
+/** '⚠ n / total': a list that could not be shown whole says so. */
+const cut_text = (shown, total) => '⚠ ' + shown + ' / ' + total
+
+/** Ends a table that shows fewer rows than the relation has with a line saying so. */
+const add_cut_row = function(table, shown, total) {
+	if (total <= shown) return
+	const td = document.createElement('td')
+	td.colSpan = 100
+	td.className = 'table_cut'
+	td.textContent = cut_text(shown, total)
+	const tr = document.createElement('tr')
+	tr.appendChild(td)
+	table.querySelector('tbody').appendChild(tr)
+}//end add_cut_row
+
+
+
+/**
+* READ_PORTAL_META
+* Builds a relation from the server and keeps on the box what every record shares: its
+* default columns and the sections it points at. A failed read answers false, it does not
+* throw: its columns are then unknown, not 'the Id alone', and the box is left as it was.
+* @param {Object} box
+* @param {Object} component - the relation instance, not built yet
+* @returns {Promise<boolean>} true when the relation was read
+*/
+const read_portal_meta = async function(box, component) {
+	if (await component.build(true)===false || !component.context) return false
+	box.available_columns		= get_default_columns(component)
+	box.related_section_tipos	= related_sections(component)
+	return true
+}//end read_portal_meta
 
 
 
 /**
 * ENSURE_PORTAL_META
 * Resolves a portal box's METADATA — its full default column set
-* (box.available_columns) + related section_tipo — record-independent and cached
+* (box.available_columns) + the sections it points at — record-independent and cached
 * on the box. Needed by the inspector column manager (which hides when
 * available_columns is absent). The fast datum render path supplies cell DATA but
 * not this metadata, so it's resolved lazily, on demand (when a portal cell is
@@ -524,8 +564,8 @@ const render_relation_table = async function(self, box, ref, lang, preview_id) {
 */
 export const ensure_portal_meta = async function(self, box, section_id_override) {
 	if (!box || box.type!=='component' || !box.component_ref) return false
-	if (!is_relation_model(box.component_ref.model)) return false
-	if (Array.isArray(box.available_columns) && box.related_section_tipo) return true   // cached
+	if (!is_table_block(box)) return false
+	if (Array.isArray(box.available_columns) && box.related_section_tipos?.length) return true   // cached
 	const ref			= box.component_ref
 	const section_id	= section_id_override || self.preview_section_id
 	if (!section_id) return false
@@ -535,11 +575,9 @@ export const ensure_portal_meta = async function(self, box, section_id_override)
 			section_id: section_id, lang: page_globals.dedalo_data_lang, mode: 'edit',
 			permissions: 1, view: ref.view || 'default', id_variant: 'tp_meta_' + box.id, caller: self
 		})
-		await meta.build(true)
-		box.available_columns		= get_default_columns(meta)
-		box.related_section_tipo	= get_related_section_tipo(meta)
+		const known = await read_portal_meta(box, meta)
 		try { meta.destroy(true, true, true) } catch (e) { /* noop */ }
-		return Array.isArray(box.available_columns)
+		return known
 	} catch (e) {
 		console.warn('tool_print: ensure_portal_meta failed', ref.tipo, e)
 		return false
@@ -549,26 +587,52 @@ export const ensure_portal_meta = async function(self, box, section_id_override)
 
 
 /**
-* FETCH_RELATION_LOCATORS
-* Reads a record's relation locators through one portal component directly from
-* the matrix `relation` column (action 'read_raw', type 'target_section') — no
-* portal instantiation. ~40ms vs ~1020ms for build(true)+load_all_entries. The
-* read returns every relation to `related_st`; filter by from_component_tipo to
-* isolate this portal.
-* @returns {Promise<Array<{section_id,section_tipo}>|null>} locators, or null on error (caller falls back to build)
+* DATUM_HAS_COLUMNS
+* Does a bulk datum carry the cells of these columns? Judged on the first related
+* record that has one of them (a row of another section may have none).
+* @param {Object} datum - { context, data }
+* @param {Array<Object>|null} cols
+* @param {Array<Object>} entries - [{section_id, section_tipo}]
+* @returns {boolean}
 */
-const fetch_relation_locators = async function(self, source_st, portal_tipo, main_id, related_st) {
+const datum_has_columns = function(datum, cols, entries) {
+	const direct = (Array.isArray(cols) ? cols : []).filter(c => c && c.type==='component' && c.tipo)
+	if (Array.isArray(cols) && cols.length && !direct.length) return true // nothing but the Id
+	for (const entry of entries) {
+		const col = direct.find(c => column_covers(c, entry.section_tipo))
+		if (col) return !!get_datum_entry(datum, { tipo: first_tipo(col), section_tipo: entry.section_tipo, section_id: entry.section_id, mode: 'list' })
+	}
+	return false
+}//end datum_has_columns
+
+/** The component a column reads on the related record itself (a deep column's first step). */
+const first_tipo = (col) => (Array.isArray(col.path) && col.path.length) ? col.path[0].tipo : col.tipo
+
+
+
+/**
+* FETCH_RELATION_LOCATORS
+* Reads a record's locators through one portal component directly from its stored
+* value (action 'read_raw', type 'component') — no portal instantiation. ~40ms vs
+* ~1020ms for build(true)+load_all_entries. The stored value holds EVERY locator,
+* whatever section it points at, in the portal's own order.
+* @returns {Promise<Array<{section_id,section_tipo}>|null>} locators, or null when
+*   none is stored (empty, or a computed relation) or on error: the caller builds
+*   the portal, which knows the difference
+*/
+const fetch_relation_locators = async function(source_st, portal_tipo, main_id) {
 	try {
 		const resp = await data_manager.request({ body: {
 			action	: 'read_raw',
-			options	: { section_tipo: source_st, tipo: related_st, type: 'target_section' },
-			sqo		: { section_tipo: [source_st], limit: 'ALL', filter_by_locators: [{ section_tipo: source_st, section_id: main_id }] }
+			options	: { section_tipo: source_st, tipo: portal_tipo, type: 'component' },
+			sqo		: { section_tipo: [source_st], limit: 1, filter_by_locators: [{ section_tipo: source_st, section_id: main_id }] }
 		} })
 		const rows = response_data(resp)
-		const raw = Array.isArray(rows) ? rows : []
-		return raw
-			.filter(l => l && l.from_component_tipo===portal_tipo)
+		const stored = Array.isArray(rows) && Array.isArray(rows[0]) ? rows[0] : []
+		const locators = stored
+			.filter(l => l && l.section_tipo && l.section_id && (!l.from_component_tipo || l.from_component_tipo===portal_tipo))
 			.map(l => ({ section_id: l.section_id, section_tipo: l.section_tipo }))
+		return locators.length ? locators : null
 	} catch (e) {
 		console.warn('tool_print fetch_relation_locators error:', e)
 		return null
@@ -577,61 +641,79 @@ const fetch_relation_locators = async function(self, source_st, portal_tipo, mai
 
 
 
+/** The records one bulk read of related cells asks for. */
+const RELATED_READ_MAX = 500
+
 /**
 * FETCH_RELATED_DATUM
-* One bulk read of a portal's RELATED section for all its related records ×
-* columns, returning {context, data} that render_cell_value uses to build each
-* cell with build(false) (no per-cell API). Reuses the caller's read source
-* (re-pointed at the related section); never persists (session_save:false).
-* @returns {Promise<Object|null>} { context, data } or null
+* The cells of a portal's related records, read in bulk: one read per section
+* the records are in (a read has ONE section), merged into one {context, data}
+* that render_cell_value uses to build each cell with build(false) (no per-cell
+* API). Reuses the caller's read source (re-pointed at the related section);
+* never persists (session_save:false).
+* @returns {Promise<Object|null>} { context, data } or null when nothing was read
 */
-const fetch_related_datum = async function(self, related_st, entries, cols, lang) {
+const fetch_related_datum = async function(self, entries, cols) {
 
-	if (!related_st || !Array.isArray(entries) || !entries.length) return null
 	const base = self.caller && self.caller.rqo
 	if (!base) return null
 
-	const seen = new Set()
-	const ddo_map = []
-	for (const col of (cols || [])) {
-		if (!col || col.type!=='component' || !col.tipo) continue
-		const st = col.section_tipo || related_st
-		const key = st + '|' + col.tipo
-		if (seen.has(key)) continue
-		seen.add(key)
-		ddo_map.push({ section_tipo: (st===related_st) ? 'self' : st, tipo: col.tipo, parent: related_st, model: col.model, mode: 'list', view: 'print' })
+	const datum = { context: [], data: [] }
+	for (const [section_tipo, records] of entries_by_section(entries)) {
+		const ddo_map = related_ddo_map(section_tipo, cols)
+		if (!ddo_map.length) continue
+		// in parts below the server's client ceiling: a longer read comes back cut
+		for (let i = 0; i < records.length; i += RELATED_READ_MAX) {
+			const read_data = await read_related_section(base, section_tipo, records.slice(i, i + RELATED_READ_MAX), ddo_map)
+			datum.context = datum.context.concat(read_data?.context || [])
+			datum.data = datum.data.concat(read_data?.data || [])
+		}
 	}
-	if (!ddo_map.length) return null
+
+	return datum.data.length ? datum : null
+}//end fetch_related_datum
+
+/** The columns one related section is read with: those that serve it, each once. */
+const related_ddo_map = function(section_tipo, cols) {
+	const by_tipo = new Map()
+	for (const col of cols) {
+		if (col.type!=='component' || !col.tipo || !column_covers(col, section_tipo)) continue
+		// a deep column is walked through the print datum, never read here
+		if (Array.isArray(col.path) && col.path.length>1) continue
+		by_tipo.set(col.tipo, { section_tipo: 'self', tipo: col.tipo, parent: section_tipo, model: col.model, mode: 'list', view: 'print' })
+	}
+	return [...by_tipo.values()]
+}//end related_ddo_map
+
+/** One bulk read of `records` (all of `section_tipo`); null on error. */
+const read_related_section = async function(base, section_tipo, records, ddo_map) {
 
 	const source = structuredClone(base.source || {})
-	source.section_tipo	= related_st
-	source.tipo			= related_st
+	source.section_tipo	= section_tipo
+	source.tipo			= section_tipo
 	source.section_id	= null
 	source.session_save	= false
 
-	const rqo = {
-		action			: 'read',
-		prevent_lock	: true,
-		source			: source,
-		sqo				: {
-			section_tipo		: [related_st],
-			limit				: entries.length,
-			offset				: 0,
-			filter_by_locators	: entries.map(e => ({ section_tipo: e.section_tipo || related_st, section_id: e.section_id }))
-		},
-		show			: { ddo_map }
-	}
 	try {
-		const resp = await data_manager.request({ body: rqo })
+		const resp = await data_manager.request({ body: {
+			action			: 'read',
+			prevent_lock	: true,
+			source			: source,
+			sqo				: {
+				section_tipo		: [section_tipo],
+				limit				: records.length,
+				offset				: 0,
+				filter_by_locators	: records.map(e => ({ section_tipo, section_id: e.section_id }))
+			},
+			show			: { ddo_map }
+		} })
 		const read_data = response_data(resp)
-		if (read_data && Array.isArray(read_data.data)) {
-			return { context: read_data.context || [], data: read_data.data }
-		}
+		return (read_data && Array.isArray(read_data.data)) ? read_data : null
 	} catch (e) {
 		console.warn('tool_print fetch_related_datum error:', e)
+		return null
 	}
-	return null
-}//end fetch_related_datum
+}//end read_related_section
 
 
 
@@ -639,7 +721,7 @@ const fetch_related_datum = async function(self, related_st, entries, cols, lang
 * RENDER_CELL_VALUE
 * Builds and renders a single read-only, chrome-stripped component value for
 * one cell of the portal table. Each call is independent (unique id_variant
-* 'tpcell_{tipo}_{section_id}') so cells across rows do not share state.
+* 'tpcell_{tipo}_{section_tipo}_{section_id}') so cells across rows do not share state.
 * The component is destroyed immediately after cloning to avoid memory
 * accumulation when rendering large portals with many columns.
 * Errors are caught and logged; the cell is null on failure (table still renders).
@@ -649,36 +731,39 @@ const fetch_related_datum = async function(self, related_st, entries, cols, lang
 * @param {Object} self - tool_print instance (passed as caller)
 * @param {Object} col - column descriptor {tipo, section_tipo, model}
 * @param {string|number} section_id - section_id of the related record to render
-* @param {string} section_tipo - section_tipo of the related record (fallback when
-*   col.section_tipo is absent)
+* @param {string} section_tipo - section_tipo of the related record: the cell is read
+*   from it, never from col.section_tipo (another record under the same id)
 * @param {string} lang - BCP-47 language code
-* @returns {Promise<HTMLElement|null>} cloned, inert DOM node for the cell, or null on error
+* @returns {Promise<HTMLElement|null>} cloned, inert DOM node for the cell; null when the column does
+*   not serve the record's section, or on error
 */
 const render_cell_value = async function(self, col, section_id, section_tipo, lang, datum_override) {
 
+	if (!column_covers(col, section_tipo)) return null // the row has no such column
+
 	try {
-		const st = col.section_tipo || section_tipo
 		// PERFORMANCE: build the related cell from the bulk datum (build(false), no
 		// API call). Prefer the portal's own related-section datum (fetch_related_datum,
 		// covers ALL related records); else the print-pass datum; else build(true).
 		const datum		= datum_override || self._print_datum
-		const entry		= datum ? get_datum_entry(datum, { tipo: col.tipo, section_tipo: st, section_id, mode: 'list' }) : null
-		const ctx_desc	= datum ? get_datum_context(datum, { tipo: col.tipo, section_tipo: st }) : null
+		const entry		= datum ? get_datum_entry(datum, { tipo: col.tipo, section_tipo, section_id, mode: 'list' }) : null
+		const ctx_desc	= datum ? get_datum_context(datum, { tipo: col.tipo, section_tipo }) : null
 		const use_datum	= !!(entry && ctx_desc)
 
 		const opts = {
 			model			: col.model,
 			tipo			: col.tipo,
-			section_tipo	: st,
+			section_tipo	: section_tipo,
 			section_id		: section_id,
 			lang			: lang || page_globals.dedalo_data_lang,
 			mode			: 'list',
 			permissions		: 1,
-			id_variant		: 'tpcell_' + col.tipo + '_' + section_id, // unique per cell
+			id_variant		: 'tpcell_' + col.tipo + '_' + section_tipo + '_' + section_id, // unique per cell
 			caller			: self
 		}
 		if (use_datum) {
-			opts.context	= clone(ctx_desc)
+			// the descriptor may be the same component's in a sibling section
+			opts.context	= { ...clone(ctx_desc), section_tipo }
 			opts.data		= entry
 			opts.datum		= datum
 		}
@@ -697,30 +782,40 @@ const render_cell_value = async function(self, col, section_id, section_tipo, la
 
 
 
+/** One relation of a deep column on one record: {entries}, from the bulk datum or, without one, as stored. */
+const step_entry = async (datum, tipo, { section_tipo, section_id }) => datum
+	? get_datum_entry(datum, { tipo, section_tipo, section_id, mode: 'list' })
+	: { entries: await fetch_relation_locators(section_tipo, tipo, section_id) }
+
+
+
 /**
 * RENDER_DEEP_CELL_VALUE
 * Renders a DEEP portal column (col.path = a chain through nested portals, e.g.
 * Bibliografía → Publicación → Título). Walks the chain in the single-read datum:
 * each intermediate portal segment fans out to its related locators; the leaf
 * segment renders one value per terminal locator and they are joined with " | ".
-* Requires self._print_datum (which carries the whole chain). Returns null when
-* there is nothing to show.
+* The print read carries the whole chain; without it, and beyond a step through
+* Projects or a dataframe slot (STORED_RELATION_MODELS), the stored relations are
+* read. Returns null when there is nothing to show.
 * @returns {Promise<HTMLElement|null>}
 */
 const render_deep_cell_value = async function(self, col, root_section_id, root_section_tipo, lang, datum) {
 
-	if (!datum || !Array.isArray(col.path) || col.path.length<2) return null
+	if (!Array.isArray(col.path) || col.path.length<2) return null
 
 	// fan out through the intermediate portal segments to the terminal locators
 	let current = [{ section_id: root_section_id, section_tipo: root_section_tipo }]
+	const cut = [] // the levels whose list came back shorter than it is (RDA-735)
 	for (let i = 0; i < col.path.length - 1; i++) {
 		const seg	= col.path[i]
 		const next	= []
+		if (STORED_RELATION_MODELS.has(seg.model)) datum = null
 		for (const loc of current) {
-			const entry = get_datum_entry(datum, { tipo: seg.tipo, section_tipo: seg.section_tipo, section_id: loc.section_id, mode: 'list' })
-			if (entry && Array.isArray(entry.entries)) {
-				for (const e of entry.entries) next.push({ section_id: e.section_id, section_tipo: e.section_tipo })
-			}
+			const entry		= await step_entry(datum, seg.tipo, loc)
+			const entries	= Array.isArray(entry?.entries) ? entry.entries : []
+			if (relation_total(entry) > entries.length) cut.push(cut_text(entries.length, relation_total(entry)))
+			for (const e of entries) next.push({ section_id: e.section_id, section_tipo: e.section_tipo })
 		}
 		current = next
 		if (!current.length) break
@@ -739,6 +834,7 @@ const render_deep_cell_value = async function(self, col, root_section_id, root_s
 			wrap.appendChild(node)
 		}
 	}
+	if (cut.length) wrap.appendChild(document.createTextNode(' ' + cut.join(' ')))
 	return wrap.childNodes.length ? wrap : null
 }//end render_deep_cell_value
 
@@ -904,6 +1000,7 @@ const build_relation_node = function(component) {
 * @param {Object} opts - rebuild parameters:
 *   {model, tipo, section_tipo, section_id, lang, view: string, box_id: string|number}
 * @returns {Promise<Object>} component instance with all entries in .data.entries
+* @throws {Error} when the rebuild could not be read
 */
 export const load_all_entries = async function(self, component, opts) {
 
@@ -940,7 +1037,11 @@ export const load_all_entries = async function(self, component, opts) {
 		request_config	: rc,
 		caller			: self
 	})
-	await full.build(true)
+	if (await full.build(true)===false) {
+		// its first page is not the relation (render_box_content shows the error)
+		try { full.destroy(true, true, true) } catch (e) { /* noop */ }
+		throw new Error('tool_print: the whole relation could not be read: ' + opts.tipo)
+	}
 
 
 	return full
@@ -1007,7 +1108,7 @@ export const render_box_content = async function(self, box) {
 
 			let value_node = null
 
-			if (is_relation_model(ref.model)) {
+			if (is_table_block(box)) {
 
 				// RELATION/PORTAL → cached table. The portal is built (API) only once
 				// per record; column remove/reorder/resize and return-from-print reuse
@@ -1076,18 +1177,18 @@ export const render_box_content = async function(self, box) {
 
 /**
 * STATIC_TEXT_PLAIN
-* The text of a static_text box as the editor shows it. A box saved since the
-* plain-text rule holds text already; one saved before it holds the editor's
-* innerHTML (typing produced <div>/<br> line breaks, maybe <b>): its markup is
+* The text of a static_text box as the editor shows it. A box that says `plain`
+* holds the text itself, '<sic>' and '&amp;' included (RDA-1339). One without the
+* mark was saved before it and may hold the editor's innerHTML (typing produced <div>/<br> line breaks, maybe <b>): its markup is
 * read in an INERT document (DOMParser: no script runs, no resource loads) and
 * only the text comes out, block ends and <br> as line breaks. Never a parse
 * into the live page.
-* @param {string|null|undefined} text - box.static.text
+* @param {{text?:string|null, plain?:boolean}} stored - box.static
 * @returns {string}
 */
-export const static_text_plain = function(text) {
-	const raw = (text === null || text === undefined) ? '' : String(text)
-	if (!/[<&]/.test(raw)) {
+export const static_text_plain = function(stored) {
+	const raw = String(stored.text ?? '')
+	if (stored.plain === true || !/[<&]/.test(raw)) {
 		return raw
 	}
 	const with_breaks = raw
@@ -1103,8 +1204,8 @@ export const static_text_plain = function(text) {
 * RENDER_STATIC_TEXT
 * Renders a static_text box as an in-place contenteditable editor so the user
 * can type free text (headings, captions such as "Report of …") that no
-* component provides. The content is PLAIN TEXT: box.static.text holds the
-* editor's innerText (line breaks as '\n', shown by the editor's
+* component provides. The content is PLAIN TEXT, marked so (`plain`): box.static.text
+* holds the editor's innerText (line breaks as '\n', shown by the editor's
 * white-space:pre-wrap) and is persisted via self.mark_dirty() on every input
 * event. Formatting is the box's style (font, align, colour), never markup: a
 * template is a stored record, so its text reaches the DOM as a text node
@@ -1127,7 +1228,7 @@ const render_static_text = function(self, box) {
 	const editor = ui.create_dom_element({
 		element_type	: 'div',
 		class_name		: 'static_text_edit',
-		text_content	: static_text_plain(box.static.text),
+		text_content	: static_text_plain(box.static),
 		parent			: content
 	})
 	editor.contentEditable = 'true'
@@ -1135,7 +1236,7 @@ const render_static_text = function(self, box) {
 	editor.dataset.placeholder = 'Text…'
 
 	editor.addEventListener('input', () => {
-		box.static.text = editor.innerText
+		box.static = { text: editor.innerText, plain: true }
 		self.mark_dirty?.()
 	})
 	// keep typing/clicks inside the editor from starting a box drag

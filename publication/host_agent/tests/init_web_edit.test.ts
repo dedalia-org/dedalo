@@ -4,7 +4,7 @@
  * refused unless named, and the removal of the guide's hand-written lines.
  */
 import { describe, expect, test } from 'bun:test';
-import { REFERENCE_MARKER, insertApacheReference, insertNginxReference, removeManualLines } from '../src/provision/init/web_edit';
+import { insertApacheReference, insertNginxReference, operatorFileText, REFERENCE_MARKER, removeManualLines } from '../src/provision/init/web_edit';
 
 const INCLUDE_A = '/etc/dedalo_publication_host/museum/web.apache.conf';
 const INCLUDE_N = '/etc/dedalo_publication_host/museum/web.nginx.conf';
@@ -93,6 +93,28 @@ describe('insertNginxReference', () => {
     expect(() => insertNginxReference(two, 'museum', INCLUDE_N)).toThrow(/2 server \{ openers/);
     const out = insertNginxReference(two, 'museum', INCLUDE_N, 5);
     expect(out.split('\n')[6]).toBe('    include /etc/dedalo_publication_host/museum/web.nginx.con[f];');
+  });
+});
+
+describe('operatorFileText (RDA-797): what the edit does not touch keeps its bytes', () => {
+  const latin1 = (text: string) => new Uint8Array(Buffer.from(text, 'latin1'));
+  const utf8 = (text: string) => new TextEncoder().encode(text);
+  const SITE = '# Configuraci\xf3n\r\n<VirtualHost *:443>\r\n  DocumentRoot /srv/colecci\xf3n\r\n</VirtualHost>\r\n';
+
+  test.each([
+    ['Latin-1', latin1(SITE)],
+    ['UTF-8', utf8(SITE)],
+    ['UTF-8 with a BOM', utf8(`\ufeff${SITE}`)],
+  ])('%s: the two lines in, the two lines out, every other byte as it was', (_, before) => {
+    const file = operatorFileText(before);
+    expect(file.encode(file.text)).toEqual(before);
+    const edited = file.encode(insertApacheReference(file.text, 'test', '/etc/x/test/web.apache.conf'));
+    expect(Buffer.from(edited).includes('IncludeOptional /etc/x/test/web.apache.conf')).toBe(true);
+    // init's own dash is UTF-8 in either file
+    expect(Buffer.from(edited).includes(Buffer.from('vhost_reference — managed', 'utf8'))).toBe(true);
+    const back = operatorFileText(edited);
+    const added = back.text.split('\r\n').flatMap((line, index) => (/dedalo-provision|IncludeOptional/.test(line) ? [index + 1] : []));
+    expect(back.encode(removeManualLines(back.text, added))).toEqual(before);
   });
 });
 

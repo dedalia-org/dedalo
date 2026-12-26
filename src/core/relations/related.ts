@@ -22,7 +22,7 @@ import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
 import { DATAFRAME_RELATION_TYPE } from '../concepts/subdatum.ts';
 import { memoizedReadMatrixRecord } from '../db/record_memo.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
-import { getMatrixTableFromTipo, getNode } from '../ontology/resolver.ts';
+import { findRecordTable, getMatrixTableFromTipo, getNode } from '../ontology/resolver.ts';
 import { countInverseReferences, findInverseReferences } from '../search/search_related.ts';
 import { ddoIsAuthorized, type Principal } from '../security/permissions.ts';
 import { scopeRecords } from '../security/record_scope.ts';
@@ -187,11 +187,14 @@ async function readStoredLinks(
 	tipo: string,
 	sectionTipo: string,
 	sectionId: number | string,
+	tableOf: typeof findRecordTable = getMatrixTableFromTipo,
 ): Promise<StoredRelationLink[]> {
 	chargeRequestBudget(RELATED_HOP_UNITS, 'related.stored_hop');
-	const table = await getMatrixTableFromTipo(sectionTipo);
+	const table = await tableOf(sectionTipo);
 	if (table === null) return [];
-	const record = await memoizedReadMatrixRecord(table, sectionTipo, Number(sectionId));
+	const record = await memoizedReadMatrixRecord(table, sectionTipo, Number(sectionId), [
+		'relation',
+	]);
 	return (
 		((record?.columns.relation as Record<string, unknown[]> | null)?.[
 			tipo
@@ -919,6 +922,23 @@ export interface RelatedClass {
 export type RelatedClassMemo = Map<string, RelatedClass>;
 
 /**
+ * Is a class worth KEEPING for the emission (RDA-016)? Only when at least half of
+ * its members share it. A row pointing one way into a class of C terms has a class
+ * of its own, C + 1 long, that no other row can ever read: kept, a page of N such
+ * rows held N copies of C (gigabytes for one list). Under this rule the members held
+ * over ALL kept classes are at most twice the graph's nodes — each node shares one
+ * class — so the memo is O(N + C). What is not kept costs time only: the reach graph
+ * derives it again with no query (and its last such class is at hand), and that time is
+ * charged by the edges walked (chargeReachWork).
+ */
+function earnsItsKeep(
+	members: readonly RelatedReference[],
+	sharers: readonly RelatedReference[],
+): boolean {
+	return sharers.length * 2 >= members.length;
+}
+
+/**
  * MULTIDIRECTIONAL page + total of one root, walking each CLASS once per
  * emission (RC deep audit RCY-031, RCZ-021). A list page whose rows share one
  * class walked the whole class once PER ROW (only the IO was memoised): N rows
@@ -962,7 +982,9 @@ export async function closurePage(
 		classes?.get(classMemoKey(tipo, root, lang)) ?? knownReachClass(reach, tipo, root, lang);
 	if (known !== undefined) return memberPage(known, root, lang, io);
 	const walk = await walkRelatedClosure(tipo, root, RELATED_MULTIDIRECTIONAL, lang, io, reach);
-	if (classes !== undefined) rememberClass(classes, tipo, lang, walk.members, walk.rootClass);
+	// with a reach memo, a class not kept is derived again from the graph, no query
+	if (classes !== undefined && (reach === undefined || earnsItsKeep(walk.members, walk.rootClass)))
+		rememberClass(classes, tipo, lang, walk.members, walk.rootClass);
 	return { page: walk.references.slice(0, RELATED_REFERENCES_PAGE), total: walk.references.length };
 }
 
@@ -981,6 +1003,8 @@ interface ReachGraph {
 	adjacency: Map<string, RelatedReference[]>;
 	/** Node key → its class ({node} ∪ its reach), shared by its strongly connected component. */
 	classes: Map<string, RelatedClass>;
+	/** The last derived class {@link earnsItsKeep} refused, and who shares it: ONE, not one a node. */
+	latest?: { sharers: ReadonlySet<string>; cls: RelatedClass };
 }
 
 /** A fresh reach memo for one emission. */
@@ -1015,20 +1039,40 @@ function knownReachClass(
  * `node`'s class from the recorded graph: its reach (breadth-first over the
  * remembered adjacency — complete, because every node reachable from an
  * expanded node was expanded by the same complete walk), remembered under every
- * member of its strongly connected component. Charged by the nodes it touches.
+ * member of its strongly connected component. Charged by the nodes and edges it touches.
  */
 function reachClassOf(graph: ReachGraph, node: RelatedReference, lang: string): RelatedClass {
 	const key = nodeKeyOf(node, lang);
-	const known = graph.classes.get(key);
+	const known = graph.classes.get(key) ?? latestClassOf(graph, key);
 	if (known !== undefined) return known;
-	const members = reachableFrom(node, lang, (k) => graph.adjacency.get(k));
-	chargeReachNodes(members.length);
-	const cls = classOfMembers(members, lang);
 	const adjacencyOf = (k: string) => graph.adjacency.get(k);
-	for (const member of strongComponentOf(members, lang, adjacencyOf)) {
-		graph.classes.set(nodeKeyOf(member, lang), cls);
-	}
+	const members = reachableFrom(node, lang, adjacencyOf);
+	chargeReachWork(members, lang, adjacencyOf);
+	const cls = classOfMembers(members, lang);
+	const sharers = strongComponentOf(members, lang, adjacencyOf);
+	const sharerKeys = sharers.map((member) => nodeKeyOf(member, lang));
+	if (earnsItsKeep(members, sharers)) for (const k of sharerKeys) graph.classes.set(k, cls);
+	else graph.latest = { sharers: new Set(sharerKeys), cls };
 	return cls;
+}
+
+/**
+ * Charge a class derivation by its nodes AND its edges, before the reverse pass: every
+ * pass walks the edges, and a dense class of N members holds N² of them (RDA-647).
+ */
+function chargeReachWork(
+	members: readonly RelatedReference[],
+	lang: string,
+	adjacencyOf: (key: string) => RelatedReference[] | undefined,
+): void {
+	let touched = members.length;
+	for (const member of members) touched += adjacencyOf(nodeKeyOf(member, lang))?.length ?? 0;
+	chargeReachNodes(touched);
+}
+
+/** The one not-kept class at hand, when `key` shares it. */
+function latestClassOf(graph: ReachGraph, key: string): RelatedClass | undefined {
+	return graph.latest?.sharers.has(key) === true ? graph.latest.cls : undefined;
 }
 
 /** {start} ∪ everything reachable from it over `adjacencyOf`, breadth-first. */
@@ -1092,10 +1136,11 @@ function rootStrongComponent(walk: ClosureWalk, root: RelatedReference): Related
 	// The root FIRST, then the walk's other members: strongComponentOf starts there.
 	const rootKey = walkKey(walk, root);
 	const ordered = [root, ...walk.members.filter((m) => walkKey(walk, m) !== rootKey)];
-	chargeReachNodes(ordered.length);
+	const adjacencyOf = (key: string) => walk.adjacency.get(key);
+	chargeReachWork(ordered, walk.lang, adjacencyOf);
 	// Only freshly expanded nodes can reach the root: a node an EARLIER walk
 	// expanded that reached this root would have expanded it then.
-	return strongComponentOf(ordered, walk.lang, (key) => walk.adjacency.get(key));
+	return strongComponentOf(ordered, walk.lang, adjacencyOf);
 }
 
 /**
@@ -1352,7 +1397,9 @@ async function readableColumns(
 /**
  * A graph-access memo for ONE emission (RC deep audit RCX-125): a list page
  * whose rows share an equivalence class walks each node's inverse hop and
- * stored links once, not once per row.
+ * stored links once, not once per row. A DISPLAY graph: a member whose section names a
+ * table this version does not hold has no links to show (RDA-634). The default IO refuses
+ * it — an observer's class must not be narrowed by it.
  */
 export function memoizedGraphIO(): RelatedGraphIO {
 	const inverse = new Map<string, Promise<RelatedReference[]>>();
@@ -1376,7 +1423,7 @@ export function memoizedGraphIO(): RelatedGraphIO {
 			const key = keyOf(tipo, sectionTipo, sectionId);
 			let hit = stored.get(key);
 			if (hit === undefined) {
-				hit = DB_GRAPH_IO.readStored(tipo, sectionTipo, sectionId);
+				hit = readStoredLinks(tipo, sectionTipo, sectionId, findRecordTable);
 				stored.set(key, hit);
 			}
 			return hit;

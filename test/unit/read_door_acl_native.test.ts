@@ -46,6 +46,9 @@
  *   dd_component_text_area_api:get_tags_info
  *                                      (the text_area's own grant at the host door;
  *                                       detailed: tags_info_read_door_native)
+ *   dd_component_input_text_api:check_hidden_duplicate
+ *                                      (the write grant on a `unique` component + the
+ *                                       section grant; the answer is one boolean)
  *   dd_component_info:get_widget_data  (the info component's own grant; detailed:
  *                                       widget_data_read_door_native)
  *   dd_core_api:get_section_terms      (the term component's grant per locator — omitted
@@ -1020,7 +1023,7 @@ describe.if(DB_READY)('AV reads — the component read grant + the record scope'
 					expect(served).toMatchObject({ status: 200, body: { ok: true, data: null } });
 				} else {
 					// past the door: the missing file/fragment is the refusal, never a perm.*
-					expect(served).toEqual({ thrown: 'media.action_failed' });
+					expect(served).toEqual({ thrown: 'media.file_not_found' });
 				}
 				const passed = await resolveMediaActionContext(
 					rqo,
@@ -1127,6 +1130,139 @@ describe.if(DB_READY)('dd_component_text_area_api:get_tags_info — the text_are
 			expect(body.withheld_notes).toEqual([tags.TAGS_NOTE_OUT_ID]);
 		},
 	);
+});
+
+/* ──── dd_component_input_text_api:check_hidden_duplicate (RDA-1497) ──── */
+//
+// The `unique` warning for a record the user cannot open. The editor learns that a
+// value EXISTS in the section, as one boolean, and nothing else (owner ruling
+// 2026-12-25, WC-2026-12-25-unique-hidden-duplicate).
+
+describe.if(DB_READY)('dd_component_input_text_api:check_hidden_duplicate', () => {
+	let unique: typeof import('../helpers/unique_door_fixture.ts');
+
+	beforeAll(async () => {
+		unique = await import('../helpers/unique_door_fixture.ts');
+		await unique.installUniqueDoorFixture();
+	});
+	afterAll(async () => {
+		await unique.removeUniqueDoorFixture();
+	});
+
+	/** One dispatched call (session, CSRF, gates, handler, scope ledger); its wire body. */
+	async function ask(
+		userId: number,
+		value: unknown,
+		source: Record<string, unknown> = {},
+	): Promise<Record<string, unknown>> {
+		const answer = await dispatchRqo(
+			{
+				dd_api: 'dd_component_input_text_api',
+				action: 'check_hidden_duplicate',
+				source: {
+					tipo: unique.UNIQUE_TEXT,
+					section_tipo: unique.UNIQUE_SECTION,
+					section_id: unique.UNIQUE_HOST_ID,
+					...source,
+				},
+				options: { value },
+			} as unknown as Rqo,
+			contextFor(await resolvePrincipal(userId), 'zzuniq'),
+		);
+		// the dispatcher's own session echo rides beside a success
+		const { csrf_token, session_user_id, ...body } = answer.body as Record<string, unknown>;
+		return body;
+	}
+	const answered = (used: boolean) => ({
+		ok: true,
+		request_id: 'read-door-gate',
+		data: { used_in_hidden_record: used },
+	});
+	const codeOf = (body: Record<string, unknown>) =>
+		(body.error as { code?: string } | undefined)?.code;
+
+	leg(
+		'dd_component_input_text_api:check_hidden_duplicate',
+		'the editor learns that a hidden record holds the value and nothing of the record; a reader of the component and a caller without the section are refused',
+		async () => {
+			const { EDITOR, READER, NO_SECTION } = unique.UNIQUE_PERSONAS;
+			const { SECRET, SAVED, READABLE, BOTH, OWN } = unique.UNIQUE_VALUES;
+			// toEqual on the WHOLE body: an id, a count or a label added to it is red
+			expect(await ask(EDITOR.userId, SECRET)).toEqual(answered(true));
+			// already saved in the record being edited: its own copy hides nothing
+			expect(await ask(EDITOR.userId, SAVED)).toEqual(answered(true));
+			// the client may hold the record id as text
+			expect(
+				await ask(EDITOR.userId, SECRET, { section_id: String(unique.UNIQUE_HOST_ID) }),
+			).toEqual(answered(true));
+			// a readable record holds it: the visible search shows that one
+			expect(await ask(EDITOR.userId, READABLE)).toEqual(answered(false));
+			expect(await ask(EDITOR.userId, BOTH)).toEqual(answered(false));
+			expect(await ask(EDITOR.userId, OWN)).toEqual(answered(false));
+			expect(await ask(EDITOR.userId, 'zzuniq nobody holds this')).toEqual(answered(false));
+			// nothing is hidden from the superuser
+			expect(await ask(-1, SECRET)).toEqual(answered(false));
+			// the root account stays hidden, as in every search of Users: not even that it exists
+			expect(
+				await ask(-1, 'root', {
+					section_tipo: 'dd128',
+					tipo: 'dd132',
+					section_id: EDITOR.userId,
+				}),
+			).toEqual(answered(false));
+
+			expect(codeOf(await ask(READER.userId, SECRET))).toBe('perm.denied');
+			expect(codeOf(await ask(NO_SECTION.userId, SECRET))).toBe('perm.denied');
+		},
+	);
+
+	test('the value is compared whole, as the visible search does: no operator, wildcard or blank widens it', async () => {
+		const editor = unique.UNIQUE_PERSONAS.EDITOR.userId;
+		const { SECRET, FOLDED } = unique.UNIQUE_VALUES;
+		expect(await ask(editor, FOLDED.replace('ñ', 'n'))).toEqual(answered(true));
+		for (const text of [
+			SECRET.toUpperCase(),
+			'zzuniq secret*',
+			'*secret*',
+			'*',
+			'!*',
+			'!!',
+			'!=x',
+			`=${SECRET}`,
+			`'${SECRET}'`,
+			'   ',
+			'only_operator',
+		]) {
+			expect({ text, body: await ask(editor, text) }).toEqual({ text, body: answered(false) });
+		}
+		// Every other record is hidden from ALONE: a blank read as "no filter" would say true.
+		const alone = unique.UNIQUE_PERSONAS.ALONE.userId;
+		const source = { section_id: unique.UNIQUE_ALONE_ID };
+		expect(await ask(alone, unique.UNIQUE_VALUES.READABLE, source)).toEqual(answered(true));
+		expect(await ask(alone, '   ', source)).toEqual(answered(false));
+		expect(await ask(alone, 'only_operator', source)).toEqual(answered(false));
+	});
+
+	test('refused: a component that does not ask for unique, several values, a record out of reach, another section', async () => {
+		const editor = unique.UNIQUE_PERSONAS.EDITOR.userId;
+		const { SECRET } = unique.UNIQUE_VALUES;
+		expect(codeOf(await ask(editor, SECRET, { tipo: unique.UNIQUE_PLAIN }))).toBe(
+			'request.invalid_source',
+		);
+		for (const value of [[SECRET], { value: SECRET }, '', null, undefined]) {
+			expect(codeOf(await ask(editor, value))).toBe('request.invalid_options');
+		}
+		expect(codeOf(await ask(editor, SECRET, { section_id: unique.UNIQUE_HIDDEN_ID }))).toBe(
+			'perm.out_of_scope',
+		);
+		expect(codeOf(await ask(editor, SECRET, { section_id: null }))).toBe('request.invalid');
+		// an account writes its own user record without a grant on Users: not a way in
+		expect(
+			codeOf(
+				await ask(editor, SECRET, { section_tipo: 'dd128', tipo: 'dd452', section_id: editor }),
+			),
+		).toBe('perm.denied');
+	});
 });
 
 /* ─────────── dd_component_info:get_widget_data (S12 residue) ────────────── */

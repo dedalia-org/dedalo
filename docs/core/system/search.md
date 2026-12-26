@@ -402,6 +402,10 @@ failure. Fresh installs and v6→v7 closures arrive with everything in place.
     replaces the flat-GIN redundancy instead of adding to it, content tables
     only (~9.7M rows at MIB), `type` kept.
 
+### A condition is applied, or the search is refused
+
+`src/core/search/leaf_law.ts` is the one place where a filter leaf may contribute nothing. `conform.ts` reads every leaf through it (`leafInput`) and checks every builder's answer with it (`assertLeafApplied`), for shallow and deep paths and for every builder family. A builder that has no clause for what was asked makes the search fail with `search.invalid_sqo`; dropping the leaf would list the whole section under an AND, and feed that list to counts, exports and bulk tools. The few inputs that contribute nothing are listed in [the SQO reference](../../api/sqo.md#q_operator).
+
 ### Deep-path filters
 
 A filter leaf whose `path` crosses one or more relations (an interview's
@@ -425,6 +429,10 @@ its `classify<Family>()`, which its own builder also dispatches on):
 With `q_split`, the positive words of one clause must all hold on the same
 related record, and each negative word is its own "none" (`-a b` = no related
 record contains `a` and none contains `b`).
+
+**The root user on a path.** The hidden root record (`dd128`, section_id `-1`) is out of reach of a path
+and of every `!!`, except for its username (`dd132`): a "who" or "created by" column shows that name, so a
+search through the same locator finds it.
 
 **Several conditions on the same path.** Under an AND (`$and`, and inside
 `$not` / `$nand`), sibling leaves on the identical path follow the *mixed rule*:
@@ -518,9 +526,20 @@ Mode selection happens above the engine:
 ```
 
 `buildSearchSql()` **throws** when the SQO carries no resolvable section tipo (no
-matrix table), and when it hits uncovered scope (multi-hop ORDER on unported
-shapes, non-admin multi-section search over a project-gated section, group_by,
-children_recursive) — never a silent narrowing.
+matrix table), and when it meets a shape it does not cover — never a silent
+narrowing. `engine.uncovered_scope` answers:
+
+- a filter on a component whose model declares no search builder;
+- a value to compare on a `time_range` date (`*` and `!*` work);
+- a Time Machine search on `component_relation_index` or `component_relation_children`;
+- an order by `locator_position` whose pinned locators name more than one section tipo.
+
+An order by a component that cannot be ordered, or by an unknown field, is refused too.
+
+These are **covered**: a search over several sections by a user who is not an administrator
+(the projects filter is applied to each section), and `children_recursive` (the
+descendants are resolved first). `group_by` belongs to the related search
+(`search_related.ts`), which groups by `section_tipo` only.
 
 ### Typical usage
 
@@ -578,7 +597,7 @@ noted.
 | symbol | purpose |
 | --- | --- |
 | `conformFilter(filter, alias, table)` | Recursively conform a filter node: `$and`/`$or`/`$not`/`$nand`/`$nor` groups + leaves; returns a `ConformedFilter` tree. |
-| `buildJoinChain(path, mainAlias)` | Build the `LEFT JOIN LATERAL jsonb_array_elements(...)` + matrix-table join chain for a multi-hop path; gates every hop's tipos. Used by filter leaves **and** ORDER paths. |
+| `buildJoinChain(path, mainAlias)` | Resolve the hops of a multi-hop path and gate every hop's tipos. An ORDER path becomes real joins (`LEFT JOIN LATERAL jsonb_array_elements(...)` + matrix table); a filter leaf adds no join: its hops are rendered as a semi-join (`deep_path.ts`). |
 | `ConformedFilter` / `JoinFragment` / `JoinHop` / `DeepLeafPlan` | The conform-tree types the assembler consumes; a multi-hop leaf carries its `deep` plan, a reversed unit becomes a `reverse` node. |
 | `reverseDeepPaths(tree)` (`deep_path.ts`) | Rewrite the provably-exact multi-hop leaves into the reversed shape; called by `buildSearchSql()` right after `conformFilter()`. |
 

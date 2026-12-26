@@ -60,23 +60,31 @@ import { reportDegraded } from '../errors/swallow.ts';
 import { fsyncDirectory } from '../files/durable.ts';
 import { assertTestMediaRoot } from '../media/test_media_root.ts';
 import { nameOrLabelOf } from '../ontology/labels.ts';
+import { getModelByTipo } from '../ontology/resolver.ts';
 import { relationProbeGroups } from '../search/containment.ts';
 import { virtualDateNow } from '../section/record/create_record.ts';
 import { resolveInside } from '../security/path_confinement.ts';
 import type { DiffusionSqlTarget } from './diffusion_graph.ts';
-import { getElementIdentity, getSectionDiffusionTargets } from './diffusion_map.ts';
+import {
+	diffusionDomainState,
+	getElementIdentity,
+	getSectionDiffusionTargets,
+} from './diffusion_map.ts';
 import { globalRowKey } from './global_tables.ts';
 import {
 	diffusionFilesRoot,
+	directoriesOf,
+	legacyFlatDir,
 	PER_RECORD_FILE_FORMATS,
 	publishedRecordFilePath,
 	recordFilesToWithdraw,
 	sanitizePublishedFileName,
 	withdrawRecordFiles,
 } from './published_files.ts';
-import { type MatrixVerdict, recordPublicationVerdicts } from './record_verdict.ts';
+import { type MatrixVerdict, recordExists, recordPublicationVerdicts } from './record_verdict.ts';
 import { elementServiceName } from './service_name.ts';
 import { fileTargetLockKey, withDeleteDoorLock } from './target_lock.ts';
+import { withUnansweredTargets } from './unanswered_targets.ts';
 
 // The sanitizer is the producer's (published_files.ts); the name stays exported
 // here for the delete-side callers and the gates that pin it.
@@ -264,8 +272,11 @@ export interface NativeMediaIndexOps {
 	getStatus(): Promise<{
 		enabled: boolean;
 		base: string | null;
+		/** At most the marker cap; `…_capped`: that many or more (RDA-1233). */
 		pub_markers: number;
+		pub_markers_capped: boolean;
 		auth_markers: number;
+		auth_markers_capped: boolean;
 		databases: string[];
 	}>;
 	/** Healed, DEFERRED (a writer kept a marker database past the bounded wait — nothing applied), or null (store off). */
@@ -402,9 +413,29 @@ export async function deleteDiffusionRecord(
 			`diffusion unpublish of ${sectionTipo}/${sectionId} failed (swallowed; the intent rows written inside the delete transaction keep the debt):`,
 			error,
 		);
+		leaveUnsettledPending(targets, outcome);
 	}
 	await logUnpublishOutcome(targets, sectionTipo, sectionId, outcome, logActivity, userId);
 	return outcome;
+}
+
+/**
+ * A run cut short by an error proved nothing about the targets it had not
+ * settled: each of them stays pending (RDA-814). Without this, a record-level
+ * retry whose files settled before its sql targets threw answered "nothing
+ * pending" and its ledger row was closed with the rows still published.
+ */
+function leaveUnsettledPending(
+	targets: readonly DiffusionSqlTarget[],
+	outcome: DiffusionDeleteOutcome,
+): void {
+	const settled = new Set([
+		...outcome.deleted,
+		...outcome.pending,
+		...outcome.terminal.map((entry) => entry.key),
+	]);
+	const left = targets.map(targetKey).filter((key) => !settled.has(key));
+	outcome.pending.push(...new Set(left));
 }
 
 /**
@@ -706,6 +737,9 @@ export const RETRY_STAMP_KEY = 'dd1758_retry';
  */
 export const DECIDED_BY_KEY = 'dd1758_decided_by';
 export const DECIDED_BY_RUNNER = 'runner';
+/** The public_tier reconcile's own withdrawals (RDA-522): on 'unpublished' rows only, never a debt. */
+export const DECIDED_BY_RECONCILE = 'reconcile';
+type LedgerDecider = typeof DECIDED_BY_RUNNER | typeof DECIDED_BY_RECONCILE;
 
 /**
  * THE GENERATION an intent row was written for — misc.dd1758_epoch (RCY-099):
@@ -901,15 +935,102 @@ async function elementsSharingArtifacts(
 	return [...elements];
 }
 
+/**
+ * The section's targets for a door that LEDGERS or settles debt (RDA-534): it THROWS when an
+ * empty answer would not mean "not published" — the configured domain matches no node, or no
+ * domain is configured although this installation has published (its ledger says so). An
+ * installation that never published has no debt to keep: empty.
+ */
+async function knownSectionTargets(sectionTipo: string): Promise<DiffusionSqlTarget[]> {
+	const unknown = await unknownPublications();
+	if (unknown !== null) throw unknownDomainError(unknown);
+	return getSectionDiffusionTargets(sectionTipo);
+}
+
+/**
+ * For a door that asks the WHOLE map which sections are published (a thesaurus reset): throws
+ * when the domain does not resolve and this installation has published.
+ */
+export async function assertPublicationsKnown(): Promise<void> {
+	const state = await diffusionDomainState();
+	if (state !== 'resolved' && (await hasEverPublished())) throw unknownDomainError(state);
+}
+
+/** Why an empty target map does not mean "nothing is published" here; null when it does. */
+async function unknownPublications(): Promise<'unset' | 'unresolved' | null> {
+	const state = await diffusionDomainState();
+	if (state === 'unresolved') return state;
+	return state === 'unset' && (await hasEverPublished()) ? state : null;
+}
+
+/**
+ * For a door that REPORTS on the public tier (RDA-815): the sentence that says why it cannot
+ * tell what is published, or null when it can. An audit that found no target because the domain
+ * is mistyped answered "nothing published, all in order".
+ */
+export async function unknownPublicationsSentence(): Promise<string | null> {
+	const unknown = await unknownPublications();
+	return unknown === null ? null : unknownDomainSentence(unknown);
+}
+
+function unknownDomainSentence(state: 'unset' | 'unresolved'): string {
+	return state === 'unset'
+		? 'DEDALO_DIFFUSION_DOMAIN is not set: what this installation has published cannot be known'
+		: 'DEDALO_DIFFUSION_DOMAIN matches no diffusion domain of the ontology: what this installation has published cannot be known';
+}
+
+/** The typed refusal of a door that cannot tell what is published. */
+function unknownDomainError(state: 'unset' | 'unresolved'): DedaloError {
+	const sentence = unknownDomainSentence(state);
+	return new DedaloError('media.operation_failed', { message: sentence, publicMessage: sentence });
+}
+
+/**
+ * Has this installation ever published? Two durable proofs, either is enough: a 'published'
+ * ledger row (the retention prune always keeps the newest one, newestPublishedRowId) or
+ * anything in the marker store — the only proof left where an earlier prune took every
+ * 'published' row (RDA-1195).
+ */
+async function hasEverPublished(): Promise<boolean> {
+	return (await newestPublishedRowId()) !== null || (await markerStoreHoldsPublications());
+}
+
+/** The id of the ledger's newest 'published' row, or null when it holds none. */
+async function newestPublishedRowId(): Promise<string | null> {
+	await ensureDiffusionActivityTable();
+	const params: string[] = [];
+	const published = diffusionActionContains(
+		'relation',
+		DIFFUSION_ACTION.published,
+		(payload) => `$${params.push(payload)}`,
+	);
+	return newestLedgerRowId(published, params);
+}
+
+/** Does the native marker store hold a public marker or a published database? No store: no. */
+async function markerStoreHoldsPublications(): Promise<boolean> {
+	const store = await nativeMediaIndexOps?.getStatus();
+	return store !== undefined && (store.pub_markers > 0 || store.databases.length > 0);
+}
+
+/** The id of the ledger's newest row under `where` (authored here; every value is in `params`), or null. */
+async function newestLedgerRowId(
+	where: string,
+	params: (string | number)[],
+): Promise<string | null> {
+	const rows = (await sql.unsafe(
+		`SELECT id::text AS row_id FROM "${activityTable()}"
+		 WHERE section_tipo = 'dd1758' AND ${where} ORDER BY id DESC LIMIT 1`,
+		params,
+	)) as { row_id: string }[];
+	return rows[0]?.row_id ?? null;
+}
+
 /** Is the row still OWED right now (not superseded, not flipped)? The locked re-check's first read. */
 async function rowStillOwed(rowId: number): Promise<boolean> {
 	const params: (string | number)[] = [rowId];
 	const owed = owedUnpublishClause('relation', (payload) => `$${params.push(payload)}`);
-	const rows = (await sql.unsafe(
-		`SELECT 1 FROM "${activityTable()}" WHERE section_tipo = 'dd1758' AND section_id = $1 AND ${owed}`,
-		params,
-	)) as unknown[];
-	return rows.length > 0;
+	return (await newestLedgerRowId(`section_id = $1 AND ${owed}`, params)) !== null;
 }
 
 /** Every OWED unpublish row, terminal ones included — the server-control widget's count. */
@@ -940,7 +1061,7 @@ export interface RetryStamp {
 /** The row's misc: its retry stamp and who decided it (each only when given). */
 function ledgerMiscOf(entry: {
 	retry?: RetryStamp;
-	decidedBy?: typeof DECIDED_BY_RUNNER;
+	decidedBy?: LedgerDecider;
 	epoch?: number;
 }): Record<string, unknown> {
 	const misc: Record<string, unknown> = {};
@@ -959,8 +1080,8 @@ export async function logDiffusionActivity(entry: {
 	now?: Date;
 	/** A retry stamp to write with the row (terminal rows are born stamped). */
 	retry?: RetryStamp;
-	/** The runner's own debt (DECIDED_BY_KEY): a restore never supersedes it. */
-	decidedBy?: typeof DECIDED_BY_RUNNER;
+	/** Who decided it (DECIDED_BY_KEY): a restore never supersedes the runner's own debt. */
+	decidedBy?: LedgerDecider;
 	/** The record generation the row is about (EPOCH_KEY); intent rows only. */
 	epoch?: number;
 }): Promise<number> {
@@ -1040,13 +1161,15 @@ export async function logDiffusionActivity(entry: {
  * 'unpublished' — a record the element never published (or already withdrew)
  * gets none, so a section of never-published records does not grow the ledger
  * on every run. Called inside the runner's fenced unit (same transaction as
- * its 'published' rows). Returns the ids it ledgered.
+ * its 'published' rows), and by the public_tier reconcile's apply for the
+ * ghosts it removed (`decidedBy` reconcile, RDA-522). Returns the ids it ledgered.
  */
 export async function ledgerConfirmedWithdrawals(entry: {
 	sectionTipo: string;
 	sectionIds: readonly (number | string)[];
 	elementTipo: string;
 	userId?: number;
+	decidedBy?: LedgerDecider;
 }): Promise<number[]> {
 	const ledgered: number[] = [];
 	await ensureDiffusionActivityTable();
@@ -1060,7 +1183,7 @@ export async function ledgerConfirmedWithdrawals(entry: {
 			elementTipo: entry.elementTipo,
 			action: DIFFUSION_ACTION.unpublished,
 			userId: entry.userId,
-			decidedBy: DECIDED_BY_RUNNER,
+			decidedBy: entry.decidedBy ?? DECIDED_BY_RUNNER,
 		});
 		ledgered.push(sectionId);
 	}
@@ -1129,6 +1252,10 @@ async function rowRecordsAction(rowId: number, action: number): Promise<boolean>
  * left in the system to say it should not be. A SUPERSEDED pending row (its
  * record was restored, RCX-055) owes nothing and is pruned like history.
  *
+ * THE NEWEST 'published' ROW IS NEVER PRUNED either: it is what tells an installation that
+ * published from one that never did when DEDALO_DIFFUSION_DOMAIN is lost (hasEverPublished,
+ * RDA-1195). Without it a delete left no debt for the public copy.
+ *
  * The window itself lives in the retention registry (core/retention/prune.ts);
  * the statement lives here, because this module owns the table.
  */
@@ -1153,8 +1280,9 @@ export async function pruneSettledLedgerRows(
 		(options.now ?? new Date()).getTime() - options.windowDays * 24 * 60 * 60 * 1000,
 	).toISOString();
 	// KEYSET BATCHES (T1-24 / S17): never one statement over the whole window.
+	const keepId = await newestPublishedRowId();
 	const outcome = await pruneInBatches(
-		(after, limit, apply) => pruneSettledLedgerStep(table, cutoff, after, limit, apply),
+		(after, limit, apply) => pruneSettledLedgerStep({ table, cutoff, keepId }, after, limit, apply),
 		options,
 	);
 	return {
@@ -1172,12 +1300,11 @@ export async function pruneSettledLedgerRows(
 
 /**
  * One keyset step of pruneSettledLedgerRows: the next `limit` SETTLED rows
- * older than the cutoff after `after` (pending rows are never matched, so never
- * removed), removed when `apply`. Same predicate dry and apply.
+ * older than the cutoff after `after` (pending rows and `keepId` are never matched, so
+ * never removed), removed when `apply`. Same predicate dry and apply.
  */
 async function pruneSettledLedgerStep(
-	table: string,
-	cutoff: string,
+	{ table, cutoff, keepId }: { table: string; cutoff: string; keepId: string | null },
 	after: PruneCursor | null,
 	limit: number,
 	apply: boolean,
@@ -1193,12 +1320,13 @@ async function pruneSettledLedgerStep(
 		after === null
 			? ''
 			: ` AND ("timestamp", id) > (${bind(after.ts)}::timestamp, ${bind(after.id)}::bigint)`;
+	const kept = keepId === null ? '' : ` AND id <> ${bind(keepId)}::bigint`;
 	const removal = apply
 		? `, d AS (DELETE FROM "${table}" t USING b WHERE t.id = b.id RETURNING 1)`
 		: ', d AS (SELECT 1 WHERE false)';
 	const rows = (await sql.unsafe(
 		`WITH b AS (SELECT "timestamp" AS ts, id FROM "${table}"
-		            WHERE "timestamp" < ${sessionWallClockCutoff('$1')} AND NOT ${owed}${keyset}
+		            WHERE "timestamp" < ${sessionWallClockCutoff('$1')} AND NOT ${owed}${kept}${keyset}
 		            ORDER BY "timestamp", id LIMIT $2)${removal},
 		      l AS (SELECT ts::text AS last_ts, id AS last_id FROM b ORDER BY ts DESC, id DESC LIMIT 1)
 		 SELECT (SELECT count(*) FROM b)::int AS seen, (SELECT count(*) FROM d)::int AS deleted,
@@ -1297,6 +1425,14 @@ export async function retryPendingDiffusion(
 		 LIMIT ${retryWindow(limit)}`,
 		pendingParams,
 	)) as PendingRow[];
+	// a target that does not answer is asked once per drain, not once per row (RDA-794)
+	return withUnansweredTargets(() => settlePendingRows(rows));
+}
+
+/** One drain's rows, settled in order. */
+async function settlePendingRows(
+	rows: readonly PendingRow[],
+): Promise<{ total: number; retried: number; remaining: number }> {
 	const outcome = { total: rows.length, retried: 0, remaining: 0 };
 	for (const row of rows) {
 		if (row.target_section === null || row.target_id === null) {
@@ -1384,10 +1520,13 @@ async function settlePreconditions(
 	sectionId: number,
 	probes: SettleProbes,
 ): Promise<boolean | null> {
-	const before = await probeRowOwed(probes, row, sectionId);
+	const addressed = await addressedTargetCount(probes, row.target_section, element);
+	// An element that addresses nothing here is never compiled: one that left the domain
+	// does not compile at all, and its row was retried for ever (RDA-533).
+	const judged = addressed === 0 ? { ...probes, override: undefined } : probes;
+	const before = await probeRowOwed(judged, row, sectionId);
 	if (before === 'unknown') return stampAttempt(row.section_id, null);
 	if (before === 'live') return supersedePendingRow(row.section_id, RESTORED_REASON);
-	const addressed = await addressedTargetCount(probes, row.target_section, element);
 	if (addressed === null) return stampAttempt(row.section_id, null);
 	if (addressed > 0) return null;
 	return stampAttempt(row.section_id, noLongerAddressedReason(row.target_section, element));
@@ -1469,7 +1608,7 @@ export interface SettleProbes {
 
 const DEFAULT_SETTLE_PROBES: SettleProbes = {
 	verdicts: recordPublicationVerdicts,
-	targets: getSectionDiffusionTargets,
+	targets: knownSectionTargets,
 	override: compiledPublishableOverride,
 	epoch: recordEpoch,
 };
@@ -1505,6 +1644,8 @@ const RESTORED_DURING_REASON =
  * The record verdict AS THIS ROW reads it: the runner's own debt (its rows are
  * already gone; DECIDED_BY_KEY) is never 'live' — the matrix flag cannot see
  * the plan override or the failed gate that decided it (W7 review #6).
+ * A plan that does not compile hides the override, and only an EXISTING record is judged by
+ * it: an absent one is owed under any plan (RDA-402), so it is still withdrawn.
  */
 async function probeRowOwed(
 	probes: SettleProbes,
@@ -1513,10 +1654,10 @@ async function probeRowOwed(
 ): Promise<'live' | 'gone' | 'unknown'> {
 	const element = pendingRowElementTipo(row.element_section, row.element_id);
 	const override = await probeOverride(probes, element, row.target_section);
-	if (override === UNREADABLE_OVERRIDE) return 'unknown';
 	const verdict = await probeRecordLive(probes, row.target_section, sectionId, override);
-	if (verdict !== 'live') return verdict;
+	if (verdict === 'gone' || verdict === 'unread') return verdict === 'gone' ? 'gone' : 'unknown';
 	if (row.decided_by === DECIDED_BY_RUNNER) return 'gone';
+	if (verdict === 'unjudged') return 'unknown';
 	return probeSameGeneration(probes, row, sectionId);
 }
 
@@ -1544,15 +1685,15 @@ async function probeSameGeneration(
 }
 
 /** RCZ-178: the element's override could not be read — the settle judges nothing. */
-const UNREADABLE_OVERRIDE = Symbol('unreadable override');
+const UNREADABLE_OVERRIDE = null;
 
 /**
  * The plan's table-level override for the row's element (RCY-093). A record-
  * level row, or a probe set without the seam, has none: the per-record flag
  * decides. An element whose plan cannot be compiled is UNREADABLE (RCZ-178,
  * logged): the override decides before the flag, so the flag alone would read
- * a record the plan publishes as owed — the row stays pending ('unknown'), like
- * a failed matrix read, never an unpublish.
+ * a record the plan publishes as owed — an EXISTING record's row stays pending
+ * ('unknown'), like a failed matrix read, never an unpublish.
  */
 async function probeOverride(
 	probes: SettleProbes,
@@ -1563,36 +1704,51 @@ async function probeOverride(
 	try {
 		return await probes.override(element, sectionTipo);
 	} catch (error) {
-		console.error(
-			`[diffusion] the compiled override of ${element}/${sectionTipo} is unreadable — the row stays pending:`,
-			error,
-		);
+		// an existing record's row stays pending
+		reportDegraded('diffusion', 'override_unreadable', error, {
+			element,
+			section_tipo: sectionTipo,
+		});
 		return UNREADABLE_OVERRIDE;
 	}
 }
 
 /**
  * live = the record belongs in the public tier (publishable); gone = the
- * unpublish is owed (absent / unpublishable / unknown section); unknown = the
- * read failed — fail closed: touch nothing.
+ * unpublish is owed (absent / unpublishable / unknown section); unread = the
+ * read failed; unjudged = the record exists and its element's override is
+ * unreadable — both fail closed: touch nothing.
  */
 async function probeRecordLive(
 	probes: SettleProbes,
 	sectionTipo: string,
 	sectionId: number,
-	override?: boolean,
-): Promise<'live' | 'gone' | 'unknown'> {
+	override: boolean | undefined | typeof UNREADABLE_OVERRIDE,
+): Promise<'live' | 'gone' | 'unread' | 'unjudged'> {
 	if (!Number.isSafeInteger(sectionId) || sectionId < 1) return 'gone';
+	const readable = override === UNREADABLE_OVERRIDE ? undefined : override;
+	const verdict = await readVerdict(probes, sectionTipo, sectionId, readable);
+	if (verdict === undefined) return 'unread';
+	if (override === UNREADABLE_OVERRIDE && recordExists(verdict)) return 'unjudged';
+	return verdict === 'publishable' ? 'live' : 'gone';
+}
+
+/** The record's verdict; undefined when it was not answered or the read failed (reported). */
+async function readVerdict(
+	probes: SettleProbes,
+	sectionTipo: string,
+	sectionId: number,
+	override: boolean | undefined,
+) {
 	try {
-		const verdict = (await probes.verdicts(sectionTipo, [sectionId], override)).get(sectionId);
-		if (verdict === undefined) return 'unknown';
-		return verdict === 'publishable' ? 'live' : 'gone';
+		return (await probes.verdicts(sectionTipo, [sectionId], override)).get(sectionId);
 	} catch (error) {
-		console.error(
-			`[diffusion] could not read whether ${sectionTipo}/${sectionId} still owes its unpublish — it stays pending:`,
-			error,
-		);
-		return 'unknown';
+		// whether it still owes its unpublish is unknown: the row stays pending
+		reportDegraded('diffusion', 'verdict_unreadable', error, {
+			section_tipo: sectionTipo,
+			section_id: sectionId,
+		});
+		return undefined;
 	}
 }
 
@@ -1707,7 +1863,8 @@ async function stampPendingRow(
  * it (the executor, the process, the MariaDB link), the rows are there for the
  * retry queue and the reconcile. When target resolution itself throws, ONE
  * record-level row (no dd1766 element) is written instead; the settle and the
- * retry run such a row unrestricted. No targets → no rows (fresh-install
+ * retry run such a row unrestricted — and so when the diffusion domain does not
+ * resolve ({@link knownSectionTargets}). No targets → no rows (fresh-install
  * posture). `resolveTargets` is the seam the gate uses to make resolution
  * throw; production passes nothing.
  */
@@ -1726,7 +1883,7 @@ export async function ledgerUnpublishIntent(
 	userId?: number,
 	resolveTargets: (
 		sectionTipo: string,
-	) => Promise<readonly DiffusionSqlTarget[]> = getSectionDiffusionTargets,
+	) => Promise<readonly DiffusionSqlTarget[]> = knownSectionTargets,
 ): Promise<UnpublishIntent> {
 	// RCY-099: the generation of the record being deleted, read INSIDE its delete
 	// transaction — a later birth at this address opens a newer epoch.
@@ -1981,8 +2138,15 @@ async function rdfClassNameFor(
 		relations: { tipo?: string }[] | null;
 	}[];
 	for (const row of owlRows) {
-		const related = (row.relations ?? []).map((link) => link.tipo);
-		if (related.includes(sectionTipo)) return nameOrLabelOf(row);
+		if ((await firstRelatedSection(row.relations)) === sectionTipo) return nameOrLabelOf(row);
+	}
+	return null;
+}
+
+/** The section a diffusion node publishes: its FIRST related one (plan/virtual_tree.ts publishedSectionOf, RDA-553). */
+async function firstRelatedSection(relations: { tipo?: string }[] | null): Promise<string | null> {
+	for (const { tipo } of relations ?? []) {
+		if (tipo !== undefined && (await getModelByTipo(tipo)) === 'section') return tipo;
 	}
 	return null;
 }
@@ -2110,10 +2274,9 @@ async function unlinkIfStillOwed(
 ): Promise<LockedUnlink> {
 	if (stillOwed !== undefined && !(await stillOwed())) return 'not_owed';
 	if (resolveInside(file.root, file.path, { realpath: true }) === null) return 'escaped';
-	const dir = unlinkRecordFiles(file.path, type);
-	if (dir === null) return 'removed';
+	const dirs = unlinkRecordFiles(file.path, type);
 	try {
-		fsyncDirectory(dir);
+		for (const dir of dirs) fsyncDirectory(dir);
 	} catch (error) {
 		return { kind: 'fsync_failed', error };
 	}
@@ -2140,21 +2303,23 @@ export const NOT_OWED_UNDER_LOCK =
  * Unlink one record's file (+ the rdf legacy variants) AND the directory's
  * consolidated artifacts (RCY-090: the merged document and zip a close built
  * still carry the record — 'unpublished' over them was a false success), then
- * hand back the directory the caller fsyncs — THE file-record withdrawal rule
+ * hand back the directories the caller fsyncs — THE file-record withdrawal rule
  * (published_files.ts withdrawRecordFiles, shared with the writers' own
  * removeRecords, RCZ-046): the consolidated set FIRST, only when the record had
  * a file. The next run re-renders the set without the record.
  */
-function unlinkRecordFiles(filePath: string, type: string): string | null {
+function unlinkRecordFiles(filePath: string, type: string): string[] {
 	const dir = filePath.slice(0, filePath.lastIndexOf('/'));
 	const files = recordFilesToWithdraw(filePath, type);
 	if (files.length > 0) {
 		withdrawRecordFiles(dir, type, files);
-		return dir;
+		return directoriesOf([`${dir}/`, ...files]);
 	}
 	// Nothing left to unlink: an earlier attempt may have unlinked and failed its fsync
-	// (P3-28) — the directory is fsynced again before the answer says 'unpublished'.
-	return existsSync(dir) ? dir : null;
+	// (P3-28) — its directories are fsynced again before the answer says 'unpublished'.
+	return [dir, legacyFlatDir(type, dir)].filter(
+		(path) => path !== null && existsSync(path),
+	) as string[];
 }
 
 /**
@@ -2192,6 +2357,18 @@ async function runNativeRebuild(
 }
 
 /**
+ * RDA-523: a rebuild from an unknown domain has no targets, so it would clear every marker,
+ * answer OK, and stamp the store as the publication databases' truth — which the copy round
+ * then follows onto every publication host. Refused while the store holds markers; an
+ * installation that never configured diffusion rebuilds its empty store.
+ */
+async function refuseUnknownDomainRebuild(): Promise<void> {
+	const state = await diffusionDomainState();
+	if (state === 'resolved') return;
+	if (await markerStoreHoldsPublications()) throw unknownDomainError(state);
+}
+
+/**
  * PHP dd_diffusion_api::rebuild_media_index — resolve EVERY sql/socrata
  * publication target of the diffusion map and regenerate the
  * .publication/pub marker store from them through the NATIVE store (S2-31; a
@@ -2205,6 +2382,7 @@ async function runNativeRebuild(
  */
 export async function rebuildMediaIndex(): Promise<RebuildMediaIndexReport> {
 	const { getAllMediaIndexTargets } = await import('./diffusion_map.ts');
+	await refuseUnknownDomainRebuild();
 	let targets: MediaIndexTarget[];
 	try {
 		targets = await getAllMediaIndexTargets();

@@ -8,8 +8,8 @@ import {
 import { parseOaiPublications, parseOaiSeries } from './parser.ts';
 
 /**
- * Adapter for OAI-PMH, as spoken by OJS journals and Persée - not tied to a single fixed domain
- * like the coin tool's adapters, since it's an open protocol many hosts speak.
+ * Adapter for OAI-PMH as OJS journals speak it (article ids in the OJS form) - not tied to a single
+ * fixed domain like the coin tool's adapters, since every OJS install is its own host.
  *
  * Deliberately NOT a whole-journal harvest: acquireArticleSet resolves one bounded, structured set
  * of articles from the pasted URL (a single article, or every article linked from a listing page

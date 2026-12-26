@@ -92,6 +92,8 @@ const SCRATCH_HOST = REF_SECTION;
 
 /** Resolved once the fixture exists — the scratch sections own their table. */
 let TERM_TABLE = 'matrix_test';
+/** The admin who presses a registry apply (no such account is needed: it is an author). */
+const OPERATOR_ID = 938102;
 let REF_TABLE = 'matrix_test';
 let seedHelperRan = false;
 let anchorRows = -1;
@@ -485,6 +487,42 @@ describe('reconcileObserverMirrors — the dry-run / apply / converge life cycle
 			},
 		]);
 	}, 30000);
+});
+
+describe('the REGISTRY apply is authored by the person who pressed it (RDA-926)', () => {
+	test('every Time Machine row and the modified stamp of a repaired mirror name the operator', async () => {
+		requireFixture();
+		await insertReferencer(REFERENCER_ID); // a bypass write: the mirror lacks it
+		// the real sweep and the real recompute, narrowed to this file's own mirror
+		const io: ReconcileIO = {
+			...defaultReconcileIO,
+			candidateIds: async (tuple, hostTable) =>
+				tuple.observerTipo === MIRROR
+					? defaultReconcileIO.candidateIds(tuple, hostTable, SEED_TERM.section_id)
+					: [],
+		};
+		const authors = async (since: number) => {
+			const rows = (await sql.unsafe(
+				'SELECT id, user_id FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2 AND id > $3 ORDER BY id',
+				[SEED_TERM.section_tipo, SEED_TERM.section_id, since],
+			)) as { id: number; user_id: number }[];
+			return rows.map((row) => ({ id: Number(row.id), author: Number(row.user_id) }));
+		};
+		const since = (await authors(0)).at(-1)?.id ?? 0;
+		const report = await observerMirrorsReport(
+			{ apply: true, scope: [SEED_TERM.section_tipo], actorUserId: OPERATOR_ID },
+			io,
+		);
+		expect(report.applied).toBeGreaterThanOrEqual(1);
+		const written = (await authors(since)).map((row) => row.author);
+		expect(written.length).toBeGreaterThan(0); // FLOOR: the repair left history
+		expect(new Set(written)).toEqual(new Set([OPERATOR_ID]));
+		const stamps = (await sql.unsafe(
+			`SELECT relation->'dd197'->0->>'section_id' AS by FROM "${TERM_TABLE}" WHERE section_tipo = $1 AND section_id = $2`,
+			[SEED_TERM.section_tipo, SEED_TERM.section_id],
+		)) as { by: string | null }[];
+		expect(stamps[0]?.by).toBe(String(OPERATOR_ID));
+	}, 60_000);
 });
 
 describe('reconcileObserverMirrors — candidate + tuple narrowing', () => {
@@ -1146,7 +1184,7 @@ describe('reconcileObserverMirrors — the COPY LAWS and the NON-HOST branch, re
 			errors.some((line) => line.includes(`${TAG_SLOT} @ ${LEGEND_SECTION}/${POISONED}`)),
 		).toBe(true);
 		// the registry detail carries the address too
-		const report = await observerMirrorsReport(false, [LEGEND_SECTION], io);
+		const report = await observerMirrorsReport({ apply: false, scope: [LEGEND_SECTION] }, io);
 		expect(report.detail.failedRecords).toContainEqual({
 			observerTipo: TAG_SLOT,
 			hostSection: LEGEND_SECTION,
@@ -1216,14 +1254,21 @@ describe('reconcileObserverMirrors — the COPY LAWS and the NON-HOST branch, re
 			},
 		};
 		for (const apply of [false, true]) {
-			const report = await observerMirrorsReport(apply, [LEGEND_SECTION], io);
+			const report = await observerMirrorsReport(
+				{ apply, scope: [LEGEND_SECTION], actorUserId: OPERATOR_ID },
+				io,
+			);
 			expect(report.detail.recomputeFailed).toBe(1);
 			// post_restore's `held` (drift > applied) and the scheduler's drift > 0
 			// both see it — was drift == applied, a clean report
 			expect(report.drift - report.applied).toBeGreaterThanOrEqual(1);
 		}
 		// control: the same sweep with the real io leaves nothing held
-		const clean = await observerMirrorsReport(true, [LEGEND_SECTION]);
+		const clean = await observerMirrorsReport({
+			apply: true,
+			scope: [LEGEND_SECTION],
+			actorUserId: OPERATOR_ID,
+		});
 		expect(clean.detail.recomputeFailed).toBe(0);
 		expect(clean.drift).toBe(clean.applied);
 		// the update engine's post-COMMIT line says so (it never reaches the catch)
@@ -1233,6 +1278,11 @@ describe('reconcileObserverMirrors — the COPY LAWS and the NON-HOST branch, re
 		expect(
 			reconcileSummaryLine({ repaired: 0, shrinksSkipped: 0, recomputeFailed: 0 }),
 		).not.toContain('FAILED');
+		// RDA-1657: a heal that rewrote only ancestor indexes is not "0 repaired" and nothing else
+		const indexOnly = { repaired: 0, shrinksSkipped: 0, reindexed: 3, notHostSlots: 2 };
+		expect(reconcileSummaryLine(indexOnly)).toContain(
+			', 3 record(s) whose ancestor search index was rewritten, 2 stored slot(s) on sections that do not declare the observer (left untouched)',
+		);
 	}, 120_000);
 
 	test('a NON-HOST tuple (zzot4 @ zzot7) is NEVER swept: its stored slots are COUNTED, left untouched even on apply, and tagged so', async () => {

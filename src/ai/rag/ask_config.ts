@@ -2,7 +2,7 @@
  * Config wiring for the ask pipeline — LLM provider selection, egress policy,
  * system-prompt resolution, token budget — from the DEDALO_RAG_* env (port of
  * `src/ai/rag2/src/ask_config.ts`, Brick 5). Pure functions of an injected env
- * map (testable); `defaultRagEnv()` assembles the map from readEnv for production.
+ * map (testable); `defaultRagEnv()` assembles the map for production.
  *
  * Provider selection:
  *   - DEDALO_RAG_LLM_ENDPOINT set ⇒ HttpLlmProvider (OpenAI-compatible).
@@ -11,9 +11,10 @@
  */
 
 import { readEnv } from '../../config/env.ts';
-import { readList } from '../../config/readers.ts';
+import { readList, readString } from '../../config/readers.ts';
 import { reportDegraded } from '../../core/errors/swallow.ts';
 import { getSectionRealTipo } from '../../core/ontology/resolver.ts';
+import { timerMsFromSeconds } from '../bounds.ts';
 import {
 	type EndpointEgress,
 	endpointEgress,
@@ -101,7 +102,7 @@ export function buildLlmProvider(env: Env): LlmProvider {
 				? { temperature: Number.parseFloat(env.DEDALO_RAG_LLM_TEMPERATURE) }
 				: {}),
 			// DEDALO_RAG_LLM_TIMEOUT is seconds (catalog parity) → ms here.
-			timeoutMs: parseIntOr(env.DEDALO_RAG_LLM_TIMEOUT, 60) * 1000,
+			timeoutMs: timerMsFromSeconds(parseIntOr(env.DEDALO_RAG_LLM_TIMEOUT, 60)),
 		});
 	}
 	return new StubLlmProvider({ model: env.DEDALO_RAG_LLM_MODEL ?? 'stub-llm' });
@@ -201,23 +202,27 @@ export function buildContributorEgressPolicy(
 	};
 }
 
-/** Assemble the DEDALO_RAG_* env map from readEnv (process env > private .env). */
+/**
+ * Assemble the DEDALO_RAG_* env map (process env > private .env). A number key goes through
+ * its catalog reader, so a value that is no number reads as the catalog default with a line in
+ * the log. A text key is read bare: its absence means something here (no endpoint = the stub).
+ * Each key is spelled at its own read, where the config census sees it.
+ */
 export function defaultRagEnv(): Env {
-	const keys = [
-		'DEDALO_RAG_CONTEXT_TOKEN_BUDGET',
-		'DEDALO_RAG_ALLOW_EXTERNAL_PROVIDER_DEFAULT',
-		'DEDALO_RAG_EXTERNAL_PROVIDER_FORBIDDEN_SECTIONS',
-		'DEDALO_RAG_LLM_ENDPOINT',
-		'DEDALO_RAG_LLM_MODEL',
-		'DEDALO_RAG_LLM_API_KEY',
-		'DEDALO_RAG_LLM_TEMPERATURE',
-		'DEDALO_RAG_LLM_TIMEOUT',
-		'DEDALO_RAG_LLM_MAX_OUTPUT_TOKENS',
-		'DEDALO_RAG_LLM_SYSTEM_PROMPT',
-	];
-	const env: Env = {};
-	for (const key of keys) env[key] = readEnv(key);
-	env.DEDALO_RAG_LLM_EGRESS = readEnv('DEDALO_RAG_LLM_EGRESS');
+	const env: Env = {
+		DEDALO_RAG_CONTEXT_TOKEN_BUDGET: readString('DEDALO_RAG_CONTEXT_TOKEN_BUDGET'),
+		DEDALO_RAG_ALLOW_EXTERNAL_PROVIDER_DEFAULT: readEnv(
+			'DEDALO_RAG_ALLOW_EXTERNAL_PROVIDER_DEFAULT',
+		),
+		DEDALO_RAG_LLM_ENDPOINT: readEnv('DEDALO_RAG_LLM_ENDPOINT'),
+		DEDALO_RAG_LLM_EGRESS: readEnv('DEDALO_RAG_LLM_EGRESS'),
+		DEDALO_RAG_LLM_MODEL: readEnv('DEDALO_RAG_LLM_MODEL'),
+		DEDALO_RAG_LLM_API_KEY: readEnv('DEDALO_RAG_LLM_API_KEY'),
+		DEDALO_RAG_LLM_TEMPERATURE: readString('DEDALO_RAG_LLM_TEMPERATURE'),
+		DEDALO_RAG_LLM_TIMEOUT: readString('DEDALO_RAG_LLM_TIMEOUT'),
+		DEDALO_RAG_LLM_MAX_OUTPUT_TOKENS: readString('DEDALO_RAG_LLM_MAX_OUTPUT_TOKENS'),
+		DEDALO_RAG_LLM_SYSTEM_PROMPT: readEnv('DEDALO_RAG_LLM_SYSTEM_PROMPT'),
+	};
 	// The one list-shaped key in the slice: normalized THROUGH the catalog reader
 	// that owns the `string_list` grammar (JSON array OR comma list), then handed
 	// on as a canonical comma list so the map stays a plain env slice. A section

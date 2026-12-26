@@ -32,9 +32,17 @@
  * python3 is REQUIRED on Linux (the CI image has it: ocrmypdf); elsewhere a skip.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+	chmodSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import type { Subprocess } from 'bun';
 import {
 	ROOT_COMMAND_TIMED_OUT,
@@ -153,6 +161,34 @@ describe.skipIf(PYTHON === null && !LINUX)(
 		}, 30_000);
 	},
 );
+
+/** RDA-079: the archive the service user reads, made by a real root child under a strict login umask. */
+describe("a root installer's files do not take the login's umask (RDA-079)", () => {
+	const archiveMode = async (uid: number): Promise<number> => {
+		const archive = join(DIR, `release_${uid}.tar`);
+		const previous = process.umask(0o077);
+		try {
+			const real = systemRunner({ children: new Set<Subprocess>(), redactions: () => [], uid });
+			const argv = [
+				Bun.which('tar') as string,
+				'-C',
+				import.meta.dir,
+				'-cf',
+				archive,
+				basename(import.meta.path),
+			];
+			expect((await real.run({ argv })).exitCode).toBe(0);
+		} finally {
+			process.umask(previous);
+		}
+		return statSync(archive).mode & 0o777;
+	};
+
+	test('umask 077: root leaves the archive readable; another user keeps their umask', async () => {
+		expect(await archiveMode(0)).toBe(0o644);
+		expect(await archiveMode(501)).toBe(0o600);
+	});
+});
 
 describe('a runner child takes its process group with it (RCX-088)', () => {
 	test('(b) a grandchild that closed its stdio is gone when run() returns', async () => {

@@ -383,16 +383,20 @@ Gate: `test/unit/stem_rules_whole_record_native.test.ts`.
   `stemRecord` compared the stored spelling byte-exact: `MI-001` on record A and `mi-001` on
   record B both saved — one file on an APFS / SMB / Docker Desktop media volume, so B's upload
   replaced A's master.
-- **Shape after:** every comparison folds (`foldStem`: NFC + lower case; SQL
-  `lower(normalize(…, NFC))` in `readOtherSectionIdsHoldingValue(…, foldCase)`). The case
+- **Shape after:** every comparison folds (`foldStem`, and the same fold in SQL —
+  `src/core/concepts/file_name_fold.ts`: decomposed + Unicode case folding since 2026-12-23, RDA-640,
+  so `ΣΑΣ`/`σας` and `STRASSE`/`straße` are one name; before, NFC + lower case — in `readOtherSectionIdsHoldingValue(…, foldCase)`). The case
   variant answers `media.stem_in_use` naming the holder; an upper-case spelling of another
   record's identifier answers `media.invalid_identifier`. The stored value keeps its spelling.
-  The folded probe reads the section's rows (no GIN index answers it) — curator-rate claims.
-  Postgres `lower()` follows the database ctype; JS `toLowerCase()` is full Unicode — they
-  agree on Latin/Greek/Cyrillic, the stems seen in practice.
+  The folded probe runs once per claim: a curator's save makes one, a CSV import or an archive
+  restore one per record written. Since 2026-12-23 (RDA-175, owner decision) the GIN index
+  `<table>_name_fold_idx` answers it (online migration `0023`, which replaces the index of `0022`; a name past 63 characters still
+  reads the section's rows). No answer changed.
+  Postgres `lower()` follows the database ctype, and under `C` folds ASCII only; since 2026-12-23
+  the probe names its collation (`pg_c_utf8`), so it answers the same on every database (RDA-187).
 - **Gate reconciliation:** no parity fixture. `media_image_id_native` L12 RCZ-039 (case + NFD
   variants), `media_stem_address_native` A2 RCZ-039, `media_stem_law_native` RCZ-039 — each red
-  with the fold reverted.
+  with the fold reverted. The index: `media_name_index_native` (EXPLAIN of the real statement).
 
 ## Addendum 2026-12-17 — a record deletion names its owner; the undelete takes its own version only (RCZ-015)
 
@@ -437,3 +441,24 @@ Gate: `test/unit/stem_rules_whole_record_native.test.ts`.
   red. Same-minute rule: the stamp has minute resolution, so the `-n` suffix orders a minute's
   retirements — ONE ladder per stem × stamp across every tag (`nextStampSuffix`), so
   (date, time, n) is event order.
+
+## Addendum 2026-12-23 — the folder is compared as the file system compares it (RDA-597)
+
+- **Before:** the media-address rule (addendum 2026-11-28) folded the stem but compared the folder as
+  spelled. `a//b` and `a/b` are one folder everywhere, and `Fotos` / `fotos` (or an NFC and an NFD
+  spelling) are one on a case-insensitive volume, so two records of two sections could hold one stem
+  at one address and an upload to one replaced the other's master.
+- **After:** `additional_path` and `initial_media_path` lose their empty segments
+  (`withoutEmptySegments`: same folder, one spelling), so a path built from `a//b` now reads `a/b`;
+  the address is compared and locked folded (`foldStem`). The second claim answers
+  `media.stem_in_use`. Stored values are not rewritten.
+- **Data already written:** two records that already share one address keep their values; the next
+  save of the stem or of the folder on either one, or an upload to it, is refused.
+- **Gate:** `media_stem_address_native` A6 (RDA-597), `media_ingest_properties_native`.
+
+## Addendum 2026-12-24 — the claim locks are two-integer keys
+
+The two claim locks quoted above in their one-argument form are taken as
+`pg_advisory_xact_lock(17580010, hashtext('claim:…'))` since SEC7-098 (`src/core/db/locks.ts`
+`acquireValueClaimLock`); the text inside `hashtext` is the same. PostgreSQL keeps the two forms
+apart: a session that takes the one-argument key does not wait for the engine.

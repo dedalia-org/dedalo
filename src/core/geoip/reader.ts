@@ -18,6 +18,7 @@
 import { readFileSync } from 'node:fs';
 import type { CountryResponse } from 'mmdb-lib';
 import { Reader } from 'mmdb-lib';
+import { DedaloError } from '../errors/dedalo_error.ts';
 import { isPrivateOrReserved } from './ip_ranges.ts';
 
 /**
@@ -27,9 +28,46 @@ import { isPrivateOrReserved } from './ip_ranges.ts';
  */
 let reader: Reader<CountryResponse> | null = null;
 
+/** An .mmdb file opened; throws when its bytes are not a MaxMind DB. */
+function openDatabase(mmdbPath: string): Reader<CountryResponse> {
+	return new Reader<CountryResponse>(readFileSync(mmdbPath));
+}
+
+/** The database types whose records carry `country.iso_code` (MaxMind's and DB-IP's names). */
+const COUNTRY_DATABASE_TYPE = /country|city|location|enterprise/i;
+
+/** Throws unless `mmdbPath` is a database this engine can read a country from (RDA-1710). */
+export function assertCountryDatabase(mmdbPath: string): void {
+	const type = String(openDatabase(mmdbPath).metadata.databaseType);
+	if (!COUNTRY_DATABASE_TYPE.test(type)) {
+		throw new DedaloError('external.protocol', {
+			message: `not a country database: its type is '${type}'`,
+		});
+	}
+}
+
 /** Load (or replace) the in-memory reader from an .mmdb file on disk. */
 export function loadReader(mmdbPath: string): void {
-	reader = new Reader<CountryResponse>(readFileSync(mmdbPath));
+	reader = openDatabase(mmdbPath);
+}
+
+/** The database at a path; null when its bytes are none, undefined when the file could not be read. */
+function databaseAt(mmdbPath: string): Reader<CountryResponse> | null | undefined {
+	try {
+		return openDatabase(mmdbPath);
+	} catch (error) {
+		// swallow:probe a file-system error (it has a code) says nothing of the bytes; any other says they are no database
+		if ((error as NodeJS.ErrnoException).code !== undefined) return undefined;
+		return null;
+	}
+}
+
+/**
+ * Whether the BYTES of a cached file are no database at all. A file that cannot be read
+ * (permissions, a volume away) is not judged: false.
+ */
+export function isUnreadableDatabase(mmdbPath: string): boolean {
+	return databaseAt(mmdbPath) === null;
 }
 
 /** True once a database has been loaded. */

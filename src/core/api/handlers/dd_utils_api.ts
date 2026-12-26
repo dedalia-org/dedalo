@@ -17,30 +17,38 @@ import {
 	seedRequestLangs,
 } from '../../resolve/request_lang.ts';
 import { currentNotification } from '../../resolve/server_state.ts';
+import type { SearchStatement } from '../../search/search_statement.ts';
 import { assertInstalledDataLang } from '../../section/record/save_component.ts';
 import { login } from '../../security/auth.ts';
 import type { Principal } from '../../security/permissions.ts';
 import { ddoIsAuthorized, getPermissions, resolvePrincipal } from '../../security/permissions.ts';
 import { getSession, setSessionLangs } from '../../security/session_store.ts';
 import { isLoopbackHost } from '../../security/ssrf_guard.ts';
+import { whileCallerWaits } from '../../tools/module.ts';
 import { DEDALO_DATA_VERSION, parseVersionString } from '../../update/version.ts';
-import { type ActionHandler, requirePrincipal } from '../handler_context.ts';
+import {
+	type ActionHandler,
+	type ApiRequestContext,
+	requirePrincipal,
+} from '../handler_context.ts';
 import type { ApiResult } from '../response.ts';
 
 /**
- * Human-readable SQL for the SQO dev console: substitute $N placeholders with
- * their param values. Iterate high→low so $1 never matches inside $10 (SEC:
- * display only — the executed query always uses the bound params, never this
- * string).
+ * Human-readable SQL for the SQO dev console: each $N placeholder of the TEMPLATE
+ * shown as its param's value. ONE pass over the template (the rule of
+ * ParamsCollector.substitute): a value is never read again, so a searched text that
+ * holds `$1` or `$&` is shown as typed and the output is linear in its input
+ * (RDA-584 — substituted in turn, values naming each other doubled it per param).
+ * SEC: display only — the executed query always uses the bound params, never this
+ * string. A placeholder with no param stays as it is.
  */
 export function resolveSqlForDisplay(sql: string, params: readonly unknown[]): string {
-	let resolved = sql;
-	for (let i = params.length; i >= 1; i--) {
-		const param = params[i - 1];
-		const literal = typeof param === 'number' ? String(param) : pgLiteral(String(param));
-		resolved = resolved.replaceAll(`$${i}`, literal);
-	}
-	return resolved;
+	return sql.replace(/\$(\d+)/g, (placeholder, position: string) => {
+		const index = Number(position) - 1;
+		if (!(index in params)) return placeholder;
+		const param = params[index];
+		return typeof param === 'number' ? String(param) : pgLiteral(String(param));
+	});
 }
 
 /**
@@ -186,14 +194,14 @@ const LOCK_ACQUIRE_ACTION = 'focus';
 async function gateLockTarget(
 	principal: Principal,
 	sectionTipo: string,
-	options: { section_id?: unknown; component_tipo?: string | null; action?: string },
+	options: { section_id: number | null; component_tipo?: string | null; action?: string },
 ): Promise<void> {
 	const allowed =
 		(await getPermissions(principal, sectionTipo, sectionTipo)) >= 1 &&
 		(await lockRecordInScope(
 			principal,
 			sectionTipo,
-			lockRecordId(options.section_id),
+			options.section_id,
 			options.action === LOCK_ACQUIRE_ACTION ? 'write' : 'read',
 		)) &&
 		(await lockComponentAllowed(principal, sectionTipo, options));
@@ -220,28 +228,72 @@ async function lockRecordInScope(
 	return principalCanAccessRecord(sectionTipo, sectionId, principal, intent);
 }
 
+/**
+ * The ONE validation of `options.component_tipo` (RDA-217), beside requireLockSectionTipo:
+ * absent / null / '' → null, no component named; present but not a STRING in the tipo
+ * grammar → request.invalid_tipo. An array holding a tipo used to count as "none named" at
+ * the gate and as that tipo in the lock table's bind.
+ */
+function lockComponentTipo(value: unknown, action: string): string | null {
+	if (value === undefined || value === null || value === '') return null;
+	if (typeof value !== 'string' || !isValidTipo(value)) {
+		throw new DedaloError('request.invalid_tipo', {
+			message: `${action}: options.component_tipo is not a valid tipo: ${JSON.stringify(value)?.slice(0, 80)}`,
+			coordinates: { where: `${action}.component_tipo` },
+		});
+	}
+	return value;
+}
+
 /** The named component: its read grant, and WRITE (>= 2) for the acquiring action. */
 async function lockComponentAllowed(
 	principal: Principal,
 	sectionTipo: string,
 	options: { component_tipo?: string | null; action?: string },
 ): Promise<boolean> {
-	const componentTipo = options.component_tipo;
-	if (typeof componentTipo !== 'string' || componentTipo === '') return true;
+	const componentTipo = options.component_tipo ?? null;
+	if (componentTipo === null) return true;
 	if (!(await ddoIsAuthorized(principal, sectionTipo, componentTipo))) return false;
 	if (options.action !== LOCK_ACQUIRE_ACTION) return true;
 	return (await getPermissions(principal, sectionTipo, componentTipo)) >= 2;
 }
 
 /**
+ * The rows of a search as stored, each through `redact`, on the request budget: weighed
+ * before they load (refused past it, nothing transferred), and again as they enter the
+ * answer (RDA-652 — the row count alone bounded this door).
+ */
+async function weighedStoredRows(
+	statement: SearchStatement,
+	redact: (row: Record<string, unknown>) => Promise<Record<string, unknown>>,
+): Promise<Record<string, unknown>[]> {
+	// lazy:cold the SQL console is an administrator's page
+	const { runSearch, searchResultBytes } = await import('../../search/search_statement.ts');
+	// lazy:cold the SQL console is an administrator's page
+	const { chargeHydration, hydrationBytesLeft, pushWeighed } = await import(
+		'../../resolve/emission_budget.ts'
+	);
+	if (hydrationBytesLeft() !== undefined) chargeHydration(await searchResultBytes(statement));
+	const rows: Record<string, unknown>[] = [];
+	for (const row of await runSearch<Record<string, unknown>>(statement)) {
+		pushWeighed(rows, await redact(row));
+	}
+	return rows;
+}
+
+/**
  * A lock's record id: absent → null (no record named — a section-level event);
- * present → a positive integer, or request.invalid_options. Never a free string
- * into the lock table's bind.
+ * present → a positive integer in its ONE spelling, or request.invalid_options.
+ * What it returns is what the gate judges AND what the lock is stored and polled
+ * under (RDA-627): the lock key is text, so '07' beside '7' was a second lock on
+ * the same record.
  */
 function lockRecordId(value: unknown): number | null {
 	if (value === undefined || value === null || value === '') return null;
 	const sectionId = Number(value);
-	if (!Number.isInteger(sectionId) || sectionId <= 0) {
+	const spelled =
+		typeof value === 'number' || (typeof value === 'string' && /^[1-9]\d*$/.test(value));
+	if (!spelled || !Number.isSafeInteger(sectionId) || sectionId <= 0) {
 		throw new DedaloError('request.invalid_options', {
 			publicMessage: 'options.section_id must be a positive integer',
 		});
@@ -281,10 +333,15 @@ async function joinedThumbnailUrl(
 	userId: number,
 	keyDir: string,
 	joined: { tmpName?: string; extension?: string },
+	context: ApiRequestContext,
 ): Promise<string | null> {
-	if (!joined.tmpName) return null;
+	const { tmpName } = joined;
+	if (!tmpName) return null;
 	const { createStagedThumbnail } = await import('../../media/ingest/staged_thumbnail.ts');
-	return createStagedThumbnail(userId, keyDir, joined.tmpName, joined.extension ?? null);
+	// Nobody to show it to once the client left: the preview gives its queue place back.
+	return whileCallerWaits(context, () =>
+		createStagedThumbnail(userId, keyDir, tmpName, joined.extension ?? null),
+	);
 }
 
 /**
@@ -360,7 +417,7 @@ export const utilsApiActions: Record<string, ActionHandler> = {
 		const options = (rqo.options ?? {}) as {
 			section_id?: unknown;
 			section_tipo?: unknown;
-			component_tipo?: string | null;
+			component_tipo?: unknown;
 			action?: string;
 		};
 		// Fail-closed (L4): section_tipo is required AND a tipo — validated before
@@ -371,14 +428,20 @@ export const utilsApiActions: Record<string, ActionHandler> = {
 			options.section_tipo,
 			'update_lock_components_state',
 		);
+		const componentTipo = lockComponentTipo(options.component_tipo, 'update_lock_components_state');
+		const sectionId = lockRecordId(options.section_id);
 		if (options.action !== OWN_LOCK_CLEANUP_ACTION) {
-			await gateLockTarget(principal, sectionTipo, options);
+			await gateLockTarget(principal, sectionTipo, {
+				section_id: sectionId,
+				component_tipo: componentTipo,
+				action: options.action,
+			});
 		}
 		const { updateLockComponentsState } = await import('../../section/locks.ts');
 		const outcome = await updateLockComponentsState({
-			section_id: options.section_id ?? null,
+			section_id: sectionId,
 			section_tipo: sectionTipo,
-			component_tipo: options.component_tipo ?? null,
+			component_tipo: componentTipo,
 			action: options.action ?? '',
 			user_id: principal.userId,
 			full_username: principal.userId < 0 ? 'Debug user' : (context.session?.username ?? ''),
@@ -405,17 +468,22 @@ export const utilsApiActions: Record<string, ActionHandler> = {
 		const options = (rqo.options ?? {}) as {
 			section_id?: unknown;
 			section_tipo?: unknown;
-			component_tipo?: string | null;
+			component_tipo?: unknown;
 		};
 		// Fail-closed (L4): section_tipo is required AND a tipo, and the read gate
 		// runs unconditionally — never skip it when the field is absent/falsy.
 		const sectionTipo = requireLockSectionTipo(options.section_tipo, 'get_lock_status');
-		await gateLockTarget(principal, sectionTipo, options);
+		const componentTipo = lockComponentTipo(options.component_tipo, 'get_lock_status');
+		const sectionId = lockRecordId(options.section_id);
+		await gateLockTarget(principal, sectionTipo, {
+			section_id: sectionId,
+			component_tipo: componentTipo,
+		});
 		const { getLockStatus } = await import('../../section/locks.ts');
 		const outcome = await getLockStatus({
-			section_id: options.section_id ?? null,
+			section_id: sectionId,
 			section_tipo: sectionTipo,
-			component_tipo: options.component_tipo ?? null,
+			component_tipo: componentTipo,
 			user_id: principal.userId,
 		});
 		// `in_use` / `full_username` are the keys the client's release poll reads;
@@ -467,7 +535,10 @@ export const utilsApiActions: Record<string, ActionHandler> = {
 		const { getUtilsProcessStatus } = await import('../process_status.ts');
 		// The principal authorizes the poll: a job that carries user data (a tool's
 		// background run) streams only to its owner — the ids are guessable.
-		return getUtilsProcessStatus(rqo, principal);
+		return getUtilsProcessStatus(rqo, principal, {
+			sessionToken: context.sessionToken,
+			clientSignal: context.clientSignal,
+		});
 	},
 	get_record_jobs: async (rqo, context) => {
 		// "What is running for THIS record?" — the question no surface could ask
@@ -592,6 +663,7 @@ export const utilsApiActions: Record<string, ActionHandler> = {
 			// Fail-closed: the same 404 shape a route miss answers (no existence leak).
 			throw new DedaloError('resource.not_found');
 		}
+		const { userId } = context.session;
 		const options = (rqo.options ?? {}) as {
 			file_data?: {
 				key_dir?: unknown;
@@ -619,7 +691,7 @@ export const utilsApiActions: Record<string, ActionHandler> = {
 				keyDir,
 				tmpName: String(fileData.tmp_name ?? ''),
 				totalChunks,
-				userId: context.session.userId,
+				userId,
 				// Untrusted: the receiver validates it against UPLOAD_ID_PATTERN and
 				// REFUSES a malformed one rather than sanitizing it. Absent (a client
 				// that does not echo it back yet) the join falls back to matching the
@@ -642,9 +714,8 @@ export const utilsApiActions: Record<string, ActionHandler> = {
 			// client's `thumbnail_url || url` fallback has nothing to draw and the
 			// row renders blank.
 			//
-			// Best effort, like the single-shot path: a thumbnail failure must
-			// never fail an upload whose bytes are already staged and verified.
-			const thumbnailUrl = await joinedThumbnailUrl(context.session.userId, keyDir, joined);
+			// Best effort: its failure never fails an upload already staged and verified.
+			const thumbnailUrl = await joinedThumbnailUrl(userId, keyDir, joined, context);
 			return {
 				status: 200,
 				body: ok(true, {
@@ -1034,10 +1105,8 @@ export const utilsApiActions: Record<string, ActionHandler> = {
 		// distinct returned ids, db_data = rows.
 		const principal = requirePrincipal(context);
 		if (!principal.isGlobalAdmin) {
-			// `perm.denied` is OPERATOR disclosure, so the sentence never reaches the
-			// wire — it is the named LOG line (and what the gate below reads).
+			// The sentence is the named LOG line: `perm.denied` sends its own.
 			throw new DedaloError('perm.denied', {
-				publicMessage: 'Only global admins can use the SQO test environment',
 				message: 'Only global admins can use the SQO test environment',
 				coordinates: { action: 'convert_search_object_to_sql_query' },
 			});
@@ -1046,7 +1115,8 @@ export const utilsApiActions: Record<string, ActionHandler> = {
 		try {
 			const { sanitizeClientSqo } = await import('../../concepts/sqo.ts');
 			const { buildSearchSql } = await import('../../search/sql_assembler.ts');
-			const { runSearch, searchStatementText } = await import('../../search/search_statement.ts');
+			// lazy:cold the SQL console is an administrator's page
+			const { searchStatementText } = await import('../../search/search_statement.ts');
 			const sqo = sanitizeClientSqo(untrusted);
 			const built = await buildSearchSql(sqo, { principal });
 			// The text is SHOWN (the console's answer); the statement RUNS through
@@ -1056,9 +1126,7 @@ export const utilsApiActions: Record<string, ActionHandler> = {
 			// D3 (W4 review #5): the console hands out the STORED row columns, so a
 			// secret slice (dd133's Argon2 hash) is redacted like every raw door's.
 			const { redactStoredColumns } = await import('../../security/secret_value.ts');
-			const rows = await Promise.all(
-				(await runSearch<Record<string, unknown>>(built)).map((row) => redactStoredColumns(row)),
-			);
+			const rows = await weighedStoredRows(built, redactStoredColumns);
 			const arSectionId = [
 				...new Set(
 					rows.map((row) => row.section_id).filter((id) => id !== undefined && id !== null),

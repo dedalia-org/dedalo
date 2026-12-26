@@ -11,7 +11,7 @@
  * (the same child can hold different positions under different parents).
  * The order and parent-link arrays of a whole child set are read in ONE
  * statement per section_tipo group and resolved in process by the shared
- * pairing rule (`ts_object/node_repository.ts` pickOrderValueForParent, the
+ * pairing rule (`concepts/parent_order.ts` pickOrderValueForParent, the
  * same rule the thesaurus tree uses — WC-2026-09-05-children-order-one-rule);
  * the result applies as a stable ascending sort, and children WITHOUT an order
  * value sink last.
@@ -42,7 +42,9 @@
  * read on very large nodes.
  */
 
+import { chargeRequestBudget } from '../api/request_budget.ts';
 import { isValidTipo } from '../concepts/ontology.ts';
+import { pickOrderValueForParent } from '../concepts/parent_order.ts';
 import { int4RowIds } from '../concepts/section_id.ts';
 import { assertMatrixTable } from '../db/matrix.ts';
 import { sql } from '../db/postgres.ts';
@@ -69,7 +71,6 @@ import {
 	type RelatedLocatorFilter,
 } from '../search/search_related.ts';
 import { requireRelationIndex } from '../search/search_store.ts';
-import { pickOrderValueForParent } from '../ts_object/node_repository.ts';
 import { fetchSubtreeEdges, type WalkEdge, type WalkSectionPlan } from './descendant_walk.ts';
 
 /** PHP DEDALO_RELATION_TYPE_PARENT_TIPO — the upward hierarchy link type. */
@@ -161,20 +162,7 @@ export async function resolveParentLinkIdKey(
 	parentSectionTipo: string,
 	parentSectionId: number,
 ): Promise<number> {
-	const parentRelationTipo = await getParentTipo(childSectionTipo);
-	if (parentRelationTipo === null) return 0;
-	const table = await getMatrixTableFromTipo(childSectionTipo);
-	if (table === null) return 0;
-	const record = await memoizedReadMatrixRecord(table, childSectionTipo, Number(childSectionId));
-	// KEPT UNION: this is the RAW stored jsonb of the child's parent-link
-	// component — an unswept row still holds the legacy string form (and, on
-	// external tipos, a non-convertible remote id). Read tolerance only; the
-	// value is compared numerically below, never re-persisted from here.
-	const data =
-		((record?.columns.relation as Record<string, unknown[]> | null)?.[parentRelationTipo] as
-			| { id?: number | string; section_tipo?: string; section_id?: number | string }[]
-			| undefined) ?? [];
-	for (const locator of data) {
+	for (const locator of await storedParentLinks(childSectionTipo, childSectionId)) {
 		if (
 			locator !== null &&
 			typeof locator === 'object' &&
@@ -186,6 +174,27 @@ export async function resolveParentLinkIdKey(
 		}
 	}
 	return 0;
+}
+
+/**
+ * The child's stored parent links, raw: an unswept row still holds the legacy string
+ * form (and, on external tipos, a non-convertible remote id). Read tolerance only — an
+ * id is compared numerically, never re-persisted from here.
+ */
+export async function storedParentLinks(
+	childSectionTipo: string,
+	childSectionId: number | string,
+): Promise<Record<string, unknown>[]> {
+	const parentRelationTipo = await getParentTipo(childSectionTipo);
+	if (parentRelationTipo === null) return [];
+	const table = await getMatrixTableFromTipo(childSectionTipo);
+	if (table === null) return [];
+	const record = await memoizedReadMatrixRecord(table, childSectionTipo, Number(childSectionId), [
+		'relation',
+	]);
+	return storedItems(
+		(record?.columns.relation as Record<string, unknown> | null)?.[parentRelationTipo],
+	);
 }
 
 /** The unordered direct-children hits of one parent record. */
@@ -222,7 +231,7 @@ async function findChildHits(
  * per-parent value is then resolved IN PROCESS by the shared rule.
  *
  * ONE RULE, NOT TWO. The pairing chain is
- * pickOrderValueForParent (`ts_object/node_repository.ts`) — the same function
+ * pickOrderValueForParent (`concepts/parent_order.ts`) — the same function
  * `fetchNodeInfo` uses. It keeps
  * the POSITIONAL fallback this engine documented (v6 reads the order
  * positionally, `component_relation_children::get_children :471-486`, and its
@@ -376,12 +385,13 @@ function numericOrder(value: unknown): number | null {
 	return Number.isFinite(order) ? order : null;
 }
 
-async function orderChildHits<T extends SiblingHit>(
-	hits: readonly T[],
+/** Each child's order value under ONE parent (orderKey → value), by the shared picker. */
+async function childOrderValues(
+	hits: readonly SiblingHit[],
 	sectionId: number,
 	sectionTipo: string,
 	orderComponentTipo: string,
-): Promise<T[]> {
+): Promise<Map<string, number>> {
 	// A child set can SPAN SECTIONS (a virtual section's children, a portal of
 	// mixed tipos), and each section has its own table and its own parent
 	// component — so the batch is per section_tipo group.
@@ -411,7 +421,56 @@ async function orderChildHits<T extends SiblingHit>(
 			orderByKey.set(orderKey(childSectionTipo, Math.trunc(Number(row.section_id))), order);
 		}
 	}
-	return orderSiblings(hits, orderByKey);
+	return orderByKey;
+}
+
+/** Children one E2 work unit covers: a child's address, order value and parent links. */
+const CHILDREN_PER_UNIT = 64;
+
+/**
+ * Charge a child set to the request before its order is read (RDA-168). A page needs the
+ * whole set's order, so the SET is the work, whatever the page shows of it: a list of
+ * rows with a children column paid for every child of every row and charged the few cells.
+ */
+function chargeChildSet(hits: readonly SiblingHit[]): void {
+	chargeRequestBudget(Math.ceil(hits.length / CHILDREN_PER_UNIT), 'children.sibling_set');
+}
+
+async function orderChildHits<T extends SiblingHit>(
+	hits: readonly T[],
+	sectionId: number,
+	sectionTipo: string,
+	orderComponentTipo: string,
+): Promise<T[]> {
+	return orderSiblings(
+		hits,
+		await childOrderValues(hits, sectionId, sectionTipo, orderComponentTipo),
+	);
+}
+
+/**
+ * The order value a child ADDED under a parent takes: one past the highest slot ANY of
+ * its children holds — a non-descriptor or a hidden one included — and never below their
+ * count + 1, so it also follows children without a value of their own. A count alone
+ * repeated a slot after a delete, or beside a non-descriptor (RDA-167): the state
+ * save_order must refuse to a scoped editor. `child` itself is not its own sibling.
+ * Read under the parent's node lock.
+ */
+export async function nextChildOrder(
+	sectionId: number,
+	sectionTipo: string,
+	child: SiblingHit,
+): Promise<number> {
+	const hits = (await childAddresses(sectionId, sectionTipo)).filter(
+		(hit) => hit.section_tipo !== child.section_tipo || hit.section_id !== child.section_id,
+	);
+	const orderTipo = await getComponentOrderTipo(sectionTipo);
+	let highest = hits.length;
+	if (orderTipo !== null) {
+		const values = await childOrderValues(hits, sectionId, sectionTipo, orderTipo);
+		for (const value of values.values()) highest = Math.max(highest, Math.floor(value));
+	}
+	return highest + 1;
 }
 
 /**
@@ -433,6 +492,7 @@ export async function getChildren(
 
 	let hits = await findChildHits(sectionId, sectionTipo, parentTipo);
 	if (hits.length === 0) return [];
+	chargeChildSet(hits);
 
 	const sectionMap = await getSectionMap(sectionTipo);
 	const orderComponentTipo = (sectionMap?.thesaurus as { order?: string } | undefined)?.order;
@@ -583,6 +643,7 @@ export async function getChildrenOfType(
 		})
 	).map((hit) => ({ section_tipo: hit.section_tipo, section_id: hit.section_id }));
 	if (hits.length === 0) return [];
+	chargeChildSet(hits);
 
 	const orderComponentTipo = (sectionMap?.thesaurus as { order?: string } | undefined)?.order;
 	hits =
@@ -1230,3 +1291,6 @@ export async function getChildrenRecursiveUnderNodeCap(
 		maxNodes,
 	);
 }
+
+/** Reached by the gates only. */
+export const __test = { CHILDREN_PER_UNIT };

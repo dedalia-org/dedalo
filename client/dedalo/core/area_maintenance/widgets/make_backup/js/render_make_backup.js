@@ -8,7 +8,12 @@
 	import {ui} from '../../../../common/js/ui.js'
 	import {data_manager} from '../../../../common/js/data_manager.js'
 	import {update_process_status} from '../../../../common/js/common.js'
-	import {response_data} from '../../../../common/js/api_error.js'
+	import {request_failed, response_data} from '../../../../common/js/api_error.js'
+	import {event_manager} from '../../../../common/js/event_manager.js'
+	import {render_scope_of} from '../../../../common/js/lifecycle.js'
+	import {may_run, root_only_note} from '../../../js/door_capability.js'
+	import {publish_action_done} from '../../../js/maintenance_events.js'
+	import {render_run_failure} from '../../../js/move_transform.js'
 
 
 
@@ -139,7 +144,9 @@ const handle_submit = async (body_response, target_lock, api_call) => {
 		const api_response = await api_call();
 
 		// response_node pre JSON response
-		if (api_response) {
+		if (request_failed(api_response)) {
+			body_response.appendChild( render_run_failure(api_response.error) )
+		}else if (api_response) {
 			ui.create_dom_element({
 				element_type	: 'pre',
 				class_name		: 'response_node',
@@ -195,7 +202,8 @@ const handle_submit = async (body_response, target_lock, api_call) => {
 *                                       `init_form()`.
 *   - `self.make_mysql_backup` {Function} Async method for MySQL backup.
 * @returns {Promise<HTMLElement>} The assembled `<div>` content node, with
-*   `content_data.button_submit` set as a convenience reference to the submit
+*   `content_data.button_submit` (absent when the user may not run it) set as a
+*   convenience reference to the submit
 *   button element.
 */
 const get_content_data = async function(self) {
@@ -257,11 +265,14 @@ const get_content_data = async function(self) {
 			docs_link.rel		= 'noopener noreferrer'
 		}
 
+	// the backup is the superuser's (server capability): the files list stays, the control does not
+		const may_backup = may_run(value, 'make_psql_backup')
+
 	// info text
 		// built as nodes: the server paths are text, never spliced into markup
 		const info = ui.create_dom_element({
 			element_type	: 'div',
-			text_content	: 'Force to make a full backup now like:',
+			text_content	: may_backup ? 'Force to make a full backup now like:' : 'Backup files are stored like:',
 			class_name		: 'info_text',
 			parent			: content_data
 		})
@@ -287,7 +298,7 @@ const get_content_data = async function(self) {
 		// previous session or page reload. Re-attach the SSE stream if found,
 		// so the user sees live progress without pressing the button again.
 		const check_process_data = () => {
-			data_manager.get_local_db_data(
+			data_manager.peek_local_db_data(
 				'process_make_backup',
 				'status'
 			)
@@ -297,7 +308,9 @@ const get_content_data = async function(self) {
 						'process_make_backup',
 						local_data.value.pid,
 						local_data.value.pfile,
-						body_response
+						body_response,
+						1000,
+						() => publish_action_done(body_response)
 					)
 				}
 			})
@@ -314,7 +327,7 @@ const get_content_data = async function(self) {
 			e.stopPropagation()
 
 			// prevent multiple calls
-			const local_db_data = await data_manager.get_local_db_data(
+			const local_db_data = await data_manager.peek_local_db_data(
 				'process_make_backup',
 				'status'
 			)
@@ -333,6 +346,12 @@ const get_content_data = async function(self) {
 			// call API to fire process and get PID
 			const api_response = await self.make_backup()
 
+			// refused: the server's sentence says what to fix (the folder, pg_dump…)
+			if (request_failed(api_response)) {
+				body_response.replaceChildren(render_run_failure(api_response.error))
+				return
+			}
+
 			if (!api_response || !response_data(api_response)) {
 				ui.create_dom_element({
 					element_type	: 'div',
@@ -350,25 +369,29 @@ const get_content_data = async function(self) {
 				'process_make_backup',
 				api_response.pid,
 				api_response.pfile,
-				body_response
+				body_response,
+				1000,
+				() => publish_action_done(body_response)
 			)
 		}//end fn_submit
 
 	// button submit (make backup)
-		const button_submit = ui.create_dom_element({
-			element_type	: 'button',
-			class_name		: 'light button_submit',
-			inner_html		: self.name,
-			parent			: content_data
-		})
-		content_data.button_submit = button_submit
-		button_submit.addEventListener('click', fn_submit)
+		if (!root_only_note(value, 'make_psql_backup', content_data)) {
+			const button_submit = ui.create_dom_element({
+				element_type	: 'button',
+				class_name		: 'light button_submit',
+				inner_html		: self.name,
+				parent			: content_data
+			})
+			content_data.button_submit = button_submit
+			button_submit.addEventListener('click', fn_submit)
+		}
 
 	// add at end body_response
 		content_data.appendChild(body_response)
 
 	// backup_files
-		const backup_files_container = render_psql_backup_files(self)
+		const backup_files_container = render_backup_files(self, 'psql', 'backup_files_list')
 		content_data.appendChild(backup_files_container)
 
 	// form backup MySQL DDBB
@@ -406,7 +429,7 @@ const get_content_data = async function(self) {
 			content_data.appendChild(mysql_body_response)
 
 			// mysql_backup_files
-			const backup_files_container = render_mysql_backup_files(self)
+			const backup_files_container = render_backup_files(self, 'mysql', 'mysql_backup_files_list')
 			content_data.appendChild(backup_files_container)
 		}
 
@@ -447,8 +470,8 @@ const refresh_files_list = async (self, type, container) => {
 
 
 /**
-* RENDER_PSQL_BACKUP_FILES
-* Renders the collapsible PostgreSQL backup-files panel.
+* RENDER_BACKUP_FILES
+* Renders the collapsible backup-files panel of one engine.
 *
 * Structure:
 *   <div class="backup_files_container">
@@ -457,22 +480,24 @@ const refresh_files_list = async (self, type, container) => {
 *   </div>
 *
 * Toggle behaviour:
-* - Each click toggles the `hide` CSS class on `backup_files_list`.
+* - Each click toggles the `hide` CSS class on the list.
 * - When the list becomes visible, `refresh_files_list` is called once
-*   immediately, then a 2-second `setInterval` keeps it current.
-* - When collapsed (or when the parent widget body becomes hidden), any
-*   running interval is cleared, and the toggle button is programmatically
-*   clicked to ensure the interval is not re-entered.
+*   immediately, then a 2-second interval keeps it current.
+* - Collapsing the list, or hiding the widget body, ends the interval. It belongs
+*   to the render scope, so a re-render or the destroy of the widget (the map view
+*   leaving the tool) ends it too.
 *
 * File list JSON shape (one element per file):
 * `[{ "name": "2024-04-02_223514.…custom.backup", "size": "5.34 GB" }]`
 *
 * @param {Object} self - Widget instance (`make_backup`) passed through to
 *   `refresh_files_list`.
+* @param {string} type - `'psql'` or `'mysql'`
+* @param {string} list_class - CSS class of the inner `<pre>`
 * @returns {HTMLElement} `backup_files_container` — ready to append to the
 *   widget's content node.
 */
-const render_psql_backup_files = function(self) {
+const render_backup_files = function(self, type, list_class) {
 
 	// container
 	const backup_files_container = ui.create_dom_element({
@@ -480,7 +505,8 @@ const render_psql_backup_files = function(self) {
 		class_name		: 'backup_files_container'
 	})
 
-	let interval = null
+	// ends the running interval
+	let stop_polling = null
 
 	// button backup_toggle_button
 	const backup_toggle_button = ui.create_dom_element({
@@ -494,25 +520,24 @@ const render_psql_backup_files = function(self) {
 		// toggle backup_files_list visibility
 		backup_files_list.classList.toggle('hide')
 		// clean previous intervals
-		if (interval) {
-			clearInterval(interval);
-		}
+		stop_polling?.()
+		stop_polling = null
 		// if hiding, return
 		if (backup_files_list.classList.contains('hide')) {
 			return
 		}
 		// call API and refresh the list
-		refresh_files_list(self, 'psql', backup_files_list)
+		refresh_files_list(self, type, backup_files_list)
 		// activate interval to refresh after 2 sec
-		interval = setInterval(()=>{
+		stop_polling = render_scope_of(self, event_manager).interval(()=>{
 			// check if widget body is hidden, if true, clear interval
-			const widget_body = self.node.parentNode
+			const widget_body = self.node?.parentNode
 			if (widget_body && widget_body.classList.contains('hide')) {
 				// fire click_handler event to hide the list and stop interval
 				backup_toggle_button.click()
 				return
 			}
-			refresh_files_list(self, 'psql', backup_files_list)
+			refresh_files_list(self, type, backup_files_list)
 		}, 2000);
 	}
 	backup_toggle_button.addEventListener('click', click_handler)
@@ -521,91 +546,13 @@ const render_psql_backup_files = function(self) {
 	// [{ "name": "2024-04-02_223514.dedalo6_development.postgresql_-1_forced_dbv6-1-4.custom.backup", "size": "5.34 GB"}]
 	const backup_files_list = ui.create_dom_element({
 		element_type	: 'pre',
-		class_name		: 'backup_files_list hide',
+		class_name		: list_class + ' hide',
 		parent			: backup_files_container
 	})
 
 
 	return backup_files_container
-}//end render_psql_backup_files
-
-
-
-/**
-* RENDER_MYSQL_BACKUP_FILES
-* Renders the collapsible MySQL backup-files panel.
-*
-* Identical in structure and toggle behaviour to `render_psql_backup_files`,
-* but passes `type='mysql'` to `refresh_files_list` and uses the CSS class
-* `mysql_backup_files_list` on the inner `<pre>` to allow independent styling.
-*
-* Only rendered when `self.value.mysql_db` contains at least one entry
-* (see `get_content_data`).
-*
-* File list JSON shape (one element per file):
-* `[{ "name": "2024-04-02_223514.…custom.backup", "size": "5.34 GB" }]`
-*
-* @param {Object} self - Widget instance (`make_backup`) passed through to
-*   `refresh_files_list`.
-* @returns {HTMLElement} `backup_files_container` — ready to append to the
-*   widget's content node.
-*/
-const render_mysql_backup_files = function(self) {
-
-	// container
-	const backup_files_container = ui.create_dom_element({
-		element_type	: 'div',
-		class_name		: 'backup_files_container'
-	})
-
-	let interval = null
-
-	// button toggle
-	const mysql_backup_toggle = ui.create_dom_element({
-		element_type	: 'div',
-		inner_html		: get_label.show_last_files || 'Show last files',
-		class_name		: 'backup_toggle_button unselectable',
-		parent			: backup_files_container
-	})
-	const click_handler = async (e) => {
-		e.stopPropagation()
-		// toggle backup_files_list visibility
-		mysql_backup_files_list.classList.toggle('hide')
-		// clean previous intervals
-		if (interval) {
-			clearInterval(interval);
-		}
-		// if hiding, return
-		if (mysql_backup_files_list.classList.contains('hide')) {
-			return
-		}
-		// call API and refresh the list
-		refresh_files_list(self, 'mysql', mysql_backup_files_list)
-		// activate interval to refresh after 2 sec
-		interval = setInterval(()=> {
-			// check if widget body is hidden, if true, clear interval
-			const widget_body = self.node.parentNode
-			if (widget_body && widget_body.classList.contains('hide')) {
-				// fire click_handler event to hide the list and stop interval
-				mysql_backup_toggle.click()
-				return
-			}
-			refresh_files_list(self, 'mysql', mysql_backup_files_list)
-		}, 2000);
-	}
-	mysql_backup_toggle.addEventListener('click', click_handler)
-
-	// files list container (JSON array of objects) as
-	// [{ "name": "2024-04-02_223514.dedalo6_development.postgresql_-1_forced_dbv6-1-4.custom.backup", "size": "5.34 GB"}]
-	const mysql_backup_files_list = ui.create_dom_element({
-		element_type	: 'pre',
-		class_name		: 'mysql_backup_files_list hide',
-		parent			: backup_files_container
-	})
-
-
-	return backup_files_container
-}//end render_mysql_backup_files
+}//end render_backup_files
 
 
 

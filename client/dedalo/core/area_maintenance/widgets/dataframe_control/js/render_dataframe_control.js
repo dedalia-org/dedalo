@@ -7,8 +7,8 @@
 // imports
 	import {ui} from '../../../../common/js/ui.js'
 	import {request_failed, response_data, response_extension} from '../../../../common/js/api_error.js'
-	import {handle_api_error} from '../../../../common/js/error_dispatch.js'
-	import {error_text} from '../../../../common/js/render_api_error.js'
+	import {error_lines, report_issue_text} from '../../../../common/js/render_api_error.js'
+	import {append_text_lines} from '../../../../common/js/utils/index.js'
 
 
 
@@ -230,14 +230,9 @@ const render_response = function(self, container, api_response) {
 	// failed / refused scan: never a report
 	if (request_failed(api_response) || !result || typeof result!=='object') {
 		self.error = request_failed(api_response)
-			? error_text(api_response.error)
+			? error_lines(api_response.error).join('. ')
 			: (response_extension(api_response, 'msg') || 'the server returned no report')
 		render_error(container, self.error)
-		if (request_failed(api_response)) {
-			// ONE error model: policy + renderer decide the surface (relogin, toast, …)
-			handle_api_error(api_response.error, {wrapper: container})
-				.catch((error) => console.error('dataframe_control error dispatch failed', error))
-		}
 		return
 	}
 
@@ -318,10 +313,11 @@ const render_error = function(container, message) {
 * it as the first line — the server sends a human-readable outcome string
 * (e.g. "OK. Integrity scan done. Orphans found: 3").
 *
-* Renders two sections:
+* Renders:
 *   1. A fixed set of metric lines (scanned, frames_checked, orphans, legacy,
 *      orphans_fixed). Missing values display as '-'.
-*   2. An optional <pre class="orphan_items"> block listing orphan locator strings
+*   2. The report's `errors` (server ReportIssue entries), when it has any.
+*   3. An optional <pre class="orphan_items"> block listing orphan locator strings
 *      when the report contains any (the server caps this list to avoid huge payloads).
 *
 * (!) All user-facing text is set via `textContent`, never `innerHTML`, to prevent
@@ -373,6 +369,20 @@ const render_report = function(container, report, msg=null) {
 			parent			: container
 		})
 		node.textContent = line
+	}
+
+	// what FAILED (a row not repaired): one line each, with the request id of its log
+	// line. The report's plain strings are the coverage cuts, listed below as NOT EXAMINED
+	const errors = (report.errors || []).filter((entry) => entry!==null && typeof entry==='object')
+	if (errors.length > 0) {
+		append_text_lines(
+			ui.create_dom_element({
+				element_type	: 'div',
+				class_name		: 'dd_note state_danger report_errors',
+				parent			: container
+			}),
+			errors.map(report_issue_text)
+		)
 	}
 
 	// what was NOT examined, and why — each line already carries table + reason

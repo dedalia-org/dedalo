@@ -36,17 +36,17 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { hasDrifted, parseStamp } from '../src/provision/hash';
 import {
-  LIMIT_ENV,
-  MODES,
-  SECRET_KEY_PATTERN,
   derive,
-  isWritablePath,
-  readWritePaths,
   type InstanceLayout,
   type InstanceManifest,
+  isWritablePath,
+  LIMIT_ENV,
+  MODES,
+  readWritePaths,
+  SECRET_KEY_PATTERN,
 } from '../src/provision/layout';
-import { hasDrifted, parseStamp } from '../src/provision/hash';
 import { envRenderer } from '../src/provision/render/env';
 
 /* ────────────────────────────────────────────────────────────────────────────────────
@@ -77,6 +77,7 @@ function baseManifest(overrides: Partial<InstanceManifest> = {}): InstanceManife
     web: { server: 'nginx', group: 'www-data' },
     publication_api: {
       url: 'http://127.0.0.1:3100/publication/server_api/v2',
+      public_url: 'https://data.example.org/publication/server_api/v2',
       key_path: '/etc/dedalo_sites/instances/gate/secrets/PUBLICATION_API_KEY',
     },
     agent: { driver: 'claude_code', bins: { claude_code: '/usr/local/bin/claude' } },

@@ -670,7 +670,7 @@ describe.if(DB_READY)(
 			// The compiled zzdif plan, its portal field turned into a
 			// get_diffusion_iconography field the way prepareFields recovers one:
 			// the compiler's hop-fn warning + the field node's fn ddo options
-			// (scenes = the linked records, inner relation = their dd64 flag
+			// (scenes = the linked records, the step below the portal = their dd64 flag
 			// component, so each scene's "term" is the yes/no list term).
 			const portalField = (
 				plan.sections.find((section) => section.sectionTipo === ZZDIF_SECTION)?.fields ?? []
@@ -691,14 +691,16 @@ describe.if(DB_READY)(
 				})),
 				warnings: [...plan.warnings, `relation-hop-fn:get_diffusion_iconography@${field.id}`],
 			};
-			const iconDdo = { fn: 'get_diffusion_iconography', inner_relation: ZZDIF_LINKED_PUBLICATION };
+			const portalDdo = { fn: 'get_diffusion_iconography', tipo: ZZDIF_PORTAL };
+			const innerDdo = { tipo: ZZDIF_LINKED_PUBLICATION, parent: ZZDIF_PORTAL };
+			const iconProcess: { ddo_map: Record<string, unknown>[] } = {
+				ddo_map: [portalDdo, innerDdo],
+			};
 			const fnNode = {
 				tipo: field.id,
 				model: 'diffusion_field',
 				properties: {
-					process: {
-						ddo_map: [iconDdo],
-					},
+					process: iconProcess,
 				},
 			};
 			const iconTree: VirtualDiffusionTree = {
@@ -712,8 +714,11 @@ describe.if(DB_READY)(
 					resolveAlias: (tipo: string) => tree.index.resolveAlias(tipo),
 				},
 			};
+			// What the last run said besides its cells: the field errors, the held-back rows.
+			const report = { errors: [] as string[], held: 0, rows: 0 };
 			const cellsOf = async (principal: Principal) => {
 				const values: string[] = [];
+				Object.assign(report, { errors: [], held: 0, rows: 0 });
 				for await (const batch of resolvePublication(iconPlan, {
 					sectionTipo: ZZDIF_SECTION,
 					runStartedAt: 1_751_700_000,
@@ -727,6 +732,9 @@ describe.if(DB_READY)(
 						],
 					},
 				})) {
+					report.errors.push(...batch.errors.map((error) => error.message));
+					report.held += (batch.skipped ?? []).length;
+					report.rows += batch.rows.length;
 					for (const row of batch.rows) {
 						if (Number(row.sectionId) !== ZZDIF_PUBLISHABLE_ID) continue;
 						const value = row.columns[field.columnName];
@@ -771,13 +779,13 @@ describe.if(DB_READY)(
 					 WHERE section_tipo = $1 AND section_id = ANY($2::int[])`,
 					[ZZDIF_LINKED_SECTION, [...ZZDIF_LINKED_IDS], `{${ICON_TERMS}}`, encodeForJsonb(terms)],
 				);
-				iconDdo.inner_relation = ICON_TERMS;
+				innerDdo.tipo = ICON_TERMS;
 				await addGrants([{ id: GRANT_LINKED, tipo: ZZDIF_LINKED_SECTION }, ...grants]);
 				try {
 					return await body();
 				} finally {
 					await revokeGrants([GRANT_LINKED, ...grants.map((entry) => entry.id)]);
-					iconDdo.inner_relation = ZZDIF_LINKED_PUBLICATION;
+					innerDdo.tipo = ZZDIF_LINKED_PUBLICATION;
 					await sql.unsafe(
 						`UPDATE "${TABLE}" SET relation = relation - $3::text
 						 WHERE section_tipo = $1 AND section_id = ANY($2::int[])`,
@@ -878,6 +886,120 @@ describe.if(DB_READY)(
 				`the ungranted implicit child leaked ${implicit.scoped.value.join(' | ')}`,
 			).toBe(false);
 			expect(implicit.scoped.refusals.some((line) => line.includes(R_HIDDEN))).toBe(false);
+
+			// (e) THE PUBLICATION STATE (RDA-117) — for every principal, the admin
+			// included: a scene, then a term, whose record is flagged NOT public lends
+			// the owner's column nothing.
+			const flagsBefore = new Map<number, number>();
+			for (const id of ZZDIF_LINKED_IDS) {
+				flagsBefore.set(id, (await matrixFlag(ZZDIF_LINKED_SECTION, id)) === 'publish' ? YES : NO);
+			}
+			const withFlags = async <T>(value: (id: number) => number, body: () => Promise<T>) => {
+				try {
+					for (const id of ZZDIF_LINKED_IDS) await setFlag(ZZDIF_LINKED_SECTION, id, value(id));
+					return await body();
+				} finally {
+					for (const [id, flag] of flagsBefore) await setFlag(ZZDIF_LINKED_SECTION, id, flag);
+				}
+			};
+			const scenes = (sceneFlag: number) =>
+				withFlags(
+					() => sceneFlag,
+					() => withTerms([termOf(R_TERM, 1)], [], () => cellsOf(ADMIN)),
+				);
+			expect((await scenes(YES)).join('')).toContain(TERM_LABEL);
+			expect(await scenes(NO), 'an unpublished scene lent its terms').toEqual([]);
+
+			// The term is one of the linked records itself: the FIRST linked record is
+			// the published scene, the LAST the term under test.
+			const [sceneId, termId] = [ZZDIF_LINKED_IDS[0], ZZDIF_LINKED_IDS.at(-1)] as number[];
+			expect(sceneId).not.toBe(termId);
+			const termed = (termFlag: number) =>
+				withFlags(
+					(id) => (id === termId ? termFlag : YES),
+					() =>
+						withTerms([termOf(R_TERM, 1), termOf(ZZDIF_LINKED_SECTION, termId)], [], () =>
+							cellsOf(ADMIN),
+						),
+				);
+			const slots = (cells: string[]) => cells.join('|').split(/\s*[|,]\s*/);
+			const publishedTerm = slots(await termed(YES));
+			const unpublishedTerm = slots(await termed(NO));
+			expect(publishedTerm.some((slot) => slot !== TERM_LABEL)).toBe(true);
+			expect(unpublishedTerm.length).toBeGreaterThan(0);
+			expect(
+				unpublishedTerm.every((slot) => slot === TERM_LABEL),
+				`an unpublished term lent its label: ${unpublishedTerm.join(' | ')}`,
+			).toBe(true);
+
+			// (f) THE MISCONFIGURED ddo_map (RDA-118): no step below the portal (the
+			// inherited default is no component of these scenes), a foreign component, or
+			// two components. A FIELD error names the section and the remedy, on every run; the
+			// record still PUBLISHES with that field empty (coordinator ruling 2026-12-23:
+			// one wrong ddo never withholds the record).
+			try {
+				for (const inner of [
+					[],
+					[{ tipo: R_TERM_NAME, parent: ZZDIF_PORTAL }],
+					[innerDdo, { tipo: R_TERM_NAME, parent: ZZDIF_PORTAL }],
+				]) {
+					iconProcess.ddo_map = [portalDdo, ...inner];
+					expect((await cellsOf(ADMIN)).filter((cell) => cell !== null)).toEqual([]);
+					expect(report.errors.join('\n')).toContain('one component below the portal');
+					expect(report.errors.join('\n')).toContain('published with this field EMPTY');
+					expect(report.errors.join('\n')).toContain(ZZDIF_LINKED_SECTION);
+					expect(report.held).toBe(0);
+					expect(report.rows).toBeGreaterThan(0);
+				}
+			} finally {
+				iconProcess.ddo_map = [portalDdo, innerDdo];
+			}
+			// …and a right component that merely holds no terms is an honest empty: the row publishes.
+			expect((await cellsOf(ADMIN)).length).toBeGreaterThan(0);
+			expect(report).toMatchObject({ errors: [], held: 0 });
+
+			// (g) A LINKED RECORD OF ANOTHER SECTION (RDA-812): the ddo_map is right for one linked
+			// section, so the other's record adds nothing and is said in the log. It threw: the
+			// valid scenes' terms were lost and the published value overwritten with NULL.
+			const alone = await cellsOf(ADMIN);
+			const relationOf = async (): Promise<unknown> =>
+				(
+					(await sql.unsafe(
+						`SELECT relation->$3 AS links FROM "${TABLE}" WHERE section_tipo = $1 AND section_id = $2`,
+						[ZZDIF_SECTION, ZZDIF_PUBLISHABLE_ID, ZZDIF_PORTAL],
+					)) as { links: unknown }[]
+				)[0]?.links;
+			const setLinks = (links: unknown) =>
+				sql.unsafe(
+					`UPDATE "${TABLE}" SET relation = jsonb_set(relation, $3::text[], $4::text::jsonb)
+					 WHERE section_tipo = $1 AND section_id = $2`,
+					[ZZDIF_SECTION, ZZDIF_PUBLISHABLE_ID, `{${ZZDIF_PORTAL}}`, encodeForJsonb(links)],
+				);
+			const links = (await relationOf()) as unknown[];
+			const said: string[] = [];
+			const quiet = console.warn;
+			console.warn = (...args: unknown[]) => void said.push(args.map(String).join(' '));
+			try {
+				await setLinks([
+					{
+						id: 99,
+						type: 'dd151',
+						section_tipo: R_TERM,
+						section_id: 1,
+						from_component_tipo: ZZDIF_PORTAL,
+					},
+					...links,
+				]);
+				const mixed = await cellsOf(ADMIN);
+				expect(said.filter((line) => line.includes(`'${R_TERM}' has no component`))).toHaveLength(
+					1,
+				);
+				expect(mixed).toEqual(alone);
+				expect(report).toMatchObject({ errors: [], held: 0 });
+			} finally {
+				console.warn = quiet;
+				await setLinks(links);
+			}
 		}, 120_000);
 
 		test('LAW 6 — the production wiring of the ANCESTOR chain and the iri LABEL FRAME: a reached record the caller cannot read lends the row nothing', async () => {

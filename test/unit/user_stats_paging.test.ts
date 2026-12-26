@@ -25,10 +25,10 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { activityToday } from '../../src/core/area_maintenance/activity_clock.ts';
 import {
 	aggregateActivity,
 	deleteUserActivityStats,
-	statsToday,
 	updateUserActivityStats,
 } from '../../src/core/area_maintenance/user_stats.ts';
 import { sql } from '../../src/core/db/postgres.ts';
@@ -393,8 +393,8 @@ describe('aggregateActivity paging (the page size is a knob, not a semantic)', (
 		expect(stale.value).toEqual([]);
 
 		// Now make the newest saved day YESTERDAY, on the function's own clock
-		// (statsToday: the configured timezone, not this process's).
-		const yesterday = new Date(`${statsToday()}T00:00:00Z`);
+		// (activityToday: the database session's, not this process's).
+		const yesterday = new Date(`${await activityToday()}T00:00:00Z`);
 		yesterday.setUTCDate(yesterday.getUTCDate() - 1);
 		// Direct SQL: saveUserActivity would stamp today's aggregate, and the row
 		// only has to be the newest by id (which is what the guard's probe reads).

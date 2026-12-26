@@ -13,12 +13,13 @@
  * schema at run time regardless.
  */
 
-import { symlink, rm } from 'node:fs/promises';
+import { rm, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
-import { writeFileShared } from '../util/shared_tree';
-import { confinedPath } from '../util/paths';
 import { config } from '../config';
 import type { SiteManifest } from '../sites/manifest';
+import { sitesPublicApiUrl } from '../sites/public_api';
+import { confinedPath } from '../util/paths';
+import { writeFileShared } from '../util/shared_tree';
 
 const SCHEMA_FETCH_TIMEOUT_MS = 8000;
 
@@ -84,7 +85,7 @@ async function fetchSchemaSummary(): Promise<string> {
 }
 
 function schemaUnavailableNote(): string {
-  return `(Schema could not be fetched at scaffold time. Query it live: ${config.PUBLICATION_API_URL}/databases and the MCP \`get_schema\` tool.)`;
+  return `(Schema could not be fetched at scaffold time. Query it live: ${sitesPublicApiUrl()}/databases and the MCP \`get_schema\` tool.)`;
 }
 
 function renderAgentsMd(manifest: SiteManifest, schemaSummary: string): string {
@@ -105,9 +106,9 @@ You are building a public website that visualizes published Dédalo data.
 All data comes from the Dédalo Publication API v2. It is read-only by construction; you
 cannot and must not attempt to write.
 
-- **Base URL:** \`${config.PUBLICATION_API_URL}\`
-- **Interactive docs:** \`${config.PUBLICATION_API_URL}/docs\`
-- **OpenAPI spec:** \`${config.PUBLICATION_API_URL}/openapi.yaml\`
+- **Base URL:** \`${sitesPublicApiUrl()}\`
+- **Interactive docs:** \`${sitesPublicApiUrl()}/docs\`
+- **OpenAPI spec:** \`${sitesPublicApiUrl()}/openapi.yaml\`
 - **MCP tools** (already wired for you): \`list_databases\`, \`get_schema\`,
   \`search_records\`, \`get_record\`, \`count_records\`, \`fulltext_search\`,
   \`get_text_fragment\`, \`get_av_fragment\`, \`get_av_indexation_fragment\`.
@@ -123,8 +124,8 @@ ${schemaSummary}
   (the build command is \`${manifest.build.build}\`). No server-side code, no runtime
   backend — the site is served as static files and fetches data from the API in the
   browser.
-- **No secrets.** Never hardcode API keys, tokens or credentials. The publication API is
-  public; it needs none.
+- **No secrets.** Never hardcode API keys, tokens or credentials: everything in a page is
+  public. Call the API at the base URL above, without a key.
 - **Do not edit** \`site.json\`, \`AGENTS.md\`, \`CLAUDE.md\`, or anything under
   \`.builder/\` — those are owned by the platform.
 - Keep data fetching client-side and resilient: the API paginates (\`limit\`/\`offset\`)

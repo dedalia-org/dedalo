@@ -4,7 +4,7 @@
  * A workspace is a directory under SITES_ROOT/<slug>/ containing the git repo, the
  * manifest, the agent context file, the daemon's private .builder/ state, and (once the
  * agent runs) the site source. Creation scaffolds a template, writes the manifest, writes
- * AGENTS.md and inits git. Deletion removes the workspace and the preprod symlink; the
+ * AGENTS.md and inits git. Deletion removes the draft surface, then the workspace; the
  * production copy is left alone unless an explicit purge is requested (prod is a separate
  * tree precisely so a workspace delete cannot take down a live site).
  *
@@ -17,24 +17,25 @@
  * derivation happens to produce on the day the two sides disagree.
  */
 
-import { rm, readdir, stat } from 'node:fs/promises';
-import { applySharedModes, mkdirPrivate, mkdirSharedFresh } from '../util/shared_tree';
-import { existsSync } from 'node:fs';
+import { existsSync, lstatSync } from 'node:fs';
+import { readdir, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { confinedPath } from '../util/paths';
 import { config } from '../config';
-import { isValidSlug } from '../util/slug';
-import { DOMAIN_PATTERN, type Surface } from '../provision/layout';
-import { ValidationError, ConflictError, LimitExceededError, NotFoundError } from '../errors';
-import { removeSiteDriver, writeSiteDriver } from './driver_record';
-import { manifestSchema, readManifest, writeManifest, type SiteManifest } from './manifest';
-import { scaffold, templateExists } from './template';
 import { writeAgentsFile } from '../context/agents_md';
-import { initRepo } from './git';
-import { assertConfinementAvailable, policyFromConfig, type ConfinementPolicy } from '../drivers/confinement';
-import { assertWebspace, declaredSurface, siteSurface, WebspaceError } from './webspace';
+import { assertConfinementAvailable, type ConfinementPolicy, policyFromConfig, runConfined } from '../drivers/confinement';
+import { ConflictError, LimitExceededError, NotFoundError, ValidationError } from '../errors';
+import { DOMAIN_PATTERN, type Surface } from '../provision/layout';
 import type { Actor } from '../security/auth';
+import { confinedPath } from '../util/paths';
+import { applySharedModes, mkdirPrivate, mkdirSharedFresh } from '../util/shared_tree';
+import { isValidSlug } from '../util/slug';
 import { busyDetail, busyReason, end, tryBegin } from '../workspace_activity';
+import { removeSiteDriver, writeSiteDriver } from './driver_record';
+import { initRepo } from './git';
+import { manifestSchema, readManifest, type SiteManifest, writeManifest } from './manifest';
+import { sitesPublicApiUrl } from './public_api';
+import { scaffold, templateExists } from './template';
+import { assertWebspace, declaredSite, declaredSurface, SURFACES, siteSurface, siteTable, WebspaceError } from './webspace';
 
 export interface CreateSiteInput {
   slug: string;
@@ -166,6 +167,8 @@ export async function createSite(input: CreateSiteInput, policy: ConfinementPoli
   // AGENT_IDENTITIES lacks the slug) scaffolded a whole workspace, failed at `git init`
   // (identity_missing) and rolled it back: the refusal came, but after the write.
   await assertConfinementAvailable('git', policy, undefined, input.slug);
+  // The address its pages will carry: refused here, before anything is written.
+  sitesPublicApiUrl();
   if (!tryBegin(input.slug, 'init')) {
     const reason = busyReason(input.slug) ?? 'site_initializing';
     throw new ConflictError(busyDetail(reason, input.slug), reason);
@@ -177,18 +180,22 @@ export async function createSite(input: CreateSiteInput, policy: ConfinementPoli
   }
 }
 
-/** The create itself, run while `createSite` holds the site's `init` reservation. */
-async function createReservedSite(input: CreateSiteInput, domain: string, policy: ConfinementPolicy): Promise<SiteManifest> {
+/** The template a create may use — refused when this museum is full, or has no such template. */
+async function admitTemplate(template: string | undefined): Promise<string> {
   const existing = await listSlugs();
   if (existing.length >= config.MAX_SITES) {
     throw new LimitExceededError(`Site limit reached (${config.MAX_SITES})`, 'max_sites');
   }
-
-  const templateId = input.template ?? 'basic';
+  const templateId = template ?? 'basic';
   if (!(await templateExists(templateId))) {
     throw new ValidationError(`Unknown template '${templateId}'`);
   }
+  return templateId;
+}
 
+/** The create itself, run while `createSite` holds the site's `init` reservation. */
+async function createReservedSite(input: CreateSiteInput, domain: string, policy: ConfinementPolicy): Promise<SiteManifest> {
+  const templateId = await admitTemplate(input.template);
   const dir = workspaceDir(input.slug);
   // 2770 setgid, stated rather than requested: an agent turn is a SECOND unix identity in
   // this museum's group (drivers/confinement.ts), and a workspace created with the daemon's
@@ -247,8 +254,7 @@ async function createReservedSite(input: CreateSiteInput, domain: string, policy
   } catch (error) {
     // Roll back a half-created workspace so a failed create is retryable with the same
     // slug rather than wedged behind a directory that has no valid manifest.
-    await rm(dir, { recursive: true, force: true }).catch(() => {});
-    await removeSiteDriver(input.slug).catch(() => {});
+    await removeWorkspace(input.slug, policy).catch(() => {});
     throw error;
   }
 }
@@ -278,7 +284,13 @@ export interface DeleteSiteResult {
  * directory belonging to whatever else happens to be at the derived path — another site's
  * webspace, or another INSTANCE's live production. The paths now come from the provisioner's
  * site table, and the directory has to declare itself this instance's before anything is
- * removed (`siteSurface` → the marker + the write probe).
+ * removed (`siteSurface` → the marker + the write probe). The row is found by the SLUG the
+ * operator named and never by `site.json`: a run may rewrite that file, and a delete that
+ * believed it could be pointed at a sibling's pages, or away from this site's own.
+ *
+ * SERVED BYTES FIRST, `site.json` LAST. A delete that fails halfway has already taken the draft
+ * down and leaves a site that still exists, so it is asked again — where the other order left
+ * pages served by a site no call could name any more.
  *
  * A surface that cannot be proved is SKIPPED AND REPORTED, never forced. The workspace still
  * goes — "I cannot delete this site" would be a site nobody can ever get rid of — but the
@@ -286,8 +298,12 @@ export interface DeleteSiteResult {
  * an operator is told exactly which surface was left behind and why (the route puts the list
  * in the response and in the audit line).
  */
-export async function deleteSite(slug: string, purgeProd: boolean): Promise<DeleteSiteResult> {
-  if (!siteExists(slug)) {
+export async function deleteSite(
+  slug: string,
+  purgeProd: boolean,
+  policy: ConfinementPolicy = policyFromConfig(),
+): Promise<DeleteSiteResult> {
+  if (!siteExists(slug) && !(purgeProd && servesSomething(slug))) {
     throw new NotFoundError(`No site named '${slug}'`);
   }
   // THE DELETE HOLDS THE SITE, like every other mutator of its working tree
@@ -302,56 +318,122 @@ export async function deleteSite(slug: string, purgeProd: boolean): Promise<Dele
     throw new ConflictError(busyDetail(reason, slug), reason);
   }
   try {
-    return await deleteReservedSite(slug, purgeProd);
+    return await deleteReservedSite(slug, purgeProd, policy);
   } finally {
     end(slug, 'delete');
   }
 }
 
 /** The delete itself, run while `deleteSite` holds the site's `delete` reservation. */
-async function deleteReservedSite(slug: string, purgeProd: boolean): Promise<DeleteSiteResult> {
-  // Read BEFORE the workspace goes: the manifest is what names the site in the table. A
-  // manifest too broken to read costs the served cleanup, not the delete.
-  const manifest = await readManifest(slug).catch(() => null);
-
-  await rm(workspaceDir(slug), { recursive: true, force: true });
-  await removeSiteDriver(slug);
-
+async function deleteReservedSite(slug: string, purgeProd: boolean, policy: ConfinementPolicy): Promise<DeleteSiteResult> {
   const surfaces: Surface[] = purgeProd ? ['preprod', 'prod'] : ['preprod'];
   const removed: Surface[] = [];
   const skipped: { surface: Surface; reason: string }[] = [];
-
   for (const surface of surfaces) {
-    if (!manifest) {
-      skipped.push({
-        surface,
-        reason:
-          `site '${slug}'s site.json could not be read, so there is no way to say which row ` +
-          `of the site table — and therefore which directory — belongs to it. Nothing served ` +
-          `was removed.`,
-      });
-      continue;
-    }
-    let paths;
-    try {
-      paths = siteSurface(manifest, surface);
-    } catch (error) {
-      if (!(error instanceof WebspaceError)) throw error;
-      skipped.push({ surface, reason: (error as Error).message });
-      continue;
-    }
-    // The link first: while the store is being removed, a link still pointing into it
-    // would serve a directory that is disappearing under the web server's feet.
-    await rm(paths.linkPath, { recursive: true, force: true }).catch(() => {});
-    await rm(paths.storeDir, { recursive: true, force: true }).catch(() => {});
-    removed.push(surface);
+    const reason = await removeSurface(slug, surface);
+    if (reason === null) removed.push(surface);
+    else skipped.push({ surface, reason });
   }
-
   for (const entry of skipped) {
     console.warn(`[delete_site] ${slug}: the ${entry.surface} surface was left alone — ${entry.reason}`);
   }
 
+  // A site whose workspace is already gone is purged of its pages alone: whatever stands at the
+  // path without a site.json is not a site, and not this call's to remove.
+  if (siteExists(slug)) await removeWorkspace(slug, policy);
   return { slug, removed, skipped };
+}
+
+/**
+ * Does a DECLARED site still have a served link or a release store? What a delete without a purge
+ * leaves is a public site no workspace stands behind; the provisioner's table still names it, so
+ * the purge finds it there (RDA-544).
+ */
+function servesSomething(slug: string): boolean {
+  const row = siteTable().bySlug(slug);
+  if (!row) return false;
+  return SURFACES.some(surface => {
+    const { linkPath, storeDir } = row.surfaces[surface];
+    return lstatSync(linkPath, { throwIfNoEntry: false }) !== undefined || existsSync(storeDir);
+  });
+}
+
+/** Remove one served surface: null when it is gone, else why it was left. */
+async function removeSurface(slug: string, surface: Surface): Promise<string | null> {
+  let paths;
+  try {
+    paths = siteSurface({ slug, domain: declaredSite(slug).domain }, surface);
+  } catch (error) {
+    if (!(error instanceof WebspaceError)) throw error;
+    return error.message;
+  }
+  try {
+    // The link first: while the store is being removed, a link still pointing into it
+    // would serve a directory that is disappearing under the web server's feet.
+    await rm(paths.linkPath, { recursive: true, force: true });
+    await rm(paths.storeDir, { recursive: true, force: true });
+    return null;
+  } catch (error) {
+    return `it could not be removed (${(error as Error).message})`;
+  }
+}
+
+/**
+ * REMOVE A SITE'S WORKSPACE, whoever made what is in it. The caller holds the site.
+ *
+ * Everything but `site.json`, then the driver record, then `site.json` with the directory: until
+ * the last step the site still exists, and a removal that failed can be asked again.
+ *
+ * TWO UIDS WROTE THIS TREE, and one cannot always remove what the other made. A site's runs have
+ * UMask=0007, which keeps the group's write bit only on what a program asks 0777 for; `bun install`
+ * asks 0755, so `node_modules` is the SITE identity's at 0750, and the daemon — in its group — may
+ * list it and unlink nothing. Only its owner can open it, so the owner is asked to
+ * (`openToDaemon`), and only when the daemon's own attempt failed: a site with nothing of the
+ * kind needs no confined run to be deleted.
+ */
+async function removeWorkspace(slug: string, policy: ConfinementPolicy): Promise<void> {
+  try {
+    await emptyWorkspace(slug);
+  } catch (error) {
+    console.warn(`[workspace] '${slug}': not all of it is the daemon's to remove; asking the site's identity to open it:`, error);
+    await openToDaemon(slug, policy);
+    await emptyWorkspace(slug);
+  }
+  await removeSiteDriver(slug);
+  await rm(workspaceDir(slug), { recursive: true, force: true });
+}
+
+/** Remove everything in the workspace except the file that makes it a site. */
+async function emptyWorkspace(slug: string): Promise<void> {
+  const dir = workspaceDir(slug);
+  for (const name of await readdir(dir)) {
+    if (name !== 'site.json') await rm(join(dir, name), { recursive: true, force: true });
+  }
+}
+
+/**
+ * Have the site's identity give its group — the daemon's — the whole of what it owns, so that the
+ * daemon can remove it or measure it. The caller holds the site. Through the git door: the one that
+ * reaches no network.
+ *
+ * `g-s` is not tidiness: a directory made in the workspace inherits the setgid bit, and a chmod
+ * that carries it is EPERM under the unit's `RestrictSUIDSGID=yes`. Nor is `-t`: in a sticky
+ * directory the group may not unlink the owner's files. What the daemon owns refuses the chmod
+ * and needs none, so the exit status says nothing; the removal that follows does.
+ */
+async function openToDaemon(slug: string, policy: ConfinementPolicy): Promise<void> {
+  await runConfined(
+    {
+      door: 'git',
+      slug,
+      argv: ['chmod', '-R', '-f', 'ug+rwX,g-s,-t', '.'],
+      cwd: workspaceDir(slug),
+      env: { PATH: process.env.PATH ?? '/usr/bin:/bin' },
+      timeoutMs: config.GIT_TIMEOUT_MS,
+      label: 'opening the workspace',
+    },
+    policy,
+  );
 }
 
 /**
@@ -360,28 +442,51 @@ async function deleteReservedSite(slug: string, purgeProd: boolean): Promise<Del
  * link — and a missing directory is 0 rather than a throw, because "this site has never been
  * published" is a legitimate state to measure.
  *
- * Exported because the quota now has to weigh what is ABOUT to be copied as well as what is
- * already there (see `assertWithinQuota`), and the caller that knows where the incoming
- * bytes are is the build/publish path, not this one.
+ * A DIRECTORY THAT CANNOT BE READ IS NOT EMPTY. It throws `UnmeasuredTreeError`, naming it: a run
+ * that left one directory at 0700 made everything in it invisible to every quota check, and its site
+ * could fill the disk all the sites share (RDA-545). Only what VANISHED under the walk counts 0.
+ *
+ * Exported for its gate; the quota measures through `assertWithinQuota`, which opens what a run
+ * left closed.
  */
 export async function treeSizeMb(dir: string): Promise<number> {
   if (!existsSync(dir)) return 0;
   let bytes = 0;
   async function walk(path: string): Promise<void> {
-    const entries = await readdir(path, { withFileTypes: true }).catch(() => []);
+    const entries = await readdir(path, { withFileTypes: true }).catch(error => goneOr(error, path, []));
     for (const entry of entries) {
       const full = join(path, entry.name);
       if (entry.isSymbolicLink()) continue;
       if (entry.isDirectory()) {
         await walk(full);
       } else {
-        const info = await stat(full).catch(() => null);
+        const info = await stat(full).catch(error => goneOr(error, full, null));
         if (info) bytes += info.size;
       }
     }
   }
   await walk(dir);
   return bytes / (1024 * 1024);
+}
+
+/** Part of a tree could not be read, so how big it is is not known. */
+export class UnmeasuredTreeError extends Error {
+  constructor(readonly path: string, cause: unknown) {
+    super(`'${path}' could not be read (${(cause as NodeJS.ErrnoException).code ?? cause}), so its size is unknown`, { cause });
+    this.name = 'UnmeasuredTreeError';
+  }
+}
+
+/** Why a promote or a publish refused by the quota gate failed, as its record says it. */
+export function quotaRefusal(error: unknown): string {
+  if (!(error instanceof LimitExceededError)) return 'the size of the site could not be checked';
+  return error.cause instanceof UnmeasuredTreeError ? 'the size of the site could not be measured' : 'over disk quota';
+}
+
+/** `value` for an entry that went away while the tree was walked; every other failure is thrown. */
+function goneOr<T>(error: unknown, path: string, value: T): T {
+  if ((error as NodeJS.ErrnoException).code === 'ENOENT') return value;
+  throw new UnmeasuredTreeError(path, error);
 }
 
 /** The workspace's own footprint: the git repo, node_modules, the build output, .builder/. */
@@ -431,20 +536,24 @@ export async function siteDiskUsageMb(manifest: SiteManifest): Promise<SiteDiskU
  * operation that adds the copy — a build that finishes, publishes and only then discovers
  * the site is over quota has already spent the disk it was supposed to be refused.
  *
- * AND IT COUNTS THE INCOMING COPY. `incomingMb` is the size of the tree that is about to be
- * copied into a release store, and without it this gate was half of one: it measured what a
+ * AND IT COUNTS THE INCOMING COPY. `incomingDir` is the tree that is about to be copied into a
+ * release store, and without it this gate was half of one: it measured what a
  * site occupied and then let the caller add a whole build's worth on top, so a site sitting
  * just under its quota could be carried to nearly TWICE it by a single promote — measured,
  * and exactly the state a quota exists to prevent, because it is the disk filling up that
  * takes every OTHER museum's published site on the host down with it. The caller passes it
- * because the caller is the one that knows where the incoming bytes are (`treeSizeMb`).
+ * because the caller is the one that knows where the incoming bytes are — the DIRECTORY, not its
+ * size: a tree measured by the caller is measured outside the step that opens it (RDA-805).
+ *
+ * The caller holds the site: what the daemon may not read, the site's identity is asked to open.
  */
 export async function assertWithinQuota(
   manifest: SiteManifest,
   what: string,
-  incomingMb = 0,
+  incomingDir: string | null = null,
+  policy: ConfinementPolicy = policyFromConfig(),
 ): Promise<void> {
-  const usage = await siteDiskUsageMb(manifest);
+  const { usage, incomingMb } = await measuredUsage(manifest, what, incomingDir, policy);
   const needed = usage.totalMb + incomingMb;
   if (needed > config.SITE_DISK_QUOTA_MB) {
     throw new LimitExceededError(
@@ -455,5 +564,41 @@ export async function assertWithinQuota(
         `) against a limit of ${config.SITE_DISK_QUOTA_MB} MB`,
       'disk_quota',
     );
+  }
+}
+
+/**
+ * The site's footprint, whoever made what is in it. A tool may leave a directory only its owner can
+ * read (`mkdtemp` makes 0700), and only the site's identity can open that. What stays closed is a
+ * footprint nobody knows, and is refused, naming the path.
+ */
+async function measuredUsage(
+  manifest: SiteManifest,
+  what: string,
+  incomingDir: string | null,
+  policy: ConfinementPolicy,
+): Promise<{ usage: SiteDiskUsage; incomingMb: number }> {
+  const measure = async () => ({
+    usage: await siteDiskUsageMb(manifest),
+    incomingMb: incomingDir === null ? 0 : await treeSizeMb(incomingDir),
+  });
+  try {
+    return await measure();
+  } catch (error) {
+    if (!(error instanceof UnmeasuredTreeError)) throw error;
+    console.warn(`[quota] '${manifest.slug}': ${error.message}; asking the site's identity to open it.`);
+  }
+  await openToDaemon(manifest.slug, policy);
+  try {
+    return await measure();
+  } catch (error) {
+    if (!(error instanceof UnmeasuredTreeError)) throw error;
+    const unknown = new LimitExceededError(
+      `Site disk usage unknown: ${error.message}. ${what} was refused: a site is not grown while its size cannot ` +
+        `be compared with its limit of ${config.SITE_DISK_QUOTA_MB} MB.`,
+      'disk_quota',
+    );
+    unknown.cause = error;
+    throw unknown;
   }
 }

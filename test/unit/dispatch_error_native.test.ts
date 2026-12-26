@@ -10,7 +10,8 @@
  *    emits the header);
  *  - a wrapped TDZ ReferenceError (in `cause`) flips the poison latch — the
  *    latch lives inside toDedaloError, not the dispatch catch;
- *  - `csrf_token` is appended on success AND failure for a session;
+ *  - `csrf_token` is appended for a session on a success and on `auth.csrf_failed`, to no
+ *    other failure (SEC7-006);
  *  - the one-producer law at the dispatcher: a handler body WITHOUT `ok` (the
  *    PHP `{result,msg,errors}` fossil — the deleted legacy_body_adapter used
  *    to translate it) is a BUG and is refused as internal.unexpected 500, an

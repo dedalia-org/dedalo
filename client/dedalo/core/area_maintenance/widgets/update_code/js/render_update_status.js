@@ -935,6 +935,22 @@ export const image_update_command = function(image, item) {
 const HOST_UPDATER_STATES = { alive : 'ok', stale : 'warn', absent : 'unknown' }
 const OUTCOME_STATES = { green : 'ok', rolled_back : 'warn' }
 
+// a green update whose ancillary phase (tools registry, search stores, media rules) is
+// still owed (core/update/image_update_channel.ts OUTCOME_DETAILS), and what runs it again
+const ANCILLARY_COMMAND = './deploy/dedalo-image-update.sh --ancillary'
+
+/**
+* IMAGE_OUTCOME_OWES
+* What the operator still has to do after a recorded image update, or null.
+* @param {Object} outcome - {status, detail}
+* @returns {string|null}
+*/
+export const image_outcome_owes = function(outcome) {
+	return outcome.detail==='ancillary_failed'
+		? `${get_label.update_code_image_ancillary_failed || 'The new version is installed and healthy, but its tools, search stores and media rules were not all brought up to date. Run this on the Docker host, in the stack directory:'} ${ANCILLARY_COMMAND}`
+		: null
+}
+
 const labelled_chip = function(state, text) {
 	const chip = state_chip(state)
 	chip.textContent = text
@@ -1147,7 +1163,9 @@ const render_image_outcome = function(readout, outcome) {
 	row.classList.add('image_outcome_row', 'image_outcome_' + outcome.status)
 	const value = row.querySelector('.dd_v')
 	value.textContent = ''
-	value.appendChild(labelled_chip(OUTCOME_STATES[outcome.status] || 'blocked', status_words[outcome.status] || String(outcome.status)))
+	const owes	= image_outcome_owes(outcome)
+	const state	= owes ? 'warn' : OUTCOME_STATES[outcome.status] || 'blocked'
+	value.appendChild(labelled_chip(state, status_words[outcome.status] || String(outcome.status)))
 	ui.create_dom_element({
 		element_type	: 'span',
 		class_name		: 'check_detail mono',
@@ -1160,6 +1178,14 @@ const render_image_outcome = function(readout, outcome) {
 		text_content	: format_stamp(Date.parse(outcome.recorded_at)),
 		parent			: value
 	})
+	if (owes) {
+		ui.create_dom_element({
+			element_type	: 'div',
+			class_name		: 'dd_note state_warning image_outcome_owes',
+			text_content	: owes,
+			parent			: value
+		})
+	}
 }//end render_image_outcome
 
 
@@ -1300,8 +1326,12 @@ export const render_consumer_status = function(parent, consumer, on_restore, on_
 			const status_words = {
 				pending			: get_label.update_code_sentinel_pending || 'pending confirmation',
 				confirmed		: get_label.update_code_sentinel_confirmed || 'confirmed',
-				rolled_back		: get_label.update_code_sentinel_rolled_back || 'rolled back'
+				rolled_back		: get_label.update_code_sentinel_rolled_back || 'rolled back',
+				needs_restore	: get_label.update_code_sentinel_needs_restore || 'needs a restore'
 			}
+			// no automatic step acts on needs_restore: a human does (RDA-1415)
+			const needs_restore = sentinel.status==='needs_restore'
+			const chip = needs_restore ? 'blocked' : (sentinel.status==='confirmed' ? 'ok' : 'warn')
 			// folded on its one-line story ("7.0.0 → 7.0.1 · confirmed") under
 			// Details, but OPEN and IN VIEW (before Details) while it is not
 			// confirmed: a pending or rolled-back update is the state an
@@ -1327,13 +1357,22 @@ export const render_consumer_status = function(parent, consumer, on_restore, on_
 			const status_value = status_row.querySelector('.dd_v')
 			status_value.textContent = ''
 			// a sentinel still pending is the state the rollback path acts on
-			status_value.appendChild(state_chip(sentinel.status==='confirmed' ? 'ok' : 'warn'))
+			status_value.appendChild(state_chip(chip))
 			ui.create_dom_element({
 				element_type	: 'span',
 				class_name		: 'check_detail',
 				text_content	: status_words[sentinel.status] || String(sentinel.status),
 				parent			: status_value
 			})
+			if (needs_restore) {
+				fact_row(last, get_label.update_code_sentinel_backup || 'Previous code', sentinel.backupDir, true)
+				ui.create_dom_element({
+					element_type	: 'div',
+					class_name		: 'dd_note state_danger sentinel_needs_restore',
+					text_content	: get_label.update_code_sentinel_needs_restore_note || 'This update may have changed the database, so the previous code is not put back automatically. If its update run is still working, wait for it. If not, restore a database backup made before the update together with the previous code, or correct the cause and complete the update.',
+					parent			: last
+				})
+			}
 		}
 
 	// restore points

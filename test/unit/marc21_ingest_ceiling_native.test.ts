@@ -76,6 +76,9 @@ function entryLabel(entry: unknown): string {
 	return String((entry as { subject?: unknown }).subject);
 }
 
+/** The line of a file that was read and holds no record (NUL filler only). */
+const noRecord = (name: string): string => `${name}: not imported — it holds no MARC21 record`;
+
 /** A sparse file of `size` NUL bytes. */
 function sparse(name: string, size: number): void {
 	const path = resolve(stagedDir, name);
@@ -143,13 +146,9 @@ describe('MARC21 import: the batch byte ceiling (RCD-23)', () => {
 			data: { errors: unknown[]; created: number; updated: number };
 		};
 		expect(res.ok).toBe(true);
-		// Read and parsed: each NUL file is one malformed record, reported per file.
-		expect(res.data.errors.some((e) => entryLabel(e).startsWith('half_a.mrc: record 0'))).toBe(
-			true,
-		);
-		expect(res.data.errors.some((e) => entryLabel(e).startsWith('half_b.mrc: record 0'))).toBe(
-			true,
-		);
+		// Read and parsed: each NUL file is filler with no record in it, reported per file.
+		expect(res.data.errors.some((e) => e === noRecord('half_a.mrc'))).toBe(true);
+		expect(res.data.errors.some((e) => e === noRecord('half_b.mrc'))).toBe(true);
 		expect(res.data.created + res.data.updated).toBe(0);
 	});
 
@@ -165,7 +164,22 @@ describe('MARC21 import: the batch byte ceiling (RCD-23)', () => {
 			data: { errors: unknown[] };
 		};
 		expect(res.ok).toBe(true);
-		expect(res.data.errors.some((e) => entryLabel(e).startsWith('small.mrc: record 0'))).toBe(true);
+		expect(res.data.errors.some((e) => e === noRecord('small.mrc'))).toBe(true);
+	});
+
+	test('H more than 64 .mrc files are refused with the count and the remedy; other files do not count (RDA-1114)', async () => {
+		const mrc = (count: number) => Array.from({ length: count }, (_, i) => `n${i}.mrc`);
+		const refusal = await refusalOf(run(mrc(65)));
+		expect(refusal.code).toBe('request.invalid_options');
+		expect(refusal.publicMessage).toBe(
+			'This import holds 65 .mrc files; one import reads at most 64. Import them in smaller batches',
+		);
+		const res = (await run([...mrc(64), 'stray_a.pdf', 'stray_b.txt'])) as {
+			ok: boolean;
+			data: { errors: unknown[] };
+		};
+		expect(res.ok).toBe(true);
+		expect(res.data.errors).toContain('stray_a.pdf: not imported — only .mrc files are read');
 	});
 
 	test('F a missing entry is a per-file error and does not count', async () => {
@@ -207,7 +221,7 @@ describe('MARC21 import: the batch byte ceiling (RCD-23)', () => {
 			undefined,
 			budgetErrors,
 		);
-		expect(budgetErrors.some((e) => entryLabel(e).startsWith('half_a.mrc: record 0'))).toBe(true);
+		expect(budgetErrors.some((e) => e === noRecord('half_a.mrc'))).toBe(true);
 		expect(
 			budgetErrors.some((e) => entryLabel(e).startsWith('half_plus.mrc: the file is too large')),
 		).toBe(true);

@@ -13,9 +13,9 @@ export const SECURITY_KEYS = {
 		default: [],
 		heading: 'Defining exclude components',
 		typeLabel: 'array',
-		doc: `This parameter defines components to be excluded.
+		doc: `This parameter lists components, by tipo, that are left out of the profile permissions tree.
 
-Some installations need to block the global access to specific components, use this param to remove the components adding the tipo into the array.
+It hides; it does not withhold access. No read, search, export or save consults it: a grant a profile already holds on a listed component stays in force, and the root user keeps full access. What it prevents is granting the component from the tree. To block a field for everyone, revoke its grant in every profile first and list it here afterwards — once listed, it no longer appears in the permissions tree where the grant is changed.
 
 \`\`\`bash
 DEDALO_AR_EXCLUDE_COMPONENTS=[]
@@ -83,10 +83,10 @@ DEDALO_CORS_ALLOWED_ORIGINS=["*"]
 		default: true,
 		heading: 'Defining lock components',
 		typeLabel: 'bool',
-		doc: `This parameter defines if Dédalo will lock / unlock components to avoid replacement data when more than one user edit the same component or Dédalo do not manage the user edition unlocking all components. By default Dédalo do not manage the editions (option false).
+		doc: `This parameter defines if Dédalo will lock / unlock components to avoid replacement data when more than one user edit the same component or Dédalo do not manage the user edition unlocking all components. Locking is ON by default. Set \`false\` to turn it off: two users can then edit the same component at the same time and the last one to save replaces the other's data.
 
 \`\`\`bash
-DEDALO_LOCK_COMPONENTS=false
+DEDALO_LOCK_COMPONENTS=true
 \`\`\``,
 	},
 	DEDALO_MEDIA_ACCESS_MODE: {
@@ -111,8 +111,11 @@ diffusion writes its first marker.
 Setting \`false\` is still a real choice and is honoured — an operator who deliberately
 serves an open media tree said so. What is no longer honoured is silence.
 
-**nginx installs must reload** after this takes effect (\`nginx -t && nginx -s reload\`);
-the Apache \`.htaccess\` applies immediately. See the maintenance widget, which reports it.
+**The web server follows only when root's copy of the rules is refreshed**, on nginx and on
+Apache alike: the engine rewrites its rule files at the restart, but the web server never reads
+those. Until the refresh the previous mode stays in force. The command is in
+[Changing the media access mode](../../install/production.md#changing-the-media-access-mode);
+the maintenance widget reports a copy that is out of date.
 
 \`\`\`bash
 DEDALO_MEDIA_ACCESS_MODE=publication
@@ -139,6 +142,9 @@ private.
 Master and working qualities (\`original\`, \`modified\`) are **always refused, even if you list
 them**: they are the source files, they are the large ones, and they are never public. A
 refused entry is dropped and logged; it never silently becomes public and never aborts the boot.
+
+Like the mode, a change of this list reaches the web server when root's copy of the rules is
+[refreshed](../../install/production.md#changing-the-media-access-mode).
 
 \`\`\`bash
 # publish the larger image derivative too, and keep thumbnails private
@@ -185,18 +191,6 @@ lead into IPv4.
 DEDALO_NAT64_PREFIXES=2001:db8:64::/96
 \`\`\``,
 	},
-	DEDALO_NOTIFICATIONS: {
-		type: 'boolean',
-		scope: 'operator',
-		default: false,
-		heading: 'Defining lock components notifications',
-		typeLabel: 'bool',
-		doc: `This parameter defines if Dédalo will notify to the user than other users are editing the same field in the same section when the user try to edit the field.
-
-\`\`\`bash
-DEDALO_NOTIFICATIONS=false
-\`\`\``,
-	},
 	DEDALO_PROTECT_MEDIA_FILES: {
 		type: 'boolean',
 		scope: 'operator',
@@ -212,28 +206,9 @@ DEDALO_PROTECT_MEDIA_FILES=false
 
 !!! note "The mode can also be set at runtime"
     The root user can change the mode from the **media_control** maintenance widget. That
-    override is stored in \`<private>/ts_state.json\` and **wins over this key**, taking effect
-    with no restart. If editing \`.env\` appears to do nothing, the widget reports the effective
+    override is stored in \`<private>/ts_state.json\` and **wins over this key**; the engine
+    needs no restart, and the web server follows when root's copy of the rules is refreshed. If editing \`.env\` appears to do nothing, the widget reports the effective
     mode and where it came from.`,
-	},
-	DEDALO_SESSION_CACHE_EXPIRE: {
-		type: 'number',
-		scope: 'operator',
-		default: 180,
-		heading: 'Defining the upload session cache expiry',
-		typeLabel: 'int',
-		doc: `The lifetime, **in minutes**, that the upload service announces for a queued upload
-session. The engine reports it with the rest of the system information, and the upload
-panel displays it, so a user knows how long files that were uploaded but not yet saved
-into a record remain available in the temporary upload directory.
-
-Default \`180\` (3 hours). This value is what the interface announces — it does not by
-itself prune the temporary upload directory, so keep it in step with whatever
-housekeeping runs over \`DEDALO_UPLOAD_TMP_SUBDIR\`.
-
-\`\`\`bash
-DEDALO_SESSION_CACHE_EXPIRE=180
-\`\`\``,
 	},
 	DEDALO_TEST_HARVEST_TRANSPORT: {
 		type: 'boolean',
@@ -362,9 +337,10 @@ LOGIN_HELD_SOURCE_MAX_ATTEMPTS=100
 		default: 900,
 		heading: 'Defining the login attempt window',
 		typeLabel: 'int',
-		doc: `The sliding window, **in seconds**, over which failed logins are counted for both
-throttle limits (\`LOGIN_MAX_ATTEMPTS\` and \`LOGIN_ACCOUNT_MAX_ATTEMPTS\`). A failure
-older than the window no longer counts against anyone, and is deleted from the store
+		doc: `The sliding window, **in seconds**, over which failed logins are counted for every
+throttle limit (\`LOGIN_MAX_ATTEMPTS\`, \`LOGIN_ACCOUNT_MAX_ATTEMPTS\`,
+\`LOGIN_SOURCE_MAX_ATTEMPTS\`). A limit is reached when that many failures fall inside one
+window; failures further apart than that never add up. A failure is deleted from the store
 once it can no longer influence a decision.
 
 Default \`900\` (15 minutes). A longer window makes the throttle stricter — failures
@@ -382,7 +358,8 @@ LOGIN_ATTEMPT_WINDOW=900
 		heading: 'Defining the login lockout time',
 		typeLabel: 'int',
 		doc: `How long, **in seconds**, a login stays refused once a throttle limit has been reached.
-The lock lifts this long after the most recent counted failure; a successful login clears
+The lock lifts this long after the failure that reached the limit, even when this is longer
+than \`LOGIN_ATTEMPT_WINDOW\` (a refused try is not counted, so retrying does not extend it); a successful login clears
 the counters immediately, so a user who finally remembers the password is not kept waiting.
 
 Default \`900\` (15 minutes). Raising it slows a brute-force attempt further; lowering it
@@ -550,8 +527,10 @@ SESSION_TTL_SECONDS=3600
 		typeLabel: 'int',
 		doc: `How many seconds before a session expires the client warns the user, so unsaved work
 can be committed (or the session extended — any request extends it) instead of the next
-click failing. Every authenticated response carries \`session_expires_in\`; the client
-warns once that value drops below this threshold.
+click failing. The client receives this value when the page loads, with the two limits of
+the session (\`dedalo_session_warning_seconds\`, \`dedalo_session_ttl_seconds\` and
+\`dedalo_session_absolute_expires_in\` of \`page_globals\`), and keeps the time itself: each
+answer of the server restarts its idle clock. No response carries a countdown.
 
 Default \`300\` (5 minutes). Set \`0\` to disable the warning: expiry then surfaces only
 through the re-login modal, which the client already raises on the \`auth.not_logged\` refusal (HTTP 401).

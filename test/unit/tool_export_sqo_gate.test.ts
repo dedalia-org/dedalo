@@ -130,6 +130,22 @@ describe('build_export_artifact — the same sqo section gate, before anything i
 		expect(ownerJobs(SUPERUSER.userId)).toEqual(before);
 	});
 
+	test.each([
+		['absent', undefined],
+		['null', null],
+		['text', 'test3'],
+		['a list', []],
+	])('an sqo that is %s is refused, never read as the whole section', async (_what, sqo) => {
+		const before = ownerJobs(SUPERUSER.userId);
+		const options = baseOptions(undefined);
+		if (sqo !== undefined) options.sqo = sqo;
+		const refusal = await refusalOf(
+			toolExportBuildArtifact({ ...contextOf(options), background: true }),
+		);
+		expect(refusal.code).toBe('request.invalid_options');
+		expect(ownerJobs(SUPERUSER.userId)).toEqual(before);
+	});
+
 	test('a foreground call is refused (the export lane is the concurrency budget)', async () => {
 		const refusal = await refusalOf(
 			toolExportBuildArtifact(contextOf(baseOptions({ section_tipo: ['test3'] }))),

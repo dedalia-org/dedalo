@@ -32,7 +32,7 @@
  * ancestor index. The archive must carry both byte-exact.
  *
  * MEDIA: real files are planted in a MARKED scratch root — the image's default
- * quality + thumb and the AV posterframe — at the exact paths the engine's own
+ * quality + thumb, its SVG envelope and the AV posterframe — at the exact paths the engine's own
  * path grammar resolves for these nodes, so the extraction's file walk finds
  * them the way it would on an installation.
  */
@@ -44,6 +44,7 @@ import { allComponentModels } from '../../src/core/components/registry.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import { updateMatrixRecord } from '../../src/core/db/matrix_write.ts';
 import { buildMediaLocation, posterframeLocation } from '../../src/core/media/path.ts';
+import { svgOverlayLocation } from '../../src/core/media/svg_overlay.ts';
 import { requireTestMediaRoot } from '../../src/core/media/test_media_root.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import {
@@ -111,7 +112,7 @@ export const VALUE_BY_MODEL: Readonly<Record<string, ModelValue>> = {
 		tipo: 'zzarc101',
 		column: 'string',
 		value: [
-			{ value: 'Hello', lang: 'lg-eng', id: 1 },
+			{ value: 'Hello a\u2028b\u2029c', lang: 'lg-eng', id: 1 },
 			{ value: 'Hola', lang: 'lg-spa', id: 2 },
 		],
 	},
@@ -372,6 +373,11 @@ export function plantZzarcMedia(mediaRoot: string): string[] {
 	const posterframe = posterframeLocation(av, avIdentity, pathOpts);
 	if (posterframe === null) throw new Error('component_av has no posterframe location');
 	plant(posterframe.absolutePath, 'zzarc av posterframe bytes');
+	// The envelope: the drawing a curator made over the image (RDA-068).
+	plant(
+		svgOverlayLocation(image, imageIdentity, pathOpts).absolutePath,
+		'<svg xmlns="http://www.w3.org/2000/svg"><g id="layer_1"><path d="M0 0h8"/></g></svg>',
+	);
 	return planted;
 }
 

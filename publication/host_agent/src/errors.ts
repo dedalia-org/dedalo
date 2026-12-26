@@ -21,6 +21,8 @@ export const REASON_CODES = Object.freeze([
   'hash_mismatch',
   'release_id_invalid',
   'no_previous_release',
+  // rollback: another release serves now than the one the engine named
+  'current_changed',
   'configtest_failed',
   'reload_failed',
   'restart_failed',
@@ -72,7 +74,7 @@ export const REASON_CODES = Object.freeze([
   // rules.map, the host-wide nginx map (src/rules/map.ts, spec §13.4). map_refused (the map
   // grammar, src/rules/directives.ts parseNginxMap; `line`/`directive` extensions) is a 422
   // RefusedError; map_unmanaged, map_contribution_foreign, map_contribution_newer,
-  // map_envelope_rebind and map_renderer_missing are 409 ConflictError. server_mismatch,
+  // map_envelope_rebind, map_envelope_undeclared and map_renderer_missing are 409 ConflictError. server_mismatch,
   // hash_invalid, rules_too_large, rules_nul_byte, stamp_missing, hash_mismatch,
   // configtest_failed, reload_failed and host_busy are reused with rules.apply's meaning.
   'map_unmanaged',
@@ -80,6 +82,7 @@ export const REASON_CODES = Object.freeze([
   'map_contribution_foreign',
   'map_contribution_newer',
   'map_envelope_rebind',
+  'map_envelope_undeclared',
   'map_renderer_missing',
   // release.install / release.rollback of an API this host does not serve (a v2-only host: no
   // PHP_BIN, src/config.ts servedApis): 422 ReleaseRefusedError, the body never read.
@@ -208,7 +211,7 @@ export const RELEASE_REFUSAL_REASONS = Object.freeze([
   'sha_mismatch',
   /** The current release, or the rollback target, carries no .bundle_sha256 record. */
   'release_unverified',
-  /** shared/server_config_api.php or a headers file (v1), or shared/v2.env (v2), is missing. */
+  /** shared/server_config_api.php or a headers file (v1), or v2.env (v2, in the instance's directory under /etc), is missing. */
   'shared_config_missing',
   /** shared/server_config_api.php (v1) is not a regular file private to its owner (the v1 pool user). */
   'shared_config_exposed',
@@ -223,6 +226,7 @@ export const RELEASE_REFUSAL_REASONS = Object.freeze([
   /** …and the restored release failed its health check too: an operator must act. */
   'rollback_unhealthy',
   'no_previous_release',
+  'current_changed',
   'no_current_release',
   /** The release store refused (a corrupt `current`, a non-directory release path); `store_reason` names it. */
   'store_refused',

@@ -122,6 +122,12 @@ describe('interop with PHP dedalo_encrypt_openssl', () => {
 		expect(decryptLegacyPassword('', PHP_MATERIAL)).toBe(null);
 	});
 
+	test('an EMPTY v6 password is not convertible — the dry arm and the hash agree (RDA-637)', async () => {
+		const blob = encryptLegacyPasswordForTest('', PHP_MATERIAL);
+		expect(decryptLegacyPassword(blob, PHP_MATERIAL)).toBe(null);
+		expect(await rehashLegacyPassword(blob, PHP_MATERIAL)).toBe(null);
+	});
+
 	test('unicode and long passwords survive the round-trip (byte-length check)', () => {
 		const material: LegacyKeyMaterial = { information: 'Dédalo install version', infoKey: 'museu' };
 		for (const pw of ['contrasenya-ñ-€', 'a'.repeat(200), 'p@ss word #1']) {
@@ -417,11 +423,17 @@ describe('the conversion from the server — the legacy_passwords widget and its
 				'accounts',
 				'argon2',
 				'batch',
+				'can_migrate',
+				'capabilities',
 				'command',
 				'default_info_key',
 				'legacy',
 			]);
 			expect(data.command).toBe('bun run dedalo:migrate-passwords');
+			// the viewer is root; any other administrator is told it is not theirs to run (RDA-193)
+			expect(data.can_migrate).toBe(true);
+			const asAdmin = await widget.getValue?.({}, { userId: 5, isGlobalAdmin: true } as never);
+			expect((asAdmin?.data as Record<string, unknown>).can_migrate).toBe(false);
 			expect(data.accounts).toBe((data.argon2 as number) + (data.legacy as number));
 			await sweep();
 			const without = (await call(PANEL_RQO)).data as Record<string, number>;
@@ -442,6 +454,35 @@ describe('the conversion from the server — the legacy_passwords widget and its
 	});
 
 	describe('the run', () => {
+		test('RDA-192: the dry-run throttle counts RUNS — the batches of one run are free, a new run or another key is not', async () => {
+			type Report = { run_id: string; next_after: number | null; examined: number };
+			const dry = async (options: Record<string, unknown>) =>
+				call(migrateRqo({ ...KEYS, limit: 1, after: AFTER, ...options }));
+			for (let run = 0; run < 4; run++) expect((await dry({})).ok).toBe(true);
+			// the fifth run, one account per batch: every batch answers
+			let batches = 0;
+			let last: Report = { run_id: '', next_after: AFTER, examined: 0 };
+			while (last.next_after !== null) {
+				const body = await dry({
+					after: last.next_after,
+					...(last.run_id === '' ? {} : { run_id: last.run_id }),
+				});
+				expect(body.ok, JSON.stringify(body.error)).toBe(true);
+				last = body.data as Report;
+				batches++;
+			}
+			expect(batches).toBeGreaterThanOrEqual(SCRATCH.length);
+			const refused = async (options: Record<string, unknown>) =>
+				((await dry(options)).error as { code: string } | undefined)?.code;
+			// a sixth run, the same run with another key, the same run started again
+			expect(await refused({})).toBe('rate.limited');
+			const beyond = { run_id: last.run_id, after: AFTER + 1_000_000 };
+			expect(await refused({ ...beyond, info_key: 'another_guess' })).toBe('rate.limited');
+			expect(await refused({ run_id: last.run_id })).toBe('rate.limited');
+			expect(await refused({ ...beyond, run_id: crypto.randomUUID() })).toBe('rate.limited');
+			expect((await dry(beyond)).ok).toBe(true); // control: the run itself goes on
+		});
+
 		test('dry by default: it says what WOULD convert and writes nothing', async () => {
 			const before = await storedPasswords();
 			const body = await call(migrateRqo({ ...KEYS, after: AFTER }));
@@ -551,6 +592,22 @@ describe('the conversion from the server — the legacy_passwords widget and its
 			expect(await storedPasswords()).toEqual(before);
 		});
 
+		test('RDA-637: an account with an EMPTY v6 password is reported and passed — dry and execute agree, the later accounts convert', async () => {
+			const empty = SCRATCH[1] as Scratch;
+			await sql.unsafe(
+				`UPDATE matrix_users SET string = jsonb_set(string, '{dd133,0,value}', to_jsonb($2::text))
+				  WHERE section_tipo = 'dd128' AND section_id = $1`,
+				[empty.id, encryptLegacyPasswordForTest('', MATERIAL)],
+			);
+			for (const execute of [false, true]) {
+				const body = await call(migrateRqo({ ...KEYS, execute, after: AFTER }));
+				expect(body.ok).toBe(true);
+				expect(body.data).toMatchObject({ examined: 4, recoverable: 2, failed: 2 });
+			}
+			const last = (await storedPasswords()).get(999_000_784) as string;
+			expect(isArgon2Hash(last)).toBe(true);
+		});
+
 		test('in batches: `limit` and `next_after` walk the same accounts to the same totals', async () => {
 			const totals = { examined: 0, converted: 0, failed: 0 };
 			const cursors: (number | null)[] = [];
@@ -572,10 +629,32 @@ describe('the conversion from the server — the legacy_passwords widget and its
 
 		test('a request never examines more than the batch, whatever `limit` asks', async () => {
 			const batch = ((await call(PANEL_RQO)).data as Record<string, number>).batch as number;
-			expect(batch).toBeGreaterThanOrEqual(SCRATCH.length);
-			const report = (await call(migrateRqo({ ...KEYS, after: AFTER, limit: 10_000 })))
-				.data as Record<string, number>;
-			expect(report.examined).toBeLessThanOrEqual(batch);
+			// one account more than the batch stands past the cursor (RDA-1688)
+			const first = (SCRATCH[0] as Scratch).id;
+			const extra = Array.from({ length: batch + 1 - SCRATCH.length }, (_, i) => first + 100 + i);
+			expect(extra.length).toBeGreaterThan(0);
+			await assertTestDatabase('legacy_password_migration batch cap');
+			try {
+				await sql.unsafe(
+					`INSERT INTO matrix_users (section_id, section_tipo, string)
+					 SELECT id, 'dd128', $2::text::jsonb FROM unnest($1::bigint[]) AS id`,
+					[
+						extra,
+						JSON.stringify({
+							dd133: [{ id: 1, lang: 'lg-nolan', value: legacyValue(SCRATCH[0] as Scratch) }],
+						}),
+					],
+				);
+				const report = (await call(migrateRqo({ ...KEYS, after: AFTER, limit: 10_000 })))
+					.data as Record<string, number>;
+				expect(report.examined).toBe(batch);
+				expect(report.next_after).toBe(extra.at(-2) as number);
+			} finally {
+				await sql.unsafe(
+					`DELETE FROM matrix_users WHERE section_tipo = 'dd128' AND section_id = ANY($1::bigint[])`,
+					[extra],
+				);
+			}
 		});
 	});
 

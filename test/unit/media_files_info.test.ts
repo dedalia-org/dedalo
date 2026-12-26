@@ -19,7 +19,11 @@ import {
 	moveToDeleted,
 	renameOldFiles,
 } from '../../src/core/media/file_ops.ts';
-import { ddDateFromMtime, scanFilesInfo } from '../../src/core/media/files_info.ts';
+import {
+	ddDateFromMtime,
+	scanFilesInfo,
+	scanFilesInfoAsync,
+} from '../../src/core/media/files_info.ts';
 import type { MediaIdentity, MediaPathOptions } from '../../src/core/media/path.ts';
 import { markMediaRoot } from '../helpers/media_scratch_root.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
@@ -344,5 +348,36 @@ describe('files_info scans the pdf cover independently of the config', () => {
 	test('the shipped default is unchanged (Q1: no shipped default was touched)', () => {
 		expect(pdf.alternateExtensions).toEqual(['jpg']);
 		expect(pdf.coverExtensions).toEqual(['jpg']);
+	});
+});
+
+describe('RDA-300 the async scanner (record reads) lists what the sync one (saves) lists', () => {
+	const av = mediaTypeOf('component_av')!;
+	const recording: MediaIdentity = { ...identity, sectionId: 8 };
+	const photo: MediaIdentity = { ...identity, sectionId: 9 };
+
+	beforeAll(() => {
+		place('/av/original/test99_test3_8.mov', 'camera master');
+		place(`/av/${av.defaultQuality}/test99_test3_8.mp4`, 'web copy');
+		place('/image/original/test99_test3_9.jpg', 'normalized');
+		place('/image/original/test99_test3_9.bmp', 'raw master');
+	});
+
+	const cases = [
+		['a .mov master', av, recording, { originalNormalizedName: 'test99_test3_8.mov' }],
+		['a raw image master', image, photo, { originalNormalizedName: 'test99_test3_9.bmp' }],
+		['a twin that is not there', image, photo, { originalNormalizedName: 'test99_test3_9.psd' }],
+	] as const;
+	test.each(cases)('%s', async (_label, spec, id, context) => {
+		const sync = scanFilesInfo(spec, id, pathOpts, context);
+		expect(sync.length).toBeGreaterThan(1);
+		expect(await scanFilesInfoAsync(spec, id, pathOpts, context)).toEqual(sync);
+		const paths = sync.map((entry) => entry.file_path);
+		expect(new Set(paths).size).toBe(paths.length);
+		// Restricted to the master tier: the same entries of that tier, once each.
+		const originalOnly = await scanFilesInfoAsync(spec, id, pathOpts, context, false, [
+			spec.originalQuality,
+		]);
+		expect(originalOnly).toEqual(sync.filter((entry) => entry.quality === spec.originalQuality));
 	});
 });

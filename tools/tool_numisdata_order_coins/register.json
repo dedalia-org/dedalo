@@ -314,6 +314,11 @@
             "value": "Definir original/cópia"
           },
           {
+            "lang": "lg-por",
+            "name": "copies_without_original",
+            "value": "Nenhuma moeda está marcada como Original: as cópias serão marcadas, mas não ligadas a um original. Continuar?"
+          },
+          {
             "lang": "lg-cat",
             "name": "diameter",
             "value": "Diameter"
@@ -369,14 +374,29 @@
             "value": "Définir l'original/la copie"
           },
           {
+            "lang": "lg-fra",
+            "name": "copies_without_original",
+            "value": "Aucune monnaie n'est cochée comme Original : les copies seront marquées, mais pas liées à un original. Continuer ?"
+          },
+          {
             "lang": "lg-spa",
             "name": "original_copy",
             "value": "Establecer original /copia"
           },
           {
+            "lang": "lg-spa",
+            "name": "copies_without_original",
+            "value": "Ninguna moneda está marcada como Original: las copias se marcarán, pero no se vincularán a un original. ¿Continuar?"
+          },
+          {
             "lang": "lg-cat",
             "name": "original_copy",
             "value": "Establir original/còpia"
+          },
+          {
+            "lang": "lg-cat",
+            "name": "copies_without_original",
+            "value": "Cap moneda està marcada com a Original: les còpies es marcaran, però no es vincularan a un original. Voleu continuar?"
           },
           {
             "lang": "lg-deu",
@@ -387,6 +407,11 @@
             "lang": "lg-ita",
             "name": "original_copy",
             "value": "Imposta originale/copia"
+          },
+          {
+            "lang": "lg-ita",
+            "name": "copies_without_original",
+            "value": "Nessuna moneta è selezionata come Originale: le copie saranno contrassegnate, ma non collegate a un originale. Continuare?"
           },
           {
             "lang": "lg-deu",
@@ -469,6 +494,11 @@
             "value": "Original/Kopie einlegen"
           },
           {
+            "lang": "lg-deu",
+            "name": "copies_without_original",
+            "value": "Keine Münze ist als Original markiert: Die Kopien werden gekennzeichnet, aber mit keinem Original verknüpft. Fortfahren?"
+          },
+          {
             "lang": "lg-fra",
             "name": "original",
             "value": "Originale"
@@ -527,6 +557,11 @@
             "lang": "lg-eng",
             "name": "original_copy",
             "value": "Set Original / Copy"
+          },
+          {
+            "lang": "lg-eng",
+            "name": "copies_without_original",
+            "value": "No coin is ticked as Original: the copies will be marked, but not linked to an original. Continue?"
           },
           {
             "lang": "lg-eus",

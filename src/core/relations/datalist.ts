@@ -50,11 +50,12 @@
  */
 
 import type { FilterRecordsDatalistItem } from '../api/handlers/filter_records_datalist.ts';
-import { memoizedForOwner } from '../api/request_budget.ts';
+import { chargeRequestBudget, memoizedForOwner } from '../api/request_budget.ts';
 import { getComponentModel } from '../components/registry.ts';
 import type { DatalistSourceId } from '../components/types.ts';
 import { isJsonObject } from '../concepts/guards.ts';
-import { LocatorAddressSet } from '../concepts/locator.ts';
+import { LocatorAddressSet, locatorAddressKey } from '../concepts/locator.ts';
+import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
 import type { MatrixRecord } from '../db/matrix.ts';
 import { memoizedReadMatrixRecord } from '../db/record_memo.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
@@ -62,7 +63,12 @@ import { getLabels } from '../labels/catalog.ts';
 import { createOntologyCache } from '../ontology/cache_factory.ts';
 import { registerOntologyCacheClearer } from '../ontology/cache_invalidation.ts';
 import { registerPairingChangeListener } from '../ontology/model_section.ts';
-import { getMatrixTableFromTipo, getModelByTipo, getNode } from '../ontology/resolver.ts';
+import {
+	findRecordTable,
+	getMatrixTableFromTipo,
+	getModelByTipo,
+	getNode,
+} from '../ontology/resolver.ts';
 import { resolveComponentValue, shownItems } from '../resolve/component_data.ts';
 import { currentApplicationLang } from '../resolve/request_lang.ts';
 import type { SearchStatement } from '../search/search_statement.ts';
@@ -75,9 +81,10 @@ import {
 	memoizeSectionsReadAt,
 	registerSectionDataListener,
 } from '../section_record/save_event.ts';
+import { frontierRecordReference } from '../security/frontier_scope.ts';
 import type { Principal } from '../security/permissions.ts';
 import { ddoIsAuthorized, getSectionPermissions } from '../security/permissions.ts';
-import { principalCanAccessRecord } from '../security/record_scope.ts';
+import { storedTargetInScope } from '../security/record_scope.ts';
 import { currentPrincipal } from '../security/request_context.ts';
 import {
 	getTermByLocator,
@@ -88,6 +95,7 @@ import type { FilterDatalistItem } from './filter_projects.ts';
 import { readsComputedLocators } from './locator_source.ts';
 import { buildRequestConfigForElement } from './request_config/build.ts';
 import { extractSqoSectionTipos, type RequestConfigContext } from './request_config/explicit.ts';
+import { declaresRecordFilter } from './request_config/own_config.ts';
 import {
 	appendMissingLang,
 	getSelectLangDatalist,
@@ -815,9 +823,10 @@ async function buildTargetStatements(
 	const { searchStatementFingerprint } = await import('../search/search_statement.ts');
 	const statements: TargetStatement[] = [];
 	for (const targetSection of sources.targetSections) {
-		// A target resolving no matrix table (a component tipo, a dead node) is
+		// A target resolving no matrix table (a component tipo, a dead node, a
+		// section whose table this version does not hold) is
 		// skipped, never fatal.
-		if ((await getMatrixTableFromTipo(targetSection)) === null) continue;
+		if ((await findRecordTable(targetSection)) === null) continue;
 		const statement = await buildTargetStatement(
 			targetSection,
 			sources.filterGroup,
@@ -1081,6 +1090,43 @@ export async function getEditDatalist(
 	return modelSource.editGuard(datalist, storedLocators);
 }
 
+/** Each option's position in its list, by record address. */
+type OptionPositions = ReadonlyMap<string, number>;
+
+const positionsByList = new WeakMap<readonly unknown[], OptionPositions>();
+
+/**
+ * The positions of a built list, indexed once per list object (RDA-229): every row of a
+ * read matches its few picks against the same list, so a row costs its picks and not the
+ * options. The key is the array itself, which no reader changes after the build.
+ */
+function optionPositions(datalist: readonly ComponentDatalistItem[]): OptionPositions {
+	const held = positionsByList.get(datalist);
+	if (held !== undefined) return held;
+	const positions = new Map<string, number>();
+	for (const [position, option] of datalist.entries()) {
+		const key = locatorAddressKey(option.value);
+		if (key !== null && !positions.has(key)) positions.set(key, position);
+	}
+	positionsByList.set(datalist, positions);
+	return positions;
+}
+
+/** The positions of a record's picks, each once, in list order. */
+function pickedPositions(
+	datalist: readonly ComponentDatalistItem[],
+	storedLocators: readonly unknown[],
+): number[] {
+	const positions = optionPositions(datalist);
+	const picked = new Set<number>();
+	for (const stored of storedLocators) {
+		const key = locatorAddressKey(stored);
+		const position = key === null ? undefined : positions.get(key);
+		if (position !== undefined) picked.add(position);
+	}
+	return [...picked].sort((a, b) => a - b);
+}
+
 /**
  * The stored locators a built list does NOT carry whose target row still
  * exists — the ones C6 marks. Matched by the locator law (section_tipo +
@@ -1093,14 +1139,15 @@ async function restrictedStoredLocators(
 	storedLocators: readonly unknown[],
 ): Promise<{ section_tipo: string; section_id: number }[]> {
 	const restricted: { section_tipo: string; section_id: number }[] = [];
-	const known = new LocatorAddressSet(datalist.map((option) => option.value));
+	const listed = optionPositions(datalist);
+	const seen = new LocatorAddressSet();
 	for (const stored of storedLocators) {
 		const address = storedAddressOf(stored);
 		if (address === null) continue;
-		if (known.has(address)) continue;
-		known.add(address);
-		const table = await getMatrixTableFromTipo(address.section_tipo);
-		if (typeof table !== 'string') continue;
+		if (listed.has(locatorAddressKey(address) as string) || seen.has(address)) continue;
+		seen.add(address);
+		const table = await findRecordTable(address.section_tipo);
+		if (table === null) continue;
 		const row = await memoizedReadMatrixRecord(table, address.section_tipo, address.section_id);
 		if (row !== null) restricted.push(address);
 	}
@@ -1172,6 +1219,65 @@ async function stampToolsInfo(
 	}
 }
 
+/** What names one option list: its sources, its enumeration and the cache key they make. */
+interface DatalistListing {
+	/** The properties object it was resolved from. */
+	readonly properties: unknown;
+	readonly generations: DerivedGenerations;
+	readonly clearEpoch: number;
+	readonly sources: DatalistSources;
+	readonly statements: TargetStatement[];
+	readonly cacheKey: string;
+}
+
+async function resolveDatalistListing(
+	componentTipo: string,
+	componentProperties: unknown,
+	owner: DatalistOwner,
+	lang: string,
+): Promise<DatalistListing> {
+	// Captured BEFORE the ontology reads that shape the key and the list (RCD-45)
+	// — and the target records it lists (RCX-271 class: both channels).
+	const generations = currentDerivedGenerations();
+	const clearEpoch = datalistClearEpoch;
+	const sources = await resolveDatalistSources(componentTipo, componentProperties, owner, lang);
+	const statements = await buildTargetStatements(sources, currentPrincipal());
+	// Owner section is part of the key — see the datalistCache doc-block: the
+	// sqo target can resolve from the CALLER, so the same component tipo means
+	// a different option list per owner section. The label set and the
+	// enumeration statements too — see datalistCacheKey.
+	const cacheKey = datalistCacheKey(componentTipo, owner.section_tipo, lang, sources, statements);
+	return {
+		properties: componentProperties,
+		generations,
+		clearEpoch,
+		sources,
+		statements,
+		cacheKey,
+	};
+}
+
+/**
+ * ONE LISTING PER EMISSION (RDA-229): a list read asks for the same component on every
+ * row, and naming the list costs a request_config build and a search build. A filter that
+ * reads the owning record makes the answer the record's own, so it is part of the key.
+ */
+async function emissionListing(
+	componentTipo: string,
+	componentProperties: unknown,
+	owner: DatalistOwner,
+	lang: string,
+	memoOwner: object | undefined,
+): Promise<DatalistListing> {
+	const resolve = () => resolveDatalistListing(componentTipo, componentProperties, owner, lang);
+	if (memoOwner === undefined) return resolve();
+	const record = declaresRecordFilter(componentProperties) ? String(owner.section_id) : '';
+	const key = JSON.stringify([componentTipo, owner.section_tipo, lang, record]);
+	const shared = await memoizedForOwner(memoOwner, `datalist.listing\u0000${key}`, resolve);
+	// a read's own properties override is another object: it never answers for the ontology's
+	return shared.properties === componentProperties ? shared : resolve();
+}
+
 /**
  * The GENERIC option list — every record of the request_config target
  * section(s) the caller may see, narrowed by the record-resolved filter.
@@ -1185,17 +1291,13 @@ async function getTargetSectionDatalist(
 	lang: string,
 	memoOwner?: object,
 ): Promise<DatalistItem[]> {
-	// Captured BEFORE the ontology reads that shape the key and the list (RCD-45)
-	// — and the target records it lists (RCX-271 class: both channels).
-	const generations = currentDerivedGenerations();
-	const clearEpoch = datalistClearEpoch;
-	const sources = await resolveDatalistSources(componentTipo, componentProperties, owner, lang);
-	const statements = await buildTargetStatements(sources, currentPrincipal());
-	// Owner section is part of the key — see the datalistCache doc-block: the
-	// sqo target can resolve from the CALLER, so the same component tipo means
-	// a different option list per owner section. The label set and the
-	// enumeration statements too — see datalistCacheKey.
-	const cacheKey = datalistCacheKey(componentTipo, owner.section_tipo, lang, sources, statements);
+	const { generations, clearEpoch, sources, statements, cacheKey } = await emissionListing(
+		componentTipo,
+		componentProperties,
+		owner,
+		lang,
+		memoOwner,
+	);
 	const cached = datalistCache.get(cacheKey);
 	if (cached !== undefined) return cached;
 	const build = async (): Promise<DatalistItem[]> => {
@@ -1361,9 +1463,25 @@ function indexDatalistKey(cacheKey: string, dependencies: readonly string[] | nu
 }
 
 async function targetRecordExists(targetSection: string, targetId: number): Promise<boolean> {
-	const table = await getMatrixTableFromTipo(targetSection);
+	const table = await findRecordTable(targetSection);
 	if (table === null) return false;
 	return (await memoizedReadMatrixRecord(table, targetSection, targetId)) !== null;
+}
+
+/**
+ * What a flat cell or a tree label shows for a STORED target the reader may not
+ * open (owner ruling C6): the `restricted` marker, so "withheld" never reads as
+ * "nothing recorded". Null = blank, as before, when the target row is gone — or the
+ * stored id never named one (padded digits on a local section, RDA-582).
+ */
+export async function withheldTargetLabel(
+	targetSection: string,
+	targetId: unknown,
+): Promise<string | null> {
+	const reference = await frontierRecordReference(targetSection, targetId);
+	if (reference === null) return null;
+	const gone = reference !== 'external' && !(await targetRecordExists(targetSection, reference));
+	return gone ? null : restrictedLabel();
 }
 
 async function checkLocatorLabelAccess(
@@ -1374,9 +1492,7 @@ async function checkLocatorLabelAccess(
 ): Promise<'allow' | 'restrict' | 'skip'> {
 	const sectionOk = (await getSectionPermissions(principal, targetSection)) >= 1;
 	if (!sectionOk) return 'skip';
-	const recordOk =
-		Number.isInteger(targetId) &&
-		(await principalCanAccessRecord(targetSection, targetId, principal, 'read'));
+	const recordOk = await storedTargetInScope(principal, targetSection, targetId);
 	const labelOk = recordOk && (await ddoIsAuthorized(principal, targetSection, labelTipo));
 	if (labelOk) return 'allow';
 	return (await targetRecordExists(targetSection, targetId)) ? 'restrict' : 'skip';
@@ -1405,7 +1521,7 @@ async function readComponentTextLabel(
 	labelModel: string,
 	lang: string,
 ): Promise<string | null> {
-	const table = await getMatrixTableFromTipo(targetSection);
+	const table = await findRecordTable(targetSection);
 	if (table === null) return null;
 	const record = await memoizedReadMatrixRecord(table, targetSection, targetId);
 	if (record === null) return null;
@@ -1471,8 +1587,9 @@ export async function resolveLocatorLabels(
 	const principal = termOpts.frontier === undefined ? currentPrincipal() : undefined;
 	for (const locator of storedLocators) {
 		const targetSection = String(locator.section_tipo ?? '');
-		const targetId = Number(locator.section_id ?? 0);
-		if (targetSection === '' || !Number.isFinite(targetId)) continue;
+		const targetId = canonicalizeStoredSectionId(locator.section_id);
+		// a remote id of an external service names no row a label could be read from
+		if (targetSection === '' || typeof targetId !== 'number') continue;
 		// SEC7-085: interactive callers without an explicit export frontier must
 		// still enforce target section grant, component grant, and record scope.
 		if (principal !== undefined) {
@@ -1517,11 +1634,14 @@ export async function getRelationListValue(
 	storedLocators: { section_tipo?: unknown; section_id?: unknown }[],
 	memoOwner?: object,
 ): Promise<string[]> {
+	if (storedLocators.length === 0) return [];
+	chargeRequestBudget(storedLocators.length, 'datalist.picks');
 	const datalist = await getDatalist(componentTipo, componentProperties, owner, lang, memoOwner);
 	// Locator law (DEC-21): value-based section_tipo+section_id match (loose
-	// section_id: 5 == '5'), one lookup per option.
-	const stored = new LocatorAddressSet(storedLocators);
-	const labels = datalist.filter((option) => stored.has(option.value)).map((o) => o.label);
+	// section_id: 5 == '5'), one lookup per pick.
+	const labels = pickedPositions(datalist, storedLocators).map(
+		(position) => (datalist[position] as ComponentDatalistItem).label,
+	);
 	const restricted = await restrictedStoredLocators(datalist as DatalistItem[], storedLocators);
 	if (restricted.length === 0) return labels;
 	const label = await restrictedLabel();

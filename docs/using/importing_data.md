@@ -145,7 +145,7 @@ To import the component `Key` [numisdata81](https://dedalo.dev/ontology/numisdat
 
 !!! warning "The header must match the mapped column exactly"
 
-    During the import, every CSV header is compared with its mapped column name and they must match **exactly**, including suffixes as `tch56_dmy` (date format) or `tch191_rsc723` (relation target). Columns whose header does not match are **silently skipped** — no data is imported for them and no error is reported. Review the column mapping in the import tool before launching the import.
+    During the import, every CSV header is compared with its mapped column name and they must match **exactly**, including suffixes as `tch56_dmy` (date format) or `tch191_rsc723` (relation target). A column whose header does not match its mapping (for example because the file was replaced after you mapped it) is not imported, and the check and the import report name it: `Ignored column 3 ('…')`. A column that is not ticked, or not mapped to any component, is left out with no message. Review the column mapping in the import tool before launching the import.
 
     A header is matched to a component only when it has the shape of an ontology code: letters followed by digits, optionally followed by `_` suffixes made of letters and digits, and at most 64 characters. Any other header (`Notes`, `Column A`, `test52_my notes`) is left unmapped; map it by hand in the import tool if it holds data to import.
 
@@ -237,7 +237,7 @@ What links the two columns is the data, not their position: each frame locator's
 Each mapped column is imported in one of two modes, chosen per column in the import tool (see [Adding instead of replacing](tools/using_import_dedalo_csv.md#adding-instead-of-replacing)):
 
 - **Replace** (the default) — the cell becomes the component's data, as described throughout this page. An empty cell clears it.
-- **Append** — the cell's values are **added** after the stored ones; nothing already stored is changed. A value already present is skipped and reported as a warning, so re-importing the same file adds nothing. An empty cell, or an empty language group such as `{"lg-spa":[]}`, changes nothing, and an empty value inside a cell is never added as a blank entry. A cell with several languages on a component that is not translatable adds all its values to the component's one language-neutral set.
+- **Append** — the cell's values are **added** after the stored ones; nothing already stored is changed. A value already present is skipped and reported as a warning, so re-importing the same file adds nothing. An empty cell, or an empty language group such as `{"lg-spa":[]}`, changes nothing, and an empty value inside a cell is never added as a blank entry. A cell with several languages on a component that is not translatable adds all its values to the component's one language-neutral set, except for a number, date, email or map: there, languages holding different values refuse the cell.
 
 The cell formats are the same in both modes: a cell is conformed exactly as this page describes, and only what happens to the stored data differs. Append is available for the list-shaped components — text, email, number, date, URI, related data and dataframes — plus geolocation (a [new layer](#geolocation)) and formatted text (a [new paragraph](#formatted-text)). It is refused, before anything is written, for media, single-choice components (select, radio button, language, publication, model), single-document components (JSON, password, permissions, record filters), computed components (info, inverse, external, children, index), the `section_id` column and the record's creation and modification stamps.
 
@@ -286,7 +286,7 @@ section_id;rsc86
 1;"{""lg-spa"":[{""value"":""mi dato para importar""},{""value"":""Otro dato""}]}"
 ```
 
-In both cases every language present in the import value replaces that language data, and the languages not present are preserved. Items without `lang` are saved into the Dédalo data lang defined by the user in menu.
+In both cases every language present in the import value replaces that language data, and the languages not present are preserved. A component that is not translatable keeps one value: a cell with different values in several languages is **rejected** for it in *Replace* mode, and the stored value is kept. Items without `lang` are saved into the Dédalo data lang defined by the user in menu.
 
 #### Alternative formats to import text
 
@@ -306,6 +306,14 @@ In both cases every language present in the import value replaces that language 
 
     The import process assumes the Dédalo data lang defined by the user in the menu and saves into this lang, or, if the component is non-translatable, uses `lg-nolan`. Each string is automatically wrapped into a v7 object with a `value` property.
 
+    !!! note "Digits in brackets are a text"
+
+        A cell that holds only numbers in brackets is the text itself, with its brackets: `[1987]` (a supplied date) and `[12, 14]` (unnumbered leaves) are stored as you wrote them, like `[1987?]` or `[Ac]`. A list of texts has them in quotes: `["1987"]`.
+
+    !!! warning "Broken data is refused"
+
+        A cell that opens like Dédalo data (`{"`, `[{`, `["`) or ends in `"]` but is not valid JSON, for example a raw export that lost a brace, is refused and listed in the report. The record keeps its value. To store such a text (`[signed "REX"]`), write it as an object: `[{"value":"[signed \"REX\"]"}]`.
+
 3. Multi-language object with plain strings
 
     ```json
@@ -322,31 +330,20 @@ Components: `component_text_area` and `component_html_text`.
 
 Dédalo uses standard HTML format to import formatted text. As Dédalo uses CKEditor as its text editor, the accepted HTML tags are the same as [CKEditor](https://ckeditor.com/docs/ckeditor5/latest/features/basic-styles.html#available-text-styles):
 
-1. `text_area` accepts:
+```html
+<p></p> // a Paragraph
+<strong></strong> // Bold text
+<i></i> // Italic text
+<u></u> // Underscore text
+<s></s> // Strikethrough text
+<code></code> // programming code
+<sub></sub> // Subscript text
+<sup></sup> // Superscript text
+```
 
-    ```html
-    <p></p> // a Paragraph
-    <strong></strong> // Bold text
-    <i></i> // Italic text
-    <u></u> // Underscore text
-    ```
+!!! note "text_area and html_text keep the same HTML"
 
-2. `html_text` accepts:
-
-    ```html
-    <p></p> // a Paragraph
-    <strong></strong> // Bold text
-    <i></i> // italic text
-    <u></u> // underscore text
-    <s></s> // Strikethrough text
-    <Code></Code> // programming code
-    <sub></sub> // Subscript text
-    <sup></sup> // Superscript text
-    ```
-
-!!! note "Import behavior for text_area vs html_text"
-
-    Both components use the same import format and data structure. The difference is only in which HTML tags are preserved after import. `text_area` will strip unsupported tags (like `<s>`, `<code>`, `<sub>`, `<sup>`), while `html_text` preserves them.
+    `component_html_text` is another name of `component_text_area`: both store the same text. The import keeps every formatting tag, and removes only what can run or is dangerous (`<script>`, `<iframe>`, `on…` attributes, `javascript:` addresses…).
 
 Besides, import format text support some compatible elements and CSS styles:
 
@@ -361,7 +358,7 @@ Besides, import format text support some compatible elements and CSS styles:
 ```
 
 !!! note
-    These elements and styles are changed to supported elements during the import process.
+    The import stores these elements and styles as they are. The text editor changes them to its own tags when the text is edited and saved.
 
 Canonical v7 input:
 
@@ -452,11 +449,11 @@ Example:
 
 ###### indexOut
 
-Mark the out position of the indexation fragment.
+Mark the out position of the indexation fragment. It is the in mark with a slash after the bracket.
 
 Example:
 
-> \[index-n-1-my tag label-data::data]
+> \[/index-n-1-my tag label-data::data]
 
 ##### tc
 
@@ -553,6 +550,8 @@ section_id;numisdata133
 1;"[{""value"":104},{""value"":-75.35}]"
 ```
 
+An item that holds other properties but no `value`, such as `[{"number":5}]`, is **rejected** and the stored value is kept.
+
 #### Alternative formats to import numbers
 
 1. Plain number (the simplest)
@@ -644,6 +643,8 @@ Encoded in CSV format as:
 section_id;tch56
 1;"[{""start"":{""year"":1238,""month"":10,""day"":9}}]"
 ```
+
+An item with no `start`, `end` or `period`, such as `[{"value":"1990"}]`, or one whose date has none of the parts `year`, `month`, `day`, `hour`, `minute`, `second`, is **rejected** and the stored date is kept.
 
 #### Alternative formats to import dates
 
@@ -910,6 +911,8 @@ Basic locator has only two properties:
     - a remote id of an [external service](../core/system/external_services.md) section (`"001338683"`, `"Q42"`) → stored **verbatim**, it is not an address;
     - anything else — a synthetic token, a zero-padded or out-of-range number on a normal section — is a **conform error**: the cell is rejected and reported, and the record keeps its previous value.
 
+    The [plain list of numbers](#alternative-formats-to-import-related-data) follows the same rule: a cell with a zero-padded number (`007`, or `1,007`) is rejected as a whole and reported. Write the numbers without zeros in front.
+
     Law: `engineering/wire_contract/WC-2026-08-10-section-id-int-canonical.md`.
 
 Also the locator has a `type`, that defines the relation type and `from_component_tipo` that defines the origin component (the field that point to target section, the portal).
@@ -1138,6 +1141,8 @@ With drawn shapes:
     | 1 | 39.4625, -0.3762 |
     | 2 | 39.4625, -0.3762, 15 |
 
+    The comma separates the values, so a cell with decimal commas (`39,46, -0,37`) is refused.
+
     !!! note "Coordinate order"
 
         The flat string order is **latitude first** (human convention, as map applications show). Note that GeoJSON `coordinates` use the opposite `[lon, lat]` order.
@@ -1164,7 +1169,7 @@ An item may also carry the map's `sources` and `legend` beside `lib_data` (see [
 
 Component: `component_json`. The component does not use languages and stores **any arbitrary JSON** as a single value (monovalue).
 
-By default, the **entire cell content becomes the value**, whatever it is:
+By default, the **entire cell content becomes the value**, with one exception (see *An object with one language key* below):
 
 | section_id | test18 |
 | --- | --- |
@@ -1190,6 +1195,14 @@ Row 1 will be saved as `[{"value":{"config":{"a":1}}}]`, row 4 as `[{"value":42}
     ```
 
     The raw export produces this wrapper automatically, so a raw-exported JSON column imports without editing (the `component_json` facet is the one that honours the wrapper verbatim).
+
+!!! warning "An object with one language key"
+
+    An object whose only key is a language and whose value is a list, like `{"lg-spa":["uno","dos"]}`, is read as an old export by language: the key is dropped and each element of the list becomes an item of its own. The report gives a warning for the cell. To store such an object whole, use the wrapper:
+
+    ```json
+    {"dedalo_data":[{"value":{"lg-spa":["uno","dos"]}}]}
+    ```
 
 ---
 
@@ -1220,6 +1233,10 @@ Component: `component_iri`. The component is never translatable: a URI has no la
     `label_id` is an import instruction, not part of the stored value. The import removes it from the item and saves the label as the item's label dataframe (`dd560`): a frame pointing to the `dd1706` record, paired with the item through its `id`. This is the same shape the editor writes. A labelled item must also carry an `iri` (or the deprecated `title`): a label with nothing to label is refused.
 
     Saving a URI value whose item carries `label_id` directly (through the API, or any other door) is **refused**: the label belongs to the dataframe.
+
+!!! note "A link and its label as plain text"
+
+    The cell can also hold plain text: `https://dedalo.dev`, or the address and its label in either order, separated by a comma and a space: `Dédalo, https://dedalo.dev`, `https://dedalo.dev, Dédalo`. The second form is the one a text export writes. The label is reused when it exists, and created when it does not. Separate several links with ` | `.
 
 !!! note "id exception for component_iri"
 

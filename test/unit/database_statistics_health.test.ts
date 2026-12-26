@@ -13,6 +13,8 @@
  */
 
 import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
 	degradedTableNames,
 	summarizeStatisticsHealth,
@@ -59,6 +61,12 @@ describe('database statistics health', () => {
 		expect(health.worst[0]).toContain('n_live_tup=91');
 		// The operator must be told the CONSEQUENCE, not just the fact.
 		expect(health.detail).toContain('will NOT fire');
+		// …and the BOUNDED repair by its own label, never the whole-database button (RDA-1245).
+		const labels = JSON.parse(
+			readFileSync(join(import.meta.dir, '../../src/core/labels/master.json'), 'utf8'),
+		);
+		expect(health.detail).toContain(`"${labels.analyze_statistics}"`);
+		expect(health.detail).not.toContain(labels.analyze_database);
 	});
 
 	test('a never-analyzed table is only loud once it is big enough to matter', () => {

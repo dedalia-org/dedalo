@@ -14,8 +14,8 @@
  */
 
 import { config, dbNames } from '../config';
-import { json } from '../utils/response';
 import { API_VERSION } from '../constants';
+import { json } from '../utils/response';
 
 export async function handleApiIndex(_req: Request): Promise<Response> {
   const base = config.BASE_PATH;

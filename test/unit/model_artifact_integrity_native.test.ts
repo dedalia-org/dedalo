@@ -55,6 +55,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import {
+	chmodSync,
 	existsSync,
 	lstatSync,
 	mkdirSync,
@@ -88,14 +89,19 @@ import {
 	verifyCountryDb,
 } from '../../src/core/geoip/download.ts';
 import { verifiedCacheState } from '../../src/core/geoip/ensure.ts';
-import { downloadModel, HUB_BASE } from '../../src/core/model_store/model_fetch.ts';
-import { verifiedDigest } from '../../src/core/model_store/model_integrity.ts';
+import {
+	downloadModel,
+	HUB_BASE,
+	__test as modelFetchTest,
+} from '../../src/core/model_store/model_fetch.ts';
+import { forgetVerdict, verifiedDigest } from '../../src/core/model_store/model_integrity.ts';
 import {
 	MANIFEST_FILE,
 	readManifest,
 	recordFileComplete,
 } from '../../src/core/model_store/model_manifest.ts';
 import {
+	type FilePin,
 	licenceProblems,
 	type PinTable,
 	pinnedRevision,
@@ -112,6 +118,7 @@ import {
 	serveModelRequest,
 } from '../../src/core/model_store/model_store.ts';
 import { loopbackHopVetter } from '../helpers/loopback_download_vetter.ts';
+import { MMDB_BYTES } from '../helpers/mmdb_fixture.ts';
 
 const sha256 = (bytes: string | Uint8Array): string =>
 	createHash('sha256').update(bytes).digest('hex');
@@ -335,6 +342,38 @@ describe('(d) the serving door re-verifies what it is about to serve', () => {
 		expect(cacheControl).toContain('private');
 		expect(cacheControl).toContain('immutable');
 		expect(cacheControl).not.toMatch(/\bpublic\b/);
+	});
+
+	test('RDA-341: a file that cannot be READ is not evidence of bad bytes — 404, left in place, served once readable', async () => {
+		const target = join(store, MODEL, 'onnx/model.onnx');
+		const before = quarantined(store);
+		const manifest = readManifest(store, MODEL).files['onnx/model.onnx'];
+		forgetVerdict(target);
+		chmodSync(target, 0o000);
+		try {
+			// root reads a 0000 file: then this leg has no unreadable file to judge
+			expect(process.getuid?.()).not.toBe(0);
+			expect((await serve('onnx/model.onnx'))?.status).toBe(404);
+			expect(existsSync(target)).toBe(true);
+			expect(quarantined(store)).toEqual(before);
+			expect(readManifest(store, MODEL).files['onnx/model.onnx']).toEqual(manifest);
+			// …and the download door says "failed", never "bytes do not match"
+			const unrecorded = join(scratch, 'unreadable');
+			mkdirSync(join(unrecorded, MODEL, 'onnx'), { recursive: true });
+			const copy = join(unrecorded, MODEL, 'onnx/model.onnx');
+			writeFileSync(copy, FILES['onnx/model.onnx'] as string, { mode: 0o000 });
+			const pin = truePins().models[MODEL]?.files['onnx/model.onnx'];
+			const outcome = await modelFetchTest.verifyAndRecord(
+				{ store: unrecorded, modelId: MODEL, file: 'onnx/model.onnx', target: copy },
+				{ revision: REVISION, hubBase, pin: pin as FilePin },
+			);
+			expect(outcome).toBe(false);
+			expect(existsSync(copy)).toBe(true);
+			expect(quarantined(unrecorded)).toEqual([]);
+		} finally {
+			chmodSync(target, 0o644);
+		}
+		expect((await serve('onnx/model.onnx'))?.status).toBe(200);
 	});
 
 	test('a byte flipped after download (size kept) → 404, file quarantined, cache not fooled', async () => {
@@ -856,7 +895,7 @@ describe('(g) the repo pin file covers the catalog', () => {
 describe('(h) the geoip database carries a rest-integrity sidecar', () => {
 	test('written at download; a mismatch is quarantined and reported absent', async () => {
 		const dir = join(scratch, 'geoip');
-		const bytes = 'MMDB-FIXTURE-BYTES';
+		const bytes = MMDB_BYTES;
 		const result = await downloadCountryDb(dir, 'https://mirror.test/db.gz', {
 			streamToFile: async (_url, dest) => {
 				writeFileSync(dest, 'gz');
@@ -873,7 +912,9 @@ describe('(h) the geoip database carries a rest-integrity sidecar', () => {
 		expect(await verifyCountryDb(mmdb)).toBe('ok');
 		expect((await verifiedCacheState(mmdb)).present).toBe(true);
 
-		writeFileSync(mmdb, 'MMDB-FIXTURE-BYTEZ'); // same length, one byte off
+		const altered = Buffer.from(bytes);
+		altered[0] = (altered[0] ?? 0) ^ 1; // same length, one byte off, still a database
+		writeFileSync(mmdb, altered);
 		expect(await verifyCountryDb(mmdb)).toBe('mismatch');
 		const reconciled = await verifiedCacheState(mmdb);
 		expect(reconciled.present).toBe(false);
@@ -884,9 +925,22 @@ describe('(h) the geoip database carries a rest-integrity sidecar', () => {
 	test('a cache with no sidecar (pre-sidecar install) loads as-is and says so', async () => {
 		const dir = join(scratch, 'geoip_legacy');
 		mkdirSync(dir, { recursive: true });
-		writeFileSync(join(dir, DB_BASENAME), 'LEGACY');
+		writeFileSync(join(dir, DB_BASENAME), MMDB_BYTES);
 		expect(await verifyCountryDb(join(dir, DB_BASENAME))).toBe('unpinned');
 		expect((await verifiedCacheState(join(dir, DB_BASENAME))).present).toBe(true);
+	});
+
+	test('RDA-1710: a cache that is no database is set aside whatever its sidecar says, so the next download is not held for 30 days', async () => {
+		const dir = join(scratch, 'geoip_not_a_database');
+		mkdirSync(dir, { recursive: true });
+		const mmdb = join(dir, DB_BASENAME);
+		writeFileSync(mmdb, '1.0.0.0,1.0.0.255,AU\n');
+		writeFileSync(sidecarPath(mmdb), `${sha256('1.0.0.0,1.0.0.255,AU\n')}  ${DB_BASENAME}\n`);
+		expect(await verifyCountryDb(mmdb)).toBe('ok');
+		expect((await verifiedCacheState(mmdb)).present).toBe(false);
+		expect(existsSync(mmdb)).toBe(false);
+		expect(existsSync(sidecarPath(mmdb))).toBe(false);
+		expect(quarantined(dir).some((name) => name.includes(DB_BASENAME))).toBe(true);
 	});
 });
 

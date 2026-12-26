@@ -14,6 +14,7 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { anonymousHealthView, buildHealthPayload } from '../../src/core/api/health_payload.ts';
 import { removeScratchDir, scratchDir } from '../helpers/scratch_dir.ts';
 
 const REPO = join(import.meta.dir, '..', '..');
@@ -204,5 +205,26 @@ describe('RCY-079 + S3-48 — a holding boot is never rolled back', () => {
 	test('control: the same red without the key → the pending update is rolled back', () => {
 		const started = systemdStartsOver('{"result":"error","db":"down","boot_schema":"waiting"}');
 		expect(started).toContain('start dedalo-ts-rollback.service');
+	});
+	// RDA-059: the body the ENGINE builds, handed to the shipped script over a pending sentinel.
+	const engineBody = (facts: Partial<Parameters<typeof buildHealthPayload>[0]>) =>
+		JSON.stringify(
+			anonymousHealthView(
+				buildHealthPayload({
+					dbOk: true,
+					entity: 'e',
+					requestId: 'r',
+					installDigest: null,
+					...facts,
+				}),
+			),
+		);
+	test('a confirmed code restore over a newer database → no rollback, no restart', () => {
+		const ahead = { state: 'ahead', installed: '7.0.1', code: '7.0.0' } as const;
+		expect(systemdStartsOver(engineBody({ bootSchema: 'skipped', dataVersion: ahead }))).toBe('');
+	});
+	test('a failed migration that did not move the schema → still rolled back', () => {
+		const started = systemdStartsOver(engineBody({ bootSchema: 'failed', bootSchemaMoved: false }));
+		expect(started).toBe('start dedalo-ts-rollback.service\n');
 	});
 });

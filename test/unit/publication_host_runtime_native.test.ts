@@ -230,13 +230,25 @@ describe('publication host runtime store', () => {
 		expect(readdirSync(dir).filter((name) => name === 'museum.json')).toEqual([]);
 	});
 
-	test('a corrupt file is LOUD: load rejects and update/remove refuse to overwrite it', async () => {
+	test('a corrupt file is LOUD: load rejects and update refuses to overwrite it', async () => {
 		plant('{not json');
 		expect(await reasonOf(() => loadRuntimeAt(dir))).toBe('invalid_json');
 		expect(await reasonOf(() => loadHostRuntimeAt(dir, 'museum'))).toBe('invalid_json');
 		expect(await reasonOf(() => updateHostRuntimeAt(dir, 'museum', probeOk))).toBe('invalid_json');
-		expect(await reasonOf(() => removeHostRuntimeAt(dir, 'museum'))).toBe('invalid_json');
 		expect(readFileSync(file, 'utf8')).toBe('{not json');
+	});
+
+	test('RDA-489: removing a host deletes its file WHATEVER it holds; a file nobody owns never hides the registered hosts', async () => {
+		await updateHostRuntimeAt(dir, 'archive', probeOk);
+		plant('{not json');
+		// the panel names the registered hosts: museum is gone from the registry
+		expect(Object.keys(await loadRuntimeAt(dir, ['archive', 'never_observed']))).toEqual([
+			'archive',
+		]);
+		expect(await reasonOf(() => loadRuntimeAt(dir, ['archive', 'museum']))).toBe('invalid_json');
+		await removeHostRuntimeAt(dir, 'museum');
+		expect(readdirSync(dir)).not.toContain('museum.json');
+		expect(Object.keys(await loadRuntimeAt(dir))).toEqual(['archive']);
 	});
 
 	test('a wrong envelope or a bad host entry is invalid_shape', async () => {

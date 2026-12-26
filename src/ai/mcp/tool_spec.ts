@@ -17,6 +17,7 @@ import { z } from 'zod';
 import { isValidLang } from '../../core/concepts/ontology.ts';
 import { LANG_CODE_GRAMMAR } from '../../core/concepts/rqo.ts';
 import { boundedLang } from '../../core/concepts/scalar_bounds.ts';
+import { DedaloError } from '../../core/errors/dedalo_error.ts';
 import type { Principal } from '../../core/security/permissions.ts';
 
 export interface ToolAnnotations {
@@ -71,6 +72,58 @@ export const toolLang = () => boundedLang().regex(LANG_CODE_GRAMMAR);
 /** A search clause's `lang`: the same, or the search's own `all` sentinel. */
 export const toolSearchLang = () =>
 	boundedLang().refine(isValidLang, { message: "a language code (lg-…) or 'all'" });
+
+/**
+ * The id a READ tool names, as given: an INTEGER, never floored (RDA-1587) — 7.9 was answered
+ * with record 7 while the write doors refused it (write_door.ts asks them the same).
+ */
+export function exactRecordId(sectionId: number): number {
+	if (Number.isInteger(sectionId)) return sectionId;
+	throw new DedaloError('request.invalid', {
+		publicMessage: `section_id must be an integer, got ${sectionId}.`,
+	});
+}
+
+/**
+ * A tool's arguments as its schema reads them. A key the schema does not declare is REFUSED,
+ * at any depth (RDA-671, RDA-485): zod drops it in silence, so the tool answered a question
+ * the caller did not ask — or a plan's card showed what apply would not do.
+ */
+export function parseToolInput(spec: ToolSpec, input: unknown): Record<string, unknown> {
+	const parsed = z.object(spec.inputShape).safeParse(input);
+	const undeclared = parsed.success
+		? undeclaredKey(input, parsed.data, 'args')
+		: unrecognizedKey(parsed.error);
+	if (undeclared !== null) {
+		throw new DedaloError('request.invalid', {
+			publicMessage: `${spec.name} takes no '${undeclared}'.`,
+		});
+	}
+	if (!parsed.success) {
+		throw new DedaloError('request.invalid', {
+			publicMessage: `Invalid input for ${spec.name}: ${parsed.error.message}`,
+		});
+	}
+	return parsed.data;
+}
+
+/** The first key a strict nested shape refused, as a path; null when that was not the fault. */
+function unrecognizedKey(error: z.ZodError): string | null {
+	const issue = error.issues.find((entry) => entry.code === 'unrecognized_keys');
+	return issue === undefined ? null : ['args', ...issue.path, issue.keys[0]].join('.');
+}
+
+/** The first key of `given` its schema dropped, as a path; null when it kept them all. */
+function undeclaredKey(given: unknown, kept: unknown, path: string): string | null {
+	if (given === null || typeof given !== 'object') return null;
+	const held = Object(kept) as Record<string, unknown>;
+	for (const [key, value] of Object.entries(given)) {
+		const at = `${path}.${key}`;
+		const dropped = Object.hasOwn(held, key) ? undeclaredKey(value, held[key], at) : at;
+		if (dropped !== null) return dropped;
+	}
+	return null;
+}
 
 /**
  * Declare a tool with a typed handler: the handler's input type is inferred

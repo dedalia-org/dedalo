@@ -803,7 +803,6 @@ const render_column_remove_indexation = function(options, section_label) {
 	// options
 		const self			= options.caller
 		const locator		= options.locator
-		const row_key		= options.row_key
 		const section_id	= options.section_id
 		const section_tipo	= options.section_tipo
 
@@ -1005,16 +1004,6 @@ const render_column_remove_indexation = function(options, section_label) {
 					})
 				}
 				when_in_dom(button_unlink_record, focus_the_button)
-
-			// data pagination offset. Check and update self data to allow save API request
-			// return the proper paginated data (same guard as the shared control)
-				const key = parseInt(row_key)
-				if (key===0 && self.data.pagination?.offset>0) {
-					const next_offset = (self.data.pagination.offset - self.data.pagination.limit)
-					self.data.pagination.offset = next_offset>0
-						? next_offset
-						: 0
-				}
 		})//end event click
 
 		// icon delete

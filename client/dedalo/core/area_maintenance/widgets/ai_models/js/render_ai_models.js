@@ -15,15 +15,13 @@
 * Client-side view layer for the ai_models area_maintenance widget.
 *
 * It answers one question without opening a record: can this install transcribe
-* at all? A store readout (where it is, whether it is reachable, whether missing
-* models may still be downloaded) sits above one row per catalog model with its
+* at all? A store readout (where it is, whether it is reachable) sits above one row per catalog model with its
 * verdict and its size on disk.
 *
 * Widget value shape (set on self.value by widget_common.load → get_value):
 *   {
 *     store_path      : string   // absolute filesystem path of the model store
 *     store_available : boolean  // the store directory is present and readable
-*     hub_allowed     : boolean  // missing models may be fetched from the model hub
 *     catalog_readable: boolean  // FALSE = the tool catalog could not be read, so
 *                                // an empty `models` means "cannot tell", NOT "none"
 *     models          : Array<{
@@ -280,9 +278,6 @@ const get_content_data_edit = async function(self) {
 *   - Store path       — absolute filesystem path (machine string, mono).
 *   - Store            — reachable, or not (an unreachable store means NOTHING
 *                        can transcribe, so it is a danger chip, not a warning).
-*   - Hub downloads    — whether a missing model may still be fetched. Blocked is
-*                        a legitimate configuration (an offline install), so it
-*                        only warns when something is actually missing.
 *   - Models           — usable of total, plus the size on disk.
 *
 * Labels are fixed widget text (inner_html); every server-sourced value is
@@ -337,16 +332,6 @@ const build_store_block = function(value, models, parent) {
 				? 'Reachable'
 				: 'Not reachable — no model can be loaded until it exists',
 			value.store_available===true ? 'state_ok' : 'state_danger'
-		)
-
-	// hub downloads. Blocked is a valid offline configuration; it only matters
-	// when a model is actually absent from the store
-		const any_absent = models.some((model) => !USABLE_STATES.includes(model.state))
-		add_row('Hub downloads',
-			value.hub_allowed===true
-				? 'Allowed — a missing model can be downloaded from the model hub'
-				: 'Blocked — models must already be in this store',
-			value.hub_allowed===true ? 'state_ok' : (any_absent ? 'state_warning' : '')
 		)
 
 	// usable count + size on disk

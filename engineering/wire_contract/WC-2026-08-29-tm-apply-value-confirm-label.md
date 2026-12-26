@@ -54,3 +54,9 @@ Two consequences, both now recorded in `audits/2026-08-26_deep/raw/batch6_result
 2. **A parity baseline is a function of the FIXTURE as well as the code**, and nothing
    said so. Re-freezing it after a `test:db:setup` is now the documented expectation, not
    a surprise.
+
+## Addendum 2026-12-24 — a second label, `apply_frames_confirm_msg` (RDA-1457)
+
+The confirm of a history row that holds only the main's dataframes. Same law: every shipped
+language, additive, exempted by name in the differential. See
+WC-2026-11-10-tm-restore-unchanged-notice, addendum 2026-12-24.

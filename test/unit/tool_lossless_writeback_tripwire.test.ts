@@ -608,9 +608,11 @@ else {
 				await new Promise((done) => setTimeout(done, 20));
 				const worker = created[0];
 				if (worker === undefined) throw new Error('the tool never created its worker');
+				// the worker answers under the id of the run it was given (RDA-919)
+				const { run_id } = worker.posted[0] as { run_id: number };
 				for (const message of messages) {
 					if (worker.onmessage === null) throw new Error('the tool never listened to its worker');
-					worker.onmessage({ data: message });
+					worker.onmessage({ data: { ...message, run_id } });
 				}
 				behaviour.beforeSettle?.(status);
 				let rejected = false;
@@ -974,25 +976,25 @@ else {
 				},
 			},
 		},
-		'tools/tool_identify/js/tool_identify.js :: tool_identify.prototype.accept_proposal': {
+		'tools/tool_identify/js/tool_identify.js :: write_link': {
 			doors: {
 				'.change_value(': {
 					verdict: 'operator-value',
 					reason:
-						'writes the identification proposal the curator explicitly accepted, through the changed_data atom the component itself would have built. The value is the proposal, never a transform of what the component already held.',
+						'inserts the locator the curator accepted (action:insert). A link the component already holds is not written again; no stored value is transformed or replaced.',
 				},
 			},
 		},
-		'tools/tool_identify/js/tool_identify.js :: tool_identify.prototype.name_type_record': {
+		'tools/tool_identify/js/tool_identify.js :: write_literal': {
 			doors: {
 				'.change_value(': {
 					verdict: 'operator-value',
 					reason:
-						'writes the operator-supplied name into the FIRST EMPTY entry of the component, appending when there is none — it selects an empty slot precisely so it never overwrites an existing value.',
+						'writes the text or number the curator accepted, or the name they gave the new type, into the FIRST EMPTY entry of the component, appending when there is none — it selects an empty slot precisely so it never overwrites an existing value. A value already held is not written again.',
 				},
 			},
 		},
-		'tools/tool_identify/js/tool_identify.js :: tool_identify.prototype.attach_members': {
+		'tools/tool_identify/js/tool_identify.js :: attach_one': {
 			doors: {
 				'.change_value(': {
 					verdict: 'operator-value',
@@ -1018,7 +1020,7 @@ else {
 						verdict: 'operator-value',
 						sites: 2,
 						reason:
-							'writes the original/copy classification the operator set on the screen: a fixed discard locator per record (one set_discard helper for both originals and copies, RCX-172) and the equivalents list built from the nodes they ticked. The values come from the UI state, not from the stored ones they replace; the stored entry is read only for its item id.',
+							'writes the original/copy classification the operator set on the screen: a fixed discard locator per record (one set_discard helper for both originals and copies, RCX-172) and one action:insert per copy they ticked on the equivalents of the original, never a set_data: the stored links are not shown on this screen, so they are kept (RDA-875). The values come from the UI state; the stored entry is read only for its item id.',
 					},
 				},
 			},
@@ -1234,13 +1236,18 @@ else {
 				},
 			},
 		},
-		'tools/tool_numisdata_acquisition/server/index.ts :: importImagePair': {
+		'tools/tool_numisdata_acquisition/server/index.ts :: createFaceRecord': {
 			doors: {
 				saveComponentData: {
-					verdict: 'new-record',
+					verdict: 'lossless',
+					readVerified: true,
 					reason:
-						'add_new_element on the OBVERSE_PORTAL_TIPO / REVERSE_PORTAL_TIPO obverse/reverse portals of the lot commitOneLot created in this call: births one IMAGE_SECTION_TIPO image record per face and appends its locator. Nothing stored is read or replaced.',
+						'add_new_element on the obverse / reverse portal of a lot: births one IMAGE_SECTION_TIPO image record per face and appends its locator. The lot may be one an earlier commit created without its images (RDA-336), so the portal is read under the lot’s row lock first and a face that already holds an image refuses the pair (resource.conflict): never a second image, never a replaced locator. Gate: tool_numisdata_acquisition_commit_native (i).',
 				},
+			},
+		},
+		'tools/tool_numisdata_acquisition/server/index.ts :: importImagePair': {
+			doors: {
 				ingestAndPersistDeferred: {
 					verdict: 'new-record',
 					bypass_reason: BYPASS.filesInfo,
@@ -1339,13 +1346,13 @@ else {
 				},
 			},
 		},
-		'tools/tool_bibliography_acquisition/server/index.ts :: importDocumentForPublication': {
+		'tools/tool_bibliography_acquisition/server/index.ts :: ingestDocument': {
 			doors: {
 				ingestAndPersist: {
 					verdict: 'new-record',
 					bypass_reason: BYPASS.filesInfo,
 					reason:
-						'THE ingest door (ingest_and_persist.ts, A1-01): ingests the harvested PDF (harvestFetch, application/pdf, ≤50 MB) into DOCUMENT_TIPO of the PUBLICATION_TIPO record commitOnePublication created in this call; the record held no document before. Then records the PDF’s files_info and name keys on DOCUMENT_TIPO of the PUBLICATION_TIPO record born in this call (stored items re-read under the row lock).',
+						'THE ingest door (ingest_and_persist.ts, A1-01): ingests the harvested PDF (harvestFetch, application/pdf, ≤50 MB) into DOCUMENT_TIPO of the PUBLICATION_TIPO record commitOnePublication created in this call, or found with no document; asked again under the component claim before anything moves (assertNoDocument, RDA-684). Then records the PDF’s files_info and name keys on DOCUMENT_TIPO of that record (stored items re-read under the row lock).',
 				},
 			},
 		},
@@ -1983,10 +1990,12 @@ else {
 					target === 'publication/host_agent/src/provision/fapolicyd_rules.ts' ||
 					target === 'publication/host_agent/src/provision/rules_applier.ts' ||
 					target === 'publication/host_agent/src/provision/render/rules_apply_unit.ts' ||
-					target === 'publication/host_agent/src/rules/txn.ts') &&
+					target === 'publication/host_agent/src/rules/txn.ts' ||
+					target === 'publication/host_agent/src/rules/directives.ts' ||
+					target === 'publication/host_agent/src/provision/host_map_renderer.ts') &&
 				agentPackageClosure(target).escapes.length === 0,
 			reason:
-				"the publication agent package — a SEPARATE deployable (its own package; imports nothing from the engine, holds no matrix credential). Exactly thirteen files: exec.ts, imported only by the agent live drill for its argv/seam constants; and provision/render/engine_fragment.ts, the engine-fragment renderer (pure: its imports stay inside the agent package — security/pairing, provision/layout, render/types), imported only by the engine drill and its kit for ENGINE_KEYS/agentUrl and the two placeholders, to render the fragment an operator pastes; and provision/layout.ts, the host-layout derivation (its imports stay inside the agent package — node:path, instance/roots), imported only by the agent drill and its scene for pickConfigtestBinary, so the drill picks the configtest binary the provisioner itself would; and provision/pairing_package.ts, the sealed pairing package's ONE codec (node:crypto only), imported only by scripts/publication_host_pair.ts to open a package provision init sealed (and by its gate), so the format is written and read by one implementation; and provision/exec_contract.ts, the provisioner's closed-command and Bun-asset table, imported only by scripts/ci/bun_pin_hashes.ts for BUN_ASSETS, so the developer-side pin updater hashes exactly the assets install.sh and init download; and provision/render/nginx_map_include.ts, the renderer of the provisioned host-map include glob, imported only by the agent drill's scene so nginx includes exactly the glob the provisioner writes; and provision/siblings.ts (the multi-instance rules, judged on derived layouts) and provision/init/draft.ts (the draft format, init's DEFAULTS and draftServesV1), imported by src/core/publication_host/drafts.ts and kit_build.ts so the maintenance panel judges a publication-host draft with the agent's OWN zero-dependency rules (owner decision D1: one rule set); and provision/public_urls.ts (the ONE list of a host's public API addresses, pure, import-free), imported by src/core/area_maintenance/widgets/publication_api.ts so the panel's documentation buttons open exactly the addresses provision init's last screen fetched; and provision/fapolicyd_rules.ts (the ONE fapolicyd rule-file renderer, pure, import-free), imported by src/core/install/host/production/fapolicyd.ts so the production installer writes the same rule file init prints and install.sh's shell twin is byte-gated against; and provision/rules_applier.ts (the rules oneshot's file closure), provision/render/rules_apply_unit.ts (its unit renderer) and rules/txn.ts (the reload transaction, for RELOAD_ACTIVE_POLL), imported only by the drills' scene libraries (publication_host_rules_applier.ts, publication_host_agent_drill_kit.ts) so the drill runs exactly the files, ExecStart and active poll root's oneshot has on a host. None can reach the matrix, so no tool write-back lies behind them. The 'stays inside' claim is CHECKED, not assumed: each is admitted only while its transitive import closure (agentPackageClosure: static, re-export, dynamic and require, read by Bun's parser) stays under publication/host_agent/src/ and names no bare package but node:/bun builtins and the agent's own package.json dependencies.",
+				"the publication agent package — a SEPARATE deployable (its own package; imports nothing from the engine, holds no matrix credential). Exactly fifteen files: exec.ts, imported only by the agent live drill for its argv/seam constants; and provision/render/engine_fragment.ts, the engine-fragment renderer (pure: its imports stay inside the agent package — security/pairing, provision/layout, render/types), imported only by the engine drill and its kit for ENGINE_KEYS/agentUrl and the two placeholders, to render the fragment an operator pastes; and provision/layout.ts, the host-layout derivation (its imports stay inside the agent package — node:path, instance/roots), imported only by the agent drill and its scene for pickConfigtestBinary, so the drill picks the configtest binary the provisioner itself would; and provision/pairing_package.ts, the sealed pairing package's ONE codec (node:crypto only), imported only by scripts/publication_host_pair.ts to open a package provision init sealed (and by its gate), so the format is written and read by one implementation; and provision/exec_contract.ts, the provisioner's closed-command and Bun-asset table, imported only by scripts/ci/bun_pin_hashes.ts for BUN_ASSETS, so the developer-side pin updater hashes exactly the assets install.sh and init download; and provision/render/nginx_map_include.ts, the renderer of the provisioned host-map include glob, imported only by the agent drill's scene so nginx includes exactly the glob the provisioner writes; and provision/siblings.ts (the multi-instance rules, judged on derived layouts) and provision/init/draft.ts (the draft format, init's DEFAULTS and draftServesV1), imported by src/core/publication_host/drafts.ts and kit_build.ts so the maintenance panel judges a publication-host draft with the agent's OWN zero-dependency rules (owner decision D1: one rule set); and provision/public_urls.ts (the ONE list of a host's public API addresses, pure, import-free), imported by src/core/area_maintenance/widgets/publication_api.ts so the panel's documentation buttons open exactly the addresses provision init's last screen fetched; and provision/fapolicyd_rules.ts (the ONE fapolicyd rule-file renderer, pure, import-free), imported by src/core/install/host/production/fapolicyd.ts so the production installer writes the same rule file init prints and install.sh's shell twin is byte-gated against; and provision/rules_applier.ts (the rules oneshot's file closure), provision/render/rules_apply_unit.ts (its unit renderer) and rules/txn.ts (the reload transaction, for RELOAD_ACTIVE_POLL), imported only by the drills' scene libraries (publication_host_rules_applier.ts, publication_host_agent_drill_kit.ts) so the drill runs exactly the files, ExecStart and active poll root's oneshot has on a host; and rules/directives.ts (the media-include directive allowlist, import-free), imported by src/core/publication_host/rules.ts and the agent drill's scene so the engine derives a host's envelope folders with the parser the agent judges them by; and provision/host_map_renderer.ts (the host-map renderer oneshot's renderIdentities), imported only by the agent drill's scene so the drill writes the identities file provision init would. None can reach the matrix, so no tool write-back lies behind them. The 'stays inside' claim is CHECKED, not assumed: each is admitted only while its transitive import closure (agentPackageClosure: static, re-export, dynamic and require, read by Bun's parser) stays under publication/host_agent/src/ and names no bare package but node:/bun builtins and the agent's own package.json dependencies.",
 		},
 		{
 			id: 'client-js-leaf',
@@ -4322,7 +4331,7 @@ else {
 				'host-agent-package',
 				'client-js-leaf',
 			]);
-			// the agent class admits exactly the thirteen modules the drills, the pin updater, the pairing CLI and the panel's draft judgement read from
+			// the agent class admits exactly the fifteen modules the drills, the pin updater, the pairing CLI and the panel's draft judgement read from
 			expect(admittedBy('publication/host_agent/src/exec.ts')).toEqual(['host-agent-package']);
 			expect(admittedBy('publication/host_agent/src/provision/render/engine_fragment.ts')).toEqual([
 				'host-agent-package',
@@ -4351,6 +4360,7 @@ else {
 				'publication/host_agent/src/provision/rules_applier.ts',
 				'publication/host_agent/src/provision/render/rules_apply_unit.ts',
 				'publication/host_agent/src/rules/txn.ts',
+				'publication/host_agent/src/provision/host_map_renderer.ts',
 			]) {
 				expect(admittedBy(entry), entry).toEqual(['host-agent-package']);
 				expect(agentPackageClosure(entry).escapes, entry).toEqual([]);
@@ -4360,6 +4370,7 @@ else {
 			for (const entry of [
 				'publication/host_agent/src/provision/public_urls.ts',
 				'publication/host_agent/src/provision/fapolicyd_rules.ts',
+				'publication/host_agent/src/rules/directives.ts',
 			]) {
 				expect(admittedBy(entry), entry).toEqual(['host-agent-package']);
 				// import-free: the closure is the file itself, and stays inside the agent package

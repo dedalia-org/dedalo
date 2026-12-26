@@ -889,7 +889,7 @@
 			"file": "test/unit/api_action_docs_tripwire.test.ts",
 			"kind": "docs",
 			"tier": "hermetic",
-			"invariant": "The API ACTION INDEX of `docs/api/dedalo_api_v1.md` IS the action registry (2026-12-20, P3-26).",
+			"invariant": "The API ACTION INDEX of `docs/api/dedalo_api_v1.md` IS the action registry (2026-12-20, P3-26). Each class page (`docs/api/classes/`) documents exactly its class's registered actions (RDA-998, RDA-1025).",
 			"findings": ["P3-26"]
 		},
 		{
@@ -1253,7 +1253,7 @@
 			"kind": "structural",
 			"tier": "hermetic",
 			"invariant": "The app Content-Security-Policy stays XSS-safe and boot-consistent (XSS-02, 2026-07-28 audit).",
-			"findings": ["MEDIA-03", "WC-2026-08-08-csp-connect-src-update-masters"]
+			"findings": ["MEDIA-03", "WC-2026-12-22-update-manifest-through-engine"]
 		},
 		{
 			"id": "error_report_xss_tripwire",

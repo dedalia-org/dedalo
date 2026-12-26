@@ -33,11 +33,16 @@ import { getImportAppendPolicy, isDerivedModel } from '../components/registry.ts
 import { isJsonObject } from '../concepts/guards.ts';
 import { AUDIT_TIPOS } from '../concepts/section.ts';
 import { DATAFRAME_RELATION_TYPE } from '../concepts/subdatum.ts';
-import { assertExplicitIdHeadroom, type LargeRaiseConfirmation } from '../db/explicit_id_guard.ts';
+import {
+	assertExplicitIdHeadroom,
+	ExplicitIdRun,
+	type LargeRaiseConfirmation,
+} from '../db/explicit_id_guard.ts';
 import { type MatrixJsonbColumn, readExistingSectionIds } from '../db/matrix.ts';
 import {
 	absorbComponentItemIds,
 	allocateComponentItemId,
+	allocateComponentItemIds,
 	readMatrixKeyForUpdate,
 } from '../db/matrix_write.ts';
 import { withTransaction } from '../db/postgres.ts';
@@ -74,7 +79,8 @@ import {
 	type FrameOf,
 } from '../security/write_door.ts';
 import type { CsvPlanChunk, CsvPlanSource, PlannedColumn, PlannedRecord } from './import_csv.ts';
-import { groupItemsByLang } from './import_data.ts';
+import { type ConformResult, groupItemsByLang, replaceLangGroups } from './import_data.ts';
+import { stoppedImportLines } from './import_execute.ts';
 import { coveredSlotImportRefusal, isFieldWriteRefusal } from './import_field_refusal.ts';
 import {
 	appendLabelKey,
@@ -88,6 +94,7 @@ import {
 	resolveIriLabels,
 } from './import_iri_label.ts';
 import type { ImportFileReport, ImportProgressFrame, ImportRowIssue } from './import_wire.ts';
+import { boundedIssue, CappedLines, omittedLines, REPORT_LINES_MAX } from './run_report.ts';
 
 /**
  * saveComponentData, with its REFUSAL honoured.
@@ -144,11 +151,18 @@ export interface CsvExecuteRequest {
 	 * judged against the principal by the door; false/absent = the gap refuses.
 	 */
 	largeRaiseConfirmed?: LargeRaiseConfirmation;
+	/**
+	 * The ids the whole REQUEST skipped (RDA-1727): the tool hands one to every file of
+	 * its batch, so chained keys are bounded across files too. Absent = this file's own.
+	 */
+	explicitIds?: ExplicitIdRun;
 	/** File-level errors accumulated before the plan (unmapped columns, …). */
 	errors: string[];
 	/** Read-time notices (an encoding conversion) — carried through, never merged
 	 * into `errors`: the panel paints an error red, and a conversion is not one. */
 	notices: string[];
+	/** The job's stop signal (a tray Cancel, the lane's deadline), asked between rows. */
+	signal?: AbortSignal | undefined;
 	/** Progress context: what the panel shows while this runs. */
 	progress: {
 		file: string;
@@ -204,10 +218,8 @@ interface RowWriteContext {
 	/** Columns of the row the door and the conform admitted (RCX-232: none = not updated). */
 	columnsWritten: number;
 	row: number;
-	/** The file's warnings channel (IGNORED frames are reported as they arise). */
-	warnings: ImportRowIssue[];
-	/** The file's failures channel (a refused column is reported and skipped). */
-	failed: ImportRowIssue[];
+	/** The file's channels ({@link CsvIssues}): a cell's line is counted and capped there, never pushed. */
+	issues: CsvIssues;
 	/**
 	 * Warnings that only hold if the row COMMITS (an iri label resolved to the
 	 * lowest of several records) — flushed with `skipped`, after the commit.
@@ -273,12 +285,21 @@ async function parseLegacyFrames(
 ): Promise<PendingFrame[]> {
 	const parsed: PendingFrame[] = [];
 	for (const raw of frames) {
-		if (!isJsonObject(raw)) continue;
+		if (!isJsonObject(raw)) {
+			ctx.issues.cellWarning({
+				section_id: ctx.sectionId,
+				component_tipo: mainComponentTipo,
+				msg: 'IGNORED: a dataframe frame that is not an object',
+				data: raw,
+				row: ctx.row,
+			});
+			continue;
+		}
 		const slot = raw.from_component_tipo;
 		// `section_id_key` is the pre-v7 pairing key — still accepted on import.
 		const idKey = raw.id_key ?? raw.section_id_key;
 		if (typeof slot !== 'string' || slot === '' || idKey === undefined || idKey === null) {
-			ctx.warnings.push({
+			ctx.issues.cellWarning({
 				section_id: ctx.sectionId,
 				component_tipo: mainComponentTipo,
 				msg: 'IGNORED: dataframe frame without a slot (from_component_tipo) or a pairing key (id_key)',
@@ -316,7 +337,7 @@ async function parseLegacyFrames(
 		else group.push(normalisedFrame(pending));
 	}
 	for (const [slot, group] of rejected) {
-		ctx.warnings.push({
+		ctx.issues.cellWarning({
 			section_id: ctx.sectionId,
 			component_tipo: slot,
 			msg: `IGNORED: dataframe frames target '${slot}', which is not a component_dataframe`,
@@ -669,16 +690,14 @@ async function resolveSharedIds(
 	}
 	const agreement = new SharedIdAgreement(index);
 	const shared = new Map<string, number>();
+	const freshKeys: string[] = [];
 	for (const [key, entries] of sharedKeys) {
 		const matches = new Map(
 			[...entries].map(([lang, entry]) => [lang, index.duplicatesOf(entry, lang)]),
 		);
 		const held = [...matches.values()].filter((ids) => ids.size > 0);
 		if (held.length === 0) {
-			shared.set(
-				key,
-				await allocateComponentItemId(ctx.table, ctx.sectionTipo, ctx.sectionId, dataTipo),
-			);
+			freshKeys.push(key);
 			continue;
 		}
 		// Every language a duplicate: nothing is written under this key.
@@ -695,6 +714,15 @@ async function resolveSharedIds(
 		}
 		shared.set(key, Number(agreed));
 	}
+	// One counter statement for the cell, not one rewrite of the row per item.
+	const freshIds = await allocateComponentItemIds(
+		ctx.table,
+		ctx.sectionTipo,
+		ctx.sectionId,
+		dataTipo,
+		freshKeys.length,
+	);
+	for (const [index, key] of freshKeys.entries()) shared.set(key, freshIds[index] as number);
 	return new Map(
 		groups.map(([lang, items]) => [
 			lang,
@@ -795,16 +823,27 @@ function isFileItemId(id: unknown): boolean {
 	return typeof id === 'string' && id !== '';
 }
 
+/** The lang groups a replace saves; the plan refused a cell whose languages do not fit (conformReplacement). */
+async function replacementGroups(column: PlannedColumn): Promise<Map<string, unknown[]>> {
+	const lanes = await replaceLangGroups(
+		groupItemsByLang(column.conform.result, column.lang),
+		column,
+	);
+	if ('failure' in lanes) throw rowRefusal(lanes.failure, column.tipo);
+	return lanes.groups;
+}
+
 /**
  * REPLACE write of a column's data (the pre-append behaviour, unchanged).
- * `groups`: the lang groups to save — the conform result's by default, the
- * id-prepared ones for a labelled iri column (replaceLabelledIri).
+ * `prepared`: the id-prepared lang groups of a labelled iri column
+ * (replaceLabelledIri); absent, the conform result's (replacementGroups).
  */
 async function writeReplaceData(
 	column: PlannedColumn,
 	ctx: RowWriteContext,
-	groups: ReadonlyMap<string, unknown[]> = groupItemsByLang(column.conform.result, column.lang),
+	prepared?: ReadonlyMap<string, unknown[]>,
 ): Promise<void> {
+	const groups = prepared ?? (await replacementGroups(column));
 	const base = {
 		componentTipo: column.tipo,
 		sectionTipo: ctx.sectionTipo,
@@ -968,7 +1007,8 @@ async function writeLabelledIriColumn(column: PlannedColumn, ctx: RowWriteContex
 		locks: ctx.labelLocks,
 	});
 	if (!resolution.ok) {
-		ctx.failed.push(rowIssue(ctx, column.tipo, resolution.refusal));
+		ctx.issues.cellFailed(rowIssue(ctx, column.tipo, resolution.refusal));
+		ctx.columnsWritten--; // admitted, then refused here: not a written column (RCX-232)
 		return;
 	}
 	for (const warning of resolution.warnings) {
@@ -1231,7 +1271,7 @@ async function columnAuthorized(
 	for (const { tipo, frameOf } of columnDoorTargets(column)) {
 		const refusal = await componentRefusal(ctx, tipo, frameOf);
 		if (refusal === null) continue;
-		ctx.failed.push({
+		ctx.issues.cellFailed({
 			section_id: ctx.sectionId,
 			component_tipo: tipo,
 			msg: refusal,
@@ -1257,7 +1297,7 @@ async function coveredColumnSkipped(
 	if (!column.hasData || column.model === DATAFRAME_MODEL) return false;
 	const refusal = await coveredSlotImportRefusal(column.tipo);
 	if (refusal === null) return false;
-	ctx.failed.push({
+	ctx.issues.cellFailed({
 		section_id: ctx.sectionId,
 		component_tipo: column.tipo,
 		msg: refusal,
@@ -1509,12 +1549,8 @@ async function columnWritable(
  * the column is skipped), warnings to `warnings` (true — it is written).
  */
 function collectConformIssues(column: PlannedColumn, row: number, ctx: RowWriteContext): boolean {
-	if (column.conform.errors.length > 0) {
-		for (const error of column.conform.errors) ctx.failed.push({ ...error, row });
-		return false;
-	}
-	for (const warning of column.conform.warnings) ctx.warnings.push({ ...warning, row });
-	return true;
+	ctx.issues.conformed(column.conform, row);
+	return column.conform.errors.length === 0;
 }
 
 /** PASS 2 — dataframe slot columns, then legacy envelope frames. */
@@ -1547,25 +1583,91 @@ function hasLegacyFrames(column: PlannedColumn): boolean {
  * FIRST this-many, then one line with the count of the rest: enough to find and
  * fix the pattern, bounded whatever the file.
  */
-export const CSV_REPORT_ROW_LINES_MAX = 100;
+export const CSV_REPORT_ROW_LINES_MAX = REPORT_LINES_MAX;
+
+/** The fewest lines each kind of failure keeps when both overflow (half the report). */
+const CSV_REPORT_KIND_FLOOR = CSV_REPORT_ROW_LINES_MAX / 2;
+
+/**
+ * THE ONE DOOR TO THE REPORT'S ROW LINES (RDA-035). Every line is COUNTED; the
+ * report lists at most CSV_REPORT_ROW_LINES_MAX failures and as many warnings.
+ *
+ * What happened to a ROW (rolled back, nothing of it written) is kept apart from
+ * a refused CELL: one bad column fills the list in its first rows, and a record
+ * that was not imported at all must still be named after it. The arrays are
+ * private to the class so that no producer can add an uncounted line, and every
+ * listed line is cut here (boundedIssue), whichever producer built it.
+ *
+ * The preflight's report (validate_import) is the same one: it answers to the same
+ * bounds as the run it previews (RDA-578).
+ */
+export class CsvIssues {
+	readonly #cells = new CappedLines<ImportRowIssue>();
+	readonly #rows = new CappedLines<ImportRowIssue>();
+	readonly #warnings = new CappedLines<ImportRowIssue>();
+
+	/** A cell (or its frames) the import refused: the record keeps its previous value. */
+	cellFailed(issue: ImportRowIssue): void {
+		this.#cells.addBuilt(() => boundedIssue(issue));
+	}
+
+	/** A whole row that reached no record. */
+	rowFailed(issue: ImportRowIssue): void {
+		this.#rows.addBuilt(() => boundedIssue(issue));
+	}
+
+	cellWarning(issue: ImportRowIssue): void {
+		this.#warnings.addBuilt(() => boundedIssue(issue));
+	}
+
+	/** What the conform of one cell refused, or — written all the same — flagged; its unlisted ones counted. */
+	conformed(conform: ConformResult, row: number): void {
+		for (const error of conform.errors) this.cellFailed({ ...error, row });
+		for (const warning of conform.warnings) this.cellWarning({ ...warning, row });
+		this.#warnings.addUnlisted(conform.warningsOmitted ?? 0);
+	}
+
+	get failedTotal(): number {
+		return this.#cells.total + this.#rows.total;
+	}
+
+	get warningsTotal(): number {
+		return this.#warnings.total;
+	}
+
+	/** The listed failures, in file order; each kind yields only the room the other leaves unused. */
+	failedLines(): ImportRowIssue[] {
+		const roomForRows = Math.max(
+			CSV_REPORT_KIND_FLOOR,
+			CSV_REPORT_ROW_LINES_MAX - this.#cells.lines.length,
+		);
+		const rows = this.#rows.lines.slice(0, roomForRows);
+		const cells = this.#cells.lines.slice(0, CSV_REPORT_ROW_LINES_MAX - rows.length);
+		return [...cells, ...rows].sort((a, b) => (a.row ?? 0) - (b.row ?? 0));
+	}
+
+	warningLines(): ImportRowIssue[] {
+		return this.#warnings.lines;
+	}
+}
 
 /** Everything one file's run accumulates across its plan chunks. */
 interface CsvRun {
 	readonly request: CsvExecuteRequest;
 	readonly table: string;
+	/** The ids skipped so far (the request's, or this file's own). */
+	readonly explicitIds: ExplicitIdRun;
 	readonly startedAt: number;
 	readonly created: number[];
 	readonly updated: number[];
-	readonly failed: ImportRowIssue[];
-	readonly warnings: ImportRowIssue[];
-	/** Total failed/warning counts (SEC7-143: sample arrays are capped at CSV_REPORT_ROW_LINES_MAX). */
-	failedTotal: number;
-	warningsTotal: number;
+	readonly issues: CsvIssues;
 	readonly errors: string[];
 	/** Rows SKIPPED for their key — the first CSV_REPORT_ROW_LINES_MAX are listed in `errors`. */
 	skippedRows: number;
 	/** Blank rows the planner never planned (import_csv.ts isBlankCsvRow). */
 	blankRows: number;
+	/** Planned rows the run took up, whatever came of them. */
+	rowsReached: number;
 	/** The throttled progress tick (force: publish even inside the throttle window). */
 	readonly publish: (record: PlannedRecord, componentTipo: string | null, force: boolean) => void;
 }
@@ -1610,16 +1712,15 @@ function openCsvRun(request: CsvExecuteRequest, table: string): CsvRun {
 	const run: CsvRun = {
 		request,
 		table,
+		explicitIds: request.explicitIds ?? new ExplicitIdRun(),
 		startedAt: performance.now(),
 		created: [],
 		updated: [],
-		failed: [],
-		warnings: [],
-		failedTotal: 0,
-		warningsTotal: 0,
+		issues: new CsvIssues(),
 		errors: [...request.errors],
 		skippedRows: 0,
 		blankRows: 0,
+		rowsReached: 0,
 		publish: (record, componentTipo, force) => {
 			const now = performance.now();
 			if (!force && now - lastPublish < PROGRESS_THROTTLE_MS) return;
@@ -1636,8 +1737,8 @@ function openCsvRun(request: CsvExecuteRequest, table: string): CsvRun {
 					componentTipo === null ? null : (progress.labels.get(componentTipo) ?? componentTipo),
 				created: run.created.length,
 				updated: run.updated.length,
-				failed: run.failedTotal,
-				warnings: run.warningsTotal,
+				failed: run.issues.failedTotal,
+				warnings: run.issues.warningsTotal,
 			});
 		},
 	};
@@ -1648,12 +1749,6 @@ function openCsvRun(request: CsvExecuteRequest, table: string): CsvRun {
 function reportSkippedRow(run: CsvRun, line: string): void {
 	if (run.skippedRows < CSV_REPORT_ROW_LINES_MAX) run.errors.push(line);
 	run.skippedRows++;
-}
-
-/** SEC7-143: append a failed/warning issue while capping the in-memory/wire sample array. */
-function pushCappedIssue(target: ImportRowIssue[], item: ImportRowIssue, bump: () => void): void {
-	if (target.length < CSV_REPORT_ROW_LINES_MAX) target.push(item);
-	bump();
 }
 
 /**
@@ -1686,7 +1781,7 @@ function newRowContext(
 ): RowWriteContext {
 	const { request } = run;
 	return {
-		failed: run.failed,
+		issues: run.issues,
 		table: run.table,
 		sectionTipo: request.sectionTipo,
 		sectionId,
@@ -1697,7 +1792,6 @@ function newRowContext(
 		skipModifiedStamp: false,
 		columnsWritten: 0,
 		row: record.row,
-		warnings: run.warnings,
 		deferredWarnings: [],
 		labelLocks: new Map(),
 		appendedIds: new Map(),
@@ -1711,7 +1805,8 @@ function newRowContext(
  * counter headroom, the conflict-tolerant insert — then the row is new only if
  * it really created its record.
  */
-async function createRowRecord(ctx: RowWriteContext, request: CsvExecuteRequest): Promise<void> {
+async function createRowRecord(ctx: RowWriteContext, run: CsvRun): Promise<void> {
+	const { request } = run;
 	// THE WRITE DOOR (req 10): a create at the section level — refused,
 	// the row rolls back and is reported like any row failure.
 	await authorizeSectionTarget(
@@ -1724,6 +1819,7 @@ async function createRowRecord(ctx: RowWriteContext, request: CsvExecuteRequest)
 	await assertExplicitIdHeadroom(ctx.table, ctx.sectionTipo, ctx.sectionId, {
 		door: 'import_csv.create',
 		confirmedLargeRaise: request.largeRaiseConfirmed,
+		run: run.explicitIds,
 	});
 	// conflictTolerant: a concurrent writer may have taken the id since the
 	// existence read; the insert is then a no-op. bulkProcessId: a REAL
@@ -1756,7 +1852,7 @@ async function writeCsvRow(
 		// FIRST, before any other lock or write of the row: every iri label
 		// lock of the row, once, in sorted fold order (no crossed-order deadlock).
 		ctx.labelLocks = await lockLabelTexts(rowLabelledItems(record));
-		if (ctx.isNew) await createRowRecord(ctx, run.request);
+		if (ctx.isNew) await createRowRecord(ctx, run);
 
 		const deferredModified: PlannedColumn[] = [];
 		const secondPass = await writeRowPassOne(
@@ -1787,25 +1883,9 @@ function settleCommittedRow(
 	// Duplicates an append skipped — reported only now the row COMMITTED
 	// (a rolled-back row reports its failure, not what it would have skipped).
 	for (const [componentTipo, count] of ctx.skipped) {
-		pushCappedIssue(
-			run.warnings,
-			{
-				section_id: ctx.sectionId,
-				component_tipo: componentTipo,
-				msg: `${count} already present, not added`,
-				data: null,
-				row: record.row,
-			},
-			() => {
-				run.warningsTotal++;
-			},
-		);
+		run.issues.cellWarning(rowIssue(ctx, componentTipo, `${count} already present, not added`));
 	}
-	for (const warning of ctx.deferredWarnings) {
-		pushCappedIssue(run.warnings, warning, () => {
-			run.warningsTotal++;
-		});
-	}
+	for (const warning of ctx.deferredWarnings) run.issues.cellWarning(warning);
 	if (ctx.isNew) {
 		run.created.push(ctx.sectionId);
 		// DATA-21: a file carrying the same section_id twice must not report TWO
@@ -1817,16 +1897,12 @@ function settleCommittedRow(
 	} else if (ctx.columnsWritten === 0 && record.columns.length > 0) {
 		// RCX-232: nothing of the row reached the record (every column refused
 		// or skipped, reported above) — it was NOT updated, whatever committed.
-		pushCappedIssue(
-			run.failed,
+		run.issues.rowFailed(
 			rowIssue(
 				ctx,
 				'',
 				`IGNORED: no column of this row was written — record ${ctx.sectionId} was not updated`,
 			),
-			() => {
-				run.failedTotal++;
-			},
 		);
 	} else run.updated.push(ctx.sectionId);
 }
@@ -1848,25 +1924,19 @@ async function executeCsvRecord(
 		// The row's transaction rolled back: the record is exactly as it was. The
 		// thrown value goes to the log; the row line carries its registered body
 		// (P2-23 — a driver message never reaches the report).
-		pushCappedIssue(
-			run.failed,
-			{
-				section_id: sectionId,
-				component_tipo: '',
-				msg: 'IGNORED: the row was rolled back',
-				error: reportIssue(error, {
-					subsystem: 'import_csv',
-					subject: `row ${record.row}`,
-					code: 'tool.action_failed',
-					coordinates: { section_tipo: run.request.sectionTipo, section_id: sectionId },
-				}),
-				data: null,
-				row: record.row,
-			},
-			() => {
-				run.failedTotal++;
-			},
-		);
+		run.issues.rowFailed({
+			section_id: sectionId,
+			component_tipo: '',
+			msg: 'IGNORED: the row was rolled back',
+			error: reportIssue(error, {
+				subsystem: 'import_csv',
+				subject: `row ${record.row}`,
+				code: 'tool.action_failed',
+				coordinates: { section_tipo: run.request.sectionTipo, section_id: sectionId },
+			}),
+			data: null,
+			row: record.row,
+		});
 	}
 	run.publish(record, null, false);
 }
@@ -1885,7 +1955,24 @@ async function executeCsvChunk(chunk: CsvPlanChunk, run: CsvRun): Promise<void> 
 		.map((record) => record.sectionId)
 		.filter((id): id is number => id !== null && id > 0);
 	const existing = await readExistingSectionIds(run.table, sectionTipo, candidateIds);
-	for (const record of chunk.records) await executeCsvRecord(record, run, existing);
+	for (const record of chunk.records) {
+		if (isStopped(run)) return;
+		run.rowsReached++;
+		await executeCsvRecord(record, run, existing);
+	}
+}
+
+function isStopped(run: CsvRun): boolean {
+	return run.request.signal?.aborted === true;
+}
+
+/**
+ * The rows a stop left out. The blank rows of the chunks never planned are among them:
+ * nothing read them, so nothing knows they are blank.
+ */
+function rowsNotReached(run: CsvRun): number {
+	if (!isStopped(run)) return 0;
+	return Math.max(0, run.request.plan.rowsTotal - run.rowsReached - run.blankRows);
 }
 
 /** The file's report: the channels, plus the two aggregate lines (skipped overflow, blank rows). */
@@ -1901,16 +1988,15 @@ function closeCsvRun(run: CsvRun): ImportFileReport {
 	if (run.blankRows > 0) {
 		notices.push(`${run.blankRows} blank rows (no cell holds a value) were skipped`);
 	}
-	if (run.failedTotal > CSV_REPORT_ROW_LINES_MAX) {
-		run.errors.push(
-			`${run.failedTotal - CSV_REPORT_ROW_LINES_MAX} more failed row issues omitted — only the first ${CSV_REPORT_ROW_LINES_MAX} are listed`,
-		);
-	}
-	if (run.warningsTotal > CSV_REPORT_ROW_LINES_MAX) {
-		run.errors.push(
-			`${run.warningsTotal - CSV_REPORT_ROW_LINES_MAX} more row warnings omitted — only the first ${CSV_REPORT_ROW_LINES_MAX} are listed`,
-		);
-	}
+	const notReached = rowsNotReached(run);
+	run.errors.unshift(...stoppedImportLines(notReached, 'rows'));
+	const failed = run.issues.failedLines();
+	const warnings = run.issues.warningLines();
+	const { failedTotal, warningsTotal } = run.issues;
+	run.errors.push(
+		...omittedLines(failedTotal - failed.length, failed.length, 'failed row issues'),
+		...omittedLines(warningsTotal - warnings.length, warnings.length, 'row warnings'),
+	);
 	return {
 		ok: true,
 		file: request.progress.file,
@@ -1918,11 +2004,14 @@ function closeCsvRun(run: CsvRun): ImportFileReport {
 		bulk_process_id: request.bulkProcessId,
 		created: run.created,
 		updated: run.updated,
-		failed: run.failed,
-		warnings: run.warnings,
+		failed,
+		warnings,
+		failed_total: failedTotal,
+		warnings_total: warningsTotal,
 		errors: run.errors,
 		notices,
 		rows_total: request.plan.rowsTotal,
+		rows_not_reached: notReached,
 		ms: Math.round(performance.now() - run.startedAt),
 	};
 }
@@ -1935,7 +2024,8 @@ function closeCsvRun(run: CsvRun): ImportFileReport {
  * plan a second time to write it. The second walk re-plans each chunk: the
  * conform runs twice per cell, which is the price of holding O(chunk) instead
  * of O(file) — and both walks run the ONE planner, so the frames judged are
- * exactly the frames written.
+ * exactly the frames written. A stopped job ends the walk early (CsvPlanCeiling
+ * `signal`): the names are then partial, and the caller asks the signal before it mints.
  */
 export async function csvPlanFrameTipos(plan: CsvPlanSource): Promise<FrameNames> {
 	const named: FrameNames = { slots: new Set(), mainSlots: new Map() };
@@ -1960,6 +2050,9 @@ export async function csvPlanFrameTipos(plan: CsvPlanSource): Promise<FrameNames
  */
 export async function executeCsvImport(request: CsvExecuteRequest): Promise<ImportFileReport> {
 	const run = openCsvRun(request, await matrixTableOf(request.sectionTipo));
-	for await (const chunk of request.plan.chunks()) await executeCsvChunk(chunk, run);
+	for await (const chunk of request.plan.chunks()) {
+		if (isStopped(run)) break;
+		await executeCsvChunk(chunk, run);
+	}
 	return closeCsvRun(run);
 }

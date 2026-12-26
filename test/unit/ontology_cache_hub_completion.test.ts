@@ -19,12 +19,12 @@
 // install — the subject is cache identity across a hub fire, not either install.
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { clearAreaWalkCache, collectAreaRows } from '../../src/core/api/handlers/menu.ts';
 import { clearChildrenTipoCache } from '../../src/core/area/tree.ts';
 import { deleteTldNodes, upsertDdOntologyNode } from '../../src/core/db/dd_ontology.ts';
 import { reloadConfiguredDirectTileHosts } from '../../src/core/geo/direct_tile_hosts_loader.ts';
 import { clearLabelsCache, getLabels } from '../../src/core/labels/catalog.ts';
 import { clearAliasCaches } from '../../src/core/ontology/alias.ts';
+import { clearAreaWalkCache, collectAreaRows } from '../../src/core/ontology/area_walk.ts';
 import {
 	clearOntologyDerivedCaches,
 	isOntologyCacheClearerRegistered,
@@ -156,7 +156,7 @@ const IDENTITY_CASES: [string, () => Promise<object | null>][] = [
 		() => resolveHierarchySectionsFromTypes([1]),
 	],
 	['request_config/explicit resolveOntologySections', () => resolveOntologySections()],
-	['handlers/menu collectAreaRows', () => collectAreaRows()],
+	['ontology/area_walk collectAreaRows', () => collectAreaRows()],
 	['section/buttons sectionButtonRows', () => sectionButtonRows('test6813')],
 ];
 

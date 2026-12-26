@@ -42,6 +42,7 @@
 	import { handle_api_error } from '../../../core/common/js/error_dispatch.js'
 	import { error_text } from '../../../core/common/js/render_api_error.js'
 	import { render_tool_image_crop } from './render_tool_image_crop.js'
+	import { applied_files } from './rotation_outcome.js'
 	import { ua } from '../../../core/common/js/ua.js'
 
 
@@ -567,12 +568,11 @@ const get_buttons = function(self) {
 				// envelope v2 payload: `{rotated:[path], cropped:[path], files_info,
 				// errors:[per-tier failure]}` (tools/tool_image_rotation/server/index.ts).
 				// A tier that refused is PAYLOAD, not a wire failure — but a run that
-				// rotated NOTHING is a no-op the user must be told about.
+				// wrote NOTHING, neither rotated nor cropped, is a no-op the user must be told about.
 				const rotation_data		= response_data(response) || {}
-				const rotated_count		= Array.isArray(rotation_data.rotated) ? rotation_data.rotated.length : 0
 				const rotation_failures	= rotation_data.errors
 				const rotation_errors	= Array.isArray(rotation_failures) ? rotation_failures : []
-				if (rotated_count===0) {
+				if (applied_files(rotation_data).length===0) {
 					// answered, but nothing was written and no ApiError behind it: a
 					// CLIENT sentence, plus whatever the engine said per tier
 					ui.show_message(

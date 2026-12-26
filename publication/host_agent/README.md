@@ -48,7 +48,7 @@ except `GET /health`, and it is checked before routing. `/health` publishes
 
 ## Privileges
 
-The daemon never runs as root, holds NO sudo grant and runs with `NoNewPrivileges=yes`
+The daemon never runs as root, has no `sudo` rule and runs with `NoNewPrivileges=yes`
 (SEC7-042/044). It has one grant, rendered and hash-stamped by the provisioner:
 
 | Grant | Allows | Why it cannot be narrower |
@@ -98,7 +98,8 @@ The grant opens no path to root:
   module), writes only its own one-envelope contribution into the host's sticky
   `contrib/` store (under a name `provision apply` pre-creates for it, so no sibling squats it), and starts the root oneshot `dedalo-pubhost-map.service`
   (`src/rules/host_map_main.ts`, a root-owned copy of the zero-dependency renderer installed by
-  `provision apply`), which re-validates every contribution against the declared agent uids,
+  `provision apply`), which re-validates every contribution against the declared agent uids and
+  the one envelope each declaration names (`media.url_dir`, `media.image_folder`; SEC7-202),
   merges them and is the only writer of the live map. Root opens a contribution `O_NOFOLLOW |
   O_NONBLOCK` and judges the opened file (a FIFO or link swapped in is refused, never waited
   on); a contribution it cannot read as known refuses only that instance, never its siblings; a
@@ -110,8 +111,8 @@ The grant opens no path to root:
   modes only on descriptors, and runs with `PrivateDevices=yes` and a four-capability bound
   (`src/provision/audit_rotator.ts`, `src/audit_rotate_main.ts`, `src/provision/render/audit_rotate.ts`).
 - `v2ScratchBoot` never runs pushed release code as the agent user, which owns `rules_staging/`
-  and holds the TLS key, the bearer and the polkit grant. It repoints `v2/scratch` at the
-  committed `releases/<id>` and starts `<V2_UNIT>-scratch@<slot>`, so the release under
+  and holds the TLS key, the bearer and the polkit grant. It repoints `links/scratch` in
+  API v2's tree at the committed `releases/<id>` and starts `<V2_UNIT>-scratch@<slot>`, so the release under
   test runs as the v2 user in v2's sandbox (spec §2.5), on the slot's socket
   `/run/dedalo_publication_v2/<instance>/scratch<slot>/v2.sock`.
 - v2 listens on a unix socket, never a port (owner ruling 2026-12-16, RCZ-049): the live unit on
@@ -136,7 +137,6 @@ The grant opens no path to root:
 ```
 <STATE_ROOT>/
   publication_api/v1/{releases/<id>/, shared/, links/current -> ../releases/<id>, staging/}
-  publication_api/v2/{releases/<id>/, shared/v2.env, links/current -> ../releases/<id>, staging/}
   rules/dedalo_media_publication.<apache|nginx>.conf    the include root's rules oneshot writes (with a media backend:
                                                         <dirname(backend.conf)>/publication/, RULES_DIR)
   rules/result.json                                     root's record of its last run (`loaded`: the stamp the web server holds)
@@ -148,7 +148,8 @@ The grant opens no path to root:
   locks/{provision.lock,web.lock}                       flock(2): apply's host items; every configtest+reload
   nginx_map/{dedalo_media_map.nginx.conf,result.json,bindings.json,contrib/<instance>.json}
   map_renderer/                                         the root map renderer's code copy + its Bun;
-                                                        identities.json (the agent uids it trusts)
+                                                        identities.json (each instance's agent uid and the one
+                                                        media envelope its declaration names)
   rules_applier/<instance>/                             root's rules-applier copy + its Bun + config.json (one per instance)
   audit_rotator/<instance>/                             root's audit-rotator copy + its Bun (one per instance)
   runtime/<instance>/                                   root's agent runtime copy (package.json, src/, production
@@ -156,7 +157,18 @@ The grant opens no path to root:
     <digest>/ + current -> <digest>                     one directory per version; the units name current,
                                                         switched by rename once a version is whole (finding 7);
                                                         map_renderer/ and audit_rotator/<instance>/ alike
+  api_v2/<instance>/{releases/<id>/, links/current -> ../releases/<id>, staging/}
+                                                        API v2's code (root:root 0755; the agent fills the three)
+
+/etc/dedalo_publication_host/<instance>/v2.env          API v2's environment (root:root 0600, read by systemd)
 ```
+
+API v2 runs always and is restarted always, so neither its code nor its settings are below the site's home
+(owner decision 2026-12-23, item 15). A host of v7.0.0-beta.10 or earlier has both in
+`<STATE_ROOT>/publication_api/v2/`: `provision apply` carries `v2.env` (byte for byte) and every whole
+release, points `current` at the one served, restarts v2 and, once v2 is seen running from the new place,
+removes the old tree (`src/provision/v2_move.ts`). Stopped halfway, v2 still starts, and the next apply
+finishes. It refuses while two different `v2.env` files exist or a release is being switched.
 
 The state root carries a `.dedalo_host_agent_instance` marker naming the instance, and
 the daemon refuses to boot against an unmarked root. A release id is `<version>_<digest7>`, or
@@ -197,8 +209,8 @@ on the CI instance tier.
 ## Provisioning
 
 One declaration states the deployment, and the provisioner derives every artifact from it:
-the agent's systemd unit, the v2 unit, the environment file, the sudoers rule, the polkit
-rule, the mTLS material (private CA, server certificate) and the engine bundle; with the
+the agent's systemd unit, the v2 unit, root's rules-applier and audit-rotate units, the
+environment file, the polkit rule, the mTLS material (private CA, server certificate) and the engine bundle; with the
 optional `site` block also v1's own PHP-FPM pool (`render/fpm_pool.ts`) and the site's web
 include (`render/web_include.ts`); on nginx with `web.nginx_map: conf_d` the host-wide map
 include and the root map renderer's unit; on an SELinux host the file contexts
@@ -257,26 +269,26 @@ never any reach of `agent_dir` or `bun_bin` (sources only root reads; the lstat 
 unlistable dir refuses); the agent needs r+x on `php_bin`; all three need x above the state
 root. Each line prints the narrowest `chmod`. Mode bits only:
 an ACL grant is still refused. On unix, `engineGroupRefusal` refuses an `engine_group` that
-is the primary group of `agent_user`, `v1.user` or `v2.user`, or is `v2.group`; that the
+is a group `agent_user`, `v1.user` or `v2.user` holds (primary or supplementary), or is `v2.group`; that the
 work system's account is IN the group stays unprovable here (the operator page's step-7
 socket request proves it).
 
 ```bash
 bun run provision render <instance>    # print every artifact; writes nothing, no root needed
-bun run provision check  <instance>    # as root: plan only; exit 0 (1 on drift with --exit-code), 3 when refused
-bun run provision apply  <instance>    # as root: converge; writes only what drifted
+bun run provision check  <instance>    # development only; root runs its kept install.sh. Plan only; exit 0 (1 on drift with --exit-code), 3 when refused
+bun run provision apply  <instance>    # development only; root runs its kept install.sh. Converge; writes only what drifted
+bun run provision uninstall <instance> # development only; root runs its kept install.sh. Lists what it takes away, asks, removes it
 ```
 
 The arguments are positional. The same command runs from the repo root as
 `bun run hostagent:provision <verb> <instance>`. Exit codes: 0 ok (`check` also when it lists changes), 1 drift (`check --exit-code`),
 2 usage, 3 refused, 4 failed, 5 busy (`check` only: init or apply holds the instance lock;
 nothing was checked). `apply` takes the instance lock exclusive and `check` shared, before
-reading the declaration (`src/provision/lock.ts`). On a host, root has no `bun`: run them with the declared `bun_bin`
-from `agent_dir` (the operator page, step 4).
+reading the declaration (`src/provision/lock.ts`).
 
-On an installed host, root's entry for `apply` and `check` is the kept installer (owner ruling
+On an installed host, root's entry for `apply`, `check` and `uninstall` (`src/provision/uninstall.ts`, spec §9.18) is the kept installer (owner ruling
 2026-12-17, Q8; `check` the same entry, one for every host): `sh <INIT_BASE>/<instance>/kept/install.sh
-<instance> apply|check` (`keptVerbCommand`, `init/constants.ts`; nothing after the verb). It walks `agent_dir` (`agent_tree_trusted`) before
+<instance> apply|check` (`keptVerbCommand`, `init/constants.ts`; `apply` takes nothing after it, `check` only `--exit-code`). It walks `agent_dir` (`agent_tree_trusted`) before
 Bun runs any of it, then runs the installed `bun_bin` on `agent_dir/src/provision/cli.ts
 apply|check <instance>` with no environment, no env file, no install and an empty bunfig. init keeps the
 copy (`init.keep_ref`); a manual install keeps it once with `sh <agent_dir>/deploy/install.sh

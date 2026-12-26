@@ -39,7 +39,7 @@ The tool attaches to **sections** and surfaces on Publications-style sections on
 2. **Open the tool** on the Publications section.
 3. **Drop or select** the `.json` export and, if you have them, the PDFs.
 4. **Fill the Values form** if the configuration shows one — those values are written into every imported record.
-5. **Click IMPORT.** When the run ends, the tool shows its report: how many records were created and updated, and every line it has to tell you about (see below). Click the panel to reload.
+5. **Click IMPORT.** When the run ends, the tool shows its report: how many records were created and updated, and every line it has to tell you about (see below). When something was not imported as it stands in the export, the headline says so. The page reloads only when you press the button of the report.
 
 ## Reading the report
 
@@ -50,11 +50,12 @@ The import never stops at the first problem: a reference it can read is written,
 - **Taken over — the record had no Zotero key** — the record numbers of the references whose call number named a record that existed but did not belong to any Zotero reference yet (one created by hand, for instance). The record was written with the reference's values and holds its Zotero key from now on. They are listed apart from the updated records, and counted apart in the summary, so you can check that each one is the record you meant.
 - **Warnings** — shown first, in your language, when you have to act: a call number above the highest record number there is, a reference that names a record you may not change, or a reference without a Zotero key whose call number names a record that already belongs to another Zotero reference (see [Choosing the record number](#choosing-the-record-number-the-call-number)). Each one says how many references it concerns and which values or record numbers.
 - **Refused references** — a reference that was not imported because of its call number or of the record it names, listed by its Zotero key with the reason. The rest of the export is imported.
-- **File errors** — an export that is not CSL JSON, or not valid JSON, or larger than 64 MB (split the library and import the parts).
-- **Attachments** — a PDF that was not uploaded with the export, or whose cover could not be rendered.
-- **Notices** — what was not imported and why: Zotero fields the map does not name (listed once), the end of a date range when the target date is not a range, a Zotero "season" that is not a time of day.
+- **Stored differently** — a value that was written, but not exactly as the export gives it.
+- **File errors** — an export that holds no reference, that is not CSL JSON, or not valid JSON, or larger than 64 MB (split the library and import the parts).
+- **Attachments** — a PDF that was not uploaded with the export, or whose cover could not be rendered, or that no imported reference names.
+- **Notices** — what was not imported and why: Zotero fields the map does not name (listed once), the end of a date range when the target date is not a range, a Zotero "season" that is not a time of day, the "circa" of an approximate date (the date is stored as an exact one).
 
-One exception to "never stops": the exports of one import may add up to 64 MB. A larger import is refused before anything is read or written, with a message giving its size and the limit — import the exports in smaller batches.
+One exception to "never stops": the exports of one import may add up to 64 MB. A larger import is refused before anything is read or written, with a message giving its size and the limit — import the exports in smaller batches. One import also takes at most 64 export files; the PDFs that come with them do not count.
 
 ## How a reference finds its record
 
@@ -69,12 +70,14 @@ The key is looked for in the **whole section**, not only among the records of yo
 Zotero has no field for an identifier you can edit, so Dédalo reads the record number from Zotero's **Call Number** field (`call-number` in the export). Write there the number of the Dédalo record the reference belongs to:
 
 - **A record with that number exists** → it is updated, and from then on it holds the reference's Zotero key. If the record held no Zotero key before and the reference carries a key, the report lists it under **Taken over — the record had no Zotero key** instead of under the updated records. If the key could not be written — you may not edit the field that holds it, or the value was refused — the record holds no key: it is listed as updated, and the key's field appears under the refused fields.
-- **No record has that number** → a record is created with exactly that number. This is also what happens when the record was deleted: import the reference again and it comes back at the same number.
+- **No record has that number** → a record is created with exactly that number. This is also what happens when the record was deleted: import the reference again and it comes back at the same number. If the number is more than 10,000 above the last number of the section, the reference is refused (see below).
 - **No call number** → the Zotero key decides, as described above.
 
 The call number must be a whole number written with digits only, from 1 to 2147483647 — `42`, not `042`, `42a`, `4.2` or `B-42`. A reference whose call number is anything else is **not imported** and is listed under refused references with the value it carried; correct it in Zotero, or clear it to let the Zotero key decide.
 
-2147483647 is the highest number a record can have, and it is the only limit: any call number up to it is taken as written. A whole number **above** it is refused too, and the import warns you, naming each such value and the limit.
+A new record's number may be at most 10,000 above the last number of the section, counting the numbers the same import has already skipped. A reference further away is **not imported**, and the report says that the record counter would be raised: the counter can never be lowered again, so a mistyped call number would leave the gap for good. The import window has no button to accept such a jump. If your catalogue really is numbered that far above, ask a global administrator, who can confirm it in a request to the server.
+
+2147483647 is the highest number a record can have. A whole number **above** it is refused too, and the import warns you, naming each such value and the limit.
 
 A reference is also refused, and the record left untouched, when:
 

@@ -49,6 +49,8 @@
  *      and only MAX_DDO_DEPTH's request.invalid_rqo ended it.) MAX_DDO_DEPTH
  *      stays the hard bound for what the map walk cannot see; a RECORD cycle
  *      is stopped by the per-path visited guard (nested_ddo_data_native).
+ *  (e) A step that names SEVERAL sections resolves in each of them, below the
+ *      first level too: what a deep column of tool_print asks for (RDF-25).
  *
  * Engine under test: src/core/relations/models/portal.ts (descendantsMap),
  * src/core/relations/relation_core.ts (expandPortal's child recursion),
@@ -84,11 +86,16 @@ const LEAF_OTHER = 'zzcm10';
 const TAIL_PORTAL = 'zzcm7';
 const TAIL = 'zzcm8';
 const TAIL_TEXT = 'zzcm9';
+/** A sibling of MID: another section with the same fields (one toponymy per country). */
+const MID_SIBLING = 'zzcm11';
 
 const HOST_ID = 900601;
 const MID_ID = 900602;
 const LEAF_ID = 900603;
 const TAIL_ID = 900604;
+const HOST_SIBLINGS_ID = 900605;
+const MID_SIBLING_ID = 900606;
+const LEAF_SIBLING_ID = 900607;
 
 const LEAF_VALUE = 'the grandchild value';
 const LEAF_OTHER_VALUE = 'the own-config value';
@@ -136,6 +143,12 @@ const S = situation({
 				},
 			},
 		},
+		{
+			tipo: MID_SIBLING,
+			parent: 'test1',
+			model: 'section',
+			relations: [{ tipo: MID }, { tipo: 'test24' }],
+		},
 		{ tipo: LEAF, parent: 'test1', model: 'section', relations: [{ tipo: 'test24' }] },
 		{ tipo: LEAF_TEXT, parent: LEAF, model: 'component_input_text' },
 		{ tipo: LEAF_OTHER, parent: LEAF, model: 'component_input_text', order_number: 3 },
@@ -172,6 +185,28 @@ const S = situation({
 					[PORTAL]: locator(PORTAL, MID, MID_ID),
 				},
 			},
+		},
+		{
+			section_tipo: HOST,
+			section_id: HOST_SIBLINGS_ID,
+			columns: {
+				relation: {
+					[PORTAL]: [
+						...locator(PORTAL, MID, MID_ID),
+						...locator(PORTAL, MID_SIBLING, MID_SIBLING_ID).map((el) => ({ ...el, id: 2 })),
+					],
+				},
+			},
+		},
+		{
+			section_tipo: MID_SIBLING,
+			section_id: MID_SIBLING_ID,
+			columns: { relation: { [NESTED_PORTAL]: locator(NESTED_PORTAL, LEAF, LEAF_SIBLING_ID) } },
+		},
+		{
+			section_tipo: LEAF,
+			section_id: LEAF_SIBLING_ID,
+			columns: { string: { [LEAF_TEXT]: [{ id: 1, lang: 'lg-nolan', value: 'of the sibling' }] } },
 		},
 		{
 			section_tipo: TAIL,
@@ -211,7 +246,10 @@ interface Item {
 }
 
 /** A LIST read of the host section through the real pipeline, with the given map. */
-async function readWithMap(ddoMap: Record<string, unknown>[]): Promise<{
+async function readWithMap(
+	ddoMap: Record<string, unknown>[],
+	hostId = HOST_ID,
+): Promise<{
 	ok: boolean;
 	items: Item[];
 	errorCode: string | null;
@@ -230,7 +268,12 @@ async function readWithMap(ddoMap: Record<string, unknown>[]): Promise<{
 			mode: 'list',
 			lang: 'lg-nolan',
 		},
-		sqo: { section_tipo: [HOST], limit: 1, offset: 0 },
+		sqo: {
+			section_tipo: [HOST],
+			limit: 1,
+			offset: 0,
+			filter_by_locators: [{ section_tipo: HOST, section_id: hostId }],
+		},
 		show: { ddo_map: ddoMap },
 	};
 	const body = (await dispatchRqo(structuredClone(rqo) as never, tsContext as never)).body as {
@@ -344,4 +387,19 @@ describe('portal caller-map descendants', () => {
 		// PORTAL emits ONCE — at the host — never again under NESTED_PORTAL.
 		expect(items.filter((item) => item.tipo === PORTAL)).toHaveLength(1);
 	}, 30000);
+
+	test('(e) a map that lists the sections of a step reaches the rows of each (Print, RDF-25)', async () => {
+		// the ddos tools/tool_print builds for a deep column (build_print_ddo_map)
+		const deepMap = (midSections: string | string[]) => [
+			{ ...portalDdo, section_tipo: 'self', limit: 0 },
+			{ ...nestedDdo, section_tipo: midSections, limit: 0, fixed_mode: true },
+			{ ...leafDdo, section_tipo: [LEAF], fixed_mode: true },
+		];
+		const leaves = async (midSections: string | string[]) =>
+			(await readWithMap(deepMap(midSections), HOST_SIBLINGS_ID)).items
+				.filter((item) => item.tipo === LEAF_TEXT)
+				.map((item) => item.section_id);
+		expect(await leaves([MID, MID_SIBLING])).toEqual([LEAF_ID, LEAF_SIBLING_ID]);
+		expect(await leaves(MID), 'one section named: only its rows').toEqual([LEAF_ID]);
+	});
 });

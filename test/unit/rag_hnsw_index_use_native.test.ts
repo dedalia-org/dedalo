@@ -37,6 +37,8 @@ import {
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 
+const { denseRows } = vectorStoreTest;
+
 const { ragPool } = vectorStoreTest;
 
 const SECTION = 'zzhnsw1';
@@ -195,6 +197,25 @@ describe('dense queries are answered by the partition HNSW index', () => {
 		expect(scoped.map((hit) => Number(hit.section_id)).sort()).toEqual([901, 902, 903]);
 		const candidates = await queryDense(model, vector, 5, { sectionTipos: [MINORITY] });
 		expect(candidates.length).toBe(3);
+	});
+
+	test('a scan stopped at pgvector’s own cap is completed, never read as the whole answer (RDA-831)', async () => {
+		const { model, dimension } = CASES[0];
+		const query = buildDenseSearch(model, vectorFor(150, dimension), 5, undefined, [MINORITY]);
+		const { capped, answered } = await ragPool().begin(async (transaction) => {
+			await transaction.unsafe('SET LOCAL enable_seqscan = off');
+			await transaction.unsafe('SET LOCAL enable_sort = off');
+			await transaction.unsafe('SET LOCAL enable_bitmapscan = off');
+			await transaction.unsafe('SET LOCAL hnsw.max_scan_tuples = 1');
+			await applyDenseScanSettings(transaction, 1);
+			return {
+				// the situation: the crowd fills the capped scan, the scope's rows lie beyond it
+				capped: (await transaction.unsafe(query.text, query.params)) as unknown[],
+				answered: await denseRows<{ section_id: number }>(transaction, query),
+			};
+		});
+		expect(capped.length).toBeLessThan(3);
+		expect(answered.map((hit) => Number(hit.section_id)).sort()).toEqual([901, 902, 903]);
 	});
 
 	test('the index answers the real query too (rows come back, nearest first)', async () => {

@@ -29,7 +29,6 @@
 *
 * Internal helpers (module-private):
 *   get_toolbar               — builds the toolbar DOM, wires the close button
-*   switch_view               — programmatic view transition (graph ↔ default)
 *   get_content_data          — creates graph canvas + detail panel; defers D3 mount until in DOM
 *   render_detail_placeholder — the panel's empty state (invitation + graph legend)
 *   build_graph               — creates the full D3 simulation and all interaction handlers
@@ -50,8 +49,10 @@
 	import {
 		datum_to_graph,
 		fetch_node_relations,
+		fetch_more_relations,
 		fetch_section_datum,
 		fetch_inverse_relations,
+		next_inverse_page,
 		fetch_section_terms,
 		apply_section_terms,
 		build_model_map,
@@ -220,7 +221,7 @@ const get_toolbar = function(self) {
 		toolbar.appendChild(close_button)
 		close_button.addEventListener('click', async (e) => {
 			e.stopPropagation()
-			await switch_view(self, 'default')
+			await self.switch_view('default')
 		})
 
 	return { toolbar, inverse_controls }
@@ -268,35 +269,6 @@ const get_close_button = function(title) {
 
 	return close_button
 }//end get_close_button
-
-
-
-/**
-* SWITCH_VIEW
-* Transition the section to a different view without an extra data fetch.
-*
-* Updates `self.view` (and `self.context.view` if context is present) before
-* calling `self.refresh`. Passing `build_autoload: false` tells the section
-* refresh pipeline to reuse the already-loaded datum instead of issuing a new
-* server read — critical for an instantaneous feel when the user clicks "back
-* to form" from the graph.
-*
-* @param {Object} self - Section instance with a `refresh()` method.
-* @param {string} view - Target view identifier, e.g. `'default'` or `'graph'`.
-* @returns {Promise<*>} Result of `self.refresh(...)`.
-*/
-const switch_view = async function(self, view) {
-
-	self.view = view
-	if (self.context) {
-		self.context.view = view
-	}
-
-	return self.refresh({
-		build_autoload	: false,
-		render_level	: 'full'
-	})
-}//end switch_view
 
 
 
@@ -443,6 +415,26 @@ const render_detail_placeholder = function(node_detail) {
 
 
 /**
+* INVERSE_MORE_TEXT
+* Text of the "load more" button of the inverse relations.
+* @param {Object} inverse - `{ loaded, total }`; total null = unknown, no remaining number
+* @param {number} batch - page size
+* @returns {string}
+*/
+const inverse_more_text = function(inverse, batch) {
+
+	const remaining	= inverse.total===null ? null : inverse.total - inverse.loaded
+	const count		= remaining===null ? batch : Math.min(batch, remaining)
+	const text		= (get_label.show_more_count || 'Show ${count} more').replace('${count}', String(count))
+
+	return remaining===null
+		? text
+		: `${text} (${remaining} ${get_label.remaining || 'remaining'})`
+}//end inverse_more_text
+
+
+
+/**
 * BUILD_GRAPH
 * Initialize the D3 force simulation, populate the initial graph from the
 * client datum, and wire all user interactions.
@@ -490,9 +482,13 @@ const render_detail_placeholder = function(node_detail) {
 *   silently to prevent duplicate expansion requests.
 *
 * Inverse-relation pagination:
-* - `INVERSE_BATCH` is the page size (50). `inverse_loaded` tracks how many
-*   have been fetched so far; `inverse_total` is the server-side count.
-*   When `inverse_loaded < inverse_total` the "load more" button is visible.
+* - `INVERSE_BATCH` is the page size (50). `inverse.loaded` tracks how many
+*   have been fetched so far; `inverse.total` is the server-side count, null
+*   when it was refused.
+*   While `inverse.more` the "load more" button is visible.
+*
+* Outgoing relations: a field whose data is one page of its relations carries an
+* "N more" node (`node.more`); clicking it loads the next page (`load_more_relations`).
 *
 * @param {Object}      self         - Section instance in edit mode.
 * @param {HTMLElement} graph_canvas - Container div for the SVG.
@@ -669,8 +665,9 @@ const build_graph = async function(self, graph_canvas, node_detail) {
 		const root_tipo		= self.section_tipo
 		const root_id_value	= String(self.section_id)
 		const root_id		= root_tipo + '_' + root_id_value
-		let inverse_loaded	= 0   // cumulative count of inverse nodes already in the graph
-		let inverse_total	= 0   // server-side total (from the count request)
+		// loaded: records read so far; total: null while unknown (a refused count)
+		const no_inverse	= { loaded: 0, total: null, more: false }
+		let inverse			= no_inverse
 		const INVERSE_BATCH	= 50  // page size for each paginated inverse load
 
 	/**
@@ -702,8 +699,7 @@ const build_graph = async function(self, graph_canvas, node_detail) {
 					limit	: INVERSE_BATCH,
 					offset	: 0
 				})
-				inverse_total	= result.total
-				inverse_loaded	= result.loaded
+				inverse = next_inverse_page(no_inverse, result, INVERSE_BATCH)
 
 // (!) Indentation is deliberately kept as-is (not a bug in this documentation pass).
 const root_node = graph.nodes.find(n => n.id === root_id) || { id: root_id, x: width / 2, y: height / 2 }
@@ -732,8 +728,7 @@ const root_node = graph.nodes.find(n => n.id === root_id) || { id: root_id, x: w
 			remaining_node_ids.add(root_id)
 			graph.nodes = graph.nodes.filter(n => remaining_node_ids.has(n.id) || n.is_root)
 
-			inverse_loaded	= 0
-			inverse_total	= 0
+			inverse = no_inverse
 			update_more_button()
 			update()
 		}
@@ -743,7 +738,7 @@ const root_node = graph.nodes.find(n => n.id === root_id) || { id: root_id, x: w
 	* LOAD_MORE_INVERSE
 	* Fetch the next batch of inverse relations and merge into the graph.
 	*
-	* Uses `inverse_loaded` as the offset so each successive call retrieves the
+	* Uses `inverse.loaded` as the offset so each successive call retrieves the
 	* next page without overlapping already-fetched records. The guard
 	* `processing.has('inverse')` prevents re-entrant loads when the user clicks
 	* "load more" faster than the previous batch resolves.
@@ -761,10 +756,9 @@ const root_node = graph.nodes.find(n => n.id === root_id) || { id: root_id, x: w
 		try {
 			const result = await fetch_inverse_relations(self, root_tipo, root_id_value, {
 				limit	: INVERSE_BATCH,
-				offset	: inverse_loaded
+				offset	: inverse.loaded
 			})
-			inverse_total	= result.total
-			inverse_loaded	+= result.loaded
+			inverse = next_inverse_page(inverse, result, INVERSE_BATCH)
 
 			const root_node = graph.nodes.find(n => n.id === root_id) || { id: root_id, x: width / 2, y: height / 2 }
 
@@ -791,22 +785,16 @@ add_children(root_node, result)
 	* The button text shows the count that the next click will fetch
 	* (`Math.min(INVERSE_BATCH, remaining)`) and the total remaining, so the user
 	* knows how many records are still to be loaded. The button is hidden when all
-	* inverse records have been loaded (`remaining === 0`).
+	* inverse records have been loaded; with an unknown total it stays, without a
+	* remaining number, until a page comes back short.
 	*/
 	function update_more_button() {
 
 		const btn = inverse_controls.more_button
 		if (!btn) return
 
-		const remaining = inverse_total - inverse_loaded
-		if (remaining > 0) {
-			const show_count = Math.min(INVERSE_BATCH, remaining)
-			btn.style.display = ''
-			btn.textContent = (get_label.show_more || 'Show') + ' ' + show_count + ' ' + (get_label.more || 'more') + ' (' + remaining + ' ' + (get_label.remaining || 'remaining') + ')'
-		} else {
-			btn.style.display = 'none'
-			btn.textContent = ''
-		}
+		btn.style.display	= inverse.more ? '' : 'none'
+		btn.textContent		= inverse.more ? inverse_more_text(inverse, INVERSE_BATCH) : ''
 	}//end update_more_button
 
 	// wire checkbox
@@ -1000,6 +988,12 @@ add_children(root_node, result)
 
 		event.stopPropagation()
 
+		// "N more" node: not a record, it loads the next relations of its field
+			if (node.more) {
+				await load_more_relations(node)
+				return
+			}
+
 		// open record in a new window
 			if (event.ctrlKey || event.metaKey) {
 				open_record_window(node)
@@ -1058,6 +1052,39 @@ add_children(root_node, result)
 				d3.select(this).classed('loading_node', false)
 			}
 	}//end node_clicked
+
+	/**
+	* LOAD_MORE_RELATIONS
+	* Replace an "N more" node with the next page of its field. A failed read (the page
+	* already notified it) leaves the node, to be clicked again.
+	*
+	* @param {Object} more_node - the clicked node (`more` set)
+	* @returns {Promise<void>}
+	*/
+	async function load_more_relations(more_node) {
+
+		const link	= graph.links.find(l => endpoint_id(l.target)===more_node.id)
+		const owner	= graph.nodes.find(n => n.id===link?.parent_id)
+		if (!owner || processing.has(more_node.id)) {
+			return
+		}
+
+		processing.add(more_node.id)
+		try {
+			const result = await fetch_more_relations(owner, more_node.more, section_maps)
+			// the owner may have been collapsed meanwhile
+			if (!result || !graph.nodes.includes(more_node)) {
+				return
+			}
+			graph.nodes = graph.nodes.filter(n => n!==more_node)
+			graph.links = graph.links.filter(l => endpoint_id(l.target)!==more_node.id)
+			add_children(owner, result)
+			refresh_labels(result.nodes)
+			update()
+		} finally {
+			processing.delete(more_node.id)
+		}
+	}//end load_more_relations
 
 	/**
 	* HAS_CHILDREN

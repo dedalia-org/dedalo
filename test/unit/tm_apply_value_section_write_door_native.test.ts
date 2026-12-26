@@ -35,6 +35,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readMatrixRecord } from '../../src/core/db/matrix.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { getColumnNameByModel, getModelByTipo } from '../../src/core/ontology/resolver.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
@@ -46,14 +47,19 @@ import {
 	resolvePrincipal,
 } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
-import { toolTimeMachineApplyValue } from '../../tools/tool_time_machine/server/tool_time_machine.ts';
+import { assertActionPermission } from '../../src/core/tools/security.ts';
+import type { RevertKey } from '../../tools/tool_time_machine/server/bulk_revert_plan.ts';
+import { resolveKeyTarget } from '../../tools/tool_time_machine/server/bulk_revert_undo.ts';
+import { tool } from '../../tools/tool_time_machine/server/index.ts';
 import { countActivityRows, sweepActivityRows } from '../helpers/activity_rows.ts';
 import {
 	AUTHZ_CONTROL_USER_ID,
+	AUTHZ_DD128_ADMIN_USER_ID,
 	AUTHZ_FILTER,
 	AUTHZ_OUT_OF_SCOPE_READ_COMPONENT_USER_ID,
 	AUTHZ_OUT_OF_SCOPE_USER_ID,
 	AUTHZ_PROJECT_P,
+	AUTHZ_PROJECT_Q,
 	AUTHZ_READ_COMPONENT_USER_ID,
 	AUTHZ_SECTION,
 	AUTHZ_TEXT_AREA,
@@ -111,19 +117,31 @@ async function liveKey(
 	]?.[key];
 }
 
-async function restoreAs(principal: Principal, sectionTipo: string, sectionId: number, tm: number) {
-	return toolTimeMachineApplyValue({
-		principal,
-		userId: principal.userId,
-		options: {
-			section_tipo: sectionTipo,
-			section_id: sectionId,
-			tipo: sectionTipo,
-			lang: 'lg-nolan',
-			matrix_id: tm,
-		},
-		background: false,
-	});
+/**
+ * apply_value as a request runs it: the action's DECLARATIVE gate (dispatch.ts Gate 7)
+ * and then its handler. The handler alone hid RDA-163 — the gate refused every
+ * non-admin undelete before the handler could judge it.
+ */
+async function restoreAs(
+	principal: Principal,
+	sectionTipo: string,
+	sectionId: number,
+	tm: number,
+	more: Record<string, unknown> = {},
+) {
+	const options = {
+		section_tipo: sectionTipo,
+		section_id: sectionId,
+		tipo: sectionTipo,
+		lang: 'lg-nolan',
+		matrix_id: tm,
+		...more,
+	};
+	const spec = tool.apiActions.apply_value;
+	if (spec === undefined) throw new Error('tool_time_machine declares no apply_value');
+	const gate = await assertActionPermission(spec, options, principal);
+	if (!gate.ok) throw new DedaloError('perm.denied', { message: `gate: ${gate.msg}` });
+	return spec.handler({ principal, userId: principal.userId, options, background: false });
 }
 
 const profileLocator = (profileId: number) => ({
@@ -325,6 +343,12 @@ describe('apply_value SECTION branch: an undelete is judged on the restored row 
 		const id = await createSectionRecord(AUTHZ_SECTION, -1);
 		own.push(id);
 		// test3 is excluded from the filter birth default: the membership is SAVED.
+		await setProject(id, AUTHZ_PROJECT_P);
+		return id;
+	}
+
+	/** The record's one project becomes `project`. */
+	async function setProject(id: number, project: number): Promise<void> {
 		const saved = await saveComponentData({
 			componentTipo: AUTHZ_FILTER,
 			sectionTipo: AUTHZ_SECTION,
@@ -338,7 +362,7 @@ describe('apply_value SECTION branch: an undelete is judged on the restored row 
 						{
 							type: 'dd675',
 							section_tipo: 'dd153',
-							section_id: AUTHZ_PROJECT_P,
+							section_id: project,
 							from_component_tipo: AUTHZ_FILTER,
 						},
 					],
@@ -347,7 +371,6 @@ describe('apply_value SECTION branch: an undelete is judged on the restored row 
 			userId: -1,
 		});
 		expect(saved.ok).toBe(true);
-		return id;
 	}
 
 	/** The record's delete snapshot (its newest whole-record TM row). */
@@ -385,6 +408,183 @@ describe('apply_value SECTION branch: an undelete is judged on the restored row 
 		const answer = await restoreAs(editor, AUTHZ_SECTION, id, tm);
 		expect(answer.ok).toBe(true);
 		expect(await isLive(id)).toBe(true);
+	}, 60_000);
+
+	test('RDA-603: a record deleted in another project is not brought back through an older row of the former one', async () => {
+		const id = await projectRecord();
+		const editorOfP = await resolvePrincipal(AUTHZ_CONTROL_USER_ID);
+		expect((await deleteSectionRecord(AUTHZ_SECTION, id, -1)).removed).toBe(true);
+		const inP = await deleteSnapshot(id);
+		expect((await restoreAs(editorOfP, AUTHZ_SECTION, id, inP)).ok).toBe(true);
+		// CONTROL: deleted again while still in P, the older row stays a valid source for P.
+		expect((await deleteSectionRecord(AUTHZ_SECTION, id, -1)).removed).toBe(true);
+		expect(await deleteSnapshot(id)).toBeGreaterThan(inP);
+		expect((await restoreAs(editorOfP, AUTHZ_SECTION, id, inP)).ok).toBe(true);
+		// The record moves to Q and is deleted there.
+		await setProject(id, AUTHZ_PROJECT_Q);
+		expect((await deleteSectionRecord(AUTHZ_SECTION, id, -1)).removed).toBe(true);
+		const rowsBefore = await deleteSnapshot(id);
+		const refusal = await refusalOf(restoreAs(editorOfP, AUTHZ_SECTION, id, inP));
+		expect(refusal.code).toBe('perm.out_of_scope');
+		expect(await isLive(id)).toBe(false);
+		expect(await deleteSnapshot(id)).toBe(rowsBefore);
+		// Q's editor may see the record, but not the P image; an administrator restores either.
+		const editorOfQ = await resolvePrincipal(AUTHZ_OUT_OF_SCOPE_USER_ID);
+		expect((await refusalOf(restoreAs(editorOfQ, AUTHZ_SECTION, id, inP))).code).toBe(
+			'perm.out_of_scope',
+		);
+		const admin = await resolvePrincipal(AUTHZ_DD128_ADMIN_USER_ID);
+		expect((await restoreAs(admin, AUTHZ_SECTION, id, inP)).ok).toBe(true);
+		expect(await isLive(id)).toBe(true);
+	}, 60_000);
+
+	test('a PUBLISHED record is recovered by its editor and by an administrator: the section-info stamps are asked of nobody (RDA-057)', async () => {
+		for (const userId of [AUTHZ_CONTROL_USER_ID, AUTHZ_DD128_ADMIN_USER_ID]) {
+			const id = await projectRecord();
+			const image = await liveColumns('matrix_test', AUTHZ_SECTION, id);
+			const date = [{ id: 1, start: { year: 2019, month: 5, day: 4 } }];
+			const user = (tipo: string) => [
+				{ id: 1, type: 'dd151', section_tipo: USERS, section_id: 1, from_component_tipo: tipo },
+			];
+			image.date = { ...(image.date ?? {}), dd271: date, dd1223: date };
+			image.relation = {
+				...(image.relation ?? {}),
+				dd1224: user('dd1224'),
+				dd1225: user('dd1225'),
+			};
+			const published = await wholeRecordRow(AUTHZ_SECTION, id, image);
+			expect((await deleteSectionRecord(AUTHZ_SECTION, id, -1)).removed).toBe(true);
+			const principal = await resolvePrincipal(userId);
+			expect((await restoreAs(principal, AUTHZ_SECTION, id, published)).ok).toBe(true);
+			// The stamps came back with the record.
+			expect(await liveKey('matrix_test', 'date', AUTHZ_SECTION, id, 'dd271')).toEqual(date);
+			expect(await liveKey('matrix_test', 'relation', AUTHZ_SECTION, id, 'dd1225')).toEqual(
+				user('dd1225'),
+			);
+		}
+	}, 60_000);
+
+	test('a PUBLISHED record is restored over its live row by its editor: the stamps are asked of nobody (RDA-057)', async () => {
+		const id = await projectRecord();
+		const image = await liveColumns('matrix_test', AUTHZ_SECTION, id);
+		const date = [{ id: 1, start: { year: 2019, month: 5, day: 4 } }];
+		image.date = { ...(image.date ?? {}), dd271: date, dd1223: date };
+		const published = await wholeRecordRow(AUTHZ_SECTION, id, image);
+		const editor = await resolvePrincipal(AUTHZ_CONTROL_USER_ID);
+		expect((await restoreAs(editor, AUTHZ_SECTION, id, published)).ok).toBe(true);
+		expect(await liveKey('matrix_test', 'date', AUTHZ_SECTION, id, 'dd271')).toEqual(date);
+	}, 60_000);
+
+	test('a restore over a live record first keeps the replaced state in the history: a value no row held can be put back (RDA-1708)', async () => {
+		const editor = await resolvePrincipal(AUTHZ_CONTROL_USER_ID);
+		const column = getColumnNameByModel((await getModelByTipo(AUTHZ_TEXT_AREA)) ?? '') ?? '';
+		const imported = [{ id: 1, lang: 'lg-eng', value: '<p>only here</p>' }];
+		const older = [{ id: 1, lang: 'lg-eng', value: '<p>older</p>' }];
+		const id = await createDoorRecord(AUTHZ_SECTION, AUTHZ_PROJECT_P, [
+			{ tipo: AUTHZ_TEXT_AREA, lang: 'lg-eng', value: imported },
+		]);
+		createdTest3.push(id);
+		const image = await liveColumns('matrix_test', AUTHZ_SECTION, id);
+		image[column] = { ...(image[column] ?? {}), [AUTHZ_TEXT_AREA]: older };
+		// The value reached the record outside the save path: no history row holds it.
+		await sql.unsafe(
+			'DELETE FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2::int',
+			[AUTHZ_SECTION, id],
+		);
+		const target = await wholeRecordRow(AUTHZ_SECTION, id, image);
+
+		expect((await restoreAs(editor, AUTHZ_SECTION, id, target)).ok).toBe(true);
+
+		const rows = (await sql.unsafe(
+			`SELECT id, user_id, data->$3 AS bag FROM matrix_time_machine
+			 WHERE section_tipo = $1 AND section_id = $2::int AND id > $4::int ORDER BY id`,
+			[AUTHZ_SECTION, id, column, target],
+		)) as { id: number; user_id: number; bag: Record<string, unknown> }[];
+		// Two rows, in order: what the restore replaced, then the record it wrote.
+		expect(rows.map((row) => row.bag[AUTHZ_TEXT_AREA])).toEqual([imported, older]);
+		expect(rows.map((row) => Number(row.user_id))).toEqual([editor.userId, editor.userId]);
+		expect(
+			(await restoreAs(editor, AUTHZ_SECTION, id, Number(rows[0]?.id))).ok,
+			'the replaced state is itself restorable',
+		).toBe(true);
+		expect(await liveKey('matrix_test', column, AUTHZ_SECTION, id, AUTHZ_TEXT_AREA)).toEqual(
+			imported,
+		);
+	}, 60_000);
+
+	test('a deleted record and a row that is not its own: whoever may not see it is not told it is gone (RDA-163)', async () => {
+		const id = await projectRecord();
+		const other = await projectRecord();
+		expect((await deleteSectionRecord(AUTHZ_SECTION, id, -1)).removed).toBe(true);
+		const foreign = await wholeRecordRow(AUTHZ_SECTION, other, {});
+		const outsider = await resolvePrincipal(AUTHZ_OUT_OF_SCOPE_USER_ID);
+		for (const tm of [foreign, 2_147_483_000]) {
+			const refusal = await refusalOf(restoreAs(outsider, AUTHZ_SECTION, id, tm));
+			expect(refusal.code).toBe('perm.out_of_scope');
+		}
+		// A LIVE record keeps the whole gate: out of scope is refused before the handler.
+		const refusal = await refusalOf(restoreAs(outsider, AUTHZ_SECTION, other, foreign));
+		expect(refusal.message).toContain('gate: record is out of the user scope');
+	}, 60_000);
+
+	test('RDA-715: a dry run of a whole record is refused before its row is read: the answer never tells whose row it is', async () => {
+		const id = await projectRecord();
+		const other = await projectRecord();
+		expect((await deleteSectionRecord(AUTHZ_SECTION, id, -1)).removed).toBe(true);
+		const outsider = await resolvePrincipal(AUTHZ_OUT_OF_SCOPE_USER_ID);
+		const answers: unknown[] = [];
+		for (const tm of [
+			await deleteSnapshot(id), // its own
+			await wholeRecordRow(AUTHZ_SECTION, other, {}), // another record's
+			2_147_483_000, // nobody's
+		]) {
+			const { code, message } = await refusalOf(
+				restoreAs(outsider, AUTHZ_SECTION, id, tm, { dry_run: true }),
+			);
+			answers.push({ code, message });
+		}
+		expect(answers[0]).toMatchObject({ code: 'request.invalid_options' });
+		expect(answers).toEqual([answers[0], answers[0], answers[0]]);
+		expect(await isLive(id)).toBe(false);
+	}, 60_000);
+
+	test('RDA-761: a component that stores no value is not restored, tried or offered', async () => {
+		const id = await projectRecord();
+		const admin = await resolvePrincipal(-1);
+		const before = await liveColumns('matrix_test', AUTHZ_SECTION, id);
+		// test25 index, test201 children: their old locators would count as this record's links
+		for (const tipo of ['test25', 'test201']) {
+			const model = String(await getModelByTipo(tipo));
+			const rows = (await sql.unsafe(
+				`INSERT INTO matrix_time_machine (section_id, section_tipo, tipo, lang, timestamp, user_id, data)
+				 VALUES ($1, $2, $3, 'lg-nolan', now(), -1, $4::text::jsonb) RETURNING id`,
+				[
+					id,
+					AUTHZ_SECTION,
+					tipo,
+					JSON.stringify([
+						{ type: 'dd96', section_tipo: AUTHZ_SECTION, section_id: 1, from_component_tipo: tipo },
+					]),
+				],
+			)) as { id: number }[];
+			for (const more of [{ tipo }, { tipo, dry_run: true }]) {
+				const refusal = await refusalOf(
+					restoreAs(admin, AUTHZ_SECTION, id, Number(rows[0]?.id), more),
+				);
+				expect({ tipo, more, code: refusal.code }).toEqual({
+					tipo,
+					more,
+					code: 'request.invalid_model',
+				});
+			}
+			const key = { sectionTipo: AUTHZ_SECTION, sectionId: id, tipo, model } as RevertKey;
+			await expect(resolveKeyTarget(key)).rejects.toMatchObject({ reason: 'no_column' });
+			expect(tool.isAvailable?.({ callerModel: model } as never)).toBe(false);
+		}
+		expect((await liveColumns('matrix_test', AUTHZ_SECTION, id)).relation).toEqual(
+			before.relation ?? null,
+		);
+		expect(tool.isAvailable?.({ callerModel: 'component_input_text' } as never)).toBe(true);
 	}, 60_000);
 
 	test('an undelete asks the COMPONENT door for every key its image writes: a read-only field refuses it (RCZ-159 review)', async () => {

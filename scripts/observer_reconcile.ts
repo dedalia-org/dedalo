@@ -11,17 +11,18 @@
  * by the save-chokepoint observer cascade. Writes that bypass every cascade
  * door leave them stale: v6→v7 migrated/updated data (the reported case —
  * dc1 §2 had 3 rsc387 referencers and a NULL hierarchy93 mirror, zero TM
- * rows) and portalize — plus any door that states at its own site that it
+ * rows) — plus any door that states at its own site that it
  * does not propagate (observers.ts module header).
  *
  * The kernel replays the ONE recompute law (recomputeExternalRelation —
  * row-locked, order-preserved keep, next-id append, TM audit pair) per
  * candidate. Which law runs, and which records are candidates, is the law
  * registry's (core/section/record/external_laws/): law (c) visits referenced
- * targets from matrix_relation_index (trigger truth) ∪ stored-mirror holders,
- * at sections from spec ∪ index truth; the copy laws (source_overwrite,
+ * targets from matrix_relation_index (trigger truth) ∪ stored-mirror holders ∪
+ * (with data_from_field) records linked to an equivalent, at sections from
+ * spec ∪ index truth ∪ every section that declares the observer; the copy laws (source_overwrite,
  * set_observed_data) visit records carrying their pointer / ddo ∪ holders, at
- * every section that DECLARES the observer. A section that does not declare
+ * the declaring sections alone. A section that does not declare
  * the observer (an index face) is never swept — the kernel's host
  * precondition is strict; its stored slots are counted and reported
  * `[not a host]: N stored slot(s) left untouched`.
@@ -51,97 +52,26 @@
  * adjudicates the run against engineering/observer_shrink_budget.json and
  * exits non-zero when the corpus wants to delete more than the declared
  * ceiling — a re-runnable pre-deploy check, so a future value-law change that
- * would mass-delete fails here rather than at the next save.
+ * would mass-delete fails here rather than at the next save. With `--apply` the
+ * budget is judged on a dry run FIRST, and a busted one writes nothing (RDA-198). That
+ * command sweeps twice: with --json every line of both sweeps is JSON, and its `pass`
+ * says which one printed it ('census' or 'apply').
+ *
+ * THE ARGUMENTS ARE A CLOSED LIST (RDA-209): an unknown flag, a repeated one, a
+ * scope flag with no value or an --id that is no record id exits 2 before
+ * anything is read — a dropped scope would be a sweep of the whole installation.
  *
  * REFUSED LAWS: an observer whose node the classifier refuses (both
  * sub-laws declared, a sub-law next to a top-level data_from_field, a
  * malformed set_observed_data / source_overwrite) is REFUSED wholesale and
- * reported as such — never swept under a fallback law, never reported clean.
+ * reported as such — never swept under a fallback law, never reported clean:
+ * the run exits 1 (RDA-1656), as it does for a mirror whose host does not
+ * resolve and a record whose recompute threw. `--json` gives each one a line
+ * {observerTipo, hostSection, reason, refusal:'not_swept'}.
  * Both PHP sub-laws (a: set_observed_data, b: source_overwrite) are ported
  * since 2026-10-30; a well-formed one is swept like law (c).
  */
 
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import {
-	exceedsShrinkBudget,
-	failedRecordsSentence,
-	reconcileObserverMirrors,
-	type ShrinkBudget,
-} from '../src/core/section/record/observer_reconcile.ts';
+import { runReconcileCli } from './lib/observer_reconcile_cli.ts';
 
-function argValue(flag: string): string | null {
-	const index = process.argv.indexOf(flag);
-	return index !== -1 ? (process.argv[index + 1] ?? null) : null;
-}
-
-const apply = process.argv.includes('--apply');
-const json = process.argv.includes('--json');
-const checkBudget = process.argv.includes('--budget');
-const onlyId = argValue('--id');
-
-// --json is a MACHINE channel: the human report lines would corrupt it, so
-// they are suppressed and every drifted record is emitted as one JSON object.
-const summary = await reconcileObserverMirrors({
-	apply,
-	onlyObserver: argValue('--observer'),
-	onlySection: argValue('--section'),
-	onlyId: onlyId === null ? null : Number(onlyId),
-	log: json ? undefined : (line) => console.log(line),
-	onRecord: json ? (record) => console.log(JSON.stringify(record)) : undefined,
-});
-// The records whose recompute THREW (RCZ-085): one JSON object each on the
-// machine channel — the human lines that name them are suppressed there.
-if (json) {
-	for (const failed of summary.failedRecords) {
-		console.log(JSON.stringify({ ...failed, refusal: 'recompute_failed' }));
-	}
-}
-
-const report = `\nTOTAL: ${summary.tuples} tuple(s), ${summary.candidates} candidate(s), ${summary.drifted} drifted${
-	apply
-		? ` — ${summary.repaired} repaired, ${summary.shrinksSkipped} shrink(s) held`
-		: ' — dry-run, pass --apply to repair'
-}${
-	summary.droppedRecords > 0
-		? `; DROPS: ${summary.droppedLocators} locator(s) across ${summary.droppedRecords} record(s)`
-		: ''
-}${
-	summary.degradedSeedRecords > 0
-		? `; ${summary.degradedSeedRecords} record(s) with a DEGRADED SEED (drops withheld)`
-		: ''
-}${
-	summary.sublawRefused > 0
-		? `; ${summary.sublawRefused} tuple(s) REFUSED (external value law refused — not swept)`
-		: ''
-}${
-	summary.bigResultRefused > 0
-		? `; ${summary.bigResultRefused} record(s) at the >2000-reference FREEZE (computed, not written)`
-		: ''
-}${
-	summary.recomputeFailed > 0
-		? `; ${summary.recomputeFailed} record(s) whose recompute THREW — not reconciled: ${failedRecordsSentence(summary.failedRecords, 10)}`
-		: ''
-}`;
-// --json owns stdout; the human summary goes to stderr so a piped census stays
-// parseable while an operator still sees the totals.
-if (json) console.error(report);
-else console.log(report);
-
-if (checkBudget) {
-	const budgetPath = join(import.meta.dir, '..', 'engineering', 'observer_shrink_budget.json');
-	const budget = JSON.parse(readFileSync(budgetPath, 'utf8')) as ShrinkBudget;
-	const reasons = exceedsShrinkBudget(summary, budget);
-	if (reasons.length > 0) {
-		console.error(
-			`\nSHRINK BUDGET BUSTED (${budgetPath}):\n  - ${reasons.join('\n  - ')}\n` +
-				'Do NOT --apply. Classify the drops by cause first (--json), and raise the budget\n' +
-				'only once every drop is verified genuine.',
-		);
-		process.exit(1);
-	}
-	console.error(
-		`\nShrink budget OK: ${summary.droppedLocators}/${budget.maxDroppedLocators} locator(s), ${summary.droppedRecords}/${budget.maxDroppedRecords} record(s).`,
-	);
-}
-process.exit(summary.recomputeFailed > 0 ? 1 : 0);
+process.exit(await runReconcileCli(process.argv.slice(2)));

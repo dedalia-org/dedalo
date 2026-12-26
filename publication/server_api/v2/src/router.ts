@@ -134,15 +134,19 @@ function decodeParams(raw: Record<string, string>): Record<string, string> {
 export function findRoute(method: string, pathname: string): { handler: RouteHandler; params: Record<string, string> } {
   const pathSegments = pathname.split('/').filter(Boolean);
   const allowedMethods = new Set<string>();
+  // HEAD is GET without its body (RFC 9110 §9.3.2): the same handler answers it, and src/app.ts
+  // drops the body once every header is final (RDA-478).
+  const served = method === 'HEAD' ? 'GET' : method;
 
   for (const route of routes) {
     const params = matchSegments(route.segments, pathSegments);
     if (!params) continue;
 
-    if (route.method === method) {
+    if (route.method === served) {
       return { handler: route.handler, params };
     }
     allowedMethods.add(route.method);
+    if (route.method === 'GET') allowedMethods.add('HEAD');
   }
 
   if (allowedMethods.size > 0) {

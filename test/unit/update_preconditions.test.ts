@@ -246,7 +246,7 @@ describe('update_data_version EXECUTE through the widget dispatch (typed refusal
 			);
 			expect(error.code).toBe('maintenance.widget_unavailable');
 			expect(error.publicMessage).toBe(
-				"Error. 'update_data_version.update_data_version' is not runnable on this engine: the migration catalog (updates.php) belongs to the PHP install. Run it from the PHP maintenance dashboard.",
+				"Error. 'update_data_version.update_data_version' is not runnable on this engine: the migration catalog (updates.php) belongs to the PHP install.",
 			);
 		} finally {
 			setServerState({ maintenance_mode: false });

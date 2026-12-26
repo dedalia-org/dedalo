@@ -232,7 +232,6 @@ describe('CURRENT_PASSWORD — a refused credential save asks and resends once',
 			assert.deepEqual(announced, [], 'the dialog is the message');
 			await data_manager.request({
 				body: { dd_api: 'dd_tools_api', action: 'tool_request', source: {}, options: {} },
-				use_worker: false,
 			});
 			assert.deepEqual(announced, [CURRENT_PASSWORD_REQUIRED], 'a tool door is announced');
 			assert.notStrictEqual(resolve_error_policy(CURRENT_PASSWORD_REQUIRED).action, 'silent');

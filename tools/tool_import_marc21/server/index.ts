@@ -51,6 +51,11 @@
 
 import { statSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
+import {
+	chargeRequestBudget,
+	requestBudgetExceeded,
+	requestStructureLimits,
+} from '../../../src/core/api/request_budget.ts';
 import { isJsonObject } from '../../../src/core/concepts/guards.ts';
 import { DedaloError, isDedaloError, ok } from '../../../src/core/errors/index.ts';
 import { type ReportIssue, reportIssue } from '../../../src/core/errors/report_issue.ts';
@@ -72,6 +77,8 @@ import {
 	importMappedRecords,
 	type MappedField,
 	type MappedRecord,
+	mappedReportLists,
+	stoppedImportLines,
 } from '../../../src/core/tools/import_execute.ts';
 import {
 	type FormDdo,
@@ -99,6 +106,7 @@ import {
 	toolRequestId,
 	type WriteTarget,
 } from '../../../src/core/tools/module.ts';
+import { sampledLines } from '../../../src/core/tools/run_report.ts';
 
 /**
  * A caller fault. `message` AND `publicMessage`: import_files is
@@ -430,9 +438,9 @@ function stagedSize(path: string): number | null {
 }
 
 /**
- * Resolve + measure ONE entry, or null (a per-file error recorded, or not a
- * MARC21 file at all — PHP filter_marc21_files: other uploads of the same
- * dropzone batch are silently passed over).
+ * Resolve + measure ONE entry, or null with its per-file error recorded. A file that
+ * is not `.mrc` is never read and SAYS so (PHP filter_marc21_files passed it over: the
+ * operator who dropped a `.marc` export read 'imported successfully').
  */
 function stageMarcEntry(
 	dir: string,
@@ -440,7 +448,10 @@ function stageMarcEntry(
 	errors: ReportLines,
 ): StagedMarcFile | null {
 	const name = decodedClientName(String(file.name ?? ''));
-	if (!name.toLowerCase().endsWith('.mrc')) return null;
+	if (!isMarcEntry(file)) {
+		errors.push(`${name}: not imported — only .mrc files are read`);
+		return null;
+	}
 	let path: string | null;
 	try {
 		// tmp_name is the SERVER-assigned staged name, forwarded per entry by this
@@ -463,18 +474,12 @@ function stageMarcEntry(
 	return { name, path, size };
 }
 
-/** Maximum number of entries accepted in options.files_data per request (SEC7-038). */
-const MAX_MARC_FILES_DATA = 64;
-
 /** Every `.mrc` entry of the batch, resolved and measured — nothing read yet. */
 function stageMarcBatch(
 	dir: string,
 	filesData: readonly { name?: string; tmp_name?: string | null }[],
 	errors: ReportLines,
 ): StagedMarcFile[] {
-	if (filesData.length > MAX_MARC_FILES_DATA) {
-		throw invalidRequest(`Too many files in files_data (max ${MAX_MARC_FILES_DATA})`);
-	}
 	const staged: StagedMarcFile[] = [];
 	for (const file of filesData) {
 		const entry = stageMarcEntry(dir, file, errors);
@@ -565,6 +570,7 @@ function mapMarcFile(
 		const record = parseMarcRecordOrNote(raw, `${name}: record ${index}`, errors);
 		if (record !== null) mapped.push(applyMarcMap(record, entries, idSpec));
 	}
+	if (index === -1) errors.push(`${name}: not imported — it holds no MARC21 record`);
 	return mapped;
 }
 
@@ -591,13 +597,49 @@ function assertMarcIdConfig(
 	}
 }
 
+/** `, N <what>` for a summary — nothing when N is 0. */
+function counted(count: number, what: string): string {
+	return count > 0 ? `, ${count} ${what}` : '';
+}
+
+/** The most `.mrc` files one import reads (SEC7-038). Any other file does not count (RDA-1114). */
+const MAX_MARC_FILES = 64;
+
+type MarcFileEntry = { name?: string; tmp_name?: string | null };
+
+const isMarcEntry = (file: MarcFileEntry): boolean =>
+	decodedClientName(String(file.name ?? ''))
+		.toLowerCase()
+		.endsWith('.mrc');
+
+/**
+ * Validate and narrow options.files_data (SEC7-038): the list is bounded as any list a
+ * request carries, and only its `.mrc` files by {@link MAX_MARC_FILES} — a stray file is
+ * never read, it is one line of the report (as tool_import_zotero counts its exports).
+ */
+function parseMarcFilesData(raw: unknown): MarcFileEntry[] {
+	if (raw !== undefined && !Array.isArray(raw)) {
+		throw invalidRequest('files_data must be an array');
+	}
+	const filesData = (raw ?? []) as MarcFileEntry[];
+	const { maxArray } = requestStructureLimits();
+	if (filesData.length > maxArray) {
+		throw requestBudgetExceeded('array', maxArray, `${TOOL_NAME}.files_data`);
+	}
+	chargeRequestBudget(filesData.length, `${TOOL_NAME}.files_data`);
+	const files = filesData.filter(isMarcEntry).length;
+	if (files > MAX_MARC_FILES) {
+		throw invalidRequest(
+			`This import holds ${files} .mrc files; one import reads at most ${MAX_MARC_FILES}. Import them in smaller batches`,
+		);
+	}
+	return filesData;
+}
+
 async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 	const o = ctx.options;
 	const sectionTipo = String(o.section_tipo ?? '');
-	if (o.files_data !== undefined && !Array.isArray(o.files_data)) {
-		throw invalidRequest('files_data must be an array');
-	}
-	const filesData = (o.files_data ?? []) as { name?: string; tmp_name?: string | null }[];
+	const filesData = parseMarcFilesData(o.files_data);
 	if (sectionTipo === '' || filesData.length === 0) {
 		throw invalidRequest('Missing section_tipo or files_data');
 	}
@@ -628,35 +670,55 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 
 	// The identifiers become addresses HERE, once, before anything is written.
 	// (import_code_lookup.ts resolveMappedCodes: exact, scoped, a batch duplicate refuses the run.)
-	const resolved = await resolveMappedCodes(mapped, sectionTipo, idTarget, ctx.principal);
+	const resolved = await resolveMappedCodes(
+		mapped,
+		sectionTipo,
+		idTarget,
+		ctx.principal,
+		ctx.signal,
+	);
 	const records = withFormValues(resolved, formFields);
-	const report = await importMappedRecords(records, sectionTipo, ctx.principal);
+	const report = await importMappedRecords(records, sectionTipo, ctx.principal, {
+		signal: ctx.signal,
+	});
+	// A stop during the lookups leaves the rest of the batch out of `records`.
+	const notReached = report.notReached + mapped.length - records.length;
+	const stopped = notReached > 0;
+	const lists = mappedReportLists(report);
 	// CONSUME the staging form (WC-079). This tool's client builds a
 	// service_tmp_section, so it accumulates scratch rows under its own scope —
 	// clearing here is what stops the next batch inheriting this run's values,
 	// which `withFormValues` has just APPLIED to every record written.
 	// Best effort. Only when something was ACTUALLY created or updated: a run where every
 	// record failed still returns result:true, and clearing on that would wipe
-	// the form after writing nothing.
-	if (report.created + report.updated > 0) {
+	// the form after writing nothing. Nor by a stopped run: it is run again.
+	if (!stopped && report.created + report.updated > 0) {
 		try {
 			const { clearTemporalScratch } = await import(
 				'../../../src/core/section/record/temporal_store.ts'
 			);
 			await clearTemporalScratch(ctx.userId, 'tool_import_marc21');
 		} catch (error) {
-			reportDegraded('tool_import_marc21', 'scratch_clear_failed', error);
+			reportDegraded('tool_import_marc', 'scratch_clear_failed', error);
 		}
 	}
-	// A per-file failure never fails the batch: the summary and both failure
-	// lists are PAYLOAD.
+	// A per-file failure never fails the batch: the summary, both failure lists and
+	// what was written differently are PAYLOAD (import_report.js shows them all).
 	return ok(
 		{
-			summary: `OK. MARC21 import done. Created ${report.created}, updated ${report.updated}${report.failed.length > 0 ? `, ${report.failed.length} failed` : ''}.`,
-			errors,
+			summary: `${stopped ? 'Stopped. MARC21 import not finished.' : 'OK. MARC21 import done.'} Created ${report.created}, updated ${report.updated}${counted(report.failed.length, 'failed')}${counted(errors.length, 'not read')}${counted(report.warnings.length, 'stored differently')}.`,
+			errors: [
+				...stoppedImportLines(notReached),
+				...lists.omitted,
+				...sampledLines(errors, 'lines about unread files and records'),
+			],
+			stopped,
 			created: report.created,
 			updated: report.updated,
-			failed: report.failed,
+			failed: lists.failed,
+			failed_total: lists.failed_total,
+			warnings: lists.warnings,
+			warnings_total: lists.warnings_total,
 		},
 		{ requestId: toolRequestId(ctx) },
 	);

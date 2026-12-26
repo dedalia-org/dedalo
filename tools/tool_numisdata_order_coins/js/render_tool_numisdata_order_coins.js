@@ -4,7 +4,6 @@
 
 
 
-	import {lock_rows} from '../../../core/common/js/common.js'
 /**
 * RENDER_TOOL_NUMISDATA_ORDER_COINS
 * Client-side render module for the numisdata_order_coins tool.
@@ -37,11 +36,14 @@
 * tool_numisdata_order_coins_drop_native).
 */
 // imports
+	import {a11y} from '../../../core/common/js/a11y.js'
+	import {lock_rows} from '../../../core/common/js/common.js'
 	import {event_manager} from '../../../core/common/js/event_manager.js'
 	import * as touch_pick from '../../../core/common/js/touch_pick.js'
 	import {ui} from '../../../core/common/js/ui.js'
 	import {prepend_bubble, render_node_info} from '../../../core/common/js/utils/notifications.js'
 	import {row_of} from '../../../core/section_record/js/record_window.js'
+	import {ticked_coins} from './coin_ticks.js'
 
 
 
@@ -189,8 +191,8 @@ const get_content_data_edit = async function(self) {
 *   • "Order by:"  — static label (span, not interactive).
 *   • "Weight"     — toggleable sort by numisdata133 (weight component).
 *   • "Diameter"   — toggleable sort by numisdata135 (diameter component).
-*   • "Set Original / Copy" — reads checked radio inputs from the left panel and
-*     delegates to self.set_original_copy().
+*   • "Set Original / Copy" — reads the coins ticked in the left panel (coin_ticks.js)
+*     and delegates to self.set_original_copy().
 *
 * Sort mechanics (inner `order_by` function):
 *   When a sort button is toggled ON, the function:
@@ -205,11 +207,8 @@ const get_content_data_edit = async function(self) {
 *   re-sorted by section_id (i.e., restored to database insertion order).
 *
 * Event subscription:
-*   Subscribes to the 'window_bur_<id>' event published by the coins portal when
-*   its popout window closes.
-*   (!) 'window_bur_' is a persistent typo for 'window_blur_' — the portal publishes
-*   'window_blur_<id>' (see component_portal.js line ~2062). This subscription will
-*   never fire. Flagged; do NOT fix here.
+*   Subscribes to the 'window_blur_<id>' event the coins portal (component_portal.js)
+*   publishes when its popout window closes.
 *
 * @param {Object} self - tool_numisdata_order_coins instance.
 * @param {HTMLElement} content_data - The two-panel content_data node (used to
@@ -244,8 +243,8 @@ const render_header_options = async function(self, content_data) {
 		text_content	: self.get_tool_label('weight') || 'Weight',
 		parent			: fragment
 	})
-	// mouseup event
-	const order_by_weight_mouseup_handler = (e) => {
+	// activation (pointer or keyboard)
+	const order_by_weight_handler = (e) => {
 		e.stopPropagation()
 
 		// deactivate the competing sort button before toggling this one
@@ -256,7 +255,7 @@ const render_header_options = async function(self, content_data) {
 
 		order_by(order_active)
 	}
-	order_by_weight.addEventListener('mouseup', order_by_weight_mouseup_handler)
+	a11y.make_activable(order_by_weight, {on_activate: order_by_weight_handler})
 
 	const order_by_diameter = ui.create_dom_element({
 		element_type	: 'button',
@@ -264,8 +263,8 @@ const render_header_options = async function(self, content_data) {
 		text_content	: self.get_tool_label('diameter') || 'Diameter',
 		parent			: fragment
 	})
-	// mouseup event
-	const order_by_diameter_mouseup_handler = (e) => {
+	// activation (pointer or keyboard)
+	const order_by_diameter_handler = (e) => {
 		e.stopPropagation()
 
 		// deactivate the competing sort button before toggling this one
@@ -276,12 +275,9 @@ const render_header_options = async function(self, content_data) {
 
 		order_by(order_active)
 	}
-	order_by_diameter.addEventListener('mouseup', order_by_diameter_mouseup_handler)
+	a11y.make_activable(order_by_diameter, {on_activate: order_by_diameter_handler})
 
-	// subscribe to window_blur of the portal coins
-	// (!) The event name 'window_bur_<id>' is a typo for 'window_blur_<id>'.
-	// component_portal publishes 'window_blur_<id>' (see component_portal.js ~line 2062).
-	// This subscription will never receive the event. Must be fixed in code, not here.
+	// subscribe to 'window_blur_<id>' of the portal coins (published by component_portal.js)
 	const fn_reorder = () => {
 		if (!order_active.button_node) {
 			return
@@ -340,20 +336,22 @@ const render_header_options = async function(self, content_data) {
 		text_content	: self.get_tool_label('original_copy') || 'Set Original / Copy',
 		parent			: fragment
 	})
-	//  mouseup event
-	const set_original_button_mouseup_handler = (e) => {
+	// activation (pointer or keyboard)
+	const set_original_button_handler = (e) => {
 		e.stopPropagation()
 
-		const left_container = self.node.content_data.left_container
+		// the coins ticked on this page, whether their tile is built now or not: the
+		// row window releases the far ones, and their radios with them (RDA-1065)
+		const ar_original	= ticked_coins(self.coins, 'original')
+		const ar_copies		= ticked_coins(self.coins, 'copy')
 
-		// Collect all checked radio inputs for "original" and "copy" designations.
-		// The radio buttons are rendered per coin by view_coins_mosaic_portal →
-		// render_column_original_copy; input.section_id holds the coin's section_id.
-		const input_original_nodes	= left_container.querySelectorAll('input.input_original')
-		const input_copy_nodes		= left_container.querySelectorAll('input.input_copy')
-
-		const ar_original = Array.from(input_original_nodes).filter(input => input.checked);
-		const ar_copies   = Array.from(input_copy_nodes).filter(input => input.checked);
+		// copies alone get their status and no link: said before, not found out later
+		if (ar_copies.length>0 && ar_original.length===0 && !confirm(
+			self.get_tool_label('copies_without_original')
+			|| 'No coin is ticked as Original: the copies will be marked, but not linked to an original. Continue?'
+		)) {
+			return
+		}
 
 		// awaited and reported (RCX-172): a refused or thrown write was an
 		// unhandled rejection the operator never saw
@@ -376,7 +374,7 @@ const render_header_options = async function(self, content_data) {
 			ui.show_message(self.node, String(error?.message || error), 'error')
 		})
 	}
-	set_original_button.addEventListener('mouseup', set_original_button_mouseup_handler)
+	a11y.make_activable(set_original_button, {on_activate: set_original_button_handler})
 
 
 	return fragment

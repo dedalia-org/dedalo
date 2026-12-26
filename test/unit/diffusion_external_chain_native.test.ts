@@ -51,6 +51,7 @@ import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
 import { deleteMatrixRecord } from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
+import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { EmissionContext } from '../../src/core/resolve/component_data.ts';
 import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
 import {
@@ -79,6 +80,13 @@ import { publishedRecordsOf } from '../../src/diffusion/runner.ts';
 import { drainInFlightExternalFetches, fetchExternalRows } from '../../src/external/api/index.ts';
 import { resetBreakerForOrigin } from '../../src/external/breaker.ts';
 import { overrideExternalSettingsForTests } from '../../src/external/settings.ts';
+import {
+	ACL_NON_ADMIN_PROFILE_ID,
+	ACL_NON_ADMIN_USER_ID,
+	clearAclIdentityCaches,
+	installAclIdentityFixture,
+	removeAclIdentityFixture,
+} from '../helpers/acl_identity_fixture.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
 
 const HOST = 'zenon.dainst.org';
@@ -542,6 +550,11 @@ const DXO_HOST = 'zzdxo1';
 const DXO_PORTAL = 'zzdxo2';
 const DXO_EXTERNAL_SECTION = 'zzdxo5';
 const DXO_EXTERNAL = 'zzdxo6';
+/** The same, on a host NAME that cannot resolve (RFC 2606 `.invalid`): RDA-932. */
+const UNRESOLVED_HOST = 'zzdxo.invalid';
+const DXO_NAMED_PORTAL = 'zzdxo3';
+const DXO_NAMED_SECTION = 'zzdxo7';
+const DXO_NAMED = 'zzdxo8';
 const DXO_ELEMENT = 'zzdxo42';
 const DXO_DOMAIN_NAME = 'zzdxo external outage domain';
 /** Remote ids — the stub answers by the id's last three digits. */
@@ -552,6 +565,7 @@ const DXO_REMOTE_TITLE = 'zzdxo remote title';
 const ID_OK = 1;
 const ID_GONE = 2;
 const ID_DOWN = 3;
+const ID_NAMED = 5; // its source's host name does not resolve
 const ID_MIXED = 4; // one healthy locator + one down: the WHOLE row is held back
 
 const DXO_SITUATION = situation({
@@ -585,6 +599,35 @@ const DXO_SITUATION = situation({
 			parent: DXO_EXTERNAL_SECTION,
 			model: 'component_external',
 			term: { 'lg-spa': 'zzdxo remote title' },
+			properties: { fields_map: [{ local: 'dato', remote: 'title' }] },
+			order_number: 1,
+		},
+		{
+			tipo: DXO_NAMED_PORTAL,
+			parent: DXO_HOST,
+			model: 'component_portal',
+			term: { 'lg-spa': 'zzdxo named portal' },
+			order_number: 2,
+		},
+		{
+			tipo: DXO_NAMED_SECTION,
+			parent: 'test1',
+			model: 'section',
+			term: { 'lg-spa': 'zzdxo named remote' },
+			properties: {
+				api_config: {
+					entity: 'zenon',
+					api_url: `https://${UNRESOLVED_HOST}/api/v1/record`,
+					ui_base_url: `https://${UNRESOLVED_HOST}/Record/`,
+					response_map: [{ local: 'ar_records', remote: 'records' }],
+				},
+			},
+		},
+		{
+			tipo: DXO_NAMED,
+			parent: DXO_NAMED_SECTION,
+			model: 'component_external',
+			term: { 'lg-spa': 'zzdxo named title' },
 			properties: { fields_map: [{ local: 'dato', remote: 'title' }] },
 			order_number: 1,
 		},
@@ -631,22 +674,39 @@ const DXO_SITUATION = situation({
 			},
 			order_number: 1,
 		},
+		{
+			tipo: 'zzdxo46',
+			parent: 'zzdxo44',
+			model: 'field_text',
+			term: { 'lg-spa': 'named' },
+			relations: [{ tipo: DXO_NAMED_PORTAL }],
+			properties: {
+				process: {
+					ddo_map: [
+						{ tipo: DXO_NAMED_PORTAL, section_tipo: 'self', parent: 'self' },
+						{ tipo: DXO_NAMED, parent: DXO_NAMED_PORTAL },
+					],
+				},
+			},
+			order_number: 2,
+		},
 	],
 	records: [
 		[ID_OK, [DXO_OK]],
 		[ID_GONE, [DXO_GONE]],
 		[ID_DOWN, [DXO_DOWN]],
 		[ID_MIXED, [DXO_OK, DXO_DOWN]],
-	].map(([id, remotes]) => ({
+		[ID_NAMED, [DXO_OK], DXO_NAMED_PORTAL, DXO_NAMED_SECTION],
+	].map(([id, remotes, portal = DXO_PORTAL, section = DXO_EXTERNAL_SECTION]) => ({
 		section_tipo: DXO_HOST,
 		section_id: id as number,
 		columns: {
 			relation: {
-				[DXO_PORTAL]: (remotes as string[]).map((remoteId) => ({
+				[portal as string]: (remotes as string[]).map((remoteId) => ({
 					type: 'dd151',
-					section_tipo: DXO_EXTERNAL_SECTION,
+					section_tipo: section,
 					section_id: remoteId,
-					from_component_tipo: DXO_PORTAL,
+					from_component_tipo: portal,
 				})),
 			},
 		},
@@ -678,8 +738,12 @@ describe.if(DB_READY)(
 			await ensureSituation(DXO_SITUATION);
 			await clearOntologyDerivedCaches();
 			globalThis.fetch = stubFetch as unknown as typeof fetch;
-			overrideExternalSettingsForTests({ ...SETTINGS, allowedHosts: [OUTAGE_HOST] });
+			overrideExternalSettingsForTests({
+				...SETTINGS,
+				allowedHosts: [OUTAGE_HOST, UNRESOLVED_HOST],
+			});
 			resetBreakerForOrigin('zenon', OUTAGE_ORIGIN);
+			resetBreakerForOrigin('zenon', `https://${UNRESOLVED_HOST}`);
 			const built = await buildVirtualDiffusionTree(DXO_DOMAIN_NAME);
 			if (built === null) throw new Error(`no dd1190 domain node is named '${DXO_DOMAIN_NAME}'`);
 			const outagePlan = await compileElementPlan(DXO_ELEMENT, { tree: built });
@@ -713,7 +777,7 @@ describe.if(DB_READY)(
 		test('every record was processed (floor); the healthy one publishes its remote value', () => {
 			expect(
 				batches.flatMap((batch) => batch.records).map((record) => Number(record.sectionId)),
-			).toEqual([ID_OK, ID_GONE, ID_DOWN, ID_MIXED]);
+			).toEqual([ID_OK, ID_GONE, ID_DOWN, ID_MIXED, ID_NAMED]);
 			expect(rowOf(ID_OK)?.columns.title).toContain(DXO_REMOTE_TITLE);
 			expect(linesOf(ID_OK)).toEqual([]);
 		});
@@ -722,7 +786,11 @@ describe.if(DB_READY)(
 			expect(rowOf(ID_DOWN)).toBeUndefined();
 			expect(batches.flatMap((batch) => batch.unpublishIds)).toEqual([]);
 			const skipped = batches.flatMap((batch) => batch.skipped);
-			expect(skipped.map((entry) => Number(entry.sectionId)).sort()).toEqual([ID_DOWN, ID_MIXED]);
+			expect(skipped.map((entry) => Number(entry.sectionId)).sort()).toEqual([
+				ID_DOWN,
+				ID_MIXED,
+				ID_NAMED,
+			]);
 			expect(skipped.find((entry) => Number(entry.sectionId) === ID_DOWN)?.reason).toMatch(
 				new RegExp(
 					`^external_source:(unavailable|circuit_open) ${DXO_EXTERNAL} ${DXO_EXTERNAL_SECTION}/${DXO_DOWN}$`,
@@ -742,6 +810,15 @@ describe.if(DB_READY)(
 			).toBe('publish');
 		});
 
+		test('a source whose host name does not resolve holds the row too (RDA-932)', () => {
+			expect(rowOf(ID_NAMED)).toBeUndefined();
+			expect(linesOf(ID_NAMED).map((line) => line.message)).toEqual([
+				expect.stringMatching(
+					new RegExp(`^external_source:unavailable ${DXO_NAMED} .* row SKIPPED`),
+				),
+			]);
+		});
+
 		test('one down locator among healthy ones holds the WHOLE row (a partial row would unpublish the down value)', () => {
 			expect(rowOf(ID_MIXED)).toBeUndefined();
 			expect(linesOf(ID_MIXED).length).toBe(1);
@@ -759,6 +836,61 @@ describe.if(DB_READY)(
 			).toBe(false);
 		});
 
+		/** The healthy record's title in a run of the scoped user, holding exactly `granted`. */
+		async function scopedTitle(granted: string[]): Promise<string> {
+			await sql.unsafe(
+				`UPDATE matrix_profiles SET misc = jsonb_set(COALESCE(misc, '{}'::jsonb), '{dd774}', $2::text::jsonb)
+				  WHERE section_tipo = 'dd234' AND section_id = $1`,
+				[
+					ACL_NON_ADMIN_PROFILE_ID,
+					encodeForJsonb(
+						granted.map((tipo, index) => ({
+							id: index + 1,
+							tipo,
+							section_tipo: tipo === DXO_PORTAL ? DXO_HOST : tipo,
+							value: 2,
+						})),
+					),
+				],
+			);
+			clearAclIdentityCaches();
+			const built = await buildVirtualDiffusionTree(DXO_DOMAIN_NAME);
+			if (built === null) throw new Error(`no dd1190 domain node is named '${DXO_DOMAIN_NAME}'`);
+			for await (const batch of resolvePublication(
+				await compileElementPlan(DXO_ELEMENT, { tree: built }),
+				{
+					sectionTipo: DXO_HOST,
+					runStartedAt: 1_751_700_000,
+					tree: built,
+					maxLevels: 0,
+					skipPublicationStateCheck: true,
+					principal: { userId: ACL_NON_ADMIN_USER_ID, isGlobalAdmin: false, isDeveloper: false },
+				},
+			)) {
+				const row = batch.rows.find((one) => Number(one.sectionId) === ID_OK);
+				if (row !== undefined) return String(row.columns.title ?? '');
+			}
+			throw new Error('the scoped run published no row for the healthy record');
+		}
+
+		test("a scoped user's publication asks the grant on the EXTERNAL section itself (owner decision 2026-12-23)", async () => {
+			await installAclIdentityFixture();
+			try {
+				// granted: the remote value is published
+				expect(await scopedTitle([DXO_HOST, DXO_PORTAL, DXO_EXTERNAL_SECTION])).toContain(
+					DXO_REMOTE_TITLE,
+				);
+				// not granted: withheld, whatever the user holds on the section that links it
+				expect(await scopedTitle([DXO_HOST, DXO_PORTAL])).toBe('');
+				// a section this ontology does not know has no table and no grant: it stays refused
+				expect(await getMatrixTableFromTipo(DXO_EXTERNAL_SECTION)).not.toBeNull();
+				expect(await getMatrixTableFromTipo('zzdxo99')).toBeNull();
+			} finally {
+				await removeAclIdentityFixture();
+				clearAclIdentityCaches();
+			}
+		}, 60_000);
+
 		test("the runner's published set leaves the held records out of the dd1758 ledger (pure)", () => {
 			for (const batch of batches) {
 				const published = publishedRecordsOf(batch).map((record) => Number(record.sectionId));
@@ -766,7 +898,7 @@ describe.if(DB_READY)(
 			}
 			// control: nothing skipped → every publishable record is published
 			const control = batches[0] as ResolvedBatch;
-			expect(publishedRecordsOf({ records: control.records, skipped: [] }).length).toBe(4);
+			expect(publishedRecordsOf({ records: control.records, skipped: [] }).length).toBe(5);
 		});
 	},
 );

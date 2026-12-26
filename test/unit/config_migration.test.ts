@@ -23,10 +23,21 @@ import {
 	migratedEnvLine,
 	type PlannedKey,
 	planV6Migration,
+	unresolvedBootCriticalKeys,
 } from '../../scripts/lib/v6_config_migration.ts';
-import { EnvValueRefusal, formatEnvValue, parseEnvFile } from '../../src/config/env.ts';
+import {
+	EnvValueRefusal,
+	formatEnvValue,
+	PHP_KEY_ALIASES,
+	parseEnvFile,
+} from '../../src/config/env.ts';
 import { encodeEnvValue, V6_MIGRATION } from '../../src/config/migration_map.ts';
-import { extractDefines } from '../../src/config/php_defines.ts';
+import { type DefineRecord, extractDefines } from '../../src/config/php_defines.ts';
+import { updateServerNotices } from '../../src/config/update_hosts.ts';
+import {
+	OFFICIAL_CODE_SERVER,
+	OFFICIAL_ONTOLOGY_SERVER,
+} from '../../src/core/install/install_plan.ts';
 
 const FIXTURE_DIR = join(import.meta.dir, '..', 'fixtures', 'v6_config');
 
@@ -108,6 +119,192 @@ describe('PHP define() parser — value forms', () => {
 			expect(rec?.kind).toBe('runtime');
 			expect(rec?.value).toBe(null);
 		}
+	});
+
+	// Each pair is what the PHP 8 CLI prints for the literal (RDA-1721). A dropped backslash
+	// is a wrong password, or a wrong v6 password key, that no report line shows.
+	test('a double-quoted string decodes the escapes of PHP and keeps every other backslash', () => {
+		const pairs: readonly (readonly [string, string])[] = [
+			[String.raw`"pa\sword\!9"`, String.raw`pa\sword\!9`],
+			[String.raw`"C:\dir\'q\'"`, String.raw`C:\dir\'q\'`],
+			[String.raw`"a\\b\"c\$d"`, String.raw`a\b"c$d`],
+			[String.raw`"\n\r\t\v\e\f"`, '\n\r\t\v\x1b\f'],
+			[String.raw`"x\x41\X42\x4g"`, 'xAB\x04g'],
+			[String.raw`"\101\60z\8"`, String.raw`A0z\8`],
+			[String.raw`"\u{e9}\u{1F600}"`, 'é😀'],
+			['"cost$ 5$1"', 'cost$ 5$1'],
+		];
+		for (const [literal, value] of pairs) {
+			expect(defineOf(`define('K', ${literal});`, 'K'), literal).toMatchObject({
+				kind: 'literal',
+				value,
+			});
+		}
+		// CONTROL: single quotes know only \' and \\
+		expect(defineOf(String.raw`define('K', 'a\n\'\\\x41');`, 'K')?.value).toBe(
+			String.raw`a\n'\\x41`,
+		);
+	});
+
+	test('a double-quoted string with no knowable text is runtime, never baked', () => {
+		for (const literal of [
+			'"host-$x"',
+			'"host-{$x}"',
+			'"host-${x}"',
+			String.raw`"\xC3\xB1"`,
+			String.raw`"\377"`,
+			String.raw`"\u{zz}"`,
+			String.raw`"\u{110000}"`,
+		]) {
+			expect(defineOf(`define('K', ${literal});`, 'K'), literal).toMatchObject({
+				kind: 'runtime',
+				value: null,
+			});
+		}
+	});
+
+	test('an escaped password reaches the .env reader as PHP held it', () => {
+		const value = defineOf(String.raw`define('K', "pa\sword\!9\$x");`, 'K')?.value;
+		const line = migratedEnvLine({ key: 'DB_PASSWORD', value: String(value) });
+		expect(parseEnvFile(line).DB_PASSWORD).toBe(String.raw`pa\sword\!9$x`);
+	});
+
+	test('an integer with a leading zero is octal, as in PHP', () => {
+		expect(defineOf("define('M', 0750);", 'M')?.value).toBe(488);
+		expect(defineOf("define('M', 0.75);", 'M')?.value).toBe(0.75);
+		expect(defineOf("define('M', 08);", 'M')?.kind).toBe('runtime');
+	});
+
+	test('a define in a branch without braces is conditional too; what follows is not', () => {
+		const r = parse(`
+			if (DEV) define('BARE', 1);
+			else define('OTHER', 1);
+			defined('GUARD') || define('GUARD', 1);
+			if (DEV):
+				define('COLON', 1);
+				define('COLON2', 1);
+			elseif (X):
+				define('COLON3', 1);
+			endif;
+			foreach ($list as $one) define('LOOP', 1);
+			$semicolon = ';';
+			define('TOP', 1);
+			if (DEV) { $a = 1; }
+			define('AFTER_BLOCK', 1) ?>
+			<?php define('AFTER_TAG', 1);
+		`);
+		const conditional = (name: string) => r.records.get(name)?.conditional;
+		for (const name of ['BARE', 'OTHER', 'GUARD', 'COLON', 'COLON2', 'COLON3', 'LOOP'])
+			expect(conditional(name), name).toBe(true);
+		for (const name of ['TOP', 'AFTER_BLOCK', 'AFTER_TAG'])
+			expect(conditional(name), name).toBe(false);
+	});
+
+	test('a variable assigned in a branch, or appended to, has no known value (RDA-1721)', () => {
+		const r = parse(`
+			$plain = 'a';
+			define('PLAIN', $plain);
+			$host = 'live';
+			if (DEV) $host = 'dev';
+			define('BARE', $host);
+			$pass = 'live';
+			if (DEV) { $pass = 'dev'; }
+			define('BLOCK', $pass);
+			$dir = '/srv';
+			$dir .= '/media';
+			define('APPENDED', $dir);
+		`);
+		expect(r.records.get('PLAIN')).toMatchObject({ kind: 'literal', value: 'a' });
+		for (const name of ['BARE', 'BLOCK', 'APPENDED'])
+			expect(r.records.get(name), name).toMatchObject({ kind: 'runtime', value: null });
+	});
+
+	// Each value is what PHP 8 defines; the reader took the first literal for all of them.
+	test('a variable changed after its assignment has no known value (RDF-27)', () => {
+		const changes: readonly string[] = [
+			"$x[] = 'c';",
+			"$x['k'] = 'c';",
+			"$x['k'][] = 'c';",
+			"if (DEV) { $x[] = 'c'; }",
+			"if (DEV) $x['k'] = 'c';",
+			"$x += ['z' => 'c'];",
+			"$x /* c */ [] /* c */ = 'c';",
+			"$x['n']++;",
+			"$x['k'] .= 'c';",
+			"$x['k'] ??= 'c';",
+			"array_push($x, 'c');",
+			"$n = array_push($x, 'c');",
+			"define('OTHER', array_push($x, 'c'));",
+			'unset($x[0]);',
+			'sort($x);',
+			"$y = $x = ['c'];",
+			"foreach (['c'] as $x) {}",
+			"foreach (['c'] as $k => $x) {}",
+			"$y = &$x; $y[] = 'c';",
+			'++$x;',
+			'--$x;',
+			"[$x] = [['c']];",
+			"[$y, 'k' => [$x]] = $z;",
+			'foreach ($z as [$y, $x]) {}',
+			"$GLOBALS['x'] = 1;",
+			"$GLOBALS['x'][] = 'c';",
+			"$GLOBALS[$n] = 'c';",
+		];
+		for (const change of changes)
+			expect(defineOf(`$x = ['a', 'b']; ${change} define('K', $x);`, 'K'), change).toMatchObject({
+				kind: 'runtime',
+				value: null,
+			});
+		// CONTROL: reading it changes nothing, and a new plain assignment gives it a value again
+		for (const read of [
+			"if ($x == ['a']) { $y = 1; }",
+			"if ($x === ['a'] && $x != 1) { $y = 1; }",
+			"$y = $x['k'];",
+			'$y = count($x);',
+			'foreach ($x as $k => $v) {}',
+			"$x[] = 'c'; $x = ['a', 'b'];",
+			'$y[$x] = 1;',
+			'$y = [$x]; $y = [1, $x] == $z;',
+			"$GLOBALS['y'] = 1;",
+		])
+			expect(defineOf(`$x = ['a', 'b']; ${read} define('K', $x);`, 'K'), read).toMatchObject({
+				kind: 'literal',
+				value: ['a', 'b'],
+			});
+	});
+
+	test('a compared or tested variable hides no define behind it', () => {
+		for (const test of ["$x == 'b'", "$x === 'b'", "($x = getenv('A'))"])
+			expect(defineOf(`$x = 'a'; if (${test}) { define('K', 1); }`, 'K'), test).toMatchObject({
+				value: 1,
+				conditional: true,
+			});
+		expect(defineOf("define('K', '(');", 'K')).toMatchObject({ kind: 'literal', value: '(' });
+	});
+
+	test('an array element that is computed is no literal', () => {
+		for (const element of ["$m['k']", '60*60', 'TOP-1', '~5'])
+			expect(
+				defineOf(`$m = ['k' => 'v']; define('TOP', 9); define('K', [${element}]);`, 'K'),
+				element,
+			).toMatchObject({ kind: 'runtime', value: null });
+		expect(defineOf("define('K', ['k' => ['b', -1,],]);", 'K')?.value).toEqual({
+			k: ['b', -1],
+		});
+		// an element with a key beside one without: neither may be dropped
+		expect(defineOf("define('K', ['a', 'k' => 'b']);", 'K')?.kind).toBe('runtime');
+	});
+
+	test('a language added to a variable is reported, never cut from the settings (RDF-27)', () => {
+		const plan = planV6Migration(
+			extractDefines([
+				{
+					path: 'config.php',
+					content: `<?php $langs = ['lg-spa']; $langs[] = 'lg-cat'; define('DEDALO_PROJECTS_DEFAULT_LANGS', $langs);`,
+				},
+			]).records,
+		);
+		expect(JSON.stringify(plan.notMigratable)).toContain('DEDALO_PROJECTS_DEFAULT_LANGS');
 	});
 
 	test('a define inside a branch is recorded but flagged conditional', () => {
@@ -271,6 +468,46 @@ define('DEDALO_BACKUP_PATH_DB', DEDALO_BACKUP_PATH . '/db/');`;
 		expect(stock?.kind).toBe('runtime');
 	});
 
+	test('RDA-911: an update list naming the v6 official server is written with the v7 one; a mirror passes', () => {
+		// the stock config: both keys name master.dedalo.dev, which offers no v7 release
+		for (const [key, official] of [
+			['CODE_SERVERS', OFFICIAL_CODE_SERVER],
+			['ONTOLOGY_SERVERS', OFFICIAL_ONTOLOGY_SERVER],
+		] as const) {
+			const rule = V6_MIGRATION[key];
+			const stock = extracted.records.get(key)?.value as { url: string }[];
+			expect(stock.map((entry) => new URL(entry.url).hostname)).toEqual(['master.dedalo.dev']);
+			expect(rule?.transform?.(stock)).toEqual([official]);
+		}
+		const mirror = {
+			name: 'Mirror',
+			url: 'https://mirror.example.org/api/v1/json/',
+			code: 'own-code',
+		};
+		const v6 = {
+			name: 'Own name',
+			url: 'https://master.dedalo.dev/x',
+			code: 'own-code',
+			tlds: ['dd'],
+		};
+		expect(V6_MIGRATION.CODE_SERVERS?.transform?.([mirror, v6])).toEqual([
+			mirror,
+			{ ...v6, url: OFFICIAL_CODE_SERVER.url, code: OFFICIAL_CODE_SERVER.code },
+		]);
+		const record = { kind: 'literal', value: [mirror, v6] } as DefineRecord;
+		const notices = updateServerNotices(
+			new Map<string, Pick<DefineRecord, 'kind' | 'value'>>([
+				['CODE_SERVERS', record],
+				['ONTOLOGY_SERVERS', { kind: 'runtime', value: null }],
+			]),
+		);
+		expect(notices.length).toBe(1);
+		expect(planV6Migration(new Map([['CODE_SERVERS', record]])).notices).toEqual(notices);
+		expect(notices[0]).toContain(`(${OFFICIAL_CODE_SERVER.url}): 1.`);
+		expect(notices[0]).toContain('carried unchanged: 1.');
+		expect(notices[0], 'the report prints no v6 value').not.toContain('mirror.example.org');
+	});
+
 	test('the MariaDB connection moves to the DEDALO_DIFFUSION_DB_* family', () => {
 		expect(V6_MIGRATION.MYSQL_DEDALO_HOSTNAME_CONN?.target).toBe('DEDALO_DIFFUSION_DB_HOST');
 		expect(V6_MIGRATION.MYSQL_DEDALO_PASSWORD_CONN?.target).toBe('DEDALO_DIFFUSION_DB_PASSWORD');
@@ -297,6 +534,78 @@ const plannedKey = (key: string, value: string): PlannedKey => ({
 	value,
 	from: key,
 	rule: { cls: 'SAME', target: key },
+});
+
+describe('the boot-critical verdict judges the plan AND the target (RDA-197)', () => {
+	const complete = [
+		{ key: 'ENTITY', value: 'test_entity' },
+		{ key: 'DB_NAME', value: 'test_db' },
+		{ key: 'DB_HOST', value: 'localhost' },
+		{ key: 'DB_USER', value: 'test_user' },
+		{ key: 'DEDALO_APPLICATION_LANGS', value: '{"lg-eng":"English"}' },
+		{ key: 'DEDALO_APPLICATION_LANGS_DEFAULT', value: 'lg-eng' },
+		{ key: 'DEDALO_DATA_LANG_DEFAULT', value: 'lg-eng' },
+		{ key: 'DEDALO_PROJECTS_DEFAULT_LANGS', value: '["lg-eng"]' },
+	];
+	const withoutHost = complete.filter(({ key }) => key !== 'DB_HOST');
+
+	/** The verdict of `planned` against a target file holding `body` (null: no file). */
+	const verdict = (
+		planned: readonly { key: string; value: string }[],
+		body: string | null,
+	): string[] => {
+		const dir = mkdtempSync(join(tmpdir(), 'boot-critical-'));
+		try {
+			const target = join(dir, '.env');
+			if (body !== null) writeFileSync(target, body);
+			return unresolvedBootCriticalKeys(planned, target);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	};
+
+	test('unresolved: neither planned nor in the target, or there with no value', () => {
+		expect(verdict(complete, null)).toEqual([]);
+		expect(verdict(withoutHost, null)).toEqual(['DB_HOST']);
+		expect(verdict(withoutHost, 'DB_NAME=x\n')).toEqual(['DB_HOST']);
+		// the target's line wins the merge, so an empty one leaves the key unset
+		expect(verdict(complete, 'DB_HOST=\n')).toEqual(['DB_HOST']);
+	});
+
+	test('a value the engine refuses at boot resolves nothing and is not written (RDA-1720)', () => {
+		const php = `
+define('DEDALO_HOSTNAME_CONN', '');
+define('DEDALO_DATABASE_CONN', 'v6_db');
+define('DEDALO_PROJECTS_DEFAULT_LANGS', array());
+define('DEDALO_APPLICATION_LANGS', array());`;
+		const v6 = ['DEDALO_HOSTNAME_CONN', 'DEDALO_DATABASE_CONN', 'DEDALO_PROJECTS_DEFAULT_LANGS'];
+		const names = [...v6, 'DEDALO_APPLICATION_LANGS'];
+		const { planned } = planV6Migration(
+			new Map(names.map((name) => [name, defineOf(php, name) as DefineRecord])),
+		);
+		expect(planned.map(({ key }) => key)).toEqual(['DB_NAME']);
+		const refused = ['DB_HOST', 'DEDALO_APPLICATION_LANGS', 'DEDALO_PROJECTS_DEFAULT_LANGS'];
+		const others = complete.filter(({ key }) => !refused.includes(key));
+		expect(verdict([...others, ...planned], null)).toEqual(refused);
+		// the same rule for a line already in the target
+		expect(verdict(complete, 'DEDALO_PROJECTS_DEFAULT_LANGS=[]\n')).toEqual([
+			'DEDALO_PROJECTS_DEFAULT_LANGS',
+		]);
+		// a list where the engine reads a map, and a map where it reads a list, stop the boot too
+		expect(verdict(complete, 'DEDALO_APPLICATION_LANGS=["lg-eng"]\n')).toEqual([
+			'DEDALO_APPLICATION_LANGS',
+		]);
+		expect(verdict(complete, 'DEDALO_PROJECTS_DEFAULT_LANGS={"lg-eng":"English"}\n')).toEqual([
+			'DEDALO_PROJECTS_DEFAULT_LANGS',
+		]);
+	});
+
+	test('resolved: set in the target by hand, under the key or the spelling the engine also reads', () => {
+		expect(verdict(withoutHost, 'DB_HOST=db.local\n')).toEqual([]);
+		const alias = PHP_KEY_ALIASES.DB_HOST;
+		expect(alias).toBeString();
+		expect(verdict(withoutHost, `${alias}=db.local\n`)).toEqual([]);
+	});
 });
 
 describe('the .env writer (formatEnvValue + mergeMigratedEnv)', () => {

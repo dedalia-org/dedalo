@@ -38,11 +38,29 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmdirSync,
+	rmSync,
+	writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { unexpectedFailures, watchApiFailures } from '../../scripts/lib/browser_probe.ts';
+import {
+	emptyWalkProblems,
+	flagProblems,
+	type ServedInstance,
+	unknownNames,
+	valuedComponents,
+} from '../../scripts/lib/crawl_selection.ts';
+import { buildDataItem } from '../../src/core/resolve/component_data.ts';
 import { trackedRepoFiles } from '../helpers/css_reference_corpus.ts';
+import { scriptTreeFiles } from '../helpers/door_census.ts';
 import {
 	bankCrawlInventory,
 	bankPostureBudget,
@@ -64,6 +82,62 @@ import { TOOL_OPERATED, TOOL_OPERATION_PENDING } from '../helpers/tool_operation
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 const CLIENT_SUITES = join(REPO_ROOT, 'client/dedalo/test/client/js');
+
+describe('what a run walked, and what a page served (RDA-220 / RDA-228)', () => {
+	const item = (entries: unknown[] | null) =>
+		buildDataItem('test52', 'test3', 1, 'edit', 'lg-nolan', entries);
+	const instance = (model: string, entries: unknown[] | null): ServedInstance => ({
+		model,
+		section_id: 1,
+		data: item(entries),
+	});
+
+	test('the oracle sees a value in the data item the server really builds', () => {
+		const valued = instance('component_input_text', [{ id: 1, value: 'secret' }]);
+		const rows = [valued, instance('component_date', []), instance('section', [{ id: 1 }])];
+		expect(valuedComponents(rows)).toEqual([valued]);
+		expect(valuedComponents([{ ...valued, data: null }])).toEqual([]);
+	});
+
+	test('a flag or a name outside its closed set is a usage problem, never an empty selection', () => {
+		const flags = { valued: ['--persona', '--only'], bare: ['--strict'] };
+		expect(flagProblems(['--persona', 'editor', '--strict'], flags)).toEqual([]);
+		expect(flagProblems(['--persnoa', 'editor'], flags)).toHaveLength(2);
+		expect(flagProblems(['--only', '--strict'], flags)).toEqual(['--only needs a value']);
+		expect(unknownNames('--persona', undefined, ['root'])).toEqual([]);
+		expect(unknownNames('--persona', ['root'], ['root', 'editor'])).toEqual([]);
+		expect(unknownNames('--persona', ['root', 'editr'], ['root', 'editor'])).toHaveLength(1);
+		expect(unknownNames('--persona', [], ['root'])).toHaveLength(1);
+	});
+
+	test('a run that walked nothing, or not what it was asked for, is red', () => {
+		const run = {
+			pages: 3,
+			journeys: new Set(['create_record']),
+			offered: new Set(['test3']),
+			only: undefined,
+			journey: undefined,
+		};
+		expect(emptyWalkProblems(run)).toEqual([]);
+		expect(emptyWalkProblems({ ...run, pages: 0, journeys: new Set() })).toHaveLength(1);
+		expect(emptyWalkProblems({ ...run, only: ['test3', 'zzcrawl9'] })).toEqual([
+			"--only 'zzcrawl9' is in no walked persona's menu: it was not visited",
+		]);
+		expect(emptyWalkProblems({ ...run, journey: ['logout'] })).toHaveLength(1);
+	});
+
+	test('the crawl refuses a misspelled selection with exit 2, before anything starts', () => {
+		for (const [script, argv] of [
+			['scripts/feature_crawl.ts', ['--persona', 'editr']],
+			['scripts/feature_crawl.ts', ['--journey', 'no_such_journey']],
+			['scripts/feature_crawl.ts', ['--onyl', 'test3']],
+		] as const) {
+			const run = Bun.spawnSync([process.execPath, join(REPO_ROOT, script), ...argv]);
+			expect({ argv, code: run.exitCode }).toEqual({ argv, code: 2 });
+			expect(run.stdout.toString()).not.toContain('personas');
+		}
+	}, 60_000);
+});
 
 describe('tool operation coverage', () => {
 	const toolDirs = [
@@ -249,9 +323,9 @@ describe('one suite run at a time — the suite run lock', () => {
 		if (savedWorker !== undefined) process.env.BUN_TEST_WORKER_ID = savedWorker;
 		rmSync(dir, { recursive: true, force: true });
 	});
-	const plant = (db: string, pid: number) =>
+	const plant = (db: string, pid: number, lockDir = dir) =>
 		writeFileSync(
-			suiteRunLockPath(db, dir),
+			suiteRunLockPath(db, lockDir),
 			JSON.stringify({ pid, holder: 'lock holder', started: 'then' }),
 		);
 
@@ -293,20 +367,160 @@ describe('one suite run at a time — the suite run lock', () => {
 		);
 	});
 
-	test('every runner that reseeds the suite fixtures takes the lock', () => {
-		for (const file of [
-			'test/preload/canonical_test3.ts',
-			'scripts/client_test_runner.ts',
-			'scripts/feature_crawl.ts',
-			'scripts/tool_viewport_check.ts',
-			'scripts/page_viewport_check.ts',
-			'scripts/client_test_serve.ts',
-			'scripts/test_db_setup.ts',
-		])
-			expect(readFileSync(join(import.meta.dir, '../..', file), 'utf8')).toMatch(
-				/acquireSuiteRunLock\(/,
+	/**
+	 * RACERS real processes take each lock of `names` at the same instant and keep it until all
+	 * are done; per lock, what each one was told (`held`, or the refusal).
+	 */
+	const race = async (
+		names: readonly string[],
+		lockDir: string,
+	): Promise<Map<string, string[]>> => {
+		const script = join(dir, 'racer.ts');
+		writeFileSync(
+			script,
+			`import { acquireSuiteRunLock } from ${JSON.stringify(join(import.meta.dir, '../helpers/suite_run_lock.ts'))};
+			const [dir, names, step] = [process.argv[2], JSON.parse(process.argv[3]), 30];
+			console.log('ready');
+			const start = Number(await new Promise((go) => process.stdin.once('data', (d) => go(String(d)))));
+			const told = names.map((name, round) => {
+				while (Date.now() < start + round * step);
+				try { acquireSuiteRunLock(name, 'racer', { dir }); return 'held ' + process.pid; }
+				catch (error) { return String(error.message); }
+			});
+			console.log(JSON.stringify(told));
+			await new Promise((stop) => process.stdin.once('end', stop).resume());
+			process.exit(0);`,
+		);
+		const env = { ...process.env };
+		delete env[TOKEN]; // a racer is a run of its own, not a child of this one
+		const racers = Array.from({ length: RACERS }, () =>
+			Bun.spawn([process.execPath, script, lockDir, JSON.stringify(names)], {
+				env,
+				stdin: 'pipe',
+				stdout: 'pipe',
+				stderr: 'inherit',
+			}),
+		);
+		try {
+			const lines = racers.map((racer) => stdoutLines(racer.stdout));
+			for (const line of lines) expect(await line()).toBe('ready');
+			const start = Date.now() + 100;
+			for (const racer of racers) {
+				racer.stdin.write(`${start}`);
+				racer.stdin.flush();
+			}
+			const told: string[][] = [];
+			for (const line of lines) told.push(JSON.parse(await line()));
+			return new Map(
+				names.map((name, round) => [name, told.map((answers) => `${answers[round]}`)]),
 			);
+		} finally {
+			for (const racer of racers) racer.stdin.end();
+			await Promise.all(racers.map((racer) => racer.exited));
+		}
+	};
+	const RACERS = 6;
+	/** A reader of `stream`'s next line. */
+	const stdoutLines = (stream: ReadableStream<Uint8Array>): (() => Promise<string>) => {
+		const reader = stream.getReader();
+		const decoder = new TextDecoder();
+		let buffer = '';
+		return async () => {
+			while (!buffer.includes('\n')) {
+				const { value, done } = await reader.read();
+				if (done) throw new Error(`racer ended early: ${buffer}`);
+				buffer += decoder.decode(value, { stream: true });
+			}
+			const [line = '', ...rest] = buffer.split('\n');
+			buffer = rest.join('\n');
+			return line;
+		};
+	};
+
+	test('takers released together: ONE holds the lock, every other is refused by its name (RDA-1723)', async () => {
+		const names = (kind: string) => Array.from({ length: 15 }, (_, round) => `${kind}${round}`);
+		const free = names('racefree');
+		const stale = names('racestale');
+		const torn = names('racetorn');
+		const lockDir = join(dir, 'raced');
+		mkdirSync(lockDir);
+		for (const name of stale) plant(name, 2 ** 22 + 12345, lockDir);
+		for (const name of torn) writeFileSync(suiteRunLockPath(name, lockDir), '');
+		const told = await race([...free, ...stale, ...torn], lockDir);
+		const wrong: string[] = [];
+		for (const [name, answers] of told) {
+			const holders = answers.filter((answer) => answer.startsWith('held '));
+			const pid = holders[0]?.slice('held '.length);
+			const refused = answers.filter((answer) =>
+				answer.startsWith(`REFUSED: suite database '${name}' is in use by racer (pid ${pid},`),
+			);
+			if (holders.length !== 1 || refused.length !== RACERS - 1)
+				wrong.push(`${name}: ${answers.join(' | ')}`);
+		}
+		expect(told.size).toBe(45);
+		expect(wrong).toEqual([]);
+		// every racer released its own: no lock, no temp file, no claim is left (rmdir refuses one)
+		expect(() => rmdirSync(lockDir)).not.toThrow();
+	}, 30_000);
+
+	test('a claim whose taker died does not block the reclaim of a stale lock', () => {
+		plant('lockclaim', 2 ** 22 + 12345);
+		const path = suiteRunLockPath('lockclaim', dir);
+		const digest = createHash('sha256').update(readFileSync(path, 'utf8')).digest('hex');
+		const claim = `${path}.${digest.slice(0, 16)}`;
+		writeFileSync(claim, JSON.stringify({ pid: 2 ** 22 + 54321, holder: 'x', started: 'then' }));
+		acquireSuiteRunLock('lockclaim', 'lock test', { dir })();
+		expect([existsSync(path), existsSync(claim)]).toEqual([false, false]);
 	});
+
+	/**
+	 * The runners are DERIVED (RDA-1632): a script that resolves the suite database, or starts its
+	 * test-data writers, holds the lock. A list of six files let four drills write to it holding nothing.
+	 */
+	test('every script that takes the suite database for itself holds the lock, and so does bun test', () => {
+		const TAKES =
+			/\b(?:resolveSuiteDatabase|rebuildTestMediaRoot|installAclIdentityFixture|ensureSuiteLoginPassword)\(/;
+		const HOLDS = /\b(?:acquireSuiteRunLock|claimSuiteDatabase)\(/;
+		const runners = scriptTreeFiles().filter(
+			({ source }) => TAKES.test(source) || HOLDS.test(source),
+		);
+		expect(runners.map(({ file }) => file)).toContain('scripts/update_drill.ts');
+		expect(runners.filter(({ source }) => !HOLDS.test(source)).map(({ file }) => file)).toEqual([]);
+		const preload = readFileSync(join(REPO_ROOT, 'test/preload/canonical_test3.ts'), 'utf8');
+		expect(preload).toMatch(HOLDS);
+	});
+
+	test('a live run stops every drill before it touches anything', async () => {
+		const suiteDb = 'zz_never_created_test';
+		const locks = suiteRunLockPath(suiteDb, join(dir, 'dedalo_suite_run_locks'));
+		mkdirSync(join(dir, 'dedalo_suite_run_locks'), { recursive: true, mode: 0o700 });
+		writeFileSync(
+			locks,
+			JSON.stringify({ pid: process.pid, holder: 'planted run', started: 'now' }),
+		);
+		const env: Record<string, string | undefined> = {
+			...process.env,
+			TMPDIR: dir,
+			DEDALO_TEST_DATABASE: suiteDb,
+			DEDALO_SUITE_RUN_LOCK: undefined,
+			BUN_TEST_WORKER_ID: undefined,
+		};
+		for (const drill of ['update_drill', 'update_full_drill']) {
+			const child = Bun.spawn(
+				[process.execPath, 'run', join(REPO_ROOT, 'scripts', `${drill}.ts`)],
+				{
+					env,
+					stdout: 'ignore',
+					stderr: 'pipe',
+				},
+			);
+			const said = await new Response(child.stderr).text();
+			expect(await child.exited, drill).not.toBe(0);
+			expect(said, drill).toContain(
+				`REFUSED: suite database '${suiteDb}' is in use by planted run`,
+			);
+		}
+	}, 60_000);
 });
 
 describe('coverage floors — engineering/crawl_inventory.json', () => {

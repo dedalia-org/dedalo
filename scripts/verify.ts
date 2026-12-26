@@ -13,13 +13,18 @@
  *                     COEX tags, boundary seam, client byte-identity, oracle
  *                     canary — the authoritative list is engineering/TRIPWIRES.md;
  *                     TRIPWIRES below must match it)
- *   4. neighbours   — the unit/parity test files that IMPORT any changed src
- *                     file (targeted; NOT the full suite)
+ *   4. neighbours   — the unit/parity test files that IMPORT any changed .ts file
+ *                     of src, tools, install, scripts, publication or test (targeted;
+ *                     NOT the full suite). A changed file no test names is listed as
+ *                     UNCOVERED: nothing ran for it
+ *   5. the isolated daemon packages the change touches, each its own tsc + suite
  *
  * This is NOT the full suite (that is `bun test`). It is the fast pre-commit
  * gate: if verify is green, the change did not break a tripwired invariant and
- * its nearest gates still pass. Parity neighbours need the live PHP oracle
- * (../private/.env + PHP up) — absent, they skip LOUDLY, they do not pass.
+ * its nearest gates still pass. Parity neighbours replay the frozen fixture store. A
+ * case whose service is absent (Docker, the suite database) is SKIPPED, and said: the
+ * count and the names are printed even on a green stage, and a stage in which no case
+ * ran at all is red.
  *
  * Usage:
  *   bun run scripts/verify.ts                 # verify uncommitted work (vs HEAD)
@@ -36,13 +41,14 @@ import { removeScratchDir } from '../test/helpers/scratch_dir.ts';
 // to share <package>/.test-tmp and wipe each other's roots): test/helpers/suite_run_root.ts.
 import { makeRunRoot } from '../test/helpers/suite_run_root.ts';
 import {
+	bunSkippedNames,
 	FROZEN_BASELINES,
 	frozenFailuresFrom,
 	judgeBunTestRun,
 	judgeBunTestRunWithFrozen,
 } from './lib/bun_test_verdict.ts';
 // The daemon stage's spawn lives in a lib so a gate can measure the env it hands the suite.
-import { daemonStageEnv, runDaemonStage } from './lib/daemon_stage.ts';
+import { daemonPackages, daemonStageEnv, runDaemonStage } from './lib/daemon_stage.ts';
 // The neighbour selector lives in a lib so a gate can exercise it — verify.ts
 // runs on import and cannot itself be imported (scripts/lib/neighbour_tests.ts).
 import { neighbourTests } from './lib/neighbour_tests.ts';
@@ -602,7 +608,7 @@ async function runTestFiles(
 ): Promise<void> {
 	banner(`${name} (${files.length} file${files.length === 1 ? '' : 's'})`);
 	if (files.length === 0) {
-		results.push({ name, ok: true, detail: 'no files' });
+		results.push({ name, ok: true, detail: 'no test file selected' });
 		return;
 	}
 	// Sorted `./` paths (scripts/lib/test_order.ts): a bare name is a bun FILTER run in readdir order.
@@ -620,7 +626,17 @@ async function runTestFiles(
 			if (l.startsWith('✗') || l.startsWith('(fail)') || l.startsWith('# Unhandled error'))
 				console.log(l);
 	}
+	saySkipped(output);
 	results.push({ name, ok: verdict.ok, detail: verdict.detail });
+}
+
+const SKIPPED_SHOWN = 20;
+/** The cases that did not run, by name: a skip is never read as a pass (RDA-1276). */
+function saySkipped(output: string): void {
+	const skipped = bunSkippedNames(output);
+	for (const name of skipped.slice(0, SKIPPED_SHOWN)) console.log(`(skip) ${name}`);
+	if (skipped.length > SKIPPED_SHOWN)
+		console.log(`(skip) … and ${skipped.length - SKIPPED_SHOWN} more`);
 }
 
 // THIS verify run's scratch root for the daemon suites, made on first use (mkdtemp, 0700) and
@@ -698,55 +714,40 @@ await Promise.all([typecheck(), lint(), lintBrowserBudget(), crapLedger()]);
 const STATIC_STAGE_ORDER = ['typecheck', 'lint', 'lint:browser', 'crap:ledger'];
 results.sort((a, b) => STATIC_STAGE_ORDER.indexOf(a.name) - STATIC_STAGE_ORDER.indexOf(b.name));
 
+/** Changed source files no test names (scripts/lib/neighbour_tests.ts). */
+let uncovered: readonly string[] = [];
+
 if (runTests) {
 	await runTestFiles('tripwires', TRIPWIRES);
-	const neighbours = await neighbourTests(changed);
+	const neighbours = await neighbourTests(changed, daemonPackages());
 	// Do not re-run a tripwire as a "neighbour".
-	const only = neighbours.filter((f) => !TRIPWIRES.includes(f));
+	const only = neighbours.files.filter((f) => !TRIPWIRES.includes(f));
 	await runTestFiles('neighbours', only, frozenBaselineFailures());
+	uncovered = neighbours.uncovered;
 
-	// The site-builder daemon is its own package (publication/site_builder) — outside the
-	// src/+test/ trees the neighbour scan covers — so its suite runs as a targeted stage
-	// whenever the change touches it. Hermetic (no DB, no oracle); CI runs it always via
-	// scripts/ci/hermetic.sh.
+	// The isolated daemon packages (publication/*, DERIVED: scripts/lib/daemon_stage.ts) lie
+	// outside the src/+test/ trees the neighbour scan covers, so the suite of each one runs as
+	// a targeted stage whenever the change touches it. Hermetic (no DB, no oracle); CI runs
+	// them always via scripts/ci/hermetic.sh daemon_gate().
 	//
 	// NO --timeout HERE, DELIBERATELY. The root suite gets TEST_TIMEOUT_FLAG because it
 	// LOST a number it had chosen: bunfig.toml declared `[test] timeout = 30000` and Bun
-	// 1.4.0 silently ignored it. This package never made that claim —
-	// publication/site_builder has NO bunfig.toml at all — the file does not exist, measured
-	// 2026-08-25, so no timeout was ever declared (its sibling
-	// publication/server_api/v2/bunfig.toml declares only coverage/coverageThreshold) — so
-	// its green baseline was measured under bun's built-in 5000 ms cap and stays
-	// comparable run to run. Widening it on no evidence would be silently loosening a
-	// gate, not restoring one. Same reasoning, same wording, at the other exempt site:
+	// 1.4.0 silently ignored it. No daemon package ever declared one (test_timeout_tripwire
+	// DAEMON_EXEMPT reads their bunfigs), so their green baselines were measured under bun's
+	// built-in 5000 ms cap. Widening it on no evidence would be silently loosening a gate,
+	// not restoring one. Same reasoning, same wording, at the other exempt site:
 	// scripts/ci/hermetic.sh daemon_gate().
-	if (changed.some((f) => f.startsWith('publication/site_builder/'))) {
-		banner('site_builder (tsc + bun test in publication/site_builder)');
-		const r = await runDaemonStage('publication/site_builder', daemonStageEnv(daemonRoot()));
-		const text = r.text;
-		console.log(text.split('\n').slice(-6).join('\n'));
+	for (const pkg of daemonPackages().filter((dir) =>
+		changed.some((f) => f.startsWith(`${dir}/`)),
+	)) {
+		banner(`${pkg} (tsc + bun test)`);
+		const r = await runDaemonStage(pkg, daemonStageEnv(daemonRoot()));
+		console.log(r.text.split('\n').slice(-6).join('\n'));
 		// The runner's verdict (exit code + bun's summary block), never a regex over
 		// the log: a test that prints `reloading apache2 failed` is not a failure.
-		const verdict = judgeBunTestRun(r.exitCode, text);
-		results.push({ name: 'site_builder', ok: verdict.ok, detail: verdict.detail });
-	}
-
-	// The publication-host agent (publication/host_agent) is the THIRD isolated daemon
-	// package, with the site_builder stage's shape and reasoning: it sits outside the
-	// src/+test/ trees the neighbour scan covers, and it is hermetic (no DB, no oracle,
-	// scratch roots under its own .test-tmp/). It runs here when the change touches it,
-	// and always via scripts/ci/hermetic.sh daemon_gate(). NO --timeout, deliberately,
-	// for the same reason: its bunfig.toml declares coverage + coverageThreshold and no
-	// timeout (test_timeout_tripwire DAEMON_EXEMPT names this site).
-	if (changed.some((f) => f.startsWith('publication/host_agent/'))) {
-		banner('host_agent (tsc + bun test in publication/host_agent)');
-		const r = await runDaemonStage('publication/host_agent', daemonStageEnv(daemonRoot()));
-		const text = r.text;
-		console.log(text.split('\n').slice(-6).join('\n'));
-		// The runner's verdict (exit code + bun's summary block), never a regex over
-		// the log: a test that prints `reloading apache2 failed` is not a failure.
-		const verdict = judgeBunTestRun(r.exitCode, text);
-		results.push({ name: 'host_agent', ok: verdict.ok, detail: verdict.detail });
+		const verdict = judgeBunTestRun(r.exitCode, r.text);
+		saySkipped(r.text);
+		results.push({ name: pkg, ok: verdict.ok, detail: verdict.detail });
 	}
 } else {
 	console.log('\n(--no-tests: skipping tripwires + neighbours)');
@@ -764,5 +765,7 @@ for (const s of results) {
 	console.log(`  ${mark} ${s.name.padEnd(12)} ${s.detail}`);
 	if (!s.ok) allOk = false;
 }
+for (const file of uncovered)
+	console.log(`  \x1b[33m!\x1b[0m uncovered: ${file} — no test names it, so nothing ran for it`);
 console.log(allOk ? '\n\x1b[32mVERIFY GREEN\x1b[0m' : '\n\x1b[31mVERIFY RED\x1b[0m');
 process.exit(allOk ? 0 : 1);

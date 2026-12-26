@@ -33,6 +33,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { type ApiRequestContext, dispatchRqo } from '../../src/core/api/dispatch.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
+import { sql } from '../../src/core/db/postgres.ts';
 import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
 import { buildIndexationGrid, indexationRowsPast } from '../../src/core/section/indexation_grid.ts';
 import {
@@ -40,6 +41,8 @@ import {
 	type Principal,
 	resolvePrincipal,
 } from '../../src/core/security/permissions.ts';
+import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import { getCountDataGroupBy } from '../../src/core/ts_object/ts_object.ts';
 import {
 	GRID_TERM,
 	GRID_TERM_B,
@@ -250,7 +253,7 @@ describe('get_indexation_grid — paging stays consistent with the row filter', 
 		const controlPage = await run(() => buildIndexationGrid(args, control, controlReport));
 		expect(quoted({ ok: true, data: controlPage }).fragments).toEqual([FRAGMENTS[0]]);
 		expect(controlReport.withheldRows).toBe(0);
-		expect(await indexationRowsPast(sqo, page, control)).toBe(true);
+		expect(await indexationRowsPast(args, page, control)).toBe(true);
 
 		for (const reader of [textDenied, sectionDenied]) {
 			const readerReport = { withheldRows: -1 };
@@ -259,7 +262,7 @@ describe('get_indexation_grid — paging stays consistent with the row filter', 
 			expect(readerReport.withheldRows).toBe(1);
 			// The tail holds only rows this reader would have withheld: a notice
 			// would invite paging to nothing.
-			expect(await indexationRowsPast(sqo, page, reader)).toBe(false);
+			expect(await indexationRowsPast(args, page, reader)).toBe(false);
 		}
 	});
 });
@@ -279,6 +282,7 @@ async function gridWith(
 	principal: Principal,
 	filterByLocators: Locator[],
 	term: { section_tipo: string; section_id: number } = GRID_TERM,
+	icon: { tipo: string; section_tipo: string[] } = { tipo: 'hierarchy40', section_tipo: ['all'] },
 ): Promise<{ status: number; code: string | null; body: GridBody }> {
 	const outcome = await runWithRequestLangs({ applicationLang: 'lg-spa', dataLang: 'lg-spa' }, () =>
 		dispatchRqo(
@@ -289,10 +293,14 @@ async function gridWith(
 				source: {
 					section_tipo: term.section_tipo,
 					section_id: String(term.section_id),
-					tipo: 'hierarchy40',
+					tipo: icon.tipo,
 					value: null,
 				},
-				sqo: { ...gridSqo(200), filter_by_locators: filterByLocators },
+				sqo: {
+					...gridSqo(200),
+					section_tipo: icon.section_tipo,
+					filter_by_locators: filterByLocators,
+				},
 			} as unknown as Rqo,
 			contextFor(principal),
 		),
@@ -389,8 +397,92 @@ describe('get_indexation_grid — (e) the indexing record OWN record scope', () 
 
 	test('paging: a past tail of out-of-scope rows owes no notice for control, does for WIDE', async () => {
 		const page = { limit: 1, offset: 0, bounded: 'defaulted' as const };
-		const sqo = { ...gridSqo(1), filter_by_locators: [TERM_B_LOCATOR] };
-		expect(await indexationRowsPast(sqo, page, wide)).toBe(true);
-		expect(await indexationRowsPast(sqo, page, control)).toBe(false);
+		const args = {
+			sectionTipo: TERM_B_LOCATOR.section_tipo,
+			sectionId: TERM_B_LOCATOR.section_id,
+			tipo: 'hierarchy40',
+			sqo: { ...gridSqo(1), filter_by_locators: [TERM_B_LOCATOR] },
+		};
+		expect(await indexationRowsPast(args, page, wide)).toBe(true);
+		expect(await indexationRowsPast(args, page, control)).toBe(false);
+	});
+});
+
+describe('get_indexation_grid — (g) it lists what the badge that opens it counts (RDA-589)', () => {
+	/** An index icon like tch60: dd151 pointers ("who uses me") from ONE target section. */
+	const USED_BY = 'test998';
+	const POINTING = 937661;
+	/** The same pointer from a section the component does not target. */
+	const FOREIGN = 937662;
+	const CODE = 'RDA589 used by';
+	const sweep = async () => {
+		await sql.unsafe('DELETE FROM matrix_test WHERE section_id IN ($1, $2)', [POINTING, FOREIGN]);
+		await sql.unsafe('DELETE FROM dd_ontology WHERE tipo = $1', [USED_BY]);
+	};
+
+	beforeAll(async () => {
+		await assertTestDatabase('indexation_grid_read_door_native RDA-589');
+		await sweep();
+		await sql.unsafe(
+			`INSERT INTO dd_ontology (id, tipo, parent, model, tld, properties)
+			 VALUES ((SELECT COALESCE(MAX(id), 0) + 1003 FROM dd_ontology), $1, 'test45', 'component_relation_index', 'test', $2::text::jsonb)`,
+			[
+				USED_BY,
+				JSON.stringify({
+					config_relation: { relation_type: 'dd151' },
+					source: {
+						mode: 'external',
+						request_config: [
+							{
+								sqo: { section_tipo: [{ value: [TG_TOP_SECTION], source: 'section' }] },
+								show: { ddo_map: [] },
+							},
+						],
+					},
+				}),
+			],
+		);
+		for (const [sectionTipo, id] of [
+			[TG_TOP_SECTION, POINTING],
+			[TG_SECTION, FOREIGN],
+		] as const) {
+			await sql.unsafe(
+				`INSERT INTO matrix_test (section_tipo, section_id, string, relation)
+				 VALUES ($1, $2, $3::text::jsonb, $4::text::jsonb)`,
+				[
+					sectionTipo,
+					id,
+					JSON.stringify({ test6826: [{ id: 1, lang: 'lg-nolan', value: CODE }] }),
+					JSON.stringify({
+						test6837: [{ id: 1, type: 'dd151', ...GRID_TERM, from_component_tipo: 'test6837' }],
+					}),
+				],
+			);
+		}
+	});
+	afterAll(sweep);
+
+	test('the dd151 pointers of its target section, and no dd96 row', async () => {
+		const badge = await getCountDataGroupBy(
+			GRID_TERM.section_tipo,
+			GRID_TERM.section_id,
+			USED_BY,
+			{} as never,
+		);
+		expect(badge.totals_group.map((group) => [group.key, group.value])).toEqual([
+			[TG_TOP_SECTION, 1],
+		]);
+		for (const asked of [badge.totals_group.map((group) => group.key), ['all']]) {
+			const served = await gridWith(
+				superuser,
+				[{ section_tipo: GRID_TERM.section_tipo, section_id: String(GRID_TERM.section_id) }],
+				GRID_TERM,
+				{ tipo: USED_BY, section_tipo: asked },
+			);
+			expect(served.status).toBe(200);
+			expect(served.body.data).toHaveLength(1); // one section block
+			expect(JSON.stringify(served.body.data).split(CODE).length - 1).toBe(1);
+			expect(quoted(served.body).fragments).toEqual([]); // the dd96 rows are the other icon's
+		}
 	});
 });

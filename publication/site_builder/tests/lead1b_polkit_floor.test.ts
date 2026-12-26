@@ -7,7 +7,7 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { agentPlan, type HostState, parsePolkitVersion, POLKIT_JS_RULES_FLOOR } from '../src/provision/plan';
+import { agentPlan, type HostState, POLKIT_JS_RULES_FLOOR, parsePolkitVersion } from '../src/provision/plan';
 import { gateInstance } from './support/lead1b_contract';
 
 const hostAt = (polkitVersion: number | null | undefined): HostState =>

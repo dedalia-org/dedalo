@@ -139,6 +139,7 @@ export const system_info = function() {
 	system_info.prototype.render	= widget_common.prototype.render
 	system_info.prototype.destroy	= widget_common.prototype.destroy
 	system_info.prototype.get_value	= area_maintenance.prototype.get_value
+	system_info.prototype.own_read_states	= ['pending'] // its own "please wait" line
 	// // render
 	system_info.prototype.edit		= render_system_info.prototype.list
 	system_info.prototype.list		= render_system_info.prototype.list

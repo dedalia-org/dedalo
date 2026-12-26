@@ -3,8 +3,11 @@
  *
  * v2 is the PUBLIC-facing process, so it gets the full sandbox the agent cannot have:
  * NoNewPrivileges=yes plus the hardening set, its own user, and NO writable path. The code is
- * `current` (the agent's atomic symlink swap, spec §3); the state is `shared/v2.env`, read by
- * systemd as root.
+ * `current` (the agent's atomic symlink swap, spec §3) of the instance's tree under host_base; the
+ * state is `<config_base>/<instance>/v2.env`, read by systemd as root. NEITHER IS UNDER THE SITE'S HOME,
+ * in any layout (owner decision 2026-12-23, item 15; layout.ts apiV2Root): this unit is always
+ * restarted, so an account able to rename a directory above either could choose the code it runs or its
+ * settings.
  *
  * THE SOCKET IS ENFORCED IN ExecStart, NOT WITH Environment= (owner ruling 2026-12-16, RCZ-049: v2
  * listens on a per-instance unix socket, no loopback port). systemd.exec(5): settings from
@@ -49,26 +52,43 @@
  * what the agent's identity proof reads (releases/listeners.ts). ProtectSystem=strict makes a
  * RuntimeDirectory= writable by itself; v2 writes nothing else.
  *
- * NO TCP AT ALL (RCZ-049, RCY-104): `SocketBindDeny=any` (systemd 249 cgroup bind hooks) — v2 binds
- * no IP port, so no instance's v2 code can hold a port anything trusts. An IP-family rule: the unix
+ * NO TCP LISTENER (RCZ-049, RCY-104), on every host: v2 is told a socket path and nothing else
+ * (UNIX_SOCKET is env(1)'s, so v2.env cannot give it a port), the web server proxies to that socket,
+ * and the agent asks its health there: no port of v2's exists that anything trusts.
+ * `SocketBindDeny=any` (systemd 249 cgroup bind hooks) is a SECOND fence, and only WHERE systemd is
+ * built with its BPF framework: there the process may bind no IP port whatever its code does.
+ * Measured 2026-12-25: Debian 13 and Ubuntu 26.04 enforce it; RHEL 9 (252) and Ubuntu 24.04 (255) are
+ * built `-BPF_FRAMEWORK` and ignore the line (`systemctl --version` shows it): there, v2 code that
+ * tried to bind a port could. Nothing may rest on the bind being refused. An IP-family rule: the unix
  * socket and every outbound connection (MariaDB over TCP) are untouched; RestrictAddressFamilies=
- * keeps AF_UNIX (the listener) and AF_INET/AF_INET6 (the database). A systemd built without its
- * BPF framework skips the rule; nothing then listens on TCP anyway (UNIX_SOCKET is env(1)'s).
+ * keeps AF_UNIX (the listener) and AF_INET/AF_INET6 (the database).
  */
 
 import { join } from 'node:path';
 import { runtimeBun } from '../agent_runtime';
 import type { AgentLayout } from '../layout';
-import { HOME_TREES, MODES, V2_SOCKET_NAME } from '../layout';
+import { HOME_TREES, MODES, V2_ENV_FILE_NAME, V2_SOCKET_NAME } from '../layout';
 import { checkDirectives } from './systemd_floors';
 import type { Artifact, Renderer, RenderFacts, UnitGroups } from './types';
 import { artifact } from './types';
 import { v2MountPath } from './web_include';
 
+/**
+ * THE START LIMIT, DERIVED (owner decision 2026-12-23, item 16). systemd refuses a start once `burst`
+ * starts fell inside the interval, whoever asks: after a crash loop the agent's own restart — the one that
+ * puts a good release back — was refused for up to 300 s, and the agent has no grant to reset the unit (nor
+ * gets one). A release that cannot run exits within V2_FAILING_START_SEC of its start (it opens no database
+ * connection at the start), so one cycle of the loop is at most RestartSec + that, and the interval is
+ * `burst` such cycles: the shortest one that still stops every such loop. The next start is accepted at
+ * most that long after the loop's first. A slower crash never meets the limit: systemd keeps retrying it.
+ */
+export const V2_RESTART_SEC = 3;
+export const V2_START_LIMIT_BURST = 5;
+export const V2_FAILING_START_SEC = 5;
+export const V2_START_LIMIT_INTERVAL_SEC = V2_START_LIMIT_BURST * (V2_RESTART_SEC + V2_FAILING_START_SEC);
+
 /** v2's entry point, relative to the release root (publication/server_api/v2/package.json). */
 export const V2_ENTRY = 'src/index.ts';
-/** The env file under `<state>/publication_api/v2/shared/` (spec §3). */
-export const V2_ENV_FILE_NAME = 'v2.env';
 export const ENV_BIN = '/usr/bin/env';
 
 /**
@@ -77,7 +97,7 @@ export const ENV_BIN = '/usr/bin/env';
  * v2 SOCKET GROUP, the units' Group=: v2UnitGroups) traverse only; others nothing. The socket inside
  * is 0660 (server_api/v2 src/listen.ts SOCKET_MODE) with the same group (v2's egid). The group's
  * members are exactly the web server's account (it proxies v2) and the agent (SupplementaryGroups=):
- * no sibling's account, and v2.group — which reads v2.env — is not it. DAC only.
+ * no sibling's account, and v2.group is not it. DAC only.
  */
 export const V2_RUNTIME_DIRECTORY_MODE = `0${MODES.v2Runtime.mode.toString(8)}`;
 
@@ -103,8 +123,8 @@ export function v2ScratchSocketTemplate(layout: AgentLayout): string {
 /**
  * Both v2 units' groups (./types.ts UnitGroups; plan.ts judges v2 with it): Group= is the socket
  * group (Q5) — systemd gives the RuntimeDirectory= the unit's Group=, and v2's socket takes its
- * egid, so the web server's account reaches the socket through it; v2.group (v2.env, the shared
- * tree) is held as SupplementaryGroups=, read access unchanged.
+ * egid, so the web server's account reaches the socket through it; v2.group is held as
+ * SupplementaryGroups= (v2.env itself is root's alone: systemd reads it).
  */
 export function v2UnitGroups(layout: AgentLayout): UnitGroups {
   return { group: layout.v2.socketGroup, supplementary: [layout.identity.v2Group] };
@@ -119,7 +139,7 @@ function v2GroupLines(layout: AgentLayout): string[] {
   ];
 }
 
-/** The listener lines both v2 units share: its own runtime directory, and no IP bind at all. */
+/** The listener lines both v2 units share: its own runtime directory, and the fence against an IP bind (this file's header: where systemd enforces it). */
 function listenLines(runtimeDirectory: string): string[] {
   return [
     `# Its socket's directory: created at the start (User=/Group=, the mode below), removed at the stop.`,
@@ -143,7 +163,7 @@ function refuseSharedUser(kind: string, layout: AgentLayout): void {
 /** The sandbox both v2 units share (the public-facing code, current or under test). */
 function v2Sandbox(layout: AgentLayout): string[] {
   // v2's OWN paths (it runs no configtest, so the host-wide agent fact of spec S10 does not apply).
-  const homeBound = HOME_TREES.test(layout.state.root) || HOME_TREES.test(runtimeBun(layout));
+  const homeBound = HOME_TREES.test(layout.state.apis.v2.root) || HOME_TREES.test(runtimeBun(layout));
   return [
     `NoNewPrivileges=yes`,
     `ProtectSystem=strict`,
@@ -191,8 +211,10 @@ export const v2UnitRenderer: Renderer = {
       `AssertPathIsDirectory=${current}`,
       `AssertFileIsExecutable=${runtimeBun(layout)}`,
       `AssertFileIsExecutable=${ENV_BIN}`,
-      `StartLimitIntervalSec=300`,
-      `StartLimitBurst=5`,
+      `# ${V2_START_LIMIT_BURST} starts x (${V2_RESTART_SEC} s RestartSec + up to ${V2_FAILING_START_SEC} s for a start that fails): a crash loop is stopped, and a`,
+      `# new start is accepted at most ${V2_START_LIMIT_INTERVAL_SEC} s after its first one, with no reset-failed.`,
+      `StartLimitIntervalSec=${V2_START_LIMIT_INTERVAL_SEC}`,
+      `StartLimitBurst=${V2_START_LIMIT_BURST}`,
       ``,
       `[Service]`,
       `Type=simple`,
@@ -200,7 +222,7 @@ export const v2UnitRenderer: Renderer = {
       ...v2GroupLines(layout),
       `# The release the agent promoted; a swap + restart (polkit) moves it.`,
       `WorkingDirectory=${current}`,
-      `# State outside the code (spec §3), read by systemd as root.`,
+      `# Root's file, outside the code and the site's home; systemd reads it as root.`,
       `EnvironmentFile=${envFile}`,
       `# NODE_ENV/UNIX_SOCKET (and BASE_PATH, the web include's mount path) set by env(1) AFTER the file:`,
       `# v2.env cannot move v2 off its socket, nor off the path the web include proxies.`,
@@ -210,7 +232,7 @@ export const v2UnitRenderer: Renderer = {
       ...listenLines(layout.v2.sockets.liveRuntimeDirectory),
       ``,
       `Restart=always`,
-      `RestartSec=3`,
+      `RestartSec=${V2_RESTART_SEC}`,
       `TimeoutStopSec=30`,
       `KillSignal=SIGTERM`,
       `StandardOutput=journal`,

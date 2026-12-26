@@ -273,6 +273,12 @@ export const NON_ENVELOPE_READS: readonly NonEnvelopeRead[] = [
 			'`errors` inside the widget payload (src/core/area_maintenance/widgets/counters_status.ts: data {datalist, errors}).',
 	},
 	{
+		file: 'client/dedalo/core/area_maintenance/widgets/dataframe_control/js/render_dataframe_control.js',
+		pattern: /\breport\.errors\b/g,
+		reason:
+			"`errors` inside the integrity report, the action's own payload (src/core/area_maintenance/widgets/dataframe_control.ts), not an envelope key.",
+	},
+	{
 		file: 'client/dedalo/core/area_maintenance/widgets/system_info/js/render_system_info.js',
 		pattern: /\bvalue\.errors\b/g,
 		reason:
@@ -289,6 +295,12 @@ export const NON_ENVELOPE_READS: readonly NonEnvelopeRead[] = [
 		pattern: /\b(?:row|fresh|entry\.row)\.errors\b/g,
 		reason:
 			'ActivityRow.errors — a job row inside the `jobs` extension key (src/core/api/activity.ts).',
+	},
+	{
+		file: 'client/dedalo/core/page/js/job_tray.js',
+		pattern: /\bframe\.errors\b/g,
+		reason:
+			'JobStatusFrame.errors — the last job-events stream frame (src/core/api/job_stream.ts).',
 	},
 	{
 		file: 'client/dedalo/core/component_portal/js/view_line_edit_portal.js',
@@ -419,7 +431,7 @@ export const NON_ENVELOPE_READS: readonly NonEnvelopeRead[] = [
 		reason: FRAME_REASON,
 	},
 	{
-		file: 'tools/tool_propagate_component_data/js/render_tool_propagate_component_data.js',
+		file: 'client/dedalo/core/common/js/render_common.js',
 		pattern: literal('sse_response.errors'),
 		reason: FRAME_REASON,
 	},
@@ -491,20 +503,20 @@ export const NON_ENVELOPE_READS: readonly NonEnvelopeRead[] = [
 		reason: `${PAYLOAD_REASON} — the per-record notes of an ontology write`,
 	},
 	{
-		file: 'tools/tool_propagate_component_data/js/render_tool_propagate_component_data.js',
+		file: 'client/dedalo/core/common/js/render_common.js',
 		pattern: literal('report.errors'),
 		reason: `${PAYLOAD_REASON} — the per-record propagation failures`,
 	},
 	{
-		file: 'tools/tool_import_zotero/js/render_tool_import_zotero.js',
+		file: 'client/dedalo/core/tools_common/js/import_report.js',
 		pattern: literal('data.errors'),
-		reason: `${PAYLOAD_REASON} — the import report's unreadable-file lines (tools/tool_import_zotero/server/index.ts reportPayload \`errors: batch.errors\`)`,
+		reason: `${PAYLOAD_REASON} — the import report's lines per file not read (tools/tool_import_{marc21,zotero}/server/index.ts, payload \`errors\`)`,
 	},
 	{
-		file: 'tools/tool_import_zotero/js/render_tool_import_zotero.js',
+		file: 'client/dedalo/core/tools_common/js/import_report.js',
 		pattern: literal('item.msg'),
 		reason:
-			"one entry of the import report's `failed[]` — a ConformFailure {section_id, component_tipo, msg} (src/core/tools/import_data.ts), a payload row, not an envelope",
+			"one entry of the import report's `failed[]` / `warnings[]` — a ConformFailure {section_id, component_tipo, msg} (src/core/tools/import_data.ts), a payload row, not an envelope",
 	},
 	// ── named FAILURE extension keys (ERRORS_SPEC §3.0) ───────────────────────
 	{

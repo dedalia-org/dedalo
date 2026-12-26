@@ -62,10 +62,11 @@ export const ERRNO_DATABASE_ACCESS_DENIED = 1044;
 
 /**
  * Strict-mode VALUE refusals: the row is fine, one value does not fit its live
- * column — 1406 data too long, 1264 out of range, 1366 incorrect value. The
+ * column — 1406 data too long, 1264 out of range, 1366 incorrect value, 1292
+ * incorrect date/time value. The
  * driver message names the column and the 1-based row of the statement.
  */
-const ERRNOS_VALUE_REJECTED: ReadonlySet<number> = new Set([1406, 1264, 1366]);
+const ERRNOS_VALUE_REJECTED: ReadonlySet<number> = new Set([1406, 1264, 1366, 1292]);
 
 /** The column + 1-based statement row of a strict-mode value refusal; null for any other error. */
 export function valueRejection(
@@ -149,6 +150,22 @@ export function boundedStatement(statement: string, seconds: number): string {
 	}
 	return `SET STATEMENT max_statement_time=${seconds} FOR ${statement}`;
 }
+
+/**
+ * True when the server gave NO answer: a connection refused, closed or timed out, as the driver
+ * (`ERR_MYSQL_CONNECTION_…`) or the system names it, or our own typed connection failure. A
+ * server that answered always carries a numeric errno, so a refused statement is never this.
+ */
+export function isTargetUnansweredError(error: unknown): boolean {
+	if (error instanceof DedaloError) return error.code === 'diffusion.connection_failed';
+	const { code, errno } = (error ?? {}) as { code?: unknown; errno?: unknown };
+	// MariaDB numbers its own errors from 1000; a system errno is far below.
+	if (typeof errno === 'number' && errno >= 1000) return false;
+	return typeof code === 'string' && UNANSWERED_CODE.test(code);
+}
+
+const UNANSWERED_CODE =
+	/^(?:ERR_MYSQL_(?:CONNECTION|IDLE|LIFETIME)|ECONN|ETIMEDOUT|EHOST|ENET|EPIPE|ENOTFOUND|ENOENT|EAI_)/;
 
 /** True when `error` is the MariaDB "table missing" class (delete tolerance). */
 export function isMissingTableError(error: unknown): boolean {

@@ -71,8 +71,8 @@ export const TOOL_STRATEGY = `## Working method
   section_tipo or an embed-group facet via group); dedalo_count_records before
   listing large sets; paginate rather than asking for everything.
 - To GROUND an answer, follow semantic hits with dedalo_retrieve_passages and
-  quote/cite the exact passages: cite as section_tipo-section_id (add the
-  page/timecode from the passage when present). Keep passage limits small.
+  quote/cite the exact passages: cite as "Label (section_tipo/section_id)", then
+  the passage's page or tc_in when it has one. Keep passage limits small.
 - Every tool error carries a hint — follow it.`;
 
 export const LANGUAGE_POLICY = `## Language and format

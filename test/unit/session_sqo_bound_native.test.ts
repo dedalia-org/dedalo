@@ -157,3 +157,57 @@ describe('through the real list read', () => {
 		);
 	}, 60_000);
 });
+
+describe('an edit read inherits the stored navigation, never its page size (RDA-666)', () => {
+	const contextOf = async (token: string) => {
+		const session = getSession(token);
+		return {
+			requestId: 'session_sqo_edit',
+			clientIp: '127.0.0.1',
+			session,
+			sessionToken: token,
+			csrfCandidate: session?.csrfToken ?? null,
+			principal: await resolvePrincipal(-1),
+		} as never;
+	};
+	const read = async (token: string, source: Record<string, unknown>, sqo = {}) => {
+		const { body } = await dispatchRqo(
+			{
+				action: 'read',
+				dd_api: 'dd_core_api',
+				prevent_lock: true,
+				source: { typo: 'source', action: 'search', section_tipo: SECTION, ...source },
+				sqo: { section_tipo: [SECTION], ...sqo },
+				// one plain column: the section's own would ask an external service
+				show: { ddo_map: [{ tipo: 'test52', section_tipo: SECTION, parent: SECTION }] },
+			} as never,
+			await contextOf(token),
+		);
+		const data = (body as { data?: { data?: { typo?: string; entries?: unknown[] }[] } }).data;
+		return (data?.data ?? []).find((item) => item.typo === 'sections')?.entries ?? [];
+	};
+
+	test('a stored list page of 5 opens ONE record in edit, and still pages the list', async () => {
+		const token = freshSession();
+		const list = { model: 'section', tipo: SECTION, mode: 'list' };
+		expect(await read(token, list, { limit: 5, offset: 0 })).toHaveLength(5);
+		expect(await read(token, list)).toHaveLength(5); // CONTROL: the list keeps its page
+		expect(await read(token, { ...list, mode: 'edit' })).toHaveLength(1);
+	}, 60_000);
+
+	test('a page stored under a component opens ONE row in edit, whatever its request calls itself', async () => {
+		const token = freshSession();
+		const session = getSession(token);
+		if (session === null) throw new Error('no session');
+		setSessionSqo(session, 'test52', { section_tipo: [SECTION], limit: 5, offset: 0 });
+		const component = { model: 'component_input_text', tipo: 'test52' };
+		expect(await read(token, { ...component, mode: 'list' })).toHaveLength(5); // CONTROL
+		expect(await read(token, { ...component, mode: 'edit' })).toHaveLength(1);
+	}, 60_000);
+
+	test('a component read naming itself a section stores no navigation', async () => {
+		const token = freshSession();
+		await read(token, { model: 'section', tipo: 'test52', mode: 'list' }, { limit: 5, offset: 0 });
+		expect(Object.keys(getSession(token)?.sqoSession ?? {})).not.toContain('test52');
+	}, 60_000);
+});

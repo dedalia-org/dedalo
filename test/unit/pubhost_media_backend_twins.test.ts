@@ -74,6 +74,9 @@ function registryPorts(entry: InstanceEntry) {
 			readOperatorFile: () => {
 				throw new Error('unused');
 			},
+			readFoundFile: () => {
+				throw new Error('unused');
+			},
 		},
 		fs: {
 			readDir: (path: string) => (path === WORK_INSTALLER_REGISTRY ? [name] : null),

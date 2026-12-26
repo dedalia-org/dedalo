@@ -1,6 +1,6 @@
+import { timingSafeEqual } from 'crypto';
 import { apiKeys, config } from '../config';
 import { UnauthorizedError } from '../errors';
-import { timingSafeEqual } from 'crypto';
 import { cameThroughProxy } from './client-ip';
 
 /**

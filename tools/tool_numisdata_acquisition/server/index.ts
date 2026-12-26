@@ -12,12 +12,8 @@ import { NO_LANG } from '../../../src/config/data_langs.ts';
 import { sanitizeClientSqo } from '../../../src/core/concepts/sqo.ts';
 import { withTransaction } from '../../../src/core/db/postgres.ts';
 import { DedaloError } from '../../../src/core/errors/dedalo_error.ts';
-import {
-	type ApiErrorBody,
-	ok,
-	toDedaloError,
-	toErrorBody,
-} from '../../../src/core/errors/index.ts';
+import { ok } from '../../../src/core/errors/index.ts';
+import { type ReportIssue, reportIssue } from '../../../src/core/errors/report_issue.ts';
 import { reportDegraded } from '../../../src/core/errors/swallow.ts';
 import { HARVEST_DEFAULT_MAX_BYTES, harvestFetch } from '../../../src/core/harvest/harvest.ts';
 import { stagingDir } from '../../../src/core/media/ingest/add_file.ts';
@@ -26,6 +22,7 @@ import {
 	ingestAndPersistDeferred,
 } from '../../../src/core/media/ingest/ingest_and_persist.ts';
 import { requireMediaSpec } from '../../../src/core/media/ingest/process_uploaded_file.ts';
+import { deleteStagedFile } from '../../../src/core/media/ingest/staged_files.ts';
 import { receiveUpload } from '../../../src/core/media/ingest/upload.ts';
 import { resolveMediaToolContext } from '../../../src/core/media/tool_support.ts';
 import { cropCoinPair } from '../../../src/core/media/tools/crop_coin_pair.ts';
@@ -39,9 +36,15 @@ import { buildSearchSql } from '../../../src/core/search/sql_assembler.ts';
 import { createSectionRecord } from '../../../src/core/section/record/create_record.ts';
 import { deleteRecordsThroughDoor } from '../../../src/core/section/record/delete_door.ts';
 import { saveComponentData } from '../../../src/core/section/record/save_component.ts';
+import {
+	readLockedComponentItems,
+	readStoredComponentItems,
+} from '../../../src/core/section_record/component_items.ts';
 import type { Principal } from '../../../src/core/security/permissions.ts';
 import { isRecordInScope } from '../../../src/core/security/record_scope.ts';
+import { authorizeRecordAccess } from '../../../src/core/security/write_door.ts';
 import { withRunMintedOnFirstWrite } from '../../../src/core/tools/bulk_run_registry.ts';
+import { textAsStored } from '../../../src/core/tools/import_code_lookup.ts';
 import { createBulkProcessRecord } from '../../../src/core/tools/import_execute.ts';
 import {
 	type ToolActionContext,
@@ -50,9 +53,17 @@ import {
 	toolRequestId,
 	whileCallerWaits,
 } from '../../../src/core/tools/module.ts';
+import { saleOfLotUrl } from './lib/acquisition/keys.ts';
 import { acquireDedupLock } from './lib/acquisition/lock.ts';
+import { isLotUrl, isPageOfAnotherSale, namesAnotherSale } from './lib/acquisition/page_sale.ts';
 import { acquisitionHarvestDeps, acquisitionTargets as T } from './lib/domain/targets.ts';
-import { findCatalogueCode, findMetrologyStart } from './lib/extraction/parser-utils.ts';
+import {
+	type CitedCode,
+	findCatalogueCode,
+	findMetrologyStart,
+	readGrams,
+	readMillimetres,
+} from './lib/extraction/parser-utils.ts';
 import { aureoAdapter } from './lib/sources/aureo/adapter.ts';
 import { biddrAdapter } from './lib/sources/biddr/adapter.ts';
 import { jesusvicoAdapter } from './lib/sources/jesusvico/adapter.ts';
@@ -122,16 +133,44 @@ function assertUrlOption(options: Record<string, unknown>): string {
 	return url;
 }
 
+/** The sites a lot can be imported from, as the refusal of any other address names them (RDA-968). */
+function importableSites(): string {
+	const sites = ADAPTERS.filter((adapter) => adapter.cannotImport === undefined).map(
+		(adapter) => adapter.sourceDomain,
+	);
+	return `${sites.slice(0, -1).join(', ')} and ${sites.at(-1)}`;
+}
+
 function findAdapterOrThrow(url: string) {
 	const adapter = ADAPTERS.find((candidate) => candidate.matchesUrl(url));
 	if (!adapter) {
 		throw new DedaloError('request.invalid_options', {
 			message: `No supported source adapter matches this URL: ${url}`,
-			publicMessage:
-				'Only jesusvico.com, biddr.com, aureo.com, numisbids.com, and sixbid.com URLs are supported.',
+			publicMessage: `Only ${importableSites()} URLs are supported.`,
 		});
 	}
 	return adapter;
+}
+
+/** The house name both search parsers stamp on a search batch, which is no single auction. */
+const SEARCH_AUCTION_HOUSE = 'Multiple auction houses';
+
+const trimmedText = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
+
+/**
+ * The number an Auction record is FOUND and CREATED by: the source's own auction number, else the
+ * identifier the source gives the sale (numisbids, biddr and sixbid state no number: a number inside
+ * a sale's TITLE is text — 'Summer Sale 2024' and 'Winter Sale 2024' are two sales, RDA-607). ONE rule for the preview
+ * and the commit, or the preview announces another record than the one the commit links. '' for a
+ * search batch: its identifier is a hash of the search, never an auction.
+ */
+function auctionKeyNumber(auction: {
+	auctionHouse?: unknown;
+	auctionNumber?: unknown;
+	auctionIdentifier?: unknown;
+}): string {
+	if (trimmedText(auction.auctionHouse) === SEARCH_AUCTION_HOUSE) return '';
+	return trimmedText(auction.auctionNumber) || trimmedText(auction.auctionIdentifier);
 }
 
 /**
@@ -168,8 +207,11 @@ async function previewUrl(context: CommitContext): Promise<ToolResponse> {
 	const lots = foundLots.slice(0, MAX_LOTS);
 
 	const auctionHouse = auction.auctionHouse?.trim() ?? '';
-	const auctionNumber = auction.auctionNumber?.trim() ?? '';
-	const auctionStatus = await checkExistingAuctionStatus(auctionHouse, auctionNumber, context);
+	const auctionStatus = await checkExistingAuctionStatus(
+		auctionHouse,
+		auctionKeyNumber(auction),
+		context,
+	);
 
 	return ok(
 		{
@@ -177,6 +219,7 @@ async function previewUrl(context: CommitContext): Promise<ToolResponse> {
 			lots,
 			auction_status: auctionStatus,
 			lots_truncated_by: foundLots.length - lots.length,
+			pages_left_out: acquisition.pagesLeftOut,
 		},
 		{ requestId: toolRequestId(context) },
 	);
@@ -216,7 +259,11 @@ function assertPreviewHtmlSize(html: string): void {
  * never written to disk.
  *
  * Single-page only — no live fetch here to drive a pagination walk, so a
- * multi-page sale needs one preview_html call per page.
+ * multi-page sale needs one preview_html call per page: `pages_left_out` is
+ * how many others the page says its listing has.
+ *
+ * The page must be the one `url` names (page_sale.ts): the sale is read from
+ * the URL and the lots from the page.
  */
 async function previewHtml(context: CommitContext): Promise<ToolResponse> {
 	const url = assertUrlOption(context.options);
@@ -244,11 +291,21 @@ async function previewHtml(context: CommitContext): Promise<ToolResponse> {
 	const page: RawSource = { html, finalUrl: url, httpStatus: 200, contentType: 'text/html' };
 	const auction = adapter.parseAuction(page, url);
 	const foundLots = adapter.parseLots(page, url);
+	if (isPageOfAnotherSale(adapter, ADAPTERS, url, html, foundLots)) {
+		throw new DedaloError('request.invalid_options', {
+			message: `preview_html: the page is not the one ${url} names.`,
+			publicMessage:
+				'The saved page is not from the sale of this URL. Paste the address of the saved page, or choose the file saved from this URL.',
+		});
+	}
 	const lots = foundLots.slice(0, MAX_LOTS);
 
 	const auctionHouse = auction.auctionHouse?.trim() ?? '';
-	const auctionNumber = auction.auctionNumber?.trim() ?? '';
-	const auctionStatus = await checkExistingAuctionStatus(auctionHouse, auctionNumber, context);
+	const auctionStatus = await checkExistingAuctionStatus(
+		auctionHouse,
+		auctionKeyNumber(auction),
+		context,
+	);
 
 	return ok(
 		{
@@ -256,16 +313,10 @@ async function previewHtml(context: CommitContext): Promise<ToolResponse> {
 			lots,
 			auction_status: auctionStatus,
 			lots_truncated_by: foundLots.length - lots.length,
+			pages_left_out: isLotUrl(adapter, url) ? 0 : adapter.otherPages(page, foundLots.length),
 		},
 		{ requestId: toolRequestId(context) },
 	);
-}
-
-/** Parses "6.75g" / "29.6mm" style values into the plain float component_number expects. */
-function parseLeadingNumber(value: unknown): number | null {
-	if (typeof value !== 'string') return null;
-	const match = value.match(/^-?\d+(\.\d+)?/);
-	return match ? Number(match[0]) : null;
 }
 
 function trimTrailingPunctuation(text: string): string {
@@ -274,7 +325,7 @@ function trimTrailingPunctuation(text: string): string {
 
 /**
  * The reverse design text after "R/": cut where the metrology tail starts - a metal code or a
- * bare weight, whichever comes first. A weight at the very end of the description (nothing after
+ * bare weight, whichever comes first (a code inside a legend is not one). A weight at the very end of the description (nothing after
  * its dot) still counts, or the whole tail bled into the reverse design text. findMetrologyStart
  * scans it linearly (RCX-142: the retired regex re-scanned a digit run from each digit).
  */
@@ -298,7 +349,8 @@ function designMarkers(description: string): { obverseStart: number; reverseStar
  * markers, cutting the reverse run where the metrology block starts. One
  * confirmed sample, not a guaranteed convention — English-locale
  * descriptions carry no such markers. Returns nulls (not a guess) when
- * absent; the caller falls back to a general remark field.
+ * absent. The two designs are an EXTRACT: the whole description always goes to
+ * the public remark beside them (RDA-1459).
  */
 function splitJesusvicoDesign(description: string | null): {
 	obverse: string | null;
@@ -426,6 +478,18 @@ async function writeIriField(
 	}
 }
 
+/**
+ * What a caught failure of one step of a lot is reported as: the thrown value goes to the server
+ * log with the job's id, and the line carries the registered body and that id (RDA-1257). The line
+ * names its lot itself, so the lot is a log-only field here.
+ */
+function lotIssue(error: unknown, step: string, lot: Record<string, unknown>): ReportIssue {
+	return reportIssue(error, {
+		subsystem: 'tool_numisdata_acquisition',
+		coordinates: { step, lot: String(lot.lotIdentifier ?? lot.lotNumber ?? '?') },
+	});
+}
+
 /** One coin face linked by importImagesForLot: the portal it hangs from + the rsc170 record. */
 interface CreatedImage {
 	portalTipo: string;
@@ -510,29 +574,53 @@ async function importImagesForLot(
 	sectionId: number,
 ): Promise<ImageImportResult> {
 	const createdIds: number[] = [];
+	const staged: string[] = [];
 	try {
-		return { imported: true, created: await importImagePair(context, lot, sectionId, createdIds) };
+		const created = await importImagePair(context, lot, sectionId, createdIds, staged);
+		return { imported: true, created };
 	} catch (error) {
 		const orphaned = await removeCreatedImageRecords(context, createdIds);
 		return { imported: false, cause: error, orphaned };
+	} finally {
+		removeStagedImages(context.userId, staged);
 	}
 }
 
+/**
+ * Remove what one lot staged and no ingest took: the downloaded photo always (only its two halves
+ * are ingested), and the halves of a pair that failed. The staging folder is this tool's own, so
+ * nobody else ever cleared them; a re-run downloads the photo again.
+ */
+function removeStagedImages(userId: number, staged: readonly string[]): void {
+	for (const tmpName of staged) {
+		try {
+			deleteStagedFile(userId, IMPORT_KEY_DIR, tmpName);
+		} catch (error) {
+			// The lot's outcome stands: a file that stays is only disk space.
+			reportDegraded('tool_numisdata_acquisition', 'staged_image_cleanup_failed', error);
+		}
+	}
+}
+
+/** The address of the lot's first image, or null when it names none. */
+function firstImageUrl(lot: Record<string, unknown>): string | null {
+	const first: unknown = Array.isArray(lot.images) ? lot.images[0] : undefined;
+	const url = (first as { sourceUrl?: unknown } | null | undefined)?.sourceUrl;
+	return typeof url === 'string' && url !== '' ? url : null;
+}
+
 /** importImagesForLot's body. Pushes each rsc170 id into `createdIds` the moment its record exists,
- * so the caller can undo exactly what this call made when a later face fails. */
+ * so the caller can undo exactly what this call made when a later face fails - and each staged file
+ * into `stagedNames`, for the caller to remove. */
 async function importImagePair(
 	context: CommitContext,
 	lot: Record<string, unknown>,
 	sectionId: number,
 	createdIds: number[],
+	stagedNames: string[],
 ): Promise<CreatedImage[]> {
-	const images = lot.images;
-	const first = Array.isArray(images) ? images[0] : undefined;
-	const sourceUrl =
-		first !== null && typeof first === 'object'
-			? (first as { sourceUrl?: unknown }).sourceUrl
-			: null;
-	if (typeof sourceUrl !== 'string' || sourceUrl === '') {
+	const sourceUrl = firstImageUrl(lot);
+	if (sourceUrl === null) {
 		throw new DedaloError('resource.not_found', {
 			publicMessage: 'This lot has no image to import.',
 		});
@@ -585,6 +673,7 @@ async function importImagePair(
 	if (staged.tmpName === undefined) {
 		throw new DedaloError('tool.action_failed', { message: 'Image upload did not stage a file.' });
 	}
+	stagedNames.push(staged.tmpName);
 
 	const outcome = await cropCoinPair({
 		file_path: join(stagingDir(context.userId, IMPORT_KEY_DIR), staged.tmpName),
@@ -602,13 +691,18 @@ async function importImagePair(
 		],
 	});
 	if (!outcome.ok || outcome.outputs === undefined) {
-		// cropCoinPair's own `message` is already a vetted, operator-safe diagnostic (see its SEC-18
-		// comment) - but `tool.action_failed` is an operator-disclosure code, so publicMessage was
-		// never actually reaching the wire here either way. `cause` carries it to the log without a
-		// literal property read off a result object in this door-holding file (ssrf_one_guard_tripwire).
-		throw new DedaloError('tool.action_failed', { cause: outcome });
+		// The lot's report shows this sentence (RDA-1180). `cause` carries cropCoinPair's own to the
+		// log: this door-holding file reads no text off a result (ssrf_one_guard_tripwire).
+		throw new DedaloError('tool.action_failed', {
+			cause: outcome,
+			publicMessage:
+				'The lot photo could not be split into obverse and reverse. It must show two separate coins on a white background; if it does, the server log has the reason.',
+		});
 	}
+	stagedNames.push(...outcome.outputs.map((output) => output.tmpName));
 
+	// From here the lot's record is written: a batch that only skipped so far mints its run now.
+	await context.ensureRun?.();
 	const spec = requireMediaSpec('component_image');
 	const created: CreatedImage[] = [];
 	// Transcodes start only once EVERY face is in: a face started and then rolled back (its
@@ -619,27 +713,11 @@ async function importImagePair(
 	try {
 		for (const output of outcome.outputs) {
 			if (output.portalComponentTipo === undefined) continue;
-			const save = await saveComponentData({
-				componentTipo: output.portalComponentTipo,
-				sectionTipo: T().object,
+			const createdSectionId = await createFaceRecord(
+				context,
 				sectionId,
-				lang: NO_LANG,
-				userId: context.userId,
-				bulkProcessId: context.bulkProcessId ?? null,
-				principal: context.principal,
-				// T0-2 / D3 REVISED: the portal create is a TOOL's — the server-minted
-				// access asks the SECTION level + target_sections, not the New button.
-				toolCreateAccess: toolAddNewElementAccess(context.principal, 'tool_numisdata_acquisition'),
-				changedData: [{ action: 'add_new_element', id: null, value: T().imageSection }],
-			});
-			const createdSectionId = (save as { ok: boolean; created_section_id?: number })
-				.created_section_id;
-			if (!save.ok || createdSectionId === undefined) {
-				throw new DedaloError('record.save_failed', {
-					coordinates: { component_tipo: output.portalComponentTipo, section_id: sectionId },
-					cause: save,
-				});
-			}
+				output.portalComponentTipo,
+			);
 			// Tracked BEFORE its file is processed: the portal add_new_element above already created
 			// and linked this rsc170 record, so from here on a failure of THIS face or of a later one
 			// must delete it again (importImagesForLot's all-or-nothing cleanup).
@@ -675,6 +753,45 @@ async function importImagePair(
 		for (const transcode of pending) transcode.release();
 	}
 	return created;
+}
+
+/**
+ * Create the image record of one face, linked through its portal. Judged under the lot's row
+ * lock: two commits of one lot may both have found the face empty, and only one may fill it.
+ */
+async function createFaceRecord(
+	context: CommitContext,
+	sectionId: number,
+	portalTipo: string,
+): Promise<number> {
+	const face = { sectionTipo: T().object, sectionId, componentTipo: portalTipo };
+	return withTransaction(async () => {
+		if (((await readLockedComponentItems(face))?.length ?? 0) > 0) {
+			throw new DedaloError('resource.conflict', {
+				publicMessage: 'The lot already has images.',
+				coordinates: { component_tipo: portalTipo, section_id: sectionId },
+			});
+		}
+		const save = await saveComponentData({
+			...face,
+			lang: NO_LANG,
+			userId: context.userId,
+			bulkProcessId: context.bulkProcessId ?? null,
+			principal: context.principal,
+			// T0-2 / D3 REVISED: the portal create is a TOOL's — the server-minted
+			// access asks the SECTION level + target_sections, not the New button.
+			toolCreateAccess: toolAddNewElementAccess(context.principal, 'tool_numisdata_acquisition'),
+			changedData: [{ action: 'add_new_element', id: null, value: T().imageSection }],
+		});
+		const created = (save as { created_section_id?: number }).created_section_id;
+		if (!save.ok || created === undefined) {
+			throw new DedaloError('record.save_failed', {
+				coordinates: { component_tipo: portalTipo, section_id: sectionId },
+				cause: save,
+			});
+		}
+		return created;
+	});
 }
 
 /** Either an EXISTING Entity the operator (or an auto-resolve fallback)
@@ -845,17 +962,22 @@ async function findExistingAuction(
  * relation + the Inventory number
  * (`inventoryNumber`, already written on every lot from `l.lotNumber`) together are already a
  * real, confirmed-working stand-in for "this exact lot": two DIFFERENT lots sharing the same number
- * under the SAME auction never happens in a real catalogue. Same `format:'relation'` SQO pattern as
- * findExistingAuction/findExistingType — never a hand-written SQL WHERE.
+ * under the SAME auction never happens in a real catalogue. But one Auction record can hold two
+ * sales (records made while the code was a number read from the title, or a curator's merge), so a
+ * match whose stored URL names ANOTHER lot of this lot's own source is not this lot (RDA-607): it
+ * was skipped as already imported, and its images could go to the other lot's record. Same
+ * `format:'relation'` SQO pattern as findExistingAuction/findExistingType — never a hand-written
+ * SQL WHERE.
  */
 async function findExistingLot(
 	auctionSectionId: number,
 	lotNumber: string,
+	lotUrlKey: string | null,
 	context: CommitContext,
 ): Promise<number | null> {
 	const sqo = sanitizeClientSqo({
 		section_tipo: [T().object],
-		limit: 1,
+		limit: 'all',
 		filter: {
 			$and: [
 				{
@@ -880,7 +1002,27 @@ async function findExistingLot(
 	const rows = (await runSearch(built)) as {
 		section_id: number;
 	}[];
-	return rows[0]?.section_id ?? null;
+	for (const { section_id } of rows) {
+		if (lotUrlKey === null || !(await holdsAnotherLot(section_id, lotUrlKey))) return section_id;
+	}
+	return null;
+}
+
+/** Whether the record's stored source URL names a lot of `lotUrlKey`'s source, and not that one. */
+async function holdsAnotherLot(sectionId: number, lotUrlKey: string): Promise<boolean> {
+	const adapter = ADAPTERS.find((candidate) => candidate.matchesUrl(lotUrlKey));
+	if (adapter === undefined) return false;
+	const items = await readStoredComponentItems({
+		sectionTipo: T().object,
+		sectionId,
+		componentTipo: T().sourceUri,
+	});
+	const lots = (items ?? [])
+		.map((item) => trimmedText((item as { iri?: unknown } | null)?.iri))
+		.filter((iri) => adapter.matchesUrl(iri))
+		.map((iri) => adapter.parseAuctionIdentifier(iri))
+		.filter((identity) => identity?.startsWith('lot-'));
+	return lots.length > 0 && !lots.includes(adapter.parseAuctionIdentifier(lotUrlKey));
 }
 
 /**
@@ -923,12 +1065,18 @@ async function checkExistingAuctionStatus(
 	auctionHouse: string,
 	auctionNumber: string,
 	context: CommitContext,
-): Promise<{ exists: boolean; section_id: number | null }> {
-	if (auctionHouse === '' || auctionNumber === '') return { exists: false, section_id: null };
+): Promise<{ exists: boolean; section_id: number | null; number: string }> {
+	if (auctionHouse === '' || auctionNumber === '') {
+		return { exists: false, section_id: null, number: auctionNumber };
+	}
 	const entityId = await findEntityByExactName(auctionHouse, context);
 	const existingAuctionSectionId =
 		entityId !== null ? await findExistingAuction(entityId, auctionNumber, context) : null;
-	return { exists: existingAuctionSectionId !== null, section_id: existingAuctionSectionId };
+	return {
+		exists: existingAuctionSectionId !== null,
+		section_id: existingAuctionSectionId,
+		number: auctionNumber,
+	};
 }
 
 /** Finds an existing numisdata224 Auction record, or creates one when none
@@ -1067,16 +1215,16 @@ async function loadCatalogueIndex(context: CommitContext): Promise<CatalogueInde
 function extractCatalogueCitation(
 	text: string | null,
 	catalogueIndex: CatalogueIndex,
-): { catalogueName: string; catalogueSectionId: number; code: string } | null {
+): (CitedCode & { catalogueName: string; catalogueSectionId: number }) | null {
 	if (!text) return null;
 	const names = [...catalogueIndex.keys()].sort((a, b) => b.length - a.length);
 	for (const name of names) {
-		// `\b<name>[\s-]+(\d+(?:[./]\d+)?)` as a scan, not a runtime-built RegExp (RCX-142).
-		const code = findCatalogueCode(text, name);
-		if (code !== null) {
+		// The name and the whole code after it, as a scan, not a runtime-built RegExp (RCX-142).
+		const cited = findCatalogueCode(text, name);
+		if (cited !== null) {
 			const catalogueSectionId = catalogueIndex.get(name);
 			if (catalogueSectionId !== undefined) {
-				return { catalogueName: name, catalogueSectionId, code };
+				return { catalogueName: name, catalogueSectionId, ...cited };
 			}
 		}
 	}
@@ -1160,9 +1308,9 @@ async function linkType(
 	}
 }
 
-/** One lot's outcome from commitLots. Every `*_error` is the error system's wire body
- * (toErrorBody(toDedaloError(...))), never a raw exception's own text property - review item E2:
- * that raw text can carry tipos, ids and SQL driver text to the client. */
+/** One lot's outcome from commitLots. Every `*_error` is a report issue
+ * (lotIssue: the registered body plus the id its log line carries), never a raw exception's own text
+ * property - review item E2: that raw text can carry tipos, ids and SQL driver text to the client. */
 interface CommitOneLotResult {
 	lot_identifier: unknown;
 	section_tipo: string;
@@ -1170,26 +1318,29 @@ interface CommitOneLotResult {
 	// write rolled back before creating anything) - `error` names why. A
 	// partial record is never left behind: review item C1.
 	section_id: number | null;
-	error: ApiErrorBody | null;
+	error: ReportIssue | null;
 	/** True when a numisdata4 record for this lot already existed - matched on (Auction, Inventory
-	 * number) or on the lot's canonical URL. Nothing else in this result was attempted;
-	 * section_id names the pre-existing record. Closes review item G: re-committing the same batch
+	 * number) or on the lot's canonical URL. Nothing else in this result was attempted but its
+	 * images, when it had none (missingLotImages); section_id names the pre-existing record. Closes review item G: re-committing the same batch
 	 * no longer duplicates every lot in it. */
 	skipped: boolean;
 	/** The written fields' display labels (ontology term, request application lang) - never tipos. */
 	fields_written: string[];
+	/** "<field label>: <printed text>" of a weight or diameter that cannot be read for certain
+	 * ("1,234 g" is 1.234 or 1234): its field stays empty, and the line says so (RDA-1422). */
+	fields_unread: string[];
 	auction_section_id: number | null;
 	auction_created: boolean | null;
-	auction_error: ApiErrorBody | null;
+	auction_error: ReportIssue | null;
 	// null section_id covers both "no citation found" and "citation found but
 	// no Type matched it" — type_citation distinguishes the two.
 	type_section_id: number | null;
 	type_citation: string | null;
-	type_error: ApiErrorBody | null;
+	type_error: ReportIssue | null;
 	/** One display entry per linked face ("<portal label> #<rsc170 id>"); null when no pair was
 	 * imported - the pair is all-or-nothing, so never just one face. */
 	images_created: string[] | null;
-	images_error: ApiErrorBody | null;
+	images_error: ReportIssue | null;
 	/** rsc170 ids created by a FAILED image import whose cleanup deletion also failed (logged with
 	 * coordinates): records that may remain without media and need removing by hand. */
 	images_orphaned: number[];
@@ -1281,18 +1432,21 @@ function splitSearchAuctionCategory(category: string): { house: string; label: s
  * lookup is reported in `typeError` and leaves the lot unlinked, never fails it. */
 async function matchLotType(
 	context: CommitContext,
+	lot: Record<string, unknown>,
 	description: string | null,
 	catalogueIndex: CatalogueIndex,
 ): Promise<{
 	typeSectionId: number | null;
 	typeCitation: string | null;
-	typeError: ApiErrorBody | null;
+	typeError: ReportIssue | null;
 }> {
 	let typeCitation: string | null = null;
 	try {
 		const citation = extractCatalogueCitation(description, catalogueIndex);
 		if (citation === null) return { typeSectionId: null, typeCitation, typeError: null };
-		typeCitation = `${citation.catalogueName}-${citation.code}`;
+		typeCitation = `${citation.catalogueName}-${citation.printed}`;
+		// a form this tool does not read ("207-210"): reported as printed, never cut to another number
+		if (citation.code === null) return { typeSectionId: null, typeCitation, typeError: null };
 		const typeSectionId = await findExistingType(
 			citation.catalogueSectionId,
 			citation.code,
@@ -1300,7 +1454,7 @@ async function matchLotType(
 		);
 		return { typeSectionId, typeCitation, typeError: null };
 	} catch (error) {
-		return { typeSectionId: null, typeCitation, typeError: toErrorBody(toDedaloError(error)) };
+		return { typeSectionId: null, typeCitation, typeError: lotIssue(error, 'type', lot) };
 	}
 }
 
@@ -1341,21 +1495,93 @@ async function importedBeforeAnyWrite(
 	const auctionSectionId = auctionCache.get(auctionKey)?.sectionId ?? (await peekAuction());
 	const byLotKey =
 		auctionSectionId !== null && lotNumber !== ''
-			? await findExistingLot(auctionSectionId, lotNumber, context)
+			? await findExistingLot(auctionSectionId, lotNumber, lotUrlKey, context)
 			: null;
 	const sectionId =
 		byLotKey ?? (lotUrlKey !== null ? await findExistingLotByUrl(lotUrlKey, context) : null);
 	return sectionId === null ? null : { sectionId, auctionSectionId };
 }
 
-/** A lot that already exists: nothing written, its Auction as far as this batch resolved it. */
-function skippedLotResult(
+/** What one lot's image step came to, as the result line carries it. */
+type LotImages = Pick<CommitOneLotResult, 'images_created' | 'images_error' | 'images_orphaned'>;
+
+const NO_IMAGES_TOUCHED: LotImages = {
+	images_created: null,
+	images_error: null,
+	images_orphaned: [],
+};
+
+/** Import the lot's coin pair into its record; a failure is the line's, never the lot's. */
+async function lotImages(
+	context: CommitContext,
+	lot: Record<string, unknown>,
+	sectionId: number,
+): Promise<LotImages> {
+	const outcome = await importImagesForLot(context, lot, sectionId);
+	if (!outcome.imported) {
+		return {
+			images_created: null,
+			images_error: lotIssue(outcome.cause, 'images', lot),
+			images_orphaned: outcome.orphaned,
+		};
+	}
+	const labels = await fieldLabels(outcome.created.map((image) => image.portalTipo));
+	return {
+		images_created: outcome.created.map((image, index) => `${labels[index]} #${image.sectionId}`),
+		images_error: null,
+		images_orphaned: [],
+	};
+}
+
+/**
+ * The images of a lot imported BEFORE without them (its image host did not answer then,
+ * RDA-336): a re-run picks up what is left. Only when neither face holds an image — a pair
+ * is all or nothing, and what a curator put there is theirs — and through the write door:
+ * the record is not this batch's own.
+ */
+async function missingLotImages(
+	context: CommitContext,
+	lot: Record<string, unknown>,
+	sectionId: number,
+): Promise<LotImages> {
+	if (firstImageUrl(lot) === null) return NO_IMAGES_TOUCHED;
+	const faces = [T().obversePortal, T().reversePortal];
+	for (const componentTipo of faces) {
+		const items = await readStoredComponentItems({
+			sectionTipo: T().object,
+			sectionId,
+			componentTipo,
+		});
+		if (items === null || items.length > 0) return NO_IMAGES_TOUCHED;
+	}
+	try {
+		for (const component_tipo of faces) {
+			await authorizeRecordAccess(
+				context.principal,
+				{ section_tipo: T().object, component_tipo, section_id: sectionId },
+				{
+					mode: 'write',
+					level: 2,
+					sectionFloor: 1,
+					door: 'tool_numisdata_acquisition.commit_lots',
+				},
+			);
+		}
+	} catch (error) {
+		return { ...NO_IMAGES_TOUCHED, images_error: lotIssue(error, 'images', lot) };
+	}
+	return lotImages(context, lot, sectionId);
+}
+
+/** A lot that already exists: only its images, when it has none; its Auction as far as this batch resolved it. */
+async function skippedLotResult(
+	context: CommitContext,
 	l: Record<string, unknown>,
 	sectionId: number,
 	auctionSectionId: number | null,
 	auctionCreated: boolean | null,
-	auctionError: ApiErrorBody | null,
-): CommitOneLotResult {
+	auctionError: ReportIssue | null,
+): Promise<CommitOneLotResult> {
 	return {
 		lot_identifier: l.lotIdentifier,
 		section_tipo: T().object,
@@ -1363,16 +1589,100 @@ function skippedLotResult(
 		error: null,
 		skipped: true,
 		fields_written: [],
+		fields_unread: [],
 		auction_section_id: auctionSectionId,
 		auction_created: auctionSectionId === null ? auctionCreated : (auctionCreated ?? false),
 		auction_error: auctionError,
 		type_section_id: null,
 		type_citation: null,
 		type_error: null,
-		images_created: null,
-		images_error: null,
-		images_orphaned: [],
+		...(await missingLotImages(context, l, sectionId)),
 	};
+}
+
+/**
+ * The auction of one lot of a SEARCH batch, from the lot itself: the house and the title its
+ * category prints ("<House>, <title>"), and the sale id in its own URL as the number — never the
+ * title (RDA-607). A category that does not split gives '' for both; a URL that names no sale, ''
+ * for the number: no Auction either way.
+ */
+function searchLotSale(
+	category: unknown,
+	lotUrlKey: string | null,
+): { house: string; number: string; title: string | null } {
+	const split =
+		typeof category === 'string' && category !== '' ? splitSearchAuctionCategory(category) : null;
+	if (split === null) return { house: '', number: '', title: null };
+	return { house: split.house, number: saleOfLotUrl(lotUrlKey), title: split.label };
+}
+
+/** One scalar of a new lot record: its component, its value, and whether it is translatable text. */
+interface LotField {
+	tipo: string;
+	value: string | number;
+	translatable: boolean;
+}
+
+/** The lot's printed measures with the component each goes to, read as the unit that one stores. */
+const lotMeasures = (lot: Record<string, unknown>) => [
+	{ tipo: T().weight, printed: trimmedText(lot.weight), value: readGrams(lot.weight) },
+	{ tipo: T().diameter, printed: trimmedText(lot.diameter), value: readMillimetres(lot.diameter) },
+];
+
+/** See CommitOneLotResult.fields_unread. */
+async function unreadMeasures(lot: Record<string, unknown>): Promise<string[]> {
+	const unread = lotMeasures(lot).filter(({ printed, value }) => value === null && printed !== '');
+	const labels = await fieldLabels(unread.map(({ tipo }) => tipo));
+	return unread.map(({ printed }, index) => `${labels[index]}: ${printed}`);
+}
+
+/**
+ * The scalar values of a new lot record, in writing order; an empty one is not written. The whole
+ * description goes to the public remark ALWAYS: the two designs are an extract of it, and what
+ * stands around them (ruler, mint, denomination, reference, grade) has no other field (RDA-1459).
+ */
+function lotFieldValues(lot: Record<string, unknown>, lotNumber: string): LotField[] {
+	const description = typeof lot.description === 'string' ? lot.description : null;
+	const { obverse, reverse } = splitJesusvicoDesign(description);
+	const texts: [string, unknown][] = [
+		[T().dateText, lot.datePeriod],
+		[T().obverseDesign, obverse],
+		[T().reverseDesign, reverse],
+		[T().publicRemark, description],
+	];
+	return [
+		...lotMeasures(lot).flatMap(({ tipo, value }) =>
+			value === null ? [] : [{ tipo, value, translatable: false }],
+		),
+		// The SAME trimmed value findExistingLot's dedup lookup matches on - writing the untrimmed
+		// one meant a lot number with incidental whitespace never matched its own stored value on a
+		// re-commit's exact '==' search, duplicating the lot (review item: dedup gaps).
+		...(lotNumber === ''
+			? []
+			: [{ tipo: T().inventoryNumber, value: lotNumber, translatable: false }]),
+		...texts.flatMap(([tipo, value]) =>
+			typeof value === 'string' && value.trim() !== '' ? [{ tipo, value, translatable: true }] : [],
+		),
+	];
+}
+
+/** A lot's value as its component stores it: the texts are plain, and some fields hold markup. */
+async function storedLotValue({ tipo, value }: LotField): Promise<string | number> {
+	return typeof value === 'string' ? textAsStored(tipo, value) : value;
+}
+
+/** Write a new lot record's scalars; the component tipos written. */
+async function writeLotFields(
+	context: CommitContext,
+	sectionId: number,
+	fields: readonly LotField[],
+): Promise<string[]> {
+	for (const field of fields) {
+		const lang = field.translatable ? currentDataLang() : NO_LANG;
+		const value = await storedLotValue(field);
+		await writeField(sectionId, T().object, field.tipo, value, writerOf(context), lang);
+	}
+	return fields.map(({ tipo }) => tipo);
 }
 
 /**
@@ -1398,7 +1708,7 @@ async function commitOneLot(
 	// as-is when a lot doesn't override it (the common case). A biddr/sixbid
 	// per-lot override (below) has no picker in the loop, so it auto-resolves
 	// by exact name instead (still a real relation, never free text again).
-	batchCompanySelection: CompanySelection,
+	batchCompany: CompanySelection,
 	auctionCache: Map<string, ResolvedAuction>,
 	catalogueIndex: CatalogueIndex,
 	// The lot's canonical URL (commitLots: canonicalLotUrlKey) when its source can rebuild one
@@ -1428,7 +1738,7 @@ async function commitOneLot(
 	// sentinel, a real signal "this batch IS a search", not a domain guess.
 	const isSearchCategorySource =
 		(auctionSourceDomain === 'biddr.com' || auctionSourceDomain === 'sixbid.com') &&
-		auctionHouse === 'Multiple auction houses';
+		auctionHouse === SEARCH_AUCTION_HOUSE;
 	if (isSearchCategorySource) {
 		// A search batch has no single real auction at all - 'Multiple auction houses' and the
 		// search hash (auctionNumber) are SENTINELS, not a real auction, so this lot's own category
@@ -1436,13 +1746,10 @@ async function commitOneLot(
 		// number) pair gets NO auction here, rather than falling through to the sentinels and
 		// inventing an Entity literally named "Multiple auction houses" and an Auction titled with
 		// the search hash (review item: "search batches create junk records").
-		const split =
-			typeof l.category === 'string' && l.category !== ''
-				? splitSearchAuctionCategory(l.category)
-				: null;
-		effectiveAuctionHouse = split?.house ?? '';
-		effectiveAuctionNumber = split?.label ?? '';
-		effectiveAuctionTitle = split?.label ?? null;
+		const sale = searchLotSale(l.category, lotUrlKey);
+		effectiveAuctionHouse = sale.house;
+		effectiveAuctionNumber = sale.number;
+		effectiveAuctionTitle = sale.title;
 	}
 
 	// ALREADY IMPORTED, proved before anything is written (W5 review #13): the batch's run is
@@ -1459,13 +1766,13 @@ async function commitOneLot(
 				: await peekExistingAuction(
 						context,
 						effectiveAuctionHouse === auctionHouse
-							? batchCompanySelection
+							? batchCompany
 							: { create: true, name: effectiveAuctionHouse },
 						effectiveAuctionNumber,
 					),
 	);
 	if (imported !== null) {
-		return skippedLotResult(l, imported.sectionId, imported.auctionSectionId, false, null);
+		return skippedLotResult(context, l, imported.sectionId, imported.auctionSectionId, false, null);
 	}
 	await context.ensureRun?.();
 
@@ -1474,7 +1781,7 @@ async function commitOneLot(
 	// exists under it, below, before writing anything new.
 	let auctionSectionId: number | null = null;
 	let auctionCreated: boolean | null = null;
-	let auctionError: ApiErrorBody | null = null;
+	let auctionError: ReportIssue | null = null;
 	if (effectiveAuctionHouse !== '' && effectiveAuctionNumber !== '') {
 		try {
 			// No picker ever ran for a per-lot override (it's only known after
@@ -1482,7 +1789,7 @@ async function commitOneLot(
 			// own fallback does, rather than leaving it as free text again.
 			const companySelection =
 				effectiveAuctionHouse === auctionHouse
-					? batchCompanySelection
+					? batchCompany
 					: await resolveCompanySelectionByName(effectiveAuctionHouse, context);
 			const resolved = await resolveAuctionCached(
 				context,
@@ -1495,13 +1802,13 @@ async function commitOneLot(
 			auctionSectionId = resolved.sectionId;
 			auctionCreated = resolved.created;
 		} catch (error) {
-			auctionError = toErrorBody(toDedaloError(error));
+			auctionError = lotIssue(error, 'auction', l);
 		}
 	}
 
 	// The Type is LOOKED UP here, before the transaction (read-only, best-effort: a failed lookup
 	// leaves the lot unlinked and reports why) - and LINKED inside it, below.
-	const typeMatch = await matchLotType(context, description, catalogueIndex);
+	const typeMatch = await matchLotType(context, l, description, catalogueIndex);
 	const typeSectionId = typeMatch.typeSectionId;
 
 	// One transaction for the dedup check + the record + its own core fields + its Auction and
@@ -1531,7 +1838,7 @@ async function commitOneLot(
 		}
 		const existingLotSectionId =
 			(lotKeyAvailable && auctionSectionId !== null
-				? await findExistingLot(auctionSectionId, lotNumber, context)
+				? await findExistingLot(auctionSectionId, lotNumber, lotUrlKey, context)
 				: null) ?? (lotUrlKey !== null ? await findExistingLotByUrl(lotUrlKey, context) : null);
 		if (existingLotSectionId !== null) {
 			return {
@@ -1542,75 +1849,7 @@ async function commitOneLot(
 		}
 		const newSectionId = await createSectionRecord(T().object, ...runBirth(context));
 
-		const written: string[] = [];
-		const weight = parseLeadingNumber(l.weight);
-		if (weight !== null) {
-			await writeField(newSectionId, T().object, T().weight, weight, writerOf(context));
-			written.push(T().weight);
-		}
-		const diameter = parseLeadingNumber(l.diameter);
-		if (diameter !== null) {
-			await writeField(newSectionId, T().object, T().diameter, diameter, writerOf(context));
-			written.push(T().diameter);
-		}
-		if (lotNumber !== '') {
-			// Writes the SAME trimmed value findExistingLot's dedup lookup matches on - writing the
-			// untrimmed l.lotNumber here (while the lookup compared against the trimmed one) meant a
-			// lot number with incidental whitespace never matched its own stored value on a
-			// re-commit's exact '==' search, duplicating the lot (review item: dedup gaps).
-			await writeField(newSectionId, T().object, T().inventoryNumber, lotNumber, writerOf(context));
-			written.push(T().inventoryNumber);
-		}
-		if (typeof l.datePeriod === 'string' && l.datePeriod.trim() !== '') {
-			await writeField(
-				newSectionId,
-				T().object,
-				T().dateText,
-				l.datePeriod,
-				writerOf(context),
-				currentDataLang(),
-			);
-			written.push(T().dateText);
-		}
-		const { obverse: obverseDesign, reverse: reverseDesign } = splitJesusvicoDesign(description);
-		if (obverseDesign !== null) {
-			await writeField(
-				newSectionId,
-				T().object,
-				T().obverseDesign,
-				obverseDesign,
-				writerOf(context),
-				currentDataLang(),
-			);
-			written.push(T().obverseDesign);
-		}
-		if (reverseDesign !== null) {
-			await writeField(
-				newSectionId,
-				T().object,
-				T().reverseDesign,
-				reverseDesign,
-				writerOf(context),
-				currentDataLang(),
-			);
-			written.push(T().reverseDesign);
-		}
-		if (
-			obverseDesign === null &&
-			reverseDesign === null &&
-			description !== null &&
-			description.trim() !== ''
-		) {
-			await writeField(
-				newSectionId,
-				T().object,
-				T().publicRemark,
-				description,
-				writerOf(context),
-				currentDataLang(),
-			);
-			written.push(T().publicRemark);
-		}
+		const written = await writeLotFields(context, newSectionId, lotFieldValues(l, lotNumber));
 		if (lotUrlKey !== null) {
 			// Written in the SAME canonical form findExistingLotByUrl matches on, inside the same
 			// transaction as the record: a lot is never committed without the key that dedups it.
@@ -1631,21 +1870,7 @@ async function commitOneLot(
 	});
 
 	if (skipped) {
-		return skippedLotResult(l, sectionId, auctionSectionId, auctionCreated, auctionError);
-	}
-
-	let imagesCreated: string[] | null = null;
-	let imagesError: ApiErrorBody | null = null;
-	let imagesOrphaned: number[] = [];
-	const imageImport = await importImagesForLot(context, l, sectionId);
-	if (imageImport.imported) {
-		const portalLabels = await fieldLabels(imageImport.created.map((image) => image.portalTipo));
-		imagesCreated = imageImport.created.map(
-			(image, index) => `${portalLabels[index]} #${image.sectionId}`,
-		);
-	} else {
-		imagesError = toErrorBody(toDedaloError(imageImport.cause));
-		imagesOrphaned = imageImport.orphaned;
+		return skippedLotResult(context, l, sectionId, auctionSectionId, auctionCreated, auctionError);
 	}
 
 	return {
@@ -1655,15 +1880,14 @@ async function commitOneLot(
 		error: null,
 		skipped: false,
 		fields_written: await fieldLabels(fieldsWritten),
+		fields_unread: await unreadMeasures(l),
 		auction_section_id: auctionSectionId,
 		auction_created: auctionCreated,
 		auction_error: auctionError,
 		type_section_id: typeSectionId,
 		type_citation: typeMatch.typeCitation,
 		type_error: typeMatch.typeError,
-		images_created: imagesCreated,
-		images_error: imagesError,
-		images_orphaned: imagesOrphaned,
+		...(await lotImages(context, l, sectionId)),
 	};
 }
 
@@ -1709,8 +1933,10 @@ function ambiguousLotUrlKeys(
 
 /** Each lot's canonical URL key for this batch (index-aligned with `lots`; null = no URL key):
  * canonicalLotUrlKey, minus the keys ambiguousLotUrlKeys finds. */
-function batchLotUrlKeys(lots: readonly unknown[], sourceDomain: string): (string | null)[] {
-	const adapter = ADAPTERS.find((candidate) => candidate.sourceDomain === sourceDomain);
+function batchLotUrlKeys(
+	lots: readonly unknown[],
+	adapter: SourceAdapter | undefined,
+): (string | null)[] {
 	const keys = lots.map((lot) =>
 		lot !== null && typeof lot === 'object'
 			? canonicalLotUrlKey(adapter, lot as Record<string, unknown>)
@@ -1726,6 +1952,60 @@ function batchLotUrlKeys(lots: readonly unknown[], sourceDomain: string): (strin
 	});
 	const ambiguous = ambiguousLotUrlKeys(keyed);
 	return keys.map((key) => (key !== null && !ambiguous.has(key) ? key : null));
+}
+
+/**
+ * A lot whose own address names another sale than the batch's is refused whole, before anything is
+ * written (RDA-909): created here it would be linked to the wrong Auction, and created without one
+ * it would be skipped as "already imported" when its own sale is. A search batch names no sale: its
+ * lots carry their own (searchLotSale).
+ */
+function assertLotOfBatchSale(
+	adapter: SourceAdapter | undefined,
+	batchUrl: unknown,
+	lot: Record<string, unknown>,
+): void {
+	if (adapter === undefined || typeof batchUrl !== 'string') return;
+	if (!namesAnotherSale(adapter, batchUrl, lot.sourceUrl)) return;
+	throw new DedaloError('request.invalid_options', {
+		message: `commit_lots: lot ${String(lot.sourceUrl)} is not of the sale ${batchUrl}.`,
+		publicMessage: 'This lot belongs to another sale. Preview that sale and import it from there.',
+	});
+}
+
+/**
+ * The client's picker resolution for the batch's OWN auction house (search
+ * → confirm existing / create new — never a bare string). A missing or
+ * malformed selection falls back to the same auto-resolve-by-name the
+ * biddr/sixbid per-lot override uses, rather than hard-failing a commit
+ * whose picker search hadn't finished — still a real relation either way.
+ */
+async function batchCompanySelection(
+	context: CommitContext,
+	auctionHouse: string,
+): Promise<CompanySelection> {
+	const rawSelection = context.options.company_selection;
+	const s =
+		rawSelection !== null && typeof rawSelection === 'object'
+			? (rawSelection as Record<string, unknown>)
+			: null;
+	const candidateEntityId = await readableCompanyEntityId(
+		T().entitySection,
+		s?.section_id,
+		context.principal,
+	);
+	if (candidateEntityId !== null) {
+		return { sectionId: candidateEntityId };
+	}
+	if (s !== null && s.create === true && typeof s.name === 'string' && s.name.trim() !== '') {
+		return { create: true, name: s.name.trim() };
+	}
+	if (auctionHouse !== '') {
+		return resolveCompanySelectionByName(auctionHouse, context);
+	}
+	// No company info in the batch's own auction at all — commitOneLot's
+	// `effectiveAuctionHouse !== ''` guard means this value is never read.
+	return { create: true, name: '' };
 }
 
 /**
@@ -1758,56 +2038,16 @@ async function commitLots(context: CommitContext): Promise<ToolResponse> {
 	const a =
 		auction !== null && typeof auction === 'object' ? (auction as Record<string, unknown>) : null;
 	const auctionHouse = typeof a?.auctionHouse === 'string' ? a.auctionHouse.trim() : '';
-	// Falls back to the adapter's own auctionIdentifier when auctionNumber is
-	// empty — numisbids' sale page exposes no separate human-facing number,
-	// which was silently skipping Auction resolution for every numisbids lot.
-	const rawAuctionNumber = typeof a?.auctionNumber === 'string' ? a.auctionNumber.trim() : '';
-	const auctionNumber =
-		rawAuctionNumber !== ''
-			? rawAuctionNumber
-			: typeof a?.auctionIdentifier === 'string'
-				? a.auctionIdentifier.trim()
-				: '';
+	const auctionNumber = a === null ? '' : auctionKeyNumber(a);
 	const auctionTitle =
 		typeof a?.title === 'string' && a.title.trim() !== '' ? a.title.trim() : null;
 	const auctionSourceDomain = typeof a?.sourceDomain === 'string' ? a.sourceDomain : '';
 
-	// The client's picker resolution for the batch's OWN auction house (search
-	// → confirm existing / create new — never a bare string). A missing or
-	// malformed selection falls back to the same auto-resolve-by-name the
-	// biddr/sixbid per-lot override uses, rather than hard-failing a commit
-	// whose picker search hadn't finished — still a real relation either way.
-	const rawSelection = context.options.company_selection;
-	const s =
-		rawSelection !== null && typeof rawSelection === 'object'
-			? (rawSelection as Record<string, unknown>)
-			: null;
-	const candidateEntityId = await readableCompanyEntityId(
-		T().entitySection,
-		s?.section_id,
-		context.principal,
-	);
-	let companySelection: CompanySelection;
-	if (candidateEntityId !== null) {
-		companySelection = { sectionId: candidateEntityId };
-	} else if (
-		s !== null &&
-		s.create === true &&
-		typeof s.name === 'string' &&
-		s.name.trim() !== ''
-	) {
-		companySelection = { create: true, name: s.name.trim() };
-	} else if (auctionHouse !== '') {
-		companySelection = await resolveCompanySelectionByName(auctionHouse, context);
-	} else {
-		// No company info in the batch's own auction at all — commitOneLot's
-		// `effectiveAuctionHouse !== ''` guard means this value is never read.
-		companySelection = { create: true, name: '' };
-	}
-
+	const companySelection = await batchCompanySelection(context, auctionHouse);
 	const auctionCache = new Map<string, ResolvedAuction>();
 	const catalogueIndex = await loadCatalogueIndex(context);
-	const lotUrlKeys = batchLotUrlKeys(lots, auctionSourceDomain);
+	const adapter = ADAPTERS.find((candidate) => candidate.sourceDomain === auctionSourceDomain);
+	const lotUrlKeys = batchLotUrlKeys(lots, adapter);
 	const results: CommitOneLotResult[] = [];
 	let counter = 0;
 	let stopped = false;
@@ -1850,6 +2090,7 @@ async function commitLots(context: CommitContext): Promise<ToolResponse> {
 				// every lot already committed goes unreported and gets duplicated on
 				// retry (review item C1).
 				try {
+					assertLotOfBatchSale(adapter, a?.sourceUrl, l);
 					results.push(
 						await commitOneLot(
 							run,
@@ -1869,9 +2110,10 @@ async function commitLots(context: CommitContext): Promise<ToolResponse> {
 						lot_identifier: l.lotIdentifier,
 						section_tipo: T().object,
 						section_id: null,
-						error: toErrorBody(toDedaloError(error)),
+						error: lotIssue(error, 'lot', l),
 						skipped: false,
 						fields_written: [],
+						fields_unread: [],
 						auction_section_id: null,
 						auction_created: null,
 						auction_error: null,

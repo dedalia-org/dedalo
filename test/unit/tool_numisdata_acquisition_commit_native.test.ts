@@ -35,17 +35,19 @@
  * the lane's suite media root.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { readdirSync, rmSync } from 'node:fs';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { toDedaloError, toErrorBody } from '../../src/core/errors/index.ts';
 import type { HarvestDeps } from '../../src/core/harvest/harvest.ts';
 import { stagingDir } from '../../src/core/media/ingest/add_file.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
+import { runWithRequestContext } from '../../src/core/security/request_context.ts';
 import type { PinnedHopRequest, PinnedHopResponse } from '../../src/core/security/ssrf_guard.ts';
 import {
 	dropSituation,
@@ -247,6 +249,7 @@ interface LotResult {
 	section_id: number | null;
 	error: unknown;
 	skipped: boolean;
+	fields_unread: string[];
 	auction_section_id: number | null;
 	auction_created: boolean | null;
 	images_created: string[] | null;
@@ -328,6 +331,28 @@ async function relationOf(
 	return Array.isArray(items) ? items : [];
 }
 
+/** The first stored value of one literal component of an object record (null = none). */
+async function storedValue(sectionId: number, tipo: string): Promise<unknown> {
+	const table = (await getMatrixTableFromTipo(TARGETS.object)) as string;
+	const rows = (await sql.unsafe(
+		`SELECT coalesce(string->$1, number->$1)->0->'value' AS value
+		   FROM "${table}" WHERE section_tipo = $2 AND section_id = $3`,
+		[tipo, TARGETS.object, sectionId],
+	)) as { value: unknown }[];
+	return rows[0]?.value ?? null;
+}
+
+/** A file of the same staging folder that no import of this gate staged: never touched. */
+const OTHER_FILE = 'zz_other.txt';
+const importStaging = (): string => stagingDir(USER_ID, 'numisdata_acquisition');
+
+/** What the tool's own staging folder holds. */
+function stagedFiles(): string[] {
+	return readdirSync(importStaging(), { withFileTypes: true })
+		.filter((entry) => entry.isFile())
+		.map((entry) => entry.name);
+}
+
 /** The Activity DELETE rows (a dd551 payload carrying delete_mode) naming one record. */
 async function deleteActivityRows(sectionTipo: string, sectionId: number): Promise<number> {
 	const rows = (await sql.unsafe(
@@ -377,6 +402,8 @@ const lot = (lotNumber: string, lotId = lotNumber) => ({
 beforeAll(async () => {
 	expect(config.media.rootPath, 'no suite media root — the preload did not arm it').not.toBeNull();
 	await ensureSituation(SITUATION);
+	mkdirSync(importStaging(), { recursive: true });
+	writeFileSync(join(importStaging(), OTHER_FILE), 'kept');
 	// Two coin-sized blobs on white (each well over crop_50's 30000 px area floor):
 	// what cropCoinPair splits into obverse + reverse.
 	const magick = Bun.spawnSync([
@@ -402,7 +429,7 @@ let lotBorn = false;
 afterAll(async () => {
 	sweepMedia(config.media.rootPath);
 	// The tool's own staging directory under the suite root (its `.names` map included).
-	rmSync(stagingDir(USER_ID, 'numisdata_acquisition'), { recursive: true, force: true });
+	rmSync(importStaging(), { recursive: true, force: true });
 	const bulkSwept = await sweepBulkRuns(bulkProcessIds);
 	// CLEAN UP FIRST, assert after (W5 review 5 #5): a failed floor must not leak
 	// the zz situation or its activity rows.
@@ -462,6 +489,8 @@ describe('commit_lots writes through the engine, once per lot', () => {
 		]);
 		// Both faces: two image records, one per portal.
 		expect(result?.images_created).toHaveLength(2);
+		// …and nothing stays staged: the photo is of no use once its halves are in
+		expect(stagedFiles()).toEqual([OTHER_FILE]);
 		const images = await idsOf(TARGETS.imageSection);
 		expect(images).toHaveLength(2);
 		expect(await relationOf(TARGETS.object, objectId, TARGETS.obversePortal)).toMatchObject([
@@ -543,6 +572,8 @@ describe('commit_lots writes through the engine, once per lot', () => {
 		expect(result?.images_created).toBeNull();
 		expect(result?.images_error).not.toBeNull();
 		expect(result?.images_orphaned).toEqual([]);
+		// Neither the photo nor the half no record took stays staged.
+		expect(stagedFiles()).toEqual([OTHER_FILE]);
 		// Anti-vacuity: the obverse record WAS minted (the failure is the second face's,
 		// not an early crop/fetch refusal that never reached a record)…
 		expect(await mintedImageIds()).toBe(mintedBefore + 1);
@@ -553,6 +584,124 @@ describe('commit_lots writes through the engine, once per lot', () => {
 		expect(
 			await relationOf(TARGETS.object, result?.section_id as number, TARGETS.obversePortal),
 		).toEqual([]);
+	}, 120000);
+
+	test('(i) a lot whose images failed gets them from a re-run; a lot that has them is left alone (RDA-336)', async () => {
+		const options = {
+			auction: AUCTION,
+			company_selection: { create: true, name: AUCTION.auctionHouse },
+		};
+		const unreachable = { ...lot('88'), images: [{ sourceUrl: `${IMAGE_URL}?gone` }] };
+		const [first] = await commit({ ...options, lots: [unreachable] });
+		// FLOOR: the lot was born without images, and its report says why (RDA-1180)
+		expect(first?.images_error).toMatchObject({
+			message: expect.stringMatching(/^Could not download the lot image \(HTTP \d{3}\)\.$/),
+		});
+		const objectId = first?.section_id as number;
+		expect(await relationOf(TARGETS.object, objectId, TARGETS.obversePortal)).toEqual([]);
+
+		const [again] = await commit({ ...options, lots: [lot('88')] });
+		expect(again?.skipped).toBe(true);
+		expect(again?.section_id).toBe(objectId);
+		expect(again?.images_error).toBeNull();
+		expect(again?.images_created).toHaveLength(2);
+		for (const portal of [TARGETS.obversePortal, TARGETS.reversePortal]) {
+			expect(await relationOf(TARGETS.object, objectId, portal)).toHaveLength(1);
+		}
+		// under the re-run's own bulk id, so it can be reverted
+		expect(await tmBulkIds(TARGETS.object, objectId)).toContain(lastBulkProcessId);
+
+		const images = await idsOf(TARGETS.imageSection);
+		const [third] = await commit({ ...options, lots: [lot('88')] });
+		expect(third?.images_created).toBeNull();
+		expect(lastBulkProcessId).toBeNull();
+		expect(await idsOf(TARGETS.imageSection)).toEqual(images);
+	}, 120000);
+
+	test('(q) the whole description is kept beside the two designs, a legend is not cut, an unsure weight is said (RDA-1459, RDA-1421, RDA-1422)', async () => {
+		const description =
+			'Felipe II (1556-1598). 8 reales. Sevilla. A/ Escudo. R/ VICTORIA AV G. Victoria a izquierda. AR. 1.026,92 g. ZZCAT-77b. MBC.';
+		const [result] = await commit({
+			lots: [{ ...lot('91'), description, weight: '1,234 g', images: [] }],
+			auction: AUCTION,
+			company_selection: { create: true, name: AUCTION.auctionHouse },
+		});
+		expect(result?.error).toBeNull();
+		const id = result?.section_id as number;
+		expect(await storedValue(id, TARGETS.publicRemark)).toBe(`<p>${description}</p>`);
+		expect(await storedValue(id, TARGETS.obverseDesign)).toBe('<p>Escudo</p>');
+		expect(await storedValue(id, TARGETS.reverseDesign)).toBe(
+			'<p>VICTORIA AV G. Victoria a izquierda</p>',
+		);
+		expect(await storedValue(id, TARGETS.diameter)).toBe(18);
+		expect(await storedValue(id, TARGETS.weight)).toBeNull();
+		expect(result?.fields_unread).toEqual([`zz ${TARGETS.weight}: 1,234 g`]);
+		// 77b is another type than the curated 77: never linked, cited as printed
+		expect(result).toMatchObject({ type_section_id: null, type_citation: 'ZZCAT-77b' });
+		expect(await relationOf(TARGETS.object, id, TARGETS.typeRelation)).toEqual([]);
+	}, 120000);
+
+	test('(q2) a lot text is TEXT: what is in angle brackets is kept, one paragraph per line (RDF-21)', async () => {
+		const [result] = await commit({
+			lots: [
+				{
+					...lot('92'),
+					description: 'A/ Head <style> & star. R/ Eagle <plated>.\n\nRIC 3 <title page> and more',
+					datePeriod: 'AD < 100 & later',
+					images: [],
+				},
+			],
+			auction: AUCTION,
+			company_selection: { create: true, name: AUCTION.auctionHouse },
+		});
+		expect(result?.error).toBeNull();
+		const id = result?.section_id as number;
+		expect(await storedValue(id, TARGETS.publicRemark)).toBe(
+			'<p>A/ Head &lt;style&gt; &amp; star. R/ Eagle &lt;plated&gt;.</p><p></p><p>RIC 3 &lt;title page&gt; and more</p>',
+		);
+		expect(await storedValue(id, TARGETS.obverseDesign)).toBe(
+			'<p>Head &lt;style&gt; &amp; star</p>',
+		);
+		expect(await storedValue(id, TARGETS.reverseDesign)).toMatch(/^<p>Eagle &lt;plated&gt;/);
+		// a plain-text field keeps the text as it is
+		expect(await storedValue(id, TARGETS.dateText)).toBe('AD < 100 & later');
+	}, 120000);
+
+	test('(r) a lot that fails with an unexpected error: its cause is in the log, under the id its line carries (RDA-1257)', async () => {
+		const lines: string[] = [];
+		const sink = spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+			lines.push(args.map(String).join(' '));
+		});
+		const scope = {
+			requestId: 'zz-req-1257',
+			clientIp: '127.0.0.1',
+			session: null,
+			principal: await resolvePrincipal(USER_ID),
+		};
+		// an untyped fault in the middle of the lot
+		const broken = {
+			...lot('92'),
+			get description(): string {
+				throw new TypeError('zz raw driver text');
+			},
+		};
+		const [result] = await runWithRequestContext(scope, () =>
+			commit({
+				lots: [broken],
+				auction: AUCTION,
+				company_selection: { create: true, name: AUCTION.auctionHouse },
+			}),
+		).finally(() => sink.mockRestore());
+		expect(result?.section_id).toBeNull();
+		expect(result?.error).toMatchObject({
+			code: 'internal.unexpected',
+			request_id: 'zz-req-1257',
+		});
+		const logged = lines.filter((line) => line.includes('[req zz-req-1257]'));
+		expect(logged).toHaveLength(1);
+		expect(logged[0]).toStartWith('[tool_numisdata_acquisition] internal.unexpected step=lot');
+		expect(logged[0]).toContain('zz raw driver text');
+		expect(JSON.stringify(result)).not.toContain('zz raw driver text');
 	}, 120000);
 
 	test('(e) cleanup of an image record a CONCURRENT delete already removed: not orphaned', async () => {
@@ -658,4 +807,314 @@ describe('commit_lots writes through the engine, once per lot', () => {
 		expect(await idsOf(TARGETS.auctionSection)).not.toContain(auctionId);
 		expect(await idsOf(TARGETS.entitySection)).not.toContain(entityId);
 	}, 120000);
+});
+
+/** Run one of the tool's actions rebound to the situation; its envelope `data`. */
+async function act<T>(name: string, options: Record<string, unknown>, hop?: HarvestDeps['hop']) {
+	const action = tool.apiActions?.[name] as {
+		handler: (context: ToolActionContext) => Promise<unknown>;
+	};
+	const site = scriptedSite();
+	const response = (await withAcquisitionSeamForTests(
+		{ targets: TARGETS, harvest: hop === undefined ? site : { ...site, hop } },
+		// the caller is still there (contextFor's is gone: a preview stops with its client)
+		async () => action.handler({ ...(await contextFor(options)), clientSignal: undefined }),
+	)) as { ok: boolean; data: T };
+	expect(response.ok).toBe(true);
+	return response.data;
+}
+
+describe('RDA-071: one sale is one Auction, from its listing page and from its lots', () => {
+	interface Preview {
+		auction: Record<string, unknown>;
+		lots: Record<string, unknown>[];
+		auction_status: { exists: boolean; section_id: number | null; number: string };
+	}
+	const SALE = 'https://www.numisbids.com/sale/9071';
+	const HOUSE = 'Zz Numisbids House';
+	const header = `<div class="salestatus"><div class="text"><span class="name">${HOUSE}</span><b>Zz sale</b> 9 Jul 2024</div></div>`;
+	const listing = `<html><body>${header}<div class="browse"><div class="browsetext-top"><div class="left"><div class="lot"><a href="/sale/9071/lot/1">Lot 1</a></div></div></div><div class="browsetext"><div class="summary"><a>Denarius</a></div></div><button class="watchlot" data-lotid="7101"></button></div></body></html>`;
+	const lotPage = (id: string, n: string) =>
+		`<html><body>${header}<div class="viewlot"><button class="watchlot" data-lotid="${id}"></button><div class="viewlottext"><div class="left">Lot ${n}</div></div></div><div class="description">Denarius</div></body></html>`;
+
+	async function importPage(url: string, html: string) {
+		const preview = await act<Preview>('preview_html', { url, html });
+		expect(preview.lots).toHaveLength(1);
+		const [result] = await commit({ lots: preview.lots, auction: preview.auction });
+		expect(result?.error).toBeNull();
+		expect(result?.skipped).toBe(false);
+		return { status: preview.auction_status, result: result as LotResult };
+	}
+
+	test('(g) a listing page and two single lots of it: ONE Auction, and the preview says so', async () => {
+		const before = await idsOf(TARGETS.auctionSection);
+		const sale = await importPage(SALE, listing);
+		expect(sale.status).toEqual({ exists: false, section_id: null, number: '9071' });
+		expect(sale.result.auction_created).toBe(true);
+		const auctionId = sale.result.auction_section_id;
+		for (const [id, n] of [
+			['7102', '2'],
+			['7103', '3'],
+		] as const) {
+			const single = await importPage(`${SALE}/lot/${n}`, lotPage(id, n));
+			expect(single.status).toEqual({ exists: true, section_id: auctionId, number: '9071' });
+			expect(single.result.auction_section_id).toBe(auctionId);
+			expect(single.result.auction_created).toBe(false);
+		}
+		expect(await idsOf(TARGETS.auctionSection)).toEqual([...before, auctionId as number]);
+	}, 120000);
+
+	test('(j) two biddr sales of one house whose titles share a number: two Auctions, two lots (RDA-607)', async () => {
+		const house = 'Zz Biddr House';
+		const page = (title: string) =>
+			`<html><body><div class="catalog-title"><h1>${title}</h1><a>${house}</a></div><div class="lot-navigation"><h2>Lot 1</h2></div></body></html>`;
+		const urlOf = (sale: string, id: string) =>
+			`https://www.biddr.com/auctions/zzhouse/browse?a=${sale}&l=${id}`;
+		const summer = await importPage(urlOf('9101', '91011'), page('Summer Sale 2024'));
+		const winter = await importPage(urlOf('9102', '91021'), page('Winter Sale 2024'));
+		expect([summer.status.number, winter.status.number]).toEqual(['9101', '9102']);
+		expect(winter.result.auction_created).toBe(true);
+		expect(winter.result.auction_section_id).not.toBe(summer.result.auction_section_id);
+		expect(winter.result.section_id).not.toBe(summer.result.section_id);
+	}, 120000);
+
+	test('(k) one Auction record holding two sales: a lot of the other sale is not "already imported" (RDA-607)', async () => {
+		const auction = { ...AUCTION, auctionNumber: '182' };
+		const company_selection = { create: true, name: AUCTION.auctionHouse };
+		const lotOf = (sale: string) => ({ ...lot('1'), lotIdentifier: `jesusvico:${sale}:1` });
+		const save = async (sale: string) =>
+			(await commit({ auction, company_selection, lots: [lotOf(sale)] }))[0] as LotResult;
+		const first = await save('182');
+		const other = await save('9182');
+		expect([first.skipped, other.skipped]).toEqual([false, false]);
+		expect(other.auction_section_id).toBe(first.auction_section_id);
+		expect(other.section_id).not.toBe(first.section_id);
+		// both found again, each as itself, whichever the number search lists first
+		for (const [sale, record] of [
+			['182', first],
+			['9182', other],
+		] as const) {
+			const again = await save(sale);
+			expect([again.skipped, again.section_id]).toEqual([true, record.section_id]);
+		}
+	}, 120000);
+
+	test('(l) a search batch: two sales of one house with one title are two Auctions, each the one its own page links', async () => {
+		const house = 'Zz Search House';
+		const urlOf = (sale: string, id: string) =>
+			`https://www.biddr.com/auctions/zzhouse/browse?a=${sale}&l=${id}`;
+		const found = (sale: string, id: string) => ({
+			...lot('5', id),
+			lotIdentifier: id,
+			sourceUrl: urlOf(sale, id),
+			category: `${house}, E-Auction`,
+		});
+		const auction = {
+			auctionHouse: 'Multiple auction houses',
+			auctionIdentifier: 'zz-search-hash',
+			sourceDomain: 'biddr.com',
+		};
+		const [one, two] = await commit({
+			auction,
+			lots: [found('9201', '92011'), found('9202', '92021')],
+		});
+		expect([one?.error, two?.error, two?.skipped]).toEqual([null, null, false]);
+		expect(two?.auction_section_id).not.toBe(one?.auction_section_id as number);
+		const own = await importPage(
+			urlOf('9201', '92012'),
+			`<html><body><div class="catalog-title"><h1>E-Auction</h1><a>${house}</a></div><div class="lot-navigation"><h2>Lot 6</h2></div></body></html>`,
+		);
+		expect(own.result.auction_section_id).toBe(one?.auction_section_id as number);
+		// a lot whose link names no sale gets no Auction, never one keyed on the title
+		const auctions = await idsOf(TARGETS.auctionSection);
+		const [unkeyed] = await commit({
+			auction,
+			lots: [{ ...found('9203', '92031'), sourceUrl: 'https://www.biddr.com/search?s=zz' }],
+		});
+		expect([unkeyed?.error, unkeyed?.auction_section_id]).toEqual([null, null]);
+		expect(await idsOf(TARGETS.auctionSection)).toEqual(auctions);
+	}, 120000);
+
+	test('(h) a listing longer than the page cap says how many pages were not read', async () => {
+		const page = (last: number): PinnedHopResponse => ({
+			status: 200,
+			headers: new Headers({ 'content-type': 'text/html' }),
+			location: null,
+			bytes: new TextEncoder().encode(
+				`<html><body><h1>Subasta 9072</h1><a href="?page=${last}">${last}</a></body></html>`,
+			),
+			truncated: false,
+			bodySkipped: false,
+		});
+		const site =
+			(last: number): HarvestDeps['hop'] =>
+			async (request) =>
+				request.url.pathname === '/robots.txt'
+					? { ...page(last), status: 404, bytes: new Uint8Array(0) }
+					: page(last);
+		const url = 'https://www.jesusvico.com/en/subastas/I9072';
+		const long = await act<{ pages_left_out: number }>('preview_url', { url }, site(53));
+		expect(long.pages_left_out).toBe(3);
+		const whole = await act<{ pages_left_out: number }>('preview_url', { url }, site(2));
+		expect(whole.pages_left_out).toBe(0);
+	}, 60000);
+});
+
+describe('RDA-1458: a listing address copied from a later page', () => {
+	for (const { url, param, html } of [
+		{
+			url: 'https://www.jesusvico.com/en/subastas/I9073?page=3',
+			param: 'page',
+			html: '<html><body><h1>Subasta 9073</h1><a href="?page=4">4</a></body></html>',
+		},
+		{
+			url: 'https://www.biddr.com/auctions/zz/browse?a=9074&p=3',
+			param: 'p',
+			html: '<html><body><div class="catalog-title"></div><div class="catalog-grid"></div><div class="pagination-1"><select><option value="4">4</option></select></div></body></html>',
+		},
+		{
+			url: 'https://www.biddr.com/search?s=zz&p=3',
+			param: 'p',
+			html: '<html><body><input name="s"><div class="pagination-1"><select><option value="4">4</option></select></div></body></html>',
+		},
+	]) {
+		test(url, async () => {
+			const asked: string[] = [];
+			const hop: HarvestDeps['hop'] = async (request) => {
+				const robots = request.url.pathname === '/robots.txt';
+				if (!robots) asked.push(request.url.searchParams.get(param) ?? '1');
+				return {
+					status: robots ? 404 : 200,
+					headers: new Headers({ 'content-type': 'text/html' }),
+					location: null,
+					bytes: robots ? new Uint8Array(0) : new TextEncoder().encode(html),
+					truncated: false,
+					bodySkipped: false,
+				};
+			};
+			const preview = await act<{ pages_left_out: number }>('preview_url', { url }, hop);
+			expect(asked).toEqual(['1', '2', '3', '4']);
+			expect(preview.pages_left_out).toBe(0);
+		}, 60000);
+	}
+});
+
+describe('RDA-909: a saved page is imported under its own sale, or refused', () => {
+	const urlOf = (sale: string) => `https://www.numisbids.com/sale/${sale}`;
+	/** A page of `sale` with one lot; `head` its own address, `rest` its pager. */
+	const pageOf = (sale: string, head = '', rest = '') =>
+		`<html><head>${head}</head><body><div class="salestatus"><div class="text"><span class="name">Zz House</span><b>Zz ${sale}</b> 9 Jul 2024</div></div><div class="browse"><div class="browsetext-top"><div class="left"><div class="lot"><a href="${urlOf(sale)}/lot/1">Lot 1</a></div></div></div><div class="browsetext"><div class="summary"><a>Denarius</a></div></div><button class="watchlot" data-lotid="${sale}1"></button></div>${rest}</body></html>`;
+	const canonical = (url: string) => `<link rel="canonical" href="${url}">`;
+	const refusal = (url: string, html: string) =>
+		act('preview_html', { url, html }).then(
+			() => null,
+			(error: unknown) => toErrorBody(toDedaloError(error)).code,
+		);
+	interface Preview {
+		auction: Record<string, unknown>;
+		lots: Record<string, unknown>[];
+		pages_left_out: number;
+	}
+
+	test('(m) the page of one sale under the URL of another is refused, by its lots or by its own address', async () => {
+		expect(await refusal(urlOf('9401'), pageOf('9402'))).toBe('request.invalid_options');
+		const lotless = (url: string) => `<html><head>${canonical(url)}</head><body></body></html>`;
+		expect(await refusal(urlOf('9401'), lotless(urlOf('9402')))).toBe('request.invalid_options');
+		expect(await refusal(`${urlOf('9401')}/lot/1`, lotless(`${urlOf('9401')}/lot/2`))).toBe(
+			'request.invalid_options',
+		);
+		expect(
+			await refusal(urlOf('9401'), lotless('https://www.biddr.com/auctions/zz/browse?a=9401')),
+		).toBe('request.invalid_options');
+	});
+
+	test('(n) the page of the URL is read, whatever tracking its own address carries', async () => {
+		for (const head of ['', canonical(`${urlOf('9401')}?pg=1`), canonical('https://zz.example/')]) {
+			expect(await refusal(urlOf('9401'), pageOf('9401', head))).toBeNull();
+		}
+		expect(
+			await refusal(`${urlOf('9401')}/lot/1`, pageOf('9401', canonical(urlOf('9401')))),
+		).toBeNull();
+	});
+
+	test('(n2) aureo: padding, sessions and languages name one auction; another number is refused', async () => {
+		const page = (id: string) =>
+			`<div class="card lot-item"><div class="row my-0 small"><div class="col-4">Lot 1</div><div class="col-4"></div><div class="col-4"></div></div><div class="item-thumb"><a data-auction="${id}" data-numcatalog="1"></a></div></div>`;
+		const aureo = (path: string, id: string) => refusal(`https://www.aureo.com/${path}`, page(id));
+		expect(await aureo('en/subasta/466', '0466')).toBeNull();
+		expect(await aureo('en/subasta/0200', '0200-1')).toBeNull();
+		expect(await aureo('es/subasta/0200-2', '0200-1')).toBeNull();
+		expect(await aureo('en/subasta/0466', '0467')).toBe('request.invalid_options');
+		expect(await aureo('es/subasta/0466', '0467')).toBe('request.invalid_options');
+	});
+
+	test('(o) commit: a lot of another sale is refused whole; the batch goes on', async () => {
+		const own = await act<Preview>('preview_html', { url: urlOf('9401'), html: pageOf('9401') });
+		const other = await act<Preview>('preview_html', { url: urlOf('9402'), html: pageOf('9402') });
+		const [foreign, kept] = await commit({
+			auction: own.auction,
+			lots: [...other.lots, ...own.lots],
+		});
+		expect([(foreign?.error as { code?: string } | null)?.code, foreign?.section_id]).toEqual([
+			'request.invalid_options',
+			null,
+		]);
+		expect([kept?.error, kept?.skipped]).toEqual([null, false]);
+		const [again] = await commit({ auction: other.auction, lots: other.lots });
+		expect([again?.error, again?.skipped]).toEqual([null, false]);
+		expect(again?.auction_section_id).not.toBe(kept?.auction_section_id as number);
+	}, 120000);
+
+	test('(p) one saved page of a longer listing says how many pages it is not (RDA-1420)', async () => {
+		const leftOut = async (url: string, html: string) =>
+			(await act<Preview>('preview_html', { url, html })).pages_left_out;
+		expect(await leftOut(urlOf('9401'), pageOf('9401', '', 'Page 1 of 21'))).toBe(20);
+		expect(await leftOut(urlOf('9401'), pageOf('9401'))).toBe(0);
+		expect(
+			await leftOut(
+				'https://www.biddr.com/auctions/zz/browse?a=9403',
+				'<select class="pagination-1"><option>1</option><option>7</option></select>',
+			),
+		).toBe(6);
+		const jesusvico = '<h1>Subasta</h1><a href="?page=3">3</a>';
+		expect(await leftOut('https://www.jesusvico.com/en/subastas/I9404', jesusvico)).toBe(2);
+		expect(await leftOut('https://www.jesusvico.com/en/lot/I9404-1-1/5-1-zz', jesusvico)).toBe(0);
+		const aureo =
+			'<a id="viewall" data-from="1" data-to="9"><span class="badge badge-light">1</span></a>';
+		expect(await leftOut('https://www.aureo.com/es/subasta/9405', aureo)).toBe(1);
+	});
+});
+
+describe('RDA-335: a saved page is read, or refused with a sentence, for every source', () => {
+	test('the refusal of an unknown address names the sites that can be imported, and only those (RDA-968)', async () => {
+		const refusal = await act('preview_url', { url: 'https://auctions.zz.test/1' }).then(
+			() => 'accepted',
+			(error: unknown) => toErrorBody(toDedaloError(error)).message,
+		);
+		for (const site of ['jesusvico.com', 'biddr.com', 'aureo.com', 'numisbids.com']) {
+			expect(refusal).toContain(site);
+		}
+		expect(refusal).not.toContain('sixbid.com');
+	});
+
+	for (const url of [
+		'https://www.jesusvico.com/en/subastas/I9072',
+		'https://www.biddr.com/auctions/zz/browse?a=9073',
+		'https://www.aureo.com/es/subasta/9074',
+		'https://www.numisbids.com/sale/9075',
+		'https://www.sixbid.com/en/zz-house/9076',
+		'https://www.sixbid.com/en/lots/page/1/perPage/100?term=madrid',
+	]) {
+		test(url, async () => {
+			const html = '<!DOCTYPE html><html><body><h1>Zz sale</h1></body></html>';
+			const outcome = await act('preview_html', { url, html }).then(
+				() => 'read',
+				(error: unknown) => {
+					const { code, message } = toErrorBody(toDedaloError(error));
+					return `${code}: ${message}`;
+				},
+			);
+			expect(outcome).toMatch(/^(read|tool\.unsupported_target: .*cannot be read.*)$/s);
+		});
+	}
 });

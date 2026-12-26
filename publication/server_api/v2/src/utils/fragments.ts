@@ -11,6 +11,9 @@
  *   - MAX_SCAN_LENGTH caps the text actually scanned (the first 1 MB) — for the passages
  *     cut HERE; the AV doors' timeline (utils/timecode) walks the whole transcription, bounded
  *     there per character of text instead (RCZ-193);
+ *   - MAX_REQUEST_SCAN_CHARS caps the text ONE REQUEST scans over all its rows, tapes and /batch
+ *     sub-queries (SEC7-183, RDA-420): taken here, from the request's own budget scope, so no
+ *     caller can leave it out. Each text counts once, however many words it is searched for;
  *   - MAX_FRAGMENT_TERMS caps how many separate regex passes that text gets;
  *   - MAX_TERM_LENGTH rejects a term no human would type.
  *
@@ -25,11 +28,14 @@
  * Timecodes (`[TC_…_TC]`) are read by utils/timecode.ts, which owns the timeline.
  */
 
-import { escapeRegExp } from './regex';
-import { escapeHtmlText, visibleText } from './visible-text';
-import type { VisibleText } from './visible-text';
+import { MAX_FRAGMENT_TERMS, MAX_SCAN_LENGTH, MAX_TERM_LENGTH, PAGE_TAG_PATTERN } from '../constants';
 import { ValidationError } from '../errors';
-import { MAX_FRAGMENT_TERMS, MAX_TERM_LENGTH, MAX_SCAN_LENGTH, PAGE_TAG_PATTERN } from '../constants';
+import { takeScanChars } from '../security/request-budget';
+import { booleanTerms } from './fulltext-query';
+import { escapeRegExp } from './regex';
+import type { VisibleText } from './visible-text';
+import { escapeHtmlText, visibleText } from './visible-text';
+import { wholeWordPattern } from './whole-word';
 
 /**
  * `text` is an HTML fragment whose only tag is `<mark>`: the published markup removed, `&`, `<`, `>`
@@ -50,22 +56,21 @@ export interface RawFragment {
 // The two bounds fail differently on purpose: too MANY words is a plausible thing
 // for an honest client to send, so the surplus is dropped silently; a single
 // 64+-character "word" is not, so it is a 400.
-/** Mutable per-request character scan budget shared across rows/sub-scans (SEC7-183). */
-export interface FragmentScanBudget {
-  remainingChars: number;
+/** One word to look for and the most hits to return for it. */
+export interface WordQuota {
+  readonly word: string;
+  readonly max: number;
+  /** How a result preview looks for it: a whole word, or `word*`. Absent: literal text, inside words too. */
+  readonly whole?: 'word' | 'prefix';
 }
 
 /** Case-insensitive deduplication preserving first occurrence and order (SEC7-183). */
-function dedupeTerms(words: string[]): string[] {
+function dedupeTerms<T>(terms: T[], keyOf: (term: T) => string): T[] {
   const seen = new Set<string>();
-  const out: string[] = [];
-  for (const word of words) {
-    const key = word.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(word);
-  }
-  return out;
+  return terms.filter(term => {
+    const key = keyOf(term).toLowerCase();
+    return !seen.has(key) && seen.add(key);
+  });
 }
 
 export function splitTerms(terms: string): string[] {
@@ -77,7 +82,7 @@ export function splitTerms(terms: string): string[] {
     }
   }
 
-  return dedupeTerms(words).slice(0, MAX_FRAGMENT_TERMS);
+  return dedupeTerms(words, word => word).slice(0, MAX_FRAGMENT_TERMS);
 }
 
 /**
@@ -102,14 +107,15 @@ export function extractFragments(
   terms: string,
   maxChars: number,
   maxOccurrences: number,
-  budget?: FragmentScanBudget,
+  onTruncated?: () => void,
 ): RawFragment[] {
-  return fragmentsForWords(text, splitTerms(terms), maxChars, maxOccurrences, budget);
+  return fragmentsByWord(text, quotasOf(splitTerms(terms), maxOccurrences), maxChars, onTruncated).flat();
 }
 
 /**
- * The words a RESULT PREVIEW highlights: the same split and the same caps as splitTerms,
- * except that a word over MAX_TERM_LENGTH is SKIPPED instead of refused (RCX-266).
+ * The words a RESULT PREVIEW highlights: the words `q` searches for — its boolean operators
+ * read, not looked for (utils/fulltext-query); an excluded word is no word of a hit, a quoted
+ * phrase is one — under the same caps as splitTerms, except that a word over MAX_TERM_LENGTH is SKIPPED instead of refused (RCX-266).
  *
  * The difference is whose question it is. On the fragment endpoints the terms ARE the
  * request, so an absurd one is a 400. In a fulltext search the request is `q` — already
@@ -118,13 +124,15 @@ export function extractFragments(
  * used to turn a successful search into a 400, and only when rows matched. The bound
  * still holds (the word is never scanned); it simply no longer fails the answer.
  */
-export function previewTerms(terms: string): string[] {
-  return dedupeTerms(
-    terms
-      .split(/\s+/)
-      .filter(word => word.length > 0 && word.length <= MAX_TERM_LENGTH),
-  ).slice(0, MAX_FRAGMENT_TERMS);
+export function previewTerms(terms: string): PreviewTerm[] {
+  const searched = booleanTerms(terms)
+    .filter(({ text, excluded }) => !excluded && text.length <= MAX_TERM_LENGTH)
+    .map(({ text, prefix }): PreviewTerm => ({ word: text, whole: prefix ? 'prefix' : 'word' }));
+  return dedupeTerms(searched, ({ word, whole }) => `${whole} ${word}`).slice(0, MAX_FRAGMENT_TERMS);
 }
+
+/** A word a preview looks for, as the index matched it (utils/whole-word). */
+export type PreviewTerm = Required<Pick<WordQuota, 'word' | 'whole'>>;
 
 /** extractFragments for a result preview: an over-long word is skipped, never a 400. */
 export function extractPreviewFragments(
@@ -132,44 +140,53 @@ export function extractPreviewFragments(
   terms: string,
   maxChars: number,
   maxOccurrences: number,
-  budget?: FragmentScanBudget,
+  onTruncated?: () => void,
 ): RawFragment[] {
-  return fragmentsForWords(text, previewTerms(terms), maxChars, maxOccurrences, budget);
+  const quotas = previewTerms(terms).map(term => ({ ...term, max: maxOccurrences }));
+  return fragmentsByWord(text, quotas, maxChars, onTruncated).flat();
 }
 
-function fragmentsForWords(
+function quotasOf(words: readonly string[], max: number): WordQuota[] {
+  return words.map(word => ({ word, max }));
+}
+
+/**
+ * The hits of each word, in the order the words are given. `onTruncated` is told when the answer
+ * may be missing hits: the text was not scanned to its end — its own cap (MAX_SCAN_LENGTH) or the
+ * request's (takeScanChars) — while a word still had room. An empty answer over text nobody read
+ * must not look like "no match" (RDA-459).
+ */
+export function fragmentsByWord(
   text: string,
-  words: string[],
+  quotas: readonly WordQuota[],
   maxChars: number,
-  maxOccurrences: number,
-  budget?: FragmentScanBudget,
-): RawFragment[] {
+  onTruncated?: () => void,
+): RawFragment[][] {
   // Text only: a decoded JSON cell is not a text to cut (an array's slice is an array, whose
   // `replace` threw — RCY-280). Callers pass the stored string; anything else has no passage.
-  if (typeof text !== 'string') return [];
-  if (budget !== undefined && budget.remainingChars <= 0) return [];
-  const cap =
-    budget !== undefined
-      ? Math.min(MAX_SCAN_LENGTH, budget.remainingChars)
-      : MAX_SCAN_LENGTH;
-  const scanText = text.length > cap ? text.slice(0, cap) : text;
+  if (typeof text !== 'string' || quotas.every(({ max }) => max <= 0)) return quotas.map(() => []);
+  const scanned = takeScanChars(Math.min(text.length, MAX_SCAN_LENGTH));
   // SEC7-185: matched on what the reader sees, so no entity is ever split and no published tag is served.
-  const visible = visibleText(scanText);
+  const visible = visibleText(text.slice(0, scanned));
+  const hits = quotas.map(quota => hitsOf(visible, quota, maxChars));
+  if (scanned < text.length && hits.some((found, i) => found.length < quotas[i].max)) onTruncated?.();
+  return hits;
+}
+
+/** `word` found as its quota says; literally, whatever its case, the spaces of a phrase match any white space of the text. */
+function wordPattern({ word, whole }: WordQuota): RegExp {
+  if (whole !== undefined) return wholeWordPattern(word, whole === 'prefix');
+  return new RegExp(escapeRegExp(word).replaceAll(/\s+/g, '\\s+'), 'gi');
+}
+
+function hitsOf(visible: VisibleText, quota: WordQuota, maxChars: number): RawFragment[] {
+  const regex = wordPattern(quota);
   const fragments: RawFragment[] = [];
-
-  for (const word of words) {
-    if (budget !== undefined) {
-      if (budget.remainingChars <= 0) break;
-      budget.remainingChars -= scanText.length;
-    }
-    const regex = new RegExp(escapeRegExp(word), 'gi');
-    let count = 0;
-    for (let match = regex.exec(visible.text); match !== null && count < maxOccurrences; match = regex.exec(visible.text)) {
-      fragments.push(excerptAround(visible, match, word, maxChars));
-      count++;
-    }
+  while (fragments.length < quota.max) {
+    const match = regex.exec(visible.text);
+    if (match === null) break;
+    fragments.push(excerptAround(visible, match, quota, maxChars));
   }
-
   return fragments;
 }
 
@@ -177,28 +194,33 @@ function fragmentsForWords(
  * The excerpt centred on one hit: half the budget of context each side, clamped to the text. The
  * ellipses then say, honestly, which side was cut. `position`, `start` and `end` are SOURCE offsets.
  */
-function excerptAround(visible: VisibleText, hit: RegExpExecArray, word: string, maxChars: number): RawFragment {
+function excerptAround(visible: VisibleText, hit: RegExpExecArray, quota: WordQuota, maxChars: number): RawFragment {
   const start = Math.max(0, Math.floor(hit.index - maxChars / 2));
   const end = Math.min(visible.text.length, Math.floor(hit.index + hit[0].length + maxChars / 2));
   const cutBefore = start > 0 ? '...' : '';
   const cutAfter = end < visible.text.length ? '...' : '';
   return {
-    text: cutBefore + highlight(visible.text.slice(start, end), word) + cutAfter,
+    text: cutBefore + highlight(visible.text, start, end, quota) + cutAfter,
     position: visible.sourceStart(hit.index),
     start: visible.sourceStart(start),
     end: visible.sourceEnd(end),
   };
 }
 
-/** `slice` as HTML text, every occurrence of `word` in `<mark>`: the only tag it can hold. */
-function highlight(slice: string, word: string): string {
+/** `text` from `start` to `end` as HTML text, every occurrence of the word in `<mark>`: the only tag it can hold. */
+function highlight(text: string, start: number, end: number, quota: WordQuota): string {
+  // A whole word is told by the character at each side of it, the excerpt's own edges included.
+  const context = quota.whole === undefined ? 0 : 2;
+  const from = Math.max(0, start - context);
   let out = '';
-  let cursor = 0;
-  for (const hit of slice.matchAll(new RegExp(escapeRegExp(word), 'gi'))) {
-    out += `${escapeHtmlText(slice.slice(cursor, hit.index))}<mark>${escapeHtmlText(hit[0])}</mark>`;
-    cursor = hit.index + hit[0].length;
+  let cursor = start;
+  for (const hit of text.slice(from, end + context).matchAll(wordPattern(quota))) {
+    const at = from + hit.index;
+    if (at < start || at + hit[0].length > end) continue;
+    out += `${escapeHtmlText(text.slice(cursor, at))}<mark>${escapeHtmlText(hit[0])}</mark>`;
+    cursor = at + hit[0].length;
   }
-  return out + escapeHtmlText(slice.slice(cursor));
+  return out + escapeHtmlText(text.slice(cursor, end));
 }
 
 /**

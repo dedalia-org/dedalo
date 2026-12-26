@@ -124,6 +124,11 @@ const MEDIA_STATUS: Record<JobStatus, ActivityStatus> = {
 	stopped: 'cancelled',
 };
 
+/** The outcome of a media job in the tray's words (get_activity and the last job-events frame). */
+export function activityStatusOf(status: JobStatus): ActivityStatus {
+	return MEDIA_STATUS[status];
+}
+
 /**
  * Diffusion state → tray status. EXHAUSTIVE BY CONSTRUCTION: keyed by
  * `DiffusionJobState`, so adding a state to the CHECK constraint in
@@ -301,7 +306,7 @@ export function registerActivityProvider(name: string, provider: ActivityProvide
  * The caller's own activity, across both systems — LIVE WORK ONLY.
  *
  * The live-only filter is load-bearing, and was measured rather than assumed: a
- * first version returned everything `jobsForUser` knows, which includes the
+ * first version returned everything `jobsForUserAsync` knows, which includes the
  * pfile mirror going back the full 30-day retention. Probed against a real
  * server it answered with a stack of long-finished `done`/`cancelled` rows, so
  * the tray would have opened announcing weeks-old history as though it were news

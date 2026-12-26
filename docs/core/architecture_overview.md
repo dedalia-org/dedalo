@@ -385,8 +385,8 @@ looked up in the components registry (`src/core/components/registry.ts`) and
 dispatched to its descriptor and the shared resolve/save engines; `tipo` and
 `section_tipo` are mandatory and the `model` is force-corrected from the
 ontology. Modes are `edit` (read/write a real record), `list` (read-only
-listing), `search` (build SQO filters; saves blocked) and `tm` (Time Machine
-read; saves blocked).
+listing), `search` (build SQO filters) and `tm` (Time Machine read). The client
+sends no save from the last two; the server does not look at a save's `mode`.
 
 ## How components compose into sections, and how portals link across them
 

@@ -13,8 +13,8 @@
  *     <tr [class="sub_row" when sub > 0]><td>{cellParts}</td>…</tr>…
  *
  * in end.columns order; a column the row does not carry is an empty <td>.
- * Cell CONTENT comes from writers/cells.ts `cellParts` (media → <img>, iri →
- * <a>, else text); EVERY interpolated string goes through the shared server escaper
+ * Cell CONTENT comes from writers/cells.ts `cellParts` (image → <img>, iri / av →
+ * one <a> per address, else text); EVERY interpolated string goes through the shared server escaper
  * (src/core/security/html_escape.ts) — text, attribute values, URLs, title.
  *
  * Hardening past the old client file (a downloaded file is opened from disk,
@@ -37,7 +37,7 @@
  */
 
 import { escapeHtml } from '../../../../src/core/security/html_escape.ts';
-import { type CellParts, cellParts, columnLabel, columnTitle } from './cells.ts';
+import { type CellLink, type CellParts, cellParts, columnLabel, columnTitle } from './cells.ts';
 import type { ExportWriter } from './types.ts';
 import { throwIfCancelled } from './types.ts';
 
@@ -81,6 +81,13 @@ export function isSafeDocumentUrl(url: string): boolean {
 	return SAFE_SCHEME.test(probe);
 }
 
+/** One item of a link cell: an anchor when it has an address, else its text. */
+function linkHtml(link: CellLink): string {
+	return link.href !== null && isSafeDocumentUrl(link.href)
+		? `<a href="${escapeHtml(link.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(link.text)}</a>`
+		: escapeHtml(link.text);
+}
+
 /** One <td>'s inner HTML. */
 export function cellHtml(parts: CellParts): string {
 	switch (parts.kind) {
@@ -95,10 +102,8 @@ export function cellHtml(parts: CellParts): string {
 			}
 			return html;
 		}
-		case 'link':
-			return isSafeDocumentUrl(parts.href)
-				? `<a href="${escapeHtml(parts.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(parts.text)}</a>`
-				: escapeHtml(parts.text);
+		case 'links':
+			return parts.items.map(linkHtml).join(' | ');
 		default:
 			return escapeHtml(parts.text);
 	}

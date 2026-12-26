@@ -46,9 +46,15 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { type ApiRequestContext, dispatchRqo } from '../../src/core/api/dispatch.ts';
+import { RequestBudget, runWithRequestBudget } from '../../src/core/api/request_budget.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { emissionBytesPerUnit } from '../../src/core/resolve/emission_budget.ts';
 import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
+import {
+	GRID_QUOTE_ROW_UNITS,
+	GRID_TEXT_CHARS_PER_UNIT,
+} from '../../src/core/section/indexation_grid.ts';
 import { SYNTHETIC_HIERARCHY_A_TLD } from '../../src/core/test_data/synthetic_hierarchy_constants.ts';
 import cloneMapJson from '../../src/core/test_data/test_tld_tipo_map.json';
 import {
@@ -119,6 +125,39 @@ async function tsGrid(rqo: Record<string, unknown>): Promise<{
 		dispatchRqo(structuredClone(rqo) as unknown as Rqo, adminContext()),
 	);
 	return { status: outcome.status, data: outcome.body.data };
+}
+
+/** A budget that also remembers what each site charged. */
+class SitedBudget extends RequestBudget {
+	readonly #charges = new Map<string, number[]>();
+	override charge(units: number, site: string): void {
+		this.#charges.set(site, [...this.at(site), units]);
+		super.charge(units, site);
+	}
+	at(site: string): number[] {
+		return this.#charges.get(site) ?? [];
+	}
+}
+
+/**
+ * Count the scans that START AT THE BEGINNING of a string at least `length` long, by the
+ * text they look for: how many times a whole transcription was walked.
+ */
+function countWholeTextPasses(length: number): { of(needle: string): number; stop(): void } {
+	const counts = new Map<string, number>();
+	const original = String.prototype.indexOf;
+	String.prototype.indexOf = function (needle: string, position?: number): number {
+		if (position === undefined && this.length >= length) {
+			counts.set(needle, (counts.get(needle) ?? 0) + 1);
+		}
+		return original.call(this, needle, position);
+	};
+	return {
+		of: (needle) => counts.get(needle) ?? 0,
+		stop: () => {
+			String.prototype.indexOf = original;
+		},
+	};
 }
 
 /** Remove every scratch row (idempotent — also pre-cleans crashed runs). */
@@ -415,6 +454,77 @@ describe('indexation grid av + media branches (TS-native, oracle-captured golden
 			JSON.parse(normalizeSelfScope(stripCloneLabels(goldenJson).json)) as never,
 		);
 	});
+
+	test('RDA-028/044: a grid of wide quotes is charged their bytes and refused while it is built', async () => {
+		// 30 nested tags over ONE line of 100 KB: 30 rows, ~3 MB of quotes from one text
+		const TAGS = 30;
+		const span = 'lorem ipsum '.repeat(8_600);
+		const ids = Array.from({ length: TAGS }, (_, index) => index + 1);
+		const opens = ids.map((id) => `[index-n-${id}-w-data::data]`).join('');
+		const closes = ids.map((id) => `[/index-n-${id}-w-data::data]`).join('');
+		const before = (await sql`
+			SELECT string, relation FROM matrix_test
+			WHERE section_tipo = 'test3' AND section_id = ${SCRATCH_ID}`) as {
+			string: unknown;
+			relation: Record<string, Record<string, unknown>[]>;
+		}[];
+		const host = before[0];
+		if (host === undefined) throw new Error('the AV chain is not seeded');
+		const write = async (string: unknown, relation: unknown) =>
+			await sql`
+				UPDATE matrix_test
+				SET string = ${JSON.stringify(string)}::text::jsonb, relation = ${JSON.stringify(relation)}::text::jsonb
+				WHERE section_tipo = 'test3' AND section_id = ${SCRATCH_ID}`;
+		const locator = host.relation[seed('rsc', 860)]?.[0];
+		const wideGrid = async (units: number) => {
+			const budget = new SitedBudget(units);
+			const outcome = await runWithRequestBudget(budget, () => tsGrid(gridRqo(['test3']))).then(
+				(answer) => ({ status: answer.status, bytes: JSON.stringify(answer.data ?? null).length }),
+				(error: { code?: string }) => ({ status: error.code, bytes: 0 }),
+			);
+			return { ...outcome, spent: budget.spent, charges: (site: string) => budget.at(site) };
+		};
+		try {
+			await write(
+				{ [seed('rsc', 36)]: [{ id: 1, lang: 'lg-spa', value: `${opens}${span}${closes}` }] },
+				{
+					[seed('rsc', 860)]: ids.map((id) => ({ ...locator, id, tag_id: String(id) })),
+				},
+			);
+			const quoted = TAGS * span.length;
+			const full = await wideGrid(1_000_000);
+			expect(full.status).toBe(200);
+			expect(full.bytes).toBeGreaterThan(quoted);
+			expect(full.spent).toBeGreaterThanOrEqual(quoted / emissionBytesPerUnit());
+
+			// RDA-1663: ONE GRID PREPARES ONE TEXT ONCE. The same 30 quotes over a text that is
+			// PADDING characters longer outside them: each preparation pass over the whole text
+			// runs once, not once per row, and the budget is charged the text once.
+			const PADDING = 400_000;
+			const padded = `${opens}${span}${closes}\n${'x'.repeat(PADDING)}[TC_00:00:09.000_TC]`;
+			await write(
+				{ [seed('rsc', 36)]: [{ id: 1, lang: 'lg-spa', value: padded }] },
+				{ [seed('rsc', 860)]: ids.map((id) => ({ ...locator, id, tag_id: String(id) })) },
+			);
+			const passes = countWholeTextPasses(padded.length);
+			const longer = await wideGrid(1_000_000).finally(passes.stop);
+			expect(longer.status).toBe(200);
+			expect(longer.bytes).toBeGreaterThan(quoted);
+			expect(passes.of('[/index-'), 'index-mark passes over the text').toBe(1);
+			expect(passes.of('[TC_'), 'time-code passes over the text').toBe(1);
+			expect(longer.charges('indexation_grid.quote_text')).toEqual([
+				GRID_QUOTE_ROW_UNITS + Math.ceil(padded.length / GRID_TEXT_CHARS_PER_UNIT),
+			]);
+			expect(longer.charges('indexation_grid.quote_row')).toHaveLength(TAGS - 1);
+			const cut = await wideGrid(Math.floor(full.spent / 2));
+			expect(cut.status).not.toBe(200);
+			expect(cut.bytes).toBeLessThan(quoted);
+			// refused as the rows enter, never after the whole grid
+			expect(cut.spent).toBeLessThan(full.spent * 0.9);
+		} finally {
+			await write(host.string, host.relation);
+		}
+	}, 30_000);
 
 	test("the text_fragment cell is MARKUP: stamped render_class 'html' and run through the ONE sanitizer", async () => {
 		// The fragment decodes the stored entities back to markup (PHP injected

@@ -15,6 +15,7 @@
  */
 
 import { z } from 'zod';
+import { getComponentModel } from '../../../core/components/registry.ts';
 import { DedaloError } from '../../../core/errors/dedalo_error.ts';
 import { resolveDataTipo } from '../../../core/ontology/alias.ts';
 import { getModelByTipo } from '../../../core/ontology/resolver.ts';
@@ -90,7 +91,7 @@ async function authorizeSectionRecordWrite(
  * omission mapped straight onto `id: null`, and an agent asked to "remove the English
  * title" deleted every other language and was told ok.
  */
-async function assertRemoveNamesItem(
+export async function assertRemoveNamesItem(
 	action: string,
 	itemId: number | string | null | undefined,
 	sectionTipo: string,
@@ -116,8 +117,27 @@ async function assertRemoveNamesItem(
 	});
 }
 
+/** The refusal of a write to a field that owns no stored value. */
+export function computedField(fieldTipo: string, model: string): DedaloError {
+	return new DedaloError('request.invalid', {
+		publicMessage: `The content of '${fieldTipo}' (${model}) is computed from other records: change it there.`,
+	});
+}
+
+/**
+ * An insert or an update lands in a field that owns its value (RDA-1715): what is stored
+ * in a computed one is read by nothing. A remove or a clear is taken, so an item left there
+ * can go; a children field writes through to each child.
+ */
+export async function assertOwnsValue(action: string, fieldTipo: string): Promise<void> {
+	if (action === 'remove' || action === 'clear') return;
+	const model = (await getModelByTipo(fieldTipo)) ?? '';
+	if (getComponentModel(model)?.derived !== true || (await isChildrenField(fieldTipo))) return;
+	throw computedField(fieldTipo, model);
+}
+
 /** Whether the tipo's DATA tipo (alias-resolved, as the engine resolves it) is a children field. */
-async function isChildrenField(componentTipo: string): Promise<boolean> {
+export async function isChildrenField(componentTipo: string): Promise<boolean> {
 	const dataTipo = await resolveDataTipo(componentTipo);
 	return (await getModelByTipo(dataTipo)) === 'component_relation_children';
 }
@@ -152,6 +172,7 @@ export async function saveComponentValue(
 		{ section_tipo: sectionTipo, component_tipo: componentTipo, section_id: input.section_id },
 		'mcp.save_component',
 	);
+	await assertOwnsValue(input.action, componentTipo);
 
 	// THE WRITE LANGUAGE (audit DATA-24). This door defaulted every omitted lang
 	// to 'lg-nolan', which saveComponentData stamps verbatim: a TRANSLATABLE

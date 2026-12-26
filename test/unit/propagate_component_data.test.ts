@@ -10,8 +10,12 @@
 
 import { describe, expect, test } from 'bun:test';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
-import { applyPropagation } from '../../tools/tool_propagate_component_data/server/propagate.ts';
+import {
+	applyPropagation,
+	propagatedItems,
+} from '../../tools/tool_propagate_component_data/server/propagate.ts';
 import { mustGet } from '../helpers/assert.ts';
+import { assertLinear } from '../helpers/linear_timing.ts';
 
 describe('applyPropagation — replace', () => {
 	test('replaces the whole slice; unchanged input → not changed', () => {
@@ -34,6 +38,29 @@ describe('applyPropagation — replace', () => {
 	test('null value clears the slice', () => {
 		expect(applyPropagation(['a'], 'replace', null, false)).toEqual({ final: [], changed: true });
 		expect(applyPropagation([], 'replace', null, false)).toEqual({ final: [], changed: false });
+	});
+});
+
+describe('applyPropagation — replace keeps the id of a value that moved', () => {
+	const item = (value: string, id?: number) => (id === undefined ? { value } : { id, value });
+	test('each stored id once, the same position first; a link is left to the save door', () => {
+		const stored = [item('a', 1), item('b', 2), item('b', 3)];
+		const replaced = (values: string[], withRelations = false) =>
+			applyPropagation(
+				stored,
+				'replace',
+				values.map((value) => item(value)),
+				withRelations,
+			).final;
+		expect(replaced(['b'])).toEqual([item('b', 2)]);
+		// the last stored 'b' is in place, so the first of the list takes the other one's id
+		expect(replaced(['b', 'c', 'b', 'b'])).toEqual([
+			item('b', 2),
+			item('c'),
+			item('b', 3),
+			item('b'),
+		]);
+		expect(replaced(['b'], true)).toEqual([item('b')]);
 	});
 });
 
@@ -96,6 +123,30 @@ describe('applyPropagation — add', () => {
 		);
 		expect(out.changed).toBe(false);
 	});
+});
+
+describe('applyPropagation — linear in the value and the stored list (RDA-862)', () => {
+	const items = (n: number, from = 0) =>
+		Array.from({ length: n }, (_, i) => ({ id: i + 1, value: from + i }));
+	const links = (n: number, from = 1) =>
+		Array.from({ length: n }, (_, i) => ({ section_tipo: 'test2', section_id: from + i }));
+	const legs: [string, (n: number) => unknown[], (n: number) => unknown[], boolean][] = [
+		['literals', (n) => items(n), (n) => propagatedItems(items(n, n)), false],
+		['links', (n) => links(n), (n) => links(n, n + 1), true],
+	];
+	for (const [kind, stored, value, withRelations] of legs) {
+		for (const action of ['add', 'delete', 'replace'] as const) {
+			test(`${action}: ${kind}, no value in common`, () => {
+				assertLinear(
+					`${action} ${kind}`,
+					(n) => ({ stored: stored(n), value: value(n) }),
+					(input) => applyPropagation(input.stored, action, input.value, withRelations),
+					250,
+					16000,
+				);
+			}, 60000);
+		}
+	}
 });
 
 describe('tool_propagate_component_data module', () => {

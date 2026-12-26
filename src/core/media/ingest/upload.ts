@@ -344,7 +344,7 @@ export function stagedTmpName(fileName: string): string {
 	const base = fileName.split('/').pop() ?? fileName;
 	const cleaned = base.replace(/[^A-Za-z0-9_.-]/g, '_');
 	if (cleaned === '') return 'upload.bin';
-	// A leading dot would make the staged file invisible to listStagedFiles (it
+	// A leading dot would make the staged file invisible to listStagedFilesAsync (it
 	// skips dotfiles) and could collide with the `.up_<id>` artifact dirs.
 	return cleaned.startsWith('.') ? `_${cleaned}` : cleaned;
 }
@@ -644,23 +644,45 @@ export async function receiveUpload(
 	if (REFERENCE_IMAGE_KEY_DIRS.has(parsed.keyDir)) {
 		await sweepReferenceImagesAsync(userId, mediaRoot);
 	}
-	await prepareStagingLedger(userId, stagingIntakeOf(parsed, upDir), mediaRoot);
-	let quotaError: DedaloError | null = null;
-	try {
-		admitStagingIntake(userId, stagingIntakeOf(parsed, upDir), mediaRoot);
-	} catch (error) {
-		if (!(error instanceof DedaloError) || error.code !== 'media.upload_rejected') throw error;
-		quotaError = error;
-	}
-	if (quotaError !== null) {
-		const freed = await sweepReferenceImagesAsync(userId, mediaRoot, Date.now(), true);
-		if (freed === 0) throw quotaError;
-		await prepareStagingLedger(userId, stagingIntakeOf(parsed, upDir), mediaRoot);
-		admitStagingIntake(userId, stagingIntakeOf(parsed, upDir), mediaRoot);
-	}
+	await admitStagedIntake(parsed, upDir, userId, mediaRoot);
 	// A receipt refused below (a sniff, the transfer cap) leaves the admitted intake
 	// counted: an over-count, which never refuses (staging_quota.ts).
 	return receiveAdmitted(parsed, { dir, upDir, uploadId }, maxSizeBytes);
+}
+
+/**
+ * The staging ceilings, judged with the user's expired by-reference pictures out of the way:
+ * they are swept only when the first judgement refuses (SEC7-034), and then the ceilings are
+ * ALWAYS judged again — the parts of one upload arrive together, one of them sweeps, and what
+ * it freed is freed for all (RDA-1619).
+ */
+async function admitStagedIntake(
+	parsed: ParsedUpload,
+	upDir: string,
+	userId: number,
+	mediaRoot?: string,
+): Promise<void> {
+	const refusal = async (): Promise<DedaloError | null> => {
+		await prepareStagingLedger(userId, stagingIntakeOf(parsed, upDir), mediaRoot);
+		return stagingRefusal(() =>
+			admitStagingIntake(userId, stagingIntakeOf(parsed, upDir), mediaRoot),
+		);
+	};
+	if ((await refusal()) === null) return;
+	await sweepReferenceImagesAsync(userId, mediaRoot, Date.now(), true);
+	const again = await refusal();
+	if (again !== null) throw again;
+}
+
+/** The ceiling's refusal of `admit`, or null when it was admitted; any other error is thrown. */
+function stagingRefusal(admit: () => void): DedaloError | null {
+	try {
+		admit();
+		return null;
+	} catch (error) {
+		if (error instanceof DedaloError && error.code === 'media.upload_rejected') return error;
+		throw error;
+	}
 }
 
 /** Where this request's part lives inside its transfer dir. */

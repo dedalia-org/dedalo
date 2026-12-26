@@ -7,11 +7,13 @@
  *     NO_LOGIN_ACTIONS / CSRF_EXEMPT_ACTIONS) and returns data = the payload.
  */
 
-import { afterAll, describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, spyOn, test } from 'bun:test';
+import * as fs from 'node:fs';
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildSystemInfo } from '../../src/core/api/handlers/system_info.ts';
+import { widget as systemInfoWidget } from '../../src/core/area_maintenance/widgets/system_info.ts';
 import { createSession, getSession } from '../../src/core/security/session_store.ts';
 import { handleRequest } from '../../src/server.ts';
 
@@ -44,7 +46,9 @@ describe('dd_utils_api.get_system_info (R0)', () => {
 		expect(typeof info.sys_get_temp_dir).toBe('string');
 		expect(typeof info.upload_tmp_dir).toBe('string');
 		expect(typeof info.upload_tmp_perms).toBe('number');
-		expect(typeof info.session_cache_expire).toBe('number');
+		// The staging sweep's own rule, not a configured number (WC-2026-12-24-retired-config-wire-fields).
+		expect(info.upload_abandoned_hours).toBe(24);
+		expect('session_cache_expire' in info).toBe(false);
 		expect(typeof info.pdf_ocr_engine).toBe('boolean');
 		expect(Array.isArray(info.pdf_ocr_langs)).toBe(true);
 	});
@@ -65,6 +69,37 @@ describe('dd_utils_api.get_system_info (R0)', () => {
 		const res = await handleRequest(apiRequest(RQO), context);
 		// No session → the auth gate rejects before the handler runs.
 		expect(res.status).not.toBe(200);
+	});
+});
+
+describe('the System info panel of Maintenance: hard links of the media folders', () => {
+	/** The panel's rows about hard links. */
+	const linkRows = async () => {
+		const response = await systemInfoWidget.getValue?.(
+			{},
+			{ userId: -1, isGlobalAdmin: true, isDeveloper: true },
+		);
+		const data = response?.data as {
+			requeriments_list: { name: string; value: unknown; info: string }[];
+		};
+		return data.requeriments_list.filter((row) => row.name.includes('hard links'));
+	};
+
+	test('a folder without them is a failed row with its reason; with them, a passed one', async () => {
+		const good = await linkRows();
+		expect(good[0]).toMatchObject({ value: true });
+		expect(good[0]?.info).toContain('processes');
+		const link = spyOn(fs, 'linkSync').mockImplementation(() => {
+			throw Object.assign(new Error('ENOTSUP: injected'), { code: 'ENOTSUP' });
+		});
+		try {
+			const bad = await linkRows();
+			expect(bad[0]?.value).toBe(false);
+			expect(bad[0]?.info).toContain('no hard links');
+			expect(bad[0]?.info).toContain('To correct it');
+		} finally {
+			link.mockRestore();
+		}
 	});
 });
 

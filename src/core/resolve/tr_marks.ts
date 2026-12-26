@@ -145,13 +145,18 @@ const NON_TC_DELETE_SHAPES: readonly MarkShape[] = [
 
 /**
  * PHP TR::deleteMarks (every family, its defaults; `keepTimecodes` = PHP
- * deleteTC=false, the subtitles build): the text without its Dédalo bracket
+ * deleteTC=false, the subtitles build; `keepPages` = the RAG chunker reads the page
+ * tags as provenance): the text without its Dédalo bracket
  * marks — what a plain-text face of a transcript shows. One pass per family,
  * timecodes first, in PHP's order.
  */
-export function deleteMarks(text: string, options: { keepTimecodes?: boolean } = {}): string {
+export function deleteMarks(
+	text: string,
+	options: { keepTimecodes?: boolean; keepPages?: boolean } = {},
+): string {
 	let clean = options.keepTimecodes === true ? text : text.replace(TC_MARK, '');
 	for (const shape of NON_TC_DELETE_SHAPES) {
+		if (shape === PAGE_SHAPE && options.keepPages === true) continue;
 		clean = stripMarks(clean, shape);
 	}
 	return clean;

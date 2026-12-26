@@ -50,7 +50,7 @@ const SESSION_TTL_SECONDS = readNumber('SESSION_TTL_SECONDS'); // 12h
  * Absolute session lifetime (L3): a session is rejected once it is older than
  * this since CREATION, regardless of activity — an idle-only TTL let a session
  * used at least once per window live forever, so a stolen token never aged out.
- * Default 30 days; set 0 to disable the absolute cap (idle-only).
+ * Default 43200 s (12 h); set 0 to disable the absolute cap (idle-only).
  */
 const SESSION_ABSOLUTE_TTL_SECONDS = readNumber('SESSION_ABSOLUTE_TTL_SECONDS');
 export const LOGIN_MAX_ATTEMPTS = readNumber('LOGIN_MAX_ATTEMPTS');
@@ -165,8 +165,9 @@ export interface Session {
 	/**
 	 * Seconds this session has left, as of the request that resolved it: the LOWER
 	 * of the idle window (which this very request just refreshed) and what remains
-	 * of the absolute cap. Dispatch ships it to the client as `session_expires_in`
-	 * so the UI can warn BEFORE the next click fails — see SESSION_WARNING_SECONDS.
+	 * of the absolute cap. A server-side fact: no response carries it (WC-051). The client
+	 * gets the limits and `absoluteExpiresIn` with the page (resolve/environment.ts) and
+	 * keeps its own timer, so it can warn BEFORE the next click fails.
 	 *
 	 * Undefined for synthetic harness sessions, which have no row to age.
 	 */
@@ -954,7 +955,9 @@ export function throttleIdentity(identity: string): string {
 }
 
 /**
- * Throttle key: namespace|bounded-identity|bounded-source (PHP SEC-019 shape).
+ * Throttle key: `namespace|pair|<bounded identity>|<bounded source>` (PHP SEC-019 shape plus
+ * the SEC7-067 dimension tag), each part escaped (`\\` and `|` take a backslash). The other
+ * two dimensions are `namespace|acct|<identity>` and `namespace|src|<source>`.
  *
  * BOTH axes go through `throttleIdentity`, not only the username. The `ip`
  * argument is NOT a validated address: with `TRUSTED_PROXY_HOPS >= 2` (a
@@ -1024,23 +1027,70 @@ export function sourceThrottleKey(namespace: string, ip: string): string | null 
 }
 
 /**
- * True when this key is currently locked out (sliding window). `maxAttempts`
- * defaults to the per-IP threshold; the account-global caller passes the higher
- * LOGIN_ACCOUNT_MAX_ATTEMPTS.
+ * True when this key is currently locked out. `maxAttempts` defaults to the per-IP
+ * threshold; the account-global caller passes the higher LOGIN_ACCOUNT_MAX_ATTEMPTS.
+ *
+ * A LOCK BEGINS at the attempt that is the `maxAttempts`-th inside ONE window
+ * (LOGIN_ATTEMPT_WINDOW) and runs LOGIN_LOCKOUT_SECONDS from it, whichever of the two is
+ * longer (SEC7-069). Failures no single window holds enough of never lock (RDA-137): the
+ * count used to run over window + lockout, so mistypes spread over a day locked a shared
+ * address when the lockout was a day.
  */
 export function isThrottled(attemptKey: string, maxAttempts: number = LOGIN_MAX_ATTEMPTS): boolean {
-	// SEC7-069: evaluate over the full retained WINDOW + LOCKOUT horizon so a
-	// lockout holds for the entire LOGIN_LOCKOUT_SECONDS even when LOCKOUT > WINDOW.
 	const now = nowSeconds();
-	const horizonStart = now - (LOGIN_ATTEMPT_WINDOW_SECONDS + LOGIN_LOCKOUT_SECONDS);
+	// For each retained attempt, the one `maxAttempts - 1` places before it: the group they
+	// close fits in a window, and the lock it began has not run out.
 	const row = database
 		.query(
-			'SELECT COUNT(*) AS attempts, MAX(attempted_at) AS latest FROM login_attempts WHERE attempt_key = ? AND attempted_at > ?',
+			`SELECT 1 AS locked FROM (
+			   SELECT attempted_at AS last,
+			          LAG(attempted_at, ?) OVER (ORDER BY attempted_at, rowid) AS first
+			     FROM login_attempts WHERE attempt_key = ? AND attempted_at > ?
+			 ) WHERE first > last - ? AND last + ? > ? LIMIT 1`,
 		)
-		.get(attemptKey, horizonStart) as { attempts: number; latest: number | null };
-	return (
-		row.attempts >= maxAttempts && row.latest !== null && row.latest + LOGIN_LOCKOUT_SECONDS > now
-	);
+		.get(
+			Math.max(maxAttempts, 1) - 1,
+			attemptKey,
+			now - (LOGIN_ATTEMPT_WINDOW_SECONDS + LOGIN_LOCKOUT_SECONDS),
+			LOGIN_ATTEMPT_WINDOW_SECONDS,
+			LOGIN_LOCKOUT_SECONDS,
+			now,
+		) as { locked: number } | null;
+	return row !== null;
+}
+
+/** The row that remembers a lock was told (claimLockNotices): no throttle bucket. */
+const lockNoticeKey = (attemptKey: string): string => `lock_told|${attemptKey}`;
+
+/**
+ * THE FIRST REFUSAL OF A LOCK (RDA-138). Of the refused `buckets`, the dimensions locked now
+ * whose lock nobody was told about yet — and they are marked told, in the same synchronous
+ * step. So a caller writes ONE audit row per bucket and lock, not one per refused request
+ * (SEC7-066). A locked bucket takes no new attempt, so its newest attempt names the lock; the
+ * mark is a row of the same table, pruned with it.
+ */
+export function claimLockNotices<Name extends string>(
+	buckets: readonly { name: Name; key: string | null; max: number }[],
+): Name[] {
+	return buckets
+		.filter((bucket) => bucket.key !== null && isThrottled(bucket.key, bucket.max))
+		.filter((bucket) => claimLockNotice(bucket.key as string))
+		.map((bucket) => bucket.name);
+}
+
+/** Mark the lock of one bucket told; false when it was already. */
+function claimLockNotice(attemptKey: string): boolean {
+	const noticeKey = lockNoticeKey(attemptKey);
+	const told = database
+		.query(
+			`SELECT 1 AS told FROM login_attempts WHERE attempt_key = ?
+			   AND attempted_at >= (SELECT MAX(attempted_at) FROM login_attempts WHERE attempt_key = ?)`,
+		)
+		.get(noticeKey, attemptKey);
+	if (told !== null) return false;
+	clearAttempts(noticeKey);
+	recordFailedAttempt(noticeKey);
+	return true;
 }
 
 export function recordFailedAttempt(attemptKey: string): void {
@@ -1164,25 +1214,33 @@ export interface PasswordResetEntry {
 	attempts: number;
 }
 
-/** Persist a pending reset (replacing any prior entry for the same reset_id). */
+/**
+ * Persist a pending reset (replacing any prior entry for the same reset_id) — only while the
+ * revocation epoch is still `epoch`, the one the caller read BEFORE it read the account
+ * (RDA-169, the twin of createSessionAtEpoch: one statement). False = a revocation ran since:
+ * nothing is stored, and the address the caller read may be the one just taken away.
+ */
 export function storePasswordReset(
 	resetId: string,
 	userId: number,
 	codeHash: string,
 	ttlSeconds: number,
-): void {
-	database
+	epoch: number = currentRevocationEpoch(),
+): boolean {
+	const stored = database
 		.query(
 			`INSERT OR REPLACE INTO password_resets (reset_key, user_id, code_hash, expires, attempts)
-			 VALUES (?, ?, ?, ?, 0)`,
+			 SELECT ?, ?, ?, ?, 0 WHERE (SELECT epoch FROM revocation_epoch WHERE id = 1) = ?`,
 		)
-		.run(sha256Hex(resetId), userId, codeHash, nowSeconds() + ttlSeconds);
+		.run(sha256Hex(resetId), userId, codeHash, nowSeconds() + ttlSeconds, epoch);
 	// Opportunistic GC (same pattern as recordFailedAttempt): expired entries can
 	// never verify again, so drop them here rather than with a background timer.
 	database.query('DELETE FROM password_resets WHERE expires < ?').run(nowSeconds());
+	return stored.changes === 1;
 }
 
-export function loadPasswordReset(resetId: string): PasswordResetEntry | null {
+/** A pending reset as stored, without counting an attempt: for the gates only (`__test`). */
+function loadPasswordReset(resetId: string): PasswordResetEntry | null {
 	const row = database
 		.query('SELECT user_id, code_hash, expires, attempts FROM password_resets WHERE reset_key = ?')
 		.get(sha256Hex(resetId)) as {
@@ -1358,3 +1416,6 @@ export function pruneExpiredSessionsDetail(): { pruned: number; mediaKeys: strin
 	const { removed, mediaKeys } = endSessionRows(rows);
 	return { pruned: removed, mediaKeys };
 }
+
+/** For the gates only. */
+export const __test = { loadPasswordReset };
