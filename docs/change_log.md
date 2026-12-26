@@ -4091,6 +4091,14 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **The publication no longer names unpublished people through an unpublished record.**
+
+    When a linked record and the person it names were both marked as not publishable, the person's name
+    was still published. For example, a bibliographic reference showed the author of an unpublished
+    publication. Those names are now left out. Elements that publish such names must be published again.
+
+    Wire contract: `WC-2026-12-26-diffusion-unpublished-owner-names-nobody`.
+
 - **Joining the values of one source no longer adds separators for the others.**
 
     In a column with several sources, a `parser_helper::merge` step with an `id` works on one of them, but
@@ -7536,7 +7544,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 248 entries"
+??? note "Wire contract — 249 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -7786,6 +7794,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-25-diffusion-locator-own-order`
     - `WC-2026-12-25-diffusion-map-pairs-by-record`
     - `WC-2026-12-25-unique-hidden-duplicate`
+    - `WC-2026-12-26-diffusion-unpublished-owner-names-nobody`
 
 ## 7.0.0-beta.10 — 2026-12-08
 

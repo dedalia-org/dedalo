@@ -6,12 +6,12 @@
 	"root": "src + tools/*/server",
 	"summary": {
 		"files": 1575,
-		"functions": 31336,
-		"functionsOverCap": 1228,
+		"functions": 31337,
+		"functionsOverCap": 1227,
 		"filesOverCap": 401,
 		"functionsOverLength": 191,
 		"filesOverLength": 105,
-		"complexityExcess": 6785,
+		"complexityExcess": 6784,
 		"lengthExcess": 12619
 	},
 	"ledger": [
@@ -710,6 +710,14 @@
 			"complexityExcess": 6785,
 			"lengthExcess": 12619,
 			"reason": "resolveHop (src/diffusion/resolve/resolver.ts, complexity 69, 321 lines) split into one function per step of a relation hop; resolveHopLocator, publishesTarget and stampChainGroups are its pieces still over the cap, and the diffusion parser, compile and term functions added since the last freeze fit the debt it vacated"
+		},
+		{
+			"generated": "2026-12-26",
+			"functionsOverCap": 1227,
+			"filesOverCap": 401,
+			"functionsOverLength": 191,
+			"complexityExcess": 6784,
+			"lengthExcess": 12619
 		}
 	],
 	"files": {
@@ -1224,7 +1232,7 @@
 	},
 	"debt": {
 		"complexity": {
-			"1": 280,
+			"1": 279,
 			"2": 213,
 			"3": 148,
 			"4": 107,

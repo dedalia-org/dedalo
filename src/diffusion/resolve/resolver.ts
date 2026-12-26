@@ -3256,7 +3256,7 @@ function queueHopTarget(run: HopRun, target: HopTarget): void {
 
 /** Does the column publish this locator, given both records' publication state? */
 function publishesTarget(run: HopRun, target: HopTarget): boolean {
-	const { hop, children } = run;
+	const { hop } = run;
 	const policy = run.prepared.field.policy;
 	// FIELD-LEVEL is_publishable OVERRIDE (v6 is_publicable). v6 reads it as
 	// `isset($args->is_publicable) ? (bool)$args->is_publicable : get_is_publicable($locator)`
@@ -3268,15 +3268,23 @@ function publishesTarget(run: HopRun, target: HopTarget): boolean {
 	// An unpublishable parent leaves TRUE locators untouched (:266-270).
 	if (target.isPublishable) return run.isPublishable;
 
-	// Value skip for unpublishable locators (chain_processor :282-314):
-	// structural hops keep theirs; a value-source select/portal read
-	// THROUGH to deeper ddos (or add_parents) keeps them too.
-	// The value-source exemption does NOT apply to columns migrated from
-	// diffusion_sql::resolve_value: v6 filters there unconditionally.
 	const filterUnpublishable = policy.filterUnpublishable === true;
 	if (keepsUnpublishable(hop.model, filterUnpublishable)) return true;
-	const readsThrough = children.length > 0 || hop.addParents === true;
-	return !filterUnpublishable && readsThrough && VALUE_SOURCE_MODELS.has(hop.model);
+	return !filterUnpublishable && readsThroughUnpublished(run);
+}
+
+/**
+ * Is an unpublishable target of this hop read THROUGH to its children
+ * (chain_processor :282-314)? Only a value-source select/portal with deeper ddos
+ * (or add_parents), and only from a PUBLISHABLE parent: a published book names its
+ * unpublished author, an unpublished one names nobody
+ * (WC-2026-12-26-diffusion-unpublished-owner-names-nobody).
+ * A column declaring filter_unpublishable (migrated from diffusion_sql::resolve_value,
+ * which filters unconditionally) never reads through.
+ */
+function readsThroughUnpublished(run: HopRun): boolean {
+	if (!run.isPublishable || !VALUE_SOURCE_MODELS.has(run.hop.model)) return false;
+	return run.children.length > 0 || run.hop.addParents === true;
 }
 
 /**

@@ -24,6 +24,8 @@
  * RELATIVES, TERMS AND LINKS (2026-12-24) — the run-level wiring of three rules:
  * - `filter_unpublishable` drops an unpublished parent
  *   (WC-2026-12-24-diffusion-filter-unpublishable-relatives);
+ * - a linked record that is not published names nobody, published or not
+ *   (WC-2026-12-26-diffusion-unpublished-owner-names-nobody);
  * - a chain node whose term is a LINK publishes the linked record's term and
  *   answers `parent_section_tipo` for its section, each part in its own language
  *   (WC-2026-12-24-diffusion-term-parts; the pure rules: diffusion_term_record);
@@ -105,6 +107,10 @@ const HOST_CODE = 'zzdhp93'; // held without language
 const PORTAL_G = 'zzdhp103'; // HOST → HOST, two groups of terms
 const PORTAL_TWO = 'zzdhp104'; // HOST → a HOST record and an N record
 const U_CODE = 'zzdhp106'; // held by U/22 and U/23, not by U/21
+const SECTION_P = 'zzdhp209'; // a publication, published or not, that names N records
+const P_PUBLICATION = 'zzdhp210';
+const PORTAL_PN = 'zzdhp211'; // P → N
+const PORTAL_P = 'zzdhp212'; // HOST → P
 const RELATED_FIELDS = [
 	{ tipo: HOST_CODE, section_tipo: HOST, parent: RELATED },
 	{ tipo: HOST_TEXT, section_tipo: HOST, parent: RELATED },
@@ -337,6 +343,10 @@ const SITUATION = situation({
 			model: 'section_map',
 			properties: { thesaurus: { term: [N_CODE, N_NAME] } },
 		},
+		{ tipo: PORTAL_P, parent: HOST, model: 'component_portal', order_number: 15 },
+		{ tipo: SECTION_P, parent: 'test1', model: 'section', term: { 'lg-spa': 'zzdhp P' } },
+		{ tipo: P_PUBLICATION, parent: SECTION_P, model: 'component_publication' },
+		{ tipo: PORTAL_PN, parent: SECTION_P, model: 'component_portal' },
 		{ tipo: SECTION_C, parent: 'test1', model: 'section', term: { 'lg-spa': 'zzdhp C' } },
 		{ tipo: C_TERM, parent: SECTION_C, model: 'component_autocomplete_hi' },
 		{ tipo: C_PARENT, parent: SECTION_C, model: 'component_relation_parent' },
@@ -586,6 +596,20 @@ const SITUATION = situation({
 			ddo_map: [{ tipo: PORTAL_TWO, section_tipo: 'self', parent: 'self' }],
 			parser: [{ fn: 'parser_locator::get_locator' }],
 			output_format: 'json',
+		}),
+		...[
+			['zzdhp213', 'names', {}],
+			['zzdhp214', 'names_unchecked', { is_publishable: true }],
+		].map(([tipo, name, properties], index) => {
+			const node = processField(tipo as string, name as string, 34 + index, PORTAL_P, {
+				ddo_map: [
+					{ tipo: PORTAL_P, section_tipo: 'self', parent: 'self' },
+					{ tipo: PORTAL_PN, section_tipo: SECTION_P, parent: PORTAL_P },
+					{ tipo: N_CODE, section_tipo: SECTION_N, parent: PORTAL_PN },
+				],
+				parser: JOIN,
+			});
+			return { ...node, properties: { ...node.properties, ...(properties as object) } };
 		}),
 		...['decoded', 'stored'].map((entities, index) =>
 			processField(`zzdhp${96 + index}`, `entities_${entities}`, 24 + index, HOST_AREA, {
@@ -840,6 +864,7 @@ const SITUATION = situation({
 				relation: {
 					[PARENTS]: [1, 2].map((id) => locator(SECTION_N, id, PARENTS, { id, type: 'dd47' })),
 					[PORTAL_C]: [locator(SECTION_C, 1, PORTAL_C, { id: 1 })],
+					[PORTAL_P]: [1, 2].map((id) => locator(SECTION_P, id, PORTAL_P, { id })),
 					[PORTAL_TWO]: [
 						locator(SECTION_N, 1, PORTAL_TWO, { id: 2 }), // stored against the tipo order
 						locator(HOST, 2, PORTAL_TWO, { id: 1 }),
@@ -976,6 +1001,19 @@ const SITUATION = situation({
 				},
 			},
 		})),
+		// P/1 is published, P/2 is not; both name N/1 (published) and N/2 (not).
+		...[1, 2].map((id) => ({
+			section_tipo: SECTION_P,
+			section_id: id,
+			columns: {
+				relation: {
+					[P_PUBLICATION]: [locator('dd64', id, P_PUBLICATION, { id: 1 })],
+					[PORTAL_PN]: [1, 2].map((target) =>
+						locator(SECTION_N, target, PORTAL_PN, { id: target }),
+					),
+				},
+			},
+		})),
 		// C/1 under C/2: their terms are links, to N/1 and to S/1 (which has no term).
 		{
 			section_tipo: SECTION_C,
@@ -1109,6 +1147,13 @@ describe.if(DB_READY)('ddo hop keys: empty_value + main-scoped dataframe (T2-DIF
 	test('filter_unpublishable drops an unpublished parent; without it both publish', () => {
 		expect(outcome.columns.relatives).toBe('Arse1 | Saguntum1 | Arse2 | Saguntum2');
 		expect(outcome.columns.relatives_published).toBe('Arse1 | Saguntum1');
+	});
+
+	test('an unpublished record names nobody; a published one names its unpublished people', () => {
+		// RED before WC-2026-12-26-diffusion-unpublished-owner-names-nobody: `01 | 02 | 02`.
+		expect(outcome.columns.names).toBe('01 | 02');
+		// `is_publishable: true` skips every check, on both steps.
+		expect(outcome.columns.names_unchecked).toBe('01 | 02 | 01 | 02');
 	});
 
 	test('an index hop keeps its references whatever the column declares', () => {

@@ -451,6 +451,8 @@ translated to. By default the main language is published there.
 
 The field policy `filter_unpublishable` leaves out linked records that are not published, parents
 and children included. References read through a relation index are always kept.
+Without it, a published record still names the unpublished records it links to, such as the authors
+of a book. A linked record that is itself not published never names anyone.
 
 Every fn ships with the engine (the ontology stays pure data — a deliberate
 security line); the registries are the single place to touch.
