@@ -36,7 +36,7 @@ class web_data {
 
 	/**
 	* Order of a request that gives none. `section_id` exists in every published
-	* table; `id` only in the tables a v6 publication created.
+	* table; `id` only in the tables a v6 publication created. See default_order.
 	*/
 	const DEFAULT_ORDER = '`section_id` ASC';
 
@@ -232,6 +232,11 @@ class web_data {
 		$port		= !empty($port) ? $port : MYSQL_DEDALO_DB_PORT_CONN;
 		$socket		= !empty($socket) ? $socket : MYSQL_DEDALO_SOCKET_CONN;
 
+		// a ';' in the name would add parts to the dsn (another host)
+			if (preg_match('/[;\x00-\x1F\x7F]/', (string)$database)!==0) {
+				throw new PDOException('Illegal database name');
+			}
+
 		// dsn
 			$ar_dsn = [];
 			// dbname
@@ -343,8 +348,8 @@ class web_data {
 				// `API_ALLOWED_DATABASES` (array or CSV). Entries in
 				// `API_WEB_USER_CODE_MULTIPLE` count as well (legacy multi-db
 				// deployments).
-				if (preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', (string)$value) !== 1) {
-					debug_log(__METHOD__." SEC-057: test $name not passed! ".to_string($value), logger::ERROR);
+				if (!is_string($value) || preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $value) !== 1) {
+					debug_log(__METHOD__." SEC-057: test $name not passed! ".json_encode($value), logger::ERROR);
 					return false;
 				}
 				$allowed_dbs = [];
@@ -1416,6 +1421,18 @@ class web_data {
 
 					foreach ($request_options as $key => $value) {if (property_exists($sql_options, $key)) $sql_options->$key = $value;}
 
+			// db_name check. The first one: the checks below may read the columns of a table of that database
+				if(!empty($sql_options->db_name)) {
+					if (!self::check_safe_value('db_name', $sql_options->db_name)) {
+						$response->result = false;
+						$response->msg    = "Error on sql request. Illegal db_name (1)";
+						if(SHOW_DEBUG===true) {
+							$response->msg   .= " : $sql_options->db_name";
+						}
+						return $response;
+					}
+				}
+
 			// ar_fields verify json encoded array (14-10-2021)
 				if (is_string($sql_options->ar_fields) && strpos($sql_options->ar_fields, '[')===0) {
 					// try to decode json formatted array
@@ -1453,6 +1470,7 @@ class web_data {
 				}
 
 			// sql_fullselect check
+				$fullselect_lacks_id = false; // of the last table: the one that WHERE belongs to
 				if (!empty($sql_options->sql_fullselect)) {
 					if (!self::check_safe_value('sql_fullselect', $sql_options->sql_fullselect)) {
 						$response->result = false;
@@ -1463,7 +1481,6 @@ class web_data {
 						return $response;
 					}
 					// use the rebuilt select, never the client text
-					$fullselect_lacks_id = false; // of the last table: the one that WHERE belongs to
 					$sql_options->sql_fullselect = self::sanitize_sql_fullselect(
 						$sql_options->sql_fullselect,
 						function(string $table) use($sql_options, &$fullselect_lacks_id) : bool {
@@ -1563,131 +1580,19 @@ class web_data {
 					}
 				}
 
-			// db_name check
-				if(!empty($sql_options->db_name)) {
-					if (!self::check_safe_value('db_name', $sql_options->db_name)) {
-						$response->result = false;
-						$response->msg    = "Error on sql request. Illegal db_name (1)";
-						if(SHOW_DEBUG===true) {
-							$response->msg   .= " : $sql_options->db_name";
-						}
-						return $response;
-					}
-				}
-
 
 			// debug
 				// dump($sql_options, ' sql_options ++ '.to_string());
 				// dump(json_encode($sql_options, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT), ' sql_options->resolve_portal ++ '.to_string());
 
-			// section_id filter
-				if ($sql_options->section_id!==false && !empty($sql_options->section_id)) {
-
-					// parse as array always
-						$ar_section_id = explode(',', $sql_options->section_id);
-						$ar_sentences  = array_map(function($current_section_id){
-							return 'section_id=' . (int)$current_section_id;
-						}, $ar_section_id);
-						$current_sql_filter = '(' . implode(' OR ', $ar_sentences) .')';
-
-					// add sql_filter if not empty
-						if (!empty($sql_options->sql_filter)) {
-							$current_sql_filter .= ' AND ' . $sql_options->sql_filter;
-						}
-
-					$sql_options->sql_filter = $current_sql_filter;
-				}
-
-			// fields. Convert text ar_fields to array
-				if (!is_array($sql_options->ar_fields)) {
-					// same split as check_safe_value (outside parentheses and quotes)
-					$sql_options->ar_fields = web_data::split_sql_list( (string)$sql_options->ar_fields );
-				}
-
-			// `id` on tables without that column (v7). Tables are looked up only when the request names it
-				$names_id = self::names_id_column([
-					...array_map('strval', $sql_options->ar_fields),
-					(string)$sql_options->sql_filter,
-					(string)$sql_options->group,
-					(string)$sql_options->order
-				]);
-				$some_table_lacks_id = false;
-
 			// strQuery
-				$strQuery = '';
-
-			// info query
-				$strQuery .= '-- '  .__METHOD__;
-				// caller is client controlled: keep it inside the one line SQL comment
-				$strQuery .= ' -- caller: ' . web_data::sanitize_sql_comment($sql_options->caller);
-
-			// With prepare statement
-				// $stmt = mysqli_prepare($link, "INSERT INTO table VALUES ('PHP', ?, ?)");
-				// 	mysqli_stmt_bind_param($stmt, "iis", $integer, $code, $string);
-				// 	mysqli_stmt_execute($stmt);
-
-				if ($sql_options->sql_fullselect) {
-
-					# Full select like "SELECT id,section_id,titulo,mupreva830 FROM publicaciones UNION SELECT id,section_id,titulo,mupreva830 FROM publicaciones_externas"
-					$strQuery .= PHP_EOL . $sql_options->sql_fullselect;
-
-					# WHERE
-					$some_table_lacks_id = $fullselect_lacks_id;
-					$sql_filter = $fullselect_lacks_id
-						? self::id_to_section_id((string)$sql_options->sql_filter)
-						: $sql_options->sql_filter;
-					$strQuery .= PHP_EOL . self::build_sql_where($sql_options->lang, $sql_filter, $sql_options->ignore_tags);
-
-				}else{
-
-					$ar_tables = !is_array($sql_options->table) ? (array)explode(',', $sql_options->table) : (array)$sql_options->table;
-					$ar_tables = array_map('trim', $ar_tables);
-
-					$end_table = end($ar_tables);
-					foreach ($ar_tables as $table) {
-
-						$lacks_id = $names_id && self::table_lacks_id($table, $sql_options->db_name);
-						$some_table_lacks_id = $some_table_lacks_id || $lacks_id;
-
-						# SELECT
-						$strQuery .= PHP_EOL . self::build_sql_select($sql_options->ar_fields, $lacks_id);
-
-						# FROM
-						$strQuery .= PHP_EOL . self::build_sql_from($table);
-
-						# WHERE
-						$sql_filter = $lacks_id
-							? self::id_to_section_id((string)$sql_options->sql_filter)
-							: $sql_options->sql_filter;
-						$strQuery .= PHP_EOL . self::build_sql_where($sql_options->lang, $sql_filter, $sql_options->ignore_tags);
-
-						# GROUP
-						if(!empty($sql_options->group)) {
-							$sql_group = self::build_sql_group($sql_options->group);
-							$strQuery .= PHP_EOL . ($lacks_id ? self::id_to_section_id($sql_group) : $sql_group);
-						}
-
-						# UNION
-						if ($table!==$end_table) {
-						$strQuery .= PHP_EOL . 'UNION ALL ';
-						}
+				$strQuery = self::build_rows_query(
+					$sql_options,
+					$fullselect_lacks_id,
+					function(string $table) use($sql_options) : bool {
+						return self::table_lacks_id($table, $sql_options->db_name);
 					}
-				}
-
-				// order
-					if(!empty($sql_options->order)) {
-						$sql_order = self::build_sql_order($sql_options->order);
-						// a selected `id` is a result column: ORDER BY finds it by its name
-						if ($some_table_lacks_id && !self::selects_id_column($strQuery)) {
-							$sql_order = self::id_to_section_id($sql_order);
-						}
-						$strQuery .= PHP_EOL . $sql_order;
-					}
-
-				// limit
-					if(!empty($sql_options->limit)) {
-						$strQuery .= PHP_EOL . self::build_sql_limit($sql_options->limit, $sql_options->offset);
-					}
+				);
 
 			// set final strQuery
 				// $sql_options->strQuery = $strQuery;
@@ -2428,17 +2333,168 @@ class web_data {
 
 
 		/**
-		* SELECTS_ID_COLUMN
+		* BUILD_ROWS_QUERY
+		* Whole SQL of a get_rows_data request. Needs no connection
+		* @param object $sql_options
+		*	Checked options
+		* @param bool $fullselect_lacks_id
+		*	The last table of sql_fullselect has no `id` column
+		* @param callable $table_lacks_id
+		*	fn(string $table) : bool
+		* @return string $strQuery
+		*/
+		private static function build_rows_query(object $sql_options, bool $fullselect_lacks_id, callable $table_lacks_id) : string {
+
+			// section_id filter
+				if ($sql_options->section_id!==false && !empty($sql_options->section_id)) {
+
+					// parse as array always
+						$ar_section_id = explode(',', $sql_options->section_id);
+						$ar_sentences  = array_map(function($current_section_id){
+							return 'section_id=' . (int)$current_section_id;
+						}, $ar_section_id);
+						$current_sql_filter = '(' . implode(' OR ', $ar_sentences) .')';
+
+					// add sql_filter if not empty
+						if (!empty($sql_options->sql_filter)) {
+							$current_sql_filter .= ' AND ' . $sql_options->sql_filter;
+						}
+
+					$sql_options->sql_filter = $current_sql_filter;
+				}
+
+			// fields. Convert text ar_fields to array
+				if (!is_array($sql_options->ar_fields)) {
+					// same split as check_safe_value (outside parentheses and quotes)
+					$sql_options->ar_fields = web_data::split_sql_list( (string)$sql_options->ar_fields );
+				}
+
+			// `id` on tables without that column (v7). Tables are looked up only when the request names it
+				$names_id = self::names_id_column([
+					...array_map('strval', $sql_options->ar_fields),
+					(string)$sql_options->sql_filter,
+					(string)$sql_options->group,
+					(string)$sql_options->order
+				]);
+				$some_table_lacks_id = false;
+
+			// strQuery
+				$strQuery = '';
+
+			// info query
+				$strQuery .= '-- '  .'web_data::get_rows_data';
+				// caller is client controlled: keep it inside the one line SQL comment
+				$strQuery .= ' -- caller: ' . web_data::sanitize_sql_comment($sql_options->caller);
+
+			// With prepare statement
+				// $stmt = mysqli_prepare($link, "INSERT INTO table VALUES ('PHP', ?, ?)");
+				// 	mysqli_stmt_bind_param($stmt, "iis", $integer, $code, $string);
+				// 	mysqli_stmt_execute($stmt);
+
+				if ($sql_options->sql_fullselect) {
+
+					# Full select like "SELECT id,section_id,titulo,mupreva830 FROM publicaciones UNION SELECT id,section_id,titulo,mupreva830 FROM publicaciones_externas"
+					$strQuery .= PHP_EOL . $sql_options->sql_fullselect;
+
+					# WHERE
+					$some_table_lacks_id = $fullselect_lacks_id;
+					$sql_filter = $fullselect_lacks_id
+						? self::id_to_section_id((string)$sql_options->sql_filter)
+						: $sql_options->sql_filter;
+					$strQuery .= PHP_EOL . self::build_sql_where($sql_options->lang, $sql_filter, $sql_options->ignore_tags);
+
+				}else{
+
+					$ar_tables = !is_array($sql_options->table) ? (array)explode(',', $sql_options->table) : (array)$sql_options->table;
+					$ar_tables = array_map('trim', $ar_tables);
+
+					$end_table = end($ar_tables);
+					foreach ($ar_tables as $table) {
+
+						$lacks_id = $names_id && $table_lacks_id($table);
+						$some_table_lacks_id = $some_table_lacks_id || $lacks_id;
+
+						# SELECT
+						$strQuery .= PHP_EOL . self::build_sql_select($sql_options->ar_fields, $lacks_id);
+
+						# FROM
+						$strQuery .= PHP_EOL . self::build_sql_from($table);
+
+						# WHERE
+						$sql_filter = $lacks_id
+							? self::id_to_section_id((string)$sql_options->sql_filter)
+							: $sql_options->sql_filter;
+						$strQuery .= PHP_EOL . self::build_sql_where($sql_options->lang, $sql_filter, $sql_options->ignore_tags);
+
+						# GROUP
+						if(!empty($sql_options->group)) {
+							$sql_group = self::build_sql_group($sql_options->group);
+							$strQuery .= PHP_EOL . ($lacks_id ? self::id_to_section_id($sql_group) : $sql_group);
+						}
+
+						# UNION
+						if ($table!==$end_table) {
+						$strQuery .= PHP_EOL . 'UNION ALL ';
+						}
+					}
+				}
+
+				// order
+					if(!empty($sql_options->order)) {
+						$order = $sql_options->order===self::DEFAULT_ORDER
+							? self::default_order($strQuery)
+							: $sql_options->order;
+						$sql_order = $order!==null ? self::build_sql_order($order) : '';
+						// a selected `id` is a result column: ORDER BY finds it by its name
+						if ($some_table_lacks_id && !self::selects_column($strQuery, 'id')) {
+							$sql_order = self::id_to_section_id($sql_order);
+						}
+						$strQuery .= PHP_EOL . $sql_order;
+					}
+
+				// limit
+					if(!empty($sql_options->limit)) {
+						$strQuery .= PHP_EOL . self::build_sql_limit($sql_options->limit, $sql_options->offset);
+					}
+
+			return $strQuery;
+		}//end build_rows_query
+
+
+
+		/**
+		* DEFAULT_ORDER
+		* Order of a request that gives none. A UNION is only ordered by a column of its result
+		* @param string $strQuery
+		*	Query under construction (without ORDER BY)
+		* @return string|null
+		*/
+		private static function default_order(string $strQuery) : ?string {
+
+			$is_union = preg_match('/^UNION ALL $|^SELECT .* FROM `[^`]+`(?: AS `[^`]+`)? UNION /m', $strQuery)===1;
+			if (!$is_union || self::selects_column($strQuery, 'section_id')) {
+				return self::DEFAULT_ORDER;
+			}
+
+			return self::selects_column($strQuery, 'id') ? '`id` ASC' : null;
+		}//end default_order
+
+
+
+		/**
+		* SELECTS_COLUMN
 		* @param string $strQuery
 		*	Query under construction, one clause by line (without ORDER BY)
+		* @param string $name
 		* @return bool
-		*	True when the first select gives a result column named `id`
+		*	True when the first select gives a result column with that name.
+		*	`*` gives `section_id` (every published table has it), and may not give `id`
 		*/
-		private static function selects_id_column(string $strQuery) : bool {
+		private static function selects_column(string $strQuery, string $name) : bool {
 
 			return preg_match('/^SELECT (.*?)(?: FROM `[^`]+`.*)?$/m', $strQuery, $m)===1
-				&& preg_match('/(?:^|[ ,])`id`(?:,|$)/', $m[1])===1;
-		}//end selects_id_column
+				&& preg_match('/(?:^|[ ,])(?:`'.$name.'`'.($name==='section_id' ? '|\*' : '').')(?:,|$)/', $m[1])===1;
+		}//end selects_column
 
 
 
@@ -2460,9 +2516,12 @@ class web_data {
 				$ar_table	= web_data::sanitize_sql_table($table);
 				if ($ar_table!==null && count($ar_table)===1) {
 					try {
+						if (!empty($db_name) && !self::check_safe_value('db_name', $db_name)) {
+							throw new InvalidArgumentException('Illegal db_name');
+						}
 						$dbh = web_data::get_PDO_connection(null, null, null, !empty($db_name) ? (string)$db_name : null);
 						$ar_columns = $dbh->query('SHOW COLUMNS FROM `'.$ar_table[0].'`')->fetchAll(PDO::FETCH_COLUMN, 0);
-					} catch (PDOException $e) {
+					} catch (Throwable $e) {
 						error_log(__METHOD__ .' '. $e->getMessage());
 					}
 				}

@@ -4187,7 +4187,7 @@ Merged since the last release; these ship with the next one.
 
 - **The publication API v1 answers requests without an order on databases published by v7.**
 
-    A request that gave no `order` was sorted by the column `id`, which only the tables created by v6 have. On a database first published by v7 those requests failed, and a website could show no menu or pages. They are now sorted by `section_id`.
+    A request that gave no `order` was sorted by the column `id`, which only the tables created by v6 have. On a database first published by v7 those requests failed, and a website could show no menu or pages. They are now sorted by `section_id`. A request to several tables that returns `id` but not `section_id` is still sorted by `id`.
 
 - **Decommissioning a site builder instance works while the web server is stopped.**
 
@@ -7548,7 +7548,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 249 entries"
+??? note "Wire contract — 250 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -7799,6 +7799,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-25-diffusion-map-pairs-by-record`
     - `WC-2026-12-25-unique-hidden-duplicate`
     - `WC-2026-12-26-diffusion-unpublished-owner-names-nobody`
+    - `WC-2026-12-26-publication-api-v1-id-and-order`
 
 ## 7.0.0-beta.10 — 2026-12-08
 
