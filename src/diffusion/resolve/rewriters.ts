@@ -62,6 +62,10 @@ function termIdOfLink(link: ResolvedLink): string | null {
 }
 
 /** The chain links of an atom (non-chain atoms carry none). */
+/** Hops whose locators are found by searching who points here: no order of their own. */
+const isInverse = (model: string | undefined): boolean =>
+	model === 'relation_list' || model === 'component_relation_index';
+
 function linksOf(atom: MetaValueIR): ResolvedLink[] {
 	return atom.kind === 'chain' ? atom.links : [];
 }
@@ -99,7 +103,14 @@ function truncateByTermId(links: ResolvedLink[], endIds: string[]): ResolvedLink
 
 function filterBySectionTipo(links: ResolvedLink[], target: unknown): ResolvedLink[] {
 	const targetSet = new Set(Array.isArray(target) ? (target as string[]) : [String(target)]);
-	return links.filter((link) => targetSet.has(link.sectionTipo));
+	// A node named by a LINK counts as the section the link points to: every
+	// catalogue entry is a catalogue record, and the mints among them are the ones
+	// whose term is a mint (WC-2026-12-24-diffusion-term-parts).
+	return links.filter(
+		(link) =>
+			targetSet.has(link.sectionTipo) ||
+			link.termSections?.some((sectionTipo) => targetSet.has(sectionTipo)) === true,
+	);
 }
 
 function filterByTermId(links: ResolvedLink[], target: unknown): ResolvedLink[] {
@@ -242,7 +253,42 @@ export function nodeTermForLang(
 	return '';
 }
 
+/**
+ * `groups_separator`: one parents text per published group, joined — the rows of a
+ * `"level": "group"` ddo (WC-2026-12-24-diffusion-hop-levels). `parents` emits a term in
+ * every run language, so a language missing from a group means the group has no text.
+ */
 function parentsFn(env: RewriterEnv): ExtraStepFn {
+	const ofRecords = parentsOfRecordsFn(env);
+	return (values, options, ctx) => {
+		const separator = options.groups_separator;
+		if (typeof separator !== 'string') return ofRecords(values, options, ctx);
+		const byGroup = new Map<number, MetaValueIR[]>();
+		for (const atom of values) {
+			const key = atom.meta?.chainGroup ?? -1;
+			const group = byGroup.get(key);
+			if (group === undefined) byGroup.set(key, [atom]);
+			else group.push(atom);
+		}
+		const texts = new Map<string | null, string[]>();
+		for (const key of [...byGroup.keys()].sort((a, b) => a - b)) {
+			for (const atom of ofRecords(byGroup.get(key) as MetaValueIR[], options, ctx)) {
+				if (atom.kind !== 'scalar' || atom.value === null || atom.value === '') continue;
+				const own = texts.get(atom.lang);
+				if (own === undefined) texts.set(atom.lang, [String(atom.value)]);
+				else own.push(String(atom.value));
+			}
+		}
+		return [...texts].map(([lang, parts]) => ({
+			kind: 'scalar' as const,
+			value: parts.join(separator),
+			lang,
+			...(values[0]?.meta ? { meta: values[0].meta } : {}),
+		}));
+	};
+}
+
+function parentsOfRecordsFn(env: RewriterEnv): ExtraStepFn {
 	return (values, options, ctx) => {
 		void env;
 		if (values.length === 0) return [];
@@ -479,7 +525,10 @@ function getLocatorFn(): ExtraStepFn {
 		}
 
 		// v6 relation_list grouped inverse refs by source section — stable sort
-		// by the first locator's section_tipo (oracle :403-407).
+		// by the first locator's section_tipo (oracle :403-407). INVERSE references
+		// only: a stored list and the children of a term carry their own order
+		// (WC-2026-12-25-diffusion-locator-own-order).
+		if (!values.every((atom) => isInverse(linksOf(atom)[0]?.model))) return result;
 		result.sort((a, b) => {
 			const firstOf = (atom: MetaValueIR): string => {
 				const value = (atom as { value?: unknown }).value;

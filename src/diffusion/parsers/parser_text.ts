@@ -9,6 +9,7 @@
  * auto-completion merge), not the parser's job.
  */
 
+import { phpStripTags } from '../resolve/php_strip_tags.ts';
 import { stringifyValue } from './item_bridge.ts';
 import { merge, replace } from './parser_helper.ts';
 import { phpTrim } from './php_string.ts';
@@ -260,6 +261,26 @@ export const v5Html: ItemParserFn = (items) => {
 		});
 	}
 
+	return out.length > 0 ? out : null;
+};
+
+// ---------------------------------------------------------------------------
+// strip_html — the text of a value without its markup
+// ---------------------------------------------------------------------------
+
+/**
+ * PHP strip_tags over every value, `keep` = the tag names that stay (v6's portal value
+ * keeps `img`). Entities are left as stored; a value that ends up '' is dropped, one
+ * that is only spaces is not, unless `trim: true` (WC-2026-12-24-diffusion-plain-text-values).
+ */
+export const stripHtml: ItemParserFn = (items, options) => {
+	const keep = new Set((options.keep as string[] | undefined) ?? []);
+	const out = items.flatMap((item) => {
+		if (typeof item.value !== 'string') return [item];
+		const stripped = phpStripTags(item.value, keep);
+		const value = options.trim === true ? phpTrim(stripped) : stripped;
+		return value === '' ? [] : [{ ...item, value }];
+	});
 	return out.length > 0 ? out : null;
 };
 

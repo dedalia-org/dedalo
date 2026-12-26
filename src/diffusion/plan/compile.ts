@@ -81,9 +81,12 @@ import { nameOrLabelOf } from '../../core/ontology/labels.ts';
 import { getModelByTipo } from '../../core/ontology/resolver.ts';
 import { getTldFromTipo } from '../../core/ontology/tld.ts';
 import { resolveDataframeSlotTipos } from '../../core/relations/dataframe_slots.ts';
+import { modelHasCalculatedLocators } from '../../core/relations/locator_source.ts';
+import { ddoFnOptionProblem, parserOptionProblem } from '../parsers/option_rules.ts';
 import { reportFailureText } from '../report_line.ts';
 import { RdfNamespaceTable } from '../resolve/rdf_graph_ir.ts';
 import { secretValuePublicationRefusal } from '../resolve/secret_value_refusal.ts';
+import { UNTRANSLATED_RULES } from '../resolve/term_record.ts';
 import {
 	PUBLICATION_SCHEMA_TABLE,
 	tableRowSizeViolation,
@@ -114,6 +117,12 @@ import type {
 	ResolveStep,
 	SectionPlan,
 	TargetAddress,
+} from './types.ts';
+import {
+	CALCULATED_REFERENCES_MODES,
+	type CalculatedReferencesMode,
+	HOP_LEVELS,
+	type HopLevel,
 } from './types.ts';
 import type { VirtualDiffusionTree, VirtualTreeNode } from './virtual_tree.ts';
 import {
@@ -270,6 +279,9 @@ interface DdoEntry {
 	 * known (T2-DIF-2).
 	 */
 	emptyValue?: { raw: unknown };
+	/** ddo `level` / `calculated_references`, VERBATIM — judged once the model is known. */
+	level?: unknown;
+	calculatedReferences?: unknown;
 }
 
 /**
@@ -347,6 +359,8 @@ function buildDdoMap(
 							? undefined
 							: { '(not an object)': rawConfig },
 				emptyValue: Object.hasOwn(ddo, 'empty_value') ? { raw: ddo.empty_value } : undefined,
+				level: ddo.level,
+				calculatedReferences: ddo.calculated_references,
 			});
 		}
 		return entries;
@@ -505,6 +519,38 @@ function ddoEmptyValue(
 }
 
 /**
+ * Why a ddo's `level` / `calculated_references` cannot be honoured, or null. Both
+ * belong to a relation hop; the second only to the one model that derives references.
+ * A misspelt value would publish the default shape and read as success.
+ */
+function hopOptionProblem(
+	ddo: DdoEntry,
+	model: string,
+	isRelationFamily: boolean,
+	chain: readonly ResolveStep[],
+): string | null {
+	const { level, calculatedReferences: calculated } = ddo;
+	if (level !== undefined) {
+		if (!isRelationFamily) return "declares 'level', which is honoured on a relation hop only";
+		if (!(HOP_LEVELS as readonly unknown[]).includes(level)) {
+			return `'level' must be one of ${HOP_LEVELS.join(', ')} (got ${JSON.stringify(level)})`;
+		}
+		if (chain.some((step) => step.kind === 'relation-hop' && step.level === level)) {
+			return `repeats 'level': '${String(level)}' — one ddo of the map can carry it`;
+		}
+	}
+	if (calculated !== undefined) {
+		if (!modelHasCalculatedLocators(model)) {
+			return `(${model}) declares 'calculated_references', which only component_relation_related has`;
+		}
+		if (!(CALCULATED_REFERENCES_MODES as readonly unknown[]).includes(calculated)) {
+			return `'calculated_references' must be one of ${CALCULATED_REFERENCES_MODES.join(', ')} (got ${JSON.stringify(calculated)})`;
+		}
+	}
+	return null;
+}
+
+/**
  * A component_dataframe ddo whose `parent` is a ddo tipo (T2-DIF-3 — the
  * frozen-v7 component_dataframe::get_diffusion_data rule: `ddo.parent` = the
  * MAIN component ⇒ only that main's frames). The dataframe slot lives in the
@@ -625,6 +671,13 @@ async function compileSourceChain(
 			diagnostics,
 		);
 		if (emptyValue === null) continue;
+		const optionProblem = hopOptionProblem(ddo, model, isRelationFamily, chain);
+		if (optionProblem !== null) {
+			diagnostics.errors.push(
+				`field '${fieldTipo}' (${fieldLabel}): ddo '${ddo.tipo}' ${optionProblem}`,
+			);
+			continue;
+		}
 		// component_dataframe scoped to its main (T2-DIF-3): judged before the
 		// step exists — a wrong parent refuses the ddo.
 		const dataframeScope =
@@ -666,6 +719,10 @@ async function compileSourceChain(
 			if (ddo.dataSlice !== undefined) hop.dataSlice = ddo.dataSlice;
 			if (ddo.dedupeSections === true) hop.dedupeSections = true;
 			if (ddo.labelExpansion === true) hop.labelExpansion = true;
+			if (ddo.level !== undefined) hop.level = ddo.level as HopLevel;
+			if (ddo.calculatedReferences !== undefined) {
+				hop.calculatedReferences = ddo.calculatedReferences as CalculatedReferencesMode;
+			}
 			// add_parents (chain_processor :305): the hop emits each locator's own
 			// ancestor chain — a compile-time flag, not a runtime fn.
 			if (ddo.fn === 'add_parents') {
@@ -692,6 +749,15 @@ async function compileSourceChain(
 				diagnostics.warnings.push(`info-fn-ignored:${ddo.fn}@${fieldTipo}`);
 			} else if (ddo.fn !== undefined) {
 				step.fn = ddo.fn;
+			}
+			if (step.fn !== undefined) {
+				const problem = ddoFnOptionProblem(step.fn, ddo.options);
+				if (problem !== null) {
+					diagnostics.errors.push(
+						`field '${fieldTipo}' (${fieldLabel}): ddo '${ddo.tipo}' ${problem}`,
+					);
+					continue;
+				}
 			}
 			if (ddo.id !== undefined) step.ddoId = ddo.id;
 			if (ddo.lang !== undefined) step.pinLang = ddo.lang;
@@ -821,6 +887,11 @@ function compileTransform(
 			);
 			continue;
 		}
+		const optionProblem = parserOptionProblem(fn, step.options);
+		if (optionProblem !== null) {
+			diagnostics.errors.push(`field '${fieldTipo}' (${fieldLabel}): ${optionProblem}`);
+			continue;
+		}
 		switch (classify(fn)) {
 			case 'runtime':
 				transform.push({
@@ -833,6 +904,7 @@ function compileTransform(
 				// Absorbed into plan structure by the resolver phase; until then the
 				// absorption itself must stay visible (spec §5 — nothing silent).
 				diagnostics.warnings.push(`rewriter:${fn}@${fieldTipo}`);
+				reportUntranslatedOption(fn, step.options, fieldTipo, fieldLabel, diagnostics);
 				break;
 			default:
 				diagnostics.errors.push(
@@ -841,6 +913,22 @@ function compileTransform(
 		}
 	}
 	return transform;
+}
+
+/** A `parents` step's `untranslated` option is 'all' or 'first' — anything else refuses. */
+function reportUntranslatedOption(
+	fn: string,
+	options: unknown,
+	fieldTipo: string,
+	fieldLabel: string,
+	diagnostics: CompileDiagnostics,
+): void {
+	if (fn !== 'parser_locator::parents') return;
+	const value = (options as Record<string, unknown> | null | undefined)?.untranslated;
+	if (value === undefined || UNTRANSLATED_RULES.has(value)) return;
+	diagnostics.errors.push(
+		`field '${fieldTipo}' (${fieldLabel}): option 'untranslated' of '${fn}' must be 'all' or 'first' (got ${JSON.stringify(value)})`,
+	);
 }
 
 /**
@@ -916,6 +1004,25 @@ async function compileFieldPlan(
 	// publication check for this column, NOT the table-node publishability override.
 	if (properties?.is_publishable === true) policy.publishableOverride = true;
 	if (process?.filter_unpublishable === true) policy.filterUnpublishable = true;
+	const untranslated = process?.untranslated;
+	if (untranslated === 'empty') policy.untranslatedEmpty = true;
+	else if (untranslated !== undefined && untranslated !== 'fallback') {
+		diagnostics.errors.push(
+			`field '${fieldTipo}' (${label}): process 'untranslated' must be 'empty' or 'fallback' (got ${JSON.stringify(untranslated)})`,
+		);
+	}
+	// A merge asked to join groups nobody makes would silently publish one flat record list.
+	const joinsGroups = transform.some(
+		(step) => step.fn === 'parser_helper::merge' && step.options.groups_separator !== undefined,
+	);
+	if (
+		joinsGroups &&
+		!sourceChain.some((step) => step.kind === 'relation-hop' && step.level === 'group')
+	) {
+		diagnostics.errors.push(
+			`field '${fieldTipo}' (${label}): 'groups_separator' needs a ddo with "level": "group"`,
+		);
+	}
 
 	// SQL schema hints (:1342-1352). Two SEPARATE keys, as the old
 	// sql_generator read them: `varchar` sizes VARCHAR(n), `length` sizes

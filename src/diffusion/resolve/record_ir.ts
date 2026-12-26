@@ -19,6 +19,11 @@ export interface ResolvedLink {
 	/** Prefetched display term per lang, present when the plan needs terms. */
 	term?: Record<string, string | null>;
 	/**
+	 * The sections the node's TERM links to, when its term component is a relation
+	 * (a catalogue entry named by a mint or a type). `parent_section_tipo` reads it.
+	 */
+	termSections?: readonly string[];
+	/**
 	 * The node's TYPOLOGY term id ("{section_tipo}_{section_id}" of the
 	 * section_map 'model' element's first stored locator — PHP
 	 * resolve_map_node_data typology resolution). Prefetched on ancestor

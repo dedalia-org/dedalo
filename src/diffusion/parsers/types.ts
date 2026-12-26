@@ -83,6 +83,18 @@ export interface ValueMeta {
 	 * did, so 'Tom &amp; Jerry' publishes as 'Tom & Jerry'.
 	 */
 	markupSafe?: true;
+	/**
+	 * The atom is a ddo `empty_value` standing in for a record without a value. It
+	 * names the HOP, not a source component, so a column-aware merge gives it the
+	 * first column (WC-2026-12-24-diffusion-merge-values).
+	 */
+	placeholder?: true;
+	/**
+	 * `parser_map::custom` only: the linked record the value was read from, as
+	 * `<hop tipo>#<position in the hop>`. Two handles of one record pair by it, also
+	 * when one of them is empty (WC-2026-12-25-diffusion-map-pairs-by-record).
+	 */
+	linkSlot?: string;
 }
 
 /** A ValueIR atom possibly carrying parser provenance. */
@@ -110,6 +122,10 @@ export interface ParserItem {
 	chainGroup?: number;
 	/** See ValueMeta.markupSafe — carried through the bridge for plain-text parser sinks. */
 	markupSafe?: true;
+	/** See ValueMeta.placeholder. */
+	placeholder?: true;
+	/** See ValueMeta.linkSlot. */
+	linkSlot?: string;
 }
 
 /** An oracle-shaped parser body; null = "no data" (wrapped to [] by the bridge). */

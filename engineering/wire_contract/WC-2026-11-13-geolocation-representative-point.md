@@ -45,3 +45,13 @@ No frozen fixture replays `get_geolocation_data` with a non-Point geometry (the 
 layers are Points, byte-identical before and after). The Polygon pin of `diffusion_ddo_fns`
 ("lon = the outer ring, lat = null, PHP parity") is REPLACED by the C15 matrix — a contract
 edit, this entry.
+
+## Addendum 2026-12-24 — a column can opt in to the first two coordinates
+
+Owner decision: the representative point stays the default; a column whose consumers were built on
+the v6 cell can ask for it. The ddo of `get_geolocation_data` accepts
+`options: {"geometry": "coordinates"}`: every geometry publishes `coordinates[0]` as `lon` and
+`coordinates[1]` (or null) as `lat`, as stored: a Polygon gives its outer ring and `null`, a
+LineString its first two positions. `"point"` is the default; any other value refuses the compile.
+Code: `src/diffusion/resolve/ddo_fns.ts` (`buildGeolocationLayers`), `src/diffusion/parsers/option_rules.ts` (`ddoFnOptionProblem`). Gates:
+`diffusion_ddo_fns`, `diffusion_ddo_hop_native` (the refusal).

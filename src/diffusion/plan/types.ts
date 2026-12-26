@@ -84,6 +84,18 @@ export type ResolveStep =
 			 * expansion (v6 get_locator_value), not direct component reads.
 			 */
 			labelExpansion?: boolean;
+			/**
+			 * What each target of THIS hop is to the parsers, when the first hop is not it
+			 * (WC-2026-12-24-diffusion-hop-levels): 'group' = one published group per
+			 * target (ValueMeta.chainGroup); 'record' = the record a merge groups by.
+			 */
+			level?: HopLevel;
+			/**
+			 * component_relation_related only: publish the references the component DERIVES
+			 * after the stored ones, their values in the row language or always in the main
+			 * one (WC-2026-12-24-diffusion-calculated-references). Absent = stored only.
+			 */
+			calculatedReferences?: CalculatedReferencesMode;
 			/** ddo_map entry id — the handle parser patterns reference ('${a}'). */
 			ddoId?: string;
 			/**
@@ -137,6 +149,14 @@ export type ResolveStep =
 			reason: 'dangling_ddo_tipo';
 	  };
 
+/** The accepted ddo `level` values of a relation hop. */
+export const HOP_LEVELS = ['group', 'record'] as const;
+export type HopLevel = (typeof HOP_LEVELS)[number];
+
+/** The accepted ddo `calculated_references` values. */
+export const CALCULATED_REFERENCES_MODES = ['row_language', 'main_language'] as const;
+export type CalculatedReferencesMode = (typeof CALCULATED_REFERENCES_MODES)[number];
+
 /** Per-field emit policies (compiled from the old context side-channels). */
 export interface FieldPolicy {
 	/**
@@ -160,6 +180,12 @@ export interface FieldPolicy {
 	 * which is why it is per-field rather than engine-wide.
 	 */
 	filterUnpublishable?: boolean;
+	/**
+	 * `process.untranslated: "empty"`: a language without a value of its own (nor a
+	 * language-neutral one) publishes NULL instead of another language's text
+	 * (WC-2026-12-24-diffusion-untranslated-empty).
+	 */
+	untranslatedEmpty?: boolean;
 	emptyToString?: boolean;
 	defaultValue?: string;
 	emptyValue?: string;

@@ -41,7 +41,11 @@
 
 import { config } from '../../config/config.ts';
 import { resolveIriTitles } from '../../core/components/component_iri/resolve_title.ts';
-import { getFlatValueFamily, isDerivedModel } from '../../core/components/registry.ts';
+import {
+	getFlatValueFamily,
+	isDerivedModel,
+	storesRelationLocators,
+} from '../../core/components/registry.ts';
 import { canonicalizeStoredSectionId, isSectionId } from '../../core/concepts/section_id.ts';
 import type { Sqo } from '../../core/concepts/sqo.ts';
 import { isDataframeEntry } from '../../core/concepts/subdatum.ts';
@@ -52,6 +56,7 @@ import {
 	isFlaggedPublishable,
 } from '../../core/diffusion_bridge/publication_flag.ts';
 import { DedaloError } from '../../core/errors/index.ts';
+import { externalImageAddress } from '../../core/media/component_emit.ts';
 import { refuseLabelNode } from '../../core/ontology/label_node_guard.ts';
 import {
 	getAncestorSectionTipo,
@@ -66,6 +71,7 @@ import {
 import { getSectionMapValue } from '../../core/ontology/section_map.ts';
 import { pointerIsExistenceOnly } from '../../core/relations/config_children.ts';
 import {
+	calculatedLocators,
 	componentLocators,
 	computedChildrenLocators,
 	computedIndexLocators,
@@ -83,7 +89,7 @@ import {
 } from '../../core/resolve/component_data.ts';
 import type { CellFrontier } from '../../core/resolve/relation_list.ts';
 import { scanMarks } from '../../core/resolve/tr_mark_scan.ts';
-import { REFERENCE_SHAPE } from '../../core/resolve/tr_marks.ts';
+import { deleteMarks, REFERENCE_SHAPE } from '../../core/resolve/tr_marks.ts';
 import {
 	findInverseReferenceLocators,
 	findInverseReferences,
@@ -103,7 +109,11 @@ import {
 	hostColumnDisplay,
 } from '../../core/security/host_component_read.ts';
 import type { Principal } from '../../core/security/permissions.ts';
-import { getTermByLocator, getTermDataByLocator } from '../../core/ts_object/term_resolver.ts';
+import {
+	getDdoValueByLocator,
+	getTermByLocator,
+	getTermTipos,
+} from '../../core/ts_object/term_resolver.ts';
 import {
 	chargeRecordOutput,
 	chargeWalkNode,
@@ -173,6 +183,7 @@ import {
 } from './frontier_ledger.ts';
 import { type InfoPublicationEnv, infoPublicationAtoms } from './info_value.ts';
 import { LocatorRunMemo } from './locator_memo.ts';
+import { phpStripTags } from './php_strip_tags.ts';
 import { buildRdfRecordGraph, type RdfGraphEnv, rdfReportSentence } from './rdf_graph.ts';
 import type { RdfGraph, RdfRecordDocument } from './rdf_graph_ir.ts';
 import type { FieldIR, RecordIR, ResolvedLink } from './record_ir.ts';
@@ -181,6 +192,13 @@ import { buildRewriterFns } from './rewriters.ts';
 import { refuseSecretValuePublication } from './secret_value_refusal.ts';
 import { readMatrixRecords, selectRecordBatches } from './selection.ts';
 import { mapParentToNorder, SiblingOrderMemo } from './sibling_order.ts';
+import {
+	resolveTermRecord,
+	type TermPart,
+	type TermRecord,
+	type TermTarget,
+	type UntranslatedRule,
+} from './term_record.ts';
 import type { ExtraStepFn, FieldTransformSpec, MergeColumnRef } from './transform.ts';
 import { fieldValuesToColumn } from './transform.ts';
 
@@ -347,6 +365,8 @@ interface PreparedField {
 	mergeColumnsOptions: Record<string, unknown> | null;
 	/** Hop needs ancestor chains (ddo add_parents or a parents parser step). */
 	needsAncestors: boolean;
+	/** The `untranslated` option of the field's parents step (term_record.ts). */
+	untranslated: UntranslatedRule;
 	/** Terminal hop resolves to SECTION LABELS (map_locator_to_section_label). */
 	hopEmitsSectionLabels: boolean;
 	/** Hop runs get_diffusion_iconography (portal→scene→terms composite). */
@@ -391,11 +411,11 @@ export interface RunContext {
 	parentTipoCache: Map<string, string | null>;
 	/** `${section_tipo}:${section_id}` → loaded record (bounded, see loadRecords). */
 	recordCache: Map<string, MatrixRecord | null>;
-	/** `${section_tipo}:${section_id}` → per-lang term record (parents chains).
+	/** `${untranslated rule}|${section_tipo}:${section_id}` → term record (parents chains).
 	 * BOUNDED (setBoundedRunMemo, RECORD_CACHE_LIMIT — RCD-35 review): keyed per
 	 * distinct target record, so a run over hundreds of thousands of thesaurus
 	 * targets would otherwise grow it for the whole run. */
-	termCache: Map<string, Record<string, string | null> | undefined>;
+	termCache: Map<string, TermRecord | undefined>;
 	/** `${section_tipo}:${section_id}` → ancestor chain (memoized, cycle-safe).
 	 * BOUNDED like termCache (per distinct target record). */
 	ancestorCache: Map<string, ResolvedLink[]>;
@@ -429,6 +449,9 @@ export interface RunContext {
 	relationChildrenCache: LocatorRunMemo<StoredLocator>;
 	/** `${parent_tipo}|${parent_id}` → its ordered child keys (map_parent_to_norder, RCX-201). */
 	siblingOrderMemo: SiblingOrderMemo;
+	/** The next published-group ordinal (ValueMeta.chainGroup of a `level: group` hop):
+	 * a nested hop runs once per parent record, so its own index would repeat. */
+	nextGroup: number;
 	/** record key → may the run's principal read this hop / link TARGET (RCY-242, bounded). */
 	frontierTargetMemo: Map<string, boolean>;
 	/** section_tipo → section_map thesaurus 'model' element tipo (typology). */
@@ -835,45 +858,91 @@ export async function resolveGate(
 // Terms + ancestors (parents rewriter inputs)
 // ---------------------------------------------------------------------------
 
-/** Per-lang term record of a thesaurus node, memoized per run. */
+/**
+ * The published term of a record, memoized per run (term_record.ts owns the
+ * rules; this wires the run's reads to it).
+ */
 async function termRecordOf(
 	ctx: RunContext,
 	sectionTipo: string,
 	sectionId: number | string,
-): Promise<Record<string, string | null> | undefined> {
-	const key = RECORD_KEY(sectionTipo, sectionId);
+	untranslated: UntranslatedRule,
+): Promise<TermRecord | undefined> {
+	const key = `${untranslated}|${RECORD_KEY(sectionTipo, sectionId)}`;
 	// has() first: a stored `undefined` (no term) is a hit.
 	if (ctx.termCache.has(key)) return getBoundedRunMemo(ctx.termCache, key);
-	let term: Record<string, string | null> | undefined;
-	const items = await getTermDataByLocator(
-		{ section_tipo: sectionTipo, section_id: sectionId },
-		'thesaurus',
+	const term = await resolveTermRecord(
+		{ sectionTipo, sectionId },
+		{
+			langs: ctx.parserCtx.langs,
+			mainLang: ctx.parserCtx.mainLang ?? null,
+			untranslated,
+			partsOf: (target) => termPartsOf(ctx, target),
+			allowed: (target) => frontierTargetAllowed(ctx, target.sectionTipo, target.sectionId),
+		},
 	);
-	if (items !== null && items.length > 0) {
-		// Group per lang, join multi-values with ', ' (oracle parents :522-527).
-		const byLang = new Map<string, string[]>();
-		for (const item of items) {
-			// EMPTY VALUES ARE KEPT HERE. A term component that EXISTS on the record
-			// but holds nothing resolves in v6 to '<mark></mark>' (the untranslated
-			// decoration fallback), which passes its !empty() guard and is stripped to
-			// '' only at the end — so the slot survives the ', ' join and
-			// publications.authors reads "Folguera Crespo et al., ".
-			// The DIRECT publication read does the opposite (see default_value.ts
-			// component_input_text): v6's get_valor drops empties, so authors_name
-			// publishes NULL for the same stored value. Two v6 paths, two rules.
-			if (typeof item.value !== 'string') continue;
-			const lang = item.lang ?? 'lg-nolan';
-			const bucket = byLang.get(lang);
-			if (bucket === undefined) byLang.set(lang, [item.value]);
-			else bucket.push(item.value);
-		}
-		if (byLang.size > 0) {
-			term = {};
-			for (const [lang, values] of byLang) term[lang] = values.join(', ');
-		}
-	}
 	setBoundedRunMemo(ctx.termCache, key, term, RECORD_CACHE_LIMIT);
 	return term;
+}
+
+/** The record's section_map term components, read. Null = no term, or no record. */
+async function termPartsOf(ctx: RunContext, target: TermTarget): Promise<TermPart[] | null> {
+	const { sectionTipo, sectionId } = target;
+	const tipos = await getTermTipos(sectionTipo, 'thesaurus');
+	if (tipos.length === 0) return null;
+	const record = (await loadRecords(ctx, sectionTipo, [sectionId])).get(
+		RECORD_KEY(sectionTipo, sectionId),
+	);
+	if (record === null || record === undefined) return null;
+	const parts: TermPart[] = [];
+	for (const tipo of tipos) {
+		const model = await getModelByTipo(tipo);
+		if (model !== null) parts.push(await termPartOf(ctx, target, record, tipo, model));
+	}
+	return parts;
+}
+
+/** One term component: its stored texts, the records it links, or its flat rendering. */
+async function termPartOf(
+	ctx: RunContext,
+	target: TermTarget,
+	record: MatrixRecord,
+	tipo: string,
+	model: string,
+): Promise<TermPart> {
+	const items = (readComponentItems(record, tipo, model) ?? []) as (StoredLocator & {
+		lang?: string | null;
+		value?: unknown;
+	})[];
+	if (storesRelationLocators(model)) {
+		const targets: TermTarget[] = [];
+		for (const item of items) {
+			if (typeof item?.section_tipo !== 'string' || item.section_id == null) continue;
+			targets.push({ sectionTipo: item.section_tipo, sectionId: item.section_id });
+		}
+		return { kind: 'targets', targets };
+	}
+	if (getFlatValueFamily(model) === 'string') {
+		return {
+			kind: 'text',
+			items: items.flatMap((item) =>
+				typeof item?.value === 'string'
+					? [{ lang: item.lang ?? 'lg-nolan', value: item.value }]
+					: [],
+			),
+		};
+	}
+	const byLang: Record<string, string> = {};
+	for (const lang of ctx.parserCtx.langs) {
+		byLang[lang] = await getDdoValueByLocator(
+			{ section_tipo: target.sectionTipo, section_id: target.sectionId },
+			[tipo],
+			undefined,
+			lang,
+			{ frontier: runCellFrontier(ctx) },
+		);
+	}
+	return { kind: 'rendered', byLang };
 }
 
 /**
@@ -902,6 +971,36 @@ export function iriFrameLabelDepsOf(ctx: RunContext): IriFrameLabelDeps {
 			(await loadRecords(ctx, sectionTipo, [sectionId])).get(RECORD_KEY(sectionTipo, sectionId)) ??
 			null,
 	};
+}
+
+/**
+ * Stored iri items with their titles.
+ *
+ * `viaParser` (the field formats its links with parser_iri): the title is the
+ * dd560 label and nothing else — an item with no label publishes none, so a
+ * stored one is REMOVED (component_iri/resolve_title.ts).
+ *
+ * Otherwise the field publishes the raw item: a stored title is kept verbatim,
+ * and an item holding none takes its label. The title lives in the label frame,
+ * no longer beside the iri, so publishing the item alone lost it
+ * (WC-2026-12-24-diffusion-raw-iri-title).
+ */
+export function withIriTitles(
+	items: readonly unknown[],
+	titles: ReadonlyMap<string, string>,
+	viaParser: boolean,
+): unknown[] {
+	return items.map((entry) => {
+		if (entry === null || typeof entry !== 'object') return entry;
+		const item = entry as Record<string, unknown>;
+		const label = titles.get(String(item.id));
+		if (!viaParser) {
+			return label === undefined || Object.hasOwn(item, 'title') ? item : { ...item, title: label };
+		}
+		if (label !== undefined) return { ...item, title: label };
+		const { title: _dropped, ...withoutTitle } = item;
+		return withoutTitle;
+	});
 }
 
 /** The reads an iri label frame needs (iriTitlesByItemId wires the run's). */
@@ -1004,8 +1103,12 @@ async function typologyTermIdOf(
  * the SAME engine the tree uses; diamond-safe, cycle-recording). Memoized per
  * run: thesaurus targets repeat thousands of times per publication.
  */
-async function ancestorChainOf(ctx: RunContext, link: ResolvedLink): Promise<ResolvedLink[]> {
-	const selfKey = RECORD_KEY(link.sectionTipo, link.sectionId);
+async function ancestorChainOf(
+	ctx: RunContext,
+	link: ResolvedLink,
+	untranslated: UntranslatedRule,
+): Promise<ResolvedLink[]> {
+	const selfKey = `${untranslated}|${RECORD_KEY(link.sectionTipo, link.sectionId)}`;
 	const cached = getBoundedRunMemo(ctx.ancestorCache, selfKey);
 	if (cached !== undefined) return cached;
 	const chain = await buildAncestorChain(link, {
@@ -1013,8 +1116,11 @@ async function ancestorChainOf(ctx: RunContext, link: ResolvedLink): Promise<Res
 			(await getParentsRecursive(sectionId, sectionTipo)).ancestors,
 		nodeOf: async (sectionTipo, sectionId) => {
 			const node: ResolvedLink = { sectionTipo, sectionId };
-			const term = await termRecordOf(ctx, sectionTipo, sectionId);
-			if (term !== undefined) node.term = term;
+			const term = await termRecordOf(ctx, sectionTipo, sectionId, untranslated);
+			if (term !== undefined) {
+				node.term = term.byLang;
+				if (term.targetSections.length > 0) node.termSections = term.targetSections;
+			}
 			node.typologyTermId = await typologyTermIdOf(ctx, sectionTipo, sectionId);
 			return node;
 		},
@@ -1216,6 +1322,7 @@ export const FN_PRODUCER_FRONTIER: Readonly<
 	get_diffusion_data_info: { reach: 'own', reason: "the owner record's own address" },
 	map_target_section_tipo: { reach: 'own', reason: 'the compiled plan table map' },
 	map_section_id_to_subtitles_url: { reach: 'own', reason: "the owner's id + plan langs" },
+	get_plain_text: { reach: 'own', reason: "the owner's own text, its tags removed" },
 	get_geojson_data: { reach: 'own', reason: "the owner's PAIRED geolocation slice" },
 	get_geolocation_data: { reach: 'own', reason: "the owner's PAIRED geolocation slice" },
 	map_locator_to_section_label: {
@@ -1312,6 +1419,10 @@ export async function resolveComponentFnAtoms(
 				lang?: string | null;
 			}[];
 			const out: MetaValueIR[] = [];
+			const tagOptions = {
+				rawSingleQuotes: step.options?.attribute_quotes === 'raw',
+				storedEntities: step.options?.entities === 'stored',
+			};
 			// decodeHtmlEntities output: a plain-text sink completes the decode (RCY-248)
 			const htmlMeta = markupSafeMeta(meta);
 			for (const item of stored) {
@@ -1320,12 +1431,28 @@ export async function resolveComponentFnAtoms(
 				if (typeof raw !== 'string' || raw === '' || raw === '0') continue;
 				out.push({
 					kind: 'scalar',
-					value: await parseTagValueToHtml(raw, env.svgTagPathMemo, {}, env.targetAllowed),
+					value: await parseTagValueToHtml(raw, env.svgTagPathMemo, tagOptions, env.targetAllowed),
 					lang: !item.lang || item.lang === 'lg-nolan' ? null : item.lang,
 					meta: htmlMeta,
 				});
 			}
 			return out;
+		}
+
+		case 'get_plain_text': {
+			// v6 component_text_area::get_plain_text: the text without its [tag] marks nor
+			// markup, entities and spaces as stored (WC-2026-12-24-diffusion-plain-text-values).
+			const stored = (readComponentItems(record, step.tipo, step.model) ?? []) as {
+				value?: unknown;
+				lang?: string | null;
+			}[];
+			return stored.flatMap((item): MetaValueIR[] => {
+				if (typeof item?.value !== 'string') return [];
+				const value = phpStripTags(deleteMarks(item.value));
+				if (value === '') return [];
+				const lang = !item.lang || item.lang === 'lg-nolan' ? null : item.lang;
+				return [{ kind: 'scalar', value, lang, meta }];
+			});
 		}
 
 		case 'get_geojson_data': {
@@ -1337,6 +1464,7 @@ export async function resolveComponentFnAtoms(
 			if (geoTipo === null) return [];
 			const layers = buildGeojsonLayers(
 				readComponentItems(record, geoTipo, 'component_geolocation'),
+				step.options?.point_fallback !== 'omit',
 			);
 			return layers.length > 0 ? [{ kind: 'json', value: layers, lang: null, meta }] : [];
 		}
@@ -1350,6 +1478,7 @@ export async function resolveComponentFnAtoms(
 			if (geoTipo === null) return [];
 			const layers = buildGeolocationLayers(
 				readComponentItems(record, geoTipo, 'component_geolocation'),
+				step.options?.geometry === 'coordinates' ? 'coordinates' : 'point',
 			);
 			return layers.length > 0 ? [{ kind: 'json', value: layers, lang: null, meta }] : [];
 		}
@@ -1804,6 +1933,11 @@ function stepColumnModel(step: Exclude<ResolveStep, { kind: 'system' }>): string
 	return step.kind === 'degraded' ? '' : step.model;
 }
 
+function columnOf(step: Exclude<ResolveStep, { kind: 'system' }>): MergeColumnRef {
+	const id = step.kind === 'degraded' ? undefined : step.ddoId;
+	return { tipo: step.tipo, model: stepColumnModel(step), ...(id === undefined ? {} : { id }) };
+}
+
 /**
  * Leaf steps of a source chain — PHP 'columns' (dd_diffusion_api :1247-1308).
  *
@@ -1843,7 +1977,7 @@ export function leafMergeColumns(chain: ResolveStep[]): MergeColumnRef[] {
 		const leaves: MergeColumnRef[] = [];
 		for (const step of chain) {
 			if (step.kind === 'system') continue;
-			if (!parents.has(step.tipo)) leaves.push({ tipo: step.tipo, model: stepColumnModel(step) });
+			if (!parents.has(step.tipo)) leaves.push(columnOf(step));
 		}
 		return leaves;
 	}
@@ -1852,12 +1986,12 @@ export function leafMergeColumns(chain: ResolveStep[]): MergeColumnRef[] {
 		if (step.kind === 'system') return;
 		// A terminal ddo (component read or dangling) is always a leaf column.
 		if (step.kind === 'component' || step.kind === 'degraded') {
-			leaves.push({ tipo: step.tipo, model: stepColumnModel(step) });
+			leaves.push(columnOf(step));
 			return;
 		}
 		// A hop is a leaf only when nothing follows it (its targets feed no
 		// later step — the chain ends in locators).
-		if (index === chain.length - 1) leaves.push({ tipo: step.tipo, model: step.model });
+		if (index === chain.length - 1) leaves.push(columnOf(step));
 	});
 	return leaves;
 }
@@ -1888,6 +2022,12 @@ function chainTreeOf(chain: ResolveStep[]): Map<string, ResolveStep[]> {
  */
 function preparedFieldKey(sectionTipo: string, fieldId: string): string {
 	return `${sectionTipo}|${fieldId}`;
+}
+
+/** The parents step's `untranslated` option (its values are judged at compile). */
+function untranslatedRuleOf(steps: readonly ParserStepConfig[]): UntranslatedRule {
+	const step = steps.find((candidate) => candidate.fn === 'parser_locator::parents');
+	return step?.options?.untranslated === 'first' ? 'first' : 'all';
 }
 
 /** Prepare every field of the plan once per run (recovery pass included). */
@@ -1967,6 +2107,7 @@ async function prepareFields(
 				isTimestampField: timestampIndex !== -1,
 				mergeColumnsOptions: mergeColumnsStep !== undefined ? mergeColumnsStep.options : null,
 				needsAncestors,
+				untranslated: untranslatedRuleOf(steps),
 				hopEmitsSectionLabels,
 				iconography,
 				unsupportedHopFns: hopFns.filter((fn) => !PORTED_HOP_FNS.has(fn)),
@@ -2000,6 +2141,17 @@ const STRUCTURAL_HOP_MODELS: ReadonlySet<string> = new Set([
 	'component_relation_children',
 	'component_relation_index',
 ]);
+/**
+ * Does a hop of this model keep the locators of unpublishable records? A column
+ * declaring `filter_unpublishable` does not, for the two models that list a
+ * record's own relatives (WC-2026-12-24-diffusion-filter-unpublishable-relatives);
+ * an index is a list of references, not of relatives, and keeps its rule.
+ */
+export function keepsUnpublishable(model: string, filterUnpublishable: boolean): boolean {
+	if (!STRUCTURAL_HOP_MODELS.has(model)) return false;
+	return !filterUnpublishable || model === 'component_relation_index';
+}
+
 /** Value-source models (chain_processor :306-307). */
 const VALUE_SOURCE_MODELS: ReadonlySet<string> = new Set([
 	'component_select',
@@ -2389,6 +2541,18 @@ async function walkChainLevel(
 			if (prepared.field.leafNumberTypes === true) {
 				stepOptions = { ...(stepOptions ?? {}), [PHP_NUMBER_TYPES_OPTION]: true };
 			}
+			// v6 component_image: an image that lives on another site publishes that address.
+			const external =
+				step.model === 'component_image' ? await externalImageAddress(record, step.tipo) : null;
+			if (external !== null) {
+				atoms.push({
+					kind: 'scalar',
+					value: external,
+					lang: null,
+					meta: { tipo: step.tipo, ...(step.ddoId === undefined ? {} : { sourceId: step.ddoId }) },
+				});
+				continue;
+			}
 			let stepAtoms = await publicPublicationValue(
 				record,
 				step.tipo,
@@ -2400,35 +2564,18 @@ async function walkChainLevel(
 				textLinkVerdictOf(ctx),
 				stepOptions,
 			);
-			// ONLY on the diffusion-VALUE path. v6 resolves the label inside
-			// component_iri::get_diffusion_value; a field asking for the raw stored
-			// dato (v6 `data_to_be_used: "dato"`, e.g. publications.url_data) is
-			// published verbatim by v6 and keeps the ORIGINAL stored title. v7's
-			// equivalent of get_diffusion_value is the iri parser, so gate on it —
-			// substituting unconditionally rewrote url_data and broke 12 cells that
-			// had been matching.
-			if (
-				step.model === 'component_iri' &&
-				stepAtoms.length > 0 &&
-				prepared.field.transform.some((parserStep) => parserStep.fn.startsWith('parser_iri::'))
-			) {
-				// The title IS the dd560 label (component_iri/resolve_title.ts). An item
-				// with no frame publishes NO title — v6's `??` never falls through to
-				// the stored one — so the key is REMOVED, not left in place.
+			if (step.model === 'component_iri' && stepAtoms.length > 0) {
+				// With an iri parser the title IS the dd560 label; without one the stored
+				// item is published as it is, plus its label when it holds no title.
 				const titles = await iriTitlesByItemId(ctx, record, step.tipo);
-				stepAtoms = stepAtoms.map((atom) => {
-					if (atom.kind !== 'json' || !Array.isArray(atom.value)) return atom;
-					return {
-						...atom,
-						value: (atom.value as Record<string, unknown>[]).map((entry) => {
-							if (entry === null || typeof entry !== 'object') return entry;
-							const title = titles.get(String(entry.id));
-							if (title !== undefined) return { ...entry, title };
-							const { title: _dropped, ...withoutTitle } = entry;
-							return withoutTitle;
-						}),
-					};
-				});
+				const viaParser = prepared.field.transform.some((parserStep) =>
+					parserStep.fn.startsWith('parser_iri::'),
+				);
+				stepAtoms = stepAtoms.map((atom) =>
+					atom.kind === 'json' && Array.isArray(atom.value)
+						? { ...atom, value: withIriTitles(atom.value, titles, viaParser) }
+						: atom,
+				);
 			}
 			if (step.pinLang !== undefined) {
 				stepAtoms = await applyDdoLangPin(stepAtoms, step.pinLang, step.tipo, step.model);
@@ -2503,9 +2650,25 @@ function emptyValuePlaceholder(
 		meta: {
 			sourceId: hop.ddoId,
 			tipo: hop.tipo,
+			placeholder: true,
 			...(ownIdentity ? { sectionId, sectionTipo } : {}),
 		},
 	};
+}
+
+/**
+ * The atoms of one record as language-neutral text of the main language: per source
+ * component its main-language atoms, or all of them when it has none.
+ */
+function inMainLanguage(atoms: MetaValueIR[], mainLang: string | null): MetaValueIR[] {
+	const translated = new Set(
+		atoms.filter((atom) => atom.lang === mainLang).map((atom) => atom.meta?.tipo),
+	);
+	return atoms.flatMap((atom) => {
+		if (atom.lang === null) return [atom];
+		if (translated.has(atom.meta?.tipo) && atom.lang !== mainLang) return [];
+		return [{ ...atom, lang: null } as MetaValueIR];
+	});
 }
 
 /** One relation hop on one record (PHP process_relation_component). */
@@ -2585,6 +2748,18 @@ async function resolveHop(
 		);
 	}
 
+	// `calculated_references`: what the component derives, after what it stores.
+	const storedCount = rawLocators.length;
+	if (hop.calculatedReferences !== undefined) {
+		const derived = await calculatedLocators(
+			{ sectionTipo: record.section_tipo, sectionId: record.section_id, columns: record.columns },
+			hop.tipo,
+			hop.model,
+		);
+		rawLocators = [...rawLocators, ...(derived as StoredLocator[])];
+	}
+	const calculated = new Set(rawLocators.slice(storedCount));
+
 	// ddo data_slice — array_slice over the hop's LOCATORS before any resolve.
 	if (hop.dataSlice !== undefined) {
 		const { offset, length } = hop.dataSlice;
@@ -2626,7 +2801,13 @@ async function resolveHop(
 	// into ONE array (:5283-5293) — those carry a merge parser after migration,
 	// so their presence is the marker to skip grouping.
 	const hasMergeParser = prepared.steps.some((step) => step.fn === 'parser_helper::merge');
-	const stampsChainGroup = isFirstDdo && children.length > 0 && !hasMergeParser;
+	const pairsByRecord = prepared.steps.some((step) => step.fn === 'parser_map::custom');
+	const declaresGroups = prepared.field.sourceChain.some(
+		(step) => step.kind === 'relation-hop' && step.level === 'group',
+	);
+	const stampsChainGroup = declaresGroups
+		? hop.level === 'group'
+		: isFirstDdo && children.length > 0 && !hasMergeParser;
 	// atoms.length at the START of each locator's expansion — the boundaries of
 	// its group. Recorded here (not stamped inline) because the loop body has
 	// several `continue` paths that would skip a trailing stamp.
@@ -2659,7 +2840,13 @@ async function resolveHop(
 		// A. QUEUE for top-level publication (chain_processor :271-280): level
 		// budget, section must have a SectionPlan, unpublishable records queue
 		// too (writers must delete them). relation_list hops NEVER queue (:274).
-		if (level > 0 && hop.model !== 'relation_list' && ctx.sectionPlans.has(sectionTipo)) {
+		// A calculated reference is an inverse one too: named here, published by its own run.
+		if (
+			level > 0 &&
+			hop.model !== 'relation_list' &&
+			!calculated.has(locator) &&
+			ctx.sectionPlans.has(sectionTipo)
+		) {
 			enqueueFrontier(ctx, level - 1, sectionTipo, sectionId);
 		}
 
@@ -2686,7 +2873,7 @@ async function resolveHop(
 		if (
 			!publishableOverride &&
 			(isPublishable === false || currentPublishable === false) &&
-			!STRUCTURAL_HOP_MODELS.has(hop.model) &&
+			!keepsUnpublishable(hop.model, prepared.field.policy.filterUnpublishable === true) &&
 			!isValueSource
 		) {
 			continue;
@@ -2747,7 +2934,17 @@ async function resolveHop(
 				atoms.push(emptyValuePlaceholder(prepared, hop, sectionTipo, sectionId));
 				continue;
 			}
-			if (isFirstDdo && childAtoms.length > 0) {
+			if (hop.calculatedReferences === 'main_language' && calculated.has(locator)) {
+				childAtoms = inMainLanguage(childAtoms, ctx.parserCtx.mainLang);
+			}
+			if (pairsByRecord) {
+				// The innermost hop wins: an atom already stamped came from a deeper record.
+				const linkSlot = `${hop.tipo}#${groupStarts.length - 1}`;
+				childAtoms = childAtoms.map((atom) =>
+					atom.meta?.linkSlot === undefined ? { ...atom, meta: { ...atom.meta, linkSlot } } : atom,
+				);
+			}
+			if ((isFirstDdo || hop.level === 'record') && childAtoms.length > 0) {
 				// Stamp the parent locator's identity onto identity-less terminal
 				// atoms (:322-341) — merge/pipe grouping runs per FIRST-hop record.
 				childAtoms = childAtoms.map((atom) =>
@@ -2809,7 +3006,10 @@ async function resolveHop(
 			labelLinks.push(link);
 			continue;
 		}
-		const links = prepared.needsAncestors === true ? await ancestorChainOf(ctx, link) : [link];
+		const links =
+			prepared.needsAncestors === true
+				? await ancestorChainOf(ctx, link, prepared.untranslated)
+				: [link];
 		atoms.push({
 			kind: 'chain',
 			links: links.length > 0 ? links : [link],
@@ -2833,8 +3033,9 @@ async function resolveHop(
 			const end = index + 1 < groupStarts.length ? (groupStarts[index + 1] as number) : groupEnd;
 			for (let position = start; position < end; position += 1) {
 				const atom = atoms[position] as MetaValueIR;
-				atom.meta = { ...(atom.meta ?? {}), chainGroup: index };
+				atom.meta = { ...(atom.meta ?? {}), chainGroup: declaresGroups ? ctx.nextGroup : index };
 			}
+			if (declaresGroups) ctx.nextGroup += 1;
 		}
 	}
 
@@ -2871,6 +3072,17 @@ function fieldFailure(
 	};
 }
 /**
+ * `plain_text`: the merged text of a search column — separators and double spaces
+ * become the separator, one pass each and in this order, then the markup goes (v6
+ * diffusion_sql merge_columns; WC-2026-12-24-diffusion-plain-text-values).
+ */
+function plainMergedText(values: readonly string[], separator: string): string {
+	let text = values.join(separator);
+	for (const mark of ['<br>', ' | ', '  ']) text = text.replaceAll(mark, () => separator);
+	return phpStripTags(text);
+}
+
+/**
  * merge_columns is computed PER PUBLISHED LANGUAGE, not once.
  *
  * The oracle builds this column while SAVING each row, so every row merges its
@@ -2890,6 +3102,7 @@ function mergeColumnsValues(
 	options: Record<string, unknown>,
 	langs: readonly string[],
 	mainLang: string | null,
+	untranslatedEmpty: ReadonlySet<string>,
 ): ColumnLangValues {
 	const rawColumns = options.columns;
 	const columns: string[] = Array.isArray(rawColumns)
@@ -2900,6 +3113,8 @@ function mergeColumnsValues(
 	const out: ColumnLangValues = new Map();
 	if (columns.length === 0) return out;
 	const separator = options.fields_separator !== undefined ? String(options.fields_separator) : ' ';
+
+	const plainText = options.plain_text === true;
 
 	const mergeForLang = (lang: string | null): string | null => {
 		const merged: string[] = [];
@@ -2912,16 +3127,17 @@ function mergeColumnsValues(
 				for (const [, value] of langValues) return value;
 				return undefined;
 			};
-			const value =
-				(lang !== null ? langValues.get(lang) : undefined) ??
-				langValues.get(NOLAN_KEY) ??
-				(mainLang !== null ? langValues.get(mainLang) : undefined) ??
-				first() ??
-				null;
+			const own = (lang !== null ? langValues.get(lang) : undefined) ?? langValues.get(NOLAN_KEY);
+			// A column that publishes nothing for an untranslated row lends it nothing either.
+			const value = untranslatedEmpty.has(fieldId)
+				? (own ?? null)
+				: (own ?? (mainLang !== null ? langValues.get(mainLang) : undefined) ?? first() ?? null);
 			if (value === null || value === undefined || value === '') continue;
+			if (plainText && value === '0') continue; // PHP empty()
 			merged.push(String(value));
 		}
-		return merged.length > 0 ? merged.join(separator) : null;
+		if (merged.length === 0) return null;
+		return plainText ? plainMergedText(merged, separator) : merged.join(separator);
 	};
 
 	for (const lang of langs) {
@@ -2978,6 +3194,7 @@ async function processRecord(
 	const columnValues = new Map<string, ColumnLangValues>();
 	const fieldLangValues = new Map<string, ColumnLangValues>();
 	const fieldPolicies = new Map<string, FieldProjectionPolicy>();
+	const untranslatedEmpty = new Set<string>();
 	const deferredMergeColumns: PreparedField[] = [];
 	const failedFields: FieldResolutionError[] = [];
 
@@ -2985,8 +3202,14 @@ async function processRecord(
 		const prepared = ctx.preparedFields.get(preparedFieldKey(sectionPlan.sectionTipo, field.id));
 		if (prepared === undefined) continue;
 
-		if (field.policy.emptyToString !== undefined || field.policy.defaultValue !== undefined) {
+		if (field.policy.untranslatedEmpty === true) untranslatedEmpty.add(field.id);
+		if (
+			field.policy.emptyToString !== undefined ||
+			field.policy.defaultValue !== undefined ||
+			field.policy.untranslatedEmpty === true
+		) {
 			const policy: FieldProjectionPolicy = {};
+			if (field.policy.untranslatedEmpty === true) policy.untranslatedEmpty = true;
 			if (field.policy.emptyToString !== undefined)
 				policy.emptyToString = field.policy.emptyToString;
 			if (field.policy.defaultValue !== undefined) policy.defaultValue = field.policy.defaultValue;
@@ -3049,6 +3272,7 @@ async function processRecord(
 			prepared.mergeColumnsOptions ?? {},
 			ctx.plan.langPolicy.langs,
 			ctx.parserCtx.mainLang,
+			untranslatedEmpty,
 		);
 		recordIr.fields.set(field.id, {
 			planFieldId: field.id,
@@ -3524,6 +3748,7 @@ export async function* resolvePublication(
 		relationIndexCache: new LocatorRunMemo(),
 		relationChildrenCache: new LocatorRunMemo(),
 		siblingOrderMemo: new SiblingOrderMemo(),
+		nextGroup: 0,
 		frontierTargetMemo: new Map(),
 		typologyElementCache: new Map(),
 		sectionLabelCache: new Map(),

@@ -38,6 +38,8 @@ export function toItems(values: ValueIR[]): ParserItem[] {
 			section_tipo: meta?.sectionTipo ?? null,
 			...(meta?.chainGroup !== undefined ? { chainGroup: meta.chainGroup } : {}),
 			...(meta?.markupSafe === true ? { markupSafe: true as const } : {}),
+			...(meta?.placeholder === true ? { placeholder: true as const } : {}),
+			...(meta?.linkSlot !== undefined ? { linkSlot: meta.linkSlot } : {}),
 		};
 		if (atom.kind === 'chain') {
 			// Chains arrive fully resolved; project each link down to the oracle
@@ -67,6 +69,8 @@ function metaFromItem(item: ParserItem): ValueMeta | undefined {
 	}
 	if (item.chainGroup !== undefined) meta.chainGroup = item.chainGroup;
 	if (item.markupSafe === true) meta.markupSafe = true;
+	if (item.placeholder === true) meta.placeholder = true;
+	if (item.linkSlot !== undefined) meta.linkSlot = item.linkSlot;
 	return Object.keys(meta).length > 0 ? meta : undefined;
 }
 

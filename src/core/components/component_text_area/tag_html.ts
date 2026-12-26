@@ -504,6 +504,12 @@ export interface TagRenderOptions {
 	onOptionalAddressPayload?: (payload: string) => void;
 	/** An address payload of a refused target: rendered `data-data=""`, the tag kept. */
 	withheldPayload?: (payload: string) => boolean;
+	/**
+	 * Write `'` as itself in the attributes this renderer builds (ddo option
+	 * `attribute_quotes: "raw"`), for a public site that reads `data-data` as text.
+	 * Default: encoded. WC-2026-12-06-published-text-area-entities, addendum 2026-12-24.
+	 */
+	rawSingleQuotes?: boolean;
 	/** PHP $options->tag_url default '../component_text_area/tag'. */
 	tagUrl?: string;
 	/**
@@ -527,9 +533,19 @@ function unresolvedSvgUrl(): never {
 	});
 }
 
-/** escapeHtml over each capture (an absent group escapes to ''). */
-function escapeAll(...values: (string | undefined)[]): string[] {
-	return values.map((value) => escapeHtml(value));
+/**
+ * escapeHtml for a capture written into an attribute of THIS renderer. Every such
+ * attribute is double-quoted, so with `rawSingleQuotes` the `'` may stand for
+ * itself: it cannot end the attribute. `& < > "` are always escaped.
+ */
+function escapeAttr(value: string | undefined, options: TagRenderOptions): string {
+	const escaped = escapeHtml(value);
+	return options.rawSingleQuotes === true ? escaped.replace(/&#039;/g, "'") : escaped;
+}
+
+/** escapeAttr over each capture (an absent group escapes to ''). */
+function escapeAll(options: TagRenderOptions, ...values: (string | undefined)[]): string[] {
+	return values.map((value) => escapeAttr(value, options));
 }
 
 /** An index open/close badge (`slash` '' or '/'). */
@@ -544,7 +560,14 @@ function indexImg(
 		match.payload !== undefined && match.payload !== ''
 			? optionalAddressPayload(match.payload, options)
 			: match.payload;
-	const [e2, e3, e4, e6, e7] = escapeAll(match.type, match.state, match.id, match.label, payload);
+	const [e2, e3, e4, e6, e7] = escapeAll(
+		options,
+		match.type,
+		match.state,
+		match.id,
+		match.label,
+		payload,
+	);
 	const id = `[${slash}${e2}-${e3}-${e4}-${e6}]`;
 	return `<img id="${id}" src="${tagUrl}${id}" class="index" data-type="${dataType}" data-tag_id="${e4}" data-state="${e3}" data-label="${e6}" data-data="${e7}">`;
 }
@@ -573,7 +596,14 @@ function spriteImg(
 		: match.payload !== undefined && match.payload !== ''
 			? optionalAddressPayload(match.payload, options)
 			: match.payload;
-	const [e2, e3, e4, e6, e7] = escapeAll(match.type, match.state, match.id, match.label, payload);
+	const [e2, e3, e4, e6, e7] = escapeAll(
+		options,
+		match.type,
+		match.state,
+		match.id,
+		match.label,
+		payload,
+	);
 	const id = `[${e2}-${e3}-${e4}-${e6}]`;
 	return `<img id="${id}" src="${tagUrl}${id}" class="${kind}" data-type="${kind}" data-tag_id="${e4}" data-state="${e3}" data-label="${e6}" data-data="${e7}">`;
 }
@@ -602,12 +632,12 @@ function shapeAt(shape: MarkShape, render: (match: MarkMatch) => string): Family
 /** TC (0 the full tag, 1 the timecode value) — bounded, anchored at the position. */
 const TC_AT = /\[TC_([0-9]{1,2}:[0-9]{1,2}:[0-9]{1,2}(\.[0-9]{1,3})?)_TC\]/y;
 
-function tcAt(tagUrl: string): FamilyAt {
+function tcAt(tagUrl: string, options: TagRenderOptions): FamilyAt {
 	return (index, at) => {
 		TC_AT.lastIndex = at;
 		const tc = TC_AT.exec(index.text);
 		if (tc === null) return null;
-		const [e1, e2] = escapeAll(tc[0], tc[1]);
+		const [e1, e2] = escapeAll(options, tc[0], tc[1]);
 		return {
 			end: at + tc[0].length,
 			html: `<img id="${e1}" src="${tagUrl}${e1}" class="tc" data-type="tc" data-tag_id="${e1}" data-state="n" data-label="${e2}" data-data="${e2}">`,
@@ -627,14 +657,14 @@ function svgImg(
 	const url = svgUrl(locator);
 	// PHP: $data = str_replace('"','\'',$_7) — safe single-quote form.
 	const data = addressPayload(payload, options).replace(/"/g, "'");
-	const [e2, e3, e4, e6] = escapeAll(match.type, match.state, match.id, match.label);
-	return `<img id="[${e2}-${e3}-${e4}-${e6}]" src="${escapeHtml(url ?? '')}" class="svg" data-type="svg" data-tag_id="${e4}" data-state="${e3}" data-label="${e6}" data-data="${escapeHtml(data)}">`;
+	const [e2, e3, e4, e6] = escapeAll(options, match.type, match.state, match.id, match.label);
+	return `<img id="[${e2}-${e3}-${e4}-${e6}]" src="${escapeHtml(url ?? '')}" class="svg" data-type="svg" data-tag_id="${e4}" data-state="${e3}" data-label="${e6}" data-data="${escapeAttr(data, options)}">`;
 }
 
 /** A reference open (its close is a bare `</reference>`). */
 function referenceOpen(match: MarkMatch, options: TagRenderOptions): string {
 	const payload = addressPayload(match.payload ?? '', options);
-	const [e3, e4, e6, e7] = escapeAll(match.state, match.id, match.label, payload);
+	const [e3, e4, e6, e7] = escapeAll(options, match.state, match.id, match.label, payload);
 	return `<reference id="reference_${e4}" class="reference" data-type="reference" data-tag_id="${e4}" data-state="${e3}" data-label="${e6}" data-data="${e7}">`;
 }
 
@@ -700,7 +730,7 @@ function tagFamilies(options: TagRenderOptions): FamilyAt[] {
 		shapeAt(INDEX_OUT_SHAPE, (match) => indexImg(match, tagUrl, 'indexOut', '/', options)),
 		shapeAt(REFERENCE_IN_SHAPE, (match) => referenceOpen(match, options)),
 		shapeAt(REFERENCE_OUT_SHAPE, () => '</reference>'),
-		tcAt(tagUrl),
+		tcAt(tagUrl, options),
 		shapeAt(SVG_SHAPE, (match) => svgImg(match, svgUrl, options)),
 		...SPRITE_FAMILIES.map(([shape, kind]) =>
 			shapeAt(shape, (match) => spriteImg(match, tagUrl, kind, options)),

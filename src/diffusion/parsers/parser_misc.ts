@@ -325,28 +325,99 @@ function fieldOutputCharge(
 	};
 }
 
+/** One value of a handle, with the linked record it was read from (ParserItem.linkSlot). */
+interface HandleValue {
+	text: string;
+	slot?: string | undefined;
+	lang?: string | null;
+}
+type HandleValues = Map<string, HandleValue[]>;
+
+/**
+ * The records several handles of one template field share: the slots of the first hop that
+ * feeds two of them, in the hop's order. Null = nothing to pair by record.
+ */
+function sharedSlots(idsUsed: readonly string[], idMap: HandleValues): string[] | null {
+	const hopOf = (slot: string) => slot.slice(0, slot.lastIndexOf('#'));
+	const ordinalOf = (slot: string) => Number(slot.slice(slot.lastIndexOf('#') + 1));
+	const handlesOfHop = new Map<string, Set<string>>();
+	const slotsOfHop = new Map<string, Set<string>>();
+	for (const idName of new Set(idsUsed)) {
+		for (const { slot } of idMap.get(idName) ?? []) {
+			if (slot === undefined) continue;
+			const hop = hopOf(slot);
+			handlesOfHop.set(hop, (handlesOfHop.get(hop) ?? new Set()).add(idName));
+			slotsOfHop.set(hop, (slotsOfHop.get(hop) ?? new Set()).add(slot));
+		}
+	}
+	for (const [hop, handles] of handlesOfHop) {
+		if (handles.size < 2) continue;
+		return [...(slotsOfHop.get(hop) as Set<string>)].sort((a, b) => ordinalOf(a) - ordinalOf(b));
+	}
+	return null;
+}
+
+/**
+ * One handle's text per linked record: the values of ONE language — the main one, else the
+ * language-independent one, else the first stored — joined with ' | ' (v6 get_valor).
+ */
+function textBySlot(values: readonly HandleValue[], mainLang: string | null): Map<string, string> {
+	const bySlot = new Map<string, Map<string, string[]>>();
+	for (const { text, slot, lang } of values) {
+		if (slot === undefined) continue;
+		const langs = bySlot.get(slot) ?? new Map<string, string[]>();
+		bySlot.set(slot, langs);
+		const key = !lang || lang === 'lg-nolan' ? '' : lang;
+		langs.set(key, [...(langs.get(key) ?? []), text]);
+	}
+	const chosen = (langs: Map<string, string[]>): string[] =>
+		langs.get(mainLang ?? '') ?? langs.get('') ?? [...langs.values()][0] ?? [];
+	return new Map(
+		[...bySlot].map(([slot, langs]) => [
+			slot,
+			chosen(langs)
+				.filter((text) => text !== '')
+				.join(' | '),
+		]),
+	);
+}
+
 /** `${id}` placeholders of a map template field. */
 const PLACEHOLDER = /\$\{([a-zA-Z0-9_]+)\}/g;
 
 /**
- * Per-index interpolation of one template field (mapCustom step 2): a placeholder with ONE value
+ * Interpolation of one template field (mapCustom step 2). Handles read from the SAME linked
+ * records pair by record: one of them empty stays empty, it never takes another record's value.
+ * Otherwise per index: a placeholder with ONE value
  * is broadcast into every index (v6), a multi-valued one pairs by index; the index results join
  * with ', '. Every part is charged before it is kept (RCZ-179). A literal template (no
  * placeholders, e.g. table:"publications") is verbatim; all placeholders empty → null (v6).
  */
 function interpolateTemplateField(
 	tmplValue: string,
-	idMap: Map<string, string[]>,
+	idMap: HandleValues,
 	charge: (part: string, extra: number) => void,
+	mainLang: string | null,
 ): string | null {
 	const idsUsed = [...tmplValue.matchAll(PLACEHOLDER)].map((m) => m[1] as string);
 	if (idsUsed.length === 0) return tmplValue;
-	const repeatCount = Math.max(1, ...idsUsed.map((idName) => idMap.get(idName)?.length ?? 0));
+	const slots = sharedSlots(idsUsed, idMap);
+	const slotTexts = new Map<string, Map<string, string>>();
+	if (slots !== null) {
+		for (const idName of idsUsed) {
+			const texts = textBySlot(idMap.get(idName) ?? [], mainLang);
+			if (slots.some((slot) => texts.has(slot))) slotTexts.set(idName, texts);
+		}
+	}
+	const repeatCount =
+		slots?.length ?? Math.max(1, ...idsUsed.map((idName) => idMap.get(idName)?.length ?? 0));
 	const parts: string[] = [];
 	let anyValue = false; // did ANY placeholder resolve non-empty?
 	for (let i = 0; i < repeatCount; i++) {
 		const part = tmplValue.replace(PLACEHOLDER, (_match, idName: string) => {
-			const v = placeholderValueAt(idMap.get(idName), i);
+			const v = slotTexts.has(idName)
+				? (slotTexts.get(idName)?.get(slots?.[i] ?? '') ?? '')
+				: placeholderValueAt(idMap.get(idName), i);
 			if (v !== '') anyValue = true;
 			return v;
 		});
@@ -357,9 +428,9 @@ function interpolateTemplateField(
 }
 
 /** A placeholder's value at index `i`: its only value broadcast, else the i-th (v6). */
-function placeholderValueAt(values: readonly string[] | undefined, i: number): string {
+function placeholderValueAt(values: readonly HandleValue[] | undefined, i: number): string {
 	if (values === undefined || values.length === 0) return '';
-	return values.length === 1 ? (values[0] ?? '') : (values[i] ?? '');
+	return (values.length === 1 ? values[0] : values[i])?.text ?? '';
 }
 
 /**
@@ -368,7 +439,8 @@ function placeholderValueAt(values: readonly string[] | undefined, i: number): s
  * resolves the matching template row (literal section_tipo match, or the
  * '${section_tipo}'/absent wildcard) by interpolating ${id} placeholders.
  *
- * Repeated ids apply PER-INDEX so "${b}, ${c}" pairs the i-th surname with
+ * Handles of the same linked records pair BY RECORD (linkSlot); without that
+ * provenance, repeated ids apply PER-INDEX so "${b}, ${c}" pairs the i-th surname with
  * the i-th name ("Gomez, Élian, Ugolini, Daniela"), index results joined by
  * ", ". A field whose placeholders ALL resolve empty emits null (v6: a
  * publication with no author), and values are strip_tags(trim())-normalized
@@ -390,7 +462,7 @@ export const mapCustom: ItemParserFn = (items, options, ctx) => {
 	// 1. Group items by (section_id, section_tipo); collect id → value list
 	const groups = new Map<
 		string,
-		{ section_id: string; section_tipo: string; idMap: Map<string, string[]> }
+		{ section_id: string; section_tipo: string; idMap: HandleValues }
 	>();
 
 	for (const item of items) {
@@ -403,7 +475,7 @@ export const mapCustom: ItemParserFn = (items, options, ctx) => {
 		if (!groups.has(key)) {
 			groups.set(key, { section_id: sectionId, section_tipo: sectionTipo, idMap: new Map() });
 		}
-		const group = groups.get(key) as { idMap: Map<string, string[]> };
+		const group = groups.get(key) as { idMap: HandleValues };
 		const raw = item.value;
 		// v6 resolves via get_locator_value → strip_tags(trim($value))
 		// RCX-041: a markup-safe text_area value completes its decode first (PHP
@@ -417,9 +489,13 @@ export const mapCustom: ItemParserFn = (items, options, ctx) => {
 		const str = text !== null ? phpStripTags(text).trim() : '';
 		const idKey = String(item.id);
 		if (group.idMap.has(idKey)) {
-			(group.idMap.get(idKey) as string[]).push(str);
+			(group.idMap.get(idKey) as HandleValue[]).push({
+				text: str,
+				slot: item.linkSlot,
+				lang: item.lang,
+			});
 		} else {
-			group.idMap.set(idKey, [str]);
+			group.idMap.set(idKey, [{ text: str, slot: item.linkSlot, lang: item.lang }]);
 		}
 	}
 
@@ -432,8 +508,8 @@ export const mapCustom: ItemParserFn = (items, options, ctx) => {
 
 	for (const { section_id, section_tipo, idMap } of groups.values()) {
 		// Built-in ids so templates can reference ${section_id}/${section_tipo}
-		idMap.set('section_id', [section_id]);
-		idMap.set('section_tipo', [section_tipo]);
+		idMap.set('section_id', [{ text: section_id }]);
+		idMap.set('section_tipo', [{ text: section_tipo }]);
 
 		const template = mapTemplates.find((tmpl) => {
 			const t = tmpl.section_tipo;
@@ -451,7 +527,7 @@ export const mapCustom: ItemParserFn = (items, options, ctx) => {
 				resolved[key] = String(tmplValue);
 				continue;
 			}
-			resolved[key] = interpolateTemplateField(tmplValue, idMap, charge);
+			resolved[key] = interpolateTemplateField(tmplValue, idMap, charge, ctx.mainLang ?? null);
 		}
 
 		resolvedRows.push(resolved);

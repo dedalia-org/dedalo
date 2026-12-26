@@ -37,6 +37,8 @@ import { NOLAN_KEY } from '../project/lang_ladder.ts';
 export interface MergeColumnRef {
 	tipo: string;
 	model: string;
+	/** The ddo `id` of the column's source, when it declares one. */
+	id?: string;
 }
 
 /**
@@ -168,7 +170,13 @@ function injectStepOptions(
 	const options = step.options ?? {};
 	if (spec.mergeColumns === undefined || spec.mergeColumns.length === 0) return options;
 	if (step.fn === 'parser_helper::merge' && options.merge === 'unique') return options;
-	const injected: Record<string, unknown> = { ...options, columns: spec.mergeColumns };
+	// A step with an `id` works on that source alone, so the other sources are no columns
+	// of it: their slots would only add separators (WC-2026-12-25-diffusion-id-merge-columns).
+	const own = step.id ? spec.mergeColumns.filter((column) => column.id === step.id) : [];
+	const injected: Record<string, unknown> = {
+		...options,
+		columns: own.length > 0 ? own : spec.mergeColumns,
+	};
 	if (ctx.mainLang) injected.main_lang = ctx.mainLang;
 	return injected;
 }

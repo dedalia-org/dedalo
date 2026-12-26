@@ -288,6 +288,14 @@ describe('get_geojson_data — lib_data layers verbatim + point fallback', () =>
 		);
 	});
 
+	// WC-2026-12-24-diffusion-geojson-drawn-only
+	test("point_fallback:'omit' publishes drawn shapes only", () => {
+		expect(buildGeojsonLayers([{ lat: '41.5', lon: '2.1' }], true)).toHaveLength(1);
+		expect(buildGeojsonLayers([{ lat: '41.5', lon: '2.1' }], false)).toEqual([]);
+		const drawn = [{ lat: '41.5', lon: '2.1', lib_data: [{ layer_id: 1, layer_data: {} }] }];
+		expect(buildGeojsonLayers(drawn, false)).toEqual(buildGeojsonLayers(drawn, true));
+	});
+
 	test('missing lon/lat, empty items and empty lib_data resolve to []', () => {
 		expect(geojsonPointFallbackLayers(undefined)).toEqual([]);
 		expect(geojsonPointFallbackLayers({ lat: '41.5' })).toEqual([]);
@@ -391,6 +399,28 @@ describe('get_geolocation_data — build_geolocation_data(false): features flatt
 		buildGeolocationLayers([
 			itemWith([{ layer_id: 1, layer_data: { features: [{ geometry }] } }]),
 		])[0]?.layer_data;
+
+	test("ddo option geometry:'coordinates' publishes the first two members as stored", () => {
+		const outline = (geometry: unknown) =>
+			buildGeolocationLayers(
+				[itemWith([{ layer_id: 1, layer_data: { features: [{ geometry }] } }])],
+				'coordinates',
+			)[0]?.layer_data;
+		const ring = [
+			[10, 20],
+			[11, 20],
+			[10, 20],
+		];
+		expect(outline({ type: 'Polygon', coordinates: [ring] })).toEqual([
+			{ type: 'Polygon', lon: ring, lat: null },
+		] as never);
+		expect(outline({ type: 'LineString', coordinates: ring })).toEqual([
+			{ type: 'LineString', lon: [10, 20], lat: [11, 20] },
+		] as never);
+		expect(outline({ type: 'Point', coordinates: [1, 2] })).toEqual([
+			{ type: 'Point', lon: 1, lat: 2 },
+		]);
+	});
 
 	test('C15: a Polygon publishes the centroid of its OUTER ring (shoelace), type kept', () => {
 		// a unit square offset to (10, 20): centroid (10.5, 20.5); the hole is ignored

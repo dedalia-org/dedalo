@@ -396,6 +396,40 @@ Implementing a new fn is one registered function plus tests:
   element publishes it under, e.g. `hierarchy83` reading `hierarchy53`) — each
   gated against the values the previous engine published.
 
+Three ddo fns read `options` from their `ddo_map` entry. A value outside the list is refused at
+compile time:
+
+| fn | Option | Values |
+| --- | --- | --- |
+| `get_geolocation_data` | `geometry` | `"point"` (default): a line or an area publishes one representative point. `"coordinates"`: every shape publishes the first two members of its stored coordinates as `lon` and `lat`, so an area gives its outer ring and `null`. |
+| `parse_tag_to_html` | `attribute_quotes` | `"encoded"` (default): `'` inside a tag attribute is written `&#039;`. `"raw"`: it is written as itself; every other special character stays encoded. |
+| `parse_tag_to_html` | `entities` | `"decoded"` (default): `&nbsp;` is published as its character. `"stored"`: entities are published as written. |
+| `get_geojson_data` | `point_fallback` | `"publish"` (default): a place with no drawn shape publishes its latitude and longitude. `"omit"`: it publishes nothing. |
+
+`get_plain_text` takes no options: it publishes a text without its HTML tags and editor marks.
+
+### The levels of a path
+
+A column that crosses several links takes its groups and its records from the first one. In a
+`ddo_map` entry, `level` gives that role to another link:
+
+| `level` | Each record of that link is |
+| --- | --- |
+| `"group"` | one group: a JSON column publishes `["12"] \| ["15","16"]`; a text column joins the groups with the `groups_separator` of its parser |
+| `"record"` | one record for `parser_helper::merge` |
+
+A related-records component also accepts `calculated_references`: the relations that other records
+declare are published after the stored ones, in the language of the row (`"row_language"`) or always
+in the main language (`"main_language"`).
+
+### Field policies
+
+`untranslated: "empty"` in `process` leaves a column empty in the languages its text is not
+translated to. By default the main language is published there.
+
+The field policy `filter_unpublishable` leaves out linked records that are not published, parents
+and children included. References read through a relation index are always kept.
+
 Every fn ships with the engine (the ontology stays pure data — a deliberate
 security line); the registries are the single place to touch.
 

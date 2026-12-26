@@ -11,7 +11,7 @@ import { isRegexWhitespace, trimEndRegexWhitespace } from '../../config/linear_t
 import { phpStripTags } from '../resolve/php_strip_tags.ts';
 import { phpTrim } from './php_string.ts';
 import { recordSlotKey } from './record_slot.ts';
-import type { ItemParserFn, ParserItem } from './types.ts';
+import type { ItemParserFn, ParserContext, ParserItem } from './types.ts';
 
 // ---------------------------------------------------------------------------
 // get_first — first item per language
@@ -132,12 +132,85 @@ interface MergeColumn {
  *   'pipe'    → JSON.stringify(col_values) per section, joined by records_separator
  *   'unique'  → deduplicated flat list (implode:true joins it)
  *
+ * SEVERAL VALUES OF ONE COMPONENT (a mint with two names) share one slot:
+ *   values_separator → what joins them (default: records_separator, which made
+ *                      two names look like two records)
+ *   split_values     → the text to split the slot by, so each name is its own
+ *                      element of the output list; a 'string'/'flat' column
+ *                      re-joins them with values_separator
+ * (WC-2026-12-24-diffusion-merge-values).
+ *
+ * `mark_untranslated: true` wraps a text taken from another language in <mark>;
+ * `groups_separator` merges each group of a `"level": "group"` ddo on its own and joins
+ * the groups (WC-2026-12-24-diffusion-hop-levels, -diffusion-calculated-references).
+ *
  * Per-slot lang fallback (oracle parser_helper.ts:245-262):
  *   exact lang → nolan → main_lang → any available → "" (slot kept empty).
  */
 export const merge: ItemParserFn = (items, options, ctx) => {
 	if (!items || items.length === 0) return null;
+	const groupsSep = options.groups_separator;
+	return typeof groupsSep === 'string'
+		? mergeGroups(items, groupsSep, options, ctx)
+		: mergeRecords(items, options, ctx);
+};
 
+/**
+ * One merge per published group (a ddo with `"level": "group"`), the texts joined by
+ * `groups_separator`; an empty group leaves no slot. A language only some groups hold
+ * takes the others through the usual fallback.
+ */
+function mergeGroups(
+	items: ParserItem[],
+	separator: string,
+	options: Record<string, unknown>,
+	ctx: ParserContext,
+): ParserItem[] | null {
+	const byGroup = new Map<number, ParserItem[]>();
+	for (const item of items) {
+		const key = item.chainGroup ?? -1;
+		const group = byGroup.get(key);
+		if (group === undefined) byGroup.set(key, [item]);
+		else group.push(item);
+	}
+	const merged = [...byGroup.keys()]
+		.sort((a, b) => a - b)
+		.map((key) => mergeRecords(byGroup.get(key) as ParserItem[], options, ctx) ?? []);
+	const langs = new Set(merged.flat().map((item) => item.lang));
+	if (langs.size > 1) langs.delete(null);
+	const mainLang = ctx.mainLang ?? null;
+	const out: ParserItem[] = [];
+	for (const lang of langs) {
+		const texts = merged.flatMap((group) => {
+			const own =
+				group.find((item) => item.lang === lang) ??
+				group.find((item) => item.lang === null) ??
+				group.find((item) => item.lang === mainLang) ??
+				group[0];
+			return own === undefined || own.value === '' ? [] : [String(own.value)];
+		});
+		if (texts.length > 0) {
+			out.push({ ...(items[0] as ParserItem), lang, value: texts.join(separator) });
+		}
+	}
+	return out.length > 0 ? out : null;
+}
+
+/** Does any component of any record hold both a language-independent and a translated value? */
+function hasMixedSlot(records: Map<string, Map<string, Map<string, unknown[]>>>): boolean {
+	for (const components of records.values()) {
+		for (const values of components.values()) {
+			if (values.size > 1 && values.has('__nolan__')) return true;
+		}
+	}
+	return false;
+}
+
+function mergeRecords(
+	items: ParserItem[],
+	options: Record<string, unknown>,
+	ctx: ParserContext,
+): ParserItem[] | null {
 	const columns = options.columns as MergeColumn[] | undefined;
 	if (!columns || columns.length === 0) {
 		return mergeStandalone(items, options);
@@ -146,10 +219,16 @@ export const merge: ItemParserFn = (items, options, ctx) => {
 	const mergeStyle = options.merge as string | undefined;
 	const fieldsSep = (options.fields_separator as string) ?? ', ';
 	const recordsSep = (options.records_separator as string) ?? ' | ';
+	const valuesSep = (options.values_separator as string | undefined) ?? recordsSep;
+	const splitBy =
+		typeof options.split_values === 'string' && options.split_values !== ''
+			? options.split_values
+			: null;
 	// Old engine received main_lang injected into options by the processor;
 	// the new engine's per-run language config travels in ctx instead.
 	const mainLang = (options.main_lang as string | undefined) ?? ctx.mainLang ?? null;
 	const emptyColumns = (options.empty_columns as boolean) ?? true;
+	const marksUntranslated = options.mark_untranslated === true;
 
 	// Phase 1: index record (section_tipo+section_id) → tipo → lang_key → values (insertion-ordered
 	// sections; lang_key '__nolan__' covers null and 'lg-nolan').
@@ -164,7 +243,9 @@ export const merge: ItemParserFn = (items, options, ctx) => {
 		// (section_tipo, section_id): a multi-target portal links rsc197#3 AND
 		// rsc106#3 — two records, two slots (record_slot.ts).
 		const sectionKey = recordSlotKey(item);
-		const tipoKey = item.tipo ?? '__unknown__';
+		// An `empty_value` placeholder carries its hop's tipo, which is no column.
+		const tipoKey =
+			item.placeholder === true ? (columns[0] as MergeColumn).tipo : (item.tipo ?? '__unknown__');
 		const langKey = !item.lang || item.lang === 'lg-nolan' ? '__nolan__' : item.lang;
 
 		if (!sectionData.has(sectionKey)) {
@@ -185,9 +266,19 @@ export const merge: ItemParserFn = (items, options, ctx) => {
 
 	// Phase 2: langs to render — nolan-only input emits one lang:null item.
 	const specificLangs = [...langRefItems.keys()];
-	const langsToRender = specificLangs.length > 0 ? specificLangs : ['__nolan__'];
+	// A marked row differs from the translated one, so every language gets its own.
+	const ownRows = marksUntranslated
+		? [...new Set([...specificLangs, ...ctx.langs])]
+		: specificLangs;
+	const langsToRender = specificLangs.length > 0 ? [...ownRows] : ['__nolan__'];
 	if (specificLangs.length === 0) {
 		langRefItems.set('__nolan__', items[0] as ParserItem);
+	} else if (hasMixedSlot(sectionData)) {
+		// A component holding a language-independent value beside translated ones: a
+		// language it lacks takes that value, not the main one's (v6). Without its own
+		// row the ladder would answer with the main language's.
+		langRefItems.set('__nolan__', items[0] as ParserItem);
+		langsToRender.push('__nolan__');
 	}
 
 	// Phase 3: one output item per lang, slots resolved via the fallback chain.
@@ -207,8 +298,17 @@ export const merge: ItemParserFn = (items, options, ctx) => {
 		if (!vals || vals.length === 0) return ''; // 5. empty
 
 		const parts = vals.filter((v) => v !== null && v !== undefined).map((v) => String(v));
-		return parts.length > 0 ? parts.join(recordsSep) : '';
+		return parts.length > 0 ? parts.join(valuesSep) : '';
 	};
+	// `mark_untranslated`: a text taken from another language goes out inside <mark>.
+	const marked = (text: string, tipoMap: TipoMap, tipo: string, langKey: string): string => {
+		if (!marksUntranslated || text === '' || langKey === '__nolan__') return text;
+		const held = tipoMap.get(tipo);
+		return held?.has(langKey) || held?.has('__nolan__') ? text : `<mark>${text}</mark>`;
+	};
+	// The slot's values as separate elements (split_values), else the slot whole.
+	const elementsOf = (slot: string): string[] =>
+		splitBy === null || slot === '' ? [slot] : slot.split(splitBy);
 
 	const result: ParserItem[] = [];
 
@@ -221,17 +321,27 @@ export const merge: ItemParserFn = (items, options, ctx) => {
 				// strip_tags only. v6's get_locator_value pushes $element_value VERBATIM
 				// and uses trim() solely as its emptiness test; the real trim happens on
 				// the component READ (see default_value.ts component_input_text).
-				if (col.model !== 'component_input_text' || v === '') return v;
+				if (col.model !== 'component_input_text' || v === '')
+					return marked(v, tipoMap, col.tipo, langKey);
 				const stripped = phpStripTags(v);
 				// phpTrim, not JS trim: PHP's charlist excludes U+00A0, so a decoded
 				// &nbsp; slot is NON-empty to v6 and must survive here too.
-				return phpTrim(stripped) === '' ? '' : stripped;
+				return phpTrim(stripped) === '' ? '' : marked(stripped, tipoMap, col.tipo, langKey);
 			});
 		});
 
-		const effectiveColValues = emptyColumns
+		const keptColValues = emptyColumns
 			? sectionsColValues
 			: sectionsColValues.map((cv) => cv.filter((v) => v !== ''));
+		const joinsColumns = mergeStyle === 'string' || mergeStyle === 'flat';
+		const effectiveColValues =
+			splitBy === null
+				? keptColValues
+				: keptColValues.map((cv) =>
+						joinsColumns
+							? cv.map((v) => elementsOf(v).join(valuesSep))
+							: cv.flatMap((v) => elementsOf(v)),
+					);
 
 		let finalValue: unknown;
 
@@ -276,14 +386,14 @@ export const merge: ItemParserFn = (items, options, ctx) => {
 		}
 
 		result.push({
-			...(langRefItems.get(langKey) as ParserItem),
+			...((langRefItems.get(langKey) ?? items[0]) as ParserItem),
 			lang: langKey === '__nolan__' ? null : langKey,
 			value: finalValue,
 		});
 	}
 
 	return result.length > 0 ? result : null;
-};
+}
 
 /** Standalone merge (oracle parser_helper.ts:154-188): no column context. */
 function mergeStandalone(

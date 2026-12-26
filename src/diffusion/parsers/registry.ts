@@ -21,6 +21,7 @@ import { asRuntimeParser } from './item_bridge.ts';
 import {
 	dateDefault,
 	formatStringDate,
+	rangeText,
 	selectKeys,
 	selectProperties,
 	stringDate,
@@ -35,7 +36,7 @@ import {
 	getV6SectionId,
 } from './parser_locator.ts';
 import { geoGeojson, infoDefault, infoWidget, iriFlat, mapCustom } from './parser_misc.ts';
-import { defaultJoin, mapValue, textFormat, v5Html } from './parser_text.ts';
+import { defaultJoin, mapValue, stripHtml, textFormat, v5Html } from './parser_text.ts';
 import type { RuntimeParserFn } from './types.ts';
 
 export type { ParserContext, RuntimeParserFn } from './types.ts';
@@ -61,6 +62,7 @@ export const PARSER_CLASSIFICATION: ReadonlyMap<string, ParserClassification> = 
 	['parser_text::text_format', 'runtime'],
 	['parser_text::map_value', 'runtime'],
 	['parser_text::v5_html', 'runtime'],
+	['parser_text::strip_html', 'runtime'],
 	// the trivial locator projections keep their community names, now over chains
 	['parser_locator::get_section_id', 'runtime'],
 	// v6-compat twin of get_section_id: same projection, value emitted as a STRING
@@ -73,6 +75,7 @@ export const PARSER_CLASSIFICATION: ReadonlyMap<string, ParserClassification> = 
 	['parser_date::select_keys', 'runtime'],
 	['parser_date::format_string_date', 'runtime'],
 	['parser_date::string_date', 'runtime'],
+	['parser_date::range_text', 'runtime'],
 	['parser_date::unix_timestamp', 'runtime'],
 	['parser_date::default', 'runtime'],
 	['parser_info::widget', 'runtime'],
@@ -120,6 +123,7 @@ export const RUNTIME_PARSERS: ReadonlyMap<string, RuntimeParserFn> = new Map<
 	['parser_text::text_format', asRuntimeParser(textFormat)],
 	['parser_text::map_value', asRuntimeParser(mapValue)],
 	['parser_text::v5_html', asRuntimeParser(v5Html)],
+	['parser_text::strip_html', asRuntimeParser(stripHtml)],
 	['parser_locator::get_section_id', asRuntimeParser(getSectionId)],
 	['parser_locator::get_v6_section_id', asRuntimeParser(getV6SectionId)],
 	['parser_locator::get_section_tipo', asRuntimeParser(getSectionTipo)],
@@ -129,6 +133,7 @@ export const RUNTIME_PARSERS: ReadonlyMap<string, RuntimeParserFn> = new Map<
 	['parser_date::select_keys', asRuntimeParser(selectKeys)],
 	['parser_date::format_string_date', asRuntimeParser(formatStringDate)],
 	['parser_date::string_date', asRuntimeParser(stringDate)],
+	['parser_date::range_text', asRuntimeParser(rangeText)],
 	['parser_date::unix_timestamp', asRuntimeParser(unixTimestamp)],
 	['parser_date::default', asRuntimeParser(dateDefault)],
 	['parser_info::widget', asRuntimeParser(infoWidget)],
