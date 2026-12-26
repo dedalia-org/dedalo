@@ -252,6 +252,7 @@
 	"error_identify_no_type_section": "Identifikazio-profilak ez du Mota atalik adierazten",
 	"error_identify_provider_unavailable": "Identifikazio-hornitzailea ez dago erabilgarri",
 	"error_identify_rag_disabled": "Bilaketa semantikoa (RAG) desgaituta dago zerbitzari honetan",
+	"error_identify_vision_budget_exhausted": "Argazkia ez da aztertu: irudiei buruzko AA eskaeren zure eguneko mugak (${limit}) ez du gehiago baimentzen. Antzeko erregistroak bakarrik kontsultatu dira. 0 baino handiagoa den muga ${window_resets_at} (UTC) orduan berrezartzen da; 0 mugak esan nahi du ez dagoela bat ere ezarrita",
 	"error_install_invalid_input": "Instalatzaileak bidalitako balio bat baztertu du",
 	"error_install_manifest_invalid": "Hornitutako hierarkia-manifestua gaizki osatuta dago edo ez dator bat bere datu-fitxategiekin",
 	"error_install_state_conflict": "Instalazio-urratsa ezin da exekutatu uneko egoeran",

@@ -252,6 +252,7 @@
 	"error_identify_no_type_section": "El perfil de identificación no declara ninguna sección de Tipo",
 	"error_identify_provider_unavailable": "El proveedor de identificación no está disponible",
 	"error_identify_rag_disabled": "La búsqueda semántica (RAG) está desactivada en este servidor",
+	"error_identify_vision_budget_exhausted": "No se ha examinado la fotografía: su límite diario de peticiones de IA sobre imágenes (${limit}) no permite más. Solo se han consultado registros similares. Un límite mayor que 0 se restablece a las ${window_resets_at} (UTC); un límite de 0 significa que no hay ninguno definido",
 	"error_install_invalid_input": "El instalador rechazó un valor enviado",
 	"error_install_manifest_invalid": "El manifiesto de jerarquías incluido está mal formado o no coincide con sus ficheros de datos",
 	"error_install_state_conflict": "El paso de instalación no se puede ejecutar en el estado actual",

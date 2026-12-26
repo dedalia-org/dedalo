@@ -103,8 +103,9 @@ beforeAll(async () => {
 		['ui', 'ui'],
 		['event_manager', 'event_manager'],
 		['render_api_error', 'error_text'],
+		['error_policy', 'register_error_policy'],
 	] as const) {
-		writeFileSync(join(common, `${file}.js`), `export const ${name} = {};\n`);
+		writeFileSync(join(common, `${file}.js`), `export const ${name} = () => {};\n`);
 	}
 	Object.assign((await import(join(common, 'ui.js'))).ui, ui);
 	proposals_panel = (await import(join(js, 'render_tool_identify.js'))).build_proposals_panel;
@@ -271,6 +272,8 @@ describe('a second try, a second run, the record opened by itself', () => {
 					lang,
 					mode,
 				}),
+				error_text: (error: { code: string; label_key: string; details: Entry }) =>
+					`${error.code}|${error.label_key}|${error.details.limit}`,
 				outcome_unknown: (error: { transport?: boolean }) => error?.transport === true,
 				handle_api_error: async () => ({ recovered: false }),
 				event_manager: { publish: () => {}, subscribe: () => 'token' },
@@ -300,6 +303,7 @@ describe('a second try, a second run, the record opened by itself', () => {
 			},
 			[
 				'core/common/js/api_error.js',
+				'core/common/js/error_policy.js',
 				'core/common/js/events.js',
 				'core/common/js/lifecycle.js',
 				'core/common/js/unknown_outcome.js',
@@ -471,5 +475,37 @@ describe('a second try, a second run, the record opened by itself', () => {
 		expect(panel.textOf('identify_source_notice')).toHaveLength(1);
 		button.click();
 		expect(requests).toHaveLength(2);
+	});
+
+	test('the photograph not examined for want of allowance is said once, in the panel, in the user’s language', async () => {
+		const { build_proposals_panel } = await served2.load(
+			'tools/tool_identify/js/render_tool_identify.js',
+		);
+		const label_key = 'error_identify_vision_budget_exhausted';
+		const declined = {
+			reason: 'vision_budget_exhausted',
+			detail: 'English sentence',
+			code: 'identify.vision_budget_exhausted',
+			label_key,
+			details: { limit: 5, window_resets_at: '2026-12-27T00:00:00.000Z' },
+		};
+		const sources = [
+			{ source: 'neighbour_vote', requested: true, ran: true, declined: null },
+			{ source: 'vision_model', requested: true, ran: false, declined },
+		];
+		const self = opened({
+			get_proposals: async () => true,
+			proposals: { sources, proposals: [vote()] },
+			resolve_labels: async () => ({}),
+		});
+		const panel: FakeNode = build_proposals_panel(self, new FakeNode());
+		const answer = await painted;
+		const { code } = declined;
+		expect(panel.textOf('identify_source_text')[1]).toBe(`${code}|${label_key}|5`);
+		// the vote's suggestion is still offered
+		expect(answer.textOf('identify_proposal_value')).toHaveLength(1);
+		// …and the page does not say it a second time
+		const { resolve_error_policy } = await served2.load('core/common/js/error_policy.js');
+		expect(resolve_error_policy({ code }).action).toBe('silent');
 	});
 });

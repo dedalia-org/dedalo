@@ -441,6 +441,7 @@ Each has a mechanical gate, per the project's tripwire-or-delete law:
 | The Type-link rule has ONE definition, shared by `identify_by_image` and promotion | `identify_type_link.test.ts` (over a section holding a DECOY portal into the Type section that no criterion reveals: the forbidden "first portal aimed at the right section" fallback answers differently, and `identify_by_image` never even reads the decoy) |
 | Each section's criteria edges are held to its OWN `thresholds.sameType`, and every applied floor is echoed (`thresholds.criteriaBySection`); a run with several distinct floors states no single one | `identify_cluster.test.ts` |
 | The promotion survey re-gates twice (the member's link component, then the Type record) and is capped | `identify_type_link.test.ts` |
+| The vision allowance used up: the vote is served unchanged and the answer says the photograph was not examined; with no vote, or on any other refusal of the meter, the request is refused | `identify_proposals_api.test.ts`, `ai_spend_budget_native.test.ts` (the real meter), `client_identify_value_names.test.ts` (the panel) |
 | `dd_identify_api` exposes exactly four actions, all reads — promotion adds no write door | `identify_api.test.ts` |
 
 ## 8.1 Proposals
@@ -596,6 +597,20 @@ exactly that number, and each `evidence[]` row quotes the number ITS record hold
   `invalid_profile`) plus `invalid_source`; anything else is that source's own
   `declined` entry (the vision module's reasons, or `source_failed`), and the
   other source's proposals still travel.
+- **The daily VISION allowance used up is the photograph's own gap, not the
+  request's failure.** It is the `vision` count of the per-user AI ledger
+  (`core/security/ai_spend.ts`), charged right before the model is asked and
+  recognised by code AND kind (`ai.budget_exhausted`, `budget_kind: 'vision'`).
+  When the vote answered, its proposals are served as they are and the missing
+  part is said twice for two readers: the vision entry's
+  `declined:{reason:'vision_budget_exhausted', code, label_key, details}` (the
+  panel's line) and the envelope notice `identify.vision_budget_exhausted` (any
+  other caller). Nothing is rescored: the two sources are never blended, so an
+  unexamined photograph counts neither for a value nor against it. When no vote
+  answered (`source: 'vision'`, or the vote failed) the request is refused with
+  the meter's `ai.budget_exhausted`; `ai.budget_unavailable` always refuses it.
+  `identify_by_image` has only the picture to go on, so it refuses too.
+  WC-2026-12-26-identify-vision-allowance-partial.
 - **`target` says where an accepted proposal may land, and the engine decides
   it.** A criterion is an SQO path: a MULTI-HOP path's value belongs to the
   linked record the first hop reaches, so it is `writable:false` with

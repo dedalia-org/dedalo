@@ -252,6 +252,7 @@
 	"error_identify_no_type_section": "识别配置未声明类型分区",
 	"error_identify_provider_unavailable": "识别服务提供方不可用",
 	"error_identify_rag_disabled": "此服务器已禁用语义搜索（RAG）",
+	"error_identify_vision_budget_exhausted": "照片未被检查：您的每日 AI 图像请求限额（${limit}）不允许更多请求。仅参考了相似的记录。大于 0 的限额将于 ${window_resets_at}（UTC）重置；限额为 0 表示未设置限额",
 	"error_install_invalid_input": "安装程序拒绝了提交的值",
 	"error_install_manifest_invalid": "随附的层级清单格式错误或与其数据文件不匹配",
 	"error_install_state_conflict": "在当前状态下无法运行此安装步骤",

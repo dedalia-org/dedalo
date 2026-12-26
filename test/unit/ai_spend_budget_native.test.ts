@@ -1404,6 +1404,47 @@ describe.if(DB_READY)('TOOLS-4 — AI spend is granted and metered', () => {
 				embeds: calls.embed,
 			}).toEqual({ code: 'ai.budget_exhausted', embeds: 0 });
 		});
+
+		// The tool grant is stood in for (withdrawn, above); the METER is the real one.
+		test('get_proposals over both sources at vision budget 1: the second run serves the vote, says the photograph was not examined, and asks no model', async () => {
+			await budgets({ vision: 1 });
+			await sweepAiSpendLedger([ids.level1.userId]);
+			const calls = { vision: 0 };
+			const handler = buildGetProposals({
+				...defaultIdentifyProposalsDeps(),
+				requireToolGrant: async () => {},
+				canReadSection: async () => true,
+				loadProfile: async () =>
+					({ id: 'zzspend', label: 'zzspend', criteria: [], previewComponent: null }) as never,
+				runVision: async (input) => {
+					await input.beforeModelCall?.();
+					calls.vision++;
+					return {
+						declined: { reason: 'no_model' },
+						model: null,
+						image: null,
+						skipped: [],
+						discarded: [],
+					} as never;
+				},
+				runNeighbourVote: async () => ({ proposals: [], skipped: [] }) as never,
+			});
+			const run = (source: string) =>
+				handler(
+					{
+						action: 'get_proposals',
+						options: { section_tipo: AUTHZ_SECTION, section_id: seedId, source },
+					} as unknown as Rqo,
+					identifyCtx(ids.level1),
+				);
+			const noticed = async () =>
+				((await run('all')).body.notices as { code: string }[] | undefined)?.map((el) => el.code);
+			expect(await noticed()).toBeUndefined();
+			expect(await noticed()).toEqual(['identify.vision_budget_exhausted']);
+			expect(await refusalOf(run('vision'))).toBe('ai.budget_exhausted');
+			expect(calls.vision).toBe(1);
+			expect((await readAiSpend(ids.level1)).vision).toBe(1);
+		});
 	});
 
 	// ── E. the per-user limits are not self-writable ──────────────────────────

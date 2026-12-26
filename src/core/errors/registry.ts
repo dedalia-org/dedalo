@@ -1453,6 +1453,22 @@ export const ERROR_REGISTRY = {
 		disclosure: 'public',
 		retryable: false,
 	},
+	'identify.vision_budget_exhausted': {
+		category: 'limit',
+		status: 429,
+		label_key: 'error_identify_vision_budget_exhausted',
+		// NOTICE-ONLY (ok:true + notices[], never thrown): get_proposals asked for the
+		// neighbour vote AND the vision model, the vote answered, and the caller's daily
+		// vision allowance admits no call. The vote stands on its own; this says the
+		// photograph was not looked at. With no vote to serve, the request is refused
+		// as `ai.budget_exhausted` (the meter's own code, security/ai_spend.ts).
+		message:
+			'The photograph was not examined: the daily limit of AI image requests for this user is used up or not set; only similar records were consulted',
+		severity: 'warn',
+		disclosure: 'operator',
+		retryable: false,
+		details_keys: ['limit', 'window_resets_at'],
+	},
 
 	// ── site builder ────────────────────────────────────────────────────────
 	// ── rag (dd_rag_api — src/ai/rag/api.ts) ──────────────────────────────

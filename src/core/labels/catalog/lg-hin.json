@@ -252,6 +252,7 @@
 	"error_identify_no_type_section": "पहचान प्रोफ़ाइल किसी प्रकार अनुभाग की घोषणा नहीं करती",
 	"error_identify_provider_unavailable": "पहचान प्रदाता उपलब्ध नहीं है",
 	"error_identify_rag_disabled": "इस सर्वर पर अर्थगत खोज (RAG) अक्षम है",
+	"error_identify_vision_budget_exhausted": "तस्वीर की जाँच नहीं की गई: छवियों पर AI अनुरोधों की आपकी दैनिक सीमा (${limit}) और अनुमति नहीं देती। केवल समान रिकॉर्ड देखे गए। 0 से अधिक सीमा ${window_resets_at} (UTC) पर रीसेट होती है; 0 की सीमा का अर्थ है कि कोई सीमा तय नहीं है",
 	"error_install_invalid_input": "इंस्टॉलर ने भेजा गया एक मान अस्वीकार कर दिया",
 	"error_install_manifest_invalid": "शामिल पदानुक्रम मैनिफ़ेस्ट दूषित है या अपनी डेटा फ़ाइलों से मेल नहीं खाता",
 	"error_install_state_conflict": "इंस्टॉल चरण वर्तमान स्थिति में नहीं चल सकता",

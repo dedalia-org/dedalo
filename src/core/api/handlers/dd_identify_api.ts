@@ -110,10 +110,11 @@ import type { Rqo } from '../../concepts/rqo.ts';
 import { recordAddressOf } from '../../concepts/section_id.ts';
 import { readExistingSectionIds } from '../../db/matrix.ts';
 import { runWithRecordMemo } from '../../db/record_memo.ts';
-import { ok, wireMessage } from '../../errors/convert.ts';
+import { ok, toErrorBody, wireMessage } from '../../errors/convert.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import type { ErrorCode } from '../../errors/registry.ts';
 import { reportIssue } from '../../errors/report_issue.ts';
+import type { ApiNotice } from '../../errors/schema.ts';
 import { reportDegraded } from '../../errors/swallow.ts';
 import {
 	DEFAULT_POOL_CAP,
@@ -234,12 +235,13 @@ export function defaultIdentifyApiDeps(): IdentifyApiDeps {
  * The one success door of this class (ERRORS_SPEC §4 — handlers return `ok`).
  * A door that NARROWED (a thumb withheld, a hit dropped for a section grant)
  * says so with ONE `perm.out_of_scope` notice — never a count (read_door.ts).
+ * `said` carries what the action itself has to say about its answer.
  */
-function envelope(data: unknown, requestId: string): ApiResult {
-	const notices = readDoorNotices();
+function envelope(data: unknown, requestId: string, said: readonly ApiNotice[] = []): ApiResult {
+	const notices = [...(readDoorNotices() ?? []), ...said];
 	return {
 		status: 200,
-		body: ok(data, { requestId, ...(notices === undefined ? {} : { notices }) }),
+		body: ok(data, { requestId, ...(notices.length === 0 ? {} : { notices }) }),
 	};
 }
 
@@ -1289,7 +1291,10 @@ export function buildIdentifyByImage(deps: IdentifyByImageDeps): ActionHandler {
  * own outcome in `sources[]`: the vision module's own `declined` reasons (no
  * model configured, egress forbidden, no photograph, no vocabulary…), or
  * `source_failed` with the error's message when a source threw. The other
- * source's proposals still travel.
+ * source's proposals still travel. The caller's daily VISION allowance used up is said
+ * the same way when the vote answered (`vision_budget_exhausted`, plus the notice
+ * `identify.vision_budget_exhausted`); with no vote to serve it is the request's
+ * `ai.budget_exhausted`, as is every other refusal of the meter.
  *
  * ── ACCEPTANCE IS A CLIENT ACTION, AND THIS SAYS WHERE IT MAY LAND ───────────
  *
@@ -1762,6 +1767,8 @@ export function buildGetProposals(deps: IdentifyProposalsDeps): ActionHandler {
 			};
 
 			const sources: Record<string, unknown>[] = [];
+			const notices: ApiNotice[] = [];
+			let voteAnswered = false;
 			const proposals: { order: number; rank: number; wire: Record<string, unknown> }[] = [];
 			const rankOf = (name: ProposalSourceName): number => (name === 'neighbour_vote' ? 0 : 1);
 			await deps.loadSources?.(); // outside both sources' try (see the seam's doc)
@@ -1778,6 +1785,7 @@ export function buildGetProposals(deps: IdentifyProposalsDeps): ActionHandler {
 					rank: rankOf('neighbour_vote'),
 					targetFor,
 				});
+				voteAnswered = outcome.sourceEntry.ran === true;
 				proposals.push(...outcome.added);
 				sources.push(outcome.sourceEntry);
 			} else {
@@ -1795,35 +1803,23 @@ export function buildGetProposals(deps: IdentifyProposalsDeps): ActionHandler {
 
 			// ── the vision model (opt-in) ────────────────────────────────────────────
 			if (requested.sources.includes('vision_model')) {
-				const outcome = await runVisionModelSource(deps, {
-					profile,
-					seed,
-					principal,
-					lang,
-					modelId,
-					criterionOrder,
-					rank: rankOf('vision_model'),
-					targetFor,
-				});
+				const outcome = await runVisionWithinAllowance(voteAnswered, () =>
+					runVisionModelSource(deps, {
+						profile,
+						seed,
+						principal,
+						lang,
+						modelId,
+						criterionOrder,
+						rank: rankOf('vision_model'),
+						targetFor,
+					}),
+				);
 				proposals.push(...outcome.added);
+				notices.push(...outcome.notices);
 				sources.push(outcome.sourceEntry);
 			} else {
-				sources.push({
-					source: 'vision_model',
-					requested: false,
-					ran: false,
-					// Said out loud: "no vision proposals" must never read as "the model
-					// looked and found nothing". It was never asked.
-					declined: {
-						reason: 'not_requested',
-						detail:
-							"the vision source is opt-in — it calls a model and may send this record's photograph off this host. Ask for it with source: 'vision' (or 'all').",
-					},
-					model: null,
-					image: null,
-					skipped: [],
-					discarded: [],
-				});
+				sources.push(visionNotRequested());
 			}
 
 			proposals.sort((a, b) => a.order - b.order || a.rank - b.rank);
@@ -1838,6 +1834,7 @@ export function buildGetProposals(deps: IdentifyProposalsDeps): ActionHandler {
 					proposals: proposals.map((item) => item.wire),
 				},
 				context.requestId,
+				notices,
 			);
 		});
 }
@@ -2400,6 +2397,74 @@ async function tryRunNeighbourVote(
 	}
 }
 
+type SourceOutcome = { added: ProposalWireEntry[]; sourceEntry: Record<string, unknown> };
+
+/**
+ * The vision source, beside a vote that may already have answered. When the caller's daily
+ * VISION allowance admits no call, that vote is still served and the answer SAYS the
+ * photograph was not examined: in the source's own entry and in one envelope notice. The two
+ * sources are never blended, so nothing is rescored: the photograph counts neither for a
+ * value nor against it. With no vote to serve, and for any other refusal, the throw stands.
+ */
+async function runVisionWithinAllowance(
+	voteAnswered: boolean,
+	run: () => Promise<SourceOutcome>,
+): Promise<SourceOutcome & { notices: ApiNotice[] }> {
+	try {
+		return { ...(await run()), notices: [] };
+	} catch (error) {
+		if (!voteAnswered || !isVisionAllowanceSpent(error)) throw error;
+		return photographNotExamined(error);
+	}
+}
+
+/** The meter's refusal of a VISION call: its code and its kind, never its wording. */
+function isVisionAllowanceSpent(error: unknown): error is DedaloError {
+	return (
+		error instanceof DedaloError &&
+		error.code === 'ai.budget_exhausted' &&
+		error.details?.budget_kind === 'vision'
+	);
+}
+
+/** What the answer says when the photograph was not examined (see runVisionWithinAllowance). */
+function photographNotExamined(refusal: DedaloError): SourceOutcome & { notices: ApiNotice[] } {
+	reportDegraded('identify', 'vision_budget_exhausted', refusal);
+	const { code, label_key, retryable, message, details } = toErrorBody(
+		new DedaloError('identify.vision_budget_exhausted', { details: refusal.details ?? {} }),
+	);
+	const spoken = { code, label_key, ...(details === undefined ? {} : { details }) };
+	return {
+		added: [],
+		sourceEntry: visionNotRun({ reason: 'vision_budget_exhausted', detail: message, ...spoken }),
+		notices: [{ retryable, ...spoken }],
+	};
+}
+
+/**
+ * Said out loud: "no vision proposals" must never read as "the model looked and found
+ * nothing". It was never asked.
+ */
+function visionNotRequested(): Record<string, unknown> {
+	const detail =
+		"the vision source is opt-in — it calls a model and may send this record's photograph off this host. Ask for it with source: 'vision' (or 'all').";
+	return { ...visionNotRun({ reason: 'not_requested', detail }), requested: false };
+}
+
+/** The entry of a requested vision source that produced nothing, and why. */
+function visionNotRun(declined: Record<string, unknown>): Record<string, unknown> {
+	return {
+		source: 'vision_model',
+		requested: true,
+		ran: false,
+		declined,
+		model: null,
+		image: null,
+		skipped: [],
+		discarded: [],
+	};
+}
+
 async function runVisionModelSource(
 	deps: IdentifyProposalsDeps,
 	args: Parameters<IdentifyProposalsDeps['runVision']>[0] & {
@@ -2412,16 +2477,10 @@ async function runVisionModelSource(
 	if ('error' in outcome) {
 		return {
 			added: [],
-			sourceEntry: {
-				source: 'vision_model',
-				requested: true,
-				ran: false,
-				declined: { reason: 'source_failed', detail: declineDetail(outcome.error) },
-				model: null,
-				image: null,
-				skipped: [],
-				discarded: [],
-			},
+			sourceEntry: visionNotRun({
+				reason: 'source_failed',
+				detail: declineDetail(outcome.error),
+			}),
 		};
 	}
 	return outcome;
@@ -2462,7 +2521,8 @@ async function tryRunVisionModel(
 		return { added, sourceEntry: visionSourceEntry(report) };
 	} catch (error) {
 		if (error instanceof IdentifyAccessError) throw declined('perm.denied');
-		// A refused budget is the REQUEST's 429, never a quiet "source_failed" decline.
+		// A refused budget is never a quiet "source_failed" decline: it is the REQUEST's 429,
+		// unless runVisionWithinAllowance has the vote's answer to serve and say so.
 		if (isBudgetRefusal(error)) throw error;
 		return { error };
 	}

@@ -120,6 +120,15 @@
 	// for every code this tool has no curated sentence of its own for, so a new
 	// registered code always reaches the curator as a sentence, never as a token.
 	import {error_text} from '../../../core/common/js/render_api_error.js'
+	import {register_error_policy} from '../../../core/common/js/error_policy.js'
+
+
+
+// error policy. The proposals panel says this one itself, on the model's own line
+// (render_source_notices): a page toast would say it twice.
+register_error_policy({
+	'identify.vision_budget_exhausted' : {action:'silent'}
+})
 
 
 
@@ -1298,7 +1307,7 @@ const render_source_notices = function(self, container, report) {
 		// what it did, in one sentence
 			let text = ''
 			if (declined) {
-				text = declined.detail || declined.reason || ''
+				text = declined_text(declined)
 			}else if (is_vision) {
 				const model = source.model || {}
 				text = (self.get_tool_label('identify_source_vision_ran') || 'A vision model read this record’s photograph.')
@@ -1358,6 +1367,29 @@ const render_source_notices = function(self, container, report) {
 
 	return container
 }//end render_source_notices
+
+
+
+/**
+* DECLINED_TEXT
+* Why a source produced nothing, in one sentence. A coded reason (the photograph not
+* examined because the daily allowance is used up) is said in the user's language;
+* any other carries the server's own sentence.
+*
+* @param {Object} declined - {reason, detail, code?, label_key?, details?}
+* @returns {string}
+*/
+const declined_text = function(declined) {
+
+	return declined.label_key
+		? error_text({
+			code		: declined.code,
+			label_key	: declined.label_key,
+			details		: declined.details,
+			message		: declined.detail
+		})
+		: (declined.detail || declined.reason || '')
+}//end declined_text
 
 
 

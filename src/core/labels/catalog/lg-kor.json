@@ -252,6 +252,7 @@
 	"error_identify_no_type_section": "식별 프로필에 유형 섹션이 선언되어 있지 않습니다",
 	"error_identify_provider_unavailable": "식별 제공자를 사용할 수 없습니다",
 	"error_identify_rag_disabled": "이 서버에서는 의미 검색(RAG)이 비활성화되어 있습니다",
+	"error_identify_vision_budget_exhausted": "사진을 검사하지 않았습니다: 이미지에 대한 일일 AI 요청 한도(${limit})로는 더 이상 요청할 수 없습니다. 유사한 레코드만 참조했습니다. 0보다 큰 한도는 ${window_resets_at}(UTC)에 초기화되며, 한도 0은 한도가 설정되지 않았음을 의미합니다",
 	"error_install_invalid_input": "설치 프로그램이 제출된 값을 거부했습니다",
 	"error_install_manifest_invalid": "포함된 계층 매니페스트의 형식이 잘못되었거나 데이터 파일과 일치하지 않습니다",
 	"error_install_state_conflict": "현재 상태에서는 이 설치 단계를 실행할 수 없습니다",

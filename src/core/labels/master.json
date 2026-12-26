@@ -252,6 +252,7 @@
 	"error_identify_no_type_section": "The identification profile declares no Type section",
 	"error_identify_provider_unavailable": "The identification provider is unavailable",
 	"error_identify_rag_disabled": "Semantic search (RAG) is disabled on this server",
+	"error_identify_vision_budget_exhausted": "The photograph was not examined: your daily limit of AI image requests (${limit}) allows no more. Only similar records were consulted. A limit above 0 resets at ${window_resets_at} (UTC); a limit of 0 means none is set",
 	"error_install_invalid_input": "The installer rejected a submitted value",
 	"error_install_manifest_invalid": "The vendored hierarchy manifest is malformed or does not match its data files",
 	"error_install_state_conflict": "The install step cannot run in the current state",

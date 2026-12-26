@@ -252,6 +252,7 @@
 	"error_identify_no_type_section": "شناختی پروفائل کسی قسم سیکشن کا اعلان نہیں کرتا",
 	"error_identify_provider_unavailable": "شناخت فراہم کنندہ دستیاب نہیں",
 	"error_identify_rag_disabled": "اس سرور پر معنوی تلاش (RAG) غیر فعال ہے",
+	"error_identify_vision_budget_exhausted": "تصویر کا جائزہ نہیں لیا گیا: تصاویر پر AI درخواستوں کی آپ کی روزانہ حد (${limit}) مزید کی اجازت نہیں دیتی۔ صرف ملتے جلتے ریکارڈ دیکھے گئے۔ 0 سے زیادہ حد ${window_resets_at} (UTC) پر دوبارہ شروع ہوتی ہے؛ 0 کی حد کا مطلب ہے کہ کوئی حد مقرر نہیں",
 	"error_install_invalid_input": "انسٹالر نے ایک بھیجی گئی قدر مسترد کر دی",
 	"error_install_manifest_invalid": "شامل درجہ بندی کا مینی فیسٹ خراب ہے یا اپنی ڈیٹا فائلوں سے مطابقت نہیں رکھتا",
 	"error_install_state_conflict": "انسٹال کا مرحلہ موجودہ حالت میں نہیں چل سکتا",

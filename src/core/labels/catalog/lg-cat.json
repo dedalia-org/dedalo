@@ -252,6 +252,7 @@
 	"error_identify_no_type_section": "El perfil d'identificació no declara cap secció de Tipus",
 	"error_identify_provider_unavailable": "El proveïdor d'identificació no està disponible",
 	"error_identify_rag_disabled": "La cerca semàntica (RAG) està desactivada en aquest servidor",
+	"error_identify_vision_budget_exhausted": "No s'ha examinat la fotografia: el vostre límit diari de peticions d'IA sobre imatges (${limit}) no en permet més. Només s'han consultat registres similars. Un límit superior a 0 es reinicia a les ${window_resets_at} (UTC); un límit de 0 vol dir que no n'hi ha cap de definit",
 	"error_install_invalid_input": "L'instal·lador ha rebutjat un valor enviat",
 	"error_install_manifest_invalid": "El manifest de jerarquies inclòs està mal format o no coincideix amb els seus fitxers de dades",
 	"error_install_state_conflict": "El pas d'instal·lació no es pot executar en l'estat actual",

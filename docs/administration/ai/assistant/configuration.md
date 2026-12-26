@@ -64,7 +64,7 @@ The limits are **not** `.env` settings: they are data, edited in the *AI usage* 
 | Model runs | `dd696` | `dd692` | Conversation turns (and generated answers) per UTC day. |
 | Model tokens | `dd697` | `dd693` | Model tokens per UTC day. |
 | Query embeddings | `dd698` | `dd694` | Semantic-search query embeddings per UTC day ([the RAG API](../rag.md#the-api-dd_rag_api)). |
-| Vision calls | `dd699` | `dd695` | Vision calls of the identification tool per UTC day. |
+| Vision calls | `dd699` | `dd695` | Vision calls of the identification tool per UTC day. When it is used up, suggestions still come from similar records, and the answer says the photograph was not examined; a search by photograph, or a request for the model alone, is refused. |
 
 Each limit is resolved **on its own**, at every request: the user's value when it is filled in, otherwise the value of the user's profile, otherwise **0**. A limit of 0 refuses every request of that kind — an explicit 0 on the user too, even when the profile allows more — and there is no "unlimited" value. A fresh installation starts with every limit empty, so every AI request is refused until an administrator sets limits on the profiles (or users) that may spend. A change takes effect at the next request. A filled-in value that is not a number, or is negative, counts as 0 — it never falls back to the profile.
 

@@ -51,6 +51,7 @@ import {
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { toErrorBody } from '../../src/core/errors/convert.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
+import { apiEnvelopeSchema } from '../../src/core/errors/schema.ts';
 import { IdentifyAccessError } from '../../src/core/identify/match.ts';
 import { ProfileError, parseProfile } from '../../src/core/identify/profile.ts';
 import { loadProfileForSection } from '../../src/core/identify/profile_source.ts';
@@ -269,14 +270,91 @@ describe('get_proposals — the vision budget (RDA-670)', () => {
 		expect(doors).toEqual(['dd_identify_api.get_proposals']);
 	});
 
-	test('a refused budget is the request’s own refusal, never a quiet source_failed', async () => {
-		for (const code of ['ai.budget_exhausted', 'ai.budget_unavailable'] as const) {
-			const refusal = await declineOf(
-				asking(async () => {
-					throw new DedaloError(code);
-				}, true),
-			);
-			expect(refusal.code).toBe(code);
+	const SPENT = { budget_kind: 'vision', limit: 5, window_resets_at: '2026-12-27T00:00:00.000Z' };
+	type Meter = 'ai.budget_exhausted' | 'ai.budget_unavailable';
+	/** The run whose meter refuses with `code`, over both sources unless told otherwise. */
+	const refused = (
+		code: Meter,
+		details: Record<string, string | number> | undefined,
+		{ source = 'all', overrides = {} as Partial<IdentifyProposalsDeps> } = {},
+	) =>
+		buildGetProposals(
+			spyDeps({
+				chargeVision: async () => {
+					throw new DedaloError(code, details === undefined ? {} : { details });
+				},
+				runVision: async (input) => {
+					await input.beforeModelCall?.();
+					return visionReport([visionProposal('legend', 'Legend')]);
+				},
+				...overrides,
+			}).deps,
+		)(rqo(seedOptions({ source })), ctx(SUPERUSER));
+
+	test('the photograph’s own allowance used up: the vote still answers, unchanged, and the missing part is SAID', async () => {
+		const { status, body } = await refused('ai.budget_exhausted', SPENT);
+		expect(status).toBe(200);
+		expect(apiEnvelopeSchema.safeParse(body).success).toBe(true);
+
+		const alone = await buildGetProposals(spyDeps().deps)(rqo(seedOptions()), ctx(SUPERUSER));
+		const voteOnly = alone.body.data as Record<string, unknown>;
+		const data = body.data as Record<string, unknown>;
+		// The vote is what it is without a model: same proposals, same confidence, same order —
+		// the photograph counts neither against a value nor for it.
+		expect(data.proposals).toEqual(voteOnly.proposals);
+		expect((data.proposals as unknown[]).length).toBe(1);
+
+		const details = { limit: 5, window_resets_at: SPENT.window_resets_at };
+		const label_key = 'error_identify_vision_budget_exhausted';
+		const [votes, vision] = data.sources as Record<string, unknown>[];
+		expect(votes?.ran).toBe(true);
+		expect(vision).toMatchObject({ source: 'vision_model', requested: true, ran: false });
+		expect(vision?.declined).toMatchObject({
+			reason: 'vision_budget_exhausted',
+			code: 'identify.vision_budget_exhausted',
+			label_key,
+			details,
+		});
+		expect((vision?.declined as { detail: string }).detail).toContain('photograph');
+		expect(body.notices).toEqual([
+			{ code: 'identify.vision_budget_exhausted', label_key, retryable: false, details },
+		]);
+	});
+
+	test('a vote that ran and found nothing to suggest is still an answer', async () => {
+		const { status, body } = await refused('ai.budget_exhausted', SPENT, {
+			overrides: { runNeighbourVote: async () => voteReport([]) },
+		});
+		expect(status).toBe(200);
+		expect((body.data as { proposals: unknown[] }).proposals).toHaveLength(0);
+		expect(body.notices).toHaveLength(1);
+	});
+
+	test('a run whose model was asked carries no such notice', async () => {
+		const { body } = await asking(async () => {}, true);
+		expect(body.notices).toBeUndefined();
+	});
+
+	test('with nothing else to answer from, the refusal is the request’s own', async () => {
+		const failedVote = {
+			runNeighbourVote: async () => {
+				throw new Error('the vote broke');
+			},
+		};
+		for (const options of [{ source: 'vision' }, { overrides: failedVote }]) {
+			const refusal = await declineOf(refused('ai.budget_exhausted', SPENT, options));
+			expect(refusal.code).toBe('ai.budget_exhausted');
+		}
+	});
+
+	test('any other refusal of the meter still fails the request, never a quiet source_failed', async () => {
+		const others: [Meter, Record<string, string | number> | undefined][] = [
+			['ai.budget_unavailable', undefined],
+			['ai.budget_exhausted', { ...SPENT, budget_kind: 'tokens' }],
+			['ai.budget_exhausted', undefined],
+		];
+		for (const [code, details] of others) {
+			expect((await declineOf(refused(code, details))).code).toBe(code);
 		}
 	});
 });

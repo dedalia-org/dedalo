@@ -134,6 +134,8 @@ Every JSON API body is one of:
   `relation.record_cycle_stopped` and `relation.depth_bound_stopped` (a cell
   rendered without its nested children); each is bounded per response by the
   emission registry (`more` counts the folded remainder).
+  `identify.vision_budget_exhausted` says a `get_proposals` answer holds the vote
+  alone: the daily vision allowance admitted no model call (IDENTIFY_SPEC §8.3).
 - Schema: `src/core/errors/schema.ts` (`apiEnvelopeSchema` =
   `z.discriminatedUnion('ok', …)`, `error.code = z.enum(ERROR_CODES)`; both
   shapes `.passthrough()` for the extension keys below).

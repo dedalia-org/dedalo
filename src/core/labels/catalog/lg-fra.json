@@ -252,6 +252,7 @@
 	"error_identify_no_type_section": "Le profil d'identification ne déclare aucune section Type",
 	"error_identify_provider_unavailable": "Le fournisseur d'identification n'est pas disponible",
 	"error_identify_rag_disabled": "La recherche sémantique (RAG) est désactivée sur ce serveur",
+	"error_identify_vision_budget_exhausted": "La photographie n'a pas été examinée : votre limite quotidienne de requêtes IA sur les images (${limit}) n'en permet pas davantage. Seuls des enregistrements similaires ont été consultés. Une limite supérieure à 0 est réinitialisée à ${window_resets_at} (UTC) ; une limite de 0 signifie qu'aucune n'est définie",
 	"error_install_invalid_input": "L'installateur a rejeté une valeur soumise",
 	"error_install_manifest_invalid": "Le manifeste de hiérarchie fourni est mal formé ou ne correspond pas à ses fichiers de données",
 	"error_install_state_conflict": "L'étape d'installation ne peut pas s'exécuter dans l'état actuel",

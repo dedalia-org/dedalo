@@ -252,6 +252,7 @@
 	"error_identify_no_type_section": "Das Identifizierungsprofil gibt keine Typ-Sektion an",
 	"error_identify_provider_unavailable": "Der Identifizierungsanbieter ist nicht verfügbar",
 	"error_identify_rag_disabled": "Die semantische Suche (RAG) ist auf diesem Server deaktiviert",
+	"error_identify_vision_budget_exhausted": "Das Foto wurde nicht untersucht: Ihr Tageslimit für KI-Bildanfragen (${limit}) lässt keine weiteren zu. Es wurden nur ähnliche Datensätze herangezogen. Ein Limit über 0 wird um ${window_resets_at} (UTC) zurückgesetzt; ein Limit von 0 bedeutet, dass keines festgelegt ist",
 	"error_install_invalid_input": "Das Installationsprogramm hat einen übermittelten Wert abgelehnt",
 	"error_install_manifest_invalid": "Das mitgelieferte Hierarchie-Manifest ist fehlerhaft oder passt nicht zu seinen Datendateien",
 	"error_install_state_conflict": "Der Installationsschritt kann im aktuellen Zustand nicht ausgeführt werden",
