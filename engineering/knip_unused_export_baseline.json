@@ -699,7 +699,7 @@
 		"src/core/tools/marc21.ts": 11,
 		"src/core/tools/module.ts": 3,
 		"src/core/tools/ontology_map.ts": 2,
-		"src/core/tools/paths.ts": 2,
+		"src/core/tools/paths.ts": 1,
 		"src/core/tools/rdf_graph.ts": 7,
 		"src/core/tools/rdf_xml.ts": 2,
 		"src/core/tools/reason_keys.ts": 2,
@@ -907,7 +907,7 @@
 	},
 	"summary": {
 		"files": 902,
-		"total": 3852
+		"total": 3851
 	},
 	"fingerprints": {
 		"src/ai/agent/anthropic_provider.ts": [
@@ -4799,7 +4799,7 @@
 			"exports:DD64_YES_SECTION_ID",
 			"exports:TOOLS_AUTHORING_SECTION_TIPO"
 		],
-		"src/core/tools/paths.ts": ["exports:resolveToolRoot", "exports:safeRealpath"],
+		"src/core/tools/paths.ts": ["exports:resolveToolRoot"],
 		"src/core/tools/rdf_graph.ts": [
 			"exports:RDF_DEFAULT_XMLNS",
 			"exports:RDF_GRAPH_MAX_DEPTH",

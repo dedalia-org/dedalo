@@ -42,7 +42,8 @@
  *      ONE EXCEPTION (owner decision 2026-12-26, WC-2026-12-26-dataframe-own-permissions):
  *      a component_dataframe is never capped by its MAIN — its parent node, always (a
  *      frame ddo pairs with the main record, relation_core.ts). The main's own caller
- *      still caps it. The fixed slot dd560 keeps its main's level.
+ *      still caps it, and no access (own 0) is not raised to read: the frame is not
+ *      served (permissions.ts isFrameWithheld). The fixed slot dd560 keeps its main's level.
  *
  *   `child->get_component_permissions()` is the child INSTANCE's level:
  *   resolve_component_read_permission(section, tipo, ITS section_id, ITS mode)
@@ -184,9 +185,20 @@ export class NodePermissionLevels {
 		return this.isTop(parent) ? UNCAPPED : this.#callerLevelOf(parent);
 	}
 
+	/** Whether no access is read through the caller: never a dataframe's own (module header). */
+	async #raises(sectionTipo: string, tipo: string): Promise<boolean> {
+		if (this.#policy.raises?.(sectionTipo, tipo) === false) return false;
+		return !(await isIndependentOfMain(tipo));
+	}
+
 	/** PHP :2564-2571 inheritance, the raise bounded by NodeLevelPolicy.raises. */
-	#inherit(own: number, callerLevel: number, sectionTipo: string, tipo: string): number {
-		if (own < 1 && this.#policy.raises?.(sectionTipo, tipo) === false) return 0;
+	async #inherit(
+		own: number,
+		callerLevel: number,
+		sectionTipo: string,
+		tipo: string,
+	): Promise<number> {
+		if (own < 1 && !(await this.#raises(sectionTipo, tipo))) return 0;
 		return inheritSubdatumPermission(own, callerLevel);
 	}
 

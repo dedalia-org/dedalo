@@ -558,7 +558,7 @@ async function writeFramedRecords(hiddenSlot = false): Promise<void> {
 	}
 }
 
-/** The persona: the host section + both relation columns. NOTHING on T or U. */
+/** The persona: the host section + both relation columns. On T the frame slot alone, NOTHING on U. */
 const SCOPED_GRANTS: FrontierGrant[] = [
 	{ sectionTipo: H, tipo: H, level: 2 },
 	{ sectionTipo: H, tipo: REL_A, level: 2 },
@@ -573,6 +573,8 @@ const SCOPED_GRANTS: FrontierGrant[] = [
 	{ sectionTipo: HI, tipo: REL_IAP, level: 2 },
 	{ sectionTipo: HI, tipo: REL_IX, level: 2 },
 	{ sectionTipo: HI, tipo: REL_IC, level: 2 },
+	// a frame has its own permissions: no access hides it (owner decision 2026-12-26)
+	{ sectionTipo: T, tipo: T_DF, level: 1 },
 ];
 
 /** (b): Gate B must admit a path into T, so the target fields are granted — the WALK refuses. */

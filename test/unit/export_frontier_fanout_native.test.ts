@@ -500,7 +500,7 @@ async function mediaAnswer(principal: Principal): Promise<string> {
 	}
 }
 
-/** Grants: the root section + the two declared columns, NOTHING on B/C/E/D. */
+/** Grants: the root section + the two declared columns, the frame slot F, NOTHING on B/C/E/D. */
 const SCOPED_GRANTS = [
 	{ sectionTipo: A, tipo: A, level: 2 },
 	{ sectionTipo: A, tipo: P, level: 2 },
@@ -508,6 +508,8 @@ const SCOPED_GRANTS = [
 	{ sectionTipo: A, tipo: SEL, level: 2 },
 	{ sectionTipo: A, tipo: IRI, level: 2 },
 	{ sectionTipo: A, tipo: HL, level: 2 },
+	// a frame has its own permissions: no access hides it (owner decision 2026-12-26)
+	{ sectionTipo: A, tipo: F, level: 1 },
 ];
 
 /** The admin: level 3 on every section and component of the situation. */
@@ -564,9 +566,7 @@ describe.if(DB_READY)('the export frontier covers the fan-out (T0-1 / S02)', () 
 	describe('the dedalo_raw MEDIA walk crosses the same frontier', () => {
 		// dedalo_raw mints a raw column per dataframe of the top component, and
 		// Gate B asks the bare grant on it (grid.ts, unchanged by T0-1).
-		beforeAll(() =>
-			identity.setScopedGrants([...SCOPED_GRANTS, { sectionTipo: A, tipo: F, level: 1 }]),
-		);
+		beforeAll(() => identity.setScopedGrants(SCOPED_GRANTS));
 		afterAll(() => identity.setScopedGrants(SCOPED_GRANTS));
 
 		test('LAWFUL: the depth-2 image of an in-scope record is captured for the scoped caller', async () => {

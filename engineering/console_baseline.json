@@ -179,7 +179,7 @@
 		"src/core/security/session_store.ts": 3,
 		"src/core/tools/background.ts": 3,
 		"src/core/tools/config.ts": 3,
-		"src/core/tools/loader.ts": 3,
+		"src/core/tools/loader.ts": 2,
 		"src/core/tools/paths.ts": 2,
 		"src/core/tools/tipo_match.ts": 1,
 		"src/core/tools/transcription_asr.ts": 1,
@@ -254,7 +254,7 @@
 	},
 	"summary": {
 		"files": 249,
-		"total": 735
+		"total": 734
 	},
 	"fingerprints": {
 		"src/ai/api/settings.ts": ["e75970f659d6"],
@@ -736,7 +736,7 @@
 		"src/core/security/session_store.ts": ["3fa348bdb151", "86b46d91df99", "a4dcbf0adee2"],
 		"src/core/tools/background.ts": ["dff9b356afdb", "e65093a4bf91", "e65093a4bf91"],
 		"src/core/tools/config.ts": ["3bdaaa2fc4db", "5d785895a3cd", "ebb34907f52f"],
-		"src/core/tools/loader.ts": ["234115be936d", "67780bbc4100", "931264503dc8"],
+		"src/core/tools/loader.ts": ["67780bbc4100", "931264503dc8"],
 		"src/core/tools/paths.ts": ["675b4d4aee4c", "b7455fd8d8dc"],
 		"src/core/tools/tipo_match.ts": ["e4c8bee48bb1"],
 		"src/core/tools/transcription_asr.ts": ["28459fe88adf"],

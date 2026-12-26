@@ -588,7 +588,7 @@ The dataframe surface is intentionally minimal: a small button per value item. V
     anticipate is editing a frame from the list without opening the record, which is not
     implemented. Declare `mode: "edit"` for the picker.
 
-**Permissions.** The dataframe and its main component are two components, each with its own permissions, and neither depends on the other. With read-only access to the main and read and write access to the dataframe, the button opens, creates and deletes frames. Three limits stay: the frames of a main the user cannot read are neither shown nor saved; a record shown through a read-only portal of another record is read-only, frames included; and the label of a `component_iri` (`dd560`), which has no permissions of its own in a profile, follows its main.
+**Permissions.** The dataframe and its main component are two components, each with its own permissions, and neither depends on the other. With read-only access to the main and read and write access to the dataframe, the button opens, creates and deletes frames. With no access to the dataframe, or when a profile never set it, the frames are not shown at all: no button, no column, and no text in lists and exports. Three limits stay: the frames of a main the user cannot read are neither shown nor saved; a record shown through a read-only portal of another record is read-only, frames included; and the label of a `component_iri` (`dd560`), which has no permissions of its own in a profile, follows its main.
 
 Modes:
 

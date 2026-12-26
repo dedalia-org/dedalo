@@ -171,7 +171,7 @@ const LEAF_TEXT = 'zzsubp31';
  * REL3 injects its SHOW children (show-only caller: the own hide stays).
  */
 const DFP = 'zzsubp24';
-/** DFP's dataframe slot (no grant row: raised to read under DFP). */
+/** DFP's dataframe slot (granted 1: a frame is never raised through its main). */
 const DFF = 'zzsubp25';
 /** Only REL3's map names it under REL2. The user holds 0 on it. */
 const LEAF_X = 'zzsubp32';
@@ -970,6 +970,7 @@ const GRANTS = [
 	grant(15, PEOPLE, TERM_REF_TREE, 2),
 	grant(16, PEOPLE, TERM_REF_R, 1),
 	grant(17, MID, DFP, 2),
+	grant(34, MID, DFF, 1),
 	grant(18, PEOPLE, TERM_REF_C, 2),
 	grant(19, PEOPLE, TERM_REF_F, 2),
 	grant(20, PEOPLE, TERM_REF_V5, 2),
@@ -2926,7 +2927,7 @@ describe('the SECTION-rooted chain (the shape the client sends for a LIST cell) 
 
 describe('stage 1 under the verified chain keeps the SERVER slots (task 4): the hidden dataframe on page 1 AND page 2', () => {
 	// REL3 injects DFP's SHOW children [LEAF_TEXT]; DFP's own HIDE [DFF] (a
-	// dataframe, no grant row → raised to read under DFP) is not replaced by a
+	// dataframe, granted 1) is not replaced by a
 	// show-only caller. Page 2 resends the show (stage 1, component_portal.js
 	// sends_own_show): mergeComponentStageOne replaces the show slot ONLY, so the
 	// frame page 1 had is still there.

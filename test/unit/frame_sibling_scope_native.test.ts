@@ -36,13 +36,14 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readRaw } from '../../src/core/api/handlers/read_raw.ts';
 import { deletePortalLocator } from '../../src/core/relations/save.ts';
+import { resolveCellValue } from '../../src/core/resolve/relation_list.ts';
 import { routeSectionRead } from '../../src/core/section/read_facade.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { runWithRequestContext } from '../../src/core/security/request_context.ts';
 import { newRecordScopeLedger } from '../../src/core/security/scope_ledger.ts';
 import { sourceComponentLevel } from '../../src/core/security/write_door.ts';
-import { chainedLevel } from '../../src/core/security/writer_chain_scope.ts';
+import { __test as writerChain } from '../../src/core/security/writer_chain_scope.ts';
 import {
 	dropSituation,
 	ensureSituation,
@@ -64,11 +65,16 @@ const PA = `${TLD}10`;
 const FA = `${TLD}11`;
 const HOST = `${TLD}12`;
 const HOST_P = `${TLD}13`;
+const PB = `${TLD}14`;
+const FB = `${TLD}15`;
+const L = `${TLD}16`;
+const LF = `${TLD}17`;
 
 const IN_PROJECT = 975_311;
 const OUT_PROJECT = 975_312;
 const USER_ID = 975_301;
 const NO_MAIN_ID = 975_302;
+const NO_FRAME_ID = 975_303;
 
 const ROOT = { userId: -1, isGlobalAdmin: true, isDeveloper: true } as Principal;
 
@@ -141,6 +147,44 @@ const SITUATION = situation({
 			},
 		},
 		{ tipo: FA, parent: PA, model: 'component_dataframe' },
+		{
+			tipo: PB,
+			parent: S,
+			model: 'component_portal',
+			properties: {
+				has_dataframe: true,
+				source: {
+					request_config: [
+						{
+							sqo: { section_tipo: [{ value: [T], source: 'section' }] },
+							show: {
+								ddo_map: [
+									{ tipo: TN, parent: 'self', section_tipo: T },
+									{ tipo: FB, parent: 'self', section_tipo: 'self' },
+								],
+							},
+						},
+					],
+				},
+			},
+		},
+		{
+			tipo: FB,
+			parent: PB,
+			model: 'component_dataframe',
+			properties: {
+				source: {
+					request_config: [
+						{
+							sqo: { section_tipo: [{ value: [T], source: 'section' }] },
+							show: { ddo_map: [{ tipo: TN, parent: 'self', section_tipo: T }] },
+						},
+					],
+				},
+			},
+		},
+		{ tipo: L, parent: S, model: 'component_input_text', properties: { has_dataframe: true } },
+		{ tipo: LF, parent: L, model: 'component_dataframe' },
 		{ tipo: T, ...SECTION_NODE },
 		{ tipo: TN, parent: T, model: 'component_input_text' },
 		{ tipo: Z, ...SECTION_NODE },
@@ -179,6 +223,19 @@ const SITUATION = situation({
 			section_id: id,
 			columns: { string: { [TN]: [{ id: 1, lang: 'lg-nolan', value: `target ${id}` }] } },
 		})),
+		{
+			section_tipo: S,
+			section_id: 3,
+			columns: {
+				relation: {
+					[SF]: projectLink(SF, IN_PROJECT),
+					[PB]: [{ id: 1, type: 'dd151', section_tipo: T, section_id: 1, from_component_tipo: PB }],
+					[FB]: frame(3, PB, FB),
+					[LF]: frame(3, L, LF),
+				},
+				string: { [L]: [{ id: 1, lang: 'lg-nolan', value: 'literal' }] },
+			},
+		},
 		{
 			section_tipo: HOST,
 			section_id: 1,
@@ -222,7 +279,21 @@ const IDENTITIES = profileIdentities('zzfbs', {
 	persona: {
 		userId: USER_ID,
 		project: IN_PROJECT,
-		grants: [...SHARED_GRANTS, [S, M, 1], [S, PA, 1]],
+		grants: [
+			...SHARED_GRANTS,
+			[S, M, 1],
+			[S, PA, 1],
+			[S, PB, 1],
+			[S, FB, 1],
+			[S, L, 1],
+			[S, LF, 1],
+		],
+	},
+	// reads the mains PB and L, holds nothing on their slots FB and LF
+	noFrame: {
+		userId: NO_FRAME_ID,
+		project: IN_PROJECT,
+		grants: [...SHARED_GRANTS, [S, PB, 1], [S, L, 1]],
 	},
 	noMain: {
 		userId: NO_MAIN_ID,
@@ -236,10 +307,11 @@ const IDENTITIES = profileIdentities('zzfbs', {
 
 let persona: Principal;
 let noMain: Principal;
+let noFrame: Principal;
 
 beforeAll(async () => {
 	await ensureSituation(SITUATION);
-	({ persona, noMain } = await IDENTITIES.install());
+	({ persona, noMain, noFrame } = await IDENTITIES.install());
 }, 60000);
 
 afterAll(async () => {
@@ -525,9 +597,67 @@ describe('a frame has its own permissions, whatever its main allows (owner decis
 			{ tipo: P, section_tipo: S },
 			{ tipo: F, section_tipo: S },
 		];
-		expect(await chainedLevel(noMain, own)).toBe(2);
-		expect(await chainedLevel(persona, own)).toBe(1);
-		expect(await chainedLevel(noMain, [{ tipo: HOST_P, section_tipo: HOST }, ...own])).toBe(1);
+		expect(await writerChain.chainedLevel(noMain, own)).toBe(2);
+		expect(await writerChain.chainedLevel(persona, own)).toBe(1);
+		expect(
+			await writerChain.chainedLevel(noMain, [{ tipo: HOST_P, section_tipo: HOST }, ...own]),
+		).toBe(1);
+	});
+
+	const served = async (principal: Principal, rqo: Record<string, unknown>, frameTipo: string) => {
+		const body = await facadeRead(principal, { action: 'read', ...rqo });
+		expect(body.error).toBeUndefined();
+		return {
+			data: (body.data?.data ?? []).some((item) => item.tipo === frameTipo),
+			// the frame's own entry AND the line in its main's config (a column with no cells);
+			// `properties` is the raw ontology definition, the same for everyone
+			context: JSON.stringify(body.data?.context ?? [], (key, value) =>
+				key === 'properties' ? undefined : value,
+			).includes(`"${frameTipo}"`),
+		};
+	};
+	const readOf = (tipo: string, model: string, mode: string) => ({
+		source: { action: 'get_data', model, tipo, section_tipo: S, section_id: 3, mode },
+	});
+
+	for (const [label, main, model, frameTipo] of [
+		['a portal', PB, 'component_portal', FB],
+		['a text', L, 'component_input_text', LF],
+	] as const) {
+		test(`no access to the frame of ${label}: neither the frame nor its column is served`, async () => {
+			const shown = { data: true, context: true };
+			const hidden = { data: false, context: false };
+			const reads = [
+				readOf(main, model, 'edit'),
+				readOf(main, model, 'list'),
+				sectionList(S, 3, [{ tipo: main, parent: 'self', section_tipo: S }]),
+			];
+			for (const read of reads) {
+				expect(await served(persona, read, frameTipo)).toEqual(shown);
+				expect(await served(noFrame, read, frameTipo)).toEqual(hidden);
+			}
+			// named by the client under its main: still hidden
+			const named = sectionList(S, 3, [
+				{ tipo: main, parent: 'self', section_tipo: S },
+				{ tipo: frameTipo, parent: main, section_tipo: S },
+			]);
+			expect(await served(noFrame, named, frameTipo)).toEqual(hidden);
+		});
+	}
+
+	test('no access to the frame: its text leaves the flat value of the main', async () => {
+		const flat = (principal: Principal) =>
+			runWithRequestContext(
+				{
+					requestId: 'zzfbs',
+					clientIp: '127.0.0.1',
+					principal,
+					recordScope: newRecordScopeLedger(),
+				} as never,
+				() => resolveCellValue(S, 3, PB, 'lg-nolan', []),
+			);
+		expect(await flat(persona)).toContain('target 3');
+		expect(await flat(noFrame)).toBe('target 1');
 	});
 
 	test('under a read-only portal of another record the frame is read-only', async () => {

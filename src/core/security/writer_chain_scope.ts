@@ -127,10 +127,9 @@ const COLUMN_SLOTS = ['show', 'search', 'choose'] as const;
  * is capped at read (the read / save doors' cap — module header). A section
  * root contributes nothing (under a section caller a column is judged by its
  * own grant, STEP 11). A dataframe is inherited from its main's caller, never
- * from its main (isIndependentOfMain — section/node_permissions.ts's rule). Exported
- * for its gate (frame_sibling_scope_native).
+ * from its main (isIndependentOfMain — section/node_permissions.ts's rule).
  */
-export async function chainedLevel(
+async function chainedLevel(
 	principal: Principal,
 	links: readonly { tipo: string; section_tipo: string }[],
 ): Promise<number> {
@@ -410,3 +409,6 @@ function isPlainSearch(request: TargetSearchRequest): boolean {
 		request.source.action === 'search' && request.sqoMode !== 'tm' && request.sqoMode !== 'related'
 	);
 }
+
+/** For its gate only (frame_sibling_scope_native). */
+export const __test = { chainedLevel };

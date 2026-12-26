@@ -128,7 +128,7 @@
 		"src/core/relations/models/relation_index.ts": 16,
 		"src/core/relations/models/relation_related.ts": 5,
 		"src/core/relations/models/select_family.ts": 7,
-		"src/core/relations/nested_admission.ts": 5,
+		"src/core/relations/nested_admission.ts": 3,
 		"src/core/relations/order_locators.ts": 4,
 		"src/core/relations/registry.ts": 3,
 		"src/core/relations/related.ts": 3,
@@ -137,7 +137,7 @@
 		"src/core/relations/request_config/client_config.ts": 5,
 		"src/core/relations/request_config/client_config_candidates.ts": 2,
 		"src/core/relations/request_config/engine_select.ts": 1,
-		"src/core/relations/request_config/explicit.ts": 15,
+		"src/core/relations/request_config/explicit.ts": 11,
 		"src/core/relations/request_config/filters.ts": 3,
 		"src/core/relations/request_config/from_rqo.ts": 3,
 		"src/core/relations/request_config/implicit.ts": 4,
@@ -257,7 +257,7 @@
 	},
 	"summary": {
 		"files": 252,
-		"total": 1302
+		"total": 1296
 	},
 	"fingerprints": {
 		"src/ai/mcp/activity.ts": ["13113fa528ef"],
@@ -1019,13 +1019,7 @@
 			"cdd38d3312c6",
 			"f154c3ad428b"
 		],
-		"src/core/relations/nested_admission.ts": [
-			"1589465a3be5",
-			"a9dc52999599",
-			"b2afde19090b",
-			"e710aa46df11",
-			"f0ebf1100c47"
-		],
+		"src/core/relations/nested_admission.ts": ["a9dc52999599", "b2afde19090b", "f0ebf1100c47"],
 		"src/core/relations/order_locators.ts": [
 			"00eb019f601a",
 			"30591cdb9d47",
@@ -1062,10 +1056,7 @@
 		],
 		"src/core/relations/request_config/engine_select.ts": ["b6a5ff48cab9"],
 		"src/core/relations/request_config/explicit.ts": [
-			"3765acb682d3",
-			"47140f608936",
 			"4afc9b3fe317",
-			"4de25902183d",
 			"5445dfe40f0d",
 			"59de102af1a6",
 			"6d0ce93ec6d3",
@@ -1073,7 +1064,6 @@
 			"8f0eee260d3a",
 			"bdb2d51ba9ca",
 			"c337fae1d42b",
-			"ca6e6f70b823",
 			"d740315fca7e",
 			"eb4bee8e614e",
 			"fc99eba478f4"

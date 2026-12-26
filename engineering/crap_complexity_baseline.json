@@ -6,12 +6,12 @@
 	"root": "src + tools/*/server",
 	"summary": {
 		"files": 1577,
-		"functions": 31377,
+		"functions": 31388,
 		"functionsOverCap": 1226,
 		"filesOverCap": 401,
 		"functionsOverLength": 191,
 		"filesOverLength": 105,
-		"complexityExcess": 6772,
+		"complexityExcess": 6769,
 		"lengthExcess": 12616
 	},
 	"ledger": [
@@ -727,6 +727,14 @@
 			"complexityExcess": 6772,
 			"lengthExcess": 12616,
 			"reason": "split in place, src/diffusion: resolver.ts termPartOf into linkedTermPart/textTermPart/renderedTermPart, iconographyAtoms label read into publicTermLabel, mergeColumnsValues source read into sourceValueForLang, inMainLanguage moved to main_language.ts; plan/compile.ts parser reading into parserStepsOf/joinsGroupsNobodyMakes"
+		},
+		{
+			"generated": "2026-12-26",
+			"functionsOverCap": 1226,
+			"filesOverCap": 401,
+			"functionsOverLength": 191,
+			"complexityExcess": 6769,
+			"lengthExcess": 12616
 		}
 	],
 	"files": {
@@ -991,7 +999,7 @@
 		"src/core/tools/import_csv_execute.ts": 15,
 		"src/core/tools/import_data.ts": 15,
 		"src/core/tools/job_status.ts": 11,
-		"src/core/tools/loader.ts": 12,
+		"src/core/tools/loader.ts": 11,
 		"src/core/tools/paths.ts": 8,
 		"src/core/tools/register.ts": 21,
 		"src/core/tools/registry.ts": 12,
@@ -1245,17 +1253,17 @@
 			"2": 211,
 			"3": 149,
 			"4": 109,
-			"5": 92,
-			"6": 71,
+			"5": 93,
+			"6": 70,
 			"7": 52,
 			"8": 39,
 			"9": 29,
-			"10": 34,
-			"11": 28,
+			"10": 35,
+			"11": 27,
 			"12": 11,
 			"13": 15,
-			"14": 14,
-			"15": 8,
+			"14": 15,
+			"15": 7,
 			"16": 10,
 			"17": 4,
 			"18": 9,

@@ -45,7 +45,7 @@
 		"src/core/relations/request_config/implicit.ts": 2,
 		"src/core/relations/save.ts": 7,
 		"src/core/resolve/read_tm.ts": 11,
-		"src/core/resolve/relation_list.ts": 2,
+		"src/core/resolve/relation_list.ts": 1,
 		"src/core/resolve/structure_context.ts": 2,
 		"src/core/search/record_position.ts": 2,
 		"src/core/search/relation_targets.ts": 1,
@@ -92,7 +92,7 @@
 	},
 	"summary": {
 		"files": 87,
-		"total": 153,
+		"total": 152,
 		"zero_tier": {
 			"src/core/section/read.ts": 1
 		}
@@ -179,7 +179,7 @@
 			"d17d5d88db8f",
 			"e62a2a85b924"
 		],
-		"src/core/resolve/relation_list.ts": ["09abebd6cbd0", "45a9ea5066e5"],
+		"src/core/resolve/relation_list.ts": ["45a9ea5066e5"],
 		"src/core/resolve/structure_context.ts": ["9d2bdb08df44", "b8bd1ae00f94"],
 		"src/core/search/record_position.ts": ["710551fea2bc", "f19d0efc26a5"],
 		"src/core/search/relation_targets.ts": ["587175a13ef1"],

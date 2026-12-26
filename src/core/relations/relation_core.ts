@@ -46,7 +46,7 @@ import {
 	rootNodeFor,
 } from './element_node.ts';
 import type { ElementNode, EmitScope } from './element_registry.ts';
-import { admitFrameAtMain, admitNestedChild } from './nested_admission.ts';
+import { admitFrameAtMain, admitNestedChild, frameWithheldFromActor } from './nested_admission.ts';
 import {
 	assertViewOrder,
 	rankByViewColumn,
@@ -1079,6 +1079,8 @@ async function frameChildEmits(
  * every main (portal, select family, literal). The select family's frames skipped
  * the door: a wrong-section grant (the select's TARGET) read the host's frame.
  * No scope = no element above (nothing to judge against).
+ * The actor's own access to the SLOT comes first, whoever named it (permissions.ts
+ * isFrameWithheld, at the section its frames are read from): a literal's declared slots reach here without a config line.
  */
 async function frameAdmitted(
 	emission: EmissionContext,
@@ -1086,6 +1088,7 @@ async function frameAdmitted(
 	frameDdo: GoverningDdo,
 	main: { readonly componentTipo: string; readonly section: string },
 ): Promise<boolean> {
+	if (await frameWithheldFromActor(frameDdo, main)) return false;
 	return scope === undefined || admitFrameAtMain(emission, scope.parentNode, frameDdo, main);
 }
 

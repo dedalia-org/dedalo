@@ -75,7 +75,7 @@ import { findInverseReferences } from '../search/search_related.ts';
 import { hydrateRecords } from '../section/record_hydration.ts';
 import { cleanRelatedColumnTipos, sectionRelationListTipos } from '../section/related_list.ts';
 import type { Principal } from '../security/permissions.ts';
-import { getSectionPermissions } from '../security/permissions.ts';
+import { getSectionPermissions, isFrameWithheld } from '../security/permissions.ts';
 import { storedTargetInScope } from '../security/record_scope.ts';
 import { currentPrincipal } from '../security/request_context.ts';
 import {
@@ -951,6 +951,21 @@ function appendClosingTarget(targets: RelationTargetValue[], window: TargetWindo
 	});
 }
 
+/** The frames of ONE main item in the owner's slot; none when the reader holds no access on the slot. */
+async function servedFramesOf(
+	record: { columns: { relation?: unknown }; sectionTipo: string },
+	frameTipo: string,
+	mainComponentTipo: string,
+	pairId: number | string,
+): Promise<Record<string, unknown>[]> {
+	if (await isFrameWithheld(currentPrincipal(), record.sectionTipo, frameTipo)) return [];
+	const slot =
+		(record.columns.relation as Record<string, Record<string, unknown>[]> | null)?.[frameTipo] ??
+		[];
+	const mainDataTipo = await resolveDataTipo(mainComponentTipo);
+	return slot.filter((entry) => dataframeEntryMatches(entry, mainDataTipo, pairId, frameTipo));
+}
+
 /**
  * The flat value of ONE main locator's paired dataframe frames (PHP
  * relation_common::get_export_value :871-897 + component_dataframe::get_data
@@ -971,12 +986,7 @@ export async function resolveDataframeFlatValue(
 	opts?: CellValueResolveOptions,
 ): Promise<string | null> {
 	if (pairId === undefined || pairId === null) return null;
-	const slot = ((record.columns.relation as Record<string, unknown[]> | null)?.[frameTipo] ??
-		[]) as Record<string, unknown>[];
-	const mainDataTipo = await resolveDataTipo(mainComponentTipo);
-	const paired = slot.filter((entry) =>
-		dataframeEntryMatches(entry as never, mainDataTipo, pairId, frameTipo),
-	);
+	const paired = await servedFramesOf(record, frameTipo, mainComponentTipo, pairId);
 	if (paired.length === 0) return null;
 	// THE FRONTIER: the frames are the OWNER's data — crossed on the owner, per
 	// entry (free for an owner in record scope; D4 asks the display per entry).
