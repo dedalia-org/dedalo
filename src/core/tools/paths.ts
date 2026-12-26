@@ -17,6 +17,7 @@ import { tmpdir } from 'node:os';
 import { resolve, sep } from 'node:path';
 import { config } from '../../config/config.ts';
 import { reportDegraded } from '../errors/swallow.ts';
+import { resolveInside } from '../security/path_confinement.ts';
 import { registerToolCacheReset } from './cache.ts';
 
 /** Web base for primary-root tool assets (PHP DEDALO_TOOLS_URL; single-root install). */
@@ -60,14 +61,8 @@ function rootIsForbidden(canonicalPath: string): boolean {
 	return forbidden.some((f) => canonicalPath === f || canonicalPath.startsWith(f + sep));
 }
 
-/**
- * realpathSync that returns null instead of throwing on a missing path.
- * Exported because the CLIENT static handler (src/server.ts serveClientAsset)
- * needs the SAME canonicalisation: since 2026-08-16 it serves the tool_common
- * subtree that used to have its own confineUnder-based route (WC-006), and a
- * lexical `resolve()` alone follows a symlink straight out of the tree.
- */
-export function safeRealpath(path: string): string | null {
+/** realpathSync that returns null instead of throwing on a missing path. */
+function safeRealpath(path: string): string | null {
 	try {
 		return realpathSync(path);
 	} catch {
@@ -96,9 +91,8 @@ function safeStat(path: string): ReturnType<typeof statSync> | null {
  * (owner decision 2026-12-26); code kept elsewhere is declared as an additional root.
  */
 export function toolPackageDir(root: Pick<ToolRoot, 'path'>, name: string): string | null {
-	const canonical = safeRealpath(resolve(root.path, name));
-	if (canonical === null || !canonical.startsWith(root.path + sep)) return null;
-	return isDirectory(canonical) ? canonical : null;
+	const canonical = resolveInside(root.path, name, { realpath: true });
+	return canonical !== null && isDirectory(canonical) ? canonical : null;
 }
 
 let rootsCache: ToolRoot[] | null = null;

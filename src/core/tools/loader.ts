@@ -15,11 +15,12 @@
  * the canonical path is confined under the root before import (TOCTOU-safe).
  */
 
-import { existsSync, readdirSync, realpathSync } from 'node:fs';
-import { resolve, sep } from 'node:path';
+import { existsSync, readdirSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { config } from '../../config/config.ts';
 import { DedaloError } from '../errors/index.ts';
 import { reportDegraded } from '../errors/swallow.ts';
+import { resolveInside } from '../security/path_confinement.ts';
 import { registerToolCacheReset } from './cache.ts';
 import {
 	LIFECYCLE_KEYS,
@@ -28,7 +29,7 @@ import {
 	type ToolHttpRoute,
 	type ToolServerModule,
 } from './module.ts';
-import { getRoots, safeRealpath } from './paths.ts';
+import { getRoots } from './paths.ts';
 import { guardReasonKeys, reasonKeysDeclarationProblem } from './reason_keys.ts';
 
 /** A successfully loaded tool: its module plus provenance for confinement/reporting. */
@@ -340,7 +341,9 @@ async function scanRoots(): Promise<Map<string, LoadedTool>> {
 		}
 		for (const name of entries) {
 			if (!TOOL_NAME_PATTERN.test(name)) continue;
-			if (refuseLinkedOut(root.path, name)) {
+			// a refused package or module is a failed load: the tool is UNavailable, never shown
+			// with buttons whose every action fails (toolModuleFailedToLoad, RDA-714)
+			if (insideRootOrRefused(root.path, resolve(root.path, name)) === null) {
 				failed.push(name);
 				continue;
 			}
@@ -353,18 +356,8 @@ async function scanRoots(): Promise<Map<string, LoadedTool>> {
 				continue;
 			}
 			// Canonical confinement: the entry must resolve inside the root.
-			let canonical: string;
-			try {
-				canonical = realpathSync(serverEntry);
-			} catch (error) {
-				reportDegraded('tools', 'entry_realpath_failed', error);
-				failed.push(name);
-				continue;
-			}
-			if (canonical !== root.path && !canonical.startsWith(root.path + sep)) {
-				// a refused module is a failed load: the tool is UNavailable, never shown with
-				// buttons whose every action fails (toolModuleFailedToLoad, RDA-714)
-				console.warn(`[tools] refused (outside root): ${serverEntry}`);
+			const canonical = insideRootOrRefused(root.path, serverEntry);
+			if (canonical === null) {
 				failed.push(name);
 				continue;
 			}
@@ -385,14 +378,22 @@ async function scanRoots(): Promise<Map<string, LoadedTool>> {
 	return registry;
 }
 
-/** Whether the package `name` is a link out of its root (paths.ts toolPackageDir) — said once per scan. */
-function refuseLinkedOut(rootPath: string, name: string): boolean {
-	const canonical = safeRealpath(resolve(rootPath, name));
-	if (canonical === null || canonical.startsWith(rootPath + sep)) return false;
-	console.warn(
-		`[tools] refused (a link out of the tools root): ${resolve(rootPath, name)} — copy the tool in, or declare its folder as an additional tools root`,
-	);
-	return true;
+/**
+ * The canonical path of a package (or of its server entry), or null and said in the log: it
+ * resolves outside its root. Only what lives inside a declared root is a tool (paths.ts toolPackageDir).
+ */
+function insideRootOrRefused(rootPath: string, path: string): string | null {
+	const canonical = resolveInside(rootPath, path, { realpath: true });
+	if (canonical === null) {
+		reportDegraded(
+			'tools',
+			'refused_outside_root',
+			invalidToolModule(
+				`refused (outside root): ${path} — copy the tool in, or declare its folder as an additional tools root`,
+			),
+		);
+	}
+	return canonical;
 }
 
 async function loadToolModule(
