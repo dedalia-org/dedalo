@@ -11,7 +11,10 @@ import type { Rqo } from '../../../concepts/rqo.ts';
 import { hostRecordId } from '../../../concepts/section_id.ts';
 import { ok } from '../../../errors/convert.ts';
 import { DedaloError } from '../../../errors/dedalo_error.ts';
-import { countInverseReferences } from '../../../search/search_related.ts';
+import {
+	countInverseReferences,
+	type RelatedLocatorFilter,
+} from '../../../search/search_related.ts';
 import { countIndexationRows } from '../../../section/indexation_grid.ts';
 import { withTimeMachineReadScope } from '../../../section/list_definitions/time_machine_list.ts';
 import { gateTimeMachineRead } from '../../../section/read_facade.ts';
@@ -101,7 +104,7 @@ async function countIndexationGrid(rqo: Rqo, principal: Principal): Promise<{ to
  */
 async function countRelated(rqo: Rqo, principal: Principal): Promise<unknown> {
 	const sqoRelated = rqo.sqo as {
-		filter_by_locators?: { section_tipo?: string }[];
+		filter_by_locators?: RelatedLocatorFilter[];
 		section_tipo?: string[] | 'all';
 		group_by?: string[];
 	};
@@ -117,7 +120,7 @@ async function countRelated(rqo: Rqo, principal: Principal): Promise<unknown> {
 			? ('all' as const)
 			: sqoRelated.section_tipo
 		: ('all' as const);
-	return countInverseReferences(locators as never, {
+	return countInverseReferences(locators, {
 		sectionTipos,
 		groupBy: sqoRelated.group_by,
 		scope: rowScopeFor(principal),

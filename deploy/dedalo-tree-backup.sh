@@ -527,11 +527,12 @@ lexical_path() (
 # test/unit/tree_backup_upload_tmp_native.test.ts.
 OTHER_FOLDERS='DEDALO_HTML_FILES_FOLDER:html_files DEDALO_TOOL_EXPORT_FOLDER_PATH:export/files :import :import/history :import/files'
 UPLOAD_DEFAULT=/upload/service_upload/tmp # the engine's (src/config/catalog/media.ts)
+PUBLICATION_STORE=/.publication
 # Is </path below the root> one of them, or a folder that holds one? A folder above the default
 # upload folder holds more than uploads too. An export folder outside the root matches nothing.
 holds_other_folder() {
 	case "$UPLOAD_DEFAULT" in "$1"/*) return 0 ;; esac
-	case /.publication/ in "$1"/*) return 0 ;; esac
+	case "$PUBLICATION_STORE/" in "$1"/*) return 0 ;; esac
 	for pair in $OTHER_FOLDERS; do
 		folder=''
 		[ -z "${pair%%:*}" ] || folder=$(value_of "${pair%%:*}") || exit 1

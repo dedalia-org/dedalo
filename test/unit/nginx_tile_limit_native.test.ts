@@ -38,7 +38,7 @@ const NGINX =
 const OPENSSL = Bun.which('openssl');
 const READY = NGINX !== null && OPENSSL !== null;
 
-const DIR = mkdtempSync(join(tmpdir(), 'zz-tile-limit-'));
+const DIR = mkdtempSync(join(tmpdir(), 'dedalo-tile-limit-'));
 afterAll(() => rmSync(DIR, { recursive: true, force: true }));
 
 const HOST = 'dedalo.example.org';
@@ -63,7 +63,7 @@ function runnable(site: string, dir: string, port: number, socket: string): stri
 		.replace(
 			/^(\s*)limit_req zone=\w+_(\w+) burst=\d+ nodelay;$/gm,
 			(line, indent: string, zone: string) =>
-				`${line}\n${indent}proxy_set_header X-Zz-Door ${zone};`,
+				`${line}\n${indent}proxy_set_header X-Test-Door ${zone};`,
 		);
 	return [
 		'daemon off;',
@@ -133,10 +133,10 @@ async function withSite(name: string, text: string, run: (site: Site) => Promise
 	const dir = join(DIR, name.replace(/\W+/g, '_'));
 	mkdirSync(dir, { recursive: true });
 	// a unix socket path is capped at 104 bytes on macOS: a fresh short dir
-	const socketDir = mkdtempSync('/tmp/zztile-');
+	const socketDir = mkdtempSync('/tmp/dtile-');
 	const engine = Bun.serve({
 		unix: join(socketDir, 'e.sock'),
-		fetch: (request) => new Response(request.headers.get('x-zz-door') ?? 'none'),
+		fetch: (request) => new Response(request.headers.get('x-test-door') ?? 'none'),
 	});
 	const port = freePort();
 	const conf = join(dir, 'nginx.conf');
@@ -215,7 +215,7 @@ describe.skipIf(!READY)('map tiles: their own limit on a real nginx', () => {
 				])
 					expect({ other, door: await door(other) }).toEqual({ other, door: 'api' });
 				const form = new FormData();
-				form.set('zz', '1');
+				form.set('probe', '1');
 				expect(await door(MAP_TILE_LOCATION, { method: 'POST', body: form })).toBe('upload');
 
 				// (b) one large view, at once; the API still has its room afterwards, and its ceiling

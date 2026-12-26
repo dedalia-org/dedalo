@@ -2230,7 +2230,7 @@ The default is `upload/service_upload/tmp`, and there is normally no reason to c
 
 Do not run a cleanup job of your own over this directory. Dédalo removes abandoned uploads itself, after 24 hours without a change, and keeps the finished files that users have staged for a later import: your job would delete those.
 
-The nightly media backup leaves this directory out.
+The media backup leaves this directory out.
 
 ```bash
 DEDALO_UPLOAD_TMP_SUBDIR="upload/service_upload/tmp"
