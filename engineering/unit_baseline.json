@@ -2074,6 +2074,11 @@
 			"skipped": 0,
 			"assertions": 22
 		},
+		"test/unit/diffusion_option_refusals_native.test.ts": {
+			"tests": 6,
+			"skipped": 0,
+			"assertions": 34
+		},
 		"test/unit/diffusion_owed_unpublish_readers_native.test.ts": {
 			"tests": 5,
 			"skipped": 0,
@@ -6108,6 +6113,11 @@
 			"tests": 6,
 			"skipped": 0,
 			"assertions": 30
+		},
+		"test/unit/publication_api_v1_web_data_native.test.ts": {
+			"tests": 1,
+			"skipped": 0,
+			"assertions": 4
 		},
 		"test/unit/publication_api_v2_av_fragments_native.test.ts": {
 			"tests": 6,
