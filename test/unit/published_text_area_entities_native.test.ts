@@ -91,6 +91,35 @@ describe('parse_tag_to_html publishes only the renderer’s markup (RCX-041)', (
 		expect(checked).toBe(FAMILIES.length * BREAKOUTS.length);
 	});
 
+	test("attribute_quotes:'raw' writes ' as itself and still never leaves data-data", async () => {
+		const raw = { rawSingleQuotes: true };
+		const stored = "<p>it's [person-n-1-O'Neill-data:{'a':'b'}:data]</p>";
+		expect(await parseTagValueToHtml(stored)).toContain(
+			'data-data="{&#039;a&#039;:&#039;b&#039;}"',
+		);
+		expect(await parseTagValueToHtml(stored, undefined, raw)).toContain(
+			`data-label="O'Neill" data-data="{'a':'b'}"`,
+		);
+		let checked = 0;
+		for (const family of FAMILIES) {
+			for (const breakout of BREAKOUTS) {
+				const published = await parseTagValueToHtml(
+					`<p>[${family}-n-1-x-data:${breakout}:data] after</p>`,
+					undefined,
+					raw,
+				);
+				const built = elements(published).filter((element) => element.tag !== 'p');
+				expect(built.length, `${family} ${breakout}: ${published}`).toBe(1);
+				const foreign = (built[0]?.attributes ?? []).filter(
+					(name) => !RENDERER_ATTRIBUTES.has(name),
+				);
+				expect(foreign, `${family} ${breakout}: ${published}`).toEqual([]);
+				checked++;
+			}
+		}
+		expect(checked).toBe(FAMILIES.length * BREAKOUTS.length);
+	});
+
 	test('stored entity text stays text — it never publishes as an element', async () => {
 		for (const text of [
 			'&lt;img src=x onerror=alert(1)&gt;',
@@ -347,6 +376,12 @@ describe('plain-text sink census over src/diffusion (RCX-041 fold review #2, RCY
 			'COMPLETES — section_id property; valueParts decodes via plainTextOf (same leg, section_id property)',
 		'src/diffusion/parsers/parser_misc.ts :: return phpStripTags(item.markupSafe === true ? decodeMarkupKeptEntities(raw) : raw).trim();':
 			'COMPLETES — mapCustom decodes a markupSafe item first (leg: a strip_tags map (mapCustom)…)',
+		'src/diffusion/parsers/parser_text.ts :: const stripped = phpStripTags(item.value, keep);':
+			'HTML OUT — strip_html publishes HTML text: the kept entities stay encoded, nothing is decoded after it',
+		'src/diffusion/resolve/resolver.ts :: const value = phpStripTags(deleteMarks(item.value));':
+			'HTML OUT — get_plain_text publishes the entities as stored, nothing is decoded after it',
+		'src/diffusion/resolve/resolver.ts :: return phpStripTags(text);':
+			'HTML OUT — plainMergedText joins projected columns, their kept entities stay encoded',
 		'src/diffusion/parsers/parser_helper.ts :: const stripped = phpStripTags(text);':
 			'UNMARKED-ONLY — guarded by model === component_input_text; only text_area atoms are marked markupSafe',
 	};
@@ -615,9 +650,9 @@ describe('every decodeHtmlEntities PRODUCER marks its atoms (RCY-248)', () => {
 	const PRODUCERS: Record<string, string> = {
 		"src/diffusion/resolve/default_value.ts :: const decoded = typeof raw === 'string' ? decodeHtmlEntities(raw) : (raw ?? null);":
 			'MARKED — text_area branch, textMeta = markupSafeMeta(meta) (leg: the HTML atom keeps… and is marked markupSafe)',
-		'src/diffusion/resolve/ddo_fns.ts :: const html = decodeHtmlEntities(':
+		'src/diffusion/resolve/ddo_fns.ts :: const html = storedEntities === true ? rendered : decodeHtmlEntities(rendered);':
 			'DELEGATES — parseTagValueToHtml itself; its callers below are the producers',
-		'src/diffusion/resolve/resolver.ts :: value: await parseTagValueToHtml(raw, env.svgTagPathMemo, {}, env.targetAllowed),':
+		'src/diffusion/resolve/resolver.ts :: value: await parseTagValueToHtml(raw, env.svgTagPathMemo, tagOptions, env.targetAllowed),':
 			'MARKED — parse_tag_to_html, htmlMeta = markupSafeMeta(meta) (leg: parse_tag_to_html: … is marked)',
 		'src/diffusion/resolve/resolver.ts :: value: await parseTagValueToHtml(value, env.svgTagPathMemo, {}, env.targetAllowed),':
 			'MARKED — v5ReferencesHtmlAtoms, htmlMeta = markupSafeMeta(meta) (leg: get_diffusion_v5_references_html: … is marked)',

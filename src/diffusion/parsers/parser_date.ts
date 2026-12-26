@@ -225,6 +225,41 @@ export const stringDate: ItemParserFn = (items, options, ctx) => {
 };
 
 // ---------------------------------------------------------------------------
+// range_text — a stored date as v6 displays it
+// ---------------------------------------------------------------------------
+
+/** 2012/08/27, 2012/08 or 2012: only the parts the date holds; '' without a year. */
+function heldPartsText(part: DdDatePart | undefined, separator: string): string {
+	if (!part) return '';
+	if (part.day) return formatDdDate(part, `Y${separator}m${separator}d`);
+	if (part.month) return formatDdDate(part, `Y${separator}m`);
+	return part.year === undefined || part.year === null ? '' : String(part.year);
+}
+
+/**
+ * Each stored date as `start`, plus `range_separator` + `end` when it declares an end —
+ * also an empty one, as v6 does (component_date::data_item_to_value). One item per
+ * date, its handle kept (WC-2026-12-24-diffusion-date-range-text).
+ */
+export const rangeText: ItemParserFn = (items, options) => {
+	const separator = (options.separator as string | undefined) ?? '/';
+	const rangeSeparator = (options.range_separator as string | undefined) ?? ' - ';
+	const out: ParserItem[] = [];
+	for (const item of items) {
+		for (const date of Array.isArray(item.value) ? item.value : [item.value]) {
+			if (date === null || typeof date !== 'object') continue;
+			const { start, end } = date as { start?: DdDatePart; end?: DdDatePart };
+			const hasEnd = end !== null && typeof end === 'object';
+			const value =
+				heldPartsText(start, separator) +
+				(hasEnd ? rangeSeparator + heldPartsText(end, separator) : '');
+			if (value !== '') out.push({ ...item, value });
+		}
+	}
+	return out.length > 0 ? out : null;
+};
+
+// ---------------------------------------------------------------------------
 // unix_timestamp — the stored dates `keys` names, their `select` parts, as epoch seconds
 // ---------------------------------------------------------------------------
 

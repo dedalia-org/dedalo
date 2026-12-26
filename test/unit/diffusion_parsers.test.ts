@@ -144,8 +144,13 @@ const ORACLE_REGISTERED_FNS = [
  * Fns NEW in v7 — absent from the oracle lib/parsers/index.ts surface.
  * get_v6_section_id: v6-compat string projection of section_id (a migrated
  * column publishes ["1"] where the v7-native get_section_id publishes [1]).
+ * range_text / strip_html: WC-2026-12-24-diffusion-date-range-text, -plain-text-values.
  */
-const V7_NATIVE_FNS = ['parser_locator::get_v6_section_id'] as const;
+const V7_NATIVE_FNS = [
+	'parser_locator::get_v6_section_id',
+	'parser_date::range_text',
+	'parser_text::strip_html',
+] as const;
 
 describe('parser classification (spec §5)', () => {
 	test('every oracle-registered fn is classified — no gaps, no extras', () => {
@@ -565,6 +570,56 @@ describe('parser_date', () => {
 // parser_helper
 // ---------------------------------------------------------------------------
 
+// WC-2026-12-24-diffusion-plain-text-values
+describe('parser_text::strip_html', () => {
+	const texts = (values: string[], options: Record<string, unknown> = {}) =>
+		run(
+			'parser_text::strip_html',
+			values.map((value) => scalar(value)),
+			options,
+		).map((atom) => (atom as { value: unknown }).value);
+
+	test('drops every tag, keeps entities and a value of only spaces, drops an empty one', () => {
+		expect(texts(['<p>a&nbsp;<b>b</b></p>', ' ', '<br>'])).toEqual(['a&nbsp;b', ' ']);
+	});
+
+	test('keep leaves the named tags whole; a longer name is another tag', () => {
+		expect(texts(['<p>a<img src="x>y"></p><image>'], { keep: ['img'] })).toEqual([
+			'a<img src="x>y">',
+		]);
+	});
+
+	test('trim removes the outer spaces and drops what is left empty', () => {
+		expect(texts(['49/1 ', ' '], { trim: true })).toEqual(['49/1']);
+	});
+});
+
+// WC-2026-12-24-diffusion-date-range-text
+describe('parser_date::range_text', () => {
+	const text = (value: unknown, options: Record<string, unknown> = {}) =>
+		run('parser_date::range_text', [ddate(value)], options).map(
+			(atom) => (atom as { value: unknown }).value,
+		);
+	const day = { year: 2012, month: 5, day: 16 };
+
+	test.each([
+		[{ start: day }, '2012/05/16'],
+		[{ start: { year: 2012, month: 8 } }, '2012/08'],
+		[{ start: { year: 2012 } }, '2012'],
+		[{ start: day, end: { ...day, day: 18 } }, '2012/05/16 - 2012/05/18'],
+		[{ start: day, end: {} }, '2012/05/16 - '],
+	])('%j → %s', (value, expected) => {
+		expect(text(value)).toEqual([expected]);
+	});
+
+	test('separators are options; a date without parts publishes nothing', () => {
+		expect(text({ start: day, end: day }, { separator: '-', range_separator: ' a ' })).toEqual([
+			'2012-05-16 a 2012-05-16',
+		]);
+		expect(text({ mode: 'start' })).toEqual([]);
+	});
+});
+
 describe('parser_helper::get_first', () => {
 	test('keeps the first item PER language', () => {
 		const out = run('parser_helper::get_first', [
@@ -721,6 +776,152 @@ describe('parser_helper::merge (column-aware)', () => {
 			{ kind: 'scalar', value: 'Hola, World', lang: 'lg-spa' },
 			{ kind: 'scalar', value: 'Hola, World', lang: 'lg-eng' },
 		]);
+	});
+
+	// WC-2026-12-24-diffusion-calculated-references
+	test('mark_untranslated wraps what another language lends, never a language-neutral value', () => {
+		const ctx: ParserContext = { langs: ['lg-spa', 'lg-eng'], mainLang: 'lg-spa' };
+		const out = run(
+			'parser_helper::merge',
+			[
+				scalar('Vives', 'lg-spa', { tipo: 'city', sectionId: '1' }),
+				scalar('36/1', null, { tipo: 'country', sectionId: '1' }),
+			],
+			{ columns, merge: 'string', fields_separator: ' | ', mark_untranslated: true },
+			ctx,
+		);
+		expect(strip(out)).toEqual([
+			{ kind: 'scalar', value: 'Vives | 36/1', lang: 'lg-spa' },
+			{ kind: 'scalar', value: '<mark>Vives</mark> | 36/1', lang: 'lg-eng' },
+		]);
+	});
+
+	test('mark_untranslated marks only the lent values of a slot that also holds its own', () => {
+		const ctx: ParserContext = { langs: ['lg-spa', 'lg-eng'], mainLang: 'lg-spa' };
+		const of = (value: string, lang: string, leafRecord: string) =>
+			scalar(value, lang, { tipo: 'city', sectionId: '1', leafRecord });
+		const out = run(
+			'parser_helper::merge',
+			[of('Roma', 'lg-spa', 'x_1'), of('Rome', 'lg-eng', 'x_1'), of('Vives', 'lg-spa', 'x_2')],
+			{ columns, merge: 'string', empty_columns: false, mark_untranslated: true },
+			ctx,
+		);
+		expect(strip(out)).toEqual([
+			{ kind: 'scalar', value: 'Roma | Vives', lang: 'lg-spa' },
+			{ kind: 'scalar', value: 'Rome | <mark>Vives</mark>', lang: 'lg-eng' },
+		]);
+	});
+
+	test('groups_separator keeps the neutral row when it differs from the main one', () => {
+		const ctx: ParserContext = { langs: ['lg-spa', 'lg-eng'], mainLang: 'lg-spa' };
+		const out = run(
+			'parser_helper::merge',
+			[
+				scalar('Otón', 'lg-spa', { tipo: 'city', sectionId: '1', chainGroup: 0 }),
+				scalar('Otho', null, { tipo: 'city', sectionId: '1', chainGroup: 0 }),
+				scalar('Roma', null, { tipo: 'city', sectionId: '2', chainGroup: 1 }),
+			],
+			{ columns, merge: 'string', empty_columns: false, groups_separator: ' / ' },
+			ctx,
+		);
+		expect(strip(out)).toEqual([
+			{ kind: 'scalar', value: 'Otón / Roma', lang: 'lg-spa' },
+			{ kind: 'scalar', value: 'Otho / Roma', lang: null },
+		]);
+	});
+
+	// WC-2026-12-25-diffusion-language-neutral-first
+	test('a value held without language beside translated ones is also published without language', () => {
+		const ctx: ParserContext = { langs: ['lg-spa', 'lg-eng'], mainLang: 'lg-spa' };
+		const mixed = [
+			scalar('Otón', 'lg-spa', { tipo: 'city', sectionId: '1' }),
+			scalar('Otho', null, { tipo: 'city', sectionId: '1' }),
+		];
+		expect(strip(run('parser_helper::merge', mixed, { columns, merge: 'string' }, ctx))).toEqual([
+			{ kind: 'scalar', value: 'Otón, ', lang: 'lg-spa' },
+			{ kind: 'scalar', value: 'Otho, ', lang: null },
+		]);
+		// Different components: the language-neutral one already shows in the translated row.
+		const apart = [mixed[0] as ValueIR, scalar('Roma', null, { tipo: 'country', sectionId: '1' })];
+		expect(strip(run('parser_helper::merge', apart, { columns, merge: 'string' }, ctx))).toEqual([
+			{ kind: 'scalar', value: 'Otón, Roma', lang: 'lg-spa' },
+		]);
+	});
+
+	// WC-2026-12-24-diffusion-hop-levels
+	test('groups_separator merges each group alone and joins them in order, no empty slot', () => {
+		const out = run(
+			'parser_helper::merge',
+			[
+				scalar('Paris', null, { tipo: 'city', sectionId: '2', chainGroup: 1 }),
+				scalar('Madrid', null, { tipo: 'city', sectionId: '1', chainGroup: 0 }),
+				scalar('Spain', null, { tipo: 'country', sectionId: '1', chainGroup: 0 }),
+				scalar('Arse', null, { tipo: 'city', sectionId: '3', chainGroup: 0 }),
+				scalar('', null, { tipo: 'city', sectionId: '4', chainGroup: 2 }),
+			],
+			{
+				columns,
+				merge: 'string',
+				empty_columns: false,
+				records_separator: '<br>',
+				groups_separator: ' | ',
+			},
+		);
+		expect(strip(out)).toEqual([
+			{ kind: 'scalar', value: 'Madrid, Spain<br>Arse | Paris', lang: null },
+		]);
+	});
+
+	// WC-2026-12-24-diffusion-merge-values: one component holding two values.
+	const twoNames = [
+		scalar('Arse', null, { tipo: 'city', sectionId: '1' }),
+		scalar('Saguntum', null, { tipo: 'city', sectionId: '1' }),
+		scalar('Spain', null, { tipo: 'country', sectionId: '1' }),
+		scalar('Paris', null, { tipo: 'city', sectionId: '2' }),
+		scalar('France', null, { tipo: 'country', sectionId: '2' }),
+	];
+
+	test('values_separator joins the values of ONE component, not the records', () => {
+		const value = (options: Record<string, unknown>) =>
+			strip(run('parser_helper::merge', twoNames, { columns, merge: 'string', ...options }))[0]
+				?.value;
+		// unset: records_separator, as before
+		expect(value({ records_separator: ' - ' })).toBe('Arse - Saguntum, Spain - Paris, France');
+		expect(value({ records_separator: ' - ', values_separator: ' | ' })).toBe(
+			'Arse | Saguntum, Spain - Paris, France',
+		);
+	});
+
+	test('split_values makes each value of a component its own list element', () => {
+		const value = (options: Record<string, unknown>) =>
+			strip(run('parser_helper::merge', twoNames, { columns, ...options }))[0]?.value;
+		expect(value({ merge: 'pipe' })).toBe('["Arse | Saguntum","Spain"] | ["Paris","France"]');
+		expect(value({ merge: 'pipe', split_values: ' | ' })).toBe(
+			'["Arse","Saguntum","Spain"] | ["Paris","France"]',
+		);
+		expect(value({ merge: 'nested', split_values: ' | ' })).toEqual([
+			['Arse', 'Saguntum', 'Spain'],
+			['Paris', 'France'],
+		]);
+		// a joined column stays ONE text, its values re-joined
+		expect(value({ merge: 'flat', split_values: ' | ', values_separator: '/' })).toEqual([
+			'Arse/Saguntum, Spain',
+			'Paris, France',
+		]);
+	});
+
+	test('an empty_value placeholder takes the first column; an unknown component stays dropped', () => {
+		const out = run(
+			'parser_helper::merge',
+			[
+				scalar('Madrid', null, { tipo: 'city', sectionId: '1' }),
+				scalar('0', null, { tipo: 'hop', sectionId: '2', placeholder: true }),
+				scalar('stray', null, { tipo: 'hop', sectionId: '3' }),
+				scalar('Paris', null, { tipo: 'city', sectionId: '4' }),
+			],
+			{ columns },
+		);
+		expect(strip(out)).toEqual([{ kind: 'json', value: ['Madrid', '0', 'Paris'], lang: null }]);
 	});
 });
 
@@ -1042,6 +1243,39 @@ describe('parser_map::custom', () => {
 			{ map: template },
 		);
 		expect(firstRow(out).author).toBe('Gomez, Élian, Ugolini, Daniela');
+	});
+
+	test('handles of one linked record pair by it, in each language, several values joined', () => {
+		const of = (id: string, slot: number, value: string, lang: string | null = null) =>
+			scalar(value, lang, {
+				sourceId: id,
+				sectionId: '1',
+				sectionTipo: 'test6099',
+				leafRecord: `test6111_${slot}`,
+				readPath: [{ relation: '0#test6110', position: slot, record: `test6111_${slot}` }],
+			});
+		const out = run(
+			'parser_map::custom',
+			[
+				of('b', 0, 'Beltrán'),
+				of('b', 1, 'et al.'),
+				of('b', 2, 'Vivès', 'lg-cat'),
+				of('b', 2, 'Vives', 'lg-spa'),
+				of('c', 0, 'Miguel'),
+				of('c', 2, 'Antonio'),
+				of('c', 2, 'A.'),
+			],
+			{ map: template },
+			{ langs: ['lg-spa', 'lg-cat'], mainLang: 'lg-spa' },
+		);
+		const authors = out.map((atom) => [
+			atom.lang,
+			((atom as { value: { author: string }[] }).value[0] as { author: string }).author,
+		]);
+		expect(authors).toEqual([
+			['lg-cat', 'Beltrán, Miguel, et al., , Vivès, Antonio | A.'],
+			['lg-spa', 'Beltrán, Miguel, et al., , Vives, Antonio | A.'],
+		]);
 	});
 
 	test('a field whose placeholders all resolve empty emits null (v6)', () => {

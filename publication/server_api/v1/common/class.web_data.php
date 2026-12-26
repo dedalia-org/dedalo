@@ -35,6 +35,12 @@ class web_data {
 
 
 	/**
+	* Order of a request that gives none. `section_id` exists in every published
+	* table; `id` only in the tables a v6 publication created.
+	*/
+	const DEFAULT_ORDER = '`section_id` ASC';
+
+	/**
 	* SQL expression allow-lists (used by sanitize_sql_expression)
 	* Only these function names may be followed by '(' in client supplied
 	* ar_fields / group expressions. Never add functions able to delay or
@@ -1342,7 +1348,7 @@ class web_data {
 					$sql_options->ignore_tags				= true; // bool. If true, LIKE filters on tagged text columns ignore tag contents
 					$sql_options->is_literal				= false; // default is false
 					$sql_options->lang						= null;	// WEB_CURRENT_LANG_CODE;
-					$sql_options->order						= '`id` ASC';
+					$sql_options->order						= self::DEFAULT_ORDER;
 					$sql_options->group						= false;
 					$sql_options->limit						= 0;
 					$sql_options->offset					= false;

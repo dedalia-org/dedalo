@@ -1,0 +1,75 @@
+/**
+ * Parser and ddo fn options that choose an OUTPUT SHAPE, judged at compile: a value that
+ * cannot be honoured would publish the default shape and read as success. A LEAF module:
+ * the compiler reads the rules without importing the resolver (lazy_scc_tripwire).
+ */
+
+const isText = (value: unknown): boolean => typeof value === 'string';
+const isFlag = (value: unknown): boolean => typeof value === 'boolean';
+
+/** fn → option → the test of its value and what to say when it fails. */
+const RULES: Readonly<
+	Record<string, Readonly<Record<string, { ok: (value: unknown) => boolean; must: string }>>>
+> = {
+	'parser_helper::merge': {
+		groups_separator: { ok: isText, must: 'a string' },
+		mark_untranslated: { ok: isFlag, must: 'true or false' },
+	},
+	'parser_locator::parents': { groups_separator: { ok: isText, must: 'a string' } },
+	'parser_global::merge_columns': { plain_text: { ok: isFlag, must: 'true or false' } },
+	'parser_text::strip_html': {
+		keep: {
+			ok: (value) =>
+				Array.isArray(value) &&
+				value.every((name) => typeof name === 'string' && /^[a-z][a-z0-9]*$/.test(name)),
+			must: 'a list of lower-case tag names',
+		},
+		trim: { ok: isFlag, must: 'true or false' },
+	},
+	'parser_date::range_text': {
+		separator: { ok: isText, must: 'a string' },
+		range_separator: { ok: isText, must: 'a string' },
+	},
+};
+
+/** Why a parser step's options cannot be honoured, or null. */
+export function parserOptionProblem(fn: string, raw: unknown): string | null {
+	const options = (raw ?? {}) as Record<string, unknown>;
+	for (const [name, rule] of Object.entries(RULES[fn] ?? {})) {
+		const value = options[name];
+		if (value === undefined || rule.ok(value)) continue;
+		return `option '${name}' of '${fn}' must be ${rule.must} (got ${JSON.stringify(value)})`;
+	}
+	// Groups are joined as text: only the one-string shapes can be joined.
+	if (options.groups_separator !== undefined) {
+		const style = options.merge ?? (fn === 'parser_locator::parents' ? 'string' : undefined);
+		if (style !== 'string') {
+			return `option 'groups_separator' of '${fn}' needs "merge": "string" (got ${JSON.stringify(style)})`;
+		}
+	}
+	return null;
+}
+
+/**
+ * The ddo `options` of a component fn that choose an OUTPUT SHAPE, with every value
+ * each accepts. Judged at compile ({@link ddoFnOptionProblem}): a misspelt value
+ * would publish the default shape and read as success.
+ */
+const FN_OPTION_VALUES: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
+	parse_tag_to_html: { attribute_quotes: ['encoded', 'raw'], entities: ['decoded', 'stored'] },
+	get_geolocation_data: { geometry: ['point', 'coordinates'] },
+	get_geojson_data: { point_fallback: ['publish', 'omit'] },
+};
+
+/** Why the options of a ddo fn cannot be honoured, or null. */
+export function ddoFnOptionProblem(
+	fn: string,
+	options: Readonly<Record<string, unknown>> | undefined,
+): string | null {
+	for (const [option, accepted] of Object.entries(FN_OPTION_VALUES[fn] ?? {})) {
+		const value = options?.[option];
+		if (value === undefined || accepted.includes(value as string)) continue;
+		return `option '${option}' of '${fn}' must be one of ${accepted.map((v) => `'${v}'`).join(', ')} (got ${JSON.stringify(value)})`;
+	}
+	return null;
+}

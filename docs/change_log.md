@@ -3929,6 +3929,92 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-24-archive-engine-release`.
 
+- **A related-records column can publish the relations that other records declare.**
+
+    When type A names type B as its equivalent, B published nothing about A. In the `ddo_map` entry of
+    a related-records component, the new key `calculated_references` adds those relations after the
+    stored ones: `"row_language"` publishes their names in the language of the row, `"main_language"`
+    always in the main language. In `parser_helper::merge`, `mark_untranslated: true` writes a name
+    borrowed from another language inside `<mark>`. Without these options nothing changes.
+
+    Wire contract: `WC-2026-12-24-diffusion-calculated-references`.
+
+- **Dates can be published with only the parts they hold.**
+
+    The new parser `parser_date::range_text` publishes `2012/05/16`, `2012/08` or `2012`, according to
+    what the date holds, and both ends of a range. Options: `separator` (default `/`) and
+    `range_separator` (default ` - `).
+
+    Wire contract: `WC-2026-12-24-diffusion-date-range-text`.
+
+- **A map column can publish drawn shapes only.**
+
+    `get_geojson_data` publishes the latitude and longitude of a place that has no drawn shape. The new
+    option `point_fallback: "omit"` leaves those places out.
+
+    Wire contract: `WC-2026-12-24-diffusion-geojson-drawn-only`.
+
+- **A map field can publish the first two coordinates of a shape instead of its representative point.**
+
+    Lines and areas are published as one representative point. A public site built on the earlier form
+    can keep it: `options: {"geometry": "coordinates"}` on the `get_geolocation_data` entry of the
+    field publishes the first two members of the shape's coordinates as they are stored. The default
+    does not change.
+
+    Wire contract: `WC-2026-11-13-geolocation-representative-point`.
+
+- **A column can group its values by an inner link of its path.**
+
+    Values were always grouped by the first link of a column's path, so the terms of several scenes
+    were published as one list. In a `ddo_map` entry, the new key `level` moves that role to another
+    link: `"group"` publishes one group per linked record (`["12"] | ["15","16"]`), `"record"` makes
+    each linked record a separate record for `parser_helper::merge`. For text columns, the option
+    `groups_separator` of `parser_helper::merge` and `parser_locator::parents` sets the text between
+    groups.
+
+    Wire contract: `WC-2026-12-24-diffusion-hop-levels`.
+
+- **`parser_helper::merge` can treat the several values of one field apart from the records.**
+
+    `values_separator` sets the text between the values of one field, which until now was always the
+    one between records. `split_values` publishes each of those values as its own list element:
+    `["Arse","Saguntum"]` instead of `["Arse | Saguntum"]`. A list built with `merge` also keeps the
+    position declared with `empty_value`, which it dropped before.
+
+    Wire contract: `WC-2026-12-24-diffusion-merge-values`.
+
+- **Columns can publish a text without its HTML.**
+
+    Three new options. The parser `parser_text::strip_html` removes the HTML tags of a value; `keep`
+    lists the tags that stay (`["img"]`) and `trim: true` removes the outer spaces. The `ddo_map`
+    function `get_plain_text` publishes a text without its tags and its editor marks. In
+    `parser_global::merge_columns`, `plain_text: true` publishes the merged search text without HTML.
+
+    Wire contract: `WC-2026-12-24-diffusion-plain-text-values`.
+
+- **A published text can write single quotes as themselves in its tag data.**
+
+    The data of a tag inside a published text writes `'` as `&#039;`. A public site that reads that
+    data as plain text can ask for the quote itself with `options: {"attribute_quotes": "raw"}` on the
+    `parse_tag_to_html` entry of the field. Every other special character stays encoded, and the
+    default does not change.
+
+    Wire contract: `WC-2026-12-06-published-text-area-entities`.
+
+- **A text column can publish its HTML entities as they are stored.**
+
+    `parse_tag_to_html` publishes the character of an entity such as `&nbsp;`. With the option
+    `entities: "stored"` the entity itself is published. The default does not change.
+
+    Wire contract: `WC-2026-12-06-published-text-area-entities`.
+
+- **A column can stay empty where its text is not translated.**
+
+    A text without a translation is published in the main language. With `untranslated: "empty"` in the
+    `process` of a column, the rows of the languages it is not translated to stay empty instead.
+
+    Wire contract: `WC-2026-12-24-diffusion-untranslated-empty`.
+
 - **A publication host can be uninstalled with one command.**
 
     Taking the publication agent off a server, or cleaning up after an install that failed half way, was a list of
@@ -4005,6 +4091,21 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **Joining the values of one source no longer adds separators for the others.**
+
+    In a column with several sources, a `parser_helper::merge` step with an `id` works on one of them, but
+    it also counted the fields of the others as empty: `Peter, Bagwell Purefoy, `. It now counts its own
+    fields only. Columns with such a step must be published again.
+
+    Wire contract: `WC-2026-12-25-diffusion-id-merge-columns`.
+
+- **A name stored without language is published where a translation is missing.**
+
+    A person with `Otón` in Spanish and `Otho` without language was published as `Otón` in English. The
+    value without language now comes first, and the main language after it.
+
+    Wire contract: `WC-2026-12-25-diffusion-language-neutral-first`.
+
 - **In published texts, each linked person keeps their own name when another has none.** *(action needed)*
 
     A published column that writes several linked records with one pattern paired their values by position. In a coin whose
@@ -4021,6 +4122,21 @@ Merged since the last release; these ship with the next one.
     [which values share a row](./diffusion/parsers.md#which-values-share-a-row).
 
     Wire contract: `WC-2026-12-24-diffusion-composed-cells`.
+
+- **Published children and links keep the order set in the record.**
+
+    A `parser_locator::get_locator` column sorted every list by section, so a child from another section
+    went to the end. Only the lists of records that point to this one are sorted now.
+
+    Wire contract: `WC-2026-12-25-diffusion-locator-own-order`.
+
+- **A published author without a first name no longer gets another author's.**
+
+    A `parser_map::custom` column paired names and surnames by position, so `et al.` could go out with the
+    first name of another author. They are now paired by person, and a missing part stays empty. Publish
+    the columns that use it again, for example the thesaurus bibliographies.
+
+    Wire contract: `WC-2026-12-25-diffusion-map-pairs-by-record`.
 
 - **A Docker image built from a checkout with closed access rights now starts.**
 
@@ -4056,6 +4172,10 @@ Merged since the last release; these ship with the next one.
 
     An instance name may have 32 characters, but from 22 on the name of the timer that rotates the audit trail was refused
     as too long, and `provision` stopped before it changed the services. Every name the declaration accepts now works.
+
+- **The publication API v1 answers requests without an order on databases published by v7.**
+
+    A request that gave no `order` was sorted by the column `id`, which only the tables created by v6 have. On a database first published by v7 those requests failed, and a website could show no menu or pages. They are now sorted by `section_id`. A request that names `id` itself, in `order` or `ar_fields`, still needs a table that has that column.
 
 - **Decommissioning a site builder instance works while the web server is stopped.**
 
@@ -4153,11 +4273,45 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-24-diffusion-date-keys`.
 
+- **Images hosted on another site are published with their address.**
+
+    An image that is only linked, not uploaded, was published as the path of a file that does not exist.
+    Its address on the other site is now published. Records with linked images must be published again.
+
+    Wire contract: `WC-2026-12-24-diffusion-external-image-address`.
+
+- **A field that filters unpublished records now also filters unpublished parents and children.**
+
+    A field declaring `filter_unpublishable` still published data of a parent or child record marked as
+    not publishable. Those records are now left out. Elements with such fields must be published again.
+
+    Wire contract: `WC-2026-12-24-diffusion-filter-unpublishable-relatives`.
+
 - **A map whose drawn shapes were erased publishes the record's point again.**
 
     A text field that publishes the shapes of its map (`get_geojson_data`) published an empty layer when every shape had
     been erased, or when a map tag was inserted and nothing was drawn. It now publishes the record's own point, or nothing
     when there is none, like the other map fields.
+
+- **A link published as stored data keeps its title.**
+
+    A publication field that publishes a link without formatting it lost the link's title, because the
+    title is kept in a separate label record. The title is published again next to the address. Elements
+    with such fields must be published again.
+
+    Wire contract: `WC-2026-12-24-diffusion-raw-iri-title`.
+
+- **A published term keeps all its parts, and a term that is a link publishes the linked name.**
+
+    A term made of several fields lost the ones held without language beside a translated one: `04,
+    Cabeza femenina` was published as `Cabeza femenina`. Two values of one field were joined with a
+    comma, as if they were two fields; they are now joined with ` | `. A record named by a link to
+    another one, such as a catalogue entry named by its mint, published no term at all. In a
+    `parser_locator::parents` step, the new option `untranslated: "first"` publishes only the first
+    value of a term that has no version in the row's language. Elements with ancestor columns must be
+    published again.
+
+    Wire contract: `WC-2026-12-24-diffusion-term-parts`.
 
 - **Docker: a backup service that cannot run its scripts is reported as unhealthy.**
 
@@ -7382,7 +7536,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 233 entries"
+??? note "Wire contract — 248 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -7601,8 +7755,19 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-24-acquisition-lot-values`
     - `WC-2026-12-24-archive-engine-release`
     - `WC-2026-12-24-delete-mode-on-source-only`
+    - `WC-2026-12-24-diffusion-calculated-references`
     - `WC-2026-12-24-diffusion-composed-cells`
     - `WC-2026-12-24-diffusion-date-keys`
+    - `WC-2026-12-24-diffusion-date-range-text`
+    - `WC-2026-12-24-diffusion-external-image-address`
+    - `WC-2026-12-24-diffusion-filter-unpublishable-relatives`
+    - `WC-2026-12-24-diffusion-geojson-drawn-only`
+    - `WC-2026-12-24-diffusion-hop-levels`
+    - `WC-2026-12-24-diffusion-merge-values`
+    - `WC-2026-12-24-diffusion-plain-text-values`
+    - `WC-2026-12-24-diffusion-raw-iri-title`
+    - `WC-2026-12-24-diffusion-term-parts`
+    - `WC-2026-12-24-diffusion-untranslated-empty`
     - `WC-2026-12-24-health-cache-notices`
     - `WC-2026-12-24-import-filename-extension`
     - `WC-2026-12-24-info-widgets-show-everything`
@@ -7616,6 +7781,10 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-24-search-different-asks-for-a-value`
     - `WC-2026-12-24-site-builder-session-streams-per-user`
     - `WC-2026-12-24-upload-offers-checkable-formats`
+    - `WC-2026-12-25-diffusion-id-merge-columns`
+    - `WC-2026-12-25-diffusion-language-neutral-first`
+    - `WC-2026-12-25-diffusion-locator-own-order`
+    - `WC-2026-12-25-diffusion-map-pairs-by-record`
     - `WC-2026-12-25-unique-hidden-duplicate`
 
 ## 7.0.0-beta.10 — 2026-12-08

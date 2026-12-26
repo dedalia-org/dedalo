@@ -2289,6 +2289,11 @@
 			"skipped": 0,
 			"assertions": 34
 		},
+		"test/unit/diffusion_term_record.test.ts": {
+			"tests": 9,
+			"skipped": 0,
+			"assertions": 15
+		},
 		"test/unit/diffusion_text_link_published.test.ts": {
 			"tests": 3,
 			"skipped": 0,

@@ -109,3 +109,23 @@ decodeHtmlEntities PRODUCER marks its atoms' (both fns: marked atom, rdf literal
 publish `Tom & Jerry "Q" é`; producer census), sink census (phpStripTags only; a bare
 `stripTags(` in `src/diffusion` is red). Mutants red: mapCustom back on core stripTags (1),
 producers unmarked (6).
+
+## Addendum 2026-12-24 — a column can opt in to raw single quotes in the renderer's attributes
+
+Owner decision: the encoded form (`&#039;`) stays the default and the only form of every existing
+column; one install's public site reads `data-data` as text and needs `'`. The ddo of
+`parse_tag_to_html` accepts `options: {"attribute_quotes": "raw"}`: `'` is written as itself in the
+attributes this renderer builds. All of them are double-quoted, and `& < > "` stay escaped, so a
+stored payload still cannot leave its attribute. `"encoded"` is the default; any other value refuses
+the compile. Code: `component_text_area/tag_html.ts` (`rawSingleQuotes`, `escapeAttr`),
+`src/diffusion/resolve/resolver.ts`. Gates: `published_text_area_entities_native` (every family ×
+every breakout payload, raw), `diffusion_ddo_hop_native` (the refusal).
+
+## Addendum 2026-12-24 (2) — a column can publish its entities as stored
+
+Owner request (publication equal to the v6 one for numisdata29): v6 published `&nbsp;` where TS
+publishes its character. The ddo of `parse_tag_to_html` accepts `options: {"entities": "stored"}`:
+the decode pass is skipped, so every entity goes out as written; nothing becomes live that was not.
+`"decoded"` is the default; any other value refuses the compile. Code:
+`src/diffusion/resolve/ddo_fns.ts` (`storedEntities`). Gate: `diffusion_ddo_hop_native`
+(`entities_stored`, `entities_decoded`).

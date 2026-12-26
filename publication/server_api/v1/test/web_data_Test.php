@@ -709,6 +709,17 @@ final class web_data_test extends TestCase {
 
 
 
+	/* DEFAULT ORDER
+	----------------------------------------------------------------------- */
+
+	public function test_default_order_uses_a_column_of_every_published_table() : void {
+
+		// v7 tables have no `id` column (primary key: section_id, lang)
+		$this->assertSame('ORDER BY `section_id` ASC', self::invoke('build_sql_order', web_data::DEFAULT_ORDER));
+	}//end test_default_order_uses_a_column_of_every_published_table
+
+
+
 	/* PROCESS_RESULT
 	----------------------------------------------------------------------- */
 

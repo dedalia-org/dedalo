@@ -34,8 +34,12 @@ class PhpStripRun {
 	state: StripState = 'text';
 	private depth = 0;
 	private quote: string | null = null;
+	private tagStart = 0;
 
-	constructor(private readonly text: string) {}
+	constructor(
+		private readonly text: string,
+		private readonly keep: ReadonlySet<string>,
+	) {}
 
 	step(index: number): void {
 		const char = this.text.charAt(index);
@@ -61,6 +65,7 @@ class PhpStripRun {
 	private inText(char: string, index: number): void {
 		if (char === '<' && !isPhpSpace(this.text.charAt(index + 1))) {
 			this.state = 'tag';
+			this.tagStart = index;
 			this.depth = 0;
 			this.quote = null;
 			return;
@@ -79,12 +84,21 @@ class PhpStripRun {
 			this.depth++;
 		} else if (char === '>') {
 			if (this.depth > 0) this.depth--;
-			else this.state = 'text';
+			else this.closeTag(index);
 		} else if (char === '!' && opensHere) {
 			this.state = 'decl';
 		} else if (char === '?' && opensHere) {
 			this.state = 'pi';
 		}
+	}
+
+	/** A complete tag: dropped, unless its name is a kept one. */
+	private closeTag(index: number): void {
+		this.state = 'text';
+		if (this.keep.size === 0) return;
+		const tag = this.text.slice(this.tagStart, index + 1);
+		const name = /^<\/?([a-z][a-z0-9]*)/i.exec(tag)?.[1]?.toLowerCase();
+		if (name !== undefined && this.keep.has(name)) this.out += tag;
 	}
 
 	private inDecl(char: string, index: number): void {
@@ -102,10 +116,12 @@ class PhpStripRun {
 	}
 }
 
-/** `text` as PHP `strip_tags($text)` returns it (no allowed tags). */
-export function phpStripTags(text: string): string {
+const KEEP_NONE: ReadonlySet<string> = new Set();
+
+/** `text` as PHP `strip_tags($text, $keep)` returns it; `keep` = lower-case tag names. */
+export function phpStripTags(text: string, keep: ReadonlySet<string> = KEEP_NONE): string {
 	if (!text.includes('<')) return text;
-	const run = new PhpStripRun(text);
+	const run = new PhpStripRun(text, keep);
 	for (let index = 0; index < text.length; index++) run.step(index);
 	return run.out;
 }

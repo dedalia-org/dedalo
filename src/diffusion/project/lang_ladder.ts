@@ -28,6 +28,8 @@ export interface LangPolicy {
 }
 
 export interface FieldProjectionPolicy {
+	/** Rungs 3-4 are not taken: a language without a value stays empty. */
+	untranslatedEmpty?: boolean;
 	emptyToString?: boolean;
 	defaultValue?: string;
 }
@@ -52,9 +54,11 @@ export function resolveColumnForLang(
 	langValues: ColumnLangValues,
 	lang: string,
 	mainLang: string | null,
+	untranslatedEmpty = false,
 ): string | null {
 	if (langValues.has(lang)) return langValues.get(lang) ?? null; // 1 exact
 	if (langValues.has(NOLAN_KEY)) return langValues.get(NOLAN_KEY) ?? null; // 2 nolan
+	if (untranslatedEmpty) return null;
 	if (mainLang !== null && mainLang !== '' && langValues.has(mainLang)) {
 		return langValues.get(mainLang) ?? null; // 3 main lang
 	}
@@ -111,8 +115,14 @@ export function projectRecordRows(
 	for (const lang of langPolicy.langs) {
 		const columns: Record<string, string | null> = {};
 		for (const [columnName, langValues] of columnValues) {
-			const resolved = resolveColumnForLang(langValues, lang, langPolicy.mainLang);
-			columns[columnName] = applyFieldPolicy(resolved, policyOf(columnName));
+			const policy = policyOf(columnName);
+			const resolved = resolveColumnForLang(
+				langValues,
+				lang,
+				langPolicy.mainLang,
+				policy?.untranslatedEmpty === true,
+			);
+			columns[columnName] = applyFieldPolicy(resolved, policy);
 		}
 		rows.push({ sectionId, lang, columns });
 	}

@@ -765,6 +765,10 @@ const OWN_CASES: Record<
 		step: fnStep('map_section_id_to_subtitles_url', 'zzrtf12', 'component_av'),
 		record: ownRecord({}),
 	}),
+	get_plain_text: () => ({
+		step: fnStep('get_plain_text', 'zzrtf15', 'component_text_area'),
+		record: ownRecord({ string: { zzrtf15: [{ id: 1, lang: 'lg-spa', value: '<p>own</p>' }] } }),
+	}),
 	get_geojson_data: () => ({
 		step: fnStep('get_geojson_data', 'zzrtf13', 'component_text_area'),
 		record: ownRecord({ geo: { [GEO]: GEO_ITEMS } }),

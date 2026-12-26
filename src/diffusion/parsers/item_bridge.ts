@@ -46,6 +46,7 @@ export function toItems(values: ValueIR[]): ParserItem[] {
 			...(meta?.chainGroup !== undefined ? { chainGroup: meta.chainGroup } : {}),
 			...(meta?.entryIndex !== undefined ? { entryIndex: meta.entryIndex } : {}),
 			...(meta?.markupSafe === true ? { markupSafe: true as const } : {}),
+			...(meta?.placeholder === true ? { placeholder: true as const } : {}),
 			...pickedStamp(meta),
 			...readPathStamp(meta),
 		};
@@ -79,6 +80,7 @@ function metaFromItem(item: ParserItem): ValueMeta | undefined {
 		entryIndex: item.entryIndex,
 		markupSafe: item.markupSafe === true ? true : undefined,
 		picked: item.picked,
+		placeholder: item.placeholder === true ? true : undefined,
 	};
 	// a stamp the item lacks is no key at all, never an undefined one
 	const meta = Object.fromEntries(

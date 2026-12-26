@@ -293,6 +293,35 @@ const JOIN_SEPARATOR_BYTES = 2;
 const PLACEHOLDER = /\$\{([a-zA-Z0-9_]+)\}/g;
 
 /**
+ * Handles read through ONE relation give one text per linked record: its several values of a handle
+ * are joined with ' | ' (v6 get_valor), never rows of their own, which would leave the other handles
+ * empty beside them (WC-2026-12-25-diffusion-map-pairs-by-record).
+ */
+function oneTextPerRecord(items: readonly ParserItem[]): ParserItem[] {
+	const handlesOf = new Map<string, Set<string>>();
+	const relationOf = ({ readPath }: ParserItem): string | undefined => readPath?.at(-1)?.relation;
+	for (const item of items) {
+		const relation = relationOf(item);
+		if (relation === undefined) continue;
+		handlesOf.set(relation, (handlesOf.get(relation) ?? new Set()).add(String(item.id)));
+	}
+	const joined = new Map<string, ParserItem>();
+	return items.flatMap((item) => {
+		const relation = relationOf(item);
+		if (relation === undefined || (handlesOf.get(relation)?.size ?? 0) < 2) return [item];
+		const key = JSON.stringify([String(item.id), item.readPath]);
+		const first = joined.get(key);
+		if (first === undefined) {
+			const own = { ...item };
+			joined.set(key, own);
+			return [own];
+		}
+		first.value = [first.value, item.value].filter((text) => text !== '').join(' | ');
+		return [];
+	});
+}
+
+/**
  * Per-row interpolation of one template field (mapCustom step 2): one part per linked record its
  * placeholders were read from (record_rows.ts), the parts joined with ', '. Every part is charged
  * before it is kept (RCZ-179). A literal template (no placeholders, e.g. table:"publications") is
@@ -310,10 +339,10 @@ function interpolateTemplateField(
 		['section_id', section_id],
 		['section_tipo', section_tipo],
 	]);
-	const rows: RecordRow<string>[] = recordRowsOf(
-		texts.filter(({ id }) => idsUsed.has(String(id)) && !builtIns.has(String(id))),
-		({ value }) => [String(value)],
-	);
+	const read = texts.filter(({ id }) => idsUsed.has(String(id)) && !builtIns.has(String(id)));
+	const rows: RecordRow<string>[] = recordRowsOf(oneTextPerRecord(read), ({ value }) => [
+		String(value),
+	]);
 	const parts: string[] = [];
 	let anyValue = false; // did ANY placeholder resolve non-empty?
 	for (const [i, row] of rows.entries()) {

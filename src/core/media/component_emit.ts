@@ -276,6 +276,18 @@ async function resolveExternalSource(
 }
 
 /**
+ * The external address an image PUBLISHES in place of a file URL, or null. Only http(s):
+ * the value becomes an image address on a public page.
+ */
+export async function externalImageAddress(
+	record: MatrixRecord,
+	imageTipo: string,
+): Promise<string | null> {
+	const address = await resolveExternalSource(record, imageTipo);
+	return address !== null && /^https?:\/\//i.test(address) ? address : null;
+}
+
+/**
  * The language of the envelope the edit view gets
  * (WC-2026-12-06-translatable-image-svg-envelope): for a TRANSLATABLE image, the
  * own language of the item the client edits — entries[0], the view language's

@@ -9,11 +9,11 @@
 
 import { isRegexWhitespace, trimEndRegexWhitespace } from '../../config/linear_text.ts';
 import { phpStripTags } from '../resolve/php_strip_tags.ts';
-import { asOneSource, asPicks, langViewsOf } from './lang_views.ts';
+import { asOneSource, asPicks, type LangView, langViewsOf } from './lang_views.ts';
 import { phpTrim } from './php_string.ts';
 import { sharedReadPath } from './record_rows.ts';
 import { recordSlotKey } from './record_slot.ts';
-import type { ItemParserFn, ParserItem } from './types.ts';
+import type { ItemParserFn, ParserContext, ParserItem } from './types.ts';
 
 // ---------------------------------------------------------------------------
 // get_first — first item per language
@@ -134,14 +134,105 @@ interface MergeColumn {
  *   'pipe'    → JSON.stringify(col_values) per section, joined by records_separator
  *   'unique'  → deduplicated flat list (implode:true joins it)
  *
+ * SEVERAL VALUES OF ONE COMPONENT (a mint with two names) share one slot:
+ *   values_separator → what joins them (default: records_separator, which made
+ *                      two names look like two records)
+ *   split_values     → the text to split the slot by, so each name is its own
+ *                      element of the output list; a 'string'/'flat' column
+ *                      re-joins them with values_separator
+ * (WC-2026-12-24-diffusion-merge-values).
+ *
+ * `mark_untranslated: true` wraps a text taken from another language in <mark>;
+ * `groups_separator` merges each group of a `"level": "group"` ddo on its own and joins
+ * the groups (WC-2026-12-24-diffusion-hop-levels, -diffusion-calculated-references).
+ *
  * The language ladder is lang_views.ts's (oracle parser_helper.ts:245-262, there per slot):
  *   exact lang → nolan → main_lang → any available → "" (slot kept empty).
  */
 export const merge: ItemParserFn = (items, options, ctx) => {
 	if (!items || items.length === 0) return null;
+	const groupsSep = options.groups_separator;
+	return typeof groupsSep === 'string'
+		? mergeGroups(items, groupsSep, options, ctx)
+		: mergeRecords(items, options, ctx);
+};
 
-	// The old engine injected main_lang into the options; here it travels in ctx.
-	const mainLang = (options.main_lang as string | undefined) ?? ctx.mainLang ?? null;
+/**
+ * One merge per published group (a ddo with `"level": "group"`), the texts joined by
+ * `groups_separator`; an empty group leaves no slot. A language only some groups hold
+ * takes the others through the usual fallback.
+ */
+function mergeGroups(
+	items: ParserItem[],
+	separator: string,
+	options: Record<string, unknown>,
+	ctx: ParserContext,
+): ParserItem[] | null {
+	const byGroup = new Map<number, ParserItem[]>();
+	for (const item of items) {
+		const key = item.chainGroup ?? -1;
+		const group = byGroup.get(key);
+		if (group === undefined) byGroup.set(key, [item]);
+		else group.push(item);
+	}
+	const mainLang = mainLangOf(options, ctx);
+	const merged = [...byGroup.keys()]
+		.sort((a, b) => a - b)
+		.map((key) => mergeRecords(byGroup.get(key) as ParserItem[], options, ctx) ?? []);
+	const textIn = (lang: string | null): string =>
+		merged
+			.flatMap((group) => {
+				const own =
+					group.find((item) => item.lang === lang) ??
+					group.find((item) => item.lang === null) ??
+					group.find((item) => item.lang === mainLang) ??
+					group[0];
+				return own === undefined || own.value === '' ? [] : [String(own.value)];
+			})
+			.join(separator);
+	const held = [...new Set(merged.flat().map((item) => item.lang))];
+	const translated = held.filter((lang) => lang !== null);
+	const rows = translated.map((lang) => ({ lang: lang as string | null, value: textIn(lang) }));
+	// The neutral row, unless the projection reaches the same text without it (lang_views.ts, rule 3).
+	const neutral = held.includes(null) ? textIn(null) : '';
+	const reached = rows.find(({ lang }) => lang === mainLang) ?? rows[0];
+	if (neutral !== '' && neutral !== reached?.value) rows.push({ lang: null, value: neutral });
+	const out = rows
+		.filter(({ value }) => value !== '')
+		.map(({ lang, value }) => ({ ...mergedFrom(items, items), lang, value }));
+	return out.length > 0 ? out : null;
+}
+
+/** The old engine injected main_lang into the options; here it travels in ctx. */
+function mainLangOf(options: Record<string, unknown>, ctx: ParserContext): string | null {
+	return (options.main_lang as string | undefined) ?? ctx.mainLang ?? null;
+}
+
+/**
+ * The language views to render. With `mark_untranslated` a row in a fallback language differs from
+ * the row it falls back to, so every published language gets its own.
+ */
+function mergeViewsOf(
+	items: readonly ParserItem[],
+	mainLang: string | null,
+	markedLangs: readonly string[],
+): LangView[] {
+	const views = langViewsOf(items, mainLang);
+	if (views.every(({ lang }) => lang === null)) return views;
+	const fallback =
+		views.find(({ lang }) => lang === null) ??
+		views.find(({ lang }) => lang === mainLang) ??
+		(views[0] as LangView);
+	const missing = markedLangs.filter((lang) => !views.some((view) => view.lang === lang));
+	return [...views, ...missing.map((lang) => ({ lang, items: fallback.items }))];
+}
+
+function mergeRecords(
+	items: ParserItem[],
+	options: Record<string, unknown>,
+	ctx: ParserContext,
+): ParserItem[] | null {
+	const mainLang = mainLangOf(options, ctx);
 
 	const columns = options.columns as MergeColumn[] | undefined;
 	if (!columns || columns.length === 0) {
@@ -150,27 +241,39 @@ export const merge: ItemParserFn = (items, options, ctx) => {
 
 	const fieldsSep = (options.fields_separator as string) ?? ', ';
 	const recordsSep = (options.records_separator as string) ?? ' | ';
+	const valuesSep = (options.values_separator as string | undefined) ?? recordsSep;
 	const emptyColumns = (options.empty_columns as boolean) ?? true;
+	const marksUntranslated = options.mark_untranslated === true;
 
 	const records = [...new Set(items.map((item) => recordSlotKey(item)))];
 	// One output item per language view: each source of each record has answered with its own rung.
-	const views = langViewsOf(items, mainLang).map(({ lang, items: shown }) => {
-		const texts = columnTextsOf(shown, recordsSep);
+	const rendered = mergeViewsOf(items, mainLang, marksUntranslated ? ctx.langs : []);
+	const views = rendered.map(({ lang, items: shown }) => {
+		const slots = columnSlotsOf(shown, columns[0] as MergeColumn);
+		const isLent = (item: ParserItem): boolean =>
+			marksUntranslated && lang !== null && !isNeutral(item) && item.lang !== lang;
 		// Ordered col values per record, '' for missing/empty slots
 		const rows = records.map((record) =>
 			columns
-				.map((column) => columnText(column, texts.get(columnSlotKey(record, column.tipo))))
+				.map((column) =>
+					columnText(
+						column,
+						slots.get(columnSlotKey(record, column.tipo)) ?? [],
+						valuesSep,
+						isLent,
+					),
+				)
 				.filter((text) => emptyColumns || text !== ''),
 		);
 		return { lang, shown, rows };
 	});
 	const result: ParserItem[] = [];
 	for (const { lang, shown, rows } of withoutEmptyNeutral(views)) {
-		const value = styledRows(rows, options, fieldsSep, recordsSep);
+		const value = styledRows(splitRows(rows, options, valuesSep), options, fieldsSep, recordsSep);
 		result.push({ ...mergedFrom(items, shown), lang, value });
 	}
 	return result;
-};
+}
 
 /**
  * A neutral result whose columns came out EMPTY (a stored value of tags only) beside others is no
@@ -187,23 +290,49 @@ function withoutEmptyNeutral<View extends { lang: string | null; rows: string[][
 /** NUL separates: it cannot occur in a tipo. */
 const columnSlotKey = (record: string, tipo: string): string => `${record}\u0000\u0000${tipo}`;
 
-/** The text of every record × component slot: its values, joined by the records separator. */
-function columnTextsOf(shown: readonly ParserItem[], recordsSep: string): Map<string, string> {
-	const parts = new Map<string, string[]>();
+const isNeutral = ({ lang }: ParserItem): boolean => !lang || lang === 'lg-nolan';
+
+/** The values of every record × component slot. */
+function columnSlotsOf(
+	shown: readonly ParserItem[],
+	firstColumn: MergeColumn,
+): Map<string, ParserItem[]> {
+	const slots = new Map<string, ParserItem[]>();
 	for (const item of shown) {
 		if (item.value === null || item.value === undefined) continue;
+		// An `empty_value` placeholder carries its hop's tipo, which is no column.
+		const tipo = item.placeholder === true ? firstColumn.tipo : (item.tipo ?? '__unknown__');
 		// (section_tipo, section_id): a multi-target portal links rsc197#3 AND
 		// rsc106#3 — two records, two slots (record_slot.ts).
-		const key = columnSlotKey(recordSlotKey(item), item.tipo ?? '__unknown__');
-		const slot = parts.get(key) ?? [];
-		slot.push(String(item.value));
-		parts.set(key, slot);
+		const key = columnSlotKey(recordSlotKey(item), tipo);
+		const slot = slots.get(key) ?? [];
+		slot.push(item);
+		slots.set(key, slot);
 	}
-	return new Map([...parts].map(([key, texts]) => [key, texts.join(recordsSep)]));
+	return slots;
 }
 
-/** One slot as its column publishes it. */
-function columnText({ model }: MergeColumn, text = ''): string {
+/**
+ * One slot as its column publishes it: its values joined by the values separator, what another
+ * language lends (`isLent`) inside <mark> — one mark when all of the slot is lent.
+ */
+function columnText(
+	column: MergeColumn,
+	values: readonly ParserItem[],
+	valuesSep: string,
+	isLent: (item: ParserItem) => boolean,
+): string {
+	const textOf = (items: readonly ParserItem[]): string =>
+		plainColumnText(column, items.map(({ value }) => String(value)).join(valuesSep));
+	const marked = (text: string): string => (text === '' ? '' : `<mark>${text}</mark>`);
+	if (!values.some(isLent)) return textOf(values);
+	if (values.every(isLent)) return marked(textOf(values));
+	return values
+		.map((item) => (isLent(item) ? marked(textOf([item])) : textOf([item])))
+		.join(valuesSep);
+}
+
+function plainColumnText({ model }: MergeColumn, text: string): string {
 	// strip_tags only. v6's get_locator_value pushes $element_value VERBATIM
 	// and uses trim() solely as its emptiness test; the real trim happens on
 	// the component READ (see default_value.ts component_input_text).
@@ -212,6 +341,22 @@ function columnText({ model }: MergeColumn, text = ''): string {
 	// phpTrim, not JS trim: PHP's charlist excludes U+00A0, so a decoded
 	// &nbsp; slot is NON-empty to v6 and must survive here too.
 	return phpTrim(stripped) === '' ? '' : stripped;
+}
+
+/** `split_values`: each value of a slot its own element; a joined column re-joins them. */
+function splitRows(
+	rows: string[][],
+	options: Record<string, unknown>,
+	valuesSep: string,
+): string[][] {
+	const splitBy = options.split_values;
+	if (typeof splitBy !== 'string' || splitBy === '') return rows;
+	const joinsColumns = options.merge === 'string' || options.merge === 'flat';
+	return rows.map((row) =>
+		joinsColumns
+			? row.map((text) => text.split(splitBy).join(valuesSep))
+			: row.flatMap((text) => text.split(splitBy)),
+	);
 }
 
 /** v6 emits pure-integer values as JSON numbers; the round trip coerces "1"→1, never "007" & co. */
@@ -254,7 +399,7 @@ function styledRows(
  * It is a list, not one stored date: the stamp of the first date (`entryIndex`) does not describe it.
  */
 function mergedFrom(items: readonly ParserItem[], shown: readonly ParserItem[]): ParserItem {
-	const { entryIndex: _oneDate, ...rest } = shown[0] as ParserItem;
+	const { entryIndex: _oneDate, placeholder: _hop, ...rest } = shown[0] as ParserItem;
 	return { ...asOneSource(items[0] as ParserItem, rest), ...sharedReadPath(items) };
 }
 

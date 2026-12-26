@@ -76,7 +76,7 @@ export {
 export async function parseTagValueToHtml(
 	raw: string,
 	memo: SvgTagPathMemo = createSvgTagPathMemo(),
-	options: Omit<TagRenderOptions, 'svgUrl'> = {},
+	options: Omit<TagRenderOptions, 'svgUrl'> & { storedEntities?: boolean } = {},
 	reachable?: SvgTagReachable,
 ): Promise<string> {
 	// PUBLISHED audience: svg glyphs root on `/dedalo/<mediaDir>`, never on the
@@ -84,14 +84,16 @@ export async function parseTagValueToHtml(
 	// (T0-10). `memo` is the run's (RunContext.svgTagPathMemo) — a bare call gets
 	// a throwaway one. `reachable` = the run's DIFF-C frontier (RCY-242 class): a
 	// glyph record the run's principal may not read is never read, src="".
-	const html = decodeHtmlEntities(
-		await renderTagsWithResolvedSvg(
-			raw,
-			{ audience: 'published', frontier: reachable },
-			memo,
-			options,
-		),
+	const { storedEntities, ...renderOptions } = options;
+	const rendered = await renderTagsWithResolvedSvg(
+		raw,
+		{ audience: 'published', frontier: reachable },
+		memo,
+		renderOptions,
 	);
+	// `entities: "stored"`: `&nbsp;` goes out as written, not as its character
+	// (WC-2026-12-06-published-text-area-entities, addendum).
+	const html = storedEntities === true ? rendered : decodeHtmlEntities(rendered);
 	// The decode can make an ENCODED mark (`&#91;person-…&#93;`) a live one the
 	// render never met: on the gated tier it passes the raw-text door too, the
 	// decision publicPublicationValue takes on decoded text (review round 2 F4).
@@ -174,9 +176,13 @@ export function geojsonPointFallbackLayers(
  * [{layer_id, text:'', layer_data}] (build_geolocation_data geojson=true,
  * :1765-1799 — text is always '', v5 diffusion format parity); when no layer
  * carries a drawn feature, the single-point fallback above (drawn_features.ts:
- * the three geo publication paths agree). [] when nothing resolves.
+ * the three geo publication paths agree), unless the ddo refuses it
+ * (`point_fallback: "omit"`, WC-2026-12-24-diffusion-geojson-drawn-only). [] when nothing resolves.
  */
-export function buildGeojsonLayers(geoItems: unknown[] | null): GeojsonLayer[] {
+export function buildGeojsonLayers(
+	geoItems: unknown[] | null,
+	pointFallback = true,
+): GeojsonLayer[] {
 	const first = firstGeolocationItem(geoItems);
 	if (hasDrawnFeatures(first?.lib_data)) {
 		return libDataOf(first).map((layer) => ({
@@ -185,7 +191,7 @@ export function buildGeojsonLayers(geoItems: unknown[] | null): GeojsonLayer[] {
 			layer_data: layer?.layer_data ?? null,
 		}));
 	}
-	return geojsonPointFallbackLayers(first);
+	return pointFallback ? geojsonPointFallbackLayers(first) : [];
 }
 
 /** One flattened feature of a v5 geolocation layer (PHP build_geolocation_data(false)). */
@@ -194,6 +200,15 @@ export interface GeolocationPoint {
 	lon: unknown;
 	lat: unknown;
 }
+
+/**
+ * What a shape that is not a Point publishes: 'point' = its representative point
+ * (default, C15); 'coordinates' = the ddo option `geometry: "coordinates"`, the
+ * first two members of its coordinates as v6 copied them — a Polygon's outer ring
+ * under `lon` and null under `lat`. For a consumer already built on that shape
+ * (WC-2026-11-13-geolocation-representative-point, addendum 2026-12-24).
+ */
+export type GeolocationGeometry = 'point' | 'coordinates';
 
 /** One published v5 geolocation layer: features flattened, text ALWAYS ''. */
 export interface GeolocationLayer {
@@ -215,11 +230,14 @@ export interface GeolocationLayer {
  * representativePoint. `features` not an array → []. NO point fallback: empty
  * data / no lib_data → [].
  */
-export function buildGeolocationLayers(geoItems: unknown[] | null): GeolocationLayer[] {
+export function buildGeolocationLayers(
+	geoItems: unknown[] | null,
+	geometry: GeolocationGeometry = 'point',
+): GeolocationLayer[] {
 	return libDataOf(firstGeolocationItem(geoItems)).map((layer) => ({
 		layer_id: layer?.layer_id ?? null,
 		text: '' as const,
-		layer_data: flattenLayerFeatures(layer?.layer_data),
+		layer_data: flattenLayerFeatures(layer?.layer_data, geometry),
 	}));
 }
 
@@ -237,7 +255,10 @@ function libDataOf(
 }
 
 /** PHP build_geolocation_data(false) feature loop (:1771-1782) + the C15 representative point. */
-function flattenLayerFeatures(layerData: unknown): GeolocationPoint[] {
+function flattenLayerFeatures(
+	layerData: unknown,
+	outline: GeolocationGeometry,
+): GeolocationPoint[] {
 	const features = isJsonObject(layerData) ? layerData.features : undefined;
 	if (!Array.isArray(features)) return [];
 	const points: GeolocationPoint[] = [];
@@ -247,7 +268,7 @@ function flattenLayerFeatures(layerData: unknown): GeolocationPoint[] {
 		if (geometry === undefined || geometry === null) continue;
 		const type = (isJsonObject(geometry) ? geometry.type : undefined) ?? null;
 		const coordinates = isJsonObject(geometry) ? geometry.coordinates : undefined;
-		if (type === 'Point') {
+		if (type === 'Point' || outline === 'coordinates') {
 			points.push({
 				type,
 				lon: (Array.isArray(coordinates) ? coordinates[0] : undefined) ?? null,

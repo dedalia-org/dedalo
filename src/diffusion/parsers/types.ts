@@ -129,6 +129,12 @@ export interface ValueMeta {
 	 * (parsers/lang_views.ts, asCellValues).
 	 */
 	picked?: true;
+	/**
+	 * The atom is a ddo `empty_value` standing in for a record without a value. It
+	 * names the HOP, not a source component, so a column-aware merge gives it the
+	 * first column (WC-2026-12-24-diffusion-merge-values).
+	 */
+	placeholder?: true;
 }
 
 /** A ValueIR atom possibly carrying parser provenance. */
@@ -164,6 +170,8 @@ export interface ParserItem {
 	markupSafe?: true;
 	/** See ValueMeta.picked — one of the values get_first picked, out of several sources. */
 	picked?: true;
+	/** See ValueMeta.placeholder. */
+	placeholder?: true;
 }
 
 /** An oracle-shaped parser body; null = "no data" (wrapped to [] by the bridge). */

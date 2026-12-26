@@ -309,7 +309,7 @@ Why: the `ddo_map` hops through the portal (`oh24`) into each linked person reco
 
 - **A value of a record above is repeated** in the rows of the records reached through it, and only there: with `'${title}: ${surname}'`, the publication's title stands beside each of its authors, not beside the authors of another publication.
 - **The links of one relation are one list**, in their stored order, whatever section each one points to. The same record linked twice gives two rows.
-- **Values with no known relation pair by position**: two values of one component in one record, or the records of two different relations (the authors and the places of one publication). A single one is repeated beside the others.
+- **Values with no known relation pair by position**: two values of one component in one record, or the records of two different relations (the authors and the places of one publication). A single one is repeated beside the others. In `parser_map::custom`, several values that a linked record holds for one placeholder are joined with ` | ` instead, when another placeholder reads the same relation.
 - **The rule is the same for records linked directly by the field**, with or without `group_by_section_id`. `parser_map::custom` builds one object per record linked directly.
 
 A step that joins several records into one value before the pattern (`merge`, `count`, `format_string_date`…) gives a value of the record above them all: it is repeated. A value picked by `get_first` stays beside its own record.
@@ -318,7 +318,7 @@ A step that joins several records into one value before the pattern (`merge`, `c
 
 ## Reference — runtime parsers
 
-The 24 runtime fns, by family. Every example is taken from the engine's test suite (`test/unit/diffusion_parsers.test.ts`); input lines show the resolved values a step receives (references appear as `{section_tipo, section_id}` link lists, dates as dd date objects).
+The 26 runtime fns, by family. Every example is taken from the engine's test suite (`test/unit/diffusion_parsers.test.ts`); input lines show the resolved values a step receives (references appear as `{section_tipo, section_id}` link lists, dates as dd date objects).
 
 ### parser_helper
 
@@ -357,6 +357,22 @@ After a step that already composed the sources (`text_format`, `parser_map::cust
 
 Other options: `fields_separator` (default `', '`), `records_separator` (default `' | '`), `empty_columns` (default `true` — keep empty slots, producing adjacent separators under `'string'`).
 
+One component can hold several values: a mint (`numisdata16`) named both `Arse` and `Saguntum`. They share one slot, and two options control it:
+
+| Option | Effect on the slot |
+| --- | --- |
+| `values_separator` | The text that joins the values. Default: the value of `records_separator`. |
+| `split_values` | The text to split the slot by, so each value is its own list element: `split_values:' | '` gives `["Arse","Saguntum"]` instead of `["Arse | Saguntum"]`. Under `'string'` and `'flat'` the values are joined again with `values_separator`. |
+
+A position declared with the ddo key `empty_value` keeps its slot: `["1","0","3"]`.
+
+Two more options change the text of a merge:
+
+| Option | Effect |
+| --- | --- |
+| `mark_untranslated` | `true` writes a text taken from another language inside `<mark>…</mark>`. |
+| `groups_separator` | Merges each group of a `"level": "group"` entry on its own and joins the groups with this text. Needs `merge:'string'`. `parser_locator::parents` has the same option. See [the levels of a path](native_engine.md#the-levels-of-a-path). |
+
 ### parser_text
 
 | fn | Purpose |
@@ -365,6 +381,7 @@ Other options: `fields_separator` (default `', '`), `records_separator` (default
 | `parser_text::text_format` | `${id}` pattern formatting — see the [recipe](#compose-text-from-several-sources-with-id-handles). Options: `pattern`, `group_by_section_id`, `fields_separator`, `records_separator`. Without a `pattern` it falls back to `default_join`. The result is limited to what its column can store; a record that passes it is held back and named in the run. |
 | `parser_text::map_value` | Dictionary substitution — see the [enum recipe](#map-a-selectenum-relation-to-labels). Option: `map: [{ handle: { raw: mapped } }]`. |
 | `parser_text::v5_html` | Normalize legacy editor HTML: empty paragraphs removed, `<p>…</p>` converted to `<br>` flow, boundary `<br>`/`&nbsp;` trimmed. Each language keeps its own value. |
+| `parser_text::strip_html` | Remove the HTML tags. Entities stay as stored; a value left empty is dropped. Options: `keep`, the tag names that stay (`['img']`); `trim`, `true` removes the outer spaces. |
 
 ```
 input : [{value:'<p>Hello</p><p>World</p>', lang:'lg-spa'}]
@@ -406,6 +423,7 @@ output: '["99927"] | ["128187","133934"]'      — grouped ids are serialized as
 | `parser_date::select_keys` | Pick the dates of each record by position (from `0`), counted among the dates the steps before it left: after `select_properties`, a date without the selected part does not count; pads missing `month`/`day` with `0` for SQL compatibility. | `keys: [0]` |
 | `parser_date::format_string_date` | Format date parts with a pattern (`Y y m d H i s`); multiple dates collapse into one joined value. | `pattern: 'Y-m-d'`, `fields_separator: ', '`, `records_separator: ' | '` |
 | `parser_date::string_date` | Pick the stored dates (`keys`), take their parts (`select`) and format them — see the [date recipe](#publish-a-date-year-formatted-string-or-unix-timestamp). | all of the above |
+| `parser_date::range_text` | The parts the date holds (`2012/05/16`, `2012/08`, `2012`), and the end of a range after `range_separator`. | `separator: '/'`, `range_separator: ' - '` |
 | `parser_date::unix_timestamp` | Selected part → epoch seconds (UTC). | `select: ['start']`, `keys: [0]` |
 | `parser_date::default` | Mode-aware formatting via `date_mode`: `'date'` (default) → `'Y-m-d H:i:s'` of the start; `'range'`/`'time_range'` → `'start,end'` (separator via `range_separator`, default a bare comma); `'period'` → localized duration per output language, with the `years`, `months` and `days` labels of that language's interface catalog (English when it has none). | `date_mode`, `range_separator` |
 
@@ -450,7 +468,7 @@ output: [{section_tipo:'rsc205', section_id:'1', table:'publications',
           title:'bbb', author:'jo jo, la 11'}]
 ```
 
-`parser_map::custom` details worth knowing: repeated handles interpolate **per linked record** (each author's surname with their own name: `'Gomez, Élian, Ugolini, Daniela'`; see [which values share a row](#which-values-share-a-row)). An author without a name keeps the pattern's separator: `'Ruiz, Ana, Gomez, , Gil, Luis'`; a field whose placeholders all resolve empty publishes `null`; values are tag-stripped and trimmed; `${section_id}`/`${section_tipo}` are always available as built-in handles. Those two built-ins are template **handles**, so the row publishes `section_id` in its string form — the published byte shape, not the engine's int-canonical record address.
+`parser_map::custom` details worth knowing: repeated handles interpolate **per linked record** (each author's surname with their own name: `'Gomez, Élian, Ugolini, Daniela'`; see [which values share a row](#which-values-share-a-row)). Several values that one linked record holds for a placeholder are joined with ` | `: `'Vives, Antonio | A.'`. An author without a name keeps the pattern's separator: `'Ruiz, Ana, Gomez, , Gil, Luis'`; a field whose placeholders all resolve empty publishes `null`; values are tag-stripped and trimmed; `${section_id}`/`${section_tipo}` are always available as built-in handles. Those two built-ins are template **handles**, so the row publishes `section_id` in its string form — the published byte shape, not the engine's int-canonical record address.
 
 A value of the record above is repeated in every row of the records below it (`'${title}: ${b}'` with one title and five authors gives the title five times), and so is a single value beside several with no known relation to it. So one record's data can multiply a field's size. The field's output is therefore limited, in each language, to what its column can store: the storage limit of the field's MariaDB column (`TEXT` 64 KiB, `MEDIUMTEXT` 16 MiB, `VARCHAR(n)` 4n bytes). When no column limit applies (a non-MariaDB format, or a column type with no text limit), the limit is 16 MiB, the size of the widest text column the SQL writer declares. Each piece counts as it is built, in UTF-8 bytes. The limit stops the multiplication: it is not an exact fit check. A value under the limit that still does not fit its column (a varchar of more characters than its length) is refused by the database at write time, as before. A field past its limit is refused with `diffusion.value_rejected`, which names the limit. Its record is held back: nothing is written for it, the previous publication stays, the run reports the failure, and the next run tries again.
 
@@ -462,16 +480,18 @@ These 10 fn names are **still written in ontologies exactly as before** — but 
 
 | fn | The compiler turns it into | Author-visible effect |
 | --- | --- | --- |
-| `parser_locator::get_locator` | The resolved chain itself, projected to reference objects. | Publishes `[{section_tipo, section_id}, …]` (usually with `output_format: "json"`). `with_meta:true` adds `from_component_tipo`/`type`; `index_meta:true` emits the relation-index key order (`type, tag_id, section_id, section_tipo, component_tipo, section_top_id, section_top_tipo, from_component_tipo, from_component_top_tipo`; `section_id` and `section_tipo` always, as text, and each other key only when the link has it). Results sort by the first reference's `section_tipo`. |
-| `parser_locator::parents` | The reference's ancestor chain, with per-language terms prefetched. | The term-ladder output of the [ancestor recipe](#publish-the-ancestor-path-of-a-hierarchy-term). Options: `value` (`'term'` default, `'term_id'`, `'section_id'`), `include_self` (default `true`), `include_parents` (default `true`), `fields_separator` (`', '`), `records_separator` (`' - '`), `merge` (`'string'` default for terms; `'unique'` → one label per node, **not** deduplicated; `'flat'` → array of ladder strings) — plus all chain-filter options below, applied in order: end-by-term, end-by-typology, tipo filter, term-id filter, splice, slice. |
+| `parser_locator::get_locator` | The resolved chain itself, projected to reference objects. | Publishes `[{section_tipo, section_id}, …]` (usually with `output_format: "json"`). `with_meta:true` adds `from_component_tipo`/`type`; `index_meta:true` emits the relation-index key order (`type, tag_id, section_id, section_tipo, component_tipo, section_top_id, section_top_tipo, from_component_tipo, from_component_top_tipo`; `section_id` and `section_tipo` always, as text, and each other key only when the link has it). The lists of records that point to this one (`relation_list`, `component_relation_index`) sort by `section_tipo`; stored links and children keep their own order. |
+| `parser_locator::parents` | The reference's ancestor chain, with per-language terms prefetched. | The term-ladder output of the [ancestor recipe](#publish-the-ancestor-path-of-a-hierarchy-term). Options: `value` (`'term'` default, `'term_id'`, `'section_id'`), `include_self` (default `true`), `include_parents` (default `true`), `fields_separator` (`', '`), `records_separator` (`' - '`), `merge` (`'string'` default for terms; `'unique'` → one label per node, **not** deduplicated; `'flat'` → array of ladder strings), `untranslated` (`'all'` default, or `'first'` — see below) — plus all chain-filter options below, applied in order: end-by-term, end-by-typology, tipo filter, term-id filter, splice, slice. |
 | `parser_locator::truncate_by_term_id` | A chain-truncation option on the resolve step. | Cuts the chain before the first node whose term id is in `parent_end_by_term_id` (node excluded). |
 | `parser_locator::filter_parents_by_term_id` | A chain-filter option. | Keeps only nodes whose term id is in `parent_term_id`. |
-| `parser_locator::filter_by_section_tipo` | A chain-filter option. | Keeps only nodes whose section is in `parent_section_tipo`. |
+| `parser_locator::filter_by_section_tipo` | A chain-filter option. | Keeps only nodes whose section is in `parent_section_tipo`, or whose term is a link to a record of that section. |
 | `parser_locator::slice_chain` | A chain-slice option. | Slices the chain by `parents_slice: [start, length?]` (array-slice semantics, negative values allowed). |
 | `parser_locator::map_section_tipo_to_name` | A plan lookup table. | Maps each link's `section_tipo` through `options.map`, or — when no map is given — through the plan's own section → published-table lookup (so a reference publishes the *name of the table it lands in*). |
 | `parser_global::merge_columns` | A deferred synthetic column. | The field is emitted from the record's other already-resolved columns — see the [compose recipe](#compose-one-column-from-other-columns). Options: `columns` (sibling field tipos), `fields_separator` (default `' '`). |
 | `parser_global::publication_unix_timestamp` | A system source step (run constant). | Every record publishes the same run-scoped epoch-seconds value — see the [timestamp recipe](#publish-the-runs-stable-publish-timestamp). |
 | `parser_locator::truncate_by_model` | *(not yet realized)* | Would truncate the ancestor chain by typology **model**. Fields using it (or `parents` with `value: 'typology…'`) fail with a **named error collected in the run report** — never a silently wrong value. |
+
+A term is built from the components of the section map's `term` entry. Each component picks its own language, its values are joined with ` | `, and the components are joined with `, `: `04, Cabeza femenina`. A component that links to other records publishes the terms of those records. When a component has no value in the row's language it takes the fallback language; `untranslated` decides how much of it: `'all'` publishes every value (`Arse | Saguntum`), `'first'` only the first (`Arse`). Any other value is refused at compile time.
 
 The `parents` typology truncation `parent_end_by_typology_term_id` **is** supported: the engine prefetches each ancestor's typology term id and cuts the chain at the first match (node excluded) — e.g. stop the ladder at the first node typed "country".
 
