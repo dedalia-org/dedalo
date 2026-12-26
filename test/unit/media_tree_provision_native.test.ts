@@ -953,6 +953,9 @@ const MEDIA_ROOT_DOOR_FILES: readonly string[] = [
 	// root and writes into a marked one — it cannot do that without opening the
 	// door, and both roots it opens are mkdtemp'd and removed in the same test.
 	'test/unit/test_media_root_tripwire.test.ts',
+	// mediaTreeEntries only: the declared tree of a folder under the file's own scratchDir —
+	// pure, held equal to the folders deploy/dedalo-tree-backup.sh never leaves out.
+	'test/unit/tree_backup_upload_tmp_native.test.ts',
 ];
 
 /**
