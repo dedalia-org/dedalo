@@ -8,7 +8,7 @@
 # systemd, so what only PID 1 can show — the uid, the per-(site, door) and per-site
 # exclusion, the read-only egress bind, a daemon stop no late connect can cancel — is shown
 # here, on the units' own shape (src/provision/render/agent_units.ts). Usage:
-#   scp lead1b_pid1_probe.sh <host>:/tmp/ && ssh -t <host> sudo bash /tmp/lead1b_pid1_probe.sh
+#   scp lead1b_pid1_probe.sh <host>:/tmp/ && ssh -t <host> sudo BUN=<root's copy of bun> bash /tmp/lead1b_pid1_probe.sh
 
 # shellcheck disable=SC2015 # every `A && ok … || bad …` here: ok only echoes (status 0), so bad runs exactly when A fails
 set -uo pipefail # no -e: a probe reports every leg as PASS or FAIL; one failing leg must not stop the others
@@ -189,7 +189,7 @@ cat > /etc/polkit-1/rules.d/49-$P.rules <<EOF
 polkit.addRule(function (action, subject) {
   if (action.id !== "org.freedesktop.systemd1.manage-units" || subject.user !== "$P-svc") return polkit.Result.NOT_HANDLED;
   var unit = action.lookup("unit"); if (typeof unit !== "string") return polkit.Result.NOT_HANDLED;
-  if (!/^$P-s(1|2)-(turn|build)@[0-9]+-[0-9]+-[0-9]+\.service\$/.test(unit)) return polkit.Result.NOT_HANDLED;
+  if (!/^$P-s(1|2)-(turn|build)@[0-9]+-[0-9]+-[0-9]+(?:_[0-9]+-[0-9]+|-[0-9]+)?\.service\$/.test(unit)) return polkit.Result.NOT_HANDLED;
   var verb = action.lookup("verb"); if (verb !== "stop" && verb !== "kill") return polkit.Result.NOT_HANDLED;
   return polkit.Result.YES;
 });

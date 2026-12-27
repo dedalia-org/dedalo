@@ -80,6 +80,7 @@ import { listens } from './daemon_up';
 import { parseStamp } from './hash';
 import { type AgentLedger, ledgerAllOrdinals, ledgerOrdinals, parseAgentLedger } from './identities';
 import { INSTANCE_MARKER, type InstanceLayout, type InstanceManifest, USER_PREFIX } from './layout';
+import { linkOwnerCommand, withLinkOwnerCommand } from './link_owner';
 import { fileFingerprint, settleReceipt } from './loaded';
 import { inPinnedDirectory, inPinnedParent, isUnsupportedDirectoryFlush, mkdirPinned, type PinOptions, renamePinned, syncOf } from './pinned_path';
 import {
@@ -1285,7 +1286,13 @@ export function chmodNoFollow(path: string, mode: number, shown: string = path):
  * a link the owner of an intermediate directory plants or swaps in is a refusal, never a detour.
  * `pin` is for gates (PinOptions); production passes nothing.
  */
-export function hostIo(pin: PinOptions = {}): ProvisionIo {
+export function hostIo(pin: PinOptions = {}, provedChown: () => string = linkOwnerCommand): ProvisionIo {
+  let proved: string | undefined;
+  // Proved once, at the first use. Any other account than root can give nothing away.
+  const chownCommand = (): string => {
+    proved ??= process.geteuid?.() === 0 || provedChown !== linkOwnerCommand ? provedChown() : 'chown';
+    return proved;
+  };
   return {
     stat: factsOf,
     readFile: readRegularFile,
@@ -1314,7 +1321,7 @@ export function hostIo(pin: PinOptions = {}): ProvisionIo {
       inPinnedParent(
         path,
         name => {
-          const result = spawnSync('chown', ['-h', `${owner}:${group}`, `./${name}`], { encoding: 'utf8' });
+          const result = spawnSync(chownCommand(), ['-h', `${owner}:${group}`, `./${name}`], { encoding: 'utf8' });
           if (result.status !== 0) {
             throw new Error(
               `apply: chown -h ${owner}:${group} '${path}' failed (${result.status ?? 'not run'}): ` +
@@ -1344,8 +1351,8 @@ export function hostIo(pin: PinOptions = {}): ProvisionIo {
       );
     },
     exec(argv: readonly string[], inDir?: string): ExecResult {
-      const [command, ...args] = argv;
       const run = (): ExecResult => {
+        const [command, ...args] = withLinkOwnerCommand(argv, chownCommand);
         const result = spawnSync(command as string, args, { encoding: 'utf8' });
         return Object.freeze({
           // A command that could not be spawned at all reports no status; 127 is the shell's
@@ -1355,13 +1362,13 @@ export function hostIo(pin: PinOptions = {}): ProvisionIo {
           stderr: result.stderr ?? (result.error ? String(result.error.message) : ''),
         });
       };
-      if (inDir === undefined) return run();
       // IN a directory: reached pinned, and the child inherits that working directory — the
       // command's `.` is the inode walked to, whatever its path names by now. A directory that
       // cannot be reached that way (a link on the way, absent) is a command that did not run:
-      // 126, the shell's "found but cannot be run", with the refusal as its message.
+      // 126, the shell's "found but cannot be run", with the refusal as its message. So is a host
+      // whose chown follows links.
       try {
-        return inPinnedDirectory(inDir, run, pin);
+        return inDir === undefined ? run() : inPinnedDirectory(inDir, run, pin);
       } catch (error) {
         return Object.freeze({ code: 126, stdout: '', stderr: error instanceof Error ? error.message : String(error) });
       }
