@@ -17,7 +17,7 @@ Nothing yet — no change note has been recorded since the last release.
 
 ## 7.0.0-rc.1 — 2026-12-27
 
-1975 commits: `git log --no-merges v7.0.0-beta.10..v7.0.0-rc.1`
+1978 commits: `git log --no-merges v7.0.0-beta.10..v7.0.0-rc.1`
 
 !!! warning "Action needed when you update"
 
