@@ -320,10 +320,11 @@ describe('SECTION LIST — stable geometry across a page turn', function () {
 
 	for (const declared of ['auto', 'minmax(2rem, auto)']) {
 		it(`a held ${declared} column fits a wider page: no extra text line`, () => {
-			const list_body = make_list(desktop, [['11/11/2026 11:11:11', 'b']], declared);
+			const list_body = make_list(desktop, [['iiii iiii', 'b']], declared);
 			const width = () => tracks(list_body)[1];
 			const narrow = width();
-			turn_rows(list_body, [['20/12/2026 20:40:40', 'b']]);
+			// same length, wider letters in any font (digits are equally wide in many)
+			turn_rows(list_body, [['mmmm mmmm', 'b']]);
 			const held = width();
 			release_column_widths(list_body);
 			assert.isAbove(width(), narrow, 'the premise: the new page needs more');

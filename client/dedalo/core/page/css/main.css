@@ -25671,6 +25671,12 @@ body.inspector_resizing {
   font-size: initial !important;
   font-weight: bold;
 }
+@media screen and (max-width: 600px) {
+  .component_geolocation .leaflet_map.leaflet-container .leaflet-control-attribution a {
+    display: inline-block;
+    line-height: 24px;
+  }
+}
 .component_geolocation.disabled_component .leaflet-pm-toolbar {
   display: none !important;
 }
