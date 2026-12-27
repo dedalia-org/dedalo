@@ -495,6 +495,13 @@ const EXEMPT: Readonly<
 			'the same PROVISIONER, after an apply: one `systemctl show` of the unit it just started, through ' +
 			'the exec of provision/apply.ts (ProvisionIo). It reads two facts of PID 1 and runs no file.',
 	},
+	'provision/link_owner.ts': {
+		refs: 1,
+		imports: 1,
+		reason:
+			'the same PROVISIONER, trying `chown -h` (or `gnuchown`) on a scratch folder of its own before ' +
+			'root uses it on a site: two fixed names, no shell, and nothing of a site is touched.',
+	},
 	'provision/selinux.ts': {
 		refs: 1,
 		imports: 1,
@@ -1670,6 +1677,9 @@ const RAW_FS_EXEMPT: Readonly<Record<string, string>> = Object.freeze({
 		'`writeFile`, `symlink`, `chmod` on the fs driver) over paths it derives from the ' +
 		'declaration, never from a workspace — its `unlink` included (a link at the path is refused ' +
 		'first, and a failed write unlinks only its own temporary).',
+	'provision/link_owner.ts':
+		'The trial of the ownership command: `mkdir` and `symlink` inside a folder `mkdtemp` just made ' +
+		'(0700, root’s) under the system’s temporary directory, removed at the end. No path of a site.',
 	'provision/selinux.ts':
 		"The provisioner's question to the running SELinux policy: it opens the KERNEL's own `access` " +
 		'file under /sys/fs/selinux for read and write. No path of a site, nothing created.',
@@ -1819,6 +1829,12 @@ const RAW_FS_CALLS: Readonly<Record<string, readonly string[]>> = Object.freeze(
 		'mkdirSync(state, {…})',
 		'mkdtempSync(join(base, "run."))',
 		'renameSync(from, to)',
+	],
+	'provision/link_owner.ts': [
+		'mkdirSync(target)',
+		'mkdtempSync(join(tmpdir(), "dedalo-chown-"))',
+		'rmSync(scratch, {…})',
+		'symlinkSync("target", link)',
 	],
 	'provision/selinux.ts': ['openSync(`${SELINUX_FS}/access`, "r+")'],
 	'provision/apply.ts': [

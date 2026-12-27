@@ -730,6 +730,8 @@ const EXEMPT: Readonly<Record<string, string>> = {
 		'a developer’s probe, copied by hand to a scratch host',
 	'publication/site_builder/deploy/probes/provisioned_site_probe.sh':
 		'a probe a maintainer runs as root from root’s own copy of the package',
+	'publication/site_builder/src/provision/link_owner.ts':
+		'the system package to update when its chown follows links (apt-get): no program of an instance is run',
 	'publication/site_builder/src/provision/selinux.ts':
 		'the copy of a root-owned Bun and the labels (install, semanage, restorecon): no program of an instance is run',
 	'publication/site_builder/src/provision/render/engine_fragment.ts':
