@@ -2,12 +2,19 @@
 
 import { describe, expect, test } from 'bun:test';
 import { daemonDownReason, type ServedDaemon } from '../src/provision/daemon_up';
-import { servedSocket, type SocketSituation } from './support/served_daemon';
+import { type SocketSituation, servedSocket } from './support/served_daemon';
 
 const DAEMON: ServedDaemon = {
 	unitName: 'dedalo-site-builder@example.service',
 	socketPath: '/run/dedalo-sites/example/daemon.sock',
-	identity: { user: 'dedalo-site-example', group: 'dedalo-site-example', webGroup: 'nginx', engineGroup: 'ded_example', agentUser: 'dedalo-agent-example', adopted: false },
+	identity: {
+		user: 'dedalo-site-example',
+		group: 'dedalo-site-example',
+		webGroup: 'nginx',
+		engineGroup: 'ded_example',
+		agentUser: 'dedalo-agent-example',
+		adopted: false,
+	},
 };
 
 /** PID 1's answers, one per question; the last one repeats. */

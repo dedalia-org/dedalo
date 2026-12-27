@@ -44,7 +44,9 @@ describe('the label of a webspace', () => {
 
 	test('one it may not read is restored when the policy has a readable one, before and after it exists', () => {
 		const defaults = { [SITE]: 'httpd_sys_content_t' };
-		expect(webspaceLabel(SITE, host({ ...PARENTS, [SITE]: 'var_t' }, defaults)).state).toBe('restorable');
+		expect(webspaceLabel(SITE, host({ ...PARENTS, [SITE]: 'var_t' }, defaults)).state).toBe(
+			'restorable',
+		);
 		expect(webspaceLabel(SITE, host(PARENTS, defaults)).state).toBe('restorable');
 	});
 
@@ -60,13 +62,17 @@ describe('the label of a webspace', () => {
 
 	test('a directory above it that the web server may not pass is the one named', () => {
 		const site = '/home/www/one.example.org';
-		const labels = { '/home': 'home_root_t', '/home/www': 'user_home_dir_t', [site]: 'httpd_sys_content_t' };
+		const labels = {
+			'/home': 'home_root_t',
+			'/home/www': 'user_home_dir_t',
+			[site]: 'httpd_sys_content_t',
+		};
 		const found = webspaceLabel(site, host(labels, { '/home/www': 'user_home_dir_t' }));
 		expect(found).toMatchObject({ state: 'unreadable', at: '/home/www', hasRule: false });
 		const mended = webspaceLabel(site, host(labels, { '/home/www': 'httpd_sys_content_t' }));
-		expect(unreadableLabelLines(mended as Extract<WebspaceLabel, { state: 'unreadable' }>).slice(1)).toEqual([
-			'  sudo restorecon -v /home/www',
-		]);
+		expect(
+			unreadableLabelLines(mended as Extract<WebspaceLabel, { state: 'unreadable' }>).slice(1),
+		).toEqual(['  sudo restorecon -v /home/www']);
 	});
 
 	test('a policy that does not answer decides nothing', () => {
@@ -82,7 +88,11 @@ describe('the label of a webspace', () => {
 describe('the label of the site builder’s Bun', () => {
 	const copy = '/opt/dedalo/provision/bin/bun';
 	const engines = '/opt/dedalo/bun/1.4.5/bun';
-	const observed = observeSelinux(engines, [], host({ [engines]: 'dedalo_engine_exec_t', [copy]: 'bin_t' }));
+	const observed = observeSelinux(
+		engines,
+		[],
+		host({ [engines]: 'dedalo_engine_exec_t', [copy]: 'bin_t' }),
+	);
 
 	test('the engine’s own is refused, and the copy to make is spelled out', () => {
 		const refusal = engineRuntimeRefusal(engines, observed, copy);

@@ -84,7 +84,7 @@ describe('status', () => {
 	test("status prints the post-verify verdicts, and an ok verdict's OFFER (C33) as its own root line", async () => {
 		const root = scratch();
 		const refresh =
-			'sudo sh install.sh --release "$URL" --release-sha256 "$SHA" -- --route production --instance zzhu --refresh-units';
+			'sudo sh install.sh --release "$URL" --release-sha256 "$SHA" -- --route production --instance zzucli --refresh-units';
 		const verified = {
 			...runAt(3),
 			verify: [
@@ -162,20 +162,23 @@ describe('status', () => {
 		const tree = join(source, 'dedalo');
 		mkdirSync(join(tree, 'deploy/systemd'), { recursive: true });
 		writeFileSync(join(tree, 'deploy/systemd/dedalo-ts@.service'), 'this release\n');
-		const unitDir = '/etc/systemd/system/dedalo-ts@zzhu.service.d';
+		const unitDir = '/etc/systemd/system/dedalo-ts@zzucli.service.d';
 		const manifest = `${unitDir}/dedalo-writable-roots.json`;
 		const files = new Map([
-			[`${HOST_REGISTRY_DIR}/zzhu.json`, JSON.stringify({ instance: 'zzhu', install_dir: source })],
+			[
+				`${HOST_REGISTRY_DIR}/zzucli.json`,
+				JSON.stringify({ instance: 'zzucli', install_dir: source }),
+			],
 			['/etc/systemd/system/dedalo-ts@.service', 'an earlier release\n'],
 			[
 				`${unitDir}/10-dedalo-install.conf`,
-				`# dedalo-install zzhu 1\n[Service]\nEnvironment="DEDALO_WRITABLE_ROOTS_MANIFEST=${manifest}"\n`,
+				`# dedalo-install zzucli 1\n[Service]\nEnvironment="DEDALO_WRITABLE_ROOTS_MANIFEST=${manifest}"\n`,
 			],
 			[
 				manifest,
 				JSON.stringify({
 					format: 1,
-					instance: 'zzhu',
+					instance: 'zzucli',
 					stamp: '1',
 					read_write_paths: ['/srv/x'],
 					refresh: 'x',
@@ -192,7 +195,7 @@ describe('status', () => {
 				manifestPath: '',
 				source: tree,
 				readText: async (path) => files.get(path) ?? null,
-				listDir: async () => ['zzhu.json'],
+				listDir: async () => ['zzucli.json'],
 				servedRules: () => ({ kind: 'none' }),
 				servedApacheRules: () => ({ kind: 'none' }),
 			});
@@ -200,7 +203,7 @@ describe('status', () => {
 		files.set('/etc/systemd/system/dedalo-ts@.service', 'this release\n');
 		expect((await judge()).kind).toBe('current');
 		// a drop-in from before the manifest: the re-render is owed whatever the templates say
-		files.set(`${unitDir}/10-dedalo-install.conf`, '# dedalo-install zzhu 1\n[Service]\n');
+		files.set(`${unitDir}/10-dedalo-install.conf`, '# dedalo-install zzucli 1\n[Service]\n');
 		expect((await judge()).kind).toBe('legacy');
 	});
 

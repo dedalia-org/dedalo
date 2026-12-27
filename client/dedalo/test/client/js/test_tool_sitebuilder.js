@@ -604,7 +604,12 @@ describe('TOOL_SITEBUILDER controller — sites, turns and builds', () => {
 	const waiting = (place) => ok({ outcome: 'queued', queue_position: place });
 
 	it('a build that waits says its place, in one line, and then that it runs (RDA-860)', async () => {
-		const answers = [waiting(2), waiting(1), ok({ outcome: 'running' }), ok({ outcome: 'success' })];
+		const answers = [
+			waiting(2),
+			waiting(1),
+			ok({ outcome: 'running' }),
+			ok({ outcome: 'success' }),
+		];
 		const { self } = workspace((action) => {
 			if (action === 'build') return ok({ build_id: 'zz-1' });
 			return action === 'get_build' ? answers.shift() : quiet(action);
@@ -668,7 +673,10 @@ describe('TOOL_SITEBUILDER controller — sites, turns and builds', () => {
 			const button = self.chat_log.querySelector('.sb_build_status button');
 			button.click();
 			await settle();
-			assert.isTrue(button.disabled, 'cancelled: there is nothing more to ask until the poll says so');
+			assert.isTrue(
+				button.disabled,
+				'cancelled: there is nothing more to ask until the poll says so',
+			);
 			await later();
 		});
 		const asked = sent.find(({ action }) => action === 'cancel_build');
@@ -717,7 +725,10 @@ describe('TOOL_SITEBUILDER controller — sites, turns and builds', () => {
 			await settle();
 		});
 		const polled = sent.filter(({ action }) => action === 'get_build');
-		assert.deepEqual(polled.map(({ options }) => options.build_id), ['zz-9', 'zz-9']);
+		assert.deepEqual(
+			polled.map(({ options }) => options.build_id),
+			['zz-9', 'zz-9'],
+		);
 	});
 
 	it('a failed build shows the end of its log, as text, after the step that failed (RDA-1440)', async () => {

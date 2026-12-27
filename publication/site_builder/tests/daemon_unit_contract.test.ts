@@ -23,6 +23,10 @@ import { parseManifest } from '../src/provision/schema';
 import { SCRATCH_ROOT } from './fixtures/instance';
 
 const PACKAGE_DIR = join(import.meta.dir, '..');
+const ROOTS_COPY = '/opt/dedalo/provision';
+/** The same file of this checkout. */
+const here = (path: string) =>
+	path.replace(`${ROOTS_COPY}/`, `${resolve(PACKAGE_DIR, '..', '..')}/`);
 const SCRATCH = join(SCRATCH_ROOT, 'daemon-unit-contract');
 const FACTS = {
 	agentIdentities: new Map([
@@ -42,7 +46,8 @@ function museum(): { layout: InstanceLayout; artifacts: Artifact[] } {
 			engine: {
 				private_dir: '/srv/dedalo/gate/private',
 				group: 'dedalo-gate',
-				checkout_dir: resolve(PACKAGE_DIR, '..', '..'),
+				// Root's copy, never this checkout: the CI image keeps it under /home, which is refused.
+				checkout_dir: ROOTS_COPY,
 				bun_bin: '/opt/dedalo/provision/bin/bun',
 			},
 			paths: { config_base: join(SCRATCH, 'etc') },
@@ -91,7 +96,7 @@ function programUnits(artifacts: readonly Artifact[]) {
 		.map((unit) => {
 			const start = values(unit.body, 'ExecStart')[0] ?? '';
 			const entry = start.split(' ').find((word) => word.endsWith('.ts')) ?? '';
-			return { unit, entry: resolve(values(unit.body, 'WorkingDirectory')[0] ?? '/', entry) };
+			return { unit, entry: here(resolve(values(unit.body, 'WorkingDirectory')[0] ?? '/', entry)) };
 		});
 }
 
@@ -180,7 +185,10 @@ describe('§1 the daemon starts on what its unit gives it, and on nothing else',
 			settings.body
 				.split('\n')
 				.filter((line) => /^[A-Z]/.test(line))
-				.map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1).replace(/^"|"$/g, '')]),
+				.map((line) => [
+					line.slice(0, line.indexOf('=')),
+					line.slice(line.indexOf('=') + 1).replace(/^"|"$/g, ''),
+				]),
 		);
 		const run = startConfig({
 			...loaded,
@@ -194,7 +202,12 @@ describe('§1 the daemon starts on what its unit gives it, and on nothing else',
 /* ── §2 ────────────────────────────────────────────────────────────────────────────── */
 
 /** Read by Bun or by every program, not by a module of this package. */
-const READ_BY_THE_RUNTIME = ['BUN_RUNTIME_TRANSPILER_CACHE_PATH', 'HOME', 'PATH', 'XDG_CONFIG_HOME'];
+const READ_BY_THE_RUNTIME = [
+	'BUN_RUNTIME_TRANSPILER_CACHE_PATH',
+	'HOME',
+	'PATH',
+	'XDG_CONFIG_HOME',
+];
 
 function unreadKeys(body: string, entry: string): string[] {
 	const code = closureOf(entry).map(codeOf).join('\n');

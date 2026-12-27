@@ -22,7 +22,7 @@
 # (src/core/install/host/production/common.ts). The block between the two marks is the ONE
 # text of the check: deploy/dedalo-media-rules.sh and deploy/dedalo-tls-rotate.sh, which are
 # copied and mounted alone, carry the same bytes (gate: test/unit/nginx_reload_proof_native.test.ts).
-set -u
+set -u # no -e: a failed reload is judged where it happens and mapped to exit 1 or 4
 
 # BEGIN nginx reload proof
 # (one text, three scripts — see deploy/dedalo-nginx-reload.sh, which explains it)

@@ -74,12 +74,9 @@ cleanup() {
   rm -rf /run/dedalo-sites/sbprobe /run/dedalo-sites-agents/sbprobe /usr/local/lib/sbprobe
   systemctl daemon-reload
 }
-finish() {
-  if [ "${PROBE_KEEP:-0}" = 1 ]; then echo "INFO kept, as asked"; else cleanup; fi
-}
 
 cleanup
-trap finish EXIT
+trap 'if [ "${PROBE_KEEP:-0}" = 1 ]; then echo "INFO kept, as asked"; else cleanup; fi' EXIT
 
 # --- the situation: an engine's account, a stranger's, a stand-in agent, a declaration
 for name in "$ENGINE" "$STRANGER"; do

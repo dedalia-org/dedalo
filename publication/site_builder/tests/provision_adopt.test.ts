@@ -69,7 +69,6 @@ import { apply, type ExecResult, observeWebServer, type PathFacts, publishedWebs
 import { certificatePaths } from '../src/provision/certificates';
 import { EXIT, hostDeps, type ProvisionDeps, run, servedSites } from '../src/provision/cli';
 import { daemonDownReason } from '../src/provision/daemon_up';
-import { servedSocket } from './support/served_daemon';
 import { ledgerOrdinals } from '../src/provision/identities';
 import {
   derive,
@@ -91,6 +90,7 @@ import {
   verifyServing,
 } from '../src/provision/verify';
 import { type FakeAccount, fakeLedger, useraddAccount, usermodAccount } from './support/fake_accounts';
+import { servedSocket } from './support/served_daemon';
 
 /* ────────────────────────────────────────────────────────────────────────────────────
  * The distinctive credential values — chosen so a leak cannot hide in a report

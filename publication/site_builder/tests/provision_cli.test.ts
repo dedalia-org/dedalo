@@ -44,7 +44,6 @@ import type { LiveSlice } from '../src/drivers/agent_slice';
 import { DOORS } from '../src/drivers/network_profile';
 import type { AdoptIo, MigrationReport, MigrationStep, PreInstance } from '../src/provision/adopt';
 import { describeMigration } from '../src/provision/adopt';
-import type { SelinuxObservation } from '../src/provision/selinux';
 import type { ActionOutcome, ApplyReport, CheckReport, ProvisionIo, WebServerObservation } from '../src/provision/apply';
 import {
   EXIT,
@@ -73,6 +72,7 @@ import {
 } from '../src/provision/remove';
 import type { Artifact } from '../src/provision/render';
 import { parseManifest } from '../src/provision/schema';
+import type { SelinuxObservation } from '../src/provision/selinux';
 import type { ServingReport, SurfaceExpectation } from '../src/provision/verify';
 
 /* ────────────────────────────────────────────────────────────────────────────────────
