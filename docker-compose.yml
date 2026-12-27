@@ -50,6 +50,10 @@ services:
   postgres:
     image: postgres:18.7@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
     restart: unless-stopped
+    # A parallel query keeps its shared memory in /dev/shm, 64 MB by default in a container:
+    # past it a search over a large thesaurus dies with "could not resize shared memory
+    # segment ... No space left on device". A ceiling, not a reservation.
+    shm_size: 1g
     logging: *container_log
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-dedalo_main}
@@ -328,6 +332,10 @@ services:
     image: pgvector/pgvector:0.8.7-pg18@sha256:38681dc6eaf55308e2a4c6de392d131652dcfac70e1263e35cd9b5ea3fe39782
     profiles: ["rag"]
     restart: unless-stopped
+    # A parallel query keeps its shared memory in /dev/shm, 64 MB by default in a container:
+    # past it a search over a large thesaurus dies with "could not resize shared memory
+    # segment ... No space left on device". A ceiling, not a reservation.
+    shm_size: 1g
     logging: *container_log
     environment:
       POSTGRES_DB: ${DEDALO_RAG_DB_NAME:-dedalo7_rag}

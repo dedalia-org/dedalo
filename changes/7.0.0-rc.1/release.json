@@ -3,7 +3,7 @@
 	"date": "2026-12-27",
 	"from": "v7.0.0-beta.10",
 	"to": "v7.0.0-rc.1",
-	"commits": 1957,
+	"commits": 1975,
 	"wire_contract": [
 		"WC-2026-12-11-ai-provider-body-bounds",
 		"WC-2026-12-11-ai-usage-billed-total",
@@ -3237,6 +3237,11 @@
 				"type": "added",
 				"audience": "admin",
 				"title": "Password resets and ended sessions are recorded in Activity."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Docker: large searches no longer fail with \"No space left on device\"."
 			},
 			{
 				"type": "fixed",

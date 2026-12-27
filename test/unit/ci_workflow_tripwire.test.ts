@@ -2545,8 +2545,9 @@ describe('CI workflow tripwire', () => {
 
 	// A parallel hash join keeps its table in /dev/shm, 64 MB by default in a container:
 	// past it the query dies with "could not resize shared memory segment" (db.yml run
-	// 52138186732, one test of 35,000). Every PostgreSQL container CI runs is given 1 GB.
-	test('every PostgreSQL container of CI has 1 GB of shared memory', () => {
+	// 52138186732, one test of 35,000). Every PostgreSQL container CI runs or an install
+	// ships is given 1 GB.
+	test('every PostgreSQL container, of CI and of the Docker installs, has 1 GB of shared memory', () => {
 		type Service = { image?: string; options?: string; shm_size?: string };
 		type File = {
 			jobs?: Record<string, { services?: Record<string, Service> }>;
@@ -2575,6 +2576,8 @@ describe('CI workflow tripwire', () => {
 
 		expect(judged(read('.github/workflows/db.yml'))).toEqual({ postgres: 2, small: [] });
 		expect(judged(read('ci/compose.yml'))).toEqual({ postgres: 1, small: [] });
+		expect(judged(read('docker-compose.yml'))).toEqual({ postgres: 2, small: [] });
+		expect(judged(read('docker-compose.simple.yml'))).toEqual({ postgres: 1, small: [] });
 	});
 
 	// Owner ruling 2026-12-08: the db job's container shares the runner VM's PID
