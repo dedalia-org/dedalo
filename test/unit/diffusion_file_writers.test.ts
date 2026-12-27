@@ -588,6 +588,9 @@ describe('a job-scoped writer session holds O(batch) memory, never O(run)', () =
 
 	test('300 000 events through a job-scoped csv session: the heap stays flat (a hand-driven one grows)', async () => {
 		const EVENTS = 300_000;
+		// A discarded run first: in a process other files already used, the first one costs about
+		// 2 MB ONCE, whatever its length (measured: 30 000 events 2.1 MB, then 1 200 000 events 0).
+		await heapGrowth(true, 30_000);
 		// Job-scoped FIRST: the control's retained history, freed later, must not
 		// be counted against it (a conservative GC frees it when it pleases).
 		const jobScoped = await heapGrowth(true, EVENTS);
