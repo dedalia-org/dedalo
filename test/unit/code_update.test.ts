@@ -269,6 +269,11 @@ function pipelineSeams(overrides: Partial<CodeUpdateSeams> = {}): CodeUpdateSeam
 		smokeBoot: async () => {},
 		channel: 'tree_swap',
 		databaseBackupDir: SCRATCH_DB_BACKUP_DIR,
+		// PINNED beside the case's tree: the default is this MACHINE's backup folder, and a
+		// swap refuses two filesystems (GitHub's job has /tmp on one and the checkout on another)
+		...(overrides.targetRoot === undefined
+			? {}
+			: { backupRoot: join(dirname(overrides.targetRoot), 'code_backups') }),
 		// PINNED (U-04): the data-version gate reads matrix_updates by default —
 		// no verdict here may move with whatever version the ambient suite DB holds.
 		installedDataVersion: async () => [...DEDALO_DATA_VERSION],
