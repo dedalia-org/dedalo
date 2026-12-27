@@ -548,6 +548,22 @@ describe('a job-scoped writer session holds O(batch) memory, never O(run)', () =
 		expect(isDedaloError(refusal) && refusal.code).toBe('internal.invariant');
 	});
 
+	/**
+	 * The heap once it stops shrinking: garbage of other files of this process leaves it over
+	 * several collections. What an OPEN session retains stays in every one of them.
+	 */
+	async function settledHeap(): Promise<number> {
+		let heap = Number.POSITIVE_INFINITY;
+		for (let shrinking = true; shrinking; ) {
+			await Bun.sleep(20);
+			Bun.gc(true);
+			const now = process.memoryUsage().heapUsed;
+			shrinking = now < heap - 16 * 1024;
+			heap = Math.min(heap, now);
+		}
+		return heap;
+	}
+
 	/** Heap growth (bytes) across `events` removal events, taken every batch as the runner does. */
 	async function heapGrowth(jobScoped: boolean, events: number): Promise<number> {
 		const sectionPlan = section('objects', 'fwt27', [field('name')]);
@@ -557,8 +573,7 @@ describe('a job-scoped writer session holds O(batch) memory, never O(run)', () =
 		);
 		await session.ensureSchema();
 		await session.writeRows(sectionPlan, [row(0, 'lg-eng', { name: 'started' })]);
-		Bun.gc(true);
-		const before = process.memoryUsage().heapUsed;
+		const before = await settledHeap();
 		const BATCH = 500;
 		for (let first = 1; first <= events; first += BATCH) {
 			const ids: number[] = [];
@@ -566,8 +581,7 @@ describe('a job-scoped writer session holds O(batch) memory, never O(run)', () =
 			await session.removeRecords(sectionPlan, ids);
 			session.takeArtifacts();
 		}
-		Bun.gc(true);
-		const growth = process.memoryUsage().heapUsed - before;
+		const growth = (await settledHeap()) - before;
 		await session.abort();
 		return growth;
 	}
@@ -576,12 +590,7 @@ describe('a job-scoped writer session holds O(batch) memory, never O(run)', () =
 		const EVENTS = 300_000;
 		// Job-scoped FIRST: the control's retained history, freed later, must not
 		// be counted against it (a conservative GC frees it when it pleases).
-		// The SMALLEST of up to three runs: what another file of this process allocates or frees
-		// meanwhile adds to one of them, while a retained history is in every one.
-		const LIMIT = 2 * 1024 * 1024;
-		let jobScoped = await heapGrowth(true, EVENTS);
-		for (let again = 0; again < 2 && jobScoped >= LIMIT; again++)
-			jobScoped = Math.min(jobScoped, await heapGrowth(true, EVENTS));
+		const jobScoped = await heapGrowth(true, EVENTS);
 		const control = await heapGrowth(false, EVENTS);
 		// The control proves the measurement sees a retained history at all.
 		expect(control, 'the control retained nothing — the measurement is blind').toBeGreaterThan(
@@ -590,7 +599,7 @@ describe('a job-scoped writer session holds O(batch) memory, never O(run)', () =
 		expect(
 			jobScoped,
 			`a job-scoped session retained ${jobScoped} bytes across ${EVENTS} events — its history is O(run)`,
-		).toBeLessThan(LIMIT);
+		).toBeLessThan(2 * 1024 * 1024);
 	}, 60_000);
 });
 
