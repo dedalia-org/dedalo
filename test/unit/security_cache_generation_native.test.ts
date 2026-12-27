@@ -74,10 +74,25 @@ function heldLoad<V>(value: V): { load: () => Promise<V>; release: () => void } 
 	};
 }
 
-/** A cache nobody listed: every leg below judges it too, so the guard comes with the factory. */
+/**
+ * Caches nobody listed: every leg below judges them too, so the guard comes with the
+ * factory. One has a single invalidating section; the other has two, and each section
+ * alone must clear it.
+ */
 createSecurityCache<unknown, unknown>('census_probe', ['zzseccensus']);
+createSecurityCache<number, number>('census_probe_two_sections', ['zzseccensusa', 'zzseccensusb']);
 
-const caches = () => listSecurityCaches();
+/**
+ * The engine's caches plus this file's own probes. A probe another test file registered in
+ * the same process (its sections are all zz* too) is that file's: judging it would make
+ * this file's assertion count depend on which files share the process.
+ */
+const caches = () =>
+	listSecurityCaches().filter(
+		(cache) =>
+			cache.name.startsWith('census_probe') ||
+			!cache.invalidatedBy.every((section) => section.startsWith('zz')),
+	);
 
 afterEach(() => {
 	for (const cache of caches()) cache.clear();
@@ -96,6 +111,7 @@ describe('the derived census', () => {
 			'registered_tools',
 			'active_tool_rows',
 			'census_probe',
+			'census_probe_two_sections',
 		]) {
 			expect(names).toContain(name);
 		}
