@@ -18,6 +18,7 @@ Merged since the last release; these ship with the next one.
 !!! warning "Action needed when you update"
 
     - The publication API v1 serves only the databases its configuration declares.
+    - A provisioned site builder starts, creates sites and answers the engine
     - A data frame follows only its own permissions, whatever its main field allows.
     - The site builder's agents and builds share a memory and processor limit, and two builds run at once. Run `provision apply` for each site builder instance.
     - In published texts, each linked person keeps their own name when another has none.
@@ -4178,6 +4179,14 @@ Merged since the last release; these ship with the next one.
 
     - The zones have new names: `dedalo…_api_ip` and `dedalo…_upload_ip`. **On a site written by hand, rename them** where they are defined and where they are used, as in `deploy/nginx.conf`.
     - The installer, `--refresh-units`, the media-rules script and the certificate renewal now wait for nginx's new worker processes. If none appears within 30 seconds they stop, say that nginx kept its previous configuration, and point to its error log and to `systemctl restart nginx`.
+
+- **A provisioned site builder starts, creates sites and answers the engine** *(action needed)*
+
+    On a host set up with `provision apply`, the daemon did not start, could not create a site, and refused the engine's connection. The generated service now names its settings file, may set the modes of a site's shared folders, and puts its socket in a folder that carries the engine's group. `provision apply` ends with `0` only when the daemon is really serving, and `provision check` reports a socket the engine cannot reach. A changed memory limit now also reaches the agent runs that are already open.
+
+    **What to do**, if you have a declared instance: make root's copy of the site builder again with the new commands (its folder is now `/opt/dedalo/provision/publication/site_builder`, with a `bun` beside it), and run `provision apply` for each instance. Remove any `systemctl edit` change you made by hand to get it working. An engine whose code is under `/home`, as the installer makes it, needs `engine.checkout_dir` and `engine.bun_bin` to name that copy ([the commands](./administration/site_builder.md#the-commands)).
+
+    On RHEL and its family, `apply` also gives a site's folder the label the web server can read when the host's own rules have one. Where they have none, `check` prints the two commands to run, and the engine's own `bun` is refused for the site builder, with the way to make a copy.
 
 - **`bun run update status` stops asking for a command that was already run**
 

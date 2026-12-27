@@ -124,8 +124,8 @@ describe('the instance name is required and constrained', () => {
   });
 
   test('the unit and a stale env file disagreeing about the museum is a refusal', () => {
-    // The generated unit states Environment=DEDALO_SITE_INSTANCE AFTER its EnvironmentFile=,
-    // so systemd's own precedence would let the unit silently win. It must not: everything
+    // The generated unit states Environment=DEDALO_SITE_INSTANCE beside the name of the file. The
+    // unit must not silently win: everything
     // else the daemon reads — the ROOTS it writes to — came out of the same stale file.
     writeEnvFile(baseEnv({ DEDALO_SITE_INSTANCE: 'gate' }));
     expect(() => resolveConfig(sources({ ambient: { DEDALO_SITE_INSTANCE: 'other' } }))).toThrow(

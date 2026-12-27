@@ -74,7 +74,9 @@ let server: ReturnType<typeof Bun.serve> | null = null;
  * A unix socket by default, because that is what the provisioner renders and what the engine
  * is told to dial: the socket is 0660 <service user>:<engine group>, so the engine reaches it
  * by GROUP-OWNING it and no other uid on the host — another museum's service user included —
- * can connect at all. A TCP listener has no such property, so `tcp` is for a laptop, where
+ * can connect at all. The group comes from the folder, which root made setgid with the engine's
+ * group (`MODES.runtimeDir`): the kernel gives it to the socket at the bind, and this process,
+ * which is not in that group, could not. A TCP listener has no such property, so `tcp` is for a laptop, where
  * there is no systemd to own a runtime directory.
  */
 async function listen(): Promise<void> {
@@ -158,8 +160,8 @@ function listenTarget(): ListenTarget {
 /**
  * The socket, and the one stale-socket question worth asking.
  *
- * `/run` is a tmpfs the unit's RuntimeDirectory= owns, so a socket file left behind means the
- * previous process died without systemd cleaning up after it. Unlinking it blindly would be
+ * The socket's folder outlives this process (root makes it at boot), so a socket file left behind
+ * means the previous process died without removing it. Unlinking it blindly would be
  * wrong in the one case that matters — a daemon of this instance still running and serving
  * the engine — so we ASK: a socket that accepts a connection is live and this process
  * refuses; one that does not is a corpse and is removed.
@@ -249,8 +251,7 @@ async function shutdown(signal: string): Promise<void> {
       },
       cleanup: () => {
         if (config.LISTEN_KIND === 'unix' && config.LISTEN_SOCKET && existsSync(config.LISTEN_SOCKET)) {
-          // systemd removes the RuntimeDirectory on stop, but a `bun run` on a laptop has nobody
-          // to do it — and a leftover socket is what the next start has to reason about.
+          // Nobody else removes it, and a leftover socket is what the next start has to reason about.
           try {
             unlinkSync(config.LISTEN_SOCKET);
           } catch (error) {

@@ -405,7 +405,10 @@ ROOM=/sys/fs/cgroup/${P}_a_b.slice/${P}_a_b-runs.slice
 verdict "P11 the room is 6G in the kernel" "P11 the room reads '$(cat $ROOM/memory.max)'" "$(cat $ROOM/memory.max)" = 6442450944
 verdict "P11 no swap for the museum's runs: 0 in PID 1 and in the kernel" "P11 the swap limit is not loaded" "$(systemctl show -p MemorySwapMax --value ${P}_a_b.slice)$(cat /sys/fs/cgroup/${P}_a_b.slice/memory.swap.max)" = 00
 sed -i 's/=6G/=300M/' /etc/systemd/system/${P}_a_b-runs.slice; systemctl daemon-reload
-verdict "P11 daemon-reload applies a changed limit to a slice with a run in it" "P11 a changed limit did not reach the live slice" "$(cat $ROOM/memory.max)" = 314572800
+# After the reload alone systemd 257 leaves the old limit in the kernel until something starts in the slice:
+# the step `provision apply` runs for it (plan.ts, sliceLimits), as it runs it.
+systemd-run --quiet --wait --collect --slice=${P}_a_b-runs.slice /usr/bin/true
+verdict "P11 daemon-reload, then a command started in the slice, applies a changed limit to the runs already in it" "P11 a changed limit did not reach the live slice" "$(cat $ROOM/memory.max)" = 314572800
 systemctl start $P-hog@2.service; sleep 5
 KILLED=$(awk '$1 == "oom_kill" { print $2 }' $ROOM/memory.events)
 verdict "P11 two runs of 200M, each under its own 1G, are held to 300M together (oom_kill $KILLED)" "P11 the sum was not held (oom_kill '${KILLED:-none}')" "${KILLED:-0}" -ge 1
@@ -418,3 +421,4 @@ verdict "P11 the stopped slices leave no cgroup" "P11 a stopped slice is still t
 
 kill $E1 $E2 2>/dev/null
 [ $fail = 0 ] && echo "LEAD-1b PROBE: ALL PASS on systemd $V" || echo "LEAD-1b PROBE: FAILURES on systemd $V"
+[ $fail = 0 ] # the probe's own exit status: not 0 when a leg failed

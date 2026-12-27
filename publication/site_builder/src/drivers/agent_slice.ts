@@ -88,6 +88,28 @@ function roomFor(cap: string): string {
 	return `${Number(match[1]) * ROOM_RUNS}${match[2]}`;
 }
 
+/** One slice that has runs in it (or had, and still stands): what PID 1 loaded, what the kernel holds. */
+export interface LiveSlice {
+	readonly name: string;
+	/** `systemctl show -p MemoryMax`: bytes, or `infinity`. */
+	readonly loaded: string;
+	/** The cgroup's `memory.max`: bytes, or `max`. */
+	readonly kernel: string;
+}
+
+/** The largest page size there is: the kernel rounds a limit down to whole pages. */
+const LARGEST_PAGE = 65_536;
+
+/**
+ * Does the kernel hold the memory limit PID 1 has loaded? After a `daemon-reload` it may not: PID 1
+ * writes a changed limit into a STANDING slice only when it next starts something in it (RC1, F8).
+ */
+export function kernelHolds(slice: LiveSlice): boolean {
+	if (slice.loaded === 'infinity') return slice.kernel === 'max';
+	const missing = Number(slice.loaded) - Number(slice.kernel);
+	return missing >= 0 && missing < LARGEST_PAGE;
+}
+
 /** The `[Slice]` directives of both units, for these per-run caps. */
 export function agentSliceDirectives(caps: RunCaps): {
 	readonly machine: readonly string[];

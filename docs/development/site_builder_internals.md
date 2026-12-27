@@ -766,9 +766,12 @@ the daemon *reads*, not as something anyone writes:
 ## Security model
 
 The engine authorizes; the daemon executes under a dedicated unix user with systemd
-hardening (`ProtectSystem=strict`; writable: the workspaces and audit roots, the runtime
-directory, each site's webspace and the egress socket directory, nothing else;
-`ProtectProc=invisible`, `RestrictSUIDSGID`, `LockPersonality`). Agent and build children get
+hardening (`ProtectSystem=strict`; writable: the workspaces and audit roots, the socket's
+folder, each site's webspace and the egress socket directory, nothing else;
+`ProtectProc=invisible`, `LockPersonality`; `RestrictSUIDSGID` is on every agent unit and not
+on the daemon, which sets the setgid mode of the shared workspace folders). Its settings come
+from one file, named by `DEDALO_SITE_ENV_FILE` in the unit; it reads nothing else of its
+environment. Agent and build children get
 a constructed environment (never the daemon's secrets); the toolchain is Bun-only, which does
 not run npm lifecycle scripts except `trustedDependencies` — the cheapest real mitigation
 against a malicious dependency. Path confinement + slug grammar + no-shell argv spawns bound

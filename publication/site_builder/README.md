@@ -233,13 +233,17 @@ One command, six verbs, and `--help` is generated from the verb table so it cann
 one that does not exist:
 
 ```bash
-sudo bun run --cwd /opt/dedalo/provision/site_builder provision check  --all  # plan; write nothing; exit 1 on drift
-sudo bun run --cwd /opt/dedalo/provision/site_builder provision apply  --instance <i>  # converge; write only what drifted
-sudo bun run --cwd /opt/dedalo/provision/site_builder provision render --instance <i>  # print the artifacts; write nothing
-sudo bun run --cwd /opt/dedalo/provision/site_builder provision list   --all  # the declared instances and their sites
-sudo bun run --cwd /opt/dedalo/provision/site_builder provision adopt  --instance <i> --from /opt/dedalo/master_dedalo/publication/site_builder  # also --declare <fragment.json>
-sudo bun run --cwd /opt/dedalo/provision/site_builder provision remove --instance <i>  # refuses while a site is published; --purge-published gets past it
+sudo bun run --cwd /opt/dedalo/provision/publication/site_builder provision check  --all  # plan; write nothing; exit 1 on drift
+sudo bun run --cwd /opt/dedalo/provision/publication/site_builder provision apply  --instance <i>  # converge; write only what drifted
+sudo bun run --cwd /opt/dedalo/provision/publication/site_builder provision render --instance <i>  # print the artifacts; write nothing
+sudo bun run --cwd /opt/dedalo/provision/publication/site_builder provision list   --all  # the declared instances and their sites
+sudo bun run --cwd /opt/dedalo/provision/publication/site_builder provision adopt  --instance <i> --from /opt/dedalo/master_dedalo/publication/site_builder  # also --declare <fragment.json>
+sudo bun run --cwd /opt/dedalo/provision/publication/site_builder provision remove --instance <i>  # refuses while a site is published; --purge-published gets past it
 ```
+
+To prove a release on a real host (systemd, the web server, SELinux), run as root `deploy/probes/provisioned_site_probe.sh` of that copy:
+it provisions an instance of its own, `sbprobe`, creates, builds, publishes and reads a site as an engine does, and removes it.
+It exits `0` only when every line passed.
 
 Root runs the root-owned copy of this package, never the one in an engine checkout
 ([how to make it](../../docs/administration/site_builder.md)).

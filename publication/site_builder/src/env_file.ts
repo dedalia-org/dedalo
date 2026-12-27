@@ -20,7 +20,7 @@
  * `--help` could print. A parser is a pure function of a string; it belongs where both
  * callers can have it.
  *
- * THE GRAMMAR is the intersection of the three readers a rendered env file has: systemd's
+ * THE GRAMMAR is the intersection of the readers such a file may meet: this parser, systemd's
  * `EnvironmentFile=`, a dotenv loader, and an operator's `set -a; . env`. `KEY=VALUE`,
  * optionally double- or single-quoted, `#` comments, blank lines — exactly what the
  * renderer emits, which is the point: the renderer quotes every value and escapes only `\`

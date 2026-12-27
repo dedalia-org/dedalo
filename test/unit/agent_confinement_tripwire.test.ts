@@ -27,8 +27,9 @@
  *      the escapes no binding names (the loader/evaluator globals incl. `Worker` and `Reflect`,
  *      a non-literal `require`, a non-inert `process` member — the global or `node:process`
  *      imported — `import.meta.require`, a `.constructor` access) are refused everywhere.
- *   §2 THE UNIT. The three directives that are about the agent rather than the daemon
- *      (`ProtectProc=invisible`, `RestrictSUIDSGID`, `LockPersonality`), beside the
+ *   §2 THE UNIT. The two directives that are about the agent rather than the daemon
+ *      (`ProtectProc=invisible`, `LockPersonality`; `RestrictSUIDSGID` is every AGENT unit's and
+ *      not the daemon's, which sets a workspace's setgid modes), beside the
  *      hardening set that was already there — asserted on a real render.
  *   §3 THE AUTHORIZATION. The rendered polkit rule: this museum's service user, `manage-units`,
  *      STOP and KILL — never START (F2: polkit sees no run-as uid) — on the socket-activated
@@ -479,7 +480,7 @@ const EXEMPT: Readonly<
 	Record<string, { readonly refs: number; readonly imports: number; readonly reason: string }>
 > = Object.freeze({
 	'provision/apply.ts': {
-		refs: 12,
+		refs: 13,
 		imports: 1,
 		reason:
 			'the PROVISIONER, not the daemon: an operator-run root process reading the host (id, ' +
@@ -493,6 +494,13 @@ const EXEMPT: Readonly<
 		reason:
 			'the same PROVISIONER, after an apply: one `systemctl show` of the unit it just started, through ' +
 			'the exec of provision/apply.ts (ProvisionIo). It reads two facts of PID 1 and runs no file.',
+	},
+	'provision/selinux.ts': {
+		refs: 1,
+		imports: 1,
+		reason:
+			'the same PROVISIONER, asking the host for a file label (`stat -c %C`, `matchpathcon`): fixed ' +
+			'programs, one declared path each as an argument, no shell, and nothing of a site is run.',
 	},
 	'drivers/confinement.ts': {
 		refs: 4,
@@ -828,16 +836,12 @@ describe("the museum's unit hardens the daemon AND what it starts underneath it"
 		expect(unit?.body.length).toBeGreaterThan(1000);
 	});
 
-	test('the three agent-facing directives stand beside the hardening set that was there', () => {
+	test('the two agent-facing directives stand beside the hardening set that was there', () => {
 		const body = unit?.body ?? '';
-		// The three this row adds. ProtectProc is the one the audit named by absence: without
+		// The two this row adds. ProtectProc is the one the audit named by absence: without
 		// it every `/proc/<pid>/environ` on the host — this daemon's included — is readable to
 		// anything started underneath.
-		for (const directive of [
-			'ProtectProc=invisible',
-			'RestrictSUIDSGID=yes',
-			'LockPersonality=yes',
-		]) {
+		for (const directive of ['ProtectProc=invisible', 'LockPersonality=yes']) {
 			expect({ directive, present: body.includes(`\n${directive}`) }).toEqual({
 				directive,
 				present: true,
@@ -1666,6 +1670,9 @@ const RAW_FS_EXEMPT: Readonly<Record<string, string>> = Object.freeze({
 		'`writeFile`, `symlink`, `chmod` on the fs driver) over paths it derives from the ' +
 		'declaration, never from a workspace — its `unlink` included (a link at the path is refused ' +
 		'first, and a failed write unlinks only its own temporary).',
+	'provision/selinux.ts':
+		"The provisioner's question to the running SELinux policy: it opens the KERNEL's own `access` " +
+		'file under /sys/fs/selinux for read and write. No path of a site, nothing created.',
 	'provision/remove.ts':
 		'THE PROVISIONER’S DECOMMISSION (root, the daemon stopped): `unlink` of a generated ' +
 		'artifact it proved it wrote (its body-hash stamp names this instance) at a path derived ' +
@@ -1813,6 +1820,7 @@ const RAW_FS_CALLS: Readonly<Record<string, readonly string[]>> = Object.freeze(
 		'mkdtempSync(join(base, "run."))',
 		'renameSync(from, to)',
 	],
+	'provision/selinux.ts': ['openSync(`${SELINUX_FS}/access`, "r+")'],
 	'provision/apply.ts': [
 		// RCX-113: every host write reaches its directory PINNED (provision/pinned_path.ts); what is
 		// left here acts on a bare NAME in the pinned parent, or on a no-follow handle.
@@ -2257,6 +2265,9 @@ const RAW_READ_EXEMPT: Readonly<Record<string, string>> = Object.freeze({
 	'provision/apply.ts':
 		'THE PROVISIONER, run as root before an agent uid exists, reading its own declaration ' +
 		'and the root-owned paths it is about to create. Nothing it reads is under a workspace.',
+	'provision/selinux.ts':
+		"The kernel's own answers under /sys/fs/selinux, a fixed root: the class and permission numbers of " +
+		'the running policy, and its presence. Nothing under a workspace.',
 	// provision/adopt.ts left this census (W3 L4): its one read, the instance marker, now goes
 	// through apply.ts's never-blocking `readRegularFile` — a FIFO there is null, not a hung CLI.
 	'provision/fleet.ts':
@@ -2300,6 +2311,10 @@ const RAW_READ_CALLS: Readonly<Record<string, readonly string[]>> = Object.freez
 		'readFileSync(path, "utf8")',
 	],
 	'instance/roots.ts': ['readFileSync(marker, "utf8")'],
+	'provision/selinux.ts': [
+		'readFileSync(`${SELINUX_FS}/${path}`, "utf8")',
+		'readFileSync(`${SELINUX_FS}/enforce`, "utf8")',
+	],
 	'provision/apply.ts': [
 		'readFileSync("/etc/login.defs", "utf8")',
 		// The observer's artifact read (S3-HOME): from the HANDLE `readRegularFileNoFollow` opened

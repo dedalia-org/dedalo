@@ -132,7 +132,7 @@ never restates.**
 | `description` | no | One line, no control characters. Rendered into every generated artifact's header — which is why it is a constrained string and not free text. |
 | `engine.private_dir` | yes | The paired engine's `../private/`. Declared for two reasons only: so the provisioner can assert it lies OUTSIDE every root this daemon owns, and so the pairing fragment lands in the right engine. The site builder never reads it. |
 | `engine.group` | yes | The OS group the paired engine runs as. It owns the pairing fragment and the daemon socket. **Never defaulted** — see below. |
-| `engine.checkout_dir` | yes | The engine checkout this museum's daemon runs out of. The unit's `WorkingDirectory=` is `<checkout>/publication/site_builder` — that suffix is a fact about the repository, so it is derived; the checkout is a fact about the host, so it is declared. **Never inferred** — see below. |
+| `engine.checkout_dir` | yes | The directory that holds the daemon's code: root's copy of this package (`/opt/dedalo/provision`, `ROOT_COPY`), or an engine checkout outside the home trees the units hide. The unit's `WorkingDirectory=` is `<checkout>/publication/site_builder` — that suffix is a fact about the repository, so it is derived; the checkout is a fact about the host, so it is declared. **Never inferred** — see below. |
 | `engine.bun_bin` | yes | The PINNED bun binary, absolute. The unit's `ExecStart=`. Never a bare `bun`: PATH is shared between instances and a stray `bun upgrade` must not be able to change a museum's production runtime. |
 | `web.server` | no | `nginx` or `apache`: which vhost renderer. Absent means the layout's default. |
 | `web.group` | yes | The web server's runtime group. Sole use: the GROUP OWNER of every webspace and of `preprod.htpasswd`. **Never defaulted** — see below. |
@@ -294,8 +294,7 @@ Example values are for `instance = museum-a`, `sites[n]` = `{ slug: 'coleccion',
 | Per-run caps (every agent unit) | `layout.agentRunCaps` | `{ memoryMax: '2G', cpuQuota: '200%', tasksMax: 512 }` |
 | Audit dir (`AUDIT_DIR`) | `layout.roots.audit` | `…/museum-a/audit` |
 | Audit file | `layout.auditFile` | `…/museum-a/audit/audit.jsonl` |
-| systemd `RuntimeDirectory=` | `layout.runtimeDirectory` | `dedalo-sites/museum-a` |
-| Runtime dir | `layout.runtimeDir` | `/run/dedalo-sites/museum-a` |
+| The socket's folder | `layout.runtimeDir` | `/run/dedalo-sites/museum-a` |
 | Socket | `layout.socketPath` | `/run/dedalo-sites/museum-a/daemon.sock` |
 | Webspace base (`WEBSPACE_BASE`) | `layout.webspaceBase` | `/home/www` |
 | Vhost dir | `layout.vhostDir` | `/etc/nginx/sites-available` |
@@ -405,7 +404,7 @@ release.
 a root 0755 `egress/`) is declared by a rendered tmpfiles.d file (`layout.agentTmpfilesPath`),
 applied by `provision apply` and re-created by systemd at every boot in the empty `/run`. It is
 the SOURCE of a bind PID 1 resolves AS ROOT when it sets up the site's unit, so no component
-of its path may be the daemon's to rename: a directory in the daemon's own `RuntimeDirectory`
+of its path may be the daemon's to rename: a directory in the daemon's own folder
 was one a compromised daemon could swap for a symlink into a tree behind a traversal barrier,
 and PID 1 would have bound that into the site's run (the ENVFILE pattern, one step removed).
 The daemon's egress gate (`src/egress/gate.ts`) never creates, chgrps or removes it: it
@@ -534,7 +533,7 @@ root:root and is the ONE hand-written file.
 | `…/<i>/retired/`, `…/<i>/agents/retired/` | `retired` | root | root | `0700` | root | root |
 | `…/<i>/audit/` | `auditDir` | root | SG | `0750` | SG | root only |
 | `…/<i>/audit/audit.jsonl` | `auditFile` | SU | SG | `0600` | SU alone | SU (append) |
-| `/run/dedalo-sites/<i>/` | `runtimeDir` | SU | SG | `0750` | SG | SU |
+| `/run/dedalo-sites/<i>/` | `runtimeDir` | SU | EG | `2750` | EG | SU |
 | `…/<i>/daemon.sock` | `socket` | SU | EG | `0660` | EG | EG |
 | `/home/www/<domain>/` | `webspace` | SU | WG | `2750` | the web server | SU |
 | `…/<domain>/.releases/` | `releases` | SU | WG | `2750` | the web server | SU |
@@ -616,7 +615,17 @@ Read the design out of five of those rows:
   for the web server, applied to the other side of the pairing: a `usermod -aG` in a
   provisioning script hands its target read access to everything else that group owns, to
   solve a problem group OWNERSHIP solves without any of that. There is no step anywhere in
-  this design that adds a user to a group.
+  this design that adds a user to a group. The group comes from the FOLDER (`runtimeDir`, 2750
+  `SU`:`EG`, made by root through tmpfiles.d at every boot and on apply): its setgid bit makes the
+  kernel give the socket `EG` at the bind, so the daemon, which is not in `EG`, needs no `chgrp` and
+  there is no moment with another group. `RuntimeDirectory=` cannot do it (it knows only the
+  service's own group) and was what shut every engine out until RC1. `apply` waits for the socket to
+  listen as declared; `check` reports one that does not.
+- **`RestrictSUIDSGID=yes` is on every agent unit and NOT on the daemon's.** The daemon sets the 2770 of
+  a site's folders (its umask takes the group's write bit), and that filter refuses any mode that names
+  the bit. Given up: a daemon someone already controls could leave a set-uid program of `SU` behind for
+  another account to run as `SU`. `tests/daemon_unit_contract.test.ts` holds the class: no unit carries
+  a sandbox line its own program breaks, or a setting its program does not read.
 - **The webspace and its release store are SETGID (2750), group `WG`.** Three things
   follow. The web server reads the served trees WITHOUT joining any instance group.
   `setgid` makes every release directory the daemon creates inherit `WG`; without it a new

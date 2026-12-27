@@ -129,7 +129,10 @@ describe('G3 — root renders one socket, target and template per (site, door)',
         const file = await renderAgentTmpfiles(gate, version);
         const lines = (file?.body ?? '').split('\n').filter(line => /^[a-zA-Z]/.test(line));
         const base = join(gate.layout.agentSocketDir, 'egress');
+        const { user, engineGroup } = gate.layout.identity;
         const expected = [
+          // RC1 F4: the socket's folder, setgid with the ENGINE's group, so the socket is born in it.
+          `d ${gate.layout.runtimeDir} 2750 ${user} ${engineGroup} -`,
           `d ${gate.layout.agentSocketDir} 0755 root root -`,
           `d ${base} 0755 root root -`,
           ...[...gate.identities.values()].sort((a, b) => a - b).map(k => `d ${join(base, `s${k}`)} 0770 root ${gate.layout.agentUnitPrefix.replace(/^dedalo-site-(.*)-agent-$/, 'dedalo-a-$1')}_${k} -`),

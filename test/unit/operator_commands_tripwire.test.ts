@@ -415,6 +415,8 @@ describe('every daemon environment key an operator page names is one the daemon 
 	const NOT_A_DAEMON_KEY: Readonly<Record<string, string>> = Object.freeze({
 		CREDENTIALS_DIRECTORY:
 			"systemd's own variable, set by the unit's LoadCredential=; the daemon reads FROM it and does not declare it",
+		DEDALO_SITE_ENV_FILE:
+			'the unit’s `Environment=` line that names the daemon’s settings file; read before the schema, by `defaultEnvFilePath` (src/config.ts)',
 		TOKEN:
 			'one of the four words of the credential-law pattern (KEY|TOKEN|SECRET|PASSWORD), quoted as a word',
 		SECRET: 'the same pattern, quoted as a word',

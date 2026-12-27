@@ -909,8 +909,9 @@ export interface InstanceManifest {
     readonly private_dir: string;
     readonly group: string;
     /**
-     * WHERE THIS MUSEUM'S ENGINE CHECKOUT IS — the directory holding `publication/`, and
-     * therefore the daemon's own code. DECLARED, never derived from anything else.
+     * WHERE THE DAEMON'S OWN CODE IS — the directory holding `publication/site_builder`: this
+     * museum's engine checkout, or root's copy of the package (`ROOT_COPY`) when that checkout is
+     * in a home tree, which the units hide. DECLARED, never derived from anything else.
      *
      * It was inferred once, from `private_dir` by a "canonical 1:1 topology" (checkout and
      * `private/` as siblings, the pinned runtime beside them). That is a convention, not a
@@ -1157,8 +1158,7 @@ export interface InstanceLayout {
    * unit; `provision apply` applies it at once, the boot re-creates it in the empty `/run`.
    */
   readonly agentTmpfilesPath: string;
-  /** The value of systemd's RuntimeDirectory= — relative to /run, as systemd requires. */
-  readonly runtimeDirectory: string;
+  /** The folder of the daemon's socket, and of nothing else (`MODES.runtimeDir`): the engine enters it. */
   readonly runtimeDir: string;
   /** 0660, group = the ENGINE's group: one engine, one daemon, one socket. */
   readonly socketPath: string;
@@ -1264,6 +1264,13 @@ function artifactMode(owner: ModeOwner, group: ModeGroup, mode: number): Artifac
  *    group gives the engine reachability with NO group membership at all — the same
  *    argument that keeps the web server out of every instance group. Nothing joins
  *    anything; a `usermod -aG` in a provisioning script is the shape this replaces.
+ *  - `runtimeDir` is what GIVES the socket that group: 2750 <user>:<engineGroup>, and the
+ *    socket is the only thing in it. The daemon is not in the engine's group, so it could not
+ *    `chgrp` the socket itself; SETGID makes the kernel do it at the bind, on every start, with
+ *    no later step and no moment at which the socket has another group. The engine may enter
+ *    and list this folder and connect to the socket. It opens nothing else of the daemon.
+ *    Root creates the folder (systemd-tmpfiles, at every boot): systemd's own
+ *    `RuntimeDirectory=` can give it no group but the daemon's, which shut the engine out.
  */
 export const MODES = Object.freeze({
   /** `/etc/dedalo_sites/instances/<i>/` — traversable by anyone, writable by root. */
@@ -1347,7 +1354,7 @@ export const MODES = Object.freeze({
    * `ProtectHome`. The daemon owns the file and needs nobody else to see it.
    */
   auditFile: artifactMode('user', 'group', 0o600),
-  runtimeDir: artifactMode('user', 'group', 0o750),
+  runtimeDir: artifactMode('user', 'engineGroup', 0o2750),
   socket: artifactMode('user', 'engineGroup', 0o660),
   webspace: artifactMode('user', 'webGroup', 0o2750),
   releases: artifactMode('user', 'webGroup', 0o2750),
@@ -1531,15 +1538,8 @@ export function derive(manifest: InstanceManifest): InstanceLayout {
   const configDir = join(configBase, instance);
   const secretsDir = join(configDir, 'secrets');
   const stateDir = join(stateBase, instance);
-  // systemd's own separator, not the platform's: this is a unit-file value, not a path.
-  //
-  // `RuntimeDirectory=` is BY DEFINITION relative to /run — systemd resolves it there and
-  // nowhere else. There is deliberately NO `paths.runtime_base` override: a unit cannot
-  // express any other base, so honouring one would leave the unit creating
-  // /run/<ns>/<i> while the daemon bound its socket elsewhere and the engine connected to
-  // a path nothing ever created. A field whose only legal value is its default is not a
-  // knob, it is a trap, so the knob does not exist.
-  const runtimeDirectory = `${NAMESPACE}/${instance}`;
+  // There is deliberately NO `paths.runtime_base` override: every agent unit masks `/run`, and
+  // that mask is what hides this socket from a run. A socket folder anywhere else would be seen.
   const runtimeDir = join(runtimeBase, instance);
   // The agent sockets' directory: PID 1 creates it (the socket units' DirectoryMode=), in a
   // namespace of its own — `<runtimeBase>/<instance>-agents` would be the runtime directory
@@ -1751,7 +1751,6 @@ export function derive(manifest: InstanceManifest): InstanceLayout {
     // instance so removing a museum removes exactly its own grant.
     agentPolicyPath: join(polkitRulesDir, `49-${USER_PREFIX}${instance}-agent.rules`),
     agentTmpfilesPath: join(tmpfilesDir, `${USER_PREFIX}${instance}-agent.conf`),
-    runtimeDirectory,
     runtimeDir,
     socketPath,
     webspaceBase,
@@ -2205,9 +2204,9 @@ function assertSeenByUnits(paths: {
   readonly agentStateRoot: string;
   readonly configDir: string;
 }): void {
-  for (const [label, path] of [
-    ['engine.checkout_dir', paths.checkoutDir],
-    ['engine.bun_bin', paths.bun],
+  for (const [label, path, remedy] of [
+    ['engine.checkout_dir', paths.checkoutDir, ROOT_COPY_REMEDY],
+    ['engine.bun_bin', paths.bun, ROOT_COPY_REMEDY],
     ['the workspaces root', paths.workspaces],
     ['the agent state root (under paths.state_base)', paths.agentStateRoot],
     ['the instance config directory (under paths.config_base)', paths.configDir],
@@ -2215,11 +2214,23 @@ function assertSeenByUnits(paths: {
     if (!underHomeTree(path)) continue;
     throw new Error(
       `layout: ${label} ('${path}') is under /home, /root or /run/user, which the systemd units hide ` +
-        `(ProtectHome=): the daemon or its agent runs could not see it. Place it outside them, for example ` +
-        `under /srv, /opt or /var/lib. Nothing was derived.`,
+        `(ProtectHome=): the daemon or its agent runs could not see it. ` +
+        `${remedy ?? 'Place it outside them, for example under /srv, /opt or /var/lib.'} Nothing was derived.`,
     );
   }
 }
+
+/** Where the manual puts root's copy of this package and of Bun (docs/administration/site_builder.md, "The commands"). */
+export const ROOT_COPY = Object.freeze({ checkoutDir: '/opt/dedalo/provision', bun: '/opt/dedalo/provision/bin/bun' });
+
+/**
+ * An engine the installer made has its code in its account's home, where no unit can see it (RC1
+ * finding F7). The daemon does not need that checkout: it needs `publication/site_builder` and a Bun.
+ */
+const ROOT_COPY_REMEDY =
+  `Use root's own copy of the site builder, the one these commands run from: declare engine.checkout_dir ` +
+  `'${ROOT_COPY.checkoutDir}' and engine.bun_bin '${ROOT_COPY.bun}'. The site builder page of the manual, "The ` +
+  `commands", makes that copy and says how to renew it at each update.`;
 
 /* ────────────────────────────────────────────────────────────────────────────────────
  * readWritePaths()
@@ -2242,9 +2253,8 @@ function assertSeenByUnits(paths: {
  *     them. NOT the retired shared agent HOME (`roots.home`), which nothing writes any more,
  *     and NOT the agent state root: that is root's, and each site identity writes only its
  *     own HOME in it, through its own unit's bind (LEAD-1b);
- *   - the runtime dir — the daemon binds its socket there. systemd's RuntimeDirectory=
- *     already makes it writable; it is listed anyway so this set is complete on its own
- *     terms, and so a reader of this one function sees everything the process may write;
+ *   - the socket's folder (`runtimeDir`, one of `tmpfilesWritablePaths`) — the daemon binds
+ *     its socket there;
  *   - EVERY site webspace — publish copies release bytes in and swaps the served symlink.
  *     Every site individually, including one whose `webspace` override put it outside the
  *     webspace base: naming the base instead of the sites is precisely the shortcut that
@@ -2268,7 +2278,6 @@ export function readWritePaths(layout: InstanceLayout): string[] {
   const paths = [
     layout.roots.workspaces,
     layout.roots.audit,
-    layout.runtimeDir,
     ...layout.sites.map(site => site.webspace),
     ...tmpfilesWritablePaths(layout),
   ];
@@ -2277,7 +2286,8 @@ export function readWritePaths(layout: InstanceLayout): string[] {
 
 /**
  * THE WRITABLE PATHS ROOT CREATES THROUGH systemd-tmpfiles, not through a plan `dir` action:
- * `<agentSocketDir>/egress` — root 0755, holding one `s<k>` (root:<site k's private group>
+ * both are in `/run`, which is empty at every boot. One is the daemon's socket folder
+ * (`MODES.runtimeDir`). The other is `<agentSocketDir>/egress` — root 0755, holding one `s<k>` (root:<site k's private group>
  * 0770) per declared site (render/agent_units.ts renders the lines; `provision apply` applies
  * them before the daemon starts, the boot re-creates them in the empty `/run` before any
  * service). The daemon's gate binds `proxy.sock`/`mcp.sock` INSIDE `s<k>`
@@ -2291,7 +2301,7 @@ export function readWritePaths(layout: InstanceLayout): string[] {
  * mount).
  */
 export function tmpfilesWritablePaths(layout: InstanceLayout): string[] {
-  return [join(layout.agentSocketDir, 'egress')];
+  return [layout.runtimeDir, join(layout.agentSocketDir, 'egress')];
 }
 
 /**

@@ -406,7 +406,7 @@ describe('G6 — at 255 (no PID namespace), no run reaches another site’s run,
 describe('G12b — under the rendered daemon unit (ProtectSystem=strict), every egress path the gate writes is writable', () => {
   /**
    * The daemon unit's mount view, read off the RENDERED body: `ProtectSystem=strict` makes the
-   * whole tree read-only except `RuntimeDirectory=` (under /run) and each `ReadWritePaths=`
+   * whole tree read-only except each `ReadWritePaths=`
    * entry. A gate that binds its sockets outside that set fails as EROFS on a real host — every
    * proxy-door run refused — while every DAC-only test stays green.
    */
@@ -414,7 +414,6 @@ describe('G12b — under the rendered daemon unit (ProtectSystem=strict), every 
     expect(unitValues(body, 'ProtectSystem', 'Service')).toEqual(['strict']);
     const roots = [
       ...words(unitValues(body, 'ReadWritePaths', 'Service')).map(p => p.replace(/^-/, '')),
-      ...words(unitValues(body, 'RuntimeDirectory', 'Service')).map(p => join('/run', p)),
     ];
     return path => roots.some(root => path === root || path.startsWith(`${root}/`));
   }

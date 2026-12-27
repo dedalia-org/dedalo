@@ -252,6 +252,10 @@ describe('ReadWritePaths= is readWritePaths(layout)', () => {
     ]) {
       expect(() => renderFrom(docWith(patch))).toThrow(/is under \/home, \/root or \/run\/user, which the systemd units hide/);
     }
+    // RC1 F7: an engine the installer made is under /home, so the refusal names the way out.
+    expect(() => renderFrom(docWith({ engine: { ...engine, checkout_dir: '/home/ded_gate/dedalo' } }))).toThrow(
+      /declare engine\.checkout_dir '\/opt\/dedalo\/provision' and engine\.bun_bin '\/opt\/dedalo\/provision\/bin\/bun'/,
+    );
   });
 
   test('every root the daemon writes is covered, wherever an override put it', () => {
@@ -383,20 +387,19 @@ describe('credentials reach the process only through LoadCredential=', () => {
     }
   });
 
-  test('the only Environment= is the instance name, and SetCredential= never appears', () => {
-    const body = bodyOf(withSecrets());
+  test('Environment= names the settings file and the instance, and SetCredential= never appears', () => {
+    const { layout, body } = renderFrom(withSecrets());
     // Environment= is where a provider key would end up if anyone ever "simplified" this
     // renderer, and it is world-readable through /proc/<pid>/environ. SetCredential=
     // embeds a literal VALUE in the unit file and is the same defect wearing systemd's
     // own credential vocabulary.
-    expect(valuesOf(body, 'Environment')).toEqual(['DEDALO_SITE_INSTANCE=gate']);
+    expect(valuesOf(body, 'Environment')).toEqual([`DEDALO_SITE_ENV_FILE=${layout.envFile}`, 'DEDALO_SITE_INSTANCE=gate']);
     expect(valuesOf(body, 'SetCredential')).toEqual([]);
     expect(valuesOf(body, 'PassEnvironment')).toEqual([]);
   });
 
-  test('the env file is named, and it is the rendered one', () => {
-    const { layout, body } = renderFrom(baseDoc());
-    expect(valueOf(body, 'EnvironmentFile')).toBe(layout.envFile);
+  test('no EnvironmentFile=: the daemon reads the file itself, and nothing would read the copies', () => {
+    expect(valuesOf(bodyOf(baseDoc()), 'EnvironmentFile')).toEqual([]);
   });
 
   test('a credential path carrying the directive’s own separator is refused', () => {
@@ -482,12 +485,6 @@ describe('no declared string can escape the directive it lands in', () => {
     expect(body).toContain('100%% of the collection');
     expect(body).not.toContain('100% of');
   });
-
-  test('an absolute RuntimeDirectory= is refused', () => {
-    // systemd resolves RuntimeDirectory= under /run and refuses a leading slash; the
-    // failure would otherwise be a unit that will not start, naming a path nobody wrote.
-    expect(renderBent(baseDoc(), { runtimeDirectory: '/run/dedalo-sites/gate' })).toThrow(/relative/);
-  });
 });
 
 /* ────────────────────────────────────────────────────────────────────────────────────
@@ -503,20 +500,15 @@ describe('the unit confines and supervises the daemon', () => {
     expect(valueOf(body, 'PrivateTmp')).toBe('yes');
   });
 
-  test('UMask and RuntimeDirectoryMode come from the ownership matrix', () => {
+  test('UMask comes from the ownership matrix', () => {
     const body = bodyOf(baseDoc());
     // Computed here from MODES, so a change to §3's webspace row moves the unit and this
     // expectation together — and a renderer that typed 0027 by hand goes red.
     expect(valueOf(body, 'UMask')).toBe(octal(0o777 & ~(MODES.webspace.mode & 0o777)));
-    expect(valueOf(body, 'RuntimeDirectoryMode')).toBe(octal(MODES.runtimeDir.mode));
   });
 
-  test('RuntimeDirectory= is the layout’s, and relative to /run', () => {
-    const { layout, body } = renderFrom(baseDoc());
-    const value = valueOf(body, 'RuntimeDirectory');
-    expect(value).toBe(layout.runtimeDirectory);
-    expect(value.startsWith('/')).toBe(false);
-    expect(layout.runtimeDir.endsWith(value)).toBe(true);
+  test('no RuntimeDirectory=: systemd would own the socket folder with the daemon’s group and shut the engine out (RC1 F4)', () => {
+    expect(directivesOf(bodyOf(baseDoc())).filter(({ key }) => key.startsWith('RuntimeDirectory'))).toEqual([]);
   });
 
   test('the engine’s supervision decisions are inherited, not reinvented', () => {

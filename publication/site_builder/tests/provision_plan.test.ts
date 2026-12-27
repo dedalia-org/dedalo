@@ -35,6 +35,7 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
+import { agentSliceNames } from '../src/drivers/agent_slice';
 import { restoredTreesOf } from '../src/provision/apply';
 import { parseStamp, stamp } from '../src/provision/hash';
 import type { AgentLedger } from '../src/provision/identities';
@@ -459,9 +460,9 @@ describe('the tree', () => {
     );
     const actions = planFor(decl, bareHost());
     const dirs = new Set(actions.filter(action => action.kind === 'dir').map(action => action.path));
-    // The one writable path that is ROOT's, not the daemon's — the sites' egress base — is
-    // created by systemd-tmpfiles from the rendered tmpfiles.d file (applied before the daemon
-    // starts), never by a plan `dir` action: it must be a `d` line of THAT file, as root.
+    // What is in /run — the socket folder and the sites' egress base — is created by
+    // systemd-tmpfiles from the rendered tmpfiles.d file (applied before the daemon starts),
+    // never by a plan `dir` action: it must be a `d` line of THAT file.
     const tmpfiles = actions.find(
       (action): action is Extract<(typeof actions)[number], { kind: 'file' }> =>
         action.kind === 'file' && action.path === decl.layout.agentTmpfilesPath,
@@ -470,7 +471,7 @@ describe('the tree', () => {
     const uncreated: string[] = [];
     for (const writable of readWritePaths(decl.layout)) {
       if (dirs.has(writable)) continue;
-      if (tmpfilesLines.includes(`d ${writable} 0755 root root -`)) continue;
+      if (tmpfilesLines.some(line => line.startsWith(`d ${writable} `))) continue;
       uncreated.push(writable);
     }
     expect(uncreated).toEqual([]);
@@ -490,7 +491,6 @@ describe('the tree', () => {
       [decl.layout.stateDir, 'stateDir'],
       [decl.layout.roots.workspaces, 'workspaces'],
       [decl.layout.roots.audit, 'auditDir'],
-      [decl.layout.runtimeDir, 'runtimeDir'],
       [decl.layout.agentStateRoot, 'agentStateRoot'],
       [decl.layout.retiredDir, 'retired'],
       [join(decl.layout.agentStateRoot, 's1'), 'agentStateSite'],
@@ -1887,6 +1887,87 @@ describe('a plan that broke one of its own rules would be refused', () => {
     expect(refusal(() => assertPlanIsCoherent([broken, ...actions.slice(1)], decl.layout))).toContain(
       `plan(${decl.layout.instance})`,
     );
+  });
+});
+
+/** A settled museum with its daemon running, and the socket the engine needs. */
+function serving(decl: Declaration): HostState {
+  const { user, engineGroup } = decl.layout.identity;
+  const socket: PathObservation = { type: 'other', owner: user, group: engineGroup, mode: 0o660 };
+  return { ...settle(decl).host, unitActive: true, daemonSocket: socket, liveSlices: [] };
+}
+
+describe('RC1 F4: the engine reaches the running daemon, held on the real host', () => {
+  const decl = declare();
+
+  test('a settled museum whose socket is the engine’s owes nothing', () => {
+    expect(planFor(decl, serving(decl))).toEqual([]);
+  });
+
+  test('a socket of another group, or none that listens, restarts the daemon', () => {
+    const host = serving(decl);
+    const own = { ...(host.daemonSocket as PathObservation), group: decl.layout.identity.group };
+    for (const daemonSocket of [own, null]) {
+      const actions = planFor(decl, { ...host, daemonSocket });
+      expect(execSteps(actions)).toEqual(['unit_restart']);
+      expect(actions[0]?.reason).toContain('the engine cannot reach the running daemon');
+    }
+  });
+
+  test('the socket folder the older unit left (its own group, 0750) is made again', () => {
+    const { user, group } = decl.layout.identity;
+    const older = withEntries(serving(decl), { [decl.layout.runtimeDir]: { type: 'dir', owner: user, group, mode: 0o750 } });
+    expect(execSteps(planFor(decl, older))).toEqual(['agent_tmpfiles_create']);
+  });
+});
+
+describe('RC1 F8: a changed limit reaches the slice that stands', () => {
+  const decl = declare();
+  const names = agentSliceNames(decl.layout.instance);
+  const live = (kernel: string) => [{ name: names.runs, loaded: '6442450944', kernel }];
+
+  test('the kernel holding another limit than systemd is a step; the same limit is none', () => {
+    const host = serving(decl);
+    expect(planFor(decl, { ...host, liveSlices: live('6442450944') })).toEqual([]);
+    const actions = planFor(decl, { ...host, liveSlices: live('314572800') });
+    expect(execSteps(actions)).toEqual(['daemon_reload', 'agent_slices_realise']);
+    expect(actions[1]).toMatchObject({ argv: ['systemd-run', '--quiet', '--wait', '--collect', `--slice=${names.runs}`, '/usr/bin/true'] });
+  });
+
+  test('a rewritten slice file is followed by the reload, then by the step — only when the slice stands', () => {
+    const host = serving(decl);
+    const edited = withEntries(host, {
+      [join(decl.layout.unitDir, names.runs)]: { ...host.entries[join(decl.layout.unitDir, names.runs)], type: 'file', content: 'edited' },
+    });
+    const steps = (state: HostState) => execSteps(planFor(decl, state)).filter(step => /reload|realise/.test(step));
+    expect(steps({ ...edited, liveSlices: live('6442450944') })).toEqual(['daemon_reload', 'agent_slices_realise']);
+    expect(steps(edited)).toEqual(['daemon_reload']);
+  });
+});
+
+describe('RC1 F5, F6: a host with SELinux', () => {
+  const decl = declare();
+  const webspace = decl.layout.sites[0]!.webspace;
+
+  test('a webspace whose readable label can be restored is relabelled IN it; the others are left to the operator', () => {
+    const host = serving(decl);
+    const [action, ...rest] = planFor(decl, { ...host, selinux: { bunType: 'bin_t', webspaces: [{ webspace, state: 'restorable' }] } });
+    expect(rest).toEqual([]);
+    expect(action).toMatchObject({ step: 'web_label_restore', argv: ['restorecon', '-R', '.'], in: webspace });
+    const unreadable = { webspace, state: 'unreadable', at: webspace, label: 'u:r:var_t:s0', hasRule: false } as const;
+    expect(planFor(decl, { ...host, selinux: { bunType: 'bin_t', webspaces: [unreadable] } })).toEqual([]);
+  });
+
+  test('on a first apply the label is restored after the webspace is made', () => {
+    const steps = planFor(decl, { ...bareHost(), selinux: { bunType: null, webspaces: [{ webspace, state: 'restorable' }] } });
+    const made = steps.findIndex(action => action.kind === 'dir' && action.path === webspace);
+    expect(made).toBeGreaterThanOrEqual(0);
+    expect(steps.findIndex(action => action.kind === 'exec' && action.step === 'web_label_restore')).toBeGreaterThan(made);
+  });
+
+  test('the engine’s Bun is refused before anything is planned', () => {
+    const host = { ...bareHost(), selinux: { bunType: 'dedalo_engine_exec_t', webspaces: [] } };
+    expect(refusal(() => planFor(decl, host))).toContain("declare engine.bun_bin '/opt/dedalo/provision/bin/bun'");
   });
 });
 

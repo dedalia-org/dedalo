@@ -1,21 +1,20 @@
-# dedalo-provision: example env 6b84488fd409eb34dd6b930ec69d3540fe45a9362843b596c3ca2a912061badf
+# dedalo-provision: example env 5aea9fd194a49b625d642d25ad1b6741d6038ca06f3583fa012513358e78f8e3
 # GENERATED FILE — do not edit.
 #
-# The environment of the Dédalo site-builder daemon for instance 'example'.
+# The settings of the Dédalo site-builder daemon for instance 'example'.
 # Reference instance declaration - generic, never a real museum's name (the same law as the engine's generic 'test' TLD).
 #
 # Every value below is DERIVED from the declaration at
 #   /etc/dedalo_sites/instances/example/instance.json
 # and installed by the provisioner; the generated unit (dedalo-site-builder@example.service)
-# is what puts it into the daemon's environment. A hand edit here is DRIFT: the stamp on
+# names this file to the daemon, which reads it at start. A hand edit here is DRIFT: the stamp on
 # the first line is a hash of everything below it, so the next 'provision check' reports
 # this file as edited. Change the declaration and re-run the provisioner instead — an
 # edit made here is lost, and until it is lost it is a museum running a configuration
 # nothing on disk describes.
 #
 # NO SECRET APPEARS IN THIS FILE. That is not a habit, it is what makes the file safe to
-# be readable by the service user's group at all — and its whole contents reach every
-# agent child this daemon spawns.
+# be readable by the service user's group at all, which every site's agent account is in.
 #
 # The credentials this instance uses arrive through systemd LoadCredential=, out of
 # root-owned 0600 files the service user cannot open, and are read by the daemon at

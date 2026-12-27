@@ -728,6 +728,10 @@ const EXEMPT: Readonly<Record<string, string>> = {
 		'`sudo cat` of the agent’s own token; its rendered copy under deploy/examples is judged by (e)',
 	'publication/site_builder/deploy/probes/lead1b_pid1_probe.sh':
 		'a developer’s probe, copied by hand to a scratch host',
+	'publication/site_builder/deploy/probes/provisioned_site_probe.sh':
+		'a probe a maintainer runs as root from root’s own copy of the package',
+	'publication/site_builder/src/provision/selinux.ts':
+		'the copy of a root-owned Bun and the labels (install, semanage, restorecon): no program of an instance is run',
 	'publication/site_builder/src/provision/render/engine_fragment.ts':
 		'the pairing fragment: its rendered copy under deploy/examples is judged by (e) (RDA-1571)',
 	'scripts/ci/instance_tier.sh': 'a comment on the drill runner (no sudo reaches a host)',

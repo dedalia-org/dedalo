@@ -46,6 +46,7 @@
  */
 
 import { join } from 'node:path';
+import { kernelHolds, type LiveSlice } from '../drivers/agent_slice';
 import { SYSTEMD_FLOOR } from '../drivers/unit_properties';
 import type { AdoptIo, AdoptOverlay, InferOptions, MigrationReport, MigrationStep, PreInstance } from './adopt';
 import {
@@ -60,15 +61,15 @@ import {
   resumeSurfaces,
 } from './adopt';
 import type { ApplyReport, CheckReport, ProvisionIo, WebServerObservation } from './apply';
-import { apply, check, hostIo, observeHost, observeWebServer, readAgentLedger } from './apply';
-import { daemonDownReason } from './daemon_up';
+import { apply, check, hostIo, liveSlices, observeHost, observeLabels, observeWebServer, readAgentLedger } from './apply';
+import { daemonDownReason, type ServedDaemon } from './daemon_up';
 import type { Fleet, FleetMember, FleetMembers } from './fleet';
 import { assertFleetDisjoint, loadFleet } from './fleet';
 import { type AgentLedger, ledgerOrdinals } from './identities';
 import type { InstanceLayout, InstanceManifest } from './layout';
 import { DEFAULT_PATHS, derive } from './layout';
 import { type LegacyVhost, legacyVhostLines, legacyVhosts } from './legacy_vhosts';
-import type { Action, HostState, OrphanedVhost, VhostCensus } from './plan';
+import type { Action, ExecStep, HostState, OrphanedVhost, VhostCensus } from './plan';
 import { changesTheHost, describe, orphanedVhosts, plan, webServerUnitFor } from './plan';
 import type { RemovableFile, RemovalHost, RemovalIo, RemovalReport, RemovalStep } from './remove';
 import {
@@ -85,6 +86,7 @@ import type { Artifact } from './render';
 import { renderAll } from './render';
 import { TOKEN_PLACEHOLDER } from './render/engine_fragment';
 import { CREDENTIAL_NAME_PATTERN } from './schema';
+import { type SelinuxObservation, unreadableLabelLines } from './selinux';
 import type { ServedSite, ServingReport, SurfaceExpectation } from './verify';
 import { describeVerdict, expectationsFor, relocateExpectations, verifyServing } from './verify';
 
@@ -172,8 +174,12 @@ export interface ProvisionDeps {
   apply(actions: readonly Action[], io: ProvisionIo): ApplyReport;
   check(actions: readonly Action[]): CheckReport;
   hostIo(): ProvisionIo;
-  /** Why the daemon this run started is not up, or null (RDA-859). */
-  daemonDownReason(unit: string, io: ProvisionIo): string | null;
+  /** Why the daemon this run started is not up and serving the engine, or null (RDA-859, RC1 F2). */
+  daemonDownReason(daemon: ServedDaemon, io: ProvisionIo): string | null;
+  /** The museum's agent slices as they stand after an apply (RC1 F8). */
+  liveSlices(layout: InstanceLayout): readonly LiveSlice[];
+  /** The SELinux labels as they stand after an apply (RC1 F6). */
+  observeLabels(layout: InstanceLayout): SelinuxObservation | undefined;
 
   /* ── adoption. The declaration is INFERRED here and provisioned by plan/apply above. ── */
   adoptIo(): AdoptIo;
@@ -229,6 +235,8 @@ export function hostDeps(): ProvisionDeps {
     check,
     hostIo,
     daemonDownReason,
+    liveSlices,
+    observeLabels,
     adoptIo,
     observePreInstance,
     inferManifest,
@@ -929,6 +937,7 @@ function runCheck(context: VerbContext): number {
       reportOrphans(context, member.layout, orphans, planned.host.webServerUnit);
       code = worse(code, EXIT.DRIFT);
     }
+    if (reportUnreadable(context, member.instance, planned.host.selinux)) code = worse(code, EXIT.DRIFT);
 
     // AWAITING FIRST, and non-zero. These are files only a human can put there — a provider
     // key, an adopted password file. Reporting them after "converged" would be reporting
@@ -1022,6 +1031,19 @@ function reportOrphans(
   err(`  if that was a mistake, or retire it by hand if it was not.`);
   for (const line of copyLines(orphans)) err(`  ${line}`);
   for (const line of orphanRemedyLines(layout, observedUnit, orphans)) err(`  ${line}`);
+}
+
+/**
+ * NAME EVERY WEBSPACE WHOSE LABEL THE WEB SERVER MAY NOT READ, where the host's policy has no readable
+ * one to restore: the sites answer 403, and no owner or mode says why. The rule it needs is an addition
+ * to the host's policy, so it is printed and never made. Answers whether there was any.
+ */
+function reportUnreadable(context: VerbContext, instance: string, observed: SelinuxObservation | undefined): boolean {
+  const unreadable = (observed?.webspaces ?? []).flatMap(label => (label.state === 'unreadable' ? [label] : []));
+  for (const label of unreadable) {
+    context.err(`provision: instance '${instance}': ${unreadableLabelLines(label).join('\n')}`);
+  }
+  return unreadable.length > 0;
 }
 
 /** One undeclared vhost as an operator reads it: where, whether it is served, and what it was. */
@@ -1172,7 +1194,10 @@ function convergeOne(context: VerbContext, member: FleetMember): number {
 
   const work = planned.actions.filter(action => deps.changesTheHost(action));
   const notices = planned.actions.filter(action => !deps.changesTheHost(action));
-  if (work.length === 0) return worse(applyNothing(context, member.instance, notices, orphans.length), orphanCode);
+  if (work.length === 0) {
+    const labelCode = reportUnreadable(context, member.instance, planned.host.selinux) ? EXIT.REFUSED : EXIT.OK;
+    return worse(worse(applyNothing(context, member.instance, notices, orphans.length), orphanCode), labelCode);
+  }
 
   out(`${member.instance}: applying ${planned.actions.length} action(s)`);
 
@@ -1202,21 +1227,35 @@ function convergeOne(context: VerbContext, member: FleetMember): number {
       `${report.written.length} file(s) written${report.changed ? '' : ' — nothing on this host changed'}.`,
   );
   const daemonCode = daemonStaysUp(context, member.layout, report) ? EXIT.OK : EXIT.FAILED;
+  const limitCode = limitsAreHeld(context, member.layout, report) ? EXIT.OK : EXIT.FAILED;
+  const labelCode = reportUnreadable(context, member.instance, deps.observeLabels(member.layout)) ? EXIT.REFUSED : EXIT.OK;
   const code = report.awaiting.length > 0 ? reportAwaiting(context, member.instance, awaitingLines(deps, report.awaiting, notices)) : EXIT.OK;
   out('');
-  return worse(worse(code, orphanCode), daemonCode);
+  return [orphanCode, daemonCode, limitCode, labelCode].reduce(worse, code);
 }
 
-/** After a start or a restart: is the daemon still there (RDA-859)? Names the journal when it is not. */
+/** Did this apply run one of these commands? */
+function didRun(report: ApplyReport, steps: readonly ExecStep[]): boolean {
+  return report.outcomes.some(({ action, status }) => status === 'done' && action.kind === 'exec' && steps.includes(action.step));
+}
+
+/** After the limit was pushed: does the kernel hold it (RC1 F8)? */
+function limitsAreHeld(context: VerbContext, layout: InstanceLayout, report: ApplyReport): boolean {
+  if (!didRun(report, ['agent_slices_realise'])) return true;
+  const unheld = context.deps.liveSlices(layout).filter(slice => !kernelHolds(slice));
+  for (const { name, loaded, kernel } of unheld) {
+    context.err(`provision: '${name}' was given its limit and the kernel does not hold it: memory.max is ${kernel}, systemd says ${loaded}.`);
+  }
+  return unheld.length === 0;
+}
+
+/** After a start or a restart: is the daemon there and serving (RDA-859, RC1 F2)? Names the journal when it is not. */
 function daemonStaysUp(context: VerbContext, layout: InstanceLayout, report: ApplyReport): boolean {
-  const started = report.outcomes.some(
-    ({ action, status }) => status === 'done' && action.kind === 'exec' && ['unit_start', 'unit_restart'].includes(action.step),
-  );
-  if (!started) return true;
+  if (!didRun(report, ['unit_start', 'unit_restart'])) return true;
   const { deps, err } = context;
-  const reason = deps.daemonDownReason(layout.unitName, deps.hostIo());
+  const reason = deps.daemonDownReason(layout, deps.hostIo());
   if (reason === null) return true;
-  err(`provision: '${layout.unitName}' was started and does not stay up: ${reason}.`);
+  err(`provision: '${layout.unitName}' was started and does not serve: ${reason}.`);
   err(`  Its last lines say why: journalctl -u ${layout.unitName} -n 30`);
   return false;
 }
