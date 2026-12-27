@@ -17,7 +17,7 @@ Nothing yet — no change note has been recorded since the last release.
 
 ## 7.0.0-rc.1 — 2026-12-27
 
-1951 commits: `git log --no-merges v7.0.0-beta.10..v7.0.0-rc.1`
+1957 commits: `git log --no-merges v7.0.0-beta.10..v7.0.0-rc.1`
 
 !!! warning "Action needed when you update"
 
@@ -444,6 +444,12 @@ Nothing yet — no change note has been recorded since the last release.
     While the server was under maintenance, a user who logged in with the right password read "User does not exist or password is invalid". The page now says that the server is under maintenance. After an update, maintenance stays on until root turns it off.
 
     Wire contract: `WC-2026-12-27-login-says-maintenance`.
+
+- **Closing an import or upload tool also closes its upload area.**
+
+    The Zotero and MARC 21 import tools left the drop handlers of their upload area in the page after they
+    were closed. The upload tool and the CSV import, closed while their upload area was still loading, went on
+    drawing it and left an error in the browser console.
 
 - **The list of indexations of a thesaurus term opens for a branch of any number of terms, and its pages reach every row.**
 

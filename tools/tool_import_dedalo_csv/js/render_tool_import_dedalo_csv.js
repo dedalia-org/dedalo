@@ -8,6 +8,7 @@
 	import {validate_tipo} from '../../../core/common/js/common.js'
 	import {append_text_lines, broadcast_record_save} from '../../../core/common/js/utils/index.js'
 	import {ui} from '../../../core/common/js/ui.js'
+	import {mount_service_upload} from '../../../core/services/service_upload/js/service_upload.js'
 	import {a11y} from '../../../core/common/js/a11y.js'
 	import {is_in_flight_creation} from '../../../core/common/js/unknown_outcome.js'
 	import {following_lost, normalize_stream_error, request_failed, response_data} from '../../../core/common/js/api_error.js'
@@ -170,14 +171,7 @@ const render_service_upload = function(self) {
 		})
 
 	// service_upload. Build and render
-		self.service_upload.build()
-		.then(function(){
-			self.service_upload.render()
-			.then(function(tool_upload_node){
-				service_upload_container.appendChild(tool_upload_node)
-				spinner.remove()
-			})
-		})
+		mount_service_upload(self.service_upload, service_upload_container, spinner)
 }//end render_service_upload
 
 

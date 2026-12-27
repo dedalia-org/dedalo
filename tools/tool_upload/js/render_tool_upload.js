@@ -8,6 +8,7 @@
 	import {dd_request_idle_callback} from '../../../core/common/js/events.js'
 	import {get_instance} from '../../../core/common/js/instances.js'
 	import {ui} from '../../../core/common/js/ui.js'
+	import {mount_service_upload} from '../../../core/services/service_upload/js/service_upload.js'
 	import {request_failed, response_data} from '../../../core/common/js/api_error.js'
 	import {handle_api_error} from '../../../core/common/js/error_dispatch.js'
 	import {error_debug_suffix, error_text} from '../../../core/common/js/render_api_error.js'
@@ -111,14 +112,7 @@ render_tool_upload.prototype.edit = async function (options) {
 			parent			: service_upload_container
 		})
 		// service_upload. Build and render
-		self.service_upload.build()
-		.then(function(){
-			self.service_upload.render()
-			.then(function(tool_upload_node){
-				service_upload_container.appendChild(tool_upload_node)
-				spinner.remove()
-			})
-		})
+		mount_service_upload(self.service_upload, service_upload_container, spinner)
 
 
 	return wrapper

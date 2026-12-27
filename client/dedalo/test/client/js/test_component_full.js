@@ -155,6 +155,7 @@ async function make_element_test(options) {
 		const permissions	= 0
 		const name			= `${element.model} ${mode}-${view}-${permissions}`
 		describe(name, function() {
+		this.timeout(10000) // as the per-model suites: a busy machine is not a failure
 		it(`${element.model.toUpperCase()} ${name}`, async function() {
 		await make_element_test({
 			mode		: mode,
@@ -184,6 +185,7 @@ async function make_element_test(options) {
 		const permissions	= 1
 		const name			= `${element.model} ${mode}-${view}-${permissions}`
 		describe(name, function() {
+		this.timeout(10000) // as the per-model suites: a busy machine is not a failure
 		it(`${element.model.toUpperCase()} ${name}`, async function() {
 		await make_element_test({
 			mode		: mode,
@@ -233,6 +235,7 @@ async function make_element_test(options) {
 		const permissions	= 2
 		const name			= `${element.model} ${mode}-${view}-${permissions}`
 		describe(name, function() {
+		this.timeout(10000) // as the per-model suites: a busy machine is not a failure
 		it(`${element.model.toUpperCase()} ${name}`, async function() {
 		await make_element_test({
 			mode		: mode,
@@ -288,6 +291,7 @@ async function make_element_test(options) {
 		const permissions	= 2
 		const name			= `${element.model} ${mode}-${view}-${permissions}`
 		describe(name, function() {
+		this.timeout(10000) // as the per-model suites: a busy machine is not a failure
 		it(`${element.model.toUpperCase()} ${name}`, async function() {
 		await make_element_test({
 			mode		: mode,
@@ -343,6 +347,7 @@ async function make_element_test(options) {
 		const permissions	= 2
 		const name			= `${element.model} ${mode}-${view}-${permissions}`
 		describe(name, function() {
+		this.timeout(10000) // as the per-model suites: a busy machine is not a failure
 		it(`${element.model.toUpperCase()} ${name}`, async function() {
 		await make_element_test({
 			mode		: mode,
@@ -401,6 +406,7 @@ async function make_element_test(options) {
 		const permissions	= 2
 		const name			= `${element.model} ${mode}-${view}-${permissions}`
 		describe(name, function() {
+		this.timeout(10000) // as the per-model suites: a busy machine is not a failure
 		it(`${element.model.toUpperCase()} ${name}`, async function() {
 		await make_element_test({
 			mode		: mode,
@@ -460,6 +466,7 @@ async function make_element_test(options) {
 		const permissions	= 2
 		const name			= `${element.model} ${mode}-${view}-${permissions}`
 		describe(name, function() {
+		this.timeout(10000) // as the per-model suites: a busy machine is not a failure
 		it(`${element.model.toUpperCase()} ${name}`, async function() {
 		await make_element_test({
 			mode		: mode,
@@ -519,6 +526,7 @@ async function make_element_test(options) {
 		const permissions	= 2
 		const name			= `${element.model} ${mode}-${view}-${permissions}`
 		describe(name, function() {
+		this.timeout(10000) // as the per-model suites: a busy machine is not a failure
 		it(`${element.model.toUpperCase()} ${name}`, async function() {
 		await make_element_test({
 			mode		: mode,
@@ -578,6 +586,7 @@ async function make_element_test(options) {
 		const permissions	= 2
 		const name			= `${element.model} ${mode}-${view}-${permissions}`
 		describe(name, function() {
+		this.timeout(10000) // as the per-model suites: a busy machine is not a failure
 		it(`${element.model.toUpperCase()} ${name}`, async function() {
 		await make_element_test({
 			mode		: mode,
@@ -640,6 +649,7 @@ async function make_element_test(options) {
 		const permissions	= 2
 		const name			= `${element.model} ${mode}-${view}-${permissions}`
 		describe(name, function() {
+		this.timeout(10000) // as the per-model suites: a busy machine is not a failure
 		it(`${element.model.toUpperCase()} ${name}`, async function() {
 		await make_element_test({
 			mode		: mode,

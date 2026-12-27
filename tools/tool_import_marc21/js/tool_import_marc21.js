@@ -208,6 +208,8 @@ tool_import_marc21.prototype.build = async function(autoload=false) {
 				component_option	: null,
 				file_processor		: null
 			})
+			// owned: destroyed with the tool (and replaced by a refresh)
+			self.ar_instances.push(self.service_upload)
 			await self.service_upload.build()
 
 		// Service tmp_section
@@ -219,6 +221,7 @@ tool_import_marc21.prototype.build = async function(autoload=false) {
 				caller	: self,
 				ddo_map	: self.tool_config.ddo_map.filter(el => el.role==='input_component')
 			})
+			self.ar_instances.push(self.service_tmp_section)
 			await self.service_tmp_section.build()
 
 	} catch (error) {

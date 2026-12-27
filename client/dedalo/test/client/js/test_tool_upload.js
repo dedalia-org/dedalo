@@ -20,6 +20,7 @@
  */
 
 import {get_content_data} from '../../../core/services/service_upload/js/render_edit_service_upload.js'
+import {mount_service_upload} from '../../../core/services/service_upload/js/service_upload.js'
 import {tool_upload} from '../../../tools/tool_upload/js/tool_upload.js'
 
 
@@ -127,6 +128,54 @@ describe('SERVICE_UPLOAD OCR OPTIONS', function() {
 		assert.equal(no_langs.querySelector('.ocr_options_container'), null, 'expected no panel without langs')
 		const no_engine = get_content_data(fake_self({pdf_ocr_engine : false, pdf_ocr_langs : [first_lang]}))
 		assert.equal(no_engine.querySelector('.ocr_options_container'), null, 'expected no panel without engine')
+	})
+
+})
+
+
+/**
+* SERVICE_UPLOAD MOUNT
+* A tool renders without waiting for its upload service: on a slow machine it
+* closes while the service still builds or renders.
+*/
+describe('SERVICE_UPLOAD MOUNT', function() {
+
+	const mount = async function(ends_at) {
+		const calls		= []
+		const container	= document.createElement('div')
+		const spinner	= container.appendChild(document.createElement('div'))
+		const service	= {status : 'built'}
+		const step = (name, value) => async () => {
+			calls.push(name)
+			await Promise.resolve()
+			if (ends_at===name) service.status = 'destroyed'
+			return value
+		}
+		const node = document.createElement('form')
+		service.build	= step('build', true)
+		service.render	= step('render', node)
+		const mounted = await mount_service_upload(service, container, spinner)
+		return {calls, mounted, nodes : [...container.children], node, spinner}
+	}
+
+	it('a living service is rendered in place of the spinner', async function() {
+		const result = await mount(null)
+		assert.equal(result.mounted, true)
+		assert.deepEqual(result.calls, ['build', 'render'])
+		assert.deepEqual(result.nodes, [result.node])
+	})
+
+	it('a service destroyed while it builds is never rendered', async function() {
+		const result = await mount('build')
+		assert.equal(result.mounted, false)
+		assert.deepEqual(result.calls, ['build'])
+		assert.deepEqual(result.nodes, [result.spinner])
+	})
+
+	it('a service destroyed while it renders is not put in the page', async function() {
+		const result = await mount('render')
+		assert.equal(result.mounted, false)
+		assert.deepEqual(result.nodes, [result.spinner])
 	})
 
 })

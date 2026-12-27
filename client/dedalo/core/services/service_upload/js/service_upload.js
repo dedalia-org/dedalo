@@ -40,6 +40,7 @@
 	import { data_manager } from '../../../common/js/data_manager.js'
 	import { dd_console } from '../../../common/js/utils/index.js'
 	import { common, create_source } from '../../../common/js/common.js'
+	import { has_ended } from '../../../common/js/lifecycle.js'
 	import { render_edit_service_upload } from './render_edit_service_upload.js'
 	import { validate_file, create_connection_pool, create_transfer } from './upload_transport.js'
 	import {response_data, request_failed, client_failure, ApiError, CLIENT_ERROR} from '../../../common/js/api_error.js'
@@ -282,6 +283,40 @@ service_upload.prototype.build = async function(autoload=false) {
 
 	return true
 }//end build_custom
+
+
+
+/**
+* MOUNT_SERVICE_UPLOAD
+* Builds and renders a service that its tool's own render does not wait for, and
+* puts its node in the container in place of the spinner.
+*
+* (!) The tool may close (or refresh, which replaces the service) while the build
+* is in flight: a destroyed service has no caller left, so it is never rendered.
+*
+* @param {Object} service_upload - The instance to mount.
+* @param {HTMLElement} container - Receives the rendered node.
+* @param {HTMLElement} spinner - Removed once the node is in.
+* @returns {Promise<boolean>} false when the service ended before its node was in.
+*/
+export const mount_service_upload = async function(service_upload, container, spinner) {
+
+	await service_upload.build()
+	if (has_ended(service_upload)) {
+		return false
+	}
+
+	const node = await service_upload.render()
+	if (!node || has_ended(service_upload)) {
+		return false
+	}
+
+	container.appendChild(node)
+	spinner.remove()
+
+
+	return true
+}//end mount_service_upload
 
 
 

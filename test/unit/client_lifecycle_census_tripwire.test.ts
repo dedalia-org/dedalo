@@ -1124,8 +1124,13 @@ describe('Q7.2 — the lifecycle probe reds are disclosed, reasoned and frozen',
 			key: string,
 			failure: string | null,
 			kinds: string[],
+			entries?: Record<string, ProbeRed>,
 		) => { ok: boolean; message: string };
-		probe_verdict: (key: string, kinds: string[]) => { ok: boolean; message: string };
+		probe_verdict: (
+			key: string,
+			kinds: string[],
+			entries?: Record<string, ProbeRed>,
+		) => { ok: boolean; message: string };
 		TIMING_KINDS: readonly string[];
 		WARMED: readonly { file: string; kind: string; detail: string }[];
 	};
@@ -1193,70 +1198,73 @@ describe('Q7.2 — the lifecycle probe reds are disclosed, reasoned and frozen',
 	});
 
 	test('cycle_verdict: unlisted must be clean, a leak entry must still leak only its kinds, an open entry must fail at its step with its message', () => {
-		const leak = Object.entries(PROBE_REDS).find(
-			([, e]) =>
-				Array.isArray(e.kinds) &&
-				(e.racy ?? []).length === 0 &&
-				e.open === undefined &&
-				e.kinds.filter((k) => !TIMING_KINDS.includes(k)).length >= 2,
-		);
-		const timingOnly = Object.entries(PROBE_REDS).find(
-			([, e]) => Array.isArray(e.kinds) && e.kinds.every((k) => TIMING_KINDS.includes(k)),
-		);
-		const race = Object.entries(PROBE_REDS).find(([, e]) => (e.racy ?? []).length > 0);
-		const open = Object.entries(PROBE_REDS).find(([, e]) => typeof e.open === 'string');
-		expect(leak).toBeDefined();
-		expect(open).toBeDefined();
-		const [leakKey, leakEntry] = leak as [string, ProbeRed];
-		const [openKey, openEntry] = open as [string, ProbeRed];
-		const leakKinds = (leakEntry.kinds as string[]).slice().sort();
+		// PLANTED entries: the live list only shrinks, so it cannot be asked to keep an example
+		// of every shape (its last two-kind leak left it when the tools were fixed).
+		const planted: Record<string, ProbeRed> = {
+			leak: { kinds: ['event_manager', 'late_error', 'listener:document:drop'] },
+			timing: { kinds: ['late_error'] },
+			race: { kinds: ['event_manager', 'worker'], racy: ['worker'] },
+			open: { open: 'planted', step: 'refresh 1', match: 'refused (false)' },
+		};
+		const cycle = (key: string, failure: string | null, kinds: string[]) =>
+			cycle_verdict(key, failure, kinds, planted);
+		const probe = (key: string, kinds: string[]) => probe_verdict(key, kinds, planted);
+		const leakKinds = planted.leak?.kinds as string[];
 
-		expect(probe_verdict('tool:tool_unlisted_planted', []).ok).toBe(true);
-		expect(probe_verdict('tool:tool_unlisted_planted', ['worker']).ok).toBe(false);
-		expect(cycle_verdict('tool:tool_unlisted_planted', 'build: boom', []).ok).toBe(false);
+		expect(probe('unlisted', []).ok).toBe(true);
+		expect(probe('unlisted', ['worker']).ok).toBe(false);
+		expect(cycle('unlisted', 'build: boom', []).ok).toBe(false);
 
-		expect(probe_verdict(leakKey, leakKinds).ok).toBe(true);
-		expect(probe_verdict(leakKey, []).ok).toBe(false);
+		expect(probe('leak', leakKinds).ok).toBe(true);
+		expect(probe('leak', []).message).toContain('is now CLEAN');
 		// EVERY listed non-timing kind must still show: one fixed leak of two is red
 		// until the entry narrows (review of the Q7 lane, finding 8)
-		const fixedOne = leakKinds.filter((k) => !TIMING_KINDS.includes(k))[0] as string;
-		const partly = probe_verdict(
-			leakKey,
-			leakKinds.filter((k) => k !== fixedOne),
-		);
-		expect(partly.ok).toBe(false);
-		expect(partly.message).toContain('no longer shows');
-		expect(probe_verdict(leakKey, [...leakKinds, 'zz_unlisted_kind'].sort()).ok).toBe(false);
-		expect(cycle_verdict(leakKey, 'render: boom', leakKinds).ok).toBe(false);
+		for (const fixed of leakKinds.filter((k) => !TIMING_KINDS.includes(k))) {
+			const partly = probe(
+				'leak',
+				leakKinds.filter((k) => k !== fixed),
+			);
+			expect(partly.ok, fixed).toBe(false);
+			expect(partly.message).toContain(`[${fixed}] no longer shows`);
+		}
+		expect(probe('leak', [...leakKinds, 'zz_unlisted_kind']).message).toContain('now also leaks');
+		expect(cycle('leak', 'render: boom', leakKinds).ok).toBe(false);
 
 		// a timing kind is allowed, never required
-		if (timingOnly) expect(probe_verdict(timingOnly[0], []).ok).toBe(true);
+		expect(probe('leak', ['event_manager', 'listener:document:drop']).ok).toBe(true);
+		expect(probe('timing', []).ok).toBe(true);
+		expect(probe('timing', ['late_error']).ok).toBe(true);
 		// a racy kind may be absent, the others may not; it never leaks an unlisted kind
-		expect(race).toBeDefined();
-		const [raceKey, raceEntry] = race as [string, ProbeRed];
-		const raceKinds = (raceEntry.kinds as string[]).slice().sort();
-		const steady = raceKinds.filter((k) => !(raceEntry.racy ?? []).includes(k));
-		expect(probe_verdict(raceKey, raceKinds).ok).toBe(true);
-		expect(probe_verdict(raceKey, steady).ok).toBe(true);
-		expect(probe_verdict(raceKey, [...raceKinds, 'zz_unlisted_kind'].sort()).ok).toBe(false);
-		const steadyRequired = steady.filter((k) => !TIMING_KINDS.includes(k));
-		if (steadyRequired.length > 0) expect(probe_verdict(raceKey, []).ok).toBe(false);
+		expect(probe('race', ['event_manager', 'worker']).ok).toBe(true);
+		expect(probe('race', ['event_manager']).ok).toBe(true);
+		expect(probe('race', ['worker']).ok).toBe(false);
+		expect(probe('race', []).ok).toBe(false);
+		expect(probe('race', ['event_manager', 'worker', 'zz_unlisted_kind']).ok).toBe(false);
 
-		const failure = `${openEntry.step}: ${openEntry.match} (planted)`;
-		expect(cycle_verdict(openKey, failure, []).ok).toBe(true);
-		expect(cycle_verdict(openKey, null, []).ok, 'an open entry that completes is red').toBe(false);
+		const failure = 'refresh 1: refused (false) (planted)';
+		expect(cycle('open', failure, []).ok).toBe(true);
+		expect(cycle('open', null, []).ok, 'an open entry that completes is red').toBe(false);
 		expect(
-			cycle_verdict(openKey, `${openEntry.step}: something else entirely`, []).ok,
+			cycle('open', 'refresh 1: something else entirely', []).ok,
 			'an open entry failing with another message is red',
 		).toBe(false);
 		expect(
-			cycle_verdict(openKey, `zz_step: ${openEntry.match}`, []).ok,
+			cycle('open', 'zz_step: refused (false)', []).ok,
 			'an open entry failing at another step is red',
 		).toBe(false);
 		expect(
-			cycle_verdict(openKey, failure, ['zz_unlisted_kind']).ok,
+			cycle('open', failure, ['zz_unlisted_kind']).ok,
 			'a partial cycle that leaks is judged like a leak',
 		).toBe(false);
+	});
+
+	test('the default list of the verdicts is the disclosed one: every entry passes as disclosed', () => {
+		for (const [key, entry] of Object.entries(PROBE_REDS)) {
+			const kinds = (entry.kinds ?? []).slice().sort();
+			const failure = entry.open === undefined ? null : `${entry.step}: ${entry.match}`;
+			expect(cycle_verdict(key, failure, kinds).message, key).toBe('');
+			expect(cycle_verdict(key, failure, [...kinds, 'zz_unlisted_kind']).ok, key).toBe(false);
+		}
 	});
 
 	test('the frozen probe_reds equal each disclosed entry identity (growth is the generator flag, never a silent edit)', async () => {
