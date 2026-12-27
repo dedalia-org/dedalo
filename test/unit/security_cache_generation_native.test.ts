@@ -44,7 +44,11 @@ import {
 } from '../../src/core/section_record/save_event.ts';
 import '../../src/core/security/filter_records.ts';
 import '../../src/core/security/permissions.ts';
-import { listSecurityCaches, type SecurityCache } from '../../src/core/security/security_cache.ts';
+import {
+	createSecurityCache,
+	listSecurityCaches,
+	type SecurityCache,
+} from '../../src/core/security/security_cache.ts';
 import '../../src/core/tools/registry.ts';
 import { type AstNode, nameOf, walkAst } from '../helpers/ast_walk.ts';
 import { plantEager, plantWrappedListener } from '../helpers/cache_census_plants.ts';
@@ -70,6 +74,9 @@ function heldLoad<V>(value: V): { load: () => Promise<V>; release: () => void } 
 	};
 }
 
+/** A cache nobody listed: every leg below judges it too, so the guard comes with the factory. */
+createSecurityCache<unknown, unknown>('census_probe', ['zzseccensus']);
+
 const caches = () => listSecurityCaches();
 
 afterEach(() => {
@@ -88,6 +95,7 @@ describe('the derived census', () => {
 			'profile_tool_grants',
 			'registered_tools',
 			'active_tool_rows',
+			'census_probe',
 		]) {
 			expect(names).toContain(name);
 		}

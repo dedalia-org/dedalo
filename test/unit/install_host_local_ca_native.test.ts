@@ -230,25 +230,45 @@ describe('A. the production plan of a local CA, every row × web server', () => 
 
 // ── B. the plan's commands, executed ─────────────────────────────────────────
 
-/** A PATH directory with a systemctl stub that logs its argv and answers 0. */
-function systemctlStub(dir: string): { path: string; log: string } {
+/**
+ * A PATH directory with a systemctl stub that logs its argv and answers 0. It names a running
+ * nginx (pid 100, in a planted /proc), whose reload starts a new worker: the script believes no
+ * reload without one (nginx_reload_proof_native has the refusals).
+ */
+function systemctlStub(dir: string): { path: string; log: string; script: string } {
 	const bin = join(dir, 'stub-bin');
 	mkdirSync(bin, { recursive: true });
 	const log = join(dir, 'systemctl.log');
-	writeFileSync(join(bin, 'systemctl'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\nexit 0\n`);
+	const proc = join(dir, 'proc');
+	for (const pid of ['self', '100', '101']) mkdirSync(join(proc, pid), { recursive: true });
+	writeFileSync(join(proc, 'self', 'status'), 'PPid:\t1\n');
+	writeFileSync(join(proc, '100', 'status'), 'PPid:\t1\n');
+	writeFileSync(join(proc, '101', 'cmdline'), 'nginx: worker process\0');
+	writeFileSync(
+		join(bin, 'systemctl'),
+		`#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\ncase "$1 $2" in\n'show '*) echo 100 ;;\n'reload nginx') printf 'PPid:\\t100\\n' > '${proc}/101/status' ;;\nesac\nexit 0\n`,
+	);
+	const script = join(dir, 'dedalo-tls-rotate.sh');
+	writeFileSync(script, readFileSync(SCRIPT, 'utf8').replaceAll('/proc/', `${proc}/`), {
+		mode: 0o755,
+	});
 	chmodSync(join(bin, 'systemctl'), 0o755);
-	return { path: `${bin}:${process.env.PATH ?? '/usr/bin:/bin'}`, log };
+	return { path: `${bin}:${process.env.PATH ?? '/usr/bin:/bin'}`, log, script };
 }
 
 /** Run a plan argv with the root-owned copy and the certificate directory mapped to this machine. */
-function runMapped(argv: readonly string[], dir: string, path?: string) {
+function runMapped(argv: readonly string[], dir: string, stub?: { path: string; script: string }) {
 	const mapped = argv.map((word) =>
-		word === `${BIN_DIR}/dedalo-tls-rotate.sh` ? SCRIPT : word === TLS_DIR ? dir : word,
+		word === `${BIN_DIR}/dedalo-tls-rotate.sh`
+			? (stub?.script ?? SCRIPT)
+			: word === TLS_DIR
+				? dir
+				: word,
 	);
 	const run = Bun.spawnSync(mapped, {
 		stdout: 'pipe',
 		stderr: 'pipe',
-		env: { ...process.env, ...(path === undefined ? {} : { PATH: path }) },
+		env: { ...process.env, ...(stub === undefined ? {} : { PATH: stub.path }) },
 	});
 	return { code: run.exitCode, err: run.stderr.toString() };
 }
@@ -438,11 +458,11 @@ describe('B. the commands the plan renders, executed (real openssl, systemctl st
 			const caBefore = readFileSync(join(renewDir, 'dedalo-local-ca.pem'), 'utf8');
 			const leafBefore = readFileSync(join(renewDir, 'fullchain.pem'), 'utf8');
 			// A fresh certificate: the daily run does nothing, reloads nothing.
-			const idle = runMapped(argv, renewDir, stub.path);
+			const idle = runMapped(argv, renewDir, stub);
 			expect(idle.code).toBe(0);
 			expect(readFileSync(join(renewDir, 'fullchain.pem'), 'utf8')).toBe(leafBefore);
 			// Inside the renewal window (a window wider than the certificate's life = now).
-			const due = runMapped([...argv, '--renew-days', '398'], renewDir, stub.path);
+			const due = runMapped([...argv, '--renew-days', '398'], renewDir, stub);
 			expect(due.err).toBe('');
 			expect(due.code).toBe(0);
 			expect(readFileSync(join(renewDir, 'dedalo-local-ca.pem'), 'utf8')).toBe(caBefore);
