@@ -111,7 +111,10 @@ jobs:
     needs: dedupe
     if: ${{ !cancelled() && (github.event_name != 'push' || needs.dedupe.result != 'success' || needs.dedupe.outputs.skip != 'true') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # 15 → 25 (owner ruling 2026-12-27): green hosted runs take 9–12.5 min, and a runner
+    # ~25% slower was cut off at 15 (2937fd1781: tripwires 629 s against 505 s). A hang
+    # detector, not a budget.
+    timeout-minutes: 25
     # THE CI IMAGE (ci/image.json — scripts/lib/ci_image.ts), the one ci:local and GitLab
     # run: bun = .bun-version, pg18 client, Chromium, media tools, git. As uid 1001, the
     # runner user that owns the mounted workspace — never root, which defeats the
