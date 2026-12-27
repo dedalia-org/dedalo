@@ -5214,6 +5214,11 @@
 			"skipped": 0,
 			"assertions": 23
 		},
+		"test/unit/nginx_reload_proof_native.test.ts": {
+			"tests": 19,
+			"skipped": 0,
+			"assertions": 180
+		},
 		"test/unit/nginx_site_policy_tripwire.test.ts": {
 			"tests": 31,
 			"skipped": 0,
