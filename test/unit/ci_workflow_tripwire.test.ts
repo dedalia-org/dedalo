@@ -4274,8 +4274,8 @@ for a in "$@"; do case "$a" in *:/cfg:ro) cat "\${a%:/cfg:ro}/gitleaks.toml" >> 
 	 * ACCIDENTAL-EDIT TRIPWIRE for the suite-building tier caps. This pins the
 	 * numbers; it does NOT prove a cap fits the work (a tier can outgrow a cap
 	 * while this stays green) and it must not stop a measured re-pin DOWN after
-	 * sharding. The values: db 120 (owner ruling 2026-12-09: green runs 74–81 min,
-	 * two runs cancelled at the old 90 after their unit + parity verdicts), instance 120
+	 * sharding. The values: db 150 (owner ruling 2026-12-27: complete 2-bin runs
+	 * took 99 and 118 min against a cap of 120), instance 120
 	 * (provisional: the 2026-11-03 full-stage run took 48 min; the 2026-11-04
 	 * run was cancelled at 60 at the end of the root persona's last journey — a
 	 * ~3x excursion whose cause is unestablished). A re-pin changes the number
@@ -4287,8 +4287,8 @@ for a in "$@"; do case "$a" in *:/cfg:ro) cat "\${a%:/cfg:ro}/gitleaks.toml" >> 
 		};
 		expect(
 			workflow.jobs.db?.['timeout-minutes'],
-			'db job timeout-minutes — green runs 74–81 min, two cancelled at 90 after no drift; 120 is the current cap',
-		).toBe(120);
+			'db job timeout-minutes — complete 2-bin runs took 99 and 118 min; 150 is the current cap',
+		).toBe(150);
 		expect(
 			workflow.jobs.instance?.['timeout-minutes'],
 			'instance job timeout-minutes — 120 is provisional; re-pin from the TOOK lines of a complete run',

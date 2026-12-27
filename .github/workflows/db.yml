@@ -137,7 +137,9 @@ jobs:
     # 2026-12-27: SHARDED, DEDALO_CI_UNIT_BINS=2 below. The serial unit tier took 84 min on
     # d0934f71a7 and the job was cancelled at 120 in the MariaDB tier. 2 is what the
     # service's stock max_connections (100) seats (ci/compose.yml).
-    timeout-minutes: 120
+    # 2026-12-27 → 150 (owner ruling, the 7.0.0-rc.1 cut): with 2 bins the job took 99 min
+    # on 68401e288c and 118 on 732c41b439, every stage finished both times.
+    timeout-minutes: 150
     # THE CI IMAGE (ci/image.json — scripts/lib/ci_image.ts), the one ci:local and GitLab
     # run: bun = .bun-version, pg18 client, Chromium, media tools, git. As uid 1001, the
     # runner user that owns the mounted workspace — never root, which defeats the
