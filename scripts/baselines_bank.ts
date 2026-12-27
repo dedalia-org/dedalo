@@ -421,6 +421,13 @@ export const REGISTRY: readonly RatchetEntry[] = [
 			'measured only by a real browser run (bun run test:crawl: axe, keyboard and 360px checks on every page as three personas); lowered there by `--update` after a green FULL run',
 	},
 	{
+		id: 'nginx_shared_zones',
+		artifacts: ['engineering/nginx_shared_zones.json'],
+		tier: 'manual',
+		reason:
+			'a contract, not a measure: every zone name ever shipped with its key and size, which nginx cannot change on a reload; a new zone is added by hand under a new name',
+	},
+	{
 		id: 'client_a11y_backlog',
 		artifacts: ['engineering/client_a11y_backlog.json'],
 		tier: 'manual',

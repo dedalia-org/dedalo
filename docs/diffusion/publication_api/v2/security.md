@@ -301,12 +301,75 @@ Key comparison is constant-time: each candidate key is matched with `crypto.timi
 !!! note
     The key set is process-wide, not per-database. An empty or whitespace-only entry in `API_KEYS` is dropped, so a trailing comma never creates an accidental empty (always-matching) key.
 
-!!! warning "Restricted terms of API v1 are not applied"
-    API v1 can blank the passages of a transcription indexed with a restricted term (`TERM_ID_RESTRICTED`, `AR_RESTRICTED_TERMS`). v2 has no such setting: it serves the whole published text, on every route. Do not publish a text that must stay restricted to a database listed in `DB_NAMES`.
+## Restricted passages
+
+A transcription can hold passages that may not be made public: a name, a health matter, something the witness asked to keep out. If those passages are indexed with a thesaurus term, `RESTRICTED_TERMS` keeps their text out of every answer:
+
+```env
+# Empty (default) = off
+RESTRICTED_TERMS=
+
+# The term_id of each term whose passages are not served
+RESTRICTED_TERMS=ts1_23,ts1_45
+```
+
+A `term_id` is the value of that column in a published thesaurus table. The service refuses to start with a value that is not a list of them. Changing it needs a restart.
+
+- **Only the exact terms of the list count**, as in v1. A narrower term is not included: write each one.
+- A term that is published with an empty indexation restricts nothing.
+
+On a separate publication machine, add the line to the service's `v2.env`, which an update never overwrites.
+
+### What an answer shows
+
+- The words of the passage are replaced by `***` and spaces. The text keeps its length, its time codes, its page marks and the marks of the other passages, so positions and video windows are still right. Inside the passage an empty `<wbr>` tag, a star or a tab may stand for the markup it held: they keep the time codes of the words after it, and a browser shows a star at most. All of them are valid in XML, except where the passage held a text that was not (a single `<z>`): there a tag or a reference of the same length stays.
+- In a JSON column every text and every name inside it is blanked. If a passage starts in one of its texts and ends in another, the whole value is served as `null`.
+- This happens where rows leave the database, before anything is cut from them. Records, resolved relations, search results, excerpts, audiovisual fragments, batches and the MCP tools all receive the blanked text.
+- A passage under a restricted term and a public one is blanked. Where passages cross, only the shared part of the public one is blanked. A mark without its pair hides the text up to the end (or from the start).
+- The restricted terms are not listed among the `terms` of an audiovisual fragment.
+- It applies to every language in which the passage is marked.
+
+### What a question can find out
+
+A search or a filter reads the stored text, so it could confirm a hidden word without showing it. For that reason, **a record whose text holds a restricted passage answers no question about that column**, in any of its languages:
+
+- the record is not found, or counted, by a search or a filter on that column, whichever word is asked for: words in its public part included;
+- it sorts on that column as an empty value;
+- the `relevance` of a search on such a column is the number of times the searched words appear in the text, not the score of MariaDB, which would be changed by the hidden words;
+- a search with several words looks up each one separately, and finds the same records as MariaDB would, but for a few rare forms: inside a phrase, `ß` is not the same as `ss`. The ranking signs `>`, `<` and `~`, the distance after a phrase (`@5`), an empty phrase or group, a phrase of more than 200 characters, and `-` before words joined by punctuation are refused with a `400` on such a column;
+- the `X-Response-Time` header is not sent, on any answer, while the setting is on.
+
+The service looks up these records beforehand and leaves them out by their record number, before their text is read, so the time of an answer does not depend on what they hide. It reads each table once, all its text columns together:
+
+- **The first question about the text of a table waits for that reading.** It takes about as long as reading the whole table once: a second or two for 300,000 records with four text columns in our tests. After 5 seconds the request gets a `503` with `Retry-After`; the reading goes on, and the question is answered when it ends. One reading may take up to 10 minutes. After that it is given up, and the next question begins another.
+- **On a table that holds restricted passages, a text search reads every row**, because the search index would tell by its speed that a hidden word is there. In our tests, with texts of 10 KB, 5,000 records took up to 0.7 seconds, 20,000 took 8.5 seconds, and 60,000 never answered within the 10 seconds a request may take (`504`). Tables without restricted passages keep their speed. Keep long restricted texts in a table of their own, of a few thousand records.
+- The list is renewed when a question comes and the last reading began more than 30 seconds before. Meanwhile the last list answers, for up to 10 minutes. If the restricted passages themselves have changed, it does not answer: the request waits, or gets the `503`.
+- **During a long publication, questions about text may answer `503` until it ends.** While the indexation of the restricted terms, or the list of published tables, changes faster than a table can be read, every reading is out of date when it ends. Listing records and opening one by its number keep working.
+- **In the transcription column, a record is left out within 30 seconds of its restricted passage being published in the thesaurus**, whether its text was read or not, and also if its text no longer has the marks. Publish the thesaurus a minute before the transcriptions, and there is no moment in which a search can find the hidden words.
+- **In any other column, a record published after the last reading is not in the list.** If it holds a passage that was already restricted, a search can find it by its hidden words until the next reading ends: normally less than a minute on a site in use, and never more than 10 minutes and the time of one reading. Its text is blanked from the first moment.
+- A column with more than 20,000 of these records, a table with more than 200,000, or a table without `section_id` that holds one, is not found by any text of that column.
+
+The record is still in the lists and is found by its other columns, and its [fragments](search_and_fragments.md#text-fragments) are searched in the blanked text.
+
+### When the passages cannot be told
+
+- If the thesaurus cannot be read, the request fails.
+- If a term of the list is in no published thesaurus table of a database, or its indexation cannot be read, **every** indexed passage of that database is blanked and the log says why. Publish the thesaurus along with the transcriptions.
+- Only the transcription column of the audiovisual table (`AV_MEDIA_TABLE`, `AV_TRANSCRIPTION_COLUMN`) is known to hold the text of its own record. Any other column (an interview with the text of its tapes, for example) does not say which record each mark belongs to. There, a passage is blanked when its tag number is restricted in any record, so some public passages may be blanked too. Tag numbers are small and repeat from one record to another: with many restricted passages, most of the marked texts of those columns are blanked and cannot be searched. The more passages you restrict, the more this happens.
+
+!!! warning "What this setting does not cover"
+    - **The media files.** The voice and the image of a hidden passage are still in the video. The answer still says at which moment the passage is. If it must not be heard, do not publish the video.
+    - **The subtitles.** `subtitles_url` leads to the subtitles service of API v1, or to a file. v2 does not change them, and the setting of v1 (`TERM_ID_RESTRICTED`) blanks at most one passage of a recording. For a recording with restricted passages, do not publish the subtitles.
+    - **A copy of the text without marks:** a summary, a title, or a column published without the index marks.
+    - **What is not indexed**, or is indexed as a whole record and not as a passage.
+    - **That a passage exists**, its length, how much of it was speech, and its place in the text. The thesaurus row of a restricted term is also a published row like any other: it lists the records and tag numbers it indexes, without their text. Leave the term out of a public list in your site, or do not publish its indexation.
+    - **Copies already delivered.** Browsers and proxies may keep an earlier answer until `CACHE_MAX_AGE` ends; empty a proxy or CDN cache after turning the setting on. A passage indexed later is blanked up to 30 seconds after it is published.
+    - **The work of the search index.** MariaDB finds each searched word in its index before the records are left out. We measured no difference beyond the variation between equal requests: 17 ms in 100,000 records, and 1 ms in eight long recordings, with a hidden word and with a word that is nowhere. It can grow with the number of times the word is in the index.
+    - **Anyone who reads the database directly.** The text is still published there, and API v1 follows its own settings. The only complete protection is not to publish the text.
 
 ## CORS
 
-Cross-origin access is controlled by a single variable, `CORS_ORIGIN` (default `*`). It is echoed into `Access-Control-Allow-Origin`; the API always advertises `GET, HEAD, POST, OPTIONS` methods and `Content-Type, X-API-Key, If-None-Match, Mcp-Protocol-Version` request headers (the last is what an MCP client sends after its first call), with preflight cached for 24 hours (`Access-Control-Max-Age: 86400`). `Access-Control-Expose-Headers` lets a page's script read `Link`, `ETag`, `X-Response-Time`, `X-Request-Id` and `Content-Language`. An `OPTIONS` preflight is answered with `204 No Content`.
+Cross-origin access is controlled by a single variable, `CORS_ORIGIN` (default `*`). It is echoed into `Access-Control-Allow-Origin`; the API always advertises `GET, HEAD, POST, OPTIONS` methods and `Content-Type, X-API-Key, If-None-Match, Mcp-Protocol-Version` request headers (the last is what an MCP client sends after its first call), with preflight cached for 24 hours (`Access-Control-Max-Age: 86400`). `Access-Control-Expose-Headers` lets a page's script read `Link`, `ETag`, `X-Response-Time` (not sent with [restricted passages](#restricted-passages)), `X-Request-Id` and `Content-Language`. An `OPTIONS` preflight is answered with `204 No Content`.
 
 ```env
 # Allow any origin (default — appropriate for a fully public dataset)
@@ -344,6 +407,7 @@ A reasonable production posture for a public deployment:
 - Keep `REQUEST_TIMEOUT_MS` at a sane non-zero value.
 - Tune `RATE_LIMIT_RPM` to your traffic; leave `TRUST_PROXY` unset unless your topology is not what `DEPLOYMENT_MODE` says it is.
 - Set `API_KEYS` if the data must be gated, and pin `CORS_ORIGIN` to your front-end origin if browsers send the key: with `*`, a page on any site may send it.
+- If some passages of the transcriptions are not public, set [`RESTRICTED_TERMS`](#restricted-passages), and read what it does not cover.
 - Terminate TLS at the reverse proxy (see the Apache/Nginx deployment modes).
 
 ## Related

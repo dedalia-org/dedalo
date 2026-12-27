@@ -2385,6 +2385,206 @@
 			"lang": "lg-nep",
 			"name": "sitebuilder_surface_preprod",
 			"value": "मस्यौदा"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_build_waiting",
+			"value": "Waiting for its turn to build: place {0}."
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_build_waiting",
+			"value": "En espera de turno para generarse: puesto {0}."
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_build_waiting",
+			"value": "En espera de torn per generar-se: lloc {0}."
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_build_waiting",
+			"value": "Sortzeko txandaren zain: {0}. postua."
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_build_waiting",
+			"value": "En attente de son tour de génération : place {0}."
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_build_waiting",
+			"value": "A aguardar a sua vez de ser gerado: lugar {0}."
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_build_waiting",
+			"value": "Wartet auf die Erstellung: Platz {0}."
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_build_waiting",
+			"value": "In attesa del proprio turno di generazione: posto {0}."
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_build_waiting",
+			"value": "Περιμένει τη σειρά του για δημιουργία: θέση {0}."
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_build_waiting",
+			"value": "निर्माणको पालो पर्खिँदै: स्थान {0}।"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_cancel_build",
+			"value": "Cancel build"
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_cancel_build",
+			"value": "Cancelar la generación"
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_cancel_build",
+			"value": "Cancel·la la generació"
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_cancel_build",
+			"value": "Utzi sortzea"
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_cancel_build",
+			"value": "Annuler la génération"
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_cancel_build",
+			"value": "Cancelar a geração"
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_cancel_build",
+			"value": "Erstellung abbrechen"
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_cancel_build",
+			"value": "Annulla la generazione"
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_cancel_build",
+			"value": "Ακύρωση δημιουργίας"
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_cancel_build",
+			"value": "निर्माण रद्द गर्नुहोस्"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_build_cancelled",
+			"value": "The build was cancelled before it started."
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_build_cancelled",
+			"value": "La generación se canceló antes de empezar."
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_build_cancelled",
+			"value": "La generació s'ha cancel·lat abans de començar."
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_build_cancelled",
+			"value": "Sortzea bertan behera utzi da hasi aurretik."
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_build_cancelled",
+			"value": "La génération a été annulée avant de commencer."
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_build_cancelled",
+			"value": "A geração foi cancelada antes de começar."
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_build_cancelled",
+			"value": "Die Erstellung wurde abgebrochen, bevor sie begann."
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_build_cancelled",
+			"value": "La generazione è stata annullata prima di iniziare."
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_build_cancelled",
+			"value": "Η δημιουργία ακυρώθηκε πριν ξεκινήσει."
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_build_cancelled",
+			"value": "निर्माण सुरु हुनुअघि नै रद्द गरियो।"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_other_build_cancelled",
+			"value": "The build of \"{0}\" was cancelled."
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_other_build_cancelled",
+			"value": "Se canceló la generación de \"{0}\"."
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_other_build_cancelled",
+			"value": "S'ha cancel·lat la generació de \"{0}\"."
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_other_build_cancelled",
+			"value": "\"{0}\" sortzea bertan behera utzi da."
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_other_build_cancelled",
+			"value": "La génération de « {0} » a été annulée."
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_other_build_cancelled",
+			"value": "A geração de \"{0}\" foi cancelada."
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_other_build_cancelled",
+			"value": "Die Erstellung von \"{0}\" wurde abgebrochen."
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_other_build_cancelled",
+			"value": "La generazione di \"{0}\" è stata annullata."
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_other_build_cancelled",
+			"value": "Η δημιουργία του \"{0}\" ακυρώθηκε."
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_other_build_cancelled",
+			"value": "\"{0}\" को निर्माण रद्द गरियो।"
 		}
 	]
 }

@@ -9,21 +9,21 @@
 		"src/core/api/activity.ts": 2,
 		"src/core/api/counters.ts": 2,
 		"src/core/api/dispatch.ts": 3,
-		"src/core/api/handlers/core_read_gates.ts": 3,
+		"src/core/api/handlers/core_read_gates.ts": 2,
 		"src/core/api/handlers/dd_area_maintenance_api.ts": 5,
 		"src/core/api/handlers/dd_component_3d_api.ts": 6,
 		"src/core/api/handlers/dd_component_av_api.ts": 7,
 		"src/core/api/handlers/dd_component_info.ts": 3,
 		"src/core/api/handlers/dd_component_portal_api.ts": 1,
 		"src/core/api/handlers/dd_component_text_area_api.ts": 9,
-		"src/core/api/handlers/dd_core_api/count.ts": 5,
+		"src/core/api/handlers/dd_core_api/count.ts": 3,
 		"src/core/api/handlers/dd_core_api/create.ts": 2,
 		"src/core/api/handlers/dd_core_api/delete.ts": 3,
 		"src/core/api/handlers/dd_core_api/duplicate.ts": 3,
 		"src/core/api/handlers/dd_core_api/get_activity_metric.ts": 2,
 		"src/core/api/handlers/dd_core_api/get_element_context.ts": 4,
 		"src/core/api/handlers/dd_core_api/get_environment.ts": 1,
-		"src/core/api/handlers/dd_core_api/get_indexation_grid.ts": 5,
+		"src/core/api/handlers/dd_core_api/get_indexation_grid.ts": 4,
 		"src/core/api/handlers/dd_core_api/get_ip_country.ts": 1,
 		"src/core/api/handlers/dd_core_api/get_section_elements_context.ts": 1,
 		"src/core/api/handlers/dd_core_api/get_section_terms.ts": 1,
@@ -128,7 +128,7 @@
 		"src/core/relations/models/relation_index.ts": 16,
 		"src/core/relations/models/relation_related.ts": 5,
 		"src/core/relations/models/select_family.ts": 7,
-		"src/core/relations/nested_admission.ts": 5,
+		"src/core/relations/nested_admission.ts": 3,
 		"src/core/relations/order_locators.ts": 4,
 		"src/core/relations/registry.ts": 3,
 		"src/core/relations/related.ts": 3,
@@ -137,7 +137,7 @@
 		"src/core/relations/request_config/client_config.ts": 5,
 		"src/core/relations/request_config/client_config_candidates.ts": 2,
 		"src/core/relations/request_config/engine_select.ts": 1,
-		"src/core/relations/request_config/explicit.ts": 15,
+		"src/core/relations/request_config/explicit.ts": 11,
 		"src/core/relations/request_config/filters.ts": 3,
 		"src/core/relations/request_config/from_rqo.ts": 3,
 		"src/core/relations/request_config/implicit.ts": 4,
@@ -165,7 +165,7 @@
 		"src/core/search/sql_assembler.ts": 3,
 		"src/core/section/buttons.ts": 2,
 		"src/core/section/context.ts": 2,
-		"src/core/section/indexation_grid.ts": 14,
+		"src/core/section/indexation_grid.ts": 9,
 		"src/core/section/list_definitions/time_machine_list.ts": 1,
 		"src/core/section/locks.ts": 3,
 		"src/core/section/read.ts": 67,
@@ -257,7 +257,7 @@
 	},
 	"summary": {
 		"files": 252,
-		"total": 1302
+		"total": 1287
 	},
 	"fingerprints": {
 		"src/ai/mcp/activity.ts": ["13113fa528ef"],
@@ -287,7 +287,7 @@
 		"src/core/api/activity.ts": ["6a406d72cde8", "88a051cb83cd"],
 		"src/core/api/counters.ts": ["941ce4aa5f3e", "9a7f1ed4dc39"],
 		"src/core/api/dispatch.ts": ["25f027b3b888", "938b53d7da26", "993fd633a921"],
-		"src/core/api/handlers/core_read_gates.ts": ["5a80c66556f8", "b24c9c005c4c", "f8e8f95db442"],
+		"src/core/api/handlers/core_read_gates.ts": ["5a80c66556f8", "f8e8f95db442"],
 		"src/core/api/handlers/dd_area_maintenance_api.ts": [
 			"300704ca505f",
 			"63764f7916c2",
@@ -325,13 +325,7 @@
 			"c55f41e66dae",
 			"deb179a47a95"
 		],
-		"src/core/api/handlers/dd_core_api/count.ts": [
-			"22bb0cf3bfef",
-			"4565e0b01e62",
-			"6d7e865baeb6",
-			"795075eca9fe",
-			"ecbf83ba8eec"
-		],
+		"src/core/api/handlers/dd_core_api/count.ts": ["22bb0cf3bfef", "6d7e865baeb6", "795075eca9fe"],
 		"src/core/api/handlers/dd_core_api/create.ts": ["5ed335b26aca", "bfc46acb5716"],
 		"src/core/api/handlers/dd_core_api/delete.ts": ["21a0971a0f48", "2e0df9f4896c", "4c52c0394a74"],
 		"src/core/api/handlers/dd_core_api/duplicate.ts": [
@@ -348,7 +342,6 @@
 		],
 		"src/core/api/handlers/dd_core_api/get_environment.ts": ["24eedf3f39a1"],
 		"src/core/api/handlers/dd_core_api/get_indexation_grid.ts": [
-			"0bfdb18eebb8",
 			"3ba95b654330",
 			"496f09c2231b",
 			"adc238ace70b",
@@ -1019,13 +1012,7 @@
 			"cdd38d3312c6",
 			"f154c3ad428b"
 		],
-		"src/core/relations/nested_admission.ts": [
-			"1589465a3be5",
-			"a9dc52999599",
-			"b2afde19090b",
-			"e710aa46df11",
-			"f0ebf1100c47"
-		],
+		"src/core/relations/nested_admission.ts": ["a9dc52999599", "b2afde19090b", "f0ebf1100c47"],
 		"src/core/relations/order_locators.ts": [
 			"00eb019f601a",
 			"30591cdb9d47",
@@ -1062,10 +1049,7 @@
 		],
 		"src/core/relations/request_config/engine_select.ts": ["b6a5ff48cab9"],
 		"src/core/relations/request_config/explicit.ts": [
-			"3765acb682d3",
-			"47140f608936",
 			"4afc9b3fe317",
-			"4de25902183d",
 			"5445dfe40f0d",
 			"59de102af1a6",
 			"6d0ce93ec6d3",
@@ -1073,7 +1057,6 @@
 			"8f0eee260d3a",
 			"bdb2d51ba9ca",
 			"c337fae1d42b",
-			"ca6e6f70b823",
 			"d740315fca7e",
 			"eb4bee8e614e",
 			"fc99eba478f4"
@@ -1213,15 +1196,10 @@
 			"0f826f086303",
 			"1dcfb1504810",
 			"46f0aa77a242",
-			"63f1d7472e11",
 			"77d7c78410b1",
-			"79e594fb9f18",
 			"9c528ce2b600",
-			"c7732834e705",
-			"d86317d5ddb7",
 			"d88afe3ba378",
-			"f991f4dc38a2",
-			"fca0e0543a4a"
+			"f991f4dc38a2"
 		],
 		"src/core/section/list_definitions/time_machine_list.ts": ["91838d343eb3"],
 		"src/core/section/locks.ts": ["2b4d4cf12021", "4d662cbb1cdb", "f4d545214cf9"],

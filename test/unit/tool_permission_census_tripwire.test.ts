@@ -224,7 +224,7 @@ interface CensusEntry {
 const CENSUS: Record<string, CensusEntry> = {
 	// --- tool_sitebuilder: no ontology target exists (a site slug is not a tipo),
 	// and the one target-free declarative kind ('developer') would strip global
-	// admins — so the fourteen stay exempt. What P2-8(b) (2026-08-24) changed is
+	// admins — so its actions stay exempt. What P2-8(b) (2026-08-24) changed is
 	// that the exemption is no longer a hole: every action now runs the publisher
 	// gate, and the four session doors additionally run the ownership check that
 	// keeps one user out of another user's agent session.
@@ -239,6 +239,7 @@ const CENSUS: Record<string, CensusEntry> = {
 	'tool_sitebuilder:session_stream': { entry: 'sessionStream', gate: 'assertPublisher' },
 	'tool_sitebuilder:build': { entry: 'build', gate: 'assertPublisher' },
 	'tool_sitebuilder:get_build': { entry: 'getBuild', gate: 'assertPublisher' },
+	'tool_sitebuilder:cancel_build': { entry: 'cancelBuild', gate: 'assertPublisher' },
 	'tool_sitebuilder:preview': { entry: 'preview', gate: 'assertPublisher' },
 	'tool_sitebuilder:publish': { entry: 'publish', gate: 'assertPublisher' },
 	'tool_sitebuilder:get_publish': { entry: 'getPublish', gate: 'assertPublisher' },

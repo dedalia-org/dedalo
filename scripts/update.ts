@@ -26,11 +26,13 @@
  * starts the same run (run/start.ts).
  *
  * status / check are LEAF (journals only: no database, no network) — they work
- * while the server is down. abort also probes the UPDATE_RUN advisory lock (the
+ * while the server is down (after a run that offered a root command, status also reads the
+ * host's unit files: is it still owed?). abort also probes the UPDATE_RUN advisory lock (the
  * database), and refuses when it cannot. plan reads the database's data version
  * and the master's manifest.
  */
 
+import type { HostUnitsState } from '../src/core/update/run/host_units.ts';
 import {
 	blockingRun,
 	closeRestore,
@@ -94,7 +96,38 @@ function verifyLines(journal: RunJournal): string[] {
 	]);
 }
 
-async function status(root: string): Promise<CliResult> {
+/** How the host's units stand now (production: read from this shell). */
+export type UnitsNow = () => Promise<HostUnitsState>;
+
+/** Loaded only for a run that recorded an offer: `status` stays journals-only otherwise. */
+async function realUnitsNow(): Promise<HostUnitsState> {
+	const { readHostUnitsStateFromShell } = await import('../src/core/update/run/host_units.ts');
+	return readHostUnitsStateFromShell();
+}
+
+/**
+ * The journal with each root command it OFFERED judged again: the run is over, so its record
+ * cannot tell that root has run the command since. Anything but a plain "current" — owed
+ * still, not to be told from this shell, unreadable — leaves the recorded offer standing.
+ */
+async function offersNow(journal: RunJournal, unitsNow: UnitsNow): Promise<RunJournal> {
+	const verdicts = journal.verify ?? [];
+	if (!verdicts.some((verdict) => verdict.offer !== undefined)) return journal;
+	const state = await unitsNow().catch(() => null);
+	if (state?.kind !== 'current') return journal;
+	const verify = verdicts.map((verdict) =>
+		verdict.offer === undefined
+			? verdict
+			: {
+					id: verdict.id,
+					ok: verdict.ok,
+					detail: "done since the run: the host's systemd units are this release's render",
+				},
+	);
+	return { ...journal, verify };
+}
+
+async function status(root: string, unitsNow: UnitsNow): Promise<CliResult> {
 	const reads = await readRunJournals(root);
 	const blocking = await blockingRun(root);
 	if (blocking !== null && !blocking.ok) {
@@ -105,7 +138,7 @@ async function status(root: string): Promise<CliResult> {
 	const newest = blocking ?? reads.filter((read) => read.ok).at(-1) ?? null;
 	if (newest === null || !newest.ok)
 		return result(3, { verdict: 'no_run' }, ['no update run recorded']);
-	const { journal } = newest;
+	const journal = await offersNow(newest.journal, unitsNow);
 	return result(0, journal, [
 		`run ${journal.run_id}: ${journal.state}${isTerminal(journal.state) ? '' : ' (IN FLIGHT)'}`,
 		`  ${journal.from.release} (data ${journal.from.data}) → ${journal.to.release} (data ${journal.to.data})`,
@@ -223,6 +256,7 @@ async function plan(release: string): Promise<CliResult> {
 export async function runUpdateCli(
 	argv: readonly string[],
 	probe: LockProbe = realLockProbe,
+	unitsNow: UnitsNow = realUnitsNow,
 ): Promise<CliResult> {
 	// Before any command: `abort` takes free words as its note, so an option it does
 	// not know (`--help`, `--dry-run`) must never end a run.
@@ -233,7 +267,7 @@ export async function runUpdateCli(
 	const root = rootAt === -1 ? updateRunsRoot() : (args.splice(rootAt, 2)[1] ?? '');
 	const words = args.filter((arg) => arg !== '--json');
 	const [command, ...rest] = words;
-	if (command === 'status' && rest.length === 0) return status(root);
+	if (command === 'status' && rest.length === 0) return status(root, unitsNow);
 	if (command === 'check' && rest.length === 0) return check(root);
 	if (command === 'abort') return abort(root, rest.join(' ') || 'no reason given', probe);
 	if (command === 'plan' && rest.length === 1) return plan(rest[0] as string);

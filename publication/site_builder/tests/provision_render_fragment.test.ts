@@ -281,6 +281,16 @@ describe('no secret value reaches this file', () => {
     ]);
   });
 
+  test('RC1 F7: beside root’s copy of the package the command asks for the ENGINE’s checkout', () => {
+    // The copy holds this package and a Bun: neither the pairing script nor the engine's settings.
+    const example = exampleManifest();
+    const checkout = { checkout_dir: '/opt/dedalo/provision', bun_bin: '/opt/dedalo/provision/bin/bun' };
+    const manifest = { ...example, engine: { ...example.engine, ...checkout } };
+    const body = renderFragment(manifest, derive(manifest)).body;
+    expect(body).toContain('/opt/dedalo/provision/bin/bun run --cwd <engine checkout> scripts/site_builder_pair.ts');
+    expect(body).not.toContain('--cwd /opt/dedalo/provision');
+  });
+
   test('falls back to the provisioner-owned credential path when none is declared', () => {
     const manifest = exampleManifest();
     const layout = derive(manifest);

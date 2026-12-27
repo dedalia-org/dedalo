@@ -110,6 +110,7 @@ import {
 } from '../../core/resolve/relation_list.ts';
 import { runWithRequestLangs } from '../../core/resolve/request_lang.ts';
 import type { RawConfigDdo } from '../../core/section/list_definitions/section_list.ts';
+import { isFrameWithheld } from '../../core/security/permissions.ts';
 import { currentPrincipal } from '../../core/security/request_context.ts';
 import { getTermByLocator } from '../../core/ts_object/term_resolver.ts';
 import type { FieldPlan } from '../plan/types.ts';
@@ -692,6 +693,22 @@ function directChildrenOf(
 	return map.filter(
 		(ddo) => typeof ddo?.tipo === 'string' && isDirectConfigChild(ddo, parentTipo, mapOwnerTipo),
 	);
+}
+
+/** directChildrenOf without the dataframe slots the exporter holds no access on, at the OWNER of their frames. */
+async function servedChildrenOf(
+	run: WalkContext['run'],
+	source: { map: RawConfigDdo[]; mapOwner: string },
+	parentTipo: string,
+	ownerSectionTipo: string,
+): Promise<RawConfigDdo[]> {
+	const principal = run.atoms.frontier?.principal ?? currentPrincipal();
+	const served: RawConfigDdo[] = [];
+	for (const child of directChildrenOf(source.map, parentTipo, source.mapOwner)) {
+		if (await isFrameWithheld(principal, ownerSectionTipo, String(child.tipo))) continue;
+		served.push(child);
+	}
+	return served;
 }
 
 /**
@@ -1834,7 +1851,7 @@ async function fanOutRelation(
 			map: await ownChildrenOf(run, relationTipo, locator.sectionTipo),
 			mapOwner: relationTipo,
 		};
-		const children = directChildrenOf(map, relationTipo, mapOwner);
+		const children = await servedChildrenOf(run, { map, mapOwner }, relationTipo, ownerSectionTipo);
 		if (children.length === 0) continue;
 		// THE FRONTIER (T0-1 / S02): every locator this loop reads through is a
 		// crossing — at depth 0 (already asserted by resolveRecordAtoms: a memo

@@ -43,6 +43,11 @@ export function withinShorterDeadline<T>(ms: number, fn: () => T): T {
 	return deadlineStore.run(Math.min(own, deadlineStore.getStore() ?? own), fn);
 }
 
+/** Run `fn` for the process, not for the request that met the need: no request deadline is in force in it. */
+export function outsideRequestDeadline<T>(fn: () => T): T {
+	return deadlineStore.exit(fn);
+}
+
 /**
  * Milliseconds left before the current request's deadline (≤ 0 once it has passed), or
  * null when no request deadline is in force.

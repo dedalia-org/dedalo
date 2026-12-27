@@ -45,6 +45,7 @@ import { renderAll } from '../src/provision/render';
 import { parseManifest } from '../src/provision/schema';
 import { type FakeAccount, fakeLedger, useraddAccount, usermodAccount } from './support/fake_accounts';
 import { type AgentLedger, caught, gateManifestDoc, identityName, type LedgerAccount, type LedgerGroup, loadRule } from './support/lead1b_contract';
+import { sliceNamesOf } from './support/lead1b_host';
 
 const prefixes: string[] = [];
 afterAll(() => {
@@ -1167,6 +1168,8 @@ describe('G18 — provision apply, in the spec §5 order', () => {
     const prefix = s.layout.agentUnitPrefix;
     expect(argvs.filter(line => line.startsWith('systemctl stop ') && line !== `systemctl stop ${s.layout.unitName}`)).toEqual([
       `systemctl stop ${[1, 2].flatMap(k => ['turn', 'build', 'git'].map(door => `${prefix}s${k}-${door}@*.service`)).join(' ')} ${legacyTransientUnitGlob(prefix)}`,
+      // …and then the slices they shared.
+      `systemctl stop ${sliceNamesOf(s.layout.instance).runs} ${sliceNamesOf(s.layout.instance).machine}`,
     ]);
   });
 });

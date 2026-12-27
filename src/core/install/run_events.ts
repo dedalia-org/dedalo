@@ -112,6 +112,8 @@ export interface RunEnding {
 	told?: readonly string[];
 	/** The developer route's development server, as the written .env opens it. Absent: none. */
 	served?: DevServedView;
+	/** Docker, trial: the folder the stack runs from (the tree this installer started in). */
+	folder?: string;
 }
 
 export interface RunOutcomeView {

@@ -80,3 +80,5 @@
   `test/unit/tools_register_validate.test.ts`.
 
 ## Addendum 2026-10-12 — superseded by WC-2026-10-12-ddengine-removed (the ledger location (ddengine1) and the DEDALO_AI_USER_DAILY_* budgets: the ledger is master section dd660, the limits are user / profile data)
+
+## Addendum 2026-12-26 — amended by WC-2026-12-26-identify-vision-allowance-partial (`get_proposals` over both sources serves the vote when the vision limit is used up)

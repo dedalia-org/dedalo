@@ -407,6 +407,17 @@ export function repairSessionDataLang(rawToken: string): string | null {
 	return stored;
 }
 
+/** The refused login on the wire: the maintenance hold as itself, every other one ambiguous. */
+function loginRefusal(outcome: { held?: true }, clientIp: string): DedaloError {
+	// Told "wrong password", staff who typed the right one start a password recovery
+	// the hold refuses too.
+	if (outcome.held === true) return new DedaloError('auth.maintenance');
+	// The AMBIGUOUS refusal: `auth.login_failed`'s registry message IS
+	// LOGIN_FAILED_MESSAGE, and its disclosure is `operator`, so no call site
+	// can narrow it into an account-existence oracle.
+	return new DedaloError('auth.login_failed', { coordinates: { client_ip: clientIp } });
+}
+
 export const utilsApiActions: Record<string, ActionHandler> = {
 	update_lock_components_state: async (rqo, context) => {
 		// Component soft-lock events (PHP dd_utils_api). Read permission on
@@ -941,12 +952,7 @@ export const utilsApiActions: Record<string, ActionHandler> = {
 			String(options.auth ?? ''),
 			context.clientIp,
 		);
-		if (!outcome.ok) {
-			// The AMBIGUOUS refusal: `auth.login_failed`'s registry message IS
-			// LOGIN_FAILED_MESSAGE, and its disclosure is `operator`, so no call site
-			// can narrow it into an account-existence oracle.
-			throw new DedaloError('auth.login_failed', { coordinates: { client_ip: context.clientIp } });
-		}
+		if (!outcome.ok) throw loginRefusal(outcome, context.clientIp);
 		// The fresh session's CSRF token must ship with the login response —
 		// every subsequent non-exempt action requires it (PHP appends the
 		// token to all responses; the session here is created mid-handler,

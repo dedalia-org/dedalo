@@ -23,7 +23,7 @@
  */
 
 import { MAX_RESULT_BYTES_PER_REQUEST } from '../constants';
-import { type ApiError, ResponseTooLargeError } from '../errors';
+import { type ApiError, ResponseTooLargeError, RestrictedNotReadyError } from '../errors';
 import { insideRequestBudget } from '../security/request-budget';
 
 /**
@@ -102,6 +102,8 @@ export function problem(error: ApiError, instance: string): Response {
   if ('allow' in error && Array.isArray((error as { allow?: string[] }).allow)) {
     headers['Allow'] = (error as { allow: string[] }).allow.join(', ');
   }
+
+  if (error instanceof RestrictedNotReadyError) headers['Retry-After'] = String(error.retryAfterSeconds);
 
   return new Response(JSON.stringify(body), { status: error.status, headers });
 }

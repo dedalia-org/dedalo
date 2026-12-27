@@ -228,7 +228,7 @@ export const MAX_MARKUP_UNITS = MARK_DATA_MAX_CHARS + 64;
 const MARKUP_SOURCE = `(${DEDALO_MARK_PATTERN.source})|(${HTML_TAG_PATTERN.source})|(${HTML_ENTITY_PATTERN.source})`;
 
 /** Code points in a plain-text run. */
-function codePoints(text: string, from: number, to: number): number {
+export function codePoints(text: string, from: number, to: number): number {
 	let count = 0;
 	for (let unit = from; unit < to; unit++) {
 		const code = text.charCodeAt(unit);

@@ -17,6 +17,7 @@ import { tmpdir } from 'node:os';
 import { resolve, sep } from 'node:path';
 import { config } from '../../config/config.ts';
 import { reportDegraded } from '../errors/swallow.ts';
+import { resolveInside } from '../security/path_confinement.ts';
 import { registerToolCacheReset } from './cache.ts';
 
 /** Web base for primary-root tool assets (PHP DEDALO_TOOLS_URL; single-root install). */
@@ -60,14 +61,8 @@ function rootIsForbidden(canonicalPath: string): boolean {
 	return forbidden.some((f) => canonicalPath === f || canonicalPath.startsWith(f + sep));
 }
 
-/**
- * realpathSync that returns null instead of throwing on a missing path.
- * Exported because the CLIENT static handler (src/server.ts serveClientAsset)
- * needs the SAME canonicalisation: since 2026-08-16 it serves the tool_common
- * subtree that used to have its own confineUnder-based route (WC-006), and a
- * lexical `resolve()` alone follows a symlink straight out of the tree.
- */
-export function safeRealpath(path: string): string | null {
+/** realpathSync that returns null instead of throwing on a missing path. */
+function safeRealpath(path: string): string | null {
 	try {
 		return realpathSync(path);
 	} catch {
@@ -88,6 +83,16 @@ function safeStat(path: string): ReturnType<typeof statSync> | null {
 		// swallow:probe missing or inaccessible path maps to null stat
 		return null;
 	}
+}
+
+/**
+ * The canonical directory of the package `name` in `root`, or null: absent, not a
+ * directory, or a LINK OUT of the root. Only what lives inside a declared root is a tool
+ * (owner decision 2026-12-26); code kept elsewhere is declared as an additional root.
+ */
+export function toolPackageDir(root: Pick<ToolRoot, 'path'>, name: string): string | null {
+	const canonical = resolveInside(root.path, name, { realpath: true });
+	return canonical !== null && isDirectory(canonical) ? canonical : null;
 }
 
 let rootsCache: ToolRoot[] | null = null;
@@ -138,7 +143,7 @@ export function resolveToolRoot(name: string): ToolRoot | null {
 	if (cached !== undefined) return cached;
 	let found: ToolRoot | null = null;
 	for (const root of getRoots()) {
-		if (isDirectory(resolve(root.path, name))) {
+		if (toolPackageDir(root, name) !== null) {
 			found = root;
 			break;
 		}
@@ -202,10 +207,9 @@ export function getAdditionalToolsUrlMap(): Record<string, string> {
  *     ADDITIONAL root is third-party code: dropping in a symlink must not turn
  *     the asset route into an arbitrary-file reader.
  *
- * The BASE is realpath'd too, so a legitimately symlinked tool directory
- * (`tools/tool_x -> /opt/tool_x`) has its assets served — only escapes OUT of the
- * resolved package are refused. Its SERVER module is not loaded: loader.ts confines
- * code to the root itself, and the tool is then unavailable.
+ * The BASE is realpath'd too, so a package linked from elsewhere INSIDE its root is
+ * served. One linked from outside never gets here: resolveToolRoot does not own it
+ * (toolPackageDir), so it has no assets, no server module and no registry entry.
  */
 function confineUnder(baseDir: string, restPath: string): string | null {
 	const canonicalBase = safeRealpath(baseDir);

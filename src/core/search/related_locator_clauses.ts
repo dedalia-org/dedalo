@@ -99,10 +99,16 @@ function carriedClause(group: readonly AddressedLocator[]): LocatorClause {
 			return `(${[addresses, ...relationIndexParts(group[0], push)].join(' AND ')})`;
 		},
 		entry: (push) => {
-			const ids = pgTextArrayLiteral(group.map((locator) => String(locator.section_id)));
+			// A KEY LOOKUP, never a join: `IN (SELECT … unnest)` was pulled up into a semi-join
+			// the planner ran as a nested loop, every stored entry against every address (450
+			// owners × 2,400 terms: 1 s; it grows with the product). The scalar subselect is
+			// evaluated ONCE whatever the plan, and each entry is one lookup by key.
+			const keys = Object.fromEntries(
+				group.map((locator) => [`${locator.section_tipo}|${locator.section_id}`, 1]),
+			);
 			return [
 				...relationEntryParts(group[0], push),
-				`(locator_data->>'section_tipo', locator_data->>'section_id') IN (SELECT q.t, q.i FROM unnest(${push(tipos)}::text[], ${push(ids)}::text[]) AS q(t,i))`,
+				`(SELECT ${push(JSON.stringify(keys))}::text::jsonb) ? ((locator_data->>'section_tipo') || '|' || (locator_data->>'section_id'))`,
 			];
 		},
 	};

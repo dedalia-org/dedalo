@@ -8,7 +8,7 @@
 # systemd, so what only PID 1 can show — the uid, the per-(site, door) and per-site
 # exclusion, the read-only egress bind, a daemon stop no late connect can cancel — is shown
 # here, on the units' own shape (src/provision/render/agent_units.ts). Usage:
-#   scp lead1b_pid1_probe.sh <host>:/tmp/ && ssh -t <host> sudo bash /tmp/lead1b_pid1_probe.sh
+#   scp lead1b_pid1_probe.sh <host>:/tmp/ && ssh -t <host> sudo BUN=<root's copy of bun> bash /tmp/lead1b_pid1_probe.sh
 
 # shellcheck disable=SC2015 # every `A && ok … || bad …` here: ok only echoes (status 0), so bad runs exactly when A fails
 set -uo pipefail # no -e: a probe reports every leg as PASS or FAIL; one failing leg must not stop the others
@@ -18,6 +18,7 @@ echo "PID1 systemd: $V"
 fail=0; ok(){ echo "PASS $*"; }; bad(){ echo "FAIL $*"; fail=1; }
 cleanup(){
   systemctl stop "$P-"'*' 2>/dev/null; systemctl stop "$P-daemon.service" 2>/dev/null
+  systemctl stop ${P}_a_b-runs.slice ${P}_a_b.slice ${P}_a.slice 2>/dev/null; rm -f /etc/systemd/system/${P}_*.slice
   rm -rf /etc/systemd/system/$P-* /etc/polkit-1/rules.d/49-$P.rules; systemctl daemon-reload
   pkill -u $P-svc 2>/dev/null; sleep 1
   for u in $P-a1 $P-a2 $P-svc; do userdel "$u" 2>/dev/null; done
@@ -188,7 +189,7 @@ cat > /etc/polkit-1/rules.d/49-$P.rules <<EOF
 polkit.addRule(function (action, subject) {
   if (action.id !== "org.freedesktop.systemd1.manage-units" || subject.user !== "$P-svc") return polkit.Result.NOT_HANDLED;
   var unit = action.lookup("unit"); if (typeof unit !== "string") return polkit.Result.NOT_HANDLED;
-  if (!/^$P-s(1|2)-(turn|build)@[0-9]+-[0-9]+-[0-9]+\.service\$/.test(unit)) return polkit.Result.NOT_HANDLED;
+  if (!/^$P-s(1|2)-(turn|build)@[0-9]+-[0-9]+-[0-9]+(?:_[0-9]+-[0-9]+|-[0-9]+)?\.service\$/.test(unit)) return polkit.Result.NOT_HANDLED;
   var verb = action.lookup("verb"); if (verb !== "stop" && verb !== "kill") return polkit.Result.NOT_HANDLED;
   return polkit.Result.YES;
 });
@@ -363,5 +364,61 @@ EOF
   [ "$M10b" = 0 ] && ok "P10 a stopped daemon unit reads MainPID 0 (the claim refuses it)" || bad "P10 a stopped daemon unit reads MainPID '$M10b'"
 fi
 
+# --- P11: THE SHARED LIMIT (src/drivers/agent_slice.ts), with the RENDERED directives (tests/agent_slice.test.ts holds
+# the two texts to them); the room is made small once they have been read, so the sum can be reached. What only
+# PID 1 and the kernel can show: a run is inside the slice named in its unit; museum `a-b` is not inside `a`;
+# the SUM of the runs is held while each is under its own cap; what is outside does not die with them; a
+# changed file reaches a slice that has runs in it; a slice with no file reads unlimited (the refusal's premise);
+# a run that has no swap limit of its own may not swap, because its museum's slice may not.
+verdict(){ local held=$1 broken=$2; shift 2; if test "$@"; then ok "$held"; else bad "$broken"; fi; } # verdict <pass text> <fail text> <test expression>
+cat > /etc/systemd/system/${P}_a_b.slice <<EOF
+[Slice]
+MemoryMax=50%
+MemorySwapMax=0
+CPUWeight=50
+EOF
+cat > /etc/systemd/system/${P}_a_b-runs.slice <<EOF
+[Slice]
+MemoryMax=6G
+CPUQuota=600%
+EOF
+cat > /etc/systemd/system/$P-hog@.service <<EOF
+[Service]
+Type=exec
+Slice=${P}_a_b-runs.slice
+MemoryMax=1G
+ExecStart=/usr/bin/python3 -c 'b = bytearray(200 * 1024 * 1024); import time; time.sleep(120)'
+EOF
+cat > /etc/systemd/system/$P-outside.service <<EOF
+[Service]
+ExecStart=/usr/bin/sleep infinity
+EOF
+systemctl daemon-reload
+systemctl start $P-outside.service $P-hog@1.service; sleep 3
+CG=$(systemctl show -p ControlGroup --value $P-hog@1.service)
+verdict "P11 a run is in its museum's two slices, and 'a-b' is not inside 'a'" "P11 the run's cgroup is '$CG'" "$CG" = "/${P}_a_b.slice/${P}_a_b-runs.slice/$P-hog@1.service"
+verdict "P11 one run under the shared limit lives" "P11 the first run did not stay up" "$(systemctl is-active $P-hog@1.service)" = active
+HALF=$(systemctl show -p MemoryMax --value ${P}_a_b.slice)
+if [ "$HALF" = "$(cat /sys/fs/cgroup/${P}_a_b.slice/memory.max)" ] && [ "$HALF" -gt 0 ]; then ok "P11 50% reads $HALF bytes, in PID 1 and in the kernel"; else bad "P11 the machine share reads '$HALF'"; fi
+if [ "$(systemctl show -p CPUWeight --value ${P}_a_b.slice)" = 50 ] && [ "$(systemctl show -p CPUQuotaPerSecUSec --value ${P}_a_b-runs.slice)" = 6s ]; then ok "P11 CPUWeight 50 and CPUQuota 6s loaded"; else bad "P11 the CPU limits read otherwise"; fi
+ROOM=/sys/fs/cgroup/${P}_a_b.slice/${P}_a_b-runs.slice
+verdict "P11 the room is 6G in the kernel" "P11 the room reads '$(cat $ROOM/memory.max)'" "$(cat $ROOM/memory.max)" = 6442450944
+verdict "P11 no swap for the museum's runs: 0 in PID 1 and in the kernel" "P11 the swap limit is not loaded" "$(systemctl show -p MemorySwapMax --value ${P}_a_b.slice)$(cat /sys/fs/cgroup/${P}_a_b.slice/memory.swap.max)" = 00
+sed -i 's/=6G/=300M/' /etc/systemd/system/${P}_a_b-runs.slice; systemctl daemon-reload
+# After the reload alone systemd 257 leaves the old limit in the kernel until something starts in the slice:
+# the step `provision apply` runs for it (plan.ts, sliceLimits), as it runs it.
+systemd-run --quiet --wait --collect --slice=${P}_a_b-runs.slice /usr/bin/true
+verdict "P11 daemon-reload, then a command started in the slice, applies a changed limit to the runs already in it" "P11 a changed limit did not reach the live slice" "$(cat $ROOM/memory.max)" = 314572800
+systemctl start $P-hog@2.service; sleep 5
+KILLED=$(awk '$1 == "oom_kill" { print $2 }' $ROOM/memory.events)
+verdict "P11 two runs of 200M, each under its own 1G, are held to 300M together (oom_kill $KILLED)" "P11 the sum was not held (oom_kill '${KILLED:-none}')" "${KILLED:-0}" -ge 1
+verdict "P11 nothing of them went to swap" "P11 the runs swapped '$(cat $ROOM/memory.swap.current)' bytes" "$(cat $ROOM/memory.swap.current)" = 0
+verdict "P11 what is outside the slice lives on" "P11 a service outside the slice died" "$(systemctl is-active $P-outside.service)" = active
+NOFILE=$(systemctl show -p MemoryMax --value ${P}_a.slice)
+verdict "P11 a slice with no file reads MemoryMax=infinity (conformance refuses it)" "P11 a slice with no file reads '$NOFILE'" "$NOFILE" = infinity
+systemctl stop "$P-hog@*.service" $P-outside.service ${P}_a_b-runs.slice ${P}_a_b.slice
+verdict "P11 the stopped slices leave no cgroup" "P11 a stopped slice is still there" ! -e /sys/fs/cgroup/${P}_a_b.slice
+
 kill $E1 $E2 2>/dev/null
 [ $fail = 0 ] && echo "LEAD-1b PROBE: ALL PASS on systemd $V" || echo "LEAD-1b PROBE: FAILURES on systemd $V"
+[ $fail = 0 ] # the probe's own exit status: not 0 when a leg failed

@@ -157,7 +157,7 @@ rm -r .dedalo-install
 
 Check that nothing is left: `docker volume ls | grep dedalo_` prints nothing.
 
-The images and caches stay on the machine until you remove them — several gigabytes:
+The images and caches stay on the machine until you remove them — several gigabytes. The third line also deletes any **other** stack installed with `--release`, which lives in that cache ([Where the installation lives](docker.md#where-the-installation-lives)): run it only when none is left.
 
 ```shell
 docker image rm localhost/dedalo:<version> $(grep -hoE '(postgres|nginx):[^ ]+@sha256:[0-9a-f]+' docker-compose.simple.yml)   # or the official image you pulled

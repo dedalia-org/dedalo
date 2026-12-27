@@ -74,6 +74,7 @@ import {
   turnHomeShapeProblems,
   turnHomeStagingPath,
 } from '../drivers/agent_identity';
+import { agentSliceNames, kernelHolds, type LiveSlice } from '../drivers/agent_slice';
 import { DOORS } from '../drivers/network_profile';
 import { floorRefusal, SYSTEMD_FLOOR } from '../drivers/unit_properties';
 import { missingCertificatePaths, type ObservedCertificates, productionCertificate, sitesAwaitingCertificate } from './certificates';
@@ -93,6 +94,7 @@ import {
   MODES,
   markerContent,
   PUBLICATION_API_KEY_KEY,
+  ROOT_COPY,
   readWritePaths,
   SURFACES,
   servedSurfaces,
@@ -122,6 +124,7 @@ import { renderAll } from './render';
 import { SHIM_RELATIVE } from './render/agent_units';
 import { SERVICE_TOKEN_KEY } from './render/engine_fragment';
 import { foreignInodeProofArgv, type RestoredTree, type RestoredTrees, restoredOwnershipArgvs, type SiteTree, siteTrees, type TreeOwners } from './restored_trees';
+import { engineRuntimeRefusal, type SelinuxObservation } from './selinux';
 import { assertNoStrandedWebspace, type PublishedWebspaces } from './site_moves';
 
 /* ────────────────────────────────────────────────────────────────────────────────────
@@ -311,6 +314,15 @@ export interface HostState {
    * the host fails on it. It has no stamp to read, so the census takes it by its exact name.
    */
   readonly danglingVhostLinks?: readonly string[];
+  /**
+   * THE DAEMON'S SOCKET, when something listens on it; `null` = nothing does. An active daemon whose
+   * socket is not there, or is not the engine's to open, serves nobody. Absent = not observed.
+   */
+  readonly daemonSocket?: PathObservation | null;
+  /** The museum's agent slices that stand on this host now (`agent_slice.ts`). Absent = not observed. */
+  readonly liveSlices?: readonly LiveSlice[];
+  /** The labels of a host with SELinux (`selinux.ts`). Absent = no SELinux, or not observed. */
+  readonly selinux?: SelinuxObservation;
 }
 
 /**
@@ -528,7 +540,9 @@ export type ExecStep =
   | 'normalise_modes'
   | 'agent_sockets_disable'
   | 'agent_runs_stop'
+  | 'web_label_restore'
   | 'daemon_reload'
+  | 'agent_slices_realise'
   | 'agent_tmpfiles_create'
   | 'agent_sockets_enable'
   | 'agent_sockets_start'
@@ -742,6 +756,7 @@ export function plan(
   actions.push(...identityActions(layout, host, agents));
   actions.push(...treeActions(layout, host, agents));
   actions.push(...linkActions(layout, host));
+  actions.push(...labelActions(host));
   actions.push(...secretActions(layout, host));
   actions.push(...quiesceActions(layout, host, agents));
   // The artifacts are planned against the host AS THE REBUILDS LEAVE IT: a rebuilt turn HOME
@@ -999,6 +1014,8 @@ export function agentPlan(layout: InstanceLayout, host: HostState): AgentPlan {
         `RuntimeMaxSec. Supported hosts: Ubuntu 24.04+, Debian 12+, RHEL 9+. Nothing was planned.`,
     );
   }
+  const engineRuntime = engineRuntimeRefusal(layout.daemon.bun, host.selinux, ROOT_COPY.bun);
+  if (engineRuntime !== null) throw new Error(`plan(${layout.instance}): ${engineRuntime}\nNothing was planned.`);
   const legacyHome = host.entries[layout.roots.home];
   const envIdentities = observedIdentities(layout, host);
   // A MIGRATION is under way while the legacy agent is active, or while its shared HOME is
@@ -1181,8 +1198,10 @@ export function observedPaths(
   // marker says WHOSE it is (a pre-LEAD-1b provisioner marked it; a foreign one is refused).
   paths.add(layout.roots.home);
   paths.add(markerPath(layout.roots.home));
-  // The sites' egress gate directories (root's, systemd-tmpfiles): observed, so a host whose
-  // `/run` lost them — or whose earlier state left one the wrong owner — is repaired.
+  // What systemd-tmpfiles makes in `/run` (the socket folder, the sites' egress gate directories):
+  // observed, so a host whose `/run` lost them — or whose earlier state left one the wrong owner,
+  // as the older unit's RuntimeDirectory= did — is repaired.
+  paths.add(layout.runtimeDir);
   paths.add(layout.agentSocketDir);
   paths.add(join(layout.agentSocketDir, 'egress'));
   for (const [, k] of identities ?? new Map<string, number>()) {
@@ -1544,11 +1563,10 @@ interface TreeEntry {
  * which is correct by luck, and `.releases/` under a webspace is the case where the luck
  * runs out (it must be 2750 SU:WG, and an implicit parent would be 0755 root:root).
  *
- * `runtimeDir` is in the list even though systemd's `RuntimeDirectory=` creates it on every
- * start and removes it on stop. It is listed because `readWritePaths()` names it and every
- * entry of `ReadWritePaths=` must exist when the unit starts — and the completeness check
- * at the bottom of this function is what guarantees no entry of that set is ever missing
- * from this one. A path that is in the unit's writable set and in no directory action is
+ * What is in `/run` is NOT in the list: systemd-tmpfiles makes it, at every boot and on apply
+ * (`tmpfilesWritablePaths`). Every entry of `ReadWritePaths=` must exist when the unit starts, and
+ * the completeness check at the bottom of this function is what guarantees no entry of that set
+ * is ever missing from these two. A path that is in the unit's writable set and in no directory action is
  * precisely the EROFS-at-publish-time defect this subsystem was built to delete.
  */
 function treeEntries(layout: InstanceLayout): TreeEntry[] {
@@ -1558,7 +1576,6 @@ function treeEntries(layout: InstanceLayout): TreeEntry[] {
     { path: layout.stateDir, modeKey: 'stateDir', what: 'the parent of the state roots' },
     { path: layout.roots.workspaces, modeKey: 'workspaces', what: 'the workspaces root' },
     { path: layout.roots.audit, modeKey: 'auditDir', what: 'the audit directory' },
-    { path: layout.runtimeDir, modeKey: 'runtimeDir', what: 'the runtime directory' },
     // LEAD-1b: root's agent state root (each site's HOMEs come per identity, below) and the
     // archive the retired shared HOME and a removed site's state are moved into.
     { path: layout.agentStateRoot, modeKey: 'agentStateRoot', what: 'the agent state root' },
@@ -1594,10 +1611,10 @@ function treeEntries(layout: InstanceLayout): TreeEntry[] {
   // make writable must be a directory this plan creates. It is asserted here rather than in
   // a test because it must hold for EVERY declaration, including the one a museum writes
   // tomorrow with a root override nobody anticipated.
-  // The one exception is root's: a path systemd-tmpfiles creates from the rendered agent
+  // The one exception is `/run`'s: a path systemd-tmpfiles creates from the rendered agent
   // tmpfiles.d file (applied by `agent_tmpfiles_create` before the daemon starts, and at every
-  // boot before any service) — the plan must NOT mkdir it, because it is root's and not the
-  // daemon's (layout.ts `tmpfilesWritablePaths`).
+  // boot before any service). The plan does NOT mkdir it: one maker, the one that also runs at
+  // boot (layout.ts `tmpfilesWritablePaths`).
   const planned = new Set([...entries.map(entry => entry.path), ...tmpfilesWritablePaths(layout)]);
   for (const writable of readWritePaths(layout)) {
     if (!planned.has(writable)) {
@@ -1874,6 +1891,24 @@ function linkActions(layout: InstanceLayout, host: HostState): Action[] {
   }
 
   return actions;
+}
+
+/**
+ * THE LABEL THE HOST'S OWN POLICY GIVES A WEBSPACE, put on it when the web server can read that one
+ * and not the one it has (`selinux.ts`, RC1 finding F6). After the tree and the links, so what was
+ * made there a moment ago gets it too; run IN the webspace, which is the daemon's.
+ */
+function labelActions(host: HostState): Action[] {
+  return (host.selinux?.webspaces ?? [])
+    .filter(({ state }) => state === 'restorable')
+    .map(({ webspace }) => ({
+      kind: 'exec' as const,
+      phase: 'link' as const,
+      step: 'web_label_restore' as const,
+      argv: ['restorecon', '-R', '.'],
+      in: webspace,
+      reason: `the web server may not read this webspace's SELinux label, and may read the one the host's policy gives this path`,
+    }));
 }
 
 /**
@@ -2734,8 +2769,9 @@ function lock(name: string, why: string): ExecAction {
  */
 function serviceActions(layout: InstanceLayout, host: HostState, planned: Action[], agents: AgentPlan, load: LoadState): Action[] {
   return [
-    ...unitReload(layout, planned, load),
-    ...egressDirectories(layout, host, planned, agents),
+    ...unitReload(layout, host, planned, load),
+    ...sliceLimits(layout, host, planned),
+    ...runtimeDirectories(layout, host, planned, agents),
     ...socketActions(layout, host, planned, agents, load),
     ...unitEnable(layout, host),
     ...daemonActions(layout, host, planned, load),
@@ -2765,42 +2801,72 @@ function changesAgentUnit(action: Action, unitDir: string): boolean {
  * like it did something, which is the property that teaches an operator to stop reading
  * the output.
  */
-function unitReload(layout: InstanceLayout, planned: readonly Action[], load: LoadState): Action[] {
+function unitReload(layout: InstanceLayout, host: HostState, planned: readonly Action[], load: LoadState): Action[] {
   const unitDir = layout.unitDir;
   const causes: readonly (readonly [boolean, string])[] = [
     [wroteFile(planned, layout.unitPath), `'${layout.unitName}' changed on disk and systemd is still holding the old one`],
     [planned.some(action => changesAgentUnit(action, unitDir)), `the agent units changed on disk and systemd is still holding the old ones`],
     [owes(load, 'systemd'), `the units on disk were never recorded as loaded (an earlier run stopped, or predates that record)`],
+    [limitsUnheld(host), `the kernel holds another limit for the agent runs than systemd does, and systemd writes it again only after a reload`],
   ];
   const cause = causes.find(([holds]) => holds);
   return cause ? [serviceExec('daemon_reload', ['systemctl', 'daemon-reload'], cause[1])] : [];
 }
 
-/** Is this directory anything but root's, of that group and mode? */
-function isNotRootDir(dir: PathObservation | undefined, group: string, mode: number): boolean {
-  if (dir?.type !== 'dir') return true;
-  return dir.owner !== 'root' || dir.group !== group || dir.mode !== mode;
+/** Does a standing agent slice have another limit in the kernel than the one PID 1 loaded? */
+function limitsUnheld(host: HostState): boolean {
+  return (host.liveSlices ?? []).some(slice => !kernelHolds(slice));
 }
 
 /**
- * THE EGRESS DIRECTORIES, ROOT'S: applied from the rendered tmpfiles.d file when it changed,
- * or when the host's `/run` does not hold them as declared (a reboot re-creates them; an
- * apply must not wait for one). Before any socket listens: a proxy door's unit binds its
+ * A CHANGED LIMIT, INTO A SLICE THAT STANDS. `daemon-reload` makes PID 1 read the file and leaves the
+ * kernel with the old limit until PID 1 next starts something in that slice (RC1 finding F8: runs went
+ * on under the old one). So something is started in it: `true`, in the inner slice, which makes PID 1
+ * write the limits of both. `systemctl set-property --runtime` would write a drop-in that then hides
+ * every later change of the file. A slice that does not stand needs nothing: its first run makes it.
+ */
+function sliceLimits(layout: InstanceLayout, host: HostState, planned: readonly Action[]): Action[] {
+  const names = agentSliceNames(layout.instance);
+  const rewritten = [names.machine, names.runs].some(name => wroteFile(planned, join(layout.unitDir, name)));
+  const live = host.liveSlices ?? [];
+  if (live.length === 0 || !(rewritten || limitsUnheld(host))) return [];
+  return [
+    serviceExec(
+      'agent_slices_realise',
+      ['systemd-run', '--quiet', '--wait', '--collect', `--slice=${names.runs}`, '/usr/bin/true'],
+      `the agent runs' shared limit is not the one the kernel holds for them; starting a command in their slice makes systemd write it`,
+    ),
+  ];
+}
+
+/** Is this directory anything but that owner's, of that group and mode? */
+function isNotDir(dir: PathObservation | undefined, owner: string, group: string, mode: number): boolean {
+  if (dir?.type !== 'dir') return true;
+  return dir.owner !== owner || dir.group !== group || dir.mode !== mode;
+}
+
+/**
+ * WHAT ROOT MAKES IN `/run`: the socket's folder and the sites' egress directories, applied from the
+ * rendered tmpfiles.d file when it changed, or when the host's `/run` does not hold them as declared
+ * (a reboot re-creates them; an apply must not wait for one). Before the daemon starts, which binds
+ * its socket in the first, and before any agent socket listens: a proxy door's unit binds its
  * directory, and a run the daemon opens refuses one that is not root's.
  */
-function egressDirectories(layout: InstanceLayout, host: HostState, planned: readonly Action[], agents: AgentPlan): Action[] {
+function runtimeDirectories(layout: InstanceLayout, host: HostState, planned: readonly Action[], agents: AgentPlan): Action[] {
+  const socketFolder = resolveMode(layout, 'runtimeDir');
   const drifted =
-    isNotRootDir(host.entries[join(layout.agentSocketDir, 'egress')], 'root', 0o755) ||
+    isNotDir(host.entries[layout.runtimeDir], socketFolder.owner, socketFolder.group, socketFolder.mode) ||
+    isNotDir(host.entries[join(layout.agentSocketDir, 'egress')], 'root', 'root', 0o755) ||
     [...agents.allocation.identities.values()].some(k =>
-      isNotRootDir(host.entries[egressDirForSite(layout.agentSocketDir, k)], identityNameOf(layout, k), 0o770),
+      isNotDir(host.entries[egressDirForSite(layout.agentSocketDir, k)], 'root', identityNameOf(layout, k), 0o770),
     );
   if (!wroteFile(planned, layout.agentTmpfilesPath) && !drifted) return [];
   return [
     serviceExec(
       'agent_tmpfiles_create',
       ['systemd-tmpfiles', '--create', layout.agentTmpfilesPath],
-      `each proxy door's egress directory is the source of a bind PID 1 resolves as root, so it is root's ` +
-        `(root:<site group> 0770), created from '${layout.agentTmpfilesPath}' now and at every boot`,
+      `the daemon's socket folder (its setgid bit gives the socket the engine's group) and each site's egress ` +
+        `directory (root:<site group> 0770) are root's to make, from '${layout.agentTmpfilesPath}', now and at every boot`,
     ),
   ];
 }
@@ -2863,7 +2929,7 @@ function unitEnable(layout: InstanceLayout, host: HostState): Action[] {
 /** The daemon started when it is not running, restarted when it runs with something else. */
 function daemonActions(layout: InstanceLayout, host: HostState, planned: readonly Action[], load: LoadState): Action[] {
   const stopped = ran(planned, 'daemon_stop');
-  if (host.unitActive && !stopped) return daemonRestart(layout, planned, load);
+  if (host.unitActive && !stopped) return daemonRestart(layout, host, planned, load);
   const start = serviceExec(
     'unit_start',
     ['systemctl', 'start', layout.unitName],
@@ -2887,13 +2953,19 @@ function daemonActions(layout: InstanceLayout, host: HostState, planned: readonl
   ];
 }
 
+/** The declared pairing, held on the real host (RC1 finding F4). Not observed = nothing decided. */
+function socketIsNotTheEngines(layout: InstanceLayout, host: HostState): boolean {
+  if (host.daemonSocket === undefined) return false;
+  return host.daemonSocket === null || metadataDrift(host.daemonSocket, resolveMode(layout, 'socket'));
+}
+
 /**
  * The daemon parses its whole environment ONCE, at import (`src/config.ts`), so a
  * rewritten env reaches a running process only through a restart. Stated as its own
  * action, with its own reason, because restarting a museum's daemon interrupts whatever
  * agent session is open and an operator is entitled to see that in `check` first.
  */
-function daemonRestart(layout: InstanceLayout, planned: readonly Action[], load: LoadState): Action[] {
+function daemonRestart(layout: InstanceLayout, host: HostState, planned: readonly Action[], load: LoadState): Action[] {
   const owed = owedNames(load.recorded, load.desired, 'daemon');
   // A host whose receipt predates the credentials owes them all: that is "never recorded", not a rotation.
   const rotated = owed
@@ -2906,6 +2978,11 @@ function daemonRestart(layout: InstanceLayout, planned: readonly Action[], load:
     [ran(planned, 'identity_membership'), `the daemon joined a site's private group, and a process's groups are read once, at start`],
     [rotated.length > 0, `the credential file of ${rotated.join(', ')} was replaced, and systemd hands the daemon its credentials once, at start`],
     [updated, `the daemon's code changed on disk (an engine update) and the running daemon is still the old one`],
+    [
+      socketIsNotTheEngines(layout, host),
+      `the engine cannot reach the running daemon: '${layout.socketPath}' does not listen as ` +
+        `${layout.identity.user}:${layout.identity.engineGroup} ${octal(MODES.socket.mode)}, and a socket is made only at start`,
+    ],
     [
       owed.length > 0,
       `the running daemon was never recorded as started with the unit, env, groups, credentials and code on this host (an earlier ` +

@@ -103,6 +103,7 @@ import {
   unconfinedTurnDirs,
   unitFixedEnvironment,
 } from './agent_identity';
+import { agentSliceMismatch, agentSliceNames, expectedRoom } from './agent_slice';
 import {
   bindablePathProblem,
   CGROUPFS_MASK,
@@ -1883,6 +1884,31 @@ export const UNIT_WIDENING_DEFAULTS: Readonly<Record<string, string>> = Object.f
 export const SOCKET_UNSET_EXEC: readonly string[] = Object.freeze(['ExecStartPre', 'ExecStartPost', 'ExecStopPre', 'ExecStopPost']);
 
 /**
+ * IS THE MUSEUM'S SHARED LIMIT IN FORCE (`agent_slice.ts`)? Asked before every run: a unit outside
+ * the slice, or a slice PID 1 has no file for (an instance provisioned before it existed), would run
+ * with nothing capping the sum — silently, since the unit's own caps are all in place.
+ */
+async function sharedLimitMismatch(
+  policy: ConfinementPolicy,
+  unitSlice: string | undefined,
+): Promise<{ property: string; detail: string } | null> {
+  const names = agentSliceNames(policy.instance);
+  if (unitSlice !== names.runs) return { property: 'Slice', detail: `loaded '${unitSlice ?? '(absent)'}', expected '${names.runs}'` };
+  const [machine, runs] = await Promise.all([
+    show(policy, names.machine, ['MemoryMax', 'MemorySwapMax', 'CPUWeight']),
+    show(policy, names.runs, ['MemoryMax', 'CPUQuotaPerSecUSec']),
+  ]);
+  return agentSliceMismatch(
+    names,
+    {
+      machine: { memoryMax: machine?.MemoryMax, memorySwapMax: machine?.MemorySwapMax, cpuWeight: machine?.CPUWeight },
+      runs: { memoryBytes: runs?.MemoryMax, cpuMicros: timespanMicros(runs?.CPUQuotaPerSecUSec) },
+    },
+    expectedRoom(sizeBytes(policy.memoryMax) ?? Number.NaN, Number.parseInt(policy.cpuQuota, 10) * 10_000),
+  );
+}
+
+/**
  * IS WHAT PID 1 LOADED FOR (site k, door) WHAT THIS DAEMON EXPECTS?
  *
  * `systemctl show` of the template (as `@probe`), the socket and the target, compared through
@@ -2076,6 +2102,9 @@ export async function conformance(k: number, door: ConfinementDoor, policy: Conf
     refuse('CPUQuota', `loaded CPUQuotaPerSecUSec '${svc.CPUQuotaPerSecUSec ?? ''}', expected ${policy.cpuQuota}`);
   }
   equal('TasksMax', svc.TasksMax, String(policy.tasksMax));
+  // …AND THE ONE THEY SHARE: every run of the museum together, inside its slices.
+  const unshared = await sharedLimitMismatch(policy, svc.Slice);
+  if (unshared) refuse(unshared.property, unshared.detail);
   const runtimeMax = (Math.ceil(ceilingMs / 1000) + 15) * 1_000_000;
   if (timespanMicros(svc.RuntimeMaxUSec) !== runtimeMax) {
     refuse('RuntimeMaxUSec', `loaded '${svc.RuntimeMaxUSec ?? ''}', expected the ${door} ceiling + 15 s (${runtimeMax / 1_000_000}s)`);

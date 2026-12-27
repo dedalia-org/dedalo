@@ -19,6 +19,8 @@ const RULES: Readonly<
 	'parser_helper::merge': {
 		groups_separator: { ok: isText, must: 'a string' },
 		mark_untranslated: { ok: isFlag, must: 'true or false' },
+		values_separator: { ok: isText, must: 'a string' },
+		split_values: { ok: (value) => isText(value) && value !== '', must: 'a non-empty string' },
 	},
 	'parser_locator::parents': { groups_separator: { ok: isText, must: 'a string' } },
 	'parser_global::merge_columns': { plain_text: { ok: isFlag, must: 'true or false' } },

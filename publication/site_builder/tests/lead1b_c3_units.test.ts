@@ -39,6 +39,7 @@ import {
   unitNamesFor,
   unitValues,
 } from './support/lead1b_contract';
+import { sliceNamesOf } from './support/lead1b_host';
 import { buildModel, type FsNode, type Principal, routes } from './support/unit_file_reach';
 
 afterEach(sweepScratch);
@@ -101,10 +102,10 @@ function words(values: readonly string[]): string[] {
 describe('G3 — root renders one socket, target and template per (site, door)', () => {
   for (const version of [255, 257]) {
     describe(`at PID 1 = ${version}`, () => {
-      test('exactly 3 files per (k, door), host config owned by root, beside the daemon unit', async () => {
+      test('exactly 3 files per (k, door) and the two slices, host config owned by root, beside the daemon unit', async () => {
         const gate = museo();
         const files = await renderAgentUnits(gate, version);
-        const expected = new Set<string>();
+        const expected = new Set<string>(Object.values(sliceNamesOf('museo')));
         for (const [, k] of gate.identities) {
           for (const door of DOORS) {
             const names = await unitNamesFor(gate.layout.agentUnitPrefix, k, door);
@@ -128,7 +129,10 @@ describe('G3 — root renders one socket, target and template per (site, door)',
         const file = await renderAgentTmpfiles(gate, version);
         const lines = (file?.body ?? '').split('\n').filter(line => /^[a-zA-Z]/.test(line));
         const base = join(gate.layout.agentSocketDir, 'egress');
+        const { user, engineGroup } = gate.layout.identity;
         const expected = [
+          // RC1 F4: the socket's folder, setgid with the ENGINE's group, so the socket is born in it.
+          `d ${gate.layout.runtimeDir} 2750 ${user} ${engineGroup} -`,
           `d ${gate.layout.agentSocketDir} 0755 root root -`,
           `d ${base} 0755 root root -`,
           ...[...gate.identities.values()].sort((a, b) => a - b).map(k => `d ${join(base, `s${k}`)} 0770 root ${gate.layout.agentUnitPrefix.replace(/^dedalo-site-(.*)-agent-$/, 'dedalo-a-$1')}_${k} -`),

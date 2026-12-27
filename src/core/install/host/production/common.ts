@@ -137,14 +137,24 @@ export function configTest(ctx: HostPlanCtx): ExecCommand {
  * Reload the web server — which applies EVERY pending change of its
  * configuration, another administrator's included (critique A18: the Review
  * says so next to the command).
+ *
+ * nginx: through deploy/dedalo-nginx-reload.sh of the release this installer runs from.
+ * `systemctl reload nginx` answers 0 also when nginx refuses the configuration and goes on
+ * with the previous one (`nginx -t` cannot see it: a shared zone's key changed); the script
+ * succeeds only once nginx has started new worker processes, so a step never says
+ * "reloaded" of a site nobody is served. Apache's reload is its own graceful restart.
  */
 export function reloadWeb(ctx: HostPlanCtx): ExecCommand {
-	return systemctl(
-		ctx,
-		'reload',
-		[webFlavor(ctx).service],
-		`reload ${webFlavor(ctx).service} (applies every pending change of its configuration, not only this site's)`,
-	);
+	const { service } = webFlavor(ctx);
+	const label = `reload ${service} (applies every pending change of its configuration, not only this site's)`;
+	if (ctx.facts.web.kind === 'apache') return systemctl(ctx, 'reload', [service], label);
+	return {
+		kind: 'exec',
+		argv: ['/bin/sh', `${ctx.source}/deploy/dedalo-nginx-reload.sh`, service],
+		as: 'root',
+		label,
+		mutates: true,
+	};
 }
 
 /** The host state's `created.host` (a host run always has it). */

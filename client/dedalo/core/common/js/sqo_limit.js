@@ -26,10 +26,9 @@ import { clone } from './utils/util.js';
  *                           anything above the ceiling become the ceiling —
  *                           mirroring clampClientLimit exactly.
  *   - request_complete()    for the consumers that genuinely need EVERY record
- *                           (component_email, ts_object.get_children_recursive):
- *                           walks the offsets at the ceiling and concatenates
- *                           the pages, instead
- *                           of one request that pretends to be complete.
+ *                           (component_email): walks the offsets at the
+ *                           ceiling and concatenates the pages, instead of one
+ *                           request that pretends to be complete.
  *
  * DISPLAY consumers ("show all", the open-relations 'found' scope, tool_qr) send
  * max_page_limit() and surface the truncation through their paginator total.

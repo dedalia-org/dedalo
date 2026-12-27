@@ -79,27 +79,48 @@ Two consequences worth stating plainly, because both used to be manual steps:
 
 ### The commands
 
-All of them run as root, so they run from a **root-owned** copy of the package, never from an engine checkout: its service user can rewrite that tree (its `node_modules` included), and root would run what they wrote. Copy it from `$SRC`, the release copy verified against its checksum in [Installing by hand › host_runtime](../install/manual_install.md#manual-host_runtime), once per release:
+All of them run as root, so they run from a **root-owned** copy of the package, never from an engine checkout: its service user can rewrite that tree (its `node_modules` included), and root would run what they wrote. Copy it from `$SRC`, the release copy verified against its checksum in [Installing by hand › host_runtime](../install/manual_install.md#manual-host_runtime), once per release, together with a copy of the release's pinned `bun`:
 
 ```bash
-sudo install -d -o root -g root -m 0755 /opt/dedalo/provision
-sudo rm -rf /opt/dedalo/provision/site_builder
-sudo cp -R "$SRC"/publication/site_builder /opt/dedalo/provision/site_builder
-sudo bun install --cwd /opt/dedalo/provision/site_builder --frozen-lockfile --production --ignore-scripts
+sudo install -d -o root -g root -m 0755 /opt/dedalo/provision /opt/dedalo/provision/bin /opt/dedalo/provision/publication
+sudo rm -rf /opt/dedalo/provision/publication/site_builder
+sudo cp -R "$SRC"/publication/site_builder /opt/dedalo/provision/publication/site_builder
+sudo install -o root -g root -m 0755 "/opt/dedalo/bun/$(cat "$SRC"/.bun-version)/bun" /opt/dedalo/provision/bin/bun
+sudo bun install --cwd /opt/dedalo/provision/publication/site_builder --frozen-lockfile --production --ignore-scripts
+sudo chmod -R u=rwX,go=rX /opt/dedalo/provision
 ```
 
-After an engine update, replace that copy and run `provision apply` for each instance. The daemon runs
-the engine's own code and goes on running the old code until it is restarted: `check` reports it, and
+On a host with SELinux (RHEL and its family), also give the copy its label:
+
+```bash
+sudo restorecon -R /opt/dedalo/provision
+```
+
+**The daemons run from this copy too.** Declare it as `engine.checkout_dir` and `engine.bun_bin`
+([the fields](#1-write-the-declaration)): one copy serves every museum of the host, no museum's account
+can change it, and it is outside `/home`, where the installer puts each engine.
+
+**After an engine update**, run the same commands again with the new release, then `provision apply` for
+each instance. The daemon goes on running the old code until it is restarted: `check` reports it, and
 `apply` restarts the daemon. The restart ends the agent sessions that are open, so run it when nobody is
 building.
+
+**Coming from an earlier release**, whose copy was `/opt/dedalo/provision/site_builder`: remove first any
+change made by hand to a service with `systemctl edit`, because `check` does not report it:
+
+```bash
+sudo systemctl revert dedalo-site-builder@<instance>
+```
+
+Then make the copy, declare it and apply, as above. When every instance runs from it, delete the old folder.
 
 Every command then names that copy:
 
 ```bash
-sudo bun run --cwd /opt/dedalo/provision/site_builder provision <verb> --instance <instance> [options]
+sudo bun run --cwd /opt/dedalo/provision/publication/site_builder provision <verb> --instance <instance> [options]
 ```
 
-If `sudo` answers `bun: command not found`, name the pinned runtime by its full path in every command of this page and of the cookbook: `/opt/dedalo/bun/<pin>/bun` in place of `bun`. `sudo` looks only in its own path, and the installer never puts `bun` there.
+If `sudo` answers `bun: command not found`, name the runtime by its full path in every command of this page and of the cookbook: `/opt/dedalo/provision/bin/bun` in place of `bun`. `sudo` looks only in its own path, and the installer never puts `bun` there.
 
 | Verb | What it does |
 |---|---|
@@ -122,7 +143,7 @@ Exit codes, so a monitoring job can branch on them:
 | `1` | `check` only: the host has drifted from its declaration. Nothing was written. |
 | `2` | The command line was not understood: an unknown option, a missing value, or a value given to a flag that takes none (`--purge-published=false` is refused, not read as "on"). |
 | `3` | An instance was refused — malformed, unknown, overlapping, still publishing, or waiting on a credential file only you can place. |
-| `4` | The work was attempted and failed. |
+| `4` | The work was attempted and failed, or the daemon it started is not serving. |
 
 ## Adding a museum
 
@@ -161,8 +182,8 @@ three. Nothing about it is special to being the fourth: the same six steps add t
   "engine": {
     "private_dir": "/srv/dedalo/museum-d/private",
     "group": "dedalo-museum-d",
-    "checkout_dir": "/srv/dedalo/museum-d/master_dedalo",
-    "bun_bin": "/srv/dedalo/museum-d/.bun/bin/bun"
+    "checkout_dir": "/opt/dedalo/provision",
+    "bun_bin": "/opt/dedalo/provision/bin/bun"
   },
   "web": { "server": "nginx", "group": "www-data" },
 
@@ -216,8 +237,9 @@ What is worth knowing about the fields:
   at mode `0660`, and a wrong one is an engine that cannot open it — discovered at the first
   request instead of here.
 - **`engine.checkout_dir` and `engine.bun_bin`** are where this museum's daemon actually
-  lives: the engine checkout it runs out of, and the pinned `bun` that executes it. They
-  become the unit's `WorkingDirectory=` (`<checkout>/publication/site_builder`) and its
+  lives: the directory that holds `publication/site_builder`, and the pinned `bun` that executes it.
+  Name root's copy, as above ([how to make it](#the-commands)). An engine checkout outside `/home` also
+  works, with its own `bun`. They become the unit's `WorkingDirectory=` (`<checkout>/publication/site_builder`) and its
   `ExecStart=`. Both are required and neither is inferred — a unit pointed at a directory
   nobody created starts nothing, and the failure surfaces at `systemctl start` rather than
   here. Give the *pinned* binary's absolute path, never a bare `bun`: the shell's search
@@ -240,7 +262,8 @@ What is worth knowing about the fields:
 - **Every path is absolute**, and paths that would nest inside each other are refused.
 - **The checkout, the pinned `bun`, `roots.workspaces`, `paths.state_base` and `paths.config_base`
   stay outside `/home`, `/root` and `/run/user`**: the services hide those trees, so `check`
-  refuses them there. A webspace may be under `/home`, where the default ones are.
+  refuses them there, and names root's copy as the way out. A webspace may be under `/home`, where the
+  default ones are; with SELinux, see [the labels](#labels-on-a-host-with-selinux).
 - **Anything left out is derived.** The roots, the webspace base, the preview host prefix,
   the vhost directory, the *enabled*-vhost directory and the unit directory all have
   defaults; state one only to override it. On a host whose web server reads its vhost
@@ -252,7 +275,30 @@ What is worth knowing about the fields:
 - **`limits.*_timeout_ms`** are between 1000 and 2147483647 milliseconds, about 24 days, which is the
   longest a timer holds. There is no "no limit" value.
 - **`resources`** caps the daemon itself, not everything the museum runs. Each agent turn and each build
-  is a unit of its own, with up to 2 GB of memory and two cores. Allow for them when you size the host.
+  is a unit of its own, with up to 2 GB of memory and two cores.
+- **All the runs of a museum share a limit**, which nothing in the declaration changes: 6 GB of memory
+  and six cores (two builds and one agent turn), and never more than half of the machine's memory.
+  Under 12 GB of memory that half is the smaller limit. The runs use no swap. When the database or the
+  engine needs the processors too, they weigh twice as much as the runs of one museum. A run that asks
+  for more memory than is left may be stopped, and only a run: the daemon and the other services are
+  outside the limit.
+- **That limit is each museum's own, not the server's.** With one museum on the host, half of the
+  memory stays for the database, the engine and the web server. Two busy museums may together
+  hold all of it, and weigh as much as those services. To size a server that several museums share, count
+  for each one 6 GB (or half of the memory, if that is less) plus its `resources.memory_max`, and what
+  the database, the engine and the web server need. If the sum is more than the server has, add memory
+  or put fewer museums on it.
+- **Two builds of a museum run at once.** Up to eight more wait in order, and the tool shows the place
+  of each one. After that a build is refused until one ends.
+
+!!! note "An instance provisioned before the shared limit existed"
+    Run `provision apply` for it once the replaced copy is in place. Until then its daemon starts no
+    agent turn, no build and no git command, and its log names the limit that is missing. So no site
+    can be created either, and a site that has been built cannot be deleted: the delete is refused
+    and removes nothing. The published pages stay online.
+
+    `provision apply` restarts the daemon after a code update, which ends the agent sessions and the
+    builds that are open. Run it when nobody is working on a site.
 
 ### 2. Put the credentials where the declaration says
 
@@ -308,7 +354,7 @@ first and place the files afterwards; it will name exactly what it is waiting fo
 ### 3. Dry-run it
 
 ```bash
-sudo bun run --cwd /opt/dedalo/provision/site_builder provision check --instance museum-d
+sudo bun run --cwd /opt/dedalo/provision/publication/site_builder provision check --instance museum-d
 ```
 
 `check` writes nothing. It prints one line per pending action with the reason for it, and
@@ -333,7 +379,7 @@ the host no longer matches its declaration.
 ### 4. Apply
 
 ```bash
-sudo bun run --cwd /opt/dedalo/provision/site_builder provision apply --instance museum-d
+sudo bun run --cwd /opt/dedalo/provision/publication/site_builder provision apply --instance museum-d
 ```
 
 It writes only what drifted, creates the group before the user, stamps each root's marker
@@ -351,10 +397,27 @@ next `apply` does it. The daemon's own code and its Bun binary are part of the r
 is reported in the same way. Do not edit that file. If it is lost, the next `apply` reloads the units,
 restarts the agent sockets and the daemon, and reloads the web server once.
 
+**`apply` ends with `0` only when the daemon serves.** After a start or a restart it watches the daemon
+for ten seconds, and waits up to a minute for its socket to accept connections with the owner, group and
+mode the engine needs. If something is missing it says what, names the log to read and exits `4`.
+
 There is no `a2ensite` step and no `ln -s` to type. A vhost sitting in `sites-available/`
 with nothing in `sites-enabled/` is a museum whose domain answers the default host, and the
 provisioner treats that as drift like any other: `check` reports the missing link, `apply`
 makes it, and `remove` takes it away again.
+
+#### Labels on a host with SELinux
+
+RHEL and its family also decide by a label on every file, which `ls -l` does not show.
+
+- **The webspaces.** The web server reads only some labels, and a new directory takes the label of the one
+  above it. Where the host's own rules give the webspace a label the web server can read (`/var/www` and
+  `/srv/www`, for example), `apply` puts it there. Anywhere else it changes nothing: `check` and `apply`
+  name the directory, print the two commands (`semanage fcontext`, then `restorecon`) and do not exit
+  `0`. Run them and `check` again. `/home/www` is such a place.
+- **The `bun`.** The engine's own `bun` (`/opt/dedalo/bun/<pin>/bun`) has a label that starts a service
+  with the engine's permissions, which a site's agent must never have. A declaration that names it is
+  refused, with the commands that make the copy.
 
 ### 5. Pair the engine
 
@@ -365,11 +428,13 @@ able to read, let alone write, the engine's private directory.
 
 Run the script **as the engine's service user, never as root**: that user can rewrite the
 engine checkout, and root would run what it wrote. Root only reads the credential and pipes it in.
-Use the service user, the `bun_bin` and the `checkout_dir` of your declaration:
+Use the engine's service user, the `bun_bin` of your declaration and **the engine's own checkout**, not
+root's copy. An engine made by the installer is `ded_<instance>`, with its checkout in
+`/home/ded_<instance>/dedalo`:
 
 ```bash
 sudo cat /etc/dedalo_sites/instances/museum-d/secrets/SERVICE_TOKEN \
-  | sudo -u dedalo-museum-d /srv/dedalo/museum-d/.bun/bin/bun run --cwd /srv/dedalo/museum-d/master_dedalo \
+  | sudo -u dedalo-museum-d /opt/dedalo/provision/bin/bun run --cwd /srv/dedalo/museum-d/master_dedalo \
     scripts/site_builder_pair.ts /etc/dedalo_sites/instances/museum-d/engine.env.fragment --token-stdin
 ```
 
@@ -486,7 +551,7 @@ On a `conf.d` host, where the vhost directory and the enabled directory are the 
 is the enabled configuration: move it out first, then test and reload. After these steps
 `check` reports no undeclared vhost and an idle `apply` exits `0`.
 
-Then `sudo bun run --cwd /opt/dedalo/provision/site_builder provision apply --instance museum-d`, and add the DNS record. TLS follows
+Then `sudo bun run --cwd /opt/dedalo/provision/publication/site_builder provision apply --instance museum-d`, and add the DNS record. TLS follows
 `serving.prod.tls.mode`: `letsencrypt` (with `account_email`), `files` (with `certificate`
 and `key` paths), or `none` for a museum behind an upstream terminator. There is no default
 — a public heritage site is not a place to guess which of the three was meant.
@@ -513,7 +578,7 @@ sudo certbot certonly --webroot \
   -d www.museum-d.example \
   --email ops@museum-d.example \
   --deploy-hook 'systemctl reload nginx'
-sudo bun run --cwd /opt/dedalo/provision/site_builder provision apply --instance museum-d
+sudo bun run --cwd /opt/dedalo/provision/publication/site_builder provision apply --instance museum-d
 ```
 
 With Apache the hook is `systemctl reload apache2` (`httpd` on the RHEL family), and Apache needs its
@@ -551,10 +616,10 @@ own password file when `serving.preprod.auth.mode` is `htpasswd`.
 ## Checking for drift
 
 ```bash
-sudo bun run --cwd /opt/dedalo/provision/site_builder provision check --all       # exit 1 if anything has drifted
-sudo bun run --cwd /opt/dedalo/provision/site_builder provision list --all        # what is declared here, and what each serves
-sudo bun run --cwd /opt/dedalo/provision/site_builder provision render --instance museum-d           # every artifact, to stdout
-sudo bun run --cwd /opt/dedalo/provision/site_builder provision render --instance museum-d --engine  # the pairing fragment alone
+sudo bun run --cwd /opt/dedalo/provision/publication/site_builder provision check --all       # exit 1 if anything has drifted
+sudo bun run --cwd /opt/dedalo/provision/publication/site_builder provision list --all        # what is declared here, and what each serves
+sudo bun run --cwd /opt/dedalo/provision/publication/site_builder provision render --instance museum-d           # every artifact, to stdout
+sudo bun run --cwd /opt/dedalo/provision/publication/site_builder provision render --instance museum-d --engine  # the pairing fragment alone
 ```
 
 `check` compares the body-hash stamp of every generated file against a fresh render, and the
@@ -574,7 +639,7 @@ matters — **live sites**. `adopt` turns that host into instance number one of 
 mechanism, moving as little as the new layout allows and telling you exactly what that is.
 
 ```bash
-sudo bun run --cwd /opt/dedalo/provision/site_builder provision adopt --instance museum-a \
+sudo bun run --cwd /opt/dedalo/provision/publication/site_builder provision adopt --instance museum-a \
   --from /opt/dedalo/master_dedalo/publication/site_builder \
   --declare /root/museum-a-extra.json
 ```
@@ -713,7 +778,7 @@ disagrees rather than quietly re-pointing the install.
 ## Decommissioning a museum
 
 ```bash
-sudo bun run --cwd /opt/dedalo/provision/site_builder provision remove --instance museum-a
+sudo bun run --cwd /opt/dedalo/provision/publication/site_builder provision remove --instance museum-a
 ```
 
 It takes the whole tenancy off this host: it stops and disables the daemon, **removes the
@@ -805,14 +870,14 @@ treat the whole backup tree as secret material.
 2. Restore the bytes — the workspaces root, each webspace, the audit directory —
    **including hidden entries**. The `.dedalo_site_instance` markers and the `.releases`
    stores are dot-prefixed, and a root that comes back non-empty and unmarked is refused.
-3. `sudo bun run --cwd /opt/dedalo/provision/site_builder provision apply --instance <instance>` — this recreates the user and group,
+3. `sudo bun run --cwd /opt/dedalo/provision/publication/site_builder provision apply --instance <instance>` — this recreates the user and group,
    re-asserts every ownership and mode, and rewrites every generated artifact. The restored
    workspaces and releases still carry the user numbers of the old host: the run stops the
    daemon, gives every entry to this host's accounts and starts it again. A restored file that
    has a second name (a hard link) stops the run, which names it. It creates a
    served symlink only when one is missing and never re-points an existing one, which is why
    the bytes go back first.
-4. `sudo bun run --cwd /opt/dedalo/provision/site_builder provision check --instance <instance>` must exit `0`.
+4. `sudo bun run --cwd /opt/dedalo/provision/publication/site_builder provision check --instance <instance>` must exit `0`.
 
 Then **reconcile**, because a converged host is not a serving host: for each site, the
 served symlink must resolve, its target must be a non-empty directory, and the release it
@@ -852,6 +917,19 @@ health check without leaving Dédalo.
 
 On the host, `journalctl -u dedalo-site-builder@<instance>` is the daemon's log and
 `systemctl status dedalo-site-builder@<instance>` its state.
+
+**The engine and the daemon share only a socket.** It is in `/run/dedalo-sites/<instance>/`, a folder that
+holds nothing else, and both carry the group the declaration names as `engine.group`. `check` looks at the
+real socket: if the engine could not reach it, that is drift, and `apply` puts it right.
+
+**What confines the daemon.** It cannot gain permissions, sees the system read-only except for its own
+roots and the webspaces, and does not see `/home`. One protection that the agents' services have is
+missing from it on purpose: the one that forbids set-group-ID modes, because the folders of a site are
+shared by two accounts and need that mode.
+
+**Empty folders in `/tmp` on RHEL.** After a build, or when the daemon stops, a `/tmp/systemd-private-…` folder may stay behind,
+holding one empty `bun-node-…` link: SELinux does not let systemd remove links from a service's
+private `/tmp`. They are harmless, take no space, and go at the next start of the server.
 
 **The daemon proves who it is before it writes anything.** Its boot preflight refuses, with
 a message naming the file and an exit code systemd reports, if: a root is missing, unmarked

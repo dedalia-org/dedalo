@@ -51,6 +51,7 @@ import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { Glob } from 'bun';
 import { config } from '../../src/config/config.ts';
+import { currentCounterFloor } from '../../src/core/db/explicit_id_guard.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import type { ImportFileReport } from '../../src/core/tools/import_wire.ts';
@@ -221,7 +222,8 @@ describe('door census: no ingest door decodes its upload implicitly', () => {
 const SECTION = 'test3';
 const TEXT = 'test52';
 const USER = 987675;
-const RECORD_ID = 900743;
+// Above the counter, and near it: the import refuses an id that would raise it by more than 10,000.
+const RECORD_ID = (await currentCounterFloor('matrix_test', SECTION)) + 1;
 const CSV = 'encoding_gate.csv';
 const dir = resolve(config.media.rootPath ?? '', 'import/files', String(USER));
 const bulkProcessIds: number[] = [];

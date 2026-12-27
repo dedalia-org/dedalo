@@ -561,7 +561,7 @@ Custom order for result.`string`
 To set the order by specific field and the order as name ASC or name DESC and is possible add more than 1 field / column.
 Set this parameter with `null` if you do not want sort.
 
-A request without `order` is sorted by `section_id`.
+A request without `order` is sorted by `section_id`. When it reads several tables, the result can only be sorted by a column it returns: without `section_id` in `ar_fields` it is sorted by `id`, and without either it has no order.
 
 !!! note "The column `id`"
     Only the tables created by Dédalo v6 have a column `id`. In a table without it, the API reads `section_id` wherever `ar_fields`, `sql_filter`, `group`, `order` or `sql_fullselect` name `id`, so requests written for v6 tables keep working. Use `section_id` in new requests: a record has one `id` for each language in v6 tables, and the same `section_id` in all of them.

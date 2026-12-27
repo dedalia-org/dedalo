@@ -910,6 +910,48 @@ describe('parser_helper::merge (column-aware)', () => {
 		]);
 	});
 
+	test('split_values with mark_untranslated marks each element, never across two', () => {
+		const ctx: ParserContext = { langs: ['lg-spa', 'lg-eng'], mainLang: 'lg-spa' };
+		const of = (value: string, lang: string, leafRecord: string) =>
+			scalar(value, lang, { tipo: 'city', sectionId: '1', leafRecord });
+		const lent = [of('Arse', 'lg-spa', 'x_1'), of('Saguntum', 'lg-spa', 'x_2')];
+		const english = (values: ValueIR[], options: Record<string, unknown>) =>
+			strip(
+				run(
+					'parser_helper::merge',
+					values,
+					{ columns, empty_columns: false, mark_untranslated: true, ...options },
+					ctx,
+				),
+			).find(({ lang }) => lang === 'lg-eng')?.value;
+		const split = { split_values: ' | ' };
+		const elements = ['<mark>Arse</mark>', '<mark>Saguntum</mark>'];
+		expect(english(lent, split)).toEqual(elements);
+		expect(english(lent, { ...split, merge: 'nested' })).toEqual([elements]);
+		expect(english(lent, { ...split, merge: 'unique' })).toEqual(elements);
+		expect(english(lent, { ...split, merge: 'pipe' })).toBe(JSON.stringify(elements));
+		// only the lent element of a slot that also holds its own
+		const mixed = [of('Arsa', 'lg-eng', 'x_1'), ...lent];
+		expect(english(mixed, split)).toEqual(['Arsa', '<mark>Saguntum</mark>']);
+		// one stored value that holds the text to split by
+		expect(english([of('Arse | Saguntum', 'lg-spa', 'x_1')], split)).toEqual(elements);
+		// a text to split by that also occurs in the tag itself
+		const slash = { split_values: '/', values_separator: '/' };
+		expect(english(lent, slash)).toEqual(elements);
+		// a joined column stays one text, one mark when all of it is lent
+		expect(english(lent, { ...slash, merge: 'string' })).toBe('<mark>Arse/Saguntum</mark>');
+		expect(english(lent, { ...slash, values_separator: ', ', merge: 'flat' })).toEqual([
+			'<mark>Arse, Saguntum</mark>',
+		]);
+		expect(english(mixed, { split_values: '/', values_separator: ', ', merge: 'string' })).toBe(
+			'Arsa, <mark>Saguntum</mark>',
+		);
+		// values joined by another text than the one that splits stay in one element
+		expect(english(mixed, { ...split, values_separator: ', ' })).toEqual([
+			'Arsa, <mark>Saguntum</mark>',
+		]);
+	});
+
 	test('an empty_value placeholder takes the first column; an unknown component stays dropped', () => {
 		const out = run(
 			'parser_helper::merge',

@@ -69,6 +69,7 @@ import {
 } from '../../src/core/test_data/situations/situation.ts';
 import type { ToolActionContext, ToolResponse } from '../../src/core/tools/module.ts';
 import { toolExportGetExportGrid } from '../../tools/tool_export/server/tool_export.ts';
+import { type Grant, profileIdentities } from '../helpers/profile_identities.ts';
 
 const SECTION = 'zzxd1';
 const MAIN = 'zzxd2'; // component_autocomplete — the relation main (fan-out path)
@@ -240,8 +241,23 @@ interface Grid {
 
 let principal!: Principal;
 
+/** Readers of everything but, for `noFrame`, the frame slot (its own permissions, owner decision 2026-12-26). */
+const MAIN_GRANTS: Grant[] = [
+	['test1', 'test1', 1],
+	[SECTION, SECTION, 1],
+	[SECTION, MAIN, 1],
+	[TARGET_SECTION, TARGET_SECTION, 1],
+	[TARGET_SECTION, TARGET_LABEL, 1],
+	[FRAME_SECTION, FRAME_SECTION, 1],
+	[FRAME_SECTION, FRAME_LABEL, 1],
+];
+const IDENTITIES = profileIdentities('zzxd', {
+	reader: { userId: 975_321, project: 975_331, grants: [...MAIN_GRANTS, [SECTION, FRAME, 1]] },
+	noFrame: { userId: 975_322, project: 975_331, grants: MAIN_GRANTS },
+});
+
 const contextOf = (options: Record<string, unknown>): ToolActionContext =>
-	({ principal, userId: -1, options, background: false }) as ToolActionContext;
+	({ principal, userId: principal.userId, options, background: false }) as ToolActionContext;
 
 /** The declared export path: the main alone, or main → frame (the loud shape). */
 function exportPath(declaredFrameStep: boolean) {
@@ -329,6 +345,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+	await IDENTITIES.sweep();
 	// Hermetic by ASSERTION, not by trust: no node, no record, no TM/counter row.
 	expect(await dropSituation(S)).toBe(0);
 });
@@ -618,3 +635,25 @@ describe('a DECLARED dataframe path step stays LOUD', () => {
 		expect(grid.meta?.total).toBe(2);
 	});
 });
+
+test('no access to the frame slot: its values and its column leave the export', async () => {
+	const root = principal;
+	const { reader, noFrame } = await IDENTITIES.install();
+	const exported = async (actor: Principal) => {
+		// the scratch section has no project field, so only a global admin reaches its records
+		principal = { ...actor, isGlobalAdmin: true };
+		try {
+			return [await exportGrid('value', 'default'), await exportGrid('grid_value', 'rows')];
+		} finally {
+			principal = root;
+		}
+	};
+	for (const grid of await exported(reader)) {
+		expect(JSON.stringify(grid.rows)).toContain(FRAME_VALUE);
+	}
+	for (const grid of await exported(noFrame)) {
+		expect(JSON.stringify(grid.rows)).toContain('target B');
+		expect(JSON.stringify(grid)).not.toContain(FRAME_VALUE);
+		expect(columnKeys(grid).filter((key) => key.includes(FRAME))).toEqual([]);
+	}
+}, 60000);

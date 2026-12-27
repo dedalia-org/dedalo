@@ -70,6 +70,16 @@ describe('a term is one part per component', () => {
 	});
 });
 
+describe('a part of another family (a date), already rendered per language', () => {
+	test('takes its slot in the languages it holds text in, and none in the others', async () => {
+		const rendered: TermPart = { kind: 'rendered', byLang: { 'lg-spa': '1936', 'lg-eng': '' } };
+		expect((await term({ 1: [text(['lg-nolan', 'Guerra']), rendered] }))?.byLang).toEqual({
+			'lg-spa': 'Guerra, 1936',
+			'lg-eng': 'Guerra',
+		});
+	});
+});
+
 describe('an untranslated part', () => {
 	const parts = [text(['lg-spa', 'Arse'], ['lg-spa', 'Saguntum'])];
 

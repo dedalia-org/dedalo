@@ -584,6 +584,153 @@ describe('TOOL_SITEBUILDER controller — sites, turns and builds', () => {
 		assert.equal(self.building.size, 0);
 	});
 
+	/** Run `fn` with the 1.5 s poll timer held; `later()` runs what is due. */
+	const with_held_poll = async (fn) => {
+		const native_timeout = window.setTimeout;
+		const due = [];
+		window.setTimeout = (callback) => due.push(callback);
+		const settle = async () => {
+			for (let i = 0; i < 10; i++) await Promise.resolve();
+		};
+		try {
+			await fn(async () => {
+				due.shift()();
+				await settle();
+			}, settle);
+		} finally {
+			window.setTimeout = native_timeout;
+		}
+	};
+	const waiting = (place) => ok({ outcome: 'queued', queue_position: place });
+
+	it('a build that waits says its place, in one line, and then that it runs (RDA-860)', async () => {
+		const answers = [
+			waiting(2),
+			waiting(1),
+			ok({ outcome: 'running' }),
+			ok({ outcome: 'success' }),
+		];
+		const { self } = workspace((action) => {
+			if (action === 'build') return ok({ build_id: 'zz-1' });
+			return action === 'get_build' ? answers.shift() : quiet(action);
+		});
+		await self.select_site('zz-a');
+		await with_held_poll(async (later, settle) => {
+			await self.run_build();
+			await settle();
+			const lines = () => [...self.chat_log.querySelectorAll('.sb_build_status')];
+			assert.equal(lines().length, 1);
+			assert.include(lines()[0].textContent, 'place 2');
+			assert.isNotNull(lines()[0].querySelector('button'));
+			await later();
+			assert.equal(lines().length, 1);
+			assert.include(lines()[0].textContent, 'place 1');
+			await later();
+			assert.equal(lines()[0].textContent, 'Building…', 'no Cancel once it runs');
+			await later();
+			assert.include(lines()[1].textContent, 'Built');
+		});
+		assert.equal(self.building.size, 0);
+	});
+
+	it('a refused build leaves no "Building…" behind, and the next accepted one says it', async () => {
+		let refuse = true;
+		const { self, reported } = workspace((action) => {
+			if (action === 'build') {
+				return refuse ? refused('site_builder.build_queue_full') : ok({ build_id: 'zz-1' });
+			}
+			return action === 'get_build' ? ok({ outcome: 'running' }) : quiet(action);
+		});
+		await self.select_site('zz-a');
+		const lines = () =>
+			[...self.chat_log.querySelectorAll('.sb_build_status')].map((line) => line.textContent);
+		await with_held_poll(async (later, settle) => {
+			await self.run_build();
+			assert.deepEqual([lines(), reported], [[], ['site_builder.build_queue_full']]);
+			self.append_line('sb_error', 'zz said meanwhile');
+			refuse = false;
+			await self.run_build();
+			await settle();
+			assert.deepEqual(lines(), ['Building…']);
+			assert.equal(self.chat_log.lastElementChild.textContent, 'Building…', 'below what was said');
+		});
+	});
+
+	it('a waiting build is cancelled from its line, and is not called a failure', async () => {
+		let cancelled = false;
+		const { self, sent, reported } = workspace((action) => {
+			if (action === 'build') return ok({ build_id: 'zz-1' });
+			if (action === 'cancel_build') cancelled = true;
+			if (action === 'cancel_build' || (action === 'get_build' && cancelled)) {
+				return ok({ outcome: 'cancelled' });
+			}
+			return action === 'get_build' ? waiting(1) : quiet(action);
+		});
+		await self.select_site('zz-a');
+		await with_held_poll(async (later, settle) => {
+			await self.run_build();
+			await settle();
+			const button = self.chat_log.querySelector('.sb_build_status button');
+			button.click();
+			await settle();
+			assert.isTrue(
+				button.disabled,
+				'cancelled: there is nothing more to ask until the poll says so',
+			);
+			await later();
+		});
+		const asked = sent.find(({ action }) => action === 'cancel_build');
+		assert.deepEqual(asked.options, { slug: 'zz-a', build_id: 'zz-1' });
+		assert.include(self.chat_log.textContent, 'cancelled');
+		assert.isNull(self.chat_log.querySelector('.sb_build_status button'));
+		assert.equal(self.chat_log.querySelectorAll('.sb_error').length, 0);
+		assert.deepEqual([self.building.size, reported.length], [0, 0]);
+	});
+
+	it('a cancel that came too late is reported, and the build is followed to its end', async () => {
+		const answers = [waiting(1), ok({ outcome: 'running' }), ok({ outcome: 'success' })];
+		const { self, reported } = workspace((action) => {
+			if (action === 'build') return ok({ build_id: 'zz-1' });
+			if (action === 'cancel_build') return refused('site_builder.build_not_waiting');
+			return action === 'get_build' ? answers.shift() : quiet(action);
+		});
+		await self.select_site('zz-a');
+		await with_held_poll(async (later, settle) => {
+			await self.run_build();
+			await settle();
+			const button = self.chat_log.querySelector('.sb_build_status button');
+			button.click();
+			await settle();
+			assert.isFalse(button.disabled, 'refused: it can be asked again');
+			await later();
+			await later();
+		});
+		assert.deepEqual(reported, ['site_builder.build_not_waiting']);
+		assert.include(self.chat_log.textContent, 'Built');
+	});
+
+	it('a page that opens a site whose build waits follows it, once', async () => {
+		const answers = [waiting(1), ok({ outcome: 'success' })];
+		const { self, sent } = workspace((action) =>
+			action === 'get_build' ? answers.shift() : quiet(action),
+		);
+		self.sites = [{ slug: 'zz-a', last_build: { id: 'zz-9', outcome: 'queued' } }];
+		await with_held_poll(async (later, settle) => {
+			await self.select_site('zz-a');
+			await self.select_site('zz-a');
+			await settle();
+			assert.include(self.chat_log.textContent, 'place 1');
+			await later();
+			await self.select_site('zz-a');
+			await settle();
+		});
+		const polled = sent.filter(({ action }) => action === 'get_build');
+		assert.deepEqual(
+			polled.map(({ options }) => options.build_id),
+			['zz-9', 'zz-9'],
+		);
+	});
+
 	it('a failed build shows the end of its log, as text, after the step that failed (RDA-1440)', async () => {
 		const log = '[9 earlier bytes are not shown]\nsrc/zz.astro:3 <b>zz is not defined</b>';
 		const { self } = workspace((action) => {

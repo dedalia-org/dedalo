@@ -209,6 +209,7 @@ const CASES: Record<string, Record<string, unknown>> = {
 	session_stream: { session_id: OWNER_SESSION, after: -1 },
 	build: { slug: SLUG },
 	get_build: { slug: SLUG, build_id: 'b1' },
+	cancel_build: { slug: SLUG, build_id: 'b1' },
 	preview: { slug: SLUG },
 	publish: { slug: SLUG, release: 'r1', confirm: true },
 	get_publish: { slug: SLUG, publish_id: 'p1' },

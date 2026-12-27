@@ -17,6 +17,10 @@ Merged since the last release; these ship with the next one.
 
 !!! warning "Action needed when you update"
 
+    - The publication API v1 serves only the databases its configuration declares.
+    - A provisioned site builder starts, creates sites and answers the engine
+    - A data frame follows only its own permissions, whatever its main field allows.
+    - The site builder's agents and builds share a memory and processor limit, and two builds run at once. Run `provision apply` for each site builder instance.
     - In published texts, each linked person keeps their own name when another has none.
     - Backups and the installer connect to PostgreSQL with the configured TLS mode.
     - A timeout longer than about 24 days stops the server at start.
@@ -384,7 +388,7 @@ Merged since the last release; these ship with the next one.
 - **On a phone, fields no longer zoom the page and buttons are easier to tap**
 
     - **Fields.** Text in fields is at least 16px on phones and touch screens, so Safari on iPhone no longer enlarges the page when you tap one.
-    - **Buttons.** Buttons, fields and the icons of the inspector and of the active field's tool strip are at least 40 to 44px. The drawn icons keep their size.
+    - **Buttons.** Buttons, fields and the icons of the inspector and of the active field's tool strip are at least 40 to 44px. The drawn icons keep their size. The credit links on a map are 24px high.
     - **Search panel.** The icons that remove or reorder a search field are now visible on a phone. Before, they stayed hidden until you tapped into the field.
 
 - **Turning the page in a list no longer flashes or moves the columns**
@@ -430,6 +434,22 @@ Merged since the last release; these ship with the next one.
     Wire contract: `WC-2026-12-23-site-builder-publish-job-and-outcome`.
 
 #### Fixed
+
+- **Under maintenance the login page says so**
+
+    While the server was under maintenance, a user who logged in with the right password read "User does not exist or password is invalid". The page now says that the server is under maintenance. After an update, maintenance stays on until root turns it off.
+
+    Wire contract: `WC-2026-12-27-login-says-maintenance`.
+
+- **The list of indexations of a thesaurus term opens for a branch of any number of terms, and its pages reach every row.**
+
+    In the thesaurus, the button with the arrow (`⇣U`) shows how many records are indexed with a term or with any term below it. A click on it opened the list, but it failed when the branch had more than 2,048 terms. It now opens for these branches too. The list also includes the records indexed with terms of another thesaurus that hang from the branch, which the number on the button already counted.
+
+    The pages of the list, for both buttons (`U` and `⇣U`), could end too soon. A record indexed twice with the term has two rows, but the pages were counted by records, so the last rows could not be reached. The pages are now counted by rows. The number on the button is still the number of records, so the two numbers can differ.
+
+    The total also counts the rows that you do not have permission to read. They are not shown, so a page can have fewer rows than the others, or be empty, and the next one can have more.
+
+    Wire contract: `WC-2026-12-26-indexation-grid-branch`.
 
 - **An imported text stays tied to its translations.**
 
@@ -2448,6 +2468,28 @@ Merged since the last release; these ship with the next one.
 
 #### Security
 
+- **The publication API v1 serves only the databases its configuration declares.** *(action needed)*
+
+    A request to the API v1 can name a database with `db_name`. The name was compared with a value that the sample configuration takes from the same request, so every name was accepted: with a valid code, a request read any database that the API's MySQL account can read. An account limited to its own database, as the guided install makes it, exposed nothing.
+
+    Only `$DEFAULT_DDBB` is served now, and the databases you list in `API_ALLOWED_DATABASES`. **If a website asks for another database with `db_name`, declare it** in the API's configuration file before you update the API: `define('API_ALLOWED_DATABASES', ['web_my_entity', 'web_other']);`.
+
+    Wire contract: `WC-2026-12-27-publication-api-v1-database-names`.
+
+- **The site builder's root step never changes a folder outside a site, on Ubuntu 26.04 without its updates too**
+
+    Ubuntu 26.04 first shipped a `chown` that follows a link to a folder even when it is told not to. On such a host, the account of a site's agent could plant a link in its workspace and have the next `provision apply` give another folder of the server to that site; and `provision check` never became clean. `provision apply` now tries the command on a scratch folder first, uses the GNU one when the system's fails, and stops with the package to update when neither is right. Keep the system updated all the same.
+
+- **A published text no longer shows the address of a record that is not published, however its mark was stored.**
+
+    A mark in a text (a person, a note, an image) names a record of the archive. When that record is not published, its address is left out of the published text. Marks stored with their brackets as entities (`&#91;person-…&#93;`) escaped this rule, and so did every mark of a text used as a thesaurus term. Both now follow it. Publish again the elements whose texts have such marks.
+
+    Wire contract: `WC-2026-12-24-diffusion-plain-text-values`.
+
+- **A tool folder that is a link to a place outside the tools folder is refused.**
+
+    The server code of such a tool was already refused, but its browser files were still served and it could be registered. Now the tool is not loaded, not registered and not served, and the server log names it. Copy the tool into the tools folder, or declare the folder that holds it in `DEDALO_ADDITIONAL_TOOLS`.
+
 - **An outside AI model no longer receives restricted text through a computed field, an inverse reference or a list label.**
 
     The assistant refused an answer that named a restricted section, but some values do not name the record they come from: the terms shown by an information widget, the records listed as pointing at this one, the label of a select. They could reach an outside model. The check now covers the section each of them is read from. Asking whether an index or a list of children is empty is checked in the same way, because it is a question about the records that point here. When a value does not say its source, every section its field can read is checked, so a read may be refused for a section the field only could show. Assistants running on a local model are not affected. See [privacy and security](./administration/ai/assistant/privacy_and_security.md#the-egress-gate).
@@ -3597,6 +3639,38 @@ Merged since the last release; these ship with the next one.
 
 #### Changed
 
+- **The Docker installer names the folder the installation lives in**
+
+    A Docker or trial stack runs from the folder the installer was started in: its settings, certificates and local CA key are only there. With `--release`, that folder is inside the installer's cache (`~/.cache/dedalo-install`), and the manual offered to delete that cache as a leftover. The installer's last message now names the folder and warns not to clean the cache, and the manual says when it is safe.
+
+- **A data frame follows only its own permissions, whatever its main field allows.** *(action needed)*
+
+    The main field and its data frame are two components, each with its own permissions. With read-only access to the main field and read and write access to the data frame, the frame button was shown without any action. It now opens, creates and removes frames as the permissions of the data frame say. A data frame with no access is now hidden, also in lists and exports; before, it was shown as read-only when the user could read the main field.
+
+    Review your profiles before you update. A data frame whose permission was never set counts as no access, so give read access to the frames people must keep seeing. Look also for the profiles that give write access to a data frame whose main field is read-only: those users can now edit it. The label of an IRI has no permissions of its own and still follows its field.
+
+    Wire contract: `WC-2026-12-26-dataframe-own-permissions`.
+
+- **Map tiles have their own request limit in nginx**
+
+    A map of a large screen asks for a few hundred tiles at once, and nginx counted them in the same limit as the API (20 requests a second for each address). The tiles took the room of the page's own calls, and people behind one public address felt it first. Tiles now have a limit apart: 100 requests a second for each address, with a burst of 400. Every other limit stays as it was. The Apache sites have no request limit, so nothing changes there.
+
+    An existing site keeps its old file until it is written again: `--refresh-units` on a host made by the installer; the image update, or `deploy/dedalo-image-update.sh --site`, on a Docker host; on a site written by hand, copy the new `limit_req_zone` line and the `map_tile` location from `deploy/nginx.conf`.
+
+- **The media backup leaves the temporary uploads out**
+
+    The nightly media backup copied the folder where uploads are assembled and wait for their import (`DEDALO_UPLOAD_TMP_SUBDIR`, `upload/service_upload/tmp` by default), and kept those files for fourteen nights. It now leaves out that one folder; any other folder is copied, whatever its name, and every run names the one it left out. If the setting points at a folder that also holds other files of Dédalo (`import`, for example), nothing is left out and the run says so. After a restore, a file that was uploaded but never imported must be uploaded again. Older copies are not changed.
+
+    The backup scripts of the host must be this release's: `--refresh-units` on a host made by the installer, a new container of the `backup` service on a Docker host.
+
+- **The site builder's agents and builds share a memory and processor limit, and two builds run at once. Run `provision apply` for each site builder instance.** *(action needed)*
+
+    Each agent turn and each build already had its own limit, but nothing limited all of them together, so several at once could take the memory the database needs. Now all the runs of a museum share 6 GB of memory and six cores, and never more than half of the machine's memory. They use no swap. The limit is each museum's own: on a server with one museum, half of the memory stays for the database and the other services, but two busy museums may together use all of it, so size a shared server for that. Two builds run at once; up to eight more wait in order. The tool shows the place of a waiting build and can cancel it.
+
+    After the update, replace the provisioner's copy and run `provision apply` for each instance. Until then its site builder starts no agent turn and no build, creates no site, and refuses to delete a site that has been built (nothing is removed). Its log names the limit that is missing.
+
+    Wire contract: `WC-2026-12-26-site-builder-build-queue`.
+
 - **Production: a media folder linked to a disk the service cannot write is refused at the start.** *(action needed)*
 
     On a production installation the server unit opens only the folders of the installation for writing. When `image`, `av` or another folder of `MEDIA_PATH` was a symbolic link to another disk, Dédalo started and then every upload into it failed. The server now refuses to start and names the folder and its target. **Action needed** if one of your media folders is such a link: remove the link and mount that disk at the folder's own place, `<media>/image` ([Re-rendering the units](./install/multi_instance.md#re-rendering-the-units)).
@@ -3914,6 +3988,14 @@ Merged since the last release; these ship with the next one.
 
 #### Added
 
+- **The Publication API v2 can keep passages of a transcription out of its answers.**
+
+    Set `RESTRICTED_TERMS` to a list of thesaurus terms (for example `ts1_23,ts1_45`) and every passage of a transcription indexed with one of them is blanked in every answer: records, searches, fragments, batches and the MCP tools. A record that holds one is no longer found, counted or sorted by its text, so a hidden word cannot be guessed by searching for it. While the setting is on, answers do not carry the `X-Response-Time` header, and the first question about the text of a large table may answer `503` with `Retry-After` while its records are read.
+
+    The setting is empty by default. Only the exact terms of the list count: write their narrower terms too if they must be hidden. If your API v1 sets `TERM_ID_RESTRICTED` or `AR_RESTRICTED_TERMS`, write those terms here too: v2 does not read the v1 configuration. It does not cover the media files or the subtitles; the Security page of the Publication API v2 lists what stays out.
+
+    Wire contract: `WC-2026-12-26-publication-api-v2-restricted-passages`.
+
 - **The server says when a media folder is on a volume without hard links.**
 
     On a volume without hard links (exFAT, FAT, some network shares) every upload and new version of a media
@@ -4091,6 +4173,35 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **An Apache install no longer stops because the media rules cannot be read**
+
+    The copy of the media rules that root makes for the web server was readable by root only. Each Apache instance runs its own backend under its own account, which could not read it, so a production install on Apache stopped at the site step. The copy is now readable whatever root's file mask is. An instance that has the unreadable copy gets a good one with `--refresh-units`, or with `--resume` when the install stopped there.
+
+- **An nginx reload counts as done only when nginx took the new configuration**
+
+    nginx can refuse a configuration at the reload although its own test passed, and then it goes on with the previous one while the reload command succeeds. That happened on every update from 7.0.0-beta.10: two request-limit zones kept their names and changed what they count by, so nginx went on with the old site and the update said "nginx reloaded".
+
+    - The zones have new names: `dedalo…_api_ip` and `dedalo…_upload_ip`. **On a site written by hand, rename them** where they are defined and where they are used, as in `deploy/nginx.conf`.
+    - The installer, `--refresh-units`, the media-rules script and the certificate renewal now wait for nginx's new worker processes. If none appears within 30 seconds they stop, say that nginx kept its previous configuration, and point to its error log and to `systemctl restart nginx`.
+
+- **A provisioned site builder starts, creates sites and answers the engine** *(action needed)*
+
+    On a host set up with `provision apply`, the daemon did not start, could not create a site, and refused the engine's connection. The generated service now names its settings file, may set the modes of a site's shared folders, and puts its socket in a folder that carries the engine's group. `provision apply` ends with `0` only when the daemon is really serving, and `provision check` reports a socket the engine cannot reach. A changed memory limit now also reaches the agent runs that are already open.
+
+    **What to do**, if you have a declared instance: make root's copy of the site builder again with the new commands (its folder is now `/opt/dedalo/provision/publication/site_builder`, with a `bun` beside it), and run `provision apply` for each instance. First remove any `systemctl edit` change you made by hand to get it working: `sudo systemctl revert dedalo-site-builder@<instance>`. When every instance runs from the new copy, delete the old one, `/opt/dedalo/provision/site_builder`. An engine whose code is under `/home`, as the installer makes it, needs `engine.checkout_dir` and `engine.bun_bin` to name that copy ([the commands](./administration/site_builder.md#the-commands)).
+
+    On RHEL and its family, `apply` also gives a site's folder the label the web server can read when the host's own rules have one. Where they have none, `check` prints the two commands to run, and the engine's own `bun` is refused for the site builder, with the way to make a copy.
+
+- **`bun run update status` stops asking for a command that was already run**
+
+    After an update, `status` prints the root command that renders the systemd units again. It went on printing it after the command had been run, because it only read the record of the finished update. It now looks at the units on the host too, and says "done since the run" when they are this release's.
+
+- **The nightly backup reads the settings file by the engine's rules**
+
+    The backup got the settings of `../private/.env` through systemd, which reads some characters differently: a database password with a backslash was one password for Dédalo and another for the backup, which then failed. The backup scripts now read the file themselves, by the same rules as Dédalo. A line Dédalo refuses (a comment after a value, a quote that is not closed) stops the backup too, and the journal names the line and the key, never the value. So does a NUL byte in the file, or a value the backup needs that is not UTF-8 text, although Dédalo itself runs with them: save the file as UTF-8. The rest of the file no longer reaches `pg_dump` or `rsync`.
+
+    Run `--refresh-units` on a host made by the installer. On a host set up by hand, install the scripts and write the backup units again: remove `EnvironmentFile=` and add `--env-file <install folder>/private/.env` to the database and media lines. Until then the old units work as before.
+
 - **The publication no longer names unpublished people through an unpublished record.**
 
     When a linked record and the person it names were both marked as not publishable, the person's name
@@ -4102,6 +4213,8 @@ Merged since the last release; these ship with the next one.
 - **The publication API v1 accepts the column `id` on databases published by v7.**
 
     Websites made for v6 databases ask for the column `id`, which the tables created by v7 do not have. Those requests failed: in numismatic websites the date filters of the catalogue, the map and the analysis pages showed 0 to 0. The API now reads `section_id` in its place, in `ar_fields`, `sql_filter`, `group`, `order` and `sql_fullselect`, so these websites need no change. Tables that have `id` are read as before.
+
+    Wire contract: `WC-2026-12-26-publication-api-v1-id-and-order`.
 
 - **Joining the values of one source no longer adds separators for the others.**
 
@@ -4187,7 +4300,7 @@ Merged since the last release; these ship with the next one.
 
 - **The publication API v1 answers requests without an order on databases published by v7.**
 
-    A request that gave no `order` was sorted by the column `id`, which only the tables created by v6 have. On a database first published by v7 those requests failed, and a website could show no menu or pages. They are now sorted by `section_id`.
+    A request that gave no `order` was sorted by the column `id`, which only the tables created by v6 have. On a database first published by v7 those requests failed, and a website could show no menu or pages. They are now sorted by `section_id`. A request to several tables that returns `id` but not `section_id` is still sorted by `id`.
 
 - **Decommissioning a site builder instance works while the web server is stopped.**
 
@@ -7236,6 +7349,14 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **Suggestions still come from similar records when the daily limit of image requests is used up.**
+
+    When `get_proposals` was asked for both sources and the user's daily limit of vision calls was used up, the whole request was refused and the suggestions of similar records were lost. They are now returned, and the answer says that the photograph was not examined: in the entry of the vision source and in the notice `identify.vision_budget_exhausted`. A request for the vision source alone is still refused.
+
+    The identification tool is still withdrawn in this version, and it is the tool that lets a user ask for the vision source. So this is seen only when the tool returns.
+
+    Wire contract: `WC-2026-12-26-identify-vision-allowance-partial`.
+
 - **Update cache always answers every counter, and a JSON upload refuses the options it cannot honour.**
 
     `tool_update_cache.update_cache` left six counters out of its answer when the server skipped the whole selection; they are now present, at 0. `tool_upload.process_uploaded_file` into a `component_json` ignored `process_options`: an unknown key or `ocr: true` is now refused with `request.invalid_options`, and the staged file and the value stay as they were.
@@ -7548,7 +7669,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 249 entries"
+??? note "Wire contract — 257 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -7798,7 +7919,15 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-25-diffusion-locator-own-order`
     - `WC-2026-12-25-diffusion-map-pairs-by-record`
     - `WC-2026-12-25-unique-hidden-duplicate`
+    - `WC-2026-12-26-dataframe-own-permissions`
     - `WC-2026-12-26-diffusion-unpublished-owner-names-nobody`
+    - `WC-2026-12-26-identify-vision-allowance-partial`
+    - `WC-2026-12-26-indexation-grid-branch`
+    - `WC-2026-12-26-publication-api-v1-id-and-order`
+    - `WC-2026-12-26-publication-api-v2-restricted-passages`
+    - `WC-2026-12-26-site-builder-build-queue`
+    - `WC-2026-12-27-login-says-maintenance`
+    - `WC-2026-12-27-publication-api-v1-database-names`
 
 ## 7.0.0-beta.10 — 2026-12-08
 

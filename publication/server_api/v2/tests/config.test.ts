@@ -68,6 +68,17 @@ describe('AV schema config', () => {
     expect(environmentSchema.safeParse({ AV_THESAURUS_TABLES: 'a,b;drop' }).success).toBe(false);
   });
 
+  test('RESTRICTED_TERMS: empty is off; anything that is not a list of term_ids stops the boot', () => {
+    const parsed = (value: string) => environmentSchema.safeParse({ RESTRICTED_TERMS: value });
+    expect(environmentSchema.parse({}).RESTRICTED_TERMS).toBeUndefined();
+    expect(environmentSchema.parse({ RESTRICTED_TERMS: ' ' }).RESTRICTED_TERMS).toBeUndefined();
+    for (const good of ['ts1_5583', ' ts1_5583 , hierarchy1_246']) expect(parsed(good).success, good).toBe(true);
+    // The JSON list of API v1's AR_RESTRICTED_TERMS included: copied over, it must not pass for "nothing".
+    for (const bad of [',', 'ts1_5583,', 'ts1', '5583', 'ts1_', '["ts1_5583"]', 'ts1_5583;ts1_2', "ts1_1' OR '1", 'false']) {
+      expect(parsed(bad).success, bad).toBe(false);
+    }
+  });
+
   test('every configured identifier is a plain SQL identifier', () => {
     const identifiers = [
       avSchema.mediaTable,

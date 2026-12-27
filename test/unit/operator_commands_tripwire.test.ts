@@ -415,6 +415,8 @@ describe('every daemon environment key an operator page names is one the daemon 
 	const NOT_A_DAEMON_KEY: Readonly<Record<string, string>> = Object.freeze({
 		CREDENTIALS_DIRECTORY:
 			"systemd's own variable, set by the unit's LoadCredential=; the daemon reads FROM it and does not declare it",
+		DEDALO_SITE_ENV_FILE:
+			'the unit’s `Environment=` line that names the daemon’s settings file; read before the schema, by `defaultEnvFilePath` (src/config.ts)',
 		TOKEN:
 			'one of the four words of the credential-law pattern (KEY|TOKEN|SECRET|PASSWORD), quoted as a word',
 		SECRET: 'the same pattern, quoted as a word',
@@ -1675,7 +1677,11 @@ describe('no reference unit runs as root on anything DEDALO_USER can write (E2)'
 	});
 
 	test('positive control: a unit whose User= NAMES root is judged as one with no User= (RDA-1750)', () => {
-		const backup = read('deploy/dedalo-backup.service');
+		// The unit reads no EnvironmentFile (2026-12-26): one is planted, as it shipped before.
+		const backup = read('deploy/dedalo-backup.service').replace(
+			/^\[Service\]$/m,
+			'[Service]\nEnvironmentFile=/opt/dedalo/private/.env',
+		);
 		const problemsAs = (user: string) =>
 			rootUnitProblems('backup', backup.replace(/^User=.*$/m, user));
 		expect(problemsAs('User=DEDALO_USER')).toEqual([]);

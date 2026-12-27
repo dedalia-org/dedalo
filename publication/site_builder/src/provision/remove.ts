@@ -55,6 +55,7 @@
 import { unlinkSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { agentUnitNames, legacyTransientUnitGlob, parseAgentIdentityName } from '../drivers/agent_identity';
+import { agentSliceNames } from '../drivers/agent_slice';
 import { DOORS } from '../drivers/network_profile';
 import type { AdoptIo } from './adopt';
 import { parseStamp } from './hash';
@@ -269,7 +270,10 @@ function generatedFileSteps(layout: InstanceLayout, artifacts: readonly Removabl
   ];
 }
 
-/** Every agent socket stops listening, then every run of every site this removal knows is stopped. */
+/**
+ * Every agent socket stops listening, then every run of every site this removal knows is stopped,
+ * then the slices they ran in: systemd keeps a slice active, limits and all, after its last run.
+ */
 function agentRunSteps(layout: InstanceLayout, artifacts: readonly RemovableFile[]): RemovalStep[] {
   const units = artifacts.filter(artifact => artifact.kind === 'agent_units').map(artifact => basename(artifact.path));
   const sockets = units.filter(name => name.endsWith('.socket'));
@@ -288,6 +292,8 @@ function agentRunSteps(layout: InstanceLayout, artifacts: readonly RemovableFile
       legacyTransientUnitGlob(layout.agentUnitPrefix),
     ]),
   );
+  const slices = agentSliceNames(layout.instance);
+  steps.push(tolerantExec("close the slices the museum's agent runs shared", ['systemctl', 'stop', slices.runs, slices.machine]));
   return steps;
 }
 

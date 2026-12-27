@@ -256,9 +256,8 @@ describe('every field the schema accepts reaches the derived layout', () => {
     expect(layout.envFile).toBe('/srv/etc/instances/gate/env');
     expect(layout.engineFragment).toBe('/srv/etc/instances/gate/engine.env.fragment');
     expect(layout.htpasswd).toBe('/srv/etc/instances/gate/preprod.htpasswd');
-    // The runtime dir is deliberately NOT movable: systemd resolves RuntimeDirectory=
-    // under /run only, so an override would leave the unit creating one directory and the
-    // daemon binding its socket in another. It stays pinned however the rest moves.
+    // The runtime dir is deliberately NOT movable: the agent units mask /run, and that mask is
+    // what hides the daemon's socket from a run. It stays pinned however the rest moves.
     expect(layout.runtimeDir).toBe('/run/dedalo-sites/gate');
     expect(layout.socketPath).toBe('/run/dedalo-sites/gate/daemon.sock');
     expect(layout.unitPath).toBe(`/srv/systemd/${layout.unitName}`);
@@ -1195,9 +1194,8 @@ describe('the writable set is sane on its own terms', () => {
   });
 
   test('the runtime directory is pinned under /run and has no override surface', () => {
-    // systemd resolves RuntimeDirectory= under /run only. A `paths.runtime_base` knob
-    // could only ever diverge from the unit that creates the directory, so it does not
-    // exist — and strictObject refuses it rather than ignoring it.
+    // The agent units hide the socket by masking /run. A `paths.runtime_base` knob could only
+    // move it out of that mask, so it does not exist — and strictObject refuses it.
     expect(() => parseManifest(docWith({ paths: { runtime_base: '/srv/run' } }))).toThrow();
     const layout = derive(parseManifest(docWith({ paths: { state_base: '/srv/state' } })));
     expect(layout.runtimeDir.startsWith('/run/')).toBe(true);

@@ -24,7 +24,6 @@
 		"src/core/ontology/data_io.ts": 1,
 		"src/core/ontology/data_io_import.ts": 1,
 		"src/core/publication_host/registry.ts": 1,
-		"src/core/tools/loader.ts": 1,
 		"src/core/tools/paths.ts": 4,
 		"src/core/update/channel.ts": 1,
 		"src/core/update/code_build_plan.ts": 1,
@@ -40,8 +39,8 @@
 		"tools/tool_import_zotero/server/index.ts": 1
 	},
 	"summary": {
-		"files": 36,
-		"total": 57
+		"files": 35,
+		"total": 56
 	},
 	"fingerprints": {
 		"src/core/api/handlers/system_info.ts": ["ee52534a8987"],
@@ -71,7 +70,6 @@
 		"src/core/ontology/data_io.ts": ["b81662069748"],
 		"src/core/ontology/data_io_import.ts": ["6218b11913e5"],
 		"src/core/publication_host/registry.ts": ["16dab1c450a5"],
-		"src/core/tools/loader.ts": ["9b9dab7cb636"],
 		"src/core/tools/paths.ts": ["1733c6219d8f", "30a5b1a7b0de", "656b6a7c54cf", "ce57392859fe"],
 		"src/core/update/channel.ts": ["ace0aaaf8eda"],
 		"src/core/update/code_build_plan.ts": ["fad6cb0deeda"],

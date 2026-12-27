@@ -40,6 +40,8 @@
 0644  root:root                 hostConfig      agent_units          /etc/systemd/system/dedalo-site-example-agent-s2-turn.socket
 0644  root:root                 hostConfig      agent_units          /etc/systemd/system/dedalo-site-example-agent-s2-turn.target
 0644  root:root                 hostConfig      agent_units          /etc/systemd/system/dedalo-site-example-agent-s2-turn@.service
+0644  root:root                 hostConfig      agent_units          /etc/systemd/system/dedalo_site_agents_example-runs.slice
+0644  root:root                 hostConfig      agent_units          /etc/systemd/system/dedalo_site_agents_example.slice
 0644  root:root                 hostConfig      agent_units          /etc/tmpfiles.d/dedalo-site-example-agent.conf
 0644  root:root                 hostConfig      agent_units          /var/lib/dedalo_sites/example/agents/s1/turn/.gitconfig
 0644  root:root                 hostConfig      agent_units          /var/lib/dedalo_sites/example/agents/s2/turn/.gitconfig
@@ -73,6 +75,8 @@
 0644  root:root                 hostConfig      agent_units          /etc/systemd/system/dedalo-site-example-agent-s2-turn.socket
 0644  root:root                 hostConfig      agent_units          /etc/systemd/system/dedalo-site-example-agent-s2-turn.target
 0644  root:root                 hostConfig      agent_units          /etc/systemd/system/dedalo-site-example-agent-s2-turn@.service
+0644  root:root                 hostConfig      agent_units          /etc/systemd/system/dedalo_site_agents_example-runs.slice
+0644  root:root                 hostConfig      agent_units          /etc/systemd/system/dedalo_site_agents_example.slice
 0644  root:root                 hostConfig      agent_units          /etc/tmpfiles.d/dedalo-site-example-agent.conf
 0644  root:root                 hostConfig      agent_units          /var/lib/dedalo_sites/example/agents/s1/turn/.gitconfig
 0644  root:root                 hostConfig      agent_units          /var/lib/dedalo_sites/example/agents/s2/turn/.gitconfig

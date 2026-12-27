@@ -961,6 +961,31 @@ export function inheritSubdatumPermission(childLevel: number, callerLevel: numbe
 	return childLevel;
 }
 
+/**
+ * A dataframe slot has its OWN permissions, whatever its main allows (owner decision
+ * 2026-12-26): a read-only main never caps it, and the caller that bounds it is its main's
+ * caller. A FIXED slot (dd560) holds no profile row, so its main's level stays its level.
+ * No access to the slot hides it: {@link isFrameWithheld}.
+ */
+export async function isIndependentOfMain(tipo: string): Promise<boolean> {
+	if (isFixedDataframeSlot(tipo)) return false;
+	return (await getModelByTipo(tipo)) === 'component_dataframe';
+}
+
+/**
+ * Whether `tipo` is a dataframe slot the principal holds no access on at `sectionTipo` (the
+ * section its frames are stored on): it is not served — no read floor through its main, no
+ * column in its main's config, no text in its flat value. No principal = an internal read.
+ */
+export async function isFrameWithheld(
+	principal: Principal | undefined,
+	sectionTipo: string | string[] | undefined,
+	tipo: string,
+): Promise<boolean> {
+	if (principal === undefined || !(await isIndependentOfMain(tipo))) return false;
+	return !(await ddoIsAuthorized(principal, sectionTipo, tipo));
+}
+
 /** The metadata/section-info component tipos (PHP get_metadata_definition_tipos). */
 const METADATA_TIPOS: ReadonlySet<string> = new Set(Object.values(AUDIT_TIPOS));
 

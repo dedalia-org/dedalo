@@ -430,6 +430,10 @@ compile time:
 
 `get_plain_text` takes no options: it publishes a text without its HTML tags and editor marks.
 
+An editor mark that names a record keeps its address only when that record is published and the user
+who publishes can read it. This also holds for a mark written with entities, such as
+`&#91;person-…&#93;`: its address is left out and the rest of the text stays as stored.
+
 ### The levels of a path
 
 A column that crosses several links takes its groups and its records from the first one. In a
@@ -442,12 +446,15 @@ A column that crosses several links takes its groups and its records from the fi
 
 A related-records component also accepts `calculated_references`: the relations that other records
 declare are published after the stored ones, in the language of the row (`"row_language"`) or always
-in the main language (`"main_language"`).
+in the main language (`"main_language"`). The second also applies to their terms and section labels.
+A text with no value in the main language publishes its value without language or, failing that, the
+first translation it has.
 
 ### Field policies
 
 `untranslated: "empty"` in `process` leaves a column empty in the languages its text is not
-translated to. By default the main language is published there.
+translated to. By default the main language is published there. A `merge_columns` column over such a
+column takes nothing from it in those languages, and is empty when its other sources are empty too.
 
 The field policy `filter_unpublishable` leaves out linked records that are not published, parents
 and children included. References read through a relation index are always kept.

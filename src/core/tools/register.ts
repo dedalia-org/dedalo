@@ -34,7 +34,7 @@ import { fireSaveEvent } from '../section_record/save_event.ts';
 import { DEDALO_DATA_VERSION, formatVersion } from '../update/version.ts';
 import { getLoadedTool } from './loader.ts';
 import { DD64_SECTION_TIPO, TIPO, TOOLS_REGISTER_SECTION_TIPO } from './ontology_map.ts';
-import { getRoots } from './paths.ts';
+import { getRoots, toolPackageDir } from './paths.ts';
 import { authoringRegisterSchema } from './register_schema.ts';
 import { TOOL_OPEN_AS_VALUES } from './types.ts';
 
@@ -538,6 +538,13 @@ export function applyActiveOverride(record: ToolRecord, active: boolean): void {
 	record.relation = relation;
 }
 
+/** The package stands inside its root (not absent, not a link out of it) and declares itself. */
+function holdsRegister(root: Parameters<typeof toolPackageDir>[0], name: string): boolean {
+	return (
+		toolPackageDir(root, name) !== null && existsSync(resolve(root.path, name, 'register.json'))
+	);
+}
+
 /** List valid tool directories across all roots (first-root-wins). */
 export function listToolDirectories(): { name: string; dir: string }[] {
 	const seen = new Set<string>();
@@ -553,7 +560,7 @@ export function listToolDirectories(): { name: string; dir: string }[] {
 		for (const name of entries) {
 			if (!/^tool_[a-z0-9_]+$/.test(name)) continue;
 			if (seen.has(name)) continue; // first-root-wins
-			if (!existsSync(resolve(root.path, name, 'register.json'))) continue;
+			if (!holdsRegister(root, name)) continue;
 			seen.add(name);
 			dirs.push({ name, dir: resolve(root.path, name) });
 		}

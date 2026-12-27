@@ -18,6 +18,7 @@
 
 import { trimEndChars } from '../../../../config/linear_text.ts';
 import { lineTerminatorFrom, semicolonDirectiveValues } from '../../text_scan.ts';
+import { NGINX_RATE_ZONES, RETIRED_NGINX_ZONES } from './nginx.ts';
 
 export interface SiteTuple {
 	file: string;
@@ -318,9 +319,16 @@ export function nginxHttpNames(dump: string): HttpName[] {
 	});
 }
 
-/** The names this instance's nginx site defines at http scope (web/nginx.ts renderNginxSite). */
+/**
+ * The names this instance's nginx site defines at http scope (web/nginx.ts renderNginxSite),
+ * and the zones an earlier release's site of it defined: another file that still holds one
+ * is a site of this instance name too.
+ */
 export function instanceHttpNames(instance: string): string[] {
-	return [`dedalo_${instance}`, `dedalo_${instance}_api`, `dedalo_${instance}_upload`];
+	return [
+		`dedalo_${instance}`,
+		...[...NGINX_RATE_ZONES, ...RETIRED_NGINX_ZONES].map((zone) => `dedalo_${instance}_${zone}`),
+	];
 }
 
 /** The first of `names` another file already defines, or null. */

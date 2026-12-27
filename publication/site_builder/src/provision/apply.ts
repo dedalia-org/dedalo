@@ -71,13 +71,16 @@ import {
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { agentHomeFor, agentUnitNames, isAgentOrdinal, TURN_HOME_CONFIG, TURN_HOME_SKELETON, TURN_STATE_CLI_DIR } from '../drivers/agent_identity';
+import { agentSliceNames, type LiveSlice } from '../drivers/agent_slice';
 import { DOORS } from '../drivers/network_profile';
 import { SYSTEMD_FLOOR } from '../drivers/unit_properties';
 import { certificatePaths } from './certificates';
 import { daemonCodeDigest } from './daemon_code';
+import { listens } from './daemon_up';
 import { parseStamp } from './hash';
 import { type AgentLedger, ledgerAllOrdinals, ledgerOrdinals, parseAgentLedger } from './identities';
 import { INSTANCE_MARKER, type InstanceLayout, type InstanceManifest, USER_PREFIX } from './layout';
+import { linkOwnerCommand, withLinkOwnerCommand } from './link_owner';
 import { fileFingerprint, settleReceipt } from './loaded';
 import { inPinnedDirectory, inPinnedParent, isUnsupportedDirectoryFlush, mkdirPinned, type PinOptions, renamePinned, syncOf } from './pinned_path';
 import {
@@ -98,6 +101,7 @@ import { retiredName } from './remove';
 import { renderAll } from './render';
 import { SHIM_RELATIVE } from './render/agent_units';
 import { foreignEntryArgv, ownIds, type RestoredTree, type RestoredTrees, restoredTree, siteTrees } from './restored_trees';
+import { observeSelinux, type SelinuxObservation } from './selinux';
 import { movedSites, releaseStores } from './site_moves';
 
 /* ────────────────────────────────────────────────────────────────────────────────────
@@ -1282,7 +1286,13 @@ export function chmodNoFollow(path: string, mode: number, shown: string = path):
  * a link the owner of an intermediate directory plants or swaps in is a refusal, never a detour.
  * `pin` is for gates (PinOptions); production passes nothing.
  */
-export function hostIo(pin: PinOptions = {}): ProvisionIo {
+export function hostIo(pin: PinOptions = {}, provedChown: () => string = linkOwnerCommand): ProvisionIo {
+  let proved: string | undefined;
+  // Proved once, at the first use. Any other account than root can give nothing away.
+  const chownCommand = (): string => {
+    proved ??= process.geteuid?.() === 0 || provedChown !== linkOwnerCommand ? provedChown() : 'chown';
+    return proved;
+  };
   return {
     stat: factsOf,
     readFile: readRegularFile,
@@ -1311,7 +1321,7 @@ export function hostIo(pin: PinOptions = {}): ProvisionIo {
       inPinnedParent(
         path,
         name => {
-          const result = spawnSync('chown', ['-h', `${owner}:${group}`, `./${name}`], { encoding: 'utf8' });
+          const result = spawnSync(chownCommand(), ['-h', `${owner}:${group}`, `./${name}`], { encoding: 'utf8' });
           if (result.status !== 0) {
             throw new Error(
               `apply: chown -h ${owner}:${group} '${path}' failed (${result.status ?? 'not run'}): ` +
@@ -1341,8 +1351,8 @@ export function hostIo(pin: PinOptions = {}): ProvisionIo {
       );
     },
     exec(argv: readonly string[], inDir?: string): ExecResult {
-      const [command, ...args] = argv;
       const run = (): ExecResult => {
+        const [command, ...args] = withLinkOwnerCommand(argv, chownCommand);
         const result = spawnSync(command as string, args, { encoding: 'utf8' });
         return Object.freeze({
           // A command that could not be spawned at all reports no status; 127 is the shell's
@@ -1352,13 +1362,13 @@ export function hostIo(pin: PinOptions = {}): ProvisionIo {
           stderr: result.stderr ?? (result.error ? String(result.error.message) : ''),
         });
       };
-      if (inDir === undefined) return run();
       // IN a directory: reached pinned, and the child inherits that working directory — the
       // command's `.` is the inode walked to, whatever its path names by now. A directory that
       // cannot be reached that way (a link on the way, absent) is a command that did not run:
-      // 126, the shell's "found but cannot be run", with the refusal as its message.
+      // 126, the shell's "found but cannot be run", with the refusal as its message. So is a host
+      // whose chown follows links.
       try {
-        return inPinnedDirectory(inDir, run, pin);
+        return inDir === undefined ? run() : inPinnedDirectory(inDir, run, pin);
       } catch (error) {
         return Object.freeze({ code: 126, stdout: '', stderr: error instanceof Error ? error.message : String(error) });
       }
@@ -1790,8 +1800,32 @@ export function observeHost(layout: InstanceLayout, manifest: InstanceManifest):
     polkitVersion: readPolkitVersion(),
     enabledSockets: Object.freeze(readSockets(layout, ledgerAllOrdinals(layout, agentLedger), 'is-enabled')),
     activeSockets: Object.freeze(readSockets(layout, ledgerAllOrdinals(layout, agentLedger), 'is-active')),
+    daemonSocket: listens(layout.socketPath, readRegularFile) ? factsOf(layout.socketPath) : null,
+    liveSlices: liveSlices(layout),
+    selinux: observeLabels(layout),
   });
 }
+
+/** This host's SELinux labels for this instance (`selinux.ts`); undefined where there is no SELinux. */
+export function observeLabels(layout: InstanceLayout): SelinuxObservation | undefined {
+  return observeSelinux(layout.daemon.bun, layout.sites.map(site => site.webspace));
+}
+
+/** The museum's agent slices that stand now, with the limit PID 1 loaded and the one the kernel holds. */
+export function liveSlices(layout: InstanceLayout): LiveSlice[] {
+  const { machine, runs } = agentSliceNames(layout.instance);
+  return [
+    [machine, join(CGROUP_ROOT, machine)],
+    [runs, join(CGROUP_ROOT, machine, runs)],
+  ].flatMap(([name, dir]) => {
+    const kernel = readRegularFile(join(dir as string, 'memory.max'))?.trim();
+    if (kernel === undefined) return [];
+    const shown = spawnSync('systemctl', ['show', '-p', 'MemoryMax', '--value', name as string], { encoding: 'utf8' });
+    return shown.status === 0 ? [{ name: name as string, loaded: String(shown.stdout).trim(), kernel }] : [];
+  });
+}
+
+const CGROUP_ROOT = '/sys/fs/cgroup';
 
 /**
  * DOES EACH CERTIFICATE PATH RESOLVE TO SOMETHING (RDA-111)? Followed through links — certbot's

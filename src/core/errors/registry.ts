@@ -1453,6 +1453,22 @@ export const ERROR_REGISTRY = {
 		disclosure: 'public',
 		retryable: false,
 	},
+	'identify.vision_budget_exhausted': {
+		category: 'limit',
+		status: 429,
+		label_key: 'error_identify_vision_budget_exhausted',
+		// NOTICE-ONLY (ok:true + notices[], never thrown): get_proposals asked for the
+		// neighbour vote AND the vision model, the vote answered, and the caller's daily
+		// vision allowance admits no call. The vote stands on its own; this says the
+		// photograph was not looked at. With no vote to serve, the request is refused
+		// as `ai.budget_exhausted` (the meter's own code, security/ai_spend.ts).
+		message:
+			'The photograph was not examined: the daily limit of AI image requests for this user is used up or not set; only similar records were consulted',
+		severity: 'warn',
+		disclosure: 'operator',
+		retryable: false,
+		details_keys: ['limit', 'window_resets_at'],
+	},
 
 	// ── site builder ────────────────────────────────────────────────────────
 	// ── rag (dd_rag_api — src/ai/rag/api.ts) ──────────────────────────────
@@ -1704,6 +1720,17 @@ export const ERROR_REGISTRY = {
 		disclosure: 'operator',
 		retryable: false,
 	},
+	// A cancel that came too late: only a build that waits in the queue can be cancelled
+	// (publication/site_builder/src/build/build_queue.ts).
+	'site_builder.build_not_waiting': {
+		category: 'conflict',
+		status: 409,
+		label_key: 'error_site_builder_build_not_waiting',
+		message: 'This build is not waiting: it is running or has ended',
+		severity: 'warn',
+		disclosure: 'operator',
+		retryable: false,
+	},
 	'site_builder.no_build': {
 		category: 'conflict',
 		status: 409,
@@ -1772,6 +1799,15 @@ export const ERROR_REGISTRY = {
 		status: 429,
 		label_key: 'error_site_builder_capacity',
 		message: 'Too many agent turns are running on the site builder',
+		severity: 'warn',
+		disclosure: 'operator',
+		retryable: true,
+	},
+	'site_builder.build_queue_full': {
+		category: 'limit',
+		status: 429,
+		label_key: 'error_site_builder_build_queue_full',
+		message: 'Too many builds are waiting on the site builder',
 		severity: 'warn',
 		disclosure: 'operator',
 		retryable: true,

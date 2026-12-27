@@ -27,6 +27,10 @@ Two things the panel does not do, because it runs as the instance and they belon
 - **A release that changes the root-run scripts** (`deploy/*.sh`). Their copies in `/opt/dedalo/instances/<i>/bin/` are not refreshed by a code update. The installer's re-render command copies them from the release again, as root — see [Several instances › Re-rendering the units](multi_instance.md#re-rendering-the-units). The release notes say when a script changed.
 - **A release that changes the unit templates** (`deploy/systemd/*`). The update does not rewrite `/etc/systemd`; its `host_units` check records the one root command that re-renders the units from the install's plan, and `bun run update status` prints it — see [Several instances › Re-rendering the units](multi_instance.md#re-rendering-the-units).
 
+!!! warning "nginx: the request-limit zones have new names (7.0.0-rc.1)"
+
+    `dedalo…_api` and `dedalo…_upload` are now `dedalo…_api_ip` and `dedalo…_upload_ip`. nginx cannot change what a zone counts by at a reload: under the old name it refuses the new file and **keeps the whole previous configuration, although `nginx -t` and `systemctl reload nginx` succeed**. `--refresh-units` and the image update write the new names. On a site written by hand, rename the zones where they are defined (`limit_req_zone`) and where they are used (`limit_req`), as in `deploy/nginx.conf`.
+
 Never `bun upgrade` a production runtime: the engine is coupled to version-specific runtime behaviour — JSONB parameter inference above all — and a silent drift there corrupts data rather than slowing things down. The server echoes its runtime at boot and warns loudly when it does not match the pin:
 
 ```text

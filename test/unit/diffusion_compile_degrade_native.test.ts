@@ -697,6 +697,73 @@ describe('a ddo fn either resolves or fails LOUDLY (never a silent empty publish
 		expect(atoms).toEqual([]);
 	});
 
+	// The options are read by the dispatch, not only by the pure builders: a valid value dropped
+	// there would publish the default shape and read as success.
+	const optionValue = async (
+		record: MatrixRecord,
+		fn: string,
+		options?: Record<string, unknown>,
+	): Promise<unknown> => {
+		const [atom] = await resolveComponentFnAtoms(
+			{ ...fnEnv, pairedGeolocationTipo: async () => 'zzc90' },
+			record,
+			{
+				...componentStep('zzc36', 'component_text_area', fn),
+				...(options === undefined ? {} : { options }),
+			},
+		);
+		return atom !== undefined && 'value' in atom ? atom.value : null;
+	};
+	const geoOf = (item: Record<string, unknown>) =>
+		recordOf(1, { geo: { zzc90: [{ id: 1, ...item }] } } as MatrixRecord['columns']);
+
+	test("get_geojson_data: point_fallback 'omit' leaves out the point nobody drew", async () => {
+		const record = geoOf({ lat: 42.25, lon: 3.5 });
+		expect(await optionValue(record, 'get_geojson_data')).toMatchObject([{ layer_id: 1 }]);
+		expect(await optionValue(record, 'get_geojson_data', { point_fallback: 'point' })).toEqual(
+			await optionValue(record, 'get_geojson_data'),
+		);
+		expect(await optionValue(record, 'get_geojson_data', { point_fallback: 'omit' })).toBeNull();
+	});
+
+	test("get_geolocation_data: geometry 'coordinates' copies the ring of a polygon", async () => {
+		const ring = [
+			[0, 0],
+			[4, 0],
+			[4, 4],
+			[0, 0],
+		];
+		const record = geoOf({
+			lib_data: [
+				{
+					layer_id: 1,
+					layer_data: { features: [{ geometry: { type: 'Polygon', coordinates: [ring] } }] },
+				},
+			],
+		});
+		const layer = (lon: unknown, lat: unknown) => [
+			{ layer_id: 1, text: '', layer_data: [{ type: 'Polygon', lon, lat }] },
+		];
+		expect(await optionValue(record, 'get_geolocation_data', { geometry: 'coordinates' })).toEqual(
+			layer(ring, null),
+		);
+		expect(await optionValue(record, 'get_geolocation_data')).toEqual(
+			layer(expect.any(Number), expect.any(Number)),
+		);
+	});
+
+	test("parse_tag_to_html: attribute_quotes 'raw' writes ' as itself", async () => {
+		const record = recordOf(1, {
+			string: { zzc36: [{ id: 1, lang: 'lg-spa', value: "[geo-n-1--data:{'a':1}:data]" }] },
+		} as MatrixRecord['columns']);
+		expect(await optionValue(record, 'parse_tag_to_html', { attribute_quotes: 'raw' })).toContain(
+			`data-data="{'a':1}"`,
+		);
+		expect(await optionValue(record, 'parse_tag_to_html')).toContain(
+			'data-data="{&#039;a&#039;:1}"',
+		);
+	});
+
 	// map_target_section_tipo: the stored section tipo → the element's table name.
 	const tables: Record<string, string> = { test3: 'test_table_alias' };
 	const targetEnv = {

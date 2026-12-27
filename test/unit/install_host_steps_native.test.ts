@@ -169,6 +169,7 @@ import {
 	STATE_FILE,
 	writeStateFile,
 } from '../../src/core/install/run_files_core.ts';
+import { DONE_TEXT } from '../../src/core/install/screen_text.ts';
 import { ALREADY_COMPLETE_LINE } from '../../src/core/install/step_loop.ts';
 import { doneSummary } from '../../src/core/install/ui/screens/done.ts';
 import { type LogRecord, setLogSink } from '../../src/core/log/sink.ts';
@@ -1379,9 +1380,10 @@ describe('the web steps never leave the host half-configured (review)', () => {
 		const ran = loggedCommands(host.root).slice(before);
 		const tested = ran.indexOf('/usr/sbin/nginx -t');
 		expect(tested).toBeGreaterThan(-1);
-		expect(ran.indexOf('/usr/bin/systemctl reload nginx')).toBeGreaterThan(tested);
+		const reload = `/bin/sh ${host.source}/deploy/dedalo-nginx-reload.sh nginx`;
+		expect(ran.indexOf(reload)).toBeGreaterThan(tested);
 		// once, not at every web step's undo
-		expect(ran.filter((line) => line === '/usr/bin/systemctl reload nginx')).toHaveLength(1);
+		expect(ran.filter((line) => line === reload)).toHaveLength(1);
 	});
 
 	test("Apache: a failed module listing is refused as what it is — never read as 'modules missing'", async () => {
@@ -2737,6 +2739,22 @@ describe('Done says what the route did (review)', () => {
 		const text = summary('production', 'complete');
 		expect(text).toContain(`dedalo-ts@${INSTANCE} is running under systemd`);
 		expect(text).not.toContain('systemctl enable --now dedalo-ts');
+	});
+
+	// VM check of RC1, D7: `--release` leaves the live stack inside the installer's cache.
+	test('docker and trial: the Done sentence names the live folder, and warns about the cache only when it is in it', () => {
+		const done = (folder: string) =>
+			DONE_TEXT.next({ route: 'docker', instance: '', keptLive: false, folder });
+		const cached = done(`/home/ana/.cache/dedalo-install/release/${'a'.repeat(64)}/tree`);
+		expect(cached).toContain(
+			`from /home/ana/.cache/dedalo-install/release/${'a'.repeat(64)}/tree:`,
+		);
+		expect(cached).toContain('That folder IS this installation');
+		expect(cached).toContain('never clean /home/ana/.cache/dedalo-install,');
+		const checkout = done('/srv/dedalo/master_dedalo');
+		expect(checkout).toContain('from /srv/dedalo/master_dedalo:');
+		expect(checkout).toContain('Keep it.');
+		expect(checkout).not.toContain('cache');
 	});
 
 	test('docker and trial: the stack is up; the engine-only run keeps its supervisor sentence', () => {

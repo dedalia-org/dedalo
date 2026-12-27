@@ -253,6 +253,12 @@ export async function normalizeTiming(password: string): Promise<void> {
 export interface LoginResult {
 	ok: boolean;
 	message: string;
+	/**
+	 * The refusal is the maintenance hold, decided before the password was read: the
+	 * handler answers `auth.maintenance`, never `auth.login_failed`. It says nothing
+	 * about the account — every name but root's gets it.
+	 */
+	held?: true;
 	/** Raw session token (cookie value) on success. */
 	sessionToken?: string;
 	userId?: number;
@@ -844,7 +850,7 @@ async function refuseHeldLogin(attempt: {
 			attempt.clientIp,
 		);
 	}
-	return { ok: false, message: MAINTENANCE_MESSAGE };
+	return { ok: false, held: true, message: MAINTENANCE_MESSAGE };
 }
 
 /** The sentence a held system answers every non-root login. */

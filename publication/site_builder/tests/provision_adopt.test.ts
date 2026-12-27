@@ -90,6 +90,7 @@ import {
   verifyServing,
 } from '../src/provision/verify';
 import { type FakeAccount, fakeLedger, useraddAccount, usermodAccount } from './support/fake_accounts';
+import { servedSocket } from './support/served_daemon';
 
 /* ────────────────────────────────────────────────────────────────────────────────────
  * The distinctive credential values — chosen so a leak cannot hide in a report
@@ -1168,7 +1169,9 @@ function adoptByCli(install: Install, io: RecordingIo, stopAt = 0) {
     adoptIo: () => stopping.io,
     hostIo: () => stopping.io,
     // Asked of the host itself: a question is not a change the run can stop at, and nobody waits here.
-    daemonDownReason: unit => daemonDownReason(unit, io, () => {}),
+    daemonDownReason: daemon => daemonDownReason(daemon, { exec: io.exec, ...servedSocket(daemon) }, () => {}),
+    liveSlices: () => [],
+    observeLabels: () => undefined,
     observeHost: (layout, manifest) => observe({ install, io, layout, manifest } as Adopted),
   };
   const say = (line: string) => void lines.push(line);
@@ -1234,7 +1237,7 @@ describe('an adoption that would leave the museum dark says so before it changes
     };
     const run = adoptByCli(install, dying);
     expect(run.code).toBe(EXIT.FAILED);
-    expect(run.lines).toContain('does not stay up');
+    expect(run.lines).toContain('was started and does not serve');
     expect(run.lines).toContain('journalctl -u dedalo-site-builder@example');
     expect(run.lines).not.toContain('example: adopted.');
   });
@@ -1359,7 +1362,9 @@ function provision(museum: Museum, manifest: InstanceManifest, stopAt = 0, verb:
     adoptIo: () => stopping.io,
     hostIo: () => stopping.io,
     // Asked of the host itself: a question is not a change the run can stop at, and nobody waits here.
-    daemonDownReason: unit => daemonDownReason(unit, io, () => {}),
+    daemonDownReason: daemon => daemonDownReason(daemon, { exec: io.exec, ...servedSocket(daemon) }, () => {}),
+    liveSlices: () => [],
+    observeLabels: () => undefined,
     observeHost: (at, declared) => observe({ install, io, layout: at, manifest: declared } as Adopted),
   };
   const say = (line: string) => void lines.push(line);

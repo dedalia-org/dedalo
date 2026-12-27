@@ -72,6 +72,7 @@ Each problem `type` maps to a fixed status and title:
 | `500` | `internal-error` | Internal Server Error | Unexpected server-side failure. |
 | `501` | `av-not-configured` | AV Not Configured | An AV endpoint (`av-fragments`, `av-indexation-fragment`) on a database without the audiovisual table or its transcription column (`AV_MEDIA_TABLE`, `AV_TRANSCRIPTION_COLUMN`). Carries `media_table` and `transcription_column`. See [search_and_fragments.md](search_and_fragments.md#audiovisual-fragments). |
 | `500` | `relation-resolution-failed` | Relation Resolution Failed | A `resolve_relations` / `resolve_inverse_relations` read failed on an existing table. Carries a `relation` member `{path, target}`; `detail` is `Could not resolve "<path>" → "<target>"`, the database error is logged, never returned. The request fails rather than answering with the cell unresolved. See [querying.md](querying.md#when-resolution-fails). |
+| `503` | `restricted-records-not-ready` | Restricted Records Not Ready | Only with [`RESTRICTED_TERMS`](security.md#restricted-passages): the records of a table with restricted passages are still being read, so a question about their text has no answer yet. Carries a `table` member and a `Retry-After` header; ask again. |
 | `504` | `timeout` | Gateway Timeout | Request exceeded `REQUEST_TIMEOUT_MS`, or a database statement exceeded its time limit (`DB_STATEMENT_TIMEOUT_MS`). |
 
 !!! note "401 only when keys are configured"
@@ -204,7 +205,7 @@ Link presence rules:
 
 ## Response timing — `X-Response-Time`
 
-Every response reports the total server processing time, in milliseconds rounded to two decimals, in the `X-Response-Time` header.
+Every response reports the total server processing time, in milliseconds rounded to two decimals, in the `X-Response-Time` header. The header is not sent while [`RESTRICTED_TERMS`](security.md#restricted-passages) is set.
 
 ```bash
 curl -s -i "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/interview/records?limit=2" \

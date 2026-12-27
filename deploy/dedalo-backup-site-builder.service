@@ -10,8 +10,8 @@
 # `+` (root) line inside dedalo-backup.service, and that was an escalation:
 #
 #   - systemd applies a unit's EnvironmentFile= to EVERY ExecStart, `+` lines
-#     included, and dedalo-backup.service reads INSTANCE_DIR/private/.env — a file
-#     DEDALO_USER writes. An LD_PRELOAD or PATH there ran as root.
+#     included, and dedalo-backup.service then had INSTANCE_DIR/private/.env there — a
+#     file DEDALO_USER writes. An LD_PRELOAD or PATH in it ran as root.
 #   - the scripts ran from INSTANCE_DIR/master_dedalo/deploy/, which DEDALO_USER
 #     owns: editing them was running code as root.
 #   - its verdict and destination sat under INSTANCE_DIR/backups, DEDALO_USER's

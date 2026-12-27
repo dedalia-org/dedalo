@@ -939,6 +939,146 @@ describe('TS_OBJECT sibling order', function () {
 		await wait_for(() => button.dd_grid && !target.querySelector('button.reload'), 'the grid');
 		assert.notInclude(target.textContent, 'Error');
 	});
+
+	/**
+	 * A server for one opened indexation list, over real pointers: 30 records pointing twice
+	 * each and 5 of another section pointing once. A page is a window over POINTERS; `count`
+	 * answers pointers only when the request asks for them (`breakdown: true`), records else.
+	 */
+	const serve_indexations = () => {
+		const owned = (section, first, records, times) =>
+			Array.from({ length: records * times }, (_, i) => ({
+				section,
+				record: first + Math.floor(i / times),
+				row: `${section}_${first + Math.floor(i / times)}_${i % times}`,
+			}));
+		const pointers = [...owned('test3', 1, 30, 2), ...owned('test6813', 100, 5, 1)];
+		const asked = [];
+		const answer = data_manager.request;
+		data_manager.request = async (options) => {
+			const body = structuredClone(options.body);
+			asked.push(body);
+			const sections = body.sqo?.section_tipo ?? [];
+			const held = pointers.filter((el) => sections.includes(el.section));
+			if (body.action === 'count') {
+				const records = new Set(held.map((el) => el.record)).size;
+				return { ok: true, data: { total: body.sqo.breakdown === true ? held.length : records } };
+			}
+			if (body.action === 'get_indexation_grid') {
+				const page = held.slice(body.sqo.offset, body.sqo.offset + body.sqo.limit);
+				body.served = page.map((el) => el.row);
+				return { ok: true, data: [] };
+			}
+			return answer(options);
+		};
+		const pages = () => asked.filter((body) => body.action === 'get_indexation_grid');
+		return { pointers, asked, pages };
+	};
+
+	/** Press "next" until the paginator offers no next page: the rows read, in order. */
+	const turn_pages = async (grid, pages) => {
+		const read = [...pages().at(-1).served];
+		for (let turn = 0; turn < 20; turn++) {
+			// a turn asked while the pager is drawing is ignored (paginator.paginate)
+			await wait_for(
+				() => grid.status === 'rendered' && grid.paginator.status === 'rendered',
+				'the pager to be live',
+			);
+			if (!(grid.paginator.next_page_offset < grid.paginator.total)) return read;
+			const before = pages().length;
+			grid.paginator.navigate_to_next_page();
+			await wait_for(() => pages().length > before, 'the next page');
+			await wait_for(() => grid.status === 'rendered', 'the page on screen');
+			await grid.paginator.get_total();
+			read.push(...pages().at(-1).served);
+		}
+		throw new Error('the paginator never ends');
+	};
+
+	const indexed_term = async (id) => {
+		const badge = (show_data) => ({
+			type: 'icon',
+			tipo: 'test25',
+			value: 'U:35',
+			model: 'component_relation_index',
+			show_data,
+			// what the badge counts: RECORDS
+			count_result: {
+				total: 35,
+				totals_group: [
+					{ key: 'test3', value: 30, label: 'A' },
+					{ key: 'test6813', value: 5, label: 'B' },
+				],
+			},
+		});
+		const term = await make_term(id, { data: { ar_elements: [badge(), badge('children')] } });
+		const [direct, recursive] = term.node.querySelectorAll('.button_show_indexations');
+		return { direct, recursive };
+	};
+	/** Open a badge's list with pages of 20. */
+	const open_list = async (button) => {
+		button.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+		const grid = await wait_for(() => button.dd_grid, 'the list');
+		await wait_for(() => !button.classList.contains('loading_spinner'), 'the badge to be live');
+		await wait_for(() => grid.paginator, 'the paginator');
+		grid.rqo.sqo.limit = 20;
+		grid.rqo.sqo.offset = 0;
+		await grid.refresh();
+		await grid.paginator.get_total();
+		return grid;
+	};
+
+	it('the recursive badge names its term and asks for the branch: page, next page and total alike', async () => {
+		const { asked, pages } = serve_indexations();
+		const { recursive } = await indexed_term(7400);
+		await open_list(recursive);
+		// the terms are never read by the client, whatever the size of the branch
+		assert.deepEqual(
+			asked.filter((body) => body.action === 'read'),
+			[],
+		);
+		const counts = asked.filter((body) => body.action === 'count');
+		assert.isAtLeast(counts.length, 1);
+		for (const body of [...pages(), ...counts]) {
+			assert.deepEqual(body.sqo.filter_by_locators, [{ section_tipo, section_id: 7400 }]);
+			assert.isTrue(body.sqo.children_recursive);
+			assert.equal(body.source.section_id, 7400);
+			assert.equal(body.source.tipo, 'test25');
+		}
+	});
+
+	it('both badges: turning the pages reaches every row once, records pointing twice included', async () => {
+		const { pointers, pages } = serve_indexations();
+		const { direct, recursive } = await indexed_term(7410);
+		for (const button of [direct, recursive]) {
+			const grid = await open_list(button);
+			assert.equal(grid.paginator.total, 65);
+			assert.deepEqual(
+				await turn_pages(grid, pages),
+				pointers.map((el) => el.row),
+			);
+		}
+		assert.notProperty(pages()[0].sqo, 'children_recursive');
+	});
+
+	it('a section unchecked, then the pages: every row of the sections kept', async () => {
+		const { pointers, pages } = serve_indexations();
+		const { direct } = await indexed_term(7420);
+		const grid = await open_list(direct);
+		const before = pages().length;
+		const box = [...grid.node.querySelectorAll('input[name=checkbox_active]')].find(
+			(el) => el.key === 'test6813',
+		);
+		box.click();
+		await wait_for(() => pages().length > before, 'the filtered page');
+		await wait_for(() => grid.status === 'rendered', 'the filtered list');
+		await grid.paginator.get_total();
+		assert.equal(grid.paginator.total, 60);
+		assert.deepEqual(
+			await turn_pages(grid, pages),
+			pointers.filter((el) => el.section === 'test3').map((el) => el.row),
+		);
+	});
 });
 
 // @license-end

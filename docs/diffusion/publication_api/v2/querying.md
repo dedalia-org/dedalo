@@ -83,6 +83,10 @@ Rules:
 
 A year or a month in a range stands for the **whole period**: `gte` and `lt` count from its start, `lte` and `gt` from its end. So `filter[date][gte]=1936&filter[date][lte]=1939` returns everything dated from 1936 to the end of 1939, including records dated only by year. On a `datetime` or `timestamp` column a day is a period too, and lasts until midnight.
 
+### Texts with restricted passages
+
+Where the server sets [`RESTRICTED_TERMS`](security.md#restricted-passages), a record whose text holds a restricted passage meets no filter on that column (`ne` and `not_in` included), is not in their counts, and sorts as an empty value. Only `is_null` and `is_not_null` still answer for it.
+
 ### Filter and sort bounds
 
 | Bound | Limit |

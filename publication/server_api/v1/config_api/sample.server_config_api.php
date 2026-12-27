@@ -46,6 +46,12 @@
 		}
 	}
 
+// api_allowed_databases . The databases a request may ask for with `db_name`, besides $DEFAULT_DDBB.
+// Without it, only $DEFAULT_DDBB is served
+	// define('API_ALLOWED_DATABASES', ['web_XXXXXXXXX', 'web_other']);
+
+
+
 // db config. Use always a read only user for connect to the database
 	// db_name . Optional
 	$db_name = !empty($db_name)

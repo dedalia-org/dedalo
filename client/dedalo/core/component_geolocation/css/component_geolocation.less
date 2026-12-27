@@ -29,6 +29,15 @@
 			font-size: initial !important;
 			font-weight: bold;
 		}
+
+		// The credits of the map (vendor links in 12px text): a target of 24px on a phone,
+		// whatever font the system has.
+		@media screen and (max-width: @width_break_point_phone) {
+			.leaflet-control-attribution a {
+				display: inline-block;
+				line-height: 24px;
+			}
+		}
 	}//end .leaflet_map
 
 	&.disabled_component {

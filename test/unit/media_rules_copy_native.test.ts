@@ -44,6 +44,7 @@ import {
 	readFileSync,
 	renameSync,
 	rmSync,
+	statSync,
 	symlinkSync,
 	truncateSync,
 	writeFileSync,
@@ -67,6 +68,7 @@ import {
 	validateHtaccessAddons,
 } from '../../src/core/media/protection.ts';
 import { type ApacheRead, apacheReads } from '../helpers/apache_readers.ts';
+import { fakeNginxMaster } from '../helpers/fake_nginx_master.ts';
 
 const SERVER = 'dedalo_media_protection.nginx.conf';
 const MAP = 'dedalo_media_protection_map.nginx.conf';
@@ -1355,6 +1357,96 @@ describe('(5b) --config: the test reads the named configuration', () => {
 	});
 });
 
+// VM check of RC1, D1: nginx can refuse at the reload what its own test passed, and
+// `systemctl reload` answers 0 all the same.
+describe('(5c) --reload nginx: "reloaded" is said only when nginx took the configuration', () => {
+	const reload = async (refuses: boolean) => {
+		const dir = mkdtempSync(join(base, 'nginx_'));
+		const refuse = join(dir, 'refuses');
+		if (refuses) writeFileSync(refuse, '');
+		const master = await fakeNginxMaster(refuse);
+		writeFileSync(
+			join(dir, 'systemctl'),
+			`#!/bin/sh\ncase "$1" in show) echo ${master.pid} ;; reload) kill -HUP ${master.pid} ;; esac\n`,
+		);
+		// the 30 looks of a refusal, shorter
+		writeFileSync(join(dir, 'sleep'), '#!/bin/sh\nexec /bin/sleep 0.02\n');
+		for (const name of ['systemctl', 'sleep']) chmodSync(join(dir, name), 0o755);
+		try {
+			return run(
+				{ [SERVER]: nginxServer('private'), [MAP]: buildNginxMap() },
+				['--reload', '/usr/bin/true', 'nginx'],
+				undefined,
+				{ pathFirst: dir },
+			);
+		} finally {
+			await master.stop();
+		}
+	};
+	test('a new worker process: reloaded', async () => {
+		const r = await reload(false);
+		expect(r.code, r.err).toBe(0);
+		expect(r.out).toContain('nginx reloaded');
+	});
+	test('no new worker process: refused and said; the tested copies stay', async () => {
+		const r = await reload(true);
+		expect(r.code).toBe(1);
+		expect(r.err).toContain('nginx KEPT ITS PREVIOUS CONFIGURATION');
+		expect(r.out).not.toContain('reloaded');
+		expect(copied(r)).toBe(atSource(nginxServer('private'), r.source));
+	});
+});
+
+// VM check of RC1, el10 F1: root's umask left the placed copy 0600, and an Apache instance's
+// backend, which reads it as its own account, never started.
+describe('(5d) what the script places is readable by the account that serves it, whatever the umask', () => {
+	const modeOf = (path: string) => (statSync(path).mode & 0o777).toString(8);
+	/** The script under root's strictest umask, into a destination whose parents are missing too. */
+	const placed = (flags: string[], files: Record<string, string> = {}) => {
+		const dir = mkdtempSync(join(base, 'umask_'));
+		const source = join(dir, 'source');
+		mkdirSync(source);
+		for (const [name, text] of Object.entries(files))
+			writeFileSync(join(source, name), atSource(text, source));
+		const parent = join(dir, 'dedalo');
+		const dest = join(parent, 'museo');
+		const proc = Bun.spawnSync(
+			[
+				...['sh', '-c', 'umask 077; exec sh "$@"', 'sh', MEDIA_RULES_SCRIPT],
+				...['--source', source, '--dest', dest, ...flags],
+			],
+			{ env: { PATH: '/usr/bin:/bin', TMPDIR: dir }, stdout: 'pipe', stderr: 'pipe' },
+		);
+		expect(proc.exitCode, proc.stderr.toString()).toBe(0);
+		return { parent, dest };
+	};
+
+	test('Apache: the copy 0644, its folder and the one above 0755', () => {
+		const { parent, dest } = placed(['--apache']);
+		expect(modeOf(join(dest, 'media_protection.conf'))).toBe('644');
+		expect([modeOf(parent), modeOf(dest)]).toEqual(['755', '755']);
+	});
+
+	test('nginx: both copies 0644', () => {
+		const { dest } = placed([], { [SERVER]: nginxServer('private'), [MAP]: buildNginxMap() });
+		for (const name of ['media_protection.conf', 'media_protection_map.conf'])
+			expect(modeOf(join(dest, name)), name).toBe('644');
+	});
+
+	test('a failed test puts the previous copy back with the mode it had', () => {
+		for (const mode of [0o640, 0o644]) {
+			const r = run({}, ['--apache', '--test', '/usr/bin/false'], (dest) => {
+				mkdirSync(dest);
+				writeFileSync(join(dest, 'media_protection.conf'), 'previous\n');
+				chmodSync(join(dest, 'media_protection.conf'), mode);
+			});
+			expect(r.code).toBe(1);
+			expect(copied(r)).toBe('previous\n');
+			expect(modeOf(join(r.dest, 'media_protection.conf'))).toBe(mode.toString(8));
+		}
+	});
+});
+
 describe("the image's question to a host-side script (G2 #2-4)", () => {
 	const ask = (script: string) =>
 		Bun.spawnSync([process.execPath, 'run', 'scripts/ops/media_rules_script_check.ts'], {
@@ -1392,7 +1484,7 @@ describe("the image's question to a host-side script (G2 #2-4)", () => {
  */
 describe('(8) --container: closed until the rules can be copied, then every change reaches nginx (RDA-1514)', () => {
 	/** A started container: its media root, its certificates, and what nginx serves now. */
-	function container() {
+	async function container() {
 		const dir = mkdtempSync(join(base, 'container_'));
 		const at = (name: string) => join(dir, name);
 		for (const name of ['source', 'certs', 'bin']) mkdirSync(at(name));
@@ -1400,6 +1492,14 @@ describe('(8) --container: closed until the rules can be copied, then every chan
 			writeFileSync(join(at('bin'), name), `#!/bin/sh\n${body}\n`);
 			chmodSync(join(at('bin'), name), 0o755);
 		};
+		// nginx's processes (a reload starts a worker, unless `refuses` is there), and the shipped
+		// script but for the one path a test cannot write: the container's pid file
+		const master = await fakeNginxMaster(at('refuses'));
+		writeFileSync(at('nginx.pid'), `${master.pid}\n`);
+		const shipped = readFileSync(MEDIA_RULES_SCRIPT, 'utf8');
+		const pidFiles = '/run/nginx.pid /var/run/nginx.pid';
+		expect(shipped).toContain(pidFiles);
+		writeFileSync(at('rules.sh'), shipped.replace(pidFiles, at('nginx.pid')));
 		// the shell of the container when this machine has it, else the plainest POSIX one
 		const [busybox, dash] = [Bun.which('busybox'), Bun.which('dash')];
 		if (busybox !== null) stub('sh', `exec ${busybox} sh "$@"`);
@@ -1419,7 +1519,7 @@ describe('(8) --container: closed until the rules can be copied, then every chan
 		);
 		stub(
 			'nginx',
-			`[ ! -e '${at('broken')}' ] || exit 1\n[ "$1" = -s ] || exit 0\ncat '${at('dest')}/media_protection.conf' '${at('certs')}/fullchain.pem' > '${at('served.new')}' && mv '${at('served.new')}' '${at('served')}'`,
+			`[ ! -e '${at('broken')}' ] || exit 1\n[ "$1" = -s ] || exit 0\nkill -HUP ${master.pid}\n[ ! -e '${at('refuses')}' ] || exit 0\ncat '${at('dest')}/media_protection.conf' '${at('certs')}/fullchain.pem' > '${at('served.new')}' && mv '${at('served.new')}' '${at('served')}'`,
 		);
 		/** Written beside and renamed, as the engine does. */
 		const put = (path: string, text: string) => {
@@ -1443,7 +1543,7 @@ describe('(8) --container: closed until the rules can be copied, then every chan
 				const code = Bun.spawnSync(
 					[
 						'sh',
-						MEDIA_RULES_SCRIPT,
+						at('rules.sh'),
 						...['--source', at('source'), '--dest', at('dest'), '--media-dir', 'media'],
 						...['--container', at('certs'), at('absent')],
 					],
@@ -1464,12 +1564,13 @@ describe('(8) --container: closed until the rules can be copied, then every chan
 			stop: async () => {
 				writeFileSync(at('stop'), '');
 				for (let look = 0; look < 100 && !existsSync(at('stopped')); look += 1) await Bun.sleep(50);
+				await master.stop();
 			},
 		};
 	}
 
 	test('no rules yet: nginx starts on the PRIVATE gate; the rules, a mode change and a certificate follow; a refused file changes no rule', async () => {
-		const c = container();
+		const c = await container();
 		try {
 			const started = c.start();
 			expect(started.code).toBe(0);
@@ -1494,7 +1595,7 @@ describe('(8) --container: closed until the rules can be copied, then every chan
 	}, 60_000);
 
 	test('rules present at start are the ones nginx starts on; a configuration nginx refuses is tried again with nothing changed', async () => {
-		const c = container();
+		const c = await container();
 		try {
 			c.engineWrites(c.text('publication'));
 			expect(c.start()).toEqual({ code: 0, copy: c.text('publication') });
@@ -1512,6 +1613,29 @@ describe('(8) --container: closed until the rules can be copied, then every chan
 			);
 			rmSync(c.at('broken'));
 			await c.serves(`${c.text('private')}certificate 1`);
+		} finally {
+			await c.stop();
+		}
+	}, 60_000);
+
+	test('nginx keeps its previous configuration at the reload: said, never "reloaded", and tried again', async () => {
+		const c = await container();
+		const log = () => readFileSync(c.at('log'), 'utf8');
+		try {
+			c.engineWrites(c.text('publication'));
+			expect(c.start().code).toBe(0);
+			writeFileSync(c.at('refuses'), '');
+			c.renew('certificate 2');
+			for (let look = 0; look < 400 && !log().includes('trying again'); look += 1)
+				await Bun.sleep(50);
+			expect(log()).toContain('nginx KEPT ITS PREVIOUS CONFIGURATION');
+			expect(log()).toContain('trying again');
+			expect(log()).not.toContain('nginx reloaded with');
+			rmSync(c.at('refuses'));
+			await c.serves(`${c.text('publication')}certificate 2`);
+			for (let look = 0; look < 100 && !log().includes('nginx reloaded with'); look += 1)
+				await Bun.sleep(50);
+			expect(log()).toContain('nginx reloaded with');
 		} finally {
 			await c.stop();
 		}

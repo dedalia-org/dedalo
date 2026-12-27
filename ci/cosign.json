@@ -1,5 +1,5 @@
 {
-	"version": "3.1.6",
-	"linux_amd64_sha256": "318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6",
+	"version": "3.1.7",
+	"linux_amd64_sha256": "51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe",
 	"$comment": "THE COSIGN PIN — the signing tool .github/workflows/image-release.yml downloads to sign and verify every published Dédalo image. Exactness with an updater, the .bun-version rule: `bun run ci:cosign:pin` (scripts/ci_cosign_pin.ts) resolves the latest STABLE sigstore/cosign release and the sha256 of its cosign-linux-amd64 asset from that release's checksums file; the nightly `cosign_pin` job (`ci:cosign:pin --check`) reports a pin that is unset or behind into the ci-nightly issue. While the values are null the release workflow REFUSES to publish: an unsigned image is never published. They are never typed by hand and never guessed — run the updater (it needs the network) and review the diff."
 }

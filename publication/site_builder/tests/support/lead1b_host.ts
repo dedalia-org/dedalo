@@ -1036,6 +1036,7 @@ export function conformingShow(
     `BindsTo=${prefix}s${k}-${door}.target dedalo-site-builder@${host.facts.instance}.service`,
     `After=${prefix}s${k}-${door}.target dedalo-site-builder@${host.facts.instance}.service`,
     `CollectMode=inactive-or-failed`,
+    `Slice=${sliceNamesOf(host.facts.instance).runs}`,
   ].join('\n');
   const socket = [
     `PartOf=dedalo-site-builder@${host.facts.instance}.service`,
@@ -1055,12 +1056,30 @@ export function conformingShow(
   return { service, socket, target };
 }
 
+/** The two slices' names, spelled here on their own: the gate must not ask the code under test. */
+export function sliceNamesOf(instance: string): { readonly machine: string; readonly runs: string } {
+  const stem = `dedalo_site_agents_${instance.replaceAll('-', '_')}`;
+  return { machine: `${stem}.slice`, runs: `${stem}-runs.slice` };
+}
+
+/** `systemctl show` of the two slices as root renders them for this policy's caps (three runs' worth). */
+export function conformingSlices(host: Pick<GatePolicy, 'policy' | 'facts'>): Map<string, string> {
+  const names = sliceNamesOf(host.facts.instance);
+  const bytes = Number.parseInt(host.policy.memoryMax as string, 10) * 1024 ** 3 * 3;
+  const percent = Number.parseInt(host.policy.cpuQuota as string, 10) * 3;
+  return new Map([
+    [names.machine, `MemoryMax=8589934592\nMemorySwapMax=0\nCPUWeight=50`],
+    [names.runs, `MemoryMax=${bytes}\nCPUQuotaPerSecUSec=${percent / 100}s`],
+  ]);
+}
+
 /** Make the stand-in answer `show` for (k, door) with `fixtures`. */
-export function plantShow(host: Pick<GatePolicy, 'standIn' | 'facts'>, k: number, door: Door, fixtures: ShowFixtures): void {
+export function plantShow(host: Pick<GatePolicy, 'policy' | 'standIn' | 'facts'>, k: number, door: Door, fixtures: ShowFixtures): void {
   const prefix = `dedalo-site-${host.facts.instance}-agent-`;
   host.standIn.showFixtures.set(`${prefix}s${k}-${door}@probe.service`, fixtures.service);
   host.standIn.showFixtures.set(`${prefix}s${k}-${door}.socket`, fixtures.socket);
   host.standIn.showFixtures.set(`${prefix}s${k}-${door}.target`, fixtures.target);
+  for (const [name, text] of conformingSlices(host)) host.standIn.showFixtures.set(name, text);
 }
 
 /** Poll until `predicate` holds, or throw after `timeoutMs`. */

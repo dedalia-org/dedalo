@@ -72,6 +72,7 @@ const PID1_DEFAULTS: Readonly<Record<string, Readonly<Record<string, string>>>> 
   }),
   socket: Object.freeze({ Accept: 'no', SocketMode: '0666', DirectoryMode: '0755' }),
   target: Object.freeze({ StopWhenUnneeded: 'no' }),
+  slice: Object.freeze({ MemoryMax: 'infinity', MemorySwapMax: 'infinity', CPUWeight: '[not set]', CPUQuotaPerSecUSec: 'infinity' }),
 });
 
 /** The implicit `After=` PID 1 adds (DefaultDependencies=yes) — the comparator reads ⊇. */
@@ -175,7 +176,10 @@ function sizeBytes(value: string): string {
   return String(Number(match[1]) * (scale[match[2] as string] as number));
 }
 
-export type UnitKind = 'service' | 'socket' | 'target';
+export type UnitKind = 'service' | 'socket' | 'target' | 'slice';
+
+/** The memory of the machine this model stands for. */
+const MODEL_MACHINE_BYTES = 16 * 1024 ** 3;
 
 /** One rendered unit FILE → the `systemctl show` text PID 1 would answer for it. */
 export function showOfRendered(body: string, kind: UnitKind): string {
@@ -212,7 +216,8 @@ export function showOfRendered(body: string, kind: UnitKind): string {
         break;
       }
       case 'MemoryMax':
-        set('MemoryMax', sizeBytes(value));
+        // A percentage is worked out from the machine when PID 1 READS the file: shown in bytes too.
+        set('MemoryMax', value.endsWith('%') ? String((Number.parseInt(value, 10) / 100) * MODEL_MACHINE_BYTES) : sizeBytes(value));
         break;
       case 'ListenStream':
         set('Listen', `${value} (Stream)`);

@@ -1,7 +1,7 @@
 # One instance's backup set (written by the installer). The drop-in
 # dedalo-backup@<i>.service.d/10-dedalo-install.conf holds the instance's
-# values: the service user and group, the instance's EnvironmentFile=, its
-# store ExecStart lines (every script from the ROOT-OWNED
+# values: the service user and group, its store ExecStart lines (each reads
+# the instance's settings file itself, --env-file; every script from the ROOT-OWNED
 # /opt/dedalo/instances/<i>/bin — F2), DEDALO_BACKUP_STATE_DIR and the FULL
 # DEDALO_BACKUP_EXPECTED_STORES list, every Environment= value quoted
 # (campaign 2 L8: an unquoted list was split and a truncated store list

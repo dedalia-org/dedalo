@@ -47,6 +47,8 @@ import {
 	memoizeDerivedReadAt,
 	registerSectionDataListener,
 } from '../../section_record/save_event.ts';
+import { ddoIsAuthorized, isFrameWithheld } from '../../security/permissions.ts';
+import { currentPrincipal } from '../../security/request_context.ts';
 import {
 	expandFilterByList,
 	expandFixedFilter,
@@ -785,6 +787,16 @@ export async function resolveRawDdoSectionTipo(
 	return resolveSqoSectionTipos(split.rest, context);
 }
 
+/** Step 11's verdict (processSingleDdo): may the request's actor be served `tipo` through this config? */
+async function ddoServed(
+	context: Pick<RequestConfigContext, 'ownerIsSection'>,
+	sectionTipo: string | string[] | undefined,
+	tipo: string,
+): Promise<boolean> {
+	if (context.ownerIsSection) return ddoIsAuthorized(currentPrincipal(), sectionTipo, tipo);
+	return !(await isFrameWithheld(currentPrincipal(), sectionTipo, tipo));
+}
+
 /** Process one raw ddo (PHP process_single_ddo, the 11-step pipeline — v0 subset).
  * `targetTipos` = the item's RESOLVED sqo target sections: a non-dataframe
  * ddo's section_tipo 'self' resolves to THEM (PHP resolve_ddo_self_references
@@ -836,16 +848,9 @@ async function processSingleDdo(
 	// ALS at CALL TIME (never module-hoisted); absent principal = no filter
 	// (internal resolutions — the emission backstop in section/read.ts is the
 	// confidentiality boundary for client-driven maps).
-	if (context.ownerIsSection) {
-		const { currentPrincipal } = await import('../../security/request_context.ts');
-		const { ddoIsAuthorized } = await import('../../security/permissions.ts');
-		const authorized = await ddoIsAuthorized(
-			currentPrincipal(),
-			sectionTipo ?? context.ownerSectionTipo,
-			tipo,
-		);
-		if (!authorized) return null;
-	}
+	// ONE EXCEPTION: a dataframe has its own permissions (isFrameWithheld, owner decision
+	// 2026-12-26), so a component-owned config drops the slot the actor holds nothing on.
+	if (!(await ddoServed(context, sectionTipo ?? context.ownerSectionTipo, tipo))) return null;
 
 	const processed: ProcessedDdo = {
 		...rawDdo,
@@ -924,7 +929,6 @@ async function hydrateDdoFieldsMap(
 	// PHP common::get_permissions($ddo->section_tipo, $ddo->tipo). Absent
 	// principal = internal resolution → the v0 admin posture (3) this parser
 	// stamps everywhere else (buildSqoSectionTipoDdos).
-	const { currentPrincipal } = await import('../../security/request_context.ts');
 	const { getPermissions } = await import('../../security/permissions.ts');
 	const principal = currentPrincipal();
 	const permissionSection = Array.isArray(ddo.section_tipo)
@@ -1071,7 +1075,6 @@ async function findSectionButtonTipo(
  * either way — every read and write is authorized independently server-side.
  */
 export async function buildSqoSectionTipoDdos(tipos: string[]): Promise<SqoSectionTipoDdo[]> {
-	const { currentPrincipal } = await import('../../security/request_context.ts');
 	const { getPermissions } = await import('../../security/permissions.ts');
 	const principal = currentPrincipal();
 	const enriched: SqoSectionTipoDdo[] = [];

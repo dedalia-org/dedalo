@@ -118,7 +118,8 @@
 #                          with --reload systemd — the native layout names it)
 #   --reload <how>         docker (default: `nginx -s reload` inside the stack),
 #                          systemd (`systemctl reload <unit>` of the HOST web
-#                          server — never docker), none
+#                          server — never docker), none. nginx counts as reloaded only
+#                          once it has started new worker processes (up to 30 s)
 #   --unit <name>          the systemd unit with --reload systemd: nginx | apache2 | httpd
 #   --compose-file <path>  stack to reload with --reload docker (default: docker-compose.simple.yml)
 #   --no-reload            the same as --reload none (the gates and dry runs use this)
@@ -1142,6 +1143,67 @@ for public in "$CA_CRT" "$ISSUING_CRT" "$NAMES_FILE" "$SUPPLIED_FILE"; do
 done
 
 # --- 3. Reload the web server ----------------------------------------------
+# BEGIN nginx reload proof
+# (one text, three scripts — see deploy/dedalo-nginx-reload.sh, which explains it)
+# nginx_master [unit] — the pid of nginx's master: systemd's, else the pid file's.
+nginx_master() {
+	_found=''
+	if [ -n "${1-}" ]; then _found=$(systemctl show --property MainPID --value "$1" 2>/dev/null) || _found=''; fi
+	for _file in /run/nginx.pid /var/run/nginx.pid; do
+		case "$_found" in '' | 0) ;; *) break ;; esac
+		if [ -s "$_file" ]; then _found=$(cat "$_file"); fi
+	done
+	case "$_found" in '' | 0 | *[!0-9]*) return 1 ;; esac
+	echo "$_found"
+}
+
+# nginx_workers <master> — the pids of its worker processes (not the cache's helpers).
+# /proc, because an nginx image has no usable ps; ps where there is no /proc (macOS).
+nginx_workers() {
+	if [ ! -r /proc/self/status ]; then
+		ps -axo pid=,ppid=,command= | awk -v master="$1" '$2 == master && /nginx: worker process/ { print $1 }'
+		return 0
+	fi
+	for _status in /proc/[0-9]*/status; do
+		_pid=${_status%/status}
+		_pid=${_pid##*/}
+		_key=''
+		_value=''
+		{ while read -r _key _value; do [ "$_key" != 'PPid:' ] || break; done <"$_status"; } 2>/dev/null
+		[ "$_key$_value" = "PPid:$1" ] || continue
+		case "$({ tr '\000' ' ' <"/proc/$_pid/cmdline"; } 2>/dev/null)" in
+			'nginx: worker process'*) echo "$_pid" ;;
+		esac
+	done
+}
+
+# nginx_takes <unit, or '' in a container> <reload command…> — reload, then wait (30 s) for
+# a new worker. 0: taken. 1: the command failed, or the master is unknown. 4: not taken.
+nginx_takes() {
+	_unit=$1
+	shift
+	_master=$(nginx_master "$_unit") || _master=''
+	_before=" $([ -z "$_master" ] || nginx_workers "$_master" | tr '\n' ' ')"
+	"$@" || return 1
+	if [ -z "$_master" ]; then
+		echo "nginx was told to reload, but its master process could not be found (no main process known to systemd, no pid file in /run), so it is not known whether it runs on the new configuration" >&2
+		return 1
+	fi
+	_left=30
+	while :; do
+		for _pid in $(nginx_workers "$_master"); do
+			case "$_before" in *" $_pid "*) ;; *) return 0 ;; esac
+		done
+		[ "$_left" -gt 0 ] || break
+		_left=$((_left - 1))
+		sleep 1
+	done
+	if [ -n "$_unit" ]; then _restart="systemctl restart $_unit"; else _restart='restart the nginx container'; fi
+	echo "nginx KEPT ITS PREVIOUS CONFIGURATION: it was told to reload, but 30 seconds later it has started no new worker process. What was changed is NOT served, and later reloads will most likely be refused too. The reason is in nginx's error log (usually /var/log/nginx/error.log; in a container, its log), on a line marked emerg. To load the configuration: nginx -t, then $_restart" >&2
+	return 4
+}
+# END nginx reload proof
+
 # A web server reads the certificate once, at start and on reload.
 RELOAD_FAILED='false'
 case "$RELOAD" in
@@ -1156,9 +1218,20 @@ case "$RELOAD" in
 		# resolves the plain-HTTP defaults (P1-6/OPS-02).
 		ENV_FILE_ARGS=()
 		[ ! -f "$REPO_ROOT/.dedalo.env" ] || ENV_FILE_ARGS=(--env-file "$REPO_ROOT/.dedalo.env")
-		if docker compose -f "$REPO_ROOT/$COMPOSE_FILE" ${ENV_FILE_ARGS[@]+"${ENV_FILE_ARGS[@]}"} exec -T nginx nginx -s reload >/dev/null 2>&1; then
+		# The check runs INSIDE the container (its processes, its pid file); it carries its
+		# own text, so an nginx started from an older checkout answers it too.
+		TAKEN=0
+		docker compose -f "$REPO_ROOT/$COMPOSE_FILE" ${ENV_FILE_ARGS[@]+"${ENV_FILE_ARGS[@]}"} exec -T nginx \
+			sh -c "$(declare -f nginx_master nginx_workers nginx_takes)
+nginx_takes '' nginx -s reload" >/dev/null 2>&1 || TAKEN=$?
+		if [ "$TAKEN" = 0 ]; then
 			say 'nginx reloaded — the new certificate is being served.'
 			rm -f "$RELOAD_PENDING"
+		elif [ "$TAKEN" = 4 ]; then
+			RELOAD_FAILED='true'
+			printf '\033[31m✖ The certificate is in place but nginx KEPT ITS PREVIOUS CONFIGURATION, the old certificate included: it was told to reload and started no new worker process. Its log says why, on a line marked emerg. Read it, then restart nginx, from %s:\033[0m\n' "$REPO_ROOT" >&2
+			printf '    docker compose -f %s --env-file .dedalo.env logs --tail 50 nginx\n' "$COMPOSE_FILE" >&2
+			printf '    docker compose -f %s --env-file .dedalo.env restart nginx\n' "$COMPOSE_FILE" >&2
 		else
 			RELOAD_FAILED='true'
 			printf '\033[31m✖ The certificate is in place but nginx could not be reloaded from here (is the stack up, is docker on PATH?). Run, from %s:\033[0m\n' "$REPO_ROOT" >&2
@@ -1173,12 +1246,15 @@ case "$RELOAD" in
 		if ! systemctl is-active --quiet "$UNIT" 2>/dev/null; then
 			say "$UNIT is not running — it reads the new certificate when it starts."
 			rm -f "$RELOAD_PENDING"
-		elif systemctl reload "$UNIT"; then
+		elif [ "$UNIT" = nginx ] && nginx_takes "$UNIT" systemctl reload "$UNIT"; then
+			say "$UNIT reloaded — the new certificate is being served."
+			rm -f "$RELOAD_PENDING"
+		elif [ "$UNIT" != nginx ] && systemctl reload "$UNIT"; then
 			say "$UNIT reloaded — the new certificate is being served."
 			rm -f "$RELOAD_PENDING"
 		else
 			RELOAD_FAILED='true'
-			printf '\033[31m✖ The certificate is in place but %s could not be reloaded. Run: systemctl reload %s\033[0m\n' "$UNIT" "$UNIT" >&2
+			printf '\033[31m✖ The certificate is in place but %s does not serve it: its reload failed or was not taken. Run: systemctl reload %s — and when that changes nothing: systemctl restart %s\033[0m\n' "$UNIT" "$UNIT" "$UNIT" >&2
 		fi
 		;;
 	none) ;;

@@ -12,7 +12,7 @@ import { ok } from '../../../errors/convert.ts';
 import { DedaloError } from '../../../errors/dedalo_error.ts';
 import { getPermissions, type Principal } from '../../../security/permissions.ts';
 import { type ActionHandler, requirePrincipal } from '../../handler_context.ts';
-import { assertHostSectionsReadable } from '../core_read_gates.ts';
+import { gateIndexationTerms } from '../core_read_gates.ts';
 
 /**
  * get_indexation_grid's page when the client sends no limit (the thesaurus
@@ -20,88 +20,6 @@ import { assertHostSectionsReadable } from '../core_read_gates.ts';
  * ceiling (clampClientPage).
  */
 const INDEXATION_GRID_DEFAULT_LIMIT = 500;
-
-/** One indexation-grid host locator, canonical (int id). */
-type GridHostLocator = { section_tipo: string; section_id: number };
-
-/**
- * THE LOCATOR GATE of the indexation grid (WC-2026-11-10-indexation-grid-read-door,
- * addendum LOCATOR SWAP). The grid is BUILT from `sqo.filter_by_locators`, not from
- * `source` — so gating the source alone let a caller granted on one term name any
- * other host. Every entry is therefore a HOST and passes the source's own gate: the
- * section read grant >= 1 (assertHostSectionsReadable) + the record scope, batched
- * (scopeInverseReferenceHits — the same predicate principalCanAccessRecord asks per
- * id); one failure REFUSES the call with `perm.denied` (same for missing and
- * out-of-scope: no existence oracle) — a client naming a host it may not read is
- * refused, never narrowed. And the source term must be among them (the client sends
- * [term] for the direct badge, the term's whole subtree — the term included — for
- * the recursive one, render_ts_line.js), or the request is not about its source:
- * `search.invalid_sqo`. An entry that names no record (no id: a section-wide sweep;
- * a non-address id; no section) is malformed, refused the same way. An ABSENT/empty
- * list names nothing to show (the build answers an empty grid) and passes.
- * Returns the canonical entries: the build reads exactly what was gated.
- */
-async function gateIndexationGridLocators(
-	raw: unknown,
-	source: GridHostLocator,
-	principal: Principal,
-): Promise<GridHostLocator[]> {
-	const locators = canonicalGridLocators(raw);
-	if (locators.length === 0) return locators;
-	if (
-		!locators.some(
-			(l) => l.section_tipo === source.section_tipo && l.section_id === source.section_id,
-		)
-	) {
-		throw invalidGridLocators('filter_by_locators does not name the source term');
-	}
-	await assertHostSectionsReadable(
-		locators.map((locator) => locator.section_tipo),
-		principal,
-	);
-	const { scopeInverseReferenceHits } = await import('../../../security/record_scope.ts');
-	const visible = new Set(
-		(await scopeInverseReferenceHits(locators, principal)).map(
-			(l) => `${l.section_tipo}|${l.section_id}`,
-		),
-	);
-	const refused = locators.find((l) => !visible.has(`${l.section_tipo}|${l.section_id}`));
-	if (refused !== undefined) {
-		throw new DedaloError('perm.denied', { coordinates: { ...refused } });
-	}
-	return locators;
-}
-
-/** The wire `filter_by_locators` as canonical host locators; a malformed entry throws. */
-function canonicalGridLocators(raw: unknown): GridHostLocator[] {
-	if (raw === undefined || raw === null) return [];
-	if (!Array.isArray(raw)) throw invalidGridLocators('filter_by_locators is not an array');
-	return raw.map((entry: { section_tipo?: unknown; section_id?: unknown } | null) => {
-		const sectionId = canonicalGridLocatorId(entry?.section_id);
-		if (typeof entry?.section_tipo !== 'string' || sectionId === null) {
-			throw invalidGridLocators('a filter_by_locators entry names no record');
-		}
-		return { section_tipo: entry.section_tipo, section_id: sectionId };
-	});
-}
-
-/** A positive record address (int, or the client's legacy string form), else null. */
-function canonicalGridLocatorId(value: unknown): number | null {
-	try {
-		const id = coerceSectionId(value, 'rqo.dd_core_api.get_indexation_grid.filter_by_locators');
-		return id >= 1 ? id : null;
-	} catch {
-		// swallow:probe invalid section_id coerces to null
-		return null;
-	}
-}
-
-function invalidGridLocators(reason: string): DedaloError {
-	return new DedaloError('search.invalid_sqo', {
-		message: `get_indexation_grid: ${reason}`,
-		publicMessage: 'The indexation grid needs filter_by_locators naming its source term',
-	});
-}
 
 async function assertHostRecordInScope(
 	sectionTipo: string,
@@ -191,11 +109,11 @@ export const getIndexationGridAction: ActionHandler = async (rqo, context) => {
 	);
 	// The grid lists who indexes THIS term record: scoped like the related search host.
 	await assertHostRecordInScope(sectionTipo as string, gridSectionId, principal);
-	// …and the build reads filter_by_locators: every entry is a host, gated alike,
-	// the source among them (gateIndexationGridLocators). The build and the past
-	// probe read exactly the gated list.
-	const filterByLocators = await gateIndexationGridLocators(
-		(rqo.sqo as { filter_by_locators?: unknown } | undefined)?.filter_by_locators,
+	// …and the build reads the gated terms: every listed entry is a host, gated alike,
+	// the source among them — or, with `children_recursive`, the source's whole branch
+	// expanded here (gateIndexationTerms). The build and the past probe read exactly them.
+	const filterByLocators = await gateIndexationTerms(
+		rqo.sqo,
 		{ section_tipo: sectionTipo as string, section_id: gridSectionId },
 		principal,
 	);
@@ -205,11 +123,10 @@ export const getIndexationGridAction: ActionHandler = async (rqo, context) => {
 		limit: page.limit,
 		offset: page.offset,
 	} as import('../../../section/indexation_grid.ts').IndexationGridSqo;
-	// Per ROW (WC-2026-11-10-indexation-grid-read-door): the indexing
-	// section's read grant + the grant on the text_area its fragment is
-	// quoted from; a refused row is OMITTED and the number withheld is NAMED
-	// in the owned `withheld_rows` key (always present, 0 = nothing
-	// withheld). Rows of AUTHZ-05 out-of-scope groups are never counted.
+	// Per ROW (WC-2026-11-10-indexation-grid-read-door): the indexing section's read
+	// grant + the grant on the text_area its fragment is quoted from. EVERY pointer of
+	// the page that is not served (its term, group, record or quote refused) is counted
+	// in the owned `withheld_rows` key: the pages add up to the list's total.
 	const report = { withheldRows: 0 };
 	const gridArgs = {
 		sectionTipo: sectionTipo as string,

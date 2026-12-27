@@ -59,7 +59,7 @@ import { INSTALL_STATE_ROOT } from '../layout.ts';
 import { hostRefuse } from '../refuse.ts';
 import { owedReloads, oweReload, ownEntry, reloadsDone, updateEntry } from '../registry.ts';
 import { bodyCapsFromEnvText } from '../web/body_limits.ts';
-import { configTest, sitePath, stampOf, webFlavor } from './common.ts';
+import { configTest, reloadWeb, sitePath, stampOf, webFlavor } from './common.ts';
 import { setRecordedFacts } from './record_facts.ts';
 import { certificatePaths, refreshMapClaim, siteText } from './web.ts';
 
@@ -198,6 +198,24 @@ function refuseFailedTest(
 }
 
 /**
+ * Reload the web server (reloadWeb), refused when the reload failed — or when nginx answered
+ * it and kept its previous configuration, in the script's own words.
+ */
+function reloadNow(ctx: HostPlanCtx, deps: BodyCapsRefreshDeps): void {
+	if (ctx.facts.web.kind === 'apache') {
+		deps.systemctl(['reload', webFlavor(ctx).service]);
+		return;
+	}
+	const reload = deps.runRoot(reloadWeb(ctx).argv);
+	if (reload.exitCode === 0) return;
+	const said = reload.output.trim().split('\n').at(-1) ?? '';
+	hostRefuse(
+		'install.step_failed',
+		`${webFlavor(ctx).service} does not run on the configuration written (the reload exited ${reload.exitCode}: ${said}) — the site file is this release's and tested; the units were not re-rendered: once ${webFlavor(ctx).service} runs on it, run --refresh-units again`,
+	);
+}
+
+/**
  * Write the site — and, on an nginx host whose registry names no map owner, the
  * host-wide media map include the site's rule copies need (review C7a #8, its
  * ownership recorded first) — test the configuration (every file put back and
@@ -225,7 +243,8 @@ export function applySiteRefresh(
 		if (!owedBefore) reloadsDone(deps.fs, ctx.paths, 'web');
 		refuseFailedTest(ctx, files, test);
 	}
-	deps.systemctl(['reload', webFlavor(ctx).service]);
+	// refused: the site stays (it is tested), the reload stays owed — the next refresh retries it
+	reloadNow(ctx, deps);
 	reloadsDone(deps.fs, ctx.paths, 'web');
 	return { mapInclude: include?.path ?? null, reloaded: true };
 }

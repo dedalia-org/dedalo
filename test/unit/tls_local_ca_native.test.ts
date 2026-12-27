@@ -33,7 +33,8 @@
  *     refuses the reload is exit 3 — on the docker route too — and the
  *     obligation is REMEMBERED: the next run, though it has nothing to renew,
  *     retries the reload and stays exit 3 until it works; arguments that would
- *     half-work are refused before anything changes.
+ *     half-work are refused before anything changes. An nginx that answers the reload and
+ *     keeps its previous configuration is such a failure (nginx_reload_proof_native).
  *  F. THE AUTHORITY ON DISK IS THE ONE THAT SIGNED WHAT IS SERVED (RDA-378), whatever a
  *     rotation was cut short by; a renewal never signs over another issuer's leaf.
  *  E. THE SERVED PAIR IS ONE GENERATION BEHIND ONE LINK (P3-18): the key and the
@@ -72,6 +73,7 @@ import {
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tlsRenewDropin } from '../../src/core/install/host/systemd/render.ts';
+import { fakeNginxMaster } from '../helpers/fake_nginx_master.ts';
 import { productionPlanCtx } from '../helpers/install_host_scratch.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
 import {
@@ -108,7 +110,9 @@ const OPENSSLS = opensslCandidates();
 /**
  * The script runs through the shell drill harness (test/helpers/shell_drill.ts): the tracked
  * bytes, and — where a leg asks for them — stub systemctl (state via marker files) and
- * docker first on PATH, both logging their argv. STUBS is the stubs' state dir.
+ * docker first on PATH, both logging their argv. STUBS is the stubs' state dir. The nginx
+ * they reload is a process with a worker (fake_nginx_master.ts): a reload gives it another
+ * one, unless `nginx-refuses` is there — an nginx that kept its configuration.
  */
 const DRILL = new ShellDrill({
 	subject: 'deploy/dedalo-tls-rotate.sh',
@@ -116,14 +120,20 @@ const DRILL = new ShellDrill({
 });
 const STUBS = DRILL.state;
 const STUB_LOG = join(STUBS, 'calls.log');
+const NGINX_PID = join(STUBS, 'nginx.pid');
 DRILL.stub(
 	'systemctl',
-	`#!/bin/sh\necho "systemctl $*" >> '${STUB_LOG}'\ncase "$1" in\n\tis-active) [ -f '${STUBS}/active' ] ;;\n\treload) [ ! -f '${STUBS}/reload-fails' ] ;;\n\t*) exit 0 ;;\nesac\n`,
+	`#!/bin/sh\necho "systemctl $*" >> '${STUB_LOG}'\ncase "$1" in\n\tis-active) [ -f '${STUBS}/active' ] ;;\n\tshow) cat '${NGINX_PID}' ;;\n\treload) [ ! -f '${STUBS}/reload-fails' ] && kill -HUP "$(cat '${NGINX_PID}')" ;;\n\t*) exit 0 ;;\nesac\n`,
 );
 DRILL.stub(
 	'docker',
-	`#!/bin/sh\necho "docker $*" >> '${STUB_LOG}'\n[ ! -f '${STUBS}/docker-fails' ]\n`,
+	// `compose exec nginx sh -c <text>`: the text runs, its container's pid file being ours
+	`#!/bin/sh\necho "docker $*" >> '${STUB_LOG}'\n[ ! -f '${STUBS}/docker-fails' ] || exit 1\nfor text; do :; done\nexec sh -c "$(printf '%s' "$text" | sed 's#/run/nginx.pid /var/run/nginx.pid#${NGINX_PID}#')"\n`,
 );
+DRILL.stub('nginx', `#!/bin/sh\n[ "$*" = '-s reload' ] && kill -HUP "$(cat '${NGINX_PID}')"\n`);
+const NGINX_MASTER = await fakeNginxMaster(join(STUBS, 'nginx-refuses'));
+writeFileSync(NGINX_PID, `${NGINX_MASTER.pid}\n`);
+afterAll(() => NGINX_MASTER.stop());
 
 /** `ps`: the real one, unless a case armed `ps-race`: then the holder asked about is dead, and
  * another run takes the lock right after the script learned it. */
@@ -722,6 +732,30 @@ for (const openssl of OPENSSLS) {
 			expect(readFileSync(leaf, 'utf-8')).toBe(leafBefore);
 		});
 
+		test('D. an nginx that keeps its configuration serves no new certificate: exit 3, said, on both routes', () => {
+			const pending = join(dir, '.dedalo-reload-pending');
+			const renew = ['--mode', 'renew', '--dir', dir];
+			writeFileSync(join(STUBS, 'active'), '');
+			writeFileSync(join(STUBS, 'nginx-refuses'), '');
+			for (const [how, said] of [
+				[['--reload', 'systemd', '--unit', 'nginx'], 'systemctl restart nginx'],
+				[['--reload', 'docker'], 'restart nginx\n'],
+			] as const) {
+				const kept = rotate([...renew, ...how, '--force'], true);
+				expect(kept.code).toBe(3);
+				expect(kept.err).toContain('nginx KEPT ITS PREVIOUS CONFIGURATION');
+				expect(kept.err).toContain(said);
+				expect(kept.out).not.toContain('is being served');
+				expect(existsSync(pending)).toBe(true);
+			}
+			rmSync(join(STUBS, 'nginx-refuses'));
+			const taken = rotate([...renew, '--reload', 'systemd', '--unit', 'nginx'], true);
+			expect(taken.code).toBe(0);
+			expect(taken.out).toContain('is being served');
+			expect(existsSync(pending)).toBe(false);
+			rmSync(join(STUBS, 'active'));
+		}, 120_000);
+
 		test('D. docker route: a failed nginx reload is exit 3 too (a cron renewal must not read as success)', () => {
 			const pending = join(dir, '.dedalo-reload-pending');
 			const docker = ['--mode', 'renew', '--dir', dir, '--reload', 'docker'];
@@ -738,7 +772,8 @@ for (const openssl of OPENSSLS) {
 			rmSync(join(STUBS, 'docker-fails'));
 			writeFileSync(STUB_LOG, '');
 			expect(rotate(docker, true).code).toBe(0);
-			expect(readFileSync(STUB_LOG, 'utf-8')).toContain('exec -T nginx nginx -s reload');
+			expect(readFileSync(STUB_LOG, 'utf-8')).toContain('exec -T nginx sh -c nginx_master () ');
+			expect(readFileSync(STUB_LOG, 'utf-8')).toContain("\nnginx_takes '' nginx -s reload\n");
 			expect(existsSync(pending)).toBe(false);
 		});
 

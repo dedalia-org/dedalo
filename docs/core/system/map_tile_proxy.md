@@ -229,6 +229,13 @@ profile, below):
   accounts that may edit records can still fill the eight: that takes several accounts, which is the cost of the attack, not a way
   round it.
 
+**The web server has a limit of its own for tiles.** The nginx sites the installer and the Docker
+stacks write give the tile address 100 requests a second for each client address, with a burst of 400
+served at once, apart from the API's limit: a museum behind one public address opens its maps without
+taking the API's share. Over it nginx answers `503` itself, as it does for the API. It only bounds the requests that reach the
+engine; the shares above decide which of them go to a provider. The Apache sites have no such limit
+([Reverse proxy](../../install/reverse_proxy.md)).
+
 A request the proxy cannot take in time (an origin's queue full of other people's tiles, or a person's
 line that did not move within ten seconds) is **busy**, not a fault: `429` with `Retry-After: 2`,
 counted as `map_tile_busy` and not charged, and the page asks again (below).

@@ -206,7 +206,8 @@ to this interface, so adding an agent is a file under `drivers/` plus one regist
   service user), and root renders, per site and per door (turn / build / git), a socket, a
   target and a service template (`src/provision/render/agent_units.ts`): `User=` the site's
   identity, the hardening set, the caps (`MemoryMax`, `CPUQuota`, `TasksMax`, and a
-  `RuntimeMaxSec` PID 1 enforces even if the daemon dies), `ReadWritePaths=` the site's own
+  `RuntimeMaxSec` PID 1 enforces even if the daemon dies), the `Slice=` where all the runs of the
+  museum share a limit (described after this item), `ReadWritePaths=` the site's own
   workspace, a masked agent state root with only that door's own HOME bound back, and the
   network design. The socket is `Accept=yes`, `MaxConnections=1`, `0600` to the service user;
   the three doors of a site are mutually exclusive (`Conflicts=` on their targets), so a site
@@ -371,6 +372,23 @@ to this interface, so adding an agent is a file under `drivers/` plus one regist
   cache. The same answer (`src/drivers/confinable.ts`, `confinedDriverProblem`) refuses a
   declaration whose `agent.driver` cannot run confined: a provisioned host always renders
   `systemd_scope`.
+- `src/drivers/agent_slice.ts` is the limit all of a museum's runs share. Two nested systemd slices,
+  rendered beside the units: `dedalo_site_agents_<instance>.slice` (`MemoryMax=50%`,
+  `MemorySwapMax=0`, `CPUWeight=50`: the share of the machine) and, inside it, `…-runs.slice` (three times the per-run caps: room for two
+  builds and one turn), which is the `Slice=` of every agent unit, git included. One unit states one
+  `MemoryMax=`, so it takes two; the kernel applies the smaller. A dash in a slice name nests, so the
+  dashes of the instance name become `_`: no museum's slice is inside another's, and none is above them
+  all: the share is per museum, not per host. The daemon is outside,
+  and it reads both slices back before every run (`unit_nonconformant` when a limit is not loaded). The
+  polkit rule says nothing of slices. `provision remove` stops them after the runs, then deletes them.
+- `src/build/build_queue.ts` is whose turn it is to build: two at once (the slice's room, a constant of
+  `src/drivers/agent_slice.ts`) and eight behind them, first come first served, then the refusal
+  `max_waiting_builds`. Neither number is a setting. A
+  waiting build holds its site's reservation and its record says `queued`. `cancelBuild` ends a wait,
+  never a run. The queue is in memory: a shutdown ends every wait and
+  records it before the process exits (it waits two seconds at most for that), and a record that says `queued` or
+  `running` with no build of this process behind it is read as `failed`, so a restart leaves no slot
+  taken.
 - `src/drivers/registry.ts` maps `DriverId → AgentDriver`, exposes `detectDrivers()` (backs
   `/health` and `/capabilities`), and a test-only `__setTestDriver` seam.
 
@@ -518,10 +536,11 @@ refusal has a code of its own and no `site_builder.*` throw carries prose to the
     - the busy reasons (`session_running`, `build_running`, `site_initializing`,
       `site_recovering`, `git_running`, `site_deleting`, `site_publishing`) → `busy` (503, retryable);
     - `slug_exists`, `workspace_exists`, `domain_taken`, `webspace_unavailable`, `no_build`,
-      `preview_changed`, `release_gone`, `not_running` → the code of the same name (409), and
+      `build_not_waiting`, `preview_changed`, `release_gone`, `not_running` → the code of the same name (409), and
       `public_api_url_missing` → `public_address_missing` (409);
     - `max_sites` → `site_limit`, `disk_quota` → `disk_quota` (429), and
-      `max_concurrent_sessions` → `capacity` (429, retryable);
+      `max_concurrent_sessions` → `capacity`, `max_waiting_builds` → `build_queue_full`
+      (429, retryable);
     - `confinement_unavailable` and `confinement.*` → `confinement_unavailable`, or `busy`
       for the conditions that clear by themselves (`site_busy`, `identity_quarantined`,
       `daemon_stopping`, `agent_cli_unproved`).
@@ -616,7 +635,7 @@ dispatcher's precondition, never the gate):
 | `session_message` / `session_stop` | session lifecycle | publisher **+ session owner** |
 | `session_history` | session lifecycle | publisher; the list is filtered to the sessions the caller owns (a global admin sees all) |
 | `session_stream` | `GET /sessions/:id/events` (SSE) | publisher **+ session owner** |
-| `build` / `get_build` / `preview` | build + preview | publisher |
+| `build` / `get_build` / `cancel_build` / `preview` | build (its queue included) + preview | publisher |
 | `publish` | publish; `release` is required: the one the preview answered | publisher + the explicit confirm flag |
 | `get_publish` / `releases` | how a publish ended; what production keeps and serves | publisher |
 | `rollback` | production back to a kept release | publisher + the explicit confirm flag |
@@ -720,6 +739,9 @@ the daemon *reads*, not as something anyone writes:
   `INSTALL_TIMEOUT_MS`, `BUILD_TIMEOUT_MS`, `SITE_DISK_QUOTA_MB`, `RELEASES_RETAINED`. A
   limit absent from the rendered file means "the daemon's own default", never a frozen copy
   of today's value.
+- Two limits are not keys, because they are one decision: at most two builds of an instance run at
+  once and eight wait (`src/build/build_queue.ts`), and the slice the runs share has room for two
+  builds and one turn (`src/drivers/agent_slice.ts`).
 - Credentials — `SERVICE_TOKEN`, `ANTHROPIC_API_KEY`, `OPENCODE_ENV`, `PI_ENV`,
   `PUBLICATION_API_KEY` — are **never** written into that file. They arrive through systemd
   `LoadCredential=` out of root-owned `0600` files and are layered over the parsed
@@ -744,9 +766,12 @@ the daemon *reads*, not as something anyone writes:
 ## Security model
 
 The engine authorizes; the daemon executes under a dedicated unix user with systemd
-hardening (`ProtectSystem=strict`; writable: the workspaces and audit roots, the runtime
-directory, each site's webspace and the egress socket directory, nothing else;
-`ProtectProc=invisible`, `RestrictSUIDSGID`, `LockPersonality`). Agent and build children get
+hardening (`ProtectSystem=strict`; writable: the workspaces and audit roots, the socket's
+folder, each site's webspace and the egress socket directory, nothing else;
+`ProtectProc=invisible`, `LockPersonality`; `RestrictSUIDSGID` is on every agent unit and not
+on the daemon, which sets the setgid mode of the shared workspace folders). Its settings come
+from one file, named by `DEDALO_SITE_ENV_FILE` in the unit; it reads nothing else of its
+environment. Agent and build children get
 a constructed environment (never the daemon's secrets); the toolchain is Bun-only, which does
 not run npm lifecycle scripts except `trustedDependencies` — the cheapest real mitigation
 against a malicious dependency. Path confinement + slug grammar + no-shell argv spawns bound

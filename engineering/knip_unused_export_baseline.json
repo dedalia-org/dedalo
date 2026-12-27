@@ -564,7 +564,7 @@
 		"src/core/resolve/structure_context.ts": 10,
 		"src/core/resolve/tm_filter.ts": 1,
 		"src/core/resolve/tr_mark_scan.ts": 1,
-		"src/core/resolve/tr_marks.ts": 2,
+		"src/core/resolve/tr_marks.ts": 1,
 		"src/core/resolve/truncate_html.ts": 3,
 		"src/core/retention/prune.ts": 1,
 		"src/core/retention/registry.ts": 5,
@@ -580,7 +580,7 @@
 		"src/core/search/record_position.ts": 2,
 		"src/core/search/relation_targets.ts": 4,
 		"src/core/search/search_operators.ts": 4,
-		"src/core/search/search_related.ts": 6,
+		"src/core/search/search_related.ts": 5,
 		"src/core/search/search_statement.ts": 2,
 		"src/core/search/search_store.ts": 1,
 		"src/core/search/sql_assembler.ts": 6,
@@ -699,7 +699,7 @@
 		"src/core/tools/marc21.ts": 11,
 		"src/core/tools/module.ts": 3,
 		"src/core/tools/ontology_map.ts": 2,
-		"src/core/tools/paths.ts": 2,
+		"src/core/tools/paths.ts": 1,
 		"src/core/tools/rdf_graph.ts": 7,
 		"src/core/tools/rdf_xml.ts": 2,
 		"src/core/tools/reason_keys.ts": 2,
@@ -817,7 +817,7 @@
 		"src/diffusion/resolve/rdf_graph_ir.ts": 1,
 		"src/diffusion/resolve/record_ir.ts": 3,
 		"src/diffusion/resolve/resolver.ts": 27,
-		"src/diffusion/resolve/rewriters.ts": 2,
+		"src/diffusion/resolve/rewriters.ts": 1,
 		"src/diffusion/resolve/secret_value_refusal.ts": 1,
 		"src/diffusion/resolve/transform.ts": 1,
 		"src/diffusion/targets/mariadb/db.ts": 5,
@@ -907,7 +907,7 @@
 	},
 	"summary": {
 		"files": 902,
-		"total": 3854
+		"total": 3850
 	},
 	"fingerprints": {
 		"src/ai/agent/anthropic_provider.ts": [
@@ -4128,7 +4128,7 @@
 		],
 		"src/core/resolve/tm_filter.ts": ["exports:secretFreeSnapshotText"],
 		"src/core/resolve/tr_mark_scan.ts": ["types:MarkTail"],
-		"src/core/resolve/tr_marks.ts": ["exports:INDEX_SHAPE", "exports:charsInfo"],
+		"src/core/resolve/tr_marks.ts": ["exports:charsInfo"],
 		"src/core/resolve/truncate_html.ts": [
 			"exports:isVoidElementTag",
 			"exports:openingTagName",
@@ -4185,7 +4185,6 @@
 		"src/core/search/search_related.ts": [
 			"exports:breakdownUsesOwnerCarrier",
 			"exports:clearRelatedTablesCache",
-			"exports:countInverseReferenceLocators",
 			"exports:hubWindowLimit",
 			"exports:pageWindow",
 			"types:BoundRowSet"
@@ -4799,7 +4798,7 @@
 			"exports:DD64_YES_SECTION_ID",
 			"exports:TOOLS_AUTHORING_SECTION_TIPO"
 		],
-		"src/core/tools/paths.ts": ["exports:resolveToolRoot", "exports:safeRealpath"],
+		"src/core/tools/paths.ts": ["exports:resolveToolRoot"],
 		"src/core/tools/rdf_graph.ts": [
 			"exports:RDF_DEFAULT_XMLNS",
 			"exports:RDF_GRAPH_MAX_DEPTH",
@@ -5364,10 +5363,7 @@
 			"types:RunContext",
 			"types:SkippedRecord"
 		],
-		"src/diffusion/resolve/rewriters.ts": [
-			"exports:UnsupportedRewriterError",
-			"exports:nodeTermForLang"
-		],
+		"src/diffusion/resolve/rewriters.ts": ["exports:UnsupportedRewriterError"],
 		"src/diffusion/resolve/secret_value_refusal.ts": ["exports:isSecretValueModel"],
 		"src/diffusion/resolve/transform.ts": ["exports:runFieldTransform"],
 		"src/diffusion/targets/mariadb/db.ts": [

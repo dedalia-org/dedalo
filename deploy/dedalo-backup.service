@@ -20,7 +20,8 @@
 #      On a wizard-installed host those expanded to EMPTY STRINGS: a dump attempted
 #      as the wrong role against the wrong host, into a file named after nothing.
 #      The connection is now passed as the NAMES OF THE KEYS to read, and
-#      deploy/dedalo-db-backup.sh resolves each one the way the engine's readEnv
+#      deploy/dedalo-db-backup.sh reads INSTANCE_DIR/private/.env (--env-file) by the
+#      engine's own grammar and resolves each one the way the engine's readEnv
 #      does — TS-native name first, PHP alias second. It never guesses a value it
 #      cannot resolve; it refuses, loudly, naming the key.
 #
@@ -53,9 +54,8 @@
 #      "backup" on disk, which is what made the update panel say "ready".
 #
 # STORE 5 IS ITS OWN UNIT (2026-10-12), dedalo-backup-site-builder.service: it must
-# run as root, and a root (`+`) line HERE would run with this unit's
-# EnvironmentFile — a file DEDALO_USER writes (LD_PRELOAD, PATH) — and from scripts
-# in a tree DEDALO_USER owns. That unit's header gives the whole reason; nothing in
+# run as root, and a root (`+`) line HERE would run beside a set that reads a file
+# DEDALO_USER writes. That unit's header gives the whole reason; nothing in
 # this one runs as root.
 #
 # Enabled by dedalo-backup.timer. VERIFY RESTORES PERIODICALLY: reading a dump back
@@ -77,7 +77,9 @@ Wants=dedalo-backup-site-builder.service
 [Service]
 Type=oneshot
 User=DEDALO_USER
-EnvironmentFile=INSTANCE_DIR/private/.env
+# NO EnvironmentFile=: systemd reads that file by a grammar of its own (outside quotes it
+# drops a backslash), so a password was one for the engine and another for this unit. Each
+# store that needs a setting gets --env-file and reads it by the engine's grammar.
 # Where the per-run store statuses live. systemd creates it before the first step
 # and REMOVES it when the unit stops, so one run can never read another's leftovers.
 RuntimeDirectory=dedalo-backup
@@ -109,17 +111,18 @@ UMask=0077
 #    route would be a second, disagreeing answer to "which server holds the
 #    catalogue". Before 2026-10-09 the installer wrote DEDALO_SOCKET_CONN and
 #    nothing read it; it is now DB_SOCKET's fallback spelling.
-ExecStart=-@ROOT_BIN_DIR@/dedalo-backup-step.sh run matrix_db @ROOT_BIN_DIR@/dedalo-db-backup.sh --label timer --dir-key DEDALO_BACKUP_DIR --dir INSTANCE_DIR/private/backups/db --keep 14 --keep-monthly 12 --db-key DB_NAME --host-key DB_HOST --port-key DB_PORT --user-key DB_USER --password-key DB_PASSWORD --socket-key DB_SOCKET --pg-dump pg_dump --pg-restore pg_restore
+ExecStart=-@ROOT_BIN_DIR@/dedalo-backup-step.sh run matrix_db @ROOT_BIN_DIR@/dedalo-db-backup.sh --env-file INSTANCE_DIR/private/.env --label timer --dir-key DEDALO_BACKUP_DIR --dir INSTANCE_DIR/private/backups/db --keep 14 --keep-monthly 12 --db-key DB_NAME --host-key DB_HOST --port-key DB_PORT --user-key DB_USER --password-key DB_PASSWORD --socket-key DB_SOCKET --pg-dump pg_dump --pg-restore pg_restore
 # 2. RAG pgvector DB — UNCOMMENT when the semantic index is enabled. Its keys fall
 #    back to the main database's in the ENGINE, but not here on purpose: a backup
 #    that silently dumps the catalogue a second time because DEDALO_RAG_DB_NAME is
 #    unset would look like a RAG backup and be none.
-#ExecStart=-@ROOT_BIN_DIR@/dedalo-backup-step.sh run rag_db @ROOT_BIN_DIR@/dedalo-db-backup.sh --label rag --dir INSTANCE_DIR/private/backups/rag --keep 14 --keep-monthly 12 --db-key DEDALO_RAG_DB_NAME --host-key DEDALO_RAG_DB_HOSTNAME_CONN --port-key DEDALO_RAG_DB_PORT_CONN --user-key DEDALO_RAG_DB_USERNAME_CONN --password-key DEDALO_RAG_DB_PASSWORD_CONN --socket-key DEDALO_RAG_DB_SOCKET_CONN --pg-dump pg_dump --pg-restore pg_restore
+#ExecStart=-@ROOT_BIN_DIR@/dedalo-backup-step.sh run rag_db @ROOT_BIN_DIR@/dedalo-db-backup.sh --env-file INSTANCE_DIR/private/.env --label rag --dir INSTANCE_DIR/private/backups/rag --keep 14 --keep-monthly 12 --db-key DEDALO_RAG_DB_NAME --host-key DEDALO_RAG_DB_HOSTNAME_CONN --port-key DEDALO_RAG_DB_PORT_CONN --user-key DEDALO_RAG_DB_USERNAME_CONN --password-key DEDALO_RAG_DB_PASSWORD_CONN --socket-key DEDALO_RAG_DB_SOCKET_CONN --pg-dump pg_dump --pg-restore pg_restore
 # 3. Media originals — dated generations, hard-linked to the previous one, 14 kept.
 #    The source is read from MEDIA_PATH (or its PHP alias); an unset key is a loud
 #    refusal, never a guess, because the engine's own default is one of two paths
-#    and the wrong guess backs up an empty directory while reporting success.
-ExecStart=-@ROOT_BIN_DIR@/dedalo-backup-step.sh run media @ROOT_BIN_DIR@/dedalo-tree-backup.sh --label media --source-key MEDIA_PATH --dest INSTANCE_DIR/backups/media --keep 14
+#    and the wrong guess backs up an empty directory while reporting success. The
+#    temporary uploads (DEDALO_UPLOAD_TMP_SUBDIR) are left out.
+ExecStart=-@ROOT_BIN_DIR@/dedalo-backup-step.sh run media @ROOT_BIN_DIR@/dedalo-tree-backup.sh --env-file INSTANCE_DIR/private/.env --label media --source-key MEDIA_PATH --dest INSTANCE_DIR/backups/media --keep 14
 # 4. The private dir itself (secrets, sessions, state) — small, always, and
 #    generational too: the .env is the file every other restore step reads first, so
 #    yesterday's copy is worth exactly as much as the media's. The dumps under it

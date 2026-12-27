@@ -15,3 +15,13 @@
   read check as any other target, and is named by the column, not queued for publication.
 - **Reason:** an equivalence is mutual; its reader must not depend on which record stores it.
 - **Gate reconciliation:** no fixture edit. Gates: `test/unit/diffusion_ddo_hop_native.test.ts` (`related_*`, the refusals), `test/unit/diffusion_parsers.test.ts` (merge).
+
+## Addendum 2026-12-26 — `"main_language"` decides every value of a derived reference
+
+- **Terms and section labels too.** On a ddo with no child, `parser_locator::parents` and
+  `map_locator_to_section_label` published the derived references in the row's language.
+- **One language per component of one record:** the main one, else its value without language, else
+  the first project language that holds text. A title with no main language published every
+  translation joined (`Cap | Tête`), and one record's title was lost beside another's that had it.
+- Code: `src/diffusion/resolve/main_language.ts`. Gates: `test/unit/diffusion_ddo_hop_native.test.ts`
+  (`derived_*`; a derived record is not queued), `test/unit/diffusion_ddo_fns.test.ts`.

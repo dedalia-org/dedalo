@@ -38,7 +38,7 @@
 
 import { join } from 'node:path';
 import type { InstanceLayout, InstanceManifest } from '../layout';
-import { credentialSources, SECRET_KEY_PATTERN, SERVICE_TOKEN_KEY } from '../layout';
+import { credentialSources, ROOT_COPY, SECRET_KEY_PATTERN, SERVICE_TOKEN_KEY } from '../layout';
 import type { Artifact, Renderer } from './types';
 import { artifact } from './types';
 
@@ -293,16 +293,22 @@ function shellWord(text: string): string {
   return `'${text.replace(/'/g, `'\\''`)}'`;
 }
 
+/** Stands where the declaration cannot say where the engine's own checkout is. */
+const ENGINE_CHECKOUT = '<engine checkout>';
+
 /**
  * THE PAIRING COMMAND, on one line. Root only READS the credential and pipes it in; the engine's
  * own account appends, because it can rewrite its checkout and root must never run code out of it
- * (`scripts/site_builder_pair.ts` refuses root). The account's name is the one fact no declaration
- * states, so it is the one placeholder.
+ * (`scripts/site_builder_pair.ts` refuses root). No declaration states the account's name, so it is a
+ * placeholder; so is the engine's own checkout when `checkout_dir` is root's copy of this package,
+ * which holds neither that script nor the engine's settings.
  */
 function pairCommand(layout: InstanceLayout, tokenFile: string): string {
+  const { checkoutDir } = layout.daemon;
+  const checkout = checkoutDir === ROOT_COPY.checkoutDir ? ENGINE_CHECKOUT : shellWord(checkoutDir);
   return (
     `sudo cat ${shellWord(tokenFile)} | sudo -u <engine user> ${shellWord(layout.daemon.bun)} ` +
-    `run --cwd ${shellWord(layout.daemon.checkoutDir)} scripts/site_builder_pair.ts ` +
+    `run --cwd ${checkout} scripts/site_builder_pair.ts ` +
     `${shellWord(layout.engineFragment)} --token-stdin`
   );
 }
@@ -347,6 +353,9 @@ function fragmentBody(layout: InstanceLayout): string {
       '',
       `  ${pairCommand(layout, tokenFile)}`,
       '',
+      ...(layout.daemon.checkoutDir === ROOT_COPY.checkoutDir
+        ? [`${ENGINE_CHECKOUT} is the directory of the ENGINE's own code (its installation), not this copy.`, '']
+        : []),
       'The script appends the lines below, with the token’s real value, to',
       `  ${engineEnvFile}`,
       'That file is APPEND-ONLY and takes documented keys only. Appending is the operator’s',

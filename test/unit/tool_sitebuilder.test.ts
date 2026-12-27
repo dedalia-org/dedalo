@@ -904,6 +904,7 @@ describe('WIRE-MAP — every daemon reason → its own code', () => {
 		domain_taken: 'site_builder.domain_taken',
 		webspace_unavailable: 'site_builder.webspace_unavailable',
 		no_build: 'site_builder.no_build',
+		build_not_waiting: 'site_builder.build_not_waiting',
 		preview_changed: 'site_builder.preview_changed',
 		release_gone: 'site_builder.release_gone',
 		public_api_url_missing: 'site_builder.public_address_missing',
@@ -911,6 +912,7 @@ describe('WIRE-MAP — every daemon reason → its own code', () => {
 		max_sites: 'site_builder.site_limit',
 		disk_quota: 'site_builder.disk_quota',
 		max_concurrent_sessions: 'site_builder.capacity',
+		max_waiting_builds: 'site_builder.build_queue_full',
 		confinement_unavailable: 'site_builder.confinement_unavailable',
 		'confinement.site_busy': 'site_builder.busy',
 		'confinement.identity_missing': 'site_builder.confinement_unavailable',
@@ -924,6 +926,7 @@ describe('WIRE-MAP — every daemon reason → its own code', () => {
 	const RETRYABLE = new Set<string>([
 		...BUSY,
 		'max_concurrent_sessions',
+		'max_waiting_builds',
 		'confinement.site_busy',
 		'confinement.identity_quarantined',
 		'confinement.daemon_stopping',

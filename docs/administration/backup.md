@@ -82,11 +82,21 @@ cat /home/ded_<i>/backups/state/LAST_OK          # the stores of the last good r
 journalctl -u dedalo-backup@<i> -n 50
 ```
 
-**A value with a backslash in `../private/.env`** — a database password, for example —
-must stand in single quotes: `DB_PASSWORD='ab\cd'`. The nightly unit reads the same file
-through systemd, which drops a backslash outside quotes, so the backup would use another
-password than the engine. The installer writes such a value quoted; check a line written
-by hand, or by an installer older than this rule.
+**The backup reads `../private/.env` by the same rules as the engine.** Quotes, `#`, `$`
+and backslashes mean the same to both, so the password that logs the engine in is the one
+the backup uses. A line the engine refuses (a comment after a value, a quote that is not
+closed) stops the backup too, and the journal names the line and the key, never the value.
+Only the keys the backup needs are read: the file is never run, and its other lines never
+reach `pg_dump` or `rsync`.
+
+Two things stop the database and media backups although Dédalo itself runs: a NUL byte
+anywhere in the file, and a value the backup needs that is not UTF-8 text (a password saved
+in Latin-1, for example). The scripts cannot be sure to read what Dédalo reads, so they
+refuse instead of guessing. Save the file as UTF-8.
+
+Units written by an earlier release read the file through systemd, which drops a backslash
+outside quotes. Until you [re-render them](../install/multi_instance.md#re-rendering-the-units),
+keep a value with a backslash in single quotes: `DB_PASSWORD='ab\cd'`.
 
 **With `DB_SSLMODE=verify-ca` or `verify-full`**, the nightly `pg_dump` checks the certificate
 of the PostgreSQL server too, and it does not read the authorities the engine knows. Put the
@@ -394,6 +404,17 @@ Maintenance ([Media protection](configuration/media_protection.md#the-media_cont
 it writes the markers again from the publication databases. Until then published
 media stays closed to visitors.
 
+**Temporary uploads are not in the copy.** The nightly copy leaves out one more directory,
+the one where uploads are assembled and wait for their import
+([`DEDALO_UPLOAD_TMP_SUBDIR`](configuration/config.md#defining-the-upload-staging-directory),
+`upload/service_upload/tmp` by default). Any other directory is copied, whatever its name.
+After a restore Dédalo makes the directory again, and a file that was uploaded but never
+imported must be uploaded again. If the value is one Dédalo refuses (empty, outside the
+media directory, or inside a media type directory), or it is or holds another directory
+Dédalo uses (`import`, `upload`, `html_files`, `export/files`), the backup copies
+everything and says so in the journal. Every run names the directory it left out. Generations made before this rule keep what they hold until `--keep`
+removes them.
+
 A media type directory (`image`, `av`…) that is a symbolic link to another
 volume is copied as what it holds. `--keep-dirlinks` keeps such a link in the
 media directory you restore into; without it, the link is replaced by a
@@ -428,12 +449,13 @@ dated `rsync --link-dest` generations, or filesystem snapshots.
 You can use rsync with a cron or other backup solution to create a incremental script.
 
 ```shell
-rsync -avzui --human-readable --copy-dirlinks --exclude=/media/.publication --progress --log-file="../my_backup_scrip_log$(date +%Y%m%d%H%M%S).log" -e "ssh -p 33333" "../dedalo/media" my_user@my_backup_sever.dedalo.dev:/backup/my_host/daily
+rsync -avzui --human-readable --copy-dirlinks --exclude=/media/.publication --exclude=/media/upload/service_upload/tmp --progress --log-file="../my_backup_scrip_log$(date +%Y%m%d%H%M%S).log" -e "ssh -p 33333" "../dedalo/media" my_user@my_backup_sever.dedalo.dev:/backup/my_host/daily
 ```
 
 `--copy-dirlinks` copies what a linked media directory holds. Without it the
 backup keeps only the link. `--exclude=/media/.publication` leaves out the files
 that say what is public now: restoring old ones opens unpublished media again.
+The second `--exclude` leaves out the temporary uploads.
 
 !!! note "ssh access to backup host"
     If you want to run the script automatically, maybe you will need to create a ssh keys access to backup system to log it directly without password. You can set it following this [instructions](https://help.ubuntu.com/community/SSH/OpenSSH/Keys) or [this](https://www.digitalocean.com/community/tutorials/how-to-set-up-ssh-keys-on-rocky-linux-8).

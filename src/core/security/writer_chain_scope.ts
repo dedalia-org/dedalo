@@ -71,7 +71,12 @@
 
 import { isConsultationOnlySection } from '../concepts/section.ts';
 import type { ElementNode } from '../relations/element_registry.ts';
-import { getPermissionGrant, inheritSubdatumPermission, type Principal } from './permissions.ts';
+import {
+	getPermissionGrant,
+	inheritSubdatumPermission,
+	isIndependentOfMain,
+	type Principal,
+} from './permissions.ts';
 
 /** What a verified writer-component scope opens (one read, one principal). */
 export interface WriterChainScope {
@@ -121,16 +126,20 @@ const COLUMN_SLOTS = ['show', 'search', 'choose'] as const;
  * it reaches); a component of a consultation-only section
  * is capped at read (the read / save doors' cap — module header). A section
  * root contributes nothing (under a section caller a column is judged by its
- * own grant, STEP 11).
+ * own grant, STEP 11). A dataframe is inherited from its main's caller, never
+ * from its main (isIndependentOfMain — section/node_permissions.ts's rule).
  */
 async function chainedLevel(
 	principal: Principal,
 	links: readonly { tipo: string; section_tipo: string }[],
 ): Promise<number> {
 	let level: number | null = null;
+	let callerOfMain: number | null = null;
 	for (const link of links) {
 		const own = await ownWriteLevel(principal, link);
-		level = level === null ? own : inheritSubdatumPermission(own, level);
+		const caller: number | null = (await isIndependentOfMain(link.tipo)) ? callerOfMain : level;
+		callerOfMain = level;
+		level = caller === null ? own : inheritSubdatumPermission(own, caller);
 	}
 	return level ?? 0;
 }
@@ -400,3 +409,6 @@ function isPlainSearch(request: TargetSearchRequest): boolean {
 		request.source.action === 'search' && request.sqoMode !== 'tm' && request.sqoMode !== 'related'
 	);
 }
+
+/** For its gate only (frame_sibling_scope_native). */
+export const __test = { chainedLevel };

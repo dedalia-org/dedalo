@@ -17,6 +17,10 @@
  *      takes DEDALO_UPLOAD_SERVICE_MAX_CONCURRENT chunks at once, or parts of a
  *      large upload are refused with 503 (44ef2289f9; undone by SEC7-014/208,
  *      restored 2026-12-22).
+ *  (a3) map tiles have their OWN ceiling (owner 2026-12-26): one exact location
+ *      of the engine's tile path, 100r/s burst 400 nodelay in a zone no other
+ *      location counts in, and every other directive the API location's (nginx
+ *      inherits none of them between siblings).
  *  (b) RCY-197 — those locations stream the body to the engine
  *      (`proxy_request_buffering off`): buffered, nginx stores up to the body
  *      limit before the engine can refuse it on its headers.
@@ -37,6 +41,12 @@
  *      own line or the server's (nginx inherits only into a location that sets none): on
  *      the artifact route the client chose the address of the DOWNLOAD audit row.
  *
+ *  (g) VM check of RC1, D1 — a shared memory zone's NAME keeps its key and size for good:
+ *      nginx refuses a reload that changes the key and goes on with the whole old
+ *      configuration, while `nginx -t` passes. Every zone a site defines is the one
+ *      recorded under its name in engineering/nginx_shared_zones.json, and none is a
+ *      retired one. The hand-install page's templates are judged too.
+ *
  * The RCX-085 symlink policy keeps its own leg (install_host_render_tripwire,
  * over the same lister). What the real servers DO with a render is measured
  * by web_site_gate_drill (real nginx/Apache).
@@ -51,13 +61,19 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { catalogEntry } from '../../src/config/catalog/index.ts';
 import { ENGINE_RESPONSE_HEADERS } from '../../src/core/api/static_asset.ts';
+import { EDGE_ROUTES, edgeRouteMatches } from '../../src/core/edge/routes.ts';
 import { siteText } from '../../src/core/install/host/production/web.ts';
 import { renderStackNginx } from '../../src/core/install/host/stack/files.ts';
 import { NGINX_UPLOAD_LOCATION } from '../../src/core/install/host/web/body_limits.ts';
+import { instanceHttpNames } from '../../src/core/install/host/web/clash.ts';
+import { NGINX_RATE_ZONES, RETIRED_NGINX_ZONES } from '../../src/core/install/host/web/nginx.ts';
 import { enginePagePattern, PROXY_SITE_HEADERS } from '../../src/core/install/host/web/site.ts';
 import { nginxConfFiles } from '../helpers/deploy_artifact_corpus.ts';
 import { HOST_VARIANTS, productionPlanCtx, stackPlanCtx } from '../helpers/install_host_scratch.ts';
 import { PINNED_IDENTITY, pinInstallerIdentity } from '../helpers/installer_identity.ts';
+
+/** The engine's tile door (src/core/edge/routes.ts map_tile). */
+const MAP_TILE_LOCATION = '/dedalo/core/api/v1/map_tile';
 
 // The docker plan's image decisions follow the installer's release kind: a stable one.
 pinInstallerIdentity(PINNED_IDENTITY.stable);
@@ -159,6 +175,37 @@ function addressProblems(server: Directive, locations: Directive[]): string[] {
 		});
 }
 
+const limitOf = (location: Directive): string =>
+	own(location, 'limit_req')
+		.map((d) => d.args.join(' '))
+		.join(' + ');
+
+/** Everything a location says but its rate limit, order aside. */
+const besidesLimit = (location: Directive): string[] =>
+	(location.children ?? [])
+		.filter((d) => d.name !== 'limit_req')
+		.map((d) => [d.name, ...d.args].join(' '))
+		.sort();
+
+/** (a3) what is wrong with the tile door of a server that proxies the API by a regex. */
+function tileProblems(locations: Directive[], zones: Directive[]): string[] {
+	const api = locations.find((d) => d.args[0] === '~' && /api\/v1/.test(d.args[1] ?? ''));
+	if (api === undefined) return [];
+	const doors = locations.filter((d) => d.args.join(' ') === `= ${MAP_TILE_LOCATION}`);
+	const [door] = doors;
+	if (door === undefined || doors.length !== 1) return ['(a3) no single exact map tile location'];
+	const zone = /^zone=(\S+) burst=400 nodelay$/.exec(limitOf(door))?.[1];
+	const out: string[] = [];
+	if (zone === undefined) out.push(`(a3) the tile limit is '${limitOf(door)}'`);
+	if (!zones.some((d) => d.args[1]?.startsWith(`zone=${zone}:`) && d.args[2] === 'rate=100r/s'))
+		out.push('(a3) the tile zone does not admit 100r/s');
+	const sharers = locations.filter((d) => limitOf(d).includes(`zone=${zone} `));
+	if (sharers.length !== 1) out.push('(a3) another location counts in the tile zone');
+	if (!Bun.deepEquals(besidesLimit(door), besidesLimit(api)))
+		out.push('(a3) the tile location differs from the API one beyond its limit');
+	return out;
+}
+
 function problems(text: string, mediaDir = 'media'): string[] {
 	const tree = parse(text);
 	const out: string[] = [];
@@ -184,6 +231,7 @@ function problems(text: string, mediaDir = 'media'): string[] {
 	for (const server of walk(tree, 'server')) {
 		const locations = walk(server.children ?? [], 'location');
 		out.push(...addressProblems(server, locations));
+		out.push(...tileProblems(locations, walk(tree, 'limit_req_zone')));
 		// (a) + (b): the engine's API doors
 		for (const location of locations) {
 			const proxied = own(location, 'proxy_pass').length > 0;
@@ -311,6 +359,142 @@ function corpus(): [string, string][] {
 	return sites;
 }
 
+// ── (g) the shared memory zones ─────────────────────────────────────────────
+
+interface SharedZone {
+	directive: string;
+	name: string;
+	key: string;
+	size: string;
+}
+
+interface RecordedZone extends SharedZone {
+	since: string;
+	retired?: string;
+}
+
+const RECORDED: readonly RecordedZone[] = JSON.parse(
+	readFileSync(join(import.meta.dir, '../../engineering/nginx_shared_zones.json'), 'utf8'),
+).zones;
+
+/** The value of a `<prefix><name>:<size>` argument, split. */
+function namedSize(args: readonly string[], prefix: string): [string, string] {
+	const [name = '', size = ''] = (args.find((arg) => arg.startsWith(prefix)) ?? '')
+		.slice(prefix.length)
+		.split(':');
+	return [name, size];
+}
+
+/** One directive as the shared zone it defines, or null. */
+function sharedZone(d: Directive): SharedZone | null {
+	const zone = ([name, size]: [string, string], key: string): SharedZone => ({
+		directive: d.name,
+		name,
+		key,
+		size,
+	});
+	if (/^limit_(req|conn)_zone$/.test(d.name))
+		return zone(namedSize(d.args, 'zone='), d.args[0] ?? '');
+	if (d.name.endsWith('_cache_path')) return zone(namedSize(d.args, 'keys_zone='), '');
+	if (d.name === 'ssl_session_cache' && d.args.some((arg) => arg.startsWith('shared:')))
+		return zone(namedSize(d.args, 'shared:'), '');
+	// an upstream's `zone <name> <size>`
+	if (d.name === 'zone') return zone([d.args[0] ?? '', d.args[1] ?? ''], '');
+	return null;
+}
+
+/** Every shared zone of a site, whatever the block. */
+function sharedZones(list: readonly Directive[]): SharedZone[] {
+	return list.flatMap((d) => {
+		const zone = sharedZone(d);
+		return [...(zone === null ? [] : [zone]), ...sharedZones(d.children ?? [])];
+	});
+}
+
+/** The names of a recorded entry (`<i>`: an instance's part, or nothing). */
+function familyOf(entry: RecordedZone): RegExp {
+	const [before = '', after] = entry.name.split('<i>');
+	return after === undefined
+		? new RegExp(`^${before}$`)
+		: new RegExp(`^${before}(_(@@INSTANCE@@|[a-z0-9_]+))?${after}$`);
+}
+
+/** (g) what is wrong with a site's shared zones, against the record. */
+function zoneRecordProblems(text: string): string[] {
+	return sharedZones(parse(text)).flatMap((zone) => {
+		const recorded = RECORDED.find((entry) => familyOf(entry).test(zone.name));
+		if (recorded === undefined)
+			return [`(g) shared zone ${zone.name} is not in engineering/nginx_shared_zones.json`];
+		if (recorded.retired !== undefined)
+			return [`(g) zone ${zone.name} is retired: running hosts hold it under another key`];
+		const same = [zone.directive, zone.key, zone.size].join(' ');
+		const want = [recorded.directive, recorded.key, recorded.size].join(' ');
+		return same === want ? [] : [`(g) zone ${zone.name} is '${same}', shipped as '${want}'`];
+	});
+}
+
+/** The hand-install page's nginx templates (the renderer's bytes, unfilled). */
+function handInstallSites(): [string, string][] {
+	const page = readFileSync(join(import.meta.dir, '../../docs/install/manual_install.md'), 'utf8');
+	return [...page.matchAll(/<<'EOF'[^\n]*\n([\s\S]*?)\nEOF\n/g)]
+		.map((match) => match[1] as string)
+		.filter((block) => block.includes('limit_req_zone '))
+		.map((block, index) => [`manual_install.md site ${index + 1}`, block]);
+}
+
+describe('(g) a shipped shared memory zone keeps its key and size (nginx refuses the reload otherwise)', () => {
+	const judged = [...corpus(), ...handInstallSites()];
+
+	test('every zone of every site is the recorded one, and none is retired', () => {
+		expect(handInstallSites().length).toBeGreaterThanOrEqual(2);
+		expect(judged.flatMap(([, text]) => sharedZones(parse(text))).length).toBeGreaterThan(20);
+		for (const [name, text] of judged) expect(zoneRecordProblems(text), name).toEqual([]);
+	});
+
+	test('the names of the clash scan are the record: rendered and retired', () => {
+		const recorded = (retired: boolean) =>
+			RECORDED.filter((e) => e.name.includes('<i>') && (e.retired !== undefined) === retired)
+				.map((e) => e.name.replace('dedalo<i>_', ''))
+				.sort();
+		expect([...NGINX_RATE_ZONES].map(String).sort()).toEqual(recorded(false));
+		expect([...RETIRED_NGINX_ZONES].map(String).sort()).toEqual(recorded(true));
+		expect(instanceHttpNames('museo').sort()).toEqual([
+			'dedalo_museo',
+			'dedalo_museo_api',
+			'dedalo_museo_api_ip',
+			'dedalo_museo_tiles',
+			'dedalo_museo_upload',
+			'dedalo_museo_upload_ip',
+		]);
+	});
+
+	test('red: a released name with another key, size or directive, a retired name, an unrecorded zone', () => {
+		const site = (zones: string) => `${zones}\nserver { listen 80; }`;
+		const ip = 'limit_req_zone $binary_remote_addr zone=dedalo_museo';
+		// beta.10's own zones, and what RC1 first made of them
+		for (const zones of [
+			'limit_req_zone $dedalo_museo_api_key zone=dedalo_museo_api:10m rate=20r/s;',
+			`${ip}_api:10m rate=20r/s;`,
+			`${ip}_upload:10m rate=100r/s;`,
+		])
+			expect(zoneRecordProblems(site(zones)).join()).toContain('is retired');
+		for (const zones of [
+			'limit_req_zone $dedalo_key zone=dedalo_museo_api_ip:10m rate=20r/s;',
+			`${ip}_tiles:20m rate=100r/s;`,
+			'limit_conn_zone $binary_remote_addr zone=dedalo_museo_tiles:10m;',
+			'ssl_session_cache shared:SSL:20m;',
+		])
+			expect(zoneRecordProblems(site(zones)).join()).toContain('shipped as');
+		for (const zones of [
+			'proxy_cache_path /x keys_zone=tiles:10m;',
+			'upstream x { zone x 64k; server unix:/x; }',
+		])
+			expect(zoneRecordProblems(site(zones)).join()).toContain('is not in engineering/');
+		// the rate is free to change
+		expect(zoneRecordProblems(site(`${ip}_api_ip:10m rate=5r/s;`))).toEqual([]);
+	});
+});
+
 describe('every nginx site the project ships or renders keeps the one policy (RCY-057/188/197/427)', () => {
 	const sites = corpus();
 
@@ -325,7 +509,7 @@ describe('every nginx site the project ships or renders keeps the one policy (RC
 			const tree = parse(text);
 			expect(walk(tree, 'server').length, name).toBeGreaterThan(0);
 			if (!name.endsWith('stage 1')) {
-				expect(walk(tree, 'limit_req').length, name).toBeGreaterThanOrEqual(2);
+				expect(walk(tree, 'limit_req').length, name).toBeGreaterThanOrEqual(3);
 				expect(walk(tree, 'location').length, name).toBeGreaterThan(5);
 			}
 		}
@@ -372,24 +556,26 @@ describe('every nginx site the project ships or renders keeps the one policy (RC
 		test('(a) a Content-Range-keyed zone (the pre-fix shape)', () => {
 			const text = broken(
 				deploy,
-				'limit_req_zone $binary_remote_addr zone=dedalo_api:',
-				'map $http_content_range $dedalo_api_key { "" $binary_remote_addr; default ""; }\nlimit_req_zone $dedalo_api_key zone=dedalo_api:',
+				'limit_req_zone $binary_remote_addr zone=dedalo_api_ip:',
+				'map $http_content_range $dedalo_api_key { "" $binary_remote_addr; default ""; }\nlimit_req_zone $dedalo_api_key zone=dedalo_api_ip:',
 			);
 			expect(problems(text).join('\n')).toContain(
-				'(a) zone dedalo_api is keyed by $dedalo_api_key',
+				'(a) zone dedalo_api_ip is keyed by $dedalo_api_key',
 			);
 		});
 
 		test('(a) an API location with no limit / a constant key', () => {
 			expect(
-				problems(broken(production, /\t\tlimit_req zone=\S+_api burst=40 nodelay;\n/, '')).join(),
+				problems(
+					broken(production, /\t\tlimit_req zone=\S+_api_ip burst=40 nodelay;\n/, ''),
+				).join(),
 			).toContain('(a) location ~ ^/(api/v1/|dedalo/core/api/) is limited by no zone');
 			expect(
 				problems(
 					broken(
 						deploy,
-						'limit_req_zone $binary_remote_addr zone=dedalo_upload',
-						'limit_req_zone $server_name zone=dedalo_upload',
+						'limit_req_zone $binary_remote_addr zone=dedalo_upload_ip',
+						'limit_req_zone $server_name zone=dedalo_upload_ip',
 					),
 				).join(),
 			).toContain('(a) location ^~ /__dedalo_upload/ is limited by no zone');
@@ -397,14 +583,42 @@ describe('every nginx site the project ships or renders keeps the one policy (RC
 
 		test('(a2) the upload door in the API zone, or with a small burst (SEC7-014/208 shape)', () => {
 			expect(UPLOAD_CHUNKS_AT_ONCE).toBeGreaterThan(40);
-			const door = 'limit_req zone=dedalo_upload burst=100 nodelay;';
+			const door = 'limit_req zone=dedalo_upload_ip burst=100 nodelay;';
 			for (const shape of [
-				`limit_req zone=dedalo_api burst=40 nodelay; ${door}`,
-				'limit_req zone=dedalo_upload burst=20 nodelay;',
+				`limit_req zone=dedalo_api_ip burst=40 nodelay; ${door}`,
+				'limit_req zone=dedalo_upload_ip burst=20 nodelay;',
 			])
 				expect(problems(broken(deploy, door, shape)).join()).toContain(
 					"(a2) location ^~ /__dedalo_upload/ refuses the client's own burst",
 				);
+		});
+
+		test('(a3) tiles: no door, the API zone, a small burst, a lost header, a shared zone', () => {
+			// the path is the engine's own door, matched exactly: the one with a slash is not it
+			const door = EDGE_ROUTES.find((route) => route.id === 'map_tile');
+			if (door === undefined) throw new Error('no map_tile door');
+			expect(edgeRouteMatches(door, 'GET', MAP_TILE_LOCATION)).toBe(true);
+			expect(edgeRouteMatches(door, 'GET', `${MAP_TILE_LOCATION}/`)).toBe(false);
+			const limit = 'limit_req zone=dedalo_tiles burst=400 nodelay;';
+			const at = deploy.indexOf(`location = ${MAP_TILE_LOCATION}`);
+			const inDoor = (from: string, to: string): string =>
+				deploy.slice(0, at) + broken(deploy.slice(at), from, to);
+			for (const [text, said] of [
+				[inDoor(MAP_TILE_LOCATION, `${MAP_TILE_LOCATION}/`), 'no single exact'],
+				[inDoor(limit, 'limit_req zone=dedalo_api_ip burst=40 nodelay;'), 'the tile limit is'],
+				[inDoor(limit, 'limit_req zone=dedalo_tiles burst=400;'), 'the tile limit is'],
+				[inDoor(limit, 'limit_req zone=dedalo_api_ip burst=400 nodelay;'), 'does not admit 100r/s'],
+				[
+					broken(
+						deploy,
+						'limit_req zone=dedalo_upload_ip burst=100',
+						'limit_req zone=dedalo_tiles burst=100',
+					),
+					'another location counts',
+				],
+				[inDoor('proxy_read_timeout 300s;', ''), 'differs from the API one'],
+			] as const)
+				expect(problems(text).join('\n')).toContain(said);
 		});
 
 		test('(b) a buffered API body', () => {

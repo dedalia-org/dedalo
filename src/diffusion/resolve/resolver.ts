@@ -175,6 +175,7 @@ import {
 	PHP_NUMBER_TYPES_OPTION,
 	publicPublicationValue,
 } from './default_value.ts';
+import { deleteEncodedMarks, withholdMarkAddresses } from './encoded_marks.ts';
 import {
 	type ExternalPublicationDegradation,
 	type ExternalPublicationEnv,
@@ -192,6 +193,7 @@ import {
 } from './frontier_ledger.ts';
 import { type InfoPublicationEnv, infoPublicationAtoms } from './info_value.ts';
 import { LocatorRunMemo } from './locator_memo.ts';
+import { inMainLanguage, labelsInMainLanguage } from './main_language.ts';
 import { MISCONFIGURED_FIELD_SUFFIX, MisconfiguredFieldError } from './misconfigured_field.ts';
 import { periodWordsOf } from './period_words.ts';
 import { phpStripTags } from './php_strip_tags.ts';
@@ -957,6 +959,15 @@ async function termPartsOf(ctx: RunContext, target: TermTarget): Promise<TermPar
 	return parts;
 }
 
+/** A stored term value as text: component_number stores a number, every other text family a string. */
+function storedTermText(value: unknown): string | null {
+	if (typeof value === 'number') return String(value);
+	return typeof value === 'string' ? value : null;
+}
+
+/** One stored item of a term component. */
+type TermComponentItem = StoredLocator & { lang?: string | null; value?: unknown };
+
 /** One term component: its stored texts, the records it links, or its flat rendering. */
 async function termPartOf(
 	ctx: RunContext,
@@ -965,37 +976,55 @@ async function termPartOf(
 	tipo: string,
 	model: string,
 ): Promise<TermPart> {
-	const items = (readComponentItems(record, tipo, model) ?? []) as (StoredLocator & {
-		lang?: string | null;
-		value?: unknown;
-	})[];
-	if (storesRelationLocators(model)) {
-		const targets: TermTarget[] = [];
-		for (const item of items) {
-			if (typeof item?.section_tipo !== 'string' || item.section_id == null) continue;
-			targets.push({ sectionTipo: item.section_tipo, sectionId: item.section_id });
-		}
-		return { kind: 'targets', targets };
+	const items = (readComponentItems(record, tipo, model) ?? []) as TermComponentItem[];
+	if (storesRelationLocators(model)) return linkedTermPart(items);
+	if (getFlatValueFamily(model) === 'string') return textTermPart(ctx, items);
+	return renderedTermPart(ctx, target, tipo);
+}
+
+function linkedTermPart(items: readonly TermComponentItem[]): TermPart {
+	const targets: TermTarget[] = [];
+	for (const item of items) {
+		if (typeof item?.section_tipo !== 'string' || item.section_id == null) continue;
+		targets.push({ sectionTipo: item.section_tipo, sectionId: item.section_id });
 	}
-	if (getFlatValueFamily(model) === 'string') {
-		return {
-			kind: 'text',
-			items: items.flatMap((item) =>
-				typeof item?.value === 'string'
-					? [{ lang: item.lang ?? 'lg-nolan', value: item.value }]
-					: [],
-			),
-		};
+	return { kind: 'targets', targets };
+}
+
+/** A term may be a text area: the address of its tag marks is judged as in any public text. */
+async function textTermPart(
+	ctx: RunContext,
+	stored: readonly TermComponentItem[],
+): Promise<TermPart> {
+	const allowed = textLinkVerdictOf(ctx);
+	const items: { lang: string; value: string }[] = [];
+	for (const item of stored) {
+		const text = storedTermText(item?.value);
+		if (text === null) continue;
+		items.push({
+			lang: item.lang ?? 'lg-nolan',
+			value: await withholdMarkAddresses(text, allowed),
+		});
 	}
+	return { kind: 'text', items };
+}
+
+/** A component of another family, rendered per language by the core flat reader. */
+async function renderedTermPart(
+	ctx: RunContext,
+	target: TermTarget,
+	tipo: string,
+): Promise<TermPart> {
 	const byLang: Record<string, string> = {};
 	for (const lang of ctx.parserCtx.langs) {
-		byLang[lang] = await getDdoValueByLocator(
+		const text = await getDdoValueByLocator(
 			{ section_tipo: target.sectionTipo, section_id: target.sectionId },
 			[tipo],
 			undefined,
 			lang,
 			{ frontier: runCellFrontier(ctx) },
 		);
+		byLang[lang] = await withholdMarkAddresses(text, textLinkVerdictOf(ctx));
 	}
 	return { kind: 'rendered', byLang };
 }
@@ -1549,7 +1578,7 @@ export async function resolveComponentFnAtoms(
 			}[];
 			return stored.flatMap((item): MetaValueIR[] => {
 				if (typeof item?.value !== 'string') return [];
-				const value = phpStripTags(deleteMarks(item.value));
+				const value = phpStripTags(deleteEncodedMarks(deleteMarks(item.value)));
 				if (value === '') return [];
 				const lang = !item.lang || item.lang === 'lg-nolan' ? null : item.lang;
 				return [{ kind: 'scalar', value, lang, meta }];
@@ -1955,26 +1984,13 @@ async function iconographyAtoms(
 
 	const sceneTerms = await termsOfScenes(ctx, { scenes, admitted, loaded }, hop, options, reached);
 
-	// A term's LABEL may itself cross into other records (a section_map term
-	// naming a relation): the run's frontier rides into that read, so a record
-	// the principal may not read lends the label nothing (round-2 S2).
-	const termOpts = { frontier: runCellFrontier(ctx) };
-
 	const atoms: MetaValueIR[] = [];
 	for (const lang of ctx.parserCtx.langs) {
 		const sceneTermValues: (string | null)[][] = [];
 		for (const terms of sceneTerms) {
 			const termValues: (string | null)[] = [];
 			for (const term of terms) {
-				termValues.push(
-					await getTermByLocator(
-						{ section_tipo: term.section_tipo, section_id: term.section_id },
-						lang,
-						true,
-						'thesaurus',
-						termOpts,
-					),
-				);
+				termValues.push(await publicTermLabel(ctx, term, lang));
 			}
 			sceneTermValues.push(termValues);
 		}
@@ -1989,6 +2005,26 @@ async function iconographyAtoms(
 		}
 	}
 	return atoms;
+}
+
+/**
+ * A term's label as text for the public tier. It may itself cross into other records (a
+ * section_map term naming a relation): the run's frontier rides into that read, so a record
+ * the principal may not read lends the label nothing (round-2 S2).
+ */
+async function publicTermLabel(
+	ctx: RunContext,
+	term: StoredLocator,
+	lang: string,
+): Promise<string | null> {
+	const label = await getTermByLocator(
+		{ section_tipo: term.section_tipo, section_id: term.section_id },
+		lang,
+		true,
+		'thesaurus',
+		{ frontier: runCellFrontier(ctx) },
+	);
+	return label === null ? null : withholdMarkAddresses(label, textLinkVerdictOf(ctx));
 }
 
 /**
@@ -2915,8 +2951,8 @@ function scopeAdmits(scope: string, sectionTipo: string): boolean {
  * value, `from_component_tipo` = the hop. On a nested hop whose chain ends in a
  * value component it names no record: those values name none either, and the FIRST
  * hop stamps its locator on both, so a grouping parser keeps the placeholder in its
- * slot (WC-2026-12-23-diffusion-nested-empty-value-order). Otherwise it names the
- * locator it stands in for.
+ * slot (WC-2026-12-23-diffusion-nested-empty-value-order). Otherwise — a `level: "record"`
+ * hop included, whose values name their own target — it names the locator it stands in for.
  */
 function emptyValuePlaceholder(
 	prepared: PreparedField,
@@ -2926,6 +2962,7 @@ function emptyValuePlaceholder(
 ): MetaValueIR {
 	const ownIdentity =
 		prepared.field.sourceChain[0] === hop ||
+		hop.level === 'record' ||
 		!endsInValueComponent(prepared.childrenByParent, hop.tipo, sectionTipo);
 	return {
 		kind: 'chain',
@@ -2983,21 +3020,6 @@ function readThrough(atoms: MetaValueIR[], link: ReadLink): MetaValueIR[] {
 		...atom,
 		meta: { ...atom.meta, readPath: [link, ...(atom.meta?.readPath ?? [])] },
 	}));
-}
-
-/**
- * The atoms of one record as language-neutral text of the main language: per source
- * component its main-language atoms, or all of them when it has none.
- */
-function inMainLanguage(atoms: MetaValueIR[], mainLang: string | null): MetaValueIR[] {
-	const translated = new Set(
-		atoms.filter((atom) => atom.lang === mainLang).map((atom) => atom.meta?.tipo),
-	);
-	return atoms.flatMap((atom) => {
-		if (atom.lang === null) return [atom];
-		if (translated.has(atom.meta?.tipo) && atom.lang !== mainLang) return [];
-		return [{ ...atom, lang: null } as MetaValueIR];
-	});
 }
 
 type RelationHop = Extract<ResolveStep, { kind: 'relation-hop' }>;
@@ -3081,19 +3103,27 @@ async function resolveHop(
 	};
 
 	const groups: MetaValueIR[][] = [];
-	const labelLinks: ResolvedLink[] = [];
+	const labels: MetaValueIR[] = [];
 	for (const [position, locator] of locators.entries()) {
 		const { atoms, labelLink } = await resolveHopLocator(run, locator, position);
 		groups.push(atoms);
-		if (labelLink !== undefined) labelLinks.push(labelLink);
+		if (labelLink !== undefined) labels.push(...(await linkLabelAtoms(run, locator, labelLink)));
 	}
-	// Before the section-label atoms below, which belong to no source group.
+	// The section labels belong to no source group.
 	stampChainGroups(run, groups);
-	const atoms = groups.flat();
-	if (labelLinks.length > 0) {
-		atoms.push(...(await sectionLabelAtoms(ctx, labelLinks, hop.tipo, hop.ddoId)));
-	}
-	return atoms;
+	return [...groups.flat(), ...labels];
+}
+
+/** The section label one locator publishes, a derived one in the main language when the ddo says so. */
+async function linkLabelAtoms(
+	run: HopRun,
+	locator: StoredLocator,
+	link: ResolvedLink,
+): Promise<MetaValueIR[]> {
+	const { ctx, hop } = run;
+	const labels = await sectionLabelAtoms(ctx, [link], hop.tipo, hop.ddoId);
+	if (!publishesMainLanguage(run, locator)) return labels;
+	return labelsInMainLanguage(labels, ctx.parserCtx.mainLang, ctx.parserCtx.langs);
 }
 
 /**
@@ -3318,11 +3348,16 @@ async function childValueAtoms(run: HopRun, target: HopTarget): Promise<MetaValu
 	// ddo empty_value (T2-DIF-2): this parent locator's children resolved
 	// nothing — ONE placeholder keeps the per-item alignment.
 	if (atoms.length === 0) return emptyValueAtoms(run, target);
-	if (hop.calculatedReferences === 'main_language' && run.calculated.has(target.locator)) {
-		atoms = inMainLanguage(atoms, run.ctx.parserCtx.mainLang);
+	if (publishesMainLanguage(run, target.locator)) {
+		atoms = inMainLanguage(atoms, run.ctx.parserCtx.mainLang, run.ctx.parserCtx.langs);
 	}
 	if (isFirstDdo || hop.level === 'record') atoms = withSectionIdentity(atoms, target);
 	return readThrough(withLeafRecord(atoms, target.key, isFirstDdo), target.readLink);
+}
+
+/** Is this a derived reference of a ddo that publishes those in the main language? */
+function publishesMainLanguage(run: HopRun, locator: StoredLocator): boolean {
+	return run.hop.calculatedReferences === 'main_language' && run.calculated.has(locator);
 }
 
 /** The child ddos walked on the target's record. */
@@ -3381,7 +3416,8 @@ async function locatorValue(run: HopRun, target: HopTarget): Promise<HopYield> {
 		lang: null,
 		meta: { sourceId: hop.ddoId, tipo: hop.tipo, sectionId, sectionTipo, readPath: [readLink] },
 	};
-	return { atoms: [atom] };
+	if (!publishesMainLanguage(run, target.locator)) return { atoms: [atom] };
+	return { atoms: inMainLanguage([atom], ctx.parserCtx.mainLang, ctx.parserCtx.langs) };
 }
 
 const isStoredText = (value: unknown): boolean => typeof value === 'string';
@@ -3512,6 +3548,19 @@ function plainMergedText(values: readonly string[], separator: string): string {
 	return phpStripTags(text);
 }
 
+/** What one source column lends a language; `ownOnly` = `untranslated: "empty"`, nothing borrowed. */
+function sourceValueForLang(
+	langValues: ColumnLangValues,
+	lang: string | null,
+	mainLang: string | null,
+	ownOnly: boolean,
+): string | null | undefined {
+	const own = (lang !== null ? langValues.get(lang) : undefined) ?? langValues.get(NOLAN_KEY);
+	if (ownOnly) return own;
+	const main = mainLang !== null ? langValues.get(mainLang) : undefined;
+	return own ?? main ?? langValues.values().next().value;
+}
+
 /**
  * merge_columns is computed PER PUBLISHED LANGUAGE, not once.
  *
@@ -3547,23 +3596,19 @@ function mergeColumnsValues(
 	const separator = options.fields_separator !== undefined ? String(options.fields_separator) : ' ';
 
 	const plainText = options.plain_text === true;
+	const sourceOf = (fieldId: string): string => replaced[fieldId] ?? fieldId;
+	// An empty language is then recorded, or the projection would fill it from the main one.
+	const keepsEmpty = columns.some((fieldId) => untranslatedEmpty.has(sourceOf(fieldId)));
 
 	const mergeForLang = (lang: string | null): string | null => {
 		const merged: string[] = [];
 		// COLUMN ORDER is the declared one, not the resolution order the map happens
 		// to carry: search_data's twelve sources concatenate in a fixed sequence.
 		for (const fieldId of columns) {
-			const langValues = fieldLangValues.get(replaced[fieldId] ?? fieldId);
+			const source = sourceOf(fieldId);
+			const langValues = fieldLangValues.get(source);
 			if (langValues === undefined) continue;
-			const first = (): string | null | undefined => {
-				for (const [, value] of langValues) return value;
-				return undefined;
-			};
-			const own = (lang !== null ? langValues.get(lang) : undefined) ?? langValues.get(NOLAN_KEY);
-			// A column that publishes nothing for an untranslated row lends it nothing either.
-			const value = untranslatedEmpty.has(fieldId)
-				? (own ?? null)
-				: (own ?? (mainLang !== null ? langValues.get(mainLang) : undefined) ?? first() ?? null);
+			const value = sourceValueForLang(langValues, lang, mainLang, untranslatedEmpty.has(source));
 			if (value === null || value === undefined || value === '') continue;
 			if (plainText && value === '0') continue; // PHP empty()
 			merged.push(String(value));
@@ -3574,7 +3619,7 @@ function mergeColumnsValues(
 
 	for (const lang of langs) {
 		const value = mergeForLang(lang);
-		if (value !== null) out.set(lang, value);
+		if (value !== null || keepsEmpty) out.set(lang, value);
 	}
 	// nolan backstop for any language outside the plan's list.
 	const nolan = mergeForLang(null);

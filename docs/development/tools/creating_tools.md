@@ -287,6 +287,8 @@ DEDALO_ADDITIONAL_TOOLS=[{"path":"/srv/custom_tools","url":"/custom_tools"}]
 - `path`: absolute directory containing `tool_*` folders
 - `url`: same-origin web URL serving that directory — the browser loads tool JS/CSS from it; cross-origin URLs are refused at config load
 
+A `tool_*` folder that is a **link to a place outside its root** is refused: it is not loaded, registered or served, and the server log names it. Declare the folder that holds the tool as an additional root instead.
+
 The in-repo `tools/` root always wins on name collisions (reported via `getToolLoadCollisions()`, never silently overridden). Tools in additional roots still require registration and profile authorization, exactly like in-repo tools.
 
 To help you start, Dédalo ships a template/sample tool — [`tool_dev_template`](reference/tool_dev_template.md) — showing the basic functionality.

@@ -19,3 +19,9 @@
   `empty_value`.
 - **Gate reconciliation:** no fixture edit. Gates: `test/unit/diffusion_parsers.test.ts` (merge),
   `test/unit/diffusion_ddo_hop_native.test.ts` (`hoards_merged`).
+- **Addendum 2026-12-26:** a `split_values` that is not a non-empty text, or a `values_separator`
+  that is not a text, refuses the compile (`src/diffusion/parsers/option_rules.ts`): it published the
+  default shape, or a wrong separator, with no message. With `mark_untranslated`, each element is
+  marked on its own after the split: `["<mark>Arse</mark>","<mark>Saguntum</mark>"]`, never
+  `["<mark>Arse","Saguntum</mark>"]`; a `string` / `flat` column keeps one mark. Gates:
+  `test/unit/diffusion_option_refusals_native.test.ts`, `test/unit/diffusion_parsers.test.ts`.

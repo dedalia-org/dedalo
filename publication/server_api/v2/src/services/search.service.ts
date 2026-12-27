@@ -22,11 +22,13 @@ import { avSchema } from '../config';
 import { COLUMNS, MAX_REQUEST_SCAN_CHARS, MAX_RESOLVE_ROWS, MAX_SCAN_LENGTH } from '../constants';
 import { decodeRows } from '../db/column-formats';
 import { dbExecute } from '../db/pool';
-import { pageOrder, validateColumnName } from '../db/query-builder';
+import { hiddenCells, pageOrder, validateColumnName } from '../db/query-builder';
 import { AvNotConfiguredError, FulltextNotConfiguredError, NotFoundError, ValidationError } from '../errors';
+import { askedOf, keyedColumns } from '../restricted/guard';
+import { type Condition, wordSearch } from '../restricted/word-search';
 import { chargeAddedBytes, scanBudgetSpent } from '../security/request-budget';
 import type { RawFragment } from '../utils/fragments';
-import { extractFragments, extractPreviewFragments, fragmentsByWord, pagesAtPositions, splitTerms } from '../utils/fragments';
+import { extractFragments, extractPreviewFragments, fragmentsByWord, pagesAtPositions, previewTerms, splitTerms } from '../utils/fragments';
 import { buildOrder } from '../utils/query-params';
 import { buildTimeline, fragmentWindow, mediaWindowUrl, posterframeUrl, subtitlesWindowUrl } from '../utils/timecode';
 import type { ResolveNotice, ScanTruncatedNotice } from './resolve.service';
@@ -144,8 +146,6 @@ export async function fulltextSearch(
   await assertTableExists(db, table);
   const column = await resolveTextColumn(db, table, options.column, true);
 
-  const escapedCol = `\`${column}\``;
-
   // Same rule as the record list: a lang on a table without the column is a 400, never ignored.
   const { lang } = options;
   if (lang && !(await tableHasColumn(db, table, COLUMNS.LANG))) {
@@ -153,6 +153,7 @@ export async function fulltextSearch(
   }
   const langClause = lang ? ` AND \`${COLUMNS.LANG}\` = ?` : '';
   const langParams = lang ? [lang] : [];
+  const { matched, score } = await searchOf(db, table, column, q);
 
   // limit=0 is the count-only request (the `count_records` MCP tool takes this path):
   // skip the search entirely and fall through to the COUNT below.
@@ -169,14 +170,15 @@ export async function fulltextSearch(
       // Many hits share one score: the record key makes the page order total (pageOrder).
       const tieBreak = buildOrder(pageOrder([], tableColumns), table);
       const sql = `
-      SELECT ${quotedColumns(columns, undefined, temporal)}, MATCH(${escapedCol}) AGAINST(? IN BOOLEAN MODE) AS \`${RELEVANCE}\`
+      SELECT ${quotedColumns(columns, undefined, temporal)}, ${score.sql} AS \`${RELEVANCE}\`
       FROM \`${table}\`
-      WHERE MATCH(${escapedCol}) AGAINST(? IN BOOLEAN MODE)${langClause}
+      WHERE ${matched.sql}${langClause}
       ORDER BY \`${RELEVANCE}\` DESC${tieBreak === '' ? '' : `, ${tieBreak}`}
       LIMIT ? OFFSET ?
     `;
-      return dbExecute<DbRow[]>(db, sql, [q, q, ...langParams, limit, offset], {
+      return dbExecute<DbRow[]>(db, sql, [...score.params, ...matched.params, ...langParams, limit, offset], {
         columns: [...columns, RELEVANCE],
+        table,
       });
     }).catch(error => mapFulltextError(error, column));
 
@@ -213,14 +215,41 @@ export async function fulltextSearch(
     const countSql = `
       SELECT COUNT(*) as total
       FROM \`${table}\`
-      WHERE MATCH(${escapedCol}) AGAINST(? IN BOOLEAN MODE)${langClause}
+      WHERE ${matched.sql}${langClause}
     `;
-    const countRows = await dbExecute<DbRow[]>(db, countSql, [q, ...langParams], 'bounded')
+    const countRows = await dbExecute<DbRow[]>(db, countSql, [...matched.params, ...langParams], 'bounded')
       .catch(error => mapFulltextError(error, column));
     total = (countRows as Array<{ total: number }>)[0]?.total ?? 0;
   }
 
   return { rows, total, notices };
+}
+
+/**
+ * What the search asks of `column`: the rows it matches and how it scores them. A record whose text holds
+ * a restricted passage is not found by its text, nor counted (src/restricted/guard.ts), and the words
+ * are looked up one by one (word-search.ts).
+ */
+async function searchOf(db: string, table: string, column: string, q: string): Promise<{ matched: Condition; score: Condition }> {
+  const cell = `\`${column}\``;
+  const match: Condition = { sql: `MATCH(${cell}) AGAINST(? IN BOOLEAN MODE)`, params: [q] };
+  const hidden = (await hiddenCells(db, table, [column]))?.(column) ?? null;
+  if (hidden === null) return { matched: match, score: match };
+  const { sql, params } = wordSearch(cell, q);
+  return { matched: { sql: askedOf(hidden, sql), params }, score: publicScore(cell, q) };
+}
+
+/**
+ * The relevance of a search over a column that holds restricted passages: how often the searched
+ * words stand in the row's own text. Never the index's score — it weighs a word by how many rows
+ * hold it, the withheld ones too, so its value, and the order it gives two words, would tell
+ * whether a hidden passage holds one. Read only on rows whose whole text is public (`matched`).
+ */
+function publicScore(cell: string, q: string): Condition {
+  const words = previewTerms(q).map(({ word }) => word.toLowerCase());
+  if (words.length === 0) return { sql: '0', params: [] };
+  const occurrences = `(CHAR_LENGTH(${cell}) - CHAR_LENGTH(REPLACE(LOWER(${cell}), ?, ''))) / CHAR_LENGTH(?)`;
+  return { sql: words.map(() => occurrences).join(' + '), params: words.flatMap(word => [word, word]) };
 }
 
 /** A row's result preview, charged to the request's result budget (RCY-274); [] for a non-text cell. */
@@ -289,9 +318,10 @@ async function fetchRecordText(
   // like every row read (W7 review 2 #13). Projected through the table's own typed lookup: a
   // DATE/DATETIME column a client names (?column=) is read as its stored text — a Dédalo
   // partial date is an Invalid Date to the driver, which threw (TODO-106, RCY-273).
-  const rows = await withTableProjection(db, table, (_all, temporal) =>
-    dbExecute<DbRow[]>(db, `SELECT ${quotedColumns(projection, undefined, temporal)}${where}`, params, { columns: projection }),
-  );
+  const rows = await withTableProjection(db, table, (all, temporal) => {
+    const read = keyedColumns(projection, all);
+    return dbExecute<DbRow[]>(db, `SELECT ${quotedColumns(read.columns, undefined, temporal)}${where}`, params, { columns: read.columns, keyAdded: read.keyAdded, table });
+  });
 
   if (rows.length === 0) {
     const langSuffix = lang ? ` (lang: ${lang})` : '';

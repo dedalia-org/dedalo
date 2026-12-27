@@ -40,6 +40,7 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { agentIdentityName, agentUnitNames, identityGecos } from '../src/drivers/agent_identity';
+import type { LiveSlice } from '../src/drivers/agent_slice';
 import { DOORS } from '../src/drivers/network_profile';
 import type { AdoptIo, MigrationReport, MigrationStep, PreInstance } from '../src/provision/adopt';
 import { describeMigration } from '../src/provision/adopt';
@@ -71,6 +72,7 @@ import {
 } from '../src/provision/remove';
 import type { Artifact } from '../src/provision/render';
 import { parseManifest } from '../src/provision/schema';
+import type { SelinuxObservation } from '../src/provision/selinux';
 import type { ServingReport, SurfaceExpectation } from '../src/provision/verify';
 
 /* ────────────────────────────────────────────────────────────────────────────────────
@@ -258,6 +260,10 @@ interface FakeOptions {
   readonly serving?: readonly boolean[];
   /** Why the started daemon is not up (RDA-859). Default: it stays up. */
   readonly daemonDown?: string;
+  /** The agent slices as they stand after an apply (RC1 F8). Default: none stands. */
+  readonly slices?: readonly LiveSlice[];
+  /** What SELinux says of the webspaces (RC1 F6). Default: a host without it. */
+  readonly labels?: SelinuxObservation;
   /** Hand-written vhosts still enabled (RDA-806). */
   readonly legacy?: readonly LegacyVhost[];
 
@@ -299,7 +305,7 @@ function fakeDeps(fleet: Fleet, options: FakeOptions = {}): { deps: ProvisionDep
       calls.observeHost.push(layout.instance);
       const boom = options.observeThrows?.[layout.instance];
       if (boom) throw new Error(boom);
-      return { users: [], groups: [], entries: {}, unitEnabled: false, unitActive: false };
+      return { users: [], groups: [], entries: {}, unitEnabled: false, unitActive: false, selinux: options.labels };
     },
     orphanedVhosts() {
       return [...(options.orphans ?? [])];
@@ -335,6 +341,12 @@ function fakeDeps(fleet: Fleet, options: FakeOptions = {}): { deps: ProvisionDep
     },
     daemonDownReason() {
       return options.daemonDown ?? null;
+    },
+    liveSlices() {
+      return options.slices ?? [];
+    },
+    observeLabels() {
+      return options.labels;
     },
     legacyVhosts() {
       return [...(options.legacy ?? [])];
@@ -944,6 +956,43 @@ describe('apply', () => {
     expect(joined(result.out)).toContain('example: 1 done, 0 skipped');
   });
 
+  test('RC1 F8: a limit the kernel still does not hold after the push is FAILED, with both numbers', () => {
+    const push = { ...action('push the limit'), kind: 'exec', step: 'agent_slices_realise', argv: ['true'] } as Action;
+    const slice = { name: 'dedalo_site_agents_example-runs.slice', loaded: '6442450944', kernel: '314572800' };
+    const run = (kernel: string) =>
+      invoke(['apply', '--all'], fakeDeps(fleetOf([EXAMPLE]), { plans: { example: [push] }, slices: [{ ...slice, kernel }] }));
+    expect(run('6442450944').code).toBe(EXIT.OK);
+    const failed = run('314572800');
+    expect(failed.code).toBe(EXIT.FAILED);
+    expect(joined(failed.err)).toContain('memory.max is 314572800, systemd says 6442450944');
+  });
+
+  test('RC1 F2: a daemon that does not serve is FAILED, and the reason is said', () => {
+    const start = { ...action('start'), kind: 'exec', step: 'unit_start', argv: ['true'] } as Action;
+    const { deps } = fakeDeps(fleetOf([EXAMPLE]), { plans: { example: [start] }, daemonDown: 'it runs, and nothing listens' });
+    const result = invoke(['apply', '--all'], { deps });
+    expect(result.code).toBe(EXIT.FAILED);
+    expect(joined(result.err)).toContain('does not serve: it runs, and nothing listens');
+  });
+
+  test('RC1 F6: a webspace the web server may not read is named with its commands, and no verb exits 0', () => {
+    const webspace = '/data/www/one';
+    const labels: SelinuxObservation = {
+      bunType: 'bin_t',
+      webspaces: [{ webspace, state: 'unreadable', at: webspace, label: 'system_u:object_r:default_t:s0', hasRule: false }],
+    };
+    for (const [verb, plans, code] of [
+      ['check', [], EXIT.DRIFT],
+      ['apply', [], EXIT.REFUSED],
+      ['apply', [action('write env')], EXIT.REFUSED],
+    ] as const) {
+      const { deps } = fakeDeps(fleetOf([EXAMPLE]), { plans: { example: plans }, labels });
+      const result = invoke([verb, '--all'], { deps });
+      expect({ verb, code: result.code }).toEqual({ verb, code });
+      expect(joined(result.err)).toContain("semanage fcontext -a -t httpd_sys_content_t '/data/www/one(/.*)?'");
+    }
+  });
+
   test('every outcome is printed, in the plan’s own words', () => {
     const { deps } = fakeDeps(fleetOf([EXAMPLE]), { plans: { example: [action('write env')] } });
     const result = invoke(['apply', '--all'], { deps });
@@ -1546,7 +1595,7 @@ describe('the real wiring', () => {
       'adoptIo', 'observePreInstance', 'inferManifest', 'derive', 'migrationSteps',
       'describeMigration', 'applyMigration', 'expectationsFor', 'verifyServing',
       'removalIo', 'observeWebServer', 'publishedSites', 'observeForRemoval', 'removalPlan', 'describeRemoval',
-      'removalChangesTheHost', 'applyRemoval', 'daemonDownReason', 'legacyVhosts',
+      'removalChangesTheHost', 'applyRemoval', 'daemonDownReason', 'legacyVhosts', 'liveSlices', 'observeLabels',
     ] as const) {
       expect(typeof deps[name]).toBe('function');
     }

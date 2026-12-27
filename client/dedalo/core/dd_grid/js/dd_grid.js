@@ -183,7 +183,10 @@ dd_grid.prototype.build	= async function(autoload=false) {
 * `prevent_lock` is set on the count rqo so the server skips the advisory record
 * lock that would normally be acquired for a 'read' action.
 *
-* @returns {Promise<number|null>} The total record count stored in
+* An indexation list (`get_indexation_grid`) asks with `breakdown: true`: its pages are
+* cut by pointers, not by records.
+*
+* @returns {Promise<number|null>} The total row count stored in
 *   `self.rqo.sqo.total`, or null (unknown) if the API call fails.
 */
 dd_grid.prototype.get_total = async function() {
@@ -204,6 +207,11 @@ dd_grid.prototype.get_total = async function() {
 	rqo_count.prevent_lock = true
 	rqo_count.sqo = count_sqo(rqo_count.sqo)
 	const counted = JSON.stringify(rqo_count.sqo)
+	// an indexation list is paged by POINTERS (a record pointing twice is two rows): its
+	// total asks for them; a plain related count answers records, and the last pages are lost
+	if (self.rqo.action==='get_indexation_grid') {
+		rqo_count.sqo.breakdown = true
+	}
 
 	const api_count_response = await data_manager.request({
 		body : rqo_count

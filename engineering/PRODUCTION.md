@@ -32,7 +32,8 @@ unnamed: the matrix pools and the vector store's pool all pass `DB_SSLMODE`
 nightly dump (`dedalo-db-backup.sh`) get the same value as `PGSSLMODE`. They are libpq
 clients: with `verify-ca` or `verify-full` they look for the CA in
 `~/.postgresql/root.crt` of the account that runs them, or where `PGSSLROOTCERT` says
-(`PGSSLROOTCERT=system` in `.env`: the host's own CAs, `verify-full` only).
+(`PGSSLROOTCERT=system` in `.env`: the host's own CAs, `verify-full` only). The nightly
+dump reads that name, `PGSSLCERT`, `PGSSLKEY` and `PGSSLCRL` from `.env` for `pg_dump`.
 
 **Verified on 1.4.0 (2026-08-25), the version-coupled behaviours above:** the
 `Bun.sql` jsonb double-encode trap is UNCHANGED, so the `$n::text::jsonb` idiom
@@ -402,8 +403,8 @@ installer render places things by them:
    `dedalo-%i`) and carry no user, group, working directory, `.env` or instance
    path: the per-instance drop-ins (`host/systemd/render.ts`, from
    `host/layout.ts` `pathsFor` — the service group resolved from the host's
-   facts) carry `User=`, `Group=`, `WorkingDirectory=`, `HOME`, the
-   `EnvironmentFile=` and the rollback/watchdog `--app-dir`/`--backup-root`/
+   facts) carry `User=`, `Group=`, `WorkingDirectory=`, `HOME`, the backup
+   stores' `--env-file` and the rollback/watchdog `--app-dir`/`--backup-root`/
    `--socket`. A template WITHOUT its drop-in runs `ExecStart=/bin/false`
    (the rollback's `ExecCondition` too) — fail-closed, never as root. The
    hand-installed units
@@ -1220,9 +1221,16 @@ credentials are `0600 root:root` inside a `0700` directory and its state roots a
 owned by that museum's own service user, and the backup user is in none of those groups —
 that separation is the isolation itself. So it is **its own unit**,
 `dedalo-backup-site-builder.service`, never a `+` line in the set (2026-10-12): systemd
-applies a unit's `EnvironmentFile=` to `+` lines too, and the set reads
+applied the set's `EnvironmentFile=` to `+` lines too, and that file is
 `INSTANCE_DIR/private/.env`, which `DEDALO_USER` writes — its `LD_PRELOAD` or `PATH` would
-run as root. The root unit has no `EnvironmentFile=`, runs both scripts from the root-owned
+have run as root. **The set has no `EnvironmentFile=` either since 2026-12-26**: systemd's
+grammar for that file is not the engine's (it drops a backslash outside quotes, reads
+escapes inside them and keeps an inline comment), so the backup used another password than
+the engine. The stores that need a setting get `--env-file <install dir>/private/.env` and
+read it with one shell reader, the same bytes in both scripts, held equal to
+`src/config/env.ts` `parseEnvFile`/`readEnv` by
+`test/unit/env_file_shell_reader_native.test.ts` over one corpus. It never sources the
+file, and hands `pg_dump` and `rsync` nothing of it but what they need. The root unit has no `EnvironmentFile=`, runs both scripts from the root-owned
 the root bin directory (outside the instance dir — §2.2), and keeps its verdict (`/var/lib/dedalo/backup-site-builder`) and its
 destination (`/var/backups/dedalo-site-builder`, created `0700 root:root` under the unit's
 `UMask=0077`) outside every tree `DEDALO_USER` owns. The destination holds credentials:
@@ -1376,6 +1384,10 @@ cannot even be attempted before step 1:
    (`--keep-dirlinks`: a type folder that is a link to another volume is a real
    directory in the generation (RDA-600), and must be restored THROUGH the link).
    Do not restore derivatives: step 5 rebuilds them once the engine runs.
+   A generation written since 2026-12-26 holds no temporary uploads
+   (`<media root>/<DEDALO_UPLOAD_TMP_SUBDIR>`): the engine makes that folder again when it
+   starts, and a file staged but never imported must be uploaded again. So
+   `diff -r <generation> $MEDIA_PATH` always names that folder and `/.publication`.
    The restore door does NOT copy media; this step is yours.
 5. **RECONCILE THE ID COUNTERS AGAINST THE MEDIA TREE** — the door's
    `POST_RESTORE_PLAN` already APPLIED `counters_media` (raise-only) against
@@ -1423,7 +1435,7 @@ cannot even be attempted before step 1:
       are dot-prefixed, and a root that comes back non-empty and unmarked is
       refused by the provisioner (SITE_BUILDER_INSTANCES.md §5). A restore that
       skips dotfiles produces a host that will not converge.
-   3. `sudo bun run --cwd /opt/dedalo/provision/site_builder provision apply --instance <instance>`
+   3. `sudo bun run --cwd /opt/dedalo/provision/publication/site_builder provision apply --instance <instance>`
       (the runtime by its full path when `sudo` does not find `bun`, as in step 2).
       That directory is the ROOT-OWNED copy of the package; on a new host make it
       first, from the verified release (`docs/administration/site_builder.md` →
@@ -1438,7 +1450,7 @@ cannot even be attempted before step 1:
       makes the restored museum answer on its domain rather than merely exist. It creates a served symlink
       only when one is ABSENT and never re-points an existing one, which is why
       the bytes go back first.
-   4. `sudo bun run --cwd /opt/dedalo/provision/site_builder provision check --instance <instance>`
+   4. `sudo bun run --cwd /opt/dedalo/provision/publication/site_builder provision check --instance <instance>`
       must exit 0.
    5. If the engine's `DEDALO_SITE_BUILDER_TOKEN` was lost with its `.env`,
       re-pair from the restored credential:
@@ -3118,6 +3130,13 @@ operator-facing procedure, `docs/install/docker.md` "Renewing the local-CA
 certificate", suggests a calendar reminder or a WEEKLY cron line — the run
 is a no-op until the last 30 days, so its interval must be shorter than that window:
 a monthly one can miss it whole, RDA-727).
+
+**A reload of nginx is proved, never assumed.** nginx answers `nginx -s reload` and
+`systemctl reload` with success also when it refuses the new configuration (a shared
+memory zone whose key changed) and keeps the previous one. Every Dédalo step that reloads
+it runs `deploy/dedalo-nginx-reload.sh`, or the same block embedded: new worker processes
+of the same master must appear within 30 s, else the step fails and says so. A shipped zone
+name keeps its key and size for good: `engineering/nginx_shared_zones.json`.
 
 **Reloading.** `--reload docker` (the default) runs `nginx -s reload` inside
 the stack — `--compose-file` names it (default `docker-compose.simple.yml`;

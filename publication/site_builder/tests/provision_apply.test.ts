@@ -282,9 +282,9 @@ function entryType(path: string): EntryType {
 
 /**
  * THE FAKE HOST IS ROOTED AT THE PREFIX. The declaration's paths were relocated when the
- * instance was built, but `/run` cannot be: `RuntimeDirectory=` is resolved by systemd under
- * /run and nowhere else, so `layout.ts` refuses to make it a knob (a field whose only legal
- * value is its default is a trap, not an option). The io therefore maps anything outside the
+ * instance was built, but `/run` cannot be: the agent units hide the daemon's socket by masking
+ * /run, so `layout.ts` refuses to make it a knob (a field whose only legal value is its default
+ * is a trap, not an option). The io therefore maps anything outside the
  * prefix INTO it — the runtime directory the plan creates is a real directory in the fake
  * host, and nothing this suite does can touch the real /run.
  */

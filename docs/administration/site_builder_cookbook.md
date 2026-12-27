@@ -26,8 +26,8 @@ The full procedure — every field, the credential rules, the dry run — is in
   "engine": {
     "private_dir": "/srv/dedalo/museum-d/private",
     "group": "dedalo-museum-d",
-    "checkout_dir": "/srv/dedalo/museum-d/master_dedalo",
-    "bun_bin": "/srv/dedalo/museum-d/.bun/bin/bun"
+    "checkout_dir": "/opt/dedalo/provision",
+    "bun_bin": "/opt/dedalo/provision/bin/bun"
   },
   "web": { "server": "nginx", "group": "www-data" },
   "publication_api": {
@@ -52,28 +52,32 @@ The full procedure — every field, the credential rules, the dry run — is in
 API asks for a key, the proxy that answers at `public_url` must add it: the key never goes to the
 browser ([details](site_builder.md#1-write-the-declaration)).
 
+`checkout_dir` and `bun_bin` are root's copy of the site builder, made once per release
+([the commands](site_builder.md#the-commands)).
+
 Note what is *not* in there: no credential values, only the paths of root-owned `0600` files
 (a pasted secret is refused by name), and no roots — they are derived unless you state them.
 
 **2. Place the credentials** those paths name, then dry-run and apply:
 
 ```bash
-sudo bun run --cwd /opt/dedalo/provision/site_builder provision check --instance museum-d    # writes nothing; exit 1 = drift
-sudo bun run --cwd /opt/dedalo/provision/site_builder provision apply --instance museum-d
+sudo bun run --cwd /opt/dedalo/provision/publication/site_builder provision check --instance museum-d    # writes nothing; exit 1 = drift
+sudo bun run --cwd /opt/dedalo/provision/publication/site_builder provision apply --instance museum-d
 ```
 
-If `sudo` answers `bun: command not found`, write `/opt/dedalo/bun/<pin>/bun` in place of `bun`, here and
+If `sudo` answers `bun: command not found`, write `/opt/dedalo/provision/bin/bun` in place of `bun`, here and
 in every other command of this page ([why](site_builder.md#the-commands)).
 
 `apply` mints the shared bearer into `secrets/SERVICE_TOKEN` itself. You never type it, and
 re-running the provisioner never rewrites it.
 
 **3. Pair the engine** from the rendered fragment, on the engine's host. The script runs as the
-engine's service user, never as root; root only reads the credential:
+engine's service user, never as root; root only reads the credential. `--cwd` names the engine's own
+checkout, not root's copy:
 
 ```bash
 sudo cat /etc/dedalo_sites/instances/museum-d/secrets/SERVICE_TOKEN \
-  | sudo -u dedalo-museum-d /srv/dedalo/museum-d/.bun/bin/bun run --cwd /srv/dedalo/museum-d/master_dedalo \
+  | sudo -u dedalo-museum-d /opt/dedalo/provision/bin/bun run --cwd /srv/dedalo/museum-d/master_dedalo \
     scripts/site_builder_pair.ts /etc/dedalo_sites/instances/museum-d/engine.env.fragment --token-stdin
 ```
 
@@ -268,6 +272,9 @@ yet expose a visual rollback of agent turns.
 - **Build** runs the site's install and build commands and promotes the static output to the
   pre-production address. **Open ↗** shows that draft in its own tab. It is not shown inside the
   tool: a draft refuses to be framed by any page.
+- Two builds run at once on a museum's site builder. When both places are taken, yours **waits its
+  turn**: the conversation shows its place, and **Cancel build** takes it out of the line. Once a build
+  runs it cannot be cancelled.
 - **Preview** is served behind HTTP basic auth by default, on the site's own domain with the
   preview prefix (`pre.www.museum-d.example`). The reviewer name is declared in
   `serving.preprod.auth.users[]` and its password is the root-owned file that entry names;
@@ -327,7 +334,7 @@ host to write and no document root to point anywhere.
 - `sites[].webspace` overrides where the site's directory lives, for a museum whose site is
   already served from somewhere the host's convention does not cover.
 
-Then `sudo bun run --cwd /opt/dedalo/provision/site_builder provision apply --instance <instance>` and add the DNS record. TLS follows
+Then `sudo bun run --cwd /opt/dedalo/provision/publication/site_builder provision apply --instance <instance>` and add the DNS record. TLS follows
 `serving.prod.tls.mode` — `letsencrypt`, `files` or `none` — and has no default. You can run
 as many sites as the declaration's `limits.max_sites` allows.
 
@@ -338,9 +345,9 @@ as many sites as the declaration's `limits.max_sites` allows.
 | Symptom | Likely cause | What to do |
 |---|---|---|
 | The **Site builder** panel shows "Not configured" | The engine's pairing keys are unset, or only some of them are — a transport with no instance or no token resolves to no transport at all | Append the pairing fragment with `scripts/site_builder_pair.ts`, restart the engine, register the tool. |
-| The panel shows "Configured, but not reachable" | The daemon is down, or the socket is not readable by the engine's group | `systemctl status dedalo-site-builder@<instance>`, then `sudo bun run --cwd /opt/dedalo/provision/site_builder provision check --instance <instance>` — a wrong `engine.group` in the declaration is exactly this symptom. |
+| The panel shows "Configured, but not reachable" | The daemon is down, or the socket is not readable by the engine's group | `systemctl status dedalo-site-builder@<instance>`, then `sudo bun run --cwd /opt/dedalo/provision/publication/site_builder provision check --instance <instance>` — a wrong `engine.group` in the declaration is exactly this symptom. |
 | Everything answers, but every call is refused as an instance mismatch | This engine's `.env` names a different instance or a different token than the daemon it is talking to | The two must be one pairing. Re-read the daemon's fragment; a `.env` copied from another museum's server is the case this refusal exists to catch. |
-| The host stops matching what you think you configured | Somebody edited a generated file | `sudo bun run --cwd /opt/dedalo/provision/site_builder provision check --instance <instance>` names every drifted artifact; `apply` restores them. Change the declaration, never the generated file. |
+| The host stops matching what you think you configured | Somebody edited a generated file | `sudo bun run --cwd /opt/dedalo/provision/publication/site_builder provision check --instance <instance>` names every drifted artifact; `apply` restores them. Change the declaration, never the generated file. |
 | The launcher is missing entirely, or every action is refused | You are not an admin/developer, or the tool is not granted | Both are needed: the flag on the user and `tool_sitebuilder` in their profile (Recipe 2). |
 | Creating a site is refused: the server does not state the public address | The declaration has no `publication_api.public_url`, and `url` is not an address visitors can reach | Declare it and run `apply`. |
 | Creating a site is refused: the domain is taken, or the site's web space is not ready | The slug and domain typed are not one pair of `sites[]`, the declaration was not applied, or another site already has that domain | Type the declared pair (Recipe 9). For a new one, add it to `sites[]` and run `apply`. |

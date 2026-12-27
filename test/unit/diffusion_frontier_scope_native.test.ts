@@ -197,6 +197,8 @@ const GRANT_LINKED = 92;
 const GRANT_TERM = 93;
 const GRANT_CROSS = 94;
 const GRANT_HIDDEN = 95;
+const GRANT_IRI = 96;
+const GRANT_AREA = 97;
 
 /** Add dd774 grants (each `{id, tipo, section_tipo, value}`) to the scoped profile. */
 async function addGrants(entries: { id: number; tipo: string }[]): Promise<void> {
@@ -241,6 +243,9 @@ const R_HIDDEN_PARENT = 'zzdfr23';
 const R_FRAME = 'zzdfr50';
 const R_IRI_HOLDER = 'zzdfr60';
 const R_IRI = 'zzdfr61';
+/** A term section whose term is a TEXT AREA with a person mark naming R_HIDDEN/1. */
+const R_AREA = 'zzdfr70';
+const R_AREA_TEXT = 'zzdfr71';
 /** The iri label frame node + its label component (core dd nodes). */
 const IRI_FRAME = 'dd560';
 const IRI_FRAME_LABEL = 'dd1715';
@@ -292,8 +297,44 @@ const REACHED = situation({
 		rSection(R_FRAME),
 		rSection(R_IRI_HOLDER),
 		{ tipo: R_IRI, parent: R_IRI_HOLDER, model: 'component_iri' },
+		rTermMap('zzdfr62', R_IRI_HOLDER, R_IRI),
+
+		rSection(R_AREA),
+		{ tipo: R_AREA_TEXT, parent: R_AREA, model: 'component_text_area' },
+		rTermMap('zzdfr72', R_AREA, R_AREA_TEXT),
 	],
 	records: [
+		{
+			section_tipo: R_AREA,
+			section_id: 1,
+			columns: {
+				string: {
+					[R_AREA_TEXT]: nolan(
+						`Area zzdfr [person-a-1-Ana-data:{'section_tipo':'${R_HIDDEN}','section_id':'1'}:data]`,
+					),
+				},
+			},
+		},
+		{
+			section_tipo: R_IRI_HOLDER,
+			section_id: 1,
+			columns: {
+				iri: { [R_IRI]: [{ id: 1, lang: 'lg-nolan', iri: 'https://example.test/zzdfr/2' }] },
+				relation: {
+					[IRI_FRAME]: [
+						{
+							id: 1,
+							type: 'dd490',
+							section_tipo: R_FRAME,
+							section_id: 1,
+							id_key: 1,
+							main_component_tipo: R_IRI,
+							from_component_tipo: IRI_FRAME,
+						},
+					],
+				},
+			},
+		},
 		{
 			section_tipo: R_TERM,
 			section_id: 1,
@@ -887,6 +928,16 @@ describe.if(DB_READY)(
 			).toBe(false);
 			expect(implicit.scoped.refusals.some((line) => line.includes(R_HIDDEN))).toBe(false);
 
+			// (d2) A LABEL THAT IS A TEXT AREA: the address of its mark is judged too.
+			const marked = await withTerms(
+				[termOf(R_AREA, 1)],
+				[{ id: GRANT_AREA, tipo: R_AREA }],
+				async () => ({ admin: await cellsOf(ADMIN), scoped: await cellsOf(SCOPED) }),
+			);
+			expect(marked.admin.some((cell) => cell.includes(R_HIDDEN))).toBe(true);
+			expect(marked.scoped.some((cell) => cell.includes('Area zzdfr'))).toBe(true);
+			expect(marked.scoped.some((cell) => cell.includes(R_HIDDEN))).toBe(false);
+
 			// (e) THE PUBLICATION STATE (RDA-117) — for every principal, the admin
 			// included: a scene, then a term, whose record is flagged NOT public lends
 			// the owner's column nothing.
@@ -1040,52 +1091,42 @@ describe.if(DB_READY)(
 				transform: [{ fn: 'parser_iri::flat', options: {} }],
 			});
 
+			/** The admin's and the scoped caller's cells while the primary's portal points at one record. */
+			const pointedAt = async (
+				target: { section_tipo: string; section_id: number },
+				grant: { id: number; tipo: string },
+				runPlan: PublicationPlan,
+			) => {
+				const setPortal = (links: unknown[]) =>
+					sql.unsafe(
+						`UPDATE "${TABLE}" SET relation = jsonb_set(relation, $3::text[], $4::text::jsonb)
+						 WHERE section_tipo = $1 AND section_id = $2`,
+						[ZZDIF_SECTION, ZZDIF_PUBLISHABLE_ID, `{${ZZDIF_PORTAL}}`, encodeForJsonb(links)],
+					);
+				await setPortal([{ ...target, type: 'dd151', from_component_tipo: ZZDIF_PORTAL }]);
+				await addGrants([grant]);
+				try {
+					return {
+						admin: await primaryCells(runPlan, tree, hopField.columnName, ADMIN),
+						scoped: await refusalsOf(() =>
+							primaryCells(runPlan, tree, hopField.columnName, SCOPED),
+						),
+					};
+				} finally {
+					await revokeGrants([grant.id]);
+					await setPortal(
+						ZZDIF_LINKED_IDS.map((id) => ({ section_tipo: ZZDIF_LINKED_SECTION, section_id: id })),
+					);
+				}
+			};
+
 			// ANCESTORS: the primary's portal points at R_TERM/2, whose parent is
 			// R_HIDDEN/1. The scoped caller may read R_TERM (granted) but not R_HIDDEN.
-			await sql.unsafe(
-				`UPDATE "${TABLE}" SET relation = jsonb_set(relation, $3::text[], $4::text::jsonb)
-				 WHERE section_tipo = $1 AND section_id = $2`,
-				[
-					ZZDIF_SECTION,
-					ZZDIF_PUBLISHABLE_ID,
-					`{${ZZDIF_PORTAL}}`,
-					encodeForJsonb([
-						{
-							section_tipo: R_TERM,
-							section_id: 2,
-							type: 'dd151',
-							from_component_tipo: ZZDIF_PORTAL,
-						},
-					]),
-				],
+			const ancestors = await pointedAt(
+				{ section_tipo: R_TERM, section_id: 2 },
+				{ id: GRANT_TERM, tipo: R_TERM },
+				ancestorPlan,
 			);
-			await addGrants([{ id: GRANT_TERM, tipo: R_TERM }]);
-			let ancestors: { admin: string[]; scoped: { value: string[]; refusals: string[] } };
-			try {
-				ancestors = {
-					admin: await primaryCells(ancestorPlan, tree, hopField.columnName, ADMIN),
-					scoped: await refusalsOf(() =>
-						primaryCells(ancestorPlan, tree, hopField.columnName, SCOPED),
-					),
-				};
-			} finally {
-				await revokeGrants([GRANT_TERM]);
-				await sql.unsafe(
-					`UPDATE "${TABLE}" SET relation = jsonb_set(relation, $3::text[], $4::text::jsonb)
-					 WHERE section_tipo = $1 AND section_id = $2`,
-					[
-						ZZDIF_SECTION,
-						ZZDIF_PUBLISHABLE_ID,
-						`{${ZZDIF_PORTAL}}`,
-						encodeForJsonb(
-							ZZDIF_LINKED_IDS.map((id) => ({
-								section_tipo: ZZDIF_LINKED_SECTION,
-								section_id: id,
-							})),
-						),
-					],
-				);
-			}
 			// Non-degenerate: the admin chain names the child AND its hidden parent.
 			expect(ancestors.admin.some((cell) => cell.includes(`${R_TERM}_2`))).toBe(true);
 			expect(ancestors.admin.some((cell) => cell.includes(`${R_HIDDEN}_1`))).toBe(true);
@@ -1096,6 +1137,45 @@ describe.if(DB_READY)(
 				`the ancestor leaked ${ancestors.scoped.value.join(' | ')}`,
 			).toBe(false);
 			expect(ancestors.scoped.refusals.some((line) => line.includes(R_HIDDEN))).toBe(true);
+
+			const termPlan = variant(hopField, {
+				transform: [{ fn: 'parser_locator::parents', options: { value: 'term' } }],
+			});
+
+			// A TERM THAT IS A LINK: the portal points at R_CROSS/1, whose term is a relation
+			// into R_HIDDEN/1. The scoped caller may read the first, not the second.
+			const linkedTerm = await pointedAt(
+				{ section_tipo: R_CROSS, section_id: 1 },
+				{ id: GRANT_CROSS, tipo: R_CROSS },
+				termPlan,
+			);
+			expect(linkedTerm.admin.some((cell) => cell.includes(HIDDEN_LABEL))).toBe(true);
+			expect(
+				linkedTerm.scoped.value.some((cell) => cell.includes(HIDDEN_LABEL)),
+				`the linked term leaked ${linkedTerm.scoped.value.join(' | ')}`,
+			).toBe(false);
+			expect(linkedTerm.scoped.refusals.some((line) => line.includes(R_HIDDEN))).toBe(true);
+			expect(linkedTerm.scoped.refusals.some((line) => line.includes(R_CROSS))).toBe(false);
+
+			// A TERM RENDERED BY THE CORE READER: a link titled by a label frame of R_FRAME/1.
+			const renderedTerm = await pointedAt(
+				{ section_tipo: R_IRI_HOLDER, section_id: 1 },
+				{ id: GRANT_IRI, tipo: R_IRI_HOLDER },
+				termPlan,
+			);
+			expect(renderedTerm.admin.some((cell) => cell.includes(FRAME_LABEL))).toBe(true);
+			expect(renderedTerm.scoped.value.some((cell) => cell.includes('zzdfr/2'))).toBe(true);
+			expect(renderedTerm.scoped.value.some((cell) => cell.includes(FRAME_LABEL))).toBe(false);
+
+			// A TERM THAT IS A TEXT AREA: its mark keeps the address only for who may read it.
+			const textTerm = await pointedAt(
+				{ section_tipo: R_AREA, section_id: 1 },
+				{ id: GRANT_AREA, tipo: R_AREA },
+				termPlan,
+			);
+			expect(textTerm.admin.some((cell) => cell.includes(R_HIDDEN))).toBe(true);
+			expect(textTerm.scoped.value.some((cell) => cell.includes('Area zzdfr'))).toBe(true);
+			expect(textTerm.scoped.value.some((cell) => cell.includes(R_HIDDEN))).toBe(false);
 
 			// IRI LABEL FRAME: the primary holds one iri item whose dd560 frame
 			// points at R_FRAME/1 — a record the scoped caller cannot read.

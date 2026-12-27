@@ -6,10 +6,11 @@
  * preprod release and flip the preprod symlink (promote.ts). Each build has a small JSON
  * record next to its log so status can be polled without parsing the log.
  *
- * Builds run detached: startBuild writes the 'running' record, fires the job, and returns
+ * Builds run detached: startBuild writes the record, fires the job, and returns
  * the id immediately (the route answers 202); the client polls getBuild. A build is
  * refused while an agent session is running for the site — they would race on the same
- * working tree.
+ * working tree. Two builds of a museum run at once; the next ones are 'queued', in order, and hold
+ * their site meanwhile (`build_queue.ts`). One may be cancelled while it waits, not once it runs.
  *
  * THE BUILD COMMAND IS AGENT-CONTROLLED, AND SAYING OTHERWISE WAS THE DEFECT.
  *
@@ -78,13 +79,17 @@ import { confinedPath } from '../util/paths';
 import { readdirShared, readFilePrivateTail, writeFilePrivate } from '../util/shared_tree';
 import { type BusyReason, busyDetail, busyReason, endBuild, tryBeginBuild } from '../workspace_activity';
 import { BuildLog, BuildLogRefusedError } from './build_log';
+import { type BuildQueue, buildQueue, type Ticket, type Turn } from './build_queue';
 import { JobRecords, type JobStatus, pathForCallerId, underSitesRoot } from './job_records';
 import { newReleaseId, promoteRelease } from './promote';
 
 /** A build's record (`job_records.ts`): `release` is the preprod release it produced. */
 export type BuildStatus = JobStatus;
 
-/** The answer for a record that says 'running' and that no build of this process stands behind. */
+/** What a reader is told of a build: its record, and its place while it waits (1 is the next). */
+export type BuildAnswer = BuildStatus & { queue_position: number | null };
+
+/** The answer for a record that says it waits or runs and that no build of this process stands behind. */
 const builds = new JobRecords('builds', 'the build was interrupted, or its result could not be recorded');
 
 const logPath = (slug: string, id: string): string => builds.file(slug, id, 'log');
@@ -116,6 +121,8 @@ export async function startBuild(
    * the same value is threaded into every step.
    */
   policy: ConfinementPolicy = policyFromConfig(),
+  /** This daemon's queue; a parameter so a gate can state a full or a stopping one. */
+  queue: BuildQueue = buildQueue,
 ): Promise<{ build_id: string }> {
   if (!siteExists(slug)) throw new NotFoundError(`No site named '${slug}'`);
 
@@ -133,46 +140,81 @@ export async function startBuild(
 
   reserveBuild(slug);
 
+  const id = newReleaseId();
+  /** The build is over, or never was: its slot, its site, and what a reader is told of it. */
+  const over = (): void => {
+    ticket?.release();
+    endBuild(slug);
+    builds.settled(id);
+  };
+  let ticket: Ticket | undefined;
   try {
     // The site, asked for again UNDER THE HOLD: a delete that completed while this request
     // waited in admission left the reservation free, and the records directory below would
     // have re-created `<slug>/` as a husk. From here the build holds the site; no delete runs.
     if (!siteExists(slug)) throw new NotFoundError(`No site named '${slug}'`);
-    const id = newReleaseId();
-    const record = await builds.begin(slug, id);
+    ticket = queue.admit(id);
+    const record = await builds.begin(slug, id, ticket.waits ? 'queued' : 'running');
     await writeFilePrivate(config.SITES_ROOT, underSitesRoot(logPath(slug, id)), '');
 
-    // Detached: the reservation is released when the build settles. executeBuild funnels
+    // Detached: the slot and the reservation are given back when the build settles. executeBuild funnels
     // every failure into its terminal record, but writing that record can still be refused,
     // so the .catch is load-bearing — without it that becomes an unhandled rejection.
-    void executeBuild(slug, record, policy)
+    void executeBuild(slug, record, ticket, policy)
       .catch(error => console.error(`[build] the end of build '${id}' for '${slug}' could not be recorded:`, error))
-      .finally(() => {
-        endBuild(slug);
-        builds.settled(id);
-      });
+      .finally(over);
     return { build_id: id };
   } catch (error) {
-    endBuild(slug);
+    over();
     throw error;
   }
 }
 
+/**
+ * The daemon stops: every waiting build ends now and none starts. What it answers resolves when
+ * their records say so on disk — asked once the requests have drained, so that every one of them
+ * has its record by then.
+ */
+export function stopWaitingBuilds(queue: BuildQueue): () => Promise<unknown> {
+  const stopped = queue.stop();
+  return () => Promise.all(stopped.map(id => builds.whenSettled(id)));
+}
+
+/** Cancel a build that waits for its turn. One that runs is not stopped: its two time limits end it. */
+export async function cancelBuild(slug: string, id: string, queue: BuildQueue = buildQueue): Promise<BuildAnswer> {
+  // The pair is proved first: the queue knows builds by id alone, and another site's is not this one's.
+  if (!(await builds.read(slug, id))) throw new NotFoundError(`No build '${id}' for '${slug}'`);
+  if (!queue.cancel(id)) throw new ConflictError('This build is not waiting: it is running or has ended', 'build_not_waiting');
+  await builds.whenSettled(id);
+  const record = await getBuild(slug, id);
+  if (!record) throw new NotFoundError(`No build '${id}' for '${slug}'`);
+  return record;
+}
+
 /** How a build ended — what its record is stamped with. */
 interface BuildResult {
-  readonly outcome: 'success' | 'failed';
+  readonly outcome: 'success' | 'failed' | 'cancelled';
   readonly release: string | null;
   readonly error: string | null;
 }
 
 const failed = (error: string): BuildResult => ({ outcome: 'failed', release: null, error });
 
+/** How a build ended whose turn never came. */
+const NEVER_STARTED: Readonly<Record<Exclude<Turn, 'go'>, BuildResult>> = Object.freeze({
+  cancelled: { outcome: 'cancelled', release: null, error: null },
+  stopped: failed('the site builder stopped before this build started'),
+});
+
 /**
- * The detached build: the pipeline, whose every failure becomes a one-line reason (the log holds
+ * The detached build: its wait, if any, then the pipeline, whose every failure becomes a one-line reason (the log holds
  * the detail), then its terminal record. The record does not depend on the log: a log that
  * refuses the build's output is itself how the build failed.
  */
-async function executeBuild(slug: string, record: BuildStatus, policy: ConfinementPolicy): Promise<void> {
+async function executeBuild(slug: string, record: BuildStatus, ticket: Ticket, policy: ConfinementPolicy): Promise<void> {
+  const turn = await ticket.turn;
+  if (turn !== 'go') return builds.finish(slug, record, NEVER_STARTED[turn]);
+  if (ticket.waits) await builds.started(slug, record);
   const log = new BuildLog(underSitesRoot(logPath(slug, record.id)));
   const result = await runPipeline(slug, log, policy).catch(async (error: unknown) => {
     await log.note(`\n# error: ${error instanceof Error ? error.message : String(error)}\n`);
@@ -322,9 +364,11 @@ function componentRefusal(path: string, name: string, output: string): OutputDir
   return null;
 }
 
-/** A specific build's status record. */
-export function getBuild(slug: string, id: string): Promise<BuildStatus | null> {
-  return builds.read(slug, id);
+/** A specific build's status record, with its place in the queue while it waits. */
+export async function getBuild(slug: string, id: string): Promise<BuildAnswer | null> {
+  const record = await builds.read(slug, id);
+  if (record === null) return null;
+  return { ...record, queue_position: record.outcome === 'queued' ? buildQueue.position(id) : null };
 }
 
 /**
@@ -345,7 +389,7 @@ export async function getBuildLog(slug: string, id: string): Promise<string | nu
 }
 
 /** The most recent build record for a site, or null if it has never been built. */
-export async function latestBuild(slug: string): Promise<BuildStatus | null> {
+export async function latestBuild(slug: string): Promise<BuildAnswer | null> {
   const names = await readdirShared(config.SITES_ROOT, underSitesRoot(builds.dir(slug)));
   if (names === null) return null;
   const files = names.filter(f => f.endsWith('.json'));

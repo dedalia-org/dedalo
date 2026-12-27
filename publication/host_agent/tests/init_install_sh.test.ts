@@ -1412,7 +1412,8 @@ describe('install.sh fapolicyd_gate', () => {
     });
   });
 
-  // Checkpoint review #3/#5: every probe (PROBE_S, 1 s here) and every restart (FAPOLICYD_RESTART_LIMIT,
+  // Checkpoint review #3/#5: every probe (PROBE_S, 1 s here
+  // where one hangs; the shipped 5 s elsewhere, or a slow machine reads as a hang) and every restart (FAPOLICYD_RESTART_LIMIT,
   // 2 s here) on the INSTALLING paths is bounded, and a bound that is hit is "NOT confirmed" — never
   // read as denied (no restart, no rule written for a probe nobody answered, no "still denies").
   // Ruling on 9670b68a47: a refused run never leaves the staged Bun's trust rule in rules.d — the
@@ -1461,7 +1462,7 @@ describe('install.sh fapolicyd_gate', () => {
       const started = Date.now();
       const run = spawnSync(
         'sh',
-        ['-c', `script=$0; set -- --lib "$@"; . "$script"; shift; ${TIMEOUT_SHIM}\n${NO_FAGENRULES}${JUDGED}${prelude}FAPOLICYD_RULES_DIR='${rules}'; PROBE_S=1; FAPOLICYD_RESTART_LIMIT=2; fapolicyd_gate "$@"`, INSTALL_SH, target, '/opt/x/src/provision/cli.ts', '/opt/x/empty.bunfig.toml', 'museum_org', stage],
+        ['-c', `script=$0; set -- --lib "$@"; . "$script"; shift; ${TIMEOUT_SHIM}\n${NO_FAGENRULES}${JUDGED}${prelude}FAPOLICYD_RULES_DIR='${rules}'; PROBE_S=\${HUNG_S:-${/hangs/i.test(probe) ? 1 : 5}}; FAPOLICYD_RESTART_LIMIT=2; fapolicyd_gate "$@"`, INSTALL_SH, target, '/opt/x/src/provision/cli.ts', '/opt/x/empty.bunfig.toml', 'museum_org', stage],
         { encoding: 'utf8', env: { PATH: `${shims}:/usr/bin:/bin:/usr/sbin:/sbin`, LC_ALL: 'C' }, timeout: 15000 },
       );
       chmodSync(rules, 0o755);
@@ -1653,7 +1654,7 @@ describe('install.sh fapolicyd_gate', () => {
       writeFileSync(join(shims, 'systemctl'), `#!/bin/sh\necho "$*" >> ${calls}\n[ "$*" = 'is-active --quiet fapolicyd' ] && exit 0\nif [ "$*" = 'try-restart fapolicyd' ]; then\n  case $(grep -cx 'try-restart fapolicyd' ${calls}) in ${cases} esac\nfi\nexit 1\n`);
       const child = spawn(
         'sh',
-        ['-c', `script=$0; set -- --lib "$@"; . "$script"; shift; ${TIMEOUT_SHIM}\n${NO_FAGENRULES}${JUDGED}${options.prelude ?? ''}FAPOLICYD_RULES_DIR='${rules}'; PROBE_S=1; FAPOLICYD_RESTART_LIMIT=2; fapolicyd_gate "$@"`, INSTALL_SH, bun, '/opt/x/src/provision/cli.ts', '/opt/x/empty.bunfig.toml', 'museum_org', stage],
+        ['-c', `script=$0; set -- --lib "$@"; . "$script"; shift; ${TIMEOUT_SHIM}\n${NO_FAGENRULES}${JUDGED}${options.prelude ?? ''}FAPOLICYD_RULES_DIR='${rules}'; PROBE_S=5; FAPOLICYD_RESTART_LIMIT=2; fapolicyd_gate "$@"`, INSTALL_SH, bun, '/opt/x/src/provision/cli.ts', '/opt/x/empty.bunfig.toml', 'museum_org', stage],
         { env: { PATH: `${options.path ? `${options.path}:` : ''}${shims}:/usr/bin:/bin:/usr/sbin:/sbin`, LC_ALL: 'C' } },
       );
       let err = '';
@@ -1827,7 +1828,7 @@ describe('install.sh fapolicyd_gate', () => {
         const what = { reads: `if grep -qF 'dir=${join(stage, 'bun')}/' ${file} 2>/dev/null; then : > ${restartedFlag}; else rm -f ${restartedFlag}; fi; exit 0`, fails: 'exit 1', ignored: 'exit 0', hangs: 'exec sleep 600' }[how];
         writeFileSync(fagen, `#!/bin/sh\n[ "$1" = --load ] || exit 2\necho load >> ${calls}\n${what}\n`);
         chmodSync(fagen, 0o755);
-        return `FAPOLICYD_FAGENRULES='${fagen}'; `;
+        return `FAPOLICYD_FAGENRULES='${fagen}'; ${how === 'hangs' ? 'HUNG_S=1; ' : ''}`;
       };
       const NO_RESTART_LINE = /RESTARTING fapolicyd/;
 

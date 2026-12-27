@@ -25,6 +25,7 @@ import { COLUMNS, MAX_RESOLVE_ROWS } from '../constants';
 import { dbExecute } from '../db/pool';
 import type { AvIndexationFragment, DbRow, Locator, Speaker, TableInfo } from '../db/types';
 import { isRequestStop, NotFoundError, ValidationError } from '../errors';
+import { restrictedTerms } from '../restricted/passages';
 import { firstMarkMatch, forEachTcMark, stripMarks } from '../utils/timecode';
 import { oneLineHtml, visibleTextOnly } from '../utils/visible-text';
 import type { ResolveNotice } from './resolve.service';
@@ -146,7 +147,7 @@ async function getSpeakers(db: string, avId: number, lang: string | undefined, n
     LIMIT 1
   `;
   const interviewParams = [JSON.stringify(String(avId)), String(avId), ...(interviewLang ? [interviewLang] : [])];
-  const interviews = await dbExecute<DbRow[]>(db, interviewSql, interviewParams, { columns: [interviewSpeakerColumn] });
+  const interviews = await dbExecute<DbRow[]>(db, interviewSql, interviewParams, { columns: [interviewSpeakerColumn], table });
   const named = relationIds(interviews[0]?.[interviewSpeakerColumn]);
   const ids = named.slice(0, MAX_RESOLVE_ROWS);
   if (named.length > ids.length) raiseTruncated(notices, 'speakers', { records: 1, omitted: named.length - ids.length });
@@ -159,7 +160,7 @@ async function getSpeakers(db: string, avId: number, lang: string | undefined, n
       SELECT ${quotedColumns(wanted, undefined, temporal)} FROM \`${speakerTable}\`
       WHERE \`${COLUMNS.SECTION_ID}\` IN (${ids.map(() => '?').join(', ')})${speakerLang ? ` AND \`${COLUMNS.LANG}\` = ?` : ''}
     `;
-    return dbExecute<DbRow[]>(db, sql, [...ids, ...(speakerLang ? [speakerLang] : [])], { columns: wanted });
+    return dbExecute<DbRow[]>(db, sql, [...ids, ...(speakerLang ? [speakerLang] : [])], { columns: wanted, table: speakerTable });
   });
 
   // Relation order; one row per speaker (a lang-less read may meet several language rows).
@@ -243,6 +244,8 @@ export interface TermLocatorKey {
   tag_id: number;
   /** The language whose rows label the terms — in every thesaurus table that has a `lang` column. */
   lang?: string;
+  /** Terms never listed (RESTRICTED_TERMS): a passage under one of them and a public term names the public one only. */
+  withheld?: readonly string[];
 }
 
 /**
@@ -306,6 +309,9 @@ export function termsForLocatorSql(
     sectionTipoClause = ' AND loc.section_tipo = ?';
     params.push(key.section_tipo);
   }
+  const withheld = key.withheld ?? [];
+  const withheldClause = withheld.length === 0 ? '' : ` AND t.term_id NOT IN (${withheld.map(() => '?').join(', ')})`;
+  params.push(...withheld);
   const sql = `
       SELECT t.term_id, ${label} AS term
       FROM (
@@ -321,7 +327,7 @@ export function termsForLocatorSql(
         )
       ) AS loc
       WHERE t.indexation LIKE ?
-        AND loc.section_id = ? AND loc.component_tipo = ? AND loc.tag_id = ?${sectionTipoClause}
+        AND loc.section_id = ? AND loc.component_tipo = ? AND loc.tag_id = ?${sectionTipoClause}${withheldClause}
       GROUP BY t.term_id
       ORDER BY t.term_id
       LIMIT ${MAX_TERMS}
@@ -377,7 +383,7 @@ async function getTermsForLocator(
 
   try {
     const sources = await thesaurusSources(db, await thesaurusTables(db));
-    const statement = termsForLocatorSql(sources, { section_id, section_tipo, component_tipo, tag_id, lang });
+    const statement = termsForLocatorSql(sources, { section_id, section_tipo, component_tipo, tag_id, lang, withheld: restrictedTerms() });
     if (statement === null) return [];
     // 'bounded': at most MAX_TERMS rows (one per term_id) of two short columns (term_id, term).
     const rows = await dbExecute<DbRow[]>(db, statement.sql, statement.params, 'bounded');

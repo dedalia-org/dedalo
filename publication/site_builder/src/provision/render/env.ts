@@ -1,5 +1,5 @@
 /**
- * THE RENDERED ENV for one instance — the daemon's whole environment, and not one secret
+ * THE RENDERED ENV for one instance — all of the daemon's settings, and not one secret
  * in it.
  *
  * This file replaces `sample.env` + the `sed`-and-`chmod` step in install.sh, and the
@@ -36,7 +36,7 @@
  * manifest from what is already on a host, with no declaration ever validated — and an
  * absolute path is checked for being absolute and nothing else. A path carrying a newline
  * would end this file's line and begin a directive of its own choosing, in a file loaded
- * into a service's environment; a path carrying `$` or a backtick would be a command
+ * as a service's settings; a path carrying `$` or a backtick would be a command
  * substitution the first time an operator did the entirely normal `set -a; . env`. So this
  * renderer refuses those characters and escapes the rest, on its own account.
  */
@@ -135,7 +135,7 @@ function assignment(key: string, value: string): string {
   if (SECRET_LOOKING_KEY.test(key)) {
     throw new Error(
       `render(env): '${key}' names a credential, and this file may never carry one — it is ` +
-        `readable by the service user's group, and its whole contents reach every agent child. ` +
+        `readable by the service user's group, which every site's agent account is in. ` +
         `Declare it under 'secrets' in instance.json so it arrives as a systemd credential, or ` +
         `name the PATH of its file (…_FILE) instead of its value. Nothing was rendered.`,
     );
@@ -211,7 +211,7 @@ function renderEnvBody(layout: InstanceLayout, facts?: RenderFacts): string {
   const lines: string[] = [
     `# GENERATED FILE — do not edit.`,
     `#`,
-    `# The environment of the Dédalo site-builder daemon for instance '${layout.instance}'.`,
+    `# The settings of the Dédalo site-builder daemon for instance '${layout.instance}'.`,
   ];
 
   if (layout.description) {
@@ -233,15 +233,14 @@ function renderEnvBody(layout: InstanceLayout, facts?: RenderFacts): string {
     `# Every value below is DERIVED from the declaration at`,
     `#   ${assertOneLine('the manifest path', layout.manifestPath)}`,
     `# and installed by the provisioner; the generated unit (${layout.unitName})`,
-    `# is what puts it into the daemon's environment. A hand edit here is DRIFT: the stamp on`,
+    `# names this file to the daemon, which reads it at start. A hand edit here is DRIFT: the stamp on`,
     `# the first line is a hash of everything below it, so the next 'provision check' reports`,
     `# this file as edited. Change the declaration and re-run the provisioner instead — an`,
     `# edit made here is lost, and until it is lost it is a museum running a configuration`,
     `# nothing on disk describes.`,
     `#`,
     `# NO SECRET APPEARS IN THIS FILE. That is not a habit, it is what makes the file safe to`,
-    `# be readable by the service user's group at all — and its whole contents reach every`,
-    `# agent child this daemon spawns.`,
+    `# be readable by the service user's group at all, which every site's agent account is in.`,
   );
 
   lines.push(...credentialBlock(layout));

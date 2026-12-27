@@ -1,14 +1,15 @@
 /**
  * Build + preview routes — trigger a build, poll its status/log, and get the preview URL.
  *
- * Build is a mutation (audited); it returns 202 with the build id and runs detached.
+ * Build is a mutation (audited); it returns 202 with the build id and runs detached, at once or
+ * when its turn comes. Cancel (audited) ends one that still waits.
  * Status is a read the client polls, with the END of the log once the build ended. Preview returns the stable preprod
  * URL for the site plus the currently-served release — which the publish must name back — and the
  * address a publish would make public.
  */
 
 import { audit } from '../audit';
-import { getBuild, getBuildLog, startBuild } from '../build/builder';
+import { cancelBuild, getBuild, getBuildLog, startBuild } from '../build/builder';
 import { currentRelease } from '../build/promote';
 import { NotFoundError, ValidationError } from '../errors';
 import { requireActor } from '../security/auth';
@@ -27,12 +28,20 @@ export async function handleBuild(req: Request, params: Record<string, string>):
   return json(result, 202);
 }
 
+export async function handleCancelBuild(req: Request, params: Record<string, string>): Promise<Response> {
+  const { slug, id } = params;
+  const actor = requireActor((await readJson(req)) as Record<string, unknown>);
+  const record = await cancelBuild(slug, id);
+  await audit({ actor, action: 'cancel_build', site: slug, detail: { build_id: id } });
+  return json(record);
+}
+
 export async function handleGetBuild(_req: Request, params: Record<string, string>): Promise<Response> {
   const { slug, id } = params;
   const record = await getBuild(slug, id);
   if (!record) throw new NotFoundError(`No build '${id}' for '${slug}'`);
-  // A running build is polled every 1.5 s and nobody reads its log: up to 64 KB, sent once at the end.
-  const log = record.outcome === 'running' ? null : await getBuildLog(slug, id);
+  // A waiting or running build is polled every 1.5 s and nobody reads its log: up to 64 KB, sent once at the end.
+  const log = record.outcome === 'running' || record.outcome === 'queued' ? null : await getBuildLog(slug, id);
   return json({ ...record, log: log ?? '' });
 }
 

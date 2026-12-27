@@ -41,7 +41,6 @@ import { compareLocators, type Locator } from '../concepts/locator.ts';
 import { canonicalizeStoredSectionId, isSectionId } from '../concepts/section_id.ts';
 import { type MatrixRecord, readMatrixRecord } from '../db/matrix.ts';
 import { DedaloError } from '../errors/index.ts';
-import { createDataCache } from '../ontology/cache_factory.ts';
 import { labelByTipo } from '../ontology/labels.ts';
 import {
 	HIERARCHY_BUTTON_NEW,
@@ -63,11 +62,9 @@ import {
 } from '../ontology/resolver.ts';
 import { getSectionMap, getSectionMapValue } from '../ontology/section_map.ts';
 import {
-	type ChildLocator,
 	childAddresses,
 	countChildrenOrNull,
 	getChildren,
-	getChildrenRecursive,
 	getComponentOrderTipo,
 } from '../relations/children.ts';
 import { withheldTargetLabel } from '../relations/datalist.ts';
@@ -77,11 +74,11 @@ import {
 	RELATED_UNIDIRECTIONAL,
 	type RelatedReference,
 } from '../relations/related.ts';
+import { type BranchTerm, clearTermBranches, termBranch } from '../relations/term_branch.ts';
 import { stripTags } from '../resolve/html_text.ts';
 import { currentDataLang } from '../resolve/request_lang.ts';
 import { countInverseReferences } from '../search/search_related.ts';
 import { recordConfigStamp, treeConfigKeys } from '../section_record/machine_name_save.ts';
-import { currentSectionDataGeneration, memoizeDataReadAt } from '../section_record/save_event.ts';
 import { escapeHtml } from '../security/html_escape.ts';
 import type { Principal } from '../security/permissions.ts';
 import { getPermissions, getSectionPermissions } from '../security/permissions.ts';
@@ -175,23 +172,10 @@ export interface TsNodeData {
 	config_held?: true;
 }
 
-// ---------------------------------------------------------------------------
-// Resolved-child cache for indexation counting (content-keyed; bounded 1000).
-// Data-derived (child sets come from relation data of arbitrary thesaurus
-// records) with NO cheap reverse mapping from a written section to the cached
-// subtrees containing it — so ANY record write/delete drops the whole cache
-// (S2-10). PHP's twin was request-scoped; the full clear on write is the
-// process-lifetime equivalent (the cache exists for within-request batch
-// counting, so post-write cold starts are the designed cost, not a regression).
-// ---------------------------------------------------------------------------
-const resolvedChildCache = createDataCache<string, ChildLocator[]>((cache) => {
-	cache.clear();
-});
-
 /** Targeted eviction after a tree write (PHP invalidate_node :1021). */
 export function invalidateNode(sectionTipo: string, sectionId: number): void {
 	invalidateTermNode(sectionTipo, sectionId);
-	resolvedChildCache.clear();
+	clearTermBranches();
 }
 
 // ---------------------------------------------------------------------------
@@ -390,9 +374,9 @@ async function buildCountTotalsGroup(counted: {
 /**
  * Grouped indexation cross-reference count for an index-icon (PHP :1202). When
  * the ddo entry carries `show_data`, the count spans the node AND its recursive
- * descendants; otherwise just the node. The recursive child set is cached by
- * node identity (bounded 1000). Result shape mirrors count_data_group_by with the
- * label-enriched totals_group.
+ * descendants — termBranch, the expansion the list it opens is built from
+ * (relations/term_branch.ts); otherwise just the node. Result shape mirrors
+ * count_data_group_by with the label-enriched totals_group.
  *
  * THE POINTERS ARE NEVER FILTERED (WC-2026-11-11-relation-index-related-list-context
  * D2/D6, owner decision): the total and the groups count every record that points at
@@ -415,25 +399,8 @@ export async function getCountDataGroupBy(
 	// statically.
 	const { resolveIndexConfig } = await import('../relations/models/relation_index.ts');
 	const indexConfig = await resolveIndexConfig(componentTipo, sectionTipo);
-	const targets: { section_tipo: string; section_id: number }[] = [
-		{ section_tipo: sectionTipo, section_id: sectionId },
-	];
-	if (ddoEntry.show_data !== undefined) {
-		const cacheKey = `${sectionTipo}_${sectionId}`;
-		let records = resolvedChildCache.get(cacheKey);
-		if (records === undefined) {
-			const generation = currentSectionDataGeneration(); // before the await (RCX-271 class)
-			records = await getChildrenRecursive(sectionId, sectionTipo);
-			if (resolvedChildCache.size >= 1000) resolvedChildCache.clear();
-			memoizeDataReadAt(resolvedChildCache, cacheKey, records, generation);
-		}
-		// the subtree is the work, cached or not (E2 budget)
-		chargeRequestBudget(Math.ceil(records.length / CHILD_FLAGS_PER_UNIT), 'ts_object.index_count');
-		for (const record of records) {
-			targets.push({ section_tipo: record.section_tipo, section_id: Number(record.section_id) });
-		}
-	}
-
+	const term: BranchTerm = { section_tipo: sectionTipo, section_id: sectionId };
+	const targets = ddoEntry.show_data === undefined ? [term] : await termBranch(term);
 	const filterLocators = targets.map((target) => ({
 		type: indexConfig.relationType,
 		section_tipo: target.section_tipo,

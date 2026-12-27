@@ -21,7 +21,7 @@
  * This file used to be `envSchema.safeParse(process.env)`: whatever happened to be in the
  * environment, from whatever put it there. That is not a resolution path, it is an
  * accident with three different shapes — a developer's exported shell variables on a
- * laptop, Bun's automatic `.env.test` load in the suite, and systemd's EnvironmentFile on
+ * laptop, Bun's automatic `.env.test` load in the suite, and a unit's EnvironmentFile= on
  * a museum's host. The three disagreed in exactly the way that matters: a fully provisioned
  * instance (`src/provision/`) renders a SECRET-FREE env file and delivers every credential
  * through systemd `LoadCredential=`, and this module knew nothing of `$CREDENTIALS_DIRECTORY`
@@ -31,7 +31,7 @@
  *
  * So the source is now BUILT EXPLICITLY, in one order, everywhere:
  *
- *   1. THE NAMED ENV FILE — `$DEDALO_SITE_ENV_FILE`, else `.env.test` under NODE_ENV=test,
+ *   1. THE NAMED ENV FILE — `$DEDALO_SITE_ENV_FILE` (the generated unit states it), else `.env.test` under NODE_ENV=test,
  *      else `.env` beside this package. Parsed here, by this file, rather than trusted to
  *      have been loaded into the environment by something else. A relative path in it
  *      resolves against the FILE's directory, not the process's cwd, so `bun test` from the
@@ -395,7 +395,7 @@ const envSchema = z.object({
   BUILD_REGISTRY_HOSTS: egressHostList('BUILD_REGISTRY_HOSTS').default('registry.npmjs.org'),
   // The per-RUN share of the host, enforced by the kernel on the site's agent unit. Separate
   // from the daemon's own (instance.json `resources`): that one caps the DAEMON, these cap
-  // one agent run; the runs are units of their own and nothing caps their sum (RDA-860).
+  // one agent run; what caps their sum is the slice they run in (drivers/agent_slice.ts, RDA-860).
   // The defaults are layout's AGENT_RUN_CAPS: root renders the same numbers into every agent
   // unit, and the daemon checks what PID 1 loaded against these.
   AGENT_TURN_MEMORY_MAX: z.string().default(AGENT_RUN_CAPS.memoryMax),
@@ -438,11 +438,10 @@ const KNOWN_KEYS: readonly string[] = Object.keys(envSchema.shape).sort();
  * Everything else comes from the named env file. The list is short on purpose: each entry
  * is a fact about the RUN rather than about the museum.
  *
- *   - DEDALO_SITE_INSTANCE — the generated unit states it as `Environment=` AFTER its
- *     `EnvironmentFile=`, deliberately, so a stale env file can never tell the daemon it is
- *     a different museum than the unit that started it. Here that promise is kept one step
- *     harder: a disagreement between the two is a REFUSAL, not a silent win, because
- *     everything else in that file (the ROOTS) came from the same stale copy.
+ *   - DEDALO_SITE_INSTANCE — the generated unit states it as `Environment=`, so a stale env
+ *     file can never tell the daemon it is a different museum than the unit that started it. A
+ *     disagreement between the two is a REFUSAL, not a silent win, because everything else in
+ *     that file (the ROOTS) came from the same stale copy.
  *   - NODE_ENV / LOG_LEVEL — the env file may state them; a laptop and the suite set them
  *     ambiently and the rendered env deliberately does not carry them.
  */
@@ -488,8 +487,9 @@ function refuse(message: string): never {
 /**
  * Which env file this run reads.
  *
- * Named explicitly wherever it can be (`$DEDALO_SITE_ENV_FILE`, which the unit could set on
- * a host that keeps it somewhere unusual); otherwise the one file each context has always
+ * Named explicitly on every provisioned host (`$DEDALO_SITE_ENV_FILE`, an `Environment=` line of
+ * the generated unit: this module reads a FILE, so an `EnvironmentFile=` would reach nobody);
+ * otherwise the one file each context has always
  * meant — `.env.test` under the suite, `.env` beside the package on a laptop. A default
  * that follows NODE_ENV rather than the caller is what makes the suite's file the SAME
  * source the daemon parses, instead of something Bun happened to inject first.

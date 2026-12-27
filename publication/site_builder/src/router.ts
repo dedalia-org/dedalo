@@ -14,7 +14,7 @@
 
 import { config } from './config';
 import { MethodNotAllowedError, NotFoundError } from './errors';
-import { handleBuild, handleGetBuild, handlePreview } from './routes/builds';
+import { handleBuild, handleCancelBuild, handleGetBuild, handlePreview } from './routes/builds';
 import { handleCapabilities } from './routes/capabilities';
 import { handleHealth } from './routes/health';
 import {
@@ -78,6 +78,7 @@ register('POST', '/v1/sessions/:id/messages', handleSessionMessage);
 register('POST', '/v1/sessions/:id/stop', handleSessionStop);
 register('POST', '/v1/sites/:slug/build', handleBuild);
 register('GET', '/v1/sites/:slug/builds/:id', handleGetBuild);
+register('POST', '/v1/sites/:slug/builds/:id/cancel', handleCancelBuild);
 register('GET', '/v1/sites/:slug/preview', handlePreview);
 register('POST', '/v1/sites/:slug/publish', handlePublish);
 register('GET', '/v1/sites/:slug/publishes/:id', handleGetPublish);

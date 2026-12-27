@@ -17,7 +17,8 @@
 *
 * Bounds (defensive, so a rendering loop cannot grow memory):
 *   - max 50 entries; identical (msg, source, line) repeats collapse into the
-*     existing entry's `count` so an error storm cannot evict distinct errors;
+*     existing entry's `count` so an error storm cannot evict distinct errors
+*     (the msg is compared WITHOUT its request ids: every failure has its own);
 *   - per-field truncation: msg 2000, source 1024, stack 6000 chars.
 *
 * It also RAISES THE PAGE-WIDE ERROR SIGNAL (window event
@@ -53,6 +54,7 @@
 
 const MAX_ENTRIES	= 50
 const MAX_MSG		= 2000
+const MAX_CONSOLE_MSG	= 500
 const MAX_SOURCE	= 1024
 const MAX_STACK		= 6000
 const MAX_REQUEST_IDS	= 3
@@ -121,9 +123,28 @@ if (!window.dedalo_js_errors) {
 	}//end describe_error
 
 	/**
+	* ADD_REQUEST_IDS
+	* Join a repeat's request ids to its entry (latest MAX_REQUEST_IDS) and rewrite the msg.
+	* @param object entry
+	* @param array ids
+	* @return void
+	*/
+	const add_request_ids = function(entry, ids) {
+		const known	= entry.request_ids || []
+		const added	= ids.filter(id => !known.includes(id))
+		if (added.length===0) {
+			return
+		}
+		const max = entry.type==='console' ? MAX_CONSOLE_MSG : MAX_MSG
+		entry.text			= entry.text ?? entry.msg
+		entry.request_ids	= [...known, ...added].slice(-MAX_REQUEST_IDS)
+		entry.msg			= with_request_ids(entry.text, entry.request_ids, max)
+	}//end add_request_ids
+
+	/**
 	* PUSH_ERROR
 	* Append one captured entry to the bounded buffer, collapsing repeats
-	* of the same (msg, source, line) into the existing entry's count.
+	* of the same (msg without request ids, source, line) into the existing entry's count.
 	* @param object entry
 	* @return void
 	*/
@@ -140,12 +161,14 @@ if (!window.dedalo_js_errors) {
 		}
 		}
 		const buffer	= window.dedalo_js_errors
+		const text		= entry.text ?? entry.msg
 		const existing	= buffer.find(el =>
-			el.msg===entry.msg && el.source===entry.source && el.line===entry.line
+			(el.text ?? el.msg)===text && el.source===entry.source && el.line===entry.line
 		)
 		if (existing) {
 			existing.count	+= 1
 			existing.time	= entry.time
+			add_request_ids(existing, entry.request_ids || [])
 			return
 		}
 		if (buffer.length >= MAX_ENTRIES) {
@@ -177,7 +200,6 @@ if (!window.dedalo_js_errors) {
 	})
 
 	// console.error calls. See header for the cost contract.
-	const MAX_CONSOLE_MSG	= 500
 	const MAX_CONSOLE_STACK	= 2000
 	const RATE_PER_SECOND	= 20
 	window.dedalo_js_errors_dropped = 0
@@ -238,10 +260,7 @@ if (!window.dedalo_js_errors) {
 					el.count	+= 1
 					el.time		= new Date().toISOString()
 					const repeat_id = find_request_id(args)
-					if (repeat_id && !el.request_ids.includes(repeat_id)) {
-						el.request_ids	= [...el.request_ids, repeat_id].slice(-MAX_REQUEST_IDS)
-						el.msg			= with_request_ids(el.text, el.request_ids, MAX_CONSOLE_MSG)
-					}
+					add_request_ids(el, repeat_id ? [repeat_id] : [])
 					return
 				}
 			}
@@ -293,6 +312,7 @@ if (!window.dedalo_js_errors) {
 		try {
 			const reason = event.reason
 			const request_id = request_id_of(reason)
+			const request_ids = request_id ? [request_id] : []
 			let msg
 			let stack = null
 			if (reason instanceof Error) {
@@ -305,7 +325,9 @@ if (!window.dedalo_js_errors) {
 			}
 			push_error({
 				type	: 'unhandledrejection',
-				msg		: with_request_ids(msg, request_id ? [request_id] : [], MAX_MSG),
+				text	: truncate(msg, MAX_MSG),
+				request_ids : request_ids,
+				msg		: with_request_ids(msg, request_ids, MAX_MSG),
 				source	: null,
 				line	: null,
 				col		: null,

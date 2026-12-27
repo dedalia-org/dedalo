@@ -91,12 +91,12 @@ function rendered(version: number, edit?: (name: string, body: string) => string
   const files = new Map<string, string>();
   for (const artifact of artifacts) {
     const name = String(artifact.path).split('/').pop() as string;
-    if (artifact.kind !== 'agent_units' || !/\.(socket|target|service)$/.test(name)) continue;
+    if (artifact.kind !== 'agent_units' || !/\.(socket|target|service|slice)$/.test(name)) continue;
     files.set(name, edit ? edit(name, artifact.body) : artifact.body);
   }
   const shows = new Map<string, string>();
   for (const [name, body] of files) {
-    const kind: UnitKind = name.endsWith('.socket') ? 'socket' : name.endsWith('.target') ? 'target' : 'service';
+    const kind = /\.(socket|target|slice|service)$/.exec(name)?.[1] as UnitKind;
     // PID 1 is asked about the template as an instance (`<…>@probe.service`).
     shows.set(name.endsWith('@.service') ? name.replace('@.service', '@probe.service') : name, showOfRendered(body, kind));
   }
@@ -155,11 +155,11 @@ function rendered(version: number, edit?: (name: string, body: string) => string
 
 describe('render → load → conformance: every rendered (site, door) is accepted, strictly', () => {
   for (const version of [255, 257]) {
-    test(`at PID 1 = ${version}: every socket, target and template of 3 sites × 3 doors conforms, with no warning`, async () => {
+    test(`at PID 1 = ${version}: every socket, target and template of 3 sites × 3 doors, in their slices, conforms, with no warning`, async () => {
       const { conformance } = (await import('../src/drivers/confinement')) as unknown as { conformance: Conformance };
       const { gate, env, policy, files } = rendered(version);
       // The facts the policy was read from are the layout's (no silent re-pointing here).
-      expect({ sitesRoot: env.SITES_ROOT, units: files.size }).toEqual({ sitesRoot: roots.sitesRoot, units: SITES.length * DOORS.length * 3 });
+      expect({ sitesRoot: env.SITES_ROOT, units: files.size }).toEqual({ sitesRoot: roots.sitesRoot, units: SITES.length * DOORS.length * 3 + 2 });
       const refused: string[] = [];
       for (const [slug, k] of gate.identities) {
         for (const door of DOORS) {
@@ -188,6 +188,7 @@ describe('render → load → conformance: every rendered (site, door) is accept
       ['a catchable final kill', 'turn', body => body.replace('FinalKillSignal=SIGKILL', 'FinalKillSignal=SIGHUP'), 'FinalKillSignal'],
       ['a root-opened file handed to the run', 'git', body => body.replace('UMask=0007', 'UMask=0007\nOpenFile=/etc/shadow'), 'OpenFile'],
       ['a privileged ExecStart', 'git', body => body.replace(/^ExecStart=/m, 'ExecStart=+'), 'ExecStartEx flags'],
+      ['a run outside the shared limit', 'git', body => body.replace(/^Slice=.*$/m, 'Slice=system.slice'), 'Slice'],
       ['one tmpfs mask fewer', 'build', body => body.replace(/^TemporaryFileSystem=\/run:ro$/m, ''), 'TemporaryFileSystem'],
     ];
     const survived: string[] = [];

@@ -37,14 +37,14 @@ describe('SEC7-206..224: deploy scripts, nginx templates, CI & updater hardening
 		}
 		expect(read('deploy/nginx.simple.conf')).toContain('~ "^POST:multipart/form-data"');
 		expect(read('deploy/nginx.simple.conf')).toContain(
-			'limit_req zone=dedalo_api burst=40 nodelay;',
+			'limit_req zone=dedalo_api_ip burst=40 nodelay;',
 		);
 		expect(read('deploy/nginx.docker.conf')).toContain(
-			'limit_req zone=dedalo_docker_api burst=40 nodelay;',
+			'limit_req zone=dedalo_docker_api_ip burst=40 nodelay;',
 		);
 		expect(read('src/core/install/host/web/body_limits.ts')).toContain('^POST:');
 		expect(read('src/core/install/host/web/nginx.ts')).toContain(
-			'limit_req zone=dedalo_${name}_api burst=40 nodelay;',
+			'limit_req zone=dedalo_${name}_api_ip burst=40 nodelay;',
 		);
 	});
 

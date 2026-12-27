@@ -23,3 +23,10 @@
 - **Gate reconciliation:** no parity gate covers the key; no fixture edit. Gate:
   `test/unit/diffusion_ddo_hop_native.test.ts` (`nested_numbers`, `nested_deep_numbers`,
   `nested_scoped_numbers`).
+
+## Addendum 2026-12-26 — under `level: "record"` the placeholder names its own record
+
+The values of such a hop name their own target (WC-2026-12-24-diffusion-hop-levels), so its
+placeholder does too: `24.5`, empty, `8`, empty publish four records, `24.5<br>0<br>8<br>0`. Two
+placeholders shared one slot. "Merge keeps no position" above holds for a hop without that level.
+Gate: `test/unit/diffusion_ddo_hop_native.test.ts` (`record_slots`, `record_slots_below`).

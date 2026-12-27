@@ -14,6 +14,19 @@ if (!function_exists('debug_log')) {
 if (!defined('PUBLICATION_FILTER_SQL')) {
 	define('PUBLICATION_FILTER_SQL', ' ');
 }
+foreach ([
+	// a closed port: no test opens a connection
+	'MYSQL_DEDALO_HOSTNAME_CONN'	=> '127.0.0.1',
+	'MYSQL_DEDALO_USERNAME_CONN'	=> 'test',
+	'MYSQL_DEDALO_PASSWORD_CONN'	=> 'test',
+	'MYSQL_DEDALO_DATABASE_CONN'	=> 'web_test',
+	'MYSQL_DEDALO_DB_PORT_CONN'		=> 1,
+	'MYSQL_DEDALO_SOCKET_CONN'		=> null
+] as $web_data_test_name => $web_data_test_value) {
+	if (!defined($web_data_test_name)) {
+		define($web_data_test_name, $web_data_test_value);
+	}
+}
 require_once $web_data_test_root . '/publication/server_api/v1/common/class.web_data.php';
 
 
@@ -788,13 +801,170 @@ final class web_data_test extends TestCase {
 
 
 
-	public function test_selects_id_column() : void {
+	public function test_selects_column() : void {
 
-		$this->assertTrue(self::invoke('selects_id_column', "-- x\nSELECT `section_id` AS `id`,`a`\nFROM `t`"));
-		$this->assertTrue(self::invoke('selects_id_column', "-- x\nSELECT `id`,`a` FROM `t` UNION SELECT `section_id` AS `id`,`a` FROM `u`\nWHERE 1"));
-		$this->assertFalse(self::invoke('selects_id_column', "-- x\nSELECT `section_id`,COUNT(`section_id`) AS `COUNT(id)`\nFROM `t`"));
-		$this->assertFalse(self::invoke('selects_id_column', "-- x\nSELECT *\nFROM `t`\nWHERE id=1"));
-	}//end test_selects_id_column
+		$this->assertTrue(self::invoke('selects_column', "-- x\nSELECT `section_id` AS `id`,`a`\nFROM `t`", 'id'));
+		$this->assertTrue(self::invoke('selects_column', "-- x\nSELECT `id`,`a` FROM `t` UNION SELECT `section_id` AS `id`,`a` FROM `u`\nWHERE 1", 'id'));
+		$this->assertFalse(self::invoke('selects_column', "-- x\nSELECT `section_id`,COUNT(`section_id`) AS `COUNT(id)`\nFROM `t`", 'id'));
+		$this->assertFalse(self::invoke('selects_column', "-- x\nSELECT *\nFROM `t`\nWHERE id=1", 'id'));
+		$this->assertTrue(self::invoke('selects_column', "-- x\nSELECT *\nFROM `t`", 'section_id'));
+		$this->assertFalse(self::invoke('selects_column', "-- x\nSELECT `section_id` AS `id`\nFROM `t`", 'section_id'));
+	}//end test_selects_column
+
+
+
+	/* WHOLE REQUEST
+	----------------------------------------------------------------------- */
+
+	/**
+	* ROWS_SQL
+	* SQL of a request, one space between clauses. Tables named v7* have no `id`
+	*/
+	private static function rows_sql(array $options) : string {
+
+		$sql_options = (object)array_merge([
+			'table' => null, 'ar_fields' => ['*'], 'sql_fullselect' => false, 'section_id' => false,
+			'sql_filter' => '', 'ignore_tags' => true, 'lang' => null, 'order' => web_data::DEFAULT_ORDER,
+			'group' => false, 'limit' => 0, 'offset' => false, 'caller' => 'test'
+		], $options);
+		$lacks_id = function(string $table) : bool { return str_starts_with($table, 'v7'); };
+
+		$fullselect_lacks_id = false;
+		if ($sql_options->sql_fullselect) {
+			$sql_options->sql_fullselect = web_data::sanitize_sql_fullselect(
+				$sql_options->sql_fullselect,
+				function(string $table) use($lacks_id, &$fullselect_lacks_id) : bool {
+					return $fullselect_lacks_id = $lacks_id($table);
+				}
+			);
+		}
+		$sql = self::invoke('build_rows_query', $sql_options, $fullselect_lacks_id, $lacks_id);
+
+		return trim(preg_replace('/\s+/', ' ', substr($sql, strpos($sql, PHP_EOL))));
+	}//end rows_sql
+
+
+
+	public static function provider_rows_order() : array {
+		return [
+			'one table'					=> [['table' => 'v7_a', 'ar_fields' => ['titulo']], 'ORDER BY `section_id` ASC'],
+			'v6, id'					=> [['table' => 'v6_a', 'ar_fields' => ['id']], 'ORDER BY `section_id` ASC'],
+			'v6 union, id'				=> [['table' => 'v6_a,v6_b', 'ar_fields' => ['id','titulo']], 'ORDER BY `id` ASC'],
+			'v7 union, id'				=> [['table' => 'v7_a,v7_b', 'ar_fields' => ['id','titulo']], 'ORDER BY `id` ASC'],
+			'mixed union, id'			=> [['table' => 'v6_a,v7_b', 'ar_fields' => ['id','titulo']], 'ORDER BY `id` ASC'],
+			'union, section_id'			=> [['table' => 'v6_a,v6_b', 'ar_fields' => ['id','section_id']], 'ORDER BY `section_id` ASC'],
+			'union, all'				=> [['table' => 'v7_a,v7_b'], 'ORDER BY `section_id` ASC'],
+			'union, neither'			=> [['table' => 'v7_a,v7_b', 'ar_fields' => ['titulo']], null],
+			'fullselect union, id'		=> [['sql_fullselect' => 'SELECT id,titulo FROM v6_a UNION SELECT id,titulo FROM v7_b'], 'ORDER BY `id` ASC'],
+			'fullselect union, neither'	=> [['sql_fullselect' => 'SELECT titulo FROM v6_a UNION SELECT titulo FROM v6_b'], null],
+			'fullselect, one table'		=> [['sql_fullselect' => 'SELECT titulo FROM v7_a'], 'ORDER BY `section_id` ASC'],
+			'given order, v7'			=> [['table' => 'v7_a', 'ar_fields' => ['titulo'], 'order' => 'id DESC'], 'ORDER BY `section_id` DESC'],
+			'given order, v6'			=> [['table' => 'v6_a', 'ar_fields' => ['titulo'], 'order' => 'id DESC'], 'ORDER BY `id` DESC'],
+			'no order'					=> [['table' => 'v7_a', 'order' => false], null]
+		];
+	}//end provider_rows_order
+
+
+
+	#[DataProvider('provider_rows_order')]
+	public function test_rows_query_order(array $options, ?string $expected) : void {
+
+		$sql = self::rows_sql($options);
+		$at = strpos($sql, 'ORDER BY');
+		$this->assertSame($expected, $at===false ? null : substr($sql, $at));
+	}//end test_rows_query_order
+
+
+
+	public function test_rows_query_reads_section_id_only_in_tables_without_id() : void {
+
+		$options = ['ar_fields' => ['id','a'], 'sql_filter' => 'id=3', 'group' => 'id', 'order' => 'id ASC'];
+		$v6 = self::rows_sql(['table' => 'v6_a', ...$options]);
+		$v7 = self::rows_sql(['table' => 'v7_a', ...$options]);
+		$this->assertStringContainsString('SELECT `id`,`a` FROM `v6_a`', $v6);
+		$this->assertStringContainsString('GROUP BY `id`', $v6);
+		$this->assertFalse(str_contains($v6, 'section_id'));
+		$this->assertStringContainsString('SELECT `section_id` AS `id`,`a` FROM `v7_a`', $v7);
+		$this->assertStringContainsString('`section_id`=3', $v7);
+		$this->assertStringContainsString('GROUP BY `section_id`', $v7);
+	}//end test_rows_query_reads_section_id_only_in_tables_without_id
+
+
+
+	/* DB_NAME (SEC-057)
+	----------------------------------------------------------------------- */
+
+	public static function provider_foreign_db_names() : array {
+		return [
+			'dsn parts'		=> ['x;host=127.0.0.1;port=1;dbname=y;'],
+			'other db'		=> ['other_db'],
+			'array'			=> [['web_test']]
+		];
+	}//end provider_foreign_db_names
+
+
+
+	#[DataProvider('provider_foreign_db_names')]
+	public function test_a_foreign_db_name_is_refused_before_any_connection(mixed $db_name) : void {
+
+		foreach ([
+			['sql_fullselect' => 'SELECT id FROM t'],
+			['ar_fields' => ['id']]
+		] as $options) {
+			$log = tempnam(sys_get_temp_dir(), 'web_data');
+			$previous = ini_set('error_log', $log);
+			$response = web_data::get_rows_data((object)['table' => 't', 'db_name' => $db_name, ...$options]);
+			ini_set('error_log', (string)$previous);
+			$logged = (string)file_get_contents($log);
+			unlink($log);
+			$this->assertFalse($response->result);
+			$this->assertStringContainsString('Illegal db_name', $response->msg);
+			$this->assertFalse(str_contains($logged, 'get_PDO_connection'), $logged);
+			$this->assertFalse(str_contains($logged, 'table_lacks_id'), $logged);
+		}
+	}//end test_a_foreign_db_name_is_refused_before_any_connection
+
+
+
+	/**
+	* The sample config file builds the MYSQL_*_DATABASE_CONN constants from the request's db_name:
+	* with its $DEFAULT_DDBB there, the constant's name ('web_test' here) must not allow itself.
+	*/
+	public function test_a_requested_name_never_allows_itself() : void {
+
+		$GLOBALS['DEFAULT_DDBB'] = 'web_default';
+		try {
+			$this->assertFalse(web_data::check_safe_value('db_name', 'web_test'));
+			$this->assertTrue(web_data::check_safe_value('db_name', 'web_default'));
+
+			// a request that leaves the name to the constants is refused before it connects
+			$message = null;
+			try {
+				web_data::get_PDO_connection();
+			} catch (PDOException $e) {
+				$message = $e->getMessage();
+			}
+			$this->assertSame('Illegal database name', $message);
+		} finally {
+			unset($GLOBALS['DEFAULT_DDBB']);
+		}
+
+		// control: a config file of its own, without that variable
+		$this->assertTrue(web_data::check_safe_value('db_name', 'web_test'));
+	}//end test_a_requested_name_never_allows_itself
+
+
+
+	public function test_a_connection_refuses_a_name_with_dsn_parts() : void {
+
+		$message = null;
+		try {
+			web_data::get_PDO_connection(null, null, null, 'x;host=127.0.0.1;port=1');
+		} catch (PDOException $e) {
+			$message = $e->getMessage();
+		}
+		$this->assertSame('Illegal database name', $message);
+	}//end test_a_connection_refuses_a_name_with_dsn_parts
 
 
 

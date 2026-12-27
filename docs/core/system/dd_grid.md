@@ -191,7 +191,10 @@ splits into a config resolver and a live drive.
   resolves the term's backlink locators through the `relation_index` inverse
   engine, groups them by section, and renders one row per indexing record. It is
   served by the `get_indexation_grid` action on `dd_core_api`, which requires read
-  permission on the term's section.
+  permission on the term's section. For the recursive badge the request names one
+  term with `children_recursive: true` and the server lists its whole branch. A page
+  is a window over pointers, so the client asks for its total with
+  `breakdown: true` (`countIndexationRows`): pointers, not records.
 
 ## Client side
 

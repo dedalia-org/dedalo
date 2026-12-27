@@ -39,6 +39,8 @@
 import type { GoverningDdo } from '../concepts/governing_ddo.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import type { EmissionContext } from '../resolve/component_data.ts';
+import { ddoIsAuthorized, isFrameWithheld } from '../security/permissions.ts';
+import { currentPrincipal } from '../security/request_context.ts';
 import type { ElementNode } from './element_registry.ts';
 
 /** The emission scratch slot of this door's verdicts (EmissionContext.scratch). */
@@ -114,6 +116,14 @@ export async function admitFrameAtMain(
 	return recordedVerdict(emission, mainNode, frameDdo.tipo, main.section, async () => true);
 }
 
+/** The request's actor holds no access on the slot, where its frames are read from (permissions.ts). */
+export async function frameWithheldFromActor(
+	frameDdo: GoverningDdo,
+	main: { readonly section: string },
+): Promise<boolean> {
+	return isFrameWithheld(currentPrincipal(), frameReadSection(frameDdo, main), frameDdo.tipo);
+}
+
 /** The section a frame's bag is read from: the ddo's declared section, else the main's. */
 function frameReadSection(frameDdo: GoverningDdo, main: { readonly section: string }): string {
 	const declared = Array.isArray(frameDdo.section_tipo)
@@ -162,8 +172,6 @@ async function clientChildAdmitted(
 	emittedSection: string,
 ): Promise<boolean> {
 	if (serverDerivesAt(parentNode, tipo, emittedSection)) return true;
-	const { currentPrincipal } = await import('../security/request_context.ts');
-	const { ddoIsAuthorized } = await import('../security/permissions.ts');
 	return ddoIsAuthorized(currentPrincipal(), emittedSection, tipo);
 }
 
