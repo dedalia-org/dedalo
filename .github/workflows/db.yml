@@ -195,7 +195,10 @@ jobs:
         volumes:
           - pgdata:/var/lib/postgresql
         # Without a health gate the first psql races the server's own init.
+        # --shm-size: a parallel hash join's shared memory lives in /dev/shm, 64 MB by
+        # default in a container ("could not resize shared memory segment", run 52138186732).
         options: >-
+          --shm-size 1g
           --health-cmd "pg_isready -U postgres"
           --health-interval 10s
           --health-timeout 5s
@@ -256,7 +259,10 @@ jobs:
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: postgres
         # Without a health gate the first psql races the server's own init.
+        # --shm-size: a parallel hash join's shared memory lives in /dev/shm, 64 MB by
+        # default in a container ("could not resize shared memory segment", run 52138186732).
         options: >-
+          --shm-size 1g
           --health-cmd "pg_isready -U postgres"
           --health-interval 10s
           --health-timeout 5s
