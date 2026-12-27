@@ -171,6 +171,62 @@ class web_data {
 
 
 	/**
+	* ALLOWED_DATABASES
+	* The databases a request may name (SEC-057): `API_ALLOWED_DATABASES` (array or CSV), else the
+	* entries of `API_WEB_USER_CODE_MULTIPLE`; and always the default one of the config file.
+	* The default is read from `$DEFAULT_DDBB`, never from the MYSQL_*_DATABASE_CONN constants when
+	* that variable is there: the config file builds the constants from the request's own db_name, so
+	* a name taken from them allows itself.
+	* @return array
+	*/
+	private static function allowed_databases() : array {
+
+		$allowed = [];
+
+		if (defined('API_ALLOWED_DATABASES')) {
+			$cfg = constant('API_ALLOWED_DATABASES');
+			$allowed = is_array($cfg) ? $cfg : array_map('trim', explode(',', (string)$cfg));
+		}
+
+		if (empty(array_filter($allowed)) && defined('API_WEB_USER_CODE_MULTIPLE')) {
+			$allowed = array_map(
+				fn($row) => ((array)$row)['db_name'] ?? '',
+				(array)constant('API_WEB_USER_CODE_MULTIPLE')
+			);
+		}
+
+		$default = $GLOBALS['DEFAULT_DDBB'] ?? null;
+		if (!empty($default)) {
+			$allowed[] = $default;
+		}
+
+		// a config file of its own, with neither a list nor $DEFAULT_DDBB: its constants
+		if (empty(array_filter($allowed))) {
+			foreach (['MYSQL_WEB_DATABASE_CONN', 'MYSQL_DEDALO_DATABASE_CONN'] as $name) {
+				if (defined($name)) {
+					$allowed[] = constant($name);
+				}
+			}
+		}
+
+		return array_values(array_filter($allowed, fn($name) => is_string($name) && $name!==''));
+	}//end allowed_databases
+
+
+
+	/**
+	* IS_ALLOWED_DATABASE
+	* @param string $name
+	* @return bool
+	*/
+	private static function is_allowed_database(string $name) : bool {
+
+		return in_array($name, self::allowed_databases(), true);
+	}//end is_allowed_database
+
+
+
+	/**
 	* GET_DB_CONNECTION
 	* @return object $mysql_conn
 	*/
@@ -191,6 +247,11 @@ class web_data {
 					$database = MYSQL_WEB_DATABASE_CONN;
 				}else{
 					$database = MYSQL_DEDALO_DATABASE_CONN;
+				}
+
+			// the config file may have built that constant from the request's db_name
+				if (!self::is_allowed_database((string)$database)) {
+					die("Error. Illegal database name");
 				}
 		}
 
@@ -233,7 +294,8 @@ class web_data {
 		$socket		= !empty($socket) ? $socket : MYSQL_DEDALO_SOCKET_CONN;
 
 		// a ';' in the name would add parts to the dsn (another host)
-			if (preg_match('/[;\x00-\x1F\x7F]/', (string)$database)!==0) {
+		// and the config file may have built the default from the request's db_name
+			if (preg_match('/[;\x00-\x1F\x7F]/', (string)$database)!==0 || !self::is_allowed_database((string)$database)) {
 				throw new PDOException('Illegal database name');
 			}
 
@@ -344,45 +406,12 @@ class web_data {
 				// SEC-057: $db_name is user-controlled via JSON/GET input. The
 				// syntactic check alone let callers pivot to any database the
 				// `read_only_user` account could reach. Layer an explicit
-				// allowlist on top when the deployer configures
-				// `API_ALLOWED_DATABASES` (array or CSV). Entries in
-				// `API_WEB_USER_CODE_MULTIPLE` count as well (legacy multi-db
-				// deployments).
+				// allowlist on top (allowed_databases).
 				if (!is_string($value) || preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $value) !== 1) {
 					debug_log(__METHOD__." SEC-057: test $name not passed! ".json_encode($value), logger::ERROR);
 					return false;
 				}
-				$allowed_dbs = [];
-				if (defined('API_ALLOWED_DATABASES')) {
-					$cfg = constant('API_ALLOWED_DATABASES');
-					if (is_array($cfg)) {
-						$allowed_dbs = $cfg;
-					} else if (is_string($cfg) && $cfg !== '') {
-						$allowed_dbs = array_map('trim', explode(',', $cfg));
-					}
-				}
-				if (empty($allowed_dbs) && defined('API_WEB_USER_CODE_MULTIPLE')) {
-					$multi = constant('API_WEB_USER_CODE_MULTIPLE');
-					if (is_array($multi)) {
-						foreach ($multi as $row) {
-							if (is_object($row) && !empty($row->db_name)) {
-								$allowed_dbs[] = (string)$row->db_name;
-							} else if (is_array($row) && !empty($row['db_name'])) {
-								$allowed_dbs[] = (string)$row['db_name'];
-							}
-						}
-					}
-				}
-				if (empty($allowed_dbs)) {
-					// fall back to the default configured web DB only
-					if (defined('MYSQL_WEB_DATABASE_CONN')) {
-						$allowed_dbs[] = (string)constant('MYSQL_WEB_DATABASE_CONN');
-					}
-					if (defined('MYSQL_DEDALO_DATABASE_CONN')) {
-						$allowed_dbs[] = (string)constant('MYSQL_DEDALO_DATABASE_CONN');
-					}
-				}
-				if (!in_array((string)$value, $allowed_dbs, true)) {
+				if (!self::is_allowed_database((string)$value)) {
 					debug_log(__METHOD__." SEC-057: db_name outside allowlist: ".to_string($value), logger::ERROR);
 					return false;
 				}

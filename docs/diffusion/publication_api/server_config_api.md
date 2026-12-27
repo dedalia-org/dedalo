@@ -180,6 +180,22 @@ define('MYSQL_DEDALO_DATABASE_CONN', 'dedalo_public');
 >   : $DEFAULT_DDBB;    // fallback to default DDBB
 > define('MYSQL_DEDALO_DATABASE_CONN', $db_name);
 > ```
+>
+> A request can only name a database you declare in [`API_ALLOWED_DATABASES`](#setting-the-databases-a-request-may-name). Any other name is refused.
+
+---
+
+### Setting the databases a request may name
+
+./dedalo/publication/server_api/v1/config_api/server_config_api.php
+
+API_ALLOWED_DATABASES `array` *optional*
+
+The databases that `db_name` may ask for, besides `$DEFAULT_DDBB`, which is always served. Without it only `$DEFAULT_DDBB` is served, and the ones of `API_WEB_USER_CODE_MULTIPLE` if this file defines that constant.
+
+```php
+define('API_ALLOWED_DATABASES', ['web_my_entity', 'web_other']);
+```
 
 ---
 

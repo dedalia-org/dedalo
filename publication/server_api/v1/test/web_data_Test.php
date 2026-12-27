@@ -926,6 +926,35 @@ final class web_data_test extends TestCase {
 
 
 
+	/**
+	* The sample config file builds the MYSQL_*_DATABASE_CONN constants from the request's db_name:
+	* with its $DEFAULT_DDBB there, the constant's name ('web_test' here) must not allow itself.
+	*/
+	public function test_a_requested_name_never_allows_itself() : void {
+
+		$GLOBALS['DEFAULT_DDBB'] = 'web_default';
+		try {
+			$this->assertFalse(web_data::check_safe_value('db_name', 'web_test'));
+			$this->assertTrue(web_data::check_safe_value('db_name', 'web_default'));
+
+			// a request that leaves the name to the constants is refused before it connects
+			$message = null;
+			try {
+				web_data::get_PDO_connection();
+			} catch (PDOException $e) {
+				$message = $e->getMessage();
+			}
+			$this->assertSame('Illegal database name', $message);
+		} finally {
+			unset($GLOBALS['DEFAULT_DDBB']);
+		}
+
+		// control: a config file of its own, without that variable
+		$this->assertTrue(web_data::check_safe_value('db_name', 'web_test'));
+	}//end test_a_requested_name_never_allows_itself
+
+
+
 	public function test_a_connection_refuses_a_name_with_dsn_parts() : void {
 
 		$message = null;

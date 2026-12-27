@@ -17,6 +17,7 @@ Merged since the last release; these ship with the next one.
 
 !!! warning "Action needed when you update"
 
+    - The publication API v1 serves only the databases its configuration declares.
     - A data frame follows only its own permissions, whatever its main field allows.
     - The site builder's agents and builds share a memory and processor limit, and two builds run at once. Run `provision apply` for each site builder instance.
     - In published texts, each linked person keeps their own name when another has none.
@@ -2465,6 +2466,14 @@ Merged since the last release; these ship with the next one.
 ### For administrators
 
 #### Security
+
+- **The publication API v1 serves only the databases its configuration declares.** *(action needed)*
+
+    A request to the API v1 can name a database with `db_name`. The name was compared with a value that the sample configuration takes from the same request, so every name was accepted: with a valid code, a request read any database that the API's MySQL account can read. An account limited to its own database, as the guided install makes it, exposed nothing.
+
+    Only `$DEFAULT_DDBB` is served now, and the databases you list in `API_ALLOWED_DATABASES`. **If a website asks for another database with `db_name`, declare it** in the API's configuration file before you update the API: `define('API_ALLOWED_DATABASES', ['web_my_entity', 'web_other']);`.
+
+    Wire contract: `WC-2026-12-27-publication-api-v1-database-names`.
 
 - **A published text no longer shows the address of a record that is not published, however its mark was stored.**
 
@@ -7628,7 +7637,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 256 entries"
+??? note "Wire contract — 257 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -7886,6 +7895,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-26-publication-api-v2-restricted-passages`
     - `WC-2026-12-26-site-builder-build-queue`
     - `WC-2026-12-27-login-says-maintenance`
+    - `WC-2026-12-27-publication-api-v1-database-names`
 
 ## 7.0.0-beta.10 — 2026-12-08
 
