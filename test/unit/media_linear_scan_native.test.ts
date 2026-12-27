@@ -206,10 +206,13 @@ describe('RCZ-010 svgEnvelopeRefusal (the structural envelope parse) is linear',
 
 	test('the most declarations a root may carry × N elements, each sibling declaring one more', () => {
 		const root = `<svg ${SVG_ROOT_NS}${declarations(MAX_ENVELOPE_XMLNS_PER_ELEMENT - 1)}>`;
+		const make = (n: number) => `${root}${'<g xmlns:q="u"/>'.repeat(n)}</svg>`;
+		// the answer is judged at fixed sizes: how often the timed runs repeat is the machine's speed
+		for (const n of [1, 256, 1024]) expect(svgEnvelopeRefusal(make(n))).toBeNull();
 		assertLinear(
 			'root at the declaration cap + <g xmlns:q/> × n',
-			(n) => `${root}${'<g xmlns:q="u"/>'.repeat(n)}</svg>`,
-			(text) => expect(svgEnvelopeRefusal(text)).toBeNull(),
+			make,
+			svgEnvelopeRefusal,
 			256,
 			EIGHT_MIB,
 		);
@@ -268,13 +271,10 @@ describe('RCZ-010 svgEnvelopeRefusal (the structural envelope parse) is linear',
 
 	test('mismatched close tags at the depth cap (htmlparser2 walks its open stack per close)', () => {
 		const opened = `<svg ${SVG_ROOT_NS}>${'<g>'.repeat(MAX_ENVELOPE_DEPTH - 1)}`;
-		assertLinear(
-			'</x> × n at the depth cap',
-			(n) => `${opened}${'</x>'.repeat(n)}</svg>`,
-			(text) => expect(svgEnvelopeRefusal(text)).toBeNull(),
-			256,
-			EIGHT_MIB,
-		);
+		const make = (n: number) => `${opened}${'</x>'.repeat(n)}</svg>`;
+		// the answer is judged at fixed sizes: how often the timed runs repeat is the machine's speed
+		for (const n of [1, 256, 1024]) expect(svgEnvelopeRefusal(make(n))).toBeNull();
+		assertLinear('</x> × n at the depth cap', make, svgEnvelopeRefusal, 256, EIGHT_MIB);
 	});
 
 	test('deep nesting is refused at the depth cap, whatever follows (the parse stops)', () => {

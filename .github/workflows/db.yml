@@ -134,6 +134,9 @@ jobs:
     # CANCELLED at 90 after "unit_baseline: no drift" + "parity_baseline: no drift", in
     # the MariaDB tier — the cap was cutting off finished work, not catching a hang.
     # Still a hang detector; still the durable fix is sharding (above), then re-pin DOWN.
+    # 2026-12-27: SHARDED, DEDALO_CI_UNIT_BINS=2 below. The serial unit tier took 84 min on
+    # d0934f71a7 and the job was cancelled at 120 in the MariaDB tier. 2 is what the
+    # service's stock max_connections (100) seats (ci/compose.yml).
     timeout-minutes: 120
     # THE CI IMAGE (ci/image.json — scripts/lib/ci_image.ts), the one ci:local and GitLab
     # run: bun = .bun-version, pg18 client, Chromium, media tools, git. As uid 1001, the
@@ -156,6 +159,7 @@ jobs:
     # scripts default DB_HOST to 127.0.0.1 — hosted_env.sh — and honour this).
     env:
       DB_HOST: postgres
+      DEDALO_CI_UNIT_BINS: '2'
 
     services:
       postgres:

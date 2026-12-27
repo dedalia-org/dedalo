@@ -1971,7 +1971,7 @@ describe('tier wiring — every gate is reached by a workflow that executes', ()
 			`Tier roots whose red-baseline check cannot fail them:\n  ${faults.join('\n  ')}`,
 		).toEqual([]);
 		// The floor: the DB tier runs BOTH checks (the unit one blocking since 2026-10-02).
-		// (unset DEDALO_CI_UNIT_BINS = serial, `--bins=1`: GitHub's db.yml; ci:local shards.)
+		// (unset DEDALO_CI_UNIT_BINS = serial, `--bins=1`; ci:local and GitHub's db.yml shard.)
 		expect(checked.get('scripts/ci/db_tier.sh')).toEqual([
 			'run scripts/unit_baseline.ts --check --bins=1',
 			'run scripts/parity_baseline.ts --check',

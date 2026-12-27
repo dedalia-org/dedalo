@@ -277,8 +277,8 @@ bun test --timeout=30000 "${TEST_ORDER_PATHS[@]}" || tw_rc=$?
 # (UNIT_TIER.recordOnlyInCiImage). A refused write is RED; only a written baseline is
 # copied out, and ci:local copies it into the checkout only if this whole tier ends green.
 # No workflow names any of these keys, nor the parity tier's (ci_workflow_tripwire).
-# SHARDED CHECK. `DEDALO_CI_UNIT_BINS=N` (N > 1; set by ci:local, default 4 there, unset =
-# serial on GitHub) measures the check with `unit_baseline.ts --bins=N`: the shard runner,
+# SHARDED CHECK. `DEDALO_CI_UNIT_BINS=N` (N > 1; set by ci:local, default 4 there, and by
+# GitHub's db.yml, 2; unset = serial) measures the check with `unit_baseline.ts --bins=N`: the shard runner,
 # every bin on its own clone of the suite database, the template SEALED for the run, the
 # serial pool configuration, the per-bin JUnit merged into the one run the baseline reads.
 # Admissible because it was MEASURED equal to the serial K=5/J=8 campaign on every key

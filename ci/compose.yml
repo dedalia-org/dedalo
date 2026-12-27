@@ -128,8 +128,8 @@ services:
     # max_connections sized for the SHARDED unit check (DEDALO_CI_UNIT_BINS, default 4 on
     # ci:local): every bin runs the SERIAL pool configuration (16 backends per process,
     # ×2 for a spawned grandchild — scripts/test_shard.ts assessConnectionBudget), and the
-    # runner refuses rather than shrink a pool. The stock 100 seats 2 bins; GitHub's db.yml
-    # service cannot pass server args and runs the check serial (bins unset = 1).
+    # runner refuses rather than shrink a pool. The stock 100 seats 2 bins, and GitHub's db.yml
+    # service cannot pass server args: that is why it runs 2.
     command: ['postgres', '-c', 'max_connections=300']
     # 300 backends × shared_buffers-sized parallel work need more than Docker's 64 MB /dev/shm.
     shm_size: 1g
