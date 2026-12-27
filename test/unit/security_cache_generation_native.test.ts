@@ -91,7 +91,7 @@ const caches = () =>
 	listSecurityCaches().filter(
 		(cache) =>
 			cache.name.startsWith('census_probe') ||
-			!cache.invalidatedBy.every((section) => section.startsWith('zz')),
+			!cache.invalidatedBy.every((section) => /^z{2}/.test(section)),
 	);
 
 afterEach(() => {
