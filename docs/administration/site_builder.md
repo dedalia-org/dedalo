@@ -105,6 +105,15 @@ each instance. The daemon goes on running the old code until it is restarted: `c
 `apply` restarts the daemon. The restart ends the agent sessions that are open, so run it when nobody is
 building.
 
+**Coming from an earlier release**, whose copy was `/opt/dedalo/provision/site_builder`: remove first any
+change made by hand to a service with `systemctl edit`, because `check` does not report it:
+
+```bash
+sudo systemctl revert dedalo-site-builder@<instance>
+```
+
+Then make the copy, declare it and apply, as above. When every instance runs from it, delete the old folder.
+
 Every command then names that copy:
 
 ```bash
