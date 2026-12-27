@@ -5,7 +5,8 @@
  * is asked for every saved, uploaded, imported or restored image name, and read the whole
  * section each time. Migration 0023 / `all_matrix_name_fold_idx` serve it.
  *
- * What is proven, on a section of thousands of records written and rolled back here: the
+ * What is proven, on a section of thousands of records written and rolled back here, in a
+ * private copy of the table (see `ownTable`): the
  * plan of the REAL statement uses the SHIPPED index; the answers are the ones the plain
  * comparison gives, for every kind of stored value; and what the index may not hold is
  * still found.
@@ -55,10 +56,30 @@ async function runOnTable(file: string): Promise<void> {
 
 async function foldIndexes(): Promise<string[]> {
 	const rows = (await sql.unsafe(
-		`SELECT indexname FROM pg_indexes WHERE tablename = $1 AND indexname LIKE '%fold_idx' ORDER BY 1`,
+		`SELECT indexname FROM pg_indexes WHERE tablename = $1 AND indexname LIKE '%fold_idx'
+		    AND schemaname = pg_my_temp_schema()::regnamespace::text ORDER BY 1`,
 		[TABLE],
 	)) as { indexname: string }[];
 	return rows.map((row) => row.indexname);
+}
+
+/**
+ * A copy of the table that only this transaction sees, under the same name, without the
+ * fold index. On the shared table the plan depended on the neighbours: an index built in a
+ * transaction over rows another one has just updated, while any older snapshot of the
+ * database is open (an automatic ANALYZE is enough), may not be used by that transaction
+ * (`pg_index.indcheckxmin`), and the planner read the rows instead.
+ */
+async function ownTable(): Promise<void> {
+	await sql.unsafe(`CREATE TEMP TABLE ${TABLE} (LIKE ${TABLE} INCLUDING ALL) ON COMMIT DROP`);
+	await sql.unsafe('SET LOCAL search_path = pg_temp');
+	const copied = (await sql.unsafe(
+		`SELECT indexname FROM pg_indexes WHERE tablename = $1 AND indexdef LIKE '%{1,255}%'
+		    AND schemaname = pg_my_temp_schema()::regnamespace::text`,
+		[TABLE],
+	)) as { indexname: string }[];
+	expect(copied.length).toBeGreaterThan(0); // the suite database ships the fold index
+	for (const { indexname } of copied) await sql.unsafe(`DROP INDEX "${indexname}"`);
 }
 
 /** Run `body` over the built section and give everything back. */
@@ -66,7 +87,7 @@ async function onBuiltSection(body: () => Promise<void>, ran = [PREVIOUS, FILE])
 	await assertTestDatabase('media_name_index_native');
 	const undo = new Error('rolled back on purpose');
 	await withTransaction(async () => {
-		await sql.unsafe(`DROP INDEX IF EXISTS ${TABLE}_string_fold_idx, ${TABLE}_name_fold_idx`);
+		await ownTable();
 		for (const file of ran) await runOnTable(file);
 		const insert = `INSERT INTO ${TABLE} (section_tipo, section_id, string)`;
 		await sql.unsafe(
