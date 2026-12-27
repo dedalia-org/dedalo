@@ -712,8 +712,8 @@ render <<'EOF' | sudo tee "/etc/nginx/conf.d/dedalo-$I.conf" >/dev/null
 # compares this file with its own render: change the answers and re-run the installer;
 # a by-hand host edits it only where manual_install.md says.
 
-limit_req_zone $binary_remote_addr zone=dedalo_@@INSTANCE@@_api:10m rate=20r/s;
-limit_req_zone $binary_remote_addr zone=dedalo_@@INSTANCE@@_upload:10m rate=100r/s;
+limit_req_zone $binary_remote_addr zone=dedalo_@@INSTANCE@@_api_ip:10m rate=20r/s;
+limit_req_zone $binary_remote_addr zone=dedalo_@@INSTANCE@@_upload_ip:10m rate=100r/s;
 limit_req_zone $binary_remote_addr zone=dedalo_@@INSTANCE@@_tiles:10m rate=100r/s;
 upstream dedalo_@@INSTANCE@@ { server unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock; }
 
@@ -1093,8 +1093,8 @@ render <<'EOF' | sudo tee "/etc/nginx/conf.d/dedalo-$I.conf" >/dev/null
 # compares this file with its own render: change the answers and re-run the installer;
 # a by-hand host edits it only where manual_install.md says.
 
-limit_req_zone $binary_remote_addr zone=dedalo_@@INSTANCE@@_api:10m rate=20r/s;
-limit_req_zone $binary_remote_addr zone=dedalo_@@INSTANCE@@_upload:10m rate=100r/s;
+limit_req_zone $binary_remote_addr zone=dedalo_@@INSTANCE@@_api_ip:10m rate=20r/s;
+limit_req_zone $binary_remote_addr zone=dedalo_@@INSTANCE@@_upload_ip:10m rate=100r/s;
 limit_req_zone $binary_remote_addr zone=dedalo_@@INSTANCE@@_tiles:10m rate=100r/s;
 upstream dedalo_@@INSTANCE@@ { server unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock; }
 
@@ -1156,7 +1156,7 @@ server {
 		proxy_set_header Host $host;
 		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 		proxy_set_header X-Forwarded-Proto $scheme;
-		limit_req zone=dedalo_@@INSTANCE@@_api burst=40 nodelay;
+		limit_req zone=dedalo_@@INSTANCE@@_api_ip burst=40 nodelay;
 		proxy_read_timeout 300s;
 		proxy_send_timeout 300s;
 		proxy_buffering off;
@@ -1183,7 +1183,7 @@ server {
 		internal;
 		client_max_body_size 288m;
 		rewrite ^/__dedalo_upload(/.*)$ $1 break;
-		limit_req zone=dedalo_@@INSTANCE@@_upload burst=100 nodelay;
+		limit_req zone=dedalo_@@INSTANCE@@_upload_ip burst=100 nodelay;
 		proxy_read_timeout 300s;
 		proxy_send_timeout 300s;
 		proxy_buffering off;

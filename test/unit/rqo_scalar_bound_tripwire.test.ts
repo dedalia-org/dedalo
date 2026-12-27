@@ -600,7 +600,7 @@ describe('rqo scalar bound tripwire (audit 2026-08-26 SEC-21)', () => {
 			if (!text.includes('proxy_pass http://dedalo_ts')) continue;
 			// The API zone is keyed by the source address — directly, or through
 			// the upload-chunk map whose no-Content-Range branch IS the address.
-			const key = /limit_req_zone\s+\$(\w+)\s+zone=dedalo_api:/.exec(text)?.[1];
+			const key = /limit_req_zone\s+\$(\w+)\s+zone=dedalo_api_ip:/.exec(text)?.[1];
 			const declaresZone =
 				key === 'binary_remote_addr' ||
 				(key !== undefined &&

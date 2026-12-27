@@ -809,8 +809,7 @@ export const DONE_TEXT = Object.freeze({
 			return `${unit} is running under systemd and starts at boot; its health watchdog and nightly backup timer are armed (systemctl status ${unit} · journalctl -u ${unit}). Do not start dedalo-ts.service — that is the single-instance unit of the manual procedure, not this instance.`;
 		}
 		if (ending.route === 'docker' || ending.route === 'trial') {
-			const compose = `docker compose -f ${ending.route === 'trial' ? 'docker-compose.simple.yml' : 'docker-compose.yml'} -f compose.override.yaml --env-file .dedalo.env`;
-			return `The stack is up under Docker and restarts with it — from this checkout: \`${compose} ps\` / \`${compose} logs dedalo\` (all three files, or compose resolves its built-in defaults).`;
+			return stackNext(ending);
 		}
 		return engineNext(ending);
 	},
@@ -854,6 +853,23 @@ interface DoneEnding {
 	readonly keptLive: boolean;
 	readonly undone?: readonly string[];
 	readonly served?: ServedEnding;
+	readonly folder?: string;
+}
+
+/**
+ * What the stack's folder is (VM check of RC1, D7): with `--release` it is inside the
+ * installer's cache, which reads as something to clean.
+ */
+function liveFolder(folder: string | undefined): string {
+	if (folder === undefined) return '';
+	const cache = /^(.*\/dedalo-install)\/release\//.exec(folder)?.[1];
+	return ` That folder IS this installation: its .dedalo.env, compose files and certificates (a local CA's key too) are only there. Keep it${cache === undefined ? '' : `, and never clean ${cache}, the installer's cache that holds it`}.`;
+}
+
+/** What comes next on a stack that is up: its commands, and the folder they run from. */
+function stackNext(ending: DoneEnding): string {
+	const compose = `docker compose -f ${ending.route === 'trial' ? 'docker-compose.simple.yml' : 'docker-compose.yml'} -f compose.override.yaml --env-file .dedalo.env`;
+	return `The stack is up under Docker and restarts with it — from ${ending.folder ?? 'this checkout'}: \`${compose} ps\` / \`${compose} logs dedalo\` (all three files, or compose resolves its built-in defaults).${liveFolder(ending.folder)}`;
 }
 
 /** What comes next on an engine run: the served developer listener, systemd, or the supervisor. */

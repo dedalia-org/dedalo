@@ -56,7 +56,7 @@ On Apache the instance also gets [its own web backend](#one-apache-backend-per-i
 - **the app page proxied to the engine**: `/dedalo/core/page/` and every `.html` document under `/dedalo/` are served by the engine, with its `Content-Security-Policy`, and only the scripts, styles and images come from the client folder. Served from the folder, the page would carry no policy;
 - **request bodies streamed to the engine** (`proxy_request_buffering off` on nginx; Apache streams by default), so the engine refuses an anonymous body on its headers before nginx stores it.
 
-Before every reload the configuration is tested, and a failed test puts the files back as they were. A reload applies every pending change of the web server's configuration, not only this site's, which the Review says next to the command.
+Before every reload the configuration is tested, and a failed test puts the files back as they were. An nginx reload counts as done only when nginx has started new worker processes: nginx can refuse at the reload what its own test passed, and then goes on with the previous configuration while the reload command succeeds. The installer, `--refresh-units`, the media-rules script and the certificate renewal stop and say so ([nginx keeps its previous configuration](troubleshooting.md#nginx-keeps-its-previous-configuration)). A reload applies every pending change of the web server's configuration, not only this site's, which the Review says next to the command.
 
 ### One Apache backend per instance
 
@@ -254,8 +254,8 @@ upstream dedalo_ts {
 # sends up to 50 at once. Map tiles get a third zone: one map view asks for up to a
 # few hundred, and they must not use up the room of the API calls. Every zone is
 # keyed by the source address, never by a header the client chooses.
-limit_req_zone $binary_remote_addr zone=dedalo_api:10m rate=20r/s;
-limit_req_zone $binary_remote_addr zone=dedalo_upload:10m rate=100r/s;
+limit_req_zone $binary_remote_addr zone=dedalo_api_ip:10m rate=20r/s;
+limit_req_zone $binary_remote_addr zone=dedalo_upload_ip:10m rate=100r/s;
 limit_req_zone $binary_remote_addr zone=dedalo_tiles:10m rate=100r/s;
 
 server {
@@ -316,7 +316,7 @@ server {
 	# API + dynamic routes. A regex location outranks every prefix location, so
 	# this keeps precedence over the /dedalo/ static alias below.
 	location ~ ^/(api/v1/|dedalo/core/api/) {
-		limit_req zone=dedalo_api burst=40 nodelay;
+		limit_req zone=dedalo_api_ip burst=40 nodelay;
 		proxy_request_buffering off; # the engine refuses a body on its headers
 		proxy_pass http://dedalo_ts;
 		proxy_http_version 1.1;
@@ -350,7 +350,7 @@ server {
 		internal;
 		client_max_body_size 288m;
 		rewrite ^/__dedalo_upload(/.*)$ $1 break;
-		limit_req zone=dedalo_upload burst=100 nodelay;
+		limit_req zone=dedalo_upload_ip burst=100 nodelay;
 		proxy_request_buffering off;
 		proxy_pass http://dedalo_ts;
 		proxy_http_version 1.1;

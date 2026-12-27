@@ -842,6 +842,7 @@ async function executeHost(
 	keep: (() => Promise<string[]>) | undefined,
 ): Promise<never> {
 	const { executeHostInstall } = await import('../src/core/install/host/host_executor.ts');
+	const { sourceTreeRoot } = await import('../src/core/install/host/source.ts');
 	const outcome = await withKeptAnswers(await executeHostInstall(request, reporter.io), keep);
 	cleanupCatalog();
 	const answers = request.planFile?.answers ?? request.givenAnswers ?? {};
@@ -856,6 +857,7 @@ async function executeHost(
 			keptLive: outcome.keptLive,
 			undone: outcome.undone,
 			told: outcome.exitCode === 0 ? outcome.told : [],
+			...(route === 'production' ? {} : { folder: sourceTreeRoot() }),
 		},
 	});
 	process.exit(outcome.exitCode);

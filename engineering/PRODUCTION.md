@@ -1435,7 +1435,7 @@ cannot even be attempted before step 1:
       are dot-prefixed, and a root that comes back non-empty and unmarked is
       refused by the provisioner (SITE_BUILDER_INSTANCES.md §5). A restore that
       skips dotfiles produces a host that will not converge.
-   3. `sudo bun run --cwd /opt/dedalo/provision/site_builder provision apply --instance <instance>`
+   3. `sudo bun run --cwd /opt/dedalo/provision/publication/site_builder provision apply --instance <instance>`
       (the runtime by its full path when `sudo` does not find `bun`, as in step 2).
       That directory is the ROOT-OWNED copy of the package; on a new host make it
       first, from the verified release (`docs/administration/site_builder.md` →
@@ -1450,7 +1450,7 @@ cannot even be attempted before step 1:
       makes the restored museum answer on its domain rather than merely exist. It creates a served symlink
       only when one is ABSENT and never re-points an existing one, which is why
       the bytes go back first.
-   4. `sudo bun run --cwd /opt/dedalo/provision/site_builder provision check --instance <instance>`
+   4. `sudo bun run --cwd /opt/dedalo/provision/publication/site_builder provision check --instance <instance>`
       must exit 0.
    5. If the engine's `DEDALO_SITE_BUILDER_TOKEN` was lost with its `.env`,
       re-pair from the restored credential:
@@ -3130,6 +3130,13 @@ operator-facing procedure, `docs/install/docker.md` "Renewing the local-CA
 certificate", suggests a calendar reminder or a WEEKLY cron line — the run
 is a no-op until the last 30 days, so its interval must be shorter than that window:
 a monthly one can miss it whole, RDA-727).
+
+**A reload of nginx is proved, never assumed.** nginx answers `nginx -s reload` and
+`systemctl reload` with success also when it refuses the new configuration (a shared
+memory zone whose key changed) and keeps the previous one. Every Dédalo step that reloads
+it runs `deploy/dedalo-nginx-reload.sh`, or the same block embedded: new worker processes
+of the same master must appear within 30 s, else the step fails and says so. A shipped zone
+name keeps its key and size for good: `engineering/nginx_shared_zones.json`.
 
 **Reloading.** `--reload docker` (the default) runs `nginx -s reload` inside
 the stack — `--compose-file` names it (default `docker-compose.simple.yml`;

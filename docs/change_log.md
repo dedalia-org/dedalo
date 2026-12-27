@@ -3634,6 +3634,10 @@ Merged since the last release; these ship with the next one.
 
 #### Changed
 
+- **The Docker installer names the folder the installation lives in**
+
+    A Docker or trial stack runs from the folder the installer was started in: its settings, certificates and local CA key are only there. With `--release`, that folder is inside the installer's cache (`~/.cache/dedalo-install`), and the manual offered to delete that cache as a leftover. The installer's last message now names the folder and warns not to clean the cache, and the manual says when it is safe.
+
 - **A data frame follows only its own permissions, whatever its main field allows.** *(action needed)*
 
     The main field and its data frame are two components, each with its own permissions. With read-only access to the main field and read and write access to the data frame, the frame button was shown without any action. It now opens, creates and removes frames as the permissions of the data frame say. A data frame with no access is now hidden, also in lists and exports; before, it was shown as read-only when the user could read the main field.
@@ -4163,6 +4167,21 @@ Merged since the last release; these ship with the next one.
     Never the code or the password. See [Logger](./core/system/logger.md).
 
 #### Fixed
+
+- **An Apache install no longer stops because the media rules cannot be read**
+
+    The copy of the media rules that root makes for the web server was readable by root only. Each Apache instance runs its own backend under its own account, which could not read it, so a production install on Apache stopped at the site step. The copy is now readable whatever root's file mask is. An instance that has the unreadable copy gets a good one with `--refresh-units`, or with `--resume` when the install stopped there.
+
+- **An nginx reload counts as done only when nginx took the new configuration**
+
+    nginx can refuse a configuration at the reload although its own test passed, and then it goes on with the previous one while the reload command succeeds. That happened on every update from 7.0.0-beta.10: two request-limit zones kept their names and changed what they count by, so nginx went on with the old site and the update said "nginx reloaded".
+
+    - The zones have new names: `dedalo…_api_ip` and `dedalo…_upload_ip`. **On a site written by hand, rename them** where they are defined and where they are used, as in `deploy/nginx.conf`.
+    - The installer, `--refresh-units`, the media-rules script and the certificate renewal now wait for nginx's new worker processes. If none appears within 30 seconds they stop, say that nginx kept its previous configuration, and point to its error log and to `systemctl restart nginx`.
+
+- **`bun run update status` stops asking for a command that was already run**
+
+    After an update, `status` prints the root command that renders the systemd units again. It went on printing it after the command had been run, because it only read the record of the finished update. It now looks at the units on the host too, and says "done since the run" when they are this release's.
 
 - **The nightly backup reads the settings file by the engine's rules**
 

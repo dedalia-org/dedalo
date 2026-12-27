@@ -53,9 +53,13 @@
 # It sits in the `http` context, beside `upstream`, because that is the only
 # context `limit_req_zone` is valid in; the `limit_req` that USES it is on the
 # API location.
+#
+# A zone NAME belongs to one key and size for good: nginx cannot change the key of a zone
+# that is in use, so it refuses the reload and goes on with the old configuration, although
+# `nginx -t` passes. To count by another key, use another name (`_ip`: by client address).
 # ---------------------------------------------------------------------------
-limit_req_zone $binary_remote_addr zone=dedalo_api:10m rate=20r/s;
-limit_req_zone $binary_remote_addr zone=dedalo_upload:10m rate=100r/s;
+limit_req_zone $binary_remote_addr zone=dedalo_api_ip:10m rate=20r/s;
+limit_req_zone $binary_remote_addr zone=dedalo_upload_ip:10m rate=100r/s;
 limit_req_zone $binary_remote_addr zone=dedalo_tiles:10m rate=100r/s;
 
 # The MEDIA-03 maps the media rules below read (http scope: a `map` is http{}-only).
@@ -253,7 +257,7 @@ server {
 	location ~ ^/(api/v1/|dedalo/core/api/) {
 		# The rate ceiling declared at the top of this file. `nodelay` releases
 		# the burst immediately: a page load is a burst by nature.
-		limit_req zone=dedalo_api burst=40 nodelay;
+		limit_req zone=dedalo_api_ip burst=40 nodelay;
 		# Stream the request body to the engine (RCY-197): buffered, nginx would store
 		# up to the location's body limit in client_body_temp BEFORE the engine could
 		# refuse it on its headers (anonymous: 404 / 64 KiB).
@@ -297,7 +301,7 @@ server {
 		rewrite ^/__dedalo_upload(/.*)$ $1 break;
 		# ONE zone, the upload one (top of this file): the client sends 50 chunks at once.
 		# Only a POST multipart request gets here (SEC7-014/208).
-		limit_req zone=dedalo_upload burst=100 nodelay;
+		limit_req zone=dedalo_upload_ip burst=100 nodelay;
 		# Stream the request body to the engine (RCY-197): buffered, nginx would store
 		# up to the location's body limit in client_body_temp BEFORE the engine could
 		# refuse it on its headers (anonymous: 404 / 64 KiB).

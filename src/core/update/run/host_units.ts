@@ -392,14 +392,18 @@ export function installerInstance(unit: string | null): string | null {
 	return instance !== undefined && INSTANCE_PATTERN.test(instance) ? instance : null;
 }
 
+/** An instance's server drop-in (host/systemd/render.ts dropinPath). */
+function serverDropinPath(instance: string): string {
+	return join(SYSTEMD_DIR, `dedalo-ts@${instance}.service.d`, '10-dedalo-install.conf');
+}
+
 /** `instance` when the hand-install page wrote its server drop-in — the first line says so (`# dedalo-install <i> manual`) —, else null. */
 async function instanceStampedByHand(
 	instance: string | null,
 	readText: (path: string) => Promise<string | null>,
 ): Promise<string | null> {
 	if (instance === null) return null;
-	const dropin = join(SYSTEMD_DIR, `dedalo-ts@${instance}.service.d`, '10-dedalo-install.conf');
-	const stamp = (await readText(dropin))?.split('\n', 1)[0]?.trim();
+	const stamp = (await readText(serverDropinPath(instance)))?.split('\n', 1)[0]?.trim();
 	return stamp === `# dedalo-install ${instance} ${MANUAL_STAMP}` ? instance : null;
 }
 
@@ -460,6 +464,28 @@ export async function readHostUnitsState(reads: HostUnitsReads = {}): Promise<Ho
 		return handInstalledState(manifest, templates, staleServedCopies(reads, manifest.instance));
 	}
 	return plannedState(manifest, manifestPath, templates, reads);
+}
+
+/**
+ * The same judgement from an administrator's SHELL (`bun run update status`), which has
+ * none of the unit's environment: the manifest is the one the server drop-in of this
+ * tree's registered instance names. No such line: judged as a process with no manifest.
+ */
+export async function readHostUnitsStateFromShell(
+	reads: HostUnitsReads = {},
+): Promise<HostUnitsState> {
+	const { manifestPath, readText, listDir, source } = resolvedReads(reads);
+	if (manifestPath !== null) return readHostUnitsState(reads);
+	const instance = await registeredInstance(source, readText, listDir);
+	if (instance === null) return readHostUnitsState(reads);
+	const manifest = manifestNamedIn(await readText(serverDropinPath(instance)));
+	return readHostUnitsState({ ...reads, manifestPath: manifest });
+}
+
+/** The manifest path a server drop-in's text names, '' when none. */
+function manifestNamedIn(dropin: string | null): string {
+	const line = /^Environment="?DEDALO_WRITABLE_ROOTS_MANIFEST=([^"\n]+)"?$/m.exec(dropin ?? '');
+	return line?.[1] ?? '';
 }
 
 /** An instance the installer rendered: the first thing root's command would repair. */

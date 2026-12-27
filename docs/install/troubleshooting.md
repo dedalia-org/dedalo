@@ -730,6 +730,21 @@ the dependencies were not installed in that clone (see
 or the library is not registered in the allowlist, which is a code change, not a
 configuration one.
 
+### nginx keeps its previous configuration
+
+**Symptom.** An install step, `--refresh-units`, the media-rules script or the certificate renewal stops with `nginx KEPT ITS PREVIOUS CONFIGURATION`. Or a change to a site has no effect, although `nginx -t` passes and `systemctl reload nginx` reports nothing.
+
+**Cause.** At a reload nginx can refuse a configuration that its own test accepts. It writes the reason to its error log, goes on with the previous configuration as a whole, and the reload command still succeeds. The usual reason is a shared memory zone that kept its name and changed its key: `limit_req "…" uses the "…" key while previously it used the "…" key`.
+
+**Fix.** Read the reason, then restart, which is what clears a shared zone (connections in progress are cut):
+
+```shell
+tail -n 20 /var/log/nginx/error.log          # as root: the [emerg] line of the reload
+sudo nginx -t && sudo systemctl restart nginx
+```
+
+Then run the command that stopped again. On a site written by hand, give a zone a new name whenever you change what it counts by.
+
 ### nginx: `unknown "dedalo_auth_key" variable`
 
 **Cause.** You included the generated media **server** rules but not the

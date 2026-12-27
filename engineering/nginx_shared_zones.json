@@ -1,0 +1,49 @@
+{
+	"_": "EVERY SHARED MEMORY ZONE a shipped nginx file or renderer has ever defined, with its key and size. nginx keeps such a zone, by NAME, across reloads, and it refuses a reload that gives the name another key: it logs [emerg] and goes on with the whole previous configuration, while `nginx -t` and the reload command succeed (beta.10 to RC1). So a name, once shipped, keeps its key and size for good. APPEND-ONLY: another key or size is a NEW name with its own entry, and the old entry becomes `retired` (never defined again: hosts still run it). The rate may change and is not recorded. `<i>` is the instance's part of the name (`_<instance>`, `_docker`, or nothing in the hand-written files). Gate: test/unit/nginx_site_policy_tripwire.test.ts.",
+	"zones": [
+		{
+			"directive": "limit_req_zone",
+			"name": "dedalo<i>_api",
+			"key": "$binary_remote_addr in beta.5 to beta.9, $dedalo<i>_api_key in beta.10",
+			"size": "10m",
+			"since": "7.0.0-beta.5",
+			"retired": "7.0.0-rc.1"
+		},
+		{
+			"directive": "limit_req_zone",
+			"name": "dedalo<i>_upload",
+			"key": "$dedalo<i>_upload_key",
+			"size": "10m",
+			"since": "7.0.0-beta.10",
+			"retired": "7.0.0-rc.1"
+		},
+		{
+			"directive": "limit_req_zone",
+			"name": "dedalo<i>_api_ip",
+			"key": "$binary_remote_addr",
+			"size": "10m",
+			"since": "7.0.0-rc.1"
+		},
+		{
+			"directive": "limit_req_zone",
+			"name": "dedalo<i>_upload_ip",
+			"key": "$binary_remote_addr",
+			"size": "10m",
+			"since": "7.0.0-rc.1"
+		},
+		{
+			"directive": "limit_req_zone",
+			"name": "dedalo<i>_tiles",
+			"key": "$binary_remote_addr",
+			"size": "10m",
+			"since": "7.0.0-rc.1"
+		},
+		{
+			"directive": "ssl_session_cache",
+			"name": "SSL",
+			"key": "",
+			"size": "10m",
+			"since": "7.0.0-beta.3"
+		}
+	]
+}

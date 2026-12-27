@@ -61,7 +61,7 @@ function runnable(site: string, dir: string, port: number, socket: string): stri
 		.replace(/server unix:[^;]+;/, `server unix:${socket};`)
 		// which location answered, said to the fake engine
 		.replace(
-			/^(\s*)limit_req zone=\w+_(\w+) burst=\d+ nodelay;$/gm,
+			/^(\s*)limit_req zone=\w+?_(api|upload|tiles)(?:_ip)? burst=\d+ nodelay;$/gm,
 			(line, indent: string, zone: string) =>
 				`${line}\n${indent}proxy_set_header X-Test-Door ${zone};`,
 		);

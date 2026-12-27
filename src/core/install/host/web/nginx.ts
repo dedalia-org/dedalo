@@ -2,7 +2,7 @@
  * THE NGINX SITE FILE OF ONE INSTANCE (terminal installer phase 4, 2026-10-12)
  * — `/etc/nginx/conf.d/dedalo-<i>.conf`, rendered from deploy/nginx.conf's
  * routes with every name made the instance's own (`upstream dedalo_<i>`,
- * `zone=dedalo_<i>_api`, `dedalo-<i>.*.log`), so two instances on one host
+ * `zone=dedalo_<i>_api_ip`, `dedalo-<i>.*.log`), so two instances on one host
  * never share a name.
  *
  *  - THE ROOT RULE: `root` is MEDIA_PATH minus `/dedalo/<dir>` (layout.ts
@@ -123,11 +123,23 @@ function httpServer(input: SiteInput): string[] {
  * header the client chooses (a `Content-Range` key let any API request out of the
  * API zone and into the 5x upload allowance). Map tiles have a zone of their own
  * (tileLocation): one map view asks for up to a few hundred of them.
+ *
+ * A ZONE NAME KEEPS ITS KEY AND SIZE FOR GOOD. nginx cannot change the key of a shared zone
+ * at a reload: it logs [emerg] and goes on with the whole previous configuration, while
+ * `nginx -t` and the reload command succeed (measured on beta.10 → RC1: beta.10 keyed
+ * `_api` and `_upload` by a map variable). Another key is another NAME — hence `_ip`. The
+ * record of every shipped name: engineering/nginx_shared_zones.json (gate:
+ * nginx_site_policy_tripwire). The rate may change.
  */
+export const NGINX_RATE_ZONES = ['api_ip', 'upload_ip', 'tiles'] as const;
+
+/** Zones an earlier release's site defined (beta.5–beta.10): never rendered again. */
+export const RETIRED_NGINX_ZONES = ['api', 'upload'] as const;
+
 export function nginxRateZoneLines(name: string): string[] {
 	return [
-		`limit_req_zone $binary_remote_addr zone=dedalo_${name}_api:10m rate=20r/s;`,
-		`limit_req_zone $binary_remote_addr zone=dedalo_${name}_upload:10m rate=100r/s;`,
+		`limit_req_zone $binary_remote_addr zone=dedalo_${name}_api_ip:10m rate=20r/s;`,
+		`limit_req_zone $binary_remote_addr zone=dedalo_${name}_upload_ip:10m rate=100r/s;`,
 		`limit_req_zone $binary_remote_addr zone=dedalo_${name}_tiles:10m rate=100r/s;`,
 	];
 }
@@ -155,7 +167,7 @@ function apiLocation(name: string): string[] {
 	return proxied(
 		name,
 		`~ ${API_PATH_PATTERN}`,
-		apiProxyLines(`limit_req zone=dedalo_${name}_api burst=40 nodelay;`),
+		apiProxyLines(`limit_req zone=dedalo_${name}_api_ip burst=40 nodelay;`),
 	);
 }
 
@@ -188,7 +200,7 @@ function uploadLocation(name: string, limits: ProxyBodyLimits): string[] {
 		// ONE zone, the upload one: the client sends 50 chunks at once, and the API's burst of 40
 		// (added here by SEC7-208, removed by owner decision 2026-12-22) refused parts of large
 		// uploads with 503. Only a POST multipart request is moved here (nginxUploadSplitLines).
-		...apiProxyLines(`limit_req zone=dedalo_${name}_upload burst=100 nodelay;`),
+		...apiProxyLines(`limit_req zone=dedalo_${name}_upload_ip burst=100 nodelay;`),
 	]);
 }
 

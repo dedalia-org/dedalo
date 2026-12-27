@@ -14,11 +14,16 @@
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { abortTarget, type LockProbe, runUpdateCli } from '../../scripts/update.ts';
 import { rollbackCheck } from '../../scripts/update_run_rollback_check.ts';
+import {
+	HOST_REGISTRY_DIR,
+	type HostUnitsState,
+	readHostUnitsStateFromShell,
+} from '../../src/core/update/run/host_units.ts';
 import {
 	blockingRun,
 	createRunJournal,
@@ -102,6 +107,101 @@ describe('status', () => {
 		expect(text).toContain(`    to do (as root): ${refresh}`);
 		// a verdict without an offer prints no to-do line
 		expect(text.split('to do (as root)').length).toBe(2);
+	});
+
+	// VM check of RC1, D4: the offer stood in `status` after root had run the command.
+	test('status asks for the root command only while it is owed: the units are judged again', async () => {
+		const root = scratch();
+		const offer = 'sudo sh install.sh … --refresh-units';
+		const recorded = {
+			...runAt(3),
+			verify: [
+				{ id: 'schema_clean', ok: true, detail: 'every boot migration applied' },
+				{ id: 'host_units', ok: true, detail: 'templates differ', offer, notice: true as const },
+			],
+		};
+		await writeRunJournal(root, recorded);
+		const statusWith = (now: () => Promise<HostUnitsState>) =>
+			runUpdateCli(['status', '--root', root], FREE, now);
+
+		const done = await statusWith(async () => ({ kind: 'current' }));
+		const text = done.lines.join('\n');
+		expect(text).not.toContain('to do (as root)');
+		expect(text).not.toContain('templates differ');
+		expect(text).toContain('verify host_units — ok: done since the run');
+		expect((done.json as RunJournal).verify?.[1]).toEqual({
+			id: 'host_units',
+			ok: true,
+			detail: expect.stringContaining('done since the run'),
+		});
+
+		// owed still, not to be told from this shell, or unreadable: the run's own offer stands
+		const undecided: (() => Promise<HostUnitsState>)[] = [
+			async () => ({ kind: 'differs', refresh: offer, templates: ['x'] }),
+			async () => ({ kind: 'not_systemd' }),
+			async () => Promise.reject(new Error('unreadable')),
+		];
+		for (const now of undecided) {
+			const owed = await statusWith(now);
+			expect(owed.lines.join('\n')).toContain(`    to do (as root): ${offer}`);
+			expect(owed.json).toEqual(JSON.parse(JSON.stringify(recorded)));
+		}
+		// a run that recorded no offer asks nothing of the host
+		const quiet = scratch();
+		await writeRunJournal(quiet, runAt(3));
+		let asked = 0;
+		await runUpdateCli(['status', '--root', quiet], FREE, async () => {
+			asked += 1;
+			return { kind: 'current' };
+		});
+		expect(asked).toBe(0);
+	});
+
+	test('in a shell the units are judged by the manifest the server drop-in names', async () => {
+		const source = scratch();
+		const tree = join(source, 'dedalo');
+		mkdirSync(join(tree, 'deploy/systemd'), { recursive: true });
+		writeFileSync(join(tree, 'deploy/systemd/dedalo-ts@.service'), 'this release\n');
+		const unitDir = '/etc/systemd/system/dedalo-ts@zzhu.service.d';
+		const manifest = `${unitDir}/dedalo-writable-roots.json`;
+		const files = new Map([
+			[`${HOST_REGISTRY_DIR}/zzhu.json`, JSON.stringify({ instance: 'zzhu', install_dir: source })],
+			['/etc/systemd/system/dedalo-ts@.service', 'an earlier release\n'],
+			[
+				`${unitDir}/10-dedalo-install.conf`,
+				`# dedalo-install zzhu 1\n[Service]\nEnvironment="DEDALO_WRITABLE_ROOTS_MANIFEST=${manifest}"\n`,
+			],
+			[
+				manifest,
+				JSON.stringify({
+					format: 1,
+					instance: 'zzhu',
+					stamp: '1',
+					read_write_paths: ['/srv/x'],
+					refresh: 'x',
+					planned: {
+						MEDIA_PATH: '/srv/m',
+						DEDALO_BACKUP_DIR: '/srv/b',
+						SERVER_UNIX_SOCKET: '/run/s',
+					},
+				}),
+			],
+		]);
+		const judge = () =>
+			readHostUnitsStateFromShell({
+				manifestPath: '',
+				source: tree,
+				readText: async (path) => files.get(path) ?? null,
+				listDir: async () => ['zzhu.json'],
+				servedRules: () => ({ kind: 'none' }),
+				servedApacheRules: () => ({ kind: 'none' }),
+			});
+		expect((await judge()).kind).toBe('differs');
+		files.set('/etc/systemd/system/dedalo-ts@.service', 'this release\n');
+		expect((await judge()).kind).toBe('current');
+		// a drop-in from before the manifest: the re-render is owed whatever the templates say
+		files.set(`${unitDir}/10-dedalo-install.conf`, '# dedalo-install zzhu 1\n[Service]\n');
+		expect((await judge()).kind).toBe('legacy');
 	});
 
 	test("status prints a phase's warning under it (RDA-1091)", async () => {

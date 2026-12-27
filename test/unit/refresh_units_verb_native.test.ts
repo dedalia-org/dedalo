@@ -221,6 +221,11 @@ function isMediaRules(argv: readonly string[]): boolean {
 	return argv[1]?.endsWith('/dedalo-media-rules.sh') === true;
 }
 
+/** nginx's reload as the site door runs it (common.ts reloadWeb): the stage's script, as root. */
+function nginxReload(scene: Scene): string {
+	return `<root> /bin/sh ${scene.stage}/deploy/dedalo-nginx-reload.sh nginx`;
+}
+
 /** The instance's run lock file under the scratch root (the installer's record dir). */
 function lockFileOf(host: ScratchHost): string {
 	return join(host.root, `/var/lib/dedalo-install/${INSTANCE}/install.lock`);
@@ -865,7 +870,8 @@ describe('owner ruling 2026-12-06 #1: a raised body cap has ONE path — --refre
 		const scene = await installedScene(variant);
 		const { ctx, caps, live } = raise(scene, cap);
 		const site = join(scene.host.root, sitePath(ctx));
-		const reloadLine = `reload ${webFlavor(ctx).service}`;
+		const reloadLine =
+			variant.web === 'nginx' ? nginxReload(scene) : `reload ${webFlavor(ctx).service}`;
 		expect(proxyBodyLimitErrors(recordedLimits(scene), caps)).not.toEqual([]);
 		const report = refreshUnitsVerb(INSTANCE, depsOf(scene));
 		expect(readFileSync(site, 'utf8')).toBe(siteText(live, certificatePaths(live)));
@@ -1088,7 +1094,7 @@ describe('owner ruling 2026-12-06 #1: a raised body cap has ONE path — --refre
 		expect(readRecordOver(scene.host)(INSTANCE)?.state?.preflight.host?.facts.bodyCaps).toEqual(
 			recordBefore,
 		);
-		expect(scene.calls.map((call) => call.join(' '))).not.toContain('reload nginx');
+		expect(scene.calls.map((call) => call.join(' '))).not.toContain(nginxReload(scene));
 		expect(scene.calls.map((call) => call[0])).not.toContain('daemon-reload');
 	});
 
@@ -1127,13 +1133,40 @@ describe('review C7a: the site door re-renders an earlier render, claims an unow
 		const report = refreshUnitsVerb(INSTANCE, depsOf(scene));
 		expect(readFileSync(site, 'utf8')).toBe(siteText(ctx, certificatePaths(ctx)));
 		const test = order(scene).indexOf(['<root>', ...configTest(ctx).argv].join(' '));
-		const reload = order(scene).indexOf(`reload ${webFlavor(ctx).service}`);
+		const reload = order(scene).indexOf(nginxReload(scene));
 		expect(test).toBeGreaterThanOrEqual(0);
 		expect(reload).toBeGreaterThan(test);
 		expect(report.site).toBe(sitePath(ctx));
 		expect(report.next).toContain(
 			`; ${sitePath(ctx)} re-rendered (this release's render) and ${webFlavor(ctx).service} reloaded`,
 		);
+	});
+
+	test('VM check RC1 D1: nginx keeps its previous configuration at the reload — refused in its words, the site stays, the reload is owed and the next refresh does it', async () => {
+		const scene = await installedScene();
+		const { ctx, site } = siteOf(scene);
+		const [stamp, ...body] = readFileSync(site, 'utf8').split('\n');
+		writeFileSync(site, [stamp, "# an earlier release's render", ...body].join('\n'));
+		const kept = 'nginx KEPT ITS PREVIOUS CONFIGURATION: … then systemctl restart nginx';
+		const keeps = depsOf(scene, {
+			runRoot: (argv) => {
+				scene.calls.push(['<root>', ...argv]);
+				return argv[1]?.endsWith('/dedalo-nginx-reload.sh') === true
+					? { exitCode: 4, output: `signalling\n${kept}\n` }
+					: { exitCode: 0, output: '' };
+			},
+		});
+		const { fs } = keeps;
+		expect(() => refreshUnitsVerb(INSTANCE, keeps)).toThrow(kept);
+		expect(order(scene)).toContain(nginxReload(scene));
+		expect(order(scene)).not.toContain('daemon-reload');
+		expect(readFileSync(site, 'utf8')).toBe(siteText(ctx, certificatePaths(ctx)));
+		expect(ownEntry(fs, ctx.paths)?.reload_owed).toEqual(['web']);
+		scene.calls.length = 0;
+		const again = refreshUnitsVerb(INSTANCE, depsOf(scene));
+		expect(order(scene)).toContain(nginxReload(scene));
+		expect(again.next).toContain('; nginx reloaded');
+		expect(ownEntry(fs, ctx.paths)?.reload_owed).toBeUndefined();
 	});
 
 	test('#12 control: an UNSTAMPED site with unchanged caps is refused before any write', async () => {
@@ -1207,14 +1240,14 @@ describe('review C7a: the site door re-renders an earlier render, claims an unow
 			`; ${NGINX_MAP_INCLUDE} written (no instance's media map was included), ${sitePath(ctx)} re-rendered (this release's render) and nginx reloaded`,
 		);
 		// one test, then one reload; a second run claims nothing (the map is this instance's now)
-		expect(order(scene).filter((line) => line === 'reload nginx')).toHaveLength(1);
+		expect(order(scene).filter((line) => line === nginxReload(scene))).toHaveLength(1);
 		scene.calls.length = 0;
 		const again = refreshUnitsVerb(
 			INSTANCE,
 			depsOf(scene, { runRoot: modelNginxTest(scene, ctx) }),
 		);
 		expect(again.mapInclude).toBeNull();
-		expect(order(scene)).not.toContain('reload nginx');
+		expect(order(scene)).not.toContain(nginxReload(scene));
 	});
 
 	test('#8: a failed test with the claim puts the include back (absent) and clears the ownership before refusing', async () => {
@@ -1234,7 +1267,7 @@ describe('review C7a: the site door re-renders an earlier render, claims an unow
 		expect(existsSync(join(scene.host.root, NGINX_MAP_INCLUDE))).toBe(false);
 		expect(ownEntry(fs, ctx.paths)?.nginx_map_owner).toBe(false);
 		expect(readFileSync(site, 'utf8')).toBe(gateOff);
-		expect(order(scene)).not.toContain('reload nginx');
+		expect(order(scene)).not.toContain(nginxReload(scene));
 	});
 
 	test("round 2 #12: an OWNER whose include drifted, a failed test — the include's bytes AND the ownership go back as they were (still the owner)", async () => {
@@ -1257,7 +1290,7 @@ describe('review C7a: the site door re-renders an earlier render, claims an unow
 		);
 		expect(readFileSync(include, 'utf8')).toBe(drifted);
 		expect(ownEntry(fs, ctx.paths)?.nginx_map_owner).toBe(true);
-		expect(order(scene)).not.toContain('reload nginx');
+		expect(order(scene)).not.toContain(nginxReload(scene));
 	});
 
 	/** The map the ENGINE generates, serving `prefix` (never a hand-written line: RDA-596). */

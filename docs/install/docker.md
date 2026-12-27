@@ -764,6 +764,16 @@ On a host without systemd (a NAS, for instance), run the pass from the checkout 
 
 To turn it off: `sudo ./deploy/dedalo-image-updater.sh uninstall-units`. A request that was claimed and never finished is recorded as interrupted then. If the command says it could not do that, or the panel still shows a request as claimed, run one pass by hand from the checkout owner's account: `./deploy/dedalo-image-updater.sh run`. Until the request is closed, the update runs and the maintenance tools that change data are refused (`image_update_outstanding`).
 
+## Where the installation lives
+
+The stack runs from **the folder the installer was started in**, and that folder is the installation: `.dedalo.env`, `compose.override.yaml`, `deploy/certs` (with a local CA, its private key too) and the installer's record are only there. Every later command runs from it. The installer names it when it finishes.
+
+Started from a checkout, it is the checkout. Started with `--release <file or URL>`, it is the release tree in the installer's own cache: `~/.cache/dedalo-install/release/<sha256>/…` (`/var/lib/dedalo-install/release/<sha256>/…` as root).
+
+!!! danger "Never clean that cache while the stack is in use"
+
+    `rm -rf ~/.cache/dedalo-install`, or a tool that empties `~/.cache`, deletes the settings, the certificates and the CA key of a stack installed with `--release`. Install from a checkout, in a folder of your choice, when the installation is to stay.
+
 ## Removing the stack
 
 An install that **failed or was interrupted** is undone with `sh install.sh --route docker --abort --confirm-database dedalo`: it removes what this install created and names the images it keeps.
@@ -776,7 +786,7 @@ rm .dedalo.env compose.override.yaml deploy/nginx.docker.generated.conf
 rm -r deploy/certs .dedalo-install
 ```
 
-Check that nothing is left: `docker volume ls | grep dedalo_` prints nothing. The images and caches stay until you remove them — several gigabytes:
+Check that nothing is left: `docker volume ls | grep dedalo_` prints nothing. The images and caches stay until you remove them — several gigabytes. The third line also deletes any **other** stack installed with `--release` ([Where the installation lives](#where-the-installation-lives)): run it only when none is left.
 
 ```shell
 docker image rm <image>:<version> $(grep -hoE '(postgres|nginx|certbot/certbot):[^ ]+@sha256:[0-9a-f]+' docker-compose.yml)   # the pinned images; certbot exists only with Let's Encrypt

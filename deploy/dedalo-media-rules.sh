@@ -83,7 +83,8 @@
 # --test: after the copy, `<binary> -t`; a failing test puts the previous copies
 # back and exits 1 (the installer's host_web_site — it reloads itself).
 # --reload: the same test, then `systemctl reload <service>` (the operator's
-# refresh; applies EVERY pending change of the web server's configuration).
+# refresh; applies EVERY pending change of the web server's configuration). On nginx
+# it is done only when new worker processes show that nginx took it (up to 30 s).
 # --config: the test reads that file (`<binary> -t -f <file>`): an Apache
 # instance's OWN backend (dedalo-web@<i> — owner ruling E4), which is what
 # includes the Apache copy; its service is that unit, never the host's Apache.
@@ -176,6 +177,67 @@ else
 fi
 MAP_FILE="dedalo_media_protection_map.nginx.conf"
 
+# BEGIN nginx reload proof
+# (one text, three scripts — see deploy/dedalo-nginx-reload.sh, which explains it)
+# nginx_master [unit] — the pid of nginx's master: systemd's, else the pid file's.
+nginx_master() {
+	_found=''
+	if [ -n "${1-}" ]; then _found=$(systemctl show --property MainPID --value "$1" 2>/dev/null) || _found=''; fi
+	for _file in /run/nginx.pid /var/run/nginx.pid; do
+		case "$_found" in '' | 0) ;; *) break ;; esac
+		if [ -s "$_file" ]; then _found=$(cat "$_file"); fi
+	done
+	case "$_found" in '' | 0 | *[!0-9]*) return 1 ;; esac
+	echo "$_found"
+}
+
+# nginx_workers <master> — the pids of its worker processes (not the cache's helpers).
+# /proc, because an nginx image has no usable ps; ps where there is no /proc (macOS).
+nginx_workers() {
+	if [ ! -r /proc/self/status ]; then
+		ps -axo pid=,ppid=,command= | awk -v master="$1" '$2 == master && /nginx: worker process/ { print $1 }'
+		return 0
+	fi
+	for _status in /proc/[0-9]*/status; do
+		_pid=${_status%/status}
+		_pid=${_pid##*/}
+		_key=''
+		_value=''
+		{ while read -r _key _value; do [ "$_key" != 'PPid:' ] || break; done <"$_status"; } 2>/dev/null
+		[ "$_key$_value" = "PPid:$1" ] || continue
+		case "$({ tr '\000' ' ' <"/proc/$_pid/cmdline"; } 2>/dev/null)" in
+			'nginx: worker process'*) echo "$_pid" ;;
+		esac
+	done
+}
+
+# nginx_takes <unit, or '' in a container> <reload command…> — reload, then wait (30 s) for
+# a new worker. 0: taken. 1: the command failed, or the master is unknown. 4: not taken.
+nginx_takes() {
+	_unit=$1
+	shift
+	_master=$(nginx_master "$_unit") || _master=''
+	_before=" $([ -z "$_master" ] || nginx_workers "$_master" | tr '\n' ' ')"
+	"$@" || return 1
+	if [ -z "$_master" ]; then
+		echo "nginx was told to reload, but its master process could not be found (no main process known to systemd, no pid file in /run), so it is not known whether it runs on the new configuration" >&2
+		return 1
+	fi
+	_left=30
+	while :; do
+		for _pid in $(nginx_workers "$_master"); do
+			case "$_before" in *" $_pid "*) ;; *) return 0 ;; esac
+		done
+		[ "$_left" -gt 0 ] || break
+		_left=$((_left - 1))
+		sleep 1
+	done
+	if [ -n "$_unit" ]; then _restart="systemctl restart $_unit"; else _restart='restart the nginx container'; fi
+	echo "nginx KEPT ITS PREVIOUS CONFIGURATION: it was told to reload, but 30 seconds later it has started no new worker process. What was changed is NOT served, and later reloads will most likely be refused too. The reason is in nginx's error log (usually /var/log/nginx/error.log; in a container, its log), on a line marked emerg. To load the configuration: nginx -t, then $_restart" >&2
+	return 4
+}
+# END nginx reload proof
+
 # --- --container: the nginx container's start and its watcher (the header) ------------
 
 # again <option…> — this script over the same source and copies, as its own process (its
@@ -192,12 +254,14 @@ watched() {
 
 # bring <first|retry> — the copies refreshed (the previous ones back when nginx refuses
 # them), then nginx reloaded whatever became of the copies: a renewed certificate never
-# waits for them. A retry reloads only a copy that was accepted. 0: everything is served.
+# waits for them. A retry reloads only a copy that was accepted. 0: everything is served —
+# nginx started new workers on it (nginx_takes), not only the signal sent.
 bring() {
 	copied=0
 	again --require-source --test nginx || copied=1
 	[ "$copied" = 0 ] || [ "$1" = first ] || return 1
-	timeout 60 nginx -t -q && timeout 60 nginx -s reload || return 1
+	timeout 60 nginx -t -q || return 1
+	nginx_takes '' timeout 60 nginx -s reload || return 1
 	return "$copied"
 }
 
@@ -1528,7 +1592,9 @@ server_copy "$WORK/media_protection.conf"
 [ "$APACHE" = 1 ] || map_copy "$WORK/media_protection_map.conf"
 
 [ -L "$DEST" ] && refuse "$DEST is a symbolic link"
-mkdir -p "$DEST" || refuse "cannot create $DEST"
+# Folder and copies are world-readable, whatever umask root has (077 above): an Apache
+# instance's backend reads them as its own account. They hold the rules' paths, no secret.
+(umask 022 && mkdir -p "$DEST") || refuse "cannot create $DEST"
 chmod 0755 "$DEST"
 
 # Keep the previous copies (a failed test puts them back; a copy that was absent is removed).
@@ -1536,7 +1602,8 @@ for name in $COPIES; do
 	if [ -f "$DEST/$name" ]; then cp -p "$DEST/$name" "$WORK/$name.previous"; fi
 done
 
-# place <from> <name> [cp flag] — THE one door into $DEST: beside, fsync, rename,
+# place <from> <name> — THE one door into $DEST: beside (with the mode and owner of
+# <from>: the umask decides neither), fsync, rename,
 # fsync the directory (GNU `sync FILE`; elsewhere a plain sync). A crash never
 # leaves a renamed but EMPTY include (XFS has no rename-flush heuristic): an empty
 # Apache copy is a media <Directory> with no gate (review C7a round 3 #3).
@@ -1547,14 +1614,13 @@ GNU_SYNC=0
 sync --version 2>/dev/null | grep -q GNU && GNU_SYNC=1
 durable() { [ "$GNU_SYNC" = 0 ] || sync "$1"; }
 place() {
-	cp ${3:+"$3"} "$1" "$DEST/.$2.new" || return 1
+	cp -p "$1" "$DEST/.$2.new" || return 1
 	durable "$DEST/.$2.new"
 	mv -f "$DEST/.$2.new" "$DEST/$2" || return 1
 	durable "$DEST"
 }
 install_copy() { # install_copy <name> — atomic and durable (place)
-	chmod 0644 "$WORK/$1"
-	place "$WORK/$1" "$1"
+	chmod 0644 "$WORK/$1" && place "$WORK/$1" "$1"
 }
 # The ONE way back, for a failed install and a failed test alike: every copy is put
 # back as it was (a copy that was absent is removed) and no `.new` is left, so the
@@ -1566,7 +1632,7 @@ restore_previous() {
 		if [ -f "$WORK/$name.previous" ]; then
 			# the install's own door (place): a reader (another instance's
 			# reload) or a crash never sees a torn or empty include
-			place "$WORK/$name.previous" "$name" -p
+			place "$WORK/$name.previous" "$name"
 		else
 			rm -f "$DEST/$name"
 		fi
@@ -1607,5 +1673,14 @@ if ! web_test >&2; then
 	exit 1
 fi
 [ -n "$SERVICE" ] || exit 0
-bounded systemctl reload "$SERVICE" || { echo "dedalo-media-rules: reload of $SERVICE failed (or did not finish; the tested copies are in place)" >&2; exit 1; }
+# nginx can refuse, at the reload, a configuration its own test passed: "reloaded" is said
+# only when it runs on it (nginx_takes). Apache is not judged.
+if [ "$APACHE" = 1 ]; then
+	bounded systemctl reload "$SERVICE"
+else
+	nginx_takes "$SERVICE" bounded systemctl reload "$SERVICE"
+fi || {
+	echo "dedalo-media-rules: reload of $SERVICE failed (or did not finish, or was not taken: above); the tested copies are in place" >&2
+	exit 1
+}
 echo "dedalo-media-rules: $SERVICE reloaded"

@@ -1610,7 +1610,9 @@ The bootstrap's cache is `/var/lib/dedalo-install` when run as root, otherwise
 extracts the release and unpacks Bun into directories of its own there, so a second
 run — another instance of the same release, or a `--plan` — never disturbs an
 installer that is still running; a later run removes what ended runs left, except a
-release tree that a Docker or trial install was made from.
+release tree that a Docker or trial install was made from. That tree is the live
+installation — never delete it while the stack is in use
+([Where the installation lives](docker.md#where-the-installation-lives)).
 
 Under `sudo` the bootstrap keeps root out of your files:
 

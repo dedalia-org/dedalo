@@ -134,10 +134,10 @@ describe('SEC7-014 — nginx multipart rate-limit & method restriction', () => {
 		const conf = readFileSync('deploy/nginx.conf', 'utf8');
 		expect(conf).toContain('set $dedalo_upload_route "${request_method}:${http_content_type}";');
 		expect(conf).toContain('if ($dedalo_upload_route ~ "^POST:multipart/form-data")');
-		expect(conf).toContain('limit_req zone=dedalo_api burst=40 nodelay;');
+		expect(conf).toContain('limit_req zone=dedalo_api_ip burst=40 nodelay;');
 		// owner 2026-12-22: the upload door counts in the upload zone ALONE, with room for the
 		// client's 50 concurrent chunks (nginx_site_policy_tripwire (a2), proxy_body_limits (c))
-		expect(conf).toContain('limit_req zone=dedalo_upload burst=100 nodelay;');
+		expect(conf).toContain('limit_req zone=dedalo_upload_ip burst=100 nodelay;');
 	});
 });
 
