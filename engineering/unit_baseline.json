@@ -2449,6 +2449,11 @@
 			"skipped": 0,
 			"assertions": 4
 		},
+		"test/unit/env_file_shell_reader_native.test.ts": {
+			"tests": 23,
+			"skipped": 0,
+			"assertions": 120
+		},
 		"test/unit/env_inline_comment_refusal.test.ts": {
 			"tests": 22,
 			"skipped": 0,
@@ -3468,6 +3473,11 @@
 			"tests": 12,
 			"skipped": 0,
 			"assertions": 34
+		},
+		"test/unit/indexation_branch_native.test.ts": {
+			"tests": 24,
+			"skipped": 0,
+			"assertions": 159
 		},
 		"test/unit/indexation_grid_av_native.test.ts": {
 			"tests": 10,
@@ -5209,6 +5219,11 @@
 			"skipped": 0,
 			"assertions": 185
 		},
+		"test/unit/nginx_tile_limit_native.test.ts": {
+			"tests": 8,
+			"skipped": 0,
+			"assertions": 100
+		},
 		"test/unit/nightly_no_data_tripwire.test.ts": {
 			"tests": 5,
 			"skipped": 0,
@@ -6128,6 +6143,11 @@
 			"tests": 17,
 			"skipped": 0,
 			"assertions": 38
+		},
+		"test/unit/publication_api_v2_restricted_native.test.ts": {
+			"tests": 8,
+			"skipped": 0,
+			"assertions": 708
 		},
 		"test/unit/publication_api_v2_result_bounds_native.test.ts": {
 			"tests": 12,
@@ -9603,6 +9623,11 @@
 			"tests": 22,
 			"skipped": 0,
 			"assertions": 262
+		},
+		"test/unit/tree_backup_upload_tmp_native.test.ts": {
+			"tests": 43,
+			"skipped": 0,
+			"assertions": 179
 		},
 		"test/unit/tree_cycle_race_native.test.ts": {
 			"tests": 50,
