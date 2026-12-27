@@ -155,6 +155,11 @@ jobs:
       # so install_host_ip_claims_native leg D can tell a chgrp from no chgrp — a runner
       # without one fails that leg, never skips it. ci:local --docker sets the same group.
       options: --user 1001 --group-add 100 --pid=host --shm-size 1g
+      # The postgres service's data volume, read-only: the shard runner reads its free
+      # space before it clones, and refuses blind (as ci/compose.yml; pinned by
+      # ci_workflow_tripwire).
+      volumes:
+        - pgdata:/var/lib/postgresql:ro
     # In a container job a service is reached by its NAME, not localhost (the tier
     # scripts default DB_HOST to 127.0.0.1 — hosted_env.sh — and honour this).
     env:
@@ -187,6 +192,8 @@ jobs:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: postgres
+        volumes:
+          - pgdata:/var/lib/postgresql
         # Without a health gate the first psql races the server's own init.
         options: >-
           --health-cmd "pg_isready -U postgres"
