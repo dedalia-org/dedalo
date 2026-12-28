@@ -487,7 +487,9 @@ security line); the registries are the single place to touch.
       `section_filter` (the sections of the linking records) and
       `component_filter` (the components that make the link), each a non-empty
       list of tipos; any other key, or a `config` on another model, is refused at
-      compile time with its cause.
+      compile time with its cause. The same two keys, and `service_filter`, can be
+      written on the step itself: see
+      [Choosing the linking records](diffusion_data_flow.md#choosing-the-linking-records-of-a-property).
     - File-run `diffusion_data` lists the merged + zip links (not yet one link
       per record).
     - `tool_export` record resolution now RIDES the shared engine

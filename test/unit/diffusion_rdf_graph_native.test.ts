@@ -40,7 +40,11 @@ import {
 } from '../../src/diffusion/jobs/queue.ts';
 import { pauseScheduler, resumeScheduler } from '../../src/diffusion/jobs/scheduler.ts';
 import { bumpOntologyRevision } from '../../src/diffusion/plan/cache.ts';
-import { compileElementPlan, PlanCompileError } from '../../src/diffusion/plan/compile.ts';
+import {
+	compileElementPlan,
+	PlanCompileError,
+	validateElementPlan,
+} from '../../src/diffusion/plan/compile.ts';
 import type { PublicationPlan, SectionPlan } from '../../src/diffusion/plan/types.ts';
 import {
 	buildVirtualDiffusionTree,
@@ -68,6 +72,7 @@ import {
 	dropZzdifDomain,
 	ensureZzdifDomain,
 	ZZDIF_DOMAIN_NAME,
+	ZZDIF_ELEMENT,
 	ZZDIF_RDF_BASES,
 	ZZDIF_RDF_BROKEN_ELEMENT,
 	ZZDIF_RDF_CODE_COMPONENT,
@@ -76,6 +81,7 @@ import {
 	ZZDIF_RDF_LINK_COMPONENT,
 	ZZDIF_RDF_OBJECT_CLASS,
 	ZZDIF_RDF_OBJECT_SECTION,
+	ZZDIF_RDF_OBJECT_TITLE,
 	ZZDIF_RDF_REFERENCED_BY_PROPERTY,
 	ZZDIF_RDF_RELATION_LIST,
 	ZZDIF_RDF_SERVICE_NAME,
@@ -83,7 +89,9 @@ import {
 	ZZDIF_RDF_TYPE_CLASS,
 	ZZDIF_RDF_TYPE_IDS,
 	ZZDIF_RDF_TYPE_SECTION,
+	ZZDIF_RDF_TYPE_TITLE,
 	ZZDIF_RDF_UNPUBLISHABLE_OBJECT,
+	ZZDIF_TITLE_COLUMN,
 } from '../helpers/zzdif_diffusion_domain.ts';
 
 const RUN_STARTED_AT = 1_751_700_000;
@@ -190,12 +198,50 @@ async function grantTypeSectionToScopedProfile(): Promise<void> {
 	clearAclIdentityCaches();
 }
 
-async function resolveTypes(maxLevels: number, principal?: Principal): Promise<ResolvedBatch[]> {
+/** The domain tree with one node's `process` replaced, in memory only. */
+function withProcess(target: string, process: Record<string, unknown>): VirtualDiffusionTree {
+	return {
+		...tree,
+		index: {
+			...tree.index,
+			nodeOf: async (tipo) => {
+				const node = await tree.index.nodeOf(tipo);
+				if (tipo !== target || node === null) return node;
+				return { ...node, properties: { ...node.properties, process } };
+			},
+		},
+	};
+}
+
+const withReferencedBy = (ddo_map: Record<string, unknown>[]): VirtualDiffusionTree =>
+	withProcess(ZZDIF_RDF_REFERENCED_BY_PROPERTY, { ddo_map });
+
+const referencedByField = (compiled: PublicationPlan) =>
+	compiled.sections
+		.flatMap((section) => section.fields)
+		.find((field) => field.id === ZZDIF_RDF_REFERENCED_BY_PROPERTY);
+
+/** The objects' title component, and a relation_list ddo narrowed by a stored filter. */
+const OBJECT_TITLE = ZZDIF_RDF_OBJECT_TITLE;
+const SERVICE_FILTER_DDO = {
+	tipo: ZZDIF_RDF_RELATION_LIST,
+	section_tipo: 'self',
+	parent: 'self',
+	section_filter: [ZZDIF_RDF_OBJECT_SECTION],
+	service_filter: { component_tipo: 'dd1578', title: 'ex:referencedBy', id: 'allowed' },
+};
+
+async function resolveTypes(
+	maxLevels: number,
+	principal?: Principal,
+	ofPlan: PublicationPlan = plan,
+	ofTree: VirtualDiffusionTree = tree,
+): Promise<ResolvedBatch[]> {
 	const batches: ResolvedBatch[] = [];
-	for await (const batch of resolvePublication(plan, {
+	for await (const batch of resolvePublication(ofPlan, {
 		sectionTipo: ZZDIF_RDF_TYPE_SECTION,
 		runStartedAt: RUN_STARTED_AT,
-		tree,
+		tree: ofTree,
 		maxLevels,
 		...(principal !== undefined ? { principal } : {}),
 	})) {
@@ -372,6 +418,46 @@ describe('compile: an rdf element compiles to a GRAPH plan', () => {
 		expect(compiled.degradations[0]?.message).toContain(`parent '${lost}'`);
 	});
 
+	test('service_filter compiles into the hop; the PHP config, a wrong shape, holder or model is refused', async () => {
+		const compiled = await compileElementPlan(ZZDIF_RDF_ELEMENT, {
+			tree: withReferencedBy([SERVICE_FILTER_DDO]),
+		});
+		expect(referencedByField(compiled)?.sourceChain[0]).toMatchObject({
+			kind: 'relation-hop',
+			sectionFilter: [ZZDIF_RDF_OBJECT_SECTION],
+			serviceFilter: { componentTipo: 'dd1578', title: 'ex:referencedBy', id: 'allowed' },
+		});
+		const refusal = async (ddo: Record<string, unknown>): Promise<string> => {
+			const report = await validateElementPlan(ZZDIF_RDF_ELEMENT, {
+				tree: withReferencedBy([ddo]),
+			});
+			expect(report.result).toBeNull();
+			return report.errors.join('\n');
+		};
+		const { service_filter, ...plain } = SERVICE_FILTER_DDO;
+		const php = { section_tipo: 'dd1010', process_fn: 'filter_locators', ...service_filter };
+		expect(await refusal({ ...plain, config: php })).toContain("as the ddo key 'service_filter'");
+		expect(await refusal({ ...plain, service_filter: { title: 'x', id: 'y' } })).toContain(
+			'must be {component_tipo, title, id}',
+		);
+		expect(
+			await refusal({ ...plain, service_filter: { ...service_filter, limit: '1' } }),
+		).toContain('must be {component_tipo, title, id}');
+		expect(
+			await refusal({ ...plain, service_filter: { ...service_filter, component_tipo: 'dd1014' } }),
+		).toContain('must be a component_json (got component_iri)');
+		expect(await refusal({ ...SERVICE_FILTER_DDO, tipo: ZZDIF_RDF_TYPE_TITLE })).toContain(
+			'is honoured on a relation_list ddo only',
+		);
+	});
+
+	test('service_filter outside an rdf element is refused: a column has no publication service', async () => {
+		const report = await validateElementPlan(ZZDIF_ELEMENT, {
+			tree: withProcess(ZZDIF_TITLE_COLUMN, { ddo_map: [SERVICE_FILTER_DDO] }),
+		});
+		expect(report.errors.join('\n')).toContain('is honoured in an RDF element only');
+	});
+
 	test('a malformed rdf element is REFUSED, every reason named at once', async () => {
 		let caught: unknown;
 		try {
@@ -495,6 +581,93 @@ describe('resolve: one published record → one graph document', () => {
 			}
 		} finally {
 			await ensureRdfServicesRecord(ZZDIF_RDF_SERVICE_TYPE, ZZDIF_RDF_BASES);
+		}
+	});
+});
+
+describe('service_filter: the linking records a stored filter keeps', () => {
+	/** Matches the objects whose title contains one of `texts`. */
+	const titled = (...texts: string[]) => ({
+		$or: texts.map((q) => ({
+			q,
+			path: [
+				{
+					section_tipo: ZZDIF_RDF_OBJECT_SECTION,
+					component_tipo: OBJECT_TITLE,
+					model: 'component_input_text',
+				},
+			],
+		})),
+	});
+	const stored = (entry: unknown) => ({ 'ex:referencedBy': [{ id: 'other' }, entry] });
+
+	/** The ex:referencedBy literals (es) and the run's error lines, with `filters` stored. */
+	async function published(
+		filters: unknown,
+		ddos: Record<string, unknown>[] = [SERVICE_FILTER_DDO],
+	): Promise<{ values: string[]; errors: string[] }> {
+		await ensureRdfServicesRecord(ZZDIF_RDF_SERVICE_TYPE, ZZDIF_RDF_BASES, filters);
+		const filteredTree = withReferencedBy(ddos);
+		const filteredPlan = await compileElementPlan(ZZDIF_RDF_ELEMENT, { tree: filteredTree });
+		const batches = await resolveTypes(1, undefined, filteredPlan, filteredTree);
+		const document = documentsOf(batches).get(FULL_TYPE) ?? '';
+		return {
+			values: [...document.matchAll(/<ex:referencedBy xml:lang="es">([^<]*)</g)].map(
+				(match) => match[1] as string,
+			),
+			errors: batches.flatMap((batch) => batch.errors).map((error) => error.message),
+		};
+	}
+
+	afterAll(() => ensureRdfServicesRecord(ZZDIF_RDF_SERVICE_TYPE, ZZDIF_RDF_BASES));
+
+	const entry = (filter: unknown) => stored({ id: 'allowed', filter });
+	const FIRST = { ...SERVICE_FILTER_DDO, data_slice: { offset: 0, length: 1 } };
+	const TITLE = {
+		tipo: OBJECT_TITLE,
+		section_tipo: ZZDIF_RDF_OBJECT_SECTION,
+		parent: ZZDIF_RDF_RELATION_LIST,
+	};
+
+	test('only the records the filter matches are published', async () => {
+		expect(await published(entry(titled('941103')))).toEqual({ values: ['941103'], errors: [] });
+		expect(await published(entry(titled('no such title')))).toEqual({ values: [], errors: [] });
+	});
+
+	test('no entry of that title and id: every published linking record is there', async () => {
+		const every = { values: ['941101, 941103'], errors: [] };
+		expect(await published(undefined)).toEqual(every);
+		expect(await published({ 'ex:another': [] })).toEqual(every);
+		expect(await published(stored({ id: 'different' }))).toEqual(every);
+	});
+
+	test('several matches and data_slice: the lowest section_id, read through a child ddo', async () => {
+		const filters = entry(titled('941103', '941101'));
+		expect((await published(filters, [FIRST])).values).toEqual(['941101']);
+		expect((await published(filters, [FIRST, TITLE])).values).toEqual(['Moneda 941101']);
+	});
+
+	test('data_slice is applied before the publication check: an unpublished first match links nothing', async () => {
+		const filters = entry(titled('941103', String(ZZDIF_RDF_UNPUBLISHABLE_OBJECT)));
+		expect((await published(filters, [SERVICE_FILTER_DDO, TITLE])).values).toEqual([
+			'Moneda 941103',
+		]);
+		expect((await published(filters, [FIRST, TITLE])).values).toEqual([]);
+	});
+
+	test('a malformed entry never means "no filter": the property is empty and reported', async () => {
+		for (const filters of [
+			'text',
+			{ 'ex:referencedBy': 'text' },
+			stored({ id: 'allowed' }),
+			entry({ $or: [] }),
+			entry({ $or: ['text'] }),
+			entry({ $and: titled('941103').$or, ...titled('941101') }),
+		]) {
+			const { values, errors } = await published(filters);
+			expect(values, JSON.stringify(filters)).toEqual([]);
+			expect(errors.length, JSON.stringify(filters)).toBeGreaterThan(0);
+			expect(errors[0]).toContain('EMPTY until its definition is corrected');
 		}
 	});
 });

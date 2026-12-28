@@ -142,6 +142,7 @@ import type {
 	PublicationPlan,
 	ResolveStep,
 	SectionPlan,
+	ServiceFilterRef,
 } from '../plan/types.ts';
 import type { VirtualDiffusionTree } from '../plan/virtual_tree.ts';
 import { buildVirtualDiffusionTree } from '../plan/virtual_tree.ts';
@@ -202,6 +203,7 @@ import {
 	type RdfGraphEnv,
 	type RdfPropertyError,
 	rdfReportSentence,
+	servicesRecord,
 } from './rdf_graph.ts';
 import type { RdfGraph, RdfRecordDocument } from './rdf_graph_ir.ts';
 import type { FieldIR, RecordIR, ResolvedLink } from './record_ir.ts';
@@ -209,6 +211,7 @@ import type { RewriterEnv } from './rewriters.ts';
 import { buildRewriterFns, phpArraySlice } from './rewriters.ts';
 import { refuseSecretValuePublication } from './secret_value_refusal.ts';
 import { readMatrixRecords, selectRecordBatches } from './selection.ts';
+import { keepServiceFiltered } from './service_filter.ts';
 import { mapParentToNorder, SiblingOrderMemo } from './sibling_order.ts';
 import {
 	resolveTermRecord,
@@ -437,7 +440,7 @@ export interface RunContext {
 	/** `${section_tipo}:${section_id}` → ancestor chain (memoized, cycle-safe).
 	 * BOUNDED like termCache (per distinct target record). */
 	ancestorCache: Map<string, ResolvedLink[]>;
-	/** `${record}|${section_filter}|${component_filter}` → inverse-ref locators
+	/** `${record}|${section_filter}|${component_filter}|…|${service_filter}` → inverse-ref locators
 	 * (relation_list::get_data — every mint/type column of one coin repeats
 	 * the SAME related-mode query, so this cache is load-bearing). BOUNDED in
 	 * entries AND total locators (LocatorRunMemo, RCD-35) — like the two below. */
@@ -2522,6 +2525,26 @@ async function rootHierarchyParentId(
 	return found;
 }
 
+/** The memo key part of a stored filter: it belongs to the element's publication service. */
+function serviceFilterKey(
+	ctx: RunContext,
+	{ serviceFilter }: { serviceFilter?: ServiceFilterRef },
+): string {
+	return serviceFilter === undefined
+		? ''
+		: JSON.stringify([ctx.plan.rdf?.serviceType, serviceFilter]);
+}
+
+/** The linking records the element's stored filter keeps; all of them when the ddo names none. */
+async function serviceFiltered(
+	ctx: RunContext,
+	linking: StoredLocator[],
+	ref: ServiceFilterRef | undefined,
+): Promise<StoredLocator[]> {
+	if (ref === undefined || linking.length === 0) return linking;
+	return keepServiceFiltered(linking, ref, await servicesRecord(rdfGraphEnvOf(ctx)));
+}
+
 async function relationListLocators(
 	ctx: RunContext,
 	record: MatrixRecord,
@@ -2532,7 +2555,7 @@ async function relationListLocators(
 	// filters but different granularity would otherwise share a cache entry and
 	// whichever resolved first would win (dd_relations vs a 'dato_full' column
 	// both commonly declare no filters).
-	const cacheKey = `${RECORD_KEY(record.section_tipo, record.section_id)}|${(hop.sectionFilter ?? []).join(',')}|${(hop.componentFilter ?? []).join(',')}|${hop.dedupeSections === true ? 'dedup' : 'raw'}`;
+	const cacheKey = `${RECORD_KEY(record.section_tipo, record.section_id)}|${(hop.sectionFilter ?? []).join(',')}|${(hop.componentFilter ?? []).join(',')}|${hop.dedupeSections === true ? 'dedup' : 'raw'}|${serviceFilterKey(ctx, hop)}`;
 	const cached = ctx.relationListCache.get(cacheKey);
 	if (cached !== undefined) return cached;
 
@@ -2569,15 +2592,16 @@ async function relationListLocators(
 	// spans every table regardless, so without this filter v7 published dd153
 	// project rows that v6 never emits (informant.dd_relations).
 	const relationTables = new Set(await getRelationTables());
-	const locators: StoredLocator[] = [];
+	const linking: StoredLocator[] = [];
 	for (const hit of hits) {
 		const table = await linkedRecordTable(hit.section_tipo);
 		if (table === null || !relationTables.has(table)) continue;
-		locators.push({
+		linking.push({
 			section_tipo: hit.section_tipo,
 			section_id: String(hit.section_id),
 		});
 	}
+	const locators = await serviceFiltered(ctx, linking, hop.serviceFilter);
 	ctx.relationListCache.set(cacheKey, locators);
 	return locators;
 }

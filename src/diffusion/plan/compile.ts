@@ -109,6 +109,7 @@ import {
 	type RdfCompileContext,
 	rdfLinkErrors,
 } from './rdf_compile.ts';
+import { compileServiceFilter } from './service_filter_compile.ts';
 import { sourceTableOwnerErrors } from './source_table_owners.ts';
 import type {
 	ColumnDef,
@@ -261,6 +262,8 @@ interface DdoEntry {
 	sectionFilter?: string[];
 	/** relation_list component_filter (relation-origin whitelist). */
 	componentFilter?: string[];
+	/** relation_list `service_filter`, VERBATIM — judged with its model (compileServiceFilter). */
+	serviceFilter?: unknown;
 	/** ddo data_slice — array_slice(offset, length) over the hop's locators. */
 	dataSlice?: { offset: number; length?: number };
 	/** relation_list 'dato_full': publish each referencing section once. */
@@ -348,6 +351,7 @@ function buildDdoMap(
 				lang: typeof ddo.lang === 'string' && ddo.lang !== '' ? ddo.lang : undefined,
 				sectionFilter: stringArrayOf(ddo.section_filter),
 				componentFilter: stringArrayOf(ddo.component_filter),
+				serviceFilter: ddo.service_filter,
 				dataSlice: dataSliceOf(ddo.data_slice),
 				dedupeSections: ddo.dedupe_sections === true ? true : undefined,
 				labelExpansion: ddo.label !== undefined && ddo.label !== '' ? true : undefined,
@@ -403,8 +407,9 @@ const RELATION_LIST_CONFIG_KEYS: ReadonlySet<string> = new Set([
  * (one `from_component_tipo` locator per tipo) — class.relation_list.php
  * :1278-1302. Those two keys are what compiles; everything else is REFUSED,
  * never ignored: a `config` on a non-relation_list ddo (PHP read none), a key
- * outside the pair (the PHP `resolve_configuration` dd1010 lookup +
- * `filter_locators` SQO are NOT ported), a value that is not a list of tipos.
+ * outside the pair (the PHP `resolve_configuration` + `filter_locators` shape is
+ * written as ddo keys: `service_filter`, and child ddos instead of
+ * `result.ddo_map`), a value that is not a list of tipos.
  * Null = refused (recorded); `{}` = no config.
  */
 function relationListConfigFilters(
@@ -425,7 +430,7 @@ function relationListConfigFilters(
 	const unknown = Object.keys(ddo.config).filter((key) => !RELATION_LIST_CONFIG_KEYS.has(key));
 	if (unknown.length > 0) {
 		diagnostics.errors.push(
-			`${where} declares a relation_list 'config' with unsupported key(s) ${unknown.map((key) => `'${key}'`).join(', ')} — supported: section_filter, component_filter (the PHP resolve_configuration dd1010 lookup + filter_locators query is not ported)`,
+			`${where} declares a relation_list 'config' with unsupported key(s) ${unknown.map((key) => `'${key}'`).join(', ')} — supported: section_filter, component_filter. Write a filter stored in the publication services as the ddo key 'service_filter' {component_tipo, title, id}, and the entries of 'result.ddo_map' as ddos of the map whose parent is '${ddo.tipo}'`,
 		);
 		return null;
 	}
@@ -446,6 +451,40 @@ function relationListConfigFilters(
 		filters[slot] = list;
 	}
 	return filters;
+}
+
+/** What narrows a hop's locators, in the order the resolver applies it. */
+type HopNarrowing = Pick<
+	Extract<ResolveStep, { kind: 'relation-hop' }>,
+	'sectionFilter' | 'componentFilter' | 'serviceFilter' | 'dataSlice'
+>;
+
+/**
+ * The ddo's narrowing keys (a ddo-level filter wins over its `config` spelling), or null when one
+ * is REFUSED (recorded). Judged for every ddo: a key on a model that cannot honour it is an error.
+ */
+async function hopNarrowingOf(
+	ddo: DdoEntry,
+	model: string,
+	node: ChainNode,
+	resolveModel: ModelResolver,
+	diagnostics: CompileDiagnostics,
+): Promise<HopNarrowing | null> {
+	const { nodeTipo, label } = node;
+	const fromConfig = relationListConfigFilters(ddo, model, nodeTipo, label, diagnostics);
+	if (fromConfig === null) return null;
+	const narrowing: HopNarrowing = { ...fromConfig };
+	if (ddo.sectionFilter !== undefined) narrowing.sectionFilter = ddo.sectionFilter;
+	if (ddo.componentFilter !== undefined) narrowing.componentFilter = ddo.componentFilter;
+	if (ddo.dataSlice !== undefined) narrowing.dataSlice = ddo.dataSlice;
+	if (ddo.serviceFilter === undefined) return narrowing;
+	const inRdf = node.rdf === true;
+	const compiled = await compileServiceFilter(ddo.serviceFilter, model, inRdf, resolveModel);
+	if ('ref' in compiled) return { ...narrowing, serviceFilter: compiled.ref };
+	diagnostics.errors.push(
+		`field '${nodeTipo}' (${label}): ddo '${ddo.tipo}' 'service_filter' ${compiled.problem}`,
+	);
+	return null;
 }
 
 /** Accumulates errors/warnings/degradations during one element compile. */
@@ -619,12 +658,11 @@ async function dataframeHostScope(
  */
 async function compileSourceChain(
 	ddoMap: DdoEntry[],
-	sectionTipo: string,
-	fieldTipo: string,
-	fieldLabel: string,
+	node: ChainNode,
 	resolveModel: ModelResolver,
 	diagnostics: CompileDiagnostics,
 ): Promise<ResolveStep[]> {
+	const { sectionTipo, nodeTipo: fieldTipo, label: fieldLabel } = node;
 	const chain: ResolveStep[] = [];
 	for (const ddo of ddoMap) {
 		if (ddo.tipo === '') {
@@ -660,10 +698,10 @@ async function compileSourceChain(
 			diagnostics.errors.push(`field '${fieldTipo}' (${fieldLabel}): ${secretRefusal}`);
 			continue;
 		}
-		// A ddo `config` is a relation_list's filters (owner C14): judged here,
-		// where the model is known, and refused loudly anywhere else.
-		const configFilters = relationListConfigFilters(ddo, model, fieldTipo, fieldLabel, diagnostics);
-		if (configFilters === null) continue;
+		// A ddo `config` is a relation_list's filters (owner C14): judged here, with the other
+		// narrowing keys, where the model is known, and refused loudly anywhere else.
+		const narrowing = await hopNarrowingOf(ddo, model, node, resolveModel, diagnostics);
+		if (narrowing === null) continue;
 		const isRelationFamily = storesRelationLocators(model) || model === 'relation_list';
 		const emptyValue = ddoEmptyValue(
 			ddo,
@@ -715,11 +753,7 @@ async function compileSourceChain(
 			}
 			if (emptyValue !== undefined) hop.emptyValue = emptyValue;
 			if (ddo.id !== undefined) hop.ddoId = ddo.id;
-			const sectionFilter = ddo.sectionFilter ?? configFilters.sectionFilter;
-			const componentFilter = ddo.componentFilter ?? configFilters.componentFilter;
-			if (sectionFilter !== undefined) hop.sectionFilter = sectionFilter;
-			if (componentFilter !== undefined) hop.componentFilter = componentFilter;
-			if (ddo.dataSlice !== undefined) hop.dataSlice = ddo.dataSlice;
+			Object.assign(hop, narrowing);
 			if (ddo.dedupeSections === true) hop.dedupeSections = true;
 			if (ddo.labelExpansion === true) hop.labelExpansion = true;
 			if (ddo.level !== undefined) hop.level = ddo.level as HopLevel;
@@ -1017,6 +1051,15 @@ function reportUntranslatedOption(
 	);
 }
 
+/** The node a ddo_map belongs to: a column, or an rdf property (`rdf`). */
+interface ChainNode {
+	nodeTipo: string;
+	properties: Record<string, unknown> | null;
+	sectionTipo: string;
+	label: string;
+	rdf?: true;
+}
+
 /**
  * THE CHAIN DOOR: a data-reading node's ddo_map, compiled, with every ddo the walk never reaches
  * reported. Both readers of a map come through here — a column (compileFieldPlan) and an RDF
@@ -1024,25 +1067,13 @@ function reportUntranslatedOption(
  */
 async function compileNodeChain(
 	tree: VirtualDiffusionTree,
-	node: {
-		nodeTipo: string;
-		properties: Record<string, unknown> | null;
-		sectionTipo: string;
-		label: string;
-	},
+	node: ChainNode,
 	resolveModel: ModelResolver,
 	diagnostics: CompileDiagnostics,
 ): Promise<{ ddoMap: DdoEntry[]; sourceChain: ResolveStep[] }> {
 	const { nodeTipo, properties, sectionTipo, label } = node;
 	const ddoMap = buildDdoMap(properties, await tree.index.relationTipos(nodeTipo), sectionTipo);
-	const sourceChain = await compileSourceChain(
-		ddoMap,
-		sectionTipo,
-		nodeTipo,
-		label,
-		resolveModel,
-		diagnostics,
-	);
+	const sourceChain = await compileSourceChain(ddoMap, node, resolveModel, diagnostics);
 	reportUnreachableDdos(ddoMap, sectionTipo, nodeTipo, label, diagnostics);
 	return { ddoMap, sourceChain };
 }
@@ -1501,7 +1532,7 @@ export async function compileElementPlan(
 					resolveModel,
 					// The door a column's chain comes through, its unreachable ddos reported too (RDA-1349).
 					compileChain: async (nodeTipo, properties, sectionTipo, label) => {
-						const node = { nodeTipo, properties, sectionTipo, label };
+						const node: ChainNode = { nodeTipo, properties, sectionTipo, label, rdf: true };
 						const chain = await compileNodeChain(tree, node, resolveModel, diagnostics);
 						return chain.sourceChain;
 					},

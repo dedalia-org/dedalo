@@ -58,12 +58,14 @@ function locator(sectionTipo: string, sectionId: number, fromComponent: string) 
 }
 
 /**
- * Create the services record for `serviceType` with `bases` ([title, iri]).
+ * Create the services record for `serviceType` with `bases` ([title, iri]) and, when given, the
+ * stored filters a `service_filter` reads (dd1578, component_json).
  * Idempotent: a crashed run's record is swept first.
  */
 export async function ensureRdfServicesRecord(
 	serviceType: number,
 	bases: readonly (readonly [string, string])[],
+	filters?: unknown,
 ): Promise<void> {
 	await assertTestDatabase('ensureRdfServicesRecord');
 	assertScratchId();
@@ -77,6 +79,7 @@ export async function ensureRdfServicesRecord(
 		iri: {
 			dd1014: bases.map(([title, iri], index) => ({ id: index + 1, iri, title })),
 		},
+		...(filters === undefined ? {} : { misc: { dd1578: [{ id: 1, value: filters }] } }),
 	});
 }
 

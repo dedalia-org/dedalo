@@ -7343,6 +7343,12 @@ Merged since the last release; these ship with the next one.
 
 #### Added
 
+- **An RDF property can use only the linking records that match a filter kept in the publication services**
+
+    An RDF definition that chose the linking records with a filter of the publication services (for example, a coin is linked to its type only when the type belongs to an allowed catalogue) stopped the whole RDF element. It is now written as `service_filter` on the step, and the element publishes. The definition used by v6 is still refused, and the message names the keys to use instead. See [Choosing the linking records of a property](./diffusion/diffusion_data_flow.md#choosing-the-linking-records-of-a-property).
+
+    Wire contract: `WC-2026-12-28-rdf-relation-list-service-filter`.
+
 - **Client instances and tools now own what they register outside their DOM through a lifetime scope.**
 
     Before, a listener on `document` or `window`, an interval, a Worker or an observer started by a component or a tool lived on after the instance was destroyed unless the code removed it by hand. Now every instance has `self.scope` (ended on destroy) and `self.render_scope` (ended by the next render pass, a refresh that destroys its dependencies, and on destroy), from `core/common/js/lifecycle.js`: `listen`, `interval`, `timeout`, `worker`, `observer`, `subscribe`, `add`, `is_current`, plus `create_shared_resource` for a refcounted page singleton. Existing `self.events_tokens` code keeps working. The browser test suite now requires that opening, refreshing and destroying any component or tool leaves no listener, interval, Worker, observer or subscription behind. See [Lifetime scopes](./core/client/lifecycle.md#lifetime-scopes-lifecyclejs).
@@ -7669,7 +7675,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 257 entries"
+??? note "Wire contract — 258 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -7928,6 +7934,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-26-site-builder-build-queue`
     - `WC-2026-12-27-login-says-maintenance`
     - `WC-2026-12-27-publication-api-v1-database-names`
+    - `WC-2026-12-28-rdf-relation-list-service-filter`
 
 ## 7.0.0-beta.10 — 2026-12-08
 

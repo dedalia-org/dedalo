@@ -62,6 +62,8 @@ export type ResolveStep =
 			sectionFilter?: string[];
 			/** relation_list ddo component_filter: relation-origin whitelist. */
 			componentFilter?: string[];
+			/** relation_list ddo service_filter (rdf elements only): see ServiceFilterRef. */
+			serviceFilter?: ServiceFilterRef;
 			/**
 			 * ddo data_slice — PHP array_slice(locators, offset, length), applied
 			 * BEFORE the hop resolves (frozen oracle class.relation_list.php
@@ -148,6 +150,19 @@ export type ResolveStep =
 			/** Machine-readable cause; mirrors PlanDegradation.reason. */
 			reason: 'dangling_ddo_tipo';
 	  };
+
+/**
+ * A relation_list ddo's `service_filter`: keep only the linking records that match a search
+ * filter STORED in the publication-services record (dd1010) of the installation's entity and the
+ * element's service type (WC-2026-12-28-rdf-relation-list-service-filter). The stored value is
+ * `{ <title>: [{ id, filter }] }`; no entry of that title and id = no filter.
+ */
+export interface ServiceFilterRef {
+	/** The dd1010 component_json that holds the filters. */
+	componentTipo: string;
+	title: string;
+	id: string;
+}
 
 /** The accepted ddo `level` values of a relation hop. */
 export const HOP_LEVELS = ['group', 'record'] as const;

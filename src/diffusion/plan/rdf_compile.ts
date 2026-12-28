@@ -32,7 +32,8 @@
  * without component or class. A relation_list ddo's `config`
  * (`section_filter` / `component_filter`, owner C14 2026-11-13) compiles
  * through the shared chain compiler into the hop's filters
- * (compile.ts relationListConfigFilters); any other `config` is refused there.
+ * (compile.ts relationListConfigFilters); any other `config` is refused there. Its
+ * `service_filter` names a search filter stored in the dd1010 record (service_filter_compile.ts).
  */
 
 import { getComponentModel } from '../../core/components/registry.ts';

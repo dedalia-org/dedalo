@@ -398,7 +398,10 @@ returns `[]` for them, which produced zero atoms, an early return in
 `fieldValuesToColumn`, and a NULL column with no error and no warning:
 
 - **`relation_list`** — inverse references of the host record, narrowed by the
-  ddo's section/component filters (`findInverseReferences`).
+  ddo's section/component filters (`findInverseReferences`). In an RDF element the ddo may also
+  carry `service_filter`: of those records, the ones matching a search filter stored in the
+  publication-services record (`resolve/service_filter.ts`,
+  WC-2026-12-28-rdf-relation-list-service-filter).
 - **`component_relation_index`** — the inverse index ("who points at me?"), read
   from `matrix_relation_index`. The inverse question is ontology-derived:
   `resolveIndexConfig` (`src/core/relations/models/relation_index.ts`) yields the

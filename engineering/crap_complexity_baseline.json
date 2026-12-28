@@ -5,14 +5,14 @@
 	"lengthCap": 100,
 	"root": "src + tools/*/server",
 	"summary": {
-		"files": 1578,
-		"functions": 31417,
-		"functionsOverCap": 1226,
+		"files": 1580,
+		"functions": 31446,
+		"functionsOverCap": 1227,
 		"filesOverCap": 401,
 		"functionsOverLength": 191,
 		"filesOverLength": 105,
-		"complexityExcess": 6769,
-		"lengthExcess": 12586
+		"complexityExcess": 6765,
+		"lengthExcess": 12581
 	},
 	"ledger": [
 		{
@@ -743,6 +743,15 @@
 			"functionsOverLength": 191,
 			"complexityExcess": 6769,
 			"lengthExcess": 12586
+		},
+		{
+			"generated": "2026-12-28",
+			"functionsOverCap": 1227,
+			"filesOverCap": 401,
+			"functionsOverLength": 191,
+			"complexityExcess": 6765,
+			"lengthExcess": 12581,
+			"reason": "compile.ts compileSourceChain: the relation_list narrowing keys (config, section_filter, component_filter, data_slice) moved into hopNarrowingOf, which also judges service_filter"
 		}
 	],
 	"files": {
@@ -1257,7 +1266,7 @@
 	},
 	"debt": {
 		"complexity": {
-			"1": 279,
+			"1": 280,
 			"2": 211,
 			"3": 149,
 			"4": 109,
@@ -1286,11 +1295,11 @@
 			"27": 3,
 			"28": 3,
 			"29": 2,
-			"30": 2,
+			"30": 3,
 			"31": 2,
 			"32": 1,
 			"34": 2,
-			"35": 2,
+			"35": 1,
 			"36": 1,
 			"38": 2,
 			"39": 1,
@@ -1342,10 +1351,10 @@
 			"48": 2,
 			"49": 1,
 			"50": 1,
-			"51": 2,
+			"51": 3,
 			"52": 1,
 			"53": 2,
-			"56": 2,
+			"56": 1,
 			"60": 2,
 			"62": 2,
 			"63": 1,

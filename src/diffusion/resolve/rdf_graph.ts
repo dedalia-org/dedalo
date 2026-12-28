@@ -223,7 +223,7 @@ export function rdfReportSentence(error: unknown, where: string): string {
 }
 
 /** The dd1010 record of (entity, service type), memoized per run. */
-async function servicesRecord(env: RdfGraphEnv): Promise<MatrixRecord | null> {
+export async function servicesRecord(env: RdfGraphEnv): Promise<MatrixRecord | null> {
 	const serviceType = env.plan.rdf?.serviceType ?? '';
 	const memoKey = `\u0000entity|${serviceType}`;
 	if (env.baseMemo.has(memoKey)) {
