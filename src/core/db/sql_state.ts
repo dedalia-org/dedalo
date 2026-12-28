@@ -1,10 +1,12 @@
 /**
- * SQLSTATE extraction — pure leaf module (zero imports, zero side effects).
+ * SQLSTATE extraction, and whether a 57014 is the statement ceiling's — pure leaf
+ * module (zero imports, zero side effects).
  *
  * Sibling of `sql_lexer.ts` and `pg_quote.ts` outside `postgres.ts`'s
  * `SUB_MODULES`, so non-matrix Postgres pools (notably `src/ai/rag/vector_store.ts`)
- * can read driver SQLSTATE codes without pulling in `pool.ts` or bypassing the
- * `postgres.ts` facade (postgres_facade_tripwire + test_db_marker rule 9).
+ * can read driver SQLSTATE codes, and type a fired ceiling by the same rule, without
+ * pulling in `pool.ts` or bypassing the `postgres.ts` facade
+ * (postgres_facade_tripwire + test_db_marker rule 9).
  */
 
 /**
@@ -30,4 +32,31 @@ function ownSqlState(value: unknown): string | undefined {
 		(candidate): candidate is string =>
 			typeof candidate === 'string' && /^[0-9A-Z]{5}$/.test(candidate),
 	);
+}
+
+/** SQLSTATE query_canceled — a statement_timeout, a pg_cancel_backend, … */
+const QUERY_CANCELED = '57014';
+
+/** How early the server's wall-clock deadline may fire by our monotonic clock. */
+const CLOCK_DRIFT_MS = 5;
+
+/**
+ * Did the server's `statement_timeout` of `ceilingMs` (0 = none) stop this
+ * statement? The server says so in the message, and that is the answer: its
+ * deadline runs on the WALL clock and `elapsedMs` on a monotonic one, so a nudged
+ * wall clock fires the ceiling early by ours. No field but the message tells a
+ * timeout from a cancel on request (same SQLSTATE, same routine), and
+ * `lc_messages` translates it: any other text is judged by the time it ran, less
+ * a small clock drift.
+ */
+export function statementCeilingFired(
+	error: unknown,
+	ceilingMs: number,
+	elapsedMs: number,
+): boolean {
+	if (ceilingMs <= 0 || sqlStateOf(error) !== QUERY_CANCELED) return false;
+	const message = error instanceof Error ? error.message : '';
+	if (message === 'canceling statement due to statement timeout') return true;
+	if (message === 'canceling statement due to user request') return false;
+	return elapsedMs >= ceilingMs - CLOCK_DRIFT_MS;
 }

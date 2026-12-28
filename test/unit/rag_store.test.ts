@@ -216,6 +216,66 @@ describe('the vector pool keeps the database bounds of the matrix pools', () => 
 		expect(live?.ms).toBe(config.ops.dbStatementTimeoutMs);
 	});
 
+	test("who cancelled is the server's word, not our clock: an early ceiling is typed, a user's cancel stays raw", async () => {
+		// The server's deadline runs on the wall clock, ours on a monotonic one: a corrected
+		// wall clock fires the ceiling early by ours. The server's clock cannot be moved, so
+		// ours is driven: 0 until the statement is under way, then `elapsedMs`.
+		const ceilingMs = 250;
+		const pool = openRagPool({ max: 1, acquireTimeoutMs: 0, statementTimeoutMs: ceilingMs });
+		const raise = (message: string) =>
+			`DO $$ BEGIN PERFORM pg_sleep(0.1); RAISE EXCEPTION '${message}' USING ERRCODE = '57014'; END $$`;
+		const timeout = raise('canceling statement due to statement timeout');
+		const userRequest = raise('canceling statement due to user request');
+		const translated = raise('sentencia cancelada por tiempo agotado');
+		const at = async (elapsedMs: number, run: () => Promise<unknown>) => {
+			let reading = 0;
+			const clock = spyOn(performance, 'now').mockImplementation(() => reading);
+			const underWay = setTimeout(() => {
+				reading = elapsedMs;
+			}, 50);
+			try {
+				return await outcomeOf(run());
+			} finally {
+				clearTimeout(underWay);
+				clock.mockRestore();
+			}
+		};
+		const pooled = (text: string) => () => pool.unsafe(text);
+		const inTransaction = (text: string) => () =>
+			pool.begin((transaction) => transaction.unsafe(text));
+		const TYPED = 'db.statement_timeout';
+		const RAW = 'ERR_POSTGRES_SERVER_ERROR';
+		try {
+			// opened first: the connection's own start is not what is timed
+			expect(await outcomeOf(pool.unsafe('SELECT 1'))).toBe('completed');
+			expect({
+				early: await at(ceilingMs - 0.2, pooled(timeout)),
+				earlyInTransaction: await at(ceilingMs - 0.2, inTransaction(timeout)),
+				farEarly: await at(ceilingMs - 150, pooled(timeout)),
+				realEarly: await at(ceilingMs - 0.2, pooled('SELECT pg_sleep(0.6)')),
+				userRequestEarly: await at(ceilingMs - 100, pooled(userRequest)),
+				userRequestLate: await at(ceilingMs + 50, pooled(userRequest)),
+				translatedLate: await at(ceilingMs, pooled(translated)),
+				translatedDrift: await at(ceilingMs - 3, pooled(translated)),
+				translatedEarly: await at(ceilingMs - 50, pooled(translated)),
+				unbounded: await at(ceilingMs + 50, () => pool.unbounded(timeout)),
+			}).toEqual({
+				early: TYPED,
+				earlyInTransaction: TYPED,
+				farEarly: TYPED,
+				realEarly: TYPED,
+				userRequestEarly: RAW,
+				userRequestLate: RAW,
+				translatedLate: TYPED,
+				translatedDrift: TYPED,
+				translatedEarly: RAW,
+				unbounded: RAW,
+			});
+		} finally {
+			await pool.end();
+		}
+	});
+
 	test('a caller waits for a connection no longer than the acquire bound (RDA-1427)', async () => {
 		const pool = openRagPool({ max: 1, acquireTimeoutMs: 80, statementTimeoutMs: 0 });
 		try {
