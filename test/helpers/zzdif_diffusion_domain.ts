@@ -1163,7 +1163,10 @@ function buildSituation(): Situation {
 							{ id: 1, value: 'Iberian denarius', lang: 'lg-eng' },
 						],
 						zzdif135: [{ id: 1, value: 'type-1', lang: 'lg-nolan' }],
-						zzdif138: [{ id: 1, value: 'Cabeza', lang: 'lg-spa' }],
+						zzdif138: [
+							{ id: 1, value: 'Cabeza', lang: 'lg-spa' },
+							{ id: 2, value: 'Jinete', lang: 'lg-spa' },
+						],
 					},
 					iri: {
 						zzdif132: [

@@ -6,12 +6,12 @@
 	"root": "src + tools/*/server",
 	"summary": {
 		"files": 1582,
-		"functions": 31480,
-		"functionsOverCap": 1227,
+		"functions": 31488,
+		"functionsOverCap": 1226,
 		"filesOverCap": 401,
 		"functionsOverLength": 190,
 		"filesOverLength": 105,
-		"complexityExcess": 6763,
+		"complexityExcess": 6757,
 		"lengthExcess": 12559
 	},
 	"ledger": [
@@ -761,6 +761,15 @@
 			"complexityExcess": 6763,
 			"lengthExcess": 12559,
 			"reason": "resolver.ts resolvePublication: the per-plan part of its context moved into planRunState, which the embedded RDF plans share; compile.ts compileElementPlan: its rdf parts moved into rdfPartsOf"
+		},
+		{
+			"generated": "2026-12-28",
+			"functionsOverCap": 1226,
+			"filesOverCap": 401,
+			"functionsOverLength": 190,
+			"complexityExcess": 6757,
+			"lengthExcess": 12559,
+			"reason": "rdf_graph.ts textEntriesOf split: its entry builder is textEntryOf"
 		}
 	],
 	"files": {
@@ -1280,7 +1289,7 @@
 			"3": 149,
 			"4": 109,
 			"5": 93,
-			"6": 70,
+			"6": 69,
 			"7": 52,
 			"8": 39,
 			"9": 29,

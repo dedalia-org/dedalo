@@ -7367,6 +7367,12 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **RDF texts include every value of a component, not only the first**
+
+    When a component held several values (for example, a mint with two names), a text built with `text_format` used only the first one. All of them are now published, separated by ` | `, as in v6: `MIB, Turiazu | Turiasu, 109/01a`. A property with no `text_format` separated them by a comma; it now uses the same ` | `. Publish the records again to correct the documents already published.
+
+    Wire contract: `WC-2026-12-28-rdf-literal-joins-component-values`.
+
 - **RDF documents name the dataset by its own address**
 
     A property of type `entity_publication_uri` (for example, `void:inDataset`) added the number of the record to the address of the dataset, so the address did not exist: `http://nomisma.org/id/mib98223` instead of `http://nomisma.org/id/mib`. It is now the base address alone, as in v6. Publish the records again to correct the documents already published.
@@ -7693,7 +7699,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 261 entries"
+??? note "Wire contract — 262 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -7954,6 +7960,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-27-publication-api-v1-database-names`
     - `WC-2026-12-28-empty-ddo-map-reported`
     - `WC-2026-12-28-rdf-document-column`
+    - `WC-2026-12-28-rdf-literal-joins-component-values`
     - `WC-2026-12-28-rdf-relation-list-service-filter`
     - `WC-2026-12-28-rdf-typed-resource-base-iri`
 

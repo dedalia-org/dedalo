@@ -246,6 +246,10 @@ dataset the records belong to: the base IRI alone, unless `var_uri` names a comp
 `rdf` node publishes the linked records' classes inside the same document,
 limited to the records the user who publishes may read.
 
+When a component of a record holds several values, a literal publishes them as one text, separated
+by ` | `: a mint with the names Turiazu and Turiasu is `Turiazu | Turiasu`. When a step of a
+`text_format` reaches several records, the text uses the first one.
+
 An RDF element publishes one file per record. To publish the same document in a column of a table,
 see [Publish the RDF of the record in a column](parsers.md#publish-the-rdf-of-the-record-in-a-column).
 

@@ -16,7 +16,8 @@
  *   real v5/v6 documents (~10 xml:lang literals per predicate) contradict. The
  *   langs are the plan's main lang plus every other plan lang the values
  *   carry, in plan order; an end ddo missing in a lang takes its main-lang
- *   value, else '' (:785-818). Then text_format (`${id}` → value, first value
+ *   value, else '' (:785-818). Several values of one component in one record are
+ *   one text, joined by ' | ' (v6). Then text_format (`${id}` → value, first value
  *   per id), php_formula {type:'empty'} (PHP empty() on the condition), or a
  *   ', ' join; strip_tags; an empty result publishes nothing.
  * - get_data_uri → the first stored IRI containing the base IRI
@@ -363,22 +364,38 @@ function plainTextOf(value: unknown, meta: MetaValueIR['meta']): string {
 	return meta?.markupSafe === true ? decodeMarkupKeptEntities(text) : text;
 }
 
-function textEntriesOf(atoms: MetaValueIR[], where: string): TextEntry[] {
+/** Between the values of one component in one record (v6 component_input_text get_valor). */
+const VALUES_SEPARATOR = ' | ';
+
+/** One component of one record, reached by one path, in one language: what v6 read as ONE value. */
+function valueSourceOf({ lang, meta }: MetaValueIR): string {
+	return JSON.stringify([meta?.tipo, meta?.sourceId, lang, meta?.leafRecord, meta?.readPath]);
+}
+
+/** `more` after `value`, each trimmed, an empty one left out. */
+function joinValues(value: string, more: string): string {
+	return [value.trim(), more.trim()].filter((part) => part !== '').join(VALUES_SEPARATOR);
+}
+
+function textEntryOf({ meta }: MetaValueIR, lang: string | null, value: string): TextEntry {
+	const id = meta?.sourceId ?? null;
+	return { tipo: meta?.tipo ?? null, id: id === null ? null : String(id), lang, value };
+}
+
+/**
+ * The texts of a literal property. Several values of ONE component in one record are one text,
+ * joined by ' | '; those of different records, components or languages stay apart — so a template
+ * takes the whole component of the FIRST record. Exported for its gate.
+ */
+export function textEntriesOf(atoms: MetaValueIR[], where: string): TextEntry[] {
 	const entries: TextEntry[] = [];
+	const bySource = new Map<string, TextEntry>();
 	for (const atom of atoms) {
 		if (atom.kind === 'chain') {
 			// A relation hop ending the chain (a relation_list ddo — PHP
 			// class.diffusion_rdf.php :1083-1089 `$ddo_value->value = $value->
 			// section_id`, lang null): one lang-less literal per linked record.
-			const id = atom.meta?.sourceId;
-			for (const link of atom.links) {
-				entries.push({
-					tipo: atom.meta?.tipo ?? null,
-					id: id === undefined || id === null ? null : String(id),
-					lang: null,
-					value: String(link.sectionId),
-				});
-			}
+			entries.push(...atom.links.map((link) => textEntryOf(atom, null, String(link.sectionId))));
 			continue;
 		}
 		if (atom.kind !== 'scalar') {
@@ -387,13 +404,16 @@ function textEntriesOf(atoms: MetaValueIR[], where: string): TextEntry[] {
 			);
 		}
 		if (atom.value === null) continue;
-		const id = atom.meta?.sourceId;
-		entries.push({
-			tipo: atom.meta?.tipo ?? null,
-			id: id === undefined || id === null ? null : String(id),
-			lang: atom.lang,
-			value: plainTextOf(atom.value, atom.meta),
-		});
+		const text = plainTextOf(atom.value, atom.meta);
+		const source = valueSourceOf(atom);
+		const known = bySource.get(source);
+		if (known !== undefined) {
+			known.value = joinValues(known.value, text);
+			continue;
+		}
+		const entry = textEntryOf(atom, atom.lang, text);
+		bySource.set(source, entry);
+		entries.push(entry);
 	}
 	return entries;
 }
