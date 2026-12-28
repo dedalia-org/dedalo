@@ -363,9 +363,10 @@ workflow: every stage it reports has a hosted twin. The CI-environment gate on t
 push — every stage of the tiers it selects, the db tier's unit stage included, because
 that stage is blocking on the runner too; see `engineering/CI.md`, "The local gate". The
 tiers it selects depend on WHERE the push goes, judged by the remote's URL: a push to the
-internal day-to-day remote runs the hermetic tier only (the db and instance tiers run every
-night against that remote's `master`, and a red opens the `ci-nightly` issue), a push to a
-public mirror runs all three, and a release tag `vX.Y.Z` needs all three green on its commit
+internal day-to-day remote runs the hermetic tier only (every night `bun run push:nightly`
+sends that remote's `master` to the `nightly` branch on GitHub, where all three run, and
+GitHub's `master` receives it only when they are green), a push to a public mirror runs all
+three unless GitHub already ran them green on that commit, and a release tag `vX.Y.Z` needs all three green on its commit
 (`engineering/CI.md`, "The push policy — per remote").
 
 The script stubs **every** required-no-default key in `src/config/config.ts`. That list is

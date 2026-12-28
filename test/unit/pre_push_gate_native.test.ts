@@ -58,6 +58,11 @@
  *      both branches to all three remotes; refuses diverged branches with nothing
  *      pushed; after a bank commit (hook exit 3) re-aligns and pushes the NEW sha.
  *
+ *   8. THE NIGHTLY BRANCH — on the GitHub remote only: `nightly` alone is gated hermetic,
+ *      audited from where it left master; a landing branch skips the desk gate only when
+ *      GitHub says ci.yml AND db.yml are green on the commit; nightly_push.ts moves master
+ *      on green alone, never forces, and works from a dirty checkout.
+ *
  * HERMETIC: scratch git repos under the OS temp dir, a fake `docker` on PATH, stub
  * scripts. No DB, no network, no Docker, nothing in this checkout written.
  */
@@ -84,6 +89,7 @@ import { releaseCommitFiles } from '../helpers/release_commit_files.ts';
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 const HOOK_PATH = join(REPO_ROOT, 'scripts/hooks/pre-push');
 const PUSH_PATH = join(REPO_ROOT, 'scripts/push.ts');
+const NIGHTLY_PATH = join(REPO_ROOT, 'scripts/nightly_push.ts');
 const THIS_FILE = 'test/unit/pre_push_gate_native.test.ts';
 const HOOK_REL = 'scripts/hooks/pre-push';
 
@@ -376,6 +382,7 @@ function freshRepo(remotes: string[] = ['origin'], internal: string[] = []): str
 					'baselines:bank': `sh ${join(stubDir, 'bank.sh')}`,
 					'ci:local': `sh ${join(stubDir, 'ci.sh')}`,
 					'push:release-tag': `sh ${join(stubDir, 'tag.sh')}`,
+					'push:nightly': `bun ${NIGHTLY_PATH}`,
 				},
 			},
 			null,
@@ -422,6 +429,27 @@ beforeAll(() => {
 	writeFileSync(
 		gitConfig,
 		'[user]\n\tname = gate\n\temail = gate@example.invalid\n[init]\n\tdefaultBranch = v7\n[advice]\n\tdetachedHead = false\n',
+	);
+	// gh: one word of STUB_GH per call (the last one repeats) — the push runs GitHub lists.
+	writeFileSync(
+		join(fakeBin, 'gh'),
+		[
+			'#!/bin/sh',
+			'printf "gh %s\\n" "$2" >>"$STUB_LOG"',
+			'n="$(grep -c "^gh " "$STUB_LOG")"',
+			'word="$(printf "%s" "${STUB_GH:-none}" | cut -d, -f"$n")"',
+			'[ -n "$word" ] || word="${STUB_GH##*,}"',
+			'run() { printf \'{"workflow_runs":[{"status":"%s","conclusion":%s,"html_url":"https://ci.example/7"}]}\' "$1" "$2"; }',
+			'case "$word" in',
+			'  green) run completed \'"success"\' ;;',
+			'  red) run completed \'"failure"\' ;;',
+			'  pending) run in_progress null ;;',
+			'  none) printf \'{"workflow_runs":[]}\' ;;',
+			'  *) exit 1 ;;',
+			'esac',
+			'',
+		].join('\n'),
+		{ mode: 0o755 },
 	);
 	// docker: `docker info` answers per STUB_DOCKER (default up).
 	writeFileSync(
@@ -1114,7 +1142,7 @@ describe('pre-push gate: remotes are classified by URL — internal hermetic-onl
 		const sha = commitAll(repo, 'src change');
 		const r = run(['git', 'push', 'gitdedalo', 'v7'], repo);
 		expect(r.code, r.err).toBe(0);
-		expect(r.err).toContain('internal push: hermetic only; db/instance run nightly');
+		expect(r.err).toContain('internal push: hermetic only; db/instance run nightly on GitHub');
 		expect(ciCalls()).toEqual([expect.stringMatching(/^ci --docker --hermetic --ref /)]);
 		expect(remoteTip(repo, 'gitdedalo', 'v7')).toBe(sha);
 		// The hermetic green never answers for a remote that needs the full gate.
@@ -1708,5 +1736,169 @@ describe('pre-push gate: bun is found, never assumed on PATH', () => {
 		const r = run(['git', 'push', 'origin', 'v7'], repo, { PATH: noBunPath(), BUN_INSTALL: empty });
 		expect(r.code, r.err).toBe(0);
 		expect(stubLog()).toEqual([]);
+	});
+});
+
+describe('pre-push gate + nightly_push.ts: the nightly branch', () => {
+	const HERMETIC = /^ci --docker --hermetic --ref /;
+	const FULL = /^ci --docker --hermetic --db --instance --ref /;
+	const FAST = { DEDALO_NIGHTLY_POLL_MS: '10', DEDALO_NIGHTLY_WAIT_MS: '60' };
+
+	/** A repo whose `github` bare remote is the hook's NIGHTLY_REMOTE; one commit ahead. */
+	function nightlyRepo(): { repo: string; base: string; sha: string } {
+		const repo = freshRepo(['gitdedalo', 'github', 'gitlab'], ['gitdedalo']);
+		const hook = readFileSync(join(repo, HOOK_REL), 'utf8');
+		const url = git(repo, 'remote', 'get-url', 'github');
+		const planted = hook.replace(/^NIGHTLY_REMOTE='[^']*'$/m, `NIGHTLY_REMOTE='${url}'`);
+		if (planted === hook) throw new Error(`${HOOK_REL}: no NIGHTLY_REMOTE='…' line to replace`);
+		writeFileSync(join(repo, HOOK_REL), planted);
+		const base = commitAll(repo, 'stand-in nightly remote');
+		git(repo, 'branch', '-f', 'master', base);
+		for (const remote of ['gitdedalo', 'github', 'gitlab'])
+			git(repo, 'push', '-q', '--no-verify', remote, 'v7', 'master');
+		const sha = nextCommit(repo, 2);
+		return { repo, base, sha };
+	}
+
+	/** One more src commit, landed on gitdedalo/master. */
+	function nextCommit(repo: string, value: number): string {
+		write(repo, 'src/a.ts', `export const a = ${value};\n`);
+		const sha = commitAll(repo, `src ${value}`);
+		git(repo, 'push', '-q', '--no-verify', 'gitdedalo', 'HEAD:refs/heads/master');
+		resetLog();
+		return sha;
+	}
+
+	const nightly = (repo: string, gh: string, ...args: string[]): Run =>
+		run(['bun', 'run', 'push:nightly', ...args], repo, { ...FAST, STUB_GH: gh });
+
+	test('the real hook names one nightly remote, and it is a public mirror', () => {
+		const hook = readFileSync(HOOK_PATH, 'utf8');
+		const named = hook.match(/^NIGHTLY_REMOTE='([^' ]+)'$/m)?.[1];
+		expect(remoteClass(`https://${named}.git`)).toBe('public');
+	});
+
+	test('nightly is gated hermetic on that remote only; beside another branch, or on another remote, the push is full', () => {
+		const { repo } = nightlyRepo();
+		expect(run(['git', 'push', 'github', 'HEAD:refs/heads/nightly'], repo).code).toBe(0);
+		expect(ciCalls()).toEqual([expect.stringMatching(HERMETIC)]);
+		for (const push of [
+			['github', 'HEAD:refs/heads/nightly', 'HEAD:refs/heads/other'],
+			['gitlab', 'HEAD:refs/heads/nightly'],
+		]) {
+			nextCommit(repo, 10 + push.length);
+			expect(run(['git', 'push', ...push], repo, { STUB_GH: 'green' }).code).toBe(0);
+			expect(ciCalls(), push.join(' ')).toEqual([expect.stringMatching(FULL)]);
+		}
+	});
+
+	test('a night is audited from where it left master, never from a red night before it', () => {
+		const { repo, base, sha } = nightlyRepo();
+		expect(run(['git', 'push', 'github', 'HEAD:refs/heads/nightly'], repo).code).toBe(0);
+		git(repo, 'fetch', '-q', 'github');
+		nextCommit(repo, 3);
+		expect(run(['git', 'push', 'github', 'HEAD:refs/heads/nightly'], repo).code).toBe(0);
+		expect(ciCalls()[0]).toContain(`--audit-base ${base} `);
+		expect(ciCalls()[0]).toContain(`--ledger-base ${sha},${base} `);
+	});
+
+	test('master skips the desk gate only when BOTH workflows are green on GitHub', () => {
+		for (const [gh, calls] of [
+			['green,green', 0],
+			['green,red', 1],
+			['green,pending', 1],
+			['green,none', 1],
+			['down', 1],
+		] as const) {
+			const { repo, sha } = nightlyRepo();
+			const pushed = run(['git', 'push', 'github', 'HEAD:refs/heads/master'], repo, {
+				STUB_GH: gh,
+			});
+			expect(pushed.code, pushed.err).toBe(0);
+			expect(ciCalls().length, gh).toBe(calls);
+			for (const call of ciCalls()) expect(call).toMatch(FULL);
+			for (const query of stubLog().filter((line) => line.startsWith('gh ')))
+				expect(query).toContain(`head_sha=${sha}&event=push`);
+		}
+	});
+
+	test('GitHub answers for its own remote only, and DEDALO_PREPUSH=full still runs everything', () => {
+		const { repo } = nightlyRepo();
+		const green = { STUB_GH: 'green' };
+		expect(run(['git', 'push', 'gitlab', 'HEAD:refs/heads/master'], repo, green).code).toBe(0);
+		expect(ciCalls()).toEqual([expect.stringMatching(FULL)]);
+		const other = nightlyRepo();
+		const forced = { ...green, DEDALO_PREPUSH: 'full' };
+		const push = ['git', 'push', 'github', 'HEAD:refs/heads/master'];
+		expect(run(push, other.repo, forced).code).toBe(0);
+		expect(ciCalls()).toEqual([expect.stringMatching(FULL)]);
+	});
+
+	test('a green night: nightly, the wait, then master — from a dirty desk, which is left as it was', () => {
+		const { repo, sha } = nightlyRepo();
+		write(repo, 'src/a.ts', 'export const a = "being edited";\n');
+		const ran = nightly(repo, 'pending,pending,green');
+		expect(ran.code, ran.err).toBe(0);
+		expect(remoteTip(repo, 'github', 'nightly')).toBe(sha);
+		expect(remoteTip(repo, 'github', 'master')).toBe(sha);
+		expect(remoteTip(repo, 'gitlab', 'nightly')).toBe('');
+		expect(ciCalls()).toEqual([expect.stringMatching(HERMETIC)]);
+		expect(git(repo, 'status', '--porcelain')).toBe('M src/a.ts');
+		expect(git(repo, 'worktree', 'list').split('\n')).toHaveLength(1);
+	});
+
+	test('red, unfinished or unreadable: exit 1 and master does not move; the red run is named', () => {
+		for (const gh of ['green,red', 'pending', 'down']) {
+			const { repo, base, sha } = nightlyRepo();
+			const ran = nightly(repo, gh);
+			expect(ran.code, gh).toBe(1);
+			expect(remoteTip(repo, 'github', 'nightly')).toBe(sha);
+			expect(remoteTip(repo, 'github', 'master')).toBe(base);
+			if (gh.endsWith('red')) expect(ran.out).toContain('db.yml is RED: https://ci.example/7');
+		}
+	});
+
+	test('a refused hermetic gate publishes nothing', () => {
+		const { repo, base } = nightlyRepo();
+		const env = { ...FAST, STUB_GH: 'green', STUB_CI_CODE: '1' };
+		expect(run(['bun', 'run', 'push:nightly'], repo, env).code).toBe(1);
+		expect(remoteTip(repo, 'github', 'nightly')).toBe('');
+		expect(remoteTip(repo, 'github', 'master')).toBe(base);
+	});
+
+	test('an earlier night that turned green lands first, even when the new one is red', () => {
+		const { repo, sha } = nightlyRepo();
+		expect(nightly(repo, 'red').code).toBe(1);
+		const newer = nextCommit(repo, 3);
+		// two answers for the script, two for the hook's own question, then the new night
+		expect(nightly(repo, 'green,green,green,green,red').code).toBe(1);
+		expect(remoteTip(repo, 'github', 'master')).toBe(sha);
+		expect(remoteTip(repo, 'github', 'nightly')).toBe(newer);
+	});
+
+	test('diverged histories are refused, never forced; nothing new and --dry-run push nothing', () => {
+		const { repo, base } = nightlyRepo();
+		const dry = nightly(repo, 'green', '--dry-run');
+		expect(dry.code, dry.err).toBe(0);
+		expect(remoteTip(repo, 'github', 'nightly')).toBe('');
+		git(repo, 'checkout', '-q', '--detach', base);
+		write(repo, 'src/b.ts', 'export const b = 1;\n');
+		const foreign = commitAll(repo, 'made on github');
+		git(repo, 'push', '-q', '--no-verify', 'github', 'HEAD:refs/heads/master');
+		const refused = nightly(repo, 'green');
+		expect(refused.code).toBe(1);
+		expect(refused.err).toContain('nothing is forced');
+		expect(remoteTip(repo, 'github', 'master')).toBe(foreign);
+		expect(remoteTip(repo, 'github', 'nightly')).toBe('');
+		git(repo, 'push', '-q', '--no-verify', '--force', 'gitdedalo', 'HEAD:refs/heads/master');
+		expect(nightly(repo, 'green').out).toContain('nothing new');
+		expect(ciCalls()).toEqual([]);
+	});
+
+	test('an unknown argument is a usage error, never a push', () => {
+		const { repo } = nightlyRepo();
+		for (const args of [['--verified'], ['--verified', 'master'], ['--force']])
+			expect(nightly(repo, 'green', ...args).code, args.join(' ')).toBe(2);
+		expect(remoteTip(repo, 'github', 'nightly')).toBe('');
 	});
 });

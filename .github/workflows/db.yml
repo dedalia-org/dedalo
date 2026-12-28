@@ -51,7 +51,7 @@ name: db
 on:
   pull_request:
   push:
-    branches: [master, v7]
+    branches: [master, v7, nightly]
   workflow_dispatch:
 
 # Rule 7: every workflow declares its token scope at the top level. Read-only is

@@ -56,7 +56,7 @@
  *      business: it is executed there against stubbed run listings.
  *   G. Every executing workflow that runs a tier root FIRES on the events work lands
  *      through: `pull_request` bare (no paths/branches/types narrowing) and `push` to
- *      exactly LANDING_BRANCHES (`master`, `v7`; held equal both ways so neither the
+ *      exactly LANDING_BRANCHES (`master`, `v7`, `nightly`; held equal both ways so neither the
  *      constant nor the files can drift alone). The GitLab mirror's tier job carries no
  *      `allow_failure`, no `when: manual|never`, rules for merge requests AND the
  *      default branch, and the run line as its whole script item. Measured: every
@@ -693,8 +693,10 @@ const LOCAL_ONLY_SCRIPTS: ReadonlyMap<string, string> = new Map([
 		'test:client:server',
 		'Keeps the client suite server alive for BROWSING a page by hand (scripts/client_test_serve.ts); the suite that asserts is test:client, which the instance tier runs.',
 	],
-	// 'ci:local' left this map 2026-10-10: nightly.yml's full_gate job runs it by name — the
-	// full gate of the internal remote (gitdedalo/master), ci_workflow_tripwire rule 20.
+	[
+		'ci:local',
+		'Runs the hosted tiers on a developer machine, in the CI image, for the pre-push hook; the workflows run the same tier scripts directly, and ci_local_native holds what it does with them.',
+	],
 	[
 		'test:pubhost:init',
 		'The Debian provision-init drill creates accounts, runs systemd as PID 1, polkit and a real web/FPM reload, and kill -9s a root process, so it needs a PRIVILEGED container with a writable cgroup2. Every hosted tier job already runs INSIDE the CI image as a `container:` with no Docker daemon and no privilege, and handing a pull request one would give it root on the runner (engineering/CI.md, Local-only drills of the guided install).',
@@ -2230,12 +2232,12 @@ describe('tier wiring — every gate is reached by a workflow that executes', ()
 		// GATE-03(c): "the development branch is dark"); (T2) pull_request narrowed
 		// with paths-ignore; (T3) a conditioned upstream job the tier `needs`.
 		const good =
-			'name: x\non:\n  pull_request:\n  push:\n    branches: [master, v7]\n  workflow_dispatch:\n\njobs:\n';
+			'name: x\non:\n  pull_request:\n  push:\n    branches: [master, v7, nightly]\n  workflow_dispatch:\n\njobs:\n';
 		expect(triggerFaults('x.yml', good)).toEqual([]);
-		expect(triggerFaults('x.yml', good.replace('[master, v7]', '[master]'))).toHaveLength(1);
-		expect(triggerFaults('x.yml', good.replace('[master, v7]', '[master, v7, main]'))).toHaveLength(
-			1,
-		);
+		expect(
+			triggerFaults('x.yml', good.replace('[master, v7, nightly]', '[master, nightly]')),
+		).toHaveLength(1);
+		expect(triggerFaults('x.yml', good.replace('nightly]', 'nightly, main]'))).toHaveLength(1);
 		expect(
 			triggerFaults(
 				'x.yml',
@@ -2248,7 +2250,7 @@ describe('tier wiring — every gate is reached by a workflow that executes', ()
 		expect(
 			triggerFaults(
 				'x.yml',
-				'on:\n  pull_request:\n  push:\n    branches:\n      - master\n      - v7\njobs:\n',
+				'on:\n  pull_request:\n  push:\n    branches:\n      - master\n      - v7\n      - nightly\njobs:\n',
 			),
 		).toEqual([]);
 		const gated =
@@ -2644,9 +2646,10 @@ function prematureExits(text: string): string[] {
  * red (the audit's GATE-03(c): "the development branch is dark"), and a branch a tier
  * names that is not here is red too, so the constant cannot drift from the files.
  * `master` is the default branch (merges); `v7` is where development commits land
- * directly (engineering/CI.md, branch protection on BOTH).
+ * directly (engineering/CI.md, branch protection on BOTH); `nightly` is where a day's
+ * internal work is run in full before master receives it (`bun run push:nightly`).
  */
-const LANDING_BRANCHES: readonly string[] = ['master', 'v7'];
+const LANDING_BRANCHES: readonly string[] = ['master', 'v7', 'nightly'];
 
 interface Trigger {
 	/** Sub-keys of the event (`branches`, `paths-ignore`, `types`…) → their scalar/list text. */

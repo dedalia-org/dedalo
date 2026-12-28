@@ -38,7 +38,7 @@ name: ci
 on:
   pull_request:
   push:
-    branches: [master, v7]
+    branches: [master, v7, nightly]
 
 # Least privilege for GITHUB_TOKEN: without this block a workflow inherits the
 # REPOSITORY default, which on an older repo is read/WRITE on contents, packages,
@@ -51,8 +51,9 @@ permissions:
 # CONCURRENCY + DEDUPE (2026-09-26). `bun run push` lands ONE sha on both landing
 # branches, so every push fired this workflow twice on identical bytes. A push run
 # is grouped by its SHA and never cancelled: the second run of a sha QUEUES behind
-# the first (a queued run costs no runner minutes; a sha has at most two push runs,
-# one per landing branch, so the one pending slot never evicts one). When it starts,
+# the first (a queued run costs no runner minutes; `nightly` is pushed alone and is
+# finished before master receives its sha, so at most two push runs of a sha overlap and
+# the one pending slot never evicts one). When it starts,
 # the `dedupe` job skips the tiers iff a push run of this workflow on ANOTHER branch
 # already CONCLUDED success for the sha — whichever of the two was admitted first,
 # the other defers to it; no run-id ordering is involved. Only success is deferred
@@ -128,6 +129,10 @@ jobs:
         with:
           fetch-depth: 0 # install_host_render_tripwire judges every committed render of the unit templates
       - name: Hermetic tier (install + tsc + biome + static tripwires)
+        env:
+          # The nightly branch runs the tripwires in ONE serial process, every other run in
+          # parallel workers: a coupling the workers hide shows as a red night (hermetic.sh).
+          DEDALO_HERMETIC_SERIAL: ${{ github.ref == 'refs/heads/nightly' && '1' || '0' }}
         run: bash scripts/ci/hermetic.sh
       # The daemon packages' logs, kept as files by hermetic.sh (HERMETIC_LOG_DIR, default
       # ci-logs/hermetic) BEFORE their best-effort tail is printed: a non-blocking stdout

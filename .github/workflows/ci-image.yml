@@ -30,7 +30,7 @@
 # The per-arch tags fp-<fingerprint>-amd64/-arm64 are the merge's inputs.
 #
 # TRIGGERS.
-#   push     master/v7, only when the image DEFINITION moved (the fingerprint inputs,
+#   push     master/v7/nightly, only when the image DEFINITION moved (the fingerprint inputs,
 #            plus this file and the build context's ignore file).
 #   schedule weekly, with the layer cache OFF: every layer is keyed on the Dockerfile
 #            text, so a cached rebuild would republish last month's packages forever.
@@ -49,7 +49,7 @@ name: ci-image
 
 on:
   push:
-    branches: [master, v7]
+    branches: [master, v7, nightly]
     paths:
       - ci/Dockerfile
       - ci/Dockerfile.dockerignore
