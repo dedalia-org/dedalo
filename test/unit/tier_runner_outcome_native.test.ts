@@ -37,6 +37,7 @@ import {
 	runBaselineCli,
 	type TierSpec,
 } from '../../scripts/lib/red_baseline.ts';
+import { TEST_TIMEOUT_FLAG } from '../../scripts/lib/test_flags.ts';
 import { collectShardedRun } from '../../scripts/lib/tier_run.ts';
 import { SHARD_PLAN_FILE, writeShardVerdict } from '../../scripts/test_shard.ts';
 import { withoutAgentEnv } from '../helpers/bun_agent_env.ts';
@@ -69,7 +70,14 @@ function realRun(name: string, body: string): RealRun {
 	try {
 		writeFileSync(join(home, 'planted.test.ts'), body);
 		const proc = Bun.spawnSync(
-			['bun', 'test', '--reporter=junit', '--reporter-outfile=out.xml', './planted.test.ts'],
+			[
+				'bun',
+				'test',
+				TEST_TIMEOUT_FLAG,
+				'--reporter=junit',
+				'--reporter-outfile=out.xml',
+				'./planted.test.ts',
+			],
 			{ cwd: home, stdout: 'pipe', stderr: 'pipe', env: withoutAgentEnv() },
 		);
 		return {
@@ -196,7 +204,7 @@ ${body.replace(/^import .*$/m, '')}
 }
 `,
 		);
-		const proc = Bun.spawnSync(['bun', 'test', '--timeout=60000', gate], {
+		const proc = Bun.spawnSync(['bun', 'test', TEST_TIMEOUT_FLAG, gate], {
 			cwd: dir,
 			stdout: 'pipe',
 			stderr: 'pipe',

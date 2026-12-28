@@ -488,18 +488,10 @@ if ! command -v git >/dev/null 2>&1; then
 fi
 # Run one isolated daemon package's gate, and NAME the failure.
 #
-# NO --timeout HERE, DELIBERATELY. The root suite gets it because it LOST a number it had
-# chosen: bunfig.toml declared `[test] timeout = 30000` and Bun 1.4.0 silently ignored it.
-# These packages never made that claim: EVERY daemon bunfig.toml declares coverage (and,
-# where enforced, coverageThreshold) and no timeout, so their green baselines were measured
-# under bun's built-in 5000 ms cap and stay comparable run to run.
-# (Corrected 2026-08-31, P2-23/GATE-43: this said publication/site_builder had NO
-# bunfig.toml at all, while eleven lines below the same file said "Both daemons set
-# coverageThreshold in their bunfig.toml" and the diagnostic below greps that file. One of
-# the two had to be false; it was this one, and the package's coverage was measured by
-# nothing. It now has the bunfig its sibling has, at the same 0.8 floor.) Widening them on no evidence would be silently loosening a gate, not restoring one.
-# Same reasoning, same wording, at the other exempt sites: the site_builder and host_agent
-# stages in scripts/verify.ts.
+# THE SAME --timeout AS THE ROOT SUITE (2026-12-28). It ran bare until then, on bun's
+# built-in 5000 ms, because the packages had never chosen a number; a GitHub runner takes up
+# to 4x the developer machine's time, and a host_agent test of several whole applies passed
+# 5 s there. The limit catches a hang, never a slow machine (owner ruling 2026-12-28).
 #
 # A daemon that ENFORCES sets `coverageThreshold` in its bunfig.toml (server_api/v2 and
 # host_agent; site_builder only reports — ci_workflow_tripwire rule 11), and a miss makes
@@ -516,7 +508,7 @@ daemon_gate() {
 	# template" — so the developer-machine form passed locally and broke the Linux
 	# runner on the first run (2026-08-03). An explicit template satisfies both.
 	log="$(mktemp "${TMPDIR:-/tmp}/dedalo_daemon_gate.XXXXXX")"
-	if (cd "$dir" && bun install --frozen-lockfile && bunx tsc --noEmit && bun test) 2>&1 | tee "$log"; then
+	if (cd "$dir" && bun install --frozen-lockfile && bunx tsc --noEmit && bun test --timeout=300000) 2>&1 | tee "$log"; then
 		rm -f "$log"
 		return 0
 	fi

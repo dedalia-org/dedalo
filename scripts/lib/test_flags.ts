@@ -29,19 +29,14 @@
  *  - It does not touch the ~375 test files that carry a per-test `, 30000)`
  *    argument as a workaround for the same defect. Those are now redundant, not
  *    wrong, and are left alone.
- *  - It does NOT apply to the two isolated daemon packages
- *    (publication/site_builder, publication/server_api/v2). Their bunfigs never
- *    declared a 30000 timeout — one is empty, the other declares only coverage —
- *    so unlike the root suite they are not losing a number they chose. Their
- *    green baselines were measured under the built-in 5000 ms cap and stay
- *    comparable; widening them on no evidence would be silently loosening a gate.
  *  - It proves nothing about which tests were passing only because they were
  *    killed early. Re-measuring the baseline under the real cap is a separate,
  *    deliberate act.
  */
 
 /**
- * Per-test timeout, in milliseconds, for the ROOT suite (`test/`). It catches a
+ * Per-test timeout, in milliseconds, for the root suite (`test/`) and the
+ * publication packages' own suites. It catches a
  * HANG, never a slow machine (owner ruling 2026-12-28: wide margins): a test's
  * limit is at least four times its worst time on a GitHub runner, where the
  * same test takes 1.5 to 4 times the developer machine's time. A test whose

@@ -8,7 +8,7 @@
     "dev": "bun run --watch src/index.ts",
     "start": "bun run src/index.ts",
     "provision": "bun run src/provision/cli.ts",
-    "test": "bun test",
+    "test": "bun test --timeout=300000",
     "typecheck": "bunx tsc --noEmit"
   },
   "dependencies": {

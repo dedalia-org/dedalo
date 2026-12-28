@@ -19,6 +19,7 @@ import { join } from 'node:path';
 import { $ } from 'bun';
 import { SUITE_RUN_ROOT_VAR } from '../../test/helpers/suite_run_root.ts';
 import { packageRoots } from './production_corpus.ts';
+import { TEST_TIMEOUT_FLAG } from './test_flags.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 
@@ -50,7 +51,7 @@ export function daemonStageEnv(
 }
 
 /**
- * `cd <packageDir> && bunx tsc --noEmit && bun test`, stderr folded in, under `env`. The
+ * `cd <packageDir> && bunx tsc --noEmit && bun test --timeout=…`, stderr folded in, under `env`. The
  * directory rides as a positional argument (`$1`), never spliced into the script text.
  */
 export async function runDaemonStage(
@@ -58,7 +59,7 @@ export async function runDaemonStage(
 	env: Record<string, string | undefined>,
 ): Promise<DaemonStageRun> {
 	const r =
-		await $`bash -c ${'cd "$1" && bunx tsc --noEmit && bun test 2>&1'} daemon_stage ${packageDir}`
+		await $`bash -c ${'cd "$1" && bunx tsc --noEmit && bun test "$2" 2>&1'} daemon_stage ${packageDir} ${TEST_TIMEOUT_FLAG}`
 			.env(env)
 			.quiet()
 			.nothrow();

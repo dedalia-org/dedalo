@@ -24,6 +24,7 @@ import { describe, expect, test } from 'bun:test';
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { bunTestSummary } from '../../scripts/lib/bun_test_verdict.ts';
+import { TEST_TIMEOUT_FLAG } from '../../scripts/lib/test_flags.ts';
 import {
 	RUN_SCRATCH_MARKER,
 	removeScratchDir,
@@ -95,7 +96,7 @@ interface Run {
 }
 
 async function runSuite(pkg: Package, env: Record<string, string>): Promise<Run> {
-	const child = Bun.spawn([process.execPath, 'test', ...pkg.files], {
+	const child = Bun.spawn([process.execPath, 'test', TEST_TIMEOUT_FLAG, ...pkg.files], {
 		cwd: join(REPO, 'publication', pkg.name),
 		env,
 		stdout: 'pipe',
