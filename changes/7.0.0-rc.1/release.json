@@ -3,7 +3,7 @@
 	"date": "2026-12-27",
 	"from": "v7.0.0-beta.10",
 	"to": "v7.0.0-rc.1",
-	"commits": 1985,
+	"commits": 1986,
 	"wire_contract": [
 		"WC-2026-12-11-ai-provider-body-bounds",
 		"WC-2026-12-11-ai-usage-billed-total",

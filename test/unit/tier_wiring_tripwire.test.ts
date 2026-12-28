@@ -148,6 +148,7 @@ import {
 	stampBaseline,
 	type TierSpec,
 } from '../../scripts/lib/red_baseline.ts';
+import { TEST_TIMEOUT_FLAG } from '../../scripts/lib/test_flags.ts';
 import { workflowEvents, type YamlMap } from '../helpers/workflow_yaml.ts';
 
 const ROOT = resolve(import.meta.dir, '../..');
@@ -2009,7 +2010,10 @@ describe('tier wiring — every gate is reached by a workflow that executes', ()
 			const { stages, faults } = swallowedStages(rel, join(ROOT, rel));
 			expect(faults).toEqual([]);
 			expect(stages.length, stages.join('\n')).toBeGreaterThanOrEqual(7);
-			const daemons = stages.filter((stage) => /^\.\/publication\/\S+: bun test$/.test(stage));
+			const daemons = stages.filter(
+				(stage) =>
+					stage.startsWith('./publication/') && stage.endsWith(`: bun test ${TEST_TIMEOUT_FLAG}`),
+			);
 			if (rel === 'scripts/ci/hermetic.sh') expect(daemons.length).toBe(daemonPackages().length);
 		}, 120_000);
 
