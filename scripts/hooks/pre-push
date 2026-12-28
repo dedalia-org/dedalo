@@ -148,7 +148,7 @@ ZERO_SHA_RE='^0*$'
 
 # INTERNAL remotes, by IDENTITY: `git hash-object` of the normalized URL (see
 # "THE GATE IS PER REMOTE" above). Space-separated; one entry today — gitdedalo.
-INTERNAL_REMOTE_IDS='a878a072c74ed35494ae44763bee530384b9604c'
+INTERNAL_REMOTE_IDS='4371a5fd6326db37e84337b2201b0b78e66b78ce'
 # PUBLIC remotes, by normalized URL. Informational: an unknown remote is gated
 # exactly like these — the list only names them in the messages.
 PUBLIC_REMOTES='github.com/dedalia-org/dedalo gitlab.com/dedalia/dedalo'
