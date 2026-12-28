@@ -302,7 +302,7 @@ describe('a retired parser spelling is reported, not silently dropped', () => {
 		// A free-text message alone would be unreportable: the run report groups by
 		// reason, so a new degradation kind has to be declared, not improvised.
 		const types = readFileSync(join(REPO_ROOT, 'src/diffusion/plan/types.ts'), 'utf8');
-		expect(types).toMatch(/reason: 'dangling_ddo_tipo' \| 'retired_parser_spelling'/);
+		expect(types).toMatch(/reason:[\s|]+'dangling_ddo_tipo'[\s|]+'retired_parser_spelling'/);
 	});
 });
 

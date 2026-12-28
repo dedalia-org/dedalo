@@ -26,7 +26,7 @@ Five things explain every recipe on this page:
 - **Chaining.** Steps run **in order**; each step's output is the next step's input. After the last step, the engine's *default completion* collapses any remaining array-valued results into the final cell (column-aware merge, or a per-lang join using the last step's `records_separator`) — so a parser that emits row arrays still publishes as one string unless `output_format` says otherwise. Several values of one language (one per linked record) are collapsed the same way: a list with `output_format: "json"`, joined otherwise. A column that holds one number or date takes no list and keeps the last value.
 - **The `id` handle.** Every `ddo_map` entry (a source component in the field's resolution chain) may declare an `id` (`"a"`, `"b"`, …). Pattern options reference values by handle — `"pattern": "${a}, ${b}"`. A parser **step** with an `id` consumes only the values carrying that handle and parks its result under it; a later id-less step consumes all parked results combined. When the step yields nothing (an empty paragraph, a root term without itself), the handle is empty: the unparsed value never comes back. This lets you transform one source, then compose it with the others.
 - **Per-language grouping.** Parsers receive the atoms of *all* output languages at once, and emit one result per language (language-neutral values are `lang: null`). A parser that composes several sources (`text_format`, `parser_map::custom`, `merge`, `parser_iri::flat`) fills each language from **every** source of every linked record: its value in that language, else the language-neutral one, else the main language's, else any. A language-neutral value stored empty beside a translation counts as none. So a neutral code stands beside the translated name in every row. Each record answers for itself, also at the end of a path of several references: of two authors, one with a Greek form of the name and one without, the Greek row shows the Greek form and the other author's own name. A language in which nothing is written shows the language-neutral values: a name with only a Greek version stays in its base form in the Spanish and English rows. Projection then builds one published row per configured language, filling gaps with the fallback ladder: exact lang → language-neutral → main lang → any available.
-- **Runtime vs compile time.** Of the 34 registered fn names, **24 run at runtime** as pure value transforms and **10 are compile-time rewriters**: the plan compiler absorbs them into plan structure (chain transforms, lookup tables, synthetic fields, run constants). All 34 names keep working in ontologies **unchanged** — only where they execute moved. See [Compile-time rewriters](#compile-time-rewriters).
+- **Runtime vs compile time.** Of the 35 registered fn names, **24 run at runtime** as pure value transforms and **11 are compile-time rewriters**: the plan compiler absorbs them into plan structure (chain transforms, lookup tables, synthetic fields, run constants). All 34 names keep working in ontologies **unchanged** — only where they execute moved. See [Compile-time rewriters](#compile-time-rewriters).
 
 !!! danger "`validate` is your safety net"
     An `fn` not in the registry is a **loud compile error** naming the field — never a silent skip:
@@ -226,6 +226,29 @@ output: 1751712000       — epoch seconds, captured once per run
 ```
 
 The compiler replaces the field's source with a run constant: every record of the run gets the **same** timestamp (deterministic output, diffable re-runs), emitted language-neutral.
+
+### Publish the RDF of the record in a column
+
+**Goal:** a text column that holds the record's RDF document, beside the other columns of its table. In the numismatic ontology (`numisdata`), the RDF element is `numisdata325` and the columns are named `nomisma_rdf`.
+
+``` json
+"process": {
+    "parser": [{ "fn": "parser_global::rdf_document",
+                 "options": { "diffusion_element_tipo": "numisdata325" } }]
+}
+```
+
+```
+output: '<?xml version="1.0" encoding="utf-8" ?>\n<rdf:RDF …>…</rdf:RDF>'
+```
+
+The value is the document that the RDF element writes to its own file, and it is the same in every language row. How to define that element: [Models for RDF](diffusion_data_flow.md#models-for-rdf).
+
+- The element must be in the same diffusion domain, itself or through an alias. If it is not, the column is published empty and the report says so.
+- The element must have a class for the section of the table, and it must compile. If not, the table's element is refused, so that a run cannot replace published RDF with an empty value.
+- The parser must be the only step, with no `ddo_map`, and `output_format` must be `string` or absent.
+- When the record has no IRI of its own (its base IRI is missing in the publication services), the row is published with this column empty, and the report names the missing title. When the base IRI of one *property* is missing, or a value cannot be read, the row is not written and the previous one stays.
+- Give the column a type that holds the document: `field_text` holds 64 KB. A longer document stops the run, and the error names the column, the size and the type to use.
 
 ### Publish a geolocation as GeoJSON
 
@@ -476,7 +499,7 @@ A value of the record above is repeated in every row of the records below it (`'
 
 ## Compile-time rewriters
 
-These 10 fn names are **still written in ontologies exactly as before** — but they are not runtime value transforms. The plan compiler absorbs each step into plan structure, and the engine realizes its effect from data it prepares up front (resolved ancestor chains with prefetched terms, plan lookup tables, run constants). `validate` reports each absorption as a `rewriter:<fn>@<field>` notice.
+These 11 fn names are **still written in ontologies exactly as before** — but they are not runtime value transforms. The plan compiler absorbs each step into plan structure, and the engine realizes its effect from data it prepares up front (resolved ancestor chains with prefetched terms, plan lookup tables, run constants). `validate` reports each absorption as a `rewriter:<fn>@<field>` notice, except `rdf_document`, which leaves nothing to report.
 
 | fn | The compiler turns it into | Author-visible effect |
 | --- | --- | --- |
@@ -489,6 +512,7 @@ These 10 fn names are **still written in ontologies exactly as before** — but 
 | `parser_locator::map_section_tipo_to_name` | A plan lookup table. | Maps each link's `section_tipo` through `options.map`, or — when no map is given — through the plan's own section → published-table lookup (so a reference publishes the *name of the table it lands in*). |
 | `parser_global::merge_columns` | A deferred synthetic column. | The field is emitted from the record's other already-resolved columns — see the [compose recipe](#compose-one-column-from-other-columns). Options: `columns` (sibling field tipos), `fields_separator` (default `' '`). |
 | `parser_global::publication_unix_timestamp` | A system source step (run constant). | Every record publishes the same run-scoped epoch-seconds value — see the [timestamp recipe](#publish-the-runs-stable-publish-timestamp). |
+| `parser_global::rdf_document` | The compiled plan of an RDF element. | The column holds the record's RDF document — see the [RDF recipe](#publish-the-rdf-of-the-record-in-a-column). Option: `diffusion_element_tipo` (required). |
 | `parser_locator::truncate_by_model` | *(not yet realized)* | Would truncate the ancestor chain by typology **model**. Fields using it (or `parents` with `value: 'typology…'`) fail with a **named error collected in the run report** — never a silently wrong value. |
 
 A term is built from the components of the section map's `term` entry. Each component picks its own language, its values are joined with ` | `, and the components are joined with `, `: `04, Cabeza femenina`. A component that links to other records publishes the terms of those records. When a component has no value in the row's language it takes the fallback language; `untranslated` decides how much of it: `'all'` publishes every value (`Arse | Saguntum`), `'first'` only the first (`Arse`). Any other value is refused at compile time.

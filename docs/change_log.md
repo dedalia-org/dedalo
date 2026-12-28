@@ -7343,6 +7343,12 @@ Merged since the last release; these ship with the next one.
 
 #### Added
 
+- **A table column can hold the RDF of the record again**
+
+    In v6 a column could publish the RDF document of its record (for example, `nomisma_rdf` in the coins and types tables). v7 had no way to say it, and those columns were published empty. The new parser `parser_global::rdf_document` names an RDF element of the same diffusion domain, and the column holds the document that element writes to its own file. The definition of the column must be changed in the ontology before it has a value. See [Publish the RDF of the record in a column](./diffusion/parsers.md#publish-the-rdf-of-the-record-in-a-column).
+
+    Wire contract: `WC-2026-12-28-rdf-document-column`.
+
 - **An RDF property can use only the linking records that match a filter kept in the publication services**
 
     An RDF definition that chose the linking records with a filter of the publication services (for example, a coin is linked to its type only when the type belongs to an allowed catalogue) stopped the whole RDF element. It is now written as `service_filter` on the step, and the element publishes. The definition used by v6 is still refused, and the message names the keys to use instead. See [Choosing the linking records of a property](./diffusion/diffusion_data_flow.md#choosing-the-linking-records-of-a-property).
@@ -7675,7 +7681,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 258 entries"
+??? note "Wire contract — 259 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -7934,6 +7940,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-26-site-builder-build-queue`
     - `WC-2026-12-27-login-says-maintenance`
     - `WC-2026-12-27-publication-api-v1-database-names`
+    - `WC-2026-12-28-rdf-document-column`
     - `WC-2026-12-28-rdf-relation-list-service-filter`
 
 ## 7.0.0-beta.10 — 2026-12-08

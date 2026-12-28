@@ -245,6 +245,9 @@ nested node) and `entity_publication_uri` (a standalone typed resource). An
 `rdf` node publishes the linked records' classes inside the same document,
 limited to the records the user who publishes may read.
 
+An RDF element publishes one file per record. To publish the same document in a column of a table,
+see [Publish the RDF of the record in a column](parsers.md#publish-the-rdf-of-the-record-in-a-column).
+
 ##### Choosing the linking records of a property
 
 A `relation_list` step reads the records that link to the published one. A coin does not store its
@@ -313,6 +316,7 @@ A definition migrated from v6 is written like this in v7:
 | `config` with `component_tipo`, `title`, `id` | `service_filter` with the same three keys |
 | `filter_section`, `filter_component` | `section_filter`, `component_filter` |
 | the entries of `config.result.ddo_map` | steps of the `ddo_map` whose `parent` is the `relation_list` step |
+| `process_dato: "diffusion_sql::generate_rdf"` in a column | the parser `parser_global::rdf_document` |
 
 ## Dédalo diffusion engine
 

@@ -263,6 +263,11 @@ export interface FieldPlan {
 	sourceChain: ResolveStep[];
 	/** Runtime transforms (rewriter fns already absorbed into the plan). */
 	transform: ParserStepConfig[];
+	/**
+	 * `parser_global::rdf_document`: the column holds the record's RDF document of this element, a
+	 * key of PublicationPlan.embeddedRdf. The field reads no component (`sourceChain` is empty).
+	 */
+	rdfElementTipo?: string | undefined;
 	column: ColumnDef;
 	policy: FieldPolicy;
 	/** 'string' | 'int' | 'json' — final stringification hint. */
@@ -517,8 +522,15 @@ export interface PlanDegradation {
 	 *
 	 * `unreachable_ddo` (RDA-552): the ddo's `parent` chain does not reach the
 	 * record, so nothing ever executes it.
+	 *
+	 * `rdf_element_not_in_domain`: a `parser_global::rdf_document` column names an RDF element the
+	 * diffusion domain does not hold, so the column publishes empty.
 	 */
-	reason: 'dangling_ddo_tipo' | 'retired_parser_spelling' | 'unreachable_ddo';
+	reason:
+		| 'dangling_ddo_tipo'
+		| 'retired_parser_spelling'
+		| 'unreachable_ddo'
+		| 'rdf_element_not_in_domain';
 	/** The offending ddo tipo (empty for a degradation that is not about a ddo). */
 	ddoTipo: string;
 	/**
@@ -547,6 +559,8 @@ export interface PublicationPlan {
 	langPolicy: PlanLangPolicy;
 	/** rdf elements only: namespaces + service type (plan/rdf_compile.ts). */
 	rdf?: RdfElementPlan;
+	/** The compiled RDF elements this plan's columns publish (FieldPlan.rdfElementTipo). Absent = none. */
+	embeddedRdf?: Readonly<Record<string, PublicationPlan>>;
 	/** Compile diagnostics surfaced by the `validate` action (never silent). */
 	warnings: string[];
 	/**

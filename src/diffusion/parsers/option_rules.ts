@@ -12,10 +12,21 @@ const isFlag = (value: unknown): boolean => typeof value === 'boolean';
 const isTagName = (value: unknown): boolean =>
 	typeof value === 'string' && isValidName('lowerIdent', value) && isValidName('lowerAlnum', value);
 
-/** fn → option → the test of its value and what to say when it fails. */
-const RULES: Readonly<
-	Record<string, Readonly<Record<string, { ok: (value: unknown) => boolean; must: string }>>>
-> = {
+/** An ontology address: a TLD's letters, then its number. */
+const isTipo = (value: unknown): boolean =>
+	typeof value === 'string' &&
+	isValidName('lowerIdent', value) &&
+	Number(value.replace(/^[a-z_]+/, '')) > 0;
+
+/** The test of an option's value and what to say when it fails; `required` = absent fails too. */
+interface OptionRule {
+	ok: (value: unknown) => boolean;
+	must: string;
+	required?: true;
+}
+
+/** fn → option → its rule. */
+const RULES: Readonly<Record<string, Readonly<Record<string, OptionRule>>>> = {
 	'parser_helper::merge': {
 		groups_separator: { ok: isText, must: 'a string' },
 		mark_untranslated: { ok: isFlag, must: 'true or false' },
@@ -24,6 +35,9 @@ const RULES: Readonly<
 	},
 	'parser_locator::parents': { groups_separator: { ok: isText, must: 'a string' } },
 	'parser_global::merge_columns': { plain_text: { ok: isFlag, must: 'true or false' } },
+	'parser_global::rdf_document': {
+		diffusion_element_tipo: { ok: isTipo, must: 'the tipo of an RDF element', required: true },
+	},
 	'parser_text::strip_html': {
 		keep: {
 			ok: (value) => Array.isArray(value) && value.every(isTagName),
@@ -47,7 +61,8 @@ export function parserOptionProblem(fn: string, raw: unknown): string | null {
 function optionValueProblem(fn: string, options: Record<string, unknown>): string | null {
 	for (const [name, rule] of Object.entries(RULES[fn] ?? {})) {
 		const value = options[name];
-		if (value === undefined || rule.ok(value)) continue;
+		if (value === undefined && rule.required !== true) continue;
+		if (rule.ok(value)) continue;
 		return `option '${name}' of '${fn}' must be ${rule.must} (got ${JSON.stringify(value)})`;
 	}
 	return null;

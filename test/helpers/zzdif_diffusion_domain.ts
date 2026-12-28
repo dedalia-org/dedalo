@@ -158,9 +158,10 @@ export const ZZDIF_DOMAIN_NAME = 'zzdif generic domain';
 export const ZZDIF_DOMAIN_TIPO = 'zzdif40';
 /** The sql element every plan-shape assertion is made against. */
 export const ZZDIF_ELEMENT = 'zzdif42';
-/** Its first table and that table's first column. */
+/** Its first table and that table's first two columns. */
 export const ZZDIF_TABLE = 'zzdif44';
 export const ZZDIF_TITLE_COLUMN = 'zzdif45';
+export const ZZDIF_CODE_COLUMN = 'zzdif46';
 /** The element that must FAIL to compile (unknown parser fn). */
 export const ZZDIF_BROKEN_ELEMENT = 'zzdif70';
 /** The primary section the resolver projects rows from. */

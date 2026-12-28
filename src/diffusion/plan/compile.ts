@@ -94,6 +94,7 @@ import {
 import { currentOntologyRevision } from './cache.ts';
 import { COLUMN_FORMATS_KEY, columnFormatsOf, withSourceFormats } from './column_formats.ts';
 import { columnNameErrors } from './column_names.ts';
+import { compileEmbeddedRdf, rdfColumnOf } from './embedded_rdf.ts';
 import { KNOWN_FORMATS, TABLE_FORMATS } from './formats.ts';
 import { globalCoWriters, globalRowWriterErrors } from './global_row_writers.ts';
 import {
@@ -118,6 +119,7 @@ import type {
 	ParserStepConfig,
 	PlanDegradation,
 	PublicationPlan,
+	RdfElementPlan,
 	ResolveStep,
 	SectionPlan,
 	TargetAddress,
@@ -1078,6 +1080,32 @@ async function compileNodeChain(
 	return { ddoMap, sourceChain };
 }
 
+/** What a column's value comes from: its ddo_map and parsers, or an RDF element's document. */
+async function compileFieldSource(
+	tree: VirtualDiffusionTree,
+	node: ChainNode,
+	classify: ParserClassifier,
+	resolveModel: ModelResolver,
+	diagnostics: CompileDiagnostics,
+): Promise<{
+	ddoMap: DdoEntry[];
+	source: Pick<FieldPlan, 'sourceChain' | 'transform' | 'rdfElementTipo'>;
+}> {
+	const { nodeTipo, properties, label } = node;
+	const rdf = rdfColumnOf(properties, parserStepsOf(properties));
+	if (rdf === null) {
+		const { ddoMap, sourceChain } = await compileNodeChain(tree, node, resolveModel, diagnostics);
+		const transform = compileTransform(properties, classify, nodeTipo, label, diagnostics);
+		return { ddoMap, source: { sourceChain, transform } };
+	}
+	const source = { sourceChain: [], transform: [] };
+	if ('elementTipo' in rdf) {
+		return { ddoMap: [], source: { ...source, rdfElementTipo: rdf.elementTipo } };
+	}
+	diagnostics.errors.push(`field '${nodeTipo}' (${label}): ${rdf.problem}`);
+	return { ddoMap: [], source };
+}
+
 /**
  * Compile one field node of a table (build_datum_context :1263 re-expressed
  * as a plan concept). Returns null only on hard failures already recorded in
@@ -1129,13 +1157,14 @@ async function compileFieldPlan(
 		columnName = identifier.name;
 	}
 
-	const { ddoMap, sourceChain } = await compileNodeChain(
+	const { ddoMap, source } = await compileFieldSource(
 		tree,
 		{ nodeTipo: fieldTipo, properties, sectionTipo, label },
+		classify,
 		resolveModel,
 		diagnostics,
 	);
-	const transform = compileTransform(properties, classify, fieldTipo, label, diagnostics);
+	const { sourceChain } = source;
 
 	// Emit policies (build_datum_context :1354-1364 + process_datum :1170).
 	const policy: FieldPolicy = {};
@@ -1218,8 +1247,7 @@ async function compileFieldPlan(
 	const fieldPlan: FieldPlan = {
 		id: fieldTipo,
 		columnName,
-		sourceChain,
-		transform,
+		...source,
 		column,
 		policy,
 	};
@@ -1423,6 +1451,19 @@ function buildLangPolicy(): { langs: string[]; mainLang: string | null } {
 	return { langs, mainLang: langs[0] ?? null };
 }
 
+/** What a plan holds of RDF: its own element contract, and the RDF elements its columns publish. */
+async function rdfPartsOf(
+	rdf: RdfElementPlan | null | undefined,
+	sections: readonly SectionPlan[],
+	tree: VirtualDiffusionTree,
+	options: CompileOptions,
+	diagnostics: CompileDiagnostics,
+): Promise<Pick<PublicationPlan, 'rdf' | 'embeddedRdf'>> {
+	const validate = (tipo: string) => validateElementPlan(tipo, { ...options, tree });
+	const embedded = await compileEmbeddedRdf({ tree, validate, diagnostics }, sections);
+	return rdf === null || rdf === undefined ? embedded : { rdf, ...embedded };
+}
+
 /**
  * Compile the PublicationPlan of one diffusion element. Throws
  * PlanCompileError carrying EVERY violation (unknown format, unresolvable
@@ -1523,7 +1564,6 @@ export async function compileElementPlan(
 	// section, the data-reading properties compiled by the SAME chain compiler.
 	const rdfElement =
 		format === 'rdf' ? compileRdfElement(elementNode.properties, diagnostics.errors) : null;
-	const rdf = rdfElement?.element ?? null;
 	const rdfContext: RdfCompileContext | null =
 		format === 'rdf'
 			? {
@@ -1562,6 +1602,7 @@ export async function compileElementPlan(
 		if (sectionPlan !== null) sections.push(sectionPlan);
 	}
 	if (rdfContext !== null) diagnostics.errors.push(...rdfLinkErrors(sections));
+	const rdfParts = await rdfPartsOf(rdfElement?.element, sections, tree, options, diagnostics);
 
 	// A MariaDB table wider than the server's row ceiling cannot be created;
 	// left to the run, errno 1118 surfaced as an untyped `diffusion.run_failed`
@@ -1614,7 +1655,7 @@ export async function compileElementPlan(
 		sections,
 		recursion: { maxLevels },
 		langPolicy: buildLangPolicy(),
-		...(rdf !== null ? { rdf } : {}),
+		...rdfParts,
 		...(publicationSchema !== null ? { publicationSchema } : {}),
 		...(usesFn(sections, MAP_TARGET_SECTION_TIPO_FN)
 			? { targetSectionTables: getTargetSectionTableNames(tree, elementTipo) }

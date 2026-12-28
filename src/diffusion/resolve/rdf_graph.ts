@@ -174,7 +174,7 @@ const SERVICE_TYPES_SECTION = 'dd1020';
  * = no base IRI in the publication services (dd1010) — a definition error,
  * so a linked record failing on it is a FAILURE (held back), never a cut.
  */
-class RdfSubjectError extends DedaloError {
+export class RdfSubjectError extends DedaloError {
 	readonly reportSentence: string;
 	readonly source: 'record' | 'definition';
 	constructor(

@@ -122,7 +122,9 @@ principle:
    object with `parser`) compiles to a `retired_parser_spelling` degradation
    naming the field and the replacement (`process`). The third degradation
    reason is `unreachable_ddo`: a ddo whose `parent` chain never reaches the
-   record (it always resolves to nothing). dd60
+   record (it always resolves to nothing). The fourth is
+   `rdf_element_not_in_domain`: an `rdf_document` column naming an RDF element
+   the domain does not hold. dd60
    (`diffusion_section_stats`, a v6 renderer with no v7 format) is the one
    shipped element that stays untyped and fails loudly. Gates:
    `diffusion_seed_compiles_native` (every shipped element of every domain
@@ -847,8 +849,11 @@ compile time:
    (IR keeps typed chains); `parser_locator::parents/filter_*/truncate_*/slice`
    → chain-transform options on `ResolveStep`; `parser_global::merge_columns`
    → synthetic merged fields;
-   `publication_unix_timestamp` → a `{kind:'system'}` source step; the context
-   flags → `FieldPolicy`.
+   `publication_unix_timestamp` → a `{kind:'system'}` source step;
+   `rdf_document` → `FieldPlan.rdfElementTipo` + `PublicationPlan.embeddedRdf`
+   (the record's document of an RDF element of the domain, by the one builder
+   and serialiser: `plan/embedded_rdf.ts`, `resolve/rdf_column.ts`,
+   WC-2026-12-28-rdf-document-column); the context flags → `FieldPolicy`.
 2. **Runtime parsers** (~12 survivors, pure
    `(ValueIR[], options, ctx) => ValueIR[]`, **no I/O** — terms are prefetched
    by the resolver): text format/map/join, the date forms, helper
