@@ -1,9 +1,11 @@
 /**
- * A psql session holding the seed compile's cluster lock for a gate — with the
- * engine's own bounds (seed_build_lock.ts): its answer is read within a
- * deadline and its end always settles (unlock + `\q`, SIGKILL past the
- * deadline). The shards of a run share one cluster, so a holder that hangs
- * blocks every other shard's compile: it must fail loudly instead.
+ * A psql session holding a seed compile lock for a gate — with the engine's own
+ * bounds (seed_build_lock.ts): its answer is read within a deadline and its end
+ * always settles (unlock + `\q`, SIGKILL past the deadline).
+ *
+ * The key is the GATE'S OWN, never the compile's: the shards of a run share one
+ * cluster and a real compile holds the real key for 20 s and more, so a gate on
+ * that key waits for a sibling's compile, or has it refused.
  */
 
 import { resolvePgBinary } from '../../src/core/install/pg_bin.ts';
@@ -17,29 +19,28 @@ import {
 } from '../../src/core/install/seed_build_lock.ts';
 
 export interface SeedLockHolder {
-	/** psql's answer to the lock call (`t`/`f` for try; empty for a blocking take). */
+	/** psql's answer to the lock call: `t` taken, `f` held by another session. */
 	answer: string;
 	release: () => Promise<void>;
 }
 
 /**
- * Take the lock in a separate session. `try` answers at once (`t`/`f`);
- * `wait` blocks until the lock is free — within LOCK_READ_DEADLINE_MS, or the
- * session is ended and the gate fails.
+ * Try the lock `key` in a separate session: answers at once. No answer within
+ * LOCK_READ_DEADLINE_MS ends the session and fails the gate.
  */
 export async function holdSeedBuildLock(
 	conn: DbConnDescriptor,
-	mode: 'try' | 'wait',
-	/** A gate-scoped key (no sibling shard contends for it). Default: the compile's own key. */
-	key: string = SEED_BUILD_LOCK_KEY,
+	key: string,
 ): Promise<SeedLockHolder> {
 	if (!LOCK_KEY_NAME.test(key)) throw new Error(`bad lock key '${key}'`);
+	if (key === SEED_BUILD_LOCK_KEY) {
+		throw new Error(`'${key}' is the compile's own lock: a sibling shard contends for it`);
+	}
 	const holder = Bun.spawn(
 		[resolvePgBinary('psql'), '--dbname=postgres', ...connArgs(conn), '-X', '-w', '-q', '-tA'],
 		{ stdin: 'pipe', stdout: 'pipe', stderr: 'pipe', env: pgClientEnv(conn) },
 	);
-	const call = mode === 'try' ? 'pg_try_advisory_lock' : 'pg_advisory_lock';
-	holder.stdin.write(`SELECT ${call}(hashtext('${key}'));\n`);
+	holder.stdin.write(`SELECT pg_try_advisory_lock(hashtext('${key}'));\n`);
 	await holder.stdin.flush();
 	const reader = holder.stdout.getReader();
 	const release = () => endLockSession(holder);
