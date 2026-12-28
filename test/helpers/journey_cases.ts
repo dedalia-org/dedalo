@@ -15,7 +15,7 @@
  * the UI hides).
  */
 
-import type { BrowserContext, HTTPRequest, HTTPResponse, Page, Point } from 'puppeteer';
+import type { BrowserContext, HTTPRequest, Page, Point } from 'puppeteer';
 
 export type PersonaName = 'root' | 'admin' | 'editor';
 
@@ -1143,7 +1143,31 @@ export const JOURNEYS: Record<string, Journey> = {
 			await typeIntoText(page, url, fixture, value);
 
 			let injected = false;
-			let refusedCode: string | null = null;
+			// The answer is read where the client receives it. Asked of the debugger
+			// (HTTPResponse.json) the body can be gone: Chrome drops it on a loaded machine.
+			await page.evaluate(() => {
+				const w = window as unknown as { __crawl_save_answer: string | null };
+				w.__crawl_save_answer = null;
+				const plain = window.fetch;
+				window.fetch = (async (...args: Parameters<typeof fetch>) => {
+					const res = await plain(...args);
+					if (String(args[1]?.body ?? '').includes('"action":"save"'))
+						void res
+							.clone()
+							.json()
+							.then((body: { ok?: boolean; error?: { code?: string } }) => {
+								w.__crawl_save_answer = body.ok === false ? (body.error?.code ?? 'unknown') : 'ok';
+							})
+							.catch((error: Error) => {
+								w.__crawl_save_answer = `unread: ${error.message}`;
+							});
+					return res;
+				}) as typeof fetch;
+			});
+			const saveAnswer = () =>
+				page.evaluate(
+					() => (window as unknown as { __crawl_save_answer: string | null }).__crawl_save_answer,
+				);
 			const isSavePost = (req: HTTPRequest) =>
 				req.method() === 'POST' &&
 				req.url().includes('/api/v1/json/') &&
@@ -1158,21 +1182,8 @@ export const JOURNEYS: Record<string, Journey> = {
 				}
 				void req.continue();
 			};
-			const onResponse = (res: HTTPResponse) => {
-				if (!isSavePost(res.request())) return;
-				void res
-					.json()
-					.then((body: { ok?: boolean; error?: { code?: string } }) => {
-						refusedCode = body.ok === false ? (body.error?.code ?? 'unknown') : 'ok';
-					})
-					.catch((error: Error) => {
-						refusedCode = `unread: ${error.message}`;
-					});
-			};
-
 			await page.setRequestInterception(true);
 			page.on('request', onRequest);
-			page.on('response', onResponse);
 			try {
 				await page.keyboard.press('Tab'); // blur → save (refused by fault seam)
 				await page
@@ -1195,17 +1206,17 @@ export const JOURNEYS: Record<string, Journey> = {
 							fixture.textComponent,
 						);
 						throw new Error(
-							`write_refusal: no error shown in 15 s (save sent: ${injected}, answer: ${String(refusedCode)}, page: ${JSON.stringify(seen)})`,
+							`write_refusal: no error shown in 15 s (save sent: ${injected}, answer: ${String(await saveAnswer())}, page: ${JSON.stringify(seen)})`,
 						);
 					});
 				await idle(page);
 			} finally {
 				page.off('request', onRequest);
-				page.off('response', onResponse);
 				await page.setRequestInterception(false).catch(() => {});
 			}
 
 			if (!injected) throw new Error('write_refusal: save POST was never intercepted');
+			const refusedCode = await saveAnswer();
 			if (refusedCode !== 'internal.unexpected')
 				throw new Error(
 					`write_refusal: expected internal.unexpected refusal, got ${String(refusedCode)}`,
