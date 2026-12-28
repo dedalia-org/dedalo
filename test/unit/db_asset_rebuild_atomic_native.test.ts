@@ -207,7 +207,7 @@ describe('asset rebuild: a drop never commits without its add', () => {
 		const indexes = await indexDefinitions();
 		expect(Object.keys(indexes)).toEqual([`${T}_idx`]);
 		expect(indexes[`${T}_idx`]).toMatch(/btree \(section_id\)$/);
-	}, 60_000);
+	}, 300_000);
 
 	test('an ADD that fails for any other reason rolls its DROP back too', async () => {
 		await resetScratch();

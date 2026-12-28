@@ -2513,6 +2513,73 @@ describe('CI workflow tripwire', () => {
 		).toEqual([]);
 	});
 
+	// The shard runner reads the free space of the server's own data directory before it
+	// clones (scripts/test_shard.ts probeDisk) and refuses without it. A `services:`
+	// database is another container, so the job must mount its volume at the same path —
+	// what ci/compose.yml does. First sharded hosted run (2937fd1781): refused, no test ran.
+	test('a GitHub job that shards the unit tier mounts its postgres data volume read-only', () => {
+		const DATA = '/var/lib/postgresql';
+		type Job = {
+			env?: Record<string, string>;
+			container?: { volumes?: string[] };
+			services?: Record<string, { volumes?: string[] }>;
+		};
+		const unshared = (src: string): { sharded: string[]; blind: string[] } => {
+			const jobs = Object.entries((Bun.YAML.parse(src) as { jobs: Record<string, Job> }).jobs);
+			const sharded = jobs.filter(([, job]) => Number(job.env?.DEDALO_CI_UNIT_BINS ?? 1) > 1);
+			const blind = sharded.filter(([, job]) => {
+				const volume = job.services?.postgres?.volumes?.find((entry) => entry.endsWith(`:${DATA}`));
+				return volume === undefined || !job.container?.volumes?.includes(`${volume}:ro`);
+			});
+			return { sharded: sharded.map(([name]) => name), blind: blind.map(([name]) => name) };
+		};
+		// Controls: shared → fine; the job's half missing → named; serial → not judged.
+		const job = (bins: string, jobVolume: string) =>
+			`jobs:\n  db:\n    env:\n      DEDALO_CI_UNIT_BINS: '${bins}'\n    container:\n      image: x\n      volumes: [${jobVolume}]\n    services:\n      postgres:\n        volumes: ['pg:${DATA}']\n`;
+		expect(unshared(job('2', `'pg:${DATA}:ro'`))).toEqual({ sharded: ['db'], blind: [] });
+		expect(unshared(job('2', ''))).toEqual({ sharded: ['db'], blind: ['db'] });
+		expect(unshared(job('1', ''))).toEqual({ sharded: [], blind: [] });
+
+		expect(unshared(read('.github/workflows/db.yml'))).toEqual({ sharded: ['db'], blind: [] });
+	});
+
+	// A parallel hash join keeps its table in /dev/shm, 64 MB by default in a container:
+	// past it the query dies with "could not resize shared memory segment" (db.yml run
+	// 52138186732, one test of 35,000). Every PostgreSQL container CI runs or an install
+	// ships is given 1 GB.
+	test('every PostgreSQL container, of CI and of the Docker installs, has 1 GB of shared memory', () => {
+		type Service = { image?: string; options?: string; shm_size?: string };
+		type File = {
+			jobs?: Record<string, { services?: Record<string, Service> }>;
+			services?: Record<string, Service>;
+		};
+		const judged = (src: string): { postgres: number; small: string[] } => {
+			const file = Bun.YAML.parse(src) as File;
+			const services = [
+				...Object.entries(file.services ?? {}),
+				...Object.entries(file.jobs ?? {}).flatMap(([job, { services: own }]) =>
+					Object.entries(own ?? {}).map(([name, s]) => [`${job}.${name}`, s] as const),
+				),
+			].filter(([, { image }]) => /(^|\/)(postgres|pgvector)[:@]/.test(image ?? ''));
+			const small = services.filter(
+				([, s]) => s.shm_size !== '1g' && !/--shm-size[ =]1g(\s|$)/.test(s.options ?? ''),
+			);
+			return { postgres: services.length, small: small.map(([name]) => name) };
+		};
+		// Controls: both spellings pass; a bare one, or another size, is named.
+		expect(judged('services: {a: {image: "postgres:18", shm_size: 1g}}').small).toEqual([]);
+		const job = (options: string) =>
+			`jobs: {j: {services: {pg: {image: "pgvector/pgvector@sha256:x", options: "${options}"}}}}`;
+		expect(judged(job('--health-retries 5 --shm-size 1g')).small).toEqual([]);
+		expect(judged(job('--shm-size 64m')).small).toEqual(['j.pg']);
+		expect(judged(job('')).small).toEqual(['j.pg']);
+
+		expect(judged(read('.github/workflows/db.yml'))).toEqual({ postgres: 2, small: [] });
+		expect(judged(read('ci/compose.yml'))).toEqual({ postgres: 1, small: [] });
+		expect(judged(read('docker-compose.yml'))).toEqual({ postgres: 2, small: [] });
+		expect(judged(read('docker-compose.simple.yml'))).toEqual({ postgres: 1, small: [] });
+	});
+
 	// Owner ruling 2026-12-08: the db job's container shares the runner VM's PID
 	// namespace. Without it PID 1 and every process run as uid 1001, nothing answers
 	// `kill -0` with EPERM, and tree_backup_pid_lock_native's another-user-holder leg
@@ -4083,7 +4150,7 @@ for a in "$@"; do case "$a" in --reporter-outfile=*) echo '${totals}' > "\${a#*=
 			const base = read('Dockerfile').match(/^FROM (\S+)/m)?.[1] as string;
 			expect(whole.calls).toContain(`docker pull ${base}`);
 			expect(whole.calls).toContain(
-				'bun test --timeout=30000 test/unit/install_stack_nginx_native.test.ts test/unit/install_stack_steps_native.test.ts ',
+				'bun test --timeout=300000 test/unit/install_stack_nginx_native.test.ts test/unit/install_stack_steps_native.test.ts ',
 			);
 			for (const blind of [suites(40, 1), suites(0, 0), '<empty/>']) {
 				const ran = run(blind);
@@ -4207,11 +4274,9 @@ for a in "$@"; do case "$a" in *:/cfg:ro) cat "\${a%:/cfg:ro}/gitleaks.toml" >> 
 	 * ACCIDENTAL-EDIT TRIPWIRE for the suite-building tier caps. This pins the
 	 * numbers; it does NOT prove a cap fits the work (a tier can outgrow a cap
 	 * while this stays green) and it must not stop a measured re-pin DOWN after
-	 * sharding. The values: db 120 (owner ruling 2026-12-09: green runs 74–81 min,
-	 * two runs cancelled at the old 90 after their unit + parity verdicts), instance 120
-	 * (provisional: the 2026-11-03 full-stage run took 48 min; the 2026-11-04
-	 * run was cancelled at 60 at the end of the root persona's last journey — a
-	 * ~3x excursion whose cause is unestablished). A re-pin changes the number
+	 * sharding. The values (owner ruling 2026-12-28: a cap leaves a wide margin):
+	 * db 300 (complete 2-bin runs took 99, 118, 122 and 130 min), instance 240
+	 * (complete runs took 48 to 63 min; the 2026-11-04 run was cancelled at 60). A re-pin changes the number
 	 * HERE with its measurement; the fit itself is the run's `TOOK` lines.
 	 */
 	test('the suite-building tier caps are pinned to their measured values', () => {
@@ -4220,12 +4285,12 @@ for a in "$@"; do case "$a" in *:/cfg:ro) cat "\${a%:/cfg:ro}/gitleaks.toml" >> 
 		};
 		expect(
 			workflow.jobs.db?.['timeout-minutes'],
-			'db job timeout-minutes — green runs 74–81 min, two cancelled at 90 after no drift; 120 is the current cap',
-		).toBe(120);
+			'db job timeout-minutes — complete 2-bin runs took 99 to 130 min; 300 is the current cap',
+		).toBe(300);
 		expect(
 			workflow.jobs.instance?.['timeout-minutes'],
-			'instance job timeout-minutes — 120 is provisional; re-pin from the TOOK lines of a complete run',
-		).toBe(120);
+			'instance job timeout-minutes — complete runs took 48 to 63 min; 240 is the current cap',
+		).toBe(240);
 	});
 });
 

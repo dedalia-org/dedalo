@@ -807,7 +807,7 @@ describe('the build tears down UNDER the lock (the call site)', () => {
 describe('the compile lock on the real cluster', () => {
 	test('an aborted signal refuses before any session opens (the lock held elsewhere)', async () => {
 		const key = `seed_lock_gate_${process.pid}`;
-		const holder = await holdSeedBuildLock(connFromConfig(), 'try', key);
+		const holder = await holdSeedBuildLock(connFromConfig(), key);
 		try {
 			expect(holder.answer).toBe('t'); // anti-vacuity: a session would be refused as "held"
 			const stop = new AbortController();

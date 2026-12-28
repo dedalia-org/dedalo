@@ -139,7 +139,7 @@ export function tierFileArgs(paths: readonly string[], root: string = REPO_ROOT)
 /**
  * CLI: `bun scripts/lib/test_order.ts <path>…` prints a tier's file arguments,
  * one line, so a census's reproduce command is runnable as quoted:
- * `bun test --timeout=30000 $(bun scripts/lib/test_order.ts test/parity)`.
+ * `bun test --timeout=300000 $(bun scripts/lib/test_order.ts test/parity)`.
  */
 if (import.meta.main) {
 	console.log(tierFileArgs(process.argv.slice(2)).join(' '));

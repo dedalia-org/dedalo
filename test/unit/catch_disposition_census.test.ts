@@ -1081,5 +1081,5 @@ describe('catch_disposition census — the writer refuses by exit code', () => {
 		}
 		expect(readFileSync(conflicted, 'utf8')).toBe(conflict);
 		expect(existsSync(absent)).toBe(false);
-	}, 60_000);
+	}, 300_000);
 });

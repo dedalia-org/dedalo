@@ -148,6 +148,7 @@ import {
 	stampBaseline,
 	type TierSpec,
 } from '../../scripts/lib/red_baseline.ts';
+import { TEST_TIMEOUT_FLAG } from '../../scripts/lib/test_flags.ts';
 import { workflowEvents, type YamlMap } from '../helpers/workflow_yaml.ts';
 
 const ROOT = resolve(import.meta.dir, '../..');
@@ -1316,12 +1317,12 @@ describe('tier wiring — every gate is reached by a workflow that executes', ()
 
 		// Control: the payload parser sees both spellings, and strips the tee.
 		const parsed = runPayloads(
-			'steps:\n  - run: bash scripts/ci/x.sh 2>&1 | tee x.log\n  - name: n\n    run: |\n      echo a\n      bun test --timeout=30000 test/unit\n  - uses: z\n',
+			'steps:\n  - run: bash scripts/ci/x.sh 2>&1 | tee x.log\n  - name: n\n    run: |\n      echo a\n      bun test --timeout=300000 test/unit\n  - uses: z\n',
 		);
 		expect(parsed).toEqual([
 			'bash scripts/ci/x.sh 2>&1 | tee x.log',
 			'echo a',
-			'bun test --timeout=30000 test/unit',
+			'bun test --timeout=300000 test/unit',
 		]);
 		expect(commandOf(parsed[0] as string)).toBe('bash scripts/ci/x.sh');
 
@@ -1738,7 +1739,7 @@ describe('tier wiring — every gate is reached by a workflow that executes', ()
 		// it must stop the server on exit like any other.
 		const acquirer = ctx.acquirers[0] as string;
 		const starts = (argv: string[]) => argvStartsSuiteServer(argv, ctx);
-		expect(starts(['test', '--timeout=30000', acquirer])).toBe(true);
+		expect(starts(['test', '--timeout=300000', acquirer])).toBe(true);
 		expect(starts(['test', acquirer.split('/').slice(0, 2).join('/')])).toBe(true);
 		expect(starts(['test'])).toBe(true);
 		expect(starts(['run', 'scripts/unit_baseline.ts', '--check'])).toBe(true);
@@ -1971,7 +1972,7 @@ describe('tier wiring — every gate is reached by a workflow that executes', ()
 			`Tier roots whose red-baseline check cannot fail them:\n  ${faults.join('\n  ')}`,
 		).toEqual([]);
 		// The floor: the DB tier runs BOTH checks (the unit one blocking since 2026-10-02).
-		// (unset DEDALO_CI_UNIT_BINS = serial, `--bins=1`: GitHub's db.yml; ci:local shards.)
+		// (unset DEDALO_CI_UNIT_BINS = serial, `--bins=1`; ci:local and GitHub's db.yml shard.)
 		expect(checked.get('scripts/ci/db_tier.sh')).toEqual([
 			'run scripts/unit_baseline.ts --check --bins=1',
 			'run scripts/parity_baseline.ts --check',
@@ -2009,7 +2010,10 @@ describe('tier wiring — every gate is reached by a workflow that executes', ()
 			const { stages, faults } = swallowedStages(rel, join(ROOT, rel));
 			expect(faults).toEqual([]);
 			expect(stages.length, stages.join('\n')).toBeGreaterThanOrEqual(7);
-			const daemons = stages.filter((stage) => /^\.\/publication\/\S+: bun test$/.test(stage));
+			const daemons = stages.filter(
+				(stage) =>
+					stage.startsWith('./publication/') && stage.endsWith(`: bun test ${TEST_TIMEOUT_FLAG}`),
+			);
 			if (rel === 'scripts/ci/hermetic.sh') expect(daemons.length).toBe(daemonPackages().length);
 		}, 120_000);
 

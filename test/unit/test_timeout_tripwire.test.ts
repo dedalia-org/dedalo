@@ -2,8 +2,8 @@
  * THE PER-TEST TIMEOUT HAS ONE VALUE, AND EVERY `bun test` INVOCATION CARRIES IT
  * (DEC-12, 2026-08-25).
  *
- * WHAT THIS GUARDS. `scripts/lib/test_flags.ts` exports TEST_TIMEOUT_MS = 30000
- * and TEST_TIMEOUT_FLAG = "--timeout=30000". Every TypeScript site that spawns
+ * WHAT THIS GUARDS. `scripts/lib/test_flags.ts` exports TEST_TIMEOUT_MS
+ * and TEST_TIMEOUT_FLAG = "--timeout=300000". Every TypeScript site that spawns
  * `bun test` imports the constant, but package.json (JSON has no imports), the
  * CI shell tiers (`scripts/ci/hermetic.sh`, `scripts/ci/db_tier.sh`) and the
  * self-hosted workflow YAMLs carry the LITERAL — a hand copy. A hand-copied
@@ -27,19 +27,11 @@
  * nothing reads today and that a FUTURE Bun might start reading — either way a
  * stated-but-unenforced invariant, which DEC-12 forbids.
  *
- * THE DAEMON EXEMPTION (ratified decision 3(b), verified against the files on
- * disk 2026-08-25). The isolated publication daemon packages run `bun test` BARE,
- * on purpose, at five sites (DAEMON_EXEMPT below; six until 2026-11-29, when
- * verify.ts's two daemon stages became one shared spawn in scripts/lib/daemon_stage.ts): publication/site_builder has
- * NO bunfig.toml AT ALL, and publication/server_api/v2's declares only
- * install/coverage/run keys — neither ever chose a 30000 timeout, so unlike the
- * root suite they are not losing a number they picked. Their green baselines
- * (253 tests in server_api/v2) were measured under Bun's built-in 5000 ms cap;
- * widening them on no evidence would silently LOOSEN a gate. The exemption is
- * named, reasoned and LIVE: an exempt site that disappears, or that gains the
- * flag, is red — the decision gets revisited, never rots. And rule 5 pins the
- * exemption's own premise: the day a daemon bunfig declares a `timeout` key,
- * "they never chose one" stops being true and this gate says so.
+ * THE PUBLICATION PACKAGES CARRY IT TOO (owner ruling 2026-12-28: wide margins). Until
+ * then they ran `bun test` BARE at five exempt sites, on the built-in 5000 ms, because they
+ * had never chosen a number. A GitHub runner takes 1.5 to 4 times the developer machine's
+ * time, and a host_agent test of several whole applies passed 5 s there: green on the desk,
+ * red on GitHub. There is no exemption now, and no list to put one in.
  *
  * WHAT THIS DOES NOT PROVE, stated plainly:
  *  - It proves the flag is PRESENT and equal to the constant, not that 30000 ms
@@ -60,8 +52,9 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
+import { daemonPackages } from '../../scripts/lib/daemon_stage.ts';
 import { TEST_TIMEOUT_FLAG, TEST_TIMEOUT_MS } from '../../scripts/lib/test_flags.ts';
 
 const ROOT = join(import.meta.dir, '..', '..');
@@ -72,55 +65,8 @@ const read = (rel: string) => readFileSync(join(ROOT, rel), 'utf8');
 // TEST_TIMEOUT_MS reddens every stale copy at once.
 const EXPECTED_FLAG = `--timeout=${TEST_TIMEOUT_MS}`;
 
-/**
- * The named daemon exemption (see header). Keyed file + signature substring:
- * the signature must still be present in the file (the exemption is LIVE — a
- * removed site is a stale row, red) and the line carrying it must still be
- * flagless (a site that gained the flag no longer needs excusing, red too).
- */
-const DAEMON_EXEMPT: ReadonlyArray<{ file: string; signature: string; reason: string }> = [
-	{
-		file: 'scripts/ci/hermetic.sh',
-		signature: 'bun install --frozen-lockfile && bunx tsc --noEmit && bun test',
-		reason:
-			'daemon_gate(): runs each publication package IN its own directory under its own ' +
-			'bunfig; no daemon bunfig ever declared 30000 and every baseline was cut under the ' +
-			'built-in 5000 ms cap — widening on no evidence silently loosens the gate.',
-	},
-	{
-		file: 'scripts/lib/daemon_stage.ts',
-		signature: 'cd "$1" && bunx tsc --noEmit && bun test',
-		reason:
-			"runDaemonStage(): the ONE shared spawn behind verify.ts's derived daemon stages " +
-			'(the package dir rides as $1) — same packages, same cut-under-5000ms baseline as ' +
-			'the hermetic.sh daemon_gate site; a flag here would loosen every daemon suite on no evidence.',
-	},
-	{
-		file: 'package.json',
-		signature: 'cd publication/server_api/v2 && bunx tsc --noEmit && bun test',
-		reason:
-			'test:publication script — the developer entry point to the SAME daemon suite ' +
-			'hermetic.sh daemon_gate runs; a flag here and not there would make the local run ' +
-			'and CI disagree about the cap.',
-	},
-	{
-		file: 'package.json',
-		signature: 'cd publication/site_builder && bunx tsc --noEmit && bun test',
-		reason:
-			'test:sitebuilder script — developer entry point to the site_builder daemon suite; ' +
-			'same rationale as test:publication.',
-	},
-	{
-		file: 'package.json',
-		signature: 'cd publication/host_agent && bunx tsc --noEmit && bun test',
-		reason:
-			'hostagent:test script — developer entry point to the publication-host agent suite; ' +
-			'same rationale as test:publication.',
-	},
-];
-
-const isExempt = (file: string, line: string) =>
-	DAEMON_EXEMPT.some((e) => e.file === file && line.includes(e.signature));
+/** The packages with a test suite of their own (publication/*), derived from the tree. */
+const PUBLICATION_PACKAGES = daemonPackages();
 
 // ---------------------------------------------------------------------------
 // Matchers. Plain in-file functions that rule 4's positive controls drive
@@ -148,7 +94,7 @@ function stripTsComments(src: string): string {
 	return src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^[ \t]*\/\/.*$/gm, '');
 }
 
-type Invocation = { file: string; line: string; compliant: boolean; exempt: boolean };
+type Invocation = { file: string; line: string; compliant: boolean };
 
 /**
  * Census the two TS shapes that EXECUTE `bun test`:
@@ -168,7 +114,6 @@ function censusTsFile(file: string, src: string): Invocation[] {
 				file,
 				line: line.trim(),
 				compliant: lineCarriesFlag(line),
-				exempt: isExempt(file, line),
 			});
 		}
 	}
@@ -182,7 +127,6 @@ function censusTsFile(file: string, src: string): Invocation[] {
 			file,
 			line: (window.split('\n')[0] ?? '').trim(),
 			compliant: window.includes(EXPECTED_FLAG) || window.includes('TEST_TIMEOUT_FLAG'),
-			exempt: isExempt(file, window),
 		});
 	}
 	return out;
@@ -206,21 +150,27 @@ function filesUnder(rel: string, exts: string[]): string[] {
 	return out;
 }
 
+/** A package.json's scripts — parsed, not grepped: only script VALUES can run. */
+function censusPackageScripts(file: string, src: string): Invocation[] {
+	const { scripts } = JSON.parse(src) as { scripts: Record<string, string> };
+	return Object.entries(scripts)
+		.filter(([, cmd]) => /\bbun test\b/.test(cmd))
+		.map(([name, cmd]) => ({
+			file,
+			line: `${name}: ${cmd}`,
+			compliant: cmd.includes(EXPECTED_FLAG),
+		}));
+}
+
 /** The full census: every `bun test` invocation the scan can see, repo-wide. */
 function censusAll(): Invocation[] {
 	const out: Invocation[] = [];
 
-	// package.json scripts — parsed, not grepped: only script VALUES can run.
-	const pkg = JSON.parse(read('package.json')) as { scripts: Record<string, string> };
-	for (const [name, cmd] of Object.entries(pkg.scripts)) {
-		if (/\bbun test\b/.test(cmd)) {
-			out.push({
-				file: 'package.json',
-				line: `${name}: ${cmd}`,
-				compliant: cmd.includes(EXPECTED_FLAG),
-				exempt: isExempt('package.json', cmd),
-			});
-		}
+	for (const file of [
+		'package.json',
+		...PUBLICATION_PACKAGES.map((dir) => `${dir}/package.json`),
+	]) {
+		out.push(...censusPackageScripts(file, read(file)));
 	}
 
 	// Shell scripts + workflow YAMLs + .gitlab-ci.yml — line-based.
@@ -237,7 +187,6 @@ function censusAll(): Invocation[] {
 					file,
 					line: line.trim(),
 					compliant: lineCarriesFlag(line),
-					exempt: isExempt(file, line),
 				});
 			}
 		}
@@ -278,43 +227,35 @@ describe('test_timeout_tripwire: one timeout value, carried everywhere it runs',
 		expect(/^\s*timeout\s*=/.test('# timeout = 30000')).toBe(false);
 	});
 
-	// Rule 2 — the census: every non-exempt invocation carries the ONE value.
+	// Rule 2 — the census: every invocation carries the ONE value.
 	test('every bun test invocation carries the flag from scripts/lib/test_flags.ts', () => {
 		const census = censusAll();
-		const offenders = census.filter((i) => !i.compliant && !i.exempt);
+		const offenders = census.filter((i) => !i.compliant);
 		expect(
 			offenders.map((i) => `${i.file}: ${i.line}`),
 			`bun test invocation(s) without ${EXPECTED_FLAG}. Bun 1.4.0 ignores bunfig's ` +
 				'[test] timeout, so a flagless run silently reverts to the built-in 5000 ms ' +
 				'cap. Import TEST_TIMEOUT_FLAG (TS) or copy the literal with a source-of-truth ' +
-				'comment (shell/JSON/YAML) — or, for a genuinely separate suite, add a ' +
-				'DAEMON_EXEMPT-style named exemption HERE with its reason.',
-		).toEqual([]);
-
-		// A compliant-AND-exempt site is a contradiction: the exemption row is
-		// stale, the site adopted the flag — delete the row so the census owns it.
-		const overExcused = census.filter((i) => i.compliant && i.exempt);
-		expect(
-			overExcused.map((i) => `${i.file}: ${i.line}`),
-			'exempt site now carries the flag — its DAEMON_EXEMPT row is stale, delete it',
+				'comment (shell/JSON/YAML).',
 		).toEqual([]);
 	});
 
-	// Rule 3 — anti-vacuity floor. Measured 2026-08-25: 12 invocations —
-	// package.json ×3 (test, test:publication, test:sitebuilder), hermetic.sh ×2
-	// (tripwire run + daemon_gate), db_tier.sh ×1, nightly.yml ×1,
-	// selfhosted.yml ×1, verify.ts ×2 (runTestFiles + site_builder stage),
-	// oracle_harvest.ts ×1 (argv), parity_census.ts ×1 (argv). Since db3044c4e0
-	// (2026-11-29) verify.ts's site_builder + host_agent stages share ONE spawn,
-	// scripts/lib/daemon_stage.ts runDaemonStage() — re-measured 2026-11-30: 19
-	// invocations, of which 5 exempt (hermetic.sh daemon_gate, daemon_stage.ts,
-	// package.json test:publication / test:sitebuilder / hostagent:test). A scan
-	// finding fewer than 10 has lost sight of real call sites and is itself the defect.
+	// Rule 3 — anti-vacuity floor. A scan finding fewer than 15 has lost sight of real call
+	// sites and is itself the defect; the publication packages' own sites are named one by one.
 	test('the census floor holds — an emptied or blinded scan is red, not green', () => {
 		const census = censusAll();
-		expect(census.length).toBeGreaterThanOrEqual(10);
-		// The five daemon rows are exactly the exempt population.
-		expect(census.filter((i) => i.exempt).length).toBe(DAEMON_EXEMPT.length);
+		expect(census.length).toBeGreaterThanOrEqual(15);
+		expect(PUBLICATION_PACKAGES.length).toBeGreaterThanOrEqual(3);
+		for (const pkg of PUBLICATION_PACKAGES) {
+			expect(census.filter((i) => i.file === `${pkg}/package.json`).length, pkg).toBe(1);
+			expect(census.filter((i) => i.line.includes(`cd ${pkg} &&`)).length, pkg).toBe(1);
+		}
+		for (const file of ['scripts/ci/hermetic.sh', 'scripts/lib/daemon_stage.ts']) {
+			expect(
+				census.filter((i) => i.file === file && i.line.includes('tsc --noEmit')).length,
+				file,
+			).toBe(1);
+		}
 	});
 
 	// Rule 4 — positive controls: the matcher convicts a planted bare line and
@@ -352,39 +293,52 @@ describe('test_timeout_tripwire: one timeout value, carried everywhere it runs',
 		).toBe(0);
 	});
 
-	// Rule 5 — the daemon exemption is LIVE and its premise still holds.
-	test('every DAEMON_EXEMPT row names a real, still-flagless site with a reason', () => {
-		for (const e of DAEMON_EXEMPT) {
-			const src = read(e.file);
+	// The publication packages' own shapes: each live command is read from the tree, then its
+	// limit is taken out — the same census must convict it. A site rewritten into a shape the
+	// census cannot read is red here, not silently out of sight.
+	test('positive controls: a publication package run that loses the limit is convicted', () => {
+		const verdict = (found: Invocation[], line: string) =>
+			found.filter((i) => i.line.includes(line)).map((i) => i.compliant);
+		const root = read('package.json');
+		for (const pkg of PUBLICATION_PACKAGES) {
+			const own = read(`${pkg}/package.json`);
+			expect(verdict(censusPackageScripts(pkg, own), 'test: '), pkg).toEqual([true]);
 			expect(
-				src.includes(e.signature),
-				`${e.file}: exempt signature gone — the site moved or died; update or delete the row:\n  ${e.signature}`,
-			).toBe(true);
-			const line = src.split('\n').find((l) => l.includes(e.signature)) ?? '';
+				verdict(censusPackageScripts(pkg, own.replaceAll(` ${EXPECTED_FLAG}`, '')), 'test: '),
+				pkg,
+			).toEqual([false]);
+			const entry = `cd ${pkg} &&`;
+			expect(verdict(censusPackageScripts('package.json', root), entry), pkg).toEqual([true]);
 			expect(
-				lineCarriesFlag(line),
-				`${e.file}: exempt site now carries the flag — delete its DAEMON_EXEMPT row`,
-			).toBe(false);
-			expect(e.reason.length).toBeGreaterThan(40); // substantive, never a stub
+				verdict(
+					censusPackageScripts('package.json', root.replaceAll(` ${EXPECTED_FLAG}`, '')),
+					entry,
+				),
+				pkg,
+			).toEqual([false]);
 		}
-		// The premise: neither daemon package's bunfig declares a timeout — as of
-		// 2026-08-25 site_builder has NO bunfig file and server_api/v2's declares
-		// only install/coverage/run keys. The day one grows a `timeout` key, "they
-		// never chose a number" is false and the exemption must be re-decided, not
-		// silently kept. An ABSENT bunfig satisfies the premise trivially.
-		for (const bunfig of [
-			'publication/site_builder/bunfig.toml',
-			'publication/server_api/v2/bunfig.toml',
-			'publication/host_agent/bunfig.toml',
-		]) {
-			if (!existsSync(join(ROOT, bunfig))) continue; // no file = no declared timeout
-			const live = read(bunfig)
+		// verify.ts's shared spawn: the limit rides as an argument beside the quoted command.
+		const stage = read('scripts/lib/daemon_stage.ts');
+		expect(verdict(censusTsFile('stage', stage), 'bash -c')).toEqual([true]);
+		expect(
+			verdict(censusTsFile('stage', stage.replaceAll(' ${TEST_TIMEOUT_FLAG}', '')), 'bash -c'),
+		).toEqual([false]);
+		// hermetic.sh's daemon_gate.
+		const gate = read('scripts/ci/hermetic.sh')
+			.split('\n')
+			.filter((l) => l.includes('bunx tsc --noEmit && bun test'));
+		expect(gate.map((l) => shellLineInvokesBunTest(l) && lineCarriesFlag(l))).toEqual([true]);
+		expect(gate.map((l) => lineCarriesFlag(l.replace(` ${EXPECTED_FLAG}`, '')))).toEqual([false]);
+	});
+
+	// Rule 5 — Bun ignores a bunfig `timeout`, so a package declaring one states a limit
+	// nothing enforces.
+	test("no publication package's bunfig declares a timeout", () => {
+		for (const pkg of PUBLICATION_PACKAGES) {
+			const live = read(`${pkg}/bunfig.toml`)
 				.split('\n')
 				.filter((l) => /^\s*timeout\s*=/.test(l));
-			expect(
-				live,
-				`${bunfig} now declares a timeout — the DAEMON_EXEMPT rationale is stale, revisit decision 3(b)`,
-			).toEqual([]);
+			expect(live, `${pkg}/bunfig.toml`).toEqual([]);
 		}
 	});
 

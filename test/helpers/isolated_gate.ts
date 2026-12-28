@@ -46,12 +46,12 @@ import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { bunRunnerFaults, bunRunnerOutcome } from '../../scripts/lib/bun_test_verdict.ts';
 import { childEnv, type JunitReport, parseJunit } from '../../scripts/lib/parity_census.ts';
-import { TEST_TIMEOUT_FLAG, TEST_TIMEOUT_MS } from '../../scripts/lib/test_flags.ts';
+import { TEST_TIMEOUT_FLAG } from '../../scripts/lib/test_flags.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 
-/** The whole isolated child's budget: ten per-test timeouts. */
-const CHILD_TIMEOUT_MS = 10 * TEST_TIMEOUT_MS;
+/** The whole isolated child's budget. */
+const CHILD_TIMEOUT_MS = 1_200_000;
 
 /** The env key naming the ONE file a child process runs as an isolated gate. */
 export const ISOLATED_GATE_KEY = 'DEDALO_ISOLATED_GATE';

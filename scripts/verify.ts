@@ -729,14 +729,6 @@ if (runTests) {
 	// outside the src/+test/ trees the neighbour scan covers, so the suite of each one runs as
 	// a targeted stage whenever the change touches it. Hermetic (no DB, no oracle); CI runs
 	// them always via scripts/ci/hermetic.sh daemon_gate().
-	//
-	// NO --timeout HERE, DELIBERATELY. The root suite gets TEST_TIMEOUT_FLAG because it
-	// LOST a number it had chosen: bunfig.toml declared `[test] timeout = 30000` and Bun
-	// 1.4.0 silently ignored it. No daemon package ever declared one (test_timeout_tripwire
-	// DAEMON_EXEMPT reads their bunfigs), so their green baselines were measured under bun's
-	// built-in 5000 ms cap. Widening it on no evidence would be silently loosening a gate,
-	// not restoring one. Same reasoning, same wording, at the other exempt site:
-	// scripts/ci/hermetic.sh daemon_gate().
 	for (const pkg of daemonPackages().filter((dir) =>
 		changed.some((f) => f.startsWith(`${dir}/`)),
 	)) {

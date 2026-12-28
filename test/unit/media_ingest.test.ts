@@ -936,6 +936,12 @@ describe('processUploadedFile (ingest → derivatives → files_info)', () => {
 });
 
 describe('job manager (supervised, capped, cancellable)', () => {
+	/** Wait for the STATE, never a fixed time: a loaded machine runs late timers late. */
+	async function until(reached: () => boolean, budgetMs = 10_000): Promise<void> {
+		const deadline = Date.now() + budgetMs;
+		while (!reached() && Date.now() < deadline) await Bun.sleep(5);
+	}
+
 	test('runs a job to completion with progress + status frame', async () => {
 		let tick = 0;
 		const mgr = new MediaJobManager({
@@ -954,8 +960,7 @@ describe('job manager (supervised, capped, cancellable)', () => {
 			{ lane: 'media' },
 		);
 		expect(rec.status).toBe('queued');
-		// let the microtask/worker run
-		await new Promise((r) => setTimeout(r, 20));
+		await until(() => mgr.status(rec.id)?.status === 'done');
 		const done = mgr.status(rec.id)!;
 		expect(done.status).toBe('done');
 		expect(done.data).toEqual({ ok: true });
@@ -982,8 +987,8 @@ describe('job manager (supervised, capped, cancellable)', () => {
 				}, 15);
 			});
 		const jobs = Array.from({ length: 5 }, () => mgr.submit('slow', gate, { lane: 'media' }));
-		await new Promise((r) => setTimeout(r, 120));
-		expect(maxConcurrent).toBeLessThanOrEqual(2);
+		await until(() => jobs.every((job) => mgr.status(job.id)?.status === 'done'));
+		expect(maxConcurrent).toBe(2);
 		for (const j of jobs) expect(mgr.status(j.id)!.status).toBe('done');
 	});
 
@@ -993,7 +998,7 @@ describe('job manager (supervised, capped, cancellable)', () => {
 			'cancellable',
 			({ signal }) =>
 				new Promise((resolve, reject) => {
-					const timer = setTimeout(() => resolve({ finished: true }), 200);
+					const timer = setTimeout(() => resolve({ finished: true }), 20_000);
 					signal.addEventListener('abort', () => {
 						clearTimeout(timer);
 						reject(new Error('aborted'));
@@ -1001,9 +1006,9 @@ describe('job manager (supervised, capped, cancellable)', () => {
 				}),
 			{ lane: 'media' },
 		);
-		await new Promise((r) => setTimeout(r, 10));
+		await until(() => mgr.status(rec.id)?.status === 'running');
 		expect(mgr.stop(rec.id)).toBe(true);
-		await new Promise((r) => setTimeout(r, 20));
+		await until(() => mgr.status(rec.id)?.status === 'stopped');
 		expect(mgr.status(rec.id)!.status).toBe('stopped');
 	});
 });

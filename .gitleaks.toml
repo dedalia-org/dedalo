@@ -169,3 +169,12 @@ regexes = [
   '''^WC-2026-11-28-locator-id-int4$''',
   '''^WC-2026-12-06-tile-gif-frame-walk$''',
 ]
+
+[[allowlists]]
+description = "Test fixtures (2026-12-27, first hosted scan of the 7.0.0-rc.1 tree): made-up WRONG login passwords two dispatch gates send to be refused, the made-up database password of the publication-host naming test, the installer root sentinel the stage runner must not pass on, and a PEM block whose body spells 'dedalotestkey' and counts letters, planted so the packer refuses to ship it. Exact values only (no path — see the installer block)."
+regexes = [
+  '''^Wrong-Passw0rd-(314|416)$''',
+  '''^Zx9Qw3Er7Ty1Ui5Op2As4Df6$''',
+  '''^Zz-Root-Sentinel-078$''',
+  '''AAoIBAQDdedalotestkeyAA''',
+]

@@ -1164,7 +1164,7 @@ describe.skipIf(apacheMissing && !LINUX)(
 		}, 60_000);
 		test('(k) RCZ-155: a slow request line on the backend port is cut by its read bound, never held for `Timeout`', async () => {
 			await withApache('private', slowReadLegs);
-		}, 75_000);
+		}, 300_000);
 		test('(o) RDA-273: the first request after a restart of the engine, or of the backend, is served', async () => {
 			await withApache('private', restartLegs);
 		}, 30_000);

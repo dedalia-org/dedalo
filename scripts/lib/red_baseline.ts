@@ -371,7 +371,7 @@ export interface TierDrift {
 }
 
 export function generatedBy(spec: TierSpec): string {
-	const command = `bun test --timeout=30000 $(bun scripts/lib/test_order.ts ${spec.paths.join(' ')})`;
+	const command = `bun test --timeout=300000 $(bun scripts/lib/test_order.ts ${spec.paths.join(' ')})`;
 	return `${spec.fixCommand} (runs \`${command}\` under bun's JUnit reporter and parses it via scripts/lib/parity_census.ts — never a hand-edited list)`;
 }
 

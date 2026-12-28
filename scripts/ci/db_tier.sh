@@ -219,7 +219,7 @@ DB_TIER_TRIPWIRES=(
 # in both scripts. (tier_status itself is declared above, before the MariaDB start.)
 
 echo "== db_tier: DB-backed tripwires (${#DB_TIER_TRIPWIRES[@]})"
-# --timeout=30000 is a LITERAL COPY of TEST_TIMEOUT_MS in scripts/lib/test_flags.ts, which is
+# --timeout=300000 is a LITERAL COPY of TEST_TIMEOUT_MS in scripts/lib/test_flags.ts, which is
 # the source of truth; a shell script cannot import it, and a `bun -e` readback would add a
 # bun subprocess to every CI tier for a copy that would still exist. A tripwire gate keeps
 # this literal in step with the constant. It is on the command line and not in bunfig.toml
@@ -229,7 +229,7 @@ tw_rc=0
 # Sorted `./` paths, never the bare array: a bare name is a bun FILTER run in readdir
 # order (per host). scripts/ci/test_order.sh; gate: tier_file_order_tripwire.
 order_test_paths "${DB_TIER_TRIPWIRES[@]}" || tw_rc=$?
-bun test --timeout=30000 "${TEST_ORDER_PATHS[@]}" || tw_rc=$?
+bun test --timeout=300000 "${TEST_ORDER_PATHS[@]}" || tw_rc=$?
 [ "$tw_rc" -eq 0 ] || { echo "== db_tier: RED in DB-backed tripwires (exit $tw_rc)"; tier_status=1; }
 
 # ── THE UNIT TIER — the 685 files that used to execute NOWHERE ───────────────
@@ -277,8 +277,8 @@ bun test --timeout=30000 "${TEST_ORDER_PATHS[@]}" || tw_rc=$?
 # (UNIT_TIER.recordOnlyInCiImage). A refused write is RED; only a written baseline is
 # copied out, and ci:local copies it into the checkout only if this whole tier ends green.
 # No workflow names any of these keys, nor the parity tier's (ci_workflow_tripwire).
-# SHARDED CHECK. `DEDALO_CI_UNIT_BINS=N` (N > 1; set by ci:local, default 4 there, unset =
-# serial on GitHub) measures the check with `unit_baseline.ts --bins=N`: the shard runner,
+# SHARDED CHECK. `DEDALO_CI_UNIT_BINS=N` (N > 1; set by ci:local, default 4 there, and by
+# GitHub's db.yml, 2; unset = serial) measures the check with `unit_baseline.ts --bins=N`: the shard runner,
 # every bin on its own clone of the suite database, the template SEALED for the run, the
 # serial pool configuration, the per-bin JUnit merged into the one run the baseline reads.
 # Admissible because it was MEASURED equal to the serial K=5/J=8 campaign on every key

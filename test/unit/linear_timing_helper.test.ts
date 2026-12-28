@@ -74,6 +74,35 @@ describe('assertLinear', () => {
 	});
 });
 
+/** Linear cost with a STEP: past `edge` each unit costs 2.5 times more (a cache the data outgrew). */
+const stepped = (n: number, edge: number) => {
+	let sum = 0;
+	// Fixed blocks: past 2^31 the sum inside spin() leaves the integer path, a step of its own.
+	for (let block = 0; block < n * (n > edge ? 2.5 : 1); block += 1) sum += spin(1000);
+	return sum;
+};
+
+describe('a step in the cost is not a quadratic', () => {
+	const EDGE = 1 << 13;
+
+	test('a linear run whose 4N crosses the step is green, judged past it', async () => {
+		const run = (n: number) => stepped(n, EDGE);
+		const measure = assertLinear('step stub', (n) => n, run, EDGE);
+		expect(measure.n).toBeGreaterThan(EDGE);
+		const later = await assertLinearAsync('step async stub', async (n) => run(n), EDGE);
+		expect(later.n).toBeGreaterThan(EDGE);
+	});
+
+	test('a larger size the code cut short does not excuse the breach', async () => {
+		// Quadratic up to 512, refused past 2048: the 2N and 4N pairs run in no time at all.
+		const run = (n: number) => (n > 2048 ? 0 : spin(n * n * 8));
+		expect(() => assertLinear('cut stub', (n) => n, run, 512)).toThrow('NOT LINEAR');
+		await expect(assertLinearAsync('cut async stub', async (n) => run(n), 512)).rejects.toThrow(
+			'NOT LINEAR',
+		);
+	});
+});
+
 describe('assertLinearAsync (the awaiting twin)', () => {
 	const later = <T>(fn: () => T): Promise<T> => Promise.resolve().then(fn);
 

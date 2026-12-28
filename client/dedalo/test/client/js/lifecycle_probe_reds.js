@@ -53,22 +53,6 @@ export const PROBE_REDS = Object.freeze({
 		reason:
 			"subscribes to its caller's render_<caller id> event and never unsubscribes: the subscription outlives the tool.",
 	},
-	'tool:tool_import_dedalo_csv': {
-		kinds: ['event_manager', 'late_error'],
-		racy: ['event_manager'],
-		reason:
-			'a step resumed after destroy reads .model of the nulled context (stale async, every run); its service_upload render_* subscription survives destroy on some cycles only (measured 2 of 6 runs, 2026-12-20).',
-	},
-	'tool:tool_import_marc21': {
-		kinds: ['event_manager', 'listener:document:dragover', 'listener:document:drop'],
-		reason:
-			'the upload drop zone (service_upload) adds document dragover/drop listeners and an upload_file_status_* subscription that destroy never removes.',
-	},
-	'tool:tool_import_zotero': {
-		kinds: ['event_manager', 'listener:document:dragover', 'listener:document:drop'],
-		reason:
-			'same service_upload drop zone as tool_import_marc21: document dragover/drop + upload_file_status_* survive destroy.',
-	},
 	'tool:tool_posterframe': {
 		kinds: ['late_error'],
 		reason:
@@ -237,12 +221,13 @@ const kinds_verdict = (key, entry, kinds) => {
  * @param {string} key
  * @param {string|null} failure - the failing step's message ('<step>: …'), or null when the cycle completed
  * @param {Array<string>} kinds - measured growth kinds, sorted
+ * @param {Object} [entries] - the disclosed list; a gate judges the rules over planted ones
  * @returns {{ok: boolean, message: string}}
  */
-export const cycle_verdict = (key, failure, kinds) => {
+export const cycle_verdict = (key, failure, kinds, entries = PROBE_REDS) => {
 	exercised.add(key);
 	for (const kind of kinds) note_observed(key, kind);
-	const entry = PROBE_REDS[key];
+	const entry = entries[key];
 	const is_open = typeof entry?.open === 'string';
 	if (failure === null && is_open) {
 		return red(
@@ -272,9 +257,11 @@ export const cycle_verdict = (key, failure, kinds) => {
  * A completed cycle (no failure) — the component suite's form.
  * @param {string} key
  * @param {Array<string>} kinds
+ * @param {Object} [entries]
  * @returns {{ok: boolean, message: string}}
  */
-export const probe_verdict = (key, kinds) => cycle_verdict(key, null, kinds);
+export const probe_verdict = (key, kinds, entries = PROBE_REDS) =>
+	cycle_verdict(key, null, kinds, entries);
 
 /**
  * UNEXERCISED

@@ -41,6 +41,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { SQL } from 'bun';
+import { TEST_TIMEOUT_FLAG } from '../../scripts/lib/test_flags.ts';
 import { TEST_RAG_MARKER_TABLE } from '../../src/ai/rag/test_rag_db.ts';
 import { SERVER_KEYS } from '../../src/config/catalog/server.ts';
 import { config } from '../../src/config/config.ts';
@@ -508,22 +509,25 @@ describe('F. C3-65 / RCY-377: a `bun test` RUN leaves no scratch behind', () => 
 			plant('zzserve_zzunmarked', null),
 			plant('zzother_zzdead3', dead),
 		];
-		const run = Bun.spawnSync([process.execPath, 'test', './leftovers.test.ts'], {
-			cwd: own,
-			env: {
-				// The run's configuration (on a desk ../private/.env holds it; in the CI image the
-				// required keys are PROCESS env, so a child without them dies at config load) —
-				// minus every seam the child's own preload must make itself.
-				...runEndProbeEnv(),
-				TMPDIR: tmp,
-				// The helpers' import graph configures the SQL pool (never connected here): it is
-				// aimed at THIS run's suite database, which is what a test process must name (rule
-				// 9 of test_db_marker_tripwire). No session/state path: the seam must make its own.
-				DEDALO_TEST_DATABASE: String(process.env.DEDALO_TEST_DATABASE),
-				DB_NAME: String(process.env.DEDALO_TEST_DATABASE),
-				DEDALO_DATABASE_CONN: String(process.env.DEDALO_TEST_DATABASE),
+		const run = Bun.spawnSync(
+			[process.execPath, 'test', TEST_TIMEOUT_FLAG, './leftovers.test.ts'],
+			{
+				cwd: own,
+				env: {
+					// The run's configuration (on a desk ../private/.env holds it; in the CI image the
+					// required keys are PROCESS env, so a child without them dies at config load) —
+					// minus every seam the child's own preload must make itself.
+					...runEndProbeEnv(),
+					TMPDIR: tmp,
+					// The helpers' import graph configures the SQL pool (never connected here): it is
+					// aimed at THIS run's suite database, which is what a test process must name (rule
+					// 9 of test_db_marker_tripwire). No session/state path: the seam must make its own.
+					DEDALO_TEST_DATABASE: String(process.env.DEDALO_TEST_DATABASE),
+					DB_NAME: String(process.env.DEDALO_TEST_DATABASE),
+					DEDALO_DATABASE_CONN: String(process.env.DEDALO_TEST_DATABASE),
+				},
 			},
-		});
+		);
 		const output = new TextDecoder().decode(run.stdout) + new TextDecoder().decode(run.stderr);
 		expect(run.exitCode, output).toBe(0);
 		const line = output.split('\n').find((entry) => entry.startsWith('REPORT '));
@@ -596,7 +600,7 @@ describe('F. C3-65 / RCY-377: a `bun test` RUN leaves no scratch behind', () => 
 			for (const dir of [remade, young]) mkdirSync(join(dir, 'store'), { recursive: true });
 			utimesSync(remade, new Date(0), new Date(0));
 
-			const run = Bun.spawnSync([process.execPath, 'test', './left.test.ts'], {
+			const run = Bun.spawnSync([process.execPath, 'test', TEST_TIMEOUT_FLAG, './left.test.ts'], {
 				cwd: own,
 				// a TMPDIR of the child's own: it is a run by itself, not part of this one
 				// (a machine may name its temp dir in TMP alone: the run lock is looked for there too)

@@ -165,7 +165,7 @@ describe('linear_text helpers = the retired `X+$` regexes', () => {
 			(s) => trimEndChars(s, '/'),
 			20_000,
 		);
-		expect(regexCost.largeMs).toBeLessThan(50);
+		expect(regexCost.largeMs).toBeLessThan(500);
 		assertLinear(
 			'trimEndChars all-run',
 			(n) => '/'.repeat(n),

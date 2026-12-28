@@ -17,8 +17,9 @@ import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { projectRoot } from '../../src/config/env.ts';
 import { copyLocalRelease } from '../../src/core/install/ontology_release_pull.ts';
-import { connFromConfig } from '../../src/core/install/pg_exec.ts';
+import { connFromConfig, runPsqlScript } from '../../src/core/install/pg_exec.ts';
 import { buildInstallVersion } from '../../src/core/install/seed_build.ts';
+import { SEED_BUILD_LOCK_KEY } from '../../src/core/install/seed_build_lock.ts';
 import { seedSourceDigests } from '../../src/core/install/seed_manifest.ts';
 import {
 	type PreflightDeps,
@@ -264,9 +265,22 @@ describe('pruneOlderBuilds', () => {
 	});
 });
 
+/**
+ * This gate's own lock key. The compile's key is cluster-wide: a sibling shard's
+ * compile holds it for 20 s and more, so a gate on it waits, or reads that lock.
+ */
+const GATE_LOCK_KEY = `seed_panel_gate_${process.pid}`;
+
+/** GATE_LOCK_KEY held in another session until `release()`. */
+async function holdGateLock(): Promise<() => Promise<void>> {
+	const holder = await holdSeedBuildLock(connFromConfig(), GATE_LOCK_KEY);
+	expect(holder.answer).toBe('t');
+	return holder.release;
+}
+
 describe('buildInstallVersion — the release is prepared only under the cluster lock', () => {
 	test('lock held elsewhere → refused before prepareRelease runs; nothing written', async () => {
-		const holder = await holdSeedBuildLock(connFromConfig(), 'wait');
+		const release = await holdGateLock();
 		const out = join(scratch(), 'seed.pgsql.gz');
 		let prepared = 0;
 		let promoted = 0;
@@ -274,6 +288,7 @@ describe('buildInstallVersion — the release is prepared only under the cluster
 			await expect(
 				buildInstallVersion({
 					outFile: out,
+					lockSession: { key: GATE_LOCK_KEY },
 					prepareRelease: async () => {
 						prepared++;
 						return null;
@@ -287,22 +302,45 @@ describe('buildInstallVersion — the release is prepared only under the cluster
 			expect(promoted).toBe(0);
 			expect(() => readFileSync(out)).toThrow();
 		} finally {
-			await holder.release();
+			await release();
 		}
 	});
 });
 
 describe('the stop signal and the lock probe, on the real cluster', () => {
-	/** A session holding the seed build lock until `release()` (bounded: seed_lock_holder). */
-	async function holdLock(): Promise<() => Promise<void>> {
-		return (await holdSeedBuildLock(connFromConfig(), 'wait')).release;
+	/** The preflight's own lock probe, run on the cluster with GATE_LOCK_KEY in place of the compile's. */
+	async function probeGateKey(sql: string) {
+		const run = await runPsqlScript(
+			connFromConfig(),
+			sql.replaceAll(`'${SEED_BUILD_LOCK_KEY}'`, `'${GATE_LOCK_KEY}'`),
+			{ flags: ['-q', '-tA'], database: 'postgres' },
+		);
+		return { ok: run.exitCode === 0, out: run.stdout.trim(), err: run.stderr.trim() };
 	}
 
-	const lockRow = async () =>
-		(await seedPreflight({ kind: 'shipped' }, 'private')).checks.find((c) => c.id === 'build_lock');
+	const lockRow = async (deps: PreflightDeps = { psql: probeGateKey }) =>
+		(await seedPreflight({ kind: 'shipped' }, 'private', deps)).checks.find(
+			(c) => c.id === 'build_lock',
+		);
+
+	test('the preflight probes the COMPILE key, through its own psql', async () => {
+		const asked: string[] = [];
+		await lockRow({
+			psql: async (sql) => {
+				asked.push(sql);
+				return { ok: true, out: 't', err: '' };
+			},
+		});
+		expect(asked.filter((sql) => sql.includes(`'${SEED_BUILD_LOCK_KEY}'`))).toHaveLength(1);
+		// A sibling shard's compile may hold it now: both answers are answers, a failed probe is not.
+		expect([
+			'no other seed build is running',
+			'another seed build is running on this database server',
+		]).toContain((await lockRow({}))?.detail ?? '');
+	});
 
 	test('the preflight sees a held lock, and a free one', async () => {
-		const release = await holdLock();
+		const release = await holdGateLock();
 		try {
 			expect((await lockRow())?.ok).toBe(false);
 		} finally {
@@ -320,6 +358,7 @@ describe('the stop signal and the lock probe, on the real cluster', () => {
 			buildInstallVersion({
 				outFile: out,
 				signal: stop.signal,
+				lockSession: { key: GATE_LOCK_KEY },
 				prepareRelease: async () => {
 					prepared++;
 					return null;

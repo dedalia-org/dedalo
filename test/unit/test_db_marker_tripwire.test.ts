@@ -146,6 +146,7 @@ import {
 	probeServedDatabase,
 	resolveSuiteDatabase,
 } from '../../scripts/client_test_server.ts';
+import { TEST_TIMEOUT_FLAG } from '../../scripts/lib/test_flags.ts';
 import { config } from '../../src/config/config.ts';
 import {
 	currentSuiteDatabaseEnv,
@@ -1627,7 +1628,7 @@ describe('rule 2b — a writing preload refuses a reachable, unmarked database',
 			delete env[key];
 		}
 		env.DEDALO_TEST_DATABASE = database;
-		const child = Bun.spawnSync([process.execPath, 'test', './probe.test.ts'], {
+		const child = Bun.spawnSync([process.execPath, 'test', TEST_TIMEOUT_FLAG, './probe.test.ts'], {
 			cwd: dir,
 			env,
 			stdout: 'pipe',
@@ -2751,7 +2752,7 @@ describe('rule 9 — a bun test run without the preload opens no database', () =
 			if (armed !== null) env.DEDALO_TEST_DATABASE = armed;
 			env.DB_NAME = dbName;
 			Object.assign(env, extraEnv);
-			const child = Bun.spawnSync(['bun', 'test', './probe.test.ts'], {
+			const child = Bun.spawnSync(['bun', 'test', TEST_TIMEOUT_FLAG, './probe.test.ts'], {
 				cwd: dir,
 				env,
 				stdout: 'pipe',

@@ -3247,7 +3247,7 @@ function describeVerdict(verdict: Verdict): string {
  * The two whole-index tests classify EVERY registered gate's source (~5 s on a
  * loaded developer machine, 2026-10-12, measured at 5.2 s against Bun's 5 s
  * default — the index grows with every gate): an explicit bound, the one the
- * hermetic tier passes anyway (`bun test --timeout=30000`), so a bare `bun test`
+ * hermetic tier passes anyway (`bun test --timeout=300000`), so a bare `bun test`
  * judges the census, not the machine's load.
  */
 const CLASSIFY_TIMEOUT_MS = 30_000;

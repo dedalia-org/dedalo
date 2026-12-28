@@ -134,7 +134,13 @@ jobs:
     # CANCELLED at 90 after "unit_baseline: no drift" + "parity_baseline: no drift", in
     # the MariaDB tier — the cap was cutting off finished work, not catching a hang.
     # Still a hang detector; still the durable fix is sharding (above), then re-pin DOWN.
-    timeout-minutes: 120
+    # 2026-12-27: SHARDED, DEDALO_CI_UNIT_BINS=2 below. The serial unit tier took 84 min on
+    # d0934f71a7 and the job was cancelled at 120 in the MariaDB tier. 2 is what the
+    # service's stock max_connections (100) seats (ci/compose.yml).
+    # 2026-12-27 → 150 (owner ruling, the 7.0.0-rc.1 cut): with 2 bins the job took 99 min
+    # on 68401e288c and 118 on 732c41b439, every stage finished both times.
+    # 2026-12-28 → 300 (owner ruling: a cap leaves a wide margin): c12605eb51 took 130 min.
+    timeout-minutes: 300
     # THE CI IMAGE (ci/image.json — scripts/lib/ci_image.ts), the one ci:local and GitLab
     # run: bun = .bun-version, pg18 client, Chromium, media tools, git. As uid 1001, the
     # runner user that owns the mounted workspace — never root, which defeats the
@@ -152,10 +158,16 @@ jobs:
       # so install_host_ip_claims_native leg D can tell a chgrp from no chgrp — a runner
       # without one fails that leg, never skips it. ci:local --docker sets the same group.
       options: --user 1001 --group-add 100 --pid=host --shm-size 1g
+      # The postgres service's data volume, read-only: the shard runner reads its free
+      # space before it clones, and refuses blind (as ci/compose.yml; pinned by
+      # ci_workflow_tripwire).
+      volumes:
+        - pgdata:/var/lib/postgresql:ro
     # In a container job a service is reached by its NAME, not localhost (the tier
     # scripts default DB_HOST to 127.0.0.1 — hosted_env.sh — and honour this).
     env:
       DB_HOST: postgres
+      DEDALO_CI_UNIT_BINS: '2'
 
     services:
       postgres:
@@ -183,8 +195,13 @@ jobs:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: postgres
+        volumes:
+          - pgdata:/var/lib/postgresql
         # Without a health gate the first psql races the server's own init.
+        # --shm-size: a parallel hash join's shared memory lives in /dev/shm, 64 MB by
+        # default in a container ("could not resize shared memory segment", run 52138186732).
         options: >-
+          --shm-size 1g
           --health-cmd "pg_isready -U postgres"
           --health-interval 10s
           --health-timeout 5s
@@ -222,7 +239,8 @@ jobs:
     # 120 is provisional and keeps the cap a hang detector, not a budget. The
     # next complete run's `== instance_tier: TOOK` lines settle it: if the crawl
     # is far past 1170s, shard or fix the page-level stall before re-pinning.
-    timeout-minutes: 120
+    # 2026-12-28 → 240 (owner ruling: a cap leaves a wide margin): c12605eb51 took 60 min.
+    timeout-minutes: 240
     # THE CI IMAGE (ci/image.json — scripts/lib/ci_image.ts), the one ci:local and GitLab
     # run: bun = .bun-version, pg18 client, Chromium, media tools, git. As uid 1001, the
     # runner user that owns the mounted workspace — never root, which defeats the
@@ -245,7 +263,10 @@ jobs:
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: postgres
         # Without a health gate the first psql races the server's own init.
+        # --shm-size: a parallel hash join's shared memory lives in /dev/shm, 64 MB by
+        # default in a container ("could not resize shared memory segment", run 52138186732).
         options: >-
+          --shm-size 1g
           --health-cmd "pg_isready -U postgres"
           --health-interval 10s
           --health-timeout 5s

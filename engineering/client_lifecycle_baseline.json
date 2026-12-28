@@ -49,35 +49,17 @@
 			"open": null,
 			"match": null
 		},
-		"tool:tool_import_dedalo_csv": {
-			"kinds": ["event_manager", "late_error"],
-			"racy": ["event_manager"],
-			"open": null,
-			"match": null
-		},
 		"tool:tool_import_files": {
 			"kinds": [],
 			"racy": [],
 			"open": "refresh 1",
 			"match": "refused (false, status 'built')"
 		},
-		"tool:tool_import_marc21": {
-			"kinds": ["event_manager", "listener:document:dragover", "listener:document:drop"],
-			"racy": [],
-			"open": null,
-			"match": null
-		},
 		"tool:tool_import_rdf": {
 			"kinds": [],
 			"racy": [],
 			"open": "render",
 			"match": "reading 'data'"
-		},
-		"tool:tool_import_zotero": {
-			"kinds": ["event_manager", "listener:document:dragover", "listener:document:drop"],
-			"racy": [],
-			"open": null,
-			"match": null
 		},
 		"tool:tool_indexation": {
 			"kinds": [],
@@ -351,6 +333,21 @@
 				"unowned": {},
 				"probe_reds": {
 					"tool:tool_sitebuilder": null
+				}
+			}
+		},
+		{
+			"growth": [],
+			"raised": {
+				"unowned": {},
+				"probe_reds": {}
+			},
+			"lowered": {
+				"unowned": {},
+				"probe_reds": {
+					"tool:tool_import_dedalo_csv": null,
+					"tool:tool_import_marc21": null,
+					"tool:tool_import_zotero": null
 				}
 			}
 		}

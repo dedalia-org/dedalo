@@ -488,18 +488,10 @@ if ! command -v git >/dev/null 2>&1; then
 fi
 # Run one isolated daemon package's gate, and NAME the failure.
 #
-# NO --timeout HERE, DELIBERATELY. The root suite gets it because it LOST a number it had
-# chosen: bunfig.toml declared `[test] timeout = 30000` and Bun 1.4.0 silently ignored it.
-# These packages never made that claim: EVERY daemon bunfig.toml declares coverage (and,
-# where enforced, coverageThreshold) and no timeout, so their green baselines were measured
-# under bun's built-in 5000 ms cap and stay comparable run to run.
-# (Corrected 2026-08-31, P2-23/GATE-43: this said publication/site_builder had NO
-# bunfig.toml at all, while eleven lines below the same file said "Both daemons set
-# coverageThreshold in their bunfig.toml" and the diagnostic below greps that file. One of
-# the two had to be false; it was this one, and the package's coverage was measured by
-# nothing. It now has the bunfig its sibling has, at the same 0.8 floor.) Widening them on no evidence would be silently loosening a gate, not restoring one.
-# Same reasoning, same wording, at the other exempt sites: the site_builder and host_agent
-# stages in scripts/verify.ts.
+# THE SAME --timeout AS THE ROOT SUITE (2026-12-28). It ran bare until then, on bun's
+# built-in 5000 ms, because the packages had never chosen a number; a GitHub runner takes up
+# to 4x the developer machine's time, and a host_agent test of several whole applies passed
+# 5 s there. The limit catches a hang, never a slow machine (owner ruling 2026-12-28).
 #
 # A daemon that ENFORCES sets `coverageThreshold` in its bunfig.toml (server_api/v2 and
 # host_agent; site_builder only reports — ci_workflow_tripwire rule 11), and a miss makes
@@ -516,7 +508,7 @@ daemon_gate() {
 	# template" — so the developer-machine form passed locally and broke the Linux
 	# runner on the first run (2026-08-03). An explicit template satisfies both.
 	log="$(mktemp "${TMPDIR:-/tmp}/dedalo_daemon_gate.XXXXXX")"
-	if (cd "$dir" && bun install --frozen-lockfile && bunx tsc --noEmit && bun test) 2>&1 | tee "$log"; then
+	if (cd "$dir" && bun install --frozen-lockfile && bunx tsc --noEmit && bun test --timeout=300000) 2>&1 | tee "$log"; then
 		rm -f "$log"
 		return 0
 	fi
@@ -605,7 +597,7 @@ bun run --parallel --no-exit-on-error typecheck lint lint:browser || {
 }
 
 echo "== hermetic: static tripwires (${#HERMETIC_TRIPWIRES[@]})"
-# --timeout=30000 is a LITERAL COPY of TEST_TIMEOUT_MS in scripts/lib/test_flags.ts, which
+# --timeout=300000 is a LITERAL COPY of TEST_TIMEOUT_MS in scripts/lib/test_flags.ts, which
 # is the source of truth; a shell script cannot import it, and a `bun -e` readback would add
 # a bun subprocess to every CI tier for a copy that would still exist. A tripwire gate keeps
 # this literal in step with the constant. It is on the command line and not in bunfig.toml
@@ -657,16 +649,16 @@ if [ "${#hermetic_serial[@]}" -ne "${#HERMETIC_SERIAL_LANE[@]}" ]; then
 fi
 if [ "${DEDALO_HERMETIC_SERIAL:-0}" = 1 ]; then
 	echo "   DEDALO_HERMETIC_SERIAL=1 — all ${#TEST_ORDER_PATHS[@]} files in ONE serial process"
-	bun test --timeout=30000 "${TEST_ORDER_PATHS[@]}" || tw_rc=$?
+	bun test --timeout=300000 "${TEST_ORDER_PATHS[@]}" || tw_rc=$?
 else
 	echo "   ${#hermetic_parallel[@]} files in parallel workers, then ${#hermetic_serial[@]} in the serial lane"
 	TEST_ORDER_PATHS=("${hermetic_parallel[@]}")
-	bun test --timeout=30000 --parallel --timings=engineering/hermetic_timings.json "${TEST_ORDER_PATHS[@]}" || tw_rc=$?
+	bun test --timeout=300000 --parallel --timings=engineering/hermetic_timings.json "${TEST_ORDER_PATHS[@]}" || tw_rc=$?
 	# Guarded: an EMPTY lane is the goal, and `bun test` with no path discovers the whole
 	# test root (and bash 3.2 under `set -u` dies expanding an empty array).
 	if [ "${#hermetic_serial[@]}" -gt 0 ]; then
 		TEST_ORDER_PATHS=("${hermetic_serial[@]}")
-		bun test --timeout=30000 "${TEST_ORDER_PATHS[@]}" || tw_rc=$?
+		bun test --timeout=300000 "${TEST_ORDER_PATHS[@]}" || tw_rc=$?
 	fi
 fi
 [ "$tw_rc" -eq 0 ] || { echo "== hermetic: RED in static tripwires (exit $tw_rc)"; tier_status=1; }

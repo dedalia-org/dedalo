@@ -44,7 +44,11 @@ import {
 } from '../../src/core/section_record/save_event.ts';
 import '../../src/core/security/filter_records.ts';
 import '../../src/core/security/permissions.ts';
-import { listSecurityCaches, type SecurityCache } from '../../src/core/security/security_cache.ts';
+import {
+	createSecurityCache,
+	listSecurityCaches,
+	type SecurityCache,
+} from '../../src/core/security/security_cache.ts';
 import '../../src/core/tools/registry.ts';
 import { type AstNode, nameOf, walkAst } from '../helpers/ast_walk.ts';
 import { plantEager, plantWrappedListener } from '../helpers/cache_census_plants.ts';
@@ -70,7 +74,25 @@ function heldLoad<V>(value: V): { load: () => Promise<V>; release: () => void } 
 	};
 }
 
-const caches = () => listSecurityCaches();
+/**
+ * Caches nobody listed: every leg below judges them too, so the guard comes with the
+ * factory. One has a single invalidating section; the other has two, and each section
+ * alone must clear it.
+ */
+createSecurityCache<unknown, unknown>('census_probe', ['zzseccensus']);
+createSecurityCache<number, number>('census_probe_two_sections', ['zzseccensusa', 'zzseccensusb']);
+
+/**
+ * The engine's caches plus this file's own probes. A probe another test file registered in
+ * the same process (its sections are all zz* too) is that file's: judging it would make
+ * this file's assertion count depend on which files share the process.
+ */
+const caches = () =>
+	listSecurityCaches().filter(
+		(cache) =>
+			cache.name.startsWith('census_probe') ||
+			!cache.invalidatedBy.every((section) => /^z{2}/.test(section)),
+	);
 
 afterEach(() => {
 	for (const cache of caches()) cache.clear();
@@ -88,6 +110,8 @@ describe('the derived census', () => {
 			'profile_tool_grants',
 			'registered_tools',
 			'active_tool_rows',
+			'census_probe',
+			'census_probe_two_sections',
 		]) {
 			expect(names).toContain(name);
 		}

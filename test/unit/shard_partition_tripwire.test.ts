@@ -112,7 +112,7 @@ const BINS = partition(FILES, 4, FOOTPRINTS, COSTS);
  * of the whole suite per call; the cost grows with the suite, so it gets its
  * own budget instead of bun's 5 s default.
  */
-const CENSUS_HEAVY_TIMEOUT_MS = 60_000;
+const CENSUS_HEAVY_TIMEOUT_MS = 300_000;
 
 /** bin index for a file, over a computed partition. -1 = not scheduled. */
 function binOf(bins: readonly Bin[], file: string): number {

@@ -22,7 +22,7 @@
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { $ } from 'bun';
 import {
@@ -394,6 +394,7 @@ for (let i = 0; i < 25; i++) test('passes ' + i, () => { expect(i).toBe(i); });
 		expect(frozen.size).toBeGreaterThan(0);
 		for (const [file, names] of frozen) {
 			expect(file).not.toMatch(/^\.\/|^\//);
+			expect(existsSync(join(import.meta.dir, '../..', file)), file).toBe(true);
 			const parsed = bunTestFailures(`${file}:\n(fail) ${names[0]} [1.00ms]\n`);
 			expect(parsed).toEqual([{ file, name: names[0] as string }]);
 		}

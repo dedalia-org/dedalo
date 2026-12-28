@@ -134,9 +134,9 @@ async function setActive(sectionId: number, entry: '1' | '2'): Promise<void> {
 }
 
 /** Request a code for the scratch user and return {resetId, code} from the capture. */
-async function requestCode(): Promise<{ resetId: string; code: string }> {
+async function requestCode(clientIp = IP): Promise<{ resetId: string; code: string }> {
 	sentMails.length = 0;
-	const response = await requestPasswordReset(USERNAME, IP);
+	const response = await requestPasswordReset(USERNAME, clientIp);
 	expect(sentMails).toHaveLength(1);
 	const code = /Your recovery code is: (\d{8})/.exec(sentMails[0]?.bodyText ?? '')?.[1];
 	if (code === undefined) throw new Error('no code in captured email');
@@ -260,8 +260,10 @@ describe('OPS-06 — the per-account inbox cap holds across source addresses (RD
 		expect(sentMails.map((mail) => mail.to)).toEqual(Array(LOGIN_MAX_ATTEMPTS).fill(EMAIL));
 		const causes: unknown[] = [];
 		for (const deadline = Date.now() + 3000; Date.now() < deadline; await Bun.sleep(50)) {
+			// By THIS test's source addresses: a request row is written off the response
+			// path, so the previous test's row for the same EMAIL can land after `mark`.
 			const rows = (await activityRowsSince(mark, 1, -666)).filter(
-				(row) => row.data.username === EMAIL,
+				(row) => row.data.username === EMAIL && row.host.startsWith('198.51.100.'),
 			);
 			causes.splice(0, causes.length, ...rows.map((row) => row.data.cause));
 			if (causes.length >= LOGIN_MAX_ATTEMPTS + 3) break;
@@ -378,12 +380,18 @@ describe('RCX-291 — another account claiming the same email cannot disable rec
 describe('ACTIVITY (2026-12-10) — every request, every refusal, the reset and its revocation', () => {
 	const ANONYMOUS = -666;
 	const [LOG_IN, LOG_OUT, SAVE] = [1, 2, 5];
-	/** This file's anonymous reset rows (other gates write -666 LOG IN rows too), polled. */
-	async function resetRows(mark: number, result: string, atLeast: number) {
+	/**
+	 * The anonymous reset rows of ONE source address, polled. Other gates write -666
+	 * LOG IN rows too, and an earlier test's request row can land after `mark`.
+	 */
+	async function resetRows(mark: number, host: string, result: string, atLeast: number) {
 		const deadline = Date.now() + 3000;
 		for (;;) {
 			const rows = (await activityRowsSince(mark, LOG_IN, ANONYMOUS)).filter(
-				(row) => row.data.result === result && String(row.data.username ?? '').includes(RUN_TAG),
+				(row) =>
+					row.host === host &&
+					row.data.result === result &&
+					String(row.data.username ?? '').includes(RUN_TAG),
 			);
 			if (rows.length >= atLeast || Date.now() > deadline) return rows;
 			await Bun.sleep(50);
@@ -391,15 +399,16 @@ describe('ACTIVITY (2026-12-10) — every request, every refusal, the reset and 
 	}
 
 	test('a request writes a row on EVERY path — hit and miss alike, the identifier and cause', async () => {
+		const source = '203.0.113.44';
 		const mark = await activityMark();
-		await requestPasswordReset(`${RUN_TAG}_nobody`, IP);
-		await requestCode();
-		const rows = await resetRows(mark, 'reset_requested', 2);
+		await requestPasswordReset(`${RUN_TAG}_nobody`, source);
+		await requestCode(source);
+		const rows = await resetRows(mark, source, 'reset_requested', 2);
 		expect(
 			rows.map((row) => [row.where, row.host, row.data.username, row.data.cause, row.data.user_id]),
 		).toEqual([
-			['dd229', IP, `${RUN_TAG}_nobody`, 'no_single_active_account', undefined],
-			['dd229', IP, USERNAME, 'code_issued', scratchUserId],
+			['dd229', source, `${RUN_TAG}_nobody`, 'no_single_active_account', undefined],
+			['dd229', source, USERNAME, 'code_issued', scratchUserId],
 		]);
 		expect(JSON.stringify(rows)).not.toMatch(/\b\d{8}\b/); // never the code
 	});

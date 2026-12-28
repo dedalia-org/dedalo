@@ -15,6 +15,56 @@ shape by the id under which the source tree records each one
 
 Merged since the last release; these ship with the next one.
 
+### For developers
+
+#### Changed
+
+- **The publication report names the columns that have nothing to read**
+
+    A column whose `ddo_map` is empty (`[]`) was published empty for every record and nothing said it. The validation of the element and the publication report now name the column and what to change in the ontology. The element is published as before.
+
+    Wire contract: `WC-2026-12-28-empty-ddo-map-reported`.
+
+#### Added
+
+- **A table column can hold the RDF of the record again**
+
+    In v6 a column could publish the RDF document of its record (for example, `nomisma_rdf` in the coins and types tables). v7 had no way to say it, and those columns were published empty. The new parser `parser_global::rdf_document` names an RDF element of the same diffusion domain, and the column holds the document that element writes to its own file. The definition of the column must be changed in the ontology before it has a value. See [Publish the RDF of the record in a column](./diffusion/parsers.md#publish-the-rdf-of-the-record-in-a-column).
+
+    Wire contract: `WC-2026-12-28-rdf-document-column`.
+
+- **An RDF property can use only the linking records that match a filter kept in the publication services**
+
+    An RDF definition that chose the linking records with a filter of the publication services (for example, a coin is linked to its type only when the type belongs to an allowed catalogue) stopped the whole RDF element. It is now written as `service_filter` on the step, and the element publishes. The definition used by v6 is still refused, and the message names the keys to use instead. See [Choosing the linking records of a property](./diffusion/diffusion_data_flow.md#choosing-the-linking-records-of-a-property).
+
+    Wire contract: `WC-2026-12-28-rdf-relation-list-service-filter`.
+
+#### Fixed
+
+- **RDF texts include every value of a component, not only the first**
+
+    When a component held several values (for example, a mint with two names), a text built with `text_format` used only the first one. All of them are now published, separated by ` | `, as in v6: `MIB, Turiazu | Turiasu, 109/01a`. A property with no `text_format` separated them by a comma; it now uses the same ` | `. Publish the records again to correct the documents already published.
+
+    Wire contract: `WC-2026-12-28-rdf-literal-joins-component-values`.
+
+- **RDF documents name the dataset by its own address**
+
+    A property of type `entity_publication_uri` (for example, `void:inDataset`) added the number of the record to the address of the dataset, so the address did not exist: `http://nomisma.org/id/mib98223` instead of `http://nomisma.org/id/mib`. It is now the base address alone, as in v6. Publish the records again to correct the documents already published.
+
+    Wire contract: `WC-2026-12-28-rdf-typed-resource-base-iri`.
+
+??? note "Wire contract — 5 entries"
+
+    - `WC-2026-12-28-empty-ddo-map-reported`
+    - `WC-2026-12-28-rdf-document-column`
+    - `WC-2026-12-28-rdf-literal-joins-component-values`
+    - `WC-2026-12-28-rdf-relation-list-service-filter`
+    - `WC-2026-12-28-rdf-typed-resource-base-iri`
+
+## 7.0.0-rc.1 — 2026-12-27
+
+1988 commits: `git log --no-merges v7.0.0-beta.10..v7.0.0-rc.1`
+
 !!! warning "Action needed when you update"
 
     - The publication API v1 serves only the databases its configuration declares.
@@ -440,6 +490,12 @@ Merged since the last release; these ship with the next one.
     While the server was under maintenance, a user who logged in with the right password read "User does not exist or password is invalid". The page now says that the server is under maintenance. After an update, maintenance stays on until root turns it off.
 
     Wire contract: `WC-2026-12-27-login-says-maintenance`.
+
+- **Closing an import or upload tool also closes its upload area.**
+
+    The Zotero and MARC 21 import tools left the drop handlers of their upload area in the page after they
+    were closed. The upload tool and the CSV import, closed while their upload area was still loading, went on
+    drawing it and left an error in the browser console.
 
 - **The list of indexations of a thesaurus term opens for a branch of any number of terms, and its pages reach every row.**
 
@@ -4173,6 +4229,10 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **Docker: large searches no longer fail with "No space left on device".**
+
+    PostgreSQL had the 64 MB of shared memory Docker gives a container by default. A search over a large thesaurus can need more, and stopped with `could not resize shared memory segment`. The two stack files now allow 1 GB, used only when a query needs it. The next image update restarts PostgreSQL once, for a few seconds, to apply it; the data is not touched. The optional vector store takes it with your next `ddc up -d` ([the stack](./install/docker.md#the-stack)).
+
 - **An Apache install no longer stops because the media rules cannot be read**
 
     The copy of the media rules that root makes for the web server was readable by root only. Each Apache instance runs its own backend under its own account, which could not read it, so a production install on Apache stopped at the site step. The copy is now readable whatever root's file mask is. An instance that has the unreadable copy gets a good one with `--refresh-units`, or with `--resume` when the install stopped there.
@@ -7265,12 +7325,6 @@ Merged since the last release; these ship with the next one.
 
 #### Changed
 
-- **The publication report names the columns that have nothing to read**
-
-    A column whose `ddo_map` is empty (`[]`) was published empty for every record and nothing said it. The validation of the element and the publication report now name the column and what to change in the ontology. The element is published as before.
-
-    Wire contract: `WC-2026-12-28-empty-ddo-map-reported`.
-
 - **An API call to delete records that puts the delete mode in the wrong place is now refused.**
 
     `delete_mode` belongs in `source`. Sent in `options`, it was ignored: a script asking to remove the records (`delete_record`) emptied them, kept them in the list and was told all went well. Such a call is now refused with `request.invalid_options`, and nothing is deleted. The Dédalo client always sent it in the right place.
@@ -7349,35 +7403,11 @@ Merged since the last release; these ship with the next one.
 
 #### Added
 
-- **A table column can hold the RDF of the record again**
-
-    In v6 a column could publish the RDF document of its record (for example, `nomisma_rdf` in the coins and types tables). v7 had no way to say it, and those columns were published empty. The new parser `parser_global::rdf_document` names an RDF element of the same diffusion domain, and the column holds the document that element writes to its own file. The definition of the column must be changed in the ontology before it has a value. See [Publish the RDF of the record in a column](./diffusion/parsers.md#publish-the-rdf-of-the-record-in-a-column).
-
-    Wire contract: `WC-2026-12-28-rdf-document-column`.
-
-- **An RDF property can use only the linking records that match a filter kept in the publication services**
-
-    An RDF definition that chose the linking records with a filter of the publication services (for example, a coin is linked to its type only when the type belongs to an allowed catalogue) stopped the whole RDF element. It is now written as `service_filter` on the step, and the element publishes. The definition used by v6 is still refused, and the message names the keys to use instead. See [Choosing the linking records of a property](./diffusion/diffusion_data_flow.md#choosing-the-linking-records-of-a-property).
-
-    Wire contract: `WC-2026-12-28-rdf-relation-list-service-filter`.
-
 - **Client instances and tools now own what they register outside their DOM through a lifetime scope.**
 
     Before, a listener on `document` or `window`, an interval, a Worker or an observer started by a component or a tool lived on after the instance was destroyed unless the code removed it by hand. Now every instance has `self.scope` (ended on destroy) and `self.render_scope` (ended by the next render pass, a refresh that destroys its dependencies, and on destroy), from `core/common/js/lifecycle.js`: `listen`, `interval`, `timeout`, `worker`, `observer`, `subscribe`, `add`, `is_current`, plus `create_shared_resource` for a refcounted page singleton. Existing `self.events_tokens` code keeps working. The browser test suite now requires that opening, refreshing and destroying any component or tool leaves no listener, interval, Worker, observer or subscription behind. See [Lifetime scopes](./core/client/lifecycle.md#lifetime-scopes-lifecyclejs).
 
 #### Fixed
-
-- **RDF texts include every value of a component, not only the first**
-
-    When a component held several values (for example, a mint with two names), a text built with `text_format` used only the first one. All of them are now published, separated by ` | `, as in v6: `MIB, Turiazu | Turiasu, 109/01a`. A property with no `text_format` separated them by a comma; it now uses the same ` | `. Publish the records again to correct the documents already published.
-
-    Wire contract: `WC-2026-12-28-rdf-literal-joins-component-values`.
-
-- **RDF documents name the dataset by its own address**
-
-    A property of type `entity_publication_uri` (for example, `void:inDataset`) added the number of the record to the address of the dataset, so the address did not exist: `http://nomisma.org/id/mib98223` instead of `http://nomisma.org/id/mib`. It is now the base address alone, as in v6. Publish the records again to correct the documents already published.
-
-    Wire contract: `WC-2026-12-28-rdf-typed-resource-base-iri`.
 
 - **Suggestions still come from similar records when the daily limit of image requests is used up.**
 
@@ -7699,7 +7729,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 262 entries"
+??? note "Wire contract — 257 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -7958,11 +7988,6 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-26-site-builder-build-queue`
     - `WC-2026-12-27-login-says-maintenance`
     - `WC-2026-12-27-publication-api-v1-database-names`
-    - `WC-2026-12-28-empty-ddo-map-reported`
-    - `WC-2026-12-28-rdf-document-column`
-    - `WC-2026-12-28-rdf-literal-joins-component-values`
-    - `WC-2026-12-28-rdf-relation-list-service-filter`
-    - `WC-2026-12-28-rdf-typed-resource-base-iri`
 
 ## 7.0.0-beta.10 — 2026-12-08
 

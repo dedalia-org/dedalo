@@ -56,7 +56,7 @@ afterAll(async () => {
 });
 
 /** Above Bun's 5 s per-test default, which bunfig cannot raise: a bare `bun test` of this file must hold. */
-const LEG_TIMEOUT_MS = 20_000;
+const LEG_TIMEOUT_MS = 300_000;
 
 describe('A. canary — Bun idleTimeout spares a running statement and reaps an idle connection', () => {
 	test(

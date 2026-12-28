@@ -41,7 +41,7 @@ describe('install mailer probe', () => {
 		} finally {
 			relay.stop(true);
 		}
-	}, 20_000);
+	}, 300_000);
 
 	test('unreachable relay (loopback refused port) → {ok:false}, never throws', async () => {
 		// P2-23: the msg is the probe sentence (class + bounded summary, the password

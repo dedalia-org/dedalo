@@ -138,6 +138,8 @@ const SECTION = ACL_GRANTED_SECTION; // test3
 const GRANTED = ACL_GRANTED_COMPONENT; // test92
 /** test3's component_portal (configured targets of its own). */
 const PORTAL = 'test80';
+/** Where the RCZ-004 loops' OUTCOME is judged; their timing is assertLinearAsync's. */
+const FIXED_SIZES = [2, 3, 5, 10, 25, 50, 100, 250, 500, 1000, 2000];
 const listElement: RqoElement = { kind: 'section', tipo: SECTION, mode: 'list' };
 
 let root: Principal;
@@ -556,10 +558,15 @@ describe('RCZ-004 — one relation set_data and one children change list are lin
 				storedItems: stored,
 				principal: root,
 			});
-			// the outcome is the law's: every stored link accepted once, every repeat a duplicate
+			return outcomes;
+		};
+		// the outcome is the law's: every stored link accepted once, every repeat a duplicate
+		// (judged at fixed sizes: how often the timed runs repeat is the machine's speed)
+		for (const n of FIXED_SIZES) {
+			const outcomes = await judge(n);
 			expect(outcomes.filter((outcome) => outcome.status === 'accepted')).toHaveLength(n);
 			expect(outcomes.filter((outcome) => outcome.code === 'duplicate')).toHaveLength(n);
-		};
+		}
 		await assertLinearAsync('validateRelationInserts', judge, 1000);
 	});
 
@@ -696,25 +703,24 @@ describe('RCZ-004 — one relation set_data and one children change list are lin
 				Array.from({ length: n }, (_, i) => setData(ids(1 + 10 * i, 10))),
 		};
 		for (const [name, changesOf] of Object.entries(shapes)) {
-			await assertLinearAsync(
-				`main releases, ${name}`,
-				async (n) => {
-					const unit = await runLoop(changesOf(n), [], 'component_number');
-					expect(unit.appliedRemoves.length).toBeGreaterThanOrEqual(n);
-				},
-				250,
-				32_000,
-			);
+			const release = (n: number) => runLoop(changesOf(n), [], 'component_number');
+			for (const n of FIXED_SIZES) {
+				expect((await release(n)).appliedRemoves.length, `${name}, ${n}`).toBeGreaterThanOrEqual(n);
+			}
+			await assertLinearAsync(`main releases, ${name}`, release, 250, 32_000);
 		}
 	}, 60_000);
 
 	test('a remove over N items is O(N) and hands on the entries it dropped', async () => {
 		const run = async (n: number) => {
 			const items = frames(n);
-			const unit = await runLoop([{ action: 'remove', id: 1 }], [...items]);
+			return { items, unit: await runLoop([{ action: 'remove', id: 1 }], [...items]) };
+		};
+		for (const n of FIXED_SIZES) {
+			const { items, unit } = await run(n);
 			expect(unit.items.length).toBe(n - 1);
 			expect(unit.appliedRemoves).toEqual([{ targetId: 1, removedEntries: [items[0]] }]);
-		};
+		}
 		await assertLinearAsync('remove', run, 1000);
 	});
 

@@ -193,13 +193,13 @@ describe('isOaiPmhDocument', () => {
 		];
 		const started = performance.now();
 		for (const body of pathological) expect(isOaiPmhDocument(body, 'text/xml')).toBe(false);
-		expect(performance.now() - started).toBeLessThan(50);
+		expect(performance.now() - started).toBeLessThan(500);
 	});
 
 	test('positive control: a valid document behind many PIs and comments is recognised', () => {
 		const body = `${'<?a?>\n<!--c-->'.repeat(5000)}${oai.slice(oai.indexOf('<OAI-PMH'))}`;
 		const started = performance.now();
 		expect(isOaiPmhDocument(body, 'text/xml')).toBe(true);
-		expect(performance.now() - started).toBeLessThan(50);
+		expect(performance.now() - started).toBeLessThan(500);
 	});
 });

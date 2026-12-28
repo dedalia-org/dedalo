@@ -269,9 +269,16 @@ function pipelineSeams(overrides: Partial<CodeUpdateSeams> = {}): CodeUpdateSeam
 		smokeBoot: async () => {},
 		channel: 'tree_swap',
 		databaseBackupDir: SCRATCH_DB_BACKUP_DIR,
+		// PINNED beside the case's tree: the default is this MACHINE's backup folder, and a
+		// swap refuses two filesystems (GitHub's job has /tmp on one and the checkout on another)
+		...(overrides.targetRoot === undefined
+			? {}
+			: { backupRoot: join(dirname(overrides.targetRoot), 'code_backups') }),
 		// PINNED (U-04): the data-version gate reads matrix_updates by default —
 		// no verdict here may move with whatever version the ambient suite DB holds.
 		installedDataVersion: async () => [...DEDALO_DATA_VERSION],
+		// PINNED: the space check reads THIS machine's free disk by default
+		space: { available: () => Number.MAX_SAFE_INTEGER },
 		// U-41: the master's own manifest offers exactly the requested archive —
 		// these cases test the swap; the pin has its own (code_manifest_pin_native).
 		readCodeManifest: async (_master, _channel, requested) => [
@@ -2899,7 +2906,7 @@ describe('the identity walk at the swap door', () => {
 			expect(fetched).toBe(0);
 			// CONTROL: the matching name gets past the check (to the download)
 			const control = await ask({ version: next, url: `${origin}/${next}.zip` });
-			expect(control.message).not.toContain('is not the release the request names');
+			expect(control.message).toContain('Release checksum mismatch');
 			expect(fetched).toBe(1);
 		} finally {
 			server.stop(true);

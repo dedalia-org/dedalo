@@ -713,7 +713,7 @@ describe('postgres.ts is a facade over src/core/db/{pool,statement_policy,backen
 			.filter((file) => file.startsWith(`${DB_DIR}/`) && file.endsWith('.ts'));
 		const excluded = dbTree.filter((file) => !files.includes(file)).sort();
 		expect(excluded).toEqual([FACADE, ...SUB_MODULES].sort());
-	}, 120_000);
+	}, 600_000);
 
 	test('2. nothing but the six modules imports a sub-module (shrink-only list, empty)', () => {
 		const { files, reaches } = corpusCensus();

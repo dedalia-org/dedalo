@@ -701,4 +701,4 @@ test('every source file of the tree is linted, or measured under a budget, or na
 	} finally {
 		for (const path of configs.slice(1)) rmSync(dirname(path), { force: true, recursive: true });
 	}
-}, 60_000);
+}, 300_000);

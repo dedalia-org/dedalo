@@ -295,6 +295,10 @@ describe('the REAL process on UNIX_SOCKET (src/index.ts, review r4 #0): the wiri
 					}
 					await Bun.sleep(50);
 				}
+				// bind() and chmod() are two steps of the child: the path can be seen between them.
+				while ((lstatSync(path).mode & 0o777) !== 0o660 && Date.now() < deadline) {
+					await Bun.sleep(10);
+				}
 				expect(lstatSync(path).mode & 0o777).toBe(0o660);
 				expect(await tcpAnswers(port)).toBe(false);
 

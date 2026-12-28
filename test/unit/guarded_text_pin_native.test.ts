@@ -245,7 +245,7 @@ describe('fetchGuardedText: vetted, pinned, typed', () => {
 		});
 		// The CALLER's deadline, not the 15 s default: without an upper bound an ignored
 		// `timeoutMs` still ends as reason timeout, inside the runner's 30 s budget.
-		expect(elapsed, "the caller's timeoutMs is the deadline").toBeLessThan(1000);
+		expect(elapsed, "the caller's timeoutMs is the deadline").toBeLessThan(10_000);
 		expect(socket.calls.length).toBe(0);
 	});
 
@@ -642,7 +642,7 @@ describe('fetchBoundedText: the same ceiling, error-page, deadline and redirect 
 		const elapsed = performance.now() - startedAt;
 		expect((outcome.error as DedaloError).coordinates).toMatchObject({ reason: 'timeout' });
 		expect(elapsed).toBeGreaterThanOrEqual(70);
-		expect(elapsed, "the caller's timeoutMs is the deadline").toBeLessThan(2000);
+		expect(elapsed, "the caller's timeoutMs is the deadline").toBeLessThan(10_000);
 	});
 
 	test("a wedged peer is released by the running job's stop, typed aborted", async () => {

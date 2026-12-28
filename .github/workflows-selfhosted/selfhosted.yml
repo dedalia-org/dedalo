@@ -97,7 +97,7 @@ jobs:
         run: bash scripts/ci/env_guard.sh
       - name: Install
         run: bun install --frozen-lockfile
-      # --timeout=30000 is a LITERAL COPY of TEST_TIMEOUT_MS in scripts/lib/test_flags.ts,
+      # --timeout=300000 is a LITERAL COPY of TEST_TIMEOUT_MS in scripts/lib/test_flags.ts,
       # which is the source of truth; a workflow file cannot import it, and a `bun -e`
       # readback would add a bun subprocess to every CI tier for a copy that would still
       # exist. A tripwire gate keeps this literal in step with the constant. It is on the
@@ -105,7 +105,7 @@ jobs:
       # `[test] timeout`.
       - name: Full suite (unit + parity, frozen-fixture oracle)
         shell: bash
-        run: bun test --timeout=30000 test/unit test/parity 2>&1 | tee full-suite.log
+        run: bun test --timeout=300000 test/unit test/parity 2>&1 | tee full-suite.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:

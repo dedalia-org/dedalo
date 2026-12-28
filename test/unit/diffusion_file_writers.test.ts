@@ -548,6 +548,22 @@ describe('a job-scoped writer session holds O(batch) memory, never O(run)', () =
 		expect(isDedaloError(refusal) && refusal.code).toBe('internal.invariant');
 	});
 
+	/**
+	 * The heap once it stops shrinking: garbage of other files of this process leaves it over
+	 * several collections. What an OPEN session retains stays in every one of them.
+	 */
+	async function settledHeap(): Promise<number> {
+		let heap = Number.POSITIVE_INFINITY;
+		for (let shrinking = true; shrinking; ) {
+			await Bun.sleep(20);
+			Bun.gc(true);
+			const now = process.memoryUsage().heapUsed;
+			shrinking = now < heap - 16 * 1024;
+			heap = Math.min(heap, now);
+		}
+		return heap;
+	}
+
 	/** Heap growth (bytes) across `events` removal events, taken every batch as the runner does. */
 	async function heapGrowth(jobScoped: boolean, events: number): Promise<number> {
 		const sectionPlan = section('objects', 'fwt27', [field('name')]);
@@ -557,8 +573,7 @@ describe('a job-scoped writer session holds O(batch) memory, never O(run)', () =
 		);
 		await session.ensureSchema();
 		await session.writeRows(sectionPlan, [row(0, 'lg-eng', { name: 'started' })]);
-		Bun.gc(true);
-		const before = process.memoryUsage().heapUsed;
+		const before = await settledHeap();
 		const BATCH = 500;
 		for (let first = 1; first <= events; first += BATCH) {
 			const ids: number[] = [];
@@ -566,14 +581,16 @@ describe('a job-scoped writer session holds O(batch) memory, never O(run)', () =
 			await session.removeRecords(sectionPlan, ids);
 			session.takeArtifacts();
 		}
-		Bun.gc(true);
-		const growth = process.memoryUsage().heapUsed - before;
+		const growth = (await settledHeap()) - before;
 		await session.abort();
 		return growth;
 	}
 
 	test('300 000 events through a job-scoped csv session: the heap stays flat (a hand-driven one grows)', async () => {
 		const EVENTS = 300_000;
+		// A discarded run first: in a process other files already used, the first one costs about
+		// 2 MB ONCE, whatever its length (measured: 30 000 events 2.1 MB, then 1 200 000 events 0).
+		await heapGrowth(true, 30_000);
 		// Job-scoped FIRST: the control's retained history, freed later, must not
 		// be counted against it (a conservative GC frees it when it pleases).
 		const jobScoped = await heapGrowth(true, EVENTS);

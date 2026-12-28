@@ -77,6 +77,16 @@ function hostile(random: () => number, length: number): string {
 
 const NUMBER_CONTEXT = { alias: 't', column: 'number', tipo: 'test1', lang: 'all' } as never;
 
+/** The code a number q is refused with, or null when it builds. */
+function refusalCode(q: string): string | null {
+	try {
+		buildNumberFragment(q, null, NUMBER_CONTEXT);
+		return null;
+	} catch (error) {
+		return (error as { code: string }).code;
+	}
+}
+
 describe('typed q caps', () => {
 	const leafRqo = (q: unknown) => ({
 		action: 'read',
@@ -162,17 +172,10 @@ describe("number '!=': one operator, linear", () => {
 	});
 
 	test("the RCX-023 shape '!='×N+'5' (quadratic when each '!=' re-classified the rest) is refused in linear time", () => {
-		const refuse = (q: string) =>
-			expect(() => buildNumberFragment(q, null, NUMBER_CONTEXT)).toThrow(
-				expect.objectContaining({ code: 'search.invalid_sqo' }),
-			);
-		assertLinear(
-			"number '!=' chain",
-			(n) => `${'!='.repeat(n)}5`,
-			refuse,
-			2000,
-			SCALAR_BOUNDS.searchQ * 64,
-		);
+		const make = (n: number) => `${'!='.repeat(n)}5`;
+		// the answer is judged at fixed sizes: how often the timed runs repeat is the machine's speed
+		for (const n of [2, 2000, 8000]) expect(refusalCode(make(n))).toBe('search.invalid_sqo');
+		assertLinear("number '!=' chain", make, refusalCode, 2000, SCALAR_BOUNDS.searchQ * 64);
 	});
 
 	test("the classify + build cost of a '!=' leaf scales linearly in q (timed inside the numeric domain)", () => {
@@ -186,13 +189,14 @@ describe("number '!=': one operator, linear", () => {
 			NUMERIC_INTEGER_DIGITS, // the 4N run stays inside it
 		);
 		// the refusal: BOTH runs past the domain, the input itself ×4 (startN past it)
+		const past = (n: number) => `!=${'9'.repeat(n)}`;
+		for (const n of [1, 1000, 100_000]) {
+			expect(refusalCode(past(NUMERIC_INTEGER_DIGITS + n))).toBe('search.invalid_sqo');
+		}
 		assertLinear(
 			"number '!=' refusal past the domain",
-			(n) => `!=${'9'.repeat(n)}`,
-			(q) =>
-				expect(() => buildNumberFragment(q, null, NUMBER_CONTEXT)).toThrow(
-					expect.objectContaining({ code: 'search.invalid_sqo' }),
-				),
+			past,
+			refusalCode,
 			NUMERIC_INTEGER_DIGITS + 1,
 			SCALAR_BOUNDS.searchQ * 64,
 		);

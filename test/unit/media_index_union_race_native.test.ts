@@ -105,6 +105,9 @@ describe('media_index: the pub/ union recompute is serialized across processes',
 		// … so no pub/ marker may survive (each one is an unpublished record served).
 		const orphans = await fs.readdir(join(base, 'pub'));
 		expect(orphans.length).toBe(0);
+		for (let id = FIRST_ID; id < FIRST_ID + KEYS; id++) {
+			expect(orphans, `record ${id} is still served`).not.toContain(`test3_${id}`);
+		}
 	}, 120_000);
 });
 
@@ -168,7 +171,8 @@ describe('RCZ-182: the union lock is held per WINDOW of keys, never for a whole 
 				const probe = holdFileLock(lockFile);
 				if (probe === null) break;
 				probe.release();
-				expect(tries).toBeLessThan(20_000);
+				// a throw, not an expect: how often it polls is the machine's speed
+				if (tries >= 20_000) throw new Error('the big batch never took the union lock');
 				await Bun.sleep(1);
 			}
 			let singleDoneAt = 0;
