@@ -796,6 +796,24 @@ function runnableShippedNginx(file: string, socket: string, ports: Ports, root: 
 }
 
 /**
+ * Is a shipped anchor still in `text`? One that ends in a port matches that whole port
+ * only: the drill's own free port may BEGIN with it (`*:443` in `*:44321`).
+ */
+function stillNames(text: string, anchor: string): boolean {
+	return text
+		.split(anchor)
+		.slice(1)
+		.some((rest) => !(/\d$/.test(anchor) && /^\d/.test(rest)));
+}
+
+test('a leftover anchor is a whole port, never the start of the drill’s own', () => {
+	expect(stillNames('<VirtualHost *:44321>', '*:443')).toBe(false);
+	expect(stillNames('ProxyPass http://127.0.0.1:64812/', ':648')).toBe(false);
+	expect(stillNames('<VirtualHost *:44321>\n<VirtualHost *:443>', '*:443')).toBe(true);
+	expect(stillNames('DocumentRoot /var/www/empty2', '/var/www/empty')).toBe(true);
+});
+
+/**
  * deploy/apache.conf made runnable: the TLS vhost alone (the :80 redirect needs a
  * second Listen and proves nothing here) on `port`, our certificate (the
  * letsencrypt options include is the host's), our socket and scratch trees. The
@@ -847,7 +865,7 @@ function runnableShippedApache(
 		'example',
 		':648',
 	])
-		expect(directives.includes(gone), `deploy/apache.conf still names ${gone}`).toBe(false);
+		expect(stillNames(directives, gone), `deploy/apache.conf still names ${gone}`).toBe(false);
 	return out;
 }
 
@@ -890,7 +908,9 @@ function runnableShippedApacheBackend(
 		'example',
 		':648',
 	])
-		expect(directives.includes(gone), `deploy/apache-backend.conf still names ${gone}`).toBe(false);
+		expect(stillNames(directives, gone), `deploy/apache-backend.conf still names ${gone}`).toBe(
+			false,
+		);
 	expect(directives).toContain(`LoadModule proxy_module ${backend.moduleDir}/mod_proxy.so`);
 	return out;
 }

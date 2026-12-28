@@ -35,7 +35,6 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { dispatchRqo } from '../../src/core/api/dispatch.ts';
-import { dbTimestamp } from '../../src/core/db/db_timestamp.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { CATEGORY_STATUS, type ErrorCode, specOf } from '../../src/core/errors/registry.ts';
 import { getLabels } from '../../src/core/labels/catalog.ts';
@@ -266,15 +265,16 @@ beforeAll(async () => {
 			statsId,
 		],
 	);
-	// today's live activity row — TODAY computed at run time and the timestamp
-	// in DEDALO_TIMEZONE wall-clock (dbTimestamp, never now(): the S1-03 lesson).
+	// today's live activity row. Its timestamp is the column's own DEFAULT, as in
+	// production (activity_clock.ts): a DEDALO_TIMEZONE stamp is TOMORROW on a UTC
+	// database for the hours the two zones disagree about the day, and "today" drops it.
 	const today = new Date();
 	// The id comes from the table's own sequence (RETURNING), never a picked
 	// constant: there is NO reserved section_id band (AGENTS.md) — a literal id
 	// could collide with, and its sweep delete, a genuine row.
 	const inserted = (await sql.unsafe(
-		`INSERT INTO matrix_activity (section_tipo, timestamp, relation, string, date)
-		 VALUES ('dd542', $4, $1::text::jsonb, $2::text::jsonb, $3::text::jsonb)
+		`INSERT INTO matrix_activity (section_tipo, relation, string, date)
+		 VALUES ('dd542', $1::text::jsonb, $2::text::jsonb, $3::text::jsonb)
 		 RETURNING section_id`,
 		[
 			JSON.stringify({
@@ -296,7 +296,6 @@ beforeAll(async () => {
 					},
 				],
 			}),
-			dbTimestamp(),
 		],
 	)) as { section_id: number }[];
 	const activityId = Number(inserted[0]?.section_id);
