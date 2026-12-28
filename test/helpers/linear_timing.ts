@@ -20,9 +20,12 @@
  *    it passes when its 4N run is under FLOOR_MS as well;
  *  - the N and 4N runs are INTERLEAVED (N, 4N, N, 4N, …): a burst of contention
  *    or a GC pause lands on both sizes, not on the 4N block alone;
- *  - a ratio over the ceiling is re-measured ONCE (a fresh interleaved pair at
- *    the same N) and is red only when both measurements breach — a real
- *    quadratic breaches every time, a one-off stall does not (489c464d57 #8).
+ *  - a ratio over the ceiling is re-measured at the same N, then at 2N and 4N
+ *    (inside `maxN`), and is red only when EVERY measurement breaches. A one-off
+ *    stall hits one pair (489c464d57 #8). A STEP — the 4N data no longer fits
+ *    the processor's cache, the N data does — hits every pair at that N and no
+ *    pair past it: a linear Map walk read ×8.8 twice on a GitHub runner
+ *    (2026-12-28). A quadratic breaches at every size.
  */
 
 /** 4N / N time ratio above which the scan is not linear (quadratic ≈ 16). */
@@ -107,25 +110,29 @@ function breachesLinear(measure: ScalingMeasure): boolean {
 	return !(measure.ratio < LINEAR_RATIO_CEILING);
 }
 
+/** The sizes a breach at `n` is measured again at: the same one, then 2n and 4n inside `maxN`. */
+function remeasureSizes(n: number, maxN: number): number[] {
+	return [n, n * 2, n * 4].filter((size) => size === n || size * 4 <= maxN);
+}
+
+/** Past this 4N run a breach at a larger size is settled: the next size would only cost more. */
+const SETTLED_MS = 2000;
+
+/** Is a breach still open to another size? Always after the first; then until it is settled. */
+function worthAnother(measure: ScalingMeasure, first: ScalingMeasure): boolean {
+	return measure.n === first.n || measure.largeMs < SETTLED_MS;
+}
+
 /**
- * Throw unless `run` scales at most linearly on `make(N)` → `make(4N)`.
- * Returns the measure (a gate may log it).
+ * May `again` replace the breach? Not when a LARGER input ran cheaper than the first one:
+ * the code under test refused or cut it, so its ratio says nothing about the size that breached.
  */
-export function assertLinear<T>(
-	label: string,
-	make: (n: number) => T,
-	run: (input: T) => unknown,
-	startN: number,
-	maxN?: number,
-): ScalingMeasure {
-	const first = measureScaling(make, run, startN, maxN);
-	// One re-measure at the same N before any red: a stall hits one pair, a quadratic every pair.
-	const measure = breachesLinear(first) ? measureAt(make, run, first.n) : first;
-	// The N cap stopped growth with the small run still under the timer's noise floor:
-	// its ratio is not a measurement. The verdict is then ABSOLUTE — the 4N run must be
-	// too cheap to be a CPU hazard (under FLOOR_MS) — and says so; it never reads a
-	// ratio between sub-MIN_SMALL_MS readings. (A small run under MIN_SMALL_MS with a 4N
-	// run over FLOOR_MS is ×8+ by construction: that is non-linear, and red.)
+function outranks(again: ScalingMeasure, first: ScalingMeasure): boolean {
+	return again.n === first.n || (again.smallMs >= first.smallMs && again.largeMs >= first.largeMs);
+}
+
+/** The verdict on the last measure: returned when linear, thrown when not. */
+function judged(label: string, measure: ScalingMeasure): ScalingMeasure {
 	if (measure.smallMs < MIN_SMALL_MS) {
 		if (measure.largeMs < FLOOR_MS) return { ...measure, tooCheapToTime: true };
 		throw new Error(
@@ -139,12 +146,38 @@ export function assertLinear<T>(
 }
 
 /**
+ * Throw unless `run` scales at most linearly on `make(N)` → `make(4N)`.
+ * Returns the measure (a gate may log it).
+ */
+export function assertLinear<T>(
+	label: string,
+	make: (n: number) => T,
+	run: (input: T) => unknown,
+	startN: number,
+	maxN = DEFAULT_MAX_N,
+): ScalingMeasure {
+	const first = measureScaling(make, run, startN, maxN);
+	let measure = first;
+	for (const n of remeasureSizes(first.n, maxN)) {
+		if (!breachesLinear(measure) || !worthAnother(measure, first)) break;
+		const again = measureAt(make, run, n);
+		if (outranks(again, first)) measure = again;
+	}
+	// The N cap stopped growth with the small run still under the timer's noise floor:
+	// its ratio is not a measurement. The verdict is then ABSOLUTE — the 4N run must be
+	// too cheap to be a CPU hazard (under FLOOR_MS) — and says so; it never reads a
+	// ratio between sub-MIN_SMALL_MS readings. (A small run under MIN_SMALL_MS with a 4N
+	// run over FLOOR_MS is ×8+ by construction: that is non-linear, and red.)
+	return judged(label, measure);
+}
+
+/**
  * THE ASYNC TWIN of assertLinear — the same discipline for a call that awaits
  * (a request build, a DB-backed judge): `run(n)` is timed whole at N and 4N
  * (the caller builds its input inside, so its cost must be part of what scales),
  * N grown from `startN` (doubled) until the small run reaches MIN_SMALL_MS or
  * `maxN / 4`, one warm-up run first, the pairs INTERLEAVED, the minimum of
- * REPEATS kept, ONE re-measure before any red, and the absolute floor verdict
+ * REPEATS kept, the same re-measures before any red, and the absolute floor verdict
  * when the small run stays under MIN_SMALL_MS at the cap.
  */
 export async function assertLinearAsync(
@@ -158,17 +191,13 @@ export async function assertLinearAsync(
 	while (first.smallMs < MIN_SMALL_MS && first.n * 8 <= maxN) {
 		first = await measureAtAsync(run, first.n * 2);
 	}
-	const measure = breachesLinear(first) ? await measureAtAsync(run, first.n) : first;
-	if (measure.smallMs < MIN_SMALL_MS) {
-		if (measure.largeMs < FLOOR_MS) return { ...measure, tooCheapToTime: true };
-		throw new Error(
-			`NOT LINEAR — ${describeScaling(label, measure)} (small run under ${MIN_SMALL_MS} ms at the N cap)`,
-		);
+	let measure = first;
+	for (const n of remeasureSizes(first.n, maxN)) {
+		if (!breachesLinear(measure) || !worthAnother(measure, first)) break;
+		const again = await measureAtAsync(run, n);
+		if (outranks(again, first)) measure = again;
 	}
-	if (!(measure.ratio < LINEAR_RATIO_CEILING)) {
-		throw new Error(`NOT LINEAR — ${describeScaling(label, measure)}`);
-	}
-	return measure;
+	return judged(label, measure);
 }
 
 /** The interleaved N / 4N measure of an async run at a fixed N. */
