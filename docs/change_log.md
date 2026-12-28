@@ -7265,6 +7265,12 @@ Merged since the last release; these ship with the next one.
 
 #### Changed
 
+- **The publication report names the columns that have nothing to read**
+
+    A column whose `ddo_map` is empty (`[]`) was published empty for every record and nothing said it. The validation of the element and the publication report now name the column and what to change in the ontology. The element is published as before.
+
+    Wire contract: `WC-2026-12-28-empty-ddo-map-reported`.
+
 - **An API call to delete records that puts the delete mode in the wrong place is now refused.**
 
     `delete_mode` belongs in `source`. Sent in `options`, it was ignored: a script asking to remove the records (`delete_record`) emptied them, kept them in the list and was told all went well. Such a call is now refused with `request.invalid_options`, and nothing is deleted. The Dédalo client always sent it in the right place.
@@ -7681,7 +7687,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 259 entries"
+??? note "Wire contract — 260 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -7940,6 +7946,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-26-site-builder-build-queue`
     - `WC-2026-12-27-login-says-maintenance`
     - `WC-2026-12-27-publication-api-v1-database-names`
+    - `WC-2026-12-28-empty-ddo-map-reported`
     - `WC-2026-12-28-rdf-document-column`
     - `WC-2026-12-28-rdf-relation-list-service-filter`
 

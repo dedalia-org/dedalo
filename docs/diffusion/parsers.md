@@ -525,6 +525,7 @@ The `parents` typology truncation `parent_end_by_typology_term_id` **is** suppor
 
 !!! note "Before you publish"
     - **Run `validate` first.** It surfaces every unknown `fn` (naming the field), every broken `ddo_map` tipo, and every identifier violation in one report — a plan only compiles clean or fails loud.
+    - **A column needs a source.** A column with an empty `ddo_map` (`[]`) publishes nothing: `validate` and the publication report name it. Add the steps it reads, or remove the `ddo_map` to read the component the node is related to. A `parser_global` step, `default_value` or `empty_value` needs no `ddo_map`.
     - **Empty-cell policies are not parsers.** `empty_to_string` and `default_value` in `properties->process` are field policies applied **after** language projection; `empty_value` injects a placeholder before the parser chain runs. Don't reach for a parser to fill blanks.
     - **`output_format` decides the cell type**, not the parser: `json` keeps arrays/objects as JSON, `int` coerces to an integer, default is string joining. Relation-family fields default to `json`.
     - **Rewriter names are fine to keep using** — `parents`, `get_locator`, `merge_columns`, `publication_unix_timestamp` and the chain filters behave as documented; `validate` listing them as `rewriter:…` notices is expected, not a problem. Only `truncate_by_model` / typology `value` extraction fail (loudly, per field) until ported.

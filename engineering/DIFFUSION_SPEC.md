@@ -124,7 +124,9 @@ principle:
    reason is `unreachable_ddo`: a ddo whose `parent` chain never reaches the
    record (it always resolves to nothing). The fourth is
    `rdf_element_not_in_domain`: an `rdf_document` column naming an RDF element
-   the domain does not hold. dd60
+   the domain does not hold. The fifth is `empty_ddo_map`: a published column
+   with an explicit `ddo_map: []` and no other source
+   (WC-2026-12-28-empty-ddo-map-reported). dd60
    (`diffusion_section_stats`, a v6 renderer with no v7 format) is the one
    shipped element that stays untyped and fails loudly. Gates:
    `diffusion_seed_compiles_native` (every shipped element of every domain

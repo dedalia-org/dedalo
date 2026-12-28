@@ -1080,6 +1080,37 @@ async function compileNodeChain(
 	return { ddoMap, sourceChain };
 }
 
+/** The column says what it publishes with no ddo: a `parser_global` step, `default_value`, `empty_value`. */
+function publishesWithoutDdos(properties: Record<string, unknown> | null): boolean {
+	const { default_value, empty_value } = (properties?.process ?? {}) as Record<string, unknown>;
+	if (default_value !== undefined || empty_value !== undefined) return true;
+	const steps = parserStepsOf(properties) ?? [];
+	return steps.some((step) => String(step?.fn).startsWith('parser_global::'));
+}
+
+/**
+ * A column whose `ddo_map` is explicitly EMPTY reads nothing: published NULL for every record, in
+ * silence (the v6 → v7 migration left such maps where it could not translate a directive). An
+ * ABSENT map is read from the node's relations and is not one of these.
+ */
+function reportEmptyDdoMap(node: ChainNode, diagnostics: CompileDiagnostics): void {
+	const { nodeTipo, properties, label } = node;
+	const { ddo_map } = (properties?.process ?? {}) as Record<string, unknown>;
+	if (!Array.isArray(ddo_map) || ddo_map.length > 0) return;
+	if (properties?.exclude_column || publishesWithoutDdos(properties)) return;
+	diagnostics.degradations.push({
+		fieldId: nodeTipo,
+		columnName: label,
+		reason: 'empty_ddo_map',
+		ddoTipo: '',
+		disabledDdoTipos: [],
+		message:
+			`field '${nodeTipo}' (${label}): its ddo_map is empty, so the column publishes EMPTY for ` +
+			'every record. Add the ddos it reads, or a parser that needs none, or remove the ddo_map ' +
+			'to read the component the node is related to, in the ontology.',
+	});
+}
+
 /** What a column's value comes from: its ddo_map and parsers, or an RDF element's document. */
 async function compileFieldSource(
 	tree: VirtualDiffusionTree,
@@ -1096,6 +1127,7 @@ async function compileFieldSource(
 	if (rdf === null) {
 		const { ddoMap, sourceChain } = await compileNodeChain(tree, node, resolveModel, diagnostics);
 		const transform = compileTransform(properties, classify, nodeTipo, label, diagnostics);
+		reportEmptyDdoMap(node, diagnostics);
 		return { ddoMap, source: { sourceChain, transform } };
 	}
 	const source = { sourceChain: [], transform: [] };

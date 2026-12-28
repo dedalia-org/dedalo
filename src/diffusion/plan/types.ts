@@ -525,12 +525,15 @@ export interface PlanDegradation {
 	 *
 	 * `rdf_element_not_in_domain`: a `parser_global::rdf_document` column names an RDF element the
 	 * diffusion domain does not hold, so the column publishes empty.
+	 *
+	 * `empty_ddo_map`: a published column declares `ddo_map: []` and no other source.
 	 */
 	reason:
 		| 'dangling_ddo_tipo'
 		| 'retired_parser_spelling'
 		| 'unreachable_ddo'
-		| 'rdf_element_not_in_domain';
+		| 'rdf_element_not_in_domain'
+		| 'empty_ddo_map';
 	/** The offending ddo tipo (empty for a degradation that is not about a ddo). */
 	ddoTipo: string;
 	/**
