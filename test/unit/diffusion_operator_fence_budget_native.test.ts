@@ -137,7 +137,7 @@ describe('the phantom-lang sweep never hangs on a held database', () => {
 		expect(result.errors[0]).toContain(sqlTargetLockKey(DB_A));
 		expect(statements, 'the sweep touched a database a writer holds').toEqual([]);
 		expect(result.swept).toEqual([]);
-	}, 30_000);
+	}, 300_000);
 
 	test('free (positive control): the sweep takes the database and runs its discovery', async () => {
 		const { dependencies, statements } = recordingDependencies([DB_A]);
@@ -163,7 +163,7 @@ describe('the phantom-lang sweep never hangs on a held database', () => {
 		expect(elapsed, 'each held database got a fresh budget').toBeLessThan(budget + 1_500);
 		expect(result.errors.map((line) => line.split(':')[0])).toEqual([DB_A, DB_B]);
 		expect(statements).toEqual([]);
-	}, 30_000);
+	}, 300_000);
 });
 
 describe('the ghost unpublish never hangs on a held target', () => {
@@ -210,7 +210,7 @@ describe('the ghost unpublish never hangs on a held target', () => {
 			`${fileTargetLockKey(FILE_FORMAT, FILE_SERVICE)}: publication target busy`,
 		);
 		expect(outcome.failed[0]).toContain('1 ghost(s) left');
-	}, 30_000);
+	}, 300_000);
 
 	test('free (positive control): the ghost is unlinked', async () => {
 		const { ghost, path } = fileGhost(2);

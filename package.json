@@ -43,7 +43,7 @@
 		"dedalo:pair-publication-host": "bun run scripts/publication_host_pair.ts",
 		"tls:renew": "bun run scripts/dev_tls.ts renew",
 		"tls:untrust": "bun run scripts/dev_tls.ts untrust",
-		"test": "bun test --timeout=30000",
+		"test": "bun test --timeout=300000",
 		"lint:browser": "bun run scripts/lint_browser_budget.ts",
 		"ci:local": "bun run scripts/ci_local.ts",
 		"ci:image:pin": "bun run scripts/ci_image_pin.ts",

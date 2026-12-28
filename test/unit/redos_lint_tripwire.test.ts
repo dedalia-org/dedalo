@@ -578,7 +578,7 @@ describe('ReDoS lint — the server tree', () => {
 				mismatches.push(`STALE exemption: ${file} ${site} is no longer an unproven site`);
 		}
 		expect(mismatches).toEqual([]);
-	}, 900_000);
+	}, 1200_000);
 
 	test('every exemption names a reason and a registered timing proof', () => {
 		const proofFiles = redosProofTexts(REPO);

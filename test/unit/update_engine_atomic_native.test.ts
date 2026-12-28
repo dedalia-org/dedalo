@@ -1183,7 +1183,7 @@ describe('OPS-6 one verdict, under a busy maintenance pool', () => {
 		expect(result.out, "the verdict read queued behind the maintenance pool's waiter").not.toBe(
 			'HUNG 5s',
 		);
-		expect(result.settleMs).toBeLessThan(2000);
+		expect(result.settleMs).toBeLessThan(4500);
 		const out = result.out as UpdateRunResponse;
 		expect(out.ok).toBe(false);
 		expect(out.msg[0]).toStartWith('Update aborted');

@@ -27,8 +27,8 @@ for image in $images; do docker pull "$image"; done
 
 report="$(mktemp "${TMPDIR:-/tmp}/dedalo_docker_stack_XXXXXX")"
 trap 'rm -f "$report"; drop_ci_run_tmp' EXIT
-# --timeout=30000 is a LITERAL COPY of TEST_TIMEOUT_MS in scripts/lib/test_flags.ts.
-bun test --timeout=30000 "${TESTS[@]}" --reporter=junit --reporter-outfile="$report"
+# --timeout=300000 is a LITERAL COPY of TEST_TIMEOUT_MS in scripts/lib/test_flags.ts.
+bun test --timeout=300000 "${TESTS[@]}" --reporter=junit --reporter-outfile="$report"
 
 # <testsuites name="bun test" tests="N" … skipped="N" …>: the totals of the run.
 totals="$(grep -m1 '<testsuites ' "$report" || true)"

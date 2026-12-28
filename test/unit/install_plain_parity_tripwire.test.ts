@@ -835,7 +835,7 @@ describe('campaign 3: the session’s words and files (C3-36, C3-48, C3-53, C3-6
 		for (const route of ['production', 'docker', 'trial'] as const) {
 			expect(entryCommand(route, '--resume')).toBe(hostCommand({ route }, '--resume'));
 		}
-	}, 60_000);
+	}, 300_000);
 
 	test('C3-48: "Install now" says what the image source does — never "pulls" for a local build', async () => {
 		for (const [source, words] of [

@@ -483,7 +483,7 @@ describe('parseStages — fixture outputs of the tier protocol', () => {
 			'test/unit/b_tripwire.test.ts › broke two',
 		]);
 		expect(red?.notes).toEqual(['RED in static tripwires (exit 1)']);
-		expect(red?.fix_hint).toContain('bun test --timeout=30000');
+		expect(red?.fix_hint).toContain('bun test --timeout=300000');
 		expect(stages[0]?.fix_hint).toBeNull();
 	});
 

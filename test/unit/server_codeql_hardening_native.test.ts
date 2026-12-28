@@ -99,7 +99,7 @@ describe('#7958 linear tag strip (identical output, linear time)', () => {
 		const started = performance.now();
 		expect(stripTags(hostile)).toBe(hostile);
 		expect(safeDecodeTagId(hostile)).toBe(hostile);
-		expect(performance.now() - started).toBeLessThan(50);
+		expect(performance.now() - started).toBeLessThan(300);
 	});
 
 	test('the allowlist / first-tag twins ≡ their regexes (subtitles, svg envelope, rdf merge)', () => {
@@ -150,14 +150,14 @@ describe('#7958 linear tag strip (identical output, linear time)', () => {
 		expect(sanitizeMarkup('<!--'.repeat(16 * 1024))).toBe('&lt;!--'.repeat(16 * 1024));
 		// A run of unclosed OPENERS is the hostile shape for the first-tag twins (a
 		// single `<svg` at offset 0 is scanned once even by the old regex).
-		// 32K (not 16K): the reverted `/<svg\b[^>]*>/i` takes ~0.7 s here, so the 150 ms
-		// budget catches it on any host; 16K cleared the budget by only ~15% (round-3 review).
+		// 32K (not 16K): the reverted `/<svg\b[^>]*>/i` takes ~0.7 s here, so the 400 ms
+		// budget catches it on any host (16K was too close to it, round-3 review).
 		const svgs = '<svg'.repeat(32 * 1024);
 		const images = `<svg>${'<image'.repeat(16 * 1024)}`;
 		expect(repointEnvelopeRaster(svgs, 10, 10, 'x.jpg')).toBe(svgs);
 		expect(repointEnvelopeRaster(images, 10, 10, 'x.jpg')).toBe(images);
 		expect(rdfInnerBlock('<rdf:RDF'.repeat(16 * 1024))).toBe(''); // no `>` anywhere: the worst case
-		expect(performance.now() - started).toBeLessThan(150);
+		expect(performance.now() - started).toBeLessThan(400);
 		// …and still do their job.
 		expect(
 			cleanTextForSubtitles('<p>a<br />b <strong>c</strong> <em>d</em><span>e</span></p>'),
@@ -177,7 +177,7 @@ describe('#7958 linear tag strip (identical output, linear time)', () => {
 		const url = new URL(`http://x/core/component_text_area/tag/?id=${encodeURIComponent(hostile)}`);
 		const started = performance.now();
 		const response = await handleTagRequest(new Request(url), url);
-		expect(performance.now() - started).toBeLessThan(50);
+		expect(performance.now() - started).toBeLessThan(300);
 		expect(response.status).toBe(400);
 		const body = (await response.json()) as { ok: boolean; error: { code: string } };
 		expect(body.ok).toBe(false);

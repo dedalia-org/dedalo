@@ -39,7 +39,7 @@ const ROOT = resolve(import.meta.dir, '../..');
 const CI_DIR = join(ROOT, 'scripts/ci');
 
 /** The literal copy of TEST_TIMEOUT_MS every tier must pass on the command line. */
-const REQUIRED_TIMEOUT_FLAG = '--timeout=30000';
+const REQUIRED_TIMEOUT_FLAG = '--timeout=300000';
 
 interface Tier {
 	file: string;

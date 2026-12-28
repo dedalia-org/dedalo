@@ -242,7 +242,7 @@ if (!MEASURABLE.ok && !LINUX) {
 				drift.improvements,
 				'fewer findings than recorded — bank them: bun run scripts/shellcheck_baseline.ts',
 			).toEqual([]);
-		}, 120_000);
+		}, 300_000);
 	});
 }
 

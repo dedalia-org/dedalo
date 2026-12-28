@@ -370,7 +370,7 @@ describe('the shard sweep owns the suite MariaDB surface', () => {
 			'a failed marked lane is never called "not a shard clone"',
 		).not.toContain('not a shard clone');
 		expect(entryFailure.output, 'the trailer names the failure').toContain('could not be swept');
-	}, 60_000);
+	}, 300_000);
 
 	test('a one-bin or --shard=M/N run REFUSES while a live run holds the template: nothing unsealed or swept (RDA-210)', async () => {
 		const liveClone = suiteMariadbPaths(`${HELD_PROBE}__shard1`);
@@ -401,7 +401,7 @@ describe('the shard sweep owns the suite MariaDB surface', () => {
 			release();
 			if (runToken !== undefined) process.env.DEDALO_SUITE_RUN_LOCK = runToken;
 		}
-	}, 60_000);
+	}, 300_000);
 
 	test('the entry-sweep trailer states what the blockers MEAN: "not a shard clone" only for a refusal, a failure named as one, and "nothing removed" only when nothing was', () => {
 		const clean: SweepReport = {

@@ -971,7 +971,7 @@ function fixHint(stage: Stage): string {
 	if (name.includes('publication-host'))
 		return 'bun run test:media:pubhost [--only apache|nginx] (needs Apache 2.4 + apxs, nginx with the mp4 module)';
 	if (name.includes('tripwire')) {
-		const run = `bun test --timeout=30000 <the failing file>${firstFailure}`;
+		const run = `bun test --timeout=300000 <the failing file>${firstFailure}`;
 		return ratchet
 			? `${bank} — if the tripwire says a budget/baseline FELL; otherwise ${run}`
 			: run;

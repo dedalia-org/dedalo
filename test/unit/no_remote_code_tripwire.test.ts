@@ -163,7 +163,7 @@ function scanFiles(): string[] {
 }
 
 /** Bundles are big; the walk + scan is ~7 s. Each test that runs it says so. */
-const SCAN_TIMEOUT_MS = 60_000;
+const SCAN_TIMEOUT_MS = 300_000;
 
 /** The leg-2 site scan over the whole tree, computed once per run (three tests read it). */
 let sitesMemo: LoaderSite[] | null = null;

@@ -3,7 +3,7 @@
  * (DEC-12, 2026-08-25).
  *
  * WHAT THIS GUARDS. `scripts/lib/test_flags.ts` exports TEST_TIMEOUT_MS = 30000
- * and TEST_TIMEOUT_FLAG = "--timeout=30000". Every TypeScript site that spawns
+ * and TEST_TIMEOUT_FLAG = "--timeout=300000". Every TypeScript site that spawns
  * `bun test` imports the constant, but package.json (JSON has no imports), the
  * CI shell tiers (`scripts/ci/hermetic.sh`, `scripts/ci/db_tier.sh`) and the
  * self-hosted workflow YAMLs carry the LITERAL — a hand copy. A hand-copied

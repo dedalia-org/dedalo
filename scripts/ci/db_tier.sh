@@ -219,7 +219,7 @@ DB_TIER_TRIPWIRES=(
 # in both scripts. (tier_status itself is declared above, before the MariaDB start.)
 
 echo "== db_tier: DB-backed tripwires (${#DB_TIER_TRIPWIRES[@]})"
-# --timeout=30000 is a LITERAL COPY of TEST_TIMEOUT_MS in scripts/lib/test_flags.ts, which is
+# --timeout=300000 is a LITERAL COPY of TEST_TIMEOUT_MS in scripts/lib/test_flags.ts, which is
 # the source of truth; a shell script cannot import it, and a `bun -e` readback would add a
 # bun subprocess to every CI tier for a copy that would still exist. A tripwire gate keeps
 # this literal in step with the constant. It is on the command line and not in bunfig.toml
@@ -229,7 +229,7 @@ tw_rc=0
 # Sorted `./` paths, never the bare array: a bare name is a bun FILTER run in readdir
 # order (per host). scripts/ci/test_order.sh; gate: tier_file_order_tripwire.
 order_test_paths "${DB_TIER_TRIPWIRES[@]}" || tw_rc=$?
-bun test --timeout=30000 "${TEST_ORDER_PATHS[@]}" || tw_rc=$?
+bun test --timeout=300000 "${TEST_ORDER_PATHS[@]}" || tw_rc=$?
 [ "$tw_rc" -eq 0 ] || { echo "== db_tier: RED in DB-backed tripwires (exit $tw_rc)"; tier_status=1; }
 
 # ── THE UNIT TIER — the 685 files that used to execute NOWHERE ───────────────

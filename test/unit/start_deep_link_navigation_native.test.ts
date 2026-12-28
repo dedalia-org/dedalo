@@ -271,7 +271,7 @@ describe.if(DB_READY)('start: a section record deep link reopens inside its navi
 		// every grant after the pin probe is carved from ONE budget, never a fresh one
 		expect(granted.slice(1).reduce((sum, ms) => sum + ms, 0)).toBeLessThanOrEqual(BUDGET_MS);
 		// a regression measured 6 s (two fresh 3 s grants); the margin absorbs a loaded runner
-		expect(elapsed).toBeLessThan(BUDGET_MS + 2000);
+		expect(elapsed).toBeLessThan(BUDGET_MS + 4000);
 	});
 
 	test('RCY-388 control: an unspent budget still reaches the whole-section fallback', async () => {

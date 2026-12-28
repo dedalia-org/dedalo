@@ -754,7 +754,7 @@ for (const openssl of OPENSSLS) {
 			expect(taken.out).toContain('is being served');
 			expect(existsSync(pending)).toBe(false);
 			rmSync(join(STUBS, 'active'));
-		}, 120_000);
+		}, 300_000);
 
 		test('D. docker route: a failed nginx reload is exit 3 too (a cron renewal must not read as success)', () => {
 			const pending = join(dir, '.dedalo-reload-pending');

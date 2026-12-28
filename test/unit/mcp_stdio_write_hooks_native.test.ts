@@ -1921,7 +1921,7 @@ describe('write-side slots, derived from their shape (RCY-239 census)', () => {
 			expect({ entry, registers }).toEqual({ entry, registers: false });
 			expect(moduleReaches(planted, entry, ...RECORD_EVENT), entry).toBe(true);
 		}
-	}, 60_000);
+	}, 300_000);
 
 	test('POSITIVE CONTROL: every shape of a new boot slot is unclassified; data state and a load-time call in both closures are not', () => {
 		const planted = new Map(sources);
@@ -2161,7 +2161,7 @@ describe('write-side slots, derived from their shape (RCY-239 census)', () => {
 		expect(
 			kindOf(planted, fresh.find((slot) => slot.key === door('registerAfterComment')) as Slot),
 		).toBe('import_time');
-	}, 60_000);
+	}, 300_000);
 
 	// THE ONE LIST: a registration dropped from write_process_boot.ts leaves
 	// startServer unreached — so startServer holds no twin of its own (an inline

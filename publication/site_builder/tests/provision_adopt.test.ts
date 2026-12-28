@@ -1323,7 +1323,7 @@ describe('an adoption stopped at any point goes on when it is run again', () => 
         rmSync(install.prefix, { recursive: true, force: true });
       }
       expect(stuck).toEqual([]);
-    }, 60_000);
+    }, 300_000);
   }
 });
 
@@ -1404,7 +1404,7 @@ for (const server of ['nginx', 'apache'] as const) {
           rmSync(museum.install.prefix, { recursive: true, force: true });
         }
       }
-    }, 60_000);
+    }, 300_000);
 
     test('RDA-092: an edit loaded and then withdrawn by a run that stops is not taken for never loaded', () => {
       const edits = { web: ['serving'], daemon: ['limits'] } as const;
@@ -1429,7 +1429,7 @@ for (const server of ['nginx', 'apache'] as const) {
           rmSync(museum.install.prefix, { recursive: true, force: true });
         }
       }
-    }, 30_000);
+    }, 300_000);
 
     test('RDA-092: a failed configuration test is tried again, and a host with no record is loaded once', () => {
       const museum = convergedMuseum(server);
@@ -1530,7 +1530,7 @@ describe('RDA-399: a site that left the declaration', () => {
       expect({ stopAt, homes: homes().length, archived: archived.length }).toEqual({ stopAt, homes: 1, archived: 1 });
       rmSync(museum.install.prefix, { recursive: true, force: true });
     }
-  }, 30_000);
+  }, 300_000);
 });
 
 describe('RDA-111: a museum whose first certificate does not exist yet', () => {

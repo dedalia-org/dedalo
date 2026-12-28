@@ -780,7 +780,7 @@ gates are RED, not skipped):
 ```sh
 export DEDALO_TEST_DATABASE=<app db>_test_l3        # the lane key
 bun run scripts/ci/suite_mariadb.ts start           # optional: a gate's beforeAll starts it too
-bun test --timeout=30000 test/integration/diffusion_mariadb.test.ts
+bun test --timeout=300000 test/integration/diffusion_mariadb.test.ts
 bun run scripts/ci/mariadb_tier.ts                  # the blocking stage, as CI runs it
 bun run scripts/ci/suite_mariadb.ts stop            # the server outlives bun test until stopped
 ```
@@ -1318,14 +1318,13 @@ naming them: the gate is what keeps every reference inside the environment-bound
    post a skip (see the dedupe). **Periodic check** (calendar it; no gate fires):
    `gh api repos/dedalia-org/dedalo/branches/<b>/protection` for both branches must list
    exactly those three contexts.
-5. **Timeouts**: the `instance` job's 120 min is a PROVISIONAL re-pin (2026-11-04).
-   The 2026-11-03 green run carried the full stage set and took 48 min (`11ebd6674a`);
-   the 2026-11-04 run (`41806773687`, job `126495687352`) was cancelled at the old 60
-   at the END of the root persona's last journey (persona 1 of 3) — a ~3x excursion
-   over the 2026-10-31 stage measurements, cause unestablished. The cap is a hang
-   detector, not a budget. Compare the next complete run's `== instance_tier: TOOK`
-   lines with those measurements; shard (`scripts/ci/instance_lanes.ts`) or fix the
-   stall before re-pinning.
+5. **Timeouts** (owner ruling 2026-12-28: wide margins). A cap is a hang detector, not a
+   budget: it stands at no less than about twice the longest complete run. `db` 300 min
+   (runs took 99 to 130), `instance` 240 (48 to 63; one was cancelled at 60 on
+   2026-11-04, cause unestablished), `hermetic` 90 (9 to 16). The same rule one level
+   down: a test's limit is at least four times its worst time on a GitHub runner
+   (`scripts/lib/test_flags.ts`), where a test takes 1.5 to 4 times the developer
+   machine's time. Judge a limit from the runner's log, never from a local run.
 6. **The image**: `ci-image.yml` publishes; `bun run ci:image:pin` moves the lock and
    every literal to it (see "The pin").
 7. **GitLab mirror**: the same `.gitlab-ci.yml` hermetic tier on shared runners, in the

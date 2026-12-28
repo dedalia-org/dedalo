@@ -4150,7 +4150,7 @@ for a in "$@"; do case "$a" in --reporter-outfile=*) echo '${totals}' > "\${a#*=
 			const base = read('Dockerfile').match(/^FROM (\S+)/m)?.[1] as string;
 			expect(whole.calls).toContain(`docker pull ${base}`);
 			expect(whole.calls).toContain(
-				'bun test --timeout=30000 test/unit/install_stack_nginx_native.test.ts test/unit/install_stack_steps_native.test.ts ',
+				'bun test --timeout=300000 test/unit/install_stack_nginx_native.test.ts test/unit/install_stack_steps_native.test.ts ',
 			);
 			for (const blind of [suites(40, 1), suites(0, 0), '<empty/>']) {
 				const ran = run(blind);
@@ -4274,11 +4274,9 @@ for a in "$@"; do case "$a" in *:/cfg:ro) cat "\${a%:/cfg:ro}/gitleaks.toml" >> 
 	 * ACCIDENTAL-EDIT TRIPWIRE for the suite-building tier caps. This pins the
 	 * numbers; it does NOT prove a cap fits the work (a tier can outgrow a cap
 	 * while this stays green) and it must not stop a measured re-pin DOWN after
-	 * sharding. The values: db 150 (owner ruling 2026-12-27: complete 2-bin runs
-	 * took 99 and 118 min against a cap of 120), instance 120
-	 * (provisional: the 2026-11-03 full-stage run took 48 min; the 2026-11-04
-	 * run was cancelled at 60 at the end of the root persona's last journey — a
-	 * ~3x excursion whose cause is unestablished). A re-pin changes the number
+	 * sharding. The values (owner ruling 2026-12-28: a cap leaves a wide margin):
+	 * db 300 (complete 2-bin runs took 99, 118, 122 and 130 min), instance 240
+	 * (complete runs took 48 to 63 min; the 2026-11-04 run was cancelled at 60). A re-pin changes the number
 	 * HERE with its measurement; the fit itself is the run's `TOOK` lines.
 	 */
 	test('the suite-building tier caps are pinned to their measured values', () => {
@@ -4287,12 +4285,12 @@ for a in "$@"; do case "$a" in *:/cfg:ro) cat "\${a%:/cfg:ro}/gitleaks.toml" >> 
 		};
 		expect(
 			workflow.jobs.db?.['timeout-minutes'],
-			'db job timeout-minutes — complete 2-bin runs took 99 and 118 min; 150 is the current cap',
-		).toBe(150);
+			'db job timeout-minutes — complete 2-bin runs took 99 to 130 min; 300 is the current cap',
+		).toBe(300);
 		expect(
 			workflow.jobs.instance?.['timeout-minutes'],
-			'instance job timeout-minutes — 120 is provisional; re-pin from the TOOK lines of a complete run',
-		).toBe(120);
+			'instance job timeout-minutes — complete runs took 48 to 63 min; 240 is the current cap',
+		).toBe(240);
 	});
 });
 

@@ -605,7 +605,7 @@ bun run --parallel --no-exit-on-error typecheck lint lint:browser || {
 }
 
 echo "== hermetic: static tripwires (${#HERMETIC_TRIPWIRES[@]})"
-# --timeout=30000 is a LITERAL COPY of TEST_TIMEOUT_MS in scripts/lib/test_flags.ts, which
+# --timeout=300000 is a LITERAL COPY of TEST_TIMEOUT_MS in scripts/lib/test_flags.ts, which
 # is the source of truth; a shell script cannot import it, and a `bun -e` readback would add
 # a bun subprocess to every CI tier for a copy that would still exist. A tripwire gate keeps
 # this literal in step with the constant. It is on the command line and not in bunfig.toml
@@ -657,16 +657,16 @@ if [ "${#hermetic_serial[@]}" -ne "${#HERMETIC_SERIAL_LANE[@]}" ]; then
 fi
 if [ "${DEDALO_HERMETIC_SERIAL:-0}" = 1 ]; then
 	echo "   DEDALO_HERMETIC_SERIAL=1 — all ${#TEST_ORDER_PATHS[@]} files in ONE serial process"
-	bun test --timeout=30000 "${TEST_ORDER_PATHS[@]}" || tw_rc=$?
+	bun test --timeout=300000 "${TEST_ORDER_PATHS[@]}" || tw_rc=$?
 else
 	echo "   ${#hermetic_parallel[@]} files in parallel workers, then ${#hermetic_serial[@]} in the serial lane"
 	TEST_ORDER_PATHS=("${hermetic_parallel[@]}")
-	bun test --timeout=30000 --parallel --timings=engineering/hermetic_timings.json "${TEST_ORDER_PATHS[@]}" || tw_rc=$?
+	bun test --timeout=300000 --parallel --timings=engineering/hermetic_timings.json "${TEST_ORDER_PATHS[@]}" || tw_rc=$?
 	# Guarded: an EMPTY lane is the goal, and `bun test` with no path discovers the whole
 	# test root (and bash 3.2 under `set -u` dies expanding an empty array).
 	if [ "${#hermetic_serial[@]}" -gt 0 ]; then
 		TEST_ORDER_PATHS=("${hermetic_serial[@]}")
-		bun test --timeout=30000 "${TEST_ORDER_PATHS[@]}" || tw_rc=$?
+		bun test --timeout=300000 "${TEST_ORDER_PATHS[@]}" || tw_rc=$?
 	fi
 fi
 [ "$tw_rc" -eq 0 ] || { echo "== hermetic: RED in static tripwires (exit $tw_rc)"; tier_status=1; }

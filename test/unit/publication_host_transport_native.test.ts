@@ -441,7 +441,7 @@ describe('the unix socket on this machine', () => {
 		} finally {
 			silent.stop(true);
 		}
-	}, 30_000);
+	}, 300_000);
 
 	/** A live agent socket at `path`; the dial must be refused socket_perms with no request. */
 	async function refusedAt(path: string): Promise<void> {

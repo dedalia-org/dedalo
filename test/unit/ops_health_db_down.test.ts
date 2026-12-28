@@ -247,7 +247,7 @@ describe('/health with a WEDGED database (accepts, never answers)', () => {
 			await child.exited;
 			wedged.stop(true);
 		}
-	}, 75_000);
+	}, 300_000);
 });
 
 describe('the holding listener refuses a half bind', () => {

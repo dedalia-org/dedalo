@@ -40,8 +40,14 @@
  *    deliberate act.
  */
 
-/** Per-test timeout, in milliseconds, for the ROOT suite (`test/`). */
-export const TEST_TIMEOUT_MS = 30000;
+/**
+ * Per-test timeout, in milliseconds, for the ROOT suite (`test/`). It catches a
+ * HANG, never a slow machine (owner ruling 2026-12-28: wide margins): a test's
+ * limit is at least four times its worst time on a GitHub runner, where the
+ * same test takes 1.5 to 4 times the developer machine's time. A test whose
+ * worst time there passes 75 s states its own, higher limit.
+ */
+export const TEST_TIMEOUT_MS = 300_000;
 
 /**
  * The same number as the single CLI argument bun accepts. Use this form (one

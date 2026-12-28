@@ -760,7 +760,7 @@ describe('robots.txt — bounded work (M1)', () => {
 		const started = performance.now();
 		expect(pathVerdict(policy, `${url.pathname}${url.search}`)).toBe('too_complex');
 		expect(isPathAllowed(policy, `${url.pathname}${url.search}`)).toBe(false); // fails closed
-		expect(performance.now() - started).toBeLessThan(50); // weighed, never matched
+		expect(performance.now() - started).toBeLessThan(300); // weighed, never matched (matching took 610 ms)
 		// The same file judges an ordinary path: the refusal is the hop's, not the file's.
 		expect(pathVerdict(policy, '/catalogue/lot-17')).toBe('allowed');
 	});

@@ -144,7 +144,7 @@ describe('runWithoutStatementTimeout: a strong-lock statement is lock-bounded', 
 			}
 			expect(readerError).toBeNull();
 			// Through within the 5s bound (+ margin), not after the long reader ended.
-			expect(performance.now() - startedAt).toBeLessThan(9000);
+			expect(performance.now() - startedAt).toBeLessThan(14_000);
 			expect(vacuum.settled()).toBe(false); // still retrying behind the long reader
 			await longReader.end();
 			const outcome = await vacuum.outcome;

@@ -98,5 +98,5 @@ describe('the ghost unpublish shares ONE budget across every held target', () =>
 		expect(outcome.removed).toBe(0);
 		expect(outcome.failed.map((line) => line.split(': ')[0])).toEqual([...keys].sort());
 		expect(presentAtReturn, 'a ghost was unlinked inside a held target').toEqual([true, true]);
-	}, 30_000);
+	}, 300_000);
 });

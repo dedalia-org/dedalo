@@ -202,5 +202,5 @@ describe('the seed is born int-clean', () => {
 				LINUX_MAX_ARG_STRLEN,
 			);
 		}
-	}, 120_000);
+	}, 300_000); // 74 s on the GitHub runner
 });

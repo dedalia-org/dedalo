@@ -42,5 +42,5 @@ afterAll(async () => {
 describe('the committed install seed', () => {
 	test('satisfies the content contract', async () => {
 		await assertSeedContract(scratch);
-	}, 120_000);
+	}, 300_000);
 });

@@ -219,7 +219,7 @@ describe('definition files (confined loading)', () => {
 			mock.module('../../src/config/config.ts', () => realConfig);
 			mock.restore();
 		}
-	}, 120_000);
+	}, 600_000); // 13 items × every matrix table: 91–120 s on the GitHub runner
 });
 
 // ---------------------------------------------------------------------------

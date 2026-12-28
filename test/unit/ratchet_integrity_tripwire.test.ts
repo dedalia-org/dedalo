@@ -1098,7 +1098,7 @@ describe('GATE-22 — the crap baseline carries its own history, and summary mus
 		// ~8 `bun run scripts/crap_baseline.ts` children, each loading the generator cold:
 		// a few seconds on a desk, past the suite's 30 s on a contended hosted runner
 		// (GitHub ci 41327866839 died at 30014 ms). The work is real; the cap is sized to it.
-	}, 120000);
+	}, 300_000);
 
 	test('the generator appends on change only, carries the reason into the line, and refuses its own unreasoned growth', () => {
 		const previous = fixture(birth, [{ ...B }]);
@@ -1287,7 +1287,7 @@ describe('GATE-22 — the crap baseline carries its own history, and summary mus
 		// Four `bun run scripts/crap_baseline.ts` children, each scanning all of
 		// src/ and the tool servers cold (~1.3 s apiece on a desk): past the
 		// default 5 s. The work is real; the cap is sized to it.
-	}, 60000);
+	}, 300_000);
 
 	test('the COMMITTED baseline: born at LEDGER_BIRTH, summary equals its last ledger line and every growth is reasoned', () => {
 		const baseline = loadBaseline();

@@ -277,7 +277,7 @@ describe('A. dedalo_release_identity ≡ readReleaseIdentityOf over the shared t
 			expect(shellIdentity(repo, { PATH: `${bin}:${NO_GIT_PATH}` })).toBe('7.0.0-dev');
 			const elapsed = performance.now() - started;
 			expect(elapsed).toBeGreaterThanOrEqual(2900);
-			expect(elapsed).toBeLessThan(7000);
+			expect(elapsed).toBeLessThan(25_000);
 		} finally {
 			try {
 				process.kill(Number.parseInt(readFileSync(pidFile, 'utf8'), 10), 'SIGKILL');
@@ -285,7 +285,7 @@ describe('A. dedalo_release_identity ≡ readReleaseIdentityOf over the shared t
 				// already gone
 			}
 		}
-	}, 15_000);
+	}, 300_000);
 
 	test('an inherited GIT_DIR does not make the checkout describe ANOTHER repository', () => {
 		const tagged = trees.repoWith('foreign_tagged', [{ tag: 'v7.0.0', annotated: true }]);

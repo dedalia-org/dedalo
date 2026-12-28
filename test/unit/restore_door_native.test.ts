@@ -145,8 +145,8 @@ import { requireSuiteMariadb, SUITE_MARIADB_DATABASES } from '../helpers/suite_m
 
 const SCRATCH_PREFIX = 'dedalo_rdoor';
 const TARGET = `${SCRATCH_PREFIX}${process.pid}`;
-/** A real restore is ~5-6 s of pg_restore; bare `bun test <file>` defaults to 5 s. */
-const RESTORE_TIMEOUT_MS = 120_000;
+/** A leg restores for real, up to 63 s on the GitHub runner; bare `bun test <file>` defaults to 5 s. */
+const RESTORE_TIMEOUT_MS = 300_000;
 /** The registry's run records, one string — "the plan did not run" is this being equal. */
 function registryRecords(): string {
 	return JSON.stringify(REGISTERED_NAMES.map((name) => lastReconcileRun(name)));

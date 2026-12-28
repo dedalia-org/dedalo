@@ -1316,12 +1316,12 @@ describe('tier wiring — every gate is reached by a workflow that executes', ()
 
 		// Control: the payload parser sees both spellings, and strips the tee.
 		const parsed = runPayloads(
-			'steps:\n  - run: bash scripts/ci/x.sh 2>&1 | tee x.log\n  - name: n\n    run: |\n      echo a\n      bun test --timeout=30000 test/unit\n  - uses: z\n',
+			'steps:\n  - run: bash scripts/ci/x.sh 2>&1 | tee x.log\n  - name: n\n    run: |\n      echo a\n      bun test --timeout=300000 test/unit\n  - uses: z\n',
 		);
 		expect(parsed).toEqual([
 			'bash scripts/ci/x.sh 2>&1 | tee x.log',
 			'echo a',
-			'bun test --timeout=30000 test/unit',
+			'bun test --timeout=300000 test/unit',
 		]);
 		expect(commandOf(parsed[0] as string)).toBe('bash scripts/ci/x.sh');
 
@@ -1738,7 +1738,7 @@ describe('tier wiring — every gate is reached by a workflow that executes', ()
 		// it must stop the server on exit like any other.
 		const acquirer = ctx.acquirers[0] as string;
 		const starts = (argv: string[]) => argvStartsSuiteServer(argv, ctx);
-		expect(starts(['test', '--timeout=30000', acquirer])).toBe(true);
+		expect(starts(['test', '--timeout=300000', acquirer])).toBe(true);
 		expect(starts(['test', acquirer.split('/').slice(0, 2).join('/')])).toBe(true);
 		expect(starts(['test'])).toBe(true);
 		expect(starts(['run', 'scripts/unit_baseline.ts', '--check'])).toBe(true);

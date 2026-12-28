@@ -44,7 +44,7 @@ The raw campaign record.
 
 | field | meaning |
 |---|---|
-| `timeout_ms`, `cap_adjacent_threshold` | the cap the runs executed under (`--timeout=30000`, from `scripts/lib/test_flags.ts`) and the headroom ratio |
+| `timeout_ms`, `cap_adjacent_threshold` | the cap the runs executed under (`--timeout=300000`, from `scripts/lib/test_flags.ts`) and the headroom ratio |
 | `files` | `null` = full suite. A list = a file-scoped (tiny-mode) campaign — legal only under an explicit `--out-dir`, and REFUSED by the tripwire inside this directory |
 | `fixed_runs_planned` (K), `order_runs_planned` (J), `order_seeds` | the plan, decided up front so `--resume` continues the same campaign |
 | `keys` | append-only list of `<repo-relative file>::<describe chain > test name>`; every later array/string is positionally aligned to it |
@@ -76,7 +76,7 @@ diff — review it like code.
 The duration-headroom census, from the **JUnit per-test times** — deliberately
 NOT from `--timings`, which records FILE totals and cannot tell one 4.9 s test
 from ten 490 ms ones. `entries[]`: every key whose worst measured duration over
-all runs exceeds `threshold × timeout_ms` (0.3 × 30000 ms = 9 s), with
+all runs exceeds `threshold × timeout_ms` (0.3 × 300000 ms = 90 s), with
 `worst_ms` and `ratio`, sorted worst-first. These are the tests one slow
 machine away from a timeout red; a timeout tuning starts here, not at the flag.
 

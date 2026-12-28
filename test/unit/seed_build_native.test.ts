@@ -149,7 +149,7 @@ describe('seed compiler — repo sources → a seed that installs', () => {
 
 	test('the compiled seed satisfies the content contract', async () => {
 		await assertSeedContract(check);
-	}, 120_000);
+	}, 300_000);
 
 	test('its manifest agrees with it', async () => {
 		const manifest = JSON.parse(readFileSync(`${outFile}.manifest.json`, 'utf8')) as SeedManifest;

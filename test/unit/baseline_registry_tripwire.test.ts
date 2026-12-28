@@ -208,6 +208,6 @@ describe('every HERMETIC registered ratchet speaks the contract (run, not read)'
 			for (const artifact of verdict?.baselines ?? []) {
 				expect(entry.artifacts, `${entry.id} reports on ${artifact}`).toContain(artifact);
 			}
-		}, 60_000);
+		}, 300_000);
 	}
 });
