@@ -7367,6 +7367,12 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **RDF documents name the dataset by its own address**
+
+    A property of type `entity_publication_uri` (for example, `void:inDataset`) added the number of the record to the address of the dataset, so the address did not exist: `http://nomisma.org/id/mib98223` instead of `http://nomisma.org/id/mib`. It is now the base address alone, as in v6. Publish the records again to correct the documents already published.
+
+    Wire contract: `WC-2026-12-28-rdf-typed-resource-base-iri`.
+
 - **Suggestions still come from similar records when the daily limit of image requests is used up.**
 
     When `get_proposals` was asked for both sources and the user's daily limit of vision calls was used up, the whole request was refused and the suggestions of similar records were lost. They are now returned, and the answer says that the photograph was not examined: in the entry of the vision source and in the notice `identify.vision_budget_exhausted`. A request for the vision source alone is still refused.
@@ -7687,7 +7693,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 260 entries"
+??? note "Wire contract — 261 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -7949,6 +7955,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-28-empty-ddo-map-reported`
     - `WC-2026-12-28-rdf-document-column`
     - `WC-2026-12-28-rdf-relation-list-service-filter`
+    - `WC-2026-12-28-rdf-typed-resource-base-iri`
 
 ## 7.0.0-beta.10 — 2026-12-08
 

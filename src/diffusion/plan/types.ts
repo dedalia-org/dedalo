@@ -324,14 +324,15 @@ export interface SectionPlan {
  * A subject IRI recipe (PHP resolve_base_uri + resolve_var_uri): the base IRI
  * is the dd1010 publication-service entry of the element's entity whose
  * `title` equals `baseTitle`; the record part is the var_uri components'
- * values (or the section_id when none), then the `#` fragment.
+ * values, then the `#` fragment. With no component it is the section_id, or
+ * nothing for a typed resource (WC-2026-12-28-rdf-typed-resource-base-iri).
  */
 export interface RdfUriSpec {
 	/** base_uri_entity.title ('self' already resolved to the node name). */
 	baseTitle: string;
 	/** base_uri_entity.component_tipo — the dd1010 component_iri holding the bases. */
 	baseComponentTipo: string;
-	/** var_uri component parts (absent ⇒ the record's section_id). */
+	/** var_uri component parts (absent ⇒ the section_id; nothing for a typed resource). */
 	varUri?: { componentTipo: string; model: string }[];
 	/** var_uri `#` literal, appended LAST (a fragment ends an IRI). */
 	fragment?: string;

@@ -113,7 +113,8 @@ const [FULL_TYPE, MINIMAL_TYPE] = ZZDIF_RDF_TYPE_IDS;
  *   2.5 weight a decimal; ex:id the section_id; ex:seeAlso `<nomisma base><code>`;
  * - nmo:hasObverse NESTS its portal resource (`#obverse` fragment last); the
  *   empty hasReverse portal produces NOTHING;
- * - void:inDataset a standalone typed resource with an empty body;
+ * - void:inDataset a standalone typed resource with an empty body, at the base IRI ALONE: one
+ *   dataset for every record, never one per section_id;
  * - the `rdf` link inlines the FIRST PUBLISHABLE linked object only (941102 is
  *   unpublishable and extends the cap), whose own link back to this type is
  *   the cycle — not rebuilt;
@@ -151,7 +152,7 @@ const FULL_TYPE_DOCUMENT = `<?xml version="1.0" encoding="utf-8" ?>
     <ex:referencedBy xml:lang="es">941101</ex:referencedBy>
   </nmo:TypeSeriesItem>
 
-  <void:inDataset rdf:about="https://example.test/dataset/941001">
+  <void:inDataset rdf:about="https://example.test/dataset/">
   </void:inDataset>
 
   <nmo:NumismaticObject rdf:about="https://example.test/object/941101">

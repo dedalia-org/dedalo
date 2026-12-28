@@ -241,7 +241,8 @@ being looked up by title in the publication services, with an optional
 by its `process.type`: literals per published language (the default, with
 optional `text_format` or an empty-test formula), `get_data_uri`, `get_data_date`,
 `get_data_number`, `get_section_id`, `get_resource_link`, `get_portal` (a
-nested node) and `entity_publication_uri` (a standalone typed resource). An
+nested node) and `entity_publication_uri` (a standalone typed resource, for example the
+dataset the records belong to: the base IRI alone, unless `var_uri` names a component). An
 `rdf` node publishes the linked records' classes inside the same document,
 limited to the records the user who publishes may read.
 

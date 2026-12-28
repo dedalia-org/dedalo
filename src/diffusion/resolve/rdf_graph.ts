@@ -26,7 +26,8 @@
  *   (integer/double) mapped through `format`;
  * - get_section_id → plain literal; get_resource_link → `<base><value>`;
  * - get_portal → a sub-resource linked only when one of its children
- *   produced a triple; entity_publication_uri → a standalone typed resource;
+ *   produced a triple; entity_publication_uri → a standalone typed resource,
+ *   the base IRI alone unless var_uri names a component;
  * - `rdf` link → the first DEDALO_DIFFUSION_RESOLVE_LEVELS publishable
  *   locators (non-locators, other sections, missing and unpublishable records
  *   are skipped and EXTEND the cap — :612-650) built with their class; a
@@ -301,17 +302,22 @@ async function requireBase(env: RdfGraphEnv, base: RdfBaseRef, where: string): P
 	return iri;
 }
 
-/** PHP resolve_var_uri: the record part of a subject IRI. */
+/**
+ * A resource's IRI: base + record part + fragment (PHP resolve_var_uri). `partWithoutVarUri` is the
+ * record part when no component gives it: the section_id for a class or a portal, nothing for a
+ * typed resource, which names something every record shares (a dataset).
+ */
 async function subjectIri(
 	env: RdfGraphEnv,
 	spec: RdfUriSpec,
 	record: MatrixRecord,
 	where: string,
+	partWithoutVarUri = String(record.section_id),
 ): Promise<string> {
 	const base = await requireBase(env, spec, where);
 	let part = '';
 	if (spec.varUri === undefined) {
-		part = String(record.section_id);
+		part = partWithoutVarUri;
 	} else {
 		for (const { componentTipo, model } of spec.varUri) {
 			const atoms = await publicPublicationValue(
@@ -665,7 +671,7 @@ async function buildProperty(
 			}
 			case 'typed_resource': {
 				const where = `rdf typed resource '${property.nodeTipo}'`;
-				const uri = await subjectIri(env, property.subject, record, where);
+				const uri = await subjectIri(env, property.subject, record, where, '');
 				state.graph.resource(uri, property.predicate);
 				return false;
 			}
