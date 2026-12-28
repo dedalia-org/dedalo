@@ -19,6 +19,7 @@ import {
 	request_skipped,
 	response_data,
 } from '../../../core/common/js/api_error.js';
+import { data_manager } from '../../../core/common/js/data_manager.js';
 import { get_instance } from '../../../core/common/js/instances.js';
 
 /**
@@ -49,7 +50,35 @@ export const saved_entries = (answer, tipo) =>
 	(response_data(answer)?.data ?? []).find((el) => el.tipo === tipo)?.entries ?? [];
 
 /**
+ * The component's stored value, unresolved (null when the record holds none).
+ * @param {Object} instance
+ * @returns {Promise<Array<Object>|null>}
+ */
+const raw_value = async (instance) => {
+	const { section_tipo, section_id, tipo, model } = instance;
+	const answer = await data_manager.request({
+		body: {
+			action: 'read_raw',
+			options: { type: 'component', section_tipo, tipo, model },
+			sqo: {
+				select: [],
+				section_tipo: [section_tipo],
+				filter_by_locators: [{ section_tipo, section_id }],
+			},
+		},
+	});
+	const rows = response_data(answer);
+	if (request_failed(answer) || !Array.isArray(rows) || rows.length !== 1) {
+		throw new Error(`stored_entries: no raw read of ${model} ${tipo} in ${section_tipo}/${section_id}`);
+	}
+	return rows[0];
+};
+
+/**
  * The entries the server holds NOW, read by an instance of its own.
+ * An answer without this component's data item is how an EMPTY relation is served, and
+ * also what a broken read looks like (build() ends 'built' on both): then the raw stored
+ * value decides, and anything but a stored emptiness throws.
  * @param {Object} instance - the component that wrote
  * @returns {Promise<Array<Object>>}
  */
@@ -65,6 +94,22 @@ export const stored_entries = async (instance) => {
 	});
 	try {
 		await reader.build(true);
+		const item = (reader.datum?.data ?? []).find(
+			(el) =>
+				el.tipo === reader.tipo &&
+				el.section_tipo === reader.section_tipo &&
+				String(el.section_id) === String(reader.section_id),
+		);
+		if (!item) {
+			const raw = await raw_value(instance);
+			if (raw !== null && !(Array.isArray(raw) && raw.length === 0)) {
+				throw new Error(
+					`stored_entries: ${reader.model} ${reader.tipo} is stored but the read did not serve it: ${JSON.stringify(raw)}`,
+				);
+			}
+			return [];
+		}
+
 		return structuredClone(reader.data?.entries ?? []);
 	} finally {
 		await reader.destroy(true, true, true);

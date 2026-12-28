@@ -9,6 +9,7 @@ import {get_instance} from '../../../core/common/js/instances.js'
 import {event_manager} from '../../../core/common/js/event_manager.js'
 import {is_empty} from '../../../core/component_common/js/component_common.js'
 import {ui} from '../../../core/common/js/ui.js'
+import {stored_entries} from './save_outcome.js'
 
 
 
@@ -262,46 +263,82 @@ describe(`COMPONENT_SECTION_ID DATA OPERATIONS`, function() {
 
 
 
-	it(`change data via change_value (update)`, async function() {
-
-		const data		= instance.data || {}
-		const entries	= data.entries || []
-		const key		= 0
-
-		if (entries.length > 0) {
-			const changed_data = [Object.freeze({
-				action	: 'update',
-				id		: entries[key]?.id || null,
-				value	: 42
-			})]
-
-			await instance.change_value({
-				changed_data	: changed_data,
-				refresh		: false
-			})
+	/**
+	* An instance of the step's own: a refused edit stays pending on its instance
+	* and travels with the next save, so a shared one would mix the steps.
+	*/
+	const with_own_instance = async function(callback) {
+		const own = await get_instance({
+			model			: 'component_section_id',
+			tipo			: tipo,
+			section_tipo	: section_tipo,
+			section_id		: section_id,
+			lang			: lang,
+			mode			: 'edit',
+			view			: 'default',
+			id_variant		: 'refused_' + Math.random()
+		})
+		try {
+			await own.build(true)
+			component_container.appendChild(await own.render())
+			await callback(own)
+		} finally {
+			await own.destroy(true, true, true)
 		}
+	}
+
+
+
+	it(`change data via change_value (update) is refused`, async function() {
+
+		// the record's own id is never editable: the server refuses the save
+		await with_own_instance(async (own) => {
+
+			const api_response = await own.change_value({
+				changed_data	: [Object.freeze({
+					action	: 'update',
+					id		: own.data.entries[0]?.id ?? null,
+					value	: 42
+				})],
+				refresh			: false
+			})
+			assert.equal(api_response?.ok, false, 'update expected refused')
+			assert.equal(api_response.error?.code, 'record.save_failed', 'refusal code')
+
+			assert.deepEqual(await stored_entries(own), [Number(section_id)], 'stored section_id after update')
+		})
 	});
 
 
 
-	it(`remove data via change_value (remove)`, async function() {
+	it(`remove data via change_value (remove) is refused`, async function() {
 
-		const data		= instance.data || {}
-		const entries	= data.entries || []
+		// its entry carries no item id, so the client refuses before sending, and says so
+		await with_own_instance(async (own) => {
 
-		if (entries.length > 0) {
-			const changed_data = [Object.freeze({
-				action	: 'remove',
-				id		: entries[0]?.id || null,
-				value	: null
-			})]
+			const messages		= []
+			const window_alert	= window.alert
+			window.alert = (message) => messages.push(message)
+			let api_response
+			try {
+				api_response = await own.change_value({
+					changed_data	: [Object.freeze({
+						action	: 'remove',
+						id		: own.data.entries[0]?.id ?? null,
+						value	: null
+					})],
+					refresh			: true,
+					remove_dialog	: () => true
+				})
+			} finally {
+				window.alert = window_alert
+			}
+			assert.equal(api_response?.ok, false, 'remove expected refused')
+			assert.equal(api_response.error?.code, 'client.refused', 'refusal code')
+			assert.equal(messages.length, 1, 'the user expected told once')
 
-			await instance.change_value({
-				changed_data	: changed_data,
-				refresh			: true,
-				remove_dialog 	: () => true
-			})
-		}
+			assert.deepEqual(await stored_entries(own), [Number(section_id)], 'stored section_id after remove')
+		})
 	});
 
 

@@ -9,6 +9,8 @@ import {get_instance} from '../../../core/common/js/instances.js'
 import {event_manager} from '../../../core/common/js/event_manager.js'
 import {is_empty} from '../../../core/component_common/js/component_common.js'
 import {ui} from '../../../core/common/js/ui.js'
+import {data_manager} from '../../../core/common/js/data_manager.js'
+import {assert_saved, stored_entries} from './save_outcome.js'
 
 
 
@@ -258,46 +260,77 @@ describe(`COMPONENT_PASSWORD DATA OPERATIONS`, function() {
 
 	it(`change data via change_value (update)`, async function() {
 
-		const data		= instance.data || {}
-		const entries	= data.entries || []
-		const key		= 0
+		const target = instance.data.entries?.[0]
+		assert.isOk(target?.id, 'expected a stored entry to update')
 
-		if (entries.length > 0) {
-			const changed_data = [Object.freeze({
-				action	: 'update',
-				id		: entries[key]?.id || null,
-				value	: {
-					value	: 'Upd4tedP4ss!'
-				}
-			})]
+		const stored_before	= await stored_entries(instance)
+		const new_value		= 'Upd4tedP4ss!'
 
-			await instance.change_value({
-				changed_data	: changed_data,
-				refresh		: false
-			})
+		// The server never serves a password back, only a fixed mask, so no read can
+		// show the new value: what is provable is the save that leaves the browser,
+		// the server's acceptance, and that the entry is still the same one.
+		const saves		= []
+		const request	= data_manager.request
+		data_manager.request = function(options) {
+			if (options?.body?.action==='save') {
+				saves.push(structuredClone(options.body.data.changed_data))
+			}
+			return request.call(data_manager, options)
 		}
+		let api_response
+		try {
+			api_response = await instance.change_value({
+				changed_data	: [Object.freeze({
+					action	: 'update',
+					id		: target.id,
+					value	: {
+						value	: new_value
+					}
+				})],
+				refresh			: false
+			})
+		} finally {
+			data_manager.request = request
+		}
+		assert_saved(api_response, 'update')
+		assert.equal(saves.length, 1, 'one save expected')
+		assert.equal(saves[0].length, 1, 'one change expected in the save')
+		assert.equal(saves[0][0].action, 'update', 'action sent')
+		assert.equal(saves[0][0].id, target.id, 'entry id sent')
+		assert.equal(saves[0][0].value?.value, new_value, 'value sent')
+
+		const stored = await stored_entries(instance)
+		assert.deepEqual(stored, stored_before, 'same entries expected, still masked')
+		assert.isFalse(JSON.stringify(stored).includes(new_value), 'the password was served back')
 	});
 
 
 
 	it(`remove data via change_value (remove)`, async function() {
 
-		const data		= instance.data || {}
-		const entries	= data.entries || []
+		const target = instance.data.entries?.[0]
+		assert.isOk(target?.id, 'expected a stored entry to remove')
 
-		if (entries.length > 0) {
-			const changed_data = [Object.freeze({
-				action	: 'remove',
-				id		: entries[0]?.id || null,
-				value	: null
-			})]
+		const stored_before = await stored_entries(instance)
+		assert.isTrue(stored_before.some(el => el.id===target.id), 'the entry to remove is not stored')
 
-			await instance.change_value({
-				changed_data	: changed_data,
-				refresh			: true,
-				remove_dialog 	: () => true
-			})
-		}
+		const changed_data = [Object.freeze({
+			action	: 'remove',
+			id		: target.id,
+			value	: null
+		})]
+
+		const api_response = await instance.change_value({
+			changed_data	: changed_data,
+			refresh			: true,
+			remove_dialog	: () => true
+		})
+		assert_saved(api_response, 'remove')
+
+		// only the target is gone: in the database and in the instance
+		const expected = stored_before.filter(el => el.id!==target.id)
+		assert.deepEqual(await stored_entries(instance), expected, 'stored entries after remove')
+		assert.deepEqual(instance.data.entries || [], expected, 'instance entries after remove')
 	});
 
 
