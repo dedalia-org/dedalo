@@ -51,7 +51,7 @@ import {
 	buildVirtualDiffusionTree,
 	type VirtualDiffusionTree,
 } from '../../src/diffusion/plan/virtual_tree.ts';
-import { fillTemplate, textEntriesOf } from '../../src/diffusion/resolve/rdf_graph.ts';
+import { __test, fillTemplate } from '../../src/diffusion/resolve/rdf_graph.ts';
 import { RdfNamespaceTable } from '../../src/diffusion/resolve/rdf_graph_ir.ts';
 import { type ResolvedBatch, resolvePublication } from '../../src/diffusion/resolve/resolver.ts';
 import { runJob } from '../../src/diffusion/runner.ts';
@@ -802,7 +802,7 @@ const through = (record: string, position: number): ValueMeta => ({
 	readPath: [{ relation: 'test80', position, record }],
 });
 const textValues = (...atoms: MetaValueIR[]) =>
-	textEntriesOf(atoms, 'test').map(({ value }) => value);
+	__test.textEntriesOf(atoms, 'test').map(({ value }) => value);
 
 describe('the values of one component are one text', () => {
 	test('joined in stored order; trimmed, an empty one left out', () => {
@@ -828,7 +828,7 @@ describe('the values of one component are one text', () => {
 	});
 
 	test('a template takes every value of the FIRST linked record, none of the second', () => {
-		const entries = textEntriesOf(
+		const entries = __test.textEntriesOf(
 			[
 				textAtom('Turiazu', through('test3_1', 0)),
 				textAtom('Turiasu', through('test3_1', 0)),

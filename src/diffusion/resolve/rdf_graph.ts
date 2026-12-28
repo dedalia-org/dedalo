@@ -385,9 +385,9 @@ function textEntryOf({ meta }: MetaValueIR, lang: string | null, value: string):
 /**
  * The texts of a literal property. Several values of ONE component in one record are one text,
  * joined by ' | '; those of different records, components or languages stay apart — so a template
- * takes the whole component of the FIRST record. Exported for its gate.
+ * takes the whole component of the FIRST record.
  */
-export function textEntriesOf(atoms: MetaValueIR[], where: string): TextEntry[] {
+function textEntriesOf(atoms: MetaValueIR[], where: string): TextEntry[] {
 	const entries: TextEntry[] = [];
 	const bySource = new Map<string, TextEntry>();
 	for (const atom of atoms) {
@@ -854,3 +854,6 @@ export async function buildRdfRecordGraph(
 	await buildClass(env, state, section, rdfClass, record, 0);
 	return { graph: state.graph, errors: state.errors };
 }
+
+/** Test-only surface (engineering/CONVENTIONS.md §3). */
+export const __test = { textEntriesOf };

@@ -14,7 +14,7 @@ import type { PlanValidationResult } from './compile.ts';
 import type { FieldPlan, PlanDegradation, PublicationPlan, SectionPlan } from './types.ts';
 import { findElementNodes, type VirtualDiffusionTree } from './virtual_tree.ts';
 
-export const RDF_DOCUMENT_FN = 'parser_global::rdf_document';
+const RDF_DOCUMENT_FN = 'parser_global::rdf_document';
 
 /** Why the field cannot hold an RDF document, or null: the document is its only source. */
 function columnProblem(
@@ -58,7 +58,7 @@ interface Diagnostics {
 	degradations: PlanDegradation[];
 }
 
-export interface EmbeddedRdfContext {
+interface EmbeddedRdfContext {
 	tree: VirtualDiffusionTree;
 	/** compile.ts validateElementPlan, with this compile's options. */
 	validate: (elementTipo: string) => Promise<PlanValidationResult>;

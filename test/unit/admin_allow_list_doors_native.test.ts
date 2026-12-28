@@ -760,6 +760,11 @@ describe('RCZ-065 / RCY-163 — static censuses', () => {
 			reason:
 				'diffusion RDF service lookup on the publication side: the published graph, built by the diffusion runner, not per request',
 		},
+		'src/diffusion/resolve/service_filter.ts#matchingIds': {
+			sites: 1,
+			reason:
+				"diffusion RDF service_filter: narrows the linking records of a published graph, a resolution no user's grants may change. The search is pinned to the ids it is given (filter_by_locators) and answers only which of THOSE the stored filter keeps — no row or value leaves; the filter comes from the publication-services record through sanitizeClientSqo, and an invalid one throws",
+		},
 		'src/core/relations/order_locators.ts#rankLocatorsByColumns': {
 			sites: 1,
 			reason:
