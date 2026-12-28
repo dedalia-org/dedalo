@@ -184,9 +184,14 @@ describe.skipIf(nginxMissing)('(1) a real nginx', () => {
 			err: '',
 		});
 		expect(taken.out).toContain('runs on the new configuration');
-		// the old worker stops accepting a moment after the new one starts
-		for (let look = 0; look < 50 && (await said()) !== 'taken'; look += 1) await Bun.sleep(100);
-		expect(await said()).toBe('taken');
+		// the old worker stops accepting a moment after the new one starts: until then EITHER
+		// answers, so the first new answer is the proof and a second question is not asked
+		let answer = await said();
+		for (let look = 0; look < 50 && answer !== 'taken'; look += 1) {
+			await Bun.sleep(100);
+			answer = await said();
+		}
+		expect(answer).toBe('taken');
 		held.destroy();
 	}, 60_000);
 });
