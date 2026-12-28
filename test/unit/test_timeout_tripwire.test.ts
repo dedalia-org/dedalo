@@ -150,21 +150,27 @@ function filesUnder(rel: string, exts: string[]): string[] {
 	return out;
 }
 
+/** A package.json's scripts — parsed, not grepped: only script VALUES can run. */
+function censusPackageScripts(file: string, src: string): Invocation[] {
+	const { scripts } = JSON.parse(src) as { scripts: Record<string, string> };
+	return Object.entries(scripts)
+		.filter(([, cmd]) => /\bbun test\b/.test(cmd))
+		.map(([name, cmd]) => ({
+			file,
+			line: `${name}: ${cmd}`,
+			compliant: cmd.includes(EXPECTED_FLAG),
+		}));
+}
+
 /** The full census: every `bun test` invocation the scan can see, repo-wide. */
 function censusAll(): Invocation[] {
 	const out: Invocation[] = [];
 
-	// package.json scripts — parsed, not grepped: only script VALUES can run.
 	for (const file of [
 		'package.json',
 		...PUBLICATION_PACKAGES.map((dir) => `${dir}/package.json`),
 	]) {
-		const pkg = JSON.parse(read(file)) as { scripts: Record<string, string> };
-		for (const [name, cmd] of Object.entries(pkg.scripts)) {
-			if (/\bbun test\b/.test(cmd)) {
-				out.push({ file, line: `${name}: ${cmd}`, compliant: cmd.includes(EXPECTED_FLAG) });
-			}
-		}
+		out.push(...censusPackageScripts(file, read(file)));
 	}
 
 	// Shell scripts + workflow YAMLs + .gitlab-ci.yml — line-based.
@@ -285,6 +291,44 @@ describe('test_timeout_tripwire: one timeout value, carried everywhere it runs',
 		expect(
 			censusTsFile('ctl.ts', "console.log('Next: bun test test/unit/x.test.ts');").length,
 		).toBe(0);
+	});
+
+	// The publication packages' own shapes: each live command is read from the tree, then its
+	// limit is taken out — the same census must convict it. A site rewritten into a shape the
+	// census cannot read is red here, not silently out of sight.
+	test('positive controls: a publication package run that loses the limit is convicted', () => {
+		const verdict = (found: Invocation[], line: string) =>
+			found.filter((i) => i.line.includes(line)).map((i) => i.compliant);
+		const root = read('package.json');
+		for (const pkg of PUBLICATION_PACKAGES) {
+			const own = read(`${pkg}/package.json`);
+			expect(verdict(censusPackageScripts(pkg, own), 'test: '), pkg).toEqual([true]);
+			expect(
+				verdict(censusPackageScripts(pkg, own.replaceAll(` ${EXPECTED_FLAG}`, '')), 'test: '),
+				pkg,
+			).toEqual([false]);
+			const entry = `cd ${pkg} &&`;
+			expect(verdict(censusPackageScripts('package.json', root), entry), pkg).toEqual([true]);
+			expect(
+				verdict(
+					censusPackageScripts('package.json', root.replaceAll(` ${EXPECTED_FLAG}`, '')),
+					entry,
+				),
+				pkg,
+			).toEqual([false]);
+		}
+		// verify.ts's shared spawn: the limit rides as an argument beside the quoted command.
+		const stage = read('scripts/lib/daemon_stage.ts');
+		expect(verdict(censusTsFile('stage', stage), 'bash -c')).toEqual([true]);
+		expect(
+			verdict(censusTsFile('stage', stage.replaceAll(' ${TEST_TIMEOUT_FLAG}', '')), 'bash -c'),
+		).toEqual([false]);
+		// hermetic.sh's daemon_gate.
+		const gate = read('scripts/ci/hermetic.sh')
+			.split('\n')
+			.filter((l) => l.includes('bunx tsc --noEmit && bun test'));
+		expect(gate.map((l) => shellLineInvokesBunTest(l) && lineCarriesFlag(l))).toEqual([true]);
+		expect(gate.map((l) => lineCarriesFlag(l.replace(` ${EXPECTED_FLAG}`, '')))).toEqual([false]);
 	});
 
 	// Rule 5 — Bun ignores a bunfig `timeout`, so a package declaring one states a limit
