@@ -2503,8 +2503,9 @@ export const ERROR_REGISTRY = {
 	// core/db/pool.ts (db.pool_exhausted), behind the core/db/postgres.ts facade;
 	// the numbers (lane, ceiling, pool)
 	// ride in operator-only `coordinates`.
-	// A 57014 at or past the lane ceiling (DB_STATEMENT_TIMEOUT_MS, or a recorded SET
-	// LOCAL). An operator cancel, an abort cancel and the reserved lane stay raw.
+	// A 57014 the server's statement timeout raised, under a known lane ceiling
+	// (DB_STATEMENT_TIMEOUT_MS, or a recorded SET LOCAL). An operator cancel, an abort
+	// cancel and the reserved lane stay raw.
 	// Also raised by the doors that set their OWN budget via SET LOCAL (re-stated
 	// with `coordinates.door`): search/relation_targets.ts (the census clock, door
 	// `relation_targets`) and search/search_statement.ts (the one search executor:

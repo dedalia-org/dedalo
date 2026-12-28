@@ -15,6 +15,14 @@ shape by the id under which the source tree records each one
 
 Merged since the last release; these ship with the next one.
 
+### For users
+
+#### Fixed
+
+- **A database query stopped for taking too long always says so**
+
+    When the server's clock was corrected while a query was reaching its time limit, the query was stopped but the user could read "An unexpected error occurred" instead of the message about the time limit. Dédalo now takes the reason from PostgreSQL itself. The limit (`DB_STATEMENT_TIMEOUT_MS`) does not change.
+
 ### For developers
 
 #### Changed

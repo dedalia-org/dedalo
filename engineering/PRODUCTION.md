@@ -803,13 +803,15 @@ Census of the legitimately long statements (who is unbounded, and how):
 | Request traffic, and requests waiting behind a maintenance lock | Bounded — a typed 503 by design. Two request paths carry their OWN budget under the pool ceiling, so they stay bounded even when `DB_STATEMENT_TIMEOUT_MS` is set to `0` (its default is 60000, above): the `relation_targets` census (one 30 s whole-census deadline) and every search statement a `referenced_by` leaf rendered into (30 s per statement, wherever it runs — all search statements go through the ONE executor `src/core/search/search_statement.ts`, inside a caller's transaction too; the export selection cursor arms it as its `transaction_timeout`) — see WC-2026-10-30-search-referenced-by-leaf. |
 
 **The typed failures.** A 57014 is mapped to `db.statement_timeout` only when
-it IS the ceiling: the lane's ceiling is known and positive and the statement
-ran at least that long. A transaction's ceiling starts at its pool's and
+it IS the ceiling: the lane's ceiling is known and positive and PostgreSQL's
+message says the statement timeout fired. The message decides, not our clock: the
+server's deadline runs on the wall clock, and a clock correction fires it slightly
+early by the engine's. Under a translated `lc_messages` the statement must have run
+as long as the ceiling, less 5 ms. A transaction's ceiling starts at its pool's and
 follows a recorded `SET LOCAL statement_timeout` (an unparseable change makes
 it unknown — never mapped); a `ROLLBACK TO SAVEPOINT` restores the ceiling the
 savepoint was taken under, as Postgres restores the setting. An operator's `pg_cancel_backend`, the update
-engine's abort cancel, a cancel that lands before the ceiling, and anything on
-a reserved connection stay raw (`install/db/migrate.ts` reads the raw errno).
+engine's abort cancel, and anything on a reserved connection stay raw (`install/db/migrate.ts` reads the raw errno).
 
 Raise `DB_STATEMENT_TIMEOUT_MS` if a legitimate REQUEST-path operation on your
 install (a large export) exceeds it; measure first with `DEDALO_SLOW_QUERY_MS`.

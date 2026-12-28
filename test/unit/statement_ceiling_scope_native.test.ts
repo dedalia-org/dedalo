@@ -21,9 +21,9 @@
  * and reserve lanes to a SEPARATE maintenance pool whose startup
  * `statement_timeout` is 0 (no pooled GUC is ever mutated); the scope expires on
  * exit (a leaked timer falls back to the bounded pool — the S2-14 analogue) and
- * detached jobs never inherit it; a 57014 at or past the lane's ceiling maps to
- * 503 `db.statement_timeout` (an operator cancel, or a reserved-lane 57014, stays
- * raw); the recorder tracks `SET LOCAL statement_timeout` and savepoints; the
+ * detached jobs never inherit it; a 57014 the server's statement timeout raised
+ * maps to 503 `db.statement_timeout` (an operator cancel, or a reserved-lane 57014,
+ * stays raw); the recorder tracks `SET LOCAL statement_timeout` and savepoints; the
  * acquire timeout is 503 `db.pool_exhausted`; reserve takes a gate slot; a session
  * SET in ANY statement of a text is refused; EVERY connection-taking Bun member
  * (enumerated from a real Bun SQL instance — an allowlist, not a denylist) is
@@ -181,6 +181,48 @@ await leg('recorder_release_savepoint', () => withTransaction(async () => {
 	await sql.unsafe('SELECT pg_sleep(0.3)', []);
 	return 'NO ERROR';
 }));
+
+// WHO CANCELLED. Postgres sets its deadline on the WALL clock, the engine times the
+// statement on a monotonic one: a wall clock nudged forward fires the ceiling EARLY by
+// ours (measured: 1 ms gained every second, 111 of 1,980). No leg can move the server's
+// clock, so OURS is driven — it reads 0 until the statement is under way, then
+// elapsedMs — and the server raises the 57014 with the text under test.
+await leg('who_cancelled', async () => {
+	const TIMEOUT = 'canceling statement due to statement timeout';
+	const USER_REQUEST = 'canceling statement due to user request';
+	const TRANSLATED = 'sentencia cancelada por tiempo agotado';
+	const raise = (message, state = '57014') =>
+		"DO $$ BEGIN PERFORM pg_sleep(0.1); RAISE EXCEPTION '" + message + "' USING ERRCODE = '" + state + "'; END $$";
+	const timed = async (elapsedMs, text) => {
+		const realNow = performance.now;
+		let reading = 0;
+		performance.now = () => reading;
+		const underWay = setTimeout(() => { reading = elapsedMs; }, 50);
+		try { await sql.unsafe(text, []); return 'NO ERROR'; }
+		finally { clearTimeout(underWay); performance.now = realNow; }
+	};
+	const outcome = (work) => work().then((value) => ({ code: value }), describe);
+	const pooled = (elapsedMs, text) => outcome(() => timed(elapsedMs, text));
+	const inTx = (elapsedMs, text, before) => outcome(() => withTransaction(async () => {
+		if (before !== undefined) await sql.unsafe(before, []);
+		return timed(elapsedMs, text);
+	}));
+	return {
+		timeout_early_pooled: await pooled(249.8, raise(TIMEOUT)),
+		timeout_early_tx: await inTx(249.8, raise(TIMEOUT)),
+		timeout_far_early_tx: await inTx(100, raise(TIMEOUT)),
+		real_early_tx: await inTx(249.8, SLEEP),
+		user_request_early_tx: await inTx(150, raise(USER_REQUEST)),
+		user_request_late_tx: await inTx(300, raise(USER_REQUEST)),
+		user_request_late_pooled: await pooled(300, raise(USER_REQUEST)),
+		translated_late_tx: await inTx(250, raise(TRANSLATED)),
+		translated_drift_tx: await inTx(247, raise(TRANSLATED)),
+		translated_early_tx: await inTx(200, raise(TRANSLATED)),
+		timeout_unknown_ceiling: await inTx(300, raise(TIMEOUT), "SELECT set_config('statement_timeout', '400', true)"),
+		timeout_lifted_ceiling: await inTx(300, raise(TIMEOUT), 'SET LOCAL statement_timeout = 0'),
+		timeout_other_state: await inTx(300, raise(TIMEOUT, 'P0001')),
+	};
+});
 
 await leg('reserved_raw', async () => {
 	const reserved = await sql.reserve();
@@ -903,6 +945,39 @@ describe('a 57014 that is NOT the ceiling stays raw', () => {
 		const reserved = legValue('reserved_raw') as ErrorShape;
 		expect(reserved.errno).toBe('57014');
 		expect(reserved.dedalo).toBe(false);
+	});
+});
+
+describe("WHO cancelled is the server's word; the elapsed time is only the fallback", () => {
+	const outcomes = () => legValue('who_cancelled') as Record<string, ErrorShape>;
+	const verdicts = (names: string[]) =>
+		Object.fromEntries(names.map((name) => [name, outcomes()[name]?.code]));
+	const all = (names: string[], code: string) =>
+		Object.fromEntries(names.map((name) => [name, code]));
+	const TYPED = 'db.statement_timeout';
+	const RAW = 'ERR_POSTGRES_SERVER_ERROR';
+
+	test('a server statement timeout is typed however early our clock says it fired, on both lanes', () => {
+		const names = ['timeout_early_pooled', 'timeout_early_tx', 'timeout_far_early_tx'];
+		expect(verdicts(names)).toEqual(all(names, TYPED));
+	});
+	test('a REAL ceiling our clock reads as early is typed', () => {
+		expect(verdicts(['real_early_tx'])).toEqual({ real_early_tx: TYPED });
+	});
+	test('a cancel on user request stays raw, even past the ceiling', () => {
+		const names = ['user_request_early_tx', 'user_request_late_tx', 'user_request_late_pooled'];
+		expect(verdicts(names)).toEqual(all(names, RAW));
+	});
+	test('a translated message falls back to the elapsed time, a few milliseconds of clock drift allowed', () => {
+		expect(verdicts(['translated_late_tx', 'translated_drift_tx', 'translated_early_tx'])).toEqual({
+			translated_late_tx: TYPED,
+			translated_drift_tx: TYPED,
+			translated_early_tx: RAW,
+		});
+	});
+	test('an unknown or lifted ceiling, or another SQLSTATE, is never typed by the message', () => {
+		const names = ['timeout_unknown_ceiling', 'timeout_lifted_ceiling', 'timeout_other_state'];
+		expect(verdicts(names)).toEqual(all(names, RAW));
 	});
 });
 

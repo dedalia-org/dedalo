@@ -37,6 +37,9 @@ export { sqlStateOf } from './sql_state.ts';
 /** SQLSTATE query_canceled — a statement_timeout, a pg_cancel_backend, … */
 const QUERY_CANCELED = '57014';
 
+/** How early the server's wall-clock deadline may fire by our monotonic clock. */
+const CLOCK_DRIFT_MS = 5;
+
 /** SQLSTATE lock_not_available — a `lock_timeout` fired. */
 const LOCK_NOT_AVAILABLE = '55P03';
 
@@ -179,11 +182,26 @@ export function unstorableTextFailure(
 }
 
 /**
+ * Did the server's `statement_timeout` cancel this statement? The server says so
+ * in the message, and that is the answer: its deadline runs on the WALL clock and
+ * `elapsedMs` on a monotonic one, so a nudged wall clock fires the ceiling early
+ * by ours. No field but the message tells a timeout from a cancel on request (same
+ * SQLSTATE, same routine), and `lc_messages` translates it: any other text is
+ * judged by the time it ran, less a small clock drift.
+ */
+function stoppedByStatementTimeout(error: unknown, ceilingMs: number, elapsedMs: number): boolean {
+	const message = error instanceof Error ? error.message : '';
+	if (message === 'canceling statement due to statement timeout') return true;
+	if (message === 'canceling statement due to user request') return false;
+	return elapsedMs >= ceilingMs - CLOCK_DRIFT_MS;
+}
+
+/**
  * A 57014 that IS the lane's statement ceiling → the typed 503. Mapped only
  * when all four hold: the SQLSTATE is 57014, the ceiling is KNOWN (not null)
- * and positive, and the statement ran at least that long. Everything else — an
- * operator's pg_cancel_backend, the OPS-6 abort cancel, a cancel that landed
- * before the ceiling — is returned raw.
+ * and positive, and the server's statement timeout is what fired
+ * (stoppedByStatementTimeout). Everything else — an operator's
+ * pg_cancel_backend, the OPS-6 abort cancel — is returned raw.
  */
 export function typedFailure(
 	error: unknown,
@@ -194,7 +212,8 @@ export function typedFailure(
 	const unstorable = unstorableTextFailure(error, lane);
 	if (unstorable !== null) return unstorable;
 	if (ceilingMs === null || ceilingMs <= 0) return error;
-	if (sqlStateOf(error) !== QUERY_CANCELED || elapsedMs < ceilingMs) return error;
+	if (sqlStateOf(error) !== QUERY_CANCELED) return error;
+	if (!stoppedByStatementTimeout(error, ceilingMs, elapsedMs)) return error;
 	return new DedaloError('db.statement_timeout', {
 		message: `postgres: a ${lane} statement ran past its ${ceilingMs}ms statement ceiling`,
 		cause: error,
