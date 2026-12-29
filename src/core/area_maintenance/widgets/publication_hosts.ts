@@ -690,7 +690,31 @@ export async function publicationHostsValue(
 	const read = readRegistry(deps);
 	// ROOT ONLY: the drafts of "New publication host" (publication_host_setup.ts). Another admin's
 	// payload carries no `drafts` key at all (a draft names a future host's address and accounts).
-	const draftsPart = await draftsPartOf(isRoot, loadSetup, read.ok ? read.file : null);
+	// Read beside the hosts, not before them: it can wait for a code server.
+	const [draftsPart, served] = await Promise.all([
+		draftsPartOf(isRoot, loadSetup, read.ok ? read.file : null),
+		hostsPartOf(read, deps, isRoot),
+	]);
+	return {
+		data: {
+			registry_path: isRoot ? deps.registryPath() : null,
+			engine_qualities: deps.engineQualities(),
+			is_root: isRoot,
+			// the pair command with this installation's own account, Bun and checkout (root only:
+			// it names paths of this server)
+			pair_command: isRoot ? pairCommand() : null,
+			...draftsPart,
+			...served,
+		},
+	};
+}
+
+/** The registry's state, its hosts' rows and what they share, for everyone who sees the panel. */
+async function hostsPartOf(
+	read: ReturnType<typeof readRegistry>,
+	deps: PublicationHostsDeps,
+	isRoot: boolean,
+): Promise<Record<string, unknown>> {
 	// ONE runtime read for the whole panel (panel_runtime.ts): a corrupt file is a red
 	// `runtime_invalid`, never a 500. Fixed decorator order for phases 5/6:
 	// rows → withMediaCopyCheck → attachProbe, each taking panelRuntime.runtime; then
@@ -698,28 +722,16 @@ export async function publicationHostsValue(
 	const panelRuntime = await deps.loadPanelRuntime(
 		read.ok ? read.file.hosts.map((host) => host.name) : [],
 	);
-	const common = {
-		registry_path: isRoot ? deps.registryPath() : null,
-		engine_qualities: deps.engineQualities(),
-		is_root: isRoot,
-		// the pair command with this installation's own account, Bun and checkout (root only:
-		// it names paths of this server)
-		pair_command: isRoot ? pairCommand() : null,
-		runtime_invalid: panelRuntime.runtime_invalid,
-		...draftsPart,
-	};
 	if (!read.ok) {
 		return {
-			data: {
-				...common,
-				registry: {
-					state: 'registry_invalid',
-					reason: read.reason,
-					check: registryInvalidCheck(read.reason),
-				},
-				hosts: null,
-				api_lockstep: deps.buildApiLockstepPanel([], panelRuntime.runtime),
+			runtime_invalid: panelRuntime.runtime_invalid,
+			registry: {
+				state: 'registry_invalid',
+				reason: read.reason,
+				check: registryInvalidCheck(read.reason),
 			},
+			hosts: null,
+			api_lockstep: deps.buildApiLockstepPanel([], panelRuntime.runtime),
 		};
 	}
 	const now = deps.now();
@@ -732,12 +744,10 @@ export async function publicationHostsValue(
 		.map((row) => withMediaCopyCheck(row, panelRuntime.runtime, now))
 		.map((row) => attachProbe(row, rowProbe(panelRuntime, row.name), now, PROBE_MAX_AGE_MS));
 	return {
-		data: {
-			...common,
-			registry: { state: 'ok', reason: null, check: null },
-			hosts,
-			api_lockstep: deps.buildApiLockstepPanel(hosts, panelRuntime.runtime),
-		},
+		runtime_invalid: panelRuntime.runtime_invalid,
+		registry: { state: 'ok', reason: null, check: null },
+		hosts,
+		api_lockstep: deps.buildApiLockstepPanel(hosts, panelRuntime.runtime),
 	};
 }
 

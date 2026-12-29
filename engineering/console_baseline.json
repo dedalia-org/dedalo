@@ -41,7 +41,7 @@
 		"src/core/area_maintenance/widgets/error_reports.ts": 1,
 		"src/core/area_maintenance/widgets/export_hierarchy.ts": 1,
 		"src/core/area_maintenance/widgets/media_control.ts": 1,
-		"src/core/area_maintenance/widgets/publication_host_setup.ts": 6,
+		"src/core/area_maintenance/widgets/publication_host_setup.ts": 5,
 		"src/core/area_maintenance/widgets/publication_hosts.ts": 15,
 		"src/core/area_maintenance/widgets/registry.ts": 1,
 		"src/core/components/component_external/value.ts": 1,
@@ -254,7 +254,7 @@
 	},
 	"summary": {
 		"files": 249,
-		"total": 734
+		"total": 733
 	},
 	"fingerprints": {
 		"src/ai/api/settings.ts": ["e75970f659d6"],
@@ -352,7 +352,6 @@
 			"3d5f918e0912",
 			"7164a7098d11",
 			"7802242877be",
-			"7d5fced7e1ee",
 			"b66da311009b",
 			"e96b3d3e914c"
 		],

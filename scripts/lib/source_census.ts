@@ -2943,7 +2943,7 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 	{
 		id: 'catch_disposition_baseline',
 		// Measured at the Phase-B freeze, 2026-12-20; lowered P2-23 (1243 -> 1235), Wave 2A (1235 -> 1232), Wave 5 (1232 -> 1194), Wave 6 Q1.6 (1194 -> 950), S3 merge (950 -> 937).
-		totalCeiling: 885,
+		totalCeiling: 884,
 		baseline: 'engineering/catch_disposition_baseline.json',
 		gate: 'test/unit/catch_disposition_census.test.ts',
 		counts:
@@ -2965,7 +2965,7 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 		id: 'console_baseline',
 		// Measured at the Phase-B freeze, 2026-12-20 (890); P3-3 -> 869; P2-23 -> 861; Wave 5 -> 837; Wave 6 Q1.6 -> 779; S3 merge -> 771; linked tools -> 734.
 		// Lower it when the census shrinks.
-		totalCeiling: 734,
+		totalCeiling: 733,
 		baseline: 'engineering/console_baseline.json',
 		gate: 'test/unit/console_ratchet.test.ts',
 		counts:

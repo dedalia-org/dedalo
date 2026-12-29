@@ -1070,6 +1070,7 @@ describe('the actions: root only, the store, the panel rows', () => {
 			),
 		);
 		expect(two?.install).toBeNull();
+		expect([one?.install_unprepared, two?.install_unprepared]).toEqual([false, false]);
 		expect(reads).toBe(1);
 		// paired by init (the registry holds it over the socket): no block any more
 		saveRegistry({
@@ -1091,12 +1092,15 @@ describe('the actions: root only, the store, the panel rows', () => {
 				throw new Error('no release tree');
 			},
 		});
-		const spy = spyOn(console, 'error').mockImplementation(() => {});
+		const spy = spyOn(console, 'warn').mockImplementation(() => {});
 		try {
 			saveRegistry({ version: 1, hosts: [] });
 			const rows2 = await draftRows(broken.deps, loadRegistry());
 			expect(rows2.state).toBe('ok');
-			expect(rows2.drafts?.find((row) => row.name === 'museum_org')?.install).toBeNull();
+			// …and the row says so; a two-machine draft has no steps to prepare
+			expect(rows2.drafts?.map((row) => [row.name, row.install, row.install_unprepared])).toEqual(
+				rows2.drafts?.map((row) => [row.name, null, row.name === 'museum_org']) ?? [],
+			);
 			expect(spy).toHaveBeenCalled();
 		} finally {
 			spy.mockRestore();

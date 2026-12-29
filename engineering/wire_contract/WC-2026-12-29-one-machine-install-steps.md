@@ -17,6 +17,10 @@
     `check`, `install`. `null` exactly when `release.archive` is null.
   - `work_missing: string | null`: why the draft carries no `work` block (it was a comment).
   - REMOVED: `command`.
+  - ADDED beside it: `drafts[].install_unprepared: boolean`, true when the draft awaits its steps
+    and they could not be prepared (the reason is in the server log); `install` is then null.
+  - `release.checked` ends at the first server that publishes the archive. The answer is
+    remembered: 10 minutes when published, 1 minute otherwise.
 - **`save_draft` msg** (one machine): "Run the install steps shown under it on this server, in order".
 - **Reason:** Copy took comments and JSON with the command; the text named one code server and a
   GitHub digest listing that the running release did not have there; the operator cannot know the

@@ -46,7 +46,7 @@
 		"src/core/area_maintenance/widgets/media_control.ts": 1,
 		"src/core/area_maintenance/widgets/menu_skip_tipos.ts": 1,
 		"src/core/area_maintenance/widgets/publication_api.ts": 2,
-		"src/core/area_maintenance/widgets/publication_host_setup.ts": 5,
+		"src/core/area_maintenance/widgets/publication_host_setup.ts": 4,
 		"src/core/area_maintenance/widgets/publication_hosts.ts": 9,
 		"src/core/area_maintenance/widgets/registry.ts": 1,
 		"src/core/area_maintenance/widgets/sequences_status.ts": 2,
@@ -326,7 +326,7 @@
 	},
 	"summary": {
 		"files": 321,
-		"total": 885,
+		"total": 884,
 		"zero_tier": {
 			"src/core/api/": 0,
 			"src/core/security/": 0,
@@ -454,7 +454,6 @@
 			"62166c95bad5",
 			"66e9cd29c6db",
 			"b4af26f406c6",
-			"d9aa972a3c74",
 			"eaed7bcecd6d"
 		],
 		"src/core/area_maintenance/widgets/publication_hosts.ts": [

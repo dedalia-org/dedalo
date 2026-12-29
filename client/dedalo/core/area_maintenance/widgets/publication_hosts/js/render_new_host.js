@@ -365,6 +365,12 @@ const render_draft = function (self, row, parent, body_response, release_kind = 
 	const one_machine_install = !two && awaiting && row.install ? row.install : null;
 	if (one_machine_install) {
 		render_one_machine_install(one_machine_install, card);
+	} else if (awaiting && row.install_unprepared) {
+		install_warning(
+			get_label.publication_hosts_install_unprepared ||
+				'The install steps could not be prepared: the reason is in the server log. Reload the panel, or install from the kit.',
+			card,
+		);
 	}
 
 	const actions = ui.create_dom_element({
@@ -469,7 +475,7 @@ const install_step_text = () => ({
 		title: get_label.publication_hosts_step_install || 'Install',
 		note:
 			get_label.publication_hosts_step_install_note ||
-			'The installer asks some questions and shows its changes before it applies them. When it finishes, reload this panel: this draft shows as paired.',
+			'The installer asks some questions and shows its changes before it applies them. If it stops because something is missing, do what it says and run this step again. When it finishes, reload this panel: this draft shows as paired.',
 	},
 });
 

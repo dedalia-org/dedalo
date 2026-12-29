@@ -8,6 +8,8 @@ import { describe, expect, test } from 'bun:test';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import {
 	type RunningReleaseDeps,
+	type RunningReleaseSource,
+	rememberedReleaseSource,
 	runningReleaseSource,
 } from '../../src/core/update/running_release_source.ts';
 
@@ -118,6 +120,42 @@ describe('the running release on the configured code servers', () => {
 			},
 		};
 		expect((await runningReleaseSource(failing)).checked[0]?.outcome).toBe('refused');
+	});
+
+	test('a later server that never answers is not waited for', async () => {
+		const url = `${BETA}/dedalo/install/code/7.0.0/7.0.0.zip`;
+		const { deps } = world('7.0.0', [BETA, OWN], [`${url}.sha256`]);
+		const fetchText: RunningReleaseDeps['fetchText'] = (target, options) =>
+			String(target).startsWith(OWN) ? new Promise(() => {}) : deps.fetchText(target, options);
+		const source = await runningReleaseSource({ ...deps, fetchText });
+		expect(source.archive?.url).toBe(url);
+		expect(source.checked).toEqual([{ host: 'beta7.dedalo.dev', outcome: 'published' }]);
+	});
+
+	test('the panel asks once: loads share a lookup and its answer, for as long as it stands', async () => {
+		let clock = Date.now() + 10 ** 9; // after anything another test left remembered
+		let asked = 0;
+		const answers = (archive: RunningReleaseSource['archive']) => async () => {
+			asked += 1;
+			return { version: '7.0.0', dev: false, archive, checked: [] };
+		};
+		const load = (ask: () => Promise<RunningReleaseSource>) =>
+			rememberedReleaseSource(ask, () => clock);
+		const nowhere = answers(null);
+		await Promise.all([load(nowhere), load(nowhere)]);
+		clock += 59_000;
+		await load(nowhere);
+		expect(asked).toBe(1);
+		clock += 2_000; // over a minute: a server may have published it since
+		const found = answers({ url: `${BETA}/x.zip`, host: 'beta7.dedalo.dev', official: true });
+		expect((await load(found)).archive).not.toBeNull();
+		clock += 9 * 60_000;
+		await load(found);
+		expect(asked).toBe(2);
+		clock += 2 * 60_000;
+		await expect(load(() => Promise.reject(new Error('lookup broke')))).rejects.toThrow('broke');
+		await load(found); // a failure is not remembered
+		expect(asked).toBe(3);
 	});
 
 	test('a developer build is said to be one', async () => {

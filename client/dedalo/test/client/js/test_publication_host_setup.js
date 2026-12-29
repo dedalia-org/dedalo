@@ -75,6 +75,7 @@ const draft_row = (overrides = {}) =>
 			paired_as: null,
 			kit: null,
 			install: null,
+			install_unprepared: false,
 		},
 		overrides,
 	);
@@ -288,6 +289,20 @@ describe('PUBLICATION HOST SETUP (New publication host)', function () {
 		);
 		assert.isNull(paired.querySelector('.pair_package'), 'a paired draft has no upload');
 		assert.isTrue(paired.querySelector('.button_build_kit').disabled);
+	});
+
+	it('steps that could not be prepared: the card says so and keeps the kit; any other draft says nothing', async () => {
+		for (const unprepared of [true, false]) {
+			const content = await mount(
+				build_widget(value([one_machine_row({ install: null, install_unprepared: unprepared })])),
+			);
+			assert.strictEqual(
+				content.querySelectorAll('.install_warning').length,
+				unprepared ? 1 : 0,
+			);
+			assert.isNull(content.querySelector('.one_machine_install'));
+			assert.isFalse(content.querySelector('.button_build_kit').disabled);
+		}
 	});
 
 	// P2-22 (WC-2026-12-20-publication-host-unknown-states): an unreadable host registry makes

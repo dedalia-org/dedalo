@@ -21,6 +21,7 @@
 import { config } from '../../config/config.ts';
 import { isOfficialUpdateUrl } from '../../config/update_hosts.ts';
 import { isDedaloError } from '../errors/dedalo_error.ts';
+import { ignoreRejection, reportDegraded } from '../errors/swallow.ts';
 import { assertConfiguredMasterUrl } from '../ontology/ontology_manifest.ts';
 import { isValidName } from '../security/name_grammar.ts';
 import { fetchBoundedText } from '../security/ssrf_guard.ts';
@@ -63,11 +64,28 @@ export interface RunningReleaseDeps {
 	fetchText: typeof fetchBoundedText;
 }
 
-/** What a failed ask says: no such file, another HTTP answer, or no answer at all. */
-function failedOutcome(error: unknown): 'not_published' | 'refused' | 'no_answer' {
-	const status = isDedaloError(error) ? error.coordinates?.status : undefined;
-	if (status === 404) return 'not_published';
-	return status === undefined ? 'no_answer' : 'refused';
+/** The HTTP status a failed ask was answered with; undefined: no answer at all. */
+function answeredStatus(error: unknown): unknown {
+	return isDedaloError(error) ? error.coordinates?.status : undefined;
+}
+
+/** `published` where a digest stands beside the archive. A 404 is an answer too: not published yet is ordinary. */
+async function publicationOf(
+	url: string,
+	deps: RunningReleaseDeps,
+): Promise<'published' | 'not_published'> {
+	try {
+		const sidecar = await deps.fetchText(`${url}.sha256`, {
+			timeoutMs: SIDECAR_TIMEOUT_MS,
+			maxBytes: SIDECAR_MAX_BYTES,
+		});
+		const digest = sidecar.trim().split(/\s+/)[0] ?? '';
+		return isValidName('sha256Hex', digest) ? 'published' : 'not_published';
+	} catch (error) {
+		if (answeredStatus(error) !== 404) throw error;
+		// swallow:probe a 404 is this server's answer: it does not publish the release
+		return 'not_published';
+	}
 }
 
 async function askServer(
@@ -84,19 +102,31 @@ async function askServer(
 	);
 	if (protocol !== 'https:') return { host, url, outcome: 'not_https' };
 	try {
-		const sidecar = await deps.fetchText(`${url}.sha256`, {
-			timeoutMs: SIDECAR_TIMEOUT_MS,
-			maxBytes: SIDECAR_MAX_BYTES,
-		});
-		const digest = sidecar.trim().split(/\s+/)[0] ?? '';
-		return { host, url, outcome: isValidName('sha256Hex', digest) ? 'published' : 'not_published' };
+		return { host, url, outcome: await publicationOf(url, deps) };
 	} catch (error) {
-		const outcome = failedOutcome(error);
-		if (outcome !== 'not_published') {
-			console.warn(`[running_release] ${host} ${outcome} for ${path.file}`, error);
-		}
+		if (!isDedaloError(error)) throw error; // an engine defect, never a server's answer
+		const outcome = answeredStatus(error) === undefined ? 'no_answer' : 'refused';
+		reportDegraded('running_release', outcome, error, { host, file: path.file });
 		return { host, url, outcome };
 	}
+}
+
+/**
+ * Every server asked at once, heard in the operator's order up to the first that publishes the
+ * archive: a later one that is slow is never waited for.
+ */
+async function firstPublished(
+	path: { triple: string; file: string },
+	deps: RunningReleaseDeps,
+): Promise<Awaited<ReturnType<typeof askServer>>[]> {
+	const asked = deps.servers.map((server) => askServer(server, path, deps));
+	for (const answer of asked) ignoreRejection(answer); // one not heard is no unhandled rejection
+	const heard: Awaited<ReturnType<typeof askServer>>[] = [];
+	for (const answer of asked) {
+		heard.push(await answer);
+		if (heard.at(-1)?.outcome === 'published') break;
+	}
+	return heard;
 }
 
 /** The running release's archive on the first configured code server that publishes it. */
@@ -110,10 +140,7 @@ export async function runningReleaseSource(
 	const { version } = deps;
 	const name = releaseArchiveNameOf(`${version}.zip`);
 	const path = name === null ? null : { triple: name.triple, file: `${version}.zip` };
-	const answers =
-		path === null
-			? []
-			: await Promise.all(deps.servers.map((server) => askServer(server, path, deps)));
+	const answers = path === null ? [] : await firstPublished(path, deps);
 	const found = answers.find((answer) => answer.outcome === 'published');
 	return {
 		version,
@@ -124,4 +151,43 @@ export async function runningReleaseSource(
 				: { url: found.url, host: found.host, official: isOfficialUpdateUrl(found.url) },
 		checked: answers.map(({ host, outcome }) => ({ host, outcome })),
 	};
+}
+
+/** A published archive stays where it is; any other answer may change, so it is asked again soon. */
+const PUBLISHED_KEPT_MS = 10 * 60_000;
+const OTHER_KEPT_MS = 60_000;
+
+/** One lookup: its answer, and until when it stands (Infinity while the servers are being asked). */
+interface RememberedLookup {
+	answer: Promise<RunningReleaseSource>;
+	until: number;
+}
+let remembered: RememberedLookup | null = null;
+
+/**
+ * {@link runningReleaseSource} for the panel, which reads it at every load: one lookup at a time,
+ * its answer remembered, so a silent server delays one load and not every one. A lookup that
+ * throws is not remembered.
+ */
+export function rememberedReleaseSource(
+	ask: () => Promise<RunningReleaseSource>,
+	now: () => number = Date.now,
+): Promise<RunningReleaseSource> {
+	if (remembered !== null && now() < remembered.until) return remembered.answer;
+	const lookup = async (): Promise<RunningReleaseSource> => {
+		try {
+			const source = await ask();
+			entry.until = now() + (source.archive === null ? OTHER_KEPT_MS : PUBLISHED_KEPT_MS);
+			return source;
+		} catch (error) {
+			entry.until = 0;
+			throw error;
+		}
+	};
+	const entry: RememberedLookup = {
+		until: Number.POSITIVE_INFINITY,
+		answer: Promise.resolve().then(lookup),
+	};
+	remembered = entry;
+	return entry.answer;
 }

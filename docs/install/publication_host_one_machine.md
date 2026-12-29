@@ -76,7 +76,7 @@ configured to update from
 their order, and uses the first one that publishes the running version. When that server is not
 an official Dédalo one, the step names it: continue only if it belongs to your institution. When
 no server publishes the version, the panel shows no steps, and says which version it looked for
-and what each server answered. Add a server that has it (a
+and what each server answered. It asks again after a minute. Add a server that has it (a
 prerelease is published on `beta7.dedalo.dev`, which the installer does not configure), or use
 [the kit](publication_host_operations.md#new-publication-host), which the panel builds itself. A
 developer build is replaced on the server at every build, so its download can be newer than the
@@ -143,7 +143,8 @@ is, how v1 reaches it, which database v1 reads when only one is named, that v1 u
 account, and that logs in the web server's own log directory are already rotated.
 
 What only you can provide (a missing package, a missing virtual host) is checked **before the
-first question**: init stops there with the command, and asks nothing it would ask again. A
+first question**: init stops there with the command, and asks nothing it would ask again.
+Nothing has been changed: do what it says, then run the **Install** step again. A
 server with no MariaDB is one of those: init says *MariaDB is not installed on this server*
 with the command that installs it ([`host.mariadb`](publication_host_troubleshooting.md#init-host-mariadb)),
 and asks nothing about a MariaDB that is not there.

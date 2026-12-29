@@ -85,6 +85,7 @@ import {
 import { trimChars, trimEndChars } from '../../config/linear_text.ts';
 import { publicationHostCommand } from '../../config/units_refresh_command.ts';
 import { expectJsonObject, isJsonObject } from '../concepts/guards.ts';
+import { DedaloError } from '../errors/dedalo_error.ts';
 import {
 	JsonFileError,
 	readPrivateJsonTextSync,
@@ -1169,11 +1170,15 @@ export function oneMachineInstall(
 	release: RunningReleaseSource,
 ): OneMachineInstall {
 	if (draft.listen.kind !== 'unix') {
-		throw new Error(`draft '${name}' listens on TLS: two machines install from the kit`);
+		throw new DedaloError('internal.invariant', {
+			message: `draft '${name}' listens on TLS: two machines install from the kit`,
+		});
 	}
 	const json = oneMachineDraftJson(draft, source);
 	if (json.split('\n').includes(DRAFT_HEREDOC_END)) {
-		throw new Error(`draft '${name}' holds the heredoc terminator line`);
+		throw new DedaloError('internal.invariant', {
+			message: `draft '${name}' holds the heredoc terminator line`,
+		});
 	}
 	const draftFile = `${ONE_MACHINE_DRAFT_DIR}/${draft.instance}.draft.json`;
 	const file = shellWord(draftFile);

@@ -49,6 +49,7 @@ import { userInfo } from 'node:os';
 import { sameListenHost } from '../../../../publication/host_agent/src/provision/layout.ts';
 import type { PairingParts } from '../../../../publication/host_agent/src/provision/pairing_package.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
+import { reportDegraded } from '../../errors/swallow.ts';
 import type {
 	DraftContext,
 	DraftsFile,
@@ -292,8 +293,8 @@ export async function loadDefaultSetupDeps(): Promise<SetupDeps> {
 		},
 		runningRelease: async () => {
 			// lazy:cold loaded when an operator opens the setup panel, never at boot
-			const { runningReleaseSource } = await import('../../update/running_release_source.ts');
-			return runningReleaseSource();
+			const release = await import('../../update/running_release_source.ts');
+			return release.rememberedReleaseSource(release.runningReleaseSource);
 		},
 		oneMachineInstall: drafts.oneMachineInstall,
 		buildKit: rootKitBuild(kits.buildPanelKit),
@@ -475,9 +476,11 @@ export interface DraftRow {
 	/**
 	 * An AWAITING ONE-MACHINE draft: the steps to run on this server (drafts.ts
 	 * oneMachineInstall). null for a paired draft, a two-machine draft (the kit + the sealed
-	 * package), or when this server's install facts could not be read (logged; the kit stays).
+	 * package), or when `install_unprepared` says why there are none.
 	 */
 	install: OneMachineInstall | null;
+	/** The steps of an awaiting one-machine draft could not be prepared (logged): the panel says so. */
+	install_unprepared: boolean;
 }
 
 function kitSummary(kit: PanelKit | null): Omit<PanelKit, 'file'> | null {
@@ -519,6 +522,7 @@ export async function draftRows(
 				paired_as: paired?.name ?? null,
 				kit: kitSummary(kit),
 				install: rowInstall(deps, stored, state === 'awaiting', source),
+				install_unprepared: awaits(stored) && source === null,
 			};
 		}),
 	);
@@ -531,13 +535,13 @@ interface InstallFacts {
 	release: RunningReleaseSource;
 }
 
-/** The install facts, or null (logged: the rows then offer the kit alone). */
+/** The install facts, or null (logged, and said on the row: `install_unprepared`). */
 async function installFactsOrNull(deps: SetupDeps): Promise<InstallFacts | null> {
 	try {
 		const [source, release] = await Promise.all([deps.installSource(), deps.runningRelease()]);
 		return { source, release };
 	} catch (error) {
-		console.error(`${TAG} install facts unreadable: the one-machine steps are not shown`, error);
+		reportDegraded('publication_hosts', 'install_facts_unreadable', error);
 		return null;
 	}
 }

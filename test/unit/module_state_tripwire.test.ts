@@ -369,6 +369,10 @@ const ALLOWLISTED_MODULE_LET = new Set<string>([
 	// of hashing two API trees on every get_value. Install-static facts (the running
 	// tree's release or refusal + a time), overwritten by every round, never identity.
 	'core/publication_host/api_reconcile.ts:lastVerdict',
+	// Which configured code server publishes the RUNNING release (running_release_source.ts):
+	// a fact about this install's version and CODE_SERVERS, never identity. Expires by time
+	// (10 min published, 1 min otherwise); a lookup that throws clears it.
+	'core/update/running_release_source.ts:remembered',
 	// Retention scheduler (audit 2026-08-26 P2-9): the armed latch, the daily
 	// interval handle and the drain abort handle (T1-24). Same class as the
 	// reconcile scheduler above — process-wide
