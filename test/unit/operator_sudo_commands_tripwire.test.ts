@@ -1192,9 +1192,10 @@ const DOCS_EXEMPT: readonly { commands: readonly string[]; reason: string }[] = 
 			'sudo semanage fcontext -a -t var_lib_t "$E/dedalo(/.*)?"',
 			'sudo semanage fcontext -a -t var_lib_t "$E/private(/.*)?"',
 			'sudo semanage fcontext -a -t var_lib_t "$E/backups(/.*)?"',
+			'sudo semanage fcontext -a -t httpd_sys_content_t "$ME(/.*)?"',
 		],
 		reason:
-			"adds a file-context RULE (a regular expression of the install folder, `$E` from the page's variables block): the policy store is root's, no file is opened, labelled or run until the account relabels its own folder",
+			"adds a file-context RULE (a regular expression of the install folder or of the media root, `$E` and `$ME` from the page's variables block): the policy store is root's, no file is opened, labelled or run until the account relabels its own folder",
 	},
 ];
 
@@ -1246,17 +1247,22 @@ const ROOT_ARGV_SHAPES: readonly { argv: string; reason: string }[] = [
 			"the release's certificate script from the instance's ROOT-OWNED bin dir, writing the root-owned tls dir",
 	},
 	{
-		argv: '/opt/dedalo/instances/<i>/bin/dedalo-media-rules.sh --source /srv/dedalo/<i>/dedalo/media --dest /etc/nginx/dedalo/<i> --media-dir media',
+		argv: '/opt/dedalo/instances/<i>/bin/dedalo-media-rules.sh --source $MEDIA --dest /etc/nginx/dedalo/<i> --media-dir media',
 		reason:
-			"the release's rule-copy script from the instance's ROOT-OWNED bin dir: it reads the engine's rule files, accepts them only as this release's template with its holes filled, and writes root's own render (the installer's own host_web_site argv; the media URL dir a root fact — RCX-245/RCY-194)",
+			"the release's rule-copy script from the instance's ROOT-OWNED bin dir: it reads the engine's rule files AS THE OWNER of the media root (never as root, a symbolic link refused), accepts them only as this release's template with its holes filled, and writes root's own render (the installer's own host_web_site argv; the media URL dir a root fact — RCX-245/RCY-194)",
 	},
 	{
-		argv: '/opt/dedalo/instances/<i>/bin/dedalo-media-rules.sh --source /srv/dedalo/<i>/dedalo/media --dest /etc/nginx/dedalo/<i> --media-dir media --require-source --reload /usr/sbin/nginx nginx',
+		argv: '/opt/dedalo/instances/<i>/bin/dedalo-media-rules.sh --source <install folder>/media --dest /etc/nginx/dedalo/<i> --media-dir media --require-source --reload /usr/sbin/nginx nginx',
 		reason:
 			"the same render as the installer's root refresh runs it (web.ts ruleRefreshArgv): root's copy (an absent generated file REFUSED, the previous copy kept: --require-source), then nginx reloaded by its unit name",
 	},
 	{
-		argv: '/opt/dedalo/instances/<i>/bin/dedalo-media-rules.sh --source /srv/dedalo/<i>/dedalo/media --dest /etc/apache2/dedalo/<i> --media-dir media --apache --require-source --reload /usr/sbin/apache2 dedalo-web@<i>.service --config /etc/apache2/dedalo/<i>/backend.conf',
+		argv: '/opt/dedalo/instances/<i>/bin/dedalo-media-rules.sh --source <dir>/media --dest /etc/nginx/dedalo/<i> --media-dir media --require-source --reload /usr/sbin/nginx nginx',
+		reason:
+			'the same nginx refresh, the install folder spelled as production.md spells it (`<dir>`)',
+	},
+	{
+		argv: '/opt/dedalo/instances/<i>/bin/dedalo-media-rules.sh --source <dir>/media --dest /etc/apache2/dedalo/<i> --media-dir media --apache --require-source --reload /usr/sbin/apache2 dedalo-web@<i>.service --config /etc/apache2/dedalo/<i>/backend.conf',
 		reason:
 			"the same refresh on Apache (RCX-245): root's render of the .htaccess under the closed addon grammar, then the instance's OWN backend (owner ruling E4) tested on its configuration (--config) and reloaded by its unit name",
 	},
@@ -3307,7 +3313,7 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 		const tls =
 			'sudo /opt/dedalo/instances/$I/bin/dedalo-tls-rotate.sh --mode local-ca --host "$NAME" --dir "/opt/dedalo/instances/$I/tls" --no-reload --quiet';
 		const named = (body: string) =>
-			`${VARIABLES_LEAD}:\n\n\`\`\`shell\nNAME=x.test\nDIR=/home/ded_zz\nU=ded_zz\n\`\`\`\n\n${body}\n`;
+			`${VARIABLES_LEAD}:\n\n\`\`\`shell\nNAME=x.test\nDIR=/home/ded_zz\nMEDIA=$DIR/media\nU=ded_zz\n\`\`\`\n\n${body}\n`;
 		expect(docsOffences('p', named(tls))).toEqual([]);
 		// review #3: a shape's variable must be declared by the page (none: red)
 		expect(docsOffences('p', tls)).toHaveLength(1);
@@ -3316,8 +3322,11 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 		expect(docsOffences('p', named(useradd))).toEqual([]);
 		expect(docsOffences('p', useradd)).toHaveLength(1);
 		const rules =
-			'sudo /opt/dedalo/instances/$I/bin/dedalo-media-rules.sh --source "/srv/dedalo/$I/dedalo/media" --dest "/etc/nginx/dedalo/$I" --media-dir media';
-		expect(docsOffences('p', rules)).toEqual([]);
+			'sudo /opt/dedalo/instances/$I/bin/dedalo-media-rules.sh --source "$MEDIA" --dest "/etc/nginx/dedalo/$I" --media-dir media';
+		expect(docsOffences('p', named(rules))).toEqual([]);
+		expect(docsOffences('p', rules)).toHaveLength(1);
+		// the media root is named by the page's variable, never as a path of its own
+		expect(docsOffences('p', named(rules.replace('$MEDIA', '/srv/x/media')))).toHaveLength(1);
 		for (const other of [
 			`${tls} --extra`,
 			'sudo /opt/dedalo/instances/$I/bin/dedalo-tls-rotate.sh --mode local-ca --host x --dir /tmp/x',
@@ -3329,8 +3338,8 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 			// review #2: media-rules is admitted by its exact shapes ONLY
 			// (operands no other rule reddens: only the exact-shape law can) — the
 			// shape before RCX-245 (no --media-dir) is no longer one of them
-			'sudo /opt/dedalo/instances/$I/bin/dedalo-media-rules.sh --source "/srv/dedalo/$I/dedalo/media" --dest "/etc/nginx/dedalo/$I"',
-			'sudo /opt/dedalo/instances/$I/bin/dedalo-media-rules.sh --source /srv/dedalo/<i>/dedalo/media --dest /etc/apache2/dedalo/<i> --media-dir media --apache --reload /usr/bin/python3 apache2',
+			'sudo /opt/dedalo/instances/$I/bin/dedalo-media-rules.sh --source <install folder>/media --dest "/etc/nginx/dedalo/$I"',
+			'sudo /opt/dedalo/instances/$I/bin/dedalo-media-rules.sh --source <install folder>/media --dest /etc/apache2/dedalo/<i> --media-dir media --apache --reload /usr/bin/python3 apache2',
 			'sudo /opt/dedalo/instances/$I/bin/dedalo-media-rules.sh --source /etc/x --dest /etc/y --reload /usr/bin/python3',
 			'sudo /opt/dedalo/instances/$I/bin/dedalo-media-rules.sh --source /etc/x --dest /etc/y',
 		])
