@@ -945,10 +945,13 @@ describe('the unit stage is BLOCKING — and the desk skip is retired', () => {
 		// Any edit to the stage — a raise dropped or spelled to swallow (`|| echo`, `|| true`),
 		// a skip branch brought back, a second read — must come through here.
 		expect(code(dbTier.slice(start, end))).toEqual([
-			'echo "== db_tier: unit tier (test/unit + test/integration) vs its frozen red baseline"',
+			'echo "== db_tier: unit tier (test/unit + test/integration), part $unit_part, vs its frozen red baseline"',
 			'unit_rc=0',
+			// GitHub's parts (tier_wiring leg N executes each of them).
+			'if [ "$db_part" = mariadb ]; then',
+			'\techo "   runs in the other parts"',
 			// Record mode (ci:local --docker --record-unit-baseline) — §7 executes this branch.
-			'if [ -n "${DEDALO_CI_UNIT_RECORD_OUT:-}" ]; then',
+			'elif [ -n "${DEDALO_CI_UNIT_RECORD_OUT:-}" ]; then',
 			'\techo "== db_tier: RECORDING engineering/unit_baseline.json (ci:local --record-unit-baseline)"',
 			'\trecord_rc=0',
 			"\trecord_args=''",
@@ -958,7 +961,7 @@ describe('the unit stage is BLOCKING — and the desk skip is retired', () => {
 			'\t[ "$record_rc" -eq 0 ] || { echo "== db_tier: RED in the unit-baseline recording (exit $record_rc) — nothing copied out"; tier_status=1; }',
 			'\t[ "$record_rc" -ne 0 ] || cp engineering/unit_baseline.json "$DEDALO_CI_UNIT_RECORD_OUT/unit_baseline.json"',
 			'else',
-			'\tbun run scripts/unit_baseline.ts --check --bins="${DEDALO_CI_UNIT_BINS:-1}" || unit_rc=$?',
+			'\tbun run scripts/unit_baseline.ts --check --part="$unit_part" --bins="${DEDALO_CI_UNIT_BINS:-1}" || unit_rc=$?',
 			'fi',
 			'[ "$unit_rc" -eq 0 ] || { echo "== db_tier: RED in the unit tier (exit $unit_rc)"; tier_status=1; }',
 		]);
@@ -1230,6 +1233,8 @@ describe('--record-unit-baseline — the unit baseline is recorded IN THE IMAGE,
 				[
 					'set -euo pipefail',
 					'tier_status=0',
+					// what ci:local runs: no DEDALO_CI_DB_PART, so the whole tier
+					"db_part='' unit_part=1/1",
 					'bun() { printf "bun %s\\n" "$*" >> "$LOG"; return "$BUN_RC"; }',
 					'cp() { printf "cp %s\\n" "$*" >> "$LOG"; }',
 					dbTier.slice(start, end),
@@ -1254,11 +1259,11 @@ describe('--record-unit-baseline — the unit baseline is recorded IN THE IMAGE,
 			};
 			// Unset = serial (GitHub's db.yml sets nothing); ci:local hands its bin count through.
 			expect(drive(off)).toEqual([
-				'bun run scripts/unit_baseline.ts --check --bins=1',
+				'bun run scripts/unit_baseline.ts --check --part=1/1 --bins=1',
 				'tier_status=0',
 			]);
 			expect(drive({ ...off, DEDALO_CI_UNIT_BINS: '4' })).toEqual([
-				'bun run scripts/unit_baseline.ts --check --bins=4',
+				'bun run scripts/unit_baseline.ts --check --part=1/1 --bins=4',
 				'tier_status=0',
 			]);
 			// A recording ignores the bin count: the writer is serial by definition.
@@ -1276,12 +1281,12 @@ describe('--record-unit-baseline — the unit baseline is recorded IN THE IMAGE,
 			]);
 			// BLOCKING: a check that exits 1 raises the tier (the whole script: tier_wiring leg L).
 			expect(drive({ ...off, BUN_RC: '1' })).toEqual([
-				'bun run scripts/unit_baseline.ts --check --bins=1',
+				'bun run scripts/unit_baseline.ts --check --part=1/1 --bins=1',
 				'tier_status=1',
 			]);
 			// ALLOW alone records nothing.
 			expect(drive({ ...off, DEDALO_CI_UNIT_RECORD_ALLOW: '1' })).toEqual([
-				'bun run scripts/unit_baseline.ts --check --bins=1',
+				'bun run scripts/unit_baseline.ts --check --part=1/1 --bins=1',
 				'tier_status=0',
 			]);
 			const rec = {
@@ -1301,7 +1306,7 @@ describe('--record-unit-baseline — the unit baseline is recorded IN THE IMAGE,
 			]);
 			// NEW alone records nothing; with OUT it runs --record-new, one argument per file.
 			expect(drive({ ...off, DEDALO_CI_UNIT_RECORD_NEW: 'test/unit/a.test.ts' })).toEqual([
-				'bun run scripts/unit_baseline.ts --check --bins=1',
+				'bun run scripts/unit_baseline.ts --check --part=1/1 --bins=1',
 				'tier_status=0',
 			]);
 			expect(
@@ -1335,6 +1340,8 @@ describe('--record-unit-baseline — the unit baseline is recorded IN THE IMAGE,
 				[
 					'set -euo pipefail',
 					'tier_status=0',
+					// what ci:local runs: no DEDALO_CI_DB_PART, so the whole tier
+					"db_part='' unit_part=1/1",
 					'bun() { printf "bun %s\\n" "$*" >> "$LOG"; return "$BUN_RC"; }',
 					'cp() { printf "cp %s\\n" "$*" >> "$LOG"; }',
 					dbTier.slice(start, end),

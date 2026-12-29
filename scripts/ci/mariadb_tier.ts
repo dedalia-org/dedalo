@@ -20,6 +20,8 @@
  *      runtime (Bun's own transpiler resolves the imports: type-only imports are erased,
  *      dynamic ones count). Floor: MARIADB_TIER_FILE_FLOOR files.
  *   1b. THE NO-CONTACT POPULATION — every test/unit AND test/parity file OUTSIDE the set
+ *      (since 2026-12-28 this stage runs the test/parity half; the test/unit half is measured
+ *      on the unit run itself, bin by bin, with the same verdict: scripts/lib/unit_contact.ts)
  *      whose RUNTIME import closure reaches `src/diffusion/targets/mariadb/db.ts` (the
  *      module that opens MariaDB pools) is RUN, in one armed batch with the suite server
  *      up, and the suite
@@ -62,6 +64,8 @@
  *      inserted, deleted, updated) match the file's declared ROW_CONTRACT — every
  *      counter it declares rises; a file declared row-less moves none. So each writer
  *      gate proves ITS OWN writes landed on the suite server.
+ *   5. the unit-tier files of the set run NOWHERE ELSE (scripts/lib/db_tier_plan.ts), so they
+ *      are held here to their floors in the unit baseline (scripts/unit_baseline.ts).
  *
  * WHY PER FILE (review 2026-09-30). The second version diffed the counters once around
  * the whole set, and the set contains suite_mariadb_target_native — the gate that
@@ -748,7 +752,7 @@ export function noContactFaults(
 	idle: ReadonlyMap<string, string> = NO_CONTACT_IDLE,
 ): string[] {
 	const faults: string[] = [];
-	if (set.noContact.length === 0) return faults;
+	if (set.noContact.length === 0 && !measure.contacts) return faults;
 	if (measure.run !== null)
 		for (const file of set.noContact) {
 			const counts = measure.run.perFile[file];
@@ -1015,6 +1019,20 @@ export interface MariadbTierOptions {
 	/** test/helpers/suite_mariadb.ts by default (imported lazily: a missing one is a refusal). */
 	helper?: SuiteMariadbHelper;
 	listing?: MariadbTierListing;
+	/**
+	 * Run the test/unit half of the no-contact population here too. Off for the real stage
+	 * (except beside a baseline recording, which measures nothing per bin):
+	 * the unit run measures those files itself, bin by bin (scripts/lib/unit_contact.ts).
+	 * On by default for an injected runner, whose controls plant files of both halves.
+	 */
+	unitPopulation?: boolean;
+	/** The files run for their floor only: INSTALL_BOUND_EXEMPT, or none with an injected runner. */
+	exempt?: readonly string[];
+	/**
+	 * The unit baseline's verdict on the unit-tier files this stage runs in the unit check's
+	 * stead (scripts/lib/db_tier_plan.ts `mariadb`). The real one unless a runner is injected.
+	 */
+	floors?: (run: ParityRun, members: readonly string[]) => string[];
 	/** Where the report goes (console by default). */
 	log?: { out(line: string): void; err(line: string): void };
 }
@@ -1280,8 +1298,35 @@ export async function runMariadbTier(options: MariadbTierOptions = {}): Promise<
 	const run = mergeRuns(runs);
 	const ledger = parseLedger(ledgerLines().join('\n'), Math.max(0, ledgerStart - 1));
 
+	// The unit-tier files that are in no set but cannot run in the unit check either: it would
+	// read their contact (INSTALL_BOUND_EXEMPT). Run here for their floor, and nothing else.
+	const real = options.runner === undefined;
+	const exemptFiles = options.exempt ?? (real ? [...INSTALL_BOUND_EXEMPT.keys()] : []);
+	const exemptRuns: ParityRun[] = [];
+	for (const file of exemptFiles)
+		try {
+			const exempt = runner([file]);
+			exemptRuns.push(exempt);
+			runFaults.push(...exempt.runnerFaults.map((fault) => `${file}: ${fault}`));
+		} catch (error) {
+			runFaults.push(`${file}: the runner reported nothing (${String(error)})`);
+		}
+	const floors =
+		options.floors ??
+		(real ? (await import('../unit_baseline.ts')).mariadbStageFloors : () => [] as string[]);
+	const owned = mergeRuns([run, ...exemptRuns]);
+	const floorFaults = floors(owned, [
+		...set.files.filter((file) => !file.startsWith('test/parity/')),
+		...exemptFiles,
+	]);
+	if (real) (await import('../lib/db_tier_plan.ts')).noteRan(owned.files);
+
 	// LEG 1b: the no-contact population, ONE armed batch (contacts are monotonic, so a
 	// zero batch proves every file zero); a non-zero batch is attributed file by file.
+	// A recording runs the unit tier serially, with no window on its bins: measure it here.
+	const recording = (process.env.DEDALO_CI_UNIT_RECORD_OUT ?? '') !== '';
+	if (!(options.unitPopulation ?? (!real || recording)))
+		set = { ...set, noContact: set.noContact.filter((file) => file.startsWith('test/parity/')) };
 	const populationStart = ledgerLines().length;
 	const population = await measured(
 		contacts,
@@ -1323,6 +1368,7 @@ export async function runMariadbTier(options: MariadbTierOptions = {}): Promise<
 		...calibration,
 		...runFaults,
 		...mariadbTierFaults(run, ledger, deltas, set),
+		...floorFaults,
 		...population.faults,
 		...noContactFaults(
 			{

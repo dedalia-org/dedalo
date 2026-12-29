@@ -5,7 +5,7 @@
 # code, and the self-hosted Mac holds the real ../private/.env and the live matrix
 # Postgres — a self-hosted PR job there is remote code execution on the data host.
 # What needs a database runs HOSTED, against a throwaway service container:
-# .github/workflows/db.yml — the `db` job (DB-backed tripwires, unit tier, parity)
+# .github/workflows/db.yml — the `db` jobs (unit tier, parity, MariaDB)
 # and the `instance` job (the browser client suite and the two update drills; the
 # gates that boot a real server). .github/workflows-selfhosted/ is the PRIVATE
 # MIRROR's copy of those same steps (inert here; GitHub only executes

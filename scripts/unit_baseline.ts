@@ -9,6 +9,10 @@
  *                                  # --bins=N measures sharded (runTierSharded) — REFUSES first
  *                                  # (no measure) a baseline whose ci_image stamp is not the
  *                                  # running image's (red_baseline.ts ciImageStampVerdict)
+ *   bun run scripts/unit_baseline.ts --check --part=M/N [--bins=N]  # one part of the unit
+ *                                  # run as CI does it (scripts/lib/db_tier_plan.ts): without
+ *                                  # the files the MariaDB stage owns, and with every bin's
+ *                                  # MariaDB contacts measured; 1/1 = all of them
  *   bun run scripts/unit_baseline.ts --report   # failing tests per file
  *   bun run scripts/unit_baseline.ts --record-new [file…]  # ONLY a new file's per_file
  *                                  # floor, measured; refuses a red (scripts/lib/red_baseline.ts
@@ -80,6 +84,8 @@ import {
 	type BaselineCliIo,
 	buildBaseline as buildBaselineFor,
 	computeDrift as computeDriftFor,
+	driftCount,
+	formatDrift,
 	loadBaseline as loadBaselineFor,
 	type RedBaseline,
 	realBaselineCliIo,
@@ -228,4 +234,62 @@ export function unitCliIo(argv: readonly string[]): BaselineCliIo {
 	};
 }
 
-if (import.meta.main) runBaselineCli(UNIT_TIER, unitCliIo(process.argv.slice(2)));
+/** The unit tier, narrowed to `members`. */
+export const unitMembers = (members: readonly string[]): TierSpec => ({
+	...UNIT_TIER,
+	paths: [...members],
+	members,
+});
+
+/**
+ * The floors of the unit-tier files scripts/ci/mariadb_tier.ts runs in the unit check's
+ * stead: the same baseline, the same drift, one line per fault.
+ */
+export function mariadbStageFloors(run: ParityRun, owned: readonly string[]): string[] {
+	const keep = new Set(owned);
+	const cases = run.cases.filter((c) => keep.has(c.file));
+	const count = (status: string) => cases.filter((c) => c.status === status).length;
+	const mine: ParityRun = {
+		...run,
+		cases,
+		files: run.files.filter((file) => keep.has(file)),
+		perFile: Object.fromEntries(Object.entries(run.perFile).filter(([file]) => keep.has(file))),
+		totals: {
+			tests: cases.length,
+			pass: count('pass'),
+			fail: count('fail'),
+			skip: count('skip'),
+		},
+		runnerFaults: [], // the stage reports its own
+	};
+	const spec = unitMembers(owned);
+	const drift = computeDriftFor(spec, mine, loadBaselineFor(spec));
+	return driftCount(drift) === 0 ? [] : [`unit baseline: ${formatDrift(drift)}`];
+}
+
+/** `--part=M/N` → the CLI over that part, its contacts measured. CHECK only. */
+async function runPartCli(argv: readonly string[], partArg: string): Promise<void> {
+	const { dbTierPlan, noteRan, parsePart } = await import('./lib/db_tier_plan.ts');
+	const { part, count } = parsePart(partArg.slice('--part='.length));
+	const rest = argv.filter((arg) => arg !== partArg && !arg.startsWith('--bins='));
+	if (rest.length !== 1 || rest[0] !== '--check')
+		throw new Error('unit_baseline: --part=M/N goes with --check and --bins=N only');
+	unitCliIo(argv.filter((arg) => arg !== partArg)); // the --bins grammar, in one place
+	const bins = Number(argv.find((arg) => arg.startsWith('--bins='))?.slice('--bins='.length) ?? 1);
+	runBaselineCli(unitMembers(dbTierPlan(count).parts[part - 1] as string[]), {
+		...realBaselineCliIo(),
+		argv: rest,
+		measure: (paths) => {
+			const run = runTierSharded(paths, bins, { contacts: true });
+			noteRan(run.files);
+			return run;
+		},
+	});
+}
+
+if (import.meta.main) {
+	const argv = process.argv.slice(2);
+	const partArg = argv.find((arg) => arg.startsWith('--part='));
+	if (partArg === undefined) runBaselineCli(UNIT_TIER, unitCliIo(argv));
+	else await runPartCli(argv, partArg);
+}

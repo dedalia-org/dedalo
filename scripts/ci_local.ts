@@ -69,7 +69,7 @@
  * Usage:
  *   bun run ci:local              # every tier, on this machine, as CI runs them
  *   bun run ci:local --hermetic   # typecheck + lint + static tripwires + daemon packages
- *   bun run ci:local --db         # suite DB build + DB tripwires + unit tier + parity
+ *   bun run ci:local --db         # suite DB build + unit tier (DB tripwires in it) + parity + MariaDB
  *   bun run ci:local --instance   # suite DB build + browser client suite + both update drills
  *   bun run ci:local --keep       # (host mode) leave the scratch private dir on disk
  *   bun run ci:local --docker [--hermetic|--db|--instance]   # the same, in the CI image
@@ -99,7 +99,7 @@
  * files a clone has and a desk has besides), so the baseline the runner checks against
  * is recorded where the runner runs: the db tier alone, in the image, with db_tier.sh's
  * unit stage switched to the WRITER (`DEDALO_CI_UNIT_RECORD_OUT`, its record mode — the
- * same suite build, MariaDB start, installs and DB-tripwire stage the check runs after,
+ * same suite build, MariaDB start and installs the check runs after,
  * not a second copy of them). The written JSON leaves the container through the one
  * WRITABLE mount, /ci-out, and is copied into this checkout; the source mounts stay
  * read-only. `--allow-regression` requires `--reason` (the commit message carries it; the
@@ -1843,7 +1843,7 @@ const UNIT_BASELINE = 'engineering/unit_baseline.json';
 /**
  * May a recording that LEFT the container (the writer did not refuse) be copied into the
  * checkout? Only when the db tier it ran in is GREEN. The writer's own verdict is not
- * enough: a red suite build, DB-tripwire, parity or MariaDB stage means the platform the
+ * enough: a red suite build, parity or MariaDB stage means the platform the
  * floors were measured on was not the runner's healthy one (a half-built suite DB, a dead
  * MariaDB skipping the gates that need it) — a baseline frozen there is a broken run's
  * numbers, and committing it would make the runner check against them. Refused LOUDLY,

@@ -124,6 +124,7 @@ import {
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { ACCENTED_CASE_FOLDS_SQL } from '../../src/core/install/database_encoding.ts';
 import { provisionMediaTreeOrRefuse } from '../../src/core/install/media_tree.ts';
+import { resolvePgBinary } from '../../src/core/install/pg_bin.ts';
 import {
 	connArgs,
 	type DbConnDescriptor,
@@ -173,19 +174,52 @@ let plantedOrphanLeft = -1;
 const scratch = mkdtempSync(join(tmpdir(), 'dedalo_restore_door_'));
 const CLEAN = join(scratch, 'clean.custom.backup');
 const TRUNCATED = join(scratch, 'truncated.custom.backup');
+const SMALL = join(scratch, 'small.custom.backup');
 const JOURNAL_DIR = join(scratch, 'restores');
 
-/** A real custom-format archive of the WHOLE suite database (a read). */
+/** Tables over this size keep their definition and lose their rows in SMALL. */
+const SMALL_TABLE_BYTES = 16 * 1024 * 1024;
+/** Their names, filled by buildArchive. dd_ontology always keeps its rows: legs count them. */
+let emptiedInSmall: string[] = [];
+
+/** One client command on the suite database; its stdout, or a thrown reason. */
+function client(command: string[]): string {
+	const run = Bun.spawnSync([...command, config.db.database], {
+		stdout: 'pipe',
+		stderr: 'pipe',
+		env: pgClientEnv(admin),
+	});
+	const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
+	if (run.exitCode !== 0) throw new Error(`${command[0]} failed: ${text(run.stderr)}`);
+	return text(run.stdout).trim();
+}
+
+/**
+ * Two real custom-format archives of the suite database (a read). CLEAN is the WHOLE
+ * database: legs 1 to 4 read, cut and restore it. SMALL has every object and leaves out the
+ * rows of the big tables: the later legs judge what the door does around a restore (the
+ * swap, the journal, the plan), and each full one costs about 30 s on a GitHub runner.
+ */
 function buildArchive(): string {
-	const run = Bun.spawnSync(
-		[resolvePgDump(), ...connArgs(admin), '-F', 'c', '-b', '-f', CLEAN, config.db.database],
-		{
-			stdout: 'ignore',
-			stderr: 'pipe',
-			env: pgClientEnv(admin),
-		},
-	);
-	if (run.exitCode !== 0) return `pg_dump failed: ${new TextDecoder().decode(run.stderr)}`;
+	try {
+		const dump = [resolvePgDump(), ...connArgs(admin), '-F', 'c', '-b', '-f'];
+		client([...dump, CLEAN]);
+		emptiedInSmall = client([
+			resolvePgBinary('psql'),
+			...connArgs(admin),
+			'-tAc',
+			`SELECT relname FROM pg_stat_user_tables WHERE schemaname = 'public' AND relname <> 'dd_ontology' AND pg_total_relation_size(relid) > ${SMALL_TABLE_BYTES} ORDER BY relname`,
+		])
+			.split('\n')
+			.filter((name) => name !== '');
+		client([
+			...dump,
+			SMALL,
+			...emptiedInSmall.map((name) => `--exclude-table-data=public.${name}`),
+		]);
+	} catch (error) {
+		return String(error);
+	}
 	const bytes = readFileSync(CLEAN);
 	if (bytes.length < 256 * 1024)
 		return `archive is only ${bytes.length} bytes (bun run test:db:setup)`;
@@ -362,6 +396,20 @@ afterAll(async () => {
 describe.if(READY)('restore door — the artifact, the writers, the failure, the restore', () => {
 	test('the situation is real: a verified archive, a truncated prefix --list cannot see, an old target', async () => {
 		expect((await verifyBackupArtifact(CLEAN, { pgRestoreBin })).reason).toBe('verified_deep');
+		// The small archive differs from the clean one in rows only: same objects, less data.
+		const toc = (archive: string, kind: RegExp) =>
+			new TextDecoder()
+				.decode(Bun.spawnSync([pgRestoreBin as string, '--list', archive]).stdout)
+				.split('\n')
+				.filter((line) => line !== '' && !line.startsWith(';'))
+				.map((line) => line.replace(/^\d+; \d+ \d+ /, ''))
+				.filter((line) => kind.test(line))
+				.sort();
+		expect(toc(SMALL, /^(?!TABLE DATA )/)).toEqual(toc(CLEAN, /^(?!TABLE DATA )/));
+		expect(toc(CLEAN, /^TABLE DATA /).length - toc(SMALL, /^TABLE DATA /).length).toBe(
+			emptiedInSmall.length,
+		);
+		expect(emptiedInSmall.length).toBeGreaterThan(0);
 		// The cheap pass cannot see the cut (raw `pg_restore --list` exits 0 on it)…
 		const list = Bun.spawnSync([pgRestoreBin as string, '--list', TRUNCATED], {
 			stdout: 'ignore',
@@ -413,7 +461,7 @@ describe.if(READY)('restore door — the artifact, the writers, the failure, the
 	test('2. a foreign backend on the target is refused, named by pid', async () => {
 		const holder = Bun.spawn(
 			[
-				(await import('../../src/core/install/pg_bin.ts')).resolvePgBinary('psql'),
+				resolvePgBinary('psql'),
 				`--dbname=${TARGET}`,
 				...connArgs(target),
 				'-tAc',
@@ -645,7 +693,7 @@ describe.if(READY)('restore door — the artifact, the writers, the failure, the
 			const stamp = nextStamp();
 			const names = restoreDatabaseNames(TARGET, stamp);
 			const report = await runRestoreDoor({
-				artifact: CLEAN,
+				artifact: SMALL,
 				connection: target,
 				configuredDatabase: TARGET,
 				pgRestoreBin: pgRestoreBin as string,
@@ -681,7 +729,7 @@ describe.if(READY)('restore door — the artifact, the writers, the failure, the
 			try {
 				const error = await refusal(
 					runRestoreDoor({
-						artifact: CLEAN,
+						artifact: SMALL,
 						connection: target,
 						configuredDatabase: TARGET,
 						pgRestoreBin: pgRestoreBin as string,
@@ -712,7 +760,7 @@ describe.if(READY)('restore door — the artifact, the writers, the failure, the
 			const stamp = nextStamp();
 			const startedAt = Date.now();
 			const report = await runRestoreDoor({
-				artifact: CLEAN,
+				artifact: SMALL,
 				connection: target,
 				configuredDatabase: TARGET,
 				pgRestoreBin: pgRestoreBin as string,
@@ -763,7 +811,7 @@ describe.if(READY)('restore door — the artifact, the writers, the failure, the
 			// No `configuredDatabase`: the door compares against the real config,
 			// which is the suite database, so this IS the CLI's `--database other`.
 			const report = await runRestoreDoor({
-				artifact: CLEAN,
+				artifact: SMALL,
 				connection: target,
 				pgRestoreBin: pgRestoreBin as string,
 				reconcile: seam.run,
@@ -796,7 +844,7 @@ describe.if(READY)('restore door — the artifact, the writers, the failure, the
 				await runPsql(admin, ['-c', `DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`]);
 			}
 			const report = await runRestoreDoor({
-				artifact: CLEAN,
+				artifact: SMALL,
 				connection: target,
 				pgRestoreBin: pgRestoreBin as string,
 				reconcile: recorder().run,
@@ -853,7 +901,7 @@ describe.if(READY)('restore door — the artifact, the writers, the failure, the
 			try {
 				const error = await refusal(
 					runRestoreDoor({
-						artifact: CLEAN,
+						artifact: SMALL,
 						connection: target,
 						configuredDatabase: TARGET,
 						pgRestoreBin: pgRestoreBin as string,
@@ -912,7 +960,7 @@ describe.if(READY)('restore door — the artifact, the writers, the failure, the
 		setServerState({ maintenance_mode: false });
 		const error = await refusal(
 			runRestoreDoor({
-				artifact: CLEAN,
+				artifact: SMALL,
 				connection: target,
 				configuredDatabase: TARGET,
 				pgRestoreBin: pgRestoreBin as string,
@@ -1008,7 +1056,7 @@ describe.if(READY)('restore door — the artifact, the writers, the failure, the
 		setServerState({ maintenance_mode: false });
 		const error = await refusal(
 			runRestoreDoor({
-				artifact: CLEAN,
+				artifact: SMALL,
 				connection: target,
 				configuredDatabase: TARGET,
 				pgRestoreBin: pgRestoreBin as string,

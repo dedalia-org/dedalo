@@ -169,6 +169,8 @@ export function mergeRuns(runs: readonly ParityRun[]): ParityRun {
  */
 export const SHARD_PLAN_LITERAL = 'shard_plan.json';
 export const SHARD_VERDICT_LITERAL = 'shard_verdict.json';
+/** What a `--contacts` run writes: `{faults: string[]}`, one line per MariaDB contact fault. */
+export const SHARD_CONTACTS_LITERAL = 'shard_contacts.json';
 
 /**
  * The JUnit reports of one finished sharded run directory — exactly the PLANNED bins'
@@ -281,6 +283,21 @@ export function shardRunnerEnv(): Record<string, string | undefined> {
 	return env;
 }
 
+/** The contact faults a `--contacts` run left. No file = never measured, refused like a missing report. */
+export function contactFaultsIn(dir: string): string[] {
+	let parsed: { faults?: unknown };
+	try {
+		parsed = JSON.parse(readFileSync(join(dir, SHARD_CONTACTS_LITERAL), 'utf8'));
+	} catch {
+		throw new Error(
+			`tier_census: the sharded run left no ${SHARD_CONTACTS_LITERAL} — its MariaDB contacts were never measured.`,
+		);
+	}
+	if (!Array.isArray(parsed.faults))
+		throw new Error(`tier_census: ${SHARD_CONTACTS_LITERAL} holds no fault list.`);
+	return parsed.faults.map(String);
+}
+
 /**
  * Run a tier SHARDED: the same sorted file list (`tierFileArgs`), handed to the
  * shard runner (`scripts/test_shard.ts --bins=N`, sealed template, one clone per
@@ -293,13 +310,19 @@ export function shardRunnerEnv(): Record<string, string | undefined> {
  * Every bin must report: a bin with no JUnit file did not run (a crashed child, a
  * refused budget), and a merge of the others would read as a smaller tier.
  */
-export function runTierSharded(paths: string[], bins: number): ParityRun {
+export function runTierSharded(
+	paths: string[],
+	bins: number,
+	options: { contacts?: boolean } = {},
+): ParityRun {
 	if (process.env.DEDALO_TIER_CENSUS_RUNNING === '1') {
 		throw new Error(
 			`tier_census: refusing to run a sharded \`bun test ${paths.join(' ')}\` from inside a tier census that is already running (see runTier's recursion guard).`,
 		);
 	}
-	if (!Number.isInteger(bins) || bins < 2) {
+	// One bin is the serial run, except when its MariaDB contacts are measured: the runner
+	// is what opens that window.
+	if (!Number.isInteger(bins) || bins < (options.contacts === true ? 1 : 2)) {
 		throw new Error(`tier_census: runTierSharded needs bins >= 2, got ${bins} — use runTier`);
 	}
 	const dir = mkdtempSync(join(tmpdir(), 'dedalo-tier-shard-'));
@@ -312,11 +335,14 @@ export function runTierSharded(paths: string[], bins: number): ParityRun {
 				join(REPO_ROOT, 'scripts', 'test_shard.ts'),
 				`--bins=${bins}`,
 				`--junit-dir=${dir}`,
+				...(options.contacts === true ? ['--contacts'] : []),
 				...files,
 			],
 			{ cwd: REPO_ROOT, stdout: 'inherit', stderr: 'inherit', env: shardRunnerEnv() },
 		);
-		return collectShardedRun(dir, proc.exitCode, bins);
+		const run = collectShardedRun(dir, proc.exitCode, bins);
+		if (options.contacts === true) run.runnerFaults.push(...contactFaultsIn(dir));
+		return run;
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

@@ -40,7 +40,7 @@ by a hosted one (`tier_wiring_tripwire` leg B).
 | Workflow | Trigger | Runner | Runs |
 |---|---|---|---|
 | `.github/workflows/ci.yml` | pull_request + push master/v7/nightly | hosted ubuntu, `hermetic` in the CI image (uid 1001) | `dedupe` → `hermetic` (`scripts/ci/hermetic.sh`) and `docker_stack` (`scripts/docker_stack_gate.sh`, on the bare runner: it has Docker, a container job has none) — pulls the stack files' pinned nginx image and runs `install_stack_nginx_native` whole; a skipped case is RED there |
-| `.github/workflows/db.yml` | pull_request + push master/v7/nightly + dispatch | hosted ubuntu, each tier job in the CI image (uid 1001) + a `pgvector` service (digest-pinned) reached as `postgres` | `dedupe` → `db` (`scripts/ci/db_tier.sh`: builds the suite database from repo-vendored bytes, starts the suite MariaDB target, then, in this order, the DB-backed tripwires → the unit tier (blocking since 2026-10-02) → the parity tier → the MariaDB tier (blocking — PUB-05, LAST on purpose: see *CI tiers → DB* below; tier_wiring leg K)) and `instance` (`scripts/ci/instance_tier.sh`: its OWN fresh suite database, then the browser client suite via `scripts/ci/client_gate.sh`, the tool phone contract, both update drills, the publication-host media drill on live Apache + nginx, the publication-host agent drill (the suite MariaDB started for it) and the publication-host engine drill (engine ↔ real agent: pair CLI, panel actions, httpd gating)). Both source `scripts/ci/hosted_env.sh` |
+| `.github/workflows/db.yml` | pull_request + push master/v7/nightly + dispatch | hosted ubuntu, each tier job in the CI image (uid 1001) + a `pgvector` service (digest-pinned) reached as `postgres` | `dedupe` → `db_part` ×5 (`scripts/ci/db_tier.sh`, one part each: builds the suite database from repo-vendored bytes, starts the suite MariaDB target, then its share of, in this order, the unit tier (blocking since 2026-10-02) → the parity tier → the MariaDB tier (blocking — PUB-05, LAST on purpose: see *CI tiers → DB* below; tier_wiring leg K)) → `db` (their verdict: all green, and together every file once), and `instance` (`scripts/ci/instance_tier.sh`: its OWN fresh suite database, then the browser client suite via `scripts/ci/client_gate.sh`, the tool phone contract, both update drills, the publication-host media drill on live Apache + nginx, the publication-host agent drill (the suite MariaDB started for it) and the publication-host engine drill (engine ↔ real agent: pair CLI, panel actions, httpd gating)). Both source `scripts/ci/hosted_env.sh` |
 | `.github/workflows/nightly.yml` | cron 04:17 UTC daily + dispatch | hosted ubuntu | the TIME-BASED checks the push gate defers: `scripts/ci/audit.ts --force --require-network` with the vendor calendar ON; `image_pin` (`bun run ci:image:pin --check`: the lock is the latest published build); `cosign_pin` (`bun run ci:cosign:pin --check`: `ci/cosign.json` is set and is the latest stable cosign); `report` keeps one `ci-nightly` issue open/updated/closed |
 | `.github/workflows/ci-image.yml` | push master/v7/nightly touching the image definition + weekly cron (cache OFF) + dispatch | hosted ubuntu-24.04 amd64 + arm64 (native, no QEMU) | builds `ci/Dockerfile`, smoke-tests the exact bytes, pushes `ghcr.io/dedalia-org/dedalo-ci` (`fp-<fingerprint>`, `<YYYYMMDD>`, `latest`) as a multi-arch manifest list |
 | `.github/workflows/image-release.yml` | push of a release tag (stable or prerelease) + dispatch (`release` of an existing tag; no dev channel) — never PR or schedule | hosted ubuntu-24.04 amd64 + arm64 (native); `publish` bound to the `image-release` environment | the PRODUCT image (`Dockerfile`): `plan` (refuses a release commit without a successful push run of ci.yml AND db.yml — the full gate) → per-arch `build` from a `git archive` of the release commit + smoke test → `publish` (one index in staging, immutability, cosign keyless sign in staging, then per provisioned registry of `engineering/image_registries.json` a digest-preserving copy + a signature AT that registry's digest, same-digest + `cosign verify` check, record) — see *The product image* |
@@ -248,12 +248,12 @@ desk number is a floor, in either direction. So:
   hand-typed stamp is as undetectable as any other hand edit of the floors.
 - **The door is `ci:local --docker --record-unit-baseline`** — the db tier alone, in the
   image, with `db_tier.sh`'s unit stage in RECORD MODE (`DEDALO_CI_UNIT_RECORD_OUT`,
-  `DEDALO_CI_UNIT_RECORD_ALLOW`): the same suite build, MariaDB start, installs and
-  DB-tripwire stage the check runs after — one preparation, no copy of it to drift. The
+  `DEDALO_CI_UNIT_RECORD_ALLOW`): the same suite build, MariaDB start and
+  installs the check runs after — one preparation, no copy of it to drift. The
   written JSON leaves the container through the ONE writable mount, `/ci-out` (a scratch
   dir, deleted after — its `logs/` copied out first; the source mounts stay read-only), and is copied into the checkout
   only when the writer did not refuse AND the whole db tier ended GREEN
-  (`ci_local.ts recordCopyFault`): a red suite build, DB-tripwire, parity or MariaDB
+  (`ci_local.ts recordCopyFault`): a red suite build, parity or MariaDB
   stage means the floors were measured on a broken run, so the copy is refused loudly,
   naming the red stages, and the checkout's file stays as it was. Host mode refuses the
   flag; so do `--hermetic`, `--instance`, `--fail-fast`, `--keep`.
@@ -495,18 +495,28 @@ remote's level from its URL.
   much slower (scheduling only — a stale entry never changes a verdict): run the list
   once serially with `--timings=engineering/hermetic_timings.json --update-timings`
   under hermetic.sh's env stubs, then `bunx biome format --write engineering/hermetic_timings.json` (bun writes 2-space JSON; `bun run lint` holds the repo's tabs) and commit the file.
-- **DB** (`db` job, `scripts/ci/db_tier.sh`): builds the suite database from bytes
+- **DB** (`db_part` jobs, `scripts/ci/db_tier.sh`): builds the suite database from bytes
   vendored in the repo (`scripts/test_db_setup.ts`; the `test` TLD ontology, the
-  hierarchy copies; it stamps `dedalo_test_marker`), then the DB-backed tripwires
-  (`DB_TIER_TRIPWIRES` = `NOT_HERMETIC` exactly), the unit tier (BLOCKING since
-  2026-10-02 vs `engineering/unit_baseline.json`, recorded in the image), the parity tier, and LAST the MariaDB tier
-  (BLOCKING — `scripts/ci/mariadb_tier.ts`, see *Suite MariaDB target* below). Last
-  because its leg 1b re-runs ~170 Postgres-writing unit and parity files in one extra
-  batch: before parity, that extra pass would move the suite database away from the state
-  the unit and parity baselines were recorded in (one unit pass, then parity). The order
-  is gated, not described: tier_wiring leg K executes every root that runs the stage
-  (commands stubbed) and reds any command recorded after it but the EXIT trap's stop
-  (mutation H1 — the stage moved ahead of the tripwires — left every other gate green). Before the tripwires it
+  hierarchy copies; it stamps `dedalo_test_marker`), then the unit
+  tier (BLOCKING since 2026-10-02 vs `engineering/unit_baseline.json`, recorded in the
+  image), the parity tier, and LAST the MariaDB tier (BLOCKING —
+  `scripts/ci/mariadb_tier.ts`, see *Suite MariaDB target* below). Last because it runs the
+  parity files again, armed, and its own files write to the suite Postgres. The order is
+  gated, not described: tier_wiring leg K executes every root that runs the stage (commands
+  stubbed) and reds any command recorded after it but the EXIT trap's stop.
+  **Each unit-tier file runs once** (2026-12-28, `scripts/lib/db_tier_plan.ts`): the files
+  that acquire MariaDB run in the MariaDB tier, every other one in the unit run. The
+  DB-backed tripwires (`DB_TIER_TRIPWIRES` = `NOT_HERMETIC` exactly) have no stage of their
+  own: `scripts/ci/db_tier_plan_check.ts` refuses a plan that loses a file, runs one twice
+  or leaves out a tripwire, and each file's floor in the unit baseline judges that it ran.
+  **On GitHub the tier is split** (`db.yml`, job `db_part`): `DEDALO_CI_DB_PART=M/N` runs
+  the M-th of N unit parts, `mariadb` the parity and MariaDB tiers; each part has its own
+  Postgres and builds its own suite database, and "re-run failed jobs" repeats only a red
+  part. The parts are balanced by `engineering/test_baseline/timings.json` (scheduling only:
+  a stale time never changes a verdict; refresh with `bun run test:timings`). Job `db` is
+  the verdict: every part succeeded, and the files they reported add up to every test file
+  on disk, each once (`scripts/db_parts_total.sh`). Gate: tier_wiring leg N. `ci:local`
+  leaves the key unset and runs the whole tier. Before the unit tier it
   starts the suite MariaDB target (`scripts/ci/suite_mariadb.ts start`, stopped by an
   EXIT trap that tier_wiring leg J EXECUTES: a later `trap … EXIT` replacing it, or one
   set after the start, is red) and installs `publication/server_api/v2` for the API
@@ -721,8 +731,11 @@ every live leg GREEN.
   pools) is derived — transitively, through `test/helpers`, `src` and `tools`, static and
   literal dynamic imports, crossing the reasoned `SEAM_EDGES` of the product modules
   that import by a computed path (the tool loader, the boot warm-up; an unlisted one is
-  red) — and RUN in one armed batch with the suite server up (173 files: 136 unit + 37
-  parity, measured 2026-09-30; parity replays the frozen fixtures, credless). The suite user's CONTACTS (`TOTAL_CONNECTIONS` + `DENIED_CONNECTIONS`)
+  red) — and RUN armed with a suite server up. The unit half is measured on the unit run
+  itself (2026-12-28, `scripts/lib/unit_contact.ts`; it was a second run of ~380 files):
+  each bin has its own server, up before its first file, and EVERY file of the bin is under
+  the measure, the population or not. The parity half runs in one batch in this stage
+  (credless, on the frozen fixtures). The suite user's CONTACTS (`TOTAL_CONNECTIONS` + `DENIED_CONNECTIONS`)
   must not move; a non-zero batch is re-run file by file and each file that opened a
   pool without acquiring is named with its import chain; a contact no single file
   reproduces reds the batch itself (fail-closed: an order-dependent or late contact is
@@ -1280,8 +1293,8 @@ naming them: the gate is what keeps every reference inside the environment-bound
    `gh api repos/dedalia-org/dedalo/branches/<b>/protection` for both branches must list
    exactly those three contexts.
 5. **Timeouts** (owner ruling 2026-12-28: wide margins). A cap is a hang detector, not a
-   budget: it stands at no less than about twice the longest complete run. `db` 300 min
-   (runs took 99 to 130), `instance` 240 (48 to 63; one was cancelled at 60 on
+   budget: it stands at no less than about twice the longest complete run. `db_part` 300 min
+   (the whole tier in one job took 99 to 130; re-pin once parts are measured), `instance` 240 (48 to 63; one was cancelled at 60 on
    2026-11-04, cause unestablished), `hermetic` 90 (9 to 16). The same rule one level
    down: a test's limit is at least four times its worst time on a GitHub runner
    (`scripts/lib/test_flags.ts`), where a test takes 1.5 to 4 times the developer

@@ -350,7 +350,7 @@ It runs `bun install --frozen-lockfile`, `bunx tsc --noEmit`, `bun run lint`,
 (`DB_PORT` points at a deliberately closed port, so an accidental DB touch fails loudly
 rather than silently connecting — the current count is the array in the script itself),
 the dependency-audit ratchet and the two isolated publication packages. The tripwires that
-need a database run on the hosted `db` job of `.github/workflows/db.yml`
+need a database run on the hosted `db_part` jobs of `.github/workflows/db.yml`
 (`scripts/ci/db_tier.sh`, against a throwaway service container), together with the whole
 unit and parity tiers; the gates that boot a real server — the browser client suite and the
 two code-update drills — run on its `instance` job (`scripts/ci/instance_tier.sh`). Every

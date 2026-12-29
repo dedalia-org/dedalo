@@ -2411,7 +2411,10 @@ describe('CI workflow tripwire', () => {
 		expect(unshared(job('2', ''))).toEqual({ sharded: ['db'], blind: ['db'] });
 		expect(unshared(job('1', ''))).toEqual({ sharded: [], blind: [] });
 
-		expect(unshared(read('.github/workflows/db.yml'))).toEqual({ sharded: ['db'], blind: [] });
+		expect(unshared(read('.github/workflows/db.yml'))).toEqual({
+			sharded: ['db_part'],
+			blind: [],
+		});
 	});
 
 	// A parallel hash join keeps its table in /dev/shm, 64 MB by default in a container:
@@ -2458,19 +2461,19 @@ describe('CI workflow tripwire', () => {
 	// measurements, a red either way. The leg is what this option exists for.
 	test('the GitHub db job container runs with --pid=host (a root PID 1, as ci:local has)', () => {
 		const dbJobOptions = (src: string): string | null => {
-			const job = src.match(/^ {2}db:\s*(?:#.*)?\n((?:(?: {4}.*)?\n)*)/m)?.[1] ?? '';
+			const job = src.match(/^ {2}db_part:\s*(?:#.*)?\n((?:(?: {4}.*)?\n)*)/m)?.[1] ?? '';
 			const container = job.match(/^ {4}container:\s*(?:#.*)?\n((?:(?: {6}.*)?\n)*)/m)?.[1] ?? '';
 			return container.match(/^ {6}options:\s*([^\n#]*)/m)?.[1]?.trim() ?? null;
 		};
 		// Controls: present → found; absent, or on another job → not.
 		const job = (name: string, options: string) =>
 			`jobs:\n  ${name}:\n    container:\n      image: x\n      # note\n      options: ${options}\n    steps:\n      - run: true\n`;
-		expect(dbJobOptions(job('db', '--user 1001 --pid=host'))).toContain('--pid=host');
-		expect(dbJobOptions(job('db', '--user 1001'))).not.toContain('--pid=host');
+		expect(dbJobOptions(job('db_part', '--user 1001 --pid=host'))).toContain('--pid=host');
+		expect(dbJobOptions(job('db_part', '--user 1001'))).not.toContain('--pid=host');
 		expect(dbJobOptions(job('instance', '--user 1001 --pid=host'))).toBeNull();
 
 		const options = dbJobOptions(read('.github/workflows/db.yml'));
-		expect(options, 'db.yml has a `db:` job with container options').not.toBeNull();
+		expect(options, 'db.yml has a `db_part:` job with container options').not.toBeNull();
 		expect(options?.split(/\s+/)).toContain('--pid=host');
 		expect(options?.split(/\s+/)).toContain('1001');
 	});
@@ -2497,7 +2500,7 @@ describe('CI workflow tripwire', () => {
 		};
 		const HOSTED: Record<string, [string, string]> = {
 			hermetic: ['.github/workflows/ci.yml', 'hermetic'],
-			db: ['.github/workflows/db.yml', 'db'],
+			db: ['.github/workflows/db.yml', 'db_part'],
 			instance: ['.github/workflows/db.yml', 'instance'],
 		};
 		expect(Object.keys(HOSTED).sort()).toEqual(TIERS.map((tier) => tier.id).sort());
@@ -2508,7 +2511,7 @@ describe('CI workflow tripwire', () => {
 			);
 		}
 		// leg D's own need: the db job has one (anti-vacuity)
-		expect(jobGroups('.github/workflows/db.yml', 'db').length).toBeGreaterThan(0);
+		expect(jobGroups('.github/workflows/db.yml', 'db_part').length).toBeGreaterThan(0);
 		// the driver applies the tier's file, never a fixed set
 		expect(DRIVER_SCRIPT).toContain('setpriv --reuid=1001 --regid=0 "$tier_groups" --');
 		expect(DRIVER_SCRIPT).not.toMatch(/--groups=\d/);
@@ -4012,7 +4015,8 @@ for a in "$@"; do case "$a" in *:/cfg:ro) cat "\${a%:/cfg:ro}/gitleaks.toml" >> 
 	 * numbers; it does NOT prove a cap fits the work (a tier can outgrow a cap
 	 * while this stays green) and it must not stop a measured re-pin DOWN after
 	 * sharding. The values (owner ruling 2026-12-28: a cap leaves a wide margin):
-	 * db 300 (complete 2-bin runs took 99, 118, 122 and 130 min), instance 240
+	 * db_part 300 (the whole tier in one job took 99 to 130 min; a part has not been
+	 * measured on GitHub yet), instance 240
 	 * (complete runs took 48 to 63 min; the 2026-11-04 run was cancelled at 60). A re-pin changes the number
 	 * HERE with its measurement; the fit itself is the run's `TOOK` lines.
 	 */
@@ -4021,8 +4025,8 @@ for a in "$@"; do case "$a" in *:/cfg:ro) cat "\${a%:/cfg:ro}/gitleaks.toml" >> 
 			jobs: Record<string, { 'timeout-minutes'?: number }>;
 		};
 		expect(
-			workflow.jobs.db?.['timeout-minutes'],
-			'db job timeout-minutes — complete 2-bin runs took 99 to 130 min; 300 is the current cap',
+			workflow.jobs.db_part?.['timeout-minutes'],
+			'db_part job timeout-minutes — complete 2-bin runs took 99 to 130 min; 300 is the current cap',
 		).toBe(300);
 		expect(
 			workflow.jobs.instance?.['timeout-minutes'],

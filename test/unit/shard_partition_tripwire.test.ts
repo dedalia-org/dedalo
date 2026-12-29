@@ -68,7 +68,9 @@ import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
+import { dbTierPlan, parsePart, planFaults, UNIT_ROOTS } from '../../scripts/lib/db_tier_plan.ts';
 import { buildTestComponentCensus } from '../../scripts/lib/test_components.ts';
+import { tierFiles } from '../../scripts/lib/test_order.ts';
 import {
 	assertShardableTemplate,
 	shardDatabaseName,
@@ -88,6 +90,7 @@ import {
 	SHARD_MAINTENANCE_POOL_MAX,
 	SHARD_POOL_MAX,
 } from '../../scripts/test_shard.ts';
+import { loadBaseline, TIER_PATHS as UNIT_TIER_PATHS } from '../../scripts/unit_baseline.ts';
 import { readNumber } from '../../src/config/readers.ts';
 import { connectionsPerProcess } from '../../src/core/db/connection_budget.ts';
 import { isSuiteDatabaseName } from '../../src/core/test_data/test_database_marker_constants.ts';
@@ -168,6 +171,59 @@ describe("shard partition — totality and disjointness against bun's own discov
 		},
 		CENSUS_HEAVY_TIMEOUT_MS,
 	);
+});
+
+// The db tier runs each unit-tier file ONCE: in a part of the unit run or in the MariaDB
+// stage (scripts/lib/db_tier_plan.ts). db.yml's jobs and `ci:local` both follow this plan.
+describe('db tier plan — every unit-tier file has one home', () => {
+	test('the real plan loses nothing, repeats nothing, and balances its parts by measured time', () => {
+		expect(UNIT_ROOTS).toEqual(UNIT_TIER_PATHS);
+		const files = tierFiles(UNIT_ROOTS, REPO_ROOT);
+		const plan = dbTierPlan(4);
+		// Inside the tier's own run the baseline may be the one being replaced: a recording must
+		// not be blocked by the rows it clears. The hermetic tier runs this file outside it.
+		const recorded = process.env.DEDALO_TIER_CENSUS_RUNNING === '1' ? null : loadBaseline();
+		expect(planFaults(plan, files, [], recorded)).toEqual([]);
+		expect(plan.parts).toHaveLength(4);
+		expect(plan.parts.flat().length + plan.mariadb.length).toBe(files.length);
+		// What acquires MariaDB is out of the unit run, whose bins are measured for no contact.
+		expect(plan.mariadb).toEqual(expect.arrayContaining(['test/unit/restore_door_native.test.ts']));
+		expect(plan.set.files.filter((file) => plan.parts.flat().includes(file))).toEqual([]);
+		const timed = loadCostModel(files);
+		expect(timed.provenance).toStartWith('costs from engineering/test_baseline/timings.json');
+		const costs = plan.parts.map((part) => part.reduce((sum, file) => sum + timed.cost(file), 0));
+		expect(Math.max(...costs) / Math.min(...costs)).toBeLessThan(1.25);
+	}, 120_000);
+
+	test('controls: a lost, a repeated, a foreign, an unplanned tripwire, a stale record and an empty part are each named', () => {
+		const plan = { parts: [['a'], ['b']], mariadb: ['c'] };
+		const known = { files: { b: ['red'] }, per_file: { a: {}, b: {}, c: {} } };
+		expect(planFaults(plan, ['a', 'b', 'c'], ['a', 'c'], known)).toEqual([]);
+		expect(planFaults(plan, ['a', 'b', 'c', 'd'], [], null)).toEqual(['d: no stage runs it']);
+		expect(planFaults({ ...plan, mariadb: ['c', 'a'] }, ['a', 'b', 'c'], [], null)).toEqual([
+			'a: 2 stages run it',
+		]);
+		expect(planFaults(plan, ['a', 'b'], [], null)).toEqual([
+			'c: planned, but it is not a unit-tier file',
+		]);
+		expect(planFaults(plan, ['a', 'b', 'c'], ['t'], null)).toEqual([
+			't: a DB tripwire that no stage runs',
+		]);
+		expect(planFaults(plan, ['a', 'b', 'c'], [], { files: {}, per_file: { gone: {} } })).toEqual([
+			'gone: in the unit baseline, but not on disk — re-record it',
+		]);
+		expect(planFaults({ parts: [['a'], []], mariadb: [] }, ['a'], [], null)).toEqual([
+			'part 2: empty',
+		]);
+		// A frozen red is allowed to a plain file, never to a tripwire; a recording judges neither.
+		expect(planFaults(plan, ['a', 'b', 'c'], ['b'], known)).toEqual([
+			'b: a DB tripwire frozen as a known red — a tripwire is never one',
+		]);
+		expect(planFaults(plan, ['a', 'b', 'c'], ['b'], null)).toEqual([]);
+		expect(parsePart('2/4')).toEqual({ part: 2, count: 4 });
+		for (const bad of ['0/4', '5/4', '4', '1/0', '', '1/4 ', 'a/b'])
+			expect(() => parsePart(bad), bad).toThrow(/a part is M\/N/);
+	});
 });
 
 describe('shard partition — component closure', () => {

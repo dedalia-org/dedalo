@@ -104,6 +104,7 @@ import {
 	templateMediaFingerprint,
 	unsealTemplate,
 } from './lib/test_shard_db.ts';
+import type { ContactWindow } from './lib/unit_contact.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..');
 const TIMINGS_PATH = join(REPO_ROOT, 'engineering', 'test_baseline', 'timings.json');
@@ -117,6 +118,8 @@ export const SHARD_PLAN_FILE = 'shard_plan.json';
  * this file says `valid: true` — absent means the runner died before checking.
  */
 export const SHARD_VERDICT_FILE = 'shard_verdict.json';
+/** What `--contacts` writes beside the reports: `{faults}` (scripts/lib/unit_contact.ts). */
+export const SHARD_CONTACTS_FILE = 'shard_contacts.json';
 
 /** Keep this many bytes free on the PG volume AFTER all clones (the volume is at 96%). */
 export const DISK_HEADROOM_BYTES = 8 * 1024 ** 3;
@@ -601,6 +604,7 @@ async function runBins(
 	template: string,
 	bins: readonly Bin[],
 	junitDir: string | null,
+	contacts = false,
 ): Promise<number> {
 	const multiBin = bins.length > 1;
 	const running: ReturnType<typeof Bun.spawn>[] = [];
@@ -626,10 +630,22 @@ async function runBins(
 			`${JSON.stringify({ bins: bins.map((bin) => ({ index: bin.index, files: bin.files.length })) })}\n`,
 		);
 	}
+	const envOf = (bin: Bin) => composeChildEnv(template, multiBin ? bin.shard : null, multiBin);
+	const windows = new Map<number, ContactWindow>();
+	if (contacts) {
+		if (junitDir === null) throw new Error('--contacts needs --junit-dir: it judges the reports');
+		rmSync(join(junitDir, SHARD_CONTACTS_FILE), { force: true });
+		const { openContactWindow } = await import('./lib/unit_contact.ts');
+		// One server per lane, all up before the first test file.
+		for (const bin of bins) {
+			const lane = bin.shard === null ? template : shardDatabaseName(template, bin.shard);
+			windows.set(bin.index, await openContactWindow(lane));
+		}
+	}
 	try {
 		await Promise.all(
 			bins.map(async (bin) => {
-				const env = composeChildEnv(template, multiBin ? bin.shard : null, multiBin);
+				const env = envOf(bin);
 				const reporterArgs =
 					junitDir === null
 						? []
@@ -677,6 +693,25 @@ async function runBins(
 		);
 	}
 	if (interrupted) return 130;
+	if (contacts && junitDir !== null) {
+		const { closeContactWindow } = await import('./lib/unit_contact.ts');
+		const { mariadbTierSet, realListing } = await import('./ci/mariadb_tier.ts');
+		const { set } = mariadbTierSet(realListing());
+		const faults: string[] = [];
+		for (const bin of bins) {
+			const window = windows.get(bin.index) as ContactWindow;
+			const report = join(junitDir, `bin${bin.index}.xml`);
+			faults.push(
+				...(await closeContactWindow(window, { files: bin.files, report, env: envOf(bin) }, set)),
+			);
+		}
+		writeFileSync(join(junitDir, SHARD_CONTACTS_FILE), `${JSON.stringify({ faults })}\n`);
+		for (const fault of faults) console.error(`[shard] ${fault}`);
+		console.log(
+			`[shard] MariaDB contacts: ${bins.length} bin(s) measured, ${faults.length} fault(s)`,
+		);
+		if (faults.length > 0) return 1;
+	}
 	return results.every((r) => r.exitCode === 0) ? 0 : 1;
 }
 
@@ -715,6 +750,8 @@ interface CliOptions {
 	 * README.md can be built for a sharded run at all.
 	 */
 	junitDir: string | null;
+	/** `--contacts`: measure each bin's MariaDB contacts (scripts/lib/unit_contact.ts). */
+	contacts: boolean;
 	files: string[];
 }
 
@@ -725,11 +762,13 @@ export function parseArgs(argv: readonly string[]): CliOptions {
 		bins: 4,
 		shardOf: null,
 		junitDir: null,
+		contacts: false,
 		files: [],
 	};
 	for (const arg of argv) {
 		if (arg === '--print') options.print = true;
 		else if (arg === '--sweep') options.sweep = true;
+		else if (arg === '--contacts') options.contacts = true;
 		else if (arg.startsWith('--bins=')) {
 			const bins = Number(arg.slice('--bins='.length));
 			if (!Number.isInteger(bins) || bins < 1) {
@@ -749,7 +788,7 @@ export function parseArgs(argv: readonly string[]): CliOptions {
 			options.junitDir = dir;
 		} else if (arg.startsWith('--')) {
 			throw new Error(
-				`unknown argument '${arg}'. Flags: --print, --sweep, --bins=N, --shard=M/N, --junit-dir=DIR; positional args are explicit test files.`,
+				`unknown argument '${arg}'. Flags: --print, --sweep, --bins=N, --shard=M/N, --junit-dir=DIR, --contacts; positional args are explicit test files.`,
 			);
 		} else {
 			options.files.push(arg);
@@ -855,7 +894,10 @@ async function main(): Promise<number> {
 		// One bin on the base surfaces: nothing was cloned or sealed, so there is nothing to
 		// undo after it, and past this line the template belongs to whoever takes the lock.
 		release();
-		return runBins(template, bins, options.junitDir);
+		const code = await runBins(template, bins, options.junitDir, options.contacts);
+		// Nothing was sealed, so there is no template contact to judge.
+		if (options.junitDir !== null) writeShardVerdict(options.junitDir, code, false);
+		return code;
 	}
 
 	const clones = bins.filter((bin) => bin.shard !== null);
@@ -917,7 +959,7 @@ async function main(): Promise<number> {
 		for (const line of await sealTemplate(template))
 			console.log(`[shard] terminated template backend: ${line}`);
 		console.log(`[shard] template ${template} SEALED (ALLOW_CONNECTIONS false) for the run`);
-		const code = await runBins(template, bins, options.junitDir);
+		const code = await runBins(template, bins, options.junitDir, options.contacts);
 		const contact = templateMediaFingerprint(template) !== mediaBefore;
 		if (options.junitDir !== null) writeShardVerdict(options.junitDir, code, contact);
 		if (contact) {
